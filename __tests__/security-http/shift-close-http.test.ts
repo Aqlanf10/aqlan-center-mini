@@ -6,8 +6,8 @@ import { authedMutation, baseUrl, harness } from "./_server";
  * (P1-3) إقفال الوردية على HTTP الحقيقي — التطبيق المبني نفسه.
  *
  * الجرد الأعمى: الخادم يحسب المتوقَّع لحظة الإقفال، فإن خالفه المعدود رفض برسالةٍ
- * عربية تطلب سبب الفرق. ومع السبب يُقفَل ويُدقَّق بالمتوقَّع والفرق والسبب.
- * وتقرير الإقفال (Z) يُطبع للإدارة ويُحجب عن الاستقبال والطبيب.
+ * عربية تطلب سبب الفرق؛ ومع السبب يُقفَل ويُدقَّق بالمتوقَّع والفرق والسبب.
+ * وتقرير الإقفال (Z) منفصل عن تشغيل الوردية: يُطبع للإدارة والكاشير والمحاسب فقط.
  */
 
 let h: Awaited<ReturnType<typeof harness>>;
@@ -78,15 +78,17 @@ describe("إقفال الوردية — جردٌ أعمى وفرقٌ لا يُق
     expect((audit.details["الفرق"] as Record<string, number>).YER).toBe(777);
   });
 
-  it("تقرير الإقفال (Z) يُطبع للإدارة ويُحجب عن الاستقبال والطبيب", async () => {
-    const reception = await fetch(`${baseUrl}/print/shift/${shiftId}`, { redirect: "manual", headers: { cookie: h.sessions.reception.cookie } });
-    expect(reception.status).toBe(307);
-    const ok = await fetch(`${baseUrl}/print/shift/${shiftId}`, { headers: { cookie: h.sessions.admin.cookie } });
+  it.each(["admin", "cashier", "accountant"] as const)("تقرير الإقفال (Z) يُطبع لدور %s", async (role) => {
+    const ok = await fetch(`${baseUrl}/print/shift/${shiftId}`, { headers: { cookie: h.sessions[role].cookie } });
     expect(ok.status).toBe(200);
     const html = await ok.text();
     expect(html).toContain("تقرير إقفال الوردية");
     expect(html).toContain("مبلغ زائد تركه مريض");
-    const denied = await fetch(`${baseUrl}/print/shift/${shiftId}`, { headers: { cookie: h.sessions.doctorA.cookie } });
-    expect(denied.status).toBe(404);
+  });
+
+  it.each(["reception", "doctorA"] as const)("تقرير الإقفال (Z) لا يُفتح لدور %s", async (role) => {
+    const denied = await fetch(`${baseUrl}/print/shift/${shiftId}`, { redirect: "manual", headers: { cookie: h.sessions[role].cookie } });
+    expect(denied.status).toBe(role === "reception" ? 307 : 404);
+    expect(await denied.text()).not.toContain("مبلغ زائد تركه مريض");
   });
 });
