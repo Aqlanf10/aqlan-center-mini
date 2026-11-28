@@ -10,6 +10,7 @@ export const STAGE_LABELS: Record<CaseStage, { ar: string; en: string }> = {
   finishing: { ar: 'الإنهاء', en: 'Finishing' },
   retention: { ar: 'التثبيت والمتابعة', en: 'Retention & Follow-up' },
   completed: { ar: 'حالة منتهية', en: 'Completed' },
+  discontinued: { ar: 'متوقّفة', en: 'Discontinued' },
 };
 
 export const ROLE_LABELS: Record<UserRole, { ar: string; en: string }> = {

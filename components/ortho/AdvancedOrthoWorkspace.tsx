@@ -301,11 +301,8 @@ function PatientWorkspace({
         : nextCase;
 
       const previous = latestRecordRef.current;
-      const updatedRecord = applyOrthoCoreCaseToWorkspace(previous, enriched);
-      if (nextCase.media === orthoCoreDraft.media && updatedRecord.orthoCoreCase) {
-        // A projected document list can be empty while photos are loading or unavailable.
-        updatedRecord.orthoCoreCase = { ...updatedRecord.orthoCoreCase, media: previous.orthoCoreCase?.media };
-      } else if (nextCase.media !== orthoCoreDraft.media) {
+      const updatedRecord = applyOrthoCoreCaseToWorkspace(previous, enriched, orthoCoreDraft);
+      if (nextCase.media !== orthoCoreDraft.media) {
         setDocumentsVersion(version => version + 1);
       }
       setRecord(updatedRecord);
@@ -318,7 +315,7 @@ function PatientWorkspace({
         void persistWorkspace(updatedRecord);
       }, 750);
     },
-    [perms, actorName, orthoRole, activeTab, persistWorkspace, loadingWorkspace, workspaceReadError, workspaceMatchesCase, loadedTicket, orthoCoreDraft.media],
+    [perms, actorName, orthoRole, activeTab, persistWorkspace, loadingWorkspace, workspaceReadError, workspaceMatchesCase, loadedTicket, orthoCoreDraft],
   );
 
   const visibleTabs = useMemo(() => {
@@ -534,6 +531,7 @@ function PatientWorkspace({
           <fieldset key={activeTab === "sessions" ? "sessions" : liveCase?.id ?? "intake"} disabled={sendingWorkspace && activeTab !== "sessions"} className="min-w-0">
             {activeTab === "overview" && perms.canSection("overview") && (
               <OverviewTab
+                nativeCase={Boolean(liveCase)}
                 patient={orthoCoreDraft}
                 lang={lang}
                 role={orthoRole}

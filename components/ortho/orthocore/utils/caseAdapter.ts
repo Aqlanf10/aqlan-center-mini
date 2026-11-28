@@ -120,6 +120,16 @@ function emptyExamField(value = ""): { status: "finding" | "not_examined"; value
   return value.trim() ? { status: "finding", value } : { status: "not_examined", value: "" };
 }
 
+function nativeStage(status?: string): PatientCase["stage"] | undefined {
+  switch (status) {
+    case "active": return "active_treatment";
+    case "retention": return "retention";
+    case "closed":
+    case "completed": return "completed";
+    case "discontinued": return "discontinued";
+  }
+}
+
 export function buildOrthoCorePatientCase(input: {
   patientId: number;
   patientName: string;
@@ -153,7 +163,7 @@ export function buildOrthoCorePatientCase(input: {
     referralSource: "",
     chiefComplaintPatientWords: record.questionnaire.chiefComplaint || "",
     patientExpectations: record.questionnaire.patientExpectations || "",
-    stage: liveCase?.status === "closed" ? "completed" : liveCase?.status === "retention" ? "retention" : liveCase ? "active_treatment" : "intake",
+    stage: nativeStage(liveCase?.status) ?? "intake",
     assignedDoctor: liveCase?.responsibleDoctorName || "",
     nextAppointmentDate: "",
     consents: {
@@ -185,8 +195,8 @@ export function buildOrthoCorePatientCase(input: {
       revisions: [],
     },
     clinicalExam: {
-      examDate: record.updatedAt?.slice(0, 10) || now.slice(0, 10),
-      examiner: record.updatedBy || liveCase?.responsibleDoctorName || "",
+      examDate: "",
+      examiner: "",
       extraoral: {
         symmetry: emptyExamField(record.clinicalExam.extraoral.facialSymmetry),
         facialProportions: emptyExamField(record.clinicalExam.extraoral.facialForm),
@@ -202,7 +212,9 @@ export function buildOrthoCorePatientCase(input: {
         notes: record.clinicalExam.extraoral.notes || "",
       },
       intraoral: {
-        dentitionStage: emptyExamField(record.clinicalExam.dentitionStage),
+        // The normalized store uses permanent as a schema default on every new workspace.
+        // An explicitly documented advanced exam is restored from its saved section below.
+        dentitionStage: emptyExamField(record.clinicalExam.dentitionStage === "permanent" ? "" : record.clinicalExam.dentitionStage),
         gingivalHealth: emptyExamField(record.clinicalExam.intraoral.gingivalHealth),
         molarRelRight: emptyExamField(record.clinicalExam.intraoral.molarRight),
         molarRelLeft: emptyExamField(record.clinicalExam.intraoral.molarLeft),
@@ -300,9 +312,8 @@ export function buildOrthoCorePatientCase(input: {
       })),
       alternatives: [],
       mechanotherapy: {
-        applianceType: "fixed_mbt",
-        bracketSlot: record.treatmentPlan.bracketSystem || "0.022 MBT",
-        wireSequence: ["0.014 NiTi", "0.016 NiTi", "0.016x0.022 NiTi", "0.019x0.025 SS"],
+        bracketSlot: record.treatmentPlan.bracketSystem || "",
+        wireSequence: [],
         elasticsProtocol: "",
         anchoragePlan: record.treatmentPlan.anchoragePlan || "",
         auxiliaries: [],
@@ -318,7 +329,7 @@ export function buildOrthoCorePatientCase(input: {
       finalOutcomeVsGoals: "",
       upperRetainerType: record.retention.upperRetainerType || "",
       lowerRetainerType: record.retention.lowerRetainerType || "",
-      deliveryDate: record.retention.debondDate || "",
+      deliveryDate: "",
       wearProtocol: record.retention.wearProtocol || "",
       cooperation: "",
       followUpSchedule: record.retention.followups.map((f) => ({
@@ -343,6 +354,7 @@ export function buildOrthoCorePatientCase(input: {
     ? {
         ...baseCase,
         ...saved,
+        stage: nativeStage(liveCase?.status) ?? saved.stage ?? baseCase.stage,
         id: String(patientId),
         caseNumber: patientCode || baseCase.caseNumber,
         fullName: patientName,
@@ -367,7 +379,6 @@ export function buildOrthoCorePatientCase(input: {
       visitNumber: liveCase.adjustments!.length - idx,
       date: a.doneOn,
       clinician: a.recordedBy,
-      visitType: "routine",
       progressNotes: a.note || "",
       proceduresDone: a.done || "",
       archwireUpper: a.upperWire || "",
@@ -375,14 +386,12 @@ export function buildOrthoCorePatientCase(input: {
       alignerStage: "",
       activationDetails: "",
       elasticsInstructed: a.elastics || "",
-      cooperationLevel: "good",
       symptomsOrBreakages: "",
       changesFromPrevious: "",
       nextVisitPlan: "",
       nextIntervalWeeks: a.nextWeeks,
       suggestedNextDate: "",
       photoIds: (a.photos ?? []).map((p) => `doc-${p.id}`),
-      status: "approved",
     }));
     merged.sessions = syncedSessions;
   }
@@ -465,7 +474,15 @@ export function buildPreviousCasesMedia(input: {
 export function applyOrthoCoreCaseToWorkspace(
   baseRecord: OrthoWorkspaceRecord,
   nextCase: PatientCase,
+  displayedCase: PatientCase,
 ): OrthoWorkspaceRecord {
+  // Live data and empty form fields are projected for display. Only clinician edits
+  // belong in the stored case, including when optional documents have yet to load.
+  const snapshot = { ...baseRecord.orthoCoreCase };
+  for (const key of Object.keys(nextCase) as (keyof PatientCase)[]) {
+    if (nextCase[key] !== displayedCase[key]) snapshot[key] = nextCase[key];
+  }
+
   const approvedAnalyses = nextCase.analyses
     .filter((a) => Boolean(a.approvedAt))
     .map((a) => ({
@@ -489,15 +506,23 @@ export function applyOrthoCoreCaseToWorkspace(
     ...baseRecord,
     questionnaire: {
       ...baseRecord.questionnaire,
-      chiefComplaint: nextCase.chiefComplaintPatientWords || baseRecord.questionnaire.chiefComplaint,
-      patientExpectations: nextCase.patientExpectations || baseRecord.questionnaire.patientExpectations,
-      medicalAlertsSummary: nextCase.questionnaire?.medicalHistory?.value || baseRecord.questionnaire.medicalAlertsSummary,
-      allergies: nextCase.questionnaire?.allergies?.value || baseRecord.questionnaire.allergies,
-      medications: nextCase.questionnaire?.medications?.value || baseRecord.questionnaire.medications,
-      consentForEducationDeidentified: Boolean(nextCase.consents?.photoEducationalConsent),
-      consentSignedOn: nextCase.consents?.signedAt ?? baseRecord.questionnaire.consentSignedOn,
+      ...(nextCase.chiefComplaintPatientWords !== displayedCase.chiefComplaintPatientWords && {
+        chiefComplaint: nextCase.chiefComplaintPatientWords,
+      }),
+      ...(nextCase.patientExpectations !== displayedCase.patientExpectations && {
+        patientExpectations: nextCase.patientExpectations,
+      }),
+      ...(nextCase.questionnaire !== displayedCase.questionnaire && {
+        medicalAlertsSummary: nextCase.questionnaire.medicalHistory.value,
+        allergies: nextCase.questionnaire.allergies.value,
+        medications: nextCase.questionnaire.medications.value,
+      }),
+      ...(nextCase.consents !== displayedCase.consents && {
+        consentForEducationDeidentified: nextCase.consents.photoEducationalConsent,
+        consentSignedOn: nextCase.consents.signedAt ?? null,
+      }),
     },
-    clinicalExam: {
+    clinicalExam: nextCase.clinicalExam === displayedCase.clinicalExam ? baseRecord.clinicalExam : {
       ...baseRecord.clinicalExam,
       extraoral: {
         ...baseRecord.clinicalExam.extraoral,
@@ -508,13 +533,13 @@ export function applyOrthoCoreCaseToWorkspace(
         notes: nextCase.clinicalExam?.intraoral?.notes || baseRecord.clinicalExam.intraoral.notes,
       },
     },
-    retention: {
+    retention: nextCase.retention === displayedCase.retention ? baseRecord.retention : {
       ...baseRecord.retention,
       debondDate: nextCase.retention?.debondDate || baseRecord.retention.debondDate,
       wearProtocol: nextCase.retention?.wearProtocol || baseRecord.retention.wearProtocol,
     },
-    approvedAnalyses: approvedAnalyses.length > 0 ? approvedAnalyses : baseRecord.approvedAnalyses,
-    diagnosisSummary: {
+    approvedAnalyses: nextCase.analyses !== displayedCase.analyses && approvedAnalyses.length > 0 ? approvedAnalyses : baseRecord.approvedAnalyses,
+    diagnosisSummary: nextCase.diagnosis === displayedCase.diagnosis ? baseRecord.diagnosisSummary : {
       ...baseRecord.diagnosisSummary,
       skeletalClass: nextCase.diagnosis.skeletalClass || baseRecord.diagnosisSummary.skeletalClass,
       dentalClass: nextCase.diagnosis.dentalClass || baseRecord.diagnosisSummary.dentalClass,
@@ -523,7 +548,7 @@ export function applyOrthoCoreCaseToWorkspace(
       approvedBy: nextCase.diagnosis.approvedBy ?? baseRecord.diagnosisSummary.approvedBy,
       approvedAt: nextCase.diagnosis.approvedAt ?? baseRecord.diagnosisSummary.approvedAt,
     },
-    treatmentPlan: {
+    treatmentPlan: nextCase.treatmentPlan === displayedCase.treatmentPlan ? baseRecord.treatmentPlan : {
       ...baseRecord.treatmentPlan,
       primaryGoals:
         nextCase.treatmentPlan.goals.length > 0
@@ -535,6 +560,6 @@ export function applyOrthoCoreCaseToWorkspace(
       approvedBy: nextCase.treatmentPlan.approvedBy ?? baseRecord.treatmentPlan.approvedBy,
       approvedAt: nextCase.treatmentPlan.approvedAt ?? baseRecord.treatmentPlan.approvedAt,
     },
-    orthoCoreCase: nextCase as unknown as Record<string, unknown>,
+    orthoCoreCase: snapshot,
   };
 }

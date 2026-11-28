@@ -62,9 +62,9 @@ export const PlanTab: React.FC<PlanTabProps> = ({ patient, lang, role, actorName
   const [auxSite, setAuxSite] = useState('');
   const [auxSpec, setAuxSpec] = useState('');
 
-  const slotSize: SlotSize = mech.slotSize || (mech.bracketSlot.includes('0.018') || mech.bracketSlot.includes('018') ? '018' : '022');
-  const upperWires = mech.wireSequenceUpper && mech.wireSequenceUpper.length > 0 ? mech.wireSequenceUpper : mech.wireSequence;
-  const lowerWires = mech.wireSequenceLower && mech.wireSequenceLower.length > 0 ? mech.wireSequenceLower : mech.wireSequence;
+  const slotSize = mech.slotSize ?? mech.bracketSlot.match(/018|022/)?.[0] ?? '';
+  const upperWires = mech.wireSequenceUpper ?? mech.wireSequence;
+  const lowerWires = mech.wireSequenceLower ?? mech.wireSequence;
   const secondaryAppliances = mech.secondaryAppliances || [];
   const auxiliaryItems = mech.auxiliaryItems || [];
 
@@ -621,6 +621,7 @@ export const PlanTab: React.FC<PlanTabProps> = ({ patient, lang, role, actorName
                 onChange={(e) => updateMech({ slotSize: e.target.value as SlotSize })}
                 className="w-full px-3 py-2 text-xs font-mono border border-navy-200 rounded-lg bg-white"
               >
+                <option value="" disabled>{tr(lang, 'غير مسجّل', 'Unrecorded')}</option>
                 <option value="022">0.022&quot; × 0.028&quot;</option>
                 <option value="018">0.018&quot; × 0.025&quot;</option>
                 <option value="other">{tr(lang, 'بدون شق / مصفف / متحرك', 'Slotless / Aligner / Ortho')}</option>
@@ -630,10 +631,11 @@ export const PlanTab: React.FC<PlanTabProps> = ({ patient, lang, role, actorName
             <div>
               <label className="block text-xs font-medium text-navy-600 mb-1">{tr(lang, 'الفكّان المستهدفان', 'Target Arches')}</label>
               <select
-                value={mech.arches || 'both'}
+                value={mech.arches ?? ''}
                 onChange={(e) => updateMech({ arches: e.target.value as 'both' | 'upper' | 'lower' })}
                 className="w-full px-3 py-2 text-xs border border-navy-200 rounded-lg bg-white"
               >
+                <option value="" disabled>{tr(lang, 'غير مسجّل', 'Unrecorded')}</option>
                 <option value="both">{tr(lang, 'الفكّان (علوي + سفلي)', 'Both Arches')}</option>
                 <option value="upper">{tr(lang, 'الفك العلوي فقط', 'Upper Arch Only')}</option>
                 <option value="lower">{tr(lang, 'الفك السفلي فقط', 'Lower Arch Only')}</option>

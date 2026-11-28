@@ -11,12 +11,13 @@ import {
 
 interface OverviewTabProps {
   patient: PatientCase;
+  nativeCase: boolean;
   lang: Language;
   role: UserRole;
   onChange: (next: PatientCase, timelineMsg?: { ar: string; en: string }) => void;
 }
 
-export const OverviewTab: React.FC<OverviewTabProps> = ({ patient, lang, role, onChange }) => {
+export const OverviewTab: React.FC<OverviewTabProps> = ({ patient, nativeCase, lang, role, onChange }) => {
   const canEditConsents = role === 'doctor' || role === 'admin' || role === 'reception';
   const stages = Object.keys(STAGE_LABELS) as CaseStage[];
 
@@ -52,7 +53,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({ patient, lang, role, o
               <label className="block text-xs font-medium text-slate-600 mb-1">{tr(lang, 'المرحلة الحالية', 'Current Stage')}</label>
               <select
                 value={patient.stage}
-                disabled={role === 'reception'}
+                disabled={nativeCase || role === 'reception'}
                 onChange={(e) =>
                   onChange(
                     { ...patient, stage: e.target.value as CaseStage },

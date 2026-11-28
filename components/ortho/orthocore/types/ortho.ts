@@ -21,7 +21,8 @@ export type CaseStage =
   | 'active_treatment'
   | 'finishing'
   | 'retention'
-  | 'completed';
+  | 'completed'
+  | 'discontinued';
 
 export type OrthoPhase = 'aligning' | 'working' | 'finishing' | 'retention';
 export type SlotSize = '018' | '022' | 'other';
@@ -329,7 +330,7 @@ export interface AuxiliaryItem {
 }
 
 export interface MechanotherapySpec {
-  applianceType: 'fixed_mbt' | 'fixed_self_ligating' | 'clear_aligners' | 'removable_functional' | 'hybrid';
+  applianceType?: 'fixed_mbt' | 'fixed_self_ligating' | 'clear_aligners' | 'removable_functional' | 'hybrid';
   primaryApplianceId?: string;
   slotSize?: SlotSize;
   bracketPrescription?: string;
@@ -379,7 +380,7 @@ export interface TreatmentSession {
   visitNumber: number;
   date: string;
   clinician: string;
-  visitType: 'routine' | 'bonding' | 'emergency' | 'repair' | 'missed' | 'debond';
+  visitType?: 'routine' | 'bonding' | 'emergency' | 'repair' | 'missed' | 'debond';
   orthoPhase?: OrthoPhase;
   progressNotes: string;
   proceduresDone: string;
@@ -390,14 +391,14 @@ export interface TreatmentSession {
   elasticClass?: ElasticClass;
   elasticsInstructed: string;
   auxiliariesUsed?: string[];
-  cooperationLevel: 'excellent' | 'good' | 'fair' | 'poor';
+  cooperationLevel?: 'excellent' | 'good' | 'fair' | 'poor';
   symptomsOrBreakages: string;
   changesFromPrevious: string;
   nextVisitPlan: string;
   nextIntervalWeeks?: number;
   suggestedNextDate: string;
   photoIds: string[];
-  status: 'draft' | 'approved';
+  status?: 'draft' | 'approved';
   approvedBy?: string;
   approvedAt?: string;
 }
