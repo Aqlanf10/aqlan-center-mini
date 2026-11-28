@@ -18,7 +18,7 @@ beforeAll(async () => {
     "INSERT INTO patients(patient_number,full_name) VALUES($1,'Synthetic collection assignment') RETURNING id",
     ["SYN-ASSIGN-" + randomUUID()],
   )).rows[0].id;
-  browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
+  browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE || undefined, headless: true });
 }, 120_000);
 afterAll(async () => { await browser?.close(); await db?.end(); });
 

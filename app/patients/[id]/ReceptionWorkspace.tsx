@@ -210,7 +210,7 @@ export function ReceptionWorkspace({ id, checkout, accountTab, todayTab }: { tod
       onClick={event => { if (accountGuard.current?.() === false) event.preventDefault(); }}>ملخص المريض</a>}
     <PatientMoney accountTab={accountTab} patient={patient} checkout={checkout} ledgerVersion={ledgerVersion} />
     {accountTab && checkout === null
-      ? <PatientLedger patientId={id} onNavigationGuardChange={registerGuard} onClinicalChange={() => setLedgerVersion(value => value + 1)} />
+      ? <PatientLedger patientId={id} bookingVersion={appointmentsVersion} onNavigationGuardChange={registerGuard} onClinicalChange={() => setLedgerVersion(value => value + 1)} />
       : <a className={action} href={`/patients/${id}?tab=account`}>فتح فواتير المريض واتفاقاته</a>}
     <PatientAppointmentsPanel key={appointmentsVersion} patientId={id} />
     {checkout === null && !accountTab && <ReceptionPlannedVisits patient={patient} todayTab={todayTab} version={appointmentsVersion}
