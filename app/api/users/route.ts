@@ -7,6 +7,7 @@ import { isAdmin, isRole } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
 import type { DoctorPermissions, DoctorCommissionConfig } from "@/lib/doctor-permissions";
 import { validateDoctorCommissionConfigInput } from "@/lib/doctor-permissions";
+import { CommissionMaterialNameRuleError } from "@/lib/commission-material-activation";
 
 export const dynamic = "force-dynamic";
 
@@ -99,7 +100,10 @@ export async function POST(request: Request) {
       id: created.id, username: created.username,
       displayName: created.displayName, role: created.role, isActive: created.isActive,
     }, { status: 201 });
-  } catch {
+  } catch (error) {
+    if (error instanceof CommissionMaterialNameRuleError) {
+      return NextResponse.json({ message: error.message }, { status: 409 });
+    }
     return NextResponse.json({ message: "تعذّر إنشاء المستخدم." }, { status: 500 });
   }
 }

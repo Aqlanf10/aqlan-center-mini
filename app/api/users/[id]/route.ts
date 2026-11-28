@@ -7,6 +7,7 @@ import { isAdmin, isRole } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
 import type { DoctorPermissions, DoctorCommissionConfig } from "@/lib/doctor-permissions";
 import { validateDoctorCommissionConfigInput } from "@/lib/doctor-permissions";
+import { CommissionMaterialNameRuleError } from "@/lib/commission-material-activation";
 
 export const dynamic = "force-dynamic";
 
@@ -158,7 +159,10 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
       }).catch(() => {});
     }
     return NextResponse.json(updated);
-  } catch {
+  } catch (error) {
+    if (error instanceof CommissionMaterialNameRuleError) {
+      return NextResponse.json({ message: error.message }, { status: 409 });
+    }
     return NextResponse.json({ message: "تعذّر حفظ التعديل." }, { status: 500 });
   }
 }
