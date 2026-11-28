@@ -114,4 +114,22 @@ describe("provider connection evidence belongs to saved configuration", () => {
       expect(sql).toContain(field + " = NULL");
     }
   });
+  it.each([row.api_key_enc, null])("syncs only the saved registry credential (%s) and clears old legacy proof", async api_key_enc => {
+    query.mockResolvedValueOnce({ rows: [], rowCount: 1 })
+      .mockResolvedValueOnce({ rows: [{ ...row, api_key_enc, is_default: true }], rowCount: 1 })
+      .mockResolvedValueOnce({ rows: [], rowCount: 1 });
+    await saveAiProvider({
+      id: row.id, name: row.name, protocolType: "openai-responses",
+      baseUrl: row.base_url, model: row.model, isDefault: true,
+    }, "synthetic-owner");
+    expect(query).toHaveBeenCalledTimes(3);
+    const [sql, params] = query.mock.calls[2];
+    expect(sql).toContain("api_key_enc = $4");
+    expect(sql).not.toContain("COALESCE");
+    for (const field of ["last_test_at", "last_test_ok", "last_test_message"]) {
+      expect(sql).toContain(field + " = NULL");
+    }
+    expect(params).toEqual([row.id, row.base_url, row.model, api_key_enc, true]);
+  });
+
 });
