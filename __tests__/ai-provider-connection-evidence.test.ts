@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { deleteAiProvider, saveAiProvider, testAiProviderConnection } from "../lib/ai-providers/registry";
+import { getProviderAdapter } from "../lib/ai-providers/adapters";
+import { deleteAiProvider, executeAiChatWithDefault, saveAiProvider, testAiProviderConnection } from "../lib/ai-providers/registry";
 
 const { query, connect, release, audit, testConnection, encryptSecret } = vi.hoisted(() => ({
   query: vi.fn(), connect: vi.fn(), release: vi.fn(), audit: vi.fn(), testConnection: vi.fn(), encryptSecret: vi.fn(),
@@ -9,7 +10,7 @@ vi.mock("../lib/secretbox", () => ({
   encryptSecret, decryptSecret: vi.fn(), maskKey: vi.fn(),
 }));
 vi.mock("../lib/ai-providers/adapters", () => ({
-  getProviderAdapter: () => ({ testConnection }),
+  getProviderAdapter: vi.fn(() => ({ testConnection })),
 }));
 
 const row = {
@@ -253,5 +254,43 @@ describe("provider connection evidence belongs to saved configuration", () => {
     expect(query.mock.calls.some(([sql]) => sql === "COMMIT")).toBe(false);
     expect(release).toHaveBeenCalledOnce();
     expect(audit).not.toHaveBeenCalled();
+  });
+});
+
+describe("single-provider clinical transport", () => {
+  const options = { messages: [{ role: "user" as const, content: "synthetic measurement" }] };
+  const success = { ok: true, content: "synthetic response", model: row.model, latencyMs: 1 };
+  const chat = vi.fn();
+  beforeEach(() => {
+    vi.resetAllMocks();
+    vi.mocked(getProviderAdapter).mockReturnValue({ chat, testConnection } as ReturnType<typeof getProviderAdapter>);
+    chat.mockResolvedValue(success);
+  });
+  it.each(["openai-responses", "google-gemini", "anthropic"])("uses the saved default protocol %s", async protocol_type => {
+    query.mockResolvedValue({ rows: [{ ...row, is_default: true, protocol_type }] });
+    expect(await executeAiChatWithDefault(options)).toEqual(success);
+    expect(query).toHaveBeenCalledOnce();
+    expect(query.mock.calls[0][0]).toContain("WHERE is_default = TRUE");
+    expect(getProviderAdapter).toHaveBeenCalledWith(protocol_type);
+    expect(chat).toHaveBeenCalledOnce();
+    expect(chat.mock.calls[0][1]).toMatchObject({ id: row.id, protocolType: protocol_type, apiKeyEnc: row.api_key_enc });
+  });
+  it.each([
+    { rows: [] },
+    { rows: [{ ...row, enabled: false }] },
+    { rows: [{ ...row, api_key_enc: null }] },
+    { rows: [row, row] },
+  ])("fails closed on an unavailable or ambiguous default (%#)", async ({ rows }) => {
+    query.mockResolvedValue({ rows });
+    expect((await executeAiChatWithDefault(options)).ok).toBe(false);
+    expect(getProviderAdapter).not.toHaveBeenCalled();
+    expect(chat).not.toHaveBeenCalled();
+  });
+  it("does not contact a second provider after a failed default", async () => {
+    query.mockResolvedValue({ rows: [{ ...row, is_default: true }] });
+    chat.mockResolvedValue({ ...success, ok: false, content: "" });
+    expect((await executeAiChatWithDefault(options)).ok).toBe(false);
+    expect(chat).toHaveBeenCalledOnce();
+    expect(query).toHaveBeenCalledOnce();
   });
 });
