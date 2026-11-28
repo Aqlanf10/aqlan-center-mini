@@ -137,41 +137,72 @@ function originalEditor(page: Page, title: string) {
   return page.getByRole("heading", { name: title, exact: true }).locator("../..").getByRole("button", { name: "تحرير وتعليق", exact: true });
 }
 
-it("persists the doctor's crop and point on the original, retains a square derived photo and leaves the other case untouched", async () => {
+it("edits photos in both cases and reopens each original with its own crop and annotation", async () => {
   const { patient, a, b } = await patientCases(), page = await doctorPage();
   try {
-    const photo = await uploadPhoto(page, patient, a, "Historical photo A", "#a42f39");
-    await uploadPhoto(page, patient, b, "Current photo B", "#32549d");
-    await page.goto(patientUrl(patient, "media"), { waitUntil: "domcontentloaded" });
-    await switcher(page).selectOption(String(a));
-    await originalEditor(page, photo.title).click();
+    const older = await uploadPhoto(page, patient, a, "Historical photo A", "#a42f39");
+    const current = await uploadPhoto(page, patient, b, "Current photo B", "#32549d");
+    const cases = [
+      { caseId: a, photo: older, otherTitle: current.title, ratio: "1:1", size: [64, 64], annotation: { type: "point" } },
+      { caseId: b, photo: current, otherTitle: older.title, ratio: "4:3", size: [85, 64], annotation: { type: "text", text: "Only B" } },
+    ] as const;
     const canvas = page.locator("canvas:visible");
     const dimensions = () => canvas.evaluate(el => [(el as HTMLCanvasElement).width, (el as HTMLCanvasElement).height]);
-    await expect.poll(dimensions).toEqual([96, 64]);
-    await page.getByRole("button", { name: "1:1", exact: true }).click();
-    await expect.poll(dimensions).toEqual([64, 64]);
-    await page.getByRole("button", { name: "نقطة", exact: true }).click();
-    await canvas.click();
-    await page.getByRole("button", { name: /مسح جميع التعليقات \(1\)/ }).waitFor();
-    const saved = await savedEdit(page, patient, a, () => page.getByRole("button", { name: "حفظ كنسخة مشتقة", exact: true }).click());
-    const derivative = saved.orthoCoreCase.media.find((entry: { parentMediaId?: string }) => entry.parentMediaId === `doc-${photo.id}`);
-    expect(derivative).toBeDefined();
-    const derivedId = Number(new URL(derivative.originalUrl, baseUrl).pathname.split("/").pop());
-    expect((await db.query("SELECT patient_id, ortho_case_id, parent_document_id FROM patient_documents WHERE id=$1", [derivedId])).rows)
-      .toEqual([{ patient_id: patient, ortho_case_id: a, parent_document_id: photo.id }]);
-    const original = await page.request.get(`${baseUrl}/api/documents/${photo.id}`);
-    expect(await original.body()).toEqual(photo.bytes);
-    const derivedDimensions = await page.evaluate(async url => {
-      const image = new Image(); image.src = url; await image.decode(); return [image.naturalWidth, image.naturalHeight];
-    }, derivative.originalUrl as string);
-    expect(derivedDimensions).toEqual([64, 64]);
-    await page.reload();
-    await switcher(page).selectOption(String(a));
-    await originalEditor(page, photo.title).click();
-    await expect.poll(dimensions).toEqual([64, 64]);
-    await page.getByRole("button", { name: /مسح جميع التعليقات \(1\)/ }).waitFor();
-    const other = await authedGet(workspacePath(patient, b), h.sessions.doctorA);
-    expect((await other.json()).workspace.revision).toBe(0);
+    const pixels = () => canvas.evaluate(el => (el as HTMLCanvasElement).toDataURL());
+    const editedPixels = new Map<number, string>();
+    await page.goto(patientUrl(patient, "media"), { waitUntil: "domcontentloaded" });
+
+    for (const { caseId, photo, otherTitle, ratio, size, annotation } of cases) {
+      await switcher(page).selectOption(String(caseId));
+      await originalEditor(page, photo.title).click();
+      expect(await originalEditor(page, otherTitle).count()).toBe(0);
+      await expect.poll(dimensions).toEqual([96, 64]);
+      await page.getByRole("button", { name: ratio, exact: true }).click();
+      await expect.poll(dimensions).toEqual(size);
+      const cropped = await pixels();
+      if (annotation.type === "point") {
+        await page.getByRole("button", { name: "نقطة", exact: true }).click();
+      } else {
+        await page.getByRole("button", { name: "نص", exact: true }).click();
+        await page.getByPlaceholder("نص التعليق...").fill(annotation.text);
+      }
+      await canvas.click();
+      await page.getByRole("button", { name: /مسح جميع التعليقات \(1\)/ }).waitFor();
+      await expect.poll(pixels).not.toBe(cropped);
+      editedPixels.set(caseId, await pixels());
+      const saved = await savedEdit(page, patient, caseId, () => page.getByRole("button", { name: "حفظ كنسخة مشتقة", exact: true }).click());
+      const derivative = saved.orthoCoreCase.media.find((entry: { parentMediaId?: string }) => entry.parentMediaId === `doc-${photo.id}`);
+      expect(derivative).toBeDefined();
+      const derivedId = Number(new URL(derivative.originalUrl, baseUrl).pathname.split("/").pop());
+      expect((await db.query("SELECT patient_id, ortho_case_id, parent_document_id FROM patient_documents WHERE id=$1", [derivedId])).rows)
+        .toEqual([{ patient_id: patient, ortho_case_id: caseId, parent_document_id: photo.id }]);
+      expect(await (await page.request.get(`${baseUrl}/api/documents/${photo.id}`)).body()).toEqual(photo.bytes);
+      const derivedDimensions = await page.evaluate(async url => {
+        const image = new Image(); image.src = url; await image.decode(); return [image.naturalWidth, image.naturalHeight];
+      }, derivative.originalUrl as string);
+      expect(derivedDimensions).toEqual(size);
+    }
+
+    for (const { caseId, photo, otherTitle, size, ratio, annotation } of cases) {
+      await page.reload();
+      await switcher(page).selectOption(String(caseId));
+      await originalEditor(page, photo.title).click();
+      expect(await originalEditor(page, otherTitle).count()).toBe(0);
+      await expect.poll(dimensions).toEqual(size);
+      await page.getByRole("button", { name: /مسح جميع التعليقات \(1\)/ }).waitFor();
+      await expect.poll(pixels).toBe(editedPixels.get(caseId));
+      const response = await authedGet(workspacePath(patient, caseId), h.sessions.doctorA);
+      expect(response.status).toBe(200);
+      const { workspace } = await response.json();
+      expect(workspace.revision).toBe(1);
+      const media = workspace.orthoCoreCase.media as Array<{ id: string; orthoCaseId: number; parentMediaId?: string }>;
+      expect(media).toHaveLength(2);
+      expect(media.every(item => item.orthoCaseId === caseId)).toBe(true);
+      expect(media.find(item => item.id === `doc-${photo.id}`)).toMatchObject({
+        editorState: { cropRatio: ratio, annotations: [expect.objectContaining(annotation)] },
+      });
+      expect(media.find(item => item.parentMediaId === `doc-${photo.id}`)).toBeDefined();
+    }
   } finally { await page.context().close(); }
 }, 90_000);
 
