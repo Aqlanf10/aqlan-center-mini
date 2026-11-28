@@ -31,8 +31,10 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
     const panel = await arrivalPanel(patientId, { includeMoney, ...(session.role === "reception" ? { administrativeOnly: true } : {}) });
     if (!panel) return NextResponse.json({ message: "المريض غير موجود." }, { status: 404 });
     /* الرؤية ليست تحصيلًا: الطبيب لا يقبض، والكاشير الممنوع من التحصيل لا تظهر له أزراره. */
-    const canCollect = desk && includeMoney && (!cashier || session.financeAccess?.collectPayments !== false);
-    const body = { ...(cashier ? cashierArrivalProjection(panel) : panel), canCollect };
+    const canCollect = desk && includeMoney && (!cashier || session.financeAccess?.collectPayments !== false)
+      && (session.role !== "reception" || session.canCollectPayments === true);
+    const body = { ...(cashier ? cashierArrivalProjection(panel) : panel), canCollect,
+      ...(session.role === "reception" ? { canPrintOwnReceipts: session.canPrintOwnReceipts === true } : {}) };
     return NextResponse.json(body, { headers: { "Cache-Control": "no-store" } });
   } catch {
     return NextResponse.json({ message: "تعذّر تحميل لوحة الوصول." }, { status: 500 });

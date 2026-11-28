@@ -21,6 +21,7 @@ export interface ArrivalPanel {
   money: { lines: ArrivalCurrencyLine[]; suggestions: ArrivalSuggestion[] } | null;
   /** هل يملك القارئ التحصيل فعلًا (لا مجرد رؤية المال)؟ يحدده المسار من الدور وصلاحياته. */
   canCollect: boolean;
+  canPrintOwnReceipts?: boolean;
 }
 
 /**

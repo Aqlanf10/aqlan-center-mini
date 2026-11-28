@@ -955,7 +955,9 @@ export default function UsersAndDoctorsPage() {
                           setEditForm((current) => current.role === role ? current : ({
                             ...current,
                             role,
-                            permissions: role === editingUser.role ? parseDoctorPermissions(editingUser.permissions, role) : parseDoctorPermissions(null, role),
+                            permissions: role === "reception" || current.role === "reception"
+                              ? parseDoctorPermissions(role === editingUser.role ? editingUser.permissions : null, role)
+                              : current.permissions,
                             commissionConfig: current.commissionBaseline,
                           }));
                           setNewSpecialRate({ ...EMPTY_SPECIAL_RATE });

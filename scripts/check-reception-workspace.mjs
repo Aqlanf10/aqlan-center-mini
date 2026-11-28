@@ -47,7 +47,7 @@ const fakeDb = {
   getDocumentForDownload: async () => { throw Error("Unexpected download"); },
 };
 const moneyFixture = () => ({
-  id:deskId, balances: fixtureRows.map(({currency,dueMinor}) => ({currency,dueMinor,paidMinor:0,scheduledDueMinor:0,otherMinor:0})),
+  id:deskId, canCollect:true, canPrintOwnReceipts:false, balances: fixtureRows.map(({currency,dueMinor}) => ({currency,dueMinor,paidMinor:0,scheduledDueMinor:0,otherMinor:0})),
   invoices:[], agreements:[], receipts:[], schedules:[], history:[],
   targets:{ invoices:[{id:44,currency:"SAR"}], plans:[], openings:["USD"] },
 });
@@ -113,7 +113,7 @@ test("desk identity and balance are explicit, scoped representations", async () 
   assert.deepEqual(await okPrivate(await invoke("patient", "?projection=reception")), identity);
   assert.deepEqual(dataCalls, ["query"]);
   const money = await okPrivate(await invoke("patient", "?projection=reception-money"));
-  assert.deepEqual(money, { ...moneyFixture(), openVisitId:null, canCollect:true });
+  assert.deepEqual(money, { ...moneyFixture(), openVisitId:null });
   wrongOwner = true; assert.equal((await invoke("patient", "?projection=reception-money")).status, 500);
 });
 test("role, patient scope, money permission and malformed queries fail before data access", async () => {
@@ -183,6 +183,7 @@ test(process.env.RECEPTION_TEST_DOM ? "React DOM: reception page mounts bounded 
   const errors = [], paths = [], unexpected = [], payments = [];
   const fakeSession = 'exports.useSession = () => window.syntheticSession; exports.useSessionActions = () => ({session:window.syntheticSession,ready:true});';
   const doubles = {
+    "next/dynamic": "module.exports = () => () => null;",
     "@/components/PatientLedger": "exports.PatientLedger = () => null;",
     "@/components/SessionProvider": fakeSession,
     "./SessionProvider": fakeSession,
@@ -190,7 +191,7 @@ test(process.env.RECEPTION_TEST_DOM ? "React DOM: reception page mounts bounded 
     "./useMoneyAttempt": `exports.useMoneyAttempt = () => ({ready:true, attempt:null, consume(){},
       run:async req => { await fetch(req.url,{method:"POST", body:req.body}); return {kind:"confirmed", acknowledgment:{paymentId:1}}; } });`,
   };
-  const preserved = new Set(["react", "react/jsx-runtime", "./ReceptionWorkspace", "@/lib/checkout-visit-request",
+  const preserved = new Set(["next/dynamic", "react", "react/jsx-runtime", "./ReceptionWorkspace", "@/lib/checkout-visit-request",
     "@/components/SessionProvider", "@/lib/patient-appointments-contract"]);
   const browserBuild = await build({ ...common, format: "iife", platform: "browser",
     define: { "process.env.NODE_ENV": '"production"' },
@@ -269,7 +270,7 @@ test(process.env.RECEPTION_TEST_DOM ? "React DOM: reception page mounts bounded 
     await page.getByLabel("تقييد الدفعة").selectOption("invoice-44");
     await page.getByRole("button", {name:"تحصيل دفعة", exact:true}).click();
     await page.getByLabel("المبلغ", {exact:true}).fill("10");
-    await page.getByRole("button", {name:"سجّل الدفعة واطبع السند"}).click();
+    await page.getByRole("button", {name:"سجّل الدفعة", exact:true}).click();
     await page.getByRole("button", {name:"تحصيل دفعة", exact:true}).waitFor();
     assert.equal(payments.length, 1); assert.equal(payments[0].patientId, deskId);
     assert.equal(payments[0].invoiceId, "44"); assert.equal(payments[0].currency, "SAR");

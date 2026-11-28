@@ -690,6 +690,7 @@ function OwnedTodayVisitTab({
       <CollectPaymentModal
         patientId={patientId}
         patientName={patientName}
+        canPrintOwnReceipts={canPrintOwnReceipts}
         isOpen={canCollect && collectOpen && financialRead === "verified" && presetInvoice !== null}
         onClose={() => setCollectOpen(false)}
         onSuccess={() => {

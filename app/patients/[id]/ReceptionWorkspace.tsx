@@ -127,7 +127,7 @@ function PatientMoney({ patient, checkout, ledgerVersion, accountTab }: { accoun
           {money.targets.openings.map(currency => <option key={currency} value={`opening-${currency}`}>رصيد سابق · {CURRENCY_LABEL[currency]}</option>)}
         </select></label>
         <button className={action} disabled={!choice} onClick={() => setOpen(true)}>تحصيل دفعة</button>
-        <CollectPaymentModal patientId={patient.id} patientName={patient.fullName} isOpen={open}
+        <CollectPaymentModal patientId={patient.id} patientName={patient.fullName} isOpen={open} canPrintOwnReceipts={money.canPrintOwnReceipts}
           onClose={() => setOpen(false)} onSuccess={id => { setReceipt(id); refresh(); }}
           presetInvoice={invoice && { id: invoice.id, baseCurrency: invoice.currency }} presetPlanId={plan?.id}
           presetOpeningCurrency={opening} suggestedCurrency={plan?.currency} suggestedMinor={plan?.dueNowMinor} />

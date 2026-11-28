@@ -4,7 +4,7 @@ import { sessionPermissionVersion } from "./auth";
 import { financeAccessFor } from "./finance-permissions";
 import { findUserByUsername, type DbClient } from "./db";
 
-type CurrentSession = SessionPayload & { canCollectPayments?: boolean };
+type CurrentSession = SessionPayload & { canCollectPayments?: boolean; canPrintOwnReceipts?: boolean };
 
 async function currentSession(payload: SessionPayload | null, client?: DbClient): Promise<CurrentSession | null> {
   if (!payload?.credentialVersion) return null;
@@ -20,6 +20,7 @@ async function currentSession(payload: SessionPayload | null, client?: DbClient)
     && payload.permissionVersion !== sessionPermissionVersion(user.role, user.permissions?.financeAccess)) return null;
   return { ...payload, role: user.role, partyId: user.partyId,
     canCollectPayments: user.role === "reception" && user.permissions?.canCollectPayments === true,
+    canPrintOwnReceipts: user.role === "reception" && user.permissions?.canPrintOwnReceipts === true,
     financeAccess: user.role === "cashier" || user.role === "accountant"
       ? financeAccessFor(user.role, user.permissions?.financeAccess) : undefined };
 }
