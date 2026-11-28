@@ -14,7 +14,7 @@ import type { CheckoutVisitRequest } from "@/lib/checkout-visit-request";
 import { CLINIC_BASE_CURRENCY, CURRENCY_LABEL, formatMoney, type Currency } from "@/lib/money";
 
 type Card = { id: number; fullName: string; phone: string | null; patientNumber: string };
-type Money = Awaited<ReturnType<typeof readReceptionPatientAccount>> & { canCollect: boolean; openVisitId: number | null };
+type Money = Awaited<ReturnType<typeof readReceptionPatientAccount>> & { openVisitId: number | null };
 const action = "rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-bold";
 const panel = "space-y-3 rounded-2xl border border-slate-200 bg-white p-4";
 
@@ -110,9 +110,10 @@ function PatientMoney({ patient, checkout, ledgerVersion, accountTab }: { accoun
     <details><summary className="cursor-pointer font-bold">الدفعات والسندات ({money.receipts.length})</summary>
       {money.receipts.map(r=><p key={r.id}>{r.kind==="refund"?"رد مبلغ":"قبض"} · <bdi>{r.number}</bdi> · {r.createdAt.slice(0,10)} · {formatMoney(r.amountMinor,r.currency)}
         {r.canPrint && <> · <a className="underline" href={`/print/receipt/${r.id}?patientId=${patient.id}`} target="_blank" rel="noopener">طباعة السند</a></>}</p>)}</details>
+    {!money.canCollect && <p className="text-sm">يتطلب التحصيل والطباعة زيارة أو موعدًا للمريض اليوم، أو تكليفًا من الإدارة.</p>}
     {receipt && money.receipts.some(r=>r.id===receipt && r.canPrint) && <a role="status" className="block underline" target="_blank" rel="noopener"
       href={`/print/receipt/${receipt}?patientId=${patient.id}`}>تم التحصيل · طباعة سند القبض</a>}
-    {!accountTab && checkout === null && money.schedules.length > 0 && <PatientLedger patientId={patient.id} receptionSchedules onClinicalChange={refresh} />}
+    {!accountTab && checkout === null && money.schedules.length > 0 && <PatientLedger patientId={patient.id} receptionSchedules receptionCanCollect={money.canCollect} onClinicalChange={refresh} />}
     {checkout === "invalid" ? <p role="alert">رقم زيارة التحصيل غير صالح.</p> : typeof checkout === "number" ?
       <TodayVisitTab key={checkout} patientId={patient.id} patientName={patient.fullName} summary={null} visits={[]}
         base={CLINIC_BASE_CURRENCY} canCollect={money.canCollect} requestedCheckoutVisitId={checkout} currentVisitId={money.openVisitId}
@@ -184,6 +185,10 @@ export function ReceptionWorkspace({ id, checkout, accountTab, todayTab }: { tod
   }, []);
   const [ledgerVersion, setLedgerVersion] = useState(0);
   const [appointmentsVersion, setAppointmentsVersion] = useState(0);
+  function bookingChanged() {
+    setAppointmentsVersion(value => value + 1);
+    setLedgerVersion(value => value + 1);
+  }
   const response = useReceptionRead<Card>(id, "reception", version);
   const patient = response?.data;
   if (!patient) return <main className={panel}>{response?.error ? <>
@@ -209,9 +214,9 @@ export function ReceptionWorkspace({ id, checkout, accountTab, todayTab }: { tod
       : <a className={action} href={`/patients/${id}?tab=account`}>فتح فواتير المريض واتفاقاته</a>}
     <PatientAppointmentsPanel key={appointmentsVersion} patientId={id} />
     {checkout === null && !accountTab && <ReceptionPlannedVisits patient={patient} todayTab={todayTab} version={appointmentsVersion}
-      refresh={() => setAppointmentsVersion(value => value + 1)} />}
+      refresh={bookingChanged} />}
     <ExternalUpload id={id} />
     {booking && <QuickAppointmentModal patientId={id} patientName={patient.fullName} isOpen onClose={() => setBooking(false)}
-      onSuccess={() => { setBooking(false); setAppointmentsVersion(value => value + 1); }} />}
+      onSuccess={() => { setBooking(false); bookingChanged(); }} />}
   </main>;
 }

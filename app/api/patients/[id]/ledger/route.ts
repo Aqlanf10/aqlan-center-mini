@@ -54,6 +54,7 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
       ]);
       const openingAccess = openingBalanceAccess(session.role, settings["finance.reception_adds_opening_balance"] === "true");
       const legacy = {
+        canCollect: account.canCollect,
         legacyBalanceArrangements: arrangements.map(({ id, currency, cadence, installmentMinor, startingDueMinor, firstDueDate, progress }) =>
           ({ id, currency, cadence, installmentMinor, startingDueMinor, firstDueDate, progress, note: null })),
         legacyOpeningPositions: account.legacyOpeningPositions,

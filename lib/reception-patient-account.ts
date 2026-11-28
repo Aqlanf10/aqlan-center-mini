@@ -1,4 +1,5 @@
-import { CLINIC_TIME_ZONE, ledgerBalancesByCurrency, patientStatementSnapshot } from "./db";
+import { CLINIC_TIME_ZONE, getPool, ledgerBalancesByCurrency, patientStatementSnapshot } from "./db";
+import { receptionCollectionAllowed } from "./reception-collection-scope";
 import { planLedgerSummary } from "./plans";
 import { CURRENCIES, CLINIC_BASE_CURRENCY } from "./money";
 import { clinicDateString } from "./schedule";
@@ -7,8 +8,11 @@ import { clinicDateString } from "./schedule";
 // clinical items, photos, free text, staff names and drawer data off the wire.
 export async function readReceptionPatientAccount(id: number, username: string, includeInvoiceWorkspace = false) {
   const today = clinicDateString(new Date(), CLINIC_TIME_ZONE);
-  const { ledger, plans, planCurrencies, historicalAgreements, reception } =
-    await patientStatementSnapshot(id, today, { historicalAgreements: true, reception: true });
+  const [snapshot, canCollect] = await Promise.all([
+    patientStatementSnapshot(id, today, { historicalAgreements: true, reception: true }),
+    receptionCollectionAllowed(getPool(), id, username, CLINIC_TIME_ZONE).catch(() => false),
+  ]);
+  const { ledger, plans, planCurrencies, historicalAgreements, reception } = snapshot;
   if (!reception || !historicalAgreements) throw new Error("Incomplete account snapshot");
   if ([...ledger.invoices, ...ledger.payments, ...plans].some(row => row.patientId !== id))
     throw new Error("Unexpected account owner");
@@ -36,7 +40,7 @@ export async function readReceptionPatientAccount(id: number, username: string, 
       collectible:verified && p.status === "active" && (p.debtSource === "classic_installments" || p.debtSource === "approved_agreement" || (!p.invoiceFinancial && !p.approvedAgreement && p.installments.length > 0)) };
   });
   const receipts = ledger.payments.map(p => ({id:p.id, number:p.receiptNumber, currency:p.currency, amountMinor:p.amountMinor,
-    kind:p.kind, createdAt:p.createdAt, invoiceId:p.invoiceId, planId:p.planId, canPrint: p.createdBy === username}));
+    kind:p.kind, createdAt:p.createdAt, invoiceId:p.invoiceId, planId:p.planId, canPrint: canCollect && p.createdBy === username}));
   const protectedInvoices = new Set(reception.due.currencies.flatMap(row => row.sources.map(source => source.invoiceId)));
   const protectedOpenings = new Set(reception.due.currencies.flatMap(row => row.sources
     .filter(s => s.kind !== "legacy_opening").map(s => s.openingCurrency)));
@@ -57,10 +61,10 @@ export async function readReceptionPatientAccount(id: number, username: string, 
       items: items.map(({ id, description, quantity, unitPriceMinor, totalMinor }) => ({ id, description, quantity, unitPriceMinor, totalMinor })),
     })),
     payments: ledger.payments.map(({ id, createdBy, receiptNumber, invoiceId, planId, openingCurrency, kind, amountMinor, currency, exchangeRate, baseAmountMinor, method, createdAt, reversalOfId }) => ({
-      id, receiptNumber, invoiceId, planId, openingCurrency, kind, amountMinor, currency, exchangeRate, baseAmountMinor, method, createdAt, reversalOfId, note: null, canPrint: createdBy === username,
+      id, receiptNumber, invoiceId, planId, openingCurrency, kind, amountMinor, currency, exchangeRate, baseAmountMinor, method, createdAt, reversalOfId, note: null, canPrint: canCollect && createdBy === username,
     })),
     plans: plans.map(plan => ({ ...planLedgerSummary(plan), title: `اتفاق #${plan.id}` })),
     openings: openings.map(row => ({ ...row, patientId: id, note: null })),
   } : undefined;
-  return { id, balances, invoices, agreements, receipts, history, schedules, targets, openings, invoiceWorkspace, legacyOpeningPositions: reception.openings };
+  return { id, canCollect, balances, invoices, agreements, receipts, history, schedules, targets, openings, invoiceWorkspace, legacyOpeningPositions: reception.openings };
 }

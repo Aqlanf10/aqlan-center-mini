@@ -5,7 +5,6 @@ import { projectPlannedVisitRebooking } from "@/lib/planned-visit-projection";
 import { CLINIC_TIME_ZONE, getPool, listPatientPlannedVisits } from "@/lib/db";
 import { canAccessPatient, canViewPatientMoney } from "@/lib/patient-access";
 import { readReceptionPatientAccount } from "@/lib/reception-patient-account";
-import { canHandleMoney } from "@/lib/roles";
 import { patientAppointmentId } from "@/lib/patient-appointments-contract";
 
 interface DeskPatient { id: number; fullName: string; patientNumber: string; phone: string | null }
@@ -57,7 +56,7 @@ export async function receptionRead(request: Request, session: SessionPayload, r
     const patient = await activeVisit(id, clinicDateString(new Date(), CLINIC_TIME_ZONE));
     if (!patient) return missing();
     const account = await readReceptionPatientAccount(id, session.username);
-    return json({ ...account, openVisitId: patient.openVisitId, canCollect: canHandleMoney(session.role) });
+    return json({ ...account, openVisitId: patient.openVisitId });
   } catch {
     return json({ message: "تعذّر التحقق من بيانات المريض." }, 500);
   }

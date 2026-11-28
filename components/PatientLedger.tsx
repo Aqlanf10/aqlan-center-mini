@@ -116,6 +116,7 @@ interface Ledger {
   openings?: OpeningBalance[];
   /** (DAY1) من يضيف/يعدّل الرصيد السابق — من الخادم. */
   openingAccess?: { add: boolean; edit: boolean };
+  canCollect?: boolean;
   balance: Balance; baseCurrency: Currency; plans: PlanSummary[];
   /* (TD-05) أرصدة مستقلة لكل عملة — الرصيد المفرد القديم هو دلو العملة الأساسية. */
   balances?: Record<Currency, Balance>;
@@ -346,6 +347,7 @@ const ignoreDebtHold = () => {};
 
 interface PatientLedgerProps {
   receptionSchedules?: boolean;
+  receptionCanCollect?: boolean;
   patientId: number;
   /** Trusted calling visit context; independent entry leaves this undefined. */
   visitId?:number;
@@ -357,7 +359,7 @@ interface PatientLedgerProps {
   accountDetails?: ReactNode;
 }
 
-export function PatientLedger({ receptionSchedules, patientId, visitId, selectionContextKey = "", onClinicalChange, entryRequestKey = 0, onEntryRequestConsumed, onNavigationGuardChange, accountDetails }: PatientLedgerProps) {
+export function PatientLedger({ receptionSchedules, receptionCanCollect, patientId, visitId, selectionContextKey = "", onClinicalChange, entryRequestKey = 0, onEntryRequestConsumed, onNavigationGuardChange, accountDetails }: PatientLedgerProps) {
   const session = useSession();
   // A fresh patient/principal/permission owner cannot reuse another owner's read.
   const scope = JSON.stringify([patientId, session, visitId??null]);
@@ -438,7 +440,7 @@ export function PatientLedger({ receptionSchedules, patientId, visitId, selectio
   if (receptionSchedules) {
     const held = !!(recovery || moneyRecoveries.get(recoveryKey) || historicalRecoveries.get(recoveryKey)
       || revisionRecoveries.get(recoveryKey) || reconciliationRecovery);
-    return <DebtRepaymentPanel key={scope} patientId={patientId} refreshKey={patientId} financialRecovery={financialRecovery}
+    return <DebtRepaymentPanel key={scope} patientId={patientId} refreshKey={patientId} receptionCanCollect={receptionCanCollect} financialRecovery={financialRecovery}
       recovery={debtRecoveries.get(recoveryKey) ?? null} onRecoveryChange={changeDebtRecovery} onHold={ignoreDebtHold}
       enabled={session.role === "reception" && financialRecovery.ready && !held} onChanged={onClinicalChange ?? ignoreDebtHold} />;
   }
@@ -766,13 +768,13 @@ function PatientLedgerContent({ reconciliationRecovery, patientId, visitId, sele
           positions={ledger.legacyOpeningPositions} payments={ledger.payments} />
       ) : null}
 
-      {mode==="none"&&session&&canHandleMoney(session.role)?<DebtRepaymentPanel patientId={patientId} refreshKey={ledger}
+      {mode==="none"&&session&&canHandleMoney(session.role)?<DebtRepaymentPanel patientId={patientId} refreshKey={ledger} receptionCanCollect={ledger?.canCollect}
         financialRecovery={financialRecovery}
         recovery={debtRecovery} onRecoveryChange={onDebtRecoveryChange} onHold={holdDebt}
         enabled={financialRecovery.ready&&!moneyRecovery&&!historicalRecovery&&!historicalCorrecting&&!recovery&&!revisionRecovery&&correcting===null&&!!ledger&&!loading&&!error&&!busy&&mode==="none"} onChanged={()=>{void load();onClinicalChange?.();}}/>:null}
 
       {mode==="none"&&ledger&&!loading&&!error?<HistoricalDocuments patientId={patientId} refreshKey={ledger} enabled={!financialBlocked&&!busy&&!collectOpen&&correctingReceipt===null} onCorrect={document=>{if(!financialBlocked){setHistoricalCorrecting(document);setNotice(null);}}} />:null}
-      {moneyRecovery?<MoneyCommandRecovery command={moneyRecovery} onDone={(message,paymentId)=>{onMoneyRecoveryChange(null);setNotice(message);if(paymentId!==null)setLastReceiptId(paymentId);void load();notifyFinancialChange();}}/>:null}
+      {moneyRecovery && (session?.role !== "reception" || ledger?.canCollect === true)?<MoneyCommandRecovery command={moneyRecovery} onDone={(message,paymentId)=>{onMoneyRecoveryChange(null);setNotice(message);if(paymentId!==null)setLastReceiptId(paymentId);void load();notifyFinancialChange();}}/>:null}
       {admin&&(historicalRecovery||historicalCorrecting)?<HistoricalCorrection key={historicalRecovery?.documentId??historicalCorrecting!.id}
         original={historicalRecovery?.original??historicalCorrecting!} recovery={historicalRecovery} onRecoveryChange={onHistoricalRecoveryChange} financialRecovery={financialRecovery}
         onCancel={()=>setHistoricalCorrecting(null)} onDone={message=>{setHistoricalCorrecting(null);setNotice(message);void load();onClinicalChange?.();}}/>:null}
@@ -787,7 +789,7 @@ function PatientLedgerContent({ reconciliationRecovery, patientId, visitId, sele
         />
       ) : null}
 
-      {lastReceiptId ? (
+      {lastReceiptId && (session?.role !== "reception" || ledger?.payments.some(p => p.id === lastReceiptId && p.canPrint === true)) ? (
         <div className="mb-3 rounded-2xl border border-emerald-300 bg-emerald-50 p-3 text-center">
           <p className="mb-2 text-sm font-bold text-emerald-800">سُجّلت الدفعة.</p>
           <a href={`/print/receipt/${lastReceiptId}`} target="_blank" rel="noopener"
