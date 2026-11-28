@@ -25,6 +25,8 @@ beforeAll(async () => {
   await dropPublicSchema(target.testUrl.toString());
   await db.ensureSchema();
   expect((db.getPool() as unknown as { options: { max: number } }).options.max).toBe(1);
+  await db.getPool().query(`INSERT INTO users (username, display_name, password_hash, role, permissions)
+    VALUES ('installment-owner-test', 'Synthetic installment collector', 'unused', 'reception', '{"canCollectPayments":true}')`);
   await db.openShift({ openedBy: "installment-owner-test", opening: { YER: 0, SAR: 0, USD: 0 } });
   witness = new Client({ connectionString: target.testUrl.toString(), ssl: false });
   await witness.connect();

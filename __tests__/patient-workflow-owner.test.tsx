@@ -16,7 +16,7 @@ const runtime = vi.hoisted(() => ({
 // Stub leaf workspaces so this suite exercises the real page owner without
 // mounting unrelated clinical readers. The assessment banner remains real.
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }) }));
-vi.mock("@/components/SessionProvider", () => ({ useSession: () => runtime.session }));
+vi.mock("@/components/SessionProvider", () => ({ useSession: () => runtime.session, useSessionActions: () => ({ session: runtime.session, ready: true }) }));
 vi.mock("@/components/SettingsProvider", () => ({ useSetting: () => "" }));
 vi.mock("@/components/PatientLedger", () => ({ PatientLedger: "mock-ledger" }));
 vi.mock("@/components/LegacyHistory", () => ({ LegacyHistory: "mock-history" }));
@@ -302,6 +302,40 @@ describe("real patient page workflow owner", () => {
     expect(hasFile(view.render())).toBe(true);
     expect(urls(fetcher)).toEqual(["/api/patients/7", "/api/patients/7/workflow", "/api/patients/7/workflow"]);
     expect(urls(fetcher).some((url) => url.endsWith("/cases"))).toBe(false);
+  });
+
+  it("keeps daily and advanced orthodontic drafts mounted until their own navigation guard releases", async () => {
+    Object.defineProperty(window, "history", { value: {
+      replaceState: (_state: unknown, _title: string, url: URL) => { window.location.href = url.toString(); },
+    } });
+    seedFetch();
+    const view = mountPage(7, "?tab=ortho&orthoTab=sessions");
+    await flush();
+    const clickSwitch = () => {
+      const button = elements(view.render()).find(item => item.type === "button" && (
+        words(item.props.children as ReactNode) === "فتح ملف التقويم المتقدم" ||
+        words(item.props.children as ReactNode) === "العودة إلى الشدّات اليومية"
+      ));
+      expect(button).toBeDefined();
+      (button!.props.onClick as () => void)();
+    };
+    const register = child(view.render(), "mock-ortho").props.onNavigationGuardChange as (guard: () => boolean) => () => void;
+    const releaseDaily = register(() => false);
+    clickSwitch();
+    expect(window.location.search).toBe("?tab=ortho&orthoTab=sessions");
+    expect(child(view.render(), "mock-ortho")).toBeDefined();
+    releaseDaily();
+    clickSwitch();
+    expect(window.location.search).toBe("?tab=ortho&orthoTab=overview");
+    const editor = elements(view.render()).find(item => item.props.patientName === "Synthetic patient 7" && item.props.onNavigationGuardChange === register);
+    expect(editor?.props.patientId).toBe(7);
+    const releaseEditor = register(() => false);
+    clickSwitch();
+    expect(window.location.search).toBe("?tab=ortho&orthoTab=overview");
+    releaseEditor();
+    clickSwitch();
+    expect(window.location.search).toBe("?tab=ortho");
+    expect(child(view.render(), "mock-ortho")).toBeDefined();
   });
 
   it("retires a nonempty legacy banner on malformed refresh and rejects an older success", async () => {

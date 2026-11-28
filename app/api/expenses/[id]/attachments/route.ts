@@ -1,7 +1,8 @@
+import { canReadExpenseVoucher } from "@/lib/expense-voucher-access";
 import { NextResponse } from "next/server";
 import { getExpense, getSettings, listExpenseAttachments, recordAudit, recordExpenseAttachment } from "@/lib/db";
 import { putFile, storageStatus } from "@/lib/files";
-import { canHandleMoney, canViewMoney } from "@/lib/roles";
+import { canHandleMoney } from "@/lib/roles";
 import { DEFAULT_MAX_BYTES, validateUpload } from "@/lib/storage";
 import { requireSession } from "@/lib/session";
 import { bodyErrorResponse, readBoundedFormData } from "@/lib/http-body";
@@ -13,7 +14,7 @@ export const dynamic = "force-dynamic";
 /**
  * (P3-6) مرفقات سند الصرف — صورة الإيصال أو فاتورة المورّد.
  *
- * المال للإدارة والاستقبال وحدهما، فالمرفق كذلك. والملفّ يمرّ من الفحوص نفسها التي
+ * يتبع المرفق صلاحية سند الصرف الأب. والملفّ يمرّ من الفحوص نفسها التي
  * تمرّ منها الأشعة: نوعٌ مسموح وحجمٌ من الإعدادات وبصمة محتوى تطابق النوع المعلن.
  * والسجل append-only: المرفق شاهدٌ لا يُبدَّل.
  */
@@ -21,7 +22,7 @@ export const dynamic = "force-dynamic";
 const denied = () =>
   NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
 const forbidden = () =>
-  NextResponse.json({ message: "الصندوق والفواتير للإدارة والاستقبال." }, { status: 403 });
+  NextResponse.json({ message: "لا تملك صلاحية الوصول إلى سندات الصرف." }, { status: 403 });
 
 const expenseIdFrom = async (context: { params: Promise<{ id: string }> }) => {
   const { id } = await context.params;
@@ -32,11 +33,12 @@ const expenseIdFrom = async (context: { params: Promise<{ id: string }> }) => {
 export async function GET(_request: Request, context: { params: Promise<{ id: string }> }) {
   const session = await requireSession();
   if (!session) return denied();
-  if (!canViewMoney(session.role)) return forbidden();
+  if (!canReadExpenseVoucher(session)) return forbidden();
   const expenseId = await expenseIdFrom(context);
   if (!expenseId) return NextResponse.json({ message: "رقم السند غير صالح." }, { status: 400 });
   try {
-    return NextResponse.json({ attachments: await listExpenseAttachments(expenseId) });
+    return NextResponse.json({ attachments: await listExpenseAttachments(expenseId) },
+      { headers: { "Cache-Control": "private, no-store" } });
   } catch {
     return NextResponse.json({ message: "تعذّر تحميل المرفقات." }, { status: 500 });
   }
@@ -45,12 +47,12 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
 export async function POST(request: Request, context: { params: Promise<{ id: string }> }) {
   const session = await requireSession();
   if (!session) return denied();
-  if (!canHandleMoney(session.role)) return forbidden();
+  if (!canReadExpenseVoucher(session) || !canHandleMoney(session.role) || (session.role === "cashier" && !session.financeAccess?.createExpenses)) return forbidden();
   const expenseId = await expenseIdFrom(context);
   if (!expenseId) return NextResponse.json({ message: "رقم السند غير صالح." }, { status: 400 });
 
   const expense = await getExpense(expenseId).catch(() => null);
-  if (!expense) return NextResponse.json({ message: "سند الصرف غير موجود." }, { status: 404 });
+  if (!expense || !canReadExpenseVoucher(session, expense)) return NextResponse.json({ message: "سند الصرف غير موجود." }, { status: 404 });
 
   const storage = await storageStatus();
   if (!storage.ready) return NextResponse.json({ message: storage.message }, { status: 503 });

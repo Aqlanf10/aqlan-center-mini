@@ -1,0 +1,306 @@
+import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { afterAll, beforeAll, expect, it } from "vitest";
+import { chromium, type Browser, type Page } from "playwright";
+import { Client } from "pg";
+import { authedGet, authedMutation, baseUrl, harness, TEST_USERS } from "./_server";
+
+let h: Awaited<ReturnType<typeof harness>>, db: Client, browser: Browser, doctorId: number;
+beforeAll(async () => {
+  h = await harness();
+  const target = new URL(h.seeded.dbUrl);
+  expect(["127.0.0.1", "localhost", "[::1]"]).toContain(target.hostname);
+  expect(target.pathname).toBe("/aqlan_sec_http");
+  db = new Client({ connectionString: h.seeded.dbUrl, ssl: false });
+  await db.connect();
+  const doctor = (await db.query("SELECT role, party_id FROM users WHERE username=$1", [TEST_USERS.doctorA.username])).rows[0];
+  expect(doctor.role).toBe("doctor");
+  doctorId = doctor.party_id;
+  browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE || undefined });
+}, 120_000);
+afterAll(async () => { await browser?.close(); await db?.end(); });
+
+async function patientCases() {
+  const patient = (await db.query<{ id: number }>(`INSERT INTO patients(patient_number, full_name, primary_doctor_id)
+    VALUES ($1,'Synthetic clinical acceptance',$2) RETURNING id`, [`SYN-ORTHO-${randomUUID()}`, doctorId])).rows[0].id;
+  const [a, b] = (await db.query<{ id: number }>(`INSERT INTO ortho_cases
+    (patient_id,status,start_date,created_by,responsible_doctor_id)
+    VALUES ($1,'completed','2024-01-01',$2,$3),($1,'active','2025-01-01',$2,$3) RETURNING id`,
+  [patient, TEST_USERS.doctorA.username, doctorId])).rows.map(row => row.id);
+  return { patient, a, b };
+}
+
+async function doctorPage() {
+  const context = await browser.newContext({ serviceWorkers: "block", viewport: { width: 1280, height: 900 } });
+  const [name, ...value] = h.sessions.doctorA.cookie.split("=");
+  await context.addCookies([{ name, value: value.join("="), url: baseUrl }]);
+  await context.route("**/*", route => {
+    const url = new URL(route.request().url());
+    return url.origin === baseUrl || url.protocol === "blob:" ? route.continue() : route.abort();
+  });
+  return context.newPage();
+}
+
+const patientUrl = (patient: number, tab: string) => `${baseUrl}/patients/${patient}?tab=treatment&sub=ortho&orthoTab=${tab}`;
+const workspacePath = (patient: number, caseId: number) => `/api/ortho/workspace/${patient}?orthoCaseId=${caseId}`;
+const complaint = (page: Page) => page.getByPlaceholder(/سبب الزيارة بكلمات المريض|Patient chief complaint/);
+const switcher = (page: Page) => page.getByTestId("ortho-case-switcher");
+
+async function savedEdit(page: Page, patient: number, caseId: number, action: () => Promise<void>) {
+  const [response] = await Promise.all([
+    page.waitForResponse(r => r.request().method() === "PUT" && r.url() === baseUrl + workspacePath(patient, caseId)),
+    action(),
+  ]);
+  expect(response.status(), await response.text()).toBe(200);
+  const { workspace } = await response.json();
+  expect(workspace).toMatchObject({ patientId: patient, orthoCaseId: caseId });
+  return workspace;
+}
+
+it("saves both cases as their treating doctor and reopens their distinct histories", async () => {
+  const { patient, a, b } = await patientCases(), page = await doctorPage();
+  try {
+    await page.goto(patientUrl(patient, "questionnaire"));
+    await complaint(page).waitFor();
+    expect(await switcher(page).inputValue()).toBe(String(b));
+    await savedEdit(page, patient, b, () => complaint(page).fill("Synthetic history B"));
+    await switcher(page).selectOption(String(a));
+    await expect.poll(() => complaint(page).inputValue()).toBe("");
+    await savedEdit(page, patient, a, () => complaint(page).fill("Synthetic history A"));
+    await switcher(page).selectOption(String(b));
+    await expect.poll(() => complaint(page).inputValue()).toBe("Synthetic history B");
+    await page.reload();
+    await expect.poll(() => complaint(page).inputValue()).toBe("Synthetic history B");
+    await switcher(page).selectOption(String(a));
+    await expect.poll(() => complaint(page).inputValue()).toBe("Synthetic history A");
+    for (const [caseId, chiefComplaint] of [[a, "Synthetic history A"], [b, "Synthetic history B"]] as const) {
+      const read = await authedGet(workspacePath(patient, caseId), h.sessions.doctorA);
+      expect(read.status).toBe(200);
+      expect((await read.json()).workspace).toMatchObject({ orthoCaseId: caseId, revision: 1, questionnaire: { chiefComplaint } });
+    }
+  } finally { await page.context().close(); }
+}, 90_000);
+
+it("preserves a case's saved media while optional documents are delayed and its questionnaire is edited", async () => {
+  const { patient, b } = await patientCases(), page = await doctorPage();
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  try {
+    const photo = await uploadPhoto(page, patient, b, "Existing delayed image", "#6890aa");
+    const media = { id: `doc-${photo.id}`, originalUrl: `/api/documents/${photo.id}`, orthoCaseId: b,
+      title: photo.title, mediaKind: "photo", editorState: { annotations: [{ id: "old-point", type: "point", x1: 0.3, y1: 0.4 }] } };
+    const seeded = await authedMutation(workspacePath(patient, b), h.sessions.doctorA, "PUT", JSON.stringify({
+      expectedRevision: 0, workspace: { orthoCaseId: b, orthoCoreCase: { media: [media] } },
+    }));
+    expect(seeded.status).toBe(200);
+    const docPath = `/api/patients/${patient}/documents`;
+    await page.route(url => url.pathname === docPath, async route => {
+      await gate; await route.continue().catch(() => {});
+    });
+    await Promise.all([
+      page.waitForRequest(request => request.method() === "GET" && new URL(request.url()).pathname === docPath),
+      page.goto(patientUrl(patient, "questionnaire"), { waitUntil: "domcontentloaded" }),
+    ]);
+    const saved = await savedEdit(page, patient, b, () => complaint(page).fill("Edited before documents arrived"));
+    expect(saved.orthoCoreCase.media).toEqual(expect.arrayContaining([expect.objectContaining({ id: media.id, editorState: media.editorState })]));
+    const listed = page.waitForResponse(r => new URL(r.url()).pathname === docPath);
+    release();
+    expect((await listed).status()).toBe(200);
+    await page.reload();
+    await expect.poll(() => complaint(page).inputValue()).toBe("Edited before documents arrived");
+    const persisted = await authedGet(workspacePath(patient, b), h.sessions.doctorA);
+    expect((await persisted.json()).workspace.orthoCoreCase.media[0].editorState).toEqual(media.editorState);
+  } finally { release(); await page.context().close(); }
+}, 90_000);
+
+async function uploadPhoto(page: Page, patient: number, caseId: number, title: string, color: string) {
+  const encoded = await page.evaluate(color => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 96; canvas.height = 64;
+    const ctx = canvas.getContext("2d")!;
+    ctx.fillStyle = color; ctx.fillRect(0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL("image/png").split(",")[1];
+  }, color);
+  const bytes = Buffer.from(encoded, "base64");
+  const upload = await page.request.post(`${baseUrl}/api/patients/${patient}/documents`, {
+    headers: { Origin: baseUrl },
+    multipart: { file: { name: title + ".png", mimeType: "image/png", buffer: bytes },
+      kind: "photo", title, takenOn: "2024-01-02", orthoCaseId: String(caseId), photoStage: "initial", photoView: "intraoral_frontal" },
+  });
+  expect(upload.status(), await upload.text()).toBe(201);
+  const { id } = await upload.json();
+  expect(Number.isSafeInteger(id)).toBe(true);
+  return { id: id as number, bytes, title };
+}
+
+function originalEditor(page: Page, title: string) {
+  return page.getByRole("heading", { name: title, exact: true }).locator("../..").getByRole("button", { name: "تحرير وتعليق", exact: true });
+}
+
+it("edits photos in both cases and reopens each original with its own crop and annotation", async () => {
+  const { patient, a, b } = await patientCases(), page = await doctorPage();
+  try {
+    const older = await uploadPhoto(page, patient, a, "Historical photo A", "#a42f39");
+    const current = await uploadPhoto(page, patient, b, "Current photo B", "#32549d");
+    const cases = [
+      { caseId: a, photo: older, otherTitle: current.title, ratio: "1:1", size: [64, 64], annotation: { type: "point" } },
+      { caseId: b, photo: current, otherTitle: older.title, ratio: "4:3", size: [85, 64], annotation: { type: "text", text: "Only B" } },
+    ] as const;
+    const canvas = page.locator("canvas:visible");
+    const dimensions = () => canvas.evaluate(el => [(el as HTMLCanvasElement).width, (el as HTMLCanvasElement).height]);
+    const pixels = () => canvas.evaluate(el => (el as HTMLCanvasElement).toDataURL());
+    const editedPixels = new Map<number, string>();
+    await page.goto(patientUrl(patient, "media"), { waitUntil: "domcontentloaded" });
+
+    for (const { caseId, photo, otherTitle, ratio, size, annotation } of cases) {
+      await switcher(page).selectOption(String(caseId));
+      await originalEditor(page, photo.title).click();
+      expect(await originalEditor(page, otherTitle).count()).toBe(0);
+      await expect.poll(dimensions).toEqual([96, 64]);
+      await page.getByRole("button", { name: ratio, exact: true }).click();
+      await expect.poll(dimensions).toEqual(size);
+      const cropped = await pixels();
+      if (annotation.type === "point") {
+        await page.getByRole("button", { name: "نقطة", exact: true }).click();
+      } else {
+        await page.getByRole("button", { name: "نص", exact: true }).click();
+        await page.getByPlaceholder("نص التعليق...").fill(annotation.text);
+      }
+      await canvas.click();
+      await page.getByRole("button", { name: /مسح جميع التعليقات \(1\)/ }).waitFor();
+      await expect.poll(pixels).not.toBe(cropped);
+      editedPixels.set(caseId, await pixels());
+      const saved = await savedEdit(page, patient, caseId, () => page.getByRole("button", { name: "حفظ كنسخة مشتقة", exact: true }).click());
+      const derivative = saved.orthoCoreCase.media.find((entry: { parentMediaId?: string }) => entry.parentMediaId === `doc-${photo.id}`);
+      expect(derivative).toBeDefined();
+      const derivedId = Number(new URL(derivative.originalUrl, baseUrl).pathname.split("/").pop());
+      expect((await db.query("SELECT patient_id, ortho_case_id, parent_document_id FROM patient_documents WHERE id=$1", [derivedId])).rows)
+        .toEqual([{ patient_id: patient, ortho_case_id: caseId, parent_document_id: photo.id }]);
+      expect(await (await page.request.get(`${baseUrl}/api/documents/${photo.id}`)).body()).toEqual(photo.bytes);
+      const derivedDimensions = await page.evaluate(async url => {
+        const image = new Image(); image.src = url; await image.decode(); return [image.naturalWidth, image.naturalHeight];
+      }, derivative.originalUrl as string);
+      expect(derivedDimensions).toEqual(size);
+    }
+
+    for (const { caseId, photo, otherTitle, size, ratio, annotation } of cases) {
+      await page.reload();
+      await switcher(page).selectOption(String(caseId));
+      await originalEditor(page, photo.title).click();
+      expect(await originalEditor(page, otherTitle).count()).toBe(0);
+      await expect.poll(dimensions).toEqual(size);
+      await page.getByRole("button", { name: /مسح جميع التعليقات \(1\)/ }).waitFor();
+      await expect.poll(pixels).toBe(editedPixels.get(caseId));
+      const response = await authedGet(workspacePath(patient, caseId), h.sessions.doctorA);
+      expect(response.status).toBe(200);
+      const { workspace } = await response.json();
+      expect(workspace.revision).toBe(1);
+      const media = workspace.orthoCoreCase.media as Array<{ id: string; orthoCaseId: number; parentMediaId?: string }>;
+      expect(media).toHaveLength(2);
+      expect(media.every(item => item.orthoCaseId === caseId)).toBe(true);
+      expect(media.find(item => item.id === `doc-${photo.id}`)).toMatchObject({
+        editorState: { cropRatio: ratio, annotations: [expect.objectContaining(annotation)] },
+      });
+      expect(media.find(item => item.parentMediaId === `doc-${photo.id}`)).toBeDefined();
+    }
+  } finally { await page.context().close(); }
+}, 90_000);
+
+it("downloads and inspects zero-photo and one-old-photo presentations for the chosen case", async () => {
+  const { patient, a, b } = await patientCases(), page = await doctorPage();
+  try {
+    const selected = await uploadPhoto(page, patient, a, "Old photo to include", "#922921");
+    await uploadPhoto(page, patient, a, "Old photo to exclude", "#777922");
+    const foreign = await uploadPhoto(page, patient, b, "Other case photo", "#14346b");
+    await page.goto(patientUrl(patient, "reports"), { waitUntil: "domcontentloaded" });
+    await switcher(page).selectOption(String(a));
+    const picture = page.getByRole("button").filter({ has: page.getByRole("img", { name: selected.title, exact: true }) });
+    await picture.waitFor();
+    expect(await page.getByRole("img", { name: foreign.title, exact: true }).count()).toBe(0);
+    const selectAll = page.getByRole("button", { name: "تحديد الكل", exact: true });
+    await selectAll.click();
+    await page.getByRole("button", { name: "تحديد/إلغاء الكل", exact: true }).click();
+    await selectAll.waitFor();
+    const exportFile = async (ids: string[]) => {
+      const [download, response] = await Promise.all([
+        page.waitForEvent("download"),
+        page.waitForResponse(r => r.request().method() === "POST" && new URL(r.url()).pathname === `/api/ortho/presentation/${patient}`),
+        page.getByRole("button", { name: /تصدير عرض حالة \(\.pptx\)/ }).click(),
+      ]);
+      expect(response.status()).toBe(200);
+      expect(response.request().postDataJSON()).toMatchObject({ orthoCaseId: a, selectedMediaIds: ids });
+      expect(download.suggestedFilename()).toMatch(/\.pptx$/);
+      const file = (await download.path())!;
+      const members = execFileSync("unzip", ["-Z1", file], { encoding: "utf8" }).trim().split("\n");
+      const slides = members.filter(name => /^ppt\/slides\/slide\d+\.xml$/.test(name));
+      expect(slides.length).toBeGreaterThan(0);
+      const slidesXml = execFileSync("unzip", ["-p", file, "ppt/slides/slide*.xml"], { encoding: "utf8" });
+      const media = members.filter(name => name.startsWith("ppt/media/"));
+      const slideRels = execFileSync("unzip", ["-p", file, "ppt/slides/_rels/slide*.xml.rels"], { encoding: "utf8" });
+      const targets = [...slideRels.matchAll(/Target="(\.\.\/media\/[^"]+)"/g)].map(match => match[1].replace("../", "ppt/"));
+      expect([...new Set(targets)].sort()).toEqual(media.slice().sort());
+      expect(slidesXml.includes("<p:pic>")).toBe(ids.length > 0);
+      expect(media).toHaveLength(ids.length);
+      if (ids.length) expect(execFileSync("unzip", ["-p", file, media[0]])).toEqual(selected.bytes);
+    };
+    await exportFile([]);
+    await picture.click();
+    await exportFile([`doc-${selected.id}`]);
+  } finally { await page.context().close(); }
+}, 90_000);
+
+it("records today's adjustment and books the current doctor's return without moving past invoice or commission attribution", async () => {
+  const { patient, b } = await patientCases(), page = await doctorPage();
+  const performer = (await db.query<{ id: number }>(`INSERT INTO parties(name,kind,commission_percent)
+    VALUES ('Synthetic historical performer','doctor',30) RETURNING id`)).rows[0].id;
+  expect(performer).not.toBe(doctorId);
+  const invoice = (await db.query<{ id: number }>(`INSERT INTO invoices(invoice_number,patient_id,total_minor,created_at)
+    VALUES ($1,$2,10000,'2024-03-10T07:00:00Z') RETURNING id`, [`SYN-HIST-${randomUUID()}`, patient])).rows[0].id;
+  await db.query(`INSERT INTO invoice_items(invoice_id,description,quantity,unit_price_minor,total_minor,doctor_id)
+    VALUES ($1,'Historical orthodontic procedure',1,10000,10000,$2)`, [invoice, performer]);
+  const shift = (await db.query<{ id: number }>(`INSERT INTO cashier_shifts
+    (opened_by,status,opened_at,closed_by,closed_at,counted_yer,counted_sar,counted_usd)
+    VALUES ('synthetic','closed','2024-03-10T06:00:00Z','synthetic','2024-03-10T18:00:00Z',10000,0,0) RETURNING id`)).rows[0].id;
+  await db.query(`INSERT INTO payments(receipt_number,patient_id,invoice_id,shift_id,kind,amount_minor,currency,
+    exchange_rate,base_amount_minor,base_currency,method,created_by,created_at)
+    VALUES ($1,$2,$3,$4,'payment',10000,'YER',1,10000,'YER','cash','synthetic','2024-03-10T12:00:00Z')`,
+  [`SYN-PAID-${randomUUID()}`, patient, invoice, shift]);
+  const historical = async () => {
+    const response = await authedGet(`/api/finance/commissions?detail=1&doctorId=${performer}&from=2024-03-10&to=2024-03-10`, h.sessions.admin);
+    expect(response.status).toBe(200);
+    const { lines } = await response.json();
+    return { lines: lines.filter((line: { invoiceId: number }) => line.invoiceId === invoice),
+      item: (await db.query("SELECT to_jsonb(i) AS row FROM invoice_items i WHERE invoice_id=$1", [invoice])).rows[0].row };
+  };
+  try {
+    const before = await historical();
+    expect(before.item.doctor_id).toBe(performer);
+    expect(before.lines).toEqual([expect.objectContaining({ doctorId: performer, amountMinor: 10000, percent: 30 })]);
+    await page.goto(patientUrl(patient, "sessions"));
+    await page.getByRole("button", { name: "⚡ سجّل شدّة وجلسة جديدة الآن", exact: true }).click();
+    await page.getByRole("textbox", { name: "ما نُفّذ في الشدّة", exact: true }).fill("Synthetic daily adjustment");
+    const [adjustment] = await Promise.all([
+      page.waitForResponse(r => r.request().method() === "POST" && r.url() === `${baseUrl}/api/ortho/${b}`),
+      page.getByRole("button", { name: "احفظ الشدّة والصور", exact: true }).click(),
+    ]);
+    expect(adjustment.status(), await adjustment.text()).toBe(201);
+    const { id } = await adjustment.json();
+    expect((await db.query("SELECT case_id, recorded_by, done FROM ortho_adjustments WHERE id=$1", [id])).rows)
+      .toEqual([{ case_id: b, recorded_by: TEST_USERS.doctorA.username, done: "Synthetic daily adjustment" }]);
+    // Another clinician takes responsibility after the adjustment, before the booking preview opens.
+    const current = (await db.query<{ party_id: number }>("SELECT party_id FROM users WHERE username=$1", [TEST_USERS.doctorB.username])).rows[0].party_id;
+    expect(new Set([doctorId, current, performer]).size).toBe(3);
+    expect((await db.query("UPDATE ortho_cases SET responsible_doctor_id=$1 WHERE id=$2 AND responsible_doctor_id=$3", [current, b, doctorId])).rowCount).toBe(1);
+    await page.getByRole("button", { name: /حجز الموعد المقترح الآن/ }).click();
+    const [booking] = await Promise.all([
+      page.waitForResponse(r => r.request().method() === "POST" && r.url() === baseUrl + "/api/appointments"),
+      page.getByRole("button", { name: "أكّد الحجز", exact: true }).click(),
+    ]);
+    expect(booking.status(), await booking.text()).toBe(201);
+    expect(booking.request().postDataJSON().orthoReturn).toMatchObject({ caseId: b, adjustmentId: id, fingerprint: expect.any(String) });
+    await page.getByText("تم حجز الجلسة القادمة بنجاح", { exact: true }).waitFor();
+    expect((await db.query("SELECT doctor_id, appointment_type FROM appointments WHERE patient_id=$1", [patient])).rows)
+      .toEqual([{ doctor_id: current, appointment_type: "follow_up" }]);
+    expect(await historical()).toEqual(before);
+  } finally { await page.context().close(); }
+}, 90_000);

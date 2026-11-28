@@ -1,11 +1,19 @@
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { Client } from "pg";
-import { authedMutation, harness } from "./_server";
+import { authedMutation, harness, loginStaff } from "./_server";
 
 let h: Awaited<ReturnType<typeof harness>>;
 let db: Client;
+let reader: Awaited<ReturnType<typeof loginStaff>>;
 beforeAll(async () => {
   h = await harness();
+  const username = "desk-read-" + crypto.randomUUID().slice(0, 12);
+  const password = "Synthetic!Reader1";
+  const created = await authedMutation("/api/users", h.sessions.admin, "POST", JSON.stringify({
+    username, password, displayName: "Synthetic reception reader", role: "reception",
+  }));
+  expect(created.status, await created.clone().text()).toBe(201);
+  reader = await loginStaff(username, password);
   db = new Client({ connectionString: h.seeded.dbUrl, ssl: false });
   await db.connect();
   await db.query(`INSERT INTO cashier_shifts (opened_by, opening_yer, opening_sar, opening_usd)
@@ -66,6 +74,9 @@ it.each(["account", "invoice", "plan", "direct-plan"])("preserves same-key paral
   const requestBody = body(f.patientId, door === "invoice" ? { invoiceId: f.invoiceId } : door === "plan" ? { planId: f.planId } : {});
   const key = { "Idempotency-Key": `synthetic-key-${f.patientId}` };
   const send = (headers: Record<string, string> = key, payload = requestBody) => authedMutation(path, h.sessions.reception, "POST", payload, headers);
+  const beforeRefused = await financialSnapshot();
+  expect((await authedMutation(path, reader, "POST", requestBody, key)).status).toBe(403);
+  expect(await financialSnapshot()).toEqual(beforeRefused);
   const responses = await Promise.all([send(), send(), send()]);
   expect(responses.map(response => response.status).sort()).toEqual([200, 200, 201]);
   type Receipt = { id: number; receiptNumber: string };

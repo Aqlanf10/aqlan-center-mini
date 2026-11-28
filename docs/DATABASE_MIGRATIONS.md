@@ -620,3 +620,11 @@ Application shade edits commit their audit record in the same transaction and
 use the previously observed specification to reject stale writes. Rollback of
 application code must not delete the new column or migration registry history.
 Exact-head CI and Staging verification remain required before Production rollout.
+
+### 0140 — Orthodontic clinical workspaces
+
+`0140_ortho_clinical_workspaces.sql` adds case-scoped orthodontic workspaces, their immutable revision history, and the optional parent-document reference. The numbered runner and runtime register the same SQL bytes. The previous staging application can run against the additive schema while the new tables and revision records remain available for recovery.
+
+### 0145 — Preserve the category of invoiced services
+
+`0145_invoiced_service_category_guard.sql` prevents changing a service's category after an invoice item references it. The database enforces the restriction for both the candidate and the previous staging application. Services without invoice items can still change category. To use a different category for future work, create a separate catalog service. The numbered runner and runtime register the same SQL bytes.

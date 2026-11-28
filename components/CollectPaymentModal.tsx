@@ -55,6 +55,7 @@ export function CollectPaymentModal({
   isOpen,
   onClose,
   onSuccess,
+  canPrintOwnReceipts = true,
   suggestedMinor = null,
   suggestedCurrency = null,
   contextLabel = null,
@@ -68,6 +69,7 @@ export function CollectPaymentModal({
   patientId: number;
   patientName: string;
   isOpen: boolean;
+  canPrintOwnReceipts?: boolean;
   onClose: () => void;
   onSuccess: (paymentId: number) => void;
   /** مبلغٌ مقترح — قسطٌ مستحق أو استحقاق اليوم. */
@@ -372,7 +374,7 @@ export function CollectPaymentModal({
           disabled={!money.ready || !formReady || busy || money.attempt !== null || !amount.trim() || missingForeignTarget}
           className="w-full rounded-xl bg-brand-orange py-2.5 text-sm font-extrabold text-white disabled:opacity-50"
         >
-          {busy ? "جارٍ التسجيل…" : "سجّل الدفعة واطبع السند"}
+          {busy ? "جارٍ التسجيل…" : canPrintOwnReceipts ? "سجّل الدفعة واطبع السند" : "سجّل الدفعة"}
         </button>
       </section>
     </div>

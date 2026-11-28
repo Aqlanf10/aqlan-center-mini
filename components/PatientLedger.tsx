@@ -84,7 +84,7 @@ interface Invoice {
   baseCurrency: Currency;
 }
 interface Payment {
-  id: number; receiptNumber: string; invoiceId: number | null; kind: "payment" | "refund";
+  id: number; canPrint?: boolean; receiptNumber: string; invoiceId: number | null; kind: "payment" | "refund";
   amountMinor: number; currency: Currency; exchangeRate: number; baseAmountMinor: number;
   method: string; note: string | null; createdAt: string;
   planId?: number | null; openingCurrency?: Currency | null;
@@ -116,6 +116,8 @@ interface Ledger {
   openings?: OpeningBalance[];
   /** (DAY1) من يضيف/يعدّل الرصيد السابق — من الخادم. */
   openingAccess?: { add: boolean; edit: boolean };
+  canCollect?: boolean;
+  canPrintOwnReceipts?: boolean;
   balance: Balance; baseCurrency: Currency; plans: PlanSummary[];
   /* (TD-05) أرصدة مستقلة لكل عملة — الرصيد المفرد القديم هو دلو العملة الأساسية. */
   balances?: Record<Currency, Balance>;
@@ -342,7 +344,13 @@ function restoreInvoiceCommand(command: FinancialCommand, patientId: number): In
   return { ...(value as unknown as InvoiceCommandState), outcome: "uncertain", editing: false };
 }
 
+const ignoreDebtHold = () => {};
+
 interface PatientLedgerProps {
+  receptionSchedules?: boolean;
+  receptionCanCollect?: boolean;
+  receptionCanPrintOwnReceipts?: boolean;
+  bookingVersion?: number;
   patientId: number;
   /** Trusted calling visit context; independent entry leaves this undefined. */
   visitId?:number;
@@ -354,7 +362,7 @@ interface PatientLedgerProps {
   accountDetails?: ReactNode;
 }
 
-export function PatientLedger({ patientId, visitId, selectionContextKey = "", onClinicalChange, entryRequestKey = 0, onEntryRequestConsumed, onNavigationGuardChange, accountDetails }: PatientLedgerProps) {
+export function PatientLedger({ receptionSchedules, receptionCanCollect, receptionCanPrintOwnReceipts, bookingVersion, patientId, visitId, selectionContextKey = "", onClinicalChange, entryRequestKey = 0, onEntryRequestConsumed, onNavigationGuardChange, accountDetails }: PatientLedgerProps) {
   const session = useSession();
   // A fresh patient/principal/permission owner cannot reuse another owner's read.
   const scope = JSON.stringify([patientId, session, visitId??null]);
@@ -428,7 +436,18 @@ export function PatientLedger({ patientId, visitId, selectionContextKey = "", on
   const recovery = recoveries.get(recoveryKey) ?? null;
   const reconciliationRecovery = reconciliationRecoveries.get(recoveryKey) ?? null;
   if (!session) return <p role="status" className="p-4 text-sm text-slate-500">غير مصرّح لك بعرض حساب المريض.</p>;
-  return <PatientLedgerContent key={scope} reconciliationRecovery={reconciliationRecovery} patientId={patientId} visitId={visitId} selectionContextKey={selectionContextKey} onClinicalChange={onClinicalChange} entryRequestKey={entryRequestKey} onEntryRequestConsumed={onEntryRequestConsumed} onNavigationGuardChange={onNavigationGuardChange}
+  const changeDebtRecovery = (command: DebtRepaymentCommand | null) =>{
+      if(recoveryLifetime.current.owner!==recoveryOwner||!recoveryLifetime.current.active)return;
+      setDebtRecoveries(current=>{const next=new Map(current);if(command)next.set(recoveryKey,command);else next.delete(recoveryKey);return next;});
+  };
+  if (receptionSchedules) {
+    const held = !!(recovery || moneyRecoveries.get(recoveryKey) || historicalRecoveries.get(recoveryKey)
+      || revisionRecoveries.get(recoveryKey) || reconciliationRecovery);
+    return <DebtRepaymentPanel key={scope} patientId={patientId} refreshKey={patientId} receptionCanCollect={receptionCanCollect} receptionCanPrintOwnReceipts={receptionCanPrintOwnReceipts} financialRecovery={financialRecovery}
+      recovery={debtRecoveries.get(recoveryKey) ?? null} onRecoveryChange={changeDebtRecovery} onHold={ignoreDebtHold}
+      enabled={session.role === "reception" && financialRecovery.ready && !held} onChanged={onClinicalChange ?? ignoreDebtHold} />;
+  }
+  return <PatientLedgerContent key={scope} bookingVersion={bookingVersion} reconciliationRecovery={reconciliationRecovery} patientId={patientId} visitId={visitId} selectionContextKey={selectionContextKey} onClinicalChange={onClinicalChange} entryRequestKey={entryRequestKey} onEntryRequestConsumed={onEntryRequestConsumed} onNavigationGuardChange={onNavigationGuardChange}
     accountDetails={accountDetails} financialRecovery={financialRecovery} restoredCommandKey={restoredCommandKey}
     debtRecovery={debtRecoveries.get(recoveryKey)??null}
     moneyRecovery={moneyRecoveries.get(recoveryKey)??null} onMoneyRecoveryChange={command=>{
@@ -445,10 +464,7 @@ export function PatientLedger({ patientId, visitId, selectionContextKey = "", on
       if(recoveryLifetime.current.owner!==recoveryOwner||!recoveryLifetime.current.active)return;
       setRevisionRecoveries(current=>{const next=new Map(current);if(command)next.set(recoveryKey,command);else next.delete(recoveryKey);return next;});
     }}
-    onDebtRecoveryChange={command=>{
-      if(recoveryLifetime.current.owner!==recoveryOwner||!recoveryLifetime.current.active)return;
-      setDebtRecoveries(current=>{const next=new Map(current);if(command)next.set(recoveryKey,command);else next.delete(recoveryKey);return next;});
-    }}
+    onDebtRecoveryChange={changeDebtRecovery}
     recovery={recovery?.patientId === patientId && recovery.principal === principal ? recovery.command : null}
     onRecoveryChange={command => {
       if (recoveryLifetime.current.owner !== recoveryOwner || !recoveryLifetime.current.active) return;
@@ -456,7 +472,7 @@ export function PatientLedger({ patientId, visitId, selectionContextKey = "", on
     }} />;
 }
 
-function PatientLedgerContent({ reconciliationRecovery, patientId, visitId, selectionContextKey = "", onClinicalChange, entryRequestKey = 0, onEntryRequestConsumed, onNavigationGuardChange, recovery, onRecoveryChange, debtRecovery,onDebtRecoveryChange,revisionRecovery,onRevisionRecoveryChange,historicalRecovery,onHistoricalRecoveryChange,moneyRecovery,onMoneyRecoveryChange,accountDetails,financialRecovery,restoredCommandKey }: PatientLedgerProps & { reconciliationRecovery: ReconciliationDraft | null; recovery: InvoiceCommandState | null; onRecoveryChange: (command: InvoiceCommandState | null) => void;debtRecovery:DebtRepaymentCommand|null;onDebtRecoveryChange:(command:DebtRepaymentCommand|null)=>void;financialRecovery:FinancialRecoveryControl;restoredCommandKey:string;moneyRecovery:DurableMoneyCommand|null;onMoneyRecoveryChange:(command:DurableMoneyCommand|null)=>void;historicalRecovery:HistoricalCorrectionCommand|null;onHistoricalRecoveryChange:(command:HistoricalCorrectionCommand|null)=>void;revisionRecovery:InvoiceRevisionCommand|null;onRevisionRecoveryChange:(command:InvoiceRevisionCommand|null)=>void }) {
+function PatientLedgerContent({ reconciliationRecovery, bookingVersion, patientId, visitId, selectionContextKey = "", onClinicalChange, entryRequestKey = 0, onEntryRequestConsumed, onNavigationGuardChange, recovery, onRecoveryChange, debtRecovery,onDebtRecoveryChange,revisionRecovery,onRevisionRecoveryChange,historicalRecovery,onHistoricalRecoveryChange,moneyRecovery,onMoneyRecoveryChange,accountDetails,financialRecovery,restoredCommandKey }: PatientLedgerProps & { reconciliationRecovery: ReconciliationDraft | null; recovery: InvoiceCommandState | null; onRecoveryChange: (command: InvoiceCommandState | null) => void;debtRecovery:DebtRepaymentCommand|null;onDebtRecoveryChange:(command:DebtRepaymentCommand|null)=>void;financialRecovery:FinancialRecoveryControl;restoredCommandKey:string;moneyRecovery:DurableMoneyCommand|null;onMoneyRecoveryChange:(command:DurableMoneyCommand|null)=>void;historicalRecovery:HistoricalCorrectionCommand|null;onHistoricalRecoveryChange:(command:HistoricalCorrectionCommand|null)=>void;revisionRecovery:InvoiceRevisionCommand|null;onRevisionRecoveryChange:(command:InvoiceRevisionCommand|null)=>void }) {
   // (TD-05) الأساس دستوري من الكود.
   const fallbackBase: Currency = CLINIC_BASE_CURRENCY;
 
@@ -547,7 +563,7 @@ function PatientLedgerContent({ reconciliationRecovery, patientId, visitId, sele
         const nextServices: unknown = await response.json();
         if (current() && Array.isArray(nextServices)) setServices(nextServices);
       }).catch(() => {});
-      const ledgerResponse = await fetch(`/api/patients/${patientId}/ledger`, { cache: "no-store", signal: controller.signal });
+      const ledgerResponse = await fetch(`/api/patients/${patientId}/ledger${session?.role === "reception" ? "?view=account" : ""}`, { cache: "no-store", signal: controller.signal });
       if (!current()) return;
       // Retire denied data before awaiting an error body that may never arrive.
       if (!ledgerResponse.ok) {
@@ -566,7 +582,7 @@ function PatientLedgerContent({ reconciliationRecovery, patientId, visitId, sele
     } finally {
       if (current()) setLoading(false);
     }
-  }, [patientId]);
+  }, [patientId, session?.role]);
 
   const notifyFinancialChange = useCallback(() => {
     if (readRef.current.active) onClinicalChange?.();
@@ -576,7 +592,7 @@ function PatientLedgerContent({ reconciliationRecovery, patientId, visitId, sele
     const lifetime = readRef.current; lifetime.active = true;
     void load();
     return () => { lifetime.active = false; lifetime.generation++; lifetime.controller?.abort(); };
-  }, [load]);
+  }, [load, bookingVersion]);
 
   const send = useCallback(async (run: (signal?: AbortSignal) => Promise<Response>, inspect?: (response: Response, payload: unknown) => boolean, boundedInvoice = false) => {
     if (writePending.current || busy || !financialRecovery.ready || !readRef.current.active || !readRef.current.authorized) return null;
@@ -670,10 +686,10 @@ function PatientLedgerContent({ reconciliationRecovery, patientId, visitId, sele
           className="min-h-11 rounded-xl bg-navy-800 px-4 py-2 text-xs font-bold text-white disabled:opacity-50">
           {mode === "entry" || mode === "invoice" || mode === "legacy" ? "إغلاق الفاتورة / الاتفاق" : "فاتورة / اتفاق علاج"}
         </button>
-        <button disabled={financialBlocked} onClick={() => {if(!financialBlocked&&!debtHeld.current&&!invoiceUnresolved.current)setCollectOpen(true);}}
+        {session?.role !== "reception" && <button disabled={financialBlocked} onClick={() => {if(!financialBlocked&&!debtHeld.current&&!invoiceUnresolved.current)setCollectOpen(true);}}
           className="rounded-xl bg-brand-orange px-4 py-2 text-xs font-bold text-white">
           قبض دفعة
-        </button>
+        </button>}
         <a href={`/print/statement/${patientId}`} target="_blank" rel="noopener"
           className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-bold text-navy-800">
           كشف حساب
@@ -755,13 +771,13 @@ function PatientLedgerContent({ reconciliationRecovery, patientId, visitId, sele
           positions={ledger.legacyOpeningPositions} payments={ledger.payments} />
       ) : null}
 
-      {mode==="none"&&session&&canHandleMoney(session.role)?<DebtRepaymentPanel patientId={patientId} refreshKey={ledger}
+      {mode==="none"&&session&&canHandleMoney(session.role)?<DebtRepaymentPanel patientId={patientId} refreshKey={ledger} receptionCanCollect={ledger?.canCollect} receptionCanPrintOwnReceipts={ledger?.canPrintOwnReceipts}
         financialRecovery={financialRecovery}
         recovery={debtRecovery} onRecoveryChange={onDebtRecoveryChange} onHold={holdDebt}
         enabled={financialRecovery.ready&&!moneyRecovery&&!historicalRecovery&&!historicalCorrecting&&!recovery&&!revisionRecovery&&correcting===null&&!!ledger&&!loading&&!error&&!busy&&mode==="none"} onChanged={()=>{void load();onClinicalChange?.();}}/>:null}
 
       {mode==="none"&&ledger&&!loading&&!error?<HistoricalDocuments patientId={patientId} refreshKey={ledger} enabled={!financialBlocked&&!busy&&!collectOpen&&correctingReceipt===null} onCorrect={document=>{if(!financialBlocked){setHistoricalCorrecting(document);setNotice(null);}}} />:null}
-      {moneyRecovery?<MoneyCommandRecovery command={moneyRecovery} onDone={(message,paymentId)=>{onMoneyRecoveryChange(null);setNotice(message);if(paymentId!==null)setLastReceiptId(paymentId);void load();notifyFinancialChange();}}/>:null}
+      {moneyRecovery && (session?.role !== "reception" || ledger?.canCollect === true)?<MoneyCommandRecovery command={moneyRecovery} onDone={(message,paymentId)=>{onMoneyRecoveryChange(null);setNotice(message);if(paymentId!==null)setLastReceiptId(paymentId);void load();notifyFinancialChange();}}/>:null}
       {admin&&(historicalRecovery||historicalCorrecting)?<HistoricalCorrection key={historicalRecovery?.documentId??historicalCorrecting!.id}
         original={historicalRecovery?.original??historicalCorrecting!} recovery={historicalRecovery} onRecoveryChange={onHistoricalRecoveryChange} financialRecovery={financialRecovery}
         onCancel={()=>setHistoricalCorrecting(null)} onDone={message=>{setHistoricalCorrecting(null);setNotice(message);void load();onClinicalChange?.();}}/>:null}
@@ -776,7 +792,7 @@ function PatientLedgerContent({ reconciliationRecovery, patientId, visitId, sele
         />
       ) : null}
 
-      {lastReceiptId ? (
+      {lastReceiptId && (session?.role !== "reception" || ledger?.payments.some(p => p.id === lastReceiptId && p.canPrint === true)) ? (
         <div className="mb-3 rounded-2xl border border-emerald-300 bg-emerald-50 p-3 text-center">
           <p className="mb-2 text-sm font-bold text-emerald-800">سُجّلت الدفعة.</p>
           <a href={`/print/receipt/${lastReceiptId}`} target="_blank" rel="noopener"
@@ -1051,10 +1067,10 @@ function PatientLedgerContent({ reconciliationRecovery, patientId, visitId, sele
                       onClick={() => { if (!financialBlocked) { setCorrectingReceipt(payment.id); setNotice(null); } }}
                       className="rounded-xl border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-bold text-amber-800" />
                   ) : null}
-                  <a href={`/print/receipt/${payment.id}`} target="_blank" rel="noopener"
+                  {(session?.role !== "reception" || payment.canPrint === true) && <a href={`/print/receipt/${payment.id}`} target="_blank" rel="noopener"
                     className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-bold text-navy-800">
                     السند
-                  </a>
+                  </a>}
                 </span>
                 <ReceiptProvenance paymentId={payment.id} currency={payment.currency}
                   provenance={receiptProvenanceFor(ledger.receiptProvenance, payment.id, payment.amountMinor, payment.kind, payment.receiptNumber)} />

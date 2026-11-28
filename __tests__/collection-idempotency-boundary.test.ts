@@ -18,7 +18,7 @@ import { POST as installment } from "../app/api/plans/[id]/route";
 
 beforeEach(() => {
   vi.clearAllMocks();
-  calls.session.mockResolvedValue({ username: "synthetic-collector", role: "reception", userId: 1 });
+  calls.session.mockResolvedValue({ username: "synthetic-collector", role: "reception", canCollectPayments: true, userId: 1 });
 });
 
 it.each([null, "", "   ", "short", "invalid key", "x".repeat(129)])("rejects key %j before financial reads or writes on both collection doors", async (key) => {

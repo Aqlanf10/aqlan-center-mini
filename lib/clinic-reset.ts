@@ -37,6 +37,8 @@ export const RESET_WIPE_TABLES = [
   "endo_canal_records",
   "endo_visits",
   "endo_treatments",
+  "ortho_clinical_workspace_revisions",
+  "ortho_clinical_workspaces",
   "ortho_adjustments",
   "ortho_strategy_revisions",
   "ortho_assessment_revisions",

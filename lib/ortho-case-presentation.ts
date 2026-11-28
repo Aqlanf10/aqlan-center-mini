@@ -1,0 +1,858 @@
+import { deflateRawSync } from "node:zlib";
+import { createHash } from "node:crypto";
+import { imageSize } from "./imageSize";
+import type { OrthoWorkspaceRecord } from "./ortho-workspace-types";
+
+export interface EmbeddedSlideImage {
+  bytes: Uint8Array;
+  ext: "png" | "jpg";
+  /** Position and size in EMUs (1 inch = 914400 EMU; 16:9 slide = 12192000 x 6858000) */
+  x: number;
+  y: number;
+  cx: number;
+  cy: number;
+  caption?: string;
+}
+
+export interface EmbeddedSlideTable {
+  x: number;
+  y: number;
+  cx: number;
+  cy: number;
+  colWidths: number[];
+  headers: string[];
+  rows: string[][];
+  rtl?: boolean;
+  fontSizePt?: number;
+}
+
+export interface EmbeddedSlideCard {
+  x: number;
+  y: number;
+  cx: number;
+  cy: number;
+  title?: string;
+  bullets: string[];
+  accentHex?: string;
+  rtl?: boolean;
+  fontSizePt?: number;
+}
+
+export interface PresentationSlideContent {
+  id: string;
+  titleAr: string;
+  subtitleAr: string;
+  bulletsAr: string[];
+  approvalBadgeAr: string;
+  footerAr: string;
+  rtl?: boolean;
+  isCover?: boolean;
+  images?: EmbeddedSlideImage[];
+  tables?: EmbeddedSlideTable[];
+  cards?: EmbeddedSlideCard[];
+}
+
+export interface PresentationDeck {
+  clinicName: string;
+  generatedAt: string;
+  anonymized: boolean;
+  displayPatientLabel: string;
+  slides: PresentationSlideContent[];
+  omittedUnapprovedNotes: string[];
+}
+
+export interface PresentationMediaAsset {
+  docId: number;
+  title: string;
+  bytes: Uint8Array;
+  ext: "png" | "jpg";
+}
+
+export interface PresentationSessionInput {
+  id?: number;
+  visitNumber?: number;
+  date: string;
+  phase?: string | null;
+  upperWire?: string | null;
+  lowerWire?: string | null;
+  elastics?: string | null;
+  done?: string | null;
+  clinician?: string | null;
+}
+
+const EMU_INCH = 914400;
+const inEmu = (inches: number) => Math.round(inches * EMU_INCH);
+
+export function buildCasePresentationDeck(input: {
+  clinicName: string;
+  patientName: string;
+  patientCode: string;
+  patientAgeGender?: string;
+  doctorName?: string;
+  record: OrthoWorkspaceRecord;
+  selectedSlideIds?: string[];
+  lang?: "ar" | "en";
+  sessionSummaries?: PresentationSessionInput[];
+  mediaAssets?: PresentationMediaAsset[];
+}): PresentationDeck {
+  const { record } = input;
+  const rtl = input.lang !== "en";
+  const tr = (ar: string, en: string) => rtl ? ar : en;
+  const patientLabel = [input.patientName, input.patientCode].filter(Boolean).join(" · ");
+  const caseLabel = record.orthoCaseId == null ? tr("الاستقبال السريري", "Clinical intake")
+    : `${tr("حالة تقويم", "Orthodontic case")} #${record.orthoCaseId}`;
+  const grouped = new Map<string, PresentationSlideContent[]>();
+  const value = (ar: string, en: string, data: unknown) => {
+    if (typeof data !== "string" || !data.trim()) return "";
+    return `${tr(ar, en)} · ${data.trim()}`;
+  };
+  const add = (section: string, title: string, fields: string[], suffix = "") => {
+    const lines = fields.filter(Boolean);
+    if (lines.length === 0) return;
+    const slides = grouped.get(section) ?? [];
+    slides.push({
+      id: section + suffix, titleAr: title, subtitleAr: caseLabel, bulletsAr: lines,
+      approvalBadgeAr: "", footerAr: input.clinicName, rtl,
+    });
+    grouped.set(section, slides);
+  };
+
+  add("cover", tr("عرض حالة تقويم الأسنان", "Orthodontic case presentation"), [
+    patientLabel, value("الطبيب المسؤول", "Responsible doctor", input.doctorName), input.patientAgeGender ?? "",
+  ]);
+  const history = record.questionnaire;
+  add("case_history", tr("تاريخ الحالة", "Case history"), [
+    value("الشكوى الرئيسية", "Chief complaint", history.chiefComplaint),
+    value("توقعات المريض", "Patient expectations", history.patientExpectations),
+    value("التاريخ الطبي", "Medical history", history.medicalAlertsSummary),
+    value("الحساسية", "Allergies", history.allergies),
+    value("الأدوية", "Medications", history.medications),
+    value("علاج تقويمي سابق", "Prior orthodontic treatment", history.priorOrthoDetails),
+  ]);
+  const diagnosis = record.diagnosisSummary;
+  if (diagnosis.approvedAt && diagnosis.approvedBy) {
+    add("problem_diagnosis", tr("التشخيص المعتمد", "Approved diagnosis"), [
+      value("التشخيص", "Diagnosis", diagnosis.finalDiagnosisAr),
+      value("التصنيف الهيكلي", "Skeletal class", diagnosis.skeletalClass),
+      value("التصنيف السني", "Dental class", diagnosis.dentalClass),
+      value("النمط العمودي", "Vertical pattern", diagnosis.verticalPattern),
+      value("النمط العرضي", "Transverse pattern", diagnosis.transversePattern),
+      value("الأنسجة الرخوة", "Soft tissue", diagnosis.softTissueSummary),
+    ]);
+  }
+  const plan = record.treatmentPlan;
+  if (plan.approvedAt && plan.approvedBy) {
+    add("treatment_plan", tr("خطة العلاج المعتمدة", "Approved treatment plan"), [
+      ...plan.primaryGoals.map(goal => value("الهدف", "Goal", goal)),
+      value("خطة العلاج", "Treatment mechanics", plan.mechanicsSummary),
+    ]);
+  }
+  for (const session of input.sessionSummaries ?? []) {
+    add("sessions_timeline", tr("جلسة الشدّ", "Adjustment visit"), [
+      value("التاريخ", "Date", session.date),
+      value("المرحلة", "Phase", session.phase),
+      value("الإجراء", "Procedure", session.done),
+      value("السلك العلوي", "Upper wire", session.upperWire),
+      value("السلك السفلي", "Lower wire", session.lowerWire),
+      value("المطاطات", "Elastics", session.elastics),
+      value("دوّنها", "Recorded by", session.clinician),
+    ], `-${session.id}`);
+  }
+
+  // Photo admission and source/crop ownership are checked by the export route.
+  // Preserve each selected document's actual pixels, aspect ratio and ID.
+  const photos: PresentationSlideContent[] = [];
+  const seen = new Set<number>();
+  for (const asset of input.mediaAssets ?? []) {
+    if (seen.has(asset.docId)) continue;
+    seen.add(asset.docId);
+    const size = imageSize(Buffer.from(asset.bytes.buffer, asset.bytes.byteOffset, asset.bytes.byteLength));
+    if (!size) throw new Error("Unreadable dimensions for selected clinical photograph");
+    const scale = Math.min(inEmu(11.5) / size.width, inEmu(4.65) / size.height);
+    const cx = Math.round(size.width * scale), cy = Math.round(size.height * scale);
+    const label = `${tr("مستند", "Document")} #${asset.docId}`;
+    photos.push({
+      id: `photo-${asset.docId}`, titleAr: asset.title || tr("صورة الحالة", "Case photograph"),
+      subtitleAr: caseLabel, approvalBadgeAr: label, bulletsAr: [], footerAr: input.clinicName, rtl,
+      images: [{ bytes: asset.bytes, ext: asset.ext, x: Math.round((12192000 - cx) / 2),
+        y: inEmu(1.6) + Math.round((inEmu(4.65) - cy) / 2), cx, cy }],
+    });
+  }
+  grouped.set("selected_photos", photos);
+  const ordered = new Set(input.selectedSlideIds ?? grouped.keys());
+  // A positive, explicit photo selection always gets one slide per document.
+  ordered.add("selected_photos");
+  const slides = [...ordered].flatMap(id => grouped.get(id) ?? []);
+  if (!slides.length) {
+    slides.push({
+      id: "case", titleAr: caseLabel, subtitleAr: patientLabel, bulletsAr: [tr("لا توجد بيانات محددة للعرض.", "No recorded content was selected.")],
+      approvalBadgeAr: "", footerAr: input.clinicName, rtl,
+    });
+  }
+  return { clinicName: input.clinicName, generatedAt: new Date().toISOString(), anonymized: false,
+    displayPatientLabel: patientLabel, slides, omittedUnapprovedNotes: [] };
+}
+
+/* ─────────────────────────── Pure-TS Editable OpenXML (.pptx) Builder ─────────────────────────── */
+
+function xmlEscape(text: string): string {
+  return String(text ?? "")
+    // Strip illegal XML 1.0 control characters so pasted clinical text never corrupts OOXML
+    .replace(/[^\t\n\r\u0020-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/gu, "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;");
+}
+
+const CRC_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) {
+      c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    }
+    table[i] = c >>> 0;
+  }
+  return table;
+})();
+
+function crc32(data: Uint8Array): number {
+  let c = 0xffffffff;
+  for (let i = 0; i < data.length; i++) {
+    c = CRC_TABLE[(c ^ data[i]) & 0xff] ^ (c >>> 8);
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+interface ZipEntryInput {
+  name: string;
+  content: string | Uint8Array;
+}
+
+function buildStoredZip(files: ZipEntryInput[]): Uint8Array {
+  const encoder = new TextEncoder();
+  const entries = files.map((f) => {
+    const nameBytes = encoder.encode(f.name);
+    const rawBytes = typeof f.content === "string" ? encoder.encode(f.content) : f.content;
+    const crc = crc32(rawBytes);
+    // Compress XML/rels parts with standard DEFLATE (method 8) for 100% compatibility with
+    // PowerPoint Desktop, PowerPoint for the Web (Edge Office Viewer), Google Slides, and OPC validators.
+    // Binary PNG/JPEG media are already compressed and may also be deflated or stored cleanly.
+    const isAlreadyCompressedMedia = /\.(png|jpg|jpeg)$/i.test(f.name);
+    const compressedBytes = isAlreadyCompressedMedia ? rawBytes : new Uint8Array(deflateRawSync(rawBytes, { level: 6 }));
+    const method = isAlreadyCompressedMedia ? 0 : 8;
+    return { nameBytes, rawBytes, compressedBytes, method, crc };
+  });
+
+  let offset = 0;
+  const localParts: Uint8Array[] = [];
+  const centralParts: Uint8Array[] = [];
+
+  for (const e of entries) {
+    const isAsciiName = e.nameBytes.every((b) => b < 0x80);
+    const zipFlags = isAsciiName ? 0x0000 : 0x0800;
+    const localHeader = new Uint8Array(30 + e.nameBytes.length);
+    const lv = new DataView(localHeader.buffer);
+    lv.setUint32(0, 0x04034b50, true);
+    lv.setUint16(4, 20, true);
+    lv.setUint16(6, zipFlags, true);
+    lv.setUint16(8, e.method, true);
+    lv.setUint16(10, 0x0000, true);
+    lv.setUint16(12, 0x5941, true);
+    lv.setUint32(14, e.crc, true);
+    lv.setUint32(18, e.compressedBytes.length, true);
+    lv.setUint32(22, e.rawBytes.length, true);
+    lv.setUint16(26, e.nameBytes.length, true);
+    lv.setUint16(28, 0, true);
+    localHeader.set(e.nameBytes, 30);
+
+    localParts.push(localHeader, e.compressedBytes);
+
+    const centralHeader = new Uint8Array(46 + e.nameBytes.length);
+    const cv = new DataView(centralHeader.buffer);
+    cv.setUint32(0, 0x02014b50, true);
+    cv.setUint16(4, 20, true);
+    cv.setUint16(6, 20, true);
+    cv.setUint16(8, zipFlags, true);
+    cv.setUint16(10, e.method, true);
+    cv.setUint16(12, 0x0000, true);
+    cv.setUint16(14, 0x5941, true);
+    cv.setUint32(16, e.crc, true);
+    cv.setUint32(20, e.compressedBytes.length, true);
+    cv.setUint32(24, e.rawBytes.length, true);
+    cv.setUint16(28, e.nameBytes.length, true);
+    cv.setUint16(30, 0, true);
+    cv.setUint16(32, 0, true);
+    cv.setUint16(34, 0, true);
+    cv.setUint16(36, 0, true);
+    cv.setUint32(38, 0, true);
+    cv.setUint32(42, offset, true);
+    centralHeader.set(e.nameBytes, 46);
+    centralParts.push(centralHeader);
+
+    offset += localHeader.length + e.compressedBytes.length;
+  }
+
+  const centralSize = centralParts.reduce((s, p) => s + p.length, 0);
+  const eocd = new Uint8Array(22);
+  const ev = new DataView(eocd.buffer);
+  ev.setUint32(0, 0x06054b50, true);
+  ev.setUint16(4, 0, true);
+  ev.setUint16(6, 0, true);
+  ev.setUint16(8, entries.length, true);
+  ev.setUint16(10, entries.length, true);
+  ev.setUint32(12, centralSize, true);
+  ev.setUint32(16, offset, true);
+  ev.setUint16(20, 0, true);
+
+  const totalSize = offset + centralSize + eocd.length;
+  const out = new Uint8Array(totalSize);
+  let pos = 0;
+  for (const part of [...localParts, ...centralParts, eocd]) {
+    out.set(part, pos);
+    pos += part.length;
+  }
+  return out;
+}
+
+function buildTableGraphicFrameXml(tbl: EmbeddedSlideTable, shapeId: number): string {
+  const rtlAttr = tbl.rtl ? ' rtl="1"' : ' rtl="0"';
+  const algn = tbl.rtl ? "r" : "l";
+  const sz = Math.round((tbl.fontSizePt ?? 11) * 100);
+  const totalGridW = tbl.colWidths.reduce((s, w) => s + w, 0) || tbl.cx;
+  const gridCols = tbl.colWidths.map((w) => `<a:gridCol w="${w}"/>`).join("");
+  const rowCount = Math.max(1, tbl.rows.length + 1);
+  const rowH = Math.max(280000, Math.floor(tbl.cy / rowCount));
+
+  const cellBorder = `<a:lnL w="6350" cap="flat" cmpd="sng" algn="ctr"><a:solidFill><a:srgbClr val="CBD5E1"/></a:solidFill></a:lnL><a:lnR w="6350" cap="flat" cmpd="sng" algn="ctr"><a:solidFill><a:srgbClr val="CBD5E1"/></a:solidFill></a:lnR><a:lnT w="6350" cap="flat" cmpd="sng" algn="ctr"><a:solidFill><a:srgbClr val="CBD5E1"/></a:solidFill></a:lnT><a:lnB w="6350" cap="flat" cmpd="sng" algn="ctr"><a:solidFill><a:srgbClr val="CBD5E1"/></a:solidFill></a:lnB>`;
+
+  const headerCells = tbl.headers
+    .map(
+      (h) =>
+        `<a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p><a:pPr algn="${algn}"${rtlAttr}/><a:r><a:rPr lang="ar-SA" sz="${sz}" b="1" dirty="0"><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill><a:latin typeface="Arial"/><a:ea typeface="Arial"/><a:cs typeface="Arial"/></a:rPr><a:t>${xmlEscape(h)}</a:t></a:r></a:p></a:txBody><a:tcPr marL="70000" marR="70000" marT="45000" marB="45000" anchor="ctr">${cellBorder}<a:solidFill><a:srgbClr val="0D2137"/></a:solidFill></a:tcPr></a:tc>`,
+    )
+    .join("");
+
+  const bodyRows = tbl.rows
+    .map((row, rIdx) => {
+      const fill = rIdx % 2 === 0 ? "FFFFFF" : "F1F5F9";
+      const cells = tbl.headers
+        .map((_, cIdx) => {
+          const val = row[cIdx] ?? "—";
+          return `<a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p><a:pPr algn="${algn}"${rtlAttr}/><a:r><a:rPr lang="ar-SA" sz="${sz}" dirty="0"><a:solidFill><a:srgbClr val="0F172A"/></a:solidFill><a:latin typeface="Arial"/><a:ea typeface="Arial"/><a:cs typeface="Arial"/></a:rPr><a:t>${xmlEscape(val)}</a:t></a:r></a:p></a:txBody><a:tcPr marL="70000" marR="70000" marT="40000" marB="40000" anchor="ctr">${cellBorder}<a:solidFill><a:srgbClr val="${fill}"/></a:solidFill></a:tcPr></a:tc>`;
+        })
+        .join("");
+      return `<a:tr h="${rowH}">${cells}</a:tr>`;
+    })
+    .join("");
+
+  return `<p:graphicFrame>
+    <p:nvGraphicFramePr><p:cNvPr id="${shapeId}" name="Table${shapeId}"/><p:cNvGraphicFramePr><a:graphicFrameLocks noGrp="1"/></p:cNvGraphicFramePr><p:nvPr/></p:nvGraphicFramePr>
+    <p:xfrm><a:off x="${tbl.x}" y="${tbl.y}"/><a:ext cx="${totalGridW}" cy="${tbl.cy}"/></p:xfrm>
+    <a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table">
+      <a:tbl>
+        <a:tblPr firstRow="1" bandRow="1"><a:tableStyleId>{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}</a:tableStyleId></a:tblPr>
+        <a:tblGrid>${gridCols}</a:tblGrid>
+        <a:tr h="${Math.max(340000, rowH)}">${headerCells}</a:tr>
+        ${bodyRows}
+      </a:tbl>
+    </a:graphicData></a:graphic>
+  </p:graphicFrame>`;
+}
+
+function buildCardShapeXml(card: EmbeddedSlideCard, shapeId: number): string {
+  const rtl = card.rtl !== false;
+  const rtlAttr = rtl ? ' algn="r" rtl="1"' : ' algn="l" rtl="0"';
+  const sz = Math.round((card.fontSizePt ?? 14) * 100);
+  const accent = card.accentHex || "1A3A5C";
+  const titlePara = card.title
+    ? `<a:p><a:pPr${rtlAttr}><a:spcAft><a:spcPts val="800"/></a:spcAft><a:buNone/></a:pPr><a:r><a:rPr lang="ar-SA" sz="${sz + 200}" b="1" dirty="0"><a:solidFill><a:srgbClr val="${accent}"/></a:solidFill><a:latin typeface="Arial"/><a:ea typeface="Arial"/><a:cs typeface="Arial"/></a:rPr><a:t>${xmlEscape(card.title)}</a:t></a:r></a:p>`
+    : "";
+  const bodyParas = (card.bullets.length > 0 ? card.bullets : ["—"])
+    .map(
+      (b) =>
+        `<a:p><a:pPr${rtlAttr}><a:spcAft><a:spcPts val="600"/></a:spcAft><a:buNone/></a:pPr><a:r><a:rPr lang="ar-SA" sz="${sz}" dirty="0"><a:solidFill><a:srgbClr val="1E293B"/></a:solidFill><a:latin typeface="Arial"/><a:ea typeface="Arial"/><a:cs typeface="Arial"/></a:rPr><a:t>• ${xmlEscape(b)}</a:t></a:r></a:p>`,
+    )
+    .join("");
+
+  return `<p:sp>
+    <p:nvSpPr><p:cNvPr id="${shapeId}" name="Card${shapeId}"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>
+    <p:spPr>
+      <a:xfrm><a:off x="${card.x}" y="${card.y}"/><a:ext cx="${card.cx}" cy="${card.cy}"/></a:xfrm>
+      <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
+      <a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill>
+      <a:ln w="12700"><a:solidFill><a:srgbClr val="C5D5E7"/></a:solidFill></a:ln>
+    </p:spPr>
+    <p:txBody>
+      <a:bodyPr wrap="square" lIns="180000" rIns="180000" tIns="150000" bIns="120000"/>
+      <a:lstStyle/>
+      ${titlePara}${bodyParas}
+    </p:txBody>
+  </p:sp>`;
+}
+
+function buildPicShapeXml(img: EmbeddedSlideImage, rId: string, shapeId: number): string {
+  const captionShape = img.caption
+    ? `<p:sp>
+        <p:nvSpPr><p:cNvPr id="${shapeId + 1}" name="Cap${shapeId}"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>
+        <p:spPr>
+          <a:xfrm><a:off x="${img.x}" y="${img.y + img.cy - 240000}"/><a:ext cx="${img.cx}" cy="240000"/></a:xfrm>
+          <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
+          <a:solidFill><a:srgbClr val="0D2137"/></a:solidFill>
+          <a:ln><a:noFill/></a:ln>
+        </p:spPr>
+        <p:txBody>
+          <a:bodyPr wrap="square" lIns="60000" rIns="60000" tIns="30000" bIns="30000" anchor="ctr"/>
+          <a:lstStyle/>
+          <a:p><a:pPr algn="ctr"/><a:r><a:rPr lang="ar-SA" sz="950" b="1" dirty="0"><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill><a:latin typeface="Arial"/><a:ea typeface="Arial"/><a:cs typeface="Arial"/></a:rPr><a:t>${xmlEscape(img.caption)}</a:t></a:r></a:p>
+        </p:txBody>
+      </p:sp>`
+    : "";
+
+  return `<p:pic>
+    <p:nvPicPr><p:cNvPr id="${shapeId}" name="Img${shapeId}"/><p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr><p:nvPr/></p:nvPicPr>
+    <p:blipFill><a:blip r:embed="${rId}"/><a:srcRect/><a:stretch><a:fillRect/></a:stretch></p:blipFill>
+    <p:spPr>
+      <a:xfrm><a:off x="${img.x}" y="${img.y}"/><a:ext cx="${img.cx}" cy="${img.cy}"/></a:xfrm>
+      <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
+      <a:ln w="9525"><a:solidFill><a:srgbClr val="CBD5E1"/></a:solidFill></a:ln>
+    </p:spPr>
+  </p:pic>${captionShape}`;
+}
+
+function buildNineLevelsXml(opts: { sz: number; rtl: boolean; schemeClr?: string }): string {
+  const algn = opts.rtl ? "r" : "l";
+  const rtlBit = opts.rtl ? "1" : "0";
+  const clr = opts.schemeClr ?? "tx1";
+  const parts: string[] = [`<a:defPPr><a:defRPr lang="ar-SA"/></a:defPPr>`];
+  for (let lvl = 1; lvl <= 9; lvl++) {
+    const marL = (lvl - 1) * 457200;
+    parts.push(
+      `<a:lvl${lvl}pPr marL="${marL}" algn="${algn}" defTabSz="914400" rtl="${rtlBit}" eaLnBrk="1" latinLnBrk="0" hangingPunct="1"><a:defRPr sz="${opts.sz}" kern="1200"><a:solidFill><a:schemeClr val="${clr}"/></a:solidFill><a:latin typeface="+mn-lt"/><a:ea typeface="+mn-ea"/><a:cs typeface="+mn-cs"/></a:defRPr></a:lvl${lvl}pPr>`,
+    );
+  }
+  return parts.join("");
+}
+
+function buildSlideXmlAndRels(
+  slide: PresentationSlideContent,
+  slideNum: number,
+  totalSlides: number,
+  mediaCollector: Array<{ fileName: string; bytes: Uint8Array }>,
+  mediaByDigest: Map<string, string>,
+): { slideXml: string; relsXml: string } {
+  const rtl = slide.rtl !== false;
+  const rtlAttr = rtl ? ' algn="r" rtl="1"' : ' algn="l" rtl="0"';
+  let shapeId = 10;
+  const relEntries: string[] = [
+    `<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>`,
+  ];
+  const slideRelByFile = new Map<string, string>();
+  let nextRelIdx = 2;
+  const extraShapes: string[] = [];
+
+  // Render embedded images (deduplicated across the package by SHA-256)
+  if (slide.images && slide.images.length > 0) {
+    for (const img of slide.images) {
+      const digest = `${img.ext}:${createHash("sha256").update(img.bytes).digest("hex")}`;
+      let fileName = mediaByDigest.get(digest);
+      if (!fileName) {
+        const mediaIdx = mediaCollector.length + 1;
+        fileName = `image${mediaIdx}.${img.ext}`;
+        mediaCollector.push({ fileName, bytes: img.bytes });
+        mediaByDigest.set(digest, fileName);
+      }
+      let rId = slideRelByFile.get(fileName);
+      if (!rId) {
+        rId = `rId${nextRelIdx++}`;
+        slideRelByFile.set(fileName, rId);
+        relEntries.push(
+          `<Relationship Id="${rId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/${fileName}"/>`,
+        );
+      }
+      extraShapes.push(buildPicShapeXml(img, rId, shapeId));
+      shapeId += 2;
+    }
+  }
+
+  // Render native tables
+  if (slide.tables && slide.tables.length > 0) {
+    for (const tbl of slide.tables) {
+      extraShapes.push(buildTableGraphicFrameXml(tbl, shapeId++));
+    }
+  }
+
+  // Render cards
+  if (slide.cards && slide.cards.length > 0) {
+    for (const card of slide.cards) {
+      extraShapes.push(buildCardShapeXml(card, shapeId++));
+    }
+  }
+
+  // Fallback standard content card if slide has neither images nor tables nor cards
+  if (extraShapes.length === 0) {
+    extraShapes.push(
+      buildCardShapeXml(
+        {
+          x: inEmu(0.6),
+          y: inEmu(1.55),
+          cx: inEmu(12.1),
+          cy: inEmu(4.85),
+          title: slide.isCover ? slide.subtitleAr : undefined,
+          bullets: slide.bulletsAr,
+          accentHex: slide.isCover ? "F5922E" : "1A3A5C",
+          rtl,
+          fontSizePt: slide.isCover ? 17 : 15,
+        },
+        shapeId++,
+      ),
+    );
+  }
+
+  const headerBg = slide.isCover ? "0D2137" : "0D2137";
+  const slideXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">
+  <p:cSld name="Slide ${slideNum}">
+    <p:bg><p:bgPr><a:solidFill><a:srgbClr val="F2F6FB"/></a:solidFill><a:effectLst/></p:bgPr></p:bg>
+    <p:spTree>
+      <p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>
+      <p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>
+      <p:sp>
+        <p:nvSpPr><p:cNvPr id="2" name="HeaderBar"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+        <p:spPr>
+          <a:xfrm><a:off x="0" y="0"/><a:ext cx="12192000" cy="1160000"/></a:xfrm>
+          <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
+          <a:solidFill><a:srgbClr val="${headerBg}"/></a:solidFill>
+          <a:ln><a:noFill/></a:ln>
+        </p:spPr>
+        <p:txBody>
+          <a:bodyPr wrap="square" lIns="340000" rIns="340000" tIns="140000" bIns="100000"/>
+          <a:lstStyle/>
+          <a:p><a:pPr${rtlAttr}/><a:r><a:rPr lang="ar-SA" sz="2400" b="1" dirty="0"><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill><a:latin typeface="Arial"/><a:ea typeface="Arial"/><a:cs typeface="Arial"/></a:rPr><a:t>${xmlEscape(slide.titleAr)}</a:t></a:r></a:p>
+          <a:p><a:pPr${rtlAttr}/><a:r><a:rPr lang="ar-SA" sz="1250" dirty="0"><a:solidFill><a:srgbClr val="F5922E"/></a:solidFill><a:latin typeface="Arial"/><a:ea typeface="Arial"/><a:cs typeface="Arial"/></a:rPr><a:t>${xmlEscape(slide.subtitleAr)}  ·  ${xmlEscape(slide.approvalBadgeAr)}</a:t></a:r></a:p>
+        </p:txBody>
+      </p:sp>
+      <p:sp>
+        <p:nvSpPr><p:cNvPr id="3" name="AccentRule"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+        <p:spPr>
+          <a:xfrm><a:off x="0" y="1160000"/><a:ext cx="12192000" cy="52000"/></a:xfrm>
+          <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
+          <a:solidFill><a:srgbClr val="F5922E"/></a:solidFill>
+          <a:ln><a:noFill/></a:ln>
+        </p:spPr>
+      </p:sp>
+      ${extraShapes.join("\n      ")}
+      <p:sp>
+        <p:nvSpPr><p:cNvPr id="5" name="Footer"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>
+        <p:spPr>
+          <a:xfrm><a:off x="457200" y="6420000"/><a:ext cx="11277600" cy="340000"/></a:xfrm>
+          <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
+          <a:noFill/>
+          <a:ln><a:noFill/></a:ln>
+        </p:spPr>
+        <p:txBody>
+          <a:bodyPr wrap="square"/>
+          <a:lstStyle/>
+          <a:p><a:pPr${rtlAttr}/><a:r><a:rPr lang="ar-SA" sz="1000" dirty="0"><a:solidFill><a:srgbClr val="64748B"/></a:solidFill><a:latin typeface="Arial"/><a:ea typeface="Arial"/><a:cs typeface="Arial"/></a:rPr><a:t>${xmlEscape(slide.footerAr)}  (${slideNum}/${totalSlides})</a:t></a:r></a:p>
+        </p:txBody>
+      </p:sp>
+    </p:spTree>
+  </p:cSld>
+  <p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>
+</p:sld>`;
+
+  const relsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  ${relEntries.join("\n  ")}
+</Relationships>`;
+
+  return { slideXml, relsXml };
+}
+
+const THEME1_XML = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="AQLAN Ortho Theme">
+  <a:themeElements>
+    <a:clrScheme name="AQLAN">
+      <a:dk1><a:sysClr val="windowText" lastClr="000000"/></a:dk1>
+      <a:lt1><a:sysClr val="window" lastClr="FFFFFF"/></a:lt1>
+      <a:dk2><a:srgbClr val="0D2137"/></a:dk2>
+      <a:lt2><a:srgbClr val="F2F6FB"/></a:lt2>
+      <a:accent1><a:srgbClr val="1A3A5C"/></a:accent1>
+      <a:accent2><a:srgbClr val="F5922E"/></a:accent2>
+      <a:accent3><a:srgbClr val="3D7AB5"/></a:accent3>
+      <a:accent4><a:srgbClr val="10B981"/></a:accent4>
+      <a:accent5><a:srgbClr val="64748B"/></a:accent5>
+      <a:accent6><a:srgbClr val="0F294A"/></a:accent6>
+      <a:hlink><a:srgbClr val="0563C1"/></a:hlink>
+      <a:folHlink><a:srgbClr val="954F72"/></a:folHlink>
+    </a:clrScheme>
+    <a:fontScheme name="Office">
+      <a:majorFont><a:latin typeface="Arial"/><a:ea typeface=""/><a:cs typeface="Arial"/></a:majorFont>
+      <a:minorFont><a:latin typeface="Arial"/><a:ea typeface=""/><a:cs typeface="Arial"/></a:minorFont>
+    </a:fontScheme>
+    <a:fmtScheme name="Office">
+      <a:fillStyleLst>
+        <a:solidFill><a:schemeClr val="phClr"/></a:solidFill>
+        <a:solidFill><a:schemeClr val="phClr"/></a:solidFill>
+        <a:solidFill><a:schemeClr val="phClr"/></a:solidFill>
+      </a:fillStyleLst>
+      <a:lnStyleLst>
+        <a:ln w="6350" cap="flat" cmpd="sng" algn="ctr"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:prstDash val="solid"/></a:ln>
+        <a:ln w="12700" cap="flat" cmpd="sng" algn="ctr"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:prstDash val="solid"/></a:ln>
+        <a:ln w="19050" cap="flat" cmpd="sng" algn="ctr"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:prstDash val="solid"/></a:ln>
+      </a:lnStyleLst>
+      <a:effectStyleLst>
+        <a:effectStyle><a:effectLst/></a:effectStyle>
+        <a:effectStyle><a:effectLst/></a:effectStyle>
+        <a:effectStyle><a:effectLst/></a:effectStyle>
+      </a:effectStyleLst>
+      <a:bgFillStyleLst>
+        <a:solidFill><a:schemeClr val="phClr"/></a:solidFill>
+        <a:solidFill><a:schemeClr val="phClr"/></a:solidFill>
+        <a:solidFill><a:schemeClr val="phClr"/></a:solidFill>
+      </a:bgFillStyleLst>
+    </a:fmtScheme>
+  </a:themeElements>
+  <a:objectDefaults/>
+  <a:extraClrSchemeLst/>
+</a:theme>`;
+
+export function generateEditablePptxBytes(deck: PresentationDeck): Uint8Array {
+  const slides =
+    deck.slides.length > 0
+      ? deck.slides
+      : [
+          {
+            id: "cover",
+            titleAr: "عرض حالة تقويم الأسنان",
+            subtitleAr: deck.displayPatientLabel,
+            bulletsAr: [deck.clinicName],
+            approvalBadgeAr: "سجل تقويم",
+            footerAr: deck.clinicName,
+          },
+        ];
+
+  const mediaCollector: Array<{ fileName: string; bytes: Uint8Array }> = [];
+  const mediaByDigest = new Map<string, string>();
+  const builtSlides = slides.map((slide, i) =>
+    buildSlideXmlAndRels(slide, i + 1, slides.length, mediaCollector, mediaByDigest),
+  );
+
+  const slideOverrides = slides
+    .map(
+      (_, i) =>
+        `<Override PartName="/ppt/slides/slide${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>`,
+    )
+    .join("");
+
+  const slideRels = slides
+    .map(
+      (_, i) =>
+        `<Relationship Id="rId${i + 6}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide${i + 1}.xml"/>`,
+    )
+    .join("");
+
+  const slideIdLst = slides
+    .map((_, i) => `<p:sldId id="${256 + i}" r:id="rId${i + 6}"/>`)
+    .join("");
+
+  const slideTitlesVector = slides
+    .map((s, i) => `<vt:lpstr>${xmlEscape(s.titleAr || `Slide ${i + 1}`)}</vt:lpstr>`)
+    .join("");
+
+  const isoNow = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
+  const safeTitle = xmlEscape(`عرض حالة تقويم — ${deck.displayPatientLabel}`);
+  const safeCreator = xmlEscape(deck.clinicName);
+  const defaultRtl = slides[0]?.rtl !== false;
+
+  const files: ZipEntryInput[] = [
+    {
+      name: "[Content_Types].xml",
+      content: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Default Extension="png" ContentType="image/png"/>
+  <Default Extension="jpg" ContentType="image/jpeg"/>
+  <Default Extension="jpeg" ContentType="image/jpeg"/>
+  <Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/>
+  <Override PartName="/ppt/presProps.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presProps+xml"/>
+  <Override PartName="/ppt/viewProps.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.viewProps+xml"/>
+  <Override PartName="/ppt/tableStyles.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.tableStyles+xml"/>
+  <Override PartName="/ppt/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>
+  <Override PartName="/ppt/slideMasters/slideMaster1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml"/>
+  <Override PartName="/ppt/slideLayouts/slideLayout1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml"/>
+  <Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>
+  <Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/>
+  ${slideOverrides}
+</Types>`,
+    },
+    {
+      name: "_rels/.rels",
+      content: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/>
+  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/>
+  <Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties" Target="docProps/app.xml"/>
+</Relationships>`,
+    },
+    {
+      name: "docProps/core.xml",
+      content: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:dcmitype="http://purl.org/dc/dcmitype/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <dc:title>${safeTitle}</dc:title>
+  <dc:creator>${safeCreator}</dc:creator>
+  <cp:lastModifiedBy>${safeCreator}</cp:lastModifiedBy>
+  <cp:revision>1</cp:revision>
+  <dcterms:created xsi:type="dcterms:W3CDTF">${isoNow}</dcterms:created>
+  <dcterms:modified xsi:type="dcterms:W3CDTF">${isoNow}</dcterms:modified>
+</cp:coreProperties>`,
+    },
+    {
+      name: "docProps/app.xml",
+      content: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties" xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes">
+  <TotalTime>0</TotalTime>
+  <Words>0</Words>
+  <Application>Microsoft Office PowerPoint</Application>
+  <PresentationFormat>Widescreen</PresentationFormat>
+  <Paragraphs>0</Paragraphs>
+  <Slides>${slides.length}</Slides>
+  <Notes>0</Notes>
+  <HiddenSlides>0</HiddenSlides>
+  <MMClips>0</MMClips>
+  <ScaleCrop>false</ScaleCrop>
+  <HeadingPairs>
+    <vt:vector size="6" baseType="variant">
+      <vt:variant><vt:lpstr>Fonts Used</vt:lpstr></vt:variant>
+      <vt:variant><vt:i4>1</vt:i4></vt:variant>
+      <vt:variant><vt:lpstr>Theme</vt:lpstr></vt:variant>
+      <vt:variant><vt:i4>1</vt:i4></vt:variant>
+      <vt:variant><vt:lpstr>Slide Titles</vt:lpstr></vt:variant>
+      <vt:variant><vt:i4>${slides.length}</vt:i4></vt:variant>
+    </vt:vector>
+  </HeadingPairs>
+  <TitlesOfParts>
+    <vt:vector size="${slides.length + 2}" baseType="lpstr">
+      <vt:lpstr>Arial</vt:lpstr>
+      <vt:lpstr>AQLAN Ortho Theme</vt:lpstr>
+      ${slideTitlesVector}
+    </vt:vector>
+  </TitlesOfParts>
+  <LinksUpToDate>false</LinksUpToDate>
+  <SharedDoc>false</SharedDoc>
+  <HyperlinksChanged>false</HyperlinksChanged>
+  <AppVersion>16.0000</AppVersion>
+</Properties>`,
+    },
+    {
+      name: "ppt/presentation.xml",
+      content: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:presentation xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" saveSubsetFonts="1" autoCompressPictures="0">
+  <p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rId1"/></p:sldMasterIdLst>
+  <p:sldIdLst>${slideIdLst}</p:sldIdLst>
+  <p:sldSz cx="12192000" cy="6858000"/>
+  <p:notesSz cx="6858000" cy="9144000"/>
+  <p:defaultTextStyle>${buildNineLevelsXml({ sz: 1800, rtl: defaultRtl })}</p:defaultTextStyle>
+</p:presentation>`,
+    },
+    {
+      name: "ppt/_rels/presentation.xml.rels",
+      content: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="slideMasters/slideMaster1.xml"/>
+  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/presProps" Target="presProps.xml"/>
+  <Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/viewProps" Target="viewProps.xml"/>
+  <Relationship Id="rId4" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/tableStyles" Target="tableStyles.xml"/>
+  <Relationship Id="rId5" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="theme/theme1.xml"/>
+  ${slideRels}
+</Relationships>`,
+    },
+    {
+      name: "ppt/presProps.xml",
+      content: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:presentationPr xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"/>`,
+    },
+    {
+      name: "ppt/viewProps.xml",
+      content: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:viewPr xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:normalViewPr horzBarState="maximized"><p:restoredLeft sz="15611" autoAdjust="0"/><p:restoredTop sz="94610" autoAdjust="0"/></p:normalViewPr><p:slideViewPr><p:cSldViewPr snapToGrid="0" snapToObjects="1"><p:cViewPr varScale="1"><p:scale><a:sx n="100" d="100"/><a:sy n="100" d="100"/></p:scale><p:origin x="0" y="0"/></p:cViewPr><p:guideLst/></p:cSldViewPr></p:slideViewPr><p:notesTextViewPr><p:cViewPr><p:scale><a:sx n="1" d="1"/><a:sy n="1" d="1"/></p:scale><p:origin x="0" y="0"/></p:cViewPr></p:notesTextViewPr><p:sorterViewPr><p:cViewPr><p:scale><a:sx n="100" d="100"/><a:sy n="100" d="100"/></p:scale><p:origin x="0" y="0"/></p:cViewPr></p:sorterViewPr><p:gridSpacing cx="76200" cy="76200"/></p:viewPr>`,
+    },
+    {
+      name: "ppt/tableStyles.xml",
+      content: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<a:tblStyleLst xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" def="{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}"/>`,
+    },
+    {
+      name: "ppt/theme/theme1.xml",
+      content: THEME1_XML,
+    },
+    {
+      name: "ppt/slideMasters/slideMaster1.xml",
+      content: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:sldMaster xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">
+  <p:cSld>
+    <p:bg><p:bgRef idx="1001"><a:schemeClr val="bg1"/></p:bgRef></p:bg>
+    <p:spTree>
+      <p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>
+      <p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>
+    </p:spTree>
+  </p:cSld>
+  <p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/>
+  <p:sldLayoutIdLst><p:sldLayoutId id="2147483649" r:id="rId1"/></p:sldLayoutIdLst>
+  <p:txStyles>
+    <p:titleStyle>${buildNineLevelsXml({ sz: 3200, rtl: defaultRtl })}</p:titleStyle>
+    <p:bodyStyle>${buildNineLevelsXml({ sz: 1800, rtl: defaultRtl })}</p:bodyStyle>
+    <p:otherStyle>${buildNineLevelsXml({ sz: 1800, rtl: defaultRtl })}</p:otherStyle>
+  </p:txStyles>
+</p:sldMaster>`,
+    },
+    {
+      name: "ppt/slideMasters/_rels/slideMaster1.xml.rels",
+      content: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>
+  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="../theme/theme1.xml"/>
+</Relationships>`,
+    },
+    {
+      name: "ppt/slideLayouts/slideLayout1.xml",
+      content: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:sldLayout xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" type="blank" preserve="1">
+  <p:cSld name="Blank">
+    <p:bg><p:bgRef idx="1001"><a:schemeClr val="bg1"/></p:bgRef></p:bg>
+    <p:spTree>
+      <p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>
+      <p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>
+    </p:spTree>
+  </p:cSld>
+  <p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>
+</p:sldLayout>`,
+    },
+    {
+      name: "ppt/slideLayouts/_rels/slideLayout1.xml.rels",
+      content: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="../slideMasters/slideMaster1.xml"/>
+</Relationships>`,
+    },
+  ];
+
+  // Add binary image parts inside ppt/media/
+  for (const m of mediaCollector) {
+    files.push({
+      name: `ppt/media/${m.fileName}`,
+      content: m.bytes,
+    });
+  }
+
+  builtSlides.forEach(({ slideXml, relsXml }, i) => {
+    const idx = i + 1;
+    files.push({ name: `ppt/slides/slide${idx}.xml`, content: slideXml });
+    files.push({ name: `ppt/slides/_rels/slide${idx}.xml.rels`, content: relsXml });
+  });
+
+  return buildStoredZip(files);
+}
