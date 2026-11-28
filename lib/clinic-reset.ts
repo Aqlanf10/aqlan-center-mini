@@ -179,6 +179,8 @@ export const RESET_KEEP_TABLES = [
   "inventory_items",
   "material_rates",
   "material_rate_history",
+  "service_material_rate_history",
+  "commission_material_switch_history",
   "ceph_reference_sets",
   "ceph_reference_values",
   "display_announcements",

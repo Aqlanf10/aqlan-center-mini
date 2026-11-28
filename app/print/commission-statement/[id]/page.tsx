@@ -282,7 +282,8 @@ export default async function CommissionStatementPrintPage({
                   <>
                     {row.materialRateApplied ? (
                       <>
-                        <div className="line"><span>خصم إهلاك المواد</span><span className="num">{formatMoney(row.materialRateCostMinor, code)}</span></div>
+                        <div className="line"><span>إهلاك المواد المقدّر</span><span className="num">{formatMoney(row.materialRateCostMinor, code)}</span></div>
+                        <div className="line"><span>أثر الإهلاك على العمولة</span><span className="num">{formatMoney(earned - row.netEarnedMinor, code)}</span></div>
                         <div className="line"><span>صافي المستحق</span><span className="num">{formatMoney(row.netEarnedMinor, code)}</span></div>
                       </>
                     ) : null}

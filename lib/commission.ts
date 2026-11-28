@@ -493,7 +493,19 @@ export interface CommissionDetailLine {
 
 export type CommissionDetailSink = (line: CommissionDetailLine) => void;
 
+export interface MaterialPolicyAtCollection {
+  applied: boolean;
+  rateBp: number | null;
+}
+export interface MaterialCommissionPart {
+  grossMinor: number;
+  netMinor: number;
+  costMinor: number;
+  unratedMinor: number;
+}
 export interface CommissionEngineOptions {
+  materialAt?: (share: DoctorShareItem, policy: ResolvedPolicy, at: string) => MaterialPolicyAtCollection | undefined;
+  materialPart?: (share: DoctorShareItem, part: MaterialCommissionPart) => void;
   /** (F-11) النسب الخاصة بالحالات — تُحلّ وقت كل حدث. */
   overrideAt?: CaseOverrideResolver;
   /** (F-8) مصبّ التفصيل — لا يغيّر شيئًا من الحساب. */
@@ -574,24 +586,36 @@ export function commissionForPatientAtEventTime(
       } else {
         /* الأجزاء تُجمع بحسب السياسة التي سرت عند دفعتها — فكل مجموعةٍ تُحسب
            بصيغتها الأصلية على ما غطّته هي وحدها. */
-        const groups = new Map<string, { policy: ResolvedPolicy; covered: number; sources: Set<CommissionRuleSource>; overrides: Set<number> }>();
+        const groups = new Map<string, { policy: ResolvedPolicy; material: MaterialPolicyAtCollection | undefined; covered: number; sources: Set<CommissionRuleSource>; overrides: Set<number> }>();
         for (const chunk of covering) {
           const policy = policyAt(share.doctorId, chunk.sourceTime);
           if (!policy) continue;
           const resolved = resolvePolicyForShare(
             policy, chunk.sourceTime, share, overrideFor(share.doctorId, share, chunk.sourceTime),
           );
-          const key = `${resolved.percent}|${resolved.deductLab}|${resolved.deductMaterials}`;
-          const group = groups.get(key) ?? { policy: resolved, covered: 0, sources: new Set(), overrides: new Set() };
+          const material = options.materialAt?.(share, resolved, chunk.sourceTime);
+          const key = `${resolved.percent}|${resolved.deductLab}|${resolved.deductMaterials}|${material ? `${material.applied}:${material.rateBp}` : "legacy"}`;
+          const group = groups.get(key) ?? { policy: resolved, material, covered: 0, sources: new Set(), overrides: new Set() };
           group.covered += chunk.amount;
           group.sources.add(resolved.ruleSource);
           if (resolved.overrideId !== undefined) group.overrides.add(resolved.overrideId);
           groups.set(key, group);
         }
         for (const group of groups.values()) {
+          const base = shareBase(share, group.policy);
+          const proportion = Math.min(1, group.covered / invoice.netMinor);
+          const commission = (amount: number) => Math.round(Math.round(amount * group.policy.percent / 100) * proportion);
+          const part = commission(base);
+          if (group.material) {
+            const cost = Math.round(base * (group.material.rateBp ?? 0) / 10_000);
+            options.materialPart?.(share, {
+              grossMinor: part,
+              netMinor: group.material.applied ? commission(base - cost) : part,
+              costMinor: Math.round(cost * proportion),
+              unratedMinor: group.material.rateBp === null ? Math.round(base * proportion) : 0,
+            });
+          }
           if (group.policy.percent <= 0) continue;
-          const groupAccrued = Math.round((shareBase(share, group.policy) * group.policy.percent) / 100);
-          const part = Math.round(groupAccrued * Math.min(1, group.covered / invoice.netMinor));
           earned += part;
           parts.push({
             percent: group.policy.percent,

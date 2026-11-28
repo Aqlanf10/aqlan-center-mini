@@ -44,6 +44,9 @@ import {
   REVERSED_INSTALLMENT_RECOVERY_PURPOSE, parseRecoveryIntent, recoveryIntentFingerprintSource, type RecoveryIntent,
 } from "./reversed-installment-recovery";
 import { walkoutLineClass } from "./checkout-summary";
+import { readServiceMaterialHistory } from "./service-material-history";
+import { serviceMaterialRateAsOf } from "./service-material-rates";
+import type { MaterialCommissionPart } from "./commission";
 import { commissionTimeKey, commissionTimestampIso } from "./commission-time";
 import { resolveAutomaticLabPrice } from "./lab-order-pricing";
 import { Pool, type PoolClient } from "pg";
@@ -13865,7 +13868,12 @@ export async function commissionReport(
    *     يُنسب لفاتورة ولا عمولة عليه.
    */
   const rateTimeline = await materialRateTimeline(pool);
-  const coveredByDoctorRate = new Map<number, Map<Currency, Map<string | null, Map<number | null, number>>>>();
+  const materialHistory = await readServiceMaterialHistory(pool);
+  const settings = await readSettings(pool);
+  const materialRateApplied = settings["finance.commission_material_rate"] === "on";
+  const prospective = new Map<string, MaterialCommissionPart>();
+  type LegacyCoverage = { rateBp: number | null; applied: boolean; amount: number };
+  const legacyCoverage = new Map<string, Map<string, LegacyCoverage>>();
   for (const [patientId, invoices] of byPatient) {
     const payments = paymentsByPatient.get(patientId) ?? [];
     const openings = openingByPatient.get(patientId) ?? {};
@@ -13961,6 +13969,23 @@ export async function commissionReport(
       (invoice) => inRange(invoice.id),
       {
         overrideAt,
+        materialAt: (share, resolved, at) => {
+          const applied = materialHistory?.appliedAt(at);
+          if (applied === undefined || !materialHistory) return undefined;
+          const serviceRate = share.serviceId == null ? null : serviceMaterialRateAsOf(materialHistory.services, share.serviceId, at);
+          const categoryRate = share.category == null ? null : materialHistory.categoryRateAt(share.category, at);
+          const deductedActualCost = resolved.deductMaterials && (share.materialCostMinor ?? 0) > 0;
+          return { applied, rateBp: deductedActualCost ? 0 : serviceRate ?? categoryRate };
+        },
+        materialPart: (share, part) => {
+          const key = `${share.doctorId}:${share.currency}`;
+          const totals = prospective.get(key) ?? { grossMinor: 0, netMinor: 0, costMinor: 0, unratedMinor: 0 };
+          totals.grossMinor += part.grossMinor;
+          totals.netMinor += part.netMinor;
+          totals.costMinor += part.costMinor;
+          totals.unratedMinor += part.unratedMinor;
+          prospective.set(key, totals);
+        },
         sink: detail ? (line) => detail.lines.push({ ...line, invoiceCreatedAt: new Date(line.invoiceCreatedAt).toISOString(), patientId }) : undefined,
       },
     ));
@@ -13972,6 +13997,12 @@ export async function commissionReport(
       const invoice = invoices.get(chunk.invoiceId);
       if (!invoice || !inRange(invoice.id) || invoice.netMinor <= 0) continue;
       for (const share of invoice.doctorShares) {
+        if (materialHistory?.appliedAt(chunk.sourceTime) !== undefined) {
+          // Invoice-basis contracts keep their published category-on-collection behavior.
+          const policy = policyAt(share.doctorId, invoice.createdAt);
+          if (!policy || resolvePolicyForShare(policy, invoice.createdAt, share,
+            share.caseId || share.planId ? overrideAt(share.doctorId, share, invoice.createdAt) : undefined).basis !== "invoiced") continue;
+        }
         /* (F-4) حصةٌ خُصمت تكلفة موادّها الفعلية بسياسة وقت هذه الدفعة لا تُقدَّر
            موادّها بنسبة التخصص مرّةً ثانية — لا خصمٌ مزدوج لموادّ عملٍ واحد. */
         if (share.materialCostMinor && share.materialCostMinor > 0) {
@@ -13980,18 +14011,17 @@ export async function commissionReport(
         }
         const category = share.category ?? null;
         const rateBp = category === null ? null : materialRateAsOf(rateTimeline, category, chunk.sourceTime);
-        const byCurrency = coveredByDoctorRate.get(share.doctorId) ?? new Map<Currency, Map<string | null, Map<number | null, number>>>();
-        const byCategory = byCurrency.get(invoice.currency) ?? new Map<string | null, Map<number | null, number>>();
-        const byRate = byCategory.get(category) ?? new Map<number | null, number>();
-        byRate.set(rateBp, (byRate.get(rateBp) ?? 0) + Math.round((share.amountMinor * chunk.amount) / invoice.netMinor));
-        byCategory.set(category, byRate);
-        byCurrency.set(invoice.currency, byCategory);
-        coveredByDoctorRate.set(share.doctorId, byCurrency);
+        const applied = materialHistory?.appliedAt(chunk.sourceTime) ?? materialHistory?.previouslyApplied ?? materialRateApplied;
+        const ownerKey = `${share.doctorId}:${invoice.currency}`;
+        const covered = legacyCoverage.get(ownerKey) ?? new Map<string, LegacyCoverage>();
+        const groupKey = JSON.stringify([category, rateBp, applied]);
+        const group = covered.get(groupKey) ?? { rateBp, applied, amount: 0 };
+        group.amount += Math.round((share.amountMinor * chunk.amount) / invoice.netMinor);
+        covered.set(groupKey, group);
+        legacyCoverage.set(ownerKey, covered);
       }
     }
   }
-  const settings = await readSettings(pool);
-  const materialRateApplied = settings["finance.commission_material_rate"] === "on";
   if (detail) {
     detail.unallocatedMaterials.push(...unallocatedMaterials);
     detail.serviceRateFindings.push(...serviceRateFindings);
@@ -14002,24 +14032,26 @@ export async function commissionReport(
     /* (P1-FIX-6) التكلفة من الجرار الزمنية: كل مبلغ مغطّى بنسبته التي كانت
        سارية وقت حدث التحصيل — والمجموع عند ثبات النسبة يطابق النموذج القديم —
        (تصحيح ٢) وكل ذلك بدلو عملة الصف. */
-    const covered = coveredByDoctorRate.get(row.doctorId)?.get(row.currency);
+    const ownerKey = `${row.doctorId}:${row.currency}`;
     let materialCostMinor = 0;
+    let appliedLegacyCost = 0;
     let unratedCoveredMinor = 0;
-    if (covered) {
-      for (const byRate of covered.values()) {
-        for (const [rateBp, amount] of byRate) {
-          if (amount <= 0) continue;
-          if (rateBp === null) {
-            unratedCoveredMinor += amount;
-            continue;
-          }
-          materialCostMinor += Math.round((amount * rateBp) / FULL_RATE_BP);
-        }
+    for (const group of legacyCoverage.get(ownerKey)?.values() ?? []) {
+      if (group.amount <= 0) continue;
+      if (group.rateBp === null) {
+        unratedCoveredMinor += group.amount;
+      } else {
+        const cost = Math.round(group.amount * group.rateBp / FULL_RATE_BP);
+        materialCostMinor += cost;
+        if (group.applied) appliedLegacyCost += cost;
       }
     }
-    const netEarnedMinor = materialRateApplied
-      ? Math.max(0, row.earnedMinor - materialCostMinor)
-      : row.earnedMinor;
+    const newer = prospective.get(ownerKey);
+    // The published floor applies to its whole doctor/currency bucket. The
+    // first saved switch preserves that bucket when subsequent settings change.
+    const previousGross = row.earnedMinor - (newer?.grossMinor ?? 0);
+    const previousNet = Math.max(0, previousGross - appliedLegacyCost);
+    const netEarnedMinor = previousNet + (newer?.netMinor ?? 0);
     return {
       doctorId: row.doctorId,
       doctorName: nameByDoctor.get(row.doctorId) ?? "—",
@@ -14033,13 +14065,11 @@ export async function commissionReport(
       /* الرصيد السالب ليس صفرًا: هو مبلغٌ صُرف للطبيب فوق صافي استحقاقه
          ويجب أن يبقى كمديونية للمركز. لا نطمره بـ Math.max؛ سجل الصرف هو
          الحقيقة المحاسبية، والرصيد المشتق قد يكون موجبًا أو سالبًا. */
-      dueMinor: materialRateApplied
-        ? netEarnedMinor - row.paidMinor
-        : row.dueMinor,
-      materialRateCostMinor: materialCostMinor,
-      unratedCoveredMinor,
+      dueMinor: netEarnedMinor - row.paidMinor,
+      materialRateCostMinor: materialCostMinor + (newer?.costMinor ?? 0),
+      unratedCoveredMinor: unratedCoveredMinor + (newer?.unratedMinor ?? 0),
       netEarnedMinor,
-      materialRateApplied,
+      materialRateApplied: materialRateApplied || netEarnedMinor !== row.earnedMinor,
       labCostMinor: sumLabFor(labAttributed, row.doctorId, row.currency),
       labCostNotDeductedCount: sumLabFor(labNotDeducted, row.doctorId, row.currency),
     };
@@ -16386,6 +16416,10 @@ export async function* backupSnapshotSqlLines(pool: Queryable): AsyncGenerator<s
   // Reconciliation guards freeze these sources after the event header is restored.
   for (const dependency of ["plan_items", "plan_installments", "invoice_items"])
     dependsOn.get("agreement_reconciliations")?.add(dependency);
+  // Restore the original cutoff and switch state before inserting the current setting.
+  // The trigger compares that restored final state and adds no duplicate revision.
+  if (dependsOn.has("commission_material_switch_history"))
+    dependsOn.get("settings")?.add("commission_material_switch_history");
   const ordered = insertionOrder(
     tables.map((table) => ({ table, dependsOn: [...(dependsOn.get(table) ?? [])] })),
   );
