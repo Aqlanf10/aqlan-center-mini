@@ -1,4 +1,4 @@
-export const ORTHO_WORKSPACE_SQL = String.raw`CREATE TABLE IF NOT EXISTS ortho_clinical_workspaces (
+export const ORTHO_WORKSPACE_SQL = String.raw`CREATE TABLE ortho_clinical_workspaces (
   id BIGSERIAL PRIMARY KEY,
   patient_id INTEGER NOT NULL REFERENCES patients(id) ON DELETE RESTRICT,
   ortho_case_id INTEGER REFERENCES ortho_cases(id) ON DELETE RESTRICT,
@@ -25,10 +25,10 @@ export const ORTHO_WORKSPACE_SQL = String.raw`CREATE TABLE IF NOT EXISTS ortho_c
   UNIQUE (patient_id, scope_key)
 );
 
-CREATE INDEX IF NOT EXISTS idx_ortho_clinical_workspaces_patient_case
+CREATE INDEX idx_ortho_clinical_workspaces_patient_case
   ON ortho_clinical_workspaces (patient_id, ortho_case_id);
 
-CREATE TABLE IF NOT EXISTS ortho_clinical_workspace_revisions (
+CREATE TABLE ortho_clinical_workspace_revisions (
   id BIGSERIAL PRIMARY KEY,
   workspace_id BIGINT NOT NULL REFERENCES ortho_clinical_workspaces(id) ON DELETE RESTRICT,
   patient_id INTEGER NOT NULL,
@@ -44,7 +44,7 @@ CREATE TABLE IF NOT EXISTS ortho_clinical_workspace_revisions (
 );
 
 ALTER TABLE patient_documents
-  ADD COLUMN IF NOT EXISTS parent_document_id INTEGER REFERENCES patient_documents(id) ON DELETE SET NULL;
+  ADD COLUMN parent_document_id INTEGER REFERENCES patient_documents(id) ON DELETE SET NULL;
 
 CREATE FUNCTION aqlan_ortho_workspace_revision_immutable() RETURNS trigger
 LANGUAGE plpgsql AS $$
