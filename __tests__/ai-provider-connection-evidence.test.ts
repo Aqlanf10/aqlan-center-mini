@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { saveAiProvider, testAiProviderConnection } from "../lib/ai-providers/registry";
+import { deleteAiProvider, saveAiProvider, testAiProviderConnection } from "../lib/ai-providers/registry";
 
 const { query, connect, release, audit, testConnection, encryptSecret } = vi.hoisted(() => ({
   query: vi.fn(), connect: vi.fn(), release: vi.fn(), audit: vi.fn(), testConnection: vi.fn(), encryptSecret: vi.fn(),
@@ -206,5 +206,52 @@ describe("provider connection evidence belongs to saved configuration", () => {
     expect(legacyKey).toBe(registryKey);
     expect(clientA.release).toHaveBeenCalledOnce();
     expect(clientB.release).toHaveBeenCalledOnce();
+  });
+
+  it.each([row.api_key_enc, null])("atomically synchronizes the successor on default deletion (%s)", async api_key_enc => {
+    const removed = { ...row, id: "synthetic-removed", is_default: true };
+    const next = { ...row, api_key_enc, is_default: false };
+    query.mockImplementation(async (sql: string) => ({
+      rows: sql.startsWith("SELECT *") ? [removed, next] : sql.includes("UPDATE ai_providers SET is_default") ? [next] : [],
+      rowCount: 1,
+    }));
+    expect(await deleteAiProvider(removed.id, "synthetic-owner")).toEqual({ ok: true });
+    const statements = query.mock.calls.map(([sql]) => sql);
+    expect(statements[0]).toBe("BEGIN");
+    expect(statements[1]).toBe("LOCK TABLE ai_providers IN SHARE ROW EXCLUSIVE MODE");
+    expect(statements[2]).toContain("SELECT * FROM ai_providers");
+    expect(statements[3]).toContain("DELETE FROM ai_providers");
+    expect(statements[4]).toContain("ORDER BY priority ASC, id ASC");
+    const [sql, params] = query.mock.calls[5];
+    expect(sql).toContain("api_key_enc = $4");
+    expect(sql).toContain("last_test_at = NULL");
+    expect(sql).toContain("last_test_ok = NULL");
+    expect(sql).toContain("last_test_message = NULL");
+    expect(params).toEqual([next.id, next.base_url, next.model, api_key_enc, next.enabled]);
+    expect(statements[6]).toBe("COMMIT");
+    expect(audit).toHaveBeenCalledOnce();
+  });
+
+  it("checks the last-provider invariant only after acquiring the registry lock", async () => {
+    query.mockImplementation(async (sql: string) => ({
+      rows: sql.startsWith("SELECT *") ? [{ ...row, is_default: true }] : [], rowCount: 1,
+    }));
+    expect(await deleteAiProvider(row.id, "synthetic-owner")).toMatchObject({ ok: false });
+    expect(query.mock.calls[1][0]).toContain("LOCK TABLE");
+    expect(query.mock.calls.some(([sql]) => /DELETE FROM|UPDATE ai_settings/.test(sql))).toBe(false);
+    expect(audit).not.toHaveBeenCalled();
+  });
+
+  it("rolls back default deletion if legacy successor synchronization fails", async () => {
+    const removed = { ...row, id: "synthetic-removed", is_default: true };
+    query.mockImplementation(async (sql: string) => {
+      if (sql.includes("UPDATE ai_settings")) throw new Error("synthetic sync failure");
+      return { rows: sql.startsWith("SELECT *") ? [removed, row] : sql.includes("UPDATE ai_providers SET is_default") ? [row] : [], rowCount: 1 };
+    });
+    await expect(deleteAiProvider(removed.id, "synthetic-owner")).rejects.toThrow("synthetic sync failure");
+    expect(query.mock.calls.at(-1)?.[0]).toBe("ROLLBACK");
+    expect(query.mock.calls.some(([sql]) => sql === "COMMIT")).toBe(false);
+    expect(release).toHaveBeenCalledOnce();
+    expect(audit).not.toHaveBeenCalled();
   });
 });
