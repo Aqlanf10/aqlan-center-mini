@@ -131,6 +131,25 @@ describe("patient lab query through the built HTTP application", () => {
     expect((await admin.json()).events).toHaveLength(3);
   });
 
+  it("allows only the assigned clinician to reschedule an order and append its tracking event", async () => {
+    const { rows: [{ id, due }] } = await db.query<{ id: number; due: string }>(
+      "SELECT id, due_date::text AS due FROM lab_orders WHERE patient_id=$1 AND status='sent'", [fixture.targetPatientId],
+    );
+    const tracking = () => db.query("SELECT id FROM lab_order_tracking WHERE lab_order_id=$1 AND action='due_date_change'", [id]);
+    const before = await tracking();
+    const update = (cookie: Session) => authedMutation(
+      `/api/lab/${id}`, cookie, "PATCH", JSON.stringify({ dueDate: due }),
+    );
+    expect((await update(h.sessions.doctorB)).status).toBe(403);
+    expect((await tracking()).rowCount).toBe(before.rowCount);
+    const assigned = await update(h.sessions.doctorA);
+    expect(assigned.status, await assigned.clone().text()).toBe(200);
+    const order = await assigned.json();
+    expect(order.id).toBe(id);
+    expect(order).not.toHaveProperty("costMinor");
+    expect((await tracking()).rowCount).toBe(Number(before.rowCount) + 1);
+  });
+
   it("keeps unauthenticated, portal, cashier, and accountant admission unchanged", async () => {
     const path = queryPath(fixture.targetPatientId);
     const anonymous = await fetch(`${baseUrl}${path}`, { redirect: "manual" });
