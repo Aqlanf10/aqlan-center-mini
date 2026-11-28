@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
 import { Client } from "pg";
-import { baseUrl, harness } from "./_server";
+import { baseUrl, harness, TEST_USERS } from "./_server";
 
 let browser: Browser, context: BrowserContext, db: Client, page: Page;
 let patient: number, other: number, invoice: number, doctor: number;
@@ -69,6 +69,11 @@ it("collects only the due installment, updates the patient balance and prints on
     ] },
   } });
   expect(schedule.status(), await schedule.text()).toBe(201);
+  // The scheduled balance is available before collection authorization.
+  const assignment = await context.request.post(baseUrl + "/api/patients/" + patient + "/collection-assignment", {
+    headers: { Origin: baseUrl, Cookie: adminCookie }, data: { username: TEST_USERS.reception.username, action: "grant" },
+  });
+  expect(assignment.status(), await assignment.text()).toBe(200);
   await page.goto(baseUrl + "/finance");
   const shift = await (await context.request.get(baseUrl + "/api/shifts")).json();
   expect(Object.keys(shift)).toEqual(["open"]);
