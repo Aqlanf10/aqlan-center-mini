@@ -186,7 +186,10 @@ it("downloads and inspects zero-photo and one-old-photo presentations for the ch
     const picture = page.getByRole("button").filter({ has: page.getByRole("img", { name: selected.title, exact: true }) });
     await picture.waitFor();
     expect(await page.getByRole("img", { name: foreign.title, exact: true }).count()).toBe(0);
+    const selectAll = page.getByRole("button", { name: "تحديد الكل", exact: true });
+    await selectAll.click();
     await page.getByRole("button", { name: "تحديد/إلغاء الكل", exact: true }).click();
+    await selectAll.waitFor();
     const exportFile = async (ids: string[]) => {
       const [download, response] = await Promise.all([
         page.waitForEvent("download"),
