@@ -304,6 +304,40 @@ describe("real patient page workflow owner", () => {
     expect(urls(fetcher).some((url) => url.endsWith("/cases"))).toBe(false);
   });
 
+  it("keeps daily and advanced orthodontic drafts mounted until their own navigation guard releases", async () => {
+    Object.defineProperty(window, "history", { value: {
+      replaceState: (_state: unknown, _title: string, url: URL) => { window.location.href = url.toString(); },
+    } });
+    seedFetch();
+    const view = mountPage(7, "?tab=ortho&orthoTab=sessions");
+    await flush();
+    const clickSwitch = () => {
+      const button = elements(view.render()).find(item => item.type === "button" && (
+        words(item.props.children as ReactNode) === "فتح ملف التقويم المتقدم" ||
+        words(item.props.children as ReactNode) === "العودة إلى الشدّات اليومية"
+      ));
+      expect(button).toBeDefined();
+      (button!.props.onClick as () => void)();
+    };
+    const register = child(view.render(), "mock-ortho").props.onNavigationGuardChange as (guard: () => boolean) => () => void;
+    const releaseDaily = register(() => false);
+    clickSwitch();
+    expect(window.location.search).toBe("?tab=ortho&orthoTab=sessions");
+    expect(child(view.render(), "mock-ortho")).toBeDefined();
+    releaseDaily();
+    clickSwitch();
+    expect(window.location.search).toBe("?tab=ortho&orthoTab=overview");
+    const editor = elements(view.render()).find(item => item.props.patientName === "Synthetic patient 7" && item.props.onNavigationGuardChange === register);
+    expect(editor?.props.patientId).toBe(7);
+    const releaseEditor = register(() => false);
+    clickSwitch();
+    expect(window.location.search).toBe("?tab=ortho&orthoTab=overview");
+    releaseEditor();
+    clickSwitch();
+    expect(window.location.search).toBe("?tab=ortho");
+    expect(child(view.render(), "mock-ortho")).toBeDefined();
+  });
+
   it("retires a nonempty legacy banner on malformed refresh and rejects an older success", async () => {
     const history = { id: 23, patientId: 7, kind: "specialty", orthoCaseId: null,
       specialty: "endodontics", title: "Current historical case", site: "36", status: "active", legacy: true };
