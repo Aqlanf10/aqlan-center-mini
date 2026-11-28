@@ -9,10 +9,30 @@ describe('source-only patient numbering policy; no authority or DB mutation',()=
     expect(plan('8200')).toMatchObject({ok:true,preview:'A-08200'});
     expect(plan('100000')).toMatchObject({ok:true,preview:'A-100000'});
   });
-  it.each(['0','-1','+1','1.1','1e3','01','١٢','9007199254740993.0','9223372036854775808'])('rejects invalid numeric input %s',n=>{
+  it.each(['0','-1','+1','1.1','1e3','01','١e٢','１２','9007199254740993.0','9223372036854775808'])('rejects invalid numeric input %s',n=>{
     expect(parseNumberingRequest('A',n)).toBeNull();
   });
-  it.each(['AB','A1','Å','Ａ','ا','', 'A-','ſ','ı'])('rejects invalid prefix %s',p=>expect(parseNumberingRequest(p,'1')).toBeNull());
+  it.each(['ABCDEFG','A1','Å','Ａ','ا','', 'A-','ſ','ı','bß'])('rejects invalid prefix %s',p=>expect(parseNumberingRequest(p,'1')).toBeNull());
+  it.each([
+    ['A', '1', 'A-00001'], ['AB', '37', 'AB-00037'], ['BRW', '٧٤٢٩', 'BRW-07429'],
+    ['ABCD', '۱۲۳', 'ABCD-00123'], ['ABCDE', '1500', 'ABCDE-01500'],
+    ['ABCDEF', '9999999999999', 'ABCDEF-9999999999999'],
+  ])('previews and parses canonical history for %s', (prefix, start, displayed) => {
+    const request = parseNumberingRequest(prefix.toLowerCase(), start)!;
+    expect(planPatientNumbering(request, fresh(prefix), 'synthetic-r1')).toMatchObject({ok: true, preview: displayed});
+    expect(parseCanonicalPatientNumber(displayed)).toEqual({prefix, number: BigInt(request.next)});
+  });
+  it('enforces the portal width for each prefix and accepts only canonical storage', () => {
+    for (const prefix of ['A', 'AB', 'BRW', 'ABCD', 'ABCDE', 'ABCDEF']) {
+      const digits = '9'.repeat(19 - prefix.length);
+      expect(parseNumberingRequest(prefix, digits)).toEqual({ prefix, next: digits });
+      expect(parseNumberingRequest(prefix, digits + '0')).toBeNull();
+      expect(parseCanonicalPatientNumber(prefix + '-' + digits + '0')).toBeNull();
+    }
+    for (const stored of ['brw-07429', 'BRW-٠٧٤٢٩', 'BRW-007429']) {
+      expect(parseCanonicalPatientNumber(stored)).toBeNull();
+    }
+  });
   it('keeps bigint precision and enforces portal-compatible bounds',()=>{
     expect(plan('9007199254740993')).toMatchObject({ok:true,preview:'A-9007199254740993'});
     expect(plan(PATIENT_NUMBER_MAX.toString())).toMatchObject({ok:true});

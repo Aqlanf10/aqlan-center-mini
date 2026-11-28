@@ -1,5 +1,5 @@
 import type { Pool } from "pg";
-import { PATIENT_NUMBER_MAX } from "../patient-numbering-policy";
+import { maxNumberForPatientPrefix, PATIENT_PREFIX_PATTERN } from "../patient-numbering-policy";
 import type { IndependentNumberingWatermark } from "./numbering-floor-policy";
 import type { IndependentReservationBackend, IndependentReservationTransaction } from "./numbering-reservation";
 
@@ -56,7 +56,7 @@ export function createIndependentPgReservationBackend(
         let inFlight = false;
         const result = await work({
           async readFresh(prefix) {
-            if (!active || inFlight || advanceAttempted || typeof prefix !== "string" || !/^[A-Z]$/.test(prefix)) throw new Error("Invalid watermark read");
+            if (!active || inFlight || advanceAttempted || typeof prefix !== "string" || !PATIENT_PREFIX_PATTERN.test(prefix)) throw new Error("Invalid watermark read");
             // A new accepted read supersedes the previous witness even if
             // the driver subsequently loses its response. Never let a caller
             // catch that failure and advance using an older witness.
@@ -77,7 +77,7 @@ export function createIndependentPgReservationBackend(
           },
           async advance(previous, next) {
             if (!active || inFlight || advanceAttempted || !read || previous !== read || typeof next !== "bigint"
-              || next <= read.reservedThrough || next > PATIENT_NUMBER_MAX) return false;
+              || next <= read.reservedThrough || next > maxNumberForPatientPrefix(read.prefix)) return false;
             // Consume the attempt before yielding to the SQL driver. A second
             // asynchronous caller cannot advance the same transaction again.
             advanceAttempted = true;

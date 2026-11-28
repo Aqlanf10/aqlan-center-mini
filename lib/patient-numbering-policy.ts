@@ -1,9 +1,17 @@
+import { westernDigits } from "./patient-import";
+
 /** Source-only planning policy. NOT authorization, persistence, or an allocator.
  * No production caller until trusted owner binding and transactional integration
  * are reviewed. Every snapshot must be read under the future allocator lock.
  */
-// Existing portal accepts at most 20 characters: one letter + hyphen + 18 digits.
+// Portal file numbers include both the prefix and the hyphen in the 20-character limit.
+const MAX_FILE_NUMBER_LENGTH = 20;
+export const PATIENT_PREFIX_PATTERN = /^[A-Z]{1,6}$/;
 export const PATIENT_NUMBER_MAX = 999999999999999999n;
+
+export function maxNumberForPatientPrefix(prefix: string): bigint {
+  return BigInt("9".repeat(MAX_FILE_NUMBER_LENGTH - prefix.length - 1));
+}
 export interface NumberingRequest { prefix: string; next: string }
 export interface PrefixSnapshot {
   prefix: string;
@@ -25,19 +33,18 @@ export function parseNumberingRequest(rawPrefix: unknown, rawNext: unknown): Num
   if (typeof rawPrefix !== "string" || typeof rawNext !== "string") return null;
   const trimmedPrefix = rawPrefix.trim();
   // Check ASCII before case conversion: dotless i and long s fold to I/S.
-  if (!/^[A-Za-z]$/.test(trimmedPrefix)) return null;
+  if (!/^[A-Za-z]{1,6}$/.test(trimmedPrefix)) return null;
   const prefix = trimmedPrefix.toUpperCase();
-  const next = rawNext.trim();
+  const next = westernDigits(rawNext.trim());
   // No scientific notation, signs, fractions, Unicode lookalikes or JS rounding.
-  if (!/^[A-Z]$/.test(prefix) || !/^[1-9][0-9]*$/.test(next) || next.length > 18) return null;
-  if (BigInt(next) > PATIENT_NUMBER_MAX) return null;
+  if (!/^[1-9][0-9]*$/.test(next) || prefix.length + 1 + next.length > MAX_FILE_NUMBER_LENGTH) return null;
   return { prefix, next };
 }
 
 /** Only call with a stored canonical identifier, NEVER an import note/phone. */
 export function parseCanonicalPatientNumber(stored: unknown): { prefix: string; number: bigint } | null {
-  if (typeof stored !== "string") return null;
-  const match = /^([A-Z])-([0-9]{5,18})$/.exec(stored);
+  if (typeof stored !== "string" || stored.length > MAX_FILE_NUMBER_LENGTH) return null;
+  const match = /^([A-Z]{1,6})-([0-9]{5,18})$/.exec(stored);
   if (!match) return null;
   const number = BigInt(match[2]);
   if (number < 1n || number > PATIENT_NUMBER_MAX) return null;
@@ -53,7 +60,7 @@ export function planPatientNumbering(
   if (!parsed) return { ok: false, reason: "invalid-input" };
   // Runtime callers can cross a serialization boundary; never coerce an
   // unverified watermark into a valid allocation floor.
-  if (snapshot.prefix !== parsed.prefix || !/^[A-Z]$/.test(snapshot.prefix)
+  if (snapshot.prefix !== parsed.prefix
     || typeof snapshot.allocatedThrough !== "bigint" || typeof snapshot.historicalThrough !== "bigint"
     || (snapshot.pendingNext !== null && typeof snapshot.pendingNext !== "bigint")
     || snapshot.allocatedThrough < 0n || snapshot.historicalThrough < 0n

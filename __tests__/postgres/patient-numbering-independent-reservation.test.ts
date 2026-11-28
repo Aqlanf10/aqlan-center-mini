@@ -163,6 +163,25 @@ describe("independent numbering reservation: real PostgreSQL, synthetic only", (
       .toEqual({ok:true,reserved:"7031",prefix:"P"});
   });
 
+  it("keeps separate prefix floors through a return to old archive state and a generation change", async () => {
+    const binding = await seed("synthetic_multiletter_archive", "7029");
+    await pool.query(`INSERT INTO ${watermarks}(lineage,prefix,reserved_through)
+      VALUES ($1,'BRW',7428), ($1,'ABCDEF',9999999999998)`, [binding.lineage]);
+    const brw = { ...archive, prefix: "BRW", allocatedThrough: 0n, historicalThrough: 0n, pendingNext: 7429n };
+    const sixLetters = { ...brw, prefix: "ABCDEF", pendingNext: 1n };
+    expect(await reserveRestoredNumber(brw, binding, backend)).toEqual({ok: true, prefix: "BRW", reserved: "7429"});
+    expect(await reserveRestoredNumber(archive, binding, backend)).toEqual({ok: true, prefix: "P", reserved: "7030"});
+    expect(await reserveRestoredNumber(brw, binding, backend)).toEqual({ok: true, prefix: "BRW", reserved: "7430"});
+
+    await pool.query(`UPDATE ${admission} SET generation=$2 WHERE lineage=$1`, [binding.lineage, nextGeneration]);
+    expect((await reserveRestoredNumber(brw, binding, backend)).ok).toBe(false);
+    const replacement = { ...binding, generation: nextGeneration };
+    expect(await reserveRestoredNumber(brw, replacement, other)).toEqual({ok: true, prefix: "BRW", reserved: "7431"});
+    expect(await reserveRestoredNumber(archive, replacement, other)).toEqual({ok: true, prefix: "P", reserved: "7031"});
+    expect(await reserveRestoredNumber(sixLetters, replacement, other)).toEqual({ok: true, prefix: "ABCDEF", reserved: "9999999999999"});
+    expect(await reserveRestoredNumber(sixLetters, replacement, other)).toEqual({ok: false, reason: "numbering-exhausted"});
+  });
+
   it("holds generation admission until the reservation commits across separate pools", async () => {
     const binding = await seed("synthetic_lineage_fence", "7029");
     await backend.transaction(binding, async tx => {

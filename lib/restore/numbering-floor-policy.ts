@@ -1,4 +1,4 @@
-import { PATIENT_NUMBER_MAX, planPatientNumbering, type PrefixSnapshot, type NumberingPlan } from "../patient-numbering-policy";
+import { maxNumberForPatientPrefix, PATIENT_NUMBER_MAX, PATIENT_PREFIX_PATTERN, planPatientNumbering, type PrefixSnapshot, type NumberingPlan } from "../patient-numbering-policy";
 
 /**
  * Pure recovery planning only. NOT an allocation fence or an authorization
@@ -29,7 +29,7 @@ export function planRestoredNumberingFloor(
   if (!witness) return { ok: false, reason: "independent-watermark-unavailable" };
   if (!identifier(expected.lineage) || !identifier(expected.generation)
     || witness.lineage !== expected.lineage || witness.generation !== expected.generation
-    || witness.prefix !== archive.prefix) {
+    || witness.prefix !== archive.prefix || typeof archive.prefix !== "string" || !PATIENT_PREFIX_PATTERN.test(archive.prefix)) {
     return { ok: false, reason: "watermark-binding-mismatch" };
   }
   if (!bounded(witness.reservedThrough) || !bounded(archive.allocatedThrough)
@@ -51,7 +51,7 @@ export function planRestoredNumberingFloor(
     || witness.reservedThrough < archive.historicalThrough) {
     return { ok: false, reason: "watermark-behind-archive" };
   }
-  if (witness.reservedThrough === PATIENT_NUMBER_MAX) {
+  if (witness.reservedThrough >= maxNumberForPatientPrefix(archive.prefix)) {
     return { ok: false, reason: "numbering-exhausted" };
   }
   let next = witness.reservedThrough + 1n;
