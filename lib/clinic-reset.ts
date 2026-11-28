@@ -180,6 +180,7 @@ export const RESET_KEEP_TABLES = [
   "material_rates",
   "material_rate_history",
   "service_material_rate_history",
+  "service_category_history",
   "commission_material_switch_history",
   "ceph_reference_sets",
   "ceph_reference_values",

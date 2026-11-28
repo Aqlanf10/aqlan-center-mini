@@ -34,7 +34,7 @@ beforeAll(async () => {
   process.env.DATABASE_URL = fixture.source.options.connectionString!;
   process.env.SKIP_SEED = 'true';
   db = await import('../../lib/db'); await db.resetPoolForTesting(); await db.ensureSchema();
-  expect((await fixture.source.query('SELECT version FROM schema_migrations ORDER BY version')).rows.map(row => row.version)).toEqual(['0051', '0052', '0056', '0057', '0058', '0063', '0064', '0065', '0066', '0067', '0068', '0069', '0078', '0087', '0089', '0140', '0143']);
+  expect((await fixture.source.query('SELECT version FROM schema_migrations ORDER BY version')).rows.map(row => row.version)).toEqual(['0051', '0052', '0056', '0057', '0058', '0063', '0064', '0065', '0066', '0067', '0068', '0069', '0078', '0087', '0089', '0140', '0143', '0144']);
   await fixture.source.query("INSERT INTO users(id,username,display_name,password_hash,role) VALUES(710,'composed-admin','Synthetic administrator','synthetic-hash','admin')");
   await fixture.source.query("INSERT INTO hr_staff(id,full_name,created_by,contract_kind,salary_amount_minor,salary_currency,salary_period,salary_effective_on,hire_date) VALUES(810,'Synthetic receptionist','test','salary',90000,'YER','monthly','2020-01-01','2020-01-01')");
   // A real financial DATE must survive both supported restore entry points too.
@@ -51,9 +51,16 @@ beforeAll(async () => {
     INSERT INTO ortho_clinical_workspace_revisions(workspace_id, patient_id, ortho_case_id, revision, command_type, actor_username, actor_role, snapshot)
       VALUES (842, 840, 841, 1, 'save', 'synthetic', 'doctor', '{"scope":"case:841"}');
     INSERT INTO services(id, name) VALUES (850, 'Synthetic archive service');
+    UPDATE services SET category='Synthetic initial category' WHERE id=850;
+    UPDATE services SET category='Synthetic revised category' WHERE id=850;
+    UPDATE services SET category=category WHERE id=850;
     INSERT INTO service_material_rate_history(service_id, rate_bp, recorded_by, change_reason)
       VALUES (850, 1250, 'synthetic', 'Recorded for restore rehearsal');
   `);
+  // The previous category can be NULL. Restoring services with INSERT must neither
+  // replay their changes nor shift the historical effective timestamps.
+  expect((await fixture.source.query("SELECT previous_category FROM service_category_history ORDER BY id")).rows)
+    .toEqual([{ previous_category: null }, { previous_category: 'Synthetic initial category' }]);
   const activation = await readFile(new URL('../../migrations/proposals/activate-service-material-history.sql', import.meta.url), 'utf8');
   await fixture.source.query(activation);
   await fixture.source.query(`INSERT INTO settings (key, value) VALUES ('finance.commission_material_rate', 'on')
@@ -91,7 +98,7 @@ it('SQL backup restores every application table, explicit identities, revision o
   // Exercise the supported SQL restore CLI against a runtime-owned target registry.
   const restored = await promisify(execFile)(process.execPath, ['scripts/restore.mjs', join(directory, 'synthetic-backup.sql')], { env: { ...process.env } });
   expect(restored.stdout).toContain('تمت الاستعادة');
-  expect((await fixture.sqlTarget.query('SELECT version FROM schema_migrations ORDER BY version')).rows.map(row => row.version)).toEqual(['0051', '0052', '0056', '0057', '0058', '0063', '0064', '0065', '0066', '0067', '0068', '0069', '0078', '0087', '0089', '0140', '0143']);
+  expect((await fixture.sqlTarget.query('SELECT version FROM schema_migrations ORDER BY version')).rows.map(row => row.version)).toEqual(['0051', '0052', '0056', '0057', '0058', '0063', '0064', '0065', '0066', '0067', '0068', '0069', '0078', '0087', '0089', '0140', '0143', '0144']);
   expect(await rows(fixture.sqlTarget)).toEqual(await rows(fixture.source));
   expect(await recordHrHistory(db.getPool(),hrTemporalAuthority(actor),originalCommand)).toEqual(originalReceipt);
   expect((await fixture.sqlTarget.query('SELECT count(*)::int AS n FROM hr_effective_revisions')).rows[0].n).toBe(2);
@@ -115,7 +122,7 @@ it('reset explicitly classifies all immutable HR history and receipt tables as r
 it('actual reset backs up history under the freeze, retains it byte for byte, and leaves original receipt replay valid', async () => {
   process.env.DATABASE_URL = fixture.sqlTarget.options.connectionString!;
   await db.resetPoolForTesting();
-  const retained = ['users', 'hr_staff', 'hr_contracts', 'hr_effective_streams', 'hr_effective_revisions', 'hr_temporal_write_receipts', 'service_material_rate_history', 'commission_material_switch_history'];
+  const retained = ['users', 'hr_staff', 'hr_contracts', 'hr_effective_streams', 'hr_effective_revisions', 'hr_temporal_write_receipts', 'service_material_rate_history', 'commission_material_switch_history', 'service_category_history', 'services'];
   const before = await rows(fixture.sqlTarget);
   await fixture.sqlTarget.query("INSERT INTO patients(patient_number,full_name) VALUES('HR-RESET-SYNTHETIC','Synthetic reset patient')");
   let snapshot = '';
@@ -125,6 +132,7 @@ it('actual reset backs up history under the freeze, retains it byte for byte, an
   });
   expect(result).toMatchObject({ ok: true, backupId: 'synthetic-local-reset-backup', counts: { patients: 2 } });
   expect(snapshot).toContain('HR-RESET-SYNTHETIC');
+  expect(snapshot).toContain('Synthetic initial category');
   expect(snapshot).toContain('composed-durable-request-0001');
   const after = await rows(fixture.sqlTarget);
   for (const table of retained) expect(after[table], table).toEqual(before[table]);
@@ -132,4 +140,17 @@ it('actual reset backs up history under the freeze, retains it byte for byte, an
   expect(await recordHrHistory(db.getPool(), hrTemporalAuthority(actor), originalCommand)).toEqual(originalReceipt);
   await expect(fixture.sqlTarget.query('DELETE FROM hr_temporal_write_receipts')).rejects.toMatchObject({ code: '23514' });
   expect((await fixture.sqlTarget.query('SHOW session_replication_role')).rows[0].session_replication_role).toBe('origin');
+  await expect(fixture.sqlTarget.query("DELETE FROM service_category_history WHERE service_id=850")).rejects.toThrow(/append-only/);
+  await expect(fixture.sqlTarget.query("TRUNCATE service_category_history")).rejects.toThrow(/append-only/);
+  const client = await fixture.sqlTarget.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query("UPDATE services SET category='Rolled-back category' WHERE id=850");
+    await client.query('ROLLBACK');
+  } finally { client.release(); }
+  expect((await rows(fixture.sqlTarget)).service_category_history).toEqual(before.service_category_history);
+  await db.updateService(850, {category: 'Synthetic subsequent category'});
+  const updated = await fixture.sqlTarget.query("SELECT id::bigint, previous_category FROM service_category_history WHERE service_id=850 ORDER BY id");
+  expect(updated.rows.map(row => row.previous_category)).toEqual([null, 'Synthetic initial category', 'Synthetic revised category']);
+  expect(BigInt(updated.rows[2].id)).toBeGreaterThan(BigInt(updated.rows[1].id));
 });
