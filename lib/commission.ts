@@ -522,6 +522,7 @@ function roundedRatio(numerator: bigint, denominator: bigint): number {
 }
 
 export interface CommissionEngineOptions {
+  shareWithCategoryAt?: (share: DoctorShareItem, at: string) => DoctorShareItem;
   materialAt?: (share: DoctorShareItem, policy: ResolvedPolicy, at: string) => MaterialPolicyAtCollection | undefined;
   materialPart?: (share: DoctorShareItem, part: MaterialCommissionPart) => void;
   /** (F-11) النسب الخاصة بالحالات — تُحلّ وقت كل حدث. */
@@ -592,8 +593,9 @@ export function commissionForPatientAtEventTime(
       }
       const invoicePolicy = policyAt(share.doctorId, invoice.createdAt);
       if (!invoicePolicy) continue;
+      const invoiceShare = options.shareWithCategoryAt?.(share, invoice.createdAt) ?? share;
       const atInvoice = resolvePolicyForShare(
-        invoicePolicy, invoice.createdAt, share, overrideFor(share.doctorId, share, invoice.createdAt),
+        invoicePolicy, invoice.createdAt, invoiceShare, overrideFor(share.doctorId, invoiceShare, invoice.createdAt),
       );
       const accrued = Math.round((shareBase(share, atInvoice) * atInvoice.percent) / 100);
 
@@ -608,8 +610,9 @@ export function commissionForPatientAtEventTime(
         for (const chunk of covering) {
           const policy = policyAt(share.doctorId, chunk.sourceTime);
           if (!policy) continue;
+          const receiptShare = options.shareWithCategoryAt?.(share, chunk.sourceTime) ?? share;
           const resolved = resolvePolicyForShare(
-            policy, chunk.sourceTime, share, overrideFor(share.doctorId, share, chunk.sourceTime),
+            policy, chunk.sourceTime, receiptShare, overrideFor(share.doctorId, receiptShare, chunk.sourceTime),
           );
           const key = `${resolved.percent}|${resolved.deductLab}|${resolved.deductMaterials}`;
           const group: CollectionPolicyGroup = groups.get(key) ?? {
@@ -617,7 +620,7 @@ export function commissionForPatientAtEventTime(
             materialCovered: 0, weightedNet: 0n, weightedCost: 0n, weightedUnrated: 0n,
           };
           group.covered += chunk.amount;
-          const material = options.materialAt?.(share, resolved, chunk.sourceTime);
+          const material = options.materialAt?.(receiptShare, resolved, chunk.sourceTime);
           if (material) {
             const base = shareBase(share, resolved);
             const cost = roundedRatio(BigInt(Math.max(0, base)) * BigInt(material.rateBp ?? 0), 10_000n);
@@ -670,7 +673,7 @@ export function commissionForPatientAtEventTime(
           currency: invoice.currency,
           serviceId: share.serviceId ?? null,
           serviceName: share.serviceName ?? null,
-          category: share.category ?? null,
+          category: invoiceShare.category ?? null,
           caseId: share.caseId ?? null,
           planId: share.planId ?? null,
           amountMinor: share.amountMinor,

@@ -46,7 +46,7 @@ import {
   REVERSED_INSTALLMENT_RECOVERY_PURPOSE, parseRecoveryIntent, recoveryIntentFingerprintSource, type RecoveryIntent,
 } from "./reversed-installment-recovery";
 import { walkoutLineClass } from "./checkout-summary";
-import { readServiceMaterialHistory } from "./service-material-history";
+import { readServiceCategoryHistory, readServiceMaterialHistory } from "./service-material-history";
 import { serviceMaterialRateAsOf } from "./service-material-rates";
 import type { MaterialCommissionPart } from "./commission";
 import { commissionTimeKey, commissionTimestampIso } from "./commission-time";
@@ -13535,6 +13535,11 @@ export async function commissionReport(
     ),
   ]);
 
+  const serviceIds = new Set<number>();
+  for (const row of invoiceRows) {
+    if (row.service_id !== null && row.doctor_id !== null) serviceIds.add(row.service_id);
+  }
+  const shareWithCategoryAt = await readServiceCategoryHistory(pool, [...serviceIds]);
   const nameByDoctor = new Map(doctorRows.map((row) => [row.id, row.name]));
 
   // تجميع الفواتير لكل مريض مع حصص الأطباء فيها — بعملة كل فاتورة (تصحيح ٢).
@@ -13989,6 +13994,7 @@ export async function commissionReport(
       (invoice) => inRange(invoice.id),
       {
         overrideAt,
+        shareWithCategoryAt,
         materialAt: (share, resolved, at) => {
           const applied = materialHistory?.appliedAt(at);
           if (applied === undefined || !materialHistory) return undefined;
@@ -14016,13 +14022,15 @@ export async function commissionReport(
       if (chunk.amount <= 0) continue;
       const invoice = invoices.get(chunk.invoiceId);
       if (!invoice || !inRange(invoice.id) || invoice.netMinor <= 0) continue;
-      for (const share of invoice.doctorShares) {
+      for (const catalogShare of invoice.doctorShares) {
         if (materialHistory?.appliedAt(chunk.sourceTime) !== undefined) {
           // Invoice-basis contracts keep their published category-on-collection behavior.
-          const policy = policyAt(share.doctorId, invoice.createdAt);
-          if (!policy || resolvePolicyForShare(policy, invoice.createdAt, share,
-            share.caseId || share.planId ? overrideAt(share.doctorId, share, invoice.createdAt) : undefined).basis !== "invoiced") continue;
+          const invoiceShare = shareWithCategoryAt(catalogShare, invoice.createdAt);
+          const policy = policyAt(invoiceShare.doctorId, invoice.createdAt);
+          if (!policy || resolvePolicyForShare(policy, invoice.createdAt, invoiceShare,
+            invoiceShare.caseId || invoiceShare.planId ? overrideAt(invoiceShare.doctorId, invoiceShare, invoice.createdAt) : undefined).basis !== "invoiced") continue;
         }
+        const share = shareWithCategoryAt(catalogShare, chunk.sourceTime);
         /* (F-4) حصةٌ خُصمت تكلفة موادّها الفعلية بسياسة وقت هذه الدفعة لا تُقدَّر
            موادّها بنسبة التخصص مرّةً ثانية — لا خصمٌ مزدوج لموادّ عملٍ واحد. */
         if (share.materialCostMinor && share.materialCostMinor > 0) {

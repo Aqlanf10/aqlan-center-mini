@@ -1,3 +1,4 @@
+import type { DoctorShareItem } from "./commission";
 import type { DbClient } from "./db";
 import { commissionTimeKey, commissionTimestampIso } from "./commission-time";
 import { type ServiceMaterialRateEvent } from "./service-material-rates";
@@ -66,5 +67,37 @@ export async function readServiceMaterialHistory(runner: Reader) {
       }
       return undefined;
     },
+  };
+}
+
+export async function readServiceCategoryHistory(runner: Reader, serviceIds: number[]) {
+  const { rows } = await runner.query<TimestampRow & { service_id: number; previous_category: string | null }>(
+    `SELECT service_id, previous_category, effective_from AS ts, to_char(effective_from, 'US') AS us
+       FROM public.service_category_history WHERE service_id = ANY($1::int[])
+       ORDER BY service_id, effective_from, id`, [serviceIds],
+  );
+  const byService = new Map<number, { effectiveFrom: bigint; previousCategory: string | null }[]>();
+  for (const row of rows) {
+    const changes = byService.get(row.service_id) ?? [];
+    changes.push({
+      effectiveFrom: commissionTimeKey(commissionTimestampIso(row.ts, row.us)),
+      previousCategory: row.previous_category,
+    });
+    byService.set(row.service_id, changes);
+  }
+
+  return (share: DoctorShareItem, instant: string): DoctorShareItem => {
+    const changes = share.serviceId === undefined ? undefined : byService.get(share.serviceId);
+    if (!changes) return share;
+    const at = commissionTimeKey(instant);
+    // The first change strictly after the event carries its original category, including null.
+    let low = 0;
+    let high = changes.length;
+    while (low < high) {
+      const mid = Math.floor((low + high) / 2);
+      if (changes[mid].effectiveFrom <= at) low = mid + 1;
+      else high = mid;
+    }
+    return low === changes.length ? share : { ...share, category: changes[low].previousCategory ?? undefined };
   };
 }
