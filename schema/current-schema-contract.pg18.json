@@ -2,13 +2,13 @@
   "format": "aqlan-current-schema-contract",
   "formatVersion": 1,
   "generatedBy": "ensureSchema()",
-  "generatedOnServerVersion": "18.7 (Debian 18.7-1.pgdg13+5)",
+  "generatedOnServerVersion": "18.6",
   "counts": {
     "tables": 135,
     "columns": 1727,
     "constraints": 1995,
-    "indexes": 418,
-    "triggers": 101
+    "indexes": 419,
+    "triggers": 102
   },
   "tables": {
     "agreement_delta_amendments": {
@@ -7779,6 +7779,12 @@
         }
       ],
       "indexes": {
+        "invoice_items_billed_service_idx": {
+          "columns": [
+            "service_id"
+          ],
+          "unique": false
+        },
         "invoice_items_doctor_idx": {
           "columns": [
             "doctor_id"
@@ -14436,7 +14442,14 @@
           "unique": true
         }
       },
-      "triggers": {}
+      "triggers": {
+        "invoiced_service_category_guard": {
+          "timing": "BEFORE",
+          "events": [
+            "UPDATE"
+          ]
+        }
+      }
     },
     "settings": {
       "columns": {
