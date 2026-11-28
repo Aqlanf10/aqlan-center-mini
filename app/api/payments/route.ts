@@ -26,8 +26,8 @@ const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 export async function GET(request: Request) {
   const session = await requireSession();
   if (!session) return denied();
-  if (!canViewMoney(session.role)) {
-    return NextResponse.json({ message: "الصندوق والفواتير للإدارة والاستقبال." }, { status: 403 });
+  if (session.role === "reception" || !canViewMoney(session.role)) {
+    return NextResponse.json({ message: "قائمة المقبوضات اليومية غير متاحة لهذا الحساب." }, { status: 403 });
   }
   const requested = new URL(request.url).searchParams.get("date") ?? "";
   const date = DATE_PATTERN.test(requested)
