@@ -14052,7 +14052,10 @@ export async function commissionReport(
     // The published floor applies to its whole doctor/currency bucket. The
     // first saved switch preserves that bucket when subsequent settings change.
     const previousGross = row.earnedMinor - (newer?.grossMinor ?? 0);
-    const previousNet = Math.max(0, previousGross - appliedLegacyCost);
+    const previousApplied = materialHistory?.previouslyApplied ?? materialRateApplied;
+    const previousNet = previousApplied || appliedLegacyCost > 0
+      ? Math.max(0, previousGross - appliedLegacyCost)
+      : previousGross;
     const netEarnedMinor = previousNet + (newer?.netMinor ?? 0);
     return {
       doctorId: row.doctorId,

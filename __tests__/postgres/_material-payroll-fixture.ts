@@ -10,17 +10,17 @@ import { sessionCredentialVersion } from "../../lib/auth";
 
 export const query = (sql: string, args: unknown[] = []) => db.getPool().query(sql, args);
 export const id = async (sql: string, args: unknown[] = []) => Number((await query(sql, args)).rows[0].id);
-export async function clinicFixture() {
+export async function clinicFixture(percent = 40) {
   const actor = await id("INSERT INTO users(username,display_name,password_hash,role) VALUES('syn-material-owner','SYN owner','synthetic-hash','admin') RETURNING id");
   const session: SessionPayload = { userId: actor, username: "syn-material-owner", role: "admin", expiresAt: Date.now()+3600000,
     credentialVersion: sessionCredentialVersion("synthetic-hash") };
   const shift = await id(`INSERT INTO cashier_shifts(opened_by,opening_yer,opening_sar,opening_usd)
     VALUES('syn-material-owner',100000,100000,100000) RETURNING id`);
-  const doctor = await id("INSERT INTO parties(kind,name,commission_percent) VALUES('doctor','SYN MATERIAL doctor',40) RETURNING id");
+  const doctor = await id("INSERT INTO parties(kind,name,commission_percent) VALUES('doctor','SYN MATERIAL doctor',$1) RETURNING id", [percent]);
   const staff = await hr.createStaff({ fullName:"SYN MATERIAL doctor", phone:null, department:"doctors", jobTitle:"SYN",
     hireDate:"2000-01-01",workStatus:"active",endDate:null,contractKind:"commission",payTerms:null,note:null }, session);
   const contract = await contracts.createContract({staffId:staff.id,templateKind:"doctor_percentage",title:"SYN commission",
-    startDate:"2000-01-01",compensationKind:"commission",doctorPartyId:doctor,commissionRatePercent:40},session);
+    startDate:"2000-01-01",compensationKind:"commission",doctorPartyId:doctor,commissionRatePercent:percent},session);
   await contracts.approveContract(contract.id,session);
   await contracts.transitionContractStatus(contract.id,"active","SYN activation",session);
   const a = await id("INSERT INTO services(name,category,price_minor) VALUES('SYN service A','syn-material',8000) RETURNING id");

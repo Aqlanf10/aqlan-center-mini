@@ -11,11 +11,13 @@ process.env.SESSION_SECRET ??= "synthetic-material-payroll-local-fixture-only";
 const db = await import("../../lib/db");
 const { GET, POST } = await import("../../app/api/settings/material-service-rates/route");
 const { clinicFixture, createInvoice, receipt, report, draft, month, pay, historicalPayment, query } = await import("./_material-payroll-fixture");
-const proposal = (file: string) => readFileSync(new URL("../../migrations/proposals/" + file,import.meta.url),"utf8");
-const migrate = async () => {
-  await query(proposal("0143_service_material_rate_history.sql"));
-  await query(proposal("activate-service-material-history.sql"));
-};
+const schemaSql = readFileSync(new URL("../../migrations/0143_service_material_rate_history.sql", import.meta.url), "utf8");
+const activateSql = readFileSync(new URL("../../migrations/proposals/activate-service-material-history.sql", import.meta.url), "utf8");
+async function installSchema() {
+  const { rows: [state] } = await query("SELECT to_regclass('public.commission_material_switch_history') IS NOT NULL AS installed");
+  if (!state.installed) await query(schemaSql);
+}
+const activate = () => query(activateSql);
 const change = (serviceId:number,rateBp:number|null,revision:string|null) => POST(new Request("http://localhost/api/settings/material-service-rates",{
   method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({serviceId,rateBp,revision,reason:"SYN tested decision"}),
 }));
@@ -24,14 +26,30 @@ beforeEach(async () => {
   await db.resetPoolForTesting();
   await dropPublicSchema(process.env.TEST_DATABASE_URL!);
   await db.ensureSchema();
+  await installSchema();
 });
 afterAll(() => db.resetPoolForTesting());
 
 describe("effective-dated service consumption in the published payroll pathway", () => {
+  it("requires activation and an admitted admin before a Settings change", async () => {
+    const f = await clinicFixture();
+    auth.session = f.session;
+    expect(await (await GET()).json()).toEqual({ enabled: false, rates: [] });
+    expect((await change(f.a, 1000, null)).status).toBe(409);
+    await activate();
+    await activate();
+    expect((await query("SELECT COUNT(*)::int AS count FROM commission_material_switch_history")).rows).toEqual([{ count: 1 }]);
+    auth.session = null;
+    expect((await GET()).status).toBe(401);
+    auth.session = { ...f.session, role: "reception" };
+    expect((await change(f.a, 1000, null)).status).toBe(403);
+    expect((await query("SELECT COUNT(*)::int AS count FROM service_material_rate_history")).rows).toEqual([{ count: 0 }]);
+  });
+
   it("keeps the paid published balance through upgrade and a future settings change", async () => {
     const f=await clinicFixture();
     const item = await historicalPayment(f);
-    await migrate();
+    await activate();
     auth.session=f.session;
     expect((await change(f.a,0,null)).status).toBe(200);
     await query("UPDATE settings SET value='off' WHERE key='finance.commission_material_rate'");
@@ -42,7 +60,7 @@ describe("effective-dated service consumption in the published payroll pathway",
   });
 
   it("pays 4,360 once, opens a zero draft, then pays only 5,000 for the next exempt/nonexempt pair",async()=>{
-    const f=await clinicFixture(); await migrate(); auth.session=f.session;
+    const f=await clinicFixture(); await activate(); auth.session=f.session;
     const a=await (await change(f.a,2000,null)).json();
     const b=await (await change(f.b,1000,null)).json();
     expect([a.ok,b.ok]).toEqual([true,true]);
@@ -65,8 +83,24 @@ describe("effective-dated service consumption in the published payroll pathway",
     expect((await (await GET()).json()).rates.find((r:{serviceId:number})=>r.serviceId===f.a)).toMatchObject({rateBp:0,revision:zero.revision});
   });
 
+  it("keeps a one-minor-unit commission when a rate edit separates two half receipts with consumption off", async () => {
+    const f = await clinicFixture(1);
+    await query("UPDATE settings SET value='off' WHERE key='finance.commission_material_rate'");
+    await activate();
+    auth.session = f.session;
+    const initial = await (await change(f.a, 1000, null)).json();
+    const invoice = await createInvoice(f, "YER", await now(), [[f.a, 100]]);
+    const first = await receipt(f, invoice, 50, await now());
+    await change(f.a, 2000, initial.revision);
+    await receipt(f, invoice, 50, await now());
+    expect(await report(f, month(0), "YER")).toMatchObject({ earnedMinor: 1, netEarnedMinor: 1, materialRateCostMinor: 15 });
+    expect((await draft(f, month(0), "YER")).item?.commissionsMinor).toBe(1);
+    await receipt(f, invoice, 50, await now(), first);
+    expect(await report(f, month(0), "YER")).toMatchObject({ earnedMinor: 1, netEarnedMinor: 1, materialRateCostMinor: 10 });
+  });
+
   it("reverses a partial receipt at its original rate after an exemption",async()=>{
-    const f=await clinicFixture(); await migrate(); auth.session=f.session;
+    const f=await clinicFixture(); await activate(); auth.session=f.session;
     const at=await now(), inv=await createInvoice(f,"YER",at,[[f.a,10000]],2000);
     const first=await receipt(f,inv,5000,at);
     await change(f.a,0,null);
@@ -78,7 +112,7 @@ describe("effective-dated service consumption in the published payroll pathway",
   });
 
   it("restores the original cutoff and versions, with no new earnings or switch revisions",async()=>{
-    const f=await clinicFixture(); await migrate(); auth.session=f.session;
+    const f=await clinicFixture(); await activate(); auth.session=f.session;
     const changeA=await (await change(f.a,2000,null)).json();
     expect(changeA.ok).toBe(true);
     expect((await (await change(f.b,1000,null)).json()).ok).toBe(true);
@@ -101,7 +135,7 @@ describe("effective-dated service consumption in the published payroll pathway",
     vi.stubEnv("SKIP_SEED","true");
     try {
       await db.ensureSchema();
-      await query(proposal("0143_service_material_rate_history.sql"));
+      await installSchema();
       await query(sql);
       expect(await history("commission_material_switch_history")).toEqual(switches);
       expect(await history("service_material_rate_history")).toEqual(services);
@@ -113,7 +147,7 @@ describe("effective-dated service consumption in the published payroll pathway",
   });
 
   it("takes 20% after the lab in all three currencies, including inherited rates, partial receipts and linked refunds",async()=>{
-    const f=await clinicFixture(); await migrate(); auth.session=f.session;
+    const f=await clinicFixture(); await activate(); auth.session=f.session;
     const zero=await (await change(f.b,0,null)).json();
     const inherited=await (await change(f.b,null,zero.revision)).json();
     expect((await (await GET()).json()).rates.find((r:{serviceId:number})=>r.serviceId===f.b)).toMatchObject({rateBp:null,revision:inherited.revision});

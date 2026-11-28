@@ -503,6 +503,24 @@ export interface MaterialCommissionPart {
   costMinor: number;
   unratedMinor: number;
 }
+interface CollectionPolicyGroup {
+  policy: ResolvedPolicy;
+  covered: number;
+  materialCovered: number;
+  weightedNet: bigint;
+  weightedCost: bigint;
+  weightedUnrated: bigint;
+  sources: Set<CommissionRuleSource>;
+  overrides: Set<number>;
+}
+
+/** Round to the nearest whole minor unit, with ties toward positive infinity (Math.round). */
+function roundedRatio(numerator: bigint, denominator: bigint): number {
+  const scaled = 2n * numerator + denominator;
+  const divisor = 2n * denominator;
+  return Number((scaled < 0n ? scaled - divisor + 1n : scaled) / divisor);
+}
+
 export interface CommissionEngineOptions {
   materialAt?: (share: DoctorShareItem, policy: ResolvedPolicy, at: string) => MaterialPolicyAtCollection | undefined;
   materialPart?: (share: DoctorShareItem, part: MaterialCommissionPart) => void;
@@ -586,33 +604,49 @@ export function commissionForPatientAtEventTime(
       } else {
         /* الأجزاء تُجمع بحسب السياسة التي سرت عند دفعتها — فكل مجموعةٍ تُحسب
            بصيغتها الأصلية على ما غطّته هي وحدها. */
-        const groups = new Map<string, { policy: ResolvedPolicy; material: MaterialPolicyAtCollection | undefined; covered: number; sources: Set<CommissionRuleSource>; overrides: Set<number> }>();
+        const groups = new Map<string, CollectionPolicyGroup>();
         for (const chunk of covering) {
           const policy = policyAt(share.doctorId, chunk.sourceTime);
           if (!policy) continue;
           const resolved = resolvePolicyForShare(
             policy, chunk.sourceTime, share, overrideFor(share.doctorId, share, chunk.sourceTime),
           );
-          const material = options.materialAt?.(share, resolved, chunk.sourceTime);
-          const key = `${resolved.percent}|${resolved.deductLab}|${resolved.deductMaterials}|${material ? `${material.applied}:${material.rateBp}` : "legacy"}`;
-          const group = groups.get(key) ?? { policy: resolved, material, covered: 0, sources: new Set(), overrides: new Set() };
+          const key = `${resolved.percent}|${resolved.deductLab}|${resolved.deductMaterials}`;
+          const group: CollectionPolicyGroup = groups.get(key) ?? {
+            policy: resolved, covered: 0, sources: new Set(), overrides: new Set(),
+            materialCovered: 0, weightedNet: 0n, weightedCost: 0n, weightedUnrated: 0n,
+          };
           group.covered += chunk.amount;
+          const material = options.materialAt?.(share, resolved, chunk.sourceTime);
+          if (material) {
+            const base = shareBase(share, resolved);
+            const cost = roundedRatio(BigInt(Math.max(0, base)) * BigInt(material.rateBp ?? 0), 10_000n);
+            const netBase = material.applied ? base - cost : base;
+            const weight = BigInt(chunk.amount);
+            group.materialCovered += chunk.amount;
+            group.weightedNet += BigInt(Math.round(netBase * resolved.percent / 100)) * weight;
+            group.weightedCost += BigInt(cost) * weight;
+            if (material.rateBp === null) group.weightedUnrated += BigInt(base) * weight;
+          }
           group.sources.add(resolved.ruleSource);
           if (resolved.overrideId !== undefined) group.overrides.add(resolved.overrideId);
           groups.set(key, group);
         }
         for (const group of groups.values()) {
-          const base = shareBase(share, group.policy);
-          const proportion = Math.min(1, group.covered / invoice.netMinor);
-          const commission = (amount: number) => Math.round(Math.round(amount * group.policy.percent / 100) * proportion);
-          const part = commission(base);
-          if (group.material) {
-            const cost = Math.round(base * (group.material.rateBp ?? 0) / 10_000);
+          const fullGross = Math.round(shareBase(share, group.policy) * group.policy.percent / 100);
+          const part = Math.round(fullGross * Math.min(1, group.covered / invoice.netMinor));
+          if (group.materialCovered > 0) {
+            const denominator = BigInt(Math.max(invoice.netMinor, group.covered));
+            const legacyWeight = BigInt(group.covered - group.materialCovered);
+            const weightedLegacyGross = BigInt(fullGross) * legacyWeight;
+            const legacyGross = roundedRatio(weightedLegacyGross, denominator);
+            // The gross grouping is the published doctor's policy. A Settings revision
+            // cannot create an extra cent by separately rounding two half receipts.
             options.materialPart?.(share, {
-              grossMinor: part,
-              netMinor: group.material.applied ? commission(base - cost) : part,
-              costMinor: Math.round(cost * proportion),
-              unratedMinor: group.material.rateBp === null ? Math.round(base * proportion) : 0,
+              grossMinor: part - legacyGross,
+              netMinor: roundedRatio(weightedLegacyGross + group.weightedNet, denominator) - legacyGross,
+              costMinor: roundedRatio(group.weightedCost, denominator),
+              unratedMinor: roundedRatio(group.weightedUnrated, denominator),
             });
           }
           if (group.policy.percent <= 0) continue;
