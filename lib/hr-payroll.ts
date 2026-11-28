@@ -3,7 +3,8 @@ import { employmentPeriodReview } from "./hr-operational-employment-shared";
 import { explicitStaffFinancialParty } from "./hr-person-financial-identity";
 import { lockPersonIdentityForOperation } from "./hr-person-identity-schema-state";
 import { IdentityPreviewError } from "./hr-identity-preview";
-import { withIsolation } from "./transactions";
+import { withIsolation, withTransaction } from "./transactions";
+import { retryAbortedCommissionWrite } from "./commission-transaction";
 import { normalizeHrPolicy } from "./hr-settings-policy";
 import { payrollBlockerLabel } from "./hr-payroll-review";
 import { commissionTimeKey } from "./commission-time";
@@ -11,10 +12,9 @@ import { commissionTimeKey } from "./commission-time";
 import { createHash } from "node:crypto";
 import {
   getPool, insertAuditRow, commissionReport, loadCommissionPolicyTimelines, commissionPolicyResolver, recordExpenseInTx, voidExpenseInTx,
-  payableAmountSql, payableSettledTotalSql, ratesFromSettings, getSettings, CLINIC_TIME_ZONE,
+  payableAmountSql, payableSettledTotalSql, ratesFromSettings, getSettingsInTransaction, usesSharedLocalDatabaseConnection, CLINIC_TIME_ZONE,
   type DbClient, type DbPool,
 } from "./db";
-import { withTransaction } from "./transactions";
 import type { SessionPayload } from "./auth";
 import type { AuditAction } from "./audit";
 import { CLINIC_BASE_CURRENCY, toBaseAmount, type Currency } from "./money";
@@ -41,9 +41,9 @@ function assertPayTermsUnblocked(blockers: readonly string[]) {
 export type HrPayrollWriteAuthorizer = ((client: DbClient) => Promise<boolean>) & { isCurrent: () => boolean };
 /** HTTP callers supply the live authorizer; trusted internal writers keep their explicit actor contract. */
 async function withPayrollTransaction<T>(session: SessionPayload, authorize: HrPayrollWriteAuthorizer | undefined,
-  work: (client: DbClient) => Promise<T>): Promise<T> {
+  work: (client: DbClient) => Promise<T>, snapshot?: "commission"): Promise<T> {
   manager(session);
-  try { return await withTransaction(getPool(), async client => {
+  const run = async (client: DbClient) => {
     await lockPersonIdentityForOperation(client);
     if (authorize && !(await authorize(client))) fail("authority_changed", "تغيّرت صلاحية الجلسة؛ لم تُنفّذ العملية.", 403);
     if (session.expiresAt < Date.now()) fail("session_expired", "انتهت الجلسة؛ لم تُنفّذ العملية.", 401);
@@ -53,7 +53,14 @@ async function withPayrollTransaction<T>(session: SessionPayload, authorize: HrP
       fail("session_expired", "انتهت الجلسة أثناء الانتظار؛ تراجعت العملية بالكامل.", 401);
     }
     return result;
-  }); } catch (error) {
+  };
+  const pool = getPool();
+  try {
+    if (snapshot === "commission" && !usesSharedLocalDatabaseConnection()) {
+      return await retryAbortedCommissionWrite(() => withIsolation(pool, "SERIALIZABLE", run));
+    }
+    return await withTransaction(pool, run);
+  } catch (error) {
     // Preserve the existing payroll API error contract after the transaction
     // rolls back; identity conflicts are actionable refusals, not server faults.
     if (error instanceof IdentityPreviewError) {
@@ -294,7 +301,7 @@ export async function calculatePayrollRun(periodId: number | string, currency: C
     await client.query("UPDATE hr_payroll_periods SET status='calculated' WHERE id=$1 AND status='draft'", [period.id]);
     await auditWithClient(client,"hr.payroll.calculate",session,"hr_payroll_run",run.id,`${period.period_key} (${currency})`);
     return mapRunRow({ ...updated.rows[0], period_key: period.period_key, period_name: period.name });
-  });
+  }, "commission");
 }
 export async function approvePayrollRun(runId: number | string, session: SessionPayload, authorize?: HrPayrollWriteAuthorizer): Promise<HrPayrollRunView> {
   manager(session);
@@ -305,7 +312,7 @@ export async function approvePayrollRun(runId: number | string, session: Session
     const { rows: items } = await client.query(`SELECT i.*,s.full_name AS staff_name FROM hr_payroll_items i
       JOIN hr_staff s ON s.id=i.staff_id WHERE i.run_id=$1 ORDER BY i.id FOR UPDATE OF i`, [run.id]);
     if (!items.length) fail("empty_run", "لا توجد بنود لاعتمادها.");
-    const rates = ratesFromSettings(await getSettings());
+    const rates = ratesFromSettings(await getSettingsInTransaction(client));
     for (const item of items) {
       const staffRows = await client.query(`SELECT s.*,hire_date::text,end_date::text,salary_effective_on::text,u.party_id AS user_party_id
         FROM hr_staff s LEFT JOIN users u ON u.id=s.user_id WHERE s.id=$1 FOR UPDATE OF s`, [item.staff_id]);
@@ -346,7 +353,7 @@ export async function approvePayrollRun(runId: number | string, session: Session
     await client.query("UPDATE hr_payroll_periods SET status='approved' WHERE id=$1", [run.period_id]);
     await auditWithClient(client,"hr.payroll.approve",session,"hr_payroll_run",run.id,`${run.period_key} (${run.currency})`);
     return mapRunRow({ ...run, ...updated.rows[0] });
-  });
+  }, "commission");
 }
 const itemBalanceSelect = `i.*,s.full_name AS staff_name,s.job_title AS staff_job_title,s.department,
   CASE WHEN b.id IS NULL THEN i.base_salary_minor ELSE ${payableAmountSql("b")} - ${payableSettledTotalSql("b")} END AS salary_remaining,
@@ -430,7 +437,7 @@ async function disburseInTx(client: DbClient, input: ReturnType<typeof normalize
     const earned = (await commissionReport(run.start_date,run.end_date,undefined,client,"payroll-period")).find((c) => c.doctorId===doctorId && c.currency===item.currency);
     if (components.commissionMinor > Math.max(0,earned?.dueMinor ?? 0)) fail("doctor_already_paid", "صُرفت العمولة من كشف الطبيب أو تغيّر استحقاقها؛ لا تُصرف ثانيةً من المسير.");
   }
-  const rates = ratesFromSettings(await getSettings()), rate = rates[item.currency as Currency] ?? 1;
+  const rates = ratesFromSettings(await getSettingsInTransaction(client)), rate = rates[item.currency as Currency] ?? 1;
   const parts: HrPayrollDisbursementView["parts"] = [];
   for (const [component,amount,payableId] of [["salary",components.salaryMinor,item.payable_id],["commission",components.commissionMinor,item.commission_payable_id]] as const) {
     if (!amount) continue;
@@ -455,7 +462,7 @@ async function disburseInTx(client: DbClient, input: ReturnType<typeof normalize
 export async function disbursePayrollItem(idOrInput: number | string | (DisburseInput & { itemId: number | string }), inputOrSession: DisburseInput | SessionPayload, maybeSession?: SessionPayload, authorize?: HrPayrollWriteAuthorizer): Promise<HrPayrollDisbursementView> {
   const object = typeof idOrInput === "object", session = (object ? inputOrSession : maybeSession) as SessionPayload;
   const input = normalizeDisbursement(idOf(object ? idOrInput.itemId : idOrInput), (object ? idOrInput : inputOrSession) as DisburseInput, session);
-  try { return await withPayrollTransaction(session, authorize, (client) => disburseInTx(client,input,session)); }
+  try { return await withPayrollTransaction(session, authorize, (client) => disburseInTx(client,input,session), "commission"); }
   catch (error) {
     // COMMIT may have reached PostgreSQL even when the response was lost. Resolve by the same key, never create another key.
     if (input.key && !(error instanceof HrPayrollError)) {
@@ -489,7 +496,7 @@ export async function disburseEntireRun(runId: number | string, input: DisburseI
     const results: HrPayrollDisbursementView[] = [];
     for (const item of items.rows) results.push(await disburseInTx(client,normalizeDisbursement(Number(item.id),{ ...input,amountMinor:Number(item.remaining_minor),clientRequestId:`${key}:item:${item.id}` },session),session));
     return results;
-  });
+  }, "commission");
 }
 export async function reversePayrollDisbursement(disbursementId: number | string, input: { reason: string }, session: SessionPayload, authorize?: HrPayrollWriteAuthorizer): Promise<HrPayrollDisbursementView> {
   manager(session);

@@ -64,6 +64,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import { withIsolation, withTransaction } from "./transactions";
+import { retryAbortedCommissionWrite } from "./commission-transaction";
 import { DOCTOR_COMMISSION_HISTORY_SQL } from "./commission-history-schema";
 import { SUPPLIER_PAYMENT_SETTLEMENT_SQL } from "./supplier-payment-schema";
 import { SHIFT_CLOSE_SQL } from "./shift-close-schema";
@@ -12857,14 +12858,22 @@ export async function recordExpenseInTx(
  */
 export async function recordExpense(input: RecordExpenseInput): Promise<RecordExpenseResult> {
   await ensureSchema();
-  const settingsRates = input.rates ?? ratesFromSettings(await getSettings());
+  if (input.category === "commission" && !usesSharedLocalDatabaseConnection()) {
+    return retryAbortedCommissionWrite(() => recordExpenseAttempt(input, true));
+  }
+  return recordExpenseAttempt(input, false);
+}
+
+async function recordExpenseAttempt(input: RecordExpenseInput, readsCommission: boolean): Promise<RecordExpenseResult> {
+  const cachedRates = input.rates ?? (readsCommission ? undefined : ratesFromSettings(await getSettings()));
   const client = await getPool().connect();
   let discardClient = false;
   const rollback = async () => {
     try { await client.query("ROLLBACK"); } catch (error) { discardClient = true; throw error; }
   };
   try {
-    await client.query("BEGIN");
+    await client.query(readsCommission ? "BEGIN ISOLATION LEVEL SERIALIZABLE" : "BEGIN");
+    const settingsRates = cachedRates ?? ratesFromSettings(await getSettingsInTransaction(client));
     const result = await recordExpenseInTx(client, input, settingsRates);
     if (result.id === null) {
       await rollback();
