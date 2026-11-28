@@ -148,16 +148,36 @@ describe("(INV-LINK B) POST /api/invoices — invoice-first clinical linkage", (
     });
 
   it.each(["consultation", "catalogue_unknown"] as const)(
-    "catalogue drift to %s cannot erase therapeutic lineage; unrelated financial-only work remains allowed", async (category) => {
+    "pre-upgrade catalogue drift to %s cannot erase therapeutic lineage; unrelated financial-only work remains allowed", async (category) => {
       const { rows: [{ id: fresh }] } = await db.query<{ id: number }>(
         `INSERT INTO patients (patient_number, full_name) VALUES ($1, 'اختبار تغيّر التصنيف') RETURNING id`, [`IL-DRIFT-${category}-${stamp}`]);
       const { rows: [{ id: changedService }] } = await db.query<{ id: number }>(`INSERT INTO services
-        (name, price_minor, is_active, price_configured, category) VALUES ($1, 3000000, TRUE, TRUE, 'rct') RETURNING id`,
-      [`خدمة ذات تاريخ علاجي ${category} ${stamp}`]);
+        (name, price_minor, is_active, price_configured, category) VALUES ($1, 3000000, TRUE, TRUE, $2) RETURNING id`,
+      [`خدمة ذات تاريخ علاجي ${category} ${stamp}`, category]);
       const body = { patientId: fresh, currency: "YER", items: [{ serviceId: changedService, toothCode: 36, doctorId }] };
-      const created = await post("reception", body);
-      expect(created.status).toBe(201);
-      const original = await created.json() as { id: number; clinical: { planId: number; links: { planItemId: number; caseId: number }[] } };
+      // Restore the historical RCT links alongside their already-reclassified catalog entry.
+      const { rows: [original] } = await db.query<{ invoice_id: number; item_id: number; case_id: number }>(`
+        WITH bill AS (
+          INSERT INTO invoices (invoice_number, patient_id, total_minor, created_by)
+          VALUES ($3, $1, 3000000, 'synthetic') RETURNING id
+        ), plan AS (
+          INSERT INTO treatment_plans (patient_id, title, total_minor, total_from_items)
+          VALUES ($1, 'Historical RCT', 3000000, TRUE) RETURNING id
+        ), clinical AS (
+          INSERT INTO clinical_cases (patient_id, specialty, title, site, created_by, origin, origin_invoice_id)
+          SELECT $1, 'endodontics', 'Historical RCT', '36', 'synthetic', 'invoice', id FROM bill RETURNING id
+        ), treatment AS (
+          INSERT INTO plan_items (plan_id, service_id, service_name, category, tooth_code, unit_price_minor, doctor_id,
+                                  case_id, origin, origin_invoice_id, billed_invoice_id, billing_status)
+          SELECT plan.id, $2, 'Historical RCT', 'rct', 36, 3000000, $4, clinical.id, 'invoice', bill.id, bill.id, 'billed'
+          FROM plan, clinical, bill RETURNING id, case_id, billed_invoice_id
+        ), billed_line AS (
+          INSERT INTO invoice_items (invoice_id, service_id, doctor_id, description, unit_price_minor, total_minor,
+                                     source_type, source_id, plan_item_id)
+          SELECT billed_invoice_id, $2, $4, 'Historical RCT', 3000000, 3000000, 'plan_item', id, id FROM treatment
+        )
+        SELECT billed_invoice_id AS invoice_id, id AS item_id, case_id FROM treatment`,
+        [fresh, changedService, `IL-HISTORY-${category}-${stamp}`, doctorId]);
       const snapshot = async () => ({
         invoices: (await db.query(`SELECT id, status, total_minor::text, discount_minor::text FROM invoices WHERE patient_id = $1 ORDER BY id`, [fresh])).rows,
         plans: (await db.query(`SELECT id, status, consent_at FROM treatment_plans WHERE patient_id = $1 ORDER BY id`, [fresh])).rows,
@@ -167,9 +187,9 @@ describe("(INV-LINK B) POST /api/invoices — invoice-first clinical linkage", (
         cases: (await db.query(`SELECT id, specialty, site, status FROM clinical_cases WHERE patient_id = $1 ORDER BY id`, [fresh])).rows,
       });
       const before = await snapshot();
-      // Deliberate catalogue fixture update, not a financial/clinical history rewrite.
-      // The real API must read this new category and still honour the old work identity.
-      await db.query(`UPDATE services SET category = $2 WHERE id = $1`, [changedService, category]);
+      const reclassify = await authedMutation(`/api/services/${changedService}`, h.sessions.admin, "PATCH",
+        JSON.stringify({ category: "rct" }));
+      expect(reclassify.status).toBe(409);
       const preview = await authedMutation("/api/invoices/clinical-preview", h.sessions.reception, "POST", JSON.stringify(body));
       expect(preview.status).toBe(200);
       const lines = (await preview.json() as { lines: { kind: string; refusal: string | null; financialReviewRequired: boolean; refusalMessage: string }[] }).lines;
@@ -182,8 +202,8 @@ describe("(INV-LINK B) POST /api/invoices — invoice-first clinical linkage", (
       expect(refusal.message).toContain("مراجعة مالية");
       expect(JSON.stringify(refusal)).not.toMatch(/SELECT|plan_items|stack|Error:/i);
       expect(await snapshot()).toEqual(before);
-      expect(before.items).toEqual([expect.objectContaining({ id: original.clinical.links[0].planItemId,
-        service_id: changedService, category: "rct", billed_invoice_id: original.id, case_id: original.clinical.links[0].caseId })]);
+      expect(before.items).toEqual([expect.objectContaining({ id: original.item_id,
+        service_id: changedService, category: "rct", billed_invoice_id: original.invoice_id, case_id: original.case_id })]);
 
       // Positive boundary: this patient's unrelated consultation and manual fee stay
       // financial-only. Historical lineage for another service must not block them.
