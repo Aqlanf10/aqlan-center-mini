@@ -61,7 +61,7 @@ export function reviewLegacyStaffCapabilities(role: unknown, rawPermissions: unk
   add(moneyReader, "finance.invoices.view", "finance.payments.view", "finance.expenses.view", "finance.shifts.view");
   add(admin || reception || accountant, "finance.service-prices.view");
   add(admin || reception, "finance.invoices.create"); // Cashier's proxy allowlist excludes invoice POST.
-  add(admin || reception || (cashier && f.collectPayments), "finance.payments.collect");
+  add(admin || (reception && p.canCollectPayments === true) || (cashier && f.collectPayments), "finance.payments.collect");
   add(admin || reception || (cashier && f.createExpenses), "finance.expenses.create");
   add(admin || reception || (cashier && f.operateShift), "finance.shifts.operate");
   add(admin || reception || ((cashier || accountant) && f.viewPatientLedger) || (doctor && p.canViewPatientPayments), "finance.patient-ledger.view");

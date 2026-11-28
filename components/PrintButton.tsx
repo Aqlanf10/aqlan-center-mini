@@ -11,15 +11,20 @@ import { useState } from "react";
  *
  * ويطبع حتى لو تعذّر التسجيل: ورقةٌ بلا علامة أهون من مريض ينتظر سنده.
  */
-export function PrintButton({ docType, docId }: {
+export function PrintButton({ docType, docId, requireAuthorization = false }: {
+  requireAuthorization?: boolean;
   docType?: "receipt" | "invoice" | "voucher" | "statement" | "prescription";
   docId?: string | number;
 } = {}) {
   const [busy, setBusy] = useState(false);
 
+  const [error, setError] = useState("");
+
   const print = async () => {
     if (busy) return;
+    setError("");
     setBusy(true);
+    let canPrint = !requireAuthorization;
     try {
       if (docType && docId !== undefined) {
         const response = await fetch("/api/print-log", {
@@ -28,6 +33,10 @@ export function PrintButton({ docType, docId }: {
           body: JSON.stringify({ docType, docId }),
         });
         const payload = await response.json().catch(() => null);
+        if (requireAuthorization) {
+          canPrint = response.ok && typeof payload?.reprint === "boolean";
+          if (!canPrint) setError(payload?.message ?? "تعذّر التحقق من صلاحية الطباعة.");
+        }
         if (payload?.reprint) {
           // تُكشف العلامة في الصفحة نفسها، ثم يُنتظر إطار رسم واحد لتخرج معها.
           document.documentElement.dataset.reprint = "true";
@@ -35,10 +44,10 @@ export function PrintButton({ docType, docId }: {
         }
       }
     } catch {
-      // يُتجاهل — انظر التعليق أعلاه.
+      if (requireAuthorization) setError("تعذّر التحقق من صلاحية الطباعة.");
     } finally {
       setBusy(false);
-      window.print();
+      if (canPrint) window.print();
     }
   };
 
@@ -47,6 +56,7 @@ export function PrintButton({ docType, docId }: {
       <button type="button" onClick={() => void print()} disabled={busy}>
         {busy ? "…" : "اطبع"}
       </button>
+      {error && <p role="alert">{error}</p>}
     </div>
   );
 }

@@ -37,7 +37,7 @@ const request = (body: unknown = intent, key: string | null = "recover-route-001
 const context = { params: Promise.resolve({ id: "7" }) };
 beforeEach(() => {
   vi.clearAllMocks();
-  mock.session.mockResolvedValue({ username: "cashier-a", role: "reception", userId: 1 });
+  mock.session.mockResolvedValue({ username: "cashier-a", role: "reception", canCollectPayments: true, userId: 1 });
   mock.recovery.mockResolvedValue({ payment: { id: 50 }, reason: null });
   mock.settings.mockResolvedValue({});
   mock.ordinary.mockResolvedValue({ payment: { id: 51, kind: "payment", receiptNumber: "P51", amountMinor: 20, currency: "YER", exchangeRate: 1, baseAmountMinor: 20, method: "cash" }, reason: null });
@@ -50,7 +50,7 @@ beforeEach(() => {
 });
 
 describe("explicit recovery payment route", () => {
-  it("returns the writer's refusal before loading a receipt for an ineligible patient", async () => {
+  it("returns the writer's refusal before loading a receipt for an employee whose grant was revoked", async () => {
     const denied = new CollectionScopeDenied();
     mock.recovery.mockRejectedValueOnce(denied);
     const response = await postPayment(request());

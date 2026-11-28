@@ -1,5 +1,5 @@
 import { notFound } from "next/navigation";
-import { receptionCollectionAllowed } from "@/lib/reception-collection-scope";
+import { readReceptionMoneyPermissions } from "@/lib/reception-collection-scope";
 import { CLINIC_TIME_ZONE, getPool, getPayment, getSettingsSafe, printCount } from "@/lib/db";
 import { CURRENCY_LABEL, formatMoney, CLINIC_BASE_CURRENCY } from "@/lib/money";
 import { formatClinicTimestamp } from "@/lib/clinic-clock";
@@ -36,7 +36,7 @@ export default async function ReceiptPage({ params, searchParams }: { params: Pr
   const payment = session.role === "reception" ? await getPayment(id, { username: session.username }) : await getPayment(id);
   const expected = (await searchParams)?.patientId;
   if (!payment || (expected !== undefined && expected !== String(payment.patientId))) notFound();
-  if (session.role === "reception" && !await receptionCollectionAllowed(getPool(), payment.patientId, session.username, CLINIC_TIME_ZONE)) notFound();
+  if (session.role === "reception" && !(await readReceptionMoneyPermissions(getPool(), session.username)).canPrintOwnReceipts) notFound();
   const [settings, printed] = await Promise.all([getSettingsSafe(), printCount("receipt", id)]);
   const provenance = (await readReceiptProvenance([payment.id]))[payment.id];
 
@@ -48,7 +48,7 @@ export default async function ReceiptPage({ params, searchParams }: { params: Pr
 
   return (
     <>
-      <PrintButton docType="receipt" docId={id} />
+      <PrintButton docType="receipt" docId={id} requireAuthorization={session.role === "reception"} />
       <ReprintMark printed={printed > 0} />
       <div className="sheet sheet-a6">
         <PrintHeader settings={settings} title={receiptDocumentTitle(payment.kind, provenance)} compact />

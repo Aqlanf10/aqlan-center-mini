@@ -178,7 +178,6 @@ export const HTTP_PERMISSIONS: Readonly<Record<string, Readonly<Partial<Record<H
   "/api/patients/[id]/ceph": { GET: CLINIC, POST: CLINIC },
   "/api/patients/[id]/chart": { GET: CLINIC, POST: CLINICAL },
   "/api/patients/[id]/contact": { GET: CLINIC, POST: FRONT_DESK },
-  "/api/patients/[id]/collection-assignment": { POST: ADMIN },
   "/api/patients/[id]/debt-repayments": { GET: FRONT_DESK, POST: FRONT_DESK },
   "/api/patients/[id]/debt-repayments/[arrangementId]/collect": { POST: FRONT_DESK },
   "/api/patients/[id]/diagnoses": { GET: CLINIC, POST: CLINIC },

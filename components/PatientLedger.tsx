@@ -117,6 +117,7 @@ interface Ledger {
   /** (DAY1) من يضيف/يعدّل الرصيد السابق — من الخادم. */
   openingAccess?: { add: boolean; edit: boolean };
   canCollect?: boolean;
+  canPrintOwnReceipts?: boolean;
   balance: Balance; baseCurrency: Currency; plans: PlanSummary[];
   /* (TD-05) أرصدة مستقلة لكل عملة — الرصيد المفرد القديم هو دلو العملة الأساسية. */
   balances?: Record<Currency, Balance>;
@@ -348,6 +349,7 @@ const ignoreDebtHold = () => {};
 interface PatientLedgerProps {
   receptionSchedules?: boolean;
   receptionCanCollect?: boolean;
+  receptionCanPrintOwnReceipts?: boolean;
   bookingVersion?: number;
   patientId: number;
   /** Trusted calling visit context; independent entry leaves this undefined. */
@@ -360,7 +362,7 @@ interface PatientLedgerProps {
   accountDetails?: ReactNode;
 }
 
-export function PatientLedger({ receptionSchedules, receptionCanCollect, bookingVersion, patientId, visitId, selectionContextKey = "", onClinicalChange, entryRequestKey = 0, onEntryRequestConsumed, onNavigationGuardChange, accountDetails }: PatientLedgerProps) {
+export function PatientLedger({ receptionSchedules, receptionCanCollect, receptionCanPrintOwnReceipts, bookingVersion, patientId, visitId, selectionContextKey = "", onClinicalChange, entryRequestKey = 0, onEntryRequestConsumed, onNavigationGuardChange, accountDetails }: PatientLedgerProps) {
   const session = useSession();
   // A fresh patient/principal/permission owner cannot reuse another owner's read.
   const scope = JSON.stringify([patientId, session, visitId??null]);
@@ -441,7 +443,7 @@ export function PatientLedger({ receptionSchedules, receptionCanCollect, booking
   if (receptionSchedules) {
     const held = !!(recovery || moneyRecoveries.get(recoveryKey) || historicalRecoveries.get(recoveryKey)
       || revisionRecoveries.get(recoveryKey) || reconciliationRecovery);
-    return <DebtRepaymentPanel key={scope} patientId={patientId} refreshKey={patientId} receptionCanCollect={receptionCanCollect} financialRecovery={financialRecovery}
+    return <DebtRepaymentPanel key={scope} patientId={patientId} refreshKey={patientId} receptionCanCollect={receptionCanCollect} receptionCanPrintOwnReceipts={receptionCanPrintOwnReceipts} financialRecovery={financialRecovery}
       recovery={debtRecoveries.get(recoveryKey) ?? null} onRecoveryChange={changeDebtRecovery} onHold={ignoreDebtHold}
       enabled={session.role === "reception" && financialRecovery.ready && !held} onChanged={onClinicalChange ?? ignoreDebtHold} />;
   }
@@ -769,7 +771,7 @@ function PatientLedgerContent({ reconciliationRecovery, bookingVersion, patientI
           positions={ledger.legacyOpeningPositions} payments={ledger.payments} />
       ) : null}
 
-      {mode==="none"&&session&&canHandleMoney(session.role)?<DebtRepaymentPanel patientId={patientId} refreshKey={ledger} receptionCanCollect={ledger?.canCollect}
+      {mode==="none"&&session&&canHandleMoney(session.role)?<DebtRepaymentPanel patientId={patientId} refreshKey={ledger} receptionCanCollect={ledger?.canCollect} receptionCanPrintOwnReceipts={ledger?.canPrintOwnReceipts}
         financialRecovery={financialRecovery}
         recovery={debtRecovery} onRecoveryChange={onDebtRecoveryChange} onHold={holdDebt}
         enabled={financialRecovery.ready&&!moneyRecovery&&!historicalRecovery&&!historicalCorrecting&&!recovery&&!revisionRecovery&&correcting===null&&!!ledger&&!loading&&!error&&!busy&&mode==="none"} onChanged={()=>{void load();onClinicalChange?.();}}/>:null}

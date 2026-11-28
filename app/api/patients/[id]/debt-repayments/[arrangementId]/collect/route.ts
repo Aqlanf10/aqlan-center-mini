@@ -1,4 +1,4 @@
-import { CollectionScopeDenied } from "@/lib/reception-collection-scope";
+import { CollectionScopeDenied, COLLECTION_SCOPE_MESSAGE } from "@/lib/reception-collection-scope";
 import { isRetiredCollectionKey, retiredCollectionRefusal } from "@/lib/collection-attempts";
 import { parseSimilarCollectionReviewHeader, similarCollectionRefusal, SimilarCollectionReviewRequired, SIMILAR_COLLECTION_REVIEW_HEADER } from "@/lib/similar-collection";
 import { NextResponse } from "next/server";
@@ -11,6 +11,9 @@ import { collectDebtInstallment } from "@/lib/debt-installment-collection";
 export const dynamic="force-dynamic";
 export async function POST(request:Request,context:{params:Promise<{id:string;arrangementId:string}>}){
   const session=await requireSession();if(!session)return NextResponse.json({message:"سجّل الدخول من جديد."},{status:401});
+  if (session.role === "reception" && session.canCollectPayments !== true) {
+    return NextResponse.json({ message: COLLECTION_SCOPE_MESSAGE }, { status: 403 });
+  }
   if(!["admin","reception"].includes(session.role))return NextResponse.json({message:"التحصيل للإدارة والاستقبال."},{status:403});
   try{
     const body=await readJsonBody(request,JSON_BODY_LIMIT_BYTES);const params=await context.params;

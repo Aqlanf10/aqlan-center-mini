@@ -110,13 +110,13 @@ function PatientMoney({ patient, checkout, ledgerVersion, accountTab }: { accoun
     <details><summary className="cursor-pointer font-bold">الدفعات والسندات ({money.receipts.length})</summary>
       {money.receipts.map(r=><p key={r.id}>{r.kind==="refund"?"رد مبلغ":"قبض"} · <bdi>{r.number}</bdi> · {r.createdAt.slice(0,10)} · {formatMoney(r.amountMinor,r.currency)}
         {r.canPrint && <> · <a className="underline" href={`/print/receipt/${r.id}?patientId=${patient.id}`} target="_blank" rel="noopener">طباعة السند</a></>}</p>)}</details>
-    {!money.canCollect && <p className="text-sm">يتطلب التحصيل والطباعة زيارة أو موعدًا للمريض اليوم، أو تكليفًا من الإدارة.</p>}
+    {!money.canCollect && <p className="text-sm">صلاحية التحصيل غير مفعّلة لهذا الموظف.</p>}
     {receipt && money.receipts.some(r=>r.id===receipt && r.canPrint) && <a role="status" className="block underline" target="_blank" rel="noopener"
       href={`/print/receipt/${receipt}?patientId=${patient.id}`}>تم التحصيل · طباعة سند القبض</a>}
-    {!accountTab && checkout === null && money.schedules.length > 0 && <PatientLedger patientId={patient.id} receptionSchedules receptionCanCollect={money.canCollect} onClinicalChange={refresh} />}
+    {!accountTab && checkout === null && money.schedules.length > 0 && <PatientLedger patientId={patient.id} receptionSchedules receptionCanCollect={money.canCollect} receptionCanPrintOwnReceipts={money.canPrintOwnReceipts} onClinicalChange={refresh} />}
     {checkout === "invalid" ? <p role="alert">رقم زيارة التحصيل غير صالح.</p> : typeof checkout === "number" ?
       <TodayVisitTab key={checkout} patientId={patient.id} patientName={patient.fullName} summary={null} visits={[]}
-        base={CLINIC_BASE_CURRENCY} canCollect={money.canCollect} requestedCheckoutVisitId={checkout} currentVisitId={money.openVisitId}
+        base={CLINIC_BASE_CURRENCY} canCollect={money.canCollect} canPrintOwnReceipts={money.canPrintOwnReceipts} requestedCheckoutVisitId={checkout} currentVisitId={money.openVisitId}
         onVisitStarted={refresh} onChanged={refresh} /> :
       money.canCollect && <>
         <label className="block">تقييد الدفعة <select className={action} value={choice} onChange={e => setChoice(e.target.value)}>

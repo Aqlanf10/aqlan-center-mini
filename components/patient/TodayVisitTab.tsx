@@ -31,6 +31,7 @@ function OwnedTodayVisitTab({
   base,
   visits,
   canCollect,
+  canPrintOwnReceipts = true,
   requestedCheckoutVisitId = null,
   currentVisitId = null,
   onVisitStarted,
@@ -46,6 +47,7 @@ function OwnedTodayVisitTab({
   base: Currency;
   visits: { id: number; arrivedAt: string; status: string; chair: number | null }[];
   canCollect: boolean;
+  canPrintOwnReceipts?: boolean;
   requestedCheckoutVisitId?: number | null;
   currentVisitId?: number | null;
   onVisitStarted: () => void;
@@ -579,7 +581,7 @@ function OwnedTodayVisitTab({
                 onClick={() => setCollectOpen(true)}
                 className="flex-[2] rounded-xl bg-brand-orange px-4 py-2.5 text-sm font-extrabold text-white"
               >
-                تحصيل وطباعة السند
+                {canPrintOwnReceipts ? "تحصيل وطباعة السند" : "تحصيل الدفعة"}
               </button>
             ) : dueRecommendation.collectionAction === "account"
               ? <span className="font-bold text-amber-900">استحقاق الاتفاق أو الجدول مستقل عن كامل المتبقي؛ اختر المصدر من الحساب</span>

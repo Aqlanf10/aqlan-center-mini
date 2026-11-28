@@ -14,6 +14,9 @@ import { financeAccessFor, type FinanceAccess } from "@/lib/finance-permissions"
 
 export interface DoctorPermissions {
   financeAccess?: FinanceAccess;
+  /** Explicit per-employee grants within the reception role. */
+  canCollectPayments?: boolean;
+  canPrintOwnReceipts?: boolean;
   /** عرض جميع المرضى (افتراضياً: خطأ ❌ — يرى مرضاه وحالاته فقط) */
   canViewAllPatients: boolean;
   /** إضافة مريض جديد */
@@ -138,6 +141,8 @@ export const ADMIN_PERMISSIONS: DoctorPermissions = {
 };
 
 export const RECEPTION_PERMISSIONS: DoctorPermissions = {
+  canCollectPayments: false,
+  canPrintOwnReceipts: false,
   canViewAllPatients: true,
   canAddPatient: true,
   canEditPatient: true,

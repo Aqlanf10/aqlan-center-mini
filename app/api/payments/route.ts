@@ -1,4 +1,4 @@
-import { CollectionScopeDenied } from "@/lib/reception-collection-scope";
+import { CollectionScopeDenied, COLLECTION_SCOPE_MESSAGE } from "@/lib/reception-collection-scope";
 import { isRetiredCollectionKey, retiredCollectionRefusal } from "@/lib/collection-attempts";
 import { parseSimilarCollectionReviewHeader, similarCollectionRefusal, SimilarCollectionReviewRequired, SIMILAR_COLLECTION_REVIEW_HEADER } from "@/lib/similar-collection";
 import { collectApprovedAgreement } from "@/lib/approved-agreements";
@@ -42,6 +42,9 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   const session = await requireSession();
   if (!session) return denied();
+  if (session.role === "reception" && session.canCollectPayments !== true) {
+    return NextResponse.json({ message: COLLECTION_SCOPE_MESSAGE }, { status: 403 });
+  }
   if (!canHandleMoney(session.role) || (session.role === "cashier" && !session.financeAccess?.collectPayments)) {
     return NextResponse.json({ message: "الصندوق والفواتير للإدارة والاستقبال." }, { status: 403 });
   }

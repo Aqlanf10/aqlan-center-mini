@@ -1,4 +1,4 @@
-import { requireCollectionScope } from "./reception-collection-scope";
+import { requireReceptionCollection } from "./reception-collection-scope";
 import {assertSimilarCollectionReviewed,type SimilarCollectionReview} from "./similar-collection";
 import {readInvoiceSettlementPosition} from "./invoice-settlement-position";
 import {clinicDateString} from "./schedule";
@@ -194,15 +194,9 @@ export async function collectApprovedAgreement(input:{planId:number;amountMinor:
   const hash=debtRequestHash({purpose:"approved-agreement-collection-v1",...input,session:{id:input.session.userId,username:input.session.username}});
   const receipt=await transaction(async client=>{
     await assertCollectionSession(client,input.session);
-    const patient = input.session.role === "reception"
-      ? (await client.query<{patient_id:number}>("SELECT patient_id FROM treatment_plans WHERE id=$1", [input.planId])).rows[0]
-      : undefined;
-    const verifyScope = (confirm = false) => requireCollectionScope(client, input.session.role, patient?.patient_id ?? 0,
-      input.session.username, CLINIC_TIME_ZONE, confirm);
-    await verifyScope();
+    await requireReceptionCollection(client, input.session.role, input.session.username);
     const replay=async()=>{const p=(await client.query<{id:number;idempotency_request_hash:string}>("SELECT id,idempotency_request_hash FROM payments WHERE idempotency_key=$1",[input.idempotencyKey])).rows[0];
       if(p&&p.idempotency_request_hash!==hash)throw new DebtRepaymentError("conflict","مفتاح التحصيل مستعمل بطلب مختلف.");
-      if (p) await verifyScope(true);
       return p;};
     const groupReplay=async()=>{
       const row=(await client.query<{request_hash:string;actor_id:number;plan_id:number;patient_id:number;payment_ids:number[];result_snapshot:Record<string,unknown>}>(
@@ -219,7 +213,6 @@ export async function collectApprovedAgreement(input:{planId:number;amountMinor:
          !Array.isArray(snapshot.paymentIds)||JSON.stringify(snapshot.paymentIds)!==JSON.stringify(row.payment_ids)||
          !Number.isSafeInteger(snapshot.amountMinor)||snapshot.amountMinor!==input.amountMinor)
         throw new DebtRepaymentError("conflict","دليل التخصيص المحفوظ غير مكتمل؛ يحتاج مراجعة مالية.");
-      await verifyScope(true);
       return {paymentId:row.payment_ids[0],paymentIds:row.payment_ids,collection:snapshot,replayed:true};
     };
     const grouped=await groupReplay();if(grouped)return grouped;
@@ -306,7 +299,6 @@ export async function collectApprovedAgreement(input:{planId:number;amountMinor:
             logicalCollectionKey:input.idempotencyKey,deltaCollection:true}});
       }
       await assertCollectionSession(client,input.session);
-      await verifyScope(true);
       return {paymentId:paymentIds[0],paymentIds,collection:snapshot,replayed:false};
     }
     // Advisory review: last check before writing (shift held via lockDebtAccountForSchedule, replay and refusals done).
@@ -317,7 +309,6 @@ export async function collectApprovedAgreement(input:{planId:number;amountMinor:
     await insertAuditRow(client,{action:"plan.approved_collection",entity:"payment",entityId:result.paymentId,actor:input.session.username,actorRole:input.session.role,
       details:{planId:input.planId,invoiceId:a.invoice_id,openingCurrency:a.opening_currency,settlementMinor:settlement,remainingMinor:position.remainingMinor-settlement}});
     await assertCollectionSession(client,input.session);
-    await verifyScope(true);
     return {paymentId:result.paymentId,replayed:result.kind==="replay"};
   });
   const payment=await getPayment(receipt.paymentId);

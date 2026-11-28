@@ -60,9 +60,9 @@ function verifiedReceipt(value:unknown,command:DebtRepaymentCommand):number|null
   return payment.id;
 }
 
-export function DebtRepaymentPanel({patientId,refreshKey,recovery,onRecoveryChange,onHold,onChanged,enabled,financialRecovery,receptionCanCollect}:{
+export function DebtRepaymentPanel({patientId,refreshKey,recovery,onRecoveryChange,onHold,onChanged,enabled,financialRecovery,receptionCanCollect,receptionCanPrintOwnReceipts}:{
   patientId:number;refreshKey:unknown;recovery:DebtRepaymentCommand|null;onRecoveryChange:(command:DebtRepaymentCommand|null)=>void;
-  onHold:(held:boolean)=>void;onChanged:()=>void;enabled:boolean;receptionCanCollect?:boolean;
+  onHold:(held:boolean)=>void;onChanged:()=>void;enabled:boolean;receptionCanCollect?:boolean;receptionCanPrintOwnReceipts?:boolean;
   financialRecovery: FinancialRecoveryControl;
 }){
   const session=useSession();
@@ -170,7 +170,7 @@ export function DebtRepaymentPanel({patientId,refreshKey,recovery,onRecoveryChan
     <p className="text-xs leading-6 text-slate-600">الأقساط توزّع دين الفاتورة أو الرصيد السابق. قيمة العلاج المخطط وغير المفوتر ليست دينًا جديدًا، والدفعة المقترحة ليست تحصيلًا.</p>
     {error?<p role="alert" className="text-sm text-rose-800">{error}</p>:null}
     {notice?<p role="status" className="text-sm font-bold text-emerald-800">{notice}</p>:null}
-    {receiptId&&canCollect?<a className={button+" inline-flex items-center"} href={`/print/receipt/${receiptId}`} target="_blank" rel="noopener">طباعة سند التحصيل</a>:null}
+    {receiptId && session && (session.role !== "reception" || receptionCanPrintOwnReceipts === true) ? <a className={button+" inline-flex items-center"} href={`/print/receipt/${receiptId}`} target="_blank" rel="noopener">طباعة سند التحصيل</a>:null}
     {recovery?<div role="status" data-testid="debt-command-recovery" className="space-y-2 rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm">
       <p>{writing?"جارٍ حفظ الطلب…":recovery.message||"يوجد طلب محفوظ يحتاج إعادة التحقق."}</p>
       {recovery.outcome==="review"&&recovery.similar?<SimilarCollectionWarning receipts={recovery.similar.receipts} busy={writing || !canCollect}
