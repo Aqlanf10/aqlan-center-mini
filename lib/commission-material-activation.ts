@@ -12,18 +12,19 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function hasNameOnlyRule(policy: unknown): boolean {
+function hasNameOnlyRule(policy: unknown, inRateHistory = false): boolean {
   if (!isObject(policy)) return false;
-  const namedRules = Array.isArray(policy.customServiceRates)
-    ? policy.customServiceRates.filter((rule): rule is Record<string, unknown> =>
-      isObject(rule) && typeof rule.serviceName === "string" && rule.serviceName.trim() !== "")
-    : [];
-  // A populated modern list is authoritative. Its generated serviceRates mirror also has name keys.
-  const local = namedRules.length
-    ? namedRules.some(rule => typeof rule.serviceId !== "number" || !Number.isInteger(rule.serviceId) || rule.serviceId <= 0)
-    : isObject(policy.serviceRates) && Object.entries(policy.serviceRates).some(([key, rate]) =>
-      key.trim() !== "" && !/^\d+$/.test(key) && typeof rate === "number" && Number.isFinite(rate));
-  return local || (Array.isArray(policy.rateHistory) && policy.rateHistory.some(hasNameOnlyRule));
+  const list = Array.isArray(policy.customServiceRates) ? policy.customServiceRates : null;
+  // The top-level parser rebuilds the map from every explicit list, even []. Historical
+  // entries are passed through: with an empty list their legacy map still supplies rules.
+  const useMap = list === null || (inRateHistory && list.length === 0);
+  const local = useMap
+    ? isObject(policy.serviceRates) && Object.entries(policy.serviceRates).some(([key, rate]) =>
+      key.trim() !== "" && !/^[0-9]*[1-9][0-9]*$/.test(key) && typeof rate === "number" && Number.isFinite(rate))
+    : list.some(rule => isObject(rule) && typeof rule.serviceName === "string" && rule.serviceName.trim() !== ""
+      && (!inRateHistory || typeof rule.percent === "number")
+      && (typeof rule.serviceId !== "number" || !Number.isInteger(rule.serviceId) || rule.serviceId <= 0));
+  return local || (Array.isArray(policy.rateHistory) && policy.rateHistory.some(entry => hasNameOnlyRule(entry, true)));
 }
 
 /** Call first inside the commission change transaction, before its row locks or baseline inserts. */
