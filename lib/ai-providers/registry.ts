@@ -426,26 +426,42 @@ export async function deleteAiProvider(
   actorRole?: string | null,
 ): Promise<{ ok: boolean; message?: string }> {
   const pool = getPool();
-  const existing = await getAiProvider(id);
-  if (!existing) {
-    return { ok: false, message: "المزود غير موجود." };
-  }
+  const deletion = await withTransaction(pool, async (client) => {
+    // Use the same lock as registry saves: check existence and the last-provider
+    // invariant only after obtaining the lock, then synchronize the successor.
+    await client.query("LOCK TABLE ai_providers IN SHARE ROW EXCLUSIVE MODE");
+    const { rows } = await client.query("SELECT * FROM ai_providers ORDER BY priority ASC, id ASC");
+    const existing = rows.find(row => row.id === id);
+    if (!existing) {
+      return { ok: false, message: "المزود غير موجود." } as const;
+    }
+    if (rows.length <= 1) {
+      return { ok: false, message: "لا يمكن حذف المزود الوحيد في النظام." } as const;
+    }
 
-  const all = await listAiProviders();
-  if (all.length <= 1) {
-    return { ok: false, message: "لا يمكن حذف المزود الوحيد في النظام." };
-  }
+    await client.query("DELETE FROM ai_providers WHERE id = $1", [id]);
 
-  await pool.query(`DELETE FROM ai_providers WHERE id = $1`, [id]);
-
-  // إذا حُذف المزود الافتراضي، تعيين المزود الأول بدلاً منه
-  if (existing.isDefault) {
-    await pool.query(`
-      UPDATE ai_providers
-      SET is_default = TRUE
-      WHERE id = (SELECT id FROM ai_providers ORDER BY priority ASC LIMIT 1)
-    `);
-  }
+    if (existing.is_default) {
+      const successor = await client.query(
+        `UPDATE ai_providers SET is_default = TRUE, updated_at = clock_timestamp()
+         WHERE id = (SELECT id FROM ai_providers ORDER BY priority ASC, id ASC LIMIT 1)
+         RETURNING id, base_url, model, api_key_enc, enabled`,
+      );
+      const next = successor.rows[0];
+      if (!next) throw new Error("AI provider successor missing");
+      // Never retain credentials or test evidence belonging to the deleted default.
+      await client.query(
+        `UPDATE ai_settings SET provider = $1, base_url = $2, model = $3,
+           api_key_enc = $4, enabled = $5, updated_at = clock_timestamp(),
+           last_test_at = NULL, last_test_ok = NULL, last_test_message = NULL
+         WHERE id = 1`,
+        [next.id, next.base_url, next.model, next.api_key_enc ?? null, next.enabled],
+      );
+    }
+    return { ok: true, existing } as const;
+  });
+  if (!deletion.ok) return deletion;
+  const { existing } = deletion;
 
   await recordAudit({
     action: "ai.provider.delete",
