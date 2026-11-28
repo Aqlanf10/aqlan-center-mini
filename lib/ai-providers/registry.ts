@@ -582,6 +582,37 @@ export async function testAiProviderConnection(
 
 // ─── 4. السلسلة الاحتياطية (Fallback Chain Execution) ─────────────────────────
 
+/**
+ * Clinical callers previously used a single legacy transport. Resolve the
+ * saved default through its actual protocol, without seeding, implicit
+ * migration, or sending the same clinical context to fallback providers.
+ * Caller must enforce clinical_external and patient scope before invoking.
+ */
+export async function executeAiChatWithDefault(
+  options: AiChatOptions,
+): Promise<import("../ai").AiChatResult> {
+  const started = Date.now();
+  const failed = (model = "none") => ({
+    ok: false, content: "", model, latencyMs: Date.now() - started,
+    error: "المزود الافتراضي غير متاح.",
+  });
+  try {
+    const { rows } = await getPool().query<any>(
+      "SELECT * FROM ai_providers WHERE is_default = TRUE LIMIT 2",
+    );
+    if (rows.length !== 1) return failed();
+    const provider = mapRowToConfig(rows[0]);
+    if (!provider.enabled || !provider.apiKeyEnc) return failed(provider.model);
+    const result = await getProviderAdapter(provider.protocolType).chat(
+      { ...options, timeoutMs: options.timeoutMs ?? provider.timeoutMs },
+      provider,
+    );
+    return result.ok && result.content.trim() ? result : failed(provider.model);
+  } catch {
+    return failed();
+  }
+}
+
 export async function executeAiChatWithFallback(
   options: AiChatOptions,
   fetchImpl?: typeof fetch,
