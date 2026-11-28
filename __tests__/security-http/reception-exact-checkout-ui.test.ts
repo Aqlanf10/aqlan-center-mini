@@ -78,7 +78,7 @@ describe("exact reception checkout on the built patient workspace", () => {
         const mode = url.searchParams.get("projection");
         if (mode === "reception") { await json(route, { id:patientId, fullName:patient.fullName, phone:null, patientNumber:patient.patientNumber }); return; }
         if (mode === "reception-money") { await json(route, { id:patientId, balances:[], agreements:[], receipts:[], history:[],
-          invoices:[], schedules:[], targets:{ invoices:[],plans:[],openings:[] }, canCollect:true }); return; }
+          invoices:[], schedules:[], targets:{ invoices:[],plans:[],openings:[] }, canCollect:true, canPrintOwnReceipts:true }); return; }
         if (mode === "appointments") { await json(route, { patientId, view:url.searchParams.get("view"), requestCursor:null, today:"2026-10-14", nextCursor:null, appointments:[] }); return; }
       }
       const visit = path.match(/^\/api\/visits\/(\d+)\/walkout$/);

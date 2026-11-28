@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { Client } from "pg";
 import { assertRealPostgresUrl, createIsolatedDatabase, stubPostgresEnv } from "./_setup";
-import type { SessionPayload } from "../../lib/auth";
+type CurrentSession = NonNullable<Awaited<ReturnType<typeof import("../../lib/session").requireSession>>>;
 
 /**
  * 0068 on real PostgreSQL 18: a collection key is retired only when nothing committed under it,
@@ -12,14 +12,14 @@ assertRealPostgresUrl();
 stubPostgresEnv();
 process.env.DATABASE_URL = await createIsolatedDatabase("aqlan_collection_retire_test");
 process.env.DB_POOL_MAX = "10";
-const auth = vi.hoisted(() => ({ session: null as SessionPayload | null }));
+const auth = vi.hoisted(() => ({ session: null as CurrentSession | null }));
 vi.mock("@/lib/session", async (original) => ({ ...await original<typeof import("../../lib/session")>(), requireSession: async () => auth.session }));
 const db = await import("../../lib/db");
 const authLib = await import("../../lib/auth");
 const attempts = await import("../../lib/collection-attempts");
 const payments = await import("../../app/api/payments/route");
 const retireRoute = await import("../../app/api/payments/attempts/retire/route");
-let session: SessionPayload, serial = 0, shiftId = 0;
+let session: CurrentSession, serial = 0, shiftId = 0;
 const q = async <R = Record<string, unknown>>(sql: string, values: unknown[] = []) => (await db.getPool().query(sql, values)).rows as R[];
 const key = (purpose: string) => `retire-${purpose}-${++serial}-000`;
 
