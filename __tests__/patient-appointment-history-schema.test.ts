@@ -22,6 +22,7 @@ describe("patient appointment history index provenance", () => {
       "0089_lab_shade_specification.sql",
       "0140_ortho_clinical_workspaces.sql",
       "0143_service_material_rate_history.sql",
+      "0144_service_category_history.sql",
     ]);
   });
 

@@ -4,11 +4,11 @@
   "generatedBy": "ensureSchema()",
   "generatedOnServerVersion": "18.7 (Debian 18.7-1.pgdg13+5)",
   "counts": {
-    "tables": 137,
-    "columns": 1736,
-    "constraints": 2008,
-    "indexes": 421,
-    "triggers": 106
+    "tables": 138,
+    "columns": 1740,
+    "constraints": 2013,
+    "indexes": 423,
+    "triggers": 109
   },
   "tables": {
     "agreement_delta_amendments": {
@@ -14325,6 +14325,73 @@
       },
       "triggers": {}
     },
+    "service_category_history": {
+      "columns": {
+        "effective_from": {
+          "type": "timestamptz",
+          "nullable": false
+        },
+        "id": {
+          "type": "int8",
+          "nullable": false
+        },
+        "previous_category": {
+          "type": "text",
+          "nullable": true
+        },
+        "service_id": {
+          "type": "int4",
+          "nullable": false
+        }
+      },
+      "primaryKey": [
+        "id"
+      ],
+      "unique": [],
+      "checks": [],
+      "foreignKeys": [
+        {
+          "columns": [
+            "service_id"
+          ],
+          "refTable": "services",
+          "refColumns": [
+            "id"
+          ]
+        }
+      ],
+      "indexes": {
+        "service_category_history_lookup_idx": {
+          "columns": [
+            "service_id",
+            "effective_from",
+            "id"
+          ],
+          "unique": false
+        },
+        "service_category_history_pkey": {
+          "columns": [
+            "id"
+          ],
+          "unique": true
+        }
+      },
+      "triggers": {
+        "service_category_history_immutable": {
+          "timing": "BEFORE",
+          "events": [
+            "DELETE",
+            "UPDATE"
+          ]
+        },
+        "service_category_history_no_truncate": {
+          "timing": "BEFORE",
+          "events": [
+            "TRUNCATE"
+          ]
+        }
+      }
+    },
     "service_material_rate_history": {
       "columns": {
         "change_reason": {
@@ -14559,7 +14626,14 @@
           "unique": true
         }
       },
-      "triggers": {}
+      "triggers": {
+        "service_category_changed": {
+          "timing": "AFTER",
+          "events": [
+            "UPDATE"
+          ]
+        }
+      }
     },
     "settings": {
       "columns": {

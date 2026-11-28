@@ -1087,6 +1087,10 @@ export function schemaOwnershipArtifactCatalog(catalog: DetailedSchemaCatalog): 
       digest: "57bc7417535ff77c289962f3a22e3deee8879af3d81dd65e8e2bb04a941210ae",
       source: "migrations/0143_service_material_rate_history.sql",
     }],
+    ["record_service_category_change", {
+      digest: "9f82444b30397d915580c586dbff9a2c927d31bd688f3fb6d7b0f11614f6b1e8",
+      source: "migrations/0144_service_category_history.sql",
+    }],
   ]);
   for (const entry of artifact.functions) {
     const reviewed = reviewedFunctions.get(entry.name ?? "");
