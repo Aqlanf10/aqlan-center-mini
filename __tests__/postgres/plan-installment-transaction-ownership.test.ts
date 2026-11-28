@@ -25,6 +25,8 @@ beforeAll(async () => {
   await dropPublicSchema(target.testUrl.toString());
   await db.ensureSchema();
   expect((db.getPool() as unknown as { options: { max: number } }).options.max).toBe(1);
+  await db.getPool().query(`INSERT INTO users (username, display_name, password_hash, role)
+    VALUES ('installment-owner-test', 'Synthetic installment collector', 'unused', 'reception')`);
   await db.openShift({ openedBy: "installment-owner-test", opening: { YER: 0, SAR: 0, USD: 0 } });
   witness = new Client({ connectionString: target.testUrl.toString(), ssl: false });
   await witness.connect();
@@ -52,6 +54,7 @@ async function fixture(): Promise<Input> {
     `INSERT INTO patients (patient_number, full_name) VALUES ($1, 'Synthetic installment owner') RETURNING id`,
     [`INSTALLMENT-OWNER-${serial}`],
   );
+  await pool.query("INSERT INTO visits (patient_name, patient_id) VALUES ('Synthetic installment owner', $1)", [patient.id]);
   const { rows: [plan] } = await pool.query<{ id: number }>(
     `INSERT INTO treatment_plans (patient_id, title, total_minor, base_currency, status, billing_mode, note)
      VALUES ($1, 'Synthetic owner agreement', 300000, 'YER', 'active', 'installments', 'baseline') RETURNING id`,

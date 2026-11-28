@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { Client } from "pg";
-import { authedGet, authedMutation, harness } from "./_server";
+import { authedGet, authedMutation, grantReceptionCollection, harness } from "./_server";
 
 /**
  * (INV-LEGACY / LEGACY-FIX) «علاج بدأ قبل النظام» على التطبيق المبني وقاعدة معزولة اصطناعية.
@@ -227,6 +227,7 @@ describe("(LEGACY-FIX) the legacy preview and the unchanged invoice price author
 
   it("an old payment entered as a general receipt stops registration for review in preview and save; the receipt is untouched", async () => {
     const patient = await newPatient();
+    await grantReceptionCollection(h, patient);
     const general = await authedMutation("/api/payments", h.sessions.reception, "POST", JSON.stringify({
       patientId: patient, kind: "payment", currency: "YER", amount: "120000", method: "cash", invoiceId: null, planId: null, openingCurrency: null, note: "دفعة قديمة",
     }), { "Idempotency-Key": `legacy-http-general-${stamp}` });
@@ -246,6 +247,7 @@ describe("(LEGACY-FIX) the legacy preview and the unchanged invoice price author
     const patient = await newPatient();
     expect((await post("reception", patient, { serviceId: rctService, toothCode: 46 })).status).toBe(201);
     expect(await balance(patient)).toBe(180_000);
+    await grantReceptionCollection(h, patient);
     const paid = await collect(patient, "20000");
     expect(paid.status).toBeLessThan(300);
     expect(await balance(patient)).toBe(160_000);
@@ -286,6 +288,7 @@ describe("(INV-LEGACY) voiding: ordinary and manager-authorized, admin only", ()
 
   it("with a collection: ordinary refuses; manager-authorized needs a current preview of the same mode, then voids within the principal bound", async () => {
     const { patient, agreement } = await registered();
+    await grantReceptionCollection(h, patient);
     expect((await collect(patient, "20000")).status).toBeLessThan(300);
 
     const ordinary = await authedMutation(voidPath(patient, agreement), h.sessions.admin, "POST", JSON.stringify({ reason: "خطأ إدخال" }));

@@ -3,7 +3,7 @@ import {chromium,type Browser} from "playwright";
 import {Client} from "pg";
 import {formatMoney} from "../../lib/money";
 import {mkdirSync} from "node:fs";
-import {authedMutation,baseUrl,harness} from "./_server";
+import {authedMutation,baseUrl,grantReceptionCollection,harness} from "./_server";
 let browser:Browser;let h:Awaited<ReturnType<typeof harness>>;let db:Client;let serial=0;
 beforeAll(async()=>{
  h=await harness();db=new Client({connectionString:h.seeded.dbUrl,ssl:false});await db.connect();
@@ -28,6 +28,7 @@ it.each([{role:"admin" as const,width:1280},{role:"reception" as const,width:390
   const approval=page.waitForResponse(r=>r.url().endsWith(`/plans/${planId}/financial-approval`)&&r.request().method()==="POST");
   await page.getByRole("button",{name:"تأكيد المبلغ والمصدر واعتماد الالتزام",exact:true}).click();expect((await approval).status()).toBe(201);
   await page.getByTestId("approved-agreement").waitFor();
+  if (role === "reception") await grantReceptionCollection(h, patientId);
   const paid=await authedMutation(`/api/plans/${planId}`,h.sessions[role],"POST",JSON.stringify({amount:"500",currency:"USD"}),{"Idempotency-Key":`ui-collect-${role}-${planId}`});expect(paid.status,await paid.clone().text()).toBe(201);
   const again=await authedMutation(`/api/plans/${planId}`,h.sessions[role],"POST",JSON.stringify({amount:"500",currency:"USD"}),{"Idempotency-Key":`ui-collect-${role}-${planId}`});expect(again.status).toBe(200);
   expect((await again.json()).paymentId).toBe((await paid.json()).paymentId);

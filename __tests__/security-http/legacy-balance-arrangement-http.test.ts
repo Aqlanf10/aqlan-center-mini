@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { Client } from "pg";
-import { authedGet, authedMutation, harness } from "./_server";
+import { authedGet, authedMutation, grantReceptionCollection, harness } from "./_server";
 
 let h: Awaited<ReturnType<typeof harness>>;
 let db: Client;
@@ -91,6 +91,7 @@ describe("P0-C legacy balance arrangement HTTP", () => {
   });
 
   it("the normal opening-balance payment route reduces the old receivable and updates the suggestion", async () => {
+    await grantReceptionCollection(h, patientId);
     const paid = await authedMutation(
       "/api/payments",
       h.sessions.reception,

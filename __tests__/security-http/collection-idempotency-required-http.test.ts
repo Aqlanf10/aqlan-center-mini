@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { Client } from "pg";
-import { authedMutation, harness } from "./_server";
+import { grantReceptionCollection, authedMutation, harness } from "./_server";
 
 let h: Awaited<ReturnType<typeof harness>>;
 let db: Client;
@@ -44,6 +44,7 @@ async function financialSnapshot() {
 
 it("rejects repeated missing, blank and malformed keys without any financial row changes on either collection door", async () => {
   const f = await fixture();
+  await grantReceptionCollection(h, f.patientId);
   for (const [path, target] of [
     ["/api/payments", {}], ["/api/payments", { invoiceId: f.invoiceId }],
     ["/api/payments", { openingCurrency: "YER" }], ["/api/payments", { planId: f.planId }],
@@ -66,6 +67,10 @@ it.each(["account", "invoice", "plan", "direct-plan"])("preserves same-key paral
   const requestBody = body(f.patientId, door === "invoice" ? { invoiceId: f.invoiceId } : door === "plan" ? { planId: f.planId } : {});
   const key = { "Idempotency-Key": `synthetic-key-${f.patientId}` };
   const send = (headers: Record<string, string> = key, payload = requestBody) => authedMutation(path, h.sessions.reception, "POST", payload, headers);
+  const unassigned = await financialSnapshot();
+  expect((await send()).status).toBe(403);
+  expect(await financialSnapshot()).toEqual(unassigned);
+  await grantReceptionCollection(h, f.patientId);
   const responses = await Promise.all([send(), send(), send()]);
   expect(responses.map(response => response.status).sort()).toEqual([200, 200, 201]);
   type Receipt = { id: number; receiptNumber: string };

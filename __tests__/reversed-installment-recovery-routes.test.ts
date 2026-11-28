@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { CollectionScopeDenied } from "../lib/reception-collection-scope";
 
 const mock = vi.hoisted(() => ({
   session: vi.fn(), recovery: vi.fn(), ordinary: vi.fn(), direct: vi.fn(), installment: vi.fn(),
@@ -49,6 +50,15 @@ beforeEach(() => {
 });
 
 describe("explicit recovery payment route", () => {
+  it("returns the writer's refusal before loading a receipt for an ineligible patient", async () => {
+    const denied = new CollectionScopeDenied();
+    mock.recovery.mockRejectedValueOnce(denied);
+    const response = await postPayment(request());
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ message: denied.message });
+    expect(mock.payment).not.toHaveBeenCalled();
+    expect(mock.ordinary).not.toHaveBeenCalled();
+  });
   it.each([null, { username: "doctor", role: "doctor" }, { username: "cashier", role: "cashier", financeAccess: { collectPayments: false } }])("checks session/permission before reading recovery or FX: %j", async (session) => {
     mock.session.mockResolvedValue(session);
     const response = await postPayment(request());
