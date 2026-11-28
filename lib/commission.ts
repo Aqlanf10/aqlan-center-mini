@@ -493,38 +493,7 @@ export interface CommissionDetailLine {
 
 export type CommissionDetailSink = (line: CommissionDetailLine) => void;
 
-export interface MaterialPolicyAtCollection {
-  applied: boolean;
-  rateBp: number | null;
-}
-export interface MaterialCommissionPart {
-  grossMinor: number;
-  netMinor: number;
-  costMinor: number;
-  unratedMinor: number;
-}
-interface CollectionPolicyGroup {
-  policy: ResolvedPolicy;
-  covered: number;
-  materialCovered: number;
-  weightedNet: bigint;
-  weightedCost: bigint;
-  weightedUnrated: bigint;
-  sources: Set<CommissionRuleSource>;
-  overrides: Set<number>;
-}
-
-/** Round to the nearest whole minor unit, with ties toward positive infinity (Math.round). */
-function roundedRatio(numerator: bigint, denominator: bigint): number {
-  const scaled = 2n * numerator + denominator;
-  const divisor = 2n * denominator;
-  return Number((scaled < 0n ? scaled - divisor + 1n : scaled) / divisor);
-}
-
 export interface CommissionEngineOptions {
-  shareWithCategoryAt?: (share: DoctorShareItem, at: string) => DoctorShareItem;
-  materialAt?: (share: DoctorShareItem, policy: ResolvedPolicy, at: string) => MaterialPolicyAtCollection | undefined;
-  materialPart?: (share: DoctorShareItem, part: MaterialCommissionPart) => void;
   /** (F-11) النسب الخاصة بالحالات — تُحلّ وقت كل حدث. */
   overrideAt?: CaseOverrideResolver;
   /** (F-8) مصبّ التفصيل — لا يغيّر شيئًا من الحساب. */
@@ -593,9 +562,8 @@ export function commissionForPatientAtEventTime(
       }
       const invoicePolicy = policyAt(share.doctorId, invoice.createdAt);
       if (!invoicePolicy) continue;
-      const invoiceShare = options.shareWithCategoryAt?.(share, invoice.createdAt) ?? share;
       const atInvoice = resolvePolicyForShare(
-        invoicePolicy, invoice.createdAt, invoiceShare, overrideFor(share.doctorId, invoiceShare, invoice.createdAt),
+        invoicePolicy, invoice.createdAt, share, overrideFor(share.doctorId, share, invoice.createdAt),
       );
       const accrued = Math.round((shareBase(share, atInvoice) * atInvoice.percent) / 100);
 
@@ -606,53 +574,24 @@ export function commissionForPatientAtEventTime(
       } else {
         /* الأجزاء تُجمع بحسب السياسة التي سرت عند دفعتها — فكل مجموعةٍ تُحسب
            بصيغتها الأصلية على ما غطّته هي وحدها. */
-        const groups = new Map<string, CollectionPolicyGroup>();
+        const groups = new Map<string, { policy: ResolvedPolicy; covered: number; sources: Set<CommissionRuleSource>; overrides: Set<number> }>();
         for (const chunk of covering) {
           const policy = policyAt(share.doctorId, chunk.sourceTime);
           if (!policy) continue;
-          const receiptShare = options.shareWithCategoryAt?.(share, chunk.sourceTime) ?? share;
           const resolved = resolvePolicyForShare(
-            policy, chunk.sourceTime, receiptShare, overrideFor(share.doctorId, receiptShare, chunk.sourceTime),
+            policy, chunk.sourceTime, share, overrideFor(share.doctorId, share, chunk.sourceTime),
           );
           const key = `${resolved.percent}|${resolved.deductLab}|${resolved.deductMaterials}`;
-          const group: CollectionPolicyGroup = groups.get(key) ?? {
-            policy: resolved, covered: 0, sources: new Set(), overrides: new Set(),
-            materialCovered: 0, weightedNet: 0n, weightedCost: 0n, weightedUnrated: 0n,
-          };
+          const group = groups.get(key) ?? { policy: resolved, covered: 0, sources: new Set(), overrides: new Set() };
           group.covered += chunk.amount;
-          const material = options.materialAt?.(receiptShare, resolved, chunk.sourceTime);
-          if (material) {
-            const base = shareBase(share, resolved);
-            const cost = roundedRatio(BigInt(Math.max(0, base)) * BigInt(material.rateBp ?? 0), 10_000n);
-            const netBase = material.applied ? base - cost : base;
-            const weight = BigInt(chunk.amount);
-            group.materialCovered += chunk.amount;
-            group.weightedNet += BigInt(Math.round(netBase * resolved.percent / 100)) * weight;
-            group.weightedCost += BigInt(cost) * weight;
-            if (material.rateBp === null) group.weightedUnrated += BigInt(base) * weight;
-          }
           group.sources.add(resolved.ruleSource);
           if (resolved.overrideId !== undefined) group.overrides.add(resolved.overrideId);
           groups.set(key, group);
         }
         for (const group of groups.values()) {
-          const fullGross = Math.round(shareBase(share, group.policy) * group.policy.percent / 100);
-          const part = Math.round(fullGross * Math.min(1, group.covered / invoice.netMinor));
-          if (group.materialCovered > 0) {
-            const denominator = BigInt(Math.max(invoice.netMinor, group.covered));
-            const legacyWeight = BigInt(group.covered - group.materialCovered);
-            const weightedLegacyGross = BigInt(fullGross) * legacyWeight;
-            const legacyGross = roundedRatio(weightedLegacyGross, denominator);
-            // The gross grouping is the published doctor's policy. A Settings revision
-            // cannot create an extra cent by separately rounding two half receipts.
-            options.materialPart?.(share, {
-              grossMinor: part - legacyGross,
-              netMinor: roundedRatio(weightedLegacyGross + group.weightedNet, denominator) - legacyGross,
-              costMinor: roundedRatio(group.weightedCost, denominator),
-              unratedMinor: roundedRatio(group.weightedUnrated, denominator),
-            });
-          }
           if (group.policy.percent <= 0) continue;
+          const groupAccrued = Math.round((shareBase(share, group.policy) * group.policy.percent) / 100);
+          const part = Math.round(groupAccrued * Math.min(1, group.covered / invoice.netMinor));
           earned += part;
           parts.push({
             percent: group.policy.percent,
@@ -673,7 +612,7 @@ export function commissionForPatientAtEventTime(
           currency: invoice.currency,
           serviceId: share.serviceId ?? null,
           serviceName: share.serviceName ?? null,
-          category: invoiceShare.category ?? null,
+          category: share.category ?? null,
           caseId: share.caseId ?? null,
           planId: share.planId ?? null,
           amountMinor: share.amountMinor,

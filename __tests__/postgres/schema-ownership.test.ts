@@ -296,24 +296,14 @@ describe("PG18 schema ownership characterization", () => {
         reviewedDefinitionSha256: "273166a6d2034278cad975e5bde554dd4e2bb2075f544ab8df1a11fc03f328d0",
         source: "migrations/0063_invoice_currency_reclassification.sql",
       });
-      const materialSwitch = catalog.functions.find(entry => entry.key === "record_commission_material_switch()");
-      expect(JSON.parse(materialSwitch!.value)).toEqual({
-        reviewedDefinitionSha256: "57bc7417535ff77c289962f3a22e3deee8879af3d81dd65e8e2bb04a941210ae",
-        source: "migrations/0143_service_material_rate_history.sql",
-      });
-      const categoryChange = catalog.functions.find(entry => entry.key === "record_service_category_change()");
-      expect(JSON.parse(categoryChange!.value)).toEqual({
-        reviewedDefinitionSha256: "9f82444b30397d915580c586dbff9a2c927d31bd688f3fb6d7b0f11614f6b1e8",
-        source: "migrations/0144_service_category_history.sql",
-      });
     }
     expect(report.migrationProvenance.map((item) => item.version)).toEqual([
       "0001", "0002", "0003", "0004", "0005", "0006",
       "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017", "0018", "0019", "0020", "0021", "0022", "0023", "0024", "0025", "0026", "0027", "0028", "0029", "0030", "0031", "0032", "0033", "0034", "0035", "0036", "0037", "0038", "0039", "0040", "0041", "0042", "0043",
-      '0045', '0046', '0048', '0049', '0050', '0051', '0052', '0056', '0057', '0058', '0059', '0060', '0061', '0063', '0064', '0065', '0066', '0067', '0068', '0069', '0078', '0087', '0089', '0140', '0143', '0144',
+      '0045', '0046', '0048', '0049', '0050', '0051', '0052', '0056', '0057', '0058', '0059', '0060', '0061', '0063', '0064', '0065', '0066', '0067', '0068', '0069', '0078', '0087', '0089', '0140',
     ]);
     expect(report.migrationRegistry.present).toBe(true);
-    expect(report.migrationRegistry.rows).toHaveLength(69);
+    expect(report.migrationRegistry.rows).toHaveLength(67);
     expect(report.migrationRegistry.rows.every((row) => row.adopted === false)).toBe(true);
 
     const migrationApplicationTables = report.migrationCatalog.tables
@@ -321,12 +311,10 @@ describe("PG18 schema ownership characterization", () => {
     const runtimeApplicationTables = report.runtimeCatalog.tables
       .filter((entry) => entry.table !== "schema_migrations");
 
-    expect(migrationApplicationTables).toHaveLength(137);
-    expect(runtimeApplicationTables).toHaveLength(137);
+    expect(migrationApplicationTables).toHaveLength(134);
+    expect(runtimeApplicationTables).toHaveLength(134);
     for (const catalog of [migrationApplicationTables, runtimeApplicationTables]) {
-      for (const table of ["inventory_purchase_receipts", "service_material_rate_history", "commission_material_switch_history"]) {
-        expect(catalog.some(entry => entry.table === table)).toBe(true);
-      }
+      expect(catalog.some(entry => entry.table === "inventory_purchase_receipts")).toBe(true);
     }
     for (const table of ["ortho_strategy_revisions", "ortho_assessment_revisions", "ortho_clinical_workspaces", "ortho_clinical_workspace_revisions"]) {
       expect(migrationApplicationTables.some(entry => entry.table === table)).toBe(true);
@@ -337,7 +325,7 @@ describe("PG18 schema ownership characterization", () => {
       expect(runtimeApplicationTables.some(entry=>entry.table===table)).toBe(true);
     }
     expect(report.runtimeCatalog.registry.present).toBe(true);
-    expect(report.runtimeCatalog.registry.rows).toEqual(report.migrationRegistry.rows.filter(row => ['0051', '0052', '0056', '0057', '0058', '0063', '0064', '0065', '0066', '0067', '0068', '0069', '0078', '0087', '0089', '0140', '0143', '0144'].includes(row.version)));
+    expect(report.runtimeCatalog.registry.rows).toEqual(report.migrationRegistry.rows.filter(row => ['0051', '0052', '0056', '0057', '0058', '0063', '0064', '0065', '0066', '0067', '0068', '0069', '0078', '0087', '0089', '0140'].includes(row.version)));
 
     expect(report.comparison.characterizationOk).toBe(true);
     expect(report.comparison.applicationSchemaEqual).toBe(false);

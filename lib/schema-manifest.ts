@@ -1076,27 +1076,18 @@ export function compareDetailedSchemaCatalogs(
  */
 export function schemaOwnershipArtifactCatalog(catalog: DetailedSchemaCatalog): DetailedSchemaCatalog {
   const artifact = JSON.parse(JSON.stringify(catalog)) as DetailedSchemaCatalog;
-  // The ownership comparison above retains the full catalog. The artifact
-  // contains a digest for the exact reviewed functions that write history.
-  const reviewedFunctions = new Map([
-    ["aqlan_reclassification_follow_refund", {
-      digest: "273166a6d2034278cad975e5bde554dd4e2bb2075f544ab8df1a11fc03f328d0",
-      source: "migrations/0063_invoice_currency_reclassification.sql",
-    }],
-    ["record_commission_material_switch", {
-      digest: "57bc7417535ff77c289962f3a22e3deee8879af3d81dd65e8e2bb04a941210ae",
-      source: "migrations/0143_service_material_rate_history.sql",
-    }],
-    ["record_service_category_change", {
-      digest: "9f82444b30397d915580c586dbff9a2c927d31bd688f3fb6d7b0f11614f6b1e8",
-      source: "migrations/0144_service_category_history.sql",
-    }],
-  ]);
+  // Reviewed PostgreSQL18 canonical function DTO from migration0063. Its schema
+  // code contains an INSERT statement, which the artifact data-leak guard rejects.
+  // Fingerprint only this exact definition (including all semantic properties);
+  // a changed/unknown definition stays visible to the strict scanner.
+  // Schema comparison uses the original catalogs before this artifact projection.
+  const reviewedDigest = "273166a6d2034278cad975e5bde554dd4e2bb2075f544ab8df1a11fc03f328d0";
   for (const entry of artifact.functions) {
-    const reviewed = reviewedFunctions.get(entry.name ?? "");
-    if (reviewed && entry.key === entry.name + "()"
-      && createHash("sha256").update(entry.value).digest("hex") === reviewed.digest) {
-      entry.value = stableValue({ reviewedDefinitionSha256: reviewed.digest, source: reviewed.source });
+    if (entry.key === "aqlan_reclassification_follow_refund()"
+      && entry.name === "aqlan_reclassification_follow_refund"
+      && createHash("sha256").update(entry.value).digest("hex") === reviewedDigest) {
+      entry.value = stableValue({ reviewedDefinitionSha256: reviewedDigest,
+        source: "migrations/0063_invoice_currency_reclassification.sql" });
     }
   }
   return artifact;

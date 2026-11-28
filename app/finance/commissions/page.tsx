@@ -223,10 +223,10 @@ export default function CommissionsPage() {
                 */}
               {row.materialRateCostMinor > 0 || row.unratedCoveredMinor > 0 ? (
                 <p className="mt-2 rounded-xl bg-amber-50 border border-amber-200 px-3 py-1.5 text-center text-[11px] font-bold text-amber-800">
-                  إهلاك المواد المقدّر: {formatMoney(row.materialRateCostMinor, row.currency)}
+                  إهلاك مواد مقدَّر (نسب التخصصات): {formatMoney(row.materialRateCostMinor, row.currency)}
                   {row.unratedCoveredMinor > 0
                     ? ` · محصَّلٌ بلا نسبةٍ محدَّدة: ${formatMoney(row.unratedCoveredMinor, row.currency)}` : ""}
-                  {` · أثر الإهلاك على عمولة الطبيب: ${formatMoney(row.earnedMinor - row.netEarnedMinor, row.currency)}`}
+                  {row.materialRateApplied ? " — خُصم من المستحق" : " — يُعرض ولا يُخصم (الخصم مغلق)"}
                 </p>
               ) : null}
               <p className={`mt-2 text-center text-sm font-extrabold ${

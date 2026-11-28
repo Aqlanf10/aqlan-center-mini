@@ -132,13 +132,12 @@ beforeAll(async () => {
 });
 
 beforeEach(async () => {
-  // Truncating services or parties would cascade into protected history even when empty.
-  // Delete these fixtures after their dependents so their history guards stay active.
+  // Keep HR append-only/FK guards active: parent TRUNCATE CASCADE would
+  // traverse even empty history tables. These isolated fixtures contain no HR rows.
   await q(`TRUNCATE commission_case_overrides, doctor_commission_history, payments, expenses, invoice_items, lab_orders,
                     visit_procedures, inventory_movements, service_materials, inventory_items, plan_items, clinical_cases,
-                    treatment_plans, visits, invoices, patients, cashier_shifts
+                    treatment_plans, visits, invoices, patients, cashier_shifts, services
            RESTART IDENTITY CASCADE`);
-  await q("DELETE FROM services");
   await q("DELETE FROM users");
   await q("DELETE FROM parties");
   const [shift] = await q<{ id: number }>(`INSERT INTO cashier_shifts (opened_by) VALUES ('cd') RETURNING id`);
@@ -485,8 +484,8 @@ describe("F-5 — مطابقة الخدمة بالمعرّف أو بالاسم �
     const a = await doctor("د. زراعة", 30);
     const implant = await service("زراعة", "implant");
     const removal = await service("إزالة زراعة", "surgery");
-    const cleaningA = await service("تنظيف", "cleaning");
-    const cleaningB = await service("تنظيف", "cleaning");
+    await service("تنظيف", "cleaning");
+    await service("تنظيف", "cleaning");
     await configure(a, {
       customServiceRates: [
         { id: "r1", serviceName: "زراعة", percent: 45 },
@@ -505,7 +504,7 @@ describe("F-5 — مطابقة الخدمة بالمعرّف أو بالاسم �
     expect(byService.get("إزالة زراعة")).toMatchObject({ percent: 30, ruleSource: "default", earnedMinor: 3000 });
     expect(detail.rows[0].earnedMinor).toBe(7500);
     expect(detail.serviceRateFindings).toEqual([
-      expect.objectContaining({ doctorId: a, ruleName: "تنظيف", status: "ambiguous", candidateServiceIds: [cleaningA, cleaningB] }),
+      expect.objectContaining({ doctorId: a, ruleName: "تنظيف", status: "ambiguous", candidateServiceIds: [3, 4] }),
     ]);
   });
 });
