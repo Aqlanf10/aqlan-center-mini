@@ -236,5 +236,41 @@
         "categoryChanges": 1
       }
     }
+  },
+  "guardedPayrollActivation": {
+    "applicationCommit": "4727f7ab3270434ed65e25022a5535c8ba7b4ed2",
+    "browserBuild": "c59YBUo3JUXgkAocQKKGb",
+    "source": "Dedicated local PostgreSQL 18.7 and the built application. Configured the synthetic policy cutoff once, then exercised authenticated user routes.",
+    "results": [
+      [
+        "authenticated admin",
+        200
+      ],
+      [
+        "name-only doctor creation",
+        409
+      ],
+      [
+        "name-only doctor update with metadata",
+        409
+      ],
+      [
+        "metadata-only update",
+        200
+      ],
+      [
+        "catalogue-ID creation",
+        201
+      ],
+      [
+        "catalogue-ID policy update",
+        200
+      ]
+    ],
+    "rejectedWriteHashes": {
+      "before": "266ab497eeee3e3d7780289b58939a6d8b93021a3693d96c33af3639edafe46c",
+      "afterPOST": "266ab497eeee3e3d7780289b58939a6d8b93021a3693d96c33af3639edafe46c",
+      "afterPATCH": "266ab497eeee3e3d7780289b58939a6d8b93021a3693d96c33af3639edafe46c"
+    }
   }
 }
