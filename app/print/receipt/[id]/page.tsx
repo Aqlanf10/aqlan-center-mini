@@ -32,10 +32,10 @@ export default async function ReceiptPage({ params, searchParams }: { params: Pr
   const id = Number(rawId);
   if (!Number.isInteger(id) || id <= 0) notFound();
 
-  const [payment, settings] = await Promise.all([getPayment(id), getSettingsSafe()]);
-  const printed = await printCount("receipt", id);
+  const payment = session.role === "reception" ? await getPayment(id, { username: session.username }) : await getPayment(id);
   const expected = (await searchParams)?.patientId;
   if (!payment || (expected !== undefined && expected !== String(payment.patientId))) notFound();
+  const [settings, printed] = await Promise.all([getSettingsSafe(), printCount("receipt", id)]);
   const provenance = (await readReceiptProvenance([payment.id]))[payment.id];
 
   // (TD-05) الأساس دستوري من الكود.

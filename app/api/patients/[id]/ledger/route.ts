@@ -49,7 +49,7 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
     if (session.role === "reception") {
       const expanded = new URL(_request.url).searchParams.get("view") === "account";
       const [account, settings, installmentRecovery, arrangements] = await Promise.all([
-        readReceptionPatientAccount(id, expanded), getSettings(), patientReversedInstallmentRecoveries(id),
+        readReceptionPatientAccount(id, session.username, expanded), getSettings(), patientReversedInstallmentRecoveries(id),
         listLegacyBalanceArrangements(id, clinicDateString(new Date(), CLINIC_TIME_ZONE)),
       ]);
       const openingAccess = openingBalanceAccess(session.role, settings["finance.reception_adds_opening_balance"] === "true");

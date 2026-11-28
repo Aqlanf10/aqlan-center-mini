@@ -56,7 +56,7 @@ export async function receptionRead(request: Request, session: SessionPayload, r
     if (!await canViewPatientMoney(session, id)) return json({ message: "الرصيد غير متاح." }, 403);
     const patient = await activeVisit(id, clinicDateString(new Date(), CLINIC_TIME_ZONE));
     if (!patient) return missing();
-    const account = await readReceptionPatientAccount(id);
+    const account = await readReceptionPatientAccount(id, session.username);
     return json({ ...account, openVisitId: patient.openVisitId, canCollect: canHandleMoney(session.role) });
   } catch {
     return json({ message: "تعذّر التحقق من بيانات المريض." }, 500);

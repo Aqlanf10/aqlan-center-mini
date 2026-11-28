@@ -5,7 +5,7 @@ import { clinicDateString } from "./schedule";
 
 // One ledger snapshot owns every amount shown together. Explicit fields keep
 // clinical items, photos, free text, staff names and drawer data off the wire.
-export async function readReceptionPatientAccount(id: number, includeInvoiceWorkspace = false) {
+export async function readReceptionPatientAccount(id: number, username: string, includeInvoiceWorkspace = false) {
   const today = clinicDateString(new Date(), CLINIC_TIME_ZONE);
   const { ledger, plans, planCurrencies, historicalAgreements, reception } =
     await patientStatementSnapshot(id, today, { historicalAgreements: true, reception: true });
@@ -36,7 +36,7 @@ export async function readReceptionPatientAccount(id: number, includeInvoiceWork
       collectible:verified && p.status === "active" && (p.debtSource === "classic_installments" || p.debtSource === "approved_agreement" || (!p.invoiceFinancial && !p.approvedAgreement && p.installments.length > 0)) };
   });
   const receipts = ledger.payments.map(p => ({id:p.id, number:p.receiptNumber, currency:p.currency, amountMinor:p.amountMinor,
-    kind:p.kind, createdAt:p.createdAt, invoiceId:p.invoiceId, planId:p.planId}));
+    kind:p.kind, createdAt:p.createdAt, invoiceId:p.invoiceId, planId:p.planId, canPrint: p.createdBy === username}));
   const protectedInvoices = new Set(reception.due.currencies.flatMap(row => row.sources.map(source => source.invoiceId)));
   const protectedOpenings = new Set(reception.due.currencies.flatMap(row => row.sources
     .filter(s => s.kind !== "legacy_opening").map(s => s.openingCurrency)));
@@ -56,8 +56,8 @@ export async function readReceptionPatientAccount(id: number, includeInvoiceWork
       id, patientId, invoiceNumber, status, totalMinor, discountMinor, baseCurrency, createdAt, note: null,
       items: items.map(({ id, description, quantity, unitPriceMinor, totalMinor }) => ({ id, description, quantity, unitPriceMinor, totalMinor })),
     })),
-    payments: ledger.payments.map(({ id, receiptNumber, invoiceId, planId, openingCurrency, kind, amountMinor, currency, exchangeRate, baseAmountMinor, method, createdAt, reversalOfId }) => ({
-      id, receiptNumber, invoiceId, planId, openingCurrency, kind, amountMinor, currency, exchangeRate, baseAmountMinor, method, createdAt, reversalOfId, note: null,
+    payments: ledger.payments.map(({ id, createdBy, receiptNumber, invoiceId, planId, openingCurrency, kind, amountMinor, currency, exchangeRate, baseAmountMinor, method, createdAt, reversalOfId }) => ({
+      id, receiptNumber, invoiceId, planId, openingCurrency, kind, amountMinor, currency, exchangeRate, baseAmountMinor, method, createdAt, reversalOfId, note: null, canPrint: createdBy === username,
     })),
     plans: plans.map(plan => ({ ...planLedgerSummary(plan), title: `اتفاق #${plan.id}` })),
     openings: openings.map(row => ({ ...row, patientId: id, note: null })),

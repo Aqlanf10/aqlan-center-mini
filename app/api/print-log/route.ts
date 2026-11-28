@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
-import { getPrescription, recordAudit, recordPrint } from "@/lib/db";
+import { getPayment, getPrescription, recordAudit, recordPrint } from "@/lib/db";
 import { canAccessPatient } from "@/lib/patient-access";
 import { canHandleMoney, isAdmin } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
@@ -39,6 +39,15 @@ export async function POST(request: Request) {
   // Deny before touching the print counter or append-only audit.
   if (docType === "voucher" && session.role === "reception") {
     return NextResponse.json({ message: "المصروفات غير متاحة للاستقبال." }, { status: 403 });
+  }
+  if (docType === "receipt" && session.role === "reception") {
+    const id = Number(docId);
+    if (!/^[1-9]\d*$/.test(docId) || !Number.isSafeInteger(id)) {
+      return NextResponse.json({ message: "رقم السند غير صالح." }, { status: 400 });
+    }
+    if (!await getPayment(id, { username: session.username })) {
+      return NextResponse.json({ message: "السند غير موجود." }, { status: 404 });
+    }
   }
   if (docType === "prescription") {
     if (!isAdmin(session.role) && session.role !== "doctor") {

@@ -9676,9 +9676,12 @@ export async function listPatientPayments(patientId: number, client?: DbClient |
   return attachCurrencyReclassifications(client,rows.map(toPayment));
 }
 
-export async function getPayment(id: number): Promise<Payment | null> {
+export async function getPayment(id: number, issuer?: { username: string }): Promise<Payment | null> {
   await ensureSchema();
-  const { rows } = await getPool().query<PaymentRow>(`${PAYMENT_SELECT} WHERE y.id = $1`, [id]);
+  const { rows } = await getPool().query<PaymentRow>(
+    `${PAYMENT_SELECT} WHERE y.id = $1${issuer ? " AND y.created_by = $2" : ""}`,
+    issuer ? [id, issuer.username] : [id],
+  );
   return rows[0] ? toPayment(rows[0]) : null;
 }
 

@@ -84,7 +84,7 @@ interface Invoice {
   baseCurrency: Currency;
 }
 interface Payment {
-  id: number; receiptNumber: string; invoiceId: number | null; kind: "payment" | "refund";
+  id: number; canPrint?: boolean; receiptNumber: string; invoiceId: number | null; kind: "payment" | "refund";
   amountMinor: number; currency: Currency; exchangeRate: number; baseAmountMinor: number;
   method: string; note: string | null; createdAt: string;
   planId?: number | null; openingCurrency?: Currency | null;
@@ -1062,10 +1062,10 @@ function PatientLedgerContent({ reconciliationRecovery, patientId, visitId, sele
                       onClick={() => { if (!financialBlocked) { setCorrectingReceipt(payment.id); setNotice(null); } }}
                       className="rounded-xl border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-bold text-amber-800" />
                   ) : null}
-                  <a href={`/print/receipt/${payment.id}`} target="_blank" rel="noopener"
+                  {(session?.role !== "reception" || payment.canPrint === true) && <a href={`/print/receipt/${payment.id}`} target="_blank" rel="noopener"
                     className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-bold text-navy-800">
                     السند
-                  </a>
+                  </a>}
                 </span>
                 <ReceiptProvenance paymentId={payment.id} currency={payment.currency}
                   provenance={receiptProvenanceFor(ledger.receiptProvenance, payment.id, payment.amountMinor, payment.kind, payment.receiptNumber)} />

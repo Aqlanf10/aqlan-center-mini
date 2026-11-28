@@ -98,6 +98,11 @@ it("collects only the due installment, updates the patient balance and prints on
   const receipt = await print;
   await receipt.getByText(after.receipts[0].number, { exact:true }).waitFor();
   await receipt.close();
+  expect(after.receipts[0].canPrint).toBe(true);
+  const ownPrint = await context.request.post(baseUrl + "/api/print-log", {
+    headers: { Origin: baseUrl }, data: { docType: "receipt", docId: after.receipts[0].id },
+  });
+  expect(ownPrint.status(), await ownPrint.text()).toBe(200);
   expect((await db.query("SELECT id FROM payments WHERE patient_id=$1 AND invoice_id=$2", [patient, invoice])).rowCount).toBe(1);
 });
 
@@ -152,4 +157,32 @@ it("keeps an existing clinical photograph visible to the treating doctor and pri
     expect(desk.status()).toBe(403);
     expect(desk.headers()["content-type"]).toContain("application/json");
   }
+});
+
+it("shows another issuer's payment in this patient's balance without offering or recording a print", async () => {
+  const issued = await context.request.post(baseUrl + "/api/payments", {
+    headers: { Origin: baseUrl, Cookie: adminCookie, "Idempotency-Key": "desk-second-issuer-" + patient },
+    data: { patientId: patient, kind: "payment", amount: "123", currency: "YER", method: "cash" },
+  });
+  expect(issued.status(), await issued.text()).toBe(201);
+  const { id, receiptNumber } = await issued.json();
+  const row = (await account()).receipts.find((receipt: { id: number }) => receipt.id === id);
+  expect(row).toMatchObject({ number: receiptNumber, canPrint: false });
+  await page.goto(baseUrl + "/patients/" + patient);
+  await page.getByText("الدفعات والسندات (2)").click();
+  await page.getByText(receiptNumber, { exact: true }).waitFor();
+  expect(await page.locator(`a[href^="/print/receipt/${id}?"]`).count()).toBe(0);
+  for (const query of ["", "?patientId=" + patient]) {
+    const denied = await context.request.get(baseUrl + "/print/receipt/" + id + query);
+    expect(denied.status()).toBe(404);
+    expect(await denied.text()).not.toContain(receiptNumber);
+  }
+  const deniedLog = await context.request.post(baseUrl + "/api/print-log", {
+    headers: { Origin: baseUrl }, data: { docType: "receipt", docId: id },
+  });
+  expect(deniedLog.status()).toBe(404);
+  expect((await db.query("SELECT 1 FROM document_prints WHERE doc_type='receipt' AND doc_id=$1", [String(id)])).rowCount).toBe(0);
+  const adminPrint = await context.request.get(baseUrl + "/print/receipt/" + id, { headers: { Cookie: adminCookie } });
+  expect(adminPrint.status()).toBe(200);
+  expect(await adminPrint.text()).toContain(receiptNumber);
 });

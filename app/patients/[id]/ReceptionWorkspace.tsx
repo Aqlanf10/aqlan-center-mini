@@ -109,8 +109,8 @@ function PatientMoney({ patient, checkout, ledgerVersion, accountTab }: { accoun
       {money.invoices.map(i=><p key={i.id}><bdi>{i.number}</bdi> · {i.createdAt.slice(0,10)} · {formatMoney(i.netMinor,i.currency)} · {i.status==="cancelled"?"ملغاة":i.status==="paid"?"مسددة":"مفتوحة"}</p>)}</details>
     <details><summary className="cursor-pointer font-bold">الدفعات والسندات ({money.receipts.length})</summary>
       {money.receipts.map(r=><p key={r.id}>{r.kind==="refund"?"رد مبلغ":"قبض"} · <bdi>{r.number}</bdi> · {r.createdAt.slice(0,10)} · {formatMoney(r.amountMinor,r.currency)}
-        {" · "}<a className="underline" href={`/print/receipt/${r.id}?patientId=${patient.id}`} target="_blank" rel="noopener">طباعة السند</a></p>)}</details>
-    {receipt && money.receipts.some(r=>r.id===receipt) && <a role="status" className="block underline" target="_blank" rel="noopener"
+        {r.canPrint && <> · <a className="underline" href={`/print/receipt/${r.id}?patientId=${patient.id}`} target="_blank" rel="noopener">طباعة السند</a></>}</p>)}</details>
+    {receipt && money.receipts.some(r=>r.id===receipt && r.canPrint) && <a role="status" className="block underline" target="_blank" rel="noopener"
       href={`/print/receipt/${receipt}?patientId=${patient.id}`}>تم التحصيل · طباعة سند القبض</a>}
     {!accountTab && checkout === null && money.schedules.length > 0 && <PatientLedger patientId={patient.id} receptionSchedules onClinicalChange={refresh} />}
     {checkout === "invalid" ? <p role="alert">رقم زيارة التحصيل غير صالح.</p> : typeof checkout === "number" ?
