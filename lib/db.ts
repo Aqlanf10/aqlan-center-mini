@@ -46,6 +46,7 @@ import {
   REVERSED_INSTALLMENT_RECOVERY_PURPOSE, parseRecoveryIntent, recoveryIntentFingerprintSource, type RecoveryIntent,
 } from "./reversed-installment-recovery";
 import { walkoutLineClass } from "./checkout-summary";
+import { guardCommissionMaterialConfigWrite } from "./commission-material-activation";
 import { readServiceCategoryHistory, readServiceMaterialHistory } from "./service-material-history";
 import { serviceMaterialRateAsOf } from "./service-material-rates";
 import type { MaterialCommissionPart } from "./commission";
@@ -3135,30 +3136,29 @@ export async function createStaffUser(input: {
   await ensureSchema();
   let assignedPartyId: number | null = input.partyId ?? null;
 
-  // إذا كان المستخدم طبيباً ولم يُحدد له partyId صراحة، ننشئ له جهة طبيب أو نربطه بجهته القائمة تلقائياً
-  if (input.role === "doctor" && !assignedPartyId) {
-    const pool = getPool();
-    const existing = await pool.query<{ id: number }>(
-      `SELECT id FROM parties WHERE kind = 'doctor' AND (LOWER(name) = LOWER($1) OR name = $2) LIMIT 1`,
-      [input.displayName, input.displayName],
-    );
-    if (existing.rows[0]) {
-      assignedPartyId = existing.rows[0].id;
-    } else {
-      const createdParty = await pool.query<{ id: number }>(
-        `INSERT INTO parties (name, kind, is_active) VALUES ($1, 'doctor', true) RETURNING id`,
-        [input.displayName],
-      );
-      assignedPartyId = createdParty.rows[0]?.id ?? null;
-    }
-  }
-
   /* (P0-1) مستخدمٌ بإعدادٍ متقدّم يغيّر سياسة جهته **من الآن**: خط الأساس يُلتقط
      قبل الإدراج، واللقطة الجديدة بعده، في معاملةٍ واحدة. */
-  const partyForHistory = assignedPartyId;
   const { result: rows } = await withDoctorCommissionChange(
     ctx, "advanced",
-    async () => [partyForHistory],
+    async (client) => {
+      // إذا كان المستخدم طبيباً ولم يُحدد له partyId صراحة، ننشئ له جهة طبيب أو نربطه بجهته القائمة تلقائياً
+      if (input.role === "doctor" && !assignedPartyId) {
+        const existing = await client.query<{ id: number }>(
+          `SELECT id FROM parties WHERE kind = 'doctor' AND (LOWER(name) = LOWER($1) OR name = $2) LIMIT 1`,
+          [input.displayName, input.displayName],
+        );
+        if (existing.rows[0]) {
+          assignedPartyId = existing.rows[0].id;
+        } else {
+          const createdParty = await client.query<{ id: number }>(
+            `INSERT INTO parties (name, kind, is_active) VALUES ($1, 'doctor', true) RETURNING id`,
+            [input.displayName],
+          );
+          assignedPartyId = createdParty.rows[0]?.id ?? null;
+        }
+      }
+      return [assignedPartyId];
+    },
     async (client) => (await client.query<UserRow>(
     `INSERT INTO users (username, display_name, password_hash, role, party_id,
                         specialty, branch, permissions, commission_config)
@@ -3170,6 +3170,7 @@ export async function createStaffUser(input: {
       input.commissionConfig ? JSON.stringify(input.commissionConfig) : null,
     ],
     )).rows,
+    { commissionConfig: input.commissionConfig },
   );
   return toUser(rows[0]);
 }
@@ -11339,9 +11340,13 @@ async function withDoctorCommissionChange<T>(
   source: "party" | "advanced",
   partiesOf: (client: DbClient) => Promise<Array<number | null | undefined>>,
   mutate: (client: DbClient) => Promise<T>,
-  partiesAfter?: (client: DbClient, result: T) => Promise<Array<number | null | undefined>>,
+  options: {
+    commissionConfig?: DoctorCommissionConfig;
+    partiesAfter?: (client: DbClient, result: T) => Promise<Array<number | null | undefined>>;
+  } = {},
 ): Promise<{ result: T; changes: CommissionChange[] }> {
   const outcome = await withTransaction(getPool(), async (client) => {
+    await guardCommissionMaterialConfigWrite(client, options.commissionConfig);
     const initial = [...new Set((await partiesOf(client)).filter((id): id is number => typeof id === "number" && id > 0))]
       .sort((a, b) => a - b);
     for (const partyId of initial) {
@@ -11349,7 +11354,7 @@ async function withDoctorCommissionChange<T>(
       await ensureCommissionBaseline(client, partyId, ctx);
     }
     const result = await mutate(client);
-    const extra = partiesAfter ? await partiesAfter(client, result) : [];
+    const extra = await options.partiesAfter?.(client, result) ?? [];
     const all = [...new Set([...initial, ...extra.filter((id): id is number => typeof id === "number" && id > 0)])]
       .sort((a, b) => a - b);
     const changes: CommissionChange[] = [];
@@ -11518,7 +11523,7 @@ export async function createParty(input: {
       input.commissionPercent, input.note,
     ],
     )).rows[0],
-    async (_client, row) => (row.kind === "doctor" ? [row.id] : []),
+    { partiesAfter: async (_client, row) => (row.kind === "doctor" ? [row.id] : []) },
   );
   if (result.kind === "doctor") {
     await recordAudit({
@@ -15649,6 +15654,7 @@ export async function updateUser(id: number, input: {
       input.clearCommissionConfig === true,
     ],
     )).rows,
+    { commissionConfig: input.clearCommissionConfig ? undefined : input.commissionConfig },
   );
   if (!rows[0]) return null;
   let partyName: string | null = null;
