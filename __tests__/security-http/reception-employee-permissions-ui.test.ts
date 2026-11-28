@@ -54,6 +54,9 @@ async function showAccount(page: Page, expected: boolean) {
   expect(response.status()).toBe(200);
   const account = await response.json();
   expect(account.canCollect).toBe(expected);
+  const arrival = await page.request.get(baseUrl + path + "/arrival-panel");
+  expect(arrival.status()).toBe(200);
+  expect(await arrival.json()).toMatchObject({ canCollect: expected, ortho: null, money: expect.any(Object) });
   await page.getByRole("button", { name: "حجز موعد", exact: true }).waitFor();
   await page.getByRole("heading", { name: "حساب المريض" }).waitFor();
   expect(await page.getByRole("button", { name: "تحصيل دفعة", exact: true }).count()).toBe(expected ? 1 : 0);
