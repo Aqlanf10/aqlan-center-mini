@@ -1,0 +1,276 @@
+{
+  "scope": "Synthetic data only, local PostgreSQL and built Chromium. See the pull request for hosted checks on the final commit.",
+  "publishedStagingCommit": "cd638a0b29b37d6e974d8634c1eb16c7309c9849",
+  "schemaRehearsal": {
+    "runtimeCommit": "ceaa337bd34647a2ecf6eb6a641b9bad5671ab97",
+    "postgres": "18.7",
+    "applicationRollback": {
+      "preserved": [
+        "patients",
+        "patient_documents",
+        "ortho_cases",
+        "services",
+        "invoices",
+        "invoice_items",
+        "visits",
+        "lab_orders",
+        "payments",
+        "hr_payroll_runs",
+        "hr_payroll_items",
+        "hr_payroll_disbursements",
+        "hr_payroll_disbursement_parts",
+        "expenses",
+        "payables"
+      ],
+      "oldRead": true,
+      "oldWrite": true,
+      "registryUnchanged": true,
+      "oldVerifierUnknown": [
+        "0140",
+        "0143"
+      ]
+    },
+    "freshRestoreOfCandidateArchive": {
+      "verification": {
+        "criticalProbeOk": true,
+        "migrationConsistent": true,
+        "tablesCount": 137
+      },
+      "documents": 3,
+      "statements": 38
+    },
+    "freshRestoreOfPublishedArchive": {
+      "verification": {
+        "criticalProbeOk": true,
+        "migrationConsistent": true,
+        "tablesCount": 137
+      },
+      "documents": 1,
+      "statements": 31
+    },
+    "unregisteredColumnCollision": {
+      "registryUnchanged": true,
+      "legacyDataUnchanged": true,
+      "atomic": true,
+      "observed": {
+        "workspace": false,
+        "revisions": false,
+        "parent": true,
+        "rates": false
+      }
+    }
+  },
+  "builtFinanceRehearsal": {
+    "financeCommits": [
+      "54eb237778c3f00ab508f77a6329a163199ac776",
+      "7c56c16b4c13e05ee3e4ed6f3f86c4956922367f",
+      "e3965fc256db7439b84df536c7ce07af1144f02b"
+    ],
+    "settings": {
+      "entry": "/settings",
+      "loaded": "http://127.0.0.1:43811/settings/material-rates",
+      "changes": [
+        {
+          "service": 37,
+          "rateBp": 2000,
+          "revision": "7"
+        },
+        {
+          "service": 37,
+          "rateBp": 0,
+          "revision": "8"
+        },
+        {
+          "service": 37,
+          "rateBp": null,
+          "revision": "9"
+        }
+      ],
+      "reloaded": "inheritance"
+    },
+    "paymentFlow": {
+      "build": "m2nKv8Zlh-AWlqefrX70b",
+      "receipt": {
+        "month": "2026-11",
+        "invoice": 1,
+        "receipt": 1,
+        "total": 13000,
+        "zone": "Asia/Aden"
+      },
+      "initialDraft": 4360,
+      "firstVoucher": 1,
+      "paid": 4360,
+      "outstanding": 0,
+      "nextDraftBeforeNewInvoice": 0,
+      "newReceipt": {
+        "month": "2026-12",
+        "invoice": 2,
+        "receipt": 2,
+        "total": 13000,
+        "zone": "Asia/Aden"
+      },
+      "exemptService": 38,
+      "newDraft": 5000,
+      "oldPaidVoucherPreserved": 4360
+    },
+    "samePaidVoucherBeforeCorrection": {
+      "mode": "red",
+      "from": "2026-11-01",
+      "to": "2026-11-28",
+      "net": 4360,
+      "displayedPaid": 0,
+      "displayedDue": 4360,
+      "balance": 4360,
+      "payActionCount": 1,
+      "currentPayrollPaid": 4360,
+      "subsequentDraft": 5000
+    },
+    "samePaidVoucherAfterCorrection": {
+      "mode": "green",
+      "from": "2026-11-01",
+      "to": "2026-11-28",
+      "net": 4360,
+      "displayedPaid": 4360,
+      "displayedDue": 0,
+      "balance": 0,
+      "payActionCount": 0,
+      "currentPayrollPaid": 4360,
+      "subsequentDraft": 5000
+    }
+  },
+  "serviceCategoryUpgradeRehearsal": {
+    "publishedBinary": "cd638a0b29b37d6e974d8634c1eb16c7309c9849",
+    "runtimeMigrationCommit": "d277383393d48b7aec228a6b1d970051f25cfe4a",
+    "correctedReportCommit": "df70eec17e5dcd498d12841f4e9d828fd2032e3c",
+    "migrations": [
+      {
+        "version": "0140",
+        "name": "ortho_clinical_workspaces",
+        "checksum": "d06faa7a4790b2604b986bad3dc0aa04089be0080ebf5ea81b190a876f2fa9b7",
+        "adopted": false
+      },
+      {
+        "version": "0143",
+        "name": "service_material_rate_history",
+        "checksum": "2757bd5c34e573148222d4bfba6346787538ff4ea1479a11fbc14833fd7e9943",
+        "adopted": false
+      },
+      {
+        "version": "0144",
+        "name": "service_category_history",
+        "checksum": "b9c2c54033b107baef4488b6722a7a2f6ed5c6c4e40461ad3e890457dcf4d703",
+        "adopted": false
+      }
+    ],
+    "existingTablesWithIdenticalFingerprints": [
+      "patients",
+      "patient_documents",
+      "ortho_cases",
+      "services",
+      "invoices",
+      "invoice_items",
+      "visits",
+      "lab_orders",
+      "payments",
+      "hr_payroll_runs",
+      "hr_payroll_items",
+      "hr_payroll_disbursements",
+      "hr_payroll_disbursement_parts",
+      "expenses",
+      "payables"
+    ],
+    "olderBinary": {
+      "canRead": true,
+      "canWrite": true,
+      "registryUnchanged": true,
+      "unrecognizedMigrations": [
+        "0140",
+        "0143",
+        "0144"
+      ],
+      "financialProjectionAfterReclassification": {
+        "paid": 1200,
+        "due": 2000
+      }
+    },
+    "restoredArchives": {
+      "published": {
+        "verification": {
+          "criticalProbeOk": true,
+          "migrationConsistent": true,
+          "tablesCount": 138
+        },
+        "documents": 1,
+        "statements": 31
+      },
+      "candidate": {
+        "verification": {
+          "criticalProbeOk": true,
+          "migrationConsistent": true,
+          "tablesCount": 138
+        },
+        "documents": 3,
+        "statements": 39
+      }
+    },
+    "financialProjectionUsingNewBinary": {
+      "upgraded": {
+        "settled": {
+          "paid": 1200,
+          "due": 0
+        },
+        "categoryChanges": 1
+      },
+      "restoredPublishedArchive": {
+        "settled": {
+          "paid": 1200,
+          "due": 0
+        },
+        "categoryChanges": 0
+      },
+      "restoredCandidateArchive": {
+        "settled": {
+          "paid": 1200,
+          "due": 0
+        },
+        "categoryChanges": 1
+      }
+    }
+  },
+  "guardedPayrollActivation": {
+    "applicationCommit": "4727f7ab3270434ed65e25022a5535c8ba7b4ed2",
+    "browserBuild": "c59YBUo3JUXgkAocQKKGb",
+    "source": "Dedicated local PostgreSQL 18.7 and the built application. Configured the synthetic policy cutoff once, then exercised authenticated user routes.",
+    "results": [
+      [
+        "authenticated admin",
+        200
+      ],
+      [
+        "name-only doctor creation",
+        409
+      ],
+      [
+        "name-only doctor update with metadata",
+        409
+      ],
+      [
+        "metadata-only update",
+        200
+      ],
+      [
+        "catalogue-ID creation",
+        201
+      ],
+      [
+        "catalogue-ID policy update",
+        200
+      ]
+    ],
+    "rejectedWriteHashes": {
+      "before": "266ab497eeee3e3d7780289b58939a6d8b93021a3693d96c33af3639edafe46c",
+      "afterPOST": "266ab497eeee3e3d7780289b58939a6d8b93021a3693d96c33af3639edafe46c",
+      "afterPATCH": "266ab497eeee3e3d7780289b58939a6d8b93021a3693d96c33af3639edafe46c"
+    }
+  }
+}

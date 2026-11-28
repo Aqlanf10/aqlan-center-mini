@@ -620,3 +620,11 @@ Application shade edits commit their audit record in the same transaction and
 use the previously observed specification to reject stale writes. Rollback of
 application code must not delete the new column or migration registry history.
 Exact-head CI and Staging verification remain required before Production rollout.
+
+### 0143 — Service material rates and commission history
+
+`0143_service_material_rate_history.sql` creates an empty service-rate history and an empty commission-switch history. Runtime startup and the numbered runner both register the schema. The separate activation statement records the published switch at the actual cutover time. Restoring an archive into an empty schema preserves its original effective dates. A schema-only install continues to use the pre-existing calculation until activation.
+
+### 0144 — Service category history for earned commission
+
+`0144_service_category_history.sql` creates an empty, append-only history of catalog category changes. When a service changes category, the trigger records its previous category, including a null value, and the effective time. An update that retains the same category leaves the history untouched. The migration preserves existing service assignments and starts recording at installation. Each row references its service. The runtime and numbered migration paths register the same SQL checksum.

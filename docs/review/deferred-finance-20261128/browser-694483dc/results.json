@@ -1,0 +1,80 @@
+{
+  "sourceCommit": "694483dc1db4f549e22679ea9f0211277adf1b7e",
+  "standaloneBuild": "hxiD049LtSZgDCu69sQFn",
+  "data": "Synthetic only",
+  "settings": {
+    "entry": "/settings",
+    "loaded": "http://127.0.0.1:43819/settings/material-rates",
+    "changes": [
+      {
+        "service": 37,
+        "rateBp": 2000,
+        "revision": "1"
+      },
+      {
+        "service": 37,
+        "rateBp": 0,
+        "revision": "2"
+      },
+      {
+        "service": 37,
+        "rateBp": null,
+        "revision": "3"
+      }
+    ],
+    "reloaded": "inheritance"
+  },
+  "payroll": {
+    "build": "hxiD049LtSZgDCu69sQFn",
+    "receipt": {
+      "month": "2026-11",
+      "invoice": 1,
+      "receipt": 1,
+      "total": 13000,
+      "zone": "Asia/Aden"
+    },
+    "initialDraft": 4360,
+    "firstVoucher": 1,
+    "paid": 4360,
+    "outstanding": 0,
+    "nextDraftBeforeNewInvoice": 0,
+    "newReceipt": {
+      "month": "2026-12",
+      "invoice": 2,
+      "receipt": 2,
+      "total": 13000,
+      "zone": "Asia/Aden"
+    },
+    "exemptService": 38,
+    "newDraft": 5000,
+    "oldPaidVoucherPreserved": 4360
+  },
+  "renderedReports": [
+    {
+      "mode": "green",
+      "from": "2026-11-01",
+      "to": "2026-11-29",
+      "net": 4360,
+      "displayedPaid": 4360,
+      "displayedDue": 0,
+      "balance": 0,
+      "payActionCount": 0,
+      "currentPayrollPaid": 4360,
+      "subsequentDraft": 5000
+    },
+    {
+      "statement": "/print/commission-statement/1?from=2026-11-01&to=2026-11-29&currency=YER",
+      "net": 4360,
+      "paid": 4360,
+      "periodDue": 0,
+      "balance": 0
+    },
+    {
+      "statement": "/print/commission-statement/1?from=2026-12-01&to=2026-12-31&currency=YER",
+      "net": 5000,
+      "paid": 0,
+      "periodDue": 5000,
+      "balance": 5000
+    }
+  ]
+}

@@ -277,6 +277,7 @@ export const HTTP_PERMISSIONS: Readonly<Record<string, Readonly<Partial<Record<H
   "/api/settings/display/announcements/[id]": { PATCH: ADMIN, DELETE: ADMIN },
   "/api/settings/display/announcements/reorder": { PATCH: ADMIN },
   "/api/settings/history": { GET: ADMIN },
+  "/api/settings/material-service-rates": { GET: ADMIN, POST: ADMIN },
   "/api/settings/material-rates": { GET: CLINIC, POST: ADMIN },
   "/api/settings/messaging": { GET: ADMIN, PUT: ADMIN },
   "/api/settings/messaging/test": { POST: ADMIN },

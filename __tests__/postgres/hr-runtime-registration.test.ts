@@ -1,3 +1,4 @@
+import { SERVICE_CATEGORY_HISTORY_SQL, SERVICE_MATERIAL_HISTORY_SQL } from "../../lib/commission-material-schema";
 import { LAB_SHADE_SPECIFICATION_SQL } from "../../lib/lab-shade-schema";
 import { AGREEMENT_REMINDER_GUARD_SQL } from "../../lib/agreement-reminder-guard-schema";
 import { AGREEMENT_RECONCILIATION_SQL } from "../../lib/agreement-reconciliation-schema";
@@ -33,7 +34,10 @@ afterAll(async () => {
   }
 });
 it('runtime registers exact additive contracts without fabricating facts, receipts, or old migration ownership', async () => {
-  const approved = (await loadMigrationFiles()).find(file => file.version === "0064")!;
+  const files = await loadMigrationFiles();
+  expect(files.find(file => file.version === "0143")?.sql).toBe(SERVICE_MATERIAL_HISTORY_SQL);
+  expect(files.find(file => file.version === "0144")?.sql).toBe(SERVICE_CATEGORY_HISTORY_SQL);
+  const approved = files.find(file => file.version === "0064")!;
   expect(approved).toMatchObject({name:"approved_agreement_principal",filename:"0064_approved_agreement_principal.sql",checksum:"aefc040a29c8b887a8eeca073103ce4268a8851b89e0025b406941e48f247655"});
   expect(approved.sql).toBe(APPROVED_AGREEMENT_SQL);
   const registered = (await fixture.source.query('SELECT version,name,checksum,adopted FROM schema_migrations ORDER BY version')).rows;
@@ -46,8 +50,10 @@ it('runtime registers exact additive contracts without fabricating facts, receip
     { version: "0078", name: "agreement_reconciliation", checksum: createHash("sha256").update(AGREEMENT_RECONCILIATION_SQL).digest("hex") },
     { version: "0087", name: "agreement_reminder_metadata", checksum: createHash("sha256").update(AGREEMENT_REMINDER_GUARD_SQL).digest("hex") },
     { version: "0089", name: "lab_shade_specification", checksum: createHash("sha256").update(LAB_SHADE_SPECIFICATION_SQL).digest("hex") },
+    { version: "0143", name: "service_material_rate_history", checksum: "2757bd5c34e573148222d4bfba6346787538ff4ea1479a11fbc14833fd7e9943" },
+    { version: "0144", name: "service_category_history", checksum: "b9c2c54033b107baef4488b6722a7a2f6ed5c6c4e40461ad3e890457dcf4d703" },
   ].map(file => ({ version: file.version, name: file.name, checksum: file.checksum, adopted: false })));
-  for (const table of ['hr_effective_streams', 'hr_effective_revisions', 'hr_temporal_write_receipts', 'hr_staff', 'hr_settings', 'inventory_purchase_receipts']) {
+  for (const table of ['hr_effective_streams', 'hr_effective_revisions', 'hr_temporal_write_receipts', 'hr_staff', 'hr_settings', 'inventory_purchase_receipts', 'service_material_rate_history', 'commission_material_switch_history', 'service_category_history']) {
     expect((await fixture.source.query(`SELECT count(*)::int AS n FROM ${table}`)).rows[0].n, table).toBe(0);
   }
   expect(await applyRuntimeMigrationFiles(fixture.source, bundled)).toEqual([]);

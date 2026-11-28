@@ -1,5 +1,6 @@
 import { labClinicalEditProblem, sameLabClinicalSnapshot, type LabClinicalSnapshot } from "./lab-clinical-edit";
 import { parseLabTeeth } from "./lab";
+import { SERVICE_CATEGORY_HISTORY_SQL, SERVICE_MATERIAL_HISTORY_SQL } from "./commission-material-schema";
 import { LAB_SHADE_SPECIFICATION_SQL } from "./lab-shade-schema";
 import { parseLabShadeSpecification, readLabShadeSpecification, type LabShadeSpecification } from "./lab-shades";
 import { guardLegacyClinicalMaterials, legacyInventoryWriteRefusal } from "./inventory-domain/legacy-write-guard";
@@ -43,6 +44,10 @@ import {
   REVERSED_INSTALLMENT_RECOVERY_PURPOSE, parseRecoveryIntent, recoveryIntentFingerprintSource, type RecoveryIntent,
 } from "./reversed-installment-recovery";
 import { walkoutLineClass } from "./checkout-summary";
+import { guardCommissionMaterialConfigWrite } from "./commission-material-activation";
+import { readServiceCategoryHistory, readServiceMaterialHistory } from "./service-material-history";
+import { serviceMaterialRateAsOf } from "./service-material-rates";
+import type { MaterialCommissionPart } from "./commission";
 import { commissionTimeKey, commissionTimestampIso } from "./commission-time";
 import { resolveAutomaticLabPrice } from "./lab-order-pricing";
 import { Pool, type PoolClient } from "pg";
@@ -57,6 +62,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import { withIsolation, withTransaction } from "./transactions";
+import { retryAbortedCommissionWrite } from "./commission-transaction";
 import { DOCTOR_COMMISSION_HISTORY_SQL } from "./commission-history-schema";
 import { SUPPLIER_PAYMENT_SETTLEMENT_SQL } from "./supplier-payment-schema";
 import { SHIFT_CLOSE_SQL } from "./shift-close-schema";
@@ -2113,6 +2119,8 @@ export function ensureSchema(): Promise<void> {
     await applyRuntimeMigrationFiles(getPool(), [{ version: "0078", name: "agreement_reconciliation", filename: "0078_agreement_reconciliation.sql", sql: AGREEMENT_RECONCILIATION_SQL, checksum: checksumOf(AGREEMENT_RECONCILIATION_SQL) }]);
     await applyRuntimeMigrationFiles(getPool(), [{ version: "0087", name: "agreement_reminder_metadata", filename: "0087_agreement_reminder_metadata.sql", sql: AGREEMENT_REMINDER_GUARD_SQL, checksum: checksumOf(AGREEMENT_REMINDER_GUARD_SQL) }]);
     await applyRuntimeMigrationFiles(getPool(), [{ version: "0089", name: "lab_shade_specification", filename: "0089_lab_shade_specification.sql", sql: LAB_SHADE_SPECIFICATION_SQL, checksum: checksumOf(LAB_SHADE_SPECIFICATION_SQL) }]);
+    await applyRuntimeMigrationFiles(getPool(), [{ version: "0143", name: "service_material_rate_history", filename: "0143_service_material_rate_history.sql", sql: SERVICE_MATERIAL_HISTORY_SQL, checksum: checksumOf(SERVICE_MATERIAL_HISTORY_SQL) }]);
+    await applyRuntimeMigrationFiles(getPool(), [{ version: "0144", name: "service_category_history", filename: "0144_service_category_history.sql", sql: SERVICE_CATEGORY_HISTORY_SQL, checksum: checksumOf(SERVICE_CATEGORY_HISTORY_SQL) }]);
     await getPool().query(HR_STAFF_SQL);
     await getPool().query(HR_TASKS_SQL);
     await getPool().query(HR_CONTRACTS_ATTENDANCE_LEAVES_SQL);
@@ -3126,30 +3134,29 @@ export async function createStaffUser(input: {
   await ensureSchema();
   let assignedPartyId: number | null = input.partyId ?? null;
 
-  // إذا كان المستخدم طبيباً ولم يُحدد له partyId صراحة، ننشئ له جهة طبيب أو نربطه بجهته القائمة تلقائياً
-  if (input.role === "doctor" && !assignedPartyId) {
-    const pool = getPool();
-    const existing = await pool.query<{ id: number }>(
-      `SELECT id FROM parties WHERE kind = 'doctor' AND (LOWER(name) = LOWER($1) OR name = $2) LIMIT 1`,
-      [input.displayName, input.displayName],
-    );
-    if (existing.rows[0]) {
-      assignedPartyId = existing.rows[0].id;
-    } else {
-      const createdParty = await pool.query<{ id: number }>(
-        `INSERT INTO parties (name, kind, is_active) VALUES ($1, 'doctor', true) RETURNING id`,
-        [input.displayName],
-      );
-      assignedPartyId = createdParty.rows[0]?.id ?? null;
-    }
-  }
-
   /* (P0-1) مستخدمٌ بإعدادٍ متقدّم يغيّر سياسة جهته **من الآن**: خط الأساس يُلتقط
      قبل الإدراج، واللقطة الجديدة بعده، في معاملةٍ واحدة. */
-  const partyForHistory = assignedPartyId;
   const { result: rows } = await withDoctorCommissionChange(
     ctx, "advanced",
-    async () => [partyForHistory],
+    async (client) => {
+      // إذا كان المستخدم طبيباً ولم يُحدد له partyId صراحة، ننشئ له جهة طبيب أو نربطه بجهته القائمة تلقائياً
+      if (input.role === "doctor" && !assignedPartyId) {
+        const existing = await client.query<{ id: number }>(
+          `SELECT id FROM parties WHERE kind = 'doctor' AND (LOWER(name) = LOWER($1) OR name = $2) LIMIT 1`,
+          [input.displayName, input.displayName],
+        );
+        if (existing.rows[0]) {
+          assignedPartyId = existing.rows[0].id;
+        } else {
+          const createdParty = await client.query<{ id: number }>(
+            `INSERT INTO parties (name, kind, is_active) VALUES ($1, 'doctor', true) RETURNING id`,
+            [input.displayName],
+          );
+          assignedPartyId = createdParty.rows[0]?.id ?? null;
+        }
+      }
+      return [assignedPartyId];
+    },
     async (client) => (await client.query<UserRow>(
     `INSERT INTO users (username, display_name, password_hash, role, party_id,
                         specialty, branch, permissions, commission_config)
@@ -3161,6 +3168,7 @@ export async function createStaffUser(input: {
       input.commissionConfig ? JSON.stringify(input.commissionConfig) : null,
     ],
     )).rows,
+    { commissionConfig: input.commissionConfig },
   );
   return toUser(rows[0]);
 }
@@ -11302,9 +11310,13 @@ async function withDoctorCommissionChange<T>(
   source: "party" | "advanced",
   partiesOf: (client: DbClient) => Promise<Array<number | null | undefined>>,
   mutate: (client: DbClient) => Promise<T>,
-  partiesAfter?: (client: DbClient, result: T) => Promise<Array<number | null | undefined>>,
+  options: {
+    commissionConfig?: DoctorCommissionConfig;
+    partiesAfter?: (client: DbClient, result: T) => Promise<Array<number | null | undefined>>;
+  } = {},
 ): Promise<{ result: T; changes: CommissionChange[] }> {
   const outcome = await withTransaction(getPool(), async (client) => {
+    await guardCommissionMaterialConfigWrite(client, options.commissionConfig);
     const initial = [...new Set((await partiesOf(client)).filter((id): id is number => typeof id === "number" && id > 0))]
       .sort((a, b) => a - b);
     for (const partyId of initial) {
@@ -11312,7 +11324,7 @@ async function withDoctorCommissionChange<T>(
       await ensureCommissionBaseline(client, partyId, ctx);
     }
     const result = await mutate(client);
-    const extra = partiesAfter ? await partiesAfter(client, result) : [];
+    const extra = await options.partiesAfter?.(client, result) ?? [];
     const all = [...new Set([...initial, ...extra.filter((id): id is number => typeof id === "number" && id > 0)])]
       .sort((a, b) => a - b);
     const changes: CommissionChange[] = [];
@@ -11481,7 +11493,7 @@ export async function createParty(input: {
       input.commissionPercent, input.note,
     ],
     )).rows[0],
-    async (_client, row) => (row.kind === "doctor" ? [row.id] : []),
+    { partiesAfter: async (_client, row) => (row.kind === "doctor" ? [row.id] : []) },
   );
   if (result.kind === "doctor") {
     await recordAudit({
@@ -12815,14 +12827,22 @@ export async function recordExpenseInTx(
  */
 export async function recordExpense(input: RecordExpenseInput): Promise<RecordExpenseResult> {
   await ensureSchema();
-  const settingsRates = input.rates ?? ratesFromSettings(await getSettings());
+  if (input.category === "commission" && !usesSharedLocalDatabaseConnection()) {
+    return retryAbortedCommissionWrite(() => recordExpenseAttempt(input, true));
+  }
+  return recordExpenseAttempt(input, false);
+}
+
+async function recordExpenseAttempt(input: RecordExpenseInput, readsCommission: boolean): Promise<RecordExpenseResult> {
+  const cachedRates = input.rates ?? (readsCommission ? undefined : ratesFromSettings(await getSettings()));
   const client = await getPool().connect();
   let discardClient = false;
   const rollback = async () => {
     try { await client.query("ROLLBACK"); } catch (error) { discardClient = true; throw error; }
   };
   try {
-    await client.query("BEGIN");
+    await client.query(readsCommission ? "BEGIN ISOLATION LEVEL SERIALIZABLE" : "BEGIN");
+    const settingsRates = cachedRates ?? ratesFromSettings(await getSettingsInTransaction(client));
     const result = await recordExpenseInTx(client, input, settingsRates);
     if (result.id === null) {
       await rollback();
@@ -13401,10 +13421,12 @@ export async function commissionReport(
   /** (COMM-DETAIL-1) مجمِّع التفصيل — اختياري؛ لا يغيّر أي رقم من المجاميع. */
   detail?: CommissionDetailCollector,
   queryRunner?: DbClient | DbPool,
+  settlementTiming: "cash" | "payroll-period" = "cash",
 ): Promise<CommissionRow[]> {
   await ensureSchema();
-  if(!queryRunner)return withFinancialReadSnapshot(getPool(),runner=>commissionReport(from,to,detail,runner),pgliteInstance!==null);
+  if(!queryRunner)return withFinancialReadSnapshot(getPool(),runner=>commissionReport(from,to,detail,runner,settlementTiming),pgliteInstance!==null);
   const pool = queryRunner ?? getPool();
+  const materialHistory = await readServiceMaterialHistory(pool);
 
   const [{ rows: doctorRows }, { rows: invoiceRows }, { rows: paidRows }] = await Promise.all([
     pool.query<{ id: number; name: string; commission_percent: string }>(
@@ -13484,12 +13506,23 @@ export async function commissionReport(
          LEFT JOIN hr_payroll_runs hr ON hr.id=hi.run_id
          LEFT JOIN hr_payroll_periods period ON period.id=hr.period_id
         WHERE e.category = 'commission' AND e.party_id IS NOT NULL
-          AND COALESCE(period.end_date,(e.created_at AT TIME ZONE $1)::date) BETWEEN $2::date AND $3::date
+          -- A paid voucher is visible on its cash date. Payroll still credits
+          -- the run it settled, so a late payout cannot consume next month's wage.
+          -- Keep the published attribution of vouchers issued before activation.
+          AND (CASE WHEN $4::timestamptz IS NOT NULL AND e.created_at >= $4::timestamptz
+                    THEN (e.created_at AT TIME ZONE $1)::date
+                    ELSE COALESCE(period.end_date,(e.created_at AT TIME ZONE $1)::date) END)
+              BETWEEN $2::date AND $3::date
         GROUP BY e.party_id, e.currency`,
-      [CLINIC_TIME_ZONE, from, to],
+      [CLINIC_TIME_ZONE, from, to, settlementTiming === "cash" ? materialHistory?.cutoverIso ?? null : null],
     ),
   ]);
 
+  const serviceIds = new Set<number>();
+  for (const row of invoiceRows) {
+    if (row.service_id !== null && row.doctor_id !== null) serviceIds.add(row.service_id);
+  }
+  const shareWithCategoryAt = await readServiceCategoryHistory(pool, [...serviceIds]);
   const nameByDoctor = new Map(doctorRows.map((row) => [row.id, row.name]));
 
   // تجميع الفواتير لكل مريض مع حصص الأطباء فيها — بعملة كل فاتورة (تصحيح ٢).
@@ -13844,7 +13877,11 @@ export async function commissionReport(
    *     يُنسب لفاتورة ولا عمولة عليه.
    */
   const rateTimeline = await materialRateTimeline(pool);
-  const coveredByDoctorRate = new Map<number, Map<Currency, Map<string | null, Map<number | null, number>>>>();
+  const settings = await readSettings(pool);
+  const materialRateApplied = settings["finance.commission_material_rate"] === "on";
+  const prospective = new Map<string, MaterialCommissionPart>();
+  type LegacyCoverage = { rateBp: number | null; applied: boolean; amount: number };
+  const legacyCoverage = new Map<string, Map<string, LegacyCoverage>>();
   for (const [patientId, invoices] of byPatient) {
     const payments = paymentsByPatient.get(patientId) ?? [];
     const openings = openingByPatient.get(patientId) ?? {};
@@ -13940,6 +13977,24 @@ export async function commissionReport(
       (invoice) => inRange(invoice.id),
       {
         overrideAt,
+        shareWithCategoryAt,
+        materialAt: (share, resolved, at) => {
+          const applied = materialHistory?.appliedAt(at);
+          if (applied === undefined || !materialHistory) return undefined;
+          const serviceRate = share.serviceId == null ? null : serviceMaterialRateAsOf(materialHistory.services, share.serviceId, at);
+          const categoryRate = share.category == null ? null : materialHistory.categoryRateAt(share.category, at);
+          const deductedActualCost = resolved.deductMaterials && (share.materialCostMinor ?? 0) > 0;
+          return { applied, rateBp: deductedActualCost ? 0 : serviceRate ?? categoryRate };
+        },
+        materialPart: (share, part) => {
+          const key = `${share.doctorId}:${share.currency}`;
+          const totals = prospective.get(key) ?? { grossMinor: 0, netMinor: 0, costMinor: 0, unratedMinor: 0 };
+          totals.grossMinor += part.grossMinor;
+          totals.netMinor += part.netMinor;
+          totals.costMinor += part.costMinor;
+          totals.unratedMinor += part.unratedMinor;
+          prospective.set(key, totals);
+        },
         sink: detail ? (line) => detail.lines.push({ ...line, invoiceCreatedAt: new Date(line.invoiceCreatedAt).toISOString(), patientId }) : undefined,
       },
     ));
@@ -13950,7 +14005,15 @@ export async function commissionReport(
       if (chunk.amount <= 0) continue;
       const invoice = invoices.get(chunk.invoiceId);
       if (!invoice || !inRange(invoice.id) || invoice.netMinor <= 0) continue;
-      for (const share of invoice.doctorShares) {
+      for (const catalogShare of invoice.doctorShares) {
+        if (materialHistory?.appliedAt(chunk.sourceTime) !== undefined) {
+          // Invoice-basis contracts keep their published category-on-collection behavior.
+          const invoiceShare = shareWithCategoryAt(catalogShare, invoice.createdAt);
+          const policy = policyAt(invoiceShare.doctorId, invoice.createdAt);
+          if (!policy || resolvePolicyForShare(policy, invoice.createdAt, invoiceShare,
+            invoiceShare.caseId || invoiceShare.planId ? overrideAt(invoiceShare.doctorId, invoiceShare, invoice.createdAt) : undefined).basis !== "invoiced") continue;
+        }
+        const share = shareWithCategoryAt(catalogShare, chunk.sourceTime);
         /* (F-4) حصةٌ خُصمت تكلفة موادّها الفعلية بسياسة وقت هذه الدفعة لا تُقدَّر
            موادّها بنسبة التخصص مرّةً ثانية — لا خصمٌ مزدوج لموادّ عملٍ واحد. */
         if (share.materialCostMinor && share.materialCostMinor > 0) {
@@ -13959,18 +14022,17 @@ export async function commissionReport(
         }
         const category = share.category ?? null;
         const rateBp = category === null ? null : materialRateAsOf(rateTimeline, category, chunk.sourceTime);
-        const byCurrency = coveredByDoctorRate.get(share.doctorId) ?? new Map<Currency, Map<string | null, Map<number | null, number>>>();
-        const byCategory = byCurrency.get(invoice.currency) ?? new Map<string | null, Map<number | null, number>>();
-        const byRate = byCategory.get(category) ?? new Map<number | null, number>();
-        byRate.set(rateBp, (byRate.get(rateBp) ?? 0) + Math.round((share.amountMinor * chunk.amount) / invoice.netMinor));
-        byCategory.set(category, byRate);
-        byCurrency.set(invoice.currency, byCategory);
-        coveredByDoctorRate.set(share.doctorId, byCurrency);
+        const applied = materialHistory?.appliedAt(chunk.sourceTime) ?? materialHistory?.previouslyApplied ?? materialRateApplied;
+        const ownerKey = `${share.doctorId}:${invoice.currency}`;
+        const covered = legacyCoverage.get(ownerKey) ?? new Map<string, LegacyCoverage>();
+        const groupKey = JSON.stringify([category, rateBp, applied]);
+        const group = covered.get(groupKey) ?? { rateBp, applied, amount: 0 };
+        group.amount += Math.round((share.amountMinor * chunk.amount) / invoice.netMinor);
+        covered.set(groupKey, group);
+        legacyCoverage.set(ownerKey, covered);
       }
     }
   }
-  const settings = await readSettings(pool);
-  const materialRateApplied = settings["finance.commission_material_rate"] === "on";
   if (detail) {
     detail.unallocatedMaterials.push(...unallocatedMaterials);
     detail.serviceRateFindings.push(...serviceRateFindings);
@@ -13981,24 +14043,29 @@ export async function commissionReport(
     /* (P1-FIX-6) التكلفة من الجرار الزمنية: كل مبلغ مغطّى بنسبته التي كانت
        سارية وقت حدث التحصيل — والمجموع عند ثبات النسبة يطابق النموذج القديم —
        (تصحيح ٢) وكل ذلك بدلو عملة الصف. */
-    const covered = coveredByDoctorRate.get(row.doctorId)?.get(row.currency);
+    const ownerKey = `${row.doctorId}:${row.currency}`;
     let materialCostMinor = 0;
+    let appliedLegacyCost = 0;
     let unratedCoveredMinor = 0;
-    if (covered) {
-      for (const byRate of covered.values()) {
-        for (const [rateBp, amount] of byRate) {
-          if (amount <= 0) continue;
-          if (rateBp === null) {
-            unratedCoveredMinor += amount;
-            continue;
-          }
-          materialCostMinor += Math.round((amount * rateBp) / FULL_RATE_BP);
-        }
+    for (const group of legacyCoverage.get(ownerKey)?.values() ?? []) {
+      if (group.amount <= 0) continue;
+      if (group.rateBp === null) {
+        unratedCoveredMinor += group.amount;
+      } else {
+        const cost = Math.round(group.amount * group.rateBp / FULL_RATE_BP);
+        materialCostMinor += cost;
+        if (group.applied) appliedLegacyCost += cost;
       }
     }
-    const netEarnedMinor = materialRateApplied
-      ? Math.max(0, row.earnedMinor - materialCostMinor)
-      : row.earnedMinor;
+    const newer = prospective.get(ownerKey);
+    // The published floor applies to its whole doctor/currency bucket. The
+    // first saved switch preserves that bucket when subsequent settings change.
+    const previousGross = row.earnedMinor - (newer?.grossMinor ?? 0);
+    const previousApplied = materialHistory?.previouslyApplied ?? materialRateApplied;
+    const previousNet = previousApplied || appliedLegacyCost > 0
+      ? Math.max(0, previousGross - appliedLegacyCost)
+      : previousGross;
+    const netEarnedMinor = previousNet + (newer?.netMinor ?? 0);
     return {
       doctorId: row.doctorId,
       doctorName: nameByDoctor.get(row.doctorId) ?? "—",
@@ -14012,13 +14079,11 @@ export async function commissionReport(
       /* الرصيد السالب ليس صفرًا: هو مبلغٌ صُرف للطبيب فوق صافي استحقاقه
          ويجب أن يبقى كمديونية للمركز. لا نطمره بـ Math.max؛ سجل الصرف هو
          الحقيقة المحاسبية، والرصيد المشتق قد يكون موجبًا أو سالبًا. */
-      dueMinor: materialRateApplied
-        ? netEarnedMinor - row.paidMinor
-        : row.dueMinor,
-      materialRateCostMinor: materialCostMinor,
-      unratedCoveredMinor,
+      dueMinor: netEarnedMinor - row.paidMinor,
+      materialRateCostMinor: materialCostMinor + (newer?.costMinor ?? 0),
+      unratedCoveredMinor: unratedCoveredMinor + (newer?.unratedMinor ?? 0),
       netEarnedMinor,
-      materialRateApplied,
+      materialRateApplied: materialRateApplied || netEarnedMinor !== row.earnedMinor,
       labCostMinor: sumLabFor(labAttributed, row.doctorId, row.currency),
       labCostNotDeductedCount: sumLabFor(labNotDeducted, row.doctorId, row.currency),
     };
@@ -15567,6 +15632,7 @@ export async function updateUser(id: number, input: {
       input.clearCommissionConfig === true,
     ],
     )).rows,
+    { commissionConfig: input.clearCommissionConfig ? undefined : input.commissionConfig },
   );
   if (!rows[0]) return null;
   let partyName: string | null = null;
@@ -16365,6 +16431,10 @@ export async function* backupSnapshotSqlLines(pool: Queryable): AsyncGenerator<s
   // Reconciliation guards freeze these sources after the event header is restored.
   for (const dependency of ["plan_items", "plan_installments", "invoice_items"])
     dependsOn.get("agreement_reconciliations")?.add(dependency);
+  // Restore the original cutoff and switch state before inserting the current setting.
+  // The trigger compares that restored final state and adds no duplicate revision.
+  if (dependsOn.has("commission_material_switch_history"))
+    dependsOn.get("settings")?.add("commission_material_switch_history");
   const ordered = insertionOrder(
     tables.map((table) => ({ table, dependsOn: [...(dependsOn.get(table) ?? [])] })),
   );

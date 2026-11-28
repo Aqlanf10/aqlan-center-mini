@@ -319,8 +319,8 @@ describe("schema ownership harness safety", () => {
     { body: "SELECT 1", connection: "postgresql://synthetic:synthetic@localhost/test" },
     { body: "INSERT INTO invoice_settlement_reclassification_events SELECT 1", username: "synthetic-person" },
   ])("does not hide unreviewed function text behind a reviewed function name: %j", (value) => {
-    const source = catalog({ functions: [{ key: "aqlan_reclassification_follow_refund()",
-      name: "aqlan_reclassification_follow_refund", value: JSON.stringify(value) }] });
+    const names = ["aqlan_reclassification_follow_refund", "record_commission_material_switch", "record_service_category_change"];
+    const source = catalog({ functions: names.map(name => ({ key: name + "()", name, value: JSON.stringify(value) })) });
     const before = JSON.stringify(source);
     const artifact = schemaOwnershipArtifactCatalog(source);
     expect(JSON.stringify(source)).toBe(before);
