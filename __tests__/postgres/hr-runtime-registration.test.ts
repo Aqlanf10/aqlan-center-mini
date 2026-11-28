@@ -34,7 +34,11 @@ afterAll(async () => {
   }
 });
 it('runtime registers exact additive contracts without fabricating facts, receipts, or old migration ownership', async () => {
-  const approved = (await loadMigrationFiles()).find(file => file.version === "0064")!;
+  const files = await loadMigrationFiles();
+  const approved = files.find(file => file.version === "0064")!;
+  const workspace = files.find(file => file.version === "0140")!;
+  expect(workspace.checksum).toBe("d06faa7a4790b2604b986bad3dc0aa04089be0080ebf5ea81b190a876f2fa9b7");
+  expect(workspace.sql).toBe(ORTHO_WORKSPACE_SQL);
   expect(approved).toMatchObject({name:"approved_agreement_principal",filename:"0064_approved_agreement_principal.sql",checksum:"aefc040a29c8b887a8eeca073103ce4268a8851b89e0025b406941e48f247655"});
   expect(approved.sql).toBe(APPROVED_AGREEMENT_SQL);
   const registered = (await fixture.source.query('SELECT version,name,checksum,adopted FROM schema_migrations ORDER BY version')).rows;
