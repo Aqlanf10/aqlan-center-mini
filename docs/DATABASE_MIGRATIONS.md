@@ -623,8 +623,8 @@ Exact-head CI and Staging verification remain required before Production rollout
 
 ### 0140 — Orthodontic clinical workspaces
 
-Migration 0140 adds case-scoped orthodontic workspaces, their immutable revision history, and the optional parent-document reference. The numbered runner and runtime register the same SQL bytes. The previous staging application can run against the additive schema while the new tables and revision records remain available for recovery.
+`0140_ortho_clinical_workspaces.sql` adds case-scoped orthodontic workspaces, their immutable revision history, and the optional parent-document reference. The numbered runner and runtime register the same SQL bytes. The previous staging application can run against the additive schema while the new tables and revision records remain available for recovery.
 
 ### 0143 — Service material rates and commission history
 
-Migration 0143 creates an empty service-rate history and an empty commission-switch history. Runtime startup and the numbered runner both register the schema. The separate activation statement records the published switch at the actual cutover time. Restoring an archive into an empty schema preserves its original effective dates. A schema-only install continues to use the pre-existing calculation until activation.
+`0143_service_material_rate_history.sql` creates an empty service-rate history and an empty commission-switch history. Runtime startup and the numbered runner both register the schema. The separate activation statement records the published switch at the actual cutover time. Restoring an archive into an empty schema preserves its original effective dates. A schema-only install continues to use the pre-existing calculation until activation.
