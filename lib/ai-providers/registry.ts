@@ -9,6 +9,7 @@
  */
 
 import { getPool, recordAudit } from "../db";
+import { withTransaction } from "../transactions";
 import { encryptSecret, maskKey, decryptSecret } from "../secretbox";
 import { sanitizeCustomHeaders, validateOutboundUrl } from "../safe-outbound-url";
 import type {
@@ -317,79 +318,86 @@ export async function saveAiProvider(
   }
 
   const isDefault = input.isDefault === true;
-  if (isDefault) {
-    // إلغاء تعيين كافتراضي عن باقي المزودين
-    await pool.query(`UPDATE ai_providers SET is_default = FALSE WHERE id <> $1`, [id]);
-  }
+  const result = await withTransaction(pool, async (client) => {
+    // Serialize all registry saves, including two different default providers.
+    // A lock on only the chosen row would not protect the default switch.
+    await client.query("LOCK TABLE ai_providers IN SHARE ROW EXCLUSIVE MODE");
+    if (isDefault) {
+      // إلغاء تعيين كافتراضي عن باقي المزودين
+      await client.query(`UPDATE ai_providers SET is_default = FALSE WHERE id <> $1`, [id]);
+    }
 
-  const result = await pool.query(
-    `INSERT INTO ai_providers (
-       id, name, protocol_type, base_url, api_endpoint, model, models,
-       api_key_enc, organization_id, custom_headers, timeout_ms, max_tokens,
-       temperature, enabled, is_default, priority, task_models,
-       updated_by, updated_at
-     )
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, NOW())
-     ON CONFLICT (id) DO UPDATE SET
-       name = EXCLUDED.name,
-       protocol_type = EXCLUDED.protocol_type,
-       base_url = EXCLUDED.base_url,
-       api_endpoint = EXCLUDED.api_endpoint,
-       model = EXCLUDED.model,
-       models = EXCLUDED.models,
-       api_key_enc = COALESCE(EXCLUDED.api_key_enc, ai_providers.api_key_enc),
-       organization_id = EXCLUDED.organization_id,
-       custom_headers = EXCLUDED.custom_headers,
-       timeout_ms = EXCLUDED.timeout_ms,
-       max_tokens = EXCLUDED.max_tokens,
-       temperature = EXCLUDED.temperature,
-       enabled = EXCLUDED.enabled,
-       is_default = EXCLUDED.is_default,
-       priority = EXCLUDED.priority,
-       task_models = EXCLUDED.task_models,
-       last_test_at = NULL,
-       last_test_ok = NULL,
-       last_test_message = NULL,
-       last_test_latency = NULL,
-       updated_by = EXCLUDED.updated_by,
-       updated_at = NOW()
-     RETURNING *`,
-    [
-      id,
-      name,
-      input.protocolType || "openai-compatible",
-      baseUrl,
-      input.apiEndpoint?.trim() || null,
-      model,
-      models,
-      newKeyEnc,
-      input.organizationId?.trim() || null,
-      JSON.stringify(input.customHeaders || {}),
-      input.timeoutMs ?? 30000,
-      input.maxTokens ?? 2048,
-      input.temperature ?? 0.2,
-      input.enabled !== false,
-      isDefault,
-      input.priority ?? 10,
-      JSON.stringify(input.taskModels || {}),
-      actor,
-    ],
-  );
+    const saved = await client.query(
+      `INSERT INTO ai_providers (
+         id, name, protocol_type, base_url, api_endpoint, model, models,
+         api_key_enc, organization_id, custom_headers, timeout_ms, max_tokens,
+         temperature, enabled, is_default, priority, task_models,
+         updated_by, updated_at
+       )
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, clock_timestamp())
+       ON CONFLICT (id) DO UPDATE SET
+         name = EXCLUDED.name,
+         protocol_type = EXCLUDED.protocol_type,
+         base_url = EXCLUDED.base_url,
+         api_endpoint = EXCLUDED.api_endpoint,
+         model = EXCLUDED.model,
+         models = EXCLUDED.models,
+         api_key_enc = COALESCE(EXCLUDED.api_key_enc, ai_providers.api_key_enc),
+         organization_id = EXCLUDED.organization_id,
+         custom_headers = EXCLUDED.custom_headers,
+         timeout_ms = EXCLUDED.timeout_ms,
+         max_tokens = EXCLUDED.max_tokens,
+         temperature = EXCLUDED.temperature,
+         enabled = EXCLUDED.enabled,
+         is_default = EXCLUDED.is_default,
+         priority = EXCLUDED.priority,
+         task_models = EXCLUDED.task_models,
+         last_test_at = NULL,
+         last_test_ok = NULL,
+         last_test_message = NULL,
+         last_test_latency = NULL,
+         updated_by = EXCLUDED.updated_by,
+         updated_at = clock_timestamp()
+       RETURNING *`,
+      [
+        id,
+        name,
+        input.protocolType || "openai-compatible",
+        baseUrl,
+        input.apiEndpoint?.trim() || null,
+        model,
+        models,
+        newKeyEnc,
+        input.organizationId?.trim() || null,
+        JSON.stringify(input.customHeaders || {}),
+        input.timeoutMs ?? 30000,
+        input.maxTokens ?? 2048,
+        input.temperature ?? 0.2,
+        input.enabled !== false,
+        isDefault,
+        input.priority ?? 10,
+        JSON.stringify(input.taskModels || {}),
+        actor,
+      ],
+    );
 
-  // تحديث ai_settings القديم إن كان هذا هو المزود الافتراضي (للتوافق الرجعي الكامل)
-  if (isDefault) {
-    // The saved registry row owns the credential. Never carry over the
-    // previous default provider's legacy credential or connection evidence.
-    await pool.query(
-      `UPDATE ai_settings
-       SET provider = $1, base_url = $2, model = $3,
-           api_key_enc = $4,
-           enabled = $5, updated_at = NOW(),
-           last_test_at = NULL, last_test_ok = NULL, last_test_message = NULL
-       WHERE id = 1`,
-      [id, baseUrl, model, result.rows[0].api_key_enc ?? null, input.enabled !== false],
-    ).catch(logRegistryFailure("sync legacy ai_settings"));
-  }
+    // تحديث ai_settings القديم إن كان هذا هو المزود الافتراضي (للتوافق الرجعي الكامل)
+    if (isDefault) {
+      // The saved registry row owns the credential. Never carry over the
+      // previous default provider's legacy credential or connection evidence.
+      await client.query(
+        `UPDATE ai_settings
+         SET provider = $1, base_url = $2, model = $3,
+             api_key_enc = $4,
+             enabled = $5, updated_at = clock_timestamp(),
+             last_test_at = NULL, last_test_ok = NULL, last_test_message = NULL
+         WHERE id = 1`,
+        [id, baseUrl, model, saved.rows[0].api_key_enc ?? null, input.enabled !== false],
+      );
+    }
+
+    return saved;
+  });
 
   await recordAudit({
     action: "ai.provider.save",

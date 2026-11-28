@@ -1,10 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { saveAiProvider, testAiProviderConnection } from "../lib/ai-providers/registry";
 
-const { query, audit, testConnection, encryptSecret } = vi.hoisted(() => ({
-  query: vi.fn(), audit: vi.fn(), testConnection: vi.fn(), encryptSecret: vi.fn(),
+const { query, connect, release, audit, testConnection, encryptSecret } = vi.hoisted(() => ({
+  query: vi.fn(), connect: vi.fn(), release: vi.fn(), audit: vi.fn(), testConnection: vi.fn(), encryptSecret: vi.fn(),
 }));
-vi.mock("../lib/db", () => ({ getPool: () => ({ query }), recordAudit: audit }));
+vi.mock("../lib/db", () => ({ getPool: () => ({ query, connect }), recordAudit: audit }));
 vi.mock("../lib/secretbox", () => ({
   encryptSecret, decryptSecret: vi.fn(), maskKey: vi.fn(),
 }));
@@ -26,6 +26,7 @@ describe("provider connection evidence belongs to saved configuration", () => {
   beforeEach(() => {
     vi.resetAllMocks();
     query.mockResolvedValue({ rows: [row], rowCount: 1 });
+    connect.mockResolvedValue({ query, release });
     audit.mockResolvedValue(undefined);
     testConnection.mockResolvedValue(outcome);
     encryptSecret.mockReturnValue("synthetic-temporary-ciphertext");
@@ -109,21 +110,21 @@ describe("provider connection evidence belongs to saved configuration", () => {
       id: row.id, name: row.name, protocolType: "openai-responses",
       baseUrl: row.base_url, model: row.model,
     }, "synthetic-owner");
-    const [sql] = query.mock.calls[0];
+    const [sql] = query.mock.calls.find(([statement]) => statement.includes("INSERT INTO ai_providers"))!;
     for (const field of ["last_test_at", "last_test_ok", "last_test_message", "last_test_latency"]) {
       expect(sql).toContain(field + " = NULL");
     }
   });
   it.each([row.api_key_enc, null])("syncs only the saved registry credential (%s) and clears old legacy proof", async api_key_enc => {
-    query.mockResolvedValueOnce({ rows: [], rowCount: 1 })
-      .mockResolvedValueOnce({ rows: [{ ...row, api_key_enc, is_default: true }], rowCount: 1 })
-      .mockResolvedValueOnce({ rows: [], rowCount: 1 });
+    query.mockImplementation(async (sql: string) => ({ rows: sql.includes("INSERT INTO ai_providers") ? [{ ...row, api_key_enc, is_default: true }] : [], rowCount: 1 }));
     await saveAiProvider({
       id: row.id, name: row.name, protocolType: "openai-responses",
       baseUrl: row.base_url, model: row.model, isDefault: true,
     }, "synthetic-owner");
-    expect(query).toHaveBeenCalledTimes(3);
-    const [sql, params] = query.mock.calls[2];
+    expect(query.mock.calls.map(([sql]) => sql.trim().split(/\s+/).slice(0, 2).join(" "))).toEqual([
+      "BEGIN", "LOCK TABLE", "UPDATE ai_providers", "INSERT INTO", "UPDATE ai_settings", "COMMIT",
+    ]);
+    const [sql, params] = query.mock.calls[4];
     expect(sql).toContain("api_key_enc = $4");
     expect(sql).not.toContain("COALESCE");
     for (const field of ["last_test_at", "last_test_ok", "last_test_message"]) {
@@ -132,4 +133,78 @@ describe("provider connection evidence belongs to saved configuration", () => {
     expect(params).toEqual([row.id, row.base_url, row.model, api_key_enc, true]);
   });
 
+
+  it("rolls back the registry save when legacy synchronization fails", async () => {
+    query.mockImplementation(async (sql: string) => {
+      if (sql.includes("UPDATE ai_settings")) throw new Error("synthetic sync failure");
+      return { rows: [row], rowCount: 1 };
+    });
+    await expect(saveAiProvider({
+      id: row.id, name: row.name, protocolType: "openai-responses",
+      baseUrl: row.base_url, model: row.model, isDefault: true,
+    }, "synthetic-owner")).rejects.toThrow("synthetic sync failure");
+    expect(query.mock.calls.at(-1)?.[0]).toBe("ROLLBACK");
+    expect(query.mock.calls.some(([sql]) => sql === "COMMIT")).toBe(false);
+    expect(release).toHaveBeenCalledOnce();
+    expect(audit).not.toHaveBeenCalled();
+  });
+
+  it("serializes interleaved saves so a rotation cannot be overwritten by an older saved row", async () => {
+    // A deterministic lock witness: each checked-out client must acquire the
+    // exclusive registry write lock before it can read or mutate credentials.
+    let unlock!: () => void;
+    const releasedA = new Promise<void>(resolve => { unlock = resolve; });
+    let signalA!: () => void;
+    const syncingA = new Promise<void>(resolve => { signalA = resolve; });
+    let resumeA!: () => void;
+    const pauseA = new Promise<void>(resolve => { resumeA = resolve; });
+    let signalB!: () => void;
+    const waitingB = new Promise<void>(resolve => { signalB = resolve; });
+    let registryKey = "synthetic-K1";
+    let legacyKey = registryKey;
+    const events: string[] = [];
+    const makeClient = (which: "A" | "B") => ({
+      release: vi.fn(),
+      query: vi.fn(async (sql: string, params: unknown[] = []) => {
+        if (sql.startsWith("LOCK TABLE")) {
+          events.push(which + ":lock");
+          if (which === "B") { signalB(); await releasedA; }
+        }
+        if (sql.includes("INSERT INTO ai_providers")) {
+          events.push(which + ":save");
+          if (params[7]) registryKey = String(params[7]);
+          return { rows: [{ ...row, api_key_enc: registryKey, is_default: true }], rowCount: 1 };
+        }
+        if (sql.includes("UPDATE ai_settings")) {
+          if (which === "A") { signalA(); await pauseA; }
+          legacyKey = String(params[3]);
+          events.push(which + ":sync");
+        }
+        if (sql === "COMMIT") {
+          events.push(which + ":commit");
+          if (which === "A") unlock();
+        }
+        return { rows: [], rowCount: 1 };
+      }),
+    });
+    const clientA = makeClient("A"), clientB = makeClient("B");
+    connect.mockResolvedValueOnce(clientA).mockResolvedValueOnce(clientB);
+    encryptSecret.mockReturnValue("synthetic-K2");
+    const input = {
+      id: row.id, name: row.name, protocolType: "openai-responses" as const,
+      baseUrl: row.base_url, model: row.model, isDefault: true,
+    };
+    const first = saveAiProvider(input, "synthetic-owner");
+    await syncingA;
+    const second = saveAiProvider({ ...input, apiKey: "synthetic-rotated-key" }, "synthetic-owner");
+    await waitingB;
+    expect(events).toEqual(["A:lock", "A:save", "B:lock"]);
+    resumeA();
+    await Promise.all([first, second]);
+    expect(events).toEqual(["A:lock", "A:save", "B:lock", "A:sync", "A:commit", "B:save", "B:sync", "B:commit"]);
+    expect(registryKey).toBe("synthetic-K2");
+    expect(legacyKey).toBe(registryKey);
+    expect(clientA.release).toHaveBeenCalledOnce();
+    expect(clientB.release).toHaveBeenCalledOnce();
+  });
 });
