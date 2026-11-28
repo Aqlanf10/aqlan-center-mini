@@ -1,5 +1,6 @@
 import { labClinicalEditProblem, sameLabClinicalSnapshot, type LabClinicalSnapshot } from "./lab-clinical-edit";
 import { parseLabTeeth } from "./lab";
+import { ORTHO_WORKSPACE_SQL } from "./ortho-workspace-schema";
 import { LAB_SHADE_SPECIFICATION_SQL } from "./lab-shade-schema";
 import { parseLabShadeSpecification, readLabShadeSpecification, type LabShadeSpecification } from "./lab-shades";
 import { guardLegacyClinicalMaterials, legacyInventoryWriteRefusal } from "./inventory-domain/legacy-write-guard";
@@ -2113,6 +2114,7 @@ export function ensureSchema(): Promise<void> {
     await applyRuntimeMigrationFiles(getPool(), [{ version: "0078", name: "agreement_reconciliation", filename: "0078_agreement_reconciliation.sql", sql: AGREEMENT_RECONCILIATION_SQL, checksum: checksumOf(AGREEMENT_RECONCILIATION_SQL) }]);
     await applyRuntimeMigrationFiles(getPool(), [{ version: "0087", name: "agreement_reminder_metadata", filename: "0087_agreement_reminder_metadata.sql", sql: AGREEMENT_REMINDER_GUARD_SQL, checksum: checksumOf(AGREEMENT_REMINDER_GUARD_SQL) }]);
     await applyRuntimeMigrationFiles(getPool(), [{ version: "0089", name: "lab_shade_specification", filename: "0089_lab_shade_specification.sql", sql: LAB_SHADE_SPECIFICATION_SQL, checksum: checksumOf(LAB_SHADE_SPECIFICATION_SQL) }]);
+    await applyRuntimeMigrationFiles(getPool(), [{ version: "0140", name: "ortho_clinical_workspaces", filename: "0140_ortho_clinical_workspaces.sql", sql: ORTHO_WORKSPACE_SQL, checksum: checksumOf(ORTHO_WORKSPACE_SQL) }]);
     await getPool().query(HR_STAFF_SQL);
     await getPool().query(HR_TASKS_SQL);
     await getPool().query(HR_CONTRACTS_ATTENDANCE_LEAVES_SQL);
@@ -22640,6 +22642,7 @@ export async function recordDocument(input: {
   uploadedBy: string;
   orthoCaseId?: number | null;
   adjustmentId?: number | null;
+  parentDocumentId?: number | null;
   photoStage?: string | null;
   photoView?: string | null;
   width?: number | null;
@@ -22648,13 +22651,20 @@ export async function recordDocument(input: {
   await ensureSchema();
   return withTransaction(getPool(), async (client) => {
     await validateDocumentAssociations(input, client);
+    if (input.parentDocumentId != null) {
+      const parent = await client.query(`SELECT id FROM patient_documents
+        WHERE id=$1 AND patient_id=$2 AND ortho_case_id IS NOT DISTINCT FROM $3::int
+          AND removed_at IS NULL AND mime_type LIKE 'image/%' FOR SHARE`,
+        [input.parentDocumentId, input.patientId, input.orthoCaseId ?? null]);
+      if (!parent.rowCount) throw new DocumentAssociationError();
+    }
     const { rows } = await client.query<DocumentRow>(
       `INSERT INTO patient_documents
          (patient_id, visit_id, kind, title, mime_type, size_bytes, sha256, storage_key,
           note, taken_on, uploaded_by, ortho_case_id, adjustment_id, photo_stage, photo_view,
-          width, height)
+          width, height, parent_document_id)
        VALUES ($1, $2::int, $3, $4, $5, $6, $7, $8, $9::text, $10::date, $11,
-               $12::int, $13::int, $14::text, $15::text, $16::int, $17::int)
+               $12::int, $13::int, $14::text, $15::text, $16::int, $17::int, $18::int)
        RETURNING ${DOCUMENT_COLUMNS}`,
       [
         input.patientId, input.visitId, input.kind, input.title.trim(), input.mimeType,
@@ -22662,7 +22672,7 @@ export async function recordDocument(input: {
         input.note?.trim() || null, input.takenOn, input.uploadedBy,
         input.orthoCaseId ?? null, input.adjustmentId ?? null,
         input.photoStage ?? null, input.photoView ?? null,
-        input.width ?? null, input.height ?? null,
+        input.width ?? null, input.height ?? null, input.parentDocumentId ?? null,
       ],
     );
     return toDocument(rows[0]);
