@@ -142,12 +142,27 @@ it("applies the two settings independently to an employee's existing session whi
     expect(await link.count()).toBe(1);
     const [printed] = await Promise.all([collector.page.waitForEvent("popup"), link.click()]);
     await printed.getByText(own.receiptNumber, { exact: true }).waitFor();
-    await printed.close();
-    expect((await printLog(own.id)).status).toBe(200);
+    // Only replace the OS print dialog. The print button uses the real application endpoint.
+    await printed.evaluate(() => {
+      document.body.dataset.printCalls = "0";
+      window.print = () => { document.body.dataset.printCalls = String(Number(document.body.dataset.printCalls) + 1); };
+    });
+    const printFromOpenTab = async () => {
+      const [logged] = await Promise.all([
+        printed.waitForResponse(r => r.url() === baseUrl + "/api/print-log" && r.request().method() === "POST"),
+        printed.getByRole("button", { name: "اطبع", exact: true }).click(),
+      ]);
+      return logged.status();
+    };
+    expect(await printFromOpenTab()).toBe(200);
+    await expect.poll(() => printed.locator("body").getAttribute("data-print-calls")).toBe("1");
     expect((await printLog(otherReceipt.id)).status).toBe(404);
     expect((await collector.page.request.get(baseUrl + "/print/receipt/" + otherReceipt.id)).status()).toBe(404);
     await changeSettings(false, false);
-    expect((await printLog(own.id)).status).toBe(403);
+    expect(await printFromOpenTab()).toBe(403);
+    await printed.getByRole("alert").waitFor();
+    expect(await printed.locator("body").getAttribute("data-print-calls")).toBe("1");
+    await printed.close();
     expect((await collector.page.request.get(receiptUrl)).status()).toBe(404);
     expect((await db.query("SELECT doc_id FROM document_prints WHERE printed_by=$1", [collector.username])).rows)
       .toEqual([{ doc_id: String(own.id) }]);
