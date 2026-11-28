@@ -26,6 +26,7 @@ const outcome = { ok: true, message: "synthetic READY", latencyMs: 20 };
 describe("provider connection evidence belongs to saved configuration", () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    vi.mocked(getProviderAdapter).mockReturnValue({ testConnection } as ReturnType<typeof getProviderAdapter>);
     query.mockResolvedValue({ rows: [row], rowCount: 1 });
     connect.mockResolvedValue({ query, release });
     audit.mockResolvedValue(undefined);
@@ -263,10 +264,10 @@ describe("single-provider clinical transport", () => {
   const chat = vi.fn();
   beforeEach(() => {
     vi.resetAllMocks();
-    vi.mocked(getProviderAdapter).mockReturnValue({ chat, testConnection } as ReturnType<typeof getProviderAdapter>);
+    vi.mocked(getProviderAdapter).mockReturnValue({ protocol: "openai-compatible", chat, testConnection });
     chat.mockResolvedValue(success);
   });
-  it.each(["openai-responses", "google-gemini", "anthropic"])("uses the saved default protocol %s", async protocol_type => {
+  it.each(["openai-responses", "google-gemini", "anthropic-compatible", "openai-compatible"])("uses the saved default protocol %s", async protocol_type => {
     query.mockResolvedValue({ rows: [{ ...row, is_default: true, protocol_type }] });
     expect(await executeAiChatWithDefault(options)).toEqual(success);
     expect(query).toHaveBeenCalledOnce();
