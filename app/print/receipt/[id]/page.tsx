@@ -1,5 +1,6 @@
 import { notFound } from "next/navigation";
-import { CLINIC_TIME_ZONE, getPayment, getSettingsSafe, printCount } from "@/lib/db";
+import { receptionCollectionAllowed } from "@/lib/reception-collection-scope";
+import { CLINIC_TIME_ZONE, getPool, getPayment, getSettingsSafe, printCount } from "@/lib/db";
 import { CURRENCY_LABEL, formatMoney, CLINIC_BASE_CURRENCY } from "@/lib/money";
 import { formatClinicTimestamp } from "@/lib/clinic-clock";
 import { PrintHeader, PrintFooter } from "@/components/PrintHeader";
@@ -35,6 +36,7 @@ export default async function ReceiptPage({ params, searchParams }: { params: Pr
   const payment = session.role === "reception" ? await getPayment(id, { username: session.username }) : await getPayment(id);
   const expected = (await searchParams)?.patientId;
   if (!payment || (expected !== undefined && expected !== String(payment.patientId))) notFound();
+  if (session.role === "reception" && !await receptionCollectionAllowed(getPool(), payment.patientId, session.username, CLINIC_TIME_ZONE)) notFound();
   const [settings, printed] = await Promise.all([getSettingsSafe(), printCount("receipt", id)]);
   const provenance = (await readReceiptProvenance([payment.id]))[payment.id];
 

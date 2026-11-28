@@ -1,3 +1,4 @@
+import { requireCollectionScope } from "./reception-collection-scope";
 /**
  * Server-proven outcome of a collection attempt key (0068). A client that holds a refused
  * or unanswered collection keeps its key; it may drop it only after this proves the key
@@ -7,7 +8,7 @@
  */
 import { createHash } from "node:crypto";
 import type { SessionPayload } from "./auth";
-import { getPool, insertAuditRow } from "./db";
+import { CLINIC_TIME_ZONE, getPool, insertAuditRow } from "./db";
 import { IDEMPOTENCY_KEY_PATTERN } from "./idempotency-key";
 import { canHandleMoney } from "./roles";
 import { revalidateSessionInTransaction } from "./session";
@@ -57,6 +58,7 @@ export async function retireCollectionAttempt(attempt: CollectionAttemptIdentity
     if (current.username !== originalActor) throw new CollectionAttemptError(409, ATTEMPT_OWNER_CHANGED);
     // The attempt belongs to one patient; a missing patient proves nothing and retires nothing.
     if (!(await client.query("SELECT 1 FROM patients WHERE id=$1", [patientId])).rows.length) throw new CollectionAttemptError(400, "المريض صاحب المحاولة غير موجود.");
+    await requireCollectionScope(client, current.role, patientId, current.username, CLINIC_TIME_ZONE, true);
     await client.query("SAVEPOINT retire");
     try {
       await client.query(`INSERT INTO collection_attempt_retirements(idempotency_key,patient_id,operation,request_hash,retired_by)

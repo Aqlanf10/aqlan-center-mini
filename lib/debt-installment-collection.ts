@@ -1,4 +1,5 @@
-import { ensureSchema, getPool, getPayment, getSettingsInTransaction, insertAuditRow, writeDebtCollectionReceipt } from "./db";
+import { requireCollectionScope } from "./reception-collection-scope";
+import { CLINIC_TIME_ZONE, ensureSchema, getPool, getPayment, getSettingsInTransaction, insertAuditRow, writeDebtCollectionReceipt } from "./db";
 import type { SessionPayload } from "./auth";
 import { CLINIC_BASE_CURRENCY, isCurrency, settlePaymentMinor, toBaseAmount, type Currency } from "./money";
 import { rateFromSettings } from "./settings";
@@ -19,12 +20,17 @@ export async function collectDebtInstallment(input: {
   let paymentId=0;let replayed=false;
   try{
     await client.query("BEGIN");await assertDebtSession(client,input.session);
+    const verifyScope = (confirm = false) => requireCollectionScope(client, input.session.role, input.patientId,
+      input.session.username, CLINIC_TIME_ZONE, confirm);
+    await verifyScope();
     const replay=async()=>{
       const {rows:[prior]}=await client.query<{id:number;patient_id:number;created_by:string;idempotency_request_hash:string}>("SELECT id,patient_id,created_by,idempotency_request_hash FROM payments WHERE idempotency_key=$1",[input.idempotencyKey]);
       if(!prior)return null;
       if(prior.idempotency_request_hash!==hash||prior.patient_id!==input.patientId||prior.created_by!==input.session.username)
         throw new DebtRepaymentError("conflict","مفتاح الإعادة مستعمل بتحصيل مختلف.");
-      await assertDebtSession(client,input.session);return prior.id;
+      await assertDebtSession(client,input.session);
+      await verifyScope(true);
+      return prior.id;
     };
     const early=await replay();
     if(early){paymentId=early;replayed=true;await client.query("COMMIT");}
@@ -73,7 +79,9 @@ export async function collectDebtInstallment(input: {
         if(!replayed)await insertAuditRow(client,{action:"debt_repayment.collect",entity:"payment",entityId:paymentId,actor:input.session.username,actorRole:input.session.role,
           details:{arrangementId:arrangement.id,version:revision.version,target,settlementMinor:settlement,priorRemainingMinor:position.remainingMinor,newRemainingMinor:position.remainingMinor-settlement,
             currency:input.currency,amountMinor:input.amountMinor,exchangeRate:Number(stored.exchange_rate),baseAmountMinor:baseAmount,priorAccountDueMinor:account.due}});
-        await assertDebtSession(client,input.session);await client.query("COMMIT");
+        await assertDebtSession(client,input.session);
+        await verifyScope(true);
+        await client.query("COMMIT");
       }
     }
   }catch(error){await client.query("ROLLBACK").catch(()=>undefined);throw error;}finally{client.release();}

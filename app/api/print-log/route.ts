@@ -1,7 +1,9 @@
 import { NextResponse } from "next/server";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
-import { getPayment, getPrescription, recordAudit, recordPrint } from "@/lib/db";
+import { recordReceptionReceiptPrint } from "@/lib/reception-receipt-print";
+import { CollectionScopeDenied } from "@/lib/reception-collection-scope";
+import { getPrescription, recordAudit, recordPrint } from "@/lib/db";
 import { canAccessPatient } from "@/lib/patient-access";
 import { canHandleMoney, isAdmin } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
@@ -45,8 +47,13 @@ export async function POST(request: Request) {
     if (!/^[1-9]\d*$/.test(docId) || !Number.isSafeInteger(id)) {
       return NextResponse.json({ message: "رقم السند غير صالح." }, { status: 400 });
     }
-    if (!await getPayment(id, { username: session.username })) {
-      return NextResponse.json({ message: "السند غير موجود." }, { status: 404 });
+    try {
+      const previous = await recordReceptionReceiptPrint(id, session.username);
+      if (previous === null) return NextResponse.json({ message: "السند غير موجود." }, { status: 404 });
+      return NextResponse.json({ reprint: previous > 0, previous });
+    } catch (error) {
+      if (error instanceof CollectionScopeDenied) return NextResponse.json({ message: error.message }, { status: error.status });
+      return NextResponse.json({ message: "تعذّر تسجيل طباعة السند. أعد المحاولة." }, { status: 503 });
     }
   }
   if (docType === "prescription") {

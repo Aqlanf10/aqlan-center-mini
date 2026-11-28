@@ -1,3 +1,4 @@
+import { requireCollectionScope } from "./reception-collection-scope";
 import { labClinicalEditProblem, sameLabClinicalSnapshot, type LabClinicalSnapshot } from "./lab-clinical-edit";
 import { parseLabTeeth } from "./lab";
 import { SERVICE_MATERIAL_HISTORY_SQL } from "./commission-material-schema";
@@ -10311,9 +10312,16 @@ async function runPaymentTransaction(
   const client = outer ?? await getPool().connect();
   /* التحكم بالمعاملة لمالكها وحده: داخل معاملةٍ خارجية تصير BEGIN/COMMIT/ROLLBACK بلا أثر —
      والسبب المُعاد يُلزم المتصل بالتراجع عن المعاملة كلها. */
-  const tx = (statement: "BEGIN" | "COMMIT" | "ROLLBACK") => own ? client.query(statement) : Promise.resolve();
+  const verifyScope = (confirm = false) => requireCollectionScope(client, prepared.receiptAudit?.actorRole,
+    input.patientId, input.createdBy, CLINIC_TIME_ZONE, confirm);
+  const tx = async (statement: "BEGIN" | "COMMIT" | "ROLLBACK") => {
+    if (!own) return;
+    if (statement === "COMMIT") await verifyScope(true);
+    await client.query(statement);
+  };
   try {
     await tx("BEGIN");
+    await verifyScope();
 
     /* (TD-05 second owner review — Finding 8) الحارس الكانوني داخل المعاملة
      * نفسها: دفعةٌ جديدة بفاتورةٍ وخطةٍ معًا مرفوضة مهما كان الباب الذي دخل
@@ -10986,7 +10994,9 @@ export async function recordReversedInstallmentRecovery(input: RecoveryWriteInpu
   let outcome: RecoveryOutcome;
   try {
     await client.query("BEGIN");
+    await requireCollectionScope(client, canonical.actorRole, canonical.patientId, canonical.createdBy, CLINIC_TIME_ZONE);
     outcome = await runRecoveryTransaction(client, canonical, parsed.idempotencyKey, requestHash, options.similarityReview);
+    if (outcome.kind !== "reason") await requireCollectionScope(client, canonical.actorRole, canonical.patientId, canonical.createdBy, CLINIC_TIME_ZONE, true);
     await client.query(outcome.kind === "reason" ? "ROLLBACK" : "COMMIT");
   } catch (error) {
     await client.query("ROLLBACK").catch(() => {});
@@ -21100,6 +21110,15 @@ export async function recordPlanInstallmentInTransaction(
 }
 
 async function runPlanInstallmentTransaction(
+  client: DbClient, input: PlanInstallmentInput, prepared: ReturnType<typeof preparePlanInstallment>,
+): Promise<PlanInstallmentOutcome> {
+  await requireCollectionScope(client, input.actorRole, input.patientId, input.createdBy, CLINIC_TIME_ZONE);
+  const outcome = await writePlanInstallment(client, input, prepared);
+  if (!("reason" in outcome)) await requireCollectionScope(client, input.actorRole, input.patientId, input.createdBy, CLINIC_TIME_ZONE, true);
+  return outcome;
+}
+
+async function writePlanInstallment(
   client: DbClient, input: PlanInstallmentInput,
   prepared: ReturnType<typeof preparePlanInstallment>,
 ): Promise<PlanInstallmentOutcome> {
