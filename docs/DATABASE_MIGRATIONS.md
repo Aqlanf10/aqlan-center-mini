@@ -620,3 +620,7 @@ Application shade edits commit their audit record in the same transaction and
 use the previously observed specification to reject stale writes. Rollback of
 application code must not delete the new column or migration registry history.
 Exact-head CI and Staging verification remain required before Production rollout.
+
+### 0140 — Orthodontic clinical workspaces
+
+Migration 0140 adds case-scoped orthodontic workspaces, their immutable revision history, and the optional parent-document reference. The numbered runner and runtime register the same SQL bytes. The previous staging application can run against the additive schema while the new tables and revision records remain available for recovery.
