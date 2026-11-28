@@ -93,6 +93,7 @@ export type AuditAction =
   | "diagnosis.create" | "ortho.book_next"
   /* (CASE-1) حالة تقويمٍ سابقة (قبل النظام)، وشدّةٌ سُجّلت (من التبويب أو داخل توقيع الزيارة). */
   | "ortho.baseline" | "ortho.adjustment" | "ortho.plan_link" | "ortho.billing_decision" | "ortho.responsible_doctor"
+  | "ortho.workspace_update" | "ortho.access_denied" | "ortho.presentation_export"
   | "ortho.case_create" | "visit.create"
   | "ortho.strategy_revision" | "ortho.assessment.append"
   | "service_material.set" | "service_material.remove" | "recall.contact" | "plan.installment_reminder"
@@ -364,6 +365,9 @@ export const AUDIT_LABEL: Record<AuditAction, string> = {
   "diagnosis.create": "فتح نسخة تشخيص",
   "ortho.book_next": "حجز جلسة التقويم القادمة",
   "ortho.baseline": "تسجيل حالة تقويم سابقة (قبل النظام)",
+  "ortho.workspace_update": "حفظ مراجعة سجل حالة التقويم",
+  "ortho.access_denied": "رفض الوصول لسجل التقويم",
+  "ortho.presentation_export": "تصدير عرض حالة التقويم",
   "ortho.case_create": "فتح حالة تقويم",
   "ortho.strategy_revision": "توثيق مراجعة خطة الحالة التقويمية",
   "ortho.assessment.append": "حفظ مراجعة تقييم وقياسات الحالة التقويمية",

@@ -22488,6 +22488,7 @@ export interface PatientDocument {
   removedNote: string | null;
   /** ربط صور التقويم: الحالة والشدّة التي صُوِّرت فيها — وألبوم الجلسة صورُها. */
   orthoCaseId: number | null;
+  parentDocumentId?: number | null;
   adjustmentId: number | null;
   photoStage: string | null;
   photoView: string | null;
@@ -22501,6 +22502,7 @@ interface DocumentRow {
   mime_type: string; size_bytes: string; note: string | null; taken_on: Date | null;
   uploaded_by: string; uploaded_at: Date; removed_at: Date | null;
   removed_by: string | null; removed_note: string | null;
+  parent_document_id: number | null;
   ortho_case_id: number | null; adjustment_id: number | null;
   photo_stage: string | null; photo_view: string | null;
   width: number | null; height: number | null;
@@ -22523,6 +22525,7 @@ const toDocument = (row: DocumentRow): PatientDocument => ({
   removedBy: row.removed_by,
   removedNote: row.removed_note,
   orthoCaseId: row.ortho_case_id,
+  parentDocumentId: row.parent_document_id ?? null,
   adjustmentId: row.adjustment_id,
   photoStage: row.photo_stage,
   photoView: row.photo_view,
@@ -22532,7 +22535,7 @@ const toDocument = (row: DocumentRow): PatientDocument => ({
 
 const DOCUMENT_COLUMNS = `id, patient_id, visit_id, kind, title, mime_type, size_bytes,
        note, taken_on, uploaded_by, uploaded_at, removed_at, removed_by, removed_note,
-       ortho_case_id, adjustment_id, photo_stage, photo_view, width, height`;
+       ortho_case_id, adjustment_id, photo_stage, photo_view, width, height, parent_document_id`;
 
 /**
  * ملفّات المريض.
@@ -22579,6 +22582,7 @@ interface DocumentAssociations {
   patientId: number;
   visitId?: number | null;
   orthoCaseId?: number | null;
+  parentDocumentId?: number | null;
   adjustmentId?: number | null;
 }
 
@@ -22602,7 +22606,7 @@ export async function validateDocumentAssociations(
   const db = client ?? getPool();
   const lock = client ? " FOR SHARE" : "";
   const validId = (id: number) => Number.isSafeInteger(id) && id > 0 && id <= 2147483647;
-  if (!validId(input.patientId) || [input.visitId, input.orthoCaseId, input.adjustmentId]
+  if (!validId(input.patientId) || [input.visitId, input.orthoCaseId, input.adjustmentId, input.parentDocumentId]
     .some(id => id != null && !validId(id))) throw new DocumentAssociationError();
   // Acquire the eventual INSERT FK lock before child locks: merge/delete take
   // patient FOR UPDATE first. Ordinary non-key patient edits remain compatible.
@@ -22642,6 +22646,15 @@ export async function validateDocumentAssociations(
       throw new DocumentAssociationError();
     }
   }
+  if (input.parentDocumentId != null) {
+    const { rowCount } = await db.query(
+      `SELECT id FROM patient_documents
+       WHERE id = $1 AND patient_id = $2 AND ortho_case_id IS NOT DISTINCT FROM $3::int
+         AND removed_at IS NULL AND mime_type LIKE 'image/%'${lock}`,
+      [input.parentDocumentId, input.patientId, input.orthoCaseId ?? null],
+    );
+    if (!rowCount) throw new DocumentAssociationError();
+  }
 }
 
 export async function recordDocument(input: {
@@ -22667,13 +22680,6 @@ export async function recordDocument(input: {
   await ensureSchema();
   return withTransaction(getPool(), async (client) => {
     await validateDocumentAssociations(input, client);
-    if (input.parentDocumentId != null) {
-      const parent = await client.query(`SELECT id FROM patient_documents
-        WHERE id=$1 AND patient_id=$2 AND ortho_case_id IS NOT DISTINCT FROM $3::int
-          AND removed_at IS NULL AND mime_type LIKE 'image/%' FOR SHARE`,
-        [input.parentDocumentId, input.patientId, input.orthoCaseId ?? null]);
-      if (!parent.rowCount) throw new DocumentAssociationError();
-    }
     const { rows } = await client.query<DocumentRow>(
       `INSERT INTO patient_documents
          (patient_id, visit_id, kind, title, mime_type, size_bytes, sha256, storage_key,
