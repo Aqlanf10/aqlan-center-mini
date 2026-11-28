@@ -25,6 +25,11 @@ export async function GET(request: Request) {
   const patientId = parseOptionalPositiveInt(params.get("patientId"));
   const orthoCaseId = parseOptionalPositiveInt(params.get("orthoCaseId"));
 
+  if (!patientId || params.getAll("patientId").length !== 1 ||
+      (params.has("orthoCaseId") && (!orthoCaseId || params.getAll("orthoCaseId").length !== 1))) {
+    return NextResponse.json({ message: "معرّف المريض أو الحالة غير صالح." }, { status: 400, headers: NO_STORE_HEADERS });
+  }
+
   const evaluation = await evaluateOrthoPermission(
     session,
     {},

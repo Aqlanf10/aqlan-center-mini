@@ -67,7 +67,7 @@ export async function POST(
   if (session.role !== "admin" && session.role !== "doctor") return orthoForbiddenResponse();
   const { patientId: rawId } = await context.params;
   const patientId = Number(rawId);
-  if (!/^[1-9][0-9]*$/.test(rawId) || !Number.isSafeInteger(patientId)) {
+  if (!/^[1-9][0-9]*$/.test(rawId) || !Number.isSafeInteger(patientId) || patientId > 2147483647) {
     return NextResponse.json({ message: "معرّف المريض غير صالح." }, { status: 400, headers: NO_STORE_HEADERS });
   }
 
@@ -102,7 +102,7 @@ export async function POST(
     return NextResponse.json({ message: "اختيار الصور غير صالح." }, { status: 400, headers: NO_STORE_HEADERS });
   }
   if (body.orthoCaseId !== null && (typeof body.orthoCaseId !== "number"
-    || !Number.isSafeInteger(body.orthoCaseId) || body.orthoCaseId <= 0)) {
+    || !Number.isSafeInteger(body.orthoCaseId) || body.orthoCaseId <= 0 || body.orthoCaseId > 2147483647)) {
     return NextResponse.json({ message: "معرّف حالة التقويم غير صالح." }, { status: 400, headers: NO_STORE_HEADERS });
   }
   const selectedIds = new Set<number>();
@@ -267,7 +267,7 @@ export async function POST(
   }
 
   const pptxBytes = generateEditablePptxBytes(deck);
-  const safeCode = (patient.patientNumber ?? `P${patientId}`).replace(/[^A-Za-z0-9_-]/g, "");
+  const safeCode = (patient.patientNumber ?? String(patientId)).replace(/[^A-Za-z0-9_-]/g, "");
   const fileName = `AQLAN-Ortho-Case-${safeCode}.pptx`;
 
   return new NextResponse(Buffer.from(pptxBytes), {
