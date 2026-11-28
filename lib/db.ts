@@ -1,7 +1,7 @@
 import { requireCollectionScope } from "./reception-collection-scope";
 import { labClinicalEditProblem, sameLabClinicalSnapshot, type LabClinicalSnapshot } from "./lab-clinical-edit";
 import { parseLabTeeth } from "./lab";
-import { SERVICE_MATERIAL_HISTORY_SQL } from "./commission-material-schema";
+import { SERVICE_CATEGORY_HISTORY_SQL, SERVICE_MATERIAL_HISTORY_SQL } from "./commission-material-schema";
 import { ORTHO_WORKSPACE_SQL } from "./ortho-workspace-schema";
 import { LAB_SHADE_SPECIFICATION_SQL } from "./lab-shade-schema";
 import { parseLabShadeSpecification, readLabShadeSpecification, type LabShadeSpecification } from "./lab-shades";
@@ -2121,6 +2121,7 @@ export function ensureSchema(): Promise<void> {
     await applyRuntimeMigrationFiles(getPool(), [{ version: "0089", name: "lab_shade_specification", filename: "0089_lab_shade_specification.sql", sql: LAB_SHADE_SPECIFICATION_SQL, checksum: checksumOf(LAB_SHADE_SPECIFICATION_SQL) }]);
     await applyRuntimeMigrationFiles(getPool(), [{ version: "0140", name: "ortho_clinical_workspaces", filename: "0140_ortho_clinical_workspaces.sql", sql: ORTHO_WORKSPACE_SQL, checksum: checksumOf(ORTHO_WORKSPACE_SQL) }]);
     await applyRuntimeMigrationFiles(getPool(), [{ version: "0143", name: "service_material_rate_history", filename: "0143_service_material_rate_history.sql", sql: SERVICE_MATERIAL_HISTORY_SQL, checksum: checksumOf(SERVICE_MATERIAL_HISTORY_SQL) }]);
+    await applyRuntimeMigrationFiles(getPool(), [{ version: "0144", name: "service_category_history", filename: "0144_service_category_history.sql", sql: SERVICE_CATEGORY_HISTORY_SQL, checksum: checksumOf(SERVICE_CATEGORY_HISTORY_SQL) }]);
     await getPool().query(HR_STAFF_SQL);
     await getPool().query(HR_TASKS_SQL);
     await getPool().query(HR_CONTRACTS_ATTENDANCE_LEAVES_SQL);
