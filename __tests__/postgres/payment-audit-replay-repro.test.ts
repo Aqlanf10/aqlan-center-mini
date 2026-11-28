@@ -8,6 +8,7 @@ const auth = vi.hoisted(() => ({ session: { username: 'ci', role: 'admin', userI
         username: string;
         role: string;
         userId: number;
+        canCollectPayments?: boolean;
         financeAccess?: { collectPayments: boolean };
     } | null }));
 vi.mock('@/lib/session', () => ({ requireSession: async () => auth.session }));
@@ -74,7 +75,7 @@ it('normal receipt audit has the stored values and session role, without changin
     const f = await fixture();
     const { rows: [collector] } = await getPool().query<{ id: number }>(
         "INSERT INTO users(username,display_name,password_hash,role, permissions) VALUES('ci','Synthetic receipt collector','unused','reception', '{\"canCollectPayments\":true}') RETURNING id");
-    auth.session = { username: 'ci', role: 'reception', userId: collector.id };
+    auth.session = { username: 'ci', role: 'reception', userId: collector.id, canCollectPayments: true };
     const response = await reviewedPOST(request(f)); expect(response.status).toBe(201);
     const receipt = await response.json();
     expect(await auditRows(receipt.id)).toEqual([{ actor: 'ci', actor_role: 'reception', details: {
