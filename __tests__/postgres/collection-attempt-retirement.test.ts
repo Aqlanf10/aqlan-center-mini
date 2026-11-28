@@ -26,7 +26,7 @@ const key = (purpose: string) => `retire-${purpose}-${++serial}-000`;
 beforeAll(async () => {
   await db.ensureSchema();
   const hash = await authLib.hashPassword("synthetic-retire-password");
-  const [user] = await q<{ id: number }>("INSERT INTO users(username,display_name,password_hash,role,is_active) VALUES('retire-reception','Synthetic retire',$1,'reception',TRUE) RETURNING id", [hash]);
+  const [user] = await q<{ id: number }>("INSERT INTO users(username,display_name,password_hash,role,is_active,permissions) VALUES('retire-reception','Synthetic retire',$1,'reception',TRUE,'{\"canCollectPayments\":true}') RETURNING id", [hash]);
   session = { userId: user.id, username: "retire-reception", role: "reception", credentialVersion: authLib.sessionCredentialVersion(hash), expiresAt: Date.now() + 3_600_000 };
   auth.session = session;
   await db.openShift({ openedBy: session.username, opening: { YER: 0, SAR: 0, USD: 0 } });
@@ -36,11 +36,6 @@ afterAll(async () => { await db.resetPoolForTesting(); });
 
 async function patient() {
   return (await q<{ id: number }>("INSERT INTO patients(patient_number,full_name) VALUES($1,'Synthetic retire patient') RETURNING id", [key("patient")]))[0].id;
-}
-async function patientAtDesk() {
-  const id = await patient();
-  await q("INSERT INTO visits(patient_id,patient_name) VALUES($1,'Synthetic retire patient')", [id]);
-  return id;
 }
 async function invoice(patientId: number, totalMinor = 50_000) {
   const [row] = await q<{ id: number }>("INSERT INTO invoices(invoice_number,patient_id,total_minor,discount_minor,base_currency) VALUES($1,$2,$3,0,'YER') RETURNING id", [key("inv"), patientId, totalMinor]);
@@ -78,7 +73,7 @@ async function waitForLock(monitor: Client, holderPid: number) {
 
 describe("collection attempt retirement (0068)", () => {
   it("a key that a writer refused before committing is retired, then can never record a receipt", async () => {
-    const p = await patientAtDesk(), k = key("refused");
+    const p = await patient(), k = key("refused");
     // A refusal the old client could not prove on its own: the invoice belongs to another patient.
     const refused = await pay({ patientId: p, invoiceId: await invoice(await patient()), amount: "1000", currency: "YER" }, k);
     expect(refused.status).toBeGreaterThanOrEqual(400);
@@ -90,11 +85,11 @@ describe("collection attempt retirement (0068)", () => {
     expect(await q("SELECT id FROM payments WHERE idempotency_key=$1", [k])).toEqual([]);
     expect(await retire(k, p)).toEqual({ status: 200, body: { state: "retired" } });
     // A lost reply after the retirement: asking again gives the same proven answer, for this attempt only.
-    expect((await retire(k, await patientAtDesk())).status).toBe(409);
+    expect((await retire(k, await patient())).status).toBe(409);
     expect(await q("SELECT action FROM audit_log WHERE action='payment.attempt_retire' AND details->>'idempotencyKey'=$1", [k])).toHaveLength(1);
   });
   it("a committed key is reported committed and never retired; the client then replays the same request", async () => {
-    const p = await patientAtDesk(), k = key("committed");
+    const p = await patient(), k = key("committed");
     const body = { patientId: p, invoiceId: await invoice(p), amount: "1000", currency: "YER" };
     expect((await pay(body, k)).status).toBe(201);
     expect(await retire(k, p)).toEqual({ status: 200, body: { state: "committed" } });
@@ -102,7 +97,7 @@ describe("collection attempt retirement (0068)", () => {
     expect((await pay(body, k)).status).toBe(200);
   });
   it("retire waits for a send of the same key still in flight and then reports it committed", async () => {
-    const p = await patientAtDesk(), invoiceId = await invoice(p), k = key("inflight");
+    const p = await patient(), invoiceId = await invoice(p), k = key("inflight");
     const writer = await connection(), monitor = await connection();
     try {
       await writer.query("BEGIN");
@@ -116,7 +111,7 @@ describe("collection attempt retirement (0068)", () => {
     expect(await q("SELECT idempotency_key FROM collection_attempt_retirements WHERE idempotency_key=$1", [k])).toEqual([]);
   });
   it("a send that arrives while a retirement is in flight waits and is refused once it commits", async () => {
-    const p = await patientAtDesk(), invoiceId = await invoice(p), k = key("retiring");
+    const p = await patient(), invoiceId = await invoice(p), k = key("retiring");
     const retirer = await connection(), writer = await connection(), monitor = await connection();
     try {
       await retirer.query("BEGIN");
@@ -130,7 +125,7 @@ describe("collection attempt retirement (0068)", () => {
     expect(await q("SELECT id FROM payments WHERE idempotency_key=$1", [k])).toEqual([]);
   });
   it("a retirement that rolls back (crash before commit) leaves the key usable; nothing is fenced", async () => {
-    const p = await patientAtDesk(), invoiceId = await invoice(p), k = key("rollback");
+    const p = await patient(), invoiceId = await invoice(p), k = key("rollback");
     const retirer = await connection();
     try {
       await retirer.query("BEGIN");
@@ -141,7 +136,7 @@ describe("collection attempt retirement (0068)", () => {
     expect(await retire(k, p)).toEqual({ status: 200, body: { state: "committed" } });
   });
   it("a retired key is permanent patient history: no cascade, no deletion, no merge moves it", async () => {
-    const p = await patientAtDesk(), k = key("delete");
+    const p = await patient(), k = key("delete");
     expect(await retireDirect(k, p)).toBe("retired");
     await expect(q("DELETE FROM patients WHERE id=$1", [p])).rejects.toThrow(/foreign key/);
     expect(await db.deletePatientCascade(p, { actor: "synthetic-admin", actorRole: "admin" })).toMatchObject({ ok: false, reason: "has_financial_history" });
@@ -150,9 +145,9 @@ describe("collection attempt retirement (0068)", () => {
     expect(await q("SELECT patient_id FROM collection_attempt_retirements WHERE idempotency_key=$1", [k])).toEqual([{ patient_id: p }]);
   });
   it("a replaced session never retires another user's attempt; the proof is bound to the saved request", async () => {
-    const p = await patientAtDesk(), k = key("principal");
+    const p = await patient(), k = key("principal");
     const hash = await authLib.hashPassword("synthetic-second-cashier");
-    const [other] = await q<{ id: number }>("INSERT INTO users(username,display_name,password_hash,role,is_active) VALUES($1,'Synthetic second',$2,'reception',TRUE) RETURNING id", [key("second"), hash]);
+    const [other] = await q<{ id: number }>("INSERT INTO users(username,display_name,password_hash,role,is_active,permissions) VALUES($1,'Synthetic second',$2,'reception',TRUE,'{\"canCollectPayments\":true}') RETURNING id", [key("second"), hash]);
     const [{ username }] = await q<{ username: string }>("SELECT username FROM users WHERE id=$1", [other.id]);
     auth.session = { userId: other.id, username, role: "reception", credentialVersion: authLib.sessionCredentialVersion(hash), expiresAt: Date.now() + 3_600_000 };
     try {
@@ -172,7 +167,7 @@ describe("collection attempt retirement (0068)", () => {
     expect((await retire(key("correction"), p, { operation: "void" })).status).toBe(400);
   });
   it("refuses an invalid key, an unauthorized role and any change to a retired key", async () => {
-    const p = await patientAtDesk();
+    const p = await patient();
     expect((await retire("x", p)).status).toBe(400);
     expect((await retire(key("no-patient"), 999999)).status).toBe(400);
     const doctor = { ...session, role: "doctor" as const };
@@ -190,7 +185,7 @@ describe("0068 operational compatibility", () => {
     const { openBackupTimestampFixture } = await import("./_backup-timestamp-fixture");
     const { prepareBackupSql } = await import("../../lib/restore/sql.mjs");
     const { loadMigrationFiles, migrate } = await import("../../lib/migrations");
-    const p = await patientAtDesk(), done = key("restore-done"), gone = key("restore-gone");
+    const p = await patient(), done = key("restore-done"), gone = key("restore-gone");
     expect((await pay({ patientId: p, invoiceId: await invoice(p), amount: "1000", currency: "YER" }, done)).status).toBe(201);
     expect(await retireDirect(gone, p)).toBe("retired");
     const evidence = async (run: (sql: string, values?: unknown[]) => Promise<{ rows: unknown[] }>) => (await run(`SELECT
@@ -212,7 +207,7 @@ describe("0068 operational compatibility", () => {
     const { RESET_WIPE_TABLES, RESET_KEEP_TABLES, ProtectedCollectionAttemptHistoryError } = await import("../../lib/clinic-reset");
     expect(RESET_WIPE_TABLES).not.toContain("collection_attempt_retirements");
     expect(RESET_KEEP_TABLES).toContain("collection_attempt_retirements");
-    const p = await patientAtDesk(), k = key("reset");
+    const p = await patient(), k = key("reset");
     // An ordinary refusal (wrong-patient invoice) proven and retired, as the client would after a 409.
     expect((await pay({ patientId: p, invoiceId: await invoice(await patient()), amount: "1000", currency: "YER" }, k)).status).toBeGreaterThanOrEqual(400);
     expect(await retireDirect(k, p)).toBe("retired");

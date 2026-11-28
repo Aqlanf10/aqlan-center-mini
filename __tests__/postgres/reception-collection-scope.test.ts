@@ -4,8 +4,7 @@ import { assertRealPostgresUrl, dropPublicSchema, rawPool, stubPostgresEnv } fro
 assertRealPostgresUrl();
 stubPostgresEnv();
 const { ensureSchema, getPool, insertAuditRow, resetPoolForTesting } = await import("../../lib/db");
-const { CollectionScopeDenied, receptionCollectionAllowed, requireCollectionScope } = await import("../../lib/reception-collection-scope");
-const timeZone = "Asia/Aden";
+const { readReceptionMoneyPermissions, requireReceptionCollection } = await import("../../lib/reception-collection-scope");
 const collector = "synthetic-collector";
 let patientId: number;
 let collectorId: number;
@@ -20,42 +19,34 @@ beforeAll(async () => {
 });
 afterAll(resetPoolForTesting);
 
-it("limits visit and appointment admission to the clinic date and a current status", async () => {
-  const db = getPool();
-  const allowed = () => receptionCollectionAllowed(db, patientId, collector, timeZone, true);
-  expect(await allowed()).toBe(false);
-  const visit = (await db.query("INSERT INTO visits(patient_name,patient_id,arrived_at) VALUES('TEST',$1,now()-interval '1 day') RETURNING id", [patientId])).rows[0].id;
-  expect(await allowed()).toBe(false);
-  await db.query("UPDATE visits SET arrived_at=now() WHERE id=$1", [visit]);
-  expect(await allowed()).toBe(true);
-  await db.query("UPDATE visits SET status='cancelled' WHERE id=$1", [visit]);
-  expect(await allowed()).toBe(false);
-  const appointment = (await db.query("INSERT INTO appointments(patient_id,scheduled_date,scheduled_time) VALUES($1,(now() AT TIME ZONE $2)::date,'09:00') RETURNING id", [patientId,timeZone])).rows[0].id;
-  expect(await allowed()).toBe(true);
-  await db.query("UPDATE appointments SET scheduled_date=scheduled_date+1 WHERE id=$1", [appointment]);
-  expect(await allowed()).toBe(false);
-  await db.query("UPDATE appointments SET scheduled_date=scheduled_date-1,status='cancelled' WHERE id=$1", [appointment]);
-  expect(await allowed()).toBe(false);
-});
+async function setCollectorPermission(allowed: boolean) {
+  await getPool().query("UPDATE users SET permissions=$2 WHERE id=$1", [
+    collectorId, JSON.stringify({ canCollectPayments: allowed }),
+  ]);
+}
 
-it("applies a grant only to the named active collector and honours a committed revocation", async () => {
+it("denies default or inactive reception employees even with a current appointment and an old patient grant", async () => {
   const db = getPool();
-  const decision = (action: "collection.assign" | "collection.revoke") => insertAuditRow(db, {
-    action, entity: "patient", entityId: patientId, actorRole: "admin", actor: "synthetic-supervisor",
+  await db.query("INSERT INTO appointments(patient_id,scheduled_date,scheduled_time) VALUES($1,(now() AT TIME ZONE 'Asia/Aden')::date,'09:00')", [patientId]);
+  await insertAuditRow(db, {
+    action: "collection.assign", entity: "patient", entityId: patientId, actorRole: "admin", actor: "synthetic-supervisor",
     details: { collectorId, patientNumber: number },
   });
-  await decision("collection.assign");
-  expect(await receptionCollectionAllowed(db, patientId, "synthetic-peer", timeZone)).toBe(false);
-  expect(await receptionCollectionAllowed(db, patientId + 1, collector, timeZone)).toBe(false);
-  await expect(requireCollectionScope(db, "reception", patientId, collector, timeZone)).resolves.toBeUndefined();
+  const decision = () => requireReceptionCollection(db, "reception", collector);
+  await expect(decision()).rejects.toMatchObject({ status: 403 });
+  await setCollectorPermission(true);
+  await expect(decision()).resolves.toBeUndefined();
+  expect(await readReceptionMoneyPermissions(db, collector)).toMatchObject({ canCollectPayments: true, canPrintOwnReceipts: false });
+  await expect(requireReceptionCollection(db, "reception", "synthetic-peer")).rejects.toMatchObject({ status: 403 });
   await db.query("UPDATE users SET is_active=false WHERE id=$1", [collectorId]);
-  expect(await receptionCollectionAllowed(db, patientId, collector, timeZone)).toBe(false);
+  await expect(decision()).rejects.toMatchObject({ status: 403 });
   await db.query("UPDATE users SET is_active=true WHERE id=$1", [collectorId]);
-  await decision("collection.revoke");
-  await expect(requireCollectionScope(db, "reception", patientId, collector, timeZone)).rejects.toBeInstanceOf(CollectionScopeDenied);
+  await setCollectorPermission(false);
+  await expect(decision()).rejects.toMatchObject({ status: 403 });
 });
 
-it("serializes concurrent agreement retries in shift-then-visit order with one receipt", async () => {
+it("serializes concurrent approved-agreement retries and checks current employee authority on replay", async () => {
+  await setCollectorPermission(true);
   vi.stubEnv("SESSION_SECRET", "synthetic-scope-concurrency-test-secret-0001");
   const db = await import("../../lib/db");
   const { approveAgreement, collectApprovedAgreement } = await import("../../lib/approved-agreements");
@@ -74,7 +65,6 @@ it("serializes concurrent agreement retries in shift-then-visit order with one r
   const approval = await approveAgreement({ planId: plan.planId, expectedTotalMinor: 10000, currency: "YER", source: { kind: "new" },
     reason: "Synthetic scope ordering", idempotencyKey: "scope-approve-plan", session: admin });
   expect(approval.agreement.invoice_id).toBeGreaterThan(0);
-  const { rows: [visit] } = await pool.query("INSERT INTO visits(patient_name,patient_id,invoice_id) VALUES('TEST',$1,$2) RETURNING id", [patientId, approval.agreement.invoice_id]);
   const input = { planId: plan.planId, amountMinor: 100, currency: "YER" as const, method: "cash" as const, note: null,
     idempotencyKey: "scope-concurrent-attempt", session: reception };
   const observers = rawPool();
@@ -91,31 +81,28 @@ it("serializes concurrent agreement retries in shift-then-visit order with one r
     for (const result of results) if (result.status === "rejected") throw result.reason;
     expect((await pool.query("SELECT id FROM payments WHERE idempotency_key=$1", [input.idempotencyKey])).rowCount).toBe(1);
 
-    await pool.query("UPDATE visits SET status='cancelled' WHERE id=$1", [visit.id]);
+    await setCollectorPermission(false);
     await expect(collectApprovedAgreement(input)).rejects.toMatchObject({status:403});
   } finally { await hold.query("ROLLBACK"); hold.release(); await observers.end(); }
 });
 
-it("rolls back a queued collection if its qualifying appointment is cancelled during the shift wait", async () => {
-  const db = await import("../../lib/db");
-  const pool = db.getPool();
-  const { rows: [appt] } = await pool.query("INSERT INTO appointments(patient_id,scheduled_date,scheduled_time) VALUES($1,(now() AT TIME ZONE $2)::date,'10:00') RETURNING id", [patientId,timeZone]);
+it("honours a permission update that is already in progress when collection starts", async () => {
+  await setCollectorPermission(true);
+  const { recordPayment } = await import("../../lib/db");
   const observers = rawPool();
-  const hold = await observers.connect();
-  const key = "scope-cancel-while-queued";
+  const update = await observers.connect();
+  const key = "scope-revoke-while-queued";
   try {
-    await hold.query("BEGIN");
-    await hold.query("SELECT id FROM cashier_shifts WHERE status='open' FOR UPDATE");
-    const result = Promise.allSettled([db.recordPayment({patientId, invoiceId:null, amountMinor:17, currency:"YER",
-      kind:"payment", baseCurrency:"YER", exchangeRate:1, method:"cash", note:null, createdBy:collector, actorRole:"reception", idempotencyKey:key})]);
+    await update.query("BEGIN");
+    await update.query("UPDATE users SET permissions=$2 WHERE id=$1", [collectorId, JSON.stringify({ canCollectPayments: false })]);
+    const pending = Promise.allSettled([recordPayment({ patientId, invoiceId: null, amountMinor: 17, currency: "YER",
+      kind: "payment", baseCurrency: "YER", exchangeRate: 1, method: "cash", note: null,
+      createdBy: collector, actorRole: "reception", idempotencyKey: key })]);
     try {
       await expect.poll(async () => (await observers.query(`SELECT count(*)::int AS n FROM pg_stat_activity
-        WHERE datname=current_database() AND wait_event_type='Lock' AND query ILIKE '%FROM cashier_shifts%FOR UPDATE%'`)).rows[0].n, {timeout:6000}).toBe(1);
-      await hold.query("SET LOCAL lock_timeout='2s'");
-      await hold.query("UPDATE appointments SET status='cancelled' WHERE id=$1", [appt.id]);
-      await hold.query("COMMIT");
-    } finally { await hold.query("ROLLBACK"); }
-    expect(await result).toMatchObject([{status:"rejected",reason:{status:403}}]);
-    expect((await pool.query("SELECT id FROM payments WHERE idempotency_key=$1", [key])).rowCount).toBe(0);
-  } finally { await hold.query("ROLLBACK"); hold.release(); await observers.end(); }
+        WHERE datname=current_database() AND wait_event_type='Lock' AND query ILIKE '%FROM users%FOR SHARE%'`)).rows[0].n, { timeout: 6000 }).toBe(1);
+    } finally { await update.query("COMMIT"); }
+    expect(await pending).toMatchObject([{ status: "rejected", reason: { status: 403 } }]);
+    expect((await observers.query("SELECT id FROM payments WHERE idempotency_key=$1", [key])).rowCount).toBe(0);
+  } finally { await update.query("ROLLBACK"); update.release(); await observers.end(); }
 });

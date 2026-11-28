@@ -73,8 +73,7 @@ it('audit insertion failure rolls back the receipt and drawer; retry can then cr
 it('normal receipt audit has the stored values and session role, without changing the existing v1 fingerprint', async () => {
     const f = await fixture();
     const { rows: [collector] } = await getPool().query<{ id: number }>(
-        "INSERT INTO users(username,display_name,password_hash,role) VALUES('ci','Synthetic receipt collector','unused','reception') RETURNING id");
-    await getPool().query("INSERT INTO visits(patient_name,patient_id) VALUES('Synthetic audit patient',$1)", [patientId]);
+        "INSERT INTO users(username,display_name,password_hash,role, permissions) VALUES('ci','Synthetic receipt collector','unused','reception', '{\"canCollectPayments\":true}') RETURNING id");
     auth.session = { username: 'ci', role: 'reception', userId: collector.id };
     const response = await reviewedPOST(request(f)); expect(response.status).toBe(201);
     const receipt = await response.json();

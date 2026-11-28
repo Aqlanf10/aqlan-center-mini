@@ -2,7 +2,7 @@ import {afterAll,beforeAll,describe,expect,it} from "vitest";
 import {chromium,type Browser} from "playwright";
 import {Client} from "pg";
 import {mkdirSync} from "node:fs";
-import {authedGet,authedMutation,baseUrl,grantReceptionCollection,harness} from "./_server";
+import {authedGet,authedMutation,baseUrl,harness} from "./_server";
 let browser:Browser;let h:Awaited<ReturnType<typeof harness>>;let db:Client;let serviceId:number;let serial=0;
 beforeAll(async()=>{
   h=await harness();db=new Client({connectionString:h.seeded.dbUrl,ssl:false});await db.connect();
@@ -14,9 +14,8 @@ beforeAll(async()=>{
   mkdirSync(".settings-ui-artifacts",{recursive:true});
 },180000);
 afterAll(async()=>{await browser?.close();await db?.end();});
-async function open(role:"admin"|"reception",width:number, collectForPatient = false){
+async function open(role:"admin"|"reception",width:number){
   const patientId=(await db.query("INSERT INTO patients(patient_number,full_name) VALUES($1,'Synthetic repayment workspace') RETURNING id",[`REPAY-UI-${Date.now()}-${++serial}`])).rows[0].id;
-  if (collectForPatient && role === "reception") await grantReceptionCollection(h, patientId);
   const context=await browser.newContext({viewport:{width,height:844},locale:"ar-YE",serviceWorkers:"block"});const [name,...value]=h.sessions[role].cookie.split("=");
   await context.addCookies([{name,value:value.join("="),url:baseUrl}]);const page=await context.newPage();
   await page.goto(`${baseUrl}/patients/${patientId}?tab=account`,{waitUntil:"domcontentloaded"});
@@ -30,7 +29,7 @@ async function open(role:"admin"|"reception",width:number, collectForPatient = f
 const scenarios=[{role:"admin" as const,width:1280},{role:"reception" as const,width:390}];
 describe("ordinary invoice recovery and persistent repayment workspace",()=>{
   it.each(scenarios)("$role at$width persists installments, collects partially, revises only remaining and cancels dates without cancelling debt",async({role,width})=>{
-    const {patientId,context,page}=await open(role,width,true);const errors:string[]=[];page.on("pageerror",error=>errors.push(error.message));
+    const {patientId,context,page}=await open(role,width);const errors:string[]=[];page.on("pageerror",error=>errors.push(error.message));
     try{
       await page.getByRole("radio",{name:"جدول أقساط",exact:true}).check();
       await page.getByLabel("مبلغ السداد 1",{exact:true}).fill("23.45");await page.getByLabel("تاريخ السداد 1",{exact:true}).fill("2026-10-12");

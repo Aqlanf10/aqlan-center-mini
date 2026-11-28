@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
 import { Client } from "pg";
-import { baseUrl, harness, TEST_USERS } from "./_server";
+import { baseUrl, harness } from "./_server";
 
 let browser: Browser, context: BrowserContext, db: Client, page: Page;
 let patient: number, other: number, invoice: number, doctor: number;
@@ -69,11 +69,6 @@ it("collects only the due installment, updates the patient balance and prints on
     ] },
   } });
   expect(schedule.status(), await schedule.text()).toBe(201);
-  // The scheduled balance is available before collection authorization.
-  const assignment = await context.request.post(baseUrl + "/api/patients/" + patient + "/collection-assignment", {
-    headers: { Origin: baseUrl, Cookie: adminCookie }, data: { username: TEST_USERS.reception.username, action: "grant" },
-  });
-  expect(assignment.status(), await assignment.text()).toBe(200);
   await page.goto(baseUrl + "/finance");
   const shift = await (await context.request.get(baseUrl + "/api/shifts")).json();
   expect(Object.keys(shift)).toEqual(["open"]);
@@ -118,12 +113,11 @@ it("uploads an external report and denies reception all tested image and clinic-
   const uploaded = page.waitForResponse(r => r.url().endsWith("/documents") && r.request().method() === "POST");
   await page.getByRole("button", { name: "رفع المستند", exact:true }).click();
   const response = await uploaded;
-  console.info("External document upload HTTP", response.status());
   expect(response.status()).toBe(201);
   await page.getByText("رُفع المستند إلى ملف المريض.").waitFor();
   const docs = await db.query("SELECT id FROM patient_documents WHERE patient_id=$1", [patient]);
   expect(docs.rowCount).toBe(1);
-  console.info("Verified stored upload");
+  expect(await page.locator('a[href*="/api/documents/"], img[src*="/api/documents/"], iframe[src*="/api/documents/"]').count()).toBe(0);
   for (const path of ["/api/patients/" + patient, "/api/patients/" + patient + "/photo", "/api/patients/" + patient + "/documents",
     "/api/documents/" + docs.rows[0].id, "/api/payments", "/api/plans", "/api/expenses", "/api/finance/debts", "/api/finance/report", "/api/export"]) {
     const reply = await context.request.get(baseUrl + path, {timeout:10000});
