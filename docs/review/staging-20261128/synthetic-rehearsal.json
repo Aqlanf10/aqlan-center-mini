@@ -1,0 +1,141 @@
+{
+  "scope": "Synthetic data only, local PostgreSQL and built Chromium. See the pull request for hosted checks on the final commit.",
+  "publishedStagingCommit": "cd638a0b29b37d6e974d8634c1eb16c7309c9849",
+  "schemaRehearsal": {
+    "runtimeCommit": "ceaa337bd34647a2ecf6eb6a641b9bad5671ab97",
+    "postgres": "18.7",
+    "applicationRollback": {
+      "preserved": [
+        "patients",
+        "patient_documents",
+        "ortho_cases",
+        "services",
+        "invoices",
+        "invoice_items",
+        "visits",
+        "lab_orders",
+        "payments",
+        "hr_payroll_runs",
+        "hr_payroll_items",
+        "hr_payroll_disbursements",
+        "hr_payroll_disbursement_parts",
+        "expenses",
+        "payables"
+      ],
+      "oldRead": true,
+      "oldWrite": true,
+      "registryUnchanged": true,
+      "oldVerifierUnknown": [
+        "0140",
+        "0143"
+      ]
+    },
+    "freshRestoreOfCandidateArchive": {
+      "verification": {
+        "criticalProbeOk": true,
+        "migrationConsistent": true,
+        "tablesCount": 137
+      },
+      "documents": 3,
+      "statements": 38
+    },
+    "freshRestoreOfPublishedArchive": {
+      "verification": {
+        "criticalProbeOk": true,
+        "migrationConsistent": true,
+        "tablesCount": 137
+      },
+      "documents": 1,
+      "statements": 31
+    },
+    "unregisteredColumnCollision": {
+      "registryUnchanged": true,
+      "legacyDataUnchanged": true,
+      "atomic": true,
+      "observed": {
+        "workspace": false,
+        "revisions": false,
+        "parent": true,
+        "rates": false
+      }
+    }
+  },
+  "builtFinanceRehearsal": {
+    "financeCommits": [
+      "54eb237778c3f00ab508f77a6329a163199ac776",
+      "7c56c16b4c13e05ee3e4ed6f3f86c4956922367f",
+      "e3965fc256db7439b84df536c7ce07af1144f02b"
+    ],
+    "settings": {
+      "entry": "/settings",
+      "loaded": "http://127.0.0.1:43811/settings/material-rates",
+      "changes": [
+        {
+          "service": 37,
+          "rateBp": 2000,
+          "revision": "7"
+        },
+        {
+          "service": 37,
+          "rateBp": 0,
+          "revision": "8"
+        },
+        {
+          "service": 37,
+          "rateBp": null,
+          "revision": "9"
+        }
+      ],
+      "reloaded": "inheritance"
+    },
+    "paymentFlow": {
+      "build": "m2nKv8Zlh-AWlqefrX70b",
+      "receipt": {
+        "month": "2026-11",
+        "invoice": 1,
+        "receipt": 1,
+        "total": 13000,
+        "zone": "Asia/Aden"
+      },
+      "initialDraft": 4360,
+      "firstVoucher": 1,
+      "paid": 4360,
+      "outstanding": 0,
+      "nextDraftBeforeNewInvoice": 0,
+      "newReceipt": {
+        "month": "2026-12",
+        "invoice": 2,
+        "receipt": 2,
+        "total": 13000,
+        "zone": "Asia/Aden"
+      },
+      "exemptService": 38,
+      "newDraft": 5000,
+      "oldPaidVoucherPreserved": 4360
+    },
+    "samePaidVoucherBeforeCorrection": {
+      "mode": "red",
+      "from": "2026-11-01",
+      "to": "2026-11-28",
+      "net": 4360,
+      "displayedPaid": 0,
+      "displayedDue": 4360,
+      "balance": 4360,
+      "payActionCount": 1,
+      "currentPayrollPaid": 4360,
+      "subsequentDraft": 5000
+    },
+    "samePaidVoucherAfterCorrection": {
+      "mode": "green",
+      "from": "2026-11-01",
+      "to": "2026-11-28",
+      "net": 4360,
+      "displayedPaid": 4360,
+      "displayedDue": 0,
+      "balance": 0,
+      "payActionCount": 0,
+      "currentPayrollPaid": 4360,
+      "subsequentDraft": 5000
+    }
+  }
+}

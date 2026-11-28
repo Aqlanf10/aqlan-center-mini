@@ -25,3 +25,13 @@
 ## الترقيم المؤجّل
 
 نُقلت مكونات الحجز المنفصلة القابلة للاختبار من مراجعة #615 و`1db914425`. بقي إصدار الأرقام وإعدادات المالك في وضع الاستينج المنشور. لم يثبت المرشح `02807c364` حفظ الإعداد بحساب المالك الموقّع. في بروفة فقد قاعدة اصطناعية، انتهت النسخة عند `P-07000` ثم صُرف `P-07001` واستُهلك الرقم التالي. بعد الاستعادة أعاد الكاتب القديم إصدار الرقمين. يتوقف التفعيل على ربط حساب المالك، وحفظ حدّ الإصدار خارج نطاق فقد القاعدة، ومنع الكتّاب القدامى من الإصدار بعد الاستعادة. هذه أرقام بروفة فقط.
+
+## تكرار الفحوص
+
+اضبط بيئة الاختبار المعزولة كما في [عقد بيئة المشروع](ENVIRONMENT_CI_PARITY.md). تستخدم فحوص المتصفح بناء الإنتاج وChromium وحسابات الاختبار الحقيقية. [نتائج بروفة الترقية والصرف والاستعادة](review/staging-20261128/synthetic-rehearsal.json)
+
+```sh
+npm run test:postgres -- __tests__/postgres/service-material-payroll.test.ts __tests__/postgres/hr-composed-backup.test.ts
+npm run build
+npm run test:security-http -- __tests__/security-http/ortho-workspace-case-switch-ui.test.ts __tests__/security-http/ortho-case-media-permissions.test.ts __tests__/security-http/reception-account-journey.test.ts __tests__/security-http/patient-lab-query-http.test.ts
+```
