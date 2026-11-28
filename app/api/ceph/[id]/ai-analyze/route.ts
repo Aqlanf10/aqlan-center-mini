@@ -8,7 +8,7 @@ import {
   computeAll, generateCephExpertDiagnosis, suggestLandmarks,
   type LandmarkCode, type Pt,
 } from "@/lib/ceph";
-import { aiChat, getAiSettings } from "@/lib/ai";
+import { getAiSettings } from "@/lib/ai";
 import { requireSession } from "@/lib/session";
 import { canAccessPatient } from "@/lib/patient-access";
 
@@ -146,7 +146,9 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
 - الأنسجة الرخوة والبروفايل: ${expert.aestheticProfile.summaryAr}
 - العمر: ${age != null ? `${age} سنة` : "غير مسجل"} | الجنس: ${gender === "male" ? "ذكر" : gender === "female" ? "أنثى" : "غير محدد"}`;
 
-          const res = await aiChat({
+          // Preserve the single-provider clinical boundary and use its actual protocol.
+          const { executeAiChatWithDefault } = await import("@/lib/ai-providers/registry");
+          const res = await executeAiChatWithDefault({
             messages: [
               {
                 role: "system",
@@ -157,7 +159,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
             ],
             maxTokens: 500,
             temperature: 0.2,
-          }, aiSettings);
+          });
 
           if (res.ok && res.content.trim()) {
             aiEnhancedText = res.content.trim();
