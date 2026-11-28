@@ -163,7 +163,7 @@ it("applies the two settings independently to an employee's existing session whi
     expect((await collector.page.request.get(baseUrl + "/print/receipt/" + otherReceipt.id)).status()).toBe(404);
     await changeSettings(false, false);
     expect(await printFromOpenTab()).toBe(403);
-    await printed.getByRole("alert").waitFor();
+    await printed.getByRole("alert").filter({ hasText: "صلاحية طباعة سندات القبض" }).waitFor();
     expect(await printed.locator("body").getAttribute("data-print-calls")).toBe("1");
     await printed.close();
     expect((await collector.page.request.get(receiptUrl)).status()).toBe(404);
