@@ -58,6 +58,7 @@ export async function readServiceMaterialHistory(runner: Reader) {
       return null;
     },
     services, previouslyApplied: states[0].applied,
+    cutoverIso: commissionTimestampIso(switches[0].ts, switches[0].us),
     appliedAt(instant: string): boolean | undefined {
       const at = commissionTimeKey(instant);
       for (let i = states.length - 1; i >= 0; i--) {

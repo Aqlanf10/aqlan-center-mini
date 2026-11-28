@@ -13427,10 +13427,12 @@ export async function commissionReport(
   /** (COMM-DETAIL-1) مجمِّع التفصيل — اختياري؛ لا يغيّر أي رقم من المجاميع. */
   detail?: CommissionDetailCollector,
   queryRunner?: DbClient | DbPool,
+  settlementTiming: "cash" | "payroll-period" = "cash",
 ): Promise<CommissionRow[]> {
   await ensureSchema();
-  if(!queryRunner)return withFinancialReadSnapshot(getPool(),runner=>commissionReport(from,to,detail,runner),pgliteInstance!==null);
+  if(!queryRunner)return withFinancialReadSnapshot(getPool(),runner=>commissionReport(from,to,detail,runner,settlementTiming),pgliteInstance!==null);
   const pool = queryRunner ?? getPool();
+  const materialHistory = await readServiceMaterialHistory(pool);
 
   const [{ rows: doctorRows }, { rows: invoiceRows }, { rows: paidRows }] = await Promise.all([
     pool.query<{ id: number; name: string; commission_percent: string }>(
@@ -13510,9 +13512,15 @@ export async function commissionReport(
          LEFT JOIN hr_payroll_runs hr ON hr.id=hi.run_id
          LEFT JOIN hr_payroll_periods period ON period.id=hr.period_id
         WHERE e.category = 'commission' AND e.party_id IS NOT NULL
-          AND COALESCE(period.end_date,(e.created_at AT TIME ZONE $1)::date) BETWEEN $2::date AND $3::date
+          -- A paid voucher is visible on its cash date. Payroll still credits
+          -- the run it settled, so a late payout cannot consume next month's wage.
+          -- Keep the published attribution of vouchers issued before activation.
+          AND (CASE WHEN $4::timestamptz IS NOT NULL AND e.created_at >= $4::timestamptz
+                    THEN (e.created_at AT TIME ZONE $1)::date
+                    ELSE COALESCE(period.end_date,(e.created_at AT TIME ZONE $1)::date) END)
+              BETWEEN $2::date AND $3::date
         GROUP BY e.party_id, e.currency`,
-      [CLINIC_TIME_ZONE, from, to],
+      [CLINIC_TIME_ZONE, from, to, settlementTiming === "cash" ? materialHistory?.cutoverIso ?? null : null],
     ),
   ]);
 
@@ -13870,7 +13878,6 @@ export async function commissionReport(
    *     يُنسب لفاتورة ولا عمولة عليه.
    */
   const rateTimeline = await materialRateTimeline(pool);
-  const materialHistory = await readServiceMaterialHistory(pool);
   const settings = await readSettings(pool);
   const materialRateApplied = settings["finance.commission_material_rate"] === "on";
   const prospective = new Map<string, MaterialCommissionPart>();

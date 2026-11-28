@@ -259,7 +259,7 @@ export async function calculatePayrollRun(periodId: number | string, currency: C
     const staff = await client.query(`SELECT s.*, s.hire_date::text, s.end_date::text, s.salary_effective_on::text,
       u.party_id AS user_party_id FROM hr_staff s LEFT JOIN users u ON u.id = s.user_id
       ORDER BY s.id FOR SHARE OF s`);
-    const commissions = await commissionReport(period.start_date, period.end_date, undefined, client);
+    const commissions = await commissionReport(period.start_date, period.end_date, undefined, client, "payroll-period");
     let baseTotal = 0, commissionTotal = 0;
     const included: number[] = [], doctors = new Set<number>();
     for (const st of staff.rows) {
@@ -328,7 +328,7 @@ export async function approvePayrollRun(runId: number | string, session: Session
       // protected by the staff lock held above throughout both reads.
       if (doctorId) assertPayTermsUnblocked((await staffResolution(client, staff, run, item.currency)).blockers);
       if (Number(item.commissions_minor) > 0) {
-        const current = (await commissionReport(run.start_date, run.end_date, undefined, client))
+        const current = (await commissionReport(run.start_date, run.end_date, undefined, client, "payroll-period"))
           .find((c) => c.doctorId === partyId && c.currency === item.currency);
         if ((current?.dueMinor ?? 0) < Number(item.commissions_minor)) fail("stale_commission", "تغيّر مستحق كشف الطبيب بعد الاحتساب؛ أعد الاحتساب قبل الاعتماد.");
       }
@@ -427,7 +427,7 @@ async function disburseInTx(client: DbClient, input: ReturnType<typeof normalize
   if (components.commissionMinor > 0) {
     const snapshot = jsonObject(item.pay_terms_snapshot), doctorId = Number(snapshot.doctorPartyId);
     if (!doctorId || !item.commission_payable_id) fail("commission_missing", "التزام العمولة غير مرتبط بمصدره؛ يلزم مراجعة المسير.");
-    const earned = (await commissionReport(run.start_date,run.end_date,undefined,client)).find((c) => c.doctorId===doctorId && c.currency===item.currency);
+    const earned = (await commissionReport(run.start_date,run.end_date,undefined,client,"payroll-period")).find((c) => c.doctorId===doctorId && c.currency===item.currency);
     if (components.commissionMinor > Math.max(0,earned?.dueMinor ?? 0)) fail("doctor_already_paid", "صُرفت العمولة من كشف الطبيب أو تغيّر استحقاقها؛ لا تُصرف ثانيةً من المسير.");
   }
   const rates = ratesFromSettings(await getSettings()), rate = rates[item.currency as Currency] ?? 1;

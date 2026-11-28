@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { assertRealPostgresUrl, dropPublicSchema, stubPostgresEnv } from "./_setup";
+import { clinicDateString } from "../../lib/schedule";
 import type { SessionPayload } from "../../lib/auth";
 const auth = vi.hoisted(() => ({ session: null as SessionPayload | null }));
 vi.mock(import("../../lib/session"), async original => ({ ...(await original()), requireSession: async () => auth.session }));
@@ -70,6 +71,10 @@ describe("effective-dated service consumption in the published payroll pathway",
     expect(await report(f,month(0),"YER")).toMatchObject({netEarnedMinor:4360,materialRateCostMinor:2100,dueMinor:4360});
     const item = await pay(f,month(0),4360);
     expect(await report(f,month(0),"YER")).toMatchObject({paidMinor:4360,dueMinor:0});
+    const today = clinicDateString(new Date(), db.CLINIC_TIME_ZONE);
+    const monthToDate = await db.commissionReport(month(0) + "-01", today);
+    expect(monthToDate.find(r => r.doctorId === f.doctor && r.currency === "YER"))
+      .toMatchObject({ paidMinor: 4_360, dueMinor: 0 });
     expect((await draft(f,month(1),"YER")).item?.commissionsMinor ?? 0).toBe(0);
     const zero=await (await change(f.a,0,a.revision)).json();
     expect(zero.ok).toBe(true);
@@ -81,6 +86,36 @@ describe("effective-dated service consumption in the published payroll pathway",
     expect((await draft(f,month(1),"YER")).item?.commissionsMinor).toBe(5000);
     expect((await query("SELECT paid_minor::int AS paid FROM hr_payroll_items WHERE id=$1",[item])).rows).toEqual([{paid:4360}]);
     expect((await (await GET()).json()).rates.find((r:{serviceId:number})=>r.serviceId===f.a)).toMatchObject({rateBp:0,revision:zero.revision});
+  });
+
+  it("shows a late payout only from its cash date and keeps it credited to the run it settled", async () => {
+    const f = await clinicFixture();
+    const oldMonth = month(-1), oldTime = oldMonth + "-10T09:00:00Z";
+    const oldInvoice = await createInvoice(f, "YER", oldTime, [[f.a, 10000]], 2000);
+    await receipt(f, oldInvoice, 10000, oldTime);
+    await activate();
+    auth.session = f.session;
+    await pay(f, oldMonth, 1200);
+    expect(await report(f, oldMonth, "YER")).toMatchObject({ netEarnedMinor: 1200, paidMinor: 0, dueMinor: 1200 });
+
+    const today = clinicDateString(new Date(), db.CLINIC_TIME_ZONE);
+    const dayBefore = new Date(today + "T00:00:00Z");
+    dayBefore.setUTCDate(dayBefore.getUTCDate() - 1);
+    const ledger = async (end: string) => (await db.commissionReport("1970-01-01", end))
+      .find(row => row.doctorId === f.doctor && row.currency === "YER");
+    expect(await ledger(dayBefore.toISOString().slice(0, 10))).toMatchObject({ paidMinor: 0, dueMinor: 1200 });
+    expect(await ledger(today)).toMatchObject({ paidMinor: 1200, dueMinor: 0 });
+
+    await change(f.a, 2000, null);
+    await change(f.b, 1000, null);
+    const at = await now();
+    const newInvoice = await createInvoice(f, "YER", at, [[f.a, 8000], [f.b, 5000]]);
+    await receipt(f, newInvoice, 13000, at);
+    expect(await ledger(today)).toMatchObject({ paidMinor: 1200, dueMinor: 4360 });
+    expect(await report(f, month(0), "YER")).toMatchObject({ netEarnedMinor: 4360, paidMinor: 1200 });
+    expect((await draft(f, month(0), "YER")).item?.commissionsMinor).toBe(4360);
+    await pay(f, month(0), 4360);
+    expect(await ledger(today)).toMatchObject({ paidMinor: 5560, dueMinor: 0 });
   });
 
   it("keeps a one-minor-unit commission when a rate edit separates two half receipts with consumption off", async () => {
