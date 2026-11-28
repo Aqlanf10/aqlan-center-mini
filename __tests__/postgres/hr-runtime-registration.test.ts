@@ -34,7 +34,11 @@ afterAll(async () => {
   }
 });
 it('runtime registers exact additive contracts without fabricating facts, receipts, or old migration ownership', async () => {
-  const approved = (await loadMigrationFiles()).find(file => file.version === "0064")!;
+  const files = await loadMigrationFiles();
+  const approved = files.find(file => file.version === "0064")!;
+  const workspace = files.find(file => file.version === "0140")!;
+  expect(workspace.checksum).toBe("d06faa7a4790b2604b986bad3dc0aa04089be0080ebf5ea81b190a876f2fa9b7");
+  expect(workspace.sql).toBe(ORTHO_WORKSPACE_SQL);
   expect(approved).toMatchObject({name:"approved_agreement_principal",filename:"0064_approved_agreement_principal.sql",checksum:"aefc040a29c8b887a8eeca073103ce4268a8851b89e0025b406941e48f247655"});
   expect(approved.sql).toBe(APPROVED_AGREEMENT_SQL);
   const registered = (await fixture.source.query('SELECT version,name,checksum,adopted FROM schema_migrations ORDER BY version')).rows;
@@ -48,8 +52,9 @@ it('runtime registers exact additive contracts without fabricating facts, receip
     { version: "0087", name: "agreement_reminder_metadata", checksum: createHash("sha256").update(AGREEMENT_REMINDER_GUARD_SQL).digest("hex") },
     { version: "0089", name: "lab_shade_specification", checksum: createHash("sha256").update(LAB_SHADE_SPECIFICATION_SQL).digest("hex") },
     { version: "0140", name: "ortho_clinical_workspaces", checksum: createHash("sha256").update(ORTHO_WORKSPACE_SQL).digest("hex") },
+    { version: "0143", name: "service_material_rate_history", checksum: "2757bd5c34e573148222d4bfba6346787538ff4ea1479a11fbc14833fd7e9943" },
   ].map(file => ({ version: file.version, name: file.name, checksum: file.checksum, adopted: false })));
-  for (const table of ['hr_effective_streams', 'hr_effective_revisions', 'hr_temporal_write_receipts', 'hr_staff', 'hr_settings', 'inventory_purchase_receipts', 'ortho_clinical_workspaces', 'ortho_clinical_workspace_revisions']) {
+  for (const table of ['hr_effective_streams', 'hr_effective_revisions', 'hr_temporal_write_receipts', 'hr_staff', 'hr_settings', 'inventory_purchase_receipts', 'ortho_clinical_workspaces', 'ortho_clinical_workspace_revisions', 'service_material_rate_history', 'commission_material_switch_history']) {
     expect((await fixture.source.query(`SELECT count(*)::int AS n FROM ${table}`)).rows[0].n, table).toBe(0);
   }
   expect(await applyRuntimeMigrationFiles(fixture.source, bundled)).toEqual([]);

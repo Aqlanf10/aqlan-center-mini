@@ -4,11 +4,11 @@
   "generatedBy": "ensureSchema()",
   "generatedOnServerVersion": "18.7 (Debian 18.7-1.pgdg13+5)",
   "counts": {
-    "tables": 135,
-    "columns": 1727,
-    "constraints": 1995,
-    "indexes": 418,
-    "triggers": 101
+    "tables": 137,
+    "columns": 1736,
+    "constraints": 2008,
+    "indexes": 421,
+    "triggers": 106
   },
   "tables": {
     "agreement_delta_amendments": {
@@ -2881,6 +2881,51 @@
           "events": [
             "DELETE",
             "UPDATE"
+          ]
+        }
+      }
+    },
+    "commission_material_switch_history": {
+      "columns": {
+        "applied": {
+          "type": "bool",
+          "nullable": false
+        },
+        "effective_from": {
+          "type": "timestamptz",
+          "nullable": false
+        },
+        "id": {
+          "type": "int8",
+          "nullable": false
+        }
+      },
+      "primaryKey": [
+        "id"
+      ],
+      "unique": [],
+      "checks": [],
+      "foreignKeys": [],
+      "indexes": {
+        "commission_material_switch_history_pkey": {
+          "columns": [
+            "id"
+          ],
+          "unique": true
+        }
+      },
+      "triggers": {
+        "commission_material_switch_immutable": {
+          "timing": "BEFORE",
+          "events": [
+            "DELETE",
+            "UPDATE"
+          ]
+        },
+        "commission_material_switch_no_truncate": {
+          "timing": "BEFORE",
+          "events": [
+            "TRUNCATE"
           ]
         }
       }
@@ -14280,6 +14325,84 @@
       },
       "triggers": {}
     },
+    "service_material_rate_history": {
+      "columns": {
+        "change_reason": {
+          "type": "text",
+          "nullable": false
+        },
+        "effective_from": {
+          "type": "timestamptz",
+          "nullable": false
+        },
+        "id": {
+          "type": "int8",
+          "nullable": false
+        },
+        "rate_bp": {
+          "type": "int4",
+          "nullable": true
+        },
+        "recorded_by": {
+          "type": "text",
+          "nullable": false
+        },
+        "service_id": {
+          "type": "int4",
+          "nullable": false
+        }
+      },
+      "primaryKey": [
+        "id"
+      ],
+      "unique": [],
+      "checks": [
+        "service_material_rate_history_change_reason_check",
+        "service_material_rate_history_rate_bp_check"
+      ],
+      "foreignKeys": [
+        {
+          "columns": [
+            "service_id"
+          ],
+          "refTable": "services",
+          "refColumns": [
+            "id"
+          ]
+        }
+      ],
+      "indexes": {
+        "service_material_rate_history_lookup_idx": {
+          "columns": [
+            "service_id",
+            "effective_from",
+            "id"
+          ],
+          "unique": false
+        },
+        "service_material_rate_history_pkey": {
+          "columns": [
+            "id"
+          ],
+          "unique": true
+        }
+      },
+      "triggers": {
+        "service_material_rate_immutable": {
+          "timing": "BEFORE",
+          "events": [
+            "DELETE",
+            "UPDATE"
+          ]
+        },
+        "service_material_rate_no_truncate": {
+          "timing": "BEFORE",
+          "events": [
+            "TRUNCATE"
+          ]
+        }
+      }
+    },
     "service_materials": {
       "columns": {
         "created_at": {
@@ -14467,7 +14590,16 @@
           "unique": true
         }
       },
-      "triggers": {}
+      "triggers": {
+        "commission_material_switch_revision": {
+          "timing": "AFTER",
+          "events": [
+            "INSERT",
+            "DELETE",
+            "UPDATE"
+          ]
+        }
+      }
     },
     "staff_login_limits": {
       "columns": {
