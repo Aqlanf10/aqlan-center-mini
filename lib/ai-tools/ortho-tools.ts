@@ -112,7 +112,7 @@ export async function getCephalometricSummary(
     return { success: false, textSummary: "🔒 ليس لديك صلاحية للوصول إلى التحليل السيفالومتري." };
   }
   const patientId = Number(params.patientId);
-  if (!patientId || patientId <= 0) {
+  if (!Number.isSafeInteger(patientId) || patientId <= 0) {
     return { success: false, textSummary: "رقم المريض غير صالح." };
   }
 
@@ -185,7 +185,13 @@ ${findings.wits != null ? `• **قياس WITS:** ${findings.wits} مم` : ""}`;
         { label: "عرض التحليل السيفالومتري الكامل", href: `/patients/${patientId}/ceph`, actionType: "navigate" },
       ],
       patientIdAccessed: patientId,
-      data: latest,
+      // A summary tool must not return the full study (including future fields).
+      // Keep raw images, landmarks, notes and metadata in the clinical workspace.
+      data: {
+        status: latest.status,
+        phase: latest.phase,
+        findings: { anb: findings.anb, fma: findings.fma, wits: findings.wits },
+      },
     };
   } catch {
     return {
