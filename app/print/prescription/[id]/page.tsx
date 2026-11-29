@@ -1,3 +1,4 @@
+import { staffActionVisible } from "@/lib/staff-access-types";
 import { staffActionAllowed } from "@/lib/staff-action-access";
 import { PrintMetadata } from "@/components/PrintDocument";
 import { notFound } from "next/navigation";
@@ -91,7 +92,7 @@ export default async function PrescriptionPrintPage({
         </PrintMetadata>
 
         {/* تنبيه الحساسية والأمراض المزمنة */}
-        {patient.medicalAlert ? (
+        {staffActionVisible(session, "clinical.vitals.view", true) && patient.medicalAlert ? (
           <div style={{
             border: "1px solid #b91c1c",
             backgroundColor: "#fef2f2",

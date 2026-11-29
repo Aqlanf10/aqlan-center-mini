@@ -6,7 +6,7 @@ const mocks = vi.hoisted(() => ({
   history: vi.fn(), vitals: vi.fn(), settings: vi.fn(),
   save: vi.fn(), recordVitals: vi.fn(), audit: vi.fn(),
 }));
-vi.mock("@/lib/session", () => ({ requireSession: mocks.session }));
+vi.mock("@/lib/session", () => ({ requireSession: mocks.session, revalidateSessionInTransaction: mocks.session }));
 vi.mock("@/lib/patient-access", () => ({ canAccessPatient: mocks.access }));
 vi.mock("@/lib/db", () => ({
   CLINIC_TIME_ZONE: "Asia/Aden",
@@ -14,6 +14,8 @@ vi.mock("@/lib/db", () => ({
   listMedicalHistory: mocks.history,
   listVitals: mocks.vitals,
   recordAudit: mocks.audit,
+  insertAuditRow: mocks.audit,
+  getPool: () => ({connect: async () => ({query: async () => ({rows: [{medical_alert: null}]}), release() {}})}),
   saveMedicalHistory: mocks.save,
   recordVitals: mocks.recordVitals,
 }));

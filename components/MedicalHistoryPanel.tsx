@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, useRef } from "react";
 import {
   ASA_CLASSES, ASA_LABEL, HISTORY_QUESTIONS, SEVERITY_LABEL,
   type Allergy, type Answer, type AsaClass, type DerivedAlert, type Medication, type Severity,
@@ -34,6 +34,7 @@ interface VitalsRecord {
 }
 
 interface Payload {
+  canRecord: boolean;
   latest: HistoryRecord | null;
   versions: { id: number; recordedAt: string; recordedBy: string }[];
   alerts: DerivedAlert[];
@@ -71,17 +72,17 @@ export function MedicalHistoryPanel({ patientId }: { patientId: number }) {
     <section className="rounded-2xl border border-slate-200 bg-white p-4" aria-label="التاريخ الطبي">
       <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
         <h3 className="text-xs font-extrabold text-navy-900">التاريخ الطبي</h3>
-        <button type="button" onClick={() => setEditing(true)}
+        {data.canRecord && <button type="button" onClick={() => setEditing(true)}
           className="rounded-xl bg-navy-800 px-3 py-1.5 text-xs font-extrabold text-white">
           {latest ? "تحديث التاريخ الطبي" : "+ تعبئة الاستبيان الطبي"}
-        </button>
+        </button>}
       </div>
 
       {review.due ? (
         <p className="mb-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-bold text-amber-900">
           {latest
             ? `مضى أكثر من ${review.months} أشهر على آخر تحديث (${dateText(latest.recordedAt)}) — راجع التاريخ الطبي مع المريض.`
-            : "لا يوجد استبيان طبي لهذا المريض بعد — عبّئه قبل أي إجراء."}
+            : data.canRecord ? "لا يوجد استبيان طبي لهذا المريض بعد — عبّئه قبل أي إجراء." : "لا يوجد استبيان طبي مسجل لهذا المريض."}
         </p>
       ) : null}
 
@@ -118,7 +119,7 @@ export function MedicalHistoryPanel({ patientId }: { patientId: number }) {
         </p>
       ) : null}
 
-      {editing ? (
+      {editing && data.canRecord ? (
         <HistoryForm patientId={patientId} initial={latest}
           onClose={() => setEditing(false)}
           onSaved={() => { setEditing(false); void load(); }} />
@@ -143,16 +144,18 @@ function HistoryForm({ patientId, initial, onClose, onSaved }: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const requestKey = useRef<string | null>(null);
   async function save() {
+    requestKey.current ??= crypto.randomUUID();
     setBusy(true); setError(null);
     try {
       const response = await fetch(`/api/patients/${patientId}/medical-history`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ answers, allergies, medications, asaClass: asaClass || null, bloodGroup: bloodGroup || null, notes, patientConfirmed: confirmed }),
+        body: JSON.stringify({ requestKey: requestKey.current, answers, allergies, medications, asaClass: asaClass || null, bloodGroup: bloodGroup || null, notes, patientConfirmed: confirmed }),
       });
       const payload = await response.json().catch(() => ({}));
-      if (!response.ok) { setError(payload.message ?? "تعذّر الحفظ."); return; }
+      if (!response.ok) { if (response.status < 500) requestKey.current = null; setError(payload.message ?? "تعذّر الحفظ."); return; }
       onSaved();
     } finally {
       setBusy(false);

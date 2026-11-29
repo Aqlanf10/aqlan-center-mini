@@ -8,6 +8,7 @@
  * 3. الاستعلام الشامل عن أسعار وخدمات المركز الرسمية (get_service_pricing)
  */
 
+import { staffActionVisible } from "../staff-access-types";
 import { getPatient, searchPatients, getSettings } from "../db";
 import { canAccessPatient } from "../patient-access";
 import { evaluatePrescriptionSafety, type DrugInput } from "../medication-safety";
@@ -165,6 +166,10 @@ export async function recommendPrescriptionAction(
   },
   context: AiToolContext,
 ): Promise<ToolExecutionResult> {
+  if (context.isDbConnected && (params.patientId || params.patientName || context.currentPatientId || context.currentPatientName)
+    && !staffActionVisible(context, "clinical.vitals.view", true)) {
+    return { success: false, textSummary: "لا تتوفر صلاحية استخدام التنبيه الطبي لهذا المريض." };
+  }
   let patientName = params.patientName || context.currentPatientName || "المريض";
   let medicalAlert: string | null = params.medicalAlert || null;
   let patientId = params.patientId;

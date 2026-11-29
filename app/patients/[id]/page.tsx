@@ -239,6 +239,11 @@ function PatientFileWorkspace({ id, checkoutVisitRequest }: { id: string; checko
   const advancedTab = tab === "treatment" && treatmentSubTab === "ortho" && orthoQuery?.getAll("orthoTab").length === 1
     ? ORTHO_WORKSPACE_TABS.find(item => item.id !== "sessions" && item.id !== "analysis" && item.id === orthoQuery.get("orthoTab"))?.id
     : undefined;
+  const showVitals = staffActionVisible(session, "clinical.vitals.view", true);
+  const mayEditAlert = showVitals && staffActionVisible(session, "clinical.vitals.record", true);
+  // This modal edits the combined alert field. Journal-only grants use the scoped staff form.
+  const mayRecordVitals = mayEditAlert && (admin || session?.permissions?.canEditPatient === true);
+  const showMedicalHistory = staffActionVisible(session, "clinical.medical-history.view", true);
   const canViewPrescriptionHistory = canShowPrescriptionHistory(session?.role) && staffActionVisible(session, "clinical.prescriptions.view", true);
   const canIssuePrescription = canShowPrescriptionHistory(session?.role) && staffActionVisible(session, "clinical.prescriptions.issue", true);
   const prescriptionHistory = usePatientPrescriptionHistory(
@@ -596,7 +601,7 @@ function PatientFileWorkspace({ id, checkoutVisitRequest }: { id: string; checko
   const age = patient.birthDate ? ageFromBirthDate(patient.birthDate, today) : ageFromBirthYear(patient.birthYear, today);
   const primaryPlan = summary?.activePlans[0] ?? null;
 
-  const parsedAlerts = parseMedicalAlerts(patient.medicalAlert);
+  const parsedAlerts = parseMedicalAlerts(showVitals ? patient.medicalAlert : null);
   const vitals = parsedAlerts.vitals;
   const bpRisk = getBloodPressureRisk(vitals?.bpSystolic, vitals?.bpDiastolic);
 
@@ -654,7 +659,7 @@ function PatientFileWorkspace({ id, checkoutVisitRequest }: { id: string; checko
   const DetailsHeading = compactWorkspace ? "h2" : "h1";
 
   // Clinical warnings remain visible independently of the optional details disclosure.
-  const medicalAlertBanner = patient.medicalAlert ? (
+  const medicalAlertBanner = showVitals && patient.medicalAlert ? (
           <div data-testid="patient-medical-alert-banner" className="mt-3 min-w-0 break-words [overflow-wrap:anywhere] rounded-xl border border-red-300 bg-red-50 p-2.5 text-xs font-bold text-red-800 shadow-xs">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
@@ -681,7 +686,7 @@ function PatientFileWorkspace({ id, checkoutVisitRequest }: { id: string; checko
 
               <button
                 type="button"
-                onClick={() => setShowVitalsModal(true)}
+                disabled={!mayRecordVitals} onClick={() => setShowVitalsModal(true)}
                 className="rounded-lg bg-red-100 px-2.5 py-1 text-[11px] font-bold text-red-800 hover:bg-red-200 transition-colors"
               >
                 ✏️ تعديل التنبيهات
@@ -735,9 +740,9 @@ function PatientFileWorkspace({ id, checkoutVisitRequest }: { id: string; checko
         ) : undefined}
         safety={compactWorkspace ? <>
           <PatientFlagChips flags={patient.flags} />
-          {!vitals ? <span className="text-[11px] text-slate-500">العلامات الحيوية في تنبيه الملف: غير مسجلة</span> : null}
+          {showVitals && !vitals ? <span className="text-[11px] text-slate-500">العلامات الحيوية في تنبيه الملف: غير مسجلة</span> : null}
           {vitals?.bpSystolic && vitals.bpDiastolic && bpRisk.category !== "normal" && bpRisk.category !== "unknown" ? (
-            <button type="button" onClick={() => setShowVitalsModal(true)} data-testid="patient-compact-pressure-alert"
+            <button type="button" disabled={!mayRecordVitals} onClick={() => setShowVitalsModal(true)} data-testid="patient-compact-pressure-alert"
               className={`rounded-lg border px-2 py-1 font-bold ${bpRisk.category === "elevated"
                 ? "border-yellow-200 bg-yellow-50 text-yellow-800"
                 : bpRisk.category === "stage1" ? "border-amber-200 bg-amber-50 text-amber-800"
@@ -903,7 +908,7 @@ function PatientFileWorkspace({ id, checkoutVisitRequest }: { id: string; checko
             {/* زر فتح محطة العلامات الحيوية */}
             <button
               type="button"
-              onClick={() => setShowVitalsModal(true)}
+              disabled={!mayRecordVitals} onClick={() => setShowVitalsModal(true)}
               className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800 hover:bg-emerald-100 transition-colors flex items-center gap-1.5 shadow-xs"
               title="تسجيل وتحديث العلامات الحيوية وفصيلة الدم وضغط الدم"
             >
@@ -993,13 +998,13 @@ function PatientFileWorkspace({ id, checkoutVisitRequest }: { id: string; checko
         </div>
 
         {/* شريط المؤشرات الحيوية السريعة (Vital Signs Quick Strip) */}
-        <div className="mt-3.5 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3">
+        {showVitals && <div className="mt-3.5 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3">
           {vitals ? (
             <>
               {vitals.bpSystolic && vitals.bpDiastolic ? (
                 <button
                   type="button"
-                  onClick={() => setShowVitalsModal(true)}
+                  disabled={!mayRecordVitals} onClick={() => setShowVitalsModal(true)}
                   className={`flex items-center gap-1.5 rounded-xl border px-3 py-1 text-xs font-black shadow-xs transition-transform hover:scale-105 ${
                     bpRisk.category === "normal"
                       ? "border-emerald-200 bg-emerald-50 text-emerald-800"
@@ -1020,7 +1025,7 @@ function PatientFileWorkspace({ id, checkoutVisitRequest }: { id: string; checko
               {vitals.bloodGroup ? (
                 <button
                   type="button"
-                  onClick={() => setShowVitalsModal(true)}
+                  disabled={!mayRecordVitals} onClick={() => setShowVitalsModal(true)}
                   className="flex items-center gap-1 rounded-xl border border-rose-200 bg-rose-50 px-2.5 py-1 text-xs font-black text-rose-800 shadow-xs hover:bg-rose-100"
                   title="فصيلة دم المريض"
                 >
@@ -1032,7 +1037,7 @@ function PatientFileWorkspace({ id, checkoutVisitRequest }: { id: string; checko
               {vitals.pulse ? (
                 <button
                   type="button"
-                  onClick={() => setShowVitalsModal(true)}
+                  disabled={!mayRecordVitals} onClick={() => setShowVitalsModal(true)}
                   className="flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-bold text-slate-700 hover:bg-slate-100"
                 >
                   <span>❤️</span>
@@ -1043,7 +1048,7 @@ function PatientFileWorkspace({ id, checkoutVisitRequest }: { id: string; checko
               {vitals.bloodSugar ? (
                 <button
                   type="button"
-                  onClick={() => setShowVitalsModal(true)}
+                  disabled={!mayRecordVitals} onClick={() => setShowVitalsModal(true)}
                   className="flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-bold text-slate-700 hover:bg-slate-100"
                 >
                   <span>💉</span>
@@ -1054,14 +1059,14 @@ function PatientFileWorkspace({ id, checkoutVisitRequest }: { id: string; checko
           ) : (
             <button
               type="button"
-              onClick={() => setShowVitalsModal(true)}
+              disabled={!mayRecordVitals} onClick={() => setShowVitalsModal(true)}
               className="flex items-center gap-1.5 rounded-xl border border-dashed border-emerald-300 bg-emerald-50/50 px-3 py-1 text-xs font-bold text-emerald-800 hover:bg-emerald-100 transition-colors"
             >
               <span>🩺</span>
               <span>+ تسجيل العلامات الحيوية وفصيلة الدم</span>
             </button>
           )}
-        </div>
+        </div>}
 
         {/* التنبيه الطبي وشارات السلامة السريرية */}
         {!compactWorkspace ? medicalAlertBanner : null}
@@ -1100,6 +1105,7 @@ function PatientFileWorkspace({ id, checkoutVisitRequest }: { id: string; checko
 
       {editing ? (
         <PatientEditor
+          mayEditAlert={mayEditAlert}
           patient={patient}
           onSaved={(medicalAlert) => {
             if (!confirmPatientAlert(medicalAlert)) return;
@@ -1194,7 +1200,7 @@ function PatientFileWorkspace({ id, checkoutVisitRequest }: { id: string; checko
         retainedSummary ? (
           <div className="space-y-4" hidden={!summary} inert={!summary}>
           {/* (PAT-2) التاريخ الطبي المنظَّم — ليس للأدوار المالية (الخادم يرفضه لهم أصلًا). */}
-          {!isRestrictedRole(session?.role) ? <MedicalHistoryPanel patientId={patient.id} /> : null}
+          {!isRestrictedRole(session?.role) && showMedicalHistory ? <MedicalHistoryPanel patientId={patient.id} /> : null}
           {/* (PAT-3) الأعلام والبريد والقناة المفضّلة وموافقات التواصل. */}
           {!isRestrictedRole(session?.role) ? (
             <PatientContactPanel
@@ -1550,7 +1556,7 @@ function PatientFileWorkspace({ id, checkoutVisitRequest }: { id: string; checko
           patientId={file.patient.id}
           patientName={file.patient.fullName}
           currentMedicalAlert={file.patient.medicalAlert}
-          isOpen={showVitalsModal}
+          isOpen={mayRecordVitals && showVitalsModal}
           onClose={() => setShowVitalsModal(false)}
           onSaved={(newAlert) => {
             if (!confirmPatientAlert(newAlert)) return;
@@ -1738,10 +1744,12 @@ function PatientFileWorkspace({ id, checkoutVisitRequest }: { id: string; checko
 
 function PatientEditor({
   patient,
+  mayEditAlert,
   onSaved,
   onError,
 }: {
   patient: Patient;
+  mayEditAlert: boolean;
   onSaved: (medicalAlert: string | null) => void;
   onError: (message: string | null) => void;
 }) {
@@ -1791,7 +1799,7 @@ function PatientEditor({
       const response = await fetch(`/api/patients/${patient.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(form),
+        body: JSON.stringify({ ...form, medicalAlert: mayEditAlert ? form.medicalAlert : undefined }),
       });
       const payload = await response.json().catch(() => null);
       if (!response.ok) {
@@ -1912,7 +1920,7 @@ function PatientEditor({
         <input value={form.address} onChange={(e) => set("address", e.target.value)} className={inputClass} />
       </Field>
 
-      <Field label="تنبيه طبي (حساسية بنج، أمراض مزمنة، أدوية سيولة)">
+      {mayEditAlert && <Field label="تنبيه طبي (حساسية بنج، أمراض مزمنة، أدوية سيولة)">
         <input
           value={form.medicalAlert}
           onChange={(e) => set("medicalAlert", e.target.value)}
@@ -1944,7 +1952,7 @@ function PatientEditor({
             );
           })}
         </div>
-      </Field>
+      </Field>}
 
       <Field label="ملاحظات عامة">
         <textarea

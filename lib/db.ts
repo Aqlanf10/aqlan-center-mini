@@ -27917,9 +27917,9 @@ const toMedicalHistory = (row: MedicalHistoryRow): MedicalHistoryRecord => ({
 });
 
 /** نسخةٌ جديدة من التاريخ الطبي — لا يُعدَّل ما قبلها. null إن لم يوجد المريض. */
-export async function saveMedicalHistory(patientId: number, input: MedicalHistoryInput, recordedBy: string): Promise<MedicalHistoryRecord | null> {
-  await ensureSchema();
-  const { rows } = await getPool().query<MedicalHistoryRow>(
+export async function saveMedicalHistory(patientId: number, input: MedicalHistoryInput, recordedBy: string, runner?: DbClient): Promise<MedicalHistoryRecord | null> {
+  if (!runner) await ensureSchema();
+  const { rows } = await (runner ?? getPool()).query<MedicalHistoryRow>(
     `INSERT INTO patient_medical_history
        (patient_id, answers, allergies, medications, asa_class, blood_group, notes, patient_confirmed, recorded_by)
      SELECT $1, $2::jsonb, $3::jsonb, $4::jsonb, $5::text, $6::text, $7::text, $8, $9
@@ -27967,18 +27967,16 @@ const toVitals = (row: VitalsRow): VitalsRecord => ({
 /** قراءة علاماتٍ حيوية — تُربط بزيارة المريض المفتوحة اليوم إن وُجدت. */
 export async function recordVitals(
   patientId: number, input: VitalsInput, recordedBy: string,
-  options: { recordedDate?: string; medicalAlert?: string | null } = {},
+  options: { recordedDate?: string; medicalAlert?: string | null } = {}, runner?: DbClient,
 ): Promise<VitalsRecord | null> {
-  await ensureSchema();
-  const client = await getPool().connect();
-  try {
-    await client.query("BEGIN");
-    const patient = await client.query("SELECT id FROM patients WHERE id = $1 FOR UPDATE", [patientId]);
-    if (!patient.rowCount) {
-      await client.query("ROLLBACK");
-      return null;
-    }
-    const { rows } = await client.query<VitalsRow>(
+  if (!runner) {
+    await ensureSchema();
+    return withTransaction(getPool(), client => recordVitals(patientId, input, recordedBy, options, client));
+  }
+  const client = runner;
+  const patient = await client.query("SELECT id FROM patients WHERE id = $1 FOR UPDATE", [patientId]);
+  if (!patient.rowCount) return null;
+  const { rows } = await client.query<VitalsRow>(
     `INSERT INTO patient_vitals
        (patient_id, visit_id, bp_systolic, bp_diastolic, pulse, temperature, spo2, glucose, weight_kg, recorded_by, recorded_at)
      SELECT $1,
@@ -27991,17 +27989,19 @@ export async function recordVitals(
     [patientId, input.bpSystolic, input.bpDiastolic, input.pulse, input.temperature, input.spo2, input.glucose,
       input.weightKg, recordedBy, CLINIC_TIME_ZONE, options.recordedDate ?? null],
     );
-    if (options.medicalAlert !== undefined) {
-      await client.query("UPDATE patients SET medical_alert = $2 WHERE id = $1", [patientId, options.medicalAlert]);
-    }
-    await client.query("COMMIT");
-    return toVitals(rows[0]);
-  } catch (error) {
-    await client.query("ROLLBACK");
-    throw error;
-  } finally {
-    client.release();
+  if (options.medicalAlert !== undefined) {
+    await client.query("UPDATE patients SET medical_alert = $2 WHERE id = $1", [patientId, options.medicalAlert]);
   }
+  return toVitals(rows[0]);
+}
+
+export async function getMedicalRecordForReplay(client: DbClient, kind: "medical-history" | "vitals", patientId: number, id: number) {
+  if (kind === "medical-history") {
+    const {rows} = await client.query<MedicalHistoryRow>("SELECT * FROM patient_medical_history WHERE patient_id=$1 AND id=$2", [patientId, id]);
+    return rows[0] ? toMedicalHistory(rows[0]) : null;
+  }
+  const {rows} = await client.query<VitalsRow>("SELECT * FROM patient_vitals WHERE patient_id=$1 AND id=$2", [patientId, id]);
+  return rows[0] ? toVitals(rows[0]) : null;
 }
 
 export async function listVitals(patientId: number, limit = 10): Promise<VitalsRecord[]> {

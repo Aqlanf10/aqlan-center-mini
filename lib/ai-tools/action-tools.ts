@@ -1,3 +1,4 @@
+import { staffActionVisible } from "../staff-access-types";
 import type { DbClient } from "../db";
 import { requireSession } from "../session";
 import { refuseStaffAccess } from "../staff-access-error";
@@ -536,6 +537,9 @@ export async function addPatientMedicalAlertAction(
   },
   context: AiToolContext,
 ): Promise<ToolExecutionResult> {
+  if (!staffActionVisible(context, "clinical.vitals.view", true) || !staffActionVisible(context, "clinical.vitals.record", true)) {
+    return { success: false, textSummary: "لا تتوفر صلاحية استخدام التنبيه الطبي لهذا المريض." };
+  }
   const alertText = (params.medicalAlert || "").trim();
   if (!alertText) {
     return { success: false, textSummary: "يرجى كتابة نص التنبيه الطبي أو الحساسية." };

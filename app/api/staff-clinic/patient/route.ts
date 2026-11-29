@@ -38,7 +38,7 @@ export async function GET(request: Request) {
   const section = rawView as ClinicSection;
   const desk = legacyClinicDesk(session.role);
   const legacy = section === "identity" ? desk || session.role === "accountant" || session.role === "cashier"
-    : ["chart", "prescriptions"].includes(section) ? clinician(session.role)
+    : ["chart", "prescriptions", "history", "vitals"].includes(section) ? clinician(session.role)
     : section === "lab" || section === "arrive" ? desk : false;
   try {
     return await withTransaction(getPool(), async client => {

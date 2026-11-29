@@ -23,6 +23,7 @@ import { validatePatient, type PatientInput } from "@/lib/patient";
 import { isPreferredChannel, normalizePatientEmail, normalizePatientFlags, parseFlagList } from "@/lib/patient-identity";
 import { isAdmin } from "@/lib/roles";
 import { clinicDateString } from "@/lib/schedule";
+import { staffActionVisible } from "@/lib/staff-access-types";
 import { requireSession } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
@@ -74,6 +75,7 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
   if (!projectionRequested && session.role === "assistant") {
     try {
       const shell = await getAssistantPatientFile(id);
+      if (shell && !staffActionVisible(session, "clinical.vitals.view", true)) shell.patient.medicalAlert = null;
       return NextResponse.json(shell ?? { message: "المساعد السريري يرى مرضى زيارات اليوم وحدهم." },
         { status: shell ? 200 : 403, headers: privateHeaders });
     } catch {
@@ -102,6 +104,7 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
   try {
     const file = await getPatientFile(id);
     if (!file) return NextResponse.json({ message: "لا يوجد مريض بهذا الرقم." }, { status: 404, headers: privateHeaders });
+    if (!staffActionVisible(session, "clinical.vitals.view", true)) file.patient.medicalAlert = null;
     return NextResponse.json(file, { headers: privateHeaders });
   } catch {
     return NextResponse.json({ message: "تعذّر تحميل ملف المريض." }, { status: 500, headers: privateHeaders });
@@ -155,6 +158,10 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
   }
 
   // A reception edit does not need the clinical file, financial rows or documents.
+  const showAlert = staffActionVisible(session, "clinical.vitals.view", true);
+  const mayEditAlert = showAlert && staffActionVisible(session, "clinical.vitals.record", true);
+  // التعديل يمرّ من نفس تحقّق الإنشاء: قاعدتان مختلفتان للاسم أو سنة الميلاد تعنيان
+  // أن ما يُرفض عند الإنشاء يدخل من باب التعديل.
   const today = clinicDateString(new Date(), CLINIC_TIME_ZONE);
   const current = reception ? await getPatient(id).catch(() => null)
     : (await getPatientFile(id).catch(() => null))?.patient ?? null;
@@ -165,6 +172,14 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
 
   // Existing values can support validation, but are not forwarded as receptionist writes.
   // A supplied date drives its year; a year-only update reconciles against the actual database row.
+  if (!mayEditAlert && "medicalAlert" in source) {
+    // Older demographic forms send every field, even an unchanged or masked alert.
+    const displayedAlert = showAlert ? current.patient.medicalAlert ?? "" : "";
+    if (Object.keys(source).length === 1 || (source.medicalAlert ?? "") !== displayedAlert) {
+      return NextResponse.json({ message: "لا تملك إذن تعديل التنبيه الطبي والقياسات." }, { status: 403 });
+    }
+  }
+
   const merged = {
     fullName: inputValue("fullName", current.fullName),
     phone: inputValue("phone", current.phone ?? ""),
@@ -219,6 +234,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
       ? Object.fromEntries(Object.entries(validated).filter(([key]) => isPatientAdministrativePatchField(key)
         && (provided(key) || (key === "birthYear" && provided("birthDate") && validation.value.birthDate !== null))))
       : validated;
+    if (!mayEditAlert || source.medicalAlert === undefined) delete writes.medicalAlert;
     const yearOnly = reception && provided("birthYear") && !provided("birthDate");
     const options = yearOnly ? { reconcileYearOnlyBirthDate: true } : undefined;
     const updated = identity.flags === undefined ? (options ? await updatePatient(id, writes, options) : await updatePatient(id, writes))
@@ -250,6 +266,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
       const { id, fullName, patientNumber, phone } = updated;
       return NextResponse.json({ id, fullName, patientNumber, phone }, { headers: { "Cache-Control": "private, no-store" } });
     }
+    if (updated && !staffActionVisible(session, "clinical.vitals.view", true)) updated.medicalAlert = null;
     return NextResponse.json(updated);
   } catch (error) {
     if (error instanceof ClinicActionDenied) return NextResponse.json({ message: "لا تملك صلاحية تعديل الأعلام." }, { status: 403, headers: noStore });

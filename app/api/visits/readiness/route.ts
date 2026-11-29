@@ -8,6 +8,7 @@ import { balanceLines, chairStepper, deriveReadiness, type BalanceLine } from "@
 import { canAccessPatient } from "@/lib/patient-access";
 import { isAdmin } from "@/lib/roles";
 import { clinicDateString } from "@/lib/schedule";
+import { staffActionVisible } from "@/lib/staff-access-types";
 import { requireSession } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
@@ -74,7 +75,8 @@ export async function GET(request: Request) {
 
     const items = facts.map((row) => {
       const open = visible.get(row.visitId) === true;
-      const checklist = open ? deriveReadiness(row, settings.reviewMonths, today) : null;
+      const clinicalSummary = staffActionVisible(session, "clinical.medical-history.view", true) && staffActionVisible(session, "clinical.vitals.view", true);
+      const checklist = open && clinicalSummary ? deriveReadiness(row, settings.reviewMonths, today) : null;
       const balances: BalanceLine[] | null = moneyFor(row)
         ? balanceLines(dues.get(row.patientId as number) ?? [], settings.balanceThresholds)
         : null;
@@ -91,7 +93,7 @@ export async function GET(request: Request) {
         attention: checklist?.attention ?? null,
         alerts: checklist?.alerts ?? null,
         historyAlerts: checklist?.historyAlerts ?? null,
-        editableAlert: open ? row.medicalAlert : null,
+        editableAlert: open && clinicalSummary ? row.medicalAlert : null,
         balances,
         ...(patientId !== null ? { stepper: stepperFor(row, balances) } : {}),
       };

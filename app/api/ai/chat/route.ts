@@ -177,6 +177,7 @@ export async function POST(request: Request) {
   }
 
   const assistantContext: AiToolContext = {
+    staffAccessOverrides: session.staffAccessOverrides,
     userId: user.id,
     username: session.username,
     role: session.role as Role,

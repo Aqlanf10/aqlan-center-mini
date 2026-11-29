@@ -7,6 +7,16 @@ const page = "/staff-clinic";
 const ownerAssigned = { scope, page, allowDelegation: false } as const;
 
 export const clinicStaffActions: readonly StaffAccessAction[] = [
+  ...(["medical-history", "vitals"] as const).flatMap(kind => {
+    const label = kind === "vitals" ? "العلامات الحيوية" : "التاريخ الطبي المنظّم";
+    const settings = { ...ownerAssigned, module: "السجل السريري", eligibleRoles: ["admin", "doctor", "assistant"],
+      scope: "للمدير ملفات المركز، وللطبيب مرضاه، وللمساعد مرضى زيارات اليوم فقط." };
+    return [
+      { ...settings, key: `clinical.${kind}.view`, label: `عرض سجل ${label}`, legacy: clinician },
+      { ...settings, key: `clinical.${kind}.record`, label: `إضافة نسخة إلى سجل ${label}`, dependencies: [`clinical.${kind}.view`],
+        legacy: (role: string, p: import("./doctor-permissions").DoctorPermissions) => role === "admin" || (role === "doctor" && p.canEditPatient) },
+    ];
+  }),
   { key: "patients.identity.lookup", module: "المرضى", label: "البحث برقم الملف وعرض الاسم والهاتف", ...ownerAssigned,
     legacy: role => clinic(role) || role === "cashier" || role === "accountant" },
   { key: "clinical.documents.upload", module: "المستندات", label: "رفع أشعة أو مستند خارجي", ...ownerAssigned,
@@ -29,6 +39,7 @@ export const clinicStaffActions: readonly StaffAccessAction[] = [
 
 export const sectionActions = {
   tags: "patients.tags.edit",
+  history: "clinical.medical-history.view", vitals: "clinical.vitals.view",
   identity: "patients.identity.lookup", appointments: "appointments.patient-list", visits: "visits.patient-list",
   waiting: "waiting.patient-list", lab: "clinical.lab.view", ortho: "clinical.ortho.case-status",
   documents: "clinical.documents.view", upload: "clinical.documents.upload", chart: "clinical.chart.view",

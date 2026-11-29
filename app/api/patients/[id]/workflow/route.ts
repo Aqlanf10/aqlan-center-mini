@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { CLINIC_TIME_ZONE, getSettings, patientWorkflow } from "@/lib/db";
 import { clinicDateString } from "@/lib/schedule";
+import { staffActionVisible } from "@/lib/staff-access-types";
 import { staffActionAllowed } from "@/lib/staff-action-access";
 import { canHandleMoney } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
@@ -49,6 +50,8 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
     if (!summary.patient) {
       return NextResponse.json({ message: "لا يوجد مريض بهذا الرقم." }, { status: 404 });
     }
+
+    if (!staffActionVisible(session, "clinical.vitals.view", true)) summary.patient.medicalAlert = null;
 
     // Match the Cases route's existing role gate; the same patient guard already ran above.
     // A workflow-only role does not gain clinical case disclosure through this projection.

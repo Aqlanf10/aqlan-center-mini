@@ -9,6 +9,7 @@ import { parseOpeningInput, type OpeningInput } from "@/lib/opening-access";
 import { IDEMPOTENCY_KEY_PATTERN } from "@/lib/idempotency-key";
 import { validatePatient } from "@/lib/patient";
 import { clinicDateString } from "@/lib/schedule";
+import { staffActionVisible } from "@/lib/staff-access-types";
 import { requireSession } from "@/lib/session";
 import { duplicateWarning } from "@/lib/duplicates";
 import { isRestrictedRole } from "@/lib/role-routes";
@@ -53,9 +54,11 @@ export async function GET(request: Request) {
     // even when requesting this API directly rather than through the UI.
     const identityOnly = session.role === "reception" || isRestrictedRole(session.role);
 
+    const viewVitals = staffActionVisible(session, "clinical.vitals.view", true);
+    const showHistory = staffActionVisible(session, "clinical.medical-history.view", true);
     if (term.trim()) {
       const rows = await searchPatients(term, 20, doctorPartyId);
-      return NextResponse.json(identityOnly ? rows.map(identity) : rows);
+      return NextResponse.json(identityOnly ? rows.map(identity) : viewVitals ? rows : rows.map(row => ({...row, medicalAlert:null})));
     }
 
     // بلا كلمة بحث: صفحة من كل المرضى. الحدّ مغلق هنا لا مأخوذ من الطلب — رقم ضخم
@@ -63,6 +66,7 @@ export async function GET(request: Request) {
     // (PAT-1) المرشّح والترتيب على الخادم — يعملان على كل المرضى لا على الصفحة المعروضة.
     const page = Math.max(0, Math.floor(Number(params.get("page") ?? 0)) || 0);
     const filter = parseListFilter(params.get("filter"));
+    if ((!viewVitals || !showHistory) && filter === "alert") return NextResponse.json({message:"لا تملك إذن تصفية التنبيهات الطبية."}, {status:403});
     const sort = parseListSort(params.get("sort"));
     // (PAT-3) علَمٌ بعينه — نصٌّ قصير يُقارن حرفيًّا بأعلام المريض (مُعامَلٌ لا يُلصق في SQL).
     const flag = (params.get("flag") ?? "").trim().slice(0, 30) || null;
@@ -72,7 +76,7 @@ export async function GET(request: Request) {
     });
     return NextResponse.json({
       // الأدوار المالية: هوية المريض فقط (عقد الأمن القائم) — لا أعمدة القائمة الإضافية.
-      rows: identityOnly ? rows.map(identity) : rows,
+      rows: identityOnly ? rows.map(identity) : viewVitals && showHistory ? rows : rows.map(row => ({...row, medicalAlert:null})),
       total, page, pageSize: PAGE_SIZE, filter, sort, flag,
     });
   } catch {
