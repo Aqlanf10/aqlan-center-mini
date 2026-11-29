@@ -27,7 +27,9 @@ beforeAll(async () => {
 afterAll(async () => { try { await browser?.close(); } finally { await fixture?.close(); } });
 
 async function status(response: APIResponse, expected: number) {
-  expect(response.status(), `${response.url()} returned ${response.status()}`).toBe(expected);
+  if (response.status() === expected) return;
+  const error = await response.json().catch(() => null) as { code?: string; message?: string } | null;
+  expect(response.status(), `${response.url()} ${error?.code ?? ""} ${error?.message ?? ""}`).toBe(expected);
 }
 async function profile(target: number, context = owner) {
   const response = await context.request.get(`/api/staff-access/${target}`);
@@ -50,6 +52,8 @@ function invoice(context: BrowserContext) {
 }
 async function openEmployee(page: Page, username: string) {
   const directory = page.getByRole("region", {name: "دليل الطاقم"});
+  const switchEmployee = page.getByRole("button", {name:"تغيير الموظف"});
+  if (await switchEmployee.isVisible()) await switchEmployee.click();
   await directory.getByLabel("بحث عن موظف").fill(username);
   await directory.getByRole("button", {name: new RegExp(username)}).click();
 }
@@ -113,7 +117,10 @@ it("issues a real invoice only for the selected receptionist, then revokes the o
   expect(await box.isChecked()).toBe(false);
   await box.check();
   await page.getByRole("button", {name: "مراجعة التغييرات"}).click();
-  await page.getByRole("dialog").waitFor();
+  const preview = page.getByRole("dialog", {name:"مراجعة التغييرات"});
+  await preview.waitFor();
+  expect(await preview.innerText()).toContain("الحالية · محجوب، بعد الحفظ · مسموح");
+  expect(await preview.getByRole("listitem").count()).toBe(1);
   await screenshot(page, "desktop-invoice-preview");
   await status(await invoice(employee), 403); // Reviewing the draft is side-effect free.
   const response = page.waitForResponse(r => r.url().endsWith(`/api/staff-access/${desk.id}`) && r.request().method() === "PATCH");
@@ -158,7 +165,9 @@ it("keeps a mobile RTL draft, requires its read dependency and gives a cashier a
   await create.check();
   const review = page.getByRole("button", {name:"مراجعة التغييرات"});
   expect(await review.isEnabled()).toBe(false);
-  await page.getByRole("region", {name:"محرّر الصلاحيات"}).getByRole("alert").first().waitFor();
+  const required = page.getByRole("region", {name:"محرّر الصلاحيات"}).getByRole("alert").filter({hasText:"أكمل المتطلبات قبل الحفظ"});
+  await required.scrollIntoViewIfNeeded();
+  expect(await required.innerText()).toContain("إنشاء مادة مخزون يتطلب عرض دليل المخزون");
   await screenshot(page, "mobile-dependency");
   await openEmployee(page, fixture.owner.username);
   const unsaved = page.getByRole("dialog", {name:"تغييرات غير محفوظة"});

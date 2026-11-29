@@ -1,11 +1,12 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { Client } from "pg";
+import { Pool } from "pg";
+import { restoreHistoricalCancelledInvoice } from "../postgres/_historical-invoice-cancellation";
 import { formatMoney, toInputAmount, type Currency } from "../../lib/money";
 import { authedGet, authedMutation, harness } from "./_server";
 
-// Real HTTP commands plus independent PostgreSQL assertions. No browser, mocked
-// route, or direct financial writer: SQL only seeds synthetic reference data.
-let h: Awaited<ReturnType<typeof harness>>, db: Client, serial = 0;
+// Real HTTP commands and independent PostgreSQL assertions, including recovery of
+// a historical cancelled invoice created under the previous financial policy.
+let h: Awaited<ReturnType<typeof harness>>, db: Pool, serial = 0;
 let settings: { key: string; value: string }[] = [];
 const rateKeys = ["finance.rate.SAR", "finance.rate.USD"];
 const currencies = ["YER", "SAR", "USD"] as const;
@@ -14,8 +15,7 @@ beforeAll(async () => {
   const target = new URL(h.seeded.dbUrl);
   expect(target.hostname).toBe("127.0.0.1");
   expect(target.pathname).toBe("/aqlan_sec_http");
-  db = new Client({ connectionString: h.seeded.dbUrl, ssl: false });
-  await db.connect();
+  db = new Pool({ connectionString: h.seeded.dbUrl, ssl: false });
   expect((await db.query("SELECT current_database() AS name")).rows[0].name).toBe("aqlan_sec_http");
   settings = (await db.query("SELECT key,value FROM settings WHERE key=ANY($1::text[])", [rateKeys])).rows;
   // Existing synthetic fixture values from debt-installment-collection.test.ts,
@@ -122,8 +122,12 @@ describe("invoice → debt schedule → partial receipt → correction/refund �
     expect(overpayment.invoiceId).toBe(bill.id);
     await balances(id, { [currency]: -150 });
     const historical = await receipts(id);
-    const cancelled = await payload(await authedMutation(`/api/invoices/${bill.id}`, h.sessions.admin, "PATCH", JSON.stringify({ status: "cancelled", reason: "Synthetic cancellation preserves receipt history" })));
-    expect(cancelled.status).toBe("cancelled");
+    await payload(await authedMutation(`/api/invoices/${bill.id}`, h.sessions.admin, "PATCH", JSON.stringify({
+      status: "cancelled", confirmed: true, reason: "Synthetic cancellation of a settled invoice",
+    })), 403);
+    await balances(id, { [currency]: -150 });
+    expect(await receipts(id)).toEqual(historical);
+    await restoreHistoricalCancelledInvoice(bill.id, {actor:"historical-finance", actorRole:"admin"}, db);
     expect(await receipts(id)).toEqual(historical); // includes original timestamps
     await balances(id, { [currency]: -1150 });
     const refundKey = key();

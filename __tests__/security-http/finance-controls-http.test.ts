@@ -19,8 +19,8 @@ beforeAll(async () => {
 }, 120_000);
 afterAll(async () => { await db?.end(); });
 
-describe("P2-4 — cancelling an invoice needs a reason and tells where the paid money went", () => {
-  it("refuses without a reason, then cancels and reports the paid amount as patient credit", async () => {
+describe("P2-4 — an unbound administrator cannot cancel or detach a paid receipt", () => {
+  it("retains the invoice, its payment and its original balance", async () => {
     const { rows: [invoice] } = await db.query<{ id: number }>(
       `INSERT INTO invoices (invoice_number, patient_id, total_minor, discount_minor, base_currency, created_by)
        VALUES ($1, $2, 20000, 0, 'YER', 't') RETURNING id`, [`FC-INV-${Date.now()}`, patientId]);
@@ -32,21 +32,14 @@ describe("P2-4 — cancelling an invoice needs a reason and tells where the paid
        VALUES ($1, $2, $3, $4, 'payment', 5000, 'YER', 1, 5000, 'YER', 'cash', 't')`,
       [`FC-R-${Date.now()}`, patientId, invoice.id, shift.id]);
 
-    const noReason = await authedMutation(`/api/invoices/${invoice.id}`, h.sessions.admin, "PATCH", JSON.stringify({ status: "cancelled" }));
-    expect(noReason.status).toBe(400);
-    expect((await noReason.json() as { message: string }).message).toBe("اكتب سبب إلغاء الفاتورة.");
-
-    const cancelled = await authedMutation(`/api/invoices/${invoice.id}`, h.sessions.admin, "PATCH",
-      JSON.stringify({ status: "cancelled", reason: "فاتورة مكررة" }));
-    expect(cancelled.status).toBe(200);
-    const body = await cancelled.json() as { cancellation: { reason: string; paidOnInvoice: { currency: string; netMinor: number }[]; guidance: string } };
-    expect(body.cancellation.reason).toBe("فاتورة مكررة");
-    expect(body.cancellation.paidOnInvoice).toEqual([{ currency: "YER", netMinor: 5000 }]);
-    expect(body.cancellation.guidance).toContain("رصيدًا دائنًا للمريض");
-
-    const { rows: [audit] } = await db.query<{ details: Record<string, unknown> }>(
-      `SELECT details FROM audit_log WHERE action = 'invoice.cancel' AND entity_id = $1 ORDER BY id DESC LIMIT 1`, [String(invoice.id)]);
-    expect(audit.details).toMatchObject({ السبب: "فاتورة مكررة" });
+    const refused = await authedMutation(`/api/invoices/${invoice.id}`, h.sessions.admin, "PATCH",
+      JSON.stringify({ status: "cancelled", reason: "فاتورة مكررة", confirmed: true }));
+    expect(refused.status).toBe(403);
+    const { rows } = await db.query(`SELECT i.status, p.invoice_id, p.currency, p.amount_minor::int
+      FROM invoices i JOIN payments p ON p.invoice_id=i.id WHERE i.id=$1`, [invoice.id]);
+    expect(rows).toEqual([{status:"open", invoice_id:invoice.id, currency:"YER", amount_minor:5000}]);
+    const audits = await db.query("SELECT id FROM audit_log WHERE action='invoice.cancel' AND entity_id=$1", [String(invoice.id)]);
+    expect(audits.rowCount).toBe(0);
   });
 });
 
