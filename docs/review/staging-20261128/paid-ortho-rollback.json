@@ -1,0 +1,237 @@
+{
+  "runner": "scripts/rehearse-paid-ortho-rollback.mjs",
+  "scope": "Synthetic local PostgreSQL, signed admin HTTP against standalone builds of the catalog, commission report and payroll routes. Application writers saved clinical revisions and both images. Physical document hashes and row snapshots were compared across versions.",
+  "postgres": "18.6",
+  "node": "v22.23.3",
+  "previous": "cd638a0b29b37d6e974d8634c1eb16c7309c9849",
+  "candidate": "aa553ea0efef94b55dd3382ad276bb32855cfac7",
+  "clinicPayrollMonth": "2026-11",
+  "registryAdded": [
+    "0140",
+    "0145"
+  ],
+  "removedRuntimeHistoryTablesVerifiedAbsent": [
+    "service_material_rate_history",
+    "commission_material_switch_history",
+    "service_category_history"
+  ],
+  "originalAndDerived": [
+    {
+      "id": 1,
+      "ortho_case_id": null,
+      "parent_document_id": null,
+      "sha256": "8bc3b03dd24d06f20f82cc6820d781bcdb133221baf46b9d778e6f9bec70b406"
+    },
+    {
+      "id": 2,
+      "ortho_case_id": 1,
+      "parent_document_id": null,
+      "sha256": "d2390656ebc559e030add74e4f1e8c35eab4ea0e4ca1beba01cd5b47ab842895"
+    },
+    {
+      "id": 3,
+      "ortho_case_id": 1,
+      "parent_document_id": 2,
+      "sha256": "d97fc04c875f95e92be9c6a1de076d3e1050e72bcbe7134f276b002f54b928cc"
+    }
+  ],
+  "storedRevisions": [
+    1,
+    2
+  ],
+  "archiveSHA256": {
+    "baseline": "89b5aff56cd6a7c4715b172d2542e6dd541de44dcc1139adf67c9d984d2c0b18",
+    "upgraded": "f61d8653b870bd8628df6923014260821f49eae135792c01a470cd4e62a5e9bd"
+  },
+  "phases": [
+    {
+      "phase": "baseline",
+      "source": "cd638a0b29b37d6e974d8634c1eb16c7309c9849",
+      "settled": {
+        "reportPaid": 1200,
+        "reportDue": 0,
+        "monthlyDraftCommission": 0,
+        "vouchers": 1
+      },
+      "previousControl": {
+        "reportPaid": 1200,
+        "reportDue": 2000,
+        "monthlyDraftCommission": 2000,
+        "vouchers": 1
+      },
+      "http": {
+        "paid": 1200,
+        "due": 0,
+        "monthlyDraftCommission": 0
+      }
+    },
+    {
+      "phase": "upgrade",
+      "source": "aa553ea0efef94b55dd3382ad276bb32855cfac7",
+      "http": {
+        "paid": 1200,
+        "due": 0,
+        "invoicedEditStatus": 409,
+        "unusedEditStatus": 200,
+        "monthlyDraftCommission": 0
+      },
+      "catalog": {
+        "invoicedCategory": "synthetic",
+        "usedChangeRefused": true,
+        "usedPriceAndAvailabilityEdited": true,
+        "unusedCategoryEdited": true
+      },
+      "settled": {
+        "reportPaid": 1200,
+        "reportDue": 0,
+        "monthlyDraftCommission": 0,
+        "vouchers": 1
+      },
+      "clinical": {
+        "documents": 3,
+        "revisions": 2,
+        "originalsAndLineageVerified": true
+      }
+    },
+    {
+      "phase": "restart",
+      "source": "aa553ea0efef94b55dd3382ad276bb32855cfac7",
+      "http": {
+        "paid": 1200,
+        "due": 0,
+        "invoicedEditStatus": 409,
+        "unusedEditStatus": 200,
+        "monthlyDraftCommission": 0
+      },
+      "settled": {
+        "reportPaid": 1200,
+        "reportDue": 0,
+        "monthlyDraftCommission": 0,
+        "vouchers": 1
+      },
+      "clinical": {
+        "documents": 3,
+        "revisions": 2,
+        "originalsAndLineageVerified": true
+      }
+    },
+    {
+      "phase": "rollback",
+      "source": "cd638a0b29b37d6e974d8634c1eb16c7309c9849",
+      "http": {
+        "paid": 1200,
+        "due": 0,
+        "invoicedEditStatus": 500,
+        "unusedEditStatus": 200,
+        "monthlyDraftCommission": 0
+      },
+      "catalog": {
+        "invoicedCategory": "synthetic",
+        "usedChangeRefused": true,
+        "usedPriceAndAvailabilityEdited": true,
+        "unusedCategoryEdited": true
+      },
+      "settled": {
+        "reportPaid": 1200,
+        "reportDue": 0,
+        "monthlyDraftCommission": 0,
+        "vouchers": 1
+      },
+      "clinical": {
+        "documents": 3,
+        "revisions": 2,
+        "originalsAndLineageVerified": true
+      }
+    },
+    {
+      "phase": "roll-forward",
+      "source": "aa553ea0efef94b55dd3382ad276bb32855cfac7",
+      "http": {
+        "paid": 1200,
+        "due": 0,
+        "invoicedEditStatus": 409,
+        "unusedEditStatus": 200,
+        "monthlyDraftCommission": 0
+      },
+      "settled": {
+        "reportPaid": 1200,
+        "reportDue": 0,
+        "monthlyDraftCommission": 0,
+        "vouchers": 1
+      },
+      "clinical": {
+        "documents": 3,
+        "revisions": 2,
+        "originalsAndLineageVerified": true
+      }
+    },
+    {
+      "phase": "restore-baseline",
+      "source": "aa553ea0efef94b55dd3382ad276bb32855cfac7",
+      "restoredDocuments": 1,
+      "settled": {
+        "reportPaid": 1200,
+        "reportDue": 0,
+        "monthlyDraftCommission": 0,
+        "vouchers": 1
+      },
+      "clinical": {
+        "documents": 1,
+        "revisions": 0,
+        "originalsAndLineageVerified": true
+      }
+    },
+    {
+      "phase": "read-baseline",
+      "source": "cd638a0b29b37d6e974d8634c1eb16c7309c9849",
+      "settled": {
+        "reportPaid": 1200,
+        "reportDue": 0,
+        "monthlyDraftCommission": 0,
+        "vouchers": 1
+      },
+      "clinical": {
+        "documents": 1,
+        "revisions": 0,
+        "originalsAndLineageVerified": true
+      }
+    },
+    {
+      "phase": "restore-upgraded",
+      "source": "aa553ea0efef94b55dd3382ad276bb32855cfac7",
+      "restoredDocuments": 3,
+      "settled": {
+        "reportPaid": 1200,
+        "reportDue": 0,
+        "monthlyDraftCommission": 0,
+        "vouchers": 1
+      },
+      "clinical": {
+        "documents": 3,
+        "revisions": 2,
+        "originalsAndLineageVerified": true
+      }
+    },
+    {
+      "phase": "read-upgraded",
+      "source": "cd638a0b29b37d6e974d8634c1eb16c7309c9849",
+      "settled": {
+        "reportPaid": 1200,
+        "reportDue": 0,
+        "monthlyDraftCommission": 0,
+        "vouchers": 1
+      },
+      "clinical": {
+        "documents": 3,
+        "revisions": 2,
+        "originalsAndLineageVerified": true
+      },
+      "concurrent": {
+        "invoiceFirst": "refused",
+        "catalogFirst": "edit then invoice",
+        "repeatableRead": "refused",
+        "serializable": "refused"
+      }
+    }
+  ]
+}

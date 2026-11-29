@@ -1,4 +1,6 @@
 import * as db from "./db";
+import type { DbClient } from "./db";
+import { withIsolation } from "./transactions";
 import {
   createDefaultOrthoWorkspace,
   type OrthoWorkspaceRecord,
@@ -279,6 +281,19 @@ function rowToWorkspaceRecord(row: NormalizedWorkspaceRow): OrthoWorkspaceRecord
   );
 }
 
+async function readWorkspaceOnClient(
+  runner: Pick<DbClient, "query">,
+  patientId: number,
+  orthoCaseId: number | null,
+  forUpdate: boolean,
+): Promise<OrthoWorkspaceRecord> {
+  const { rows } = await runner.query<NormalizedWorkspaceRow>(
+    `SELECT * FROM ortho_clinical_workspaces WHERE patient_id=$1 AND scope_key=$2${forUpdate ? " FOR UPDATE" : ""}`,
+    [patientId, workspaceScopeKey(orthoCaseId)],
+  );
+  return rows[0] ? rowToWorkspaceRecord(rows[0]) : createDefaultOrthoWorkspace(patientId, orthoCaseId);
+}
+
 export async function orthoWorkspaceCaseBelongsToPatient(patientId: number, orthoCaseId: number): Promise<boolean> {
   await db.ensureSchema();
   const { rows } = await db.getPool().query(
@@ -292,47 +307,167 @@ export async function loadOrthoWorkspaceRecord(
   orthoCaseId: number | null = null,
 ): Promise<OrthoWorkspaceRecord> {
   await db.ensureSchema();
-  const { rows } = await db.getPool().query<NormalizedWorkspaceRow>(
-    "SELECT * FROM ortho_clinical_workspaces WHERE patient_id=$1 AND scope_key=$2",
-    [patientId, workspaceScopeKey(orthoCaseId)],
-  );
-  return rows[0] ? rowToWorkspaceRecord(rows[0]) : createDefaultOrthoWorkspace(patientId, orthoCaseId);
+  return readWorkspaceOnClient(db.getPool(), patientId, orthoCaseId, false);
 }
 
-export async function listSavedOrthoScopes(patientId: number) {
+export async function saveOrthoWorkspaceRecord(
+  patientId: number,
+  incoming: Partial<OrthoWorkspaceRecord>,
+  actorUsername: string,
+  expectedRevision: number | undefined,
+  options: {
+    orthoCaseId: number | null;
+    actorRole: "admin" | "doctor";
+    authorize: (client: DbClient) => Promise<boolean>;
+  },
+): Promise<
+  | { ok: true; record: OrthoWorkspaceRecord }
+  | { ok: false; status: number; code?: string; message: string; currentRevision?: number }
+> {
   await db.ensureSchema();
-  const { rows } = await db.getPool().query<{ orthoCaseId: number | null; startDate: string | null }>(
-    `SELECT w.ortho_case_id AS "orthoCaseId", c.start_date::text AS "startDate"
-       FROM ortho_clinical_workspaces w
-       LEFT JOIN ortho_cases c ON c.id = w.ortho_case_id AND c.patient_id = w.patient_id
-      WHERE w.patient_id = $1 AND (w.ortho_case_id IS NULL OR c.id IS NOT NULL)
-      ORDER BY (c.status = 'active') DESC NULLS LAST, c.start_date DESC, c.id DESC`,
-    [patientId],
-  );
-  return rows;
-}
+  const pool = db.getPool();
 
-export async function listOrthoWorkspaceRevisions(patientId: number, orthoCaseId: number | null) {
-  const { rows } = await db.getPool().query<{ revision: number }>(
-    `SELECT r.revision FROM ortho_clinical_workspace_revisions r
-       JOIN ortho_clinical_workspaces w ON w.id = r.workspace_id
-      WHERE w.patient_id = $1 AND w.scope_key = $2 AND r.patient_id = w.patient_id
-        AND r.ortho_case_id IS NOT DISTINCT FROM w.ortho_case_id
-      ORDER BY r.revision DESC`,
-    [patientId, workspaceScopeKey(orthoCaseId)],
-  );
-  return rows.map(row => row.revision);
-}
+  const { orthoCaseId, actorRole } = options;
+  const scope = workspaceScopeKey(orthoCaseId);
+  return withIsolation(pool, "READ COMMITTED", async (client) => {
+    if (!await options.authorize(client)) {
+      return { ok: false as const, status: 403, message: "تغيّرت صلاحية تحرير سجل الحالة." };
+    }
+    if (orthoCaseId !== null) {
+      const { rows } = await client.query(
+        "SELECT 1 FROM ortho_cases WHERE id=$1 AND patient_id=$2 FOR SHARE", [orthoCaseId, patientId],
+      );
+      if (rows.length !== 1) return { ok: false as const, status: 404, code: "CASE_NOT_FOUND", message: "حالة التقويم غير موجودة لهذا المريض." };
+    }
+    // Serialize concurrent writes on this exact (patientId, orthoCaseId) workspace before reading current revision
+    await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
+      `ortho.workspace:${patientId}:${scope}`,
+    ]);
 
-export async function loadOrthoWorkspaceRevision(patientId: number, orthoCaseId: number | null, revision: number) {
-  await db.ensureSchema();
-  const { rows } = await db.getPool().query<{ snapshot: unknown }>(
-    `SELECT r.snapshot FROM ortho_clinical_workspace_revisions r
-       JOIN ortho_clinical_workspaces w ON w.id = r.workspace_id
-      WHERE w.patient_id = $1 AND w.scope_key = $2 AND r.patient_id = w.patient_id
-        AND r.ortho_case_id IS NOT DISTINCT FROM w.ortho_case_id AND r.revision = $3`,
-    [patientId, workspaceScopeKey(orthoCaseId), revision],
-  );
-  if (!rows.length) return null;
-  return { ...mergeOrthoWorkspaceRecord(patientId, rows[0].snapshot, orthoCaseId), revision };
+    const existing = await readWorkspaceOnClient(client, patientId, orthoCaseId, true);
+
+    if (
+      typeof expectedRevision !== "number" ||
+      !Number.isInteger(expectedRevision) ||
+      expectedRevision !== existing.revision
+    ) {
+      return {
+        ok: false as const,
+        status: 409,
+        code: "REVISION_CONFLICT",
+        message: "تم تعديل ملف التقويم من مستخدم آخر أو بدون رقم إصدار محدّث. حدّث الصفحة قبل الحفظ لمنع الكتابة فوق التعديلات.",
+        currentRevision: existing.revision,
+      };
+    }
+
+    const merged = mergeOrthoWorkspaceRecord(patientId, { ...existing, ...incoming }, orthoCaseId);
+    const next: OrthoWorkspaceRecord = {
+      ...merged,
+      patientId,
+      orthoCaseId,
+      revision: existing.revision + 1,
+      updatedAt: new Date().toISOString(),
+      updatedBy: actorUsername,
+    };
+
+    const { rows: [savedRow] } = await client.query<{ id: string | number }>(
+      `INSERT INTO ortho_clinical_workspaces (
+         patient_id, ortho_case_id, scope_key, revision, dentition_stage,
+         questionnaire, clinical_exam, facial_photo, model_3d, cbct,
+         cast_inputs, approved_analyses, problems, diagnosis_summary,
+         treatment_plan, retention, presentation, orthocore_case,
+         updated_by, updated_at
+       ) VALUES (
+         $1, $2, $3, $4, $5,
+         $6::jsonb, $7::jsonb, $8::jsonb, $9::jsonb, $10::jsonb,
+         $11::jsonb, $12::jsonb, $13::jsonb, $14::jsonb,
+         $15::jsonb, $16::jsonb, $17::jsonb, $18::jsonb,
+         $19, NOW()
+       )
+       ON CONFLICT (patient_id, scope_key) DO UPDATE SET
+         ortho_case_id = EXCLUDED.ortho_case_id,
+         revision = EXCLUDED.revision,
+         dentition_stage = EXCLUDED.dentition_stage,
+         questionnaire = EXCLUDED.questionnaire,
+         clinical_exam = EXCLUDED.clinical_exam,
+         facial_photo = EXCLUDED.facial_photo,
+         model_3d = EXCLUDED.model_3d,
+         cbct = EXCLUDED.cbct,
+         cast_inputs = EXCLUDED.cast_inputs,
+         approved_analyses = EXCLUDED.approved_analyses,
+         problems = EXCLUDED.problems,
+         diagnosis_summary = EXCLUDED.diagnosis_summary,
+         treatment_plan = EXCLUDED.treatment_plan,
+         retention = EXCLUDED.retention,
+         presentation = EXCLUDED.presentation,
+         orthocore_case = EXCLUDED.orthocore_case,
+         updated_by = EXCLUDED.updated_by,
+         updated_at = NOW()
+       WHERE ortho_clinical_workspaces.revision = $20
+       RETURNING id`,
+      [
+        patientId,
+        orthoCaseId,
+        scope,
+        next.revision,
+        next.clinicalExam.dentitionStage === "deciduous" ? "primary" : next.clinicalExam.dentitionStage,
+        JSON.stringify(next.questionnaire),
+        JSON.stringify(next.clinicalExam),
+        JSON.stringify(next.facialPhoto),
+        JSON.stringify(next.model3d),
+        JSON.stringify(next.cbct),
+        JSON.stringify(next.castInputs),
+        JSON.stringify(next.approvedAnalyses),
+        JSON.stringify(next.problems),
+        JSON.stringify(next.diagnosisSummary),
+        JSON.stringify(next.treatmentPlan),
+        JSON.stringify(next.retention),
+        JSON.stringify(next.presentation),
+        next.orthoCoreCase ? JSON.stringify(next.orthoCoreCase) : null,
+        actorUsername,
+        existing.revision,
+      ],
+    );
+    if (!savedRow) {
+      return {
+        ok: false as const,
+        status: 409,
+        code: "REVISION_CONFLICT",
+        message: "تعارض إصدار متزامن أثناء حفظ ملف التقويم.",
+        currentRevision: existing.revision,
+      };
+    }
+    await client.query(
+      `INSERT INTO ortho_clinical_workspace_revisions (
+         workspace_id, patient_id, ortho_case_id, revision, command_type, actor_username, actor_role, reason, snapshot
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb)`,
+      [
+        Number(savedRow.id),
+        patientId,
+        orthoCaseId,
+        next.revision,
+        "save_workspace",
+        actorUsername,
+        actorRole,
+        null,
+        JSON.stringify(next),
+      ],
+    );
+
+    // Atomic audit row inside the SAME transaction: if audit insertion fails, the clinical write rolls back!
+    await db.insertAuditRow(client, {
+      action: "ortho.workspace_update",
+      entity: "patient",
+      entityId: String(patientId),
+      entityLabel: `ملف تقويم مريض #${patientId}${orthoCaseId ? ` (حالة #${orthoCaseId})` : ""}`,
+      details: {
+        النطاق: scope,
+        رقم_الإصدار: next.revision,
+      },
+      actor: actorUsername,
+      actorRole,
+    });
+
+    return { ok: true as const, record: next };
+  });
 }

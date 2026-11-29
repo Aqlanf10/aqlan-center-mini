@@ -140,12 +140,13 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   const visitId = optionalId(form.get("visitId"));
   const orthoCaseId = optionalId(form.get("orthoCaseId"));
   const adjustmentId = optionalId(form.get("adjustmentId"));
-  if (visitId === undefined || orthoCaseId === undefined || adjustmentId === undefined) {
+  const parentDocumentId = optionalId(form.get("parentDocumentId"));
+  if (visitId === undefined || orthoCaseId === undefined || adjustmentId === undefined || parentDocumentId === undefined) {
     return NextResponse.json({ message: new DocumentAssociationError().message }, { status: 400 });
   }
-  if (form.has("parentDocumentId")) {
-    return NextResponse.json({ message: "إنشاء نسخ مشتقة من الصور غير متاح في إصدار الاستعادة." },
-      { status: 403, headers: { "Cache-Control": "private, no-store" } });
+  if (parentDocumentId != null && (session.role !== "admin" && session.role !== "doctor"
+    || !(await canAccessPatient(session, patientId, "canViewXrays")))) {
+    return NextResponse.json({ message: "لا تملك صلاحية تحرير هذه الصورة." }, { status: 403 });
   }
   const rawStage = form.get("photoStage");
   const photoStage = typeof rawStage === "string"
@@ -155,7 +156,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     ? rawView.slice(0, 30) : null;
 
   try {
-    await validateDocumentAssociations({ patientId, visitId, orthoCaseId, adjustmentId });
+    await validateDocumentAssociations({ patientId, visitId, orthoCaseId, adjustmentId, parentDocumentId });
     const bytes = Buffer.from(await file.arrayBuffer());
     /* (P2/S9) بصمة المحتوى الفعلية (magic bytes): المُمَوّه يكتبه العميل —
        البايتات لا تكذب. ملف يقول image/png ومحتواه تنفيذي/نص ⇒ رفض قبل
@@ -187,6 +188,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
       uploadedBy: session.username,
       orthoCaseId,
       adjustmentId,
+      parentDocumentId,
       photoStage,
       photoView,
       width: dimensions?.width ?? null,
