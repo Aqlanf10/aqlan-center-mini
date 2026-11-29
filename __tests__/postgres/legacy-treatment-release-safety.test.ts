@@ -1,3 +1,4 @@
+import { restoreHistoricalCancelledInvoice } from "./_historical-invoice-cancellation";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { assertRealPostgresUrl, dropPublicSchema, stubPostgresEnv } from "./_setup";
 import { DEFAULT_SPECIALTY_TEMPLATES } from "../../lib/specialty-templates";
@@ -518,7 +519,7 @@ describe("settlement target boundaries preserve legitimate receipts and correcti
     if (!issued.ok || issued.links[0].planItemId === null) throw new Error("Invoice fixture failed");
     const [{ plan_id: planId }] = await q<{ plan_id: number }>(`SELECT plan_id FROM plan_items WHERE id = $1`, [issued.links[0].planItemId]);
     await consent(planId);
-    expect(await db.setInvoiceStatus(issued.invoice.id, "cancelled", { actor: "admin", actorRole: "admin" }))
+    expect(await restoreHistoricalCancelledInvoice(issued.invoice.id, { actor: "admin", actorRole: "admin" }))
       .toMatchObject({ status: "cancelled" });
     expect(await db.schedulePlanInstallments({ planId, count: 2, everyDays: 30, firstDueDate: TODAY })).toMatchObject({ ok: false });
     expect(await installment(id, planId)).toHaveProperty("reason");

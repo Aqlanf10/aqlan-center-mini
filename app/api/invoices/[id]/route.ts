@@ -1,8 +1,9 @@
 import { NextResponse } from "next/server";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
-import { getInvoice, invoiceLinkedPaymentsByCurrency, isPeriodLocked, recordAudit, setInvoiceStatus } from "@/lib/db";
-import { formatMoney } from "@/lib/money";
+import { getInvoice, isPeriodLocked, setInvoiceStatus } from "@/lib/db";
+import { cancelMistakenInvoice, InvoiceCancellationError, reviewInvoiceCancellation } from "@/lib/invoice-cancellation";
+import { staffActionVisible } from "@/lib/staff-access-types";
 import { canHandleMoney, canViewMoney, isAdmin } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
 
@@ -13,13 +14,18 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
   if (!session) {
     return NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
   }
-  if (!canViewMoney(session.role)) {
-    return NextResponse.json({ message: "الصندوق والفواتير للإدارة والاستقبال." }, { status: 403 });
-  }
   const { id: rawId } = await context.params;
   const id = Number(rawId);
   if (!Number.isInteger(id) || id <= 0) {
     return NextResponse.json({ message: "رقم الفاتورة غير صالح." }, { status: 400 });
+  }
+  if (new URL(_request.url).searchParams.get("view") === "cancellation") {
+    try {
+      return NextResponse.json(await reviewInvoiceCancellation(id, session), { headers: { "Cache-Control": "private, no-store" } });
+    } catch (error) { return cancellationFailure(error); }
+  }
+  if (!canViewMoney(session.role)) {
+    return NextResponse.json({ message: "الصندوق والفواتير للإدارة والاستقبال." }, { status: 403 });
   }
   try {
     const invoice = await getInvoice(id);
@@ -35,9 +41,8 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
   if (!session) {
     return NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
   }
-  if (!canHandleMoney(session.role)) {
-    return NextResponse.json({ message: "الصندوق والفواتير للإدارة والاستقبال." }, { status: 403 });
-  }
+  const mayCancel = staffActionVisible(session, "finance.invoices.cancel", false);
+  if (!mayCancel && !canHandleMoney(session.role)) return NextResponse.json({ message: "لا تملك صلاحية هذه العملية." }, {status:403});
   const { id: rawId } = await context.params;
   const id = Number(rawId);
   if (!Number.isInteger(id) || id <= 0) {
@@ -52,16 +57,19 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
   if (status !== "open" && status !== "paid" && status !== "cancelled") {
     return NextResponse.json({ message: "حالة غير معروفة." }, { status: 400 });
   }
-  // الإلغاء يمسح مبلغًا من رصيد المريض، فهو للمدير وحده.
-  if (status === "cancelled" && !isAdmin(session.role)) {
-    return NextResponse.json({ message: "إلغاء الفاتورة للمدير وحده." }, { status: 403 });
+  if (status === "cancelled") {
+    if (!mayCancel) return NextResponse.json({message:"لا تملك إذن إلغاء الفواتير الصادرة بالخطأ."}, {status:403});
+    const input = body as Record<string, unknown>;
+    if (input.confirmed !== true || typeof input.reason !== "string") {
+      return NextResponse.json({message:"اكتب سبب إلغاء الفاتورة وأكّد الإلغاء."}, {status:400});
+    }
+    try { return NextResponse.json(await cancelMistakenInvoice(id, input.reason, session)); }
+    catch (error) { return cancellationFailure(error); }
   }
-  /* (P2-4) الإلغاء قرارٌ مسبَّب: بلا سببٍ مكتوب لا يُعرف لاحقًا لماذا سقط مبلغٌ من
-     رصيد مريض. */
-  const rawReason = (body as Record<string, unknown>)?.reason;
-  const reason = typeof rawReason === "string" ? rawReason.trim().slice(0, 300) : "";
-  if (status === "cancelled" && reason.length < 3) {
-    return NextResponse.json({ message: "اكتب سبب إلغاء الفاتورة." }, { status: 400 });
+  // PATCH is shared with legacy status changes. A cancellation-only grant
+  // must never admit a different status from a formerly restricted role.
+  if (!["admin", "reception"].includes(session.role)) {
+    return NextResponse.json({message:"لا تملك صلاحية تغيير حالة الفاتورة."}, {status:403});
   }
   // وسم الفاتورة كـ paid يدوياً دون سند مالي للمدير وحده — الاستقبال تسجل سند قبض
   if (status === "paid" && !isAdmin(session.role)) {
@@ -86,34 +94,15 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
         { status: 409 },
       );
     }
-    if (status === "cancelled") {
-      /* (P2-4) ما دُفع على الفاتورة لا يختفي بإلغائها: يبقى رصيدًا دائنًا للمريض
-         بعملته. يُقال ذلك صراحةً مع طريق التصحيح، ويُحفظ في التدقيق. */
-      const linked = await invoiceLinkedPaymentsByCurrency(id);
-      const paidText = linked.map((row) => formatMoney(row.netMinor, row.currency)).join(" · ");
-      await recordAudit({
-        action: "invoice.cancel", entity: "invoice", entityId: id,
-        entityLabel: updated.invoiceNumber,
-        details: {
-          الصافي: updated.totalMinor - updated.discountMinor, العملة: updated.baseCurrency,
-          المريض: updated.patientId, السبب: reason,
-          مدفوع_عليها: linked.length > 0 ? paidText : null,
-        },
-        actor: session.username, actorRole: session.role,
-      });
-      return NextResponse.json({
-        ...updated,
-        cancellation: {
-          reason,
-          paidOnInvoice: linked,
-          guidance: linked.length > 0
-            ? `دُفع على هذه الفاتورة ${paidText}. المبلغ باقٍ رصيدًا دائنًا للمريض: استرده له من الصندوق، أو اتركه يسدّد فاتورته القادمة.`
-            : null,
-        },
-      });
-    }
     return NextResponse.json(updated);
   } catch {
     return NextResponse.json({ message: "تعذّر تنفيذ الإجراء." }, { status: 500 });
   }
+}
+
+function cancellationFailure(error: unknown) {
+  if (error instanceof InvoiceCancellationError) {
+    return NextResponse.json({message:error.message, ...(error.review ? {review:error.review} : {})}, {status:error.status});
+  }
+  return NextResponse.json({message:"تعذّر التحقق من إلغاء الفاتورة. حدّث بياناتها قبل المحاولة مجددًا."}, {status:500});
 }

@@ -9381,7 +9381,7 @@ export async function lockPlanItemsBilledBy(client: DbClient, invoiceId: number)
  * (INV-LINK B) فاتورةٌ أُلغيت لا تبقى سندًا لقبول بند الخطة ماليًّا: يبقى نسب الفاتورة محفوظًا ويصبح البند «يحتاج مراجعةً
  * مالية) ويبقى سجلّه السريري والحالة كما هما — لا حذف ولا مسح. في معاملة الإلغاء نفسها، ومُدقَّقًا.
  */
-async function releasePlanItemFinancialLinks(
+export async function releasePlanItemFinancialLinks(
   client: DbClient, invoiceId: number, actor: string, actorRole: string | null, why: string,
 ): Promise<void> {
   const { rows } = await client.query<{ id: number; service_name: string; patient_id: number }>(
@@ -9403,7 +9403,7 @@ async function releasePlanItemFinancialLinks(
  * (P1-C) فاتورةٌ أُلغيت (أو صُحّحت بإلغاءٍ وإعادة إصدار) لا تبقى سندًا لقرار «فوتِرت»: تعود الشدّة المرتبطة
  * بها معلّقةً لقرارٍ جديد، في معاملة الإلغاء نفسها، ومُدقَّقة.
  */
-async function reopenOrthoDecisionsForInvoice(client: DbClient, invoiceId: number, actor: string, actorRole: string | null): Promise<void> {
+export async function reopenOrthoDecisionsForInvoice(client: DbClient, invoiceId: number, actor: string, actorRole: string | null): Promise<void> {
   const { rows } = await client.query<{ id: number }>(
     `UPDATE ortho_adjustments
         SET billing_decision = NULL, billing_decision_reason = NULL, billing_decided_by = NULL,
@@ -9492,9 +9492,10 @@ export async function listPatientInvoices(patientId: number, client?: DbClient):
 }
 
 export async function setInvoiceStatus(
-  id: number, status: "open" | "paid" | "cancelled",
+  id: number, status: "open" | "paid",
   ctx: { actor: string; actorRole: string | null },
 ): Promise<Invoice | null> {
+  if (status !== "open" && status !== "paid") throw new Error("Unsupported invoice status transition");
   await ensureSchema();
   // الفاتورة الملغاة لا تعود: إلغاءٌ ثم فتحٌ يعيد مبلغًا أُسقط من رصيد المريض بعد
   // أن رآه مسدّدًا. التصحيح يكون بفاتورة جديدة لا بإحياء ملغاة.
@@ -9509,23 +9510,15 @@ export async function setInvoiceStatus(
     if (!invoice) return false;
     if (invoice.status === status) return true;
     await client.query(`UPDATE invoices SET status = $2 WHERE id = $1`, [id, status]);
-    if (status === "cancelled") {
-      await reopenOrthoDecisionsForInvoice(client, id, ctx.actor, ctx.actorRole);
-      await releasePlanItemFinancialLinks(client, id, ctx.actor, ctx.actorRole, "أُلغيت الفاتورة");
-    }
-    /* (FIN-3) تعليمها مسدّدة أو إعادتها مفتوحة يدويًّا يُسجَّل هنا في المعاملة نفسها؛ والإلغاء
-       يسجّله مساره بسببه وما دُفع عليه (invoice.cancel). */
-    if (status !== "cancelled") {
-      const currency = requireCurrency(invoice.base_currency, "فاتورة", id);
-      await insertAuditRow(client, {
-        action: "invoice.status", entity: "invoice", entityId: id, entityLabel: invoice.invoice_number,
-        details: {
-          من: invoice.status, إلى: status,
-          الصافي: formatMoney(Math.max(0, toMinor(invoice.total_minor) - toMinor(invoice.discount_minor)), currency),
-        },
-        actor: ctx.actor, actorRole: ctx.actorRole,
-      });
-    }
+    const currency = requireCurrency(invoice.base_currency, "فاتورة", id);
+    await insertAuditRow(client, {
+      action: "invoice.status", entity: "invoice", entityId: id, entityLabel: invoice.invoice_number,
+      details: {
+        من: invoice.status, إلى: status,
+        الصافي: formatMoney(Math.max(0, toMinor(invoice.total_minor) - toMinor(invoice.discount_minor)), currency),
+      },
+      actor: ctx.actor, actorRole: ctx.actorRole,
+    });
     return true;
   });
   return changed ? getInvoice(id) : null;

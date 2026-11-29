@@ -1,3 +1,4 @@
+import { restoreHistoricalCancelledInvoice } from "./_historical-invoice-cancellation";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { assertRealPostgresUrl, dropPublicSchema, stubPostgresEnv } from "./_setup";
 import { DEFAULT_SPECIALTY_TEMPLATES } from "../../lib/specialty-templates";
@@ -13,7 +14,7 @@ stubPostgresEnv();
 
 const db = await import("../../lib/db");
 const { createLinkedInvoice } = await import("../../lib/invoice-linkage-db");
-const { ensureSchema, getPool, resetPoolForTesting, addVisit, setVisitProcedures, signClinicalVisit, setInvoiceStatus } = db;
+const { ensureSchema, getPool, resetPoolForTesting, addVisit, setVisitProcedures, signClinicalVisit } = db;
 
 async function q<T = Record<string, unknown>>(sql: string, params: unknown[] = []): Promise<T[]> {
   return (await getPool().query(sql, params)).rows as T[];
@@ -92,7 +93,7 @@ describe("endo: the visit consumes the invoiced treatment item", () => {
     const created = await invoiceFor(patient, rct, "rct", 90_000, 36);
     expect(await db.recordPlanConsent({ planId: created.planId!, actor: "reception", note: "موافقة سريرية صريحة" })).toMatchObject({ ok: true });
     const visit = await visitOn(patient, created.links[0].planItemId!, created.links[0].caseId);
-    await setInvoiceStatus(created.invoice.id, "cancelled", { actor: "admin", actorRole: "admin" });
+    await restoreHistoricalCancelledInvoice(created.invoice.id, { actor: "admin", actorRole: "admin" });
     const procedures = await q(`SELECT * FROM visit_procedures WHERE visit_id = $1`, [visit]);
     await expect(sign(visit)).rejects.toBeInstanceOf(db.ClinicalPlanConflict);
     expect(await q(`SELECT * FROM visit_procedures WHERE visit_id = $1`, [visit])).toEqual(procedures);
@@ -151,7 +152,7 @@ describe("ortho: invoice-origin work does not imply an unlimited adjustment pack
     await q(`UPDATE clinical_cases SET ortho_case_id = $2 WHERE id = $1`, [created.links[0].caseId, bridged]);
     expect(await funded(bridged)).toBe(false);
 
-    await setInvoiceStatus(created.invoice.id, "cancelled", { actor: "admin", actorRole: "admin" });
+    await restoreHistoricalCancelledInvoice(created.invoice.id, { actor: "admin", actorRole: "admin" });
     expect(await funded(bridged)).toBe(false); // cancelled invoice ⇒ back to explicit billing decisions
   });
 

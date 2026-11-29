@@ -1,3 +1,4 @@
+import { restoreHistoricalCancelledInvoice } from "./_historical-invoice-cancellation";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -57,7 +58,7 @@ beforeAll(async () => {
   // A YER invoice that is later cancelled: neither it nor its line may reach the patient copy.
   const cancelled = await invoice(patientId, "YER", 0, [["CANCELLED-OLD-TREATMENT", 1, 40_000]]);
   cancelledNumber = cancelled.invoiceNumber;
-  expect(await db.setInvoiceStatus(cancelled.id, "cancelled", { actor: "synthetic-admin", actorRole: "admin" })).toBeTruthy();
+  expect(await restoreHistoricalCancelledInvoice(cancelled.id, { actor: "synthetic-admin", actorRole: "admin" })).toBeTruthy();
   // A paid YER invoice without discount.
   const paid = await invoice(patientId, "YER", 0, [["Synthetic scaling", 1, 9_000]]);
   await pay({ invoiceId: paid.id, amountMinor: 9_000, currency: "YER" });

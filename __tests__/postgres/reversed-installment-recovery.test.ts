@@ -1,3 +1,4 @@
+import { restoreHistoricalCancelledInvoice } from "./_historical-invoice-cancellation";
 import { Client } from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { assertRealPostgresUrl, dropPublicSchema, stubPostgresEnv } from "./_setup";
@@ -199,7 +200,7 @@ describe("explicit issued-installment recovery on canonical PostgreSQL", () => {
     const shift = await db.getOpenShift(); if (!shift) throw new Error("no shift");
     await rate("SAR", "0");
     await db.setPlanStatus(target.planId, "completed", { actor: "recovery-admin", actorRole: "admin" });
-    await db.setInvoiceStatus(target.invoiceId, "cancelled", { actor: "recovery-admin", actorRole: "admin" });
+    await restoreHistoricalCancelledInvoice(target.invoiceId, { actor: "recovery-admin", actorRole: "admin" });
     expect((await db.closeShift({ id: shift.id, closedBy: "recovery-test", counted: shift.expected, note: "Synthetic closure" })).reason).toBeNull();
     try {
       const replay = await db.recordReversedInstallmentRecovery(request);
@@ -588,7 +589,7 @@ describe("explicit issued-installment recovery on canonical PostgreSQL", () => {
     try {
       pending = db.recordReversedInstallmentRecovery(recovery(target, "recovery-before-cancel")); void pending.catch(() => {});
       await waiting("%FROM treatment_plans WHERE patient_id =%ORDER BY id FOR SHARE%");
-      cancel = db.setInvoiceStatus(target.invoiceId, "cancelled", { actor: "recovery-admin", actorRole: "admin" }); void cancel.catch(() => {});
+      cancel = restoreHistoricalCancelledInvoice(target.invoiceId, { actor: "recovery-admin", actorRole: "admin" }); void cancel.catch(() => {});
       await waiting("%FROM invoices WHERE id =%FOR UPDATE%");
       await gate.query("COMMIT");
       const result = await pending; expect(result.reason).toBeNull(); expect((await cancel)?.status).toBe("cancelled");
@@ -609,7 +610,7 @@ describe("explicit issued-installment recovery on canonical PostgreSQL", () => {
   it("refuses recovery cash above positive actual account due, even when linked invoice remainder is larger", async () => {
     const target = await issued(); await refund(target);
     const otherInvoice = await unrelatedPaidInvoice(target);
-    await db.setInvoiceStatus(otherInvoice, "cancelled", { actor: "recovery-admin", actorRole: "admin" });
+    await restoreHistoricalCancelledInvoice(otherInvoice, { actor: "recovery-admin", actorRole: "admin" });
     const before = await db.patientLedger(target.patientId); const cash = await drawer();
     const projection = await db.patientReversedInstallmentRecoveries(target.patientId);
     expect(projection.recoveries[0]).toMatchObject({ remainingMinor: 7_000, actualAccountDueMinor: 0, suggestedCashMinor: 0, accountCreditReview: true });
@@ -632,7 +633,7 @@ describe("explicit issued-installment recovery on canonical PostgreSQL", () => {
   it.each(["opening-first", "recovery-first"] as const)("opening addOnly and recovery obey the patient-before-table fence: %s", async (order) => {
     const target = await issued(); await refund(target);
     const creditedInvoice = await unrelatedPaidInvoice(target);
-    await db.setInvoiceStatus(creditedInvoice, "cancelled", { actor: "recovery-admin", actorRole: "admin" });
+    await restoreHistoricalCancelledInvoice(creditedInvoice, { actor: "recovery-admin", actorRole: "admin" });
     expect(await due(target)).toBe(0);
     const openingRequest = { patientId: target.patientId, currency: "SAR" as const, amountMinor: 7_000, asOfDate: "2026-01-01",
       note: "Synthetic opening debt against existing receipt credit", createdBy: "recovery-admin", addOnly: true };
@@ -663,7 +664,7 @@ describe("explicit issued-installment recovery on canonical PostgreSQL", () => {
   it.each(["set", "clear"] as const)("the account cap waits for an in-flight canonical opening %s and releases its table lock at commit", async (mode) => {
     const target = await issued(); await refund(target);
     const creditedInvoice = await unrelatedPaidInvoice(target);
-    await db.setInvoiceStatus(creditedInvoice, "cancelled", { actor: "recovery-admin", actorRole: "admin" });
+    await restoreHistoricalCancelledInvoice(creditedInvoice, { actor: "recovery-admin", actorRole: "admin" });
     const openingRequest = { patientId: target.patientId, currency: "SAR" as const, amountMinor: mode === "set" ? 1_000 : 7_000,
       asOfDate: "2026-01-01", note: "Synthetic strictly positive opening", createdBy: "recovery-admin" };
     await db.setPatientOpeningBalance(openingRequest);

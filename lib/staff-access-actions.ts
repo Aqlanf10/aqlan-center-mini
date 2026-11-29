@@ -6,6 +6,11 @@ import type { StaffAccessAction } from "./staff-access-types";
 
 export const STAFF_ACCESS_ACTIONS: readonly StaffAccessAction[] = [
   ...clinicStaffActions, ...financeStaffActions, ...opsStaffActions,
+  {
+    key: "finance.invoices.cancel", module: "المالية والصندوق", label: "إلغاء الفواتير الصادرة بالخطأ",
+    scope: "فاتورة غير مدفوعة ضمن ملفات الموظف، في فترة مفتوحة وبعد مراجعة روابطها",
+    page: "/staff/finance", allowDelegation: false, requiresVerifiedOwnerGrant: true, legacy: () => false,
+  },
 ];
 
 const definitions = new Map(STAFF_ACCESS_ACTIONS.map(action => [action.key, action]));

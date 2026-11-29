@@ -1,3 +1,4 @@
+import { restoreHistoricalCancelledInvoice } from "./_historical-invoice-cancellation";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { assertRealPostgresUrl, createIsolatedDatabase, stubPostgresEnv } from "./_setup";
 import type { SessionPayload } from "../../lib/auth";
@@ -182,13 +183,13 @@ describe("canonical source matrix before checkout integration", () => {
   it("cancelled invoice is unavailable, while protected approved-source cancellation is refused", async () => {
     const patientId = await patient(), billed = await invoice(patientId, "SAR");
     const arranged = await schedule(target(patientId, "SAR", billed.id));
-    expect(await db.setInvoiceStatus(billed.id, "cancelled", { actor: session.username, actorRole: session.role })).not.toBeNull();
+    expect(await restoreHistoricalCancelledInvoice(billed.id, { actor: session.username, actorRole: session.role })).not.toBeNull();
     expect((await debts.debtRepaymentWorkspace(patientId, today)).arrangements.find(row => row.id === arranged.arrangementId)).toMatchObject({ available: false, requiresReview: true, remainingMinor: 0 });
     expect(await balance(patientId, "SAR")).toBe(0);
     expect((await recommendation(patientId)).currencies[0]).toMatchObject({ currency: "SAR", currentBalanceMinor: 0,
       dueNowMinor: null, status: "review_required", reasons: ["source_unavailable"] });
     const protectedSource = await approved(patientId, "USD");
-    await expect(db.setInvoiceStatus(protectedSource.agreement.invoice_id!, "cancelled", { actor: session.username, actorRole: session.role })).rejects.toThrow(/review/);
+    await expect(restoreHistoricalCancelledInvoice(protectedSource.agreement.invoice_id!, { actor: session.username, actorRole: session.role })).rejects.toThrow(/review/);
     expect(await agreement.approvedAgreementPosition(protectedSource.planId, today)).toMatchObject({ available: true, remainingMinor: 1000, dueNowMinor: 400 });
   });
 
