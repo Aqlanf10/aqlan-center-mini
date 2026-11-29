@@ -628,3 +628,9 @@ Exact-head CI and Staging verification remain required before Production rollout
 ### 0145 — Preserve the category of invoiced services
 
 `0145_invoiced_service_category_guard.sql` prevents changing a service's category after an invoice item references it. The database enforces the restriction for both the candidate and the previous staging application. Services without invoice items can still change category. To use a different category for future work, create a separate catalog service. The numbered runner and runtime register the same SQL bytes.
+
+### 0146 — Individual staff permissions
+
+`0146_staff_access.sql` adds a nullable JSONB column to the existing users table. A new installation and an upgrade from 806dac4d both leave the column null until an authorized employee-specific edit. Existing account IDs, logins, roles, clinician links and legacy permission documents are preserved. The runtime and numbered runners register the same SQL checksum. There is no identity cutover, account backfill, numbering change or payroll migration.
+
+Keep the expanded schema, the audit log and the verified owner's existing binding when rolling back the application. The previous application ignores the new column and grants invoice cancellation to ordinary administrators. Hold **all staff traffic** outside that application, close or drain existing application connections and stop background writers before switching binaries. Keep the previous binary private during diagnosis. Reinstall the grant-aware application, verify the holder, a denied employee and an ordinary administrator using pre-existing sessions, then reopen access. A database restore also requires checking the owner binding and comparing restored grants with the latest approved changes before staff access resumes. Do not drop the column or restore a stale authorization snapshot over newer decisions.

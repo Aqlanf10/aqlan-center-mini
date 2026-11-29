@@ -1,3 +1,4 @@
+import { cancellationTouchesApprovedPay } from "./invoice-cancellation-payroll";
 import type { SessionPayload } from "./auth";
 import { CLINIC_TIME_ZONE, getPool, insertAuditRow, lockPlanItemsBilledBy, type DbClient } from "./db";
 import { isCurrency, type Currency } from "./money";
@@ -89,6 +90,7 @@ async function readReview(client: DbClient, id: number, session: SessionPayload,
         OR EXISTS (SELECT 1 FROM audit_log a WHERE a.action='invoice.status' AND a.entity='invoice'
               AND a.entity_id=i.id::text AND a.details->>'إلى'='paid')) AS accounting
       FROM invoices i WHERE i.id=$1`, [id]);
+  if (!links.accounting && await cancellationTouchesApprovedPay(client, id)) links.accounting = true;
   const cutoff = (await client.query<{value:string}>("SELECT value FROM settings WHERE key='finance.locked_before'")).rows[0]?.value?.trim();
   const periodLocked = !!cutoff && row.issue_day < cutoff;
   const guidance = correctionAdvice(row.status, periodLocked, links);
