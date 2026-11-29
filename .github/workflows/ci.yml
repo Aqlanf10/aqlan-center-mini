@@ -348,7 +348,20 @@ jobs:
       - name: HTTP security integration tests
         env:
           HR_EVIDENCE_DIR: /tmp/hr-evidence
+          STAFF_ACCESS_EVIDENCE_DIR: /tmp/staff-access-evidence
         run: npm run test:security-http
+
+      - name: Upload synthetic staff access and cancellation screens
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: staff-access-browser
+          path: |
+            /tmp/staff-access-evidence/desktop-invoice-preview.png
+            /tmp/staff-access-evidence/mobile-dependency.png
+            /tmp/staff-access-evidence/desktop-cancel-impact.png
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Isolated inventory proposal HTTP tests (explicit opt-in)
         env:
