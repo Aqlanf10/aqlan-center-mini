@@ -2,7 +2,7 @@
  * أدوات الإدارة والخدمات والعيادة (Management AI Tools)
  */
 
-import { listParties, getPool, CLINIC_TIME_ZONE } from "../db";
+import { listParties, getPool, CLINIC_TIME_ZONE, findUserByUsername } from "../db";
 import { formatMoney, CLINIC_BASE_CURRENCY } from "../money";
 import { CATEGORY_LABEL } from "../services-catalog";
 import { displayBasePrice, loadAiPriceList, STARTER_CATALOG_NOTE } from "./price-list";
@@ -137,13 +137,27 @@ export async function getClinicStatistics(context: AiToolContext): Promise<ToolE
   }
 
   try {
+    // Re-read the persisted identity and grants. Missing doctor linkage must
+    // never be interpreted as the unrestricted clinic-wide scope.
+    const role = context.role ?? context.userRole;
+    const { userId, username } = context;
+    if ((role !== "admin" && role !== "doctor" && role !== "reception") ||
+        (context.role && context.userRole && context.role !== context.userRole) ||
+        typeof userId !== "number" || !Number.isSafeInteger(userId) || userId <= 0 ||
+        typeof username !== "string" || !username.trim()) {
+      return { success: false, textSummary: "تعذر التحقق من هوية المستخدم." };
+    }
+    const user = await findUserByUsername(username);
+    if (!user || !user.isActive || user.id !== userId || user.role !== role) {
+      return { success: false, textSummary: "تعذر التحقق من هوية المستخدم." };
+    }
+    const restricted = role === "doctor" && user.permissions?.canViewAllPatients !== true;
+    const partyId = user.partyId;
+    if (restricted && (typeof partyId !== "number" || !Number.isSafeInteger(partyId) || partyId <= 0)) {
+      return { success: false, textSummary: "تعذر التحقق من نطاق الطبيب." };
+    }
+    const doctorScope = restricted ? partyId : null;
     const pool = getPool();
-    /* عزل الطبيب (P0.14): الإحصاءات التجميعية تُحسب بعد تطبيق مجال الطبيب —
-       لا يتسرب عدد مرضى المركز كله لطبيبٍ بلا منحٍ عامة. */
-    const doctorScope =
-      context.role === "doctor" && !context.canViewAllPatients && !context.permissions?.canViewAllPatients && context.doctorPartyId
-        ? context.doctorPartyId
-        : null;
 
     const scopedFrom = doctorScope
       ? `FROM patients WHERE EXISTS (
@@ -199,10 +213,10 @@ export async function getClinicStatistics(context: AiToolContext): Promise<ToolE
       cards,
       data: { totalPatients, totalAppointments, totalVisits },
     };
-  } catch (err) {
+  } catch {
     return {
       success: false,
-      textSummary: `تعذر جلب إحصائيات المركز: ${(err as Error).message}`,
+      textSummary: "تعذر جلب إحصائيات المركز. أعد المحاولة لاحقًا.",
     };
   }
 }
