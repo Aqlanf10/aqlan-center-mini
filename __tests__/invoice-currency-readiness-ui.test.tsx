@@ -67,14 +67,24 @@ function fixture(currency: Currency = "YER"): InvoiceRevisionView {
   };
 }
 let recovery: InvoiceRevisionCommand | null = null;
+let mountedEditorKey: string | null = null;
 let control: FinancialRecoveryControl;
 let get: () => Promise<Response>, post: () => Promise<Response>;
 const fetchMock = vi.fn(), done = vi.fn(), cancel = vi.fn(), changed = vi.fn();
 function render(): ReactNode {
   for (let pass = 0; pass < 30; pass++) {
     hooks.cursor = 0; hooks.changed = false;
-    const tree = InvoiceCorrection({ patientId: 17, invoiceId: 12, recovery,
+    const admission = InvoiceCorrection({ patientId: 17, invoiceId: 12, recovery,
       onRecoveryChange: command => { recovery = command; changed(command); }, financialRecovery: control, onDone: done, onCancel: cancel });
+    const nextKey = typeof admission.type === "function" ? admission.key : null;
+    if (nextKey !== mountedEditorKey) {
+      hooks.effects.forEach(effect => effect.cleanup?.());
+      hooks.effects.clear(); hooks.memos.clear(); hooks.values = [];
+      mountedEditorKey = nextKey;
+    }
+    // Render the keyed editor as React would, including unmount on admission changes.
+    const renderChild = admission.type as (props: typeof admission.props) => ReactNode;
+    const tree = typeof admission.type === "function" ? renderChild(admission.props) : admission;
     hooks.layout.splice(0).forEach(run => run()); hooks.pending.splice(0).forEach(run => run());
     if (!hooks.changed) return tree;
   }
@@ -98,7 +108,7 @@ function saved(): InvoiceRevisionCommand {
 beforeEach(() => {
   hooks.values = []; hooks.cursor = 0; hooks.changed = false; hooks.effects.clear(); hooks.memos.clear(); hooks.layout = []; hooks.pending = [];
   hooks.session = { username: "synthetic-readiness-admin", role: "admin" };
-  recovery = null; done.mockReset(); cancel.mockReset(); changed.mockReset(); fetchMock.mockReset();
+  mountedEditorKey = null; recovery = null; done.mockReset(); cancel.mockReset(); changed.mockReset(); fetchMock.mockReset();
   control = { ready: true, revision: 0, error: null, reserve: vi.fn(async () => true), acknowledge: vi.fn(async () => undefined) };
   get = async () => json(fixture()); post = async () => json({ code: "stale", message: "Synthetic stale source" }, 409);
   fetchMock.mockImplementation((_url: string, init?: RequestInit) => init?.method === "POST" ? post() : get());
@@ -181,10 +191,27 @@ describe("real editor currency readiness and retained write boundaries", () => {
     expect(states()).toContainEqual(["SAR", "unverified"]); expect(posts()).toHaveLength(0);
   });
   it.each(["doctor", "reception", "cashier", "accountant"])("retains %s write denial even with a prior eligible preview", async role => {
-    render(); await settle(); hooks.session = { username: "synthetic-other", role }; render();
-    change("عملة الفاتورة المصححة", "SAR"); expect(label("عملة الفاتورة المصححة")?.props.value).toBe("YER");
-    expect(text(render())).toContain("جلسة مدير سارية"); click("تأكيد تصحيح الفاتورة"); await settle();
+    render(); await settle(); change("سبب التصحيح", "Synthetic correction");
+    const priorSubmit = button("تأكيد تصحيح الفاتورة")!.props.onClick as () => void;
+    hooks.session = { username: "synthetic-other", role }; render();
+    expect(text(render())).toContain("لا تملك صلاحية تصحيح الفاتورة");
+    expect(label("عملة الفاتورة المصححة")).toBeUndefined();
+    expect(button("تأكيد تصحيح الفاتورة")).toBeUndefined();
+    priorSubmit(); await settle();
     expect(posts()).toHaveLength(0); expect(control.reserve).not.toHaveBeenCalled();
+  });
+  it("discards an authorized employee preview when the individual grant is revoked during reservation", async () => {
+    hooks.session = {username:"synthetic-granted", role:"reception", staffAccessOverrides:{"finance.invoices.correct":true}};
+    render(); await settle(); change("سبب التصحيح", "Synthetic granted correction");
+    let release!: (saved:boolean) => void;
+    control.reserve = vi.fn(() => new Promise<boolean>(resolve => { release = resolve; }));
+    click("تأكيد تصحيح الفاتورة");
+    expect(control.reserve).toHaveBeenCalledOnce();
+    hooks.session = {...hooks.session, staffAccessOverrides:{"finance.invoices.correct":false}};
+    render(); release(true); await settle();
+    expect(text(render())).toContain("لا تملك صلاحية تصحيح الفاتورة");
+    expect(button("إعادة نفس طلب التصحيح")).toBeUndefined();
+    expect(posts()).toHaveLength(0); expect(control.acknowledge).not.toHaveBeenCalled();
   });
   it("blocks a synchronous currency change after send starts, before a React rerender", async () => {
     render(); await settle(); change("سبب التصحيح", "Synthetic correction");
@@ -215,7 +242,9 @@ describe("real editor currency readiness and retained write boundaries", () => {
   });
   it("does not replay a frozen request under a different session owner", async () => {
     recovery = saved(); hooks.session = { username: "another-admin", role: "admin" }; render();
-    click("إعادة نفس طلب التصحيح"); await settle(); expect(fetchMock).not.toHaveBeenCalled(); expect(control.reserve).not.toHaveBeenCalled();
+    expect(button("إعادة نفس طلب التصحيح")).toBeUndefined();
+    expect(text(render())).not.toContain(recovery!.expected.original.invoiceNumber);
+    await settle(); expect(fetchMock).not.toHaveBeenCalled(); expect(control.reserve).not.toHaveBeenCalled();
   });
 });
 
