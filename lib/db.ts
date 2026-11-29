@@ -3362,6 +3362,7 @@ export async function searchPatients(
   term: string,
   limit = 8,
   doctorPartyId?: number | null,
+  projection: "clinical" | "identity" = "clinical",
 ): Promise<PatientSummary[]> {
   await ensureSchema();
   const trimmed = term.trim();
@@ -3377,7 +3378,7 @@ export async function searchPatients(
     ? ` AND ${DOCTOR_PATIENT_CONDITION.replaceAll(":doc", `$${doctorParam}`)}`
     : "";
   const { rows } = await getPool().query<PatientRow>(
-    `SELECT id, patient_number, full_name, phone, medical_alert FROM patients
+    `SELECT id, patient_number, full_name, phone, ${projection === "identity" ? "NULL::text AS medical_alert" : "medical_alert"} FROM patients
       WHERE ${condition.sql}
       ${doctorFilter}
       ORDER BY CASE WHEN lower(patient_number) = lower($2) THEN 0
