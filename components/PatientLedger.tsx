@@ -483,6 +483,7 @@ function PatientLedgerContent({ reconciliationRecovery, bookingVersion, patientI
   const fallbackBase: Currency = CLINIC_BASE_CURRENCY;
 
   const [ledger, setLedger] = useState<Ledger | null>(null);
+  const [cancelledOnly, setCancelledOnly] = useState(false);
   const [services, setServices] = useState<Service[]>([]);
   const [linkNotice, setLinkNotice] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -645,6 +646,8 @@ function PatientLedgerContent({ reconciliationRecovery, bookingVersion, patientI
     <button type="button" className="mt-2 min-h-11 rounded-lg border px-3" onClick={() => void load()}>إعادة التحقق من الحساب</button>
   </div>;
 
+  const invoices = ledger?.invoices ?? [];
+  const visibleInvoices = cancelledOnly ? invoices.filter(invoice => invoice.status === "cancelled") : invoices;
   return (
     <div>
       {error ? (
@@ -975,12 +978,20 @@ function PatientLedgerContent({ reconciliationRecovery, bookingVersion, patientI
       ) : null}
 
       <section id="saved-invoices" className="mb-4" aria-label="الفواتير">
-        <h3 className="mb-2 text-sm font-bold">الفواتير ({ledger?.invoices.length ?? 0})</h3>
-        {!ledger?.invoices.length ? (
-          <p className="rounded-2xl border border-slate-200 bg-white p-4 text-center text-sm text-slate-400">لا فواتير.</p>
+        <div className="mb-2 flex flex-wrap items-center gap-3">
+          <h3 className="text-sm font-bold">الفواتير ({visibleInvoices.length})</h3>
+          {invoices.length > 0 && <label className="flex items-center gap-2 text-sm">
+            <input type="checkbox" checked={cancelledOnly} onChange={event => setCancelledOnly(event.target.checked)} />
+            عرض الفواتير الملغاة فقط
+          </label>}
+        </div>
+        {!ledger || visibleInvoices.length === 0 ? (
+          <p className="rounded-2xl border border-slate-200 bg-white p-4 text-center text-sm text-slate-500">
+            {cancelledOnly ? "لا توجد فواتير ملغاة." : "لا فواتير."}
+          </p>
         ) : (
           <ul className="space-y-2">
-            {ledger.invoices.map((invoice) => (
+            {visibleInvoices.map((invoice) => (
               <li key={invoice.id} className={`rounded-2xl border p-3 ${
                 invoice.status === "cancelled" ? "border-slate-200 bg-slate-50 opacity-60" : "border-slate-200 bg-white"
               }`}>
