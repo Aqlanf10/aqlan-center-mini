@@ -16,7 +16,7 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
   }
   const { id: rawId } = await context.params;
   const id = Number(rawId);
-  if (!Number.isInteger(id) || id <= 0) {
+  if (!Number.isInteger(id) || id <= 0 || id > 2_147_483_647) {
     return NextResponse.json({ message: "رقم الفاتورة غير صالح." }, { status: 400 });
   }
   if (new URL(_request.url).searchParams.get("view") === "cancellation") {
@@ -45,7 +45,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
   if (!mayCancel && !canHandleMoney(session.role)) return NextResponse.json({ message: "لا تملك صلاحية هذه العملية." }, {status:403});
   const { id: rawId } = await context.params;
   const id = Number(rawId);
-  if (!Number.isInteger(id) || id <= 0) {
+  if (!Number.isInteger(id) || id <= 0 || id > 2_147_483_647) {
     return NextResponse.json({ message: "رقم الفاتورة غير صالح." }, { status: 400 });
   }
 
