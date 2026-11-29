@@ -3,6 +3,9 @@
 import { useCallback, useEffect, useState } from "react";
 import { PageHeader } from "@/components/PageHeader";
 import { clinicDateString } from "@/lib/schedule";
+import { useSession } from "@/components/SessionProvider";
+import { staffActionVisible } from "@/lib/staff-access-types";
+import { clinicOperationsRole } from "@/lib/staff-access-ops";
 import { CLINIC_ZONE_FALLBACK } from "@/lib/clinicZone";
 import {
   CONTACT_CHANNELS, CONTACT_CHANNEL_LABEL, CONTACT_OUTCOMES, CONTACT_OUTCOME_LABEL,
@@ -66,6 +69,10 @@ function formatMoment(value: string | null | undefined): string {
 }
 
 export default function WaitingListPage() {
+  const session = useSession();
+  const legacy = clinicOperationsRole(session?.role);
+  const canEdit = staffActionVisible(session, "waiting.entries.edit-preferences", legacy);
+  const canClose = staffActionVisible(session, "waiting.entries.close", legacy);
   const [entries, setEntries] = useState<WaitingEntry[]>([]);
   const [history, setHistory] = useState<Record<number, ContactEvent[]>>({});
   const [loading, setLoading] = useState(true);
@@ -247,7 +254,7 @@ export default function WaitingListPage() {
                     >
                       سجّل مكالمة
                     </button>
-                    <button
+                    {canEdit && <button
                       type="button"
                       data-action="edit-preferences"
                       disabled={busyId === entry.id}
@@ -255,7 +262,7 @@ export default function WaitingListPage() {
                       className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
                     >
                       تعديل التفضيلات
-                    </button>
+                    </button>}
                     {events.length > 0 && (
                       <button
                         type="button"
@@ -266,7 +273,7 @@ export default function WaitingListPage() {
                         سجلّ الاتصال ({events.length})
                       </button>
                     )}
-                    <button
+                    {canClose && <button
                       type="button"
                       data-action="close"
                       disabled={busyId === entry.id}
@@ -274,7 +281,7 @@ export default function WaitingListPage() {
                       className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
                     >
                       إغلاق
-                    </button>
+                    </button>}
                   </div>
                 </div>
 
@@ -368,7 +375,7 @@ export default function WaitingListPage() {
                 )}
 
                 {/* تعديلُ التفضيلات — الأقدميّة تبقى، فلا يُلغى الصفّ ويُنشأ غيره. */}
-                {editing?.id === entry.id && (
+                {canEdit && editing?.id === entry.id && (
                   <div data-preferences-form={entry.id} className="mt-2.5 rounded-xl border border-slate-200 bg-slate-50 p-2.5">
                     <div className="flex flex-wrap items-center gap-2">
                       <label className="text-[11px] font-bold text-slate-700">
@@ -516,7 +523,7 @@ export default function WaitingListPage() {
                   </div>
                 )}
 
-                {closing?.id === entry.id && (
+                {canClose && closing?.id === entry.id && (
                   <div className="mt-2.5 rounded-xl border border-slate-200 bg-slate-50 p-2.5">
                     <label htmlFor={`reason-${entry.id}`} className="mb-1 block text-[11px] font-bold text-slate-700">
                       سبب الإغلاق — يُسأل عنه حين يتّصل المريض بعد شهرٍ يسأل عن دوره

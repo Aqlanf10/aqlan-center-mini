@@ -5,6 +5,10 @@ import {
   findUserByUsername, getWaitingEntry, listWaitingContactEvents, markWaitingOffered,
   recordWaitingContact, resolveWaitingEntry, updateWaitingPreferences,
 } from "@/lib/db";
+import { clinicOperationsRole } from "@/lib/staff-access-ops";
+import { inStaffPatientScope } from "@/lib/staff-clinic-authority";
+import { staffActionAllowed } from "@/lib/staff-action-access";
+import { writePatientWaitingAction, waitingForbidden } from "@/lib/staff-waiting-action";
 import { canAccessPatient } from "@/lib/patient-access";
 import { convertWaitingToAppointment } from "@/lib/waiting-list-booking";
 import {
@@ -49,7 +53,7 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
  * صفَّه ولو نادى المسار مباشرةً. **إخفاءُ الزر في الشاشة ليس تفويضًا.**
  */
 export async function PATCH(request: Request, context: { params: Promise<{ id: string }> }) {
-  const guard = await authorize(context);
+  const guard = await authorize(context, true);
   if ("response" in guard) return guard.response;
   const { id, session } = guard;
 
@@ -63,6 +67,10 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
   }
 
   const action = typeof body.action === "string" ? body.action : "";
+  const legacy = clinicOperationsRole(session.role);
+  const key = action === "preferences" ? "waiting.entries.edit-preferences"
+    : action === "cancelled" || action === "expired" ? "waiting.entries.close" : null;
+  if (key ? !await staffActionAllowed(session, key, legacy) : !legacy) return waitingForbidden();
   const actor = { actor: session.username, actorRole: session.role };
 
   try {
@@ -155,10 +163,12 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
         return NextResponse.json({ message: "لا يوجد تعديل." }, { status: 400 });
       }
 
-      const result = await updateWaitingPreferences(id, patch, actor);
-      return result.ok
-        ? NextResponse.json(result.entry)
-        : NextResponse.json({ message: result.message }, { status: 409 });
+      return await writePatientWaitingAction(session, "waiting.entries.edit-preferences", guard.entry.patientId, id, async client => {
+        const result = await updateWaitingPreferences(id, patch, actor, client);
+        if (!result.ok) return NextResponse.json({ message: result.message }, { status: 409 });
+        const { id: entryId, status } = result.entry;
+        return NextResponse.json(legacy ? result.entry : { id: entryId, status });
+      });
     }
 
     /* الحجز — بقرار إنسانٍ كلّم المريض. والقائمة لا تحجز من تلقاء نفسها أبدًا:
@@ -226,19 +236,21 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
       }
       /* ولا `appointmentId` يُقرأ من الجسد هنا: الإغلاق بسببٍ لا يربط مواعيد،
          والربطُ بابُه واحد. */
-      const result = await resolveWaitingEntry(id, {
-        status: action,
-        reason: reason || null,
-        appointmentId: null,
-      }, actor);
-      if (result.ok) return NextResponse.json({ ok: true });
-      return NextResponse.json(
-        {
-          message: result.reason === "already_resolved"
-            ? "هذا الانتظار مُغلقٌ سلفًا." : "الانتظار غير موجود.",
-        },
-        { status: result.reason === "already_resolved" ? 409 : 404 },
-      );
+      return await writePatientWaitingAction(session, "waiting.entries.close", guard.entry.patientId, id, async client => {
+        const result = await resolveWaitingEntry(id, {
+          status: action,
+          reason: reason || null,
+          appointmentId: null,
+        }, actor, client);
+        if (result.ok) return NextResponse.json({ ok: true });
+        return NextResponse.json(
+          {
+            message: result.reason === "already_resolved"
+              ? "هذا الانتظار مُغلقٌ سلفًا." : "الانتظار غير موجود.",
+          },
+          { status: result.reason === "already_resolved" ? 409 : 404 },
+        );
+      });
     }
 
     return NextResponse.json({ message: "إجراء غير معروف." }, { status: 400 });
@@ -254,7 +266,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
  * طلب رقمًا غير موجود، فلا يُستدلّ من اختلاف الردّين على أنّ لهذا الرقم صفًّا.
  */
 async function authorize(
-  context: { params: Promise<{ id: string }> },
+  context: { params: Promise<{ id: string }> }, acceptsScopedWrite = false,
 ): Promise<
   | { response: NextResponse }
   | {
@@ -271,6 +283,9 @@ async function authorize(
       ),
     };
   }
+  const native = clinicOperationsRole(session.role);
+  if (!native && (!acceptsScopedWrite || (!await staffActionAllowed(session, "waiting.entries.edit-preferences", false)
+    && !await staffActionAllowed(session, "waiting.entries.close", false)))) return { response: waitingForbidden() };
   const { id: rawId } = await context.params;
   const id = Number(rawId);
   if (!Number.isInteger(id) || id <= 0) {
@@ -284,7 +299,7 @@ async function authorize(
       response: NextResponse.json({ message: "الانتظار غير موجود." }, { status: 404 }),
     };
   }
-  if (!(await canAccessPatient(session, entry.patientId))) {
+  if (!(native ? await canAccessPatient(session, entry.patientId) : await inStaffPatientScope(session, entry.patientId))) {
     return {
       response: NextResponse.json({ message: "الانتظار غير موجود." }, { status: 404 }),
     };

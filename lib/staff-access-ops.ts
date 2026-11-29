@@ -6,6 +6,15 @@ export const clinicOperationsRole = (role: string | null | undefined) =>
   role === "admin" || role === "doctor" || role === "reception";
 
 export const opsStaffActions: readonly StaffAccessAction[] = [
+  { key: "waiting.entries.create", module: "قائمة الانتظار", label: "إضافة طلب انتظار",
+    scope: "مريض ضمن نطاق الحساب ومنع تكرار الحاجة المفتوحة", page: "/staff-clinic", allowDelegation: false,
+    dependencies: ["waiting.patient-list"], legacy: clinicOperationsRole },
+  { key: "waiting.entries.edit-preferences", module: "قائمة الانتظار", label: "تعديل تفضيلات الانتظار",
+    scope: "التفضيلات ودرجة الإلحاح لطلب مفتوح ضمن نطاق المريض", page: "/staff-clinic", allowDelegation: false,
+    dependencies: ["waiting.patient-list"], legacy: clinicOperationsRole },
+  { key: "waiting.entries.close", module: "قائمة الانتظار", label: "إغلاق طلب انتظار",
+    scope: "إلغاء أو إنهاء طلب مفتوح ضمن نطاق المريض دون حجز أو اتصال", page: "/staff-clinic", allowDelegation: false,
+    dependencies: ["waiting.patient-list"], legacy: clinicOperationsRole },
   { key: "inventory.references.view", module: "المخزون والمشتريات", label: "عرض دليل المخزون",
     scope: "أسماء المواد وأرصدتها وحدود الطلب وتنبيهات الصلاحية", page: "/inventory", legacy: clinicOperationsRole },
   { key: "inventory.items.create", module: "المخزون والمشتريات", label: "إنشاء مادة مخزون",

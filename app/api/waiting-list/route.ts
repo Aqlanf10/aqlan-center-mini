@@ -4,7 +4,10 @@ import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
 import {
   addWaitingEntry, listWaitingContactEventsFor, listWaitingEntries,
 } from "@/lib/db";
-import { canAccessPatient } from "@/lib/patient-access";
+import { clinicOperationsRole } from "@/lib/staff-access-ops";
+import { staffActionAllowed } from "@/lib/staff-action-access";
+import { inStaffPatientScope } from "@/lib/staff-clinic-authority";
+import { waitingForbidden, writePatientWaitingAction } from "@/lib/staff-waiting-action";
 import {
   clinicToday, findWaitingCandidatesForSlot, markStale, scopeWaitingEntries,
   waitingHoldDays,
@@ -113,6 +116,8 @@ export async function POST(request: Request) {
     return NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
   }
 
+  if (!await staffActionAllowed(session, "waiting.entries.create", clinicOperationsRole(session.role))) return waitingForbidden();
+
   let body: Record<string, unknown>;
   try {
     body = await readJsonBody<Record<string, unknown>>(request, JSON_BODY_LIMIT_BYTES);
@@ -135,7 +140,7 @@ export async function POST(request: Request) {
   if (!Number.isInteger(patientId) || patientId <= 0) {
     return NextResponse.json({ message: "اختر المريض أولًا." }, { status: 400 });
   }
-  if (!(await canAccessPatient(session, patientId))) {
+  if (!(await inStaffPatientScope(session, patientId))) {
     return NextResponse.json({ message: "لا تملك صلاحية على ملفّ هذا المريض." }, { status: 403 });
   }
 
@@ -161,25 +166,27 @@ export async function POST(request: Request) {
   }
 
   try {
-    const result = await addWaitingEntry({
-      patientId,
-      serviceId: integer("serviceId"),
-      doctorId: integer("doctorId"),
-      earliestDate: text("earliestDate"),
-      latestDate: text("latestDate"),
-      preferredPeriod: period as PreferredPeriod,
-      preferredShift: shift as PreferredShift,
-      preferredDays: days,
-      sameDayAvailable: body.sameDayAvailable === undefined
-        ? true : body.sameDayAvailable !== false,
-      urgency: urgency as WaitingUrgency,
-      durationMinutes: body.durationMinutes == null ? null : Number(body.durationMinutes),
-      note: text("note"),
-    }, { actor: session.username, actorRole: session.role });
+    return await writePatientWaitingAction(session, "waiting.entries.create", patientId, null, async client => {
+      const result = await addWaitingEntry({
+        patientId,
+        serviceId: integer("serviceId"),
+        doctorId: integer("doctorId"),
+        earliestDate: text("earliestDate"),
+        latestDate: text("latestDate"),
+        preferredPeriod: period as PreferredPeriod,
+        preferredShift: shift as PreferredShift,
+        preferredDays: days,
+        sameDayAvailable: body.sameDayAvailable === undefined
+          ? true : body.sameDayAvailable !== false,
+        urgency: urgency as WaitingUrgency,
+        durationMinutes: body.durationMinutes == null ? null : Number(body.durationMinutes),
+        note: text("note"),
+      }, { actor: session.username, actorRole: session.role }, client);
 
-    return result.ok
-      ? NextResponse.json(result.entry, { status: 201 })
-      : NextResponse.json({ message: result.message }, { status: 409 });
+      if (!result.ok) return NextResponse.json({ message: result.message }, { status: 409 });
+      const { id, status } = result.entry;
+      return NextResponse.json(clinicOperationsRole(session.role) ? result.entry : { id, status }, { status: 201 });
+    });
   } catch {
     return NextResponse.json({ message: "تعذّر حفظ الانتظار. أعد المحاولة." }, { status: 500 });
   }

@@ -26934,10 +26934,15 @@ export async function listWaitingEntries(
   return rows.map(toWaitingEntry);
 }
 
-export async function getWaitingEntry(id: number): Promise<WaitingEntry | null> {
-  await ensureSchema();
-  const { rows } = await getPool().query<WaitingRow>(`${WAITING_SELECT} WHERE w.id = $1`, [id]);
+export async function getWaitingEntry(id: number, client?: DbClient): Promise<WaitingEntry | null> {
+  if (!client) await ensureSchema();
+  const { rows } = await (client ?? getPool()).query<WaitingRow>(`${WAITING_SELECT} WHERE w.id = $1`, [id]);
   return rows[0] ? toWaitingEntry(rows[0]) : null;
+}
+
+async function writeWaitingAudit(client: DbClient | undefined, input: AuditInput): Promise<void> {
+  if (client) await insertAuditRow(client, input);
+  else await recordAudit(input);
 }
 
 export type WaitingWriteResult =
@@ -26952,9 +26957,9 @@ export type WaitingWriteResult =
  * في الطابور مرتين، ويُغلق أحدُهما فيبقى الآخر معلّقًا بلا سبب.
  */
 export async function addWaitingEntry(
-  input: WaitingEntryInput, actor: { actor: string; actorRole?: string | null },
+  input: WaitingEntryInput, actor: { actor: string; actorRole?: string | null }, client?: DbClient,
 ): Promise<WaitingWriteResult> {
-  await ensureSchema();
+  if (!client) await ensureSchema();
   const problem = validateWaitingEntry(input);
   if (problem) return { ok: false, message: problem };
 
@@ -26966,7 +26971,7 @@ export async function addWaitingEntry(
      الحارسان فهرسين جزئيّين — واحدٌ للمريض مع خدمة، وآخرُ لصفّه العامّ — ولا
      تستدلّ الجملةُ الواحدة عليهما معًا. وذكرُ أحدهما يجعل الآخر يرفع خطأً بدل
      أن يُردّ التكرار بلطف، فيرى الموظّف عطبًا مكان رسالةٍ عربية. */
-  const { rows } = await getPool().query<{ id: number }>(
+  const { rows } = await (client ?? getPool()).query<{ id: number }>(
     `INSERT INTO waiting_list
        (patient_id, service_id, doctor_id, earliest_date, latest_date, preferred_period,
         urgency, duration_minutes, note, created_by,
@@ -26983,7 +26988,7 @@ export async function addWaitingEntry(
   );
   if (!rows[0]) {
     /* التصادم بالحاجة لا بالمريض: نفس المريض لنفس الخدمة، أو صفُّه العامّ. */
-    const { rows: existing } = await getPool().query<{ id: number }>(
+    const { rows: existing } = await (client ?? getPool()).query<{ id: number }>(
       `SELECT id FROM waiting_list
         WHERE patient_id = $1 AND status = ANY($2::text[])
           AND service_id IS NOT DISTINCT FROM $3 LIMIT 1`,
@@ -26996,9 +27001,9 @@ export async function addWaitingEntry(
         : "هذا المريض ينتظر هذه الحاجة سلفًا.",
     };
   }
-  const entry = await getWaitingEntry(rows[0].id);
+  const entry = await getWaitingEntry(rows[0].id, client);
   if (!entry) return { ok: false, message: "تعذّر حفظ الانتظار. أعد المحاولة." };
-  await recordAudit({
+  await writeWaitingAudit(client, {
     action: "waiting_list.add", entity: "waiting_list", entityId: String(entry.id),
     entityLabel: entry.patientName ?? `#${entry.id}`,
     actor: actor.actor, actorRole: actor.actorRole ?? null,
@@ -27008,7 +27013,7 @@ export async function addWaitingEntry(
       المدى: describeWindow(entry),
       الخدمة: entry.serviceName ?? "غير محدَّدة",
     },
-  }).catch(() => {});
+  });
   return { ok: true, entry };
 }
 
@@ -27054,10 +27059,10 @@ export async function resolveWaitingEntry(
      `markWaitingBooked` ومعها رقمُ موعدٍ وَلَده التحويل نفسه. وإبقاؤها هنا
      يترك بابًا ثانيًا لحالةٍ لها بابٌ واحد. */
   input: { status: "cancelled" | "expired"; reason?: string | null; appointmentId?: number | null },
-  actor: { actor: string; actorRole?: string | null },
+  actor: { actor: string; actorRole?: string | null }, client?: DbClient,
 ): Promise<{ ok: boolean; reason?: "not_found" | "already_resolved" }> {
-  await ensureSchema();
-  const { rows } = await getPool().query<{ id: number }>(
+  if (!client) await ensureSchema();
+  const { rows } = await (client ?? getPool()).query<{ id: number }>(
     `UPDATE waiting_list
         SET status = $2, resolved_at = NOW(), resolved_by = $3,
             resolution_reason = $4, appointment_id = COALESCE($5, appointment_id),
@@ -27068,14 +27073,14 @@ export async function resolveWaitingEntry(
      input.appointmentId ?? null, OPEN_STATUSES],
   );
   if (rows.length === 0) {
-    const current = await getWaitingEntry(id);
+    const current = await getWaitingEntry(id, client);
     return { ok: false, reason: current ? "already_resolved" : "not_found" };
   }
-  await recordAudit({
+  await writeWaitingAudit(client, {
     action: "waiting_list.resolve", entity: "waiting_list", entityId: String(id),
     actor: actor.actor, actorRole: actor.actorRole ?? null,
     details: { الحالة: input.status, السبب: input.reason ?? "", الموعد: input.appointmentId ?? "" },
-  }).catch(() => {});
+  });
   return { ok: true };
 }
 
@@ -27203,10 +27208,10 @@ export async function recordWaitingContact(
  */
 export async function updateWaitingPreferences(
   id: number, input: Partial<WaitingEntryInput>,
-  actor: { actor: string; actorRole?: string | null },
+  actor: { actor: string; actorRole?: string | null }, client?: DbClient,
 ): Promise<WaitingWriteResult> {
-  await ensureSchema();
-  const before = await getWaitingEntry(id);
+  if (!client) await ensureSchema();
+  const before = await getWaitingEntry(id, client);
   if (!before) return { ok: false, message: "الانتظار غير موجود." };
   if (!OPEN_STATUSES.includes(before.status)) {
     return { ok: false, message: "لا تُعدَّل تفضيلات انتظارٍ مُغلق." };
@@ -27230,7 +27235,7 @@ export async function updateWaitingPreferences(
   const problem = validateWaitingEntry(merged);
   if (problem) return { ok: false, message: problem };
 
-  await getPool().query(
+  await (client ?? getPool()).query(
     `UPDATE waiting_list
         SET service_id = $2, doctor_id = $3, earliest_date = $4::date, latest_date = $5::date,
             preferred_period = $6, preferred_shift = $7, preferred_days = $8::smallint[],
@@ -27260,21 +27265,21 @@ export async function updateWaitingPreferences(
     changes["اليوم نفسه"] = merged.sameDayAvailable ? "متاح" : "غير متاح";
   }
   if (merged.urgency !== before.urgency) {
-    await recordAudit({
+    await writeWaitingAudit(client, {
       action: "waiting_list.priority_change", entity: "waiting_list", entityId: String(id),
       actor: actor.actor, actorRole: actor.actorRole ?? null,
       details: { من: before.urgency, إلى: merged.urgency },
-    }).catch(() => {});
+    });
   }
   if (Object.keys(changes).length > 0) {
-    await recordAudit({
+    await writeWaitingAudit(client, {
       action: "waiting_list.update_preferences", entity: "waiting_list", entityId: String(id),
       entityLabel: before.patientName ?? `#${id}`,
       actor: actor.actor, actorRole: actor.actorRole ?? null, details: changes,
-    }).catch(() => {});
+    });
   }
 
-  const after = await getWaitingEntry(id);
+  const after = await getWaitingEntry(id, client);
   return after ? { ok: true, entry: after } : { ok: false, message: "تعذّر قراءة الانتظار بعد التعديل." };
 }
 
