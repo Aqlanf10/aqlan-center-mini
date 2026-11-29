@@ -175,7 +175,7 @@ export const AI_TOOL_POLICIES: Record<string, AiToolPolicy> = {
   },
   get_cephalometric_summary: {
     canonicalName: "get_cephalometric_summary", aliases: [], category: "ceph",
-    access: "readOnly", allowedRoles: READ_ALL_ROLES,
+    access: "readOnly", allowedRoles: ["admin", "doctor"],
     requiredPermissions: ["canViewXrays"], patientScoped: true,
     financeScope: "none", inventoryScope: "none", clinicalScope: "view",
     requiresConfirmation: false, requiresClinicalIdentity: false,
