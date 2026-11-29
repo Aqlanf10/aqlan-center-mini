@@ -10,7 +10,7 @@ The permissions panel edits individual operations on an existing account. The ta
 | Appointments, visits, waiting list | The patient workspace reads bounded projections, and the arrival writer uses the existing transition. Registration and booking use the intake workflow. The waiting workspace can separately create an entry, edit its preferences and close a waiting/offered entry. The existing patient predicate, open-state checks, and duplicate-open-need constraint still apply. New roles receive row ID and state from these writes. They receive no contact history, booking action or department-wide list. Capacity, clinical ownership, actor, date and status checks stay in the respective command. | Full department schedules, booking requests, check-in, provider blocks, patient-linked workflow and the clinical visit editor have separate consumers. The legacy schedule has unassigned rows and owned-patient rows for some doctors. |
 | Clinical chart, prescriptions, documents | Separate grants authorize chart reading, prescription history, upload and document listing/bytes. The document handler resolves its stored patient association. Upload does not imply download. | Issuing a prescription requires its own grant and a valid active doctor party. Editing an orthodontic assessment requires its grant and the clinical writer’s eligibility. Dossier, signed prescription printing, referrals, ceph, orthodontic measurements, other clinical edits, consents and diagnosis retain their own checks. A projection of orthodontic case status does not give access to ceph images or measurements. |
 | Labs | The patient worklist shows clinical lab orders for permitted patients. The finance workspace can separately show the lab cost price list. | Lab catalogues, order state changes, pricing updates, supplier accounting, dispatch print and service/laboratory setup use separate guards. |
-| Invoices, collections, balances, receipts | The finance workspace can return a minimal patient balance, create an invoice, collect an ordinary payment with an eligible open shift, or print an authorized receipt. Own and other staff receipts have distinct permissions. Registering a print uses the stored issuing account. | Shift close, expense posting, payment void/refund, invoice cancellation, transfers, commission statements, supplier credit and extracts are separate. Existing transaction, party and patient constraints remain authoritative. |
+| Invoices, collections, balances, receipts | The finance workspace can return a minimal patient balance, create an invoice, collect an ordinary payment with an eligible open shift, or print an authorized receipt. Own and other staff receipts have distinct permissions. Registering a print uses the stored issuing account. | Invoice cancellation is a separate verified-owner-assigned action for the permitted record. It binds the reviewed invoice impact and current revision before the cancellation command. Shift close, expense posting, payment void/refund, transfers, commission statements, supplier credit and extracts are separate. Existing transaction, party and patient constraints remain authoritative. |
 | Reports and export | Revenue-summary visibility governs the revenue projection, and the CSV operation also needs its export grant. Grouping preserves currency. It does not include expense or profit rows by virtue of revenue access. | Report selection, financial versus operational report IDs, private saved reports, individual printers and the raw clinic export retain their own gates. Local browser print or CSV controls that format data already sent to the browser are display actions. |
 | Inventory catalogue | GET /api/inventory supplies item names, categories, units, stock levels, reorder thresholds, active state and expiry alerts. Restricted roles newly admitted through the panel receive this explicit projection. The existing clinic-role response also includes its legacy note/creator fields. POST creates a zero-balance item. Item PATCH checks submitted fields separately for details and activation. A mixed update requires both grants. | Movement details, patient-linked consumption history, active-unit invariants, valuations and supplier accounts retain their original boundaries. An explicit list denial restricts this catalogue endpoint. Separate stock valuation, dashboard summaries and patient costing are separate authorities. |
 | Purchasing | The stock receipt writer accepts the existing keyed, fingerprinted inbound purchase. It rechecks the account under the transaction lock, including before replay, and matches the original actor. The focused workflow can record quantity and unit cost with no payable. Supplier debt still requires the original front-desk purchase and money authorities. A separate read returns the last 100 **committed keyed purchases**, with item, quantity, unit and date. | Raw unpriced opening movements, consumption, returns and stock adjustments retain legacy rules. The released purchase flow commits stock on receipt. Procurement requests, purchase-order approval, receipt inspection, quarantine, settlement, and custody use the separate inventory integration and schema gate. The panel does not activate that rollout or create a second confirmation workflow. |
@@ -18,7 +18,62 @@ The permissions panel edits individual operations on an existing account. The ta
 | Operational settings | The appointment-service catalogue and chair-count reader have one action. Creating a service, editing its details, and toggling an existing service's active status have distinct actions. The component sends only applicable fields. The handler merges a partial PATCH into the locked current row and audits the operation. | Generic settings enforce category-specific role permissions. Financial definitions, feature flags, account administration and secret-bearing integrations are separate from the booking service editor. |
 | Staff access | The staff-access page and APIs edit the existing account's approved action overrides and delegation limits. Revisions, authenticated actor, verified owner, self-target and target/delegation bounds are enforced server-side. | Credential resets, role changes, clinician links, whole-clinic import/export, backups, restore, reset and integration secrets have no grant here. Existing legacy admin maintenance routes retain their released guards unless a separate owner binding is explicitly documented in that handler. |
 
-The definitive grant identifiers, dependencies and Arabic scope text are in [clinic actions](../lib/staff-access-clinic.ts), [finance actions](../lib/staff-access-finance.ts), [operations actions](../lib/staff-access-ops.ts) and the [runtime registry](../lib/staff-access-actions.ts). Exact cross-role proxy exceptions are in [staff route admission](../lib/staff-access-routes.ts). An exception admits the request to a handler which enforces the action, scope and business rules again.
+The public display and install manifests are served at `/display-app.webmanifest` and `/manifest.webmanifest`. They contain application installation metadata. The security index counts product pages and API handlers.
+
+The definitive grant identifiers, dependencies and Arabic scope text are in [clinic actions](../lib/staff-access-clinic.ts), [finance actions](../lib/staff-access-finance.ts), [intake actions](../lib/staff-access-intake.ts), [operations actions](../lib/staff-access-ops.ts) and the [runtime registry](../lib/staff-access-actions.ts). Exact cross-role proxy exceptions are in [staff route admission](../lib/staff-access-routes.ts). An exception admits the request to a handler which enforces the action, scope and business rules again.
+
+## Action, page and HTTP result
+
+These are the individual control keys. “Patient projection” means `GET /api/staff-clinic/patient?view=…&number=…` with an exact file number and a server-side patient check. The success column describes the response after authorization and domain validation. API requests without a valid staff session normally receive 401, and a denied action normally receives 403. A resource guard may return 404 to conceal a record. Invalid fields and blocked transitions may return 400, 404 or 409 even after admission. A denied print page may render as 404 or redirect.
+
+| Action key | Operating page | Authoritative request or projection | Success |
+|---|---|---|---|
+| `patients.create` | `/staff/intake` | POST /api/patients, identity registration with existing duplicate-review rules | 201 |
+| `patients.identity.lookup` | `/staff-clinic` | Patient projection, view=identity | 200 |
+| `appointments.create` | `/staff/intake` | POST /api/appointments, existing capacity checks | 201 |
+| `appointments.patient-list` | `/staff-clinic` | Patient projection, view=appointments | 200 |
+| `appointments.arrive` | `/staff-clinic` | POST /api/staff-clinic/patient or the arrive action of PATCH /api/appointments/[id] | 200 |
+| `visits.patient-list` | `/staff-clinic` | Patient projection, view=visits | 200 |
+| `waiting.patient-list` | `/staff-clinic` | Patient projection, view=waiting, excluding contact notes and phone history | 200 |
+| `waiting.entries.create` | `/staff-clinic` | POST /api/waiting-list for the scoped patient | 201 |
+| `waiting.entries.edit-preferences` | `/staff-clinic` | PATCH /api/waiting-list/[id], action=preferences, open row | 200 |
+| `waiting.entries.close` | `/staff-clinic` | PATCH /api/waiting-list/[id], action=cancelled or expired, open row | 200 |
+| `clinical.documents.upload` | `/staff-clinic` | Patient-scoped POST /api/patients/[id]/documents | 201 |
+| `clinical.documents.view` | `/staff-clinic` | GET /api/patients/[id]/documents, GET /api/documents/[id] for stored bytes | 200 |
+| `clinical.chart.view` | `/staff-clinic` | GET /api/patients/[id]/chart and patient projection, view=chart | 200 |
+| `clinical.prescriptions.view` | `/staff-clinic` | GET /api/patients/[id]/prescriptions and patient projection, view=prescriptions | 200 |
+| `clinical.prescriptions.issue` | `/patients` | POST /api/prescriptions, existing eligible role and active clinician identity | 201, supported replay 200 |
+| `clinical.ortho.case-status` | `/staff-clinic` | Patient projection, view=ortho | 200 |
+| `clinical.ortho.assessment.edit` | `/ortho` | POST /api/ortho/[id]/assessment, clinical writer and patient checks | 201, replay 200 |
+| `clinical.lab.view` | `/staff-clinic` | Patient projection, view=lab, excludes prices | 200 |
+| `lab.orders.create` | `/lab` | POST /api/lab?view=operations, unsent unpriced request for scoped patient and visit | 201 |
+| `lab.orders.track` | `/lab` | PATCH /api/lab/[id]?view=operations, operational status/note or delivery date | 200 |
+| `lab.orders.cancel-pending` | `/lab` | PATCH /api/lab/[id]?view=operations, cancel pending order | 200 |
+| `lab.orders.cancel-sent` | `/lab` | PATCH /api/lab/[id]?view=operations, cancel sent order | 200 |
+| `finance.patient-ledger.view` | `/staff/finance` | GET /api/patients/[id]/balance, minimum currency-separated patient balance. Legacy statements retain additional guards. | 200 |
+| `finance.invoices.create` | `/staff/finance` | POST /api/invoices, scoped patient and approved source. The clinical preview retains its additional constraints. | 201, replay 200 |
+| `finance.invoices.cancel` | `/staff/finance` | GET /api/invoices/[id]?view=cancellation, PATCH /api/invoices/[id] with reviewed impact and nonblank reason | 200 |
+| `finance.payments.collect` | `/staff/finance` | POST /api/payments, ordinary collection under the authenticated staff member and eligible shift | 201, supported replay 200 |
+| `finance.receipts.print-own` | `/staff/finance` | GET /print/receipt/[id] and POST /api/print-log, stored issuing account matches | 200 |
+| `finance.receipts.print-others` | `/staff/finance` | Same receipt print and print-log handlers, different stored issuing account | 200 |
+| `finance.lab-price-list.view` | `/staff/finance` | GET /api/lab/pricing, read-only cost list | 200 |
+| `finance.clinic-revenue-summary.view` | `/finance/reports` | GET /api/finance/report, projected revenue columns | 200 |
+| `finance.clinic-revenue-summary.export` | `/finance/reports` | GET /api/finance/report?format=csv, with revenue-summary view | 200 CSV |
+| `inventory.references.view` | `/inventory` | GET /api/inventory, catalogue and stock alerts | 200 |
+| `inventory.items.create` | `/inventory` | POST /api/inventory, empty stock balance | 201 |
+| `inventory.items.edit` | `/inventory` | PATCH /api/inventory/[id], descriptive fields | 200 |
+| `inventory.items.set-active` | `/inventory` | PATCH /api/inventory/[id], isActive | 200 |
+| `inventory.purchases.record` | `/inventory` | POST /api/inventory/[id]/movements, keyed purchase only. Supplier payable keeps the existing front-desk gate. | 201 matching receipt, including replay |
+| `inventory.purchase-receipts.view` | `/inventory` | GET /api/inventory/purchase-receipts, last 100 committed keyed stock receipts | 200 |
+| `hr.directory.view` | `/hr/directory` | GET /api/hr/directory, restricted active staff picker | 200 |
+| `hr.leaves.view` | `/hr/leaves` | GET /api/hr/leaves, /api/hr/leaves/[id], /api/hr/leaves/balances, existing employee scope | 200 |
+| `hr.leaves.request` | `/hr/leaves` | POST /api/hr/leaves, new request within employee scope | 201 |
+| `settings.appointment-services.view` | `/settings/appointment-services` | GET /api/settings/appointment-services, service catalogue and chair count | 200 |
+| `settings.appointment-services.create` | `/settings/appointment-services` | POST /api/settings/appointment-services | 201 |
+| `settings.appointment-services.edit` | `/settings/appointment-services` | PATCH /api/settings/appointment-services/[id], service details | 200 |
+| `settings.appointment-services.set-active` | `/settings/appointment-services` | PATCH /api/settings/appointment-services/[id], isActive | 200 |
+
+Two defaults warrant explicit review. The old chart endpoint inherited reception's broad patient-administration predicate. The new chart reader requires an explicit grant for reception and preserves normal demographic access. The invoice cancellation action requires an explicit assignment by the verified owner even for existing administrators. The handler checks the patient's scope and blocks non-open invoices, a locked period, settlement or accounting links, and unsupported document relationships. Unallocated payments in the invoice currency also block ordinary cancellation. The staff editor cannot delegate the authority to grant cancellation to another manager.
 
 ## Ownership, legacy settings and print boundaries
 
@@ -234,11 +289,11 @@ Roles in this table use A for admin, R for reception, D for doctor, S for assist
 | [`/api/inventory/purchase-receipts`](../app/api/inventory/purchase-receipts/route.ts) | GET · new | GET posted purchase list |
 | [`/api/inventory/value`](../app/api/inventory/value/route.ts) | GET A | Legacy |
 | [`/api/invoices`](../app/api/invoices/route.ts) | GET A R C F / POST A R | POST issue |
-| [`/api/invoices/[id]`](../app/api/invoices/[id]/route.ts) | GET A R C F / PATCH A R | Legacy |
+| [`/api/invoices/[id]`](../app/api/invoices/[id]/route.ts) | GET A R C F / PATCH A R | GET cancellation impact, PATCH reviewed cancellation. Other actions retain separate guards. |
 | [`/api/invoices/[id]/correct`](../app/api/invoices/[id]/correct/route.ts) | GET A / POST A | Legacy |
 | [`/api/invoices/clinical-preview`](../app/api/invoices/clinical-preview/route.ts) | POST A R | POST preview, existing additional role/resource checks |
-| [`/api/lab`](../app/api/lab/route.ts) | GET A R D / POST A R D | Legacy |
-| [`/api/lab/[id]`](../app/api/lab/[id]/route.ts) | PATCH A R D / DELETE A | Legacy |
+| [`/api/lab`](../app/api/lab/route.ts) | GET A R D / POST A R D | POST operational unpriced order; original clinical/data checks otherwise |
+| [`/api/lab/[id]`](../app/api/lab/[id]/route.ts) | PATCH A R D / DELETE A | PATCH operations tracking and permitted cancellation. DELETE remains a legacy admin action. |
 | [`/api/lab/backlog`](../app/api/lab/backlog/route.ts) | GET A | Legacy |
 | [`/api/lab/pricing`](../app/api/lab/pricing/route.ts) | GET A R D / POST A | GET cost list |
 | [`/api/lab/pricing/[id]`](../app/api/lab/pricing/[id]/route.ts) | PUT A / DELETE A | Legacy |
@@ -254,7 +309,7 @@ Roles in this table use A for admin, R for reception, D for doctor, S for assist
 | [`/api/opening-balances/access`](../app/api/opening-balances/access/route.ts) | GET A R D | Legacy |
 | [`/api/ortho`](../app/api/ortho/route.ts) | GET A R D / POST A R D | Legacy |
 | [`/api/ortho/[id]`](../app/api/ortho/[id]/route.ts) | GET A R D / POST A R D / PATCH A R D | Legacy |
-| [`/api/ortho/[id]/assessment`](../app/api/ortho/[id]/assessment/route.ts) | GET A R D / POST A D | Legacy |
+| [`/api/ortho/[id]/assessment`](../app/api/ortho/[id]/assessment/route.ts) | GET A R D / POST A D | POST assessment with clinical writer eligibility |
 | [`/api/ortho/[id]/return-booking`](../app/api/ortho/[id]/return-booking/route.ts) | GET A R D | Legacy |
 | [`/api/ortho/[id]/strategy`](../app/api/ortho/[id]/strategy/route.ts) | GET A R D / POST A D | Legacy |
 | [`/api/ortho/adjustments/[id]/billing-decision`](../app/api/ortho/adjustments/[id]/billing-decision/route.ts) | POST A R D | Legacy |
@@ -336,7 +391,7 @@ Roles in this table use A for admin, R for reception, D for doctor, S for assist
 | [`/api/portal/me`](../app/api/portal/me/route.ts) | GET portal | Separate session, restricted public projection or service credential per method |
 | [`/api/portal/messages`](../app/api/portal/messages/route.ts) | GET portal / POST portal / PATCH portal / DELETE portal | Separate session, restricted public projection or service credential per method |
 | [`/api/portal/statement`](../app/api/portal/statement/route.ts) | GET portal | Separate session, restricted public projection or service credential per method |
-| [`/api/prescriptions`](../app/api/prescriptions/route.ts) | POST A D | Legacy |
+| [`/api/prescriptions`](../app/api/prescriptions/route.ts) | POST A D | POST prescription with active clinician identity |
 | [`/api/prescriptions/[id]/void`](../app/api/prescriptions/[id]/void/route.ts) | POST A D | Legacy |
 | [`/api/print-log`](../app/api/print-log/route.ts) | POST A R D C F | receipt print only |
 | [`/api/problems/[id]`](../app/api/problems/[id]/route.ts) | PATCH A R D | Legacy |
