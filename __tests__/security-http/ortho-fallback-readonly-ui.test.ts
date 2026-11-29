@@ -154,10 +154,11 @@ it("reads each case and its historical revisions through the same doctor and pat
 
 it("rechecks the treating doctor's photo grant on current records, past revisions and stored file requests", async () => {
   const doctor = TEST_USERS.doctorA.username;
-  const { rows: [before] } = await db.query("SELECT permissions FROM users WHERE username=$1", [doctor]);
-  expect(before.permissions.canViewXrays).toBe(true);
+  const { rows: [before] } = await db.query<{ permissions: string }>("SELECT permissions FROM users WHERE username=$1", [doctor]);
+  const permissions = JSON.parse(before.permissions);
+  expect(permissions.canViewXrays).toBe(true);
   try {
-    await db.query("UPDATE users SET permissions = jsonb_set(permissions,'{canViewXrays}','false') WHERE username=$1", [doctor]);
+    await db.query("UPDATE users SET permissions=$1 WHERE username=$2", [JSON.stringify({ ...permissions, canViewXrays: false }), doctor]);
     for (const scope of [workspacePath(older.id), workspacePath(older.id) + "&revision=1"]) {
       const read = await authedGet(scope, sessions.doctorA);
       expect(read.status).toBe(200);
