@@ -30,6 +30,8 @@ These are the individual control keys. “Patient projection” means `GET /api/
 |---|---|---|---|
 | `patients.create` | `/staff/intake` | POST /api/patients, identity registration with existing duplicate-review rules | 201 |
 | `patients.identity.lookup` | `/staff-clinic` | Patient projection, view=identity | 200 |
+| `appointments.reschedule` | `/staff/intake` | PATCH /api/appointments/[id]?view=scheduling with current slot, scoped patient and supported new slot; capacity and nearby confirmation apply | 200 |
+| `appointments.cancel` | `/staff/intake` | PATCH /api/appointments/[id]?view=scheduling, cancel one eligible booked nonclinical appointment using its current date/time | 200 |
 | `appointments.create` | `/staff/intake` | POST /api/appointments, existing capacity checks | 201 |
 | `appointments.patient-list` | `/staff-clinic` | Patient projection, view=appointments | 200 |
 | `appointments.arrive` | `/staff-clinic` | POST /api/staff-clinic/patient or the arrive action of PATCH /api/appointments/[id] | 200 |

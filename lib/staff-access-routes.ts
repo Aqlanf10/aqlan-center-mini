@@ -9,7 +9,7 @@ const reads: Record<string, readonly string[]> = {
   "/staff-clinic": Object.values(clinicSections),
   "/staff/referrals": ["appointments.referrals.view"],
   "/api/staff/referrals": ["appointments.referrals.view"],
-  "/staff/intake": ["patients.create", "appointments.create"],
+  "/staff/intake": ["patients.create", "appointments.create", "appointments.reschedule", "appointments.cancel"],
   "/staff/finance": ["finance.invoices.correct", "finance.invoices.mark-paid", "finance.invoices.cancel", "finance.invoices.create", "finance.payments.collect", ...receipt, "finance.patient-ledger.view", "finance.lab-price-list.view"],
   "/finance/reports": ["finance.clinic-revenue-summary.view"],
   "/api/finance/report": ["finance.clinic-revenue-summary.view"],
@@ -76,6 +76,7 @@ export function staffRouteActions(pathname: string, method: string, query = new 
     if (method === "PATCH" && path === "/api/lab/[id]") return [labOrderGrants.track, labOrderGrants.pending, labOrderGrants.dispatched];
   }
   if (method === "POST") return Object.hasOwn(posts, path) ? posts[path] : [];
+  if (method === "PATCH" && path === "/api/appointments/[id]" && query.get("view") === "scheduling") return ["appointments.reschedule", "appointments.cancel"];
   if (method === "PATCH" && path === "/api/referrals/[id]") return ["appointments.referrals.close"];
   if (method === "PATCH" && path === "/api/patients/[id]/tags") return ["patients.tags.edit"];
   if (method === "PATCH" && path === "/api/invoices/[id]") return ["finance.invoices.cancel", "finance.invoices.mark-paid"];
