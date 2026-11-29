@@ -14,6 +14,8 @@ import { friendlyDateLong } from "@/lib/reminders";
 import { PLAN_STATUS_LABEL } from "@/lib/plans";
 import { ServiceSelect } from "./ServiceSelect";
 import { CollectPaymentModal } from "./CollectPaymentModal";
+import { staffActionVisible } from "@/lib/staff-access-types";
+import { InvoiceCancellation } from "./InvoiceCancellation";
 import { InvoiceCorrection } from "./InvoiceCorrection";
 import { restoreInvoiceRevision, type InvoiceRevisionCommand } from "@/lib/invoice-revision-view";
 import { ReceiptCorrection, ReceiptCorrectionTrigger } from "./ReceiptCorrection";
@@ -1016,7 +1018,12 @@ function PatientLedgerContent({ reconciliationRecovery, bookingVersion, patientI
                       </span>
                     ) : null}
                   </span>
-                  <span className="flex gap-2">
+                  <div className="flex flex-wrap gap-2">
+                    {staffActionVisible(session, "finance.invoices.cancel", false) && invoice.status !== "cancelled" && (
+                      <InvoiceCancellation invoiceId={invoice.id} invoiceNumber={invoice.invoiceNumber}
+                        disabled={financialBlocked || mode !== "none" || busy || loading || !!error || collectOpen || correcting !== null || correctingReceipt !== null}
+                        onDone={message => { setNotice(message); void load(); onClinicalChange?.(); }} />
+                    )}
                     {admin && invoice.status !== "cancelled" && correcting !== invoice.id ? (
                       <button type="button" disabled={financialBlocked||mode!=="none"||busy||loading||!!error||collectOpen||correctingReceipt!==null} onClick={() => { if (!financialBlocked) { setCorrecting(invoice.id); setNotice(null); } }}
                         className="rounded-xl border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-bold text-amber-800">
@@ -1027,7 +1034,7 @@ function PatientLedgerContent({ reconciliationRecovery, bookingVersion, patientI
                       className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-bold text-navy-800">
                       طباعة
                     </a>
-                  </span>
+                  </div>
                 </div>
                 {invoice.note && invoice.note.startsWith("تصحيح للفاتورة") ? (
                   <p className="mt-1 text-[11px] font-bold text-amber-800">{invoice.note}</p>
