@@ -145,3 +145,74 @@ it.each(["patients.create", "appointments.create"] as const)(
     expect((await fixture.source.query(sql)).rows).toEqual(before);
   },
 );
+
+it("keeps the released doctor booking entry point for a first appointment on a known patient id", async () => {
+  const {
+    rows: [doctorParty],
+  } = await fixture.source.query(
+    "INSERT INTO parties(name,kind) VALUES('Synthetic intake clinician','doctor') RETURNING id",
+  );
+  const {
+    rows: [doctor],
+  } = await fixture.source.query(
+    "INSERT INTO users(username,display_name,role,password_hash,party_id) VALUES('intake-clinician','Intake doctor','doctor','synthetic',$1) RETURNING id",
+    [doctorParty.id],
+  );
+  const {
+    rows: [patient],
+  } = await fixture.source.query(
+    "INSERT INTO patients(patient_number,full_name) VALUES('SYN-INTAKE-FIRST','Synthetic first appointment') RETURNING id,patient_number",
+  );
+  sign({
+    userId: doctor.id,
+    username: "intake-clinician",
+    role: "doctor",
+    partyId: doctorParty.id,
+    expiresAt: Date.now() + 3600000,
+    credentialVersion: sessionCredentialVersion("synthetic"),
+  });
+  const slot = { date: "2027-03-04", time: "10:00" };
+  expect((await book({ ...slot, patientNumber: patient.patient_number })).status).toBe(403);
+  expect((await book({ ...slot, patientId: patient.id, doctorId: 0 })).status).toBe(201);
+  expect((await fixture.source.query("SELECT doctor_id FROM appointments WHERE patient_id=$1", [patient.id])).rows).toEqual([
+    { doctor_id: doctorParty.id },
+  ]);
+});
+
+it("keeps legacy startup linking for untouched doctors and protects reviewed identities, renames and role changes", async () => {
+  const { rows } = await fixture.source.query(
+    "INSERT INTO users(username,display_name,role,password_hash) VALUES('intake-managed-doc','Synthetic reviewed clinician','doctor','synthetic'),('intake-legacy-doc','Synthetic ordinary clinician','doctor','synthetic'),('intake-extra-admin','Synthetic manager','admin','synthetic') RETURNING id,username,role",
+  );
+  const [managed, legacy, admin] = rows;
+  await edit(managed.id, { "patients.create": false });
+  const other = {
+    userId: admin.id,
+    username: admin.username,
+    role: admin.role,
+    credentialVersion: sessionCredentialVersion("synthetic"),
+    expiresAt: Date.now() + 3600000,
+  };
+  const client = await db.getPool().connect();
+  try {
+    await client.query("BEGIN");
+    await expect(
+      store.guardLegacyAccountWrite(client, other, legacy.id, "update", { displayName: "Choose another clinician" }),
+    ).rejects.toMatchObject({ code: "forbidden" });
+    await expect(
+      store.guardLegacyAccountWrite(client, owner, managed.id, "update", { role: "reception" }),
+    ).rejects.toMatchObject({ code: "role-policy-review" });
+  } finally {
+    await client.query("ROLLBACK");
+    client.release();
+  }
+  // The trusted binding is independent of role. Use the known verified owner row as a clinician for this final fixture.
+  await fixture.source.query("UPDATE users SET role='doctor',party_id=NULL WHERE id=$1", [owner.userId]);
+  await db.resetPoolForTesting();
+  await db.ensureSchema();
+  const after = await fixture.source.query("SELECT id,party_id FROM users WHERE id=ANY($1::int[]) ORDER BY id", [
+    [owner.userId, managed.id, legacy.id],
+  ]);
+  expect(after.rows.find((row) => row.id === owner.userId)?.party_id).toBeNull();
+  expect(after.rows.find((row) => row.id === managed.id)?.party_id).toBeNull();
+  expect(after.rows.find((row) => row.id === legacy.id)?.party_id).toEqual(expect.any(Number));
+});

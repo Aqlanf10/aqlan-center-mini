@@ -1,4 +1,5 @@
 import type { SessionPayload } from "./auth";
+import { staffOwnerBinding } from "./staff-access-owner";
 import { CollectionScopeDenied, requireReceptionCollection } from "./reception-collection-scope";
 import { labClinicalEditProblem, sameLabClinicalSnapshot, type LabClinicalSnapshot } from "./lab-clinical-edit";
 import { parseLabTeeth } from "./lab";
@@ -407,6 +408,9 @@ export async function resetPoolForTesting(): Promise<void> {
 export function ensureSchema(): Promise<void> {
   if (schemaReady) return schemaReady;
   schemaReady = (async () => {
+    // This older startup repair runs before the additive policy migration on a fresh DB.
+    // Preserve ordinary legacy linking, but never infer a protected/managed clinician identity from display text.
+    const mayAutoLinkDoctor = `u.id <> ${staffOwnerBinding().id} AND (to_jsonb(u)->>'staff_access') IS NULL`;
     await getPool().query(`
       CREATE TABLE IF NOT EXISTS staff_login_limits (
         account_key TEXT PRIMARY KEY,
@@ -1783,12 +1787,12 @@ export function ensureSchema(): Promise<void> {
       INSERT INTO parties (name, kind, is_active)
       SELECT u.display_name, 'doctor', true
         FROM users u
-       WHERE u.role = 'doctor' AND u.party_id IS NULL
+       WHERE u.role = 'doctor' AND u.party_id IS NULL AND ${mayAutoLinkDoctor}
          AND NOT EXISTS (SELECT 1 FROM parties p WHERE p.kind = 'doctor' AND (LOWER(p.name) = LOWER(u.display_name) OR p.name = u.display_name));
 
       UPDATE users u
          SET party_id = (SELECT p.id FROM parties p WHERE p.kind = 'doctor' AND (LOWER(p.name) = LOWER(u.display_name) OR p.name = u.display_name) LIMIT 1)
-       WHERE u.role = 'doctor' AND u.party_id IS NULL;
+       WHERE u.role = 'doctor' AND u.party_id IS NULL AND ${mayAutoLinkDoctor};
 
       -- المخزون والمستهلكات السنية (المرحلة 9).
       --
@@ -15485,13 +15489,13 @@ export async function linkUserDoctor(
  * (P0-F) هل للمريض زيارةٌ اليوم (بيوم العيادة)؟ — حدّ المساعد السريري: يرى ويُنهي زيارات اليوم
  * وحدها، لا ملفات المرضى الآخرين.
  */
-export async function patientHasVisitToday(patientId: number, client?: DbClient): Promise<boolean> {
+export async function patientHasVisitToday(patientId: number, client?: DbClient, lock?: "nowait"): Promise<boolean> {
   if (!client) await ensureSchema();
   // The same clinic-day predicate serves ordinary reads and protected access decisions.
   const predicate = "patient_id = $1 AND (arrived_at AT TIME ZONE $2)::date = $3::date";
   const day = clinicDateString(new Date(), CLINIC_TIME_ZONE);
   const { rows } = await (client ?? getPool()).query<{ ok?: boolean; id?: number }>(
-    client ? `SELECT id FROM visits WHERE ${predicate} ORDER BY id LIMIT 1 FOR SHARE`
+    client ? `SELECT id FROM visits WHERE ${predicate} ORDER BY id LIMIT 1 FOR SHARE${lock === "nowait" ? " NOWAIT" : ""}`
       : `SELECT EXISTS (SELECT 1 FROM visits WHERE ${predicate}) AS ok`,
     [patientId, CLINIC_TIME_ZONE, day],
   );

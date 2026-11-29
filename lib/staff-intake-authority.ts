@@ -1,8 +1,8 @@
 import type { SessionPayload } from "./auth";
-import { findUserByUsername, type DbClient } from "./db";
+import { findUserByUsername, patientHasVisitToday, type DbClient } from "./db";
 import { canAccessPatient } from "./patient-access";
 import { readStaffActionOverride } from "./staff-access-store";
-import { refuseStaffAccess } from "./staff-access-error";
+import { refuseStaffAccess, StaffAccessError } from "./staff-access-error";
 import { staffActionVisible } from "./staff-access-types";
 
 export type IntakeAction = "patients.create" | "appointments.create";
@@ -39,25 +39,30 @@ export function primaryBookingGuard(
 ): IntakeGuard {
   return async (client) => {
     await requireIntakeWrite(session, "appointments.create", client, usualIntakeRole(session.role));
-    if (expectedFileNumber || !usualIntakeRole(session.role)) {
-      const { rows } = await client.query("SELECT id FROM patients WHERE id=$1 AND ($2::text IS NULL OR patient_number=$2) FOR SHARE", [
-        patientId,
-        expectedFileNumber ?? null,
-      ]);
-      if (!rows.length) refuseStaffAccess("forbidden");
+    try {
+      // Composed clinical writers can start from the visit, plan or patient. These new scope witnesses never wait in reverse lock order.
+      if (expectedFileNumber || !usualIntakeRole(session.role)) {
+        const { rows } = await client.query(
+          "SELECT id FROM patients WHERE id=$1 AND ($2::text IS NULL OR patient_number=$2) FOR SHARE NOWAIT",
+          [patientId, expectedFileNumber ?? null],
+        );
+        if (!rows.length) refuseStaffAccess("forbidden");
+      }
+      if (session.role === "assistant" && !(await patientHasVisitToday(patientId, client, "nowait")))
+        refuseStaffAccess("forbidden");
+      if (session.role === "doctor") {
+        if ((await findUserByUsername(session.username, client))?.partyId !== bookedClinicianId)
+          refuseStaffAccess("forbidden");
+        // The released doctor form may book a known patient ID for the first time, assigning the doctor's own party.
+        if (expectedFileNumber && !(await canAccessPatient(session, patientId, undefined, client, "nowait")))
+          refuseStaffAccess("forbidden");
+      }
+    } catch (error) {
+      if ((error as { code?: string }).code === "55P03")
+        throw new StaffAccessError(409, "intake-busy", "ملف المريض قيد التعديل. أعد المحاولة.");
+      throw error;
     }
-    if (
-      session.role === "doctor" &&
-      (await findUserByUsername(session.username, client))?.partyId !== bookedClinicianId
-    )
-      refuseStaffAccess("forbidden");
-    // Cashier/accountant hold no clinical file permission. An explicit booking grant on this one patient ID returns a narrow receipt.
-    if (
-      (session.role === "assistant" || session.role === "doctor") &&
-      !(await canAccessPatient(session, patientId, undefined, client))
-    ) {
-      refuseStaffAccess("forbidden");
-    }
+    if (session.expiresAt <= Date.now()) refuseStaffAccess("session-expired");
   };
 }
 

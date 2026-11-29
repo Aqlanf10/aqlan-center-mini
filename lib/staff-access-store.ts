@@ -444,7 +444,7 @@ export async function staffOverridesForFreshAccount(
   return resolvedFreshOverrides(client, row, policy, !!client);
 }
 
-type LegacyPatch = { role?: string; isActive?: boolean; permissions?: unknown; passwordHash?: string };
+type LegacyPatch = { displayName?: string; role?: string; isActive?: boolean; permissions?: unknown; passwordHash?: string };
 /** Runs inside the existing account command's own transaction, prior to any domain write. */
 export async function guardLegacyAccountWrite(
   client: DbClient,
@@ -483,6 +483,11 @@ export async function guardLegacyAccountWrite(
       !patch.role
     )
       delete patch.permissions;
+    if (target.staff_access !== null && patch.role) {
+      const policy = policyOf(target.staff_access);
+      if (!policy || Object.keys(policy.overrides).length || policy.delegable.length)
+        refuseStaffAccess("role-policy-review");
+    }
     if (target.staff_access !== null && patch.permissions) {
       const before = defaultsOf(target);
       const after = defaultsOf({ role: patch.role ?? target.role, permissions: patch.permissions });
@@ -495,8 +500,15 @@ export async function guardLegacyAccountWrite(
       if (row.total <= 1) throw new StaffAccessError(409, "last-admin", "لا يمكن إيقاف آخر مدير أو تغيير دوره.");
     }
   }
+  const renamesUnlinkedDoctor =
+    target?.role === "doctor" &&
+    target.party_id === null &&
+    patch?.displayName !== undefined &&
+    patch.displayName !== target.display_name;
   const sensitive =
-    operation !== "update" || !!(patch?.passwordHash || patch?.permissions || patch?.role || patch?.isActive !== undefined);
+    renamesUnlinkedDoctor ||
+    operation !== "update" ||
+    !!(patch?.passwordHash || patch?.permissions || patch?.role || patch?.isActive !== undefined);
   // Removing or mistyping server configuration can never reopen authority through the old editor on a managed installation.
   const protectedInstallation =
     binding.configured ||
