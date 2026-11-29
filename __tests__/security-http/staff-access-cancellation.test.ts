@@ -18,12 +18,14 @@ beforeAll(async () => {
   const tag = `CANCEL-${randomUUID()}`;
   const insert = async (text: string) => (await fixture.db.query<{id:number}>(text, [tag])).rows[0].id;
   clinicianId = await insert("INSERT INTO parties(name,kind) VALUES($1,'doctor') RETURNING id");
-  patientId = await insert("INSERT INTO patients(patient_number,full_name) VALUES($1,'مريض إلغاء تجريبي') RETURNING id");
   serviceId = await insert("INSERT INTO services(name,price_minor,is_active,price_configured) VALUES($1,20000,true,true) RETURNING id");
   await fixture.db.query(`INSERT INTO cashier_shifts(opened_by) SELECT $1
     WHERE NOT EXISTS(SELECT 1 FROM cashier_shifts WHERE status='open')`, [tag]);
 });
 beforeEach(async () => {
+  const patient = await fixture.db.query<{id:number}>(
+    "INSERT INTO patients(patient_number,full_name) VALUES($1,'مريض إلغاء تجريبي') RETURNING id", [`CANCEL-${randomUUID()}`]);
+  patientId = patient.rows[0].id;
   const operator = await fixture.addStaff("reception", `cancel-${randomUUID().slice(0,6)}`, "موظف إلغاء تجريبي");
   operatorId = operator.id;
   employee = await fixture.signIn(browser, operator.username);
