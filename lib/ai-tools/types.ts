@@ -17,7 +17,6 @@ export interface AiToolContext {
   userRole?: Role;
   doctorPartyId?: number | null;
   permissions?: Partial<DoctorPermissions> | null;
-  labReadDenied?: boolean;
   canViewAllPatients?: boolean;
   canViewClinicFinance?: boolean;
   canViewOwnCommissions?: boolean;

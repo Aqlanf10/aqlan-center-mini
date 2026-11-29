@@ -26,7 +26,7 @@ export async function getLabCases(
     let doctorId = params.doctorId;
     const role = context.role ?? context.userRole;
     const scopedDoctor = role === "doctor" && !context.canViewAllPatients;
-    if (context.labReadDenied || !role || !["admin", "doctor", "reception"].includes(role) ||
+    if (context.staffAccessOverrides?.["clinical.lab.view"] === false || !role || !["admin", "doctor", "reception"].includes(role) ||
         (scopedDoctor && !context.doctorPartyId)) {
       return { success: false, textSummary: "لا تتاح قراءة طلبات المختبر لهذا الحساب." };
     }

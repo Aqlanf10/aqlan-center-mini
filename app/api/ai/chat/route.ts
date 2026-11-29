@@ -183,7 +183,6 @@ export async function POST(request: Request) {
     role: session.role as Role,
     doctorPartyId,
     permissions: user.permissions ?? null,
-    labReadDenied: session.staffAccessOverrides?.["clinical.lab.view"] === false,
     canViewAllPatients: user.permissions?.canViewAllPatients ?? (session.role !== "doctor"),
     canViewClinicFinance: user.permissions?.canViewClinicFinance ?? session.role === "admin",
     canViewOwnCommissions: user.permissions?.canViewOwnCommissions ?? true,

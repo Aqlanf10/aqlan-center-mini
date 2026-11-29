@@ -41,6 +41,10 @@ These are the individual control keys. “Patient projection” means `GET /api/
 | `clinical.documents.upload` | `/staff-clinic` | Patient-scoped POST /api/patients/[id]/documents | 201 |
 | `clinical.documents.view` | `/staff-clinic` | GET /api/patients/[id]/documents, GET /api/documents/[id] for stored bytes | 200 |
 | `patients.tags.edit` | `/staff-clinic` | GET/PATCH /api/patients/[id]/tags: scoped selection and change using the previously read set; preserves other tags | 200 |
+| `clinical.vitals.view` | `/staff-clinic` | GET /api/patients/[id]/vitals for a scoped patient. Revocation masks saved readings in combined projections. | 200 |
+| `clinical.vitals.record` | `/staff-clinic` | POST /api/patients/[id]/vitals, authorized journal append and audited retry | 201 |
+| `clinical.medical-history.view` | `/staff-clinic` | GET /api/patients/[id]/medical-history, subject to native patient scope and separate vitals grant | 200 |
+| `clinical.medical-history.record` | `/staff-clinic` | POST /api/patients/[id]/medical-history, new version with audit, matching read authority required | 201 |
 | `clinical.chart.view` | `/staff-clinic` | GET /api/patients/[id]/chart and patient projection, view=chart | 200 |
 | `clinical.prescriptions.view` | `/staff-clinic` | GET /api/patients/[id]/prescriptions and patient projection, view=prescriptions | 200 |
 | `clinical.prescriptions.issue` | `/patients` | POST /api/prescriptions, existing eligible role and active clinician identity | 201, supported replay 200 |
