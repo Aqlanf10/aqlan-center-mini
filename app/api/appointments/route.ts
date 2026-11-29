@@ -13,6 +13,8 @@ import { requireSession } from "@/lib/session";
 import { ORTHO_RETURN_REVIEW_CODE, ORTHO_RETURN_REVIEW_MESSAGE, readOrthoReturnBooking } from "@/lib/ortho-adjustment-booking-contract";
 import { canBookOrthoAdjustmentReturn } from "@/lib/ortho-adjustment-booking-authority";
 
+import { canAccessPatient } from "@/lib/patient-access";
+
 export const dynamic = "force-dynamic";
 
 const denied = () =>
@@ -84,7 +86,7 @@ export async function POST(request: Request) {
   try { body = await readJsonBody(request, JSON_BODY_LIMIT_BYTES); } catch (error) { const bounded = bodyErrorResponse(error); if (bounded) return bounded; return NextResponse.json({ message: "طلب غير صالح." }, { status: 400 }); }
 
   const source = (body ?? {}) as Record<string, unknown>;
-  if (!standard && Object.keys(source).some(key => !["patientId","patientNumber","date","time"].includes(key))) {
+  if (!standard && Object.keys(source).some(key => !["patientId","patientNumber","date","time","nearbyAppointmentConfirmation"].includes(key))) {
     return NextResponse.json({message:"تتيح الصلاحية حجز موعد أساسي فقط."}, {status:403});
   }
   const orthoReturn = readOrthoReturnBooking(source.orthoReturn);
@@ -113,10 +115,17 @@ export async function POST(request: Request) {
       if (!rows[0]) refuseStaffAccess("forbidden");
       patientId = rows[0].id;
     }
+    if (!Number.isSafeInteger(patientId) || patientId <= 0) {
+      return NextResponse.json({ message: "اختر المريض أولًا." }, { status: 400 });
+    }
+    if (standard && !await canAccessPatient(session, patientId)) {
+      return NextResponse.json({ message: "غير مصرّح بحجز موعد لهذا المريض." }, { status: 403 });
+    }
     const actor = await findUserByUsername(session.username).catch(() => null);
     /* بابٌ واحد للحجز — هو نفسه الذي يمرّ منه الوكيل الذكي. */
     const result = await bookAppointment({
       patientId,
+      nearbyAppointmentConfirmation: text("nearbyAppointmentConfirmation", 4096),
       date: typeof source.date === "string" ? source.date : "",
       time: typeof source.time === "string" ? source.time : "",
       durationMinutes: source.durationMinutes == null ? null : Number(source.durationMinutes),
@@ -130,7 +139,7 @@ export async function POST(request: Request) {
       overrideReason: text("overrideReason", 300),
       isNewPatient: source.isNewPatient === true,
     }, {
-      username: session.username,
+      username: session.username, userId: session.userId,
       role: session.role,
       doctorPartyId: actor?.partyId ?? (typeof session.partyId === "number" ? session.partyId : null),
       canOverrideCapacity: standard && actor?.permissions?.canOverrideCapacity === true,
@@ -139,10 +148,16 @@ export async function POST(request: Request) {
     }, orthoReturn ? (client, patientId) => canBookOrthoAdjustmentReturn(session, patientId, client) : undefined);
 
     if (!result.ok) {
-      if (!standard && result.status === 409) return NextResponse.json({message:"الوقت غير متاح. اختر موعدًا آخر."},{status:409});
+      if (!standard && result.status === 409) {
+        const { kind, confirmationToken } = result.conflict;
+        if (kind === "nearby_patient_appointments") {
+          return NextResponse.json({ kind, confirmationToken, restricted: true }, { status: 409 });
+        }
+        return NextResponse.json({message:"الوقت غير متاح. اختر موعدًا آخر."},{status:409});
+      }
       return result.status === 409
         ? NextResponse.json(result.conflict, { status: 409 })
-        : NextResponse.json({ message: result.message, ...(result.code ? { code: result.code } : {}) }, { status: 400 });
+        : NextResponse.json({ message: result.message, ...(result.code ? { code: result.code } : {}) }, { status: result.status });
     }
     if (!standard) return NextResponse.json({id:result.appointment.id,date:source.date,time:source.time},{status:201});
     /* تنبيهٌ لا خطأ: الموعد حُجز، والاستقبال تُخبَر لتتأكّد قبل أن تَعِد المريض. */

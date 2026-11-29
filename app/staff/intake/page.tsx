@@ -2,6 +2,7 @@
 
 import { useRef, useState, type FormEvent } from "react";
 import { PageHeader } from "@/components/PageHeader";
+import { useNearbyBooking } from "@/components/useNearbyBooking";
 import { useSession } from "@/components/SessionProvider";
 import { staffActionVisible } from "@/lib/staff-access-types";
 
@@ -38,6 +39,7 @@ function IntakeForms({ registration, booking }: { registration: boolean; booking
   const [bookingMessage, setBookingMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const sending = useRef(false);
+  const { bookingFetch, nearbyBookingDialog } = useNearbyBooking(number);
   const fieldVersion = useRef(0);
   async function submit(event: FormEvent<HTMLFormElement>, action: "register" | "book") {
     event.preventDefault();
@@ -52,7 +54,8 @@ function IntakeForms({ registration, booking }: { registration: boolean; booking
     setBusy(true);
     message("");
     try {
-      const result = await fetch(isRegistration ? "/api/patients" : "/api/appointments", {
+      const send = isRegistration ? fetch : (url: string, init: RequestInit) => bookingFetch(url, init, () => form.isConnected && snapshot === JSON.stringify(Object.fromEntries(new FormData(form))));
+      const result = await send(isRegistration ? "/api/patients" : "/api/appointments", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(isRegistration ? { ...data, confirmDuplicate: review === snapshot } : data),
@@ -86,6 +89,7 @@ function IntakeForms({ registration, booking }: { registration: boolean; booking
   }
   return (
     <div className="grid items-start gap-5 md:grid-cols-2">
+      {nearbyBookingDialog}
       {registration && (
         <form
           className={panel}
