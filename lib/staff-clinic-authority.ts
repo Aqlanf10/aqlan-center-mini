@@ -13,7 +13,7 @@ export function clinicDenied() {
 export async function inStaffPatientScope(session: SessionPayload, id: number, client?: DbClient) {
   if (!Number.isSafeInteger(id) || id < 1 || id > 2147483647) return false;
   if (session.role === "cashier" || session.role === "accountant") return true;
-  return canAccessPatient(session, id, undefined, client);
+  return client ? canAccessPatient(session, id, undefined, client) : canAccessPatient(session, id);
 }
 
 export async function clinicActionForPatient(

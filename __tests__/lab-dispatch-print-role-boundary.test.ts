@@ -48,6 +48,13 @@ describe("P0-B laboratory-dispatch print confidentiality", () => {
     },
   );
 
+  it.each(["lab.dispatch.print", "clinical.lab.view"])("checks a clinician's revoked %s before opening the order", async key => {
+    mocks.requireSession.mockResolvedValue({ userId: 1, username: "synthetic-doctor", role: "doctor",
+      staffAccessOverrides: { [key]: false } });
+    await expect(LabOrderPrintPage(params)).rejects.toThrow();
+    expect(mocks.getLabOrderById).not.toHaveBeenCalled();
+  });
+
   it("denies unauthenticated printing without reading an order", async () => {
     mocks.requireSession.mockResolvedValue(null);
     await expect(LabOrderPrintPage(params)).rejects.toThrow();

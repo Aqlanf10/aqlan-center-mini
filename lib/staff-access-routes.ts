@@ -1,10 +1,11 @@
 import { sectionActions as clinicSections } from "./staff-access-clinic";
-import { labOrderGrants } from "./staff-access-lab";
+import { labOrderGrants, labPrintGrant } from "./staff-access-lab";
 import type { StaffAccessOverrides } from "./staff-access-types";
 
 const receipt = ["finance.receipts.print-own", "finance.receipts.print-others"];
 const reads: Record<string, readonly string[]> = {
-  "/lab": Object.values(labOrderGrants),
+  "/lab": [...Object.values(labOrderGrants), labPrintGrant],
+  "/print/lab/[id]": [labPrintGrant],
   "/staff-clinic": Object.values(clinicSections),
   "/staff/intake": ["patients.create", "appointments.create"],
   "/staff/finance": ["finance.invoices.cancel", "finance.invoices.create", "finance.payments.collect", ...receipt, "finance.patient-ledger.view", "finance.lab-price-list.view"],

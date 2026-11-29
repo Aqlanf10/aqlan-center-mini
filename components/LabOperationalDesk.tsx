@@ -4,7 +4,7 @@ import { LAB_STATUS_LABEL } from "@/lib/lab";
 import { useRef, useState } from "react";
 import { PageHeader, ActionButton } from "@/components/PageHeader";
 import { useSession } from "@/components/SessionProvider";
-import { labOperationsRole, labOrderGrants } from "@/lib/staff-access-lab";
+import { labOperationsRole, labOrderGrants, labPrintGrant } from "@/lib/staff-access-lab";
 import { staffActionVisible } from "@/lib/staff-access-types";
 
 const options = [
@@ -35,11 +35,13 @@ export function LabOperationalDesk() {
     [message, setMessage] = useState("");
   const [needsReview, setNeedsReview] = useState(false);
   const lock = useRef(false);
+  const canPrint = staffActionVisible(session, labPrintGrant, session?.role === "admin" || session?.role === "doctor");
+  const printControl = canPrint && <LabDispatchPrintForm />;
   if (!selected)
     return (
       <main dir="rtl" className="p-4">
         <PageHeader title="متابعة أوامر المختبر" />
-        <p>لا توجد إجراءات مختبر متاحة لهذا الحساب.</p>
+        {printControl || <p>لا توجد إجراءات مختبر متاحة لهذا الحساب.</p>}
       </main>
     );
   const operation = selected.operation;
@@ -210,6 +212,21 @@ export function LabOperationalDesk() {
           </ActionButton>
         )}
       </section>
+      {printControl}
     </main>
   );
+}
+
+function LabDispatchPrintForm() {
+  const [number, setNumber] = useState("");
+  const id = Number(number);
+  const valid = /^[1-9]\d*$/.test(number) && id <= 2147483647;
+  return <section className="mt-4 rounded-xl border bg-white p-4">
+    <label className="block font-bold">رقم إرسالية المختبر
+      <input inputMode="numeric" className={control} value={number}
+        onChange={event => setNumber(event.target.value.trim())} />
+    </label>
+    {valid && <a className="mt-3 inline-block font-bold underline" href={`/print/lab/${id}`}
+      target="_blank" rel="noreferrer">طباعة إرسالية المختبر</a>}
+  </section>;
 }

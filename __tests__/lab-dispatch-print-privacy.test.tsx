@@ -1,3 +1,4 @@
+import { SessionProvider } from "../components/SessionProvider";
 import React from "react";
 import { readFileSync } from "node:fs";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -103,7 +104,9 @@ describe("actual lab document render privacy", () => {
   });
 
   it("renders modal preview without private fields and offers only the dedicated print page", () => {
-    const html = renderToStaticMarkup(<LabPrescriptionModal order={dispatchOrder()} onClose={() => {}} />);
+    const html = renderToStaticMarkup(<SessionProvider value={{ role: "doctor", username: "synthetic-lab-reader" }}>
+      <LabPrescriptionModal order={dispatchOrder()} onClose={() => {}} />
+    </SessionProvider>);
     assertPrivateAbsent(html);
     expect(html).toContain('href="/print/lab/381"');
     expect(html).toContain("صفحة طباعة الإرسالية");

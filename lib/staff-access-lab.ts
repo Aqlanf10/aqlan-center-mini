@@ -42,6 +42,14 @@ export const labStaffActions: readonly StaffAccessAction[] = [
   eligibleRoles: ["admin", "doctor", "reception", "assistant"],
 }));
 
+export const labPrintGrant = "lab.dispatch.print";
+export const labPrintAction: StaffAccessAction = {
+  key: labPrintGrant, label: "طباعة إرسالية المختبر", module: "المختبر", page: "/lab",
+  scope: "إرسالية برقم محدد لمريض في نطاق الموظف، وفق إعداد تعريف المريض، دون تكلفة أو حسابات",
+  dependencies: ["clinical.lab.view"], allowDelegation: false,
+  legacy: role => role === "admin" || role === "doctor",
+};
+
 export function labTrackingReceipt(order: Pick<LabOrder, "id" | "status" | "dueDate">) {
   return { id: order.id, status: order.status, dueDate: order.dueDate };
 }
