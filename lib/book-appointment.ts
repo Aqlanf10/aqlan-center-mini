@@ -40,6 +40,8 @@ export interface BookingActor {
   doctorPartyId?: number | null;
   /** صلاحية تجاوز السعة كما هي في المستخدم، لا كما تدّعيها القناة. */
   canOverrideCapacity?: boolean;
+  /** HTTP/AI callers revalidate the staff account after the booking-day lock. */
+  authorizeCreate?: (client:DbClient) => Promise<void>;
   /** كيف وصل الطلب — للتدقيق فقط. */
   channel: "ui" | "ai" | "portal" | "visit";
 }
@@ -379,6 +381,7 @@ export async function bookAppointment(
   const result = await writeAppointmentInDay({
     date: input.date,
     judge: async (sameDay, client) => {
+      await actor.authorizeCreate?.(client);
       if (input.bookingIntent === "ortho_follow_up") {
         // Existing order: day advisory lock, then this service row. The row lock
         // lasts through capacity, insertion and owner commit/rollback, so a

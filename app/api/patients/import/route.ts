@@ -1,3 +1,5 @@
+import { intakeGuard } from "@/lib/staff-intake-authority";
+import { StaffAccessError } from "@/lib/staff-access-error";
 import { NextResponse } from "next/server";
 import { createHash } from "node:crypto";
 import { IMPORT_BODY_LIMIT_BYTES } from "@/lib/security-limits";
@@ -87,7 +89,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ message: "تغيّر الملف بعد المعاينة. عاينه من جديد قبل الاستيراد." }, { status: 409 });
     }
     const result = await commitPatientImport({
-      rows, fileSha256, fileName, today,
+      rows, fileSha256, fileName, today, authorizeCreate: intakeGuard(session,"patients.create",true),
       includePossibleDuplicates: body.includePossibleDuplicates === true,
       actor: session.username, actorRole: session.role,
     });
@@ -101,7 +103,8 @@ export async function POST(request: Request) {
       created: result.created,
       summary: importSummary(result.rows),
     }, { status: 201 });
-  } catch {
+  } catch (error) {
+    if (error instanceof StaffAccessError) return NextResponse.json({message:error.message}, {status:error.status});
     return NextResponse.json({ message: "تعذّر الاستيراد. لم يُحفظ شيء — أعد المحاولة." }, { status: 500 });
   }
 }

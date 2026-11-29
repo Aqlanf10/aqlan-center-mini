@@ -86,9 +86,9 @@ export function QuickPatientModal({
         body: JSON.stringify({ ...fields, confirmDuplicate }),
       });
       const payload = await res.json().catch(() => null);
-      if (res.status === 409 && Array.isArray(payload?.duplicates) && payload.duplicates.length > 0) {
+      if (res.status === 409 && (payload?.code === "duplicate-review" || (Array.isArray(payload?.duplicates) && payload.duplicates.length > 0))) {
         if (warningGuard.current.warn(attempt)) {
-          setDuplicates({ matches: payload.duplicates, attempt });
+          setDuplicates({ matches: payload.duplicates ?? [], attempt });
           setError(payload.message);
         } else {
           setError(PATIENT_CREATE_RECHECK);

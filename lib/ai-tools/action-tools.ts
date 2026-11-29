@@ -1,3 +1,7 @@
+import type { DbClient } from "../db";
+import { requireSession } from "../session";
+import { refuseStaffAccess } from "../staff-access-error";
+import { requireIntakeWrite, type IntakeAction } from "../staff-intake-authority";
 /**
  * أدوات تنفيذ العمليات والإجراءات التفاعلية المباشرة (Operational Action Tools)
  * لمركز الدكتور عقلان الكامل لطب وجراحة وتقويم الأسنان.
@@ -44,6 +48,14 @@ import type { AiToolContext, ToolExecutionResult, KpiCard, ActionButton } from "
 import { containedToolRefusal } from "./contained-tools";
 
 
+/** AI retains its existing role, confirmation and patient checks. The actual write also verifies the requesting employee after the domain lock. */
+function aiIntakeGuard(context: AiToolContext, action: IntakeAction) {
+  return async (client:DbClient) => {
+    const session = await requireSession(client);
+    if (!session || session.userId !== context.userId || session.username !== context.username) refuseStaffAccess("session-expired");
+    await requireIntakeWrite(session,action,client,true);
+  };
+}
 /** مجال بحث المرضى حسب دور المستخدم: الطبيب بلا منحٍ عامة يبحث في مرضاه فقط. */
 function doctorScopeIdFor(context: AiToolContext): number | null {
   if (context.role !== "doctor" && context.userRole !== "doctor") return null;
@@ -109,7 +121,7 @@ export async function createPatientAction(
       address: params.address || null,
       medicalAlert: params.medicalAlert || null,
       note: params.note || "تم التسجيل بواسطة المساعد الذكي",
-    });
+    }, aiIntakeGuard(context,"patients.create"));
 
     await recordAudit({
       action: "patient.create",
@@ -286,6 +298,7 @@ export async function bookAppointmentAction(
       /* صلاحية التجاوز تُقرأ من الإنسان الموثَّق لا من كون المتحدّث وكيلًا. */
       canOverrideCapacity: context.permissions?.canOverrideCapacity === true,
       channel: "ai",
+      authorizeCreate: aiIntakeGuard(context,"appointments.create"),
     });
 
     if (!booking.ok) {

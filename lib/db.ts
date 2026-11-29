@@ -2636,7 +2636,7 @@ export async function getVisitOwner(
  * التوقيع (resolveVisitPatient): الهاتف المطابق لملفٍّ قائم يُربط به، وإلا يُنشأ ملفٌّ جديد —
  * داخل معاملة تحت قفل الزيارة، فلا ينشأ ملفّان لنقرتين متزامنتين.
  */
-export async function openVisitPatientFile(visitId: number): Promise<
+export async function openVisitPatientFile(visitId: number, authorizeCreate?: (client:DbClient)=>Promise<void>): Promise<
   { ok: true; patientId: number; created: boolean } | { ok: false; reason: "not_found" | "signed" }
 > {
   await ensureSchema();
@@ -2655,7 +2655,7 @@ export async function openVisitPatientFile(visitId: number): Promise<
       return { ok: true, patientId: visit.patient_id, created: false };
     }
     if (visit.signed_at) { await client.query("ROLLBACK"); return { ok: false, reason: "signed" }; }
-    const { patientId, created } = await resolveVisitPatientDetailed(client, visit);
+    const { patientId, created } = await resolveVisitPatientDetailed(client, visit, undefined, undefined, authorizeCreate);
     await client.query("COMMIT");
     return { ok: true, patientId, created };
   } catch (error) {
@@ -2908,20 +2908,22 @@ export async function deleteVisit(
  * وتُستدعى **داخل معاملة الطرف المستدعي** فتسقط معه إن سقط.
  */
 async function resolveVisitPatient(
-  client: { query: (text: string, values?: unknown[]) => Promise<{ rows: Record<string, unknown>[] }> },
+  client: DbClient,
   visit: { id: number; patient_name: string; patient_phone: string | null; patient_id: number | null },
   overridePhone?: string | null,
   lockedPatientId?: number | null,
+  authorizeCreate?: (client:DbClient)=>Promise<void>,
 ): Promise<number> {
-  return (await resolveVisitPatientDetailed(client, visit, overridePhone, lockedPatientId)).patientId;
+  return (await resolveVisitPatientDetailed(client, visit, overridePhone, lockedPatientId, authorizeCreate)).patientId;
 }
 
 /** كـresolveVisitPatient ومعه هل أنشأ **هذا الاستدعاء نفسه** الملف (فرع الإدراج) — لتدقيقٍ صادق. */
 async function resolveVisitPatientDetailed(
-  client: { query: (text: string, values?: unknown[]) => Promise<{ rows: Record<string, unknown>[] }> },
+  client: DbClient,
   visit: { id: number; patient_name: string; patient_phone: string | null; patient_id: number | null },
   overridePhone?: string | null,
   lockedPatientId?: number | null,
+  authorizeCreate?: (client:DbClient)=>Promise<void>,
 ): Promise<{ patientId: number; created: boolean }> {
   let created = false;
   const rawPhone = overridePhone ?? visit.patient_phone;
@@ -2944,6 +2946,7 @@ async function resolveVisitPatientDetailed(
   }
   if (!patientId) {
     await client.query(PATIENT_CREATE_SHARED_LOCK_SQL);
+    await authorizeCreate?.(client);
     const { rows } = await client.query(
       `INSERT INTO patients (patient_number, full_name, phone)
        VALUES (${PATIENT_NUMBER_SQL}, $1, $2)
@@ -2976,6 +2979,7 @@ export async function createNextSession(
     phone: string | null;
     note: string | null;
     doctorId?: number | null;
+    authorizePatientCreate?: (client:DbClient)=>Promise<void>;
   },
   runOn?: DbClient,
 ): Promise<{ appointmentId: number; patientId: number; patientName: string; phone: string | null } | null> {
@@ -3005,7 +3009,7 @@ export async function createNextSession(
   if (!visits[0]) return null;
   const visit = visits[0];
   const phone = normalizePatientPhone(input.phone ?? visit.patient_phone);
-  const patientId = await resolveVisitPatient(client, visit, input.phone ?? visit.patient_phone);
+  const patientId = await resolveVisitPatient(client, visit, input.phone ?? visit.patient_phone, undefined, input.authorizePatientCreate);
 
   const { rows: created } = await client.query<{ id: number }>(
     `INSERT INTO appointments (patient_id, scheduled_date, scheduled_time, duration_minutes, note, doctor_id)
@@ -3649,10 +3653,11 @@ async function insertPatientRow(client: DbClient, input: PatientInput): Promise<
   return rows[0];
 }
 
-export async function createPatient(input: PatientInput): Promise<Patient> {
+export async function createPatient(input: PatientInput, authorize?: (client:DbClient) => Promise<void>): Promise<Patient> {
   await ensureSchema();
   const row = await withTransaction(getPool(), async (client) => {
     await client.query(PATIENT_CREATE_SHARED_LOCK_SQL);
+    await authorize?.(client);
     return insertPatientRow(client, input);
   });
   return toPatient(row);
@@ -3660,13 +3665,14 @@ export async function createPatient(input: PatientInput): Promise<Patient> {
 
 /** Ordinary form registration: check against committed imports before allocating. */
 export async function createPatientWithDuplicateReview(
-  input: PatientInput, confirmed: boolean,
+  input: PatientInput, confirmed: boolean, authorize?: (client:DbClient) => Promise<void>,
 ): Promise<{ ok: true; patient: Patient } | { ok: false; duplicates: DuplicateMatch[] }> {
   await ensureSchema();
   const result = await withIsolation(getPool(), "READ COMMITTED", async (client) => {
     // This lock can wait for CSV import. The following statement must see the
     // completed import on this very connection, even with a different DB default.
     await client.query(PATIENT_CREATE_SHARED_LOCK_SQL);
+    await authorize?.(client);
     if (!confirmed) {
       const duplicates = findDuplicates(input, await duplicateCandidates(input, client));
       if (duplicates.length > 0) return { ok: false, duplicates } as const;
@@ -3685,6 +3691,7 @@ export async function createPatientWithDuplicateReview(
  * فالملف نفسه لا يُستورد مرتين — ولو ضغط الموظف «استيراد» مرتين أو أعاد رفعه غدًا.
  */
 export async function commitPatientImport(input: {
+  authorizeCreate?: (client:DbClient)=>Promise<void>;
   rows: string[][];
   fileSha256: string;
   fileName: string;
@@ -3702,6 +3709,7 @@ export async function commitPatientImport(input: {
   return withIsolation(getPool(), "READ COMMITTED", async (client) => {
     // Reclassify against the committed files after waiting for registration.
     await client.query(PATIENT_IMPORT_EXCLUSIVE_LOCK_SQL);
+    await input.authorizeCreate?.(client);
     const previous = await client.query<{ created_at: Date; actor: string }>(
       `SELECT created_at, actor FROM audit_log
         WHERE action = 'patient.import' AND details->>'fileSha256' = $1
@@ -5165,6 +5173,7 @@ export async function existingPatientForBookingRequest(id: number, client?: DbCl
 
 export async function confirmBookingRequest(
   input: {
+    authorizePatientCreate?: (client:DbClient)=>Promise<void>;
     id: number;
     date: string;
     time: string;
@@ -5204,6 +5213,7 @@ export async function confirmBookingRequest(
   let patientId = existing[0]?.id;
   if (!patientId) {
     await client.query(PATIENT_CREATE_SHARED_LOCK_SQL);
+    await input.authorizePatientCreate?.(client);
     const { rows: created } = await client.query<{ id: number }>(
       `INSERT INTO patients (patient_number, full_name, phone)
        VALUES (
@@ -18435,6 +18445,7 @@ async function assertLegacyCaseSignable(client: DbClient, patientId: number, cli
 }
 
 export async function signClinicalVisit(input: {
+  authorizePatientCreate?: (client:DbClient)=>Promise<void>;
   visitId: number;
   baseCurrency: Currency;
   signedBy: string;
@@ -18549,7 +18560,7 @@ export async function signClinicalVisit(input: {
      * سقط الملف معه، فلا يبقى مريضٌ بلا زيارة.
      */
     if (locked[0].patient_id !== null && locked[0].patient_id !== lockedPatientId) throw new ClinicalPlanConflict();
-    const patientId = await resolveVisitPatient(client, locked[0], undefined, lockedPatientId);
+    const patientId = await resolveVisitPatient(client, locked[0], undefined, lockedPatientId, input.authorizePatientCreate);
     if (lockedPatientId !== null && patientId !== lockedPatientId) throw new ClinicalPlanConflict();
     await client.query(`SELECT id FROM patients WHERE id = $1 FOR NO KEY UPDATE`, [patientId]);
     await client.query(`SELECT id FROM treatment_plans WHERE patient_id = $1 ORDER BY id FOR UPDATE`, [patientId]);

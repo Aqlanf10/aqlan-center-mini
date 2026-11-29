@@ -1,3 +1,5 @@
+import { intakeGuard } from "@/lib/staff-intake-authority";
+import { StaffAccessError } from "@/lib/staff-access-error";
 import { NextResponse } from "next/server";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
@@ -78,6 +80,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     const result = await schedulePlannedVisit({
       plannedVisitId, date, time, chairs: capacityContext.chairs,
       judge: async (day, client, durationMinutes) => {
+        await intakeGuard(session,"appointments.create",true)(client);
         const judged = await judgeBookingInDay({
           sameDay: day, client, date, time, durationMinutes, service,
           context: capacityContext, canOverride, overrideReason,
@@ -113,7 +116,8 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
       { message: messages[result.reason] ?? "تعذّر جدولة الجلسة." },
       { status: 409 },
     );
-  } catch {
+  } catch (error) {
+    if (error instanceof StaffAccessError) return NextResponse.json({message:error.message}, {status:error.status});
     return NextResponse.json({ message: "تعذّر حجز الجلسة. أعد المحاولة." }, { status: 500 });
   }
 }

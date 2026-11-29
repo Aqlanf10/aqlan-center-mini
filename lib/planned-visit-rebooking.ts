@@ -1,3 +1,4 @@
+import { staffActionVisible } from "./staff-access-types";
 import {
   CLINIC_TIME_ZONE, getPool, insertAppointmentOnClient, insertAuditRow,
   lockAppointmentServiceForBooking, transitionInternalReferralOnClient, writeAppointmentInDay,
@@ -97,6 +98,7 @@ export async function rebookPlannedVisit(input: PlannedRebookIntent, admitted: S
         if (!plan) reject(404, "الزيارة المخطَّطة غير موجودة.");
         session = await revalidateSessionInTransaction(admitted, client);
         if (!session) reject(401, "انتهت الجلسة أو تغيّرت صلاحيات الحساب. سجّل الدخول من جديد.");
+        if (!staffActionVisible(session,"appointments.create",true)) reject(403,"لا تملك صلاحية حجز المواعيد.");
         if (!await canAccessPatient(session, plan.patient_id, undefined, client, "nowait")) reject(403, "غير مصرّح لك بملف هذا المريض.");
         // Reset keeps users/audit but reuses clinical IDs. The held planned and
         // appointment table locks conflict with its EXCLUSIVE/TRUNCATE locks.

@@ -1,3 +1,5 @@
+import { intakeGuard, intakeVisible } from "@/lib/staff-intake-authority";
+import { StaffAccessError } from "@/lib/staff-access-error";
 import { NextResponse } from "next/server";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
@@ -174,6 +176,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
     /* الحجز — بقرار إنسانٍ كلّم المريض. والقائمة لا تحجز من تلقاء نفسها أبدًا:
        هذا المسار يُستدعى بضغطة، ويمرّ بمحرّك السعة كأيّ حجزٍ آخر. */
     if (action === "book") {
+      if (!intakeVisible(session,"appointments.create",true)) return NextResponse.json({message:"لا تملك صلاحية حجز المواعيد."},{status:403});
       const date = String(body.date ?? "");
       const time = String(body.time ?? "");
       if (!DATE_PATTERN.test(date) || !TIME_PATTERN.test(time)) {
@@ -193,6 +196,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
         doctorPartyId: user?.partyId ?? null,
         /* صلاحيةُ التجاوز تُقرأ من المستخدم في الخادم — لا من الطلب. */
         canOverrideCapacity: user?.permissions?.canOverrideCapacity === true,
+        authorizeCreate: intakeGuard(session,"appointments.create",true),
         channel: "ui",
       });
 
@@ -254,7 +258,8 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
     }
 
     return NextResponse.json({ message: "إجراء غير معروف." }, { status: 400 });
-  } catch {
+  } catch (error) {
+    if (error instanceof StaffAccessError) return NextResponse.json({message:error.message}, {status:error.status});
     return NextResponse.json({ message: "تعذّر تنفيذ الإجراء. أعد المحاولة." }, { status: 500 });
   }
 }

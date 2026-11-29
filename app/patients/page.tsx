@@ -1,6 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { staffActionVisible } from "@/lib/staff-access-types";
+import { useSession } from "@/components/SessionProvider";
 import { GENDER_LABEL, ageText, type Gender } from "@/lib/patient";
 import { PATIENT_LIST_FILTERS, PATIENT_LIST_SORTS, type PatientListFilter, type PatientListSort } from "@/lib/patient-browse";
 import { formatMoney, type Currency } from "@/lib/money";
@@ -40,6 +42,9 @@ interface PatientSummary {
 interface PageResult { rows: PatientSummary[]; total: number; page: number; pageSize: number }
 
 export default function PatientsPage() {
+  const session = useSession();
+  const legacyRegistration = session?.role === "admin" || session?.role === "reception" || (session?.role === "doctor" && session.permissions?.canAddPatient !== false);
+  const canRegister = staffActionVisible(session,"patients.create",legacyRegistration);
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<PatientSummary[]>([]);
   /* (PAT-1) المرشّح والترتيب على الخادم — يعملان على كل المرضى لا على الصفحة المعروضة. */
@@ -110,15 +115,15 @@ export default function PatientsPage() {
             {browsing && total > 0 ? `${total} مريضًا مسجّلًا` : "ابحث بالاسم أو رقم الجوال أو رقم الملف"}
           </p>
         </div>
-        <button
+        {canRegister && !legacyRegistration ? <a href="/staff/intake" className="rounded-xl bg-brand-orange px-4 py-2 text-sm font-extrabold text-white">+ مريض جديد</a> : canRegister && <button
           onClick={() => setAdding((open) => !open)}
           className="shrink-0 rounded-xl bg-brand-orange px-4 py-2 text-sm font-extrabold text-white"
         >
           {adding ? "إغلاق" : "+ مريض جديد"}
-        </button>
+        </button>}
       </header>
 
-      {adding ? (
+      {canRegister && legacyRegistration && adding ? (
         <NewPatientForm
           onCreated={(patient) => { window.location.href = `/patients/${patient.id}`; }}
           onCancel={() => setAdding(false)}
@@ -317,9 +322,9 @@ function NewPatientForm({ onCreated, onCancel }: {
         body: JSON.stringify({ ...fields, confirmDuplicate }),
       });
       const payload = await response.json().catch(() => null);
-      if (response.status === 409 && Array.isArray(payload?.duplicates) && payload.duplicates.length > 0) {
+      if (response.status === 409 && (payload?.code === "duplicate-review" || (Array.isArray(payload?.duplicates) && payload.duplicates.length > 0))) {
         if (warningGuard.current.warn(attempt)) {
-          setDuplicates({ matches: payload.duplicates as DuplicateMatch[], attempt });
+          setDuplicates({ matches: (payload.duplicates ?? []) as DuplicateMatch[], attempt });
           setError(payload?.message ?? null);
         } else {
           setError(PATIENT_CREATE_RECHECK);

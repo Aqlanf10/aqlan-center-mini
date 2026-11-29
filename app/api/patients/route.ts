@@ -1,3 +1,5 @@
+import { intakeGuard, intakeVisible, usualIntakeRole } from "@/lib/staff-intake-authority";
+import { StaffAccessError } from "@/lib/staff-access-error";
 import { NextResponse } from "next/server";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
@@ -83,21 +85,19 @@ export async function POST(request: Request) {
   if (!session) return denied();
   /* صلاحيات الوكيل المساعد: الطبيب الذي أغلق المدير عليه «إضافة مريض» لا ينشئ
      ملفات — الاستقبال والإدارة يبقى لهم الحق دائمًا. */
-  if (session.role === "doctor") {
-    const user = await findUserByUsername(session.username).catch(() => null);
-    if (!user) return denied();
-    if (user.permissions && user.permissions.canAddPatient === false) {
-      return NextResponse.json(
-        { message: "إضافة المرضى مخفية عنك بحسب صلاحياتك." },
-        { status: 403 },
-      );
-    }
-  }
+  const actor = session.role === "doctor" ? await findUserByUsername(session.username).catch(() => null) : null;
+  if (session.role === "doctor" && !actor) return denied();
+  const standard = usualIntakeRole(session.role) && (session.role !== "doctor" || actor?.permissions?.canAddPatient !== false);
+  if (!intakeVisible(session, "patients.create", standard)) return NextResponse.json({ message: "لا تملك صلاحية تسجيل مريض." }, {status:403});
   let body: unknown;
   try { body = await readJsonBody(request, JSON_BODY_LIMIT_BYTES); } catch (error) { const bounded = bodyErrorResponse(error); if (bounded) return bounded;
     return NextResponse.json({ message: "طلب غير صالح." }, { status: 400 });
   }
 
+  if (!standard && (!body || typeof body !== "object" || Array.isArray(body)
+    || Object.keys(body).some(key => !["fullName","phone","gender","confirmDuplicate"].includes(key)))) {
+    return NextResponse.json({message:"تتيح الصلاحية تسجيل الهوية الأساسية فقط."}, {status:403});
+  }
   const today = clinicDateString(new Date(), CLINIC_TIME_ZONE);
   const validation = validatePatient((body ?? {}) as Record<string, unknown>, today);
   if (!validation.ok) {
@@ -136,8 +136,11 @@ export async function POST(request: Request) {
      * ولذلك يُرسل `confirmDuplicate` من الواجهة بعد أن يراها الموظف بعينه.
      */
     const confirmed = (body as Record<string, unknown>)?.confirmDuplicate === true;
-    const registration = await createPatientWithDuplicateReview(validation.value, confirmed);
+    const registration = await createPatientWithDuplicateReview(validation.value, confirmed, intakeGuard(session,"patients.create"));
     if (!registration.ok) {
+      if (!standard || (session.role === "doctor" && !actor?.permissions?.canViewAllPatients)) {
+        return NextResponse.json({message:"قد يوجد ملف مطابق. تحقق من الهوية قبل متابعة التسجيل.",code:"duplicate-review"}, {status:409});
+      }
       return NextResponse.json(
         { message: duplicateWarning(registration.duplicates), duplicates: session.role === "reception"
           ? registration.duplicates.map(({ reason, patient }) => ({ reason, patient: identity(patient) })) : registration.duplicates },
@@ -145,7 +148,7 @@ export async function POST(request: Request) {
       );
     }
     const created = registration.patient;
-    const result = session.role === "reception" ? identity(created) : created;
+    const result = !standard || session.role === "reception" ? identity(created) : created;
     // (P1-4) الإنشاء يُدقَّق بلقطته — ومع علامة إن أُكِّد رغم تحذير التكرار.
     await recordAudit({
       action: "patient.create",
@@ -173,7 +176,8 @@ export async function POST(request: Request) {
       }
     }
     return NextResponse.json(result, { status: 201 });
-  } catch {
+  } catch (error) {
+    if (error instanceof StaffAccessError) return NextResponse.json({message:error.message}, {status:error.status});
     return NextResponse.json({ message: "تعذّر حفظ المريض. أعد المحاولة." }, { status: 500 });
   }
 }

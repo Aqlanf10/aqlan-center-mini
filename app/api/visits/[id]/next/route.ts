@@ -1,3 +1,5 @@
+import { intakeGuard } from "@/lib/staff-intake-authority";
+import { StaffAccessError } from "@/lib/staff-access-error";
 import { NextResponse } from "next/server";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
@@ -89,6 +91,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     const result = await writeAppointmentInDay({
       date,
       judge: async (sameDay, client) => {
+        await intakeGuard(session,"appointments.create",true)(client);
         try {
           const { rows: [lockedVisit] } = await client.query<{ patient_id: number | null; signed_at: Date | null }>(
             "SELECT patient_id, signed_at FROM visits WHERE id = $1 FOR UPDATE NOWAIT", [visitId],
@@ -128,7 +131,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
         return { ok: true as const };
       },
       commit: (client) =>
-        createNextSession({ visitId, date, time, durationMinutes, phone, note, doctorId }, client),
+        createNextSession({ visitId, date, time, durationMinutes, phone, note, doctorId, authorizePatientCreate:intakeGuard(session,"patients.create",true) }, client),
     });
     if (!result.ok) {
       return NextResponse.json(assignmentRejected ? assignmentConflict : result.conflict, { status: 409 });
@@ -147,7 +150,8 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
       });
     }
     return NextResponse.json(created, { status: 201 });
-  } catch {
+  } catch (error) {
+    if (error instanceof StaffAccessError) return NextResponse.json({message:error.message}, {status:error.status});
     return NextResponse.json({ message: "تعذّر حجز الجلسة. أعد المحاولة." }, { status: 500 });
   }
 }

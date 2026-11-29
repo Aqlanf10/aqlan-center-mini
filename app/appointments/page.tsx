@@ -19,6 +19,7 @@ import { URGENCY_LABEL, describeWindow, type WaitingEntry } from "@/lib/waiting-
 import { awaitsReminder, friendlyDateLong, bookingConfirmationText, toWhatsAppNumber } from "@/lib/reminders";
 import { useChairCount, useSetting } from "@/components/SettingsProvider";
 import { useSession } from "@/components/SessionProvider";
+import { staffActionVisible } from "@/lib/staff-access-types";
 import { isAdmin } from "@/lib/roles";
 import { PageHeader } from "@/components/PageHeader";
 import { hasPendingLabWork } from "@/lib/lab-readiness";
@@ -101,6 +102,7 @@ function isAppointmentDeleteSuccess(payload: unknown): boolean {
 
 export default function AppointmentsPage() {
   const session = useSession();
+  const canBook = staffActionVisible(session,"appointments.create",!!session && ["admin","reception","doctor"].includes(session.role));
   const admin = isAdmin(session?.role);
   const CHAIRS = useChairCount();
   /* ساعات الدوام من الإعدادات لا من افتراضٍ في دالّة الحساب: مركزٌ مسائيّ كان يرى
@@ -523,13 +525,13 @@ export default function AppointmentsPage() {
             </button>
           </div>
 
-          <button
+          {canBook && <button
             type="button"
             onClick={() => setShowAddModal(true)}
             className="rounded-xl bg-brand-orange px-4 py-2 text-xs font-extrabold text-white shadow-xs transition-opacity hover:opacity-90"
           >
             + حجز موعد جديد
-          </button>
+          </button>}
         </div>
       </PageHeader>
 
@@ -1260,7 +1262,7 @@ export default function AppointmentsPage() {
 
       {/* نافذة حجز موعد منبثقة */}
       <QuickAppointmentModal
-        isOpen={showAddModal}
+        isOpen={canBook && showAddModal}
         onClose={() => setShowAddModal(false)}
         onSuccess={() => {
           setShowAddModal(false);

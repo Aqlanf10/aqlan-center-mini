@@ -1,3 +1,5 @@
+import { intakeGuard } from "@/lib/staff-intake-authority";
+import { StaffAccessError } from "@/lib/staff-access-error";
 import { NextResponse } from "next/server";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
@@ -76,6 +78,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
       const result = await writeAppointmentInDay({
         date,
         judge: async (sameDay, client) => {
+          await intakeGuard(session,"appointments.create",true)(client);
           const judged = await judgeBookingInDay({
             sameDay, client, date, time, durationMinutes, service,
             context: capacityContext, canOverride, overrideReason,
@@ -86,7 +89,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
           if (judged.overridden) overrideState.verdict = judged.verdict;
           return { ok: true as const };
         },
-        commit: (client) => confirmBookingRequest({ id, date, time, durationMinutes }, client),
+        commit: (client) => confirmBookingRequest({ id, date, time, durationMinutes, authorizePatientCreate:intakeGuard(session,"patients.create",true) }, client),
       });
       if (!result.ok) {
         return NextResponse.json(result.conflict, { status: 409 });
@@ -108,7 +111,8 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
     }
 
     return NextResponse.json({ message: "إجراء غير معروف." }, { status: 400 });
-  } catch {
+  } catch (error) {
+    if (error instanceof StaffAccessError) return NextResponse.json({message:error.message}, {status:error.status});
     return NextResponse.json({ message: "تعذّر تنفيذ الإجراء. أعد المحاولة." }, { status: 500 });
   }
 }
