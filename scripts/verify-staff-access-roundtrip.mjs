@@ -146,7 +146,7 @@ try {
     assert.equal(me.status, 200);
     const { id, username, role, doctorPartyId, permissions } = await me.json();
     const endpoints = [`/api/patients/${patient}?projection=reception-money`, `/api/patients/${patient}/documents`,
-      "/api/reports?report=daily", "/api/export?table=invoices", "/api/appointments", "/api/visits", `/api/invoices?patientId=${patient}`];
+      "/api/reports?report=daily", "/api/export?table=invoices", "/api/appointments?date=2026-01-15", "/api/visits", `/api/invoices?patientId=${patient}`];
     const reads = await Promise.all(endpoints.map(async (path) => (await api(privateOrigin, path, cookie)).status));
     return { id, username, role, doctorPartyId, permissions, reads };
   };
@@ -160,7 +160,7 @@ try {
       const current = await probe(freshCookie);
       assert.equal(current.role, account.role);
       assert.equal(current.id, account.id);
-      assert.ok(current.reads.every(status => status < 500), `${account.role} read failed`);
+      assert.ok(current.reads.every(status => [200,403].includes(status)), `${account.role} read did not yield an authorization decision: ${current.reads}`);
       if (phase === "previous") snapshots.set(account.username,{current, cookie:freshCookie});
       else {
         const initial = snapshots.get(account.username);
