@@ -78,9 +78,9 @@ async function start(binary, url, origin, binding = {}) {
   }
   throw new Error("Isolated standalone readiness timed out.");
 }
-function api(origin, path, cookie = "", method = "GET", body) {
+function api(origin, path, cookie = "", method = "GET", body, extraHeaders = {}) {
   return fetch(origin + path, { method, redirect: "manual", headers: { Cookie: cookie, Origin: origin,
-      "Sec-Fetch-Site": "same-origin", "Content-Type": "application/json" }, ...(body ? { body: JSON.stringify(body) } : {}) });
+      "Sec-Fetch-Site": "same-origin", "Content-Type": "application/json", ...extraHeaders }, ...(body ? { body: JSON.stringify(body) } : {}) });
 }
 async function login(origin, username) {
   const reply = await api(origin, "/api/auth/login", "", "POST", { username, password });
@@ -104,13 +104,16 @@ try {
   const { rows: [{ exists }] } = await source.query("SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_name='users' AND column_name='staff_access')");
   assert.equal(exists, false, "Previous schema already contains the new profile");
   const encoded = await hashPassword(password);
-  const add = async (role, tag) => {
+  const add = async (role, tag, permissions = null) => {
     const username = `roundtrip-${tag}`;
-    const { rows: [{ id }] } = await source.query("INSERT INTO users(username,display_name,role,password_hash) VALUES($1,$1,$2,$3) RETURNING id", [username, role, encoded]);
-    return { id, username };
+    const { rows: [{ id }] } = await source.query("INSERT INTO users(username,display_name,role,password_hash,permissions) VALUES($1,$1,$2,$3,$4) RETURNING id", [username, role, encoded, permissions && JSON.stringify(permissions)]);
+    return { id, username, role };
   };
   const owner = await add("admin", "owner"), desk = await add("reception", "managed"), ordinaryAdmin = await add("admin", "ordinary");
   const peer = await add("reception", "legacy");
+  const special = await add("reception", "legacy-collector", {canCollectPayments:true, canPrintOwnReceipts:true});
+  const unchanged = [ordinaryAdmin, peer, special];
+  for (const role of ["doctor", "assistant", "cashier", "accountant"]) unchanged.push(await add(role, role));
   const patient = (await source.query("INSERT INTO patients(patient_number,full_name) VALUES('ROUNDTRIP','مريض تجربة العودة') RETURNING id")).rows[0].id;
   const service = (await source.query("INSERT INTO services(name,price_minor,is_active,price_configured) VALUES('خدمة تجريبية',20000,true,true) RETURNING id")).rows[0].id;
   const binding = { STAFF_VERIFIED_OWNER_USER_ID: String(owner.id), STAFF_VERIFIED_OWNER_ACCOUNT_KEY: await accountKey(source, owner.id) };
@@ -146,6 +149,42 @@ try {
     const reads = await Promise.all(endpoints.map(async (path) => (await api(privateOrigin, path, cookie)).status));
     return { id, username, role, doctorPartyId, permissions, reads };
   };
+  const snapshots = new Map();
+  // Compare real login, identity, parsed legacy permissions and published read admission.
+  // Clinical content projection is covered by the separate privacy/orthodontic record journeys.
+  async function compareAccounts(phase, database) {
+    const statuses = {};
+    for (const account of unchanged) {
+      const freshCookie = await login(privateOrigin, account.username);
+      const current = await probe(freshCookie);
+      assert.equal(current.role, account.role);
+      assert.equal(current.id, account.id);
+      assert.ok(current.reads.every(status => status < 500), `${account.role} read failed`);
+      if (phase === "previous") snapshots.set(account.username,{current, cookie:freshCookie});
+      else {
+        const initial = snapshots.get(account.username);
+        assert.deepEqual(current, initial.current, `${phase} new login for ${account.role}`);
+        assert.deepEqual(await probe(initial.cookie), initial.current, `${phase} existing cookie for ${account.role}`);
+      }
+      statuses[account.username.replace("roundtrip-", "")] = current.reads;
+    }
+    if (database) {
+      const edited = await database.query("SELECT id FROM users WHERE id=ANY($1::int[]) AND staff_access IS NOT NULL",[unchanged.map(account=>account.id)]);
+      assert.equal(edited.rowCount,0);
+    }
+    result("unchanged-accounts",{phase, roles:6, legacyCollectors:1, endpointOrder:["patient account", "documents", "daily report", "invoice export"], admission:statuses});
+  }
+  let receiptId;
+  async function receiptAccess() {
+    const account = await api(privateOrigin,`/api/patients/${patient}?projection=reception-money`,snapshots.get(special.username).cookie);
+    assert.equal(account.status,200);
+    assert.equal((await account.json()).canCollect,true);
+    const defaultAccount = await api(privateOrigin,`/api/patients/${patient}?projection=reception-money`,snapshots.get(peer.username).cookie);
+    assert.equal((await defaultAccount.json()).canCollect,false);
+    const own = await api(privateOrigin,`/print/receipt/${receiptId}`,snapshots.get(special.username).cookie);
+    assert.equal(own.status,200);
+    assert.equal((await api(privateOrigin,`/print/receipt/${receiptId}`,snapshots.get(peer.username).cookie)).status,404);
+  }
   await start(oldBinary, sourceUrl, privateOrigin);
   const ownerCookie = await login(privateOrigin, owner.username), deskCookie = await login(privateOrigin, desk.username);
   const peerCookie = await login(privateOrigin, peer.username), adminCookie = await login(publicOrigin, ordinaryAdmin.username);
@@ -154,11 +193,29 @@ try {
   const issued = await issue(deskCookie);
   assert.equal(issued.status, 201);
   const invoiceId = (await issued.json()).id;
+  await compareAccounts("previous");
+  const cashPatient = (await source.query("INSERT INTO patients(patient_number,full_name) VALUES('ROUNDTRIP-CASH','مريض سند تجريبي') RETURNING id")).rows[0].id;
+  await source.query("INSERT INTO cashier_shifts(opened_by) VALUES($1)",[special.username]);
+  const collected = await api(privateOrigin,"/api/payments",snapshots.get(special.username).cookie,"POST",{
+    patientId:cashPatient, currency:"YER", kind:"payment", method:"cash", amount:"7",
+  },{"Idempotency-Key":randomUUID()});
+  assert.equal(collected.status,201);
+  receiptId=(await collected.json()).id;
+  await receiptAccess();
+  const cancel = {status:"cancelled",confirmed:true,reason:"اختبار منع إلغاء فاتورة دون تفويض"};
+  const previousExample = await issue(deskCookie);
+  assert.equal(previousExample.status,201);
+  const historicalId = (await previousExample.json()).id;
+  assert.equal((await api(publicOrigin,`/api/invoices/${historicalId}`,adminCookie,"PATCH",cancel)).status,200);
   result("previous", { buildId: oldBuild, legacyInvoice: 201, peerReads: before.reads });
   await stop();
   initializeSchema(process.cwd(), sourceUrl);
   await start(candidate, sourceUrl, privateOrigin, binding);
   assert.deepEqual(await probe(peerCookie), before);
+  await compareAccounts("upgrade",source);
+  await receiptAccess();
+  assert.equal((await api(publicOrigin,`/api/invoices/${invoiceId}`,adminCookie,"PATCH",cancel)).status,403);
+  result("ordinary-admin-cancellation-policy",{previous:200, candidate:403});
   const path = `/api/staff-access/${desk.id}`;
   const current = await api(privateOrigin, path, ownerCookie);
   assert.equal(current.status, 200);
@@ -173,11 +230,12 @@ try {
   await stop();
   await source.query("UPDATE users SET is_active=false WHERE id=$1", [desk.id]);
   await start(oldBinary, sourceUrl, privateOrigin);
-  const cancel = { status: "cancelled", confirmed: true, reason: "فاتورة اختبار أثناء الرجوع" };
   assert.equal((await api(publicOrigin, `/api/invoices/${invoiceId}`, adminCookie, "PATCH", cancel)).status, 503);
   assert.equal((await api(publicOrigin, "/api/auth/me", peerCookie)).status, 503);
   assert.equal(forwarded, watermark);
   assert.equal((await issue(deskCookie)).status, 401);
+  await compareAccounts("private-previous-behind-hold",source);
+  await receiptAccess();
   assert.deepEqual(await probe(peerCookie), before);
   assert.deepEqual(await authorityRows(source, desk.id, owner.id), saved);
   assert.equal((await source.query("SELECT status FROM invoices WHERE id=$1", [invoiceId])).rows[0].status, "open");
@@ -206,7 +264,7 @@ try {
   assert.ok(full.ok, JSON.stringify(full.errors));
   assert.ok(full.verification.criticalProbeOk);
   assert.deepEqual(await authorityRows(owned.archiveTarget, desk.id, owner.id), saved);
-  result("backup-restore", { applicationSql: true, fullArchive: true, ownerBinding: true, savedPolicy: true, auditRows: saved.audit.length });
+  result("backup-restore", { applicationSql: true, fullArchive: true, ownerBinding: true, savedPolicy: true, auditRows: saved.audit.length, readyForCutover: full.readyForCutover });
   await start(candidate, restoredUrl, privateOrigin, binding);
   assert.equal((await api(publicOrigin, "/api/auth/me", adminCookie)).status, 503);
   await owned.archiveTarget.query("UPDATE users SET is_active=true WHERE id=$1", [desk.id]);
@@ -215,9 +273,11 @@ try {
   assert.equal((await api(publicOrigin, `/api/invoices/${invoiceId}`, adminCookie, "PATCH", cancel)).status, 403);
   assert.equal((await issue(await login(privateOrigin, desk.username))).status, 403);
   assert.deepEqual(await probe(peerCookie), before);
-  const count = await owned.archiveTarget.query("SELECT count(*)::int AS n FROM invoices WHERE patient_id=$1", [patient]);
-  assert.equal(count.rows[0].n, 1);
-  result("restored-candidate", { buildId: newBuild, ordinaryAdminIdentity: 200, ordinaryAdminCancellation: 403, managedInvoice: 403, legacyPeerMatches: true, invoices: 1 });
+  await compareAccounts("restored-candidate",owned.archiveTarget);
+  await receiptAccess();
+  const invoices = await owned.archiveTarget.query("SELECT id,status FROM invoices WHERE patient_id=$1 ORDER BY id",[patient]);
+  assert.deepEqual(invoices.rows,[{id:invoiceId,status:"open"},{id:historicalId,status:"cancelled"}]);
+  result("restored-candidate", { buildId: newBuild, ordinaryAdminIdentity: 200, ordinaryAdminCancellation: 403, managedInvoice: 403, legacyPeerMatches: true, invoices: 2, legacyOwnReceipt: 200, otherReceipt: 404 });
 }
 finally {
   try {
