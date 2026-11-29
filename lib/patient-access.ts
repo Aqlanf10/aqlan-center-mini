@@ -11,7 +11,7 @@ export async function canAccessPatient(
   patientId: number,
   permission?: keyof DoctorPermissions,
   client?: DbClient,
-  ownershipLockMode?: "nowait",
+  ownershipLockMode?: "nowait" | "snapshot",
 ): Promise<boolean> {
   if (client && session.expiresAt < Date.now()) return false;
   // Composite legacy readers (ortho, consent and ceph) keep their own admission.
@@ -30,7 +30,8 @@ export async function canAccessPatient(
   }
   if (session.role !== "doctor") return false;
   try {
-    const user = client ? await findUserByUsername(session.username, client) : await findUserByUsername(session.username);
+    const user = ownershipLockMode === "snapshot" && client ? await findUserByUsername(session.username, client, "snapshot")
+      : client ? await findUserByUsername(session.username, client) : await findUserByUsername(session.username);
     if (!user || !user.isActive || (client && session.expiresAt < Date.now())) return false;
     if (permission && user.permissions?.[permission] !== true) return false;
     if (user.permissions?.canViewAllPatients) return true;

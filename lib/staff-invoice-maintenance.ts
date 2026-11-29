@@ -2,21 +2,22 @@ import type { SessionPayload } from "./auth";
 import { CLINIC_TIME_ZONE, getPool, type DbClient } from "./db";
 import { DebtRepaymentError } from "./debt-installments-db";
 import { staffFinancialPatientInScope } from "./staff-financial-patient";
-import { staffActionAllowed } from "./staff-action-access";
+import { readStaffActionOverride } from "./staff-access-store";
 import { withTransaction } from "./transactions";
 
 export const correctInvoiceAction = "finance.invoices.correct";
 export const markInvoicePaidAction = "finance.invoices.mark-paid";
 
-export async function assertInvoiceAction(client: DbClient, session: SessionPayload, key: typeof correctInvoiceAction | typeof markInvoicePaidAction) {
-  if (!await staffActionAllowed(session, key, session.role === "admin", client)) {
+export async function assertInvoiceAction(client: DbClient, session: SessionPayload, key: typeof correctInvoiceAction | typeof markInvoicePaidAction, readMode?: "snapshot") {
+  const override = await readStaffActionOverride(session, key, client, readMode);
+  if (!(override ?? (session.role === "admin"))) {
     throw new DebtRepaymentError("unauthorized", "لا تملك صلاحية هذه العملية على الفاتورة.");
   }
 }
 
-export async function invoicePatientForStaff(client: DbClient, invoiceId: number, session: SessionPayload) {
+export async function invoicePatientForStaff(client: DbClient, invoiceId: number, session: SessionPayload, readMode?: "snapshot") {
   const { rows: [row] } = await client.query<{patient_id:number}>("SELECT patient_id FROM invoices WHERE id=$1", [invoiceId]);
-  if (!row || !await staffFinancialPatientInScope(session, row.patient_id, client, "nowait")) {
+  if (!row || !await staffFinancialPatientInScope(session, row.patient_id, client, readMode ?? "nowait")) {
     throw new DebtRepaymentError("missing", "الفاتورة غير موجودة.");
   }
   return row.patient_id;

@@ -3112,10 +3112,10 @@ function toUser(row: UserRow): StaffUser {
  * موظفة الاستقبال ستكتب `Reception` أو `reception` حسب ما تفعله لوحة المفاتيح، ورفض
  * الدخول لهذا السبب يعني اتصالًا بك في أول صباح.
  */
-export async function findUserByUsername(username: string, client?: DbClient): Promise<StaffUser | null> {
+export async function findUserByUsername(username: string, client?: DbClient, readMode?: "snapshot"): Promise<StaffUser | null> {
   if (!client) await ensureSchema();
   const { rows } = await (client ?? getPool()).query<UserRow>(
-    `SELECT * FROM users WHERE LOWER(username) = LOWER($1) AND is_active LIMIT 1${client ? " FOR SHARE" : ""}`,
+    `SELECT * FROM users WHERE LOWER(username) = LOWER($1) AND is_active LIMIT 1${client && readMode !== "snapshot" ? " FOR SHARE" : ""}`,
     [username],
   );
   if (!rows[0] || classifyStaffPermissionEnvelope(rows[0].permissions ?? null).kind !== "legacy") return null;
@@ -15694,23 +15694,23 @@ export async function linkUserDoctor(
  * (P0-F) هل للمريض زيارةٌ اليوم (بيوم العيادة)؟ — حدّ المساعد السريري: يرى ويُنهي زيارات اليوم
  * وحدها، لا ملفات المرضى الآخرين.
  */
-export async function patientHasVisitToday(patientId: number, client?: DbClient, lock?: "nowait"): Promise<boolean> {
+export async function patientHasVisitToday(patientId: number, client?: DbClient, lock?: "nowait" | "snapshot"): Promise<boolean> {
   if (!client) await ensureSchema();
   // The same clinic-day predicate serves ordinary reads and protected access decisions.
   const predicate = "patient_id = $1 AND (arrived_at AT TIME ZONE $2)::date = $3::date";
   const day = clinicDateString(new Date(), CLINIC_TIME_ZONE);
   const { rows } = await (client ?? getPool()).query<{ ok?: boolean; id?: number }>(
-    client ? `SELECT id FROM visits WHERE ${predicate} ORDER BY id LIMIT 1 FOR SHARE${lock === "nowait" ? " NOWAIT" : ""}`
+    client && lock !== "snapshot" ? `SELECT id FROM visits WHERE ${predicate} ORDER BY id LIMIT 1 FOR SHARE${lock === "nowait" ? " NOWAIT" : ""}`
       : `SELECT EXISTS (SELECT 1 FROM visits WHERE ${predicate}) AS ok`,
     [patientId, CLINIC_TIME_ZONE, day],
   );
   // A lock wait may cross clinic midnight. Fail closed; a later request can re-evaluate.
-  return client ? Boolean(rows[0]) && day === clinicDateString(new Date(), CLINIC_TIME_ZONE)
+  return client && lock !== "snapshot" ? Boolean(rows[0]) && day === clinicDateString(new Date(), CLINIC_TIME_ZONE)
     : rows[0]?.ok === true;
 }
 
 export async function doctorOwnsPatient(
-  partyId: number, patientId: number, client?: DbClient, ownershipLockMode?: "nowait",
+  partyId: number, patientId: number, client?: DbClient, ownershipLockMode?: "nowait" | "snapshot",
 ): Promise<boolean> {
   if (!client) await ensureSchema();
   // One canonical definition: the legacy EXISTS and transactional witness locks use
@@ -15723,7 +15723,7 @@ export async function doctorOwnsPatient(
     { table: "appointments", alias: "a", predicate: "a.patient_id = $2 AND a.doctor_id = $1" },
     { table: "patient_referrals", alias: "r", predicate: "r.patient_id = $2 AND r.kind = 'internal' AND r.to_party_id = $1 AND r.workflow_state NOT IN ('declined', 'cancelled')" },
   ];
-  if (client) {
+  if (client && ownershipLockMode !== "snapshot") {
     for (const { table, alias, predicate } of witnesses) {
       const { rows } = await client.query(`SELECT ${alias}.id FROM ${table} ${alias}
         WHERE ${predicate} ORDER BY ${alias}.id LIMIT 1 FOR SHARE${ownershipLockMode === "nowait" ? " NOWAIT" : ""}`, [partyId, patientId]);
@@ -15731,7 +15731,7 @@ export async function doctorOwnsPatient(
     }
     return false;
   }
-  const { rows } = await getPool().query<{ ok: boolean }>(
+  const { rows } = await (client ?? getPool()).query<{ ok: boolean }>(
     `SELECT EXISTS (${witnesses.map(({ table, alias, predicate }) =>
       `SELECT 1 FROM ${table} ${alias} WHERE ${predicate}`).join(" UNION ALL ")}) AS ok`,
     [partyId, patientId],

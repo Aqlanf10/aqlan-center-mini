@@ -162,13 +162,15 @@ async function resolvedFreshOverrides(
 export async function readStaffActionOverrides(
   session: SessionPayload,
   client?: DbClient,
+  readMode?: "snapshot",
 ): Promise<Record<string, boolean> | null> {
   const reader = client ?? getPool();
-  const row = await rowById(reader, session.userId, client ? " FOR SHARE" : "");
+  const lock = !!client && readMode !== "snapshot";
+  const row = await rowById(reader, session.userId, lock ? " FOR SHARE" : "");
   if (!validSession(session, row)) return null;
   const policy = policyOf(row.staff_access);
   if (!policy) return null;
-  const overrides = await resolvedFreshOverrides(reader, row, policy, !!client, row);
+  const overrides = await resolvedFreshOverrides(reader, row, policy, lock, row);
   return validSession(session, row) ? overrides : null;
 }
 
@@ -177,9 +179,10 @@ export async function readStaffActionOverride(
   session: SessionPayload,
   key: string,
   client?: DbClient,
+  readMode?: "snapshot",
 ): Promise<boolean | undefined> {
   if (!isKnown(key)) return false;
-  const result = await readStaffActionOverrides(session, client);
+  const result = await readStaffActionOverrides(session, client, readMode);
   return result ? result[key] : false;
 }
 

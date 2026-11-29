@@ -557,9 +557,9 @@ it("authorizes correction, repayment inside replacement, and manual status indep
   const {id} = (await q("INSERT INTO users(username,display_name,password_hash,role) VALUES('revision-assistant','Synthetic employee',$1,'assistant') RETURNING id",[password]))[0];
   const employee: SessionPayload = {userId:id, username:"revision-assistant", role:"assistant", expiresAt:Date.now()+3600000,
     credentialVersion:auth.sessionCredentialVersion(password)};
-  const grant = async (grants: Record<string, boolean>) => {
-    const target = await staffAccessTarget(session, employee.userId);
-    await updateStaffAccess(session, employee.userId, {expectedRevision:target.revision, grants});
+  const grant = async (grants: Record<string, boolean>, targetId = employee.userId) => {
+    const target = await staffAccessTarget(session, targetId);
+    await updateStaffAccess(session, targetId, {expectedRevision:target.revision, grants});
   };
   const correct = "finance.invoices.correct", paid = "finance.invoices.mark-paid";
   const status = (id:number) => db.setInvoiceStatus(id, "paid", {actor:employee.username, actorRole:employee.role, session:employee});
@@ -569,7 +569,15 @@ it("authorizes correction, repayment inside replacement, and manual status indep
     await q("INSERT INTO visits(patient_id,patient_name) VALUES($1,'Synthetic in-scope')", [invoice.patientId]);
     await expect(revision.readInvoiceRevision(invoice.id, employee)).rejects.toMatchObject({code:"unauthorized"});
     await grant({[correct]:true});
+    expect(await revision.readInvoiceRevision(invoice.id, employee)).toMatchObject({invoice:{id:invoice.id}});
     await expect(revision.readInvoiceRevision(outside.id, employee)).rejects.toMatchObject({code:"missing"});
+    const [party] = await q("INSERT INTO parties(kind,name) VALUES('doctor','Synthetic scoped clinician') RETURNING id");
+    const [account] = await q("INSERT INTO users(username,display_name,password_hash,role,party_id) VALUES('revision-doctor','Synthetic clinician',$1,'doctor',$2) RETURNING id", [password, party.id]);
+    const doctor: SessionPayload = {...employee, role:"doctor", username:"revision-doctor", userId:account.id};
+    await q("UPDATE patients SET primary_doctor_id=$1 WHERE id=$2", [party.id,invoice.patientId]);
+    await grant({[correct]:true},doctor.userId);
+    expect(await revision.readInvoiceRevision(invoice.id, doctor)).toMatchObject({invoice:{id:invoice.id}});
+    await expect(revision.readInvoiceRevision(outside.id, doctor)).rejects.toMatchObject({code:"missing"});
     await expect(readManualSettlement(invoice.id, employee)).rejects.toMatchObject({code:"unauthorized"});
     await expect(status(invoice.id)).rejects.toMatchObject({code:"unauthorized"});
     const saved = await revision.reviseInvoice(invoice.id, payload, employee);

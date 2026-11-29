@@ -83,9 +83,11 @@ async function contextInTx(client: DbClient, invoiceId: number) {
 export async function readInvoiceRevision(invoiceId: number, session: SessionPayload) {
   await ensureSchema(); const client = await getPool().connect(); let destroy=false;
   try {
-    await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ");
-    await authority(client, session);
-    await invoicePatientForStaff(client, invoiceId, session);
+    // Account policy, patient scope, invoice and settlement evidence are observed
+    // together. The database rejects accidental writes during this preview.
+    await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+    await assertInvoiceAction(client, session, correctInvoiceAction, "snapshot");
+    await invoicePatientForStaff(client, invoiceId, session, "snapshot");
     const result = await contextInTx(client,invoiceId); await client.query("COMMIT"); return result;
   } catch (error) { try{await client.query("ROLLBACK");}catch{destroy=true;} throw error; } finally { client.release(destroy); }
 }
