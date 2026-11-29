@@ -3,12 +3,13 @@ import { clinicStaffActions } from "./staff-access-clinic";
 import { financeStaffActions } from "./staff-access-finance";
 import { intakeStaffActions } from "./staff-access-intake";
 import { labPrintAction, labStaffActions } from "./staff-access-lab";
+import { referralStaffActions } from "./staff-access-referrals";
 import { opsStaffActions } from "./staff-access-ops";
 import { patientTagStaffActions } from "./staff-access-patient-tags";
 import type { StaffAccessAction } from "./staff-access-types";
 
 export const STAFF_ACCESS_ACTIONS: readonly StaffAccessAction[] = [
-  ...intakeStaffActions, ...patientTagStaffActions, ...clinicStaffActions, ...financeStaffActions, ...opsStaffActions, ...labStaffActions, labPrintAction,
+  ...intakeStaffActions, ...patientTagStaffActions, ...clinicStaffActions, ...financeStaffActions, ...referralStaffActions, ...opsStaffActions, ...labStaffActions, labPrintAction,
   {
     key: "finance.invoices.cancel", module: "المالية والصندوق", label: "إلغاء الفواتير الصادرة بالخطأ",
     scope: "فاتورة غير مدفوعة ضمن ملفات الموظف، في فترة مفتوحة وبعد مراجعة روابطها",

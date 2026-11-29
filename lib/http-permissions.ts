@@ -51,6 +51,7 @@ export const HTTP_PERMISSIONS: Readonly<Record<string, Readonly<Partial<Record<H
   // only its registered method, followed by the resource check in its handler.
   "/api/staff-access": { GET: CLINIC },
   "/api/staff-access/[id]": { GET: ADMIN, PATCH: ADMIN },
+  "/api/staff/referrals": { GET: CLINIC },
   "/api/staff-clinic/patient": { GET: CLINIC, POST: CLINIC },
   "/api/patients/[id]/balance": { GET: ["admin", "reception", "doctor", "cashier", "accountant"] },
   "/api/hr/identity-preview": { GET: ADMIN, POST: ADMIN },

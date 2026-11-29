@@ -45,6 +45,13 @@ These are the individual control keys. “Patient projection” means `GET /api/
 | `clinical.vitals.record` | `/staff-clinic` | POST /api/patients/[id]/vitals, authorized journal append and audited retry | 201 |
 | `clinical.medical-history.view` | `/staff-clinic` | GET /api/patients/[id]/medical-history, subject to native patient scope and separate vitals grant | 200 |
 | `clinical.medical-history.record` | `/staff-clinic` | POST /api/patients/[id]/medical-history, new version with audit, matching read authority required | 201 |
+| `appointments.referrals.view` | `/staff/referrals` | GET /api/staff/referrals by exact patient file number | 200 / 201 |
+| `appointments.referrals.schedule` | `/staff/referrals` | POST /api/referrals/[id]/transition, match the receiving clinician and patient appointment | 200 / 201 |
+| `appointments.referrals.close` | `/staff/referrals` | PATCH /api/referrals/[id], close the scoped external referral | 200 / 201 |
+| `clinical.referrals.view` | `/patients` | GET /api/patients/[id]/referrals for the admitted clinician | 200 / 201 |
+| `clinical.referrals.issue` | `/patients` | POST /api/referrals with a linked clinician | 200 / 201 |
+| `clinical.referrals.transition` | `/patients` | POST /api/referrals/[id]/transition, enforce source and receiving clinician by step | 200 / 201 |
+| `clinical.referrals.print` | `/patients` | GET /print/referral/[id], limit to scoped letter and visible alert | 200 / 201 |
 | `clinical.chart.view` | `/staff-clinic` | GET /api/patients/[id]/chart and patient projection, view=chart | 200 |
 | `clinical.prescriptions.view` | `/staff-clinic` | GET /api/patients/[id]/prescriptions and patient projection, view=prescriptions | 200 |
 | `clinical.prescriptions.issue` | `/patients` | POST /api/prescriptions, existing eligible role and active clinician identity | 201, supported replay 200 |
@@ -201,6 +208,7 @@ Roles in this table use A for admin, R for reception, D for doctor, S for assist
 | [`/settings/users`](../app/settings/users/page.tsx) | Administrative shell, no panel maintenance grant |
 | [`/setup`](../app/setup/page.tsx) | Public shell or separate portal/setup path |
 | [`/staff-access`](../app/staff-access/page.tsx) | Owner or bounded delegated editor |
+| [`/staff/referrals`](../app/staff/referrals/page.tsx) | Scoped operational follow-up |
 | [`/staff-clinic`](../app/staff-clinic/page.tsx) | Granted patient-specific operations |
 | [`/staff/finance`](../app/staff/finance/page.tsx) | Granted finance operations |
 | [`/staff/intake`](../app/staff/intake/page.tsx) | Granted registration and booking operations |
@@ -451,6 +459,7 @@ Roles in this table use A for admin, R for reception, D for doctor, S for assist
 | [`/api/shifts`](../app/api/shifts/route.ts) | GET A R D C F / POST A R C / PATCH A R C | Legacy |
 | [`/api/staff-access`](../app/api/staff-access/route.ts) | GET · new | GET verified owner / bounded manager directory |
 | [`/api/staff-access/[id]`](../app/api/staff-access/[id]/route.ts) | GET / PATCH · new | GET target / PATCH reviewed overrides |
+| [`/api/staff/referrals`](../app/api/staff/referrals/route.ts) | GET | Exact scoped referral booking/close subset |
 | [`/api/staff-clinic/patient`](../app/api/staff-clinic/patient/route.ts) | GET / POST · new | GET exact file and selected projection / POST arrival |
 | [`/api/tasks`](../app/api/tasks/route.ts) | GET A R D / POST A R D | Legacy |
 | [`/api/tasks/[id]`](../app/api/tasks/[id]/route.ts) | GET A R D / PATCH A R D | Legacy |

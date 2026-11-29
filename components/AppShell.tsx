@@ -55,6 +55,7 @@ const NAV: NavItem[] = [
   { href: "/reports", label: "التقارير", icon: "chart", needs: "money" },
   { href: "/executive", label: "القيادة", icon: "crown", needs: "admin" },
   { href: "/staff/intake", label: "التسجيل والحجز", icon: "calendar", grantPage: true },
+  { href: "/staff/referrals", label: "متابعة الإحالات", icon: "calendar", grantPage: true },
   { href: "/staff-clinic", label: "عمليات ملف المريض", icon: "user", grantPage: true },
   { href: "/staff/finance", label: "عمليات مالية مخوّلة", icon: "wallet", grantPage: true },
   { href: "/finance/reports", label: "ملخص الإيراد", icon: "chart", grantPage: true },

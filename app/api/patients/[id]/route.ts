@@ -174,7 +174,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
   // A supplied date drives its year; a year-only update reconciles against the actual database row.
   if (!mayEditAlert && "medicalAlert" in source) {
     // Older demographic forms send every field, even an unchanged or masked alert.
-    const displayedAlert = showAlert ? current.patient.medicalAlert ?? "" : "";
+    const displayedAlert = showAlert ? current.medicalAlert ?? "" : "";
     if (Object.keys(source).length === 1 || (source.medicalAlert ?? "") !== displayedAlert) {
       return NextResponse.json({ message: "لا تملك إذن تعديل التنبيه الطبي والقياسات." }, { status: 403 });
     }
