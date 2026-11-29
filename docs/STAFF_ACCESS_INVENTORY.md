@@ -40,6 +40,7 @@ These are the individual control keys. “Patient projection” means `GET /api/
 | `waiting.entries.close` | `/staff-clinic` | PATCH /api/waiting-list/[id], action=cancelled or expired, open row | 200 |
 | `clinical.documents.upload` | `/staff-clinic` | Patient-scoped POST /api/patients/[id]/documents | 201 |
 | `clinical.documents.view` | `/staff-clinic` | GET /api/patients/[id]/documents, GET /api/documents/[id] for stored bytes | 200 |
+| `patients.tags.edit` | `/staff-clinic` | GET/PATCH /api/patients/[id]/tags: scoped selection and change using the previously read set; preserves other tags | 200 |
 | `clinical.chart.view` | `/staff-clinic` | GET /api/patients/[id]/chart and patient projection, view=chart | 200 |
 | `clinical.prescriptions.view` | `/staff-clinic` | GET /api/patients/[id]/prescriptions and patient projection, view=prescriptions | 200 |
 | `clinical.prescriptions.issue` | `/patients` | POST /api/prescriptions, existing eligible role and active clinician identity | 201, supported replay 200 |
@@ -332,6 +333,7 @@ Roles in this table use A for admin, R for reception, D for doctor, S for assist
 | [`/api/patients/[id]/balance`](../app/api/patients/[id]/balance/route.ts) | GET · new | GET minimum patient balance by currency |
 | [`/api/patients/[id]/cases`](../app/api/patients/[id]/cases/route.ts) | GET A R D / POST A D | Legacy |
 | [`/api/patients/[id]/ceph`](../app/api/patients/[id]/ceph/route.ts) | GET A R D / POST A R D | Legacy |
+| [`/api/patients/[id]/tags`](../app/api/patients/[id]/tags/route.ts) | GET / PATCH | Administrative tags for one patient, previous selection required to write |
 | [`/api/patients/[id]/chart`](../app/api/patients/[id]/chart/route.ts) | GET A R D / POST A D | GET chart |
 | [`/api/patients/[id]/clinical-context`](../app/api/patients/[id]/clinical-context/route.ts) | GET A R D | Legacy |
 | [`/api/patients/[id]/contact`](../app/api/patients/[id]/contact/route.ts) | GET A R D / POST A R | Legacy |

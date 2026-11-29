@@ -15,6 +15,7 @@ const reads: Record<string, readonly string[]> = {
   "/print/receipt/[id]": receipt,
   "/api/patients/[id]/balance": ["finance.patient-ledger.view"],
   "/api/invoices/[id]/correct": ["finance.invoices.correct"],
+  "/api/patients/[id]/tags": ["patients.tags.edit"],
   "/api/patients/[id]/chart": ["clinical.chart.view"],
   "/api/patients/[id]/documents": ["clinical.documents.view"],
   "/api/documents/[id]": ["clinical.documents.view"],
@@ -67,6 +68,7 @@ export function staffRouteActions(pathname: string, method: string, query = new 
     if (method === "PATCH" && path === "/api/lab/[id]") return [labOrderGrants.track, labOrderGrants.pending, labOrderGrants.dispatched];
   }
   if (method === "POST") return Object.hasOwn(posts, path) ? posts[path] : [];
+  if (method === "PATCH" && path === "/api/patients/[id]/tags") return ["patients.tags.edit"];
   if (method === "PATCH" && path === "/api/invoices/[id]") return ["finance.invoices.cancel", "finance.invoices.mark-paid"];
   if (method === "PATCH" && path === "/api/waiting-list/[id]") return ["waiting.entries.edit-preferences", "waiting.entries.close"];
   if (method === "PATCH" && path === "/api/inventory/[id]") return ["inventory.items.edit", "inventory.items.set-active"];
