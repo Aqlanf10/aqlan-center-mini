@@ -49,7 +49,12 @@ async function readReview(client: DbClient, id: number, session: SessionPayload,
   }
   const { rows: [target] } = await client.query<{patient_id:number}>("SELECT patient_id FROM invoices WHERE id=$1", [id]);
   if (!target || !await staffFinancialPatientInScope(session, target.patient_id, client)) throw missing();
-  if (forWrite) await lockPlanItemsBilledBy(client, id);
+  if (forWrite) {
+    // General account receipts take KEY SHARE here without locking a specific
+    // invoice. Serialize them as well as receipts explicitly linked below.
+    await client.query("SELECT id FROM patients WHERE id=$1 FOR UPDATE", [target.patient_id]);
+    await lockPlanItemsBilledBy(client, id);
+  }
   const { rows: [row] } = await client.query<{
     id:number; patient_id:number; invoice_number:string; status:string; net:string; base_currency:string; issue_day:string;
   }>(`SELECT id, patient_id, invoice_number, status, (total_minor-discount_minor)::text AS net, base_currency,

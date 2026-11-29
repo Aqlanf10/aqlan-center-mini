@@ -84,6 +84,9 @@ export default async function RootLayout({ children }: { children: React.ReactNo
     user = await findUserByUsername(session.username).catch(() => null);
   }
 
+  const mayManageStaffAccess = session && process.env.STAFF_VERIFIED_OWNER_ACCOUNT_KEY
+    ? await (await import("@/lib/staff-access-store")).staffAccessAvailability(session).then(result => result.available).catch(() => false)
+    : false;
   return (
     <html lang="ar" dir="rtl" className={arabic.variable}>
       <body className="min-h-full bg-canvas font-sans text-navy-900 antialiased">
@@ -96,6 +99,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
                     username: session.username,
                     role: session.role,
                     staffAccessOverrides: session.staffAccessOverrides,
+                    mayManageStaffAccess,
                     displayName: user?.displayName || session.username,
                     permissions: user?.permissions || null,
                   }

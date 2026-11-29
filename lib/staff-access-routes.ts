@@ -10,7 +10,8 @@ const clinicSections: Record<string, string> = {
 
 const reads: Record<string, readonly string[]> = {
   "/staff-clinic": Object.values(clinicSections),
-  "/staff/finance": ["finance.invoices.create", "finance.payments.collect", ...receipt, "finance.patient-ledger.view", "finance.lab-price-list.view"],
+  "/staff/intake": ["patients.create", "appointments.create"],
+  "/staff/finance": ["finance.invoices.cancel", "finance.invoices.create", "finance.payments.collect", ...receipt, "finance.patient-ledger.view", "finance.lab-price-list.view"],
   "/finance/reports": ["finance.clinic-revenue-summary.view"],
   "/api/finance/report": ["finance.clinic-revenue-summary.view"],
   "/api/lab/pricing": ["finance.lab-price-list.view"],
@@ -22,6 +23,7 @@ const reads: Record<string, readonly string[]> = {
   "/api/patients/[id]/prescriptions": ["clinical.prescriptions.view"],
   "/inventory": ["inventory.references.view"],
   "/api/inventory": ["inventory.references.view"],
+  "/api/inventory/purchase-receipts": ["inventory.purchase-receipts.view"],
   "/hr/directory": ["hr.directory.view"],
   "/api/hr/directory": ["hr.directory.view"],
   "/hr/leaves": ["hr.leaves.view"],
@@ -33,7 +35,11 @@ const reads: Record<string, readonly string[]> = {
 };
 const posts: Record<string, readonly string[]> = {
   "/api/invoices": ["finance.invoices.create"],
-  "/api/invoices/clinical-preview": ["finance.invoices.create"],
+  "/api/payments/attempts/retire": ["finance.payments.collect"],
+  "/api/patients": ["patients.create"],
+  "/api/appointments": ["appointments.create"],
+  "/api/waiting-list": ["waiting.entries.create"],
+  "/api/inventory/[id]/movements": ["inventory.purchases.record"],
   "/api/payments": ["finance.payments.collect"],
   "/api/print-log": receipt,
   "/api/staff-clinic/patient": ["appointments.arrive"],
@@ -48,6 +54,8 @@ const posts: Record<string, readonly string[]> = {
 export function staffRouteActions(pathname: string, method: string, query = new URLSearchParams()): readonly string[] {
   const path = pathname.replace(/\/$/, "").replace(/\/\d+(?=\/|$)/g, "/[id]");
   if (method === "GET" || method === "HEAD") {
+    if (path === "/api/invoices/[id]" && query.get("view") === "cancellation") return ["finance.invoices.cancel"];
+    if (path === "/api/patients/[id]/balance" && query.get("view") === "identity") return ["finance.invoices.create", "finance.payments.collect"];
     if (path === "/api/staff-clinic/patient") {
       const view = query.get("view") ?? "";
       return Object.hasOwn(clinicSections, view) ? [clinicSections[view]] : [];
@@ -55,6 +63,9 @@ export function staffRouteActions(pathname: string, method: string, query = new 
     return Object.hasOwn(reads, path) ? reads[path] : [];
   }
   if (method === "POST") return Object.hasOwn(posts, path) ? posts[path] : [];
+  if (method === "PATCH" && path === "/api/invoices/[id]") return ["finance.invoices.cancel"];
+  if (method === "PATCH" && path === "/api/waiting-list/[id]") return ["waiting.entries.edit-preferences", "waiting.entries.close"];
+  if (method === "PATCH" && path === "/api/inventory/[id]") return ["inventory.items.edit", "inventory.items.set-active"];
   if (method === "PATCH" && path === "/api/settings/appointment-services/[id]") {
     return ["settings.appointment-services.edit", "settings.appointment-services.set-active"];
   }

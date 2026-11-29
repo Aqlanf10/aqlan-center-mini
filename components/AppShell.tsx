@@ -3,6 +3,7 @@
 import { usePathname, useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useClinicName } from "./SettingsProvider";
+import { hasStaffRouteGrant } from "@/lib/staff-access-routes";
 import { useSessionActions } from "./SessionProvider";
 import { canHandleMoney, canUseAiChat, isAdmin, ROLE_LABEL, type Role } from "@/lib/roles";
 import { Icon, Logo, type IconName } from "./Icon";
@@ -27,6 +28,7 @@ interface NavItem {
   icon: IconName;
   badge?: "requests" | "lab" | "messages";
   /** من يرى هذا الرابط. الغياب يعني الجميع. */
+  grantPage?: boolean;
   needs?: "money" | "admin" | "doctor" | "settings";
 }
 
@@ -52,6 +54,13 @@ const NAV: NavItem[] = [
   { href: "/requests", label: "الطلبات", icon: "inbox", badge: "requests" },
   { href: "/reports", label: "التقارير", icon: "chart", needs: "money" },
   { href: "/executive", label: "القيادة", icon: "crown", needs: "admin" },
+  { href: "/staff/intake", label: "التسجيل والحجز", icon: "calendar", grantPage: true },
+  { href: "/staff-clinic", label: "عمليات ملف المريض", icon: "user", grantPage: true },
+  { href: "/staff/finance", label: "عمليات مالية مخوّلة", icon: "wallet", grantPage: true },
+  { href: "/finance/reports", label: "ملخص الإيراد", icon: "chart", grantPage: true },
+  { href: "/hr/directory", label: "دليل الموظفين", icon: "briefcase", grantPage: true },
+  { href: "/hr/leaves", label: "الإجازات", icon: "briefcase", grantPage: true },
+  { href: "/settings/appointment-services", label: "خدمات المواعيد", icon: "calendar", grantPage: true },
   { href: "/settings", label: "الإعدادات", icon: "settings", needs: "settings" },
 ];
 
@@ -69,6 +78,11 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
   const restricted = isGatedRole(session?.role);
   const nav = NAV.filter((item) => {
     // (P2-1) الكاشير والمحاسب: القائمة هي قائمة السماح نفسها التي يحرسها الباب.
+    if (item.grantPage) return hasStaffRouteGrant(session?.staffAccessOverrides, item.href);
+    if (item.href === "/inventory" && session?.staffAccessOverrides?.["inventory.references.view"] !== undefined) {
+      return session.staffAccessOverrides["inventory.references.view"];
+    }
+    if (item.href === "/settings" && session?.mayManageStaffAccess) return true;
     if (restricted && !pageVisibleToRole(session?.role, item.href)) return false;
     if (item.needs === "settings") return roleCan(session?.role, "settings.view");
     if (item.needs === "admin") return isAdmin(session?.role);

@@ -2,6 +2,7 @@ import type { InvoiceCurrencyScopeReason } from "./invoice-currency-scope";
 import {currencyCorrectionTargets,prepareInvoiceCurrencyChange,writeInvoiceCurrencyEvidence,InvoiceCurrencyScopeError} from "./invoice-currency-plan";
 import {invoiceQuantityAllowed} from "./invoice-clinical-linkage";
 import {invoiceIdentityCatalog,validateInvoiceIdentityAmendments} from "./invoice-identity-amendments";
+import { readStaffActionOverride } from "./staff-access-store";
 import type { SessionPayload } from "./auth";
 import { CLINIC_TIME_ZONE, correctInvoiceInTransaction, ensureSchema, getInvoice, getPool, getSettingsInTransaction,
   insertAuditRow, lockPlanItemsBilledBy, recomputePlanTotal, type DbClient } from "./db";
@@ -173,6 +174,10 @@ export async function reviseInvoice(invoiceId: number, source: Record<string, un
     if (discountMinor > 0 && (discountReason.length < 3 || discountReason.length > 300)) bad("اكتب سبب الخصم.");
     const planned = planInvoiceRevision(before.invoice.items,lines,discountMinor); if (!planned.ok) bad(planned.message);
     const netMinor = planned.totalMinor - planned.discountMinor;
+    if (netMinor === 0 && before.invoice.totalMinor > before.invoice.discountMinor
+      && await readStaffActionOverride(session, "finance.invoices.cancel", client) !== true) {
+      bad("تصفير صافي فاتورة صادرة يحتاج إذن إلغاء الفواتير الصادرة بالخطأ.", "unauthorized");
+    }
     const remainingMinor = Math.max(0,netMinor-settledMinor);
     const terms = validateDebtRepaymentTerms(source.repaymentTerms,remainingMinor); if (!terms.ok) bad(terms.message);
     if (source.expectedRemainingMinor !== remainingMinor) bad("توزيع الأقساط لا يطابق المتبقي بعد التصحيح.", "stale");

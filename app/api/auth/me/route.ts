@@ -13,6 +13,9 @@ export async function GET() {
   const user = await findUserByUsername(session.username).catch(() => null);
 
   return NextResponse.json({
+    mayManageStaffAccess: process.env.STAFF_VERIFIED_OWNER_ACCOUNT_KEY
+      ? await (await import("@/lib/staff-access-store")).staffAccessAvailability(session).then(result => result.available).catch(() => false)
+      : false,
     username: session.username,
     displayName: user?.displayName ?? session.username,
     role: session.role,
