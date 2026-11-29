@@ -1,10 +1,12 @@
 import { NextResponse } from "next/server";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
-import { getInvoice, isPeriodLocked, setInvoiceStatus } from "@/lib/db";
+import { getInvoice, setInvoiceStatus } from "@/lib/db";
 import { cancelMistakenInvoice, InvoiceCancellationError, reviewInvoiceCancellation } from "@/lib/invoice-cancellation";
 import { staffActionVisible } from "@/lib/staff-access-types";
-import { canHandleMoney, canViewMoney, isAdmin } from "@/lib/roles";
+import { readManualSettlement, markInvoicePaidAction } from "@/lib/staff-invoice-maintenance";
+import { DebtRepaymentError } from "@/lib/debt-installments-db";
+import { canHandleMoney, canViewMoney } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
@@ -24,6 +26,10 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
       return NextResponse.json(await reviewInvoiceCancellation(id, session), { headers: { "Cache-Control": "private, no-store" } });
     } catch (error) { return cancellationFailure(error); }
   }
+  if (new URL(_request.url).searchParams.get("view") === "manual-settlement") {
+    try { return NextResponse.json(await readManualSettlement(id, session), {headers: {"Cache-Control":"private, no-store"}}); }
+    catch (error) { return statusFailure(error); }
+  }
   if (!canViewMoney(session.role)) {
     return NextResponse.json({ message: "الصندوق والفواتير للإدارة والاستقبال." }, { status: 403 });
   }
@@ -42,7 +48,8 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
     return NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
   }
   const mayCancel = staffActionVisible(session, "finance.invoices.cancel", false);
-  if (!mayCancel && !canHandleMoney(session.role)) return NextResponse.json({ message: "لا تملك صلاحية هذه العملية." }, {status:403});
+  const mayMarkPaid = staffActionVisible(session, markInvoicePaidAction, session.role === "admin");
+  if (!mayCancel && !mayMarkPaid && !canHandleMoney(session.role)) return NextResponse.json({ message: "لا تملك صلاحية هذه العملية." }, {status:403});
   const { id: rawId } = await context.params;
   const id = Number(rawId);
   if (!Number.isInteger(id) || id <= 0 || id > 2_147_483_647) {
@@ -66,38 +73,35 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
     try { return NextResponse.json(await cancelMistakenInvoice(id, input.reason, session)); }
     catch (error) { return cancellationFailure(error); }
   }
-  // PATCH is shared with legacy status changes. A cancellation-only grant
-  // must never admit a different status from a formerly restricted role.
-  if (!["admin", "reception"].includes(session.role)) {
+  // Reopening retains the existing administration/reception decision. Each new
+  // grant admits only the specific status requested by its holder.
+  if (status === "open" && !["admin", "reception"].includes(session.role)) {
     return NextResponse.json({message:"لا تملك صلاحية تغيير حالة الفاتورة."}, {status:403});
   }
-  // وسم الفاتورة كـ paid يدوياً دون سند مالي للمدير وحده — الاستقبال تسجل سند قبض
-  if (status === "paid" && !isAdmin(session.role)) {
+  if (status === "paid" && !mayMarkPaid) {
     return NextResponse.json({ message: "سداد الفاتورة يتم تلقائياً عبر تسجيل سند قبض بالصندوق." }, { status: 403 });
   }
-
   try {
-    // إلغاء فاتورة من فترة مقفلة يغيّر إيراد شهرٍ صُدّق عليه. التصحيح يكون بقيد في
-    // الفترة المفتوحة لا بتعديل الماضي.
-    const existing = await getInvoice(id);
-    if (existing && await isPeriodLocked(existing.createdAt.slice(0, 10))) {
-      return NextResponse.json(
-        { message: "الفاتورة في فترة مقفلة. صحّحها بفاتورة أو قيد في الفترة المفتوحة." },
-        { status: 409 },
-      );
-    }
-
-    const updated = await setInvoiceStatus(id, status, { actor: session.username, actorRole: session.role });
+    const updated = await setInvoiceStatus(id, status, { actor: session.username, actorRole: session.role, session });
     if (!updated) {
       return NextResponse.json(
         { message: "الفاتورة غير موجودة أو ملغاة — والملغاة لا تُعاد." },
         { status: 409 },
       );
     }
+    if (status === "paid" && session.role !== "admin") return NextResponse.json({id:updated.id, invoiceNumber:updated.invoiceNumber, status:updated.status});
     return NextResponse.json(updated);
-  } catch {
-    return NextResponse.json({ message: "تعذّر تنفيذ الإجراء." }, { status: 500 });
+  } catch (error) { return statusFailure(error); }
+}
+
+function statusFailure(error: unknown) {
+  if ((error as {code?:string})?.code === "55P03") {
+    return NextResponse.json({message:"الملف قيد التحديث. أعد المراجعة."}, {status:409});
   }
+  if (error instanceof DebtRepaymentError) {
+    return NextResponse.json({message:error.message}, {status:error.code === "unauthorized" ? 403 : error.code === "missing" ? 404 : 409});
+  }
+  return NextResponse.json({ message: "تعذّر تنفيذ الإجراء." }, { status: 500 });
 }
 
 function cancellationFailure(error: unknown) {

@@ -12,6 +12,7 @@ import { durableInvoiceRevision, readInvoiceRevisionReceipt, readInvoiceRevision
 import type { FinancialRecoveryControl } from "@/lib/financial-command-journal";
 import { DebtRepaymentEditor, readDebtRepaymentDraft, type DebtRepaymentDraft } from "./DebtRepaymentEditor";
 import {lineLinkage,validateLineSite,caseSiteScope} from "@/lib/invoice-clinical-linkage";
+import { staffActionVisible } from "@/lib/staff-access-types";
 import { useSession } from "./SessionProvider";
 
 type Draft={keep:boolean;quantity:string;price:string;serviceId:string;doctorId:string;tooth:string;surfaces:string};
@@ -75,12 +76,13 @@ export function InvoiceCorrection({patientId,invoiceId,recovery,onRecoveryChange
     const after=total-discountMinor,remaining=Math.max(0,after-settledMinor);
     return {lines,total,discountMinor,after,remaining,credit:Math.max(0,settledMinor-after),before:view.invoice.totalMinor-view.invoice.discountMinor};
   },[view,drafts,discount,currency,settledMinor]);
-  const allowed=financialRecovery.ready&&session?.role==="admin";
+  const authorized = !!session && staffActionVisible(session, "finance.invoices.correct", session.role === "admin");
+  const allowed = financialRecovery.ready && authorized;
   const currencyOptions=invoiceCurrencyReadiness({sourceCurrency:view?.invoice.baseCurrency,
     preview:recovery?"recovery":view?"ready":error?"unavailable":"loading",correction:view?.currencyCorrection});
   const checked=preview?readDebtRepaymentDraft(terms,currency,preview.remaining):null;
   const send=async(command:InvoiceRevisionCommand)=>{
-    if(!allowed||pending.current||!lifetime.current.active||command.actor!==session.username||command.patientId!==patientId||command.invoiceId!==invoiceId)return;
+    if(!session||!allowed||pending.current||!lifetime.current.active||command.actor!==session.username||command.patientId!==patientId||command.invoiceId!==invoiceId)return;
     pending.current=true;setBusy(true);setError(null);onRecoveryChange({...command,outcome:"pending",message:"جارٍ حفظ التصحيح…"});
     try {
       const durable=durableInvoiceRevision(command);
@@ -96,7 +98,7 @@ export function InvoiceCorrection({patientId,invoiceId,recovery,onRecoveryChange
     finally{pending.current=false;if(lifetime.current.active)setBusy(false);}
   };
   const submit=()=>{
-    if(!view||!preview||!checked?.ok||recovery||!allowed||pending.current||changingCurrency&&!currencyOption||!currencyOptions.some(option=>option.currency===currency&&option.selectable)||reason.trim().length<3||preview.discountMinor>0&&discountReason.trim().length<3)return;
+    if(!session||!view||!preview||!checked?.ok||recovery||!allowed||pending.current||changingCurrency&&!currencyOption||!currencyOptions.some(option=>option.currency===currency&&option.selectable)||reason.trim().length<3||preview.discountMinor>0&&discountReason.trim().length<3)return;
     const key=newIdempotencyKey();draftRevision.current=financialRecovery.revision;
     const body={...(changingCurrency?{currency}:{}),idempotencyKey:key,expectedSourceHash:view.sourceHash,reason:reason.trim(),lines:preview.lines.map(item=>({itemId:item.id,quantity:item.quantity,unitPrice:toInputAmount(item.unitPriceMinor,currency),serviceId:item.serviceId,doctorId:item.doctorId,toothCode:item.toothCode??null,surfaces:item.surfaces??null})),
       discount:toInputAmount(preview.discountMinor,currency),discountReason:discountReason.trim()||null,repaymentTerms:checked.value,expectedRemainingMinor:preview.remaining};
@@ -129,7 +131,7 @@ export function InvoiceCorrection({patientId,invoiceId,recovery,onRecoveryChange
     {error?<p role="alert" className="text-sm text-rose-800">{error}</p>:null}
     <div aria-label="إتاحة تصحيح العملات" aria-live="polite" className="min-w-0 space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-3 text-sm">
       <p className="font-bold">خيارات العملات في النسخة الحالية</p>
-      {session?.role!=="admin"?<p>تأكيد التصحيح يحتاج جلسة مدير سارية.</p>:!financialRecovery.ready?<p>الحفظ الآمن للطلب غير جاهز؛ انتظر اكتماله أو استعادة الطلب السابق قبل بدء تصحيح جديد.</p>:null}
+      {!authorized?<p>تأكيد التصحيح يحتاج صلاحية تصحيح الفاتورة.</p>:!financialRecovery.ready?<p>الحفظ الآمن للطلب غير جاهز؛ انتظر اكتماله أو استعادة الطلب السابق قبل بدء تصحيح جديد.</p>:null}
       {recovery?<p>يوجد طلب تصحيح محفوظ؛ احسم نتيجته بإعادة نفس الطلب قبل اختيار عملة أو مبلغ جديد.</p>:null}
       <ul className="space-y-2">{currencyOptions.map(option=><li key={option.currency} data-currency={option.currency} data-readiness={option.status} className="min-w-0 break-words leading-7">
         <strong>{CURRENCY_LABEL[option.currency]} ({option.currency}): </strong>{option.message}

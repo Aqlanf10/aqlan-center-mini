@@ -9684,22 +9684,45 @@ export async function listPatientInvoices(patientId: number, client?: DbClient):
 
 export async function setInvoiceStatus(
   id: number, status: "open" | "paid",
-  ctx: { actor: string; actorRole: string | null },
+  ctx: { actor: string; actorRole: string | null; session?: SessionPayload },
 ): Promise<Invoice | null> {
   if (status !== "open" && status !== "paid") throw new Error("Unsupported invoice status transition");
   await ensureSchema();
   // الفاتورة الملغاة لا تعود: إلغاءٌ ثم فتحٌ يعيد مبلغًا أُسقط من رصيد المريض بعد
   // أن رآه مسدّدًا. التصحيح يكون بفاتورة جديدة لا بإحياء ملغاة.
-  const changed = await withTransaction(getPool(), async (client) => {
+  return withTransaction(getPool(), async (client) => {
+    if (ctx.session) {
+      const {assertInvoiceAction, markInvoicePaidAction} = await import("./staff-invoice-maintenance");
+      if (status === "paid") await assertInvoiceAction(client, ctx.session, markInvoicePaidAction);
+      await client.query("SELECT pg_advisory_xact_lock_shared(hashtext('clinic-setting:finance.locked_before'))");
+    }
     await lockPlanItemsBilledBy(client, id);
     const { rows: [invoice] } = await client.query<{
-      status: string; invoice_number: string; total_minor: string; discount_minor: string; base_currency: string;
+      status: string; patient_id: number; issue_day: string; invoice_number: string; total_minor: string; discount_minor: string; base_currency: string;
     }>(
-      `SELECT status, invoice_number, total_minor, discount_minor, base_currency
-         FROM invoices WHERE id = $1 AND status <> 'cancelled' FOR UPDATE`, [id],
+      `SELECT status, patient_id, (created_at AT TIME ZONE $2)::date::text AS issue_day, invoice_number, total_minor, discount_minor, base_currency
+         FROM invoices WHERE id = $1 FOR UPDATE`, [id, CLINIC_TIME_ZONE],
     );
-    if (!invoice) return false;
-    if (invoice.status === status) return true;
+    if (!invoice) {
+      if (!ctx.session) return null;
+      const {DebtRepaymentError} = await import("./debt-installments-db");
+      throw new DebtRepaymentError("missing", "الفاتورة غير موجودة.");
+    }
+    if (ctx.session) {
+      const {DebtRepaymentError} = await import("./debt-installments-db");
+      const {staffFinancialPatientInScope} = await import("./staff-financial-patient");
+      if (!await staffFinancialPatientInScope(ctx.session, invoice.patient_id, client, "nowait")) {
+        throw new DebtRepaymentError("missing", "الفاتورة غير موجودة.");
+      }
+      if (status === "paid") {
+        const {assertInvoiceAction, markInvoicePaidAction} = await import("./staff-invoice-maintenance");
+        await assertInvoiceAction(client, ctx.session, markInvoicePaidAction);
+      }
+      const cutoff = (await getSettingsInTransaction(client))["finance.locked_before"]?.trim();
+      if (cutoff && invoice.issue_day < cutoff) throw new DebtRepaymentError("conflict", "الفاتورة في فترة مقفلة.");
+    }
+    if (invoice.status === "cancelled") return null;
+    if (invoice.status === status) return getInvoice(id, client);
     await client.query(`UPDATE invoices SET status = $2 WHERE id = $1`, [id, status]);
     const currency = requireCurrency(invoice.base_currency, "فاتورة", id);
     await insertAuditRow(client, {
@@ -9710,9 +9733,8 @@ export async function setInvoiceStatus(
       },
       actor: ctx.actor, actorRole: ctx.actorRole,
     });
-    return true;
+    return getInvoice(id, client);
   });
-  return changed ? getInvoice(id) : null;
 }
 
 /**

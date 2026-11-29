@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import { StaffInvoiceMaintenance } from "./StaffInvoiceMaintenance";
 import { InvoiceCancellation } from "@/components/InvoiceCancellation";
 import { CollectPaymentModal } from "@/components/CollectPaymentModal";
 import { CURRENCIES, CURRENCY_LABEL, formatMoney, isCurrency, parseAmount, type Currency } from "@/lib/money";
@@ -167,6 +168,8 @@ export function StaffFinanceWorkspace({ allowed, actor, initialPatientId }: {all
       {rules && (rules.length ? <table className="w-full text-start"><thead><tr>{["المختبر","الخدمة","التكلفة","من","حتى"].map(label=><th key={label}>{label}</th>)}</tr></thead>
         <tbody>{rules.map((r,i)=><tr key={i}><td>{r.partyName}</td><td>{r.serviceName}</td><td>{formatMoney(r.costMinor,r.costCurrency)}</td><td>{r.effectiveFrom}</td><td>{r.effectiveTo ?? "مستمر"}</td></tr>)}</tbody>
       </table> : <p>لا توجد أسعار مسجلة.</p>)}</section>}
+    {may("finance.invoices.correct") && <StaffInvoiceMaintenance action="correct" />}
+    {may("finance.invoices.mark-paid") && <StaffInvoiceMaintenance action="mark-paid" />}
     {may("finance.invoices.cancel") && <InvoiceCancellation />}
     {may("finance.clinic-revenue-summary.view") && <a className={field} href="/finance/reports">فتح ملخص إيرادات العيادة</a>}
     {notice && <p role="status">{notice}</p>}

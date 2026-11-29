@@ -12,6 +12,10 @@ export const financeStaffActions: readonly StaffAccessAction[] = [
   { key: "finance.invoices.create", module: moduleName, label: "إصدار فاتورة لمريض", page, allowDelegation: false,
     scope: "فاتورة بسعر معتمد أو بند يدوي مسبب، ضمن نطاق المرضى؛ لا يمنح قبضًا أو إلغاءً",
     legacy: r => r === "admin" || r === "reception" },
+  { key: "finance.invoices.correct", module: moduleName, label: "تصحيح فاتورة وإصدار بديل", page, allowDelegation: false,
+    scope: "بنود الفاتورة وتسوياتها وجدول سدادها ضمن نطاق المريض، مع حفظ الأصل وسنداته", legacy: r => r === "admin" },
+  { key: "finance.invoices.mark-paid", module: moduleName, label: "وسم فاتورة مسددة يدويًا", page, allowDelegation: false,
+    scope: "تغيير حالة فاتورة مفتوحة ضمن نطاق المريض دون إنشاء سند قبض أو حركة صندوق", legacy: r => r === "admin" },
   { key: "finance.payments.collect", module: moduleName, label: "تحصيل دفعة مريض", page, allowDelegation: false,
     scope: "سند قبض في وردية مفتوحة، دون استرداد أو تصحيح سندات",
     legacy: (r, p) => r === "admin" || (r === "reception" && p.canCollectPayments === true)

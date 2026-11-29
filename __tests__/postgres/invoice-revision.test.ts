@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { Pool } from "pg";
 import { loadMigrationFiles, migrate } from "../../lib/migrations";
@@ -543,4 +543,52 @@ it('daily report retains currency proof when a later acknowledged revision remov
     await client.query('DELETE FROM invoice_correction_receipts WHERE correction_id IN (SELECT id FROM invoice_corrections WHERE original_invoice_id=$1)',[corrected.corrected.id]);
     await expect(loadDailyClinicReportSource(client,date,db.CLINIC_TIME_ZONE).then(buildDailyClinicReport)).rejects.toThrow('Invoice line plan currency conflict');
   }finally{await client.query('ROLLBACK');client.release();}
+});
+
+
+it("authorizes correction, repayment inside replacement, and manual status independently on persisted staff accounts", async () => {
+  const {staffAccessTarget, updateStaffAccess} = await import("../../lib/staff-access-store");
+  const {readManualSettlement} = await import("../../lib/staff-invoice-maintenance");
+  const binding = (await q(`SELECT encode(sha256(convert_to(id::text||':'||username||':'||
+    (extract(epoch from created_at)*1000000)::bigint::text,'UTF8')),'hex') AS key FROM users WHERE id=$1`, [session.userId]))[0];
+  vi.stubEnv("STAFF_VERIFIED_OWNER_USER_ID", String(session.userId));
+  vi.stubEnv("STAFF_VERIFIED_OWNER_ACCOUNT_KEY", binding.key);
+  const password = await auth.hashPassword("synthetic-maintenance");
+  const {id} = (await q("INSERT INTO users(username,display_name,password_hash,role) VALUES('revision-assistant','Synthetic employee',$1,'assistant') RETURNING id",[password]))[0];
+  const employee: SessionPayload = {userId:id, username:"revision-assistant", role:"assistant", expiresAt:Date.now()+3600000,
+    credentialVersion:auth.sessionCredentialVersion(password)};
+  const grant = async (grants: Record<string, boolean>) => {
+    const target = await staffAccessTarget(session, employee.userId);
+    await updateStaffAccess(session, employee.userId, {expectedRevision:target.revision, grants});
+  };
+  const correct = "finance.invoices.correct", paid = "finance.invoices.mark-paid";
+  const status = (id:number) => db.setInvoiceStatus(id, "paid", {actor:employee.username, actorRole:employee.role, session:employee});
+  try {
+    const invoice = await fixture(), outside = await fixture();
+    const payload = await command(invoice.id, 9000);
+    await q("INSERT INTO visits(patient_id,patient_name) VALUES($1,'Synthetic in-scope')", [invoice.patientId]);
+    await expect(revision.readInvoiceRevision(invoice.id, employee)).rejects.toMatchObject({code:"unauthorized"});
+    await grant({[correct]:true});
+    await expect(revision.readInvoiceRevision(outside.id, employee)).rejects.toMatchObject({code:"missing"});
+    await expect(readManualSettlement(invoice.id, employee)).rejects.toMatchObject({code:"unauthorized"});
+    await expect(status(invoice.id)).rejects.toMatchObject({code:"unauthorized"});
+    const saved = await revision.reviseInvoice(invoice.id, payload, employee);
+    expect(saved).toMatchObject({createdBy:employee.username, afterMinor:9000, remainingMinor:9000});
+    const [{corrected_invoice_id:replacement}] = await q("SELECT corrected_invoice_id FROM invoice_corrections WHERE original_invoice_id=$1", [invoice.id]);
+    expect(await q("SELECT actor,actor_role FROM audit_log WHERE action='invoice.correct' AND entity_id=$1",[String(invoice.id)]))
+      .toEqual([{actor:employee.username,actor_role:employee.role}]);
+    await grant({[correct]:false, [paid]:true});
+    await expect(revision.reviseInvoice(invoice.id, payload, employee)).rejects.toMatchObject({code:"unauthorized"});
+    await expect(status(outside.id)).rejects.toMatchObject({code:"missing"});
+    expect(await readManualSettlement(replacement, employee)).toMatchObject({id:replacement,status:"open",netMinor:9000});
+    await q("INSERT INTO settings(key,value) VALUES('finance.locked_before','2999-01-01') ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value");
+    await expect(status(replacement)).rejects.toMatchObject({code:"conflict"});
+    await q("DELETE FROM settings WHERE key='finance.locked_before'");
+    expect(await status(replacement)).toMatchObject({id:replacement,status:"paid"});
+    expect(await q("SELECT actor,actor_role FROM audit_log WHERE action='invoice.status' AND entity_id=$1",[String(replacement)]))
+      .toEqual([{actor:employee.username,actor_role:employee.role}]);
+    expect(await q("SELECT id FROM payments WHERE patient_id=$1",[invoice.patientId])).toHaveLength(0);
+    await grant({[paid]:false});
+    await expect(status(replacement)).rejects.toMatchObject({code:"unauthorized"});
+  } finally { vi.unstubAllEnvs(); }
 });

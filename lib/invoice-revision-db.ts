@@ -12,7 +12,7 @@ import { validateDebtRepaymentTerms } from "./debt-installments";
 import { planInvoiceRevision } from "./invoice-correction";
 import { parseAmount, type Currency } from "./money";
 import { clinicDateString } from "./schedule";
-import { revalidateSessionInTransaction } from "./session";
+import { assertInvoiceAction, correctInvoiceAction, invoicePatientForStaff } from "./staff-invoice-maintenance";
 import { INVOICE_APPROVED_WORK_SQL } from "./invoice-correction-coverage";
 
 interface RevisionWork {
@@ -22,8 +22,7 @@ interface RevisionWork {
 
 function bad(message: string, code: DebtRepaymentError["code"] = "invalid"): never { throw new DebtRepaymentError(code, message); }
 async function authority(client: DbClient, session: SessionPayload) {
-  const current = await revalidateSessionInTransaction(session, client);
-  if (!current || current.role !== "admin") bad("تصحيح الفاتورة يحتاج جلسة مدير سارية؛ سجّل الدخول من جديد.", "unauthorized");
+  await assertInvoiceAction(client, session, correctInvoiceAction);
 }
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
 
@@ -84,8 +83,9 @@ async function contextInTx(client: DbClient, invoiceId: number) {
 export async function readInvoiceRevision(invoiceId: number, session: SessionPayload) {
   await ensureSchema(); const client = await getPool().connect(); let destroy=false;
   try {
-    // Current authority is checked before the strictly read-only snapshot.
-    await authority(client,session); await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+    await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ");
+    await authority(client, session);
+    await invoicePatientForStaff(client, invoiceId, session);
     const result = await contextInTx(client,invoiceId); await client.query("COMMIT"); return result;
   } catch (error) { try{await client.query("ROLLBACK");}catch{destroy=true;} throw error; } finally { client.release(destroy); }
 }
@@ -93,7 +93,7 @@ export async function readInvoiceRevision(invoiceId: number, session: SessionPay
 /** One transaction owns replacement, settlement lineage, dated repayment terms
  * and the exact immutable acknowledgement. It creates no payment or refund. */
 export async function reviseInvoice(invoiceId: number, source: Record<string, unknown>, session: SessionPayload) {
-  if (!Number.isSafeInteger(invoiceId) || invoiceId <= 0 || session.role !== "admin") bad("تصحيح الفاتورة للمدير وحده.", "unauthorized");
+  if (!Number.isSafeInteger(invoiceId) || invoiceId <= 0 || invoiceId > 2147483647) bad("رقم الفاتورة غير صالح.");
   if (Object.keys(source).some(key => !["idempotencyKey","expectedSourceHash","reason","lines","discount","discountReason","repaymentTerms","expectedRemainingMinor","currency"].includes(key))) bad("حقول التصحيح غير مدعومة.");
   if (typeof source.idempotencyKey !== "string" || !/^[A-Za-z0-9._:-]{8,128}$/.test(source.idempotencyKey)
     || typeof source.expectedSourceHash !== "string" || !/^[a-f0-9]{64}$/.test(source.expectedSourceHash)
@@ -113,8 +113,13 @@ export async function reviseInvoice(invoiceId: number, source: Record<string, un
       return row.receipt;
     };
     const early = await replay();
-    if (early) { await authority(client,session); await client.query("COMMIT"); return { ...early, replayed: true }; }
-    const { rows: [owner] } = await client.query<{ patient_id: number }>("SELECT patient_id FROM invoices WHERE id=$1", [invoiceId]);
+    if (early) {
+      await invoicePatientForStaff(client, invoiceId, session);
+      await authority(client, session);
+      await client.query("COMMIT");
+      return { ...early, replayed: true };
+    }
+    const {rows:[owner]} = await client.query<{patient_id:number}>("SELECT patient_id FROM invoices WHERE id=$1", [invoiceId]);
     if (!owner) bad("الفاتورة غير موجودة.", "missing");
     // Payroll/commission writers can need shift locks; fence them before holding
     // patient, receipt or shift locks to avoid reversing their lock order.
@@ -122,6 +127,7 @@ export async function reviseInvoice(invoiceId: number, source: Record<string, un
     // Fence that first write too, including a run with no items yet.
     if(typeof source.currency==="string")await client.query("LOCK TABLE expenses,hr_payroll_runs,hr_payroll_items IN SHARE MODE");
     await client.query("SELECT id FROM patients WHERE id=$1 FOR NO KEY UPDATE", [owner.patient_id]);
+    if (await invoicePatientForStaff(client, invoiceId, session) !== owner.patient_id) bad("الفاتورة غير موجودة.", "missing");
     // Event foreign keys need receipt KEY SHARE locks. Refunds/corrections lock
     // their original receipt before shift, so acquire these compatible read-only
     // fences in the same order, never implicitly through an FK after shift.
@@ -193,7 +199,7 @@ export async function reviseInvoice(invoiceId: number, source: Record<string, un
     }
     if (before.schedule?.status === "active") {
       await writeDebtRepaymentInTransaction(client,{target:before.target,terms:{mode:"full",installments:[]},expectedVersion:before.repaymentVersion,
-        expectedRemainingMinor:before.remainingMinor,cancel:true,reason,idempotencyKey:`invoice-revision:${hash}:old-terms`,session});
+        expectedRemainingMinor:before.remainingMinor,cancel:true,reason,idempotencyKey:`invoice-revision:${hash}:old-terms`,session}, authority);
     }
     const result = await correctInvoiceInTransaction(client,{invoiceId,lines,reason,actor:session.username,actorRole:session.role},{discountMinor,amendments,...(changingCurrency?{currency}: {})});
     if (!result.ok) bad(result.message,result.reason === "not_found" ? "missing" : "conflict");
@@ -242,7 +248,7 @@ export async function reviseInvoice(invoiceId: number, source: Record<string, un
     await client.query("UPDATE invoices SET status=$2 WHERE id=$1", [result.correctedId,remainingMinor === 0 ? "paid" : "open"]);
     const repayment = remainingMinor > 0 ? await writeDebtRepaymentInTransaction(client,{
       target:{...before.target,currency:currency as "YER"|"SAR"|"USD",invoiceId:result.correctedId},terms:terms.value,expectedVersion:0,expectedRemainingMinor:remainingMinor,
-      reason,idempotencyKey:`invoice-revision:${hash}:new-terms`,session }) : null;
+      reason,idempotencyKey:`invoice-revision:${hash}:new-terms`,session }, authority) : null;
     const corrected = await getInvoice(result.correctedId,client), original = {...before.invoice,status:"cancelled" as const};
     const receipt = { ...(reclassificationId?{reclassificationId,originalCurrency:before.invoice.baseCurrency}:{}), original, corrected, patientId:owner.patient_id,currency,idempotencyKey:key,createdBy:session.username,
       beforeMinor:before.invoice.totalMinor-before.invoice.discountMinor,afterMinor:netMinor,settledMinor,remainingMinor,
