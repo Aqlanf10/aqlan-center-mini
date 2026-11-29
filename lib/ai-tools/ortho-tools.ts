@@ -25,15 +25,30 @@ export async function getOrthoFollowupsDue(
   }
 
   try {
+    const role = context.role ?? context.userRole;
+    const { userId, username } = context;
+    if ((role !== "admin" && role !== "doctor" && role !== "reception") ||
+        (context.role && context.userRole && context.role !== context.userRole) ||
+        typeof userId !== "number" || !Number.isSafeInteger(userId) || userId <= 0 ||
+        typeof username !== "string" || !username.trim()) {
+      return { success: false, textSummary: "تعذر التحقق من هوية المستخدم." };
+    }
+    const user = await findUserByUsername(username).catch(() => null);
+    if (!user || !user.isActive || user.id !== userId || user.role !== role) {
+      return { success: false, textSummary: "تعذر التحقق من هوية المستخدم." };
+    }
+    const doctorRestricted = role === "doctor" && user.permissions?.canViewAllPatients !== true;
+    const doctorPartyId = user.partyId;
+    if (doctorRestricted && (typeof doctorPartyId !== "number" ||
+        !Number.isSafeInteger(doctorPartyId) || doctorPartyId <= 0)) {
+      return { success: false, textSummary: "تعذر التحقق من نطاق مرضى الطبيب." };
+    }
     const today = context.todayISO || new Date().toISOString().slice(0, 10);
-    let board = await orthoFollowupBoard(today).catch(() => []);
-
-    /* عزل الطبيب (P0.14): اللوحة والتجميعات والأعداد كلها تُحسب بعد التصفية —
-       فلا يتسرب للطبيب حتى «عدد» مرضى تقويم زملائه. والمنح العامة وحدها
-       (canViewAllPatients) تفتح اللوحة كاملة. */
-    if (context.role === "doctor" && !context.canViewAllPatients && !context.permissions?.canViewAllPatients && context.doctorPartyId) {
+    let board = await orthoFollowupBoard(today);
+    // Use the current persisted account, not caller-provided grants or party IDs.
+    if (doctorRestricted && typeof doctorPartyId === "number") {
       const candidateIds = Array.from(new Set(board.map((row) => row.patientId)));
-      const owned = await doctorOwnedPatientIds(context.doctorPartyId, candidateIds).catch(() => new Set<number>());
+      const owned = await doctorOwnedPatientIds(doctorPartyId, candidateIds);
       board = board.filter((row) => owned.has(row.patientId));
     }
     const classified = classifyFollowups({ cases: board, today });
@@ -88,13 +103,20 @@ export async function getOrthoFollowupsDue(
       cards,
       table,
       actions: [{ label: "فتح لوحة متابعة التقويم", href: "/orthodontics", actionType: "navigate" }],
-      data: userRows,
+      // Return only the visible operational rows, never raw case/booking records.
+      data: filtered.slice(0, 10).map((r) => ({
+        patientName: r.patientName,
+        buckets: r.buckets,
+        lastAdjustmentDate: r.lastAdjustmentDate,
+        nextAppointment: r.nextAppointment
+          ? { date: r.nextAppointment.date, time: r.nextAppointment.time }
+          : null,
+      })),
     };
-  } catch (err) {
+  } catch {
     return {
       success: false,
-      textSummary: `تعذر جلب تقرير متابعة التقويم: ${(err as Error).message}`,
-      warnings: [(err as Error).message],
+      textSummary: "تعذر جلب تقرير متابعة التقويم. أعد المحاولة لاحقًا.",
     };
   }
 }
