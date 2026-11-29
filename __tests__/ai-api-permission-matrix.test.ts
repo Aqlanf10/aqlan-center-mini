@@ -241,6 +241,15 @@ describe("Blocker 4 — أسعار الخدمات: AI مطابق لـ /api/servi
 });
 
 describe("صلاحيات المراجعة المذكورة — تغطية الترخيص في السياسات", () => {
+  it("reception cannot read Ceph through the assistant even with an explicit X-ray grant", async () => {
+    const context = { ...RECEPTION_CTX, permissions: { ...RECEPTION_PERMISSIONS, canViewXrays: true } };
+    expect(authorizeToolPolicy(AI_TOOL_POLICIES.get_cephalometric_summary, context).allowed).toBe(false);
+    const result = await executeAiTool("get_cephalometric_summary", { patientId: 123 }, context);
+    expect(result.success).toBe(false);
+    expect(result.data).toBeUndefined();
+    expect(result.actions).toBeUndefined();
+  });
+
   it("canViewXrays تشترطها أدوات السيفالو كما في مساراتها", () => {
     expect(AI_TOOL_POLICIES.get_cephalometric_summary.requiredPermissions).toContain("canViewXrays");
     const decision = authorizeToolPolicy(
