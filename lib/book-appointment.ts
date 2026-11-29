@@ -423,19 +423,18 @@ export async function bookAppointment(
   const canOverride = actorCanOverride(actor);
   const overrideReason = (input.overrideReason ?? "").trim().slice(0, 300);
   const state: {
-    verdict: CapacityVerdict | null; overridden: boolean;
+    verdict: CapacityVerdict | null; overridden: boolean; restrictedPatient: boolean;
     followupServiceRejected: boolean; accessDenied: boolean; doctorRejected: boolean; orthoReturnRejected: boolean;
-  } = { verdict: null, overridden: false, followupServiceRejected: false, accessDenied: false, doctorRejected: false, orthoReturnRejected: false };
+  } = { verdict: null, overridden: false, restrictedPatient: false, followupServiceRejected: false, accessDenied: false, doctorRejected: false, orthoReturnRejected: false };
 
-  let restrictedPatient = false;
   const result = await writeAppointmentInDay({
     date: input.date,
     judge: async (sameDay, client) => {
       await actor.authorizeCreate?.(client);
       const scope = await bookingPatientScope(actor, patientId, client);
-      restrictedPatient = scope === "outside" && actor.nativeKnownPatientBooking === true && actor.channel === "ui"
+      state.restrictedPatient = scope === "outside" && actor.nativeKnownPatientBooking === true && actor.channel === "ui"
         && !!actor.authorizeCreate && !input.orthoReturn && doctorId === actor.doctorPartyId;
-      if (scope !== "permitted" && !restrictedPatient) {
+      if (scope !== "permitted" && !state.restrictedPatient) {
         state.accessDenied = true;
         return { ok: false as const, conflict: null };
       }
@@ -515,7 +514,7 @@ export async function bookAppointment(
     if (state.followupServiceRejected) return { ok: false, status: 400, message: FOLLOWUP_SERVICE_REVIEW_MESSAGE };
     if (state.accessDenied) return { ok: false, status: 403, message: "غير مصرّح بحجز موعد لهذا المريض." };
     if (state.doctorRejected) return { ok: false, status: 400, message: APPOINTMENT_DOCTOR_UNAVAILABLE_MESSAGE };
-    return { ok: false, status: 409, conflict: result.conflict as BookingConflict, ...(restrictedPatient && { restrictedPatient }) };
+    return { ok: false, status: 409, conflict: result.conflict as BookingConflict, ...(state.restrictedPatient ? { restrictedPatient: true } : {}) };
   }
   const appointment = result.value;
   if (!appointment) {
@@ -535,7 +534,7 @@ export async function bookAppointment(
   return {
     ok: true,
     appointment,
-    ...(restrictedPatient && { restrictedPatient }),
+    ...(state.restrictedPatient ? { restrictedPatient: true } : {}),
     verdict: verdict ?? {
       state: "AVAILABLE", occupiedChairs: 0, chairs: context.chairs, dayPercent: 0,
       outsideHours: false, message: "متاح", reasons: [],
