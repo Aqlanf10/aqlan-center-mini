@@ -16,4 +16,4 @@
 
 ## دليل الواجهة
 
-الصورتان من Chromium ببيانات اصطناعية واستجابات اختبار للمكوّنات. اختبارات القبول في مجلد `__tests__/security-http` تستخدم دخولًا فعليًا وتختبر الأثر في PostgreSQL ضمن رحلة منفصلة. [اختيار الصلاحيات على الكمبيوتر](staff-access-evidence/staff-permissions-1100x960.png) · [تأكيد الإلغاء على الهاتف](staff-access-evidence/invoice-cancellation-390x880.png)
+الصورتان من Chromium ببيانات اصطناعية واستجابات اختبار للمكوّنات. اختبارات القبول في مجلد `__tests__/security-http` تستخدم دخولًا فعليًا وتختبر الأثر في PostgreSQL ضمن رحلة منفصلة. يحفظ فحص المتصفح الناجح صور الشاشة الفعلية للهاتف والكمبيوتر ونافذة تأكيد الإلغاء في ملف أدلة GitHub المسمّى `staff-access-browser` لمدة سبعة أيام. أعِد بروفة الترقية والرجوع واستعادة الأرشيف باتباع تعليمات التشغيل في `scripts/verify-staff-access-roundtrip.mjs` على PostgreSQL اصطناعي محلي. [اختيار الصلاحيات على الكمبيوتر](staff-access-evidence/staff-permissions-1100x960.png) · [تأكيد الإلغاء على الهاتف](staff-access-evidence/invoice-cancellation-390x880.png)
