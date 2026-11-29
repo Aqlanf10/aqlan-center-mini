@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { Client } from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { hashPassword, SESSION_DURATION_MS, sessionCredentialVersion, type SessionPayload } from "../../lib/auth";
 import {
   assertPostgres18VersionNum,
 } from "../../scripts/verify-schema-ownership";
@@ -24,12 +25,13 @@ let otherDoctor = 0;
 let sequence = 0;
 
 const reception = { username: "synthetic-reception", role: "reception" as const, channel: "ui" as const };
+let receptionSession: SessionPayload;
 
 // Supply only the request-session boundary. Resource authorization, request
 // parsing and every application/SQL writer remain real. This is an ordinary
 // authorized reception flow, not an authentication or access-control probe.
 vi.mock("../../lib/session", () => ({
-  requireSession: async () => ({ userId: 1, username: "synthetic-reception", role: "reception", expiresAt: 4_000_000_000 }),
+  requireSession: async () => receptionSession,
 }));
 
 async function q<T = Record<string, unknown>>(sql: string, parameters: unknown[] = []): Promise<T[]> {
@@ -59,11 +61,21 @@ beforeAll(async () => {
   vi.stubEnv("NODE_ENV", "test");
   vi.stubEnv("USE_LOCAL_DB", "false");
   vi.stubEnv("SKIP_SEED", "true");
+  vi.stubEnv("SESSION_SECRET", "synthetic-referral-reschedule-fixture-secret");
   db = await import("../../lib/db");
   booking = await import("../../lib/book-appointment");
   appointmentRoute = await import("../../app/api/appointments/[id]/route");
   await db.resetPoolForTesting();
   await db.ensureSchema();
+  const [account] = await q<{ id: number; username: string; role: string; password_hash: string }>(
+    `INSERT INTO users (username, display_name, role, password_hash) VALUES ($1, $2, $3, $4)
+     RETURNING id, username, role, password_hash`,
+    [reception.username, "Synthetic reception", reception.role, await hashPassword(randomUUID())],
+  );
+  receptionSession = {
+    userId: account.id, username: account.username, role: account.role,
+    credentialVersion: sessionCredentialVersion(account.password_hash), expiresAt: Date.now() + SESSION_DURATION_MS,
+  };
   await db.saveSettings({ "clinic.chairs": "4", "clinic.day_start": "08:00", "clinic.day_end": "20:00" });
   db.invalidateSettingsCache();
   const doctor = async (name: string) => (await q<{ id: number }>(
@@ -82,7 +94,7 @@ afterAll(async () => {
     if (created) {
       const admin = new Client({ connectionString: maintenanceUrl, ssl: false });
       await admin.connect();
-      try { await admin.query(`DROP DATABASE ${database} WITH (FORCE)`); }
+      try { await admin.query(`DROP DATABASE ${database}`); }
       finally { await admin.end(); }
     }
   }
