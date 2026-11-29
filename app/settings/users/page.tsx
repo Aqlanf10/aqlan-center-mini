@@ -1,8 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ROLES, ROLE_HINT, ROLE_LABEL, type Role } from "@/lib/roles";
-import { friendlyDateLong } from "@/lib/reminders";
+import { ROLES, ROLE_LABEL, type Role } from "@/lib/roles";
 import {
   type DoctorPermissions,
   type DoctorCommissionConfig,
@@ -18,6 +17,7 @@ import {
 } from "@/lib/doctor-permissions";
 import { toInputAmount } from "@/lib/money";
 import { CommissionCategoryEditor } from "@/components/settings/CommissionCategoryEditor";
+import { LegacyRoleSettings } from "@/components/staff-access/LegacyRoleSettings";
 import { financeAccessFor, type FinanceAccess } from "@/lib/finance-permissions";
 
 interface ClinicServiceItem {
@@ -33,6 +33,7 @@ interface StaffAccount {
   displayName: string;
   role: Role;
   isActive: boolean;
+  staffAccessManaged?: boolean;
   specialty?: string | null;
   branch?: string | null;
   /** جهة «طبيب» المرتبطة (V2 §٣٥) — ربط الحساب بجهته للعزل الخادم. */
@@ -60,6 +61,9 @@ const EMPTY_SPECIAL_RATE = {
 
 export default function UsersAndDoctorsPage() {
   const [users, setUsers] = useState<StaffAccount[]>([]);
+  const [staffAvailability, setStaffAvailability] = useState<{ ownerVerified: boolean; available: boolean; isOwner: boolean } | null>(null);
+  const staffAccessManaged = staffAvailability?.ownerVerified === true;
+  const legacyRoleSettings = staffAvailability?.isOwner === true;
   const [clinicServices, setClinicServices] = useState<ClinicServiceItem[]>([]);
   const [doctorParties, setDoctorParties] = useState<DoctorParty[]>([]);
   const [loading, setLoading] = useState(true);
@@ -121,13 +125,15 @@ export default function UsersAndDoctorsPage() {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [usersRes, servicesRes, partiesRes] = await Promise.all([
+      const [usersRes, servicesRes, partiesRes, availability] = await Promise.all([
         fetch("/api/users", { cache: "no-store" }),
         fetch("/api/services?all=1", { cache: "no-store" }).catch(() => null),
         fetch("/api/parties?kind=doctor", { cache: "no-store" }).catch(() => null),
+        fetch("/api/staff-access?view=availability", { cache: "no-store" }).then(response => response.ok ? response.json() : null).catch(() => null),
       ]);
       const payload = await usersRes.json();
       if (!usersRes.ok) throw new Error(payload?.message ?? "تعذّر التحميل.");
+      setStaffAvailability(typeof availability?.ownerVerified === "boolean" ? availability : null);
       setUsers(payload as StaffAccount[]);
 
       if (servicesRes && servicesRes.ok) {
@@ -316,7 +322,7 @@ export default function UsersAndDoctorsPage() {
       ...DEFAULT_DOCTOR_COMMISSION_CONFIG,
       defaultPercent: createForm.defaultPercent,
     };
-    const permissions = createForm.role === "doctor"
+    const permissions = !staffAccessManaged && createForm.role === "doctor"
       ? (createForm.financialScope === "clinic_and_own"
           ? {
               ...DEFAULT_DOCTOR_PERMISSIONS,
@@ -386,7 +392,14 @@ export default function UsersAndDoctorsPage() {
       patchBody.password = editForm.newPassword.trim();
     }
 
-    if (editForm.role === "doctor" || editForm.role === "reception" || editForm.role === "cashier" || editForm.role === "accountant") {
+    if (staffAccessManaged || editingUser.staffAccessManaged) {
+      if (editForm.role === editingUser.role) delete patchBody.role;
+      if (editForm.isActive === editingUser.isActive) delete patchBody.isActive;
+      if (legacyRoleSettings && editForm.role === editingUser.role
+        && JSON.stringify(editForm.permissions) !== JSON.stringify(parseDoctorPermissions(editingUser.permissions, editingUser.role))) {
+        patchBody.permissions = editForm.permissions;
+      }
+    } else if (editForm.role === "doctor" || editForm.role === "reception" || editForm.role === "cashier" || editForm.role === "accountant") {
       patchBody.permissions = editForm.permissions;
     }
 
@@ -403,7 +416,7 @@ export default function UsersAndDoctorsPage() {
     );
 
     if (ok && editorOwner.current === owner) {
-      setSuccess(`تم تحديث بيانات وصلاحيات ${editForm.displayName} بنجاح.`);
+      setSuccess(`تم تحديث بيانات ${editForm.displayName} بنجاح.`);
       closeEditor();
     }
   };
@@ -434,7 +447,7 @@ export default function UsersAndDoctorsPage() {
             </span>
           </div>
           <p className="mt-1 text-xs text-slate-500">
-            إدارة حسابات الأطباء والموظفين، الصلاحيات الدقيقة، ونِسب وتصنيفات احتساب المستحقات
+            {staffAccessManaged ? "إدارة بيانات الحسابات ونِسب احتساب مستحقات الأطباء." : "إدارة حسابات الأطباء والموظفين، الصلاحيات الدقيقة، ونِسب وتصنيفات احتساب المستحقات"}
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -610,8 +623,8 @@ export default function UsersAndDoctorsPage() {
                   </div>
                 </div>
 
-                {/* Scope selector for new doctor */}
-                <div className="rounded-xl border border-amber-300 bg-amber-50/70 p-3 sm:col-span-2">
+                {/* The staff editor owns grants when a verified owner is bound. */}
+                {!staffAccessManaged && <div className="rounded-xl border border-amber-300 bg-amber-50/70 p-3 sm:col-span-2">
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-1.5">
                       <span className="text-sm">🛡️</span>
@@ -664,7 +677,7 @@ export default function UsersAndDoctorsPage() {
                       </p>
                     </button>
                   </div>
-                </div>
+                </div>}
               </>
             )}
 
@@ -790,6 +803,7 @@ export default function UsersAndDoctorsPage() {
                         </div>
                       </div>
 
+                      {!staffAccessManaged && !user.staffAccessManaged && <>
                       <div className="rounded-xl border border-slate-100 bg-slate-50 px-3 py-1.5 text-right">
                         <div className="text-[10px] font-bold text-slate-500">نطاق رؤية المرضى</div>
                         <div className="text-xs font-black text-slate-700">
@@ -815,6 +829,8 @@ export default function UsersAndDoctorsPage() {
                         </div>
                       </div>
 
+                      </>}
+
                       {comm.customServiceRates && comm.customServiceRates.length > 0 && (
                         <div className="rounded-xl border border-teal-200 bg-teal-50/80 px-3 py-1.5 text-right">
                           <div className="text-[10px] font-bold text-teal-800">نسب خدمات خاصة</div>
@@ -826,7 +842,7 @@ export default function UsersAndDoctorsPage() {
                     </div>
                   )}
 
-                  {!isDoctor && user.role === "reception" && (
+                  {!staffAccessManaged && !user.staffAccessManaged && !isDoctor && user.role === "reception" && (
                     <div className="flex flex-wrap items-center gap-2">
                       <div className="rounded-xl border border-indigo-100 bg-indigo-50/70 px-3 py-1.5 text-right">
                         <div className="text-[10px] font-bold text-indigo-800">المساعد الذكي</div>
@@ -839,12 +855,15 @@ export default function UsersAndDoctorsPage() {
 
                   {/* Action Buttons */}
                   <div className="flex flex-wrap items-center gap-1.5">
-                    {isDoctor || user.role === "reception" || user.role === "cashier" || user.role === "accountant" ? (
+                    {staffAvailability?.available && (
+                      <a href={`/staff-access?employee=${user.id}`} className="inline-flex min-h-11 items-center rounded-xl border border-navy-200 px-3 text-xs font-bold text-navy-800">عرض صلاحيات الموظف</a>
+                    )}
+                    {((!staffAccessManaged && !user.staffAccessManaged) || legacyRoleSettings) && (isDoctor || user.role === "reception" || user.role === "cashier" || user.role === "accountant") ? (
                       <button
                         onClick={() => openEditor(user, "permissions")}
                         className="rounded-xl border border-brand-blue/30 bg-brand-blue/5 px-3 py-1.5 text-xs font-bold text-brand-blue transition-colors hover:bg-brand-blue/10"
                       >
-                        🔐 الصلاحيات
+                        {legacyRoleSettings ? "إعدادات الدور الإضافية" : "🔐 الصلاحيات"}
                       </button>
                     ) : null}
                     {isDoctor ? (
@@ -904,7 +923,7 @@ export default function UsersAndDoctorsPage() {
               >
                 👤 البيانات الأساسية
               </button>
-              {(editForm.role === "doctor" || editForm.role === "reception" || editForm.role === "cashier" || editForm.role === "accountant") && (
+              {((!staffAccessManaged && !editingUser.staffAccessManaged) || (legacyRoleSettings && editForm.role === editingUser.role)) && (editForm.role === "doctor" || editForm.role === "reception" || editForm.role === "cashier" || editForm.role === "accountant") && (
                 <button
                   onClick={() => setActiveEditorTab("permissions")}
                   className={`border-b-2 px-4 py-2.5 text-xs font-bold transition-all ${
@@ -913,7 +932,7 @@ export default function UsersAndDoctorsPage() {
                       : "border-transparent text-slate-500 hover:text-slate-900"
                   }`}
                 >
-                  🔒 الصلاحيات والخصوصية
+                  {legacyRoleSettings ? "إعدادات الدور الإضافية" : "🔒 الصلاحيات والخصوصية"}
                 </button>
               )}
               {editForm.role === "doctor" && (
@@ -1079,7 +1098,8 @@ export default function UsersAndDoctorsPage() {
               )}
 
               {/* Tab 2: Permissions Matrix */}
-              {activeEditorTab === "permissions" && (editForm.role === "cashier" || editForm.role === "accountant") && (
+              {legacyRoleSettings && activeEditorTab === "permissions" && <LegacyRoleSettings role={editForm.role} permissions={editForm.permissions} onChange={permissions => setEditForm(current => ({ ...current, permissions }))} />}
+              {!staffAccessManaged && !editingUser.staffAccessManaged && activeEditorTab === "permissions" && (editForm.role === "cashier" || editForm.role === "accountant") && (
                 <div className="space-y-4">
                   <div className="rounded-xl border border-blue-200 bg-blue-50 p-3 text-blue-900">
                     صلاحيات مالية مستقلة لهذا المستخدم. تعديل السند أو حذفه أو عكس القبض يتطلب الرجوع إلى المدير. دور المحاسب للقراءة فقط.
@@ -1111,7 +1131,7 @@ export default function UsersAndDoctorsPage() {
                   })}
                 </div>
               )}
-              {activeEditorTab === "permissions" && editForm.role === "reception" && (
+              {!staffAccessManaged && !editingUser.staffAccessManaged && activeEditorTab === "permissions" && editForm.role === "reception" && (
                 <fieldset className="space-y-3 rounded-xl border border-slate-200 p-4">
                   <legend className="px-1 font-bold">صلاحيات موظف الاستقبال</legend>
                   {([
@@ -1130,7 +1150,7 @@ export default function UsersAndDoctorsPage() {
                   ))}
                 </fieldset>
               )}
-              {activeEditorTab === "permissions" && editForm.role === "doctor" && (
+              {!staffAccessManaged && !editingUser.staffAccessManaged && activeEditorTab === "permissions" && editForm.role === "doctor" && (
                 <div className="space-y-4">
                   {/* Security Notice */}
                   <div className="rounded-xl border border-blue-200 bg-blue-50/70 p-3.5 text-blue-900 shadow-xs">
@@ -2978,7 +2998,7 @@ export default function UsersAndDoctorsPage() {
                 disabled={busy}
                 className="rounded-xl bg-brand-blue px-6 py-2 text-xs font-extrabold text-white shadow-sm hover:opacity-90 disabled:opacity-50"
               >
-                {busy ? "جارٍ الحفظ..." : "حفظ التغييرات والصلاحيات"}
+                {busy ? "جارٍ الحفظ..." : (staffAccessManaged || editingUser.staffAccessManaged) ? "حفظ التغييرات" : "حفظ التغييرات والصلاحيات"}
               </button>
             </div>
           </div>
