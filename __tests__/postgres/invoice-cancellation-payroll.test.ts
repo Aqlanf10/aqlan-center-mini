@@ -86,3 +86,46 @@ it("holds a completed commission voucher for this doctor in the settlement curre
   expect(await check(paidInvoice)).toBe(true);
   expect(await check(unrelated)).toBe(false);
 });
+
+it("admits an earlier evidenced claim and a May payroll commitment for a June invoice, and holds ambiguous cash", async () => {
+  const provider = await insert("INSERT INTO parties(name,kind) VALUES ('Synthetic evidenced doctor','doctor') RETURNING id");
+  const owner = await insert("INSERT INTO patients(patient_number,full_name) VALUES ('STAFF-PAY-3','Synthetic C') RETURNING id");
+  const claim = async (issued: string) => insert(`INSERT INTO payables(party_id,category,description,amount_minor,currency,base_amount_minor,base_currency,created_at)
+    VALUES($1,'commission','Synthetic',100,'YER',100,'YER',$2) RETURNING id`, [provider, issued]);
+  const prior = await claim("2026-04-01 12:00Z");
+  await pool().query(`INSERT INTO audit_log(action,entity,entity_id,summary,actor) VALUES('payable.create','payable',$1,'test','test')`, [String(prior)]);
+  const billed = await withTransaction(pool(), async client => {
+    const { rows: [doc] } = await client.query<{id:number}>(`INSERT INTO invoices(invoice_number,patient_id,total_minor,base_currency,created_at)
+      VALUES('STAFF-PAY-C',$1,10000,'YER','2026-06-01 12:00Z') RETURNING id`, [owner]);
+    await client.query(`INSERT INTO invoice_items(invoice_id,description,quantity,unit_price_minor,total_minor,doctor_id)
+      VALUES($1,'Synthetic C',1,10000,10000,$2)`, [doc.id, provider]);
+    await client.query("INSERT INTO audit_log(action,entity,entity_id,summary,actor) VALUES('invoice.create','invoice',$1,'test','test')", [String(doc.id)]);
+    return doc.id;
+  });
+  expect(await check(billed)).toBe(false);
+
+  // June approval of May's payroll is a later claim with an explicit earning period.
+  const pay = await claim("2026-06-05 12:00Z");
+  const period = await insert(`INSERT INTO hr_payroll_periods(period_key,name,start_date,end_date,status,created_by)
+    VALUES('2026-05','Synthetic May','2026-05-01','2026-05-31','approved','test') RETURNING id`);
+  const run = await insert("INSERT INTO hr_payroll_runs(period_id,currency,status,created_by) VALUES($1,'YER','approved','test') RETURNING id", [period]);
+  const staff = await insert("INSERT INTO hr_staff(full_name,created_by) VALUES('Synthetic staff C','test') RETURNING id");
+  const payrollItem = await insert(`INSERT INTO hr_payroll_items(run_id,staff_id,currency,commissions_minor,commission_payable_id)
+    VALUES($1,$2,'YER',100,$3) RETURNING id`, [run, staff, pay]);
+  const shift = await insert("INSERT INTO cashier_shifts(opened_by,status) VALUES('synthetic','closed') RETURNING id");
+  const exp = await insert(`INSERT INTO expenses(voucher_number,category,party_id,shift_id,amount_minor,currency,base_amount_minor,base_currency,payable_id,created_at)
+    VALUES('STAFF-PAY-V2','commission',$1,$2,100,'YER',100,'YER',$3,'2026-06-06 12:00Z') RETURNING id`, [provider, shift, pay]);
+  // Until the expense is linked to its immutable payroll component it is ambiguous.
+  expect(await check(billed)).toBe(true);
+  const disbursement = await insert(`INSERT INTO hr_payroll_disbursements(item_id,staff_id,currency,amount_minor,expense_id,disbursed_by)
+    VALUES($1,$2,'YER',100,$3,'test') RETURNING id`, [payrollItem, staff, exp]);
+  await pool().query(`INSERT INTO hr_payroll_disbursement_parts(disbursement_id,component,amount_minor,expense_id,payable_id)
+    VALUES($1,'commission',100,$2,$3)`, [disbursement, exp, pay]);
+  expect(await check(billed)).toBe(false);
+
+  // The cash transaction can begin before issue and consult earnings afterward.
+  // Its earlier stored date cannot override the later append-only posting event.
+  const ambiguous = await claim("2026-06-01 11:59Z");
+  await pool().query(`INSERT INTO audit_log(action,entity,entity_id,summary,actor) VALUES('payable.create','payable',$1,'test','test')`, [String(ambiguous)]);
+  expect(await check(billed)).toBe(true);
+});
