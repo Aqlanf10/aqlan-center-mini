@@ -6,6 +6,7 @@
 
 import {
   getPatientFile,
+  findUserByUsername,
   searchPatients,
   patientLedger,
   openingMinorsOf,
@@ -107,20 +108,26 @@ export async function getPatientSummary(
   context: AiToolContext,
 ): Promise<ToolExecutionResult> {
   const patientId = Number(params.patientId);
-  if (!patientId || patientId <= 0) {
+  if (!Number.isSafeInteger(patientId) || patientId <= 0) {
     return { success: false, textSummary: "رقم المريض غير صالح." };
   }
 
-  // فحص عزل الطبيب والصلاحيات
+  const role = context.role ?? context.userRole;
+  const { userId, username } = context;
+  if (!role || (context.role && context.userRole && context.role !== context.userRole) ||
+      typeof userId !== "number" || !Number.isSafeInteger(userId) || userId <= 0 ||
+      typeof username !== "string" || !username.trim()) {
+    return { success: false, textSummary: "تعذر التحقق من هوية المستخدم." };
+  }
+  const user = await findUserByUsername(username).catch(() => null);
+  if (!user || !user.isActive || user.id !== userId || user.role !== role) {
+    return { success: false, textSummary: "تعذر التحقق من هوية المستخدم." };
+  }
   const session: SessionPayload = {
-    userId: context.userId ?? 1,
-    username: context.username || "anonymous",
-    role: (context.role || context.userRole || "doctor") as string,
-    expiresAt: Date.now() + 3600_000,
-    partyId: context.doctorPartyId ?? undefined,
+    userId, username, role, expiresAt: Date.now() + 3600_000,
+    partyId: user.partyId ?? undefined,
   };
-
-  const allowed = await canAccessPatient(session, patientId);
+  const allowed = await canAccessPatient(session, patientId).catch(() => false);
   if (!allowed) {
     return {
       success: false,
@@ -132,10 +139,11 @@ export async function getPatientSummary(
   /* الرصيد والمدفوعات بياناتٌ مالية: تظهر فقط لمن يملك رؤية مدفوعات المرضى —
      فالمسار الرسمي (كشف الحساب) يفرضها، فلا يُتسرب عبر المساعد أضعف مما في
      النظام (canViewPatientPayments: المدير والاستقبال نعم، الطبيب لا افتراضيًا). */
-  const canSeeMoney =
-    (context.role || context.userRole) === "admin" ||
-    (context.role || context.userRole) === "reception" ||
-    context.permissions?.canViewPatientPayments === true;
+  const canSeeMoney = role === "admin" || role === "reception" ||
+    (role === "doctor" && await canAccessPatient(session, patientId, "canViewPatientPayments").catch(() => false));
+  const canSeeClinical = role === "admin" || role === "doctor";
+  const canSeePlans = role === "admin" ||
+    (role === "doctor" && await canAccessPatient(session, patientId, "canViewPlans").catch(() => false));
 
   if (!context.isDbConnected) {
     return {
@@ -148,8 +156,8 @@ export async function getPatientSummary(
   try {
     const [file, ledger, plans] = await Promise.all([
       getPatientFile(patientId).catch(() => null),
-      patientLedger(patientId).catch(() => ({ invoices: [], payments: [], openings: [] })),
-      listPatientPlans(patientId, context.todayISO || new Date().toISOString().slice(0, 10)).catch(() => []),
+      canSeeMoney ? patientLedger(patientId) : Promise.resolve(null),
+      canSeeMoney || canSeePlans ? listPatientPlans(patientId, context.todayISO || new Date().toISOString().slice(0, 10)) : Promise.resolve([]),
     ]);
 
     if (!file) {
@@ -159,7 +167,7 @@ export async function getPatientSummary(
     const p = file.patient;
     /* (TD-05) المساعد يرى ما يراه التطبيق نفسه: أرصدةً بعملاتها المستقلة —
        لا يفترض كل حسابٍ بالأساس ولا يمزج العملات في رقمٍ واحد. */
-    const balances = patientBalancesByCurrency(
+    const balances = ledger ? patientBalancesByCurrency(
       ledger.invoices.map((i) => ({
         totalMinor: i.totalMinor,
         discountMinor: i.discountMinor,
@@ -186,13 +194,13 @@ export async function getPatientSummary(
         new Map(plans.map((plan) => [plan.id, { patientId, currency: plan.baseCurrency }])),
       ),
       openingMinorsOf(ledger.openings),
-    );
-    const balance = balances[CLINIC_BASE_CURRENCY];
-    const balText = balancesText(balances);
+    ) : null;
+    const balance = balances?.[CLINIC_BASE_CURRENCY];
+    const balText = balances ? balancesText(balances) : null;
 
     // بطاقات الأداء السريعة للمريض
     const cards: KpiCard[] = [
-      ...(canSeeMoney
+      ...(balance && balText !== null
         ? [{
             title: "الحساب الحالي",
             value: balText,
@@ -204,24 +212,24 @@ export async function getPatientSummary(
         value: p.patientNumber,
         tone: "info",
       },
-      {
+      ...(canSeeClinical ? [{
         title: "التنبيه الطبي",
         value: p.medicalAlert
           ? `⚠️ ${p.medicalAlert}`
           : "لا يوجد تنبيه مسجل — تحقق سريرياً",
         tone: p.medicalAlert ? ("bad" as const) : ("calm" as const),
-      },
-      {
+      }] : []),
+      ...(canSeePlans ? [{
         title: "خطط العلاج",
         value: plans.length > 0 ? `${plans.length} خطط مسجلة` : "لا توجد خطط نشطة",
-        tone: "calm",
-      },
+        tone: "calm" as const,
+      }] : []),
     ];
 
     // أزرار التنقل السريعة
     const actions: ActionButton[] = [
-      { label: "فتح ملف المريض الكامل", href: `/patients/${p.id}`, actionType: "navigate" },
-      { label: "كشف الحساب المالي", href: `/print/statement/${p.id}`, actionType: "print" },
+      { label: "فتح ملف المريض", href: `/patients/${p.id}`, actionType: "navigate" },
+      ...(canSeeMoney && role !== "reception" ? [{ label: "كشف الحساب المالي", href: `/print/statement/${p.id}`, actionType: "print" as const }] : []),
     ];
 
     if (p.phone) {
@@ -235,15 +243,16 @@ export async function getPatientSummary(
       }
     }
 
-    const moneyLine = canSeeMoney
-      ? `• **الحالة المالية:** **${balText}** (المفوتر: ${formatMoney(balance.billedMinor, CLINIC_BASE_CURRENCY)} | المسدد: ${formatMoney(balance.collectedMinor, CLINIC_BASE_CURRENCY)})`
+    const moneyLine = balance && balText !== null
+      ? role === "reception"
+        ? `• **رصيد المريض:** **${balText}**`
+        : `• **الحالة المالية:** **${balText}** (المفوتر: ${formatMoney(balance.billedMinor, CLINIC_BASE_CURRENCY)} | المسدد: ${formatMoney(balance.collectedMinor, CLINIC_BASE_CURRENCY)})`
       : `• **الحالة المالية:** محجوبة — عرض أرصدة المرضى يتطلب صلاحية مالية.`;
     const fullSummary = `👤 **بطاقة المريض: ${p.fullName}**
 • **رقم الملف:** \`${p.patientNumber}\` | **الهاتف:** \`${p.phone || "غير مسجل"}\`
 • **العنوان:** ${p.address || "غير مسجل"} | **الجنس:** ${p.gender === "female" ? "أنثى" : "ذكر"}
 ${moneyLine}
-• **التنبيه الطبي:** ${p.medicalAlert ? `🚨 **${p.medicalAlert}**` : "لا يوجد تنبيه أو مانع مسجل في الملف — يجب التحقق سريرياً"}
-• **الزيارات والمواعيد:** إجمالي الزيارات المسجلة: ${file.visits?.length || 0} زيارة.`;
+${canSeeClinical ? `• **التنبيه الطبي:** ${p.medicalAlert ? `🚨 **${p.medicalAlert}**` : "لا يوجد تنبيه أو مانع مسجل في الملف — يجب التحقق سريرياً"}\n• **الزيارات والمواعيد:** إجمالي الزيارات المسجلة: ${file.visits?.length || 0} زيارة.` : ""}`;
 
     return {
       success: true,
@@ -251,13 +260,14 @@ ${moneyLine}
       cards,
       actions,
       patientIdAccessed: p.id,
-      data: { patient: p, balance, plansCount: plans.length },
+      // Explicit projection: never serialize raw patient or unauthorized money.
+      data: {
+        patient: { id: p.id, patientNumber: p.patientNumber, fullName: p.fullName, phone: p.phone },
+        ...(balance && balText !== null ? (role === "reception" ? { balanceText: balText } : { balance }) : {}),
+        ...(canSeePlans ? { plansCount: plans.length } : {}),
+      },
     };
-  } catch (err) {
-    return {
-      success: false,
-      textSummary: `تعذر جلب ملف المريض: ${(err as Error).message}`,
-      warnings: [(err as Error).message],
-    };
+  } catch {
+    return { success: false, textSummary: "تعذر جلب ملف المريض. أعد المحاولة لاحقًا." };
   }
 }
