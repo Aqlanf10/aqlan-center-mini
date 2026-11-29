@@ -76,6 +76,13 @@ export async function staffAccessFixture() {
         await context.close();
         throw new Error(`Synthetic staff login failed (${response.status()}).`);
       }
+      // The production server sets Secure. Install the real login cookie on this
+      // fixture's HTTP loopback origin, as the shared Chromium harness does.
+      const cookie = response.headersArray().find(header => header.name.toLowerCase() === "set-cookie"
+        && header.value.startsWith("aqlan_flow_session="))?.value.split(";")[0];
+      if (!cookie) { await context.close(); throw new Error("Synthetic staff login cookie is missing."); }
+      const value = cookie.slice("aqlan_flow_session=".length);
+      await context.addCookies([{name:"aqlan_flow_session", value, url:origin, httpOnly:true, sameSite:"Lax"}]);
       return context;
     }
     return { db, owner, signIn, addStaff, origin, close };
