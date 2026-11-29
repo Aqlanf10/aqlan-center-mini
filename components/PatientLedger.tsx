@@ -7,7 +7,6 @@ import {Calculator, FileText, Link2, Plus, Save, Trash2} from "lucide-react";
 import { CURRENCIES, CURRENCY_LABEL, CLINIC_BASE_CURRENCY, balanceText, formatAmount, formatMoney, invoiceNet, isCurrency, parseAmount, type Balance, type Currency } from "@/lib/money";
 import { useSession } from "./SessionProvider";
 import { OpeningCorrectionPreview } from "./OpeningCorrectionPreview";
-import { staffActionVisible } from "@/lib/staff-access-types";
 import { canHandleMoney, isAdmin } from "@/lib/roles";
 import { formatClinicDate } from "@/lib/clinic-clock";
 import { friendlyDateLong } from "@/lib/reminders";
