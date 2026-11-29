@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { chromium, type APIResponse, type Browser, type BrowserContext, type Page } from "playwright";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { staffAccessFixture } from "./_staff-access-server";
+import { authedGet, baseUrl, harness } from "./_server";
 
 const issueInvoice = "finance.invoices.create";
 const inventoryView = "inventory.references.view";
@@ -69,6 +70,28 @@ async function save(page: Page, target: number) {
   expect((await saved).status()).toBe(200);
   await page.getByRole("dialog").waitFor({state:"hidden"});
 }
+
+it("keeps legacy account management available until an owner account is verified", async () => {
+  const shared = await harness();
+  const directory = await authedGet("/api/staff-access", shared.sessions.admin);
+  expect(directory.status).toBe(200);
+  expect(await directory.json()).toMatchObject({ownerVerified:false, users:[], total:0});
+  const context = await browser.newContext({ baseURL:baseUrl, locale:"ar-YE", serviceWorkers:"block" });
+  try {
+    const [name, value] = shared.sessions.admin.cookie.split("=");
+    await context.addCookies([{name, value, url:baseUrl}]);
+    await context.route("**/*", route => new URL(route.request().url()).origin === baseUrl ? route.continue() : route.abort());
+    const page = await context.newPage();
+    await page.goto("/staff-access");
+    const originalSettings = page.getByRole("link", {name:"إدارة الحسابات والصلاحيات الحالية"});
+    await originalSettings.waitFor();
+    expect(await originalSettings.getAttribute("href")).toBe("/settings/users");
+    expect(await page.getByRole("button", {name:"تأكيد الحفظ"}).count()).toBe(0);
+    await originalSettings.click();
+    await page.waitForURL("**/settings/users");
+    await status(await context.request.get("/api/users"), 200);
+  } finally { await context.close(); }
+});
 
 it("issues a real invoice only for the selected receptionist, then revokes the original session before its next write", async () => {
   const desk = await fixture.addStaff("reception", "cash-desk", "موظفة الفوترة التجريبية");
