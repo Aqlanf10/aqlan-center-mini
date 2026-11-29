@@ -95,10 +95,10 @@ export const HTTP_PERMISSIONS: Readonly<Record<string, Readonly<Partial<Record<H
   "/api/booking-requests/[id]": { PATCH: FRONT_DESK },
   "/api/cases/[id]": { PATCH: CLINIC },
   "/api/ceph-reference-sets": { GET: CLINIC },
-  "/api/ceph/[id]": { GET: CLINIC, PATCH: CLINIC, DELETE: CLINIC },
+  "/api/ceph/[id]": { GET: CLINICAL, PATCH: CLINICAL, DELETE: CLINICAL },
   "/api/ceph/[id]/ai-analyze": { POST: CLINICAL },
-  "/api/ceph/[id]/complete": { POST: CLINIC },
-  "/api/ceph/[id]/duplicate": { POST: CLINIC },
+  "/api/ceph/[id]/complete": { POST: CLINICAL },
+  "/api/ceph/[id]/duplicate": { POST: CLINICAL },
   "/api/ceph/compare": { GET: CLINICAL },
   "/api/ceph/superimpose": { GET: CLINICAL },
   // الاستعلام العام عن الطابور (كشاشة الصالة) مفتوح؛ متابعة تذكرةٍ أو هاتفٍ والحضور الذاتي بجلسة البوابة.
