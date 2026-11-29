@@ -1,0 +1,66 @@
+import type { StaffAccessOverrides } from "./staff-access-types";
+
+const receipt = ["finance.receipts.print-own", "finance.receipts.print-others"];
+const clinicSections: Record<string, string> = {
+  identity: "patients.identity.lookup", visits: "visits.patient-list", waiting: "waiting.patient-list",
+  appointments: "appointments.patient-list", arrive: "appointments.arrive", lab: "clinical.lab.view",
+  ortho: "clinical.ortho.case-status", documents: "clinical.documents.view", upload: "clinical.documents.upload",
+  chart: "clinical.chart.view", prescriptions: "clinical.prescriptions.view",
+};
+
+const reads: Record<string, readonly string[]> = {
+  "/staff-clinic": Object.values(clinicSections),
+  "/staff/finance": ["finance.invoices.create", "finance.payments.collect", ...receipt, "finance.patient-ledger.view", "finance.lab-price-list.view"],
+  "/finance/reports": ["finance.clinic-revenue-summary.view"],
+  "/api/finance/report": ["finance.clinic-revenue-summary.view"],
+  "/api/lab/pricing": ["finance.lab-price-list.view"],
+  "/print/receipt/[id]": receipt,
+  "/api/patients/[id]/balance": ["finance.patient-ledger.view"],
+  "/api/patients/[id]/chart": ["clinical.chart.view"],
+  "/api/patients/[id]/documents": ["clinical.documents.view"],
+  "/api/documents/[id]": ["clinical.documents.view"],
+  "/api/patients/[id]/prescriptions": ["clinical.prescriptions.view"],
+  "/inventory": ["inventory.references.view"],
+  "/api/inventory": ["inventory.references.view"],
+  "/hr/directory": ["hr.directory.view"],
+  "/api/hr/directory": ["hr.directory.view"],
+  "/hr/leaves": ["hr.leaves.view"],
+  "/api/hr/leaves": ["hr.leaves.view"],
+  "/api/hr/leaves/balances": ["hr.leaves.view"],
+  "/api/hr/leaves/[id]": ["hr.leaves.view"],
+  "/settings/appointment-services": ["settings.appointment-services.view"],
+  "/api/settings/appointment-services": ["settings.appointment-services.view"],
+};
+const posts: Record<string, readonly string[]> = {
+  "/api/invoices": ["finance.invoices.create"],
+  "/api/invoices/clinical-preview": ["finance.invoices.create"],
+  "/api/payments": ["finance.payments.collect"],
+  "/api/print-log": receipt,
+  "/api/staff-clinic/patient": ["appointments.arrive"],
+  "/api/patients/[id]/documents": ["clinical.documents.upload"],
+  "/api/inventory": ["inventory.items.create"],
+  "/api/hr/leaves": ["hr.leaves.request"],
+  "/api/settings/appointment-services": ["settings.appointment-services.create"],
+};
+
+/** Only routes whose handler also verifies the current action and resource.
+ * Never admit sibling actions or a prefix of an existing workspace. */
+export function staffRouteActions(pathname: string, method: string, query = new URLSearchParams()): readonly string[] {
+  const path = pathname.replace(/\/$/, "").replace(/\/\d+(?=\/|$)/g, "/[id]");
+  if (method === "GET" || method === "HEAD") {
+    if (path === "/api/staff-clinic/patient") {
+      const view = query.get("view") ?? "";
+      return Object.hasOwn(clinicSections, view) ? [clinicSections[view]] : [];
+    }
+    return Object.hasOwn(reads, path) ? reads[path] : [];
+  }
+  if (method === "POST") return Object.hasOwn(posts, path) ? posts[path] : [];
+  if (method === "PATCH" && path === "/api/settings/appointment-services/[id]") {
+    return ["settings.appointment-services.edit", "settings.appointment-services.set-active"];
+  }
+  return [];
+}
+
+export function hasStaffRouteGrant(overrides: StaffAccessOverrides | undefined, path: string): boolean {
+  return staffRouteActions(path, "GET").some(key => overrides?.[key] === true);
+}

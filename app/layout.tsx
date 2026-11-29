@@ -95,6 +95,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
                 ? {
                     username: session.username,
                     role: session.role,
+                    staffAccessOverrides: session.staffAccessOverrides,
                     displayName: user?.displayName || session.username,
                     permissions: user?.permissions || null,
                   }

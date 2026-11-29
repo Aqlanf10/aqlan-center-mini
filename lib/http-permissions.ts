@@ -47,6 +47,12 @@ const FRONT_DESK: readonly Role[] = ["admin", "reception"];
 const CLINICAL: readonly Role[] = ["admin", "doctor"];
 
 export const HTTP_PERMISSIONS: Readonly<Record<string, Readonly<Partial<Record<HttpMethod, HttpAccess>>>>> = {
+  // Inherited role decisions. A matched individual grant can additionally admit
+  // only its registered method, followed by the resource check in its handler.
+  "/api/staff-access": { GET: CLINIC },
+  "/api/staff-access/[id]": { GET: ADMIN, PATCH: ADMIN },
+  "/api/staff-clinic/patient": { GET: CLINIC, POST: CLINIC },
+  "/api/patients/[id]/balance": { GET: ["admin", "reception", "doctor", "cashier", "accountant"] },
   "/api/hr/identity-preview": { GET: ADMIN, POST: ADMIN },
   "/api/hr/staff": { GET: ADMIN, POST: ADMIN },
   "/api/hr/staff/[id]": { GET: ADMIN, PATCH: ADMIN },

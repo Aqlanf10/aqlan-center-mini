@@ -18,6 +18,7 @@ import type { DoctorPermissions } from "@/lib/doctor-permissions";
  *    منفصل غير المتصفح — لا يُصدر من دخول المتصفح ولا يُخزَّن في الصفحة.
  */
 export interface SessionInfo {
+  staffAccessOverrides?: import("@/lib/staff-access-types").StaffAccessOverrides;
   username: string;
   role: Role | string;
   displayName?: string;
@@ -123,6 +124,7 @@ export function SessionProvider({ value, children }: {
             displayName?: string;
             role?: string;
             permissions?: DoctorPermissions | null;
+            staffAccessOverrides?: SessionInfo["staffAccessOverrides"];
           };
           if (me?.username && me?.role) {
             setSessionState({
@@ -130,6 +132,7 @@ export function SessionProvider({ value, children }: {
               displayName: me.displayName,
               role: me.role,
               permissions: me.permissions ?? null,
+              staffAccessOverrides: me.staffAccessOverrides,
             });
           } else {
             setSessionState(null);

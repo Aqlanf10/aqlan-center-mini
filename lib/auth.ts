@@ -44,6 +44,8 @@ export async function verifyPassword(password: string, stored: string): Promise<
 }
 
 export interface SessionPayload {
+  /** Always replaced from the live account before use. */
+  staffAccessOverrides?: import("./staff-access-types").StaffAccessOverrides;
   userId: number;
   username: string;
   role: string;

@@ -16,6 +16,7 @@ export async function GET() {
     username: session.username,
     displayName: user?.displayName ?? session.username,
     role: session.role,
+    staffAccessOverrides: session.staffAccessOverrides,
     /* صلاحيات الوكيل المساعد: هوية الطبيب الكاملة للتطبيق — التخصص والفرع
        والجهة المرتبطة والصلاحيات وإعدادات العمولة، فيقرر الواجهة ما تعرضه. */
     id: user?.id,
