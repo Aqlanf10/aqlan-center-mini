@@ -81,6 +81,8 @@ async function save(page: Page, target: number) {
 }
 
 it("keeps legacy account management available until an owner account is verified", async () => {
+  const managed = await fixture.addStaff("reception", "isolation", "موظف المنشأة المستقلة");
+  await change(managed.id, { [issueInvoice]: false });
   const shared = await harness();
   const directory = await authedGet("/api/staff-access", shared.sessions.admin);
   expect(directory.status).toBe(200);
@@ -98,7 +100,9 @@ it("keeps legacy account management available until an owner account is verified
     expect(await page.getByRole("button", {name:"تأكيد الحفظ"}).count()).toBe(0);
     await originalSettings.click();
     await page.waitForURL("**/settings/users");
-    await status(await context.request.get("/api/users"), 200);
+    const legacyUsers = await context.request.get("/api/users");
+    await status(legacyUsers, 200);
+    expect(await legacyUsers.json()).not.toContainEqual(expect.objectContaining({ username: managed.username }));
   } finally { await context.close(); }
 });
 
