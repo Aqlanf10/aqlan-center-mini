@@ -8,9 +8,9 @@
 
 import { buildReport, parseFilters, dbTodayISO } from "../reports";
 import type { ReportFilters, ReportResult, PeriodPreset, DebtMode, CurrencyFilter } from "../reports-types";
-import { formatMoney, CLINIC_BASE_CURRENCY, type Currency } from "../money";
+import { formatMoney, CURRENCIES, type Currency } from "../money";
 import type { AiToolContext, ToolExecutionResult, KpiCard, StructuredTable, ActionButton } from "./types";
-import { getPool, ensureSchema } from "../db";
+import { findUserByUsername } from "../db";
 
 /**
  * الأداة الموحدة الشاملة لتوليد أي تقرير من النظام باللغة الطبيعية
@@ -29,37 +29,26 @@ export async function generateInternalReport(
   },
   context: AiToolContext,
 ): Promise<ToolExecutionResult> {
-  const role = context.role || context.userRole;
-
-  // فحص الصلاحية
-  if (!context.canViewClinicFinance && role !== "admin") {
-    // إذا كان طبيباً ويريد تقرير عمولته الشخصية فقط
-    if (role === "doctor" && params.reportType === "doctor") {
-      params.doctorId = context.doctorPartyId ?? context.userId;
-    } else {
-      return {
-        success: false,
-        textSummary: "🔒 **تنبيه أمني:** غير مصرح بالاطلاع على التقارير المالية والإدارية (يتطلب صلاحية الإدارة أو المحاسبة).",
-        message: "🔒 **تنبيه أمني:** غير مصرح بالاطلاع على التقارير المالية والإدارية.",
-        warnings: ["غير مصرح: محاولة وصول لبيانات مالية بدون صلاحية"],
-      };
-    }
-  }
-
-  if (!context.isDbConnected) {
-    const text = `📊 **تقرير ${params.reportType}:**\n⚠️ خدمة قاعدة البيانات غير متصلة حالياً في وضع الاختبار/الاستعراض. عند التشغيل الحي، سيعرض النظام المؤشرات المحاسبية الدقيقة من محرك التقارير.`;
-    return {
-      success: true,
-      textSummary: text,
-      message: text,
-      cards: [
-        { title: "حالة المحرك المحاسبي", value: "جاهز (وضع غير متصل)", tone: "calm" },
-      ],
-      actions: [
-        { label: "فتح مركز التقارير", href: "/reports", actionType: "navigate" },
-      ],
-      data: { title: `تقرير ${params.reportType}`, kpis: [], rows: [] },
-    };
+  const role = context.role ?? context.userRole;
+  const { userId, username } = context;
+  const denied = (): ToolExecutionResult => ({
+    success: false, textSummary: "غير مصرح بالاطلاع على التقرير المالي المطلوب.",
+  });
+  if ((role !== "admin" && role !== "doctor") ||
+      (context.role && context.userRole && context.role !== context.userRole) ||
+      typeof userId !== "number" || !Number.isSafeInteger(userId) || userId <= 0 ||
+      typeof username !== "string" || !username.trim() || !context.isDbConnected) return denied();
+  const user = await findUserByUsername(username).catch(() => null);
+  if (!user || !user.isActive || user.id !== userId || user.role !== role) return denied();
+  const ownCommission = role === "doctor" && params.reportType === "doctor";
+  if (ownCommission) {
+    const partyId = user.partyId;
+    if (user.permissions?.canViewOwnCommissions !== true ||
+        typeof partyId !== "number" || !Number.isSafeInteger(partyId) || partyId <= 0 ||
+        (params.doctorId !== undefined && params.doctorId !== partyId)) return denied();
+    params = { ...params, doctorId: partyId };
+  } else if (role === "doctor" && user.permissions?.canViewClinicFinance !== true) {
+    return denied();
   }
 
   try {
@@ -75,7 +64,29 @@ export async function generateInternalReport(
     if (params.compare) searchParams.set("compare", params.compare);
 
     const filters: ReportFilters = parseFilters(searchParams, today);
-    const result: ReportResult = await buildReport(params.reportType, filters);
+    if (ownCommission && filters.doctorId !== params.doctorId) return denied();
+    let result: ReportResult = await buildReport(params.reportType, filters);
+    if (ownCommission) {
+      // A filtered doctor report still includes clinic-wide unattributed receipts.
+      const rows = (result.rows ?? [])
+        .filter(row => row.doctorId === params.doctorId &&
+          CURRENCIES.includes(row.currency as Currency) && typeof row.duesMinor === "number" &&
+          Number.isFinite(row.duesMinor))
+        .map(row => ({ currency: row.currency, duesMinor: row.duesMinor }));
+      result = {
+        report: "doctor", title: "مستحقاتي الشخصية", periodLabel: result.periodLabel,
+        from: result.from, to: result.to, baseCurrency: result.baseCurrency, filtersLabel: "",
+        kpis: rows.map(row => ({
+          key: "dues-" + row.currency, label: "المستحق (" + row.currency + ")",
+          minor: row.duesMinor as number, currency: row.currency as Currency,
+        })),
+        columns: [
+          { key: "currency", label: "العملة" },
+          { key: "duesMinor", label: "المستحق", type: "money", currencyKey: "currency" },
+        ],
+        rows,
+      };
+    }
 
     // تحويل مؤشرات التقرير (KPIs) إلى بطاقات جاهزة للعرض
     const cards: KpiCard[] = result.kpis.slice(0, 6).map((kpi) => {
@@ -104,7 +115,8 @@ export async function generateInternalReport(
         result.columns!.map((col) => {
           const v = row[col.key];
           if (col.type === "money" && typeof v === "number") {
-            return formatMoney(v, result.baseCurrency);
+            const rowCurrency = col.currencyKey ? row[col.currencyKey] : result.baseCurrency;
+            return formatMoney(v, CURRENCIES.includes(rowCurrency as Currency) ? rowCurrency as Currency : result.baseCurrency);
           }
           return v !== null && v !== undefined ? String(v) : "—";
         }),
@@ -117,7 +129,7 @@ export async function generateInternalReport(
       };
     }
 
-    const actions: ActionButton[] = [
+    const actions: ActionButton[] = ownCommission ? [] : [
       { label: "فتح التقرير الكامل", href: `/reports?report=${params.reportType}`, actionType: "navigate" },
       { label: "طباعة التقرير", href: `/print/report/${params.reportType}`, actionType: "print" },
     ];
@@ -137,12 +149,8 @@ export async function generateInternalReport(
       actions,
       data: result,
     };
-  } catch (err) {
-    return {
-      success: false,
-      textSummary: `تعذر إعداد التقرير المطلوب: ${(err as Error).message}`,
-      warnings: [(err as Error).message],
-    };
+  } catch {
+    return { success: false, textSummary: "تعذر إعداد التقرير المطلوب. أعد المحاولة لاحقًا." };
   }
 }
 
@@ -211,30 +219,8 @@ export async function getDoctorCommissionReport(
   params: { doctorId?: number; preset?: PeriodPreset },
   context: AiToolContext,
 ): Promise<ToolExecutionResult> {
-  const role = context.role || context.userRole;
-  const myPartyId = context.doctorPartyId ?? context.userId;
-
-  // عزل الطبيب: إذا حاول الطبيب استعلام عمولة طبيب آخر يُرفض فوراً
-  if (role === "doctor" && params.doctorId && myPartyId && params.doctorId !== myPartyId) {
-    return {
-      success: false,
-      textSummary: "🔒 **تنبيه أمني:** غير مصرح للطبيب بالاطلاع على عمولات أو مستحقات أطباء آخرين.",
-      message: "🔒 **تنبيه أمني:** غير مصرح بالاطلاع على عمولة طبيب آخر.",
-      warnings: ["غير مصرح: استعلام عمولة طبيب آخر"],
-    };
-  }
-
-  let targetDocId = params.doctorId;
-  if (role === "doctor") {
-    targetDocId = myPartyId;
-  }
-
   return generateInternalReport(
-    {
-      reportType: "doctor",
-      preset: params.preset || "this_month",
-      doctorId: targetDocId,
-    },
+    { reportType: "doctor", preset: params.preset || "this_month", doctorId: params.doctorId },
     context,
   );
 }
