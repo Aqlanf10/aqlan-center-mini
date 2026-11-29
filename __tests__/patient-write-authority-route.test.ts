@@ -109,14 +109,17 @@ describe.each(cases)("$method patient write authority", ({ method, permission, s
     expect(await response.json()).toMatchObject({ id: patient.id, fullName });
     expect(writer).toHaveBeenCalledTimes(1);
     if (method === "POST") {
-      expect(mocks.create).toHaveBeenCalledWith(expect.objectContaining({ fullName }), false);
+      expect(mocks.create).toHaveBeenCalledWith(expect.objectContaining({ fullName }), false, {
+        actor: session.username, actorId: session.userId, actorRole: session.role, key: null,
+        opening: null, openingDateSpecified: false, authorize: expect.any(Function),
+      });
       expect(mocks.update).not.toHaveBeenCalled();
     } else {
       expect(mocks.owns).toHaveBeenCalledExactlyOnceWith(7, patient.id);
       expect(mocks.update).toHaveBeenCalledWith(patient.id, expect.objectContaining({ fullName }));
       expect(mocks.create).not.toHaveBeenCalled();
     }
-    expect(mocks.audit).toHaveBeenCalledTimes(1);
+    expect(mocks.audit).toHaveBeenCalledTimes(method === "POST" ? 0 : 1);
     expect(mocks.opening).not.toHaveBeenCalled();
     expect(mocks.delete).not.toHaveBeenCalled();
   });
@@ -124,9 +127,11 @@ describe.each(cases)("$method patient write authority", ({ method, permission, s
   it.each(["admin", "reception", "assistant"] as const)("preserves the existing %s role path", async (role) => {
     mocks.session.mockResolvedValue({ ...session, role });
     mocks.user.mockRejectedValue(new Error("Doctor-only lookup must not run"));
-    expect((await invoke(request(method))).status).toBe(status);
+    // The released assistant proxy only admits today's visit file; registration requires its individual grant.
+    const needsGrant = method === "POST" && role === "assistant";
+    expect((await invoke(request(method))).status).toBe(needsGrant ? 403 : status);
     expect(mocks.user).not.toHaveBeenCalled();
-    expect(writer).toHaveBeenCalledTimes(1);
+    expect(writer).toHaveBeenCalledTimes(needsGrant ? 0 : 1);
   });
 
   it("still rejects an absent session", async () => {

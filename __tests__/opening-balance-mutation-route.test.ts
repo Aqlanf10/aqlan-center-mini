@@ -50,7 +50,7 @@ function noWrites() {
 describe("opening mutation preflight ownership", () => {
   it("binds an existing correction and its audit to the checked original financial values", async () => {
     expect((await post()).status).toBe(201);
-    expect(setPatientOpeningBalance).toHaveBeenCalledWith(expect.objectContaining({ expectedBefore, reason: "Synthetic correction", addOnly: false }));
+    expect(setPatientOpeningBalance).toHaveBeenCalledWith(expect.objectContaining({ expectedBefore, reason: "Synthetic correction", addOnly: false }), undefined);
     expect(recordAudit).toHaveBeenCalledWith(expect.objectContaining({ details: expect.objectContaining({ المبلغ_السابق: 35000, التاريخ_السابق: "2026-01-01" }) }));
   });
 
@@ -58,12 +58,12 @@ describe("opening mutation preflight ownership", () => {
     vi.mocked(requireSession).mockResolvedValue({ userId: 1, username: "synthetic-user", role, expiresAt: 4_102_444_800_000 });
     vi.mocked(getPatientOpeningBalance).mockResolvedValue(null);
     expect((await post()).status).toBe(201);
-    expect(setPatientOpeningBalance).toHaveBeenCalledWith(expect.objectContaining({ expectedBefore: null, addOnly: role === "reception" }));
+    expect(setPatientOpeningBalance).toHaveBeenCalledWith(expect.objectContaining({ expectedBefore: null, addOnly: role === "reception" }), role === "reception" ? 1 : undefined);
   });
 
   it("ignores a client-supplied preflight snapshot", async () => {
     expect((await post({ expectedBefore: null })).status).toBe(201);
-    expect(setPatientOpeningBalance).toHaveBeenCalledWith(expect.objectContaining({ expectedBefore }));
+    expect(setPatientOpeningBalance).toHaveBeenCalledWith(expect.objectContaining({ expectedBefore }), undefined);
   });
 
   it("returns a retryable conflict without a success audit if a correction target changed", async () => {
@@ -113,7 +113,10 @@ describe("opening mutation preflight ownership", () => {
 
   it("preserves reception edit denial", async () => {
     vi.mocked(requireSession).mockResolvedValue({ userId: 1, username: "synthetic-user", role: "reception", expiresAt: 4_102_444_800_000 });
-    expect((await post()).status).toBe(403); noWrites();
+    vi.mocked(setPatientOpeningBalance).mockRejectedValue(new OpeningBalanceExists());
+    expect((await post()).status).toBe(403);
+    expect(getPatientOpeningBalance).not.toHaveBeenCalled();
+    expect(recordAudit).not.toHaveBeenCalled();
   });
 
   it.each(["post", "clear"] as const)("keeps an unrelated %s writer error distinct from a conflict", async (action) => {

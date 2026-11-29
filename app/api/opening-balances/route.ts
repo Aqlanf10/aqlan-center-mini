@@ -6,7 +6,7 @@ import { parseAmount, CLINIC_BASE_CURRENCY, isCurrency } from "@/lib/money";
 import { clinicDateString } from "@/lib/schedule";
 import { canViewFinancialReports, isAdmin } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
-import { openingBalanceAccess } from "@/lib/opening-access";
+import { openingBalanceAccess, ReceptionOpeningDisabled, OpeningPeriodClosed } from "@/lib/opening-access";
 
 export const dynamic = "force-dynamic";
 
@@ -126,10 +126,7 @@ export async function POST(request: Request) {
   try {
     /* (P2-5) تعديل رصيدٍ قائم يمسّ دَينًا ظهر في كشوفٍ سابقة: لا يُستبدل بلا سبب،
        والقيمة السابقة تُحفظ في السجلّ والتدقيق. */
-    const before = await getPatientOpeningBalance(patientId, currency);
-    if (before && !access.edit) {
-      return NextResponse.json({ message: "للمريض رصيدٌ سابق بهذه العملة — تعديله للمدير." }, { status: 403 });
-    }
+    const before = access.edit ? await getPatientOpeningBalance(patientId, currency) : null;
     if (before && !reason) {
       return NextResponse.json({ message: "للمريض رصيدٌ افتتاحي مسجّل. اكتب سبب تعديله." }, { status: 400 });
     }
@@ -140,7 +137,7 @@ export async function POST(request: Request) {
       patientId, currency, amountMinor, asOfDate, note, createdBy: session.username, reason,
       addOnly: !access.edit,
       expectedBefore: before ? { amountMinor: before.amountMinor, asOfDate: before.asOfDate } : null,
-    });
+    }, session.role === "reception" ? session.userId : undefined);
     if (!balance) {
       return NextResponse.json({ message: "المريض غير موجود." }, { status: 404 });
     }
@@ -153,8 +150,11 @@ export async function POST(request: Request) {
       },
       actor: session.username, actorRole: session.role,
     });
-    return NextResponse.json(balance, { status: 201 });
+    return NextResponse.json(access.edit ? balance : { patientId, currency, amountMinor, asOfDate },
+      { status: 201, headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {
+    if (error instanceof ReceptionOpeningDisabled) return NextResponse.json({ message: error.message }, { status: 403 });
+    if (error instanceof OpeningPeriodClosed) return NextResponse.json({ message: error.message }, { status: 409 });
     if (error instanceof OpeningBalanceExists) return NextResponse.json({ message: error.message }, { status: 403 });
     if (error instanceof OpeningBalanceChanged) return NextResponse.json({ message: error.message }, { status: 409 });
     if (error instanceof OpeningCorrectionRefused) return NextResponse.json({ message: error.message, code: error.code }, { status: 409 });

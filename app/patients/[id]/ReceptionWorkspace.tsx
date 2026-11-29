@@ -6,6 +6,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import type { readReceptionPatientAccount } from "@/lib/reception-patient-account";
 import { PlannedVisitBooking } from "@/components/patient/PlannedVisitBooking";
 import type { WorkflowSummary } from "@/components/patient/SummaryTab";
+import { ReceptionOpeningBalance } from "@/components/patient/ReceptionOpeningBalance";
 import { PatientLedger } from "@/components/PatientLedger";
 import { ApprovedAgreementPanel } from "@/components/ApprovedAgreementPanel";
 import { CollectPaymentModal } from "@/components/CollectPaymentModal";
@@ -211,6 +212,9 @@ export function ReceptionWorkspace({ id, checkout, accountTab, todayTab }: { tod
       onClick={event => { if (accountGuard.current?.() === false) event.preventDefault(); }}>زيارة اليوم</a>}
     {accountTab && <a className={action} href={`/patients/${id}?tab=summary`} data-testid="patient-tab-summary"
       onClick={event => { if (accountGuard.current?.() === false) event.preventDefault(); }}>ملخص المريض</a>}
+    {accountTab && checkout === null && session?.role === "reception" &&
+      !staffActionVisible(session, "finance.patient-ledger.view", true) &&
+      <ReceptionOpeningBalance key={id} patientId={id} onSaved={() => setLedgerVersion(value => value + 1)} />}
     <PatientMoney accountTab={accountTab} patient={patient} checkout={checkout} ledgerVersion={ledgerVersion} />
     {accountTab && checkout === null
       ? <PatientLedger patientId={id} bookingVersion={appointmentsVersion} onNavigationGuardChange={registerGuard} onClinicalChange={() => setLedgerVersion(value => value + 1)} />

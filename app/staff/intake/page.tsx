@@ -1,6 +1,7 @@
 "use client";
 
 import { useRef, useState, type FormEvent } from "react";
+import { createRegistrationKey } from "@/lib/patient-create-warning";
 import { PageHeader } from "@/components/PageHeader";
 import { useNearbyBooking } from "@/components/useNearbyBooking";
 import { useSession } from "@/components/SessionProvider";
@@ -41,6 +42,7 @@ function IntakeForms({ registration, booking }: { registration: boolean; booking
   const sending = useRef(false);
   const { bookingFetch, nearbyBookingDialog } = useNearbyBooking(number);
   const fieldVersion = useRef(0);
+  const registrationKey = useRef(createRegistrationKey());
   async function submit(event: FormEvent<HTMLFormElement>, action: "register" | "book") {
     event.preventDefault();
     if (sending.current) return;
@@ -57,7 +59,8 @@ function IntakeForms({ registration, booking }: { registration: boolean; booking
       const send = isRegistration ? fetch : (url: string, init: RequestInit) => bookingFetch(url, init, () => form.isConnected && snapshot === JSON.stringify(Object.fromEntries(new FormData(form))));
       const result = await send(isRegistration ? "/api/patients" : "/api/appointments", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json",
+          ...(isRegistration ? { "Idempotency-Key": registrationKey.current.forBody(snapshot) } : {}) },
         body: JSON.stringify(isRegistration ? { ...data, confirmDuplicate: review === snapshot } : data),
       });
       const value = await result.json();
@@ -73,6 +76,9 @@ function IntakeForms({ registration, booking }: { registration: boolean; booking
         return;
       }
       if (isRegistration) {
+        if (!Number.isSafeInteger(value?.id) || value.id <= 0 || !value.patientNumber)
+          throw new Error("Missing registration acknowledgment");
+        registrationKey.current.acknowledged();
         setReview(null);
         form.reset();
         setNumber(value.patientNumber);

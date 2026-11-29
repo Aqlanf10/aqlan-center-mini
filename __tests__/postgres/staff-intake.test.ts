@@ -15,13 +15,13 @@ let owner: SessionPayload, cashier: SessionPayload, assistant: SessionPayload;
 const sign = (u: SessionPayload) => {
   jar.token = createSessionToken(u);
 };
-const form = (path: string, body: Record<string, unknown>) =>
+const form = (path: string, body: Record<string, unknown>, key?: string) =>
   new Request("http://fixture.local" + path, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...(key ? { "Idempotency-Key": key } : {}) },
     body: JSON.stringify(body),
   });
-const register = (body: Record<string, unknown>) => patients.POST(form("/api/patients", body));
+const register = (body: Record<string, unknown>, key?: string) => patients.POST(form("/api/patients", body, key));
 const book = (body: Record<string, unknown>) => appointments.POST(form("/api/appointments", body));
 const edit = async (id: number, grants: Record<string, boolean>) => {
   const view = await store.staffAccessTarget(owner, id);
@@ -74,9 +74,10 @@ it("admits a basic individual intake grant, masks duplicate data and closes book
   await edit(cashier.userId, { "patients.create": true });
   expect((await register({ ...identity, medicalAlert: "private-canary" })).status).toBe(403);
   expect((await register({ ...identity, openingBalance: { amount: 1500 } })).status).toBe(403);
-  const saved = await register(identity);
+  const saved = await register(identity, "synthetic-intake-key");
   expect(saved.status).toBe(201);
   const patient = await saved.json();
+  expect(await (await register(identity, "synthetic-intake-key")).json()).toEqual(patient);
   expect(Object.keys(patient).sort()).toEqual(["fullName", "id", "patientNumber", "phone"]);
   const duplicate = await register(identity);
   expect(duplicate.status).toBe(409);
@@ -95,6 +96,7 @@ it("admits a basic individual intake grant, masks duplicate data and closes book
   await edit(cashier.userId, { "patients.create": false, "appointments.create": false });
   sign(cashier);
   expect((await register(identity)).status).toBe(403);
+  expect((await register(identity, "synthetic-intake-key")).status).toBe(403);
   expect((await book({ ...request, time: "11:00" })).status).toBe(403);
   expect(
     (await fixture.source.query("SELECT count(*)::int AS n FROM appointments WHERE patient_id=$1", [patient.id])).rows[0].n,

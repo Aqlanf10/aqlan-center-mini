@@ -124,6 +124,8 @@ import {
 import {
   DOCUMENT_PREFIX_SETTING, OTHER_KINDS_NUMBERS_SQL, PATIENT_NUMBER_SQL, documentKindOfSetting, documentNumberSql,
 } from "./document-numbers";
+import { auditSnapshot, PATIENT_AUDIT_FIELDS } from "./audit-diff";
+import { openingBalanceAccess, ReceptionOpeningDisabled, OpeningPeriodClosed, type OpeningInput } from "./opening-access";
 import { currentAuditSource } from "./audit-source";
 import { drawerBreakdown, drawerDifference, hasDifference, type Amounts, type DrawerBreakdown } from "./shift-close";
 import { hasManualCashLine, ManualCashEntryConflictError } from "./manual-cash-entry";
@@ -3680,23 +3682,89 @@ export async function createPatient(input: PatientInput, authorize?: (client:DbC
   return toPatient(row);
 }
 
-/** Ordinary form registration: check against committed imports before allocating. */
+interface RegistrationCommand {
+  actor: string;
+  actorId: number;
+  actorRole: string;
+  key: string | null;
+  opening: OpeningInput | null;
+  openingDateSpecified: boolean;
+  authorize: (client: DbClient) => Promise<void>;
+}
+
+type RegistrationAcknowledgment = Pick<Patient, "id" | "patientNumber" | "fullName" | "phone">;
+type RegistrationResult =
+  | { ok: true; patient: Patient | RegistrationAcknowledgment }
+  | { ok: false; duplicates: DuplicateMatch[] }
+  | { ok: false; status: 403 | 409 | 410; message: string };
+
+/** Serialize a retry against its original write, including when COMMIT succeeded
+ * but its response was lost. The receipt lives on the immutable creation audit. */
 export async function createPatientWithDuplicateReview(
-  input: PatientInput, confirmed: boolean, authorize?: (client:DbClient) => Promise<void>,
-): Promise<{ ok: true; patient: Patient } | { ok: false; duplicates: DuplicateMatch[] }> {
+  input: PatientInput, confirmed: boolean, command: RegistrationCommand,
+): Promise<RegistrationResult> {
   await ensureSchema();
-  const result = await withIsolation(getPool(), "READ COMMITTED", async (client) => {
-    // This lock can wait for CSV import. The following statement must see the
-    // completed import on this very connection, even with a different DB default.
+  const { actor, actorRole, opening } = command;
+  const receipt = command.key === null ? null : createHash("sha256")
+    .update(JSON.stringify(["patient.register.v1", command.actorId, command.key])).digest("hex");
+  const intent = receipt && createHash("sha256").update(JSON.stringify([
+    receipt, input, opening && { ...opening, asOfDate: command.openingDateSpecified ? opening.asOfDate : null },
+  ])).digest("hex");
+
+  return withIsolation(getPool(), "READ COMMITTED", async (client): Promise<RegistrationResult> => {
+    if (receipt) await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [receipt]);
     await client.query(PATIENT_CREATE_SHARED_LOCK_SQL);
-    await authorize?.(client);
+    await command.authorize(client);
+    const settings = opening ? await lockedOpeningSettings(client) : null;
+    if (settings && !openingBalanceAccess(actorRole, settings["finance.reception_adds_opening_balance"] === "true").add) {
+      return { ok: false, status: 403, message: "تسجيل الرصيد السابق ليس من صلاحيتك." };
+    }
+    if (receipt) {
+      const { rows: [prior] } = await client.query<{ id: string; number: string; intent: string }>(
+        `SELECT entity_id AS id, details->>'رقم_الملف' AS number, details->>'registrationIntent' AS intent
+           FROM audit_log WHERE action='patient.create' AND entity='patient'
+             AND details->>'registrationReceipt'=$1 LIMIT 1`, [receipt],
+      );
+      if (prior) {
+        if (prior.intent !== intent) return { ok: false, status: 409, message: "استُخدم مفتاح التسجيل لطلب مختلف." };
+        const id = Number(prior.id);
+        const exists = await client.query("SELECT 1 FROM patients WHERE id=$1 AND patient_number=$2", [id, prior.number]);
+        if (!exists.rows.length) return { ok: false, status: 410, message: "اكتمل التسجيل سابقًا ولم يعد الملف متاحًا." };
+        // Echo the original submitted identity only. Later clinical edits belong to the file.
+        return { ok: true, patient: { id, patientNumber: prior.number, fullName: input.fullName, phone: normalizePatientPhone(input.phone) } };
+      }
+    }
+
+    if (opening) {
+      const cutoff = settings?.["finance.locked_before"]?.trim();
+      if (cutoff && opening.asOfDate < cutoff) {
+        return { ok: false, status: 409, message: "تاريخ الرصيد السابق في فترة مقفلة. اختر تاريخًا بعد تاريخ الإقفال." };
+      }
+    }
     if (!confirmed) {
       const duplicates = findDuplicates(input, await duplicateCandidates(input, client));
-      if (duplicates.length > 0) return { ok: false, duplicates } as const;
+      if (duplicates.length > 0) return { ok: false, duplicates };
     }
-    return { ok: true, row: await insertPatientRow(client, input) } as const;
+    const patient = toPatient(await insertPatientRow(client, input));
+    const { id, fullName, patientNumber, phone } = patient;
+    await insertAuditRow(client, {
+      action: "patient.create", entity: "patient", entityId: id, entityLabel: `${fullName} (${patientNumber})`,
+      details: { ...auditSnapshot(patient as unknown as Record<string, unknown>, PATIENT_AUDIT_FIELDS),
+        تأكيد_رغم_التكرار: confirmed, ...(receipt && { registrationReceipt: receipt, registrationIntent: intent }) },
+      actor, actorRole,
+    });
+    if (opening) {
+      // Use the same financial writer and its authorization checks as the patient file.
+      const saved = await setPatientOpeningBalanceInTx(client, { ...opening, patientId: id, createdBy: actor, addOnly: true });
+      if (!saved) throw new Error("Opening balance missing during registration");
+      await insertAuditRow(client, {
+        action: "opening_balance.set", entity: "patient", entityId: id, entityLabel: fullName,
+        details: { المبلغ: opening.amountMinor, العملة: opening.currency, التاريخ: opening.asOfDate, ملاحظة: opening.note, عند_التسجيل: true },
+        actor, actorRole,
+      });
+    }
+    return { ok: true, patient: receipt ? { id, fullName, patientNumber, phone } : patient };
   });
-  return result.ok ? { ok: true, patient: toPatient(result.row) } : result;
 }
 
 /**
@@ -20120,10 +20188,31 @@ async function assertOpeningCorrectionAllowedInTx(
   if (!preview.allowed) throw new OpeningCorrectionRefused(preview.code!, preview.message!);
 }
 
-export async function setPatientOpeningBalance(input: SetOpeningBalanceInput): Promise<OpeningBalance | null> {
+/** Coordinate first/default setting changes with the settings editor, which locks keys in sorted order. */
+async function lockedOpeningSettings(client: DbClient) {
+  for (const key of ["finance.locked_before", "finance.reception_adds_opening_balance"]) {
+    await client.query("SELECT pg_advisory_xact_lock_shared(hashtext('clinic-setting:' || $1))", [key]);
+  }
+  await client.query("SELECT key FROM settings WHERE key = ANY($1::text[]) ORDER BY key FOR SHARE",
+    [["finance.locked_before", "finance.reception_adds_opening_balance"]]);
+  return getSettingsInTransaction(client);
+}
+
+export async function setPatientOpeningBalance(input: SetOpeningBalanceInput, receptionActorId?: number): Promise<OpeningBalance | null> {
   await ensureSchema();
   const currency = input.currency ?? CLINIC_BASE_CURRENCY;
   const saved = await withTransaction(getPool(), async (client): Promise<number | null> => {
+    if (receptionActorId !== undefined) {
+      const { rows: [actor] } = await client.query(
+        "SELECT id FROM users WHERE id=$1 AND username=$2 AND role='reception' AND is_active FOR SHARE",
+        [receptionActorId, input.createdBy],
+      );
+      if (!actor || !input.addOnly) throw new ReceptionOpeningDisabled();
+      const settings = await lockedOpeningSettings(client);
+      if (!openingBalanceAccess("reception", settings["finance.reception_adds_opening_balance"] === "true").add)
+        throw new ReceptionOpeningDisabled();
+      if (input.asOfDate < settings["finance.locked_before"].trim()) throw new OpeningPeriodClosed();
+    }
     if (!input.addOnly) await assertOpeningCorrectionAllowedInTx(client, input.patientId, currency, input.amountMinor);
     return (await setPatientOpeningBalanceInTx(client, input))?.patientId ?? null;
   });
