@@ -1,3 +1,4 @@
+import { staffActionVisible } from "./staff-access-types";
 import { doctorOwnsPatient, findUserByUsername, patientHasVisitToday, type DbClient } from "./db";
 import type { SessionPayload } from "./auth";
 import type { DoctorPermissions } from "./doctor-permissions";
@@ -13,6 +14,10 @@ export async function canAccessPatient(
   ownershipLockMode?: "nowait",
 ): Promise<boolean> {
   if (client && session.expiresAt < Date.now()) return false;
+  // Composite legacy readers (ortho, consent and ceph) keep their own admission.
+  // A denial also removes their image fields; the narrow grant opens only the document routes.
+  if ((permission === "canViewXrays" && !staffActionVisible(session, "clinical.documents.view", true))
+    || (permission === "canUploadXrays" && !staffActionVisible(session, "clinical.documents.upload", true))) return false;
   if (session.role === "admin" || session.role === "reception") return true;
   /* (P0-F) المساعد السريري: مرضى زيارات اليوم وحدهم — وبلا صلاحيات طبيبٍ إضافية (مدفوعات، أشعة…). */
   if (session.role === "assistant") {

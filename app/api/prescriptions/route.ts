@@ -1,3 +1,6 @@
+import { clinicActionForPatient, ClinicActionDenied, clinicDenied } from "@/lib/staff-clinic-authority";
+import { staffActionAllowed } from "@/lib/staff-action-access";
+import type { DbClient } from "@/lib/db";
 import { NextResponse } from "next/server";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
@@ -60,6 +63,7 @@ export async function POST(request: Request) {
   if (!capability.ok) {
     return NextResponse.json({ message: capability.reason }, { status: 403 });
   }
+  if (!await staffActionAllowed(session, "clinical.prescriptions.issue", true)) return clinicDenied();
   const doctorPartyId = capability.partyId;
 
   let body: Record<string, unknown>;
@@ -88,6 +92,17 @@ export async function POST(request: Request) {
 
   if (!(await canAccessPatient(session, draft.value.patientId))) {
     return NextResponse.json({ message: "غير مصرّح لك بإصدار وصفة لهذا المريض." }, { status: 403 });
+  }
+
+  async function authorizeIssue(client: DbClient) {
+    if (!session || !draft.ok || !await clinicActionForPatient(session, draft.value.patientId, "clinical.prescriptions.issue", true, client)) {
+      throw new ClinicActionDenied();
+    }
+    // The validated, active prescribing party must still belong to this account.
+    const { rowCount } = await client.query(
+      "SELECT p.id FROM parties p JOIN users u ON u.party_id = p.id WHERE u.id = $1 AND p.id = $2 AND p.kind = 'doctor' AND p.is_active FOR SHARE OF p, u",
+      [session.userId, doctorPartyId]);
+    if (!rowCount) throw new ClinicActionDenied();
   }
 
   /* الزيارة إن ذُكرت يجب أن تكون زيارة هذا المريض نفسه — لا زيارة مريض آخر. */
@@ -196,21 +211,23 @@ export async function POST(request: Request) {
       }
       /* الإقرار صالح ومطابق: تُحفظ الوصفة وتُعاد التحذيرات معها للاطلاع. */
       try {
-        const record = await savePrescription(draft.value, session.username, doctorPartyId);
+        const record = await savePrescription({ ...draft.value, authorize: authorizeIssue }, session.username, doctorPartyId);
         return NextResponse.json(
           { id: record.id, createdAt: record.createdAt, safetyWarnings: warnings, acknowledged: true },
           { status: 201 },
         );
-      } catch {
+      } catch (error) {
+        if (error instanceof ClinicActionDenied) return clinicDenied();
         return NextResponse.json({ message: "تعذّر حفظ الوصفة." }, { status: 500 });
       }
     }
   }
 
   try {
-    const record = await savePrescription(draft.value, session.username, doctorPartyId);
+    const record = await savePrescription({ ...draft.value, authorize: authorizeIssue }, session.username, doctorPartyId);
     return NextResponse.json({ id: record.id, createdAt: record.createdAt }, { status: 201 });
-  } catch {
+  } catch (error) {
+    if (error instanceof ClinicActionDenied) return clinicDenied();
     return NextResponse.json({ message: "تعذّر حفظ الوصفة." }, { status: 500 });
   }
 }

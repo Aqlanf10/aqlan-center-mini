@@ -4713,6 +4713,8 @@ export async function arriveAppointment(
   id: number,
   /** (REF-2) من سجّل الوصول — لسطر تدقيق وصول الإحالة الداخلية إن كان الموعد موعدها. */
   who: TransitionActor = { actor: "الاستقبال" },
+  authorize?: (client: DbClient, patientId: number) => Promise<void>,
+  expectedPatientId?: number,
 ): Promise<boolean> {
   await ensureSchema();
   const client = await getPool().connect();
@@ -4721,12 +4723,13 @@ export async function arriveAppointment(
     const { rows } = await client.query<{ patient_id: number; full_name: string; phone: string | null; doctor_id: number | null; planned_visit_id: number | null; referral_id: number | null }>(
       `UPDATE appointments a SET status = 'arrived', arrived_at = NOW()
          FROM patients p
-        WHERE a.id = $1 AND p.id = a.patient_id AND a.status = 'booked'
+        WHERE a.id = $1 AND p.id = a.patient_id AND a.status = 'booked' AND ($2::int IS NULL OR a.patient_id = $2)
        RETURNING a.patient_id, p.full_name, p.phone, a.doctor_id, a.planned_visit_id, a.referral_id`,
-      [id],
+      [id, expectedPatientId ?? null],
     );
     if (!rows[0]) { await client.query("ROLLBACK"); return false; }
     const appointment = rows[0];
+    await authorize?.(client, appointment.patient_id);
     await lockPatientDay(client, appointment.patient_id);
     let activeVisitId: number | null = null;
     if (appointment.planned_visit_id) {
@@ -22696,9 +22699,10 @@ export async function recordDocument(input: {
   photoView?: string | null;
   width?: number | null;
   height?: number | null;
-}): Promise<PatientDocument> {
+}, authorize?: (client: DbClient) => Promise<void>): Promise<PatientDocument> {
   await ensureSchema();
   return withTransaction(getPool(), async (client) => {
+    await authorize?.(client);
     await validateDocumentAssociations(input, client);
     const { rows } = await client.query<DocumentRow>(
       `INSERT INTO patient_documents
@@ -24107,29 +24111,33 @@ const PRESCRIPTION_COLUMNS = `id, patient_id, visit_id, diagnosis, notes, instru
  * يصل إمّا سليمٌ أو يُرفض بالرسالة نفسها التي تقول ما نقص.
  */
 export async function savePrescription(
-  draft: PrescriptionDraft,
+  draft: PrescriptionDraft & { authorize?: (client: DbClient) => Promise<void> },
   actor: string,
   doctorPartyId?: number | null,
 ): Promise<PrescriptionRecord> {
   await ensureSchema();
-  const { rows } = await getPool().query<PrescriptionRow>(
-    `INSERT INTO prescriptions
-       (patient_id, visit_id, diagnosis, notes, instructions_lang, items, created_by, doctor_party_id)
-     VALUES ($1, $2::int, $3, $4, $5, $6::jsonb, $7, $8::int)
-     RETURNING ${PRESCRIPTION_COLUMNS}`,
-    [draft.patientId, draft.visitId, draft.diagnosis, draft.notes,
-      draft.instructionsLang, JSON.stringify(draft.items), actor,
-      Number.isInteger(doctorPartyId) && (doctorPartyId as number) > 0 ? doctorPartyId : null],
-  );
-  const record = toPrescription(rows[0]);
-  void recordAudit({
-    action: "prescription.create", entity: "prescription", entityId: record.id,
-    entityLabel: `وصفة للمريض #${record.patientId}`,
-    details: { المريض: record.patientId, الأدوية: record.items.map((item) => item.name).join("، ") },
-    actor,
+  return withTransaction(getPool(), async client => {
+    await draft.authorize?.(client);
+    const { rows } = await client.query<PrescriptionRow>(
+      `INSERT INTO prescriptions
+         (patient_id, visit_id, diagnosis, notes, instructions_lang, items, created_by, doctor_party_id)
+       VALUES ($1, $2::int, $3, $4, $5, $6::jsonb, $7, $8::int)
+       RETURNING ${PRESCRIPTION_COLUMNS}`,
+      [draft.patientId, draft.visitId, draft.diagnosis, draft.notes,
+        draft.instructionsLang, JSON.stringify(draft.items), actor,
+        Number.isInteger(doctorPartyId) && (doctorPartyId as number) > 0 ? doctorPartyId : null],
+    );
+    const record = toPrescription(rows[0]);
+    await insertAuditRow(client, {
+      action: "prescription.create", entity: "prescription", entityId: record.id,
+      entityLabel: `وصفة للمريض #${record.patientId}`,
+      details: { المريض: record.patientId, الأدوية: record.items.map((item) => item.name).join("، ") },
+      actor,
+    });
+    return record;
   });
-  return record;
 }
+
 
 export async function getPrescription(id: number): Promise<PrescriptionRecord | null> {
   await ensureSchema();

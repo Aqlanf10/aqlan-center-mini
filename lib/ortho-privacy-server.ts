@@ -1,3 +1,4 @@
+import { staffActionVisible } from "./staff-access-types";
 import { NextResponse } from "next/server";
 import type { SessionPayload } from "./auth";
 import { findUserByUsername, type DbClient } from "./db";
@@ -37,7 +38,11 @@ export async function evaluateOrthoPermission(session: SessionPayload, requireme
     if (context.patientId && !await canAccessPatient(session, context.patientId, undefined, client)) {
       return denied("patient_scope_denied");
     }
-    const access = clinicalWorkspaceAccess(session.role, staff.permissions);
+    const access = clinicalWorkspaceAccess(session.role, {
+      ...staff.permissions,
+      canViewXrays: staff.permissions.canViewXrays && staffActionVisible(session, "clinical.documents.view", true),
+      canUploadXrays: staff.permissions.canUploadXrays && staffActionVisible(session, "clinical.documents.upload", true),
+    });
     if ((requirement.permission && !access.permissions[requirement.permission])
       || (requirement.anyOfPermissions && !requirement.anyOfPermissions.some(key => access.permissions[key]))
       || (requirement.section && !access.sections[requirement.section])

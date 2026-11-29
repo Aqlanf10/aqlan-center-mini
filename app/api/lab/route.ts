@@ -1,3 +1,4 @@
+import { staffActionAllowed } from "@/lib/staff-action-access";
 import { NextResponse } from "next/server";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
@@ -37,7 +38,7 @@ export async function GET(request: Request) {
 
   /* صلاحيات الوكيل المساعد: أسعار تكلفة المعامل من «المالية المخفية» — تُحجب
      عن الطبيب ما لم يصرّح المدير. الطلب نفسه يبقى مرئيًا: مسار العمل سريري. */
-  if (!["admin", "doctor", "reception"].includes(session.role)) {
+  if (!["admin", "doctor", "reception"].includes(session.role) || !await staffActionAllowed(session, "clinical.lab.view", true)) {
     return NextResponse.json({ message: "غير مصرّح بقراءة أعمال المختبر." }, { status: 403 });
   }
   const doctor = session.role === "doctor" ? await findUserByUsername(session.username).catch(() => null) : null;

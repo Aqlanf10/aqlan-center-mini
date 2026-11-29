@@ -1,5 +1,7 @@
 "use client";
 
+import { useSession } from "@/components/SessionProvider";
+import { staffActionVisible } from "@/lib/staff-access-types";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import type { readReceptionPatientAccount } from "@/lib/reception-patient-account";
 import { PlannedVisitBooking } from "@/components/patient/PlannedVisitBooking";
@@ -176,6 +178,7 @@ function ReceptionPlannedVisits({ patient, todayTab, version, refresh }: { patie
 }
 
 export function ReceptionWorkspace({ id, checkout, accountTab, todayTab }: { todayTab: boolean; id: number; checkout: CheckoutVisitRequest; accountTab: boolean }) {
+  const session = useSession();
   const [version, setVersion] = useState(0);
   const [booking, setBooking] = useState(false);
   const accountGuard = useRef<(() => boolean) | null>(null);
@@ -215,7 +218,7 @@ export function ReceptionWorkspace({ id, checkout, accountTab, todayTab }: { tod
     <PatientAppointmentsPanel key={appointmentsVersion} patientId={id} />
     {checkout === null && !accountTab && <ReceptionPlannedVisits patient={patient} todayTab={todayTab} version={appointmentsVersion}
       refresh={bookingChanged} />}
-    <ExternalUpload id={id} />
+    {staffActionVisible(session, "clinical.documents.upload", true) && <ExternalUpload id={id} />}
     {booking && <QuickAppointmentModal patientId={id} patientName={patient.fullName} isOpen onClose={() => setBooking(false)}
       onSuccess={() => { setBooking(false); bookingChanged(); }} />}
   </main>;

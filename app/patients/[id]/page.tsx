@@ -41,6 +41,7 @@ import { PatientReferrals } from "@/components/PatientReferrals";
 import { PatientCases } from "@/components/PatientCases";
 import { PatientMaterials } from "@/components/PatientMaterials";
 import { QuickAppointmentModal } from "@/components/QuickAppointmentModal";
+import { staffActionVisible } from "@/lib/staff-access-types";
 import { PrescriptionModal } from "@/components/PrescriptionModal";
 import { ConsentModal } from "@/components/ConsentModal";
 import { PostOpModal } from "@/components/PostOpModal";
@@ -233,7 +234,8 @@ function PatientFileWorkspace({ id, checkoutVisitRequest }: { id: string; checko
   const treatmentSubTab = location.sub;
   const orthoQuery = typeof window === "undefined" ? null : new URLSearchParams(window.location.search);
   const orthoTab = orthoQuery?.get("orthoTab");
-  const canViewPrescriptionHistory = canShowPrescriptionHistory(session?.role);
+  const canViewPrescriptionHistory = canShowPrescriptionHistory(session?.role) && staffActionVisible(session, "clinical.prescriptions.view", true);
+  const canIssuePrescription = canShowPrescriptionHistory(session?.role) && staffActionVisible(session, "clinical.prescriptions.issue", true);
   const prescriptionHistory = usePatientPrescriptionHistory(
     canViewPrescriptionHistory && (tab === "summary" || tab === "prescriptions") ? file?.patient.id ?? null : null,
     alertScope,
@@ -922,10 +924,10 @@ function PatientFileWorkspace({ id, checkoutVisitRequest }: { id: string; checko
                   className="block rounded-lg px-3 py-2 text-xs font-bold text-navy-800 hover:bg-slate-50">
                   ✉️ مراسلة المريض
                 </a>
-                <button type="button" onClick={() => setShowRxModal(true)}
+                {canIssuePrescription && <button type="button" onClick={() => setShowRxModal(true)}
                   className="block w-full rounded-lg px-3 py-2 text-right text-xs font-bold text-orange-800 hover:bg-orange-50">
                   ℞ وصفة طبية
-                </button>
+                </button>}
                 <button type="button" onClick={() => { setMoreOpen(false); setShowConsentModal(true); }}
                   className="block w-full rounded-lg px-3 py-2 text-right text-xs font-bold text-sky-800 hover:bg-sky-50">
                   ✍️ إقرار طبي مستنير

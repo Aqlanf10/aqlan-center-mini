@@ -1,3 +1,4 @@
+import { staffActionAllowed } from "@/lib/staff-action-access";
 import { PrintMetadata, PrintTableFrame } from "@/components/PrintDocument";
 import { notFound } from "next/navigation";
 import { getPatientFile, getSettingsSafe, ledgerBalancesByCurrency, patientChart, patientLedger, patientPlanCurrencies } from "@/lib/db";
@@ -99,13 +100,14 @@ export default async function PatientDossierPage({
   // Full clinical dossier: administrative intake and receipt printing do not grant clinical print access.
   if (session.role !== "admin" && session.role !== "doctor") notFound();
   if (!(await canAccessPatient(session, id))) notFound();
+  const showChart = await staffActionAllowed(session, "clinical.chart.view", true);
   const showFinance = await canAccessPatient(session, id, "canViewPatientPayments");
 
   const today = clinicDateString(new Date(), CLINIC_ZONE_FALLBACK);
 
   const [patientData, chartData, ledgerData, planCurrencies, settings, endoTreatments] = await Promise.all([
     getPatientFile(id).catch(() => null),
-    patientChart(id).catch(() => null),
+    showChart ? patientChart(id).catch(() => null) : Promise.resolve(null),
     showFinance ? patientLedger(id).catch(() => null) : Promise.resolve(null),
     showFinance ? patientPlanCurrencies(id).catch(() => null) : Promise.resolve(null),
     getSettingsSafe(),

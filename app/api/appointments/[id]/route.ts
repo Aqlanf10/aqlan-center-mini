@@ -1,7 +1,9 @@
+import { admitBookedAppointment } from "@/lib/staff-clinic-operations";
+import { ClinicActionDenied, clinicDenied } from "@/lib/staff-clinic-authority";
 import { NextResponse } from "next/server";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
-import { arriveAppointment, closeBookedAppointment, deleteAppointment, getAppointment, resolvePastBooking } from "@/lib/db";
+import { closeBookedAppointment, deleteAppointment, getAppointment, resolvePastBooking } from "@/lib/db";
 import { readManualReminderSnapshot, recordManualAppointmentReminder, STALE_MANUAL_REMINDER_MESSAGE } from "@/lib/manual-appointment-reminder";
 import { findWaitingCandidatesForSlot } from "@/lib/waiting-list-match";
 import { authorizeAppointment } from "@/lib/operational-access";
@@ -78,7 +80,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
   try {
     if (action === "arrive") {
       // الوصول يفتح صفًّا في اللوحة — هذا ما يجعل الحجز والانتظار نظامًا واحدًا.
-      const ok = await arriveAppointment(id, { actor: session.username, actorRole: session.role });
+      const ok = await admitBookedAppointment(session, id);
       if (!ok) {
         return NextResponse.json(
           { message: "سُجّل وصوله بالفعل أو تغيّرت حالة الموعد." },
@@ -168,7 +170,8 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
       });
     }
     return NextResponse.json({ message: "إجراء غير معروف." }, { status: 400 });
-  } catch {
+  } catch (error) {
+    if (error instanceof ClinicActionDenied) return clinicDenied();
     return NextResponse.json({ message: "تعذّر تنفيذ الإجراء. أعد المحاولة." }, { status: 500 });
   }
 }
