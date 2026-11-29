@@ -81,12 +81,18 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
       plannedVisitId, date, time, chairs: capacityContext.chairs,
       judge: async (day, client, durationMinutes) => {
         await intakeGuard(session,"appointments.create",true)(client);
+        const { rows: [locked] } = await client.query<{ patient_id: number }>(
+          "SELECT patient_id FROM planned_visits WHERE id=$1 FOR UPDATE NOWAIT", [plannedVisitId]);
+        if (!locked || locked.patient_id !== rows[0].patient_id
+          || !await canAccessPatient(session, locked.patient_id, undefined, client, "nowait")) {
+          throw new StaffAccessError(403, "patient-scope", "غير مصرّح لك بجدولة جلسة لهذا المريض.");
+        }
         const judged = await judgeBookingInDay({
           nearbyAppointmentConfirmation: typeof source.nearbyAppointmentConfirmation === "string" ? source.nearbyAppointmentConfirmation : null,
           bookingActor: JSON.stringify([session.userId, session.username]), bookingScope: JSON.stringify(["planned-schedule", plannedVisitId]),
           sameDay: day, client, date, time, durationMinutes, service,
           context: capacityContext, canOverride, overrideReason,
-          patientId: rows[0].patient_id,
+          patientId: locked.patient_id,
         });
         if (!judged.ok) return { ok: false, conflict: judged.conflict };
         if (judged.overridden) overrideState.verdict = judged.verdict;
@@ -119,6 +125,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
       { status: 409 },
     );
   } catch (error) {
+    if ((error as { code?: string }).code === "55P03") return NextResponse.json({ message: "الجلسة قيد التعديل. أعد المحاولة." }, { status: 409 });
     if (error instanceof StaffAccessError) return NextResponse.json({message:error.message}, {status:error.status});
     return NextResponse.json({ message: "تعذّر حجز الجلسة. أعد المحاولة." }, { status: 500 });
   }

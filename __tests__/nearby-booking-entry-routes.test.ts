@@ -27,7 +27,7 @@ beforeEach(() => {
   vi.clearAllMocks(); deps.visit.mockResolvedValue({ patientId: 19 }); deps.prepare.mockResolvedValue(19); deps.session.mockResolvedValue({ username: "synthetic-reception", userId: 71, role: "reception" }); deps.access.mockResolvedValue(true); deps.authorize.mockResolvedValue({ ok: true, patientId: 19 });
   deps.judge.mockResolvedValue({ ok: false, conflict });
   deps.write.mockImplementation(async ({ judge }) => judge([], { query: async (sql: string) => ({ rows: sql.includes("FROM visits") ? [{ patient_id: (await deps.visit()).patientId, signed_at: null }] : [] }) }));
-  deps.schedule.mockImplementation(async ({ judge }) => ({ ...await judge([], {}, 30), reason: "conflict" }));
+  deps.schedule.mockImplementation(async ({ judge }) => ({ ...await judge([], { query: async () => ({ rows: [{ patient_id: 19 }] }) }, 30), reason: "conflict" }));
   deps.convert.mockResolvedValue({ ok: false, status: 409, message: conflict.message, conflict });
   deps.reschedule.mockResolvedValue({ ok: false, status: 409, message: conflict.message, conflict });
 });
@@ -91,5 +91,12 @@ it("returns a detail-free retry when patient ownership witnesses are locked", as
   const body = await response.json();
   expect(body.message).toContain("أعد المحاولة");
   expect(body).not.toHaveProperty("nearbyAppointments");
+  expect(deps.judge).not.toHaveBeenCalled();
+});
+
+it("rechecks the planned patient under lock before exposing a nearby slot", async () => {
+  deps.access.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+  const response = await schedule(request(), context);
+  expect(response.status).toBe(403);
   expect(deps.judge).not.toHaveBeenCalled();
 });

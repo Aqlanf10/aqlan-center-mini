@@ -39,7 +39,10 @@ describe("saved tightening follows current clinical responsibility through canon
       doctorId: invoiceDoctor.id, orthoReturn: { caseId, adjustmentId, fingerprint: preview.fingerprint } };
     const authorize = async (_client: unknown, id: number) => id === patient.id;
     expect(await bookAppointment(input, actor, async () => false)).toMatchObject({ ok: false, code: "ortho_return_review_required" });
-    const first = await bookAppointment(input, { ...actor, role: "doctor", doctorPartyId: pastDoctor.id }, authorize);
+    const { rows: [staff] } = await pool.query<{ id: number; username: string }>(`INSERT INTO users(username,display_name,password_hash,role,party_id)
+      VALUES ('synthetic-past-doctor','Synthetic previous clinician','unusable-hash','doctor',$1) RETURNING id, username`, [pastDoctor.id]);
+    await pool.query("UPDATE patients SET primary_doctor_id=$2 WHERE id=$1", [patient.id, pastDoctor.id]);
+    const first = await bookAppointment(input, { ...actor, userId: staff.id, username: staff.username, role: "doctor", doctorPartyId: pastDoctor.id }, authorize);
     expect(first).toMatchObject({ ok: true, appointment: { doctorId: responsible.id, doctorName: responsible.name } });
     if (!first.ok) throw new Error("Expected first booking to be persisted");
     expect(await readDoctorDailySchedule(responsible.id, date)).toEqual([expect.objectContaining({ appointmentId: first.appointment.id })]);
@@ -53,14 +56,20 @@ describe("saved tightening follows current clinical responsibility through canon
     const newPreview = await readOrthoAdjustmentBookingContext(pool, target);
     expect(newPreview).toMatchObject({ ok: true, doctorId: replacement.id });
     if (!newPreview.ok) throw new Error("Expected revised synthetic responsibility");
-    const booked = await bookAppointment({
+    const confirmAdditional = async (proposal: Parameters<typeof bookAppointment>[0]) => {
+      const warning = await bookAppointment(proposal, actor, authorize);
+      expect(warning).toMatchObject({ ok: false, status: 409, conflict: { kind: "nearby_patient_appointments" } });
+      if (warning.ok || warning.status !== 409 || !warning.conflict.confirmationToken) throw new Error("Missing additional appointment review");
+      return bookAppointment({ ...proposal, nearbyAppointmentConfirmation: warning.conflict.confirmationToken }, actor, authorize);
+    };
+    const booked = await confirmAdditional({
       ...later, orthoReturn: { caseId, adjustmentId, fingerprint: newPreview.fingerprint },
-    }, actor, authorize);
+    });
     expect(booked).toMatchObject({ ok: true, appointment: { doctorId: replacement.id, doctorName: replacement.name } });
     if (!booked.ok) throw new Error("Expected second booking to be persisted");
     expect(await readDoctorDailySchedule(replacement.id, date)).toEqual([expect.objectContaining({ appointmentId: booked.appointment.id })]);
 
-    const ordinary = await bookAppointment({ patientId: patient.id, date, time: "13:00", appointmentType: "follow_up", doctorId: invoiceDoctor.id }, actor);
+    const ordinary = await confirmAdditional({ patientId: patient.id, date, time: "13:00", appointmentType: "follow_up", doctorId: invoiceDoctor.id });
     expect(ordinary).toMatchObject({ ok: true, appointment: { doctorId: invoiceDoctor.id } });
   });
 });
