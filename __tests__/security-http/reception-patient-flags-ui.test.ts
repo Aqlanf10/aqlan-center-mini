@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, beforeAll, expect, it, onTestFinished } from "vitest";
 import { chromium, type Browser } from "playwright";
 import { Client } from "pg";
 import { baseUrl, harness, loginStaff, TEST_USERS } from "./_server";
@@ -26,6 +26,10 @@ it("edits only the selected flags in the desk workspace across reloads and refus
   const { rows: [user] } = await db.query(`INSERT INTO users(username,display_name,password_hash,role)
     SELECT $1,'Synthetic desk flags editor',password_hash,role FROM users WHERE username=$2 RETURNING id`,
     [username, TEST_USERS.reception.username]);
+  onTestFinished(async () => {
+    const result = await db.query("DELETE FROM users WHERE id=$1 AND username=$2", [user.id, username]);
+    expect(result.rowCount).toBe(1);
+  });
   const session = await loginStaff(username, TEST_USERS.reception.password);
   const context = await browser.newContext({ locale: "ar-YE", serviceWorkers: "block" });
   try {
