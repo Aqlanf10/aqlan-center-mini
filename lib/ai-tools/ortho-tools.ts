@@ -137,7 +137,7 @@ export async function getCephalometricSummary(
     partyId: user.partyId ?? undefined,
   };
 
-  const allowed = await canAccessPatient(session, patientId, "canViewXrays");
+  const allowed = await canAccessPatient(session, patientId, "canViewXrays").catch(() => false);
   if (!allowed) {
     return {
       success: false,
@@ -147,13 +147,13 @@ export async function getCephalometricSummary(
 
   if (!context.isDbConnected) {
     return {
-      success: true,
-      textSummary: `📐 **تحليل سيفالومتري للمريض #${patientId}:**\n⚠️ خدمة قاعدة البيانات غير متصلة في هذا الوضع.`,
+      success: false,
+      textSummary: "تعذر التحقق من التحليل السيفالومتري: قاعدة البيانات غير متصلة.",
     };
   }
 
   try {
-    const analyses = await listPatientCephAnalyses(patientId).catch(() => []);
+    const analyses = await listPatientCephAnalyses(patientId);
     if (analyses.length === 0) {
       return {
         success: true,
@@ -187,10 +187,10 @@ ${findings.wits != null ? `• **قياس WITS:** ${findings.wits} مم` : ""}`;
       patientIdAccessed: patientId,
       data: latest,
     };
-  } catch (err) {
+  } catch {
     return {
       success: false,
-      textSummary: `تعذر جلب التحليل السيفالومتري: ${(err as Error).message}`,
+      textSummary: "تعذر جلب التحليل السيفالومتري. أعد المحاولة لاحقًا.",
     };
   }
 }
