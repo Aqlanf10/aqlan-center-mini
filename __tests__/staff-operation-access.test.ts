@@ -1,3 +1,7 @@
+import { randomUUID } from "node:crypto";
+import { PATCH as updateItem } from "../app/api/inventory/[id]/route";
+import { POST as receive } from "../app/api/inventory/[id]/movements/route";
+import { INVENTORY_PURCHASE_PROTOCOL } from "../lib/inventory-purchase-protocol";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { GET as catalogue, POST as createItem } from "../app/api/inventory/route";
 import { PATCH as changeService } from "../app/api/settings/appointment-services/[id]/route";
@@ -7,9 +11,9 @@ const state = vi.hoisted(() => ({
   grants: new Set<string>(),
   revokedInTransaction: new Set<string>(),
   transaction: { query: vi.fn() },
-  createItem: vi.fn(), inventory: vi.fn(), alerts: vi.fn(), readService: vi.fn(), writeService: vi.fn(),
+  updateItem: vi.fn(), purchase: vi.fn(), movement: vi.fn(), createItem: vi.fn(), inventory: vi.fn(), alerts: vi.fn(), readService: vi.fn(), writeService: vi.fn(),
 }));
-vi.mock("@/lib/session", () => ({ requireSession: async () => ({ username: "operator", role: state.role }) }));
+vi.mock("@/lib/session", () => ({ requireSession: async () => ({ username: "operator", role: state.role, userId: 42 }) }));
 vi.mock("@/lib/transactions", () => ({
   withTransaction: (_pool: unknown, work: (tx: unknown) => Promise<unknown>) => work(state.transaction),
 }));
@@ -18,10 +22,15 @@ vi.mock("@/lib/staff-action-access", () => ({
     state.grants.has(key) && !(tx && state.revokedInTransaction.has(key)),
 }));
 vi.mock("@/lib/db", () => ({
-  getPool: () => ({}),
+  getPool: () => ({}), updateInventoryItem: state.updateItem, createInventoryMovement: state.movement,
+  AUTO_MATERIAL_REASON_PREFIX: "reserved",
   getAppointmentService: state.readService, updateAppointmentService: state.writeService,
   createInventoryItem: state.createItem, listInventoryItems: state.inventory, inventoryAlerts: state.alerts,
 }));
+
+vi.mock("@/lib/inventory-purchase-db", () => ({ createInventoryPurchase: state.purchase }));
+vi.mock("@/lib/inventory-domain/read", () => ({}));
+vi.mock("@/lib/patient-access", () => ({}));
 
 const patch = (body: unknown) => changeService(new Request("http://localhost/api/settings/appointment-services/1",
   { method: "PATCH", body: JSON.stringify(body) }), { params: Promise.resolve({ id: "1" }) });
@@ -38,6 +47,8 @@ beforeEach(() => {
     allowsConcurrentProviderWork: false, consumesEmergencyReserve: false, priority: 50, sortOrder: 1, isActive: true,
   });
   state.writeService.mockResolvedValue({ ok: true, service: { id: 1 } });
+  state.updateItem.mockResolvedValue({ id: 2, isActive: false, note: "internal" });
+  state.purchase.mockResolvedValue({ body: { status: "committed" }, httpStatus: 201 });
   state.createItem.mockResolvedValue({ id: 2, category: "other" });
 });
 
@@ -61,6 +72,35 @@ describe("operational staff execution boundaries", () => {
     state.revokedInTransaction.clear();
     expect((await post()).status).toBe(201);
     expect(state.createItem).toHaveBeenCalledWith(expect.objectContaining({ createdBy: "operator" }), state.transaction);
+  });
+
+  it("keeps item metadata changes separate from activation and masks other item fields", async () => {
+    const change = (body: unknown) => updateItem(new Request("http://localhost/api/inventory/2", {
+      method: "PATCH", body: JSON.stringify(body),
+    }), { params: Promise.resolve({ id: "2" }) });
+    state.grants.add("inventory.items.set-active");
+    expect((await change({ isActive: false, minLevel: 2 })).status).toBe(403);
+    expect(state.updateItem).not.toHaveBeenCalled();
+    expect(await (await change({ isActive: false })).json()).toEqual({ id: 2, isActive: false });
+    expect(state.updateItem).toHaveBeenCalledWith(2, { isActive: false }, "operator", state.transaction);
+  });
+
+  it("opens only the keyed stock receipt for a newly granted cashier", async () => {
+    state.role = "cashier";
+    state.grants.add("inventory.purchases.record");
+    const movement = (purchase: Record<string, unknown>, keyed: boolean) => receive(
+      new Request("http://localhost/api/inventory/2/movements", { method: "POST",
+        headers: keyed ? { "Idempotency-Key": randomUUID(), "X-Purchase-Actor": "operator", "X-Purchase-Actor-Id": "42" } : {},
+        body: JSON.stringify(keyed ? { protocol: INVENTORY_PURCHASE_PROTOCOL, purchase } : purchase),
+      }), { params: Promise.resolve({ id: "2" }) });
+    expect((await movement({ kind: "out", qty: 1 }, false)).status).toBe(403);
+    expect((await movement({ kind: "in", qty: 1, unitCost: "2", supplierPartyId: 4 }, true)).status).toBe(403);
+    expect(state.purchase).not.toHaveBeenCalled();
+    expect((await movement({ kind: "in", qty: 1, unitCost: "2" }, true)).status).toBe(201);
+    expect(state.movement).not.toHaveBeenCalled();
+    expect(state.purchase).toHaveBeenCalledWith(expect.objectContaining({
+      itemId: 2, input: expect.objectContaining({ kind: "in", supplierPartyId: null }),
+    }));
   });
 
   it("applies the activation grant only to activation, using the locked current service", async () => {

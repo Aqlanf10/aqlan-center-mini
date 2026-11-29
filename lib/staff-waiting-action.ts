@@ -22,6 +22,8 @@ export function writePatientWaitingAction(
       );
       if (entry.rows[0]?.patient_id !== patientId) return NextResponse.json({ message: "الانتظار غير موجود." }, { status: 404 });
     }
+    const patient = await client.query("SELECT id FROM patients WHERE id = $1 FOR SHARE", [patientId]);
+    if (!patient.rows.length) return NextResponse.json({ message: "ملف المريض غير موجود." }, { status: 404 });
     if (!await inStaffPatientScope(session, patientId, client)) return waitingForbidden();
     return work(client);
   });
