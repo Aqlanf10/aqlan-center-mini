@@ -1,5 +1,6 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { authedGet, authedMutation, harness } from "./_server";
+import { nearbyBookingWarning } from "@/lib/nearby-booking-request";
 
 /**
  * حراسةُ الموارد التشغيلية على HTTP الحقيقي.
@@ -16,18 +17,22 @@ let h: Awaited<ReturnType<typeof harness>>;
 
 beforeAll(async () => { h = await harness(); }, 240_000);
 
-/** موعدٌ حقيقيّ للمريض ب — يُنشأ بجلسةٍ تملكه، فالرقم صالحٌ وموجود. */
-async function appointmentForB(time: string): Promise<number> {
-  const response = await authedMutation(
+/** Reception intentionally creates separate appointments to exercise each resource check. */
+async function createAppointment(patientId: number, date: string, time: string): Promise<number> {
+  const book = (nearbyAppointmentConfirmation?: string) => authedMutation(
     "/api/appointments", h.sessions.reception, "POST",
-    JSON.stringify({
-      patientId: h.seeded.patientBId,
-      date: "2026-08-11", time, durationMinutes: 30, appointmentType: "consultation",
-    }),
+    JSON.stringify({ patientId, date, time, durationMinutes: 30, appointmentType: "consultation", nearbyAppointmentConfirmation }),
   );
-  const body = await response.json().catch(() => null);
-  expect(typeof body?.id, "تعذّر تهيئة موعد المريض ب").toBe("number");
-  return body.id as number;
+  let response = await book();
+  if (response.status === 409) {
+    const warning = nearbyBookingWarning(await response.json());
+    if (!warning?.nearbyAppointments.length) throw new Error("Expected a nearby appointment for the reception fixture");
+    response = await book(warning.confirmationToken);
+  }
+  const body = await response.json();
+  expect(response.status, body.message).toBe(201);
+  expect(body.id).toEqual(expect.any(Number));
+  return body.id;
 }
 
 /** Read the same bounded displayed context as the manual reminder control. */
@@ -53,7 +58,7 @@ describe("مواعيد مريضٍ لا يملكه الطبيب", () => {
 
   actions.forEach(({ action, label }, index) => {
     it(`الطبيب أ لا ينفّذ «${label}» على موعد مريض الطبيب ب`, async () => {
-      const id = await appointmentForB(`${String(9 + index).padStart(2, "0")}:00`);
+      const id = await createAppointment(h.seeded.patientBId, "2026-08-11", `${String(9 + index).padStart(2, "0")}:00`);
       const response = await authedMutation(
         `/api/appointments/${id}`, h.sessions.doctorA, "PATCH",
         JSON.stringify({ action, reason: "محاولة عبر الحدود",
@@ -73,7 +78,7 @@ describe("مواعيد مريضٍ لا يملكه الطبيب", () => {
      صحيحٍ تمامًا: لو ردّ ٤٠٤ بسبب تحقّقٍ من الجسد لا بسبب الحارس، لَما أثبت شيئًا.
      والردّ يأتي قبل قراءة الجسد أصلًا — الحارس فوق المسار لا داخل فرعٍ منه. */
   it("والطبيب أ لا ينقل موعد مريض الطبيب ب — حتى بجسدِ نقلٍ صحيح", async () => {
-    const id = await appointmentForB("16:00");
+    const id = await createAppointment(h.seeded.patientBId, "2026-08-11", "16:00");
     const response = await authedMutation(
       `/api/appointments/${id}`, h.sessions.doctorA, "PATCH",
       JSON.stringify({
@@ -95,25 +100,16 @@ describe("مواعيد مريضٍ لا يملكه الطبيب", () => {
   });
 
   it("والطبيب أ ينفّذ على موعد مريضه — السلوك المشروع لا يُكسر", async () => {
-    const created = await authedMutation(
-      "/api/appointments", h.sessions.reception, "POST",
-      JSON.stringify({
-        patientId: h.seeded.patientAId,
-        date: "2026-08-12", time: "09:00", durationMinutes: 30, appointmentType: "consultation",
-      }),
-    );
-    const body = await created.json().catch(() => null);
-    expect(typeof body?.id).toBe("number");
-
+    const id = await createAppointment(h.seeded.patientAId, "2026-08-12", "09:00");
     const response = await authedMutation(
-      `/api/appointments/${body.id}`, h.sessions.doctorA, "PATCH",
-      JSON.stringify({ action: "reminded", snapshot: await reminderSnapshotFor(body.id, "2026-08-12") }),
+      `/api/appointments/${id}`, h.sessions.doctorA, "PATCH",
+      JSON.stringify({ action: "reminded", snapshot: await reminderSnapshotFor(id, "2026-08-12") }),
     );
     expect(response.status).toBe(200);
   });
 
   it("وحذفُ موعدٍ لمريضٍ لا يملكه المدير مسموح — الحارس لا يكسر صلاحية أعلى", async () => {
-    const id = await appointmentForB("15:00");
+    const id = await createAppointment(h.seeded.patientBId, "2026-08-11", "15:00");
     const response = await authedMutation(
       `/api/appointments/${id}`, h.sessions.admin, "DELETE",
       JSON.stringify({ reason: "تنظيف اختبار" }),
