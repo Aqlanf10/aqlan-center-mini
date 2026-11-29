@@ -183,7 +183,17 @@ it("keeps a mobile RTL draft, requires its read dependency and gives a cashier a
   expect(geometry.bodyWidth).toBeLessThanOrEqual(geometry.viewport + 1);
   await save(page, cashier.id);
   await status(await operator.request.get("/api/inventory"), 200);
-  await status(await createItem(), 201);
+  const inventory = await operator.newPage();
+  await inventory.goto("/inventory");
+  const add = inventory.getByRole("button", {name:/إضافة مادة جديدة للمخزن/});
+  await add.click();
+  const itemName = `QA-${randomUUID()}`;
+  await inventory.getByLabel(/اسم المادة أو البند/).fill(itemName);
+  const posted = inventory.waitForResponse(r => new URL(r.url()).pathname === "/api/inventory" && r.request().method() === "POST");
+  await inventory.getByRole("button", {name:"حفظ البند في المخزن"}).click();
+  const stored = await posted;
+  expect(stored.status()).toBe(201);
+  expect(await stored.json()).toMatchObject({name:itemName});
   await status(await operator.request.get("/api/inventory/value"), 403);
   await status(await invoice(operator), 403);
   await change(cashier.id, {[inventoryCreate]:false});
