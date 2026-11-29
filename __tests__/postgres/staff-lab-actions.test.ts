@@ -8,7 +8,7 @@ assertRealPostgresUrl();
 stubPostgresEnv();
 const db = await import("../../lib/db");
 const { sessionCredentialVersion } = await import("../../lib/auth");
-const { POST } = await import("../../app/api/lab/route");
+const { GET, POST } = await import("../../app/api/lab/route");
 const { PATCH } = await import("../../app/api/lab/[id]/route");
 const { labOrderGrants: grants } = await import("../../lib/staff-access-lab");
 let patientId: number, visitId: number, other: number;
@@ -107,4 +107,58 @@ it("creates and tracks only today's patient with a minimal receipt, preserves pr
   expect(result.rows[0]).toEqual({ status: "cancelled", payable_id: null });
   await policy({ ...all, [grants.create]: false });
   expect((await make()).status).toBe(403);
+});
+
+it("looks up only the amount of a single in-scope order and enforces a live cost revocation", async () => {
+  const { rows } = await db.getPool().query<{ id: number }>(
+    `INSERT INTO lab_orders(patient_id,lab_name,work_type,due_date,cost_minor,cost_currency)
+     VALUES ($1,'private lab','private work',CURRENT_DATE,1975,'USD'),
+            ($2,'other lab','other work',CURRENT_DATE,2000,'SAR') RETURNING id`, [patientId, other],
+  );
+  const read = (query: string) => GET(new Request("http://localhost/api/lab?" + query));
+  const cost = (id: number) => read("view=order-cost&id=" + id);
+  await policy({});
+  expect((await cost(rows[0].id)).status).toBe(403);
+  await policy({ [grants.cost]: true });
+  const permitted = await cost(rows[0].id);
+  expect(permitted.status).toBe(200);
+  expect(permitted.headers.get("cache-control")).toContain("no-store");
+  expect(await permitted.json()).toEqual({ costMinor: 1975, costCurrency: "USD" });
+  expect((await cost(rows[1].id)).status).toBe(404);
+  expect((await cost(2147483647)).status).toBe(404);
+  for (const query of ["summary=1", "patientId=" + patientId]) expect((await read(query)).status).toBe(403);
+  for (const query of ["view=order-cost", "view=order-cost&id=0", "view=order-cost&id=2147483648", "view=order-cost&id=1&id=2"]) {
+    expect((await read(query)).status).toBe(400);
+  }
+  expect((await patch(rows[0].id, { operation: "date", dueDate: "2027-07-02" })).status).toBe(403);
+  await policy({ [grants.cost]: false });
+  expect((await cost(rows[0].id)).status).toBe(403);
+});
+
+it("an administrator's explicit cost denial withholds accounting and settlement events while retaining clinical history", async () => {
+  const pool = db.getPool();
+  const { rows: [account] } = await pool.query(
+    "INSERT INTO users(username,role,password_hash,display_name) VALUES ('lab-test-clinic-admin','admin','test-hash','إدارة اختبار') RETURNING id, username",
+  );
+  const { rows: [order] } = await pool.query(
+    "INSERT INTO lab_orders(patient_id,lab_name,work_type,due_date) VALUES ($1,'private lab','private work',CURRENT_DATE) RETURNING id", [patientId],
+  );
+  await pool.query(`INSERT INTO lab_order_tracking(lab_order_id, action, actor, notes) VALUES
+    ($1,'status_change','fixture','clinical'),($1,'accounting_posted','fixture','ledger'),
+    ($1,'financial_settlement','fixture','voucher')`, [order.id]);
+  const assistant = actor;
+  try {
+    actor = { ...actor, userId: account.id, username: account.username, role: "admin", staffAccessOverrides: {} };
+    const base = "/api/lab/" + order.id;
+    const history = () => PATCH(req("PATCH", base, { action: "events" }), { params: Promise.resolve({ id: String(order.id) }) });
+    const visible = await history();
+    expect(visible.status).toBe(200);
+    expect((await visible.json()).events).toHaveLength(3);
+    await policy({ [grants.cost]: false });
+    actor.staffAccessOverrides = { [grants.cost]: false };
+    const hidden = await history();
+    expect(hidden.status).toBe(200);
+    expect((await hidden.json()).events.map((event: { action: string }) => event.action)).toEqual(["status_change"]);
+    expect((await GET(new Request("http://localhost/api/lab?view=order-cost&id=" + order.id))).status).toBe(403);
+  } finally { actor = assistant; }
 });

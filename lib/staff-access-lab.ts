@@ -1,15 +1,33 @@
-import type { StaffAccessAction } from "./staff-access-types";
+import { staffActionVisible, type StaffAccessAction, type StaffAccessOverrides } from "./staff-access-types";
+import type { DoctorPermissions } from "./doctor-permissions";
 import type { LabOrder } from "./lab";
 
 export const labOperationsRole = (role: string | null | undefined) =>
   role === "admin" || role === "reception" || role === "doctor";
 export const labOrderGrants = {
+  cost: "lab.orders.view-cost",
   create: "lab.orders.create",
   track: "lab.orders.track",
   pending: "lab.orders.cancel-pending",
   dispatched: "lab.orders.cancel-sent",
 } as const;
+export function legacyLabOrderCost(role: string | undefined, permissions?: DoctorPermissions | null) {
+  return role === "admin" || (role === "doctor" && permissions?.canViewCostPrices === true);
+}
+
+/** The released clinical board pairs costs with accounting detail. A new lookup
+ * grant reveals only a single order amount through its own projection. */
+export function labBoardCostVisible(session: { role: string; staffAccessOverrides?: StaffAccessOverrides }, permissions?: DoctorPermissions | null) {
+  return legacyLabOrderCost(session.role, permissions) && staffActionVisible(session, labOrderGrants.cost, true);
+}
+
 export const labStaffActions: readonly StaffAccessAction[] = [
+  {
+    key: labOrderGrants.cost,
+    label: "عرض تكلفة أمر مختبر محدد",
+    scope: "المبلغ والعملة لأمر برقم محدد ضمن نطاق المريض. يحتفظ المصرح له أصلاً بتفاصيل حساب الأمر في لوحة المختبر.",
+    legacy: legacyLabOrderCost,
+  },
   {
     key: labOrderGrants.create,
     label: "إنشاء طلب مختبر",
@@ -39,7 +57,7 @@ export const labStaffActions: readonly StaffAccessAction[] = [
   module: "المختبر",
   page: "/lab",
   allowDelegation: false,
-  eligibleRoles: ["admin", "doctor", "reception", "assistant"],
+  eligibleRoles: action.key === labOrderGrants.cost ? undefined : ["admin", "doctor", "reception", "assistant"],
 }));
 
 export const labPrintGrant = "lab.dispatch.print";

@@ -1,4 +1,4 @@
-import { labOperationsRole, labOrderGrants, labTrackingReceipt } from "@/lib/staff-access-lab";
+import { labBoardCostVisible, labOperationsRole, labOrderGrants, labTrackingReceipt } from "@/lib/staff-access-lab";
 import { staffActionAllowed } from "@/lib/staff-action-access";
 import { NextResponse } from "next/server";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
@@ -6,7 +6,7 @@ import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
 import { createLabOrder, findUserByUsername, getSettings, labCounts, listLabNames, listLabOrders, listLabServices, listParties, recordAudit } from "@/lib/db";
 import { clinicalLabOrder, DEFAULT_LAB_DAYS, PENDING_LAB_NAME, labToothInputProblem, parseLabTeeth } from "@/lib/lab";
 import { LabOrderPricingConflict } from "@/lib/lab-order-pricing";
-import { canDoctorViewCostPrices } from "@/lib/doctor-permissions";
+import { lookupLabOrderCost } from "@/lib/lab-order-cost-lookup";
 import { isCurrency, parseAmount, type Currency, CLINIC_BASE_CURRENCY } from "@/lib/money";
 import { toWhatsAppNumber } from "@/lib/reminders";
 import { rateFromSettings } from "@/lib/settings";
@@ -26,6 +26,7 @@ export async function GET(request: Request) {
   const session = await requireSession();
   if (!session) return denied();
   const url = new URL(request.url);
+  if (url.searchParams.getAll("view").includes("order-cost")) return lookupLabOrderCost(session, url.searchParams);
   const summaryOnly = url.searchParams.get("summary") === "1";
   const patientIdRaw = url.searchParams.get("patientId");
   const patientId = patientIdRaw ? Number(patientIdRaw) : null;
@@ -49,7 +50,7 @@ export async function GET(request: Request) {
   }
   const scopeDoctorPartyId = ownScope ? doctor?.partyId ?? undefined : undefined;
   const filters = { ...(scopeDoctorPartyId ? { scopeDoctorPartyId } : {}), ...(patientFilter === null ? {} : { patientId: patientFilter }) };
-  const showCosts = session.role === "admin" || (session.role === "doctor" && canDoctorViewCostPrices(doctor?.permissions));
+  const showCosts = labBoardCostVisible(session, doctor?.permissions);
   try {
     if (summaryOnly) {
       return NextResponse.json(scopeDoctorPartyId ? await labCounts(undefined, scopeDoctorPartyId) : await labCounts());
@@ -328,7 +329,8 @@ export async function POST(request: Request) {
       actor: session.username, actorRole: session.role,
     });
     if (!await staffActionAllowed(session,"clinical.lab.view",true)) return NextResponse.json(labTrackingReceipt(created),{status:201});
-    const costs = session.role === "admin" || (session.role === "doctor" && canDoctorViewCostPrices((await findUserByUsername(session.username))?.permissions));
+    const reader = session.role === "doctor" ? await findUserByUsername(session.username) : null;
+    const costs = labBoardCostVisible(session, reader?.permissions);
     return NextResponse.json(costs ? created : clinicalLabOrder(created), { status: 201 });
 
   } catch (error) {

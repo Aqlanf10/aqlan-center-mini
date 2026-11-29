@@ -1,10 +1,11 @@
 "use client";
 
+import { LabOrderCostForm } from "@/components/LabOrderCostForm";
 import { LAB_STATUS_LABEL } from "@/lib/lab";
 import { useRef, useState } from "react";
 import { PageHeader, ActionButton } from "@/components/PageHeader";
 import { useSession } from "@/components/SessionProvider";
-import { labOperationsRole, labOrderGrants, labPrintGrant } from "@/lib/staff-access-lab";
+import { labOperationsRole, labOrderGrants, labPrintGrant, legacyLabOrderCost } from "@/lib/staff-access-lab";
 import { staffActionVisible } from "@/lib/staff-access-types";
 
 const options = [
@@ -37,11 +38,15 @@ export function LabOperationalDesk() {
   const lock = useRef(false);
   const canPrint = staffActionVisible(session, labPrintGrant, session?.role === "admin" || session?.role === "doctor");
   const printControl = canPrint && <LabDispatchPrintForm />;
+  const canViewCost = staffActionVisible(session, labOrderGrants.cost, legacyLabOrderCost(session?.role, session?.permissions));
+  const costControl = canViewCost && <LabOrderCostForm />;
   if (!selected)
     return (
       <main dir="rtl" className="p-4">
         <PageHeader title="متابعة أوامر المختبر" />
-        {printControl || <p>لا توجد إجراءات مختبر متاحة لهذا الحساب.</p>}
+        {printControl}
+        {costControl}
+        {!canViewCost && !canPrint && <p>لا توجد إجراءات مختبر متاحة لهذا الحساب.</p>}
       </main>
     );
   const operation = selected.operation;
@@ -213,6 +218,7 @@ export function LabOperationalDesk() {
         )}
       </section>
       {printControl}
+      {costControl}
     </main>
   );
 }

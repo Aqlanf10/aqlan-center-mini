@@ -12,6 +12,13 @@ describe("operational lab page for a newly authorized clinical assistant",()=>{
     expect(html).toContain("تحديث حالة الطلب");expect(html).toContain("تعديل موعد التسليم");expect(html).toContain("رقم طلب المختبر");
     expect(html).not.toContain("إنشاء طلب غير مرسل");expect(html).not.toContain("إلغاء إرسالية قائمة");expect(html).not.toContain("تكلفة");
   });
+  it("offers the exact-order lookup for a cost-only user", () => {
+    const html = render({ "lab.orders.view-cost": true });
+    expect(html).toContain("عرض تكلفة الطلب");
+    expect(html).not.toContain("تحديث حالة الطلب");
+    expect(html).not.toContain("طباعة إرسالية المختبر");
+    expect(html).not.toContain("لا توجد إجراءات مختبر");
+  });
   it("renders no executable control when the actor lacks an operation",()=>{
     const html=render({});expect(html).toContain("لا توجد إجراءات مختبر");expect(html).not.toContain("<form");
   });

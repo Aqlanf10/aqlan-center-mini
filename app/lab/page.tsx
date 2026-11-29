@@ -1,7 +1,8 @@
 "use client";
 
+import { LabOrderCostForm } from "@/components/LabOrderCostForm";
 import { LabOperationalDesk } from "@/components/LabOperationalDesk";
-import { labOperationsRole, labOrderGrants } from "@/lib/staff-access-lab";
+import { labBoardCostVisible, labOperationsRole, labOrderGrants, legacyLabOrderCost } from "@/lib/staff-access-lab";
 import { staffActionVisible } from "@/lib/staff-access-types";
 import { LabOrderClinicalEditor } from "@/components/LabOrderClinicalEditor";
 import { LabOrderShadeEditor } from "@/components/LabOrderShadeEditor";
@@ -80,13 +81,14 @@ const FILTERS: LabFilter[] = ["pending", "late", "outstanding", "unposted", "rec
 
 export default function LabPage() {
   const session = useSession();
-  if (!labOperationsRole(session?.role) || !staffActionVisible(session,"clinical.lab.view",true)) return <LabOperationalDesk />;
-  return <LabBoard />;
+  if (!labOperationsRole(session?.role) || !staffActionVisible(session,"clinical.lab.view",true)) return <LabOperationalDesk key={session?.username} />;
+  return <LabBoard key={session?.username + ":" + (session && labBoardCostVisible(session, session.permissions))} />;
 }
 function LabBoard() {
   const clinicName = useClinicName();
   const session = useSession();
   const admin = isAdmin(session?.role);
+  const showCostLookup = staffActionVisible(session, labOrderGrants.cost, legacyLabOrderCost(session?.role, session?.permissions));
   const mayCreate = staffActionVisible(session,labOrderGrants.create,true);
   const mayTrack = staffActionVisible(session,labOrderGrants.track,true);
   const mayCancelPending = staffActionVisible(session,labOrderGrants.pending,true);
@@ -545,6 +547,7 @@ function LabBoard() {
           ) : null}
         </div>
       </PageHeader>
+      {showCostLookup && <LabOrderCostForm />}
 
       {/* ملخص إحصاءات أعمال المختبر */}
       <section className="mb-4 grid grid-cols-3 gap-2" aria-label="ملخص المختبر">

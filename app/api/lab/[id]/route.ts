@@ -1,4 +1,4 @@
-import { labOperationsRole, labOrderGrants, labTrackingReceipt } from "@/lib/staff-access-lab";
+import { labBoardCostVisible, labOperationsRole, labOrderGrants, labTrackingReceipt } from "@/lib/staff-access-lab";
 import { staffActionAllowed } from "@/lib/staff-action-access";
 import { validAppointmentDate } from "@/lib/patient-appointments-contract";
 import { canAccessPatient } from "@/lib/patient-access";
@@ -115,7 +115,8 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
     }
     const orderResponse = async (order: LabOrder) => {
       if (!await staffActionAllowed(session,"clinical.lab.view",labOperationsRole(session.role))) return NextResponse.json(labTrackingReceipt(order));
-      const costs = session.role === "admin" || (session.role === "doctor" && (await findUserByUsername(session.username))?.permissions?.canViewCostPrices === true);
+      const reader = session.role === "doctor" ? await findUserByUsername(session.username) : null;
+      const costs = labBoardCostVisible(session, reader?.permissions);
       return NextResponse.json(costs ? order : clinicalLabOrder(order));
     };
     if (source.action === "update_clinical") {
@@ -160,7 +161,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
       const admin = session.role === "admin";
       const permissions = admin ? null : (await findUserByUsername(session.username))?.permissions;
       const events = visibleLabOrderEvents(await labOrderEvents(id), {
-        costs: admin || permissions?.canViewCostPrices === true,
+        costs: labBoardCostVisible(session, permissions),
         expenses: admin || permissions?.canViewExpenses === true,
         allPatients: admin || permissions?.canViewAllPatients === true,
       });

@@ -27,6 +27,20 @@ beforeEach(() => {
 });
 
 describe("patient lab GET canonical query boundary", () => {
+  it.each([
+    ["admin", false, false], ["doctor", false, true], ["doctor", true, false], ["reception", true, false],
+  ])("does not expand or retain board accounting fields for %s with override %s and legacy flag %s", async (role, cost, legacy) => {
+    boundary.requireSession.mockResolvedValue({ username: "synthetic", role, staffAccessOverrides: { "lab.orders.view-cost": cost } });
+    boundary.findUserByUsername.mockResolvedValue({ permissions: { canViewCostPrices: legacy, canViewAllPatients: true } });
+    const response = await GET(request("?patientId=101"));
+    expect(response.status).toBe(200);
+    const { orders: visible } = await response.json();
+    expect(visible).toHaveLength(orders.length);
+    for (const row of visible) {
+      for (const key of ["costMinor", "costCurrency", "baseAmountMinor", "exchangeRate"]) expect(row).not.toHaveProperty(key);
+    }
+  });
+
   it.each(["101", "0101", "101.0", "1.01e2", " 101 "])(
     "passes the existing numeric patient filter %s to the canonical query", async (value) => {
       const response = await GET(request(`?patientId=${encodeURIComponent(value)}`));
