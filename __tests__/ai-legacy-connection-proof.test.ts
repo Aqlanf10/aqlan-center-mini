@@ -46,6 +46,16 @@ describe("legacy AI connection evidence — synthetic transport only", () => {
     expect(params.slice(2)).toEqual([stored.api_key_enc, stored.enabled, stored.provider, stored.base_url, stored.model, stored.saved_revision]);
   });
 
+  it("uses the raw registry provider ID for the saved proof predicate, not the compatibility fallback", async () => {
+    const registryProvider = { ...stored, provider: "openai-test" };
+    m.query.mockReset().mockResolvedValueOnce({ rows: [registryProvider] }).mockImplementationOnce(async (_sql, params) => ({
+      rowCount: params[4] === registryProvider.provider ? 1 : 0, rows: [],
+    }));
+    const result = await testAiConnection({}, "synthetic-admin", "admin", transport);
+    expect(result.ok).toBe(true);
+    expect(m.query.mock.calls[1][1][4]).toBe(registryProvider.provider);
+  });
+
   it("does not report saved connection success if the configuration changed during the test", async () => {
     m.query.mockReset().mockResolvedValueOnce({ rows: [stored] }).mockResolvedValueOnce({ rowCount: 0, rows: [] });
     const result = await testAiConnection({}, "synthetic-admin", "admin", transport);
@@ -67,6 +77,7 @@ describe("legacy AI connection evidence — synthetic transport only", () => {
   it("does not include the internal saved revision in the settings view", async () => {
     const view = toAiSettingsView(await getAiSettings());
     expect(view).not.toHaveProperty("savedRevision");
+    expect(view).not.toHaveProperty("storedProvider");
     expect(view).not.toHaveProperty("apiKeyEnc");
   });
 
