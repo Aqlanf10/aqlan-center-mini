@@ -1,7 +1,7 @@
 import { readJsonBody } from "@/lib/http-body";
 import { requireSession } from "@/lib/session";
 import { refuseStaffAccess } from "@/lib/staff-access-error";
-import { staffAccessTarget, updateStaffAccess } from "@/lib/staff-access-store";
+import { requireStaffAccessEditor, staffAccessTarget, updateStaffAccess } from "@/lib/staff-access-store";
 import { staffJson, staffError } from "../http";
 
 export const dynamic = "force-dynamic";
@@ -9,6 +9,7 @@ type Context = { params: Promise<{ id: string }> };
 async function subject(context: Context) {
   const session = await requireSession();
   if (!session) refuseStaffAccess("session-expired");
+  await requireStaffAccessEditor(session);
   const { id } = await context.params;
   if (!/^[1-9]\d{0,9}$/.test(id) || Number(id) > 2147483647) refuseStaffAccess("missing-target");
   return { session, id: Number(id) };

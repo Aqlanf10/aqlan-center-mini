@@ -29,7 +29,7 @@ export const opsStaffActions: readonly StaffAccessAction[] = [
     page: "/inventory", dependencies: ["inventory.references.view"], legacy: canManageInventory },
   { key: "inventory.purchase-receipts.view", module: "المخزون والمشتريات", label: "عرض سجل المشتريات المستلمة",
     scope: "آخر مئة استلام شراء موثّق مع الكمية والوحدة والتاريخ", page: "/inventory",
-    dependencies: ["inventory.references.view"], legacy: canManageInventory },
+    dependencies: ["inventory.references.view"], legacy: isAdmin },
   { key: "hr.directory.view", module: "الموارد البشرية", label: "عرض دليل الموظفين",
     scope: "أسماء الموظفين النشطين ومسمياتهم وأقسامهم ووجود حساب", page: "/hr/directory", legacy: canAssignTasks },
   { key: "hr.leaves.view", allowDelegation: false, module: "الموارد البشرية", label: "عرض طلبات الإجازات وأرصدتها",

@@ -88,6 +88,32 @@ it("records only an authorized stock receipt, lists its limited fields, and revo
   expect((await receive()).status).toBe(403);
   expect((await receiptList.GET()).status).toBe(200);
   expect((await db.getInventoryItemDetail(item.id))?.item.balance).toBe(2);
+
+  const desk = await purchaseTestSession("receipt-list-test-desk", "reception");
+  principal.current = desk;
+  const receiptAction = "inventory.purchase-receipts.view";
+  try {
+    const initial = await policy.staffAccessTarget(owner, desk.userId);
+    expect(initial.defaults[receiptAction]).toBe(false);
+    expect(initial.grants["inventory.references.view"]).toBe(true);
+    expect((await receiptList.GET()).status).toBe(403);
+    const granted = await policy.updateStaffAccess(owner, desk.userId, {
+      expectedRevision: initial.revision, grants: { [receiptAction]: true },
+    });
+    const allowed = await receiptList.GET();
+    expect(allowed.status).toBe(200);
+    expect(await allowed.json()).toEqual({ receipts });
+    await policy.updateStaffAccess(owner, desk.userId, {
+      expectedRevision: granted.revision, grants: { [receiptAction]: null },
+    });
+    expect((await receiptList.GET()).status).toBe(403);
+    const itemDetail = await import("../../app/api/inventory/[id]/route");
+    const detail = await itemDetail.GET(new Request("http://localhost/unit"), context(item.id));
+    expect(detail.status).toBe(200);
+    expect((await detail.json()).movements).toContainEqual(expect.objectContaining({ id: result.movementId }));
+  } finally {
+    principal.current = employee;
+  }
 });
 
 it("separates waiting creation, preference and closure on a real patient", async () => {

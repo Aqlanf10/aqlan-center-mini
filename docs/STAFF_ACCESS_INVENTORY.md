@@ -82,7 +82,7 @@ These are the individual control keys. “Patient projection” means `GET /api/
 | `inventory.items.edit` | `/inventory` | PATCH /api/inventory/[id], descriptive fields | 200 |
 | `inventory.items.set-active` | `/inventory` | PATCH /api/inventory/[id], isActive | 200 |
 | `inventory.purchases.record` | `/inventory` | POST /api/inventory/[id]/movements, keyed purchase only. Supplier payable keeps the existing front-desk gate. | 201 matching receipt, including replay |
-| `inventory.purchase-receipts.view` | `/inventory` | GET /api/inventory/purchase-receipts, last 100 committed keyed stock receipts | 200 |
+| `inventory.purchase-receipts.view` | `/inventory` | GET /api/inventory/purchase-receipts, last 100 committed keyed stock receipts. Admins inherit this cross-item view. Reception and other staff require an individual grant. | 200 |
 | `hr.directory.view` | `/hr/directory` | GET /api/hr/directory, restricted active staff picker | 200 |
 | `hr.leaves.view` | `/hr/leaves` | GET /api/hr/leaves, /api/hr/leaves/[id], /api/hr/leaves/balances, existing employee scope | 200 |
 | `hr.leaves.request` | `/hr/leaves` | POST /api/hr/leaves, new request within employee scope | 201 |

@@ -216,6 +216,15 @@ it("protects the owner through both staff interfaces and bounds a delegated edit
   const admin = await fixture.addStaff("admin", "legacy-admin", "مدير تجريبي");
   const subordinate = await fixture.signIn(browser, manager.username);
   const nonOwnerAdmin = await fixture.signIn(browser, admin.username);
+  const invalidTarget = "/api/staff-access/0";
+  await status(await nonOwnerAdmin.request.get(invalidTarget), 403);
+  await status(await nonOwnerAdmin.request.patch(invalidTarget, { headers: { Origin: fixture.origin }, data: {} }), 403);
+  await status(await owner.request.get(invalidTarget), 404);
+  const invalidEdit = (account: BrowserContext) => account.request.patch(`/api/staff-access/${target.id}`, {
+    headers: { Origin: fixture.origin }, data: {},
+  });
+  await status(await invalidEdit(nonOwnerAdmin), 403);
+  await status(await invalidEdit(owner), 422);
   const ownerProfile = await profile(fixture.owner.id);
   expect(ownerProfile).toMatchObject({isOwner: true, editable: false});
   await status(await patch(owner, fixture.owner.id, ownerProfile.revision, {[issueInvoice]:false}), 403);
@@ -225,6 +234,7 @@ it("protects the owner through both staff interfaces and bounds a delegated edit
   await status(changedOwner, 403);
   expect(await profile(fixture.owner.id)).toEqual(ownerProfile);
   await change(manager.id, {[inventoryView]:true}, [inventoryView]);
+  await status(await invalidEdit(subordinate), 422);
   const before = await profile(target.id, subordinate);
   await status(await patch(subordinate, target.id, before.revision, {[inventoryCreate]:true}), 403);
   await status(await patch(subordinate, target.id, before.revision, {[inventoryView]:true}, [inventoryView]), 403);

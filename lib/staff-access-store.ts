@@ -237,6 +237,9 @@ function requireEditor(actor: Editor) {
   if (!actor.verified) refuseStaffAccess("owner-unverified");
   if (!actor.isOwner && !actor.bounds.length) refuseStaffAccess("forbidden");
 }
+export async function requireStaffAccessEditor(session: SessionPayload) {
+  requireEditor(await editor(getPool(), session, false));
+}
 export async function staffAccessAvailability(session: SessionPayload) {
   const actor = await editor(getPool(), session, false);
   return { available: actor.isOwner || actor.bounds.length > 0, ownerVerified: actor.verified, isOwner: actor.isOwner };

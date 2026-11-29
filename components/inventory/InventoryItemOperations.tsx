@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { useSession } from "@/components/SessionProvider";
-import { canManageInventory } from "@/lib/roles";
+import { canManageInventory, isAdmin } from "@/lib/roles";
 import { staffActionVisible } from "@/lib/staff-access-types";
 import { useDurablePurchaseAttempt } from "./useDurablePurchaseAttempt";
 import { CLINIC_BASE_CURRENCY } from "@/lib/money";
@@ -78,7 +78,7 @@ export function InventoryItemOperations({ items, reload }: { items: Item[]; relo
   const canEdit = staffActionVisible(session, "inventory.items.edit", legacy);
   const canToggle = staffActionVisible(session, "inventory.items.set-active", legacy);
   const canReceiveHere = !legacy && staffActionVisible(session, "inventory.purchases.record", false);
-  const canRead = staffActionVisible(session, "inventory.purchase-receipts.view", legacy);
+  const canRead = staffActionVisible(session, "inventory.purchase-receipts.view", isAdmin(session?.role));
   const [selected, setSelected] = useState("");
   const [receipts, setReceipts] = useState<Receipt[] | null>(null);
   const [readError, setReadError] = useState("");
