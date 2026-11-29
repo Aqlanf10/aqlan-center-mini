@@ -82,6 +82,7 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
     if (item.href === "/inventory" && session?.staffAccessOverrides?.["inventory.references.view"] !== undefined) {
       return session.staffAccessOverrides["inventory.references.view"];
     }
+    if (item.href === "/lab" && hasStaffRouteGrant(session?.staffAccessOverrides, item.href)) return true;
     if (item.href === "/settings" && session?.mayManageStaffAccess) return true;
     if (restricted && !pageVisibleToRole(session?.role, item.href)) return false;
     if (item.needs === "settings") return roleCan(session?.role, "settings.view");

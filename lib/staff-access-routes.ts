@@ -1,8 +1,10 @@
 import { sectionActions as clinicSections } from "./staff-access-clinic";
+import { labOrderGrants } from "./staff-access-lab";
 import type { StaffAccessOverrides } from "./staff-access-types";
 
 const receipt = ["finance.receipts.print-own", "finance.receipts.print-others"];
 const reads: Record<string, readonly string[]> = {
+  "/lab": Object.values(labOrderGrants),
   "/staff-clinic": Object.values(clinicSections),
   "/staff/intake": ["patients.create", "appointments.create"],
   "/staff/finance": ["finance.invoices.cancel", "finance.invoices.create", "finance.payments.collect", ...receipt, "finance.patient-ledger.view", "finance.lab-price-list.view"],
@@ -55,6 +57,10 @@ export function staffRouteActions(pathname: string, method: string, query = new 
       return Object.hasOwn(clinicSections, view) ? [clinicSections[view as keyof typeof clinicSections]] : [];
     }
     return Object.hasOwn(reads, path) ? reads[path] : [];
+  }
+  if (query.get("view") === "operations") {
+    if (method === "POST" && path === "/api/lab") return [labOrderGrants.create];
+    if (method === "PATCH" && path === "/api/lab/[id]") return [labOrderGrants.track, labOrderGrants.pending, labOrderGrants.dispatched];
   }
   if (method === "POST") return Object.hasOwn(posts, path) ? posts[path] : [];
   if (method === "PATCH" && path === "/api/invoices/[id]") return ["finance.invoices.cancel"];
