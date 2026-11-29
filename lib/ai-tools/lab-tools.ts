@@ -2,9 +2,9 @@
  * أدوات المعامل والتركيبات السنية (Lab AI Tools)
  */
 
-import { listLabOrders } from "../db";
+import { listLabOrders, findUserByUsername } from "../db";
 import type { LabOrder } from "../lab";
-import type { AiToolContext, ToolExecutionResult, KpiCard, StructuredTable, ActionButton } from "./types";
+import type { AiToolContext, ToolExecutionResult, KpiCard, StructuredTable } from "./types";
 
 /**
  * أداة جلب أوامر وحالات معمل الأسنان المعلقة وقيد الإنجاز
@@ -14,26 +14,37 @@ export async function getLabCases(
   context: AiToolContext,
 ): Promise<ToolExecutionResult> {
   if (!context.isDbConnected) {
-    return {
-      success: true,
-      textSummary: `🦷 **أوامر المعمل:**\n⚠️ خدمة قاعدة البيانات غير متصلة في هذا الوضع التجريبي. عند التشغيل الحي، سيعرض النظام حالات التركيبات وقيد الإنجاز بالمعمل.`,
-      cards: [{ title: "أعمال المعمل", value: "وضع تجريبي", tone: "calm" }],
-      actions: [{ label: "فتح شاشة المعمل", href: "/lab", actionType: "navigate" }],
-    };
+    return { success: false, textSummary: "تعذر التحقق من أعمال المختبر: قاعدة البيانات غير متصلة." };
   }
 
   try {
-    let doctorId = params.doctorId;
-    if (context.role === "doctor" && !context.canViewAllPatients && context.doctorPartyId) {
-      doctorId = context.doctorPartyId;
+    const role = context.role ?? context.userRole;
+    const { userId, username } = context;
+    if ((role !== "admin" && role !== "doctor" && role !== "reception") ||
+        (context.role && context.userRole && context.role !== context.userRole) ||
+        typeof userId !== "number" || !Number.isSafeInteger(userId) || userId <= 0 ||
+        typeof username !== "string" || !username.trim()) {
+      return { success: false, textSummary: "تعذر التحقق من هوية المستخدم." };
     }
-
+    const user = await findUserByUsername(username).catch(() => null);
+    if (!user || !user.isActive || user.id !== userId || user.role !== role) {
+      return { success: false, textSummary: "تعذر التحقق من هوية المستخدم." };
+    }
+    const restricted = role === "doctor" && user.permissions?.canViewAllPatients !== true;
+    const partyId = user.partyId;
+    if (restricted && (typeof partyId !== "number" || !Number.isSafeInteger(partyId) || partyId <= 0)) {
+      return { success: false, textSummary: "تعذر التحقق من نطاق الطبيب." };
+    }
     const orders: LabOrder[] = await listLabOrders({
       status: params.status || "active",
-      doctorId,
+      doctorId: params.doctorId,
+      ...(restricted && typeof partyId === "number" ? { scopeDoctorPartyId: partyId } : {}),
       limit: 30,
-    }).catch(() => []);
+    });
 
+    // Operational summary only: never forward raw financial or clinical records
+    // to the assistant, even for an admin. Detailed records stay in the lab UI.
+    const desk = role === "reception";
     const statusMap: Record<string, string> = {
       needed: "مطلوبة 📝",
       sent: "أُرسلت للمعمل 🚚",
@@ -59,15 +70,15 @@ export async function getLabCases(
       return {
         success: true,
         textSummary: `🦷 **أعمال وطلبات المعمل:**\nلا توجد أي طلبات معملية مفتوحة أو معلقة حالياً${
-          context.role === "doctor" ? " في عيادتك" : " في المركز"
+          role === "doctor" ? " في عيادتك" : " في المركز"
         }.`,
         cards,
         actions: [{ label: "طلب معمل جديد", href: "/lab", actionType: "navigate" }],
       };
     }
 
-    const headers = ["المريض", "العمل / التركيبة", "المعمل", "اللون (Shade)", "تاريخ التسليم", "الحالة"];
-    const rows = orders.slice(0, 10).map((o) => [
+    const headers = desk ? ["المريض", "المعمل", "تاريخ التسليم", "الحالة"] : ["المريض", "العمل / التركيبة", "المعمل", "اللون (Shade)", "تاريخ التسليم", "الحالة"];
+    const rows = orders.slice(0, 10).map((o) => desk ? [o.patientName, o.labName || "معمل المركز", o.dueDate || "—", statusMap[o.status] || o.status] : [
       o.patientName,
       o.serviceName || o.workType,
       o.labName || "معمل المركز",
@@ -83,8 +94,8 @@ export async function getLabCases(
     };
 
     const itemsText = orders.slice(0, 6).map(
-      (o, idx) => `${idx + 1}. **${o.patientName}** — ${o.serviceName || o.workType} (معمل: ${o.labName || "عام"})${
-        o.shade ? ` [لون: ${o.shade}]` : ""
+      (o, idx) => `${idx + 1}. **${o.patientName}** — ${desk ? "" : `${o.serviceName || o.workType} — `}(معمل: ${o.labName || "عام"})${
+        !desk && o.shade ? ` [لون: ${o.shade}]` : ""
       } — تسليم: ${o.dueDate || "غير محدد"} [${statusMap[o.status] || o.status}]`,
     ).join("\n");
 
@@ -101,13 +112,15 @@ ${itemsText}${orders.length > 6 ? `\n... و (${orders.length - 6}) طلبات أ
       cards,
       table,
       actions: [{ label: "شاشة المعمل الكاملة", href: "/lab", actionType: "navigate" }],
-      data: orders,
+      data: orders.slice(0, 10).map((o) => ({
+        patientName: o.patientName, labName: o.labName, dueDate: o.dueDate, status: o.status,
+        ...(!desk ? { work: o.serviceName || o.workType, shade: o.shade } : {}),
+      })),
     };
-  } catch (err) {
+  } catch {
     return {
       success: false,
-      textSummary: `تعذر جلب أوامر المعمل: ${(err as Error).message}`,
-      warnings: [(err as Error).message],
+      textSummary: "تعذر جلب أوامر المعمل. أعد المحاولة لاحقًا.",
     };
   }
 }
