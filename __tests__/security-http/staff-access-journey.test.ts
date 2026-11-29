@@ -1,0 +1,256 @@
+import { randomUUID } from "node:crypto";
+import { mkdir } from "node:fs/promises";
+import { join } from "node:path";
+import { chromium, type APIResponse, type Browser, type BrowserContext, type Page } from "playwright";
+import { afterAll, beforeAll, expect, it } from "vitest";
+import { staffAccessFixture } from "./_staff-access-server";
+
+const issueInvoice = "finance.invoices.create";
+const inventoryView = "inventory.references.view";
+const inventoryCreate = "inventory.items.create";
+let fixture: Awaited<ReturnType<typeof staffAccessFixture>>;
+let browser: Browser, owner: BrowserContext;
+let patientId: number, serviceId: number;
+
+beforeAll(async () => {
+  fixture = await staffAccessFixture();
+  browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE || undefined });
+  owner = await fixture.signIn(browser, fixture.owner.username);
+  const { rows: [patient] } = await fixture.db.query<{id: number}>(
+    "INSERT INTO patients(patient_number, full_name) VALUES($1, 'مريض تجريبي للصلاحيات') RETURNING id", [`QA-${randomUUID()}`]);
+  const { rows: [service] } = await fixture.db.query<{id: number}>(
+    "INSERT INTO services(name, price_minor, is_active, price_configured) VALUES($1, 20000, TRUE, TRUE) RETURNING id", [`QA-${randomUUID()}`]);
+  patientId = patient.id;
+  serviceId = service.id;
+});
+afterAll(async () => { try { await browser?.close(); } finally { await fixture?.close(); } });
+
+async function status(response: APIResponse, expected: number) {
+  expect(response.status(), `${response.url()} returned ${response.status()}`).toBe(expected);
+}
+async function profile(target: number, context = owner) {
+  const response = await context.request.get(`/api/staff-access/${target}`);
+  await status(response, 200);
+  return await response.json() as { revision: string; editable: boolean; isOwner: boolean;
+    grants: Record<string,boolean>; overrides: Record<string,boolean>; delegated: string[] };
+}
+function patch(context: BrowserContext, target: number, expectedRevision: string,
+  grants: Record<string,boolean|null>, delegable?: string[]) {
+  return context.request.patch(`/api/staff-access/${target}`, { headers: { Origin: fixture.origin },
+    data: { expectedRevision, grants, ...(delegable ? {delegable} : {}) } });
+}
+async function change(target: number, grants: Record<string,boolean|null>, delegable?: string[]) {
+  const current = await profile(target);
+  await status(await patch(owner, target, current.revision, grants, delegable), 200);
+}
+function invoice(context: BrowserContext) {
+  return context.request.post("/api/invoices", { headers: { Origin: fixture.origin },
+    data: { patientId, currency: "YER", items: [{ serviceId }], idempotencyKey: randomUUID() } });
+}
+async function openEmployee(page: Page, username: string) {
+  const directory = page.getByRole("region", {name: "دليل الطاقم"});
+  await directory.getByLabel("بحث عن موظف").fill(username);
+  await directory.getByRole("button", {name: new RegExp(username)}).click();
+}
+async function grant(page: Page, key: string) {
+  const row = page.locator(`[data-action="${key}"]`);
+  const group = page.locator("details").filter({has: row});
+  if (await group.getAttribute("open") === null) await group.locator("summary").click();
+  return row.locator("input[data-grant]");
+}
+async function screenshot(page: Page, name: string) {
+  const dir = process.env.STAFF_ACCESS_EVIDENCE_DIR;
+  if (dir) { await mkdir(dir, { recursive: true }); await page.screenshot({path: join(dir, `${name}.png`)}); }
+}
+async function save(page: Page, target: number) {
+  await page.getByRole("button", {name: "مراجعة التغييرات"}).click();
+  const saved = page.waitForResponse(r => new URL(r.url()).pathname === `/api/staff-access/${target}` && r.request().method() === "PATCH");
+  await page.getByRole("dialog").getByRole("button", {name: "تأكيد الحفظ"}).click();
+  expect((await saved).status()).toBe(200);
+  await page.getByRole("dialog").waitFor({state:"hidden"});
+}
+
+it("issues a real invoice only for the selected receptionist, then revokes the original session before its next write", async () => {
+  const desk = await fixture.addStaff("reception", "cash-desk", "موظفة الفوترة التجريبية");
+  const peer = await fixture.addStaff("reception", "peer", "موظف استقبال آخر");
+  const employee = await fixture.signIn(browser, desk.username);
+  const colleague = await fixture.signIn(browser, peer.username);
+  expect((await profile(desk.id)).grants[issueInvoice]).toBe(true);
+  await status(await invoice(employee), 201); // A pre-editor reception account retains its actual role default.
+  await change(desk.id, {[issueInvoice]: false});
+  await change(peer.id, {[issueInvoice]: false});
+  await status(await invoice(employee), 403);
+  const peerBefore = await profile(peer.id);
+  const page = await owner.newPage();
+  await page.goto("/settings");
+  await page.getByRole("link", {name: /الطاقم والصلاحيات/}).click();
+  await openEmployee(page, desk.username);
+  expect(await page.locator("main[dir=rtl]").count()).toBeGreaterThan(0);
+  const box = await grant(page, issueInvoice);
+  expect(await box.isChecked()).toBe(false);
+  await box.check();
+  await page.getByRole("button", {name: "مراجعة التغييرات"}).click();
+  await page.getByRole("dialog").waitFor();
+  await screenshot(page, "desktop-invoice-preview");
+  await status(await invoice(employee), 403); // Reviewing the draft is side-effect free.
+  const response = page.waitForResponse(r => r.url().endsWith(`/api/staff-access/${desk.id}`) && r.request().method() === "PATCH");
+  await page.getByRole("dialog").getByRole("button", {name: "تأكيد الحفظ"}).click();
+  expect((await response).status()).toBe(200);
+  await page.getByRole("dialog").waitFor({state:"hidden"});
+  await status(await invoice(employee), 201);
+  await status(await invoice(colleague), 403);
+  expect(await profile(peer.id)).toEqual(peerBefore);
+  const forbiddenPaths = ["/api/reports?report=daily", `/api/patients/${patientId}/documents`, "/api/export?table=invoices"];
+  for (const path of forbiddenPaths) {
+    const denied = await employee.request.get(path);
+    await status(denied, 403);
+    expect(Object.keys(await denied.json())).toContain("message");
+    expect(denied.headers()["content-disposition"]).toBeUndefined();
+  }
+  const printed = await employee.request.get("/print/report?report=daily", {maxRedirects:0});
+  await status(printed, 404);
+  const rows = () => fixture.db.query<{count: number}>(
+    "SELECT count(*)::int AS count FROM invoices WHERE patient_id=$1 AND created_by=$2", [patientId, desk.username]);
+  const before = (await rows()).rows[0].count;
+  expect(before).toBe(2);
+  await change(desk.id, {[issueInvoice]: false});
+  await status(await invoice(employee), 403);
+  expect((await rows()).rows[0].count).toBe(before);
+  await change(desk.id, {[issueInvoice]: null});
+  expect((await profile(desk.id)).grants[issueInvoice]).toBe(true);
+  await status(await invoice(employee), 201);
+});
+
+it("keeps a mobile RTL draft, requires its read dependency and gives a cashier a separate inventory action", async () => {
+  const cashier = await fixture.addStaff("cashier", "inventory", "أمين مخزون تجريبي");
+  const operator = await fixture.signIn(browser, cashier.username);
+  const createItem = () => operator.request.post("/api/inventory", {headers:{Origin:fixture.origin},
+    data:{name:`QA-${randomUUID()}`, category:"other", unit:"وحدة", minLevel:0}});
+  await status(await createItem(), 403);
+  const mobile = await fixture.signIn(browser, fixture.owner.username, 390);
+  const page = await mobile.newPage();
+  await page.goto("/staff-access");
+  await openEmployee(page, cashier.username);
+  const create = await grant(page, inventoryCreate);
+  await create.check();
+  const review = page.getByRole("button", {name:"مراجعة التغييرات"});
+  expect(await review.isEnabled()).toBe(false);
+  await page.getByRole("region", {name:"محرّر الصلاحيات"}).getByRole("alert").first().waitFor();
+  await screenshot(page, "mobile-dependency");
+  await openEmployee(page, fixture.owner.username);
+  const unsaved = page.getByRole("dialog", {name:"تغييرات غير محفوظة"});
+  await unsaved.getByRole("button", {name:"متابعة التعديل"}).click();
+  expect(await create.isChecked()).toBe(true);
+  await (await grant(page, inventoryView)).check();
+  expect(await review.isEnabled()).toBe(true);
+  const geometry = await page.evaluate(() => ({
+    bodyWidth: document.documentElement.scrollWidth, viewport: innerWidth,
+    direction: getComputedStyle(document.querySelector('main[dir=rtl]')!).direction,
+  }));
+  expect(geometry.direction).toBe("rtl");
+  expect(geometry.bodyWidth).toBeLessThanOrEqual(geometry.viewport + 1);
+  await save(page, cashier.id);
+  await status(await operator.request.get("/api/inventory"), 200);
+  await status(await createItem(), 201);
+  await status(await operator.request.get("/api/inventory/value"), 403);
+  await status(await invoice(operator), 403);
+  await change(cashier.id, {[inventoryCreate]:false});
+  await status(await createItem(), 403);
+  await status(await operator.request.get("/api/inventory"), 200);
+});
+
+it("protects the owner through both staff interfaces and bounds a delegated editor", async () => {
+  const manager = await fixture.addStaff("cashier", "delegate", "مشرف مواد تجريبي");
+  const target = await fixture.addStaff("cashier", "delegate-target", "موظف مواد تجريبي");
+  const admin = await fixture.addStaff("admin", "legacy-admin", "مدير تجريبي");
+  const subordinate = await fixture.signIn(browser, manager.username);
+  const nonOwnerAdmin = await fixture.signIn(browser, admin.username);
+  const ownerProfile = await profile(fixture.owner.id);
+  expect(ownerProfile).toMatchObject({isOwner: true, editable: false});
+  await status(await patch(owner, fixture.owner.id, ownerProfile.revision, {[issueInvoice]:false}), 403);
+  const changedOwner = await nonOwnerAdmin.request.patch(`/api/users/${fixture.owner.id}`, {
+    headers: {Origin:fixture.origin}, data:{isActive:false},
+  });
+  await status(changedOwner, 403);
+  expect(await profile(fixture.owner.id)).toEqual(ownerProfile);
+  await change(manager.id, {[inventoryView]:true}, [inventoryView]);
+  const before = await profile(target.id, subordinate);
+  await status(await patch(subordinate, target.id, before.revision, {[inventoryCreate]:true}), 403);
+  await status(await patch(subordinate, target.id, before.revision, {[inventoryView]:true}, [inventoryView]), 403);
+  const self = await profile(manager.id, subordinate);
+  await status(await patch(subordinate, manager.id, self.revision, {[inventoryView]:false}), 403);
+  expect(await profile(target.id, subordinate)).toEqual(before);
+  await status(await patch(subordinate, target.id, before.revision, {[inventoryView]:true}), 200);
+  expect((await profile(target.id)).grants[inventoryView]).toBe(true);
+  await change(manager.id, {}, []);
+  await status(await subordinate.request.get(`/api/staff-access/${target.id}`), 403);
+});
+
+it("commits one of two edits made from the same revision and records that decision once", async () => {
+  const subject = await fixture.addStaff("reception", "concurrent", "موظف مراجعة التزامن");
+  const current = await profile(subject.id);
+  const decisions = [false, true];
+  const replies = await Promise.all(decisions.map(value => patch(owner, subject.id, current.revision, {[issueInvoice]:value})));
+  expect(replies.map(result => result.status()).sort()).toEqual([200,409]);
+  const winner = decisions[replies.findIndex(result => result.status() === 200)];
+  const now = await profile(subject.id);
+  expect(now.revision).not.toBe(current.revision);
+  expect(now.overrides[issueInvoice]).toBe(winner);
+  const { rows } = await fixture.db.query(`SELECT details FROM audit_log
+    WHERE action='staff.access.update' AND entity_id=$1`, [String(subject.id)]);
+  expect(rows).toHaveLength(1);
+});
+
+it("separates own and other receipt printing, revenue viewing, and downloading the scoped CSV", async () => {
+  const staff = await fixture.addStaff("reception", "prints", "موظف السندات التجريبي");
+  const user = await fixture.signIn(browser, staff.username);
+  const ownPrint = "finance.receipts.print-own", otherPrint = "finance.receipts.print-others";
+  const revenue = "finance.clinic-revenue-summary.view", exportRevenue = "finance.clinic-revenue-summary.export";
+  await fixture.db.query(`INSERT INTO cashier_shifts(opened_by) SELECT $1
+    WHERE NOT EXISTS(SELECT 1 FROM cashier_shifts WHERE status='open')`, [fixture.owner.username]);
+  await change(staff.id, {"finance.payments.collect":true, [ownPrint]:false, [otherPrint]:false, [revenue]:false});
+  async function payment(context: BrowserContext, amount: string) {
+    const posted = await context.request.post("/api/payments", {
+      headers: {Origin:fixture.origin, "Idempotency-Key":randomUUID()},
+      data: {patientId, currency:"YER", kind:"payment", method:"cash", amount},
+    });
+    await status(posted, 201);
+    return await posted.json() as {id:number; receiptNumber:string};
+  }
+  const own = await payment(user, "41"), others = await payment(owner, "52");
+  const print = (id: number) => user.request.get(`/print/receipt/${id}`, {maxRedirects:0});
+  await status(await print(own.id), 404);
+  await change(staff.id, {[ownPrint]:true});
+  const ownPage = await print(own.id);
+  await status(ownPage, 200);
+  expect(await ownPage.text()).toContain(own.receiptNumber);
+  const otherPage = await print(others.id);
+  await status(otherPage, 404);
+  expect(await otherPage.text()).not.toContain(others.receiptNumber);
+  await change(staff.id, {[otherPrint]:true, [ownPrint]:false});
+  await status(await print(own.id), 404);
+  const allowed = await print(others.id);
+  await status(allowed, 200);
+  expect(await allowed.text()).toContain(others.receiptNumber);
+  const report = "/api/finance/report";
+  const csv = () => user.request.get(report + "?format=csv");
+  await status(await csv(), 403);
+  const current = await profile(staff.id);
+  await status(await patch(owner, staff.id, current.revision, {[exportRevenue]:true}), 422);
+  await change(staff.id, {[revenue]:true});
+  await status(await user.request.get(report), 200);
+  await status(await csv(), 403);
+  await change(staff.id, {[exportRevenue]:true});
+  const file = await csv();
+  await status(file, 200);
+  expect(file.headers()["content-type"]).toContain("text/csv");
+  expect(file.headers()["content-disposition"]).toContain("attachment");
+  const data = await file.text();
+  expect(data).toContain("المقبوض");
+  expect(data).toContain("YER");
+  expect(data).not.toContain(own.receiptNumber);
+  await status(await user.request.get("/api/export?table=invoices"), 403);
+  await change(staff.id, {[exportRevenue]:false});
+  await status(await csv(), 403);
+  await status(await user.request.get(report), 200);
+});
