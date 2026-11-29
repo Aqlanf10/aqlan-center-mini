@@ -50,17 +50,18 @@ export async function staffAccessFixture() {
       SELECT encode(sha256(convert_to(id::text || ':' || username || ':' ||
         (extract(epoch FROM created_at)*1000000)::bigint::text, 'UTF8')), 'hex') AS key
         FROM users WHERE id = $1`, [owner.id]);
-    const childEnv = {
+    const childEnv: NodeJS.ProcessEnv = {
       ...process.env, NODE_ENV: "production", HOSTNAME: "127.0.0.1", PORT: new URL(origin).port,
       DATABASE_URL: seeded.dbUrl, TEST_DATABASE_URL: seeded.dbUrl, APP_ORIGIN: origin,
       DURABLE_STORAGE_ROOT: storage, DOCUMENTS_DIR: join(storage, "documents"), CI: "false",
       SESSION_SECRET: randomBytes(32).toString("hex"), STAFF_VERIFIED_OWNER_USER_ID: String(owner.id),
       STAFF_VERIFIED_OWNER_ACCOUNT_KEY: binding.key,
     };
-    server = spawn(process.execPath, [".next/standalone/server.js"], { env: childEnv, stdio: "ignore" });
+    const child = spawn(process.execPath, [".next/standalone/server.js"], { env: childEnv, stdio: "ignore" });
+    server = child;
     const deadline = Date.now() + 60000;
     for (;;) {
-      if (server.exitCode !== null || server.signalCode !== null) throw new Error("Bound staff test server exited early.");
+      if (child.exitCode !== null || child.signalCode !== null) throw new Error("Bound staff test server exited early.");
       if (Date.now() >= deadline) throw new Error("Bound staff test server readiness timed out.");
       const ready = await fetch(origin + "/api/ping", { signal: AbortSignal.timeout(1500) }).catch(() => null);
       if (ready?.ok) break;
