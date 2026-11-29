@@ -1,11 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-const mocks = vi.hoisted(() => ({ access: vi.fn(), analyses: vi.fn(), user: vi.fn() }));
+const mocks = vi.hoisted(() => ({ access: vi.fn(), analyses: vi.fn(), user: vi.fn(), board: vi.fn(), owned: vi.fn() }));
 vi.mock("../lib/db", () => ({
-  orthoFollowupBoard: vi.fn(), doctorOwnedPatientIds: vi.fn(),
+  orthoFollowupBoard: mocks.board, doctorOwnedPatientIds: mocks.owned,
   listPatientCephAnalyses: mocks.analyses, findUserByUsername: mocks.user,
 }));
 vi.mock("../lib/patient-access", () => ({ canAccessPatient: mocks.access }));
-import { getCephalometricSummary } from "../lib/ai-tools/ortho-tools";
+import { getCephalometricSummary, getOrthoFollowupsDue } from "../lib/ai-tools/ortho-tools";
 import type { AiToolContext } from "../lib/ai-tools/types";
 const ctx: AiToolContext = { role: "doctor", userId: 11, username: "synthetic-doctor", isDbConnected: true, doctorPartyId: 5 };
 describe("Ceph AI tool direct invocation privacy", () => {
@@ -103,5 +103,56 @@ describe("Ceph AI tool direct invocation privacy", () => {
     expect(result.success).toBe(true);
     expect(mocks.access).toHaveBeenCalledWith(expect.objectContaining({ role }), 123, "canViewXrays");
     expect(mocks.analyses).toHaveBeenCalledWith(123);
+  });
+});
+
+describe("AI orthodontic follow-up operational privacy", () => {
+  const row = {
+    patientId: 123, patientName: "Synthetic patient", patientPhone: "synthetic-private-phone",
+    caseId: 9, status: "active", phase: "synthetic-private-phase",
+    startDate: "2026-09-01", lastAdjustmentDate: "2026-10-01", nextWeeks: 4,
+    upperWire: "synthetic-private-wire", lowerWire: null, lastWasNoShow: false,
+    nextAppointment: { id: 4, date: "2026-11-29", time: "09:00", status: "booked", reason: "synthetic-private-reason" },
+  };
+  const other = { ...row, patientId: 124, patientName: "Synthetic other" };
+  beforeEach(() => {
+    vi.resetAllMocks();
+    mocks.user.mockResolvedValue({ id: 11, role: "doctor", isActive: true, partyId: 5 });
+    mocks.board.mockResolvedValue([row, other]);
+    mocks.owned.mockResolvedValue(new Set([123]));
+  });
+  it("uses live doctor scope and projects only visible rows despite stale grants", async () => {
+    const result = await getOrthoFollowupsDue({}, { ...ctx, todayISO: "2026-11-29", canViewAllPatients: true, doctorPartyId: 99 });
+    expect(result.success).toBe(true);
+    expect(mocks.owned).toHaveBeenCalledWith(5, [123, 124]);
+    expect(result.data).toHaveLength(1);
+    expect(JSON.stringify(result)).not.toContain("Synthetic other");
+    expect(JSON.stringify(result)).not.toContain("synthetic-private");
+  });
+  it("keeps reception scheduling available without raw clinical or booking metadata", async () => {
+    mocks.user.mockResolvedValue({ id: 11, role: "reception", isActive: true });
+    const result = await getOrthoFollowupsDue({}, { ...ctx, role: "reception", todayISO: "2026-11-29" });
+    expect(result.success).toBe(true);
+    expect(result.data).toHaveLength(2);
+    expect(result.data[0].nextAppointment).toEqual({ date: "2026-11-29", time: "09:00" });
+    expect(JSON.stringify(result)).not.toContain("synthetic-private");
+    expect(mocks.owned).not.toHaveBeenCalled();
+  });
+  it("denies a restricted doctor without a live party before reading the board", async () => {
+    mocks.user.mockResolvedValue({ id: 11, role: "doctor", isActive: true });
+    expect((await getOrthoFollowupsDue({}, ctx)).success).toBe(false);
+    expect(mocks.board).not.toHaveBeenCalled();
+  });
+  it("denies stale identity before reading the board", async () => {
+    mocks.user.mockResolvedValue({ id: 99, role: "doctor", isActive: true, partyId: 5 });
+    expect((await getOrthoFollowupsDue({}, ctx)).success).toBe(false);
+    expect(mocks.board).not.toHaveBeenCalled();
+  });
+  it("does not turn a failed board read into an empty report or expose database details", async () => {
+    mocks.board.mockRejectedValue(new Error("synthetic-private-sql"));
+    const result = await getOrthoFollowupsDue({}, ctx);
+    expect(result.success).toBe(false);
+    expect(result.data).toBeUndefined();
+    expect(JSON.stringify(result)).not.toContain("synthetic-private");
   });
 });
