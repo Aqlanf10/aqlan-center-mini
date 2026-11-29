@@ -1,6 +1,6 @@
 import { cancellationTouchesApprovedPay } from "./invoice-cancellation-payroll";
 import type { SessionPayload } from "./auth";
-import { CLINIC_TIME_ZONE, getPool, insertAuditRow, lockPlanItemsBilledBy, type DbClient } from "./db";
+import { cancellationHasAllocatedCash, CLINIC_TIME_ZONE, getPool, insertAuditRow, lockPlanItemsBilledBy, type DbClient } from "./db";
 import { isCurrency, type Currency } from "./money";
 import { staffFinancialPatientInScope } from "./staff-financial-patient";
 import { readStaffActionOverride } from "./staff-access-store";
@@ -85,14 +85,15 @@ async function readReview(client: DbClient, id: number, session: SessionPayload,
         OR EXISTS (SELECT 1 FROM ortho_adjustments WHERE billing_invoice_id=i.id)) AS clinical,
       (EXISTS (SELECT 1 FROM invoice_corrections WHERE i.id IN(original_invoice_id,corrected_invoice_id))
         OR EXISTS (SELECT 1 FROM invoice_settlement_reclassifications WHERE i.id=ANY(source_invoice_ids))
-        OR EXISTS (SELECT 1 FROM payments p WHERE p.patient_id=i.patient_id AND p.invoice_id IS NULL
-              AND p.plan_id IS NULL AND p.opening_currency IS NULL AND p.base_currency=i.base_currency)
         OR EXISTS (SELECT 1 FROM audit_log a WHERE a.action='invoice.status' AND a.entity='invoice'
               AND a.entity_id=i.id::text AND a.details->>'إلى'='paid')) AS accounting
       FROM invoices i WHERE i.id=$1`, [id]);
-  if (!links.accounting && await cancellationTouchesApprovedPay(client, id)) links.accounting = true;
   const cutoff = (await client.query<{value:string}>("SELECT value FROM settings WHERE key='finance.locked_before'")).rows[0]?.value?.trim();
   const periodLocked = !!cutoff && row.issue_day < cutoff;
+  if (!correctionAdvice(row.status, periodLocked, links)) {
+    links.accounting = await cancellationTouchesApprovedPay(client, id)
+      || await cancellationHasAllocatedCash(client, target.patient_id, id);
+  }
   const guidance = correctionAdvice(row.status, periodLocked, links);
   const review: CancellationReview = {
     id, invoiceNumber: row.invoice_number, status: row.status, netMinor: amount, currency: row.base_currency,
