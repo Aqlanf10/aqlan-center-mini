@@ -50,6 +50,34 @@ describe("Ceph AI tool direct invocation privacy", () => {
     expect(mocks.access).toHaveBeenCalledWith(expect.objectContaining({ role: "doctor", username: ctx.username }), 123, "canViewXrays");
     expect(mocks.analyses).not.toHaveBeenCalled();
   });
+  it("does not report a missing analysis when the clinical read rejects", async () => {
+    mocks.analyses.mockRejectedValue(new Error("synthetic SQL detail"));
+    const result = await getCephalometricSummary({ patientId: 123 }, ctx);
+    expect(result.success).toBe(false);
+    expect(result.textSummary).not.toContain("synthetic SQL detail");
+    expect(result.textSummary).not.toContain("لم يتم تسجيل");
+    expect(result.actions).toBeUndefined();
+    expect(result.data).toBeUndefined();
+  });
+  it("still reports verified empty history after a successful read", async () => {
+    mocks.analyses.mockResolvedValue([]);
+    const result = await getCephalometricSummary({ patientId: 123 }, ctx);
+    expect(result.success).toBe(true);
+    expect(result.textSummary).toContain("لم يتم تسجيل");
+  });
+  it("fails closed when the current patient guard rejects", async () => {
+    mocks.access.mockRejectedValue(new Error("synthetic permission lookup failure"));
+    const result = await getCephalometricSummary({ patientId: 123 }, ctx);
+    expect(result.success).toBe(false);
+    expect(result.textSummary).not.toContain("synthetic permission lookup failure");
+    expect(mocks.analyses).not.toHaveBeenCalled();
+  });
+  it("never presents a disconnected database as a successful clinical read", async () => {
+    const result = await getCephalometricSummary({ patientId: 123 }, { ...ctx, isDbConnected: false });
+    expect(result.success).toBe(false);
+    expect(mocks.analyses).not.toHaveBeenCalled();
+    expect(result.data).toBeUndefined();
+  });
   it.each(["admin", "doctor"] as const)("permits scoped %s after the current guard passes", async (role) => {
     mocks.user.mockResolvedValue({ id: 11, role, isActive: true, partyId: 5 });
     const result = await getCephalometricSummary({ patientId: 123 }, { ...ctx, role });
