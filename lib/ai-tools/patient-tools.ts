@@ -33,7 +33,7 @@ export async function searchPatient(
   }
 
   if (!context.isDbConnected) {
-    const text = `🔍 **استعلام عن المريض «${term}»:**\n⚠️ خدمة قاعدة البيانات غير متصلة في هذا الوضع التجريبي. عند التشغيل الحي بالعيادة، سيعرض النظام كامل الملف المالي والسجلات السريرية فوراً.`;
+    const text = `🔍 **استعلام عن المريض «${term}»:**\n⚠️ خدمة قاعدة البيانات غير متصلة في هذا الوضع التجريبي. عند التشغيل الحي بالعيادة، ستظهر البيانات المسموح بها بحسب صلاحيات المستخدم.`;
     return {
       success: true,
       textSummary: text,
@@ -44,13 +44,36 @@ export async function searchPatient(
   }
 
   try {
-    const doctorScopeId = !context.canViewAllPatients && context.role === "doctor" ? context.doctorPartyId : null;
+    const role = context.role ?? context.userRole;
+    const { userId, username } = context;
+    if (!role || (context.role && context.userRole && context.role !== context.userRole) ||
+        typeof userId !== "number" || !Number.isSafeInteger(userId) || userId <= 0 ||
+        typeof username !== "string" || !username.trim()) {
+      return { success: false, textSummary: "تعذر التحقق من هوية المستخدم." };
+    }
+    const user = await findUserByUsername(username).catch(() => null);
+    if (!user || !user.isActive || user.id !== userId || user.role !== role) {
+      return { success: false, textSummary: "تعذر التحقق من هوية المستخدم." };
+    }
+    const session: SessionPayload = {
+      userId, username, role, expiresAt: Date.now() + 3600_000,
+      partyId: user.partyId ?? undefined,
+    };
+    // Never use stale caller grants or a null (unrestricted) doctor scope.
+    const doctorScopeId = role === "doctor" && user.permissions?.canViewAllPatients !== true
+      ? user.partyId : null;
+    if (role === "doctor" && user.permissions?.canViewAllPatients !== true &&
+        (typeof doctorScopeId !== "number" || !Number.isSafeInteger(doctorScopeId) || doctorScopeId <= 0)) {
+      return { success: false, textSummary: "تعذر التحقق من نطاق مرضى الطبيب." };
+    }
+    const allowed = (id: number) => canAccessPatient(session, id).catch(() => false);
     let matches: PatientSummary[] = [];
 
-    // فحص رقمي صريح (رقم هوية أو ملف)
-    if (/^\d+$/.test(term) && Number(term) > 0 && Number(term) < 100000) {
+    // Legacy numeric ID shortcut must authorize before loading a full file.
+    if (/^\d+$/.test(term) && Number(term) > 0 && Number(term) < 100000 &&
+        await allowed(Number(term))) {
       const file = await getPatientFile(Number(term)).catch(() => null);
-      if (file) {
+      if (file && file.patient.id === Number(term)) {
         matches = [{
           id: file.patient.id,
           patientNumber: file.patient.patientNumber,
@@ -62,8 +85,11 @@ export async function searchPatient(
     }
 
     if (matches.length === 0) {
-      matches = await searchPatients(term, 8, doctorScopeId).catch(() => []);
+      matches = await searchPatients(term, 8, doctorScopeId ?? null);
     }
+    // Enforce patient-level access even if a search implementation returns extra rows.
+    const checks = await Promise.all(matches.map(m => allowed(m.id)));
+    matches = matches.filter((_m, i) => checks[i]);
 
     if (matches.length === 0) {
       return {
@@ -74,29 +100,22 @@ export async function searchPatient(
       };
     }
 
-    // إذا وجدنا أكثر من نتيجة مطابقة
-    if (matches.length > 1 && !matches.some((m) => m.fullName.trim() === term)) {
-      const listText = matches
-        .map((m, idx) => `${idx + 1}. **${m.fullName}** (ملف: \`${m.patientNumber}\` | هاتف: \`${m.phone || "غير مسجل"}\`)${
-          m.medicalAlert ? ` ⚠️ ${m.medicalAlert}` : ""
-        }`)
+    // Only identity fields belong in a list of possible matches.
+    const exact = matches.filter(m => m.fullName.trim() === term || m.patientNumber === term);
+    if (matches.length > 1 && exact.length !== 1) {
+      const identities = matches.map(({ id, patientNumber, fullName, phone }) => ({ id, patientNumber, fullName, phone }));
+      const listText = identities
+        .map((m, idx) => `${idx + 1}. **${m.fullName}** (ملف: \`${m.patientNumber}\` | هاتف: \`${m.phone || "غير مسجل"}\`)`)
         .join("\n");
-
       return {
         success: true,
-        textSummary: `🔍 **وجدت (${matches.length}) نتائج تطابق «${term}»:**\n\n${listText}\n\n💡 *يرجى تحديد اسم المريض كاملاً أو كتابة رقم ملفه السكني للإجابة الدقيقة.*`,
-        data: matches,
+        textSummary: `🔍 **وجدت (${identities.length}) نتائج تطابق «${term}»:**\n\n${listText}\n\nيرجى تحديد الاسم الكامل أو رقم الملف.`,
+        data: identities,
       };
     }
-
-    // مطابقة مريض واحد محدد
-    return getPatientSummary({ patientId: matches[0].id }, context);
-  } catch (err) {
-    return {
-      success: false,
-      textSummary: `تعذر البحث عن المريض: ${(err as Error).message}`,
-      warnings: [(err as Error).message],
-    };
+    return getPatientSummary({ patientId: (exact.length === 1 ? exact[0] : matches[0]).id }, context);
+  } catch {
+    return { success: false, textSummary: "تعذر البحث عن المريض. أعد المحاولة لاحقًا." };
   }
 }
 
