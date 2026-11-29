@@ -2,7 +2,7 @@
  * أدوات التقويم والمتابعات والتحليل السيفالومتري (Orthodontics AI Tools)
  */
 
-import { orthoFollowupBoard, listPatientCephAnalyses, doctorOwnedPatientIds } from "../db";
+import { orthoFollowupBoard, listPatientCephAnalyses, doctorOwnedPatientIds, findUserByUsername } from "../db";
 import { classifyFollowups, BUCKET_LABEL, type FollowupBucket } from "../ortho-followup";
 import { canAccessPatient } from "../patient-access";
 import type { SessionPayload } from "../auth";
@@ -106,20 +106,38 @@ export async function getCephalometricSummary(
   params: { patientId: number },
   context: AiToolContext,
 ): Promise<ToolExecutionResult> {
+  // Match the clinical Ceph routes even if invoked outside the central registry.
+  const role = context.role || context.userRole;
+  if (role !== "admin" && role !== "doctor") {
+    return { success: false, textSummary: "🔒 ليس لديك صلاحية للوصول إلى التحليل السيفالومتري." };
+  }
   const patientId = Number(params.patientId);
   if (!patientId || patientId <= 0) {
     return { success: false, textSummary: "رقم المريض غير صالح." };
   }
 
+  // Never synthesize an authenticated identity from an incomplete tool context.
+  const { userId, username } = context;
+  if (typeof userId !== "number" || !Number.isSafeInteger(userId) || userId <= 0 ||
+      typeof username !== "string" || !username.trim() ||
+      (context.role && context.userRole && context.role !== context.userRole)) {
+    return { success: false, textSummary: "🔒 تعذر التحقق من هوية المستخدم." };
+  }
+  // The shared patient guard grants admins directly. Verify the live account
+  // first, including role and ID, rather than trusting a stale tool context.
+  const user = await findUserByUsername(username).catch(() => null);
+  if (!user || !user.isActive || user.id !== userId || user.role !== role) {
+    return { success: false, textSummary: "🔒 تعذر التحقق من هوية المستخدم." };
+  }
   const session: SessionPayload = {
-    userId: context.userId ?? 1,
-    username: context.username || "anonymous",
-    role: (context.role || context.userRole || "doctor") as string,
+    userId,
+    username,
+    role,
     expiresAt: Date.now() + 3600_000,
-    partyId: context.doctorPartyId ?? undefined,
+    partyId: user.partyId ?? undefined,
   };
 
-  const allowed = await canAccessPatient(session, patientId);
+  const allowed = await canAccessPatient(session, patientId, "canViewXrays").catch(() => false);
   if (!allowed) {
     return {
       success: false,
@@ -129,13 +147,13 @@ export async function getCephalometricSummary(
 
   if (!context.isDbConnected) {
     return {
-      success: true,
-      textSummary: `📐 **تحليل سيفالومتري للمريض #${patientId}:**\n⚠️ خدمة قاعدة البيانات غير متصلة في هذا الوضع.`,
+      success: false,
+      textSummary: "تعذر التحقق من التحليل السيفالومتري: قاعدة البيانات غير متصلة.",
     };
   }
 
   try {
-    const analyses = await listPatientCephAnalyses(patientId).catch(() => []);
+    const analyses = await listPatientCephAnalyses(patientId);
     if (analyses.length === 0) {
       return {
         success: true,
@@ -169,10 +187,10 @@ ${findings.wits != null ? `• **قياس WITS:** ${findings.wits} مم` : ""}`;
       patientIdAccessed: patientId,
       data: latest,
     };
-  } catch (err) {
+  } catch {
     return {
       success: false,
-      textSummary: `تعذر جلب التحليل السيفالومتري: ${(err as Error).message}`,
+      textSummary: "تعذر جلب التحليل السيفالومتري. أعد المحاولة لاحقًا.",
     };
   }
 }
