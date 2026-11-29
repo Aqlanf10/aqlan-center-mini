@@ -22,7 +22,10 @@ export async function canAccessPatient(
   /* (P0-F) المساعد السريري: مرضى زيارات اليوم وحدهم — وبلا صلاحيات طبيبٍ إضافية (مدفوعات، أشعة…). */
   if (session.role === "assistant") {
     if (permission) return false;
-    const allowed = await (client ? patientHasVisitToday(patientId, client, ownershipLockMode) : patientHasVisitToday(patientId)).catch(() => false);
+    const dayWitness = client && ownershipLockMode
+      ? patientHasVisitToday(patientId, client, ownershipLockMode)
+      : client ? patientHasVisitToday(patientId, client) : patientHasVisitToday(patientId);
+    const allowed = await dayWitness.catch(() => false);
     return allowed && (!client || session.expiresAt >= Date.now());
   }
   if (session.role !== "doctor") return false;
