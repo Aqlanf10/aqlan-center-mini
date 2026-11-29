@@ -96,7 +96,7 @@ export const HTTP_PERMISSIONS: Readonly<Record<string, Readonly<Partial<Record<H
   "/api/cases/[id]": { PATCH: CLINIC },
   "/api/ceph-reference-sets": { GET: CLINIC },
   "/api/ceph/[id]": { GET: CLINIC, PATCH: CLINIC, DELETE: CLINIC },
-  "/api/ceph/[id]/ai-analyze": { POST: CLINIC },
+  "/api/ceph/[id]/ai-analyze": { POST: CLINICAL },
   "/api/ceph/[id]/complete": { POST: CLINIC },
   "/api/ceph/[id]/duplicate": { POST: CLINIC },
   "/api/ceph/compare": { GET: CLINICAL },
