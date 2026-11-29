@@ -53,6 +53,8 @@ These are the individual control keys. “Patient projection” means `GET /api/
 | `lab.orders.cancel-sent` | `/lab` | PATCH /api/lab/[id]?view=operations, cancel sent order | 200 |
 | `finance.patient-ledger.view` | `/staff/finance` | GET /api/patients/[id]/balance, minimum currency-separated patient balance. Legacy statements retain additional guards. | 200 |
 | `finance.invoices.create` | `/staff/finance` | POST /api/invoices, scoped patient and approved source. The clinical preview retains its additional constraints. | 201, replay 200 |
+| `finance.invoices.correct` | `/staff/finance` | GET and POST /api/invoices/[id]/correct, scoped corrections with recorded reason and prior document preserved | 200 |
+| `finance.invoices.mark-paid` | `/staff/finance` | GET /api/invoices/[id]?view=manual-settlement and PATCH the same invoice, open period with independent authority | 200 |
 | `finance.invoices.cancel` | `/staff/finance` | GET /api/invoices/[id]?view=cancellation, PATCH /api/invoices/[id] with reviewed impact and nonblank reason | 200 |
 | `finance.payments.collect` | `/staff/finance` | POST /api/payments, ordinary collection under the authenticated staff member and eligible shift | 201, supported replay 200 |
 | `finance.receipts.print-own` | `/staff/finance` | GET /print/receipt/[id] and POST /api/print-log, stored issuing account matches | 200 |

@@ -8,12 +8,13 @@ const reads: Record<string, readonly string[]> = {
   "/print/lab/[id]": [labPrintGrant],
   "/staff-clinic": Object.values(clinicSections),
   "/staff/intake": ["patients.create", "appointments.create"],
-  "/staff/finance": ["finance.invoices.cancel", "finance.invoices.create", "finance.payments.collect", ...receipt, "finance.patient-ledger.view", "finance.lab-price-list.view"],
+  "/staff/finance": ["finance.invoices.correct", "finance.invoices.mark-paid", "finance.invoices.cancel", "finance.invoices.create", "finance.payments.collect", ...receipt, "finance.patient-ledger.view", "finance.lab-price-list.view"],
   "/finance/reports": ["finance.clinic-revenue-summary.view"],
   "/api/finance/report": ["finance.clinic-revenue-summary.view"],
   "/api/lab/pricing": ["finance.lab-price-list.view"],
   "/print/receipt/[id]": receipt,
   "/api/patients/[id]/balance": ["finance.patient-ledger.view"],
+  "/api/invoices/[id]/correct": ["finance.invoices.correct"],
   "/api/patients/[id]/chart": ["clinical.chart.view"],
   "/api/patients/[id]/documents": ["clinical.documents.view"],
   "/api/documents/[id]": ["clinical.documents.view"],
@@ -32,6 +33,7 @@ const reads: Record<string, readonly string[]> = {
 };
 const posts: Record<string, readonly string[]> = {
   "/api/invoices": ["finance.invoices.create"],
+  "/api/invoices/[id]/correct": ["finance.invoices.correct"],
   "/api/payments/attempts/retire": ["finance.payments.collect"],
   "/api/patients": ["patients.create"],
   "/api/appointments": ["appointments.create"],
@@ -51,6 +53,7 @@ const posts: Record<string, readonly string[]> = {
 export function staffRouteActions(pathname: string, method: string, query = new URLSearchParams()): readonly string[] {
   const path = pathname.replace(/\/$/, "").replace(/\/\d+(?=\/|$)/g, "/[id]");
   if (method === "GET" || method === "HEAD") {
+    if (path === "/api/invoices/[id]" && query.get("view") === "manual-settlement") return ["finance.invoices.mark-paid"];
     if (path === "/api/invoices/[id]" && query.get("view") === "cancellation") return ["finance.invoices.cancel"];
     if (path === "/api/patients/[id]/balance" && query.get("view") === "identity") return ["finance.invoices.create", "finance.payments.collect"];
     if (path === "/api/staff-clinic/patient") {
@@ -64,7 +67,7 @@ export function staffRouteActions(pathname: string, method: string, query = new 
     if (method === "PATCH" && path === "/api/lab/[id]") return [labOrderGrants.track, labOrderGrants.pending, labOrderGrants.dispatched];
   }
   if (method === "POST") return Object.hasOwn(posts, path) ? posts[path] : [];
-  if (method === "PATCH" && path === "/api/invoices/[id]") return ["finance.invoices.cancel"];
+  if (method === "PATCH" && path === "/api/invoices/[id]") return ["finance.invoices.cancel", "finance.invoices.mark-paid"];
   if (method === "PATCH" && path === "/api/waiting-list/[id]") return ["waiting.entries.edit-preferences", "waiting.entries.close"];
   if (method === "PATCH" && path === "/api/inventory/[id]") return ["inventory.items.edit", "inventory.items.set-active"];
   if (method === "PATCH" && path === "/api/settings/appointment-services/[id]") {
