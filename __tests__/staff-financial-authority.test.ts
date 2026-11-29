@@ -5,6 +5,8 @@ import { canReadStaffReceipt } from "../lib/staff-receipt-access";
 import { canIssueStaffInvoice, standaloneStaffInvoice } from "../lib/staff-invoice-access";
 import { canCollectStaffPayment } from "../lib/staff-collection-access";
 import { GET as financeReport } from "../app/api/finance/report/route";
+import { POST as collectPlan } from "../app/api/plans/[id]/route";
+import { POST as collectSchedule } from "../app/api/patients/[id]/debt-repayments/[arrangementId]/collect/route";
 import { GET as priceList } from "../app/api/lab/pricing/route";
 import { financeSummaryFixture } from "./fixtures/finance-summary";
 
@@ -63,6 +65,12 @@ describe("individual financial operations", () => {
     expect(mock.audit).toHaveBeenCalledWith(expect.any(Object), expect.objectContaining({actor: "desk-a", action: "export.download"}));
     actor.staffAccessOverrides["finance.clinic-revenue-summary.view"] = false;
     expect((await csv()).status).toBe(403);
+  });
+  it("an explicit collection denial also covers the plan and scheduled repayment entry points before parsing financial data", async () => {
+    mock.current.mockResolvedValue(employee("admin", {"finance.payments.collect": false}));
+    const request = () => new Request("https://test.invalid", {method:"POST", body:"{}"});
+    expect((await collectPlan(request(), {params:Promise.resolve({id:"10"})})).status).toBe(403);
+    expect((await collectSchedule(request(), {params:Promise.resolve({id:"10", arrangementId:"11"})})).status).toBe(403);
   });
   it("grants the price list without disclosing authors, notes or enabling the resolver", async () => {
     mock.current.mockResolvedValue(employee("reception", {"finance.lab-price-list.view": true}));

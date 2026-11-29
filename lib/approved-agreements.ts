@@ -4,6 +4,7 @@ import {readInvoiceSettlementPosition} from "./invoice-settlement-position";
 import {clinicDateString} from "./schedule";
 import {CLINIC_TIME_ZONE} from "./db";
 import { ensureSchema, getPool, getPayment, getSettingsInTransaction, insertAuditRow, writeDebtCollectionReceipt, type DbClient } from "./db";
+import { canCollectStaffPayment } from "./staff-collection-access";
 import { canHandleMoney } from "./roles";
 import { revalidateSessionInTransaction } from "./session";
 import type { SessionPayload } from "./auth";
@@ -186,7 +187,7 @@ export async function approvedAgreementPosition(planId:number,today:string, read
 
 async function assertCollectionSession(client:DbClient,session:SessionPayload) {
   const current=await revalidateSessionInTransaction(session,client);
-  if(!current||!canHandleMoney(current.role))throw new DebtRepaymentError("unauthorized","انتهت الجلسة أو تغيّرت صلاحية التحصيل.");
+  if(!current||!canHandleMoney(current.role)||!await canCollectStaffPayment(current, undefined, client))throw new DebtRepaymentError("unauthorized","انتهت الجلسة أو تغيّرت صلاحية التحصيل.");
 }
 export async function collectApprovedAgreement(input:{planId:number;amountMinor:number;currency:Currency;method:"cash"|"transfer";note:string|null;idempotencyKey:string;session:SessionPayload},
   options:{similarityReview?:SimilarCollectionReview}={}) {

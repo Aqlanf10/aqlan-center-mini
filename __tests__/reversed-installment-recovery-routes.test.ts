@@ -69,7 +69,7 @@ describe("explicit recovery payment route", () => {
     expect((await postPayment(request())).status).toBe(201);
     expect(mock.recovery).toHaveBeenCalledWith({ purpose: intent.purpose, patientId: 7, invoiceId: 17, amountMinor: 2050, currency: "SAR", method: "cash", note: "existing invoice", createdBy: "cashier-a", actorRole: "reception", idempotencyKey: "recover-route-001" },
       // The HTTP route always applies the advisory similar-receipt review (absent header = saw none).
-      { similarityReview: { observedReceiptIds: [] } });
+      { similarityReview: { observedReceiptIds: [] }, admittedSession: expect.objectContaining({username:"cashier-a", role:"reception"}) });
     expect(mock.settings).not.toHaveBeenCalled(); expect(mock.ordinary).not.toHaveBeenCalled(); expect(mock.installment).not.toHaveBeenCalled(); expect(mock.audit).not.toHaveBeenCalled();
   });
   it("replays with 200 even when current FX is unavailable, without another audit", async () => {
@@ -111,7 +111,7 @@ describe("explicit recovery payment route", () => {
     expect(mock.audit).not.toHaveBeenCalled();
   });
   it.each(["refund", "installment"])("preserves the legacy %s missing-FX response and pre-write gate", async lane => {
-    mock.session.mockResolvedValue({ username: "manager", role: "admin", userId: 1 });
+    mock.session.mockResolvedValue({ username: "manager", role: "admin", userId: 1, staffAccessOverrides: lane === "refund" ? {"finance.payments.collect":false} : {} });
     mock.settings.mockResolvedValue({ "finance.rate.SAR": "invalid" });
     const body = lane === "refund"
       ? { patientId: 7, kind: "refund", reversalOfId: 9, amount: "20", currency: "SAR" }

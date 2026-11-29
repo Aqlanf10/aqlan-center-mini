@@ -10317,11 +10317,8 @@ async function runPaymentTransaction(
   try {
     await tx("BEGIN");
     if (prepared.admittedSession) {
-      const { revalidateSessionInTransaction } = await import("./session");
-      const { canCollectStaffPayment } = await import("./staff-collection-access");
-      const current = await revalidateSessionInTransaction(prepared.admittedSession, client);
-      if (!current || current.username !== input.createdBy || current.role !== prepared.receiptAudit?.actorRole
-        || !await canCollectStaffPayment(current, input.patientId, client)) throw new CollectionScopeDenied();
+      const { assertStaffCollection } = await import("./staff-collection-access");
+      await assertStaffCollection(client, prepared.admittedSession, { ...input, actorRole: prepared.receiptAudit?.actorRole });
     } else {
       await requireReceptionCollection(client, prepared.receiptAudit?.actorRole, input.createdBy);
     }
@@ -10983,7 +10980,7 @@ async function runRecoveryTransaction(
  * retain their existing target, fingerprint, overpayment and manual-status semantics.
  */
 export async function recordReversedInstallmentRecovery(input: RecoveryWriteInput & { idempotencyKey: string },
-  options: { similarityReview?: SimilarCollectionReview } = {}): Promise<{
+  options: { similarityReview?: SimilarCollectionReview; admittedSession?: SessionPayload } = {}): Promise<{
   payment: Payment | null; reason: RecoveryPaymentRefusal | null; replayed?: boolean;
 }> {
   if (!Number.isSafeInteger(input.amountMinor) || input.amountMinor <= 0 || !isCurrency(input.currency)
@@ -10997,7 +10994,10 @@ export async function recordReversedInstallmentRecovery(input: RecoveryWriteInpu
   let outcome: RecoveryOutcome;
   try {
     await client.query("BEGIN");
-    await requireReceptionCollection(client, canonical.actorRole, canonical.createdBy);
+    if (options.admittedSession) {
+      const { assertStaffCollection } = await import("./staff-collection-access");
+      await assertStaffCollection(client, options.admittedSession, canonical);
+    } else await requireReceptionCollection(client, canonical.actorRole, canonical.createdBy);
     outcome = await runRecoveryTransaction(client, canonical, parsed.idempotencyKey, requestHash, options.similarityReview);
     await client.query(outcome.kind === "reason" ? "ROLLBACK" : "COMMIT");
   } catch (error) {
@@ -21005,6 +21005,7 @@ export async function recordPlanInstallment(input: {
   createdBy: string;
   /** (TD-06) دور المُحصِّل — لسطر التدقيق الذي يُكتب في معاملة السند نفسها. */
   actorRole?: string | null;
+  admittedSession?: SessionPayload;
   /**
    * (FIN-1) مفتاح إعادة المحاولة (ترويسة Idempotency-Key) — في فضاء مفاتيح السندات نفسه
    * مع recordPayment: نفس المفتاح بنفس العملية ⇒ السند الأول نفسه، وبعمليةٍ مختلفة ⇒
@@ -21079,7 +21080,10 @@ async function runPlanInstallmentTransaction(
   client: DbClient, input: PlanInstallmentInput,
   prepared: ReturnType<typeof preparePlanInstallment>,
 ): Promise<PlanInstallmentOutcome> {
-  await requireReceptionCollection(client, input.actorRole, input.createdBy);
+  if (input.admittedSession) {
+    const { assertStaffCollection } = await import("./staff-collection-access");
+    await assertStaffCollection(client, input.admittedSession, input);
+  } else await requireReceptionCollection(client, input.actorRole, input.createdBy);
   const { idempotencyKey, baseAmount, requestHash } = prepared;
   // Resolve old successes before new recovery eligibility or acquiring provenance locks.
   if (idempotencyKey !== null) {
