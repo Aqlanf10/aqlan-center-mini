@@ -6617,6 +6617,8 @@ export async function addLabOrderTracking(
  */
 export async function createLabOrder(input: {
   patientId: number;
+  operational?: boolean;
+  confirmedToolUserId?: number;
   session?: import("./auth").SessionPayload;
   labName: string;
   labPhone: string | null;
@@ -6660,6 +6662,44 @@ export async function createLabOrder(input: {
   const client = await getPool().connect();
   try {
     await client.query("BEGIN");
+    if (input.session) {
+      const { staffActionAllowed } = await import("./staff-action-access");
+      const { labOrderGrants, labOperationsRole } = await import("./staff-access-lab");
+      if (
+        !(await staffActionAllowed(
+          input.session,
+          labOrderGrants.create,
+          labOperationsRole(input.session.role),
+          client,
+        ))
+      )
+        throw new Error("LAB_ACTION_DENIED");
+    }
+    if (input.confirmedToolUserId !== undefined) {
+      const { readStaffActionOverrideForAccount } = await import("./staff-access-store");
+      if (
+        (await readStaffActionOverrideForAccount(client, input.confirmedToolUserId, "lab.orders.create")) ===
+        false
+      )
+        throw new Error("LAB_ACTION_DENIED");
+    }
+    if (input.operational) {
+      if (
+        !input.session ||
+        !input.visitId ||
+        input.status !== "needed" ||
+        input.partyId != null ||
+        input.costMinor != null ||
+        input.labServiceId != null ||
+        input.labName !== PENDING_LAB_NAME
+      )
+        throw new Error("LAB_ACTION_DENIED");
+      const visit = await client.query("SELECT 1 FROM visits WHERE id=$1 AND patient_id=$2 FOR SHARE", [
+        input.visitId,
+        input.patientId,
+      ]);
+      if (!visit.rowCount) throw new Error("LAB_PATIENT_SCOPE_DENIED");
+    }
     if (input.session && !await (await import("./patient-access")).canAccessPatient(input.session, input.patientId, undefined, client, "nowait")) {
       throw new Error("LAB_PATIENT_SCOPE_DENIED");
     }
@@ -6836,6 +6876,16 @@ export async function createLabOrder(input: {
       }
     }
 
+    if (input.operational && input.session) {
+      await insertAuditRow(client, {
+        action: "lab_order.create",
+        entity: "lab_order",
+        entityId: orderId,
+        actor: input.session.username,
+        actorRole: input.session.role,
+        details: { patientId: input.patientId, visitId: input.visitId, status: "needed" },
+      });
+    }
     await client.query("COMMIT");
     const { rows: full } = await getPool().query<LabOrderRow>(`${LAB_SELECT} WHERE l.id = $1`, [orderId]);
     return full[0] ? toLabOrder(full[0]) : null;
@@ -7245,6 +7295,8 @@ export async function setLabOrderStatus(
     actor?: string;
     actorRole?: string | null;
     notes?: string | null;
+    operational?: boolean;
+    cancelStage?: "pending" | "dispatched";
     qualityCheck?: "passed" | "rejected" | "pending";
     qualityNotes?: string | null;
     technicianName?: string | null;
@@ -7254,6 +7306,9 @@ export async function setLabOrderStatus(
   const client = await getPool().connect();
   try {
     await client.query("BEGIN");
+    const session = context?.session;
+    const overrides = session ? await (await import("./staff-access-store")).readStaffActionOverrides(session,client) : undefined;
+    if (session && !overrides) throw new Error("LAB_ACTION_DENIED");
     // خريطة "إلى أين يحقّ الانتقال" — مصدرها الحالات نفسها:
     // - `sent` يُحقّ من `needed` (أُرسل فعلًا) ومن `received` (عاد للمعمل للتعديل).
     // - `needed` لا يُصار إليه يدويًا: يولّده توقيع الزيارة فقط.
@@ -7281,12 +7336,31 @@ export async function setLabOrderStatus(
          FROM lab_orders WHERE id = $1 FOR UPDATE`,
       [id],
     );
-    const session = context?.session;
-    if (session && currentRows[0] && !await (await import("./patient-access")).canAccessPatient(session, currentRows[0].patient_id, undefined, client, "nowait")) {
-      throw new Error("LAB_PATIENT_SCOPE_DENIED");
-    }
-    if (session && status === "cancelled" && currentRows[0] && currentRows[0].status !== "needed" && session.role !== "admin") {
-      throw new Error("LAB_PATIENT_SCOPE_DENIED");
+    const order = currentRows[0];
+    if (session && order) {
+      const { labOrderGrants, labOperationsRole } = await import("./staff-access-lab");
+      const pending = order.status === "needed";
+      const grant =
+        status !== "cancelled"
+          ? labOrderGrants.track
+          : pending
+            ? labOrderGrants.pending
+            : labOrderGrants.dispatched;
+      const legacy =
+        status === "cancelled" && !pending ? session.role === "admin" : labOperationsRole(session.role);
+      if (!(overrides?.[grant] ?? legacy)) throw new Error("LAB_ACTION_DENIED");
+      if (
+        !(await (
+          await import("./patient-access")
+        ).canAccessPatient(session, order.patient_id, undefined, client, "nowait"))
+      )
+        throw new Error("LAB_PATIENT_SCOPE_DENIED");
+      if (context?.cancelStage && pending !== (context.cancelStage === "pending")) {
+        await client.query("ROLLBACK");
+        return null;
+      }
+      if ((context?.operational || !legacy) && (order.cost_minor !== null || order.payable_id !== null))
+        throw new Error("LAB_FINANCIAL_WORK");
     }
     if (!currentRows[0] || !allowedFrom[status].includes(currentRows[0].status)) {
       await client.query("ROLLBACK");
@@ -7541,14 +7615,27 @@ export async function setLabOrderDueDate(
   dueDate: string,
   actor = "system",
   session?: import("./auth").SessionPayload,
+  operational = false,
 ): Promise<LabOrder | null> {
   await ensureSchema();
   return withTransaction(getPool(), async client => {
-    const { rows: [order] } = await client.query<{ patient_id: number }>("SELECT patient_id FROM lab_orders WHERE id=$1 FOR UPDATE", [id]);
+    if (session) {
+      const { staffActionAllowed } = await import("./staff-action-access");
+      const { labOrderGrants, labOperationsRole } = await import("./staff-access-lab");
+      if (!(await staffActionAllowed(session, labOrderGrants.track, labOperationsRole(session.role), client)))
+        throw new Error("LAB_ACTION_DENIED");
+    }
+    const {
+      rows: [order],
+    } = await client.query<{ patient_id: number; priced: boolean }>(
+      "SELECT patient_id, (cost_minor IS NOT NULL OR payable_id IS NOT NULL) AS priced FROM lab_orders WHERE id=$1 FOR UPDATE",
+      [id],
+    );
     if (!order) return null;
     if (session && !await (await import("./patient-access")).canAccessPatient(session, order.patient_id, undefined, client, "nowait")) {
       throw new Error("LAB_PATIENT_SCOPE_DENIED");
     }
+    if (operational && order.priced) throw new Error("LAB_FINANCIAL_WORK");
     const result = await client.query("UPDATE lab_orders SET due_date=$2::date WHERE id=$1 AND status IN ('sent','needed')", [id, dueDate]);
     if (!result.rowCount) return null;
     await addLabOrderTracking(id, "due_date_change", null, null, `تأجيل موعد التسليم إلى ${dueDate}`, actor, session?.role, client);

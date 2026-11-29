@@ -1,3 +1,4 @@
+import { labOperationsRole, labOrderGrants, labTrackingReceipt } from "@/lib/staff-access-lab";
 import { staffActionAllowed } from "@/lib/staff-action-access";
 import { NextResponse } from "next/server";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
@@ -76,6 +77,73 @@ export async function POST(request: Request) {
   }
   const source = (body ?? {}) as Record<string, unknown>;
 
+  const operational = new URL(request.url).searchParams.get("view") === "operations";
+  if (
+    !(await staffActionAllowed(session, labOrderGrants.create, labOperationsRole(session.role))) ||
+    (!operational && !labOperationsRole(session.role))
+  ) {
+    return NextResponse.json({ message: "لا تملك صلاحية إنشاء طلب مختبر." }, { status: 403 });
+  }
+  if (operational) {
+    const allowed = ["patientId", "visitId", "workType", "note", "toothCode"];
+    if (
+      !source ||
+      typeof source !== "object" ||
+      Array.isArray(source) ||
+      Object.keys(source).some((key) => !allowed.includes(key)) ||
+      !Number.isSafeInteger(source.patientId) ||
+      Number(source.patientId) <= 0 ||
+      !Number.isSafeInteger(source.visitId) ||
+      Number(source.visitId) <= 0 ||
+      typeof source.workType !== "string" ||
+      !source.workType.trim() ||
+      source.workType.length > 80 ||
+      (source.note !== undefined && (typeof source.note !== "string" || source.note.length > 300)) ||
+      (source.toothCode !== undefined &&
+        (!Number.isInteger(source.toothCode) || !/^[1-4][1-8]$|^[5-8][1-5]$/.test(String(source.toothCode))))
+    ) {
+      return NextResponse.json({ message: "راجع رقم المريض والزيارة ونوع العمل." }, { status: 400 });
+    }
+    const today = clinicDateString(new Date(), CLINIC_ZONE_FALLBACK);
+    try {
+      const order = await createLabOrder({
+        session,
+        operational: true,
+        patientId: Number(source.patientId),
+        visitId: Number(source.visitId),
+        toothCode: source.toothCode === undefined ? null : Number(source.toothCode),
+        workType: source.workType.trim(),
+        note: typeof source.note === "string" ? source.note.trim() : null,
+        details: null,
+        source: "manual",
+        labName: PENDING_LAB_NAME,
+        labPhone: null,
+        sentDate: today,
+        dueDate: addDays(today, DEFAULT_LAB_DAYS),
+        status: "needed",
+        partyId: null,
+        costMinor: null,
+        costCurrency: null,
+        exchangeRate: 1,
+        baseCurrency: CLINIC_BASE_CURRENCY,
+        isPosted: false,
+        createdBy: session.username,
+        actorRole: session.role,
+        doctorId: session.role === "doctor" ? session.partyId : null,
+      });
+      if (!order)
+        return NextResponse.json({ message: "يوجد طلب سابق مرتبط بهذه الزيارة والسن." }, { status: 409 });
+      return NextResponse.json(labTrackingReceipt(order), { status: 201 });
+    } catch (error) {
+      const code = error instanceof Error ? error.message : "";
+      if (code === "LAB_ACTION_DENIED" || code === "LAB_PATIENT_SCOPE_DENIED")
+        return NextResponse.json({ message: "الزيارة أو الإجراء غير متاح." }, { status: 403 });
+      return NextResponse.json(
+        { message: "تعذّر التحقق من إنشاء الطلب. راجع سجل الزيارة." },
+        { status: 500 },
+      );
+    }
+  }
   const patientId = Number(source.patientId);
   if (!Number.isInteger(patientId) || patientId <= 0) {
     return NextResponse.json({ message: "اختر المريض أولًا." }, { status: 400 });
@@ -259,11 +327,12 @@ export async function POST(request: Request) {
       },
       actor: session.username, actorRole: session.role,
     });
+    if (!await staffActionAllowed(session,"clinical.lab.view",true)) return NextResponse.json(labTrackingReceipt(created),{status:201});
     const costs = session.role === "admin" || (session.role === "doctor" && canDoctorViewCostPrices((await findUserByUsername(session.username))?.permissions));
     return NextResponse.json(costs ? created : clinicalLabOrder(created), { status: 201 });
 
   } catch (error) {
-    if ((error as Error).message === "LAB_PATIENT_SCOPE_DENIED") return NextResponse.json({ message: "الملف غير متاح." }, { status: 403 });
+    if (["LAB_ACTION_DENIED","LAB_PATIENT_SCOPE_DENIED"].includes((error as Error).message)) return NextResponse.json({ message: "الملف غير متاح." }, { status: 403 });
     if (error instanceof LabOrderPricingConflict) {
       return NextResponse.json({ code: error.code, message: error.message }, { status: 409 });
     }

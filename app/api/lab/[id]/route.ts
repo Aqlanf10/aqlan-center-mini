@@ -1,3 +1,6 @@
+import { labOperationsRole, labOrderGrants, labTrackingReceipt } from "@/lib/staff-access-lab";
+import { staffActionAllowed } from "@/lib/staff-action-access";
+import { validAppointmentDate } from "@/lib/patient-appointments-contract";
 import { canAccessPatient } from "@/lib/patient-access";
 import { visibleLabOrderEvents } from "@/lib/lab-event-visibility";
 import { labClinicalEditProblem, parseLabClinicalSnapshot } from "@/lib/lab-clinical-edit";
@@ -51,7 +54,67 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
   const source = (body ?? {}) as Record<string, unknown>;
 
   try {
+    const operational = new URL(request.url).searchParams.get("view") === "operations";
+    if (operational) {
+      const mode = source.operation;
+      const allowed =
+        mode === "date"
+          ? ["operation", "dueDate"]
+          : mode === "status"
+            ? ["operation", "status", "note"]
+            : ["operation", "note"];
+      if (
+        !source ||
+        typeof source !== "object" ||
+        Array.isArray(source) ||
+        Object.keys(source).some((key) => !allowed.includes(key)) ||
+        (source.note !== undefined && (typeof source.note !== "string" || source.note.length > 300))
+      ) {
+        return NextResponse.json({ message: "بيانات المتابعة غير صالحة." }, { status: 400 });
+      }
+      const grant =
+        mode === "cancel-pending"
+          ? labOrderGrants.pending
+          : mode === "cancel-dispatched"
+            ? labOrderGrants.dispatched
+            : labOrderGrants.track;
+      const legacy = mode === "cancel-dispatched" ? isAdmin(session.role) : labOperationsRole(session.role);
+      if (!(await staffActionAllowed(session, grant, legacy)))
+        return NextResponse.json({ message: "إجراء المختبر غير متاح." }, { status: 403 });
+      let updated: LabOrder | null;
+      if (mode === "date" && validAppointmentDate(source.dueDate)) {
+        updated = await setLabOrderDueDate(id, source.dueDate, session.username, session, true);
+      } else if (
+        (mode === "status" &&
+          ["sent", "in_progress", "received", "delivered", "remake"].includes(String(source.status))) ||
+        mode === "cancel-pending" ||
+        mode === "cancel-dispatched"
+      ) {
+        if (mode !== "status" && (typeof source.note !== "string" || !source.note.trim()))
+          return NextResponse.json({ message: "اكتب سبب الإلغاء." }, { status: 400 });
+        updated = await setLabOrderStatus(
+          id,
+          mode === "status" ? (source.status as LabOrderStatus) : "cancelled",
+          {
+            session,
+            operational: true,
+            actor: session.username,
+            actorRole: session.role,
+            notes: typeof source.note === "string" ? source.note.trim() : null,
+            cancelStage:
+              mode === "cancel-pending" ? "pending" : mode === "cancel-dispatched" ? "dispatched" : undefined,
+          },
+        );
+      } else return NextResponse.json({ message: "اختر إجراء متابعة صالحًا." }, { status: 400 });
+      if (!updated)
+        return NextResponse.json(
+          { message: "تعذّر تنفيذ الانتقال المطلوب. راجع الحالة الحالية للطلب." },
+          { status: 409 },
+        );
+      return NextResponse.json(labTrackingReceipt(updated));
+    }
     const orderResponse = async (order: LabOrder) => {
+      if (!await staffActionAllowed(session,"clinical.lab.view",labOperationsRole(session.role))) return NextResponse.json(labTrackingReceipt(order));
       const costs = session.role === "admin" || (session.role === "doctor" && (await findUserByUsername(session.username))?.permissions?.canViewCostPrices === true);
       return NextResponse.json(costs ? order : clinicalLabOrder(order));
     };
@@ -87,7 +150,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
 
     /* سجل أحداث الطلب (المختبرات V2) — قبل أي تغيير أو بدونه عند الطلب المجرد. */
     if (source.action === "events") {
-      if (session.role !== "admin" && session.role !== "doctor") {
+      if ((session.role !== "admin" && session.role !== "doctor") || !await staffActionAllowed(session,"clinical.lab.view",true)) {
         return NextResponse.json({ message: "سجل المختبر السريري للطبيب المخوّل والإدارة." }, { status: 403 });
       }
       const order = await getLabOrderById(id);
@@ -206,15 +269,6 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
     /* إلغاء الإرسالية قرار إداري لا تشغيلي: يمسّ المال (يعكس الالتزام غير
      * المسدَّد) ويوقف عملًا قائمًا عند المختبر — للمدير وحده. طلب «لم يُرسل بعد»
      * استثناء: لم يغادر العيادة ولم يدخل الدفاتر، فإلغاؤه حقٌّ تشغيلي للجميع. */
-    if (status === "cancelled") {
-      const existing = await getLabOrderById(id);
-      if (existing && existing.status !== "needed" && !isAdmin(session.role)) {
-        return NextResponse.json(
-          { message: "إلغاء إرسالية أُرسلت للمختبر للمدير وحده." },
-          { status: 403 },
-        );
-      }
-    }
     const updated = await setLabOrderStatus(id, status as LabOrderStatus, {
       session,
       actor: session.username,
@@ -248,7 +302,8 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
     return await orderResponse(updated);
   } catch (error) {
     const code = error instanceof Error ? error.message : "";
-    if (code === "LAB_PATIENT_SCOPE_DENIED") return NextResponse.json({ message: "الإرسالية غير متاحة." }, { status: 403 });
+    if (code === "LAB_FINANCIAL_WORK") return NextResponse.json({message:"ترتبط الإرسالية بتكلفة أو التزام مالي. راجع المسؤول المالي."},{status:409});
+    if (code === "LAB_ACTION_DENIED" || code === "LAB_PATIENT_SCOPE_DENIED") return NextResponse.json({ message: "الإرسالية غير متاحة." }, { status: 403 });
     if (code === "lab_order_accounting_price_invalid") return NextResponse.json({ code, message: "التكلفة المعدّلة يجب أن تكون مبلغًا موجبًا؛ لا يمكن مسح الالتزام المالي من هذا الإجراء." }, { status: 400 });
     const accountingConflicts: Record<string, string> = {
       lab_order_accounting_settled: "للإرسالية أثر سداد؛ لا يمكن تغيير بياناتها المالية. راجع التسوية المحاسبية دون تعديل المدفوعات السابقة.",

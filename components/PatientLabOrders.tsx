@@ -1,5 +1,7 @@
 "use client";
 
+import { labOrderGrants, labOperationsRole } from "@/lib/staff-access-lab";
+import { staffActionVisible } from "@/lib/staff-access-types";
 import { LabOrderClinicalEditor } from "./LabOrderClinicalEditor";
 import { LabOrderShadeEditor } from "./LabOrderShadeEditor";
 import { LabShadeSelector } from "./LabShadeSelector";
@@ -91,6 +93,9 @@ export function PatientLabOrders({
   const clinicPhone = useSetting("clinic.phone");
   const session = useSession();
   const admin = isAdmin(session?.role);
+  const mayCreate = staffActionVisible(session,labOrderGrants.create,labOperationsRole(session?.role));
+  const mayTrack = staffActionVisible(session,labOrderGrants.track,labOperationsRole(session?.role));
+  const mayCancelSent = staffActionVisible(session,labOrderGrants.dispatched,admin);
 
   // Match the patient workspace's principal scope without using object identity.
   const scope = JSON.stringify([patientId, session?.username, session?.role, session?.permissions ?? null]);
@@ -416,7 +421,7 @@ export function PatientLabOrders({
         <button
           type="button"
           onClick={() => setShowAdd(!showAdd)}
-          disabled={!hasContext}
+          disabled={!hasContext || !mayCreate}
           className="rounded-xl bg-navy-800 px-3.5 py-1.5 text-xs font-bold text-white transition-opacity hover:opacity-90"
         >
           {showAdd ? "إلغاء" : "+ طلب معمل جديد"}
@@ -725,12 +730,12 @@ export function PatientLabOrders({
                         <button
                           type="button"
                           onClick={() => void updateStatus(order.id, "received")}
-                          disabled={busy}
+                          disabled={busy || !mayTrack}
                           className="rounded-lg bg-blue-600 px-3 py-1 text-xs font-bold text-white transition-opacity hover:opacity-90"
                         >
                           ✓ استلام من المختبر
                         </button>
-                        {admin ? (
+                        {mayCancelSent ? (
                           <button
                             type="button"
                             onClick={() => void cancelSubmission(order)}
@@ -760,7 +765,7 @@ export function PatientLabOrders({
                         <button
                           type="button"
                           onClick={() => void updateStatus(order.id, "delivered")}
-                          disabled={busy}
+                          disabled={busy || !mayTrack}
                           className="rounded-lg bg-emerald-600 px-3 py-1 text-xs font-bold text-white transition-opacity hover:opacity-90"
                         >
                           ✓ تسليم وتركيب للمريض

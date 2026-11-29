@@ -673,7 +673,9 @@ export async function createLabOrderAction(
     const base: Currency = CLINIC_BASE_CURRENCY;
     const exchangeRate = rateFromSettings(settings, "YER", base) ?? 1;
 
+    if (!context.userId) return {success:false,textSummary:"تعذّر التحقق من حساب منفذ طلب المختبر."};
     const order = await createLabOrder({
+      confirmedToolUserId: context.userId,
       patientId,
       labName,
       labPhone,

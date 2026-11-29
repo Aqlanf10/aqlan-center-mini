@@ -1,5 +1,8 @@
 "use client";
 
+import { LabOperationalDesk } from "@/components/LabOperationalDesk";
+import { labOperationsRole, labOrderGrants } from "@/lib/staff-access-lab";
+import { staffActionVisible } from "@/lib/staff-access-types";
 import { LabOrderClinicalEditor } from "@/components/LabOrderClinicalEditor";
 import { LabOrderShadeEditor } from "@/components/LabOrderShadeEditor";
 import { LabShadeSelector } from "@/components/LabShadeSelector";
@@ -76,9 +79,18 @@ interface LabPricingState {
 const FILTERS: LabFilter[] = ["pending", "late", "outstanding", "unposted", "received", "all"];
 
 export default function LabPage() {
+  const session = useSession();
+  if (!labOperationsRole(session?.role) || !staffActionVisible(session,"clinical.lab.view",true)) return <LabOperationalDesk />;
+  return <LabBoard />;
+}
+function LabBoard() {
   const clinicName = useClinicName();
   const session = useSession();
   const admin = isAdmin(session?.role);
+  const mayCreate = staffActionVisible(session,labOrderGrants.create,true);
+  const mayTrack = staffActionVisible(session,labOrderGrants.track,true);
+  const mayCancelPending = staffActionVisible(session,labOrderGrants.pending,true);
+  const mayCancelSent = staffActionVisible(session,labOrderGrants.dispatched,admin);
   // (TD-05) الأساس دستوري من الكود.
   const baseSettingValue: string = CLINIC_BASE_CURRENCY;
   const clinicPhone = useSetting("clinic.phone");
@@ -524,6 +536,7 @@ export default function LabPage() {
           </a>
           {!adding ? (
             <button
+              disabled={!mayCreate}
               onClick={() => setAdding(true)}
               className="rounded-xl bg-brand-orange px-4 py-2 text-xs font-extrabold text-white shadow-xs hover:opacity-90"
             >
@@ -547,7 +560,7 @@ export default function LabPage() {
       ) : null}
 
       {/* نموذج إضافة عمل مخبري جديد */}
-      {adding && (
+      {adding && mayCreate && (
         <form onSubmit={submit} className="mb-5 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
           <div className="mb-3 flex items-center justify-between border-b border-slate-100 pb-3">
             <h2 className="text-xs font-extrabold text-navy-900">+ تسجيل عمل مخبري جديد مع التسعير الآلي</h2>
@@ -1232,7 +1245,7 @@ export default function LabPage() {
                         <button
                           type="button"
                           onClick={() => updateOrderStatus(order.id, "sent")}
-                          disabled={busy}
+                          disabled={busy || !mayTrack}
                           className="rounded-xl bg-sky-600 px-3 py-1.5 text-xs font-bold text-white shadow-2xs hover:bg-sky-700 disabled:opacity-40"
                         >
                           📦 أُرسل للمعمل
@@ -1240,7 +1253,7 @@ export default function LabPage() {
                         <button
                           type="button"
                           onClick={() => updateOrderStatus(order.id, "cancelled")}
-                          disabled={busy}
+                          disabled={busy || !mayCancelPending}
                           className="rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-600 hover:bg-slate-50 disabled:opacity-40"
                         >
                           إلغاء
@@ -1254,7 +1267,7 @@ export default function LabPage() {
                         <button
                           type="button"
                           onClick={() => updateOrderStatus(order.id, "in_progress")}
-                          disabled={busy}
+                          disabled={busy || !mayTrack}
                           className="rounded-xl border border-violet-300 bg-violet-50 px-2.5 py-1.5 text-xs font-bold text-violet-800 hover:bg-violet-100 disabled:opacity-40"
                         >
                           ⚙️ بدأ المعمل التصنيع
@@ -1262,14 +1275,14 @@ export default function LabPage() {
                         <button
                           type="button"
                           onClick={() => updateOrderStatus(order.id, "received")}
-                          disabled={busy}
+                          disabled={busy || !mayTrack}
                           className="rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white shadow-2xs hover:bg-emerald-700 disabled:opacity-40"
                         >
                           ✓ تم الاستلام من المعمل
                         </button>
                         {/* إلغاء الإرسالية المُرسَلة — سلطة المدير وحده (بوابة الخادم
                             تحرسها أيضًا، والزر لا يظهر لغيره أصلًا). */}
-                        {admin ? (
+                        {mayCancelSent ? (
                           <button
                             type="button"
                             onClick={() => void cancelSubmission(order)}
@@ -1288,12 +1301,12 @@ export default function LabPage() {
                         <button
                           type="button"
                           onClick={() => updateOrderStatus(order.id, "received")}
-                          disabled={busy}
+                          disabled={busy || !mayTrack}
                           className="rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white shadow-2xs hover:bg-emerald-700 disabled:opacity-40"
                         >
                           ✓ تم الاستلام من المعمل
                         </button>
-                        {admin ? (
+                        {mayCancelSent ? (
                           <button
                             type="button"
                             onClick={() => void cancelSubmission(order)}
@@ -1331,7 +1344,7 @@ export default function LabPage() {
                         <button
                           type="button"
                           onClick={() => updateOrderStatus(order.id, "delivered")}
-                          disabled={busy}
+                          disabled={busy || !mayTrack}
                           className="rounded-xl bg-navy-800 px-3 py-1.5 text-xs font-bold text-white shadow-2xs hover:opacity-90 disabled:opacity-40"
                         >
                           🦷 تم التركيب والتسليم
@@ -1341,7 +1354,7 @@ export default function LabPage() {
                         <button
                           type="button"
                           onClick={() => updateOrderStatus(order.id, "remake")}
-                          disabled={busy}
+                          disabled={busy || !mayTrack}
                           className="rounded-xl border border-red-300 bg-red-50 px-2.5 py-1.5 text-xs font-bold text-red-700 hover:bg-red-100 disabled:opacity-40"
                         >
                           ↺ إعادة تصنيع
