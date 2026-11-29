@@ -3,8 +3,8 @@ import { Client } from "pg";
 import { authedGet, authedMutation, harness } from "./_server";
 
 /**
- * (PAT-2) التاريخ الطبي والعلامات الحيوية عبر المسار الحقيقي: الاستقبال والمدير يعبّئان،
- * الأدوار المالية لا ترى شيئًا طبيًّا، والطبيب يرى مرضاه فقط، والمستحيل يُرفض بالعربية.
+ * (PAT-2) التاريخ الطبي والعلامات الحيوية عبر المسار الحقيقي: الطبيب المعالج والمدير يعبّئان،
+ * الاستقبال والأدوار المالية لا ترى السجل السريري، والطبيب يرى مرضاه فقط، والمستحيل يُرفض بالعربية.
  */
 
 let h: Awaited<ReturnType<typeof harness>>;
@@ -17,15 +17,19 @@ beforeAll(async () => {
   db = new Client({ connectionString: h.seeded.dbUrl, ssl: false });
   await db.connect();
   ({ rows: [{ id: patientId }] } = await db.query<{ id: number }>(
-    `INSERT INTO patients (patient_number, full_name) VALUES ($1, 'مريض الاستبيان') RETURNING id`, [`MHH-${Date.now()}`]));
+    `INSERT INTO patients (patient_number, full_name, primary_doctor_id)
+     SELECT $1, 'مريض الاستبيان', primary_doctor_id FROM patients WHERE id=$2 RETURNING id`,
+    [`MHH-${Date.now()}`, h.seeded.patientAId]));
 }, 120_000);
 afterAll(async () => { await db?.end(); });
 
 describe("(PAT-2) /api/patients/[id]/medical-history and /vitals", () => {
-  it("reception fills the questionnaire; the file then shows derived alerts and no review due", async () => {
-    const before = await (await authedGet(`/api/patients/${patientId}/medical-history`, h.sessions.reception)).json() as { review: { due: boolean } };
+  it("the assigned physician fills the questionnaire; the file then shows derived alerts and no review due", async () => {
+    const prior = await authedGet(`/api/patients/${patientId}/medical-history`, h.sessions.doctorA);
+    expect(prior.status).toBe(200);
+    const before = await prior.json() as { review: { due: boolean } };
     expect(before.review.due).toBe(true);
-    const saved = await authedMutation(`/api/patients/${patientId}/medical-history`, h.sessions.reception, "POST", JSON.stringify({
+    const saved = await authedMutation(`/api/patients/${patientId}/medical-history`, h.sessions.doctorA, "POST", JSON.stringify({
       answers: { anticoagulants: "yes" }, allergies: [{ substance: "بنسلين", severity: "severe" }], bloodGroup: "B+", patientConfirmed: true,
     }));
     expect(saved.status).toBe(201);
@@ -34,22 +38,24 @@ describe("(PAT-2) /api/patients/[id]/medical-history and /vitals", () => {
     };
     expect(after.review.due).toBe(false);
     expect(after.latest.bloodGroup).toBe("B+");
+    const { rows } = await db.query("SELECT recorded_by FROM patient_medical_history WHERE patient_id=$1", [patientId]);
+    expect(rows).toEqual([{ recorded_by: "secdoctora" }]);
     expect(after.alerts.map((alert) => alert.label)).toEqual(["حساسية بنسلين (شديدة)", "على مميّعات دم"]);
   });
 
   it("records vitals and refuses impossible readings in Arabic", async () => {
-    expect((await authedMutation(`/api/patients/${patientId}/vitals`, h.sessions.reception, "POST",
+    expect((await authedMutation(`/api/patients/${patientId}/vitals`, h.sessions.doctorA, "POST",
       JSON.stringify({ bpSystolic: 120, bpDiastolic: 80, pulse: 70 }))).status).toBe(201);
-    const bad = await authedMutation(`/api/patients/${patientId}/vitals`, h.sessions.reception, "POST", JSON.stringify({ pulse: 999 }));
+    const bad = await authedMutation(`/api/patients/${patientId}/vitals`, h.sessions.doctorA, "POST", JSON.stringify({ pulse: 999 }));
     expect(bad.status).toBe(400);
     expect((await bad.json() as { message: string }).message).toMatch(arabic);
   });
 
   it("saves the chosen historical date and alert together without putting the backdated reading first", async () => {
-    const current = await authedMutation(`/api/patients/${patientId}/vitals`, h.sessions.reception, "POST",
+    const current = await authedMutation(`/api/patients/${patientId}/vitals`, h.sessions.admin, "POST",
       JSON.stringify({ pulse: 75, medicalAlert: "تنبيه حالي" }));
     expect(current.status).toBe(201);
-    const old = await authedMutation(`/api/patients/${patientId}/vitals`, h.sessions.reception, "POST",
+    const old = await authedMutation(`/api/patients/${patientId}/vitals`, h.sessions.doctorA, "POST",
       JSON.stringify({ pulse: 72, recordedAt: "2025-03-04", medicalAlert: "تنبيه سابق" }));
     expect(old.status).toBe(201);
     const oldVital = await old.json() as { id: number };
@@ -59,9 +65,9 @@ describe("(PAT-2) /api/patients/[id]/medical-history and /vitals", () => {
        FROM patient_vitals v JOIN patients p ON p.id = v.patient_id WHERE v.id = $1`, [oldVital.id]);
     expect(saved).toEqual({ day: "2025-03-04", medical_alert: "تنبيه سابق" });
     expect((oldVital as { medicalAlert?: string }).medicalAlert).toBe(saved.medical_alert);
-    const list = await (await authedGet(`/api/patients/${patientId}/vitals`, h.sessions.reception)).json() as { vitals: { id: number }[] };
+    const list = await (await authedGet(`/api/patients/${patientId}/vitals`, h.sessions.doctorA)).json() as { vitals: { id: number }[] };
     expect(list.vitals[0].id).not.toBe(oldVital.id);
-    expect((await authedMutation(`/api/patients/${patientId}/vitals`, h.sessions.reception, "POST",
+    expect((await authedMutation(`/api/patients/${patientId}/vitals`, h.sessions.doctorA, "POST",
       JSON.stringify({ pulse: 70, recordedAt: "2025-02-30" }))).status).toBe(400);
   });
 
@@ -84,11 +90,26 @@ describe("(PAT-2) /api/patients/[id]/medical-history and /vitals", () => {
     }
   });
 
-  it("finance roles and an unrelated doctor see nothing medical", async () => {
-    for (const session of [h.sessions.cashier, h.sessions.accountant, h.sessions.doctorB]) {
-      const response = await authedGet(`/api/patients/${patientId}/medical-history`, session);
-      expect(response.status).toBe(403);
-      expect((await authedMutation(`/api/patients/${patientId}/vitals`, session, "POST", JSON.stringify({ pulse: 70 }))).status).toBe(403);
+  it("denies reception, finance staff and an unrelated doctor both journals and preserves the stored record", async () => {
+    const witness = async () => (await db.query(`SELECT medical_alert,
+      (SELECT count(*) FROM patient_medical_history WHERE patient_id=$1) AS histories,
+      (SELECT count(*) FROM patient_vitals WHERE patient_id=$1) AS readings
+      FROM patients WHERE id=$1`, [patientId])).rows[0];
+    const original = await witness();
+    for (const session of [h.sessions.reception, h.sessions.cashier, h.sessions.accountant, h.sessions.doctorB]) {
+      for (const [section, value] of [
+        ["medical-history", { answers: { anticoagulants: "no" }, patientConfirmed: true }],
+        ["vitals", { pulse: 65, medicalAlert: "تنبيه تجريبي مرفوض" }],
+      ] as const) {
+        const path = `/api/patients/${patientId}/${section}`;
+        const read = await authedGet(path, session);
+        expect(read.status).toBe(403);
+        const refusal = await read.json();
+        expect(refusal).not.toHaveProperty("latest");
+        expect(refusal).not.toHaveProperty("vitals");
+        expect((await authedMutation(path, session, "POST", JSON.stringify(value))).status).toBe(403);
+      }
     }
+    expect(await witness()).toEqual(original);
   });
 });

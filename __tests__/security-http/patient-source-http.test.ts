@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { Client } from "pg";
 import { authedGet, authedMutation, harness } from "./_server";
 
@@ -9,27 +9,31 @@ import { authedGet, authedMutation, harness } from "./_server";
 let h: Awaited<ReturnType<typeof harness>>;
 let db: Client;
 let patientId = 0;
-const stamp = Date.now();
 
 beforeAll(async () => {
   h = await harness();
   db = new Client({ connectionString: h.seeded.dbUrl, ssl: false });
   await db.connect();
+}, 120_000);
+beforeEach(async () => {
+  const stamp = crypto.randomUUID();
   const { rows: [row] } = await db.query<{ id: number }>(
     `INSERT INTO patients (patient_number, full_name) VALUES ($1, $2) RETURNING id`,
     [`SRC-${stamp}`, `مريض مصدر ${stamp}`],
   );
   patientId = row.id;
-}, 120_000);
+});
 
 afterAll(async () => {
   await db?.end();
 });
 
+const saveSource = () => authedMutation(`/api/patients/${patientId}`, h.sessions.reception, "PATCH",
+  JSON.stringify({ referralSource: "توصية مريض", referredBy: "أم خالد" }));
+
 describe("P3-8ب — مصدر المريض", () => {
   it("الاستقبال يحفظ المصدر ومن أحاله، والتعديل يُدقَّق بتسميته العربية", async () => {
-    const response = await authedMutation(`/api/patients/${patientId}`, h.sessions.reception, "PATCH",
-      JSON.stringify({ referralSource: "توصية مريض", referredBy: "أم خالد" }));
+    const response = await saveSource();
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ id: patientId });
     const file = await (await authedGet(`/api/patients/${patientId}`, h.sessions.admin)).json();
@@ -41,15 +45,27 @@ describe("P3-8ب — مصدر المريض", () => {
     expect(JSON.stringify(rows[0]?.details)).toContain("مصدر_المريض");
   });
 
-  it("تعديل حقلٍ آخر لا يمحو المصدر", async () => {
-    const response = await authedMutation(`/api/patients/${patientId}`, h.sessions.reception, "PATCH",
-      JSON.stringify({ note: "ملاحظة" }));
-    expect(await response.json()).toMatchObject({ id: patientId });
-    const file = await (await authedGet(`/api/patients/${patientId}`, h.sessions.admin)).json();
-    expect(file.patient).toMatchObject({ referralSource: "توصية مريض" });
+  it("تحفظ تغييرات العنوان مصدر الإحالة وتحمي الملاحظة السريرية من تعديل الاستقبال", async () => {
+    await db.query(`UPDATE patients SET referral_source='توصية مريض',referred_by='أم خالد',
+      note='ملاحظة سريرية تجريبية' WHERE id=$1`, [patientId]);
+    const path = `/api/patients/${patientId}`;
+    const blocked = await authedMutation(path, h.sessions.reception, "PATCH",
+      JSON.stringify({ note: "تغيير غير مصرح به", referralSource: "مصدر غير محفوظ" }));
+    expect(blocked.status).toBe(403);
+    const response = await authedMutation(path, h.sessions.reception, "PATCH",
+      JSON.stringify({ address: "حي تجريبي" }));
+    expect(response.status).toBe(200);
+    const receipt = await response.json();
+    expect(receipt).toMatchObject({ id: patientId });
+    expect(receipt).not.toHaveProperty("note");
+    const { rows: [saved] } = await db.query(
+      "SELECT address, referral_source, referred_by, note FROM patients WHERE id=$1", [patientId]);
+    expect(saved).toEqual({ address: "حي تجريبي", referral_source: "توصية مريض",
+      referred_by: "أم خالد", note: "ملاحظة سريرية تجريبية" });
   });
 
   it("تقرير المرضى الجدد يعرض المصدر ويعدّ المرضى بحسبه", async () => {
+    expect((await saveSource()).status).toBe(200);
     const response = await authedGet("/api/reports?report=patients&preset=this_month", h.sessions.admin);
     expect(response.status).toBe(200);
     const { result } = await response.json() as { result: { rows: { patientId: number; sourceLabel: string }[]; notes: string[] } };
