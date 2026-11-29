@@ -2,7 +2,7 @@
  * أدوات التقويم والمتابعات والتحليل السيفالومتري (Orthodontics AI Tools)
  */
 
-import { orthoFollowupBoard, listPatientCephAnalyses, doctorOwnedPatientIds } from "../db";
+import { orthoFollowupBoard, listPatientCephAnalyses, doctorOwnedPatientIds, findUserByUsername } from "../db";
 import { classifyFollowups, BUCKET_LABEL, type FollowupBucket } from "../ortho-followup";
 import { canAccessPatient } from "../patient-access";
 import type { SessionPayload } from "../auth";
@@ -116,12 +116,25 @@ export async function getCephalometricSummary(
     return { success: false, textSummary: "رقم المريض غير صالح." };
   }
 
+  // Never synthesize an authenticated identity from an incomplete tool context.
+  const { userId, username } = context;
+  if (typeof userId !== "number" || !Number.isSafeInteger(userId) || userId <= 0 ||
+      typeof username !== "string" || !username.trim() ||
+      (context.role && context.userRole && context.role !== context.userRole)) {
+    return { success: false, textSummary: "🔒 تعذر التحقق من هوية المستخدم." };
+  }
+  // The shared patient guard grants admins directly. Verify the live account
+  // first, including role and ID, rather than trusting a stale tool context.
+  const user = await findUserByUsername(username).catch(() => null);
+  if (!user || !user.isActive || user.id !== userId || user.role !== role) {
+    return { success: false, textSummary: "🔒 تعذر التحقق من هوية المستخدم." };
+  }
   const session: SessionPayload = {
-    userId: context.userId ?? 1,
-    username: context.username || "anonymous",
+    userId,
+    username,
     role,
     expiresAt: Date.now() + 3600_000,
-    partyId: context.doctorPartyId ?? undefined,
+    partyId: user.partyId ?? undefined,
   };
 
   const allowed = await canAccessPatient(session, patientId, "canViewXrays");
