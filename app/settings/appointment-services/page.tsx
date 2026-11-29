@@ -1,6 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useSession } from "@/components/SessionProvider";
+import { staffActionVisible } from "@/lib/staff-access-types";
+import { clinicOperationsRole } from "@/lib/staff-access-ops";
 import { Icon } from "@/components/Icon";
 import { PageHeader } from "@/components/PageHeader";
 import {
@@ -272,15 +275,15 @@ export async function fetchServices(): Promise<LoadResult> {
  * أنه قابلٌ للتغيير.
  */
 export async function submitService(
-  form: ServiceForm, editingId: number | null,
+  form: ServiceForm, editingId: number | null, includeActive = true,
 ): Promise<SaveResult> {
   const input = formToInput(form);
   const problem = validateService(input);
   if (problem) return { ok: false, message: problem };
 
   const isEdit = editingId !== null;
-  const { code: _code, ...withoutCode } = input;
-  const body = isEdit ? withoutCode : input;
+  const { code: _code, isActive, ...details } = input;
+  const body = isEdit ? { ...details, ...(includeActive ? { isActive } : {}) } : input;
 
   try {
     const response = await fetch(
@@ -333,11 +336,13 @@ const fieldClass =
 const labelClass = "mb-1 block text-[11px] font-bold text-slate-600";
 
 /** بطاقةُ خدمةٍ واحدة — قائمةٌ لا جدول، كي تُقرأ على هاتفٍ بعرض ٣٦٠ بكسل. */
-export function ServicesTable({ services, onEdit, onToggle, busy = false }: {
+export function ServicesTable({ services, onEdit, onToggle, busy = false, canEdit = true, canToggle = true }: {
   services: AppointmentService[];
   onEdit?: (service: AppointmentService) => void;
   onToggle?: (service: AppointmentService) => void;
   busy?: boolean;
+  canEdit?: boolean;
+  canToggle?: boolean;
 }) {
   if (services.length === 0) {
     return (
@@ -414,7 +419,7 @@ export function ServicesTable({ services, onEdit, onToggle, busy = false }: {
             </div>
 
             <div className="flex shrink-0 flex-wrap items-center gap-2">
-              <button
+              {canEdit && <button
                 type="button"
                 data-testid="service-edit"
                 data-service-code={service.code}
@@ -426,8 +431,8 @@ export function ServicesTable({ services, onEdit, onToggle, busy = false }: {
                   <Icon name="edit" className="h-3.5 w-3.5" />
                   تحرير
                 </span>
-              </button>
-              <button
+              </button>}
+              {canToggle && <button
                 type="button"
                 data-testid="service-toggle"
                 data-service-code={service.code}
@@ -441,7 +446,7 @@ export function ServicesTable({ services, onEdit, onToggle, busy = false }: {
                 }`}
               >
                 {service.isActive ? "مفعّلة — انقر للتعطيل" : "معطَّلة — انقر للتفعيل"}
-              </button>
+              </button>}
             </div>
           </div>
         </li>
@@ -451,8 +456,9 @@ export function ServicesTable({ services, onEdit, onToggle, busy = false }: {
 }
 
 /** حقول النموذج — مكتوبةُ النوع، ولكلّ حقلٍ عنوانٌ حقيقيّ مرتبطٌ بمعرّفه. */
-export function ServiceFormFields({ form, mode, onChange }: {
+export function ServiceFormFields({ form, mode, onChange, canSetActive = true }: {
   form: ServiceForm;
+  canSetActive?: boolean;
   mode: "create" | "edit";
   onChange: (patch: Partial<ServiceForm>) => void;
 }) {
@@ -659,7 +665,7 @@ export function ServiceFormFields({ form, mode, onChange }: {
           ماذا تشغل هذه الخدمة؟
         </legend>
         <div className="grid gap-2 sm:grid-cols-2">
-          {FLAG_KEYS.map((key) => (
+          {FLAG_KEYS.filter(key => key !== "isActive" || canSetActive).map((key) => (
             <div key={key} className="flex items-center gap-2">
               <input
                 id={`svc-flag-${key}`}
@@ -687,6 +693,12 @@ export function ServiceFormFields({ form, mode, onChange }: {
 /* ── الشاشة ───────────────────────────────────────────────────────────────── */
 
 export default function AppointmentServicesPage() {
+  const session = useSession();
+  const admin = session?.role === "admin";
+  const canView = staffActionVisible(session, "settings.appointment-services.view", clinicOperationsRole(session?.role));
+  const canCreate = staffActionVisible(session, "settings.appointment-services.create", admin);
+  const canEdit = staffActionVisible(session, "settings.appointment-services.edit", admin);
+  const canToggle = staffActionVisible(session, "settings.appointment-services.set-active", admin);
   const [services, setServices] = useState<AppointmentService[] | null>(null);
   const [chairs, setChairs] = useState<number | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -711,7 +723,7 @@ export default function AppointmentServicesPage() {
     setChairs(result.chairs);
   }, []);
 
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => { if (canView) void load(); }, [load, canView]);
 
   const shown = useMemo(
     () => visibleServices(services ?? [], {
@@ -727,7 +739,7 @@ export default function AppointmentServicesPage() {
     if (!editor || busy) return;
     setFormError(null);
     setBusy(true);
-    const result = await submitService(editor.form, editor.id);
+    const result = await submitService(editor.form, editor.id, canToggle);
     setBusy(false);
     if (!result.ok) {
       setFormError(result.message);
@@ -757,6 +769,7 @@ export default function AppointmentServicesPage() {
       : `عُطِّلت «${result.service.nameAr}» — لا حجزَ جديدًا بها، ومواعيدها القديمة كما هي.`);
   };
 
+  if (!canView) return <p role="alert">لا تملك صلاحية عرض خدمات المواعيد.</p>;
   return (
     <main dir="rtl" className="mx-auto max-w-4xl p-4 pb-16">
       <PageHeader
@@ -768,7 +781,7 @@ export default function AppointmentServicesPage() {
           { href: "/settings/material-rates", label: "نسب إهلاك المواد" },
         ]}
       >
-        <button
+        {canCreate && <button
           type="button"
           data-testid="add-service"
           onClick={() => { setFormError(null); setEditor({ id: null, form: emptyForm() }); }}
@@ -778,7 +791,7 @@ export default function AppointmentServicesPage() {
             <Icon name="plus" className="h-3.5 w-3.5" />
             خدمة جديدة
           </span>
-        </button>
+        </button>}
       </PageHeader>
 
       {loadError ? (
@@ -874,6 +887,7 @@ export default function AppointmentServicesPage() {
           ) : null}
 
           <ServiceFormFields
+            canSetActive={editor.id === null || canToggle}
             form={editor.form}
             mode={editor.id === null ? "create" : "edit"}
             onChange={patchForm}
@@ -911,6 +925,8 @@ export default function AppointmentServicesPage() {
         ) : (
           <ServicesTable
             services={shown}
+            canEdit={canEdit}
+            canToggle={canToggle}
             busy={busy}
             onEdit={(service) => {
               setFormError(null);

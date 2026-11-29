@@ -18,6 +18,8 @@ import type { SessionPayload } from "./auth";
 import type { AuditAction } from "./audit";
 import { CLINIC_TIME_ZONE } from "./db";
 import { governingContractToday, hasSalary } from "./hr-pay-terms";
+import { staffActionAllowed } from "./staff-action-access";
+import { clinicOperationsRole } from "./staff-access-ops";
 import { revalidateSessionInTransaction } from "./session";
 import { lockPersonIdentityForOperation } from "./hr-person-identity-schema-state";
 import { assertDocumentedStaffForOperation, assertPersonMayApprove, captureRequestIdentity } from "./hr-person-identity-approval";
@@ -1672,6 +1674,9 @@ export async function createLeaveRequest(
     const staff = await client.query("SELECT user_id FROM hr_staff WHERE id=$1 FOR UPDATE",[staffId]);
     if (!staff.rows[0] || (session.role!=="admin" && staff.rows[0].user_id!==session.userId)) throw new Error("الموظف غير موجود.");
     await authorizeWorkforceMutation(client, session);
+    if (!await staffActionAllowed(session, "hr.leaves.request", clinicOperationsRole(session.role), client)) {
+      throw new HrWorkforceMutationError("لا تملك صلاحية تقديم طلب إجازة.", 403);
+    }
     await assertDocumentedStaffForOperation(client, staffId);
     const identityEvidence = await captureRequestIdentity(client, staffId, session.userId);
     // ١) منع التداخل مع إجازات أخرى معتمدة أو قيد المراجعة

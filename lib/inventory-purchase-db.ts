@@ -5,6 +5,7 @@ import {
   type InventoryMovement, type InventoryMovementInput,
 } from "./db";
 import type { SessionPayload } from "./auth";
+import { staffActionAllowed } from "./staff-action-access";
 import { revalidateSessionInTransaction } from "./session";
 import { canHandleMoney, canManageInventory, isAdmin } from "./roles";
 import { withTransaction } from "./transactions";
@@ -79,7 +80,11 @@ export async function createInventoryPurchase(command: Command) {
   return withTransaction(getPool(), async client => {
     await client.query("SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))", [PURCHASE_RESET_FENCE]);
     const session = await revalidateSessionInTransaction(command.session, client);
-    if (!session || !canManageInventory(session.role)) return denied;
+    if (!session || !await staffActionAllowed(session, "inventory.purchases.record", canManageInventory(session.role), client)) return denied;
+    // Check the immutable raw request as well as the normalized input. A replay
+    // or terminal validation refusal may carry no input but can name a payable.
+    const supplier = command.purchase.supplierPartyId;
+    if (supplier != null && supplier !== "" && !canManageInventory(session.role)) return denied;
     if (command.input?.supplierPartyId != null && !canHandleMoney(session.role)) return denied;
     // Lock namespace is distinct from inventory item and other financial keys.
     await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`inventory-purchase:${requestKey}`]);

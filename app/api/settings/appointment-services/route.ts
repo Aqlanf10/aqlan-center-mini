@@ -1,9 +1,12 @@
 import { NextResponse } from "next/server";
 import { SETTINGS_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
-import { createAppointmentService, getSettings, listAppointmentServices } from "@/lib/db";
+import { createAppointmentService, getPool, getSettings, listAppointmentServices } from "@/lib/db";
 import { chairCount } from "@/lib/settings";
 import { isAdmin } from "@/lib/roles";
+import { staffActionAllowed } from "@/lib/staff-action-access";
+import { clinicOperationsRole } from "@/lib/staff-access-ops";
+import { withTransaction } from "@/lib/transactions";
 import { requireSession } from "@/lib/session";
 import { readServiceInput } from "@/lib/appointment-service-input";
 
@@ -20,6 +23,9 @@ export async function GET(request: Request) {
   const session = await requireSession();
   if (!session) {
     return NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
+  }
+  if (!await staffActionAllowed(session, "settings.appointment-services.view", clinicOperationsRole(session.role))) {
+    return NextResponse.json({ message: "لا تملك صلاحية عرض خدمات المواعيد." }, { status: 403 });
   }
   /* المعطَّلة تُطلب صراحةً: شاشة الحجز لا تريدها، وشاشة الإعدادات تريدها —
      فالمعطَّلة لا تُحذف بل تبقى ليقرأ التاريخُ ما حُجز بها. */
@@ -42,7 +48,7 @@ export async function POST(request: Request) {
   if (!session) {
     return NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
   }
-  if (!isAdmin(session.role)) {
+  if (!await staffActionAllowed(session, "settings.appointment-services.create", isAdmin(session.role))) {
     return NextResponse.json({ message: "إدارة خدمات المواعيد للمدير وحده." }, { status: 403 });
   }
 
@@ -59,12 +65,17 @@ export async function POST(request: Request) {
   if (!parsed.ok) return NextResponse.json({ message: parsed.message }, { status: 400 });
 
   try {
-    const result = await createAppointmentService(parsed.input, {
-      actor: session.username, actorRole: session.role,
+    return await withTransaction(getPool(), async client => {
+      if (!await staffActionAllowed(session, "settings.appointment-services.create", isAdmin(session.role), client)) {
+        return NextResponse.json({ message: "لا تملك صلاحية إنشاء خدمات المواعيد." }, { status: 403 });
+      }
+      const result = await createAppointmentService(parsed.input, {
+        actor: session.username, actorRole: session.role,
+      }, client);
+      return result.ok
+        ? NextResponse.json(result.service, { status: 201 })
+        : NextResponse.json({ message: result.message }, { status: 400 });
     });
-    return result.ok
-      ? NextResponse.json(result.service, { status: 201 })
-      : NextResponse.json({ message: result.message }, { status: 400 });
   } catch {
     return NextResponse.json({ message: "تعذّر حفظ الخدمة. أعد المحاولة." }, { status: 500 });
   }

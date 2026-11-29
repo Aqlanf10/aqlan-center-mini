@@ -24846,21 +24846,23 @@ export async function createInventoryItem(input: {
   minLevel: number;
   note: string | null;
   createdBy: string;
-}): Promise<InventoryItem> {
-  await ensureSchema();
-  const { rows } = await getPool().query<InventoryItemRow>(
+}, client?: DbClient): Promise<InventoryItem> {
+  if (!client) await ensureSchema();
+  const { rows } = await (client ?? getPool()).query<InventoryItemRow>(
     `INSERT INTO inventory_items (name, category, unit, min_level, note, created_by)
      VALUES ($1, $2, $3, $4, $5, $6) RETURNING
        id, name, category, unit, min_level, note, is_active, created_by, created_at`,
     [input.name, input.category, input.unit, input.minLevel, input.note, input.createdBy],
   );
   const item = toItem({ ...rows[0], balance: "0" });
-  void recordAudit({
+  const audit: AuditInput = {
     action: "inventory.item", entity: "inventory_item", entityId: item.id,
     entityLabel: item.name,
     details: { العملية: "إنشاء", التصنيف: item.category, الوحدة: item.unit, حد_الطلب: item.minLevel },
     actor: input.createdBy,
-  });
+  };
+  if (client) await insertAuditRow(client, audit);
+  else void recordAudit(audit);
   return item;
 }
 
@@ -24871,10 +24873,10 @@ export async function createInventoryItem(input: {
 export async function updateInventoryItem(
   id: number,
   patch: { name?: string; category?: string; unit?: string; minLevel?: number; note?: string | null; isActive?: boolean },
-  actor: string,
+  actor: string, client?: DbClient,
 ): Promise<InventoryItem | null> {
-  await ensureSchema();
-  const { rows } = await getPool().query<InventoryItemRow>(
+  if (!client) await ensureSchema();
+  const { rows } = await (client ?? getPool()).query<InventoryItemRow>(
     `UPDATE inventory_items SET
        name       = COALESCE($2, name),
        category   = COALESCE($3, category),
@@ -24891,8 +24893,8 @@ export async function updateInventoryItem(
     ],
   );
   if (!rows[0]) return null;
-  const item = await inventoryBalanceFor(id, rows[0]);
-  void recordAudit({
+  const item = await inventoryBalanceFor(id, rows[0], client);
+  const audit: AuditInput = {
     action: "inventory.item", entity: "inventory_item", entityId: id,
     entityLabel: item.name,
     details: {
@@ -24902,12 +24904,14 @@ export async function updateInventoryItem(
         .map(([k, v]) => `${k}: ${String(v)}`).join("، "),
     },
     actor,
-  });
+  };
+  if (client) await insertAuditRow(client, audit);
+  else void recordAudit(audit);
   return item;
 }
 
-async function inventoryBalanceFor(id: number, row: InventoryItemRow): Promise<InventoryItem> {
-  const { rows } = await getPool().query<{ balance: string }>(
+async function inventoryBalanceFor(id: number, row: InventoryItemRow, client?: DbClient): Promise<InventoryItem> {
+  const { rows } = await (client ?? getPool()).query<{ balance: string }>(
     `SELECT ${INVENTORY_BALANCE_SELECT} AS balance
        FROM inventory_items i LEFT JOIN inventory_movements m ON m.item_id = i.id
       WHERE i.id = $1 GROUP BY i.id`, [id],
@@ -26550,9 +26554,11 @@ export async function listAppointmentServices(
   return rows.map(toAppointmentService);
 }
 
-export async function getAppointmentService(id: number): Promise<AppointmentService | null> {
-  await ensureSchema();
-  const { rows } = await getPool().query<AppointmentServiceRow>(`${SERVICE_SELECT} WHERE id = $1`, [id]);
+export async function getAppointmentService(id: number, client?: DbClient): Promise<AppointmentService | null> {
+  if (!client) await ensureSchema();
+  const { rows } = await (client ?? getPool()).query<AppointmentServiceRow>(
+    `${SERVICE_SELECT} WHERE id = $1${client ? " FOR UPDATE" : ""}`, [id],
+  );
   return rows[0] ? toAppointmentService(rows[0]) : null;
 }
 
@@ -26589,14 +26595,14 @@ export type ServiceWriteResult =
 
 /** إنشاء خدمة — الرمز فريدٌ، والتصادم يُردّ برسالةٍ تقول أيّ رمزٍ تكرّر. */
 export async function createAppointmentService(
-  input: AppointmentServiceInput, actor: { actor: string; actorRole?: string | null },
+  input: AppointmentServiceInput, actor: { actor: string; actorRole?: string | null }, client?: DbClient,
 ): Promise<ServiceWriteResult> {
-  await ensureSchema();
+  if (!client) await ensureSchema();
   const problem = validateService(input);
   if (problem) return { ok: false, message: problem };
   const code = normalizeCode(input.code);
   try {
-    const { rows } = await getPool().query<AppointmentServiceRow>(
+    const { rows } = await (client ?? getPool()).query<AppointmentServiceRow>(
       `INSERT INTO appointment_services
          (code, name_ar, name_en, specialty, default_duration_minutes, buffer_before_minutes,
           buffer_after_minutes, requires_provider, requires_chair,
@@ -26617,11 +26623,13 @@ export async function createAppointmentService(
       ],
     );
     const service = toAppointmentService(rows[0]);
-    await recordAudit({
+    const audit: AuditInput = {
       action: "appointment_service.create", entity: "appointment_service",
       entityId: String(service.id), actor: actor.actor, actorRole: actor.actorRole ?? null,
       details: { الرمز: service.code, الاسم: service.nameAr, المدة: `${service.defaultDurationMinutes} دقيقة` },
-    }).catch(() => {});
+    };
+    if (client) await insertAuditRow(client, audit);
+    else await recordAudit(audit);
     return { ok: true, service };
   } catch (error) {
     if ((error as { code?: string }).code === "23505") {
@@ -26638,15 +26646,15 @@ export async function createAppointmentService(
  * ما بُني عليه. فالمالك يُعطّل خدمةً وينشئ غيرها إن أراد رمزًا آخر.
  */
 export async function updateAppointmentService(
-  id: number, input: AppointmentServiceInput, actor: { actor: string; actorRole?: string | null },
+  id: number, input: AppointmentServiceInput, actor: { actor: string; actorRole?: string | null }, client?: DbClient,
 ): Promise<ServiceWriteResult> {
-  await ensureSchema();
-  const before = await getAppointmentService(id);
+  if (!client) await ensureSchema();
+  const before = await getAppointmentService(id, client);
   if (!before) return { ok: false, message: "الخدمة غير موجودة." };
   const problem = validateService({ ...input, code: before.code });
   if (problem) return { ok: false, message: problem };
 
-  const { rows } = await getPool().query<AppointmentServiceRow>(
+  const { rows } = await (client ?? getPool()).query<AppointmentServiceRow>(
     `UPDATE appointment_services
         SET name_ar = $2, name_en = $3, specialty = $4, default_duration_minutes = $5,
             buffer_before_minutes = $6, buffer_after_minutes = $7, requires_provider = $8,
@@ -26690,14 +26698,16 @@ export async function updateAppointmentService(
   compare("sortOrder", "الترتيب");
 
   if (Object.keys(changes).length > 0) {
-    await recordAudit({
+    const audit: AuditInput = {
       action: before.isActive !== service.isActive
         ? (service.isActive ? "appointment_service.activate" : "appointment_service.deactivate")
         : "appointment_service.update",
       entity: "appointment_service", entityId: String(id),
       actor: actor.actor, actorRole: actor.actorRole ?? null,
       details: { الرمز: service.code, ...changes },
-    }).catch(() => {});
+    };
+    if (client) await insertAuditRow(client, audit);
+    else await recordAudit(audit);
   }
   return { ok: true, service };
 }
