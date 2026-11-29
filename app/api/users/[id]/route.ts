@@ -5,6 +5,7 @@ import { countActiveAdmins, linkUserDoctor, listUsers, recordAudit, updateUser }
 import { hashPassword } from "@/lib/auth";
 import { isAdmin, isRole } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
+import { evaluateOwnerAuthorityForSession } from "@/lib/owner-proof-runtime";
 import type { DoctorPermissions, DoctorCommissionConfig } from "@/lib/doctor-permissions";
 import { validateDoctorCommissionConfigInput } from "@/lib/doctor-permissions";
 
@@ -15,7 +16,8 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
   if (!session) {
     return NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
   }
-  if (!isAdmin(session.role)) {
+  const ownerAuth = await evaluateOwnerAuthorityForSession(session);
+  if (!isAdmin(session.role) && !ownerAuth.isVerifiedOwner) {
     return NextResponse.json({ message: "إدارة المستخدمين للمدير وحده." }, { status: 403 });
   }
 
@@ -31,11 +33,27 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
   }
   const source = (body ?? {}) as Record<string, unknown>;
 
+  if (ownerAuth.proofState === "unreachable") {
+    return NextResponse.json(
+      {
+        message:
+          "خدمة إثبات هوية المالك غير متاحة حاليًا — تُحجب تعديلات الحسابات وصلاحيات المالك الحصرية لحين عودة الخدمة.",
+      },
+      { status: 403 },
+    );
+  }
+
   /*
    * ربط حساب الطبيب بجهته (§٣٥/٣٧): به يعرف الخادم مرضى هذا الحساب فيحجب ما ليس
    * لهم. والفكّ (null) يعيده إلى السلوك القديم — يرى الكل — حتى يُربط من جديد.
    */
   if (source.action === "link_doctor") {
+    if (!ownerAuth.isVerifiedOwner) {
+      return NextResponse.json(
+        { message: "ربط حسابات المستخدمين بجهات الأطباء صلاحية حصرية للمالك المرتبط." },
+        { status: 403 },
+      );
+    }
     const rawParty = Number(source.partyId);
     const partyId = Number.isInteger(rawParty) && rawParty > 0 ? rawParty : null;
     const updated = await linkUserDoctor(id, partyId, {
@@ -105,13 +123,70 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
   }
 
   try {
+    const users = await listUsers();
+    const target = users.find((user) => user.id === id);
+    if (!target) {
+      return NextResponse.json({ message: "المستخدم غير موجود." }, { status: 404 });
+    }
+
+    if (ownerAuth.boundOwnerUserId === id) {
+      if (session.userId !== id) {
+        return NextResponse.json(
+          { message: "حساب المالك المرتبط محمي ولا يمكن لمدير آخر تعطيله أو تعديله." },
+          { status: 403 },
+        );
+      }
+      if (!ownerAuth.isVerifiedOwner) {
+        return NextResponse.json(
+          { message: "تغيّرت حالة إثبات هوية المالك لهذا الحساب — يلزم استعادة الربط قبل التعديل." },
+          { status: 403 },
+        );
+      }
+      if (patch.isActive === false || (patch.role !== undefined && patch.role !== target.role)) {
+        return NextResponse.json(
+          {
+            message:
+              "لا يمكن تعطيل حساب المالك المرتبط أو تغيير دوره قبل إلغاء الربط عبر جهة الإصدار المستقلة.",
+          },
+          { status: 403 },
+        );
+      }
+    }
+
+    if (target.role === "admin") {
+      if (target.id !== session.userId && !ownerAuth.isVerifiedOwner) {
+        return NextResponse.json(
+          { message: "تعديل أو تعطيل حسابات المديرين صلاحية حصرية للمالك المرتبط." },
+          { status: 403 },
+        );
+      }
+      if (target.id === session.userId && patch.isActive === false) {
+        return NextResponse.json(
+          { message: "لا يمكنك تعطيل حسابك الحالي." },
+          { status: 403 },
+        );
+      }
+    }
+
+    if (patch.passwordHash !== undefined && !ownerAuth.isVerifiedOwner) {
+      return NextResponse.json(
+        { message: "إعادة تعيين كلمات مرور المستخدمين صلاحية حصرية للمالك المرتبط." },
+        { status: 403 },
+      );
+    }
+
+    if (patch.role !== undefined && patch.role !== target.role && !ownerAuth.isVerifiedOwner) {
+      return NextResponse.json(
+        { message: "تغيير أدوار المستخدمين صلاحية حصرية للمالك المرتبط." },
+        { status: 403 },
+      );
+    }
+
     // آخر مدير فاعل لا يُوقَف ولا يُنزَّل دوره: عيادة بلا مدير لا يستطيع أحد فيها
     // فتح الإعدادات ولا إعادة تعيين مدير — لأن ذلك نفسه يحتاج مديرًا.
     const droppingAdmin = patch.isActive === false || (patch.role !== undefined && patch.role !== "admin");
     if (droppingAdmin) {
-      const users = await listUsers();
-      const target = users.find((user) => user.id === id);
-      if (target?.role === "admin" && target.isActive && (await countActiveAdmins()) <= 1) {
+      if (target.role === "admin" && target.isActive && (await countActiveAdmins()) <= 1) {
         return NextResponse.json(
           { message: "لا يمكن إيقاف آخر مدير أو تغيير دوره. عيّن مديرًا آخر أولًا." },
           { status: 409 },
@@ -120,7 +195,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
     }
 
     const previous = patch.commissionConfig || patch.clearCommissionConfig
-      ? (await listUsers()).find((user) => user.id === id) ?? null
+      ? target
       : null;
     const updated = await updateUser(id, patch, {
       actor: session.username, actorRole: session.role, reason: commissionReason,

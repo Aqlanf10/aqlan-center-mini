@@ -40,6 +40,7 @@ interface StaffAccount {
   partyName?: string | null;
   permissions?: DoctorPermissions | null;
   commissionConfig?: DoctorCommissionConfig | null;
+  isBoundOwner?: boolean;
   createdAt: string;
 }
 
@@ -758,6 +759,11 @@ export default function UsersAndDoctorsPage() {
                         <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-600">
                           {ROLE_LABEL[user.role]}
                         </span>
+                        {user.isBoundOwner ? (
+                          <span className="rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-extrabold text-emerald-800">
+                            المالك المرتبط
+                          </span>
+                        ) : null}
                       </div>
 
                       <p className="mt-0.5 text-xs text-slate-500">

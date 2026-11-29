@@ -7,6 +7,7 @@ import {
   validatePayTermsInput, type UpdateStaffPatch,
 } from "@/lib/hr";
 import { requireSession } from "@/lib/session";
+import { evaluateOwnerAuthorityForSession } from "@/lib/owner-proof-runtime";
 
 export const dynamic = "force-dynamic";
 
@@ -53,6 +54,26 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
 
   // فعل الربط مستقل: link_user يربط بحسابٍ موجود، unlink_user يفكّ — لا إنشاء حساب.
   if (source.action === "link_user" || source.action === "unlink_user") {
+    const ownerAuth = await evaluateOwnerAuthorityForSession(session);
+    if (ownerAuth.proofState === "unreachable") {
+      return NextResponse.json(
+        { message: "خدمة إثبات هوية المالك غير متاحة حاليًا — يتعذّر تعديل ربط حسابات الدخول." },
+        { status: 403 },
+      );
+    }
+    if (!ownerAuth.isVerifiedOwner && ownerAuth.boundOwnerUserId !== null) {
+      const existing = await getStaffDetail(id).catch(() => null);
+      const requestedUserId = source.action === "link_user" ? Number(source.userId) : null;
+      if (
+        existing?.linkedUser?.id === ownerAuth.boundOwnerUserId ||
+        requestedUserId === ownerAuth.boundOwnerUserId
+      ) {
+        return NextResponse.json(
+          { message: "حساب المالك المرتبط محمي ولا يمكن لمدير آخر تعديل ربطه." },
+          { status: 403 },
+        );
+      }
+    }
     const reason = typeof source.reason === "string" ? source.reason.trim().slice(0, 300) : "";
     if (!reason) {
       return NextResponse.json({ message: "اكتب سبب الربط أو الفكّ — يُسجَّل في سجل الملف." }, { status: 400 });

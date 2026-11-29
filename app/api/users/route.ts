@@ -5,6 +5,7 @@ import { createStaffUser, findUserByUsername, listUsers, recordAudit } from "@/l
 import { hashPassword } from "@/lib/auth";
 import { isAdmin, isRole } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
+import { evaluateOwnerAuthorityForSession } from "@/lib/owner-proof-runtime";
 import type { DoctorPermissions, DoctorCommissionConfig } from "@/lib/doctor-permissions";
 import { validateDoctorCommissionConfigInput } from "@/lib/doctor-permissions";
 
@@ -18,9 +19,20 @@ const forbidden = () =>
 export async function GET() {
   const session = await requireSession();
   if (!session) return denied();
-  if (!isAdmin(session.role)) return forbidden();
+  const ownerAuth = await evaluateOwnerAuthorityForSession(session);
+  if (!isAdmin(session.role) && !ownerAuth.isVerifiedOwner) return forbidden();
   try {
-    return NextResponse.json(await listUsers());
+    const users = await listUsers();
+    if (ownerAuth.boundOwnerUserId === null) {
+      return NextResponse.json(users);
+    }
+    return NextResponse.json(
+      users.map((entry) =>
+        entry.id === ownerAuth.boundOwnerUserId
+          ? { ...entry, isBoundOwner: true }
+          : entry,
+      ),
+    );
   } catch {
     return NextResponse.json({ message: "تعذّر تحميل المستخدمين." }, { status: 500 });
   }
@@ -29,13 +41,26 @@ export async function GET() {
 export async function POST(request: Request) {
   const session = await requireSession();
   if (!session) return denied();
-  if (!isAdmin(session.role)) return forbidden();
+  const ownerAuth = await evaluateOwnerAuthorityForSession(session);
+  if (!isAdmin(session.role) && !ownerAuth.isVerifiedOwner) return forbidden();
 
   let body: unknown;
   try { body = await readJsonBody(request, JSON_BODY_LIMIT_BYTES); } catch (error) { const bounded = bodyErrorResponse(error); if (bounded) return bounded;
     return NextResponse.json({ message: "طلب غير صالح." }, { status: 400 });
   }
   const source = (body ?? {}) as Record<string, unknown>;
+
+  if (source.role === "admin" && !ownerAuth.isVerifiedOwner) {
+    return NextResponse.json(
+      {
+        message:
+          ownerAuth.proofState !== "active"
+            ? "إنشاء حساب مدير صلاحية حصرية للمالك المرتبط — خدمة إثبات هوية المالك غير متاحة حاليًا."
+            : "إنشاء حساب مدير صلاحية حصرية للمالك المرتبط.",
+      },
+      { status: 403 },
+    );
+  }
 
   const username = typeof source.username === "string" ? source.username.trim() : "";
   // اسم الدخول بلا مسافات ولا حروف عربية: يُكتب على لوحة مفاتيح قد تكون بالإنجليزية،
