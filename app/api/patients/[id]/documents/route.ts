@@ -5,6 +5,7 @@ import {
 } from "@/lib/db";
 import { putFile, storageStatus } from "@/lib/files";
 import { imageSize } from "@/lib/imageSize";
+import { canAccessPatient } from "@/lib/patient-access";
 import { isAdmin } from "@/lib/roles";
 import { DEFAULT_MAX_BYTES, isDocumentKind, validateUpload } from "@/lib/storage";
 import { requireSession } from "@/lib/session";

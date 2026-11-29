@@ -1,4 +1,5 @@
 import { staffActionVisible } from "./staff-access-types";
+import { revalidateSessionInTransaction } from "./session";
 import { NextResponse } from "next/server";
 import type { SessionPayload } from "./auth";
 import { findUserByUsername, type DbClient } from "./db";
@@ -28,9 +29,15 @@ export async function evaluateOrthoPermission(session: SessionPayload, requireme
   Promise<{ allowed: boolean; access: ResolvedOrthoAccess | null; reason: string }> {
   const denied = (reason: string) => ({ allowed: false, access: null, reason });
   try {
-    if (session.expiresAt <= Date.now() || (session.role !== "admin" && session.role !== "doctor")) {
+    if (session.expiresAt <= Date.now()) {
       return denied("clinical_session_required");
     }
+    if (client) {
+      const fresh = await revalidateSessionInTransaction(session, client);
+      if (!fresh || fresh.role !== session.role) return denied("inactive_or_missing_user");
+      session = fresh;
+    }
+    if (session.role !== "admin" && session.role !== "doctor") return denied("clinical_session_required");
     const staff = await findUserByUsername(session.username, client);
     if (!staff?.isActive || staff.id !== session.userId || staff.role !== session.role || !staff.permissions) {
       return denied("inactive_or_missing_user");
@@ -42,7 +49,7 @@ export async function evaluateOrthoPermission(session: SessionPayload, requireme
       ...staff.permissions,
       canViewXrays: staff.permissions.canViewXrays && staffActionVisible(session, "clinical.documents.view", true),
       canUploadXrays: staff.permissions.canUploadXrays && staffActionVisible(session, "clinical.documents.upload", true),
-    });
+    }, staffActionVisible(session, "clinical.chart.view", true));
     if ((requirement.permission && !access.permissions[requirement.permission])
       || (requirement.anyOfPermissions && !requirement.anyOfPermissions.some(key => access.permissions[key]))
       || (requirement.section && !access.sections[requirement.section])
