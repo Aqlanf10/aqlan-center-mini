@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { chromium, type Browser, type BrowserContext } from "playwright";
-import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from "vitest";
 import { staffAccessFixture } from "./_staff-access-server";
 
 const cancelGrant = "finance.invoices.cancel";
@@ -27,6 +27,11 @@ beforeEach(async () => {
   const operator = await fixture.addStaff("reception", `cancel-${randomUUID().slice(0,6)}`, "موظف إلغاء تجريبي");
   operatorId = operator.id;
   employee = await fixture.signIn(browser, operator.username);
+});
+afterEach(async () => {
+  if (!browser) return;
+  await Promise.all(browser.contexts().filter(context => context !== owner).map(context => context.close()));
+  await Promise.all(owner.pages().map(page => page.close()));
 });
 afterAll(async () => { try { await browser?.close(); } finally { await fixture?.close(); } });
 

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { chromium, type APIResponse, type Browser, type BrowserContext, type Page } from "playwright";
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, expect, it } from "vitest";
 import { staffAccessFixture } from "./_staff-access-server";
 import { authedGet, baseUrl, harness } from "./_server";
 
@@ -23,6 +23,11 @@ beforeAll(async () => {
     "INSERT INTO services(name, price_minor, is_active, price_configured) VALUES($1, 20000, TRUE, TRUE) RETURNING id", [`QA-${randomUUID()}`]);
   patientId = patient.id;
   serviceId = service.id;
+});
+afterEach(async () => {
+  if (!browser) return;
+  await Promise.all(browser.contexts().filter(context => context !== owner).map(context => context.close()));
+  await Promise.all(owner.pages().map(page => page.close()));
 });
 afterAll(async () => { try { await browser?.close(); } finally { await fixture?.close(); } });
 
