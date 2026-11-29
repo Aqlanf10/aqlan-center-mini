@@ -1,3 +1,5 @@
+import { seedFinanceActor } from "./helpers/finance-actor";
+import type { SessionPayload } from "../lib/auth";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 /**
@@ -20,10 +22,8 @@ vi.stubEnv("NODE_ENV", "test");
 vi.stubEnv("RAILWAY_PROJECT_ID", "");
 
 const sessionMock = vi.hoisted(() => ({ requireSession: vi.fn() }));
-vi.mock("@/lib/session", () => ({ requireSession: sessionMock.requireSession,
-  // This currency-route fixture supplies its admitted actor at both boundaries;
-  // real credential revocation is exercised by the PostgreSQL/HTTP suites.
-  revalidateSessionInTransaction: sessionMock.requireSession,
+vi.mock("@/lib/session", async original => ({
+  ...await original<typeof import("../lib/session")>(), requireSession: sessionMock.requireSession,
 }));
 
 const {
@@ -40,10 +40,11 @@ const { POST: postClinical } = await import("../app/api/visits/[id]/clinical/rou
 
 let patientId: number;
 let serviceId: number;
-const adminSession = { userId: 1, username: "ownrev", role: "admin" };
+let adminSession: SessionPayload;
 
 beforeAll(async () => {
   await ensureSchema();
+  adminSession = await seedFinanceActor(getPool(), "ownrev");
   // (DOCATTR-1) التوقيع يتطلب طبيبًا معالجًا — الزيارات هنا لطبيبٍ واحد.
   await getPool().query(`INSERT INTO parties (kind, name) VALUES ('doctor', 'د. اختبار التوقيع')`);
   await openShift({ openedBy: "ownrev", opening: { YER: 0, SAR: 0, USD: 0 } });
