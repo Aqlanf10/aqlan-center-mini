@@ -1,4 +1,4 @@
-import { requireReceptionCollection } from "./reception-collection-scope";
+import { CollectionScopeDenied, requireReceptionCollection } from "./reception-collection-scope";
 import {assertSimilarCollectionReviewed,type SimilarCollectionReview} from "./similar-collection";
 import {readInvoiceSettlementPosition} from "./invoice-settlement-position";
 import {clinicDateString} from "./schedule";
@@ -185,9 +185,12 @@ export async function approvedAgreementPosition(planId:number,today:string, read
     available:position.available&&deltaAvailable&&approvedSourceMatches(position.sourceSnapshot,a.source_snapshot)};
 }
 
-async function assertCollectionSession(client:DbClient,session:SessionPayload) {
-  const current=await revalidateSessionInTransaction(session,client);
-  if(!current||!canHandleMoney(current.role)||!await canCollectStaffPayment(current, undefined, client))throw new DebtRepaymentError("unauthorized","انتهت الجلسة أو تغيّرت صلاحية التحصيل.");
+async function assertCollectionSession(client: DbClient, session: SessionPayload) {
+  const current = await revalidateSessionInTransaction(session, client);
+  if (!current || !canHandleMoney(current.role)) {
+    throw new DebtRepaymentError("unauthorized", "انتهت الجلسة أو تغيّرت صلاحية التحصيل.");
+  }
+  if (!await canCollectStaffPayment(current, undefined, client)) throw new CollectionScopeDenied();
 }
 export async function collectApprovedAgreement(input:{planId:number;amountMinor:number;currency:Currency;method:"cash"|"transfer";note:string|null;idempotencyKey:string;session:SessionPayload},
   options:{similarityReview?:SimilarCollectionReview}={}) {
