@@ -565,7 +565,6 @@ it("authorizes correction, repayment inside replacement, and manual status indep
   const status = (id:number) => db.setInvoiceStatus(id, "paid", {actor:employee.username, actorRole:employee.role, session:employee});
   try {
     const invoice = await fixture(), outside = await fixture();
-    const payload = await command(invoice.id, 9000);
     await q("INSERT INTO visits(patient_id,patient_name) VALUES($1,'Synthetic in-scope')", [invoice.patientId]);
     await expect(revision.readInvoiceRevision(invoice.id, employee)).rejects.toMatchObject({code:"unauthorized"});
     await grant({[correct]:true});
@@ -580,6 +579,7 @@ it("authorizes correction, repayment inside replacement, and manual status indep
     await expect(revision.readInvoiceRevision(outside.id, doctor)).rejects.toMatchObject({code:"missing"});
     await expect(readManualSettlement(invoice.id, employee)).rejects.toMatchObject({code:"unauthorized"});
     await expect(status(invoice.id)).rejects.toMatchObject({code:"unauthorized"});
+    const payload = await command(invoice.id, 9000);
     const saved = await revision.reviseInvoice(invoice.id, payload, employee);
     expect(saved).toMatchObject({createdBy:employee.username, afterMinor:9000, remainingMinor:9000});
     const [{corrected_invoice_id:replacement}] = await q("SELECT corrected_invoice_id FROM invoice_corrections WHERE original_invoice_id=$1", [invoice.id]);
