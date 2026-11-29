@@ -1,15 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
-  access: vi.fn(), user: vi.fn(), file: vi.fn(), ledger: vi.fn(), plans: vi.fn(),
+  access: vi.fn(), user: vi.fn(), file: vi.fn(), ledger: vi.fn(), plans: vi.fn(), search: vi.fn(),
 }));
 vi.mock("../lib/db", () => ({
   getPatientFile: mocks.file, findUserByUsername: mocks.user,
-  searchPatients: vi.fn(), patientLedger: mocks.ledger,
+  searchPatients: mocks.search, patientLedger: mocks.ledger,
   openingMinorsOf: vi.fn(() => ({})), listPatientPlans: mocks.plans,
   listAppointmentsByDate: vi.fn(),
 }));
 vi.mock("../lib/patient-access", () => ({ canAccessPatient: mocks.access }));
-import { getPatientSummary } from "../lib/ai-tools/patient-tools";
+import { getPatientSummary, searchPatient } from "../lib/ai-tools/patient-tools";
 import type { AiToolContext } from "../lib/ai-tools/types";
 
 const ctx: AiToolContext = { role: "reception", userId: 11, username: "synthetic-user", isDbConnected: true };
@@ -70,6 +70,69 @@ describe("AI patient summary minimizes scoped data", () => {
     const result = await getPatientSummary({ patientId: 123 }, ctx);
     expect(result.success).toBe(false);
     expect(result.data).toBeUndefined();
+    expect(JSON.stringify(result)).not.toContain("synthetic-private-sql");
+  });
+});
+
+describe("AI patient search respects live scope and minimizes matches", () => {
+  const another = { ...patient, id: 124, patientNumber: "P-07001", fullName: "Synthetic second" };
+  beforeEach(() => {
+    vi.resetAllMocks();
+    mocks.user.mockResolvedValue({ id: 11, role: "reception", isActive: true });
+    mocks.access.mockResolvedValue(true);
+    mocks.file.mockResolvedValue({ patient, visits: [] });
+    mocks.ledger.mockResolvedValue({ invoices: [], payments: [], openings: [] });
+    mocks.plans.mockResolvedValue([]);
+    mocks.search.mockResolvedValue([patient, another]);
+  });
+  it("projects identity only in multi-match results and never includes medical alerts or raw fields", async () => {
+    const result = await searchPatient({ term: "Synthetic" }, ctx);
+    expect(result.success).toBe(true);
+    expect(result.data).toEqual([patient, another].map(({ id, patientNumber, fullName, phone }) => ({ id, patientNumber, fullName, phone })));
+    expect(JSON.stringify(result)).not.toContain("synthetic-private");
+    expect(mocks.file).not.toHaveBeenCalled();
+    expect(mocks.ledger).not.toHaveBeenCalled();
+  });
+  it("uses current doctor scope even when context claims an all-patient grant", async () => {
+    mocks.user.mockResolvedValue({ id: 11, role: "doctor", isActive: true, partyId: 5, permissions: { canViewAllPatients: false } });
+    mocks.access.mockImplementation(async (_session, id, permission) => id === 123 && !permission);
+    const result = await searchPatient({ term: "Synthetic" }, { ...ctx, role: "doctor", canViewAllPatients: true, doctorPartyId: 99 });
+    expect(mocks.search).toHaveBeenCalledWith("Synthetic", 8, 5);
+    expect(result.success).toBe(true);
+    expect(result.patientIdAccessed).toBe(123);
+    expect(JSON.stringify(result)).not.toContain("Synthetic second");
+  });
+  it("fails closed for a doctor without a live party link", async () => {
+    mocks.user.mockResolvedValue({ id: 11, role: "doctor", isActive: true });
+    const result = await searchPatient({ term: "Synthetic" }, { ...ctx, role: "doctor", canViewAllPatients: true });
+    expect(result.success).toBe(false);
+    expect(mocks.search).not.toHaveBeenCalled();
+    expect(mocks.file).not.toHaveBeenCalled();
+  });
+  it("does not load a full file through a denied numeric ID shortcut", async () => {
+    mocks.access.mockResolvedValue(false);
+    const result = await searchPatient({ term: "123" }, ctx);
+    expect(result.success).toBe(false);
+    expect(mocks.file).not.toHaveBeenCalled();
+    expect(result.data).toBeUndefined();
+  });
+  it("rejects stale identity before any patient query", async () => {
+    mocks.user.mockResolvedValue({ id: 99, role: "reception", isActive: true });
+    expect((await searchPatient({ term: "123" }, ctx)).success).toBe(false);
+    expect(mocks.file).not.toHaveBeenCalled();
+    expect(mocks.search).not.toHaveBeenCalled();
+  });
+  it("uses the unique exact file number instead of the first fuzzy match", async () => {
+    mocks.search.mockResolvedValue([another, patient]);
+    const result = await searchPatient({ term: "P-07000" }, ctx);
+    expect(result.success).toBe(true);
+    expect(result.patientIdAccessed).toBe(123);
+    expect(mocks.file).toHaveBeenCalledWith(123);
+  });
+  it("does not return internal database errors to the caller", async () => {
+    mocks.search.mockRejectedValue(new Error("synthetic-private-sql"));
+    const result = await searchPatient({ term: "Synthetic" }, ctx);
+    expect(result.success).toBe(false);
     expect(JSON.stringify(result)).not.toContain("synthetic-private-sql");
   });
 });
