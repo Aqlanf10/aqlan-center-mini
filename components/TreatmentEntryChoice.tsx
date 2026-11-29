@@ -5,8 +5,9 @@ import workspace from "./InvoiceWorkspace.module.css";
 
 /** Choosing an origin is presentation only. The owning Account component keeps
  * the existing invoice and legacy writers, currencies and idempotency keys. */
-export function TreatmentEntryChoice({ canAddLegacy, disabled, onSelect, activeMode }: {
+export function TreatmentEntryChoice({ canAddLegacy, canIssue = true, disabled, onSelect, activeMode }: {
   canAddLegacy: boolean;
+  canIssue?: boolean;
   disabled: boolean;
   onSelect: (mode: "invoice" | "legacy") => void;
   activeMode?: "invoice" | "legacy";
@@ -15,7 +16,7 @@ export function TreatmentEntryChoice({ canAddLegacy, disabled, onSelect, activeM
     className={workspace.origin}>
     {!activeMode?<h3>فاتورة / اتفاق علاج</h3>:null}
     <div className={workspace.originTabs}>
-      <button type="button" aria-label="علاج جديد" aria-pressed={activeMode==="invoice"} disabled={disabled} onClick={() => { if (!disabled&&activeMode!=="invoice") onSelect("invoice"); }}>
+      <button type="button" aria-label="علاج جديد" aria-pressed={activeMode==="invoice"} disabled={disabled || !canIssue} onClick={() => { if (!disabled&&canIssue&&activeMode!=="invoice") onSelect("invoice"); }}>
         <FileText size={19} aria-hidden="true"/><span>العلاج الجديد</span>
       </button>
       <button type="button" aria-label="علاج بدأ قبل النظام" aria-pressed={activeMode==="legacy"} disabled={disabled || !canAddLegacy}

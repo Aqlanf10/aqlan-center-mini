@@ -1,11 +1,10 @@
 import { notFound } from "next/navigation";
-import { readReceptionMoneyPermissions } from "@/lib/reception-collection-scope";
-import { CLINIC_TIME_ZONE, getPool, getPayment, getSettingsSafe, printCount } from "@/lib/db";
+import { canReadStaffReceipt } from "@/lib/staff-receipt-access";
+import { CLINIC_TIME_ZONE, getPayment, getSettingsSafe, printCount } from "@/lib/db";
 import { CURRENCY_LABEL, formatMoney, CLINIC_BASE_CURRENCY } from "@/lib/money";
 import { formatClinicTimestamp } from "@/lib/clinic-clock";
 import { PrintHeader, PrintFooter } from "@/components/PrintHeader";
 import { PrintButton, ReprintMark } from "@/components/PrintButton";
-import { canViewMoney } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
 import { readReceiptProvenance } from "@/lib/receipt-provenance-db";
 import { receiptDocumentTitle } from "@/lib/receipt-provenance";
@@ -27,16 +26,16 @@ export default async function ReceiptPage({ params, searchParams }: { params: Pr
   // الطبيب لا يرى السندات والفواتير: صفحة الطباعة بابٌ خلفي إلى المال لو تُركت
   // مفتوحة لكل من يملك جلسة.
   const session = await requireSession();
-  if (!session || !canViewMoney(session.role)) notFound();
+  if (!session) notFound();
 
   const { id: rawId } = await params;
   const id = Number(rawId);
   if (!Number.isInteger(id) || id <= 0) notFound();
 
-  const payment = session.role === "reception" ? await getPayment(id, { username: session.username }) : await getPayment(id);
+  const payment = await getPayment(id);
   const expected = (await searchParams)?.patientId;
   if (!payment || (expected !== undefined && expected !== String(payment.patientId))) notFound();
-  if (session.role === "reception" && !(await readReceptionMoneyPermissions(getPool(), session.username)).canPrintOwnReceipts) notFound();
+  if (!await canReadStaffReceipt(session, payment)) notFound();
   const [settings, printed] = await Promise.all([getSettingsSafe(), printCount("receipt", id)]);
   const provenance = (await readReceiptProvenance([payment.id]))[payment.id];
 
@@ -48,7 +47,7 @@ export default async function ReceiptPage({ params, searchParams }: { params: Pr
 
   return (
     <>
-      <PrintButton docType="receipt" docId={id} requireAuthorization={session.role === "reception"} />
+      <PrintButton docType="receipt" docId={id} requireAuthorization />
       <ReprintMark printed={printed > 0} />
       <div className="sheet sheet-a6">
         <PrintHeader settings={settings} title={receiptDocumentTitle(payment.kind, provenance)} compact />

@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { CLINIC_TIME_ZONE, getSettings, patientWorkflow } from "@/lib/db";
 import { clinicDateString } from "@/lib/schedule";
+import { staffActionAllowed } from "@/lib/staff-action-access";
 import { canHandleMoney } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
 import { canAccessPatient } from "@/lib/patient-access";
@@ -58,7 +59,7 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
     const settings = await getSettings();
     const doctorSeesMoney =
       session.role === "doctor" && settings["workflow.doctor_financial_view"] === "true";
-    const maySeeFinancial = canHandleMoney(session.role) || doctorSeesMoney;
+    const maySeeFinancial = (canHandleMoney(session.role) || doctorSeesMoney) && await staffActionAllowed(session, "finance.patient-ledger.view", true);
 
     /* (P0-F) المساعد السريري: رأس الملف بلا خطط ولا أسعار ولا مواعيد ولا زيارات مخطّطة —
        يرى المريض وتنبيهاته وزيارته الجارية فقط. */

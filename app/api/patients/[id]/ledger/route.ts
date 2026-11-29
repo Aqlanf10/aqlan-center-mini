@@ -8,11 +8,10 @@ import { planLedgerSummary } from "@/lib/plans";
 import {
   CLINIC_BASE_CURRENCY, patientBalancesByCurrency, toCurrencyPaymentLikes,
 } from "@/lib/money";
-import { canViewMoney } from "@/lib/roles";
 import { CLINIC_TIME_ZONE, openingMinorsOf } from "@/lib/db";
 import { clinicDateString } from "@/lib/schedule";
 import { requireSession } from "@/lib/session";
-import { canAccessPatient } from "@/lib/patient-access";
+import { canViewPatientMoney } from "@/lib/patient-access";
 import { listLegacyBalanceArrangements, listLegacyOpeningPositions } from "@/lib/legacy-balance-arrangements-db";
 import { readReceiptProvenance } from "@/lib/receipt-provenance-db";
 
@@ -33,16 +32,8 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
   /* صلاحيات الوكيل المساعد + «المالية المخفية»: مدفوعات مريضٍ أمرٌ مالي يُدار
      بصراحة — الطبيب يراها فقط إن منحه المدير ذلك، ومعها عزل مرضاه. V2 أبقى
      الباب مفتوحًا للإدارة والاستقبال كما هو. */
-  if (session.role === "doctor") {
-    const allowed = await canAccessPatient(session, id, "canViewPatientPayments");
-    if (!allowed) {
-      return NextResponse.json(
-        { message: "غير مصرّح لك بالاطلاع على حساب هذا المريض." },
-        { status: 403 },
-      );
-    }
-  } else if (!canViewMoney(session.role)) {
-    return NextResponse.json({ message: "الصندوق والفواتير للإدارة والاستقبال." }, { status: 403 });
+  if (!await canViewPatientMoney(session, id)) {
+    return NextResponse.json({ message: "غير مصرّح لك بالاطلاع على حساب هذا المريض." }, { status: 403 });
   }
 
   try {

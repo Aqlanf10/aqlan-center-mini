@@ -1,6 +1,7 @@
 import { doctorOwnsPatient, findUserByUsername, patientHasVisitToday, type DbClient } from "./db";
 import type { SessionPayload } from "./auth";
 import type { DoctorPermissions } from "./doctor-permissions";
+import { staffActionAllowed } from "./staff-action-access";
 import { canViewMoney } from "./roles";
 
 /** حارس مشترك للبيانات الطبية والطباعة؛ فشل القراءة أو غياب الربط لا يفتح ملفًا. */
@@ -42,6 +43,9 @@ export async function canAccessPatient(
  * وحدها ومع عزله (مرضاه فقط). لا قاعدة جديدة — استخراجٌ للقائمة كما هي.
  */
 export async function canViewPatientMoney(session: SessionPayload, patientId: number): Promise<boolean> {
-  if (session.role === "doctor") return canAccessPatient(session, patientId, "canViewPatientPayments");
-  return canViewMoney(session.role);
+  const legacy = session.role === "doctor" ? await canAccessPatient(session, patientId, "canViewPatientPayments")
+    : canViewMoney(session.role) && session.financeAccess?.viewPatientLedger !== false;
+  // Legacy callers may render a complete family/clinical record. Additional grants
+  // use the single-patient balance projection, never these broader response shapes.
+  return legacy && staffActionAllowed(session, "finance.patient-ledger.view", true);
 }

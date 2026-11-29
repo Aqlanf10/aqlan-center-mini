@@ -1,3 +1,4 @@
+import { staffActionAllowed } from "@/lib/staff-action-access";
 import { NextResponse } from "next/server";
 import { canAccessUnifiedReport, projectReportForRole, isDisbursementReport, isKnownUnifiedReport } from "@/lib/report-access";
 import { requireSession } from "@/lib/session";
@@ -32,7 +33,7 @@ export async function GET(request: Request) {
   if (!isKnownUnifiedReport(report)) {
     return NextResponse.json({ message: "نوع تقرير غير معروف." }, { status: 400 });
   }
-  if (!canAccessUnifiedReport(session.role, report, session.financeAccess)) {
+  if ((report === "patient-statement" && !await staffActionAllowed(session, "finance.patient-ledger.view", true)) || !canAccessUnifiedReport(session.role, report, session.financeAccess)) {
     return NextResponse.json(
       { message: internal || session.role === "reception"
           ? "هذا التقرير مالي/إداري ومتاح للمدير فقط."

@@ -1,3 +1,4 @@
+import { staffActionAllowed } from "@/lib/staff-action-access";
 import { findUserByUsername } from "@/lib/db";
 import { NextResponse } from "next/server";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
@@ -28,8 +29,9 @@ export async function GET(request: Request) {
   const session = await requireSession();
   if (!session) return denied();
 
-  if (session.role !== "admin" && (session.role !== "doctor" ||
-      !(await findUserByUsername(session.username).catch(() => null))?.permissions?.canViewCostPrices)) {
+  const legacy = session.role === "admin" || (session.role === "doctor"
+    && (await findUserByUsername(session.username).catch(() => null))?.permissions?.canViewCostPrices === true);
+  if (!await staffActionAllowed(session, "finance.lab-price-list.view", legacy)) {
     return NextResponse.json({ message: "عرض أسعار تكلفة المختبر يتطلب صلاحية الأسعار." }, { status: 403 });
   }
   const { searchParams } = new URL(request.url);
@@ -43,6 +45,7 @@ export async function GET(request: Request) {
 
   try {
     // استعلام محدد لتحديد السعر الفعال بتاريخ معين
+    if (resolve && !legacy) return NextResponse.json({ message: "استعلام تسعير الطلب غير متاح لهذا الحساب." }, { status: 403 });
     if (resolve && partyId && labServiceId) {
       const targetDate = dateStr && DATE_REGEX.test(dateStr) ? dateStr : clinicDateString(new Date(), CLINIC_TIME_ZONE);
       const resolved = await resolveLabOrderPrice(partyId, labServiceId, targetDate);
@@ -50,7 +53,8 @@ export async function GET(request: Request) {
     }
 
     const rules = await listLabPricingRules(partyId, labServiceId);
-    return NextResponse.json({ rules });
+    return NextResponse.json({ rules: legacy ? rules : rules.map(({ partyName, serviceName, costMinor, costCurrency, effectiveFrom, effectiveTo }) =>
+      ({ partyName, serviceName, costMinor, costCurrency, effectiveFrom, effectiveTo })) }, { headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {
     console.error("Failed to list lab pricing rules:", error);
     return NextResponse.json({ message: "تعذّر تحميل جدول تسعير خدمات المختبرات." }, { status: 500 });

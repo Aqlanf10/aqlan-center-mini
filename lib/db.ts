@@ -1,4 +1,5 @@
-import { requireReceptionCollection } from "./reception-collection-scope";
+import type { SessionPayload } from "./auth";
+import { CollectionScopeDenied, requireReceptionCollection } from "./reception-collection-scope";
 import { labClinicalEditProblem, sameLabClinicalSnapshot, type LabClinicalSnapshot } from "./lab-clinical-edit";
 import { parseLabTeeth } from "./lab";
 import { INVOICED_SERVICE_CATEGORY_GUARD_SQL } from "./invoiced-service-category-guard";
@@ -9899,7 +9900,7 @@ export async function recordPayment(input: {
  * Direct callers, refunds and caller-owned purpose transactions do not opt in. */
 export async function recordSettingsOwnedPayment(
   input: Omit<Parameters<typeof recordPayment>[0], "kind" | "exchangeRate" | "reversalOfId">,
-  settings: SettingsMap,
+  settings: SettingsMap, admittedSession?: SessionPayload,
 ): Promise<{
   payment: Payment | null;
   reason: Awaited<ReturnType<typeof recordPayment>>["reason"] | "exchange_rate_required";
@@ -9915,7 +9916,7 @@ export async function recordSettingsOwnedPayment(
   const outcome = await runPaymentTransaction(
     { ...input, kind: "payment", exchangeRate: observedExchangeRate,
       planId: input.planId ?? null, openingCurrency: input.openingCurrency ?? null },
-    { idempotencyKey, reversalOfId: null, settingsOwnedFx: true,
+    { idempotencyKey, reversalOfId: null, settingsOwnedFx: true, admittedSession,
       receiptAudit: { actorRole: input.actorRole ?? null },
       ...(input.similarityReview ? { similarityReview: input.similarityReview } : {}) },
   );
@@ -10277,6 +10278,7 @@ type PaymentTransactionInput = {
   method: string; note: string | null; createdBy: string;
 };
 type PaymentTransactionPrepared = {
+  admittedSession?: SessionPayload;
   idempotencyKey: string | null; reversalOfId: number | null;
   /** (RC-1) A replacement inherits the locked origin's intentional invoice/plan pair. */
   inheritedTarget?: boolean;
@@ -10314,7 +10316,15 @@ async function runPaymentTransaction(
   const tx = (statement: "BEGIN" | "COMMIT" | "ROLLBACK") => own ? client.query(statement) : Promise.resolve();
   try {
     await tx("BEGIN");
-    await requireReceptionCollection(client, prepared.receiptAudit?.actorRole, input.createdBy);
+    if (prepared.admittedSession) {
+      const { revalidateSessionInTransaction } = await import("./session");
+      const { canCollectStaffPayment } = await import("./staff-collection-access");
+      const current = await revalidateSessionInTransaction(prepared.admittedSession, client);
+      if (!current || current.username !== input.createdBy || current.role !== prepared.receiptAudit?.actorRole
+        || !await canCollectStaffPayment(current, input.patientId, client)) throw new CollectionScopeDenied();
+    } else {
+      await requireReceptionCollection(client, prepared.receiptAudit?.actorRole, input.createdBy);
+    }
 
     /* (TD-05 second owner review — Finding 8) الحارس الكانوني داخل المعاملة
      * نفسها: دفعةٌ جديدة بفاتورةٍ وخطةٍ معًا مرفوضة مهما كان الباب الذي دخل

@@ -8,9 +8,9 @@ import { clinicDateString } from "./schedule";
 // clinical items, photos, free text, staff names and drawer data off the wire.
 export async function readReceptionPatientAccount(id: number, username: string, includeInvoiceWorkspace = false) {
   const today = clinicDateString(new Date(), CLINIC_TIME_ZONE);
-  const [snapshot, { canCollectPayments: canCollect, canPrintOwnReceipts }] = await Promise.all([
+  const [snapshot, { canCollectPayments: canCollect, canPrintOwnReceipts, canPrintOtherReceipts }] = await Promise.all([
     patientStatementSnapshot(id, today, { historicalAgreements: true, reception: true }),
-    readReceptionMoneyPermissions(getPool(), username).catch(() => ({ canCollectPayments: false, canPrintOwnReceipts: false })),
+    readReceptionMoneyPermissions(getPool(), username).catch(() => ({ canCollectPayments: false, canPrintOwnReceipts: false, canPrintOtherReceipts: false })),
   ]);
   const { ledger, plans, planCurrencies, historicalAgreements, reception } = snapshot;
   if (!reception || !historicalAgreements) throw new Error("Incomplete account snapshot");
@@ -40,7 +40,7 @@ export async function readReceptionPatientAccount(id: number, username: string, 
       collectible:verified && p.status === "active" && (p.debtSource === "classic_installments" || p.debtSource === "approved_agreement" || (!p.invoiceFinancial && !p.approvedAgreement && p.installments.length > 0)) };
   });
   const receipts = ledger.payments.map(p => ({id:p.id, number:p.receiptNumber, currency:p.currency, amountMinor:p.amountMinor,
-    kind:p.kind, createdAt:p.createdAt, invoiceId:p.invoiceId, planId:p.planId, canPrint: canPrintOwnReceipts && p.createdBy === username}));
+    kind:p.kind, createdAt:p.createdAt, invoiceId:p.invoiceId, planId:p.planId, canPrint: p.createdBy === username ? canPrintOwnReceipts : canPrintOtherReceipts === true}));
   const protectedInvoices = new Set(reception.due.currencies.flatMap(row => row.sources.map(source => source.invoiceId)));
   const protectedOpenings = new Set(reception.due.currencies.flatMap(row => row.sources
     .filter(s => s.kind !== "legacy_opening").map(s => s.openingCurrency)));
@@ -61,7 +61,7 @@ export async function readReceptionPatientAccount(id: number, username: string, 
       items: items.map(({ id, description, quantity, unitPriceMinor, totalMinor }) => ({ id, description, quantity, unitPriceMinor, totalMinor })),
     })),
     payments: ledger.payments.map(({ id, createdBy, receiptNumber, invoiceId, planId, openingCurrency, kind, amountMinor, currency, exchangeRate, baseAmountMinor, method, createdAt, reversalOfId }) => ({
-      id, receiptNumber, invoiceId, planId, openingCurrency, kind, amountMinor, currency, exchangeRate, baseAmountMinor, method, createdAt, reversalOfId, note: null, canPrint: canPrintOwnReceipts && createdBy === username,
+      id, receiptNumber, invoiceId, planId, openingCurrency, kind, amountMinor, currency, exchangeRate, baseAmountMinor, method, createdAt, reversalOfId, note: null, canPrint: createdBy === username ? canPrintOwnReceipts : canPrintOtherReceipts === true,
     })),
     plans: plans.map(plan => ({ ...planLedgerSummary(plan), title: `اتفاق #${plan.id}` })),
     openings: openings.map(row => ({ ...row, patientId: id, note: null })),
