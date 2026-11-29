@@ -22,6 +22,7 @@ vi.mock("@/lib/session", async importOriginal => ({
 
 const db = await import("../../lib/db");
 const policy = await import("../../lib/staff-access-store");
+const inventory = await import("../../app/api/inventory/route");
 const receiptWriter = await import("../../app/api/inventory/[id]/movements/route");
 const receiptList = await import("../../app/api/inventory/purchase-receipts/route");
 const waitList = await import("../../app/api/waiting-list/route");
@@ -58,16 +59,28 @@ const request = (method: string, body: unknown, headers?: Record<string, string>
 it("records only an authorized stock receipt, lists its limited fields, and revokes replay", async () => {
   const item = await db.createInventoryItem({ name: "Synthetic gloves", category: "other", unit: "box", minLevel: 1, note: null, createdBy: owner.username });
   const key = randomUUID();
+  const expiryDate = "2001-11-11";
   const receive = () => receiptWriter.POST(request("POST", {
-    protocol: INVENTORY_PURCHASE_PROTOCOL, purchase: { kind: "in", qty: 2, unitCost: "3" },
+    protocol: INVENTORY_PURCHASE_PROTOCOL, purchase: { kind: "in", qty: 2, unitCost: "3", expiryDate },
   }, { "Idempotency-Key": key, "X-Purchase-Actor": employee.username, "X-Purchase-Actor-Id": String(employee.userId) }), context(item.id));
   expect((await receive()).status).toBe(403);
   await grant({ "inventory.references.view": true, "inventory.purchases.record": true, "inventory.purchase-receipts.view": true });
   const accepted = await receive();
   expect(accepted.status).toBe(201);
   const result = await accepted.json();
-  expect(result).toMatchObject({ status: "committed", payableCreated: false, replayed: false });
-  expect(await (await receive()).json()).toMatchObject({ movementId: result.movementId, replayed: true });
+  expect(result).toMatchObject({ status: "committed", payableCreated: false, replayed: false, result: { movement: { expiryDate } } });
+  expect(await (await receive()).json()).toMatchObject({ movementId: result.movementId, replayed: true, result: { movement: { expiryDate } } });
+  const originalZone = process.env.TZ;
+  try {
+    for (const hostZone of ["UTC", "Asia/Aden"]) {
+      vi.stubEnv("TZ", hostZone);
+      const directory = await inventory.GET();
+      expect(directory.status).toBe(200);
+      expect((await directory.json()).alerts.expired).toContainEqual(expect.objectContaining({ itemId: item.id, expiryDate }));
+    }
+  } finally {
+    vi.stubEnv("TZ", originalZone);
+  }
   const { receipts } = await (await receiptList.GET()).json();
   expect(Object.keys(receipts[0]).sort()).toEqual(["movementId", "name", "quantity", "receivedAt", "unit"].sort());
   expect(receipts[0]).toMatchObject({ name: "Synthetic gloves", unit: "box", movementId: result.movementId });

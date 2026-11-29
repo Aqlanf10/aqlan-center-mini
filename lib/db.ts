@@ -1,4 +1,5 @@
 import type { SessionPayload } from "./auth";
+import { postgresDateOnly } from "./postgres-date-only";
 import { staffOwnerBinding } from "./staff-access-owner";
 import { CollectionScopeDenied, requireReceptionCollection } from "./reception-collection-scope";
 import { classifyStaffPermissionEnvelope } from "./staff-permission-envelope";
@@ -25147,9 +25148,7 @@ function toMovement(row: InventoryMovementRow): InventoryMovement {
     itemId: row.item_id,
     kind: row.kind as MovementKind,
     qty: Number(row.qty),
-    expiryDate: row.expiry_date
-      ? new Date(row.expiry_date).toISOString().slice(0, 10)
-      : null,
+    expiryDate: row.expiry_date == null ? null : postgresDateOnly(row.expiry_date),
     reason: row.reason,
     visitId: row.visit_id,
     createdBy: row.created_by,
