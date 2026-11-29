@@ -19,6 +19,7 @@ vi.mock("@/lib/db", () => ({
   recordAudit: mocks.audit,
   setPatientOpeningBalance: mocks.opening,
   getPatientFile: mocks.file,
+  getPatient: async (id: number) => (await mocks.file(id))?.patient ?? null,
   doctorOwnsPatient: mocks.owns,
   patientHasVisitToday: mocks.visitToday,
   getSettings: mocks.settings,

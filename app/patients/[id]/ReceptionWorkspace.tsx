@@ -1,5 +1,6 @@
 "use client";
 
+import { PatientTagsPanel } from "@/components/PatientTagsPanel";
 import { useSession } from "@/components/SessionProvider";
 import { staffActionVisible } from "@/lib/staff-access-types";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
@@ -208,6 +209,7 @@ export function ReceptionWorkspace({ id, checkout, accountTab, todayTab }: { tod
       {patient.phone && <p>الهاتف <bdi>{patient.phone}</bdi></p>}
       <button className={action} onClick={() => setBooking(true)}>حجز موعد</button>
     </header>
+    {!accountTab && !todayTab && checkout === null && <PatientTagsPanel patientId={id} />}
     {checkout === null && <a className={action} data-testid="patient-tab-today" href={`/patients/${id}?tab=today`}
       onClick={event => { if (accountGuard.current?.() === false) event.preventDefault(); }}>زيارة اليوم</a>}
     {accountTab && <a className={action} href={`/patients/${id}?tab=summary`} data-testid="patient-tab-summary"

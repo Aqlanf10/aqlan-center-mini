@@ -1200,6 +1200,7 @@ function PatientFileWorkspace({ id, checkoutVisitRequest }: { id: string; checko
             <PatientContactPanel
               patient={patient}
               canEdit
+              onFlagsChange={flags => setFile(previous => previous?.patient.id === patient.id ? { ...previous, patient: { ...previous.patient, flags } } : previous)}
               onPatientChange={(updated) => setFile((prev) => (prev ? { ...prev, patient: updated } : prev))}
             />
           ) : null}

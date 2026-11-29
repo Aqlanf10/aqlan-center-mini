@@ -1,6 +1,8 @@
 "use client";
 
 import { useRef, useState, type FormEvent } from "react";
+import { PatientTagsPanel } from "@/components/PatientTagsPanel";
+import { StaffMedicalRecord } from "@/components/StaffMedicalRecord";
 import { WaitingStaffActions } from "@/components/WaitingStaffActions";
 import type { ClinicSection } from "@/lib/staff-access-clinic";
 import { CONDITION_LABEL, type ToothRecord } from "@/lib/dental";
@@ -98,6 +100,8 @@ function WorkForm({ section }: { section: ClinicSection }) {
       <button type="submit" disabled={busy} className={buttonClass}>{busy ? "جارٍ التنفيذ…" : section === "upload" ? "رفع المستند" : section === "arrive" ? "تسجيل الوصول" : "عرض"}</button>
     </form>
     {message && <p role="status">{message}</p>}
+    {section === "tags" && output?.patientId && <PatientTagsPanel patientId={output.patientId} />}
+    {(section === "history" || section === "vitals") && output?.patientId && <StaffMedicalRecord patientId={output.patientId} section={section} />}
     {section === "waiting" && output?.patientId && output.rows && <WaitingStaffActions patientId={output.patientId}
       entries={output.rows.flatMap(row => row.status ? [{ id: row.id, status: row.status }] : [])}
       onChange={() => formRef.current?.requestSubmit()} />}

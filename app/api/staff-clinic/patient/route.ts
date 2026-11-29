@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { CLINIC_TIME_ZONE, getPool } from "@/lib/db";
 import { readJsonBody, bodyErrorResponse } from "@/lib/http-body";
 import { requireSession } from "@/lib/session";
+import { mayEditPatientTags } from "@/lib/patient-tags";
 import { sectionActions, type ClinicSection } from "@/lib/staff-access-clinic";
 import { staffActionAllowed } from "@/lib/staff-action-access";
 import { ClinicActionDenied, clinicDenied, documentAllowed, inStaffPatientScope } from "@/lib/staff-clinic-authority";
@@ -43,11 +44,12 @@ export async function GET(request: Request) {
     return await withTransaction(getPool(), async client => {
       const media = section === "documents" || section === "upload";
       // Action first, then scope the server-resolved patient before returning any identity or rows.
-      if (!media && !await staffActionAllowed(session, sectionActions[section], legacy, client)) return clinicDenied();
+      if (!media && section !== "tags" && !await staffActionAllowed(session, sectionActions[section], legacy, client)) return clinicDenied();
       const { rows: [patient] } = await client.query<{ id: number; fullName: string; patientNumber: string; phone: string | null }>(
         `SELECT id, full_name AS "fullName", patient_number AS "patientNumber", phone
            FROM patients WHERE patient_number = $1 FOR SHARE`, [number]);
       if (!patient || !await inStaffPatientScope(session, patient.id, client)) return unavailable();
+      if (section === "tags" && !await mayEditPatientTags(session, patient.id, client)) return unavailable();
       if (media && !await documentAllowed(session, patient.id, section === "documents" ? "view" : "upload", client)) return unavailable();
       if (section === "identity") return json({ patient });
       if (Object.hasOwn(listQueries, section)) {

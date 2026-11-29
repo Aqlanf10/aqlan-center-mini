@@ -28,6 +28,7 @@ export const clinicStaffActions: readonly StaffAccessAction[] = [
 ];
 
 export const sectionActions = {
+  tags: "patients.tags.edit",
   identity: "patients.identity.lookup", appointments: "appointments.patient-list", visits: "visits.patient-list",
   waiting: "waiting.patient-list", lab: "clinical.lab.view", ortho: "clinical.ortho.case-status",
   documents: "clinical.documents.view", upload: "clinical.documents.upload", chart: "clinical.chart.view",
