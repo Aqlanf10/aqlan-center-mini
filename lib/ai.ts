@@ -78,7 +78,7 @@ const DEFAULTS = {
 };
 
 /** يقرأ الصف الوحيد — بلا صفٍّ يعيد الافتراضي: الخدمة معطّلة حتى يضبطها المالك. */
-export async function getAiSettings(): Promise<AiSettingsRow & { savedRevision: string | null }> {
+export async function getAiSettings(): Promise<AiSettingsRow & { savedRevision: string | null; storedProvider: string | null }> {
   const { rows } = await getPool().query<{
     enabled: boolean;
     provider: string;
@@ -110,6 +110,7 @@ export async function getAiSettings(): Promise<AiSettingsRow & { savedRevision: 
       updatedBy: null,
       updatedAt: null,
       savedRevision: null,
+      storedProvider: null,
     };
   }
 
@@ -139,6 +140,8 @@ export async function getAiSettings(): Promise<AiSettingsRow & { savedRevision: 
     updatedBy: row.updated_by,
     updatedAt: row.updated_at,
     savedRevision: row.saved_revision,
+    // The compatibility view normalizes registry IDs; compare the actual stored ID for proof writes.
+    storedProvider: row.provider,
   };
 }
 
@@ -458,7 +461,7 @@ export async function testAiConnection(
          AND enabled = $4 AND provider = $5 AND base_url = $6 AND model = $7
          AND updated_at::text IS NOT DISTINCT FROM $8`,
       [outcome.ok, outcome.message, settings.apiKeyEnc, settings.enabled,
-        settings.provider, settings.baseUrl, settings.model, settings.savedRevision],
+        settings.storedProvider, settings.baseUrl, settings.model, settings.savedRevision],
     );
     if (persisted.rowCount !== 1) {
       outcome = { ok: false, message: "تغيّرت إعدادات المزود أثناء الاختبار أو لم تُحفظ بعد؛ أعد الاختبار بالإعدادات الحالية.", latencyMs: outcome.latencyMs };
