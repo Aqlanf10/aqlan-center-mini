@@ -28,6 +28,8 @@ beforeAll(async () => {
     `INSERT INTO patients (patient_number, full_name) VALUES ('TD06-1', 'مريض تدقيق') RETURNING id`,
   );
   patientId = patient.id;
+  await getPool().query(`INSERT INTO users (username, display_name, password_hash, role, permissions)
+    VALUES ('reception1', 'Synthetic audit collector', 'unused', 'reception', '{"canCollectPayments":true}')`);
 }, 180_000);
 afterAll(async () => { await resetPoolForTesting(); });
 

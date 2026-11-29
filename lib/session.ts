@@ -4,7 +4,9 @@ import { sessionPermissionVersion } from "./auth";
 import { financeAccessFor } from "./finance-permissions";
 import { findUserByUsername, type DbClient } from "./db";
 
-async function currentSession(payload: SessionPayload | null, client?: DbClient): Promise<SessionPayload | null> {
+type CurrentSession = SessionPayload & { canCollectPayments?: boolean; canPrintOwnReceipts?: boolean };
+
+async function currentSession(payload: SessionPayload | null, client?: DbClient): Promise<CurrentSession | null> {
   if (!payload?.credentialVersion) return null;
   const user = client ? await findUserByUsername(payload.username, client) : await findUserByUsername(payload.username);
   if (client && payload.expiresAt < Date.now()) return null;
@@ -17,6 +19,8 @@ async function currentSession(payload: SessionPayload | null, client?: DbClient)
   if ((user.role === "cashier" || user.role === "accountant")
     && payload.permissionVersion !== sessionPermissionVersion(user.role, user.permissions?.financeAccess)) return null;
   return { ...payload, role: user.role, partyId: user.partyId,
+    canCollectPayments: user.role === "reception" && user.permissions?.canCollectPayments === true,
+    canPrintOwnReceipts: user.role === "reception" && user.permissions?.canPrintOwnReceipts === true,
     financeAccess: user.role === "cashier" || user.role === "accountant"
       ? financeAccessFor(user.role, user.permissions?.financeAccess) : undefined };
 }
@@ -61,7 +65,7 @@ export async function readSessionPayload(): Promise<SessionPayload | null> {
   return null;
 }
 
-export async function requireSession(client?: DbClient): Promise<SessionPayload | null> {
+export async function requireSession(client?: DbClient): Promise<CurrentSession | null> {
   const payload = await readSessionPayload();
   if (!payload?.credentialVersion) return null;
   // فشل التحقق (قاعدة ساقطة مثلًا) فشلٌ مغلق: جلسة null لا استثناء يطيح بالمسار —

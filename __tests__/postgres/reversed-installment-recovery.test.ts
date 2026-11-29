@@ -21,6 +21,9 @@ async function rate(currency: "SAR" | "USD", value: string) {
 beforeAll(async () => {
   await dropPublicSchema(process.env.DATABASE_URL!);
   await db.ensureSchema();
+  await q(
+    "INSERT INTO users(username, display_name, password_hash, role, permissions) VALUES ('recovery-test', 'Synthetic collector', 'unused', 'reception', '{\"canCollectPayments\":true}')",
+  );
   await rate("SAR", "140"); await rate("USD", "530");
   await db.openShift({ openedBy: "recovery-test", opening: { YER: 0, SAR: 0, USD: 0 } });
   gate = new Client({ connectionString: process.env.DATABASE_URL!, ssl: false });
@@ -361,6 +364,9 @@ describe("explicit issued-installment recovery on canonical PostgreSQL", () => {
 
   it("conflicts for changed intent/actor and refuses fabricated dual targets", async () => {
     const target = await issued(); await refund(target);
+    await q(
+      "INSERT INTO users(username, display_name, password_hash, role, permissions) VALUES ('another-actor', 'Synthetic peer collector', 'unused', 'reception', '{\"canCollectPayments\":true}')",
+    );
     const request = recovery(target, "recovery-intent-binding", 1_000);
     expect((await db.recordReversedInstallmentRecovery(request)).reason).toBeNull();
     for (const change of [{ amountMinor: 999 }, { invoiceId: target.invoiceId + 999 }, { currency: "USD" as const },

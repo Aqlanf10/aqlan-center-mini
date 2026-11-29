@@ -8,6 +8,7 @@ const auth = vi.hoisted(() => ({ session: { username: 'ci', role: 'admin', userI
         username: string;
         role: string;
         userId: number;
+        canCollectPayments?: boolean;
         financeAccess?: { collectPayments: boolean };
     } | null }));
 vi.mock('@/lib/session', () => ({ requireSession: async () => auth.session }));
@@ -72,7 +73,9 @@ it('audit insertion failure rolls back the receipt and drawer; retry can then cr
 });
 it('normal receipt audit has the stored values and session role, without changing the existing v1 fingerprint', async () => {
     const f = await fixture();
-    auth.session = { username: 'ci', role: 'reception', userId: 1 };
+    const { rows: [collector] } = await getPool().query<{ id: number }>(
+        "INSERT INTO users(username,display_name,password_hash,role, permissions) VALUES('ci','Synthetic receipt collector','unused','reception', '{\"canCollectPayments\":true}') RETURNING id");
+    auth.session = { username: 'ci', role: 'reception', userId: collector.id, canCollectPayments: true };
     const response = await reviewedPOST(request(f)); expect(response.status).toBe(201);
     const receipt = await response.json();
     expect(await auditRows(receipt.id)).toEqual([{ actor: 'ci', actor_role: 'reception', details: {
@@ -85,7 +88,8 @@ it('normal receipt audit has the stored values and session role, without changin
     expect((await getPool().query('SELECT idempotency_request_hash FROM payments WHERE id=$1', [receipt.id])).rows[0].idempotency_request_hash).toBe(expectedHash);
     // Role attribution is not financial intent: a currently authorized role change
     // still replays the saved success, retaining its original creation attribution.
-    auth.session = { username: 'ci', role: 'admin', userId: 1 };
+    await getPool().query("UPDATE users SET role='admin' WHERE id=$1", [collector.id]);
+    auth.session = { username: 'ci', role: 'admin', userId: collector.id };
     expect((await reviewedPOST(request(f))).status).toBe(200);
     expect(await auditRows(receipt.id)).toHaveLength(1);
     expect((await auditRows(receipt.id))[0].actor_role).toBe('reception');

@@ -1,5 +1,8 @@
+import { requireReceptionCollection } from "./reception-collection-scope";
 import { labClinicalEditProblem, sameLabClinicalSnapshot, type LabClinicalSnapshot } from "./lab-clinical-edit";
 import { parseLabTeeth } from "./lab";
+import { INVOICED_SERVICE_CATEGORY_GUARD_SQL } from "./invoiced-service-category-guard";
+import { ORTHO_WORKSPACE_SQL } from "./ortho-workspace-schema";
 import { LAB_SHADE_SPECIFICATION_SQL } from "./lab-shade-schema";
 import { parseLabShadeSpecification, readLabShadeSpecification, type LabShadeSpecification } from "./lab-shades";
 import { guardLegacyClinicalMaterials, legacyInventoryWriteRefusal } from "./inventory-domain/legacy-write-guard";
@@ -2113,6 +2116,8 @@ export function ensureSchema(): Promise<void> {
     await applyRuntimeMigrationFiles(getPool(), [{ version: "0078", name: "agreement_reconciliation", filename: "0078_agreement_reconciliation.sql", sql: AGREEMENT_RECONCILIATION_SQL, checksum: checksumOf(AGREEMENT_RECONCILIATION_SQL) }]);
     await applyRuntimeMigrationFiles(getPool(), [{ version: "0087", name: "agreement_reminder_metadata", filename: "0087_agreement_reminder_metadata.sql", sql: AGREEMENT_REMINDER_GUARD_SQL, checksum: checksumOf(AGREEMENT_REMINDER_GUARD_SQL) }]);
     await applyRuntimeMigrationFiles(getPool(), [{ version: "0089", name: "lab_shade_specification", filename: "0089_lab_shade_specification.sql", sql: LAB_SHADE_SPECIFICATION_SQL, checksum: checksumOf(LAB_SHADE_SPECIFICATION_SQL) }]);
+    await applyRuntimeMigrationFiles(getPool(), [{ version: "0140", name: "ortho_clinical_workspaces", filename: "0140_ortho_clinical_workspaces.sql", sql: ORTHO_WORKSPACE_SQL, checksum: checksumOf(ORTHO_WORKSPACE_SQL) }]);
+    await applyRuntimeMigrationFiles(getPool(), [{ version: "0145", name: "invoiced_service_category_guard", filename: "0145_invoiced_service_category_guard.sql", sql: INVOICED_SERVICE_CATEGORY_GUARD_SQL, checksum: checksumOf(INVOICED_SERVICE_CATEGORY_GUARD_SQL) }]);
     await getPool().query(HR_STAFF_SQL);
     await getPool().query(HR_TASKS_SQL);
     await getPool().query(HR_CONTRACTS_ATTENDANCE_LEAVES_SQL);
@@ -6050,6 +6055,7 @@ const LAB_SELECT = `
  * الفلاتر (المختبرات V2) اختيارية — بلاها سلوك الشاشة اليومية كما كان.
  */
 export async function listLabOrders(filters?: {
+  scopeDoctorPartyId?: number;
   status?: string;
   patientId?: number;
   doctorId?: number;
@@ -6081,17 +6087,19 @@ export async function listLabOrders(filters?: {
   }
 
   const hasFilters = conditions.length > 0;
-  const whereClause = hasFilters ? `WHERE ${conditions.join(" AND ")}` : "";
+  if (filters?.scopeDoctorPartyId) {
+    conditions.push(DOCTOR_PATIENT_CONDITION.replaceAll("patients.id", "l.patient_id").replaceAll(":doc", `$${idx++}`));
+    params.push(filters.scopeDoctorPartyId);
+  }
   // النافذة اليومية (بلا فلاتر): المفتوح + ما رُكّب خلال شهر — أداة عمل لا أرشيف.
-  const openWindow = !hasFilters
-    ? `WHERE (l.status IN ('needed', 'sent', 'in_progress', 'received', 'remake')
-            OR l.delivered_at > NOW() - INTERVAL '30 days')`
-    : "";
+  if (!hasFilters) conditions.push(`(l.status IN ('needed', 'sent', 'in_progress', 'received', 'remake')
+            OR l.delivered_at > NOW() - INTERVAL '30 days')`);
+  const whereClause = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
   const limitClause = `LIMIT ${filters?.limit ? Math.min(filters.limit, 500) : 300}`;
 
   const { rows } = await getPool().query<LabOrderRow>(
     `${LAB_SELECT}
-      ${whereClause} ${openWindow}
+      ${whereClause}
       ORDER BY l.due_date ASC, l.id DESC
       ${limitClause}`,
     params,
@@ -6585,6 +6593,7 @@ export async function addLabOrderTracking(
  */
 export async function createLabOrder(input: {
   patientId: number;
+  session?: import("./auth").SessionPayload;
   labName: string;
   labPhone: string | null;
   workType: string;
@@ -6627,6 +6636,9 @@ export async function createLabOrder(input: {
   const client = await getPool().connect();
   try {
     await client.query("BEGIN");
+    if (input.session && !await (await import("./patient-access")).canAccessPatient(input.session, input.patientId, undefined, client, "nowait")) {
+      throw new Error("LAB_PATIENT_SCOPE_DENIED");
+    }
 
     // الربط المالي: المختبر جهةٌ محاسبية — إن أُرسل الطلب باسم مختبرٍ بلا جهة،
     // نبحث عنها، فإن لم توجد وُلدت جهة جديدة بلا مخاطبة ولا حسابات مخصصة.
@@ -7205,6 +7217,7 @@ export async function setLabOrderStatus(
   id: number,
   status: LabOrderStatus,
   context?: {
+    session?: import("./auth").SessionPayload;
     actor?: string;
     actorRole?: string | null;
     notes?: string | null;
@@ -7234,16 +7247,23 @@ export async function setLabOrderStatus(
     // قفل الصف أولًا: قراءة الحالة والمال معًا بلا سباق — ضغطتان متزامنتان
     // لن تمرّا كلتاهما من بوابة الحالة، والالتزام لا يُولد مرتين.
     const { rows: currentRows } = await client.query<{
-      status: string; party_id: number | null; cost_minor: string | null;
+      patient_id: number; status: string; party_id: number | null; cost_minor: string | null;
       cost_currency: string | null; base_amount_minor: string | null;
       payable_id: number | null; work_type: string; details: string | null;
       due_date: Date;
     }>(
-      `SELECT status, party_id, cost_minor, cost_currency, base_amount_minor, payable_id,
+      `SELECT patient_id, status, party_id, cost_minor, cost_currency, base_amount_minor, payable_id,
               work_type, details, due_date
          FROM lab_orders WHERE id = $1 FOR UPDATE`,
       [id],
     );
+    const session = context?.session;
+    if (session && currentRows[0] && !await (await import("./patient-access")).canAccessPatient(session, currentRows[0].patient_id, undefined, client, "nowait")) {
+      throw new Error("LAB_PATIENT_SCOPE_DENIED");
+    }
+    if (session && status === "cancelled" && currentRows[0] && currentRows[0].status !== "needed" && session.role !== "admin") {
+      throw new Error("LAB_PATIENT_SCOPE_DENIED");
+    }
     if (!currentRows[0] || !allowedFrom[status].includes(currentRows[0].status)) {
       await client.query("ROLLBACK");
       return null;
@@ -7496,20 +7516,21 @@ export async function setLabOrderDueDate(
   id: number,
   dueDate: string,
   actor = "system",
+  session?: import("./auth").SessionPayload,
 ): Promise<LabOrder | null> {
   await ensureSchema();
-  const { rows } = await getPool().query<{ id: number }>(
-    `UPDATE lab_orders SET due_date = $2::date
-      WHERE id = $1 AND status IN ('sent', 'needed') RETURNING id`,
-    [id, dueDate],
-  );
-  if (!rows[0]) return null;
-  await addLabOrderTracking(
-    id, "due_date_change", null, null,
-    `تأجيل موعد التسليم إلى ${dueDate}`, actor, null,
-  );
-  const { rows: full } = await getPool().query<LabOrderRow>(`${LAB_SELECT} WHERE l.id = $1`, [id]);
-  return full[0] ? toLabOrder(full[0]) : null;
+  return withTransaction(getPool(), async client => {
+    const { rows: [order] } = await client.query<{ patient_id: number }>("SELECT patient_id FROM lab_orders WHERE id=$1 FOR UPDATE", [id]);
+    if (!order) return null;
+    if (session && !await (await import("./patient-access")).canAccessPatient(session, order.patient_id, undefined, client, "nowait")) {
+      throw new Error("LAB_PATIENT_SCOPE_DENIED");
+    }
+    const result = await client.query("UPDATE lab_orders SET due_date=$2::date WHERE id=$1 AND status IN ('sent','needed')", [id, dueDate]);
+    if (!result.rowCount) return null;
+    await addLabOrderTracking(id, "due_date_change", null, null, `تأجيل موعد التسليم إلى ${dueDate}`, actor, session?.role, client);
+    const { rows } = await client.query<LabOrderRow>(`${LAB_SELECT} WHERE l.id=$1`, [id]);
+    return rows[0] ? toLabOrder(rows[0]) : null;
+  });
 }
 
 /**
@@ -7610,7 +7631,7 @@ export async function deleteLabOrder(
  * وثلاثون صفًّا في الجدول، ويصير حِملًا بلا سبب بعد سنة — والعدّ هنا لا يحتاج صفًّا
  * واحدًا في الذاكرة. «اليوم» بتوقيت العيادة لا بـUTC، وإلا حُسب عمل يستحق غدًا متأخرًا.
  */
-export async function labCounts(options?: { mode: "workflow"; today: string }): Promise<{
+export async function labCounts(options?: { mode: "workflow"; today: string }, scopeDoctorPartyId?: number): Promise<{
   outstanding: number; late: number; dueToday: number; waitingFitting: number;
 }> {
   await ensureSchema();
@@ -7626,8 +7647,8 @@ export async function labCounts(options?: { mode: "workflow"; today: string }): 
        count(*) FILTER (WHERE ${outstanding} AND due_date < ${today})::int AS late,
        count(*) FILTER (WHERE ${outstanding} AND due_date = ${today})::int AS due_today,
        count(*) FILTER (WHERE status = 'received')::int AS waiting_fitting
-     FROM lab_orders`,
-    [workflow ? options.today : CLINIC_TIME_ZONE],
+     FROM lab_orders l ${scopeDoctorPartyId ? "WHERE " + DOCTOR_PATIENT_CONDITION.replaceAll("patients.id", "l.patient_id").replaceAll(":doc", "$2") : ""}`,
+    [workflow ? options.today : CLINIC_TIME_ZONE, ...(scopeDoctorPartyId ? [scopeDoctorPartyId] : [])],
   );
   return {
     outstanding: Number(rows[0].outstanding),
@@ -9676,9 +9697,12 @@ export async function listPatientPayments(patientId: number, client?: DbClient |
   return attachCurrencyReclassifications(client,rows.map(toPayment));
 }
 
-export async function getPayment(id: number): Promise<Payment | null> {
+export async function getPayment(id: number, issuer?: { username: string }): Promise<Payment | null> {
   await ensureSchema();
-  const { rows } = await getPool().query<PaymentRow>(`${PAYMENT_SELECT} WHERE y.id = $1`, [id]);
+  const { rows } = await getPool().query<PaymentRow>(
+    `${PAYMENT_SELECT} WHERE y.id = $1${issuer ? " AND y.created_by = $2" : ""}`,
+    issuer ? [id, issuer.username] : [id],
+  );
   return rows[0] ? toPayment(rows[0]) : null;
 }
 
@@ -10288,6 +10312,7 @@ async function runPaymentTransaction(
   const tx = (statement: "BEGIN" | "COMMIT" | "ROLLBACK") => own ? client.query(statement) : Promise.resolve();
   try {
     await tx("BEGIN");
+    await requireReceptionCollection(client, prepared.receiptAudit?.actorRole, input.createdBy);
 
     /* (TD-05 second owner review — Finding 8) الحارس الكانوني داخل المعاملة
      * نفسها: دفعةٌ جديدة بفاتورةٍ وخطةٍ معًا مرفوضة مهما كان الباب الذي دخل
@@ -10960,6 +10985,7 @@ export async function recordReversedInstallmentRecovery(input: RecoveryWriteInpu
   let outcome: RecoveryOutcome;
   try {
     await client.query("BEGIN");
+    await requireReceptionCollection(client, canonical.actorRole, canonical.createdBy);
     outcome = await runRecoveryTransaction(client, canonical, parsed.idempotencyKey, requestHash, options.similarityReview);
     await client.query(outcome.kind === "reason" ? "ROLLBACK" : "COMMIT");
   } catch (error) {
@@ -20260,7 +20286,7 @@ const PATIENT_PLANS_WHERE="WHERE t.patient_id=$1 ORDER BY t.created_at DESC";
  * (patient portal) reports such a fact as `null` (section unavailable) while every other figure still comes
  * from this same snapshot. Only the reader's own typed validation error is tolerated, never a database
  * error, so the snapshot transaction is never used after a failed statement. */
-export async function patientStatementSnapshot(patientId:number,today:string,options:{historicalAgreements?:boolean|"tolerant"}={}){
+export async function patientStatementSnapshot(patientId:number,today:string,options:{historicalAgreements?:boolean|"tolerant";reception?:boolean}={}){
   await ensureSchema();
   return withFinancialReadSnapshot(getPool(),async runner=>{
     const client=runner as DbClient;
@@ -20278,7 +20304,11 @@ export async function patientStatementSnapshot(patientId:number,today:string,opt
     }else if(options.historicalAgreements){
       historicalAgreements=await readStatementHistoricalAgreements(client,patientId);
     }
-    return {ledger,planCurrencies,plans,historicalAgreements};
+    const reception = options.reception ? {
+      due: await (await import("./checkout-due-recommendation-db")).readCheckoutDueRecommendationInSnapshot(client, {patientId, visitInvoiceId:null, today}),
+      openings: await (await import("./legacy-balance-arrangements-db")).listLegacyOpeningPositions(patientId, client),
+    } : undefined;
+    return {ledger,planCurrencies,plans,historicalAgreements,reception};
   });
 }
 export async function listPatientPlans(patientId:number,today:string):Promise<TreatmentPlan[]> {
@@ -21032,6 +21062,7 @@ async function runPlanInstallmentTransaction(
   client: DbClient, input: PlanInstallmentInput,
   prepared: ReturnType<typeof preparePlanInstallment>,
 ): Promise<PlanInstallmentOutcome> {
+  await requireReceptionCollection(client, input.actorRole, input.createdBy);
   const { idempotencyKey, baseAmount, requestHash } = prepared;
   // Resolve old successes before new recovery eligibility or acquiring provenance locks.
   if (idempotencyKey !== null) {
@@ -22463,6 +22494,7 @@ export interface PatientDocument {
   removedNote: string | null;
   /** ربط صور التقويم: الحالة والشدّة التي صُوِّرت فيها — وألبوم الجلسة صورُها. */
   orthoCaseId: number | null;
+  parentDocumentId?: number | null;
   adjustmentId: number | null;
   photoStage: string | null;
   photoView: string | null;
@@ -22476,6 +22508,7 @@ interface DocumentRow {
   mime_type: string; size_bytes: string; note: string | null; taken_on: Date | null;
   uploaded_by: string; uploaded_at: Date; removed_at: Date | null;
   removed_by: string | null; removed_note: string | null;
+  parent_document_id: number | null;
   ortho_case_id: number | null; adjustment_id: number | null;
   photo_stage: string | null; photo_view: string | null;
   width: number | null; height: number | null;
@@ -22498,6 +22531,7 @@ const toDocument = (row: DocumentRow): PatientDocument => ({
   removedBy: row.removed_by,
   removedNote: row.removed_note,
   orthoCaseId: row.ortho_case_id,
+  parentDocumentId: row.parent_document_id ?? null,
   adjustmentId: row.adjustment_id,
   photoStage: row.photo_stage,
   photoView: row.photo_view,
@@ -22507,7 +22541,7 @@ const toDocument = (row: DocumentRow): PatientDocument => ({
 
 const DOCUMENT_COLUMNS = `id, patient_id, visit_id, kind, title, mime_type, size_bytes,
        note, taken_on, uploaded_by, uploaded_at, removed_at, removed_by, removed_note,
-       ortho_case_id, adjustment_id, photo_stage, photo_view, width, height`;
+       ortho_case_id, adjustment_id, photo_stage, photo_view, width, height, parent_document_id`;
 
 /**
  * ملفّات المريض.
@@ -22554,6 +22588,7 @@ interface DocumentAssociations {
   patientId: number;
   visitId?: number | null;
   orthoCaseId?: number | null;
+  parentDocumentId?: number | null;
   adjustmentId?: number | null;
 }
 
@@ -22577,7 +22612,7 @@ export async function validateDocumentAssociations(
   const db = client ?? getPool();
   const lock = client ? " FOR SHARE" : "";
   const validId = (id: number) => Number.isSafeInteger(id) && id > 0 && id <= 2147483647;
-  if (!validId(input.patientId) || [input.visitId, input.orthoCaseId, input.adjustmentId]
+  if (!validId(input.patientId) || [input.visitId, input.orthoCaseId, input.adjustmentId, input.parentDocumentId]
     .some(id => id != null && !validId(id))) throw new DocumentAssociationError();
   // Acquire the eventual INSERT FK lock before child locks: merge/delete take
   // patient FOR UPDATE first. Ordinary non-key patient edits remain compatible.
@@ -22617,6 +22652,15 @@ export async function validateDocumentAssociations(
       throw new DocumentAssociationError();
     }
   }
+  if (input.parentDocumentId != null) {
+    const { rowCount } = await db.query(
+      `SELECT id FROM patient_documents
+       WHERE id = $1 AND patient_id = $2 AND ortho_case_id IS NOT DISTINCT FROM $3::int
+         AND removed_at IS NULL AND mime_type LIKE 'image/%'${lock}`,
+      [input.parentDocumentId, input.patientId, input.orthoCaseId ?? null],
+    );
+    if (!rowCount) throw new DocumentAssociationError();
+  }
 }
 
 export async function recordDocument(input: {
@@ -22633,6 +22677,7 @@ export async function recordDocument(input: {
   uploadedBy: string;
   orthoCaseId?: number | null;
   adjustmentId?: number | null;
+  parentDocumentId?: number | null;
   photoStage?: string | null;
   photoView?: string | null;
   width?: number | null;
@@ -22645,9 +22690,9 @@ export async function recordDocument(input: {
       `INSERT INTO patient_documents
          (patient_id, visit_id, kind, title, mime_type, size_bytes, sha256, storage_key,
           note, taken_on, uploaded_by, ortho_case_id, adjustment_id, photo_stage, photo_view,
-          width, height)
+          width, height, parent_document_id)
        VALUES ($1, $2::int, $3, $4, $5, $6, $7, $8, $9::text, $10::date, $11,
-               $12::int, $13::int, $14::text, $15::text, $16::int, $17::int)
+               $12::int, $13::int, $14::text, $15::text, $16::int, $17::int, $18::int)
        RETURNING ${DOCUMENT_COLUMNS}`,
       [
         input.patientId, input.visitId, input.kind, input.title.trim(), input.mimeType,
@@ -22655,7 +22700,7 @@ export async function recordDocument(input: {
         input.note?.trim() || null, input.takenOn, input.uploadedBy,
         input.orthoCaseId ?? null, input.adjustmentId ?? null,
         input.photoStage ?? null, input.photoView ?? null,
-        input.width ?? null, input.height ?? null,
+        input.width ?? null, input.height ?? null, input.parentDocumentId ?? null,
       ],
     );
     return toDocument(rows[0]);

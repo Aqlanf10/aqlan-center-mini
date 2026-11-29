@@ -955,6 +955,9 @@ export default function UsersAndDoctorsPage() {
                           setEditForm((current) => current.role === role ? current : ({
                             ...current,
                             role,
+                            permissions: role === "reception" || current.role === "reception"
+                              ? parseDoctorPermissions(role === editingUser.role ? editingUser.permissions : null, role)
+                              : current.permissions,
                             commissionConfig: current.commissionBaseline,
                           }));
                           setNewSpecialRate({ ...EMPTY_SPECIAL_RATE });
@@ -1108,7 +1111,26 @@ export default function UsersAndDoctorsPage() {
                   })}
                 </div>
               )}
-              {activeEditorTab === "permissions" && editForm.role !== "cashier" && editForm.role !== "accountant" && (
+              {activeEditorTab === "permissions" && editForm.role === "reception" && (
+                <fieldset className="space-y-3 rounded-xl border border-slate-200 p-4">
+                  <legend className="px-1 font-bold">صلاحيات موظف الاستقبال</legend>
+                  {([
+                    ["canCollectPayments", "تحصيل مدفوعات المرضى"],
+                    ["canPrintOwnReceipts", "طباعة سندات القبض التي أصدرها"],
+                    ["canUseAiChat", "استخدام المساعد الذكي"],
+                  ] as const).map(([key, label]) => (
+                    <label key={key} className="flex items-center gap-3">
+                      <input type="checkbox" checked={editForm.permissions[key] === true}
+                        onChange={event => {
+                          const checked = event.currentTarget.checked;
+                          setEditForm(current => ({ ...current, permissions: { ...current.permissions, [key]: checked } }));
+                        }} />
+                      {label}
+                    </label>
+                  ))}
+                </fieldset>
+              )}
+              {activeEditorTab === "permissions" && editForm.role === "doctor" && (
                 <div className="space-y-4">
                   {/* Security Notice */}
                   <div className="rounded-xl border border-blue-200 bg-blue-50/70 p-3.5 text-blue-900 shadow-xs">

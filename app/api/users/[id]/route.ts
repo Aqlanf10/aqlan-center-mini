@@ -131,10 +131,13 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
        من فتح المالية المخفية لطبيبٍ أو غيّر نسبته يترك أثرًا باسمه وتاريخه. */
     if (patch.permissions) {
       await recordAudit({
-        action: updated.role === "cashier" || updated.role === "accountant"
+        action: updated.role === "cashier" || updated.role === "accountant" || updated.role === "reception"
           ? "user.finance-permissions.update" : "doctor.permissions.update", entity: "user", entityId: id,
         entityLabel: updated.username,
-        details: updated.role === "cashier" || updated.role === "accountant"
+        details: updated.role === "reception"
+          ? { المستخدم: updated.displayName, تحصيل_مدفوعات_المرضى: updated.permissions?.canCollectPayments === true,
+              طباعة_سنداته: updated.permissions?.canPrintOwnReceipts === true }
+          : updated.role === "cashier" || updated.role === "accountant"
           ? { المستخدم: updated.displayName, الصلاحيات: "تعديل تفصيلي" }
           : { الطبيب: updated.displayName, الصلاحيات: "تعديل تفصيلي" },
         actor: session.username, actorRole: session.role,

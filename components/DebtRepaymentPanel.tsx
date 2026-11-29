@@ -60,9 +60,9 @@ function verifiedReceipt(value:unknown,command:DebtRepaymentCommand):number|null
   return payment.id;
 }
 
-export function DebtRepaymentPanel({patientId,refreshKey,recovery,onRecoveryChange,onHold,onChanged,enabled,financialRecovery}:{
+export function DebtRepaymentPanel({patientId,refreshKey,recovery,onRecoveryChange,onHold,onChanged,enabled,financialRecovery,receptionCanCollect,receptionCanPrintOwnReceipts}:{
   patientId:number;refreshKey:unknown;recovery:DebtRepaymentCommand|null;onRecoveryChange:(command:DebtRepaymentCommand|null)=>void;
-  onHold:(held:boolean)=>void;onChanged:()=>void;enabled:boolean;
+  onHold:(held:boolean)=>void;onChanged:()=>void;enabled:boolean;receptionCanCollect?:boolean;receptionCanPrintOwnReceipts?:boolean;
   financialRecovery: FinancialRecoveryControl;
 }){
   const session=useSession();
@@ -100,8 +100,9 @@ export function DebtRepaymentPanel({patientId,refreshKey,recovery,onRecoveryChan
   },[enabled,patientId]);
   useEffect(()=>{void load();},[load,refreshKey]);
   const allowed=enabled&&financialRecovery.ready&&!!session&&["admin","reception"].includes(session.role);
+  const canCollect = session?.role !== "reception" || receptionCanCollect === true;
   const send=async(command:DebtRepaymentCommand,review?:SimilarCollectionReview)=>{
-    if(!allowed||pending.current||!lifetime.current.active||command.actor!==session.username||command.target.patientId!==patientId)return;
+    if(!allowed||(command.expected.kind==="collection"&&!canCollect)||pending.current||!lifetime.current.active||command.actor!==session.username||command.target.patientId!==patientId)return;
     pending.current=true;setWriting(true);onHold(true);setNotice(null);setReceiptId(null);
     // A brand-new command (never sent) or a proven review: every earlier send of this key was answered.
     const proven=command.outcome==="pending"||command.outcome==="review"&&command.similar?.proven===true;
@@ -169,13 +170,13 @@ export function DebtRepaymentPanel({patientId,refreshKey,recovery,onRecoveryChan
     <p className="text-xs leading-6 text-slate-600">الأقساط توزّع دين الفاتورة أو الرصيد السابق. قيمة العلاج المخطط وغير المفوتر ليست دينًا جديدًا، والدفعة المقترحة ليست تحصيلًا.</p>
     {error?<p role="alert" className="text-sm text-rose-800">{error}</p>:null}
     {notice?<p role="status" className="text-sm font-bold text-emerald-800">{notice}</p>:null}
-    {receiptId?<a className={button+" inline-flex items-center"} href={`/print/receipt/${receiptId}`} target="_blank" rel="noopener">طباعة سند التحصيل</a>:null}
+    {receiptId && session && (session.role !== "reception" || receptionCanPrintOwnReceipts === true) ? <a className={button+" inline-flex items-center"} href={`/print/receipt/${receiptId}`} target="_blank" rel="noopener">طباعة سند التحصيل</a>:null}
     {recovery?<div role="status" data-testid="debt-command-recovery" className="space-y-2 rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm">
       <p>{writing?"جارٍ حفظ الطلب…":recovery.message||"يوجد طلب محفوظ يحتاج إعادة التحقق."}</p>
-      {recovery.outcome==="review"&&recovery.similar?<SimilarCollectionWarning receipts={recovery.similar.receipts} busy={writing}
+      {recovery.outcome==="review"&&recovery.similar?<SimilarCollectionWarning receipts={recovery.similar.receipts} busy={writing || !canCollect}
         onConfirm={()=>void send(recovery,{observedReceiptIds:recovery.similar!.receipts.map(receipt=>receipt.id)})}
         onCancel={()=>void cancelSimilar(recovery)}/>
-      :<button type="button" className={button} disabled={writing||!allowed} onClick={()=>void send(recovery)}>إعادة نفس طلب السداد</button>}
+      :<button type="button" className={button} disabled={writing||!allowed||(recovery.expected.kind==="collection"&&!canCollect)} onClick={()=>void send(recovery)}>إعادة نفس طلب السداد</button>}
       {recovery.outcome==="refused"?<button type="button" className={button} disabled={writing} onClick={()=>{void load();}}>مراجعة الحساب بعد الرفض</button>:null}
     </div>:null}
     {!enabled?<p role="status" className="text-xs text-slate-500">تُراجع ترتيبات السداد بعد إغلاق إدخال العلاج والتحقق من الحساب.</p>:null}
@@ -198,7 +199,7 @@ export function DebtRepaymentPanel({patientId,refreshKey,recovery,onRecoveryChan
           {allowed && !locked && !editing && !collecting && current?.status === "active" && current.terms.mode === "installments" && current.available && !current.requiresReview
             ? <a className={button+" inline-flex items-center"} href={`/print/plan/${current.id}?source=debt-repayment&version=${current.version}`} target="_blank" rel="noopener">طباعة عقد التقسيط</a> : null}
           <button type="button" className={button} disabled={!allowed||locked||!!editing||!!collecting} onClick={()=>startEdit(target)}>{current?"مراجعة أو تعديل السداد":"ترتيب سداد الدين"}</button>
-          {current?.status==="active"?<button type="button" className={button} disabled={!allowed||locked||!!editing||!!collecting||current.collectibleMinor<=0||!current.available}
+          {current?.status==="active"&&canCollect?<button type="button" className={button} disabled={!allowed||locked||!!editing||!!collecting||current.collectibleMinor<=0||!current.available}
             onClick={()=>{draftRevision.current=financialRecovery.revision;setCollecting(current);setEditing(null);setTender(current.target.currency);setAmount(formatAmount(Math.min(current.progress?.next?.remainingMinor??current.collectibleMinor,current.collectibleMinor),current.target.currency));setMethod("cash");setNote("");}}>تحصيل دفعة فعلية</button>:null}</div>
       </article>;
     })}
@@ -210,7 +211,7 @@ export function DebtRepaymentPanel({patientId,refreshKey,recovery,onRecoveryChan
         {editing.version>0?<button type="button" className={button} disabled={!allowed||locked||reason.trim().length<3} onClick={()=>{if(window.confirm("إلغاء ترتيب المواعيد لا يلغي الدين أو أي سند. هل تريد إلغاء الترتيب؟"))saveSchedule(true);}}>إلغاء ترتيب المواعيد</button>:null}
         <button type="button" className={button} disabled={locked} onClick={()=>setEditing(null)}>إغلاق التعديل</button></div>
     </div>:null}
-    {collecting?<fieldset disabled={locked||!allowed} className="min-w-0 space-y-3 rounded-xl border border-emerald-300 bg-emerald-50 p-3" aria-label="تحصيل قسط فعلي">
+    {collecting&&canCollect?<fieldset disabled={locked||!allowed} className="min-w-0 space-y-3 rounded-xl border border-emerald-300 bg-emerald-50 p-3" aria-label="تحصيل قسط فعلي">
       <legend className="text-sm font-bold">تحصيل دفعة بسند قبض</legend><p className="text-xs">حدّ التحصيل: {formatMoney(collecting.collectibleMinor,collecting.target.currency)}. يُثبت سعر الصرف المعتمد في السند عند التحصيل.</p>
       <div className="grid min-w-0 gap-2 sm:grid-cols-3"><label className="min-w-0 text-xs font-bold">عملة التحصيل<select aria-label="عملة تحصيل القسط" value={tender} onChange={event=>{setTender(event.target.value as Currency);setAmount("");}} className="mt-1 min-h-[44px] w-full rounded-xl border px-2">{(collecting.target.currency==="YER"?["YER","SAR","USD"]:[collecting.target.currency]).map(currency=><option key={currency}>{currency}</option>)}</select></label>
         <label className="min-w-0 text-xs font-bold">المبلغ<input aria-label="مبلغ تحصيل القسط" value={amount} onChange={event=>setAmount(event.target.value)} inputMode="decimal" dir="ltr" className="mt-1 min-h-[44px] w-full min-w-0 rounded-xl border px-2"/></label>

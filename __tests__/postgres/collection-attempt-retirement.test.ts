@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { Client } from "pg";
 import { assertRealPostgresUrl, createIsolatedDatabase, stubPostgresEnv } from "./_setup";
-import type { SessionPayload } from "../../lib/auth";
+type CurrentSession = NonNullable<Awaited<ReturnType<typeof import("../../lib/session").requireSession>>>;
 
 /**
  * 0068 on real PostgreSQL 18: a collection key is retired only when nothing committed under it,
@@ -12,22 +12,22 @@ assertRealPostgresUrl();
 stubPostgresEnv();
 process.env.DATABASE_URL = await createIsolatedDatabase("aqlan_collection_retire_test");
 process.env.DB_POOL_MAX = "10";
-const auth = vi.hoisted(() => ({ session: null as SessionPayload | null }));
+const auth = vi.hoisted(() => ({ session: null as CurrentSession | null }));
 vi.mock("@/lib/session", async (original) => ({ ...await original<typeof import("../../lib/session")>(), requireSession: async () => auth.session }));
 const db = await import("../../lib/db");
 const authLib = await import("../../lib/auth");
 const attempts = await import("../../lib/collection-attempts");
 const payments = await import("../../app/api/payments/route");
 const retireRoute = await import("../../app/api/payments/attempts/retire/route");
-let session: SessionPayload, serial = 0, shiftId = 0;
+let session: CurrentSession, serial = 0, shiftId = 0;
 const q = async <R = Record<string, unknown>>(sql: string, values: unknown[] = []) => (await db.getPool().query(sql, values)).rows as R[];
 const key = (purpose: string) => `retire-${purpose}-${++serial}-000`;
 
 beforeAll(async () => {
   await db.ensureSchema();
   const hash = await authLib.hashPassword("synthetic-retire-password");
-  const [user] = await q<{ id: number }>("INSERT INTO users(username,display_name,password_hash,role,is_active) VALUES('retire-reception','Synthetic retire',$1,'reception',TRUE) RETURNING id", [hash]);
-  session = { userId: user.id, username: "retire-reception", role: "reception", credentialVersion: authLib.sessionCredentialVersion(hash), expiresAt: Date.now() + 3_600_000 };
+  const [user] = await q<{ id: number }>("INSERT INTO users(username,display_name,password_hash,role,is_active,permissions) VALUES('retire-reception','Synthetic retire',$1,'reception',TRUE,'{\"canCollectPayments\":true}') RETURNING id", [hash]);
+  session = { userId: user.id, username: "retire-reception", role: "reception", canCollectPayments: true, credentialVersion: authLib.sessionCredentialVersion(hash), expiresAt: Date.now() + 3_600_000 };
   auth.session = session;
   await db.openShift({ openedBy: session.username, opening: { YER: 0, SAR: 0, USD: 0 } });
   shiftId = (await q<{ id: number }>("SELECT id FROM cashier_shifts WHERE status='open'"))[0].id;
@@ -147,9 +147,9 @@ describe("collection attempt retirement (0068)", () => {
   it("a replaced session never retires another user's attempt; the proof is bound to the saved request", async () => {
     const p = await patient(), k = key("principal");
     const hash = await authLib.hashPassword("synthetic-second-cashier");
-    const [other] = await q<{ id: number }>("INSERT INTO users(username,display_name,password_hash,role,is_active) VALUES($1,'Synthetic second',$2,'reception',TRUE) RETURNING id", [key("second"), hash]);
+    const [other] = await q<{ id: number }>("INSERT INTO users(username,display_name,password_hash,role,is_active,permissions) VALUES($1,'Synthetic second',$2,'reception',TRUE,'{\"canCollectPayments\":true}') RETURNING id", [key("second"), hash]);
     const [{ username }] = await q<{ username: string }>("SELECT username FROM users WHERE id=$1", [other.id]);
-    auth.session = { userId: other.id, username, role: "reception", credentialVersion: authLib.sessionCredentialVersion(hash), expiresAt: Date.now() + 3_600_000 };
+    auth.session = { userId: other.id, username, role: "reception", canCollectPayments: true, credentialVersion: authLib.sessionCredentialVersion(hash), expiresAt: Date.now() + 3_600_000 };
     try {
       // Same saved attempt (sent by the first user) presented from the replacing session.
       expect(await retire(k, p)).toEqual({ status: 409, body: { message: attempts.ATTEMPT_OWNER_CHANGED } });
