@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { mkdir } from "node:fs/promises";
+import { join } from "node:path";
 import { chromium, type Browser, type BrowserContext } from "playwright";
 import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
 import { staffAccessFixture } from "./_staff-access-server";
@@ -170,14 +172,24 @@ it("shows the selected invoice and effect in Arabic before a granted employee co
   await page.getByLabel("رقم الفاتورة في النظام").fill(String(selected.id));
   await page.getByRole("button", {name:"إلغاء فاتورة بالخطأ"}).click();
   const dialog = page.getByRole("dialog");
-  expect(await dialog.innerText()).toContain(selected.invoiceNumber);
+  await dialog.getByText(selected.invoiceNumber, {exact:true}).waitFor();
   const confirm = dialog.getByRole("button", {name:"تأكيد إلغاء الفاتورة"});
   expect(await confirm.isEnabled()).toBe(false);
   await dialog.getByLabel("سبب الإلغاء").fill(reason);
   expect(await invoiceState(selected.id)).toBe("open");
+  const evidence = process.env.STAFF_ACCESS_EVIDENCE_DIR;
+  if (evidence) {
+    await mkdir(evidence, {recursive:true});
+    await page.screenshot({path:join(evidence,"desktop-cancel-impact.png")});
+  }
   const saved = page.waitForResponse(r => r.request().method() === "PATCH" && r.url().endsWith(`/api/invoices/${selected.id}`));
+  const reread = page.waitForResponse(r => r.request().method() === "GET" && r.url().endsWith(`/api/invoices/${selected.id}?view=cancellation`));
   await confirm.click();
-  expect((await saved).status()).toBe(200);
+  const receipt = await saved;
+  expect(receipt.status()).toBe(200);
+  expect(await receipt.json()).toMatchObject({id:selected.id, status:"cancelled", cancellation:{reason,impactMinor:-20000,currency:"YER"}});
+  expect(await (await reread).json()).toMatchObject({id:selected.id, status:"cancelled"});
+  await dialog.getByRole("status").filter({hasText:`تم إلغاء الفاتورة ${selected.invoiceNumber}`}).waitFor();
   await expect.poll(() => invoiceState(selected.id)).toBe("cancelled");
   const repeated = await cancel(employee,selected.id);
   expect(repeated.status()).toBe(409);
