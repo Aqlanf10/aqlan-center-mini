@@ -21,7 +21,7 @@ vi.mock("@/lib/db", () => ({
   listPatientPlans: mock.plans, patientReceiptRemainders: vi.fn().mockResolvedValue({}),
   openingMinorsOf: () => ({ YER: 0, SAR: 0, USD: 0 }),
 }));
-vi.mock("@/lib/patient-access", () => ({ canAccessPatient: mock.access }));
+vi.mock("@/lib/patient-access", () => ({ canAccessPatient: mock.access, canViewPatientMoney: mock.access }));
 vi.mock("@/lib/legacy-balance-arrangements-db", () => ({
   listLegacyBalanceArrangements: vi.fn().mockResolvedValue([]),
   listLegacyOpeningPositions: vi.fn().mockResolvedValue([]),
@@ -46,7 +46,7 @@ beforeEach(() => {
   mock.ledger.mockResolvedValue({ invoices: [], payments: [], openings: [] });
   mock.plans.mockResolvedValue([]);
   mock.readRecovery.mockResolvedValue({ recoveries: [], reviews: [{ invoiceId: 17, planId: 7, reason: "missing_creation_provenance" }] });
-  mock.access.mockResolvedValue(false);
+  mock.access.mockImplementation((session: { role: string }) => ["admin", "reception", "cashier", "accountant"].includes(session.role));
 });
 
 describe("explicit recovery payment route", () => {
@@ -103,7 +103,7 @@ describe("explicit recovery payment route", () => {
     expect((await postPayment(request({ patientId: 7, amount: "20", currency: "YER" }))).status).toBe(201);
     expect(mock.recovery).not.toHaveBeenCalled(); expect(mock.settings).toHaveBeenCalledOnce();
     expect(mock.ordinary).toHaveBeenCalledOnce();
-    expect(mock.ordinary).toHaveBeenCalledWith(expect.objectContaining({ invoiceId: null, planId: null, idempotencyKey: "recover-route-001", amountMinor: 20, createdBy: "cashier-a", actorRole: "reception" }), {});
+    expect(mock.ordinary).toHaveBeenCalledWith(expect.objectContaining({ invoiceId: null, planId: null, idempotencyKey: "recover-route-001", amountMinor: 20, createdBy: "cashier-a", actorRole: "reception" }), {}, expect.objectContaining({userId:1, username:"cashier-a", role:"reception"}));
     expect(mock.direct).not.toHaveBeenCalled();
     expect(mock.ordinary.mock.calls[0][0]).not.toHaveProperty("exchangeRate");
     // The canonical writer owns the atomic original event. This route mock
@@ -132,7 +132,7 @@ describe("explicit recovery payment route", () => {
     const response = await postPayment(request({ patientId: 7, invoiceId: 17, amount: "20", currency: "SAR" }));
     expect(response.status).toBe(409);
     expect(await response.json()).toMatchObject({ reason: "exchange_rate_required", message: expect.stringContaining("سعر الصرف غير مضبوط") });
-    expect(mock.ordinary).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ invoiceId: 17 }), settings);
+    expect(mock.ordinary).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ invoiceId: 17 }), settings, expect.objectContaining({userId:1, username:"cashier-a", role:"reception"}));
     expect(mock.direct).not.toHaveBeenCalled(); expect(mock.audit).not.toHaveBeenCalled();
   });
   it("refuses an ordinary payment origin link instead of dropping it in the settings adapter", async () => {
