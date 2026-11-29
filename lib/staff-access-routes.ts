@@ -1,13 +1,7 @@
+import { sectionActions as clinicSections } from "./staff-access-clinic";
 import type { StaffAccessOverrides } from "./staff-access-types";
 
 const receipt = ["finance.receipts.print-own", "finance.receipts.print-others"];
-const clinicSections: Record<string, string> = {
-  identity: "patients.identity.lookup", visits: "visits.patient-list", waiting: "waiting.patient-list",
-  appointments: "appointments.patient-list", arrive: "appointments.arrive", lab: "clinical.lab.view",
-  ortho: "clinical.ortho.case-status", documents: "clinical.documents.view", upload: "clinical.documents.upload",
-  chart: "clinical.chart.view", prescriptions: "clinical.prescriptions.view",
-};
-
 const reads: Record<string, readonly string[]> = {
   "/staff-clinic": Object.values(clinicSections),
   "/staff/intake": ["patients.create", "appointments.create"],
@@ -58,7 +52,7 @@ export function staffRouteActions(pathname: string, method: string, query = new 
     if (path === "/api/patients/[id]/balance" && query.get("view") === "identity") return ["finance.invoices.create", "finance.payments.collect"];
     if (path === "/api/staff-clinic/patient") {
       const view = query.get("view") ?? "";
-      return Object.hasOwn(clinicSections, view) ? [clinicSections[view]] : [];
+      return Object.hasOwn(clinicSections, view) ? [clinicSections[view as keyof typeof clinicSections]] : [];
     }
     return Object.hasOwn(reads, path) ? reads[path] : [];
   }
