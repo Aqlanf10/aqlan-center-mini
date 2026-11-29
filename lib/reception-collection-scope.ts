@@ -4,7 +4,7 @@ import { readStaffActionOverrideForAccount } from "./staff-access-store";
 
 type Reader = Pick<DbClient, "query">;
 export const COLLECTION_SCOPE_MESSAGE = "لم تمنح الإدارة هذا الموظف صلاحية تحصيل مدفوعات المرضى.";
-export const RECEIPT_PRINT_DENIED = "لم تمنح الإدارة هذا الموظف صلاحية طباعة سند القبض.";
+export const RECEIPT_PRINT_DENIED = "لم تمنح الإدارة هذا الموظف صلاحية طباعة سندات القبض التي أصدرها.";
 
 export class CollectionScopeDenied extends Error {
   readonly status = 403;
