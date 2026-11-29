@@ -27740,16 +27740,24 @@ export async function listPatientReferrals(patientId: number): Promise<Referral[
 
 export async function getReferral(id: number): Promise<Referral | null> {
   await ensureSchema();
-  const { rows } = await getPool().query<ReferralRow>(`${REFERRAL_SELECT} WHERE r.id = $1`, [id]);
+  return getReferralWith(getPool(), id);
+}
+
+/** (M2 slice 73) The same read on the caller's snapshot or transaction. */
+export async function getReferralWith(q: Pick<DbClient, "query">, id: number): Promise<Referral | null> {
+  const { rows } = await q.query<ReferralRow>(`${REFERRAL_SELECT} WHERE r.id = $1`, [id]);
   return rows[0] ? toReferral(rows[0]) : null;
 }
 
-export async function createReferral(input: ReferralDraft & {
+/**
+ * (M2 slice 73) The external referral letter on the caller's transaction: the same INSERT
+ * as `createReferral`, with its audit row in the SAME transaction (the legacy writer
+ * records it after the insert). `receipt` (canonical request key) joins the audit row.
+ */
+export async function createReferralOn(client: DbClient, input: ReferralDraft & {
   patientId: number; doctorPartyId: number | null; actor: string; actorRole?: string | null;
-}): Promise<Referral | null> {
-  await ensureSchema();
-  const { rows } = await getPool().query<{ id: number }>(
-    /* اسم الطبيب يُنسخ وقت الإصدار — الخطاب المطبوع لاحقًا يحمل الاسم الذي صدر به. */
+}, receipt?: Readonly<Record<string, string>>): Promise<Referral | null> {
+  const { rows } = await client.query<{ id: number }>(
     `INSERT INTO patient_referrals (patient_id, to_name, to_specialty, reason, teeth, urgency, doctor_party_id, doctor_name, created_by)
      SELECT $1, $2, $3, $4, $5, $6, $7, (SELECT name FROM parties WHERE id = $7), $8
       WHERE EXISTS (SELECT 1 FROM patients WHERE id = $1)
@@ -27758,14 +27766,48 @@ export async function createReferral(input: ReferralDraft & {
       input.doctorPartyId, input.actor],
   );
   if (!rows[0]) return null;
-  const referral = await getReferral(rows[0].id);
-  await recordAudit({
+  await insertAuditRow(client, {
     action: "referral.create", entity: "patient", entityId: input.patientId,
     entityLabel: `${input.toName}`,
-    details: { إلى: input.toName, التخصص: input.toSpecialty, السبب: input.reason, الأسنان: input.teeth ?? "—", الاستعجال: input.urgency },
+    details: {
+      الإحالة: rows[0].id, إلى: input.toName, التخصص: input.toSpecialty, السبب: input.reason, الأسنان: input.teeth ?? "—", الاستعجال: input.urgency,
+      ...(receipt ?? {}),
+    },
     actor: input.actor, actorRole: input.actorRole ?? null,
   });
-  return referral;
+  return getReferralWith(client, rows[0].id);
+}
+
+/** (M2 slice 73) `closeReferral` on the caller's transaction, its audit row included. */
+export async function closeReferralOn(client: DbClient, input: {
+  id: number; status: "completed" | "cancelled"; note: string | null; actor: string; actorRole?: string | null;
+}): Promise<{ ok: true; referral: Referral } | { ok: false; reason: "not_found" | "already_closed" | "internal" }> {
+  const { rows } = await client.query<{ id: number; patient_id: number; to_name: string }>(
+    `UPDATE patient_referrals
+        SET status = $2, outcome_note = $3, closed_by = $4, closed_at = NOW()
+      WHERE id = $1 AND status = 'sent' AND kind = 'external'
+      RETURNING id, patient_id, to_name`,
+    [input.id, input.status, input.note, input.actor],
+  );
+  if (!rows[0]) {
+    const existing = await getReferralWith(client, input.id);
+    if (!existing) return { ok: false, reason: "not_found" };
+    return { ok: false, reason: existing.kind === "internal" ? "internal" : "already_closed" };
+  }
+  await insertAuditRow(client, {
+    action: input.status === "completed" ? "referral.complete" : "referral.cancel",
+    entity: "patient", entityId: rows[0].patient_id, entityLabel: rows[0].to_name,
+    details: { الإحالة: input.id, الملاحظة: input.note ?? "—" },
+    actor: input.actor, actorRole: input.actorRole ?? null,
+  });
+  return { ok: true, referral: (await getReferralWith(client, input.id))! };
+}
+
+export async function createReferral(input: ReferralDraft & {
+  patientId: number; doctorPartyId: number | null; actor: string; actorRole?: string | null;
+}): Promise<Referral | null> {
+  await ensureSchema();
+  return withTransaction(getPool(), client => createReferralOn(client, input));
 }
 
 /**
@@ -27776,26 +27818,7 @@ export async function closeReferral(input: {
   id: number; status: "completed" | "cancelled"; note: string | null; actor: string; actorRole?: string | null;
 }): Promise<{ ok: true; referral: Referral } | { ok: false; reason: "not_found" | "already_closed" | "internal" }> {
   await ensureSchema();
-  const { rows } = await getPool().query<{ id: number; patient_id: number; to_name: string }>(
-    `UPDATE patient_referrals
-        SET status = $2, outcome_note = $3, closed_by = $4, closed_at = NOW()
-      WHERE id = $1 AND status = 'sent' AND kind = 'external'
-      RETURNING id, patient_id, to_name`,
-    [input.id, input.status, input.note, input.actor],
-  );
-  if (!rows[0]) {
-    const existing = await getReferral(input.id);
-    if (!existing) return { ok: false, reason: "not_found" };
-    return { ok: false, reason: existing.kind === "internal" ? "internal" : "already_closed" };
-  }
-  await recordAudit({
-    action: input.status === "completed" ? "referral.complete" : "referral.cancel",
-    entity: "patient", entityId: rows[0].patient_id, entityLabel: rows[0].to_name,
-    details: { الإحالة: input.id, الملاحظة: input.note ?? "—" },
-    actor: input.actor, actorRole: input.actorRole ?? null,
-  });
-  const referral = await getReferral(input.id);
-  return { ok: true, referral: referral! };
+  return withTransaction(getPool(), client => closeReferralOn(client, input));
 }
 
 // ─── إعادة الضبط: مسح البيانات التجريبية ─────────────────────────────────────
@@ -29159,56 +29182,58 @@ export async function createInternalReferral(input: InternalReferralDraft & {
   patientId: number; doctorPartyId: number | null; actor: string; actorRole?: string | null;
 }): Promise<{ ok: true; referral: Referral } | { ok: false; reason: "no_patient" | "bad_receiver" | "self" | "bad_link" }> {
   await ensureSchema();
-  const client = await getPool().connect();
-  try {
-    await client.query("BEGIN");
-    const { rows: patient } = await client.query(`SELECT id FROM patients WHERE id = $1`, [input.patientId]);
-    if (!patient[0]) { await client.query("ROLLBACK"); return { ok: false, reason: "no_patient" }; }
-    const { rows: receiver } = await client.query<{ name: string }>(
-      `SELECT name FROM parties WHERE id = $1 AND kind = 'doctor' AND is_active`, [input.toPartyId]);
-    if (!receiver[0]) { await client.query("ROLLBACK"); return { ok: false, reason: "bad_receiver" }; }
-    if (input.doctorPartyId !== null && input.doctorPartyId === input.toPartyId) {
-      await client.query("ROLLBACK"); return { ok: false, reason: "self" };
-    }
-    for (const caseId of [input.caseId, input.blocksCaseId]) {
-      if (caseId === null) continue;
-      const { rows } = await client.query(`SELECT 1 FROM clinical_cases WHERE id = $1 AND patient_id = $2`, [caseId, input.patientId]);
-      if (!rows[0]) { await client.query("ROLLBACK"); return { ok: false, reason: "bad_link" }; }
-    }
-    if (input.planItemId !== null) {
-      const { rows } = await client.query(
-        `SELECT 1 FROM plan_items i JOIN treatment_plans t ON t.id = i.plan_id WHERE i.id = $1 AND t.patient_id = $2`,
-        [input.planItemId, input.patientId]);
-      if (!rows[0]) { await client.query("ROLLBACK"); return { ok: false, reason: "bad_link" }; }
-    }
-    if (input.requestedServiceId !== null) {
-      const { rows } = await client.query(`SELECT 1 FROM services WHERE id = $1 AND is_active`, [input.requestedServiceId]);
-      if (!rows[0]) { await client.query("ROLLBACK"); return { ok: false, reason: "bad_link" }; }
-    }
-    const { rows: [created] } = await client.query<{ id: number }>(
-      `INSERT INTO patient_referrals
-         (patient_id, to_name, to_specialty, reason, teeth, urgency, doctor_party_id, doctor_name, created_by,
-          kind, to_party_id, workflow_state, case_id, blocks_case_id, plan_item_id, return_to_party_id, requested_service_id)
-       VALUES ($1, $2, $3, $4, $5::text, $6, $7::int, (SELECT name FROM parties WHERE id = $7::int), $8,
-               'internal', $9, 'requested', $10::int, $11::int, $12::int, $7::int, $13::int)
-       RETURNING id`,
-      [input.patientId, receiver[0].name, input.toSpecialty, input.reason, input.teeth, input.urgency,
-        input.doctorPartyId, input.actor, input.toPartyId, input.caseId, input.blocksCaseId, input.planItemId,
-        input.requestedServiceId],
-    );
-    await insertAuditRow(client, {
-      action: "referral.create", entity: "patient", entityId: input.patientId, entityLabel: receiver[0].name,
-      details: { الإحالة: created.id, النوع: "داخلية", إلى: receiver[0].name, التخصص: input.toSpecialty, السبب: input.reason, الأسنان: input.teeth ?? "—", الاستعجال: input.urgency },
-      actor: input.actor, actorRole: input.actorRole ?? null,
-    });
-    await client.query("COMMIT");
-    return { ok: true, referral: (await getReferral(created.id))! };
-  } catch (error) {
-    await client.query("ROLLBACK").catch(() => undefined);
-    throw error;
-  } finally {
-    client.release();
+  return withTransaction(getPool(), async client => {
+    const result = await createInternalReferralOn(client, input);
+    return result.ok ? { ok: true, referral: (await getReferralWith(client, result.id))! } : result;
+  });
+}
+
+/** The body of `createInternalReferral` on the caller's transaction (M2 slice 73); the
+ * refusals write nothing. `receipt` (canonical request key) joins the audit row. */
+export async function createInternalReferralOn(client: DbClient, input: InternalReferralDraft & {
+  patientId: number; doctorPartyId: number | null; actor: string; actorRole?: string | null;
+}, receipt?: Readonly<Record<string, string>>): Promise<{ ok: true; id: number } | { ok: false; reason: "no_patient" | "bad_receiver" | "self" | "bad_link" }> {
+  const { rows: patient } = await client.query(`SELECT id FROM patients WHERE id = $1`, [input.patientId]);
+  if (!patient[0]) return { ok: false, reason: "no_patient" };
+  const { rows: receiver } = await client.query<{ name: string }>(
+    `SELECT name FROM parties WHERE id = $1 AND kind = 'doctor' AND is_active FOR SHARE`, [input.toPartyId]);
+  if (!receiver[0]) return { ok: false, reason: "bad_receiver" };
+  if (input.doctorPartyId !== null && input.doctorPartyId === input.toPartyId) return { ok: false, reason: "self" };
+  for (const caseId of [input.caseId, input.blocksCaseId]) {
+    if (caseId === null) continue;
+    const { rows } = await client.query(`SELECT 1 FROM clinical_cases WHERE id = $1 AND patient_id = $2`, [caseId, input.patientId]);
+    if (!rows[0]) return { ok: false, reason: "bad_link" };
   }
+  if (input.planItemId !== null) {
+    const { rows } = await client.query(
+      `SELECT 1 FROM plan_items i JOIN treatment_plans t ON t.id = i.plan_id WHERE i.id = $1 AND t.patient_id = $2`,
+      [input.planItemId, input.patientId]);
+    if (!rows[0]) return { ok: false, reason: "bad_link" };
+  }
+  if (input.requestedServiceId !== null) {
+    const { rows } = await client.query(`SELECT 1 FROM services WHERE id = $1 AND is_active`, [input.requestedServiceId]);
+    if (!rows[0]) return { ok: false, reason: "bad_link" };
+  }
+  const { rows: [created] } = await client.query<{ id: number }>(
+    `INSERT INTO patient_referrals
+       (patient_id, to_name, to_specialty, reason, teeth, urgency, doctor_party_id, doctor_name, created_by,
+        kind, to_party_id, workflow_state, case_id, blocks_case_id, plan_item_id, return_to_party_id, requested_service_id)
+     VALUES ($1, $2, $3, $4, $5::text, $6, $7::int, (SELECT name FROM parties WHERE id = $7::int), $8,
+             'internal', $9, 'requested', $10::int, $11::int, $12::int, $7::int, $13::int)
+     RETURNING id`,
+    [input.patientId, receiver[0].name, input.toSpecialty, input.reason, input.teeth, input.urgency,
+      input.doctorPartyId, input.actor, input.toPartyId, input.caseId, input.blocksCaseId, input.planItemId,
+      input.requestedServiceId],
+  );
+  await insertAuditRow(client, {
+    action: "referral.create", entity: "patient", entityId: input.patientId, entityLabel: receiver[0].name,
+    details: {
+      الإحالة: created.id, النوع: "داخلية", إلى: receiver[0].name, التخصص: input.toSpecialty, السبب: input.reason, الأسنان: input.teeth ?? "—", الاستعجال: input.urgency,
+      ...(receipt ?? {}),
+    },
+    actor: input.actor, actorRole: input.actorRole ?? null,
+  });
+  return { ok: true, id: created.id };
 }
 
 const REFERRAL_ACTION_AUDIT = {
@@ -29246,8 +29271,8 @@ export async function transitionInternalReferralOnClient(
     `SELECT patient_id, kind, workflow_state, to_name, to_party_id, doctor_party_id FROM patient_referrals WHERE id = $1 FOR UPDATE`, [input.id]);
   const current = rows[0];
   if (!current) { return { ok: false, reason: "not_found" }; }
-  if (current.kind !== "internal" || !current.workflow_state) { return { ok: false, reason: "external" }; }
   await options?.authorize?.(current);
+  if (current.kind !== "internal" || !current.workflow_state) { return { ok: false, reason: "external" }; }
   // A referral may have acquired another appointment while its row lock waited.
   // Do not take a newly discovered appointment lock after a planned/referral lock.
   if (input.action === "schedule") {

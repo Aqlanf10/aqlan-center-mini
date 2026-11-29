@@ -189,6 +189,7 @@ export async function rebookPlannedVisit(input: PlannedRebookIntent, admitted: S
           }, {
             lockedAppointmentIds: [...appointmentLocks, created.id],
             authorize: async current => {
+              if (!staffActionVisible(session!, "appointments.referrals.schedule", true)) reject(403, "لا تملك صلاحية ربط موعد الإحالة.");
               if (current.patient_id !== plan!.patient_id || current.to_party_id !== doctorId) reject(409, STALE);
               if (!canActOnReferral({ action: "schedule", role: session!.role, actorPartyId: session!.partyId ?? null,
                 referringPartyId: current.doctor_party_id, receivingPartyId: current.to_party_id })) reject(403, "إعادة حجز الإحالة للاستقبال أو الطبيب المحال إليه.");

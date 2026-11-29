@@ -152,6 +152,12 @@ it("rebooks referral through canonical validation and transactional audit, prese
   expect((await q("SELECT referral_id FROM appointments WHERE id=$1 OR id=$2 ORDER BY id",[f.old,result.appointmentId])).map(row=>row.referral_id)).toEqual([f.referral,f.referral]);
   expect((await q("SELECT details FROM audit_log WHERE action='referral.schedule' AND entity_id=$1",[String(f.patient)]))[0].details).toMatchObject({الإحالة:f.referral,الموعد:result.appointmentId});
 });
+it("rolls back replacement and the referral link when the account cannot schedule referrals",async()=>{
+  const f=await referralFixture(); const restricted=await actor();
+  await q("UPDATE users SET staff_access=$2::jsonb WHERE id=$1",[restricted.userId,JSON.stringify({revision:1,overrides:{"appointments.referrals.schedule":false},delegable:[]})]);
+  expect(await rebookPlannedVisit(f.input,restricted)).toMatchObject({ok:false,status:403});
+  await assertNoReplacement(f);
+});
 it("referral receiver doctor allowed, unrelated owning doctor forbidden",async()=>{
   const f=await referralFixture(); const [other]=await q("INSERT INTO parties(kind,name) VALUES ('doctor','Synthetic nonreceiver') RETURNING id");
   await q("UPDATE patients SET primary_doctor_id=$2 WHERE id=$1",[f.patient,other.id]);

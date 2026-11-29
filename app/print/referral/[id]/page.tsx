@@ -9,6 +9,8 @@ import { clinicDateString } from "@/lib/schedule";
 import { friendlyDateLong } from "@/lib/reminders";
 import { PrintHeader, PrintFooter } from "@/components/PrintHeader";
 import { PrintButton } from "@/components/PrintButton";
+import { staffActionAllowed } from "@/lib/staff-action-access";
+import { referralActions } from "@/lib/staff-access-referrals";
 import { requireSession } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
@@ -24,7 +26,7 @@ export default async function ReferralPrintPage({ params }: { params: Promise<{ 
   const session = await requireSession();
   if (!session) notFound();
   // وثيقة سريرية: الطبيب أو المدير — ومن يفتحها يملك المريض.
-  if (!isAdmin(session.role) && session.role !== "doctor") notFound();
+  if ((!isAdmin(session.role) && session.role !== "doctor") || !await staffActionAllowed(session,referralActions.print,true)) notFound();
 
   const id = Number((await params).id);
   if (!Number.isInteger(id) || id <= 0) notFound();
@@ -35,6 +37,7 @@ export default async function ReferralPrintPage({ params }: { params: Promise<{ 
   const [patient, settings] = await Promise.all([getPatient(referral.patientId), getSettingsSafe()]);
   if (!patient) notFound();
 
+  const mayPrintMedicalAlert = await staffActionAllowed(session,"clinical.vitals.view",true);
   const date = clinicDateString(new Date(referral.createdAt), CLINIC_TIME_ZONE);
   const age = ageFromBirthDate(patient.birthDate, date) ?? ageFromBirthYear(patient.birthYear, date);
   const doctor = referral.doctorName ?? settings["clinic.lead_doctor"];
@@ -58,7 +61,7 @@ export default async function ReferralPrintPage({ params }: { params: Promise<{ 
         <div className="line"><span>المريض</span><span style={{ fontWeight: 800 }}>{patient.fullName}</span></div>
         <div className="line"><span>رقم الملف</span><span className="num" dir="ltr">{patient.patientNumber}</span></div>
         <div className="line"><span>العمر / الجنس</span><span>{ageText(age)} · {GENDER_LABEL[patient.gender]}</span></div>
-        {patient.medicalAlert ? (
+        {mayPrintMedicalAlert && patient.medicalAlert ? (
           <div style={{ margin: "2mm 0", padding: "1.5mm 2mm", border: "1px solid #dc2626", borderRadius: "1.5mm", fontSize: "9pt" }}>
             <span style={{ fontWeight: 800, color: "#b91c1c" }}>تنبيه طبي: </span>
             <span>{patient.medicalAlert}</span>
