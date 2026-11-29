@@ -107,7 +107,7 @@ Roles in this table use A for admin, R for reception, D for doctor, S for assist
 | [`/ceph/[id]`](../app/ceph/[id]/page.tsx) | Legacy page and scoped data readers |
 | [`/ceph/compare`](../app/ceph/compare/page.tsx) | Legacy page and scoped data readers |
 | [`/checkin`](../app/checkin/page.tsx) | Public shell or separate portal/setup path |
-| [`/display`](../app/display/page.tsx) | Public shell or separate portal/setup path |
+| [`/display`](../app/display/page.tsx) | Public calling screen. The proxy selects its no-store layout, which sends only the clinic name and excludes the staff session and menus |
 | [`/executive`](../app/executive/page.tsx) | Legacy page and scoped data readers |
 | [`/finance`](../app/finance/page.tsx) | Legacy page and scoped data readers |
 | [`/finance/accounting`](../app/finance/accounting/page.tsx) | Legacy page and scoped data readers |
@@ -168,7 +168,7 @@ Roles in this table use A for admin, R for reception, D for doctor, S for assist
 | [`/print/walkout/[id]`](../app/print/walkout/[id]/page.tsx) | Legacy server print, record/role checks in linked page |
 | [`/recall`](../app/recall/page.tsx) | Legacy page and scoped data readers |
 | [`/report`](../app/report/page.tsx) | Legacy page and scoped data readers |
-| [`/reports`](../app/reports/page.tsx) | Legacy page and scoped data readers |
+| [`/reports`](../app/reports/page.tsx) | Unified report IDs are role-scoped. Accountants require viewReports, with viewCommissions additionally required for commission reports |
 | [`/reports/daily-clinic`](../app/reports/daily-clinic/page.tsx) | Legacy page and scoped data readers |
 | [`/requests`](../app/requests/page.tsx) | Legacy page and scoped data readers |
 | [`/settings`](../app/settings/page.tsx) | Legacy page and scoped data readers |
@@ -406,7 +406,7 @@ Roles in this table use A for admin, R for reception, D for doctor, S for assist
 | [`/api/referrals/[id]/transition`](../app/api/referrals/[id]/transition/route.ts) | POST A R D | Legacy |
 | [`/api/referrals/mine`](../app/api/referrals/mine/route.ts) | GET A D | Legacy |
 | [`/api/report`](../app/api/report/route.ts) | GET A R D | Legacy |
-| [`/api/reports`](../app/api/reports/route.ts) | GET A F | Legacy |
+| [`/api/reports`](../app/api/reports/route.ts) | GET A F | View permission and report ID checked server-side. Reception has an operational subset. Daily outflow and expense payees require administrator access |
 | [`/api/reports/daily-clinic`](../app/api/reports/daily-clinic/route.ts) | GET A | Legacy |
 | [`/api/reports/saved`](../app/api/reports/saved/route.ts) | GET A R D F / POST A R D / PATCH A R D / DELETE A R D | Legacy |
 | [`/api/service-materials`](../app/api/service-materials/route.ts) | GET A R D / POST A R / DELETE A R | Legacy |

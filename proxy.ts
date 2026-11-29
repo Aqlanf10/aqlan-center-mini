@@ -267,10 +267,11 @@ function securedNext(request: NextRequest): NextResponse {
   // أيضًا باسم صريح يقرؤه الخادم عند الحاجة.
   requestHeaders.set("Content-Security-Policy", csp);
   requestHeaders.set("x-nonce", nonce);
+  requestHeaders.set("x-aqlan-public-display", pathname === "/display" ? "1" : "0");
 
   const response = NextResponse.next({ request: { headers: requestHeaders } });
   response.headers.set("Content-Security-Policy", csp);
-  if (pathname.startsWith("/api/") || pathname.startsWith("/portal/") || pathname.startsWith("/print/")) {
+  if (pathname === "/display" || pathname.startsWith("/api/") || pathname.startsWith("/portal/") || pathname.startsWith("/print/")) {
     response.headers.set("Cache-Control", "private, no-store");
   }
   return response;
@@ -288,8 +289,9 @@ async function restrictedRoleVerdict(request: NextRequest, bearer: string | null
   // لا يمنعها كوكي كاشيرٍ قائم (القائمة تضيّق ما وراء الجلسة لا ما قبلها).
   if (PUBLIC_PATHS.has(pathname) || PUBLIC_API.has(pathname) || pathname.startsWith("/portal/")) return null;
   const cookieToken = request.cookies.get(SESSION_COOKIE)?.value;
-  const access = (cookieToken ? await verifiedSessionAccess(cookieToken) : null)
-    ?? (bearer ? await verifiedSessionAccess(bearer) : null);
+  const cookieAccess = await verifiedSessionAccess(cookieToken);
+  const access = cookieAccess ?? (bearer ? await verifiedSessionAccess(bearer) : null);
+  const selectedToken = cookieAccess ? cookieToken : bearer;
   const role = access?.role;
   const admittedGrant = async () => {
     if (!process.env.STAFF_VERIFIED_OWNER_USER_ID || !process.env.STAFF_VERIFIED_OWNER_ACCOUNT_KEY) return false;
@@ -300,7 +302,7 @@ async function restrictedRoleVerdict(request: NextRequest, bearer: string | null
     if (!actions.length && !management) return false;
     try {
       const { proxyStaffAccess } = await import("@/lib/staff-proxy-access");
-      return await proxyStaffAccess(cookieToken || bearer || "", actions, management);
+      return await proxyStaffAccess(selectedToken ?? "", actions, management);
     } catch { return false; }
   };
   if (role === "reception") {

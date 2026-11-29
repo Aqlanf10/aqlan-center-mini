@@ -1,6 +1,7 @@
 import type { SessionPayload } from "./auth";
 import { staffOwnerBinding } from "./staff-access-owner";
 import { CollectionScopeDenied, requireReceptionCollection } from "./reception-collection-scope";
+import { classifyStaffPermissionEnvelope } from "./staff-permission-envelope";
 import { labClinicalEditProblem, sameLabClinicalSnapshot, type LabClinicalSnapshot } from "./lab-clinical-edit";
 import { parseLabTeeth } from "./lab";
 import { INVOICED_SERVICE_CATEGORY_GUARD_SQL } from "./invoiced-service-category-guard";
@@ -3114,7 +3115,8 @@ export async function findUserByUsername(username: string, client?: DbClient): P
     `SELECT * FROM users WHERE LOWER(username) = LOWER($1) AND is_active LIMIT 1${client ? " FOR SHARE" : ""}`,
     [username],
   );
-  return rows[0] ? toUser(rows[0]) : null;
+  if (!rows[0] || classifyStaffPermissionEnvelope(rows[0].permissions ?? null).kind !== "legacy") return null;
+  return toUser(rows[0]);
 }
 
 export async function countUsers(): Promise<number> {

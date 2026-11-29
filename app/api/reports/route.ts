@@ -57,7 +57,7 @@ export async function GET(request: Request) {
     validateCustomReportRange(params);
     // «اليوم» من القاعدة نفسها — مطابقةً للطريقة التي حُسبت بها تواريخ كل حركة.
     const filters = parseFilters(params, await dbTodayISO());
-    const result = projectReportForRole(await buildReport(report, filters), session.role);
+    const result = projectReportForRole(await buildReport(report, filters, session.role), session.role);
     /* (P1-2) العقد الذي تقرؤه الصفحة (`LoadedReport`): التقرير داخل `result`. كان
        يُعاد مسطّحًا ({...result}) فتقرأ الصفحة `data.result` غير معرَّف وتنهار لكل
        مستخدم — والمسار نفسه يعيد 200. */

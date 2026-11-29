@@ -207,8 +207,8 @@ export default function ReportsPage() {
   const session = useSession();
   const sessionRole = session?.role;
   const sessionUsername = session?.username;
-  /* صلاحيات المحاسب الدقيقة — تقارير العمولات تتبع «viewCommissions» كما في الخادم. */
-  const viewCommissions = session?.permissions?.financeAccess?.viewCommissions !== false;
+  const financeAccess = session?.permissions?.financeAccess;
+  const canReadOptions = reportVisibleToRole(sessionRole, "options", financeAccess);
   const admin = sessionRole === "admin";
   const [section, setSection] = useState<SectionId>("operational");
   const [reportId, setReportId] = useState<string>("visits");
@@ -246,10 +246,10 @@ export default function ReportsPage() {
     () => SECTIONS
       .map((item) => ({
         ...item,
-        reports: item.reports.filter((report) => reportVisibleToRole(sessionRole, report.id, { viewCommissions })),
+        reports: item.reports.filter((report) => reportVisibleToRole(sessionRole, report.id, financeAccess)),
       }))
       .filter((item) => item.reports.length > 0),
-    [sessionRole, viewCommissions],
+    [sessionRole, financeAccess],
   );
 
   const currentReport = useMemo(
@@ -313,19 +313,21 @@ export default function ReportsPage() {
 
   // خيارات الفلاتر مرة واحدة.
   useEffect(() => {
+    setOptions(null);
+    if (!canReadOptions) return;
     let cancelled = false;
     (async () => {
       try {
         const response = await fetch("/api/reports?report=options", { cache: "no-store" });
-        if (response.ok && !cancelled) {
-          setOptions((await response.json()) as ReportOptions);
-        }
+        if (!response.ok) return;
+        const available = await response.json() as ReportOptions;
+        if (!cancelled) setOptions(available);
       } catch {
         // الفلاتر الأساسية تعمل بلا خيارات.
       }
     })();
     return () => { cancelled = true; };
-  }, []);
+  }, [canReadOptions, sessionUsername, sessionRole]);
 
   // أول تقرير يُحمَّل من الرابط إن كان محددًا، وإلا من الافتراضي.
   // هذا يجعل مركز التقارير قابلًا للربط المباشر من المالية/الطبيب/المختبر،
@@ -346,7 +348,7 @@ export default function ReportsPage() {
     const allowedSections = SECTIONS
       .map((item) => ({
         ...item,
-        reports: item.reports.filter((report) => reportVisibleToRole(sessionRole, report.id, { viewCommissions })),
+        reports: item.reports.filter((report) => reportVisibleToRole(sessionRole, report.id, financeAccess)),
       }))
       .filter((item) => item.reports.length > 0);
     if (allowedSections.length === 0) return;
@@ -373,7 +375,7 @@ export default function ReportsPage() {
     // Statements are an existing drill report, not a section tab. A copied or
     // saved statement URL still needs to hydrate through the same access guard.
     const initialDrill = requestedReport === "patient-statement"
-      && reportVisibleToRole(sessionRole, requestedReport, { viewCommissions })
+      && reportVisibleToRole(sessionRole, requestedReport, financeAccess)
       ? initialState.patientId : null;
     const initialTarget = initialDrill ? "patient-statement" : initialReport;
 
@@ -386,7 +388,7 @@ export default function ReportsPage() {
     const url = new URL(window.location.href);
     window.history.replaceState(null, "", `${url.pathname}?${canonical.toString()}`);
     void load(initialTarget, initialState, initialSection.id, () => setPatientDrill(initialDrill));
-  }, [admin, load, sessionRole, sessionUsername, viewCommissions]);
+  }, [admin, load, sessionRole, sessionUsername, financeAccess]);
 
   function patchFilters(patch: Partial<FilterState>) {
     setFilters((current) => ({ ...current, ...patch }));
@@ -456,6 +458,10 @@ export default function ReportsPage() {
     } : undefined,
   };
 
+  if (sessionRole && !canReadOptions) {
+    return <p role="status" className="p-4 text-navy-800">مركز التقارير غير متاح لهذا الحساب.</p>;
+  }
+
   return (
     <main className="mx-auto max-w-6xl p-4 pb-24">
       <PageHeader
@@ -468,7 +474,7 @@ export default function ReportsPage() {
             { id: "collections", label: "حركة التحصيل اليومية" },
             { id: "daily-outflow", label: "حركة الخرج اليومية" },
             { id: "expense-payees", label: "المصروفات حسب المستفيد والبند" },
-          ] as const).filter(item => reportVisibleToRole(sessionRole, item.id, { viewCommissions })).map(item => (
+          ] as const).filter(item => reportVisibleToRole(sessionRole, item.id, financeAccess)).map(item => (
             <a key={item.id} href={`/reports?section=financial&report=${item.id}&preset=today`}
               className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-navy-800 hover:bg-slate-50">
               {item.label}
