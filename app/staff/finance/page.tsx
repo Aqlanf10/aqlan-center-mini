@@ -20,6 +20,6 @@ export default async function StaffFinancePage({ searchParams }: {searchParams: 
   if (await staffActionAllowed(session, "finance.invoices.cancel", false)) keys.push("finance.invoices.cancel");
   if (keys.length === 0) notFound();
   const id = Number((await searchParams).patientId);
-  return <StaffFinanceWorkspace key={JSON.stringify([session.userId, keys, id])} accountId={session.userId}
+  return <StaffFinanceWorkspace key={JSON.stringify([session.userId, keys, id])} actor={session.username}
     allowed={keys} initialPatientId={Number.isSafeInteger(id) && id > 0 ? String(id) : ""} />;
 }

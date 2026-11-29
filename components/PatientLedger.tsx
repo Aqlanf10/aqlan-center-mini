@@ -405,6 +405,10 @@ export function PatientLedger({ receptionSchedules, receptionCanCollect, recepti
     let active = true,generation=0;
     const read=()=>{const request=++generation;void readFinancialJournal({ actor: session.username, patientId }).then(saved => {
       if (!active||request!==generation) return;
+      if (saved.command?.kind === "standalone-invoice") {
+        setJournal({ scope, revision: saved.revision, error: "أكمل الفاتورة اليدوية المحفوظة من صفحة عمليات الموظف المالية." });
+        return;
+      }
       adoptDurable(saved.command); setJournal({ scope, revision: saved.revision, error: null });
     }).catch(() => { if (active&&request===generation) setJournal({ scope, revision: 0, error: new FinancialRecoveryError("unavailable").message }); });};
     read();window.addEventListener(MONEY_JOURNAL_EVENT,read);
