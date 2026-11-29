@@ -45,8 +45,7 @@ vi.mock("@/components/patient/TodayVisitTab", () => ({ TodayVisitTab: "mock-toda
 vi.mock("@/components/patient/PatientCockpit", () => ({ PatientCockpit: "mock-cockpit" }));
 vi.mock("@/lib/patient-navigation", async (original) => ({
   ...await original<typeof import("../lib/patient-navigation")>(),
-  // These tests do not navigate tabs; retain the real initial URL parser.
-  createPatientNavigation: () => ({ navigate: () => true, dispose: () => undefined }),
+  createPatientNavigation: vi.fn(() => ({ navigate: () => true, dispose: () => undefined })),
 }));
 
 vi.mock("react", async (original) => {
@@ -101,6 +100,8 @@ vi.mock("react", async (original) => {
 });
 
 import PatientFilePage from "../app/patients/[id]/page";
+import { createPatientNavigation } from "../lib/patient-navigation";
+import { SavedOrthoWorkspace } from "../components/ortho/SavedOrthoWorkspace";
 import { AssessmentBanner } from "../components/AssessmentBanner";
 import { LegacyCaseBanner } from "../components/LegacyCaseBanner";
 import { PatientPrescriptionHistory } from "../components/patient/PatientPrescriptionHistory";
@@ -304,38 +305,39 @@ describe("real patient page workflow owner", () => {
     expect(urls(fetcher).some((url) => url.endsWith("/cases"))).toBe(false);
   });
 
-  it("keeps daily and advanced orthodontic drafts mounted until their own navigation guard releases", async () => {
+  it("keeps a guarded daily adjustment mounted alongside the read-only view on an advanced case link", async () => {
+    const navigation = await vi.importActual<typeof import("../lib/patient-navigation")>("../lib/patient-navigation");
+    vi.mocked(createPatientNavigation).mockImplementationOnce(navigation.createPatientNavigation);
     Object.defineProperty(window, "history", { value: {
-      replaceState: (_state: unknown, _title: string, url: URL) => { window.location.href = url.toString(); },
+      replaceState: (_state: unknown, _title: string, url: string | URL) => {
+        window.location.href = new URL(url, window.location.href).href;
+      },
     } });
     seedFetch();
-    const view = mountPage(7, "?tab=ortho&orthoTab=sessions");
+    const entry = "?tab=ortho&orthoTab=overview";
+    const view = mountPage(7, entry);
     await flush();
-    const clickSwitch = () => {
-      const button = elements(view.render()).find(item => item.type === "button" && (
-        words(item.props.children as ReactNode) === "فتح ملف التقويم المتقدم" ||
-        words(item.props.children as ReactNode) === "العودة إلى الشدّات اليومية"
-      ));
-      expect(button).toBeDefined();
-      (button!.props.onClick as () => void)();
+    const daily = child(view.render(), "mock-ortho");
+    const viewer = elements(view.render()).find(item => item.type === SavedOrthoWorkspace);
+    expect(viewer?.props).toMatchObject({ patientId: 7, initiallyOpen: true });
+    const register = daily.props.onNavigationGuardChange as (guard: () => boolean) => () => void;
+    const guard = vi.fn(() => false);
+    const releaseDaily = register(guard);
+    const navigateToSummary = () => {
+      const tab = elements(view.render()).find(item => item.props["data-testid"] === "patient-tab-summary");
+      expect(tab).toBeDefined();
+      (tab!.props.onClick as () => void)();
     };
-    const register = child(view.render(), "mock-ortho").props.onNavigationGuardChange as (guard: () => boolean) => () => void;
-    const releaseDaily = register(() => false);
-    clickSwitch();
-    expect(window.location.search).toBe("?tab=ortho&orthoTab=sessions");
-    expect(child(view.render(), "mock-ortho")).toBeDefined();
+    navigateToSummary();
+    expect(guard).toHaveBeenCalledOnce();
+    expect(window.location.search).toBe(entry);
+    expect(child(view.render(), "mock-ortho").key).toBe(daily.key);
+    expect(elements(view.render()).some(item => item.type === SavedOrthoWorkspace)).toBe(true);
+
     releaseDaily();
-    clickSwitch();
-    expect(window.location.search).toBe("?tab=ortho&orthoTab=overview");
-    const editor = elements(view.render()).find(item => item.props.patientName === "Synthetic patient 7" && item.props.onNavigationGuardChange === register);
-    expect(editor?.props.patientId).toBe(7);
-    const releaseEditor = register(() => false);
-    clickSwitch();
-    expect(window.location.search).toBe("?tab=ortho&orthoTab=overview");
-    releaseEditor();
-    clickSwitch();
-    expect(window.location.search).toBe("?tab=ortho");
-    expect(child(view.render(), "mock-ortho")).toBeDefined();
+    navigateToSummary();
+    expect(window.location.search).not.toContain("orthoTab");
+    expect(child(view.render(), "mock-summary")).toBeDefined();
   });
 
   it("retires a nonempty legacy banner on malformed refresh and rejects an older success", async () => {
