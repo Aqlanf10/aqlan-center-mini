@@ -303,7 +303,8 @@ function targetView(actor: Editor, target: StaffRow): StaffAccessTarget {
       policy.delegable.length > 0 ||
       eligible.some((key) => grants[key] && !actor.held.has(key)) ||
       Object.entries(policy.overrides).some(([key, value]) => value && !actor.bounds.includes(key)));
-  const editable = target.is_active && isRole(target.role) && !base.isOwner && !base.isSelf && !outsideBounds;
+  const dedicatedConnection = process.env.USE_LOCAL_DB !== "true" && !usesSharedLocalDatabaseConnection();
+  const editable = dedicatedConnection && target.is_active && isRole(target.role) && !base.isOwner && !base.isSelf && !outsideBounds;
   const delegable = editable ? eligible.filter((key) => actor.isOwner || actor.bounds.includes(key)) : [];
   const actions = STAFF_ACCESS_ACTIONS.map(({ key, module, label, scope, page, dependencies }) => ({
     key,

@@ -1,6 +1,6 @@
 import { cancellationTouchesApprovedPay } from "./invoice-cancellation-payroll";
 import type { SessionPayload } from "./auth";
-import { cancellationHasAllocatedCash, CLINIC_TIME_ZONE, getPool, insertAuditRow, lockPlanItemsBilledBy, type DbClient } from "./db";
+import { cancellationHasAllocatedCash, CLINIC_TIME_ZONE, getPool, insertAuditRow, lockPlanItemsBilledBy, usesSharedLocalDatabaseConnection, type DbClient } from "./db";
 import { isCurrency, type Currency } from "./money";
 import { staffFinancialPatientInScope } from "./staff-financial-patient";
 import { readStaffActionOverride } from "./staff-access-store";
@@ -94,7 +94,8 @@ async function readReview(client: DbClient, id: number, session: SessionPayload,
     links.accounting = await cancellationTouchesApprovedPay(client, id)
       || await cancellationHasAllocatedCash(client, target.patient_id, id);
   }
-  const guidance = correctionAdvice(row.status, periodLocked, links);
+  const guidance = correctionAdvice(row.status, periodLocked, links)
+    ?? (usesSharedLocalDatabaseConnection() ? "يتطلب إلغاء الفاتورة اتصال PostgreSQL مستقلًا لحفظ الإلغاء وأثره المالي معًا." : null);
   const review: CancellationReview = {
     id, invoiceNumber: row.invoice_number, status: row.status, netMinor: amount, currency: row.base_currency,
     links, periodLocked, canCancel: guidance === null, guidance,

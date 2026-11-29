@@ -215,7 +215,9 @@ export interface DbPool {
 
 let pool: DbPool | null = null;
 let pgliteInstance: PGlite | null = null;
-export function usesSharedLocalDatabaseConnection():boolean{return pgliteInstance!==null;}
+export function usesSharedLocalDatabaseConnection(): boolean {
+  return pgliteInstance !== null;
+}
 
 function getPgliteInstance(): PGlite {
   if (!pgliteInstance) {
