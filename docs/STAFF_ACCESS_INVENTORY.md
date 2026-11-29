@@ -85,12 +85,13 @@ The generic HTTP matrix documents maximum historical candidate roles per method.
 - HR printers for staff, contracts and payroll require `canManageStaff`. The task printer permits the employee's own tasks and grants team scope only through `canAssignTasks`. A payroll or contract print reads separately from the directory.
 - The legacy ceph and lab printers require physician/administrator roles and patient access. Prescription and referral printing check responsible clinical access. Dossier financial fields require a separate patient-payments check. Report printing rechecks the specific report and applies the role projection. Receipt prints and their log resolve issuer. Statements, family statements, shift, supplier, voucher and commission prints have their own resource checks.
 - `/settings/export` requests the admin-guarded `/api/export`. Full backups, documents backups, restore and reset have their own endpoints. The daily clinic report, financial/report modals and inventory valuation/procurement print views also have client-side print or export controls. Once a permitted reader has a rendered page, native browser print and save remain available to that person.
+- Orthodontic case presentations use the separately authorized server export endpoint listed below. It checks the selected patient, case and media, then records the export audit before returning presentation data or a file. The printable format returns a verified deck for browser printing.
 - The procurement endpoint first checks `inventoryIntegrationEnabled()` and returns 503 when disabled. If explicitly enabled under its own deployment decision, the command, actor, schema and document version are then checked in the procurement/custody stores. Conditional availability is different from a staff permission. Backup command endpoints whose GET handlers return 405 do not expose backup data through those methods.
 - The patient portal, public check-in/booking/display feeds, webhooks, internal jobs and shared message media each have their own authentication or restricted response mechanism. Staff grants do not substitute for patient sessions, provider signatures, internal job credentials or message membership.
 
 ## Page and API index
 
-The index below covers the published base `806dac4dd107d821fd801054dccbaf150c5808f5` plus the staff-access surfaces listed separately. It records files, HTTP verbs, published matrix candidate roles, and the operative authorization boundary. Inherited HEAD follows GET. OPTIONS advertises registered methods. A registered method can return a narrower result, 403, 404, 405 or 503. The server implementation linked on each row contains the resource checks.
+The index covers the 255 API paths and 93 pages on staging at `456747b3d1eb6a1c7947a43823bfd0bcc6e074d9`, plus the staff-access surfaces listed separately. It records files, HTTP verbs, published matrix candidate roles, and the operative authorization boundary. Inherited HEAD follows GET. OPTIONS advertises registered methods. A registered method can return a narrower result, 403, 404, 405 or 503. The server implementation linked on each row contains the resource checks.
 
 Roles in this table use A for admin, R for reception, D for doctor, S for assistant, C for cashier, and F for accountant. “Legacy” retains the applicable guards from the published release. “Bound” applies only to the indicated methods and operations. “No panel grant” includes administrative operations which remain held by their actual legacy policy. The page index distinguishes browser shells from data authorization and covers all print routes individually.
 
@@ -137,7 +138,7 @@ Roles in this table use A for admin, R for reception, D for doctor, S for assist
 | [`/my-work`](../app/my-work/page.tsx) | Legacy page and scoped data readers |
 | [`/ortho`](../app/ortho/page.tsx) | Legacy page and scoped data readers |
 | [`/patients`](../app/patients/page.tsx) | Legacy page and scoped data readers |
-| [`/patients/[id]`](../app/patients/[id]/page.tsx) | Legacy page and scoped data readers |
+| [`/patients/[id]`](../app/patients/[id]/page.tsx) | Patient scope and tab-specific readers. The orthodontic workspace evaluates permissions for the selected patient and case. |
 | [`/portal`](../app/portal/page.tsx) | Public shell or separate portal/setup path |
 | [`/print/card/[id]`](../app/print/card/[id]/page.tsx) | Legacy server print, record/role checks in linked page |
 | [`/print/ceph-compare`](../app/print/ceph-compare/page.tsx) | Legacy server print, record/role checks in linked page |
@@ -316,7 +317,9 @@ Roles in this table use A for admin, R for reception, D for doctor, S for assist
 | [`/api/ortho/baseline`](../app/api/ortho/baseline/route.ts) | POST A D | Legacy |
 | [`/api/ortho/billing-decisions`](../app/api/ortho/billing-decisions/route.ts) | GET A R D | Legacy |
 | [`/api/ortho/followups`](../app/api/ortho/followups/route.ts) | GET A R D | Legacy |
-| [`/api/ortho/workspace/[patientId]`](../app/api/ortho/workspace/[patientId]/route.ts) | GET A D | Legacy |
+| [`/api/ortho/my-permissions`](../app/api/ortho/my-permissions/route.ts) | GET A D | Returns the current user’s effective orthodontic sections, fields and permissions for a patient and optional case. |
+| [`/api/ortho/presentation/[patientId]`](../app/api/ortho/presentation/[patientId]/route.ts) | POST A D | Case presentation requires `presentation.create` and `reports.print` for a printable deck or `reports.export` for PPTX. Selected photos require additional media permission. |
+| [`/api/ortho/workspace/[patientId]`](../app/api/ortho/workspace/[patientId]/route.ts) | GET A D / PUT A D | GET needs `records.read`. PUT requires `records.edit` or `records.blind_create`. The writer also checks editable fields, approvals and revision. |
 | [`/api/parties`](../app/api/parties/route.ts) | GET A R D C F / POST A | Legacy |
 | [`/api/parties/[id]`](../app/api/parties/[id]/route.ts) | PATCH A | Legacy |
 | [`/api/party-openings`](../app/api/party-openings/route.ts) | GET A / POST A / PATCH A | Legacy |
@@ -332,7 +335,7 @@ Roles in this table use A for admin, R for reception, D for doctor, S for assist
 | [`/api/patients/[id]/debt-repayments`](../app/api/patients/[id]/debt-repayments/route.ts) | GET A R / POST A R | Legacy |
 | [`/api/patients/[id]/debt-repayments/[arrangementId]/collect`](../app/api/patients/[id]/debt-repayments/[arrangementId]/collect/route.ts) | POST A R | Legacy |
 | [`/api/patients/[id]/diagnoses`](../app/api/patients/[id]/diagnoses/route.ts) | GET A R D / POST A R D | Legacy |
-| [`/api/patients/[id]/documents`](../app/api/patients/[id]/documents/route.ts) | GET A R D / POST A R D | GET list / POST upload |
+| [`/api/patients/[id]/documents`](../app/api/patients/[id]/documents/route.ts) | GET A R D / POST A R D | GET list / POST upload. An edited photo with a parent document also requires administrator or doctor status, access to the patient’s images, and validated document associations. |
 | [`/api/patients/[id]/endo`](../app/api/patients/[id]/endo/route.ts) | GET A R D / POST A D | Legacy |
 | [`/api/patients/[id]/endo/[treatmentId]`](../app/api/patients/[id]/endo/[treatmentId]/route.ts) | PATCH A D | Legacy |
 | [`/api/patients/[id]/endo/[treatmentId]/crown`](../app/api/patients/[id]/endo/[treatmentId]/crown/route.ts) | PATCH A D | Legacy |
