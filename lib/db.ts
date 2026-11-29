@@ -3032,6 +3032,8 @@ export interface StaffUser {
   username: string;
   displayName: string;
   passwordHash: string;
+  /** Server-side raw policy. HTTP handlers project an explicit public DTO. */
+  staffAccessPolicy?: unknown;
   role: string;
   isActive: boolean;
   /** جهة «طبيب» المرتبطة (§٣٥): بها يعرف الخادم مرضى هذا الحساب. */
@@ -3050,6 +3052,7 @@ interface UserRow {
   username: string;
   display_name: string;
   password_hash: string;
+  staff_access?: unknown;
   role: string;
   is_active: boolean;
   party_id: number | null;
@@ -3065,6 +3068,7 @@ function toUser(row: UserRow): StaffUser {
     username: row.username,
     displayName: row.display_name,
     passwordHash: row.password_hash,
+    staffAccessPolicy: row.staff_access ?? null,
     role: row.role,
     isActive: row.is_active,
     partyId: row.party_id ?? null,
@@ -3130,34 +3134,34 @@ export async function createStaffUser(input: {
   branch?: string;
   permissions?: DoctorPermissions;
   commissionConfig?: DoctorCommissionConfig;
-}, ctx: CommissionChangeContext = SYSTEM_COMMISSION_CONTEXT): Promise<StaffUser> {
+}, ctx: CommissionChangeContext = SYSTEM_COMMISSION_CONTEXT, authorize?: (client: DbClient) => Promise<void>): Promise<StaffUser> {
   await ensureSchema();
   let assignedPartyId: number | null = input.partyId ?? null;
 
-  // إذا كان المستخدم طبيباً ولم يُحدد له partyId صراحة، ننشئ له جهة طبيب أو نربطه بجهته القائمة تلقائياً
-  if (input.role === "doctor" && !assignedPartyId) {
-    const pool = getPool();
-    const existing = await pool.query<{ id: number }>(
-      `SELECT id FROM parties WHERE kind = 'doctor' AND (LOWER(name) = LOWER($1) OR name = $2) LIMIT 1`,
-      [input.displayName, input.displayName],
-    );
-    if (existing.rows[0]) {
-      assignedPartyId = existing.rows[0].id;
-    } else {
-      const createdParty = await pool.query<{ id: number }>(
-        `INSERT INTO parties (name, kind, is_active) VALUES ($1, 'doctor', true) RETURNING id`,
-        [input.displayName],
-      );
-      assignedPartyId = createdParty.rows[0]?.id ?? null;
-    }
-  }
-
   /* (P0-1) مستخدمٌ بإعدادٍ متقدّم يغيّر سياسة جهته **من الآن**: خط الأساس يُلتقط
      قبل الإدراج، واللقطة الجديدة بعده، في معاملةٍ واحدة. */
-  const partyForHistory = assignedPartyId;
   const { result: rows } = await withDoctorCommissionChange(
     ctx, "advanced",
-    async () => [partyForHistory],
+    async (client) => {
+      await authorize?.(client);
+      // إذا كان المستخدم طبيباً ولم يُحدد له partyId صراحة، ننشئ له جهة طبيب أو نربطه بجهته القائمة تلقائياً
+      if (input.role === "doctor" && !assignedPartyId) {
+        const existing = await client.query<{ id: number }>(
+          `SELECT id FROM parties WHERE kind = 'doctor' AND (LOWER(name) = LOWER($1) OR name = $2) LIMIT 1`,
+          [input.displayName, input.displayName],
+        );
+        if (existing.rows[0]) {
+          assignedPartyId = existing.rows[0].id;
+        } else {
+          const createdParty = await client.query<{ id: number }>(
+            `INSERT INTO parties (name, kind, is_active) VALUES ($1, 'doctor', true) RETURNING id`,
+            [input.displayName],
+          );
+          assignedPartyId = createdParty.rows[0]?.id ?? null;
+        }
+      }
+      return [assignedPartyId];
+    },
     async (client) => (await client.query<UserRow>(
     `INSERT INTO users (username, display_name, password_hash, role, party_id,
                         specialty, branch, permissions, commission_config)
@@ -15207,6 +15211,7 @@ export interface StaffAccount {
   displayName: string;
   role: string;
   isActive: boolean;
+  staffAccessManaged?: boolean;
   createdAt: string;
   /** جهة «طبيب» المرتبطة (§٣٥) — null لغير الأطباء أو غير المربوطين. */
   partyId: number | null;
@@ -15336,14 +15341,14 @@ export async function listUsers(): Promise<StaffAccount[]> {
   // شاشة، وما يُرسَل إلى المتصفّح يُقرأ.
   const { rows } = await getPool().query<{
     id: number; username: string; display_name: string;
-    role: string; is_active: boolean; created_at: Date;
+    role: string; is_active: boolean; created_at: Date; staff_access_managed: boolean;
     party_id: number | null; party_name: string | null;
     specialty: string | null; branch: string | null;
     permissions: string | null; commission_config: string | null;
   }>(
     `SELECT u.id, u.username, u.display_name, u.role, u.is_active, u.created_at,
             u.party_id, p.name AS party_name,
-            u.specialty, u.branch, u.permissions, u.commission_config
+            u.specialty, u.branch, u.permissions, u.commission_config, u.staff_access IS NOT NULL AS staff_access_managed
        FROM users u LEFT JOIN parties p ON p.id = u.party_id
       ORDER BY u.is_active DESC, u.created_at`,
   );
@@ -15353,6 +15358,7 @@ export async function listUsers(): Promise<StaffAccount[]> {
     displayName: row.display_name,
     role: row.role,
     isActive: row.is_active,
+    staffAccessManaged: row.staff_access_managed,
     createdAt: row.created_at.toISOString(),
     partyId: row.party_id ?? null,
     partyName: row.party_name ?? null,
@@ -15372,6 +15378,7 @@ export async function listUsers(): Promise<StaffAccount[]> {
 export async function linkUserDoctor(
   userId: number, partyId: number | null,
   ctx: CommissionChangeContext = SYSTEM_COMMISSION_CONTEXT,
+  authorize?: (client: DbClient) => Promise<void>,
 ): Promise<StaffAccount | null> {
   await ensureSchema();
   if (partyId !== null) {
@@ -15386,6 +15393,7 @@ export async function linkUserDoctor(
   const { result: rows } = await withDoctorCommissionChange(
     ctx, "advanced",
     async (client) => {
+      await authorize?.(client);
       const { rows: current } = await client.query<{ party_id: number | null }>(
         `SELECT party_id FROM users WHERE id = $1 FOR UPDATE`, [userId],
       );
@@ -15566,12 +15574,13 @@ export async function updateUser(id: number, input: {
   permissions?: DoctorPermissions; commissionConfig?: DoctorCommissionConfig;
   /** (P0-1) إزالة الإعداد المتقدّم: يعود الطبيب إلى نسبة جهته — من الآن. */
   clearCommissionConfig?: boolean;
-}, ctx: CommissionChangeContext = SYSTEM_COMMISSION_CONTEXT): Promise<StaffAccount | null> {
+}, ctx: CommissionChangeContext = SYSTEM_COMMISSION_CONTEXT, authorize?: (client: DbClient) => Promise<void>): Promise<StaffAccount | null> {
   await ensureSchema();
   const touchesCommission = input.commissionConfig !== undefined || input.clearCommissionConfig === true;
   const { result: rows } = await withDoctorCommissionChange(
     ctx, "advanced",
     async (client) => {
+      await authorize?.(client);
       if (!touchesCommission) return [];
       const { rows: owner } = await client.query<{ party_id: number | null }>(
         `SELECT party_id FROM users WHERE id = $1 FOR UPDATE`, [id],

@@ -118,7 +118,7 @@ describe("self-password session renewal", () => {
     expect(payload.credentialVersion).not.toBe(sessionCredentialVersion(originalHash));
     expect(await verifyPassword(NEW_PASSWORD, user.passwordHash)).toBe(true);
     expect(await verifyPassword(OLD_PASSWORD, user.passwordHash)).toBe(false);
-    expect(mocks.update).toHaveBeenCalledWith(user.id, { passwordHash: user.passwordHash });
+    expect(mocks.update).toHaveBeenCalledWith(user.id, { passwordHash: user.passwordHash }, undefined, expect.any(Function));
 
     const restricted = role === "accountant" || role === "cashier";
     const expectedAccess = restricted ? financeAccessFor(role, access) : undefined;

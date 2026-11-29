@@ -1,3 +1,6 @@
+import { guardLegacyAccountWrite } from "@/lib/staff-access-store";
+import { StaffAccessError } from "@/lib/staff-access-error";
+import { invalidLegacyAccessFields } from "@/lib/staff-access-legacy-input";
 import { NextResponse } from "next/server";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
@@ -37,6 +40,11 @@ export async function POST(request: Request) {
   }
   const source = (body ?? {}) as Record<string, unknown>;
 
+  if (invalidLegacyAccessFields(source)) {
+    return NextResponse.json({message:"استخدم لوحة صلاحيات الموظفين لتعديل التفويض."}, {status:400});
+  }
+
+
   const username = typeof source.username === "string" ? source.username.trim() : "";
   // اسم الدخول بلا مسافات ولا حروف عربية: يُكتب على لوحة مفاتيح قد تكون بالإنجليزية،
   // ومسافةٌ في آخره خطأٌ لا يراه أحد ويمنع الدخول إلى الأبد.
@@ -64,7 +72,7 @@ export async function POST(request: Request) {
   const specialty = typeof source.specialty === "string" ? source.specialty.trim() : undefined;
   const branch = typeof source.branch === "string" ? source.branch.trim() : undefined;
   const permissions = (source.permissions && typeof source.permissions === "object")
-    ? (source.permissions as DoctorPermissions)
+    ? (source.permissions as unknown as DoctorPermissions)
     : undefined;
   /* (P0-1) إعداد العمولة يُتحقَّق منه قبل الحفظ: نسبةٌ خارج المدى تُرفض برسالة،
      لا تُستبدل بالافتراضي بصمت. */
@@ -83,7 +91,7 @@ export async function POST(request: Request) {
       username, displayName, role: source.role,
       passwordHash: await hashPassword(password),
       specialty, branch, permissions, commissionConfig,
-    }, { actor: session.username, actorRole: session.role, reason: "إنشاء مستخدم" });
+    }, { actor: session.username, actorRole: session.role, reason: "إنشاء مستخدم" }, client => guardLegacyAccountWrite(client, session, null, "create"));
     await recordAudit({
       action: "user.create", entity: "user", entityId: created.id,
       entityLabel: created.username,
@@ -99,7 +107,8 @@ export async function POST(request: Request) {
       id: created.id, username: created.username,
       displayName: created.displayName, role: created.role, isActive: created.isActive,
     }, { status: 201 });
-  } catch {
+  } catch (error) {
+    if (error instanceof StaffAccessError) return NextResponse.json({message:error.message, code:error.code}, {status:error.status});
     return NextResponse.json({ message: "تعذّر إنشاء المستخدم." }, { status: 500 });
   }
 }

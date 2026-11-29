@@ -1,7 +1,10 @@
+import { guardLegacyAccountWrite } from "@/lib/staff-access-store";
+import { StaffAccessError } from "@/lib/staff-access-error";
+import { invalidLegacyAccessFields } from "@/lib/staff-access-legacy-input";
 import { NextResponse } from "next/server";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
-import { countActiveAdmins, linkUserDoctor, listUsers, recordAudit, updateUser } from "@/lib/db";
+import { linkUserDoctor, listUsers, recordAudit, updateUser } from "@/lib/db";
 import { hashPassword } from "@/lib/auth";
 import { isAdmin, isRole } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
@@ -31,6 +34,11 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
   }
   const source = (body ?? {}) as Record<string, unknown>;
 
+  if (invalidLegacyAccessFields(source)) {
+    return NextResponse.json({message:"استخدم لوحة صلاحيات الموظفين لتعديل التفويض."}, {status:400});
+  }
+
+
   /*
    * ربط حساب الطبيب بجهته (§٣٥/٣٧): به يعرف الخادم مرضى هذا الحساب فيحجب ما ليس
    * لهم. والفكّ (null) يعيده إلى السلوك القديم — يرى الكل — حتى يُربط من جديد.
@@ -38,22 +46,27 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
   if (source.action === "link_doctor") {
     const rawParty = Number(source.partyId);
     const partyId = Number.isInteger(rawParty) && rawParty > 0 ? rawParty : null;
-    const updated = await linkUserDoctor(id, partyId, {
-      actor: session.username, actorRole: session.role, reason: "ربط حساب الطبيب بجهته",
-    });
-    if (!updated) {
-      return NextResponse.json(
-        { message: "الجهة ليست طبيبًا فاعلًا، أو المستخدم غير موجود." },
-        { status: 404 },
-      );
+    try {
+      const updated = await linkUserDoctor(id, partyId, {
+        actor: session.username, actorRole: session.role, reason: "ربط حساب الطبيب بجهته",
+      }, client => guardLegacyAccountWrite(client, session, id, "link"));
+      if (!updated) {
+        return NextResponse.json(
+          { message: "الجهة ليست طبيبًا فاعلًا، أو المستخدم غير موجود." },
+          { status: 404 },
+        );
+      }
+      await recordAudit({
+        action: "user.update", entity: "user", entityId: id,
+        entityLabel: updated.username,
+        details: { الربط: partyId ? `طبيب رقم ${partyId}` : "فكّ الربط" },
+        actor: session.username, actorRole: session.role,
+      });
+      return NextResponse.json(updated);
+    } catch (error) {
+      if (error instanceof StaffAccessError) return NextResponse.json({message:error.message, code:error.code}, {status:error.status});
+      throw error;
     }
-    await recordAudit({
-      action: "user.update", entity: "user", entityId: id,
-      entityLabel: updated.username,
-      details: { الربط: partyId ? `طبيب رقم ${partyId}` : "فكّ الربط" },
-      actor: session.username, actorRole: session.role,
-    });
-    return NextResponse.json(updated);
   }
 
   const patch: {
@@ -86,7 +99,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
   if (typeof source.specialty === "string") patch.specialty = source.specialty.trim();
   if (typeof source.branch === "string") patch.branch = source.branch.trim();
   if (source.permissions && typeof source.permissions === "object") {
-    patch.permissions = source.permissions as DoctorPermissions;
+    patch.permissions = source.permissions as unknown as DoctorPermissions;
   }
   /* (P0-1) الإعداد المتقدّم يُتحقَّق منه صارمًا؛ و`null` يزيله فيعود الطبيب إلى
      نسبة جهته — والحالتان مستقبليتان من لحظة الحفظ ومدقَّقتان قبل/بعد. */
@@ -105,26 +118,12 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
   }
 
   try {
-    // آخر مدير فاعل لا يُوقَف ولا يُنزَّل دوره: عيادة بلا مدير لا يستطيع أحد فيها
-    // فتح الإعدادات ولا إعادة تعيين مدير — لأن ذلك نفسه يحتاج مديرًا.
-    const droppingAdmin = patch.isActive === false || (patch.role !== undefined && patch.role !== "admin");
-    if (droppingAdmin) {
-      const users = await listUsers();
-      const target = users.find((user) => user.id === id);
-      if (target?.role === "admin" && target.isActive && (await countActiveAdmins()) <= 1) {
-        return NextResponse.json(
-          { message: "لا يمكن إيقاف آخر مدير أو تغيير دوره. عيّن مديرًا آخر أولًا." },
-          { status: 409 },
-        );
-      }
-    }
-
     const previous = patch.commissionConfig || patch.clearCommissionConfig
       ? (await listUsers()).find((user) => user.id === id) ?? null
       : null;
     const updated = await updateUser(id, patch, {
       actor: session.username, actorRole: session.role, reason: commissionReason,
-    });
+    }, client => guardLegacyAccountWrite(client, session, id, "update", patch));
     if (!updated) return NextResponse.json({ message: "المستخدم غير موجود." }, { status: 404 });
 
     /* تعديل الصلاحيات أو العمولة يُدوَّن بتدقيقٍ خاص به (صلاحيات الوكيل المساعد):
@@ -161,7 +160,8 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
       }).catch(() => {});
     }
     return NextResponse.json(updated);
-  } catch {
+  } catch (error) {
+    if (error instanceof StaffAccessError) return NextResponse.json({message:error.message, code:error.code}, {status:error.status});
     return NextResponse.json({ message: "تعذّر حفظ التعديل." }, { status: 500 });
   }
 }

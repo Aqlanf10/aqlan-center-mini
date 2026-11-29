@@ -12,6 +12,8 @@ export interface StaffAccessAction {
   eligibleRoles?: readonly string[];
   allowDelegation?: boolean;
   ownerOnly?: boolean;
+  /** The verified owner holds this action and alone may assign it to another account. */
+  requiresVerifiedOwnerGrant?: boolean;
   legacy: (role: string, permissions: DoctorPermissions) => boolean;
 }
 
@@ -23,4 +25,50 @@ export function staffActionVisible(
   legacyAllowed: boolean,
 ): boolean {
   return session?.staffAccessOverrides?.[key] ?? legacyAllowed;
+}
+
+/** HTTP representations. The editor never accepts an actor, owner flag, role or revision counter. */
+export interface StaffAccessSummary {
+  id: number;
+  username: string;
+  displayName: string;
+  role: string;
+  isActive: boolean;
+  isOwner: boolean;
+  isSelf: boolean;
+}
+
+export interface StaffAccessDirectory {
+  users: StaffAccessSummary[];
+  total: number;
+  ownerVerified: boolean;
+}
+
+export interface StaffAccessTarget extends StaffAccessSummary {
+  actions: StaffAccessActionView[];
+  revision: string;
+  editable: boolean;
+  canManageDelegation: boolean;
+  grants: Record<string, boolean>;
+  defaults: Record<string, boolean>;
+  overrides: Record<string, boolean>;
+  eligible: string[];
+  delegable: string[];
+  delegated: string[];
+  delegationOptions: string[];
+}
+
+export interface StaffAccessEdit {
+  expectedRevision: string;
+  grants: Record<string, boolean | null>;
+  delegable?: string[];
+}
+
+export interface StaffAccessActionView {
+  key: string;
+  label: string;
+  module: string;
+  scope: string;
+  page: string;
+  dependencies?: readonly string[];
 }
