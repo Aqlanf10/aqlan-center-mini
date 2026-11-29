@@ -47,6 +47,7 @@ These are the individual control keys. “Patient projection” means `GET /api/
 | `clinical.ortho.case-status` | `/staff-clinic` | Patient projection, view=ortho | 200 |
 | `clinical.ortho.assessment.edit` | `/ortho` | POST /api/ortho/[id]/assessment, clinical writer and patient checks | 201, replay 200 |
 | `clinical.lab.view` | `/staff-clinic` | Patient projection, view=lab, excludes prices | 200 |
+| `lab.orders.view-cost` | `/lab` | GET /api/lab?view=order-cost&id=123, amount and currency for one permitted order; unavailable order returns 404 | 200 |
 | `lab.dispatch.print` | `/lab` | GET /print/lab/[id], fresh clinical read and print grant and the scoped order, without accounting fields | 200 |
 | `lab.orders.create` | `/lab` | POST /api/lab?view=operations, unsent unpriced request for scoped patient and visit | 201 |
 | `lab.orders.track` | `/lab` | PATCH /api/lab/[id]?view=operations, operational status/note or delivery date | 200 |

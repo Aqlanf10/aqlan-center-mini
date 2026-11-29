@@ -54,6 +54,7 @@ const posts: Record<string, readonly string[]> = {
 export function staffRouteActions(pathname: string, method: string, query = new URLSearchParams()): readonly string[] {
   const path = pathname.replace(/\/$/, "").replace(/\/\d+(?=\/|$)/g, "/[id]");
   if (method === "GET" || method === "HEAD") {
+    if (path === "/api/lab" && query.get("view") === "order-cost") return [labOrderGrants.cost];
     if (path === "/api/invoices/[id]" && query.get("view") === "manual-settlement") return ["finance.invoices.mark-paid"];
     if (path === "/api/invoices/[id]" && query.get("view") === "cancellation") return ["finance.invoices.cancel"];
     if (path === "/api/patients/[id]/balance" && query.get("view") === "identity") return ["finance.invoices.create", "finance.payments.collect"];

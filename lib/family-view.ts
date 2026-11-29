@@ -1,6 +1,7 @@
 import type { SessionPayload } from "./auth";
 import { familyMemberBalances, getPatientFamilyRecord, type PatientFamilyRecord } from "./db";
 import { canAccessPatient, canViewPatientMoney } from "./patient-access";
+import { staffActionVisible } from "./staff-access-types";
 import { canViewMoney } from "./roles";
 import { familyRoleLabel, familyTotals, type CurrencyBalance, type FamilyRole } from "./patient-families";
 
@@ -73,8 +74,11 @@ export async function familyViewOf(session: SessionPayload, record: PatientFamil
   /* الطبيب الذي لا يفتح ملف أيّ فرد لا يرى العائلة أصلًا — ولا يُقال له كم فيها. */
   if (!seesAll && shown.length === 0) return { ok: false, reason: "forbidden" };
 
-  /* غير الطبيب: قاعدة الدور وحدها (لا تتعلق بمريضٍ بعينه)؛ والطبيب: صلاحيته على كل من يظهر له. */
-  const canSeeMoney = session.role === "doctor" ? shown.every((entry) => entry.money) : canViewMoney(session.role);
+  // A statement is a single aggregate. Withhold it if any shown member lacks
+  // money access, including after revocation from an already open staff session.
+  const canSeeMoney = shown.length > 0 ? shown.every(entry => entry.money)
+    : canViewMoney(session.role) && session.financeAccess?.viewPatientLedger !== false
+      && staffActionVisible(session, "finance.patient-ledger.view", true);
   const moneyIds = canSeeMoney ? shown.map((entry) => entry.member.id) : [];
   const balances = moneyIds.length ? await familyMemberBalances(moneyIds) : new Map<number, CurrencyBalance[]>();
 
