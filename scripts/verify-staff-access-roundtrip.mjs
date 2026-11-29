@@ -145,7 +145,8 @@ try {
     const me = await api(privateOrigin, "/api/auth/me", cookie);
     assert.equal(me.status, 200);
     const { id, username, role, doctorPartyId, permissions } = await me.json();
-    const endpoints = [`/api/patients/${patient}?projection=reception-money`, `/api/patients/${patient}/documents`, "/api/reports?report=daily", "/api/export?table=invoices"];
+    const endpoints = [`/api/patients/${patient}?projection=reception-money`, `/api/patients/${patient}/documents`,
+      "/api/reports?report=daily", "/api/export?table=invoices", "/api/appointments", "/api/visits", `/api/invoices?patientId=${patient}`];
     const reads = await Promise.all(endpoints.map(async (path) => (await api(privateOrigin, path, cookie)).status));
     return { id, username, role, doctorPartyId, permissions, reads };
   };
@@ -172,7 +173,8 @@ try {
       const edited = await database.query("SELECT id FROM users WHERE id=ANY($1::int[]) AND staff_access IS NOT NULL",[unchanged.map(account=>account.id)]);
       assert.equal(edited.rowCount,0);
     }
-    result("unchanged-accounts",{phase, roles:6, legacyCollectors:1, endpointOrder:["patient account", "documents", "daily report", "invoice export"], admission:statuses});
+    result("unchanged-accounts",{binaryPhase:phase, roles:6, legacyCollectors:1,
+      endpointOrder:["patient account", "documents", "daily report", "invoice export", "appointments", "visits", "patient invoices"], admission:statuses});
   }
   let receiptId;
   async function receiptAccess() {
@@ -189,7 +191,7 @@ try {
   const ownerCookie = await login(privateOrigin, owner.username), deskCookie = await login(privateOrigin, desk.username);
   const peerCookie = await login(privateOrigin, peer.username), adminCookie = await login(publicOrigin, ordinaryAdmin.username);
   const before = await probe(peerCookie);
-  assert.deepEqual(before.reads, [200, 403, 403, 403]);
+  assert.deepEqual(before.reads.slice(0,4), [200, 403, 403, 403]);
   const issued = await issue(deskCookie);
   assert.equal(issued.status, 201);
   const invoiceId = (await issued.json()).id;
