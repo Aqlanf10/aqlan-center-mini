@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { chromium, type Browser, type Locator, type Page } from "playwright";
 import { Client } from "pg";
-import { baseUrl, harness } from "./_server";
+import { authedMutation, baseUrl, harness } from "./_server";
 import { assertInvoiceViewportBounds, invoiceViewportProof, revealInvoiceControlByWheel, settleBrowser } from "./_invoice-browser-geometry";
 import { COLLECTOR_PATH, emitVisualEvidence, sha256, VIEWPORT_HEIGHT, VISUAL_TEST_PATH,
   type CapturedScene, type VisualScene } from "./_invoice-visual-evidence";
@@ -68,12 +68,36 @@ beforeAll(async () => {
 }, 240_000);
 afterAll(async () => { await browser?.close(); await db?.end(); });
 
-async function selectInvoiceLine(page: Page) {
+async function checkTreatingDoctorChart(patientId: number, width: number) {
+  const path = `/api/patients/${patientId}/chart`;
+  const condition = { toothCode: 26, condition: "caries", stage: "existing", note: "Synthetic private tooth condition" };
+  const recorded = await authedMutation(path, h.sessions.doctorA, "POST", JSON.stringify(condition));
+  expect(recorded.status).toBe(201);
+  const context = await browser.newContext({ viewport: { width, height: VIEWPORT_HEIGHT }, locale: "ar-YE" });
+  try {
+    const [name, ...value] = h.sessions.doctorA.cookie.split("=");
+    await context.addCookies([{ name, value: value.join("="), url: baseUrl }]);
+    const page = await context.newPage();
+    const read = page.waitForResponse(response => response.url() === baseUrl + path && response.request().method() === "GET");
+    await page.goto(`${baseUrl}/patients/${patientId}?tab=chart`, { waitUntil: "domcontentloaded" });
+    const response = await read;
+    expect(response.status()).toBe(200);
+    expect((await response.json()).records).toEqual(expect.arrayContaining([expect.objectContaining(condition)]));
+    await page.locator('[data-testid="dental-chart-workspace"][data-read-state="ready"]').waitFor();
+  } finally { await context.close(); }
+}
+
+async function selectInvoiceLine(page: Page, patientId: number) {
   await page.getByTestId("invoice-row-0").getByLabel("الخدمة", { exact: true }).selectOption(String(serviceId));
   await page.getByTestId("invoice-provider-0").selectOption(String(doctorId));
+  const read = page.waitForResponse(response => response.url() === `${baseUrl}/api/patients/${patientId}/chart` && response.request().method() === "GET");
   await page.getByTestId("invoice-tooth-button-0").click();
+  const response = await read;
+  expect(response.status()).toBe(403);
+  expect(Object.keys(await response.json())).toEqual(["message"]);
   const dialog = page.getByTestId("tooth-dialog");
-  await page.locator('[data-testid="tooth-dialog"][data-chart-state="ready"]').waitFor();
+  await page.locator('[data-testid="tooth-dialog"][data-chart-state="unavailable"]').waitFor();
+  expect(await dialog.getByTestId("odontogram-tooth-26").getAttribute("data-chart-known")).toBe("false");
   await dialog.getByTestId("odontogram-tooth-26").click();
   await dialog.getByTestId("surface-M").click();
   await dialog.getByTestId("surface-O").click();
@@ -233,6 +257,7 @@ describe("required invoice visual evidence through retained CI stdout", () => {
         `INSERT INTO patients (patient_number, full_name, primary_doctor_id) VALUES ($1, $2, $3) RETURNING id`,
         [`IVIS-${stamp}-${width}`, patientName, doctorId]);
       syntheticPatients.set(patientId, patientName);
+      await checkTreatingDoctorChart(patientId, width);
       const context = await browser.newContext({ viewport: { width, height: VIEWPORT_HEIGHT }, locale: "ar-YE", deviceScaleFactor: 1 });
       const [name, ...value] = h.sessions.reception.cookie.split("=");
       await context.addCookies([{ name, value: value.join("="), url: baseUrl }]);
@@ -241,7 +266,7 @@ describe("required invoice visual evidence through retained CI stdout", () => {
         await page.goto(`${baseUrl}/patients/${patientId}?tab=account`, { waitUntil: "domcontentloaded" });
         await page.getByTestId("treatment-entry-open").click();
         await page.getByRole("button", { name: "علاج جديد", exact: true }).click();
-        await selectInvoiceLine(page);
+        await selectInvoiceLine(page, patientId);
         expect(await page.getByTestId("tooth-dialog").getByTestId("odontogram-tooth-26").getAttribute("aria-pressed")).toBe("true");
         expect(await page.getByTestId("surface-M").getAttribute("aria-pressed")).toBe("true");
         expect(await page.getByTestId("surface-O").getAttribute("aria-pressed")).toBe("true");
@@ -287,7 +312,7 @@ describe("required invoice visual evidence through retained CI stdout", () => {
         await page.getByTestId("invoice-clinical-notice").waitFor();
         await page.getByTestId("treatment-entry-open").click();
         await page.getByRole("button", { name: "علاج جديد", exact: true }).click();
-        await selectInvoiceLine(page);
+        await selectInvoiceLine(page, patientId);
         const duplicatePreview = page.waitForResponse((response) => {
           if (new URL(response.url()).pathname !== "/api/invoices/clinical-preview" || response.request().method() !== "POST") return false;
           const body = response.request().postDataJSON() as { items?: { toothCode?: number; doctorId?: number; surfaces?: string }[] };
