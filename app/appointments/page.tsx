@@ -103,6 +103,9 @@ function isAppointmentDeleteSuccess(payload: unknown): boolean {
 
 export default function AppointmentsPage() {
   const session = useSession();
+  const usualDesk = !!session && ["admin", "reception", "doctor"].includes(session.role);
+  const canReschedule = staffActionVisible(session, "appointments.reschedule", usualDesk);
+  const canCancelAppointment = staffActionVisible(session, "appointments.cancel", usualDesk);
   const canBook = staffActionVisible(session,"appointments.create",!!session && ["admin","reception","doctor"].includes(session.role));
   const admin = isAdmin(session?.role);
   const CHAIRS = useChairCount();
@@ -982,7 +985,7 @@ export default function AppointmentsPage() {
                         >
                           🪑 وصل للعيادة
                         </button>
-                        <button
+                        {canReschedule && <button
                           data-action="reschedule"
                           onClick={() => setMoving({
                             id: item.id,
@@ -995,7 +998,7 @@ export default function AppointmentsPage() {
                           title="نقل الموعد إلى وقتٍ آخر بلا إلغائه"
                         >
                           نقل الموعد
-                        </button>
+                        </button>}
                         <button
                           onClick={() =>
                             act(() =>
@@ -1012,7 +1015,7 @@ export default function AppointmentsPage() {
                         >
                           لم يحضر
                         </button>
-                        <button
+                        {canCancelAppointment && <button
                           onClick={() =>
                             act(() =>
                               fetch(`/api/appointments/${item.id}`, {
@@ -1027,7 +1030,7 @@ export default function AppointmentsPage() {
                           className="rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold text-red-500 hover:bg-red-50 disabled:opacity-40"
                         >
                           إلغاء
-                        </button>
+                        </button>}
                       </>
                     ) : null}
 
@@ -1064,7 +1067,7 @@ export default function AppointmentsPage() {
                 {/* لوحةُ النقل — على الصفّ نفسه لا في نافذةٍ منفصلة: الموظّفة ترى
                     الموعد الذي تنقله وهي تكتب وقته الجديد. والسببُ إلزاميّ لأنّ
                     الخادم يرفض بدونه، فلا يُرسَل طلبٌ يُعرف رفضُه سلفًا. */}
-                {moving?.id === item.id ? (
+                {canReschedule && moving?.id === item.id ? (
                   <div className="mt-3 rounded-2xl border border-sky-200 bg-sky-50/70 p-3">
                     <p className="text-xs font-black text-sky-900">
                       نقل موعد {item.patientName}

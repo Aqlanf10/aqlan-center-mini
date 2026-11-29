@@ -18,7 +18,7 @@ import type { Role } from "./roles";
 import { readOrthoAdjustmentBookingContext } from "./ortho-adjustment-booking-context";
 import { ORTHO_RETURN_REVIEW_CODE, ORTHO_RETURN_REVIEW_MESSAGE, type OrthoReturnBooking } from "./ortho-adjustment-booking-contract";
 import {
-  doctorOwnsPatient, findUserByUsername, getAppointment, insertAppointmentOnClient, lockAppointmentServiceForBooking, moveAppointmentOnClient, recordAudit,
+  doctorOwnsPatient, findUserByUsername, getAppointment, insertAppointmentOnClient, insertAuditRow, lockAppointmentServiceForBooking, moveAppointmentOnClient, recordAudit,
   writeAppointmentAcrossDays, writeAppointmentInDay, type DbClient,
 } from "./db";
 import {
@@ -50,17 +50,20 @@ export interface BookingActor {
   canOverrideCapacity?: boolean;
   /** HTTP/AI callers revalidate the staff account after the booking-day lock. */
   authorizeCreate?: (client:DbClient) => Promise<void>;
+  /** The released staff POST accepts a known patient ID for a first appointment with this physician. */
+  nativeKnownPatientBooking?: boolean;
   /** كيف وصل الطلب — للتدقيق فقط. */
   channel: "ui" | "ai" | "portal" | "visit";
 }
 
 /** Recheck the clinician's existing relationship before an appointment can itself establish one. */
-async function admitsBookingDoctor(actor: BookingActor, patientId: number, client: DbClient): Promise<boolean> {
-  if (actor.role !== "doctor") return true;
+async function bookingPatientScope(actor: BookingActor, patientId: number, client: DbClient): Promise<"permitted" | "outside" | "denied"> {
+  if (actor.role !== "doctor") return "permitted";
   const doctor = await findUserByUsername(actor.username, client);
   if (!doctor?.isActive || doctor.role !== "doctor" || !doctor.partyId || doctor.partyId !== actor.doctorPartyId
-    || (actor.userId !== undefined && actor.userId !== doctor.id)) return false;
-  return doctor.permissions?.canViewAllPatients === true || await doctorOwnsPatient(doctor.partyId, patientId, client);
+    || (actor.userId !== undefined && actor.userId !== doctor.id)) return "denied";
+  const related = doctor.permissions?.canViewAllPatients === true || await doctorOwnsPatient(doctor.partyId, patientId, client);
+  return related ? "permitted" : "outside";
 }
 
 export interface BookAppointmentInput {
@@ -114,6 +117,7 @@ export interface BookingConflict {
 export type BookingResult =
   | {
       ok: true;
+      restrictedPatient?: boolean;
       appointment: Appointment;
       verdict: CapacityVerdict;
       overridden: boolean;
@@ -121,7 +125,7 @@ export type BookingResult =
       warning: string | null;
     }
   | { ok: false; status: 400 | 403; message: string; code?: string }
-  | { ok: false; status: 409; conflict: BookingConflict };
+  | { ok: false; status: 409; conflict: BookingConflict; restrictedPatient?: boolean };
 
 /** صلاحية التجاوز تُشتقّ من المستخدم لا من القناة — والوكيل الذكي قناة. */
 export function actorCanOverride(actor: BookingActor): boolean {
@@ -423,11 +427,15 @@ export async function bookAppointment(
     followupServiceRejected: boolean; accessDenied: boolean; doctorRejected: boolean; orthoReturnRejected: boolean;
   } = { verdict: null, overridden: false, followupServiceRejected: false, accessDenied: false, doctorRejected: false, orthoReturnRejected: false };
 
+  let restrictedPatient = false;
   const result = await writeAppointmentInDay({
     date: input.date,
     judge: async (sameDay, client) => {
       await actor.authorizeCreate?.(client);
-      if (!await admitsBookingDoctor(actor, patientId, client)) {
+      const scope = await bookingPatientScope(actor, patientId, client);
+      restrictedPatient = scope === "outside" && actor.nativeKnownPatientBooking === true && actor.channel === "ui"
+        && !!actor.authorizeCreate && !input.orthoReturn && doctorId === actor.doctorPartyId;
+      if (scope !== "permitted" && !restrictedPatient) {
         state.accessDenied = true;
         return { ok: false as const, conflict: null };
       }
@@ -507,7 +515,7 @@ export async function bookAppointment(
     if (state.followupServiceRejected) return { ok: false, status: 400, message: FOLLOWUP_SERVICE_REVIEW_MESSAGE };
     if (state.accessDenied) return { ok: false, status: 403, message: "غير مصرّح بحجز موعد لهذا المريض." };
     if (state.doctorRejected) return { ok: false, status: 400, message: APPOINTMENT_DOCTOR_UNAVAILABLE_MESSAGE };
-    return { ok: false, status: 409, conflict: result.conflict as BookingConflict };
+    return { ok: false, status: 409, conflict: result.conflict as BookingConflict, ...(restrictedPatient && { restrictedPatient }) };
   }
   const appointment = result.value;
   if (!appointment) {
@@ -527,6 +535,7 @@ export async function bookAppointment(
   return {
     ok: true,
     appointment,
+    ...(restrictedPatient && { restrictedPatient }),
     verdict: verdict ?? {
       state: "AVAILABLE", occupiedChairs: 0, chairs: context.chairs, dayPercent: 0,
       outsideHours: false, message: "متاح", reasons: [],
@@ -581,6 +590,7 @@ export type RescheduleResult =
  */
 export async function rescheduleAppointment(
   input: RescheduleInput, actor: BookingActor,
+  authorize?: (client: DbClient, patientId: number) => Promise<void>,
 ): Promise<RescheduleResult> {
   const id = Number(input.appointmentId);
   if (!Number.isInteger(id) || id <= 0) {
@@ -649,11 +659,30 @@ export async function rescheduleAppointment(
   const state: { verdict: CapacityVerdict | null; overridden: boolean; accessDenied: boolean; doctorRejected: boolean } =
     { verdict: null, overridden: false, accessDenied: false, doctorRejected: false };
 
+  const moveAudit = (moved: Appointment) => ({
+    action: "appointment.reschedule" as const,
+    entity: "appointment",
+    entityId: String(id),
+    entityLabel: moved.patientName,
+    actor: actor.username,
+    actorRole: (actor.role ?? null) as string | null,
+    details: {
+      من: `${current.scheduledDate} ${current.scheduledTime.slice(0, 5)}`,
+      إلى: `${input.date} ${input.time}`,
+      المدّة: durationMinutes,
+      الخدمة: changingService ? (service?.nameAr ?? "غير محدَّدة") : "كما هي",
+      الكرسي: chairNo ?? "لم يُخصَّص",
+      السبب: reason.slice(0, 300),
+      القناة: actor.channel,
+    },
+  });
+
   const result = await writeAppointmentAcrossDays({
     fromDate: current.scheduledDate,
     toDate: input.date,
     judge: async (targetDay, client) => {
-      if (!await admitsBookingDoctor(actor, current.patientId, client)) {
+      await authorize?.(client, current.patientId);
+      if (await bookingPatientScope(actor, current.patientId, client) !== "permitted") {
         state.accessDenied = true;
         return { ok: false as const, conflict: null };
       }
@@ -677,26 +706,30 @@ export async function rescheduleAppointment(
       state.overridden = judged.overridden;
       return { ok: true as const };
     },
-    commit: (client) => moveAppointmentOnClient(client, {
-      id,
-      fromDate: current.scheduledDate,
-      fromTime: current.scheduledTime.slice(0, 5),
-      toDate: input.date,
-      toTime: input.time,
-      durationMinutes,
-      serviceId: service?.id ?? (changingService ? null : current.serviceId ?? null),
-      appointmentType: changingService
-        ? (service?.legacyType ?? null) : (current.appointmentType ?? null),
-      /* لقطاتٌ تُحفظ عند نقل الوقت، وتُجدَّد عند تغيير الخدمة. */
-      bufferBeforeMinutes: changingService
-        ? (service?.bufferBeforeMinutes ?? 0) : (current.bufferBeforeMinutes ?? 0),
-      bufferAfterMinutes: changingService
-        ? (service?.bufferAfterMinutes ?? 0) : (current.bufferAfterMinutes ?? 0),
-      occupiesChair: changingService
-        ? (service ? service.requiresChair : true) : (current.occupiesChair !== false),
-      chairNo,
-      doctorId,
-    }),
+    commit: async (client) => {
+      const moved = await moveAppointmentOnClient(client, {
+        id,
+        fromDate: current.scheduledDate,
+        fromTime: current.scheduledTime.slice(0, 5),
+        toDate: input.date,
+        toTime: input.time,
+        durationMinutes,
+        serviceId: service?.id ?? (changingService ? null : current.serviceId ?? null),
+        appointmentType: changingService
+          ? (service?.legacyType ?? null) : (current.appointmentType ?? null),
+        /* لقطاتٌ تُحفظ عند نقل الوقت، وتُجدَّد عند تغيير الخدمة. */
+        bufferBeforeMinutes: changingService
+          ? (service?.bufferBeforeMinutes ?? 0) : (current.bufferBeforeMinutes ?? 0),
+        bufferAfterMinutes: changingService
+          ? (service?.bufferAfterMinutes ?? 0) : (current.bufferAfterMinutes ?? 0),
+        occupiesChair: changingService
+          ? (service ? service.requiresChair : true) : (current.occupiesChair !== false),
+        chairNo,
+        doctorId,
+      });
+      if (moved && authorize) await insertAuditRow(client, moveAudit(moved));
+      return moved;
+    },
   });
 
   if (!result.ok) {
@@ -718,23 +751,7 @@ export async function rescheduleAppointment(
   }
 
   const verdict = state.verdict;
-  await recordAudit({
-    action: "appointment.reschedule",
-    entity: "appointment",
-    entityId: String(id),
-    entityLabel: moved.patientName,
-    actor: actor.username,
-    actorRole: (actor.role ?? null) as string | null,
-    details: {
-      من: `${current.scheduledDate} ${current.scheduledTime.slice(0, 5)}`,
-      إلى: `${input.date} ${input.time}`,
-      المدّة: durationMinutes,
-      الخدمة: changingService ? (service?.nameAr ?? "غير محدَّدة") : "كما هي",
-      الكرسي: chairNo ?? "لم يُخصَّص",
-      السبب: reason.slice(0, 300),
-      القناة: actor.channel,
-    },
-  }).catch(() => {});
+  if (!authorize) await recordAudit(moveAudit(moved)).catch(() => {});
 
   if (state.overridden && verdict) {
     await recordCapacityOverride({

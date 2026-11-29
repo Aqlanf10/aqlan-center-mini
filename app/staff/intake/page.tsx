@@ -2,6 +2,7 @@
 
 import { useRef, useState, type FormEvent } from "react";
 import { createRegistrationKey } from "@/lib/patient-create-warning";
+import { StaffAppointmentChangeForm } from "@/components/StaffAppointmentChangeForm";
 import { PageHeader } from "@/components/PageHeader";
 import { useNearbyBooking } from "@/components/useNearbyBooking";
 import { useSession } from "@/components/SessionProvider";
@@ -21,14 +22,17 @@ export default function StaffIntake() {
     usual && (session.role !== "doctor" || session.permissions?.canAddPatient !== false),
   );
   const booking = staffActionVisible(session, "appointments.create", usual);
+  const reschedule = staffActionVisible(session, "appointments.reschedule", usual);
+  const cancel = staffActionVisible(session, "appointments.cancel", usual);
   return (
     <main className="mx-auto max-w-4xl p-4" dir="rtl">
       <PageHeader title="تسجيل المرضى وحجز المواعيد" />
-      <IntakeForms
+      {(registration || booking || (!reschedule && !cancel)) && <IntakeForms
         key={`${session.username}:${registration}:${booking}`}
         registration={registration}
         booking={booking}
-      />
+      />}
+      {(reschedule || cancel) && <StaffAppointmentChangeForm key={session.username + ":" + reschedule + ":" + cancel} reschedule={reschedule} cancel={cancel} />}
     </main>
   );
 }

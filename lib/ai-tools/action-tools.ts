@@ -1,4 +1,5 @@
 import { staffActionVisible } from "../staff-access-types";
+import { appointmentChangeGuard } from "../staff-appointment-change";
 import type { DbClient } from "../db";
 import { requireSession } from "../session";
 import { refuseStaffAccess } from "../staff-access-error";
@@ -433,6 +434,7 @@ export async function updateAppointmentStatusAction(
       };
     }
 
+    const resolvedAppointmentId = appointmentId;
     let updatedMsg = "";
     if (params.action === "arrive") {
       const ok = await arriveAppointment(appointmentId, {
@@ -454,7 +456,11 @@ export async function updateAppointmentStatusAction(
         /* الإلغاء يلزمه سبب، والوكيل لا يملك حقلًا يسأل عنه اليوم — فيُسجَّل
            مصدرُه صراحةً بدل سببٍ مُختلَق ينسبه إلى المريض أو الاستقبال. */
         reason: target === "cancelled" ? "أُلغي عبر المساعد الذكي" : null,
-      });
+      }, target === "cancelled" ? { authorize: async client => {
+        const session = await requireSession(client);
+        if (!session || session.userId !== context.userId || session.username !== context.username) refuseStaffAccess("session-expired");
+        await appointmentChangeGuard(session, resolvedAppointmentId, "appointments.cancel")(client);
+      } } : undefined);
       if (!outcome.ok) {
         return { success: false, textSummary: `⚠️ ${outcome.message}` };
       }

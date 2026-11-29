@@ -4636,7 +4636,7 @@ export async function transitionAppointment(
   id: number,
   to: AppointmentStatus,
   who: TransitionActor,
-  admission: { pastBookingOnly?: boolean } = {},
+  admission: { pastBookingOnly?: boolean; authorize?: (client: DbClient) => Promise<void> } = {},
 ): Promise<TransitionResult> {
   await ensureSchema();
 
@@ -4665,7 +4665,7 @@ async function transitionAppointmentInTransaction(
   id: number,
   to: AppointmentStatus,
   who: TransitionActor,
-  admission: { pastBookingOnly?: boolean } = {},
+  admission: { pastBookingOnly?: boolean; authorize?: (client: DbClient) => Promise<void> } = {},
 ): Promise<TransitionResult> {
     /* القفل أوّلًا: `FOR UPDATE` يُسلسل المتنافسين على الصفّ نفسه، فالقراءة التالية
        تصف حالًا لا يتغيّر تحت أيدينا حتى نُنهي. وبه يُعرف الحال السابق بيقين —
@@ -4677,6 +4677,7 @@ async function transitionAppointmentInTransaction(
     if (!locked[0]) {
       return { ok: false, message: "الموعد غير موجود.", current: null };
     }
+    await admission.authorize?.(client);
     const from = locked[0].status as AppointmentStatus;
 
     if (!canTransition(from, to)) {
@@ -8003,13 +8004,14 @@ export async function closeBookedAppointment(
   id: number,
   status: "cancelled" | "no_show",
   who: TransitionActor = { actor: "الاستقبال" },
+  authorize?: (client: DbClient) => Promise<void>,
 ): Promise<boolean> {
   /* يمرّ من الطريق المحروس نفسه: الحارس كان هنا أصلًا، والجديد أنّ الانتقال صار
      يترك سطرًا في السجلّ. سجلٌّ فيه ثقوبٌ للمسارات الأكثر استعمالًا لا يُسأل. */
   const result = await transitionAppointment(id, status, {
     ...who,
     reason: who.reason ?? (status === "cancelled" ? "أُلغي من شاشة اليوم" : null),
-  });
+  }, { authorize });
   return result.ok;
 }
 

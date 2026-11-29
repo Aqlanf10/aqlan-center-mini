@@ -175,10 +175,86 @@ it("keeps the released doctor booking entry point for a first appointment on a k
   });
   const slot = { date: "2027-03-04", time: "10:00" };
   expect((await book({ ...slot, patientNumber: patient.patient_number })).status).toBe(403);
-  expect((await book({ ...slot, patientId: patient.id, doctorId: 0 })).status).toBe(201);
-  expect((await fixture.source.query("SELECT doctor_id FROM appointments WHERE patient_id=$1", [patient.id])).rows).toEqual([
+  const fresh = (await fixture.source.query(
+    "INSERT INTO patients(patient_number,full_name) VALUES('SYN-INTAKE-KNOWN-ID','Synthetic known file') RETURNING id"
+  )).rows[0];
+  expect((await book({ ...slot, date: "2027-03-07", patientId: fresh.id, doctorId: 0 })).status).toBe(201);
+  await fixture.source.query("INSERT INTO appointments(patient_id,scheduled_date,scheduled_time,duration_minutes) VALUES($1,$2,'12:00',20)", [patient.id, slot.date]);
+  const proposal = { ...slot, patientId: patient.id, doctorId: 0 };
+  const warning = await book(proposal);
+  expect(warning.status).toBe(409);
+  const minimal = await warning.json();
+  expect(Object.keys(minimal).sort()).toEqual(["confirmationToken", "kind", "restricted"]);
+  const wrongTime = await book({ ...proposal, time: "11:00", nearbyAppointmentConfirmation: minimal.confirmationToken });
+  expect(wrongTime.status).toBe(409);
+  const booked = await book({ ...proposal, nearbyAppointmentConfirmation: minimal.confirmationToken });
+  expect(booked.status).toBe(201);
+  expect(Object.keys(await booked.json()).sort()).toEqual(["date", "id", "time"]);
+  expect((await fixture.source.query("SELECT doctor_id FROM appointments WHERE patient_id=$1 AND doctor_id IS NOT NULL", [patient.id])).rows).toEqual([
     { doctor_id: doctorParty.id },
   ]);
+});
+
+it("moves or cancels one ordinary appointment by exact file and current slot under independent grants", async () => {
+  const { PATCH } = await import("../../app/api/appointments/[id]/route");
+  const date = "2027-03-08";
+  const patientNumber = "SYN-DESK-MOVE";
+  const { rows: [patient] } = await fixture.source.query(
+    "INSERT INTO patients(patient_number,full_name) VALUES ($1,'Synthetic desk move') RETURNING id", [patientNumber]);
+  const insert = async (day: string, time: string) => (await fixture.source.query(
+    "INSERT INTO appointments(patient_id,scheduled_date,scheduled_time,duration_minutes) VALUES($1,$2,$3,20) RETURNING id",
+    [patient.id, day, time])).rows[0].id;
+  const id = await insert(date, "10:00");
+  const write = (body: Record<string, unknown>, desk = true) => PATCH(new Request("http://fixture.local/api/appointments/" + id + (desk ? "?view=scheduling" : ""), {
+    method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+  }), { params: Promise.resolve({ id: String(id) }) });
+  const cancellation = { action: "cancel", patientNumber, fromDate: date, fromTime: "10:00", reason: "Synthetic cancellation" };
+  const move = { ...cancellation, action: "reschedule", date, time: "11:00" };
+  sign(cashier);
+  expect((await write(move)).status).toBe(403);
+  await edit(cashier.userId, { "appointments.reschedule": true });
+  expect((await write(cancellation)).status).toBe(403);
+  expect((await write({ ...move, patientNumber: "SYN-WRONG-FILE" })).status).toBe(404);
+  expect((await write({ ...move, doctorId: 12 })).status).toBe(400);
+  expect((await write({ ...move, overrideReason: "unauthorized" })).status).toBe(400);
+  await insert("2027-03-09", "09:00");
+  const warning = await write(move);
+  const minimal = await warning.json();
+  expect(warning.status, JSON.stringify(minimal)).toBe(409);
+  expect(Object.keys(minimal).sort()).toEqual(["confirmationToken", "kind", "restricted"]);
+  const accepted = { ...move, nearbyAppointmentConfirmation: minimal.confirmationToken };
+  await fixture.source.query(`CREATE FUNCTION fail_staff_move_audit() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN RAISE EXCEPTION 'synthetic move audit refusal'; END $$;
+    CREATE TRIGGER staff_move_audit_failure BEFORE INSERT ON audit_log FOR EACH ROW
+    WHEN (NEW.action='appointment.reschedule') EXECUTE FUNCTION fail_staff_move_audit()`);
+  try {
+    expect((await write(accepted)).status).toBe(503);
+    expect((await fixture.source.query("SELECT to_char(scheduled_time,'HH24:MI') t FROM appointments WHERE id=$1", [id])).rows[0].t).toBe("10:00");
+  } finally {
+    await fixture.source.query("DROP TRIGGER staff_move_audit_failure ON audit_log; DROP FUNCTION fail_staff_move_audit()");
+  }
+
+  const moved = await write(accepted);
+  expect(moved.status).toBe(200);
+  expect(await moved.json()).toEqual({ ok: true });
+  expect((await write(accepted)).status).toBe(409);
+  await edit(cashier.userId, { "appointments.reschedule": false, "appointments.cancel": true });
+  expect((await write({ ...move, fromTime: "11:00", time: "12:00" })).status).toBe(403);
+  expect((await write(cancellation)).status).toBe(409);
+  expect((await write({ ...cancellation, action: "no_show" })).status).toBe(400);
+  await edit(assistant.userId, { "appointments.cancel": true });
+  sign(assistant);
+  expect((await write({ ...cancellation, fromTime: "11:00" })).status).toBe(404);
+  sign(cashier);
+  const attached = (await fixture.source.query(
+    "INSERT INTO visits(patient_id,patient_name,status,appointment_id) VALUES($1,'Synthetic linked visit','waiting',$2) RETURNING id", [patient.id,id])).rows[0];
+  expect((await write({ ...cancellation, fromTime: "11:00" })).status).toBe(404);
+  await fixture.source.query("DELETE FROM visits WHERE id=$1", [attached.id]);
+  const cancelled = await write({ ...cancellation, fromTime: "11:00" });
+  expect(cancelled.status).toBe(200);
+  expect(await cancelled.json()).toEqual({ ok: true });
+  expect((await write({ ...cancellation, fromTime: "11:00" })).status).toBe(409);
+  expect((await fixture.source.query("SELECT count(*)::int AS n FROM appointment_status_log WHERE appointment_id=$1 AND to_status='cancelled'", [id])).rows[0].n).toBe(1);
 });
 
 it("keeps legacy startup linking for untouched doctors and protects reviewed identities, renames and role changes", async () => {

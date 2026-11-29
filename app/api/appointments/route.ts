@@ -118,7 +118,8 @@ export async function POST(request: Request) {
     if (!Number.isSafeInteger(patientId) || patientId <= 0) {
       return NextResponse.json({ message: "اختر المريض أولًا." }, { status: 400 });
     }
-    if (standard && !await canAccessPatient(session, patientId)) {
+    const nativeKnownPatientBooking = session.role === "doctor" && !fileNumber && !orthoReturn;
+    if (standard && !nativeKnownPatientBooking && !await canAccessPatient(session, patientId)) {
       return NextResponse.json({ message: "غير مصرّح بحجز موعد لهذا المريض." }, { status: 403 });
     }
     const actor = await findUserByUsername(session.username).catch(() => null);
@@ -143,12 +144,13 @@ export async function POST(request: Request) {
       role: session.role,
       doctorPartyId: actor?.partyId ?? (typeof session.partyId === "number" ? session.partyId : null),
       canOverrideCapacity: standard && actor?.permissions?.canOverrideCapacity === true,
+      nativeKnownPatientBooking,
       authorizeCreate: primaryBookingGuard(session,patientId,actor?.partyId ?? null, fileNumber ? String(source.patientNumber).trim() : undefined),
       channel: "ui",
     }, orthoReturn ? (client, patientId) => canBookOrthoAdjustmentReturn(session, patientId, client) : undefined);
 
     if (!result.ok) {
-      if (!standard && result.status === 409) {
+      if (result.status === 409 && (!standard || result.restrictedPatient)) {
         const { kind, confirmationToken } = result.conflict;
         if (kind === "nearby_patient_appointments") {
           return NextResponse.json({ kind, confirmationToken, restricted: true }, { status: 409 });
@@ -159,7 +161,7 @@ export async function POST(request: Request) {
         ? NextResponse.json(result.conflict, { status: 409 })
         : NextResponse.json({ message: result.message, ...(result.code ? { code: result.code } : {}) }, { status: result.status });
     }
-    if (!standard) return NextResponse.json({id:result.appointment.id,date:source.date,time:source.time},{status:201});
+    if (!standard || result.restrictedPatient) return NextResponse.json({id:result.appointment.id,date:source.date,time:source.time},{status:201});
     /* تنبيهٌ لا خطأ: الموعد حُجز، والاستقبال تُخبَر لتتأكّد قبل أن تَعِد المريض. */
     return NextResponse.json(
       result.warning ? { ...result.appointment, warning: result.warning } : result.appointment,

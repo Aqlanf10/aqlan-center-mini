@@ -1,3 +1,8 @@
+import { appointmentChangeGuard } from "@/lib/staff-appointment-change";
+import { StaffAccessError } from "@/lib/staff-access-error";
+import { staffActionVisible } from "@/lib/staff-access-types";
+import { usualIntakeRole } from "@/lib/staff-intake-authority";
+import { changeDeskAppointment } from "@/lib/staff-appointment-route";
 import { admitBookedAppointment } from "@/lib/staff-clinic-operations";
 import { ClinicActionDenied, clinicDenied } from "@/lib/staff-clinic-authority";
 import { NextResponse } from "next/server";
@@ -60,6 +65,12 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
     return NextResponse.json({ message: "رقم الموعد غير صالح." }, { status: 400 });
   }
 
+  const query = new URL(request.url).searchParams;
+  if (query.getAll("view").includes("scheduling")) {
+    if (query.size !== 1 || !/^[1-9]\d*$/.test(rawId) || id > 2147483647) return NextResponse.json({ message: "طلب غير صالح." }, { status: 400 });
+    return changeDeskAppointment(request, session, id);
+  }
+
   /* حارسُ المورد قبل الجسد: «هل معك جلسة؟» لا تكفي — والسؤال «هل هذا المريض لك؟».
      ورقمُ المريض يُحسم من الموعد في الجدول لا ممّا يرسله الطلب. */
   const allowed = await authorizeAppointment(session, id);
@@ -97,12 +108,15 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
       if (!ok) return NextResponse.json({ message: STALE_MANUAL_REMINDER_MESSAGE }, { status: 409 });
       return NextResponse.json({ ok: true });
     }
+    if ((action === "cancel" || action === "reschedule") && !staffActionVisible(session,
+      action === "cancel" ? "appointments.cancel" : "appointments.reschedule", usualIntakeRole(session.role))) return clinicDenied();
     if (action === "cancel" || action === "no_show") {
       /* الحارس في الجملة لا قبلها: الشاشة لا تعرض الزرّين إلا على المحجوز، وجهازان
          يضغطان معًا — «وصل» و«لم يحضر» — كان أحدهما يمحو الآخر بلا أثر. */
       const closed = await closeBookedAppointment(
         id, action === "cancel" ? "cancelled" : "no_show",
         { actor: session.username, actorRole: session.role, reason: bodyReason },
+        action === "cancel" ? appointmentChangeGuard(session, id, "appointments.cancel") : undefined,
       );
       if (!closed) {
         return NextResponse.json(
@@ -139,7 +153,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
         /* صلاحيةُ التجاوز من المستخدم في الخادم لا من الطلب. */
         canOverrideCapacity: user?.permissions?.canOverrideCapacity === true,
         channel: "ui",
-      });
+      }, appointmentChangeGuard(session, id, "appointments.reschedule"));
 
       if (result.ok) {
         return NextResponse.json({
@@ -172,6 +186,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
     }
     return NextResponse.json({ message: "إجراء غير معروف." }, { status: 400 });
   } catch (error) {
+    if (error instanceof StaffAccessError) return NextResponse.json({ message: error.message }, { status: error.status });
     if (error instanceof ClinicActionDenied) return clinicDenied();
     return NextResponse.json({ message: "تعذّر تنفيذ الإجراء. أعد المحاولة." }, { status: 500 });
   }
