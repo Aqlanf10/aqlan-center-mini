@@ -49,7 +49,7 @@ These are the individual control keys. “Patient projection” means `GET /api/
 | `appointments.referrals.schedule` | `/staff/referrals` | POST /api/referrals/[id]/transition, match the receiving clinician and patient appointment | 200 / 201 |
 | `appointments.referrals.close` | `/staff/referrals` | PATCH /api/referrals/[id], close the scoped external referral | 200 / 201 |
 | `clinical.referrals.view` | `/patients` | GET /api/patients/[id]/referrals for the admitted clinician | 200 / 201 |
-| `clinical.referrals.issue` | `/patients` | POST /api/referrals with a linked clinician | 200 / 201 |
+| `clinical.referrals.issue` | `/patients` | POST /api/patients/[id]/referrals with a linked clinician | 200 / 201 |
 | `clinical.referrals.transition` | `/patients` | POST /api/referrals/[id]/transition, enforce source and receiving clinician by step | 200 / 201 |
 | `clinical.referrals.print` | `/patients` | GET /print/referral/[id], limit to scoped letter and visible alert | 200 / 201 |
 | `clinical.chart.view` | `/staff-clinic` | GET /api/patients/[id]/chart and patient projection, view=chart | 200 |
