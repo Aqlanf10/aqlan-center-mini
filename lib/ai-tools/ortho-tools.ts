@@ -106,6 +106,11 @@ export async function getCephalometricSummary(
   params: { patientId: number },
   context: AiToolContext,
 ): Promise<ToolExecutionResult> {
+  // Match the clinical Ceph routes even if invoked outside the central registry.
+  const role = context.role || context.userRole;
+  if (role !== "admin" && role !== "doctor") {
+    return { success: false, textSummary: "🔒 ليس لديك صلاحية للوصول إلى التحليل السيفالومتري." };
+  }
   const patientId = Number(params.patientId);
   if (!patientId || patientId <= 0) {
     return { success: false, textSummary: "رقم المريض غير صالح." };
@@ -114,12 +119,12 @@ export async function getCephalometricSummary(
   const session: SessionPayload = {
     userId: context.userId ?? 1,
     username: context.username || "anonymous",
-    role: (context.role || context.userRole || "doctor") as string,
+    role,
     expiresAt: Date.now() + 3600_000,
     partyId: context.doctorPartyId ?? undefined,
   };
 
-  const allowed = await canAccessPatient(session, patientId);
+  const allowed = await canAccessPatient(session, patientId, "canViewXrays");
   if (!allowed) {
     return {
       success: false,
