@@ -78,6 +78,25 @@ describe("Ceph AI tool direct invocation privacy", () => {
     expect(mocks.analyses).not.toHaveBeenCalled();
     expect(result.data).toBeUndefined();
   });
+  it.each([0, -1, 1.5, Infinity, Number.MAX_SAFE_INTEGER + 1])("rejects invalid patient ID %s before lookup", async (patientId) => {
+    const result = await getCephalometricSummary({ patientId }, ctx);
+    expect(result.success).toBe(false);
+    expect(mocks.user).not.toHaveBeenCalled();
+    expect(mocks.access).not.toHaveBeenCalled();
+    expect(mocks.analyses).not.toHaveBeenCalled();
+  });
+  it("returns only the requested summary, never the full clinical study", async () => {
+    mocks.analyses.mockResolvedValue([{
+      status: "completed", phase: "synthetic",
+      findings: { anb: 4, fma: 25, wits: 2, privateMeasurement: 123 },
+      imageUrl: "synthetic-private-image", landmarks: [{ x: 1, y: 2 }],
+      notes: "synthetic-private-note", futurePrivateField: "synthetic-private-field",
+    }]);
+    const result = await getCephalometricSummary({ patientId: 123 }, ctx);
+    expect(result.success).toBe(true);
+    expect(result.data).toEqual({ status: "completed", phase: "synthetic", findings: { anb: 4, fma: 25, wits: 2 } });
+    expect(JSON.stringify(result)).not.toContain("synthetic-private");
+  });
   it.each(["admin", "doctor"] as const)("permits scoped %s after the current guard passes", async (role) => {
     mocks.user.mockResolvedValue({ id: 11, role, isActive: true, partyId: 5 });
     const result = await getCephalometricSummary({ patientId: 123 }, { ...ctx, role });
