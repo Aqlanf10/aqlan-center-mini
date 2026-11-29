@@ -172,3 +172,19 @@ it("restores a pending (uncalled) counter and issues exactly that number next, t
   const all = await numbersIn(names.pending);
   expect(new Set(all).size).toBe(all.length);
 });
+
+it("an older cursor cannot lower the current target or reissue its consumed number", async () => {
+  await useDatabase(names.source);
+  const { patientNumberBackupSql } = await import("../../lib/patient-number-backup-sql");
+  await create("Synthetic archived target position");
+  const older = await sequenceState();
+  const issued = await create("Synthetic target beyond old archive");
+  const current = await sequenceState();
+  await db.getPool().query(patientNumberBackupSql(older.last_value, older.is_called));
+  expect(await sequenceState()).toEqual(current);
+  // A pending point at the same numeric value is older than an already consumed point.
+  await db.getPool().query(patientNumberBackupSql(current.last_value, false));
+  expect(await sequenceState()).toEqual(current);
+  const next = await create("Synthetic next after replay");
+  expect(value(next)).toBe(value(issued) + 1);
+});
