@@ -88,10 +88,8 @@ export async function searchPatient(
         // silently choose the exact-cased row or another scoped row when the
         // lookup itself returns conflicting patient identities.
         if (new Set(matches.map(m => m.id)).size > 1) {
-          return {
-            success: false,
-            textSummary: "تعذر تحديد ملف واحد مطابق. تحقق من رقم الملف عبر إدارة الأرشيف.",
-          };
+          // Use the same non-enumerating denial as missing/denied lookups.
+          matches = [];
         }
       }
     }
