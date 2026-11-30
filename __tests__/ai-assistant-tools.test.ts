@@ -140,6 +140,16 @@ describe("Aqlan AI Assistant - Tool Registry & Execution", () => {
       expect(res.cards).toBeUndefined();
     });
 
+    it("does not claim successful live statistics when the database is offline", async () => {
+      const res = await executeAiTool("get_clinic_statistics", {}, adminContext);
+      expect(res.success).toBe(false);
+      expect(res.message).toContain("غير متصلة");
+      expect(res.data).toBeUndefined();
+      expect(res.cards).toBeUndefined();
+      expect(res.actions).toBeUndefined();
+      expect(financeMocks.user).not.toHaveBeenCalled();
+    });
+
     it("returns friendly offline notice for inventory", async () => {
       const res = await executeAiTool("get_inventory_summary", {}, adminContext);
       expect(res.success).toBe(true);

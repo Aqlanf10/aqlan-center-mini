@@ -114,17 +114,9 @@ ${items.join("\n")}
  */
 export async function getClinicStatistics(context: AiToolContext): Promise<ToolExecutionResult> {
   if (!context.isDbConnected) {
-    return {
-      success: true,
-      textSummary: `📊 **إحصائيات مركز د. عقلان:**
-• المنطقة الزمنية: \`${CLINIC_TIME_ZONE}\`
-• العملة الأساسية: \`${CLINIC_BASE_CURRENCY}\` (ريال يمني)
-⚠️ خدمة قاعدة البيانات غير متصلة في هذا الوضع لعرض الأرقام التراكمية الحية.`,
-      cards: [
-        { title: "المنطقة الزمنية", value: CLINIC_TIME_ZONE, tone: "info" },
-        { title: "العملة الأساسية", value: CLINIC_BASE_CURRENCY, tone: "info" },
-      ],
-    };
+    // Live totals are unavailable; static clinic metadata is not evidence of
+    // a successful statistics query.
+    return { success: false, textSummary: "قاعدة البيانات غير متصلة؛ إحصائيات المركز الحية غير متاحة الآن." };
   }
 
   try {
