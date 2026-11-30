@@ -1,4 +1,4 @@
-import { maxNumberForPatientPrefix, PATIENT_NUMBER_MAX, PATIENT_PREFIX_PATTERN, planPatientNumbering, type PrefixSnapshot, type NumberingPlan } from "../patient-numbering-policy";
+import { maxNumberForPatientPrefix, PATIENT_PREFIX_PATTERN, planPatientNumbering, type PrefixSnapshot, type NumberingPlan } from "../patient-numbering-policy";
 
 /**
  * Pure recovery planning only. NOT an allocation fence or an authorization
@@ -18,8 +18,8 @@ export interface IndependentNumberingWatermark extends RestoreNumberingBinding {
 }
 const identifier = (v: unknown): v is string =>
   typeof v === "string" && /^[A-Za-z0-9_-]{16,128}$/.test(v);
-const bounded = (v: unknown): v is bigint =>
-  typeof v === "bigint" && v >= 0n && v <= PATIENT_NUMBER_MAX;
+const bounded = (v: unknown, max: bigint): v is bigint =>
+  typeof v === "bigint" && v >= 0n && v <= max;
 
 export function planRestoredNumberingFloor(
   archive: PrefixSnapshot,
@@ -32,9 +32,12 @@ export function planRestoredNumberingFloor(
     || witness.prefix !== archive.prefix || typeof archive.prefix !== "string" || !PATIENT_PREFIX_PATTERN.test(archive.prefix)) {
     return { ok: false, reason: "watermark-binding-mismatch" };
   }
-  if (!bounded(witness.reservedThrough) || !bounded(archive.allocatedThrough)
-    || !bounded(archive.historicalThrough)
-    || (archive.pendingNext !== null && (!bounded(archive.pendingNext) || archive.pendingNext === 0n))) {
+  // A longer prefix has a smaller numeric range. Reject corrupt evidence
+  // rather than treating it as an ordinary exhausted counter or a stale plan.
+  const max = maxNumberForPatientPrefix(archive.prefix);
+  if (!bounded(witness.reservedThrough, max) || !bounded(archive.allocatedThrough, max)
+    || !bounded(archive.historicalThrough, max)
+    || (archive.pendingNext !== null && (!bounded(archive.pendingNext, max) || archive.pendingNext === 0n))) {
     return { ok: false, reason: "invalid-snapshot" };
   }
   // Runtime evidence can cross a database/serialization boundary. A truthy
@@ -51,7 +54,7 @@ export function planRestoredNumberingFloor(
     || witness.reservedThrough < archive.historicalThrough) {
     return { ok: false, reason: "watermark-behind-archive" };
   }
-  if (witness.reservedThrough >= maxNumberForPatientPrefix(archive.prefix)) {
+  if (witness.reservedThrough === max) {
     return { ok: false, reason: "numbering-exhausted" };
   }
   let next = witness.reservedThrough + 1n;
