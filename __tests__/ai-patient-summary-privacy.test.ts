@@ -54,6 +54,22 @@ describe("AI patient summary minimizes scoped data", () => {
     expect(result.textSummary).not.toContain("المفوتر");
     expect(result.actions?.some(a => a.actionType === "print")).toBe(false);
   });
+  it.each(["SAR", "USD"] as const)("warns reception about outstanding %s even when YER is settled", async (currency) => {
+    mocks.ledger.mockResolvedValue({
+      invoices: [{ id: 1, totalMinor: 12500, discountMinor: 0, status: "issued", baseCurrency: currency }],
+      payments: [], openings: [],
+    });
+    const result = await getPatientSummary({ patientId: 123 }, ctx);
+    expect(result.success).toBe(true);
+    expect(result.cards?.find(card => card.title === "الحساب الحالي")?.tone).toBe("warn");
+    expect(result.data.balanceText).toContain("على المريض");
+    expect(result.data.balance).toBeUndefined();
+  });
+  it("keeps the balance card positive when there is genuinely no outstanding debt", async () => {
+    const result = await getPatientSummary({ patientId: 123 }, ctx);
+    expect(result.success).toBe(true);
+    expect(result.cards?.find(card => card.title === "الحساب الحالي")?.tone).toBe("good");
+  });
   it("does not read or return finances for a doctor without the live permission", async () => {
     mocks.user.mockResolvedValue({ id: 11, role: "doctor", isActive: true, partyId: 5 });
     mocks.access.mockImplementation(async (_session, _id, permission) => !permission);
