@@ -60,7 +60,13 @@ export async function getServicePrices(
   }
 
   if (filtered.length === 0) {
-    filtered = services.slice(0, 15);
+    return {
+      success: true,
+      textSummary: `لا توجد خدمات مطابقة للبحث في دليل الأسعار.${priceList.source === "starter" ? "\n\n" + STARTER_CATALOG_NOTE : ""}`,
+      cards: [{ title: "الخدمات المطابقة", value: "0", tone: "calm" }],
+      table: { headers: ["الخدمة", "التصنيف", "السعر المعتمد"], rows: [], caption: "لا توجد نتائج مطابقة" },
+      data: [],
+    };
   }
 
   const items = filtered.slice(0, 15).map((s) => {
