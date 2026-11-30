@@ -33,14 +33,7 @@ export async function searchPatient(
   }
 
   if (!context.isDbConnected) {
-    const text = `🔍 **استعلام عن المريض «${term}»:**\n⚠️ خدمة قاعدة البيانات غير متصلة في هذا الوضع التجريبي. عند التشغيل الحي بالعيادة، ستظهر البيانات المسموح بها بحسب صلاحيات المستخدم.`;
-    return {
-      success: true,
-      textSummary: text,
-      message: text,
-      cards: [{ title: "المريض المطلوب", value: term, tone: "info" }],
-      warnings: ["خدمة قاعدة البيانات غير متصلة في هذا الوضع التجريبي"],
-    };
+    return { success: false, textSummary: "قاعدة البيانات غير متصلة؛ البحث عن المرضى غير متاح الآن." };
   }
 
   try {
@@ -137,6 +130,10 @@ export async function getPatientSummary(
     return { success: false, textSummary: "رقم المريض غير صالح." };
   }
 
+  if (!context.isDbConnected) {
+    return { success: false, textSummary: "قاعدة البيانات غير متصلة؛ ملف المريض غير متاح الآن." };
+  }
+
   const role = context.role ?? context.userRole;
   const { userId, username } = context;
   if (!role || (context.role && context.userRole && context.role !== context.userRole) ||
@@ -169,14 +166,6 @@ export async function getPatientSummary(
   const canSeeClinical = role === "admin" || role === "doctor";
   const canSeePlans = role === "admin" ||
     (role === "doctor" && await canAccessPatient(session, patientId, "canViewPlans").catch(() => false));
-
-  if (!context.isDbConnected) {
-    return {
-      success: true,
-      textSummary: `👤 **ملف المريض #${patientId}:**\n⚠️ خدمة قاعدة البيانات غير متصلة في هذا الوضع.`,
-      patientIdAccessed: patientId,
-    };
-  }
 
   try {
     // Bind the loaded file to the authorized identity before reading finances
