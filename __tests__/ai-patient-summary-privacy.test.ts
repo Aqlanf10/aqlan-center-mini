@@ -132,6 +132,36 @@ describe("AI patient search respects live scope and minimizes matches", () => {
     expect(mocks.file).not.toHaveBeenCalled();
     expect(mocks.ledger).not.toHaveBeenCalled();
   });
+  it("does not substitute a different accessible patient for a denied short numeric ID", async () => {
+    mocks.user.mockResolvedValue({ id: 11, role: "doctor", isActive: true, partyId: 5, permissions: { canViewAllPatients: false } });
+    mocks.access.mockImplementation(async (_session, id) => id === 123);
+    mocks.search.mockResolvedValue([patient]);
+    const result = await searchPatient({ term: "00124" }, { ...ctx, role: "doctor" });
+    expect(result.success).toBe(false);
+    expect(result.textSummary).toContain("ليس لديك صلاحية");
+    expect(result.data).toBeUndefined();
+    expect(result.patientIdAccessed).toBeUndefined();
+    expect(mocks.search).not.toHaveBeenCalled();
+    expect(mocks.file).not.toHaveBeenCalled();
+    expect(mocks.ledger).not.toHaveBeenCalled();
+  });
+  it("does not substitute a fuzzy match when an allowed numeric ID has no file", async () => {
+    mocks.file.mockResolvedValue(null);
+    mocks.search.mockResolvedValue([patient]);
+    const result = await searchPatient({ term: "00999" }, ctx);
+    expect(result.success).toBe(false);
+    expect(result.textSummary).toContain("ليس لديك صلاحية");
+    expect(result.data).toBeUndefined();
+    expect(mocks.search).not.toHaveBeenCalled();
+    expect(mocks.ledger).not.toHaveBeenCalled();
+  });
+  it("preserves exact allowed numeric ID lookup", async () => {
+    const result = await searchPatient({ term: "00123" }, ctx);
+    expect(result.success).toBe(true);
+    expect(result.patientIdAccessed).toBe(123);
+    expect(mocks.search).not.toHaveBeenCalled();
+    expect(mocks.file).toHaveBeenCalledWith(123);
+  });
   it("rejects stale identity before any patient query", async () => {
     mocks.user.mockResolvedValue({ id: 99, role: "reception", isActive: true });
     expect((await searchPatient({ term: "123" }, ctx)).success).toBe(false);

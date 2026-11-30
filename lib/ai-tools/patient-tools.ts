@@ -69,22 +69,23 @@ export async function searchPatient(
     const allowed = (id: number) => canAccessPatient(session, id).catch(() => false);
     let matches: PatientSummary[] = [];
 
-    // Legacy numeric ID shortcut must authorize before loading a full file.
-    if (/^\d+$/.test(term) && Number(term) > 0 && Number(term) < 100000 &&
-        await allowed(Number(term))) {
-      const file = await getPatientFile(Number(term)).catch(() => null);
-      if (file && file.patient.id === Number(term)) {
-        matches = [{
-          id: file.patient.id,
-          patientNumber: file.patient.patientNumber,
-          fullName: file.patient.fullName,
-          phone: file.patient.phone,
-          medicalAlert: file.patient.medicalAlert,
-        }];
+    // Legacy short numeric identifiers denote internal patient IDs, not fuzzy
+    // search terms. Never substitute another patient's card if an exact ID
+    // is absent or denied (e.g. an unrelated phone/file contains its digits).
+    if (/^\d+$/.test(term) && Number(term) > 0 && Number(term) < 100000) {
+      if (await allowed(Number(term))) {
+        const file = await getPatientFile(Number(term)).catch(() => null);
+        if (file && file.patient.id === Number(term)) {
+          matches = [{
+            id: file.patient.id,
+            patientNumber: file.patient.patientNumber,
+            fullName: file.patient.fullName,
+            phone: file.patient.phone,
+            medicalAlert: file.patient.medicalAlert,
+          }];
+        }
       }
-    }
-
-    if (matches.length === 0) {
+    } else {
       matches = await searchPatients(term, 8, doctorScopeId ?? null);
     }
     // Enforce patient-level access even if a search implementation returns extra rows.
