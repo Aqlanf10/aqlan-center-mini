@@ -27,6 +27,18 @@ describe("restore numbering floor (planning only, no storage or cutover)", () =>
     expect(planRestoredNumberingFloor({ ...archive, allocatedThrough: 42n, historicalThrough: 42n, pendingNext: 7000n },
       binding, { ...witness, reservedThrough: 42n })).toMatchObject({ ok: true, preview: "P-07000" });
   });
+  it.each([null, undefined, 7, "invalid"])("rejects malformed archive %s without throwing", value => {
+    expect(planRestoredNumberingFloor(value as unknown as PrefixSnapshot, binding, witness))
+      .toEqual({ ok: false, reason: "invalid-snapshot" });
+  });
+  it.each([null, undefined, 7, "invalid"])("rejects malformed expected binding %s without throwing", value => {
+    expect(planRestoredNumberingFloor(archive, value as unknown as typeof binding, witness))
+      .toEqual({ ok: false, reason: "watermark-binding-mismatch" });
+  });
+  it("rejects primitive independent evidence", () => {
+    expect(planRestoredNumberingFloor(archive, binding, "invalid" as unknown as IndependentNumberingWatermark))
+      .toEqual({ ok: false, reason: "watermark-binding-mismatch" });
+  });
   it("does not accept missing evidence", () => {
     expect(planRestoredNumberingFloor(archive, binding, null))
       .toEqual({ ok: false, reason: "independent-watermark-unavailable" });
