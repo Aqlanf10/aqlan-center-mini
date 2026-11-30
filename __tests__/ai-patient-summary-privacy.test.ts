@@ -175,6 +175,35 @@ describe("AI patient search respects live scope and minimizes matches", () => {
     expect(result.patientIdAccessed).toBe(123);
     expect(mocks.file).toHaveBeenCalledWith(123);
   });
+  it("does not substitute another patient when the complete archive number is absent", async () => {
+    mocks.search.mockResolvedValue([another]);
+    const result = await searchPatient({ term: "P-07000" }, ctx);
+    expect(result.success).toBe(false);
+    expect(result.data).toBeUndefined();
+    expect(mocks.file).not.toHaveBeenCalled();
+    expect(mocks.ledger).not.toHaveBeenCalled();
+  });
+  it("does not substitute an accessible patient when the exact archive number is denied", async () => {
+    mocks.search.mockResolvedValue([patient, another]);
+    mocks.access.mockImplementation(async (_session, id) => id === 124);
+    const result = await searchPatient({ term: "P-07000" }, ctx);
+    expect(result.success).toBe(false);
+    expect(result.data).toBeUndefined();
+    expect(mocks.file).not.toHaveBeenCalled();
+    expect(mocks.ledger).not.toHaveBeenCalled();
+  });
+  it("accepts a lowercase full file prefix without substituting another patient", async () => {
+    mocks.search.mockResolvedValue([another, patient]);
+    const result = await searchPatient({ term: "p-07000" }, ctx);
+    expect(result.success).toBe(true);
+    expect(result.patientIdAccessed).toBe(123);
+  });
+  it("applies the same exact archive rule to the configurable BRW prefix", async () => {
+    mocks.search.mockResolvedValue([another]);
+    const result = await searchPatient({ term: "BRW-07429" }, ctx);
+    expect(result.success).toBe(false);
+    expect(mocks.file).not.toHaveBeenCalled();
+  });
   it("does not return internal database errors to the caller", async () => {
     mocks.search.mockRejectedValue(new Error("synthetic-private-sql"));
     const result = await searchPatient({ term: "Synthetic" }, ctx);
