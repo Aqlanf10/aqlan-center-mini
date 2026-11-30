@@ -21,7 +21,9 @@ const operations = [
   ["GET", GET], ["PATCH", PATCH], ["DELETE", DELETE],
   ["POST", complete], ["POST", duplicate],
 ] as const;
-function invoke(method: string, handler: typeof GET) {
+type CephRouteHandler = (request: Request, context: { params: Promise<{ id: string }> }) => Promise<Response>;
+
+function invoke(method: string, handler: CephRouteHandler) {
   return handler(new Request("http://localhost/api/ceph/42", {
     method, ...(method === "GET" ? {} : { headers: { "Content-Type": "application/json" }, body: "{}" }),
   }), { params: Promise.resolve({ id: "42" }) });
