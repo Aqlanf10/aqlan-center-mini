@@ -234,6 +234,14 @@ export async function applyPatientScoping(
           },
         };
       }
+      // Never silently replace a patient already selected by the caller or by
+      // an earlier resource: a conflicting reference must not retarget an action.
+      if (sanitized.patientId != null && Number(sanitized.patientId) !== patientId) {
+        return {
+          sanitizedParams: sanitized,
+          refusal: { success: false, textSummary: DENIED_TEXT },
+        };
+      }
       sanitized.patientId = patientId;
       if (!sanitized.patientName) {
         const patient = await getPatient(patientId).catch(() => null);
