@@ -13,39 +13,24 @@ import type { AiToolContext, ToolExecutionResult, KpiCard, StructuredTable, Acti
  */
 export async function getDoctors(context: AiToolContext): Promise<ToolExecutionResult> {
   if (!context.isDbConnected) {
-    return {
-      success: true,
-      textSummary: `👨‍⚕️ **كادر أطباء مركز د. عقلان:**\n• **د. عقلان** (استشاري طب وجراحة وتقويم الأسنان)\n*(المركز مجهز بأحدث تجهيزات طب الأسنان الرقمية).*`,
-      cards: [{ title: "الكادر الطبي", value: "جاهز", tone: "good" }],
-    };
+    return { success: false, textSummary: "قاعدة البيانات غير متصلة؛ دليل الأطباء غير متاح الآن." };
   }
 
   try {
-    const doctors = await listParties("doctor").catch(() => []);
+    // The staff directory exposes names, not raw party records or contact data.
+    const doctors = (await listParties("doctor")).map(({ name }) => ({ name }));
     const cards: KpiCard[] = [
       { title: "إجمالي الأطباء المعتمدين", value: String(doctors.length), tone: "info" },
     ];
-
-    const listText = doctors.map(
-      (d, idx) => `${idx + 1}. **د. ${d.name}**${d.phone ? ` (هاتف: \`${d.phone}\`)` : ""}`,
-    ).join("\n");
-
-    const textSummary = `👨‍⚕️ **الكادر الطبي المعتمد في مركز د. عقلان لطب وتقويم الأسنان:**
-إجمالي الأطباء: **${doctors.length} أطباء**
-
-${listText}`;
-
+    const listText = doctors.map((d, idx) => `${idx + 1}. **د. ${d.name}**`).join("\n");
     return {
       success: true,
-      textSummary,
+      textSummary: `👨‍⚕️ **الكادر الطبي المعتمد في مركز د. عقلان لطب وتقويم الأسنان:**\nإجمالي الأطباء: **${doctors.length} أطباء**\n\n${listText}`,
       cards,
       data: doctors,
     };
-  } catch (err) {
-    return {
-      success: false,
-      textSummary: `تعذر جلب قائمة الأطباء: ${(err as Error).message}`,
-    };
+  } catch {
+    return { success: false, textSummary: "تعذر جلب قائمة الأطباء. أعد المحاولة لاحقًا." };
   }
 }
 
