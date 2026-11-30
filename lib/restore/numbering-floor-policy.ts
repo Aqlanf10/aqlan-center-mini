@@ -27,6 +27,14 @@ export function planRestoredNumberingFloor(
   witness: IndependentNumberingWatermark | null,
 ): NumberingPlan {
   if (!witness) return { ok: false, reason: "independent-watermark-unavailable" };
+  // Untrusted decoded recovery evidence can be absent or primitive at runtime.
+  // Keep the planner's typed denial contract instead of throwing on field access.
+  if (!archive || typeof archive !== "object") {
+    return { ok: false, reason: "invalid-snapshot" };
+  }
+  if (!expected || typeof expected !== "object" || typeof witness !== "object") {
+    return { ok: false, reason: "watermark-binding-mismatch" };
+  }
   if (!identifier(expected.lineage) || !identifier(expected.generation)
     || witness.lineage !== expected.lineage || witness.generation !== expected.generation
     || witness.prefix !== archive.prefix || typeof archive.prefix !== "string" || !PATIENT_PREFIX_PATTERN.test(archive.prefix)) {
