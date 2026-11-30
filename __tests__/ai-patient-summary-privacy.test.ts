@@ -116,6 +116,22 @@ describe("AI patient search respects live scope and minimizes matches", () => {
     expect(mocks.file).not.toHaveBeenCalled();
     expect(result.data).toBeUndefined();
   });
+  it("returns the same non-enumerating denial for inaccessible and absent numeric identifiers", async () => {
+    mocks.user.mockResolvedValue({ id: 11, role: "doctor", isActive: true, partyId: 5, permissions: { canViewAllPatients: false } });
+    mocks.access.mockResolvedValue(false);
+    const doctor = { ...ctx, role: "doctor" as const, canViewAllPatients: true };
+    mocks.search.mockResolvedValueOnce([patient]).mockResolvedValueOnce([]);
+    const denied = await searchPatient({ term: "00123" }, doctor);
+    const absent = await searchPatient({ term: "00999" }, doctor);
+    expect(denied.success).toBe(false);
+    expect(absent).toEqual(denied);
+    expect(denied.textSummary).toContain("ليس لديك صلاحية");
+    expect(JSON.stringify(denied)).not.toContain("00123");
+    expect(JSON.stringify(absent)).not.toContain("00999");
+    expect(denied.data).toBeUndefined();
+    expect(mocks.file).not.toHaveBeenCalled();
+    expect(mocks.ledger).not.toHaveBeenCalled();
+  });
   it("rejects stale identity before any patient query", async () => {
     mocks.user.mockResolvedValue({ id: 99, role: "reception", isActive: true });
     expect((await searchPatient({ term: "123" }, ctx)).success).toBe(false);
