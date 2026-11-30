@@ -27,6 +27,22 @@ describe("AI patient summary minimizes scoped data", () => {
     mocks.ledger.mockResolvedValue({ invoices: [], payments: [], openings: [] });
     mocks.plans.mockResolvedValue([]);
   });
+  it("fails closed offline without reading identities or echoing the requested patient ID", async () => {
+    const offline = { ...ctx, isDbConnected: false };
+    const first = await getPatientSummary({ patientId: 123 }, offline);
+    const second = await getPatientSummary({ patientId: 999 }, offline);
+    expect(first).toEqual(second);
+    expect(first.success).toBe(false);
+    expect(first.patientIdAccessed).toBeUndefined();
+    expect(first.data).toBeUndefined();
+    expect(first.actions).toBeUndefined();
+    expect(JSON.stringify(first)).not.toMatch(/123|999/);
+    expect(mocks.user).not.toHaveBeenCalled();
+    expect(mocks.access).not.toHaveBeenCalled();
+    expect(mocks.file).not.toHaveBeenCalled();
+    expect(mocks.ledger).not.toHaveBeenCalled();
+    expect(mocks.plans).not.toHaveBeenCalled();
+  });
   it("returns patient-level balance only to reception and never raw clinical data or a statement link", async () => {
     const result = await getPatientSummary({ patientId: 123 }, ctx);
     expect(result.success).toBe(true);
@@ -106,6 +122,21 @@ describe("AI patient search respects live scope and minimizes matches", () => {
     mocks.ledger.mockResolvedValue({ invoices: [], payments: [], openings: [] });
     mocks.plans.mockResolvedValue([]);
     mocks.search.mockResolvedValue([patient, another]);
+  });
+  it("fails closed offline without echoing a patient name, phone or file number", async () => {
+    const offline = { ...ctx, isDbConnected: false };
+    const first = await searchPatient({ term: "Synthetic private name" }, offline);
+    for (const term of ["P-07000", "777123456"]) {
+      expect(await searchPatient({ term }, offline)).toEqual(first);
+    }
+    expect(first.success).toBe(false);
+    expect(first.cards).toBeUndefined();
+    expect(first.data).toBeUndefined();
+    expect(JSON.stringify(first)).not.toContain("Synthetic private name");
+    expect(mocks.user).not.toHaveBeenCalled();
+    expect(mocks.search).not.toHaveBeenCalled();
+    expect(mocks.file).not.toHaveBeenCalled();
+    expect(mocks.ledger).not.toHaveBeenCalled();
   });
   it("projects identity only in multi-match results and never includes medical alerts or raw fields", async () => {
     const result = await searchPatient({ term: "Synthetic" }, ctx);
