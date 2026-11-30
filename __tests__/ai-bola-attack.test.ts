@@ -117,6 +117,33 @@ describe("Doctor A ← مريض الطبيب B: كل المسارات مغلقة
     expect(resolution.kind === "pinned" && resolution.patientId).toBe(42);
   });
 
+  it("rechecks each name-search hit when the context or query returns an overly broad scope", async () => {
+    mocks.searchPatients.mockResolvedValue([PATIENT_A, PATIENT_B]);
+    const resolution = await resolvePatientForTool({ patientName: "سالم عبدالله" }, { ...DOCTOR_A, canViewAllPatients: true });
+    expect(resolution).toEqual({ kind: "pinned", patientId: 42, patientName: PATIENT_A.fullName });
+    expect(JSON.stringify(resolution)).not.toContain("P-00077");
+  });
+
+  it("denies an unauthorized sole name-search result before pinning its identity", async () => {
+    mocks.searchPatients.mockResolvedValue([PATIENT_B]);
+    const resolution = await resolvePatientForTool({ patientName: "Synthetic query" }, DOCTOR_A);
+    expect(resolution).toEqual({ kind: "denied" });
+  });
+
+  it("never substitutes another patient for a complete archive number", async () => {
+    mocks.searchPatients.mockResolvedValue([PATIENT_A]);
+    const resolution = await resolvePatientForTool({ patientName: "P-00077" }, DOCTOR_A);
+    expect(resolution.kind).not.toBe("pinned");
+    mocks.searchPatients.mockResolvedValue([PATIENT_A, PATIENT_B]);
+    expect(await resolvePatientForTool({ patientName: "p-00042" }, DOCTOR_A))
+      .toEqual({ kind: "pinned", patientId: 42, patientName: PATIENT_A.fullName });
+  });
+
+  it("denies case-variant duplicate archive identities before selecting an accessible row", async () => {
+    mocks.searchPatients.mockResolvedValue([PATIENT_A, { ...PATIENT_B, patientNumber: "p-00042" }]);
+    expect(await resolvePatientForTool({ patientName: "P-00042" }, DOCTOR_A)).toEqual({ kind: "denied" });
+  });
+
   it("تثبيت المريض بعد الحلّ: المعاملات تحمل رقمًا دقيقًا لا اسمًا للبحث اللاحق", async () => {
     const policy = resolveToolPolicy("book_appointment")!;
     const scoping = await applyPatientScoping(policy, { patientName: "سالم عبدالله" }, DOCTOR_A);

@@ -81,7 +81,18 @@ export async function resolvePatientForTool(
   if (!name) return { kind: "notFound", message: "يرجى تحديد المريض بالاسم أو رقم الملف." };
 
   const scopeId = scopeIdFor(context);
-  const matches = await searchPatients(name, 5, scopeId).catch(() => []);
+  let matches = await searchPatients(name, 5, scopeId).catch(() => []);
+  // A complete archive number is an identity, not a fuzzy search hint.
+  if (/^[A-Za-z]{1,6}-[0-9]{5,18}$/.test(name) && name.length <= 20) {
+    matches = matches.filter(m => m.patientNumber.toUpperCase() === name.toUpperCase());
+    if (new Set(matches.map(m => m.id)).size > 1) return { kind: "denied" };
+  }
+  // Search scope is only a query optimization: verify every returned identity
+  // against the current patient access guard before pinning or listing names.
+  const access = await Promise.all(matches.map(m => canAccessPatient(session, m.id).catch(() => false)));
+  const authorized = matches.filter((_m, i) => access[i]);
+  if (matches.length > 0 && authorized.length === 0) return { kind: "denied" };
+  matches = authorized;
   if (matches.length === 0) {
     return {
       kind: "notFound",
