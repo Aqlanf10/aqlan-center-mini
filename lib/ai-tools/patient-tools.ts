@@ -94,9 +94,9 @@ export async function searchPatient(
     if (matches.length === 0) {
       return {
         success: false,
-        textSummary: `🔍 **استعلام عن مريض:** لم أجد أي مريض في النظام يطابق «${term}»${
-          context.role === "doctor" && !context.canViewAllPatients ? " ضمن الحالات المسندة إليك" : ""
-        }.\n- تأكد من صحة الاسم أو ابحث برقم الهاتف أو رقم الملف (P-001).`,
+        // Use one non-enumerating response for absent and inaccessible patients.
+        // Never echo the supplied identifier or consult stale caller grants here.
+        textSummary: "🔍 **استعلام عن مريض:** لم أجد أي مريض مطابق ضمن نطاق وصولك، أو ليس لديك صلاحية للوصول إليه.\n- تأكد من الاسم أو رقم الهاتف أو رقم الملف.",
       };
     }
 
