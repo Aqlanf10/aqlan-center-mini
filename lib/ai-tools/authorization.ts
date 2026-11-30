@@ -69,6 +69,8 @@ export async function resolvePatientForTool(
 ): Promise<PatientResolution> {
   const session = toSessionPayload(context);
 
+  const name = typeof params.patientName === "string" ? params.patientName.trim() : "";
+  const isArchiveNumber = /^[A-Za-z]{1,6}-[0-9]{5,18}$/.test(name) && name.length <= 20;
   const rawId = Number(params.patientId);
   if (Number.isInteger(rawId) && rawId > 0) {
     const allowed = await canAccessPatient(session, rawId).catch(() => false);
@@ -77,16 +79,20 @@ export async function resolvePatientForTool(
     // A permission grant alone is not evidence that the requested record still exists.
     // Fail closed on a missing, mismatched or unreadable record before any tool runs.
     if (!patient || patient.id !== rawId) return { kind: "denied" };
+    // A caller may provide both an internal ID and an exact archive number.
+    // Refuse contradictory identities instead of silently preferring the ID.
+    if (isArchiveNumber && patient.patientNumber.toUpperCase() !== name.toUpperCase()) {
+      return { kind: "denied" };
+    }
     return { kind: "pinned", patientId: rawId, patientName: patient.fullName };
   }
 
-  const name = typeof params.patientName === "string" ? params.patientName.trim() : "";
   if (!name) return { kind: "notFound", message: "يرجى تحديد المريض بالاسم أو رقم الملف." };
 
   const scopeId = scopeIdFor(context);
   let matches = await searchPatients(name, 5, scopeId).catch(() => []);
   // A complete archive number is an identity, not a fuzzy search hint.
-  if (/^[A-Za-z]{1,6}-[0-9]{5,18}$/.test(name) && name.length <= 20) {
+  if (isArchiveNumber) {
     matches = matches.filter(m => m.patientNumber.toUpperCase() === name.toUpperCase());
     if (new Set(matches.map(m => m.id)).size > 1) return { kind: "denied" };
   }

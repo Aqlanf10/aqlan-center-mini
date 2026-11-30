@@ -119,6 +119,25 @@ describe("Doctor A ← مريض الطبيب B: كل المسارات مغلقة
     expect(mocks.patientLedger).not.toHaveBeenCalled();
   });
 
+  it("refuses a direct ID paired with a contradictory archive number", async () => {
+    expect(await resolvePatientForTool({ patientId: 42, patientName: "P-00077" }, DOCTOR_A))
+      .toEqual({ kind: "denied" });
+    expect(mocks.searchPatients).not.toHaveBeenCalled();
+  });
+
+  it("accepts a matching archive number with a direct ID, ignoring prefix case", async () => {
+    expect(await resolvePatientForTool({ patientId: 42, patientName: "p-00042" }, DOCTOR_A))
+      .toEqual({ kind: "pinned", patientId: 42, patientName: PATIENT_A.fullName });
+  });
+
+  it("refuses an appointment paired with a contradictory archive number", async () => {
+    mocks.getAppointment.mockResolvedValue({ id: 900, patientId: 42, doctorId: 5 });
+    const policy = resolveToolPolicy("update_appointment_status")!;
+    const outcome = await applyPatientScoping(policy, { appointmentId: 900, patientName: "P-00077" }, DOCTOR_A);
+    expect(outcome.refusal?.success).toBe(false);
+    expect(outcome.patientId).toBeUndefined();
+  });
+
   it("denies direct patient pinning on database read failure", async () => {
     mocks.getPatient.mockRejectedValue(new Error("Synthetic read failure"));
     expect(await resolvePatientForTool({ patientId: 42 }, DOCTOR_A)).toEqual({ kind: "denied" });
