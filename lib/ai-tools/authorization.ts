@@ -74,7 +74,10 @@ export async function resolvePatientForTool(
     const allowed = await canAccessPatient(session, rawId).catch(() => false);
     if (!allowed) return { kind: "denied" };
     const patient = await getPatient(rawId).catch(() => null);
-    return { kind: "pinned", patientId: rawId, patientName: patient?.fullName ?? `#${rawId}` };
+    // A permission grant alone is not evidence that the requested record still exists.
+    // Fail closed on a missing, mismatched or unreadable record before any tool runs.
+    if (!patient || patient.id !== rawId) return { kind: "denied" };
+    return { kind: "pinned", patientId: rawId, patientName: patient.fullName };
   }
 
   const name = typeof params.patientName === "string" ? params.patientName.trim() : "";
