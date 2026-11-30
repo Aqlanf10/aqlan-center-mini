@@ -214,9 +214,16 @@ describe("سياسة الأدوات السريرية الحساسة — الهو
   });
 
   it("استقبالٌ يبقى قادرًا على أدواته الإدارية — الحجب سريريٌّ فقط لا شامل", async () => {
-    /* الموعد والبحث ودليل النظام تظل تعمل للاستقبال (السلوك الرسمي محفوظ). */
-    const search = await executeAiTool("search_patient", { term: "سالم" }, RECEPTION_WITH_AI);
-    expect(search.success).toBe(true);
+    /* التفويض الإداري يبقى مسموحًا، لكن تعذر قاعدة البيانات ليس نجاحًا. */
+    expect(authorizeToolPolicy(AI_TOOL_POLICIES.search_patient, RECEPTION_WITH_AI).allowed).toBe(true);
+    const term = "Synthetic private patient";
+    const search = await executeAiTool("search_patient", { term }, RECEPTION_WITH_AI);
+    expect(search.success).toBe(false);
+    expect(search.message).toContain("غير متصلة");
+    expect(search.data).toBeUndefined();
+    expect(search.cards).toBeUndefined();
+    expect(search.actions).toBeUndefined();
+    expect(JSON.stringify(search)).not.toContain(term);
     const guide = await executeAiTool("get_system_guide", { query: "كيف أحجز موعدًا" }, RECEPTION_WITH_AI);
     expect(guide.success).toBe(true);
   });
