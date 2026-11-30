@@ -195,6 +195,33 @@ describe("Doctor A ← مريض الطبيب B: كل المسارات مغلقة
     expect(scoping.sanitizedParams.patientName).toBe("سالم عبدالله");
   });
 
+  it("refuses an accessible appointment when it conflicts with the selected patient", async () => {
+    mocks.getAppointment.mockResolvedValue({ id: 900, patientId: 42, doctorId: 5 });
+    const policy = resolveToolPolicy("update_appointment_status")!;
+    const outcome = await applyPatientScoping(policy, { appointmentId: 900, patientId: 77 }, DOCTOR_A);
+    expect(outcome.refusal?.success).toBe(false);
+    expect(outcome.patientId).toBeUndefined();
+    expect(mocks.getPatient).not.toHaveBeenCalled();
+    expect(JSON.stringify(outcome.refusal)).not.toContain(PATIENT_A.fullName);
+  });
+
+  it("retains the intended patient for a matching accessible appointment", async () => {
+    mocks.getAppointment.mockResolvedValue({ id: 900, patientId: 42, doctorId: 5 });
+    const policy = resolveToolPolicy("update_appointment_status")!;
+    const outcome = await applyPatientScoping(policy, { appointmentId: 900, patientId: 42 }, DOCTOR_A);
+    expect(outcome.refusal).toBeUndefined();
+    expect(outcome.patientId).toBe(42);
+    expect(outcome.sanitizedParams.patientId).toBe(42);
+  });
+
+  it("still resolves an accessible appointment without an explicit patient identity", async () => {
+    mocks.getAppointment.mockResolvedValue({ id: 900, patientId: 42, doctorId: 5 });
+    const policy = resolveToolPolicy("update_appointment_status")!;
+    const outcome = await applyPatientScoping(policy, { appointmentId: 900 }, DOCTOR_A);
+    expect(outcome.refusal).toBeUndefined();
+    expect(outcome.patientId).toBe(42);
+  });
+
   it("appointmentId لموعد مريض B يُحلّ ثم يُرفض (BOLA)", async () => {
     mocks.getAppointment.mockResolvedValue({ id: 900, patientId: 77, doctorId: 6 });
     const result = await executeAiTool(
