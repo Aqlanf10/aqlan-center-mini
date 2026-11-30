@@ -87,6 +87,11 @@ export async function searchPatient(
       }
     } else {
       matches = await searchPatients(term, 8, doctorScopeId ?? null);
+      // A full archive file number is an exact identity, never a fuzzy hint.
+      // Match case-insensitively for ASCII prefixes, but retain the stored digits.
+      if (/^[A-Za-z]{1,6}-[0-9]{5,18}$/.test(term) && term.length <= 20) {
+        matches = matches.filter(m => m.patientNumber.toUpperCase() === term.toUpperCase());
+      }
     }
     // Enforce patient-level access even if a search implementation returns extra rows.
     const checks = await Promise.all(matches.map(m => allowed(m.id)));
