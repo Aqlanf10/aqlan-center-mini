@@ -163,6 +163,24 @@ describe("Doctor A ← مريض الطبيب B: كل المسارات مغلقة
       .toEqual({ kind: "pinned", patientId: 42, patientName: PATIENT_A.fullName });
   });
 
+  it("denies a stale search hit whose persisted record has disappeared", async () => {
+    mocks.searchPatients.mockResolvedValue([PATIENT_A]);
+    mocks.getPatient.mockResolvedValue(null);
+    expect(await resolvePatientForTool({ patientName: "P-00042" }, DOCTOR_A)).toEqual({ kind: "denied" });
+  });
+
+  it("denies a stale search hit whose persisted archive identity changed", async () => {
+    mocks.searchPatients.mockResolvedValue([PATIENT_A]);
+    mocks.getPatient.mockResolvedValue({ ...PATIENT_A, patientNumber: "P-07000" });
+    expect(await resolvePatientForTool({ patientName: "P-00042" }, DOCTOR_A)).toEqual({ kind: "denied" });
+  });
+
+  it("denies a search hit when the persisted record cannot be read", async () => {
+    mocks.searchPatients.mockResolvedValue([PATIENT_A]);
+    mocks.getPatient.mockRejectedValue(new Error("Synthetic read failure"));
+    expect(await resolvePatientForTool({ patientName: "P-00042" }, DOCTOR_A)).toEqual({ kind: "denied" });
+  });
+
   it("denies case-variant duplicate archive identities before selecting an accessible row", async () => {
     mocks.searchPatients.mockResolvedValue([PATIENT_A, { ...PATIENT_B, patientNumber: "p-00042" }]);
     expect(await resolvePatientForTool({ patientName: "P-00042" }, DOCTOR_A)).toEqual({ kind: "denied" });

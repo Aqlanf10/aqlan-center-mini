@@ -111,7 +111,15 @@ export async function resolvePatientForTool(
       message: `يوجد أكثر من مريض يطابق «${name}»:\n${list}\n\nيرجى تحديد رقم الملف أو الاسم الكامل.`,
     };
   }
-  return { kind: "pinned", patientId: matches[0].id, patientName: matches[0].fullName };
+  const selected = matches[0];
+  // A search hit may be stale after a restore or a concurrent edit.
+  // Read the current record before pinning, and never substitute an identity.
+  const patient = await getPatient(selected.id).catch(() => null);
+  if (!patient || patient.id !== selected.id ||
+      patient.patientNumber.toUpperCase() !== selected.patientNumber.toUpperCase()) {
+    return { kind: "denied" };
+  }
+  return { kind: "pinned", patientId: patient.id, patientName: patient.fullName };
 }
 
 /** يحلّ معرف موردٍ غير مباشر إلى مريضه — أو null إن لم يوجد. */
