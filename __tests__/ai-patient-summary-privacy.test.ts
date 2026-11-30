@@ -65,6 +65,28 @@ describe("AI patient summary minimizes scoped data", () => {
     expect(mocks.file).not.toHaveBeenCalled();
     expect(mocks.ledger).not.toHaveBeenCalled();
   });
+  it("rejects a mismatched returned file before reading ledger or plans", async () => {
+    mocks.file.mockResolvedValue({ patient: { ...patient, id: 124, fullName: "Wrong synthetic identity", patientNumber: "P-07001" }, visits: [] });
+    const result = await getPatientSummary({ patientId: 123 }, ctx);
+    expect(result.success).toBe(false);
+    expect(result.data).toBeUndefined();
+    expect(result.patientIdAccessed).toBeUndefined();
+    expect(result.actions).toBeUndefined();
+    expect(JSON.stringify(result)).not.toMatch(/Wrong synthetic identity|P-07001|123/);
+    expect(mocks.ledger).not.toHaveBeenCalled();
+    expect(mocks.plans).not.toHaveBeenCalled();
+  });
+  it("does not query financial data when the authorized file is missing or unreadable", async () => {
+    mocks.file.mockResolvedValueOnce(null).mockRejectedValueOnce(new Error("synthetic-private-sql"));
+    const absent = await getPatientSummary({ patientId: 123 }, ctx);
+    const failed = await getPatientSummary({ patientId: 123 }, ctx);
+    expect(absent.success).toBe(false);
+    expect(failed).toEqual(absent);
+    expect(absent.data).toBeUndefined();
+    expect(JSON.stringify(failed)).not.toMatch(/synthetic-private-sql|123/);
+    expect(mocks.ledger).not.toHaveBeenCalled();
+    expect(mocks.plans).not.toHaveBeenCalled();
+  });
   it("never turns a failed ledger read into a settled balance or exposes SQL errors", async () => {
     mocks.ledger.mockRejectedValue(new Error("synthetic-private-sql"));
     const result = await getPatientSummary({ patientId: 123 }, ctx);
