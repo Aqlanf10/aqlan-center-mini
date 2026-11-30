@@ -226,7 +226,8 @@ export async function getPatientSummary(
         ? [{
             title: "الحساب الحالي",
             value: balText,
-            tone: balance.dueMinor > 0 ? ("warn" as const) : ("good" as const),
+            // A debt in SAR or USD must not look settled merely because YER is zero.
+            tone: Object.values(balances ?? {}).some(bucket => bucket.dueMinor > 0) ? ("warn" as const) : ("good" as const),
           }]
         : []),
       {
