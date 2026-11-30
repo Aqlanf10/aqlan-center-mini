@@ -251,6 +251,32 @@ describe("AI patient search respects live scope and minimizes matches", () => {
     expect(result.success).toBe(true);
     expect(result.patientIdAccessed).toBe(123);
   });
+  it("rejects ambiguous case-variant archive identities without selecting a patient", async () => {
+    mocks.search.mockResolvedValueOnce([]);
+    const absent = await searchPatient({ term: "P-07000" }, ctx);
+    mocks.search.mockResolvedValue([patient, { ...another, patientNumber: "p-07000" }]);
+    for (const term of ["P-07000", "p-07000"]) {
+      const result = await searchPatient({ term }, ctx);
+      expect(result.success).toBe(false);
+      expect(result).toEqual(absent);
+      expect(result.patientIdAccessed).toBeUndefined();
+      expect(result.data).toBeUndefined();
+      expect(result.actions).toBeUndefined();
+      expect(JSON.stringify(result)).not.toMatch(/P-07000|p-07000|Synthetic/);
+    }
+    expect(mocks.file).not.toHaveBeenCalled();
+    expect(mocks.ledger).not.toHaveBeenCalled();
+  });
+  it("does not substitute the other case-variant when one conflicting identity is denied", async () => {
+    mocks.user.mockResolvedValue({ id: 11, role: "doctor", isActive: true, partyId: 5, permissions: { canViewAllPatients: false } });
+    mocks.search.mockResolvedValue([patient, { ...another, patientNumber: "p-07000" }]);
+    mocks.access.mockImplementation(async (_session, id) => id === 124);
+    const result = await searchPatient({ term: "P-07000" }, { ...ctx, role: "doctor" });
+    expect(result.success).toBe(false);
+    expect(result.data).toBeUndefined();
+    expect(mocks.file).not.toHaveBeenCalled();
+    expect(mocks.ledger).not.toHaveBeenCalled();
+  });
   it("applies the same exact archive rule to the configurable BRW prefix", async () => {
     mocks.search.mockResolvedValue([another]);
     const result = await searchPatient({ term: "BRW-07429" }, ctx);
