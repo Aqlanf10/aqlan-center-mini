@@ -120,11 +120,16 @@ describe("Aqlan AI Assistant - Tool Registry & Execution", () => {
   });
 
   describe("Offline & CI Safety (Graceful fallback when DB is disconnected)", () => {
-    it("returns friendly offline notice for patient search without throwing unhandled exceptions", async () => {
-      const res = await executeAiTool("search_patient", { term: "محمد" }, adminContext);
-      expect(res.success).toBe(true);
+    it("returns a failed, data-free offline notice for patient search without throwing", async () => {
+      const term = "Synthetic private patient";
+      const res = await executeAiTool("search_patient", { term }, adminContext);
+      expect(res.success).toBe(false);
       expect(res.message).toContain("غير متصلة");
-      expect(res.warnings?.length).toBeGreaterThan(0);
+      expect(res.data).toBeUndefined();
+      expect(res.cards).toBeUndefined();
+      expect(res.actions).toBeUndefined();
+      expect(res.patientIdAccessed).toBeUndefined();
+      expect(JSON.stringify(res)).not.toContain(term);
     });
 
     it("returns friendly offline notice for appointments", async () => {
