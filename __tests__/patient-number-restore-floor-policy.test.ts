@@ -64,6 +64,21 @@ describe("restore numbering floor (planning only, no storage or cutover)", () =>
     expect(planRestoredNumberingFloor(archive, binding, { ...witness, reservedThrough: 9007199254740993n }))
       .toMatchObject({ ok: true, next: "9007199254740994" });
   });
+  it("rejects corrupt prefix-specific evidence rather than classifying it as exhaustion", () => {
+    const long = { ...archive, prefix: "ABCDEF" };
+    const max = 9999999999999n;
+    const external = { ...witness, prefix: long.prefix, reservedThrough: max - 1n };
+    expect(planRestoredNumberingFloor(long, binding, external))
+      .toMatchObject({ ok: true, preview: "ABCDEF-9999999999999" });
+    expect(planRestoredNumberingFloor(long, binding, { ...external, reservedThrough: max }))
+      .toEqual({ ok: false, reason: "numbering-exhausted" });
+    expect(planRestoredNumberingFloor(long, binding, { ...external, reservedThrough: max + 1n }))
+      .toEqual({ ok: false, reason: "invalid-snapshot" });
+    for (const field of ["allocatedThrough", "historicalThrough", "pendingNext"] as const) {
+      expect(planRestoredNumberingFloor({ ...long, [field]: max + 1n }, binding, external))
+        .toEqual({ ok: false, reason: "invalid-snapshot" });
+    }
+  });
   it("rejects negative, out-of-bounds or zero pending state", () => {
     expect(planRestoredNumberingFloor(archive, binding, { ...witness, reservedThrough: -1n }).ok).toBe(false);
     expect(planRestoredNumberingFloor(archive, binding, { ...witness, reservedThrough: PATIENT_NUMBER_MAX + 1n }).ok).toBe(false);
