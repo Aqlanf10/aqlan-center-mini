@@ -179,16 +179,17 @@ export async function getPatientSummary(
   }
 
   try {
-    const [file, ledger, plans] = await Promise.all([
-      getPatientFile(patientId).catch(() => null),
+    // Bind the loaded file to the authorized identity before reading finances
+    // or returning any patient fields, even if the data layer returns a wrong row.
+    const file = await getPatientFile(patientId).catch(() => null);
+    if (!file || file.patient?.id !== patientId) {
+      return { success: false, textSummary: "تعذر تحميل ملف المريض. أعد المحاولة لاحقًا." };
+    }
+
+    const [ledger, plans] = await Promise.all([
       canSeeMoney ? patientLedger(patientId) : Promise.resolve(null),
       canSeeMoney || canSeePlans ? listPatientPlans(patientId, context.todayISO || new Date().toISOString().slice(0, 10)) : Promise.resolve([]),
     ]);
-
-    if (!file) {
-      return { success: false, textSummary: `تعذر تحميل ملف المريض رقم #${patientId}.` };
-    }
-
     const p = file.patient;
     /* (TD-05) المساعد يرى ما يراه التطبيق نفسه: أرصدةً بعملاتها المستقلة —
        لا يفترض كل حسابٍ بالأساس ولا يمزج العملات في رقمٍ واحد. */
