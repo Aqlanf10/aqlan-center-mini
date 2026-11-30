@@ -172,9 +172,21 @@ export async function getClinicStatistics(context: AiToolContext): Promise<ToolE
       ),
     ]);
 
-    const totalPatients = Number(patientCountRes.rows[0]?.count || 0);
-    const totalAppointments = Number(aptCountRes.rows[0]?.count || 0);
-    const totalVisits = Number(visitCountRes.rows[0]?.count || 0);
+    // COUNT(*) returns exactly one non-negative integer, including for an empty table.
+    // An absent or malformed result is not proof that the clinic has zero records.
+    const readCount = (rows: { count: unknown }[]): number => {
+      if (rows.length !== 1) throw new Error("Invalid statistics count result");
+      const value = rows[0]?.count;
+      if (typeof value !== "number" && !(typeof value === "string" && /^\d+$/.test(value))) {
+        throw new Error("Invalid statistics count value");
+      }
+      const count = Number(value);
+      if (!Number.isSafeInteger(count) || count < 0) throw new Error("Invalid statistics count value");
+      return count;
+    };
+    const totalPatients = readCount(patientCountRes.rows);
+    const totalAppointments = readCount(aptCountRes.rows);
+    const totalVisits = readCount(visitCountRes.rows);
 
     const cards: KpiCard[] = [
       { title: "إجمالي المرضى", value: totalPatients.toLocaleString(), tone: "good" },
