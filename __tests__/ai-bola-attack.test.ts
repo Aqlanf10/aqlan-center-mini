@@ -100,6 +100,30 @@ describe("Doctor A ← مريض الطبيب B: كل المسارات مغلقة
     expect(mocks.getPatient).not.toHaveBeenCalledWith(77);
   });
 
+  it("denies direct patient pinning if the authorized record no longer exists", async () => {
+    mocks.getPatient.mockResolvedValue(null);
+    expect(await resolvePatientForTool({ patientId: 42 }, DOCTOR_A)).toEqual({ kind: "denied" });
+    const result = await executeAiTool("get_patient_summary", { patientId: 42 }, DOCTOR_A);
+    expect(result.success).toBe(false);
+    expect(mocks.getPatientFile).not.toHaveBeenCalled();
+    expect(mocks.patientLedger).not.toHaveBeenCalled();
+  });
+
+  it("denies a mismatched persisted identity before reading financial or clinical details", async () => {
+    mocks.getPatient.mockResolvedValue(PATIENT_B);
+    expect(await resolvePatientForTool({ patientId: 42 }, DOCTOR_A)).toEqual({ kind: "denied" });
+    const result = await executeAiTool("get_patient_summary", { patientId: 42 }, DOCTOR_A);
+    expect(result.success).toBe(false);
+    expect(JSON.stringify(result)).not.toContain(PATIENT_B.patientNumber);
+    expect(mocks.getPatientFile).not.toHaveBeenCalled();
+    expect(mocks.patientLedger).not.toHaveBeenCalled();
+  });
+
+  it("denies direct patient pinning on database read failure", async () => {
+    mocks.getPatient.mockRejectedValue(new Error("Synthetic read failure"));
+    expect(await resolvePatientForTool({ patientId: 42 }, DOCTOR_A)).toEqual({ kind: "denied" });
+  });
+
   it("البحث بالاسم في مجال الطبيب لا يكشف مرضى الزملاء", async () => {
     const result = await executeAiTool("search_patient", { term: "سالم عبدالله" }, DOCTOR_A);
     /* النتائج مسموحة بالكامل: لا 77 ولا هاتفه ولا تنبيهه الطبي في الرد. */
