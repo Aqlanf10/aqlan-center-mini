@@ -1,0 +1,689 @@
+#!/usr/bin/env node
+/**
+ * بروفة شاملة وقابلة للتكرار للدفعة الثانية (#625 الجراحية):
+ * - ربط حساب المالك المحمي بملفه كطبيب بنفس تسجيل الدخول ودون حساب أو كلمة سر ثانية
+ * - حماية حساب المالك من أي مدير آخر
+ * - منح وسحب إذن «إلغاء فاتورة صادرة بالخطأ» في الجلسة المفتوحة نفسها
+ * - رفض إلغاء الفواتير المدفوعة أو المرتبطة أو الواقعة في فترة مقفلة دون تغيير الأرصدة أو حذف السجلات
+ * - الحفاظ على حدود رؤية الاستقبال لرصيد المريض دون إجماليات العيادة أو بياناته السريرية
+ *
+ * الاستخدام بعد `npm run build`:
+ *   node scripts/rehearse-batch2-permissions-cancel-e2e.mjs
+ */
+import net from "node:net";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { randomBytes } from "node:crypto";
+import { execFile, spawn } from "node:child_process";
+import { promisify } from "node:util";
+import { createRequire } from "node:module";
+
+const execFileAsync = promisify(execFile);
+const ROOT = fileURLToPath(new URL("..", import.meta.url));
+const require = createRequire(path.join(ROOT, "package.json"));
+const { PGlite } = require("@electric-sql/pglite");
+const { Client } = require("pg");
+const { chromium } = require("playwright");
+
+function assert(condition, message) {
+  if (!condition) {
+    throw new Error(`ASSERTION FAILED: ${message}`);
+  }
+}
+
+function buildParameterStatus(key, value) {
+  const k = Buffer.from(`${key}\0`, "utf8");
+  const v = Buffer.from(`${value}\0`, "utf8");
+  const buf = Buffer.alloc(1 + 4 + k.length + v.length);
+  buf[0] = 0x53;
+  buf.writeInt32BE(4 + k.length + v.length, 1);
+  k.copy(buf, 5);
+  v.copy(buf, 5 + k.length);
+  return buf;
+}
+
+function buildStartupResponse() {
+  const authOk = Buffer.from([0x52, 0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00, 0x00]);
+  const params = Buffer.concat([
+    buildParameterStatus("server_version", "16.4 (isolated batch2 e2e)"),
+    buildParameterStatus("server_encoding", "UTF8"),
+    buildParameterStatus("client_encoding", "UTF8"),
+    buildParameterStatus("DateStyle", "ISO, MDY"),
+    buildParameterStatus("TimeZone", "Asia/Aden"),
+    buildParameterStatus("standard_conforming_strings", "on"),
+    buildParameterStatus("integer_datetimes", "on"),
+  ]);
+  const keyData = Buffer.from([
+    0x4b, 0x00, 0x00, 0x00, 0x0c, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+  ]);
+  const ready = Buffer.from([0x5a, 0x00, 0x00, 0x00, 0x05, 0x49]);
+  return Buffer.concat([authOk, params, keyData, ready]);
+}
+
+function parseStartupUser(packet) {
+  let idx = 8;
+  while (idx < packet.length) {
+    const kEnd = packet.indexOf(0, idx);
+    if (kEnd <= idx) break;
+    const key = packet.subarray(idx, kEnd).toString("utf8");
+    const vEnd = packet.indexOf(0, kEnd + 1);
+    if (vEnd < 0) break;
+    const val = packet.subarray(kEnd + 1, vEnd).toString("utf8");
+    if (key === "user") return val;
+    idx = vEnd + 1;
+  }
+  return "postgres";
+}
+
+async function startIsolatedPgServer(dbLabel, honorSessionRole) {
+  const pglite = new PGlite();
+  await pglite.waitReady;
+
+  let queue = Promise.resolve();
+  let stopped = false;
+  const sockets = new Set();
+
+  const enqueue = (fn) => {
+    const next = queue.then(fn, fn);
+    queue = next.catch(() => {});
+    return next;
+  };
+
+  const server = net.createServer((socket) => {
+    if (stopped) {
+      socket.destroy();
+      return;
+    }
+    sockets.add(socket);
+    socket.on("close", () => sockets.delete(socket));
+    socket.on("error", () => {});
+
+    let startupDone = false;
+    let connectedUser = "postgres";
+    let buffer = Buffer.alloc(0);
+
+    socket.on("data", (chunk) => {
+      buffer = Buffer.concat([buffer, chunk]);
+      while (buffer.length > 0 && !stopped) {
+        if (!startupDone) {
+          if (buffer.length < 4) return;
+          const len = buffer.readInt32BE(0);
+          if (buffer.length < len) return;
+          const packet = buffer.subarray(0, len);
+          buffer = buffer.subarray(len);
+          const code = packet.length >= 8 ? packet.readInt32BE(4) : 0;
+          if (code === 80877103) {
+            socket.write(Buffer.from("N"));
+            continue;
+          }
+          if (code === 80877102) {
+            socket.end();
+            return;
+          }
+          connectedUser = parseStartupUser(packet);
+          startupDone = true;
+          socket.write(buildStartupResponse());
+          continue;
+        }
+
+        if (buffer.length < 5) return;
+        const msgType = buffer[0];
+        const msgLen = buffer.readInt32BE(1);
+        const totalLen = 1 + msgLen;
+        if (buffer.length < totalLen) return;
+
+        if (msgType === 0x58) {
+          buffer = buffer.subarray(totalLen);
+          socket.end();
+          return;
+        }
+
+        let batchEnd = totalLen;
+        if (msgType !== 0x51) {
+          let cursor = totalLen;
+          let foundSync = msgType === 0x53 || msgType === 0x48;
+          while (!foundSync && cursor + 5 <= buffer.length) {
+            const nextType = buffer[cursor];
+            const nextLen = buffer.readInt32BE(cursor + 1);
+            if (cursor + 1 + nextLen > buffer.length) return;
+            cursor += 1 + nextLen;
+            if (nextType === 0x53 || nextType === 0x48) foundSync = true;
+          }
+          if (!foundSync) return;
+          batchEnd = cursor;
+        }
+
+        const rawBatch = Uint8Array.from(buffer.subarray(0, batchEnd));
+        buffer = buffer.subarray(batchEnd);
+
+        enqueue(async () => {
+          if (socket.destroyed || stopped) return;
+          try {
+            if (honorSessionRole) {
+              if (/^[a-z_][a-z0-9_]{1,60}$/.test(connectedUser) && connectedUser !== "postgres") {
+                await pglite.exec(`SET SESSION AUTHORIZATION ${connectedUser};`);
+              } else {
+                await pglite.exec("RESET SESSION AUTHORIZATION;");
+              }
+            }
+            const resp = await pglite.execProtocolRaw(rawBatch);
+            if (honorSessionRole) {
+              await pglite.exec("RESET SESSION AUTHORIZATION;").catch(() => {});
+            }
+            if (resp && resp.length > 0 && !socket.destroyed && !stopped) {
+              socket.write(Buffer.from(resp));
+            }
+          } catch {
+            if (!socket.destroyed) socket.destroy();
+          }
+        });
+      }
+    });
+  });
+
+  const port = await new Promise((resolve, reject) => {
+    server.listen(0, "127.0.0.1", () => resolve(server.address().port));
+    server.on("error", reject);
+  });
+
+  return {
+    port,
+    url: `postgresql://postgres:local@127.0.0.1:${port}/${dbLabel}?sslmode=disable`,
+    async stop() {
+      stopped = true;
+      for (const s of sockets) s.destroy();
+      await new Promise((resolve) => server.close(() => resolve()));
+      await pglite.close().catch(() => {});
+    },
+  };
+}
+
+async function pickBatch2HttpPort() {
+  for (let candidate = 3320; candidate <= 3329; candidate++) {
+    const free = await new Promise((resolve) => {
+      const probe = net.createServer();
+      probe.once("error", () => resolve(false));
+      probe.listen(candidate, "127.0.0.1", () => {
+        probe.close(() => resolve(true));
+      });
+    });
+    if (free) return candidate;
+  }
+  throw new Error("No free port available in reserved Batch 2 range 3320-3329");
+}
+
+async function waitForPing(baseUrl, timeoutMs, logs) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const r = await fetch(`${baseUrl}/api/ping`, { signal: AbortSignal.timeout(2000) });
+      if (r.ok) return;
+    } catch {}
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  throw new Error(`Server failed to start on ${baseUrl}\n${logs.join("").slice(-3000)}`);
+}
+
+async function main() {
+  const serverEntry = path.join(ROOT, ".next", "standalone", "server.js");
+  if (!fs.existsSync(serverEntry)) {
+    throw new Error("Missing .next/standalone/server.js — run `npm run build` first.");
+  }
+
+  const suffix = randomBytes(4).toString("hex");
+  console.log("=== STARTING ISOLATED BATCH 2 BUILT-APP E2E REHEARSAL ===");
+  const appBridge = await startIsolatedPgServer(`aqlan_b2_app_e2e_${suffix}`, false);
+  const proofBridge = await startIsolatedPgServer(`aqlan_b2_proof_e2e_${suffix}`, true);
+
+  let nextServer = null;
+  let browser = null;
+  const storageDir = path.join(ROOT, ".batch2-rehearsal-storage");
+  const serverLogs = [];
+
+  try {
+    const { stdout: provOut } = await execFileAsync(
+      process.execPath,
+      [
+        path.join(ROOT, "scripts", "owner-proof-authority.mjs"),
+        "provision-local",
+        "--bootstrap-url",
+        proofBridge.url,
+        "--json",
+      ],
+      { cwd: ROOT },
+    );
+    const provisioned = JSON.parse(provOut.trim());
+    assert(provisioned.ok === true, "provision-local succeeded");
+
+    const redClient = new Client({ connectionString: provisioned.redeemerUrl, ssl: false });
+    await redClient.connect();
+    let tableDenied = false;
+    try {
+      await redClient.query("SELECT * FROM owner_proof.scopes");
+    } catch (e) {
+      tableDenied = e.code === "42501";
+    } finally {
+      await redClient.end();
+    }
+    assert(tableDenied, "proof_redeemer denied direct table SELECT (42501)");
+    console.log("✓ 1/10 Verified proof_redeemer role cannot access owner_proof tables directly (42501)");
+
+    const { stdout: seedStdout } = await execFileAsync(
+      process.execPath,
+      [
+        "--import",
+        "tsx",
+        "-e",
+        `
+        process.env.DATABASE_URL = ${JSON.stringify(appBridge.url)};
+        process.env.SESSION_SECRET = ${JSON.stringify("s".repeat(48))};
+        const { ensureSchema, getPool, resetPoolForTesting } = await import("./lib/db.ts");
+        const { hashPassword } = await import("./lib/auth.ts");
+        await ensureSchema();
+        const pool = getPool();
+
+        const hOther = await hashPassword("OtherAdmin#Pass1");
+        const hOwner = await hashPassword("DrAqlan#Pass1234");
+        const hDesk = await hashPassword("DeskStaff#Pass12");
+
+        await pool.query(
+          \`INSERT INTO users (username, display_name, password_hash, role, permissions)
+           VALUES
+             ($1, $2, $3, 'admin', NULL),
+             ($4, $5, $6, 'admin', NULL),
+             ($7, $8, $9, 'reception', $10)\`,
+          [
+            "other.admin", "المدير الإداري الآخر", hOther,
+            "dr.aqlan", "د. عقلان الكامل", hOwner,
+            "desk.staff", "موظف الاستقبال", hDesk,
+            JSON.stringify({ canCollectPayments: true, canPrintOwnReceipts: true }),
+          ]
+        );
+
+        const { rows: [pat] } = await pool.query(
+          "INSERT INTO patients (patient_number, full_name, phone, medical_alert) VALUES ('B2-E2E-001', 'سالم عبدالله المريض', '777123456', 'تشخيص سريري سري للطبيب فقط') RETURNING id"
+        );
+        const patientId = pat.id;
+
+        const { rows: [shift] } = await pool.query(
+          "INSERT INTO cashier_shifts (opened_by, status) VALUES ('desk.staff', 'open') RETURNING id"
+        );
+
+        const insertInv = async (no, amount, status, createdAt, planId = null) => {
+          const { rows: [inv] } = await pool.query(
+            \`INSERT INTO invoices (invoice_number, patient_id, plan_id, total_minor, discount_minor, base_currency, status, created_at)
+             VALUES ($1, $2, $3, $4, 0, 'YER', $5, $6) RETURNING id\`,
+            [no, patientId, planId, amount, status, createdAt]
+          );
+          await pool.query(
+            "INSERT INTO invoice_items (invoice_id, description, quantity, unit_price_minor, total_minor) VALUES ($1, 'خدمة مسجلة', 1, $2, $2)",
+            [inv.id, amount]
+          );
+          return inv.id;
+        };
+
+        const invMistaken1 = await insertInv("B2-E2E-OPEN-1", 25000, "open", "2026-06-20T09:00:00Z");
+        const invMistaken2 = await insertInv("B2-E2E-OPEN-2", 15000, "open", "2026-06-20T09:15:00Z");
+        const invPaid = await insertInv("B2-E2E-PAID", 30000, "paid", "2026-06-18T10:00:00Z");
+        await pool.query(
+          \`INSERT INTO payments (receipt_number, patient_id, invoice_id, shift_id, kind, amount_minor, currency, exchange_rate, base_amount_minor, base_currency, method, created_at)
+           VALUES ('B2-E2E-RCP-1', $1, $2, $3, 'payment', 30000, 'YER', 1, 30000, 'YER', 'cash', '2026-06-18T10:05:00Z')\`,
+          [patientId, invPaid, shift.id]
+        );
+
+        const { rows: [plan] } = await pool.query(
+          "INSERT INTO treatment_plans (patient_id, title, total_minor, base_currency, status, created_by) VALUES ($1, 'خطة تقويم مرتبطة', 40000, 'YER', 'active', 'dr.aqlan') RETURNING id",
+          [patientId]
+        );
+        await pool.query(
+          "INSERT INTO plan_installments (plan_id, number, due_date, amount_minor) VALUES ($1, 1, '2026-07-01', 20000), ($1, 2, '2026-08-01', 20000)",
+          [plan.id]
+        );
+        const invPlan = await insertInv("B2-E2E-PLAN", 40000, "open", "2026-06-19T11:00:00Z", plan.id);
+
+        const invLocked = await insertInv("B2-E2E-LOCKED", 10000, "open", "2026-03-10T10:00:00Z");
+        await pool.query(
+          "INSERT INTO settings (key, value) VALUES ('finance.locked_before', '2026-04-01') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value"
+        );
+
+        console.log(JSON.stringify({ patientId, invMistaken1, invMistaken2, invPaid, invPlan, invLocked }));
+        await resetPoolForTesting();
+        `,
+      ],
+      { cwd: ROOT },
+    );
+    const seeded = JSON.parse(seedStdout.trim().split("\n").pop());
+
+    const standalone = path.join(ROOT, ".next", "standalone");
+    fs.cpSync(path.join(ROOT, "public"), path.join(standalone, "public"), { recursive: true });
+    fs.cpSync(path.join(ROOT, ".next", "static"), path.join(standalone, ".next", "static"), { recursive: true });
+    fs.rmSync(storageDir, { recursive: true, force: true });
+
+    const appPort = await pickBatch2HttpPort();
+    const baseUrl = `http://127.0.0.1:${appPort}`;
+    const clinicSlug = `aqlan-b2-e2e-${suffix}`;
+    const envSlug = "local-e2e";
+
+    nextServer = spawn(process.execPath, [serverEntry], {
+      cwd: ROOT,
+      env: {
+        PATH: process.env.PATH,
+        NODE_ENV: "production",
+        PORT: String(appPort),
+        HOSTNAME: "127.0.0.1",
+        APP_ORIGIN: baseUrl,
+        CI: "false",
+        CLINIC_TIME_ZONE: "Asia/Aden",
+        SESSION_SECRET: randomBytes(32).toString("hex"),
+        DATABASE_URL: appBridge.url,
+        TEST_DATABASE_URL: appBridge.url,
+        OWNER_PROOF_REDEEMER_URL: provisioned.redeemerUrl,
+        OWNER_PROOF_CLINIC: clinicSlug,
+        OWNER_PROOF_ENVIRONMENT: envSlug,
+        DOCUMENTS_DIR: path.join(storageDir, "documents"),
+        DURABLE_STORAGE_ROOT: storageDir,
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    nextServer.stdout.on("data", (d) => serverLogs.push(String(d)));
+    nextServer.stderr.on("data", (d) => serverLogs.push(String(d)));
+
+    await waitForPing(baseUrl, 60000, serverLogs);
+    console.log(`  [Server listening on ${baseUrl} (reserved Batch 2 port ${appPort})]`);
+
+    const runIssuer = (args) =>
+      execFileAsync(
+        process.execPath,
+        [path.join(ROOT, "scripts", "owner-proof-authority.mjs"), ...args],
+        {
+          cwd: ROOT,
+          env: { PATH: process.env.PATH, OWNER_PROOF_ISSUER_URL: provisioned.issuerUrl },
+        },
+      );
+
+    browser = await chromium.launch({
+      headless: true,
+      executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE || undefined,
+    });
+    const aqlanCtx = await browser.newContext({ viewport: { width: 1280, height: 900 }, locale: "ar-YE" });
+    const otherCtx = await browser.newContext({ viewport: { width: 1280, height: 900 }, locale: "ar-YE" });
+    const deskCtx = await browser.newContext({ viewport: { width: 1280, height: 900 }, locale: "ar-YE" });
+
+    const loginViaUi = async (ctx, page, username, password) => {
+      await page.goto(`${baseUrl}/login`);
+      await page.locator("#username").fill(username);
+      await page.locator("#password").fill(password);
+      const [loginRes] = await Promise.all([
+        page.waitForResponse((r) => new URL(r.url()).pathname === "/api/auth/login" && r.request().method() === "POST"),
+        page.locator("#login-submit-btn").click(),
+      ]);
+      assert(loginRes.status() === 200, `Login HTTP 200 for ${username}`);
+      const allCookies = await ctx.cookies();
+      let flowCookie = allCookies.find((c) => c.name === "aqlan_flow_session");
+      if (!flowCookie) {
+        const rawSetCookie = (await loginRes.headerValue("set-cookie")) || "";
+        const pair = rawSetCookie.split(";")[0];
+        const [name, ...rest] = pair.split("=");
+        flowCookie = { name, value: rest.join("=") };
+      }
+      await ctx.addCookies([{ name: flowCookie.name, value: flowCookie.value, url: baseUrl }]);
+      return `${flowCookie.name}=${flowCookie.value}`;
+    };
+
+    const aqlanPage = await aqlanCtx.newPage();
+    const aqlanCookie = await loginViaUi(aqlanCtx, aqlanPage, "dr.aqlan", "DrAqlan#Pass1234");
+    const otherPage = await otherCtx.newPage();
+    const otherCookie = await loginViaUi(otherCtx, otherPage, "other.admin", "OtherAdmin#Pass1");
+    const deskPage = await deskCtx.newPage();
+    const deskCookie = await loginViaUi(deskCtx, deskPage, "desk.staff", "DeskStaff#Pass12");
+
+    const api = async (cookie, p, method = "GET", body) => {
+      const headers = { Cookie: cookie };
+      let payload;
+      if (method !== "GET") {
+        headers.Origin = baseUrl;
+        headers["Sec-Fetch-Site"] = "same-origin";
+        headers["Content-Type"] = "application/json";
+        payload = JSON.stringify(body ?? {});
+      }
+      const r = await fetch(`${baseUrl}${p}`, { method, headers, body: payload });
+      return { status: r.status, json: await r.json().catch(() => ({})) };
+    };
+
+    const aqlanMeInitial = (await api(aqlanCookie, "/api/auth/me")).json;
+    assert(aqlanMeInitial.isOwner === false, "Dr. Aqlan not owner before enrollment");
+    assert(aqlanMeInitial.clinicalCapability === false, "Dr. Aqlan has no clinical capability before clinician link");
+    assert((await api(aqlanCookie, "/api/appointments/mine")).status === 403, "Personal doctor schedule 403 before clinician link");
+    assert((await api(otherCookie, "/api/auth/me")).json.isOwner === false, "Other admin (#1) is NOT owner");
+    console.log("✓ 2/10 Single login established for dr.aqlan (#2), other.admin (#1), and desk.staff (#3); default capabilities locked");
+
+    // Step 3: Enroll Dr. Aqlan as Owner AND link his clinician profile in /settings under SAME login/password
+    await aqlanPage.goto(`${baseUrl}/settings`);
+    const card = aqlanPage.getByTestId("owner-identity-card");
+    await card.waitFor({ state: "visible" });
+    const descriptor = (await card.getByTestId("owner-enrollment-target").textContent()).trim();
+    const genuineCode = (
+      await runIssuer(["issue", "--target", descriptor, "--ttl", "60", "--code-only"])
+    ).stdout.trim();
+
+    await card.getByTestId("owner-enrollment-code-input").fill(genuineCode);
+    await card.getByTestId("owner-enrollment-submit").click();
+    await card.getByTestId("owner-identity-success").waitFor({ state: "visible" });
+    assert((await card.getByTestId("owner-identity-state-badge").textContent()).includes("مفعّلة لهذا الحساب"), "Owner badge active");
+
+    const clinicianSection = card.getByTestId("owner-clinician-link-section");
+    await clinicianSection.waitFor({ state: "visible" });
+    await clinicianSection.getByTestId("owner-clinician-new-name").fill("د. عقلان الكامل");
+    await clinicianSection.getByTestId("owner-clinician-create-link-btn").click();
+    await aqlanPage.waitForFunction(
+      () => {
+        const el = document.querySelector('[data-testid="owner-clinician-status-badge"]');
+        return Boolean(el && el.textContent && el.textContent.includes("مربوط بـ د. عقلان الكامل"));
+      },
+      { timeout: 10000 },
+    );
+
+    const aqlanMeLinked = (await api(aqlanCookie, "/api/auth/me")).json;
+    assert(aqlanMeLinked.isOwner === true, "Dr. Aqlan isOwner === true");
+    assert(aqlanMeLinked.clinicalCapability === true, "Dr. Aqlan clinicalCapability === true on same login");
+    assert(Number(aqlanMeLinked.doctorPartyId) > 0, "Dr. Aqlan doctorPartyId populated on same login");
+    assert((await api(aqlanCookie, "/api/appointments/mine")).status === 200, "Personal doctor schedule 200 on same login without second account");
+    console.log("✓ 3/10 Bound Owner linked to clinician profile «د. عقلان الكامل» via Arabic UI under same login & password");
+
+    // Step 4: Other admin blocked from touching bound Owner or granting mistaken-invoice cancellation
+    await otherPage.goto(`${baseUrl}/settings/users`);
+    await otherPage.getByTestId("protected-owner-badge-2").waitFor({ state: "visible" });
+    assert((await otherPage.getByTestId("protected-owner-badge-2").textContent()).includes("حساب المالك محمي"), "Protected owner badge visible to other admin");
+
+    assert((await api(otherCookie, "/api/users/2", "PATCH", { isActive: false })).status === 403, "Other admin cannot disable owner");
+    assert((await api(otherCookie, "/api/users/2", "PATCH", { role: "reception" })).status === 403, "Other admin cannot demote owner");
+    assert((await api(otherCookie, "/api/users/2", "PATCH", { password: "HijackPassword#99" })).status === 403, "Other admin cannot reset owner password");
+    assert((await api(otherCookie, "/api/users/2", "PATCH", { action: "link_doctor", partyId: null })).status === 403, "Other admin cannot unlink owner doctor party");
+    assert((await api(otherCookie, "/api/users/3", "PATCH", { permissions: { canCancelMistakenInvoices: true } })).status === 403, "Other admin cannot grant canCancelMistakenInvoices");
+    console.log("✓ 4/10 Other admin blocked in UI & API (403 + audited) from disabling Owner, altering link/permissions, or granting cancellation");
+
+    // Step 5: Receptionist privacy boundaries & pre-grant refusal in her open browser session
+    await deskPage.goto(`${baseUrl}/patients/${seeded.patientId}`);
+    await deskPage.getByTestId("patient-workspace").waitFor({ state: "visible" });
+    await deskPage.waitForFunction(
+      () => document.body.innerText.includes("90,000") || document.body.innerText.includes("٩٠٬٠٠٠"),
+      { timeout: 10000 },
+    );
+    const deskBodyBefore = await deskPage.locator("body").innerText();
+    assert(!deskBodyBefore.includes("تشخيص سريري سري للطبيب فقط"), "Clinical notes hidden from reception");
+    assert((await deskPage.locator('[data-testid^="cancel-mistaken-invoice-"]').count()) === 0, "No cancel button before owner grant");
+
+    assert((await api(deskCookie, `/api/patients/${seeded.patientId}/ledger?view=account`)).status === 200, "Reception reads authorized patient ledger");
+    assert((await api(deskCookie, "/api/reports?report=daily")).status === 403, "Reception denied /api/reports");
+    assert((await api(deskCookie, "/api/reports/daily-clinic")).status === 403, "Reception denied /api/reports/daily-clinic");
+    assert((await api(deskCookie, "/api/finance/report")).status === 403, "Reception denied /api/finance/report");
+    assert((await api(deskCookie, "/api/accounting")).status === 403, "Reception denied /api/accounting");
+    assert((await api(deskCookie, `/api/patients/${seeded.patientId}`)).status === 403, "Reception denied full clinical patient file");
+    assert((await api(deskCookie, `/api/patients/${seeded.patientId}/prescriptions`)).status === 403, "Reception denied clinical prescriptions");
+    assert((await api(deskCookie, `/api/invoices/${seeded.invMistaken1}`, "PATCH", { status: "cancelled", reason: "محاولة قبل المنح", confirmed: true })).status === 403, "Reception denied cancellation before grant");
+    console.log("✓ 5/10 Reception sees patient balance (90,000 YER) while blocked (403) from clinic totals, clinical data, and ungranted cancellation");
+
+    // Step 6: Owner grants «إلغاء فاتورة صادرة بالخطأ» to desk.staff from /settings/users UI
+    await aqlanPage.goto(`${baseUrl}/settings/users`);
+    const deskCard = aqlanPage.locator("div.rounded-2xl", { hasText: "@desk.staff" }).first();
+    await deskCard.waitFor({ state: "visible" });
+    await deskCard.getByRole("button", { name: /الصلاحيات/ }).click();
+    const permCheckbox = aqlanPage.getByTestId("perm-cancel-mistaken-invoices");
+    await permCheckbox.waitFor({ state: "visible" });
+    assert(!(await permCheckbox.isChecked()), "canCancelMistakenInvoices initially unchecked");
+    await permCheckbox.check();
+    const [grantRes] = await Promise.all([
+      aqlanPage.waitForResponse((r) => new URL(r.url()).pathname === "/api/users/3" && r.request().method() === "PATCH"),
+      aqlanPage.getByRole("button", { name: "حفظ التغييرات والصلاحيات" }).click(),
+    ]);
+    assert(grantRes.status() === 200, "Owner grant PATCH /api/users/3 returned 200");
+    console.log("✓ 6/10 Bound Owner granted «إلغاء فاتورة صادرة بالخطأ» to desk.staff from /settings/users");
+
+    // Step 7: SAME open Receptionist session (no re-login!) — verify protected invoices are refused with ZERO balance change
+    await deskPage.reload();
+    await deskPage.getByTestId("patient-workspace").waitFor({ state: "visible" });
+    const invoicesSummary = deskPage.locator("summary", { hasText: "الفواتير" });
+    await invoicesSummary.waitFor({ state: "visible" });
+    await invoicesSummary.click();
+
+    for (const protId of [seeded.invPaid, seeded.invPlan, seeded.invLocked]) {
+      const btn = deskPage.getByTestId(`cancel-mistaken-invoice-${protId}`);
+      await btn.waitFor({ state: "visible" });
+      await btn.click();
+      // Modal shows refusal guidance and does NOT render confirm button
+      await deskPage.getByRole("button", { name: "إغلاق" }).waitFor({ state: "visible" });
+      assert(
+        (await deskPage.getByRole("button", { name: "تأكيد إلغاء الفاتورة" }).count()) === 0,
+        `Confirm button hidden for protected invoice #${protId}`,
+      );
+      await deskPage.getByRole("button", { name: "إغلاق" }).click();
+
+      const directAttempt = await api(deskCookie, `/api/invoices/${protId}`, "PATCH", {
+        status: "cancelled",
+        reason: "محاولة إلغاء فاتورة محمية عبر الطلب المباشر",
+        confirmed: true,
+      });
+      assert(directAttempt.status === 409, `Direct PATCH returned 409 for protected invoice #${protId}`);
+    }
+
+    const ledgerAfterRefusals = (await api(deskCookie, `/api/patients/${seeded.patientId}/ledger?view=account`)).json;
+    const dueAfterRefusals = ledgerAfterRefusals.balances.YER.dueMinor;
+    assert(dueAfterRefusals === 90000, `Patient balance unchanged at 90,000 YER after protected refusals (got ${dueAfterRefusals})`);
+    console.log("✓ 7/10 Protected invoices (paid, plan/installment, locked period) refused in UI & API (409) with ZERO balance change");
+
+    // Step 8: SAME open Receptionist session — cancel mistaken open invoice #1 with mandatory reason
+    await deskPage.getByTestId(`cancel-mistaken-invoice-${seeded.invMistaken1}`).click();
+    const confirmBtn = deskPage.getByRole("button", { name: "تأكيد إلغاء الفاتورة" });
+    await confirmBtn.waitFor({ state: "visible" });
+    assert(await confirmBtn.isDisabled(), "Confirm button disabled before entering mandatory reason");
+
+    const reasonBox = deskPage.getByLabel("سبب الإلغاء");
+    await reasonBox.fill("خط");
+    assert(await confirmBtn.isDisabled(), "Confirm button disabled when reason < 3 chars");
+
+    await reasonBox.fill("صدرت الفاتورة بالخطأ قبل أي سداد أو ارتباط");
+    assert(!(await confirmBtn.isDisabled()), "Confirm button enabled with valid reason");
+
+    const [cancelHttpRes] = await Promise.all([
+      deskPage.waitForResponse(
+        (r) => new URL(r.url()).pathname === `/api/invoices/${seeded.invMistaken1}` && r.request().method() === "PATCH",
+      ),
+      confirmBtn.click(),
+    ]);
+    assert(cancelHttpRes.status() === 200, "Mistaken open invoice cancelled HTTP 200");
+    await deskPage.waitForFunction(
+      () =>
+        document.body.innerText.includes("65,000") ||
+        document.body.innerText.includes("٦٥٬٠٠٠") ||
+        document.body.innerText.includes("تم إلغاء الفاتورة B2-E2E-OPEN-1"),
+      { timeout: 10000 },
+    );
+    const closeBtnAfterCancel = deskPage.getByRole("button", { name: "إغلاق" });
+    if ((await closeBtnAfterCancel.count()) > 0) {
+      await closeBtnAfterCancel.click();
+    }
+
+    const ledgerAfterCancel = (await api(deskCookie, `/api/patients/${seeded.patientId}/ledger?view=account`)).json;
+    const dueAfterCancel = ledgerAfterCancel.balances.YER.dueMinor;
+    assert(dueAfterCancel === 65000, `Patient balance reduced from 90,000 to 65,000 YER (got ${dueAfterCancel})`);
+
+    // Verify DB preservation (zero deleted invoices/receipts + atomic audit_log entry)
+    const appClient = new Client({ connectionString: appBridge.url, ssl: false });
+    await appClient.connect();
+    try {
+      const { rows: [dbCheck] } = await appClient.query(
+        `SELECT
+           (SELECT status FROM invoices WHERE id = $1) AS cancelled_status,
+           (SELECT COUNT(*)::int FROM invoices WHERE patient_id = $2) AS total_invoices,
+           (SELECT COUNT(*)::int FROM payments WHERE patient_id = $2) AS total_payments,
+           (SELECT COUNT(*)::int FROM audit_log WHERE action = 'invoice.cancel' AND entity_id = $3) AS cancel_audits`,
+        [seeded.invMistaken1, seeded.patientId, String(seeded.invMistaken1)],
+      );
+      assert(dbCheck.cancelled_status === "cancelled", "Original invoice marked cancelled");
+      assert(dbCheck.total_invoices === 5, "All 5 invoices preserved in DB (none deleted)");
+      assert(dbCheck.total_payments === 1, "Receipt preserved in DB (none deleted)");
+      assert(dbCheck.cancel_audits === 1, "Atomic invoice.cancel audit row recorded");
+    } finally {
+      await appClient.end();
+    }
+    console.log("✓ 8/10 Mistaken open invoice cancelled in SAME Receptionist session; due 90,000 -> 65,000 YER; records preserved + audited");
+
+    // Step 9: Owner revokes «إلغاء فاتورة صادرة بالخطأ» -> immediate refusal in SAME open Receptionist session!
+    await deskCard.getByRole("button", { name: /الصلاحيات/ }).click();
+    const revokeCheckbox = aqlanPage.getByTestId("perm-cancel-mistaken-invoices");
+    await revokeCheckbox.waitFor({ state: "visible" });
+    assert(await revokeCheckbox.isChecked(), "Checkbox is checked before revoke");
+    await revokeCheckbox.uncheck();
+    const [revokeRes] = await Promise.all([
+      aqlanPage.waitForResponse((r) => new URL(r.url()).pathname === "/api/users/3" && r.request().method() === "PATCH"),
+      aqlanPage.getByRole("button", { name: "حفظ التغييرات والصلاحيات" }).click(),
+    ]);
+    assert(revokeRes.status() === 200, "Owner revoke PATCH /api/users/3 returned 200");
+
+    // Without even reloading deskPage first, click the still-rendered button for invMistaken2 -> server immediately refuses 403 and UI hides buttons!
+    const btnMistaken2 = deskPage.getByTestId(`cancel-mistaken-invoice-${seeded.invMistaken2}`);
+    if (!(await btnMistaken2.isVisible())) {
+      await deskPage.locator("summary", { hasText: "الفواتير" }).click();
+    }
+    await btnMistaken2.click();
+    await deskPage.waitForFunction(
+      () => document.body.innerText.includes("لا تملك إذن إلغاء الفواتير الصادرة بالخطأ") || document.querySelectorAll('[data-testid^="cancel-mistaken-invoice-"]').length === 0,
+      { timeout: 10000 },
+    );
+    assert(
+      (await api(deskCookie, `/api/invoices/${seeded.invMistaken2}`, "PATCH", { status: "cancelled", reason: "محاولة بعد السحب", confirmed: true })).status === 403,
+      "Immediate 403 in same open session after revoke",
+    );
+    const ledgerAfterRevoke = (await api(deskCookie, `/api/patients/${seeded.patientId}/ledger?view=account`)).json;
+    assert(ledgerAfterRevoke.balances.YER.dueMinor === 65000, "Balance remains 65,000 YER after revoked attempt");
+    console.log("✓ 9/10 Revoking permission took effect immediately in Receptionist's SAME open browser session (403)");
+
+    // Step 10: Independent proof DB outage fails closed (503) on user/permission mutations while keeping ordinary login working
+    await aqlanCtx.close();
+    await otherCtx.close();
+    await deskCtx.close();
+    await proofBridge.stop();
+    const outageCtx = await browser.newContext({ viewport: { width: 1280, height: 900 }, locale: "ar-YE" });
+    const outagePage = await outageCtx.newPage();
+    await loginViaUi(outageCtx, outagePage, "dr.aqlan", "DrAqlan#Pass1234");
+    await outageCtx.close();
+    assert((await api(aqlanCookie, "/api/users/3", "PATCH", { permissions: { canCancelMistakenInvoices: true } })).status === 503, "Permission mutation returns 503 during proof outage");
+    assert((await api(otherCookie, "/api/users/2", "PATCH", { isActive: false })).status === 503, "User mutation returns 503 during proof outage");
+    assert((await api(aqlanCookie, "/api/settings/owner-identity", "POST", { action: "link_clinician", partyId: null })).status === 503, "Clinician link mutation returns 503 during proof outage");
+    console.log("✓ 10/10 Proof DB outage fails closed (503) on account/permission mutations while ordinary login succeeds (200)");
+
+    console.log("=== ALL 10 BATCH 2 E2E CHECKS PASSED ===");
+  } finally {
+    if (browser) await browser.close().catch(() => {});
+    if (nextServer) nextServer.kill("SIGKILL");
+    await appBridge.stop().catch(() => {});
+    await proofBridge.stop().catch(() => {});
+    fs.rmSync(storageDir, { recursive: true, force: true });
+  }
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

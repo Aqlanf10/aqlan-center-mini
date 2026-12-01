@@ -17,6 +17,8 @@ export interface DoctorPermissions {
   /** Explicit per-employee grants within the reception role. */
   canCollectPayments?: boolean;
   canPrintOwnReceipts?: boolean;
+  /** إذن مستقل يمنحه المالك المرتبط لموظف محدد ويسحبه من الإعدادات: إلغاء فاتورة صادرة بالخطأ */
+  canCancelMistakenInvoices?: boolean;
   /** عرض جميع المرضى (افتراضياً: خطأ ❌ — يرى مرضاه وحالاته فقط) */
   canViewAllPatients: boolean;
   /** إضافة مريض جديد */
@@ -82,6 +84,7 @@ export interface DoctorPermissions {
 }
 
 export const DEFAULT_DOCTOR_PERMISSIONS: DoctorPermissions = {
+  canCancelMistakenInvoices: false,
   canViewAllPatients: false,
   canAddPatient: true,
   canEditPatient: true,
@@ -112,6 +115,7 @@ export const DEFAULT_DOCTOR_PERMISSIONS: DoctorPermissions = {
 };
 
 export const ADMIN_PERMISSIONS: DoctorPermissions = {
+  canCancelMistakenInvoices: false,
   canViewAllPatients: true,
   canAddPatient: true,
   canEditPatient: true,
@@ -143,6 +147,7 @@ export const ADMIN_PERMISSIONS: DoctorPermissions = {
 export const RECEPTION_PERMISSIONS: DoctorPermissions = {
   canCollectPayments: false,
   canPrintOwnReceipts: false,
+  canCancelMistakenInvoices: false,
   canViewAllPatients: true,
   canAddPatient: true,
   canEditPatient: true,
@@ -283,7 +288,24 @@ export const DEFAULT_DOCTOR_COMMISSION_CONFIG: DoctorCommissionConfig = {
  * يقرأ الصلاحيات ويدمجها بأمان مع القيم الافتراضية.
  */
 export function parseDoctorPermissions(raw: unknown, role = "doctor"): DoctorPermissions {
-  if (role === "admin") return { ...ADMIN_PERMISSIONS };
+  if (role === "admin") {
+    const adminBase: DoctorPermissions = { ...ADMIN_PERMISSIONS, canCancelMistakenInvoices: false };
+    if (!raw) return adminBase;
+    let parsedAdmin: Record<string, unknown> | null = null;
+    if (typeof raw === "string") {
+      try {
+        parsedAdmin = JSON.parse(raw) as Record<string, unknown>;
+      } catch {
+        return adminBase;
+      }
+    } else if (typeof raw === "object") {
+      parsedAdmin = raw as Record<string, unknown>;
+    }
+    if (parsedAdmin && typeof parsedAdmin === "object" && typeof parsedAdmin.canCancelMistakenInvoices === "boolean") {
+      adminBase.canCancelMistakenInvoices = parsedAdmin.canCancelMistakenInvoices;
+    }
+    return adminBase;
+  }
 
   const base: DoctorPermissions = role === "reception"
     ? { ...RECEPTION_PERMISSIONS }

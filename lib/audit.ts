@@ -142,9 +142,15 @@ export type AuditAction =
   | "hr.attendance.record" | "hr.attendance.correct" | "hr.attendance.overtime"
   | "hr.leave.request" | "hr.leave.decision" | "hr.leave.balance_adjust"
   | "hr.payroll.period.create" | "hr.payroll.calculate" | "hr.payroll.approve"
-  | "hr.payroll.disburse" | "hr.payroll.close" | "hr.settings.update";
+  | "hr.payroll.disburse" | "hr.payroll.close" | "hr.settings.update"
+  | "owner_identity.enroll" | "owner_identity.enroll_rejected"
+  | "owner_identity.clinician_link" | "user.protected_owner.denied";
 
 export const AUDIT_LABEL: Record<AuditAction, string> = {
+  "owner_identity.enroll": "ربط هوية المالك بالحساب الحالي",
+  "owner_identity.enroll_rejected": "رفض محاولة ربط هوية المالك",
+  "owner_identity.clinician_link": "ربط حساب المالك المحمي بملفه كطبيب",
+  "user.protected_owner.denied": "رفض محاولة غير مصرح بها على حساب المالك أو صلاحياته الحصرية",
   "hr.staff.create": "إنشاء ملف موظف",
   "hr.staff.update": "تعديل ملف موظف",
   "hr.staff.link_user": "ربط ملف موظف بحساب دخول",
@@ -426,6 +432,8 @@ export const SENSITIVE_ACTIONS: AuditAction[] = [
   "commission.case_override.set", "commission.case_override.void",
   "backup.download", "export.download", "document.reprint",
   "visit.addendum", "visit.clearance_bypass", "ai.settings.update", "ai.provider.save", "ai.provider.delete",
+  "owner_identity.enroll", "owner_identity.enroll_rejected",
+  "owner_identity.clinician_link", "user.protected_owner.denied",
 ];
 
 export function isSensitive(action: AuditAction): boolean {
