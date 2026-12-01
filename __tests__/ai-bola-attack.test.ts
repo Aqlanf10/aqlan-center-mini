@@ -14,6 +14,9 @@ const mocks = vi.hoisted(() => ({
   findUserByUsername: vi.fn(),
   doctorOwnsPatient: vi.fn(),
   getAppointment: vi.fn(),
+  listAppointmentsByDate: vi.fn(),
+  transitionAppointment: vi.fn(),
+  arriveAppointment: vi.fn(),
   getInvoice: vi.fn(),
   getLabOrderById: vi.fn(),
   getPlan: vi.fn(),
@@ -36,6 +39,9 @@ vi.mock("@/lib/db", async (importOriginal) => {
     findUserByUsername: mocks.findUserByUsername,
     doctorOwnsPatient: mocks.doctorOwnsPatient,
     getAppointment: mocks.getAppointment,
+    listAppointmentsByDate: mocks.listAppointmentsByDate,
+    transitionAppointment: mocks.transitionAppointment,
+    arriveAppointment: mocks.arriveAppointment,
     getInvoice: mocks.getInvoice,
     getLabOrderById: mocks.getLabOrderById,
     getPlan: mocks.getPlan,
@@ -49,6 +55,7 @@ vi.mock("@/lib/db", async (importOriginal) => {
 });
 
 import { executeAiTool } from "../lib/ai-tools/registry";
+import { updateAppointmentStatusAction } from "../lib/ai-tools/action-tools";
 import { applyPatientScoping, resolvePatientForTool } from "../lib/ai-tools/authorization";
 import { resolveToolPolicy } from "../lib/ai-tools/policy";
 import type { AiToolContext } from "../lib/ai-tools/types";
@@ -223,6 +230,55 @@ describe("Doctor A ← مريض الطبيب B: كل المسارات مغلقة
     expect(scoping.patientId).toBe(42);
     expect(scoping.sanitizedParams.patientId).toBe(42);
     expect(scoping.sanitizedParams.patientName).toBe("سالم عبدالله");
+  });
+
+  it("pins the exact patient appointment before signing, never a same-name patient", async () => {
+    mocks.listAppointmentsByDate.mockResolvedValue([
+      { id: 901, patientId: 77, patientName: PATIENT_B.fullName },
+      { id: 900, patientId: 42, patientName: PATIENT_A.fullName },
+    ]);
+    mocks.getAppointment.mockResolvedValue({ id: 900, patientId: 42 });
+    const outcome = await applyPatientScoping(resolveToolPolicy("update_appointment_status")!, { patientId: 42 }, DOCTOR_A);
+    expect(outcome.refusal).toBeUndefined();
+    expect(outcome.sanitizedParams.appointmentId).toBe(900);
+    expect(mocks.getAppointment).toHaveBeenCalledWith(900);
+  });
+
+  it.each([
+    { rows: [{ id: 901, patientId: 77, patientName: PATIENT_B.fullName }] },
+    { rows: [{ id: 900, patientId: 42 }, { id: 902, patientId: 42 }] },
+  ])("refuses zero or multiple exact appointment matches", async ({ rows }) => {
+    mocks.listAppointmentsByDate.mockResolvedValue(rows);
+    const outcome = await applyPatientScoping(resolveToolPolicy("update_appointment_status")!, { patientId: 42 }, DOCTOR_A);
+    expect(outcome.refusal?.success).toBe(false);
+    expect(mocks.getAppointment).not.toHaveBeenCalled();
+  });
+
+  it("rejects a changed appointment owner before the confirmation offer", async () => {
+    mocks.listAppointmentsByDate.mockResolvedValue([{ id: 900, patientId: 42 }]);
+    mocks.getAppointment.mockResolvedValue({ id: 900, patientId: 77 });
+    const outcome = await applyPatientScoping(resolveToolPolicy("update_appointment_status")!, { patientId: 42 }, DOCTOR_A);
+    expect(outcome.refusal?.success).toBe(false);
+  });
+
+  it("never searches by name or writes when a pinned appointment is missing or changed", async () => {
+    const missing = await updateAppointmentStatusAction({ patientId: 42, patientName: PATIENT_A.fullName, action: "cancel" }, DOCTOR_A);
+    expect(missing.success).toBe(false);
+    mocks.getAppointment.mockResolvedValue({ id: 900, patientId: 77 });
+    const changed = await updateAppointmentStatusAction({ appointmentId: 900, patientId: 42, action: "cancel" }, DOCTOR_A);
+    expect(changed.success).toBe(false);
+    expect(mocks.listAppointmentsByDate).not.toHaveBeenCalled();
+    expect(mocks.transitionAppointment).not.toHaveBeenCalled();
+    expect(mocks.arriveAppointment).not.toHaveBeenCalled();
+  });
+
+  it("updates only the exact pinned appointment on the successful path", async () => {
+    mocks.getAppointment.mockResolvedValue({ id: 900, patientId: 42 });
+    mocks.transitionAppointment.mockResolvedValue({ ok: true });
+    const result = await updateAppointmentStatusAction({ appointmentId: 900, patientId: 42, action: "done" }, DOCTOR_A);
+    expect(result.success).toBe(true);
+    expect(mocks.transitionAppointment).toHaveBeenCalledWith(900, "done", expect.any(Object));
+    expect(mocks.listAppointmentsByDate).not.toHaveBeenCalled();
   });
 
   it("appointmentId لموعد مريض B يُحلّ ثم يُرفض (BOLA)", async () => {
