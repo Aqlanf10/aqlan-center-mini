@@ -77,6 +77,12 @@ export default async function InvoicePage({ params }: { params: Promise<{ id: st
           <span>المريض</span>
           <span style={{ fontWeight: 700 }}>{invoice.patientName}</span>
         </div>
+        {patient?.patientNumber ? (
+          <div className="line" data-testid="printed-patient-file-number">
+            <span>رقم ملف المريض</span>
+            <bdi className="num" dir="ltr">{patient.patientNumber}</bdi>
+          </div>
+        ) : null}
         <div className="line">
           <span>التاريخ</span>
           <span>{formatClinicDate(invoice.createdAt, CLINIC_TIME_ZONE)}</span>

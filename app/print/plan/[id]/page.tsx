@@ -1,5 +1,5 @@
 import { notFound } from "next/navigation";
-import { CLINIC_TIME_ZONE, getPlan, getSettingsSafe } from "@/lib/db";
+import { CLINIC_TIME_ZONE, getPatient, getPlan, getSettingsSafe } from "@/lib/db";
 import { formatMoney, isCurrency } from "@/lib/money";
 import { friendlyDateLong } from "@/lib/reminders";
 import { PrintHeader } from "@/components/PrintHeader";
@@ -77,6 +77,7 @@ export default async function PlanAgreementPage({ params, searchParams }: { para
       </section>)}
     </> : null}
   </div></>;
+  const patient = await getPatient(plan.patientId);
   const agreement = buildInstallmentPlanAgreement({
     planId: plan.id,
     patientName: plan.patientName,
@@ -104,6 +105,12 @@ export default async function PlanAgreementPage({ params, searchParams }: { para
           <span>المريض</span>
           <span style={{ fontWeight: 700 }}>{agreement.patientName}</span>
         </div>
+        {patient?.patientNumber ? (
+          <div className="line" data-testid="printed-patient-file-number">
+            <span>رقم ملف المريض</span>
+            <bdi className="num" dir="ltr">{patient.patientNumber}</bdi>
+          </div>
+        ) : null}
         {agreement.patientPhone ? (
           <div className="line">
             <span>رقم الهاتف</span>

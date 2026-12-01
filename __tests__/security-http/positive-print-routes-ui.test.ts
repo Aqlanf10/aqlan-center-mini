@@ -16,8 +16,13 @@ let db: Client;
 let browser: Browser;
 let restoreBrand: (() => Promise<void>) | undefined;
 let patientId: number, appointmentId: number, prescriptionId: number;
-let invoiceId: number, expenseId: number, visitId: number, shiftId: number;
+let invoiceId: number, planId: number, expenseId: number, visitId: number, shiftId: number;
 const marker = `SYN-PRINT-${Date.now()}`;
+const invoicePatientFile = "A-01200";
+const planPatientFile = "P-00045";
+const planTitle = "SyntheticOrdinaryAgreement";
+const invoiceDocumentNumber = `SYN-INV-${Date.now()}`;
+const invoiceItemText = "SyntheticInvoiceItem";
 const output = ".settings-ui-artifacts/positive-print-routes";
 const drug = "SyntheticStoredMedicine";
 // The standalone server has a 5s process-local Settings cache (lib/db.ts).
@@ -45,7 +50,7 @@ async function createSyntheticPrintContext(session: Session): Promise<{ context:
   return { context, unexpected };
 }
 
-async function expectFictionalPrintIdentity(page: Page, expandedHeader = false) {
+async function expectFictionalPrintIdentity(page: Page, expandedHeader = false, hasFooterAndWatermark = true) {
   // Run before writing any screenshot/PDF. A settings fallback should fail
   // without capturing a real name, phone number, or logo in an artifact.
   const header = page.locator(".print-brand-header");
@@ -54,9 +59,12 @@ async function expectFictionalPrintIdentity(page: Page, expandedHeader = false) 
   const lead = `${brand["clinic.lead_doctor"]} — ${brand["clinic.lead_doctor_title"]}`;
   expect((await header.locator(".clinic-sub").allInnerTexts()).join(" | ").trim() ===
     (expandedHeader ? `${lead} | ${brand["clinic.lead_doctor_credentials"]}` : lead), "fictional clinic lead identity").toBe(true);
-  expect((await footer.innerText()).includes(brand["clinic.address"]), "fictional clinic address").toBe(true);
-  expect((await footer.locator("span[dir='ltr']").innerText()).trim() === brand["clinic.phone"], "fictional clinic phone").toBe(true);
-  for (const image of [header.locator("img.print-logo"), page.locator("img.print-document-watermark-image")]) {
+  if (hasFooterAndWatermark) {
+    expect((await footer.innerText()).includes(brand["clinic.address"]), "fictional clinic address").toBe(true);
+    expect((await footer.locator("span[dir='ltr']").innerText()).trim() === brand["clinic.phone"], "fictional clinic phone").toBe(true);
+  }
+  const images = [header.locator("img.print-logo"), ...(hasFooterAndWatermark ? [page.locator("img.print-document-watermark-image")] : [])];
+  for (const image of images) {
     expect(await image.evaluate(img => img instanceof HTMLImageElement && img.complete
       && img.naturalWidth === 97 && img.naturalHeight === 82), "fictional logo image loaded").toBe(true);
   }
@@ -180,9 +188,9 @@ function containsLocalizedWords(value: string, phrase: string) {
     body.includes(word) || (/\p{Script=Arabic}/u.test(word) && body.includes([...word].reverse().join(""))));
 }
 
-function expectFictionalPdfIdentity(text: string, expandedHeader = false) {
+function expectFictionalPdfIdentity(text: string, expandedHeader = false, hasContactFooter = true) {
   for (const part of [brand["clinic.name"], brand["clinic.lead_doctor"], brand["clinic.lead_doctor_title"],
-    brand["clinic.address"], brand["clinic.phone"], ...(expandedHeader ? [brand["clinic.lead_doctor_credentials"]] : [])]) {
+    ...(hasContactFooter ? [brand["clinic.address"], brand["clinic.phone"]] : []), ...(expandedHeader ? [brand["clinic.lead_doctor_credentials"]] : [])]) {
     expect(containsLocalizedWords(text, part), `generated PDF contains fictional identity: ${part}`).toBe(true);
   }
 }
@@ -201,7 +209,7 @@ beforeAll(async () => {
   await db.connect();
   const doctorId = (await db.query("SELECT party_id FROM users WHERE username='secdoctora'")).rows[0].party_id;
   patientId = (await db.query(`INSERT INTO patients (patient_number,full_name,primary_doctor_id,created_at)
-    VALUES ($1,$2,$3,'2031-01-04T09:00:00Z') RETURNING id`, [marker, marker, doctorId])).rows[0].id;
+    VALUES ($1,$2,$3,'2031-01-04T09:00:00Z') RETURNING id`, [invoicePatientFile, marker, doctorId])).rows[0].id;
   appointmentId = (await db.query(`INSERT INTO appointments (patient_id,doctor_id,scheduled_date,scheduled_time,duration_minutes,status)
     VALUES ($1,$2,'2031-01-04','09:30',30,'booked') RETURNING id`, [patientId, doctorId])).rows[0].id;
   visitId = (await db.query(`INSERT INTO visits (patient_id,patient_name,doctor_id,status,note,arrived_at,finished_at)
@@ -225,9 +233,14 @@ beforeAll(async () => {
   }
   invoiceId = (await db.query(`INSERT INTO invoices
     (invoice_number,patient_id,total_minor,discount_minor,base_currency,created_by,created_at)
-    VALUES ($1,$2,5000,0,'YER','synthetic-positive-print','2031-01-04T09:00:00Z') RETURNING id`, [marker, patientId])).rows[0].id;
+    VALUES ($1,$2,5000,0,'YER','synthetic-positive-print','2031-01-04T09:00:00Z') RETURNING id`, [invoiceDocumentNumber, patientId])).rows[0].id;
   await db.query(`INSERT INTO invoice_items (invoice_id,description,quantity,unit_price_minor,total_minor)
-    VALUES ($1,$2,1,5000,5000)`, [invoiceId, marker]);
+    VALUES ($1,$2,1,5000,5000)`, [invoiceId, invoiceItemText]);
+  const legacyPatientId = (await db.query("INSERT INTO patients (patient_number,full_name,primary_doctor_id) VALUES ($1,$2,$3) RETURNING id",
+    [planPatientFile, `${marker}-Legacy`, doctorId])).rows[0].id;
+  planId = (await db.query(`INSERT INTO treatment_plans (patient_id,title,total_minor,base_currency,start_date,billing_mode,primary_doctor_id,total_from_items)
+    VALUES ($1,$2,5000,'SAR','2031-01-04','installments',$3,false) RETURNING id`,
+    [legacyPatientId, planTitle, doctorId])).rows[0].id;
   shiftId = (await db.query(`INSERT INTO cashier_shifts (opened_by,opening_yer,opening_sar,opening_usd,status,opened_at,closed_at)
     VALUES ('synthetic-positive-print',0,0,0,'closed','2031-01-04T08:00:00Z','2031-01-04T10:00:00Z') RETURNING id`)).rows[0].id;
   expenseId = (await db.query(`INSERT INTO expenses
@@ -257,7 +270,8 @@ const fixtures = {
   card: () => ({ path: `/print/card/${appointmentId}`, title: "بطاقة موعد", extra: marker }),
   "patient-card": () => ({ path: `/print/patient-card/${patientId}`, title: "بطاقة المريض", extra: marker }),
   "post-op": () => ({ path: `/print/post-op/${patientId}`, title: "إرشادات وتعليمات العناية ما بعد المعالجة السنية", extra: marker }),
-  invoice: () => ({ path: `/print/invoice/${invoiceId}`, title: "فاتورة", extra: marker }),
+  invoice: () => ({ path: `/print/invoice/${invoiceId}`, title: "فاتورة", extra: invoiceDocumentNumber }),
+  plan: () => ({ path: `/print/plan/${planId}`, title: "اتفاقية خطة العلاج وجدول الأقساط", extra: planTitle }),
   voucher: () => ({ path: `/print/voucher/${expenseId}`, title: "سند صرف", extra: marker }),
   walkout: () => ({ path: `/print/walkout/${visitId}`, title: "ملخّص الزيارة", extra: "لا توجد إجراءات مسجلة" }),
 };
@@ -273,12 +287,12 @@ describe("positive persisted print routes on the built app", () => {
       const response = await page.goto(`${baseUrl}${fixture.path}`, { waitUntil: "load" });
       await page.evaluate(() => document.fonts.ready);
       expect(response?.status()).toBe(200);
-      await expectFictionalPrintIdentity(page, name === "invoice");
+      await expectFictionalPrintIdentity(page, name === "invoice" || name === "plan", name !== "plan");
       expect(unexpected).toEqual([]);
-      const format = name === "invoice" ? "A4" : ["card", "patient-card", "voucher"].includes(name) ? "A6" : "A5";
+      const format = name === "invoice" || name === "plan" ? "A4" : ["card", "patient-card", "voucher"].includes(name) ? "A6" : "A5";
       const pdf = await page.pdf({ format, printBackground: true, preferCSSPageSize: true, displayHeaderFooter: false });
       const pdfText = execFileSync("pdftotext", ["-layout", "-enc", "UTF-8", "-", "-"], { input: pdf, encoding: "utf8" });
-      expectFictionalPdfIdentity(pdfText, name === "invoice");
+      expectFictionalPdfIdentity(pdfText, name === "invoice" || name === "plan", name !== "plan");
       // Persist diagnostics only after DOM, logo and PDF identity checks.
       await page.screenshot({ path: `${output}/${name}.png`, fullPage: true });
       await writeFile(`${output}/${name}.pdf`, pdf);
@@ -288,6 +302,16 @@ describe("positive persisted print routes on the built app", () => {
       expectPaperBounds(papers, format);
       const compactPdf = pdfText.replace(/[\s\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "");
       expect(compactPdf).toContain(marker);
+      if (name === "invoice" || name === "plan") {
+        const expectedNumber = name === "invoice" ? invoicePatientFile : planPatientFile;
+        const fileNumber = page.getByTestId("printed-patient-file-number");
+        await fileNumber.getByText("رقم ملف المريض", { exact: true }).waitFor();
+        expect(await fileNumber.locator("bdi[dir=ltr]").innerText()).toBe(expectedNumber);
+        expect(compactPdf).not.toContain(name === "invoice" ? planPatientFile : invoicePatientFile);
+        for (const value of [expectedNumber, ...(name === "invoice" ? [invoiceDocumentNumber, invoiceItemText] : [planTitle])]) {
+          expect(compactPdf).toContain(value);
+        }
+      }
       if (name === "prescription") {
         expect(compactPdf).toContain(drug);
         await expectRxHeadingOnPhysicalSides(page);

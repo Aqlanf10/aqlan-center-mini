@@ -53,12 +53,19 @@ beforeEach(() => {
   vi.resetAllMocks();
   mocks.requireSession.mockResolvedValue({ role: "admin", username: "synthetic", userId: 1 });
   mocks.getInvoice.mockResolvedValue(structuredClone(invoice));
-  mocks.getPatient.mockResolvedValue({ id: 17, phone: null });
+  mocks.getPatient.mockResolvedValue({ id: 17, phone: null, patientNumber: "A-01200" });
   mocks.getSettingsSafe.mockResolvedValue({ ...settings });
   mocks.printCount.mockResolvedValue(0);
 });
 
 describe("invoice print document truthfulness", () => {
+  it("never substitutes the technical patient ID when the visible number is unavailable", async () => {
+    mocks.getPatient.mockResolvedValue(null);
+    const html = await render();
+    expect(html).not.toContain('data-testid="printed-patient-file-number"');
+    expect(html).toContain(invoice.invoiceNumber);
+  });
+
   it.each([
     { status: "open", printed: 0 }, { status: "paid", printed: 0 }, { status: "cancelled", printed: 0 },
     { status: "open", printed: 1 }, { status: "paid", printed: 1 }, { status: "cancelled", printed: 1 },
@@ -77,6 +84,8 @@ describe("invoice print document truthfulness", () => {
       settings["clinic.lead_doctor_credentials"], settings["clinic.phone"], settings["clinic.address"]]) {
       expect(html).toContain(text);
     }
+    expect(html).toContain('<bdi class="num" dir="ltr">A-01200</bdi>');
+    expect(mocks.getPatient).toHaveBeenCalledWith(17);
     expect(html).toContain('class="sheet sheet-a4"');
     expect(html).toContain('class="object-contain print-logo"');
     expect(html).toContain('src="/logo.png"');
