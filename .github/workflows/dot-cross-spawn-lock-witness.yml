@@ -3,10 +3,14 @@ on:
   push:
     branches:
       - fix/dot-cross-spawn-lock-witness-20261201
+  pull_request:
+    branches:
+      - fix/dot-batch3-identity-regression-20261201
 permissions:
   contents: read
 jobs:
   witness:
+    if: github.event_name == 'push' || github.head_ref == 'fix/dot-cross-spawn-lock-witness-20261201'
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
