@@ -9,8 +9,13 @@ import type { DoctorPermissions } from "@/lib/doctor-permissions";
  *
  * (P2-FIX-1) الجلسة في المتصفح كوكي HttpOnly حصراً — لا توكن في JavaScript:
  *  • الحالة تُقرأ على الخادم في التخطيط الجذري وتُمرَّر هنا (مصدر الحقيقة).
- *  • بعد التحديث أو العودة للتبويب تُستعاد الصلاحيات الحية من الخادم عبر
- *    /api/auth/me المعتمد بالكوكي — لا يُستعاد أي شيء من localStorage.
+ *  • بعد التحديث (refresh) تُستعاد الحالة من الخادم عبر /api/auth/me المعتمد
+ *    بالكوكي — لا يُستعاد أي شيء من localStorage، فالتخزين المحلي ليس مصدر
+ *    جلسةٍ ولا دورٍ ولا صلاحيات.
+ *  • لا مُمرِّر Authorization تلقائي لطلبات /api/*: طلبات المتصفح كوكيها
+ *    يكفيها، وحارس الـmutations يعاملها بمسار CSRF المتصفح كاملًا.
+ *  • توكن Bearer يبقى خياراً للتطبيقات الخارجية (native) عبر تدفق صريح
+ *    منفصل غير المتصفح — لا يُصدر من دخول المتصفح ولا يُخزَّن في الصفحة.
  */
 export interface SessionInfo {
   username: string;
@@ -66,6 +71,8 @@ export function SessionProvider({ value, children }: {
   const [ready, setReady] = useState(Boolean(value));
 
   const setSession = useCallback((newSession: SessionInfo | null) => {
+    /* الحالة في الذاكرة فقط — لا كتابة توكن ولا جلسة في localStorage.
+       (وفيها يُنظَّف أي أثر قديم من نسخ سابقة — انظر التطبيع في التركيب.) */
     setSessionState(newSession);
   }, []);
 
@@ -91,11 +98,12 @@ export function SessionProvider({ value, children }: {
         setSessionState((current) => {
           const next: SessionInfo = {
             username: me.username!,
-            displayName: me.displayName,
+            displayName: me.displayName ?? current?.displayName,
             role: me.role!,
-            isOwner: me.isOwner === true,
-            doctorPartyId: me.doctorPartyId ?? null,
-            permissions: me.permissions ?? null,
+            isOwner: me.isOwner !== undefined ? me.isOwner === true : current?.isOwner,
+            doctorPartyId:
+              me.doctorPartyId !== undefined ? me.doctorPartyId : current?.doctorPartyId,
+            permissions: me.permissions !== undefined ? me.permissions : current?.permissions,
           };
           if (current && JSON.stringify(current) === JSON.stringify(next)) {
             return current;
@@ -104,10 +112,17 @@ export function SessionProvider({ value, children }: {
         });
       }
     } catch {
-      // Ignore transient network hiccups during background refresh.
+      // Ignore transient network errors during explicit session refresh.
     }
   }, []);
 
+  /* (P2-FIX-1) تبديل الأدوار بلا جلسة خادم أصلًا — بقاؤه في الإنتاج يعني
+     قشرةً تعرض شاشات دورٍ لم يوثّق الخادم جلسته. محصور بالتطوير/المعاينة.
+
+     والنداء غير مشروط عمدًا: كان `useCallback` داخل ثلاثيّة، وهو نداء hook
+     مشروط. يمرّ اليوم لأن Next يثبّت NODE_ENV في البناء فيصير الشرط ثابتًا —
+     أي أن سلامته عرَضٌ لا ضمان، ويسقط لحظة يصير الشرط متغيّرًا. فالمشروط الآن
+     **القيمة** لا النداء: الدالّة تُبنى دائمًا، ولا تُسلَّم في الإنتاج. */
   const switchRoleCallback = useCallback((roleKey: "admin" | "doctor" | "reception") => {
     const user = PRESET_USERS[roleKey];
     if (user) setSessionState(user);
@@ -124,6 +139,8 @@ export function SessionProvider({ value, children }: {
   }, []);
 
   useEffect(() => {
+    /* تنظيف آثار الجلسة القديمة (P2-FIX-1): أي توكن أو هوية مخزّنة من نسخ
+       سابقة يُمحى فوراً — localStorage لا يحمل جلسة بعد اليوم. */
     try {
       localStorage.removeItem("aqlan_session_token");
       localStorage.removeItem("aqlan_session_user");
@@ -137,13 +154,12 @@ export function SessionProvider({ value, children }: {
       return;
     }
 
+    /* الاستعادة بعد التحديث من الخادم حصراً — /api/auth/me يعتمد كوكي
+       HttpOnly ولا يُصدَّق أي شيء كتبه العميل في تخزينه المحلي. */
     let cancelled = false;
     (async () => {
       try {
-        const response = await fetch("/api/auth/me", {
-          cache: "no-store",
-          headers: { Accept: "application/json" },
-        });
+        const response = await fetch("/api/auth/me", { headers: { Accept: "application/json" } });
         if (cancelled) return;
         if (response.ok) {
           const me = (await response.json()) as {
@@ -159,8 +175,8 @@ export function SessionProvider({ value, children }: {
               username: me.username,
               displayName: me.displayName,
               role: me.role,
-              isOwner: me.isOwner === true,
-              doctorPartyId: me.doctorPartyId ?? null,
+              ...(me.isOwner !== undefined ? { isOwner: me.isOwner === true } : {}),
+              ...(me.doctorPartyId !== undefined ? { doctorPartyId: me.doctorPartyId } : {}),
               permissions: me.permissions ?? null,
             });
           } else {
@@ -180,22 +196,6 @@ export function SessionProvider({ value, children }: {
       cancelled = true;
     };
   }, [value]);
-
-  useEffect(() => {
-    if (!session?.username) return;
-    const onFocus = () => {
-      void refreshSession();
-    };
-    const onVisibility = () => {
-      if (document.visibilityState === "visible") void refreshSession();
-    };
-    window.addEventListener("focus", onFocus);
-    document.addEventListener("visibilitychange", onVisibility);
-    return () => {
-      window.removeEventListener("focus", onFocus);
-      document.removeEventListener("visibilitychange", onVisibility);
-    };
-  }, [session?.username, refreshSession]);
 
   return (
     <SessionContext.Provider value={{ session, setSession, refreshSession, switchRole, logout, ready }}>

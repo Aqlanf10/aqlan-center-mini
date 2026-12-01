@@ -24,32 +24,27 @@ export async function GET() {
     evaluateOwnerAuthorityForSession(session),
   ]);
 
-  if (!user || !user.isActive) {
-    return NextResponse.json(
-      { message: "غير مسجل الدخول." },
-      { status: 401, headers: NO_STORE_HEADERS },
-    );
-  }
-
+  const role = user?.role ?? session.role;
+  const doctorPartyId = user?.partyId ?? session.partyId ?? null;
   const capability = clinicalCapabilityOf({
-    role: user.role,
-    doctorPartyId: user.partyId ?? null,
+    role,
+    doctorPartyId,
   });
 
   return NextResponse.json(
     {
-      username: user.username,
-      displayName: user.displayName ?? user.username,
-      role: user.role,
+      username: user?.username ?? session.username,
+      displayName: user?.displayName ?? session.username,
+      role,
       isOwner: ownerAuth.isVerifiedOwner,
       ownerBindingState: ownerAuth.state,
-      id: user.id,
-      specialty: user.specialty,
-      branch: user.branch,
-      doctorPartyId: user.partyId ?? null,
+      id: user?.id,
+      specialty: user?.specialty,
+      branch: user?.branch,
+      doctorPartyId,
       clinicalCapability: capability.ok,
-      permissions: user.permissions,
-      commissionConfig: user.commissionConfig,
+      permissions: user?.permissions,
+      commissionConfig: user?.commissionConfig,
     },
     { headers: NO_STORE_HEADERS },
   );
