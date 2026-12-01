@@ -14,6 +14,7 @@
 
 import {
   getAppointment,
+  listAppointmentsByDate,
   getCephAnalysisForCompare,
   getClinicalVisit,
   getDocumentForDownload,
@@ -48,6 +49,15 @@ export type PatientResolution =
   | { kind: "notFound"; message: string }
   | { kind: "denied" };
 
+// Accept only positive safe integer IDs or their decimal string representation.
+// Number(value) alone also accepts booleans, arrays and exponent/hex syntax.
+function parsePositiveId(value: unknown): number | null {
+  if (typeof value !== "number" &&
+      (typeof value !== "string" || !/^[0-9]+$/.test(value.trim()))) return null;
+  const id = Number(value);
+  return Number.isSafeInteger(id) && id > 0 ? id : null;
+}
+
 function scopeIdFor(context: AiToolContext): number | null {
   if (context.role !== "doctor" && context.userRole !== "doctor") return null;
   if (context.canViewAllPatients || context.permissions?.canViewAllPatients) return null;
@@ -69,19 +79,41 @@ export async function resolvePatientForTool(
 ): Promise<PatientResolution> {
   const session = toSessionPayload(context);
 
-  const rawId = Number(params.patientId);
-  if (Number.isInteger(rawId) && rawId > 0) {
+  const name = typeof params.patientName === "string" ? params.patientName.trim() : "";
+  const isArchiveNumber = /^[A-Za-z]{1,6}-[0-9]{5,18}$/.test(name) && name.length <= 20;
+  const rawId = parsePositiveId(params.patientId);
+  // An explicitly malformed ID must not fall through to a fuzzy name lookup.
+  if (params.patientId != null && rawId === null) return { kind: "denied" };
+  if (rawId !== null) {
     const allowed = await canAccessPatient(session, rawId).catch(() => false);
     if (!allowed) return { kind: "denied" };
     const patient = await getPatient(rawId).catch(() => null);
-    return { kind: "pinned", patientId: rawId, patientName: patient?.fullName ?? `#${rawId}` };
+    // A permission grant alone is not evidence that the requested record still exists.
+    // Fail closed on a missing, mismatched or unreadable record before any tool runs.
+    if (!patient || patient.id !== rawId) return { kind: "denied" };
+    // A caller may provide both an internal ID and an exact archive number.
+    // Refuse contradictory identities instead of silently preferring the ID.
+    if (isArchiveNumber && patient.patientNumber.toUpperCase() !== name.toUpperCase()) {
+      return { kind: "denied" };
+    }
+    return { kind: "pinned", patientId: rawId, patientName: patient.fullName };
   }
 
-  const name = typeof params.patientName === "string" ? params.patientName.trim() : "";
   if (!name) return { kind: "notFound", message: "يرجى تحديد المريض بالاسم أو رقم الملف." };
 
   const scopeId = scopeIdFor(context);
-  const matches = await searchPatients(name, 5, scopeId).catch(() => []);
+  let matches = await searchPatients(name, 5, scopeId).catch(() => []);
+  // A complete archive number is an identity, not a fuzzy search hint.
+  if (isArchiveNumber) {
+    matches = matches.filter(m => m.patientNumber.toUpperCase() === name.toUpperCase());
+    if (new Set(matches.map(m => m.id)).size > 1) return { kind: "denied" };
+  }
+  // Search scope is only a query optimization: verify every returned identity
+  // against the current patient access guard before pinning or listing names.
+  const access = await Promise.all(matches.map(m => canAccessPatient(session, m.id).catch(() => false)));
+  const authorized = matches.filter((_m, i) => access[i]);
+  if (matches.length > 0 && authorized.length === 0) return { kind: "denied" };
+  matches = authorized;
   if (matches.length === 0) {
     return {
       kind: "notFound",
@@ -97,7 +129,15 @@ export async function resolvePatientForTool(
       message: `يوجد أكثر من مريض يطابق «${name}»:\n${list}\n\nيرجى تحديد رقم الملف أو الاسم الكامل.`,
     };
   }
-  return { kind: "pinned", patientId: matches[0].id, patientName: matches[0].fullName };
+  const selected = matches[0];
+  // A search hit may be stale after a restore or a concurrent edit.
+  // Read the current record before pinning, and never substitute an identity.
+  const patient = await getPatient(selected.id).catch(() => null);
+  if (!patient || patient.id !== selected.id ||
+      patient.patientNumber.toUpperCase() !== selected.patientNumber.toUpperCase()) {
+    return { kind: "denied" };
+  }
+  return { kind: "pinned", patientId: patient.id, patientName: patient.fullName };
 }
 
 /** يحلّ معرف موردٍ غير مباشر إلى مريضه — أو null إن لم يوجد. */
@@ -189,27 +229,32 @@ export async function applyPatientScoping(
     for (const kind of policy.resourceKinds) {
       const paramName = RESOURCE_PARAM_OF[kind];
       if (!paramName) continue;
-      const rawResourceId = Number(sanitized[paramName]);
-      if (!Number.isInteger(rawResourceId) || rawResourceId <= 0) continue;
-      const patientId = await resolveResourcePatientId(kind, rawResourceId);
-      if (patientId == null) {
+      if (sanitized[paramName] == null) continue;
+      const rawResourceId = parsePositiveId(sanitized[paramName]);
+      if (rawResourceId === null) {
         return {
           sanitizedParams: sanitized,
-          refusal: {
-            success: false,
-            textSummary: `لم أجد ${RESOURCE_LABEL[kind]} رقم #${rawResourceId}.`,
-          },
+          refusal: { success: false, textSummary: DENIED_TEXT },
         };
       }
-      const allowed = await canAccessPatient(session, patientId).catch(() => false);
-      if (!allowed) {
+      sanitized[paramName] = rawResourceId;
+      const patientId = await resolveResourcePatientId(kind, rawResourceId);
+      // A nonexistent resource, an unreadable resource and an existing but
+      // unauthorized resource must have the same public refusal. Otherwise
+      // callers can enumerate other patients' appointments and records.
+      const allowed = patientId != null && await canAccessPatient(session, patientId).catch(() => false);
+      if (patientId == null || !allowed) {
         return {
           sanitizedParams: sanitized,
-          refusal: {
-            success: false,
-            textSummary: DENIED_TEXT,
-            warnings: [`محاولة وصول عبر ${RESOURCE_LABEL[kind]} #${rawResourceId} لمريض غير مسند`],
-          },
+          refusal: { success: false, textSummary: DENIED_TEXT },
+        };
+      }
+      // Never silently replace a patient already selected by the caller or by
+      // an earlier resource: a conflicting reference must not retarget an action.
+      if (sanitized.patientId != null && parsePositiveId(sanitized.patientId) !== patientId) {
+        return {
+          sanitizedParams: sanitized,
+          refusal: { success: false, textSummary: DENIED_TEXT },
         };
       }
       sanitized.patientId = patientId;
@@ -244,6 +289,25 @@ export async function applyPatientScoping(
     /* المريض مثبَّت: المعاملات تحمل رقمه الدقيق، وبعد التثبيت لا بحث بالاسم. */
     sanitized.patientId = resolution.patientId;
     sanitized.patientName = resolution.patientName;
+    // Bind an exact appointment before the confirmation is signed. A patient
+    // name is never a fallback after identity resolution.
+    if (policy.canonicalName === "update_appointment_status" && sanitized.appointmentId == null) {
+      const today = context.todayISO || clinicDateString(new Date(), CLINIC_TIME_ZONE);
+      const appointments = await listAppointmentsByDate(today).catch(() => null);
+      const matches = appointments?.filter(a => a.patientId === resolution.patientId);
+      if (!matches || matches.length !== 1 || parsePositiveId(matches[0].id) !== matches[0].id) {
+        return {
+          sanitizedParams: sanitized,
+          refusal: { success: false, textSummary: "تعذر تحديد موعد واحد للمريض. يرجى تحديد رقم الموعد من الجدول." },
+        };
+      }
+      const match = matches[0];
+      const current = await getAppointment(match.id).catch(() => null);
+      if (!current || current.id !== match.id || current.patientId !== resolution.patientId) {
+        return { sanitizedParams: sanitized, refusal: { success: false, textSummary: DENIED_TEXT } };
+      }
+      sanitized.appointmentId = match.id;
+    }
     return {
       sanitizedParams: sanitized,
       patientId: resolution.patientId,
@@ -257,13 +321,3 @@ export async function applyPatientScoping(
 const DENIED_TEXT =
   "🔒 **تنبيه أمني:** ليس لديك صلاحية للوصول إلى هذا المريض (عزل الكادر السريري).";
 
-const RESOURCE_LABEL: Record<AiResourceKind, string> = {
-  appointment: "الموعد",
-  prescription: "الوصفة",
-  invoice: "الفاتورة",
-  visit: "الزيارة",
-  labOrder: "أمر المعمل",
-  cephAnalysis: "تحليل السيفالو",
-  document: "المستند",
-  treatmentPlan: "خطة العلاج",
-};

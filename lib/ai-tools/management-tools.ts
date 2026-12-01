@@ -13,39 +13,24 @@ import type { AiToolContext, ToolExecutionResult, KpiCard, StructuredTable, Acti
  */
 export async function getDoctors(context: AiToolContext): Promise<ToolExecutionResult> {
   if (!context.isDbConnected) {
-    return {
-      success: true,
-      textSummary: `👨‍⚕️ **كادر أطباء مركز د. عقلان:**\n• **د. عقلان** (استشاري طب وجراحة وتقويم الأسنان)\n*(المركز مجهز بأحدث تجهيزات طب الأسنان الرقمية).*`,
-      cards: [{ title: "الكادر الطبي", value: "جاهز", tone: "good" }],
-    };
+    return { success: false, textSummary: "قاعدة البيانات غير متصلة؛ دليل الأطباء غير متاح الآن." };
   }
 
   try {
-    const doctors = await listParties("doctor").catch(() => []);
+    // The staff directory exposes names, not raw party records or contact data.
+    const doctors = (await listParties("doctor")).map(({ name }) => ({ name }));
     const cards: KpiCard[] = [
       { title: "إجمالي الأطباء المعتمدين", value: String(doctors.length), tone: "info" },
     ];
-
-    const listText = doctors.map(
-      (d, idx) => `${idx + 1}. **د. ${d.name}**${d.phone ? ` (هاتف: \`${d.phone}\`)` : ""}`,
-    ).join("\n");
-
-    const textSummary = `👨‍⚕️ **الكادر الطبي المعتمد في مركز د. عقلان لطب وتقويم الأسنان:**
-إجمالي الأطباء: **${doctors.length} أطباء**
-
-${listText}`;
-
+    const listText = doctors.map((d, idx) => `${idx + 1}. **د. ${d.name}**`).join("\n");
     return {
       success: true,
-      textSummary,
+      textSummary: `👨‍⚕️ **الكادر الطبي المعتمد في مركز د. عقلان لطب وتقويم الأسنان:**\nإجمالي الأطباء: **${doctors.length} أطباء**\n\n${listText}`,
       cards,
       data: doctors,
     };
-  } catch (err) {
-    return {
-      success: false,
-      textSummary: `تعذر جلب قائمة الأطباء: ${(err as Error).message}`,
-    };
+  } catch {
+    return { success: false, textSummary: "تعذر جلب قائمة الأطباء. أعد المحاولة لاحقًا." };
   }
 }
 
@@ -75,7 +60,13 @@ export async function getServicePrices(
   }
 
   if (filtered.length === 0) {
-    filtered = services.slice(0, 15);
+    return {
+      success: true,
+      textSummary: `لا توجد خدمات مطابقة للبحث في دليل الأسعار.${priceList.source === "starter" ? "\n\n" + STARTER_CATALOG_NOTE : ""}`,
+      cards: [{ title: "الخدمات المطابقة", value: "0", tone: "calm" }],
+      table: { headers: ["الخدمة", "التصنيف", "السعر المعتمد"], rows: [], caption: "لا توجد نتائج مطابقة" },
+      data: [],
+    };
   }
 
   const items = filtered.slice(0, 15).map((s) => {
@@ -123,17 +114,9 @@ ${items.join("\n")}
  */
 export async function getClinicStatistics(context: AiToolContext): Promise<ToolExecutionResult> {
   if (!context.isDbConnected) {
-    return {
-      success: true,
-      textSummary: `📊 **إحصائيات مركز د. عقلان:**
-• المنطقة الزمنية: \`${CLINIC_TIME_ZONE}\`
-• العملة الأساسية: \`${CLINIC_BASE_CURRENCY}\` (ريال يمني)
-⚠️ خدمة قاعدة البيانات غير متصلة في هذا الوضع لعرض الأرقام التراكمية الحية.`,
-      cards: [
-        { title: "المنطقة الزمنية", value: CLINIC_TIME_ZONE, tone: "info" },
-        { title: "العملة الأساسية", value: CLINIC_BASE_CURRENCY, tone: "info" },
-      ],
-    };
+    // Live totals are unavailable; static clinic metadata is not evidence of
+    // a successful statistics query.
+    return { success: false, textSummary: "قاعدة البيانات غير متصلة؛ إحصائيات المركز الحية غير متاحة الآن." };
   }
 
   try {
@@ -189,9 +172,21 @@ export async function getClinicStatistics(context: AiToolContext): Promise<ToolE
       ),
     ]);
 
-    const totalPatients = Number(patientCountRes.rows[0]?.count || 0);
-    const totalAppointments = Number(aptCountRes.rows[0]?.count || 0);
-    const totalVisits = Number(visitCountRes.rows[0]?.count || 0);
+    // COUNT(*) returns exactly one non-negative integer, including for an empty table.
+    // An absent or malformed result is not proof that the clinic has zero records.
+    const readCount = (rows: { count: unknown }[]): number => {
+      if (rows.length !== 1) throw new Error("Invalid statistics count result");
+      const value = rows[0]?.count;
+      if (typeof value !== "number" && !(typeof value === "string" && /^\d+$/.test(value))) {
+        throw new Error("Invalid statistics count value");
+      }
+      const count = Number(value);
+      if (!Number.isSafeInteger(count) || count < 0) throw new Error("Invalid statistics count value");
+      return count;
+    };
+    const totalPatients = readCount(patientCountRes.rows);
+    const totalAppointments = readCount(aptCountRes.rows);
+    const totalVisits = readCount(visitCountRes.rows);
 
     const cards: KpiCard[] = [
       { title: "إجمالي المرضى", value: totalPatients.toLocaleString(), tone: "good" },

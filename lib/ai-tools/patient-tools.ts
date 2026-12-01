@@ -33,14 +33,7 @@ export async function searchPatient(
   }
 
   if (!context.isDbConnected) {
-    const text = `🔍 **استعلام عن المريض «${term}»:**\n⚠️ خدمة قاعدة البيانات غير متصلة في هذا الوضع التجريبي. عند التشغيل الحي بالعيادة، ستظهر البيانات المسموح بها بحسب صلاحيات المستخدم.`;
-    return {
-      success: true,
-      textSummary: text,
-      message: text,
-      cards: [{ title: "المريض المطلوب", value: term, tone: "info" }],
-      warnings: ["خدمة قاعدة البيانات غير متصلة في هذا الوضع التجريبي"],
-    };
+    return { success: false, textSummary: "قاعدة البيانات غير متصلة؛ البحث عن المرضى غير متاح الآن." };
   }
 
   try {
@@ -69,23 +62,36 @@ export async function searchPatient(
     const allowed = (id: number) => canAccessPatient(session, id).catch(() => false);
     let matches: PatientSummary[] = [];
 
-    // Legacy numeric ID shortcut must authorize before loading a full file.
-    if (/^\d+$/.test(term) && Number(term) > 0 && Number(term) < 100000 &&
-        await allowed(Number(term))) {
-      const file = await getPatientFile(Number(term)).catch(() => null);
-      if (file && file.patient.id === Number(term)) {
-        matches = [{
-          id: file.patient.id,
-          patientNumber: file.patient.patientNumber,
-          fullName: file.patient.fullName,
-          phone: file.patient.phone,
-          medicalAlert: file.patient.medicalAlert,
-        }];
+    // Legacy short numeric identifiers denote internal patient IDs, not fuzzy
+    // search terms. Never substitute another patient's card if an exact ID
+    // is absent or denied (e.g. an unrelated phone/file contains its digits).
+    if (/^\d+$/.test(term) && Number(term) > 0 && Number(term) < 100000) {
+      if (await allowed(Number(term))) {
+        const file = await getPatientFile(Number(term)).catch(() => null);
+        if (file && file.patient.id === Number(term)) {
+          matches = [{
+            id: file.patient.id,
+            patientNumber: file.patient.patientNumber,
+            fullName: file.patient.fullName,
+            phone: file.patient.phone,
+            medicalAlert: file.patient.medicalAlert,
+          }];
+        }
       }
-    }
-
-    if (matches.length === 0) {
+    } else {
       matches = await searchPatients(term, 8, doctorScopeId ?? null);
+      // A full archive file number is an exact identity, never a fuzzy hint.
+      // Match case-insensitively for ASCII prefixes, but retain the stored digits.
+      if (/^[A-Za-z]{1,6}-[0-9]{5,18}$/.test(term) && term.length <= 20) {
+        matches = matches.filter(m => m.patientNumber.toUpperCase() === term.toUpperCase());
+        // Legacy imports may contain case-variant archive identifiers. Do not
+        // silently choose the exact-cased row or another scoped row when the
+        // lookup itself returns conflicting patient identities.
+        if (new Set(matches.map(m => m.id)).size > 1) {
+          // Use the same non-enumerating denial as missing/denied lookups.
+          matches = [];
+        }
+      }
     }
     // Enforce patient-level access even if a search implementation returns extra rows.
     const checks = await Promise.all(matches.map(m => allowed(m.id)));
@@ -131,6 +137,10 @@ export async function getPatientSummary(
     return { success: false, textSummary: "رقم المريض غير صالح." };
   }
 
+  if (!context.isDbConnected) {
+    return { success: false, textSummary: "قاعدة البيانات غير متصلة؛ ملف المريض غير متاح الآن." };
+  }
+
   const role = context.role ?? context.userRole;
   const { userId, username } = context;
   if (!role || (context.role && context.userRole && context.role !== context.userRole) ||
@@ -164,25 +174,18 @@ export async function getPatientSummary(
   const canSeePlans = role === "admin" ||
     (role === "doctor" && await canAccessPatient(session, patientId, "canViewPlans").catch(() => false));
 
-  if (!context.isDbConnected) {
-    return {
-      success: true,
-      textSummary: `👤 **ملف المريض #${patientId}:**\n⚠️ خدمة قاعدة البيانات غير متصلة في هذا الوضع.`,
-      patientIdAccessed: patientId,
-    };
-  }
-
   try {
-    const [file, ledger, plans] = await Promise.all([
-      getPatientFile(patientId).catch(() => null),
+    // Bind the loaded file to the authorized identity before reading finances
+    // or returning any patient fields, even if the data layer returns a wrong row.
+    const file = await getPatientFile(patientId).catch(() => null);
+    if (!file || file.patient?.id !== patientId) {
+      return { success: false, textSummary: "تعذر تحميل ملف المريض. أعد المحاولة لاحقًا." };
+    }
+
+    const [ledger, plans] = await Promise.all([
       canSeeMoney ? patientLedger(patientId) : Promise.resolve(null),
       canSeeMoney || canSeePlans ? listPatientPlans(patientId, context.todayISO || new Date().toISOString().slice(0, 10)) : Promise.resolve([]),
     ]);
-
-    if (!file) {
-      return { success: false, textSummary: `تعذر تحميل ملف المريض رقم #${patientId}.` };
-    }
-
     const p = file.patient;
     /* (TD-05) المساعد يرى ما يراه التطبيق نفسه: أرصدةً بعملاتها المستقلة —
        لا يفترض كل حسابٍ بالأساس ولا يمزج العملات في رقمٍ واحد. */
@@ -223,7 +226,8 @@ export async function getPatientSummary(
         ? [{
             title: "الحساب الحالي",
             value: balText,
-            tone: balance.dueMinor > 0 ? ("warn" as const) : ("good" as const),
+            // A debt in SAR or USD must not look settled merely because YER is zero.
+            tone: Object.values(balances ?? {}).some(bucket => bucket.dueMinor > 0) ? ("warn" as const) : ("good" as const),
           }]
         : []),
       {

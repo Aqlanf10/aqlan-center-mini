@@ -368,6 +368,12 @@ export async function executeAiTool(
     /* إعادة التفويض والتفويض على بيانات اللحظة: الصلاحيات والملكية تُفحص الآن. */
     const tokenParams =
       typeof payload.params === "object" && payload.params ? { ...payload.params } : {};
+    // Older signed offers lacking an exact appointment must not select a new
+    // target at confirmation time. Require a fresh preview instead.
+    if (policy.canonicalName === "update_appointment_status" &&
+        (typeof tokenParams.appointmentId !== "number" || !Number.isSafeInteger(tokenParams.appointmentId) || tokenParams.appointmentId <= 0)) {
+      return deniedResult("لم يحدد عرض التأكيد موعدًا بعينه — أعد الطلب من جديد.", ["غياب رقم الموعد المثبت"]);
+    }
     let execParams = tokenParams;
     let resolvedPatientId: number | null = null;
     if (context.isDbConnected) {
