@@ -74,6 +74,17 @@ describe('source-only patient numbering policy; no authority or DB mutation',()=
     expect(planPatientNumbering({prefix:'B',next:'1'},fresh('A'),'synthetic-r1').ok).toBe(false);
     expect(plan('1',{...fresh(),allocatedThrough:-1n}).ok).toBe(false);
   });
+  it.each([null, undefined, 7, 'invalid'])('rejects malformed request and snapshot %j without throwing', value => {
+    expect(planPatientNumbering(value as unknown as Parameters<typeof planPatientNumbering>[0], fresh('P'), 'synthetic-r1'))
+      .toEqual({ok:false,reason:'invalid-input'});
+    expect(planPatientNumbering({prefix:'P',next:'7000'}, value as unknown as PrefixSnapshot, 'synthetic-r1'))
+      .toEqual({ok:false,reason:'invalid-snapshot'});
+  });
+  it.each(['allocatedThrough', 'historicalThrough', 'pendingNext'] as const)('rejects prefix-specific overflow in %s', field => {
+    const s = {...fresh('ABCDEF'), [field]:10000000000000n};
+    expect(plan('7000', s)).toEqual({ok:false,reason:'invalid-snapshot'});
+    expect(plan('9999999999999', fresh('ABCDEF'))).toMatchObject({ok:true,preview:'ABCDEF-9999999999999'});
+  });
   it.each(['false', 1, {}, null, undefined])('rejects nonboolean reconciliation evidence %j', value => {
     const s = { ...fresh('P'), historyComplete: value } as unknown as PrefixSnapshot;
     expect(plan('7000', s)).toEqual({ok:false,reason:'history-unverified'});

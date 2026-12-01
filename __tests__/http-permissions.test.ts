@@ -221,3 +221,25 @@ describe("reception handoff registration matches its existing authority boundary
     expect(matchApiRoute(`${path}/extra`)).toBeNull();
   });
 });
+
+describe("patient numbering route registration and immediate role guard", () => {
+  it("registers GET/POST/PUT/PATCH for admin/doctor only and enforces role check in route.ts", () => {
+    const pattern = "/api/settings/patient-numbering";
+    const expected = ["admin", "doctor"] as const;
+    expect(HTTP_PERMISSIONS[pattern]).toEqual({
+      GET: expected,
+      POST: expected,
+      PUT: expected,
+      PATCH: expected,
+    });
+    expect(rolesAlwaysDenied(expected, ROLES)).toEqual([
+      "reception",
+      "cashier",
+      "accountant",
+      "assistant",
+    ]);
+    const route = ROUTES.find((entry) => entry.pattern === pattern);
+    expect(route).toBeDefined();
+    expect(route!.source).toContain('session.role !== "admin" && session.role !== "doctor"');
+  });
+});

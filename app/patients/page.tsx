@@ -311,10 +311,11 @@ function NewPatientForm({ onCreated, onCancel }: {
     setError(null);
     setBusy(true);
     try {
+      const requestId = warningGuard.current.registrationKey.forBody(JSON.stringify(fields));
       const response = await fetch("/api/patients", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...fields, confirmDuplicate }),
+        headers: { "Content-Type": "application/json", "Idempotency-Key": requestId },
+        body: JSON.stringify({ ...fields, confirmDuplicate, requestId }),
       });
       const payload = await response.json().catch(() => null);
       if (response.status === 409 && Array.isArray(payload?.duplicates) && payload.duplicates.length > 0) {
@@ -331,6 +332,7 @@ function NewPatientForm({ onCreated, onCancel }: {
         setError(PATIENT_CREATE_UNCERTAIN);
         return;
       }
+      warningGuard.current.registrationKey.acknowledged();
       if (typeof payload?.warning === "string") window.alert(payload.warning);
       const familyWarning = await linkNewPatientToFamily(payload.id, family);
       if (familyWarning) window.alert(familyWarning);
