@@ -3,7 +3,7 @@ name: CI
 on:
   pull_request:
     # Run the same mandatory gates for the current Staging integration PRs.
-    branches: [main, "feat/dot-staging-integrated-20261128", "fix/dot-staging-ai-end-to-end-candidate-20261129", "feat/batch3-assistant-file-number-20261130", "fix/dot-staging-ceph-page-defense-20261129"]
+    branches: [main, "feat/dot-staging-integrated-20261128", "fix/dot-staging-ai-end-to-end-candidate-20261129", "feat/batch3-assistant-file-number-20261130", "fix/dot-staging-ceph-page-defense-20261129", "fix/dot-batch3-identity-regression-20261201"]
   push:
     branches: [main, "feat/**", "hardening/**", "fix/**"]
   workflow_dispatch:

@@ -179,7 +179,7 @@ export async function resolveResourcePatientId(
       }
       case "prescription": {
         const record = await getPrescription(id);
-        return record?.patientId ?? null;
+        return record?.id === id ? record.patientId ?? null : null;
       }
       case "invoice": {
         const record = await getInvoice(id);
@@ -187,7 +187,7 @@ export async function resolveResourcePatientId(
       }
       case "visit": {
         const record = await getClinicalVisit(id);
-        return record?.patientId ?? null;
+        return record?.id === id ? record.patientId ?? null : null;
       }
       case "labOrder": {
         const record = await getLabOrderById(id);
@@ -195,11 +195,11 @@ export async function resolveResourcePatientId(
       }
       case "cephAnalysis": {
         const record = await getCephAnalysisForCompare(id);
-        return record?.patientId ?? null;
+        return record?.id === id ? record.patientId ?? null : null;
       }
       case "document": {
         const record = await getDocumentForDownload(id);
-        return record?.document?.patientId ?? null;
+        return record?.document?.id === id ? record.document.patientId ?? null : null;
       }
       case "treatmentPlan": {
         const record = await getPlan(id, clinicDateString(new Date(), CLINIC_TIME_ZONE));
