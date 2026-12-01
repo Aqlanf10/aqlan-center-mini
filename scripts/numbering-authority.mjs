@@ -679,6 +679,13 @@ async function runInstallClinicBridge(flags) {
         }
       }
 
+      await client.query(`
+        GRANT USAGE ON SCHEMA public TO recovery_numbering_bridge;
+        GRANT SELECT, INSERT, UPDATE ON public.patients TO recovery_numbering_bridge;
+        GRANT SELECT ON public.patient_number_retirements, public.patient_numbering_policy TO recovery_numbering_bridge;
+        GRANT SELECT, UPDATE ON SEQUENCE public.patient_number_seq TO recovery_numbering_bridge;
+      `);
+
       const {
         rows: [binding],
       } = await client.query(`
@@ -723,10 +730,6 @@ async function runInstallClinicBridge(flags) {
         ALTER FUNCTION public.aqlan_next_patient_number() OWNER TO recovery_numbering_bridge;
         REVOKE ALL ON FUNCTION public.aqlan_next_patient_number() FROM PUBLIC;
         GRANT EXECUTE ON FUNCTION public.aqlan_next_patient_number() TO recovery_app;
-        GRANT USAGE ON SCHEMA public TO recovery_numbering_bridge;
-        GRANT SELECT, INSERT, UPDATE ON public.patients TO recovery_numbering_bridge;
-        GRANT SELECT ON public.patient_number_retirements, public.patient_numbering_policy TO recovery_numbering_bridge;
-        GRANT SELECT, UPDATE ON SEQUENCE public.patient_number_seq TO recovery_numbering_bridge;
       `);
 
       const {
