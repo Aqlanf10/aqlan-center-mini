@@ -191,6 +191,27 @@ describe("Doctor A ← مريض الطبيب B: كل المسارات مغلقة
     expect(mocks.getPatient).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { tool: "record_patient_payment", param: "invoiceId", read: mocks.getInvoice },
+    { tool: "draft_lab_order_form", param: "labOrderId", read: mocks.getLabOrderById },
+    { tool: "draft_treatment_plan_form", param: "treatmentPlanId", read: mocks.getPlan },
+  ])("requires an exact resource row for $tool before patient authorization", async ({ tool, param, read }) => {
+    const policy = resolveToolPolicy(tool)!;
+    const params = { [param]: 900, patientId: 42 };
+    for (const record of [{ id: 901, patientId: 42 }, { patientId: 42 }, null]) {
+      read.mockResolvedValue(record);
+      const result = await applyPatientScoping(policy, params, DOCTOR_A);
+      expect(result.refusal?.success).toBe(false);
+      expect(result.patientId).toBeUndefined();
+    }
+    expect(mocks.getPatient).not.toHaveBeenCalled();
+    read.mockResolvedValue({ id: 900, patientId: 42 });
+    const correct = await applyPatientScoping(policy, params, DOCTOR_A);
+    expect(correct.refusal).toBeUndefined();
+    expect(correct.patientId).toBe(42);
+    expect(correct.sanitizedParams[param]).toBe(900);
+  });
+
   it("does not disclose whether an unavailable resource exists", async () => {
     const policy = resolveToolPolicy("update_appointment_status")!;
     const params = { appointmentId: 900 };
