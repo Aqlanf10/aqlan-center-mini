@@ -52,6 +52,15 @@ export type PatientResolution =
   | { kind: "notFound"; message: string }
   | { kind: "denied" };
 
+// Internal IDs are not staff-entered file numbers. Reject coercion of booleans,
+// arrays, hex and exponent notation rather than silently retargeting a request.
+function parsePositiveId(value: unknown): number | null {
+  if (typeof value !== "number" &&
+      (typeof value !== "string" || !/^[0-9]+$/.test(value.trim()))) return null;
+  const id = Number(value);
+  return Number.isSafeInteger(id) && id > 0 ? id : null;
+}
+
 function scopeIdFor(context: AiToolContext): number | null {
   if (context.role !== "doctor" && context.userRole !== "doctor") return null;
   if (context.canViewAllPatients || context.permissions?.canViewAllPatients) return null;
@@ -73,19 +82,25 @@ export async function resolvePatientForTool(
 ): Promise<PatientResolution> {
   const session = toSessionPayload(context);
 
-  const rawId = Number(params.patientId);
-  if (Number.isInteger(rawId) && rawId > 0) {
+  const name = typeof params.patientName === "string" ? params.patientName.trim() : "";
+  const classified = classifyStaffPatientTerm(name);
+  const rawId = parsePositiveId(params.patientId);
+  if (params.patientId != null && rawId === null) return { kind: "denied" };
+  if (rawId !== null) {
     const allowed = await canAccessPatient(session, rawId).catch(() => false);
     if (!allowed) return { kind: "denied" };
     const patient = await getPatient(rawId).catch(() => null);
-    return { kind: "pinned", patientId: rawId, patientName: patient?.fullName ?? `#${rawId}` };
+    if (!patient || patient.id !== rawId) return { kind: "denied" };
+    if ((classified.kind === "prefixed_file_number" || classified.kind === "short_paper_file_number") &&
+        patient.patientNumber.trim().toUpperCase() !== classified.fileNumber.trim().toUpperCase()) {
+      return { kind: "denied" };
+    }
+    return { kind: "pinned", patientId: rawId, patientName: patient.fullName };
   }
 
-  const name = typeof params.patientName === "string" ? params.patientName.trim() : "";
   if (!name) return { kind: "notFound", message: "يرجى تحديد المريض بالاسم أو رقم الملف." };
 
   const scopeId = scopeIdFor(context);
-  const classified = classifyStaffPatientTerm(name);
   let matches: PatientSummary[] = [];
 
   // فصل رقم الملف الظاهر الذي يكتبه الموظف عن المعرّف الداخلي للتطبيق:
@@ -95,6 +110,7 @@ export async function resolvePatientForTool(
     classified.kind === "short_paper_file_number"
   ) {
     matches = await findPatientsByExactFileNumber(classified.fileNumber).catch(() => []);
+    matches = matches.filter(m => m.patientNumber.trim().toUpperCase() === classified.fileNumber.trim().toUpperCase());
     if (new Set(matches.map(m => m.id)).size > 1) return { kind: "denied" };
   } else if (classified.kind === "phone_or_file_number") {
     matches = await findPatientsByExactPhone(
@@ -127,7 +143,13 @@ export async function resolvePatientForTool(
       message: `يوجد أكثر من مريض يطابق «${name}» — لم يتم اختيار ملف بالتخمين:\n${list}\n\nيرجى تحديد رقم الملف المطلوب بدقة.`,
     };
   }
-  return { kind: "pinned", patientId: matches[0].id, patientName: matches[0].fullName };
+  const selected = matches[0];
+  const patient = await getPatient(selected.id).catch(() => null);
+  if (!patient || patient.id !== selected.id ||
+      patient.patientNumber.trim().toUpperCase() !== selected.patientNumber.trim().toUpperCase()) {
+    return { kind: "denied" };
+  }
+  return { kind: "pinned", patientId: patient.id, patientName: patient.fullName };
 }
 
 /** يحلّ معرف موردٍ غير مباشر إلى مريضه — أو null إن لم يوجد. */
@@ -219,28 +241,17 @@ export async function applyPatientScoping(
     for (const kind of policy.resourceKinds) {
       const paramName = RESOURCE_PARAM_OF[kind];
       if (!paramName) continue;
-      const rawResourceId = Number(sanitized[paramName]);
-      if (!Number.isInteger(rawResourceId) || rawResourceId <= 0) continue;
-      const patientId = await resolveResourcePatientId(kind, rawResourceId);
-      if (patientId == null) {
-        return {
-          sanitizedParams: sanitized,
-          refusal: {
-            success: false,
-            textSummary: `لم أجد ${RESOURCE_LABEL[kind]} رقم #${rawResourceId}.`,
-          },
-        };
+      if (sanitized[paramName] == null) continue;
+      const rawResourceId = parsePositiveId(sanitized[paramName]);
+      if (rawResourceId === null) {
+        return { sanitizedParams: sanitized, refusal: { success: false, textSummary: DENIED_TEXT } };
       }
-      const allowed = await canAccessPatient(session, patientId).catch(() => false);
-      if (!allowed) {
-        return {
-          sanitizedParams: sanitized,
-          refusal: {
-            success: false,
-            textSummary: DENIED_TEXT,
-            warnings: [`محاولة وصول عبر ${RESOURCE_LABEL[kind]} #${rawResourceId} لمريض غير مسند`],
-          },
-        };
+      sanitized[paramName] = rawResourceId;
+      const patientId = await resolveResourcePatientId(kind, rawResourceId);
+      const allowed = patientId != null && await canAccessPatient(session, patientId).catch(() => false);
+      if (patientId == null || !allowed ||
+          (sanitized.patientId != null && parsePositiveId(sanitized.patientId) !== patientId)) {
+        return { sanitizedParams: sanitized, refusal: { success: false, textSummary: DENIED_TEXT } };
       }
       sanitized.patientId = patientId;
       if (!sanitized.patientName) {
@@ -287,13 +298,3 @@ export async function applyPatientScoping(
 const DENIED_TEXT =
   "🔒 **تنبيه أمني:** ليس لديك صلاحية للوصول إلى هذا المريض (عزل الكادر السريري).";
 
-const RESOURCE_LABEL: Record<AiResourceKind, string> = {
-  appointment: "الموعد",
-  prescription: "الوصفة",
-  invoice: "الفاتورة",
-  visit: "الزيارة",
-  labOrder: "أمر المعمل",
-  cephAnalysis: "تحليل السيفالو",
-  document: "المستند",
-  treatmentPlan: "خطة العلاج",
-};
