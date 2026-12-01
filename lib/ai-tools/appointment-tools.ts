@@ -2,9 +2,9 @@
  * أدوات المواعيد والجدول والزيارات (Appointment AI Tools)
  */
 
-import { listAppointmentsByDate } from "../db";
-import { getAppointmentTypeLabel } from "../schedule";
-import type { AiToolContext, ToolExecutionResult, KpiCard, StructuredTable, ActionButton } from "./types";
+import { CLINIC_TIME_ZONE, findUserByUsername, listAppointmentsByDate } from "../db";
+import { APPOINTMENT_TYPES, clinicDateString, getAppointmentTypeLabel } from "../schedule";
+import type { AiToolContext, ToolExecutionResult, KpiCard, StructuredTable } from "./types";
 
 /**
  * أداة جلب جدول مواعيد اليوم أو تاريخ محدد
@@ -13,33 +13,53 @@ export async function getTodayAppointments(
   params: { date?: string; doctorId?: number },
   context: AiToolContext,
 ): Promise<ToolExecutionResult> {
-  const date = params.date || context.todayISO || new Date().toISOString().slice(0, 10);
+  const date = params.date || context.todayISO || clinicDateString(new Date(), CLINIC_TIME_ZONE);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) ||
+      (params.doctorId !== undefined && (!Number.isSafeInteger(params.doctorId) || params.doctorId <= 0))) {
+    return { success: false, textSummary: "معاملات الموعد غير صالحة." };
+  }
 
   if (!context.isDbConnected) {
-    return {
-      success: true,
-      textSummary: `📅 **جدول مواعيد (${date}):**\n⚠️ خدمة قاعدة البيانات غير متصلة في هذا الوضع التجريبي. عند التشغيل الحي، سيعرض النظام جدول الحضور والمواعيد مباشرة.`,
-      cards: [{ title: "مواعيد اليوم", value: "وضع تجريبي", tone: "calm" }],
-      actions: [{ label: "فتح جدول المواعيد", href: "/appointments", actionType: "navigate" }],
-    };
+    return { success: false, textSummary: "تعذر التحقق من المواعيد: قاعدة البيانات غير متصلة." };
   }
 
   try {
-    const rawAppointments = await listAppointmentsByDate(date).catch(() => []);
-    let appointments = rawAppointments;
-
-    // عزل الطبيب: إذا كان الطبيب لا يملك رؤية جدول بقية الأطباء
-    if (context.role === "doctor" && !context.permissions?.canViewAllAppointments && context.doctorPartyId) {
-      appointments = appointments.filter((a) => a.doctorId === context.doctorPartyId);
-    } else if (params.doctorId) {
-      appointments = appointments.filter((a) => a.doctorId === params.doctorId);
+    const role = context.role ?? context.userRole;
+    const { userId, username } = context;
+    if ((role !== "admin" && role !== "doctor" && role !== "reception") ||
+        (context.role && context.userRole && context.role !== context.userRole) ||
+        typeof userId !== "number" || !Number.isSafeInteger(userId) || userId <= 0 ||
+        typeof username !== "string" || !username.trim()) {
+      return { success: false, textSummary: "تعذر التحقق من هوية المستخدم." };
     }
+    const user = await findUserByUsername(username);
+    if (!user || !user.isActive || user.id !== userId || user.role !== role) {
+      return { success: false, textSummary: "تعذر التحقق من هوية المستخدم." };
+    }
+    const restricted = role === "doctor" && user.permissions?.canViewAllAppointments !== true;
+    const partyId = user.partyId;
+    if (restricted && (typeof partyId !== "number" || !Number.isSafeInteger(partyId) || partyId <= 0)) {
+      return { success: false, textSummary: "تعذر التحقق من نطاق الطبيب." };
+    }
+
+    // Retain the assistant's narrower own-calendar boundary; a caller filter
+    // can only narrow, never replace, the persisted doctor's scope.
+    const rawAppointments = await listAppointmentsByDate(date);
+    const appointments = rawAppointments.filter((a) =>
+      (!restricted || a.doctorId === partyId) &&
+      (params.doctorId === undefined || a.doctorId === params.doctorId)
+    );
+    // Never echo unrecognized free-text types that may contain clinical notes.
+    const safeType = (type: string | null | undefined) =>
+      APPOINTMENT_TYPES.some((t) => t.id === type || t.label === type || t.shortLabel === type)
+        ? getAppointmentTypeLabel(type) || "موعد"
+        : "موعد";
 
     if (appointments.length === 0) {
       return {
         success: true,
         textSummary: `📅 **جدول مواعيد (${date}):**\nلا توجد أي مواعيد مجدولة مسجلة لهذا اليوم${
-          context.role === "doctor" ? " في عيادتك" : " في المركز"
+          role === "doctor" ? " في عيادتك" : " في المركز"
         }.`,
         cards: [
           { title: "إجمالي مواعيد اليوم", value: "0", tone: "calm" },
@@ -71,9 +91,9 @@ export async function getTodayAppointments(
     const rows = appointments.map((a) => [
       a.scheduledTime,
       a.patientName,
-      getAppointmentTypeLabel(a.appointmentType) || "كشف/علاج",
+      safeType(a.appointmentType),
       a.doctorName ? `د. ${a.doctorName}` : "—",
-      statusMap[a.status] || a.status,
+      Object.hasOwn(statusMap, a.status) ? statusMap[a.status] : "غير محدد",
     ]);
 
     const table: StructuredTable = {
@@ -86,8 +106,8 @@ export async function getTodayAppointments(
       .slice(0, 8)
       .map(
         (a, idx) =>
-          `${idx + 1}. **${a.scheduledTime}** — **${a.patientName}** (${getAppointmentTypeLabel(a.appointmentType) || "كشف"}) [${
-            statusMap[a.status] || a.status
+          `${idx + 1}. **${a.scheduledTime}** — **${a.patientName}** (${safeType(a.appointmentType)}) [${
+            Object.hasOwn(statusMap, a.status) ? statusMap[a.status] : "غير محدد"
           }]`,
       )
       .join("\n");
@@ -102,13 +122,16 @@ export async function getTodayAppointments(
       cards,
       table,
       actions: [{ label: "شاشة المواعيد الكاملة", href: "/appointments", actionType: "navigate" }],
-      data: appointments,
+      data: appointments.map((a) => ({
+        scheduledTime: a.scheduledTime, patientName: a.patientName,
+        appointmentType: safeType(a.appointmentType), doctorName: a.doctorName ?? null,
+        status: Object.hasOwn(statusMap, a.status) ? a.status : null,
+      })),
     };
-  } catch (err) {
+  } catch {
     return {
       success: false,
-      textSummary: `تعذر استعلام المواعيد: ${(err as Error).message}`,
-      warnings: [(err as Error).message],
+      textSummary: "تعذر استعلام المواعيد. أعد المحاولة لاحقًا.",
     };
   }
 }

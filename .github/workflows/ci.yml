@@ -2,7 +2,8 @@ name: CI
 
 on:
   pull_request:
-    branches: [main]
+    # Run the same mandatory gates for the current Staging integration PRs.
+    branches: [main, "feat/dot-staging-integrated-20261128", "fix/dot-staging-ai-end-to-end-candidate-20261129"]
   push:
     branches: [main, "feat/**", "hardening/**", "fix/**"]
   workflow_dispatch:

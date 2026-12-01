@@ -188,6 +188,11 @@ export default function LoginPage() {
           username: payload.username,
           displayName: payload.displayName,
           role: payload.role,
+          ...(payload.permissions !== undefined &&
+          (payload.permissions === null ||
+            (typeof payload.permissions === "object" && !Array.isArray(payload.permissions)))
+            ? { permissions: payload.permissions }
+            : {}),
         });
       }
 

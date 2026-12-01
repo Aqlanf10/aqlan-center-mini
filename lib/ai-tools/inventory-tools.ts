@@ -72,7 +72,17 @@ ${itemsList}${lowStock.length > 8 ? `\n... و (${lowStock.length - 8}) مواد 
         cards,
         table,
         actions: [{ label: "تسجيل حركة توريد", href: "/inventory", actionType: "navigate" }],
-        data: { activeCount: activeItems.length, lowStock },
+        // Operational stock only: never expose raw inventory rows, notes, audit
+        // metadata, supplier references or costs to the assistant/model.
+        data: {
+          activeCount: activeItems.length,
+          lowStock: lowStock.map((item) => ({
+            name: item.name,
+            balance: item.balance,
+            minLevel: item.minLevel,
+            unit: item.unit,
+          })),
+        },
       };
     }
 

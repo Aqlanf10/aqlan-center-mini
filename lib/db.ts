@@ -107,6 +107,7 @@ import type { Allergy, AsaClass, Answer, MedicalHistoryInput, Medication, Vitals
 import { ALERT_QUESTION_KEYS, deriveAlerts } from "./medical-history";
 import { catalogPriceIn, type ForeignRates } from "./service-pricing";
 import { PATIENT_HAYSTACK_SQL, likeContains, normalizeSearchText, normalizedSql, patientSearchCondition, searchTokens } from "./patient-search";
+import { normalizeVisibleDigits, stripYemenPhonePrefix } from "./patient-visible-id";
 import type { PatientListFilter, PatientListSort } from "./patient-browse";
 import { CHANNELS, SECRET_FIELDS, mergeSecrets, primarySecret, withDefaults as channelConfigWithDefaults, type Channel, type ChannelConfigMap, type ChannelSecrets } from "./messaging-channels";
 import { decryptSecret, encryptSecret } from "./secretbox";
@@ -213,7 +214,16 @@ export function usesSharedLocalDatabaseConnection():boolean{return pgliteInstanc
 
 function getPgliteInstance(): PGlite {
   if (!pgliteInstance) {
-    pgliteInstance = new PGlite();
+    const localDataDir = process.env.LOCAL_DB_DIR?.trim();
+    if (localDataDir) {
+      const g = globalThis as typeof globalThis & { __aqlanLocalPglite?: PGlite };
+      if (!g.__aqlanLocalPglite) {
+        g.__aqlanLocalPglite = new PGlite(localDataDir);
+      }
+      pgliteInstance = g.__aqlanLocalPglite;
+    } else {
+      pgliteInstance = new PGlite();
+    }
   }
   return pgliteInstance;
 }
@@ -387,6 +397,13 @@ export async function resetPoolForTesting(): Promise<void> {
       await pgliteInstance.close();
     } catch {}
     pgliteInstance = null;
+  }
+  const g = globalThis as typeof globalThis & { __aqlanLocalPglite?: PGlite };
+  if (g.__aqlanLocalPglite) {
+    try {
+      await g.__aqlanLocalPglite.close();
+    } catch {}
+    delete g.__aqlanLocalPglite;
   }
   if (pool) {
     try {
@@ -3353,6 +3370,76 @@ export async function searchPatients(
       LIMIT $1`,
     [limit, trimmed, `${tokens[0].replace(/[!%_]/g, (char) => `!${char}`)}%`, ...condition.params,
       ...(scoped ? [doctorPartyId] : [])],
+  );
+  return rows.map((row) => ({
+    id: row.id,
+    patientNumber: row.patient_number,
+    fullName: row.full_name,
+    phone: row.phone,
+    medicalAlert: row.medical_alert,
+  }));
+}
+
+/**
+ * مطابقة رقم الملف الظاهر (`patients.patient_number`) بدقة من قاعدة البيانات،
+ * سواء أكان رقماً ورقياً قصيراً (مثل `45`) أم رقماً ذا بادئة (مثل `BRW-01500` أو `BRW-7000`).
+ * لا يُستعلم عن المعرّف الداخلي `patients.id` ولا يُعتمد على قائمة بحث تقريبية محدودة.
+ */
+export async function findPatientsByExactFileNumber(
+  fileNumber: string,
+): Promise<PatientSummary[]> {
+  await ensureSchema();
+  const trimmed = normalizeVisibleDigits(fileNumber).trim();
+  if (!trimmed) return [];
+  const { rows } = await getPool().query<PatientRow>(
+    `SELECT id, patient_number, full_name, phone, medical_alert
+       FROM patients
+      WHERE UPPER(BTRIM(patient_number)) = UPPER(BTRIM($1))
+      ORDER BY id ASC
+      LIMIT 10`,
+    [trimmed],
+  );
+  return rows.map((row) => ({
+    id: row.id,
+    patientNumber: row.patient_number,
+    fullName: row.full_name,
+    phone: row.phone,
+    medicalAlert: row.medical_alert,
+  }));
+}
+
+/**
+ * مطابقة دقيقة لجميع المرضى الذين يشتركون في رقم هاتف واحد (مثل أفراد الأسرة)
+ * أو يطابق رقم ملفهم الظاهر الرقم المدخل، دون بتر النتائج بحدّ تقريبي ضيق.
+ */
+export async function findPatientsByExactPhone(
+  rawTerm: string,
+  normalizedPhone: string,
+  doctorPartyId?: number | null,
+): Promise<PatientSummary[]> {
+  await ensureSchema();
+  const cleanRaw = normalizeVisibleDigits(rawTerm).trim();
+  const cleanPhone = stripYemenPhonePrefix(normalizeVisibleDigits(normalizedPhone).replace(/\D/g, ""));
+  if (!cleanPhone) return [];
+  const scoped = typeof doctorPartyId === "number" && doctorPartyId > 0;
+  const doctorFilter = scoped
+    ? ` AND ${DOCTOR_PATIENT_CONDITION.replaceAll(":doc", "$3")}`
+    : "";
+  const phoneSql = (column: string) =>
+    `regexp_replace(regexp_replace(coalesce(${column}, ''), '[^0-9]', '', 'g'), '^(00967|967|0)([0-9]{7,})$', '\\2')`;
+  const { rows } = await getPool().query<PatientRow>(
+    `SELECT id, patient_number, full_name, phone, medical_alert
+       FROM patients
+      WHERE (
+              UPPER(BTRIM(patient_number)) = UPPER(BTRIM($1))
+           OR ${phoneSql("phone")} = $2
+           OR ${phoneSql("alt_phone")} = $2
+           OR ${phoneSql("guardian_phone")} = $2
+            )
+      ${doctorFilter}
+      ORDER BY id ASC
+      LIMIT 100`,
+    scoped ? [cleanRaw, cleanPhone, doctorPartyId] : [cleanRaw, cleanPhone],
   );
   return rows.map((row) => ({
     id: row.id,

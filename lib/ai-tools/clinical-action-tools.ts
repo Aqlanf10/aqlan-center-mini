@@ -8,7 +8,7 @@
  * 3. الاستعلام الشامل عن أسعار وخدمات المركز الرسمية (get_service_pricing)
  */
 
-import { getPatient, searchPatients, getSettings } from "../db";
+import { getPatient, getSettings } from "../db";
 import { canAccessPatient } from "../patient-access";
 import { evaluatePrescriptionSafety, type DrugInput } from "../medication-safety";
 import { POST_OP_TEMPLATES, type PostOpTemplate, detectPostOpTemplateFromText } from "../post-op-care";
@@ -17,15 +17,8 @@ import { formatMoney, type Currency, CLINIC_BASE_CURRENCY } from "../money";
 import type { SettingsMap } from "../settings";
 import { displayBasePrice, foreignPriceMinor, loadAiPriceList, STARTER_CATALOG_NOTE } from "./price-list";
 import { toWhatsAppNumber } from "../reminders";
+import { resolvePatientForTool } from "./authorization";
 import type { AiToolContext, ToolExecutionResult, KpiCard, ActionButton, StructuredTable } from "./types";
-
-
-/** مجال بحث المرضى: الطبيب بلا منحٍ عامة يبحث في مرضاه فقط (P0.2). */
-function doctorScopeIdFor(context: AiToolContext): number | null {
-  if (context.role !== "doctor" && context.userRole !== "doctor") return null;
-  if (context.canViewAllPatients || context.permissions?.canViewAllPatients) return null;
-  return context.doctorPartyId ?? null;
-}
 
 // ─── 1. مساعد السلامة الدوائية — فحصٌ لا اختيار (Medication Safety Assistant) ────
 //
@@ -178,35 +171,41 @@ export async function recommendPrescriptionAction(
   }
 
   if (context.isDbConnected && (patientId || params.patientName || context.currentPatientName)) {
-    let p = null;
-    if (patientId) {
-      p = await getPatient(patientId);
-    } else {
-      const queryName = params.patientName || context.currentPatientName || "";
-      const matches = await searchPatients(queryName.trim(), 1, doctorScopeIdFor(context));
-      if (matches[0]) p = await getPatient(matches[0].id);
-    }
-    /* عزل الطبيب: ملف مريض زملته لا يُقرأ لتوليد اقتراح دوائي باسمه (P0.2). */
-    if (p) {
-      const session = {
-        userId: context.userId ?? 1,
-        username: context.username || "anonymous",
-        role: (context.role || context.userRole || "doctor") as string,
-        expiresAt: Date.now() + 3600_000,
-        partyId: context.doctorPartyId ?? undefined,
+    const queryName = params.patientName || context.currentPatientName || "";
+    const resolution = await resolvePatientForTool({ patientId, patientName: queryName }, context);
+    if (resolution.kind === "denied") {
+      return {
+        success: false,
+        textSummary: "🔒 **تنبيه أمني:** ليس لديك صلاحية للوصول إلى ملف هذا المريض (عزل الكادر السريري).",
+        warnings: ["عزل الأطباء: محاولة قراءة ملف مريض غير مسند"],
       };
-      const allowed = await canAccessPatient(session, p.id).catch(() => false);
-      if (!allowed) {
-        return {
-          success: false,
-          textSummary: "🔒 **تنبيه أمني:** ليس لديك صلاحية للوصول إلى ملف هذا المريض (عزل الكادر السريري).",
-          warnings: ["عزل الأطباء: محاولة قراءة ملف مريض غير مسند"],
+    }
+    if (resolution.kind === "disambiguation") {
+      return { success: false, textSummary: resolution.message };
+    }
+    if (resolution.kind === "pinned") {
+      const p = await getPatient(resolution.patientId);
+      if (p) {
+        const session = {
+          userId: context.userId ?? 1,
+          username: context.username || "anonymous",
+          role: (context.role || context.userRole || "doctor") as string,
+          expiresAt: Date.now() + 3600_000,
+          partyId: context.doctorPartyId ?? undefined,
         };
+        const allowed = await canAccessPatient(session, p.id).catch(() => false);
+        if (!allowed) {
+          return {
+            success: false,
+            textSummary: "🔒 **تنبيه أمني:** ليس لديك صلاحية للوصول إلى ملف هذا المريض (عزل الكادر السريري).",
+            warnings: ["عزل الأطباء: محاولة قراءة ملف مريض غير مسند"],
+          };
+        }
+        patientName = p.fullName;
+        if (p.medicalAlert) medicalAlert = p.medicalAlert;
+        patientId = p.id;
+        patient = { gender: p.gender, birthYear: p.birthYear, medicalAlert: p.medicalAlert };
       }
-      patientName = p.fullName;
-      if (p.medicalAlert) medicalAlert = p.medicalAlert;
-      patientId = p.id;
-      patient = { gender: p.gender, birthYear: p.birthYear, medicalAlert: p.medicalAlert };
     }
   }
 
@@ -354,18 +353,21 @@ export async function generatePostOpCareAction(
   let patientId = params.patientId;
 
   if (context.isDbConnected && (patientId || params.patientName || context.currentPatientName)) {
-    let p = null;
-    if (patientId) {
-      p = await getPatient(patientId);
-    } else {
-      const q = params.patientName || context.currentPatientName || "";
-      const matches = await searchPatients(q.trim(), 1, doctorScopeIdFor(context));
-      if (matches[0]) p = await getPatient(matches[0].id);
+    const q = params.patientName || context.currentPatientName || "";
+    const resolution = await resolvePatientForTool({ patientId, patientName: q }, context);
+    if (resolution.kind === "denied") {
+      return { success: false, textSummary: "🔒 **تنبيه أمني:** ليس لديك صلاحية للوصول إلى ملف هذا المريض." };
     }
-    if (p) {
-      patientName = p.fullName;
-      patientPhone = p.phone;
-      patientId = p.id;
+    if (resolution.kind === "disambiguation") {
+      return { success: false, textSummary: resolution.message };
+    }
+    if (resolution.kind === "pinned") {
+      const p = await getPatient(resolution.patientId);
+      if (p) {
+        patientName = p.fullName;
+        patientPhone = p.phone;
+        patientId = p.id;
+      }
     }
   }
 

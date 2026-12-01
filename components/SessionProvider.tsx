@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useContext, useEffect, useState, useCallback } from "react";
+import { createContext, useContext, useEffect, useRef, useState, useCallback } from "react";
 import type { Role } from "@/lib/roles";
 import type { DoctorPermissions } from "@/lib/doctor-permissions";
 
@@ -65,11 +65,14 @@ export function SessionProvider({ value, children }: {
 }) {
   const [session, setSessionState] = useState<SessionInfo | null>(() => value ?? null);
   const [ready, setReady] = useState(Boolean(value));
+  const manualSessionSeq = useRef(0);
 
   const setSession = useCallback((newSession: SessionInfo | null) => {
     /* الحالة في الذاكرة فقط — لا كتابة توكن ولا جلسة في localStorage.
        (وفيها يُنظَّف أي أثر قديم من نسخ سابقة — انظر التطبيع في التركيب.) */
+    manualSessionSeq.current += 1;
     setSessionState(newSession);
+    setReady(true);
   }, []);
 
   /* (P2-FIX-1) تبديل الأدوار بلا جلسة خادم أصلًا — بقاؤه في الإنتاج يعني
@@ -81,11 +84,15 @@ export function SessionProvider({ value, children }: {
      **القيمة** لا النداء: الدالّة تُبنى دائمًا، ولا تُسلَّم في الإنتاج. */
   const switchRoleCallback = useCallback((roleKey: "admin" | "doctor" | "reception") => {
     const user = PRESET_USERS[roleKey];
-    if (user) setSessionState(user);
+    if (user) {
+      manualSessionSeq.current += 1;
+      setSessionState(user);
+    }
   }, []);
   const switchRole = process.env.NODE_ENV === "production" ? null : switchRoleCallback;
 
   const logout = useCallback(async () => {
+    manualSessionSeq.current += 1;
     try {
       await fetch("/api/auth/logout", { method: "POST" });
     } catch {
@@ -111,12 +118,15 @@ export function SessionProvider({ value, children }: {
     }
 
     /* الاستعادة بعد التحديث من الخادم حصراً — /api/auth/me يعتمد كوكي
-       HttpOnly ولا يُصدَّق أي شيء كتبه العميل في تخزينه المحلي. */
+       HttpOnly ولا يُصدَّق أي شيء كتبه العميل في تخزينه المحلي.
+       إذا سجّل المستخدم دخوله صراحةً أثناء انتظار فحص /api/auth/me الأولي،
+       لا نسمح لردّ 401 قديم قبل الدخول بمسح الجلسة الجديدة. */
     let cancelled = false;
+    const bootSeq = manualSessionSeq.current;
     (async () => {
       try {
         const response = await fetch("/api/auth/me", { headers: { Accept: "application/json" } });
-        if (cancelled) return;
+        if (cancelled || manualSessionSeq.current !== bootSeq) return;
         if (response.ok) {
           const me = (await response.json()) as {
             username?: string;
@@ -124,6 +134,7 @@ export function SessionProvider({ value, children }: {
             role?: string;
             permissions?: DoctorPermissions | null;
           };
+          if (cancelled || manualSessionSeq.current !== bootSeq) return;
           if (me?.username && me?.role) {
             setSessionState({
               username: me.username,
@@ -138,7 +149,7 @@ export function SessionProvider({ value, children }: {
           setSessionState(null);
         }
       } catch {
-        if (!cancelled) setSessionState(null);
+        if (!cancelled && manualSessionSeq.current === bootSeq) setSessionState(null);
       } finally {
         if (!cancelled) setReady(true);
       }

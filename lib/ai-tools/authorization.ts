@@ -13,6 +13,8 @@
  */
 
 import {
+  findPatientsByExactFileNumber,
+  findPatientsByExactPhone,
   getAppointment,
   getCephAnalysisForCompare,
   getClinicalVisit,
@@ -24,7 +26,9 @@ import {
   getPrescription,
   searchPatients,
   CLINIC_TIME_ZONE,
+  type PatientSummary,
 } from "../db";
+import { classifyStaffPatientTerm } from "../patient-visible-id";
 import { clinicDateString } from "../schedule";
 import { canAccessPatient } from "../patient-access";
 import type { SessionPayload } from "../auth";
@@ -81,7 +85,33 @@ export async function resolvePatientForTool(
   if (!name) return { kind: "notFound", message: "يرجى تحديد المريض بالاسم أو رقم الملف." };
 
   const scopeId = scopeIdFor(context);
-  const matches = await searchPatients(name, 5, scopeId).catch(() => []);
+  const classified = classifyStaffPatientTerm(name);
+  let matches: PatientSummary[] = [];
+
+  // فصل رقم الملف الظاهر الذي يكتبه الموظف عن المعرّف الداخلي للتطبيق:
+  // الأرقام الورقية القصيرة وذات البادئة والهواتف المشتركة تُطابق بدقة من قاعدة البيانات.
+  if (
+    classified.kind === "prefixed_file_number" ||
+    classified.kind === "short_paper_file_number"
+  ) {
+    matches = await findPatientsByExactFileNumber(classified.fileNumber).catch(() => []);
+    if (new Set(matches.map(m => m.id)).size > 1) return { kind: "denied" };
+  } else if (classified.kind === "phone_or_file_number") {
+    matches = await findPatientsByExactPhone(
+      classified.rawTerm,
+      classified.normalizedPhone,
+      scopeId,
+    ).catch(() => []);
+  } else {
+    matches = await searchPatients(classified.term, 10, scopeId).catch(() => []);
+  }
+
+  // Search scope is only a query optimization: verify every returned identity
+  // against the current patient access guard before pinning or listing names.
+  const access = await Promise.all(matches.map(m => canAccessPatient(session, m.id).catch(() => false)));
+  const authorized = matches.filter((_m, i) => access[i]);
+  if (matches.length > 0 && authorized.length === 0) return { kind: "denied" };
+  matches = authorized;
   if (matches.length === 0) {
     return {
       kind: "notFound",
@@ -94,7 +124,7 @@ export async function resolvePatientForTool(
       .join("\n");
     return {
       kind: "disambiguation",
-      message: `يوجد أكثر من مريض يطابق «${name}»:\n${list}\n\nيرجى تحديد رقم الملف أو الاسم الكامل.`,
+      message: `يوجد أكثر من مريض يطابق «${name}» — لم يتم اختيار ملف بالتخمين:\n${list}\n\nيرجى تحديد رقم الملف المطلوب بدقة.`,
     };
   }
   return { kind: "pinned", patientId: matches[0].id, patientName: matches[0].fullName };

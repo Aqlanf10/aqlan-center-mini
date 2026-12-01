@@ -8,6 +8,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   searchPatients: vi.fn(),
+  findPatientsByExactFileNumber: vi.fn(),
+  findPatientsByExactPhone: vi.fn(),
   getPatient: vi.fn(),
   findUserByUsername: vi.fn(),
   doctorOwnsPatient: vi.fn(),
@@ -28,6 +30,8 @@ vi.mock("@/lib/db", async (importOriginal) => {
   return {
     ...actual,
     searchPatients: mocks.searchPatients,
+    findPatientsByExactFileNumber: mocks.findPatientsByExactFileNumber,
+    findPatientsByExactPhone: mocks.findPatientsByExactPhone,
     getPatient: mocks.getPatient,
     findUserByUsername: mocks.findUserByUsername,
     doctorOwnsPatient: mocks.doctorOwnsPatient,
@@ -70,7 +74,7 @@ beforeEach(() => {
     partyId === 5 && patientId === 42);
   mocks.findUserByUsername.mockImplementation(async (username: string) =>
     username === "dr.amjad"
-      ? { id: 11, username, isActive: true, partyId: 5, permissions: { canViewAllPatients: false } }
+      ? { id: 11, username, role: "doctor", isActive: true, partyId: 5, permissions: { canViewAllPatients: false } }
       : { id: 99, username, isActive: true, partyId: null, permissions: {} });
   mocks.getPatient.mockImplementation(async (id: number) =>
     id === 42 ? PATIENT_A : id === 77 ? PATIENT_B : null);
@@ -89,6 +93,11 @@ beforeEach(() => {
     const all = term.includes("77") || term.includes("P-00077") ? [PATIENT_B] : [PATIENT_A, PATIENT_B];
     return scope === 5 ? all.filter((p) => p.id === 42).slice(0, limit) : all.slice(0, limit);
   });
+  mocks.findPatientsByExactFileNumber.mockImplementation(async (fileNumber: string) => {
+    const upper = fileNumber.trim().toUpperCase();
+    return [PATIENT_A, PATIENT_B].filter((p) => p.patientNumber.toUpperCase() === upper);
+  });
+  mocks.findPatientsByExactPhone.mockResolvedValue([]);
 });
 
 describe("Doctor A ← مريض الطبيب B: كل المسارات مغلقة", () => {
@@ -115,6 +124,34 @@ describe("Doctor A ← مريض الطبيب B: كل المسارات مغلقة
     /* ضمن مجال الطبيب A نتيجة واحدة (مريضه) — لا قائمة تضم مريض الزميل. */
     expect(resolution.kind).toBe("pinned");
     expect(resolution.kind === "pinned" && resolution.patientId).toBe(42);
+  });
+
+  it("rechecks each name-search hit when the context or query returns an overly broad scope", async () => {
+    mocks.searchPatients.mockResolvedValue([PATIENT_A, PATIENT_B]);
+    const resolution = await resolvePatientForTool({ patientName: "سالم عبدالله" }, { ...DOCTOR_A, canViewAllPatients: true });
+    expect(resolution).toEqual({ kind: "pinned", patientId: 42, patientName: PATIENT_A.fullName });
+    expect(JSON.stringify(resolution)).not.toContain("P-00077");
+  });
+
+  it("denies an unauthorized sole name-search result before pinning its identity", async () => {
+    mocks.searchPatients.mockResolvedValue([PATIENT_B]);
+    const resolution = await resolvePatientForTool({ patientName: "Synthetic query" }, DOCTOR_A);
+    expect(resolution).toEqual({ kind: "denied" });
+  });
+
+  it("never substitutes another patient for a complete archive number or internal ID", async () => {
+    const resolution = await resolvePatientForTool({ patientName: "P-00077" }, DOCTOR_A);
+    expect(resolution.kind).not.toBe("pinned");
+    expect(mocks.searchPatients).not.toHaveBeenCalled();
+    expect(await resolvePatientForTool({ patientName: "p-00042" }, DOCTOR_A))
+      .toEqual({ kind: "pinned", patientId: 42, patientName: PATIENT_A.fullName });
+    // Staff-typed "42" is a short paper file number, NOT internal patients.id=42 (whose file number is P-00042).
+    expect((await resolvePatientForTool({ patientName: "42" }, DOCTOR_A)).kind).toBe("notFound");
+  });
+
+  it("denies case-variant duplicate archive identities before selecting an accessible row", async () => {
+    mocks.findPatientsByExactFileNumber.mockResolvedValue([PATIENT_A, { ...PATIENT_B, patientNumber: "p-00042" }]);
+    expect(await resolvePatientForTool({ patientName: "P-00042" }, DOCTOR_A)).toEqual({ kind: "denied" });
   });
 
   it("تثبيت المريض بعد الحلّ: المعاملات تحمل رقمًا دقيقًا لا اسمًا للبحث اللاحق", async () => {
@@ -199,10 +236,23 @@ describe("conversationPatientId مُسَمّم — حارس المسار", () =>
   });
 });
 
+describe("Live persisted identity checks", () => {
+  it("rejects a stale doctor role before reading an otherwise owned patient", async () => {
+    mocks.findUserByUsername.mockResolvedValue({
+      id: 11, username: "dr.amjad", role: "reception", isActive: true, partyId: 5,
+      permissions: { canViewAllPatients: false },
+    });
+    const result = await executeAiTool("get_patient_summary", { patientId: 42 }, DOCTOR_A);
+    expect(result.success).toBe(false);
+    expect(mocks.getPatientFile).not.toHaveBeenCalled();
+    expect(mocks.patientLedger).not.toHaveBeenCalled();
+  });
+});
+
 describe("مسؤول إضافي: canViewAllPatients يفتح الرؤية الموثوقة فقط", () => {
   it("الطبيب بمنحٍ عامة يرى مريض الزميل — المنحة الصريحة تعمل", async () => {
     mocks.findUserByUsername.mockImplementation(async () => ({
-      id: 11, username: "dr.amjad", isActive: true, partyId: 5,
+      id: 11, username: "dr.amjad", role: "doctor", isActive: true, partyId: 5,
       permissions: { canViewAllPatients: true },
     }));
     const broad: AiToolContext = { ...DOCTOR_A, canViewAllPatients: true, permissions: { canViewAllPatients: true } };
