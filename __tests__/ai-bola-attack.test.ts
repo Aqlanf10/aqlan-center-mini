@@ -109,6 +109,68 @@ describe("Doctor A ← مريض الطبيب B: كل المسارات مغلقة
     expect(mocks.getPatient).not.toHaveBeenCalledWith(77);
   });
 
+  it.each([true, [42], "4.2e1", "0x2a", 0, -1, 42.5, Number.MAX_SAFE_INTEGER + 1].map(value => ({ value })))(
+    "refuses malformed internal ID $value before any fallback", async ({ value: patientId }) => {
+      expect(await resolvePatientForTool({ patientId, patientName: PATIENT_A.fullName }, DOCTOR_A))
+        .toEqual({ kind: "denied" });
+      expect(mocks.getPatient).not.toHaveBeenCalled();
+      expect(mocks.searchPatients).not.toHaveBeenCalled();
+    },
+  );
+
+  it("requires a current matching patient row even with a valid grant", async () => {
+    for (const record of [null, PATIENT_B]) {
+      mocks.getPatient.mockResolvedValue(record);
+      expect(await resolvePatientForTool({ patientId: 42 }, DOCTOR_A)).toEqual({ kind: "denied" });
+    }
+    mocks.getPatient.mockRejectedValue(new Error("synthetic failure"));
+    expect(await resolvePatientForTool({ patientId: 42 }, DOCTOR_A)).toEqual({ kind: "denied" });
+  });
+
+  it("rejects conflicting visible file numbers, including short paper numbers", async () => {
+    for (const patientName of ["P-00077", "42"]) {
+      expect(await resolvePatientForTool({ patientId: 42, patientName }, DOCTOR_A))
+        .toEqual({ kind: "denied" });
+    }
+    expect(await resolvePatientForTool({ patientId: "42", patientName: "p-00042" }, DOCTOR_A))
+      .toEqual({ kind: "pinned", patientId: 42, patientName: PATIENT_A.fullName });
+  });
+
+  it("rechecks a visible-number search hit before accepting a stale record", async () => {
+    mocks.getPatient.mockResolvedValue({ ...PATIENT_A, patientNumber: "P-07000" });
+    expect(await resolvePatientForTool({ patientName: "P-00042" }, DOCTOR_A))
+      .toEqual({ kind: "denied" });
+  });
+
+  it("refuses resource identity conflicts and invalid resource IDs", async () => {
+    const policy = resolveToolPolicy("update_appointment_status")!;
+    mocks.getAppointment.mockResolvedValue({ id: 900, patientId: 42 });
+    const conflict = await applyPatientScoping(policy, { appointmentId: 900, patientId: 77 }, DOCTOR_A);
+    expect(conflict.refusal?.success).toBe(false);
+    mocks.getAppointment.mockClear();
+    const invalid = await applyPatientScoping(policy, { appointmentId: [900], patientId: 42 }, DOCTOR_A);
+    expect(invalid.refusal?.success).toBe(false);
+    expect(mocks.getAppointment).not.toHaveBeenCalled();
+    const correct = await applyPatientScoping(policy, { appointmentId: "900", patientId: "42" }, DOCTOR_A);
+    expect(correct.refusal).toBeUndefined();
+    expect(correct.patientId).toBe(42);
+    expect(correct.sanitizedParams.appointmentId).toBe(900);
+  });
+
+  it("does not disclose whether an unavailable resource exists", async () => {
+    const policy = resolveToolPolicy("update_appointment_status")!;
+    const params = { appointmentId: 900 };
+    mocks.getAppointment.mockResolvedValue(null);
+    const missing = await applyPatientScoping(policy, params, DOCTOR_A);
+    mocks.getAppointment.mockResolvedValue({ id: 900, patientId: 77 });
+    const denied = await applyPatientScoping(policy, params, DOCTOR_A);
+    mocks.getAppointment.mockRejectedValue(new Error("synthetic read failure"));
+    const failed = await applyPatientScoping(policy, params, DOCTOR_A);
+    expect(missing.refusal?.success).toBe(false);
+    expect(denied.refusal).toEqual(missing.refusal);
+    expect(failed.refusal).toEqual(missing.refusal);
+  });
+
   it("البحث بالاسم في مجال الطبيب لا يكشف مرضى الزملاء", async () => {
     const result = await executeAiTool("search_patient", { term: "سالم عبدالله" }, DOCTOR_A);
     /* النتائج مسموحة بالكامل: لا 77 ولا هاتفه ولا تنبيهه الطبي في الرد. */
@@ -218,7 +280,7 @@ describe("Doctor A ← مريض الطبيب B: كل المسارات مغلقة
       DOCTOR_A,
     );
     expect(result.success).toBe(false);
-    expect(result.textSummary).toContain("لم أجد الموعد");
+    expect(result.textSummary).toContain("عزل الكادر السريري");
   });
 });
 
