@@ -9,6 +9,7 @@
  *  - تحفظ أعلى رقم صدر لكل بادئة في قاعدة مستقلة خارج جداول `public` والنسخ الاحتياطية.
  */
 import { randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -66,7 +67,14 @@ function isLoopbackOnlyUrl(rawUrl) {
     if (socketHost.startsWith("/")) return true;
     return host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]";
   } catch {
-    return false;
+    const emptyHostMatch = /^postgres(?:ql)?:\/\/(?:[^/?#@]*@)?(\/.*)$/i.exec(rawUrl);
+    if (!emptyHostMatch) return false;
+    try {
+      const parsed = new URL(`postgresql://localhost${emptyHostMatch[1]}`);
+      return (parsed.searchParams.get("host") || "").startsWith("/");
+    } catch {
+      return false;
+    }
   }
 }
 
@@ -80,9 +88,62 @@ function assertNoProductionMarkers(env) {
   }
 }
 
-function sslConfigFor(rawUrl) {
-  const lowered = rawUrl.toLowerCase();
-  if (lowered.includes("sslmode=disable") || isLoopbackOnlyUrl(rawUrl)) return false;
+const DBLINK_SSL_MODES = new Set(["disable", "prefer", "require", "verify-ca", "verify-full"]);
+
+function sslModeFromUrl(rawUrl) {
+  const match = /[?&]sslmode=([a-z-]+)/i.exec(rawUrl);
+  return match ? match[1].toLowerCase() : null;
+}
+
+function readTrustedRootCa(env = process.env) {
+  const inline = (env.PGSSL_ROOT_CERT_PEM || "").trim();
+  if (inline) {
+    if (
+      !inline.startsWith("-----BEGIN CERTIFICATE-----") ||
+      !inline.endsWith("-----END CERTIFICATE-----")
+    ) {
+      throw new Error(
+        "PGSSL_ROOT_CERT_PEM مضبوط لكن محتواه ليس شهادة PEM صالحة — التحقق الكامل لن يُخفَّض بصمت.",
+      );
+    }
+    return `${inline}\n`;
+  }
+  const certPath = (env.PGSSL_ROOT_CERT || "").trim();
+  if (!certPath) return null;
+  try {
+    return readFileSync(certPath, "utf8");
+  } catch (error) {
+    throw new Error(
+      `PGSSL_ROOT_CERT مضبوط إلى «${certPath}» لكن تعذّرت قراءته (${error instanceof Error ? error.message : "خطأ غير معروف"}).`,
+    );
+  }
+}
+
+export function sslConfigFor(rawUrl, env = process.env) {
+  const sslmode = sslModeFromUrl(rawUrl);
+  if (sslmode === "disable") {
+    if (isLoopbackOnlyUrl(rawUrl)) return false;
+    const isProd =
+      env.NODE_ENV === "production" ||
+      env.DATABASE_ENVIRONMENT === "production" ||
+      Boolean(env.RAILWAY_PROJECT_ID) ||
+      Boolean(env.RAILWAY_ENVIRONMENT_ID);
+    if (isProd) {
+      throw new Error("رفض أمان TLS: sslmode=disable على مضيف بعيد في بيئة إنتاج أو Railway مرفوض.");
+    }
+    return false;
+  }
+  if (isLoopbackOnlyUrl(rawUrl)) return false;
+
+  const ca = readTrustedRootCa(env);
+  if (ca) {
+    return { rejectUnauthorized: true, ca: [ca] };
+  }
+  if (sslmode === "verify-full" || sslmode === "verify-ca") {
+    throw new Error(
+      `sslmode=${sslmode} يطلب التحقق من الشهادة، لكن PGSSL_ROOT_CERT_PEM و PGSSL_ROOT_CERT غير مضبوطين.`,
+    );
+  }
   return { rejectUnauthorized: false };
 }
 
@@ -180,8 +241,23 @@ function buildPolicySchemaSql() {
   `;
 }
 
-export function buildDblinkBridgeSql({ host, port, database, lineage, generation }) {
+export function buildDblinkBridgeSql({ host, port, database, lineage, generation, sslmode }) {
   const esc = (val) => String(val).replaceAll("'", "''");
+  if (sslmode !== undefined && sslmode !== null && sslmode !== "") {
+    if (!DBLINK_SSL_MODES.has(sslmode)) {
+      throw new Error(`وضع TLS غير صالح لجسر dblink: ${String(sslmode)}`);
+    }
+  }
+  const serverOptions = [
+    `host '${esc(host)}'`,
+    `port '${esc(port)}'`,
+    `dbname '${esc(database)}'`,
+    `connect_timeout '3'`,
+    `options '-csearch_path=pg_catalog -cstatement_timeout=10000 -clock_timeout=5000'`,
+  ];
+  if (sslmode) {
+    serverOptions.push(`sslmode '${esc(sslmode)}'`);
+  }
   return `
     CREATE SCHEMA IF NOT EXISTS numbering_transport;
     CREATE SCHEMA IF NOT EXISTS numbering_bridge;
@@ -192,11 +268,7 @@ export function buildDblinkBridgeSql({ host, port, database, lineage, generation
     DROP SERVER IF EXISTS numbering_reservation_ledger CASCADE;
     CREATE SERVER numbering_reservation_ledger FOREIGN DATA WRAPPER dblink_fdw
       OPTIONS (
-        host '${esc(host)}',
-        port '${esc(port)}',
-        dbname '${esc(database)}',
-        connect_timeout '3',
-        options '-csearch_path=pg_catalog -cstatement_timeout=10000 -clock_timeout=5000'
+        ${serverOptions.join(",\n        ")}
       );
     REVOKE ALL ON FOREIGN SERVER numbering_reservation_ledger FROM PUBLIC;
     GRANT USAGE ON FOREIGN SERVER numbering_reservation_ledger TO recovery_numbering_bridge;
@@ -482,6 +554,8 @@ async function runInstallClinicBridge(flags) {
   const authDb = parsedReserver.pathname.replace(/^\//, "");
   const authUser = decodeURIComponent(parsedReserver.username);
   const authPass = decodeURIComponent(parsedReserver.password);
+  const reserverSslMode = sslModeFromUrl(reserverUrl) ?? undefined;
+  const syncChoiceFromAuthority = flags["sync-choice-from-authority"] === "true";
 
   if (!isValidPgRoleIdentifier(authUser) || !authPass) {
     throw new Error("بيانات اعتماد دور الحجز في --reserver-url غير صالحة.");
@@ -541,6 +615,7 @@ async function runInstallClinicBridge(flags) {
           database: authDb,
           lineage,
           generation,
+          sslmode: reserverSslMode,
         }),
       );
       await client.query("SELECT set_config('aqlan.reserver_password', $1, true)", [authPass]);
@@ -604,18 +679,52 @@ async function runInstallClinicBridge(flags) {
         }
       }
 
+      await client.query(`
+        ALTER FUNCTION public.aqlan_managed_canonical_prefix(text) OWNER TO recovery_numbering_bridge;
+        GRANT EXECUTE ON FUNCTION public.aqlan_managed_canonical_prefix(text) TO recovery_app, recovery_numbering_bridge;
+        GRANT USAGE ON SCHEMA public TO recovery_numbering_bridge;
+        GRANT SELECT, INSERT, UPDATE ON public.patients TO recovery_numbering_bridge;
+        GRANT SELECT ON public.patient_number_retirements, public.patient_numbering_policy TO recovery_numbering_bridge;
+        GRANT SELECT, UPDATE ON SEQUENCE public.patient_number_seq TO recovery_numbering_bridge;
+      `);
+
       const {
         rows: [binding],
       } = await client.query(`
-        SELECT chosen.active_prefix COLLATE "C" = coalesce(p.prefix, 'P')
-           AND chosen.active_first = coalesce(p.first_number, 7000) AS matches
+        SELECT chosen.active_prefix,
+               chosen.active_first,
+               chosen.active_prefix COLLATE "C" = coalesce(p.prefix, 'P')
+                 AND chosen.active_first = coalesce(p.first_number, 7000) AS matches
           FROM numbering_bridge.active_choice() chosen
           LEFT JOIN public.patient_numbering_policy p ON p.singleton
       `);
       if (!binding?.matches) {
-        throw Object.assign(new Error("إعدادات الترقيم المحلية تختلف عن اختيار السجل الدائم المستقل."), {
-          code: "55000",
-        });
+        if (!syncChoiceFromAuthority) {
+          throw Object.assign(new Error("إعدادات الترقيم المحلية تختلف عن اختيار السجل الدائم المستقل."), {
+            code: "55000",
+          });
+        }
+        // Verify independent history covers committed local rows BEFORE adopting active_choice()
+        // on an older restored snapshot taken prior to switching prefixes/floors.
+        const {
+          rows: [preCoverage],
+        } = await client.query(`
+          SELECT
+            numbering_bridge.next_available('P') > numbering_bridge.committed_consumed('P') AS p_rows_covered,
+            numbering_bridge.next_available(chosen.active_prefix) > numbering_bridge.committed_consumed(chosen.active_prefix) AS active_rows_covered
+          FROM numbering_bridge.active_choice() chosen
+        `);
+        if (!preCoverage?.p_rows_covered || !preCoverage?.active_rows_covered) {
+          throw Object.assign(new Error("السجل الدائم المستقل متأخر عن أعلى رقم صادر محليًا عند مزامنة الاختيار."), {
+            code: "55000",
+          });
+        }
+        await client.query(
+          `INSERT INTO public.patient_numbering_policy (singleton, prefix, first_number)
+           VALUES (true, $1, $2::bigint)
+           ON CONFLICT (singleton) DO UPDATE SET prefix = EXCLUDED.prefix, first_number = EXCLUDED.first_number`,
+          [binding.active_prefix, binding.active_first],
+        );
       }
 
       await client.query(allocatorSql);
@@ -623,10 +732,6 @@ async function runInstallClinicBridge(flags) {
         ALTER FUNCTION public.aqlan_next_patient_number() OWNER TO recovery_numbering_bridge;
         REVOKE ALL ON FUNCTION public.aqlan_next_patient_number() FROM PUBLIC;
         GRANT EXECUTE ON FUNCTION public.aqlan_next_patient_number() TO recovery_app;
-        GRANT USAGE ON SCHEMA public TO recovery_numbering_bridge;
-        GRANT SELECT, INSERT, UPDATE ON public.patients TO recovery_numbering_bridge;
-        GRANT SELECT ON public.patient_number_retirements, public.patient_numbering_policy TO recovery_numbering_bridge;
-        GRANT SELECT, UPDATE ON SEQUENCE public.patient_number_seq TO recovery_numbering_bridge;
       `);
 
       const {
@@ -774,6 +879,178 @@ async function runRollbackClinicBridge(flags) {
   }
 }
 
+function targetIdentity(rawUrl) {
+  const parsed = new URL(rawUrl);
+  return {
+    host: (parsed.hostname || "").toLowerCase(),
+    port: parsed.port || "5432",
+    database: parsed.pathname.replace(/^\//, ""),
+  };
+}
+
+function sameDatabaseTarget(a, b) {
+  return a.host === b.host && a.port === b.port && a.database === b.database;
+}
+
+async function runVerifyPrereqs(flags) {
+  const clinicUrl = String(flags["clinic-url"] || process.env.DATABASE_URL || "").trim();
+  const authorityUrl = String(
+    flags["authority-url"] || process.env.NUMBERING_AUTHORITY_OPERATOR_URL || "",
+  ).trim();
+  const ownerProofUrl = String(
+    flags["owner-proof-url"] || process.env.OWNER_PROOF_REDEEMER_URL || "",
+  ).trim();
+  const lineage = flags.lineage ? String(flags.lineage).trim() : "";
+
+  if (!clinicUrl || !authorityUrl) {
+    throw new Error("مرّر --clinic-url و --authority-url لفحص جاهزية التفعيل (قراءة فقط).");
+  }
+  if (lineage && !LINEAGE_ID_RE.test(lineage)) {
+    throw new Error("معرّف --lineage غير صالح.");
+  }
+
+  const clinicId = targetIdentity(clinicUrl);
+  const authorityId = targetIdentity(authorityUrl);
+  const ownerProofId = ownerProofUrl ? targetIdentity(ownerProofUrl) : null;
+
+  const distinctClinicAndAuthority = !sameDatabaseTarget(clinicId, authorityId);
+  const distinctClinicAndOwnerProof = ownerProofId ? !sameDatabaseTarget(clinicId, ownerProofId) : null;
+
+  const clinicFacts = await withClient(clinicUrl, async (client) => {
+    await client.query("BEGIN READ ONLY");
+    try {
+      const {
+        rows: [row],
+      } = await client.query(`
+        SELECT
+          EXISTS (SELECT 1 FROM pg_catalog.pg_available_extensions WHERE name = 'dblink') AS dblink_available,
+          pg_catalog.to_regclass('public.patients') IS NOT NULL AS has_patients_table,
+          pg_catalog.to_regnamespace('numbering_bridge') IS NOT NULL AS has_bridge,
+          (
+            SELECT count(*)::int
+              FROM pg_catalog.pg_trigger t
+             WHERE t.tgrelid = pg_catalog.to_regclass('public.patients')
+               AND NOT t.tgisinternal
+               AND t.tgname IN (
+                 'patient_number_insert_begin',
+                 'patient_number_guard',
+                 'patient_number_insert_end'
+               )
+          ) AS fence_triggers_count
+      `);
+      await client.query("COMMIT");
+      return {
+        dblinkAvailable: Boolean(row?.dblink_available),
+        hasPatientsTable: Boolean(row?.has_patients_table),
+        hasBridge: Boolean(row?.has_bridge),
+        fenceTriggersCount: Number(row?.fence_triggers_count ?? 0),
+      };
+    } catch (err) {
+      await client.query("ROLLBACK").catch(() => {});
+      throw err;
+    }
+  });
+
+  const authorityFacts = await withClient(authorityUrl, async (client) => {
+    await client.query("BEGIN READ ONLY");
+    try {
+      const {
+        rows: [row],
+      } = await client.query(`
+        SELECT
+          pg_catalog.to_regnamespace('numbering_authority') IS NOT NULL AS authority_schema_present,
+          (
+            SELECT count(*)::int
+              FROM pg_catalog.pg_class c
+              JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+             WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
+          ) AS public_tables_count
+      `);
+      let lineageSummary = null;
+      if (row?.authority_schema_present && lineage) {
+        const {
+          rows: [summary],
+        } = await client.query("SELECT * FROM numbering_authority.lineage_summary($1)", [lineage]);
+        lineageSummary = summary ?? null;
+      }
+      await client.query("COMMIT");
+      return {
+        authoritySchemaPresent: Boolean(row?.authority_schema_present),
+        authorityPublicEmpty: Number(row?.public_tables_count ?? 0) === 0,
+        lineagePresent: lineage ? Boolean(lineageSummary) : null,
+        lineageSummary,
+      };
+    } catch (err) {
+      await client.query("ROLLBACK").catch(() => {});
+      throw err;
+    }
+  });
+
+  const ownerProofFacts = ownerProofUrl
+    ? await withClient(ownerProofUrl, async (client) => {
+        await client.query("BEGIN READ ONLY");
+        try {
+          const {
+            rows: [row],
+          } = await client.query(`
+            SELECT
+              pg_catalog.to_regnamespace('owner_proof') IS NOT NULL AS owner_proof_schema_present,
+              (
+                SELECT count(*)::int
+                  FROM pg_catalog.pg_class c
+                  JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                 WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
+              ) AS public_tables_count
+          `);
+          await client.query("COMMIT");
+          return {
+            ownerProofSchemaPresent: Boolean(row?.owner_proof_schema_present),
+            ownerProofPublicEmpty: Number(row?.public_tables_count ?? 0) === 0,
+          };
+        } catch (err) {
+          await client.query("ROLLBACK").catch(() => {});
+          throw err;
+        }
+      })
+    : null;
+
+  const missingPrereqs = [];
+  if (!distinctClinicAndAuthority) missingPrereqs.push("authority_database_not_isolated_from_clinic");
+  if (!clinicFacts.hasPatientsTable) missingPrereqs.push("clinic_patients_table_missing");
+  if (!clinicFacts.dblinkAvailable) missingPrereqs.push("clinic_postgres_dblink_extension_unavailable");
+  if (!authorityFacts.authoritySchemaPresent) missingPrereqs.push("numbering_authority_schema_missing");
+  if (!authorityFacts.authorityPublicEmpty) missingPrereqs.push("numbering_authority_public_schema_not_empty");
+  if (lineage && !authorityFacts.lineagePresent) missingPrereqs.push("numbering_authority_lineage_missing");
+  if (ownerProofUrl) {
+    if (!distinctClinicAndOwnerProof) missingPrereqs.push("owner_proof_database_not_isolated_from_clinic");
+    if (!ownerProofFacts?.ownerProofSchemaPresent) missingPrereqs.push("owner_proof_schema_missing");
+    if (!ownerProofFacts?.ownerProofPublicEmpty) missingPrereqs.push("owner_proof_public_schema_not_empty");
+  }
+
+  const report = {
+    ok: missingPrereqs.length === 0,
+    readyForStagingActivation: missingPrereqs.length === 0,
+    missingPrereqs,
+    clinic: clinicFacts,
+    authority: {
+      distinctFromClinic: distinctClinicAndAuthority,
+      ...authorityFacts,
+    },
+    ...(ownerProofFacts && {
+      ownerProof: {
+        distinctFromClinic: distinctClinicAndOwnerProof,
+        ...ownerProofFacts,
+      },
+    }),
+  };
+
+  if (flags.json === "true") {
+    process.stdout.write(`${JSON.stringify(report)}\n`);
+    return;
+  }
+  console.log(JSON.stringify(report, null, 2));
+}
+
 async function runStatus(flags) {
   const operatorUrl = String(flags["operator-url"] || process.env.NUMBERING_AUTHORITY_OPERATOR_URL || "").trim();
   const lineage = String(flags.lineage || "").trim();
@@ -796,13 +1073,15 @@ function printHelp() {
       "  1) تهيئة قاعدة سجل مستقل محلية:",
       "     node scripts/numbering-authority.mjs provision-local --bootstrap-url <url> --lineage <id> --generation <id> [--json]",
       "  2) ربط قاعدة عيادة معزولة بالسجل المستقل وتفعيل حارس منع النسخة القديمة:",
-      "     node scripts/numbering-authority.mjs install-clinic-bridge --clinic-url <url> --reserver-url <url> --lineage <id> --generation <id> [--json]",
+      "     node scripts/numbering-authority.mjs install-clinic-bridge --clinic-url <url> --reserver-url <url> --lineage <id> --generation <id> [--sync-choice-from-authority] [--json]",
       "  3) تحويل الجيل المعتمد وإقفال الجيل السابق ذريًا:",
       "     node scripts/numbering-authority.mjs cutover-generation --operator-url <url> --lineage <id> --generation <newGen> [--json]",
       "  4) التراجع الآمن إلى مخطط خط الأساس على قاعدة معزولة (قبل إصدار بادئات مخصّصة):",
       "     node scripts/numbering-authority.mjs rollback-clinic-bridge --clinic-url <url> [--json]",
       "  5) قراءة ملخص الحالة والأرقام العليا (بلا أسرار):",
       "     node scripts/numbering-authority.mjs status --operator-url <url> --lineage <id>",
+      "  6) فحص متطلبات التفعيل في البيئة (قراءة فقط دون تعديل):",
+      "     node scripts/numbering-authority.mjs verify-prereqs --clinic-url <url> --authority-url <url> [--owner-proof-url <url>] [--lineage <id>] [--json]",
     ].join("\n"),
   );
 }
@@ -818,6 +1097,7 @@ async function main() {
   if (command === "cutover-generation") return runCutoverGeneration(flags);
   if (command === "rollback-clinic-bridge") return runRollbackClinicBridge(flags);
   if (command === "status") return runStatus(flags);
+  if (command === "verify-prereqs") return runVerifyPrereqs(flags);
   throw new Error(`أمر غير معروف: ${command}. استخدم --help لعرض الأوامر.`);
 }
 

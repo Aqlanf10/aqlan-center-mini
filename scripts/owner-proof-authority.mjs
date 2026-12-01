@@ -11,7 +11,9 @@
  *    للمشغّل لتسليمه للمالك خلال نافذة الصلاحية (حتى 60 ثانية).
  */
 import { createHash, randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
 
@@ -89,13 +91,81 @@ function isLocalUrl(rawUrl) {
     if (socketHost.startsWith("/")) return true;
     return host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]";
   } catch {
-    return false;
+    const emptyHostMatch = /^postgres(?:ql)?:\/\/(?:[^/?#@]*@)?(\/.*)$/i.exec(rawUrl);
+    if (!emptyHostMatch) return false;
+    try {
+      const parsed = new URL(`postgresql://localhost${emptyHostMatch[1]}`);
+      return (parsed.searchParams.get("host") || "").startsWith("/");
+    } catch {
+      return false;
+    }
   }
 }
 
-function sslConfigFor(rawUrl) {
-  const lowered = rawUrl.toLowerCase();
-  if (lowered.includes("sslmode=disable") || isLocalUrl(rawUrl)) return false;
+function sslModeFromUrl(rawUrl) {
+  const match = /[?&]sslmode=([a-z-]+)/i.exec(rawUrl);
+  return match ? match[1].toLowerCase() : null;
+}
+
+function isProductionTlsContext() {
+  return (
+    process.env.NODE_ENV === "production" ||
+    process.env.DATABASE_ENVIRONMENT === "production" ||
+    Boolean(process.env.RAILWAY_PROJECT_ID) ||
+    Boolean(process.env.RAILWAY_SERVICE_ID)
+  );
+}
+
+function readTrustedRootCa(env = process.env) {
+  const inline = (env.PGSSL_ROOT_CERT_PEM || "").trim();
+  if (inline) {
+    if (
+      !inline.startsWith("-----BEGIN CERTIFICATE-----") ||
+      !inline.endsWith("-----END CERTIFICATE-----")
+    ) {
+      throw new Error(
+        "PGSSL_ROOT_CERT_PEM مضبوط لكن محتواه ليس شهادة PEM صالحة — التحقق الكامل لن يُخفَّض بصمت.",
+      );
+    }
+    return `${inline}\n`;
+  }
+  const certPath = (env.PGSSL_ROOT_CERT || "").trim();
+  if (!certPath) return null;
+  try {
+    return readFileSync(certPath, "utf8");
+  } catch (error) {
+    throw new Error(
+      `PGSSL_ROOT_CERT مضبوط إلى «${certPath}» لكن تعذّرت قراءته (${error instanceof Error ? error.message : "خطأ غير معروف"}).`,
+    );
+  }
+}
+
+export function sslConfigFor(rawUrl, env = process.env) {
+  const sslmode = sslModeFromUrl(rawUrl);
+  if (sslmode === "disable") {
+    if (isLocalUrl(rawUrl)) return false;
+    const isProd =
+      env.NODE_ENV === "production" ||
+      env.DATABASE_ENVIRONMENT === "production" ||
+      Boolean(env.RAILWAY_PROJECT_ID) ||
+      Boolean(env.RAILWAY_SERVICE_ID) ||
+      isProductionTlsContext();
+    if (isProd) {
+      throw new Error("رفض أمان TLS: sslmode=disable على مضيف بعيد في بيئة إنتاج أو Railway مرفوض.");
+    }
+    return false;
+  }
+  if (isLocalUrl(rawUrl)) return false;
+
+  const ca = readTrustedRootCa(env);
+  if (ca) {
+    return { rejectUnauthorized: true, ca: [ca] };
+  }
+  if (sslmode === "verify-full" || sslmode === "verify-ca") {
+    throw new Error(
+      `sslmode=${sslmode} يطلب التحقق من الشهادة، لكن PGSSL_ROOT_CERT_PEM و PGSSL_ROOT_CERT غير مضبوطين.`,
+    );
+  }
   return { rejectUnauthorized: false };
 }
 
@@ -423,9 +493,14 @@ async function main() {
   throw new Error(`أمر غير معروف: ${command}. شغّل بعلم --help لعرض الأوامر المدعومة.`);
 }
 
-main().catch((error) => {
-  // Never echo raw flags or secrets in error output.
-  const safeMessage = error instanceof Error ? error.message : "فشل تنفيذ أمر جهة الإثبات.";
-  console.error(`خطأ: ${safeMessage}`);
-  process.exit(1);
-});
+const isDirectRun =
+  Boolean(process.argv[1]) && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+
+if (isDirectRun) {
+  main().catch((error) => {
+    // Never echo raw flags or secrets in error output.
+    const safeMessage = error instanceof Error ? error.message : "فشل تنفيذ أمر جهة الإثبات.";
+    console.error(`خطأ: ${safeMessage}`);
+    process.exit(1);
+  });
+}
