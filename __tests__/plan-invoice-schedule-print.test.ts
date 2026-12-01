@@ -1,8 +1,8 @@
 import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {expect,it,vi} from 'vitest';
-const mock=vi.hoisted(()=>({plan:vi.fn()}));
-vi.mock('@/lib/db',()=>({CLINIC_TIME_ZONE:'Asia/Aden',getPlan:mock.plan,getSettingsSafe:async()=>({})}));
+const mock=vi.hoisted(()=>({plan:vi.fn(),patient:vi.fn()}));
+vi.mock('@/lib/db',()=>({CLINIC_TIME_ZONE:'Asia/Aden',getPlan:mock.plan,getPatient:mock.patient,getSettingsSafe:async()=>({})}));
 vi.mock('@/lib/session',()=>({requireSession:async()=>({role:'admin'})}));
 vi.mock('@/components/PrintHeader',()=>({PrintHeader:()=>createElement('h1',null,'Synthetic print')}));
 vi.mock('@/components/PrintButton',()=>({PrintButton:()=>null}));
@@ -14,12 +14,15 @@ it.each([false,true])('prints current rows only when schedule requiresReview=%s'
  else expect(html).toContain('123.45');
 });
 it('prints current approved amounts and the stored original principal, never a mismatched clinical subtotal',async()=>{
- mock.plan.mockResolvedValue({id:6,patientName:'Synthetic',patientPhone:null,title:'Synthetic amended',baseCurrency:'YER',items:[],
+ mock.patient.mockResolvedValue({id:41,patientNumber:'P-00045'});
+ mock.plan.mockResolvedValue({id:6,patientId:41,patientName:'Synthetic',patientPhone:null,title:'Synthetic amended',baseCurrency:'YER',items:[],
    totalMinor:550000,startDate:'2026-10-01',note:null,installments:[],paidMinor:180000,
    progress:{totalMinor:800000,paidMinor:180000,remainingMinor:620000},
    approvedAgreement:{available:true,planId:6,currency:'YER',totalMinor:800000,originalTotalMinor:500000,originalPaidMinor:180000,
      paidMinor:180000,remainingMinor:620000,dueNowMinor:620000,invoiceId:5,deltaInvoiceIds:[6]}});
  const html=renderToStaticMarkup(await Page({params:Promise.resolve({id:'6'})}));
+ expect(mock.patient).toHaveBeenCalledWith(41);
+ expect(html).toContain('P-00045');
  expect(html).toContain('800,000');expect(html).toContain('620,000');
  expect(html).toContain('قيمة الاتفاق الأصلي قبل التعديلات: 500,000');
  expect(html).not.toContain('550,000');expect(html).not.toContain('320,000');
