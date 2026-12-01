@@ -22,6 +22,8 @@ const mocks = vi.hoisted(() => ({
   getPlan: vi.fn(),
   getClinicalVisit: vi.fn(),
   getPrescription: vi.fn(),
+  getCephAnalysisForCompare: vi.fn(),
+  getDocumentForDownload: vi.fn(),
   getPatientFile: vi.fn(),
   patientLedger: vi.fn(),
   listPatientPlans: vi.fn(),
@@ -47,6 +49,8 @@ vi.mock("@/lib/db", async (importOriginal) => {
     getPlan: mocks.getPlan,
     getClinicalVisit: mocks.getClinicalVisit,
     getPrescription: mocks.getPrescription,
+    getCephAnalysisForCompare: mocks.getCephAnalysisForCompare,
+    getDocumentForDownload: mocks.getDocumentForDownload,
     getPatientFile: mocks.getPatientFile,
     patientLedger: mocks.patientLedger,
     listPatientPlans: mocks.listPatientPlans,
@@ -56,7 +60,7 @@ vi.mock("@/lib/db", async (importOriginal) => {
 
 import { executeAiTool } from "../lib/ai-tools/registry";
 import { updateAppointmentStatusAction } from "../lib/ai-tools/action-tools";
-import { applyPatientScoping, resolvePatientForTool } from "../lib/ai-tools/authorization";
+import { applyPatientScoping, resolvePatientForTool, resolveResourcePatientId } from "../lib/ai-tools/authorization";
 import { resolveToolPolicy } from "../lib/ai-tools/policy";
 import type { AiToolContext } from "../lib/ai-tools/types";
 
@@ -210,6 +214,25 @@ describe("Doctor A ← مريض الطبيب B: كل المسارات مغلقة
     expect(correct.refusal).toBeUndefined();
     expect(correct.patientId).toBe(42);
     expect(correct.sanitizedParams[param]).toBe(900);
+  });
+
+  it.each([
+    { kind: "prescription" as const, read: mocks.getPrescription, nested: false },
+    { kind: "visit" as const, read: mocks.getClinicalVisit, nested: false },
+    { kind: "cephAnalysis" as const, read: mocks.getCephAnalysisForCompare, nested: false },
+    { kind: "document" as const, read: mocks.getDocumentForDownload, nested: true },
+  ])("requires an exact clinical resource identity for $kind", async ({ kind, read, nested }) => {
+    const wrap = (record: { id?: number; patientId: number }) =>
+      nested ? { document: record } : record;
+    for (const record of [wrap({ id: 901, patientId: 42 }), wrap({ patientId: 42 }), null]) {
+      read.mockResolvedValue(record);
+      expect(await resolveResourcePatientId(kind, 900)).toBeNull();
+    }
+    read.mockRejectedValueOnce(new Error("synthetic resource read failure"));
+    expect(await resolveResourcePatientId(kind, 900)).toBeNull();
+    read.mockResolvedValue(wrap({ id: 900, patientId: 42 }));
+    expect(await resolveResourcePatientId(kind, 900)).toBe(42);
+    expect(read).toHaveBeenCalledWith(900);
   });
 
   it("does not disclose whether an unavailable resource exists", async () => {
