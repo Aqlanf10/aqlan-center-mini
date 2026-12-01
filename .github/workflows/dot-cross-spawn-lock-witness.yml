@@ -1,0 +1,49 @@
+name: Cross-spawn lockfile witness (temporary)
+on:
+  push:
+    branches:
+      - fix/dot-cross-spawn-lock-witness-20261201
+permissions:
+  contents: read
+jobs:
+  witness:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Resolve official patched registry metadata
+        run: npm view cross-spawn@7.1.0 version dist.integrity dist.tarball dependencies engines license --json --registry=https://registry.npmjs.org
+      - name: Generate candidate lock without lifecycle scripts
+        run: |
+          cp package-lock.json /tmp/before-lock.json
+          npm update cross-spawn --package-lock-only --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs';
+          import assert from 'node:assert/strict';
+          const before = JSON.parse(fs.readFileSync('/tmp/before-lock.json', 'utf8'));
+          const after = JSON.parse(fs.readFileSync('package-lock.json', 'utf8'));
+          const target = 'node_modules/cross-spawn';
+          const candidate = after.packages[target];
+          assert.equal(candidate.version, '7.1.0');
+          assert.match(candidate.integrity, /^sha512-/);
+          assert.equal(candidate.resolved, 'https://registry.npmjs.org/cross-spawn/-/cross-spawn-7.1.0.tgz');
+          console.log('Verified candidate entry:', JSON.stringify(candidate));
+          const changed = [...new Set([...Object.keys(before.packages), ...Object.keys(after.packages)])].filter(key => JSON.stringify(before.packages[key]) !== JSON.stringify(after.packages[key]));
+          console.log('Changed lock entries:', JSON.stringify(changed));
+          delete before.packages[target];
+          delete after.packages[target];
+          assert.deepEqual(after, before, 'Unexpected additional lock changes; manual review required');
+          NODE
+          git diff --exit-code -- package.json
+      - name: Upload candidate lock only
+        uses: actions/upload-artifact@v4
+        with:
+          name: cross-spawn-lock-candidate
+          path: package-lock.json
+          if-no-files-found: error
+          retention-days: 2
