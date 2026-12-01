@@ -1,0 +1,30 @@
+# الترقيم الموحّد واستعادة النسخ وربط هوية المالك (`#636`)
+
+توثّق هذه الورقة عقد الأمان والتشغيل لباب **الترقيم واستعادة النسخ** مع إبقاء بيانات العيادة الحالية وأرقامها مقفلةً افتراضيًا دون أي مساس.
+
+## 1. الإقفال الافتراضي وشروط التفعيل (`Fail-Closed`)
+يبقى تعديل بادئة ترقيم ملفات المرضى ورقم البداية **مقفلًا افتراضيًا (`503` / `403`)** في الكود التشغيلي ولا تغيّر دالة `ensureSchema()` مخطط القاعدة الملتزم (`schema/current-schema-contract.pg18.json`). لا يُفتح التعديل إلا عند تحقق الشروط الأربعة معًا لحظيًا داخل معاملة `READ COMMITTED`:
+1. **تحقق هوية المالك (`owner_proof`)**: ارتباط الجلسة الحالية ونسخة بيانات الدخول الحالية بحساب المالك الموثّق عبر رمز لمرة واحدة قصير العمر (`60` ثانية كحد أقصى) من قاعدة `owner_proof` المستقلة (`evaluateOwnerAuthorityForSession` يُعيد `kind === "verified_owner"`). يُرفض غير المالك وأي مدير آخر بـ `403`.
+2. **مخطط سياسة الترقيم المقيدة بالبادئة**: وجود `public.patient_numbering_policy` مع القيد `patient_numbering_managed_first_range` المحدود بـ `repeat('9', 19 - length(prefix))::bigint` بحيث لا يتجاوز طول `patient_number` عشرين حرفًا (`<= 20`).
+3. **السجل الدائم المستقل (`numbering_authority` / `numbering_bridge`)**: اتصال نشط بقاعدة السجل الدائم المستقلة خارج جداول `public` وملفات النسخ الاحتياطية، يحفظ أعلى رقم صدر (`reserved_through`) لكل بادئة بـ `synchronous_commit = on`.
+4. **حارس منع النسخة القديمة (`Old-Version Fence`)**: تفعيل المشغّلات الثلاثة (`patient_number_insert_begin`، `patient_number_guard`، `patient_number_insert_end`) على جدول `public.patients`.
+
+إذا تعذّر إثبات أي شرط، يبقى التفعيل مقفلًا ويُسجَّل السبب في سجل التدقيق (`patient_numbering.activation_blocked`) وفي استجابة الواجهة والـ API.
+
+## 2. عدم المساس بالأرقام التاريخية وتوحيد الإصدار
+- اختيار بادئة جديدة ورقم بداية (مثل `BRW` + `7000`) يطبّق حصريًا على الملفات الجديدة، ولا يغيّر أي `patients.patient_number` سابق، ولا يمسّ `invoices.invoice_number` أو إيصالات القبض أو سندات الصرف.
+- يمنع المشغّل `aqlan_guard_patient_number` أي `UPDATE` يحاول تعديل `patient_number` لمريض قائم برمز PostgreSQL `23514`.
+- تمرّ كل مسارات إنشاء المرضى الأربعة في `lib/db.ts` (`createPatient`، `createPatientWithDuplicateReview`، `resolveVisitPatientDetailed`، `commitPatientImport`، `confirmBookingRequest`) عبر المخصّص الموحّد `resolvePatientNumberSql` (`public.aqlan_next_patient_number()`).
+
+## 3. إعادة الطلب بعد ضياع الرد (`Idempotent Replay`)
+- يدعم `POST /api/patients` كلاً من `requestId` في الجسم و`Idempotency-Key` في الترويسة بقفل استشاري داخل معاملة `READ COMMITTED` وإيصال غير قابل للتغيير في `audit_log`.
+- عند ضياع الرد بعد الالتزام وإعادة إرسال نفس الطلب بنفس `requestId`، يُعاد المريض نفسه (`id` و`patientNumber`) دون حرق رقم جديد أو إنشاء ملف مكرر، وتُرفض الحمولة المختلفة بنفس المعرّف بـ `409`.
+
+## 4. التحويل المعزول والاستعادة والتراجع (`Cutover & Rollback`)
+- **التحويل (`Cutover`)**:
+  1. تهيئة قاعدة `numbering_authority` المستقلة (`scripts/numbering-authority.mjs provision-local`).
+  2. ربط قاعدة المصدر عبر `install-clinic-bridge` وتفعيل حارس `23514` ضد أي استعلام `INSERT` قديم لا يمرّ عبر `aqlan_next_patient_number()`.
+  3. عند استعادة نسخة أقدم إلى قاعدة هدف معزولة، يُغلق الجيل القديم ذريًا عبر `cutover-generation` وتُربط قاعدة الهدف بالجيل الجديد، فيقفز المخصّص تلقائيًا فوق كل رقم صدر بعد أخذ النسخة الاحتياطية.
+- **التراجع (`Rollback`)**:
+  - قبل إصدار أي أرقام ببادئة مخصّصة غير `P`، يدعم `scripts/numbering-authority.mjs rollback-clinic-bridge` مزامنة `patient_number_seq` مع أعلى موضع في السجل المستقل ثم إزالة طبقة الجسر والمشغّلات لإعادة مخطط `public` إلى مطابقة حرفية (`0` فروق) مع `schema/current-schema-contract.pg18.json`.
+  - بعد إصدار ملفات فعلية ببادئة مخصّصة (مثل `BRW-07000`)، يُرفض التراجع الآلي إلى عدّاد `P` القديم (`55000`) منعًا لخلط السلاسل.

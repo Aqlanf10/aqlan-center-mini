@@ -283,6 +283,8 @@ export const HTTP_PERMISSIONS: Readonly<Record<string, Readonly<Partial<Record<H
   "/api/settings/material-rates": { GET: CLINIC, POST: ADMIN },
   "/api/settings/messaging": { GET: ADMIN, PUT: ADMIN },
   "/api/settings/messaging/test": { POST: ADMIN },
+  "/api/settings/owner-identity": { GET: CLINICAL, POST: CLINICAL },
+  "/api/settings/patient-numbering": { GET: CLINICAL, POST: CLINICAL, PUT: CLINICAL, PATCH: CLINICAL },
   "/api/settings/production-backup": { POST: ADMIN },
   "/api/settings/readiness": { GET: ADMIN },
   "/api/settings/reset": { GET: ADMIN, POST: ADMIN },
