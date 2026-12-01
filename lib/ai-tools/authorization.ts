@@ -174,7 +174,8 @@ export async function resolveResourcePatientId(
     switch (kind) {
       case "appointment": {
         const record = await getAppointment(id);
-        return record?.patientId ?? null;
+        // Never authorize a different appointment returned by an inconsistent lookup.
+        return record?.id === id ? record.patientId ?? null : null;
       }
       case "prescription": {
         const record = await getPrescription(id);

@@ -183,6 +183,14 @@ describe("Doctor A ← مريض الطبيب B: كل المسارات مغلقة
     expect(correct.sanitizedParams.appointmentId).toBe(900);
   });
 
+  it("rejects a mismatched appointment row even if its patient is authorized", async () => {
+    mocks.getAppointment.mockResolvedValue({ id: 901, patientId: 42 });
+    const result = await applyPatientScoping(resolveToolPolicy("update_appointment_status")!, { appointmentId: 900, patientId: 42 }, DOCTOR_A);
+    expect(result.refusal?.success).toBe(false);
+    expect(result.patientId).toBeUndefined();
+    expect(mocks.getPatient).not.toHaveBeenCalled();
+  });
+
   it("does not disclose whether an unavailable resource exists", async () => {
     const policy = resolveToolPolicy("update_appointment_status")!;
     const params = { appointmentId: 900 };
