@@ -21,7 +21,7 @@ jobs:
         with:
           node-version: '22'
       - name: Resolve official patched registry metadata
-        run: npm view cross-spawn@7.1.0 version dist.integrity dist.tarball dependencies engines license --json --registry=https://registry.npmjs.org
+        run: npm view cross-spawn@7.1.2 version dist.integrity dist.tarball dependencies engines license --json --registry=https://registry.npmjs.org
       - name: Generate candidate lock without lifecycle scripts
         run: |
           cp package-lock.json /tmp/before-lock.json
@@ -33,9 +33,9 @@ jobs:
           const after = JSON.parse(fs.readFileSync('package-lock.json', 'utf8'));
           const target = 'node_modules/cross-spawn';
           const candidate = after.packages[target];
-          assert.equal(candidate.version, '7.1.0');
+          assert.equal(candidate.version, '7.1.2');
           assert.match(candidate.integrity, /^sha512-/);
-          assert.equal(candidate.resolved, 'https://registry.npmjs.org/cross-spawn/-/cross-spawn-7.1.0.tgz');
+          assert.equal(candidate.resolved, 'https://registry.npmjs.org/cross-spawn/-/cross-spawn-7.1.2.tgz');
           console.log('Verified candidate entry:', JSON.stringify(candidate));
           const changed = [...new Set([...Object.keys(before.packages), ...Object.keys(after.packages)])].filter(key => JSON.stringify(before.packages[key]) !== JSON.stringify(after.packages[key]));
           console.log('Changed lock entries:', JSON.stringify(changed));
