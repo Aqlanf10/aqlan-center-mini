@@ -28,3 +28,33 @@
 - **التراجع (`Rollback`)**:
   - قبل إصدار أي أرقام ببادئة مخصّصة غير `P`، يدعم `scripts/numbering-authority.mjs rollback-clinic-bridge` مزامنة `patient_number_seq` مع أعلى موضع في السجل المستقل ثم إزالة طبقة الجسر والمشغّلات لإعادة مخطط `public` إلى مطابقة حرفية (`0` فروق) مع `schema/current-schema-contract.pg18.json`.
   - بعد إصدار ملفات فعلية ببادئة مخصّصة (مثل `BRW-07000`)، يُرفض التراجع الآلي إلى عدّاد `P` القديم (`55000`) منعًا لخلط السلاسل.
+
+## 5. خطوات التحقق المطلوبة على الاستينج (`Staging Verification Runbook`)
+> [!IMPORTANT]
+> لا تُشغَّل خطوات التهيئة الكتابية إلا على قواعد معزولة أو بعد استيفاء شروط البنية التحتية في الاستينج. الفحص التالي للقراءة فقط ولا يفعّل الترقيم ولا يمسّ بيانات أو حسابات حقيقية:
+
+1. **فحص جاهزية قواعد الاستينج (قراءة فقط — `verify-prereqs`)**:
+   ```bash
+   node scripts/numbering-authority.mjs verify-prereqs \
+     --clinic-url "$STAGING_DATABASE_URL" \
+     --authority-url "$STAGING_NUMBERING_AUTHORITY_OPERATOR_URL" \
+     --owner-proof-url "$STAGING_OWNER_PROOF_REDEEMER_URL" \
+     --lineage "<staging-lineage>" \
+     --json
+   ```
+   - تأكّد أن النتيجة تعيد `distinctFromClinic: true` لكل من `authority` و`ownerProof`، وأن `clinic.dblinkAvailable === true`، وأن `authoritySchemaPresent === true` و`ownerProofSchemaPresent === true` مع خلو مخطط `public` في القاعدتين المستقلتين (`*PublicEmpty === true`).
+2. **التحقق من سياسة TLS عبر الشهادة الجذرية (عند الربط البعيد)**:
+   - تحقّق من ضبط `PGSSL_ROOT_CERT_PEM` أو `PGSSL_ROOT_CERT` مع `sslmode=verify-full` لروابط `OWNER_PROOF_REDEEMER_URL` و`OWNER_PROOF_ISSUER_URL` و`reserverUrl` داخل `dblink` حتى لا يُفتح أي اتصال بعيد غير موثّق أو بصيغة `sslmode=disable`.
+3. **بروفة ربط هوية المالك لحساب تجريبي على الاستينج (دون حساب ثانٍ)**:
+   - سجّل الدخول بالحساب المقصود فقط (وليس حسابًا ثانيًا)، انسخ معرّف الهدف (`aqlan-owner-target:v1:...`) من بطاقة هوية المالك في `/settings`، وأصدر رمزًا قصير العمر (`60` ثانية) عبر `scripts/owner-proof-authority.mjs issue --ttl 60`، ثم تحقّق من قبوله لهذا الحساب ورفضه لأي مدير آخر بـ `403`، ثم اختبر `revoke` لإثبات سقوط الصلاحية الحصرية في الجلسة نفسها.
+4. **بروفة التحويل ومنع النسخة/الجيل القديم ثم استعادة نسخة أقدم**:
+   - تحقّق قبل التحويل من تغطية السجل المستقل لأعلى رقم تاريخي محلي (`next_available('P') > committed_consumed('P')`).
+   - نفّذ `cutover-generation` من جيل الانتقال إلى الجيل المستهدف وتحقق من رفض أي عملية إصدار من الجيل القديم برمز `55000` ومنع أي `INSERT` قديم لا يمرّ عبر `aqlan_next_patient_number()` برمز `23514`.
+   - عند استعادة نسخة أقدم مأخوذة قبل تغيير البادئة أو بعده إلى قاعدة معزولة، مرّر `--sync-choice-from-authority` إذا كانت النسخة الأقدم لا تحتوي صف `patient_numbering_policy` المحدَّث بعد التحقق التلقائي من تغطية الأرقام المحلية في السجل المستقل.
+
+## 6. الشروط التي تتطلّب تحققًا مباشرًا على بيئة الاستينج الفعلية
+رغم إغلاق كل المسارات والتحقّقات برمجيًا وإثباتها على `PostgreSQL 18 + dblink` وعلى التطبيق المبني، تبقى الشروط البنيوية الآتية خارج نطاق البروفة المعزولة ولا يجوز إعلان جاهزية التفعيل الحي قبل فحصها مباشرة على الاستينج:
+1. **توفر إضافة `dblink` (`pg_available_extensions`) وصلاحية إنشائها** على خدمة PostgreSQL الخاصة بالاستينج في Railway.
+2. **توفر قاعدتَي PostgreSQL مستقلتين فعليًا** على الاستينج (`owner_proof` و`numbering_authority`) غير مدمجتين مع قاعدة العيادة وخارج نطاق النسخ الاحتياطي التلقائي للعيادة، مع شهادة TLS الجذرية (`PGSSL_ROOT_CERT_PEM`).
+3. **ضبط متغيرات البيئة الحية (`OWNER_PROOF_REDEEMER_URL` و`OWNER_PROOF_CLINIC` و`OWNER_PROOF_ENVIRONMENT`)** على خدمة التطبيق في الاستينج دون تعديل الحسابات أو الأسرار القائمة.
+

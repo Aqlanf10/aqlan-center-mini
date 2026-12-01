@@ -5,6 +5,7 @@ import {
   buildDblinkBridgeSql,
   isValidPgRoleIdentifier,
   quotePgIdent,
+  sslConfigFor,
 } from "../scripts/numbering-authority.mjs";
 
 const CLI_PATH = fileURLToPath(new URL("../scripts/numbering-authority.mjs", import.meta.url));
@@ -103,5 +104,61 @@ describe("numbering-authority PostgreSQL role & CLI contract", () => {
     );
     expect(prodBlocked.status).toBe(1);
     expect(prodBlocked.stderr).toContain("رفض أمان");
+  });
+
+  it("supports allow-listed dblink sslmode options and rejects unsafe or invalid sslmode values", () => {
+    const withSsl = buildDblinkBridgeSql({
+      host: "pg-auth.example.internal",
+      port: "5432",
+      database: "authority",
+      lineage: "synthetic_lineage_0001",
+      generation: "synthetic_generation_0001",
+      sslmode: "verify-full",
+    });
+    expect(withSsl).toContain("sslmode 'verify-full'");
+
+    expect(() =>
+      buildDblinkBridgeSql({
+        host: "127.0.0.1",
+        port: "5432",
+        database: "authority",
+        lineage: "synthetic_lineage_0001",
+        generation: "synthetic_generation_0001",
+        // @ts-expect-error testing runtime rejection of untrusted sslmode
+        sslmode: "require' --inject",
+      }),
+    ).toThrow(/sslmode|TLS/);
+  });
+
+  it("matches production TLS verification policy in sslConfigFor and validates verify-prereqs flags", () => {
+    const samplePem = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----";
+    expect(sslConfigFor("postgresql://op:pw@127.0.0.1:5432/auth?sslmode=disable")).toBe(false);
+    expect(
+      sslConfigFor("postgresql://op:pw@remote.example.internal:5432/auth?sslmode=verify-full", {
+        PGSSL_ROOT_CERT_PEM: samplePem,
+      }),
+    ).toEqual({ rejectUnauthorized: true, ca: [`${samplePem}\n`] });
+
+    expect(() =>
+      sslConfigFor("postgresql://op:pw@remote.example.internal:5432/auth?sslmode=verify-full", {}),
+    ).toThrow(/PGSSL_ROOT_CERT/);
+    expect(() =>
+      sslConfigFor("postgresql://op:pw@remote.example.internal:5432/auth?sslmode=require", {
+        PGSSL_ROOT_CERT_PEM: "not-a-valid-pem",
+      }),
+    ).toThrow(/PEM/);
+    expect(() =>
+      sslConfigFor("postgresql://op:pw@remote.example.internal:5432/auth?sslmode=disable", {
+        DATABASE_ENVIRONMENT: "production",
+      }),
+    ).toThrow(/TLS/);
+
+    const missingPrereqsArgs = spawnSync(process.execPath, [CLI_PATH, "verify-prereqs"], {
+      encoding: "utf8",
+      env: { PATH: process.env.PATH, NODE_ENV: "test" },
+      timeout: 5000,
+    });
+    expect(missingPrereqsArgs.status).toBe(1);
+    expect(missingPrereqsArgs.stderr).toContain("--clinic-url");
   });
 });

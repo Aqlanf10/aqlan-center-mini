@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { Pool } from "pg";
 import { sessionCredentialVersion, type SessionPayload } from "./auth";
 import { getPool, recordAudit, type DbClient } from "./db";
+import { decideTls } from "./db-tls";
 import {
   OWNER_EXCLUSIVE_OPERATIONS_LIST,
   formatOwnerEnrollmentTarget,
@@ -62,24 +63,30 @@ let cachedPoolUrl: string | null = null;
 let cachedPool: Pool | null = null;
 let testPoolOverride: Pool | null = null;
 
-function isLoopbackConnectionUrl(rawUrl: string): boolean {
+function isUnixSocketConnectionUrl(rawUrl: string): boolean {
   try {
     const parsed = new URL(rawUrl);
-    const host = parsed.hostname.toLowerCase();
     const socketParam = parsed.searchParams.get("host") ?? "";
-    if (socketParam.startsWith("/")) return true;
-    return host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]";
+    return socketParam.startsWith("/");
   } catch {
-    return false;
+    const emptyHostMatch = /^postgres(?:ql)?:\/\/(?:[^/?#@]*@)?(\/.*)$/i.exec(rawUrl);
+    if (!emptyHostMatch) return false;
+    try {
+      const parsed = new URL(`postgresql://localhost${emptyHostMatch[1]}`);
+      return (parsed.searchParams.get("host") ?? "").startsWith("/");
+    } catch {
+      return false;
+    }
   }
 }
 
-function sslForProofUrl(rawUrl: string): false | { rejectUnauthorized: boolean } {
-  const lowered = rawUrl.toLowerCase();
-  if (lowered.includes("sslmode=disable") || isLoopbackConnectionUrl(rawUrl)) {
+export function sslForProofUrl(
+  rawUrl: string,
+): false | { rejectUnauthorized: boolean; ca?: string[] } {
+  if (isUnixSocketConnectionUrl(rawUrl)) {
     return false;
   }
-  return { rejectUnauthorized: false };
+  return decideTls(rawUrl).ssl;
 }
 
 export function resolveOwnerProofConfig(): ConfigResolution {

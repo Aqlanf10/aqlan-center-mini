@@ -9,6 +9,8 @@ import {
   parseOwnerEnrollmentTarget,
 } from "@/lib/owner-identity-contract";
 import { OWNER_ONLY_OPERATIONS } from "@/lib/staff-capability-catalogue";
+import { sslForProofUrl } from "@/lib/owner-proof-runtime";
+import { sslConfigFor as ownerCliSslConfigFor } from "../scripts/owner-proof-authority.mjs";
 
 describe("owner-identity-contract", () => {
   it("validates clinic and environment scope slugs strictly", () => {
@@ -67,6 +69,45 @@ describe("owner-identity-contract", () => {
     ]);
     for (const item of OWNER_EXCLUSIVE_OPERATIONS_LIST) {
       expect(item.label).toMatch(/[\u0600-\u06FF]/);
+    }
+  });
+
+  it("enforces db-tls certificate verification parity across owner-proof runtime and CLI", () => {
+    const samplePem = "-----BEGIN CERTIFICATE-----\nBBBB\n-----END CERTIFICATE-----";
+    const savedPem = process.env.PGSSL_ROOT_CERT_PEM;
+    const savedEnv = process.env.DATABASE_ENVIRONMENT;
+    try {
+      expect(sslForProofUrl("postgresql://red:pw@127.0.0.1:5432/owner_proof?sslmode=disable")).toBe(false);
+      expect(sslForProofUrl("postgresql://red:pw@/owner_proof?host=/var/run/postgresql")).toBe(false);
+
+      process.env.PGSSL_ROOT_CERT_PEM = samplePem;
+      expect(
+        sslForProofUrl("postgresql://red:pw@proof.internal:5432/owner_proof?sslmode=verify-full"),
+      ).toEqual({ rejectUnauthorized: true, ca: [`${samplePem}\n`] });
+      expect(
+        ownerCliSslConfigFor("postgresql://iss:pw@proof.internal:5432/owner_proof?sslmode=verify-full"),
+      ).toEqual({ rejectUnauthorized: true, ca: [`${samplePem}\n`] });
+
+      delete process.env.PGSSL_ROOT_CERT_PEM;
+      expect(() =>
+        sslForProofUrl("postgresql://red:pw@proof.internal:5432/owner_proof?sslmode=verify-full"),
+      ).toThrow(/PGSSL_ROOT_CERT/);
+      expect(() =>
+        ownerCliSslConfigFor("postgresql://iss:pw@proof.internal:5432/owner_proof?sslmode=verify-full", {}),
+      ).toThrow(/PGSSL_ROOT_CERT/);
+
+      process.env.DATABASE_ENVIRONMENT = "production";
+      expect(() =>
+        sslForProofUrl("postgresql://red:pw@proof.internal:5432/owner_proof?sslmode=disable"),
+      ).toThrow(/TLS/);
+      expect(() =>
+        ownerCliSslConfigFor("postgresql://iss:pw@proof.internal:5432/owner_proof?sslmode=disable"),
+      ).toThrow(/TLS/);
+    } finally {
+      if (savedPem === undefined) delete process.env.PGSSL_ROOT_CERT_PEM;
+      else process.env.PGSSL_ROOT_CERT_PEM = savedPem;
+      if (savedEnv === undefined) delete process.env.DATABASE_ENVIRONMENT;
+      else process.env.DATABASE_ENVIRONMENT = savedEnv;
     }
   });
 });
