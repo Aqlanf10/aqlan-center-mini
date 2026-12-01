@@ -365,6 +365,12 @@ export async function executeAiTool(
     /* (CORE-SAFETY) أداة محتواة: رمزٌ صادر سابقًا سليمُ التوقيع يُرفض هنا — قبل إعادة العزل
        وقبل الاستهلاك — فلا يُستهلك تأكيد ولا يُستدعى الكاتب المالي. */
     if (isContainedAssistantTool(policy.canonicalName)) return containedToolRefusal();
+    // A signed offline offer is not a verified patient identity. Never resolve a
+    // new patient after the user has already approved an unpinned preview.
+    if (policy.patientScoped && (!context.isDbConnected || typeof payload.patientId !== "number" ||
+        !Number.isSafeInteger(payload.patientId) || payload.patientId <= 0)) {
+      return deniedResult("تعذر تثبيت هوية المريض عند التأكيد — أعد الطلب بعد الاتصال بقاعدة البيانات.", ["غياب هوية مريض مثبتة"]);
+    }
     /* إعادة التفويض والتفويض على بيانات اللحظة: الصلاحيات والملكية تُفحص الآن. */
     const tokenParams =
       typeof payload.params === "object" && payload.params ? { ...payload.params } : {};
@@ -382,7 +388,7 @@ export async function executeAiTool(
       execParams = scoping.sanitizedParams;
       resolvedPatientId = scoping.patientId ?? null;
       /* المريض تبيّن أنه لطبيبٍ آخر منذ العرض، أو تغيّرت إحالته: لا تنفيذ. */
-      if (payload.patientId != null && resolvedPatientId != null && payload.patientId !== resolvedPatientId) {
+      if ((policy.patientScoped || payload.patientId != null) && payload.patientId !== resolvedPatientId) {
         return deniedResult(
           "تغيّرت هوية المريض المرتبط بالطلب منذ عرض التأكيد — أعد الطلب للفحص من جديد.",
           ["تغيّر هوية المريض بعد العرض"],
@@ -409,6 +415,9 @@ export async function executeAiTool(
   if (policy.requiresConfirmation) {
     /* (CORE-SAFETY) أداة محتواة: لا عرض تأكيد موقّعًا أصلًا — رفضٌ مع رابط شاشة التحصيل المحمية. */
     if (isContainedAssistantTool(policy.canonicalName)) return containedToolRefusal();
+    if (policy.patientScoped && !context.isDbConnected) {
+      return deniedResult("تعذر تثبيت هوية المريض: قاعدة البيانات غير متصلة. أعد الطلب بعد الاتصال.", ["لا عرض تأكيد لمريض غير مثبت"]);
+    }
     const offerParams: Record<string, any> =
       params && typeof params === "object" ? { ...params } : {};
     let previewParams = offerParams;
