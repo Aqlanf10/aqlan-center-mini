@@ -45,7 +45,19 @@ function isValidAccountId(value) {
 }
 
 function isValidPgIdentifier(value) {
-  return typeof value === "string" && /^[a-z_][a-z0-9_]{2,60}$/.test(value);
+  return (
+    typeof value === "string" &&
+    /^[a-z_][a-z0-9_]{0,62}$/.test(value) &&
+    !value.startsWith("pg_") &&
+    !["public", "none", "current_user", "session_user", "current_role", "user"].includes(value)
+  );
+}
+
+function quotePgIdent(identifier) {
+  if (!isValidPgIdentifier(identifier)) {
+    throw new Error(`معرّف دور PostgreSQL غير صالح: ${String(identifier)}`);
+  }
+  return `"${identifier.replaceAll('"', '""')}"`;
 }
 
 function parseTargetDescriptor(raw) {
@@ -195,10 +207,10 @@ async function runProvisionLocal(flags) {
       await client.query(sql);
     }
     await client.query(
-      `CREATE ROLE ${issuerUser} LOGIN PASSWORD '${issuerPass}' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS IN ROLE proof_issuer`,
+      `CREATE ROLE ${quotePgIdent(issuerUser)} LOGIN PASSWORD '${issuerPass}' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS IN ROLE proof_issuer`,
     );
     await client.query(
-      `CREATE ROLE ${redeemerUser} LOGIN PASSWORD '${redeemerPass}' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS IN ROLE proof_redeemer`,
+      `CREATE ROLE ${quotePgIdent(redeemerUser)} LOGIN PASSWORD '${redeemerPass}' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS IN ROLE proof_redeemer`,
     );
   });
 

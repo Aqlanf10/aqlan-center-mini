@@ -455,6 +455,69 @@ describe("Batch 1 (#636) PostgreSQL Integration: Owner Authority, Independent Nu
     }
   });
 
+  it("accepts 2-character PostgreSQL role names (such as `ci` / `b1` / `b2`) end-to-end on real PostgreSQL 18", async () => {
+    const shortDbName = assertB1Identifier(`aqlan_b1_sh_${runSuffix}`);
+    const shortDbUrl = buildDbUrl(target.testUrl, shortDbName);
+    const candidates = ["b1", "b2", "q1", "q2", "z1", "z2", "x1", "x2"];
+    const maint = new Client({ connectionString: target.maintenanceUrl.toString(), ssl: false });
+    await maint.connect();
+    let shortOp = "";
+    let shortRes = "";
+    try {
+      await maint.query(`CREATE DATABASE "${shortDbName}"`);
+      const bootstrapCheck = new Client({ connectionString: shortDbUrl, ssl: false });
+      await bootstrapCheck.connect();
+      try {
+        const { rows: taken } = await bootstrapCheck.query<{ rolname: string }>(
+          "SELECT rolname FROM pg_catalog.pg_roles WHERE rolname = ANY($1::text[])",
+          [candidates],
+        );
+        const takenSet = new Set(taken.map((r) => r.rolname));
+        const available = candidates.filter((c) => !takenSet.has(c));
+        expect(available.length).toBeGreaterThanOrEqual(2);
+        [shortOp, shortRes] = available;
+      } finally {
+        await bootstrapCheck.end();
+      }
+
+      const shortLineage = `aqlan_b1_short_lin_${runSuffix}`;
+      const shortGen = `aqlan_b1_short_gen_${runSuffix}`;
+      const provisionedShort = await runNodeCliJson(NUMBERING_CLI, [
+        "provision-local",
+        "--bootstrap-url",
+        shortDbUrl,
+        "--lineage",
+        shortLineage,
+        "--generation",
+        shortGen,
+        "--operator-role",
+        shortOp,
+        "--reserver-role",
+        shortRes,
+        "--json",
+      ]);
+      expect(provisionedShort).toMatchObject({
+        ok: true,
+        operatorRole: shortOp,
+        reserverRole: shortRes,
+      });
+
+      const statusShort = await runNodeCliJson(NUMBERING_CLI, [
+        "status",
+        "--operator-url",
+        provisionedShort.operatorUrl,
+        "--lineage",
+        shortLineage,
+      ]);
+      expect(statusShort).toMatchObject({ ok: true, lineage: shortLineage });
+    } finally {
+      await maint.query(`DROP DATABASE IF EXISTS "${shortDbName}" WITH (FORCE)`).catch(() => {});
+      if (shortOp) await maint.query(`DROP ROLE IF EXISTS "${shortOp}"`).catch(() => {});
+      if (shortRes) await maint.query(`DROP ROLE IF EXISTS "${shortRes}"`).catch(() => {});
+      await maint.end();
+    }
+  });
+
   it("completes verified Owner binding, BRW+7000 selection, concurrency, replay, older-backup restore, and 23514 legacy writer fencing across isolated aqlan_b1_* databases", async () => {
     process.env.USE_LOCAL_DB = "false";
     process.env.SKIP_SEED = "true";

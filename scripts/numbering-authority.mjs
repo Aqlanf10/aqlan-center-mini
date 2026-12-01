@@ -10,6 +10,7 @@
  */
 import { randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
 
@@ -26,7 +27,33 @@ const ALLOCATOR_SQL_PATH = fileURLToPath(
 );
 
 const LINEAGE_ID_RE = /^[A-Za-z0-9_-]{16,128}$/;
-const ROLE_ID_RE = /^[a-z_][a-z0-9_]{2,60}$/;
+// PostgreSQL NAMEDATALEN is 64 bytes -> 1..63 ASCII identifier bytes, accepting
+// short standard roles such as `ci` (2 chars) while rejecting reserved keywords/prefixes.
+const PG_ROLE_ID_RE = /^[a-z_][a-z0-9_]{0,62}$/;
+const PG_RESERVED_ROLES = new Set([
+  "public",
+  "none",
+  "current_user",
+  "session_user",
+  "current_role",
+  "user",
+]);
+
+export function isValidPgRoleIdentifier(value) {
+  return (
+    typeof value === "string" &&
+    PG_ROLE_ID_RE.test(value) &&
+    !PG_RESERVED_ROLES.has(value) &&
+    !value.startsWith("pg_")
+  );
+}
+
+export function quotePgIdent(identifier) {
+  if (!isValidPgRoleIdentifier(identifier)) {
+    throw new Error(`معرّف دور PostgreSQL غير صالح: ${String(identifier)}`);
+  }
+  return `"${identifier.replaceAll('"', '""')}"`;
+}
 
 function isLoopbackOnlyUrl(rawUrl) {
   try {
@@ -153,7 +180,7 @@ function buildPolicySchemaSql() {
   `;
 }
 
-function buildDblinkBridgeSql({ host, port, database, lineage, generation }) {
+export function buildDblinkBridgeSql({ host, port, database, lineage, generation }) {
   const esc = (val) => String(val).replaceAll("'", "''");
   return `
     CREATE SCHEMA IF NOT EXISTS numbering_transport;
@@ -176,15 +203,24 @@ function buildDblinkBridgeSql({ host, port, database, lineage, generation }) {
     GRANT USAGE ON SCHEMA numbering_transport, numbering_bridge TO recovery_numbering_bridge;
     GRANT EXECUTE ON FUNCTION numbering_transport.dblink(text, text) TO recovery_numbering_bridge;
 
+    CREATE OR REPLACE FUNCTION numbering_transport.call_ledger(sql_query text)
+      RETURNS TABLE(p text, n bigint)
+    LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $ledger$
+      SELECT r.p, r.n
+        FROM numbering_transport.dblink('numbering_reservation_ledger', $1) AS r(p text, n bigint);
+    $ledger$;
+    ALTER FUNCTION numbering_transport.call_ledger(text) OWNER TO recovery_numbering_bridge;
+    REVOKE ALL ON FUNCTION numbering_transport.call_ledger(text) FROM PUBLIC, recovery_app;
+    GRANT EXECUTE ON FUNCTION numbering_transport.call_ledger(text) TO recovery_numbering_bridge;
+
     CREATE OR REPLACE FUNCTION numbering_bridge.active_choice()
       RETURNS TABLE(active_prefix text, active_first bigint)
     LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $body$
     BEGIN
-      SELECT r.p, r.f INTO STRICT active_prefix, active_first
-        FROM numbering_transport.dblink(
-          'numbering_reservation_ledger',
+      SELECT r.p, r.n INTO STRICT active_prefix, active_first
+        FROM numbering_transport.call_ledger(
           format('SELECT * FROM numbering_authority.active_choice(%L::text, %L::text)', '${esc(lineage)}', '${esc(generation)}')
-        ) AS r(p text, f bigint);
+        ) AS r;
       IF active_prefix IS NULL OR active_prefix COLLATE "C" !~ '^[A-Z]{1,6}$'
          OR active_first IS NULL
          OR active_first NOT BETWEEN (CASE WHEN active_prefix = 'P' THEN 7000 ELSE 1 END)
@@ -203,10 +239,9 @@ function buildDblinkBridgeSql({ host, port, database, lineage, generation }) {
       max_plus_one numeric;
     BEGIN
       SELECT r.p, r.n INTO STRICT confirmed, next_number
-        FROM numbering_transport.dblink(
-          'numbering_reservation_ledger',
+        FROM numbering_transport.call_ledger(
           format('SELECT * FROM numbering_authority.next_available(%L::text, %L::text, %L::text)', '${esc(lineage)}', '${esc(generation)}', requested_prefix)
-        ) AS r(p text, n bigint);
+        ) AS r;
       max_plus_one := repeat('9', 19 - length(requested_prefix))::numeric + 1;
       IF confirmed IS NULL OR confirmed COLLATE "C" IS DISTINCT FROM requested_prefix
          OR next_number IS NULL
@@ -229,11 +264,10 @@ function buildDblinkBridgeSql({ host, port, database, lineage, generation }) {
       ) THEN
         RAISE EXCEPTION 'Expected a corresponding local settings change' USING ERRCODE = '55000';
       END IF;
-      SELECT r.p, r.f INTO STRICT confirmed, confirmed_first
-        FROM numbering_transport.dblink(
-          'numbering_reservation_ledger',
+      SELECT r.p, r.n INTO STRICT confirmed, confirmed_first
+        FROM numbering_transport.call_ledger(
           format('SELECT * FROM numbering_authority.select_prefix(%L::text, %L::text, %L::text, %L::bigint)', '${esc(lineage)}', '${esc(generation)}', requested_prefix, requested_first)
-        ) AS r(p text, f bigint);
+        ) AS r;
       IF confirmed IS NULL OR confirmed COLLATE "C" IS DISTINCT FROM requested_prefix
          OR confirmed_first IS NULL OR confirmed_first IS DISTINCT FROM requested_first THEN
         RAISE EXCEPTION 'Unconfirmed independent choice' USING ERRCODE = '55000';
@@ -258,13 +292,12 @@ function buildDblinkBridgeSql({ host, port, database, lineage, generation }) {
       END IF;
       prefix_max := repeat('9', 19 - length(requested_prefix))::bigint;
       SELECT r.p, r.n INTO STRICT confirmed_prefix, reserved_number
-        FROM numbering_transport.dblink(
-          'numbering_reservation_ledger',
+        FROM numbering_transport.call_ledger(
           format(
             'SELECT * FROM numbering_authority.reserve_patient_number(%L::text, %L::text, %L::text, %L::bigint, %L::bigint, %L::bigint) WHERE current_setting(''synchronous_commit'') = ''on''',
             '${esc(lineage)}', '${esc(generation)}', requested_prefix, local_first, last_consumed, pending_next
           )
-        ) AS r(p text, n bigint);
+        ) AS r;
       IF confirmed_prefix IS NULL OR confirmed_prefix COLLATE "C" IS DISTINCT FROM requested_prefix
          OR reserved_number IS NULL OR pending_next IS NULL OR reserved_number < pending_next
          OR reserved_number NOT BETWEEN (CASE WHEN confirmed_prefix = 'P' THEN 7000 ELSE 1 END) AND prefix_max THEN
@@ -307,9 +340,15 @@ async function runProvisionLocal(flags) {
   const suffix = randomBytes(6).toString("hex");
   const operatorRole = flags["operator-role"] || `numbering_op_${suffix}`;
   const reserverRole = flags["reserver-role"] || `numbering_res_${suffix}`;
-  if (!ROLE_ID_RE.test(operatorRole) || !ROLE_ID_RE.test(reserverRole) || operatorRole === reserverRole) {
+  if (
+    !isValidPgRoleIdentifier(operatorRole) ||
+    !isValidPgRoleIdentifier(reserverRole) ||
+    operatorRole === reserverRole
+  ) {
     throw new Error("أسماء أدوار السجل المستقل غير صالحة.");
   }
+  const quotedOperator = quotePgIdent(operatorRole);
+  const quotedReserver = quotePgIdent(reserverRole);
   const operatorPass = randomBytes(24).toString("hex");
   const reserverPass = randomBytes(24).toString("hex");
   const schemaSql = await readFile(AUTHORITY_SCHEMA_PATH, "utf8");
@@ -319,6 +358,7 @@ async function runProvisionLocal(flags) {
       rows: [check],
     } = await client.query(`
       SELECT
+        current_database() AS current_db,
         (SELECT count(*)::int
            FROM pg_catalog.pg_class c
            JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
@@ -331,13 +371,15 @@ async function runProvisionLocal(flags) {
     if (!check.has_authority) {
       await client.query(schemaSql);
     }
+    const quotedDb = `"${String(check.current_db).replaceAll('"', '""')}"`;
     await client.query(
-      `CREATE ROLE ${operatorRole} LOGIN PASSWORD '${operatorPass}' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS IN ROLE numbering_operator`,
+      `CREATE ROLE ${quotedOperator} LOGIN PASSWORD '${operatorPass}' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS IN ROLE numbering_operator`,
     );
     await client.query(
-      `CREATE ROLE ${reserverRole} LOGIN PASSWORD '${reserverPass}' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS IN ROLE numbering_reserver`,
+      `CREATE ROLE ${quotedReserver} LOGIN PASSWORD '${reserverPass}' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS IN ROLE numbering_reserver`,
     );
-    await client.query(`ALTER ROLE ${reserverRole} SET synchronous_commit = on`);
+    await client.query(`ALTER ROLE ${quotedReserver} SET synchronous_commit = on`);
+    await client.query(`GRANT CONNECT ON DATABASE ${quotedDb} TO ${quotedOperator}, ${quotedReserver}`);
   });
 
   const buildRoleUrl = (username, password) => {
@@ -394,6 +436,10 @@ async function runInstallClinicBridge(flags) {
   const authUser = decodeURIComponent(parsedReserver.username);
   const authPass = decodeURIComponent(parsedReserver.password);
 
+  if (!isValidPgRoleIdentifier(authUser) || !authPass) {
+    throw new Error("بيانات اعتماد دور الحجز في --reserver-url غير صالحة.");
+  }
+
   if (new URL(clinicUrl).pathname.replace(/^\//, "") === authDb && new URL(clinicUrl).port === authPort) {
     throw new Error("يجب أن تكون قاعدة السجل المستقل منفصلة عن قاعدة العيادة.");
   }
@@ -406,16 +452,21 @@ async function runInstallClinicBridge(flags) {
   await withClient(clinicUrl, async (client) => {
     const {
       rows: [ext],
-    } = await client.query(
-      "SELECT EXISTS (SELECT 1 FROM pg_available_extensions WHERE name = 'dblink') AS has_dblink, current_user AS app_user",
-    );
+    } = await client.query(`
+      SELECT
+        EXISTS (SELECT 1 FROM pg_catalog.pg_available_extensions WHERE name = 'dblink') AS has_dblink,
+        current_user AS app_user,
+        coalesce((SELECT r.rolsuper FROM pg_catalog.pg_roles r WHERE r.rolname = current_user), false) AS app_is_super
+    `);
     if (!ext.has_dblink) {
       throw new Error("إضافة PostgreSQL dblink مطلوبة لربط الجسر المستقل في قاعدة العيادة.");
     }
     const appUser = ext.app_user;
-    if (!ROLE_ID_RE.test(appUser)) {
+    const appIsSuper = Boolean(ext.app_is_super);
+    if (!isValidPgRoleIdentifier(appUser)) {
       throw new Error("مستخدم اتصال قاعدة العيادة غير متوافق مع تهيئة الجسر.");
     }
+    const quotedAppUser = quotePgIdent(appUser);
 
     await client.query("BEGIN");
     try {
@@ -430,7 +481,7 @@ async function runInstallClinicBridge(flags) {
           END IF;
         END;
         $roles$;
-        GRANT recovery_app TO ${appUser};
+        GRANT recovery_app TO ${quotedAppUser};
       `);
       await client.query("LOCK TABLE public.patients IN ACCESS EXCLUSIVE MODE");
       await client.query("SELECT pg_advisory_xact_lock(hashtextextended('aqlan.patient_number.write', 0))");
@@ -457,6 +508,54 @@ async function runInstallClinicBridge(flags) {
         END;
         $mapping$;
       `);
+
+      await client.query("SAVEPOINT aqlan_dblink_auth_probe");
+      try {
+        await client.query("SET LOCAL ROLE recovery_numbering_bridge");
+        await client.query(
+          `SELECT * FROM numbering_transport.call_ledger($sql$SELECT 'OK'::text, 1::bigint$sql$)`,
+        );
+        await client.query("RESET ROLE");
+        await client.query("RELEASE SAVEPOINT aqlan_dblink_auth_probe");
+      } catch (probeErr) {
+        await client.query("ROLLBACK TO SAVEPOINT aqlan_dblink_auth_probe");
+        await client.query("RESET ROLE");
+        if (probeErr && probeErr.code === "2F003" && appIsSuper) {
+          await client.query("SELECT set_config('aqlan.reserver_password', $1, true)", [authPass]);
+          await client.query(`
+            DO $mapping_super$
+            BEGIN
+              EXECUTE format(
+                'CREATE USER MAPPING FOR %I SERVER numbering_reservation_ledger OPTIONS (user %L, password %L)',
+                '${appUser.replaceAll("'", "''")}',
+                '${authUser.replaceAll("'", "''")}',
+                current_setting('aqlan.reserver_password')
+              );
+            END;
+            $mapping_super$;
+            ALTER FUNCTION numbering_transport.call_ledger(text) OWNER TO ${quotedAppUser};
+            GRANT USAGE ON FOREIGN SERVER numbering_reservation_ledger TO ${quotedAppUser};
+            REVOKE ALL ON FUNCTION numbering_transport.call_ledger(text) FROM PUBLIC, recovery_app;
+            GRANT EXECUTE ON FUNCTION numbering_transport.call_ledger(text) TO recovery_numbering_bridge;
+          `);
+          await client.query("SET LOCAL ROLE recovery_numbering_bridge");
+          const {
+            rows: [verified],
+          } = await client.query(`
+            SELECT p = 'OK' AND n = 1 AS ok
+              FROM numbering_transport.call_ledger(
+                $sql$SELECT CASE WHEN session_user = '${authUser.replaceAll("'", "''")}' THEN 'OK' ELSE session_user END::text, 1::bigint$sql$
+              )
+          `);
+          await client.query("RESET ROLE");
+          await client.query("RELEASE SAVEPOINT aqlan_dblink_auth_probe");
+          if (!verified?.ok) {
+            throw new Error("تعذّر التحقق من هوية دور الحجز المستقل عبر الجسر المحلي.");
+          }
+        } else {
+          throw probeErr;
+        }
+      }
 
       const {
         rows: [binding],
@@ -596,6 +695,7 @@ async function runRollbackClinicBridge(flags) {
         DROP TABLE IF EXISTS public.patient_numbering_policy;
         DROP TABLE IF EXISTS public.patient_number_retirements;
         DROP SERVER IF EXISTS numbering_reservation_ledger CASCADE;
+        DROP EXTENSION IF EXISTS dblink CASCADE;
         DROP SCHEMA IF EXISTS numbering_bridge CASCADE;
         DROP SCHEMA IF EXISTS numbering_transport CASCADE;
       `);
@@ -660,8 +760,13 @@ async function main() {
   throw new Error(`أمر غير معروف: ${command}. استخدم --help لعرض الأوامر.`);
 }
 
-main().catch((error) => {
-  const safeMessage = error instanceof Error ? error.message : "فشل تنفيذ أمر أداة السجل المستقل.";
-  console.error(`خطأ: ${safeMessage}`);
-  process.exit(1);
-});
+const isDirectRun =
+  Boolean(process.argv[1]) && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+
+if (isDirectRun) {
+  main().catch((error) => {
+    const safeMessage = error instanceof Error ? error.message : "فشل تنفيذ أمر أداة السجل المستقل.";
+    console.error(`خطأ: ${safeMessage}`);
+    process.exit(1);
+  });
+}
