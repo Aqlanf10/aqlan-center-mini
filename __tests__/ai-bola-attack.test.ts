@@ -143,6 +143,25 @@ describe("Doctor A ← مريض الطبيب B: كل المسارات مغلقة
       .toEqual({ kind: "pinned", patientId: 42, patientName: PATIENT_A.fullName });
   });
 
+  it("requires an exact phone match to agree with the internal patient ID", async () => {
+    mocks.findPatientsByExactPhone.mockResolvedValue([PATIENT_B]);
+    expect(await resolvePatientForTool({ patientId: 42, patientName: "770000002" }, DOCTOR_A))
+      .toEqual({ kind: "denied" });
+    expect(mocks.findPatientsByExactPhone).toHaveBeenCalledWith("770000002", "770000002", 5);
+    mocks.findPatientsByExactPhone.mockResolvedValue([PATIENT_A, PATIENT_B]);
+    expect(await resolvePatientForTool({ patientId: 42, patientName: "+967770000001" }, DOCTOR_A))
+      .toEqual({ kind: "pinned", patientId: 42, patientName: PATIENT_A.fullName });
+  });
+
+  it("fails closed on stale or unavailable exact phone matches", async () => {
+    mocks.findPatientsByExactPhone.mockResolvedValue([{ ...PATIENT_A, patientNumber: "P-07000" }]);
+    expect(await resolvePatientForTool({ patientId: 42, patientName: "770000001" }, DOCTOR_A))
+      .toEqual({ kind: "denied" });
+    mocks.findPatientsByExactPhone.mockRejectedValue(new Error("synthetic read failure"));
+    expect(await resolvePatientForTool({ patientId: 42, patientName: "770000001" }, DOCTOR_A))
+      .toEqual({ kind: "denied" });
+  });
+
   it("rechecks a visible-number search hit before accepting a stale record", async () => {
     mocks.getPatient.mockResolvedValue({ ...PATIENT_A, patientNumber: "P-07000" });
     expect(await resolvePatientForTool({ patientName: "P-00042" }, DOCTOR_A))
