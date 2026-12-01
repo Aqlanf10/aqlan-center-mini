@@ -9,7 +9,7 @@ import {
   generatePostOpCareAction,
   getServicePricingAction,
 } from "../lib/ai-tools/clinical-action-tools";
-import { processAssistantQuery } from "../lib/assistant-engine";
+import { extractPatientNameWithHistory, processAssistantQuery } from "../lib/assistant-engine";
 import type { AiToolContext, AssistantMessage } from "../lib/ai-tools/types";
 
 const mockContext: AiToolContext = {
@@ -173,15 +173,25 @@ describe("Advanced Clinical AI & Multi-Turn Memory Capabilities", () => {
         },
       ];
 
-      // Second turn with implicit pronoun "احجز له موعد غداً"
+      // Language extraction is separate from authorization. A conversational
+      // name is only a search hint, never a verified patient identity.
+      const query = "احجز له موعد غداً الساعة 4 عصراً";
+      expect(extractPatientNameWithHistory(query, history, mockContext)).toContain("كمال عبدالملك");
       const response = await processAssistantQuery(
-        "احجز له موعد غداً الساعة 4 عصراً",
-        mockContext,
+        query,
+        { ...mockContext, pendingConfirmation: undefined },
         history,
       );
 
-      expect(response.answer).toContain("موعد");
-      expect(response.answer).toContain("كمال عبدالملك");
+      expect(response.intent).toBe("action_book_appointment");
+      expect(response.toolsUsed).toContain("book_appointment");
+      expect(response.answer).toContain("تعذر تثبيت هوية المريض");
+      expect(response.answer).toContain("قاعدة البيانات غير متصلة");
+      expect(response.answer).not.toContain("كمال عبدالملك");
+      expect(response.confirmation).toBeUndefined();
+      expect(response.patientIdAccessed).toBeUndefined();
+      expect(response.cards ?? []).toHaveLength(0);
+      expect(response.actions ?? []).toHaveLength(0);
     });
 
     it("should resolve post-op care request for 'المريض' referencing history", async () => {
