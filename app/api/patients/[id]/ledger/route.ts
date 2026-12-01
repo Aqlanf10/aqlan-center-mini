@@ -1,7 +1,7 @@
 import { readReceptionPatientAccount } from "@/lib/reception-patient-account";
 import { NextResponse } from "next/server";
 import {
-  getSettings, listPatientPlans, patientLedger, patientReceiptRemainders, patientReversedInstallmentRecoveries,
+  findUserByUsername, getSettings, listPatientPlans, patientLedger, patientReceiptRemainders, patientReversedInstallmentRecoveries,
 } from "@/lib/db";
 import { openingBalanceAccess } from "@/lib/opening-access";
 import { planLedgerSummary } from "@/lib/plans";
@@ -56,6 +56,7 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
       const legacy = {
         canCollect: account.canCollect,
         canPrintOwnReceipts: account.canPrintOwnReceipts,
+        canCancelMistakenInvoices: account.canCancelMistakenInvoices,
         legacyBalanceArrangements: arrangements.map(({ id, currency, cadence, installmentMinor, startingDueMinor, firstDueDate, progress }) =>
           ({ id, currency, cadence, installmentMinor, startingDueMinor, firstDueDate, progress, note: null })),
         legacyOpeningPositions: account.legacyOpeningPositions,
@@ -84,7 +85,7 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
     const today = clinicDateString(new Date(), CLINIC_TIME_ZONE);
     const [
       { invoices, payments, openings }, plans, settings, receiptRemaining,
-      legacyBalanceArrangements, legacyOpeningPositions, installmentRecovery,
+      legacyBalanceArrangements, legacyOpeningPositions, installmentRecovery, liveStaff,
     ] = await Promise.all([
       patientLedger(id),
       listPatientPlans(id, today),
@@ -94,6 +95,7 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
       listLegacyBalanceArrangements(id, today),
       listLegacyOpeningPositions(id),
       patientReversedInstallmentRecoveries(id),
+      findUserByUsername(session.username).catch(() => null),
     ]);
     /* (TD-05) أرصدة بعملاتها المستقلة: كل عملة اتفاقٍ بدلوها، والدفعات تسوّي
        دلو فاتورتها إن رُبطت به، ودلو خطتها إن قُيّدت عليها (المقدَّمة قبل
@@ -143,8 +145,11 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
       legacyBalanceArrangements,
       legacyOpeningPositions,
       installmentRecovery,
+      canCancelMistakenInvoices:
+        (session.role === "admin" || session.role === "reception") &&
+        liveStaff?.permissions?.canCancelMistakenInvoices === true,
       legacyArrangementAccess: { manage: session.role === "admin" || session.role === "reception" },
-    });
+    }, { headers: { "Cache-Control": "private, no-store" } });
   } catch {
     return NextResponse.json({ message: "تعذّر تحميل حساب المريض." }, { status: 500 });
   }

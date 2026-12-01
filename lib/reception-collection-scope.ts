@@ -21,6 +21,7 @@ export async function readReceptionMoneyPermissions(db: Reader, username: string
   return {
     canCollectPayments: permissions.canCollectPayments === true,
     canPrintOwnReceipts: permissions.canPrintOwnReceipts === true,
+    canCancelMistakenInvoices: permissions.canCancelMistakenInvoices === true,
   };
 }
 

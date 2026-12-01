@@ -2,7 +2,7 @@ name: CI
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, "feat/dot-staging-integrated-20261128"]
   push:
     branches: [main, "feat/**", "hardening/**", "fix/**"]
   workflow_dispatch:

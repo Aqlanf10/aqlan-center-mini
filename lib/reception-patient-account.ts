@@ -8,9 +8,13 @@ import { clinicDateString } from "./schedule";
 // clinical items, photos, free text, staff names and drawer data off the wire.
 export async function readReceptionPatientAccount(id: number, username: string, includeInvoiceWorkspace = false) {
   const today = clinicDateString(new Date(), CLINIC_TIME_ZONE);
-  const [snapshot, { canCollectPayments: canCollect, canPrintOwnReceipts }] = await Promise.all([
+  const [snapshot, { canCollectPayments: canCollect, canPrintOwnReceipts, canCancelMistakenInvoices }] = await Promise.all([
     patientStatementSnapshot(id, today, { historicalAgreements: true, reception: true }),
-    readReceptionMoneyPermissions(getPool(), username).catch(() => ({ canCollectPayments: false, canPrintOwnReceipts: false })),
+    readReceptionMoneyPermissions(getPool(), username).catch(() => ({
+      canCollectPayments: false,
+      canPrintOwnReceipts: false,
+      canCancelMistakenInvoices: false,
+    })),
   ]);
   const { ledger, plans, planCurrencies, historicalAgreements, reception } = snapshot;
   if (!reception || !historicalAgreements) throw new Error("Incomplete account snapshot");
@@ -66,5 +70,5 @@ export async function readReceptionPatientAccount(id: number, username: string, 
     plans: plans.map(plan => ({ ...planLedgerSummary(plan), title: `اتفاق #${plan.id}` })),
     openings: openings.map(row => ({ ...row, patientId: id, note: null })),
   } : undefined;
-  return { id, canCollect, canPrintOwnReceipts, balances, invoices, agreements, receipts, history, schedules, targets, openings, invoiceWorkspace, legacyOpeningPositions: reception.openings };
+  return { id, canCollect, canPrintOwnReceipts, canCancelMistakenInvoices, balances, invoices, agreements, receipts, history, schedules, targets, openings, invoiceWorkspace, legacyOpeningPositions: reception.openings };
 }
