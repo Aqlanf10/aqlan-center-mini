@@ -16,6 +16,7 @@ import {
   findPatientsByExactFileNumber,
   findPatientsByExactPhone,
   getAppointment,
+  listAppointmentsByDate,
   getCephAnalysisForCompare,
   getClinicalVisit,
   getDocumentForDownload,
@@ -285,6 +286,25 @@ export async function applyPatientScoping(
     /* المريض مثبَّت: المعاملات تحمل رقمه الدقيق، وبعد التثبيت لا بحث بالاسم. */
     sanitized.patientId = resolution.patientId;
     sanitized.patientName = resolution.patientName;
+    // Bind an exact appointment before the confirmation is signed. A patient
+    // name is never a fallback after identity resolution.
+    if (policy.canonicalName === "update_appointment_status" && sanitized.appointmentId == null) {
+      const today = context.todayISO || clinicDateString(new Date(), CLINIC_TIME_ZONE);
+      const appointments = await listAppointmentsByDate(today).catch(() => null);
+      const matches = appointments?.filter(a => a.patientId === resolution.patientId);
+      if (!matches || matches.length !== 1 || parsePositiveId(matches[0].id) !== matches[0].id) {
+        return {
+          sanitizedParams: sanitized,
+          refusal: { success: false, textSummary: "تعذر تحديد موعد واحد للمريض. يرجى تحديد رقم الموعد من الجدول." },
+        };
+      }
+      const match = matches[0];
+      const current = await getAppointment(match.id).catch(() => null);
+      if (!current || current.id !== match.id || current.patientId !== resolution.patientId) {
+        return { sanitizedParams: sanitized, refusal: { success: false, textSummary: DENIED_TEXT } };
+      }
+      sanitized.appointmentId = match.id;
+    }
     return {
       sanitizedParams: sanitized,
       patientId: resolution.patientId,
