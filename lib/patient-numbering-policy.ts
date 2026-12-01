@@ -56,16 +56,19 @@ export function parseCanonicalPatientNumber(stored: unknown): { prefix: string; 
 export function planPatientNumbering(
   request: NumberingRequest, snapshot: PrefixSnapshot, expectedRevision: string,
 ): NumberingPlan {
+  if (!request || typeof request !== "object") return { ok: false, reason: "invalid-input" };
   const parsed = parseNumberingRequest(request.prefix, request.next);
   if (!parsed) return { ok: false, reason: "invalid-input" };
+  if (!snapshot || typeof snapshot !== "object") return { ok: false, reason: "invalid-snapshot" };
+  const max = maxNumberForPatientPrefix(parsed.prefix);
   // Runtime callers can cross a serialization boundary; never coerce an
   // unverified watermark into a valid allocation floor.
   if (snapshot.prefix !== parsed.prefix
     || typeof snapshot.allocatedThrough !== "bigint" || typeof snapshot.historicalThrough !== "bigint"
     || (snapshot.pendingNext !== null && typeof snapshot.pendingNext !== "bigint")
     || snapshot.allocatedThrough < 0n || snapshot.historicalThrough < 0n
-    || snapshot.allocatedThrough > PATIENT_NUMBER_MAX || snapshot.historicalThrough > PATIENT_NUMBER_MAX
-    || (snapshot.pendingNext !== null && (snapshot.pendingNext < 1n || snapshot.pendingNext > PATIENT_NUMBER_MAX))) {
+    || snapshot.allocatedThrough > max || snapshot.historicalThrough > max
+    || (snapshot.pendingNext !== null && (snapshot.pendingNext < 1n || snapshot.pendingNext > max))) {
     return { ok: false, reason: "invalid-snapshot" };
   }
   if (snapshot.historyComplete !== true) return { ok: false, reason: "history-unverified" };
