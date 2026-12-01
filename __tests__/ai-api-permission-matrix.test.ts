@@ -1,4 +1,15 @@
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const financeMocks = vi.hoisted(() => ({ user: vi.fn(), report: vi.fn() }));
+vi.mock("../lib/db", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../lib/db")>(),
+  findUserByUsername: financeMocks.user,
+}));
+vi.mock("../lib/reports", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../lib/reports")>(),
+  dbTodayISO: async () => "2026-09-08",
+  buildReport: financeMocks.report,
+}));
 
 /**
  * مصفوفة تدقيق صلاحيات أدوات AI مقابل المسارات الرسمية + ثوابت عدم التجاوز
@@ -160,6 +171,20 @@ describe("ثابت الصلاحيات: AI ⊆ API — لكل صلاحية مطل
 });
 
 describe("Blocker 3 — عمولات الطبيب: AI مطابق لـ /api/finance/commissions", () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+    financeMocks.user.mockImplementation(async (username: string) => username === "admin"
+      ? { id: 1, role: "admin", isActive: true, partyId: 7 }
+      : { id: 11, role: "doctor", isActive: true, partyId: 5,
+          permissions: { canViewOwnCommissions: true, canViewClinicFinance: false } });
+    financeMocks.report.mockResolvedValue({
+      report: "doctor", title: "Synthetic report", periodLabel: "Synthetic period",
+      from: "2026-09-01", to: "2026-09-08", baseCurrency: "YER", filtersLabel: "",
+      kpis: [], columns: [],
+      rows: [{ doctorId: 5, currency: "YER", duesMinor: 240 }],
+    });
+  });
+
   it("doctor canViewOwnCommissions=false → DENY", async () => {
     const res = await executeAiTool("get_doctor_commission", {}, doctorCtx({ canViewOwnCommissions: false }));
     expect(res.success).toBe(false);
@@ -167,28 +192,39 @@ describe("Blocker 3 — عمولات الطبيب: AI مطابق لـ /api/finan
   });
 
   it("doctor canViewOwnCommissions=true (الافتراضي) → own commission allowed", async () => {
-    const res = await executeAiTool("get_doctor_commission", {}, doctorCtx({ canViewOwnCommissions: true }));
-    /* بلا قاعدة بيانات: الترخيص مرّ والرد نمط الاستعلام لا الرفض الأمني. */
+    const res = await executeAiTool("get_doctor_commission", {}, {
+      ...doctorCtx({ canViewOwnCommissions: true }), isDbConnected: true,
+    });
     expect(res.success).toBe(true);
-    expect(res.textSummary).not.toContain("غير مصرح");
+    expect(financeMocks.report).toHaveBeenCalledWith("doctor", expect.objectContaining({ doctorId: 5 }));
+    expect(res.data.rows).toEqual([{ currency: "YER", duesMinor: 240 }]);
   });
 
   it("doctor يستعلم عمولة طبيب آخر بلا منح → DENY (عزل المستوى المالي)", async () => {
     /* الطبيب (جهة 5) يحاول استعلام جهة 8: فحص صريح داخل الأداة يرفضه. */
     const res = await executeAiTool("get_doctor_commission", { doctorId: 8 }, {
       ...doctorCtx({ canViewOwnCommissions: true }),
-      isDbConnected: false,
+      isDbConnected: true,
     });
     expect(res.success).toBe(false);
-    expect(res.textSummary).toContain("عمولات");
+    expect(res.textSummary).toContain("غير مصرح");
+    expect(financeMocks.report).not.toHaveBeenCalled();
     /* ولا يوسّع نطاقه عبر التقرير العام بلا منح مالية */
-    const report = await executeAiTool("generate_internal_report", { reportType: "doctor", doctorId: 8 }, doctorCtx({ canViewClinicFinance: false }));
+    const report = await executeAiTool("generate_internal_report", { reportType: "doctor", doctorId: 8 }, { ...doctorCtx({ canViewClinicFinance: false }), isDbConnected: true });
     expect(report.success).toBe(false);
   });
 
   it("authorized admin → allowed", async () => {
-    const res = await executeAiTool("get_doctor_commission", { doctorId: 8 }, ADMIN_CTX);
+    const res = await executeAiTool("get_doctor_commission", { doctorId: 8 }, { ...ADMIN_CTX, isDbConnected: true });
     expect(res.success).toBe(true);
+    expect(financeMocks.report).toHaveBeenCalledWith("doctor", expect.objectContaining({ doctorId: 8 }));
+  });
+
+  it("offline commission is not a successful financial report", async () => {
+    const res = await executeAiTool("get_doctor_commission", {}, doctorCtx({ canViewOwnCommissions: true }));
+    expect(res.success).toBe(false);
+    expect(financeMocks.report).not.toHaveBeenCalled();
+    expect(res.data).toBeUndefined();
   });
 
   it("reception → DENY (خارج الباب تمامًا كما في المسار الرسمي)", async () => {
@@ -241,6 +277,15 @@ describe("Blocker 4 — أسعار الخدمات: AI مطابق لـ /api/servi
 });
 
 describe("صلاحيات المراجعة المذكورة — تغطية الترخيص في السياسات", () => {
+  it("reception cannot read Ceph through the assistant even with an explicit X-ray grant", async () => {
+    const context = { ...RECEPTION_CTX, permissions: { ...RECEPTION_PERMISSIONS, canViewXrays: true } };
+    expect(authorizeToolPolicy(AI_TOOL_POLICIES.get_cephalometric_summary, context).allowed).toBe(false);
+    const result = await executeAiTool("get_cephalometric_summary", { patientId: 123 }, context);
+    expect(result.success).toBe(false);
+    expect(result.data).toBeUndefined();
+    expect(result.actions).toBeUndefined();
+  });
+
   it("canViewXrays تشترطها أدوات السيفالو كما في مساراتها", () => {
     expect(AI_TOOL_POLICIES.get_cephalometric_summary.requiredPermissions).toContain("canViewXrays");
     const decision = authorizeToolPolicy(

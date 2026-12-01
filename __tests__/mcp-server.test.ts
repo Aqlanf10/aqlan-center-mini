@@ -41,11 +41,12 @@ describe("خادم بروتوكول سياق النموذج (Aqlan MCP Server)",
     expect(res.actions?.length).toBeGreaterThan(0);
   });
 
-  it("ينفذ أداة التحصيل اليومي get_today_collections بأمان في وضع عدم الاتصال", async () => {
+  it("يرفض تقرير التحصيل اليومي get_today_collections في وضع عدم الاتصال دون أرقام وهمية", async () => {
     const res = await executeAiTool("get_today_collections", {}, testContext);
-    expect(res.success).toBe(true);
-    expect(res.textSummary).toContain("تقرير");
-    expect(res.cards).toBeDefined();
+    expect(res.success).toBe(false);
+    expect(res.textSummary).toContain("غير مصرح");
+    expect(res.cards).toBeUndefined();
+    expect(res.data).toBeUndefined();
   });
 
   it("يحظر تنفيذ الأدوات المالية لمن لا يملك الصلاحية عبر MCP", async () => {

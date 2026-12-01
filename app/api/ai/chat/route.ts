@@ -41,11 +41,9 @@ function isDatabaseOnline(): boolean {
   ).toLowerCase();
 
   if (
-    url.includes("127.0.0.1:5432/aqlan_center_ci") ||
-    url.includes("ci:ci@") ||
+    url.includes("/aqlan_center_ci") ||
     url.includes("ci-placeholder") ||
-    url.includes("ep-ci-placeholder") ||
-    (process.env.CI === "true" && url.includes("127.0.0.1"))
+    url.includes("ep-ci-placeholder")
   ) {
     return false;
   }
@@ -62,6 +60,9 @@ export async function POST(request: Request) {
   const user = await findUserByUsername(session.username);
   if (!user || !user.isActive) {
     return NextResponse.json({ message: "حساب المستخدم غير نشط أو غير موجود." }, { status: 403 });
+  }
+  if (user.role && user.role !== session.role) {
+    return NextResponse.json({ message: "تغيّر دور المستخدم؛ سجّل الدخول من جديد." }, { status: 403 });
   }
 
   const hasPermission = canUseAiChat(session.role, user.permissions);
@@ -184,7 +185,7 @@ export async function POST(request: Request) {
     permissions: user.permissions ?? null,
     canViewAllPatients: user.permissions?.canViewAllPatients ?? (session.role !== "doctor"),
     canViewClinicFinance: user.permissions?.canViewClinicFinance ?? session.role === "admin",
-    canViewOwnCommissions: user.permissions?.canViewOwnCommissions ?? true,
+    canViewOwnCommissions: user.permissions?.canViewOwnCommissions ?? (session.role === "admin" || session.role === "doctor"),
     canManageInventory: session.role === "admin" || session.role === "reception",
     todayISO,
     isDbConnected,

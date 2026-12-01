@@ -62,6 +62,9 @@ export async function POST(request: Request) {
   if (!user || !user.isActive) {
     return NextResponse.json({ message: "حساب المستخدم غير نشط أو غير موجود." }, { status: 403 });
   }
+  if (user.role && user.role !== session.role) {
+    return NextResponse.json({ message: "تغيّر دور المستخدم؛ سجّل الدخول من جديد." }, { status: 403 });
+  }
   if (payload.userId !== user.id) {
     return NextResponse.json(
       { message: "رمز التأكيد صادر لمستخدم آخر — لا يُنفَّذ نيابةً عنه." },
@@ -84,9 +87,9 @@ export async function POST(request: Request) {
     ""
   ).toLowerCase();
   const isCiPlaceholder =
-    databaseUrl.includes("ci:ci@") ||
-    databaseUrl.includes("127.0.0.1:5432/aqlan_center_ci") ||
-    databaseUrl.includes("ci-placeholder");
+    databaseUrl.includes("/aqlan_center_ci") ||
+    databaseUrl.includes("ci-placeholder") ||
+    databaseUrl.includes("ep-ci-placeholder");
   const isDbConnected = !isCiPlaceholder && Boolean(databaseUrl || process.env.USE_LOCAL_DB === "true");
 
   const doctorPartyId = user.partyId ?? (typeof session.partyId === "number" ? session.partyId : null);

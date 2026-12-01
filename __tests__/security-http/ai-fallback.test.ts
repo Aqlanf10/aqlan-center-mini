@@ -167,10 +167,17 @@ describe("(P2-FIX-3) حدود الأدوار مع فشل المزودين", () =
     expect(chatText(payload)).not.toContain("مجم/كجم");
   });
 
-  it("F) المدير يسأل عن مريض ب ⇒ سياسة المدير الطبيعية تعمل (رؤية كاملة مسموحة)", async () => {
-    const { status, payload } = await ask(
+  it("F) المدير يسأل عن مريض ب برقم ملفه الظاهر ⇒ سياسة المدير الطبيعية تعمل، بينما المعرّف الداخلي لا يفتح الملف", async () => {
+    const byInternalId = await ask(
       h.sessions.admin,
       `ما حال المريض رقم 00${h.seeded.patientBId}؟`,
+    );
+    expect(byInternalId.status).toBe(200);
+    expect(chatText(byInternalId.payload)).not.toContain(TEST_PATIENTS.patientB.patientNumber);
+
+    const { status, payload } = await ask(
+      h.sessions.admin,
+      `ما حال المريض رقم ${TEST_PATIENTS.patientB.patientNumber}؟`,
     );
     expect(status).toBe(200);
     const text = chatText(payload);

@@ -341,6 +341,39 @@ describe("إعادة التفويض بعد العرض — الصلاحية وا�
   });
 });
 
+describe("patient identity must be pinned before approval", () => {
+  it.each(["book_appointment", "update_appointment_status"])( "does not issue an offline patient-scoped offer: %s", async (tool) => {
+    const context = { ...DOCTOR_A, isDbConnected: false };
+    const result = await executeAiTool(tool, { patientId: 42, patientName: "Synthetic patient" }, context);
+    expect(result.success).toBe(false);
+    expect(result.confirmation).toBeUndefined();
+    expect(mocks.getPatient).not.toHaveBeenCalled();
+    expect(mocks.claimToolConfirmation).not.toHaveBeenCalled();
+  });
+
+  it("rejects a previously signed unpinned offer after reconnection", async () => {
+    const token = signToolConfirmation(buildToolConfirmationPayload({
+      userId: DOCTOR_A.userId!, username: DOCTOR_A.username!, tool: "book_appointment",
+      params: { patientId: 42, patientName: "Synthetic patient", date: "2026-09-09" }, patientId: null,
+    }));
+    const result = await executeAiTool("book_appointment", {}, { ...DOCTOR_A, confirmationToken: token });
+    expect(result.success).toBe(false);
+    expect(result.textSummary).toContain("تثبيت هوية المريض");
+    expect(mocks.getPatient).not.toHaveBeenCalled();
+    expect(mocks.claimToolConfirmation).not.toHaveBeenCalled();
+  });
+
+  it("does not consume a pinned confirmation while offline", async () => {
+    const token = await obtainOfferToken("book_appointment", { patientId: 42, date: "2026-09-09" }, DOCTOR_A);
+    mocks.getPatient.mockClear();
+    const result = await executeAiTool("book_appointment", {}, { ...DOCTOR_A, isDbConnected: false, confirmationToken: token });
+    expect(result.success).toBe(false);
+    expect(result.textSummary).toContain("تثبيت هوية المريض");
+    expect(mocks.getPatient).not.toHaveBeenCalled();
+    expect(mocks.claimToolConfirmation).not.toHaveBeenCalled();
+  });
+});
+
 describe("بوابة العرض — لا كتابة قبل التأكيد", () => {
   it("طلب كتابةٍ بلا رمز لا يلمس الدوال الكاتبة إطلاقًا", async () => {
     await executeAiTool("book_appointment", { patientId: 42, date: "2026-09-09" }, RECEPTION);

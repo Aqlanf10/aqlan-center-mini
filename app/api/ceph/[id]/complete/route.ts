@@ -20,6 +20,9 @@ const denied = () =>
 export async function POST(_request: Request, context: { params: Promise<{ id: string }> }) {
   const session = await requireSession();
   if (!session) return denied();
+  if (session.role !== "admin" && session.role !== "doctor") {
+    return NextResponse.json({ message: "غير مصرّح لك بالوصول لهذا التحليل." }, { status: 403 });
+  }
   const { id: raw } = await context.params;
   const id = Number(raw);
   if (!Number.isInteger(id) || id <= 0) {
