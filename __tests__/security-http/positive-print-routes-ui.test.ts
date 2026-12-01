@@ -302,7 +302,16 @@ describe("positive persisted print routes on the built app", () => {
       await writeFile(`${output}/${name}.json`, JSON.stringify({ path: fixture.path, status: response?.status(), marker, format, papers, errors, text, pdfText }, null, 2));
       expectPaperBounds(papers, format);
       const compactPdf = pdfText.replace(/[\s\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "");
-      expect(compactPdf).toContain(marker);
+      if (name === "post-op") {
+        // Poppler may sort the adjacent Arabic label's colon into the LTR
+        // patient name. Still require the entire marker in order, allowing
+        // only one interleaved colon. The DOM identity remains exact below.
+        const variants = Array.from({ length: marker.length - 1 }, (_, index) =>
+          `${marker.slice(0, index + 1)}:${marker.slice(index + 1)}`);
+        expect([marker, ...variants].some(value => compactPdf.includes(value)), "synthetic post-op patient name in PDF").toBe(true);
+      } else {
+        expect(compactPdf).toContain(marker);
+      }
       if (name === "invoice" || name === "plan") {
         const expectedNumber = name === "invoice" ? invoicePatientFile : planPatientFile;
         const fileNumber = page.getByTestId("printed-patient-file-number");
