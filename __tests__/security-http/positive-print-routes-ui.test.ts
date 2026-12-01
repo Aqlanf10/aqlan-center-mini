@@ -17,7 +17,8 @@ let browser: Browser;
 let restoreBrand: (() => Promise<void>) | undefined;
 let patientId: number, appointmentId: number, prescriptionId: number;
 let invoiceId: number, planId: number, expenseId: number, visitId: number, shiftId: number;
-const marker = `SYN-PRINT-${Date.now()}`;
+// Keep the unique fixture label a single LTR word in Arabic PDF text extraction.
+const marker = `SyntheticPrint${String(Date.now()).replace(/\d/g, digit => "ABCDEFGHIJ"[Number(digit)])}`;
 const invoicePatientFile = "A-01200";
 const planPatientFile = "P-00045";
 const planTitle = "SyntheticOrdinaryAgreement";
