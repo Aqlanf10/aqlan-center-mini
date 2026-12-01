@@ -96,6 +96,18 @@ export async function resolvePatientForTool(
         patient.patientNumber.trim().toUpperCase() !== classified.fileNumber.trim().toUpperCase()) {
       return { kind: "denied" };
     }
+    // A typed phone / long visible number must agree with the pinned internal
+    // ID as well. A shared phone is acceptable only if the pinned patient is
+    // among the exact matches; a failed lookup must never retarget the action.
+    if (classified.kind === "phone_or_file_number") {
+      const matches = await findPatientsByExactPhone(
+        classified.rawTerm, classified.normalizedPhone, scopeIdFor(context),
+      ).catch(() => []);
+      if (!matches.some(m => m.id === rawId &&
+          m.patientNumber.trim().toUpperCase() === patient.patientNumber.trim().toUpperCase())) {
+        return { kind: "denied" };
+      }
+    }
     return { kind: "pinned", patientId: rawId, patientName: patient.fullName };
   }
 
