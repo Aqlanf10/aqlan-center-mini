@@ -680,6 +680,8 @@ async function runInstallClinicBridge(flags) {
       }
 
       await client.query(`
+        ALTER FUNCTION public.aqlan_managed_canonical_prefix(text) OWNER TO recovery_numbering_bridge;
+        GRANT EXECUTE ON FUNCTION public.aqlan_managed_canonical_prefix(text) TO recovery_app, recovery_numbering_bridge;
         GRANT USAGE ON SCHEMA public TO recovery_numbering_bridge;
         GRANT SELECT, INSERT, UPDATE ON public.patients TO recovery_numbering_bridge;
         GRANT SELECT ON public.patient_number_retirements, public.patient_numbering_policy TO recovery_numbering_bridge;
