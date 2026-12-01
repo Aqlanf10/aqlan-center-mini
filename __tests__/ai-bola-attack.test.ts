@@ -345,6 +345,25 @@ describe("Doctor A ← مريض الطبيب B: كل المسارات مغلقة
        لكن العزل يسبق العرض نفسه). */
   });
 
+  it.each([
+    { tool: "update_appointment_status", param: "appointmentId", lookup: mocks.getAppointment },
+    { tool: "draft_lab_order_form", param: "labOrderId", lookup: mocks.getLabOrderById },
+    { tool: "draft_treatment_plan_form", param: "treatmentPlanId", lookup: mocks.getPlan },
+  ])("uses identical public refusal for missing, inaccessible and unreadable $param", async ({ tool, param, lookup }) => {
+    const policy = resolveToolPolicy(tool)!;
+    const params = { [param]: 900 };
+    lookup.mockResolvedValue(null);
+    const missing = await applyPatientScoping(policy, params, DOCTOR_A);
+    lookup.mockResolvedValue({ id: 900, patientId: 77 });
+    const forbidden = await applyPatientScoping(policy, params, DOCTOR_A);
+    lookup.mockRejectedValue(new Error("Synthetic read failure"));
+    const unreadable = await applyPatientScoping(policy, params, DOCTOR_A);
+    expect(missing.refusal?.success).toBe(false);
+    expect(forbidden.refusal).toEqual(missing.refusal);
+    expect(unreadable.refusal).toEqual(missing.refusal);
+    expect(mocks.getPatient).not.toHaveBeenCalled();
+  });
+
   it("الطبيب ممنوع من أداة الدفع أصلًا — الدور يُرفض قبل أي حلّ موارد", async () => {
     mocks.getInvoice.mockResolvedValue({ id: 555, patientId: 77 });
     const result = await executeAiTool(
@@ -387,7 +406,7 @@ describe("Doctor A ← مريض الطبيب B: كل المسارات مغلقة
       DOCTOR_A,
     );
     expect(result.success).toBe(false);
-    expect(result.textSummary).toContain("لم أجد الموعد");
+    expect(result.textSummary).toContain("عزل الكادر السريري");
   });
 });
 

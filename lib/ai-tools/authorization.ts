@@ -239,24 +239,14 @@ export async function applyPatientScoping(
       }
       sanitized[paramName] = rawResourceId;
       const patientId = await resolveResourcePatientId(kind, rawResourceId);
-      if (patientId == null) {
+      // A nonexistent resource, an unreadable resource and an existing but
+      // unauthorized resource must have the same public refusal. Otherwise
+      // callers can enumerate other patients' appointments and records.
+      const allowed = patientId != null && await canAccessPatient(session, patientId).catch(() => false);
+      if (patientId == null || !allowed) {
         return {
           sanitizedParams: sanitized,
-          refusal: {
-            success: false,
-            textSummary: `لم أجد ${RESOURCE_LABEL[kind]} رقم #${rawResourceId}.`,
-          },
-        };
-      }
-      const allowed = await canAccessPatient(session, patientId).catch(() => false);
-      if (!allowed) {
-        return {
-          sanitizedParams: sanitized,
-          refusal: {
-            success: false,
-            textSummary: DENIED_TEXT,
-            warnings: [`محاولة وصول عبر ${RESOURCE_LABEL[kind]} #${rawResourceId} لمريض غير مسند`],
-          },
+          refusal: { success: false, textSummary: DENIED_TEXT },
         };
       }
       // Never silently replace a patient already selected by the caller or by
@@ -331,13 +321,3 @@ export async function applyPatientScoping(
 const DENIED_TEXT =
   "🔒 **تنبيه أمني:** ليس لديك صلاحية للوصول إلى هذا المريض (عزل الكادر السريري).";
 
-const RESOURCE_LABEL: Record<AiResourceKind, string> = {
-  appointment: "الموعد",
-  prescription: "الوصفة",
-  invoice: "الفاتورة",
-  visit: "الزيارة",
-  labOrder: "أمر المعمل",
-  cephAnalysis: "تحليل السيفالو",
-  document: "المستند",
-  treatmentPlan: "خطة العلاج",
-};
