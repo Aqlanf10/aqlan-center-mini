@@ -119,6 +119,41 @@ describe("Doctor A ← مريض الطبيب B: كل المسارات مغلقة
     expect(mocks.patientLedger).not.toHaveBeenCalled();
   });
 
+  it.each([true, [42], "4.2e1", "0x2a", 0, -1, 42.5, Number.MAX_SAFE_INTEGER + 1].map(value => ({ value })))(
+    "rejects malformed patient ID $value without falling back to the name",
+    async ({ value: patientId }) => {
+      expect(await resolvePatientForTool({ patientId, patientName: PATIENT_A.fullName }, DOCTOR_A))
+        .toEqual({ kind: "denied" });
+      expect(mocks.searchPatients).not.toHaveBeenCalled();
+      expect(mocks.getPatient).not.toHaveBeenCalled();
+    },
+  );
+
+  it("accepts a decimal string patient ID", async () => {
+    expect(await resolvePatientForTool({ patientId: "42" }, DOCTOR_A))
+      .toEqual({ kind: "pinned", patientId: 42, patientName: PATIENT_A.fullName });
+  });
+
+  it.each([true, [900], "9e2", "0x384", 0, -1, 900.5].map(value => ({ value })))(
+    "refuses malformed appointment ID $value before resource or patient lookup",
+    async ({ value: appointmentId }) => {
+      const policy = resolveToolPolicy("update_appointment_status")!;
+      const outcome = await applyPatientScoping(policy, { appointmentId, patientId: 42 }, DOCTOR_A);
+      expect(outcome.refusal?.success).toBe(false);
+      expect(mocks.getAppointment).not.toHaveBeenCalled();
+      expect(mocks.getPatient).not.toHaveBeenCalled();
+    },
+  );
+
+  it("normalizes a decimal string appointment ID before execution", async () => {
+    mocks.getAppointment.mockResolvedValue({ id: 900, patientId: 42, doctorId: 5 });
+    const outcome = await applyPatientScoping(resolveToolPolicy("update_appointment_status")!,
+      { appointmentId: "900", patientId: "42" }, DOCTOR_A);
+    expect(outcome.refusal).toBeUndefined();
+    expect(outcome.sanitizedParams.appointmentId).toBe(900);
+    expect(outcome.patientId).toBe(42);
+  });
+
   it("refuses a direct ID paired with a contradictory archive number", async () => {
     expect(await resolvePatientForTool({ patientId: 42, patientName: "P-00077" }, DOCTOR_A))
       .toEqual({ kind: "denied" });

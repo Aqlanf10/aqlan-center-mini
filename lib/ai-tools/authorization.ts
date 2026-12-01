@@ -48,6 +48,15 @@ export type PatientResolution =
   | { kind: "notFound"; message: string }
   | { kind: "denied" };
 
+// Accept only positive safe integer IDs or their decimal string representation.
+// Number(value) alone also accepts booleans, arrays and exponent/hex syntax.
+function parsePositiveId(value: unknown): number | null {
+  if (typeof value !== "number" &&
+      (typeof value !== "string" || !/^[0-9]+$/.test(value.trim()))) return null;
+  const id = Number(value);
+  return Number.isSafeInteger(id) && id > 0 ? id : null;
+}
+
 function scopeIdFor(context: AiToolContext): number | null {
   if (context.role !== "doctor" && context.userRole !== "doctor") return null;
   if (context.canViewAllPatients || context.permissions?.canViewAllPatients) return null;
@@ -71,8 +80,10 @@ export async function resolvePatientForTool(
 
   const name = typeof params.patientName === "string" ? params.patientName.trim() : "";
   const isArchiveNumber = /^[A-Za-z]{1,6}-[0-9]{5,18}$/.test(name) && name.length <= 20;
-  const rawId = Number(params.patientId);
-  if (Number.isInteger(rawId) && rawId > 0) {
+  const rawId = parsePositiveId(params.patientId);
+  // An explicitly malformed ID must not fall through to a fuzzy name lookup.
+  if (params.patientId != null && rawId === null) return { kind: "denied" };
+  if (rawId !== null) {
     const allowed = await canAccessPatient(session, rawId).catch(() => false);
     if (!allowed) return { kind: "denied" };
     const patient = await getPatient(rawId).catch(() => null);
@@ -217,8 +228,15 @@ export async function applyPatientScoping(
     for (const kind of policy.resourceKinds) {
       const paramName = RESOURCE_PARAM_OF[kind];
       if (!paramName) continue;
-      const rawResourceId = Number(sanitized[paramName]);
-      if (!Number.isInteger(rawResourceId) || rawResourceId <= 0) continue;
+      if (sanitized[paramName] == null) continue;
+      const rawResourceId = parsePositiveId(sanitized[paramName]);
+      if (rawResourceId === null) {
+        return {
+          sanitizedParams: sanitized,
+          refusal: { success: false, textSummary: DENIED_TEXT },
+        };
+      }
+      sanitized[paramName] = rawResourceId;
       const patientId = await resolveResourcePatientId(kind, rawResourceId);
       if (patientId == null) {
         return {
@@ -242,7 +260,7 @@ export async function applyPatientScoping(
       }
       // Never silently replace a patient already selected by the caller or by
       // an earlier resource: a conflicting reference must not retarget an action.
-      if (sanitized.patientId != null && Number(sanitized.patientId) !== patientId) {
+      if (sanitized.patientId != null && parsePositiveId(sanitized.patientId) !== patientId) {
         return {
           sanitizedParams: sanitized,
           refusal: { success: false, textSummary: DENIED_TEXT },
