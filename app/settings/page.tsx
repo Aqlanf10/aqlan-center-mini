@@ -6,6 +6,9 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { LoginPhotoEditor } from "@/components/settings/LoginPhotoEditor";
 import { LOGIN_PHOTO_KEYS } from "@/lib/login-photo";
 import { ClinicHoursEditor } from "@/components/settings/ClinicHoursEditor";
+import { OwnerIdentityCard } from "@/components/settings/OwnerIdentityCard";
+import { PatientNumberingEditor } from "@/components/settings/PatientNumberingEditor";
+import type { PatientNumberingSnapshot } from "@/lib/patient-numbering";
 import { AnnouncementsManager } from "@/components/AnnouncementsManager";
 import { InstallApp } from "@/components/InstallApp";
 import { PageHeader } from "@/components/PageHeader";
@@ -31,6 +34,7 @@ interface SettingsSnapshot {
   values: Record<string, string>;
   versions: Record<string, string | null>;
   secrets: Record<string, boolean>;
+  patientNumbering?: PatientNumberingSnapshot;
 }
 
 interface MePayload { role?: string | null; displayName?: string | null; }
@@ -100,7 +104,16 @@ function parseSettingsPayload(payload: Record<string, unknown>): SettingsSnapsho
   const secrets = payload.__secrets && typeof payload.__secrets === "object"
     ? payload.__secrets as Record<string, boolean>
     : {};
-  return { values, versions, secrets };
+  const numbering = payload.__patientNumbering as Partial<PatientNumberingSnapshot> | undefined;
+  const patientNumbering =
+    typeof numbering?.prefix === "string" && typeof numbering.nextNumber === "string"
+      ? {
+          prefix: numbering.prefix,
+          nextNumber: numbering.nextNumber,
+          ...(numbering.perPrefix === true && { perPrefix: true as const }),
+        }
+      : undefined;
+  return { values, versions, secrets, patientNumbering };
 }
 
 async function readJson(response: Response): Promise<Record<string, unknown>> {
@@ -174,6 +187,7 @@ export default function SettingsPage() {
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
   const [editor, setEditor] = useState<EditorState | null>(null);
+  const [numberingLockMessage, setNumberingLockMessage] = useState<string | null>(null);
 
   const fetchSnapshot = useCallback(async (): Promise<SettingsSnapshot> => {
     const response = await fetch("/api/settings", { cache: "no-store" });
@@ -346,6 +360,19 @@ export default function SettingsPage() {
       {error ? <div role="alert" className="mb-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">{error}</div> : null}
       {success ? <div role="status" className="mb-4 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">{success}</div> : null}
 
+      {!loading && (role === "admin" || role === "doctor") ? (
+        <OwnerIdentityCard
+          onBindingChanged={() => void load()}
+          onStatusLoaded={(ownerStatus) =>
+            setNumberingLockMessage(
+              ownerStatus.numberingActivationLocked
+                ? ownerStatus.numberingLockMessage ?? "تعديل ترقيم الملفات مقفل افتراضيًا دون المساس ببيانات العيادة."
+                : null,
+            )
+          }
+        />
+      ) : null}
+
       {loading ? (
         <section aria-busy="true" className="rounded-2xl border border-slate-200 bg-white p-10 text-center text-sm text-slate-500">جارٍ تحميل الإعدادات…</section>
       ) : (
@@ -440,6 +467,33 @@ export default function SettingsPage() {
                 })}
               </div>
             )}
+
+            {!query && selectedCategory === "patient_workflow" && snapshot.patientNumbering ? (
+              <PatientNumberingEditor
+                initial={snapshot.patientNumbering}
+                onSaved={(patientNumbering) =>
+                  setSnapshot((current) => ({ ...current, patientNumbering }))
+                }
+              />
+            ) : !query &&
+              selectedCategory === "patient_workflow" &&
+              (role === "admin" || role === "doctor") ? (
+              <div
+                data-testid="patient-numbering-locked-card"
+                className="mt-4 rounded-2xl border border-slate-200 bg-slate-50/80 p-4 text-xs text-slate-700"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="text-sm font-black text-navy-950">ترقيم ملفات المرضى الجديدة</h2>
+                  <span className="rounded-full border border-slate-300 bg-white px-2.5 py-0.5 text-[11px] font-bold text-slate-700">
+                    التفعيل مقفل
+                  </span>
+                </div>
+                <p className="mt-1.5 leading-relaxed text-slate-600">
+                  {numberingLockMessage ??
+                    "تعديل ترقيم الملفات مقفل افتراضيًا حتى استيفاء ربط هوية المالك والسجل الدائم المستقل لأعلى رقم صادر، مع بقاء جميع أرقام العيادة الحالية دون تغيير."}
+                </p>
+              </div>
+            ) : null}
 
             {!query && selectedCategory === "backup" && canManageCategory(role, "backup") ? (
               <div className="mt-4 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">

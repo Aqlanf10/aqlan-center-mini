@@ -121,6 +121,9 @@ import {
 import {
   DOCUMENT_PREFIX_SETTING, OTHER_KINDS_NUMBERS_SQL, PATIENT_NUMBER_SQL, documentKindOfSetting, documentNumberSql,
 } from "./document-numbers";
+import { auditSnapshot, PATIENT_AUDIT_FIELDS } from "./audit-diff";
+import { patientNumberBackupSql } from "./patient-number-backup-sql";
+import { managedPatientNumberRestoreGuard, patientNumberRestoreGuard } from "./restore/sql.mjs";
 import { currentAuditSource } from "./audit-source";
 import { drawerBreakdown, drawerDifference, hasDifference, type Amounts, type DrawerBreakdown } from "./shift-close";
 import { hasManualCashLine, ManualCashEntryConflictError } from "./manual-cash-entry";
@@ -213,7 +216,7 @@ export function usesSharedLocalDatabaseConnection():boolean{return pgliteInstanc
 
 function getPgliteInstance(): PGlite {
   if (!pgliteInstance) {
-    pgliteInstance = new PGlite();
+    pgliteInstance = new PGlite({ initialMemory: 128 * 1024 * 1024 });
   }
   return pgliteInstance;
 }
@@ -1546,9 +1549,15 @@ export function ensureSchema(): Promise<void> {
       SELECT setval('patient_number_seq', GREATEST(existing.max_number, 7000), existing.max_number >= 7000)
       FROM (SELECT COALESCE(MAX(${counterIdentifierBigintSql("patient_number")}), 0) AS max_number FROM patients) existing,
            patient_number_seq current_number
-      WHERE current_number.last_value < 7000
+      -- Independently managed series validate their own history after
+      -- migrations. A suffix from another series must never advance P here.
+      WHERE pg_catalog.to_regnamespace('numbering_bridge') IS NULL
+        AND NOT EXISTS (SELECT FROM pg_catalog.pg_constraint
+          WHERE conrelid = pg_catalog.to_regclass('public.patient_numbering_policy')
+            AND conname = 'patient_numbering_managed_first_range')
+        AND (current_number.last_value < 7000
          OR existing.max_number > current_number.last_value
-         OR (existing.max_number = current_number.last_value AND NOT current_number.is_called);
+         OR (existing.max_number = current_number.last_value AND NOT current_number.is_called));
       SELECT setval('invoice_number_seq', GREATEST(
         (SELECT last_value FROM invoice_number_seq),
         (SELECT COALESCE(MAX(${counterIdentifierBigintSql("invoice_number")}), 0) FROM invoices)
@@ -2639,7 +2648,7 @@ export async function openVisitPatientFile(visitId: number): Promise<
   await ensureSchema();
   const client = await getPool().connect();
   try {
-    await client.query("BEGIN");
+    await client.query("BEGIN TRANSACTION ISOLATION LEVEL READ COMMITTED");
     const { rows } = await client.query<{
       id: number; patient_name: string; patient_phone: string | null; patient_id: number | null; signed_at: Date | null;
     }>(
@@ -2941,9 +2950,10 @@ async function resolveVisitPatientDetailed(
   }
   if (!patientId) {
     await client.query(PATIENT_CREATE_SHARED_LOCK_SQL);
+    const numberSql = await resolvePatientNumberSql(client);
     const { rows } = await client.query(
       `INSERT INTO patients (patient_number, full_name, phone)
-       VALUES (${PATIENT_NUMBER_SQL}, $1, $2)
+       VALUES (${numberSql}, $1, $2)
        RETURNING id`,
       [visit.patient_name, phone],
     );
@@ -3613,12 +3623,22 @@ const PATIENT_IMPORT_LOCK_KEY = "patient_import";
 export const PATIENT_CREATE_SHARED_LOCK_SQL = `SELECT pg_advisory_xact_lock_shared(hashtext('${PATIENT_IMPORT_LOCK_KEY}'))`;
 const PATIENT_IMPORT_EXCLUSIVE_LOCK_SQL = `SELECT pg_advisory_xact_lock(hashtext('${PATIENT_IMPORT_LOCK_KEY}'))`;
 
+async function resolvePatientNumberSql(client: {
+  query: (text: string, values?: unknown[]) => Promise<{ rows: Record<string, unknown>[] }>;
+}): Promise<string> {
+  const { rows } = await client.query(
+    "SELECT pg_catalog.to_regprocedure('public.aqlan_next_patient_number()') IS NOT NULL AS managed",
+  );
+  return rows[0]?.managed === true ? "public.aqlan_next_patient_number()" : PATIENT_NUMBER_SQL;
+}
+
 async function insertPatientRow(client: DbClient, input: PatientInput): Promise<PatientRow> {
+  const numberSql = await resolvePatientNumberSql(client);
   const { rows } = await client.query<PatientRow>(
     `INSERT INTO patients (patient_number, full_name, phone, alt_phone, gender, birth_year, address, medical_alert, note,
                            birth_date, guardian_name, guardian_phone, national_id, referral_source, referred_by)
      VALUES (
-       ${PATIENT_NUMBER_SQL},
+       ${numberSql},
        $1, $2::text, $3::text, $4, $5::int, $6::text, $7::text, $8::text,
        $9::date, $10::text, $11::text, $12::text, $13::text, $14::text)
      RETURNING ${PATIENT_COLUMNS}`,
@@ -3644,29 +3664,209 @@ async function insertPatientRow(client: DbClient, input: PatientInput): Promise<
 
 export async function createPatient(input: PatientInput): Promise<Patient> {
   await ensureSchema();
-  const row = await withTransaction(getPool(), async (client) => {
+  const row = await withIsolation(getPool(), "READ COMMITTED", async (client) => {
     await client.query(PATIENT_CREATE_SHARED_LOCK_SQL);
     return insertPatientRow(client, input);
   });
   return toPatient(row);
 }
 
-/** Ordinary form registration: check against committed imports before allocating. */
+export interface PatientRegistrationReplayOptions {
+  actor: string;
+  actorId: number;
+  actorRole: string;
+  key: string;
+  opening?: {
+    amountMinor: number;
+    currency?: Currency;
+    asOfDate: string;
+    note: string | null;
+    dateSpecified: boolean;
+  } | null;
+}
+
+export type PatientRegistrationOutcome =
+  | { ok: true; patient: Patient; replayed?: boolean; warning?: string }
+  | { ok: false; duplicates: DuplicateMatch[] }
+  | { ok: false; status: 409 | 410; code: "request_conflict" | "patient_gone"; message: string };
+
+/** Ordinary form registration: check against committed imports before allocating,
+ * and atomically replay a retry after a lost HTTP response without consuming a second number. */
 export async function createPatientWithDuplicateReview(
-  input: PatientInput, confirmed: boolean,
-): Promise<{ ok: true; patient: Patient } | { ok: false; duplicates: DuplicateMatch[] }> {
+  input: PatientInput,
+  confirmed: boolean,
+): Promise<{ ok: true; patient: Patient } | { ok: false; duplicates: DuplicateMatch[] }>;
+export async function createPatientWithDuplicateReview(
+  input: PatientInput,
+  confirmed: boolean,
+  replay?: PatientRegistrationReplayOptions,
+): Promise<PatientRegistrationOutcome>;
+export async function createPatientWithDuplicateReview(
+  input: PatientInput,
+  confirmed: boolean,
+  replay?: PatientRegistrationReplayOptions,
+): Promise<PatientRegistrationOutcome> {
   await ensureSchema();
-  const result = await withIsolation(getPool(), "READ COMMITTED", async (client) => {
-    // This lock can wait for CSV import. The following statement must see the
-    // completed import on this very connection, even with a different DB default.
+  if (!replay) {
+    const result = await withIsolation(getPool(), "READ COMMITTED", async (client) => {
+      await client.query(PATIENT_CREATE_SHARED_LOCK_SQL);
+      if (!confirmed) {
+        const duplicates = findDuplicates(input, await duplicateCandidates(input, client));
+        if (duplicates.length > 0) return { ok: false, duplicates } as const;
+      }
+      return { ok: true, row: await insertPatientRow(client, input) } as const;
+    });
+    return result.ok ? { ok: true, patient: toPatient(result.row) } : result;
+  }
+
+  const receipt = createHash("sha256")
+    .update(JSON.stringify(["patient.register.v1", replay.actorId, replay.key]))
+    .digest("hex");
+  const intent = createHash("sha256")
+    .update(
+      JSON.stringify([
+        receipt,
+        input,
+        replay.opening
+          ? {
+              amountMinor: replay.opening.amountMinor,
+              currency: replay.opening.currency ?? CLINIC_BASE_CURRENCY,
+              asOfDate: replay.opening.dateSpecified ? replay.opening.asOfDate : null,
+              note: replay.opening.note,
+            }
+          : null,
+      ]),
+    )
+    .digest("hex");
+
+  return withIsolation(getPool(), "READ COMMITTED", async (client): Promise<PatientRegistrationOutcome> => {
+    await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [receipt]);
     await client.query(PATIENT_CREATE_SHARED_LOCK_SQL);
+
+    const {
+      rows: [prior],
+    } = await client.query<{
+      id: string;
+      number: string;
+      intent: string;
+      opening_warning: string | null;
+    }>(
+      `SELECT entity_id AS id,
+              coalesce(details->>'registrationPatientNumber', details->>'رقم_الملف') AS number,
+              details->>'registrationIntent' AS intent,
+              details->>'registrationOpeningWarning' AS opening_warning
+         FROM audit_log
+        WHERE action = 'patient.create'
+          AND entity = 'patient'
+          AND details->>'registrationReceipt' = $1
+        ORDER BY id
+        LIMIT 1`,
+      [receipt],
+    );
+
+    if (prior) {
+      if (prior.intent !== intent) {
+        return {
+          ok: false,
+          status: 409,
+          code: "request_conflict",
+          message: "استُخدم معرّف الطلب سابقًا لبيانات مريض مختلفة.",
+        };
+      }
+      const existingId = Number(prior.id);
+      const existingRows = await client.query<PatientRow>(
+        `SELECT ${PATIENT_COLUMNS} FROM patients WHERE id = $1 AND patient_number = $2`,
+        [existingId, prior.number],
+      );
+      if (!existingRows.rows[0]) {
+        return {
+          ok: false,
+          status: 410,
+          code: "patient_gone",
+          message: "اكتمل التسجيل سابقًا ولم يعد الملف متاحًا.",
+        };
+      }
+      const hydrated = toPatient(existingRows.rows[0]);
+      return {
+        ok: true,
+        replayed: true,
+        patient: {
+          ...hydrated,
+          fullName: input.fullName,
+          phone: normalizePatientPhone(input.phone),
+        },
+        ...(prior.opening_warning ? { warning: prior.opening_warning } : {}),
+      };
+    }
+
     if (!confirmed) {
       const duplicates = findDuplicates(input, await duplicateCandidates(input, client));
-      if (duplicates.length > 0) return { ok: false, duplicates } as const;
+      if (duplicates.length > 0) return { ok: false, duplicates };
     }
-    return { ok: true, row: await insertPatientRow(client, input) } as const;
+
+    const patient = toPatient(await insertPatientRow(client, input));
+    let openingWarning: string | undefined;
+
+    if (replay.opening) {
+      await client.query("SAVEPOINT patient_registration_opening");
+      try {
+        const saved = await setPatientOpeningBalanceInTx(client, {
+          patientId: patient.id,
+          currency: replay.opening.currency,
+          amountMinor: replay.opening.amountMinor,
+          asOfDate: replay.opening.asOfDate,
+          note: replay.opening.note,
+          createdBy: replay.actor,
+          addOnly: true,
+        });
+        if (!saved) throw new Error("Opening balance missing during registration");
+        await insertAuditRow(client, {
+          action: "opening_balance.set",
+          entity: "patient",
+          entityId: patient.id,
+          entityLabel: patient.fullName,
+          details: {
+            المبلغ: replay.opening.amountMinor,
+            العملة: replay.opening.currency ?? CLINIC_BASE_CURRENCY,
+            التاريخ: replay.opening.asOfDate,
+            ملاحظة: replay.opening.note,
+            عند_التسجيل: true,
+          },
+          actor: replay.actor,
+          actorRole: replay.actorRole,
+        });
+        await client.query("RELEASE SAVEPOINT patient_registration_opening");
+      } catch {
+        await client.query("ROLLBACK TO SAVEPOINT patient_registration_opening");
+        await client.query("RELEASE SAVEPOINT patient_registration_opening");
+        openingWarning = "حُفظ المريض لكن تعذّر حفظ الرصيد السابق — أضفه من ملفه ← الحساب ← «رصيد سابق».";
+      }
+    }
+
+    await insertAuditRow(client, {
+      action: "patient.create",
+      entity: "patient",
+      entityId: patient.id,
+      entityLabel: `${patient.fullName} (${patient.patientNumber})`,
+      details: {
+        ...auditSnapshot(patient as unknown as Record<string, unknown>, PATIENT_AUDIT_FIELDS),
+        تأكيد_رغم_التكرار: confirmed,
+        registrationReceipt: receipt,
+        registrationIntent: intent,
+        registrationPatientNumber: patient.patientNumber,
+        ...(openingWarning ? { registrationOpeningWarning: openingWarning } : {}),
+      },
+      actor: replay.actor,
+      actorRole: replay.actorRole,
+    });
+
+    return {
+      ok: true,
+      replayed: false,
+      patient,
+      ...(openingWarning ? { warning: openingWarning } : {}),
+    };
   });
-  return result.ok ? { ok: true, patient: toPatient(result.row) } : result;
 }
 
 /**
@@ -3723,13 +3923,14 @@ export async function commitPatientImport(input: {
       row.patient && (row.status === "new" || (input.includePossibleDuplicates && row.status === "possible_duplicate")));
     const created: { line: number; id: number; patientNumber: string; fullName: string }[] = [];
     let balances = 0;
+    const numberSql = toCreate.length > 0 ? await resolvePatientNumberSql(client) : PATIENT_NUMBER_SQL;
     for (const row of toCreate) {
       const patient = row.patient!;
       const inserted = await client.query<{ id: number; patient_number: string }>(
         `INSERT INTO patients (patient_number, full_name, phone, alt_phone, gender, birth_year, address, medical_alert, note,
                                birth_date, guardian_name, guardian_phone, national_id, referral_source, referred_by)
          VALUES (
-           ${PATIENT_NUMBER_SQL},
+           ${numberSql},
            $1, $2::text, $3::text, $4, $5::int, $6::text, $7::text, $8::text,
            $9::date, $10::text, $11::text, $12::text, $13::text, $14::text)
          RETURNING id, patient_number`,
@@ -5166,7 +5367,7 @@ export async function confirmBookingRequest(
   if (!runOn) {
     const outer = await getPool().connect();
     try {
-      await outer.query("BEGIN");
+      await outer.query("BEGIN TRANSACTION ISOLATION LEVEL READ COMMITTED");
       const done = await confirmBookingRequest(input, outer);
       if (done === null) { await outer.query("ROLLBACK"); return null; }
       await outer.query("COMMIT");
@@ -5194,10 +5395,11 @@ export async function confirmBookingRequest(
   let patientId = existing[0]?.id;
   if (!patientId) {
     await client.query(PATIENT_CREATE_SHARED_LOCK_SQL);
+    const numberSql = await resolvePatientNumberSql(client);
     const { rows: created } = await client.query<{ id: number }>(
       `INSERT INTO patients (patient_number, full_name, phone)
        VALUES (
-         ${PATIENT_NUMBER_SQL},
+         ${numberSql},
          $1, $2)
        RETURNING id`,
       [request.full_name, request.phone],
@@ -16347,11 +16549,46 @@ export async function* backupSqlLines(source?: Queryable): AsyncGenerator<string
 export async function* backupSnapshotSqlLines(pool: Queryable): AsyncGenerator<string> {
 
   const { rows: tableRows } = (await pool.query(
-    `SELECT table_name FROM information_schema.tables
-      WHERE table_schema = 'public' AND table_type = 'BASE TABLE'
-      ORDER BY table_name`,
-  )) as { rows: { table_name: string }[] };
-  const tables = tableRows.map((row) => row.table_name);
+    `SELECT table_name::text AS table_name, false AS uncaptured_patients
+     FROM information_schema.tables
+     WHERE table_schema = 'public' AND table_type = 'BASE TABLE'
+     UNION ALL
+     SELECT NULL::text, true
+     WHERE EXISTS (
+       SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+       WHERE n.nspname='public' AND c.relname='patients'
+     ) AND NOT EXISTS (
+       SELECT 1 FROM information_schema.tables
+       WHERE table_schema = 'public' AND table_type = 'BASE TABLE' AND table_name = 'patients'
+     )
+     ORDER BY table_name`,
+  )) as { rows: { table_name: string | null; uncaptured_patients?: boolean }[] };
+  const tables = tableRows.map((row) => {
+    // information_schema is visibility-filtered; an existing public relation
+    // cannot masquerade as a deliberately patient-less export.
+    if (row.uncaptured_patients || row.table_name === null) throw new Error("Public patients table is not exportable");
+    return row.table_name;
+  });
+
+  const { rows: hiddenNumberingState } = await pool.query(
+    `SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+     WHERE n.nspname = 'public' AND c.relkind = 'r'
+       AND c.relname IN ('patient_numbering_policy', 'patient_number_retirements', 'audit_log')
+       AND NOT EXISTS (
+         SELECT 1 FROM information_schema.tables t
+         WHERE t.table_schema = 'public' AND t.table_type = 'BASE TABLE' AND t.table_name = c.relname
+       )`,
+  );
+  if (hiddenNumberingState.length) throw new Error("Patient numbering policy, patients and audit must be fully exportable");
+  const { rows: managedNumbering } = await pool.query(
+    `SELECT 1 WHERE pg_catalog.to_regnamespace('numbering_bridge') IS NOT NULL
+      OR EXISTS (SELECT FROM pg_catalog.pg_constraint
+        WHERE conrelid = pg_catalog.to_regclass('public.patient_numbering_policy')
+          AND conname = 'patient_numbering_managed_first_range')`,
+  );
+  if (managedNumbering.length && !tables.includes("patient_numbering_policy")) {
+    throw new Error("Managed patient numbering policy must be exportable");
+  }
 
   // الترتيب من مفاتيح القاعدة نفسها لا من قائمة مكتوبة بيد: قائمةٌ يدوية تنسى جدولًا
   // يُضاف غدًا، فتفشل الاستعادة بخطأ مفتاح أجنبي في أسوأ لحظة.
@@ -16363,6 +16600,9 @@ export async function* backupSnapshotSqlLines(pool: Queryable): AsyncGenerator<s
       WHERE tc.constraint_type = 'FOREIGN KEY' AND tc.table_schema = 'public'`,
   )) as { rows: { child: string; parent: string }[] };
   const dependsOn = new Map(tables.map((table) => [table, new Set<string>()]));
+  // Historical numbers are inserted verbatim into a fresh target; installing the
+  // active policy first would cause its allocation guard to reject those rows.
+  dependsOn.get("patient_numbering_policy")?.add("patients");
   for (const row of fkRows) {
     // A patient's optional photo points back to a document owned by that patient.
     // Restore patients first with this one column null, then restore the link below.
@@ -16399,6 +16639,12 @@ export async function* backupSnapshotSqlLines(pool: Queryable): AsyncGenerator<s
   yield `-- أُخذت: ${new Date().toISOString()}\n`;
   yield `-- الاستعادة: على قاعدة فارغة فتحها البرنامج مرة واحدة فأنشأ جداولها.\n`;
   yield `BEGIN;\n`;
+  if (tables.includes("patients")) {
+    // Also protects SQL downloads replayed directly in psql. Take locks before
+    // checking emptiness so a concurrent registration cannot interleave.
+    yield `${patientNumberRestoreGuard(tables.includes("patient_numbering_policy"))}\n`;
+    if (managedNumbering.length) yield `${managedPatientNumberRestoreGuard}\n`;
+  }
 
   // العدّادات تُعاد فقط لجداول لها عمود `id`. الجداول ذات المفتاح الطبيعي —
   // الإعدادات بمفتاحها النصّي، والأرصدة الافتتاحية برقم المريض — لا عدّاد لها،
@@ -16461,6 +16707,22 @@ export async function* backupSnapshotSqlLines(pool: Queryable): AsyncGenerator<s
     yield `UPDATE patient_families SET guarantor_patient_id = ${link.patientId} WHERE id = ${link.familyId};\n`;
   }
   for (const reset of sequenceResets(withSerialId)) yield `${reset}\n`;
+  // Only genuinely patient-less exports omit fixed-P state. In a patient
+  // export an absent, unreadable or malformed public cursor is a hard failure.
+  if (tables.includes("patients")) {
+    // Standalone numbering isn't an id-owned serial. Capture it last:
+    // sequence state is non-MVCC, even inside this row snapshot. A later
+    // observation can safely leave a gap; no backup can cover writes after it.
+    const { rows: patientNumberState } = await pool.query(
+      `SELECT p.last_value::text, p.is_called FROM public.patient_number_seq p
+       WHERE EXISTS (
+         SELECT 1 FROM pg_catalog.pg_sequence s
+         WHERE s.seqrelid=pg_catalog.to_regclass('public.patient_number_seq')
+       )`,
+    );
+    if (patientNumberState.length !== 1) throw new Error("Patient-number sequence snapshot unavailable");
+    yield `${patientNumberBackupSql(patientNumberState[0].last_value, patientNumberState[0].is_called)}\n`;
+  }
   yield `COMMIT;\n`;
 }
 
