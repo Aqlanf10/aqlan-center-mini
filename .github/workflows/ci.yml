@@ -2,7 +2,7 @@ name: CI
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, "fix/dot-staging-ceph-page-defense-20261129"]
   push:
     branches: [main, "feat/**", "hardening/**", "fix/**"]
   workflow_dispatch:

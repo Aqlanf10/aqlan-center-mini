@@ -27,6 +27,18 @@ describe("restore numbering floor (planning only, no storage or cutover)", () =>
     expect(planRestoredNumberingFloor({ ...archive, allocatedThrough: 42n, historicalThrough: 42n, pendingNext: 7000n },
       binding, { ...witness, reservedThrough: 42n })).toMatchObject({ ok: true, preview: "P-07000" });
   });
+  it.each([null, undefined, 7, "invalid"])("rejects malformed archive %s without throwing", value => {
+    expect(planRestoredNumberingFloor(value as unknown as PrefixSnapshot, binding, witness))
+      .toEqual({ ok: false, reason: "invalid-snapshot" });
+  });
+  it.each([null, undefined, 7, "invalid"])("rejects malformed expected binding %s without throwing", value => {
+    expect(planRestoredNumberingFloor(archive, value as unknown as typeof binding, witness))
+      .toEqual({ ok: false, reason: "watermark-binding-mismatch" });
+  });
+  it("rejects primitive independent evidence", () => {
+    expect(planRestoredNumberingFloor(archive, binding, "invalid" as unknown as IndependentNumberingWatermark))
+      .toEqual({ ok: false, reason: "watermark-binding-mismatch" });
+  });
   it("does not accept missing evidence", () => {
     expect(planRestoredNumberingFloor(archive, binding, null))
       .toEqual({ ok: false, reason: "independent-watermark-unavailable" });
@@ -63,6 +75,21 @@ describe("restore numbering floor (planning only, no storage or cutover)", () =>
       .toEqual({ ok: false, reason: "numbering-exhausted" });
     expect(planRestoredNumberingFloor(archive, binding, { ...witness, reservedThrough: 9007199254740993n }))
       .toMatchObject({ ok: true, next: "9007199254740994" });
+  });
+  it("rejects corrupt prefix-specific evidence rather than classifying it as exhaustion", () => {
+    const long = { ...archive, prefix: "ABCDEF" };
+    const max = 9999999999999n;
+    const external = { ...witness, prefix: long.prefix, reservedThrough: max - 1n };
+    expect(planRestoredNumberingFloor(long, binding, external))
+      .toMatchObject({ ok: true, preview: "ABCDEF-9999999999999" });
+    expect(planRestoredNumberingFloor(long, binding, { ...external, reservedThrough: max }))
+      .toEqual({ ok: false, reason: "numbering-exhausted" });
+    expect(planRestoredNumberingFloor(long, binding, { ...external, reservedThrough: max + 1n }))
+      .toEqual({ ok: false, reason: "invalid-snapshot" });
+    for (const field of ["allocatedThrough", "historicalThrough", "pendingNext"] as const) {
+      expect(planRestoredNumberingFloor({ ...long, [field]: max + 1n }, binding, external))
+        .toEqual({ ok: false, reason: "invalid-snapshot" });
+    }
   });
   it("rejects negative, out-of-bounds or zero pending state", () => {
     expect(planRestoredNumberingFloor(archive, binding, { ...witness, reservedThrough: -1n }).ok).toBe(false);
