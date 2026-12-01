@@ -10,6 +10,7 @@ vi.mock("../lib/reports", async (importOriginal) => ({
   buildReport: financeMocks.report,
 }));
 import { executeAiTool, aiToolRegistry } from "../lib/ai-tools/registry";
+import { createPatientAction, bookAppointmentAction, addPatientMedicalAlertAction, createLabOrderAction, recordInventoryMovementAction } from "../lib/ai-tools/action-tools";
 import { AiToolContext } from "../lib/ai-tools/types";
 import { systemFeatureRegistry, SystemFeature } from "../lib/ai-tools/system-feature-registry";
 
@@ -120,6 +121,24 @@ describe("Aqlan AI Assistant - Tool Registry & Execution", () => {
   });
 
   describe("Offline & CI Safety (Graceful fallback when DB is disconnected)", () => {
+    it.each([
+      ["patient registration", () => createPatientAction({ fullName: "Synthetic private name" }, adminContext)],
+      ["appointment booking", () => bookAppointmentAction({ patientId: 123, patientName: "Synthetic private name" }, adminContext)],
+      ["medical alert", () => addPatientMedicalAlertAction({ patientId: 123, medicalAlert: "Synthetic private name" }, adminContext)],
+      ["lab order", () => createLabOrderAction({ patientId: 123, patientName: "Synthetic private name" }, adminContext)],
+      ["inventory movement", () => recordInventoryMovementAction({ itemName: "Synthetic private name", kind: "out", qty: 2 }, adminContext)],
+    ] as const)("never claims a saved offline %s", async (_label, execute) => {
+      const result = await execute();
+      expect(result.success).toBe(false);
+      expect(result.textSummary).toContain("غير متصلة");
+      expect(result.textSummary).toContain("لم يتم حفظ أي سجل");
+      expect(result.data).toBeUndefined();
+      expect(result.cards).toBeUndefined();
+      expect(result.actions).toBeUndefined();
+      expect(result.patientIdAccessed).toBeUndefined();
+      expect(JSON.stringify(result)).not.toContain("Synthetic private name");
+    });
+
     it("returns a failed, data-free offline notice for patient search without throwing", async () => {
       const term = "Synthetic private patient";
       const res = await executeAiTool("search_patient", { term }, adminContext);
