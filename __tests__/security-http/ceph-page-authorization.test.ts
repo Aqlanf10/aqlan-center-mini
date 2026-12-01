@@ -70,7 +70,7 @@ describe.each([false, true])("Ceph page authorization (RSC=%s)", (rsc) => {
     }
   });
   it("redirects reception before serving study or comparison data", async () => {
-    for (const path of [`/ceph/${first}`, compare(first, second, patientId)]) {
+    for (const path of [`/ceph/${first}`, compare(first, second, patientId), compare(first, second)]) {
       const response = await authedGet(path, h.sessions.reception, rsc ? { RSC: "1" } : {});
       expect(response.status).toBe(307);
       privateDataAbsent(await response.text());

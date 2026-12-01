@@ -17,11 +17,17 @@ describe("بنك المعرفة ومحرك استعلامات المساعد ا�
       expect(extractPatientIdentifier("بيانات المريض زيد")).toBe("زيد");
     });
 
-    it("يستخرج أرقام الملفات السكنية وأرقام الهواتف بدقة", () => {
+    it("يستخرج أرقام الملفات السكنية والورقية القصيرة وذات البادئة BRW وأرقام الهواتف بدقة", () => {
       expect(extractPatientIdentifier("ملف المريض P-001")).toBe("P-001");
       expect(extractPatientIdentifier("ابحث عن P-124")).toBe("P-124");
+      expect(extractPatientIdentifier("ملف BRW-01500")).toBe("BRW-01500");
+      expect(extractPatientIdentifier("brw-7000")).toBe("BRW-7000");
+      expect(extractPatientIdentifier("45")).toBe("45");
+      expect(extractPatientIdentifier("ملف 45")).toBe("45");
+      expect(extractPatientIdentifier("رقم الملف 45")).toBe("45");
       expect(extractPatientIdentifier("المريض صاحب الرقم 777123456")).toBe("777123456");
       expect(extractPatientIdentifier("مريض 967771234567")).toBe("771234567");
+      expect(extractPatientIdentifier("+967 777 555 111")).toBe("777555111");
     });
 
     it("يستبعد الأسئلة الإرشادية وكيفية استخدام البرنامج من استعلام المرضى", () => {

@@ -326,6 +326,8 @@ export default function AiStaffChatModal({
 
       if (payload.patientIdAccessed) {
         setCurrentPatientId(payload.patientIdAccessed);
+      } else if (payload.intent === "patient_query") {
+        setCurrentPatientId(null);
       }
 
       const botMsg: ChatMessage = {
@@ -588,6 +590,20 @@ export default function AiStaffChatModal({
                     <div className="whitespace-pre-wrap font-sans text-[12px] leading-relaxed select-text">
                       {m.content}
                     </div>
+
+                    {/* تنبيهات النطاق والصلاحيات والحوكمة */}
+                    {m.warnings && m.warnings.length > 0 && (
+                      <div className="mt-2.5 space-y-1.5">
+                        {m.warnings.map((w, wIdx) => (
+                          <div
+                            key={wIdx}
+                            className="rounded-lg border border-amber-200 bg-amber-50/90 px-3 py-1.5 text-[11px] font-bold text-amber-900"
+                          >
+                            ⚠️ {w}
+                          </div>
+                        ))}
+                      </div>
+                    )}
 
                     {/* بطاقة تأكيد إجراء تغيير الحالة (P0.17) — لا كتابة إلا بضغطٍ صريح */}
                     {m.confirmation && (

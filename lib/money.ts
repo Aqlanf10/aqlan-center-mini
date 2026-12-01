@@ -514,14 +514,10 @@ export function toCurrencyPaymentLikes(
  * بسطره الموسوم — لا رقم واحد يمزجها.
  */
 export function balancesText(balances: Record<Currency, Balance>): string {
-  const active = CURRENCIES.filter((currency) => {
-    const bucket = balances[currency];
-    return bucket.billedMinor !== 0 || bucket.collectedMinor !== 0
-      || bucket.openingMinor !== 0 || bucket.dueMinor !== 0;
-  });
-  if (active.length === 0) return "الحساب مسدّد";
-  if (active.length === 1) return balanceText(balances[active[0]], active[0]);
-  return active.map((currency) => {
+  const nonZero = CURRENCIES.filter((currency) => balances[currency].dueMinor !== 0);
+  if (nonZero.length === 0) return "الحساب مسدّد";
+  if (nonZero.length === 1) return balanceText(balances[nonZero[0]], nonZero[0]);
+  return nonZero.map((currency) => {
     const bucket = balances[currency];
     return `${CURRENCY_LABEL[currency]}: ${balanceText(bucket, currency)}`;
   }).join(" · ");

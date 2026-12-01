@@ -11,23 +11,16 @@
  * 5. التقارير والشهادات الطبية الرسمية (draft_medical_report_form)
  */
 
-import { getPatient, searchPatients, getSettings } from "../db";
+import { getPatient } from "../db";
 import { CONSENT_TEMPLATES, getConsentTemplate, type ConsentTemplate } from "../consent-templates";
 import { buildInstallmentPlanAgreement, STANDARD_PLAN_TERMS, type Installment } from "../plans";
 import { parseMedicalAlerts } from "../patient";
-import { formatMoney, type Currency, isCurrency } from "../money";
+import { formatMoney, type Currency } from "../money";
 import { toWhatsAppNumber } from "../reminders";
+import { resolvePatientForTool } from "./authorization";
 import type { AiToolContext, ToolExecutionResult, KpiCard, ActionButton, StructuredTable } from "./types";
 
 // ─── 1. صياغة وتعبئة إقرار الموافقة الطبية المستنيرة ─────────────────────────
-
-
-/** مجال بحث المرضى: الطبيب بلا منحٍ عامة يبحث في مرضاه فقط (P0.2). */
-function doctorScopeIdFor(context: AiToolContext): number | null {
-  if (context.role !== "doctor" && context.userRole !== "doctor") return null;
-  if (context.canViewAllPatients || context.permissions?.canViewAllPatients) return null;
-  return context.doctorPartyId ?? null;
-}
 
 export async function draftConsentFormAction(
   params: {
@@ -46,19 +39,22 @@ export async function draftConsentFormAction(
   let medicalAlert: string | null = null;
 
   if (context.isDbConnected && (patientId || params.patientName || context.currentPatientName)) {
-    let p = null;
-    if (patientId) {
-      p = await getPatient(patientId);
-    } else {
-      const q = params.patientName || context.currentPatientName || "";
-      const matches = await searchPatients(q.trim(), 1, doctorScopeIdFor(context));
-      if (matches[0]) p = await getPatient(matches[0].id);
+    const q = params.patientName || context.currentPatientName || "";
+    const resolution = await resolvePatientForTool({ patientId, patientName: q }, context);
+    if (resolution.kind === "denied") {
+      return { success: false, textSummary: "🔒 **تنبيه أمني:** ليس لديك صلاحية للوصول إلى ملف هذا المريض." };
     }
-    if (p) {
-      patientName = p.fullName;
-      patientPhone = p.phone;
-      patientId = p.id;
-      medicalAlert = p.medicalAlert;
+    if (resolution.kind === "disambiguation") {
+      return { success: false, textSummary: resolution.message };
+    }
+    if (resolution.kind === "pinned") {
+      const p = await getPatient(resolution.patientId);
+      if (p) {
+        patientName = p.fullName;
+        patientPhone = p.phone;
+        patientId = p.id;
+        medicalAlert = p.medicalAlert;
+      }
     }
   }
 
@@ -168,18 +164,21 @@ export async function draftTreatmentPlanFormAction(
   let patientId = params.patientId;
 
   if (context.isDbConnected && (patientId || params.patientName || context.currentPatientName)) {
-    let p = null;
-    if (patientId) {
-      p = await getPatient(patientId);
-    } else {
-      const q = params.patientName || context.currentPatientName || "";
-      const matches = await searchPatients(q.trim(), 1, doctorScopeIdFor(context));
-      if (matches[0]) p = await getPatient(matches[0].id);
+    const q = params.patientName || context.currentPatientName || "";
+    const resolution = await resolvePatientForTool({ patientId, patientName: q }, context);
+    if (resolution.kind === "denied") {
+      return { success: false, textSummary: "🔒 **تنبيه أمني:** ليس لديك صلاحية للوصول إلى ملف هذا المريض." };
     }
-    if (p) {
-      patientName = p.fullName;
-      patientPhone = p.phone;
-      patientId = p.id;
+    if (resolution.kind === "disambiguation") {
+      return { success: false, textSummary: resolution.message };
+    }
+    if (resolution.kind === "pinned") {
+      const p = await getPatient(resolution.patientId);
+      if (p) {
+        patientName = p.fullName;
+        patientPhone = p.phone;
+        patientId = p.id;
+      }
     }
   }
 
@@ -391,17 +390,20 @@ export async function draftLabOrderFormAction(
   let patientId = params.patientId;
 
   if (context.isDbConnected && (patientId || params.patientName || context.currentPatientName)) {
-    let p = null;
-    if (patientId) {
-      p = await getPatient(patientId);
-    } else {
-      const q = params.patientName || context.currentPatientName || "";
-      const matches = await searchPatients(q.trim(), 1, doctorScopeIdFor(context));
-      if (matches[0]) p = await getPatient(matches[0].id);
+    const q = params.patientName || context.currentPatientName || "";
+    const resolution = await resolvePatientForTool({ patientId, patientName: q }, context);
+    if (resolution.kind === "denied") {
+      return { success: false, textSummary: "🔒 **تنبيه أمني:** ليس لديك صلاحية للوصول إلى ملف هذا المريض." };
     }
-    if (p) {
-      patientName = p.fullName;
-      patientId = p.id;
+    if (resolution.kind === "disambiguation") {
+      return { success: false, textSummary: resolution.message };
+    }
+    if (resolution.kind === "pinned") {
+      const p = await getPatient(resolution.patientId);
+      if (p) {
+        patientName = p.fullName;
+        patientId = p.id;
+      }
     }
   }
 
@@ -546,18 +548,21 @@ export async function draftMedicalReportFormAction(
   let patientId = params.patientId;
 
   if (context.isDbConnected && (patientId || params.patientName || context.currentPatientName)) {
-    let p = null;
-    if (patientId) {
-      p = await getPatient(patientId);
-    } else {
-      const q = params.patientName || context.currentPatientName || "";
-      const matches = await searchPatients(q.trim(), 1, doctorScopeIdFor(context));
-      if (matches[0]) p = await getPatient(matches[0].id);
+    const q = params.patientName || context.currentPatientName || "";
+    const resolution = await resolvePatientForTool({ patientId, patientName: q }, context);
+    if (resolution.kind === "denied") {
+      return { success: false, textSummary: "🔒 **تنبيه أمني:** ليس لديك صلاحية للوصول إلى ملف هذا المريض." };
     }
-    if (p) {
-      patientName = p.fullName;
-      patientPhone = p.phone;
-      patientId = p.id;
+    if (resolution.kind === "disambiguation") {
+      return { success: false, textSummary: resolution.message };
+    }
+    if (resolution.kind === "pinned") {
+      const p = await getPatient(resolution.patientId);
+      if (p) {
+        patientName = p.fullName;
+        patientPhone = p.phone;
+        patientId = p.id;
+      }
     }
   }
 

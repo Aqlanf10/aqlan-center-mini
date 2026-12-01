@@ -1,4 +1,14 @@
-import { describe, it, expect } from "vitest";
+import { beforeEach, describe, it, expect, vi } from "vitest";
+const financeMocks = vi.hoisted(() => ({ user: vi.fn(), report: vi.fn() }));
+vi.mock("../lib/db", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../lib/db")>(),
+  findUserByUsername: financeMocks.user,
+}));
+vi.mock("../lib/reports", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../lib/reports")>(),
+  dbTodayISO: async () => "2026-09-07",
+  buildReport: financeMocks.report,
+}));
 import { executeAiTool, aiToolRegistry } from "../lib/ai-tools/registry";
 import { AiToolContext } from "../lib/ai-tools/types";
 import { systemFeatureRegistry, SystemFeature } from "../lib/ai-tools/system-feature-registry";
@@ -8,6 +18,7 @@ describe("Aqlan AI Assistant - Tool Registry & Execution", () => {
     role: "admin",
     userRole: "admin",
     userId: 1,
+    username: "synthetic-admin",
     userName: "د. عقلان الكامل",
     canViewClinicFinance: true,
     isDbConnected: false,
@@ -18,6 +29,7 @@ describe("Aqlan AI Assistant - Tool Registry & Execution", () => {
     role: "doctor",
     userRole: "doctor",
     userId: 2,
+    username: "synthetic-doctor",
     doctorPartyId: 2,
     userName: "د. أحمد",
     canViewClinicFinance: false,
@@ -34,6 +46,18 @@ describe("Aqlan AI Assistant - Tool Registry & Execution", () => {
     isDbConnected: false,
     clinicName: "مركز عقلان",
   };
+
+  beforeEach(() => {
+    vi.resetAllMocks();
+    financeMocks.user.mockImplementation(async (username: string) => username === "synthetic-admin"
+      ? { id: 1, role: "admin", isActive: true }
+      : { id: 2, role: "doctor", isActive: true, partyId: 2, permissions: { canViewOwnCommissions: true } });
+    financeMocks.report.mockResolvedValue({
+      report: "doctor", title: "Synthetic report", periodLabel: "Synthetic period",
+      from: "2026-09-01", to: "2026-09-07", baseCurrency: "YER", filtersLabel: "",
+      kpis: [], columns: [], rows: [{ doctorId: 2, currency: "YER", duesMinor: 240 }],
+    });
+  });
 
   it("contains all required clinic tools in registry", () => {
     const requiredTools = [
@@ -75,14 +99,17 @@ describe("Aqlan AI Assistant - Tool Registry & Execution", () => {
     });
 
     it("allows admin to execute financial tools", async () => {
-      const res = await executeAiTool("get_today_collections", {}, adminContext);
+      const res = await executeAiTool("get_today_collections", {}, { ...adminContext, isDbConnected: true });
       expect(res.success).toBe(true);
+      expect(financeMocks.report).toHaveBeenCalledWith("collections", expect.any(Object));
       expect(res.data).toBeDefined();
     });
 
     it("allows doctor to view their own commission report", async () => {
-      const res = await executeAiTool("get_doctor_commission", { doctorId: 2 }, doctorContext);
+      const res = await executeAiTool("get_doctor_commission", { doctorId: 2 }, { ...doctorContext, isDbConnected: true });
       expect(res.success).toBe(true);
+      expect(financeMocks.report).toHaveBeenCalledWith("doctor", expect.objectContaining({ doctorId: 2 }));
+      expect(res.data.rows).toEqual([{ currency: "YER", duesMinor: 240 }]);
     });
 
     it("blocks doctor from viewing another doctor's commission", async () => {
@@ -93,17 +120,34 @@ describe("Aqlan AI Assistant - Tool Registry & Execution", () => {
   });
 
   describe("Offline & CI Safety (Graceful fallback when DB is disconnected)", () => {
-    it("returns friendly offline notice for patient search without throwing unhandled exceptions", async () => {
-      const res = await executeAiTool("search_patient", { term: "محمد" }, adminContext);
-      expect(res.success).toBe(true);
+    it("returns a failed, data-free offline notice for patient search without throwing", async () => {
+      const term = "Synthetic private patient";
+      const res = await executeAiTool("search_patient", { term }, adminContext);
+      expect(res.success).toBe(false);
       expect(res.message).toContain("غير متصلة");
-      expect(res.warnings?.length).toBeGreaterThan(0);
+      expect(res.data).toBeUndefined();
+      expect(res.cards).toBeUndefined();
+      expect(res.actions).toBeUndefined();
+      expect(res.patientIdAccessed).toBeUndefined();
+      expect(JSON.stringify(res)).not.toContain(term);
     });
 
     it("returns friendly offline notice for appointments", async () => {
       const res = await executeAiTool("get_today_appointments", {}, adminContext);
-      expect(res.success).toBe(true);
+      expect(res.success).toBe(false);
       expect(res.message).toContain("غير متصلة");
+      expect(res.data).toBeUndefined();
+      expect(res.cards).toBeUndefined();
+    });
+
+    it("does not claim successful live statistics when the database is offline", async () => {
+      const res = await executeAiTool("get_clinic_statistics", {}, adminContext);
+      expect(res.success).toBe(false);
+      expect(res.message).toContain("غير متصلة");
+      expect(res.data).toBeUndefined();
+      expect(res.cards).toBeUndefined();
+      expect(res.actions).toBeUndefined();
+      expect(financeMocks.user).not.toHaveBeenCalled();
     });
 
     it("returns friendly offline notice for inventory", async () => {
@@ -114,8 +158,10 @@ describe("Aqlan AI Assistant - Tool Registry & Execution", () => {
 
     it("returns friendly offline notice for lab cases", async () => {
       const res = await executeAiTool("get_lab_cases", {}, adminContext);
-      expect(res.success).toBe(true);
+      expect(res.success).toBe(false);
       expect(res.message).toContain("غير متصلة");
+      expect(res.data).toBeUndefined();
+      expect(res.cards).toBeUndefined();
     });
   });
 

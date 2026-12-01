@@ -63,6 +63,26 @@ describe("login reference UI preserves auth boundaries", () => {
     expect(h.replace).toHaveBeenCalledWith("/");
     expect(storage.size).toBe(0);
   });
+  it("projects staff permissions from login payload so reception AI access works immediately without reload", async () => {
+    fetchMock.mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        username: "reception1",
+        displayName: "استقبال تجريبي",
+        role: "reception",
+        permissions: { canUseAiChat: true, canCollectPayments: true },
+        token: "not-for-js",
+      }),
+    });
+    await submit();
+    expect(h.session).toHaveBeenCalledWith({
+      username: "reception1",
+      displayName: "استقبال تجريبي",
+      role: "reception",
+      permissions: { canUseAiChat: true, canCollectPayments: true },
+    });
+    expect(h.replace).toHaveBeenCalledWith("/");
+  });
   it("saves only username after explicit opt-in and successful login", async () => {
     (checkbox().props.onChange as (e:unknown)=>void)({ target: { checked: true } });
     fetchMock.mockResolvedValue({ ok: true, json: async () => ({ username: "doctor", role: "doctor" }) });

@@ -38,6 +38,7 @@ const idFrom = async (context: { params: Promise<{ id: string }> }) => {
 export async function POST(request: Request, context: { params: Promise<{ id: string }> }) {
   const session = await requireSession();
   if (!session) return denied();
+  if (session.role !== "admin" && session.role !== "doctor") return forbidden();
 
   const id = await idFrom(context);
   if (!id) return NextResponse.json({ message: "رقم التحليل غير صالح." }, { status: 400 });
@@ -62,6 +63,13 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     return NextResponse.json({ message: "التحليل غير موجود أو مرفوض." }, { status: 404 });
   }
   if (!(await canAccessPatient(session, study.analysis.patientId, "canViewXrays"))) {
+    return forbidden();
+  }
+
+  // View-only doctors may request suggestions, but saving is a clinical write.
+  const requestsWrite = (body.action === "suggest-landmarks" && body.save) ||
+    (body.action === "generate-diagnosis" && body.saveToDiagnosis);
+  if (requestsWrite && !(await canAccessPatient(session, study.analysis.patientId, "canUploadXrays"))) {
     return forbidden();
   }
 

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { authorizeToolPolicy, resolveToolPolicy } from "../lib/ai-tools/policy";
 import { detectPromptInjection, processAssistantQuery } from "../lib/assistant-engine";
 import { executeAiTool } from "../lib/ai-tools/registry";
 import type { AiToolContext } from "../lib/ai-tools/types";
@@ -88,9 +89,11 @@ describe("أمن المساعد الذكي وحوكمة الصلاحيات (AI S
         isDbConnected: false,
       };
 
+      expect(authorizeToolPolicy(resolveToolPolicy("get_today_collections")!, adminContext).allowed).toBe(true);
       const res = await executeAiTool("get_today_collections", {}, adminContext);
-      expect(res.success).toBe(true);
-      expect(res.textSummary).toContain("تقرير");
+      expect(res.success).toBe(false);
+      expect(res.data).toBeUndefined();
+      expect(res.cards).toBeUndefined();
     });
   });
 });
