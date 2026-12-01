@@ -37,21 +37,24 @@ const patientIdFrom = async (context: { params: Promise<{ id: string }> }) => {
   return Number.isInteger(value) && value > 0 ? value : null;
 };
 
+// Clinical metadata is session-scoped; never allow shared or browser cache reuse.
+const DOCUMENT_LIST_NO_STORE = { "Cache-Control": "private, no-store" };
+
 export async function GET(_request: Request, context: { params: Promise<{ id: string }> }) {
   const session = await requireSession();
-  if (!session) return denied();
+  if (!session) return NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401, headers: DOCUMENT_LIST_NO_STORE });
   if (session.role === "reception") return NextResponse.json(
     { message: "يمكن للاستقبال رفع المستندات الخارجية فقط." },
-    { status: 403, headers: { "Cache-Control": "private, no-store" } },
+    { status: 403, headers: DOCUMENT_LIST_NO_STORE },
   );
 
   const patientId = await patientIdFrom(context);
-  if (!patientId) return NextResponse.json({ message: "رقم الملف غير صالح." }, { status: 400 });
+  if (!patientId) return NextResponse.json({ message: "رقم الملف غير صالح." }, { status: 400, headers: DOCUMENT_LIST_NO_STORE });
 
   /* صلاحيات الوكيل المساعد + عزل V2: الطبيب بلا صلاحية الأشعة ممنوع، ومن يملكها
      لا يرى إلا أشعة مرضاه — الفحص في الخادم لا في الشاشة. */
   if (!(await canAccessPatient(session, patientId, "canViewXrays"))) {
-    return NextResponse.json({ message: "غير مصرّح لك بالوصول إلى مستندات هذا المريض." }, { status: 403 });
+    return NextResponse.json({ message: "غير مصرّح لك بالوصول إلى مستندات هذا المريض." }, { status: 403, headers: DOCUMENT_LIST_NO_STORE });
   }
 
   try {
@@ -61,9 +64,9 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
       // الشاشة تحتاج أن تعرف قبل أن يختار المستخدم ملفًّا — لا بعد أن يرفعه فيفشل.
       storageReady: storage.ready,
       storageMessage: storage.ready ? null : storage.message,
-    });
+    }, { headers: DOCUMENT_LIST_NO_STORE });
   } catch {
-    return NextResponse.json({ message: "تعذّر تحميل المستندات." }, { status: 500 });
+    return NextResponse.json({ message: "تعذّر تحميل المستندات." }, { status: 500, headers: DOCUMENT_LIST_NO_STORE });
   }
 }
 
