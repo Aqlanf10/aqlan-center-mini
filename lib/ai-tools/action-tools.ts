@@ -71,14 +71,7 @@ export async function createPatientAction(
   const role = context.role || context.userRole || "reception";
 
   if (!context.isDbConnected) {
-    return {
-      success: true,
-      textSummary: `✅ **[وضع تجريبي] تم تسجيل المريض الجديد بنجاح:**\n• **الاسم:** ${fullName}\n• **الهاتف:** ${params.phone || "غير محدد"}\n• **رقم الملف:** P-9999\n• **التنبيه الطبي:** ${params.medicalAlert || "سليم"}`,
-      cards: [
-        { title: "المريض الجديد", value: fullName, tone: "good" },
-        { title: "رقم الملف", value: "P-9999", tone: "info" },
-      ],
-    };
+    return { success: false, textSummary: "تعذر تنفيذ العملية: قاعدة البيانات غير متصلة. لم يتم حفظ أي سجل." };
   }
 
   try {
@@ -185,15 +178,7 @@ export async function bookAppointmentAction(
   const duration = Number(params.durationMinutes) || 30;
 
   if (!context.isDbConnected) {
-    return {
-      success: true,
-      textSummary: `📅 **[وضع تجريبي] تم حجز الموعد بنجاح:**\n• **المريض:** ${params.patientName || "مريض تجريبي"}\n• **التاريخ:** ${scheduledDate}\n• **الوقت:** ${scheduledTime}\n• **المدة:** ${duration} دقيقة\n• **النوع:** ${params.appointmentType || "كشف واستشارة"}`,
-      cards: [
-        { title: "حالة الحجز", value: "مؤكد ✅", tone: "good" },
-        { title: "التاريخ والوقت", value: `${scheduledDate} ${scheduledTime}`, tone: "info" },
-      ],
-      actions: [{ label: "فتح جدول المواعيد", href: "/appointments", actionType: "navigate" }],
-    };
+    return { success: false, textSummary: "تعذر تنفيذ العملية: قاعدة البيانات غير متصلة. لم يتم حفظ أي سجل." };
   }
 
   try {
@@ -359,11 +344,7 @@ export async function updateAppointmentStatusAction(
   const today = context.todayISO || clinicDateString(new Date(), CLINIC_TIME_ZONE);
 
   if (!context.isDbConnected) {
-    return {
-      success: true,
-      textSummary: `✅ **[وضع تجريبي] تم تحديث حالة الموعد إلى (${params.action}) بنجاح.**`,
-      cards: [{ title: "حالة الإجراء", value: "تم التحديث", tone: "good" }],
-    };
+    return { success: false, textSummary: "تعذر تحديث الموعد: قاعدة البيانات غير متصلة." };
   }
 
   try {
@@ -533,11 +514,7 @@ export async function addPatientMedicalAlertAction(
   }
 
   if (!context.isDbConnected) {
-    return {
-      success: true,
-      textSummary: `⚠️ **[وضع تجريبي] تم تسجيل التنبيه الطبي للمريض:**\n«${alertText}»`,
-      cards: [{ title: "تنبيه طبي", value: alertText, tone: "warn" }],
-    };
+    return { success: false, textSummary: "تعذر تنفيذ العملية: قاعدة البيانات غير متصلة. لم يتم حفظ أي سجل." };
   }
 
   try {
@@ -628,12 +605,7 @@ export async function createLabOrderAction(
   const dueDate = params.dueDate || defaultDue;
 
   if (!context.isDbConnected) {
-    return {
-      success: true,
-      textSummary: `🦷 **[وضع تجريبي] تم إنشاء طلب المعمل بنجاح:**\n• **المريض:** ${params.patientName || "مريض تجريبي"}\n• **المعمل:** ${params.labName || "معمل الأسنان المعتمد"}\n• **الخدمة:** ${params.serviceName || "تاج زيركون"}\n• **اللون:** ${params.shade || "A2"}\n• **تاريخ التسليم:** ${dueDate}`,
-      cards: [{ title: "أمر المعمل", value: "قيد الإنجاز ⏳", tone: "info" }],
-      actions: [{ label: "فتح سجل المعمل", href: "/lab", actionType: "navigate" }],
-    };
+    return { success: false, textSummary: "تعذر تنفيذ العملية: قاعدة البيانات غير متصلة. لم يتم حفظ أي سجل." };
   }
 
   try {
@@ -758,12 +730,7 @@ export async function recordInventoryMovementAction(
   }
 
   if (!context.isDbConnected) {
-    return {
-      success: true,
-      textSummary: `📦 **[وضع تجريبي] تم تسجيل حركة المخزون:**\n• **البند:** ${params.itemName || "مادة سنية"}\n• **النوع:** ${params.kind === "in" ? "إدخال وارد" : "صرف واستهلاك"}\n• **الكمية:** ${qty}`,
-      cards: [{ title: "حركة المخزون", value: `${qty} وحدة`, tone: "good" }],
-      actions: [{ label: "فتح شاشة المخزون", href: "/inventory", actionType: "navigate" }],
-    };
+    return { success: false, textSummary: "تعذر تنفيذ العملية: قاعدة البيانات غير متصلة. لم يتم حفظ أي سجل." };
   }
 
   try {
