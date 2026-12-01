@@ -276,6 +276,39 @@ export function buildDblinkBridgeSql({ host, port, database, lineage, generation
     END;
     $body$;
 
+    CREATE OR REPLACE FUNCTION numbering_bridge.committed_consumed(requested_prefix text) RETURNS bigint
+    LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $body$
+    DECLARE
+      high bigint;
+      ambiguous boolean;
+      too_large boolean;
+      prefix_max bigint;
+    BEGIN
+      IF requested_prefix IS NULL OR requested_prefix COLLATE "C" !~ '^[A-Z]{1,6}$' THEN
+        RAISE EXCEPTION 'Invalid numbering series' USING ERRCODE = '22023';
+      END IF;
+      prefix_max := repeat('9', 19 - length(requested_prefix))::bigint;
+      WITH identifiers AS (
+        SELECT patient_number FROM public.patients
+        UNION ALL SELECT patient_number FROM public.patient_number_retirements
+      ), projected AS (
+        SELECT public.aqlan_managed_canonical_prefix(patient_number) AS series,
+               ltrim(regexp_replace(patient_number, '[^0-9]', '', 'g'), '0') AS digits,
+               patient_number
+        FROM identifiers
+      )
+      SELECT coalesce(max(CASE WHEN length(digits) BETWEEN 1 AND 18 THEN digits::bigint END), 0),
+        coalesce(bool_or(series IS NULL AND
+          (requested_prefix <> 'P' OR octet_length(patient_number) <> length(patient_number))), false),
+        coalesce(bool_or(length(digits) > 18 OR (series = requested_prefix AND length(digits) BETWEEN 1 AND 18 AND digits::bigint > prefix_max)), false)
+        INTO high, ambiguous, too_large
+        FROM projected WHERE series = requested_prefix OR series IS NULL;
+      IF ambiguous THEN RAISE EXCEPTION 'Unreconciled historical patient number' USING ERRCODE = '55000'; END IF;
+      IF too_large THEN RAISE EXCEPTION 'Historical number exceeds authority range' USING ERRCODE = '2200H'; END IF;
+      RETURN high;
+    END;
+    $body$;
+
     CREATE OR REPLACE FUNCTION numbering_bridge.reserve(requested_prefix text, last_consumed bigint, pending_next bigint)
       RETURNS TABLE(confirmed_prefix text, reserved_number bigint)
     LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $body$
@@ -283,6 +316,7 @@ export function buildDblinkBridgeSql({ host, port, database, lineage, generation
       local_prefix text;
       local_first bigint;
       prefix_max bigint;
+      effective_consumed bigint;
     BEGIN
       SELECT p.prefix, p.first_number INTO local_prefix, local_first
         FROM public.patient_numbering_policy p WHERE p.singleton;
@@ -290,12 +324,23 @@ export function buildDblinkBridgeSql({ host, port, database, lineage, generation
       IF local_prefix COLLATE "C" IS DISTINCT FROM requested_prefix THEN
         RAISE EXCEPTION 'Unexpected local numbering choice' USING ERRCODE = '55000';
       END IF;
+      IF last_consumed IS NULL OR last_consumed < 0 OR pending_next IS NULL OR pending_next <= last_consumed THEN
+        RAISE EXCEPTION 'Outside the reservation range' USING ERRCODE = '22003';
+      END IF;
       prefix_max := repeat('9', 19 - length(requested_prefix))::bigint;
+      -- For P, last_consumed includes non-transactional patient_number_seq bumps from
+      -- rejected 23514 attempts; pending_next is already strictly above last_consumed,
+      -- while authority history coverage validates actual committed/retired rows.
+      IF requested_prefix = 'P' THEN
+        effective_consumed := LEAST(last_consumed, numbering_bridge.committed_consumed('P'));
+      ELSE
+        effective_consumed := last_consumed;
+      END IF;
       SELECT r.p, r.n INTO STRICT confirmed_prefix, reserved_number
         FROM numbering_transport.call_ledger(
           format(
             'SELECT * FROM numbering_authority.reserve_patient_number(%L::text, %L::text, %L::text, %L::bigint, %L::bigint, %L::bigint) WHERE current_setting(''synchronous_commit'') = ''on''',
-            '${esc(lineage)}', '${esc(generation)}', requested_prefix, local_first, last_consumed, pending_next
+            '${esc(lineage)}', '${esc(generation)}', requested_prefix, local_first, effective_consumed, pending_next
           )
         ) AS r;
       IF confirmed_prefix IS NULL OR confirmed_prefix COLLATE "C" IS DISTINCT FROM requested_prefix
@@ -310,13 +355,15 @@ export function buildDblinkBridgeSql({ host, port, database, lineage, generation
     ALTER FUNCTION numbering_bridge.active_choice() OWNER TO recovery_numbering_bridge;
     ALTER FUNCTION numbering_bridge.next_available(text) OWNER TO recovery_numbering_bridge;
     ALTER FUNCTION numbering_bridge.select_prefix(text, bigint) OWNER TO recovery_numbering_bridge;
+    ALTER FUNCTION numbering_bridge.committed_consumed(text) OWNER TO recovery_numbering_bridge;
     ALTER FUNCTION numbering_bridge.reserve(text, bigint, bigint) OWNER TO recovery_numbering_bridge;
     REVOKE ALL ON ALL FUNCTIONS IN SCHEMA numbering_bridge FROM PUBLIC;
     GRANT USAGE ON SCHEMA numbering_bridge TO recovery_app;
     GRANT EXECUTE ON FUNCTION
       numbering_bridge.active_choice(),
       numbering_bridge.next_available(text),
-      numbering_bridge.select_prefix(text, bigint)
+      numbering_bridge.select_prefix(text, bigint),
+      numbering_bridge.committed_consumed(text)
     TO recovery_app;
   `;
 }
@@ -585,12 +632,26 @@ async function runInstallClinicBridge(flags) {
       const {
         rows: [coverage],
       } = await client.query(`
-        SELECT numbering_bridge.next_available('P') > numbering_bridge.local_consumed('P') AS covered
+        SELECT
+          numbering_bridge.next_available('P') > numbering_bridge.committed_consumed('P') AS p_rows_covered,
+          numbering_bridge.next_available(chosen.active_prefix) > numbering_bridge.committed_consumed(chosen.active_prefix)
+            AND (
+              chosen.active_prefix = 'P'
+              OR numbering_bridge.next_available(chosen.active_prefix) > numbering_bridge.local_consumed(chosen.active_prefix)
+            ) AS active_covered,
+          chosen.active_prefix AS active_prefix
+        FROM numbering_bridge.active_choice() chosen
       `);
-      if (!coverage?.covered) {
+      if (!coverage?.p_rows_covered) {
         throw Object.assign(new Error("السجل الدائم المستقل متأخر عن أعلى رقم صادر محليًا لبادئة P."), {
           code: "55000",
         });
+      }
+      if (!coverage?.active_covered) {
+        throw Object.assign(
+          new Error(`السجل الدائم المستقل متأخر عن أعلى رقم صادر محليًا للبادئة الفعالة (${coverage?.active_prefix ?? "?"}).`),
+          { code: "55000" },
+        );
       }
 
       await client.query("COMMIT");

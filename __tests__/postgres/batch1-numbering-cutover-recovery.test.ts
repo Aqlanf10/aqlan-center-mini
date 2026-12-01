@@ -17,6 +17,7 @@ import {
   configurePatientNumbering,
   inspectPatientNumberingReadiness,
   readPatientNumbering,
+  reconcilePatientNumberingPolicy,
 } from "../../lib/patient-numbering";
 import { prepareBackupSql } from "../../lib/restore/sql.mjs";
 import { introspectSchema, type SchemaContract } from "../../scripts/schema-introspect";
@@ -81,6 +82,7 @@ async function syncNonDblinkBridgeFromAuthority(
   authorityOperatorPool: Pool,
   lineage: string,
   expectedGeneration: string,
+  options: { verifyInstallCoverage?: boolean } = {},
 ) {
   const {
     rows: [summary],
@@ -247,6 +249,39 @@ async function syncNonDblinkBridgeFromAuthority(
     END;
     $body$;
 
+    CREATE OR REPLACE FUNCTION numbering_bridge.committed_consumed(requested_prefix text) RETURNS bigint
+    LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $body$
+    DECLARE
+      high bigint;
+      ambiguous boolean;
+      too_large boolean;
+      prefix_max bigint;
+    BEGIN
+      IF requested_prefix IS NULL OR requested_prefix COLLATE "C" !~ '^[A-Z]{1,6}$' THEN
+        RAISE EXCEPTION 'Invalid numbering series' USING ERRCODE = '22023';
+      END IF;
+      prefix_max := repeat('9', 19 - length(requested_prefix))::bigint;
+      WITH identifiers AS (
+        SELECT patient_number FROM public.patients
+        UNION ALL SELECT patient_number FROM public.patient_number_retirements
+      ), projected AS (
+        SELECT public.aqlan_managed_canonical_prefix(patient_number) AS series,
+               ltrim(regexp_replace(patient_number, '[^0-9]', '', 'g'), '0') AS digits,
+               patient_number
+        FROM identifiers
+      )
+      SELECT coalesce(max(CASE WHEN length(digits) BETWEEN 1 AND 18 THEN digits::bigint END), 0),
+        coalesce(bool_or(series IS NULL AND
+          (requested_prefix <> 'P' OR octet_length(patient_number) <> length(patient_number))), false),
+        coalesce(bool_or(length(digits) > 18 OR (series = requested_prefix AND length(digits) BETWEEN 1 AND 18 AND digits::bigint > prefix_max)), false)
+        INTO high, ambiguous, too_large
+        FROM projected WHERE series = requested_prefix OR series IS NULL;
+      IF ambiguous THEN RAISE EXCEPTION 'Unreconciled historical patient number' USING ERRCODE = '55000'; END IF;
+      IF too_large THEN RAISE EXCEPTION 'Historical number exceeds authority range' USING ERRCODE = '2200H'; END IF;
+      RETURN high;
+    END;
+    $body$;
+
     CREATE OR REPLACE FUNCTION numbering_bridge.reserve(requested_prefix text, last_consumed bigint, pending_next bigint)
       RETURNS TABLE(confirmed_prefix text, reserved_number bigint)
     LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $body$
@@ -257,12 +292,21 @@ async function syncNonDblinkBridgeFromAuthority(
       local_first bigint;
       avail bigint;
       prefix_max bigint;
+      effective_consumed bigint;
     BEGIN
       SELECT p.prefix, p.first_number INTO local_prefix, local_first
         FROM public.patient_numbering_policy p WHERE p.singleton;
       IF NOT FOUND THEN local_prefix := 'P'; local_first := 7000; END IF;
       IF local_prefix COLLATE "C" IS DISTINCT FROM requested_prefix THEN
         RAISE EXCEPTION 'Unexpected local numbering choice' USING ERRCODE = '55000';
+      END IF;
+      IF last_consumed IS NULL OR last_consumed < 0 OR pending_next IS NULL OR pending_next <= last_consumed THEN
+        RAISE EXCEPTION 'Outside the reservation range' USING ERRCODE = '22003';
+      END IF;
+      IF requested_prefix = 'P' THEN
+        effective_consumed := LEAST(last_consumed, numbering_bridge.committed_consumed('P'));
+      ELSE
+        effective_consumed := last_consumed;
       END IF;
       SELECT * INTO STRICT st FROM numbering_bridge.external_mirror_state WHERE singleton FOR UPDATE;
       IF st.admitted_generation IS DISTINCT FROM st.expected_generation THEN
@@ -272,7 +316,7 @@ async function syncNonDblinkBridgeFromAuthority(
         RAISE EXCEPTION 'Independent numbering choice differs' USING ERRCODE = '55000';
       END IF;
       SELECT * INTO STRICT wm FROM numbering_bridge.external_mirror_watermarks WHERE prefix = requested_prefix FOR UPDATE;
-      IF wm.reserved_through < last_consumed THEN
+      IF wm.reserved_through < effective_consumed THEN
         RAISE EXCEPTION 'Independent history does not cover local history' USING ERRCODE = '55000';
       END IF;
       prefix_max := repeat('9', 19 - length(requested_prefix))::bigint;
@@ -296,6 +340,7 @@ async function syncNonDblinkBridgeFromAuthority(
     ALTER FUNCTION numbering_bridge.active_choice() OWNER TO recovery_numbering_bridge;
     ALTER FUNCTION numbering_bridge.next_available(text) OWNER TO recovery_numbering_bridge;
     ALTER FUNCTION numbering_bridge.select_prefix(text, bigint) OWNER TO recovery_numbering_bridge;
+    ALTER FUNCTION numbering_bridge.committed_consumed(text) OWNER TO recovery_numbering_bridge;
     ALTER FUNCTION numbering_bridge.reserve(text, bigint, bigint) OWNER TO recovery_numbering_bridge;
     ALTER FUNCTION public.aqlan_next_patient_number() OWNER TO recovery_numbering_bridge;
     GRANT USAGE ON SCHEMA public TO recovery_numbering_bridge;
@@ -303,6 +348,31 @@ async function syncNonDblinkBridgeFromAuthority(
     GRANT SELECT ON public.patient_number_retirements, public.patient_numbering_policy TO recovery_numbering_bridge;
     GRANT SELECT, UPDATE ON SEQUENCE public.patient_number_seq TO recovery_numbering_bridge;
   `);
+
+  if (options.verifyInstallCoverage !== false) {
+    const {
+      rows: [coverage],
+    } = await clinicPool.query<{ p_rows_covered: boolean; active_covered: boolean }>(`
+      SELECT
+        numbering_bridge.next_available('P') > numbering_bridge.committed_consumed('P') AS p_rows_covered,
+        numbering_bridge.next_available(chosen.active_prefix) > numbering_bridge.committed_consumed(chosen.active_prefix)
+          AND (
+            chosen.active_prefix = 'P'
+            OR numbering_bridge.next_available(chosen.active_prefix) > numbering_bridge.local_consumed(chosen.active_prefix)
+          ) AS active_covered
+      FROM numbering_bridge.active_choice() chosen
+    `);
+    if (!coverage?.p_rows_covered) {
+      throw Object.assign(new Error("السجل الدائم المستقل متأخر عن أعلى رقم صادر محليًا لبادئة P."), {
+        code: "55000",
+      });
+    }
+    if (!coverage?.active_covered) {
+      throw Object.assign(new Error("السجل الدائم المستقل متأخر عن أعلى رقم صادر محليًا للبادئة الفعالة."), {
+        code: "55000",
+      });
+    }
+  }
 }
 
 describe("Batch 1 (#636) PostgreSQL Integration: Owner Authority, Independent Numbering Authority, Replay, Older-Backup Restore & 23514 Fence", () => {
@@ -875,7 +945,9 @@ describe("Batch 1 (#636) PostgreSQL Integration: Owner Authority, Independent Nu
         activeGeneration: targetGen,
       });
       if (!hasDblink) {
-        await syncNonDblinkBridgeFromAuthority(srcPool, numOpPool, lineage, sourceGen);
+        await syncNonDblinkBridgeFromAuthority(srcPool, numOpPool, lineage, sourceGen, {
+          verifyInstallCoverage: false,
+        });
       }
 
       // Old generation is immediately fenced (55000) and CANNOT issue BRW-07007!
@@ -926,6 +998,12 @@ describe("Batch 1 (#636) PostgreSQL Integration: Owner Authority, Independent Nu
         await dstPool.query(POLICY_RANGE_SQL);
         await dstPool.query(`BEGIN;\nSET CONSTRAINTS ALL DEFERRED;\n${prepareBackupSql(backupAt7004).dataSql}\nCOMMIT;`);
 
+        // Confirm the two rejected 23514 `nextval` attempts raised `patient_number_seq` to (7001, true)
+        // without creating any P-07000/P-07001 row — and `install-clinic-bridge` accepts it cleanly!
+        expect(
+          (await dstPool.query("SELECT last_value::text, is_called FROM public.patient_number_seq")).rows[0],
+        ).toEqual({ last_value: "7001", is_called: true });
+
         if (hasDblink) {
           await runNodeCliJson(NUMBERING_CLI, [
             "install-clinic-bridge",
@@ -960,8 +1038,58 @@ describe("Batch 1 (#636) PostgreSQL Integration: Owner Authority, Independent Nu
           note: null,
         });
         expect(afterRestore.patientNumber).toBe("BRW-07007");
+        if (!hasDblink) {
+          await numResPool.query(
+            "SELECT * FROM numbering_authority.reserve_patient_number($1, $2, 'BRW', 7000, 7004, 7007)",
+            [lineage, targetGen],
+          );
+        }
 
-        // Rollback CLI refuses rollback once custom BRW-* rows exist!
+        // Also prove switching back from `BRW` to `P` after `patient_number_seq` was bumped to (7001, true)
+        // reconciles cleanly and issues P-07002 with zero conflict!
+        const switchBackClient = await dstPool.connect();
+        try {
+          await switchBackClient.query("BEGIN TRANSACTION ISOLATION LEVEL READ COMMITTED");
+          await reconcilePatientNumberingPolicy(switchBackClient);
+          const switchedToP = await configurePatientNumbering(
+            switchBackClient,
+            { prefix: "P", firstNumber: "7002", requestId: randomUUID() },
+            { userId: drAqlan.id, username: drAqlan.username, role: "admin" },
+          );
+          expect(switchedToP).toEqual({ prefix: "P", nextNumber: "7002", perPrefix: true });
+          await switchBackClient.query("COMMIT");
+        } catch (err) {
+          await switchBackClient.query("ROLLBACK").catch(() => {});
+          throw err;
+        } finally {
+          switchBackClient.release();
+        }
+        if (!hasDblink) {
+          await numResPool.query("SELECT * FROM numbering_authority.select_prefix($1, $2, 'P', 7002)", [
+            lineage,
+            targetGen,
+          ]);
+        }
+
+        const resumedP = await db.createPatient({
+          fullName: "مريض العودة إلى البادئة P بعد ارتفاع العداد",
+          phone: "771117008",
+          altPhone: null,
+          gender: "female",
+          birthYear: 1994,
+          address: null,
+          medicalAlert: null,
+          note: null,
+        });
+        expect(resumedP.patientNumber).toBe("P-07002");
+        if (!hasDblink) {
+          await numResPool.query(
+            "SELECT * FROM numbering_authority.reserve_patient_number($1, $2, 'P', 7002, 45, 7002)",
+            [lineage, targetGen],
+          );
+        }
+
+        // Rollback CLI still refuses rollback because historical custom BRW-* rows exist!
         await expect(
           runNodeCliJson(NUMBERING_CLI, ["rollback-clinic-bridge", "--clinic-url", dstClinicUrl, "--json"]),
         ).rejects.toThrow();
@@ -1039,6 +1167,81 @@ describe("Batch 1 (#636) PostgreSQL Integration: Owner Authority, Independent Nu
         expect(pNext.patientNumber).toBe("P-07002");
       } finally {
         await rbPool.end();
+      }
+
+      // 11. Prove (a) unbacked `patient_number_seq` = (7000, true) is accepted when `next_available('P') = 7000`,
+      // while (b) an actual `P-07000` row in `patients` OR `patient_number_retirements` is strictly rejected (55000)!
+      const lagDbName = assertB1Identifier(`aqlan_b1_lag_${runSuffix}`);
+      const lagClinicUrl = buildDbUrl(target.testUrl, lagDbName);
+      const maintLag = new Client({ connectionString: target.maintenanceUrl.toString(), ssl: false });
+      await maintLag.connect();
+      try {
+        await maintLag.query(`CREATE DATABASE "${lagDbName}"`);
+        process.env.DATABASE_URL = lagClinicUrl;
+        await db.resetPoolForTesting();
+        await db.ensureSchema();
+
+        const lagPool = new Pool({ connectionString: lagClinicUrl, ssl: false, max: 2 });
+        try {
+          const lagLineage = `aqlan_b1_lag_lin_${runSuffix}`;
+          const lagGen = `aqlan_b1_lag_gen_${runSuffix}`;
+          // `reserved_through = 6999, selected_floor = 7000` => `next_available('P') = 7000`
+          await numOpPool.query("SELECT numbering_authority.enroll_lineage($1, $2, 6999, 7000, true)", [
+            lagLineage,
+            lagGen,
+          ]);
+
+          // (a) Simulate a rolled-back `nextval('patient_number_seq')` bumping sequence to (7000, true) with NO P-07000 row!
+          await lagPool.query("SELECT nextval('public.patient_number_seq')");
+          expect(
+            (await lagPool.query("SELECT last_value::text, is_called FROM public.patient_number_seq")).rows[0],
+          ).toEqual({ last_value: "7000", is_called: true });
+
+          const installLagBridge = async () => {
+            if (hasDblink) {
+              return runNodeCliJson(NUMBERING_CLI, [
+                "install-clinic-bridge",
+                "--clinic-url",
+                lagClinicUrl,
+                "--reserver-url",
+                numProvisioned.reserverUrl,
+                "--lineage",
+                lagLineage,
+                "--generation",
+                lagGen,
+                "--json",
+              ]);
+            }
+            return syncNonDblinkBridgeFromAuthority(lagPool, numOpPool, lagLineage, lagGen);
+          };
+
+          await installLagBridge();
+          await runNodeCliJson(NUMBERING_CLI, ["rollback-clinic-bridge", "--clinic-url", lagClinicUrl, "--json"]);
+
+          // (b1) Actual committed `P-07000` row in `public.patients` while `next_available('P') = 7000` MUST fail closed!
+          await lagPool.query(
+            "INSERT INTO public.patients (patient_number, full_name, phone) VALUES ('P-07000', 'مريض فعلي يسبق السلطة', '776667000')",
+          );
+          await expect(installLagBridge()).rejects.toThrow(/متأخر عن أعلى رقم صادر محليًا لبادئة P/);
+
+          // (b2) Retired `P-07000` row in `public.patient_number_retirements` while `next_available('P') = 7000` MUST also fail closed!
+          await lagPool.query("DELETE FROM public.patients WHERE patient_number = 'P-07000'");
+          await lagPool.query(
+            `CREATE TABLE IF NOT EXISTS public.patient_number_retirements (
+               patient_number text PRIMARY KEY,
+               patient_id integer,
+               retired_at timestamptz NOT NULL DEFAULT now()
+             );
+             INSERT INTO public.patient_number_retirements (patient_number) VALUES ('P-07000');`,
+          );
+          await expect(installLagBridge()).rejects.toThrow(/متأخر عن أعلى رقم صادر محليًا لبادئة P/);
+        } finally {
+          await lagPool.end();
+        }
+      } finally {
+        await db.resetPoolForTesting();
+        await maintLag.query(`DROP DATABASE IF EXISTS "${lagDbName}" WITH (FORCE)`).catch(() => {});
+        await maintLag.end();
       }
     } finally {
       await Promise.all([srcPool.end(), numOpPool.end(), numResPool.end()]);

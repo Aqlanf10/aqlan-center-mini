@@ -55,6 +55,8 @@ describe("numbering-authority PostgreSQL role & CLI contract", () => {
     expect(sql).toContain("CREATE OR REPLACE FUNCTION numbering_transport.call_ledger");
     expect(sql).toContain("REVOKE ALL ON FUNCTION numbering_transport.call_ledger(text) FROM PUBLIC, recovery_app;");
     expect(sql).toContain("GRANT EXECUTE ON FUNCTION numbering_transport.call_ledger(text) TO recovery_numbering_bridge;");
+    expect(sql).toContain("CREATE OR REPLACE FUNCTION numbering_bridge.committed_consumed(requested_prefix text)");
+    expect(sql).toContain("LEAST(last_consumed, numbering_bridge.committed_consumed('P'))");
   });
 
   it("accepts 2-character role flags (`ci` / `op`) past CLI validation and blocks non-loopback or production markers before I/O", () => {
