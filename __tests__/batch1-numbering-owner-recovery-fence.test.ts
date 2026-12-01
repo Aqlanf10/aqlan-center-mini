@@ -8,6 +8,7 @@ import {
   createSessionToken,
   hashPassword,
   sessionCredentialVersion,
+  sessionPermissionVersion,
 } from "../lib/auth";
 import { PATIENT_NUMBER_SQL } from "../lib/document-numbers";
 import {
@@ -381,6 +382,9 @@ describe("Batch 1 (#636) End-to-End Guarantees: Verified Owner, Unified Issuance
   let drAqlanOwner: { id: number; username: string; passwordHash: string };
   let receptionStaff: { id: number; username: string; passwordHash: string };
   let doctorStaff: { id: number; username: string; passwordHash: string };
+  let assistantStaff: { id: number; username: string; passwordHash: string };
+  let cashierStaff: { id: number; username: string; passwordHash: string; financeAccess: unknown };
+  let accountantStaff: { id: number; username: string; passwordHash: string; financeAccess: unknown };
 
   let historicalPatient: { id: number; patientNumber: string };
   let historicalInvoiceNumber = "";
@@ -388,7 +392,7 @@ describe("Batch 1 (#636) End-to-End Guarantees: Verified Owner, Unified Issuance
   let historicalVoucherNumber = "";
 
   function signSession(
-    account: { id: number; username: string; passwordHash: string },
+    account: { id: number; username: string; passwordHash: string; financeAccess?: unknown },
     role: string,
     partyId: number | null = null,
   ) {
@@ -399,6 +403,9 @@ describe("Batch 1 (#636) End-to-End Guarantees: Verified Owner, Unified Issuance
       partyId,
       expiresAt: Date.now() + 300_000,
       credentialVersion: sessionCredentialVersion(account.passwordHash),
+      ...(role === "cashier" || role === "accountant"
+        ? { permissionVersion: sessionPermissionVersion(role, account.financeAccess) }
+        : {}),
     });
   }
 
@@ -434,21 +441,55 @@ describe("Batch 1 (#636) End-to-End Guarantees: Verified Owner, Unified Issuance
       "INSERT INTO parties (name, kind) VALUES ('د. طبيب اصطناعي', 'doctor') RETURNING id",
     );
 
+    const allFinance = {
+      operateShift: true,
+      collectPayments: true,
+      createExpenses: true,
+      viewPatientLedger: true,
+      viewReports: true,
+      viewSuppliers: true,
+      viewCommissions: true,
+      viewReconciliation: true,
+    };
+
     // Deliberately make firstAdmin user #1 and drAqlanOwner user #2 so first-account / admin role never confers ownership!
     const { rows: users } = await pool.query<{ id: number; username: string; password_hash: string }>(
-      `INSERT INTO users (username, display_name, password_hash, role, party_id)
-       VALUES ('first.admin', 'المدير الأول', $1, 'admin', NULL),
-              ('dr.aqlan', 'د. عقلان الكامل', $2, 'admin', NULL),
-              ('desk.reception', 'موظف استقبال', $3, 'reception', NULL),
-              ('clinic.doctor', 'طبيب معالج', $4, 'doctor', $5)
+      `INSERT INTO users (username, display_name, password_hash, role, party_id, permissions)
+       VALUES ('first.admin', 'المدير الأول', $1, 'admin', NULL, NULL),
+              ('dr.aqlan', 'د. عقلان الكامل', $2, 'admin', NULL, NULL),
+              ('desk.reception', 'موظف استقبال', $3, 'reception', NULL, NULL),
+              ('clinic.doctor', 'طبيب معالج', $4, 'doctor', $5, NULL),
+              ('clinic.assistant', 'مساعد عيادة', $3, 'assistant', NULL, NULL),
+              ('desk.cashier', 'أمين صندوق', $3, 'cashier', NULL, $6),
+              ('desk.accountant', 'محاسب', $3, 'accountant', NULL, $6)
        RETURNING id, username, password_hash`,
-      [adminHash, ownerHash, recHash, docHash, doctorParty.id],
+      [
+        adminHash,
+        ownerHash,
+        recHash,
+        docHash,
+        doctorParty.id,
+        JSON.stringify({ financeAccess: allFinance, canUseAiChat: true }),
+      ],
     );
 
     firstAdmin = { id: users[0].id, username: users[0].username, passwordHash: users[0].password_hash };
     drAqlanOwner = { id: users[1].id, username: users[1].username, passwordHash: users[1].password_hash };
     receptionStaff = { id: users[2].id, username: users[2].username, passwordHash: users[2].password_hash };
     doctorStaff = { id: users[3].id, username: users[3].username, passwordHash: users[3].password_hash };
+    assistantStaff = { id: users[4].id, username: users[4].username, passwordHash: users[4].password_hash };
+    cashierStaff = {
+      id: users[5].id,
+      username: users[5].username,
+      passwordHash: users[5].password_hash,
+      financeAccess: allFinance,
+    };
+    accountantStaff = {
+      id: users[6].id,
+      username: users[6].username,
+      passwordHash: users[6].password_hash,
+      financeAccess: allFinance,
+    };
 
     // Seed historical patient P-00045 + historical invoice + payment receipt + expense voucher!
     const {
@@ -524,6 +565,63 @@ describe("Batch 1 (#636) End-to-End Guarantees: Verified Owner, Unified Issuance
         )
       ).status,
     ).toBe(401);
+
+    // 1b. Non-CLINICAL roles (reception, assistant, cashier, accountant) MUST receive 403 (never 503)
+    // with an Arabic message across GET/POST/PUT/PATCH even when owner_proof is unconfigured!
+    const arabicRe = /[؀-ۿ]/;
+    for (const [deniedStaff, deniedRole] of [
+      [receptionStaff, "reception"],
+      [assistantStaff, "assistant"],
+      [cashierStaff, "cashier"],
+      [accountantStaff, "accountant"],
+    ] as const) {
+      cookieJar.token = signSession(deniedStaff, deniedRole);
+      const getDenied = await getNumberingRoute();
+      expect({ role: deniedRole, method: "GET", status: getDenied.status }).toEqual({
+        role: deniedRole,
+        method: "GET",
+        status: 403,
+      });
+      expect(getDenied.headers.get("cache-control")).toBe("private, no-store");
+      const getDeniedBody = (await getDenied.json()) as {
+        locked?: boolean;
+        code?: string;
+        message?: string;
+      };
+      expect(getDeniedBody).toMatchObject({ locked: true, code: "forbidden" });
+      expect(typeof getDeniedBody.message === "string" && arabicRe.test(getDeniedBody.message)).toBe(true);
+
+      for (const [verb, handler] of [
+        ["POST", postNumberingRoute],
+        ["PUT", putNumberingRoute],
+        ["PATCH", patchNumberingRoute],
+      ] as const) {
+        const writeDenied = await handler(
+          new Request("http://localhost/api/settings/patient-numbering", {
+            method: verb,
+            headers: { "Content-Type": "application/json" },
+            body: "{}",
+          }),
+        );
+        expect({ role: deniedRole, method: verb, status: writeDenied.status }).toEqual({
+          role: deniedRole,
+          method: verb,
+          status: 403,
+        });
+        expect(writeDenied.headers.get("cache-control")).toBe("private, no-store");
+        const writeDeniedBody = (await writeDenied.json()) as {
+          locked?: boolean;
+          code?: string;
+          message?: string;
+        };
+        expect(writeDeniedBody).toMatchObject({ locked: true, code: "forbidden" });
+        expect(typeof writeDeniedBody.message === "string" && arabicRe.test(writeDeniedBody.message)).toBe(true);
+      }
+    }
+    const { rows: preOwnerBlockedAudits } = await db
+      .getPool()
+      .query("SELECT id FROM audit_log WHERE action = 'patient_numbering.activation_blocked'");
+    expect(preOwnerBlockedAudits).toEqual([]);
 
     // 2. Logged in as Dr. Aqlan while owner_proof is unconfigured -> 503 + lock reason recorded in audit_log!
     cookieJar.token = signSession(drAqlanOwner, "admin");

@@ -62,9 +62,18 @@ async function recordLockReasonAudit(
   }).catch(() => {});
 }
 
+const forbiddenRole = () =>
+  NextResponse.json(
+    { locked: true, code: "forbidden", message: "إعداد ترقيم الملفات متاح للمالك الموثّق فقط." },
+    { status: 403, headers: NO_STORE_HEADERS },
+  );
+
 export async function GET() {
   const session = await requireSession();
   if (!session) return unauthorized();
+  if (session.role !== "admin" && session.role !== "doctor") {
+    return forbiddenRole();
+  }
 
   const gate = await evaluatePatientNumberingOwnerGate(session);
   if (gate.kind === "unauthenticated") return unauthorized();
@@ -98,6 +107,9 @@ export async function GET() {
 async function mutatePatientNumbering(request: Request) {
   const session = await requireSession();
   if (!session) return unauthorized();
+  if (session.role !== "admin" && session.role !== "doctor") {
+    return forbiddenRole();
+  }
 
   const initialAccess = await loadPatientNumberingOwnerAccess(session);
   if (!initialAccess || !canPerformOwnerOperation(initialAccess, "settings.security.change")) {
@@ -155,6 +167,12 @@ async function mutatePatientNumbering(request: Request) {
     const snapshot = await withIsolation(getPool(), "READ COMMITTED", async (client) => {
       const current = await revalidateSessionInTransaction(session, client);
       if (!current) throw new UnauthenticatedNumberingError();
+      if (current.role !== "admin" && current.role !== "doctor") {
+        throw new ForbiddenOwnerNumberingError(
+          "forbidden",
+          "إعداد ترقيم الملفات متاح للمالك الموثّق فقط.",
+        );
+      }
       const txAccess = await loadPatientNumberingOwnerAccess(current, client);
       if (!txAccess || !canPerformOwnerOperation(txAccess, "settings.security.change")) {
         const txGate = await evaluatePatientNumberingOwnerGate(current, client);
