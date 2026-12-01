@@ -37,7 +37,7 @@ describe("AI Action Tools & Autonomous Bot Capabilities", () => {
     expect(findToolByNameOrAlias("whatsapp_reminder")?.name).toBe("generate_whatsapp_reminder");
   });
 
-  it("should validate and execute create_patient tool in mock mode", async () => {
+  it("should validate and confirm create_patient but refuse offline persistence", async () => {
     // خطأ عند عدم إرسال الاسم
     const failRes = await executeAiTool("create_patient", { fullName: "" }, mockContext);
     expect(failRes.success).toBe(false);
@@ -71,9 +71,14 @@ describe("AI Action Tools & Autonomous Bot Capabilities", () => {
       ...mockContext,
       confirmationToken: res.confirmation!.token,
     });
-    expect(confirmed.success).toBe(true);
-    expect(confirmed.textSummary).toContain("محمد أحمد الكامل");
-    expect(confirmed.cards?.length).toBeGreaterThan(0);
+    // A signed confirmation is not evidence of persistence when the database is offline.
+    expect(confirmed.success).toBe(false);
+    expect(confirmed.textSummary).toContain("لم يتم حفظ أي سجل");
+    expect(confirmed.textSummary).not.toContain("تم بنجاح");
+    expect(confirmed.cards ?? []).toHaveLength(0);
+    expect(confirmed.actions ?? []).toHaveLength(0);
+    expect(confirmed.data).toBeUndefined();
+    expect(confirmed.patientIdAccessed).toBeUndefined();
 
     // حماية إعادة التشغيل (Replay) قاعدةُ بيانات ذرّية — تُختبر بسجلها الخاص
     // في ai-confirmation-security.test.ts بمحاكاة claimToolConfirmation.
