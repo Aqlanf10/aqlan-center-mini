@@ -3421,25 +3421,28 @@ export async function findPatientsByExactPhone(
   const cleanRaw = normalizeVisibleDigits(rawTerm).trim();
   const cleanPhone = stripYemenPhonePrefix(normalizeVisibleDigits(normalizedPhone).replace(/\D/g, ""));
   if (!cleanPhone) return [];
+  const phoneVariants = cleanPhone.length >= 7
+    ? [cleanPhone, `0${cleanPhone}`, `967${cleanPhone}`, `00967${cleanPhone}`]
+    : [cleanPhone, cleanPhone, cleanPhone, cleanPhone];
   const scoped = typeof doctorPartyId === "number" && doctorPartyId > 0;
   const doctorFilter = scoped
-    ? ` AND ${DOCTOR_PATIENT_CONDITION.replaceAll(":doc", "$3")}`
+    ? ` AND ${DOCTOR_PATIENT_CONDITION.replaceAll(":doc", "$6")}`
     : "";
-  const phoneSql = (column: string) =>
-    `regexp_replace(regexp_replace(coalesce(${column}, ''), '[^0-9]', '', 'g'), '^(00967|967|0)([0-9]{7,})$', '\\2')`;
+  const phoneDigitsSql = (column: "phone" | "alt_phone" | "guardian_phone") =>
+    `regexp_replace(${column}, '\\D', '', 'g') IN ($2, $3, $4, $5)`;
   const { rows } = await getPool().query<PatientRow>(
     `SELECT id, patient_number, full_name, phone, medical_alert
        FROM patients
       WHERE (
               UPPER(BTRIM(patient_number)) = UPPER(BTRIM($1))
-           OR ${phoneSql("phone")} = $2
-           OR ${phoneSql("alt_phone")} = $2
-           OR ${phoneSql("guardian_phone")} = $2
+           OR ${phoneDigitsSql("phone")}
+           OR ${phoneDigitsSql("alt_phone")}
+           OR ${phoneDigitsSql("guardian_phone")}
             )
       ${doctorFilter}
       ORDER BY id ASC
       LIMIT 100`,
-    scoped ? [cleanRaw, cleanPhone, doctorPartyId] : [cleanRaw, cleanPhone],
+    scoped ? [cleanRaw, ...phoneVariants, doctorPartyId] : [cleanRaw, ...phoneVariants],
   );
   return rows.map((row) => ({
     id: row.id,
