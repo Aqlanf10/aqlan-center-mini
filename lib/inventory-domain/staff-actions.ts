@@ -24,7 +24,6 @@ export const inventoryOperationActions: readonly StaffAccessAction[] = [
   action("inventory.locations.create", "إنشاء موقع مخزون", "مخزن أو قيد النقل أو عهدة مرتبطة بطبيب نشط", procurement + "/setup", manager, ["inventory.references.view"]),
   action("inventory.approval-policy.manage", "تعديل حدود الاعتماد", "حد اعتماد مسبب أو هدف كمية للعهدة دون تفعيل اعتماد الطلب الذاتي", procurement + "/setup", manager, ["inventory.references.view"]),
   action("inventory.supplier-invoices.cancel", "إلغاء فاتورة مورد", "فاتورة محددة وفق أهلية عكس القيد وروابط المدفوعات", procurement + "/operations", manager, ["inventory.supplier-invoices.record"]),
-  action("finance.suppliers.view", "عرض موردي أوامر الشراء", "بيانات الموردين والمطابقة داخل لوحة المشتريات", procurement + "/operations", manager),
   action("inventory.requests.view", "عرض طلبات الشراء", "طلبات الحساب، وللمعتمد الطلبات المرسلة للمراجعة", procurement, clinic),
   action("inventory.requests.create", "تقديم طلب شراء وتعديله", "طلب باسم الحساب؛ تعديله داخل نطاق الطلبات المصرح بها", procurement, clinic, ["inventory.requests.view", "inventory.references.view"]),
   action("inventory.requests.approve", "اعتماد طلب شراء", "ضمن حدود الاعتماد وقاعدة الاستقلال وسبب الاستثناء حسب السياسة", procurement + "/review", manager, ["inventory.requests.view"]),

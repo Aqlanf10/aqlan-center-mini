@@ -1,3 +1,4 @@
+import { financeLeafRouteActions } from "./staff-access-finance-leaves";
 import { clinicalFullRouteActions } from "./staff-access-clinical-full";
 import { operationsRouteActions } from "./staff-access-operations";
 import { shiftAction } from "./staff-shift-policy";
@@ -86,7 +87,7 @@ export function staffRouteActions(pathname: string, method: string, query = new 
   const path = pathname.replace(/\/$/, "").replace(/\/\d+(?=\/|$)/g, "/[id]");
   const verb = method === "HEAD" ? "GET" : method;
   return [...new Set([
-    ...clinicalFullRouteActions(path, verb), ...operationsRouteActions(path, verb, query),
+    ...financeLeafRouteActions(path, verb), ...clinicalFullRouteActions(path, verb), ...operationsRouteActions(path, verb, query),
     ...existingRouteActions(path, verb, query),
   ])];
 }
