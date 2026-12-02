@@ -62,6 +62,12 @@ export async function POST(request: Request) {
       ? (source.permissions as Record<string, unknown>)
       : null;
   const requestsMistakenInvoiceGrant = rawPermissions?.canCancelMistakenInvoices === true;
+  if (rawPermissions && Object.hasOwn(rawPermissions, "financeAccess")) {
+    return NextResponse.json(
+      { message: "أنشئ الحساب أولًا، ثم اضبط الأذونات المالية من لوحة صلاحيات الموظفين." },
+      { status: 409, headers: { "Cache-Control": "private, no-store" } },
+    );
+  }
 
   if (
     (source.role === "admin" || requestsMistakenInvoiceGrant) &&

@@ -256,6 +256,15 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
       );
     }
 
+    const isFinanceStaff = (role: string) => role === "cashier" || role === "accountant";
+    if (patch.permissions && (isFinanceStaff(target.role) || isFinanceStaff(patch.role ?? target.role) ||
+      (rawPermissions && Object.hasOwn(rawPermissions, "financeAccess")))) {
+      return NextResponse.json(
+        { message: "عدّل أذونات أمين الصندوق أو المحاسب من لوحة الصلاحيات المخصصة. احفظ بيانات الحساب الأساسية دون الأذونات." },
+        { status: 409, headers: { "Cache-Control": "private, no-store" } },
+      );
+    }
+
     if (patch.permissions && rawPermissions) {
       const prevCanCancel = target.permissions?.canCancelMistakenInvoices === true;
       const explicitCanCancel =
@@ -317,6 +326,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
     const previous = patch.commissionConfig || patch.clearCommissionConfig ? target : null;
     const updated = await updateUser(id, {
       ...patch,
+      ...(patch.permissions ? { permissionWriteRole: target.role } : {}),
       ...(receptionPermissionsPrecondition ? { receptionPermissionsPrecondition } : {}),
     }, {
       actor: session.username,
@@ -324,6 +334,10 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
       reason: commissionReason,
     });
     if (!updated) return needsReceptionPrecondition ? permissionConflict()
+      : patch.permissions ? NextResponse.json(
+          { message: "تغيّر دور الحساب أثناء التعديل. حدّث الصفحة وراجع الأذونات قبل الحفظ." },
+          { status: 409, headers: { "Cache-Control": "private, no-store" } },
+        )
       : NextResponse.json({ message: "المستخدم غير موجود." }, { status: 404 });
 
     if (patch.permissions) {

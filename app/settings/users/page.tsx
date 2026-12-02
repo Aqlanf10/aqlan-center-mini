@@ -19,9 +19,10 @@ import {
 import { toInputAmount } from "@/lib/money";
 import { CommissionCategoryEditor } from "@/components/settings/CommissionCategoryEditor";
 import { useSessionActions } from "@/components/SessionProvider";
-import { financeAccessFor, type FinanceAccess } from "@/lib/finance-permissions";
 import { reviewStaffPermissionChanges } from "@/lib/staff-permission-review";
 import { linkedDoctorSpecialties } from "@/lib/clinician-specialty-display";
+
+const isFinanceStaff = (role: string) => role === "cashier" || role === "accountant";
 
 interface ClinicServiceItem {
   id: number;
@@ -397,7 +398,7 @@ export default function UsersAndDoctorsPage() {
     if (!editingUser || !owner || editorOwner.current !== owner) return;
     // Identity records explicit financial interaction, including entering the
     // same displayed number. Basic/permission changes retain the baseline.
-    const editsCommission = editForm.role === "doctor"
+    const editsCommission = !financeRoleTransition && editForm.role === "doctor"
       && editForm.commissionConfig !== editForm.commissionBaseline;
     if (editsCommission && editForm.legacyServiceRatesReadOnly) {
       setError("لا يمكن حفظ تعديل مالي لهذه القواعد القديمة بأمان. يمكنك حفظ البيانات الأساسية فقط.");
@@ -415,13 +416,11 @@ export default function UsersAndDoctorsPage() {
       patchBody.password = editForm.newPassword.trim();
     }
 
-    if (
+    if (!isFinanceStaff(editingUser.role) && !isFinanceStaff(editForm.role) && (
       editForm.role === "doctor" ||
       editForm.role === "reception" ||
-      editForm.role === "cashier" ||
-      editForm.role === "accountant" ||
       (editForm.role === "admin" && viewerIsOwner)
-    ) {
+    )) {
       patchBody.permissions = editForm.permissions;
       if (editingUser.role === "reception") patchBody.receptionPermissionRevision = editForm.receptionPermissionRevision;
     }
@@ -439,7 +438,9 @@ export default function UsersAndDoctorsPage() {
     );
 
     if (ok && editorOwner.current === owner) {
-      setSuccess(`تم تحديث بيانات وصلاحيات ${editForm.displayName} بنجاح.`);
+      setSuccess(patchBody.permissions
+        ? `تم تحديث بيانات وصلاحيات ${editForm.displayName} بنجاح.`
+        : `تم تحديث بيانات حساب ${editForm.displayName} بنجاح.`);
       closeEditor();
     }
   };
@@ -450,6 +451,8 @@ export default function UsersAndDoctorsPage() {
     editingUser.partyId != null;
 
   const roleIsChanging = editingUser !== null && editingUser.role !== editForm.role;
+  const financeRoleTransition = roleIsChanging && editingUser !== null &&
+    (isFinanceStaff(editingUser.role) || isFinanceStaff(editForm.role));
   const permissionChanges = editingUser && !roleIsChanging
     ? reviewStaffPermissionChanges(
         editForm.role,
@@ -1189,39 +1192,18 @@ export default function UsersAndDoctorsPage() {
               )}
 
               {/* Tab 2: Permissions Matrix */}
-              {activeEditorTab === "permissions" && (editForm.role === "cashier" || editForm.role === "accountant") && (
-                <div className="space-y-4">
-                  <div className="rounded-xl border border-blue-200 bg-blue-50 p-3 text-blue-900">
-                    صلاحيات مالية مستقلة لهذا المستخدم. تعديل السند أو حذفه أو عكس القبض يتطلب الرجوع إلى المدير. دور المحاسب للقراءة فقط.
-                  </div>
-                  {(editForm.role === "cashier" ? [
-                    ["operateShift", "فتح وإغلاق الوردية"],
-                    ["collectPayments", "القبض وإصدار السندات"],
-                    ["createExpenses", "تسجيل المصروفات المسموحة"],
-                    ["viewPatientLedger", "عرض رصيد المريض وكشفه"],
-                  ] : [
-                    ["viewPatientLedger", "عرض رصيد المريض وكشفه"],
-                    ["viewReports", "التقارير المالية"],
-                    ["viewSuppliers", "الموردون والمختبرات"],
-                    ["viewCommissions", "العمولات"],
-                    ["viewReconciliation", "المطابقة المالية"],
-                  ]).map(([rawKey, label]) => {
-                    const key = rawKey as keyof FinanceAccess;
-                    const access = financeAccessFor(editForm.role, editForm.permissions.financeAccess);
-                    return <label key={key} className="flex items-center justify-between rounded-xl border border-slate-200 p-3 font-bold">
-                      <span>{label}</span>
-                      <input type="checkbox" checked={access[key]} onChange={() => setEditForm((current) => ({
-                        ...current,
-                        permissions: { ...current.permissions, financeAccess: {
-                          ...financeAccessFor(current.role, current.permissions.financeAccess),
-                          [key]: !financeAccessFor(current.role, current.permissions.financeAccess)[key],
-                        } },
-                      }))} />
-                    </label>;
-                  })}
+              {financeRoleTransition && activeEditorTab !== "basic" && (
+                <p role="status" className="rounded-xl border border-blue-200 bg-blue-50 p-4 text-blue-900">
+                  احفظ الدور الجديد أولًا، ثم افتح الحساب من جديد لضبط الصلاحيات أو إعدادات العمولة.
+                </p>
+              )}
+              {activeEditorTab === "permissions" && !financeRoleTransition && isFinanceStaff(editForm.role) && (
+                <div className="space-y-3 rounded-xl border border-blue-200 bg-blue-50 p-4 text-blue-900">
+                  <p>تُحفظ بيانات الحساب من هنا، ويضبط المالك الموثّق أذونات أمين الصندوق والمحاسب من لوحة الصلاحيات. دور المحاسب للقراءة فقط.</p>
+                  {viewerIsOwner && <a href="/settings/staff-access" className="font-bold underline">افتح لوحة صلاحيات الموظفين</a>}
                 </div>
               )}
-              {activeEditorTab === "permissions" && editForm.role === "reception" && (
+              {activeEditorTab === "permissions" && !financeRoleTransition && editForm.role === "reception" && (
                 <div className="space-y-4">
                   <fieldset className="space-y-3 rounded-xl border border-slate-200 p-4">
                     <legend className="px-1 font-bold">صلاحيات موظف الاستقبال</legend>
@@ -1293,7 +1275,7 @@ export default function UsersAndDoctorsPage() {
                   </fieldset>
                 </div>
               )}
-              {activeEditorTab === "permissions" && editForm.role === "admin" && (
+              {activeEditorTab === "permissions" && !financeRoleTransition && editForm.role === "admin" && (
                 <div className="space-y-4">
                   <fieldset className="space-y-2 rounded-xl border border-rose-200 bg-rose-50/40 p-4">
                     <legend className="px-1 font-bold text-rose-900">
@@ -1339,7 +1321,7 @@ export default function UsersAndDoctorsPage() {
                   </fieldset>
                 </div>
               )}
-              {activeEditorTab === "permissions" && editForm.role === "doctor" && (
+              {activeEditorTab === "permissions" && !financeRoleTransition && editForm.role === "doctor" && (
                 <div className="space-y-4">
                   {/* Security Notice */}
                   <div className="rounded-xl border border-blue-200 bg-blue-50/70 p-3.5 text-blue-900 shadow-xs">
@@ -2622,7 +2604,7 @@ export default function UsersAndDoctorsPage() {
               )}
 
               {/* Tab 3: Commission & Rates Configuration */}
-              {activeEditorTab === "commission" && editForm.role === "doctor" && (
+              {activeEditorTab === "commission" && !financeRoleTransition && editForm.role === "doctor" && (
                 <div className="space-y-4">
                   <p className="rounded-xl bg-slate-50 p-3 text-xs leading-relaxed text-slate-600">
                     هذه مسودة إعداد متقدم، وقد تختلف عن سياسة العمولة السارية حاليًا. فتح المسودة أو حفظ البيانات الأساسية لا يغيّر العمولة. يسري التعديل المالي الصريح عند حفظه من وقت الحفظ وفق أساس الاستحقاق.

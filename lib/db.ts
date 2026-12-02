@@ -15794,6 +15794,7 @@ export async function updateUser(id: number, input: {
   /** (P0-1) إزالة الإعداد المتقدّم: يعود الطبيب إلى نسبة جهته — من الآن. */
   clearCommissionConfig?: boolean;
   receptionPermissionsPrecondition?: Pick<ReceptionAuthorityRow, "permissions" | "is_active">;
+  permissionWriteRole?: string;
 }, ctx: CommissionChangeContext = SYSTEM_COMMISSION_CONTEXT): Promise<StaffAccount | null> {
   await ensureSchema();
   const touchesCommission = input.commissionConfig !== undefined || input.clearCommissionConfig === true;
@@ -15824,7 +15825,7 @@ export async function updateUser(id: number, input: {
        commission_config = CASE WHEN $10::boolean THEN NULL ELSE COALESCE($9::text, commission_config) END
      WHERE id = $1 AND (NOT $11::boolean OR (
        role = 'reception' AND permissions IS NOT DISTINCT FROM $12::text AND is_active = $13::boolean
-     ))
+     )) AND ($14::text IS NULL OR role = $14::text)
      RETURNING id, username, display_name, role, is_active, created_at, party_id,
                specialty, branch, permissions, commission_config`,
     [
@@ -15836,6 +15837,7 @@ export async function updateUser(id: number, input: {
       input.receptionPermissionsPrecondition !== undefined,
       input.receptionPermissionsPrecondition?.permissions ?? null,
       input.receptionPermissionsPrecondition?.is_active ?? null,
+      input.permissionWriteRole ?? null,
     ],
     )).rows,
   );

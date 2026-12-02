@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { ROLE_LABEL, type Role } from "@/lib/roles";
 import { CLINIC_ZONE_FALLBACK } from "@/lib/clinicZone";
+import { StaffFinanceEditor } from "@/components/settings/staff-finance-editor";
 
 const permissionLabels = {
   canCollectPayments: "تحصيل مدفوعات المرضى",
@@ -28,6 +29,7 @@ export default function StaffAccessPage() {
   const [error, setError] = useState("");
   const [status, setStatus] = useState("");
   const [busy, setBusy] = useState(false);
+  const [financeNavigationBlocked, setFinanceNavigationBlocked] = useState(false);
   const [reload, setReload] = useState(0);
 
   useEffect(() => {
@@ -44,6 +46,7 @@ export default function StaffAccessPage() {
 
   const selected = staff?.find((person) => person.id === selectedId);
   const activeReceptionId = selected?.role === "reception" ? selected.id : null;
+  const activeFinance = selected?.role === "cashier" || selected?.role === "accountant" ? selected : null;
   useEffect(() => {
     if (activeReceptionId === null) return;
     const cancel = new AbortController();
@@ -62,7 +65,7 @@ export default function StaffAccessPage() {
 
   const changes = view && draft && view.id === activeReceptionId ? keys.filter((key) => view.grants[key] !== draft[key]) : [];
   function select(id: number | null) {
-    if (busy || auditLoading || changes.length) return;
+    if (busy || auditLoading || changes.length || financeNavigationBlocked) return;
     setSelectedId(id);
     setView(null);
     setAudit(null);
@@ -142,7 +145,7 @@ export default function StaffAccessPage() {
             <ul className="max-h-[26rem] space-y-1 overflow-y-auto">
               {staff.filter((person) => `${person.displayName} ${person.username}`.toLowerCase().includes(query.trim().toLowerCase())).map((person) => (
                 <li key={person.id}>
-                  <button type="button" aria-pressed={person.id === selectedId} disabled={busy || auditLoading || changes.length > 0} onClick={() => select(person.id)} className="w-full rounded-lg border border-slate-200 p-2 text-start text-sm aria-pressed:border-brand-blue aria-pressed:bg-blue-50 disabled:opacity-70">
+                  <button type="button" aria-pressed={person.id === selectedId} disabled={busy || auditLoading || changes.length > 0 || financeNavigationBlocked} onClick={() => select(person.id)} className="w-full rounded-lg border border-slate-200 p-2 text-start text-sm aria-pressed:border-brand-blue aria-pressed:bg-blue-50 disabled:opacity-70">
                     <span className="block font-bold">{person.displayName}</span><span className="text-xs text-slate-600">{ROLE_LABEL[person.role]}</span>
                   </button>
                 </li>
@@ -151,7 +154,8 @@ export default function StaffAccessPage() {
           </aside>
           <section className="space-y-4 rounded-2xl border border-slate-200 bg-white p-4">
             <h2 className="text-lg font-black text-navy-900">{selected?.displayName ?? "اختر موظفًا لمراجعة أذوناته"}</h2>
-            {selected && activeReceptionId === null && <p className="text-sm text-slate-600">أذونات هذا الدور ما زالت في محرر المستخدمين إلى أن تكتمل مطابقتها هنا.</p>}
+            {selected && activeReceptionId === null && !activeFinance && <p className="text-sm text-slate-600">أذونات هذا الدور ما زالت في محرر المستخدمين إلى أن تكتمل مطابقتها هنا.</p>}
+            {activeFinance && <StaffFinanceEditor key={activeFinance.id} staffId={activeFinance.id} role={activeFinance.role} displayName={activeFinance.displayName} onNavigationBlockedChange={setFinanceNavigationBlocked} />}
             {activeReceptionId !== null && !draft && !error && <p role="status" className="text-sm">جارٍ تحميل الأذونات…</p>}
             {view && draft && view.id === activeReceptionId && (
               <>
