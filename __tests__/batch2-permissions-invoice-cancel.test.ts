@@ -218,6 +218,9 @@ function jsonRequest(url: string, method: string, body?: unknown): Request {
   });
 }
 
+const receptionistRevision = async (id: number) => (await (await import("@/lib/db")).listUsers())
+  .find((account) => account.id === id)?.receptionPermissionRevision;
+
 describe("Batch 2 — Owner clinician link, protected owner account, and mistaken invoice cancellation", () => {
   const suffix = randomBytes(4).toString("hex");
   const clinicSlug = `aqlan-b2-${suffix}`;
@@ -822,8 +825,13 @@ describe("Batch 2 — Owner clinician link, protected owner account, and mistake
 
     // 2. Verified Owner grants canCancelMistakenInvoices to Receptionist from Settings
     await withSessionToken(ownerToken, async () => {
+      const revision = await receptionistRevision(receptionUserId);
+      const db = await import("@/lib/db");
+      const precondition = await db.readReceptionPermissionsPrecondition(receptionUserId, revision);
+      expect(precondition).not.toBeNull();
       const grantRes = await patchUser(
         jsonRequest(`http://127.0.0.1/api/users/${receptionUserId}`, "PATCH", {
+          receptionPermissionRevision: revision,
           permissions: {
             canCollectPayments: true,
             canPrintOwnReceipts: true,
@@ -833,6 +841,18 @@ describe("Batch 2 — Owner clinician link, protected owner account, and mistake
         { params: Promise.resolve({ id: String(receptionUserId) }) },
       );
       expect(grantRes.status).toBe(200);
+      const stale = await patchUser(
+        jsonRequest(`http://127.0.0.1/api/users/${receptionUserId}`, "PATCH", {
+          receptionPermissionRevision: revision,
+          permissions: { canCollectPayments: true, canPrintOwnReceipts: true, canCancelMistakenInvoices: false },
+        }),
+        { params: Promise.resolve({ id: String(receptionUserId) }) },
+      );
+      expect(stale.status).toBe(409);
+      expect(await db.updateUser(receptionUserId, {
+        permissions: { ...((await db.listUsers()).find((u) => u.id === receptionUserId)!.permissions!), canCancelMistakenInvoices: false },
+        receptionPermissionsPrecondition: precondition!,
+      })).toBeNull();
     });
 
     // 3. In the EXACT SAME Receptionist session (no re-login!):
@@ -936,6 +956,7 @@ describe("Batch 2 — Owner clinician link, protected owner account, and mistake
     await withSessionToken(ownerToken, async () => {
       const revokeRes = await patchUser(
         jsonRequest(`http://127.0.0.1/api/users/${receptionUserId}`, "PATCH", {
+          receptionPermissionRevision: await receptionistRevision(receptionUserId),
           permissions: {
             canCollectPayments: true,
             canPrintOwnReceipts: true,
@@ -993,6 +1014,7 @@ describe("Batch 2 — Owner clinician link, protected owner account, and mistake
     await withSessionToken(ownerToken, async () => {
       const res = await patchUser(
         jsonRequest(`http://127.0.0.1/api/users/${receptionUserId}`, "PATCH", {
+          receptionPermissionRevision: await receptionistRevision(receptionUserId),
           permissions: {
             canCollectPayments: true,
             canPrintOwnReceipts: true,

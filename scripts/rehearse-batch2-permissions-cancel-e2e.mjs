@@ -639,6 +639,44 @@ async function main() {
     assert((await api(deskCookie, `/api/invoices/${seeded.invMistaken1}`, "PATCH", { status: "cancelled", reason: "محاولة قبل المنح", confirmed: true })).status === 403, "Reception denied cancellation before grant");
     console.log("✓ 5/10 Reception sees patient balance (90,000 YER) while blocked (403) from clinic totals, clinical data, and ungranted cancellation");
 
+    // Focused central-panel acceptance: no payment is created. Empty input
+    // crosses the collection admission only while that employee has the grant.
+    const oldDesk = (await api(aqlanCookie, "/api/users")).json.find((user) => user.id === 3);
+    assert(typeof oldDesk?.receptionPermissionRevision === "string", "Legacy editor exposes current revision");
+    assert((await api(deskCookie, "/api/payments", "POST", {})).status === 400, "Same-session baseline crosses collection admission");
+    await aqlanPage.goto(`${baseUrl}/settings/staff-access`);
+    await aqlanPage.getByLabel("اختر الموظف").fill("desk.staff");
+    await aqlanPage.getByRole("button", { name: /desk|موظف الاستقبال/ }).first().click();
+    const deskCollect = aqlanPage.getByRole("checkbox", { name: "تحصيل مدفوعات المرضى" });
+    await deskCollect.waitFor({ state: "visible" });
+    assert(await deskCollect.isChecked(), "Central editor shows current collection grant");
+    const saveCentral = async (checked) => {
+      await deskCollect.setChecked(checked);
+      await aqlanPage.getByLabel("سبب التغيير").fill("تحقق اصطناعي من فصل الأذونات");
+      const [res] = await Promise.all([
+        aqlanPage.waitForResponse((r) => new URL(r.url()).pathname === "/api/staff-access/3" && r.request().method() === "PATCH"),
+        aqlanPage.getByRole("button", { name: "حفظ الأذونات" }).click(),
+      ]);
+      assert(res.status() === 200, "Central editor committed audited permission update");
+    };
+    await saveCentral(false);
+    assert((await api(deskCookie, "/api/payments", "POST", {})).status === 403, "Same open session denied after collection withdrawal");
+    assert(await aqlanPage.getByRole("checkbox", { name: "طباعة سندات القبض التي أصدرها الموظف" }).isChecked(), "Receipt printing remains unchanged");
+    assert((await api(aqlanCookie, "/api/users/3", "PATCH", {
+      receptionPermissionRevision: oldDesk.receptionPermissionRevision,
+      permissions: oldDesk.permissions,
+    })).status === 409, "Stale legacy editor cannot reverse newer withdrawal");
+    await saveCentral(true);
+    assert((await api(deskCookie, "/api/payments", "POST", {})).status === 400, "Same session regains collection admission");
+    await aqlanPage.getByRole("button", { name: "عرض سجل تغييرات الأذونات" }).click();
+    const centralAudit = aqlanPage.getByRole("list", { name: "سجل تغييرات الأذونات" });
+    await centralAudit.getByText("سحب: تحصيل مدفوعات المرضى", { exact: true }).waitFor({ state: "visible" });
+    await centralAudit.getByText("منح: تحصيل مدفوعات المرضى", { exact: true }).waitFor({ state: "visible" });
+    assert(!(await centralAudit.innerText()).includes("تحقق اصطناعي من فصل الأذونات"), "History shows grant changes without the reason text");
+    const deskAudit = await api(deskCookie, "/api/staff-access/3?view=audit");
+    assert(deskAudit.status === 403, "Reception cannot read the central change history");
+    console.log("✓ Central reception grant: preview, audited save, same-session revoke, stale editor refused, restore and scoped history");
+
     // Step 6: Owner grants «إلغاء فاتورة صادرة بالخطأ» to desk.staff from /settings/users UI
     await aqlanPage.goto(`${baseUrl}/settings/users`);
     const deskCard = aqlanPage.locator("div.rounded-2xl", { hasText: "@desk.staff" }).first();

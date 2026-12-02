@@ -20,6 +20,8 @@ import { toInputAmount } from "@/lib/money";
 import { CommissionCategoryEditor } from "@/components/settings/CommissionCategoryEditor";
 import { useSessionActions } from "@/components/SessionProvider";
 import { financeAccessFor, type FinanceAccess } from "@/lib/finance-permissions";
+import { reviewStaffPermissionChanges } from "@/lib/staff-permission-review";
+import { linkedDoctorSpecialties } from "@/lib/clinician-specialty-display";
 
 interface ClinicServiceItem {
   id: number;
@@ -40,6 +42,7 @@ interface StaffAccount {
   partyId?: number | null;
   partyName?: string | null;
   permissions?: DoctorPermissions | null;
+  receptionPermissionRevision?: string | null;
   commissionConfig?: DoctorCommissionConfig | null;
   isBoundOwner?: boolean;
   createdAt: string;
@@ -99,6 +102,7 @@ export default function UsersAndDoctorsPage() {
   // Edit Form State
   const [editForm, setEditForm] = useState<{
     owner: object | null;
+    receptionPermissionRevision?: string | null;
     commissionBaseline: DoctorCommissionConfig;
     legacyServiceRatesReadOnly: boolean;
     displayName: string;
@@ -321,6 +325,7 @@ export default function UsersAndDoctorsPage() {
     );
     setEditForm({
       owner,
+      receptionPermissionRevision: user.receptionPermissionRevision,
       commissionBaseline,
       legacyServiceRatesReadOnly,
       displayName: user.displayName,
@@ -418,6 +423,7 @@ export default function UsersAndDoctorsPage() {
       (editForm.role === "admin" && viewerIsOwner)
     ) {
       patchBody.permissions = editForm.permissions;
+      if (editingUser.role === "reception") patchBody.receptionPermissionRevision = editForm.receptionPermissionRevision;
     }
 
     if (editsCommission) {
@@ -437,6 +443,21 @@ export default function UsersAndDoctorsPage() {
       closeEditor();
     }
   };
+
+  const specialtyByDoctor = useMemo(() => linkedDoctorSpecialties(users), [users]);
+  const canEditOwnerSpecialty = editingUser?.isBoundOwner === true &&
+    viewerIsOwner && viewerUserId === editingUser.id &&
+    editingUser.partyId != null;
+
+  const roleIsChanging = editingUser !== null && editingUser.role !== editForm.role;
+  const permissionChanges = editingUser && !roleIsChanging
+    ? reviewStaffPermissionChanges(
+        editForm.role,
+        parseDoctorPermissions(editingUser.permissions, editingUser.role),
+        editForm.permissions,
+        viewerIsOwner,
+      )
+    : [];
 
   const filteredUsers = useMemo(() => {
     return users.filter((u) => {
@@ -467,7 +488,12 @@ export default function UsersAndDoctorsPage() {
             إدارة حسابات الأطباء والموظفين، الصلاحيات الدقيقة، ونِسب وتصنيفات احتساب المستحقات
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {viewerIsOwner && (
+            <a href="/settings/staff-access" className="rounded-xl border border-blue-200 bg-blue-50 px-3.5 py-2 text-xs font-bold text-blue-900">
+              صلاحيات الطاقم حسب الوحدات
+            </a>
+          )}
           <a
             href="/settings"
             className="rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold text-navy-800 transition-colors hover:bg-slate-50"
@@ -748,6 +774,8 @@ export default function UsersAndDoctorsPage() {
             const isDoctor = user.role === "doctor";
             const comm = parseDoctorCommissionConfig(user.commissionConfig);
             const perms = parseDoctorPermissions(user.permissions, user.role);
+            const linkedSpecialty = user.partyId == null ? undefined : specialtyByDoctor.get(user.partyId);
+            const ownOwnerSpecialty = user.isBoundOwner ? user.specialty?.trim() : undefined;
 
             return (
               <div
@@ -774,7 +802,7 @@ export default function UsersAndDoctorsPage() {
                     </div>
 
                     <div>
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <h3 className="text-sm font-extrabold text-navy-900">{user.displayName}</h3>
                         <span
                           className={`rounded-md px-2 py-0.5 text-[10px] font-extrabold ${
@@ -796,6 +824,9 @@ export default function UsersAndDoctorsPage() {
                         {user.partyName ? (
                           <span className="rounded-md border border-sky-200 bg-sky-50 px-2 py-0.5 text-[10px] font-bold text-sky-900">
                             طبيب مرتبط: {user.partyName}
+                            {linkedSpecialty ? <span> · {linkedSpecialty}</span> :
+                              ownOwnerSpecialty ? <span> · تخصص المالك: {ownOwnerSpecialty}</span> :
+                              user.isBoundOwner ? <span> · التخصص غير مسجّل</span> : null}
                           </span>
                         ) : null}
                         {perms.canCancelMistakenInvoices ? (
@@ -809,7 +840,7 @@ export default function UsersAndDoctorsPage() {
                         <span dir="ltr" className="font-mono text-[11px] text-slate-600">
                           @{user.username}
                         </span>
-                        {user.specialty && (
+                        {user.specialty && !user.isBoundOwner && (
                           <span className="mr-2 font-medium text-emerald-800">
                             • {user.specialty}
                           </span>
@@ -1037,11 +1068,16 @@ export default function UsersAndDoctorsPage() {
                       </select>
                     </div>
 
-                    {editForm.role === "doctor" && (
+                    {(editForm.role === "doctor" || canEditOwnerSpecialty) && (
                       <div>
-                        <label className="mb-1 block font-bold text-slate-700">التخصص الطبي</label>
+                        <label htmlFor="edit-medical-specialty" className="mb-1 block font-bold text-slate-700">
+                          {canEditOwnerSpecialty ? "التخصص الطبي للمالك" : "التخصص الطبي"}
+                        </label>
                         <input
+                          id="edit-medical-specialty"
                           list="edit-specialties-list"
+                          maxLength={120}
+                          placeholder={canEditOwnerSpecialty ? "مثال: أخصائي تقويم الأسنان والفكين" : undefined}
                           value={editForm.specialty}
                           onChange={(e) => setEditForm((c) => ({ ...c, specialty: e.target.value }))}
                           className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
@@ -1118,7 +1154,7 @@ export default function UsersAndDoctorsPage() {
                           </option>
                           {doctorParties.map((doctor) => (
                             <option key={doctor.id} value={doctor.id}>
-                              {doctor.name}
+                              {doctor.name}{specialtyByDoctor.has(doctor.id) ? ` · ${specialtyByDoctor.get(doctor.id)}` : ""}
                             </option>
                           ))}
                         </select>
@@ -3133,6 +3169,25 @@ export default function UsersAndDoctorsPage() {
                   </div>
                   </fieldset>
                 </div>
+              )}
+              {permissionChanges.length > 0 && (
+                <section aria-label="مراجعة تغييرات الأذونات" className="mx-4 my-3 rounded-xl border border-blue-200 bg-blue-50 p-3">
+                  <h3 className="font-black text-navy-900">مراجعة تغييرات الأذونات قبل الحفظ</h3>
+                  <p className="mt-1 text-xs text-slate-700">هذه معاينة للأذونات المحددة في النموذج. لا تتغير الصلاحيات قبل الحفظ وقبول الخادم.</p>
+                  <ul className="mt-2 space-y-1 text-xs">
+                    {permissionChanges.map(({ key, label, group, next }) => (
+                      <li key={key} className="flex flex-wrap items-center justify-between gap-1 rounded-lg bg-white px-2.5 py-2 text-slate-800">
+                        <span>{group}: {label}</span>
+                        <span className={next ? "font-bold text-emerald-800" : "font-bold text-rose-800"}>{next ? "منح" : "سحب"}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              )}
+              {roleIsChanging && (
+                <p className="mx-4 my-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+                  تغيير الدور قد يبدّل الأذونات الافتراضية. قائمة المنح والسحب الفردي لا تقارن بين دورين مختلفين.
+                </p>
               )}
             </div>
 

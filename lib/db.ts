@@ -1,3 +1,4 @@
+import { receptionPermissionRevision, type ReceptionAuthorityRow } from "./reception-permissions-revision";
 import { requireReceptionCollection } from "./reception-collection-scope";
 import { labClinicalEditProblem, sameLabClinicalSnapshot, type LabClinicalSnapshot } from "./lab-clinical-edit";
 import { parseLabTeeth } from "./lab";
@@ -15427,6 +15428,7 @@ export interface StaffAccount {
   specialty?: string | null;
   branch?: string | null;
   permissions?: DoctorPermissions | null;
+  receptionPermissionRevision?: string | null;
   commissionConfig?: DoctorCommissionConfig | null;
 }
 
@@ -15570,8 +15572,22 @@ export async function listUsers(): Promise<StaffAccount[]> {
     specialty: row.specialty ?? null,
     branch: row.branch ?? null,
     permissions: parseDoctorPermissions(row.permissions, row.role),
+    ...(row.role === "reception" ? { receptionPermissionRevision: receptionPermissionRevision(row) } : {}),
     commissionConfig: parseDoctorCommissionConfig(row.commission_config),
   }));
+}
+
+export async function readReceptionPermissionsPrecondition(id: number, expectedRevision: unknown):
+  Promise<Pick<ReceptionAuthorityRow, "permissions" | "is_active"> | null> {
+  if (typeof expectedRevision !== "string" || !/^[0-9a-f]{64}$/.test(expectedRevision)) return null;
+  await ensureSchema();
+  const { rows: [row] } = await getPool().query<ReceptionAuthorityRow>(
+    "SELECT id, role, is_active, permissions FROM users WHERE id=$1 AND role='reception'",
+    [id],
+  );
+  return row && receptionPermissionRevision(row) === expectedRevision
+    ? { permissions: row.permissions, is_active: row.is_active }
+    : null;
 }
 
 /**
@@ -15777,6 +15793,7 @@ export async function updateUser(id: number, input: {
   permissions?: DoctorPermissions; commissionConfig?: DoctorCommissionConfig;
   /** (P0-1) إزالة الإعداد المتقدّم: يعود الطبيب إلى نسبة جهته — من الآن. */
   clearCommissionConfig?: boolean;
+  receptionPermissionsPrecondition?: Pick<ReceptionAuthorityRow, "permissions" | "is_active">;
 }, ctx: CommissionChangeContext = SYSTEM_COMMISSION_CONTEXT): Promise<StaffAccount | null> {
   await ensureSchema();
   const touchesCommission = input.commissionConfig !== undefined || input.clearCommissionConfig === true;
@@ -15805,7 +15822,9 @@ export async function updateUser(id: number, input: {
        branch           = COALESCE($7::text, branch),
        permissions      = COALESCE($8::text, permissions),
        commission_config = CASE WHEN $10::boolean THEN NULL ELSE COALESCE($9::text, commission_config) END
-     WHERE id = $1
+     WHERE id = $1 AND (NOT $11::boolean OR (
+       role = 'reception' AND permissions IS NOT DISTINCT FROM $12::text AND is_active = $13::boolean
+     ))
      RETURNING id, username, display_name, role, is_active, created_at, party_id,
                specialty, branch, permissions, commission_config`,
     [
@@ -15814,6 +15833,9 @@ export async function updateUser(id: number, input: {
       input.permissions ? JSON.stringify(input.permissions) : null,
       input.commissionConfig ? JSON.stringify(input.commissionConfig) : null,
       input.clearCommissionConfig === true,
+      input.receptionPermissionsPrecondition !== undefined,
+      input.receptionPermissionsPrecondition?.permissions ?? null,
+      input.receptionPermissionsPrecondition?.is_active ?? null,
     ],
     )).rows,
   );
@@ -15837,6 +15859,7 @@ export async function updateUser(id: number, input: {
     specialty: rows[0].specialty ?? null,
     branch: rows[0].branch ?? null,
     permissions: parseDoctorPermissions(rows[0].permissions, rows[0].role),
+    ...(rows[0].role === "reception" ? { receptionPermissionRevision: receptionPermissionRevision(rows[0]) } : {}),
     commissionConfig: parseDoctorCommissionConfig(rows[0].commission_config),
   };
 }
