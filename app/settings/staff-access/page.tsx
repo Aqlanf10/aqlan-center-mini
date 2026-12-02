@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { ROLE_LABEL, type Role } from "@/lib/roles";
+import { CLINIC_ZONE_FALLBACK } from "@/lib/clinicZone";
 
 const permissionLabels = {
   canCollectPayments: "تحصيل مدفوعات المرضى",
@@ -172,7 +173,7 @@ export default function StaffAccessPage() {
                     <ul aria-label="سجل تغييرات الأذونات" className="space-y-2">
                       {audit.map((entry) => (
                         <li key={entry.id} className="rounded-lg border border-slate-200 p-2 text-sm">
-                          <p className="font-bold">{entry.actor} · <time dateTime={entry.createdAt}>{new Date(entry.createdAt).toLocaleString("ar-YE", { timeZone: "Asia/Aden" })}</time></p>
+                          <p className="font-bold">{entry.actor} · <time dateTime={entry.createdAt}>{new Date(entry.createdAt).toLocaleString("ar-YE", { timeZone: CLINIC_ZONE_FALLBACK })}</time></p>
                           <ul className="mt-1 text-slate-700">
                             {keys.filter((key) => typeof entry.changes[key] === "boolean").map((key) => <li key={key}>{entry.changes[key] ? "منح" : "سحب"}: {permissionLabels[key]}</li>)}
                           </ul>
