@@ -13,6 +13,7 @@ import { friendlyDateLong } from "@/lib/reminders";
 import { PLAN_STATUS_LABEL } from "@/lib/plans";
 import { ServiceSelect } from "./ServiceSelect";
 import { CollectPaymentModal } from "./CollectPaymentModal";
+import { InvoiceCancellation } from "./InvoiceCancellation";
 import { InvoiceCorrection } from "./InvoiceCorrection";
 import { restoreInvoiceRevision, type InvoiceRevisionCommand } from "@/lib/invoice-revision-view";
 import { ReceiptCorrection, ReceiptCorrectionTrigger } from "./ReceiptCorrection";
@@ -118,6 +119,7 @@ interface Ledger {
   openingAccess?: { add: boolean; edit: boolean };
   canCollect?: boolean;
   canPrintOwnReceipts?: boolean;
+  canCancelMistakenInvoices?: boolean;
   balance: Balance; baseCurrency: Currency; plans: PlanSummary[];
   /* (TD-05) أرصدة مستقلة لكل عملة — الرصيد المفرد القديم هو دلو العملة الأساسية. */
   balances?: Record<Currency, Balance>;
@@ -234,6 +236,7 @@ function isLedgerRead(value: unknown): value is Ledger {
     || !value.legacyBalanceArrangements.every(isLegacyArrangement))) return false;
   if (value.legacyOpeningPositions !== undefined && (!Array.isArray(value.legacyOpeningPositions)
     || !value.legacyOpeningPositions.every(isLegacyOpening))) return false;
+  if (value.canCancelMistakenInvoices !== undefined && typeof value.canCancelMistakenInvoices !== "boolean") return false;
   return value.legacyArrangementAccess === undefined || (record(value.legacyArrangementAccess)
     && typeof value.legacyArrangementAccess.manage === "boolean");
 }
@@ -494,6 +497,7 @@ function PatientLedgerContent({ reconciliationRecovery, bookingVersion, patientI
   /* (FIN-2) الفاتورة المفتوحة للتصحيح الآن، ورسالة نجاح التصحيح. */
   const [historicalCorrecting,setHistoricalCorrecting]=useState<HistoricalDocumentView|null>(null);
   const [correcting, setCorrecting] = useState<number | null>(null);
+  const [cancelledOnly, setCancelledOnly] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   /* (RC-1) سند القبض المفتوح للتصحيح الآن. */
   const [correctingReceipt, setCorrectingReceipt] = useState<number | null>(null);
@@ -968,68 +972,152 @@ function PatientLedgerContent({ reconciliationRecovery, bookingVersion, patientI
       ) : null}
 
       <section id="saved-invoices" className="mb-4" aria-label="الفواتير">
-        <h3 className="mb-2 text-sm font-bold">الفواتير ({ledger?.invoices.length ?? 0})</h3>
-        {!ledger?.invoices.length ? (
-          <p className="rounded-2xl border border-slate-200 bg-white p-4 text-center text-sm text-slate-400">لا فواتير.</p>
-        ) : (
-          <ul className="space-y-2">
-            {ledger.invoices.map((invoice) => (
-              <li key={invoice.id} className={`rounded-2xl border p-3 ${
-                invoice.status === "cancelled" ? "border-slate-200 bg-slate-50 opacity-60" : "border-slate-200 bg-white"
-              }`}>
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-sm font-extrabold">{invoice.invoiceNumber}</span>
-                  <span className="flex max-w-full flex-wrap items-start gap-x-1 text-[11px] leading-5 text-slate-500">
-                    <span>{formatClinicDate(invoice.createdAt, ledger.clinicTimeZone ?? CLINIC_ZONE_FALLBACK)} ·</span>
-                    <span className="max-w-full">
-                      <InvoiceSettlementStatus invoice={invoice}
-                        patientId={patientId} evidence={ledger.installmentRecovery}
-                        ready={!loading && !error && ledger.invoices.filter((row) => row.id === invoice.id).length === 1} />
-                    </span>
-                  </span>
-                </div>
-                <ul className="mt-2 space-y-0.5">
-                  {invoice.items.map((item) => (
-                    <li key={item.id} className="flex justify-between gap-2 text-xs text-slate-600">
-                      <span className="truncate">{item.description}{item.quantity > 1 ? ` × ${item.quantity}` : ""}</span>
-                      <span className="shrink-0">{formatMoney(item.totalMinor, invoice.baseCurrency ?? base)}</span>
+        {(() => {
+          const allInvoices = ledger?.invoices ?? [];
+          const visibleInvoices = cancelledOnly
+            ? allInvoices.filter((row) => row.status === "cancelled")
+            : allInvoices;
+          const canCancelMistaken =
+            ledger?.canCancelMistakenInvoices !== undefined
+              ? ledger.canCancelMistakenInvoices === true
+              : session?.permissions?.canCancelMistakenInvoices === true;
+          return (
+            <>
+              <div className="mb-2 flex flex-wrap items-center gap-3">
+                <h3 className="text-sm font-bold">الفواتير ({visibleInvoices.length})</h3>
+                {allInvoices.length > 0 ? (
+                  <label className="flex items-center gap-2 text-xs text-slate-600">
+                    <input
+                      type="checkbox"
+                      checked={cancelledOnly}
+                      onChange={(event) => setCancelledOnly(event.target.checked)}
+                    />
+                    عرض الفواتير الملغاة فقط
+                  </label>
+                ) : null}
+              </div>
+              {!ledger || visibleInvoices.length === 0 ? (
+                <p className="rounded-2xl border border-slate-200 bg-white p-4 text-center text-sm text-slate-400">
+                  {cancelledOnly ? "لا توجد فواتير ملغاة." : "لا فواتير."}
+                </p>
+              ) : (
+                <ul className="space-y-2">
+                  {visibleInvoices.map((invoice) => (
+                    <li
+                      key={invoice.id}
+                      className={`rounded-2xl border p-3 ${
+                        invoice.status === "cancelled"
+                          ? "border-slate-200 bg-slate-50 opacity-60"
+                          : "border-slate-200 bg-white"
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-sm font-extrabold">{invoice.invoiceNumber}</span>
+                        <span className="flex max-w-full flex-wrap items-start gap-x-1 text-[11px] leading-5 text-slate-500">
+                          <span>{formatClinicDate(invoice.createdAt, ledger.clinicTimeZone ?? CLINIC_ZONE_FALLBACK)} ·</span>
+                          <span className="max-w-full">
+                            <InvoiceSettlementStatus
+                              invoice={invoice}
+                              patientId={patientId}
+                              evidence={ledger.installmentRecovery}
+                              ready={!loading && !error && allInvoices.filter((row) => row.id === invoice.id).length === 1}
+                            />
+                          </span>
+                        </span>
+                      </div>
+                      <ul className="mt-2 space-y-0.5">
+                        {invoice.items.map((item) => (
+                          <li key={item.id} className="flex justify-between gap-2 text-xs text-slate-600">
+                            <span className="truncate">
+                              {item.description}
+                              {item.quantity > 1 ? ` × ${item.quantity}` : ""}
+                            </span>
+                            <span className="shrink-0">{formatMoney(item.totalMinor, invoice.baseCurrency ?? base)}</span>
+                          </li>
+                        ))}
+                      </ul>
+                      <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2">
+                        <span className="text-sm font-extrabold">
+                          {formatMoney(Math.max(0, invoice.totalMinor - invoice.discountMinor), invoice.baseCurrency ?? base)}
+                          {invoice.baseCurrency && invoice.baseCurrency !== base ? (
+                            <span className="mr-2 rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-600">
+                              {CURRENCY_LABEL[invoice.baseCurrency]}
+                            </span>
+                          ) : null}
+                          {invoice.discountMinor > 0 ? (
+                            <span className="mr-2 text-[11px] font-bold text-emerald-700">
+                              خصم {formatMoney(invoice.discountMinor, invoice.baseCurrency ?? base)}
+                            </span>
+                          ) : null}
+                        </span>
+                        <div className="flex flex-wrap gap-2">
+                          {canCancelMistaken && invoice.status !== "cancelled" ? (
+                            <InvoiceCancellation
+                              invoiceId={invoice.id}
+                              invoiceNumber={invoice.invoiceNumber}
+                              disabled={
+                                financialBlocked ||
+                                mode !== "none" ||
+                                busy ||
+                                loading ||
+                                !!error ||
+                                collectOpen ||
+                                correcting !== null ||
+                                correctingReceipt !== null
+                              }
+                              onDone={(message) => {
+                                setNotice(message);
+                                void load();
+                                onClinicalChange?.();
+                              }}
+                              onPermissionDenied={() => {
+                                void load();
+                              }}
+                            />
+                          ) : null}
+                          {admin && invoice.status !== "cancelled" && correcting !== invoice.id ? (
+                            <button
+                              type="button"
+                              disabled={
+                                financialBlocked ||
+                                mode !== "none" ||
+                                busy ||
+                                loading ||
+                                !!error ||
+                                collectOpen ||
+                                correctingReceipt !== null
+                              }
+                              onClick={() => {
+                                if (!financialBlocked) {
+                                  setCorrecting(invoice.id);
+                                  setNotice(null);
+                                }
+                              }}
+                              className="rounded-xl border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-bold text-amber-800"
+                            >
+                              تصحيح الفاتورة
+                            </button>
+                          ) : null}
+                          <a
+                            href={`/print/invoice/${invoice.id}`}
+                            target="_blank"
+                            rel="noopener"
+                            className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-bold text-navy-800"
+                          >
+                            طباعة
+                          </a>
+                        </div>
+                      </div>
+                      {invoice.note && invoice.note.startsWith("تصحيح للفاتورة") ? (
+                        <p className="mt-1 text-[11px] font-bold text-amber-800">{invoice.note}</p>
+                      ) : null}
                     </li>
                   ))}
                 </ul>
-                <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2">
-                  <span className="text-sm font-extrabold">
-                    {formatMoney(Math.max(0, invoice.totalMinor - invoice.discountMinor), invoice.baseCurrency ?? base)}
-                    {invoice.baseCurrency && invoice.baseCurrency !== base ? (
-                      <span className="mr-2 rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-600">
-                        {CURRENCY_LABEL[invoice.baseCurrency]}
-                      </span>
-                    ) : null}
-                    {invoice.discountMinor > 0 ? (
-                      <span className="mr-2 text-[11px] font-bold text-emerald-700">
-                        خصم {formatMoney(invoice.discountMinor, invoice.baseCurrency ?? base)}
-                      </span>
-                    ) : null}
-                  </span>
-                  <span className="flex gap-2">
-                    {admin && invoice.status !== "cancelled" && correcting !== invoice.id ? (
-                      <button type="button" disabled={financialBlocked||mode!=="none"||busy||loading||!!error||collectOpen||correctingReceipt!==null} onClick={() => { if (!financialBlocked) { setCorrecting(invoice.id); setNotice(null); } }}
-                        className="rounded-xl border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-bold text-amber-800">
-                        تصحيح الفاتورة
-                      </button>
-                    ) : null}
-                    <a href={`/print/invoice/${invoice.id}`} target="_blank" rel="noopener"
-                      className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-bold text-navy-800">
-                      طباعة
-                    </a>
-                  </span>
-                </div>
-                {invoice.note && invoice.note.startsWith("تصحيح للفاتورة") ? (
-                  <p className="mt-1 text-[11px] font-bold text-amber-800">{invoice.note}</p>
-                ) : null}
-              </li>
-            ))}
-          </ul>
-        )}
+              )}
+            </>
+          );
+        })()}
       </section>
 
       {admin&&(revisionRecovery||correcting!==null)?<InvoiceCorrection key={revisionRecovery?.invoiceId??correcting!}

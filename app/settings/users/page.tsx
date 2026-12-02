@@ -18,6 +18,7 @@ import {
 } from "@/lib/doctor-permissions";
 import { toInputAmount } from "@/lib/money";
 import { CommissionCategoryEditor } from "@/components/settings/CommissionCategoryEditor";
+import { useSessionActions } from "@/components/SessionProvider";
 import { financeAccessFor, type FinanceAccess } from "@/lib/finance-permissions";
 
 interface ClinicServiceItem {
@@ -40,6 +41,7 @@ interface StaffAccount {
   partyName?: string | null;
   permissions?: DoctorPermissions | null;
   commissionConfig?: DoctorCommissionConfig | null;
+  isBoundOwner?: boolean;
   createdAt: string;
 }
 
@@ -59,7 +61,10 @@ const EMPTY_SPECIAL_RATE = {
 };
 
 export default function UsersAndDoctorsPage() {
+  const { refreshSession } = useSessionActions();
   const [users, setUsers] = useState<StaffAccount[]>([]);
+  const [viewerIsOwner, setViewerIsOwner] = useState(false);
+  const [viewerUserId, setViewerUserId] = useState<number | null>(null);
   const [clinicServices, setClinicServices] = useState<ClinicServiceItem[]>([]);
   const [doctorParties, setDoctorParties] = useState<DoctorParty[]>([]);
   const [loading, setLoading] = useState(true);
@@ -121,14 +126,25 @@ export default function UsersAndDoctorsPage() {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [usersRes, servicesRes, partiesRes] = await Promise.all([
+      const [usersRes, meRes, servicesRes, partiesRes] = await Promise.all([
         fetch("/api/users", { cache: "no-store" }),
+        fetch("/api/auth/me", { cache: "no-store" }).catch(() => null),
         fetch("/api/services?all=1", { cache: "no-store" }).catch(() => null),
         fetch("/api/parties?kind=doctor", { cache: "no-store" }).catch(() => null),
       ]);
       const payload = await usersRes.json();
       if (!usersRes.ok) throw new Error(payload?.message ?? "تعذّر التحميل.");
-      setUsers(payload as StaffAccount[]);
+      const loadedUsers = payload as StaffAccount[];
+      setUsers(loadedUsers);
+      setEditingUser((current) =>
+        current ? loadedUsers.find((entry) => entry.id === current.id) ?? current : null,
+      );
+
+      if (meRes && meRes.ok) {
+        const me = (await meRes.json().catch(() => null)) as { isOwner?: boolean; id?: number } | null;
+        setViewerIsOwner(me?.isOwner === true);
+        setViewerUserId(typeof me?.id === "number" ? me.id : null);
+      }
 
       if (servicesRes && servicesRes.ok) {
         const servs = await servicesRes.json().catch(() => []);
@@ -266,7 +282,7 @@ export default function UsersAndDoctorsPage() {
           setError(payload?.message ?? "تعذّر التنفيذ.");
           return false;
         }
-        await load();
+        await Promise.all([load(), refreshSession()]);
         return true;
       } catch {
         setError("تعذّر الاتصال بالخادم.");
@@ -275,7 +291,7 @@ export default function UsersAndDoctorsPage() {
         setBusy(false);
       }
     },
-    [busy, load],
+    [busy, load, refreshSession],
   );
 
   const closeEditor = () => {
@@ -294,7 +310,15 @@ export default function UsersAndDoctorsPage() {
     editorOwner.current = owner;
     setNewSpecialRate({ ...EMPTY_SPECIAL_RATE });
     setEditingUser(user);
-    setActiveEditorTab(user.role === "doctor" || user.role === "reception" || user.role === "cashier" || user.role === "accountant" ? initialTab : "basic");
+    setActiveEditorTab(
+      user.role === "doctor" ||
+        user.role === "reception" ||
+        user.role === "cashier" ||
+        user.role === "accountant" ||
+        user.role === "admin"
+        ? initialTab
+        : "basic",
+    );
     setEditForm({
       owner,
       commissionBaseline,
@@ -386,7 +410,13 @@ export default function UsersAndDoctorsPage() {
       patchBody.password = editForm.newPassword.trim();
     }
 
-    if (editForm.role === "doctor" || editForm.role === "reception" || editForm.role === "cashier" || editForm.role === "accountant") {
+    if (
+      editForm.role === "doctor" ||
+      editForm.role === "reception" ||
+      editForm.role === "cashier" ||
+      editForm.role === "accountant" ||
+      (editForm.role === "admin" && viewerIsOwner)
+    ) {
       patchBody.permissions = editForm.permissions;
     }
 
@@ -758,6 +788,21 @@ export default function UsersAndDoctorsPage() {
                         <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-600">
                           {ROLE_LABEL[user.role]}
                         </span>
+                        {user.isBoundOwner ? (
+                          <span className="rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-extrabold text-emerald-800">
+                            المالك المرتبط
+                          </span>
+                        ) : null}
+                        {user.partyName ? (
+                          <span className="rounded-md border border-sky-200 bg-sky-50 px-2 py-0.5 text-[10px] font-bold text-sky-900">
+                            طبيب مرتبط: {user.partyName}
+                          </span>
+                        ) : null}
+                        {perms.canCancelMistakenInvoices ? (
+                          <span className="rounded-md border border-rose-200 bg-rose-50 px-2 py-0.5 text-[10px] font-bold text-rose-800">
+                            🧾 إلغاء فاتورة بالخطأ
+                          </span>
+                        ) : null}
                       </div>
 
                       <p className="mt-0.5 text-xs text-slate-500">
@@ -839,29 +884,44 @@ export default function UsersAndDoctorsPage() {
 
                   {/* Action Buttons */}
                   <div className="flex flex-wrap items-center gap-1.5">
-                    {isDoctor || user.role === "reception" || user.role === "cashier" || user.role === "accountant" ? (
-                      <button
-                        onClick={() => openEditor(user, "permissions")}
-                        className="rounded-xl border border-brand-blue/30 bg-brand-blue/5 px-3 py-1.5 text-xs font-bold text-brand-blue transition-colors hover:bg-brand-blue/10"
+                    {user.isBoundOwner && viewerUserId !== user.id ? (
+                      <span
+                        data-testid={`protected-owner-badge-${user.id}`}
+                        className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-bold text-amber-900"
                       >
-                        🔐 الصلاحيات
-                      </button>
-                    ) : null}
-                    {isDoctor ? (
-                      <button
-                        onClick={() => openEditor(user, "commission")}
-                        className="rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-800 transition-colors hover:bg-emerald-100"
-                      >
-                        💰 النِسب والأتعاب
-                      </button>
-                    ) : null}
+                        🔒 حساب المالك محمي
+                      </span>
+                    ) : (
+                      <>
+                        {isDoctor ||
+                        user.role === "reception" ||
+                        user.role === "cashier" ||
+                        user.role === "accountant" ||
+                        (user.role === "admin" && viewerIsOwner) ? (
+                          <button
+                            onClick={() => openEditor(user, "permissions")}
+                            className="rounded-xl border border-brand-blue/30 bg-brand-blue/5 px-3 py-1.5 text-xs font-bold text-brand-blue transition-colors hover:bg-brand-blue/10"
+                          >
+                            🔐 الصلاحيات
+                          </button>
+                        ) : null}
+                        {isDoctor ? (
+                          <button
+                            onClick={() => openEditor(user, "commission")}
+                            className="rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-800 transition-colors hover:bg-emerald-100"
+                          >
+                            💰 النِسب والأتعاب
+                          </button>
+                        ) : null}
 
-                    <button
-                      onClick={() => openEditor(user, "basic")}
-                      className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 transition-colors hover:bg-slate-50"
-                    >
-                      تعديل الملف
-                    </button>
+                        <button
+                          onClick={() => openEditor(user, "basic")}
+                          className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 transition-colors hover:bg-slate-50"
+                        >
+                          تعديل الملف
+                        </button>
+                      </>
+                    )}
                   </div>
                 </div>
               </div>
@@ -904,7 +964,11 @@ export default function UsersAndDoctorsPage() {
               >
                 👤 البيانات الأساسية
               </button>
-              {(editForm.role === "doctor" || editForm.role === "reception" || editForm.role === "cashier" || editForm.role === "accountant") && (
+              {(editForm.role === "doctor" ||
+                editForm.role === "reception" ||
+                editForm.role === "cashier" ||
+                editForm.role === "accountant" ||
+                (editForm.role === "admin" && viewerIsOwner)) && (
                 <button
                   onClick={() => setActiveEditorTab("permissions")}
                   className={`border-b-2 px-4 py-2.5 text-xs font-bold transition-all ${
@@ -1022,10 +1086,12 @@ export default function UsersAndDoctorsPage() {
                     {/* ربط حساب الطبيب بجهته (V2 §٣٥/٣٧/٣٩) — أساس عزل الخادم.
                         من دون ربطٍ يرى الطبيب كل المرضى (السلوك القديم) حتى يربطه
                         المدير؛ وربطه يخصّص رؤيته لمرضاه في كل استعلام. */}
-                    {editForm.role === "doctor" && (
+                    {(editForm.role === "doctor" || (editingUser.isBoundOwner && viewerIsOwner)) && (
                       <div className="sm:col-span-2">
                         <label className="mb-1 block font-bold text-slate-700">
-                          جهة «طبيب» المرتبطة — أساس عزل مرضى الحساب في الخادم
+                          {editingUser.isBoundOwner
+                            ? "ملف الطبيب المرتبط بحساب المالك (نفس تسجيل الدخول — دون حساب ثانٍ)"
+                            : "جهة «طبيب» المرتبطة — أساس عزل مرضى الحساب في الخادم"}
                         </label>
                         <select
                           value={editingUser.partyId ?? ""}
@@ -1041,11 +1107,15 @@ export default function UsersAndDoctorsPage() {
                               }),
                             )
                           }
-                          disabled={busy}
+                          disabled={busy || !viewerIsOwner}
                           aria-label="ربط الطبيب"
                           className="w-full rounded-xl border border-sky-200 bg-sky-50/60 px-3 py-2 text-xs font-bold text-sky-900"
                         >
-                          <option value="">— بلا ربط (يرى كل المرضى) —</option>
+                          <option value="">
+                            {editingUser.isBoundOwner
+                              ? "— بلا ربط سريري —"
+                              : "— بلا ربط (يرى كل المرضى) —"}
+                          </option>
                           {doctorParties.map((doctor) => (
                             <option key={doctor.id} value={doctor.id}>
                               {doctor.name}
@@ -1054,8 +1124,12 @@ export default function UsersAndDoctorsPage() {
                         </select>
                         <p className="mt-1 text-[11px] text-slate-500">
                           {editingUser.partyName
-                            ? `مربوط حاليًا بـ${editingUser.partyName} — يرى مرضاه وحالاته فقط`
-                            : "غير مربوط — يرى كل المرضى حتى يُربط"}
+                            ? editingUser.isBoundOwner
+                              ? `مربوط حاليًا بـ${editingUser.partyName} — الهوية السريرية والإدارية معًا بنفس الدخول`
+                              : `مربوط حاليًا بـ${editingUser.partyName} — يرى مرضاه وحالاته فقط`
+                            : editingUser.isBoundOwner
+                              ? "غير مربوط بجهة طبيب بعد"
+                              : "غير مربوط — يرى كل المرضى حتى يُربط"}
                         </p>
                       </div>
                     )}
@@ -1112,23 +1186,122 @@ export default function UsersAndDoctorsPage() {
                 </div>
               )}
               {activeEditorTab === "permissions" && editForm.role === "reception" && (
-                <fieldset className="space-y-3 rounded-xl border border-slate-200 p-4">
-                  <legend className="px-1 font-bold">صلاحيات موظف الاستقبال</legend>
-                  {([
-                    ["canCollectPayments", "تحصيل مدفوعات المرضى"],
-                    ["canPrintOwnReceipts", "طباعة سندات القبض التي أصدرها"],
-                    ["canUseAiChat", "استخدام المساعد الذكي"],
-                  ] as const).map(([key, label]) => (
-                    <label key={key} className="flex items-center gap-3">
-                      <input type="checkbox" checked={editForm.permissions[key] === true}
-                        onChange={event => {
-                          const checked = event.currentTarget.checked;
-                          setEditForm(current => ({ ...current, permissions: { ...current.permissions, [key]: checked } }));
-                        }} />
-                      {label}
+                <div className="space-y-4">
+                  <fieldset className="space-y-3 rounded-xl border border-slate-200 p-4">
+                    <legend className="px-1 font-bold">صلاحيات موظف الاستقبال</legend>
+                    {(
+                      [
+                        ["canCollectPayments", "تحصيل مدفوعات المرضى"],
+                        ["canPrintOwnReceipts", "طباعة سندات القبض التي أصدرها"],
+                        ["canUseAiChat", "استخدام المساعد الذكي"],
+                      ] as const
+                    ).map(([key, label]) => (
+                      <label key={key} className="flex items-center gap-3">
+                        <input
+                          type="checkbox"
+                          checked={editForm.permissions[key] === true}
+                          onChange={(event) => {
+                            const checked = event.currentTarget.checked;
+                            setEditForm((current) => ({
+                              ...current,
+                              permissions: { ...current.permissions, [key]: checked },
+                            }));
+                          }}
+                        />
+                        {label}
+                      </label>
+                    ))}
+                  </fieldset>
+
+                  <fieldset className="space-y-2 rounded-xl border border-rose-200 bg-rose-50/40 p-4">
+                    <legend className="px-1 font-bold text-rose-900">
+                      إذن سيادي يمنحه المالك المرتبط ويسحبه من الإعدادات
+                    </legend>
+                    <label className="flex items-start justify-between gap-3">
+                      <span className="flex items-start gap-2.5">
+                        <input
+                          type="checkbox"
+                          data-testid="perm-cancel-mistaken-invoices"
+                          disabled={!viewerIsOwner}
+                          checked={editForm.permissions.canCancelMistakenInvoices === true}
+                          onChange={(event) => {
+                            const checked = event.currentTarget.checked;
+                            setEditForm((current) => ({
+                              ...current,
+                              permissions: {
+                                ...current.permissions,
+                                canCancelMistakenInvoices: checked,
+                              },
+                            }));
+                          }}
+                        />
+                        <span>
+                          <span className="block font-black text-navy-900">
+                            إلغاء فاتورة صادرة بالخطأ
+                          </span>
+                          <span className="mt-0.5 block text-[11px] leading-relaxed text-slate-600">
+                            يسري المنح والسحب فورًا في جلسة الموظف المفتوحة، مع سبب إلزامي وسجل تدقيق دون حذف أصل الفاتورة أو السندات أو القيود، وترفض الفواتير المدفوعة أو المرتبطة أو المقفلة.
+                          </span>
+                        </span>
+                      </span>
+                      <span
+                        className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                          viewerIsOwner
+                            ? "bg-emerald-100 text-emerald-800"
+                            : "bg-amber-100 text-amber-900"
+                        }`}
+                      >
+                        {viewerIsOwner ? "متاح للمالك" : "للمالك المرتبط فقط"}
+                      </span>
                     </label>
-                  ))}
-                </fieldset>
+                  </fieldset>
+                </div>
+              )}
+              {activeEditorTab === "permissions" && editForm.role === "admin" && (
+                <div className="space-y-4">
+                  <fieldset className="space-y-2 rounded-xl border border-rose-200 bg-rose-50/40 p-4">
+                    <legend className="px-1 font-bold text-rose-900">
+                      إذن مستقل يمنحه المالك المرتبط ويسحبه من الإعدادات
+                    </legend>
+                    <label className="flex items-start justify-between gap-3">
+                      <span className="flex items-start gap-2.5">
+                        <input
+                          type="checkbox"
+                          data-testid="perm-cancel-mistaken-invoices"
+                          disabled={!viewerIsOwner}
+                          checked={editForm.permissions.canCancelMistakenInvoices === true}
+                          onChange={(event) => {
+                            const checked = event.currentTarget.checked;
+                            setEditForm((current) => ({
+                              ...current,
+                              permissions: {
+                                ...current.permissions,
+                                canCancelMistakenInvoices: checked,
+                              },
+                            }));
+                          }}
+                        />
+                        <span>
+                          <span className="block font-black text-navy-900">
+                            إلغاء فاتورة صادرة بالخطأ
+                          </span>
+                          <span className="mt-0.5 block text-[11px] leading-relaxed text-slate-600">
+                            لا يُمنح تلقائيًا لدور الإدارة؛ يفعّله المالك المرتبط صراحةً ويسحبه فورًا مع سبب إلزامي وسجل تدقيق ومنع كامل لإلغاء الفواتير المدفوعة أو المرتبطة أو المقفلة.
+                          </span>
+                        </span>
+                      </span>
+                      <span
+                        className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                          viewerIsOwner
+                            ? "bg-emerald-100 text-emerald-800"
+                            : "bg-amber-100 text-amber-900"
+                        }`}
+                      >
+                        {viewerIsOwner ? "متاح للمالك" : "للمالك المرتبط فقط"}
+                      </span>
+                    </label>
+                  </fieldset>
+                </div>
               )}
               {activeEditorTab === "permissions" && editForm.role === "doctor" && (
                 <div className="space-y-4">
