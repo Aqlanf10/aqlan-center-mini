@@ -27,8 +27,8 @@ export default async function HrStaffPrintPage({
   searchParams: Promise<{ print?: string; department?: string | string[]; status?: string | string[] }>;
 }) {
   const session = await requireSession();
-  if (!session || !canManageStaff(session.role) || !hrReportRights(session).printStaff) {
-    return <p className="p-6 text-sm">كشف الطاقم بشروط الأجر للمدير وحده.</p>;
+  if (!session || !hrReportRights(session).printStaff) {
+    return <p className="p-6 text-sm">لا تملك صلاحية طباعة كشف شروط العمل والأجر.</p>;
   }
   const params = await searchParams;
   const departmentParam = typeof params.department === "string" ? params.department : undefined;
@@ -38,6 +38,7 @@ export default async function HrStaffPrintPage({
     department: departmentParam && departmentParam !== "" ? (departmentParam as never) : null,
     status: statusParam && statusParam !== "" ? (statusParam as never) : null,
     includePayTerms: true,
+    ...(!canManageStaff(session.role) ? { employeeUserId: session.userId } : {}),
   });
   const settings = await getSettingsSafe();
 

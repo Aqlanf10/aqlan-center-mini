@@ -96,10 +96,15 @@ export async function listStaff(options: {
   department?: HrDepartment | null;
   status?: HrWorkStatus | null;
   search?: string | null;
+  employeeUserId?: number;
   includePayTerms: boolean;
 }): Promise<HrStaffView[]> {
   const conditions: string[] = [];
   const params: unknown[] = [];
+  if (options.employeeUserId !== undefined) {
+    params.push(options.employeeUserId);
+    conditions.push(`user_id = $${params.length}`);
+  }
   if (options.department) {
     params.push(options.department);
     conditions.push(`department = $${params.length}`);

@@ -10,8 +10,9 @@ import { SavedReportsBar } from "@/components/reports/SavedReportsBar";
 import { EMPTY_REPORT_VIEW, parseReportView, writeReportView, type ReportViewSpec } from "@/lib/report-view";
 import { financeLinks } from "@/components/financeLinks";
 import type { ReportOptions, ReportResult } from "@/lib/reports-types";
+import { dailyClinicAllowed, unifiedReportAllowed } from "@/lib/staff-unified-report-policy";
 import { expenseReportAllowed } from "@/lib/staff-expense-report-policy";
-import { isDisbursementReport, reportVisibleToRole } from "@/lib/report-access";
+import { isDisbursementReport } from "@/lib/report-access";
 import { useSession } from "@/components/SessionProvider";
 
 /**
@@ -209,13 +210,12 @@ export default function ReportsPage() {
   const sessionRole = session?.role;
   const sessionUsername = session?.username;
   const financeAccess = session?.permissions?.financeAccess;
-  const canReadOptions = reportVisibleToRole(sessionRole, "options", financeAccess);
+  const canReadOptions = unifiedReportAllowed(session, "options", "view");
   const admin = sessionRole === "admin";
   const expenseView = expenseReportAllowed(session, "view");
-  const expensePrint = expenseReportAllowed(session, "print");
-  const expenseExport = expenseReportAllowed(session, "export");
+  const chairReport = unifiedReportAllowed(session, "chair-utilization", "view");
   const reportVisible = useCallback((report: string) => report === "expense-payees" ? expenseView
-    : reportVisibleToRole(sessionRole, report, financeAccess), [expenseView, financeAccess, sessionRole]);
+    : unifiedReportAllowed(session, report, "view"), [expenseView, session]);
   const [section, setSection] = useState<SectionId>("operational");
   const [reportId, setReportId] = useState<string>("visits");
   const [options, setOptions] = useState<ReportOptions | null>(null);
@@ -381,7 +381,7 @@ export default function ReportsPage() {
     // Statements are an existing drill report, not a section tab. A copied or
     // saved statement URL still needs to hydrate through the same access guard.
     const initialDrill = requestedReport === "patient-statement"
-      && reportVisibleToRole(sessionRole, requestedReport, financeAccess)
+      && reportVisible(requestedReport)
       ? initialState.patientId : null;
     const initialTarget = initialDrill ? "patient-statement" : initialReport;
 
@@ -464,7 +464,7 @@ export default function ReportsPage() {
     } : undefined,
   };
 
-  if (sessionRole && !canReadOptions && !expenseView) {
+  if (sessionRole && !canReadOptions && !expenseView && !chairReport) {
     return <p role="status" className="p-4 text-navy-800">مركز التقارير غير متاح لهذا الحساب.</p>;
   }
 
@@ -486,7 +486,7 @@ export default function ReportsPage() {
               {item.label}
             </a>
           ))}
-          {sessionRole === "admin" ? (
+          {dailyClinicAllowed(session,"view") ? (
             <a
               href="/reports/daily-clinic"
               className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-navy-800 hover:bg-slate-50"
@@ -614,15 +614,15 @@ export default function ReportsPage() {
         <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center text-xs text-slate-400 print:hidden">
           جارٍ إعداد {currentReport.label}…
         </div>
-      ) : data && (data.result.report !== "expense-payees" || expenseView) ? (
+      ) : data && reportVisible(data.result.report) ? (
         <ReportView
           result={data.result}
           clinicName={clinicName}
           generated={{ at: data.generatedAt, by: data.generatedBy, clinicTimeZone: data.clinicTimeZone }}
-          expenseExportHref={data.result.report === "expense-payees" && expenseExport ? `/api/reports?${reportSearchParams(
+          reportExportHref={unifiedReportAllowed(session, data.result.report, "export") ? `/api/reports?${reportSearchParams(
             data.result.report, {...data.filters, preset:"custom", from:data.result.from, to:data.result.to}, view,
           )}` : undefined}
-          printHref={data.result.report === "expense-payees" && !expensePrint ? undefined : `/print/report?${reportSearchParams(
+          printHref={!unifiedReportAllowed(session, data.result.report, "print") ? undefined : `/print/report?${reportSearchParams(
             data.result.report,
             { ...data.filters, preset: "custom", from: data.result.from, to: data.result.to },
             view,

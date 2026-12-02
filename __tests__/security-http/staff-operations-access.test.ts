@@ -84,3 +84,102 @@ it("permits only the bound owner to download full CSV and gives other staff inde
     expect((await employee.request.get("/api/export?table=patients")).status()).toBe(403);
   } finally { await employee.close(); await admin.close(); }
 });
+
+it("grants aggregate report reading, then printing and downloads, while keeping raw options and clinical detail closed", async () => {
+  const staff = await fixture.addStaff("cashier", "room", "قارئ تقرير إشغال اصطناعي");
+  const employee = await fixture.signIn(browser, staff.username);
+  const path = "/api/reports?report=chair-utilization&preset=today";
+  try {
+    await change(staff.id, {"reports.unified.view":true});
+    const read = await employee.request.get(path);
+    expect(read.status(), await read.text()).toBe(200);
+    expect((await read.json()).result.report).toBe("chair-utilization");
+    expect((await employee.request.get("/api/reports?report=options")).status()).toBe(403);
+    expect((await employee.request.get("/api/reports?report=patients")).status()).toBe(403);
+    expect((await employee.request.get(path + "&format=csv")).status()).toBe(403);
+    await change(staff.id, {"reports.unified.print":true, "reports.unified.export":true});
+    const page = await employee.newPage();
+    await page.goto("/reports?report=chair-utilization&preset=today");
+    await page.locator('a[href*="/print/report"]').first().waitFor();
+    for (const format of ["csv","xls"]) {
+      const file = await employee.request.get(path + "&format=" + format);
+      expect(file.status(), String(file.status())).toBe(200);
+      expect(file.headers()["content-disposition"]).toContain("chair-utilization." + format);
+      expect(file.headers()["cache-control"]).toContain("no-store");
+    }
+    await page.goto("/print/report?report=chair-utilization&preset=today");
+    await page.getByRole("button",{name:"اطبع",exact:true}).waitFor();
+    await change(staff.id,{"reports.unified.print":false, "reports.unified.export":false});
+    await page.getByRole("button",{name:"اطبع",exact:true}).click();
+    await expect.poll(()=>page.getByRole("button",{name:"اطبع",exact:true}).count()).toBe(0);
+    expect((await employee.request.get(path+"&format=xls")).status()).toBe(403);
+    expect((await employee.request.get(path)).status()).toBe(200);
+    expect((await employee.request.get("/api/reports/daily-clinic")).status()).toBe(403);
+    await change(staff.id,{"reports.daily-clinic.view":true});
+    expect((await employee.request.get("/api/reports/daily-clinic?date=2034-03-01")).status()).toBe(200);
+    expect((await employee.request.get("/api/reports/daily-clinic?date=2034-03-01&print=1")).status()).toBe(403);
+  } finally { await employee.close(); }
+});
+
+it("prints linked employee documents without peer pay or draft contract amendments and restricts external messaging to the registered recipient", async () => {
+  const staff = await fixture.addStaff("cashier", "documents", "موظف مستندات اصطناعي");
+  const peer = await fixture.addStaff("cashier", "documents-peer", "زميل خاص اصطناعي");
+  const employee = await fixture.signIn(browser,staff.username);
+  const query = (sql:string, args?:unknown[])=>fixture.db.query(sql,args);
+  const ids = (await query("INSERT INTO hr_staff(user_id,full_name,created_by) VALUES($1,$2,'test'),($3,$4,'test') RETURNING id",
+    [staff.id,staff.name,peer.id,peer.name])).rows;
+  const contracts = (await query(`INSERT INTO hr_contracts(staff_id,contract_number,template_kind,title,status,start_date,end_date,compensation_kind,created_by)
+    VALUES ($1,'OPS-CON-A','support_staff','Own approved','approved',CURRENT_DATE,CURRENT_DATE+8,'salary','test'),
+    ($2,'OPS-CON-B','support_staff','Peer approved','approved',CURRENT_DATE,CURRENT_DATE+8,'salary','test') RETURNING id`,[ids[0].id,ids[1].id])).rows;
+  await query(`INSERT INTO hr_contracts(staff_id,parent_contract_id,version_number,contract_number,template_kind,title,status,start_date,compensation_kind,created_by)
+    VALUES ($1,$2,2,'OPS-CON-DRAFT','support_staff','Pending private amendment','draft',CURRENT_DATE,'salary','test')`,
+    [ids[0].id,contracts[0].id]);
+  const period = (await query("INSERT INTO hr_payroll_periods(period_key,name,start_date,end_date,created_by) VALUES('2034-03','Synthetic March','2034-03-01','2034-03-31','test') RETURNING id")).rows[0].id;
+  const run = (await query("INSERT INTO hr_payroll_runs(period_id,currency,status,created_by) VALUES($1,'YER','approved','test') RETURNING id",[period])).rows[0].id;
+  await query(`INSERT INTO hr_payroll_items(run_id,staff_id,currency,base_salary_minor,net_due_minor,remaining_minor)
+    VALUES($1,$2,'YER',11000,11000,11000),($1,$3,'YER',87000,87000,87000)`,[run,ids[0].id,ids[1].id]);
+  const patient = (await query("INSERT INTO patients(patient_number,full_name,phone) VALUES('OPS-NOSEND','Synthetic outbound recipient','771234321') RETURNING id")).rows[0].id;
+  try {
+    await change(staff.id,{"hr.reports.workforce":true, "hr.reports.contracts":true, "hr.contracts.print":true,
+      "hr.staff.print":true, "hr.payroll.print":true, "communications.outbound.view":true, "communications.outbound.send":true});
+    const summary = await (await employee.request.get("/api/hr/reports")).json();
+    expect(summary.expiringContracts.map((row:{id:string})=>String(row.id))).toEqual([String(contracts[0].id)]);
+    expect(summary).not.toHaveProperty("payrollSummaryByCurrency");
+    const page = await employee.newPage();
+    await page.goto("/hr/documents");
+    expect(await page.getByRole("link",{name:/OPS-CON-A/}).count()).toBe(1);
+    expect(await page.getByRole("link",{name:/OPS-CON-B/}).count()).toBe(0);
+    await page.goto("/print/hr/payroll/"+run);
+    await page.getByText(staff.name, {exact:true}).first().waitFor();
+    expect(await page.locator("body").innerText()).not.toContain(peer.name);
+    await page.goto("/print/hr/staff");
+    await page.getByText(staff.name, {exact:true}).first().waitFor();
+    expect(await page.locator("body").innerText()).not.toContain(peer.name);
+    await page.goto("/print/hr/contracts/"+contracts[0].id);
+    expect(await page.locator("body").innerText()).not.toContain("OPS-CON-DRAFT");
+    const peerDocument = await employee.request.get("/print/hr/contracts/"+contracts[1].id);
+    expect(await peerDocument.text()).not.toContain("Peer approved");
+    const send = (data:object)=> employee.request.post("/api/messages/outbound",{headers:{Origin:fixture.origin},data});
+    expect((await send({channel:"sms", to:"779999999",body:"unapproved request"})).status()).toBe(403);
+    expect((await send({channel:"sms", patientId:patient,to:"779999999",body:"unapproved address"})).status()).toBe(403);
+    const delivery = await send({channel:"sms",patientId:patient,body:"Consent fixture"});
+    expect(delivery.status(), await delivery.text()).toBe(409);
+    const deliveries = (await query(`INSERT INTO message_deliveries(channel,patient_id,counterpart,body,status,created_by) VALUES
+      ('sms',$1,'771234321','Scoped prior attempt','failed',$2),('sms',$1,'771234321','Unrelated employee attempt','failed',$3) RETURNING id`,
+      [patient,staff.username,peer.username])).rows;
+    for (const [index, actor] of [staff,peer].entries()) {
+      await query("INSERT INTO audit_log(action,entity,summary,details,actor,actor_role) VALUES('messaging.send','patient','Synthetic',$1::jsonb,$2,$3)",
+        [JSON.stringify({actorUserId:actor.id,deliveryId:deliveries[index].id}),actor.username,"cashier"]);
+    }
+    const selectedLog = await employee.request.get("/api/messages/outbound?patientId="+patient);
+    expect((await selectedLog.json()).rows.map((row:{body:string})=>row.body)).toEqual(["Scoped prior attempt"]);
+    const log = await employee.request.get("/api/messages/outbound");
+    expect((await log.json()).rows).toEqual([]);
+    const ledger = await query("SELECT id FROM message_deliveries WHERE status='sent' AND patient_id=$1",[patient]);
+    expect(ledger.rowCount).toBe(0);
+    await change(staff.id,{"hr.payroll.print":false,"communications.outbound.view":false});
+    await page.goto("/print/hr/payroll/"+run);
+    expect(await page.locator("body").innerText()).not.toContain(staff.name);
+    expect((await employee.request.get("/api/messages/outbound?patientId="+patient)).status()).toBe(403);
+  } finally { await employee.close(); }
+});

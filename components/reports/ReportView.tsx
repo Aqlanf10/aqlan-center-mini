@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { Icon } from "@/components/Icon";
-import { DataTable, KpiGrid, ComparisonPanel, BarsChart, PrintFrame, PrintFrameFooter, exportCsv, exportExcel } from "./shared";
+import { DataTable, KpiGrid, ComparisonPanel, BarsChart, PrintFrame, PrintFrameFooter } from "./shared";
 import type { ReportResult } from "@/lib/reports-types";
 import { applyReportView, type ReportViewSpec } from "@/lib/report-view";
 import { formatReportGeneratedAt } from "@/lib/report-generated-time";
@@ -17,13 +17,13 @@ import { formatReportGeneratedAt } from "@/lib/report-generated-time";
  * واحدة في الرابط، تمرّ بـ`applyReportView` نفسها في الشاشة والطباعة والتصدير.
  */
 export function ReportView({
-  result, clinicName, generated, printHref, expenseExportHref, view, onViewChange, onPatientClick, onBack,
+  result, clinicName, generated, printHref, reportExportHref, view, onViewChange, onPatientClick, onBack,
 }: {
   result: ReportResult;
   clinicName: string;
   generated: { at: string; by: string; clinicTimeZone?: unknown };
   printHref?: string;
-  expenseExportHref?: string;
+  reportExportHref?: string;
   view: ReportViewSpec;
   onViewChange: (view: ReportViewSpec) => void;
   onPatientClick: (patientId: number) => void;
@@ -156,30 +156,11 @@ export function ReportView({
               {action.label}
             </a>
           )) : null}
-          {result.report === "expense-payees" ? (expenseExportHref && (["xls","csv"] as const).map(format =>
-            <a key={format} href={`${expenseExportHref}&format=${format}`} download={`expense-payees.${format}`}
+          {reportExportHref && result.rows && result.columns && (["xls","csv"] as const).map(format =>
+            <a key={format} href={`${reportExportHref}&format=${format}`} download={`${result.report}.${format}`}
               className="flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-[11px] font-bold text-navy-800 hover:bg-slate-50">
               <Icon name="download" className="h-3.5 w-3.5" aria-hidden="true" />{format === "xls" ? "Excel" : "CSV"}
-            </a>)) : result.rows && result.columns ? (
-            <>
-              <button
-                type="button"
-                onClick={() => exportExcel(result.report, safeColumns, applied.rows, result.baseCurrency)}
-                className="flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-[11px] font-bold text-navy-800 hover:bg-slate-50"
-              >
-                <Icon name="download" className="h-3.5 w-3.5" aria-hidden="true" />
-                Excel
-              </button>
-              <button
-                type="button"
-                onClick={() => exportCsv(result.report, safeColumns, applied.rows, result.baseCurrency)}
-                className="flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-[11px] font-bold text-navy-800 hover:bg-slate-50"
-              >
-                <Icon name="download" className="h-3.5 w-3.5" aria-hidden="true" />
-                CSV
-              </button>
-            </>
-          ) : null}
+            </a>)}
           {printHref ? <a
             href={printHref}
             target="_blank"

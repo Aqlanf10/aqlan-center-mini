@@ -92,11 +92,11 @@ export function HrReportsPanel() {
           <div className="text-xs text-emerald-700">{report.staffSummary.activeStaff} نشط على رأس العمل</div>
         </div>
 
-        <div className="rounded-2xl border border-amber-100 bg-amber-50/50 p-4 shadow-sm">
+        {rights.contracts && <div className="rounded-2xl border border-amber-100 bg-amber-50/50 p-4 shadow-sm">
           <div className="text-xs font-semibold text-amber-800">عقود تنتهي قريباً (30 يوماً)</div>
           <div className="mt-1 text-2xl font-bold text-amber-900">{(report.expiringContracts?.length ?? 0)}</div>
           <div className="text-xs text-amber-700">تتطلب تجديداً أو إجراءً</div>
-        </div>
+        </div>}
 
         <div className="rounded-2xl border border-navy-100 bg-white p-4 shadow-sm">
           <div className="text-xs font-semibold text-navy-500">استثناءات الدوام اليوم</div>

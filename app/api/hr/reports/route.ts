@@ -17,7 +17,7 @@ export async function GET() {
   if (!rights.workforce) return forbidden();
 
   try {
-    const report = await getHrReportSummary(rights);
+    const report = await getHrReportSummary(rights, session.role === "admin" ? undefined : session.userId);
     const { expiringContracts, payrollSummaryByCurrency, ...aggregate } = report;
     return NextResponse.json({ ...aggregate, ...(rights.contracts ? { expiringContracts } : {}),
       ...(rights.payroll ? { payrollSummaryByCurrency } : {}) }, { headers: { "Cache-Control": "private, no-store" } });

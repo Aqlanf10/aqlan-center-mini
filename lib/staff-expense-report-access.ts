@@ -24,12 +24,12 @@ export async function readExpensePayees(session: SessionPayload, params: URLSear
   });
 }
 
-export function expensePayeesFile(report: Awaited<ReturnType<typeof readExpensePayees>>, params: URLSearchParams, format: "csv" | "xls") {
+export function unifiedReportFile(report: Awaited<ReturnType<typeof readExpensePayees>>, params: URLSearchParams, format: "csv" | "xls") {
   const view = applyReportView(report.columns ?? [], report.rows ?? [], parseReportView(params), report.baseCurrency);
   const body = format === "csv" ? reportCsv(view.columns, view.rows, report.baseCurrency) : reportExcel(view.columns, view.rows, report.baseCurrency);
   return new Response(body, {headers:{
     "Content-Type": format === "csv" ? "text/csv;charset=utf-8" : "application/vnd.ms-excel;charset=utf-8",
-    "Content-Disposition": `attachment; filename="expense-payees.${format}"`,
+    "Content-Disposition": `attachment; filename="${report.report}.${format}"`,
     "Cache-Control": "private, no-store, max-age=0", "Vary":"Cookie, Authorization",
   }});
 }

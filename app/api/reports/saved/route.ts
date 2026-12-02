@@ -1,7 +1,8 @@
+import { unifiedReportAllowed } from "@/lib/staff-unified-report-policy";
 import { NextResponse } from "next/server";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
-import { canAccessUnifiedReport, isKnownUnifiedReport, type UnifiedReportId } from "@/lib/report-access";
+import { isKnownUnifiedReport, type UnifiedReportId } from "@/lib/report-access";
 import { templatesForRole } from "@/lib/report-templates";
 import {
   SavedReportInputError,
@@ -34,8 +35,8 @@ export async function GET() {
     const saved = await listSavedReports(session.username);
     return NextResponse.json({
       // القالب المشترك لا يمنح صلاحية: يُعرض فقط ما يملك المستخدم صلاحية تقريره.
-      saved: saved.filter((item) => canAccessUnifiedReport(session.role, item.reportId, session.financeAccess)),
-      templates: templatesForRole(session.role, session.financeAccess),
+      saved: saved.filter((item) => unifiedReportAllowed(session, item.reportId, "view")),
+      templates: templatesForRole(session.role, session.financeAccess).filter(item => unifiedReportAllowed(session, item.reportId, "view")),
       canShare: session.role === "admin",
     });
   } catch {
@@ -62,7 +63,7 @@ export async function POST(request: Request) {
       const sourceId = positiveId(body.duplicateOf);
       if (!sourceId) return bad("معرّف التقرير غير صالح.");
       const source = await getVisibleSavedReport(session.username, sourceId);
-      if (!source || !canAccessUnifiedReport(session.role, source.reportId, session.financeAccess)) {
+      if (!source || !unifiedReportAllowed(session, source.reportId, "view")) {
         return bad("التقرير المحفوظ غير موجود.", 404);
       }
       const name = body.name === undefined
@@ -82,7 +83,7 @@ export async function POST(request: Request) {
     const sectionId = normalizeReportSection(body.sectionId);
     const normalized = normalizeSavedReportQuery(body.reportId, body.queryString);
     if (!isKnownUnifiedReport(normalized.reportId)
-        || !canAccessUnifiedReport(session.role, normalized.reportId, session.financeAccess)) {
+        || !unifiedReportAllowed(session, normalized.reportId, "view")) {
       return bad("ليس لديك صلاحية حفظ هذا التقرير.", 403);
     }
     if (body.isShared === true && session.role !== "admin") {
@@ -128,7 +129,7 @@ export async function PATCH(request: Request) {
     let view: { reportId: UnifiedReportId; sectionId: ReportSectionId; queryString: string } | undefined;
     if (body.queryString !== undefined) {
       const normalized = normalizeSavedReportQuery(body.reportId, body.queryString);
-      if (!canAccessUnifiedReport(session.role, normalized.reportId, session.financeAccess)) {
+      if (!unifiedReportAllowed(session, normalized.reportId, "view")) {
         return bad("ليس لديك صلاحية حفظ هذا التقرير.", 403);
       }
       view = { reportId: normalized.reportId, sectionId: normalizeReportSection(body.sectionId), queryString: normalized.queryString };

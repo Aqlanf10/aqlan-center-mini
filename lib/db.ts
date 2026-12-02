@@ -17516,7 +17516,7 @@ export async function markDeliveryFailedByProvider(channel: Channel, providerMes
   return (rowCount ?? 0) > 0;
 }
 
-export async function listMessageDeliveries(filter: { patientId?: number | null; channel?: Channel | null; limit?: number } = {}): Promise<MessageDelivery[]> {
+export async function listMessageDeliveries(filter: { patientId?: number | null; channel?: Channel | null; limit?: number; sender?: {id:number; username:string} } = {}): Promise<MessageDelivery[]> {
   await ensureSchema();
   const { rows } = await getPool().query<{
     id: number; channel: Channel; direction: "out" | "in"; patient_id: number | null; patient_name: string | null;
@@ -17528,10 +17528,11 @@ export async function listMessageDeliveries(filter: { patientId?: number | null;
        FROM message_deliveries d
        LEFT JOIN patients p ON p.id = d.patient_id
       WHERE ($1::int IS NULL OR d.patient_id = $1::int)
-        AND ($2::text IS NULL OR d.channel = $2::text)
+        AND ($2::text IS NULL OR d.channel = $2::text) AND ($4::text IS NULL OR (d.created_by=$4 AND d.direction='out' AND EXISTS (SELECT 1 FROM audit_log a
+          WHERE a.action='messaging.send' AND a.details->>'actorUserId'=$5 AND a.details->>'deliveryId'=d.id::text)))
       ORDER BY d.created_at DESC, d.id DESC
       LIMIT $3`,
-    [filter.patientId ?? null, filter.channel ?? null, Math.min(Math.max(filter.limit ?? 100, 1), 500)],
+    [filter.patientId ?? null, filter.channel ?? null, Math.min(Math.max(filter.limit ?? 100, 1), 500), filter.sender?.username ?? null, filter.sender ? String(filter.sender.id) : null],
   );
   return rows.map((row) => ({
     id: row.id, channel: row.channel, direction: row.direction, patientId: row.patient_id, patientName: row.patient_name,

@@ -1,6 +1,9 @@
 "use client";
 
-import { Fragment, useEffect, useState, type ReactNode } from "react";
+import { dailyClinicAllowed } from "@/lib/staff-unified-report-policy";
+
+import { flushSync } from "react-dom";
+import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import { PageHeader } from "@/components/PageHeader";
 import { PrintMetadata, PrintTableFrame } from "@/components/PrintDocument";
 import { ReportPrintHeader, ReportPrintFooter } from "@/components/ReportPrintHeader";
@@ -331,8 +334,9 @@ export function DailyClinicReportBody({ report, clinicName, printScope = "summar
 export function DailyClinicReportView({ initialDate, clinicTimeZone }: { initialDate: string; clinicTimeZone: string }) {
   const clinicName = useClinicName();
   const session = useSession();
-  const allowed = session?.role === "admin";
-  const principal = session ? JSON.stringify([session.username, session.role]) : "anonymous";
+  const allowed = dailyClinicAllowed(session, "view");
+  const canPrint = dailyClinicAllowed(session, "print");
+  const principal = session ? JSON.stringify([session.username, session.role, allowed, canPrint]) : "anonymous";
   const [authorization, setAuthorization] = useState({ principal, generation: 0 });
   if (authorization.principal !== principal) {
     // Render-observed generation retires A's result before effects, including
@@ -350,6 +354,8 @@ export function DailyClinicReportView({ initialDate, clinicTimeZone }: { initial
   // in the state-change commit, before the next request's passive effect.
   const key = `${principal}:${authorization.generation}:${date}:${attempt}`;
   const report = allowed && currentAuthorization && valid && loaded?.key === key ? loaded.report : null;
+  const currentKey = useRef(key);
+  useEffect(() => { currentKey.current = key; return () => { currentKey.current = ""; }; }, [key]);
   const error = allowed && currentAuthorization && valid && failure?.key === key ? failure.message : null;
   const loading = allowed && valid && !report && !error;
 
@@ -384,7 +390,18 @@ export function DailyClinicReportView({ initialDate, clinicTimeZone }: { initial
   return <article className={styles.report} data-testid="daily-clinic-report" data-print-scope={printScope} dir="rtl">
     <div className={styles.screenOnly}>
       <PageHeader title={TITLE} subtitle="حضور اليوم، الأعمال الموثّقة، والقراءة المالية المفصولة حسب العملة" back={{ href: "/reports", label: "مركز التقارير" }}>
-        {report ? <button type="button" data-testid="daily-clinic-print" className={styles.primaryButton} onClick={() => window.print()}>{printScope === "full" ? "طباعة الكشف الكامل" : "طباعة ملخص كشف اليوم"}</button> : null}
+        {report && canPrint ? <button type="button" data-testid="daily-clinic-print" className={styles.primaryButton} onClick={async () => {
+          const reply = await fetch(`/api/reports/daily-clinic?date=${encodeURIComponent(date)}&print=1`, {cache:"no-store"}).catch(() => null);
+          const latest: DailyClinicReport | null = reply?.ok ? await reply.json().catch(() => null) : null;
+          if (currentKey.current !== key) return;
+          if (!latest || latest.date !== date || latest.clinicTimeZone !== clinicTimeZone) {
+            setLoaded(null);
+            setFailure({key, message:"تعذّر التحقق من صلاحية الطباعة."});
+            return;
+          }
+          flushSync(() => setLoaded({key, report:latest}));
+          window.print();
+        }}>{printScope === "full" ? "طباعة الكشف الكامل" : "طباعة ملخص كشف اليوم"}</button> : null}
       </PageHeader>
       {allowed ? <div className={styles.controls}>
         <label htmlFor="daily-clinic-date">يوم الحضور<input id="daily-clinic-date" type="date" value={date} onChange={(event) => { setDate(event.target.value); setAttempt((value) => value + 1); }} /></label>

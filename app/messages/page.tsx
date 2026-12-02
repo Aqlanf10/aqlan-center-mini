@@ -97,7 +97,8 @@ const POLL_MS = 5_000;
 
 export default function MessagesPage() {
   const searchParams = useSearchParams();
-  const rights = messageRights(useSession());
+  const session = useSession();
+  const rights = messageRights(session);
   const [tab, setTab] = useState<ConversationTab>("staff");
   /* (MSG-1) الداخلية كما كانت، والقنوات الخارجية (واتساب/نصية/بريد) في وضعٍ مستقل. */
   const [selectedMode, setMode] = useState<"internal" | "external">("internal");
@@ -369,7 +370,7 @@ export default function MessagesPage() {
         </button>
       </div>
 
-      {mode === "external" ? <ExternalMessages canSend={rights.externalSend} /> : null}
+      {mode === "external" ? <ExternalMessages canSend={rights.externalSend} desk={session?.role === "admin" || session?.role === "reception"} /> : null}
 
       {mode === "internal" && error && (
         <p className="mb-4 rounded-xl border border-danger-200 bg-danger-50 p-3 text-sm font-bold text-danger-800" role="alert">

@@ -22,8 +22,8 @@ export default async function PayrollPrintPage({
   params: Promise<{ id: string }>;
 }) {
   const session = await requireSession();
-  if (!session || !canManageStaff(session.role) || !hrReportRights(session).printPayroll) {
-    return <p className="p-6 text-sm">كشف مسير الرواتب للمدير وحده.</p>;
+  if (!session || !hrReportRights(session).printPayroll) {
+    return <p className="p-6 text-sm">لا تملك صلاحية طباعة كشف الرواتب.</p>;
   }
 
   const { id } = await params;
@@ -31,12 +31,16 @@ export default async function PayrollPrintPage({
   // missing resources, not unhandled domain errors during server rendering.
   const runId = Number(id);
   if (!Number.isSafeInteger(runId) || runId <= 0) notFound();
-  const run = await getPayrollRunById(id);
-  if (!run) {
-    notFound();
-  }
-
-  const items = await listPayrollItems(id);
+  const office = canManageStaff(session.role);
+  const ownItems = office ? null : await listPayrollItems(id, session.userId);
+  if (ownItems && ownItems.length !== 1) notFound();
+  const saved = await getPayrollRunById(id);
+  if (!saved || (!office && !(saved.status === "approved" || (saved.status === "closed" && saved.approvedAt)))) notFound();
+  const items = ownItems ?? await listPayrollItems(id);
+  const own = ownItems?.[0];
+  const run = own ? { ...saved, totalBaseSalaryMinor: own.baseSalaryMinor, totalAllowancesMinor: own.allowancesMinor,
+    totalCommissionsMinor: own.commissionsMinor, totalDeductionsMinor: own.deductionsMinor,
+    totalNetDueMinor: own.netDueMinor, totalPaidMinor: own.paidMinor } : saved;
   const settings = await getSettingsSafe();
   const currency = run.currency as Currency;
 
@@ -113,7 +117,7 @@ export default async function PayrollPrintPage({
             <tfoot className="bg-gray-100 font-bold font-mono border-t-2 border-gray-400">
               <tr>
                 <td colSpan={3} className="p-2 border font-sans text-center">
-                  الإجماليات الكلية ({run.currency}):
+                  {office ? "الإجماليات الكلية" : "إجمالي الموظف"} ({run.currency}):
                 </td>
                 <td className="p-2 border">{formatAmount(run.totalBaseSalaryMinor, currency)}</td>
                 <td className="p-2 border">{formatAmount(run.totalAllowancesMinor, currency)}</td>

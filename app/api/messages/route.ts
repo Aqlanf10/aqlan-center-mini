@@ -47,20 +47,25 @@ export async function GET(request: Request) {
   const url = new URL(request.url);
 
   try {
-    if (url.searchParams.get("conversations") === "1") {
-      const [list, unread, urgent] = await Promise.all([
-        staffConversationList(session.userId, !rights.clinical),
-        unreadMessageCount(session.userId, !rights.clinical),
-        rights.clinical ? urgentUnreadMessageCount(session.userId) : 0,
-      ]);
+    const directory = url.searchParams.get("conversations") === "1";
+    if (directory || (session.role === "doctor" && url.searchParams.get("unread") === "1")) {
+      const list = await staffConversationList(session.userId, !rights.clinical);
+      if (session.role === "doctor") {
+        const patients = [];
+        for (const thread of list.patients) {
+          if (await canAccessPatient(session, thread.patientId)) patients.push(thread);
+        }
+        const unread = patients.reduce((n,row)=>n+row.unread,0) + list.staff.reduce((n,row)=>n+row.unread,0) + list.broadcast.unread;
+        const urgent = patients.reduce((n,row)=>n+row.urgentUnread,0);
+        return NextResponse.json(directory ? { ...list, patients, unread, urgent, meUserId: session.userId } : {unread,urgent});
+      }
+      const [unread, urgent] = await Promise.all([unreadMessageCount(session.userId, !rights.clinical),
+        rights.clinical ? urgentUnreadMessageCount(session.userId) : 0]);
       return NextResponse.json({ ...list, broadcast: rights.clinical ? list.broadcast : null, unread, urgent, meUserId: session.userId });
     }
-
     if (url.searchParams.get("unread") === "1") {
-      const [unread, urgent] = await Promise.all([
-        unreadMessageCount(session.userId, !rights.clinical),
-        rights.clinical ? urgentUnreadMessageCount(session.userId) : 0,
-      ]);
+      const [unread, urgent] = await Promise.all([unreadMessageCount(session.userId, !rights.clinical),
+        rights.clinical ? urgentUnreadMessageCount(session.userId) : 0]);
       return NextResponse.json({ unread, urgent });
     }
 

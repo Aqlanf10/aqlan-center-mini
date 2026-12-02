@@ -232,15 +232,15 @@ export async function listContracts(options?: {
   return rows.map(mapContractRow);
 }
 
-export async function getContract(id: number | string): Promise<HrContractView | null> {
+export async function getContract(id: number | string, employeeUserId?: number): Promise<HrContractView | null> {
   const contractId = Number(id);
   const pool = getPool();
   const { rows } = await pool.query(
     `SELECT c.*, s.full_name as staff_name, s.department as staff_department
      FROM hr_contracts c
      JOIN hr_staff s ON s.id = c.staff_id
-     WHERE c.id = $1`,
-    [contractId],
+     WHERE c.id = $1 AND ($2::int IS NULL OR (s.user_id=$2 AND (c.status IN ('active','approved','expired') OR (c.status='terminated' AND c.approved_at IS NOT NULL))))`,
+    [contractId, employeeUserId ?? null],
   );
   if (!rows[0]) return null;
   return mapContractRow(rows[0]);
@@ -568,7 +568,7 @@ export async function createContractAddendum(
 }
 
 export async function listContractAddenda(
-  parentContractId: number | string,
+  parentContractId: number | string, employeeUserId?: number,
 ): Promise<HrContractView[]> {
   const pId = Number(parentContractId);
   const pool = getPool();
@@ -577,8 +577,9 @@ export async function listContractAddenda(
      FROM hr_contracts c
      JOIN hr_staff s ON s.id = c.staff_id
      WHERE c.parent_contract_id = $1
+       ${employeeUserId === undefined ? "" : "AND s.user_id=$2 AND (c.status IN ('active','approved','expired') OR (c.status='terminated' AND c.approved_at IS NOT NULL))"}
      ORDER BY c.version_number ASC`,
-    [pId],
+    employeeUserId === undefined ? [pId] : [pId, employeeUserId],
   );
   return rows.map(mapContractRow);
 }

@@ -23,17 +23,17 @@ export default async function ContractPrintPage({
   params: Promise<{ id: string }>;
 }) {
   const session = await requireSession();
-  if (!session || !canManageStaff(session.role) || !hrReportRights(session).printContracts) {
-    return <p className="p-6 text-sm">طباعة العقود للمدير وحده.</p>;
+  if (!session || !hrReportRights(session).printContracts) {
+    return <p className="p-6 text-sm">لا تملك صلاحية طباعة العقد.</p>;
   }
 
   const { id } = await params;
-  const contract = await getContractById(id);
+  const contract = canManageStaff(session.role) ? await getContractById(id) : await getContractById(id, session.userId);
   if (!contract) {
     notFound();
   }
 
-  const addenda = await listContractAddenda(id);
+  const addenda = canManageStaff(session.role) ? await listContractAddenda(id) : await listContractAddenda(id, session.userId);
   const settings = await getSettingsSafe();
 
   const clinicName = settings["clinic.name"] || "مركز عقلان لطب وجراحة الأسنان";

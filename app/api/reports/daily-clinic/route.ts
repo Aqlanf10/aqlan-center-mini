@@ -1,3 +1,4 @@
+import { dailyClinicAllowed } from "@/lib/staff-unified-report-policy";
 import { NextResponse } from "next/server";
 import { requireSession } from "@/lib/session";
 import { getDailyClinicReportToday, loadDailyClinicReport } from "@/lib/daily-clinic-report";
@@ -43,7 +44,7 @@ export async function GET(request: Request) {
     if (!session) {
       return NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401, headers });
     }
-    if (session.role !== "admin") {
+    if (!dailyClinicAllowed(session, new URL(request.url).searchParams.get("print") === "1" ? "print" : "view")) {
       return NextResponse.json({ message: "كشف إقفال اليوم متاح للمدير فقط." }, { status: 403, headers });
     }
     const dates = new URL(request.url).searchParams.getAll("date");

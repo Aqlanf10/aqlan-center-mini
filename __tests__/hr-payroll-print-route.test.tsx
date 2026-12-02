@@ -28,7 +28,7 @@ describe("payroll print route rejects malformed ids before database reads", () =
   });
   it.each([null, { role: "doctor" }])("retains authorization before identifier handling for %j", async session => {
     boundary.session.mockResolvedValue(session);
-    expect(renderToStaticMarkup(await page("0"))).toContain("كشف مسير الرواتب للمدير وحده.");
+    expect(renderToStaticMarkup(await page("0"))).toContain("لا تملك صلاحية طباعة كشف الرواتب.");
     expect(boundary.run).not.toHaveBeenCalled();
   });
   it("retains valid run reads, currency and approved document", async () => {
