@@ -92,6 +92,20 @@ describe("AI Provider Adapters (هندسة المحولات)", () => {
         config,
       );
       expect(res.ok).toBe(false);
+      // Custom header values may be opaque credentials; retain the safe status
+      // category but never return the provider's untrusted error body.
+      expect(res.error).toContain("حصة المزوّد أو حدّ الاستخدام");
+      expect(res.error).not.toContain("Quota exceeded");
+    });
+
+    it("retains harmless quota detail when no custom headers are configured", async () => {
+      const { impl } = mockFetch({ error: { message: "Quota exceeded" } }, 429);
+      const res = await adapter.chat(
+        { messages: [{ role: "user", content: "مرحبا" }], fetchImpl: impl },
+        { ...config, customHeaders: {} },
+      );
+      expect(res.ok).toBe(false);
+      expect(res.error).toContain("حصة المزوّد أو حدّ الاستخدام");
       expect(res.error).toContain("Quota exceeded");
     });
   });
