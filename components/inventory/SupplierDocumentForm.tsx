@@ -42,7 +42,17 @@ export function SupplierDocumentForm({view,invoice,onChange}:{view:SupplierFinan
     setBusy(true);
     try{
       const res=await fetch("/api/inventory/supplier-commands",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({command:doc.kind,document:doc})});
-      if(!res.ok)throw new Error("تعذر تأكيد المستند. راجع المصدر والصلاحية قبل إعادة الإرسال.");
+      if(!res.ok){
+        const problem=await res.json().catch(()=>null);
+        // These failures precede any write and are reported under the original document lock.
+        if (res.status===409 && ["stale_quote","advance_exceeds_balance","return_exceeds_source","return_credit_unavailable",
+            "credit_exceeds_payable","payment_reversal_unavailable","advance_source_missing","return_source_missing",
+            "advance_fx_evidence_required","payment_source_mismatch","invoice_cancelled"].includes(problem?.code)){
+          localStorage.removeItem(storageKey);setPending(null);onChange();
+          throw new Error("لم يُنفذ المستند. راجع الكمية أو الرصيد المتاح والمصدر ثم أكد من جديد.");
+        }
+        throw new Error("تعذر تأكيد المستند. راجع المصدر والصلاحية قبل إعادة الإرسال.");
+      }
       localStorage.removeItem(storageKey);setPending(null);setSource("");setAmount("");setReason("");setKind("");onChange();
     }catch(e){setError(e instanceof Error?e.message:"تعذرت قراءة نتيجة المستند.");}finally{setBusy(false);}
   }

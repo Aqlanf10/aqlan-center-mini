@@ -88,7 +88,7 @@ it("P36 uses real target-bound commands for 150/148 cartridges, two supplier inv
     const ack=await post(owner,suppliers,{command:"supplier.execute",admission});
     expect((await post(owner,suppliers,{command:"supplier.execute",admission})).status).toBe("committed");
     const lot=(await f.db.query("SELECT id FROM stock_lots WHERE receipt_line_id=$1",[receiptLine])).rows[0].id;
-    return {payable:Number(ack.result.payableId),lot,admission,intent,invoiceId:invoice.id,lineId:invoiceLine,receiptLineId:receiptLine};
+    return {payable:Number(ack.result.payableId),lot,admission,intent,invoiceId:invoice.id,invoiceNumber:invoice.invoiceNumber,lineId:invoiceLine,receiptLineId:receiptLine};
   }
   const first=await receiveAndPost(2,100);
   const cash={category:"supplier",partyId:supplier,payableId:first.payable,amount:"50000",currency:"YER"};
@@ -131,8 +131,20 @@ it("P36 uses real target-bound commands for 150/148 cartridges, two supplier inv
   const advance=await post(owner,"/api/expenses",{category:"supplier",partyId:supplier,amount:"400",currency:"SAR",prepayment:true,prepaymentReason:"Synthetic advance before next settlement"},201);
   const cashCount=async()=>(await f.db.query("SELECT COUNT(*)::int n FROM expenses WHERE party_id=$1",[supplier])).rows[0].n;
   expect(await cashCount()).toBe(2);
-  const allocate=document("supplier.advance.apply",second.invoiceId,{expenseId:advance.id,amountMinor:5000,expectedRemainingMinor:10000});
-  const applied=await send(allocate);expect(applied.nativeMinor).toBe(5000);expect(await send(allocate)).toEqual(applied);
+  const supplierPage=await finance.newPage();
+  await supplierPage.goto("/inventory/suppliers");
+  const invoiceCard=supplierPage.locator("article").filter({hasText:second.invoiceNumber});
+  await invoiceCard.getByLabel("مستند المورد").selectOption("supplier.advance.apply");
+  await invoiceCard.getByLabel("المصدر").selectOption(String(advance.id));
+  await invoiceCard.getByLabel("المبلغ بعملة الفاتورة").fill("50");
+  await invoiceCard.getByLabel("سبب العملية").fill(reason);
+  const reply=supplierPage.waitForResponse(r=>r.url().endsWith(suppliers) && r.request().method()==="POST");
+  await invoiceCard.getByRole("button",{name:"تأكيد المستند",exact:true}).click();
+  const response=await reply;
+  expect(response.status(),await response.text()).toBe(201);
+  const allocate:SupplierDocument=response.request().postDataJSON().document;
+  expect(allocate).toMatchObject({kind:"supplier.advance.apply",invoiceId:second.invoiceId,amountMinor:5000,expenseId:advance.id,expectedRemainingMinor:10000});
+  const applied=await response.json();expect(applied.nativeMinor).toBe(5000);expect(await send(allocate)).toEqual(applied);
   await send({...allocate,id:k(),amountMinor:10000,expectedRemainingMinor:5000},409);
   expect(await cashCount()).toBe(2);
   const ret=document("supplier.return.stock",first.invoiceId,{lineId:first.lineId,receiptLineId:first.receiptLineId,quantity:"10"});
