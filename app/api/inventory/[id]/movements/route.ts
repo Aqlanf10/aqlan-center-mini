@@ -1,3 +1,5 @@
+import { InventoryDomainError } from "@/lib/inventory-domain/quantities";
+import { InventoryBusy } from "@/lib/inventory-domain/legacy-write-guard";
 import { NextResponse } from "next/server";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
@@ -204,13 +206,24 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
       const result = await createInventoryPurchase({ session, requestKey, itemId, purchase: envelope, input });
       return NextResponse.json(result.body, { status: result.httpStatus });
     }
-    const result = await createInventoryMovement(input);
+    const tracked = isPurchaseRecord(body) && kind === "out" ? body : {};
+    if (tracked.serviceId != null && !(typeof tracked.serviceId === "number" && Number.isSafeInteger(tracked.serviceId) && tracked.serviceId>0))
+      return refuse("رقم خدمة الإجراء غير صالح.");
+    const result = await createInventoryMovement({...input, trackedIssue: kind === "out" ? {
+      session, requestId: typeof tracked.issueId === "string" ? tracked.issueId : null,
+      locationId: typeof tracked.locationId === "string" ? tracked.locationId : null,
+      additional: tracked.additional === true,
+      serviceId: typeof tracked.serviceId === "number" ? tracked.serviceId : null,
+    }:undefined});
     if (!result.ok) {
       return NextResponse.json({ message: result.message }, { status: 409 });
     }
     const prices = await staffActionAllowed(session, "inventory.costs.view", isAdmin(session.role));
     return NextResponse.json({ ...result, movement: inventoryMovementForRead(result.movement, prices, isAdmin(session.role)) }, { status: 201 });
-  } catch {
+  } catch (error) {
+    if (error instanceof InventoryDomainError) return NextResponse.json({message:error.message,code:error.code},
+      {status:["operation_forbidden","clinical_context_forbidden","actor_forbidden"].includes(error.code)?403:409});
+    if ((error as {code?:string})?.code==="55P03") return NextResponse.json({message:new InventoryBusy().message,code:"inventory_busy"},{status:409});
     return NextResponse.json({ message: "تعذّر تسجيل الحركة. أعد المحاولة." }, { status: 500 });
   }
 }

@@ -5,8 +5,8 @@ import { invariant, positiveId, quantityAtoms, quantityText } from "./quantities
 export interface LotAvailability {
   lotId: number;
   itemId: number;
-  locationId: number;
-  branchId: number;
+  locationId: number | string;
+  branchId: number | string;
   sourceMovementId: number;
   receivedSequence: number;
   status: "accepted" | "quarantined" | "recalled" | "rejected";
@@ -28,15 +28,19 @@ function day(value: string): string {
  * eligible, matching existing expiryState; earlier dates are expired.
  */
 export function planValidLotIssue(input: {
-  itemId: number; locationId: number; branchId: number; today: string;
+  itemId: number; locationId: number | string; branchId: number | string; today: string;
   quantity: string; precision: number; lots: readonly LotAvailability[];
 }) {
-  positiveId(input.itemId); positiveId(input.locationId); positiveId(input.branchId);
+  positiveId(input.itemId);
+  for (const id of [input.locationId, input.branchId]) {
+    if (typeof id === "number") positiveId(id);
+    else invariant(typeof id === "string" && id.trim().length > 0 && id.length <= 200, "lot_scope_mismatch", "Invalid inventory scope");
+  }
   day(input.today);
   let need = quantityAtoms(input.quantity, input.precision);
   const ids = new Set<number>();
   const available = input.lots.map(lot => {
-    for (const id of [lot.lotId, lot.itemId, lot.locationId, lot.branchId, lot.sourceMovementId, lot.receivedSequence]) positiveId(id);
+    for (const id of [lot.lotId, lot.itemId, lot.sourceMovementId, lot.receivedSequence]) positiveId(id);
     invariant(!ids.has(lot.lotId), "duplicate_lot", "A lot may appear only once in an issue projection"); ids.add(lot.lotId);
     invariant(lot.itemId === input.itemId && lot.locationId === input.locationId && lot.branchId === input.branchId,
       "lot_scope_mismatch", "Lot item, location and branch must match the issue scope");

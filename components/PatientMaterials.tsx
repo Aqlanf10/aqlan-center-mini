@@ -1,4 +1,5 @@
 "use client";
+import { useInventoryIssueRequest } from "@/lib/inventory-issue-request";
 
 import { useCallback, useEffect, useState } from "react";
 import { friendlyDateLong } from "@/lib/reminders";
@@ -76,6 +77,7 @@ export function PatientMaterials({
     void load();
   }, [load]);
 
+  const issue=useInventoryIssueRequest();
   const selectedItem = items.find((i) => i.id === selectedItemId);
 
   const submitConsumption = async (e: React.FormEvent) => {
@@ -90,6 +92,7 @@ export function PatientMaterials({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           kind: "out",
+          issueId:issue.forInput([selectedItemId,qty,reason,selectedVisitId,patientId]),
           qty: Number(qty),
           reason: reason.trim() || `صرف علاجي للمريض #${patientId}`,
           visitId: selectedVisitId || null,
@@ -103,6 +106,7 @@ export function PatientMaterials({
         return;
       }
 
+      issue.complete();
       setShowAdd(false);
       setSelectedItemId("");
       setQty("1");

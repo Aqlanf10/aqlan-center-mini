@@ -1,4 +1,5 @@
 "use client";
+import { useInventoryIssueRequest } from "@/lib/inventory-issue-request";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { staffActionVisible } from "@/lib/staff-access-types";
@@ -19,6 +20,7 @@ import {
   type MovementKind,
   type StockStatus,
 } from "@/lib/inventory";
+import { StoreLotControl } from "./StoreLotControl";
 import { InventoryItemOperations } from "./InventoryItemOperations";
 import { useDurablePurchaseAttempt } from "./useDurablePurchaseAttempt";
 import { purchaseDocument, PURCHASE_UNCERTAIN } from "@/lib/inventory-purchase-command";
@@ -126,6 +128,7 @@ function InventoryOverviewContent({ integrationEnabled }: { integrationEnabled: 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const issue=useInventoryIssueRequest();
   const movementInFlight = useRef(false);
   const [message, setMessage] = useState<string | null>(null);
 
@@ -346,10 +349,11 @@ function InventoryOverviewContent({ integrationEnabled }: { integrationEnabled: 
     setBusy(true); setMessage(null);
     try {
       const response = await fetch(`/api/inventory/${detail.item.id}/movements`, {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(document),
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({...document,...(kind==="out"?{issueId:issue.forInput([detail.item.id,document])}:{})}),
       });
       const payload = await response.json();
       if (!response.ok) throw new Error(payload?.message ?? "تعذّر تسجيل الحركة.");
+      issue.complete();
       setQty(""); setExpiry(""); setUnitCost(""); setReason(""); setSupplierId(""); setSupplierDue("");
       setMessage("تم تسجيل حركة المخزون بنجاح.");
       await Promise.all([load(), openDetail(detail.item.id)]);
@@ -998,6 +1002,8 @@ function InventoryOverviewContent({ integrationEnabled }: { integrationEnabled: 
               </button>
               </fieldset>
             </form>
+
+            {integrationEnabled && <StoreLotControl key={detail.item.id} itemId={detail.item.id} onMovement={()=>{void load();void openDetail(detail.item.id);}} />}
 
             {/* سجل الحركات والدفعات */}
             <div className="space-y-3">

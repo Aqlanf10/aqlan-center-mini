@@ -1,3 +1,4 @@
+import { InventoryDomainError } from "@/lib/inventory-domain/quantities";
 import { intakeGuard } from "@/lib/staff-intake-authority";
 import { StaffAccessError } from "@/lib/staff-access-error";
 import { InventoryBusy, InventoryTrackingRequired } from "@/lib/inventory-domain/legacy-write-guard";
@@ -131,7 +132,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
       if (!orthoSession.ok) return NextResponse.json({ message: orthoSession.message }, { status: 400 });
       // (TD-05) الأساس دستوري من الكود — وعملة فاتورة الزيارة ترث عملة خطة بنودها.
       const result = await signClinicalVisit({
-        visitId, baseCurrency: CLINIC_BASE_CURRENCY, signedBy: session.username,
+        visitId, baseCurrency: CLINIC_BASE_CURRENCY, signedBy: session.username, inventorySession:session,
         /* (P0-F) المُنهي ليس الطبيب المعالج: المساعد لا يصير طبيبًا افتراضيًا لسطرٍ بلا طبيب. */
         signerDoctorPartyId: assistant ? null : session.partyId ?? null,
         dependencyOverrideReason: typeof source.dependencyOverrideReason === "string" ? source.dependencyOverrideReason : null,
@@ -304,6 +305,9 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     if (error instanceof ProcedurePriceRejected) {
       return NextResponse.json({ message: error.message, code: "price_authority" }, { status: 409 });
     }
+    if (error instanceof InventoryDomainError) return NextResponse.json({message:error.message,code:error.code},
+      {status:["operation_forbidden","clinical_context_forbidden","actor_forbidden"].includes(error.code)?403:409});
+    if ((error as {code?:string})?.code==="55P03") return NextResponse.json({message:new InventoryBusy().message,code:"inventory_busy"},{status:409});
     if (error instanceof InventoryBusy || error instanceof InventoryTrackingRequired) {
       return NextResponse.json({ message: error.message, code: error.code }, { status: 409 });
     }
