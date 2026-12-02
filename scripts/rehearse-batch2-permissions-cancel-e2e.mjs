@@ -1010,6 +1010,8 @@ async function main() {
         assert(peerAccountBefore.status === 200 && peerAccountBefore.json.canCollect === false &&
           peerAccountBefore.json.canPrintOwnReceipts === false, "Independent receptionist has normal read-only account access");
 
+        // The staff directory is loaded on mount; refresh after creating the peer.
+        await aqlanPage.reload();
         await aqlanPage.getByLabel("اختر الموظف").fill(peerUsername);
         await aqlanPage.getByRole("button", { name: new RegExp(peerName) }).click();
         await aqlanPage.getByRole("heading", { name: peerName, exact: true }).waitFor();
