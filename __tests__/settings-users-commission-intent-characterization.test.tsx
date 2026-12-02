@@ -76,6 +76,7 @@ const fetchMock = vi.fn();
 const writes: Array<{ url: string; body: Record<string, unknown> }> = [];
 let rawConfig: DoctorCommissionConfig | null;
 const accountId = 71;
+const doctorPermissionsRevision = "a".repeat(64);
 const partyPercent = 20;
 const at = "2026-10-04T12:00:00.000Z";
 const share = { category: "rct" };
@@ -91,7 +92,7 @@ beforeEach(() => {
     }
     if (init?.method && init.method !== "GET") throw new Error(`Unexpected mutation ${init.method}`);
     if (url === "/api/users") return response([{ id: accountId, username: "null-policy-doctor", displayName: "طبيب سياسة اصطناعي",
-      role: "doctor", isActive: true, partyId: 81, partyName: "جهة سياسة اصطناعية", createdAt: at,
+      role: "doctor", isActive: true, partyId: 81, partyName: "جهة سياسة اصطناعية", createdAt: at, doctorPermissionsRevision,
       // Actual listUsers contracts parse SQL NULL, losing raw absence at the UI boundary.
       commissionConfig: parseDoctorCommissionConfig(rawConfig) }, ...(secondAccount ? [{ id: 72, username: "other-doctor", displayName: "طبيب آخر", role: "doctor", isActive: true, partyId: 82, createdAt: at, commissionConfig: parseDoctorCommissionConfig(null) }] : [])]);
     if (url === "/api/services?all=1") return response([]);
@@ -149,6 +150,7 @@ describe("actual doctor editor financial intent", () => {
     await click(button(saveLabel)); await ready();
     expect(writes).toHaveLength(1); expect(writes[0].url).toBe(`/api/users/${accountId}`);
     expect(writes[0].body.displayName).toBe("اسم طبيب محدّث فقط"); omitted();
+    for (const key of ["permissions", "doctorPermissionsRevision", "role", "isActive"]) expect(writes[0].body).not.toHaveProperty(key);
     expect(rawConfig).toBeNull();
     expect(resolvePolicyForShare({ percent: partyPercent, config: rawConfig }, at, share).percent).toBe(20);
   });
@@ -168,7 +170,25 @@ describe("actual doctor editor financial intent", () => {
     await click(button(saveLabel)); await ready();
     expect(writes).toHaveLength(1);
     expect(writes[0].body.permissions).toEqual({ ...beforePermissions, canViewAllPatients: !beforePermissions.canViewAllPatients });
+    expect(writes[0].body.doctorPermissionsRevision).toBe(doctorPermissionsRevision);
     omitted();
+  });
+  it("attaches the opened revision to a preset and does not retry a stale save as profile-only", async () => {
+    patchReply = async () => response({ message: "أغلق نافذة التعديل وحدّث المستخدمين" }, 409);
+    await ready(); open(); click(namedButton("الصلاحيات"));
+    click(namedButton("استشاري / مشرف"));
+    await click(button(saveLabel)); await ready();
+    expect(writes).toHaveLength(1);
+    expect(writes[0].body).toMatchObject({ doctorPermissionsRevision, permissions: { canViewAllAppointments: true } });
+    expect(text(render())).toContain("أغلق نافذة التعديل وحدّث المستخدمين");
+  });
+  it("submits a doctor role change distinctly without permission or revision payload even after a preset", async () => {
+    await ready(); open(); click(namedButton("الصلاحيات")); click(namedButton("استشاري / مشرف"));
+    role("reception"); await click(button(saveLabel)); await ready();
+    expect(writes).toHaveLength(1);
+    expect(writes[0].body.role).toBe("reception");
+    expect(writes[0].body).not.toHaveProperty("permissions");
+    expect(writes[0].body).not.toHaveProperty("doctorPermissionsRevision");
   });
   it.each([0, 12.345, 30])("keeps explicit general %s, including same-value intent, without precision rounding", async value => {
     await ready(); open(); finance(); const input = percentInput();

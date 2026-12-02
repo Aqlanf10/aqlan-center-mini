@@ -1123,6 +1123,141 @@ async function main() {
       }
     }
 
+    // Legacy doctor editor must preserve its own versioned permission intent,
+    // including when a genuine second editor already has a stale snapshot open.
+    {
+      const doctorUser = `b2.doctor.${suffix}`;
+      const doctorName = "طبيب تحقق الصلاحيات القديمة";
+      const profileName = `${doctorName} - تحديث الملف`;
+      const password = `B2Doctor!${randomBytes(8).toString("hex")}`;
+      const seedClient = new Client({ connectionString: appBridge.url, ssl: false });
+      await seedClient.connect();
+      const doctorContext = await browser.newContext({ locale: "ar-YE", serviceWorkers: "block" });
+      const pages = [];
+      try {
+        const { stdout: hashOut } = await execFileAsync(process.execPath, [
+          "--import", "tsx", "-e", 'import("./lib/auth.ts").then(({hashPassword}) => hashPassword(process.env.BATCH2_TEST_PASSWORD)).then((value) => console.log(value))',
+        ], { cwd: ROOT, env: { PATH: process.env.PATH, BATCH2_TEST_PASSWORD: password } });
+        const rawFlags = {
+          canViewServicePrices: true, canEditPlans: true, canViewXrays: true, canViewAllPatients: false,
+          canUseAiChat: false, activeOnlyUnderAnotherRole: { provenance: "synthetic" },
+          financeAccess: { viewReports: false, operateShift: false },
+        };
+        const { rows: [created] } = await seedClient.query(
+          `INSERT INTO users (username, display_name, password_hash, role, permissions)
+           VALUES ($1, $2, $3, 'doctor', $4) RETURNING id`,
+          [doctorUser, doctorName, hashOut.trim(), JSON.stringify(rawFlags)]);
+        const userId = created.id;
+        const userPath = `/api/users/${userId}`;
+        const doctorPage = await doctorContext.newPage();
+        const doctorCookie = await loginViaUi(doctorContext, doctorPage, doctorUser, password);
+        await doctorPage.close();
+        const catalogue = (cookie) => api(cookie, "/api/services");
+        const snapshot = async () => {
+          const { rows: [row] } = await seedClient.query(
+            "SELECT display_name, role, permissions::text AS permissions, commission_config::text AS commission_config FROM users WHERE id = $1", [userId]);
+          const { rows: [audit] } = await seedClient.query(
+            `SELECT count(*)::int AS n FROM audit_log
+             WHERE action = 'doctor.permissions.update' AND entity = 'user' AND entity_id = $1`, [String(userId)]);
+          return { row, auditCount: audit.n };
+        };
+        const flags = ({ row }) => JSON.parse(row.permissions);
+        const unrelated = (state) => {
+          const stored = flags(state);
+          return JSON.stringify(stored.activeOnlyUnderAnotherRole) === JSON.stringify(rawFlags.activeOnlyUnderAnotherRole) &&
+            JSON.stringify(stored.financeAccess) === JSON.stringify(rawFlags.financeAccess) &&
+            stored.canUseAiChat === false && stored.canViewAllPatients === false &&
+            state.row.commission_config === null;
+        };
+        const open = async (tab, name, permissions = false) => {
+          await tab.goto(`${baseUrl}/settings/users`);
+          await tab.getByPlaceholder("بحث بالاسم أو التخصص...").fill(name);
+          await tab.getByRole("button", { name: permissions ? "🔐 الصلاحيات" : "تعديل الملف", exact: true }).click();
+        };
+        const save = async (tab, expected) => {
+          const [response] = await Promise.all([
+            tab.waitForResponse((result) => new URL(result.url()).pathname === userPath && result.request().method() === "PATCH"),
+            tab.getByRole("button", { name: "حفظ التغييرات والصلاحيات", exact: true }).click(),
+          ]);
+          assert(response.status() === expected, `Legacy doctor save expected HTTP ${expected}, got ${response.status()}`);
+          if (expected === 200) await tab.getByRole("button", { name: "إغلاق", exact: true }).waitFor({ state: "hidden" });
+          return { body: response.request().postDataJSON(), response };
+        };
+        const nameInput = (tab) => tab.getByText("الاسم الظاهر", { exact: true }).locator("..").locator("input");
+        const editor = async () => {
+          const tab = await aqlanCtx.newPage();
+          pages.push(tab);
+          return tab;
+        };
+        const isDoctorWrite = (body) => /^[a-f0-9]{64}$/.test(body.doctorPermissionsRevision ?? "") &&
+          Boolean(body.permissions) && !Object.hasOwn(body.permissions, "financeAccess");
+        const noPermissionIntent = (body) =>
+          ["permissions", "doctorPermissionsRevision", "receptionPermissionRevision", "commissionConfig"]
+            .every((key) => !Object.hasOwn(body, key));
+        assert((await catalogue(doctorCookie)).status === 200, "Initial genuine doctor session has catalogue access");
+        const preset = await editor();
+        await open(preset, doctorName, true);
+        await preset.getByRole("button", { name: /مقيد سريرياً/ }).click();
+        const presetSave = await save(preset, 200);
+        const afterPreset = await snapshot();
+        assert(isDoctorWrite(presetSave.body) && presetSave.body.permissions.canViewServicePrices === false &&
+          presetSave.body.permissions.canEditPlans === false && afterPreset.auditCount === 1 &&
+          flags(afterPreset).canEditPlans === false && unrelated(afterPreset), "Restricted preset persists intended doctor flags only");
+        assert((await catalogue(doctorCookie)).status === 403, "Restricted preset affects this already-signed-in doctor");
+
+        const [fresh, stale, basic] = [await editor(), await editor(), await editor()];
+        await open(fresh, doctorName, true);
+        await open(stale, doctorName, true);
+        await open(basic, doctorName);
+        await nameInput(basic).fill(profileName);
+        await stale.getByRole("button", { name: /استعراض صور وأشعة المرضى/ }).click();
+        await stale.getByRole("button", { name: "👤 البيانات الأساسية", exact: true }).click();
+        await nameInput(stale).fill(`${doctorName} - يجب ألا يحفظ`);
+        await fresh.getByRole("button", { name: /الاطلاع على لائحة أسعار الخدمات الرسمية/ }).click();
+        const freshSave = await save(fresh, 200);
+        const afterFresh = await snapshot();
+        assert(isDoctorWrite(freshSave.body) && freshSave.body.permissions.canViewServicePrices === true &&
+          afterFresh.auditCount === 2 && flags(afterFresh).canViewServicePrices === true &&
+          flags(afterFresh).canViewXrays === true && unrelated(afterFresh), "Fresh single toggle preserves unrelated stored flags");
+        assert((await catalogue(doctorCookie)).status === 200, "Fresh grant immediately allows the same doctor session");
+
+        const staleSave = await save(stale, 409);
+        assert(isDoctorWrite(staleSave.body) && staleSave.body.doctorPermissionsRevision === freshSave.body.doctorPermissionsRevision &&
+          staleSave.body.permissions.canViewXrays === false && staleSave.body.displayName !== doctorName &&
+          (staleSave.response.headers()["cache-control"] ?? "").includes("no-store"), "Conflict is a real outdated browser form, not a synthetic error");
+        assert(JSON.stringify(await snapshot()) === JSON.stringify(afterFresh),
+          "Stale permission form cannot alter the live grant, other flags, profile, role, or audit");
+        const basicSave = await save(basic, 200);
+        const afterBasic = await snapshot();
+        assert(noPermissionIntent(basicSave.body) && basicSave.body.displayName === profileName &&
+          afterBasic.row.display_name === profileName && afterBasic.row.permissions === afterFresh.row.permissions &&
+          afterBasic.row.role === "doctor" && afterBasic.auditCount === afterFresh.auditCount,
+        "Basic save from before the grant update does not rewrite current permission data");
+
+        await open(fresh, profileName, true);
+        await fresh.getByRole("button", { name: /استعراض صور وأشعة المرضى/ }).click();
+        await fresh.getByRole("button", { name: "👤 البيانات الأساسية", exact: true }).click();
+        await fresh.getByText("الدور الوظيفي", { exact: true }).locator("..").locator("select").selectOption("reception");
+        const roleSave = await save(fresh, 200);
+        const afterRole = await snapshot();
+        assert(noPermissionIntent(roleSave.body) && roleSave.body.role === "reception" &&
+          afterRole.row.role === "reception" && afterRole.row.display_name === profileName &&
+          afterRole.row.permissions === afterFresh.row.permissions && unrelated(afterRole) &&
+          afterRole.auditCount === afterFresh.auditCount, "Owner role-only transition does not apply the discarded permission draft");
+        assert((await api(doctorCookie, "/api/auth/me")).status === 401, "Old doctor session ends after an actual role change");
+        const freshRolePage = await doctorContext.newPage();
+        const receptionCookie = await loginViaUi(doctorContext, freshRolePage, doctorUser, password);
+        const roleIdentity = await api(receptionCookie, "/api/auth/me");
+        assert(roleIdentity.status === 200 && roleIdentity.json.role === "reception" &&
+          (await api(receptionCookie, "/api/finance/report")).status === 403, "Ordinary re-login receives only the new role boundary");
+        console.log("✓ Legacy doctor: preset, fresh grant, stale refusal, profile-only and role-only safe saves");
+      } finally {
+        await Promise.all(pages.map((tab) => tab.close()));
+        await doctorContext.close();
+        await seedClient.end();
+      }
+    }
+
     // Step 10: Independent proof DB outage fails closed (503) on user/permission mutations while keeping ordinary login working
     await aqlanCtx.close();
     await otherCtx.close();

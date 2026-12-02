@@ -21,6 +21,7 @@ import { CommissionCategoryEditor } from "@/components/settings/CommissionCatego
 import { useSessionActions } from "@/components/SessionProvider";
 import { reviewStaffPermissionChanges } from "@/lib/staff-permission-review";
 import { linkedDoctorSpecialties } from "@/lib/clinician-specialty-display";
+import { doctorPermissionsDraftChanged } from "@/lib/doctor-permissions-draft";
 
 const isFinanceStaff = (role: string) => role === "cashier" || role === "accountant";
 
@@ -44,6 +45,7 @@ interface StaffAccount {
   partyName?: string | null;
   permissions?: DoctorPermissions | null;
   receptionPermissionRevision?: string | null;
+  doctorPermissionsRevision?: string | null;
   commissionConfig?: DoctorCommissionConfig | null;
   isBoundOwner?: boolean;
   createdAt: string;
@@ -104,6 +106,10 @@ export default function UsersAndDoctorsPage() {
   const [editForm, setEditForm] = useState<{
     owner: object | null;
     receptionPermissionRevision?: string | null;
+    doctorPermissionsRevision?: string | null;
+    permissionsBaseline: DoctorPermissions;
+    roleBaseline: Role;
+    activationBaseline: boolean;
     commissionBaseline: DoctorCommissionConfig;
     legacyServiceRatesReadOnly: boolean;
     displayName: string;
@@ -116,6 +122,9 @@ export default function UsersAndDoctorsPage() {
     commissionConfig: DoctorCommissionConfig;
   }>({
     owner: null,
+    permissionsBaseline: DEFAULT_DOCTOR_PERMISSIONS,
+    roleBaseline: "doctor",
+    activationBaseline: true,
     commissionBaseline: DEFAULT_DOCTOR_COMMISSION_CONFIG,
     legacyServiceRatesReadOnly: false,
     displayName: "",
@@ -311,8 +320,10 @@ export default function UsersAndDoctorsPage() {
     const legacyServiceRatesReadOnly = Object.keys(user.commissionConfig?.serviceRates ?? {}).length > 0
       && !user.commissionConfig?.customServiceRates?.length;
     const commissionBaseline = parseDoctorCommissionConfig(user.commissionConfig);
+    const permissionsBaseline = parseDoctorPermissions(user.permissions, user.role);
     const owner = {};
     editorOwner.current = owner;
+    setError(null);
     setNewSpecialRate({ ...EMPTY_SPECIAL_RATE });
     setEditingUser(user);
     setActiveEditorTab(
@@ -327,6 +338,10 @@ export default function UsersAndDoctorsPage() {
     setEditForm({
       owner,
       receptionPermissionRevision: user.receptionPermissionRevision,
+      doctorPermissionsRevision: user.doctorPermissionsRevision,
+      permissionsBaseline,
+      roleBaseline: user.role,
+      activationBaseline: user.isActive,
       commissionBaseline,
       legacyServiceRatesReadOnly,
       displayName: user.displayName,
@@ -335,7 +350,7 @@ export default function UsersAndDoctorsPage() {
       specialty: user.specialty ?? (user.role === "doctor" ? PRESET_SPECIALTIES[0] : ""),
       branch: user.branch ?? PRESET_BRANCHES[0],
       newPassword: "",
-      permissions: parseDoctorPermissions(user.permissions, user.role),
+      permissions: permissionsBaseline,
       commissionConfig: commissionBaseline,
     });
   };
@@ -398,7 +413,7 @@ export default function UsersAndDoctorsPage() {
     if (!editingUser || !owner || editorOwner.current !== owner) return;
     // Identity records explicit financial interaction, including entering the
     // same displayed number. Basic/permission changes retain the baseline.
-    const editsCommission = !financeRoleTransition && editForm.role === "doctor"
+    const editsCommission = !separateRoleTransition && editForm.role === "doctor"
       && editForm.commissionConfig !== editForm.commissionBaseline;
     if (editsCommission && editForm.legacyServiceRatesReadOnly) {
       setError("لا يمكن حفظ تعديل مالي لهذه القواعد القديمة بأمان. يمكنك حفظ البيانات الأساسية فقط.");
@@ -406,21 +421,31 @@ export default function UsersAndDoctorsPage() {
     }
     const patchBody: Record<string, unknown> = {
       displayName: editForm.displayName,
-      role: editForm.role,
-      isActive: editForm.isActive,
       specialty: editForm.specialty,
       branch: editForm.branch,
     };
+    const doctorForm = editForm.roleBaseline === "doctor" || editForm.role === "doctor";
+    if (!doctorForm || editForm.roleBaseline !== editForm.role) patchBody.role = editForm.role;
+    if (!doctorForm || editForm.activationBaseline !== editForm.isActive) patchBody.isActive = editForm.isActive;
 
     if (editForm.newPassword.trim()) {
       patchBody.password = editForm.newPassword.trim();
     }
 
-    if (!isFinanceStaff(editingUser.role) && !isFinanceStaff(editForm.role) && (
+    const sameDoctorRole = editForm.roleBaseline === "doctor" && editForm.role === "doctor";
+    const changedDoctorPermissions = sameDoctorRole && doctorPermissionsDraftChanged(editForm.permissionsBaseline, editForm.permissions);
+    if (!separateRoleTransition && (!sameDoctorRole || changedDoctorPermissions) && !isFinanceStaff(editForm.roleBaseline) && !isFinanceStaff(editForm.role) && (
       editForm.role === "doctor" ||
       editForm.role === "reception" ||
       (editForm.role === "admin" && viewerIsOwner)
     )) {
+      if (editForm.roleBaseline === "doctor") {
+        if (!editForm.doctorPermissionsRevision) {
+          setError("تعذّر التحقق من نسخة أذونات الطبيب. حدّث المستخدمين قبل حفظ الأذونات.");
+          return;
+        }
+        patchBody.doctorPermissionsRevision = editForm.doctorPermissionsRevision;
+      }
       patchBody.permissions = editForm.permissions;
       if (editingUser.role === "reception") patchBody.receptionPermissionRevision = editForm.receptionPermissionRevision;
     }
@@ -450,13 +475,17 @@ export default function UsersAndDoctorsPage() {
     viewerIsOwner && viewerUserId === editingUser.id &&
     editingUser.partyId != null;
 
-  const roleIsChanging = editingUser !== null && editingUser.role !== editForm.role;
+  const roleIsChanging = editingUser !== null && editForm.roleBaseline !== editForm.role;
   const financeRoleTransition = roleIsChanging && editingUser !== null &&
-    (isFinanceStaff(editingUser.role) || isFinanceStaff(editForm.role));
+    (isFinanceStaff(editForm.roleBaseline) || isFinanceStaff(editForm.role));
+  const doctorRoleTransition = roleIsChanging && (editForm.roleBaseline === "doctor" || editForm.role === "doctor");
+  const separateRoleTransition = financeRoleTransition || doctorRoleTransition;
   const permissionChanges = editingUser && !roleIsChanging
     ? reviewStaffPermissionChanges(
         editForm.role,
-        parseDoctorPermissions(editingUser.permissions, editingUser.role),
+        editForm.role === "doctor"
+          ? editForm.permissionsBaseline
+          : parseDoctorPermissions(editingUser.permissions, editingUser.role),
         editForm.permissions,
         viewerIsOwner,
       )
@@ -516,7 +545,7 @@ export default function UsersAndDoctorsPage() {
       </header>
 
       {/* Alerts */}
-      {error && (
+      {error && !editingUser && (
         <div role="alert" className="mb-4 rounded-xl border border-red-200 bg-red-50 p-3.5 text-xs font-bold text-red-700">
           ⚠️ {error}
         </div>
@@ -1192,18 +1221,18 @@ export default function UsersAndDoctorsPage() {
               )}
 
               {/* Tab 2: Permissions Matrix */}
-              {financeRoleTransition && activeEditorTab !== "basic" && (
+              {separateRoleTransition && activeEditorTab !== "basic" && (
                 <p role="status" className="rounded-xl border border-blue-200 bg-blue-50 p-4 text-blue-900">
                   احفظ الدور الجديد أولًا، ثم افتح الحساب من جديد لضبط الصلاحيات أو إعدادات العمولة.
                 </p>
               )}
-              {activeEditorTab === "permissions" && !financeRoleTransition && isFinanceStaff(editForm.role) && (
+              {activeEditorTab === "permissions" && !separateRoleTransition && isFinanceStaff(editForm.role) && (
                 <div className="space-y-3 rounded-xl border border-blue-200 bg-blue-50 p-4 text-blue-900">
                   <p>تُحفظ بيانات الحساب من هنا، ويضبط المالك الموثّق أذونات أمين الصندوق والمحاسب من لوحة الصلاحيات. دور المحاسب للقراءة فقط.</p>
                   {viewerIsOwner && <a href="/settings/staff-access" className="font-bold underline">افتح لوحة صلاحيات الموظفين</a>}
                 </div>
               )}
-              {activeEditorTab === "permissions" && !financeRoleTransition && editForm.role === "reception" && (
+              {activeEditorTab === "permissions" && !separateRoleTransition && editForm.role === "reception" && (
                 <div className="space-y-4">
                   <fieldset className="space-y-3 rounded-xl border border-slate-200 p-4">
                     <legend className="px-1 font-bold">صلاحيات موظف الاستقبال</legend>
@@ -1275,7 +1304,7 @@ export default function UsersAndDoctorsPage() {
                   </fieldset>
                 </div>
               )}
-              {activeEditorTab === "permissions" && !financeRoleTransition && editForm.role === "admin" && (
+              {activeEditorTab === "permissions" && !separateRoleTransition && editForm.role === "admin" && (
                 <div className="space-y-4">
                   <fieldset className="space-y-2 rounded-xl border border-rose-200 bg-rose-50/40 p-4">
                     <legend className="px-1 font-bold text-rose-900">
@@ -1321,7 +1350,7 @@ export default function UsersAndDoctorsPage() {
                   </fieldset>
                 </div>
               )}
-              {activeEditorTab === "permissions" && !financeRoleTransition && editForm.role === "doctor" && (
+              {activeEditorTab === "permissions" && !separateRoleTransition && editForm.role === "doctor" && (
                 <div className="space-y-4">
                   {/* Security Notice */}
                   <div className="rounded-xl border border-blue-200 bg-blue-50/70 p-3.5 text-blue-900 shadow-xs">
@@ -2604,7 +2633,7 @@ export default function UsersAndDoctorsPage() {
               )}
 
               {/* Tab 3: Commission & Rates Configuration */}
-              {activeEditorTab === "commission" && !financeRoleTransition && editForm.role === "doctor" && (
+              {activeEditorTab === "commission" && !separateRoleTransition && editForm.role === "doctor" && (
                 <div className="space-y-4">
                   <p className="rounded-xl bg-slate-50 p-3 text-xs leading-relaxed text-slate-600">
                     هذه مسودة إعداد متقدم، وقد تختلف عن سياسة العمولة السارية حاليًا. فتح المسودة أو حفظ البيانات الأساسية لا يغيّر العمولة. يسري التعديل المالي الصريح عند حفظه من وقت الحفظ وفق أساس الاستحقاق.
@@ -3173,6 +3202,7 @@ export default function UsersAndDoctorsPage() {
               )}
             </div>
 
+            {error && <p role="alert" className="mx-4 mt-2 rounded-xl bg-rose-50 p-3 text-xs font-bold text-rose-900">{error}</p>}
             {/* Modal Footer */}
             <div className="flex items-center justify-between border-t border-slate-200 p-4">
               <button

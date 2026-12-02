@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
-import { countActiveAdmins, linkUserDoctor, listUsers, readReceptionPermissionsPrecondition, recordAudit, updateUser } from "@/lib/db";
+import { countActiveAdmins, linkUserDoctor, listUsers, readDoctorPermissionsPrecondition, readReceptionPermissionsPrecondition, recordAudit, updateUser } from "@/lib/db";
 import { hashPassword } from "@/lib/auth";
 import { isAdmin, isRole } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
@@ -11,6 +11,7 @@ import {
 } from "@/lib/owner-proof-runtime";
 import type { DoctorPermissions, DoctorCommissionConfig } from "@/lib/doctor-permissions";
 import { validateDoctorCommissionConfigInput } from "@/lib/doctor-permissions";
+import { doctorPermissionDraftDelta } from "@/lib/doctor-permissions-draft";
 
 export const dynamic = "force-dynamic";
 
@@ -323,24 +324,63 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
       : null;
     if (needsReceptionPrecondition && !receptionPermissionsPrecondition) return permissionConflict();
 
+    const doctorPermissionConflict = () => NextResponse.json(
+      { message: "تغيّرت أذونات الطبيب أو لم تُحمّل. أغلق نافذة التعديل وحدّث المستخدمين، ثم راجع الأذونات قبل الحفظ." },
+      { status: 409, headers: { "Cache-Control": "private, no-store" } },
+    );
+    if (Object.hasOwn(source, "doctorPermissionsRevision") && target.role !== "doctor") {
+      return doctorPermissionConflict();
+    }
+    if (patch.permissions && patch.role !== undefined && patch.role !== target.role &&
+      (target.role === "doctor" || patch.role === "doctor")) {
+      return NextResponse.json(
+        { message: "احفظ تغيير دور الطبيب أولًا من دون الأذونات، ثم افتح الحساب من جديد لتعديلها." },
+        { status: 409, headers: { "Cache-Control": "private, no-store" } },
+      );
+    }
+    const needsDoctorPrecondition = Boolean(patch.permissions && target.role === "doctor");
+    if (needsDoctorPrecondition && (!target.doctorPermissionsRevision || target.doctorPermissionsRevision !== source.doctorPermissionsRevision)) {
+      return doctorPermissionConflict();
+    }
+    const doctorPermissionsPrecondition = needsDoctorPrecondition
+      ? await readDoctorPermissionsPrecondition(id, source.doctorPermissionsRevision)
+      : null;
+    if (needsDoctorPrecondition && !doctorPermissionsPrecondition) return doctorPermissionConflict();
+
+    let doctorPermissionDelta: Partial<DoctorPermissions> | undefined;
+    if (doctorPermissionsPrecondition && patch.permissions && (patch.role ?? target.role) === "doctor") {
+      const delta = doctorPermissionDraftDelta(doctorPermissionsPrecondition.permissions, patch.permissions);
+      if (!delta) return NextResponse.json({ message: "صيغة أذونات الطبيب غير صالحة." }, { status: 400 });
+      // Do not resend the normalized form as a replacement for the raw stored document.
+      delete patch.permissions;
+      if (Object.keys(delta).length) doctorPermissionDelta = delta;
+    }
+    const permissionsChanged = Boolean(patch.permissions || doctorPermissionDelta);
+    if (!Object.keys(patch).length && !doctorPermissionDelta) {
+      return NextResponse.json(target, { headers: { "Cache-Control": "private, no-store" } });
+    }
+
     const previous = patch.commissionConfig || patch.clearCommissionConfig ? target : null;
     const updated = await updateUser(id, {
       ...patch,
       ...(patch.permissions ? { permissionWriteRole: target.role } : {}),
       ...(receptionPermissionsPrecondition ? { receptionPermissionsPrecondition } : {}),
+      ...(doctorPermissionsPrecondition ? { doctorPermissionsPrecondition } : {}),
+      ...(doctorPermissionDelta ? { doctorPermissionDelta } : {}),
     }, {
       actor: session.username,
       actorRole: session.role,
       reason: commissionReason,
     });
     if (!updated) return needsReceptionPrecondition ? permissionConflict()
+      : needsDoctorPrecondition ? doctorPermissionConflict()
       : patch.permissions ? NextResponse.json(
           { message: "تغيّر دور الحساب أثناء التعديل. حدّث الصفحة وراجع الأذونات قبل الحفظ." },
           { status: 409, headers: { "Cache-Control": "private, no-store" } },
         )
       : NextResponse.json({ message: "المستخدم غير موجود." }, { status: 404 });
 
-    if (patch.permissions) {
+    if (permissionsChanged) {
       const prevCanCancel = target.permissions?.canCancelMistakenInvoices === true;
       const nextCanCancel = updated.permissions?.canCancelMistakenInvoices === true;
       await recordAudit({
@@ -395,7 +435,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
         actorRole: session.role,
       }).catch(() => {});
     }
-    return NextResponse.json(updated);
+    return NextResponse.json(updated, { headers: { "Cache-Control": "private, no-store" } });
   } catch {
     return NextResponse.json({ message: "تعذّر حفظ التعديل." }, { status: 500 });
   }

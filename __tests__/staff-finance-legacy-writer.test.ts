@@ -1,10 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const mocks = vi.hoisted(() => ({ list: vi.fn(), update: vi.fn(), audit: vi.fn(), create: vi.fn(), find: vi.fn() }));
+const mocks = vi.hoisted(() => ({ list: vi.fn(), update: vi.fn(), audit: vi.fn(), create: vi.fn(), find: vi.fn(), doctorPrecondition: vi.fn() }));
 vi.mock("@/lib/db", () => ({
   listUsers: mocks.list, updateUser: mocks.update, recordAudit: mocks.audit,
   createStaffUser: mocks.create, findUserByUsername: mocks.find,
-  readReceptionPermissionsPrecondition: vi.fn(), countActiveAdmins: vi.fn(), linkUserDoctor: vi.fn(),
+  readReceptionPermissionsPrecondition: vi.fn(), readDoctorPermissionsPrecondition: mocks.doctorPrecondition, countActiveAdmins: vi.fn(), linkUserDoctor: vi.fn(),
 }));
 vi.mock("@/lib/session", () => ({
   requireSession: async () => ({ userId: 1, username: "synthetic-owner", role: "admin" }),
@@ -69,10 +69,13 @@ describe("Staff finance permissions have one editor", () => {
   });
 
   it("treats an uncommitted ordinary permission update after a role change as a conflict", async () => {
-    mocks.list.mockResolvedValue([{ id: 2, username: "synthetic-staff", role: "doctor", isActive: true }]);
+    const revision = "a".repeat(64);
+    const precondition = { is_active: true, party_id: 7, permissions: null };
+    mocks.list.mockResolvedValue([{ id: 2, username: "synthetic-staff", role: "doctor", isActive: true, doctorPermissionsRevision: revision }]);
+    mocks.doctorPrecondition.mockResolvedValue(precondition);
     mocks.update.mockResolvedValue(null);
-    expect((await edit({ permissions: { canEditPatient: false } })).status).toBe(409);
-    expect(mocks.update.mock.calls[0][1]).toMatchObject({ permissionWriteRole: "doctor" });
+    expect((await edit({ doctorPermissionsRevision: revision, permissions: { canEditPatient: false } })).status).toBe(409);
+    expect(mocks.update.mock.calls[0][1]).toMatchObject({ doctorPermissionsPrecondition: precondition, doctorPermissionDelta: { canEditPatient: false } });
     expect(mocks.audit).not.toHaveBeenCalled();
   });
 });
