@@ -840,12 +840,14 @@ export async function readInvoiceChargeTotals(client:Pick<DbClient,"query">,orde
   const {rows:[available]}=await client.query("SELECT to_regclass('inventory_effective_supplier_invoices') IS NOT NULL AS ready");
   if (!available.ready) return undefined;
   const {rows:[row]}=await client.query<{shipping:string;discount:string;unproven:boolean}>(`
-    SELECT coalesce(sum((document->>'shippingMinor')::numeric),0)::text shipping,
-      coalesce(sum((document->>'discountMinor')::numeric),0)::text discount,
-      coalesce(bool_or(jsonb_typeof(document->'shippingMinor') IS DISTINCT FROM 'number'
-        OR jsonb_typeof(document->'discountMinor') IS DISTINCT FROM 'number'
-        OR (document->>'shippingMinor')::numeric<0 OR (document->>'discountMinor')::numeric<0),false) AS unproven
-    FROM inventory_effective_supplier_invoices WHERE order_id=$1 AND id<>$2 AND match_plan->>'status'='matched'`,[orderId,exceptInvoice]);
+    WITH evidence AS (
+      SELECT CASE WHEN jsonb_typeof(document->'shippingMinor')='number' THEN (document->>'shippingMinor')::numeric END AS shipping,
+        CASE WHEN jsonb_typeof(document->'discountMinor')='number' THEN (document->>'discountMinor')::numeric END AS discount
+      FROM inventory_effective_supplier_invoices WHERE order_id=$1 AND id<>$2 AND match_plan->>'status'='matched'
+    )
+    SELECT coalesce(sum(shipping),0)::text shipping,coalesce(sum(discount),0)::text discount,
+      coalesce(bool_or(shipping IS NULL OR discount IS NULL OR shipping<0 OR discount<0
+        OR trunc(shipping)<>shipping OR trunc(discount)<>discount),false) AS unproven FROM evidence`,[orderId,exceptInvoice]);
   const shippingMinor=Number(row.shipping),discountMinor=Number(row.discount);
   return row.unproven || !Number.isSafeInteger(shippingMinor) || !Number.isSafeInteger(discountMinor)
     ? undefined : {shippingMinor,discountMinor};

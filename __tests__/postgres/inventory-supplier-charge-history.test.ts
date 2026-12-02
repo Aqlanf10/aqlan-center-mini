@@ -46,3 +46,19 @@ it("uses frozen matched charges under the same order lock, with exact final resi
   expect(b).toMatchObject({status:"matched",total:{amountMinor:132}});
   expect((await store.readInvoiceChargeTotals(db.getPool(),order.id,key()))).toEqual({shippingMinor:101,discountMinor:7});
 });
+
+
+it("holds ambiguous historical header evidence before computing the approved residual",async()=>{
+  const client=await databases.source.connect(),orderId=key();
+  try{
+    await client.query("BEGIN");
+    await client.query("CREATE TEMP TABLE inventory_effective_supplier_invoices(id uuid,order_id uuid,document jsonb,match_plan jsonb)");
+    for(const value of ["malformed",null,-2,0.5]){
+      await client.query("TRUNCATE pg_temp.inventory_effective_supplier_invoices");
+      // Two fractional entries sum to an integer; each individual header still has to be valid.
+      await client.query("INSERT INTO pg_temp.inventory_effective_supplier_invoices SELECT gen_random_uuid(),$1,$2::jsonb,$3::jsonb FROM generate_series(1,2)",
+        [orderId,JSON.stringify({shippingMinor:value,discountMinor:0}),JSON.stringify({status:"matched"})]);
+      expect(await store.readInvoiceChargeTotals(client,orderId,key())).toBeUndefined();
+    }
+  }finally{await client.query("ROLLBACK");client.release();}
+});
