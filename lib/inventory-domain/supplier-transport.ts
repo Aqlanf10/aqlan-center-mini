@@ -484,4 +484,7 @@ export function createSupplierTransport(authority: SupplierOperationAuthority = 
     },
   };
 }
-export type SupplierFinanceView = Awaited<ReturnType<ReturnType<typeof createSupplierTransport>["read"]>>;
+export type SupplierFinanceView = Awaited<ReturnType<ReturnType<typeof createSupplierTransport>["read"]>> & {
+  choices?: import("./supplier-documents").SupplierDocumentChoices;
+  documentActions?: import("./supplier-document-actions").SupplierDocumentKind[];
+};

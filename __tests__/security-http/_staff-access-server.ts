@@ -176,6 +176,11 @@ export async function staffAccessFixture(options: { inventoryTarget?: boolean } 
         await issuer.end();
       }
     }
-    return { db, owner, signIn, addStaff, revokeOwner, origin, close, inventoryOperator };
+    async function restoredSupplierServers<T>(proposals:string[],previous:string,work:(servers:import("./_supplier-target-restore").RestoredSupplierServers)=>Promise<T>) {
+      if (!options.inventoryTarget) throw new Error("Isolated target rehearsal required");
+      const {withRestoredSupplierServers}=await import("./_supplier-target-restore");
+      return withRestoredSupplierServers({shared,sourceUrl:privateUrl,proofUrl,env:childEnv,origin,directory:storage,proposals,previous},work);
+    }
+    return { db, owner, signIn, addStaff, revokeOwner, origin, close, inventoryOperator, restoredSupplierServers };
   } catch (error) { await close(); throw error; }
 }

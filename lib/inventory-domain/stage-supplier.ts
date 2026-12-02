@@ -8,6 +8,8 @@ import {requireInventoryAction, inventoryAllowed} from "./procurement-store";
 import {invariant} from "./quantities";
 import {withStageInventoryTargetProof} from "./stage-target-proof";
 
+import {supplierDocumentPermissions,type SupplierDocumentKind} from "./supplier-document-actions";
+
 export function stageSupplierTransport(signed: SessionPayload) {
   return createSupplierTransport({
     run(action, work) {
@@ -30,7 +32,16 @@ export async function supplierButtons(signed: SessionPayload) {
     invariant(session, "supplier_reauthentication_required", "Staff session expired");
     const actor = {...session,session};
     await requireInventoryAction(client, actor,"finance.suppliers.view",session.role === "admin");
-    return {
+    const documentActions:SupplierDocumentKind[]=[];
+    const {rows:[schema]}=await client.query("SELECT to_regclass('inventory_supplier_documents') IS NOT NULL AS installed");
+    if(schema.installed){
+      for(const kind of Object.keys(supplierDocumentPermissions) as SupplierDocumentKind[]){
+        if(kind==="supplier.payment.reverse" && (session.role!=="admin" || !await inventoryAllowed(client,actor,"finance.expenses.void",true))) continue;
+        if(kind==="supplier.return.stock" && !await inventoryAllowed(client,actor,"inventory.orders.view",session.role==="admin")) continue;
+        if(await inventoryAllowed(client,actor,supplierDocumentPermissions[kind],false)) documentActions.push(kind);
+      }
+    }
+    return {documentActions,
       record:await inventoryAllowed(client,actor,"inventory.supplier-invoices.record",session.role === "admin"),
       cancel:await inventoryAllowed(client,actor,"inventory.supplier-invoices.cancel",session.role === "admin"),
     };

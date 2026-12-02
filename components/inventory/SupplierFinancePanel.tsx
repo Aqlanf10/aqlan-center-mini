@@ -18,6 +18,7 @@ import { decimalRatio, quantityAtoms } from "@/lib/inventory-domain/quantities";
 import type { SupplierFinanceView } from "@/lib/inventory-domain/supplier-transport";
 import type { SupplierSources as Workbench } from "@/lib/inventory-domain/stage-supplier";
 import { effectiveOrderReceipts } from "./effectiveReceipts";
+import {SupplierDocumentForm} from "./SupplierDocumentForm";
 import { useSupplierCommand } from "./useSupplierCommand";
 import styles from "./inventory.module.css";
 
@@ -452,6 +453,7 @@ export function SupplierFinancePanel({
                 {t("إلغاء الفاتورة غير المسدّدة", "Cancel unpaid invoice")}
               </button>
             </div>
+            <SupplierDocumentForm view={current} invoice={invoice} onChange={()=>setGeneration(v=>v+1)}/>
             {editing === invoice.invoiceId ? (
               <RevisionEditor
                 invoice={invoice}

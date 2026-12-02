@@ -6,6 +6,9 @@ import {InventoryDomainError,invariant} from "@/lib/inventory-domain/quantities"
 import {inventoryIntegrationEnabled} from "@/lib/inventory-domain/rollout";
 import {stageSupplierTransport,supplierSources,supplierButtons} from "@/lib/inventory-domain/stage-supplier";
 
+import {supplierDocumentPermissions} from "@/lib/inventory-domain/supplier-document-actions";
+import {postSupplierDocument,supplierDocumentChoices,type SupplierDocument} from "@/lib/inventory-domain/supplier-documents";
+
 export const dynamic="force-dynamic";
 const reply = (data:unknown,status=200) => Response.json(data,{status,headers:{"Cache-Control":"private, no-store","Vary":"Cookie, Authorization"}});
 async function handle(request:Request) {
@@ -20,12 +23,18 @@ async function handle(request:Request) {
       if (params.get("view")==="orders") return reply(await supplierSources(session,Number(params.get("offset")??"0")));
       const view=await transport.read(params.get("orderId")??"");
       const permissions=await supplierButtons(session);
-      return reply({...view,invoices:view.invoices.map(row=>({...row,canRevise:row.canRevise&&permissions.record,
+      const choices=await supplierDocumentChoices(session,params.get("orderId")??"",permissions.documentActions);
+      return reply({...view,choices,documentActions:permissions.documentActions,invoices:view.invoices.map(row=>({...row,canRevise:row.canRevise&&permissions.record,
         canPost:row.canPost&&permissions.record,canCompleteNumber:row.canCompleteNumber&&permissions.record,
         canCancel:row.canCancel&&permissions.cancel}))});
     }
     const body=await readJsonBody(request,JSON_BODY_LIMIT_BYTES) as Record<string,unknown>;
     invariant(body && typeof body === "object" && !Array.isArray(body),"invalid_document","Invalid supplier command");
+    if (typeof body.command === "string" && Object.hasOwn(supplierDocumentPermissions,body.command)) {
+      const doc=body.document as SupplierDocument;
+      invariant(doc?.kind===body.command,"invalid_document","Select the exact document");
+      return reply(await postSupplierDocument(session,doc),201);
+    }
     switch(body.command){
       case "supplier.admit": return reply(await transport.admit(body.intent as SupplierIntent),201);
       case "supplier.execute": return reply(await transport.execute(body.admission as SupplierAdmission));
