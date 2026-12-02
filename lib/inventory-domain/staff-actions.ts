@@ -35,6 +35,10 @@ export const inventoryOperationActions: readonly StaffAccessAction[] = [
   action("inventory.custody.settlement.propose", "اقتراح تسوية العهدة", "مقترح موثق دون تنفيذ خصم أو قيد مالي", custody, manager, ["inventory.custody.view"]),
   action("inventory.custody.settlement.object", "الاعتراض على تسوية العهدة", "التسوية الخاصة بالطبيب أو المشرف المخول", custody, clinician, ["inventory.custody.view"]),
   action("inventory.reconcile", "تسوية تتبع حركات المخزون", "تخصيص الحركة التاريخية دون إنشاء رصيد جديد", custody, manager, ["inventory.references.view"]),
+  action("inventory.stock.issue", "صرف مادة متتبعة", "صرف فعلي بدفعات صالحة وفي نطاق المريض عند الارتباط به", "/inventory", role => clinic(role) || role === "assistant"),
+  action("inventory.stock.decompose","تفكيك طقم","رصيد وقيمة الطقم الأصلي ومكوناته المثبتة","/inventory",manager,["inventory.costs.view"]),
+  action("inventory.stock.count", "جرد دفعة في المخزن", "تسجيل العد وتسوية فرق الدفعة بعد التحقق من حركة المخزن", "/inventory", manager),
+  action("inventory.stock.recall", "استدعاء دفعة", "وقف الدفعة وإظهار أثر الحركات المثبتة", "/inventory", manager),
   action("inventory.costs.view", "عرض تكلفة المواد والمخزون", "التكلفة والتقييم وبيانات الشراء المالية؛ يبقى كشف تكلفة المريض ضمن نطاق ملفه", "/inventory/review", manager),
 ];
 
@@ -80,6 +84,7 @@ export function procurementViewAction(view: string | null) {
 }
 
 export function inventoryOperationRouteActions(path: string, method: string, query = new URLSearchParams()): readonly string[] {
+  if (path==="/api/inventory/[id]/stock" || /^\/api\/inventory\/[0-9]+\/stock$/.test(path)) return ["inventory.stock.decompose","inventory.stock.issue","inventory.stock.count","inventory.stock.recall","inventory.custody.approve-waste"];
   if (method === "POST" && path === "/api/inventory/procurement") return [...Object.values(procurementCommands), ...Object.values(referenceActions)];
   if ((method === "GET" || method === "HEAD") && path === "/api/inventory/procurement" && ["reference-setup", "first-use-readiness"].includes(query.get("view") ?? "")) return ["inventory.references.view"];
   if (method !== "GET" && method !== "HEAD") return [];
