@@ -113,7 +113,7 @@ describe("actual prospective commission category editor", () => {
       expect(await region.getByText("النسبة الخاصة بالخدمة لها الأولوية", { exact: false }).count()).toBe(1);
       const save = async () => {
         const response = page.waitForResponse((candidate) => candidate.url() === `${baseUrl}/api/users/${userId}` && candidate.request().method() === "PATCH");
-        await page.getByRole("button", { name: "حفظ التغييرات والصلاحيات", exact: true }).click();
+        await page.getByRole("button", { name: "حفظ التغييرات", exact: true }).click();
         expect((await response).status()).toBe(200);
         await region.waitFor({ state: "hidden" });
       };
