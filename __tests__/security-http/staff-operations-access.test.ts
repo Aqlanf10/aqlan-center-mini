@@ -194,7 +194,7 @@ it("prints linked employee documents without peer pay or draft contract amendmen
     expect((await log.json()).rows).toEqual([]);
     const ledger = await query("SELECT id FROM message_deliveries WHERE status='sent' AND patient_id=$1",[patient]);
     expect(ledger.rowCount).toBe(0);
-    await change(staff.id,{"hr.payroll.print":false,"communications.outbound.view":false});
+    await change(staff.id,{"hr.payroll.print":false,"communications.outbound.view":false,"communications.outbound.send":false});
     await page.goto("/print/hr/payroll/"+run);
     expect(await page.locator("body").innerText()).not.toContain(staff.name);
     expect((await employee.request.get("/api/messages/outbound?patientId="+patient)).status()).toBe(403);
