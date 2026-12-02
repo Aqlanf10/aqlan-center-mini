@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import { ROLE_LABEL, type Role } from "@/lib/roles";
 import { CLINIC_ZONE_FALLBACK } from "@/lib/clinicZone";
 import { StaffFinanceEditor } from "@/components/settings/staff-finance-editor";
+import { StaffActionReference } from "@/components/settings/staff-action-reference";
 
 const permissionLabels = {
   canCollectPayments: "تحصيل مدفوعات المرضى",
@@ -137,6 +138,7 @@ export default function StaffAccessPage() {
       </header>
       {error && <p role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-900">{error}</p>}
       {status && <p role="status" className="rounded-xl bg-emerald-50 p-3 text-sm text-emerald-900">{status}</p>}
+      {staff !== null && <StaffActionReference />}
       {staff !== null && (
         <div className="grid gap-4 lg:grid-cols-[16rem_minmax(0,1fr)]">
           <aside className="space-y-3 rounded-2xl border border-slate-200 bg-white p-4">
