@@ -196,12 +196,30 @@ export interface RequestLine {
   readonly id: string; readonly itemId: number; readonly quantity: string;
   readonly conversion: UnitConversionSnapshot;
 }
+export interface CustodyReplenishment {
+  readonly locationId: string;
+  readonly emergency: boolean;
+  readonly reason: string;
+}
+export interface ReplenishmentSnapshot {
+  readonly itemId: number;
+  readonly targetVersion: number;
+  readonly targetQuantity: string;
+  readonly remainingQuantity: string;
+}
+export interface ReplenishmentDecisionLine extends ReplenishmentSnapshot {
+  readonly approvedQuantity: string;
+  readonly earlyReplenishment: boolean;
+  readonly exceptionReviewRequired: boolean;
+}
 export interface RequestRevision {
+  readonly custodyReplenishment?: CustodyReplenishment;
   readonly id: string; readonly version: number; readonly branchId: string; readonly requestedBy: number;
   readonly reason: string; readonly proposedSupplierPartyId: number | null;
   readonly value: MoneyAmount | null; readonly lines: readonly RequestLine[];
 }
 export interface RequestApproval {
+  readonly custodyReview?: { readonly locationId: string; readonly emergency: boolean; readonly lines: readonly ReplenishmentDecisionLine[] };
   readonly requestId: string; readonly requestVersion: number; readonly requestIdentity: string;
   readonly branchId: string; readonly actorId: number; readonly policyVersion: number;
   readonly selfApprovalReason: string | null; readonly status: "approved" | "partially_approved" | "rejected";
@@ -210,6 +228,13 @@ export interface RequestApproval {
 }
 
 export function validateRequest(request: RequestRevision): void {
+  if (request.custodyReplenishment !== undefined) {
+    const context = request.custodyReplenishment;
+    invariant(context && typeof context === "object" && Object.keys(context).every(key => ["locationId", "emergency", "reason"].includes(key))
+      && typeof context.emergency === "boolean", "invalid_document", "Invalid custody replenishment context");
+    identifier(context.locationId, "custody location");
+    reason(context.reason);
+  }
   identifier(request.id, "request id"); identifier(request.branchId, "branch id");
   positiveId(request.version, "request version"); positiveId(request.requestedBy, "requester");
   reason(request.reason);

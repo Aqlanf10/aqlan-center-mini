@@ -1,3 +1,4 @@
+import { withLegacyInitializationFence } from "./staff-initialization-fence";
 import { createHash } from "node:crypto";
 import { guardOrthoRevisionMigration, validateOrthoRevisionRegistry } from "./ortho-revision-migration-guard";
 import { BASELINE_VERSION, loadMigrationFiles, type MigrationFile } from "./migration-files";
@@ -318,22 +319,8 @@ export async function migrate(
 ): Promise<MigrationRunResult> {
   const apply = options.apply === true;
   const files = options.files ?? (await loadMigrationFiles());
-  const client = await pool.connect();
-  try {
-    // (P1-FIX-2) القفل على هذا الاتصال تحديدًا — كل عمل الrun يجري عليه،
-    // ويفكّ في finally حتى مع الخطأ أو التراجع. قفل الجلسة يُفك تلقائيًّا أيضًا
-    // لو مات الاتصال — لا تعليق دائم للمهاجرين.
-    await client.query("SELECT pg_advisory_lock($1)", [MIGRATION_ADVISORY_LOCK_KEY]);
-    try {
-      return await migrateHoldingLock(client, files, apply);
-    } finally {
-      await client.query("SELECT pg_advisory_unlock($1)", [MIGRATION_ADVISORY_LOCK_KEY]).catch(() => {
-        /* الاتصال سيُغلق بعد لحظة في كل الأحوال — فكّ القفل هناك تلقائيًّا. */
-      });
-    }
-  } finally {
-    client.release();
-  }
+  return withLegacyInitializationFence(pool, MIGRATION_ADVISORY_LOCK_KEY,
+    client => migrateHoldingLock(client, files, apply));
 }
 
 async function migrateHoldingLock(

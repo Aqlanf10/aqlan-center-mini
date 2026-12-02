@@ -13,7 +13,6 @@ import {
   getLabOrderById,
   getSettings,
   labOrderEvents,
-  recordAudit,
   setLabOrderDueDate,
   setLabOrderStatus,
   updateLabOrderAccounting,
@@ -52,6 +51,10 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
     return NextResponse.json({ message: "طلب غير صالح." }, { status: 400 });
   }
   const source = (body ?? {}) as Record<string, unknown>;
+  if (source.expectedStatus !== undefined && !STATUSES.includes(source.expectedStatus as LabOrderStatus)) {
+    return NextResponse.json({ message: "الحالة السابقة غير صالحة." }, { status: 400 });
+  }
+  const expectedStatus = source.expectedStatus as LabOrderStatus | undefined;
 
   try {
     const operational = new URL(request.url).searchParams.get("view") === "operations";
@@ -67,7 +70,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
         !source ||
         typeof source !== "object" ||
         Array.isArray(source) ||
-        Object.keys(source).some((key) => !allowed.includes(key)) ||
+        Object.keys(source).some((key) => key !== "expectedStatus" && !allowed.includes(key)) ||
         (source.note !== undefined && (typeof source.note !== "string" || source.note.length > 300))
       ) {
         return NextResponse.json({ message: "بيانات المتابعة غير صالحة." }, { status: 400 });
@@ -83,7 +86,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
         return NextResponse.json({ message: "إجراء المختبر غير متاح." }, { status: 403 });
       let updated: LabOrder | null;
       if (mode === "date" && validAppointmentDate(source.dueDate)) {
-        updated = await setLabOrderDueDate(id, source.dueDate, session.username, session, true);
+        updated = await setLabOrderDueDate(id, source.dueDate, session.username, session, true, expectedStatus);
       } else if (
         (mode === "status" &&
           ["sent", "in_progress", "received", "delivered", "remake"].includes(String(source.status))) ||
@@ -98,6 +101,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
           {
             session,
             operational: true,
+            expectedStatus,
             actor: session.username,
             actorRole: session.role,
             notes: typeof source.note === "string" ? source.note.trim() : null,
@@ -253,7 +257,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
       if (!DATE_PATTERN.test(source.dueDate)) {
         return NextResponse.json({ message: "تاريخ غير صالح." }, { status: 400 });
       }
-      const updated = await setLabOrderDueDate(id, source.dueDate, session.username, session);
+      const updated = await setLabOrderDueDate(id, source.dueDate, session.username, session, false, expectedStatus);
       if (!updated) {
         return NextResponse.json(
           { message: "لا يمكن تأجيل عمل وصل أو أُلغي." },
@@ -271,7 +275,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
      * المسدَّد) ويوقف عملًا قائمًا عند المختبر — للمدير وحده. طلب «لم يُرسل بعد»
      * استثناء: لم يغادر العيادة ولم يدخل الدفاتر، فإلغاؤه حقٌّ تشغيلي للجميع. */
     const updated = await setLabOrderStatus(id, status as LabOrderStatus, {
-      session,
+      session, expectedStatus,
       actor: session.username,
       actorRole: session.role,
       notes: typeof source.note === "string" && source.note.trim() ? source.note.trim().slice(0, 300) : null,
@@ -283,23 +287,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
         { status: 409 },
       );
     }
-    if (status === "cancelled") {
-      await recordAudit({
-        action: "lab_order.cancel",
-        entity: "lab_order",
-        entityId: id,
-        entityLabel: `${updated.patientName} — ${updated.workType}`,
-        details: {
-          labName: updated.labName,
-          teeth: updated.toothNumbers ?? null,
-          costMinor: updated.costMinor ?? null,
-          costCurrency: updated.costCurrency ?? null,
-          note: typeof source.note === "string" ? source.note.slice(0, 300) : null,
-        },
-        actor: session.username,
-        actorRole: session.role,
-      });
-    }
+
     return await orderResponse(updated);
   } catch (error) {
     const code = error instanceof Error ? error.message : "";
@@ -334,9 +322,14 @@ export async function DELETE(request: Request, context: { params: Promise<{ id: 
   }
 
   let reason: string | null = null;
+  let expectedStatus: LabOrderStatus | undefined;
   try {
     const body = await readJsonBody(request, JSON_BODY_LIMIT_BYTES);
     const source = (body ?? {}) as Record<string, unknown>;
+    if (source.expectedStatus !== undefined && !STATUSES.includes(source.expectedStatus as LabOrderStatus)) {
+      return NextResponse.json({ message: "الحالة السابقة غير صالحة." }, { status: 400 });
+    }
+    expectedStatus = source.expectedStatus as LabOrderStatus | undefined;
     if (typeof source.reason === "string" && source.reason.trim()) {
       reason = source.reason.trim().slice(0, 300);
     }
@@ -350,11 +343,14 @@ export async function DELETE(request: Request, context: { params: Promise<{ id: 
 
   try {
     const result = await deleteLabOrder(id, {
+      session, expectedStatus,
       actor: session.username,
       actorRole: session.role,
       reason,
     });
     if (!result.ok) {
+      if (result.reason === "stale") return NextResponse.json({message:"تغيّرت حالة العمل. حدّث القائمة."}, {status:409});
+      if (result.reason === "forbidden") return NextResponse.json({message:"غير مصرّح بالحذف."}, {status:403});
       if (result.reason === "reason_required") {
         return NextResponse.json({ message: "اكتب سبب الحذف النهائي — يُسجَّل في التدقيق." }, { status: 400 });
       }

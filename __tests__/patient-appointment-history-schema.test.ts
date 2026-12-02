@@ -30,7 +30,7 @@ describe("patient appointment history index provenance", () => {
     const body = PATIENT_APPOINTMENT_HISTORY_SQL.replace(/^--.*$/gm, "").trim();
     expect(body).toBe("CREATE INDEX appointments_patient_history_idx\n  ON appointments (patient_id, scheduled_date, scheduled_time, id);");
     const db = readFileSync("lib/db.ts", "utf8");
-    expect(db).toMatch(/applyRuntimeMigrationFiles\(getPool\(\),\s*\[\{\s*version:\s*"0067"/);
+    expect(db).toMatch(/applyRuntimeMigrationFiles\(initializationPool,\s*\[\{\s*version:\s*"0067"/);
     expect(db).toContain("checksum: checksumOf(PATIENT_APPOINTMENT_HISTORY_SQL)");
   });
 });

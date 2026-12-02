@@ -2,7 +2,8 @@
 
 import { LabOrderCostForm } from "@/components/LabOrderCostForm";
 import { LabOperationalDesk } from "@/components/LabOperationalDesk";
-import { labBoardCostVisible, labOperationsRole, labOrderGrants, legacyLabOrderCost } from "@/lib/staff-access-lab";
+import { newIdempotencyKey } from "@/lib/idempotency-key";
+import { labPriceEditVisible, labBoardCostVisible, labOperationsRole, labOrderGrants, legacyLabOrderCost } from "@/lib/staff-access-lab";
 import { staffActionVisible } from "@/lib/staff-access-types";
 import { LabOrderClinicalEditor } from "@/components/LabOrderClinicalEditor";
 import { LabOrderShadeEditor } from "@/components/LabOrderShadeEditor";
@@ -61,7 +62,7 @@ interface LaboratoryItem {
   name: string;
   phone: string | null;
   whatsapp: string | null;
-  currency: Currency;
+  currency?: Currency;
   deliveryDays: number;
   isActive: boolean;
 }
@@ -88,6 +89,9 @@ function LabBoard() {
   const clinicName = useClinicName();
   const session = useSession();
   const admin = isAdmin(session?.role);
+  const legacyPrice = legacyLabOrderCost(session?.role, session?.permissions);
+  const mayReadBoardAccounting = !!session && labBoardCostVisible(session, session.permissions);
+  const canResolvePrice = legacyPrice && staffActionVisible(session, "finance.lab-price-list.view", true);
   const showCostLookup = staffActionVisible(session, labOrderGrants.cost, legacyLabOrderCost(session?.role, session?.permissions));
   const mayCreate = staffActionVisible(session,labOrderGrants.create,true);
   const mayTrack = staffActionVisible(session,labOrderGrants.track,true);
@@ -105,6 +109,7 @@ function LabBoard() {
   const [busy, setBusy] = useState(false);
   const [adding, setAdding] = useState(false);
   const inFlight = useRef(false);
+  const createKey = useRef<string | null>(null);
 
   // External Catalogs
   const [services, setServices] = useState<LabService[]>([]);
@@ -148,9 +153,9 @@ function LabBoard() {
   const [pricingState, setPricingState] = useState<LabPricingState | null>(null);
   // لا يجوز عرض سعر اختيارٍ سابق أو إرساله أثناء انتظار سعر الاختيار الحالي.
   const pricingSelectionKey = `${partyId}:${labServiceId}:${sentDate}`;
-  const currentPricingState = pricingState?.selectionKey === pricingSelectionKey ? pricingState : null;
+  const currentPricingState = canResolvePrice && pricingState?.selectionKey === pricingSelectionKey ? pricingState : null;
   const resolvedPricingInfo = currentPricingState?.resolved ?? null;
-  const pricingPending = Boolean(partyId && labServiceId && !currentPricingState);
+  const pricingPending = Boolean(canResolvePrice && partyId && labServiceId && !currentPricingState);
   const hasManualCost = costEdited && cost.trim() !== "";
 
   // Dental Chart & Prescription Sheet Modals
@@ -206,7 +211,7 @@ function LabBoard() {
         const [labsRes, svcsRes, expRes] = await Promise.all([
           fetch("/api/laboratories", { cache: "no-store" }),
           fetch("/api/lab/services", { cache: "no-store" }),
-          fetch("/api/finance/expense-categories", { cache: "no-store" }),
+          mayReadBoardAccounting ? fetch("/api/finance/expense-categories", { cache: "no-store" }) : null,
         ]);
         if (labsRes.ok) {
           const labsData = await labsRes.json();
@@ -216,7 +221,7 @@ function LabBoard() {
           const svcsData = await svcsRes.json();
           setServices((svcsData.services || []).filter((s: LabService) => s.isActive));
         }
-        if (expRes.ok) {
+        if (expRes?.ok) {
           const expData = await expRes.json();
           setExpenseCategories(expData.categories || []);
         }
@@ -224,11 +229,11 @@ function LabBoard() {
         /* ignore */
       }
     })();
-  }, []);
+  }, [mayReadBoardAccounting]);
 
   // Auto-resolve pricing when lab, service, and sentDate are selected
   useEffect(() => {
-    if (!partyId || !labServiceId) {
+    if (!canResolvePrice || !partyId || !labServiceId) {
       setPricingState(null);
       return;
     }
@@ -272,7 +277,7 @@ function LabBoard() {
     return () => {
       active = false;
     };
-  }, [partyId, labServiceId, sentDate, pricingSelectionKey]);
+  }, [canResolvePrice, partyId, labServiceId, sentDate, pricingSelectionKey]);
 
   /* الكمية من نوع الخدمة: خدمة السن المفرد والجسر تُسعّران بالسنّ (سعر الوحدة ×
      عدد الأسنان المحددة)، والقوس الكامل والعمل العام وحدةٌ واحدة — «٣ أسنان
@@ -363,7 +368,7 @@ function LabBoard() {
       const ok = await act(() =>
         fetch("/api/lab", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", "Idempotency-Key": createKey.current ??= newIdempotencyKey("lab") },
           body: JSON.stringify({
             patientId: patient.id,
             doctorId: session?.role === "doctor" ? undefined : Number(effectiveDoctorId),
@@ -442,7 +447,7 @@ function LabBoard() {
       fetch(`/api/lab/${orderId}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ status }),
+        body: JSON.stringify({ status, expectedStatus: feed.orders.find(order => order.id === orderId)?.status }),
       }),
     );
     if (ok && status === "received") {
@@ -465,7 +470,7 @@ function LabBoard() {
       fetch(`/api/lab/${order.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ status: "cancelled", note: "إلغاء من لوحة أعمال المختبر" }),
+        body: JSON.stringify({ status: "cancelled", expectedStatus: order.status, note: "إلغاء من لوحة أعمال المختبر" }),
       }),
     );
   };
@@ -489,7 +494,7 @@ function LabBoard() {
       fetch(`/api/lab/${order.id}`, {
         method: "DELETE",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ reason: reason.trim() || null }),
+        body: JSON.stringify({ reason: reason.trim() || null, expectedStatus: order.status }),
       }),
     );
   };
@@ -530,16 +535,16 @@ function LabBoard() {
           >
             دليل الخدمات ‹
           </a>
-          <a
+          {session && (labPriceEditVisible(session) || staffActionVisible(session, "finance.lab-price-list.view", legacyLabOrderCost(session.role, session.permissions))) && <a
             href="/settings/lab-pricing"
             className="rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800 transition hover:bg-emerald-100"
           >
             🏷️ جدول التسعير ‹
-          </a>
+          </a>}
           {!adding ? (
             <button
               disabled={!mayCreate}
-              onClick={() => setAdding(true)}
+              onClick={() => { createKey.current = null; setAdding(true); }}
               className="rounded-xl bg-brand-orange px-4 py-2 text-xs font-extrabold text-white shadow-xs hover:opacity-90"
             >
               + إرسال عمل جديد للمختبر
@@ -653,7 +658,7 @@ function LabBoard() {
                     if (selectedLab) {
                       setLabName(selectedLab.name);
                       setLabPhone(selectedLab.whatsapp || selectedLab.phone || "");
-                      if (!costEdited) setCostCurrency(selectedLab.currency);
+                      if (!costEdited && selectedLab.currency) setCostCurrency(selectedLab.currency);
                       if (selectedLab.deliveryDays) {
                         setDueDate(addDays(sentDate, selectedLab.deliveryDays));
                       }
@@ -664,7 +669,7 @@ function LabBoard() {
                   <option value="">-- اختر المختبر المعتمد --</option>
                   {laboratories.map((lab) => (
                     <option key={lab.id} value={lab.id}>
-                      {lab.name} ({lab.currency})
+                      {lab.name}{lab.currency ? ` (${lab.currency})` : ""}
                     </option>
                   ))}
                 </select>

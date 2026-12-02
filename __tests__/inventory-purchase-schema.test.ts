@@ -19,7 +19,7 @@ describe("inventory purchase receipt migration provenance", () => {
 
   it("registers through the existing checksum/transaction lock discipline", () => {
     const db = readFileSync("lib/db.ts", "utf8");
-    expect(db).toMatch(/applyRuntimeMigrationFiles\(getPool\(\),\s*\[\{\s*version:\s*"0065"/);
+    expect(db).toMatch(/applyRuntimeMigrationFiles\(initializationPool,\s*\[\{\s*version:\s*"0065"/);
     expect(db).toContain("checksum: checksumOf(INVENTORY_PURCHASE_RECEIPTS_SQL)");
     expect(INVENTORY_PURCHASE_RECEIPTS_SQL).not.toMatch(/\b(?:INSERT INTO|UPDATE inventory_|DELETE FROM|DROP TABLE|ALTER TABLE)\b/i);
   });

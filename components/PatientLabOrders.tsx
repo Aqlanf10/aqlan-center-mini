@@ -9,6 +9,7 @@ import { parseLabShadeSpecification, type LabShadeSpecification } from "@/lib/la
 
 import { clinicDateString } from "@/lib/schedule";
 import { CLINIC_ZONE_FALLBACK } from "@/lib/clinicZone";
+import { newIdempotencyKey } from "@/lib/idempotency-key";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { formatMoney, type Currency } from "@/lib/money";
 import { friendlyDate, friendlyDateLong } from "@/lib/reminders";
@@ -113,6 +114,7 @@ export function PatientLabOrders({
   // Keep a refused status command visible even if an unrelated read finishes.
   const [statusError, setStatusError] = useState<string | null>(null);
   const mutationPending = useRef(false);
+  const createKey = useRef<string | null>(null);
 
   // حقول الإضافة
   const [labName, setLabName] = useState("");
@@ -289,7 +291,7 @@ export function PatientLabOrders({
     try {
       const res = await fetch("/api/lab", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", "Idempotency-Key": createKey.current ??= newIdempotencyKey("lab") },
         body: JSON.stringify({
           patientId,
           doctorId: session?.role === "doctor" ? undefined : Number(effectiveDoctorId),
@@ -344,7 +346,7 @@ export function PatientLabOrders({
       const res = await fetch(`/api/lab/${orderId}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ status: nextStatus }),
+        body: JSON.stringify({ status: nextStatus, expectedStatus: target.status }),
       });
       if (!owner.active) return;
       if (!res.ok) {
@@ -391,7 +393,7 @@ export function PatientLabOrders({
       const res = await fetch(`/api/lab/${order.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ status: "cancelled", note: "إلغاء من ملف المريض" }),
+        body: JSON.stringify({ status: "cancelled", expectedStatus: order.status, note: "إلغاء من ملف المريض" }),
       });
       if (!owner.active) return;
       const data = await res.json().catch(() => null);
@@ -420,7 +422,7 @@ export function PatientLabOrders({
         </div>
         <button
           type="button"
-          onClick={() => setShowAdd(!showAdd)}
+          onClick={() => { createKey.current = null; setShowAdd(!showAdd); }}
           disabled={!hasContext || !mayCreate}
           className="rounded-xl bg-navy-800 px-3.5 py-1.5 text-xs font-bold text-white transition-opacity hover:opacity-90"
         >

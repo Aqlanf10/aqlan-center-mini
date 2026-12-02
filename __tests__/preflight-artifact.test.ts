@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { buildPreflightArtifact } from "../scripts/build-preflight";
+import { buildPreflightArtifact, classifyPreflightInput } from "../scripts/build-preflight";
 import { loadMigrationFiles } from "../lib/migration-files";
 
 const execute = promisify(execFile);
@@ -26,6 +26,20 @@ beforeAll(async () => {
 afterAll(async () => { vi.unstubAllEnvs(); if (temporary) await rm(temporary, { recursive: true, force: true }); });
 
 describe("packaged read-only preflight", () => {
+  it("accepts esbuild's physical installed package directory without admitting application writers or unrelated package trees", () => {
+    const project = path.resolve(temporary, "checkout");
+    const packages = path.resolve(temporary, "shared-install", "node_modules");
+    const classify = (filename: string) => classifyPreflightInput(filename, project, packages);
+    expect(classify(path.join(packages, "pg/lib/client.js"))).toBe("package");
+    expect(classify("lib/schema-preflight.ts")).toBe("source");
+    for (const file of ["lib/migrations.ts", "lib/db.ts", "lib/staff-initialization-fence.ts", "lib/staff-lifecycle-target.mjs",
+      "../other/node_modules/pg/index.js", "../shared-install/node_modules-copy/pg/index.js"]) {
+      expect(classify(file)).toBe("unreviewed");
+    }
+    expect(manifest.sourceFiles).not.toHaveProperty("lib/migrations.ts");
+    expect(manifest.sourceFiles).not.toHaveProperty("lib/db.ts");
+  });
+
   it("runs from an isolated directory without TypeScript or node_modules", async () => {
     expect((await readdir(temporary)).sort()).toEqual(["preflight"]);
     expect((await readdir(artifact)).sort()).toEqual(["THIRD_PARTY_NOTICES.txt", "manifest.json", "migrations", "runner"]);

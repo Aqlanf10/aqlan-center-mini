@@ -37,7 +37,8 @@ import type {InvoiceIdentityAmendment} from "./invoice-identity-amendments";
 import { readInvoiceSettlementPosition } from "./invoice-settlement-position";
 import { HR_STAFF_SQL } from "./hr-schema";
 import HR_TEMPORAL_RUNTIME_MIGRATIONS from './hr-temporal-schema.generated.json';
-import { applyRuntimeMigrationFiles } from './migrations';
+import { applyRuntimeMigrationFiles, MIGRATION_ADVISORY_LOCK_KEY } from './migrations';
+import { initializationPoolFor, withLegacyInitializationFence } from './staff-initialization-fence';
 import { applyOrthoAssessmentRuntime } from './ortho-assessment-runtime';
 import { HR_TASKS_SQL } from "./hr-tasks-schema";
 import { HR_CONTRACTS_ATTENDANCE_LEAVES_SQL } from "./hr-contracts-attendance-schema";
@@ -118,6 +119,7 @@ import { CHANNELS, SECRET_FIELDS, mergeSecrets, primarySecret, withDefaults as c
 import { decryptSecret, encryptSecret } from "./secretbox";
 import type { Referral, ReferralDraft } from "./referrals";
 import { LAB_READINESS_STATUSES, type PatientLabWork } from "./lab-readiness";
+import { INVENTORY_PROTECTED_HISTORY_TABLES, protectInventoryHistoryForReset } from "./inventory-domain/reset-protection";
 import { AGREEMENT_HISTORY_TABLES, COLLECTION_ATTEMPT_HISTORY_TABLES, PURCHASE_RESET_FENCE, ProtectedAgreementHistoryError, ProtectedCollectionAttemptHistoryError, ProtectedPurchaseHistoryError, RESET_SEQUENCES, RESET_WIPE_TABLES } from "./clinic-reset";
 import { classifyImportRows, importSummary, type ImportRow } from "./patient-import";
 import {
@@ -415,7 +417,16 @@ export async function resetPoolForTesting(): Promise<void> {
  */
 export function ensureSchema(): Promise<void> {
   if (schemaReady) return schemaReady;
-  schemaReady = (async () => {
+  schemaReady = initializeLegacySchema().catch((error) => {
+    schemaReady = null;
+    throw error;
+  });
+  return schemaReady;
+}
+
+async function initializeLegacySchema(): Promise<void> {
+  return withLegacyInitializationFence(getPool(), MIGRATION_ADVISORY_LOCK_KEY, async (client) => {
+    const initializationPool = initializationPoolFor(client);
     // This older startup repair runs before the additive policy migration on a fresh DB.
     // Preserve ordinary legacy linking, but never infer a protected/managed clinician identity from display text.
     const { readStaffOwnerScope } = await import("./owner-proof-runtime");
@@ -424,7 +435,7 @@ export function ensureSchema(): Promise<void> {
       && Number.isSafeInteger(ownerScope.id) && ownerScope.id >= 0
       ? `u.id <> ${ownerScope.id} AND (to_jsonb(u)->>'staff_access') IS NULL`
       : "false";
-    await getPool().query(`
+    await initializationPool.query(`
       CREATE TABLE IF NOT EXISTS staff_login_limits (
         account_key TEXT PRIMARY KEY,
         window_started_at TIMESTAMPTZ NOT NULL,
@@ -2068,90 +2079,90 @@ export function ensureSchema(): Promise<void> {
     /* (P0-1) سجل عمولات الأطباء الزمني — الجسد نفسه لهجرة 0012 حرفيًّا (مصدرٌ
        واحد في lib/commission-history-schema.ts)، ومعه بذرُ خطّ الأساس الحتمي:
        لا يُدرج شيئًا على قاعدةٍ فارغة، ولا يمسّ طبيبًا له سجل. */
-    await getPool().query(DOCTOR_COMMISSION_HISTORY_SQL);
+    await initializationPool.query(DOCTOR_COMMISSION_HISTORY_SQL);
     /* (P0-2) لقطة تسوية التزامات الموردين والمختبرات — جسد الهجرة 0013 حرفيًّا
        (lib/supplier-payment-schema.ts): أعمدة اللقطة وحارسها وبذر السندات القديمة. */
-    await getPool().query(SUPPLIER_PAYMENT_SETTLEMENT_SQL);
+    await initializationPool.query(SUPPLIER_PAYMENT_SETTLEMENT_SQL);
     /* (P1-3) إغلاق الوردية: المتوقَّع والفرق والسبب، وحارس الوردية المقفلة —
        جسد الهجرة 0014 حرفيًّا (lib/shift-close-schema.ts). */
-    await getPool().query(SHIFT_CLOSE_SQL);
+    await initializationPool.query(SHIFT_CLOSE_SQL);
     /* (Reports R3) التقارير المحفوظة لكل مستخدم — جسد الهجرة 0015 حرفيًّا. */
-    await getPool().query(SAVED_REPORTS_SQL);
+    await initializationPool.query(SAVED_REPORTS_SQL);
     /* (P2-5 + P2-9) سجلّ الرصيد الافتتاحي وقيود المال — جسد الهجرة 0016 حرفيًّا. */
-    await getPool().query(FINANCE_CONTROLS_SQL);
+    await initializationPool.query(FINANCE_CONTROLS_SQL);
     /* (P2-10) ربط توريد المخزون بالمورّد والتزامه — جسد الهجرة 0017 حرفيًّا. */
-    await getPool().query(STOCK_SUPPLIER_SQL);
+    await initializationPool.query(STOCK_SUPPLIER_SQL);
     /* (P2-8) تاريخ الميلاد ووليّ الأمر ورقم الهوية — جسد الهجرة 0018 حرفيًّا. */
-    await getPool().query(PATIENT_DEMOGRAPHICS_SQL);
+    await initializationPool.query(PATIENT_DEMOGRAPHICS_SQL);
     /* (P3-5) عنوان الجهاز والمتصفح في سطر التدقيق — جسد الهجرة 0019 حرفيًّا. */
-    await getPool().query(AUDIT_SOURCE_SQL);
+    await initializationPool.query(AUDIT_SOURCE_SQL);
     /* (P3-6) مرفقات سند الصرف (append-only) — جسد الهجرة 0020 حرفيًّا. */
-    await getPool().query(EXPENSE_ATTACHMENTS_SQL);
-    await getPool().query(PATIENT_REFERRALS_SQL);
-    await getPool().query(PATIENT_SOURCE_SQL);
+    await initializationPool.query(EXPENSE_ATTACHMENTS_SQL);
+    await initializationPool.query(PATIENT_REFERRALS_SQL);
+    await initializationPool.query(PATIENT_SOURCE_SQL);
     /* (P1-5ب) الرصيد الافتتاحي بعملته، والدفعة التي تسدّده — جسد الهجرة 0023 حرفيًّا. */
-    await getPool().query(OPENING_CURRENCY_SQL);
+    await initializationPool.query(OPENING_CURRENCY_SQL);
     /* (P1-5ج) أرشيف معالجات النظام القديم ودفعاته — جسد الهجرة 0024 حرفيًّا. */
-    await getPool().query(LEGACY_ARCHIVE_SQL);
+    await initializationPool.query(LEGACY_ARCHIVE_SQL);
     /* (MSG-1) قنوات المراسلة وسجل الرسائل — جسد الهجرة 0025 حرفيًّا. */
-    await getPool().query(MESSAGING_CHANNELS_SQL);
+    await initializationPool.query(MESSAGING_CHANNELS_SQL);
     /* (DAY1) عملة الزيارة وأسعار الدليل بالسعودي والدولار — جسد الهجرة 0026 حرفيًّا. */
-    await getPool().query(VISIT_CURRENCY_SQL);
+    await initializationPool.query(VISIT_CURRENCY_SQL);
     /* (PAT-2) التاريخ الطبي المنظَّم والعلامات الحيوية — جسد الهجرة 0027 حرفيًّا. */
-    await getPool().query(MEDICAL_HISTORY_SQL);
+    await initializationPool.query(MEDICAL_HISTORY_SQL);
     // (PAT-3) بريد المريض وقناته المفضّلة وصورته وأعلامه، وسجل موافقات التواصل.
-    await getPool().query(PATIENT_IDENTITY_SQL);
+    await initializationPool.query(PATIENT_IDENTITY_SQL);
     /* (SPEC-T4) فاصل الزيارة المخطَّطة من قالب التخصص — جسد الهجرة 0029 حرفيًّا. */
-    await getPool().query(PLANNED_VISIT_INTERVAL_SQL);
+    await initializationPool.query(PLANNED_VISIT_INTERVAL_SQL);
     /* (FIA-1) الأرصدة الافتتاحية للجهات وتصحيحاتها والأرصدة المقدَّمة — جسد الهجرة 0030 حرفيًّا. */
-    await getPool().query(PARTY_OPENING_SQL);
+    await initializationPool.query(PARTY_OPENING_SQL);
     /* (TD-REG-028) عملة سطر القيد اليدوي، والقيد اليدوي إلحاقيّ — جسد الهجرة 0031 حرفيًّا. */
-    await getPool().query(JOURNAL_CURRENCY_SQL);
+    await initializationPool.query(JOURNAL_CURRENCY_SQL);
     /* (CASE-MODEL-1) الحالات التخصصية وقائمة المشاكل واعتماديات بنود الخطة — جسد الهجرة 0032 حرفيًّا. */
-    await getPool().query(SPECIALTY_CASES_SQL);
+    await initializationPool.query(SPECIALTY_CASES_SQL);
     /* (REF-1) الإحالة الداخلية: امتداد patient_referrals وربط الموعد بإحالته — جسد الهجرة 0033 حرفيًّا. */
-    await getPool().query(INTERNAL_REFERRALS_SQL);
+    await initializationPool.query(INTERNAL_REFERRALS_SQL);
     /* (CASE-1) الحالة التقويمية السابقة (قبل النظام) على ortho_cases — جسد الهجرة 0034 حرفيًّا. */
-    await getPool().query(ORTHO_BASELINE_SQL);
+    await initializationPool.query(ORTHO_BASELINE_SQL);
     /* (COMM-DETAIL-1) النسبة الخاصة بالحالة — سجلٌّ إلحاقيّ — جسد الهجرة 0035 حرفيًّا. */
-    await getPool().query(COMMISSION_CASE_OVERRIDES_SQL);
+    await initializationPool.query(COMMISSION_CASE_OVERRIDES_SQL);
     /* (CHAIR-1) إقرار جاهزية الزيارة للكرسي (cleared_at/cleared_by) — جسد الهجرة 0036 حرفيًّا. */
-    await getPool().query(VISIT_CLEARANCE_SQL);
+    await initializationPool.query(VISIT_CLEARANCE_SQL);
     /* (PAT-4) العائلات والضامن (معلومةٌ لا مال) — جسد الهجرة 0037 حرفيًّا. */
-    await getPool().query(PATIENT_FAMILIES_SQL);
+    await initializationPool.query(PATIENT_FAMILIES_SQL);
     /* (P0-C) ترتيب تحصيل الرصيد السابق — جسد الهجرة 0038 حرفيًّا، بلا توليد دين. */
-    await getPool().query(LEGACY_BALANCE_ARRANGEMENTS_SQL);
+    await initializationPool.query(LEGACY_BALANCE_ARRANGEMENTS_SQL);
     /* (P1-C) قرار فوترة شدّة التقويم خارج العقد على ortho_adjustments — جسد الهجرة 0039 حرفيًّا. */
-    await getPool().query(ORTHO_BILLING_DECISION_SQL);
+    await initializationPool.query(ORTHO_BILLING_DECISION_SQL);
     /* (ENDO-1) سير عمل علاج العصب (نوبات، سجلات زيارات، قنوات، ملاحق) — جسد الهجرة 0040 حرفيًّا. */
-    await getPool().query(ENDODONTICS_SQL);
+    await initializationPool.query(ENDODONTICS_SQL);
     /* (INV-LINK B) الربط السريري للفاتورة (مفتاح إعادة، رابط مالي للبند، مصدر البند والحالة) — جسد الهجرة 0041 حرفيًّا. */
-    await getPool().query(INVOICE_LINKAGE_SQL);
+    await initializationPool.query(INVOICE_LINKAGE_SQL);
     /* (INV-LEGACY) علاجٌ بدأ قبل النظام: الاتفاق التاريخي وبنده وحالته ورابط رصيده السابق — جسد الهجرة 0042 حرفيًّا. */
-    await getPool().query(LEGACY_TREATMENT_SQL);
-    await getPool().query(LEGACY_TREATMENT_COVERAGE_SQL);
-    await getPool().query(DEBT_INSTALLMENTS_SQL);
-    await getPool().query(LEGACY_TREATMENT_DOCUMENT_SQL);
-    await ensureInvoiceCurrencySchema(getPool());
-    await applyRuntimeMigrationFiles(getPool(), [{version:"0064",name:"approved_agreement_principal",filename:"0064_approved_agreement_principal.sql",sql:APPROVED_AGREEMENT_SQL,checksum:checksumOf(APPROVED_AGREEMENT_SQL)}]);
-    await applyRuntimeMigrationFiles(getPool(), [{ version: "0065", name: "inventory_purchase_receipts", filename: "0065_inventory_purchase_receipts.sql", sql: INVENTORY_PURCHASE_RECEIPTS_SQL, checksum: checksumOf(INVENTORY_PURCHASE_RECEIPTS_SQL) }]);
-    await applyRuntimeMigrationFiles(getPool(), [{ version: "0066", name: "agreement_delta_amendments", filename: "0066_agreement_delta_amendments.sql", sql: AGREEMENT_DELTA_SQL, checksum: checksumOf(AGREEMENT_DELTA_SQL) }]);
-    await applyRuntimeMigrationFiles(getPool(), [{ version: "0068", name: "collection_attempt_retirements", filename: "0068_collection_attempt_retirements.sql", sql: COLLECTION_ATTEMPT_RETIREMENT_SQL, checksum: checksumOf(COLLECTION_ATTEMPT_RETIREMENT_SQL) }]);
-    await applyRuntimeMigrationFiles(getPool(), [{ version: "0069", name: "unpaid_currency_transitions", filename: "0069_unpaid_currency_transitions.sql", sql: UNPAID_CURRENCY_TRANSITION_SQL, checksum: checksumOf(UNPAID_CURRENCY_TRANSITION_SQL) }]);
-    await applyRuntimeMigrationFiles(getPool(), [{ version: "0078", name: "agreement_reconciliation", filename: "0078_agreement_reconciliation.sql", sql: AGREEMENT_RECONCILIATION_SQL, checksum: checksumOf(AGREEMENT_RECONCILIATION_SQL) }]);
-    await applyRuntimeMigrationFiles(getPool(), [{ version: "0087", name: "agreement_reminder_metadata", filename: "0087_agreement_reminder_metadata.sql", sql: AGREEMENT_REMINDER_GUARD_SQL, checksum: checksumOf(AGREEMENT_REMINDER_GUARD_SQL) }]);
-    await applyRuntimeMigrationFiles(getPool(), [{ version: "0089", name: "lab_shade_specification", filename: "0089_lab_shade_specification.sql", sql: LAB_SHADE_SPECIFICATION_SQL, checksum: checksumOf(LAB_SHADE_SPECIFICATION_SQL) }]);
-    await applyRuntimeMigrationFiles(getPool(), [{ version: "0140", name: "ortho_clinical_workspaces", filename: "0140_ortho_clinical_workspaces.sql", sql: ORTHO_WORKSPACE_SQL, checksum: checksumOf(ORTHO_WORKSPACE_SQL) }]);
-    await applyRuntimeMigrationFiles(getPool(), [{ version: "0145", name: "invoiced_service_category_guard", filename: "0145_invoiced_service_category_guard.sql", sql: INVOICED_SERVICE_CATEGORY_GUARD_SQL, checksum: checksumOf(INVOICED_SERVICE_CATEGORY_GUARD_SQL) }]);
-    await applyRuntimeMigrationFiles(getPool(), [{ version: "0146", name: "staff_access", filename: "0146_staff_access.sql", sql: STAFF_ACCESS_SQL, checksum: checksumOf(STAFF_ACCESS_SQL) }]);
-    await getPool().query(HR_STAFF_SQL);
-    await getPool().query(HR_TASKS_SQL);
-    await getPool().query(HR_CONTRACTS_ATTENDANCE_LEAVES_SQL);
-    await getPool().query(HR_PAYROLL_SQL);
-    await getPool().query(HR_PAYROLL_INTEGRITY_SQL);
-    await applyRuntimeMigrationFiles(getPool(), HR_TEMPORAL_RUNTIME_MIGRATIONS);
-    await applyOrthoAssessmentRuntime(getPool());
-    await applyRuntimeMigrationFiles(getPool(), [{ version: "0067", name: "patient_appointment_history_index", filename: "0067_patient_appointment_history_index.sql", sql: PATIENT_APPOINTMENT_HISTORY_SQL, checksum: checksumOf(PATIENT_APPOINTMENT_HISTORY_SQL) }]);
+    await initializationPool.query(LEGACY_TREATMENT_SQL);
+    await initializationPool.query(LEGACY_TREATMENT_COVERAGE_SQL);
+    await initializationPool.query(DEBT_INSTALLMENTS_SQL);
+    await initializationPool.query(LEGACY_TREATMENT_DOCUMENT_SQL);
+    await ensureInvoiceCurrencySchema(initializationPool);
+    await applyRuntimeMigrationFiles(initializationPool, [{version:"0064",name:"approved_agreement_principal",filename:"0064_approved_agreement_principal.sql",sql:APPROVED_AGREEMENT_SQL,checksum:checksumOf(APPROVED_AGREEMENT_SQL)}]);
+    await applyRuntimeMigrationFiles(initializationPool, [{ version: "0065", name: "inventory_purchase_receipts", filename: "0065_inventory_purchase_receipts.sql", sql: INVENTORY_PURCHASE_RECEIPTS_SQL, checksum: checksumOf(INVENTORY_PURCHASE_RECEIPTS_SQL) }]);
+    await applyRuntimeMigrationFiles(initializationPool, [{ version: "0066", name: "agreement_delta_amendments", filename: "0066_agreement_delta_amendments.sql", sql: AGREEMENT_DELTA_SQL, checksum: checksumOf(AGREEMENT_DELTA_SQL) }]);
+    await applyRuntimeMigrationFiles(initializationPool, [{ version: "0068", name: "collection_attempt_retirements", filename: "0068_collection_attempt_retirements.sql", sql: COLLECTION_ATTEMPT_RETIREMENT_SQL, checksum: checksumOf(COLLECTION_ATTEMPT_RETIREMENT_SQL) }]);
+    await applyRuntimeMigrationFiles(initializationPool, [{ version: "0069", name: "unpaid_currency_transitions", filename: "0069_unpaid_currency_transitions.sql", sql: UNPAID_CURRENCY_TRANSITION_SQL, checksum: checksumOf(UNPAID_CURRENCY_TRANSITION_SQL) }]);
+    await applyRuntimeMigrationFiles(initializationPool, [{ version: "0078", name: "agreement_reconciliation", filename: "0078_agreement_reconciliation.sql", sql: AGREEMENT_RECONCILIATION_SQL, checksum: checksumOf(AGREEMENT_RECONCILIATION_SQL) }]);
+    await applyRuntimeMigrationFiles(initializationPool, [{ version: "0087", name: "agreement_reminder_metadata", filename: "0087_agreement_reminder_metadata.sql", sql: AGREEMENT_REMINDER_GUARD_SQL, checksum: checksumOf(AGREEMENT_REMINDER_GUARD_SQL) }]);
+    await applyRuntimeMigrationFiles(initializationPool, [{ version: "0089", name: "lab_shade_specification", filename: "0089_lab_shade_specification.sql", sql: LAB_SHADE_SPECIFICATION_SQL, checksum: checksumOf(LAB_SHADE_SPECIFICATION_SQL) }]);
+    await applyRuntimeMigrationFiles(initializationPool, [{ version: "0140", name: "ortho_clinical_workspaces", filename: "0140_ortho_clinical_workspaces.sql", sql: ORTHO_WORKSPACE_SQL, checksum: checksumOf(ORTHO_WORKSPACE_SQL) }]);
+    await applyRuntimeMigrationFiles(initializationPool, [{ version: "0145", name: "invoiced_service_category_guard", filename: "0145_invoiced_service_category_guard.sql", sql: INVOICED_SERVICE_CATEGORY_GUARD_SQL, checksum: checksumOf(INVOICED_SERVICE_CATEGORY_GUARD_SQL) }]);
+    await applyRuntimeMigrationFiles(initializationPool, [{ version: "0146", name: "staff_access", filename: "0146_staff_access.sql", sql: STAFF_ACCESS_SQL, checksum: checksumOf(STAFF_ACCESS_SQL) }]);
+    await initializationPool.query(HR_STAFF_SQL);
+    await initializationPool.query(HR_TASKS_SQL);
+    await initializationPool.query(HR_CONTRACTS_ATTENDANCE_LEAVES_SQL);
+    await initializationPool.query(HR_PAYROLL_SQL);
+    await initializationPool.query(HR_PAYROLL_INTEGRITY_SQL);
+    await applyRuntimeMigrationFiles(initializationPool, HR_TEMPORAL_RUNTIME_MIGRATIONS);
+    await applyOrthoAssessmentRuntime(initializationPool);
+    await applyRuntimeMigrationFiles(initializationPool, [{ version: "0067", name: "patient_appointment_history_index", filename: "0067_patient_appointment_history_index.sql", sql: PATIENT_APPOINTMENT_HISTORY_SQL, checksum: checksumOf(PATIENT_APPOINTMENT_HISTORY_SQL) }]);
 
 
 
@@ -2165,8 +2176,9 @@ export function ensureSchema(): Promise<void> {
     if (process.env.SKIP_SEED === "true") return;
 
     /* بذرُ أنواع الإجازات الافتراضية وسياسات الموارد البشرية */
-    await getPool().query(
-      `INSERT INTO hr_leave_types (code, name_ar, is_paid, default_days_per_year, allow_negative, requires_attachment)
+    await withTransaction(initializationPool, async (seed) => {
+      await seed.query(
+        `INSERT INTO hr_leave_types (code, name_ar, is_paid, default_days_per_year, allow_negative, requires_attachment)
        VALUES
          ('annual', 'إجازة سنوية', true, NULL, false, false),
          ('sick', 'إجازة مرضية', true, NULL, false, true),
@@ -2174,35 +2186,35 @@ export function ensureSchema(): Promise<void> {
          ('emergency', 'إجازة طارئة', true, NULL, false, false),
          ('holiday', 'عطلة رسمية', true, NULL, false, false)
        ON CONFLICT (code) DO NOTHING`,
-    );
+      );
 
-    await getPool().query(
-      `INSERT INTO hr_settings (key, value, description, effective_from, updated_by)
+      await seed.query(
+        `INSERT INTO hr_settings (key, value, description, effective_from, updated_by)
        VALUES
          ('payroll_cycle', '{"default_currency":"YER","salary_day":28,"cutoff_day":25}'::jsonb, 'دورة الرواتب الشهرية ويوم الاستحقاق', CURRENT_DATE, 'system'),
          ('attendance_policy', '{"late_grace_mins":15,"late_deduction_rate_per_hour":1.0,"overtime_rate_multiplier":1.5}'::jsonb, 'سياسة التأخير والإضافي وسماح الحضور', CURRENT_DATE, 'system'),
          ('leave_policy', '{"annual_default_days":21,"probation_months":3}'::jsonb, 'سياسة الإجازات السنوية وفترة التجربة', CURRENT_DATE, 'system')
        ON CONFLICT (key) DO NOTHING`,
-    );
+      );
 
-    /* بذرُ مزوّد الذكاء الاصطناعي الافتراضي وترحيلُه إلى سجل المزوّدين.
-     *
-     * كان هذان الإدراجان داخل كتلة الـDDL أعلاه — أي **فوق** حارس SKIP_SEED — فكانا
-     * يعملان حتى حين يُطلب صراحةً «أنشئ الجداول ولا تبذر». وذلك يكسر الاستعادة:
-     * scripts/restore.mjs و verify:backup يبنيان المخطط بـSKIP_SEED=true على قاعدة
-     * فارغة ثم ينفّذان ملف النسخة فوقه — وملفُ النسخة يحمل الصفَّين نفسيهما من
-     * القاعدة الأصلية (المفتاح 'zai' نصّيّ ثابت لا SERIAL) — فيصطدم الإدراج بـ
-     * duplicate key على ai_providers_pkey وتسقط الاستعادة كلها.
-     *
-     * موضعهما الصحيح هنا: بذرٌ لا مخطط. وفي الإنتاج (بلا SKIP_SEED) يعملان كما كانا
-     * تمامًا، في ترتيبهما نفسه — ai_settings أولًا لأن ترحيل المزوّدين يقرأ منه. */
-    await getPool().query(
-      `INSERT INTO ai_settings (id, enabled, provider, base_url, model, updated_at)
+      /* بذرُ مزوّد الذكاء الاصطناعي الافتراضي وترحيلُه إلى سجل المزوّدين.
+       *
+       * كان هذان الإدراجان داخل كتلة الـDDL أعلاه — أي **فوق** حارس SKIP_SEED — فكانا
+       * يعملان حتى حين يُطلب صراحةً «أنشئ الجداول ولا تبذر». وذلك يكسر الاستعادة:
+       * scripts/restore.mjs و verify:backup يبنيان المخطط بـSKIP_SEED=true على قاعدة
+       * فارغة ثم ينفّذان ملف النسخة فوقه — وملفُ النسخة يحمل الصفَّين نفسيهما من
+       * القاعدة الأصلية (المفتاح 'zai' نصّيّ ثابت لا SERIAL) — فيصطدم الإدراج بـ
+       * duplicate key على ai_providers_pkey وتسقط الاستعادة كلها.
+       *
+       * موضعهما الصحيح هنا: بذرٌ لا مخطط. وفي الإنتاج (بلا SKIP_SEED) يعملان كما كانا
+       * تمامًا، في ترتيبهما نفسه — ai_settings أولًا لأن ترحيل المزوّدين يقرأ منه. */
+      await seed.query(
+        `INSERT INTO ai_settings (id, enabled, provider, base_url, model, updated_at)
        VALUES (1, TRUE, 'zai', 'https://api.z.ai/api/paas/v4', 'glm-4.6', NOW())
        ON CONFLICT (id) DO NOTHING`,
-    );
-    await getPool().query(
-      `INSERT INTO ai_providers (
+      );
+      await seed.query(
+        `INSERT INTO ai_providers (
          id, name, protocol_type, base_url, model, models, api_key_enc,
          enabled, is_default, priority, created_at, updated_at)
        SELECT
@@ -2217,13 +2229,13 @@ export function ensureSchema(): Promise<void> {
        FROM ai_settings s
        WHERE s.id = 1 AND NOT EXISTS (SELECT 1 FROM ai_providers)
        ON CONFLICT (id) DO NOTHING`,
-    );
+      );
 
-    // بذر المجموعة المرجعية المدمجة من سجل التعريفات نفسه — مصدرُ حقيقةٍ واحد:
-    // المجموعة المدمجة إسقاطٌ لتعريفات الكود تُزامَن عند كل إقلاع (لا مسار
-    // تعديلٍ لها من الواجهة)، وأي مجموعة محلية للأدمن لاحقًا صفٌّ مستقل لا يُمسّ.
-    const seedSet = await getPool().query<{ id: number }>(
-      `INSERT INTO ceph_reference_sets (key, name, population, version, created_by)
+      // بذر المجموعة المرجعية المدمجة من سجل التعريفات نفسه — مصدرُ حقيقةٍ واحد:
+      // المجموعة المدمجة إسقاطٌ لتعريفات الكود تُزامَن عند كل إقلاع (لا مسار
+      // تعديلٍ لها من الواجهة)، وأي مجموعة محلية للأدمن لاحقًا صفٌّ مستقل لا يُمسّ.
+      const seedSet = await seed.query<{ id: number }>(
+        `INSERT INTO ceph_reference_sets (key, name, population, version, created_by)
        VALUES ('builtin_default', 'المرجع العام المدمج',
                'متوسطات الأدبيات الكلاسيكية المدمجة في الكود — للعرض المرجعي لا للحكم',
                'seed-v2', 'system')
@@ -2231,32 +2243,31 @@ export function ensureSchema(): Promise<void> {
                                        population = EXCLUDED.population,
                                        version = EXCLUDED.version
        RETURNING id`,
-    );
-    if (seedSet.rows[0]) {
-      await getPool().query(
-        `INSERT INTO ceph_reference_values (set_id, code, mean, sd)
+      );
+      if (seedSet.rows[0]) {
+        await seed.query(
+          `INSERT INTO ceph_reference_values (set_id, code, mean, sd)
          SELECT $1, x.code, x.mean, x.sd
          FROM unnest($2::text[], $3::float8[], $4::float8[]) AS x(code, mean, sd)
          ON CONFLICT (set_id, code) DO UPDATE SET mean = EXCLUDED.mean, sd = EXCLUDED.sd`,
-        [
-          seedSet.rows[0].id,
-          MEASUREMENTS.map((d) => d.code),
-          MEASUREMENTS.map((d) => d.mean),
-          MEASUREMENTS.map((d) => d.tol),
-        ],
-      );
-    }
+          [
+            seedSet.rows[0].id,
+            MEASUREMENTS.map((d) => d.code),
+            MEASUREMENTS.map((d) => d.mean),
+            MEASUREMENTS.map((d) => d.tol),
+          ],
+        );
+      }
 
-    // بذر حسابات الطاقم الافتراضية والخدمات الأساسية إن كانت القاعدة فارغة (لتشغيل المحاكي وبيئات التطوير فوراً)
-    try {
-      const userCountRes = await getPool().query<{ count: string }>("SELECT COUNT(*) as count FROM users");
+      // بذر حسابات الطاقم الافتراضية والخدمات الأساسية إن كانت القاعدة فارغة (لتشغيل المحاكي وبيئات التطوير فوراً)
+      const userCountRes = await seed.query<{ count: string }>("SELECT COUNT(*) as count FROM users");
       const userCount = Number(userCountRes.rows[0]?.count ?? 0);
       if (userCount === 0 && allowLocalDemoData()) {
         const adminPass = await hashPassword("admin123456");
         const doctorPass = await hashPassword("doctor123456");
         const receptionPass = await hashPassword("reception123456");
         const shotsPass = await hashPassword("shots-only-local-1234");
-        await getPool().query(
+        await seed.query(
           `INSERT INTO users (username, display_name, password_hash, role)
            VALUES 
              ('admin', 'المدير العام (د. عقلان)', $1, 'admin'),
@@ -2271,33 +2282,35 @@ export function ensureSchema(): Promise<void> {
       // توحيد مفردة الدور: حساب الاستقبال زُرع في نسخٍ سابقة بالاسم receptionist
       // بينما صلاحيات النظام كلها تقارن reception — فتُقصى الصلاحية بصمت. الترحيلة
       // تصحّح القواعد القائمة، والزرع أعلاه يكتب الاسم الصحيح في الجديدة.
-      await getPool().query(
+      await seed.query(
         `UPDATE users SET role = 'reception' WHERE role = 'receptionist'`,
       );
 
-      /*
-       * زرع دليل الخدمات الافتراضي — مرةً واحدة في عمر القاعدة.
-       *
-       * **هذه هي الحلقة التي كانت تبدأ من الصفر**: السلسلة المالية كلها موصولة
-       * (زيارة ← إجراءات ← فاتورة ← حساب المريض ← وردية الصندوق) لكن الدليل يبدأ
-       * فارغًا، وقائمة إجراءاتٍ خاوية تعني أن الطبيب لا يستطيع تسجيل نزع عصبٍ ولا
-       * وتدًا بأسعارها — فيبدو المسار كله غير موجود وهو موجود.
-       *
-       * العلم `services.seeded` يحفظ القرار مع الزرع في معاملة واحدة: إن زُرع
-       * الدليل ثم أفرغه المالك عمدًا (وأبقاه معطّلًا خيارًا أسلم) لا يعود من نفسه
-       * عند إعادة التشغيل. وقفل الاستشار الذري يمنع سباقَ إقلاعين متوازيين.
-       *
-       * وفشلُه لا يهوي على الإقلاع: النظام يعمل بلا دليل، والمالك يضيف من الشاشة —
-       * تعذّرُ الزرع لا يجعل كلّ مسارٍ عاطلًا.
-       */
-      try {
-        await seedDefaultServices(getPool());
-      } catch (seedError) {
-        console.error("[db] services seed skipped:", seedError);
-      }
+    });
+    /*
+     * زرع دليل الخدمات الافتراضي — مرةً واحدة في عمر القاعدة.
+     *
+     * **هذه هي الحلقة التي كانت تبدأ من الصفر**: السلسلة المالية كلها موصولة
+     * (زيارة ← إجراءات ← فاتورة ← حساب المريض ← وردية الصندوق) لكن الدليل يبدأ
+     * فارغًا، وقائمة إجراءاتٍ خاوية تعني أن الطبيب لا يستطيع تسجيل نزع عصبٍ ولا
+     * وتدًا بأسعارها — فيبدو المسار كله غير موجود وهو موجود.
+     *
+     * العلم `services.seeded` يحفظ القرار مع الزرع في معاملة واحدة: إن زُرع
+     * الدليل ثم أفرغه المالك عمدًا (وأبقاه معطّلًا خيارًا أسلم) لا يعود من نفسه
+     * عند إعادة التشغيل. وقفل الاستشار الذري يمنع سباقَ إقلاعين متوازيين.
+     *
+     * وفشلُه لا يهوي على الإقلاع: النظام يعمل بلا دليل، والمالك يضيف من الشاشة —
+     * تعذّرُ الزرع لا يجعل كلّ مسارٍ عاطلًا.
+     */
+    try {
+      await seedDefaultServices(initializationPool);
+    } catch (seedError) {
+      console.error("[db] services seed skipped:", seedError);
+    }
 
-      // بذر المواد والمستهلكات السنية الأساسية إن كان المخزن فارغًا
-      const invCount = await getPool().query<{ count: string }>("SELECT COUNT(*) as count FROM inventory_items");
+    // بذر المواد والمستهلكات السنية الأساسية إن كان المخزن فارغًا
+    await withTransaction(initializationPool, async (seed) => {
+      const invCount = await seed.query<{ count: string }>("SELECT COUNT(*) as count FROM inventory_items");
       if (Number(invCount.rows[0]?.count ?? 0) === 0 && allowLocalDemoData()) {
         const itemsToSeed = [
           { name: "بنج ليدوكائين 2% مع أدرينالين", category: "anesthesia", unit: "علبة", min: 5, inQty: 15, expiry: "2027-12-31" },
@@ -2322,13 +2335,13 @@ export function ensureSchema(): Promise<void> {
         ];
 
         for (const item of itemsToSeed) {
-          const inserted = await getPool().query<{ id: number }>(
+          const inserted = await seed.query<{ id: number }>(
             `INSERT INTO inventory_items (name, category, unit, min_level, created_by)
              VALUES ($1, $2, $3, $4, 'system') RETURNING id`,
             [item.name, item.category, item.unit, item.min],
           );
           if (inserted.rows[0]) {
-            await getPool().query(
+            await seed.query(
               `INSERT INTO inventory_movements (item_id, kind, qty, expiry_date, reason, created_by)
                VALUES ($1, 'in', $2, $3, 'رصيد افتتاحي لبدء التشغيل', 'system')`,
               [inserted.rows[0].id, item.inQty, item.expiry],
@@ -2345,7 +2358,7 @@ export function ensureSchema(): Promise<void> {
        * بتغليب الاسم الخاطئ على الاسم الحقيقي في كل سندٍ وتقرير. الأصل واحد
        * لا اثنان: هوية المركز في lib/settings.ts، والبذر ينسخها فقط.
        */
-      await getPool().query(
+      await seed.query(
         `INSERT INTO settings (key, value)
          SELECT * FROM unnest($1::text[], $2::text[])
          ON CONFLICT (key) DO NOTHING`,
@@ -2363,23 +2376,23 @@ export function ensureSchema(): Promise<void> {
        * التي كتبها المالك بنفسه من شاشة الإعدادات لا تُمَسّ أبدًا. والعلم
        * (clinic.identity_fixed) يختم العمل فلا يُعاد كل إقلاع.
        */
-      const identityFixMarker = await getPool().query<{ key: string }>(
+      const identityFixMarker = await seed.query<{ key: string }>(
         `SELECT key FROM settings WHERE key = 'clinic.identity_fixed' FOR UPDATE`,
       );
       if (!identityFixMarker.rows[0]) {
         for (const fix of LEGACY_IDENTITY_FIXES) {
-          await getPool().query(
+          await seed.query(
             `UPDATE settings SET value = $2, updated_at = NOW()
              WHERE key = 'clinic.name' AND value = $1`,
             [fix.badName, fix.goodName],
           );
-          await getPool().query(
+          await seed.query(
             `UPDATE settings SET value = $2, updated_at = NOW()
              WHERE key = 'clinic.lead_doctor_title' AND value = $1`,
             [fix.badTitle, fix.goodTitle],
           );
         }
-        await getPool().query(
+        await seed.query(
           `INSERT INTO settings (key, value) VALUES ('clinic.identity_fixed', '1')
            ON CONFLICT (key) DO NOTHING`,
         );
@@ -2392,34 +2405,35 @@ export function ensureSchema(): Promise<void> {
        * والخطط، فلا تُحجب فجأة: تُعلَّم «مسعّرة» كأن المالك قرّرها. وما يُنشأ
        * لاحقًا يبدأ بلا قرار حتى يسعّره المالك أو يملأه التخميني الموسوم.
        */
-      const priceGateMarker = await getPool().query<{ key: string }>(
+      const priceGateMarker = await seed.query<{ key: string }>(
         `SELECT key FROM settings WHERE key = 'migration.services_price_gate' FOR UPDATE`,
       );
       if (!priceGateMarker.rows[0]) {
-        await getPool().query(
+        await seed.query(
           `UPDATE services SET price_configured = TRUE WHERE price_minor > 0`,
         );
-        await getPool().query(
+        await seed.query(
           `INSERT INTO settings (key, value) VALUES ('migration.services_price_gate', '1')
            ON CONFLICT (key) DO NOTHING`,
         );
       }
 
-      // بذر دليل خدمات المعمل الافتراضية (المختبرات السنية V2) — إن كان الدليل
-      // فارغًا فقط: مفردات جاهزة من يومٍ أول، والمالك يعدّلها من شاشة المعمل.
-      try {
-        await seedDefaultLabServices(getPool());
-      } catch (seedError) {
-        // A lab-catalog failure must not suppress independent expense/appointment defaults.
-        console.error("[db] lab services seed skipped:", seedError);
-      }
+    });
+    // بذر دليل خدمات المعمل الافتراضية (المختبرات السنية V2) — إن كان الدليل
+    // فارغًا فقط: مفردات جاهزة من يومٍ أول، والمالك يعدّلها من شاشة المعمل.
+    try {
+      await seedDefaultLabServices(initializationPool);
+    } catch (seedError) {
+      // A lab-catalog failure must not suppress independent expense/appointment defaults.
+      console.error("[db] lab services seed skipped:", seedError);
+    }
 
-      // بذر بنود المصروفات التشغيلية الافتراضية وربطها بدليل الحسابات مع
-      // ميزانيات تقديرية بالريال اليمني — فقط إن كان الجدول فارغًا؛ المالك
-      // يعدّل الميزانيات من شاشة «بنود وميزانيات المصروفات».
-      const ecCountRes = await getPool().query<{ count: string }>("SELECT COUNT(*) as count FROM expense_categories");
-      if (Number(ecCountRes.rows[0]?.count ?? 0) === 0) {
-        await getPool().query(`
+    // بذر بنود المصروفات التشغيلية الافتراضية وربطها بدليل الحسابات مع
+    // ميزانيات تقديرية بالريال اليمني — فقط إن كان الجدول فارغًا؛ المالك
+    // يعدّل الميزانيات من شاشة «بنود وميزانيات المصروفات».
+    const ecCountRes = await initializationPool.query<{ count: string }>("SELECT COUNT(*) as count FROM expense_categories");
+    if (Number(ecCountRes.rows[0]?.count ?? 0) === 0) {
+      await initializationPool.query(`
           INSERT INTO expense_categories (key, name, category_group, account_code, monthly_budget_minor, annual_budget_minor, budget_currency, is_active, is_system, auto_post_journal, description, display_order)
           VALUES
             ('electricity', 'خدمات الكهرباء والماء ومحروقات المولد', 'تشغيلية ومرافق', '5502', 15000000, 180000000, 'YER', TRUE, TRUE, TRUE, 'فواتير الكهرباء الحكومية، استهلاك مياه العيادة، ومحروقات مولد الديزل/البنزين', 1),
@@ -2437,19 +2451,11 @@ export function ensureSchema(): Promise<void> {
             ('other', 'مصروفات أخرى ونثريات طارئة', 'عامة وطوارئ', '5901', 3000000, 36000000, 'YER', TRUE, TRUE, TRUE, 'نثريات نقدية ومصروفات فورية غير مبوبة', 13)
           ON CONFLICT (key) DO NOTHING
         `);
-      }
-      /* كتالوج خدمات المواعيد: بذرةٌ واحدة على الرمز، فتشغيلٌ ثانٍ لا يمحو قرار
-         المالك. وبدونها تُقلع كلُّ قاعدةٍ جديدة بكتالوجٍ فارغ. */
-      await seedAppointmentServicesOnPool();
-    } catch {
-      // لا نوقف تشغيل المخطط إذا حدث استثناء ثانوي في البذر
     }
-  })().catch((error) => {
-    // لا نحتفظ بوعد فاشل، وإلا بقيت الأداة معطّلة إلى إعادة التشغيل بعد عطل شبكة عابر.
-    schemaReady = null;
-    throw error;
+    /* كتالوج خدمات المواعيد: بذرةٌ واحدة على الرمز، فتشغيلٌ ثانٍ لا يمحو قرار
+       المالك. وبدونها تُقلع كلُّ قاعدةٍ جديدة بكتالوجٍ فارغ. */
+    await withTransaction(initializationPool, seedAppointmentServicesOnPool);
   });
-  return schemaReady;
 }
 
 interface VisitRow {
@@ -3176,13 +3182,17 @@ export async function createStaffUser(input: {
   branch?: string;
   permissions?: DoctorPermissions;
   commissionConfig?: DoctorCommissionConfig;
-}, ctx: CommissionChangeContext = SYSTEM_COMMISSION_CONTEXT, authorize?: (client: DbClient) => Promise<void>): Promise<StaffUser> {
+},
+  ctx: CommissionChangeContext = SYSTEM_COMMISSION_CONTEXT,
+  authorize?: (client: DbClient) => Promise<void>,
+  beforeCommit?: (client: DbClient, created: StaffUser) => Promise<void>,
+): Promise<StaffUser> {
   await ensureSchema();
   let assignedPartyId: number | null = input.partyId ?? null;
 
   /* (P0-1) مستخدمٌ بإعدادٍ متقدّم يغيّر سياسة جهته **من الآن**: خط الأساس يُلتقط
      قبل الإدراج، واللقطة الجديدة بعده، في معاملةٍ واحدة. */
-  const { result: rows } = await withDoctorCommissionChange(
+  const { result: created } = await withDoctorCommissionChange(
     ctx, "advanced",
     async (client) => {
       await authorize?.(client);
@@ -3204,19 +3214,24 @@ export async function createStaffUser(input: {
       }
       return [assignedPartyId];
     },
-    async (client) => (await client.query<UserRow>(
-    `INSERT INTO users (username, display_name, password_hash, role, party_id,
-                        specialty, branch, permissions, commission_config)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *`,
-    [
-      input.username, input.displayName, input.passwordHash, input.role, assignedPartyId,
-      input.specialty ?? null, input.branch ?? null,
-      input.permissions ? JSON.stringify(input.permissions) : null,
-      input.commissionConfig ? JSON.stringify(input.commissionConfig) : null,
-    ],
-    )).rows,
+    async (client) => {
+      const { rows } = await client.query<UserRow>(
+        `INSERT INTO users (username, display_name, password_hash, role, party_id,
+                            specialty, branch, permissions, commission_config)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *`,
+        [
+          input.username, input.displayName, input.passwordHash, input.role, assignedPartyId,
+          input.specialty ?? null, input.branch ?? null,
+          input.permissions ? JSON.stringify(input.permissions) : null,
+          input.commissionConfig ? JSON.stringify(input.commissionConfig) : null,
+        ],
+      );
+      return toUser(rows[0]);
+    },
+    undefined,
+    beforeCommit,
   );
-  return toUser(rows[0]);
+  return created;
 }
 
 // ─── المرضى والمواعيد ────────────────────────────────────────────────────────
@@ -4120,13 +4135,13 @@ export interface LegacyTreatmentView {
 }
 
 /** (P1-5ج) سجل النظام القديم لمريض — للقراءة في ملفه. */
-export async function patientLegacyHistory(patientId: number): Promise<{
+export async function patientLegacyHistory(patientId: number, reader?: Pick<DbClient, "query">): Promise<{
   treatments: LegacyTreatmentView[];
   orphanPayments: LegacyTreatmentView["payments"];
 }> {
-  await ensureSchema();
-  const [treatments, payments] = await Promise.all([
-    getPool().query<{
+  if (!reader) await ensureSchema();
+  const source = reader ?? getPool();
+  const treatments = await source.query<{
       id: number; legacy_number: number | null; treated_on: string | null; doctor_name: string | null; service: string | null;
       currency: string; price_minor: string; rate: string | null; paid_minor: string; remaining_minor: string;
       has_provenance: boolean; source_kind: string | null; historical_as_of: string | null;
@@ -4137,14 +4152,13 @@ export async function patientLegacyHistory(patientId: number): Promise<{
               to_jsonb(t)->>'source_kind' AS source_kind,
               to_jsonb(t)->>'historical_as_of' AS historical_as_of
          FROM legacy_treatments t WHERE patient_id = $1
-        ORDER BY treated_on NULLS LAST, legacy_number NULLS LAST, id`, [patientId]),
-    getPool().query<{
+        ORDER BY treated_on NULLS LAST, legacy_number NULLS LAST, id`, [patientId]);
+  const payments = await source.query<{
       legacy_treatment_id: number | null; legacy_number: number; paid_on: string | null; currency: string;
       amount_minor: string; rate: string | null; method: string | null; cash_box: string | null;
     }>(
       `SELECT legacy_treatment_id, legacy_number, paid_on::text, currency, amount_minor::text, rate::text, method, cash_box
-         FROM legacy_payments WHERE patient_id = $1 ORDER BY paid_on NULLS LAST, legacy_number`, [patientId]),
-  ]);
+         FROM legacy_payments WHERE patient_id = $1 ORDER BY paid_on NULLS LAST, legacy_number`, [patientId]);
   const paymentOf = (row: typeof payments.rows[number]) => ({
     legacyNumber: row.legacy_number, paidOn: row.paid_on,
     currency: requireCurrency(row.currency, "دفعة قديمة", row.legacy_number),
@@ -6309,9 +6323,9 @@ export async function labOrderEvents(id: number): Promise<LabOrderTrackingEvent[
 
 /** دليل خدمات المعمل (المختبرات V2): يُدرج معه عدد الطلبات الحية والكلية —
  * الدليل الذي يعرف أعماله يمنع تعطيل خدمةٍ تنبض تحتها طلبات. */
-export async function listLabServices(includeInactive = false): Promise<LabService[]> {
-  await ensureSchema();
-  const { rows } = await getPool().query<{
+export async function listLabServices(includeInactive = false, client?: DbClient): Promise<LabService[]> {
+  if (!client) await ensureSchema();
+  const { rows } = await (client ?? getPool()).query<{
     id: number; name: string; code: string | null; category: string;
     tooth_scope: string; requires_shade: boolean;
     default_days: number; description: string | null; is_active: boolean;
@@ -6345,9 +6359,9 @@ export async function listLabServices(includeInactive = false): Promise<LabServi
   }));
 }
 
-export async function getLabService(id: number): Promise<LabService | null> {
-  await ensureSchema();
-  const { rows } = await getPool().query<{
+export async function getLabService(id: number, client?: DbClient): Promise<LabService | null> {
+  if (!client) await ensureSchema();
+  const { rows } = await (client ?? getPool()).query<{
     id: number; name: string; code: string | null; category: string;
     tooth_scope: string; requires_shade: boolean;
     default_days: number; description: string | null; is_active: boolean;
@@ -6393,9 +6407,9 @@ export async function createLabService(input: {
   description?: string | null;
   sortOrder?: number;
   isActive?: boolean;
-}): Promise<LabService> {
-  await ensureSchema();
-  const { rows } = await getPool().query<{
+}, client?: DbClient): Promise<LabService> {
+  if (!client) await ensureSchema();
+  const { rows } = await (client ?? getPool()).query<{
     id: number; name: string; code: string | null; category: string;
     tooth_scope: string; requires_shade: boolean;
     default_days: number; description: string | null; is_active: boolean;
@@ -6447,9 +6461,10 @@ export async function updateLabService(
     isActive: boolean;
     sortOrder: number;
   }>,
+  client?: DbClient,
 ): Promise<LabService | null> {
-  await ensureSchema();
-  const { rows } = await getPool().query<{ id: number }>(
+  if (!client) await ensureSchema();
+  const { rows } = await (client ?? getPool()).query<{ id: number }>(
     `UPDATE lab_services
         SET name           = COALESCE($2, name),
             code           = CASE WHEN $3::boolean THEN $4::text ELSE code END,
@@ -6478,18 +6493,18 @@ export async function updateLabService(
     ],
   );
   if (!rows[0]) return null;
-  return getLabService(id);
+  return getLabService(id, client);
 }
 
 /** حذف الخدمة: مرتبطة بطلبات أو قواعد تسعير؟ تُعطّل ولا تُمحى —
  * التكامل المالي يبدأ من بقاء أثر الخدمة في سجلات الالتزامات. */
-export async function deleteLabService(id: number): Promise<{ deleted: boolean; deactivated: boolean; message: string }> {
-  await ensureSchema();
-  const { rows: orderCheck } = await getPool().query<{ count: string }>(
+export async function deleteLabService(id: number, client?: DbClient): Promise<{ deleted: boolean; deactivated: boolean; message: string }> {
+  if (!client) await ensureSchema();
+  const { rows: orderCheck } = await (client ?? getPool()).query<{ count: string }>(
     `SELECT COUNT(*)::text AS count FROM lab_orders WHERE lab_service_id = $1`,
     [id],
   );
-  const { rows: ruleCheck } = await getPool().query<{ count: string }>(
+  const { rows: ruleCheck } = await (client ?? getPool()).query<{ count: string }>(
     `SELECT COUNT(*)::text AS count FROM lab_pricing_rules WHERE lab_service_id = $1`,
     [id],
   );
@@ -6497,7 +6512,7 @@ export async function deleteLabService(id: number): Promise<{ deleted: boolean; 
   const ruleCount = Number(ruleCheck[0]?.count ?? 0);
 
   if (orderCount > 0 || ruleCount > 0) {
-    await getPool().query(`UPDATE lab_services SET is_active = FALSE WHERE id = $1`, [id]);
+    await (client ?? getPool()).query(`UPDATE lab_services SET is_active = FALSE WHERE id = $1`, [id]);
     return {
       deleted: false,
       deactivated: true,
@@ -6505,7 +6520,7 @@ export async function deleteLabService(id: number): Promise<{ deleted: boolean; 
     };
   }
 
-  const { rowCount } = await getPool().query(`DELETE FROM lab_services WHERE id = $1`, [id]);
+  const { rowCount } = await (client ?? getPool()).query(`DELETE FROM lab_services WHERE id = $1`, [id]);
   return {
     deleted: (rowCount ?? 0) > 0,
     deactivated: false,
@@ -6514,11 +6529,11 @@ export async function deleteLabService(id: number): Promise<{ deleted: boolean; 
 }
 
 /** يزرع دليل الخدمات الافتراضي — تحديثٌ لا ازدواج: ON CONFLICT (code). */
-export async function seedLabServicesCatalog(): Promise<{ count: number }> {
-  await ensureSchema();
+export async function seedLabServicesCatalog(client?: DbClient): Promise<{ count: number }> {
+  if (!client) await ensureSchema();
   let count = 0;
   for (const item of DEFAULT_LAB_SERVICES) {
-    const res = await getPool().query(
+    const res = await (client ?? getPool()).query(
       `INSERT INTO lab_services (name, code, category, tooth_scope, requires_shade, default_days, description, sort_order, is_active)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, TRUE)
        ON CONFLICT (code) DO UPDATE
@@ -6581,8 +6596,9 @@ const toLabPricingRule = (r: LabPricingRuleRow): LabPricingRule => ({
 export async function listLabPricingRules(
   partyId?: number,
   labServiceId?: number,
+  client?: DbClient,
 ): Promise<LabPricingRule[]> {
-  await ensureSchema();
+  if (!client) await ensureSchema();
   const conditions: string[] = [];
   const params: unknown[] = [];
   let idx = 1;
@@ -6597,7 +6613,7 @@ export async function listLabPricingRules(
   }
 
   const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
-  const { rows } = await getPool().query<LabPricingRuleRow>(
+  const { rows } = await (client ?? getPool()).query<LabPricingRuleRow>(
     `SELECT r.id, r.party_id, p.name AS party_name, r.lab_service_id, ls.name AS service_name,
             r.cost_minor, r.cost_currency, r.effective_from, r.effective_to, r.note,
             r.created_by, r.created_at
@@ -6620,9 +6636,9 @@ export async function createLabPricingRule(input: {
   effectiveTo?: string | null;
   note?: string | null;
   createdBy: string;
-}): Promise<LabPricingRule> {
-  await ensureSchema();
-  const { rows } = await getPool().query<LabPricingRuleRow>(
+}, client?: DbClient): Promise<LabPricingRule> {
+  if (!client) await ensureSchema();
+  const { rows } = await (client ?? getPool()).query<LabPricingRuleRow>(
     `INSERT INTO lab_pricing_rules
        (party_id, lab_service_id, cost_minor, cost_currency, effective_from, effective_to, note, created_by)
      VALUES ($1, $2, $3, $4, $5::date, $6::date, $7, $8)
@@ -6639,8 +6655,8 @@ export async function createLabPricingRule(input: {
       input.createdBy,
     ],
   );
-  const full = await listLabPricingRules(input.partyId, input.labServiceId);
-  return full[0] ?? toLabPricingRuleShallow(rows[0], input);
+  const full = await listLabPricingRules(input.partyId, input.labServiceId, client);
+  return full.find(rule => rule.id === rows[0].id) ?? toLabPricingRuleShallow(rows[0], input);
 }
 
 /** نسخة مبسطة حين يخلو الجدول من القاعدة الجديدة بعد الإدراج (لا يحدث عمليًا). */
@@ -6671,9 +6687,10 @@ export async function updateLabPricingRule(
     effectiveTo: string | null;
     note: string | null;
   }>,
+  client?: DbClient,
 ): Promise<LabPricingRule | null> {
-  await ensureSchema();
-  const { rows } = await getPool().query<{ party_id: number; lab_service_id: number }>(
+  if (!client) await ensureSchema();
+  const { rows } = await (client ?? getPool()).query<{ party_id: number; lab_service_id: number }>(
     `UPDATE lab_pricing_rules
         SET cost_minor     = COALESCE($2, cost_minor),
             cost_currency  = COALESCE($3, cost_currency),
@@ -6694,13 +6711,13 @@ export async function updateLabPricingRule(
     ],
   );
   if (!rows[0]) return null;
-  const full = await listLabPricingRules(rows[0].party_id, rows[0].lab_service_id);
+  const full = await listLabPricingRules(rows[0].party_id, rows[0].lab_service_id, client);
   return full.find((rule) => rule.id === id) ?? null;
 }
 
-export async function deleteLabPricingRule(id: number): Promise<boolean> {
-  await ensureSchema();
-  const { rowCount } = await getPool().query(`DELETE FROM lab_pricing_rules WHERE id = $1`, [id]);
+export async function deleteLabPricingRule(id: number, client?: DbClient): Promise<boolean> {
+  if (!client) await ensureSchema();
+  const { rowCount } = await (client ?? getPool()).query(`DELETE FROM lab_pricing_rules WHERE id = $1`, [id]);
   return (rowCount ?? 0) > 0;
 }
 
@@ -6761,6 +6778,7 @@ export async function addLabOrderTracking(
  */
 export async function createLabOrder(input: {
   patientId: number;
+  request?: { key: string; body: Record<string, unknown> };
   operational?: boolean;
   confirmedToolUserId?: number;
   session?: import("./auth").SessionPayload;
@@ -6799,7 +6817,7 @@ export async function createLabOrder(input: {
   expenseAccountCode?: string | null;
   payableAccountCode?: string | null;
   isPosted?: boolean;
-}): Promise<LabOrder | null> {
+}): Promise<(LabOrder & { replayed?: true }) | null> {
   const parsedShade = parseLabShadeSpecification(input.shadeSpecification ?? null, Object.keys(parseLabTeeth(input.toothNumbers)).map(Number));
   if (!parsedShade.ok) throw new Error(parsedShade.error);
   await ensureSchema();
@@ -6846,6 +6864,29 @@ export async function createLabOrder(input: {
     }
     if (input.session && !await (await import("./patient-access")).canAccessPatient(input.session, input.patientId, undefined, client, "nowait")) {
       throw new Error("LAB_PATIENT_SCOPE_DENIED");
+    }
+
+    let receipt: { requestKeyDigest: string; requestFingerprint: string; requestActorId: number } | null = null;
+    if (input.session && input.request) {
+      const actor = input.session;
+      const requestKeyDigest = createHash("sha256").update(input.request.key).digest("hex");
+      const requestFingerprint = createHash("sha256").update(canonicalJson({ operational: !!input.operational, body: input.request.body })).digest("hex");
+      await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+        [`lab-order-create:${actor.userId}:${requestKeyDigest}`]);
+      const { rows: [prior] } = await client.query<{ entity_id: string; actor: string; fingerprint: string }>(
+        `SELECT entity_id, actor, details->>'requestFingerprint' AS fingerprint FROM audit_log
+          WHERE action='lab_order.create' AND entity='lab_order'
+            AND details->>'requestActorId'=$1 AND details->>'requestKeyDigest'=$2
+          ORDER BY id DESC LIMIT 1`, [String(actor.userId), requestKeyDigest]);
+      if (prior) {
+        if (prior.actor !== actor.username || prior.fingerprint !== requestFingerprint) throw new Error("LAB_REQUEST_KEY_REUSED");
+        const { rows: [existing] } = await client.query<LabOrderRow>(
+          `${LAB_SELECT} WHERE l.id=$1 AND l.patient_id=$2`, [Number(prior.entity_id), input.patientId]);
+        if (!existing) throw new Error("LAB_REQUEST_KEY_USED");
+        await client.query("COMMIT");
+        return { ...toLabOrder(existing), replayed: true };
+      }
+      receipt = { requestKeyDigest, requestFingerprint, requestActorId: actor.userId };
     }
 
     // الربط المالي: المختبر جهةٌ محاسبية — إن أُرسل الطلب باسم مختبرٍ بلا جهة،
@@ -7020,14 +7061,17 @@ export async function createLabOrder(input: {
       }
     }
 
-    if (input.operational && input.session) {
+    if ((input.operational || receipt) && input.session) {
       await insertAuditRow(client, {
         action: "lab_order.create",
         entity: "lab_order",
         entityId: orderId,
         actor: input.session.username,
         actorRole: input.session.role,
-        details: { patientId: input.patientId, visitId: input.visitId, status: "needed" },
+        entityLabel: input.operational ? undefined : `أمر معمل: ${input.labName}`,
+        details: { patientId: input.patientId, visitId: input.visitId, status: input.status ?? "sent",
+          العمل: input.workType, الموعد: input.dueDate, المصدر: input.source ?? "manual",
+          ...(resolvedCost != null && { التكلفة: resolvedCost, العملة: resolvedCurrency }), ...receipt },
       });
     }
     await client.query("COMMIT");
@@ -7440,6 +7484,7 @@ export async function setLabOrderStatus(
     actorRole?: string | null;
     notes?: string | null;
     operational?: boolean;
+    expectedStatus?: LabOrderStatus;
     cancelStage?: "pending" | "dispatched";
     qualityCheck?: "passed" | "rejected" | "pending";
     qualityNotes?: string | null;
@@ -7506,7 +7551,7 @@ export async function setLabOrderStatus(
       if ((context?.operational || !legacy) && (order.cost_minor !== null || order.payable_id !== null))
         throw new Error("LAB_FINANCIAL_WORK");
     }
-    if (!currentRows[0] || !allowedFrom[status].includes(currentRows[0].status)) {
+    if (!currentRows[0] || (context?.expectedStatus !== undefined && context.expectedStatus !== currentRows[0].status) || !allowedFrom[status].includes(currentRows[0].status)) {
       await client.query("ROLLBACK");
       return null;
     }
@@ -7604,6 +7649,12 @@ export async function setLabOrderStatus(
           [payRows[0].id, id],
         );
       }
+    }
+    if (status === "cancelled" && context?.session) {
+      await insertAuditRow(client, { action: "lab_order.cancel", entity: "lab_order", entityId: id,
+        entityLabel: current.work_type, actor: context.session.username, actorRole: context.session.role,
+        details: { fromStatus: prevStatus, status, note: context.notes, patientId: current.patient_id,
+          costMinor: current.cost_minor, costCurrency: current.cost_currency } });
     }
     await client.query("COMMIT");
   } catch (error) {
@@ -7760,6 +7811,7 @@ export async function setLabOrderDueDate(
   actor = "system",
   session?: import("./auth").SessionPayload,
   operational = false,
+  expectedStatus?: LabOrderStatus,
 ): Promise<LabOrder | null> {
   await ensureSchema();
   return withTransaction(getPool(), async client => {
@@ -7771,8 +7823,8 @@ export async function setLabOrderDueDate(
     }
     const {
       rows: [order],
-    } = await client.query<{ patient_id: number; priced: boolean }>(
-      "SELECT patient_id, (cost_minor IS NOT NULL OR payable_id IS NOT NULL) AS priced FROM lab_orders WHERE id=$1 FOR UPDATE",
+    } = await client.query<{ patient_id: number; status: LabOrderStatus; priced: boolean }>(
+      "SELECT patient_id, status, (cost_minor IS NOT NULL OR payable_id IS NOT NULL) AS priced FROM lab_orders WHERE id=$1 FOR UPDATE",
       [id],
     );
     if (!order) return null;
@@ -7780,6 +7832,7 @@ export async function setLabOrderDueDate(
       throw new Error("LAB_PATIENT_SCOPE_DENIED");
     }
     if (operational && order.priced) throw new Error("LAB_FINANCIAL_WORK");
+    if (expectedStatus !== undefined && order.status !== expectedStatus) return null;
     const result = await client.query("UPDATE lab_orders SET due_date=$2::date WHERE id=$1 AND status IN ('sent','needed')", [id, dueDate]);
     if (!result.rowCount) return null;
     await addLabOrderTracking(id, "due_date_change", null, null, `تأجيل موعد التسليم إلى ${dueDate}`, actor, session?.role, client);
@@ -7798,13 +7851,20 @@ export async function setLabOrderDueDate(
  */
 export async function deleteLabOrder(
   id: number,
-  context: { actor: string; actorRole?: string | null; reason?: string | null },
-): Promise<{ ok: boolean; reason?: "not_found" | "settled" | "reason_required" }> {
+  context: { actor: string; actorRole?: string | null; reason?: string | null; expectedStatus?: LabOrderStatus; session?: import("./auth").SessionPayload },
+): Promise<{ ok: boolean; reason?: "not_found" | "settled" | "reason_required" | "stale" | "forbidden" }> {
   await ensureSchema();
   const client = await getPool().connect();
-  let snapshot: Record<string, unknown> | null = null;
+
   try {
     await client.query("BEGIN");
+    if (context.session) {
+      const current = await (await import("./session")).revalidateSessionInTransaction(context.session, client);
+      if (!current || current.role !== "admin") {
+        await client.query("ROLLBACK");
+        return { ok: false, reason: "forbidden" };
+      }
+    }
     const { rows: currentRows } = await client.query<{
       id: number; patient_id: number; lab_name: string; work_type: string;
       status: string; cost_minor: string | null; cost_currency: string | null;
@@ -7820,7 +7880,11 @@ export async function deleteLabOrder(
       return { ok: false, reason: "not_found" };
     }
     const current = currentRows[0];
-    snapshot = {
+    if (context.expectedStatus !== undefined && context.expectedStatus !== current.status) {
+      await client.query("ROLLBACK");
+      return { ok: false, reason: "stale" };
+    }
+    const snapshot = {
       patientId: current.patient_id,
       labName: current.lab_name,
       workType: current.work_type,
@@ -7860,6 +7924,15 @@ export async function deleteLabOrder(
     // أحداث التتبع والطلب نفسه (التتالي يشيل الأول لكن الصريح أوضح للقارئ).
     await client.query(`DELETE FROM lab_order_tracking WHERE lab_order_id = $1`, [id]);
     await client.query(`DELETE FROM lab_orders WHERE id = $1`, [id]);
+    await insertAuditRow(client, {
+      action: "lab_order.delete",
+      entity: "lab_order",
+      entityId: id,
+      entityLabel: `#${id}`,
+      details: snapshot,
+      actor: context.actor,
+      actorRole: context.actorRole ?? null,
+    });
     await client.query("COMMIT");
   } catch (error) {
     await client.query("ROLLBACK").catch(() => {});
@@ -7867,15 +7940,6 @@ export async function deleteLabOrder(
   } finally {
     client.release();
   }
-  await recordAudit({
-    action: "lab_order.delete",
-    entity: "lab_order",
-    entityId: id,
-    entityLabel: `#${id}`,
-    details: snapshot,
-    actor: context.actor,
-    actorRole: context.actorRole ?? null,
-  });
   return { ok: true };
 }
 
@@ -7914,11 +7978,13 @@ export async function labCounts(options?: { mode: "workflow"; today: string }, s
 }
 
 /** أسماء المختبرات المستخدمة سابقًا — تُختصر الكتابة وتمنع «النور» و«مختبر النور». */
-export async function listLabNames(): Promise<{ labName: string; labPhone: string | null }[]> {
+export async function listLabNames(scopeDoctorPartyId?: number): Promise<{ labName: string; labPhone: string | null }[]> {
   await ensureSchema();
   const { rows } = await getPool().query<{ lab_name: string; lab_phone: string | null }>(
-    `SELECT lab_name, MAX(lab_phone) AS lab_phone FROM lab_orders
+    `SELECT lab_name, MAX(lab_phone) AS lab_phone FROM lab_orders l
+      ${scopeDoctorPartyId ? "WHERE " + DOCTOR_PATIENT_CONDITION.replaceAll("patients.id", "l.patient_id").replaceAll(":doc", "$1") : ""}
       GROUP BY lab_name ORDER BY MAX(created_at) DESC LIMIT 10`,
+    scopeDoctorPartyId ? [scopeDoctorPartyId] : [],
   );
   return rows.map((row) => ({ labName: row.lab_name, labPhone: row.lab_phone }));
 }
@@ -11629,6 +11695,7 @@ async function withDoctorCommissionChange<T>(
   partiesOf: (client: DbClient) => Promise<Array<number | null | undefined>>,
   mutate: (client: DbClient) => Promise<T>,
   partiesAfter?: (client: DbClient, result: T) => Promise<Array<number | null | undefined>>,
+  beforeCommit?: (client: DbClient, result: T) => Promise<void>,
 ): Promise<{ result: T; changes: CommissionChange[] }> {
   const outcome = await withTransaction(getPool(), async (client) => {
     const initial = [...new Set((await partiesOf(client)).filter((id): id is number => typeof id === "number" && id > 0))]
@@ -11651,6 +11718,7 @@ async function withDoctorCommissionChange<T>(
       const change = await recordCommissionChange(client, partyId, source, ctx);
       if (change) changes.push(change);
     }
+    await beforeCommit?.(client, result);
     return { result, changes };
   });
   for (const change of outcome.changes) {
@@ -11953,9 +12021,9 @@ export async function listLaboratories(): Promise<Laboratory[]> {
   return rows.map(toLaboratory);
 }
 
-export async function getLaboratory(id: number): Promise<Laboratory | null> {
-  await ensureSchema();
-  const { rows } = await getPool().query<LaboratoryRow>(
+export async function getLaboratory(id: number, client?: DbClient): Promise<Laboratory | null> {
+  if (!client) await ensureSchema();
+  const { rows } = await (client ?? getPool()).query<LaboratoryRow>(
     `${LAB_LIST_SELECT}
      WHERE p.id = $1 AND p.kind = 'lab'
      GROUP BY p.id`,
@@ -11978,9 +12046,9 @@ export async function createLaboratory(input: {
   payableAccountCode?: string | null;
   autoPostJournal?: boolean;
   customAccountName?: string | null;
-}): Promise<Laboratory> {
-  await ensureSchema();
-  const { rows } = await getPool().query<LaboratoryRow>(
+}, client?: DbClient): Promise<Laboratory> {
+  if (!client) await ensureSchema();
+  const { rows } = await (client ?? getPool()).query<LaboratoryRow>(
     `INSERT INTO parties (name, kind, phone, whatsapp, address, contact_person, currency, delivery_days,
                           note, is_active, expense_account_code, payable_account_code, auto_post_journal, custom_account_name)
      VALUES ($1, 'lab', $2::text, $3::text, $4::text, $5::text, $6::text, $7, $8::text, $9, $10, $11, $12, $13::text)
@@ -12020,9 +12088,9 @@ export async function updateLaboratory(id: number, input: {
   payableAccountCode?: string | null;
   autoPostJournal?: boolean;
   customAccountName?: string | null;
-}): Promise<Laboratory | null> {
-  await ensureSchema();
-  const { rows } = await getPool().query<{ id: number }>(
+}, client?: DbClient): Promise<Laboratory | null> {
+  if (!client) await ensureSchema();
+  const { rows } = await (client ?? getPool()).query<{ id: number }>(
     `UPDATE parties SET
        name                 = COALESCE($2::text, name),
        phone                = CASE WHEN $3::boolean THEN $4::text ELSE phone END,
@@ -12057,13 +12125,13 @@ export async function updateLaboratory(id: number, input: {
     ],
   );
   if (!rows[0]) return null;
-  return getLaboratory(id);
+  return getLaboratory(id, client);
 }
 
 /** حذف المختبر: له طلبات؟ يُعطّل ولا يُمحى — سجل الالتزامات المالية فوق رغبة الحذف. */
-export async function deleteLaboratory(id: number): Promise<{ ok: boolean; reason?: string }> {
-  await ensureSchema();
-  const pool = getPool();
+export async function deleteLaboratory(id: number, client?: DbClient): Promise<{ ok: boolean; reason?: string }> {
+  if (!client) await ensureSchema();
+  const pool = client ?? getPool();
   const { rows: orderCount } = await pool.query<{ count: string }>(
     `SELECT COUNT(*)::text AS count FROM lab_orders WHERE party_id = $1`,
     [id],
@@ -12098,9 +12166,9 @@ export interface LabAccountingMappingDTO {
   lastOrderDate: string | null;
 }
 
-export async function listLabAccountingMappings(): Promise<LabAccountingMappingDTO[]> {
-  await ensureSchema();
-  const { rows } = await getPool().query<{
+export async function listLabAccountingMappings(client?: DbClient): Promise<LabAccountingMappingDTO[]> {
+  if (!client) await ensureSchema();
+  const { rows } = await (client ?? getPool()).query<{
     id: number; name: string; currency: string | null; is_active: boolean;
     delivery_days: number | null; expense_account_code: string | null;
     payable_account_code: string | null; auto_post_journal: boolean | null;
@@ -12165,9 +12233,10 @@ export async function updateLabAccountingMapping(
     autoPostJournal?: boolean;
     customAccountName?: string | null;
   },
+  client?: DbClient,
 ): Promise<boolean> {
-  await ensureSchema();
-  const { rowCount } = await getPool().query(
+  if (!client) await ensureSchema();
+  const { rowCount } = await (client ?? getPool()).query(
     `UPDATE parties SET
        expense_account_code = COALESCE($2::text, expense_account_code),
        payable_account_code = COALESCE($3::text, payable_account_code),
@@ -12193,11 +12262,12 @@ export async function batchUpdateLabAccountingMappings(
     autoPostJournal?: boolean;
     customAccountName?: string | null;
   }[],
+  client?: DbClient,
 ): Promise<{ updatedCount: number }> {
-  await ensureSchema();
+  if (!client) await ensureSchema();
   let updatedCount = 0;
   for (const item of updates) {
-    const ok = await updateLabAccountingMapping(item.id, item);
+    const ok = await updateLabAccountingMapping(item.id, item, client);
     if (ok) updatedCount++;
   }
   return { updatedCount };
@@ -15510,7 +15580,7 @@ export async function listPartyOpenings(): Promise<{
     pool.query<PayableRow>(`${PAYABLE_SELECT} WHERE b.source_type = 'opening' ORDER BY t.name, b.currency, b.id`),
     pool.query<{ id: number; payable_id: number; delta_minor: string; reason: string; created_by: string; created_at: Date }>(
       `SELECT a.id, a.payable_id, a.delta_minor, a.reason, a.created_by, a.created_at
-         FROM payable_adjustments a ORDER BY a.id`,
+         FROM payable_adjustments a JOIN payables p ON p.id=a.payable_id WHERE p.source_type='opening' ORDER BY a.id`,
     ),
     pool.query<AdvanceRow>(`${ADVANCE_SELECT} ORDER BY t.name, o.currency, o.id`),
   ]);
@@ -16755,6 +16825,30 @@ export async function* backupSnapshotSqlLines(pool: Queryable): AsyncGenerator<s
     throw new Error("Managed patient numbering policy must be exportable");
   }
 
+  const { rows: obscuredInventoryHistory } = await pool.query(
+    `SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+      WHERE n.nspname='public' AND c.relname=ANY($1::text[]) AND (
+        pg_catalog.row_security_active(c.oid) OR EXISTS (
+          SELECT FROM pg_catalog.pg_attribute a WHERE a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped
+            AND NOT pg_catalog.has_column_privilege(c.oid, a.attnum, 'SELECT')
+        )) LIMIT 1`, [[...INVENTORY_PROTECTED_HISTORY_TABLES]],
+  );
+  if (obscuredInventoryHistory.length) throw new Error("Inventory command and source history must be fully exportable");
+  // Invoice INSERT triggers recreate these claims. Only omit their INSERTs
+  // when the source registry exactly matches its immutable reconstruction.
+  if (tables.includes("supplier_invoice_number_claims")) {
+    const { rows: [projection] } = await pool.query(
+      "SELECT pg_catalog.to_regclass('public.inventory_supplier_number_sources') IS NOT NULL AS present");
+    if (!projection?.present) throw new Error("supplier_number_reconstruction_unavailable");
+    const { rows: [comparison] } = await pool.query(
+      `SELECT EXISTS(
+        (SELECT * FROM public.supplier_invoice_number_claims EXCEPT SELECT * FROM public.inventory_supplier_number_sources)
+        UNION ALL
+        (SELECT * FROM public.inventory_supplier_number_sources EXCEPT SELECT * FROM public.supplier_invoice_number_claims)
+      ) AS drift`);
+    if (!comparison || comparison.drift) throw new Error("supplier_number_reconstruction_drift");
+  }
+
   // الترتيب من مفاتيح القاعدة نفسها لا من قائمة مكتوبة بيد: قائمةٌ يدوية تنسى جدولًا
   // يُضاف غدًا، فتفشل الاستعادة بخطأ مفتاح أجنبي في أسوأ لحظة.
   const { rows: fkRows } = (await pool.query(
@@ -16796,6 +16890,10 @@ export async function* backupSnapshotSqlLines(pool: Queryable): AsyncGenerator<s
   // Reconciliation guards freeze these sources after the event header is restored.
   for (const dependency of ["plan_items", "plan_installments", "invoice_items"])
     dependsOn.get("agreement_reconciliations")?.add(dependency);
+  if (dependsOn.has("inventory_command_bindings"))
+    dependsOn.get("inventory_operations")?.add("inventory_command_bindings");
+  if (dependsOn.has("supplier_invoice_revisions"))
+    dependsOn.get("supplier_invoice_payable_links")?.add("supplier_invoice_revisions");
   const ordered = insertionOrder(
     tables.map((table) => ({ table, dependsOn: [...(dependsOn.get(table) ?? [])] })),
   );
@@ -16820,12 +16918,21 @@ export async function* backupSnapshotSqlLines(pool: Queryable): AsyncGenerator<s
   const planVisitLinks: { itemId: number; visitId: number }[] = [];
 
   for (const table of ordered) {
-    const { rows: columnRows } = (await pool.query(
+    if (table === "supplier_invoice_number_claims") {
+      yield `\n-- supplier_invoice_number_claims: verified exact reconstruction from immutable invoice sources\n`;
+      continue;
+    }
+    const { rows: tableColumns } = (await pool.query(
       `SELECT column_name, data_type, column_default, is_identity FROM information_schema.columns
         WHERE table_schema = 'public' AND table_name = $1
         ORDER BY ordinal_position`,
       [table],
     )) as { rows: { column_name: string; data_type: string; column_default: string | null; is_identity: string }[] };
+    // A source XID is cluster-local. Assign the restore transaction's XID so a
+    // future destination transaction cannot mistake an old admission for its own.
+    const columnRows = table === "inventory_command_bindings"
+      ? tableColumns.filter(row => row.column_name !== "created_xid")
+      : tableColumns;
     const columns = columnRows.map((row) => row.column_name);
     if (columns.length === 0) continue;
     /* (P1.14) التسلسل واعٍ بأنواع الأعمدة: jsonb يُكتب JSON، وARRAY literal
@@ -16844,7 +16951,8 @@ export async function* backupSnapshotSqlLines(pool: Queryable): AsyncGenerator<s
     // Immutable revisions must restore in stream order, never physical heap order.
     const restoreOrder = table === "debt_repayment_revisions" ? " ORDER BY arrangement_id, version"
       : table === "legacy_treatment_document_revisions" ? " ORDER BY document_id, version"
-      : table === "hr_effective_revisions" ? " ORDER BY stream_id, revision" : "";
+      : table === "hr_effective_revisions" ? " ORDER BY stream_id, revision"
+      : table === "supplier_invoice_revisions" ? " ORDER BY invoice_id, version" : "";
     const { rows } = await pool.query(`SELECT ${backupSelectColumns(columnRows)} FROM public."${table.replaceAll('"', '""')}"${restoreOrder}`);
     yield `\n-- ${table} (${rows.length})\n`;
     for (const row of rows) {
@@ -26972,10 +27080,10 @@ export async function seedAppointmentServices(): Promise<number> {
  * خدمات، والأنواع القديمة لا تجد ما تُحسم إليه. وهي تُستدعى من `ensureSchema` الآن،
  * ولا يصحّ أن تناديه من داخله فتنتظر وعدًا لم يُحسم بعد.
  */
-async function seedAppointmentServicesOnPool(): Promise<number> {
+async function seedAppointmentServicesOnPool(reader: Pick<DbClient, "query"> = getPool()): Promise<number> {
   let inserted = 0;
   for (const service of STARTER_SERVICES) {
-    const { rowCount } = await getPool().query(
+    const { rowCount } = await reader.query(
       `INSERT INTO appointment_services
          (code, name_ar, specialty, default_duration_minutes, buffer_before_minutes,
           buffer_after_minutes, requires_provider, requires_chair,
@@ -28014,6 +28122,7 @@ export async function resetClinicData<F>(
       const { rows: [attemptHistory] } = await client.query<{ exists: boolean }>(
         `SELECT ${COLLECTION_ATTEMPT_HISTORY_TABLES.map((table) => `EXISTS (SELECT 1 FROM ${table})`).join(" OR ")} AS exists`);
       if (attemptHistory.exists) throw new ProtectedCollectionAttemptHistoryError();
+      const emptyInventoryTables = await protectInventoryHistoryForReset(client);
       await client.query(`SELECT pg_advisory_xact_lock(hashtext('patient_import'))`);
       await client.query(`LOCK TABLE ${RESET_WIPE_TABLES.join(", ")} IN EXCLUSIVE MODE`);
 
@@ -28031,7 +28140,8 @@ export async function resetClinicData<F>(
       // The receipt table is KEEP, never an unconditional wipe target. It is
       // provably empty under the held lock; including it satisfies the movement
       // FK. The table trigger rechecks emptiness under TRUNCATE's stronger lock.
-      await client.query(`TRUNCATE TABLE ${RESET_WIPE_TABLES.join(", ")}, inventory_purchase_receipts, ${AGREEMENT_HISTORY_TABLES.join(", ")}, ${COLLECTION_ATTEMPT_HISTORY_TABLES.join(", ")} RESTART IDENTITY`);
+      const emptyInventorySuffix = emptyInventoryTables.length ? `, ${emptyInventoryTables.join(", ")}` : "";
+      await client.query(`TRUNCATE TABLE ${RESET_WIPE_TABLES.join(", ")}, inventory_purchase_receipts, ${AGREEMENT_HISTORY_TABLES.join(", ")}, ${COLLECTION_ATTEMPT_HISTORY_TABLES.join(", ")}${emptyInventorySuffix} RESTART IDENTITY`);
       for (const sequence of RESET_SEQUENCES) {
         await client.query(`ALTER SEQUENCE ${sequence} RESTART WITH 1`);
       }

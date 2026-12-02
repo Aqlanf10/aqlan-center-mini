@@ -12,6 +12,10 @@ function action(key: string, label: string, scope: string, page: string, legacy:
 }
 
 export const inventoryOperationActions: readonly StaffAccessAction[] = [
+  action("inventory.units.revise", "تعريف عبوة وتحويل وحدة", "إصدار جديد للتحويل مع ثبات وحدة الأساس ودقتها", procurement + "/setup", manager, ["inventory.references.view"]),
+  action("inventory.locations.create", "إنشاء موقع مخزون", "مخزن أو قيد النقل أو عهدة مرتبطة بطبيب نشط", procurement + "/setup", manager, ["inventory.references.view"]),
+  action("inventory.approval-policy.manage", "تعديل حدود الاعتماد", "حد اعتماد مسبب أو هدف كمية للعهدة دون تفعيل اعتماد الطلب الذاتي", procurement + "/setup", manager, ["inventory.references.view"]),
+  action("inventory.supplier-invoices.cancel", "إلغاء فاتورة مورد", "فاتورة محددة وفق أهلية عكس القيد وروابط المدفوعات", procurement + "/operations", manager, ["inventory.supplier-invoices.record"]),
   action("finance.suppliers.view", "عرض موردي أوامر الشراء", "بيانات الموردين والمطابقة داخل لوحة المشتريات", procurement + "/operations", manager),
   action("inventory.requests.view", "عرض طلبات الشراء", "طلبات الحساب، وللمعتمد الطلبات المرسلة للمراجعة", procurement, clinic),
   action("inventory.requests.create", "تقديم طلب شراء وتعديله", "طلب باسم الحساب؛ تعديله داخل نطاق الطلبات المصرح بها", procurement, clinic, ["inventory.requests.view", "inventory.references.view"]),
@@ -25,6 +29,7 @@ export const inventoryOperationActions: readonly StaffAccessAction[] = [
   action("inventory.custody.dispatch", "تسليم عهدة والإشراف عليها", "مواقع ومواد العهد وتحويل الكميات المتاحة بينها", custody, manager, ["inventory.custody.view"]),
   action("inventory.custody.acknowledge", "تأكيد استلام العهدة", "بالكميات المرسلة للطبيب أو لمسؤول الصرف", custody, clinician, ["inventory.custody.view"]),
   action("inventory.custody.use", "استهلاك مواد العهدة أو إرجاعها", "داخل العهدة المصرح بها، والتالف يحتاج اعتماداً مستقلاً", custody, clinician, ["inventory.custody.view"]),
+  action("inventory.custody.review-variance", "اعتماد سبب فرق العهدة وإعادة فتحه", "مراجعة مستقلة لسبب موثق دون تعديل الرصيد أو إنشاء مديونية", custody, manager, ["inventory.custody.view"]),
   action("inventory.custody.stocktake", "جرد العهدة وإغلاق العبوات", "تسجيل الجرد والأدلة والفروقات دون استقطاع مالي", custody, clinician, ["inventory.custody.view"]),
   action("inventory.custody.approve-waste", "اعتماد التالف", "موافقة مستقلة لموقع ودفعة وكمية محددة", custody, manager, ["inventory.custody.view"]),
   action("inventory.custody.settlement.propose", "اقتراح تسوية العهدة", "مقترح موثق دون تنفيذ خصم أو قيد مالي", custody, manager, ["inventory.custody.view"]),
@@ -33,7 +38,15 @@ export const inventoryOperationActions: readonly StaffAccessAction[] = [
   action("inventory.costs.view", "عرض تكلفة المواد والمخزون", "التكلفة والتقييم وبيانات الشراء المالية؛ يبقى كشف تكلفة المريض ضمن نطاق ملفه", "/inventory/review", manager),
 ];
 
+export const referenceActions = {
+  "item.create": "inventory.items.create", "unit.revise": "inventory.units.revise",
+  "location.create": "inventory.locations.create", "policy.revise": "inventory.approval-policy.manage",
+} as const;
+
 export const procurementCommands = {
+  "custody.variance.investigate": "inventory.custody.stocktake", "custody.variance.approve": "inventory.custody.review-variance",
+  "custody.variance.reopen": "inventory.custody.review-variance",
+  "custody.target.set": "inventory.approval-policy.manage",
   "request.submit": "inventory.requests.create", "request.revise": "inventory.requests.create",
   "request.approve": "inventory.requests.approve", "order.issue": "inventory.orders.manage",
   "order.amend": "inventory.orders.manage", "receipt.post": "inventory.receipts.post",
@@ -45,7 +58,7 @@ export const procurementCommands = {
   "custody.object_settlement": "inventory.custody.settlement.object", "legacy.reconcile": "inventory.reconcile",
 } as const;
 
-const participantCommands = new Set(["request.submit", "custody.acknowledge", "custody.consume", "custody.return_to_store",
+const participantCommands = new Set(["request.submit", "custody.variance.investigate", "custody.acknowledge", "custody.consume", "custody.return_to_store",
   "custody.stocktake", "custody.close_package", "custody.object_settlement"]);
 
 export function legacyProcurementCommandAllowed(command: string, role: string) {
@@ -58,6 +71,7 @@ export function procurementCommandAction(command: string) {
 
 export function procurementViewAction(view: string | null) {
   switch (view) {
+    case "replenishment-review": return "inventory.requests.approve";
     case "custody": return "inventory.custody.view";
     case "workbench": return "inventory.orders.view";
     case "catalog": return "inventory.references.view";
@@ -66,10 +80,12 @@ export function procurementViewAction(view: string | null) {
 }
 
 export function inventoryOperationRouteActions(path: string, method: string, query = new URLSearchParams()): readonly string[] {
-  if (method === "POST" && path === "/api/inventory/procurement") return Object.values(procurementCommands);
+  if (method === "POST" && path === "/api/inventory/procurement") return [...Object.values(procurementCommands), ...Object.values(referenceActions)];
+  if ((method === "GET" || method === "HEAD") && path === "/api/inventory/procurement" && ["reference-setup", "first-use-readiness"].includes(query.get("view") ?? "")) return ["inventory.references.view"];
   if (method !== "GET" && method !== "HEAD") return [];
   if (path === "/api/inventory/procurement") return [procurementViewAction(query.get("view"))];
   if (path === procurement) return ["inventory.requests.view"];
+  if (path === procurement + "/setup") return ["inventory.references.view"];
   if (path === procurement + "/review") return ["inventory.requests.approve", "inventory.requests.create"];
   if (path === procurement + "/operations") return ["inventory.orders.view"];
   if (path === custody) return ["inventory.custody.view"];

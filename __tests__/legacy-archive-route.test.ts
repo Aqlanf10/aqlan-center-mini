@@ -4,8 +4,10 @@ const mocks = vi.hoisted(() => ({
   session: vi.fn(), history: vi.fn(), user: vi.fn(), owns: vi.fn(), today: vi.fn(),
   findPatient: vi.fn(), patient: vi.fn(), merge: vi.fn(),
 }));
-vi.mock("@/lib/session", () => ({ requireSession: mocks.session }));
+const snapshot = vi.hoisted(() => ({ query: vi.fn(async () => ({rowCount: 1, rows: [{value: "false"}]})), release: vi.fn() }));
+vi.mock("@/lib/session", () => ({ requireSession: mocks.session, revalidateSessionInTransaction: async (session: {expiresAt?: number}) => ({...session, expiresAt: Date.now() + 60_000}) }));
 vi.mock("@/lib/db", () => ({
+  ensureSchema: async () => {}, getPool: () => ({connect: async () => snapshot}),
   patientLegacyHistory: mocks.history, findUserByUsername: mocks.user,
   doctorOwnsPatient: mocks.owns, patientHasVisitToday: mocks.today,
   findPatientIdByNumber: mocks.findPatient, getPatient: mocks.patient, mergeDuplicatePatient: mocks.merge,
@@ -52,7 +54,7 @@ describe("legacy archive read authority", () => {
   });
   it("denies an assistant even when the patient has a visit today", async () => {
     mocks.session.mockResolvedValue({ role: "assistant", username: "synthetic-assistant" });
-    expect((await get()).status).toBe(403); expect(mocks.today).toHaveBeenCalledWith(11);
+    expect((await get()).status).toBe(403); expect(mocks.today).toHaveBeenCalledWith(11, snapshot, "snapshot");
     expect(mocks.history).not.toHaveBeenCalled();
   });
   it.each(["cashier", "accountant", "unknown"])("preserves existing patient-scope denial for %s", async (role) => {
@@ -63,7 +65,7 @@ describe("legacy archive read authority", () => {
     mocks.session.mockResolvedValue({ role, username: "synthetic-reader" });
     const response = await get(); expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ treatments: [imported], orphanPayments: [] });
-    expect(mocks.history).toHaveBeenCalledExactlyOnceWith(11);
+    expect(mocks.history).toHaveBeenCalledExactlyOnceWith(11, snapshot);
   });
   it("preserves explicitly granted all-patient doctor scope with financial permission", async () => {
     mocks.user.mockResolvedValue({ isActive: true, permissions: { canViewAllPatients: true, canViewPatientPayments: true } });

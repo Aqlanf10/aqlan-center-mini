@@ -4,6 +4,8 @@ import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
 import { createParty, listParties, recordAudit } from "@/lib/db";
 import { PARTY_AUDIT_FIELDS, auditSnapshot } from "@/lib/audit-diff";
 import { isPartyKind } from "@/lib/expenses";
+import { labCatalogManageVisible, labDirectoryVisible, labOperationsRole } from "@/lib/staff-access-lab";
+import { labAccessDenied, labDirectoryProjection, labPartyRow, privateLabJson } from "@/lib/lab-directory-access";
 import { isAdmin } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
 
@@ -16,14 +18,19 @@ export async function GET(request: Request) {
   const session = await requireSession();
   if (!session) return denied();
   const kind = new URL(request.url).searchParams.get("kind");
+  const hideLabs = labOperationsRole(session.role) && !labDirectoryVisible(session);
+  if (hideLabs && kind === "lab") return labAccessDenied();
   try {
-    const parties = await listParties(isPartyKind(kind) ? kind : undefined);
+    const all = await listParties(isPartyKind(kind) ? kind : undefined);
+    const parties = hideLabs ? all.filter(p => p.kind !== "lab") : all;
     if (session.role === "reception") {
       return NextResponse.json(parties.map(({id, name, kind, isActive}) => ({ id, name, kind, isActive })));
     }
+    const currency = parties.some(p => p.kind === "lab") && (await labDirectoryProjection(session)).currency;
     if (!isAdmin(session.role)) {
       return NextResponse.json(
         parties.map((p) => {
+          if (p.kind === "lab") return labPartyRow(p, session, currency);
           if (p.kind === "doctor" && p.id !== session.partyId) {
             return { ...p, commissionPercent: 0 };
           }
@@ -31,7 +38,7 @@ export async function GET(request: Request) {
         }),
       );
     }
-    return NextResponse.json(parties);
+    return privateLabJson(parties.map(p => p.kind === "lab" ? labPartyRow(p, session, currency) : p));
   } catch {
     return NextResponse.json({ message: "تعذّر تحميل الجهات." }, { status: 500 });
   }
@@ -59,6 +66,7 @@ export async function POST(request: Request) {
     return NextResponse.json({ message: "اختر نوع الجهة." }, { status: 400 });
   }
 
+  if (source.kind === "lab" && !labCatalogManageVisible(session)) return labAccessDenied();
   const percentRaw = Number(String(source.commissionPercent ?? 0).replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660)));
   // نسبة فوق المئة أو سالبة تعني عمولة تفوق قيمة العمل نفسه — خطأ إدخال لا سياسة.
   if (!Number.isFinite(percentRaw) || percentRaw < 0 || percentRaw > 100) {
@@ -82,6 +90,7 @@ export async function POST(request: Request) {
       details: auditSnapshot(party as unknown as Record<string, unknown>, PARTY_AUDIT_FIELDS),
       actor: session.username, actorRole: session.role,
     });
+    if (party.kind === "lab") return privateLabJson(labPartyRow(party, session, (await labDirectoryProjection(session)).currency), 201);
     return NextResponse.json(party, { status: 201 });
   } catch {
     return NextResponse.json({ message: "تعذّر حفظ الجهة." }, { status: 500 });

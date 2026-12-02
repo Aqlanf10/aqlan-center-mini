@@ -9,7 +9,8 @@ import {
   TASK_LINK_KIND_LABEL, TASK_PRIORITY_LABEL, TASK_STATUS_LABEL,
   type TaskLinkKind, type TaskPriority, type TaskStatus,
 } from "@/lib/hr-shared";
-import { canAssignTasks, canUseTasks } from "@/lib/hr-shared";
+import { taskAccess } from "@/lib/staff-access-tasks";
+import { canAssignTasks } from "@/lib/hr-shared";
 import type { SessionInfo } from "@/components/SessionProvider";
 
 /**
@@ -87,8 +88,8 @@ interface TaskDetail {
   checklist: { id: number; label: string; done: boolean; doneBy: string | null; doneAt: string | null }[];
   comments: { id: number; authorDisplayName: string; body: string; createdAt: string }[];
   events: { id: number; actorDisplayName: string; action: string; field: string | null; oldValue: string | null; newValue: string | null; createdAt: string }[];
-  links: { id: number; kind: string; linkId: number; label: string; readable: boolean }[];
-  permissions: { canManage: boolean; canWork: boolean };
+  links: { id: number; kind: string; linkId: number | null; label: string; readable: boolean }[];
+  permissions: { canManage: boolean; canWork: boolean; canCancel?: boolean; canLink?: boolean };
 }
 
 const STATUS_ORDER: TaskStatus[] = ["planned", "in_progress", "blocked", "completed", "cancelled"];
@@ -127,12 +128,13 @@ export function HrTasksPanel({ session }: { session: SessionInfo | null }) {
     window.addEventListener("beforeunload",beforeUnload);
     return ()=>window.removeEventListener("beforeunload",beforeUnload);
   },[pendingCreations]);
-  return <OwnerTaskPanel key={owner} session={session} pending={pendingCreations[owner]} onPending={onPending}/>;
+  return <OwnerTaskPanel key={owner + JSON.stringify(taskAccess(session))} session={session} pending={pendingCreations[owner]} onPending={onPending}/>;
 }
 
 function OwnerTaskPanel({session,pending,onPending}:{session:SessionInfo|null;pending:PendingTaskCreation|undefined;onPending:PendingTaskChange}){
   const oversight = canAssignTasks(session?.role);
-  const allowed = canUseTasks(session?.role);
+  const access = taskAccess(session);
+  const allowed = access.view;
   const [scope, setScope] = useState<"mine" | "team">(oversight ? "team" : "mine");
   const [view, setView] = useState<"list" | "board">("list");
   const [statusFilter, setStatusFilter] = useState<"" | TaskStatus>("");
@@ -228,12 +230,14 @@ function OwnerTaskPanel({session,pending,onPending}:{session:SessionInfo|null;pe
             لوحة
           </button>
         </div>
-        <button
+        {access.print && <a href={`/print/hr/tasks?${query}`} target="_blank" rel="noopener noreferrer"
+          className="rounded-xl bg-white px-3 py-2 text-xs font-semibold text-navy-800">طباعة كشف المهام</a>}
+        {access.create && <button
           onClick={() => setCreateOpen(true)}
           className="rounded-xl bg-accent-500 px-4 py-2 text-sm font-bold text-white shadow-card hover:bg-accent-600"
         >
           مهمة جديدة
-        </button>
+        </button>}
       </div>
 
       <div className="mb-3 grid grid-cols-2 gap-2 sm:grid-cols-5">
@@ -335,14 +339,14 @@ function OwnerTaskPanel({session,pending,onPending}:{session:SessionInfo|null;pe
         </div>
       )}
 
-      {createOpen && session && (
+      {createOpen && access.create && session && (
         <CreateTaskModal
           timeZone={timeZone}
           key={owner}
           session={session}
           pending={pending}
           onPending={onPending}
-          oversight={oversight}
+          oversight={access.assign}
           onClose={() => setCreateOpen(false)}
           onCreated={() => { setCreateOpen(false); void load(); }}
         />
@@ -352,7 +356,7 @@ function OwnerTaskPanel({session,pending,onPending}:{session:SessionInfo|null;pe
           timeZone={timeZone}
           detail={detail}
           session={session}
-          oversight={oversight}
+          oversight={access.assign}
           onRefresh={async () => { detailEpoch.current++;setDetailRead(null); await load(); }}
           onReloadDetail={() => openDetail(detail.task.id)}
         />
@@ -545,6 +549,11 @@ function TaskDetailModal({ timeZone, detail, session, oversight, onRefresh, onRe
   onReloadDetail: () => Promise<void>;
 }) {
   const { task } = detail;
+  const access = taskAccess(session);
+  const canWork = access.work && detail.permissions.canWork;
+  const canManage = access.manage && detail.permissions.canManage;
+  const canCancel = access.cancel && (detail.permissions.canCancel ?? detail.permissions.canWork);
+  const canLink = access.links && (detail.permissions.canLink ?? detail.permissions.canManage);
   const [comment, setComment] = useState("");
   const [checklistLabel, setChecklistLabel] = useState("");
   const [busy, setBusy] = useState(false);
@@ -657,13 +666,13 @@ function TaskDetailModal({ timeZone, detail, session, oversight, onRefresh, onRe
         {task.plannedFor && <p className="text-xs text-navy-600">تاريخ التخطيط: <span className="ltr-nums">{task.plannedFor}</span>{task.dueAt ? <> — موعد الاستحقاق: <span className="ltr-nums">{fmtDate(task.dueAt,timeZone)}</span></> : null}</p>}
 
         {/* التحرير الإداري — لمن يملك canManage (صاحبها أو الإدارة المخولة) */}
-        {detail.permissions.canManage && !editOpen && (
+        {canManage && !editOpen && (
           <button onClick={() => { setEditOpen(true); setEditTitle(task.title); setEditPriority(task.priority); setEditDueAt(taskDeadlineInput(task.dueAt,timeZone)); setEditPlannedFor(task.plannedFor ?? ""); setEditAssignee(task.assigneeStaffId ? String(task.assigneeStaffId) : ""); }}
             className="justify-self-start rounded-xl bg-navy-100 px-4 py-2 text-xs font-semibold text-navy-800">
             تعديل العنوان والأولوية والمواعيد…
           </button>
         )}
-        {detail.permissions.canManage && editOpen && (
+        {canManage && editOpen && (
           <div role="form" aria-label="تعديل بيانات المهمة" className="grid gap-2 rounded-xl border border-navy-100 p-3">
             <label className="grid gap-1 text-sm font-semibold text-navy-800">
               العنوان
@@ -716,9 +725,9 @@ function TaskDetailModal({ timeZone, detail, session, oversight, onRefresh, onRe
         )}
 
         {/* شريط الحالة — لمن يعمل في المهمة */}
-        {detail.permissions.canWork && (
+        {(canWork || canCancel) && (
           <div className="flex flex-wrap gap-1.5">
-            {STATUS_ORDER.map((status) => (
+            {STATUS_ORDER.filter(status => status === "cancelled" ? canCancel : canWork && (task.status !== "cancelled" || canCancel)).map((status) => (
               <button key={status} disabled={busy || status === task.status}
                 onClick={() => void patch({ status })}
                 className={`rounded-lg px-3 py-1.5 text-xs font-semibold disabled:opacity-60 ${
@@ -730,7 +739,7 @@ function TaskDetailModal({ timeZone, detail, session, oversight, onRefresh, onRe
         )}
 
         {/* التحويل الصريح: خاصة → مشتركة */}
-        {task.isPrivate && detail.permissions.canManage && !confirmShared && (
+        {task.isPrivate && canManage && !confirmShared && (
           <button onClick={() => setConfirmShared(true)}
             className="justify-self-start rounded-xl border border-warning-500 bg-warning-50 px-4 py-2 text-sm font-semibold text-warning-900">
             تحويل إلى مهمة مشتركة…
@@ -758,20 +767,20 @@ function TaskDetailModal({ timeZone, detail, session, oversight, onRefresh, onRe
                 <input
                   type="checkbox"
                   checked={item.done}
-                  disabled={busy || !detail.permissions.canWork}
+                  disabled={busy || !canWork}
                   onChange={(event) => void post("checklist", { op: "toggle", itemId: item.id, done: event.target.checked })}
                   aria-label={item.label}
                 />
                 <span className={`flex-1 ${item.done ? "text-navy-400 line-through" : ""}`}>{item.label}</span>
                 {item.doneBy && <span className="text-xs text-navy-500">أكملها {item.doneBy}</span>}
-                {detail.permissions.canWork && (
+                {canWork && (
                   <button onClick={() => void post("checklist", { op: "remove", itemId: item.id })}
                     className="rounded-md px-2 py-0.5 text-xs text-danger-700 hover:bg-danger-50">حذف</button>
                 )}
               </li>
             ))}
           </ul>
-          {detail.permissions.canWork && (
+          {canWork && (
             <form className="flex gap-2" onSubmit={(event) => {
               event.preventDefault();
               if (!checklistLabel.trim()) return;
@@ -803,7 +812,7 @@ function TaskDetailModal({ timeZone, detail, session, oversight, onRefresh, onRe
             ))}
             {detail.comments.length === 0 && <li className="text-xs text-navy-500">لا تعليقات بعد.</li>}
           </ul>
-          {detail.permissions.canWork && (
+          {canWork && (
             <form className="flex gap-2" onSubmit={(event) => {
               event.preventDefault();
               if (!comment.trim()) return;
@@ -827,7 +836,7 @@ function TaskDetailModal({ timeZone, detail, session, oversight, onRefresh, onRe
                 <span className="rounded-md bg-navy-50 px-2 py-0.5 text-xs">{link.kind === "patient" ? "مريض" : link.kind === "lab_order" ? "أمر مختبر" : "بند مخزون"}</span>
                 {link.readable ? <span className="flex-1">{link.label}</span>
                   : <span className="flex-1 text-xs text-navy-500">سجل مربوط — لا صلاحية لك بقراءته</span>}
-                {detail.permissions.canManage && link.readable && (
+                {canLink && link.readable && (
                   <button onClick={() => void post(`links?linkId=${link.id}`, {}, "DELETE")}
                     className="rounded-md px-2 py-0.5 text-xs text-danger-700 hover:bg-danger-50">فكّ</button>
                 )}
@@ -835,7 +844,7 @@ function TaskDetailModal({ timeZone, detail, session, oversight, onRefresh, onRe
             ))}
             {detail.links.length === 0 && <li className="text-xs text-navy-500">لا سجلات مربوطة.</li>}
           </ul>
-          {detail.permissions.canManage && (
+          {canLink && (
             <p className="text-xs text-navy-500">
               فكّ الربط يتم من هنا. أما إضافة الربط من شاشة السجل نفسه (المريض/المختبر/المخزون) فتُستكمل في مرحلة قادمة —
               ووصولك إلى السجل المرتبط يُفحص عند كل قراءة، وإكمال المهمة لا يغيّر السجل أبدًا.

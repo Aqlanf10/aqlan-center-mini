@@ -1769,6 +1769,10 @@ export async function decideLeaveRequest(
 
     // Serialize balance, overlap and decisions on the same staff row.
     await client.query("SELECT id FROM hr_staff WHERE id=$1 FOR UPDATE",[curr.staff_id]);
+    await authorizeWorkforceMutation(client, session);
+    if (session.role === "admin" && !await staffActionAllowed(session, "hr.leaves.approve", true, client)) {
+      throw new HrWorkforceMutationError("لا تملك صلاحية اتخاذ قرار بشأن طلب إجازة.", 403);
+    }
     if (decision === "approved") await assertPersonMayApprove(client, { actorUserId: session.userId, subjectStaffId: curr.staff_id, requesterUserId: curr.requester_user_id, evidence: curr.identity_evidence, hasRequest: true });
     // منع الموافقة الذاتية: لا يجوز لأي مستخدم (حتى المدير) اعتماد طلبه الخاص
     if (decision === "approved" && curr.staff_user_id === session.userId) {
@@ -1776,7 +1780,6 @@ export async function decideLeaveRequest(
     }
 
     if (session.role !== "admin") throw new Error("قرار الإجازة للمدير وحده.");
-    await authorizeWorkforceMutation(client, session);
     // إن كانت الحالة هي نفسها تمامًا، فالعملية idempotent تعيد السجل فورًا دون تكرار أي أثر مالي أو زمني
     if (curr.status === decision) {
       return mapLeaveRequestRow(curr);

@@ -1,3 +1,5 @@
+import { historyRouteActions } from "./staff-history-access-routes";
+import { taskRouteActions } from "./staff-access-tasks";
 import { inventoryOperationRouteActions } from "./inventory-domain/staff-actions";
 import { sectionActions as clinicSections } from "./staff-access-clinic";
 import { labOrderGrants, labPrintGrant } from "./staff-access-lab";
@@ -11,10 +13,12 @@ const reads: Record<string, readonly string[]> = {
   "/staff/referrals": ["appointments.referrals.view"],
   "/api/staff/referrals": ["appointments.referrals.view"],
   "/staff/intake": ["patients.create", "appointments.create", "appointments.reschedule", "appointments.cancel"],
+  "/staff/history": ["patients.history.view", "finance.legacy.record", "finance.legacy.void", "patients.history.record", "patients.history.correct"],
   "/staff/finance": ["finance.invoices.correct", "finance.invoices.mark-paid", "finance.invoices.cancel", "finance.invoices.create", "finance.payments.collect", ...receipt, "finance.patient-ledger.view", "finance.lab-price-list.view"],
   "/finance/reports": ["finance.clinic-revenue-summary.view"],
   "/api/finance/report": ["finance.clinic-revenue-summary.view"],
   "/api/lab/pricing": ["finance.lab-price-list.view"],
+  "/settings/lab-pricing": ["finance.lab-prices.edit"],
   "/print/receipt/[id]": receipt,
   "/api/patients/[id]/balance": ["finance.patient-ledger.view"],
   "/api/invoices/[id]/correct": ["finance.invoices.correct"],
@@ -38,6 +42,7 @@ const reads: Record<string, readonly string[]> = {
   "/api/settings/appointment-services": ["settings.appointment-services.view"],
 };
 const posts: Record<string, readonly string[]> = {
+  "/api/lab/pricing": ["finance.lab-prices.edit"],
   "/api/referrals/[id]/transition": ["appointments.referrals.schedule"],
   "/api/invoices": ["finance.invoices.create"],
   "/api/invoices/[id]/correct": ["finance.invoices.correct"],
@@ -61,6 +66,10 @@ const posts: Record<string, readonly string[]> = {
  * Never admit sibling actions or a prefix of an existing workspace. */
 export function staffRouteActions(pathname: string, method: string, query = new URLSearchParams()): readonly string[] {
   const path = pathname.replace(/\/$/, "").replace(/\/\d+(?=\/|$)/g, "/[id]");
+  const historyActions = historyRouteActions(path, method);
+  if (historyActions.length) return historyActions;
+  const taskActions = taskRouteActions(path, method);
+  if (taskActions.length) return taskActions;
   const inventoryActions = inventoryOperationRouteActions(path, method, query);
   if (inventoryActions.length) return inventoryActions;
   if (method === "GET" || method === "HEAD") {
@@ -78,6 +87,7 @@ export function staffRouteActions(pathname: string, method: string, query = new 
     if (method === "POST" && path === "/api/lab") return [labOrderGrants.create];
     if (method === "PATCH" && path === "/api/lab/[id]") return [labOrderGrants.track, labOrderGrants.pending, labOrderGrants.dispatched];
   }
+  if ((method === "PUT" || method === "DELETE") && path === "/api/lab/pricing/[id]") return ["finance.lab-prices.edit"];
   if (method === "POST") return Object.hasOwn(posts, path) ? posts[path] : [];
   if (method === "PATCH" && path === "/api/appointments/[id]" && query.get("view") === "scheduling") return ["appointments.reschedule", "appointments.cancel"];
   if (method === "PATCH" && path === "/api/referrals/[id]") return ["appointments.referrals.close"];

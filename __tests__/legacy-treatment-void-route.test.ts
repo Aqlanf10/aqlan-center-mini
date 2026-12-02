@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 const boundary = vi.hoisted(() => ({ requireSession: vi.fn(), getLegacyVoidPreview: vi.fn(), voidLegacyTreatment: vi.fn() }));
 vi.mock("@/lib/session", () => ({ requireSession: boundary.requireSession }));
-vi.mock("@/lib/legacy-treatment-db", () => ({ getLegacyVoidPreview: boundary.getLegacyVoidPreview, voidLegacyTreatment: boundary.voidLegacyTreatment }));
+vi.mock("@/lib/staff-history-writes", () => ({ previewHistoryVoid: boundary.getLegacyVoidPreview, applyHistoryVoid: boundary.voidLegacyTreatment }));
 import { GET, POST } from "../app/api/patients/[id]/legacy-treatments/[agreementId]/void/route";
 import { HTTP_PERMISSIONS } from "../lib/http-permissions";
 const context = () => ({ params: Promise.resolve({ id: "7", agreementId: "11" }) });
@@ -33,12 +33,11 @@ describe("void HTTP authority and explicit operation", () => {
     const response = await GET(get("manager_authorized"), context());
     expect(response.status).toBe(200);
     expect(response.headers.get("Cache-Control")).toContain("no-store");
-    expect(boundary.getLegacyVoidPreview).toHaveBeenCalledExactlyOnceWith({ patientId: 7, agreementId: 11,
-      actor: "synthetic-owner", actorRole: "admin", mode: "manager_authorized" });
+    expect(boundary.getLegacyVoidPreview).toHaveBeenCalledExactlyOnceWith({username: "synthetic-owner", role: "admin"}, {patientId: 7, agreementId: 11, mode: "manager_authorized"});
   });
   it("ordinary remains default, and client fields cannot grant authority", async () => {
     expect((await POST(post({ reason: "Historical correction" }), context())).status).toBe(200);
-    expect(boundary.voidLegacyTreatment).toHaveBeenCalledWith(expect.objectContaining({ mode: "ordinary", actorRole: "admin" }));
+    expect(boundary.voidLegacyTreatment).toHaveBeenCalledWith(expect.objectContaining({role: "admin"}), expect.objectContaining({mode: "ordinary"}));
     boundary.voidLegacyTreatment.mockClear();
     expect((await POST(post({ reason: "Historical correction", actorRole: "admin" }), context())).status).toBe(400);
     expect(boundary.voidLegacyTreatment).not.toHaveBeenCalled();

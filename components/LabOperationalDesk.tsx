@@ -2,6 +2,7 @@
 
 import { LabOrderCostForm } from "@/components/LabOrderCostForm";
 import { LAB_STATUS_LABEL } from "@/lib/lab";
+import { newIdempotencyKey } from "@/lib/idempotency-key";
 import { useRef, useState } from "react";
 import { PageHeader, ActionButton } from "@/components/PageHeader";
 import { useSession } from "@/components/SessionProvider";
@@ -36,6 +37,7 @@ export function LabOperationalDesk() {
     [message, setMessage] = useState("");
   const [needsReview, setNeedsReview] = useState(false);
   const lock = useRef(false);
+  const createKey = useRef<string | null>(null);
   const canPrint = staffActionVisible(session, labPrintGrant, session?.role === "admin" || session?.role === "doctor");
   const printControl = canPrint && <LabDispatchPrintForm />;
   const canViewCost = staffActionVisible(session, labOrderGrants.cost, legacyLabOrderCost(session?.role, session?.permissions));
@@ -64,6 +66,7 @@ export function LabOperationalDesk() {
           workType: String(form.get("work")).trim(),
         }
       : { operation };
+    if (!create && form.get("expectedStatus")) body.expectedStatus = form.get("expectedStatus");
     if (operation === "date") body.dueDate = form.get("date");
     if (operation === "status") body.status = form.get("status");
     if (form.has("note")) body.note = String(form.get("note")).trim();
@@ -74,12 +77,13 @@ export function LabOperationalDesk() {
     try {
       const response = await fetch(create ? "/api/lab?view=operations" : `/api/lab/${id}?view=operations`, {
         method: create ? "POST" : "PATCH",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...(create && { "Idempotency-Key": createKey.current ??= newIdempotencyKey("lab") }) },
         cache: "no-store",
         body: JSON.stringify(body),
       });
       const data = await response.json().catch(() => null);
       if (!response.ok && response.status < 500) {
+        if (create && ["lab_request_key_reused","lab_request_key_used"].includes(data?.code)) setNeedsReview(true);
         setError(typeof data?.message === "string" ? data.message : "رُفض الإجراء. راجع بيانات الطلب.");
         return;
       }
@@ -91,19 +95,19 @@ export function LabOperationalDesk() {
         typeof data.dueDate !== "string" ||
         !/^\d{4}-\d{2}-\d{2}$/.test(data.dueDate) ||
         !Object.hasOwn(states, data.status) ||
-        (create && data.status !== "needed") ||
         (cancel && data.status !== "cancelled") ||
         (body.status && data.status !== body.status) ||
         (body.dueDate && data.dueDate !== body.dueDate)
       )
         throw new Error();
+      if (create) createKey.current = null;
       setMessage(
         `حُفظ طلب المختبر رقم ${data.id} · ${states[data.status as keyof typeof states]} · موعد التسليم ${data.dueDate}.`,
       );
       setNeedsReview(true);
     } catch {
-      setError("تعذّر التحقق من النتيجة. راجع سجل الطلب قبل إرسال أي تعديل آخر.");
-      setNeedsReview(true);
+      setError(create ? "تعذّر التحقق من الحفظ. أعد إرسال الطلب نفسه للتحقق منه." : "تعذّر التحقق من النتيجة. راجع سجل الطلب قبل إرسال أي تعديل آخر.");
+      setNeedsReview(!create);
     } finally {
       lock.current = false;
       setBusy(false);
@@ -163,6 +167,11 @@ export function LabOperationalDesk() {
                 <input name="orderId" type="number" min="1" max="2147483647" required className={control} />
               </label>
             )}
+            {selected.operation !== "create" && <label className="grid gap-1">الحالة الحالية للعمل
+              <select name="expectedStatus" className={control} required defaultValue={selected.operation === "cancel-pending" ? "needed" : ""}>
+                <option value="">اختر الحالة الحالية</option>{Object.entries(states).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+              </select>
+            </label>}
             {selected.operation === "date" && (
               <label className="block">
                 موعد التسليم
@@ -208,6 +217,7 @@ export function LabOperationalDesk() {
             type="button"
             tone="quiet"
             onClick={() => {
+              createKey.current = null;
               setNeedsReview(false);
               setMessage("");
               setError("");

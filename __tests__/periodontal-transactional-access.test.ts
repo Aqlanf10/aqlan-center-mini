@@ -36,6 +36,10 @@ describe("canonical session and patient access with optional transaction ownersh
     expect(mocks.user.mock.calls).toEqual([["synthetic", client], ["synthetic", client]]);
     expect(mocks.owns).toHaveBeenCalledExactlyOnceWith(42, 8, client);
   });
+  it("uses the same transaction client without requesting row locks for an explicitly read-only snapshot", async () => {
+    expect(await requireSession(client, "snapshot")).toMatchObject({ partyId: 42 });
+    expect(mocks.user).toHaveBeenCalledExactlyOnceWith("synthetic", client, "snapshot");
+  });
   it.each(["inactive", "id", "role", "credential"])("retains canonical %s session refusal on the client path", async (reason) => {
     const user = await mocks.user();
     if (reason === "inactive") user.isActive = false;

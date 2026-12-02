@@ -37,11 +37,12 @@ export function HrLeavesPanel(props: { isAdmin?: boolean }) {
   const legacy = clinicOperationsRole(session?.role);
   if (!staffActionVisible(session, "hr.leaves.view", legacy)) return <p role="alert">لا تملك صلاحية عرض طلبات الإجازات.</p>;
   const canRequest = staffActionVisible(session, "hr.leaves.request", legacy);
+  const canDecide = props.isAdmin === true && staffActionVisible(session, "hr.leaves.approve", session?.role === "admin");
   // A new signed owner gets a new view, including forms, selections and readers.
-  return <HrLeavesView key={session ? `${session.username}\u0000${session.role}` : "signed-out"} canRequest={canRequest} {...props} />;
+  return <HrLeavesView key={session ? `${session.username}\u0000${session.role}` : "signed-out"} canRequest={canRequest} canDecide={canDecide} {...props} />;
 }
 
-function HrLeavesView({ isAdmin = false, canRequest }: { isAdmin?: boolean; canRequest: boolean }) {
+function HrLeavesView({ isAdmin = false, canRequest, canDecide }: { isAdmin?: boolean; canRequest: boolean; canDecide: boolean }) {
   const [requests, setRequests] = useState<LeaveRequestItem[]>([]);
   const [leaveTypes, setLeaveTypes] = useState<LeaveTypeItem[]>([]);
   const [staffOptions, setStaffOptions] = useState<StaffOption[]>([]);
@@ -181,7 +182,7 @@ function HrLeavesView({ isAdmin = false, canRequest }: { isAdmin?: boolean; canR
   };
 
   const handleDecideRequest = async (id: number, status: "approved" | "rejected" | "cancelled") => {
-    if (!alive.current || !isAdmin || decisionInFlight.current) return;
+    if (!alive.current || !canDecide || decisionInFlight.current) return;
     const notes = prompt(status === "approved" ? "ملاحظة الاعتماد (اختياري):" : status === "cancelled" ? "سبب إلغاء الإجازة:" : "سبب رفض الإجازة:");
     if (notes === null || !alive.current) return;
     decisionInFlight.current = true; setSubmitting(true);
@@ -386,7 +387,7 @@ function HrLeavesView({ isAdmin = false, canRequest }: { isAdmin?: boolean; canR
                     </span>
                   </td>
                   <td className="px-4 py-3 text-center">
-                    {isAdmin && r.status === "pending" ? (
+                    {canDecide && r.status === "pending" ? (
                       <div className="flex items-center justify-center gap-1.5">
                         <button
                           type="button"
@@ -404,7 +405,7 @@ function HrLeavesView({ isAdmin = false, canRequest }: { isAdmin?: boolean; canR
                         </button>
                       </div>
                     ) : (
-                      isAdmin && r.status === "approved" ? <button type="button" onClick={() => void handleDecideRequest(r.id,"cancelled")} className="rounded-lg bg-rose-600 px-2.5 py-1 text-white">إلغاء الإجازة وعكس الرصيد</button> : <span className="text-xs text-navy-400">مكتمل</span>
+                      canDecide && r.status === "approved" ? <button type="button" onClick={() => void handleDecideRequest(r.id,"cancelled")} className="rounded-lg bg-rose-600 px-2.5 py-1 text-white">إلغاء الإجازة وعكس الرصيد</button> : <span className="text-xs text-navy-400">مكتمل</span>
                     )}
                   </td>
                 </tr>

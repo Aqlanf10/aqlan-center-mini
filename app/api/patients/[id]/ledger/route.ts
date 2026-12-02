@@ -1,3 +1,4 @@
+import {staffActionVisible} from "@/lib/staff-access-types";
 import { readReceptionPatientAccount } from "@/lib/reception-patient-account";
 import { NextResponse } from "next/server";
 import {
@@ -51,7 +52,7 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
         legacyBalanceArrangements: arrangements.map(({ id, currency, cadence, installmentMinor, startingDueMinor, firstDueDate, progress }) =>
           ({ id, currency, cadence, installmentMinor, startingDueMinor, firstDueDate, progress, note: null })),
         legacyOpeningPositions: account.legacyOpeningPositions,
-        legacyArrangementAccess: { manage: true },
+        legacyArrangementAccess: { manage: staffActionVisible(session, "finance.legacy.record", true) && staffActionVisible(session, "finance.patient-ledger.view", true) },
       };
       if (expanded && account.invoiceWorkspace) {
         const ledger = account.invoiceWorkspace;
@@ -136,7 +137,7 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
       legacyOpeningPositions,
       installmentRecovery,
       canCancelMistakenInvoices: session.staffAccessOverrides?.["finance.invoices.cancel"] === true,
-      legacyArrangementAccess: { manage: session.role === "admin" || session.role === "reception" },
+      legacyArrangementAccess: { manage: staffActionVisible(session, "finance.legacy.record", session.role === "admin" || session.role === "reception") && staffActionVisible(session, "finance.patient-ledger.view", true) },
     }, { headers: { "Cache-Control": "private, no-store" } });
   } catch {
     return NextResponse.json({ message: "تعذّر تحميل حساب المريض." }, { status: 500 });

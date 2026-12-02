@@ -66,6 +66,16 @@ These are the individual control keys. “Patient projection” means `GET /api/
 | `ortho.report.print` | `/ortho` | POST /api/ortho/presentation/[patientId], printable PDF preview of the selected case | 200 |
 | `ortho.report.export` | `/ortho` | POST /api/ortho/presentation/[patientId], PPTX output of the selected case | 200 |
 | `clinical.lab.view` | `/staff-clinic` | Patient projection, view=lab, excludes prices | 200 |
+| `lab.directory.view` | `/lab` | GET /api/laboratories or /api/lab/services, collection, detail and embedded worklist references | 200 |
+| `lab.directory.manage` | `/settings/laboratories` | POST /api/laboratories, PATCH or DELETE /api/laboratories/[id], administrative contact and delivery data | 201 or 200 |
+| `lab.services.manage` | `/settings/lab-services` | POST /api/lab/services for create/seed, PATCH or DELETE /api/lab/services/[id] | 201 or 200 |
+| `finance.lab-directory-accounts.view` | `/lab` | GET /api/laboratories and existing authorized /api/finance/lab-accounting, currency and posting fields | 200 |
+| `finance.lab-prices.edit` | `/settings/lab-pricing` | POST /api/lab/pricing or PUT/DELETE /api/lab/pricing/[id], scoped mutation acknowledgement | 201 or 200 |
+| `lab.backlog.view` | `/executive` | GET /api/lab/backlog, clinic-wide administrative follow-up | 200 |
+| `inventory.units.revise` | `/inventory/procurement/setup` | POST /api/inventory/procurement, reference.admit and reference.execute for unit.revise with trusted target identity | 200 |
+| `inventory.locations.create` | `/inventory/procurement/setup` | POST /api/inventory/procurement, reference.admit and reference.execute for location.create with trusted target identity | 200 |
+| `inventory.approval-policy.manage` | `/inventory/procurement/setup` | POST /api/inventory/procurement for bound policy.revise or custody.target.set from /inventory/custody | 200 or 201 |
+| `inventory.supplier-invoices.cancel` | `/inventory/procurement/operations` | Supplier cancellation under reviewed amount, settlement and canonical target conditions | 200 under the opt-in command contract |
 | `lab.orders.view-cost` | `/lab` | GET /api/lab?view=order-cost&id=123, amount and currency for one permitted order; unavailable order returns 404 | 200 |
 | `lab.dispatch.print` | `/lab` | GET /print/lab/[id], fresh clinical read and print grant and the scoped order, without accounting fields | 200 |
 | `lab.orders.create` | `/lab` | POST /api/lab?view=operations, unsent unpriced request for scoped patient and visit | 201 |
@@ -94,6 +104,21 @@ These are the individual control keys. “Patient projection” means `GET /api/
 | `inventory.purchase-receipts.view` | `/inventory` | GET /api/inventory/purchase-receipts, last 100 committed keyed stock receipts. Admins inherit this cross-item view. Reception and other staff require an individual grant. | 200 |
 | `hr.directory.view` | `/hr/directory` | GET /api/hr/directory, restricted active staff picker | 200 |
 | `hr.leaves.view` | `/hr/leaves` | GET /api/hr/leaves, /api/hr/leaves/[id], /api/hr/leaves/balances, existing employee scope | 200 |
+| `patients.history.view` | `/staff/history` | GET /api/patients/[id]/legacy-treatments, historical documents and onboarding, per-patient scope and separate amount access | 200 |
+| `finance.legacy.record` | `/staff/history` | POST /api/patients/[id]/legacy-treatments/preview or legacy-treatments, POST/PATCH legacy-balance-arrangement, subject to separate plan and debt controls | 200 or 201 |
+| `finance.legacy.void` | `/staff/history` | GET/POST /api/patients/[id]/legacy-treatments/[id]/void, scoped preview and audited reversal | 200 |
+| `patients.history.record` | `/staff/history` | POST /api/patients/[id]/historical-documents/preview or historical-documents, preserving author and per-patient rules | 200 or 201 |
+| `patients.history.correct` | `/staff/history` | POST /api/patients/[id]/historical-documents/[id]/correct, versioned facts and independent price checks | 200 |
+| `finance.opening-balances.manage` | `/staff/history` | POST /api/patients/[id]/historical-documents/[id]/correct or legacy-treatments/[id]/void only when the underlying action also passes | 200 |
+| `tasks.view` | `/hr/tasks` | GET /api/tasks and /api/tasks/[id], visible task list and detail | 200 |
+| `tasks.create` | `/hr/tasks` | POST /api/tasks, ordinary scoped creation | 200 or 201 |
+| `tasks.work` | `/hr/tasks` | PATCH /api/tasks/[id] for progress or POST /api/tasks/[id]/comments and checklist, within assigned work | 200 or 201 |
+| `tasks.manage` | `/hr/tasks` | PATCH /api/tasks/[id], title, description, priority or due date | 200 |
+| `tasks.assign` | `/hr/tasks` | POST /api/tasks or PATCH /api/tasks/[id], assign within existing staff directory rights | 201 or 200 |
+| `tasks.links.manage` | `/hr/tasks` | POST/DELETE /api/tasks/[id]/links, each reference separately authorized | 200 or 201 |
+| `tasks.cancel` | `/hr/tasks` | PATCH /api/tasks/[id], cancellation guarded in the writer | 200 |
+| `tasks.print` | `/hr/tasks` | GET /print/hr/tasks, scoped print list | 200 |
+| `hr.leaves.approve` | `/hr/leaves` | PATCH /api/hr/leaves/[id], authorized decision with subject, attachments, balance and attendance checks | 200 |
 | `hr.leaves.request` | `/hr/leaves` | POST /api/hr/leaves, new request within employee scope | 201 |
 | `settings.appointment-services.view` | `/settings/appointment-services` | GET /api/settings/appointment-services, service catalogue and chair count | 200 |
 | `settings.appointment-services.create` | `/settings/appointment-services` | POST /api/settings/appointment-services | 201 |
@@ -119,6 +144,7 @@ Two defaults warrant explicit review. The old chart endpoint inherited reception
 | `inventory.custody.dispatch` | `/inventory/custody` | POST /api/inventory/procurement, custody.dispatch | 201 (approval 200), authenticated transaction |
 | `inventory.custody.acknowledge` | `/inventory/custody` | POST /api/inventory/procurement, custody.acknowledge | 201 (approval 200), authenticated transaction |
 | `inventory.custody.use` | `/inventory/custody` | POST /api/inventory/procurement, custody.consume, custody.return_to_store | 201 (approval 200), authenticated transaction |
+| `inventory.custody.review-variance` | `/inventory/custody` | POST /api/inventory/procurement to independently approve an investigated cause or reopen its recorded decision | 201 |
 | `inventory.custody.stocktake` | `/inventory/custody` | POST /api/inventory/procurement, custody.stocktake, custody.close_package | 201 (approval 200), authenticated transaction |
 | `inventory.custody.approve-waste` | `/inventory/custody` | POST /api/inventory/procurement, custody.approve_waste | 201 (approval 200), authenticated transaction |
 | `inventory.custody.settlement.propose` | `/inventory/custody` | POST /api/inventory/procurement, custody.propose_settlement | 201 (approval 200), authenticated transaction |
@@ -175,6 +201,7 @@ Roles in this table use A for admin, R for reception, D for doctor, S for assist
 | [`/finance/services`](../app/finance/services/page.tsx) | Legacy page and scoped data readers |
 | [`/finance/settings/lab-accounting`](../app/finance/settings/lab-accounting/page.tsx) | Legacy page and scoped data readers |
 | [`/hr`](../app/hr/page.tsx) | Legacy HR tab access; leave queries also check per-user grant |
+| [`/hr/tasks`](../app/hr/tasks/page.tsx) | Individual task panel using current task and assignee scope |
 | [`/hr/directory`](../app/hr/directory/page.tsx) | Directory grant |
 | [`/hr/leaves`](../app/hr/leaves/page.tsx) | Leave view and optional scoped request |
 | [`/inventory`](../app/inventory/page.tsx) | Inventory catalogue and optional item/purchase actions |
@@ -182,6 +209,7 @@ Roles in this table use A for admin, R for reception, D for doctor, S for assist
 | [`/inventory/procurement`](../app/inventory/procurement/page.tsx) | Inventory integration and schema gate |
 | [`/inventory/procurement/operations`](../app/inventory/procurement/operations/page.tsx) | Inventory integration and schema gate |
 | [`/inventory/procurement/review`](../app/inventory/procurement/review/page.tsx) | Inventory integration and schema gate |
+| [`/inventory/procurement/setup`](../app/inventory/procurement/setup/page.tsx) | Integration flag and inventory.references.view, source observation, independently bound reference writes |
 | [`/inventory/review`](../app/inventory/review/page.tsx) | Valuation and print, legacy admin data |
 | [`/lab`](../app/lab/page.tsx) | Legacy page and scoped data readers |
 | [`/login`](../app/login/page.tsx) | Public shell or separate portal/setup path |
@@ -247,6 +275,7 @@ Roles in this table use A for admin, R for reception, D for doctor, S for assist
 | [`/staff-access`](../app/staff-access/page.tsx) | Owner or bounded delegated editor |
 | [`/staff/referrals`](../app/staff/referrals/page.tsx) | Scoped operational follow-up |
 | [`/staff-clinic`](../app/staff-clinic/page.tsx) | Granted patient-specific operations |
+| [`/staff/history`](../app/staff/history/page.tsx) | Individual historical read/write rights and fresh patient scope |
 | [`/staff/finance`](../app/staff/finance/page.tsx) | Granted finance operations |
 | [`/staff/intake`](../app/staff/intake/page.tsx) | Granted registration and booking operations |
 | [`/visits/[id]`](../app/visits/[id]/page.tsx) | Legacy page and scoped data readers |

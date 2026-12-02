@@ -146,6 +146,36 @@ it("rechecks the actor after a blocked lock and rolls back both policy and audit
     original.rows,
   );
 });
+it("rolls back a grant and its audit if the independent owner generation changes while audit is waiting", async () => {
+  const before = await access.staffAccessTarget(owner, employee.userId);
+  const count = async () => Number((await db.getPool().query("SELECT count(*) AS n FROM audit_log")).rows[0].n);
+  const originalCount = await count();
+  const gate = await fixture.source.connect();
+  const lock = 861944;
+  try {
+    await gate.query(`CREATE FUNCTION synthetic_wait_audit() RETURNS trigger LANGUAGE plpgsql AS
+      $$ BEGIN PERFORM pg_advisory_xact_lock(${lock}); RETURN NEW; END $$;
+      CREATE TRIGGER synthetic_wait_audit BEFORE INSERT ON audit_log FOR EACH ROW EXECUTE FUNCTION synthetic_wait_audit()`);
+    await gate.query("SELECT pg_advisory_lock($1)", [lock]);
+    const gatePid = (await gate.query("SELECT pg_backend_pid() AS pid")).rows[0].pid;
+    const pending = access.updateStaffAccess(owner, employee.userId, {
+      reason: "Synthetic rotation", expectedRevision: before.revision, grants: { [action]: !before.grants[action] },
+    });
+    const rejected = expect(pending).rejects.toMatchObject({ code: "stale-revision" });
+    await expect.poll(async () => (await db.getPool().query(
+      "SELECT EXISTS(SELECT FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid))) AS waiting", [gatePid])).rows[0].waiting).toBe(true);
+    bindTestStaffOwner(owner.userId, owner.credentialVersion!, "2");
+    await gate.query("SELECT pg_advisory_unlock($1)", [lock]);
+    await rejected;
+  } finally {
+    bindTestStaffOwner(owner.userId, owner.credentialVersion!);
+    await gate.query("SELECT pg_advisory_unlock_all()");
+    await gate.query("DROP TRIGGER IF EXISTS synthetic_wait_audit ON audit_log");
+    gate.release();
+  }
+  expect((await access.staffAccessTarget(owner, employee.userId)).revision).toBe(before.revision);
+  expect(await count()).toBe(originalCount);
+});
 it("reserves cancellation for the verified owner and their explicit per-account grants", async () => {
   const cancel = "finance.invoices.cancel";
   expect(await access.readStaffActionOverride(owner, cancel)).toBe(true);

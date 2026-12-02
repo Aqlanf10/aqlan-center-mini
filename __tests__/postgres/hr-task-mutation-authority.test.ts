@@ -1,4 +1,6 @@
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { afterAll, beforeAll, expect, it, vi } from 'vitest';
+import { bindTestStaffOwner } from './_staff-owner-proof';
+import { setOwnerProofPoolForTesting } from '../../lib/owner-proof-runtime';
 import { sessionCredentialVersion, type SessionPayload } from '../../lib/auth';
 import { openBackupTimestampFixture } from './_backup-timestamp-fixture';
 
@@ -96,4 +98,95 @@ it.each(operations)('%s retains uniform private-task refusal for another current
   const ids = await prepare(), before = await state();
   expect(await mutate(op, ids, stranger)).toEqual({ ok: false, status: 404, error: 'المهمة غير موجودة أو غير مرئية لك.' });
   expect(await state()).toEqual(before);
+});
+
+it('applies individual task read, work, print and management decisions to existing sessions and linked assignments', async () => {
+  const policy = await import('../../lib/staff-access-store');
+  const edit = async (target: SessionPayload, grants: Record<string, boolean | null>) => {
+    const profile = await policy.staffAccessTarget(actor, target.userId);
+    await policy.updateStaffAccess(actor, target.userId, {
+      expectedRevision: profile.revision, grants, reason: 'مراجعة صلاحيات تنفيذ المهمة',
+    });
+  };
+  const { rows: [entry] } = await fixture.source.query(
+    "INSERT INTO users(username, display_name, password_hash, role) VALUES ('task-assistant-scope','Synthetic assistant','synthetic-task-hash','assistant') RETURNING id, username, role",
+  );
+  const worker: SessionPayload = { ...actor, userId: entry.id, username: entry.username, role: entry.role };
+  const staff = await hr.createStaff({ fullName: 'Synthetic linked worker', department: 'other', jobTitle: 'Assistant', hireDate: null,
+    workStatus: 'active', endDate: null, contractKind: 'commission', payTerms: null, phone: null, note: null }, actor);
+  await fixture.source.query('UPDATE hr_staff SET user_id=$1 WHERE id=$2', [worker.userId, staff.id]);
+  const input = { title: 'Synthetic assigned task', description: '', priority: 'normal' as const, isPrivate: false,
+    plannedFor: null, dueAt: null, assigneeStaffId: staff.id };
+  const created = await hr.createTask(input, actor);
+  if (!created.ok) throw new Error(created.error);
+  const id = created.value.id;
+  const privateTask = await prepare();
+  await hr.addTaskLink(id, 'patient', patientId, actor);
+  bindTestStaffOwner(actor.userId, actor.credentialVersion!);
+  try {
+    const profile = await policy.staffAccessTarget(actor, worker.userId);
+    expect(profile.eligible).toEqual(expect.arrayContaining(['tasks.view', 'tasks.work']));
+    for (const key of ['tasks.manage', 'tasks.assign', 'tasks.links.manage', 'tasks.cancel', 'tasks.print', 'tasks.create']) {
+      expect(profile.eligible).not.toContain(key);
+    }
+    await expect(hr.listTasks(worker, {})).rejects.toMatchObject({ status: 403 });
+    await edit(worker, { 'tasks.view': true });
+    const list = await hr.listTasks(worker, { scope: 'team' });
+    expect(list.tasks.map(task => task.id)).toEqual([id]);
+    expect((await hr.listTasks(worker, { scope: 'team', search: 'private' })).tasks).toHaveLength(0);
+    expect(await hr.getTaskForSession(worker, privateTask.taskId)).toBeNull();
+    const detail = await hr.getTaskForSession(worker, id);
+    expect(detail).toMatchObject({ links: [], permissions: { canManage: false, canWork: false, canLink: false, canCancel: false } });
+    expect(detail?.events.some(event => event.action === 'link')).toBe(false);
+    await expect(hr.listTasks(worker, {}, 'print')).rejects.toMatchObject({ status: 403 });
+    expect(await hr.addTaskComment(id, 'Denied comment', worker)).toMatchObject({ ok: false, status: 403 });
+    await edit(worker, { 'tasks.work': true });
+    expect(await hr.addTaskComment(id, 'Permitted comment', worker)).toMatchObject({ ok: true });
+    expect(await hr.updateTask(id, { status: 'in_progress' }, worker)).toMatchObject({ ok: true });
+    expect(await hr.updateTask(id, { status: 'cancelled' }, worker)).toMatchObject({ ok: false, status: 403 });
+    expect(await hr.updateTask(id, { title: 'Denied edit' }, worker)).toMatchObject({ ok: false, status: 403 });
+    expect(await hr.addTaskLink(id, 'patient', patientId, worker)).toMatchObject({ ok: false, status: 403 });
+    expect(await hr.createTask({ ...input, assigneeStaffId: null }, worker)).toMatchObject({ ok: false, status: 403 });
+    // Hold the task row first. A central revocation committed while the old
+    // request waits must win before the comment can be written.
+    const blocker = await fixture.source.connect();
+    let pending: ReturnType<typeof hr.addTaskComment> | undefined;
+    try {
+      await blocker.query('BEGIN');
+      await blocker.query('SELECT id FROM hr_tasks WHERE id=$1 FOR UPDATE', [id]);
+      const pid = (await blocker.query('SELECT pg_backend_pid() AS pid')).rows[0].pid;
+      pending = hr.addTaskComment(id, 'Revoked while waiting', worker, 'synthetic-denied-task-comment');
+      await expect.poll(async () => (await db.getPool().query(
+        'SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid))) AS blocked', [pid],
+      )).rows[0].blocked).toBe(true);
+      await edit(worker, { 'tasks.work': false });
+      await blocker.query('COMMIT');
+      expect(await pending).toMatchObject({ ok: false, status: 403 });
+    } finally { await blocker.query('ROLLBACK'); blocker.release(); await pending; }
+    expect((await fixture.source.query("SELECT id FROM hr_task_comments WHERE task_id=$1 AND body='Revoked while waiting'", [id])).rows).toEqual([]);
+    const before = await state();
+    expect(await hr.mutateTaskChecklist(id, { op: 'add', label: 'Revoked' }, worker)).toMatchObject({ ok: false, status: 403 });
+    expect(await state()).toEqual(before);
+    await fixture.source.query('UPDATE hr_staff SET user_id=NULL WHERE id=$1', [staff.id]);
+    expect((await hr.listTasks(worker, { scope: 'team' })).tasks).toHaveLength(0);
+    expect(await hr.getTaskForSession(worker, id)).toBeNull();
+
+    const pendingKey = 'synthetic-individual-create-replay';
+    const personal = { ...input, isPrivate: true, assigneeStaffId: null, clientRequestId: pendingKey };
+    const first = await hr.createTask(personal, stranger);
+    if (!first.ok) throw new Error(first.error);
+    await edit(stranger, { 'tasks.create': false, 'tasks.print': false, 'tasks.cancel': false, 'tasks.assign': false, 'tasks.links.manage': false });
+    expect(await hr.createTask(personal, stranger)).toMatchObject({ ok: false, status: 403 });
+    expect(await hr.updateTask(id, { assigneeStaffId: null }, stranger)).toMatchObject({ ok: false, status: 403 });
+    expect(await hr.removeTaskLink(id, 1, stranger)).toMatchObject({ ok: false, status: 403 });
+    expect(await hr.updateTask(first.value.id, { status: 'cancelled' }, stranger)).toMatchObject({ ok: false, status: 403 });
+    expect(await hr.updateTask(first.value.id, { title: 'Permitted edit' }, stranger)).toMatchObject({ ok: true });
+    await expect(hr.listTasks(stranger, { scope: 'team' }, 'print')).rejects.toMatchObject({ status: 403 });
+    await edit(stranger, { 'tasks.cancel': true, 'tasks.print': true });
+    expect(await hr.updateTask(first.value.id, { status: 'cancelled' }, stranger)).toMatchObject({ ok: true });
+    expect((await hr.listTasks(stranger, { scope: 'mine' }, 'print')).tasks.map(task => task.id)).toContain(first.value.id);
+  } finally {
+    setOwnerProofPoolForTesting(null);
+    vi.unstubAllEnvs();
+  }
 });

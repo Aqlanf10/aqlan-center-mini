@@ -1,10 +1,10 @@
 import { guardLegacyAccountWrite } from "@/lib/staff-access-store";
-import { StaffAccessError } from "@/lib/staff-access-error";
+import { refuseStaffAccess, StaffAccessError } from "@/lib/staff-access-error";
 import { invalidLegacyAccessFields } from "@/lib/staff-access-legacy-input";
 import { NextResponse } from "next/server";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
-import { createStaffUser, findUserByUsername, listUsers, recordAudit } from "@/lib/db";
+import { createStaffUser, findUserByUsername, insertAuditRow, listUsers, recordAudit } from "@/lib/db";
 import { hashPassword } from "@/lib/auth";
 import { isAdmin, isRole } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
@@ -163,23 +163,33 @@ export async function POST(request: Request) {
       },
       { actor: session.username, actorRole: session.role, reason: "إنشاء مستخدم" },
       client => guardLegacyAccountWrite(client, session, null, "create", { role: String(source.role), permissions }),
-    );
-    await recordAudit({
-      action: "user.create",
-      entity: "user",
-      entityId: created.id,
-      entityLabel: created.username,
-      details: {
-        الدور: created.role,
-        الاسم: created.displayName,
-        ...(specialty ? { التخصص: specialty } : {}),
-        ...(permissions ? { الصلاحيات: "مخصّصة" } : {}),
-        ...(requestsMistakenInvoiceGrant ? { إلغاء_فاتورة_بالخطأ: true } : {}),
-        ...(commissionConfig ? { العمولة: "مخصّصة" } : {}),
+      async (client, account) => {
+        await insertAuditRow(client, {
+          action: "user.create",
+          entity: "user",
+          entityId: account.id,
+          entityLabel: account.username,
+          details: {
+            الدور: account.role,
+            الاسم: account.displayName,
+            ...(specialty ? { التخصص: specialty } : {}),
+            ...(permissions ? { الصلاحيات: "مخصّصة" } : {}),
+            ...(requestsMistakenInvoiceGrant ? { إلغاء_فاتورة_بالخطأ: true } : {}),
+            ...(commissionConfig ? { العمولة: "مخصّصة" } : {}),
+          },
+          actor: session.username,
+          actorRole: session.role,
+        });
+        const requireOwner = ownerAuth.isVerifiedOwner || resolveOwnerProofConfig().kind !== "unconfigured";
+        const final = requireOwner ? await evaluateOwnerAuthorityForSession(session, client) : null;
+        if (session.expiresAt <= Date.now()) refuseStaffAccess("session-expired");
+        if (final) {
+          if (!final.isVerifiedOwner || final.boundOwnerUserId !== session.userId) refuseStaffAccess("owner-unverified");
+          if (!ownerAuth.authorizationFingerprint || final.authorizationFingerprint !== ownerAuth.authorizationFingerprint ||
+              final.bindingGeneration !== ownerAuth.bindingGeneration) refuseStaffAccess("stale-revision");
+        }
       },
-      actor: session.username,
-      actorRole: session.role,
-    });
+    );
     return NextResponse.json(
       {
         id: created.id,

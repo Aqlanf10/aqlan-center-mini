@@ -154,6 +154,16 @@ export async function staffAccessFixture() {
       await context.addCookies([{name:"aqlan_flow_session", value, url:origin, httpOnly:true, sameSite:"Lax"}]);
       return context;
     }
-    return { db, owner, signIn, addStaff, origin, close };
+    async function revokeOwner() {
+      const issuer = new Client({ connectionString: provisioned.issuerUrl, ssl: false });
+      try {
+        await issuer.connect();
+        const { rows } = await issuer.query("SELECT owner_proof.revoke_binding($1,$2) AS ok", [prefix, "staff-http"]);
+        if (!rows[0]?.ok) throw new Error("Staff proof revocation failed.");
+      } finally {
+        await issuer.end();
+      }
+    }
+    return { db, owner, signIn, addStaff, revokeOwner, origin, close };
   } catch (error) { await close(); throw error; }
 }

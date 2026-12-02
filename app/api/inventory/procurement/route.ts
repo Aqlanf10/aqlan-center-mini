@@ -2,6 +2,9 @@ import { inventoryIntegrationEnabled, INVENTORY_DISABLED_MESSAGE } from "@/lib/i
 import { NextResponse } from "next/server";
 import { readStaffActionOverride } from "@/lib/staff-access-store";
 import { staffActionAllowed } from "@/lib/staff-action-access";
+import { recordVarianceReview, type VarianceInput, type VarianceStep } from "@/lib/inventory-domain/custody-variance";
+import { stageReferenceTransport } from "@/lib/inventory-domain/stage-reference";
+import type { ReferenceIntent } from "@/lib/inventory-reference-protocol";
 import { legacyProcurementCommandAllowed, procurementCommandAction, procurementViewAction } from "@/lib/inventory-domain/staff-actions";
 import { requireSession } from "@/lib/session";
 import { readJsonBody, bodyErrorResponse } from "@/lib/http-body";
@@ -23,12 +26,14 @@ import {
   resolveQuarantineReceipt,
   recordSupplierInvoiceMatch,
   readProcurementRequests,
+  readReplenishmentPreview,
   readProcurementCatalog,
   readProcurementWorkbench,
   type InventoryActor,
 } from "@/lib/inventory-domain/procurement-store";
 import {
   dispatchCustodyTransfer,
+  setCustodyTarget,
   acknowledgeCustodyTransfer,
   reconcileHistoricalMovements,
   recordCustodyUsage,
@@ -141,8 +146,11 @@ export async function GET(request: Request) {
   try {
     const query = new URL(request.url).searchParams;
     const view = query.get("view");
-    const legacy = view === "workbench" ? session.role === "admin" : ["admin", "doctor", "reception"].includes(session.role);
+    if (view === "first-use-readiness") return NextResponse.json(await stageReferenceTransport.readiness(session));
+    if (view === "reference-setup") return NextResponse.json(await stageReferenceTransport.read(session, query.get("query") ?? "", Number(query.get("page") ?? "0")));
+    const legacy = view === "workbench" || view === "replenishment-review" ? session.role === "admin" : ["admin", "doctor", "reception"].includes(session.role);
     invariant(await staffActionAllowed(session, procurementViewAction(view), legacy), "operation_forbidden", "View is not authorized");
+    if (view === "replenishment-review") return NextResponse.json(await readReplenishmentPreview(actor, query.get("requestId") ?? ""));
     if (view === "workbench") return NextResponse.json(await readProcurementWorkbench(actor, Number(query.get("requestOffset") ?? "0"), Number(query.get("orderOffset") ?? "0")));
     if (view === "custody") return NextResponse.json(await readDoctorCustody(actor, Number(query.get("offset") ?? "0")));
     if (view === "catalog") return NextResponse.json(await readProcurementCatalog(actor));
@@ -154,6 +162,11 @@ export async function GET(request: Request) {
 
 export async function POST(request:Request){const session=await requireSession();if(!session)return NextResponse.json({message:"سجّل الدخول."},{status:401});if(!inventoryIntegrationEnabled())return disabled();try{
   const source=record(await readJsonBody(request,JSON_BODY_LIMIT_BYTES));const command=String(source.command??"");
+  const referenceMode = command.startsWith("reference.") ? command.slice("reference.".length) : "";
+  if (referenceMode === "admit" || referenceMode === "execute" || referenceMode === "lookup" || referenceMode === "retire") {
+    const intent = record(source.intent) as unknown as ReferenceIntent;
+    return NextResponse.json(await stageReferenceTransport.command(session, intent, referenceMode, typeof source.reason === "string" ? source.reason : undefined));
+  }
   invariant(typeof source.operationKey==="string","invalid_operation_key","Operation key is required");
   const action = procurementCommandAction(command);
   invariant(action, "invalid_command", "Use a supported procurement transition");
@@ -161,6 +174,12 @@ export async function POST(request:Request){const session=await requireSession()
   invariant(await staffActionAllowed(session, action, legacy), "operation_forbidden", "Command is not authorized");
   const actor:InventoryActor={userId:session.userId,username:session.username,role:session.role,session};
   async function respond(result: Record<string, unknown>, init?: ResponseInit) {
+    // Custody counts, package evidence and usage receipts contain operational
+    // quantities. Preserve these non-monetary receipt fields on first use and retry.
+    if (["request.submit", "request.revise", "request.approve", "custody.target.set",
+      "custody.dispatch", "custody.acknowledge", "custody.consume", "custody.return_to_store",
+      "custody.stocktake", "custody.close_package", "custody.approve_waste",
+      "custody.object_settlement", "legacy.reconcile"].includes(command)) return NextResponse.json(result, init);
     const cost = (await readStaffActionOverride(actor.session!, "inventory.costs.view")) ?? actor.role === "admin";
     if (cost) return NextResponse.json(result, init);
     // A replay can contain an order or valuation written under an older grant.
@@ -169,6 +188,12 @@ export async function POST(request:Request){const session=await requireSession()
     return NextResponse.json({ id, version, status, kind, replayed }, init);
   }
   switch(command){
+    case "custody.variance.investigate":
+    case "custody.variance.approve":
+    case "custody.variance.reopen":
+      return NextResponse.json(await recordVarianceReview(actor,source.operationKey,command.slice("custody.variance.".length) as VarianceStep,
+        record(source.variance) as unknown as VarianceInput),{status:201});
+    case "custody.target.set": return respond(await setCustodyTarget(actor,source.operationKey,record(source.target) as unknown as Parameters<typeof setCustodyTarget>[2]), { status: 201 });
     case "request.revise":{const revision=record(source.revision);record(revision.value);return respond(await revisePurchaseRequest(actor,source.operationKey,revision as unknown as Parameters<typeof revisePurchaseRequest>[2]),{status:201});}
     case "custody.dispatch":{const transfer=record(source.transfer);list(transfer.lines);return respond(await dispatchCustodyTransfer(actor,source.operationKey,transfer as unknown as CustodyDispatch),{status:201});}
     case "custody.acknowledge":{const acknowledgement=record(source.acknowledgement);list(acknowledgement.lines);return respond(await acknowledgeCustodyTransfer(actor,source.operationKey,acknowledgement as unknown as CustodyAcknowledgement),{status:201});}

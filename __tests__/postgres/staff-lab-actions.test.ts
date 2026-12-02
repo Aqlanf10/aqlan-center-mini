@@ -4,7 +4,9 @@ import { assertRealPostgresUrl, dropPublicSchema, stubPostgresEnv } from "./_set
 import type { SessionPayload } from "../../lib/auth";
 vi.mock("server-only", () => ({}));
 let actor: SessionPayload;
-vi.mock("../../lib/session", () => ({ requireSession: async () => actor }));
+vi.mock("../../lib/session", async original => ({
+  ...await original<typeof import("../../lib/session")>(), requireSession: async () => actor,
+}));
 assertRealPostgresUrl();
 stubPostgresEnv();
 const db = await import("../../lib/db");
@@ -160,5 +162,71 @@ it("an administrator's explicit cost denial withholds accounting and settlement 
     expect(hidden.status).toBe(200);
     expect((await hidden.json()).events.map((event: { action: string }) => event.action)).toEqual(["status_change"]);
     expect((await GET(new Request("http://localhost/api/lab?view=order-cost&id=" + order.id))).status).toBe(403);
+  } finally { actor = assistant; }
+});
+
+it("serializes two identical creates, rejects changed requests and deleted targets, and refuses stale cancellation and date changes under lock", async () => {
+  await policy(all);
+  const pool = db.getPool();
+  const key = "synthetic-lab-retry-761";
+  const payload = { patientId, visitId, workType: "عمل اختبار التكرار" };
+  const create = (body: Record<string, unknown> = payload) => POST(new Request("http://localhost/api/lab?view=operations", {
+    method:"POST", headers:{"Content-Type":"application/json","Idempotency-Key":key}, body:JSON.stringify(body),
+  }));
+  const responses = await Promise.all([create(), create()]);
+  expect(responses.map(response => response.status).sort()).toEqual([200,201]);
+  const [a,b] = await Promise.all(responses.map(response=>response.json()));
+  expect(a).toEqual(b);
+  expect((await pool.query("SELECT id FROM audit_log WHERE action='lab_order.create' AND entity_id=$1",[String(a.id)])).rowCount).toBe(1);
+  await policy({...all, [grants.create]:false});
+  expect((await create()).status).toBe(403);
+  await policy(all);
+  expect((await create({...payload,workType:"عمل آخر"})).status).toBe(409);
+  expect((await create({...payload,requestKey:"different-body-key"})).status).toBe(400);
+  expect((await patch(a.id,{operation:"status",status:"sent",expectedStatus:"needed"})).status).toBe(200);
+  expect((await patch(a.id,{operation:"date",dueDate:"2028-05-01",expectedStatus:"needed"})).status).toBe(409);
+  expect((await patch(a.id,{operation:"cancel-dispatched",note:"اختبار",expectedStatus:"received"})).status).toBe(409);
+  expect((await db.getLabOrderById(a.id))?.dueDate).toBe(a.dueDate);
+  expect((await db.getLabOrderById(a.id))?.status).toBe("sent");
+  await pool.query("CREATE FUNCTION reject_lab_cancel_audit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.action='lab_order.cancel' THEN RAISE EXCEPTION 'synthetic audit refusal'; END IF; RETURN NEW; END $$");
+  await pool.query("CREATE TRIGGER reject_lab_cancel_audit BEFORE INSERT ON audit_log FOR EACH ROW EXECUTE FUNCTION reject_lab_cancel_audit()");
+  try {
+    expect((await patch(a.id,{operation:"cancel-dispatched",note:"اختبار",expectedStatus:"sent"})).status).toBe(500);
+    expect((await db.getLabOrderById(a.id))?.status).toBe("sent");
+    expect((await pool.query("SELECT 1 FROM lab_order_tracking WHERE lab_order_id=$1 AND to_status='cancelled'",[a.id])).rowCount).toBe(0);
+  } finally { await pool.query("DROP TRIGGER reject_lab_cancel_audit ON audit_log"); }
+  expect((await patch(a.id,{operation:"cancel-dispatched",note:"اختبار",expectedStatus:"sent"})).status).toBe(200);
+  await pool.query("DELETE FROM lab_orders WHERE id=$1",[a.id]);
+  expect((await create()).status).toBe(409);
+});
+
+it("keeps a priced dispatch, payable and create receipt single on retries, and rolls permanent deletion back if auditing fails", async () => {
+  const pool = db.getPool();
+  const assistant = actor;
+  const hash = sessionCredentialVersion("test-hash");
+  const {rows:[admin]} = await pool.query("INSERT INTO users(username,role,password_hash,display_name) VALUES ('lab-command-admin','admin','test-hash','Synthetic') RETURNING id");
+  actor = {userId:admin.id,username:"lab-command-admin",role:"admin",credentialVersion:hash,expiresAt:Date.now()+3600000};
+  try {
+    const {rows:[doctor]} = await pool.query("INSERT INTO parties(name,kind) VALUES('Synthetic lab doctor','doctor') RETURNING id");
+    const party = await db.createLaboratory({name:"Synthetic dispatch lab",currency:"YER"});
+    const body = {patientId,doctorId:doctor.id,partyId:party.id,labName:party.name,workType:"Synthetic dispatch",
+      sentDate:"2026-12-01",dueDate:"2026-12-09",cost:"1200",costCurrency:"YER",requestKey:"synthetic-dispatch-901"};
+    const create = () => POST(req("POST","/api/lab",body));
+    const responses = await Promise.all([create(),create()]);
+    expect(responses.map(r=>r.status).sort()).toEqual([200,201]);
+    const [a,b] = await Promise.all(responses.map(r=>r.json())); expect(a.id).toBe(b.id);
+    expect((await pool.query("SELECT id FROM payables WHERE lab_order_id=$1",[a.id])).rowCount).toBe(1);
+    expect((await pool.query("SELECT id FROM audit_log WHERE action='lab_order.create' AND entity_id=$1",[String(a.id)])).rowCount).toBe(1);
+    const remove = (expectedStatus:string) => db.deleteLabOrder(a.id,{actor:actor.username, actorRole:actor.role, session:actor,
+      reason:"synthetic audit test", expectedStatus: expectedStatus as "sent" | "received"});
+    expect(await remove("received")).toEqual({ok:false,reason:"stale"});
+    await pool.query("CREATE FUNCTION reject_lab_delete_audit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.action='lab_order.delete' THEN RAISE EXCEPTION 'synthetic audit refusal'; END IF; RETURN NEW; END $$");
+    await pool.query("CREATE TRIGGER reject_lab_delete_audit BEFORE INSERT ON audit_log FOR EACH ROW EXECUTE FUNCTION reject_lab_delete_audit()");
+    try { await expect(remove("sent")).rejects.toThrow("synthetic audit refusal"); }
+    finally { await pool.query("DROP TRIGGER reject_lab_delete_audit ON audit_log"); }
+    expect(await db.getLabOrderById(a.id)).not.toBeNull();
+    expect((await pool.query("SELECT id FROM payables WHERE lab_order_id=$1",[a.id])).rowCount).toBe(1);
+    expect(await remove("sent")).toEqual({ok:true});
+    expect((await create()).status).toBe(409);
   } finally { actor = assistant; }
 });

@@ -22,7 +22,7 @@ export async function readReceptionMoneyPermissions(db: Reader, username: string
   return {
     canCollectPayments: !!overrides && (overrides["finance.payments.collect"] ?? permissions.canCollectPayments === true),
     canPrintOwnReceipts: !!overrides && (overrides["finance.receipts.print-own"] ?? permissions.canPrintOwnReceipts === true),
-    canCancelMistakenInvoices: !!overrides && permissions.canCancelMistakenInvoices === true,
+    canCancelMistakenInvoices: overrides?.["finance.invoices.cancel"] === true,
     canPrintOtherReceipts: overrides?.["finance.receipts.print-others"] === true,
   };
 }

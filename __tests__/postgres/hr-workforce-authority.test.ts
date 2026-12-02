@@ -1,4 +1,6 @@
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { afterAll, beforeAll, expect, it, vi } from 'vitest';
+import { bindTestStaffOwner } from './_staff-owner-proof';
+import { setOwnerProofPoolForTesting } from '../../lib/owner-proof-runtime';
 import { sessionCredentialVersion, type SessionPayload } from '../../lib/auth';
 import { openBackupTimestampFixture } from './_backup-timestamp-fixture';
 
@@ -61,6 +63,55 @@ it('a changed manager role cannot approve leave or consume an allocated balance'
     await expect(work.decideLeaveRequest(request.id, 'approved', 'Review', reviewer)).rejects.toMatchObject({ status: 401 });
     expect(await state()).toEqual(before);
   } finally { await fixture.source.query("UPDATE users SET role='admin' WHERE id=$1", [reviewer.userId]); }
+});
+it('lets a verified owner withdraw leave decisions without changing staff requests, balances, or prior approval', async () => {
+  const { staff, request } = await pendingLeave();
+  const policy = await import('../../lib/staff-access-store');
+  const key = 'hr.leaves.approve';
+  const grant = async (value: boolean | null) => {
+    const profile = await policy.staffAccessTarget(admin, reviewer.userId);
+    expect(profile.eligible).toContain(key);
+    expect(profile.delegationOptions).not.toContain(key);
+    await policy.updateStaffAccess(admin, reviewer.userId, {
+      expectedRevision: profile.revision, grants: { [key]: value }, reason: 'مراجعة تفويض قرار الإجازات',
+    });
+  };
+  bindTestStaffOwner(admin.userId, admin.credentialVersion!);
+  try {
+    const baseline = await policy.staffAccessTarget(admin, reviewer.userId);
+    expect(baseline.grants).toMatchObject({ [key]: true, 'hr.leaves.request': true, 'hr.leaves.view': true });
+    const testStaff = (await fixture.source.query(
+      "INSERT INTO users(username,display_name,password_hash,role) VALUES ('authority-leave-desk','Synthetic desk','synthetic-hash','reception') RETURNING id",
+    )).rows[0];
+    const desk = await policy.staffAccessTarget(admin, testStaff.id);
+    expect(desk.eligible).not.toContain(key);
+    expect(baseline.actions.find(action => action.key === key)?.dependencies).toEqual(['hr.leaves.request']);
+    await expect(policy.updateStaffAccess(admin, reviewer.userId, {
+      expectedRevision: baseline.revision, grants: { [key]: true, 'hr.leaves.request': false }, reason: 'مراجعة الصلاحية المطلوبة',
+    })).rejects.toMatchObject({ code: 'missing-prerequisite' });
+    await grant(false);
+    expect((await policy.staffAccessTarget(admin, reviewer.userId)).grants).toMatchObject({
+      [key]: false, 'hr.leaves.request': true, 'hr.leaves.view': true,
+    });
+    const pending = await state();
+    for (const decision of ['approved', 'rejected', 'cancelled'] as const) {
+      await expect(work.decideLeaveRequest(request.id, decision, 'Stale decision', reviewer)).rejects.toMatchObject({ status: 403 });
+    }
+    expect(await state()).toEqual(pending);
+    await grant(true);
+    expect((await work.decideLeaveRequest(request.id, 'approved', 'Permitted review', reviewer)).status).toBe('approved');
+    await grant(false);
+    const approved = await state();
+    await expect(work.decideLeaveRequest(request.id, 'approved', 'Replay', reviewer)).rejects.toMatchObject({ status: 403 });
+    await expect(work.decideLeaveRequest(request.id, 'cancelled', 'Reversal', reviewer)).rejects.toMatchObject({ status: 403 });
+    expect(await state()).toEqual(approved);
+    expect((await work.listAttendanceRecords({ staffId: staff.id }))[0].status).toBe('on_leave');
+    await grant(null);
+    expect((await work.decideLeaveRequest(request.id, 'cancelled', 'Restored review', reviewer)).status).toBe('cancelled');
+  } finally {
+    setOwnerProofPoolForTesting(null);
+    vi.unstubAllEnvs();
+  }
 });
 it('a stale credential cannot allocate leave balance or write its audit', async () => {
   const staff = await employee(), before = await state();

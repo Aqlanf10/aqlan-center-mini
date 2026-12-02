@@ -1,7 +1,7 @@
 "use client";
 
 import { usePathname, useRouter } from "next/navigation";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useClinicName } from "./SettingsProvider";
 import { bookingRequestAccess } from "@/lib/staff-booking-requests";
 import { hasStaffRouteGrant } from "@/lib/staff-access-routes";
@@ -55,9 +55,11 @@ const NAV: NavItem[] = [
   { href: "/requests", label: "الطلبات", icon: "inbox", badge: "requests" },
   { href: "/reports", label: "التقارير", icon: "chart", needs: "money" },
   { href: "/executive", label: "القيادة", icon: "crown", needs: "admin" },
+  { href: "/hr/tasks", label: "المهام المخوّلة", icon: "calendar", grantPage: true },
   { href: "/staff/intake", label: "التسجيل والحجز", icon: "calendar", grantPage: true },
   { href: "/staff/referrals", label: "متابعة الإحالات", icon: "calendar", grantPage: true },
   { href: "/staff-clinic", label: "عمليات ملف المريض", icon: "user", grantPage: true },
+  { href: "/staff/history", label: "السجل السابق للمريض", icon: "user", grantPage: true },
   { href: "/staff/finance", label: "عمليات مالية مخوّلة", icon: "wallet", grantPage: true },
   { href: "/finance/reports", label: "ملخص الإيراد", icon: "chart", grantPage: true },
   { href: "/hr/directory", label: "دليل الموظفين", icon: "briefcase", grantPage: true },
@@ -127,40 +129,6 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
 
   const bare = BARE_PATHS.some((path) => pathname === path || pathname.startsWith(`${path}/`));
 
-  const loadBadges = useCallback(async () => {
-    try {
-      const [requests, lab, messages] = await Promise.all([
-        mayViewRequests ? fetch("/api/booking-requests?status=new", { cache: "no-store" }) : null,
-        fetch("/api/lab?summary=1", { cache: "no-store"}),
-        fetch("/api/messages?unread=1", { cache: "no-store" }),
-      ]);
-      const next = { requests: 0, lab: 0, messages: 0, urgentMessages: 0 };
-      if (requests?.ok) next.requests = ((await requests.json()) as unknown[]).length;
-      if (lab.ok) next.lab = Number(((await lab.json()) as { late?: number }).late ?? 0);
-      if (messages.ok) {
-        const payload = (await messages.json()) as { unread?: number; urgent?: number };
-        next.messages = Number(payload.unread ?? 0);
-        next.urgentMessages = Number(payload.urgent ?? 0);
-      }
-      // نغمة الرسالة الجديدة: عند ارتفاع غير المقروء فقط لا عند أول تحميل — فمن
-      // يفتح البرنامج على رسائل قديمة لا يُفاجأ بنغمة، ومن تصله رسالة وهو في
-      // شاشةٍ أخرى يسمعها. والرسالة العاجلة لها نغمة الاستغاثة — ثلاث دقّات
-      // عالية لا نقرتين مهذبتين.
-      const prev = prevMessagesBadgeRef.current;
-      const prevUrgent = prevUrgentBadgeRef.current;
-      if (prevUrgent !== null && next.urgentMessages > prevUrgent) {
-        playUrgentChime();
-      } else if (prev !== null && next.messages > prev) {
-        playNewMessageChime();
-      }
-      prevMessagesBadgeRef.current = next.messages;
-      prevUrgentBadgeRef.current = next.urgentMessages;
-      setBadges(next);
-    } catch {
-      // العدّادات تبقى على آخر قيمة
-    }
-  }, [mayViewRequests]);
-
   // تاريخ المركز وساعته من توقيت الخادم المحسوم، لا من توقيت جهاز المشاهد.
   useEffect(() => {
     const updateTime = () => {
@@ -228,10 +196,45 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
   useEffect(() => {
     // (P2-1) عدّادات الطلبات والمختبر والرسائل خارج حدود الكاشير والمحاسب.
     if (bare || !session || restricted) return;
+    let current = true;
+    async function loadBadges() {
+      try {
+        const [requests, lab, messages] = await Promise.all([
+          mayViewRequests ? fetch("/api/booking-requests?status=new", { cache: "no-store" }) : null,
+          fetch("/api/lab?summary=1", { cache: "no-store"}),
+          fetch("/api/messages?unread=1", { cache: "no-store" }),
+        ]);
+        const next = { requests: 0, lab: 0, messages: 0, urgentMessages: 0 };
+        if (requests?.ok) next.requests = ((await requests.json()) as unknown[]).length;
+        if (lab.ok) next.lab = Number(((await lab.json()) as { late?: number }).late ?? 0);
+        if (messages.ok) {
+          const payload = (await messages.json()) as { unread?: number; urgent?: number };
+          next.messages = Number(payload.unread ?? 0);
+          next.urgentMessages = Number(payload.urgent ?? 0);
+        }
+        // نغمة الرسالة الجديدة: عند ارتفاع غير المقروء فقط لا عند أول تحميل — فمن
+        // يفتح البرنامج على رسائل قديمة لا يُفاجأ بنغمة، ومن تصله رسالة وهو في
+        // شاشةٍ أخرى يسمعها. والرسالة العاجلة لها نغمة الاستغاثة — ثلاث دقّات
+        // عالية لا نقرتين مهذبتين.
+        if (!current) return;
+        const prev = prevMessagesBadgeRef.current;
+        const prevUrgent = prevUrgentBadgeRef.current;
+        if (prevUrgent !== null && next.urgentMessages > prevUrgent) {
+          playUrgentChime();
+        } else if (prev !== null && next.messages > prev) {
+          playNewMessageChime();
+        }
+        prevMessagesBadgeRef.current = next.messages;
+        prevUrgentBadgeRef.current = next.urgentMessages;
+        setBadges(next);
+      } catch {
+        // العدّادات تبقى على آخر قيمة
+      }
+    }
     void loadBadges();
     const timer = setInterval(() => { void loadBadges(); }, 60_000);
-    return () => clearInterval(timer);
-  }, [bare, session, restricted, loadBadges]);
+    return () => { current = false; clearInterval(timer); };
+  }, [bare, session, restricted, mayViewRequests]);
 
   // عودة سلاح البانر: نزول العاجلة إلى الصفر يعني أن أحدهم فتحها وقرأها.
   useEffect(() => {

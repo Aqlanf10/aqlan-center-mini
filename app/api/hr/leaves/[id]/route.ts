@@ -47,7 +47,9 @@ export async function PATCH(
   const session = await requireSession();
   if (!session) return denied();
 
-  if (session.role !== "admin") return NextResponse.json({message:"قرار الإجازة للمدير وحده."},{status:403});
+  if (session.role !== "admin" || !await staffActionAllowed(session, "hr.leaves.approve", true)) {
+    return NextResponse.json({ message: "لا تملك صلاحية اتخاذ قرار بشأن طلب إجازة." }, { status: 403 });
+  }
   const { id } = await params;
   let body: unknown;
   try {

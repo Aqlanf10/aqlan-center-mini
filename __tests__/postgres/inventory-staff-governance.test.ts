@@ -111,3 +111,49 @@ it("applies a revocation that wins the account lock before creating any request 
     (SELECT count(*)::int FROM inventory_operations WHERE operation_key=$2) AS receipts`,[document.id,operationKey]);
   expect(row).toEqual({documents:0,receipts:0});
 });
+
+it("shows only permitted first-use facts and binds commands only to an independently verified execution target", async () => {
+  const {createStageReferenceTransport} = await import("../../lib/inventory-domain/stage-reference");
+  const {INVENTORY_COMMAND_LIFECYCLE_SQL} = await import("../../lib/inventory-domain/command-lifecycle-schema-proposal");
+  await db.getPool().query(INVENTORY_COMMAND_LIFECYCLE_SQL);
+  const target = {realmId:randomUUID(),subjectId:randomUUID(),generation:randomUUID()};
+  let generation = target.generation;
+  let history = false;
+  const fixture = createStageReferenceTransport({
+    current: async (_client, session) => session.userId === assistant.userId ? {...target,generation} : null,
+    verifyHistorical: async () => history,
+  });
+  const location = "ref-" + randomUUID();
+  const name = "Synthetic protected location";
+  const intent = {protocol:"inventory-reference-v1" as const,nonce:randomUUID(),authority:target,
+    input:{action:"location.create" as const,id:location,label:name,kind:"store" as const,doctorPartyId:null,reason:"Synthetic accepted location"}};
+  await savePolicy({...grants,"inventory.locations.create":true,"inventory.costs.view":false});
+  await select(assistant);
+  const regular = await GET(new Request(url+"?view=reference-setup"));
+  expect(regular.status).toBe(200);
+  expect(await regular.json()).toMatchObject({authority:null,allowedActions:[],policy:null});
+  expect((await GET(new Request(url+"?view=first-use-readiness"))).status).toBe(403);
+  const direct = await post("reference.admit",randomUUID(),{intent});
+  expect(direct.status).toBe(503);
+  expect(await fixture.read(assistant,"",0)).toMatchObject({authority:target,allowedActions:["location.create"],policy:null});
+  await expect(fixture.command(owner,intent,"admit")).rejects.toMatchObject({code:"schema_not_ready"});
+  await expect(fixture.command(assistant,{...intent,authority:{...target,subjectId:randomUUID()}},"admit"))
+    .rejects.toMatchObject({code:"reference_identity_mismatch"});
+  expect(await fixture.command(assistant,intent,"admit")).toMatchObject({status:"admitted"});
+  await savePolicy({...grants,"inventory.locations.create":false});
+  await expect(fixture.command(assistant,intent,"execute")).rejects.toMatchObject({code:"operation_forbidden"});
+  expect((await db.getPool().query("SELECT id FROM inventory_locations WHERE id=$1",[location])).rows).toEqual([]);
+  await savePolicy({...grants,"inventory.locations.create":true});
+  expect(await fixture.command(assistant,intent,"execute")).toMatchObject({status:"committed",result:{id:location,replayed:false}});
+  expect(await fixture.command(assistant,intent,"execute")).toMatchObject({status:"committed",result:{id:location,replayed:true}});
+  generation = randomUUID();
+  await expect(fixture.command(assistant,intent,"lookup")).rejects.toMatchObject({code:"reference_identity_mismatch"});
+  history = true;
+  expect(await fixture.command(assistant,intent,"lookup")).toMatchObject({status:"committed",result:{id:location,replayed:true}});
+  expect((await db.getPool().query("SELECT label FROM inventory_locations WHERE id=$1",[location])).rows).toEqual([{label:name}]);
+  vi.stubEnv("INVENTORY_INTEGRATION_ENABLED","false");
+  try {
+    expect((await GET(new Request(url+"?view=reference-setup"))).status).toBe(503);
+    await expect(fixture.command(assistant,intent,"execute")).rejects.toMatchObject({code:"inventory_integration_disabled"});
+  } finally {vi.stubEnv("INVENTORY_INTEGRATION_ENABLED","true");}
+});

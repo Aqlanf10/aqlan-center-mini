@@ -75,6 +75,9 @@ describe("bounded all-open lab backlog", () => {
     expect(item.tasks.every(task => task.assignee === null)).toBe(true); expect(item.latestAction?.actor).toBe("Synthetic receiving actor");
     expect(JSON.stringify(result)).not.toContain("HIDDEN PRIVATE TASK"); expect(await unchangedSnapshot()).toEqual(before);
     await q("UPDATE hr_tasks SET is_private=TRUE,owner_user_id=$1 WHERE title='Visible 0'", [otherId]);
+    const restricted = await readLabBacklog(db.getPool(), {filter:"all",page:0}, "Asia/Aden",
+      {role:"admin",userId:adminId,staffAccessOverrides:{"tasks.view":false}});
+    expect(restricted.items[0].tasks).toEqual([]); expect(restricted.items[0].visibleTaskCount).toBe(0);
     const revised = (await read()).items[0]; expect(revised.visibleTaskCount).toBe(4); expect(revised.tasks.map(task => task.title)).not.toContain("Visible 0");
   });
   it("does not read tasks on other orders or expose financial fields", async () => {
@@ -83,6 +86,9 @@ describe("bounded all-open lab backlog", () => {
     expect(JSON.stringify(result)).not.toMatch(/costMinor|costCurrency|baseAmountMinor|payableId|12345/);
   });
   it("denies unapproved readers at the data boundary before any query", async () => {
-    const query = vi.fn(); await expect(readLabBacklog({ query }, { filter: "all", page: 0 }, "Asia/Aden", { role: "doctor", userId: adminId })).rejects.toThrow("forbidden"); expect(query).not.toHaveBeenCalled();
+    const query = vi.fn(); await expect(readLabBacklog({ query }, { filter: "all", page: 0 }, "Asia/Aden", {
+    role: "admin", userId: adminId, staffAccessOverrides: { "lab.backlog.view": false },
+  })).rejects.toThrow("forbidden");
+  await expect(readLabBacklog({ query }, { filter: "all", page: 0 }, "Asia/Aden", { role: "doctor", userId: adminId })).rejects.toThrow("forbidden"); expect(query).not.toHaveBeenCalled();
   });
 });

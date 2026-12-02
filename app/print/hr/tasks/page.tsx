@@ -1,11 +1,13 @@
 import { PrintMetadata, PrintTableFrame } from "@/components/PrintDocument";
-import { canUseTasks, listTasks } from "@/lib/hr";
+import { notFound } from "next/navigation";
+import { taskAccess } from "@/lib/staff-access-tasks";
+import { HrTaskAuthorityError, listTasks } from "@/lib/hr";
 import { requireSession } from "@/lib/session";
 import { getSettingsSafe } from "@/lib/db";
 import { friendlyDateLong } from "@/lib/reminders";
 import { PrintFooter, PrintHeader } from "@/components/PrintHeader";
-import { PrintButton } from "@/components/PrintButton";
-import { TASK_PRIORITY_LABEL, TASK_STATUS_LABEL, canAssignTasks, type TaskStatus } from "@/lib/hr";
+import { TaskPrintControl } from "./TaskPrintControl";
+import { TASK_PRIORITY_LABEL, TASK_STATUS_LABEL, canAssignTasks, isTaskPriority, type TaskStatus } from "@/lib/hr";
 
 export const dynamic = "force-dynamic";
 
@@ -19,12 +21,10 @@ const STATUS_ORDER: TaskStatus[] = ["planned", "in_progress", "blocked", "comple
 export default async function HrTasksPrintPage({
   searchParams,
 }: {
-  searchParams: Promise<{ status?: string | string[]; overdue?: string | string[]; scope?: string | string[] }>;
+  searchParams: Promise<{ status?: string | string[]; overdue?: string | string[]; scope?: string | string[]; q?: string; priority?: string; print?: string }>;
 }) {
   const session = await requireSession();
-  if (!session || !canUseTasks(session.role)) {
-    return <p className="p-6 text-sm">كشف المهام للمخوّلين به فقط.</p>;
-  }
+  if (!session || !taskAccess(session).print) notFound();
   const params = await searchParams;
   const statusParam = typeof params.status === "string" ? params.status : undefined;
   const overdueOnly = params.overdue === "1";
@@ -33,7 +33,12 @@ export default async function HrTasksPrintPage({
   const payload = await listTasks(session, {
     status: statusParam && STATUS_ORDER.includes(statusParam as TaskStatus) ? (statusParam as TaskStatus) : null,
     overdueOnly,
+    search: typeof params.q === "string" ? params.q.slice(0, 120) : null,
+    priority: isTaskPriority(params.priority) ? params.priority : null,
     scope,
+  }, "print").catch(error => {
+    if (error instanceof HrTaskAuthorityError) notFound();
+    throw error;
   });
   const settings = await getSettingsSafe();
 
@@ -96,7 +101,7 @@ export default async function HrTasksPrintPage({
       </section>
 
       <PrintFooter settings={settings} />
-      <PrintButton />
+      <TaskPrintControl printNow={params.print === "1"} />
     </div>
   );
 }

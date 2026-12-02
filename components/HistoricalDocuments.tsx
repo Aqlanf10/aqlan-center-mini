@@ -1,4 +1,5 @@
 "use client";
+import {staffActionVisible} from "@/lib/staff-access-types";
 
 import {useEffect,useState} from "react";
 import {formatMoney} from "@/lib/money";
@@ -32,7 +33,7 @@ export function HistoricalDocuments({patientId,refreshKey,enabled=false,onCorrec
         {` · ${formatMoney(line.unitPriceMinor,document.currency)} − خصم ${formatMoney(line.discountMinor,document.currency)} = ${formatMoney(line.netMinor,document.currency)}`}
         <span className="block text-slate-500">خطة #{line.planId} · بند #{line.planItemId}{line.caseId?` · حالة #${line.caseId}`:""}</span>
       </li>)}</ul>
-      {session?.role==="admin"&&onCorrect?<div className="mt-3"><button type="button" disabled={!enabled||!document.correctionAvailable} onClick={()=>onCorrect(document)} className="min-h-11 rounded-xl border border-violet-300 px-4 text-sm font-bold disabled:opacity-50">تصحيح الاتفاق التاريخي</button>
+      {(!!session && staffActionVisible(session, "patients.history.correct", session.role === "admin"))&&onCorrect?<div className="mt-3"><button type="button" disabled={!enabled||!document.correctionAvailable} onClick={()=>onCorrect(document)} className="min-h-11 rounded-xl border border-violet-300 px-4 text-sm font-bold disabled:opacity-50">تصحيح الاتفاق التاريخي</button>
         {!document.correctionAvailable?<p className="mt-2 text-xs text-amber-900">{document.correctionMessage}</p>:null}</div>:null}
       <details className="mt-3 text-xs"><summary className="min-h-11 cursor-pointer py-3 font-bold">سجل النسخ والتصحيح</summary>
         <ol className="space-y-2">{document.history.map(version=><li key={version.version}>النسخة {version.version} · {version.reason} · {version.created_by}</li>)}</ol>

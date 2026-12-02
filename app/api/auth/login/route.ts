@@ -1,3 +1,4 @@
+import { MIGRATION_TARGET_HELD } from "@/lib/staff-initialization-fence";
 import { NextResponse } from "next/server";
 import { createHash } from "node:crypto";
 import { clearAccountLoginAttempts, consumeStaffLoginAttempt, findUserByUsername } from "@/lib/db";
@@ -186,6 +187,10 @@ export async function POST(request: Request) {
     });
     return response;
   } catch (error) {
+    if (error instanceof Error && error.message === MIGRATION_TARGET_HELD) {
+      return NextResponse.json({ message: "قاعدة البيانات في وضع الصيانة. حاول مجددًا بعد انتهاء الاستعادة." },
+        { status: 503, headers: { "Cache-Control": "private, no-store" } });
+    }
     const missingSecret = error instanceof Error && error.message.includes("SESSION_SECRET");
     if (isHtmlRequest) {
       return NextResponse.redirect(new URL("/login?error=server_error", request.url), 303);

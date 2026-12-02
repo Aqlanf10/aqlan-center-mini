@@ -1,4 +1,5 @@
 "use client";
+import {staffActionVisible} from "@/lib/staff-access-types";
 
 import {useEffect,useLayoutEffect,useMemo,useRef,useState} from "react";
 import {formatMoney,parseAmount,toInputAmount} from "@/lib/money";
@@ -40,7 +41,7 @@ export function HistoricalCorrection({original,recovery,onRecoveryChange,financi
     return {agreed,remaining,openingRemaining:Math.max(0,principal-view.openingCollectedMinor),credit:Math.max(0,-accountDue)};
   },[prices,discount,paid,view]);
   const checked=preview?readDebtRepaymentDraft(terms,view.currency,preview.openingRemaining):null;
-  const allowed=financialRecovery.ready&&session?.role==="admin",locked=busy||!!recovery||!allowed;
+  const allowed=financialRecovery.ready&&(!!session && staffActionVisible(session, "patients.history.correct", session.role === "admin")),locked=busy||!!recovery||!allowed;
   const send=async(command:HistoricalCorrectionCommand)=>{
     if(!allowed||pending.current||!lifetime.current.active||command.actor!==session.username||command.patientId!==view.patientId||command.documentId!==view.id)return;
     pending.current=true;setBusy(true);setError(null);onRecoveryChange({...command,outcome:"pending",message:"جارٍ حفظ تصحيح الاتفاق…"});

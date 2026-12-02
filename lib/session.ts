@@ -7,9 +7,10 @@ import { findUserByUsername, type DbClient } from "./db";
 
 type CurrentSession = SessionPayload & { canCollectPayments?: boolean; canPrintOwnReceipts?: boolean };
 
-async function currentSession(payload: SessionPayload | null, client?: DbClient): Promise<CurrentSession | null> {
+async function currentSession(payload: SessionPayload | null, client?: DbClient, readMode?: "snapshot"): Promise<CurrentSession | null> {
   if (!payload?.credentialVersion) return null;
-  const user = client ? await findUserByUsername(payload.username, client) : await findUserByUsername(payload.username);
+  const user = client && readMode === "snapshot" ? await findUserByUsername(payload.username, client, "snapshot")
+    : client ? await findUserByUsername(payload.username, client) : await findUserByUsername(payload.username);
   if (payload.expiresAt <= Date.now()) return null;
   if (!user || !user.isActive || user.id !== payload.userId
     || payload.credentialVersion !== sessionCredentialVersion(user.passwordHash)) return null;
@@ -22,7 +23,7 @@ async function currentSession(payload: SessionPayload | null, client?: DbClient)
   const { staffOverridesForFreshAccount } = await import("./staff-access-store");
   const overrides = await staffOverridesForFreshAccount({
     id: user.id, role: user.role, permissions: user.permissions, staff_access: user.staffAccessPolicy ?? null,
-  }, client);
+  }, client, !!client && readMode !== "snapshot");
   if (!overrides || payload.expiresAt <= Date.now()) return null;
   return { ...payload, staffAccessOverrides: overrides, role: user.role, partyId: user.partyId,
     canCollectPayments: user.role === "reception" && (overrides["finance.payments.collect"] ?? user.permissions?.canCollectPayments === true),
@@ -71,13 +72,13 @@ export async function readSessionPayload(): Promise<SessionPayload | null> {
   return null;
 }
 
-export async function requireSession(client?: DbClient): Promise<CurrentSession | null> {
+export async function requireSession(client?: DbClient, readMode?: "snapshot"): Promise<CurrentSession | null> {
   const payload = await readSessionPayload();
   if (!payload?.credentialVersion) return null;
   // فشل التحقق (قاعدة ساقطة مثلًا) فشلٌ مغلق: جلسة null لا استثناء يطيح بالمسار —
   // نفس سلوك النسخة السابقة التي كانت تحيط الاستدعاء كله بالـtry.
   try {
-    return await currentSession(payload, client);
+    return await currentSession(payload, client, readMode);
   } catch {
     return null;
   }
@@ -95,7 +96,7 @@ export async function requireSessionStrict(): Promise<SessionPayload | null> {
  * authenticate arbitrary client JSON. Reuses the canonical account/credential/
  * role/permission checks and held user SHARE lock, without rereading cookies. */
 export async function revalidateSessionInTransaction(
-  payload: SessionPayload, client: DbClient,
+  payload: SessionPayload, client: DbClient, readMode?: "snapshot",
 ): Promise<SessionPayload | null> {
-  return currentSession(payload, client);
+  return currentSession(payload, client, readMode);
 }

@@ -1,14 +1,14 @@
+import { historyAccessError } from "@/lib/staff-history-access";
+import { readHistoryTreatments } from "@/lib/staff-history-reads";
+import { recordHistoryTreatment } from "@/lib/staff-history-writes";
 import { NextResponse } from "next/server";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
-import { CLINIC_TIME_ZONE, getSettings } from "@/lib/db";
-import { createLegacyTreatment, listLegacyTreatments } from "@/lib/legacy-treatment-db";
+import { CLINIC_TIME_ZONE } from "@/lib/db";
+import { LegacyTreatmentWriteError } from "@/lib/legacy-treatment-db";
 import { LEGACY_TREATMENT_MESSAGE, LEGACY_TREATMENT_STATUS, parseLegacyTreatmentRequest } from "@/lib/legacy-treatment";
-import { openingBalanceAccess } from "@/lib/opening-access";
-import { canAccessPatient } from "@/lib/patient-access";
 import { clinicDateString } from "@/lib/schedule";
 import { requireSession } from "@/lib/session";
-import { effectiveTemplates } from "@/lib/specialty-templates";
 import { DebtRepaymentError } from "@/lib/debt-installments-db";
 
 export const dynamic = "force-dynamic";
@@ -28,22 +28,11 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
   const session = await requireSession();
   if (!session) return denied();
   const patientId = patientIdOf((await context.params).id);
-  if (session.role === "doctor") {
-    if (patientId === null || !(await canAccessPatient(session, patientId, "canViewPatientPayments"))) {
-      return NextResponse.json({ message: "غير مصرّح لك بالاطلاع على حساب هذا المريض." }, { status: 403 });
-    }
-  } else if (session.role !== "admin" && session.role !== "reception") {
-    return NextResponse.json({ message: "العلاجات السابقة للنظام وأرصدتها للإدارة والاستقبال." }, { status: 403 });
-  }
-  if (patientId === null) return NextResponse.json({ message: "رقم المريض غير صالح." }, { status: 400 });
+  if (patientId === null) return NextResponse.json({message: "رقم المريض غير صالح."}, {status: 400});
   try {
-    const settings = await getSettings().catch(() => null);
-    const access = openingBalanceAccess(session.role, settings?.["finance.reception_adds_opening_balance"] === "true");
-    return NextResponse.json(
-      { agreements: (await listLegacyTreatments(patientId)).filter(agreement=>agreement.documentId===null), access: { add: access.add, edit: access.edit, void: session.role === "admin" } },
-      { headers: { "Cache-Control": "no-store" } },
-    );
-  } catch {
+    return NextResponse.json(await readHistoryTreatments(session, patientId), {headers: {"Cache-Control": "private, no-store"}});
+  } catch(error) {
+    const denied = historyAccessError(error); if (denied) return denied;
     return NextResponse.json({ message: "تعذّر تحميل العلاجات السابقة للنظام." }, { status: 500 });
   }
 }
@@ -55,11 +44,6 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
 export async function POST(request: Request, context: { params: Promise<{ id: string }> }) {
   const session = await requireSession();
   if (!session) return denied();
-  const settings = await getSettings().catch(() => null);
-  const access = openingBalanceAccess(session.role, settings?.["finance.reception_adds_opening_balance"] === "true");
-  if (!access.add) {
-    return NextResponse.json({ message: "تسجيل العلاج السابق للنظام ورصيده للمدير والاستقبال المخوَّل." }, { status: 403 });
-  }
   const patientId = patientIdOf((await context.params).id);
   if (patientId === null) return NextResponse.json({ message: "رقم المريض غير صالح." }, { status: 400 });
 
@@ -75,19 +59,14 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   if (!parsed.ok) return NextResponse.json({ message: parsed.message }, { status: 400 });
 
   try {
-    const result = await createLegacyTreatment({
-      patientId, request: parsed.value, actor: session.username, actorRole: session.role, canEditOpening: access.edit,
-      session,
-      templates: effectiveTemplates(settings?.["plans.specialty_templates"]).templates,
-    });
-    if (!result.ok) {
-      return NextResponse.json({ message: LEGACY_TREATMENT_MESSAGE[result.reason] }, { status: LEGACY_TREATMENT_STATUS[result.reason] });
-    }
+    const result = await recordHistoryTreatment(session, patientId, parsed.value);
     return NextResponse.json(
       { agreement: result.agreement, replayed: result.replayed, caseCreated: result.caseCreated },
       { status: result.replayed ? 200 : 201 },
     );
   } catch(error) {
+    const denied = historyAccessError(error); if (denied) return denied;
+    if (error instanceof LegacyTreatmentWriteError) return NextResponse.json({message: LEGACY_TREATMENT_MESSAGE[error.reason]}, {status: LEGACY_TREATMENT_STATUS[error.reason]});
     if(error instanceof DebtRepaymentError)return NextResponse.json({code:error.code,message:error.message},{status:error.code==="unauthorized"?401:error.code==="invalid"?400:409});
     return NextResponse.json({ message: "تعذّر تسجيل العلاج السابق للنظام. أعد المحاولة." }, { status: 500 });
   }

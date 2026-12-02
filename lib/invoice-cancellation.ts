@@ -164,6 +164,18 @@ async function readReview(client: DbClient, id: number, session: SessionPayload,
       (await cancellationTouchesApprovedPay(client, id)) ||
       (await cancellationHasAllocatedCash(client, target.patient_id, id));
   }
+  if (forWrite && row.invoice_number && !usesSharedLocalDatabaseConnection() &&
+      !correctionAdvice(row.status, periodLocked, links)) {
+    // Manual journals can refer to an invoice anywhere in free text. They have no
+    // invoice FK to lock. An otherwise eligible cancellation waits out journal
+    // inserts and checks a fresh READ COMMITTED snapshot before changing status.
+    await client.query("LOCK TABLE journal_manual IN SHARE MODE");
+    const { rows: [journal] } = await client.query<{ linked: boolean }>(
+      "SELECT EXISTS (SELECT 1 FROM journal_manual WHERE position($1 in description) > 0) AS linked",
+      [row.invoice_number],
+    );
+    links.accounting = journal.linked;
+  }
   const guidance =
     correctionAdvice(row.status, periodLocked, links) ??
     (usesSharedLocalDatabaseConnection()

@@ -1,9 +1,10 @@
 import { NextResponse } from "next/server";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
-import { deleteLaboratory, getLaboratory, recordAudit, updateLaboratory } from "@/lib/db";
+import { deleteLaboratory, getLaboratory, insertAuditRow, updateLaboratory } from "@/lib/db";
 import { isCurrency, type Currency } from "@/lib/money";
-import { isAdmin } from "@/lib/roles";
+import { labAccountingVisible, labCatalogManageVisible, labDirectoryVisible } from "@/lib/staff-access-lab";
+import { includesLabFinancialField, labDirectoryProjection, labDirectoryRow, labAccessDenied, privateLabJson, withLabCatalogWrite } from "@/lib/lab-directory-access";
 import { requireSession } from "@/lib/session";
 import { toWhatsAppNumber } from "@/lib/reminders";
 
@@ -18,6 +19,7 @@ export async function GET(
 ) {
   const session = await requireSession();
   if (!session) return denied();
+  if (!labDirectoryVisible(session)) return labAccessDenied();
   const params = await props.params;
   const id = Number(params.id);
   if (!Number.isInteger(id) || id <= 0) {
@@ -29,7 +31,7 @@ export async function GET(
     if (!lab) {
       return NextResponse.json({ message: "المختبر غير موجود." }, { status: 404 });
     }
-    return NextResponse.json(lab);
+    return privateLabJson(labDirectoryRow(lab, await labDirectoryProjection(session)));
   } catch (error) {
     console.error("Failed to get laboratory:", error);
     return NextResponse.json({ message: "تعذّر جلب بيانات المختبر." }, { status: 500 });
@@ -42,7 +44,7 @@ export async function PATCH(
 ) {
   const session = await requireSession();
   if (!session) return denied();
-  if (!isAdmin(session.role)) {
+  if (!labCatalogManageVisible(session)) {
     return NextResponse.json({ message: "إدارة المختبرات للمدير وحده." }, { status: 403 });
   }
 
@@ -58,7 +60,10 @@ export async function PATCH(
   } catch (error) { const bounded = bodyErrorResponse(error); if (bounded) return bounded;
     return NextResponse.json({ message: "طلب غير صالح." }, { status: 400 });
   }
-  const source = (body ?? {}) as Record<string, unknown>;
+  if (!body || typeof body !== "object" || Array.isArray(body)) return privateLabJson({ message: "طلب غير صالح." }, 400);
+  const source = body as Record<string, unknown>;
+  const financial = includesLabFinancialField(source);
+  if (financial && !labAccountingVisible(session)) return labAccessDenied();
 
   const input: Parameters<typeof updateLaboratory>[1] = {};
 
@@ -96,9 +101,8 @@ export async function PATCH(
 
   if (source.currency !== undefined) {
     const cur = typeof source.currency === "string" ? source.currency.trim().toUpperCase() : "";
-    if (isCurrency(cur)) {
-      input.currency = cur as Currency;
-    }
+    if (!isCurrency(cur)) return privateLabJson({ message: "عملة غير صالحة." }, 400);
+    input.currency = cur as Currency;
   }
 
   if (source.deliveryDays !== undefined) {
@@ -141,23 +145,26 @@ export async function PATCH(
   }
 
   try {
-    const updated = await updateLaboratory(id, input);
-    if (!updated) {
-      return NextResponse.json({ message: "المختبر غير موجود." }, { status: 404 });
-    }
+    return await withLabCatalogWrite(session, false, financial, async (client, current) => {
+      await client.query("SELECT id FROM parties WHERE id = $1 AND kind = 'lab' FOR UPDATE", [id]);
+      const updated = await updateLaboratory(id, input, client);
+      if (!updated) {
+        return NextResponse.json({ message: "المختبر غير موجود." }, { status: 404 });
+      }
 
-    await recordAudit({
-      action: "settings.update",
-      actor: session.username,
-      details: {
-        entity: "laboratory",
-        id,
-        name: updated.name,
-        message: `تعديل بيانات مختبر: ${updated.name} (معرّف ${id})`,
-      },
+      await insertAuditRow(client, {
+        action: "settings.update",
+        actor: session.username,
+        details: {
+          entity: "laboratory",
+          id,
+          name: updated.name,
+          message: `تعديل بيانات مختبر: ${updated.name} (معرّف ${id})`,
+        },
+      });
+
+      return privateLabJson(labDirectoryRow(updated, await labDirectoryProjection(current, client)));
     });
-
-    return NextResponse.json(updated);
   } catch (error) {
     console.error("Failed to update laboratory:", error);
     return NextResponse.json({ message: "تعذّر حفظ التعديلات." }, { status: 500 });
@@ -170,7 +177,7 @@ export async function DELETE(
 ) {
   const session = await requireSession();
   if (!session) return denied();
-  if (!isAdmin(session.role)) {
+  if (!labCatalogManageVisible(session)) {
     return NextResponse.json({ message: "إدارة المختبرات للمدير وحده." }, { status: 403 });
   }
 
@@ -181,32 +188,35 @@ export async function DELETE(
   }
 
   try {
-    const existing = await getLaboratory(id);
-    if (!existing) {
-      return NextResponse.json({ message: "المختبر غير موجود." }, { status: 404 });
-    }
+    return await withLabCatalogWrite(session, false, false, async client => {
+      await client.query("SELECT id FROM parties WHERE id = $1 AND kind = 'lab' FOR UPDATE", [id]);
+      const existing = await getLaboratory(id, client);
+      if (!existing) {
+        return NextResponse.json({ message: "المختبر غير موجود." }, { status: 404 });
+      }
 
-    const res = await deleteLaboratory(id);
-    await recordAudit({
-      action: "settings.update",
-      actor: session.username,
-      details: {
-        entity: "laboratory",
-        id,
-        action: res.reason === "deactivated" ? "deactivate" : "delete",
-        name: existing.name,
+      const res = await deleteLaboratory(id, client);
+      await insertAuditRow(client, {
+        action: "settings.update",
+        actor: session.username,
+        details: {
+          entity: "laboratory",
+          id,
+          action: res.reason === "deactivated" ? "deactivate" : "delete",
+          name: existing.name,
+          message: res.reason === "deactivated"
+            ? `تعطيل مختبر لوجود سجلات سابقة: ${existing.name} (معرّف ${id})`
+            : `حذف مختبر نهائيًا: ${existing.name} (معرّف ${id})`,
+        },
+      });
+
+      return NextResponse.json({
+        ok: true,
+        reason: res.reason,
         message: res.reason === "deactivated"
-          ? `تعطيل مختبر لوجود سجلات سابقة: ${existing.name} (معرّف ${id})`
-          : `حذف مختبر نهائيًا: ${existing.name} (معرّف ${id})`,
-      },
-    });
-
-    return NextResponse.json({
-      ok: true,
-      reason: res.reason,
-      message: res.reason === "deactivated"
-        ? "تم إلغاء تفعيل المختبر لاحتوائه على طلبات سابقة."
-        : "تم حذف المختبر بنجاح.",
+          ? "تم إلغاء تفعيل المختبر لاحتوائه على طلبات سابقة."
+          : "تم حذف المختبر بنجاح.",
+      });
     });
   } catch (error) {
     console.error("Failed to delete laboratory:", error);

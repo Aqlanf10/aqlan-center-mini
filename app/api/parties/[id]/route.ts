@@ -3,6 +3,8 @@ import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
 import { getParty, recordAudit, updateParty } from "@/lib/db";
 import { PARTY_AUDIT_FIELDS, auditChanges } from "@/lib/audit-diff";
+import { labCatalogManageVisible } from "@/lib/staff-access-lab";
+import { labAccessDenied, labDirectoryProjection, labPartyRow, privateLabJson } from "@/lib/lab-directory-access";
 import { isAdmin } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
 
@@ -62,6 +64,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
     const reason = typeof source.reason === "string" && source.reason.trim()
       ? source.reason.trim().slice(0, 300) : null;
     const before = await getParty(id);
+    if (before?.kind === "lab" && !labCatalogManageVisible(session)) return labAccessDenied();
     const updated = await updateParty(id, patch, {
       actor: session.username, actorRole: session.role, reason,
     });
@@ -80,6 +83,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
         actor: session.username, actorRole: session.role,
       });
     }
+    if (updated.kind === "lab") return privateLabJson(labPartyRow(updated, session, (await labDirectoryProjection(session)).currency));
     return NextResponse.json(updated);
   } catch {
     return NextResponse.json({ message: "تعذّر حفظ التعديل." }, { status: 500 });

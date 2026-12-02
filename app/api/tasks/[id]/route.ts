@@ -1,9 +1,11 @@
+import { HrTaskAuthorityError } from "@/lib/hr";
+import { taskAccess } from "@/lib/staff-access-tasks";
 import { CLINIC_TIME_ZONE } from "@/lib/db";
 import { parseTaskDeadline } from "@/lib/hr-task-time";
 import { NextResponse } from "next/server";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
-import { canUseTasks, getTaskForSession, isTaskPriority, updateTask, type UpdateTaskPatch } from "@/lib/hr";
+import { getTaskForSession, isTaskPriority, updateTask, type UpdateTaskPatch } from "@/lib/hr";
 import { requireSession } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
@@ -15,7 +17,7 @@ const denied = () =>
 export async function GET(_request: Request, context: { params: Promise<{ id: string }> }) {
   const session = await requireSession();
   if (!session) return denied();
-  if (!canUseTasks(session.role)) {
+  if (!taskAccess(session).view) {
     return NextResponse.json({ message: "المهام خارج صلاحيات دورك." }, { status: 403 });
   }
   const { id: rawId } = await context.params;
@@ -27,7 +29,8 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
     const detail = await getTaskForSession(session, id);
     if (!detail) return NextResponse.json({ message: "المهمة غير موجودة أو غير مرئية لك." }, { status: 404 });
     return NextResponse.json(detail);
-  } catch {
+  } catch (error) {
+    if (error instanceof HrTaskAuthorityError) return NextResponse.json({ message: error.message }, { status: error.status });
     return NextResponse.json({ message: "تعذّر تحميل المهمة." }, { status: 500 });
   }
 }
@@ -36,7 +39,7 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
 export async function PATCH(request: Request, context: { params: Promise<{ id: string }> }) {
   const session = await requireSession();
   if (!session) return denied();
-  if (!canUseTasks(session.role)) {
+  if (!taskAccess(session).view) {
     return NextResponse.json({ message: "المهام خارج صلاحيات دورك." }, { status: 403 });
   }
   const { id: rawId } = await context.params;

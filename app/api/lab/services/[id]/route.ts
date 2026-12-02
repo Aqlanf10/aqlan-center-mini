@@ -4,10 +4,11 @@ import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
 import {
   deleteLabService,
   getLabService,
-  recordAudit,
+  insertAuditRow,
   updateLabService,
 } from "@/lib/db";
-import { isAdmin } from "@/lib/roles";
+import { labBacklogVisible, labServiceDirectoryRow, labCatalogManageVisible, labDirectoryVisible } from "@/lib/staff-access-lab";
+import { labAccessDenied, privateLabJson, withLabCatalogWrite } from "@/lib/lab-directory-access";
 import { requireSession } from "@/lib/session";
 import type { LabServiceCategory, LabToothScope } from "@/lib/lab";
 
@@ -22,6 +23,7 @@ export async function GET(
 ) {
   const session = await requireSession();
   if (!session) return denied();
+  if (!labDirectoryVisible(session)) return labAccessDenied();
 
   const { id: rawId } = await params;
   const id = Number(rawId);
@@ -34,7 +36,7 @@ export async function GET(
     if (!service) {
       return NextResponse.json({ message: "خدمة المختبر غير موجودة." }, { status: 404 });
     }
-    return NextResponse.json({ service });
+    return privateLabJson({ service: labServiceDirectoryRow(service, labBacklogVisible(session)) });
   } catch (error) {
     console.error("Failed to get lab service:", error);
     return NextResponse.json({ message: "تعذّر جلب بيانات الخدمة." }, { status: 500 });
@@ -47,7 +49,7 @@ export async function PATCH(
 ) {
   const session = await requireSession();
   if (!session) return denied();
-  if (!isAdmin(session.role)) {
+  if (!labCatalogManageVisible(session, true)) {
     return NextResponse.json({ message: "تعديل دليل خدمات المختبر للمدير وحده." }, { status: 403 });
   }
 
@@ -126,28 +128,31 @@ export async function PATCH(
   }
 
   try {
-    const updated = await updateLabService(id, input);
-    if (!updated) {
-      return NextResponse.json({ message: "خدمة المختبر غير موجودة." }, { status: 404 });
-    }
+    return await withLabCatalogWrite(session, true, false, async (client, current) => {
+      await client.query("SELECT id FROM lab_services WHERE id = $1 FOR UPDATE", [id]);
+      const updated = await updateLabService(id, input, client);
+      if (!updated) {
+        return NextResponse.json({ message: "خدمة المختبر غير موجودة." }, { status: 404 });
+      }
 
-    await recordAudit({
-      actor: session.username,
-      actorRole: session.role,
-      action: "lab_service.update",
-      entity: "lab_service",
-      entityId: String(id),
-      entityLabel: updated.name,
-      details: {
-        id,
-        name: updated.name,
-        isActive: updated.isActive,
-        category: updated.category,
-        toothScope: updated.toothScope,
-      },
+      await insertAuditRow(client, {
+        actor: session.username,
+        actorRole: session.role,
+        action: "lab_service.update",
+        entity: "lab_service",
+        entityId: String(id),
+        entityLabel: updated.name,
+        details: {
+          id,
+          name: updated.name,
+          isActive: updated.isActive,
+          category: updated.category,
+          toothScope: updated.toothScope,
+        },
+      });
+
+      return privateLabJson({ service: labServiceDirectoryRow(updated, labBacklogVisible(current)) });
     });
-
-    return NextResponse.json({ service: updated });
   } catch (error: any) {
     console.error("Failed to update lab service:", error);
     if (error?.code === "23505" || error?.message?.includes("unique")) {
@@ -166,7 +171,7 @@ export async function DELETE(
 ) {
   const session = await requireSession();
   if (!session) return denied();
-  if (!isAdmin(session.role)) {
+  if (!labCatalogManageVisible(session, true)) {
     return NextResponse.json({ message: "حذف أو تعطيل خدمات المختبر للمدير وحده." }, { status: 403 });
   }
 
@@ -177,28 +182,32 @@ export async function DELETE(
   }
 
   try {
-    const service = await getLabService(id);
-    if (!service) {
-      return NextResponse.json({ message: "خدمة المختبر غير موجودة." }, { status: 404 });
-    }
+    return await withLabCatalogWrite(session, true, false, async client => {
+      await client.query("SELECT id FROM lab_services WHERE id = $1 FOR UPDATE", [id]);
+      const service = await getLabService(id, client);
+      if (!service) {
+        return NextResponse.json({ message: "خدمة المختبر غير موجودة." }, { status: 404 });
+      }
 
-    const result = await deleteLabService(id);
+      const result = await deleteLabService(id, client);
 
-    await recordAudit({
-      actor: session.username,
-      actorRole: session.role,
-      action: result.deactivated ? "lab_service.deactivate" : "lab_service.delete",
-      entity: "lab_service",
-      entityId: String(id),
-      entityLabel: service.name,
-      details: {
-        id,
-        name: service.name,
-        deactivated: result.deactivated,
-      },
+      await insertAuditRow(client, {
+        actor: session.username,
+        actorRole: session.role,
+        action: result.deactivated ? "lab_service.deactivate" : "lab_service.delete",
+        entity: "lab_service",
+        entityId: String(id),
+        entityLabel: service.name,
+        details: {
+          id,
+          name: service.name,
+          deactivated: result.deactivated,
+        },
+      });
+
+      return privateLabJson({ deleted: result.deleted, deactivated: result.deactivated, message: result.deactivated
+        ? "تم تعطيل الخدمة لوجود سجلات مرتبطة بها." : result.message });
     });
-
-    return NextResponse.json(result);
   } catch (error) {
     console.error("Failed to delete lab service:", error);
     return NextResponse.json({ message: "تعذّر حذف خدمة المختبر." }, { status: 500 });

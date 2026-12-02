@@ -460,9 +460,16 @@ export async function updateStaffAccess(
         delegatedAfter: delegable,
       },
     });
+    // JSONB's canonical key order forms the next token. Re-prove the independent
+    // authority after every potentially blocking application write, including audit.
+    const saved = await rowById(client, targetId);
+    const final = await verifiedBinding(client, true, actor.row);
+    if (!final.verified) refuseStaffAccess("owner-unverified");
+    if (final.binding.id !== actor.ownerId || final.binding.generation !== actor.binding.generation ||
+        final.binding.config?.clinic !== actor.binding.config?.clinic ||
+        final.binding.config?.environment !== actor.binding.config?.environment) refuseStaffAccess("stale-revision");
     if (!validSession(session, actor.row)) refuseStaffAccess("session-expired");
-    // Re-read JSONB's canonical key order for the next edit token.
-    return targetView(actor, await rowById(client, targetId));
+    return targetView(actor, saved);
   });
 }
 

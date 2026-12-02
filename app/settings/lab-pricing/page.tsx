@@ -1,11 +1,15 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useSession } from "@/components/SessionProvider";
+import { labDirectoryVisible, labPriceEditVisible, legacyLabOrderCost } from "@/lib/staff-access-lab";
+import { staffActionVisible } from "@/lib/staff-access-types";
+import { LabPriceEntry } from "@/components/LabPriceEntry";
 import Link from "next/link";
 import { PageHeader } from "@/components/PageHeader";
 import { Icon } from "@/components/Icon";
 import { LabPricingReportModal } from "@/components/LabPricingReportModal";
-import { type Currency, CURRENCIES, CURRENCY_LABEL, CURRENCY_SHORT, formatAmount, parseAmount, toInputAmount } from "@/lib/money";
+import { type Currency, isCurrency, CURRENCIES, CURRENCY_LABEL, CURRENCY_SHORT, formatAmount, parseAmount, toInputAmount } from "@/lib/money";
 import {
   type LabPricingRule,
   type LabService,
@@ -26,6 +30,17 @@ interface Laboratory {
 }
 
 export default function LabPricingPage() {
+  const session = useSession();
+  if (!session) return null;
+  const legacy = legacyLabOrderCost(session.role, session.permissions);
+  const canView = staffActionVisible(session, "finance.lab-price-list.view", legacy);
+  const canEdit = labPriceEditVisible(session);
+  if (legacy && canView && labDirectoryVisible(session)) return <LabPricingTable key={session.username} canEdit={canEdit} />;
+  return <>{canEdit && <LabPriceEntry />}{canView && <Link className="block p-4" href="/staff/finance">عرض قائمة أسعار تكلفة المختبر</Link>}
+    {!canView && !canEdit && <p className="p-4">لا تملك صلاحية أسعار المختبر.</p>}</>;
+}
+
+function LabPricingTable({canEdit}: { canEdit: boolean }) {
   const [rules, setRules] = useState<LabPricingRule[]>([]);
   const [services, setServices] = useState<LabService[]>([]);
   const [laboratories, setLaboratories] = useState<Laboratory[]>([]);
@@ -125,17 +140,21 @@ export default function LabPricingPage() {
       setLaboratories(fetchedLabs);
 
       // Check if URL has ?new=1 or ?create=1 to automatically open modal
-      if (typeof window !== "undefined") {
+      if (canEdit && typeof window !== "undefined") {
         const params = new URLSearchParams(window.location.search);
         if (params.get("new") === "1" || params.get("create") === "1" || params.get("action") === "new") {
           const defaultLabId = params.get("labId") ? Number(params.get("labId")) : undefined;
           const defaultServiceId = params.get("serviceId") ? Number(params.get("serviceId")) : undefined;
           const targetLab = defaultLabId ? fetchedLabs.find((l: Laboratory) => l.id === defaultLabId) : fetchedLabs[0];
+          if (!targetLab || !isCurrency(targetLab.currency)) {
+            setError("اختر مختبراً بعملة معتمدة قبل إضافة سعر.");
+            return;
+          }
           setFormData({
             partyId: defaultLabId ? String(defaultLabId) : targetLab ? String(targetLab.id) : "",
             labServiceId: defaultServiceId ? String(defaultServiceId) : fetchedServices[0] ? String(fetchedServices[0].id) : "",
             cost: "",
-            costCurrency: targetLab ? targetLab.currency : "YER",
+            costCurrency: targetLab.currency,
             effectiveFrom: clinicDateString(new Date(), CLINIC_ZONE_FALLBACK),
             effectiveTo: "",
             note: "",
@@ -149,7 +168,7 @@ export default function LabPricingPage() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [canEdit]);
 
   useEffect(() => {
     void loadData();
@@ -226,11 +245,15 @@ export default function LabPricingPage() {
   // Handle open create modal
   const openCreateModal = (defaultLabId?: number, defaultServiceId?: number) => {
     const targetLab = defaultLabId ? laboratories.find((l) => l.id === defaultLabId) : laboratories[0];
+    if (!targetLab || !isCurrency(targetLab.currency)) {
+      setError("اختر مختبراً بعملة معتمدة قبل إضافة سعر.");
+      return;
+    }
     setFormData({
       partyId: defaultLabId ? String(defaultLabId) : targetLab ? String(targetLab.id) : "",
       labServiceId: defaultServiceId ? String(defaultServiceId) : services[0] ? String(services[0].id) : "",
       cost: "",
-      costCurrency: targetLab ? targetLab.currency : "YER",
+      costCurrency: targetLab.currency,
       effectiveFrom: today,
       effectiveTo: "",
       note: "",
@@ -499,13 +522,13 @@ export default function LabPricingPage() {
               <span>طباعة قائمة الأسعار السارية (A4)</span>
             </button>
 
-            <button
+            {canEdit && <button
               onClick={() => openCreateModal()}
               className="flex items-center gap-2 rounded-xl bg-brand-blue px-4 py-2.5 text-xs font-black text-white shadow-md transition hover:bg-brand-blue/90"
             >
               <span>+</span>
               <span>إضافة سعر خدمة جديد</span>
-            </button>
+            </button>}
           </div>
         </div>
       </section>
@@ -624,12 +647,12 @@ export default function LabPricingPage() {
               : "جرب تغيير خيارات التصفية أو مسح عبارة البحث للعثور على الأسعار المطلوبة."}
           </p>
           <div className="mt-4 flex justify-center gap-3">
-            <button
+            {canEdit && <button
               onClick={() => openCreateModal()}
               className="rounded-xl bg-brand-blue px-4 py-2 text-xs font-black text-white shadow-xs hover:bg-brand-blue/90"
             >
               + إضافة أول قاعدة تسعير
-            </button>
+            </button>}
           </div>
         </div>
       ) : viewGrouping === "by_lab" ? (
@@ -669,13 +692,13 @@ export default function LabPricingPage() {
                     <span>طباعة الأسعار (A4)</span>
                   </button>
 
-                  <button
+                  {canEdit && <button
                     onClick={() => openCreateModal(lab.id)}
                     className="flex items-center gap-1 rounded-lg border border-brand-blue/30 bg-white px-3 py-1.5 text-xs font-bold text-brand-blue shadow-2xs hover:bg-brand-blue/5"
                   >
                     <span>+</span>
                     <span>إضافة سعر لهذا المعمل</span>
-                  </button>
+                  </button>}
                 </div>
               </div>
 
@@ -787,13 +810,13 @@ export default function LabPricingPage() {
                           {/* Actions */}
                           <td className="px-4 py-3 text-center">
                             <div className="flex items-center justify-center gap-1.5">
-                              <button
+                              {canEdit && <button
                                 onClick={() => openNewRateVersion(rule)}
                                 title="تحديث السعر وتسجيل تاريخ تفعيل جديد"
                                 className="rounded-lg bg-emerald-50 px-2 py-1 text-[11px] font-bold text-emerald-700 hover:bg-emerald-100 transition"
                               >
                                 ⚡ تحديث السعر
-                              </button>
+                              </button>}
 
                               <button
                                 onClick={() =>
@@ -810,21 +833,21 @@ export default function LabPricingPage() {
                                 📜 السجل
                               </button>
 
-                              <button
+                              {canEdit && <button
                                 onClick={() => openEditModal(rule)}
                                 title="تعديل بيانات السعر"
                                 className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-navy-900 transition"
                               >
                                 ✏️
-                              </button>
+                              </button>}
 
-                              <button
+                              {canEdit && <button
                                 onClick={() => setDeleteConfirmRule(rule)}
                                 title="حذف قاعدة التسعير"
                                 className="rounded-lg p-1 text-slate-400 hover:bg-red-50 hover:text-red-700 transition"
                               >
                                 🗑️
-                              </button>
+                              </button>}
                             </div>
                           </td>
                         </tr>
@@ -910,18 +933,18 @@ export default function LabPricingPage() {
                       </td>
                       <td className="px-4 py-3 text-center">
                         <div className="flex items-center justify-center gap-1.5">
-                          <button
+                          {canEdit && <button
                             onClick={() => openNewRateVersion(rule)}
                             className="rounded-lg bg-emerald-50 px-2 py-1 text-[11px] font-bold text-emerald-700 hover:bg-emerald-100"
                           >
                             تحديث السعر
-                          </button>
-                          <button
+                          </button>}
+                          {canEdit && <button
                             onClick={() => openEditModal(rule)}
                             className="rounded p-1 text-slate-400 hover:text-navy-900"
                           >
                             ✏️
-                          </button>
+                          </button>}
                         </div>
                       </td>
                     </tr>
@@ -934,7 +957,7 @@ export default function LabPricingPage() {
       )}
 
       {/* Modal: Create Pricing Rule */}
-      {isCreateModalOpen && (() => {
+      {canEdit && isCreateModalOpen && (() => {
         const selectedSvc = services.find((s) => String(s.id) === formData.labServiceId);
         const selectedLab = laboratories.find((l) => String(l.id) === formData.partyId);
         const costNum = Number(formData.cost);
@@ -1265,7 +1288,7 @@ export default function LabPricingPage() {
       })()}
 
       {/* Modal: New Price Rate Version (تحديث السعر مع تفعيل تاريخ جديد) */}
-      {isNewVersionModalOpen && editingRule && (
+      {canEdit && isNewVersionModalOpen && editingRule && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-navy-950/60 backdrop-blur-xs p-4">
           <div className="w-full max-w-lg rounded-2xl bg-white p-5 shadow-2xl">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
@@ -1375,7 +1398,7 @@ export default function LabPricingPage() {
       )}
 
       {/* Modal: Edit Existing Rule */}
-      {isUpdateModalOpen && editingRule && (
+      {canEdit && isUpdateModalOpen && editingRule && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-navy-950/60 backdrop-blur-xs p-4">
           <div className="w-full max-w-lg rounded-2xl bg-white p-5 shadow-2xl">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
@@ -1563,7 +1586,7 @@ export default function LabPricingPage() {
       )}
 
       {/* Modal: Delete Confirmation */}
-      {deleteConfirmRule && (
+      {canEdit && deleteConfirmRule && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-navy-950/60 backdrop-blur-xs p-4">
           <div className="w-full max-w-sm rounded-2xl bg-white p-5 shadow-2xl">
             <h3 className="text-sm font-black text-navy-950">تأكيد حذف قاعدة التسعير</h3>

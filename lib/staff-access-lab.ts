@@ -1,6 +1,6 @@
 import { staffActionVisible, type StaffAccessAction, type StaffAccessOverrides } from "./staff-access-types";
 import type { DoctorPermissions } from "./doctor-permissions";
-import type { LabOrder } from "./lab";
+import type { LabOrder, LabService } from "./lab";
 
 export const labOperationsRole = (role: string | null | undefined) =>
   role === "admin" || role === "reception" || role === "doctor";
@@ -21,7 +21,7 @@ export function labBoardCostVisible(session: { role: string; staffAccessOverride
   return legacyLabOrderCost(session.role, permissions) && staffActionVisible(session, labOrderGrants.cost, true);
 }
 
-export const labStaffActions: readonly StaffAccessAction[] = [
+const labOrderActions: readonly StaffAccessAction[] = [
   {
     key: labOrderGrants.cost,
     label: "عرض تكلفة أمر مختبر محدد",
@@ -59,6 +59,64 @@ export const labStaffActions: readonly StaffAccessAction[] = [
   allowDelegation: false,
   eligibleRoles: action.key === labOrderGrants.cost ? undefined : ["admin", "doctor", "reception", "assistant"],
 }));
+
+export const labDirectoryGrants = {
+  read: "lab.directory.view",
+  manage: "lab.directory.manage",
+  services: "lab.services.manage",
+  accounting: "finance.lab-directory-accounts.view",
+  backlog: "lab.backlog.view",
+  prices: "finance.lab-prices.edit",
+} as const;
+
+type DirectorySession = { role: string; staffAccessOverrides?: StaffAccessOverrides; financeAccess?: { viewSuppliers?: boolean } };
+
+export function labDirectoryVisible(session: DirectorySession) {
+  return labOperationsRole(session.role) && staffActionVisible(session, labDirectoryGrants.read, true);
+}
+
+export function labCatalogManageVisible(session: DirectorySession, services = false) {
+  return session.role === "admin" && labDirectoryVisible(session)
+    && staffActionVisible(session, services ? labDirectoryGrants.services : labDirectoryGrants.manage, true);
+}
+
+export function labAccountingVisible(session: DirectorySession) {
+  const legacy = session.role === "admin" || (session.role === "accountant" && session.financeAccess?.viewSuppliers !== false);
+  return staffActionVisible(session, labDirectoryGrants.accounting, legacy);
+}
+
+export function labPriceEditVisible(session: DirectorySession) {
+  return labOperationsRole(session.role) && staffActionVisible(session, labDirectoryGrants.prices, session.role === "admin");
+}
+
+export function labBacklogVisible(session: DirectorySession) {
+  return session.role === "admin" && staffActionVisible(session, labDirectoryGrants.backlog, true);
+}
+
+export function labServiceDirectoryRow(service: LabService, counts: boolean) {
+  const { id, name, code, category, toothScope, requiresShade, defaultDays, description, isActive, sortOrder, createdAt } = service;
+  return { id, name, code, category, toothScope, requiresShade, defaultDays, description, isActive, sortOrder, createdAt,
+    ...(counts && { activeOrdersCount: service.activeOrdersCount, totalOrdersCount: service.totalOrdersCount }) };
+}
+
+const directoryRoles = ["admin", "reception", "doctor"];
+const onlyAdmin = (role: string) => role === "admin";
+export const labStaffActions: readonly StaffAccessAction[] = [
+  ...labOrderActions,
+  { key: labDirectoryGrants.read, label: "عرض دليل المختبرات والخدمات", scope: "أسماء المختبرات واتصالاتها وخدماتها دون الحسابات والتكاليف", page: "/lab",
+    module: "المختبر", eligibleRoles: directoryRoles, allowDelegation: false, legacy: labOperationsRole },
+  { key: labDirectoryGrants.manage, label: "تعديل دليل المختبرات", scope: "إدارة بيانات المختبر والتفعيل من الإعدادات، والحقول المحاسبية تحتاج صلاحيتها المستقلة", page: "/settings/laboratories",
+    module: "المختبر", eligibleRoles: ["admin"], dependencies: [labDirectoryGrants.read], allowDelegation: false, legacy: onlyAdmin },
+  { key: labDirectoryGrants.services, label: "تعديل دليل خدمات المختبر", scope: "إضافة الخدمات وتحديثها وتعطيلها واستعادة الدليل الافتراضي", page: "/settings/lab-services",
+    module: "المختبر", eligibleRoles: ["admin"], dependencies: [labDirectoryGrants.read], allowDelegation: false, legacy: onlyAdmin },
+  { key: labDirectoryGrants.accounting, label: "عرض إعدادات حسابات المختبر", scope: "عملة المختبر وربط حساب المصروف والذمم والترحيل الآلي، دون مبالغ أو صلاحية دفع", page: "/lab",
+    module: "المالية", eligibleRoles: [...directoryRoles, "accountant"], allowDelegation: false,
+    legacy: (role, permissions) => onlyAdmin(role) || (role === "accountant" && permissions?.financeAccess?.viewSuppliers !== false) },
+  { key: labDirectoryGrants.prices, label: "تعديل قواعد أسعار المختبر", scope: "كتابة قاعدة سعر للخدمة بالعملة المحددة، وقراءتها تحتاج صلاحية عرض الأسعار", page: "/settings/lab-pricing",
+    module: "المختبر", eligibleRoles: directoryRoles, allowDelegation: false, legacy: onlyAdmin },
+  { key: labDirectoryGrants.backlog, label: "عرض متابعة المختبر الشاملة", scope: "الأعمال المفتوحة لجميع المرضى وإحصاءات الطلبات وإخفاء المهام الخاصة بالآخرين", page: "/executive",
+    module: "المختبر", eligibleRoles: ["admin"], allowDelegation: false, legacy: onlyAdmin },
+];
 
 export const labPrintGrant = "lab.dispatch.print";
 export const labPrintAction: StaffAccessAction = {

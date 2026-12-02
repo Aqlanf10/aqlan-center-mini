@@ -676,6 +676,7 @@ describe("(HR-2) tasks — privacy, assignment, change log", () => {
       const forDoctor = await getTaskForSession(otherDoctor, assignedToOther.id);
       expect(forDoctor).not.toBeNull();
       expect(forDoctor!.links[0].readable).toBe(false);
+      expect(forDoctor!.links[0].linkId).toBeNull();
       expect(forDoctor!.links[0].label).toBe("");
       // **وسجل الأحداث نفسه بلا اسم المريض** (مراجعة دوت №3): حدث الربط
       // الذي كتبه المدير بقيمه يُعاد للطبيب دون الوسم المحجوب عنه.

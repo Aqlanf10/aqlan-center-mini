@@ -112,3 +112,42 @@ it("denies a reviewed cancellation queued behind an uncommitted grant revocation
   expect((await db.query("SELECT status FROM invoices WHERE id=$1", [target])).rows).toEqual([{ status: "open" }]);
   expect((await db.query("SELECT id FROM audit_log WHERE action='invoice.cancel' AND entity_id=$1", [String(target)])).rowCount).toBe(0);
 });
+
+it("waits for a manual journal posting before cancelling and preserves the posted journal and invoice", async () => {
+  const db = getPool();
+  const actor = await seedFinanceActor(db, "synthetic-cancel-journal");
+  await db.query("UPDATE users SET permissions=$1 WHERE id=$2",
+    [JSON.stringify({ canCancelMistakenInvoices: true }), actor.userId]);
+  const account = await patient();
+  const target = await invoice(account, 50);
+  const alreadyPaid = await invoice(account, 30);
+  await db.query("UPDATE invoices SET status='paid' WHERE id=$1", [alreadyPaid]);
+  const { invoiceNumber } = await reviewInvoiceCancellation(target, actor);
+  const writer = await db.connect();
+  try {
+    await writer.query("BEGIN");
+    const { rows: [backend] } = await writer.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
+    const { rows: [journal] } = await writer.query<{ id: number }>(
+      "INSERT INTO journal_manual(entry_date,description,created_by) VALUES(current_date,$1,'synthetic') RETURNING id",
+      [`Synthetic posting for ${invoiceNumber}`]);
+    await writer.query(`INSERT INTO journal_manual_lines(entry_id,account_code,currency,amount_minor,side)
+      VALUES($1,'1100','YER',50,'debit'),($1,'4100','YER',50,'credit')`, [journal.id]);
+    expect(await reviewInvoiceCancellation(target, actor)).toMatchObject({ canCancel: true });
+    await expect(cancelMistakenInvoice(alreadyPaid, "Synthetic paid refusal", actor)).rejects.toMatchObject({ status: 409 });
+    const pending = cancelMistakenInvoice(target, "Synthetic journal race", actor)
+      .then(() => null, error => error);
+    await expect.poll(async () => (await db.query<{ blocked: boolean }>(
+      `SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
+        AND query LIKE 'LOCK TABLE journal_manual%' AND $1=ANY(pg_blocking_pids(pid))) AS blocked`,
+      [backend.pid])).rows[0].blocked, { timeout: 5_000 }).toBe(true);
+    await writer.query("COMMIT");
+    expect(await pending).toMatchObject({ status: 409, review: { canCancel: false, links: { accounting: true } } });
+    expect((await db.query("SELECT amount_minor::int,side FROM journal_manual_lines WHERE entry_id=$1 ORDER BY id", [journal.id])).rows)
+      .toEqual([{ amount_minor: 50, side: "debit" }, { amount_minor: 50, side: "credit" }]);
+  } finally {
+    await writer.query("ROLLBACK");
+    writer.release();
+  }
+  expect((await db.query("SELECT status FROM invoices WHERE id=$1", [target])).rows).toEqual([{ status: "open" }]);
+  expect((await db.query("SELECT id FROM audit_log WHERE action='invoice.cancel' AND entity_id=$1", [String(target)])).rowCount).toBe(0);
+});

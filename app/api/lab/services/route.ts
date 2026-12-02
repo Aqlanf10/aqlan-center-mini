@@ -4,10 +4,11 @@ import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
 import {
   createLabService,
   listLabServices,
-  recordAudit,
+  insertAuditRow,
   seedLabServicesCatalog,
 } from "@/lib/db";
-import { isAdmin } from "@/lib/roles";
+import { labBacklogVisible, labServiceDirectoryRow, labCatalogManageVisible, labDirectoryVisible } from "@/lib/staff-access-lab";
+import { labAccessDenied, privateLabJson, withLabCatalogWrite } from "@/lib/lab-directory-access";
 import { requireSession } from "@/lib/session";
 import type { LabServiceCategory, LabToothScope } from "@/lib/lab";
 
@@ -19,13 +20,14 @@ const denied = () =>
 export async function GET(request: Request) {
   const session = await requireSession();
   if (!session) return denied();
+  if (!labDirectoryVisible(session)) return labAccessDenied();
 
   const { searchParams } = new URL(request.url);
   const includeInactive = searchParams.get("all") === "1" || searchParams.get("includeInactive") === "true";
 
   try {
     const services = await listLabServices(includeInactive);
-    return NextResponse.json({ services });
+    return privateLabJson({ services: services.map(service => labServiceDirectoryRow(service, labBacklogVisible(session))), canManage: labCatalogManageVisible(session, true) });
   } catch (error) {
     console.error("Failed to list lab services:", error);
     return NextResponse.json({ message: "تعذّر تحميل دليل خدمات المختبر." }, { status: 500 });
@@ -35,7 +37,7 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   const session = await requireSession();
   if (!session) return denied();
-  if (!isAdmin(session.role)) {
+  if (!labCatalogManageVisible(session, true)) {
     return NextResponse.json({ message: "إدارة دليل خدمات المختبر للمدير وحده." }, { status: 403 });
   }
 
@@ -50,18 +52,20 @@ export async function POST(request: Request) {
   // معالجة طلب البذر / إعادة تعيين الدليل الافتراضي
   if (source.action === "seed_defaults") {
     try {
-      const result = await seedLabServicesCatalog();
-      await recordAudit({
-        actor: session.username,
-        actorRole: session.role,
-        action: "lab_services.seed",
-        entityLabel: `تحديث وبذر دليل خدمات المختبر القياسي (${result.count} خدمة)`,
-        details: { count: result.count },
-      });
-      const services = await listLabServices(true);
-      return NextResponse.json({
-        message: `تم تحديث وبذر دليل خدمات المختبر بنجاح (${result.count} خدمة).`,
-        services,
+      return await withLabCatalogWrite(session, true, false, async (client, current) => {
+        const result = await seedLabServicesCatalog(client);
+        await insertAuditRow(client, {
+          actor: session.username,
+          actorRole: session.role,
+          action: "lab_services.seed",
+          entityLabel: `تحديث وبذر دليل خدمات المختبر القياسي (${result.count} خدمة)`,
+          details: { count: result.count },
+        });
+        const services = await listLabServices(true, client);
+        return privateLabJson({
+          message: `تم تحديث وبذر دليل خدمات المختبر بنجاح (${result.count} خدمة).`,
+          services: services.map(service => labServiceDirectoryRow(service, labBacklogVisible(current))),
+        });
       });
     } catch (error) {
       console.error("Failed to seed lab services:", error);
@@ -106,35 +110,37 @@ export async function POST(request: Request) {
   const isActive = source.isActive !== false;
 
   try {
-    const created = await createLabService({
-      name,
-      code,
-      category,
-      toothScope,
-      requiresShade,
-      defaultDays,
-      description,
-      sortOrder,
-      isActive,
-    });
+    return await withLabCatalogWrite(session, true, false, async (client, current) => {
+      const created = await createLabService({
+        name,
+        code,
+        category,
+        toothScope,
+        requiresShade,
+        defaultDays,
+        description,
+        sortOrder,
+        isActive,
+      }, client);
 
-    await recordAudit({
-      actor: session.username,
-      actorRole: session.role,
-      action: "lab_service.create",
-      entity: "lab_service",
-      entityId: String(created.id),
-      entityLabel: created.name,
-      details: {
-        id: created.id,
-        name: created.name,
-        code: created.code,
-        category: created.category,
-        toothScope: created.toothScope,
-      },
-    });
+      await insertAuditRow(client, {
+        actor: session.username,
+        actorRole: session.role,
+        action: "lab_service.create",
+        entity: "lab_service",
+        entityId: String(created.id),
+        entityLabel: created.name,
+        details: {
+          id: created.id,
+          name: created.name,
+          code: created.code,
+          category: created.category,
+          toothScope: created.toothScope,
+        },
+      });
 
-    return NextResponse.json({ service: created }, { status: 201 });
+      return privateLabJson({ service: labServiceDirectoryRow(created, labBacklogVisible(current)) }, 201);
+    });
   } catch (error: any) {
     console.error("Failed to create lab service:", error);
     if (error?.code === "23505" || error?.message?.includes("unique")) {

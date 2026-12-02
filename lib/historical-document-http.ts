@@ -1,9 +1,11 @@
+import {historyAccessError} from "./staff-history-access";
 import {NextResponse} from "next/server";
 import {bodyErrorResponse} from "./http-body";
 import {DebtRepaymentError} from "./debt-installments-db";
 import {LegacyTreatmentWriteError} from "./legacy-treatment-db";
 import {LEGACY_TREATMENT_MESSAGE} from "./legacy-treatment";
 export function historicalDocumentError(error:unknown){
+  const denied=historyAccessError(error);if(denied)return denied;
   const bounded=bodyErrorResponse(error);if(bounded)return bounded;
   if(error instanceof LegacyTreatmentWriteError)return NextResponse.json({message:LEGACY_TREATMENT_MESSAGE[error.reason],code:"conflict"},{status:409});
   if(error instanceof DebtRepaymentError)return NextResponse.json({message:error.message,code:error.code},{status:error.code==="unauthorized"?403:error.code==="missing"?404:error.code==="invalid"?400:409});

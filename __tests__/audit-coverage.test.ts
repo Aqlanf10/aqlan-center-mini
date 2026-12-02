@@ -28,8 +28,6 @@ import { POST as retiredPlanPOST } from "../app/api/plans/route";
 
 const ROOT = process.cwd();
 const FUNCTION_START = /^(?:export\s+)?(?:async\s+)?function\s+([A-Za-z0-9_]+)\s*[<(]|^(?:export\s+)?const\s+([A-Za-z0-9_]+)\s*=\s*(?:async\s*)?\(/gm;
-/** استدعاء: `name(` أو `name<T>(` (الأنواع العامة، على سطرٍ واحد — فلا يبتلع نوعٌ عامٌّ ما بعده). */
-const CALL = /\b([A-Za-z_][A-Za-z0-9_]*)\s*(?:<[^()\n;]*?>)?\s*\(/g;
 const WRITES_AUDIT = /recordAudit\(|insertAuditRow\(|INSERT INTO audit_log|auditVisitStep\(|saveSettingsAudited\(/;
 const MUTATING = ["POST", "PUT", "PATCH", "DELETE"] as const;
 
@@ -55,43 +53,52 @@ function splitFunctions(source: string): Map<string, string> {
   return bodies;
 }
 
-function callsIn(body: string): Set<string> {
-  // recordExpense has a read-only quote branch that returns before its audit/write
-  // path. Do not count that edge as proof of auditing. Only a literal, unambiguous
-  // quoteOnly:true qualifies; dynamic options remain conservatively audited.
+function callsIn(body: string, namespaces: ReadonlySet<string> = new Set()): Set<string> {
   const source = ts.createSourceFile("audit-scan.ts", body, ts.ScriptTarget.Latest, true);
-  const quoteCalls = new Set<number>();
+  const calls = new Set<string>();
   function visit(node: ts.Node) {
-    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)
-      && node.expression.text === "recordExpense" && node.arguments.length === 1) {
-      const options = node.arguments[0];
-      if (ts.isObjectLiteralExpression(options) && options.properties.every(property =>
-        ts.isPropertyAssignment(property)
-        && (ts.isIdentifier(property.name) || ts.isStringLiteral(property.name)))) {
-        const flags = options.properties.filter(property => ts.isPropertyAssignment(property)
-          && (ts.isIdentifier(property.name) || ts.isStringLiteral(property.name))
-          && property.name.text === "quoteOnly");
-        if (flags.length === 1 && ts.isPropertyAssignment(flags[0])
-          && flags[0].initializer.kind === ts.SyntaxKind.TrueKeyword) {
-          quoteCalls.add(node.expression.getStart(source));
-        }
-      }
+    if (ts.isCallExpression(node)) {
+      const callee = node.expression;
+      const name = ts.isIdentifier(callee) ? callee.text
+        : ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) && namespaces.has(callee.expression.text)
+          ? callee.name.text : undefined;
+      if (name && !(name === "recordExpense" && isLiteralExpenseQuote(node))) calls.add(name);
     }
     ts.forEachChild(node, visit);
   }
   visit(source);
-  return new Set([...body.matchAll(CALL)]
-    .filter(match => !quoteCalls.has(match.index!)).map(match => match[1]));
+  return calls;
+}
+
+function isLiteralExpenseQuote(call: ts.CallExpression) {
+  if (call.arguments.length !== 1 || !ts.isObjectLiteralExpression(call.arguments[0])) return false;
+  const properties = call.arguments[0].properties;
+  if (!properties.every(property => ts.isPropertyAssignment(property)
+    && (ts.isIdentifier(property.name) || ts.isStringLiteral(property.name)))) return false;
+  const flags = properties.filter(property => ts.isPropertyAssignment(property)
+    && (ts.isIdentifier(property.name) || ts.isStringLiteral(property.name)) && property.name.text === "quoteOnly");
+  return flags.length === 1 && ts.isPropertyAssignment(flags[0]) && flags[0].initializer.kind === ts.SyntaxKind.TrueKeyword;
+}
+
+function importedNamespaces(source: string) {
+  const matches = source.matchAll(/import\s+\*\s+as\s+(\w+)\s+from\s+["'][.@][^"']+["']/g);
+  return new Set([...matches].map(match => match[1]));
 }
 
 /** دوال lib التي تكتب سطر تدقيق — مباشرةً أو عبر دالةٍ تكتبه (نقطة ثابتة). */
 function auditingLibFunctions(): Set<string> {
-  const bodies = new Map<string, string>();
+  const calls = new Map<string, Set<string>>();
+  const audited = new Set<string>();
   for (const file of walk(join(ROOT, "lib"), (name) => name.endsWith(".ts"))) {
-    for (const [name, body] of splitFunctions(readFileSync(file, "utf8"))) bodies.set(name, (bodies.get(name) ?? "") + body);
+    const source = readFileSync(file, "utf8");
+    const namespaces = importedNamespaces(source);
+    for (const [name, body] of splitFunctions(source)) {
+      if (WRITES_AUDIT.test(body)) audited.add(name);
+      const edges = calls.get(name) ?? new Set<string>();
+      for (const callee of callsIn(body, namespaces)) edges.add(callee);
+      calls.set(name, edges);
+    }
   }
-  const audited = new Set([...bodies].filter(([, body]) => WRITES_AUDIT.test(body)).map(([name]) => name));
-  const calls = new Map([...bodies].map(([name, body]) => [name, callsIn(body)]));
   let changed = true;
   while (changed) {
     changed = false;
@@ -105,7 +112,7 @@ function auditingLibFunctions(): Set<string> {
   return audited;
 }
 
-function handlerAudits(local: Map<string, string>, handler: string, audited: Set<string>): boolean {
+function handlerAudits(local: Map<string, string>, handler: string, audited: Set<string>, namespaces: ReadonlySet<string>): boolean {
   const seen = new Set<string>();
   const stack = [handler];
   while (stack.length > 0) {
@@ -114,7 +121,7 @@ function handlerAudits(local: Map<string, string>, handler: string, audited: Set
     seen.add(name);
     const body = local.get(name) ?? "";
     if (WRITES_AUDIT.test(body)) return true;
-    for (const callee of callsIn(body)) {
+    for (const callee of callsIn(body, namespaces)) {
       if (local.has(callee)) stack.push(callee);
       else if (audited.has(callee)) return true;
     }
@@ -137,10 +144,12 @@ const REFUSAL_ONLY = {
 const audited = auditingLibFunctions();
 const handlers = walk(join(ROOT, "app", "api"), (name) => name === "route.ts").flatMap((file) => {
   const route = `/${relative(join(ROOT, "app"), file).replace(/\\/g, "/").replace(/\/route\.ts$/, "")}`;
-  const local = splitFunctions(readFileSync(file, "utf8"));
+  const source = readFileSync(file, "utf8");
+  const local = splitFunctions(source);
+  const namespaces = importedNamespaces(source);
   return MUTATING.filter((method) => local.has(method)).map((method) => ({
     key: `${method} ${route}`,
-    audits: handlerAudits(local, method, audited),
+    audits: handlerAudits(local, method, audited, namespaces),
     sha256: createHash("sha256").update(local.get(method)!).digest("hex"),
   }));
 });
@@ -152,6 +161,19 @@ describe("TD-06: تغطية التدقيق لكل فعل كتابة", () => {
     expect(handlers.find(handler => handler.key === "POST /api/expenses/quote")?.audits).toBe(false);
     expect(AUDIT_EXEMPT).toHaveProperty("POST /api/expenses/quote");
     expect(AUDIT_EXEMPT).not.toHaveProperty("POST /api/expenses");
+  });
+
+  it("does not credit built-in object or HMAC methods as local create/update audit writers", () => {
+    const body = 'Object.create(null); crypto.createHmac("sha256", key).update(data); writer.create(data); writer.update(data)';
+    expect(callsIn(body)).toEqual(new Set());
+    expect(callsIn(body, importedNamespaces('import * as writer from "./lab-price-command"'))).toEqual(new Set(["create", "update"]));
+    expect(callsIn('// update();\nconst text = "create()";')).toEqual(new Set());
+  });
+
+  it("distinguishes the historical document preview from the audited document issue", () => {
+    const route = "POST /api/patients/[id]/historical-documents";
+    expect(handlers.find(handler => handler.key === route)?.audits).toBe(true);
+    expect(handlers.find(handler => handler.key === route + "/preview")?.audits).toBe(false);
   });
 
   it("only omits an unambiguous literal quote call, not writes or uncertain options", () => {
