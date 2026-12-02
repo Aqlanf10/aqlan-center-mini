@@ -127,6 +127,21 @@ describe("sanitizeProviderDetail — وحدة التعقيم", () => {
 });
 
 describe("aiChat — فشل المزود لا يسرّب أي تفصيلة خام", () => {
+  it.each(["http", "transport"])("suppresses the exact opaque credential echoed by a legacy provider (%s)", async mode => {
+    const opaque = "synthetic-opaque-value-987654";
+    const fetchImpl = (async () => {
+      if (mode === "transport") throw new Error("rejected " + opaque);
+      return json({ error: { message: "rejected " + opaque } }, 401);
+    }) as typeof fetch;
+    const result = await aiChat(
+      { messages: [{ role: "user", content: "فحص" }], fetchImpl },
+      settingsRow({ apiKeyEnc: encryptSecret(opaque) }),
+    );
+    expect(result.ok).toBe(false);
+    expect(result.error).not.toContain(opaque);
+    expect(result.error).toContain(mode === "http" ? "بيانات الاعتماد" : "تعذّر الوصول");
+  });
+
   it("500 مع payload.error.message يحمل رابط قاعدة ⇒ لا DATABASE_URL ولا postgres:// في الخطأ", async () => {
     const fetchImpl = (async () =>
       json({ error: { message: "upstream failure DATABASE_URL=postgres://ci:ci@10.0.0.5/db" } }, 500)) as typeof fetch;
