@@ -156,6 +156,7 @@ function operationPolicy(name: string, payload: unknown, role: string, managemen
 async function lockInventoryCommand(client: DbClient, actor: InventoryActor, key: string, name: string, payload: unknown, management: boolean) {
   const policy = operationPolicy(name, payload, actor.role, management);
   await client.query("SELECT pg_advisory_xact_lock_shared(hashtextextended($1,0))", [PURCHASE_RESET_FENCE]);
+  await (await import("./stock-branches")).requireClinicInventoryScope(client,actor);
   await requireInventoryAction(client, actor, policy.action, policy.legacy);
   await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [JSON.stringify([name, actor.userId, key])]);
   await requireInventoryAction(client, actor, policy.action, policy.legacy);
@@ -756,6 +757,7 @@ async function readableReplenishmentLocations(client: DbClient, actor: Inventory
 }
 export async function readProcurementRequests(actor:InventoryActor,offset=0){
   await ready();return withTransaction(getPool(),async client=>{
+    await (await import("./stock-branches")).requireClinicInventoryScope(client,actor,true);
     await requireInventoryAction(client, actor, "inventory.requests.view", ["admin", "doctor", "reception"].includes(actor.role));
     const reviewsAll = await inventoryAllowed(client, actor, "inventory.requests.approve", actor.role === "admin");
     const values = await inventoryAllowed(client, actor, "inventory.costs.view", actor.role === "admin");
@@ -770,6 +772,7 @@ export async function readProcurementRequests(actor:InventoryActor,offset=0){
 }
 export async function readProcurementCatalog(actor:InventoryActor){
   await ready();return withTransaction(getPool(),async client=>{
+    await (await import("./stock-branches")).requireClinicInventoryScope(client,actor,true);
     await requireInventoryAction(client, actor, "inventory.references.view", ["admin", "doctor", "reception"].includes(actor.role));
     const rows=await client.query<{item_id:number;name:string;version:number;entered_unit:string;base_unit:string;factor:string;entered_precision:number;base_precision:number}>(`SELECT p.item_id,i.name,p.version,p.entered_unit,p.base_unit,p.factor::text,entered_precision,base_precision
       FROM inventory_item_unit_versions p JOIN inventory_items i ON i.id=p.item_id
@@ -785,6 +788,7 @@ export async function readProcurementWorkbench(actor:InventoryActor,requestOffse
   for(const offset of [requestOffset,orderOffset])invariant(Number.isSafeInteger(offset)&&offset>=0&&offset<=100000,"invalid_page","Invalid page offset");
   await ready();return withTransaction(getPool(),async client=>{
     await client.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
+    await (await import("./stock-branches")).requireClinicInventoryScope(client,actor,true);
     await requireInventoryAction(client, actor, "inventory.orders.view", actor.role === "admin");
     await requireInventoryAction(client, actor, "inventory.costs.view", actor.role === "admin");
     await requireInventoryAction(client, actor, "finance.suppliers.view", actor.role === "admin");

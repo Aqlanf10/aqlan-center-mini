@@ -25752,6 +25752,16 @@ export async function createInventoryMovementInTransaction(client: DbClient, inp
       visitId:input.visitId,reason:input.reason??null,
     });
     const row=await client.query<InventoryMovementRow>("SELECT * FROM inventory_movements WHERE id=$1",[movementId]);
+    const {branchLocationScope}=await import("./inventory-domain/stock-branches");
+    const scoped=await branchLocationScope(client,input.trackedIssue.session,"read");
+    if(scoped!==null){
+      const {balances}=await import("./inventory-domain/stock-evidence");
+      const ids=await client.query<{id:string}>("SELECT id FROM stock_lots WHERE item_id=$1",[input.itemId]);
+      const lots=new Set(ids.rows.map(value=>value.id));
+      const local=(await balances(client)).filter(place=>lots.has(place.lot_id)&&scoped.includes(place.location_id));
+      const total=local.reduce((sum,place)=>sum+quantityAtoms(place.qty,3,true),0n);
+      return {ok:true,movement:toMovement(row.rows[0]),balance:Number(total)/1000};
+    }
     const total=await client.query<{balance:string}>(`SELECT ${INVENTORY_BALANCE_SELECT} AS balance FROM inventory_movements m WHERE m.item_id=$1`,[input.itemId]);
     return {ok:true,movement:toMovement(row.rows[0]),balance:Number(total.rows[0].balance)};
   }
