@@ -725,7 +725,7 @@ export async function recordSupplierInvoiceMatch(actor:InventoryActor,key:string
       return row.document;
     });
     const prior = await readEffectiveInvoiceAllocations(client, [order.id]);
-    const match=matchSupplierInvoice(order,invoice,effectiveReceiptLines,prior);
+    const match=matchSupplierInvoice(order,invoice,effectiveReceiptLines,prior,await readInvoiceChargeTotals(client,order.id,invoice.id));
     await client.query("INSERT INTO supplier_invoices(id,order_id,supplier_party_id,duplicate_key,document,match_plan,created_by) VALUES($1,$2,$3,$4,$5::jsonb,$6::jsonb,$7)",[invoice.id,order.id,invoice.supplierPartyId,match.duplicateKey,JSON.stringify(invoice),JSON.stringify(match),actor.userId]);
     if(match.status === "matched")for(const line of invoice.lines)for(const allocation of line.receiptAllocations){await client.query("INSERT INTO supplier_invoice_receipt_allocations(id,invoice_id,invoice_line_id,receipt_line_id,base_qty) VALUES($1,$2,$3,$4,$5::numeric)",[allocation.id,invoice.id,line.id,allocation.receiptLineId,allocation.baseQuantity]);}
     await writeInventoryAudit(client,actor,"supplier_invoice",invoice.id,"match",{version:invoice.version,status:match.status,issues:match.issues});
@@ -832,4 +832,21 @@ export async function readEffectiveInvoiceAllocations(client:DbClient,orderIds:s
   : "SELECT a.id,a.invoice_line_id,a.receipt_line_id,a.base_qty::text FROM supplier_invoice_receipt_allocations a JOIN supplier_invoices i ON i.id=a.invoice_id WHERE i.order_id=ANY($1::uuid[]) AND ($2::uuid IS NULL OR i.id<>$2::uuid)";
  const result=await client.query<{id:string;invoice_line_id:string;receipt_line_id:string;base_qty:string}>(sql,[orderIds,excludeInvoiceId]);
  return result.rows.map(row=>({id:row.id,invoiceLineId:row.invoice_line_id,receiptLineId:row.receipt_line_id,baseQuantity:row.base_qty}));
+}
+
+/** Read under the same purchase-order lock as the quantity allocations. An old
+ * target without the reviewed financial source keeps header charges held. */
+export async function readInvoiceChargeTotals(client:Pick<DbClient,"query">,orderId:string,exceptInvoice:string){
+  const {rows:[available]}=await client.query("SELECT to_regclass('inventory_effective_supplier_invoices') IS NOT NULL AS ready");
+  if (!available.ready) return undefined;
+  const {rows:[row]}=await client.query<{shipping:string;discount:string;unproven:boolean}>(`
+    SELECT coalesce(sum((document->>'shippingMinor')::numeric),0)::text shipping,
+      coalesce(sum((document->>'discountMinor')::numeric),0)::text discount,
+      coalesce(bool_or(jsonb_typeof(document->'shippingMinor') IS DISTINCT FROM 'number'
+        OR jsonb_typeof(document->'discountMinor') IS DISTINCT FROM 'number'
+        OR (document->>'shippingMinor')::numeric<0 OR (document->>'discountMinor')::numeric<0),false) AS unproven
+    FROM inventory_effective_supplier_invoices WHERE order_id=$1 AND id<>$2 AND match_plan->>'status'='matched'`,[orderId,exceptInvoice]);
+  const shippingMinor=Number(row.shipping),discountMinor=Number(row.discount);
+  return row.unproven || !Number.isSafeInteger(shippingMinor) || !Number.isSafeInteger(discountMinor)
+    ? undefined : {shippingMinor,discountMinor};
 }

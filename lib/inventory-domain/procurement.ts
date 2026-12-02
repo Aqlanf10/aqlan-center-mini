@@ -1021,7 +1021,8 @@ export function supplierInvoiceDuplicateKey(supplierPartyId: number, invoiceNumb
  * goods received just because an invoice exists.
  */
 export function matchSupplierInvoice(order: IssuedPurchaseOrder, invoice: SupplierInvoiceRevision,
-  postedReceiptLines: readonly InspectedReceiptLine[], priorAllocations: readonly InvoiceReceiptAllocation[]): InvoiceMatchPlan {
+  postedReceiptLines: readonly InspectedReceiptLine[], priorAllocations: readonly InvoiceReceiptAllocation[],
+  priorCharges?: Readonly<{shippingMinor:number;discountMinor:number}>): InvoiceMatchPlan {
   validateOrder(order);
   invariant(order.status === "issued", "order_not_issued", "Invoice matching needs an issued order");
   identifier(invoice.id, "supplier invoice id"); positiveId(invoice.version, "invoice version");
@@ -1068,11 +1069,9 @@ export function matchSupplierInvoice(order: IssuedPurchaseOrder, invoice: Suppli
   const seenAllocationIds = new Set(prior.keys());
   const issues = new Set<MatchIssue>();
   if (duplicateKey === null) issues.add("missing_invoice_number");
-  // Quantity allocations alone do not prove how earlier invoices used header
-  // charges. Until finance supplies cumulative charge allocations, require review.
-  if (invoice.shippingMinor !== 0 || invoice.discountMinor !== 0 || order.shippingMinor !== 0 || order.discountMinor !== 0) {
-    issues.add("header_charge_review");
-  }
+  const hasCharges=invoice.shippingMinor!==0 || invoice.discountMinor!==0 || order.shippingMinor!==0 || order.discountMinor!==0;
+  // Callers lacking independently read document-level allocations retain the historical review state.
+  if (hasCharges && !priorCharges) issues.add("header_charge_review");
   const lines: InvoiceMatchPlan["lines"][number][] = [];
   for (const line of invoice.lines) {
     const source = orders.get(line.orderLineId);
@@ -1107,6 +1106,17 @@ export function matchSupplierInvoice(order: IssuedPurchaseOrder, invoice: Suppli
     lineIssues.forEach((issue) => issues.add(issue));
     lines.push({ invoiceLineId: line.id, baseQuantity: quantityText(base), matchedBaseQuantity: quantityText(matched),
       unreceivedBaseQuantity: quantityText(base - matched), priceDifferenceMinor, lineTotalMinor, issues: [...lineIssues] });
+  }
+  if (hasCharges && priorCharges) {
+    minorAmount(priorCharges.shippingMinor);
+    minorAmount(priorCharges.discountMinor);
+    const shipping=BigInt(priorCharges.shippingMinor)+BigInt(invoice.shippingMinor);
+    const discount=BigInt(priorCharges.discountMinor)+BigInt(invoice.discountMinor);
+    const closed=order.lines.every(line=>(allocatedOrder.get(line.id)??0n)===quantityAtoms(convertQuantity(line.quantity,line.conversion).baseQuantity));
+    if (shipping>BigInt(order.shippingMinor) || discount>BigInt(order.discountMinor)
+      || (closed && (shipping!==BigInt(order.shippingMinor) || discount!==BigInt(order.discountMinor)))) {
+      issues.add("header_charge_review");
+    }
   }
   const hasMissingPrice = lines.some((line) => line.lineTotalMinor === null);
   let total: MoneyAmount | null = null;

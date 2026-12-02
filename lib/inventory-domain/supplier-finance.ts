@@ -20,6 +20,7 @@ import {
   inventoryOperationInTransaction,
   lockedOrder,
   readEffectiveInvoiceAllocations,
+  readInvoiceChargeTotals,
   writeInventoryAudit,
   type InventoryActor,
 } from "./procurement-store";
@@ -246,6 +247,7 @@ async function rematch(
     invoice,
     effective,
     await readEffectiveInvoiceAllocations(client, [order.id], invoice.id),
+    await readInvoiceChargeTotals(client,order.id,invoice.id),
   );
 }
 

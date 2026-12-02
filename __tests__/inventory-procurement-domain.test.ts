@@ -420,6 +420,19 @@ describe("supplier invoice matching and duplicate identity", () => {
     expect(result.total?.amountMinor).toBe(20_094);
     expect(result.issues).toContain("header_charge_review");
   });
+  it("accepts exact recorded charge capacity and holds a repeated shipping charge or discount", () => {
+    const source=invoice();
+    const order={...issuedOrder(),shippingMinor:101,discountMinor:7};
+    const next={...source,shippingMinor:61,discountMinor:4,
+      valuation:valuationSnapshot({...source.valuation!,amountMinor:20057})};
+    const reserved=matchSupplierInvoice(order,next,received().lines,[],{shippingMinor:40,discountMinor:3});
+    expect(reserved.status).toBe("matched");
+    expect(reserved.charges).toEqual([{invoiceLineId:"invoice-line-1",shippingMinor:61,discountMinor:4}]);
+    for (const prior of [{shippingMinor:41,discountMinor:3},{shippingMinor:40,discountMinor:4}]) {
+      expect(matchSupplierInvoice(order,next,received().lines,[],prior).issues).toContain("header_charge_review");
+    }
+  });
+
 });
 
 describe("exact money, valuation and idempotent payload boundaries", () => {
