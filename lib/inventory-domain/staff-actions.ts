@@ -95,6 +95,8 @@ export function procurementViewAction(view: string | null) {
 }
 
 export function inventoryOperationRouteActions(path: string, method: string, query = new URLSearchParams()): readonly string[] {
+  if (path === "/inventory/treatment-cost" && method === "GET") return ["inventory.costs.view"];
+  if (path === "/api/inventory/treatment-cost" && ["GET", "POST"].includes(method)) return ["inventory.costs.view"];
   if ((path === settlement || path === "/api/inventory/settlements") && ["GET","HEAD","POST"].includes(method)) {
     return ["inventory.custody.settlement.propose", "inventory.custody.settlement.object", "inventory.custody.settlement.configure",
       "inventory.custody.settlement.approve", "inventory.custody.settlement.post", "inventory.costs.view"];

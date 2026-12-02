@@ -86,7 +86,7 @@ export function staffRouteActions(pathname: string, method: string, query = new 
   const path = pathname.replace(/\/$/, "").replace(/\/\d+(?=\/|$)/g, "/[id]");
   const verb = method === "HEAD" ? "GET" : method;
   return [...new Set([
-    ...clinicalFullRouteActions(path, verb), ...operationsRouteActions(path, verb),
+    ...clinicalFullRouteActions(path, verb), ...operationsRouteActions(path, verb, query),
     ...existingRouteActions(path, verb, query),
   ])];
 }
