@@ -18,6 +18,8 @@ import type { DoctorPermissions } from "@/lib/doctor-permissions";
  *    منفصل غير المتصفح — لا يُصدر من دخول المتصفح ولا يُخزَّن في الصفحة.
  */
 export interface SessionInfo {
+  mayManageStaffAccess?: boolean;
+  staffAccessOverrides?: import("@/lib/staff-access-types").StaffAccessOverrides;
   username: string;
   role: Role | string;
   displayName?: string;
@@ -63,6 +65,21 @@ const SessionContext = createContext<SessionContextType>({
   ready: true,
 });
 
+async function readSession(response: Response): Promise<SessionInfo | null> {
+  const me = await response.json() as Partial<SessionInfo> | null;
+  if (!me?.username || !me.role) return null;
+  return {
+    username: me.username,
+    displayName: me.displayName,
+    role: me.role,
+    isOwner: me.isOwner === true,
+    doctorPartyId: me.doctorPartyId ?? null,
+    permissions: me.permissions ?? null,
+    staffAccessOverrides: me.staffAccessOverrides,
+    mayManageStaffAccess: me.mayManageStaffAccess === true,
+  };
+}
+
 export function SessionProvider({ value, children }: {
   value: SessionInfo | null;
   children: React.ReactNode;
@@ -86,31 +103,7 @@ export function SessionProvider({ value, children }: {
         if (response.status === 401) setSessionState(null);
         return;
       }
-      const me = (await response.json()) as {
-        username?: string;
-        displayName?: string;
-        role?: string;
-        isOwner?: boolean;
-        doctorPartyId?: number | null;
-        permissions?: DoctorPermissions | null;
-      };
-      if (me?.username && me?.role) {
-        setSessionState((current) => {
-          const next: SessionInfo = {
-            username: me.username!,
-            displayName: me.displayName ?? current?.displayName,
-            role: me.role!,
-            isOwner: me.isOwner !== undefined ? me.isOwner === true : current?.isOwner,
-            doctorPartyId:
-              me.doctorPartyId !== undefined ? me.doctorPartyId : current?.doctorPartyId,
-            permissions: me.permissions !== undefined ? me.permissions : current?.permissions,
-          };
-          if (current && JSON.stringify(current) === JSON.stringify(next)) {
-            return current;
-          }
-          return next;
-        });
-      }
+      setSessionState(await readSession(response));
     } catch {
       // Ignore transient network errors during explicit session refresh.
     }
@@ -162,26 +155,8 @@ export function SessionProvider({ value, children }: {
         const response = await fetch("/api/auth/me", { headers: { Accept: "application/json" } });
         if (cancelled) return;
         if (response.ok) {
-          const me = (await response.json()) as {
-            username?: string;
-            displayName?: string;
-            role?: string;
-            isOwner?: boolean;
-            doctorPartyId?: number | null;
-            permissions?: DoctorPermissions | null;
-          };
-          if (me?.username && me?.role) {
-            setSessionState({
-              username: me.username,
-              displayName: me.displayName,
-              role: me.role,
-              ...(me.isOwner !== undefined ? { isOwner: me.isOwner === true } : {}),
-              ...(me.doctorPartyId !== undefined ? { doctorPartyId: me.doctorPartyId } : {}),
-              permissions: me.permissions ?? null,
-            });
-          } else {
-            setSessionState(null);
-          }
+          const next = await readSession(response);
+          if (!cancelled) setSessionState(next);
         } else {
           setSessionState(null);
         }

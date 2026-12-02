@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useHrStaffSelection } from "./HrNavigation";
+import { clinicOperationsRole } from "@/lib/staff-access-ops";
+import { staffActionVisible } from "@/lib/staff-access-types";
 import { useSession } from "@/components/SessionProvider";
 import { Modal } from "@/components/Modal";
 import { CLINIC_ZONE_FALLBACK } from "@/lib/clinicZone";
@@ -32,11 +34,14 @@ function leaveReferenceLabel(value: unknown): string {
 
 export function HrLeavesPanel(props: { isAdmin?: boolean }) {
   const session = useSession();
+  const legacy = clinicOperationsRole(session?.role);
+  if (!staffActionVisible(session, "hr.leaves.view", legacy)) return <p role="alert">لا تملك صلاحية عرض طلبات الإجازات.</p>;
+  const canRequest = staffActionVisible(session, "hr.leaves.request", legacy);
   // A new signed owner gets a new view, including forms, selections and readers.
-  return <HrLeavesView key={session ? `${session.username}\u0000${session.role}` : "signed-out"} {...props} />;
+  return <HrLeavesView key={session ? `${session.username}\u0000${session.role}` : "signed-out"} canRequest={canRequest} {...props} />;
 }
 
-function HrLeavesView({ isAdmin = false }: { isAdmin?: boolean }) {
+function HrLeavesView({ isAdmin = false, canRequest }: { isAdmin?: boolean; canRequest: boolean }) {
   const [requests, setRequests] = useState<LeaveRequestItem[]>([]);
   const [leaveTypes, setLeaveTypes] = useState<LeaveTypeItem[]>([]);
   const [staffOptions, setStaffOptions] = useState<StaffOption[]>([]);
@@ -275,14 +280,14 @@ function HrLeavesView({ isAdmin = false }: { isAdmin?: boolean }) {
               تعديل رصيد
             </button>
           )}
-          <button
+          {canRequest && <button
             type="button"
             onClick={() => setRequestModalOpen(true)}
             className="flex items-center gap-2 rounded-xl bg-navy-800 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-navy-700"
           >
             <span>+</span>
             <span>تقديم طلب إجازة</span>
-          </button>
+          </button>}
         </div>
       </div>
 
@@ -410,7 +415,7 @@ function HrLeavesView({ isAdmin = false }: { isAdmin?: boolean }) {
       )}
 
       {/* Request Leave Modal */}
-      {requestModalOpen && (
+      {canRequest && requestModalOpen && (
         <Modal alignTop onClose={() => setRequestModalOpen(false)}>
           <form onSubmit={handleCreateRequest} className="mx-auto w-full min-w-0 max-w-3xl rounded-2xl border border-navy-100 bg-white p-4 shadow-raised sm:p-5 [overflow-wrap:anywhere] [&_div]:min-w-0 [&_fieldset]:min-w-0 [&_input]:min-w-0 [&_select]:min-w-0 [&_textarea]:min-w-0 space-y-3">
             <h3 className="text-base font-bold text-navy-900">طلب إجازة جديدة</h3>

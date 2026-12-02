@@ -1,3 +1,4 @@
+import { restoreHistoricalCancelledInvoice } from "./_historical-invoice-cancellation";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { assertRealPostgresUrl, dropPublicSchema, stubPostgresEnv } from "./_setup";
 import { DEFAULT_SPECIALTY_TEMPLATES } from "../../lib/specialty-templates";
@@ -366,6 +367,21 @@ describe("durable history protects ordinary invoice, draft, replacement and muta
     expect(await footprint(id)).toEqual(before);
   });
 
+  it("keeps the plan boundary on removal and preserves the other patient's financial evidence", async () => {
+    const selectedPatient = await patient("SYN-PLAN-BOUNDARY-SELECTED");
+    const otherPatient = await patient("SYN-PLAN-BOUNDARY-OTHER");
+    const selectedPlan = await ordinaryPlan(selectedPatient);
+    const otherAgreement = await legacy(otherPatient);
+    const before = await footprint(otherPatient);
+    const actor = { actor: "doctor", actorRole: "doctor" };
+    const missing = await db.removePlanItem(selectedPlan, 2_000_000_000, actor);
+    expect(missing).toMatchObject({ ok: false });
+    expect(await db.removePlanItem(selectedPlan, otherAgreement.planItemId, actor)).toEqual(missing);
+    expect(await db.removePlanItem(otherAgreement.planId, otherAgreement.planItemId, actor))
+      .toMatchObject({ ok: false, message: expect.stringContaining("مالي") });
+    expect(await footprint(otherPatient)).toEqual(before);
+  });
+
   it("refuses destructive/financial mutation gracefully and blocks same-work additions while allowing another tooth", async () => {
     const id = await patient("LEG-SAFE-MUTATION");
     const agreement = await legacy(id);
@@ -518,7 +534,7 @@ describe("settlement target boundaries preserve legitimate receipts and correcti
     if (!issued.ok || issued.links[0].planItemId === null) throw new Error("Invoice fixture failed");
     const [{ plan_id: planId }] = await q<{ plan_id: number }>(`SELECT plan_id FROM plan_items WHERE id = $1`, [issued.links[0].planItemId]);
     await consent(planId);
-    expect(await db.setInvoiceStatus(issued.invoice.id, "cancelled", { actor: "admin", actorRole: "admin" }))
+    expect(await restoreHistoricalCancelledInvoice(issued.invoice.id, { actor: "admin", actorRole: "admin" }))
       .toMatchObject({ status: "cancelled" });
     expect(await db.schedulePlanInstallments({ planId, count: 2, everyDays: 30, firstDueDate: TODAY })).toMatchObject({ ok: false });
     expect(await installment(id, planId)).toHaveProperty("reason");

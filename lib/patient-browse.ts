@@ -1,3 +1,27 @@
+import type { DoctorPermissions } from "./doctor-permissions";
+import type { FinanceAccess } from "./finance-permissions";
+import { canViewMoney } from "./roles";
+import { staffActionVisible, type StaffAccessOverrides } from "./staff-access-types";
+
+export function patientListVisibility(session: {
+  role: string;
+  permissions?: DoctorPermissions | null;
+  financeAccess?: FinanceAccess;
+  staffAccessOverrides?: StaffAccessOverrides;
+} | null) {
+  const identityOnly = session?.role !== "admin" && session?.role !== "doctor";
+  const ledgerAccess = session?.financeAccess ?? session?.permissions?.financeAccess;
+  const legacyLedger = session?.role === "doctor" ? session.permissions?.canViewPatientPayments === true
+    : canViewMoney(session?.role) && ledgerAccess?.viewPatientLedger !== false;
+  return {
+    identityOnly,
+    alerts: !identityOnly && staffActionVisible(session, "clinical.vitals.view", true)
+      && staffActionVisible(session, "clinical.medical-history.view", true),
+    // The additional balance grant has a single-patient entry point. Bulk discovery retains its role limits.
+    ledger: legacyLedger && staffActionVisible(session, "finance.patient-ledger.view", true),
+  };
+}
+
 /**
  * (PAT-1) قائمة المرضى الاحترافية — المرشّحات والترتيب كما تعرضها الشاشة، ويقرؤها الخادم.
  * كل مرشّح يعمل على **كل** المرضى في القاعدة (لا على الصفحة المحمّلة).

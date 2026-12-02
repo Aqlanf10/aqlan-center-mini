@@ -1196,11 +1196,12 @@ async function loadVisits(filters: ReportFilters): Promise<ReportVisit[]> {
 }
 
 /** يبني التقرير كاملًا وفق نوعه وفلاتره. */
-export async function buildReport(report: string, filters: ReportFilters): Promise<ReportResult> {
+export async function buildReport(report: string, filters: ReportFilters, role?: string): Promise<ReportResult> {
   // These reports use a dedicated snapshot, not the shared report context.
   switch (report) {
     case "daily-outflow":
     case "expense-payees":
+      if (role !== undefined && role !== "admin") throw new ReportInputError("هذا التقرير مالي/إداري ومتاح للمدير فقط.");
       validateDisbursementDays(report, filters.from, filters.to);
       return withFinancialReadSnapshot(getPool(), runner =>
         loadDisbursementReport(report, filters, CLINIC_TIME_ZONE, runner), usesSharedLocalDatabaseConnection());

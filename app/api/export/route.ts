@@ -4,6 +4,7 @@ import { CLINIC_TIME_ZONE, ensureSchema, getPool, journalEntries, recordAudit } 
 import { csvFile, exportFileName } from "@/lib/csv";
 import { clinicDateString } from "@/lib/schedule";
 import { isAdmin } from "@/lib/roles";
+import { staffActionVisible } from "@/lib/staff-access-types";
 import { requireSession } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
@@ -213,6 +214,9 @@ export async function GET(request: Request) {
       ? (definition.dated ? [CLINIC_TIME_ZONE, from, to] : [CLINIC_TIME_ZONE])
       : [from, to];
     const { rows } = await getPool().query(definition.sql, values);
+    if (table === "patients" && !staffActionVisible(session, "clinical.vitals.view", true)) {
+      for (const row of rows) row.medical_alert = null;
+    }
     const body = csvFile(
       definition.headers,
       rows.map((row) => Object.values(row).map((value) =>

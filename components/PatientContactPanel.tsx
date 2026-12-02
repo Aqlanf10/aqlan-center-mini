@@ -1,5 +1,6 @@
 "use client";
 
+import { PatientTagsPanel } from "./PatientTagsPanel";
 import { useCallback, useEffect, useState } from "react";
 import { useSetting } from "@/components/SettingsProvider";
 import type { Patient } from "@/lib/patient";
@@ -38,7 +39,7 @@ const dateText = (iso: string) => new Date(iso).toLocaleDateString("ar-YE-u-nu-l
 /** شارات الأعلام — للترويسة وأي شاشة تعرض المريض. */
 export function PatientFlagChips({ flags }: { flags: readonly string[] | undefined }) {
   const list = parseFlagList(useSetting("patients.flags"));
-  if (!flags || flags.length === 0) return null;
+  if (!Array.isArray(flags) || !flags.length || !flags.every(item => typeof item === "string")) return null;
   return (
     <>
       {flags.map((flag) => (
@@ -51,12 +52,12 @@ export function PatientFlagChips({ flags }: { flags: readonly string[] | undefin
   );
 }
 
-export function PatientContactPanel({ patient, canEdit, onPatientChange }: {
+export function PatientContactPanel({ patient, canEdit, onPatientChange, onFlagsChange }: {
   patient: Patient;
   canEdit: boolean;
   onPatientChange: (patient: Patient) => void;
+  onFlagsChange: (flags: string[]) => void;
 }) {
-  const flagList = parseFlagList(useSetting("patients.flags"));
   const [consent, setConsent] = useState<ConsentPayload | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -96,11 +97,6 @@ export function PatientContactPanel({ patient, canEdit, onPatientChange }: {
     }
   };
 
-  const toggleFlag = (flag: string) => {
-    const current = patient.flags ?? [];
-    void patch({ flags: current.includes(flag) ? current.filter((item) => item !== flag) : [...current, flag] });
-  };
-
   const recordConsent = async (channel: ConsentChannel, granted: boolean) => {
     setBusy(true);
     try {
@@ -119,9 +115,6 @@ export function PatientContactPanel({ patient, canEdit, onPatientChange }: {
     }
   };
 
-  // الأعلام المعروضة للاختيار: قائمة الإعداد + ما على المريض وخرج منها (ليُزال إن شاء).
-  const flagOptions = Array.from(new Set([...flagList, ...(patient.flags ?? [])]));
-
   return (
     <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs" aria-label="الهوية والتواصل">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
@@ -135,23 +128,7 @@ export function PatientContactPanel({ patient, canEdit, onPatientChange }: {
 
       {error ? <p role="alert" className="mb-3 rounded-xl bg-rose-50 p-2 text-xs font-bold text-rose-700">{error}</p> : null}
 
-      {/* الأعلام */}
-      <div className="mb-4">
-        <p className="mb-1.5 text-xs font-bold text-slate-600">الأعلام</p>
-        <div className="flex flex-wrap gap-1.5">
-          {flagOptions.map((flag) => {
-            const active = (patient.flags ?? []).includes(flag);
-            return (
-              <button key={flag} type="button" disabled={!canEdit || busy} onClick={() => toggleFlag(flag)} aria-pressed={active}
-                className={`rounded-lg border px-2 py-1 text-xs font-bold transition disabled:cursor-default ${
-                  active ? flagClass(flag, flagList) : "border-dashed border-slate-300 bg-white text-slate-400 hover:bg-slate-50"}`}>
-                {active ? "✓ " : "+ "}{flag}
-              </button>
-            );
-          })}
-          {flagOptions.length === 0 ? <span className="text-xs text-slate-400">لا أعلام في الإعدادات.</span> : null}
-        </div>
-      </div>
+      <PatientTagsPanel patientId={patient.id} onChange={onFlagsChange} />
 
       {/* البريد والقناة المفضّلة */}
       <div className="mb-4 grid grid-cols-1 gap-3 sm:grid-cols-2">

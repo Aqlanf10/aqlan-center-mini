@@ -36,9 +36,9 @@ it("books a saved tightening for the current clinician and refuses a busy or sup
       expect(body.fingerprint).toMatch(/^[a-f0-9]{64}$/);
       return body.fingerprint as string;
     };
-    const book = (fingerprint: string, time: string) => authedMutation(
+    const book = (fingerprint: string, time: string, nearbyAppointmentConfirmation?: string) => authedMutation(
       "/api/appointments", h.sessions.reception, "POST", JSON.stringify({
-        patientId, date, time, durationMinutes: 15, appointmentType: "follow_up",
+        patientId, date, time, durationMinutes: 15, appointmentType: "follow_up", nearbyAppointmentConfirmation,
         orthoReturn: { caseId, adjustmentId, fingerprint },
       }),
     );
@@ -75,7 +75,16 @@ it("books a saved tightening for the current clinician and refuses a busy or sup
     const stale = await book(original, "11:30");
     expect(stale.status).toBe(400);
     expect(await stale.json()).toMatchObject({ code: "ortho_return_review_required" });
-    const second = await book(await preview(doctors.replacement), "11:30");
+    const replacement = await preview(doctors.replacement);
+    const pending = await book(replacement, "11:30");
+    expect(pending.status).toBe(409);
+    const warning = await pending.json();
+    expect(warning).toMatchObject({
+      kind: "nearby_patient_appointments", confirmationToken: expect.any(String),
+      nearbyAppointments: [expect.objectContaining({ id: appointment.id })],
+    });
+    expect(await schedule(h.sessions.doctorB)).toEqual([]);
+    const second = await book(replacement, "11:30", warning.confirmationToken);
     expect(second.status).toBe(201);
     const reassigned = await second.json();
     expect(reassigned).toMatchObject({ patientId, doctorId: doctors.replacement });

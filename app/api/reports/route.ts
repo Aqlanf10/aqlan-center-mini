@@ -1,3 +1,4 @@
+import { staffActionAllowed } from "@/lib/staff-action-access";
 import { NextResponse } from "next/server";
 import { canAccessUnifiedReport, projectReportForRole, isDisbursementReport, isKnownUnifiedReport } from "@/lib/report-access";
 import { requireSession } from "@/lib/session";
@@ -32,7 +33,7 @@ export async function GET(request: Request) {
   if (!isKnownUnifiedReport(report)) {
     return NextResponse.json({ message: "نوع تقرير غير معروف." }, { status: 400 });
   }
-  if (!canAccessUnifiedReport(session.role, report, session.financeAccess)) {
+  if ((report === "patient-statement" && !await staffActionAllowed(session, "finance.patient-ledger.view", true)) || !canAccessUnifiedReport(session.role, report, session.financeAccess)) {
     return NextResponse.json(
       { message: internal || session.role === "reception"
           ? "هذا التقرير مالي/إداري ومتاح للمدير فقط."
@@ -56,7 +57,7 @@ export async function GET(request: Request) {
     validateCustomReportRange(params);
     // «اليوم» من القاعدة نفسها — مطابقةً للطريقة التي حُسبت بها تواريخ كل حركة.
     const filters = parseFilters(params, await dbTodayISO());
-    const result = projectReportForRole(await buildReport(report, filters), session.role);
+    const result = projectReportForRole(await buildReport(report, filters, session.role), session.role);
     /* (P1-2) العقد الذي تقرؤه الصفحة (`LoadedReport`): التقرير داخل `result`. كان
        يُعاد مسطّحًا ({...result}) فتقرأ الصفحة `data.result` غير معرَّف وتنهار لكل
        مستخدم — والمسار نفسه يعيد 200. */

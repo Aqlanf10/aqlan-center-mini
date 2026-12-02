@@ -34,13 +34,19 @@ export function checksumOf(sql: string): string {
  */
 export async function loadMigrationFiles(dir?: string): Promise<MigrationFile[]> {
   const resolved = dir ?? defaultMigrationsDir();
-  const entries = await readdir(resolved);
+  // The application ships only its module-relative migrations. An explicit
+  // directory is supplied by operator tools for an already assembled artifact.
+  const entries = dir === undefined
+    ? await readdir(defaultMigrationsDir())
+    : await readdir(/* turbopackIgnore: true */ dir);
   const files: MigrationFile[] = [];
   for (const filename of entries) {
     const match = MIGRATION_FILENAME_PATTERN.exec(filename);
     if (!match) continue;
     if (filename.startsWith(".")) continue;
-    const sql = await readFile(path.join(resolved, filename), "utf8");
+    const sql = dir === undefined
+      ? await readFile(path.join(defaultMigrationsDir(), filename), "utf8")
+      : await readFile(/* turbopackIgnore: true */ path.join(dir, filename), "utf8");
     files.push({
       version: match[1],
       name: match[2],

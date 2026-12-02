@@ -1,6 +1,11 @@
 import { requireInventoryIntegration } from "./rollout";
 import { createHash, randomUUID } from "node:crypto";
 import { ensureSchema, getPool, insertAuditRow, type DbClient } from "../db";
+import type { SessionPayload } from "../auth";
+import { PURCHASE_RESET_FENCE } from "../clinic-reset";
+import { readStaffActionOverride, readStaffActionOverrideForAccount } from "../staff-access-store";
+import { legacyProcurementCommandAllowed, procurementCommandAction } from "./staff-actions";
+import { canAccessPatient } from "../patient-access";
 import { withTransaction } from "../transactions";
 import { clinicDateString } from "../schedule";
 import { CLINIC_ZONE_FALLBACK } from "../clinicZone";
@@ -32,7 +37,7 @@ import {
 /** Temporary single-clinic boundary. The project has no branch identity on this
  * pinned base. Never accept a client invented branch or broaden branch reads. */
 export const INVENTORY_CLINIC_SCOPE = "clinic";
-export interface InventoryActor { userId: number; username: string; role: string }
+export interface InventoryActor { userId: number; username: string; role: string; session?: SessionPayload }
 
 function docId(value: string) { invariant(/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value), "invalid_document_id", "Document ID must be a UUID"); }
 function scope(value: string) { invariant(value === INVENTORY_CLINIC_SCOPE, "branch_forbidden", "This actor is not authorized for that inventory scope"); }
@@ -42,13 +47,27 @@ async function ready() {
   const { rows } = await getPool().query<{ present: boolean }>("SELECT to_regclass('purchase_requests') IS NOT NULL AND to_regclass('inventory_operations') IS NOT NULL AS present");
   if (!rows[0]?.present) throw new InventoryDomainError("schema_not_ready", "Inventory procurement schema awaits coordinated migration");
 }
-export async function requireInventoryActor(client: DbClient, actor: InventoryActor, management: boolean) {
+export async function inventoryAllowed(client: DbClient, actor: InventoryActor, key: string, legacy: boolean) {
+  if (!actor.session) {
+    return (await readStaffActionOverrideForAccount(client, actor.userId, key)) ?? legacy;
+  }
+  const session = actor.session;
+  if (session.userId !== actor.userId || session.role !== actor.role || session.username !== actor.username) return false;
+  return (await readStaffActionOverride(session, key, client)) ?? legacy;
+}
+
+export async function requireInventoryActor(client: DbClient, actor: InventoryActor) {
   const { rows } = await client.query<{ username: string; role: string; is_active: boolean; party_id: number | null }>("SELECT username,role,is_active,party_id FROM users WHERE id=$1 FOR SHARE", [actor.userId]);
   const row = rows[0];
   invariant(row?.is_active && row.username === actor.username && row.role === actor.role, "actor_forbidden", "Authenticated actor is no longer active");
-  invariant(management ? row.role === "admin" : ["admin", "reception", "doctor"].includes(row.role), "operation_forbidden", "Actor is not authorized for this operation");
   return row;
 }
+
+export async function requireInventoryAction(client: DbClient, actor: InventoryActor, key: string, legacy: boolean) {
+  await requireInventoryActor(client, actor);
+  invariant(await inventoryAllowed(client, actor, key, legacy), "operation_forbidden", "Inventory action is not authorized");
+}
+
 export async function writeInventoryAudit(client: DbClient, actor: InventoryActor, entity: string, id: string, operation: string, details: Record<string, unknown>) {
   // Reuses the existing throwing transactional audit writer. Specific new action
   // labels are a narrow root-owned audit enum proposal, not a second audit ledger.
@@ -63,22 +82,62 @@ function inventoryOperationDigest(key: string, payload: unknown): string {
   invariant(typeof key === "string" && /^[A-Za-z0-9_.:-]{8,120}$/.test(key), "invalid_operation_key", "A bounded idempotency key is required");
   return createHash("sha256").update(payloadIdentity(payload)).digest("hex");
 }
-async function applyInventoryOperationInTransaction<T extends object>(client: DbClient, actor: InventoryActor, key: string, name: string, hash: string, management: boolean, work: (client: DbClient) => Promise<T>): Promise<T & { replayed: boolean }> {
-  await requireInventoryActor(client, actor, management);
+/** A committed retry can outlive a doctor's link or oversight grant. The locked
+ * actor and the original document still have to share the same record scope. */
+async function assertInventoryReplayScope(client: DbClient, actor: InventoryActor, command: string, payload: unknown) {
+  const input = payload as Record<string, unknown>;
+  if (command === "request.revise") {
+    const request = await client.query<{requested_by: number}>("SELECT requested_by FROM purchase_requests WHERE id=$1 FOR SHARE", [input.requestId]);
+    invariant(request.rows[0] && (request.rows[0].requested_by === actor.userId
+      || await inventoryAllowed(client, actor, "inventory.requests.approve", actor.role === "admin")), "operation_forbidden", "Request is outside current scope");
+    return;
+  }
+  const scoped = ["custody.acknowledge", "custody.consume", "custody.return_to_store", "custody.stocktake", "custody.close_package", "custody.object_settlement"];
+  if (!scoped.includes(command)) return;
+  const settlement = command === "custody.object_settlement";
+  const oversight = settlement ? "inventory.custody.settlement.propose" : "inventory.custody.dispatch";
+  if (!await inventoryAllowed(client, actor, oversight, actor.role === "admin")) {
+    const who = await requireInventoryActor(client, actor);
+    invariant(actor.role === "doctor" && who.party_id !== null, "custody_owner_forbidden", "Custody is outside current scope");
+    const source = settlement
+      ? await client.query<{doctor_party_id: number}>("SELECT doctor_party_id FROM custody_annual_settlements WHERE id=$1 FOR SHARE", [input.settlementId])
+      : command === "custody.acknowledge"
+        ? await client.query<{doctor_party_id: number}>("SELECT l.doctor_party_id FROM inventory_transfers t JOIN inventory_locations l ON l.id=t.to_location_id WHERE t.id=$1 AND l.kind='custody' AND l.is_active FOR SHARE", [input.transferId])
+        : await client.query<{doctor_party_id: number}>("SELECT doctor_party_id FROM inventory_locations WHERE id=$1 AND kind='custody' AND is_active FOR SHARE", [input.locationId]);
+    invariant(source.rows[0]?.doctor_party_id === who.party_id, "custody_owner_forbidden", "Custody is outside current scope");
+  }
+  if (command === "custody.consume" && actor.session) {
+    const {rows: [event]} = await client.query<{patient_id: string | null}>("SELECT patient_id FROM custody_usage_events WHERE id=$1 FOR SHARE", [input.id]);
+    invariant(event && (!event.patient_id || await canAccessPatient(actor.session, Number(event.patient_id), undefined, client)),
+      "clinical_context_forbidden", "Consumption is outside current patient scope");
+  }
+}
+
+async function applyInventoryOperationInTransaction<T extends object>(client: DbClient, actor: InventoryActor, key: string, name: string, hash: string, payload: unknown, management: boolean, work: (client: DbClient) => Promise<T>): Promise<T & { replayed: boolean }> {
+  const action = procurementCommandAction(name);
+  invariant(action, "operation_forbidden", "Unknown inventory action");
+  const legacy = legacyProcurementCommandAllowed(name, actor.role) && (!management || actor.role === "admin");
+  await client.query("SELECT pg_advisory_xact_lock_shared(hashtextextended($1,0))", [PURCHASE_RESET_FENCE]);
+  await requireInventoryAction(client, actor, action, legacy);
   await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [JSON.stringify([name, actor.userId, key])]);
+  await requireInventoryAction(client, actor, action, legacy);
+  if (name === "invoice.match") await requireInventoryAction(client, actor, "finance.suppliers.view", actor.role === "admin");
   const previous = await client.query<{ payload_hash: string; result: T }>("SELECT payload_hash,result FROM inventory_operations WHERE scope=$1 AND actor_id=$2 AND operation_key=$3", [name,actor.userId,key]);
   if (previous.rows[0]) {
     invariant(previous.rows[0].payload_hash === hash, "idempotency_conflict", "This operation key already identifies different content");
+    await assertInventoryReplayScope(client, actor, name, payload);
+    await requireInventoryAction(client, actor, action, legacy);
     return { ...previous.rows[0].result, replayed: true };
   }
   const result = await work(client);
   await client.query("INSERT INTO inventory_operations(scope,actor_id,operation_key,payload_hash,result) VALUES($1,$2,$3,$4,$5::jsonb)", [name,actor.userId,key,hash,JSON.stringify(result)]);
+  await requireInventoryAction(client, actor, action, legacy);
   return { ...result, replayed: false };
 }
 export async function inventoryOperation<T extends object>(actor: InventoryActor, key: string, name: string, payload: unknown, management: boolean, work: (client: DbClient) => Promise<T>): Promise<T & { replayed: boolean }> {
   const hash = inventoryOperationDigest(key, payload);
   await ready();
-  return withTransaction(getPool(), client => applyInventoryOperationInTransaction(client, actor, key, name, hash, management, work));
+  return withTransaction(getPool(), client => applyInventoryOperationInTransaction(client, actor, key, name, hash, payload, management, work));
 }
 /** Caller owns the transaction and must roll it back on any failure. This core
  * never provisions schema, obtains a connection, commits, releases or retries.
@@ -99,7 +158,7 @@ export async function inventoryOperationInTransaction<T extends object>(client: 
     throw error;
   }
   await client.query("RELEASE SAVEPOINT inventory_adapter_transaction_check");
-  return applyInventoryOperationInTransaction(client, actor, key, name, hash, management, work);
+  return applyInventoryOperationInTransaction(client, actor, key, name, hash, payload, management, work);
 }
 async function verifyUnits(client: DbClient, lines: readonly { itemId: number; conversion: RequestRevision["lines"][number]["conversion"] }[]) {
   invariant(lines.length > 0 && lines.length <= 100, "invalid_lines", "Use between one and 100 document lines");
@@ -149,7 +208,10 @@ export async function revisePurchaseRequest(actor:InventoryActor,key:string,inpu
   invariant(typeof input.reason==="string"&&input.reason.trim().length>0&&input.reason.length<=2000,"reason_required","A bounded revision reason is required");
   invariant(input.value!==null&&typeof input.value==="object","missing_valuation","Record an explicit monetary proposal");
   return inventoryOperation(actor,key,"request.revise",input,true,async client=>{
-    const current=await lockedRequest(client,input.requestId);invariant(current.current_version===input.expectedVersion,"stale_version","The request changed; reload before revising");
+    const current=await lockedRequest(client,input.requestId);
+    const reviewsAll = await inventoryAllowed(client, actor, "inventory.requests.approve", actor.role === "admin");
+    invariant(reviewsAll || current.requested_by === actor.userId, "operation_forbidden", "Cannot revise another account's request");
+    invariant(current.current_version===input.expectedVersion,"stale_version","The request changed; reload before revising");
     const issued=await client.query("SELECT id FROM purchase_order_source_allocations WHERE request_id=$1 LIMIT 1 FOR SHARE",[input.requestId]);invariant(!issued.rows.length,"invalid_transition","An ordered request requires a separately approved amendment; its demand cannot be reused through revision");
     const document:RequestRevision={...current.request,version:current.current_version+1,value:input.value};validateRequest(document);await verifyUnits(client,document.lines);
     await client.query("INSERT INTO purchase_request_revisions(request_id,version,document) VALUES($1,$2,$3::jsonb)",[input.requestId,document.version,JSON.stringify(document)]);
@@ -561,21 +623,36 @@ export async function recordSupplierInvoiceMatch(actor:InventoryActor,key:string
     return {id:invoice.id,status:match.status,match,financialPosting:"pending_shared_finance_review" as const};
   });
 }
+/** requestIdentity is canonical JSON of the original priced request. It must stay
+ * inside the writer even when the visible approval ceiling is empty. */
+export function purchaseRequestForRead(document: RequestRevision, decision: RequestApproval | null, values: boolean) {
+  if (values) return { document, decision };
+  const { id, version, branchId, requestedBy, reason } = document;
+  return {
+    document: { id, version, branchId, requestedBy, reason, proposedSupplierPartyId: null, value: null,
+      lines: document.lines.map(({ id, itemId, quantity, conversion }) => ({ id, itemId, quantity, conversion: unitConversionSnapshot(conversion) })) },
+    decision: decision && { requestId: decision.requestId, requestVersion: decision.requestVersion,
+      status: decision.status, valueCeiling: null,
+      lines: decision.lines.map(({ lineId, itemId, baseQuantity, reason }) => ({ lineId, itemId, baseQuantity, reason })) },
+  };
+}
 export async function readProcurementRequests(actor:InventoryActor,offset=0){
   await ready();return withTransaction(getPool(),async client=>{
-    await requireInventoryActor(client,actor,false);
+    await requireInventoryAction(client, actor, "inventory.requests.view", ["admin", "doctor", "reception"].includes(actor.role));
+    const reviewsAll = await inventoryAllowed(client, actor, "inventory.requests.approve", actor.role === "admin");
+    const values = await inventoryAllowed(client, actor, "inventory.costs.view", actor.role === "admin");
     const rows=await client.query<{id:string;current_version:number;status:string;document:RequestRevision;decision:RequestApproval|null}>(`SELECT p.id,p.current_version,p.status,r.document,a.decision FROM purchase_requests p
       JOIN purchase_request_revisions r ON r.request_id=p.id AND r.version=p.current_version
       LEFT JOIN purchase_approval_events a ON a.request_id=p.id AND a.request_version=p.current_version
-      WHERE p.branch_key=$1 AND ($2 OR p.requested_by=$3) ORDER BY p.created_at DESC,p.id LIMIT 21 OFFSET $4`,[INVENTORY_CLINIC_SCOPE,actor.role === "admin",actor.userId,offset]);
+      WHERE p.branch_key=$1 AND ($2 OR p.requested_by=$3) ORDER BY p.created_at DESC,p.id LIMIT 21 OFFSET $4`,[INVENTORY_CLINIC_SCOPE,reviewsAll,actor.userId,offset]);
     const shown=rows.rows.slice(0,20),ids=[...new Set(shown.flatMap(row=>row.document.lines.map(line=>line.itemId)))];
     const names=await client.query<{id:number;name:string}>("SELECT id,name FROM inventory_items WHERE id=ANY($1::int[])",[ids]);
-    return {items:shown.map(row=>({id:row.id,version:row.current_version,status:row.status,document:actor.role === "admin"?row.document:{...row.document,value:null},decision:actor.role === "admin"?row.decision:row.decision?{...row.decision,valueCeiling:null}:null})),itemNames:Object.fromEntries(names.rows.map(row=>[row.id,row.name])),hasMore:rows.rows.length>20};
+    return {items:shown.map(row=>({id:row.id,version:row.current_version,status:row.status,...purchaseRequestForRead(row.document,row.decision,values)})),itemNames:Object.fromEntries(names.rows.map(row=>[row.id,row.name])),hasMore:rows.rows.length>20};
   });
 }
 export async function readProcurementCatalog(actor:InventoryActor){
   await ready();return withTransaction(getPool(),async client=>{
-    await requireInventoryActor(client,actor,false);
+    await requireInventoryAction(client, actor, "inventory.references.view", ["admin", "doctor", "reception"].includes(actor.role));
     const rows=await client.query<{item_id:number;name:string;version:number;entered_unit:string;base_unit:string;factor:string;entered_precision:number;base_precision:number}>(`SELECT p.item_id,i.name,p.version,p.entered_unit,p.base_unit,p.factor::text,entered_precision,base_precision
       FROM inventory_item_unit_versions p JOIN inventory_items i ON i.id=p.item_id
       WHERE i.is_active AND i.unit=p.base_unit ORDER BY i.name,p.version DESC LIMIT 200`);
@@ -590,7 +667,9 @@ export async function readProcurementWorkbench(actor:InventoryActor,requestOffse
   for(const offset of [requestOffset,orderOffset])invariant(Number.isSafeInteger(offset)&&offset>=0&&offset<=100000,"invalid_page","Invalid page offset");
   await ready();return withTransaction(getPool(),async client=>{
     await client.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
-    await requireInventoryActor(client,actor,true);
+    await requireInventoryAction(client, actor, "inventory.orders.view", actor.role === "admin");
+    await requireInventoryAction(client, actor, "inventory.costs.view", actor.role === "admin");
+    await requireInventoryAction(client, actor, "finance.suppliers.view", actor.role === "admin");
     const requests=await client.query<{id:string;document:RequestRevision;decision:RequestApproval}>(`SELECT p.id,r.document,a.decision FROM purchase_requests p JOIN purchase_request_revisions r ON r.request_id=p.id AND r.version=p.current_version JOIN purchase_approval_events a ON a.request_id=p.id AND a.request_version=p.current_version WHERE p.branch_key=$1 AND p.status IN ('approved','partially_approved') ORDER BY p.created_at DESC,p.id LIMIT 21 OFFSET $2`,[INVENTORY_CLINIC_SCOPE,requestOffset]);
     const sources=await client.query<{request_id:string;request_line_id:string;qty:string;amount:string;currency:PurchaseOrder["currency"]}>("SELECT request_id,request_line_id,currency,SUM(base_qty)::text AS qty,SUM(amount_minor)::text AS amount FROM purchase_order_source_allocations WHERE request_id=ANY($1::uuid[]) GROUP BY request_id,request_line_id,currency",[requests.rows.slice(0,20).map(row=>row.id)]);
     invariant(sources.rows.every(row=>requests.rows.find(request=>request.id===row.request_id)?.decision.valueCeiling?.currency===row.currency),"currency_mismatch","Source allocations require their original approved currency");

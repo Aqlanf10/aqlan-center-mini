@@ -12,7 +12,8 @@ import { checkInvoiceAuthority, formatPriceOverrides } from "@/lib/invoice-prici
 import { foreignRatesFromSettings } from "@/lib/service-pricing";
 import { parseInvoiceCommand, invoiceCommandFingerprint, invoiceTemplateRequestFingerprint, hasInvoiceCatalogQuote, invoiceCatalogRequestFingerprint } from "@/lib/invoice-template";
 import { InvoiceTemplateAuthorityError, InvoiceTemplateBusyError, InvoiceTemplateAuthorizationError } from "@/lib/invoice-template-db";
-import { canHandleMoney, canViewMoney } from "@/lib/roles";
+import { canIssueStaffInvoice, legacyInvoiceIssuer, standaloneStaffInvoice } from "@/lib/staff-invoice-access";
+import { canViewMoney } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
 import { DebtRepaymentError, invoiceDebtRepaymentReceipt } from "@/lib/debt-installments-db";
 
@@ -46,7 +47,7 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   const session = await requireSession();
   if (!session) return denied();
-  if (!canHandleMoney(session.role)) {
+  if (!await canIssueStaffInvoice(session)) {
     return NextResponse.json({ message: "الصندوق والفواتير للإدارة والاستقبال." }, { status: 403 });
   }
 
@@ -55,6 +56,13 @@ export async function POST(request: Request) {
     return NextResponse.json({ message: "طلب غير صالح." }, { status: 400 });
   }
   const source = (body ?? {}) as Record<string, unknown>;
+  if (!legacyInvoiceIssuer(session.role) && !standaloneStaffInvoice(source)) {
+    return NextResponse.json({ message: "صلاحية الإصدار الفردية تتيح بنودًا مالية يدوية فقط." }, { status: 403 });
+  }
+  const target = Number(source.patientId);
+  if (Number.isSafeInteger(target) && target > 0 && !await canIssueStaffInvoice(session, target)) {
+    return NextResponse.json({ message: "المريض غير متاح." }, { status: 404 });
+  }
   const templateIntent = source && typeof source === "object" && !Array.isArray(source)
     && source.templateSelection !== null && typeof source.templateSelection === "object" && !Array.isArray(source.templateSelection);
   const catalogIntent = source && typeof source === "object" && !Array.isArray(source) && hasInvoiceCatalogQuote(source);
@@ -113,6 +121,8 @@ export async function POST(request: Request) {
       requestHash: idempotencyKey ? parsed.template ? invoiceTemplateRequestFingerprint(source, session)
         : catalogIntent ? invoiceCatalogRequestFingerprint(source, session) : invoiceCommandFingerprint(parsed) : null,
       auditDetails: {
+        ...(!legacyInvoiceIssuer(session.role) && Array.isArray(source.items)
+          ? { أسباب_التسعير_اليدوي: source.items.map(item => String(item.priceReason).trim().slice(0, 300)) } : {}),
         ...(parsed.template ? { قالب_العلاج: parsed.template.templateId, نسخة_القالب: parsed.template.version } : {}),
         ...(authority.discount ? { سبب_الخصم: authority.discount.reason, نسبة_الخصم: authority.discount.percent } : {}),
         ...(authority.overrides.length ? { أسعار_معدلة: formatPriceOverrides(authority.overrides) } : {}),

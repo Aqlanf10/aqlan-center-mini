@@ -50,13 +50,13 @@ function expectNoListingReads() {
   expect(mocks.browse).not.toHaveBeenCalled();
 }
 
-function expectScope(mode: ListingMode, doctorPartyId: number | null) {
+function expectScope(mode: ListingMode, doctorPartyId: number | null, clinical = true, balances = false) {
   if (mode === "search") {
-    expect(mocks.search).toHaveBeenCalledExactlyOnceWith("synthetic", 20, doctorPartyId);
+    expect(mocks.search).toHaveBeenCalledExactlyOnceWith("synthetic", 20, doctorPartyId, clinical ? "clinical" : "identity");
     expect(mocks.browse).not.toHaveBeenCalled();
   } else {
     expect(mocks.browse).toHaveBeenCalledExactlyOnceWith({
-      offset: 0, limit: 25, filter: "all", sort: "recent", doctorPartyId, flag: null,
+      offset: 0, limit: 25, filter: "all", sort: "recent", doctorPartyId, flag: null, includeBalances: balances,
       today: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
     });
     expect(mocks.search).not.toHaveBeenCalled();
@@ -195,7 +195,7 @@ describe.each(listingModes)("GET patient %s doctor scope", (mode) => {
     const response = await GET(request(mode));
     expect(response.status).toBe(200);
     expect(mocks.user).not.toHaveBeenCalled();
-    expectScope(mode, null);
+    expectScope(mode, null, true, true);
     expect(await response.json()).toEqual(mode === "search" ? rows : {
       rows, total: 42, page: 0, pageSize: 25, filter: "all", sort: "recent", flag: null,
     });
@@ -206,7 +206,7 @@ describe.each(listingModes)("GET patient %s doctor scope", (mode) => {
     const response = await GET(request(mode));
     expect(response.status).toBe(200);
     expect(mocks.user).not.toHaveBeenCalled();
-    expectScope(mode, null);
+    expectScope(mode, null, false);
     expect(await response.json()).toEqual(mode === "search" ? financeRows : {
       rows: financeRows, total: 42, page: 0, pageSize: 25, filter: "all", sort: "recent", flag: null,
     });
@@ -217,7 +217,7 @@ describe("GET patient listing parameter contracts", () => {
   it("keeps the original search term, fixed search limit and search array response", async () => {
     const response = await GET(new Request("http://test.invalid/api/patients?q=%20synthetic%20&page=8&limit=999999"));
     expect(response.status).toBe(200);
-    expect(mocks.search).toHaveBeenCalledExactlyOnceWith(" synthetic ", 20, 7);
+    expect(mocks.search).toHaveBeenCalledExactlyOnceWith(" synthetic ", 20, 7, "clinical");
     expect(mocks.browse).not.toHaveBeenCalled();
     expect(await response.json()).toEqual(rows);
   });
@@ -226,7 +226,7 @@ describe("GET patient listing parameter contracts", () => {
     const response = await GET(new Request("http://test.invalid/api/patients?q=%20&page=2.9&filter=alert&sort=name&flag=%20synthetic%20&limit=999999"));
     expect(response.status).toBe(200);
     expect(mocks.browse).toHaveBeenCalledExactlyOnceWith({
-      offset: 50, limit: 25, filter: "alert", sort: "name", doctorPartyId: 7, flag: "synthetic",
+      offset: 50, limit: 25, filter: "alert", sort: "name", doctorPartyId: 7, flag: "synthetic", includeBalances: false,
       today: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
     });
     expect(mocks.search).not.toHaveBeenCalled();
@@ -237,9 +237,55 @@ describe("GET patient listing parameter contracts", () => {
     const response = await GET(new Request(`http://test.invalid/api/patients?page=-2&filter=invalid&sort=invalid&flag=${"x".repeat(35)}`));
     expect(response.status).toBe(200);
     expect(mocks.browse).toHaveBeenCalledExactlyOnceWith({
-      offset: 0, limit: 25, filter: "all", sort: "recent", doctorPartyId: 7, flag: "x".repeat(30),
+      offset: 0, limit: 25, filter: "all", sort: "recent", doctorPartyId: 7, flag: "x".repeat(30), includeBalances: false,
       today: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
     });
     expect(await response.json()).toMatchObject({ page: 0, pageSize: 25, filter: "all", sort: "recent", flag: "x".repeat(30) });
+  });
+});
+
+describe("patient directory clinical and ledger projections", () => {
+  it.each(["clinical.medical-history.view", "clinical.vitals.view"])("honors the %s denial in search, browse and the alert filter", async action => {
+    mocks.session.mockResolvedValue({ ...session, staffAccessOverrides: { [action]: false } });
+    for (const mode of listingModes) {
+      const response = await GET(request(mode));
+      expect(response.status).toBe(200);
+      expect(await response.text()).not.toContain(rows[0].medicalAlert);
+    }
+    expect(mocks.search).toHaveBeenCalledWith("synthetic", 20, 7, "identity");
+    mocks.browse.mockClear();
+    expect((await GET(new Request("http://test.invalid/api/patients?filter=alert"))).status).toBe(403);
+    expect(mocks.browse).not.toHaveBeenCalled();
+  });
+
+  it("shows scoped balances with the doctor's grant and removes discovery after revocation", async () => {
+    const balances = [{ currency: "SAR", dueMinor: 12643 }];
+    mocks.browse.mockResolvedValue({ rows: [{ ...rows[0], balances }], total: 1 });
+    mocks.user.mockResolvedValue(currentDoctor({ permissions: { canViewPatientPayments: true } }));
+    const debtRequest = () => new Request("http://test.invalid/api/patients?filter=debt");
+    const first = await GET(debtRequest());
+    expect(first.status).toBe(200);
+    expect((await first.json()).rows[0].balances).toEqual(balances);
+    expect(mocks.browse).toHaveBeenLastCalledWith(expect.objectContaining({ doctorPartyId: 7, includeBalances: true }));
+    mocks.session.mockResolvedValue({ ...session, staffAccessOverrides: { "finance.patient-ledger.view": false } });
+    mocks.browse.mockClear();
+    expect((await GET(debtRequest())).status).toBe(403);
+    expect(mocks.browse).not.toHaveBeenCalled();
+    const after = await GET(request("browse"));
+    expect(after.status).toBe(200);
+    expect((await after.json()).rows[0]).not.toHaveProperty("balances");
+    expect(mocks.browse).toHaveBeenLastCalledWith(expect.objectContaining({ doctorPartyId: 7, includeBalances: false }));
+  });
+
+  it("a balance-only grant does not grant bulk discovery to a doctor without the legacy payments permission", async () => {
+    mocks.session.mockResolvedValue({ ...session, staffAccessOverrides: { "finance.patient-ledger.view": true } });
+    expect((await GET(new Request("http://test.invalid/api/patients?filter=debt"))).status).toBe(403);
+    expectNoListingReads();
+  });
+
+  it("the registration-only assistant cannot search or browse", async () => {
+    mocks.session.mockResolvedValue({ ...session, role: "assistant", staffAccessOverrides: { "patients.create": true } });
+    for (const mode of listingModes) expect((await GET(request(mode))).status).toBe(403);
+    expectNoListingReads();
   });
 });

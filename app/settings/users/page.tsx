@@ -1,8 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ROLES, ROLE_HINT, ROLE_LABEL, type Role } from "@/lib/roles";
-import { friendlyDateLong } from "@/lib/reminders";
+import { ROLES, ROLE_LABEL, type Role } from "@/lib/roles";
 import {
   type DoctorPermissions,
   type DoctorCommissionConfig,
@@ -14,12 +13,13 @@ import {
   DEFAULT_DOCTOR_COMMISSION_CONFIG,
   parseDoctorPermissions,
   parseDoctorCommissionConfig,
-  isDoctorFinancialHidden,
 } from "@/lib/doctor-permissions";
 import { toInputAmount } from "@/lib/money";
 import { CommissionCategoryEditor } from "@/components/settings/CommissionCategoryEditor";
 import { useSessionActions } from "@/components/SessionProvider";
-import { financeAccessFor, type FinanceAccess } from "@/lib/finance-permissions";
+import { LegacyRoleSettings } from "@/components/staff-access/LegacyRoleSettings";
+import { reviewStaffPermissionChanges } from "@/lib/staff-permission-review";
+import { linkedDoctorSpecialties } from "@/lib/clinician-specialty-display";
 
 interface ClinicServiceItem {
   id: number;
@@ -40,6 +40,7 @@ interface StaffAccount {
   partyId?: number | null;
   partyName?: string | null;
   permissions?: DoctorPermissions | null;
+  legacyPermissionRevision?: string | null;
   commissionConfig?: DoctorCommissionConfig | null;
   isBoundOwner?: boolean;
   createdAt: string;
@@ -63,6 +64,7 @@ const EMPTY_SPECIAL_RATE = {
 export default function UsersAndDoctorsPage() {
   const { refreshSession } = useSessionActions();
   const [users, setUsers] = useState<StaffAccount[]>([]);
+  const [mayManageStaffAccess, setMayManageStaffAccess] = useState(false);
   const [viewerIsOwner, setViewerIsOwner] = useState(false);
   const [viewerUserId, setViewerUserId] = useState<number | null>(null);
   const [clinicServices, setClinicServices] = useState<ClinicServiceItem[]>([]);
@@ -93,12 +95,13 @@ export default function UsersAndDoctorsPage() {
     specialty: PRESET_SPECIALTIES[0],
     branch: PRESET_BRANCHES[0],
     defaultPercent: 30,
-    financialScope: "own_commissions_only" as "own_commissions_only" | "clinic_and_own",
   });
 
   // Edit Form State
   const [editForm, setEditForm] = useState<{
     owner: object | null;
+    legacyPermissionRevision?: string | null;
+    permissionBaseline: DoctorPermissions;
     commissionBaseline: DoctorCommissionConfig;
     legacyServiceRatesReadOnly: boolean;
     displayName: string;
@@ -111,6 +114,7 @@ export default function UsersAndDoctorsPage() {
     commissionConfig: DoctorCommissionConfig;
   }>({
     owner: null,
+    permissionBaseline: DEFAULT_DOCTOR_PERMISSIONS,
     commissionBaseline: DEFAULT_DOCTOR_COMMISSION_CONFIG,
     legacyServiceRatesReadOnly: false,
     displayName: "",
@@ -140,11 +144,10 @@ export default function UsersAndDoctorsPage() {
         current ? loadedUsers.find((entry) => entry.id === current.id) ?? current : null,
       );
 
-      if (meRes && meRes.ok) {
-        const me = (await meRes.json().catch(() => null)) as { isOwner?: boolean; id?: number } | null;
-        setViewerIsOwner(me?.isOwner === true);
-        setViewerUserId(typeof me?.id === "number" ? me.id : null);
-      }
+      const me = meRes?.ok ? await meRes.json().catch(() => null) : null;
+      setViewerIsOwner(me?.isOwner === true);
+      setViewerUserId(typeof me?.id === "number" ? me.id : null);
+      setMayManageStaffAccess(me?.mayManageStaffAccess === true);
 
       if (servicesRes && servicesRes.ok) {
         const servs = await servicesRes.json().catch(() => []);
@@ -279,6 +282,7 @@ export default function UsersAndDoctorsPage() {
         const response = await run();
         const payload = await response.json().catch(() => null);
         if (!response.ok) {
+          if (response.status === 409) await load();
           setError(payload?.message ?? "تعذّر التنفيذ.");
           return false;
         }
@@ -310,6 +314,7 @@ export default function UsersAndDoctorsPage() {
     editorOwner.current = owner;
     setNewSpecialRate({ ...EMPTY_SPECIAL_RATE });
     setEditingUser(user);
+    setError(null);
     setActiveEditorTab(
       user.role === "doctor" ||
         user.role === "reception" ||
@@ -319,8 +324,11 @@ export default function UsersAndDoctorsPage() {
         ? initialTab
         : "basic",
     );
+    const permissionBaseline = parseDoctorPermissions(user.permissions, user.role);
     setEditForm({
       owner,
+      permissionBaseline,
+      legacyPermissionRevision: user.legacyPermissionRevision,
       commissionBaseline,
       legacyServiceRatesReadOnly,
       displayName: user.displayName,
@@ -329,7 +337,7 @@ export default function UsersAndDoctorsPage() {
       specialty: user.specialty ?? (user.role === "doctor" ? PRESET_SPECIALTIES[0] : ""),
       branch: user.branch ?? PRESET_BRANCHES[0],
       newPassword: "",
-      permissions: parseDoctorPermissions(user.permissions, user.role),
+      permissions: permissionBaseline,
       commissionConfig: commissionBaseline,
     });
   };
@@ -340,20 +348,6 @@ export default function UsersAndDoctorsPage() {
       ...DEFAULT_DOCTOR_COMMISSION_CONFIG,
       defaultPercent: createForm.defaultPercent,
     };
-    const permissions = createForm.role === "doctor"
-      ? (createForm.financialScope === "clinic_and_own"
-          ? {
-              ...DEFAULT_DOCTOR_PERMISSIONS,
-              financialScope: "clinic_and_own" as const,
-              canViewClinicRevenue: true,
-              canViewClinicFinance: true,
-              canViewCostPrices: true,
-              canViewExpenses: true,
-              canViewClinicProfits: true,
-            }
-          : { ...DEFAULT_DOCTOR_PERMISSIONS })
-      : undefined;
-
     const ok = await send(() =>
       fetch("/api/users", {
         method: "POST",
@@ -365,7 +359,6 @@ export default function UsersAndDoctorsPage() {
           role: createForm.role,
           specialty: createForm.role === "doctor" ? createForm.specialty : undefined,
           branch: createForm.branch,
-          permissions,
           commissionConfig: createForm.role === "doctor" ? config : undefined,
         }),
       }),
@@ -382,7 +375,6 @@ export default function UsersAndDoctorsPage() {
         specialty: PRESET_SPECIALTIES[0],
         branch: PRESET_BRANCHES[0],
         defaultPercent: 30,
-        financialScope: "own_commissions_only",
       });
     }
   };
@@ -400,8 +392,8 @@ export default function UsersAndDoctorsPage() {
     }
     const patchBody: Record<string, unknown> = {
       displayName: editForm.displayName,
-      role: editForm.role,
-      isActive: editForm.isActive,
+      ...(editForm.role !== editingUser.role && { role: editForm.role }),
+      ...(editForm.isActive !== editingUser.isActive && { isActive: editForm.isActive }),
       specialty: editForm.specialty,
       branch: editForm.branch,
     };
@@ -410,14 +402,15 @@ export default function UsersAndDoctorsPage() {
       patchBody.password = editForm.newPassword.trim();
     }
 
-    if (
-      editForm.role === "doctor" ||
-      editForm.role === "reception" ||
-      editForm.role === "cashier" ||
-      editForm.role === "accountant" ||
-      (editForm.role === "admin" && viewerIsOwner)
-    ) {
-      patchBody.permissions = editForm.permissions;
+    if (permissionChanges.length) {
+      if (!editForm.legacyPermissionRevision) {
+        setError("أعد فتح ملف الموظف لتحميل الأذونات الحالية قبل تعديلها.");
+        return;
+      }
+      const changes = Object.fromEntries(permissionChanges.map(({ key, next }) => [key, next]));
+      patchBody.permissions = editForm.role === "cashier" || editForm.role === "accountant"
+        ? { financeAccess: changes } : changes;
+      patchBody.legacyPermissionRevision = editForm.legacyPermissionRevision;
     }
 
     if (editsCommission) {
@@ -437,6 +430,21 @@ export default function UsersAndDoctorsPage() {
       closeEditor();
     }
   };
+
+  const specialtyByDoctor = useMemo(() => linkedDoctorSpecialties(users), [users]);
+  const canEditOwnerSpecialty = editingUser?.isBoundOwner === true &&
+    viewerIsOwner && viewerUserId === editingUser.id &&
+    editingUser.partyId != null;
+
+  const roleIsChanging = editingUser !== null && editingUser.role !== editForm.role;
+  const permissionChanges = viewerIsOwner && editingUser && !roleIsChanging
+    ? reviewStaffPermissionChanges(
+        editForm.role,
+        editForm.permissionBaseline,
+        editForm.permissions,
+        viewerIsOwner,
+      )
+    : [];
 
   const filteredUsers = useMemo(() => {
     return users.filter((u) => {
@@ -464,10 +472,15 @@ export default function UsersAndDoctorsPage() {
             </span>
           </div>
           <p className="mt-1 text-xs text-slate-500">
-            إدارة حسابات الأطباء والموظفين، الصلاحيات الدقيقة، ونِسب وتصنيفات احتساب المستحقات
+            إدارة حسابات الأطباء والموظفين ونِسب احتساب المستحقات
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {mayManageStaffAccess && (
+            <a href="/staff-access" className="rounded-xl border border-blue-200 bg-blue-50 px-3.5 py-2 text-xs font-bold text-blue-900">
+              صلاحيات الطاقم حسب الوحدات
+            </a>
+          )}
           <a
             href="/settings"
             className="rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold text-navy-800 transition-colors hover:bg-slate-50"
@@ -487,7 +500,7 @@ export default function UsersAndDoctorsPage() {
       </header>
 
       {/* Alerts */}
-      {error && (
+      {error && !editingUser && (
         <div role="alert" className="mb-4 rounded-xl border border-red-200 bg-red-50 p-3.5 text-xs font-bold text-red-700">
           ⚠️ {error}
         </div>
@@ -640,61 +653,6 @@ export default function UsersAndDoctorsPage() {
                   </div>
                 </div>
 
-                {/* Scope selector for new doctor */}
-                <div className="rounded-xl border border-amber-300 bg-amber-50/70 p-3 sm:col-span-2">
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-sm">🛡️</span>
-                      <span className="text-xs font-black text-amber-950">نظام الرؤية المالية (المالية المخفية)</span>
-                    </div>
-                    <span className="rounded-md bg-amber-100 px-2 py-0.5 text-[10px] font-extrabold text-amber-900">
-                      {createForm.financialScope === "own_commissions_only" ? "🔒 وضع المالية المخفية (موصى به)" : "👁️ كشف مالية المركز"}
-                    </span>
-                  </div>
-                  <p className="mt-1 text-[11px] text-amber-800">
-                    يحدد ما إذا كان الطبيب يرى إيرادات المركز أو مستحقاته الشخصية فقط، مع إخفاء أسعار التكلفة للمواد وفواتير المعامل والمصروفات والأرباح افتراضياً.
-                  </p>
-                  <div className="mt-2.5 flex flex-wrap gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setCreateForm((c) => ({ ...c, financialScope: "own_commissions_only" }))}
-                      className={`flex-1 rounded-xl border p-2.5 text-right transition-all ${
-                        createForm.financialScope === "own_commissions_only"
-                          ? "border-amber-600 bg-white text-amber-950 shadow-xs ring-2 ring-amber-500/20"
-                          : "border-amber-200 bg-amber-50/50 text-slate-600 hover:bg-white"
-                      }`}
-                    >
-                      <div className="flex items-center justify-between">
-                        <span className="text-xs font-black">🔒 مستحقاته الشخصية فقط (الافتراضي)</span>
-                        {createForm.financialScope === "own_commissions_only" && (
-                          <span className="text-[10px] font-bold text-amber-700">✓ مفعّل</span>
-                        )}
-                      </div>
-                      <p className="mt-0.5 text-[10px] text-slate-500">
-                        إخفاء إيرادات المركز وأسعار التكلفة والمصروفات والأرباح العامة تماماً عن الطبيب
-                      </p>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setCreateForm((c) => ({ ...c, financialScope: "clinic_and_own" }))}
-                      className={`flex-1 rounded-xl border p-2.5 text-right transition-all ${
-                        createForm.financialScope === "clinic_and_own"
-                          ? "border-blue-600 bg-white text-blue-950 shadow-xs ring-2 ring-blue-500/20"
-                          : "border-slate-200 bg-slate-50 text-slate-600 hover:bg-white"
-                      }`}
-                    >
-                      <div className="flex items-center justify-between">
-                        <span className="text-xs font-black">👁️ كشف إيرادات ومالية المركز</span>
-                        {createForm.financialScope === "clinic_and_own" && (
-                          <span className="text-[10px] font-bold text-blue-700">✓ مفعّل</span>
-                        )}
-                      </div>
-                      <p className="mt-0.5 text-[10px] text-slate-500">
-                        كشف إيرادات المركز والتقارير التنفيذية (للأطباء الشركاء أو المشرفين الإداريين)
-                      </p>
-                    </button>
-                  </div>
-                </div>
               </>
             )}
 
@@ -747,7 +705,8 @@ export default function UsersAndDoctorsPage() {
           {filteredUsers.map((user) => {
             const isDoctor = user.role === "doctor";
             const comm = parseDoctorCommissionConfig(user.commissionConfig);
-            const perms = parseDoctorPermissions(user.permissions, user.role);
+            const linkedSpecialty = user.partyId == null ? undefined : specialtyByDoctor.get(user.partyId);
+            const ownOwnerSpecialty = user.isBoundOwner ? user.specialty?.trim() : undefined;
 
             return (
               <div
@@ -774,7 +733,7 @@ export default function UsersAndDoctorsPage() {
                     </div>
 
                     <div>
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <h3 className="text-sm font-extrabold text-navy-900">{user.displayName}</h3>
                         <span
                           className={`rounded-md px-2 py-0.5 text-[10px] font-extrabold ${
@@ -796,11 +755,9 @@ export default function UsersAndDoctorsPage() {
                         {user.partyName ? (
                           <span className="rounded-md border border-sky-200 bg-sky-50 px-2 py-0.5 text-[10px] font-bold text-sky-900">
                             طبيب مرتبط: {user.partyName}
-                          </span>
-                        ) : null}
-                        {perms.canCancelMistakenInvoices ? (
-                          <span className="rounded-md border border-rose-200 bg-rose-50 px-2 py-0.5 text-[10px] font-bold text-rose-800">
-                            🧾 إلغاء فاتورة بالخطأ
+                            {linkedSpecialty ? <span> · {linkedSpecialty}</span> :
+                              ownOwnerSpecialty ? <span> · تخصص المالك: {ownOwnerSpecialty}</span> :
+                              user.isBoundOwner ? <span> · التخصص غير مسجّل</span> : null}
                           </span>
                         ) : null}
                       </div>
@@ -809,7 +766,7 @@ export default function UsersAndDoctorsPage() {
                         <span dir="ltr" className="font-mono text-[11px] text-slate-600">
                           @{user.username}
                         </span>
-                        {user.specialty && (
+                        {user.specialty && !user.isBoundOwner && (
                           <span className="mr-2 font-medium text-emerald-800">
                             • {user.specialty}
                           </span>
@@ -835,31 +792,6 @@ export default function UsersAndDoctorsPage() {
                         </div>
                       </div>
 
-                      <div className="rounded-xl border border-slate-100 bg-slate-50 px-3 py-1.5 text-right">
-                        <div className="text-[10px] font-bold text-slate-500">نطاق رؤية المرضى</div>
-                        <div className="text-xs font-black text-slate-700">
-                          {perms.canViewAllPatients ? "👁️ جميع المرضى" : "🔒 مرضاه فقط"}
-                        </div>
-                      </div>
-
-                      <div className="rounded-xl border border-amber-100 bg-amber-50/70 px-3 py-1.5 text-right">
-                        <div className="text-[10px] font-bold text-amber-800">الرؤية المالية</div>
-                        <div className="text-xs font-black">
-                          {isDoctorFinancialHidden(perms, user.role) ? (
-                            <span className="text-amber-900">🔒 مالية مخفية (مستحقاته فقط)</span>
-                          ) : (
-                            <span className="text-blue-900">👁️ إيرادات المركز</span>
-                          )}
-                        </div>
-                      </div>
-
-                      <div className="rounded-xl border border-indigo-100 bg-indigo-50/70 px-3 py-1.5 text-right">
-                        <div className="text-[10px] font-bold text-indigo-800">المساعد الذكي</div>
-                        <div className="text-xs font-black text-indigo-950">
-                          {perms.canUseAiChat ? "🤖 مفعّل" : "🔒 محجوب"}
-                        </div>
-                      </div>
-
                       {comm.customServiceRates && comm.customServiceRates.length > 0 && (
                         <div className="rounded-xl border border-teal-200 bg-teal-50/80 px-3 py-1.5 text-right">
                           <div className="text-[10px] font-bold text-teal-800">نسب خدمات خاصة</div>
@@ -868,17 +800,6 @@ export default function UsersAndDoctorsPage() {
                           </div>
                         </div>
                       )}
-                    </div>
-                  )}
-
-                  {!isDoctor && user.role === "reception" && (
-                    <div className="flex flex-wrap items-center gap-2">
-                      <div className="rounded-xl border border-indigo-100 bg-indigo-50/70 px-3 py-1.5 text-right">
-                        <div className="text-[10px] font-bold text-indigo-800">المساعد الذكي</div>
-                        <div className="text-xs font-black text-indigo-950">
-                          {perms.canUseAiChat ? "🤖 مفعّل" : "🔒 محجوب"}
-                        </div>
-                      </div>
                     </div>
                   )}
 
@@ -893,16 +814,17 @@ export default function UsersAndDoctorsPage() {
                       </span>
                     ) : (
                       <>
-                        {isDoctor ||
-                        user.role === "reception" ||
-                        user.role === "cashier" ||
-                        user.role === "accountant" ||
-                        (user.role === "admin" && viewerIsOwner) ? (
+                        {mayManageStaffAccess && (
+                          <a href={`/staff-access?employee=${user.id}`} className="inline-flex min-h-11 items-center rounded-xl border border-navy-200 px-3 text-xs font-bold text-navy-800">
+                            عرض صلاحيات الموظف
+                          </a>
+                        )}
+                        {viewerIsOwner && user.role !== "admin" && user.role !== "assistant" ? (
                           <button
                             onClick={() => openEditor(user, "permissions")}
                             className="rounded-xl border border-brand-blue/30 bg-brand-blue/5 px-3 py-1.5 text-xs font-bold text-brand-blue transition-colors hover:bg-brand-blue/10"
                           >
-                            🔐 الصلاحيات
+                            إعدادات الدور الإضافية
                           </button>
                         ) : null}
                         {isDoctor ? (
@@ -952,6 +874,12 @@ export default function UsersAndDoctorsPage() {
               </button>
             </div>
 
+            {error && (
+              <div role="alert" className="mx-4 my-2 rounded-xl border border-red-200 bg-red-50 p-3 text-xs font-bold text-red-800">
+                {error}
+              </div>
+            )}
+
             {/* Modal Tabs */}
             <div className="flex border-b border-slate-200 bg-slate-50 px-4">
               <button
@@ -964,11 +892,7 @@ export default function UsersAndDoctorsPage() {
               >
                 👤 البيانات الأساسية
               </button>
-              {(editForm.role === "doctor" ||
-                editForm.role === "reception" ||
-                editForm.role === "cashier" ||
-                editForm.role === "accountant" ||
-                (editForm.role === "admin" && viewerIsOwner)) && (
+              {viewerIsOwner && !roleIsChanging && editForm.role !== "admin" && editForm.role !== "assistant" && (
                 <button
                   onClick={() => setActiveEditorTab("permissions")}
                   className={`border-b-2 px-4 py-2.5 text-xs font-bold transition-all ${
@@ -977,7 +901,7 @@ export default function UsersAndDoctorsPage() {
                       : "border-transparent text-slate-500 hover:text-slate-900"
                   }`}
                 >
-                  🔒 الصلاحيات والخصوصية
+                  إعدادات الدور الإضافية
                 </button>
               )}
               {editForm.role === "doctor" && (
@@ -1014,6 +938,7 @@ export default function UsersAndDoctorsPage() {
                       <label className="mb-1 block font-bold text-slate-700">الدور الوظيفي</label>
                       <select
                         value={editForm.role}
+                        disabled={!viewerIsOwner || editingUser.isBoundOwner}
                         onChange={(e) => {
                           const role = e.target.value as Role;
                           setEditForm((current) => current.role === role ? current : ({
@@ -1037,11 +962,16 @@ export default function UsersAndDoctorsPage() {
                       </select>
                     </div>
 
-                    {editForm.role === "doctor" && (
+                    {(editForm.role === "doctor" || canEditOwnerSpecialty) && (
                       <div>
-                        <label className="mb-1 block font-bold text-slate-700">التخصص الطبي</label>
+                        <label htmlFor="edit-medical-specialty" className="mb-1 block font-bold text-slate-700">
+                          {canEditOwnerSpecialty ? "التخصص الطبي للمالك" : "التخصص الطبي"}
+                        </label>
                         <input
+                          id="edit-medical-specialty"
                           list="edit-specialties-list"
+                          maxLength={120}
+                          placeholder={canEditOwnerSpecialty ? "مثال: أخصائي تقويم الأسنان والفكين" : undefined}
                           value={editForm.specialty}
                           onChange={(e) => setEditForm((c) => ({ ...c, specialty: e.target.value }))}
                           className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
@@ -1073,6 +1003,7 @@ export default function UsersAndDoctorsPage() {
                       <label className="mb-1 block font-bold text-slate-700">حالة الحساب</label>
                       <select
                         value={editForm.isActive ? "active" : "inactive"}
+                        disabled={editingUser.isBoundOwner || editingUser.id === viewerUserId}
                         onChange={(e) =>
                           setEditForm((c) => ({ ...c, isActive: e.target.value === "active" }))
                         }
@@ -1118,7 +1049,7 @@ export default function UsersAndDoctorsPage() {
                           </option>
                           {doctorParties.map((doctor) => (
                             <option key={doctor.id} value={doctor.id}>
-                              {doctor.name}
+                              {doctor.name}{specialtyByDoctor.has(doctor.id) ? ` · ${specialtyByDoctor.get(doctor.id)}` : ""}
                             </option>
                           ))}
                         </select>
@@ -1141,6 +1072,7 @@ export default function UsersAndDoctorsPage() {
                       <input
                         type="password"
                         value={editForm.newPassword}
+                        disabled={!viewerIsOwner}
                         onChange={(e) => setEditForm((c) => ({ ...c, newPassword: e.target.value }))}
                         placeholder="كلمة مرور جديدة (8 أحرف فأكثر)"
                         dir="ltr"
@@ -1152,1437 +1084,12 @@ export default function UsersAndDoctorsPage() {
                 </div>
               )}
 
-              {/* Tab 2: Permissions Matrix */}
-              {activeEditorTab === "permissions" && (editForm.role === "cashier" || editForm.role === "accountant") && (
-                <div className="space-y-4">
-                  <div className="rounded-xl border border-blue-200 bg-blue-50 p-3 text-blue-900">
-                    صلاحيات مالية مستقلة لهذا المستخدم. تعديل السند أو حذفه أو عكس القبض يتطلب الرجوع إلى المدير. دور المحاسب للقراءة فقط.
-                  </div>
-                  {(editForm.role === "cashier" ? [
-                    ["operateShift", "فتح وإغلاق الوردية"],
-                    ["collectPayments", "القبض وإصدار السندات"],
-                    ["createExpenses", "تسجيل المصروفات المسموحة"],
-                    ["viewPatientLedger", "عرض رصيد المريض وكشفه"],
-                  ] : [
-                    ["viewPatientLedger", "عرض رصيد المريض وكشفه"],
-                    ["viewReports", "التقارير المالية"],
-                    ["viewSuppliers", "الموردون والمختبرات"],
-                    ["viewCommissions", "العمولات"],
-                    ["viewReconciliation", "المطابقة المالية"],
-                  ]).map(([rawKey, label]) => {
-                    const key = rawKey as keyof FinanceAccess;
-                    const access = financeAccessFor(editForm.role, editForm.permissions.financeAccess);
-                    return <label key={key} className="flex items-center justify-between rounded-xl border border-slate-200 p-3 font-bold">
-                      <span>{label}</span>
-                      <input type="checkbox" checked={access[key]} onChange={() => setEditForm((current) => ({
-                        ...current,
-                        permissions: { ...current.permissions, financeAccess: {
-                          ...financeAccessFor(current.role, current.permissions.financeAccess),
-                          [key]: !financeAccessFor(current.role, current.permissions.financeAccess)[key],
-                        } },
-                      }))} />
-                    </label>;
-                  })}
-                </div>
-              )}
-              {activeEditorTab === "permissions" && editForm.role === "reception" && (
-                <div className="space-y-4">
-                  <fieldset className="space-y-3 rounded-xl border border-slate-200 p-4">
-                    <legend className="px-1 font-bold">صلاحيات موظف الاستقبال</legend>
-                    {(
-                      [
-                        ["canCollectPayments", "تحصيل مدفوعات المرضى"],
-                        ["canPrintOwnReceipts", "طباعة سندات القبض التي أصدرها"],
-                        ["canUseAiChat", "استخدام المساعد الذكي"],
-                      ] as const
-                    ).map(([key, label]) => (
-                      <label key={key} className="flex items-center gap-3">
-                        <input
-                          type="checkbox"
-                          checked={editForm.permissions[key] === true}
-                          onChange={(event) => {
-                            const checked = event.currentTarget.checked;
-                            setEditForm((current) => ({
-                              ...current,
-                              permissions: { ...current.permissions, [key]: checked },
-                            }));
-                          }}
-                        />
-                        {label}
-                      </label>
-                    ))}
-                  </fieldset>
-
-                  <fieldset className="space-y-2 rounded-xl border border-rose-200 bg-rose-50/40 p-4">
-                    <legend className="px-1 font-bold text-rose-900">
-                      إذن سيادي يمنحه المالك المرتبط ويسحبه من الإعدادات
-                    </legend>
-                    <label className="flex items-start justify-between gap-3">
-                      <span className="flex items-start gap-2.5">
-                        <input
-                          type="checkbox"
-                          data-testid="perm-cancel-mistaken-invoices"
-                          disabled={!viewerIsOwner}
-                          checked={editForm.permissions.canCancelMistakenInvoices === true}
-                          onChange={(event) => {
-                            const checked = event.currentTarget.checked;
-                            setEditForm((current) => ({
-                              ...current,
-                              permissions: {
-                                ...current.permissions,
-                                canCancelMistakenInvoices: checked,
-                              },
-                            }));
-                          }}
-                        />
-                        <span>
-                          <span className="block font-black text-navy-900">
-                            إلغاء فاتورة صادرة بالخطأ
-                          </span>
-                          <span className="mt-0.5 block text-[11px] leading-relaxed text-slate-600">
-                            يسري المنح والسحب فورًا في جلسة الموظف المفتوحة، مع سبب إلزامي وسجل تدقيق دون حذف أصل الفاتورة أو السندات أو القيود، وترفض الفواتير المدفوعة أو المرتبطة أو المقفلة.
-                          </span>
-                        </span>
-                      </span>
-                      <span
-                        className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                          viewerIsOwner
-                            ? "bg-emerald-100 text-emerald-800"
-                            : "bg-amber-100 text-amber-900"
-                        }`}
-                      >
-                        {viewerIsOwner ? "متاح للمالك" : "للمالك المرتبط فقط"}
-                      </span>
-                    </label>
-                  </fieldset>
-                </div>
-              )}
-              {activeEditorTab === "permissions" && editForm.role === "admin" && (
-                <div className="space-y-4">
-                  <fieldset className="space-y-2 rounded-xl border border-rose-200 bg-rose-50/40 p-4">
-                    <legend className="px-1 font-bold text-rose-900">
-                      إذن مستقل يمنحه المالك المرتبط ويسحبه من الإعدادات
-                    </legend>
-                    <label className="flex items-start justify-between gap-3">
-                      <span className="flex items-start gap-2.5">
-                        <input
-                          type="checkbox"
-                          data-testid="perm-cancel-mistaken-invoices"
-                          disabled={!viewerIsOwner}
-                          checked={editForm.permissions.canCancelMistakenInvoices === true}
-                          onChange={(event) => {
-                            const checked = event.currentTarget.checked;
-                            setEditForm((current) => ({
-                              ...current,
-                              permissions: {
-                                ...current.permissions,
-                                canCancelMistakenInvoices: checked,
-                              },
-                            }));
-                          }}
-                        />
-                        <span>
-                          <span className="block font-black text-navy-900">
-                            إلغاء فاتورة صادرة بالخطأ
-                          </span>
-                          <span className="mt-0.5 block text-[11px] leading-relaxed text-slate-600">
-                            لا يُمنح تلقائيًا لدور الإدارة؛ يفعّله المالك المرتبط صراحةً ويسحبه فورًا مع سبب إلزامي وسجل تدقيق ومنع كامل لإلغاء الفواتير المدفوعة أو المرتبطة أو المقفلة.
-                          </span>
-                        </span>
-                      </span>
-                      <span
-                        className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                          viewerIsOwner
-                            ? "bg-emerald-100 text-emerald-800"
-                            : "bg-amber-100 text-amber-900"
-                        }`}
-                      >
-                        {viewerIsOwner ? "متاح للمالك" : "للمالك المرتبط فقط"}
-                      </span>
-                    </label>
-                  </fieldset>
-                </div>
-              )}
-              {activeEditorTab === "permissions" && editForm.role === "doctor" && (
-                <div className="space-y-4">
-                  {/* Security Notice */}
-                  <div className="rounded-xl border border-blue-200 bg-blue-50/70 p-3.5 text-blue-900 shadow-xs">
-                    <div className="flex items-start gap-2.5">
-                      <span className="text-lg">🛡️</span>
-                      <div>
-                        <p className="text-xs font-black text-blue-950">قاعدة الأمان الافتراضية والتحكم بالصلاحيات:</p>
-                        <p className="mt-1 text-[11px] leading-relaxed text-blue-800">
-                          يرى الطبيب تلقائيًا مرضاه وحالاته ومواعيده الخاصة فقط. لا يستطيع فتح ملف مريض آخر أو الاطلاع على المالية العامة أو عمولات زملائه إلا إذا فُعّلت له صراحة هنا من قبل الإدارة. يتم تطبيق كافة القيود على مستوى الخادم لمنع الوصول غير المصرح به.
-                        </p>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Preset Fast Configurations */}
-                  <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3">
-                    <div className="mb-2 text-xs font-black text-slate-800">⚡ قوالب جاهزة لضبط الصلاحيات بنقرة واحدة:</div>
-                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setEditForm((c) => ({
-                            ...c,
-                            permissions: {
-                              ...DEFAULT_DOCTOR_PERMISSIONS,
-                            },
-                          }));
-                        }}
-                        className="rounded-lg border border-slate-200 bg-white p-2 text-right transition-all hover:border-brand-blue hover:bg-blue-50/30"
-                      >
-                        <div className="text-[11px] font-black text-slate-800">🛡️ الوضع القياسي الآمن</div>
-                        <div className="mt-0.5 text-[9px] text-slate-500">مرضاه فقط + مالية مخفية</div>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setEditForm((c) => ({
-                            ...c,
-                            permissions: {
-                              ...c.permissions,
-                              canViewAllPatients: true,
-                              canAddPatient: true,
-                              canEditPatient: true,
-                              canDeletePatient: false,
-                              canViewPlans: true,
-                              canEditPlans: true,
-                              canViewXrays: true,
-                              canUploadXrays: true,
-                              canViewAllAppointments: true,
-                              financialScope: "own_commissions_only",
-                              canViewCostPrices: false,
-                              canViewExpenses: false,
-                              canViewClinicProfits: false,
-                              canViewOtherDoctorsAccounts: false,
-                              canViewClinicRevenue: false,
-                              canViewClinicFinance: false,
-                              canViewOwnCommissions: true,
-                              canViewCashDrawer: false,
-                              canViewServicePrices: true,
-                              canViewPatientPayments: true,
-                            },
-                          }));
-                        }}
-                        className="rounded-lg border border-slate-200 bg-white p-2 text-right transition-all hover:border-brand-blue hover:bg-blue-50/30"
-                      >
-                        <div className="text-[11px] font-black text-slate-800">👑 استشاري / مشرف</div>
-                        <div className="mt-0.5 text-[9px] text-slate-500">كل المرضى + جدول كامل</div>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setEditForm((c) => ({
-                            ...c,
-                            permissions: {
-                              ...c.permissions,
-                              canViewAllPatients: true,
-                              canAddPatient: true,
-                              canEditPatient: true,
-                              canDeletePatient: false,
-                              canViewPlans: true,
-                              canEditPlans: true,
-                              canViewXrays: true,
-                              canUploadXrays: true,
-                              canViewAllAppointments: true,
-                              financialScope: "clinic_and_own",
-                              canViewCostPrices: true,
-                              canViewExpenses: true,
-                              canViewClinicProfits: true,
-                              canViewOtherDoctorsAccounts: true,
-                              canViewClinicRevenue: true,
-                              canViewClinicFinance: true,
-                              canViewOwnCommissions: true,
-                              canViewCashDrawer: true,
-                              canViewServicePrices: true,
-                              canViewPatientPayments: true,
-                            },
-                          }));
-                        }}
-                        className="rounded-lg border border-slate-200 bg-white p-2 text-right transition-all hover:border-brand-blue hover:bg-blue-50/30"
-                      >
-                        <div className="text-[11px] font-black text-slate-800">💼 طبيب شريك</div>
-                        <div className="mt-0.5 text-[9px] text-slate-500">صلاحيات ومالية شاملة</div>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setEditForm((c) => ({
-                            ...c,
-                            permissions: {
-                              ...c.permissions,
-                              canViewAllPatients: false,
-                              canAddPatient: false,
-                              canEditPatient: false,
-                              canDeletePatient: false,
-                              canViewPlans: true,
-                              canEditPlans: false,
-                              canViewXrays: true,
-                              canUploadXrays: false,
-                              canViewAllAppointments: false,
-                              financialScope: "own_commissions_only",
-                              canViewCostPrices: false,
-                              canViewExpenses: false,
-                              canViewClinicProfits: false,
-                              canViewOtherDoctorsAccounts: false,
-                              canViewClinicRevenue: false,
-                              canViewClinicFinance: false,
-                              canViewOwnCommissions: false,
-                              canViewCashDrawer: false,
-                              canViewServicePrices: false,
-                              canViewPatientPayments: false,
-                            },
-                          }));
-                        }}
-                        className="rounded-lg border border-slate-200 bg-white p-2 text-right transition-all hover:border-slate-400 hover:bg-slate-100"
-                      >
-                        <div className="text-[11px] font-black text-slate-700">🔒 مقيد سريرياً</div>
-                        <div className="mt-0.5 text-[9px] text-slate-500">معاينة فقط بدون تعديل</div>
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="space-y-3">
-                    {/* Section 1: Patients & Records */}
-                    <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
-                      <h4 className="mb-3 flex items-center gap-2 text-xs font-black text-navy-900">
-                        <span>👥</span>
-                        <span>ملفات وسجلات المرضى</span>
-                      </h4>
-                      <div className="space-y-2.5">
-                        {/* canViewAllPatients */}
-                        <div
-                          role="button"
-                          tabIndex={0}
-                          onClick={() =>
-                            setEditForm((c) => ({
-                              ...c,
-                              permissions: { ...c.permissions, canViewAllPatients: !c.permissions.canViewAllPatients },
-                            }))
-                          }
-                          onKeyDown={(e) => {
-                            if (e.key === " " || e.key === "Enter") {
-                              e.preventDefault();
-                              setEditForm((c) => ({
-                                ...c,
-                                permissions: { ...c.permissions, canViewAllPatients: !c.permissions.canViewAllPatients },
-                              }));
-                            }
-                          }}
-                          className={`flex cursor-pointer items-center justify-between gap-3 rounded-xl border p-3 transition-all ${
-                            editForm.permissions.canViewAllPatients
-                              ? "border-blue-300 bg-blue-50/50"
-                              : "border-slate-200 bg-slate-50/40 hover:bg-slate-50"
-                          }`}
-                        >
-                          <div>
-                            <div className="flex items-center gap-2">
-                              <span className="text-xs font-black text-slate-900">
-                                رؤية جميع مرضى المركز (للاستشاريين وحالات الطوارئ)
-                              </span>
-                              <span
-                                className={`rounded-full px-2 py-0.5 text-[9px] font-extrabold ${
-                                  editForm.permissions.canViewAllPatients
-                                    ? "bg-blue-100 text-blue-800"
-                                    : "bg-amber-100 text-amber-800"
-                                }`}
-                              >
-                                {editForm.permissions.canViewAllPatients ? "✓ كافة المرضى" : "🔒 مرضاه فقط (محمي)"}
-                              </span>
-                            </div>
-                            <p className="mt-0.5 text-[11px] leading-relaxed text-slate-500">
-                              إيقافها يحجب الطبيب عن فتح أو استعراض أي ملف مريض لم يُعيّن له أو لم يقم بعلاجه شخصياً.
-                            </p>
-                          </div>
-                          <div
-                            role="switch"
-                            aria-checked={editForm.permissions.canViewAllPatients}
-                            className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-hidden ${
-                              editForm.permissions.canViewAllPatients ? "bg-blue-600" : "bg-slate-300"
-                            }`}
-                          >
-                            <span
-                              className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-md ring-0 transition duration-200 ease-in-out ${
-                                editForm.permissions.canViewAllPatients ? "translate-x-0 -translate-x-5" : "translate-x-0"
-                              }`}
-                            />
-                          </div>
-                        </div>
-
-                        {/* canAddPatient */}
-                        <div
-                          role="button"
-                          tabIndex={0}
-                          onClick={() =>
-                            setEditForm((c) => ({
-                              ...c,
-                              permissions: { ...c.permissions, canAddPatient: !c.permissions.canAddPatient },
-                            }))
-                          }
-                          onKeyDown={(e) => {
-                            if (e.key === " " || e.key === "Enter") {
-                              e.preventDefault();
-                              setEditForm((c) => ({
-                                ...c,
-                                permissions: { ...c.permissions, canAddPatient: !c.permissions.canAddPatient },
-                              }));
-                            }
-                          }}
-                          className={`flex cursor-pointer items-center justify-between gap-3 rounded-xl border p-3 transition-all ${
-                            editForm.permissions.canAddPatient
-                              ? "border-blue-300 bg-blue-50/50"
-                              : "border-slate-200 bg-slate-50/40 hover:bg-slate-50"
-                          }`}
-                        >
-                          <div>
-                            <div className="flex items-center gap-2">
-                              <span className="text-xs font-black text-slate-900">إضافة وفتح ملف مريض جديد</span>
-                              <span
-                                className={`rounded-full px-2 py-0.5 text-[9px] font-extrabold ${
-                                  editForm.permissions.canAddPatient
-                                    ? "bg-emerald-100 text-emerald-800"
-                                    : "bg-slate-200 text-slate-600"
-                                }`}
-                              >
-                                {editForm.permissions.canAddPatient ? "✓ مسموح" : "✕ معطّل"}
-                              </span>
-                            </div>
-                            <p className="mt-0.5 text-[11px] leading-relaxed text-slate-500">
-                              تمكين الطبيب من إنشاء ملف جديد لمريض على النظام من داخل العيادة.
-                            </p>
-                          </div>
-                          <div
-                            role="switch"
-                            aria-checked={editForm.permissions.canAddPatient}
-                            className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-hidden ${
-                              editForm.permissions.canAddPatient ? "bg-emerald-600" : "bg-slate-300"
-                            }`}
-                          >
-                            <span
-                              className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-md ring-0 transition duration-200 ease-in-out ${
-                                editForm.permissions.canAddPatient ? "translate-x-0 -translate-x-5" : "translate-x-0"
-                              }`}
-                            />
-                          </div>
-                        </div>
-
-                        {/* canEditPatient */}
-                        <div
-                          role="button"
-                          tabIndex={0}
-                          onClick={() =>
-                            setEditForm((c) => ({
-                              ...c,
-                              permissions: { ...c.permissions, canEditPatient: !c.permissions.canEditPatient },
-                            }))
-                          }
-                          onKeyDown={(e) => {
-                            if (e.key === " " || e.key === "Enter") {
-                              e.preventDefault();
-                              setEditForm((c) => ({
-                                ...c,
-                                permissions: { ...c.permissions, canEditPatient: !c.permissions.canEditPatient },
-                              }));
-                            }
-                          }}
-                          className={`flex cursor-pointer items-center justify-between gap-3 rounded-xl border p-3 transition-all ${
-                            editForm.permissions.canEditPatient
-                              ? "border-blue-300 bg-blue-50/50"
-                              : "border-slate-200 bg-slate-50/40 hover:bg-slate-50"
-                          }`}
-                        >
-                          <div>
-                            <div className="flex items-center gap-2">
-                              <span className="text-xs font-black text-slate-900">تعديل بيانات المرضى الأساسية</span>
-                              <span
-                                className={`rounded-full px-2 py-0.5 text-[9px] font-extrabold ${
-                                  editForm.permissions.canEditPatient
-                                    ? "bg-emerald-100 text-emerald-800"
-                                    : "bg-slate-200 text-slate-600"
-                                }`}
-                              >
-                                {editForm.permissions.canEditPatient ? "✓ مسموح" : "✕ معطّل"}
-                              </span>
-                            </div>
-                            <p className="mt-0.5 text-[11px] leading-relaxed text-slate-500">
-                              السماح للطبيب بتعديل الهاتف أو العنوان أو التاريخ المرضي لمرضاه.
-                            </p>
-                          </div>
-                          <div
-                            role="switch"
-                            aria-checked={editForm.permissions.canEditPatient}
-                            className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-hidden ${
-                              editForm.permissions.canEditPatient ? "bg-emerald-600" : "bg-slate-300"
-                            }`}
-                          >
-                            <span
-                              className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-md ring-0 transition duration-200 ease-in-out ${
-                                editForm.permissions.canEditPatient ? "translate-x-0 -translate-x-5" : "translate-x-0"
-                              }`}
-                            />
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Section 2: Clinical Plans & Radiographs */}
-                    <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
-                      <h4 className="mb-3 flex items-center gap-2 text-xs font-black text-navy-900">
-                        <span>🦷</span>
-                        <span>الخطط العلاجية والأشعة السنية</span>
-                      </h4>
-                      <div className="space-y-2.5">
-                        {/* canViewPlans */}
-                        <div
-                          role="button"
-                          tabIndex={0}
-                          onClick={() =>
-                            setEditForm((c) => ({
-                              ...c,
-                              permissions: { ...c.permissions, canViewPlans: !c.permissions.canViewPlans },
-                            }))
-                          }
-                          onKeyDown={(e) => {
-                            if (e.key === " " || e.key === "Enter") {
-                              e.preventDefault();
-                              setEditForm((c) => ({
-                                ...c,
-                                permissions: { ...c.permissions, canViewPlans: !c.permissions.canViewPlans },
-                              }));
-                            }
-                          }}
-                          className={`flex cursor-pointer items-center justify-between gap-3 rounded-xl border p-3 transition-all ${
-                            editForm.permissions.canViewPlans
-                              ? "border-blue-300 bg-blue-50/50"
-                              : "border-slate-200 bg-slate-50/40 hover:bg-slate-50"
-                          }`}
-                        >
-                          <div>
-                            <div className="flex items-center gap-2">
-                              <span className="text-xs font-black text-slate-900">عرض واستعراض خطط العلاج</span>
-                              <span
-                                className={`rounded-full px-2 py-0.5 text-[9px] font-extrabold ${
-                                  editForm.permissions.canViewPlans
-                                    ? "bg-blue-100 text-blue-800"
-                                    : "bg-slate-200 text-slate-600"
-                                }`}
-                              >
-                                {editForm.permissions.canViewPlans ? "✓ مفعّل" : "✕ محجوب"}
-                              </span>
-                            </div>
-                            <p className="mt-0.5 text-[11px] leading-relaxed text-slate-500">
-                              استعراض خطط المعالجة السابقة والجارية لمرضاه.
-                            </p>
-                          </div>
-                          <div
-                            role="switch"
-                            aria-checked={editForm.permissions.canViewPlans}
-                            className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-hidden ${
-                              editForm.permissions.canViewPlans ? "bg-blue-600" : "bg-slate-300"
-                            }`}
-                          >
-                            <span
-                              className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-md ring-0 transition duration-200 ease-in-out ${
-                                editForm.permissions.canViewPlans ? "translate-x-0 -translate-x-5" : "translate-x-0"
-                              }`}
-                            />
-                          </div>
-                        </div>
-
-                        {/* canEditPlans */}
-                        <div
-                          role="button"
-                          tabIndex={0}
-                          onClick={() =>
-                            setEditForm((c) => ({
-                              ...c,
-                              permissions: { ...c.permissions, canEditPlans: !c.permissions.canEditPlans },
-                            }))
-                          }
-                          onKeyDown={(e) => {
-                            if (e.key === " " || e.key === "Enter") {
-                              e.preventDefault();
-                              setEditForm((c) => ({
-                                ...c,
-                                permissions: { ...c.permissions, canEditPlans: !c.permissions.canEditPlans },
-                              }));
-                            }
-                          }}
-                          className={`flex cursor-pointer items-center justify-between gap-3 rounded-xl border p-3 transition-all ${
-                            editForm.permissions.canEditPlans
-                              ? "border-blue-300 bg-blue-50/50"
-                              : "border-slate-200 bg-slate-50/40 hover:bg-slate-50"
-                          }`}
-                        >
-                          <div>
-                            <div className="flex items-center gap-2">
-                              <span className="text-xs font-black text-slate-900">إنشاء وتعديل بنود خطة العلاج</span>
-                              <span
-                                className={`rounded-full px-2 py-0.5 text-[9px] font-extrabold ${
-                                  editForm.permissions.canEditPlans
-                                    ? "bg-emerald-100 text-emerald-800"
-                                    : "bg-slate-200 text-slate-600"
-                                }`}
-                              >
-                                {editForm.permissions.canEditPlans ? "✓ مسموح" : "✕ معطّل"}
-                              </span>
-                            </div>
-                            <p className="mt-0.5 text-[11px] leading-relaxed text-slate-500">
-                              إضافة إجراءات وبنود سنية وجلسات علاجية وحفظ الخطة للمريض.
-                            </p>
-                          </div>
-                          <div
-                            role="switch"
-                            aria-checked={editForm.permissions.canEditPlans}
-                            className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-hidden ${
-                              editForm.permissions.canEditPlans ? "bg-emerald-600" : "bg-slate-300"
-                            }`}
-                          >
-                            <span
-                              className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-md ring-0 transition duration-200 ease-in-out ${
-                                editForm.permissions.canEditPlans ? "translate-x-0 -translate-x-5" : "translate-x-0"
-                              }`}
-                            />
-                          </div>
-                        </div>
-
-                        {/* canViewXrays */}
-                        <div
-                          role="button"
-                          tabIndex={0}
-                          onClick={() =>
-                            setEditForm((c) => ({
-                              ...c,
-                              permissions: { ...c.permissions, canViewXrays: !c.permissions.canViewXrays },
-                            }))
-                          }
-                          onKeyDown={(e) => {
-                            if (e.key === " " || e.key === "Enter") {
-                              e.preventDefault();
-                              setEditForm((c) => ({
-                                ...c,
-                                permissions: { ...c.permissions, canViewXrays: !c.permissions.canViewXrays },
-                              }));
-                            }
-                          }}
-                          className={`flex cursor-pointer items-center justify-between gap-3 rounded-xl border p-3 transition-all ${
-                            editForm.permissions.canViewXrays
-                              ? "border-blue-300 bg-blue-50/50"
-                              : "border-slate-200 bg-slate-50/40 hover:bg-slate-50"
-                          }`}
-                        >
-                          <div>
-                            <div className="flex items-center gap-2">
-                              <span className="text-xs font-black text-slate-900">استعراض صور وأشعة المرضى</span>
-                              <span
-                                className={`rounded-full px-2 py-0.5 text-[9px] font-extrabold ${
-                                  editForm.permissions.canViewXrays
-                                    ? "bg-blue-100 text-blue-800"
-                                    : "bg-slate-200 text-slate-600"
-                                }`}
-                              >
-                                {editForm.permissions.canViewXrays ? "✓ مفعّل" : "✕ محجوب"}
-                              </span>
-                            </div>
-                            <p className="mt-0.5 text-[11px] leading-relaxed text-slate-500">
-                              فتح صور البانوراما والأشعة الذروية والمستندات الطبية.
-                            </p>
-                          </div>
-                          <div
-                            role="switch"
-                            aria-checked={editForm.permissions.canViewXrays}
-                            className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-hidden ${
-                              editForm.permissions.canViewXrays ? "bg-blue-600" : "bg-slate-300"
-                            }`}
-                          >
-                            <span
-                              className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-md ring-0 transition duration-200 ease-in-out ${
-                                editForm.permissions.canViewXrays ? "translate-x-0 -translate-x-5" : "translate-x-0"
-                              }`}
-                            />
-                          </div>
-                        </div>
-
-                        {/* canUploadXrays */}
-                        <div
-                          role="button"
-                          tabIndex={0}
-                          onClick={() =>
-                            setEditForm((c) => ({
-                              ...c,
-                              permissions: { ...c.permissions, canUploadXrays: !c.permissions.canUploadXrays },
-                            }))
-                          }
-                          onKeyDown={(e) => {
-                            if (e.key === " " || e.key === "Enter") {
-                              e.preventDefault();
-                              setEditForm((c) => ({
-                                ...c,
-                                permissions: { ...c.permissions, canUploadXrays: !c.permissions.canUploadXrays },
-                              }));
-                            }
-                          }}
-                          className={`flex cursor-pointer items-center justify-between gap-3 rounded-xl border p-3 transition-all ${
-                            editForm.permissions.canUploadXrays
-                              ? "border-blue-300 bg-blue-50/50"
-                              : "border-slate-200 bg-slate-50/40 hover:bg-slate-50"
-                          }`}
-                        >
-                          <div>
-                            <div className="flex items-center gap-2">
-                              <span className="text-xs font-black text-slate-900">رفع وإدارة الأشعة والملفات السريرية</span>
-                              <span
-                                className={`rounded-full px-2 py-0.5 text-[9px] font-extrabold ${
-                                  editForm.permissions.canUploadXrays
-                                    ? "bg-emerald-100 text-emerald-800"
-                                    : "bg-slate-200 text-slate-600"
-                                }`}
-                              >
-                                {editForm.permissions.canUploadXrays ? "✓ مسموح" : "✕ معطّل"}
-                              </span>
-                            </div>
-                            <p className="mt-0.5 text-[11px] leading-relaxed text-slate-500">
-                              إمكانية رفع ملفات أشعة جديدة وصور فموية لملف المريض.
-                            </p>
-                          </div>
-                          <div
-                            role="switch"
-                            aria-checked={editForm.permissions.canUploadXrays}
-                            className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-hidden ${
-                              editForm.permissions.canUploadXrays ? "bg-emerald-600" : "bg-slate-300"
-                            }`}
-                          >
-                            <span
-                              className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-md ring-0 transition duration-200 ease-in-out ${
-                                editForm.permissions.canUploadXrays ? "translate-x-0 -translate-x-5" : "translate-x-0"
-                              }`}
-                            />
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Section 3: Appointments & Scheduling */}
-                    <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
-                      <h4 className="mb-3 flex items-center gap-2 text-xs font-black text-navy-900">
-                        <span>📅</span>
-                        <span>المواعيد والجدول الزمني</span>
-                      </h4>
-                      <div>
-                        {/* canViewAllAppointments */}
-                        <div
-                          role="button"
-                          tabIndex={0}
-                          onClick={() =>
-                            setEditForm((c) => ({
-                              ...c,
-                              permissions: { ...c.permissions, canViewAllAppointments: !c.permissions.canViewAllAppointments },
-                            }))
-                          }
-                          onKeyDown={(e) => {
-                            if (e.key === " " || e.key === "Enter") {
-                              e.preventDefault();
-                              setEditForm((c) => ({
-                                ...c,
-                                permissions: { ...c.permissions, canViewAllAppointments: !c.permissions.canViewAllAppointments },
-                              }));
-                            }
-                          }}
-                          className={`flex cursor-pointer items-center justify-between gap-3 rounded-xl border p-3 transition-all ${
-                            editForm.permissions.canViewAllAppointments
-                              ? "border-blue-300 bg-blue-50/50"
-                              : "border-slate-200 bg-slate-50/40 hover:bg-slate-50"
-                          }`}
-                        >
-                          <div>
-                            <div className="flex items-center gap-2">
-                              <span className="text-xs font-black text-slate-900">
-                                استعراض جدول المركز بالكامل (بدل مواعيده الخاصة فقط)
-                              </span>
-                              <span
-                                className={`rounded-full px-2 py-0.5 text-[9px] font-extrabold ${
-                                  editForm.permissions.canViewAllAppointments
-                                    ? "bg-blue-100 text-blue-800"
-                                    : "bg-amber-100 text-amber-800"
-                                }`}
-                              >
-                                {editForm.permissions.canViewAllAppointments ? "✓ جدول المركز كاملاً" : "🔒 مواعيده فقط"}
-                              </span>
-                            </div>
-                            <p className="mt-0.5 text-[11px] leading-relaxed text-slate-500">
-                              إيقافها يحصر شاشة المواعيد على مواعيد هذا الطبيب فقط ويخفي جدول الأطباء الآخرين.
-                            </p>
-                          </div>
-                          <div
-                            role="switch"
-                            aria-checked={editForm.permissions.canViewAllAppointments}
-                            className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-hidden ${
-                              editForm.permissions.canViewAllAppointments ? "bg-blue-600" : "bg-slate-300"
-                            }`}
-                          >
-                            <span
-                              className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-md ring-0 transition duration-200 ease-in-out ${
-                                editForm.permissions.canViewAllAppointments ? "translate-x-0 -translate-x-5" : "translate-x-0"
-                              }`}
-                            />
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Section 4: Dedicated Hidden Finance & Privacy Policy */}
-                    <div className="rounded-2xl border-2 border-amber-300 bg-amber-50/60 p-4 shadow-xs">
-                      <div className="flex items-start justify-between gap-2">
-                        <div>
-                          <h4 className="flex items-center gap-1.5 text-xs font-black text-amber-950">
-                            <span>🛡️</span>
-                            <span>ميزة «المالية المخفية» للأطباء</span>
-                          </h4>
-                          <p className="mt-1 text-[11px] leading-relaxed text-amber-800">
-                            تتيح للإدارة حماية سرية حسابات المركز. بالوضع الافتراضي، يتم حجب إيرادات المركز وأسعار التكلفة للمواد والمعامل والمصروفات والأرباح العامة عن الطبيب، مع إتاحة مستحقاته الشخصية فقط.
-                          </p>
-                        </div>
-                      </div>
-
-                      {/* Policy Scope Selector Buttons */}
-                      <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEditForm((c) => ({
-                              ...c,
-                              permissions: {
-                                ...c.permissions,
-                                financialScope: "own_commissions_only",
-                                canViewClinicRevenue: false,
-                                canViewClinicFinance: false,
-                                canViewCostPrices: false,
-                                canViewExpenses: false,
-                                canViewClinicProfits: false,
-                                canViewOtherDoctorsAccounts: false,
-                                canViewOwnCommissions: true,
-                              },
-                            }));
-                          }}
-                          className={`rounded-xl border p-3 text-right transition-all ${
-                            editForm.permissions.financialScope === "own_commissions_only" &&
-                            !editForm.permissions.canViewClinicRevenue &&
-                            !editForm.permissions.canViewClinicFinance
-                              ? "border-amber-600 bg-white text-amber-950 shadow-sm ring-2 ring-amber-500/20"
-                              : "border-amber-200 bg-amber-50/50 text-slate-600 hover:bg-white"
-                          }`}
-                        >
-                          <div className="flex items-center justify-between">
-                            <span className="text-xs font-black text-amber-900">
-                              🔒 وضع المالية المخفية (الافتراضي والآمن)
-                            </span>
-                            {editForm.permissions.financialScope === "own_commissions_only" &&
-                              !editForm.permissions.canViewClinicRevenue &&
-                              !editForm.permissions.canViewClinicFinance && (
-                                <span className="rounded-md bg-amber-100 px-1.5 py-0.5 text-[10px] font-extrabold text-amber-800">
-                                  ✓ نشط
-                                </span>
-                              )}
-                          </div>
-                          <p className="mt-1 text-[10px] leading-normal text-slate-500">
-                            يرى الطبيب مستحقاته وعمولاته الشخصية فقط. أسعار التكلفة والمصروفات والأرباح وإيرادات المركز مخفية تماماً.
-                          </p>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEditForm((c) => ({
-                              ...c,
-                              permissions: {
-                                ...c.permissions,
-                                financialScope: "clinic_and_own",
-                                canViewClinicRevenue: true,
-                                canViewClinicFinance: true,
-                                canViewCostPrices: true,
-                                canViewExpenses: true,
-                                canViewClinicProfits: true,
-                              },
-                            }));
-                          }}
-                          className={`rounded-xl border p-3 text-right transition-all ${
-                            editForm.permissions.financialScope === "clinic_and_own" ||
-                            editForm.permissions.canViewClinicRevenue ||
-                            editForm.permissions.canViewClinicFinance
-                              ? "border-blue-600 bg-white text-blue-950 shadow-sm ring-2 ring-blue-500/20"
-                              : "border-slate-200 bg-slate-50/50 text-slate-600 hover:bg-white"
-                          }`}
-                        >
-                          <div className="flex items-center justify-between">
-                            <span className="text-xs font-black text-blue-900">
-                              👁️ كشف إيرادات ومالية المركز بالكامل
-                            </span>
-                            {(editForm.permissions.financialScope === "clinic_and_own" ||
-                              editForm.permissions.canViewClinicRevenue ||
-                              editForm.permissions.canViewClinicFinance) && (
-                              <span className="rounded-md bg-blue-100 px-1.5 py-0.5 text-[10px] font-extrabold text-blue-800">
-                                ✓ نشط
-                              </span>
-                            )}
-                          </div>
-                          <p className="mt-1 text-[10px] leading-normal text-slate-500">
-                            كشف إيرادات المركز والتقارير التنفيذية (للأطباء الشركاء أو المشرفين الإداريين).
-                          </p>
-                        </button>
-                      </div>
-
-                      {/* Granular Privacy Toggles */}
-                      <div className="mt-3.5 space-y-2 rounded-xl border border-amber-200/80 bg-white p-3.5">
-                        <div className="mb-1 text-[11px] font-black text-slate-700">
-                          التحكم التفصيلي ببنود الخصوصية والتكاليف (مفاتيح تشغيل/إيقاف):
-                        </div>
-
-                        {/* canViewCostPrices */}
-                        <div
-                          role="button"
-                          tabIndex={0}
-                          onClick={() =>
-                            setEditForm((c) => ({
-                              ...c,
-                              permissions: { ...c.permissions, canViewCostPrices: !c.permissions.canViewCostPrices },
-                            }))
-                          }
-                          onKeyDown={(e) => {
-                            if (e.key === " " || e.key === "Enter") {
-                              e.preventDefault();
-                              setEditForm((c) => ({
-                                ...c,
-                                permissions: { ...c.permissions, canViewCostPrices: !c.permissions.canViewCostPrices },
-                              }));
-                            }
-                          }}
-                          className={`flex cursor-pointer items-center justify-between gap-3 rounded-xl border p-2.5 transition-all ${
-                            !editForm.permissions.canViewCostPrices
-                              ? "border-amber-300 bg-amber-50/40"
-                              : "border-slate-200 bg-slate-50/40 hover:bg-slate-50"
-                          }`}
-                        >
-                          <div>
-                            <div className="flex items-center gap-2">
-                              <span className="text-xs font-bold text-slate-800">
-                                أسعار التكلفة للمواد والمستلزمات وفواتير المعامل
-                              </span>
-                              <span
-                                className={`rounded-full px-2 py-0.5 text-[9px] font-extrabold ${
-                                  !editForm.permissions.canViewCostPrices
-                                    ? "bg-amber-100 text-amber-800"
-                                    : "bg-blue-100 text-blue-800"
-                                }`}
-                              >
-                                {!editForm.permissions.canViewCostPrices ? "🔒 مخفية عن الطبيب" : "👁️ مكشوفة"}
-                              </span>
-                            </div>
-                            <p className="mt-0.5 text-[10px] text-slate-400">
-                              تمنع الطبيب من معرفة تكلفة شراء الحشوات والزرعات وفواتير المختبرات
-                            </p>
-                          </div>
-                          <div
-                            role="switch"
-                            aria-checked={!editForm.permissions.canViewCostPrices}
-                            className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-hidden ${
-                              !editForm.permissions.canViewCostPrices ? "bg-amber-600" : "bg-slate-300"
-                            }`}
-                          >
-                            <span
-                              className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-md ring-0 transition duration-200 ease-in-out ${
-                                !editForm.permissions.canViewCostPrices ? "translate-x-0 -translate-x-5" : "translate-x-0"
-                              }`}
-                            />
-                          </div>
-                        </div>
-
-                        {/* canViewExpenses */}
-                        <div
-                          role="button"
-                          tabIndex={0}
-                          onClick={() =>
-                            setEditForm((c) => ({
-                              ...c,
-                              permissions: { ...c.permissions, canViewExpenses: !c.permissions.canViewExpenses },
-                            }))
-                          }
-                          onKeyDown={(e) => {
-                            if (e.key === " " || e.key === "Enter") {
-                              e.preventDefault();
-                              setEditForm((c) => ({
-                                ...c,
-                                permissions: { ...c.permissions, canViewExpenses: !c.permissions.canViewExpenses },
-                              }));
-                            }
-                          }}
-                          className={`flex cursor-pointer items-center justify-between gap-3 rounded-xl border p-2.5 transition-all ${
-                            !editForm.permissions.canViewExpenses
-                              ? "border-amber-300 bg-amber-50/40"
-                              : "border-slate-200 bg-slate-50/40 hover:bg-slate-50"
-                          }`}
-                        >
-                          <div>
-                            <div className="flex items-center gap-2">
-                              <span className="text-xs font-bold text-slate-800">
-                                المصروفات العامة وبنود الصرف والتشغيل
-                              </span>
-                              <span
-                                className={`rounded-full px-2 py-0.5 text-[9px] font-extrabold ${
-                                  !editForm.permissions.canViewExpenses
-                                    ? "bg-amber-100 text-amber-800"
-                                    : "bg-blue-100 text-blue-800"
-                                }`}
-                              >
-                                {!editForm.permissions.canViewExpenses ? "🔒 مخفية عن الطبيب" : "👁️ مكشوفة"}
-                              </span>
-                            </div>
-                            <p className="mt-0.5 text-[10px] text-slate-400">
-                              حجب فواتير الإيجار والكهرباء والرواتب والمصروفات النثرية للمركز
-                            </p>
-                          </div>
-                          <div
-                            role="switch"
-                            aria-checked={!editForm.permissions.canViewExpenses}
-                            className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-hidden ${
-                              !editForm.permissions.canViewExpenses ? "bg-amber-600" : "bg-slate-300"
-                            }`}
-                          >
-                            <span
-                              className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-md ring-0 transition duration-200 ease-in-out ${
-                                !editForm.permissions.canViewExpenses ? "translate-x-0 -translate-x-5" : "translate-x-0"
-                              }`}
-                            />
-                          </div>
-                        </div>
-
-                        {/* canViewClinicProfits */}
-                        <div
-                          role="button"
-                          tabIndex={0}
-                          onClick={() =>
-                            setEditForm((c) => ({
-                              ...c,
-                              permissions: { ...c.permissions, canViewClinicProfits: !c.permissions.canViewClinicProfits },
-                            }))
-                          }
-                          onKeyDown={(e) => {
-                            if (e.key === " " || e.key === "Enter") {
-                              e.preventDefault();
-                              setEditForm((c) => ({
-                                ...c,
-                                permissions: { ...c.permissions, canViewClinicProfits: !c.permissions.canViewClinicProfits },
-                              }));
-                            }
-                          }}
-                          className={`flex cursor-pointer items-center justify-between gap-3 rounded-xl border p-2.5 transition-all ${
-                            !editForm.permissions.canViewClinicProfits
-                              ? "border-amber-300 bg-amber-50/40"
-                              : "border-slate-200 bg-slate-50/40 hover:bg-slate-50"
-                          }`}
-                        >
-                          <div>
-                            <div className="flex items-center gap-2">
-                              <span className="text-xs font-bold text-slate-800">
-                                الأرباح العامة وصافي الدخل ومؤشرات الإدارة
-                              </span>
-                              <span
-                                className={`rounded-full px-2 py-0.5 text-[9px] font-extrabold ${
-                                  !editForm.permissions.canViewClinicProfits
-                                    ? "bg-amber-100 text-amber-800"
-                                    : "bg-blue-100 text-blue-800"
-                                }`}
-                              >
-                                {!editForm.permissions.canViewClinicProfits ? "🔒 مخفية عن الطبيب" : "👁️ مكشوفة"}
-                              </span>
-                            </div>
-                            <p className="mt-0.5 text-[10px] text-slate-400">
-                              حجب لوحة قيادة الأرباح والتقارير التنفيذية الإجمالية للمركز
-                            </p>
-                          </div>
-                          <div
-                            role="switch"
-                            aria-checked={!editForm.permissions.canViewClinicProfits}
-                            className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-hidden ${
-                              !editForm.permissions.canViewClinicProfits ? "bg-amber-600" : "bg-slate-300"
-                            }`}
-                          >
-                            <span
-                              className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-md ring-0 transition duration-200 ease-in-out ${
-                                !editForm.permissions.canViewClinicProfits ? "translate-x-0 -translate-x-5" : "translate-x-0"
-                              }`}
-                            />
-                          </div>
-                        </div>
-
-                        {/* canViewOtherDoctorsAccounts */}
-                        <div
-                          role="button"
-                          tabIndex={0}
-                          onClick={() =>
-                            setEditForm((c) => ({
-                              ...c,
-                              permissions: { ...c.permissions, canViewOtherDoctorsAccounts: !c.permissions.canViewOtherDoctorsAccounts },
-                            }))
-                          }
-                          onKeyDown={(e) => {
-                            if (e.key === " " || e.key === "Enter") {
-                              e.preventDefault();
-                              setEditForm((c) => ({
-                                ...c,
-                                permissions: { ...c.permissions, canViewOtherDoctorsAccounts: !c.permissions.canViewOtherDoctorsAccounts },
-                              }));
-                            }
-                          }}
-                          className={`flex cursor-pointer items-center justify-between gap-3 rounded-xl border p-2.5 transition-all ${
-                            !editForm.permissions.canViewOtherDoctorsAccounts
-                              ? "border-amber-300 bg-amber-50/40"
-                              : "border-slate-200 bg-slate-50/40 hover:bg-slate-50"
-                          }`}
-                        >
-                          <div>
-                            <div className="flex items-center gap-2">
-                              <span className="text-xs font-bold text-slate-800">
-                                حسابات وأتعاب الأطباء الآخرين في المركز
-                              </span>
-                              <span
-                                className={`rounded-full px-2 py-0.5 text-[9px] font-extrabold ${
-                                  !editForm.permissions.canViewOtherDoctorsAccounts
-                                    ? "bg-amber-100 text-amber-800"
-                                    : "bg-blue-100 text-blue-800"
-                                }`}
-                              >
-                                {!editForm.permissions.canViewOtherDoctorsAccounts ? "🔒 مخفية عن الطبيب" : "👁️ مكشوفة"}
-                              </span>
-                            </div>
-                            <p className="mt-0.5 text-[10px] text-slate-400">
-                              لا يرى الطبيب سوى عمولاته ومستحقاته الشخصية فقط
-                            </p>
-                          </div>
-                          <div
-                            role="switch"
-                            aria-checked={!editForm.permissions.canViewOtherDoctorsAccounts}
-                            className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-hidden ${
-                              !editForm.permissions.canViewOtherDoctorsAccounts ? "bg-amber-600" : "bg-slate-300"
-                            }`}
-                          >
-                            <span
-                              className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-md ring-0 transition duration-200 ease-in-out ${
-                                !editForm.permissions.canViewOtherDoctorsAccounts ? "translate-x-0 -translate-x-5" : "translate-x-0"
-                              }`}
-                            />
-                          </div>
-                        </div>
-
-                        {/* canViewOwnCommissions */}
-                        <div
-                          role="button"
-                          tabIndex={0}
-                          onClick={() =>
-                            setEditForm((c) => ({
-                              ...c,
-                              permissions: { ...c.permissions, canViewOwnCommissions: !c.permissions.canViewOwnCommissions },
-                            }))
-                          }
-                          onKeyDown={(e) => {
-                            if (e.key === " " || e.key === "Enter") {
-                              e.preventDefault();
-                              setEditForm((c) => ({
-                                ...c,
-                                permissions: { ...c.permissions, canViewOwnCommissions: !c.permissions.canViewOwnCommissions },
-                              }));
-                            }
-                          }}
-                          className={`flex cursor-pointer items-center justify-between gap-3 rounded-xl border p-2.5 transition-all ${
-                            editForm.permissions.canViewOwnCommissions
-                              ? "border-blue-300 bg-blue-50/50"
-                              : "border-slate-200 bg-slate-50/40 hover:bg-slate-50"
-                          }`}
-                        >
-                          <div>
-                            <div className="flex items-center gap-2">
-                              <span className="text-xs font-bold text-slate-800">
-                                الاطلاع على مستحقاته وعمولاته الشخصية وتقارير أتعابه
-                              </span>
-                              <span
-                                className={`rounded-full px-2 py-0.5 text-[9px] font-extrabold ${
-                                  editForm.permissions.canViewOwnCommissions
-                                    ? "bg-blue-100 text-blue-800"
-                                    : "bg-slate-200 text-slate-600"
-                                }`}
-                              >
-                                {editForm.permissions.canViewOwnCommissions ? "✓ مفعّل" : "✕ معطّل"}
-                              </span>
-                            </div>
-                            <p className="mt-0.5 text-[10px] text-slate-400">
-                              تمكين الطبيب من مراجعة كشف حساب أتعابه وجدول عمولاته لحالاته المعالجة
-                            </p>
-                          </div>
-                          <div
-                            role="switch"
-                            aria-checked={editForm.permissions.canViewOwnCommissions}
-                            className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-hidden ${
-                              editForm.permissions.canViewOwnCommissions ? "bg-blue-600" : "bg-slate-300"
-                            }`}
-                          >
-                            <span
-                              className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-md ring-0 transition duration-200 ease-in-out ${
-                                editForm.permissions.canViewOwnCommissions ? "translate-x-0 -translate-x-5" : "translate-x-0"
-                              }`}
-                            />
-                          </div>
-                        </div>
-
-                        {/* canViewServicePrices */}
-                        <div
-                          role="button"
-                          tabIndex={0}
-                          onClick={() =>
-                            setEditForm((c) => ({
-                              ...c,
-                              permissions: { ...c.permissions, canViewServicePrices: !c.permissions.canViewServicePrices },
-                            }))
-                          }
-                          onKeyDown={(e) => {
-                            if (e.key === " " || e.key === "Enter") {
-                              e.preventDefault();
-                              setEditForm((c) => ({
-                                ...c,
-                                permissions: { ...c.permissions, canViewServicePrices: !c.permissions.canViewServicePrices },
-                              }));
-                            }
-                          }}
-                          className={`flex cursor-pointer items-center justify-between gap-3 rounded-xl border p-2.5 transition-all ${
-                            editForm.permissions.canViewServicePrices
-                              ? "border-blue-300 bg-blue-50/50"
-                              : "border-slate-200 bg-slate-50/40 hover:bg-slate-50"
-                          }`}
-                        >
-                          <div>
-                            <div className="flex items-center gap-2">
-                              <span className="text-xs font-bold text-slate-800">
-                                الاطلاع على لائحة أسعار الخدمات الرسمية
-                              </span>
-                              <span
-                                className={`rounded-full px-2 py-0.5 text-[9px] font-extrabold ${
-                                  editForm.permissions.canViewServicePrices
-                                    ? "bg-blue-100 text-blue-800"
-                                    : "bg-slate-200 text-slate-600"
-                                }`}
-                              >
-                                {editForm.permissions.canViewServicePrices ? "✓ مفعّل" : "✕ معطّل"}
-                              </span>
-                            </div>
-                            <p className="mt-0.5 text-[10px] text-slate-400">
-                              معرفة الأسعار المعتمدة للخدمات والإجراءات السنية في الدليل
-                            </p>
-                          </div>
-                          <div
-                            role="switch"
-                            aria-checked={editForm.permissions.canViewServicePrices}
-                            className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-hidden ${
-                              editForm.permissions.canViewServicePrices ? "bg-blue-600" : "bg-slate-300"
-                            }`}
-                          >
-                            <span
-                              className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-md ring-0 transition duration-200 ease-in-out ${
-                                editForm.permissions.canViewServicePrices ? "translate-x-0 -translate-x-5" : "translate-x-0"
-                              }`}
-                            />
-                          </div>
-                        </div>
-
-                        {/* canViewPatientPayments */}
-                        <div
-                          role="button"
-                          tabIndex={0}
-                          onClick={() =>
-                            setEditForm((c) => ({
-                              ...c,
-                              permissions: { ...c.permissions, canViewPatientPayments: !c.permissions.canViewPatientPayments },
-                            }))
-                          }
-                          onKeyDown={(e) => {
-                            if (e.key === " " || e.key === "Enter") {
-                              e.preventDefault();
-                              setEditForm((c) => ({
-                                ...c,
-                                permissions: { ...c.permissions, canViewPatientPayments: !c.permissions.canViewPatientPayments },
-                              }));
-                            }
-                          }}
-                          className={`flex cursor-pointer items-center justify-between gap-3 rounded-xl border p-2.5 transition-all ${
-                            editForm.permissions.canViewPatientPayments
-                              ? "border-blue-300 bg-blue-50/50"
-                              : "border-slate-200 bg-slate-50/40 hover:bg-slate-50"
-                          }`}
-                        >
-                          <div>
-                            <div className="flex items-center gap-2">
-                              <span className="text-xs font-bold text-slate-800">
-                                الاطلاع على مدفوعات وفواتير المرضى وسجل الحساب
-                              </span>
-                              <span
-                                className={`rounded-full px-2 py-0.5 text-[9px] font-extrabold ${
-                                  editForm.permissions.canViewPatientPayments
-                                    ? "bg-blue-100 text-blue-800"
-                                    : "bg-slate-200 text-slate-600"
-                                }`}
-                              >
-                                {editForm.permissions.canViewPatientPayments ? "✓ مفعّل" : "✕ معطّل"}
-                              </span>
-                            </div>
-                            <p className="mt-0.5 text-[10px] text-slate-400">
-                              كشف سندات القبض والدفعات المسددة والمتبقية على ملف المريض
-                            </p>
-                          </div>
-                          <div
-                            role="switch"
-                            aria-checked={editForm.permissions.canViewPatientPayments}
-                            className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-hidden ${
-                              editForm.permissions.canViewPatientPayments ? "bg-blue-600" : "bg-slate-300"
-                            }`}
-                          >
-                            <span
-                              className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-md ring-0 transition duration-200 ease-in-out ${
-                                editForm.permissions.canViewPatientPayments ? "translate-x-0 -translate-x-5" : "translate-x-0"
-                              }`}
-                            />
-                          </div>
-                        </div>
-
-                        {/* canViewCashDrawer */}
-                        <div
-                          role="button"
-                          tabIndex={0}
-                          onClick={() =>
-                            setEditForm((c) => ({
-                              ...c,
-                              permissions: { ...c.permissions, canViewCashDrawer: !c.permissions.canViewCashDrawer },
-                            }))
-                          }
-                          onKeyDown={(e) => {
-                            if (e.key === " " || e.key === "Enter") {
-                              e.preventDefault();
-                              setEditForm((c) => ({
-                                ...c,
-                                permissions: { ...c.permissions, canViewCashDrawer: !c.permissions.canViewCashDrawer },
-                              }));
-                            }
-                          }}
-                          className={`flex cursor-pointer items-center justify-between gap-3 rounded-xl border p-2.5 transition-all ${
-                            editForm.permissions.canViewCashDrawer
-                              ? "border-blue-300 bg-blue-50/50"
-                              : "border-slate-200 bg-slate-50/40 hover:bg-slate-50"
-                          }`}
-                        >
-                          <div>
-                            <div className="flex items-center gap-2">
-                              <span className="text-xs font-bold text-slate-800">
-                                استعراض الصندوق والورديات اليومية
-                              </span>
-                              <span
-                                className={`rounded-full px-2 py-0.5 text-[9px] font-extrabold ${
-                                  editForm.permissions.canViewCashDrawer
-                                    ? "bg-blue-100 text-blue-800"
-                                    : "bg-slate-200 text-slate-600"
-                                }`}
-                              >
-                                {editForm.permissions.canViewCashDrawer ? "✓ مفعّل" : "✕ معطّل"}
-                              </span>
-                            </div>
-                            <p className="mt-0.5 text-[10px] text-slate-400">
-                              السماح بمشاهدة مبالغ الصندوق والورديات وحركات النقد
-                            </p>
-                          </div>
-                          <div
-                            role="switch"
-                            aria-checked={editForm.permissions.canViewCashDrawer}
-                            className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-hidden ${
-                              editForm.permissions.canViewCashDrawer ? "bg-blue-600" : "bg-slate-300"
-                            }`}
-                          >
-                            <span
-                              className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-md ring-0 transition duration-200 ease-in-out ${
-                                editForm.permissions.canViewCashDrawer ? "translate-x-0 -translate-x-5" : "translate-x-0"
-                              }`}
-                            />
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Section: AI Chatbot Permissions */}
-                    <div className="rounded-xl border border-indigo-200 bg-indigo-50/50 p-4 shadow-xs">
-                      <h4 className="mb-3 flex items-center gap-2 text-xs font-black text-indigo-950">
-                        <span>🤖</span>
-                        <span>صلاحية المساعد الذكي (AI Staff Chatbot)</span>
-                      </h4>
-                      <div
-                        role="button"
-                        tabIndex={0}
-                        onClick={() =>
-                          setEditForm((c) => ({
-                            ...c,
-                            permissions: { ...c.permissions, canUseAiChat: !c.permissions.canUseAiChat },
-                          }))
-                        }
-                        onKeyDown={(e) => {
-                          if (e.key === " " || e.key === "Enter") {
-                            e.preventDefault();
-                            setEditForm((c) => ({
-                              ...c,
-                              permissions: { ...c.permissions, canUseAiChat: !c.permissions.canUseAiChat },
-                            }));
-                          }
-                        }}
-                        className={`flex cursor-pointer items-center justify-between gap-3 rounded-xl border p-3 transition-all ${
-                          editForm.permissions.canUseAiChat
-                            ? "border-indigo-300 bg-white"
-                            : "border-slate-200 bg-slate-50/60 hover:bg-slate-50"
-                        }`}
-                      >
-                        <div>
-                          <div className="flex items-center gap-2">
-                            <span className="text-xs font-black text-slate-900">
-                              استخدام المساعد الذكي وبوت الاستشارات السريرية والإدارية
-                            </span>
-                            <span
-                              className={`rounded-full px-2 py-0.5 text-[9px] font-extrabold ${
-                                editForm.permissions.canUseAiChat
-                                  ? "bg-indigo-100 text-indigo-800"
-                                  : "bg-slate-200 text-slate-600"
-                              }`}
-                            >
-                              {editForm.permissions.canUseAiChat ? "✓ مفعّل" : "✕ محجوب"}
-                            </span>
-                          </div>
-                          <p className="mt-0.5 text-[11px] leading-relaxed text-slate-500">
-                            يمكّن المستخدم من فتح المساعد الذكي واستشارته في بروتوكولات العلاج، دليل الأدوية والجرعات، توجيهات التقويم، والسياسات التشغيلية.
-                          </p>
-                        </div>
-                        <div
-                          role="switch"
-                          aria-checked={editForm.permissions.canUseAiChat}
-                          className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-hidden ${
-                            editForm.permissions.canUseAiChat ? "bg-indigo-600" : "bg-slate-300"
-                          }`}
-                        >
-                          <span
-                            className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-md ring-0 transition duration-200 ease-in-out ${
-                              editForm.permissions.canUseAiChat ? "translate-x-0 -translate-x-5" : "translate-x-0"
-                            }`}
-                          />
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                </div>
+              {viewerIsOwner && !roleIsChanging && activeEditorTab === "permissions" && (
+                <LegacyRoleSettings
+                  role={editForm.role}
+                  permissions={editForm.permissions}
+                  onChange={(permissions) => setEditForm(current => ({ ...current, permissions }))}
+                />
               )}
 
               {/* Tab 3: Commission & Rates Configuration */}
@@ -3134,6 +1641,25 @@ export default function UsersAndDoctorsPage() {
                   </fieldset>
                 </div>
               )}
+              {permissionChanges.length > 0 && (
+                <section aria-label="مراجعة تغييرات الأذونات" className="mx-4 my-3 rounded-xl border border-blue-200 bg-blue-50 p-3">
+                  <h3 className="font-black text-navy-900">مراجعة تغييرات الأذونات قبل الحفظ</h3>
+                  <p className="mt-1 text-xs text-slate-700">هذه معاينة للأذونات المحددة في النموذج. لا تتغير الصلاحيات قبل الحفظ وقبول الخادم.</p>
+                  <ul className="mt-2 space-y-1 text-xs">
+                    {permissionChanges.map(({ key, label, group, next }) => (
+                      <li key={key} className="flex flex-wrap items-center justify-between gap-1 rounded-lg bg-white px-2.5 py-2 text-slate-800">
+                        <span>{group}: {label}</span>
+                        <span className={next ? "font-bold text-emerald-800" : "font-bold text-rose-800"}>{next ? "منح" : "سحب"}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              )}
+              {roleIsChanging && (
+                <p className="mx-4 my-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+                  تغيير الدور قد يبدّل الأذونات الافتراضية. قائمة المنح والسحب الفردي لا تقارن بين دورين مختلفين.
+                </p>
+              )}
             </div>
 
             {/* Modal Footer */}
@@ -3151,7 +1677,7 @@ export default function UsersAndDoctorsPage() {
                 disabled={busy}
                 className="rounded-xl bg-brand-blue px-6 py-2 text-xs font-extrabold text-white shadow-sm hover:opacity-90 disabled:opacity-50"
               >
-                {busy ? "جارٍ الحفظ..." : "حفظ التغييرات والصلاحيات"}
+                {busy ? "جارٍ الحفظ..." : "حفظ التغييرات"}
               </button>
             </div>
           </div>

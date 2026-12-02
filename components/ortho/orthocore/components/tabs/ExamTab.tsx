@@ -17,6 +17,7 @@ import {
 } from '../../data/clinicalQuickOptions';
 
 interface ExamTabProps {
+  showToothChart?: boolean;
   patient: PatientCase;
   lang: Language;
   role: UserRole;
@@ -61,7 +62,7 @@ const INTRAORAL_FIELDS: Array<{ key: IntraoralKey; ar: string; en: string }> = [
   { key: 'archFormLower', ar: 'شكل القوس السفلي', en: 'Lower Arch Form' },
 ];
 
-export const ExamTab: React.FC<ExamTabProps> = ({ patient, lang, role, actorName, onChange }) => {
+export const ExamTab: React.FC<ExamTabProps> = ({ patient, lang, role, actorName, onChange, showToothChart = true }) => {
   const exam = patient.clinicalExam;
   const readOnly = role === 'reception';
   const inputRefs = useRef<Record<string, HTMLInputElement | null>>({});
@@ -380,12 +381,12 @@ export const ExamTab: React.FC<ExamTabProps> = ({ patient, lang, role, actorName
       </div>
 
       {/* Interactive FDI Chart */}
-      <FdiToothChart
+      {showToothChart && <FdiToothChart
         chart={exam.fdiChart}
         lang={lang}
         readOnly={readOnly}
         onChange={(fdiChart) => onChange({ ...patient, clinicalExam: { ...exam, fdiChart } })}
-      />
+      />}
 
       {/* Intraoral Exam */}
       <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">

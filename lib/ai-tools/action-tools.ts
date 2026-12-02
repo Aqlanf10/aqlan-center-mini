@@ -1,3 +1,9 @@
+import { staffActionVisible } from "../staff-access-types";
+import { appointmentChangeGuard } from "../staff-appointment-change";
+import type { DbClient } from "../db";
+import { requireSession } from "../session";
+import { refuseStaffAccess } from "../staff-access-error";
+import { requireIntakeWrite, type IntakeAction } from "../staff-intake-authority";
 /**
  * أدوات تنفيذ العمليات والإجراءات التفاعلية المباشرة (Operational Action Tools)
  * لمركز الدكتور عقلان الكامل لطب وجراحة وتقويم الأسنان.
@@ -44,6 +50,14 @@ import type { AiToolContext, ToolExecutionResult, KpiCard, ActionButton } from "
 import { containedToolRefusal } from "./contained-tools";
 
 
+/** AI retains its existing role, confirmation and patient checks. The actual write also verifies the requesting employee after the domain lock. */
+function aiIntakeGuard(context: AiToolContext, action: IntakeAction) {
+  return async (client:DbClient) => {
+    const session = await requireSession(client);
+    if (!session || session.userId !== context.userId || session.username !== context.username) refuseStaffAccess("session-expired");
+    await requireIntakeWrite(session,action,client,true);
+  };
+}
 /** مجال بحث المرضى حسب دور المستخدم: الطبيب بلا منحٍ عامة يبحث في مرضاه فقط. */
 function doctorScopeIdFor(context: AiToolContext): number | null {
   if (context.role !== "doctor" && context.userRole !== "doctor") return null;
@@ -109,7 +123,7 @@ export async function createPatientAction(
       address: params.address || null,
       medicalAlert: params.medicalAlert || null,
       note: params.note || "تم التسجيل بواسطة المساعد الذكي",
-    });
+    }, aiIntakeGuard(context,"patients.create"));
 
     await recordAudit({
       action: "patient.create",
@@ -286,6 +300,7 @@ export async function bookAppointmentAction(
       /* صلاحية التجاوز تُقرأ من الإنسان الموثَّق لا من كون المتحدّث وكيلًا. */
       canOverrideCapacity: context.permissions?.canOverrideCapacity === true,
       channel: "ai",
+      authorizeCreate: aiIntakeGuard(context,"appointments.create"),
     });
 
     if (!booking.ok) {
@@ -419,6 +434,7 @@ export async function updateAppointmentStatusAction(
       };
     }
 
+    const resolvedAppointmentId = appointmentId;
     let updatedMsg = "";
     if (params.action === "arrive") {
       const ok = await arriveAppointment(appointmentId, {
@@ -440,7 +456,11 @@ export async function updateAppointmentStatusAction(
         /* الإلغاء يلزمه سبب، والوكيل لا يملك حقلًا يسأل عنه اليوم — فيُسجَّل
            مصدرُه صراحةً بدل سببٍ مُختلَق ينسبه إلى المريض أو الاستقبال. */
         reason: target === "cancelled" ? "أُلغي عبر المساعد الذكي" : null,
-      });
+      }, target === "cancelled" ? { authorize: async client => {
+        const session = await requireSession(client);
+        if (!session || session.userId !== context.userId || session.username !== context.username) refuseStaffAccess("session-expired");
+        await appointmentChangeGuard(session, resolvedAppointmentId, "appointments.cancel")(client);
+      } } : undefined);
       if (!outcome.ok) {
         return { success: false, textSummary: `⚠️ ${outcome.message}` };
       }
@@ -523,6 +543,9 @@ export async function addPatientMedicalAlertAction(
   },
   context: AiToolContext,
 ): Promise<ToolExecutionResult> {
+  if (!staffActionVisible(context, "clinical.vitals.view", true) || !staffActionVisible(context, "clinical.vitals.record", true)) {
+    return { success: false, textSummary: "لا تتوفر صلاحية استخدام التنبيه الطبي لهذا المريض." };
+  }
   const alertText = (params.medicalAlert || "").trim();
   if (!alertText) {
     return { success: false, textSummary: "يرجى كتابة نص التنبيه الطبي أو الحساسية." };
@@ -660,7 +683,9 @@ export async function createLabOrderAction(
     const base: Currency = CLINIC_BASE_CURRENCY;
     const exchangeRate = rateFromSettings(settings, "YER", base) ?? 1;
 
+    if (!context.userId) return {success:false,textSummary:"تعذّر التحقق من حساب منفذ طلب المختبر."};
     const order = await createLabOrder({
+      confirmedToolUserId: context.userId,
       patientId,
       labName,
       labPhone,

@@ -1,3 +1,4 @@
+import { isRole } from "./roles";
 import { createHash } from "node:crypto";
 import { Pool } from "pg";
 import { sessionCredentialVersion, type SessionPayload } from "./auth";
@@ -281,6 +282,39 @@ async function queryAuthorityState(
     throw error;
   } finally {
     client.release();
+  }
+}
+
+/** Staff delegation is valid only while the independent clinic binding matches a live credential. */
+export async function readStaffOwnerScope() {
+  const resolution = resolveOwnerProofConfig();
+  if (resolution.kind !== "configured") {
+    return { configured: resolution.kind !== "unconfigured", id: 0, generation: null, config: null };
+  }
+  const config = resolution.config;
+  try {
+    const { rows: [row] } = await getRedeemerPool(config.redeemerUrl).query<{
+      owner_account_id: number; binding_version: string;
+    }>("SELECT owner_account_id, binding_version::text FROM owner_proof.bound_owner_account($1, $2)",
+      [config.clinic, config.environment]);
+    return { configured: true, id: Number(row?.owner_account_id ?? 0), generation: row?.binding_version ?? null, config };
+  } catch {
+    return { configured: true, id: 0, generation: null, config: null };
+  }
+}
+
+export async function verifiesStaffOwnerCredential(
+  scope: Awaited<ReturnType<typeof readStaffOwnerScope>>,
+  account: { id: number; is_active: boolean; role: string; password_hash: string } | undefined,
+) {
+  if (!scope.config || !scope.generation || !account?.is_active || account.id !== scope.id ||
+      !isRole(account.role)) return false;
+  try {
+    const state = await queryAuthorityState(scope.config, account.id, sessionCredentialVersion(account.password_hash));
+    return state.boundOwnerUserId === account.id && state.selfBindingGeneration === scope.generation &&
+      state.scopeBindingGeneration === scope.generation;
+  } catch {
+    return false;
   }
 }
 

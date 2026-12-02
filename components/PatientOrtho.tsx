@@ -1,4 +1,5 @@
 "use client";
+import { useNearbyBooking } from "./useNearbyBooking";
 
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { caseSiteScope } from "@/lib/invoice-clinical-linkage";
@@ -1284,6 +1285,7 @@ function NextAppointmentCard({
     owner: typeof bookingView; attempt: number; clinician: { id: number; name: string; fingerprint: string } | null;
   } | null>(null);
   const currentPreview = previewState?.owner === bookingView && previewState.attempt === previewAttempt ? previewState : null;
+  const { bookingFetch, nearbyBookingDialog } = useNearbyBooking(JSON.stringify([patientId, caseId, adjustmentId, draftKey, date, time, booking, currentPreview?.clinician?.fingerprint, contactReady]));
   const clinician = booking && contactReady ? currentPreview?.clinician ?? null : null;
   useEffect(() => {
     if (!booking || !contactReady || booked) return;
@@ -1330,7 +1332,7 @@ function NextAppointmentCard({
     if (!operation) return;
     onError(null);
     try {
-      const response = await fetch("/api/appointments", {
+      const response = await bookingFetch("/api/appointments", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           patientId, date, time, durationMinutes: 15,
@@ -1338,7 +1340,7 @@ function NextAppointmentCard({
           orthoReturn: { caseId, adjustmentId, fingerprint: clinician.fingerprint },
           note: "جلسة شدّ تقويم — من كابينة التقويم",
         }),
-      });
+      }, () => currentBookingView() && form.current(operation));
       if (!form.checkHeaders(response, operation)) return;
       const payload = await response.json().catch(() => null);
       if (!form.current(operation)) return;
@@ -1367,6 +1369,7 @@ function NextAppointmentCard({
 
   return (
     <div className="rounded-2xl border-2 border-emerald-500 bg-emerald-50 p-4 shadow-xs">
+      {nearbyBookingDialog}
       <p className="mb-1 text-sm font-black text-emerald-900">
         {booked ? "تم حجز الجلسة القادمة بنجاح" : "📅 الجلسة القادمة المقترحة"}
       </p>

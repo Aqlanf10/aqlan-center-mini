@@ -15,6 +15,9 @@ import {
 } from "@/lib/lab";
 import { LabDentalChart } from "./LabDentalChart";
 import { toUniversal } from "@/lib/dental";
+import { useSession } from "./SessionProvider";
+import { staffActionVisible } from "@/lib/staff-access-types";
+import { labPrintGrant } from "@/lib/staff-access-lab";
 import { useSetting } from "./SettingsProvider";
 import { ReportPrintIdentity } from "./ReportPrintHeader";
 
@@ -49,6 +52,10 @@ export function LabPrescriptionModal({
 
   const toothMap = Object.fromEntries(order.teeth.map(({ code, role }) => [code, role]));
   const selectedTeethCodes = order.teeth.map(({ code }) => code);
+  const session = useSession();
+  const clinician = session?.role === "doctor" || session?.role === "admin";
+  const printAllowed = staffActionVisible(session, labPrintGrant, clinician) &&
+    staffActionVisible(session, "clinical.lab.view", clinician);
   const qrPayload = labDispatchQrPayload(order);
   const reference = order.reference;
   const priorityInfo = order.priority ? LAB_PRIORITY_LABEL[order.priority] : { label: "غير محدد", bg: "bg-slate-100", text: "text-slate-700" };
@@ -155,14 +162,14 @@ export function LabPrescriptionModal({
             </button>
 
             {/* Open Dedicated Print Page */}
-            <a
+            {printAllowed && <a
               href={`/print/lab/${internalOrder.id}`}
               target="_blank"
               rel="noopener noreferrer"
               className="flex items-center gap-1.5 rounded-xl border border-sky-300 bg-sky-50 px-3 py-2 text-xs font-bold text-sky-800 hover:bg-sky-100"
             >
               <span>🖨️ صفحة طباعة الإرسالية (A4)</span>
-            </a>
+            </a>}
 
             {/* Close */}
             <button

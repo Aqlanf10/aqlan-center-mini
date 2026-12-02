@@ -5,9 +5,9 @@ import { EMPTY_REPORT_VIEW } from "../lib/report-view";
 import { reportCsv } from "../lib/report-export";
 import type { ReportResult } from "../lib/reports-types";
 
-const session = vi.hoisted(() => ({ role: "admin" as string | null }));
-vi.mock("@/lib/session", () => ({ requireSession: async () => session.role ? { role: session.role, username: "SYN-REPORT" } : null }));
-vi.mock("@/components/SessionProvider", () => ({ useSession: () => session.role ? { role: session.role, username: "SYN-REPORT" } : null }));
+const session = vi.hoisted(() => ({ role: "admin" as string | null, viewReports: true }));
+vi.mock("@/lib/session", () => ({ requireSession: async () => session.role ? { role: session.role, username: "SYN-REPORT", financeAccess: { viewReports: session.viewReports } } : null }));
+vi.mock("@/components/SessionProvider", () => ({ useSession: () => session.role ? { role: session.role, username: "SYN-REPORT", permissions: { financeAccess: { viewReports: session.viewReports } } } : null }));
 vi.mock("@/components/SettingsProvider", () => ({
   useClinicName: () => "مركز الاختبار الاصطناعي",
   useSetting: () => "",
@@ -298,12 +298,31 @@ describe("disbursement reports use recorded, non-duplicated native movements", (
       .toContain(1000);
   });
 
+  it("withholds report options, the report screen and official print after accountant reports access is withdrawn", async () => {
+    session.role = "accountant";
+    session.viewReports = false;
+    try {
+      expect((await api({ report: "options" })).status).toBe(403);
+      expect((await api(standardParams("daily"))).status).toBe(403);
+      await expect(official(standardParams("daily"))).rejects.toThrow("NEXT_HTTP_ERROR_FALLBACK;404");
+      expect(renderToStaticMarkup(<ReportsPage />)).toContain("مركز التقارير غير متاح لهذا الحساب");
+    } finally {
+      session.role = "admin";
+      session.viewReports = true;
+    }
+  });
+
   it("does not expose detailed finance to other roles or accept malformed filters", async () => {
     for (const role of [null,"reception","cashier","doctor","accountant"]) {
       session.role = role;
       try {
         for (const id of ["daily-outflow","expense-payees"]) {
-          expect((await api(standardParams(id))).status).toBe(role ? 403 : 401);
+          const response = await api(standardParams(id));
+          expect(response.status).toBe(role ? 403 : 401);
+          if (role) {
+            expect(response.headers.get("cache-control")).toContain("no-store");
+            await expect(buildReport(id, parseFilters(new URLSearchParams(standardParams(id)), SELECTED_DAY), role)).rejects.toThrow("هذا التقرير مالي/إداري");
+          }
           await expect(official(standardParams(id))).rejects.toThrow("NEXT_HTTP_ERROR_FALLBACK;404");
         }
       } finally { session.role = "admin"; }

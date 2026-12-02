@@ -1,0 +1,82 @@
+import type { StaffAccessAction } from "../staff-access-types";
+
+const procurement = "/inventory/procurement";
+const custody = "/inventory/custody";
+const clinic = (role: string) => ["admin", "doctor", "reception"].includes(role);
+const clinician = (role: string) => role === "admin" || role === "doctor";
+const manager = (role: string) => role === "admin";
+
+function action(key: string, label: string, scope: string, page: string, legacy: (role: string) => boolean,
+  dependencies: readonly string[] = []): StaffAccessAction {
+  return { key, label, scope, page, legacy, dependencies, module: "المخزون والمشتريات", allowDelegation: false };
+}
+
+export const inventoryOperationActions: readonly StaffAccessAction[] = [
+  action("finance.suppliers.view", "عرض موردي أوامر الشراء", "بيانات الموردين والمطابقة داخل لوحة المشتريات", procurement + "/operations", manager),
+  action("inventory.requests.view", "عرض طلبات الشراء", "طلبات الحساب، وللمعتمد الطلبات المرسلة للمراجعة", procurement, clinic),
+  action("inventory.requests.create", "تقديم طلب شراء وتعديله", "طلب باسم الحساب؛ تعديله داخل نطاق الطلبات المصرح بها", procurement, clinic, ["inventory.requests.view", "inventory.references.view"]),
+  action("inventory.requests.approve", "اعتماد طلب شراء", "ضمن حدود الاعتماد وقاعدة الاستقلال وسبب الاستثناء حسب السياسة", procurement + "/review", manager, ["inventory.requests.view"]),
+  action("inventory.orders.view", "عرض أوامر الشراء والاستلام", "تتطلب لوحة الأوامر المسعرة صلاحية عرض التكلفة", procurement + "/operations", manager),
+  action("inventory.orders.manage", "إصدار وتعديل أوامر الشراء", "الكميات المعتمدة والحدود المالية ونسخة الأمر الحالية", procurement + "/operations", manager, ["inventory.orders.view", "inventory.requests.view"]),
+  action("inventory.receipts.post", "استلام البضاعة وفحصها", "الاستلام على إصدار أمر الشراء وكمياته المتبقية", procurement + "/operations", manager, ["inventory.orders.view"]),
+  action("inventory.quarantine.resolve", "البت في المواد المحجورة", "إطلاق أو إعادة كمية محجورة من استلام محدد", procurement + "/operations", manager, ["inventory.orders.view"]),
+  action("inventory.supplier-invoices.record", "مطابقة فاتورة المورد", "مطابقة الاستلامات بأمر المورد؛ لا يمنح دفعاً", procurement + "/operations", manager, ["inventory.orders.view", "finance.suppliers.view"]),
+  action("inventory.custody.view", "عرض عهدة الأطباء", "العهدة المرتبطة بالطبيب أو العهد تحت إشراف مسؤول الصرف", custody, clinician),
+  action("inventory.custody.dispatch", "تسليم عهدة والإشراف عليها", "مواقع ومواد العهد وتحويل الكميات المتاحة بينها", custody, manager, ["inventory.custody.view"]),
+  action("inventory.custody.acknowledge", "تأكيد استلام العهدة", "بالكميات المرسلة للطبيب أو لمسؤول الصرف", custody, clinician, ["inventory.custody.view"]),
+  action("inventory.custody.use", "استهلاك مواد العهدة أو إرجاعها", "داخل العهدة المصرح بها، والتالف يحتاج اعتماداً مستقلاً", custody, clinician, ["inventory.custody.view"]),
+  action("inventory.custody.stocktake", "جرد العهدة وإغلاق العبوات", "تسجيل الجرد والأدلة والفروقات دون استقطاع مالي", custody, clinician, ["inventory.custody.view"]),
+  action("inventory.custody.approve-waste", "اعتماد التالف", "موافقة مستقلة لموقع ودفعة وكمية محددة", custody, manager, ["inventory.custody.view"]),
+  action("inventory.custody.settlement.propose", "اقتراح تسوية العهدة", "مقترح موثق دون تنفيذ خصم أو قيد مالي", custody, manager, ["inventory.custody.view"]),
+  action("inventory.custody.settlement.object", "الاعتراض على تسوية العهدة", "التسوية الخاصة بالطبيب أو المشرف المخول", custody, clinician, ["inventory.custody.view"]),
+  action("inventory.reconcile", "تسوية تتبع حركات المخزون", "تخصيص الحركة التاريخية دون إنشاء رصيد جديد", custody, manager, ["inventory.references.view"]),
+  action("inventory.costs.view", "عرض تكلفة المواد والمخزون", "التكلفة والتقييم وبيانات الشراء المالية؛ يبقى كشف تكلفة المريض ضمن نطاق ملفه", "/inventory/review", manager),
+];
+
+export const procurementCommands = {
+  "request.submit": "inventory.requests.create", "request.revise": "inventory.requests.create",
+  "request.approve": "inventory.requests.approve", "order.issue": "inventory.orders.manage",
+  "order.amend": "inventory.orders.manage", "receipt.post": "inventory.receipts.post",
+  "quarantine.resolve": "inventory.quarantine.resolve", "invoice.match": "inventory.supplier-invoices.record",
+  "custody.dispatch": "inventory.custody.dispatch", "custody.acknowledge": "inventory.custody.acknowledge",
+  "custody.consume": "inventory.custody.use", "custody.return_to_store": "inventory.custody.use",
+  "custody.stocktake": "inventory.custody.stocktake", "custody.close_package": "inventory.custody.stocktake",
+  "custody.approve_waste": "inventory.custody.approve-waste", "custody.propose_settlement": "inventory.custody.settlement.propose",
+  "custody.object_settlement": "inventory.custody.settlement.object", "legacy.reconcile": "inventory.reconcile",
+} as const;
+
+const participantCommands = new Set(["request.submit", "custody.acknowledge", "custody.consume", "custody.return_to_store",
+  "custody.stocktake", "custody.close_package", "custody.object_settlement"]);
+
+export function legacyProcurementCommandAllowed(command: string, role: string) {
+  return Object.hasOwn(procurementCommands, command) && (participantCommands.has(command) ? clinic(role) : manager(role));
+}
+
+export function procurementCommandAction(command: string) {
+  return Object.hasOwn(procurementCommands, command) ? procurementCommands[command as keyof typeof procurementCommands] : undefined;
+}
+
+export function procurementViewAction(view: string | null) {
+  switch (view) {
+    case "custody": return "inventory.custody.view";
+    case "workbench": return "inventory.orders.view";
+    case "catalog": return "inventory.references.view";
+    default: return "inventory.requests.view";
+  }
+}
+
+export function inventoryOperationRouteActions(path: string, method: string, query = new URLSearchParams()): readonly string[] {
+  if (method === "POST" && path === "/api/inventory/procurement") return Object.values(procurementCommands);
+  if (method !== "GET" && method !== "HEAD") return [];
+  if (path === "/api/inventory/procurement") return [procurementViewAction(query.get("view"))];
+  if (path === procurement) return ["inventory.requests.view"];
+  if (path === procurement + "/review") return ["inventory.requests.approve", "inventory.requests.create"];
+  if (path === procurement + "/operations") return ["inventory.orders.view"];
+  if (path === custody) return ["inventory.custody.view"];
+  if (path === "/inventory/review" || path === "/api/inventory/value") return ["inventory.costs.view"];
+  return [];
+}
+
+export const inventoryIntegrationActions: ReadonlySet<string> = new Set(
+  inventoryOperationActions.map(action => action.key).filter(key => key !== "inventory.costs.view"),
+);

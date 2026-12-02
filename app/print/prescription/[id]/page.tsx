@@ -1,3 +1,5 @@
+import { staffActionVisible } from "@/lib/staff-access-types";
+import { staffActionAllowed } from "@/lib/staff-action-access";
 import { PrintMetadata } from "@/components/PrintDocument";
 import { notFound } from "next/navigation";
 import { CLINIC_TIME_ZONE, getPatient, getPrescription, getSettingsSafe } from "@/lib/db";
@@ -52,7 +54,7 @@ export default async function PrescriptionPrintPage({
   if (patientId === null || prescriptionId === null
     || LEGACY_RX_DRAFT_KEYS.some(key => Object.hasOwn(query, key))) notFound();
 
-  if (!(await canAccessPatient(session, patientId).catch(() => false))) notFound();
+  if (!await staffActionAllowed(session, "clinical.prescriptions.view", true) || !(await canAccessPatient(session, patientId).catch(() => false))) notFound();
   const stored = await getPrescription(prescriptionId);
   if (!stored || stored.id !== prescriptionId || stored.patientId !== patientId) notFound();
 
@@ -90,7 +92,7 @@ export default async function PrescriptionPrintPage({
         </PrintMetadata>
 
         {/* تنبيه الحساسية والأمراض المزمنة */}
-        {patient.medicalAlert ? (
+        {staffActionVisible(session, "clinical.vitals.view", true) && patient.medicalAlert ? (
           <div style={{
             border: "1px solid #b91c1c",
             backgroundColor: "#fef2f2",

@@ -1,3 +1,4 @@
+import { restoreHistoricalCancelledInvoice } from "./_historical-invoice-cancellation";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { Client } from "pg";
 import { assertRealPostgresUrl, dropPublicSchema, stubPostgresEnv } from "./_setup";
@@ -120,7 +121,7 @@ describe("invoice release integration with signing and canonical walkout lineage
   it.each(["YER", "SAR", "USD"] as const)("keeps historical %s opening-only facts and corrections separate from a visit invoice", async currency => {
     const f = await fixture(currency);
     await q("UPDATE visits SET invoice_id=NULL WHERE id=$1", [f.visitId]);
-    await db.setInvoiceStatus(f.invoice.id, "cancelled", { actor: session.username, actorRole: "admin" });
+    await restoreHistoricalCancelledInvoice(f.invoice.id, { actor: session.username, actorRole: "admin" });
     const source = { patientId: f.patientId, currency, items: [{ serviceId, quantity: 1, price: toInputAmount(1500, currency), catalogPriceMinor: 1500, scope: "both" }], discount: "0", discountReason: null,
       previouslyPaidAmount: toInputAmount(500, currency), historicalAsOf: "2026-10-01", note: null, idempotencyKey: `consumer-history-${++serial}`,
       repaymentTerms: { mode: "full", installments: [] }, repaymentRemainingMinor: 1000, repaymentVersion: 0, repaymentSourceHash: null };

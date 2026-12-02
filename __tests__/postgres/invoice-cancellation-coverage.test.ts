@@ -1,5 +1,7 @@
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { assertRealPostgresUrl, dropPublicSchema, stubPostgresEnv } from "./_setup";
+import { seedFinanceActor } from "../helpers/finance-actor";
+import { cancelMistakenInvoice, reviewInvoiceCancellation } from "../../lib/invoice-cancellation";
 import { withTransaction } from "../../lib/transactions";
 
 assertRealPostgresUrl();
@@ -69,6 +71,8 @@ it("checks sibling coverage when a legacy refund without an origin exhausts the 
   await getPool().query(`INSERT INTO payments(receipt_number,patient_id,shift_id,kind,amount_minor,currency,
      exchange_rate,base_amount_minor,base_currency,method,created_at)
      VALUES('COVER-LEGACY-R',$1,$2,'refund',7,'YER',1,7,'YER','cash','2026-03-03 12:00Z')`, [owner, shiftId]);
+  // Net coverage of the candidate is zero. Without it the earlier invoice
+  // would absorb all seven units of the refund instead of its current two.
   expect(await covered(owner, candidate)).toBe(true);
 
   const singleOwner = await patient();
@@ -78,4 +82,33 @@ it("checks sibling coverage when a legacy refund without an origin exhausts the 
      exchange_rate,base_amount_minor,base_currency,method,created_at)
      VALUES('COVER-LEGACY-S',$1,$2,'refund',5,'YER',1,5,'YER','cash','2026-03-03 12:00Z')`, [singleOwner, shiftId]);
   expect(await covered(singleOwner, only)).toBe(false);
+});
+
+it("denies a reviewed cancellation queued behind an uncommitted grant revocation", async () => {
+  const db = getPool();
+  const actor = await seedFinanceActor(db, "synthetic-cancel-race");
+  const target = await invoice(await patient(), 80);
+  await db.query("UPDATE users SET permissions=$1 WHERE id=$2",
+    [JSON.stringify({ canCancelMistakenInvoices: true }), actor.userId]);
+  expect(await reviewInvoiceCancellation(target, actor)).toMatchObject({ canCancel: true, netMinor: 80 });
+
+  const editor = await db.connect();
+  try {
+    await editor.query("BEGIN");
+    const { rows: [row] } = await editor.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
+    await editor.query("UPDATE users SET permissions=$1 WHERE id=$2",
+      [JSON.stringify({ canCancelMistakenInvoices: false }), actor.userId]);
+    const pending = cancelMistakenInvoice(target, "Synthetic race test", actor)
+      .then(() => "saved", error => error.status);
+    await expect.poll(async () => (await db.query<{ blocked: boolean }>(
+      "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND $1=ANY(pg_blocking_pids(pid))) AS blocked",
+      [row.pid])).rows[0].blocked, { timeout: 5_000 }).toBe(true);
+    await editor.query("COMMIT");
+    expect(await pending).toBe(403);
+  } finally {
+    await editor.query("ROLLBACK");
+    editor.release();
+  }
+  expect((await db.query("SELECT status FROM invoices WHERE id=$1", [target])).rows).toEqual([{ status: "open" }]);
+  expect((await db.query("SELECT id FROM audit_log WHERE action='invoice.cancel' AND entity_id=$1", [String(target)])).rowCount).toBe(0);
 });

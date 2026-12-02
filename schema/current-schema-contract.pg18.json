@@ -5,7 +5,7 @@
   "generatedOnServerVersion": "18.6",
   "counts": {
     "tables": 135,
-    "columns": 1727,
+    "columns": 1728,
     "constraints": 1995,
     "indexes": 419,
     "triggers": 102
@@ -14899,6 +14899,10 @@
         },
         "specialty": {
           "type": "text",
+          "nullable": true
+        },
+        "staff_access": {
+          "type": "jsonb",
           "nullable": true
         },
         "username": {

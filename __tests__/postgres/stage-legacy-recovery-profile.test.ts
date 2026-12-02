@@ -31,7 +31,14 @@ it('runs canonical staged restore on a fresh target with the pinned historical s
     const manifest=JSON.parse(await readFile(join(defaultMigrationsDir(),'stage-recovery/manifest.json'),'utf8')) as Record<string,string>;
     const registry=Object.entries(manifest).map(([f,h])=>`INSERT INTO schema_migrations ("version", "name", "checksum", "applied_at", "adopted") VALUES ('${f.slice(0,4)}', '${f.slice(5,-4)}', '${h}', '2026-12-02T03:30:00.000Z', FALSE);`);
     const files=await loadStageRecoveryMigrations(registry);
-    await migrate(fixture.source,{apply:true,files});
+    // Build the actual pre-0146 archive. The restore runner adds the new column on the target.
+    const historicalFiles = files.filter(file => file.version <= '0145');
+    expect(historicalFiles).toHaveLength(101);
+    await migrate(fixture.source,{apply:true,files:historicalFiles});
+    await fixture.source.query("INSERT INTO users (id,username,display_name,password_hash,role) VALUES (841,'archive-desk','Synthetic desk','synthetic','reception')");
+    const history = await fixture.source.query(`INSERT INTO audit_log (action,entity,entity_id,actor,summary,details)
+      VALUES ('user.finance-permissions.update','user','841','archive-owner','Synthetic historical edit','{"original":true}'::jsonb)
+      RETURNING id::text,action,entity,entity_id,actor,summary,details,created_at::text`);
     await fixture.source.query(`INSERT INTO patients (id,patient_number,full_name) VALUES (840,'P-07004','Synthetic patient');
       INSERT INTO retired_patient_numbers (patient_number,patient_id) VALUES ('P-07429',840)`);
     await fixture.source.query(`INSERT INTO patient_documents (patient_id,title,mime_type,size_bytes,sha256,storage_key,uploaded_by)
@@ -48,8 +55,14 @@ it('runs canonical staged restore on a fresh target with the pinned historical s
     const result=await stagedRestore({archivePath,targetUrl:url.toString(),stagingDir,stageLegacyProfile:true});
     expect(result.errors).toEqual([]);
     expect(result).toMatchObject({ok:true,readyForCutover:false,documentsRestored:1,documentsVerified:1});
-    expect(result.migrationsApplied).toHaveLength(101);
+    expect(result.migrationsApplied).toHaveLength(102);
+    expect(result.migrationsApplied.at(-1)).toBe('0146');
+    expect(result.cutoverBlocker).toBe('numbering-freshness-unverified');
     expect(result.skippedMigrationRecordLines).toBe(101);
+    expect((await fixture.archiveTarget.query("SELECT id,staff_access FROM users WHERE id=841")).rows).toEqual([{id:841,staff_access:null}]);
+    expect((await fixture.archiveTarget.query("SELECT id::text,action,entity,entity_id,actor,summary,details,created_at::text FROM audit_log WHERE entity_id='841'")).rows).toEqual(history.rows);
+    const applied = await fixture.archiveTarget.query('SELECT version, name, checksum FROM schema_migrations ORDER BY version');
+    expect(applied.rows).toEqual(files.map(({version,name,checksum})=>({version,name,checksum})));
     expect(await readFile(join(stagingDir,storageKey))).toEqual(bytes);
     expect((await fixture.archiveTarget.query('SELECT patient_number FROM patients WHERE id=840')).rows).toEqual([{patient_number:'P-07004'}]);
     expect((await fixture.archiveTarget.query('SELECT patient_number FROM retired_patient_numbers WHERE patient_id=840')).rows).toEqual([{patient_number:'P-07429'}]);

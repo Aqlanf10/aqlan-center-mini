@@ -95,6 +95,7 @@ export async function POST(request: Request) {
      المركزي الذي يتحقق بنفسه من التوقيع والعمر والأداة والمستخدم — لا حمولة
      محلولة يثق بها المنفّق لمجرد أن هذا المسار وصلها. */
   const context: AiToolContext = {
+    staffAccessOverrides: session.staffAccessOverrides,
     userId: user.id,
     username: session.username,
     role: session.role as Role,

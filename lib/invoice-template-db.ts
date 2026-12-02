@@ -6,7 +6,7 @@ import { checkInvoiceAuthority } from "./invoice-pricing";
 import { foreignRatesFromSettings } from "./service-pricing";
 import type { SessionPayload } from "./auth";
 import { revalidateSessionInTransaction } from "./session";
-import { canHandleMoney } from "./roles";
+import { canIssueStaffInvoice } from "./staff-invoice-access";
 import { invoicePricingAudit } from "./invoice-price-settings-db";
 
 export type InvoiceTemplateAuthority = { source: Record<string, unknown>; fingerprint: string; session: SessionPayload };
@@ -16,10 +16,10 @@ export class InvoiceTemplateAuthorizationError extends Error {
 }
 /** Only an already admitted signed payload from the route, never client JSON. */
 export async function assertInvoiceTemplateSession(client: DbClient, session: SessionPayload | undefined,
-  actor: { createdBy: string; actorRole: string | null }): Promise<void> {
+  actor: { createdBy: string; actorRole: string | null; patientId: number }): Promise<void> {
   if (!session) throw new InvoiceTemplateAuthorizationError();
   const current = await revalidateSessionInTransaction(session, client);
-  if (!current || !canHandleMoney(current.role) || current.username !== actor.createdBy || current.role !== actor.actorRole) throw new InvoiceTemplateAuthorizationError();
+  if (!current || !await canIssueStaffInvoice(current, actor.patientId, client) || current.username !== actor.createdBy || current.role !== actor.actorRole) throw new InvoiceTemplateAuthorizationError();
 }
 export class InvoiceTemplateAuthorityError extends Error {
   readonly code = "INVOICE_TEMPLATE_STALE";

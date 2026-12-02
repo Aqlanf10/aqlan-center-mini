@@ -50,6 +50,7 @@ export function VitalsModal({
 
   const [saving, setSaving] = useState(false);
   const committed = useRef(false);
+  const requestKey = useRef<string | null>(null);
   const [committedWithoutConfirmation, setCommittedWithoutConfirmation] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -57,6 +58,7 @@ export function VitalsModal({
   useEffect(() => {
     if (isOpen) {
       committed.current = false;
+      requestKey.current = null;
       setCommittedWithoutConfirmation(false);
       setError(null);
     }
@@ -142,17 +144,19 @@ export function VitalsModal({
       const hasReading = numSys !== null || numDia !== null || numPulse !== null || numSugar !== null;
       let confirmedAlert: string | null;
       if (hasReading) {
+        requestKey.current ??= crypto.randomUUID();
         const recorded = await fetch(`/api/patients/${patientId}/vitals`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            bpSystolic: numSys, bpDiastolic: numDia, pulse: numPulse, glucose: numSugar,
+            requestKey: requestKey.current, bpSystolic: numSys, bpDiastolic: numDia, pulse: numPulse, glucose: numSugar,
             recordedAt: vitalsData.recordedAt, medicalAlert: serializedAlert,
           }),
         });
         if (recorded.ok) committed.current = true;
         const data = await recorded.json().catch(() => null);
         if (!recorded.ok) {
+          if (recorded.status < 500) requestKey.current = null;
           throw new Error(data?.message || "تعذّر حفظ القراءة.");
         }
         if (data?.patientId !== patientId || !(typeof data.medicalAlert === "string" || data.medicalAlert === null)) {

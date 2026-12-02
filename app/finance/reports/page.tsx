@@ -1,5 +1,7 @@
 "use client";
 
+import { staffActionVisible } from "@/lib/staff-access-types";
+import { useSession } from "@/components/SessionProvider";
 import { useEffect, useMemo, useState } from "react";
 import { CLINIC_BASE_CURRENCY, CURRENCIES, CURRENCY_LABEL, formatMoney, type Currency } from "@/lib/money";
 import { EXPENSE_CATEGORIES, EXPENSE_CATEGORY_LABEL, type ExpenseCategory } from "@/lib/expenses";
@@ -25,6 +27,8 @@ import type { VisibleFinanceSummary } from "@/lib/finance-report-visibility";
 
 export default function FinanceReportsPage() {
   // (TD-05) الأساس دستوري من الكود.
+  const session = useSession();
+  const mayExport = !!session && staffActionVisible(session, "finance.clinic-revenue-summary.export", false);
   const base: Currency = CLINIC_BASE_CURRENCY;
   const today = useMemo(() => clinicDateString(new Date(), CLINIC_ZONE_FALLBACK), []);
   const monthStart = `${today.slice(0, 7)}-01`;
@@ -98,6 +102,8 @@ export default function FinanceReportsPage() {
         subtitle="البيانات المالية المصرّح بعرضها"
         links={[...financeLinks("/finance/reports"), { href: "/finance/commissions", label: "العمولات" }]}
       >
+        {summary && mayExport && <a href={`/api/finance/report?format=csv&from=${from}&to=${to}`} download
+          className="rounded-xl border px-3 py-2 text-sm">تنزيل ملخص الإيراد CSV</a>}
         {summary ? <PrintButton /> : null}
       </PageHeader></div>
 

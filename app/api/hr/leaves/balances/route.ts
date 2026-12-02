@@ -1,3 +1,4 @@
+import { clinicOperationsRole } from "@/lib/staff-access-ops";
 import { IdentityPreviewError } from "@/lib/hr-identity-preview";
 import { HrWorkforceMutationError } from "@/lib/hr-contracts-attendance";
 import { NextResponse } from "next/server";
@@ -5,6 +6,7 @@ import { clinicDateString } from "@/lib/schedule";
 import { resolveClinicZone } from "@/lib/clinicZone";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
+import { staffActionAllowed } from "@/lib/staff-action-access";
 import { requireSession } from "@/lib/session";
 import { canManageStaff } from "@/lib/hr";
 import {
@@ -21,6 +23,9 @@ const denied = () =>
 export async function GET(request: Request) {
   const session = await requireSession();
   if (!session) return denied();
+  if (!await staffActionAllowed(session, "hr.leaves.view", clinicOperationsRole(session.role))) {
+    return NextResponse.json({ message: "لا تملك صلاحية هذه العملية في الإجازات." }, { status: 403 });
+  }
 
   const url = new URL(request.url);
   const staffId = url.searchParams.get("staffId");

@@ -9,16 +9,21 @@ import {
   deletePatientCascade,
   doctorOwnsPatient, patientHasVisitToday,
   findUserByUsername,
-  getPatientFile,
+  getPatient, getPatientFile, getPool,
   getSettings,
   recordAudit,
   updatePatient,
 } from "@/lib/db";
 import { PATIENT_AUDIT_FIELDS, auditChanges } from "@/lib/audit-diff";
-import { validatePatient } from "@/lib/patient";
+import { mayEditPatientTags } from "@/lib/patient-tags";
+import { ClinicActionDenied } from "@/lib/staff-clinic-authority";
+import { withTransaction } from "@/lib/transactions";
+import { isPatientAdministrativePatchField } from "@/lib/patient-administrative-edit";
+import { validatePatient, type PatientInput } from "@/lib/patient";
 import { isPreferredChannel, normalizePatientEmail, normalizePatientFlags, parseFlagList } from "@/lib/patient-identity";
 import { isAdmin } from "@/lib/roles";
 import { clinicDateString } from "@/lib/schedule";
+import { staffActionVisible } from "@/lib/staff-access-types";
 import { requireSession } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
@@ -70,6 +75,7 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
   if (!projectionRequested && session.role === "assistant") {
     try {
       const shell = await getAssistantPatientFile(id);
+      if (shell && !staffActionVisible(session, "clinical.vitals.view", true)) shell.patient.medicalAlert = null;
       return NextResponse.json(shell ?? { message: "المساعد السريري يرى مرضى زيارات اليوم وحدهم." },
         { status: shell ? 200 : 403, headers: privateHeaders });
     } catch {
@@ -98,6 +104,7 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
   try {
     const file = await getPatientFile(id);
     if (!file) return NextResponse.json({ message: "لا يوجد مريض بهذا الرقم." }, { status: 404, headers: privateHeaders });
+    if (!staffActionVisible(session, "clinical.vitals.view", true)) file.patient.medicalAlert = null;
     return NextResponse.json(file, { headers: privateHeaders });
   } catch {
     return NextResponse.json({ message: "تعذّر تحميل ملف المريض." }, { status: 500, headers: privateHeaders });
@@ -134,34 +141,65 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
     return NextResponse.json({ message: "طلب غير صالح." }, { status: 400 });
   }
   const source = (body ?? {}) as Record<string, unknown>;
+  const reception = session.role === "reception";
+  const noStore = { "Cache-Control": "private, no-store" };
+  const expectedFlags = source.expectedFlags;
+  if (expectedFlags !== undefined && (!Array.isArray(source.flags) || !Array.isArray(expectedFlags)
+    || !expectedFlags.every((flag) => typeof flag === "string"))) {
+    return NextResponse.json({ message: "تعذّر التحقق من الأعلام الحالية." }, { status: 400, headers: noStore });
+  }
+  if (reception) {
+    if (!body || typeof body !== "object" || Array.isArray(body) || !Object.keys(source).length) {
+      return NextResponse.json({ message: "أرسل بيانات إدارية للتعديل." }, { status: 400, headers: noStore });
+    }
+    if (Object.keys(source).some((key) => key !== "expectedFlags" && !isPatientAdministrativePatchField(key))) {
+      return NextResponse.json({ message: "هذا الحقل غير مصرح للاستقبال بتعديله." }, { status: 403, headers: noStore });
+    }
+  }
 
+  // A reception edit does not need the clinical file, financial rows or documents.
+  const showAlert = staffActionVisible(session, "clinical.vitals.view", true);
+  const mayEditAlert = showAlert && staffActionVisible(session, "clinical.vitals.record", true);
   // التعديل يمرّ من نفس تحقّق الإنشاء: قاعدتان مختلفتان للاسم أو سنة الميلاد تعنيان
   // أن ما يُرفض عند الإنشاء يدخل من باب التعديل.
   const today = clinicDateString(new Date(), CLINIC_TIME_ZONE);
-  const current = await getPatientFile(id).catch(() => null);
+  const current = reception ? await getPatient(id).catch(() => null)
+    : (await getPatientFile(id).catch(() => null))?.patient ?? null;
   if (!current) return NextResponse.json({ message: "لا يوجد مريض بهذا الرقم." }, { status: 404 });
+  const provided = (key: string) => Object.hasOwn(source, key);
+  const inputValue = (key: keyof PatientInput, fallback: unknown) =>
+    reception && provided(key) ? source[key] : source[key] ?? fallback;
+
+  // Existing values can support validation, but are not forwarded as receptionist writes.
+  // A supplied date drives its year; a year-only update reconciles against the actual database row.
+  if (!mayEditAlert && "medicalAlert" in source) {
+    // Older demographic forms send every field, even an unchanged or masked alert.
+    const displayedAlert = showAlert ? current.medicalAlert ?? "" : "";
+    if (Object.keys(source).length === 1 || (source.medicalAlert ?? "") !== displayedAlert) {
+      return NextResponse.json({ message: "لا تملك إذن تعديل التنبيه الطبي والقياسات." }, { status: 403 });
+    }
+  }
 
   const merged = {
-    fullName: source.fullName ?? current.patient.fullName,
-    phone: source.phone ?? current.patient.phone ?? "",
-    altPhone: source.altPhone ?? current.patient.altPhone ?? "",
-    gender: source.gender ?? current.patient.gender,
-    birthYear: source.birthYear ?? current.patient.birthYear ?? "",
-    address: source.address ?? current.patient.address ?? "",
-    medicalAlert: source.medicalAlert ?? current.patient.medicalAlert ?? "",
-    note: source.note ?? current.patient.note ?? "",
-    /* (P2-8) تعديل سنة الميلاد وحدها يُسقط تاريخًا كاملًا لم يعد يوافقها — لا يُترك
-       الملف بتاريخين متناقضين ولا يُرفض تعديلٌ صحيح. */
+    fullName: inputValue("fullName", current.fullName),
+    phone: inputValue("phone", current.phone ?? ""),
+    altPhone: inputValue("altPhone", current.altPhone ?? ""),
+    gender: inputValue("gender", current.gender),
+    birthYear: reception && provided("birthDate") && !provided("birthYear") ? "" : inputValue("birthYear", current.birthYear ?? ""),
+    address: inputValue("address", current.address ?? ""),
+    medicalAlert: reception ? "" : inputValue("medicalAlert", current.medicalAlert ?? ""),
+    note: reception ? "" : inputValue("note", current.note ?? ""),
     birthDate: source.birthDate !== undefined
       ? source.birthDate
-      : source.birthYear !== undefined && current.patient.birthDate
-        && Number(current.patient.birthDate.slice(0, 4)) !== Number(source.birthYear)
-        ? "" : current.patient.birthDate ?? "",
-    guardianName: source.guardianName ?? current.patient.guardianName ?? "",
-    guardianPhone: source.guardianPhone ?? current.patient.guardianPhone ?? "",
-    nationalId: source.nationalId ?? current.patient.nationalId ?? "",
-    referralSource: source.referralSource ?? current.patient.referralSource ?? "",
-    referredBy: source.referredBy ?? current.patient.referredBy ?? "",
+      : reception && provided("birthYear") ? ""
+      : source.birthYear !== undefined && current.birthDate
+        && Number(current.birthDate.slice(0, 4)) !== Number(source.birthYear)
+        ? "" : current.birthDate ?? "",
+    guardianName: inputValue("guardianName", current.guardianName ?? ""),
+    guardianPhone: inputValue("guardianPhone", current.guardianPhone ?? ""),
+    nationalId: reception ? "" : inputValue("nationalId", current.nationalId ?? ""),
+    referralSource: inputValue("referralSource", current.referralSource ?? ""),
+    referredBy: inputValue("referredBy", current.referredBy ?? ""),
   };
 
   const validation = validatePatient(merged, today);
@@ -185,19 +223,36 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
   if (source.flags !== undefined) {
     const settings = await getSettings().catch(() => null);
     if (!settings) return NextResponse.json({ message: "تعذّر قراءة قائمة الأعلام. أعد المحاولة." }, { status: 500 });
-    const flags = normalizePatientFlags(source.flags, parseFlagList(settings["patients.flags"]), current.patient.flags ?? []);
+    const flags = normalizePatientFlags(source.flags, parseFlagList(settings["patients.flags"]), current.flags ?? []);
     if (!flags.ok) return NextResponse.json({ message: flags.message, field: "flags" }, { status: 400 });
     identity.flags = flags.flags;
   }
 
   try {
-    const updated = await updatePatient(id, { ...validation.value, ...identity });
+    const validated = { ...validation.value, ...identity };
+    const writes: Partial<PatientInput> = reception
+      ? Object.fromEntries(Object.entries(validated).filter(([key]) => isPatientAdministrativePatchField(key)
+        && (provided(key) || (key === "birthYear" && provided("birthDate") && validation.value.birthDate !== null))))
+      : validated;
+    if (!mayEditAlert || source.medicalAlert === undefined) delete writes.medicalAlert;
+    const yearOnly = reception && provided("birthYear") && !provided("birthDate");
+    const options = yearOnly ? { reconcileYearOnlyBirthDate: true } : undefined;
+    const updated = identity.flags === undefined ? (options ? await updatePatient(id, writes, options) : await updatePatient(id, writes))
+      : await withTransaction(getPool(), async client => {
+        if (!await mayEditPatientTags(session, id, client)) throw new ClinicActionDenied();
+        return updatePatient(id, writes, { ...options, client, expectedFlags: expectedFlags ?? current.flags ?? [] });
+      });
+    if (!updated && identity.flags !== undefined) return NextResponse.json({ message: "تغيّرت أعلام المريض. حدّث الملف قبل التعديل." }, { status: 409, headers: noStore });
     if (!updated) return NextResponse.json({ message: "لا يوجد مريض بهذا الرقم." }, { status: 404 });
-    // (P1-4) ما تغيّر فقط، بقيمته قبل وبعد — «من غيّر هاتف هذا المريض؟» له جواب.
+    // Audit only what this request can have changed, not a concurrent clinician's update.
+    const auditFields = reception
+      ? Object.fromEntries(Object.entries(PATIENT_AUDIT_FIELDS)
+        .filter(([key]) => Object.hasOwn(writes, key) || (yearOnly && key === "birthDate")))
+      : PATIENT_AUDIT_FIELDS;
     const changes = auditChanges(
-      current.patient as unknown as Record<string, unknown>,
+      current as unknown as Record<string, unknown>,
       updated as unknown as Record<string, unknown>,
-      PATIENT_AUDIT_FIELDS,
+      auditFields,
     );
     if (Object.keys(changes).length > 0) {
       await recordAudit({
@@ -211,8 +266,10 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
       const { id, fullName, patientNumber, phone } = updated;
       return NextResponse.json({ id, fullName, patientNumber, phone }, { headers: { "Cache-Control": "private, no-store" } });
     }
+    if (updated && !staffActionVisible(session, "clinical.vitals.view", true)) updated.medicalAlert = null;
     return NextResponse.json(updated);
-  } catch {
+  } catch (error) {
+    if (error instanceof ClinicActionDenied) return NextResponse.json({ message: "لا تملك صلاحية تعديل الأعلام." }, { status: 403, headers: noStore });
     return NextResponse.json({ message: "تعذّر حفظ التعديل. أعد المحاولة." }, { status: 500 });
   }
 }

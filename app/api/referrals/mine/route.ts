@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
 import { findUserByUsername, myClinicalWork } from "@/lib/db";
+import { staffActionAllowed } from "@/lib/staff-action-access";
+import { referralActions } from "@/lib/staff-access-referrals";
 import { requireSession } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
@@ -11,7 +13,7 @@ export const dynamic = "force-dynamic";
 export async function GET() {
   const session = await requireSession();
   if (!session) return NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
-  if (session.role !== "doctor" && session.role !== "admin") {
+  if ((session.role !== "doctor" && session.role !== "admin") || !await staffActionAllowed(session,referralActions.view,true)) {
     return NextResponse.json({ message: "قائمة الإحالات الشخصية للأطباء." }, { status: 403 });
   }
   const user = await findUserByUsername(session.username).catch(() => null);

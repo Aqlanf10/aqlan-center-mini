@@ -64,8 +64,12 @@ export type DebtRepaymentWrite = { target: DebtTarget; terms: unknown; expectedV
 /** Caller owns BEGIN/COMMIT. Target lock precedes arrangement/version locks.
  * New invoice/historical composition may omit expectedSourceHash because it owns
  * the newly posted debt in this transaction; standalone HTTP edits must supply it. */
-export async function writeDebtRepaymentInTransaction(client: DbClient, input: DebtRepaymentWrite) {
-  await assertDebtSession(client,input.session);
+/** A composed invoice correction re-proves its own grant on the same locked
+ * account. Standalone repayment commands retain their original authorization. */
+export async function writeDebtRepaymentInTransaction(
+  client: DbClient, input: DebtRepaymentWrite, authorize = assertDebtSession,
+) {
+  await authorize(client,input.session);
   if (!validDebtTarget(input.target) || !Number.isSafeInteger(input.expectedVersion) || input.expectedVersion < 0
     || !Number.isSafeInteger(input.expectedRemainingMinor) || input.expectedRemainingMinor < 0
     || !/^[A-Za-z0-9._:-]{8,128}$/.test(input.idempotencyKey) || input.reason.trim().length < 3 || input.reason.trim().length > 300)
@@ -75,7 +79,7 @@ export async function writeDebtRepaymentInTransaction(client: DbClient, input: D
     const { rows: [prior] } = await client.query<Revision>("SELECT * FROM debt_repayment_revisions WHERE idempotency_key=$1",[input.idempotencyKey]);
     if (!prior) return null;
     if (prior.request_hash !== hash || prior.created_by !== input.session.username) throw new DebtRepaymentError("conflict","مفتاح الإعادة مستعمل بترتيب مختلف.");
-    await assertDebtSession(client,input.session);
+    await authorize(client,input.session);
     return { arrangementId:prior.arrangement_id,version:prior.version,revisionId:prior.id,replayed:true,
       receipt:{target:input.target,terms:prior.terms,status:prior.status,idempotencyKey:prior.idempotency_key,createdBy:prior.created_by} };
   };
@@ -108,7 +112,7 @@ export async function writeDebtRepaymentInTransaction(client: DbClient, input: D
     [id,(current?.version ?? 0)+1,input.cancel ? "cancelled" : "active",position.remainingMinor,position.settledMinor,JSON.stringify(position.sourceSnapshot),JSON.stringify(terms.value),input.reason.trim(),input.idempotencyKey,hash,input.session.username]);
   await insertAuditRow(client,{ action:input.cancel ? "debt_repayment.cancel" : current ? "debt_repayment.revise" : "debt_repayment.create",entity:"patient",entityId:input.target.patientId,
     actor:input.session.username,actorRole:input.session.role,details:{ arrangementId:id,revisionId:revision.id,version:revision.version,target:input.target,remainingMinor:position.remainingMinor,terms:terms.value,reason:input.reason.trim() } });
-  await assertDebtSession(client,input.session);
+  await authorize(client,input.session);
   return { arrangementId:id,version:revision.version,revisionId:revision.id,replayed:false,
     receipt:{target:input.target,terms:terms.value,status:input.cancel ? "cancelled" : "active",idempotencyKey:input.idempotencyKey,createdBy:input.session.username} };
 }

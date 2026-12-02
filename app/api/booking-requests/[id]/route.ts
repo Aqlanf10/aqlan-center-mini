@@ -1,8 +1,15 @@
+import { bookingRequestAccess } from "@/lib/staff-booking-requests";
+import { withTransaction } from "@/lib/transactions";
+import { privateReply, requireBookingRequestAccess } from "../access";
+import { intakeGuard } from "@/lib/staff-intake-authority";
+import { StaffAccessError } from "@/lib/staff-access-error";
 import { NextResponse } from "next/server";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
 import {
   confirmBookingRequest,
+  ensureSchema,
+  getPool,
   findUserByUsername,
   rejectBookingRequest,
   existingPatientForBookingRequest,
@@ -22,8 +29,9 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
   if (!session) {
     return NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
   }
-  if (session.role !== "admin" && session.role !== "reception") {
-    return NextResponse.json({ message: "إدارة طلبات الحجز للاستقبال والإدارة." }, { status: 403 });
+  const access = bookingRequestAccess(session.role, session.staffAccessOverrides);
+  if (!access.reject && !access.confirm) {
+    return privateReply({ message: "لا تملك صلاحية معالجة طلبات الحجز." }, 403);
   }
   const { id: rawId } = await context.params;
   const id = Number(rawId);
@@ -40,14 +48,20 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
 
   try {
     if (action === "reject") {
-      const rejected = await rejectBookingRequest(id);
+      if (!access.reject) return privateReply({ message: "لا تملك صلاحية إغلاق طلب الحجز." }, 403);
+      await ensureSchema();
+      const rejected = await withTransaction(getPool(), async client => {
+        await requireBookingRequestAccess(session, client, "reject");
+        return rejectBookingRequest(id, client);
+      });
       if (!rejected) {
         return NextResponse.json({ message: "الطلب عولج سلفًا." }, { status: 409 });
       }
-      return NextResponse.json(rejected);
+      return privateReply(rejected);
     }
 
     if (action === "confirm") {
+      if (!access.confirm) return privateReply({ message: "لا تملك صلاحية تأكيد طلب الحجز." }, 403);
       const date = typeof source.date === "string" ? source.date : "";
       const time = typeof source.time === "string" ? source.time : "";
       const durationMinutes = Number(source.durationMinutes ?? 30);
@@ -64,11 +78,6 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
         serviceId: Number(source.serviceId) > 0 ? Number(source.serviceId) : null,
         appointmentType: typeof source.appointmentType === "string" ? source.appointmentType : null,
       });
-      const actorUser = await findUserByUsername(session.username).catch(() => null);
-      const canOverride = actorCanOverride({
-        username: session.username, role: session.role, channel: "ui",
-        canOverrideCapacity: actorUser?.permissions?.canOverrideCapacity === true,
-      });
       const overrideReason = typeof source.overrideReason === "string"
         ? source.overrideReason.trim().slice(0, 300) : "";
       /* التجاوز يُلتقط هنا ليُسجَّل بعد نجاح الكتابة — لا يُهمل كما كان. */
@@ -76,7 +85,15 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
       const result = await writeAppointmentInDay({
         date,
         judge: async (sameDay, client) => {
+          await requireBookingRequestAccess(session, client, "confirm");
+          const actorUser = await findUserByUsername(session.username, client);
+          const canOverride = actorCanOverride({
+            username: session.username, role: session.role, channel: "ui",
+            canOverrideCapacity: actorUser?.permissions?.canOverrideCapacity === true,
+          });
           const judged = await judgeBookingInDay({
+            nearbyAppointmentConfirmation: typeof source.nearbyAppointmentConfirmation === "string" ? source.nearbyAppointmentConfirmation : null,
+            bookingActor: JSON.stringify([session.userId, session.username]), bookingScope: JSON.stringify(["booking-approval", id, overrideReason]),
             sameDay, client, date, time, durationMinutes, service,
             context: capacityContext, canOverride, overrideReason,
             // (P2-3) مريضٌ قائم بهاتف الطلب لا يُحجز فوق موعده.
@@ -86,7 +103,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
           if (judged.overridden) overrideState.verdict = judged.verdict;
           return { ok: true as const };
         },
-        commit: (client) => confirmBookingRequest({ id, date, time, durationMinutes }, client),
+        commit: (client) => confirmBookingRequest({ id, date, time, durationMinutes, authorizePatientCreate:intakeGuard(session,"patients.create",true) }, client),
       });
       if (!result.ok) {
         return NextResponse.json(result.conflict, { status: 409 });
@@ -104,11 +121,12 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
           actorRole: session.role, channel: "ui",
         });
       }
-      return NextResponse.json(confirmed, { status: 201 });
+      return privateReply(confirmed, 201);
     }
 
     return NextResponse.json({ message: "إجراء غير معروف." }, { status: 400 });
-  } catch {
+  } catch (error) {
+    if (error instanceof StaffAccessError) return privateReply({ message: error.message }, error.status);
     return NextResponse.json({ message: "تعذّر تنفيذ الإجراء. أعد المحاولة." }, { status: 500 });
   }
 }

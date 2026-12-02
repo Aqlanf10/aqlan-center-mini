@@ -33,9 +33,9 @@ export function familyFailure(reason: FamilyWriteFailure): NextResponse {
   return json(message, status);
 }
 
-/** بعد الكتابة: العائلة كما يراها الكاتب (المدير/الاستقبال يرون كل شيء). */
+/** Acknowledge family edits without querying the ledger. The panel refreshes the authorized read. */
 export async function familyResponse(session: Session, record: PatientFamilyRecord, status = 200): Promise<NextResponse> {
-  const view = await familyViewOf(session, record);
+  const view = await familyViewOf(session, record, "write");
   if (!view.ok) return json("تعذّر عرض العائلة.", 500);
   return NextResponse.json(view.view, { status });
 }

@@ -1,11 +1,14 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { sessionCredentialVersion, type SessionPayload } from "../lib/auth";
 import type { PlanStatus } from "../lib/plans";
 
 vi.stubEnv("USE_LOCAL_DB", "true");
 vi.stubEnv("NODE_ENV", "test");
 vi.stubEnv("RAILWAY_PROJECT_ID", "");
-vi.mock("@/lib/session", () => ({
-  requireSession: async () => ({ username: "inactive-plan-test", role: "admin" }),
+vi.stubEnv("SESSION_SECRET", "synthetic-only-inactive-plan-authority-secret");
+const auth = vi.hoisted(() => ({ session: null as SessionPayload | null }));
+vi.mock("@/lib/session", async original => ({
+  ...await original<typeof import("../lib/session")>(), requireSession: async () => auth.session,
 }));
 const db = await import("../lib/db");
 const general = await import("../app/api/payments/route");
@@ -13,6 +16,11 @@ const dedicated = await import("../app/api/plans/[id]/route");
 
 beforeAll(async () => {
   await db.ensureSchema();
+  const { rows: [user] } = await db.getPool().query<{id:number}>(
+    "INSERT INTO users(username,display_name,password_hash,role) VALUES($1,'Synthetic staff member',$2,'admin') RETURNING id",
+    ["inactive-plan-test", "synthetic-unused-hash"]);
+  auth.session = {userId:user.id, username:"inactive-plan-test", role:"admin", expiresAt:Date.now() + 3600000,
+    credentialVersion: sessionCredentialVersion("synthetic-unused-hash")};
   await db.openShift({ openedBy: "inactive-plan-test", opening: { YER: 0, SAR: 0, USD: 0 } });
 }, 60_000);
 afterAll(async () => { await db.resetPoolForTesting(); });

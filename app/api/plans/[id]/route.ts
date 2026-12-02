@@ -12,6 +12,7 @@ import { clinicDateString } from "@/lib/schedule";
 import { IDEMPOTENCY_KEY_PATTERN } from "@/lib/idempotency-key";
 import { canHandleMoney } from "@/lib/roles";
 import { rateFromSettings } from "@/lib/settings";
+import { canCollectStaffPayment } from "@/lib/staff-collection-access";
 import { requireSession } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
@@ -23,7 +24,7 @@ const denied = () =>
 export async function POST(request: Request, context: { params: Promise<{ id: string }> }) {
   const session = await requireSession();
   if (!session) return denied();
-  if (session.role === "reception" && session.canCollectPayments !== true) {
+  if (!await canCollectStaffPayment(session)) {
     return NextResponse.json({ message: COLLECTION_SCOPE_MESSAGE }, { status: 403 });
   }
   if (!canHandleMoney(session.role)) {
@@ -102,7 +103,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     const result = await recordPlanInstallment({
       planId, patientId: plan.patientId, installmentNumber, planTitle: plan.title,
       amountMinor, currency, baseCurrency: base, exchangeRate, method, note,
-      createdBy: session.username, actorRole: session.role, idempotencyKey, similarityReview,
+      createdBy: session.username, actorRole: session.role, admittedSession: session, idempotencyKey, similarityReview,
     });
     if ("reason" in result && (result.reason === "issued_installment_recovery_required" || result.reason === "installment_recovery_review_required")) {
       return NextResponse.json({

@@ -33,6 +33,7 @@ interface FamilyViewBody {
   id: number;
   members: { id: number; balances?: { currency: string; balanceMinor: number }[] }[];
   canSeeMoney: boolean;
+  guarantor: { phone: string | null };
   totals?: { currency: string; balanceMinor: number }[];
   canEdit: boolean;
 }
@@ -76,6 +77,9 @@ describe("PAT-4 — who writes", () => {
     const family = await response.json() as FamilyViewBody;
     familyId = family.id;
     expect(family.members.map((m) => m.id).sort()).toEqual([ownedId, otherId].sort());
+    expect(family.canSeeMoney).toBe(false);
+    expect(family).not.toHaveProperty("totals");
+    expect(family.members.every(member => !Object.hasOwn(member, "balances"))).toBe(true);
     const { rows } = await db.query<{ action: string }>(
       `SELECT action FROM audit_log
         WHERE action LIKE 'family.%'
@@ -105,8 +109,15 @@ describe("PAT-4 — who writes", () => {
   it("reception links, re-roles, sets an outside guarantor, renames and unlinks", async () => {
     expect((await post("reception", `/api/families/${familyId}/members`, { patientId: loneId, role: "daughter" })).status).toBe(200);
     expect((await post("reception", `/api/families/${familyId}/members`, { patientId: loneId, role: "other" })).status).toBe(200);
-    expect((await authedMutation(`/api/families/${familyId}/guarantor`, h.sessions.reception, "PUT",
-      JSON.stringify({ guarantor: { kind: "external", name: "العم خالد", phone: "773000111" } }))).status).toBe(200);
+    const update = await authedMutation(`/api/families/${familyId}/guarantor`, h.sessions.reception, "PUT",
+      JSON.stringify({ guarantor: { kind: "external", name: "العم خالد", phone: "773000111" } }));
+    expect(update.status).toBe(200);
+    const changed = await update.json() as FamilyViewBody;
+    expect(changed.guarantor.phone).toBeNull();
+    expect(changed).not.toHaveProperty("totals");
+    const reread = await authedGet(`/api/families/${familyId}`, h.sessions.reception);
+    expect(reread.status).toBe(200);
+    expect((await reread.json() as FamilyViewBody).guarantor.phone).toBe("967773000111");
     expect((await authedMutation(`/api/families/${familyId}`, h.sessions.reception, "PATCH", JSON.stringify({ name: "آل الاختبار" }))).status).toBe(200);
     expect((await authedMutation(`/api/families/${familyId}/members/${loneId}`, h.sessions.reception, "DELETE")).status).toBe(200);
   });
@@ -136,7 +147,11 @@ describe("PAT-4 — who sees members and balances", () => {
     expect(family.canEdit).toBe(false);
     expect(raw).not.toContain("40000");
     expect(raw).not.toContain("ابن العائلة");
-    await expectArabicOnly(await authedGet(`/api/patients/${otherId}/family`, h.sessions.doctorA), 403);
+    const outsideScope = await authedGet(`/api/patients/${otherId}/family`, h.sessions.doctorA);
+    const missing = await authedGet("/api/patients/99999999/family", h.sessions.doctorA);
+    await expectArabicOnly(outsideScope.clone(), 404);
+    expect(missing.status).toBe(outsideScope.status);
+    expect(await missing.json()).toEqual(await outsideScope.json());
     expect((await authedGet(`/print/family-statement/${familyId}`, h.sessions.doctorA)).status).toBe(404);
   });
 
@@ -154,7 +169,11 @@ describe("PAT-4 — who sees members and balances", () => {
   });
 
   it("a doctor who opens no member cannot read the family", async () => {
-    await expectArabicOnly(await authedGet(`/api/families/${familyId}`, h.sessions.doctorB), 403);
+    const outsideScope = await authedGet(`/api/families/${familyId}`, h.sessions.doctorB);
+    const missing = await authedGet("/api/families/99999999", h.sessions.doctorB);
+    await expectArabicOnly(outsideScope.clone(), 404);
+    expect(missing.status).toBe(outsideScope.status);
+    expect(await missing.json()).toEqual(await outsideScope.json());
   });
 
   it("cashier and accountant print the family statement (money viewers)", async () => {

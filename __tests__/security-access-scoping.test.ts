@@ -14,6 +14,7 @@ vi.mock("@/lib/session", () => ({
   requireSession: mocks.staff,
   requireSessionStrict: mocks.staff,
 }));
+vi.mock("@/lib/staff-access-store", async original => ({ ...await original<typeof import("../lib/staff-access-store")>(), readStaffActionOverrides: async () => ({}) }));
 vi.mock("@/lib/portal-server", () => ({
   requirePortalSession: vi.fn(async () => null),
 }));
@@ -28,7 +29,7 @@ vi.mock("@/lib/db", () => ({
   listPatientPlannedVisits: vi.fn(async () => []),
   patientChart: vi.fn(async () => ({ teeth: {} })),
   listPatientCephAnalyses: vi.fn(async () => []),
-  getPool: vi.fn(() => ({ query: mocks.poolQuery })),
+  getPool: vi.fn(() => ({ query: mocks.poolQuery, connect: async () => ({ query: async () => ({ rows: [] }), release() {} }) })),
   ensureSchema: vi.fn(async () => {}),
   createOrthoCase: vi.fn(async () => ({ ok: true, id: 10 })),
   createCephAnalysis: vi.fn(async () => ({ ok: true, id: 20 })),

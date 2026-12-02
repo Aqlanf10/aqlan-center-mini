@@ -106,6 +106,7 @@ async function fixture(options: { holdInitialA?: boolean; holdB?: boolean; holdR
   let activeVisit = visitA;
   let nextWorkflowVisit: number | null = null;
   let workflowReads = 0;
+  let tagReads = 0;
   let refreshWrites = 0;
   await context.route("**/*", async (route) => {
     const request = route.request();
@@ -167,6 +168,12 @@ async function fixture(options: { holdInitialA?: boolean; holdB?: boolean; holdR
     else if (path === `${patientPath}/medical-history`) await json(route, {
       latest: null, versions: [], alerts: [], review: { due: false, months: 12 }, vitals: [],
     });
+    // Summary's PatientContactPanel loads the current admin's tag editor. No other
+    // patient's file, projection, or tag mutation belongs to this visit fixture.
+    else if (method === "GET" && path === `${patientPath}/tags` && !url.search) {
+      tagReads += 1;
+      await json(route, { id: patientId, flags: [], options: [], editable: true });
+    }
     else if (path === `${patientPath}/contact`) await json(route, {
       mode: "opt_in", states: { whatsapp: "unknown", sms: "unknown", email: "unknown" }, history: [], canRecord: false,
     });
@@ -209,6 +216,7 @@ async function fixture(options: { holdInitialA?: boolean; holdB?: boolean; holdR
       today: page.locator('section[aria-label="زيارة اليوم"]'),
       checkout: page.locator('section[aria-label="شبّاك ما بعد الزيارة"]'),
       workflowReads: () => workflowReads,
+      tagReads: () => tagReads,
       refreshWrites: () => refreshWrites,
       refreshTo: async (id: number) => {
         const before = workflowReads;
@@ -259,7 +267,8 @@ async function fixture(options: { holdInitialA?: boolean; holdB?: boolean; holdR
 }
 type Fixture = Awaited<ReturnType<typeof fixture>>;
 
-function expectSafe(f: Fixture) {
+function expectSafe(f: Fixture, expectedTagReads = 0) {
+  expect(f.tagReads()).toBe(expectedTagReads);
   expect(f.unexpected).toEqual([]);
   expect(f.errors).toEqual([]);
 }
@@ -362,8 +371,10 @@ describe.runIf(process.env.CI === "true" && process.env.GITHUB_ACTIONS === "true
         expect(await f.page.evaluate(() => history.length)).toBe(length);
         expect(f.writes).toHaveLength(0);
         await capture(f, "stay");
+        expect(f.tagReads()).toBe(0);
         await withDiscard(f.page, true, () => f.page.getByTestId("patient-tab-summary").click());
         await selected(f.page, "summary");
+        await f.page.getByRole("region", { name: "أعلام المريض" }).getByText("لا توجد أعلام.", { exact: true }).waitFor();
         expect(new URL(f.page.url()).searchParams.get("tab")).toBe("summary");
         expect(new URL(f.page.url()).searchParams.get("ownerProbe")).toBe("1");
         expect(await f.page.evaluate(() => history.length)).toBe(length);
@@ -372,7 +383,7 @@ describe.runIf(process.env.CI === "true" && process.env.GITHUB_ACTIONS === "true
         await selected(f.page, "today");
         await expect.poll(() => readNotes(f.page)).toEqual(notes("Synthetic saved A"));
         expect(f.writes).toHaveLength(0);
-        expectSafe(f);
+        expectSafe(f, 1);
       } finally { await f.context.close(); }
     });
 
@@ -456,7 +467,8 @@ describe.runIf(process.env.CI === "true" && process.env.GITHUB_ACTIONS === "true
         f.page.on("dialog", async (dialog) => { prompts += 1; await dialog.dismiss(); });
         await f.page.getByTestId("patient-tab-summary").click();
         await selected(f.page, "summary"); expect(prompts).toBe(0);
-        expect(f.writes).toHaveLength(2); expectSafe(f);
+        await f.page.getByRole("region", { name: "أعلام المريض" }).getByText("لا توجد أعلام.", { exact: true }).waitFor();
+        expect(f.writes).toHaveLength(2); expectSafe(f, 1);
       } finally { await f.context.close(); }
     });
 

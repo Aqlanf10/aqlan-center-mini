@@ -3,6 +3,8 @@
 import { usePathname, useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useClinicName } from "./SettingsProvider";
+import { bookingRequestAccess } from "@/lib/staff-booking-requests";
+import { hasStaffRouteGrant } from "@/lib/staff-access-routes";
 import { useSessionActions } from "./SessionProvider";
 import { canHandleMoney, canUseAiChat, isAdmin, ROLE_LABEL, type Role } from "@/lib/roles";
 import { Icon, Logo, type IconName } from "./Icon";
@@ -27,6 +29,7 @@ interface NavItem {
   icon: IconName;
   badge?: "requests" | "lab" | "messages";
   /** من يرى هذا الرابط. الغياب يعني الجميع. */
+  grantPage?: boolean;
   needs?: "money" | "admin" | "doctor" | "clinician" | "settings";
 }
 
@@ -52,6 +55,14 @@ const NAV: NavItem[] = [
   { href: "/requests", label: "الطلبات", icon: "inbox", badge: "requests" },
   { href: "/reports", label: "التقارير", icon: "chart", needs: "money" },
   { href: "/executive", label: "القيادة", icon: "crown", needs: "admin" },
+  { href: "/staff/intake", label: "التسجيل والحجز", icon: "calendar", grantPage: true },
+  { href: "/staff/referrals", label: "متابعة الإحالات", icon: "calendar", grantPage: true },
+  { href: "/staff-clinic", label: "عمليات ملف المريض", icon: "user", grantPage: true },
+  { href: "/staff/finance", label: "عمليات مالية مخوّلة", icon: "wallet", grantPage: true },
+  { href: "/finance/reports", label: "ملخص الإيراد", icon: "chart", grantPage: true },
+  { href: "/hr/directory", label: "دليل الموظفين", icon: "briefcase", grantPage: true },
+  { href: "/hr/leaves", label: "الإجازات", icon: "briefcase", grantPage: true },
+  { href: "/settings/appointment-services", label: "خدمات المواعيد", icon: "calendar", grantPage: true },
   { href: "/settings", label: "الإعدادات", icon: "settings", needs: "settings" },
 ];
 
@@ -67,8 +78,16 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
   const { session, logout } = useSessionActions();
 
   const restricted = isGatedRole(session?.role);
+  const mayViewRequests = !!session && bookingRequestAccess(session.role, session.staffAccessOverrides).view;
   const nav = NAV.filter((item) => {
     // (P2-1) الكاشير والمحاسب: القائمة هي قائمة السماح نفسها التي يحرسها الباب.
+    if (item.href === "/requests") return mayViewRequests;
+    if (item.grantPage) return hasStaffRouteGrant(session?.staffAccessOverrides, item.href);
+    if (item.href === "/inventory" && session?.staffAccessOverrides?.["inventory.references.view"] !== undefined) {
+      return session.staffAccessOverrides["inventory.references.view"];
+    }
+    if (item.href === "/lab" && hasStaffRouteGrant(session?.staffAccessOverrides, item.href)) return true;
+    if (item.href === "/settings" && session?.mayManageStaffAccess) return true;
     if (restricted && !pageVisibleToRole(session?.role, item.href)) return false;
     if (item.needs === "settings") return roleCan(session?.role, "settings.view");
     if (item.needs === "admin") return isAdmin(session?.role);
@@ -111,12 +130,12 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
   const loadBadges = useCallback(async () => {
     try {
       const [requests, lab, messages] = await Promise.all([
-        fetch("/api/booking-requests?status=new", { cache: "no-store" }),
+        mayViewRequests ? fetch("/api/booking-requests?status=new", { cache: "no-store" }) : null,
         fetch("/api/lab?summary=1", { cache: "no-store"}),
         fetch("/api/messages?unread=1", { cache: "no-store" }),
       ]);
       const next = { requests: 0, lab: 0, messages: 0, urgentMessages: 0 };
-      if (requests.ok) next.requests = ((await requests.json()) as unknown[]).length;
+      if (requests?.ok) next.requests = ((await requests.json()) as unknown[]).length;
       if (lab.ok) next.lab = Number(((await lab.json()) as { late?: number }).late ?? 0);
       if (messages.ok) {
         const payload = (await messages.json()) as { unread?: number; urgent?: number };
@@ -140,7 +159,7 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
     } catch {
       // العدّادات تبقى على آخر قيمة
     }
-  }, []);
+  }, [mayViewRequests]);
 
   // تاريخ المركز وساعته من توقيت الخادم المحسوم، لا من توقيت جهاز المشاهد.
   useEffect(() => {

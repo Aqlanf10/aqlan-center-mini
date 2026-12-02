@@ -242,6 +242,42 @@ describe("Batch 2 — Owner clinician link, protected owner account, and mistake
   let otherAdminToken = "";
   let receptionToken = "";
 
+  async function changeCancellationGrant(allowed: boolean) {
+    const { GET, PATCH } = await import("@/app/api/staff-access/[id]/route");
+    const { getPool } = await import("@/lib/db");
+    const url = `http://127.0.0.1/api/staff-access/${receptionUserId}`;
+    const context = { params: Promise.resolve({ id: String(receptionUserId) }) };
+    const action = "finance.invoices.cancel";
+    const reason = allowed ? "منح الموظف حق إلغاء الفواتير الصادرة بالخطأ" : "سحب حق إلغاء الفواتير الصادرة بالخطأ";
+    await withSessionToken(ownerToken, async () => {
+      const read = await GET(new Request(url), context);
+      expect(read.status).toBe(200);
+      const before = await read.json();
+      expect(before.grants[action]).toBe(!allowed);
+      const saved = await PATCH(jsonRequest(url, "PATCH", {
+        expectedRevision: before.revision,
+        grants: { [action]: allowed },
+        reason,
+      }), context);
+      expect(saved.status).toBe(200);
+      const after = await saved.json();
+      expect(after.revision).not.toBe(before.revision);
+      expect(after.grants).toMatchObject({
+        [action]: allowed,
+        "finance.payments.collect": before.grants["finance.payments.collect"],
+        "finance.receipts.print-own": before.grants["finance.receipts.print-own"],
+      });
+      const audit = await getPool().query<{ actor: string; details: Record<string, unknown> }>(
+        "SELECT actor, details FROM audit_log WHERE action='staff.access.update' AND entity='user' AND entity_id=$1 ORDER BY id DESC LIMIT 1",
+        [String(receptionUserId)],
+      );
+      expect(audit.rows[0]).toMatchObject({
+        actor: "dr.aqlan",
+        details: { reason, changes: [{ key: action, after: allowed }] },
+      });
+    });
+  }
+
   const cliPath = path.resolve(process.cwd(), "scripts", "owner-proof-authority.mjs");
 
   const runIssuerCli = async (args: string[]): Promise<string> => {
@@ -750,7 +786,6 @@ describe("Batch 2 — Owner clinician link, protected owner account, and mistake
   });
 
   it("(d) enforces live grant & revoke of canCancelMistakenInvoices in the SAME Receptionist session with mandatory reason, preserved records, and atomic audit", async () => {
-    const { PATCH: patchUser } = await import("@/app/api/users/[id]/route");
     const { GET: getInvoiceRoute, PATCH: patchInvoiceRoute } = await import(
       "@/app/api/invoices/[id]/route"
     );
@@ -821,19 +856,7 @@ describe("Batch 2 — Owner clinician link, protected owner account, and mistake
     });
 
     // 2. Verified Owner grants canCancelMistakenInvoices to Receptionist from Settings
-    await withSessionToken(ownerToken, async () => {
-      const grantRes = await patchUser(
-        jsonRequest(`http://127.0.0.1/api/users/${receptionUserId}`, "PATCH", {
-          permissions: {
-            canCollectPayments: true,
-            canPrintOwnReceipts: true,
-            canCancelMistakenInvoices: true,
-          },
-        }),
-        { params: Promise.resolve({ id: String(receptionUserId) }) },
-      );
-      expect(grantRes.status).toBe(200);
-    });
+    await changeCancellationGrant(true);
 
     // 3. In the EXACT SAME Receptionist session (no re-login!):
     await withSessionToken(receptionToken, async () => {
@@ -933,19 +956,7 @@ describe("Batch 2 — Owner clinician link, protected owner account, and mistake
     });
 
     // 4. Verified Owner revokes canCancelMistakenInvoices in Settings
-    await withSessionToken(ownerToken, async () => {
-      const revokeRes = await patchUser(
-        jsonRequest(`http://127.0.0.1/api/users/${receptionUserId}`, "PATCH", {
-          permissions: {
-            canCollectPayments: true,
-            canPrintOwnReceipts: true,
-            canCancelMistakenInvoices: false,
-          },
-        }),
-        { params: Promise.resolve({ id: String(receptionUserId) }) },
-      );
-      expect(revokeRes.status).toBe(200);
-    });
+    await changeCancellationGrant(false);
 
     // 5. In the EXACT SAME Receptionist session: immediate next review & cancel are 403!
     await withSessionToken(receptionToken, async () => {
@@ -982,7 +993,6 @@ describe("Batch 2 — Owner clinician link, protected owner account, and mistake
   });
 
   it("(e) refuses ordinary cancellation (409) for paid, cash-covered, plan/installment/visit/lab/journal/commission-linked, and locked-period invoices with ZERO balance change", async () => {
-    const { PATCH: patchUser } = await import("@/app/api/users/[id]/route");
     const { GET: getInvoiceRoute, PATCH: patchInvoiceRoute } = await import(
       "@/app/api/invoices/[id]/route"
     );
@@ -990,19 +1000,7 @@ describe("Batch 2 — Owner clinician link, protected owner account, and mistake
     const { readReceptionPatientAccount } = await import("@/lib/reception-patient-account");
 
     // Grant Receptionist cancellation permission for testing business-rule refusals
-    await withSessionToken(ownerToken, async () => {
-      const res = await patchUser(
-        jsonRequest(`http://127.0.0.1/api/users/${receptionUserId}`, "PATCH", {
-          permissions: {
-            canCollectPayments: true,
-            canPrintOwnReceipts: true,
-            canCancelMistakenInvoices: true,
-          },
-        }),
-        { params: Promise.resolve({ id: String(receptionUserId) }) },
-      );
-      expect(res.status).toBe(200);
-    });
+    await changeCancellationGrant(true);
 
     const pool = getPool();
     const { rows: [shiftRow] } = await pool.query<{ id: number }>(

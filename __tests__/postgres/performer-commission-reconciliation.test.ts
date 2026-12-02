@@ -1,3 +1,4 @@
+import { restoreHistoricalCancelledInvoice } from "./_historical-invoice-cancellation";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { validatePostgresTestTarget } from "./_safe-target";
 import { assertRealPostgresUrl, dropPublicSchema, stubPostgresEnv } from "./_setup";
@@ -125,7 +126,7 @@ describe("performer commission and settlement reconciliation", () => {
     rows = (await report()).filter(row => row.doctorId === d.id);
     expect(rows.find(row => row.currency === "YER")?.earnedMinor).toBe(750);
     expect(rows.find(row => row.currency === "USD")?.earnedMinor).toBe(600);
-    expect(await db.setInvoiceStatus(usd, "cancelled", { actor: admin.username, actorRole: "admin" })).toMatchObject({ status: "cancelled" });
+    expect(await restoreHistoricalCancelledInvoice(usd, { actor: admin.username, actorRole: "admin" })).toMatchObject({ status: "cancelled" });
     rows = (await report()).filter(row => row.doctorId === d.id);
     expect(rows.find(row => row.currency === "USD")).toBeUndefined();
     expect(rows.find(row => row.currency === "YER")?.earnedMinor).toBe(750);
@@ -274,7 +275,7 @@ describe("explicit reservation and currency-boundary ordering", () => {
     const yerOrigin = await invoice(p, b.id, "YER");
     const earlierSar = await invoice(p, a.id, "SAR");
     const targetSar = await invoice(p, b.id, "SAR");
-    await db.setInvoiceStatus(yerOrigin, "cancelled", { actor: admin.username, actorRole: "admin" });
+    await restoreHistoricalCancelledInvoice(yerOrigin, { actor: admin.username, actorRole: "admin" });
     const client = await db.getPool().connect();
     try {
       await client.query("BEGIN");

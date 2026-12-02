@@ -1,3 +1,6 @@
+import { guardLegacyAccountWrite } from "@/lib/staff-access-store";
+import { StaffAccessError } from "@/lib/staff-access-error";
+import { invalidLegacyAccessFields } from "@/lib/staff-access-legacy-input";
 import { NextResponse } from "next/server";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
@@ -56,6 +59,10 @@ export async function POST(request: Request) {
     return NextResponse.json({ message: "طلب غير صالح." }, { status: 400 });
   }
   const source = (body ?? {}) as Record<string, unknown>;
+  if (invalidLegacyAccessFields(source)) {
+    return NextResponse.json({ message: "استخدم لوحة صلاحيات الموظفين لتعديل التفويض." }, { status: 400 });
+  }
+
 
   const rawPermissions =
     source.permissions && typeof source.permissions === "object"
@@ -155,6 +162,7 @@ export async function POST(request: Request) {
         commissionConfig,
       },
       { actor: session.username, actorRole: session.role, reason: "إنشاء مستخدم" },
+      client => guardLegacyAccountWrite(client, session, null, "create", { role: String(source.role), permissions }),
     );
     await recordAudit({
       action: "user.create",
@@ -182,7 +190,8 @@ export async function POST(request: Request) {
       },
       { status: 201 },
     );
-  } catch {
+  } catch (error) {
+    if (error instanceof StaffAccessError) return NextResponse.json({ message: error.message, code: error.code }, { status: error.status });
     return NextResponse.json({ message: "تعذّر إنشاء المستخدم." }, { status: 500 });
   }
 }

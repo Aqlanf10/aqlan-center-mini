@@ -1,4 +1,6 @@
+import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { hashPassword, SESSION_DURATION_MS, sessionCredentialVersion, type SessionPayload } from "../../lib/auth";
 import { validatePostgresTestTarget } from "./_safe-target";
 import { assertRealPostgresUrl, dropPublicSchema, rawPool, stubPostgresEnv } from "./_setup";
 
@@ -8,8 +10,8 @@ assertRealPostgresUrl();
 stubPostgresEnv();
 
 const storage = vi.hoisted(() => ({ writes: 0, onWrite: null as (() => Promise<void>) | null }));
-vi.mock("@/lib/session", () => ({ requireSession: async () => ({ username: "document-test", role: "admin" }) }));
-vi.mock("@/lib/patient-access", () => ({ canAccessPatient: async () => true }));
+let authorSession: SessionPayload;
+vi.mock("@/lib/session", () => ({ requireSession: async () => authorSession }));
 vi.mock("@/lib/files", () => ({
   storageStatus: async () => ({ ready: true }),
   putFile: async () => { storage.writes++; await storage.onWrite?.(); return { key: "synthetic.png", sha256: "a".repeat(64), sizeBytes: 67 }; },
@@ -39,8 +41,18 @@ const upload = async (links: Record<string, string | undefined>) => {
 };
 
 beforeAll(async () => {
+  vi.stubEnv("SESSION_SECRET", "synthetic-document-association-fixture-secret");
   await dropPublicSchema(process.env.DATABASE_URL!);
   await db.ensureSchema();
+  const { rows: [account] } = await pool.query<{ id: number; username: string; role: string; password_hash: string }>(
+    `INSERT INTO users (username, display_name, role, password_hash) VALUES ('document-test', 'Synthetic author', 'admin', $1)
+     RETURNING id, username, role, password_hash`,
+    [await hashPassword(randomUUID())],
+  );
+  authorSession = {
+    userId: account.id, username: account.username, role: account.role,
+    credentialVersion: sessionCredentialVersion(account.password_hash), expiresAt: Date.now() + SESSION_DURATION_MS,
+  };
   const p = await pool.query("INSERT INTO patients (patient_number, full_name) VALUES ('DOC-A','Synthetic A'),('DOC-B','Synthetic B') RETURNING id");
   [patient, foreignPatient] = p.rows.map(r => r.id);
   const v = await pool.query("INSERT INTO visits (patient_id,patient_name,status) VALUES ($1,'Synthetic A','waiting'),($1,'Synthetic A2','waiting'),($2,'Synthetic B','waiting'),(NULL,'Unlinked','waiting') RETURNING id", [patient, foreignPatient]);
@@ -50,7 +62,10 @@ beforeAll(async () => {
   const a = await pool.query("INSERT INTO ortho_adjustments (case_id,visit_id,done_on,elastics,next_weeks,recorded_by) VALUES ($1,$4,CURRENT_DATE,'none',4,'test'),($2,$4,CURRENT_DATE,'none',4,'test'),($3,$5,CURRENT_DATE,'none',4,'test'),($1,NULL,CURRENT_DATE,'none',4,'test'),($1,$5,CURRENT_DATE,'none',4,'test') RETURNING id", [caseId, oldCase, foreignCase, visit, foreignVisit]);
   [adjustment, oldAdjustment, foreignAdjustment, historicalAdjustment, corruptAdjustment] = a.rows.map(r => r.id);
 });
-afterAll(async () => { await pool.end(); await db.resetPoolForTesting(); });
+afterAll(async () => {
+  try { await pool.end(); await db.resetPoolForTesting(); }
+  finally { vi.unstubAllEnvs(); }
+});
 
 describe("document association integrity", () => {
   it("preserves supported optional associations without inventing links", async () => {
@@ -138,6 +153,20 @@ describe("document association integrity", () => {
     } finally {
       storage.onWrite = null;
       await pool.query("UPDATE visits SET patient_id=$2 WHERE id=$1", [anotherVisit, patient]);
+    }
+  });
+
+  it("refuses to link stored bytes if the author account was deactivated during upload", async () => {
+    const before = await count(), writes = storage.writes;
+    storage.onWrite = async () => { await pool.query("UPDATE users SET is_active=false WHERE id=$1", [authorSession.userId]); };
+    try {
+      const response = await upload({ visitId: String(visit) });
+      expect(response.status).toBe(403);
+      expect(storage.writes).toBe(writes + 1);
+      expect(await count()).toBe(before);
+    } finally {
+      storage.onWrite = null;
+      await pool.query("UPDATE users SET is_active=true WHERE id=$1", [authorSession.userId]);
     }
   });
 

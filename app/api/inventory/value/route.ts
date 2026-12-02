@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { readInventoryValuation } from "@/lib/inventory-domain/read";
 import { CLINIC_BASE_CURRENCY } from "@/lib/money";
 import { isAdmin } from "@/lib/roles";
+import { staffActionAllowed } from "@/lib/staff-action-access";
 import { requireSession } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
@@ -17,8 +18,8 @@ export async function GET() {
   if (!session) {
     return NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
   }
-  if (!isAdmin(session.role)) {
-    return NextResponse.json({ message: "قيمة المخزون للمدير وحده." }, { status: 403 });
+  if (!await staffActionAllowed(session, "inventory.costs.view", isAdmin(session.role))) {
+    return NextResponse.json({ message: "لا تملك صلاحية عرض قيمة المخزون." }, { status: 403 });
   }
   try {
     // (TD-05) الأساس دستوري من الكود — والعملة تخرج مع الأرقام كما هي:

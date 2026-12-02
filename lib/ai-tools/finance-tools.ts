@@ -75,7 +75,7 @@ export async function generateInternalReport(
     if (params.compare) searchParams.set("compare", params.compare);
 
     const filters: ReportFilters = parseFilters(searchParams, today);
-    const result: ReportResult = await buildReport(params.reportType, filters);
+    const result: ReportResult = await buildReport(params.reportType, filters, role);
 
     // تحويل مؤشرات التقرير (KPIs) إلى بطاقات جاهزة للعرض
     const cards: KpiCard[] = result.kpis.slice(0, 6).map((kpi) => {

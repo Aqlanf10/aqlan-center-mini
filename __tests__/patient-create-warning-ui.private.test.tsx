@@ -23,6 +23,7 @@ vi.mock("react",async original=>{
   };
 });
 vi.mock("next/navigation",()=>({useRouter:()=>({push:vi.fn()})}));
+vi.mock("@/components/SessionProvider",()=>({useSession:()=>({username:"synthetic-intake",role:"reception"})}));
 vi.mock("../components/Modal",()=>({Modal:()=>null}));
 vi.mock("../components/SettingsProvider",()=>({useSetting:()=>undefined}));
 vi.mock("../components/PatientContactPanel",()=>({PatientFlagChips:()=>null}));
@@ -108,6 +109,17 @@ function requestBody(index:number) {
 }
 
 describe.each(["inline","quick"] as const)("%s exact component handlers",kind=>{
+  it("confirms a private duplicate warning with the same registration key", async () => {
+    const u = mount(kind);
+    fetchMock.mockResolvedValueOnce(response(409, { code: "duplicate-review", message: "تحقق من الهوية" }))
+      .mockResolvedValueOnce(response(201, { id: 92, patientNumber: "SYNTHETIC-92" }));
+    await u.submit();
+    await tap(required(u.confirm()));
+    await tick();
+    expect(requestBody(1)).toMatchObject({ confirmDuplicate: true, requestId: requestBody(0).requestId });
+    expect(u.notify).toHaveBeenCalledTimes(1);
+  });
+
   it("dismisses warning on relevant edits and rejects a stale direct click even after a newer same-form warning",async()=>{
     const u=mount(kind);
     fetchMock.mockResolvedValue(clash);

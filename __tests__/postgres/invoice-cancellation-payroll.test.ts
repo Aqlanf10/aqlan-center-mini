@@ -104,6 +104,7 @@ it("admits an earlier evidenced claim and a May payroll commitment for a June in
   });
   expect(await check(billed)).toBe(false);
 
+  // June approval of May's payroll is a later claim with an explicit earning period.
   const pay = await claim("2026-06-05 12:00Z");
   const period = await insert(`INSERT INTO hr_payroll_periods(period_key,name,start_date,end_date,status,created_by)
     VALUES('2026-05','Synthetic May','2026-05-01','2026-05-31','approved','test') RETURNING id`);
@@ -114,6 +115,7 @@ it("admits an earlier evidenced claim and a May payroll commitment for a June in
   const shift = await insert("INSERT INTO cashier_shifts(opened_by,status) VALUES('synthetic','closed') RETURNING id");
   const exp = await insert(`INSERT INTO expenses(voucher_number,category,party_id,shift_id,amount_minor,currency,base_amount_minor,base_currency,payable_id,created_at)
     VALUES('STAFF-PAY-V2','commission',$1,$2,100,'YER',100,'YER',$3,'2026-06-06 12:00Z') RETURNING id`, [provider, shift, pay]);
+  // Until the expense is linked to its immutable payroll component it is ambiguous.
   expect(await check(billed)).toBe(true);
   const disbursement = await insert(`INSERT INTO hr_payroll_disbursements(item_id,staff_id,currency,amount_minor,expense_id,disbursed_by)
     VALUES($1,$2,'YER',100,$3,'test') RETURNING id`, [payrollItem, staff, exp]);
@@ -121,6 +123,8 @@ it("admits an earlier evidenced claim and a May payroll commitment for a June in
     VALUES($1,'commission',100,$2,$3)`, [disbursement, exp, pay]);
   expect(await check(billed)).toBe(false);
 
+  // The cash transaction can begin before issue and consult earnings afterward.
+  // Its earlier stored date cannot override the later append-only posting event.
   const ambiguous = await claim("2026-06-01 11:59Z");
   await pool().query(`INSERT INTO audit_log(action,entity,entity_id,summary,actor) VALUES('payable.create','payable',$1,'test','test')`, [String(ambiguous)]);
   expect(await check(billed)).toBe(true);

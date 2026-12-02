@@ -1,4 +1,5 @@
 "use client";
+import { useNearbyBooking } from "../useNearbyBooking";
 import { useEffect, useRef, useState } from "react";
 import { addDays, clinicDateString, toMinutes } from "@/lib/schedule";
 import { friendlyDate } from "@/lib/reminders";
@@ -27,6 +28,7 @@ export function PlannedVisitBooking({ summary, patientId, onChanged, onVisitStar
   const [rebookReason, setRebookReason] = useState("");
   const [rebookUncertain, setRebookUncertain] = useState(false);
   const [scheduleError, setScheduleError] = useState<{ field?: "date" | "time" | "reason"; text: string } | null>(null);
+  const { bookingFetch, nearbyBookingDialog } = useNearbyBooking(JSON.stringify([patientId, scheduleFor, scheduleDate, scheduleTime, rebookReason]));
   const scheduleInFlight = useRef(false);
   const rebookAttempt = useRef<{ plannedVisitId: number; body: string; uncertain: boolean } | null>(null);
   const dateField = useRef<HTMLInputElement>(null);
@@ -91,10 +93,10 @@ export function PlannedVisitBooking({ summary, patientId, onChanged, onVisitStar
     setScheduleError(null);
     setMessage(null);
     try {
-      const response = await fetch(`/api/planned-visits/${visit.id}/rebook`, {
+      const response = await bookingFetch(`/api/planned-visits/${visit.id}/rebook`, {
         method: "POST", headers: { "Content-Type": "application/json" }, body: attempt.body,
         signal: AbortSignal.timeout(30_000),
-      });
+      }, isCurrent);
       const payload = await response.json().catch(() => null);
       if (!isCurrent()) {
         attempt.uncertain = true;
@@ -138,11 +140,11 @@ export function PlannedVisitBooking({ summary, patientId, onChanged, onVisitStar
     setScheduleBusy(true);
     setMessage(null);
     try {
-      const response = await fetch(`/api/planned-visits/${plannedVisitId}/schedule`, {
+      const response = await bookingFetch(`/api/planned-visits/${plannedVisitId}/schedule`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ date: scheduleDate, time: scheduleTime }),
-      });
+      }, currentWorkflow);
       const payload = await response.json().catch(() => null);
       if (!response.ok) {
         setMessage(payload?.message ?? "تعذّر حجز الجلسة.");
@@ -187,6 +189,7 @@ export function PlannedVisitBooking({ summary, patientId, onChanged, onVisitStar
   };
 
   return <>
+      {nearbyBookingDialog}
       {message ? (
         <p role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2 text-xs font-bold text-emerald-800">
           {message}

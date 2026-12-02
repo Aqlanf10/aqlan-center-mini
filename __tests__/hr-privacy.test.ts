@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   canAssignTasks, canManageStaff, canManageTask, canSeeTask, canUseTasks, canWorkOnTask,
   cleanJobTitle, staffToView, taskToView, validatePayTermsInput,
@@ -145,6 +145,18 @@ describe("task view — overdue and the planning date are derived on the server"
     expect(onTime.overdue).toBe(false);
     const doneLate = taskToView(sharedRow({ due_at: new Date("2026-10-01T00:00:00Z"), status: "completed" }), now);
     expect(doneLate.overdue).toBe(false);
+  });
+
+  it.each(["UTC", "Asia/Aden"])("renders the driver's local-midnight planning date in %s", (zone) => {
+    vi.stubEnv("TZ", zone);
+    try {
+      const instant = "2026-10-12T21:15:00.000Z";
+      const view = taskToView(sharedRow({ planned_for: new Date(2026, 9, 12), due_at: new Date(instant) }), now);
+      expect(view.plannedFor).toBe("2026-10-12");
+      expect(view.dueAt).toBe(instant);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("carries the planning date separate from the due date", () => {

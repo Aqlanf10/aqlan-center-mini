@@ -77,7 +77,6 @@ const CATEGORY_HELP: Partial<Record<SettingCategory, string>> = {
 };
 
 const SPECIALIZED_LINKS = [
-  ["/settings/users", "المستخدمون والصلاحيات"],
   ["/settings/appointment-services", "خدمات المواعيد وأنواع الزيارات"],
   ["/settings/service-materials", "ربط الخدمات بالمواد"],
   ["/settings/finance-expenses", "بنود وميزانيات المصروفات"],
@@ -178,6 +177,7 @@ export default function SettingsPage() {
   const [selectedCategory, setSelectedCategory] = useState<SettingCategory>(categories[0] ?? "general");
   const [snapshot, setSnapshot] = useState<SettingsSnapshot>({ values: {}, versions: {}, secrets: {} });
   const [role, setRole] = useState<string | null>(null);
+  const [staffAccess, setStaffAccess] = useState<{ available: boolean; ownerVerified: boolean; isOwner: boolean } | null>(null);
   const [displayName, setDisplayName] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [categoriesOpen, setCategoriesOpen] = useState(false);
@@ -217,6 +217,18 @@ export default function SettingsPage() {
   }, [fetchSnapshot]);
 
   useEffect(() => { void load(); }, [load]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void fetch("/api/staff-access?view=availability", { cache: "no-store", signal: controller.signal })
+      .then(async response => response.ok ? response.json() : null)
+      .then(result => {
+        if (!controller.signal.aborted && typeof result?.available === "boolean" && typeof result.ownerVerified === "boolean") {
+          setStaffAccess(result);
+        }
+      }).catch(() => {});
+    return () => controller.abort();
+  }, []);
 
   const searchResults = useMemo(() => {
     if (!query.trim()) return definitionsInCategory(selectedCategory);
@@ -337,7 +349,10 @@ export default function SettingsPage() {
   const headerLinks = [
     { href: "/settings", label: "الإعدادات المركزية", current: true },
     ...(canViewHistory ? [{ href: "/settings/history", label: "سجل تغييرات الإعدادات" }] : []),
-    { href: "/settings/users", label: "المستخدمون والصلاحيات" },
+    ...(staffAccess?.available || (role === "admin" && staffAccess?.ownerVerified === false)
+      ? [{ href: "/staff-access", label: "الطاقم والصلاحيات" }]
+      : []),
+    ...(role === "admin" || staffAccess?.isOwner ? [{ href: "/settings/users", label: "إدارة الحسابات والأتعاب" }] : []),
     { href: "/settings/audit", label: "سجل التدقيق العام" },
   ];
 
@@ -467,6 +482,13 @@ export default function SettingsPage() {
                 })}
               </div>
             )}
+
+            {!query && selectedCategory === "patient_workflow" &&
+              (role === "admin" || role === "doctor") ? (
+                <Link href="/settings/patient-numbering" className="mt-4 inline-block rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-bold text-brand-blue">
+                  فتح صفحة ترقيم الملفات
+                </Link>
+              ) : null}
 
             {!query && selectedCategory === "patient_workflow" && snapshot.patientNumbering ? (
               <PatientNumberingEditor

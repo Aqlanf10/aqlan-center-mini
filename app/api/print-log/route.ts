@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
-import { recordReceptionReceiptPrint } from "@/lib/reception-receipt-print";
+import { recordStaffReceiptPrint } from "@/lib/reception-receipt-print";
 import { CollectionScopeDenied } from "@/lib/reception-collection-scope";
 import { getPrescription, recordAudit, recordPrint } from "@/lib/db";
 import { canAccessPatient } from "@/lib/patient-access";
@@ -42,13 +42,13 @@ export async function POST(request: Request) {
   if (docType === "voucher" && session.role === "reception") {
     return NextResponse.json({ message: "المصروفات غير متاحة للاستقبال." }, { status: 403 });
   }
-  if (docType === "receipt" && session.role === "reception") {
+  if (docType === "receipt") {
     const id = Number(docId);
     if (!/^[1-9]\d*$/.test(docId) || !Number.isSafeInteger(id)) {
       return NextResponse.json({ message: "رقم السند غير صالح." }, { status: 400 });
     }
     try {
-      const previous = await recordReceptionReceiptPrint(id, session.username);
+      const previous = await recordStaffReceiptPrint(id, session);
       if (previous === null) return NextResponse.json({ message: "السند غير موجود." }, { status: 404 });
       return NextResponse.json({ reprint: previous > 0, previous });
     } catch (error) {

@@ -5,7 +5,8 @@ import { getDocumentForDownload, recordAudit, removeDocument } from "@/lib/db";
 import { readFileByKey } from "@/lib/files";
 import { isAdmin } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
-import { canAccessPatient } from "@/lib/patient-access";
+import { documentAllowed } from "@/lib/staff-clinic-authority";
+import { staffActionAllowed } from "@/lib/staff-action-access";
 
 export const dynamic = "force-dynamic";
 
@@ -30,18 +31,17 @@ const idFrom = async (context: { params: Promise<{ id: string }> }) => {
 export async function GET(request: Request, context: { params: Promise<{ id: string }> }) {
   const session = await requireSession();
   if (!session) return denied();
-  if (session.role === "reception") return NextResponse.json(
-    { message: "يمكن للاستقبال رفع المستندات الخارجية فقط." },
-    { status: 403, headers: { "Cache-Control": "private, no-store" } },
-  );
-
+  // Reject roles without a possible preview before testing document existence.
+  if (session.role !== "doctor" && !await staffActionAllowed(session, "clinical.documents.view", isAdmin(session.role))) {
+    return NextResponse.json({ message: "غير مصرّح لك بعرض هذا المستند." }, { status: 403 });
+  }
   const id = await idFrom(context);
   if (!id) return NextResponse.json({ message: "رقم المستند غير صالح." }, { status: 400 });
 
   try {
     const found = await getDocumentForDownload(id);
     if (!found) return NextResponse.json({ message: "المستند غير موجود." }, { status: 404 });
-    if (!(await canAccessPatient(session, found.document.patientId, "canViewXrays"))) {
+    if (!(await documentAllowed(session, found.document.patientId, "view"))) {
       return NextResponse.json({ message: "غير مصرّح لك بعرض هذا المستند." }, { status: 403 });
     }
     if (found.document.removedAt && !isAdmin(session.role)) {

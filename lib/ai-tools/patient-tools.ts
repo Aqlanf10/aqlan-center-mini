@@ -13,6 +13,8 @@ import {
   listAppointmentsByDate,
   type PatientSummary,
 } from "../db";
+import { receptionPatientLookup } from "./reception-patient";
+import { staffActionVisible } from "../staff-access-types";
 import { canAccessPatient } from "../patient-access";
 import type { SessionPayload } from "../auth";
 import { patientBalancesByCurrency, toCurrencyPaymentLikes, balancesText, formatMoney, CLINIC_BASE_CURRENCY } from "../money";
@@ -43,6 +45,10 @@ export async function searchPatient(
   }
 
   try {
+    if ((context.role ?? context.userRole) === "reception") {
+      const { matches, text } = await receptionPatientLookup(term);
+      return { success: matches.length > 0, textSummary: text, data: matches };
+    }
     const doctorScopeId = !context.canViewAllPatients && context.role === "doctor" ? context.doctorPartyId : null;
     let matches: PatientSummary[] = [];
 
@@ -60,10 +66,16 @@ export async function searchPatient(
       }
     }
 
+    if (!staffActionVisible(context, "clinical.vitals.view", true)) {
+      matches = matches.map(patient => ({ ...patient, medicalAlert: null }));
+    }
     if (matches.length === 0) {
       matches = await searchPatients(term, 8, doctorScopeId).catch(() => []);
     }
 
+    if (!staffActionVisible(context, "clinical.vitals.view", true)) {
+      matches = matches.map(patient => ({ ...patient, medicalAlert: null }));
+    }
     if (matches.length === 0) {
       return {
         success: false,
@@ -132,11 +144,15 @@ export async function getPatientSummary(
   /* الرصيد والمدفوعات بياناتٌ مالية: تظهر فقط لمن يملك رؤية مدفوعات المرضى —
      فالمسار الرسمي (كشف الحساب) يفرضها، فلا يُتسرب عبر المساعد أضعف مما في
      النظام (canViewPatientPayments: المدير والاستقبال نعم، الطبيب لا افتراضيًا). */
-  const canSeeMoney =
+  const legacyMoney =
     (context.role || context.userRole) === "admin" ||
-    (context.role || context.userRole) === "reception" ||
     context.permissions?.canViewPatientPayments === true;
+  const canSeeMoney = legacyMoney && staffActionVisible(context, "finance.patient-ledger.view", true);
 
+  if (session.role === "reception" && context.isDbConnected) {
+    const { text, matches } = await receptionPatientLookup(patientId);
+    return { success: matches.some(row => row.id === patientId), textSummary: text };
+  }
   if (!context.isDbConnected) {
     return {
       success: true,
@@ -148,7 +164,8 @@ export async function getPatientSummary(
   try {
     const [file, ledger, plans] = await Promise.all([
       getPatientFile(patientId).catch(() => null),
-      patientLedger(patientId).catch(() => ({ invoices: [], payments: [], openings: [] })),
+      canSeeMoney ? patientLedger(patientId).catch(() => ({ invoices: [], payments: [], openings: [] }))
+        : { invoices: [], payments: [], openings: [] },
       listPatientPlans(patientId, context.todayISO || new Date().toISOString().slice(0, 10)).catch(() => []),
     ]);
 
@@ -156,7 +173,8 @@ export async function getPatientSummary(
       return { success: false, textSummary: `تعذر تحميل ملف المريض رقم #${patientId}.` };
     }
 
-    const p = file.patient;
+    const showMedicalAlert = staffActionVisible(context, "clinical.vitals.view", true);
+    const p = showMedicalAlert ? file.patient : { ...file.patient, medicalAlert: null };
     /* (TD-05) المساعد يرى ما يراه التطبيق نفسه: أرصدةً بعملاتها المستقلة —
        لا يفترض كل حسابٍ بالأساس ولا يمزج العملات في رقمٍ واحد. */
     const balances = patientBalancesByCurrency(
@@ -208,7 +226,7 @@ export async function getPatientSummary(
         title: "التنبيه الطبي",
         value: p.medicalAlert
           ? `⚠️ ${p.medicalAlert}`
-          : "لا يوجد تنبيه مسجل — تحقق سريرياً",
+          : showMedicalAlert ? "لا يوجد تنبيه مسجل — تحقق سريرياً" : "لا تتوفر صلاحية عرض تنبيه الملف.",
         tone: p.medicalAlert ? ("bad" as const) : ("calm" as const),
       },
       {
@@ -221,7 +239,7 @@ export async function getPatientSummary(
     // أزرار التنقل السريعة
     const actions: ActionButton[] = [
       { label: "فتح ملف المريض الكامل", href: `/patients/${p.id}`, actionType: "navigate" },
-      { label: "كشف الحساب المالي", href: `/print/statement/${p.id}`, actionType: "print" },
+      ...(canSeeMoney ? [{ label: "كشف الحساب المالي", href: `/print/statement/${p.id}`, actionType: "print" as const }] : []),
     ];
 
     if (p.phone) {
@@ -242,7 +260,7 @@ export async function getPatientSummary(
 • **رقم الملف:** \`${p.patientNumber}\` | **الهاتف:** \`${p.phone || "غير مسجل"}\`
 • **العنوان:** ${p.address || "غير مسجل"} | **الجنس:** ${p.gender === "female" ? "أنثى" : "ذكر"}
 ${moneyLine}
-• **التنبيه الطبي:** ${p.medicalAlert ? `🚨 **${p.medicalAlert}**` : "لا يوجد تنبيه أو مانع مسجل في الملف — يجب التحقق سريرياً"}
+• **التنبيه الطبي:** ${p.medicalAlert ? `🚨 **${p.medicalAlert}**` : showMedicalAlert ? "لا يوجد تنبيه أو مانع مسجل في الملف — يجب التحقق سريرياً" : "لا تتوفر صلاحية عرض تنبيه الملف."}
 • **الزيارات والمواعيد:** إجمالي الزيارات المسجلة: ${file.visits?.length || 0} زيارة.`;
 
     return {
@@ -251,7 +269,7 @@ ${moneyLine}
       cards,
       actions,
       patientIdAccessed: p.id,
-      data: { patient: p, balance, plansCount: plans.length },
+      data: { patient: p, ...(canSeeMoney ? { balance } : {}), plansCount: plans.length },
     };
   } catch (err) {
     return {

@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { clinicalCapabilityOf } from "@/lib/clinical-identity";
 import { findUserByUsername } from "@/lib/db";
 import { evaluateOwnerAuthorityForSession } from "@/lib/owner-proof-runtime";
+import { staffAccessAvailability } from "@/lib/staff-access-store";
 import { requireSession } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
@@ -37,6 +38,9 @@ export async function GET() {
       displayName: user?.displayName ?? session.username,
       role,
       isOwner: ownerAuth.isVerifiedOwner,
+      mayManageStaffAccess: ownerAuth.isVerifiedOwner || (session.staffAccessOverrides &&
+        await staffAccessAvailability(session).then((result) => result.available).catch(() => false)) || false,
+      staffAccessOverrides: session.staffAccessOverrides,
       ownerBindingState: ownerAuth.state,
       id: user?.id,
       specialty: user?.specialty,

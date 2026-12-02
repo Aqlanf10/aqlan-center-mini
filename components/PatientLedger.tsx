@@ -13,6 +13,7 @@ import { friendlyDateLong } from "@/lib/reminders";
 import { PLAN_STATUS_LABEL } from "@/lib/plans";
 import { ServiceSelect } from "./ServiceSelect";
 import { CollectPaymentModal } from "./CollectPaymentModal";
+import { staffActionVisible } from "@/lib/staff-access-types";
 import { InvoiceCancellation } from "./InvoiceCancellation";
 import { InvoiceCorrection } from "./InvoiceCorrection";
 import { restoreInvoiceRevision, type InvoiceRevisionCommand } from "@/lib/invoice-revision-view";
@@ -350,6 +351,7 @@ function restoreInvoiceCommand(command: FinancialCommand, patientId: number): In
 const ignoreDebtHold = () => {};
 
 interface PatientLedgerProps {
+  correctionOnly?: { invoiceId: number; onClose: () => void; onDone: (message: string) => void };
   receptionSchedules?: boolean;
   receptionCanCollect?: boolean;
   receptionCanPrintOwnReceipts?: boolean;
@@ -365,7 +367,7 @@ interface PatientLedgerProps {
   accountDetails?: ReactNode;
 }
 
-export function PatientLedger({ receptionSchedules, receptionCanCollect, receptionCanPrintOwnReceipts, bookingVersion, patientId, visitId, selectionContextKey = "", onClinicalChange, entryRequestKey = 0, onEntryRequestConsumed, onNavigationGuardChange, accountDetails }: PatientLedgerProps) {
+export function PatientLedger({ correctionOnly, receptionSchedules, receptionCanCollect, receptionCanPrintOwnReceipts, bookingVersion, patientId, visitId, selectionContextKey = "", onClinicalChange, entryRequestKey = 0, onEntryRequestConsumed, onNavigationGuardChange, accountDetails }: PatientLedgerProps) {
   const session = useSession();
   // A fresh patient/principal/permission owner cannot reuse another owner's read.
   const scope = JSON.stringify([patientId, session, visitId??null]);
@@ -407,6 +409,10 @@ export function PatientLedger({ receptionSchedules, receptionCanCollect, recepti
     let active = true,generation=0;
     const read=()=>{const request=++generation;void readFinancialJournal({ actor: session.username, patientId }).then(saved => {
       if (!active||request!==generation) return;
+      if (saved.command?.kind === "standalone-invoice") {
+        setJournal({ scope, revision: saved.revision, error: "أكمل الفاتورة اليدوية المحفوظة من صفحة عمليات الموظف المالية." });
+        return;
+      }
       adoptDurable(saved.command); setJournal({ scope, revision: saved.revision, error: null });
     }).catch(() => { if (active&&request===generation) setJournal({ scope, revision: 0, error: new FinancialRecoveryError("unavailable").message }); });};
     read();window.addEventListener(MONEY_JOURNAL_EVENT,read);
@@ -443,6 +449,25 @@ export function PatientLedger({ receptionSchedules, receptionCanCollect, recepti
       if(recoveryLifetime.current.owner!==recoveryOwner||!recoveryLifetime.current.active)return;
       setDebtRecoveries(current=>{const next=new Map(current);if(command)next.set(recoveryKey,command);else next.delete(recoveryKey);return next;});
   };
+  const changeRevisionRecovery = (command: InvoiceRevisionCommand | null) => {
+    if (recoveryLifetime.current.owner !== recoveryOwner || !recoveryLifetime.current.active) return;
+    setRevisionRecoveries(current => {
+      const next = new Map(current);
+      if (command) next.set(recoveryKey, command); else next.delete(recoveryKey);
+      return next;
+    });
+  };
+  if (correctionOnly) {
+    if (!staffActionVisible(session, "finance.invoices.correct", session.role === "admin")) return null;
+    const saved = revisionRecoveries.get(recoveryKey) ?? null;
+    const otherCommand = recovery || debtRecoveries.get(recoveryKey) || historicalRecoveries.get(recoveryKey)
+      || moneyRecoveries.get(recoveryKey) || reconciliationRecovery || (saved && saved.invoiceId !== correctionOnly.invoiceId);
+    if (otherCommand || !financialRecovery.ready) return <div><p role="status">{financialRecovery.error ?? (otherCommand
+      ? "توجد عملية مالية أخرى محفوظة لهذا المريض. أكمل الطلب الأصلي أولًا." : "جارٍ التحقق من الطلبات المحفوظة…")}</p>
+      <button type="button" onClick={correctionOnly.onClose}>إغلاق التصحيح</button></div>;
+    return <InvoiceCorrection key={scope} patientId={patientId} invoiceId={correctionOnly.invoiceId} recovery={saved}
+      onRecoveryChange={changeRevisionRecovery} financialRecovery={financialRecovery} onDone={correctionOnly.onDone} onCancel={correctionOnly.onClose}/>;
+  }
   if (receptionSchedules) {
     const held = !!(recovery || moneyRecoveries.get(recoveryKey) || historicalRecoveries.get(recoveryKey)
       || revisionRecoveries.get(recoveryKey) || reconciliationRecovery);
@@ -463,10 +488,7 @@ export function PatientLedger({ receptionSchedules, receptionCanCollect, recepti
       setHistoricalRecoveries(current=>{const next=new Map(current);if(command)next.set(recoveryKey,command);else next.delete(recoveryKey);return next;});
     }}
     revisionRecovery={revisionRecoveries.get(recoveryKey)??null}
-    onRevisionRecoveryChange={command=>{
-      if(recoveryLifetime.current.owner!==recoveryOwner||!recoveryLifetime.current.active)return;
-      setRevisionRecoveries(current=>{const next=new Map(current);if(command)next.set(recoveryKey,command);else next.delete(recoveryKey);return next;});
-    }}
+    onRevisionRecoveryChange={changeRevisionRecovery}
     onDebtRecoveryChange={changeDebtRecovery}
     recovery={recovery?.patientId === patientId && recovery.principal === principal ? recovery.command : null}
     onRecoveryChange={command => {
@@ -507,7 +529,9 @@ function PatientLedgerContent({ reconciliationRecovery, bookingVersion, patientI
   const canAddOpening = ledger?.openingAccess?.add ?? admin;
   const canEditOpening = ledger?.openingAccess?.edit ?? admin;
   const canAddLegacy = !loading && !error && ledger?.openingAccess?.add === true;
-  const canStartTreatment = financialRecovery.ready && !moneyRecovery && !historicalRecovery && !historicalCorrecting && !revisionRecovery && correcting===null && !loading && !error && !!session && canHandleMoney(session.role);
+  const canCorrectInvoice = !!session && staffActionVisible(session, "finance.invoices.correct", admin);
+  const canIssueInvoice = !!session && staffActionVisible(session, "finance.invoices.create", ["admin", "reception"].includes(session.role));
+  const canStartTreatment = (canAddLegacy || canIssueInvoice) && financialRecovery.ready && !moneyRecovery && !historicalRecovery && !historicalCorrecting && !revisionRecovery && correcting===null && !loading && !error && !!session && canHandleMoney(session.role);
   const readRef = useRef({ active: false, authorized: false, generation: 0, controller: null as AbortController | null });
   const writePending = useRef(false);
   const invoiceUnresolved = useRef(false);
@@ -718,12 +742,12 @@ function PatientLedgerContent({ reconciliationRecovery, bookingVersion, patientI
       </div> : null}
       {financialRecovery.error ? <p role="alert" className="my-3 text-sm text-rose-800">{financialRecovery.error}</p> : null}
 
-      {mode === "entry" ? <TreatmentEntryChoice canAddLegacy={canAddLegacy}
+      {mode === "entry" ? <TreatmentEntryChoice canIssue={canIssueInvoice} canAddLegacy={canAddLegacy}
         disabled={!canStartTreatment || busy || !!recovery} onSelect={changeMode} /> : null}
 
       {mode === "invoice" ? (
         <InvoiceForm key={patientId}
-          originControl={<TreatmentEntryChoice canAddLegacy={canAddLegacy} activeMode="invoice" disabled={!canStartTreatment || busy || !!recovery} onSelect={changeMode}/>}
+          originControl={<TreatmentEntryChoice canIssue={canIssueInvoice} canAddLegacy={canAddLegacy} activeMode="invoice" disabled={!canStartTreatment || busy || !!recovery} onSelect={changeMode}/>}
           patientId={patientId} visitId={visitId} base={base} services={services} onReloadCatalogue={()=>void load()} busy={busy} selectionContextKey={selectionContextKey}
           financialRecovery={financialRecovery}
           canChangeDraft={() => financialRecovery.ready && !debtRecovery && readRef.current.active && readRef.current.authorized && !writePending.current}
@@ -731,7 +755,7 @@ function PatientLedgerContent({ reconciliationRecovery, bookingVersion, patientI
           recovery={recovery} onRecoveryChange={onRecoveryChange}
           onSubmit={async (body, validateReceipt) => {
             // Every invoice uses its retained actor/patient command and complete acknowledgement.
-            if (!validateReceipt) return "uncertain";
+            if (!validateReceipt || !session || !staffActionVisible(session, "finance.invoices.create", ["admin", "reception"].includes(session.role))) return "uncertain";
             let outcome: InvoiceCommandOutcome = "uncertain";
             const created = await send(signal => fetch("/api/invoices", {
               method: "POST", headers: { "Content-Type": "application/json" }, signal,
@@ -755,7 +779,7 @@ function PatientLedgerContent({ reconciliationRecovery, bookingVersion, patientI
       ) : null}
 
       {mode === "legacy" && canAddLegacy ? <InvoiceForm key={`historical-${patientId}`}
-        originControl={<TreatmentEntryChoice canAddLegacy={canAddLegacy} activeMode="legacy" disabled={!canStartTreatment || busy || !!recovery} onSelect={changeMode}/>}
+        originControl={<TreatmentEntryChoice canIssue={canIssueInvoice} canAddLegacy={canAddLegacy} activeMode="legacy" disabled={!canStartTreatment || busy || !!recovery} onSelect={changeMode}/>}
         historical patientId={patientId} base={base} services={services} onReloadCatalogue={()=>void load()} busy={busy} selectionContextKey={selectionContextKey}
         financialRecovery={financialRecovery}
         canChangeDraft={() => financialRecovery.ready && !debtRecovery && readRef.current.active && readRef.current.authorized && !writePending.current}
@@ -1075,7 +1099,7 @@ function PatientLedgerContent({ reconciliationRecovery, bookingVersion, patientI
                               }}
                             />
                           ) : null}
-                          {admin && invoice.status !== "cancelled" && correcting !== invoice.id ? (
+                          {canCorrectInvoice && invoice.status !== "cancelled" && correcting !== invoice.id ? (
                             <button
                               type="button"
                               disabled={
@@ -1120,7 +1144,7 @@ function PatientLedgerContent({ reconciliationRecovery, bookingVersion, patientI
         })()}
       </section>
 
-      {admin&&(revisionRecovery||correcting!==null)?<InvoiceCorrection key={revisionRecovery?.invoiceId??correcting!}
+      {canCorrectInvoice&&(revisionRecovery||correcting!==null)?<InvoiceCorrection key={revisionRecovery?.invoiceId??correcting!}
         patientId={patientId} invoiceId={revisionRecovery?.invoiceId??correcting!} recovery={revisionRecovery}
         onRecoveryChange={onRevisionRecoveryChange} financialRecovery={financialRecovery}
         onCancel={()=>setCorrecting(null)} onDone={message=>{setCorrecting(null);setNotice(message);void load();onClinicalChange?.();}}/>:null}
@@ -1211,7 +1235,7 @@ function InvoiceForm({ patientId, visitId, base, services, onReloadCatalogue, bu
 }) {
   const summaryId = useId();
   const formSession = useSession();
-  const canSubmit = canHandleMoney(formSession?.role);
+  const canSubmit = !!formSession && (historical ? canHandleMoney(formSession.role) : staffActionVisible(formSession, "finance.invoices.create", ["admin", "reception"].includes(formSession.role)));
   const authorityKey = JSON.stringify([formSession,visitId??null]);
   const authority = useMemo(() => ({ authorityKey, canSubmit }), [authorityKey, canSubmit]);
   // Preserve the revision this draft started from; another tab's completed save

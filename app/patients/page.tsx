@@ -1,8 +1,10 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { staffActionVisible } from "@/lib/staff-access-types";
+import { useSession } from "@/components/SessionProvider";
 import { GENDER_LABEL, ageText, type Gender } from "@/lib/patient";
-import { PATIENT_LIST_FILTERS, PATIENT_LIST_SORTS, type PatientListFilter, type PatientListSort } from "@/lib/patient-browse";
+import { PATIENT_LIST_FILTERS, PATIENT_LIST_SORTS, patientListVisibility, type PatientListFilter, type PatientListSort } from "@/lib/patient-browse";
 import { formatMoney, type Currency } from "@/lib/money";
 import { MATCH_LABEL, type DuplicateMatch } from "@/lib/duplicates";
 import { EMPTY_PREVIOUS_BALANCE, PreviousBalanceFields, previousBalancePayload } from "@/components/PreviousBalanceFields";
@@ -40,6 +42,10 @@ interface PatientSummary {
 interface PageResult { rows: PatientSummary[]; total: number; page: number; pageSize: number }
 
 export default function PatientsPage() {
+  const session = useSession();
+  const legacyRegistration = session?.role === "admin" || session?.role === "reception" || (session?.role === "doctor" && session.permissions?.canAddPatient !== false);
+  const canRegister = staffActionVisible(session,"patients.create",legacyRegistration);
+  const visibility = patientListVisibility(session);
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<PatientSummary[]>([]);
   /* (PAT-1) المرشّح والترتيب على الخادم — يعملان على كل المرضى لا على الصفحة المعروضة. */
@@ -110,15 +116,15 @@ export default function PatientsPage() {
             {browsing && total > 0 ? `${total} مريضًا مسجّلًا` : "ابحث بالاسم أو رقم الجوال أو رقم الملف"}
           </p>
         </div>
-        <button
+        {canRegister && !legacyRegistration ? <a href="/staff/intake" className="rounded-xl bg-brand-orange px-4 py-2 text-sm font-extrabold text-white">+ مريض جديد</a> : canRegister && <button
           onClick={() => setAdding((open) => !open)}
           className="shrink-0 rounded-xl bg-brand-orange px-4 py-2 text-sm font-extrabold text-white"
         >
           {adding ? "إغلاق" : "+ مريض جديد"}
-        </button>
+        </button>}
       </header>
 
-      {adding ? (
+      {canRegister && legacyRegistration && adding ? (
         <NewPatientForm
           onCreated={(patient) => { window.location.href = `/patients/${patient.id}`; }}
           onCancel={() => setAdding(false)}
@@ -136,7 +142,8 @@ export default function PatientsPage() {
       {/* (PAT-1) مرشّحات القائمة — على كل المرضى — والترتيب. تظهر في التصفّح؛ البحث يتجاوزها. */}
       {!query.trim() ? (
         <div className="mb-4 flex flex-wrap items-center gap-1.5">
-          {(Object.entries(PATIENT_LIST_FILTERS) as [PatientListFilter, string][]).map(([key, label]) => (
+          {(Object.entries(PATIENT_LIST_FILTERS) as [PatientListFilter, string][])
+            .filter(([key]) => (key !== "debt" || visibility.ledger) && (key !== "alert" || visibility.alerts)).map(([key, label]) => (
             <button
               key={key}
               type="button"
@@ -205,7 +212,7 @@ export default function PatientsPage() {
                     <span className="block text-xs text-amber-600 font-semibold">بلا رقم — لا يمكن تذكيره</span>
                   )}
                   {/* التنبيه الطبي يظهر في القائمة لا في الملف وحده: يُقرأ قبل أن يُفتح السجل */}
-                  {patient.medicalAlert ? (
+                  {visibility.alerts && patient.medicalAlert ? (
                     <span className="mt-1.5 inline-block rounded-lg bg-red-50 border border-red-200 px-2 py-0.5 text-[11px] font-bold text-red-700">
                       ⚠ {patient.medicalAlert}
                     </span>
@@ -225,7 +232,7 @@ export default function PatientsPage() {
                         موعد {patient.nextAppointment.date} {patient.nextAppointment.time}
                       </span>
                     ) : null}
-                    {(patient.balances ?? []).map((balance) => (
+                    {visibility.ledger && (patient.balances ?? []).map((balance) => (
                       <span key={balance.currency} className="rounded-lg border border-amber-200 bg-amber-50 px-1.5 text-amber-800">
                         عليه {formatMoney(balance.dueMinor, balance.currency)}
                       </span>
@@ -318,9 +325,9 @@ function NewPatientForm({ onCreated, onCancel }: {
         body: JSON.stringify({ ...fields, confirmDuplicate, requestId }),
       });
       const payload = await response.json().catch(() => null);
-      if (response.status === 409 && Array.isArray(payload?.duplicates) && payload.duplicates.length > 0) {
+      if (response.status === 409 && (payload?.code === "duplicate-review" || (Array.isArray(payload?.duplicates) && payload.duplicates.length > 0))) {
         if (warningGuard.current.warn(attempt)) {
-          setDuplicates({ matches: payload.duplicates as DuplicateMatch[], attempt });
+          setDuplicates({ matches: (payload.duplicates ?? []) as DuplicateMatch[], attempt });
           setError(payload?.message ?? null);
         } else {
           setError(PATIENT_CREATE_RECHECK);

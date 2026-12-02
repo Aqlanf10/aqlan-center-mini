@@ -1,3 +1,5 @@
+import { seedFinanceActor } from "../helpers/finance-actor";
+import type { SessionPayload } from "../../lib/auth";
 import { createHash } from 'node:crypto';
 import { beforeAll, afterAll, afterEach, it, expect, vi } from 'vitest';
 import type { DbClient, QueryResult } from '../../lib/db';
@@ -11,7 +13,9 @@ const auth = vi.hoisted(() => ({ session: { username: 'ci', role: 'admin', userI
         canCollectPayments?: boolean;
         financeAccess?: { collectPayments: boolean };
     } | null }));
-vi.mock('@/lib/session', () => ({ requireSession: async () => auth.session }));
+vi.mock("@/lib/session", async original => ({
+  ...await original<typeof import("../../lib/session")>(), requireSession: async () => auth.session,
+}));
 const { getPool, ensureSchema, resetPoolForTesting, correctInvoice, recordPayment, getOpenShift, correctPayment, invalidateSettingsCache } = await import('../../lib/db');
 const { POST } = await import('../../app/api/payments/route');
 const { answeringSimilarReview } = await import('./_similar-review');
@@ -19,14 +23,19 @@ const { answeringSimilarReview } = await import('./_similar-review');
 const reviewedPOST = (request: Request) => answeringSimilarReview(POST, request);
 let patientId: number;
 let seq = 0;
+let admin: SessionPayload;
+let peer: SessionPayload;
 beforeAll(async () => {
     await dropPublicSchema(process.env.DATABASE_URL!);
     await ensureSchema();
+    admin = await seedFinanceActor(getPool(), "ci");
+    peer = await seedFinanceActor(getPool(), "ci-other");
+    auth.session = admin;
     ({ rows: [{ id: patientId }] } = await getPool().query("INSERT INTO patients(patient_number,full_name) VALUES('CI-AUDIT','Synthetic audit patient') RETURNING id"));
     await getPool().query("INSERT INTO cashier_shifts(opened_by,opening_yer,opening_sar,opening_usd) VALUES('ci',0,0,0)");
 }, 180000);
 afterAll(async () => { await resetPoolForTesting(); });
-afterEach(() => { vi.restoreAllMocks(); auth.session = { username: 'ci', role: 'admin', userId: 1 }; });
+afterEach(() => { vi.restoreAllMocks(); auth.session = admin; });
 async function fixture() { seq++; const { rows: [inv] } = await getPool().query("INSERT INTO invoices(invoice_number,patient_id,total_minor,discount_minor,base_currency) VALUES($1,$2,10000,0,'YER') RETURNING id", ['CI-INV-' + seq, patientId]); const { rows: [line] } = await getPool().query("INSERT INTO invoice_items(invoice_id,description,quantity,unit_price_minor,total_minor) VALUES($1,'Synthetic service',1,10000,10000) RETURNING id", [inv.id]); return { invoiceId: inv.id, itemId: line.id, key: 'ci-audit-replay-' + seq }; }
 function request(f: {
     invoiceId: number;
@@ -74,8 +83,8 @@ it('audit insertion failure rolls back the receipt and drawer; retry can then cr
 it('normal receipt audit has the stored values and session role, without changing the existing v1 fingerprint', async () => {
     const f = await fixture();
     const { rows: [collector] } = await getPool().query<{ id: number }>(
-        "INSERT INTO users(username,display_name,password_hash,role, permissions) VALUES('ci','Synthetic receipt collector','unused','reception', '{\"canCollectPayments\":true}') RETURNING id");
-    auth.session = { username: 'ci', role: 'reception', userId: collector.id, canCollectPayments: true };
+        "UPDATE users SET role='reception', permissions='{\"canCollectPayments\":true}' WHERE username='ci' RETURNING id");
+    auth.session = { ...admin, role: 'reception', userId: collector.id, canCollectPayments: true };
     const response = await reviewedPOST(request(f)); expect(response.status).toBe(201);
     const receipt = await response.json();
     expect(await auditRows(receipt.id)).toEqual([{ actor: 'ci', actor_role: 'reception', details: {
@@ -89,7 +98,7 @@ it('normal receipt audit has the stored values and session role, without changin
     // Role attribution is not financial intent: a currently authorized role change
     // still replays the saved success, retaining its original creation attribution.
     await getPool().query("UPDATE users SET role='admin' WHERE id=$1", [collector.id]);
-    auth.session = { username: 'ci', role: 'admin', userId: collector.id };
+    auth.session = admin;
     expect((await reviewedPOST(request(f))).status).toBe(200);
     expect(await auditRows(receipt.id)).toHaveLength(1);
     expect((await auditRows(receipt.id))[0].actor_role).toBe('reception');
@@ -229,7 +238,7 @@ it('cancelled invoice retry preserves actor, patient, payload and current author
     const { rows: [other] } = await getPool().query("INSERT INTO patients(patient_number,full_name) VALUES('CI-OTHER','Synthetic other patient') RETURNING id");
     for (const override of [{ amount: '101' }, { patientId: other.id }, { invoiceId: correction.corrected.id }, { currency: 'SAR' }, { method: 'transfer' }])
         expect((await reviewedPOST(request(f, override))).status).toBe(409);
-    auth.session = { username: 'ci-other', role: 'admin', userId: 2 };
+    auth.session = peer;
     expect((await reviewedPOST(request(f))).status).toBe(409);
     auth.session = { username: 'ci', role: 'accountant', userId: 1 };
     expect((await reviewedPOST(request(f))).status).toBe(403);
@@ -237,7 +246,7 @@ it('cancelled invoice retry preserves actor, patient, payload and current author
     expect((await reviewedPOST(request(f))).status).toBe(403);
     auth.session = null;
     expect((await reviewedPOST(request(f))).status).toBe(401);
-    auth.session = { username: 'ci', role: 'admin', userId: 1 };
+    auth.session = admin;
     expect((await reviewedPOST(request({ ...f, key: f.key + '-new' }))).status).toBe(409);
     const noKey = request(f);
     noKey.headers.delete('idempotency-key');

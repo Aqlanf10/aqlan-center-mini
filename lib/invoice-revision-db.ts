@@ -2,16 +2,19 @@ import type { InvoiceCurrencyScopeReason } from "./invoice-currency-scope";
 import {currencyCorrectionTargets,prepareInvoiceCurrencyChange,writeInvoiceCurrencyEvidence,InvoiceCurrencyScopeError} from "./invoice-currency-plan";
 import {invoiceQuantityAllowed} from "./invoice-clinical-linkage";
 import {invoiceIdentityCatalog,validateInvoiceIdentityAmendments} from "./invoice-identity-amendments";
+import { checkCorrectionPriceAuthority, describeCorrectionPriceChanges, grantsUsedByCorrection } from "./correction-price-authority";
+import { foreignRatesFromSettings } from "./service-pricing";
+import { readStaffActionOverride, readStaffActionOverrides } from "./staff-access-store";
 import type { SessionPayload } from "./auth";
 import { CLINIC_TIME_ZONE, correctInvoiceInTransaction, ensureSchema, getInvoice, getPool, getSettingsInTransaction,
-  insertAuditRow, lockPlanItemsBilledBy, recomputePlanTotal, type DbClient } from "./db";
+  insertAuditRow, listInvoiceCorrectionServices, lockPlanItemsBilledBy, recomputePlanTotal, type DbClient } from "./db";
 import { debtAccountDue, lockDebtAccountForSchedule } from "./debt-account-position";
 import { DebtRepaymentError, debtRequestHash, readDebtPosition, writeDebtRepaymentInTransaction } from "./debt-installments-db";
 import { validateDebtRepaymentTerms } from "./debt-installments";
 import { planInvoiceRevision } from "./invoice-correction";
 import { parseAmount, type Currency } from "./money";
 import { clinicDateString } from "./schedule";
-import { revalidateSessionInTransaction } from "./session";
+import { assertInvoiceAction, correctInvoiceAction, invoicePatientForStaff } from "./staff-invoice-maintenance";
 import { INVOICE_APPROVED_WORK_SQL } from "./invoice-correction-coverage";
 
 interface RevisionWork {
@@ -21,8 +24,23 @@ interface RevisionWork {
 
 function bad(message: string, code: DebtRepaymentError["code"] = "invalid"): never { throw new DebtRepaymentError(code, message); }
 async function authority(client: DbClient, session: SessionPayload) {
-  const current = await revalidateSessionInTransaction(session, client);
-  if (!current || current.role !== "admin") bad("تصحيح الفاتورة يحتاج جلسة مدير سارية؛ سجّل الدخول من جديد.", "unauthorized");
+  await assertInvoiceAction(client, session, correctInvoiceAction);
+}
+const correctionPriceActions = {
+  discount: "finance.discounts.apply",
+  discountOverride: "finance.discounts.override",
+  increase: "finance.price-increases.apply",
+} as const;
+
+async function correctionGrants(client: DbClient, session: SessionPayload) {
+  const overrides = await readStaffActionOverrides(session, client);
+  if (!overrides) bad("انتهت الجلسة. أعد تسجيل الدخول.", "unauthorized");
+  const legacyAdmin = session.role === "admin";
+  return {
+    discount: overrides[correctionPriceActions.discount] ?? legacyAdmin,
+    discountOverride: overrides[correctionPriceActions.discountOverride] ?? legacyAdmin,
+    increase: overrides[correctionPriceActions.increase] ?? legacyAdmin,
+  };
 }
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
 
@@ -83,8 +101,11 @@ async function contextInTx(client: DbClient, invoiceId: number) {
 export async function readInvoiceRevision(invoiceId: number, session: SessionPayload) {
   await ensureSchema(); const client = await getPool().connect(); let destroy=false;
   try {
-    // Current authority is checked before the strictly read-only snapshot.
-    await authority(client,session); await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+    // Account policy, patient scope, invoice and settlement evidence are observed
+    // together. The database rejects accidental writes during this preview.
+    await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+    await assertInvoiceAction(client, session, correctInvoiceAction, "snapshot");
+    await invoicePatientForStaff(client, invoiceId, session, "snapshot");
     const result = await contextInTx(client,invoiceId); await client.query("COMMIT"); return result;
   } catch (error) { try{await client.query("ROLLBACK");}catch{destroy=true;} throw error; } finally { client.release(destroy); }
 }
@@ -92,7 +113,7 @@ export async function readInvoiceRevision(invoiceId: number, session: SessionPay
 /** One transaction owns replacement, settlement lineage, dated repayment terms
  * and the exact immutable acknowledgement. It creates no payment or refund. */
 export async function reviseInvoice(invoiceId: number, source: Record<string, unknown>, session: SessionPayload) {
-  if (!Number.isSafeInteger(invoiceId) || invoiceId <= 0 || session.role !== "admin") bad("تصحيح الفاتورة للمدير وحده.", "unauthorized");
+  if (!Number.isSafeInteger(invoiceId) || invoiceId <= 0 || invoiceId > 2147483647) bad("رقم الفاتورة غير صالح.");
   if (Object.keys(source).some(key => !["idempotencyKey","expectedSourceHash","reason","lines","discount","discountReason","repaymentTerms","expectedRemainingMinor","currency"].includes(key))) bad("حقول التصحيح غير مدعومة.");
   if (typeof source.idempotencyKey !== "string" || !/^[A-Za-z0-9._:-]{8,128}$/.test(source.idempotencyKey)
     || typeof source.expectedSourceHash !== "string" || !/^[a-f0-9]{64}$/.test(source.expectedSourceHash)
@@ -112,8 +133,13 @@ export async function reviseInvoice(invoiceId: number, source: Record<string, un
       return row.receipt;
     };
     const early = await replay();
-    if (early) { await authority(client,session); await client.query("COMMIT"); return { ...early, replayed: true }; }
-    const { rows: [owner] } = await client.query<{ patient_id: number }>("SELECT patient_id FROM invoices WHERE id=$1", [invoiceId]);
+    if (early) {
+      await invoicePatientForStaff(client, invoiceId, session);
+      await authority(client, session);
+      await client.query("COMMIT");
+      return { ...early, replayed: true };
+    }
+    const {rows:[owner]} = await client.query<{patient_id:number}>("SELECT patient_id FROM invoices WHERE id=$1", [invoiceId]);
     if (!owner) bad("الفاتورة غير موجودة.", "missing");
     // Payroll/commission writers can need shift locks; fence them before holding
     // patient, receipt or shift locks to avoid reversing their lock order.
@@ -121,6 +147,7 @@ export async function reviseInvoice(invoiceId: number, source: Record<string, un
     // Fence that first write too, including a run with no items yet.
     if(typeof source.currency==="string")await client.query("LOCK TABLE expenses,hr_payroll_runs,hr_payroll_items IN SHARE MODE");
     await client.query("SELECT id FROM patients WHERE id=$1 FOR NO KEY UPDATE", [owner.patient_id]);
+    if (await invoicePatientForStaff(client, invoiceId, session) !== owner.patient_id) bad("الفاتورة غير موجودة.", "missing");
     // Event foreign keys need receipt KEY SHARE locks. Refunds/corrections lock
     // their original receipt before shift, so acquire these compatible read-only
     // fences in the same order, never implicitly through an FK after shift.
@@ -172,7 +199,60 @@ export async function reviseInvoice(invoiceId: number, source: Record<string, un
     const discountReason = typeof source.discountReason === "string" ? source.discountReason.trim() : "";
     if (discountMinor > 0 && (discountReason.length < 3 || discountReason.length > 300)) bad("اكتب سبب الخصم.");
     const planned = planInvoiceRevision(before.invoice.items,lines,discountMinor); if (!planned.ok) bad(planned.message);
+    /* Price changes of this correction, for both paths. A manual line's fixed reference is the
+       price recorded before its first correction: the stored price on an invoice that was never
+       corrected, otherwise the reference its last correction recorded in its receipt (unknown
+       when that receipt predates the record). */
+    const serviceIds = new Set(before.invoice.items.flatMap(item => item.serviceId === null ? [] : [item.serviceId]));
+    for (const amendment of amendments.values()) {
+      if (amendment.serviceId !== null) serviceIds.add(amendment.serviceId);
+    }
+    const services = new Map((await listInvoiceCorrectionServices(client, [...serviceIds])).map(service => [service.id, service]));
+    const { rows: [priorCorrection] } = await client.query<{ refs: unknown }>(`SELECT r.receipt->'manualPriceReferences' AS refs
+      FROM invoice_corrections c LEFT JOIN invoice_correction_receipts r ON r.correction_id=c.id WHERE c.corrected_invoice_id=$1`, [invoiceId]);
+    const recordedReferences = new Map<number, number>();
+    if (Array.isArray(priorCorrection?.refs)) for (const entry of priorCorrection.refs as { itemId?: unknown; referenceUnitMinor?: unknown }[]) {
+      if (Number.isSafeInteger(entry?.itemId) && Number.isSafeInteger(entry?.referenceUnitMinor) && (entry.referenceUnitMinor as number) >= 0) recordedReferences.set(entry.itemId as number, entry.referenceUnitMinor as number);
+    }
+    const priceLines = lines.map(line => {
+      const old = before.invoice.items.find(item => item.id === line.itemId);
+      if (!old) bad("بنود التصحيح غير صالحة.");
+      const amended = amendments.get(line.itemId), serviceId = amended ? amended.serviceId : old.serviceId;
+      const service = serviceId === null ? null : services.get(serviceId);
+      if (service === undefined) bad("خدمة البند غير موجودة في الدليل؛ لم يُحفظ التصحيح.", "conflict");
+      const serviceChanged = !!amended && amended.serviceId !== old.serviceId;
+      const manualReference = service !== null || serviceChanged ? undefined
+        : !priorCorrection ? { known: true as const, unitMinor: old.unitPriceMinor }
+        : recordedReferences.has(old.id) ? { known: true as const, unitMinor: recordedReferences.get(old.id)! } : { known: false as const };
+      return { itemId: line.itemId, description: amended?.description ?? old.description, service, quantity: line.quantity, storedUnitMinor: old.unitPriceMinor,
+        requestedUnitMinor: line.unitPriceMinor, serviceChanged, ...(manualReference ? { manualReference } : {}) };
+    });
+    const priceInput = { lines: priceLines, storedTotalMinor: before.invoice.totalMinor, storedDiscountMinor: before.invoice.discountMinor,
+      totalMinor: planned.totalMinor, discountMinor: planned.discountMinor, discountReason: discountReason || null, reason,
+      currencyChanged: changingCurrency, currency: currency as Currency };
+    const priceChanges = describeCorrectionPriceChanges(priceInput);
+    const priceGrants = await correctionGrants(client, session);
+    const priceDecision = checkCorrectionPriceAuthority({
+      ...priceInput,
+      rates: foreignRatesFromSettings(settings),
+      maxDiscountPercent: Number(settings["billing.max_discount_percent"]),
+      grants: priceGrants,
+    });
+    if (!priceDecision.ok) bad(priceDecision.message, "unauthorized");
+    const priceGrantsUsed = grantsUsedByCorrection(priceDecision, priceGrants);
+    const priceAuthority = {
+      grantsUsed: priceGrantsUsed.map(key => correctionPriceActions[key]),
+      changedLines: priceChanges.lines.length,
+      discountChanged: priceDecision.changes.discountChanged,
+      overrides: priceDecision.overrides,
+      discount: priceDecision.discount,
+      manualLinesByFullAuthority: priceDecision.fullAuthorityLines,
+    };
     const netMinor = planned.totalMinor - planned.discountMinor;
+    if (netMinor === 0 && before.invoice.totalMinor > before.invoice.discountMinor
+      && await readStaffActionOverride(session, "finance.invoices.cancel", client) !== true) {
+      bad("تصفير صافي فاتورة صادرة يحتاج إذن إلغاء الفواتير الصادرة بالخطأ.", "unauthorized");
+    }
     const remainingMinor = Math.max(0,netMinor-settledMinor);
     const terms = validateDebtRepaymentTerms(source.repaymentTerms,remainingMinor); if (!terms.ok) bad(terms.message);
     if (source.expectedRemainingMinor !== remainingMinor) bad("توزيع الأقساط لا يطابق المتبقي بعد التصحيح.", "stale");
@@ -188,7 +268,7 @@ export async function reviseInvoice(invoiceId: number, source: Record<string, un
     }
     if (before.schedule?.status === "active") {
       await writeDebtRepaymentInTransaction(client,{target:before.target,terms:{mode:"full",installments:[]},expectedVersion:before.repaymentVersion,
-        expectedRemainingMinor:before.remainingMinor,cancel:true,reason,idempotencyKey:`invoice-revision:${hash}:old-terms`,session});
+        expectedRemainingMinor:before.remainingMinor,cancel:true,reason,idempotencyKey:`invoice-revision:${hash}:old-terms`,session}, authority);
     }
     const result = await correctInvoiceInTransaction(client,{invoiceId,lines,reason,actor:session.username,actorRole:session.role},{discountMinor,amendments,...(changingCurrency?{currency}: {})});
     if (!result.ok) bad(result.message,result.reason === "not_found" ? "missing" : "conflict");
@@ -237,15 +317,31 @@ export async function reviseInvoice(invoiceId: number, source: Record<string, un
     await client.query("UPDATE invoices SET status=$2 WHERE id=$1", [result.correctedId,remainingMinor === 0 ? "paid" : "open"]);
     const repayment = remainingMinor > 0 ? await writeDebtRepaymentInTransaction(client,{
       target:{...before.target,currency:currency as "YER"|"SAR"|"USD",invoiceId:result.correctedId},terms:terms.value,expectedVersion:0,expectedRemainingMinor:remainingMinor,
-      reason,idempotencyKey:`invoice-revision:${hash}:new-terms`,session }) : null;
+      reason,idempotencyKey:`invoice-revision:${hash}:new-terms`,session }, authority) : null;
     const corrected = await getInvoice(result.correctedId,client), original = {...before.invoice,status:"cancelled" as const};
-    const receipt = { ...(reclassificationId?{reclassificationId,originalCurrency:before.invoice.baseCurrency}:{}), original, corrected, patientId:owner.patient_id,currency,idempotencyKey:key,createdBy:session.username,
+    /* The fixed reference of every manual line travels with the correction. Where none could be
+       measured (a currency change, an unprovable reference) and the price was set by the full
+       price authority (the administrator on legacy), the new price starts a new reference. */
+    const manualPriceReferences = priceLines.flatMap(line => {
+      if (line.service !== null || !correctedItems.has(line.itemId)) return [];
+      const measurable = !changingCurrency && !line.serviceChanged && line.manualReference?.known;
+      const referenceUnitMinor = measurable ? line.manualReference!.unitMinor
+        : changingCurrency || line.serviceChanged || line.requestedUnitMinor !== line.storedUnitMinor ? line.requestedUnitMinor : null;
+      return referenceUnitMinor === null ? [] : [{ itemId: correctedItems.get(line.itemId)!, referenceUnitMinor }];
+    });
+    const receipt = { ...(reclassificationId?{reclassificationId,originalCurrency:before.invoice.baseCurrency}:{}), ...(manualPriceReferences.length?{manualPriceReferences}:{}), original, corrected, patientId:owner.patient_id,currency,idempotencyKey:key,createdBy:session.username,
       beforeMinor:before.invoice.totalMinor-before.invoice.discountMinor,afterMinor:netMinor,settledMinor,remainingMinor,
       creditMinor:Math.max(0,settledMinor-netMinor),accountCreditMinor:Math.max(0,-afterDueMinor),accountDueMinor:afterDueMinor,repayment };
     await client.query("INSERT INTO invoice_correction_receipts(correction_id,receipt) VALUES($1,$2::jsonb)",[revision.id,JSON.stringify(receipt)]);
     await insertAuditRow(client,{action:"invoice.correct",entity:"invoice",entityId:invoiceId,actor:session.username,actorRole:session.role,
-      details:{correctionId:revision.id,correctedInvoiceId:result.correctedId,reason,discountReason,settledMinor,remainingMinor,
+      details:{correctionId:revision.id,correctedInvoiceId:result.correctedId,reason,discountReason,settledMinor,remainingMinor,priceChanges,priceAuthority,
         creditMinor:receipt.creditMinor,identityAmendments:[...amendments].map(([itemId,after])=>({itemId,before:before.invoice.items.find(item=>item.id===itemId),after})),repayment,receiptsPreserved:true,cashMovement:0,idempotencyKey:key}});
-    await authority(client,session); await client.query("COMMIT"); return { ...receipt, replayed:false };
+    await authority(client,session);
+    if (priceGrantsUsed.length) {
+      const current = await correctionGrants(client, session);
+      if (priceGrantsUsed.some(key => !current[key])) bad("تغيّرت صلاحية التسعير. حدّث المعاينة.", "unauthorized");
+    }
+    await client.query("COMMIT");
+    return { ...receipt, replayed:false };
   } catch (error) { try{await client.query("ROLLBACK");}catch{destroy=true;} throw error; } finally { client.release(destroy); }
 }

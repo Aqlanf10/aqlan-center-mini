@@ -3,7 +3,7 @@ import { chromium, type Browser, type Locator } from "playwright";
 import { Client } from "pg";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
-import { baseUrl, harness } from "./_server";
+import { authedGet, baseUrl, harness } from "./_server";
 import { CATEGORY_LABEL } from "../../lib/services-catalog";
 
 // Actual built app and isolated synthetic database; no real accounts or financial data.
@@ -15,6 +15,9 @@ beforeAll(async () => {
   h = await harness();
   expect(new URL(baseUrl).hostname).toBe("127.0.0.1");
   expect(new URL(h.seeded.dbUrl).pathname).toBe("/aqlan_sec_http");
+  // Boot the settings page before the synthetic doctor exists. Its cold-start
+  // commission migration creates history for every existing doctor.
+  expect((await authedGet("/settings/users", h.sessions.admin)).status).toBe(200);
   db = new Client({ connectionString: h.seeded.dbUrl, ssl: false });
   await db.connect();
   browser = await chromium.launch({ headless: true, executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE || undefined });

@@ -399,6 +399,8 @@ async function main() {
         CI: "false",
         CLINIC_TIME_ZONE: "Asia/Aden",
         SESSION_SECRET: randomBytes(32).toString("hex"),
+        // The protocol bridge has one PGlite backend. Concurrent client transactions must queue in the pool.
+        DB_POOL_MAX: "1",
         DATABASE_URL: appBridge.url,
         TEST_DATABASE_URL: appBridge.url,
         OWNER_PROOF_REDEEMER_URL: provisioned.redeemerUrl,
@@ -639,21 +641,43 @@ async function main() {
     assert((await api(deskCookie, `/api/invoices/${seeded.invMistaken1}`, "PATCH", { status: "cancelled", reason: "محاولة قبل المنح", confirmed: true })).status === 403, "Reception denied cancellation before grant");
     console.log("✓ 5/10 Reception sees patient balance (90,000 YER) while blocked (403) from clinic totals, clinical data, and ungranted cancellation");
 
-    // Step 6: Owner grants «إلغاء فاتورة صادرة بالخطأ» to desk.staff from /settings/users UI
+    // Step 6: use the same employee editor for collections, printing and cancellation.
+    const oldDesk = (await api(aqlanCookie, "/api/users")).json.find(user => user.id === 3);
+    assert(typeof oldDesk?.legacyPermissionRevision === "string", "Account settings exposes the draft revision");
     await aqlanPage.goto(`${baseUrl}/settings/users`);
-    const deskCard = aqlanPage.locator("div.rounded-2xl", { hasText: "@desk.staff" }).first();
-    await deskCard.waitFor({ state: "visible" });
-    await deskCard.getByRole("button", { name: /الصلاحيات/ }).click();
-    const permCheckbox = aqlanPage.getByTestId("perm-cancel-mistaken-invoices");
-    await permCheckbox.waitFor({ state: "visible" });
-    assert(!(await permCheckbox.isChecked()), "canCancelMistakenInvoices initially unchecked");
-    await permCheckbox.check();
-    const [grantRes] = await Promise.all([
-      aqlanPage.waitForResponse((r) => new URL(r.url()).pathname === "/api/users/3" && r.request().method() === "PATCH"),
-      aqlanPage.getByRole("button", { name: "حفظ التغييرات والصلاحيات" }).click(),
-    ]);
-    assert(grantRes.status() === 200, "Owner grant PATCH /api/users/3 returned 200");
-    console.log("✓ 6/10 Bound Owner granted «إلغاء فاتورة صادرة بالخطأ» to desk.staff from /settings/users");
+    await aqlanPage.locator('a[href="/staff-access?employee=3"]').click();
+    const actionInput = async (key) => {
+      const row = aqlanPage.locator(`[data-action="${key}"]`);
+      const group = aqlanPage.locator("details").filter({ has: row });
+      if (await group.getAttribute("open") === null) await group.locator("summary").click();
+      return row.locator("input[data-grant]");
+    };
+    const changeGrant = async (key, allowed) => {
+      const input = await actionInput(key);
+      assert(await input.isChecked() !== allowed, `Employee grant ${key} changes in the requested direction`);
+      await input.setChecked(allowed);
+      await aqlanPage.getByRole("button", { name: "مراجعة التغييرات" }).click();
+      const dialog = aqlanPage.getByRole("dialog", { name: "مراجعة التغييرات" });
+      await dialog.getByLabel("سبب التغيير").fill("تحقق اصطناعي من الأذونات الفردية");
+      const [response] = await Promise.all([
+        aqlanPage.waitForResponse(r => new URL(r.url()).pathname === "/api/staff-access/3" && r.request().method() === "PATCH"),
+        dialog.getByRole("button", { name: "تأكيد الحفظ" }).click(),
+      ]);
+      assert(response.status() === 200, `Verified owner saved employee grant ${key}`);
+      await dialog.waitFor({ state: "hidden" });
+    };
+    assert((await api(deskCookie, "/api/payments", "POST", {})).status === 400, "Initial collection grant crosses admission");
+    await changeGrant("finance.payments.collect", false);
+    assert((await api(deskCookie, "/api/payments", "POST", {})).status === 403, "Open session denied after collection withdrawal");
+    assert(await (await actionInput("finance.receipts.print-own")).isChecked(), "Receipt printing still authorized");
+    assert((await api(aqlanCookie, "/api/users/3", "PATCH", {
+      legacyPermissionRevision: oldDesk.legacyPermissionRevision,
+      permissions: { canUseAiChat: true },
+    })).status === 409, "Stale account form cannot overwrite new employee grants");
+    await changeGrant("finance.payments.collect", true);
+    assert((await api(deskCookie, "/api/payments", "POST", {})).status === 400, "Open session regains collection");
+    await changeGrant("finance.invoices.cancel", true);
+    console.log("✓ 6/10 Verified owner changed employee grants through one editor, stale account save refused");
 
     // Step 7: SAME open Receptionist session (no re-login!) — verify protected invoices are refused with ZERO balance change
     await deskPage.reload();
@@ -745,16 +769,7 @@ async function main() {
     console.log("✓ 8/10 Mistaken open invoice cancelled in SAME Receptionist session; due 90,000 -> 65,000 YER; records preserved + audited");
 
     // Step 9: Owner revokes «إلغاء فاتورة صادرة بالخطأ» -> immediate refusal in SAME open Receptionist session!
-    await deskCard.getByRole("button", { name: /الصلاحيات/ }).click();
-    const revokeCheckbox = aqlanPage.getByTestId("perm-cancel-mistaken-invoices");
-    await revokeCheckbox.waitFor({ state: "visible" });
-    assert(await revokeCheckbox.isChecked(), "Checkbox is checked before revoke");
-    await revokeCheckbox.uncheck();
-    const [revokeRes] = await Promise.all([
-      aqlanPage.waitForResponse((r) => new URL(r.url()).pathname === "/api/users/3" && r.request().method() === "PATCH"),
-      aqlanPage.getByRole("button", { name: "حفظ التغييرات والصلاحيات" }).click(),
-    ]);
-    assert(revokeRes.status() === 200, "Owner revoke PATCH /api/users/3 returned 200");
+    await changeGrant("finance.invoices.cancel", false);
 
     // Without even reloading deskPage first, click the still-rendered button for invMistaken2 -> server immediately refuses 403 and UI hides buttons!
     const btnMistaken2 = deskPage.getByTestId(`cancel-mistaken-invoice-${seeded.invMistaken2}`);

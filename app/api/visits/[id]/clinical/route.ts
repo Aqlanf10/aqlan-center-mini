@@ -1,3 +1,5 @@
+import { intakeGuard } from "@/lib/staff-intake-authority";
+import { StaffAccessError } from "@/lib/staff-access-error";
 import { InventoryBusy, InventoryTrackingRequired } from "@/lib/inventory-domain/legacy-write-guard";
 import { ClinicalDoctorIdentityConflict } from "@/lib/clinical-doctor-identity";
 import { NextResponse } from "next/server";
@@ -136,6 +138,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
         orthoSession: orthoSession.value,
         outsideContractDecision,
         signerRole: session.role,
+        authorizePatientCreate: intakeGuard(session,"patients.create",true),
       });
       const messages: Record<string, string> = {
         not_found: "الزيارة غير موجودة.",
@@ -291,6 +294,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
 
     return NextResponse.json(await getClinicalVisit(visitId, { actorPartyId: session.partyId ?? null }));
   } catch (error) {
+    if (error instanceof StaffAccessError) return NextResponse.json({message:error.message}, {status:error.status});
     if (error instanceof ClinicalDoctorIdentityConflict) {
       return NextResponse.json({ message: error.message, code: error.code }, { status: 409 });
     }

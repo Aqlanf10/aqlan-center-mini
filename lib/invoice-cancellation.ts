@@ -2,7 +2,6 @@ import type { SessionPayload } from "./auth";
 import {
   cancellationHasAllocatedCash,
   CLINIC_TIME_ZONE,
-  findUserByUsername,
   getPool,
   insertAuditRow,
   lockPlanItemsBilledBy,
@@ -11,7 +10,8 @@ import {
 } from "./db";
 import { cancellationTouchesApprovedPay } from "./invoice-cancellation-payroll";
 import { isCurrency, type Currency } from "./money";
-import { canAccessPatient } from "./patient-access";
+import { readStaffActionOverride } from "./staff-access-store";
+import { staffFinancialPatientInScope } from "./staff-financial-patient";
 import { revalidateSessionInTransaction } from "./session";
 import { withIsolation } from "./transactions";
 
@@ -74,29 +74,14 @@ async function assertLiveMistakenCancelPermission(
 ): Promise<void> {
   const revalidated = await revalidateSessionInTransaction(session, client);
   if (!revalidated) throw unauthorized();
-  if (revalidated.role !== "admin" && revalidated.role !== "reception") {
-    throw forbidden();
-  }
-  const liveUser = await findUserByUsername(session.username, client);
-  if (!liveUser || !liveUser.isActive || liveUser.id !== session.userId || liveUser.role !== session.role) {
-    throw unauthorized();
-  }
-  if (liveUser.permissions?.canCancelMistakenInvoices !== true) {
+  if (revalidated.staffAccessOverrides?.["finance.invoices.cancel"] !== true) {
     throw forbidden();
   }
 }
 
 export async function hasLiveCancelMistakenInvoiceGrant(session: SessionPayload): Promise<boolean> {
-  if (session.role !== "admin" && session.role !== "reception") return false;
   try {
-    const liveUser = await findUserByUsername(session.username);
-    return (
-      Boolean(liveUser) &&
-      liveUser!.isActive &&
-      liveUser!.id === session.userId &&
-      liveUser!.role === session.role &&
-      liveUser!.permissions?.canCancelMistakenInvoices === true
-    );
+    return (await readStaffActionOverride(session, "finance.invoices.cancel")) === true;
   } catch {
     return false;
   }
@@ -111,7 +96,8 @@ async function readReview(client: DbClient, id: number, session: SessionPayload,
   const {
     rows: [target],
   } = await client.query<{ patient_id: number }>("SELECT patient_id FROM invoices WHERE id=$1", [id]);
-  if (!target || !(await canAccessPatient(session, target.patient_id, undefined, client))) {
+  const scopeMode = forWrite ? "nowait" : "snapshot";
+  if (!target || !(await staffFinancialPatientInScope(session, target.patient_id, client, scopeMode))) {
     throw missing();
   }
   if (forWrite) {
@@ -207,6 +193,9 @@ export async function cancelMistakenInvoice(id: number, reason: string, session:
   }
   return withIsolation(getPool(), "READ COMMITTED", async (client) => {
     const { review, patientId } = await readReview(client, id, session, true);
+    // Financial locks can wait through a change of owner proof or the clinic day.
+    await assertLiveMistakenCancelPermission(client, session);
+    if (!(await staffFinancialPatientInScope(session, patientId, client, "nowait"))) throw missing();
     if (review.guidance) throw new InvoiceCancellationError(409, review.guidance, review);
     const { rows } = await client.query(
       "UPDATE invoices SET status='cancelled' WHERE id=$1 AND status='open' RETURNING id",

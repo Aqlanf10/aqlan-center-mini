@@ -8,7 +8,9 @@ import { getLabOrderById, getSettingsSafe } from "@/lib/db";
 import { PrintHeader, PrintFooter } from "@/components/PrintHeader";
 import { PrintButton } from "@/components/PrintButton";
 import { requireSession } from "@/lib/session";
-import { canAccessPatient } from "@/lib/patient-access";
+import { inStaffPatientScope } from "@/lib/staff-clinic-authority";
+import { staffActionVisible } from "@/lib/staff-access-types";
+import { labPrintGrant } from "@/lib/staff-access-lab";
 import {
   LAB_IMPRESSION_LABEL,
   LAB_PRIORITY_LABEL,
@@ -37,7 +39,9 @@ export default async function LabOrderPrintPage({
   // The lab dispatch contains the patient's identity, teeth, treatment and
   // laboratory work details. General reception patient access is administrative
   // and must never authorize this clinical print. Deny before any order query.
-  if (session.role !== "admin" && session.role !== "doctor") notFound();
+  const clinician = session.role === "admin" || session.role === "doctor";
+  if (!staffActionVisible(session, labPrintGrant, clinician) ||
+      !staffActionVisible(session, "clinical.lab.view", clinician)) notFound();
 
   const { id: rawId } = await params;
   const orderId = Number(rawId);
@@ -47,7 +51,7 @@ export default async function LabOrderPrintPage({
   if (!internalOrder) notFound();
   /* حرس الباب (P0.12): صفحة الطباعة تتحقق بنفسها من ملكية المريض — لا
    * تعتمد على الوكيل العام الذي يمرر /print/*. */
-  if (!(await canAccessPatient(session, internalOrder.patientId).catch(() => false))) notFound();
+  if (!(await inStaffPatientScope(session, internalOrder.patientId).catch(() => false))) notFound();
 
 
   const settings = await getSettingsSafe();

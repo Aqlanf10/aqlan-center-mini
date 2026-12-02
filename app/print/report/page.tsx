@@ -1,3 +1,4 @@
+import { staffActionAllowed } from "@/lib/staff-action-access";
 import { notFound } from "next/navigation";
 import { PrintButton } from "@/components/PrintButton";
 import { PrintableReportDocument } from "@/components/reports/PrintableReportDocument";
@@ -31,7 +32,7 @@ export default async function OfficialReportPrintPage({
   const search = await searchParams;
   const params = toParams(search);
   const report = params.get("report") ?? "daily";
-  if (!canAccessUnifiedReport(session.role, report, session.financeAccess) || report === "options") notFound();
+  if ((report === "patient-statement" && !await staffActionAllowed(session, "finance.patient-ledger.view", true)) || !canAccessUnifiedReport(session.role, report, session.financeAccess) || report === "options") notFound();
 
   let settings: Awaited<ReturnType<typeof getSettingsSafe>>;
   let result: Awaited<ReturnType<typeof buildReport>>;
@@ -46,7 +47,7 @@ export default async function OfficialReportPrintPage({
     const [today, printSettings] = await Promise.all([dbTodayISO(), getSettingsSafe()]);
     settings = printSettings;
     const filters = parseFilters(params, today);
-    result = projectReportForRole(await buildReport(report, filters), session.role);
+    result = projectReportForRole(await buildReport(report, filters, session.role), session.role);
   } catch (error) {
     if (error instanceof ReportInputError) notFound();
     throw error;

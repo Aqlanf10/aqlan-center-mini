@@ -2,6 +2,7 @@
  * These assertions do not emulate the financial writer or claim browser/PG proof. */
 import type { ReactElement, ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { LegacyRoleSettings } from "../components/staff-access/LegacyRoleSettings";
 import UsersAndDoctorsPage from "../app/settings/users/page";
 import { parseDoctorPermissions, parseDoctorCommissionConfig, type DoctorCommissionConfig } from "../lib/doctor-permissions";
 import { resolvePolicyForShare } from "../lib/commission";
@@ -90,8 +91,9 @@ beforeEach(() => {
       return patchReply ? patchReply() : response({ ok: true });
     }
     if (init?.method && init.method !== "GET") throw new Error(`Unexpected mutation ${init.method}`);
+    if (url === "/api/auth/me") return response({ id: 1, isOwner: true, mayManageStaffAccess: true });
     if (url === "/api/users") return response([{ id: accountId, username: "null-policy-doctor", displayName: "طبيب سياسة اصطناعي",
-      role: "doctor", isActive: true, partyId: 81, partyName: "جهة سياسة اصطناعية", createdAt: at,
+      role: "doctor", isActive: true, legacyPermissionRevision: "test-initial-revision", partyId: 81, partyName: "جهة سياسة اصطناعية", createdAt: at,
       // Actual listUsers contracts parse SQL NULL, losing raw absence at the UI boundary.
       commissionConfig: parseDoctorCommissionConfig(rawConfig) }, ...(secondAccount ? [{ id: 72, username: "other-doctor", displayName: "طبيب آخر", role: "doctor", isActive: true, partyId: 82, createdAt: at, commissionConfig: parseDoctorCommissionConfig(null) }] : [])]);
     if (url === "/api/services?all=1") return response([]);
@@ -105,7 +107,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const saveLabel = "حفظ التغييرات والصلاحيات";
+const saveLabel = "حفظ التغييرات";
 function click(node: Element) { return (node.props.onClick as () => void | Promise<void>)(); }
 function change(node: Element, value: string | boolean) {
   const target = typeof value === "boolean" ? { checked: value } : { value };
@@ -161,13 +163,18 @@ describe("actual doctor editor financial intent", () => {
   it("financial-tab visits and permission edits do not establish financial intent", async () => {
     await ready(); open(); finance();
     expect(text(render())).toContain("هذه مسودة إعداد متقدم");
-    click(namedButton("الصلاحيات"));
+    click(button("إعدادات الدور الإضافية"));
     const beforePermissions = parseDoctorPermissions(undefined, "doctor");
-    const toggle = find(node => node.props.role === "button" && text(node).includes("رؤية جميع مرضى المركز"));
-    click(toggle);
+    const settings = find(node => node.type === LegacyRoleSettings);
+    const fields = LegacyRoleSettings(settings.props as Parameters<typeof LegacyRoleSettings>[0]);
+    const label = nodes(fields).find(node => node.type === "label" && text(node).includes("عرض ملفات بقية أطباء المركز"));
+    const input = nodes(label).find(node => node.type === "input")!;
+    change(input, !beforePermissions.canViewAllPatients);
+    expect(text(render())).toContain("مراجعة تغييرات الأذونات قبل الحفظ");
     await click(button(saveLabel)); await ready();
     expect(writes).toHaveLength(1);
-    expect(writes[0].body.permissions).toEqual({ ...beforePermissions, canViewAllPatients: !beforePermissions.canViewAllPatients });
+    expect(writes[0].body.permissions).toEqual({ canViewAllPatients: !beforePermissions.canViewAllPatients });
+    expect(writes[0].body.legacyPermissionRevision).toBe("test-initial-revision");
     omitted();
   });
   it.each([0, 12.345, 30])("keeps explicit general %s, including same-value intent, without precision rounding", async value => {

@@ -17,6 +17,7 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
   const patientId = idOf((await params).id);
   if (!patientId) return json("رقم المريض غير صالح.", 400);
   if (!(await canAccessPatient(session, patientId).catch(() => false))) {
+    if (session.role === "doctor") return json("لا يوجد مريض بهذا الرقم.", 404);
     return json("غير مصرّح لك بملف هذا المريض.", 403);
   }
   try {

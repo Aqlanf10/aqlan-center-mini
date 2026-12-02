@@ -83,6 +83,11 @@ it("serializes concurrent approved-agreement retries and checks current employee
 
     await setCollectorPermission(false);
     await expect(collectApprovedAgreement(input)).rejects.toMatchObject({status:403});
+    await expect(collectApprovedAgreement({ ...input, idempotencyKey: "scope-new-after-revocation" })).rejects.toMatchObject({status:403});
+    await expect(collectApprovedAgreement({
+      ...input, session: { ...reception, credentialVersion: sessionCredentialVersion("different-password") },
+    })).rejects.toMatchObject({code:"unauthorized"});
+    expect((await pool.query("SELECT id FROM payments WHERE patient_id=$1", [patientId])).rowCount).toBe(1);
   } finally { await hold.query("ROLLBACK"); hold.release(); await observers.end(); }
 });
 

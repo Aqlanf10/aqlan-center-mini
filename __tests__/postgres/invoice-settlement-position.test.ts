@@ -1,5 +1,6 @@
 import {afterAll,beforeAll,describe,it,expect,vi} from "vitest";
 import {assertRealPostgresUrl,dropPublicSchema,stubPostgresEnv} from "./_setup";
+import { withTransaction } from "../../lib/transactions";
 import {readInvoiceSettlementPosition} from "../../lib/invoice-settlement-position";
 import type {SessionPayload} from "../../lib/auth";
 assertRealPostgresUrl();stubPostgresEnv();
@@ -168,7 +169,7 @@ it.each(["collected_cash","invoiced"] as const)("reclassifies unpaid %s commissi
   const config={calculationMode:"percentage" as const,defaultPercent:30,categoryRates:{},fixedAmountPerVisitMinor:0,deductLabCost:false,deductMaterialCost:false,basis,effectiveDate:"",rateHistory:[]};
   await db.updateUser(staff.id,{commissionConfig:config},{actor:session.username});
   const unrelatedDoctor=await db.createParty({name:"Synthetic unrelated SAR doctor",kind:"doctor",phone:null,commissionPercent:30,note:null});
-  await db.createInvoice({patientId:owner,baseCurrency:"SAR",discountMinor:0,note:null,createdBy:session.username,items:[{serviceId:null,doctorId:unrelatedDoctor.id,description:"Synthetic unrelated SAR invoice",quantity:1,unitPriceMinor:10000}]});
+  const otherInvoice = (await db.createInvoice({patientId:owner,baseCurrency:"SAR",discountMinor:0,note:null,createdBy:session.username,items:[{serviceId:null,doctorId:unrelatedDoctor.id,description:"Synthetic unrelated SAR invoice",quantity:1,unitPriceMinor:10000}]}))!;
   const original=(await db.createInvoice({patientId:owner,baseCurrency:"YER",discountMinor:0,note:null,createdBy:session.username,items:[{serviceId:null,doctorId:doctor.id,description:"Synthetic currency commission",quantity:1,unitPriceMinor:2500}]}))!;
   const paid=await db.recordPayment({patientId:owner,invoiceId:original.id,kind:"payment",amountMinor:90000,currency:"SAR",baseCurrency:"YER",exchangeRate:410,method:"cash",note:null,createdBy:session.username,idempotencyKey:`currency-full-paid-${++serial}`});expect(paid.reason).toBeNull();
   await db.updateUser(staff.id,{commissionConfig:{...config,defaultPercent:60}},{actor:session.username});
@@ -181,6 +182,10 @@ it.each(["collected_cash","invoiced"] as const)("reclassifies unpaid %s commissi
   // A later same-currency correction must carry new SAR receipts to its leaf,
   // without donating them to the patient's earlier unrelated SAR invoice.
   const active=(await q("SELECT corrected_invoice_id FROM invoice_corrections WHERE original_invoice_id=$1",[original.id]))[0].corrected_invoice_id;
+  await withTransaction(db.getPool(), async client => {
+    expect(await db.cancellationHasAllocatedCash(client, owner, active)).toBe(true);
+    expect(await db.cancellationHasAllocatedCash(client, owner, otherInvoice.id)).toBe(false);
+  });
   const later=await db.recordPayment({patientId:owner,invoiceId:active,kind:"payment",amountMinor:10000,currency:"SAR",baseCurrency:"YER",exchangeRate:410,method:"cash",note:null,createdBy:session.username,idempotencyKey:`currency-later-${++serial}`});expect(later.reason).toBeNull();
   const next=await revision.readInvoiceRevision(active,session);
   await revision.reviseInvoice(active,{...command,idempotencyKey:`currency-later-invoice-${++serial}`,expectedSourceHash:next.sourceHash,lines:next.invoice.items.map(item=>({itemId:item.id,quantity:1,unitPrice:"2500"})),expectedRemainingMinor:150000},session);

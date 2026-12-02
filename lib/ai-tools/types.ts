@@ -3,11 +3,13 @@
  * (Aqlan Center AI Tool Layer - Types & Specifications)
  */
 
+import type { StaffAccessOverrides } from "../staff-access-types";
 import type { Role } from "../roles";
 import type { DoctorPermissions } from "../doctor-permissions";
 import type { Currency } from "../money";
 
 export interface AiToolContext {
+  staffAccessOverrides?: StaffAccessOverrides;
   userId?: number;
   username?: string;
   userName?: string;

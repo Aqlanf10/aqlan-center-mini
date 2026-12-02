@@ -1,3 +1,4 @@
+import { seedFinanceActor } from "../helpers/finance-actor";
 import { createHash } from "node:crypto";
 import { Client } from "pg";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -11,7 +12,9 @@ stubPostgresEnv();
 const auth = vi.hoisted(() => ({
   session: { username: "synthetic-settings-fx-race", role: "admin", userId: 1 },
 }));
-vi.mock("@/lib/session", () => ({ requireSession: async () => auth.session }));
+vi.mock("@/lib/session", async original => ({
+  ...await original<typeof import("../../lib/session")>(), requireSession: async () => auth.session,
+}));
 const db = await import("../../lib/db");
 const { POST } = await import("../../app/api/payments/route");
 
@@ -28,6 +31,7 @@ let closedShiftId: number;
 beforeAll(async () => {
   await dropPublicSchema(target.testUrl.toString());
   await db.ensureSchema();
+  auth.session = await seedFinanceActor(db.getPool(), auth.session.username);
   await db.getPool().query("INSERT INTO cashier_shifts(opened_by) VALUES($1)", [ACTOR]);
   const { rows: [closed] } = await db.getPool().query<{ id: number }>(
     `INSERT INTO cashier_shifts(opened_by,status,closed_by,closed_at,counted_yer,counted_sar,counted_usd)

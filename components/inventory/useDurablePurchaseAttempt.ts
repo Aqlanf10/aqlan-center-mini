@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { staffActionVisible } from "@/lib/staff-access-types";
 import { useSession } from "@/components/SessionProvider";
 import { acknowledgePurchaseCommand, PurchaseRecoveryError, readPurchaseJournal, reservePurchaseCommand, type PurchaseJournal } from "@/lib/purchase-command-journal";
 import { createPurchaseCommand, purchaseInputError, PURCHASE_STORAGE_ERROR, PURCHASE_UNCERTAIN, readPurchaseReceipt, type PurchaseCommand, type PurchaseReceipt } from "@/lib/inventory-purchase-command";
@@ -39,7 +40,8 @@ function readResponse(command: PurchaseCommand, stillCurrent: () => boolean) {
  * button is useful but is not the synchronous reservation or server receipt. */
 export function useDurablePurchaseAttempt(itemId: number | null) {
   const session = useSession(), actor = session?.username ?? "";
-  const enabled = !!actor && itemId !== null && (session?.role === "admin" || session?.role === "reception");
+  const enabled = !!actor && itemId !== null && staffActionVisible(session, "inventory.purchases.record",
+    session?.role === "admin" || session?.role === "reception");
   const token = useMemo(() => ({ actor, itemId, session }), [actor, itemId, session]);
   const [state, setState] = useState<State>(empty);
   const current = useRef<State>(empty), lifetime = useRef<object | null>(null), inFlight = useRef(false);

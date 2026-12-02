@@ -1,7 +1,14 @@
+import { appointmentChangeGuard } from "@/lib/staff-appointment-change";
+import { StaffAccessError } from "@/lib/staff-access-error";
+import { staffActionVisible } from "@/lib/staff-access-types";
+import { usualIntakeRole } from "@/lib/staff-intake-authority";
+import { changeDeskAppointment } from "@/lib/staff-appointment-route";
+import { admitBookedAppointment } from "@/lib/staff-clinic-operations";
+import { ClinicActionDenied, clinicDenied } from "@/lib/staff-clinic-authority";
 import { NextResponse } from "next/server";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
-import { arriveAppointment, closeBookedAppointment, deleteAppointment, getAppointment, resolvePastBooking } from "@/lib/db";
+import { closeBookedAppointment, deleteAppointment, getAppointment, resolvePastBooking } from "@/lib/db";
 import { readManualReminderSnapshot, recordManualAppointmentReminder, STALE_MANUAL_REMINDER_MESSAGE } from "@/lib/manual-appointment-reminder";
 import { findWaitingCandidatesForSlot } from "@/lib/waiting-list-match";
 import { authorizeAppointment } from "@/lib/operational-access";
@@ -58,6 +65,12 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
     return NextResponse.json({ message: "رقم الموعد غير صالح." }, { status: 400 });
   }
 
+  const query = new URL(request.url).searchParams;
+  if (query.getAll("view").includes("scheduling")) {
+    if (query.size !== 1 || !/^[1-9]\d*$/.test(rawId) || id > 2147483647) return NextResponse.json({ message: "طلب غير صالح." }, { status: 400 });
+    return changeDeskAppointment(request, session, id);
+  }
+
   /* حارسُ المورد قبل الجسد: «هل معك جلسة؟» لا تكفي — والسؤال «هل هذا المريض لك؟».
      ورقمُ المريض يُحسم من الموعد في الجدول لا ممّا يرسله الطلب. */
   const allowed = await authorizeAppointment(session, id);
@@ -78,7 +91,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
   try {
     if (action === "arrive") {
       // الوصول يفتح صفًّا في اللوحة — هذا ما يجعل الحجز والانتظار نظامًا واحدًا.
-      const ok = await arriveAppointment(id, { actor: session.username, actorRole: session.role });
+      const ok = await admitBookedAppointment(session, id);
       if (!ok) {
         return NextResponse.json(
           { message: "سُجّل وصوله بالفعل أو تغيّرت حالة الموعد." },
@@ -95,12 +108,15 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
       if (!ok) return NextResponse.json({ message: STALE_MANUAL_REMINDER_MESSAGE }, { status: 409 });
       return NextResponse.json({ ok: true });
     }
+    if ((action === "cancel" || action === "reschedule") && !staffActionVisible(session,
+      action === "cancel" ? "appointments.cancel" : "appointments.reschedule", usualIntakeRole(session.role))) return clinicDenied();
     if (action === "cancel" || action === "no_show") {
       /* الحارس في الجملة لا قبلها: الشاشة لا تعرض الزرّين إلا على المحجوز، وجهازان
          يضغطان معًا — «وصل» و«لم يحضر» — كان أحدهما يمحو الآخر بلا أثر. */
       const closed = await closeBookedAppointment(
         id, action === "cancel" ? "cancelled" : "no_show",
         { actor: session.username, actorRole: session.role, reason: bodyReason },
+        action === "cancel" ? appointmentChangeGuard(session, id, "appointments.cancel") : undefined,
       );
       if (!closed) {
         return NextResponse.json(
@@ -118,6 +134,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
       const body_ = body as Record<string, unknown>;
       const result = await rescheduleAppointment({
         appointmentId: id,
+      nearbyAppointmentConfirmation: typeof body_.nearbyAppointmentConfirmation === "string" ? body_.nearbyAppointmentConfirmation : null,
         date: String(body_.date ?? ""),
         time: String(body_.time ?? ""),
         durationMinutes: body_.durationMinutes == null ? null : Number(body_.durationMinutes),
@@ -130,13 +147,13 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
         reason: bodyReason ?? "",
         overrideReason: typeof body_.overrideReason === "string" ? body_.overrideReason : null,
       }, {
-        username: session.username,
+        userId: session.userId, username: session.username,
         role: session.role,
         doctorPartyId: user?.partyId ?? null,
         /* صلاحيةُ التجاوز من المستخدم في الخادم لا من الطلب. */
         canOverrideCapacity: user?.permissions?.canOverrideCapacity === true,
         channel: "ui",
-      });
+      }, appointmentChangeGuard(session, id, "appointments.reschedule"));
 
       if (result.ok) {
         return NextResponse.json({
@@ -168,7 +185,9 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
       });
     }
     return NextResponse.json({ message: "إجراء غير معروف." }, { status: 400 });
-  } catch {
+  } catch (error) {
+    if (error instanceof StaffAccessError) return NextResponse.json({ message: error.message }, { status: error.status });
+    if (error instanceof ClinicActionDenied) return clinicDenied();
     return NextResponse.json({ message: "تعذّر تنفيذ الإجراء. أعد المحاولة." }, { status: 500 });
   }
 }

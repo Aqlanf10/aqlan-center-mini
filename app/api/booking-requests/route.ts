@@ -1,24 +1,32 @@
-import { NextResponse } from "next/server";
-import { listBookingRequests } from "@/lib/db";
+import { ensureSchema, getPool, listBookingRequests } from "@/lib/db";
 import { requireSession } from "@/lib/session";
+import { StaffAccessError } from "@/lib/staff-access-error";
+import { bookingRequestAccess } from "@/lib/staff-booking-requests";
+import { withTransaction } from "@/lib/transactions";
+import { privateReply, requireBookingRequestAccess } from "./access";
 
 export const dynamic = "force-dynamic";
 
 export async function GET(request: Request) {
   const session = await requireSession();
-  if (!session) {
-    return NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
+  if (!session) return privateReply({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, 401);
+  if (!bookingRequestAccess(session.role, session.staffAccessOverrides).view) {
+    return privateReply({ message: "لا تملك صلاحية عرض طلبات الحجز." }, 403);
   }
-  if (session.role !== "admin" && session.role !== "reception") {
-    return NextResponse.json({ message: "عرض طلبات الحجز للاستقبال والإدارة." }, { status: 403 });
-  }
-  const status = new URL(request.url).searchParams.get("status") ?? "new";
+  const query = new URL(request.url).searchParams;
+  const status = query.get("status") ?? "new";
   if (status !== "new" && status !== "confirmed" && status !== "rejected") {
-    return NextResponse.json({ message: "حالة غير معروفة." }, { status: 400 });
+    return privateReply({ message: "حالة غير معروفة." }, 400);
   }
   try {
-    return NextResponse.json(await listBookingRequests(status));
-  } catch {
-    return NextResponse.json({ message: "تعذّر تحميل الطلبات." }, { status: 500 });
+    await ensureSchema();
+    return await withTransaction(getPool(), async (client) => {
+      const access = await requireBookingRequestAccess(session, client, "view");
+      const requests = await listBookingRequests(status, client);
+      return privateReply(query.get("view") === "workspace" ? { requests, access } : requests);
+    });
+  } catch (error) {
+    if (error instanceof StaffAccessError) return privateReply({ message: error.message }, error.status);
+    return privateReply({ message: "تعذّر تحميل الطلبات." }, 500);
   }
 }

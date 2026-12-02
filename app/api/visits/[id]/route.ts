@@ -1,3 +1,5 @@
+import { intakeGuard } from "@/lib/staff-intake-authority";
+import { StaffAccessError } from "@/lib/staff-access-error";
 import { NextResponse } from "next/server";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
@@ -167,7 +169,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
       if (!isAdmin(session.role) && session.role !== "doctor" && session.role !== "reception") {
         return NextResponse.json({ message: "فتح الملف للطبيب أو المدير أو الاستقبال." }, { status: 403 });
       }
-      const opened = await openVisitPatientFile(id);
+      const opened = await openVisitPatientFile(id, intakeGuard(session,"patients.create",true));
       if (!opened.ok) {
         return NextResponse.json(
           { message: opened.reason === "signed" ? "الزيارة موقَّعة — ملفّها فُتح عند توقيعها." : "الزيارة غير موجودة." },
@@ -185,7 +187,8 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
     }
 
     return NextResponse.json({ message: "إجراء غير معروف." }, { status: 400 });
-  } catch {
+  } catch (error) {
+    if (error instanceof StaffAccessError) return NextResponse.json({message:error.message}, {status:error.status});
     return NextResponse.json({ message: "تعذّر تنفيذ الإجراء. أعد المحاولة." }, { status: 500 });
   }
 }

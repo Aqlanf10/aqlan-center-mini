@@ -24,13 +24,20 @@ export async function getLabCases(
 
   try {
     let doctorId = params.doctorId;
-    if (context.role === "doctor" && !context.canViewAllPatients && context.doctorPartyId) {
+    const role = context.role ?? context.userRole;
+    const scopedDoctor = role === "doctor" && !context.canViewAllPatients;
+    if (context.staffAccessOverrides?.["clinical.lab.view"] === false || !role || !["admin", "doctor", "reception"].includes(role) ||
+        (scopedDoctor && !context.doctorPartyId)) {
+      return { success: false, textSummary: "لا تتاح قراءة طلبات المختبر لهذا الحساب." };
+    }
+    if (scopedDoctor && context.doctorPartyId) {
       doctorId = context.doctorPartyId;
     }
 
     const orders: LabOrder[] = await listLabOrders({
       status: params.status || "active",
       doctorId,
+      ...(scopedDoctor && doctorId ? { scopeDoctorPartyId: doctorId } : {}),
       limit: 30,
     }).catch(() => []);
 
@@ -101,7 +108,8 @@ ${itemsText}${orders.length > 6 ? `\n... و (${orders.length - 6}) طلبات أ
       cards,
       table,
       actions: [{ label: "شاشة المعمل الكاملة", href: "/lab", actionType: "navigate" }],
-      data: orders,
+      // The returned tool payload uses the same operational fields as the visible list.
+      data: orders.map(({ id, status, workType, dueDate }) => ({ id, status, workType, dueDate })),
     };
   } catch (err) {
     return {

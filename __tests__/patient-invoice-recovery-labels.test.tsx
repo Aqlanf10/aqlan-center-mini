@@ -266,6 +266,25 @@ async function mount() { render(); await flush(); }
 const ledgerReads = () => fetchMock.mock.calls.filter(([url]) => String(url).endsWith("/ledger"));
 
 describe("actual PatientLedger canonical response integration and ownership", () => {
+  it("filters the saved list to cancelled invoices with their original numbers and lines, without rereading or changing account totals", async () => {
+    const cancelled = invoice({ status:"cancelled", items:[{id:8, description:"SYN-ORIGINAL-LINE", quantity:2, unitPriceMinor:5000, totalMinor:10000}] });
+    read = async () => response(payload({ invoices: [cancelled, invoice({id:62, invoiceNumber:"SYNTH-OPEN", status:"open"})] }));
+    await mount();
+    const list = () => elements(render()).find(element => element.props.id === "saved-invoices")!;
+    const filter = () => elements(list()).find(element => element.type === "input" && element.props.type === "checkbox")!;
+    const before = fetchMock.mock.calls.length;
+    expect(text(list())).toContain("SYNTH-OPEN");
+    (filter().props.onChange as (event:{target:{checked:boolean}})=>void)({target:{checked:true}});
+    expect(text(list())).toContain("SYNTH-INV-61");
+    expect(text(list())).toContain("SYN-ORIGINAL-LINE");
+    expect(text(list())).not.toContain("SYNTH-OPEN");
+    expect(elements(list()).find(element => element.type === InvoiceSettlementStatus)?.props.invoice).toEqual(cancelled);
+    expect(text(render())).toContain(formatMoney(14000, "SAR"));
+    (filter().props.onChange as (event:{target:{checked:boolean}})=>void)({target:{checked:false}});
+    expect(text(list())).toContain("SYNTH-OPEN");
+    expect(fetchMock.mock.calls.length).toBe(before);
+  });
+
   it("renders the existing server projection while retaining 145/5/140 account truth and collection filtering", async () => {
     await mount();
     expect(statusHtml(61)).toContain(formatMoney(10000, "SAR")); expect(statusHtml(62)).toContain(formatMoney(4000, "SAR"));

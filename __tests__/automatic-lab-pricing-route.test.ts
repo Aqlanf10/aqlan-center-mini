@@ -27,6 +27,16 @@ beforeEach(() => {
 });
 
 describe("actual lab POST automatic pricing error boundary (synthetic writer stub)", () => {
+  it("redacts an existing administrator’s cost from the create response after revocation", async () => {
+    boundary.requireSession.mockResolvedValue({ username: "synthetic", role: "admin", staffAccessOverrides: { "lab.orders.view-cost": false } });
+    const result = await POST(request());
+    expect(result.status).toBe(201);
+    const returned = await result.json();
+    expect(returned.id).toBe(created.id);
+    expect(returned).not.toHaveProperty("costMinor");
+    expect(returned).not.toHaveProperty("costCurrency");
+  });
+
   it.each(["lab_order_exchange_rate_invalid", "lab_order_automatic_price_invalid"] as const)(
     "returns honest 409 for %s without success audit", async code => {
       const error = new LabOrderPricingConflict(code);

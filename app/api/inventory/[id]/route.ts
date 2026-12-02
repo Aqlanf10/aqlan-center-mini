@@ -1,7 +1,10 @@
 import { NextResponse } from "next/server";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
-import { updateInventoryItem } from "@/lib/db";
+import { staffActionAllowed } from "@/lib/staff-action-access";
+import { withTransaction } from "@/lib/transactions";
+import { clinicOperationsRole } from "@/lib/staff-access-ops";
+import { getPool, updateInventoryItem } from "@/lib/db";
 import { inventoryDetailWithLinks } from "@/lib/inventory-domain/read";
 import { inventoryMovementForRead } from "@/lib/inventory-domain/presentation";
 import { canManageInventory, isAdmin } from "@/lib/roles";
@@ -21,13 +24,17 @@ const readId = (raw: string): number | null => {
 export async function GET(_request: Request, context: { params: Promise<{ id: string }> }) {
   const session = await requireSession();
   if (!session) return denied();
+  if (!clinicOperationsRole(session.role) || !await staffActionAllowed(session, "inventory.references.view", true)) {
+    return NextResponse.json({ message: "لا تملك صلاحية عرض سجل حركات المادة." }, { status: 403 });
+  }
   const { id: rawId } = await context.params;
   const id = readId(rawId);
   if (!id) return NextResponse.json({ message: "رقم البند غير صالح." }, { status: 400 });
   try {
     const detail = await inventoryDetailWithLinks(id);
     if (!detail) return NextResponse.json({ message: "البند غير موجود." }, { status: 404 });
-    return NextResponse.json({ ...detail, movements: detail.movements.map(movement => inventoryMovementForRead(movement, isAdmin(session.role))) });
+    const prices = await staffActionAllowed(session, "inventory.costs.view", isAdmin(session.role));
+    return NextResponse.json({ ...detail, movements: detail.movements.map(movement => inventoryMovementForRead(movement, prices, isAdmin(session.role))) });
   } catch {
     return NextResponse.json({ message: "تعذّر تحميل تفاصيل البند." }, { status: 500 });
   }
@@ -40,7 +47,10 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
 export async function PATCH(request: Request, context: { params: Promise<{ id: string }> }) {
   const session = await requireSession();
   if (!session) return denied();
-  if (!canManageInventory(session.role)) {
+  const legacy = canManageInventory(session.role);
+  const forbidden = () => NextResponse.json({ message: "لا تملك صلاحية هذا التغيير في المخزون." }, { status: 403 });
+  if (!await staffActionAllowed(session, "inventory.items.edit", legacy)
+    && !await staffActionAllowed(session, "inventory.items.set-active", legacy)) {
     return NextResponse.json({ message: "تعديل البنود للمدير والاستقبال." }, { status: 403 });
   }
   const { id: rawId } = await context.params;
@@ -51,7 +61,10 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
   try { body = await readJsonBody(request, JSON_BODY_LIMIT_BYTES); } catch (error) { const bounded = bodyErrorResponse(error); if (bounded) return bounded;
     return NextResponse.json({ message: "طلب غير صالح." }, { status: 400 });
   }
-  const source = (body ?? {}) as Record<string, unknown>;
+  if (!body || typeof body !== "object" || Array.isArray(body)) return NextResponse.json({ message: "طلب غير صالح." }, { status: 400 });
+  const source = body as Record<string, unknown>;
+  const changesState = Object.hasOwn(source, "isActive");
+  const changesDetails = !changesState || Object.keys(source).some(key => key !== "isActive");
 
   const patch: Parameters<typeof updateInventoryItem>[1] = {};
   if (typeof source.name === "string" && source.name.trim()) patch.name = source.name.trim().slice(0, 120);
@@ -71,9 +84,14 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
   if (source.isActive !== undefined) patch.isActive = Boolean(source.isActive);
 
   try {
-    const item = await updateInventoryItem(id, patch, session.username);
-    if (!item) return NextResponse.json({ message: "البند غير موجود." }, { status: 404 });
-    return NextResponse.json(item);
+    return await withTransaction(getPool(), async client => {
+      if (changesDetails && !await staffActionAllowed(session, "inventory.items.edit", legacy, client)) return forbidden();
+      if (changesState && !await staffActionAllowed(session, "inventory.items.set-active", legacy, client)) return forbidden();
+      const item = await updateInventoryItem(id, patch, session.username, client);
+      if (!item) return NextResponse.json({ message: "البند غير موجود." }, { status: 404 });
+      if (!clinicOperationsRole(session.role)) return NextResponse.json({ id: item.id, isActive: item.isActive });
+      return NextResponse.json(item);
+    });
   } catch (error) {
     if (error && typeof error === "object" && "code" in error && error.code === "historical_unit_change") {
       return NextResponse.json({ code: "historical_unit_change", message: "وحدة الصنف مرتبطة بحركات تاريخية. تحتاج تحويلًا معتمدًا يحفظ معنى الكميات السابقة." }, { status: 409 });

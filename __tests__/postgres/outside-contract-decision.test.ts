@@ -1,3 +1,4 @@
+import { restoreHistoricalCancelledInvoice } from "./_historical-invoice-cancellation";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { assertRealPostgresUrl, dropPublicSchema, stubPostgresEnv } from "./_setup";
 
@@ -14,8 +15,7 @@ const db = await import("../../lib/db");
 const {
   ensureSchema, getPool, resetPoolForTesting, openShift, addVisit, recordAdjustment, setVisitProcedures,
   signClinicalVisit, visitWalkout, listPendingOrthoDecisions, decideOrthoAdjustmentBilling, getClinicalVisit,
-  setInvoiceStatus,
-} = db;
+  } = db;
 const { clinicDateString } = await import("../../lib/schedule");
 const today = clinicDateString(new Date(), db.CLINIC_TIME_ZONE);
 
@@ -160,7 +160,7 @@ describe("(P1-C) outside-contract adjustment decision", () => {
     });
     const signed = await sign(visitId);
     expect(signed.orthoBillingDecision).toBe("billed");
-    await setInvoiceStatus(signed.invoiceId!, "cancelled", { actor: "admin", actorRole: "admin" });
+    await restoreHistoricalCancelledInvoice(signed.invoiceId!, { actor: "admin", actorRole: "admin" });
     expect(await q(`SELECT billing_decision, billing_invoice_id FROM ortho_adjustments WHERE id = $1`, [adjustmentId]))
       .toEqual([{ billing_decision: null, billing_invoice_id: null }]);
     expect((await listPendingOrthoDecisions()).map((row) => row.adjustmentId)).toContain(adjustmentId);

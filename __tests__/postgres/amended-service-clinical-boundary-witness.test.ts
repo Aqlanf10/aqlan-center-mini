@@ -1,3 +1,4 @@
+import { restoreHistoricalCancelledInvoice } from "./_historical-invoice-cancellation";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { writeFile } from "node:fs/promises";
 import { Client } from "pg";
@@ -281,8 +282,8 @@ it("uses the immutable amendment label after a catalog rename and preserves ever
 
 it("preserves the existing source-cancellation fence and does not reopen amended work for billing", async () => {
   const f = await fixture();
-  await expect(db.setInvoiceStatus(f.invoiceId, "cancelled", { actor: session.username, actorRole: "admin" })).rejects.toThrow("approved agreement source requires financial review");
-  await expect(db.setInvoiceStatus(f.amendment.deltaInvoiceId, "cancelled", { actor: session.username, actorRole: "admin" })).rejects.toThrow("agreement delta receivable is immutable");
+  await expect(restoreHistoricalCancelledInvoice(f.invoiceId, { actor: session.username, actorRole: "admin" })).rejects.toThrow("approved agreement source requires financial review");
+  await expect(restoreHistoricalCancelledInvoice(f.amendment.deltaInvoiceId, { actor: session.username, actorRole: "admin" })).rejects.toThrow("agreement delta receivable is immutable");
   const visitId = await visit(f);
   expect((await save(f, visitId, null)).status).toBe(200);
   const before = await signFootprint(f.patientId, visitId);

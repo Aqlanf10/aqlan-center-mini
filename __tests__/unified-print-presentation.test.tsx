@@ -18,7 +18,7 @@ vi.mock("@/lib/db", async importOriginal => ({ ...await importOriginal<typeof im
   getLabOrderById: async () => dispatchOrder({ labName: "مختبر عرض صناعي", doctorName: "طبيب عرض صناعي", workType: "جسر تجريبي للاختبار فقط" }),
   patientStatementSnapshot: async () => ({ ledger: { invoices: [state.invoice!], payments: [state.payment!], openings: [] }, planCurrencies: new Map(), plans: [], historicalAgreements: [] }),
 }));
-vi.mock("@/lib/patient-access", () => ({ canAccessPatient: async () => true }));
+vi.mock("@/lib/patient-access", () => ({ canAccessPatient: async () => true, canViewPatientMoney: async () => true }));
 vi.mock("@/lib/receipt-provenance-db", () => ({ readReceiptProvenance: async () => ({}) }));
 vi.mock("@/components/PrintButton", () => ({ PrintButton: () => null, ReprintMark: () => null }));
 import InvoicePage from "../app/print/invoice/[id]/page";
