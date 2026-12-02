@@ -208,6 +208,37 @@ describe("aiChat — فشل المزود لا يسرّب أي تفصيلة خا�
 });
 
 describe("المحولات — نفس قاعدة التعقيم على مستوى كل بروتوكول", () => {
+  it.each(["http", "transport"])("suppresses opaque saved credentials in compatible adapter errors (%s)", async mode => {
+    const opaque = "synthetic-opaque-value-987654";
+    const fetchImpl = (async () => {
+      if (mode === "transport") throw new Error("rejected " + opaque);
+      return json({ error: { message: "rejected " + opaque } }, 401);
+    }) as typeof fetch;
+    const result = await new OpenAiCompatibleAdapter().chat(
+      { messages: [{ role: "user", content: "فحص" }], fetchImpl },
+      providerConfig({ apiKeyEnc: encryptSecret(opaque) }),
+    );
+    expect(result.ok).toBe(false);
+    expect(result.error).not.toContain(opaque);
+    expect(result.error).not.toContain("rejected ");
+  });
+
+  it("suppresses URL-encoded opaque Gemini credentials in provider errors", async () => {
+    const opaque = "synthetic opaque+value";
+    const encoded = encodeURIComponent(opaque);
+    const fetchImpl = (async () => json({ error: { message: "rejected " + encoded } }, 401)) as typeof fetch;
+    const result = await new GoogleGeminiAdapter().chat(
+      { messages: [{ role: "user", content: "فحص" }], fetchImpl },
+      providerConfig({
+        protocolType: "google-gemini", baseUrl: "https://generativelanguage.googleapis.com",
+        apiKeyEnc: encryptSecret(opaque),
+      }),
+    );
+    expect(result.ok).toBe(false);
+    expect(result.error).toContain("بيانات الاعتماد");
+    expect(result.error).not.toContain(encoded);
+  });
+
   it("OpenAI-compatible: 401 برسالة تحمل مفتاحاً ⇒ التصنيف الآمن فقط", async () => {
     const adapter = new OpenAiCompatibleAdapter();
     const fetchImpl = (async () =>
