@@ -11,6 +11,7 @@ import {INVENTORY_SUPPLIER_NUMBER_SQL} from "../../lib/inventory-domain/supplier
 import {valuationSnapshot} from "../../lib/inventory-domain/procurement";
 import {REFERENCE_PROTOCOL, type ReferenceInput, type ReferenceAuthority} from "../../lib/inventory-reference-protocol";
 import {INVENTORY_SUPPLIER_DOCUMENTS_SQL} from "../../lib/inventory-domain/supplier-document-schema-proposal";
+import type {SupplierDocument} from "../../lib/inventory-domain/supplier-documents";
 import {supplierDocumentPermissions} from "../../lib/inventory-domain/supplier-document-actions";
 import {SUPPLIER_PROTOCOL} from "../../lib/inventory-supplier-protocol";
 
@@ -146,8 +147,8 @@ it("P36 uses real target-bound commands for 150/148 cartridges, two supplier inv
   expect(grant.status(),await grant.text()).toBe(200);
   const financeView=await get(finance,suppliers+"?orderId="+order.id);
   expect(financeView.documentActions.sort()).toEqual(Object.keys(supplierDocumentPermissions).sort());
-  const document=(kind:keyof typeof supplierDocumentPermissions,invoiceId:string,fields:object)=>({id:k(),kind,invoiceId,reason,authority:financeView.authority,...fields});
-  const send=(d:ReturnType<typeof document>,status=201)=>post(finance,suppliers,{command:d.kind,document:d},status);
+  const document=(kind:keyof typeof supplierDocumentPermissions,invoiceId:string,fields:Omit<SupplierDocument,"kind"|"id"|"invoiceId"|"authority"|"reason">):SupplierDocument=>({id:k(),kind,invoiceId,reason,authority:financeView.authority,...fields});
+  const send=(d:SupplierDocument,status=201)=>post(finance,suppliers,{command:d.kind,document:d},status);
   const advance=await post(owner,"/api/expenses",{category:"supplier",partyId:supplier,amount:"400",currency:"SAR",prepayment:true,prepaymentReason:"Synthetic advance before next settlement"},201);
   const cashCount=async()=>(await f.db.query("SELECT COUNT(*)::int n FROM expenses WHERE party_id=$1",[supplier])).rows[0].n;
   expect(await cashCount()).toBe(2);
