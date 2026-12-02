@@ -23,3 +23,11 @@ it('continues to fail closed for other ownership read failures',async()=>{
   deps.owner.mockRejectedValue(new Error('synthetic database failure'));
   expect(await canAccessPatient(session,7,undefined,client,'nowait')).toBe(false);
 });
+
+it("requires a current linked clinician before accepting the all-patients grant", async () => {
+  deps.user.mockResolvedValue({ isActive: true, partyId: null, permissions: { canViewAllPatients: true } });
+  expect(await canAccessPatient(session,7,undefined,client,"snapshot")).toBe(false);
+  expect(deps.owner).not.toHaveBeenCalled();
+  deps.user.mockResolvedValue({ isActive: true, partyId: 11, permissions: { canViewAllPatients: true } });
+  expect(await canAccessPatient(session,7,undefined,client,"snapshot")).toBe(true);
+});

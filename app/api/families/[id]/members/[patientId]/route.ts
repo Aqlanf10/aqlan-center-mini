@@ -1,6 +1,6 @@
 import { unlinkPatientFromFamily } from "@/lib/db";
 import { idOf, json } from "@/lib/case-route";
-import { familyFailure, familyResponse, familyWriter } from "@/lib/family-route";
+import { familyFailure, familyResponse, familyWriter, familyMutationActor, familyWriteError } from "@/lib/family-route";
 
 export const dynamic = "force-dynamic";
 
@@ -13,10 +13,10 @@ export async function DELETE(_request: Request, { params }: { params: Promise<{ 
   const patientId = idOf(raw.patientId);
   if (!familyId || !patientId) return json("رقم العائلة أو المريض غير صالح.", 400);
   try {
-    const result = await unlinkPatientFromFamily({ familyId, patientId }, { actor: guard.session.username, actorRole: guard.session.role });
+    const result = await unlinkPatientFromFamily({ familyId, patientId }, familyMutationActor(guard.session));
     if (!result.ok) return familyFailure(result.reason);
     return familyResponse(guard.session, result.family);
-  } catch {
-    return json("تعذّر فكّ الربط. أعد المحاولة.", 500);
+  } catch (error) {
+    return familyWriteError(error, "تعذّر فكّ الربط. أعد المحاولة.");
   }
 }

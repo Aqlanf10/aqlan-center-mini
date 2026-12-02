@@ -30828,7 +30828,7 @@ export interface PatientFamilyRecord {
 export type FamilyWriteFailure =
   | "family_not_found" | "patient_not_found" | "guarantor_not_found" | "already_in_family" | "not_member";
 
-type FamilyActor = { actor: string; actorRole?: string | null };
+type FamilyActor = { actor: string; actorRole?: string | null; authorize?: (client: DbClient) => Promise<void> };
 
 async function readFamilyRecord(
   executor: { query: DbClient["query"] }, familyId: number,
@@ -30945,6 +30945,7 @@ export async function createPatientFamily(
       });
     }
     const family = await readFamilyRecord(client, created.id);
+    await ctx.authorize?.(client);
     await client.query("COMMIT");
     return { ok: true, family: family as PatientFamilyRecord };
   } catch (error) {
@@ -30990,6 +30991,7 @@ export async function linkPatientToFamily(
       });
     }
     const record = await readFamilyRecord(client, input.familyId);
+    await ctx.authorize?.(client);
     await client.query("COMMIT");
     return { ok: true, family: record as PatientFamilyRecord };
   } catch (error) {
@@ -31022,6 +31024,7 @@ export async function unlinkPatientFromFamily(
       actor: ctx.actor, actorRole: ctx.actorRole ?? null,
     });
     const record = await readFamilyRecord(client, input.familyId);
+    await ctx.authorize?.(client);
     await client.query("COMMIT");
     return { ok: true, family: record as PatientFamilyRecord };
   } catch (error) {
@@ -31059,6 +31062,7 @@ export async function setFamilyGuarantor(
       actor: ctx.actor, actorRole: ctx.actorRole ?? null,
     });
     const record = await readFamilyRecord(client, input.familyId);
+    await ctx.authorize?.(client);
     await client.query("COMMIT");
     return { ok: true, family: record as PatientFamilyRecord };
   } catch (error) {
@@ -31094,6 +31098,7 @@ export async function updateFamilyDetails(
       });
     }
     const record = await readFamilyRecord(client, input.familyId);
+    await ctx.authorize?.(client);
     await client.query("COMMIT");
     return { ok: true, family: record as PatientFamilyRecord };
   } catch (error) {

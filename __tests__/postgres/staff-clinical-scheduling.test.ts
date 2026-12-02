@@ -129,3 +129,19 @@ it("protects ordinary reminder, no-show, past close and delete including rollbac
   expect((await remove()).status).toBe(200);
   expect(await db.getAppointment(a.id)).toBeNull();
 });
+
+it("keeps administrative family edits independent of the recorded guarantor and current family authority", async () => {
+  const families = await import("../../app/api/families/route");
+  const family = await import("../../app/api/families/[id]/route");
+  const guarantor = await import("../../app/api/families/[id]/guarantor/route");
+  const { familyKeys } = await import("../../lib/staff-family-policy");
+  await login("reception", { [familyKeys.guarantor]:false });
+  const create = await families.POST(request("POST","/",{name:"Synthetic household",members:[],guarantor:{kind:"none"}}));
+  expect(create.status).toBe(201);
+  const created = await create.json(), ctx = {params:Promise.resolve({id:String(created.id)})};
+  expect((await family.PATCH(request("PATCH","/", {name:"Synthetic revised"}),ctx)).status).toBe(200);
+  expect((await guarantor.PUT(request("PUT","/", {kind:"external",name:"Synthetic contact"}),ctx)).status).toBe(403);
+  await login("reception", { [familyKeys.manage]:false }); actor={...actor,staffAccessOverrides:{}};
+  expect((await family.PATCH(request("PATCH","/", {name:"Stale family write"}),ctx)).status).toBe(403);
+  expect((await db.getPatientFamilyRecord(created.id))?.name).toBe("Synthetic revised");
+});

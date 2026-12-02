@@ -1,3 +1,4 @@
+import { familyActions, familyKeys } from "./staff-family-policy";
 import type { StaffAccessAction } from "./staff-access-types";
 
 export const schedulingKeys = {
@@ -16,7 +17,7 @@ const clinicRoles = ["admin", "doctor", "reception"] as const;
 const clinic = (role: string) => clinicRoles.some(value => value === role);
 const desk = (role: string) => role === "admin" || role === "reception";
 
-export const clinicalFullActions: readonly StaffAccessAction[] = [
+const schedulingActions: readonly StaffAccessAction[] = [
   { key: schedulingKeys.reminder, label: "تسجيل تذكير الموعد", page: "/appointments", legacy: clinic,
     scope: "تأكيد تذكير الموعد المعروض ضمن ملف المريض، بعد مطابقة التاريخ والوقت والاسم والهاتف." },
   { key: schedulingKeys.closePast, label: "إقفال موعد فائت", page: "/recall", legacy: clinic,
@@ -38,7 +39,14 @@ export const clinicalFullActions: readonly StaffAccessAction[] = [
     scope: "تشغيل أو إيقاف إشعار التأخير فقط مع توثيق التغيير." },
 ].map(action => ({ ...action, module: "المواعيد والجدولة", allowDelegation: false, eligibleRoles: clinicRoles }));
 
+export const clinicalFullActions: readonly StaffAccessAction[] = [...schedulingActions, ...familyActions];
+
 const routes: Record<string, Record<string, readonly string[]>> = {
+  "/api/families": { GET: [familyKeys.manage], POST: [familyKeys.manage] },
+  "/api/families/[id]": { PATCH: [familyKeys.manage] },
+  "/api/families/[id]/members": { POST: [familyKeys.manage] },
+  "/api/families/[id]/members/[id]": { DELETE: [familyKeys.manage] },
+  "/api/families/[id]/guarantor": { PUT: [familyKeys.guarantor] },
   "/api/appointments/[id]": {
     PATCH: ["appointments.cancel", "appointments.reschedule", "appointments.arrive", schedulingKeys.closePast, schedulingKeys.reminder],
     DELETE: [schedulingKeys.delete],

@@ -1,6 +1,10 @@
+import { revalidateSessionInTransaction } from "./session";
+import { refuseStaffAccess, StaffAccessError } from "./staff-access-error";
+import { familyEditVisible } from "./staff-family-policy";
+import type { DbClient } from "./db";
 import { NextResponse } from "next/server";
 import type { FamilyWriteFailure, PatientFamilyRecord } from "@/lib/db";
-import { canEditFamilies, familyViewOf } from "@/lib/family-view";
+import { familyViewOf } from "@/lib/family-view";
 import { json } from "@/lib/case-route";
 import { requireSession } from "@/lib/session";
 
@@ -11,10 +15,10 @@ import { requireSession } from "@/lib/session";
  */
 type Session = NonNullable<Awaited<ReturnType<typeof requireSession>>>;
 
-export async function familyWriter(): Promise<{ ok: true; session: Session } | { ok: false; response: NextResponse }> {
+export async function familyWriter(guarantor = false): Promise<{ ok: true; session: Session } | { ok: false; response: NextResponse }> {
   const session = await requireSession();
   if (!session) return { ok: false, response: json("انتهت الجلسة. سجّل الدخول من جديد.", 401) };
-  if (!canEditFamilies(session.role)) {
+  if (!familyEditVisible(session, guarantor)) {
     return { ok: false, response: json("ربط العائلات وضامنها للاستقبال والإدارة.", 403) };
   }
   return { ok: true, session };
@@ -38,4 +42,15 @@ export async function familyResponse(session: Session, record: PatientFamilyReco
   const view = await familyViewOf(session, record, "write");
   if (!view.ok) return json("تعذّر عرض العائلة.", 500);
   return NextResponse.json(view.view, { status });
+}
+
+export function familyMutationActor(session: Session, guarantor = false) {
+  return { actor: session.username, actorRole: session.role, authorize: async (client: DbClient) => {
+    const current = await revalidateSessionInTransaction(session, client);
+    if (!current) refuseStaffAccess("session-expired");
+    if (!familyEditVisible(current, guarantor)) refuseStaffAccess("forbidden");
+  } };
+}
+export function familyWriteError(error: unknown, fallback: string) {
+  return error instanceof StaffAccessError ? json(error.message, error.status) : json(fallback, 500);
 }

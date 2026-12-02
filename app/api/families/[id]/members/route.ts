@@ -1,6 +1,6 @@
 import { linkPatientToFamily } from "@/lib/db";
 import { idOf, json, readBody } from "@/lib/case-route";
-import { familyFailure, familyResponse, familyWriter } from "@/lib/family-route";
+import { familyFailure, familyResponse, familyWriter, familyMutationActor, familyWriteError } from "@/lib/family-route";
 import { parseFamilyRole } from "@/lib/patient-families";
 
 export const dynamic = "force-dynamic";
@@ -18,10 +18,10 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
   const role = parseFamilyRole(read.body.role);
   if (!role.ok) return json(role.message, 400);
   try {
-    const result = await linkPatientToFamily({ familyId, patientId, role: role.value }, { actor: guard.session.username, actorRole: guard.session.role });
+    const result = await linkPatientToFamily({ familyId, patientId, role: role.value }, familyMutationActor(guard.session));
     if (!result.ok) return familyFailure(result.reason);
     return familyResponse(guard.session, result.family);
-  } catch {
-    return json("تعذّر ربط المريض بالعائلة. أعد المحاولة.", 500);
+  } catch (error) {
+    return familyWriteError(error, "تعذّر ربط المريض بالعائلة. أعد المحاولة.");
   }
 }

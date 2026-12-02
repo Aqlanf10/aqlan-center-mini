@@ -1,7 +1,8 @@
+import { familyEditVisible } from "@/lib/staff-family-policy";
 import { NextResponse } from "next/server";
 import { familyIdOfPatient } from "@/lib/db";
 import { idOf, json } from "@/lib/case-route";
-import { buildFamilyView, canEditFamilies } from "@/lib/family-view";
+import { buildFamilyView } from "@/lib/family-view";
 import { canAccessPatient } from "@/lib/patient-access";
 import { requireSession } from "@/lib/session";
 
@@ -23,11 +24,11 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
   try {
     const familyId = await familyIdOfPatient(patientId);
     if (familyId === undefined) return json("لا يوجد مريض بهذا الرقم.", 404);
-    const canEdit = canEditFamilies(session.role);
-    if (familyId === null) return NextResponse.json({ family: null, canEdit });
+    const canEdit = familyEditVisible(session), canEditGuarantor = familyEditVisible(session, true);
+    if (familyId === null) return NextResponse.json({ family: null, canEdit, canEditGuarantor });
     const result = await buildFamilyView(session, familyId);
-    if (!result.ok) return NextResponse.json({ family: null, canEdit });
-    return NextResponse.json({ family: result.view, canEdit });
+    if (!result.ok) return NextResponse.json({ family: null, canEdit, canEditGuarantor });
+    return NextResponse.json({ family: result.view, canEdit, canEditGuarantor });
   } catch {
     return json("تعذّر تحميل عائلة المريض.", 500);
   }

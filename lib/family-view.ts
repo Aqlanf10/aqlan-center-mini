@@ -1,3 +1,4 @@
+import { familyEditVisible } from "./staff-family-policy";
 import type { SessionPayload } from "./auth";
 import { familyMemberBalances, getPatientFamilyRecord, type PatientFamilyRecord } from "./db";
 import { canAccessPatient, canViewPatientMoney } from "./patient-access";
@@ -112,7 +113,7 @@ export async function familyViewOf(
       members,
       canSeeMoney,
       ...(canSeeMoney ? { totals: familyTotals(members.map((member) => ({ balances: member.balances ?? [] }))) } : {}),
-      canEdit: canEditFamilies(session.role),
+      canEdit: familyEditVisible(session),
     },
   };
 }
