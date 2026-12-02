@@ -474,6 +474,13 @@ export class OpenAiResponsesAdapter implements AIProviderAdapter {
       if (typeof payload.model !== "string" || !payload.model.trim()) {
         return fail("لم يحدد رد OpenAI النموذج الذي نفذ الطلب.");
       }
+      // The returned model is untrusted metadata persisted in connection evidence.
+      // Accept bounded identifier syntax only, and never echo the saved credential.
+      if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$/.test(payload.model)
+        || sanitizeProviderDetail(payload.model) !== payload.model
+        || (apiKey.length > 0 && payload.model.includes(apiKey))) {
+        return fail("أعاد OpenAI معرّف نموذج غير صالح.");
+      }
       return { ok: true, content, model: payload.model, latencyMs: Date.now() - started };
     } catch {
       return fail("تعذر الاتصال بـ OpenAI أو انتهت المهلة.");
