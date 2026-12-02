@@ -1,4 +1,5 @@
 "use client";
+import { StoreIssueSource } from "./inventory/StoreIssueSource";
 import { useInventoryIssueRequest } from "@/lib/inventory-issue-request";
 
 import { useCallback, useEffect, useState } from "react";
@@ -42,6 +43,8 @@ export function PatientMaterials({
   const [error, setError] = useState<string | null>(null);
 
   // Form states
+  const [tracked,setTracked]=useState(false);
+  const [place,setPlace]=useState("");
   const [selectedItemId, setSelectedItemId] = useState<number | "">("");
   const [qty, setQty] = useState("1");
   const [selectedVisitId, setSelectedVisitId] = useState<number | "">("");
@@ -62,6 +65,7 @@ export function PatientMaterials({
 
       if (invRes.ok) {
         const invData = await invRes.json();
+        setTracked(invData.trackedSourcesEnabled===true);
         const rawItems = (invData.items ?? invData) as InventoryItem[];
         setItems(rawItems.filter((i) => i.isActive !== false));
       }
@@ -92,7 +96,7 @@ export function PatientMaterials({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           kind: "out",
-          issueId:issue.forInput([selectedItemId,qty,reason,selectedVisitId,patientId]),
+          issueId:issue.forInput([selectedItemId,qty,reason,selectedVisitId,patientId,place]), locationId:place||null,
           qty: Number(qty),
           reason: reason.trim() || `صرف علاجي للمريض #${patientId}`,
           visitId: selectedVisitId || null,
@@ -148,7 +152,7 @@ export function PatientMaterials({
               <span className="mb-1 block font-bold text-slate-600">اختر المادة / المستهلك *</span>
               <select
                 value={selectedItemId}
-                onChange={(e) => setSelectedItemId(e.target.value ? Number(e.target.value) : "")}
+                onChange={(e) => {setPlace("");setSelectedItemId(e.target.value ? Number(e.target.value) : "");}}
                 required
                 className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs outline-none focus:border-navy-800"
               >
@@ -162,7 +166,8 @@ export function PatientMaterials({
               </select>
             </label>
 
-            <label className="text-xs">
+            {tracked && selectedItemId && <StoreIssueSource itemId={selectedItemId} value={place} onSelect={setPlace}/>}
+          <label className="text-xs">
               <span className="mb-1 block font-bold text-slate-600">
                 الكمية المصروفة {selectedItem ? `(${selectedItem.unit})` : ""} *
               </span>

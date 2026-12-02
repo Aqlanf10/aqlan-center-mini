@@ -33,7 +33,9 @@ export async function GET() {
     ]);
     const visibleItems = legacy ? items : items.map(({ id, name, category, unit, minLevel, balance, status, isActive }) =>
       ({ id, name, category, unit, minLevel, balance, status, isActive }));
-    return NextResponse.json({ items: visibleItems, alerts });
+    const {inventoryIntegrationEnabled}=await import("@/lib/inventory-domain/rollout-flag");
+    const trackedSourcesEnabled=inventoryIntegrationEnabled() && await (await import("@/lib/inventory-domain/stock-issue")).stockSchemaReady(getPool());
+    return NextResponse.json({ items: visibleItems, alerts, ...(trackedSourcesEnabled?{trackedSourcesEnabled:true}:{}) });
   } catch {
     return NextResponse.json({ message: "تعذّر تحميل المخزون." }, { status: 500 });
   }

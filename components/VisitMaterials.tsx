@@ -1,5 +1,6 @@
 "use client";
 
+import { StoreIssueSource } from "./inventory/StoreIssueSource";
 import { useInventoryIssueRequest } from "@/lib/inventory-issue-request";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
@@ -35,6 +36,8 @@ function formatQty(qty: number): string {
  */
 export function VisitMaterials({ visitId, canAdd }: { visitId: number; canAdd: boolean }) {
   const issue=useInventoryIssueRequest();
+  const [tracked,setTracked]=useState(false);
+  const [place,setPlace]=useState("");
   const [services,setServices]=useState<{serviceId:number;itemId:number;name:string;quantity:string}[]>([]);
   const [service,setService]=useState("");
   const [lines, setLines] = useState<MaterialLine[]>([]);
@@ -70,6 +73,7 @@ export function VisitMaterials({ visitId, canAdd }: { visitId: number; canAdd: b
         const response = await fetch("/api/inventory", { cache: "no-store" });
         if (!response.ok) return;
         const payload = await response.json();
+        setTracked(payload.trackedSourcesEnabled===true);
         setItems((payload.items ?? []) as StockItem[]);
       } catch {
         setError("تعذّر تحميل بنود المخزون.");
@@ -101,7 +105,7 @@ export function VisitMaterials({ visitId, canAdd }: { visitId: number; canAdd: b
           kind: "out",
           qty: amount,
           visitId,
-          patientId, issueId:issue.forInput([selected.id,amount,visitId,patientId,note,service]),
+          patientId, issueId:issue.forInput([selected.id,amount,visitId,patientId,note,service,place]), locationId:place||null,
           serviceId:service && service!=="extra"?Number(service):null, additional:service==="extra",
           reason: service && service!=="extra" ? `تأكيد استهلاك مادة الإجراء #${service}` : note.trim() ? `استهلاك إضافي في الزيارة — ${note.trim()}` : "استهلاك إضافي في الزيارة",
         }),
@@ -165,7 +169,7 @@ export function VisitMaterials({ visitId, canAdd }: { visitId: number; canAdd: b
           <p className="text-[10px] font-semibold leading-4 text-slate-500">
             للكمية الإضافية أو المادة غير المربوطة بالخدمة — مواد الخدمات تُخصم تلقائيًا عند التوقيع فلا تكرّرها.
           </p>
-          <select value={itemId} onChange={(event) => {setItemId(event.target.value);setService("");}} aria-label="المادة"
+          <select value={itemId} onChange={(event) => {setItemId(event.target.value);setService("");setPlace("");}} aria-label="المادة"
             className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm">
             <option value="">— اختر المادة —</option>
             {activeItems.map((item) => (
@@ -174,6 +178,7 @@ export function VisitMaterials({ visitId, canAdd }: { visitId: number; canAdd: b
               </option>
             ))}
           </select>
+          {tracked && selected && <StoreIssueSource itemId={selected.id} value={place} onSelect={setPlace}/>}
           {services.some(row=>row.itemId===Number(itemId)) && <label>سبب صرف مادة الخدمة
             <select aria-label="مصدر استهلاك المادة" value={service} onChange={e=>{
               setService(e.target.value);const chosen=services.find(row=>row.serviceId===Number(e.target.value)&&row.itemId===Number(itemId));if(chosen)setQty(chosen.quantity);

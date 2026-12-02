@@ -20,6 +20,7 @@ import {
   type MovementKind,
   type StockStatus,
 } from "@/lib/inventory";
+import { StoreIssueSource } from "./StoreIssueSource";
 import { StoreLotControl } from "./StoreLotControl";
 import { InventoryItemOperations } from "./InventoryItemOperations";
 import { useDurablePurchaseAttempt } from "./useDurablePurchaseAttempt";
@@ -128,6 +129,7 @@ function InventoryOverviewContent({ integrationEnabled }: { integrationEnabled: 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [chosenSource,setChosenSource]=useState<{itemId:number;id:string}|null>(null);
   const issue=useInventoryIssueRequest();
   const movementInFlight = useRef(false);
   const [message, setMessage] = useState<string | null>(null);
@@ -349,7 +351,7 @@ function InventoryOverviewContent({ integrationEnabled }: { integrationEnabled: 
     setBusy(true); setMessage(null);
     try {
       const response = await fetch(`/api/inventory/${detail.item.id}/movements`, {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({...document,...(kind==="out"?{issueId:issue.forInput([detail.item.id,document])}:{})}),
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({...document,...(kind==="out"?{issueId:issue.forInput([detail.item.id,document,chosenSource]),locationId:chosenSource?.itemId===detail.item.id?chosenSource.id:null}:{})}),
       });
       const payload = await response.json();
       if (!response.ok) throw new Error(payload?.message ?? "تعذّر تسجيل الحركة.");
@@ -903,6 +905,7 @@ function InventoryOverviewContent({ integrationEnabled }: { integrationEnabled: 
                   />
                 </label>
 
+                {integrationEnabled && movementKind==="out" && <StoreIssueSource itemId={detail.item.id} value={chosenSource?.itemId===detail.item.id?chosenSource.id:""} onSelect={id=>setChosenSource({itemId:detail.item.id,id})}/>}
                 {movementKind === "in" ? (
                   <>
                   <label className="text-xs">
