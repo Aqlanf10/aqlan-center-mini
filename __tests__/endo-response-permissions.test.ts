@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("@/lib/session", () => ({ requireSession: vi.fn(), revalidateSessionInTransaction: async (session:unknown)=>session }));
 vi.mock("@/lib/db", () => ({ getPool:()=>({}) }));
-vi.mock("@/lib/transactions", () => ({ withTransaction: (_pool:unknown,work:(client:unknown)=>unknown)=>work({query:async ()=>({rows:[{id:1}]})}) }));
+vi.mock("@/lib/transactions", () => ({ withTransaction: (_pool:unknown,work:(client:unknown)=>unknown)=>work({query:async ()=>({rows:[{id:1}],rowCount:1})}) }));
 vi.mock("@/lib/patient-access", () => ({ canAccessPatient: vi.fn() }));
 vi.mock("@/lib/endodontics-db", () => ({
   listPatientEndoWith: vi.fn(), openEndoTreatmentOn: vi.fn(), changeEndoStatusOn: vi.fn(),

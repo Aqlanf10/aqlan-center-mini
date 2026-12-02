@@ -28564,6 +28564,7 @@ import {
 
 /** حالةٌ تخصصية في القائمة الموحّدة. حالة التقويم بلا جسر تُقرأ من ortho_cases (id = null، للقراءة). */
 export interface SpecialtyCase {
+  version?:string|null;
   id: number | null;
   kind: "specialty" | "ortho";
   orthoCaseId: number | null;
@@ -28592,6 +28593,7 @@ export interface SpecialtyCase {
 }
 
 export interface PatientProblem {
+  version?:string;
   id: number;
   patientId: number;
   label: string;
@@ -28639,6 +28641,7 @@ export interface PlanItemDependency {
 }
 
 interface SpecialtyCaseRow {
+  version:string|null;
   id: number | null; kind: "specialty" | "ortho"; ortho_case_id: number | null; patient_id: number;
   specialty: string; title: string; site: string | null; problem: string | null;
   responsible_party_id: number | null; responsible_name: string | null; status: string; started_on: string;
@@ -28647,7 +28650,7 @@ interface SpecialtyCaseRow {
 }
 
 const toSpecialtyCase = (row: SpecialtyCaseRow): SpecialtyCase => ({
-  id: row.id, kind: row.kind, orthoCaseId: row.ortho_case_id, patientId: row.patient_id,
+  version:row.version, id: row.id, kind: row.kind, orthoCaseId: row.ortho_case_id, patientId: row.patient_id,
   specialty: row.specialty, title: row.title, site: row.site, problem: row.problem,
   responsiblePartyId: row.responsible_party_id, responsibleName: row.responsible_name,
   status: row.status as SpecialtyCaseStatus, startedOn: row.started_on,
@@ -28662,7 +28665,7 @@ const toSpecialtyCase = (row: SpecialtyCaseRow): SpecialtyCase => ({
  * (تبقى تفاصيلها في ortho_cases، وطبيبها المسؤول منها (CASE-1) وإلا المنسِّق من خطتها، وحالتها مترجمة إلى المفردات العامة).
  */
 const SPECIALTY_CASE_SELECT = `
-  SELECT c.id, 'specialty' AS kind, c.ortho_case_id, c.patient_id, c.specialty, c.title, c.site, c.problem,
+  SELECT md5(c.id::text||':'||c.xmin::text||':'||c.ctid::text) AS version,c.id, 'specialty' AS kind, c.ortho_case_id, c.patient_id, c.specialty, c.title, c.site, c.problem,
          -- (CASE-1) طبيب التقويم المسؤول المسجَّل في وحدة التقويم يغلب على الجسر (وإلا طبيب الجسر).
          CASE WHEN o.id IS NULL THEN c.responsible_party_id
               ELSE COALESCE(o.responsible_doctor_id, c.responsible_party_id) END AS responsible_party_id,
@@ -28694,7 +28697,7 @@ const SPECIALTY_CASE_SELECT = `
                                        ELSE COALESCE(o.responsible_doctor_id, c.responsible_party_id) END
    WHERE c.patient_id = $1
   UNION ALL
-  SELECT NULL, 'ortho', o.id, o.patient_id, 'orthodontics', 'تقويم الأسنان', NULL, NULL,
+  SELECT NULL::text, NULL, 'ortho', o.id, o.patient_id, 'orthodontics', 'تقويم الأسنان', NULL, NULL,
          COALESCE(o.responsible_doctor_id, t.primary_doctor_id), d.name,
          CASE WHEN o.status IN ('active', 'retention') THEN 'active'
               WHEN o.status = 'completed' THEN 'completed' ELSE 'closed' END,
@@ -28710,9 +28713,9 @@ const SPECIALTY_CASE_SELECT = `
     LEFT JOIN parties d ON d.id = COALESCE(o.responsible_doctor_id, t.primary_doctor_id)
    WHERE o.patient_id = $1 AND NOT EXISTS (SELECT 1 FROM clinical_cases b WHERE b.ortho_case_id = o.id)`;
 
-async function listPatientCaseRows(patientId: number): Promise<SpecialtyCaseRow[]> {
-  await ensureSchema();
-  const { rows } = await getPool().query<SpecialtyCaseRow>(
+async function listPatientCaseRows(patientId: number, client?:DbClient): Promise<SpecialtyCaseRow[]> {
+  if (!client) await ensureSchema();
+  const { rows } = await (client ?? getPool()).query<SpecialtyCaseRow>(
     `SELECT * FROM (${SPECIALTY_CASE_SELECT}) x
       ORDER BY (x.status IN ('active', 'waiting')) DESC, x.created_at DESC, x.id DESC NULLS LAST`,
     [patientId],
@@ -28720,9 +28723,9 @@ async function listPatientCaseRows(patientId: number): Promise<SpecialtyCaseRow[
   return rows;
 }
 
-export async function listPatientCases(patientId: number): Promise<SpecialtyCase[]> {
-  const rows = await listPatientCaseRows(patientId);
-  const blockers = await referralBlockersByCase(getPool(), patientId);
+export async function listPatientCases(patientId: number, client?:DbClient): Promise<SpecialtyCase[]> {
+  const rows = await listPatientCaseRows(patientId,client);
+  const blockers = await referralBlockersByCase(client ?? getPool(), patientId);
   return rows.map((row) => {
     const item = toSpecialtyCase(row);
     const waiting = item.id !== null ? blockers.get(item.id) : undefined;
@@ -28743,16 +28746,31 @@ export async function getClinicalCase(id: number): Promise<SpecialtyCase | null>
  * فقط، وجسر التقويم يُقبل لحالة تقويمٍ للمريض نفسه ومرةً واحدة.
  */
 export async function createClinicalCase(input: CaseDraft & {
-  patientId: number; actor: string; actorRole?: string | null;
-}): Promise<{ ok: true; case: SpecialtyCase } | { ok: false; reason: "no_patient" | "bad_responsible" | "bad_ortho" | "already_bridged" }> {
+  patientId: number; actor: string; actorRole?: string | null; authorize?:(client:DbClient,id:number)=>Promise<void>; request?:{key:string;userId:number};
+}): Promise<{ ok: true; case: SpecialtyCase } | { ok: false; reason: "no_patient" | "bad_responsible" | "bad_ortho" | "already_bridged" | "key_conflict" }> {
   await ensureSchema();
   const client = await getPool().connect();
   try {
     await client.query("BEGIN");
     const { rows: patient } = await client.query(`SELECT id FROM patients WHERE id = $1 FOR NO KEY UPDATE`, [input.patientId]);
+    await input.authorize?.(client,input.patientId);
+    let receipt:Record<string,string> = {};
+    if (input.request) {
+      const key = createHash("sha256").update(input.request.key).digest("hex");
+      const fingerprint = createHash("sha256").update(canonicalJson([input.patientId,input.specialty,input.title,input.site,input.problem,input.responsiblePartyId,input.orthoCaseId])).digest("hex");
+      const actorId = String(input.request.userId);
+      await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",["case.create:"+actorId+":"+key]);
+      const prior = (await client.query<{id:number;fingerprint:string}>("SELECT (details->>'الحالة')::int AS id,details->>'fingerprint' AS fingerprint FROM audit_log WHERE action='case.create' AND details->>'requestKey'=$1 AND details->>'actorId'=$2 ORDER BY id DESC LIMIT 1",[key,actorId])).rows[0];
+      if (prior) {
+        const existing=prior.fingerprint===fingerprint ? (await listPatientCases(input.patientId,client)).find(row=>row.id===prior.id) : null;
+        if (!existing) { await client.query("ROLLBACK"); return {ok:false,reason:"key_conflict"}; }
+        await client.query("COMMIT"); return {ok:true,case:existing};
+      }
+      receipt = {requestKey:key,actorId,fingerprint};
+    }
     if (!patient[0]) { await client.query("ROLLBACK"); return { ok: false, reason: "no_patient" }; }
     if (input.responsiblePartyId !== null) {
-      const { rows } = await client.query(`SELECT 1 FROM parties WHERE id = $1 AND kind = 'doctor'`, [input.responsiblePartyId]);
+      const { rows } = await client.query(`SELECT 1 FROM parties WHERE id = $1 AND kind = 'doctor' AND is_active FOR SHARE NOWAIT`, [input.responsiblePartyId]);
       if (!rows[0]) { await client.query("ROLLBACK"); return { ok: false, reason: "bad_responsible" }; }
     }
     /* الجسر يبدأ بحالة التقويم نفسها (منتهيةً إن كانت منتهية) — فلا تظهر حالةٌ مغلقة «جارية». */
@@ -28780,12 +28798,12 @@ export async function createClinicalCase(input: CaseDraft & {
     );
     await insertAuditRow(client, {
       action: "case.create", entity: "patient", entityId: input.patientId, entityLabel: input.title,
-      details: { الحالة: created.id, التخصص: specialty, الموضع: bridgeSite ?? "—", الطبيب_المسؤول: input.responsiblePartyId ?? "—", جسر_التقويم: input.orthoCaseId ?? "—" },
+      details: { ...receipt, الحالة: created.id, التخصص: specialty, الموضع: bridgeSite ?? "—", الطبيب_المسؤول: input.responsiblePartyId ?? "—", جسر_التقويم: input.orthoCaseId ?? "—" },
       actor: input.actor, actorRole: input.actorRole ?? null,
     });
+    const saved=(await listPatientCases(input.patientId,client)).find(row=>row.id===created.id)!;
     await client.query("COMMIT");
-    const result = await getClinicalCase(created.id);
-    return { ok: true, case: result as SpecialtyCase };
+    return {ok:true,case:saved};
   } catch (error) {
     await client.query("ROLLBACK").catch(() => undefined);
     throw error;
@@ -28796,16 +28814,18 @@ export async function createClinicalCase(input: CaseDraft & {
 
 /** انتقال الحالة: المسار المسموح وحده، والمنتهية لا تعود — والإلغاء بسببٍ مكتوب (قيد في القاعدة أيضًا). */
 export async function changeClinicalCaseStatus(input: {
-  id: number; status: SpecialtyCaseStatus; outcome: string | null; actor: string; actorRole?: string | null;
-}): Promise<{ ok: true; case: SpecialtyCase } | { ok: false; reason: "not_found" | "invalid_transition" | "ortho_managed" }> {
+  id: number; status: SpecialtyCaseStatus; outcome: string | null; actor: string; actorRole?: string | null; expectedVersion?:string; authorize?:(client:DbClient,id:number)=>Promise<void>;
+}): Promise<{ ok: true; case: SpecialtyCase } | { ok: false; reason: "not_found" | "invalid_transition" | "ortho_managed" | "stale" }> {
   await ensureSchema();
   const client = await getPool().connect();
   try {
     await client.query("BEGIN");
-    const { rows } = await client.query<{ patient_id: number; status: SpecialtyCaseStatus; title: string; ortho_case_id: number | null }>(
-      `SELECT patient_id, status, title, ortho_case_id FROM clinical_cases WHERE id = $1 FOR UPDATE`, [input.id]);
+    const { rows } = await client.query<{ patient_id: number; version:string; status: SpecialtyCaseStatus; title: string; ortho_case_id: number | null }>(
+      `SELECT patient_id, status, title, ortho_case_id, md5(id::text||':'||xmin::text||':'||ctid::text) AS version FROM clinical_cases WHERE id = $1 FOR UPDATE`, [input.id]);
     if (!rows[0]) { await client.query("ROLLBACK"); return { ok: false, reason: "not_found" }; }
     // حالة التقويم المجسورة تُدار من وحدة التقويم (الإغلاق بمثبّته وملاحظته) — لا مصدران لحالتها.
+    await input.authorize?.(client,rows[0].patient_id);
+    if (input.expectedVersion !== undefined && input.expectedVersion !== rows[0].version) { await client.query("ROLLBACK"); return {ok:false,reason:"stale"}; }
     if (rows[0].ortho_case_id !== null) { await client.query("ROLLBACK"); return { ok: false, reason: "ortho_managed" }; }
     if (!canMoveCase(rows[0].status, input.status)) { await client.query("ROLLBACK"); return { ok: false, reason: "invalid_transition" }; }
     const terminal = CASE_TERMINAL.includes(input.status);
@@ -28821,8 +28841,9 @@ export async function changeClinicalCaseStatus(input: {
       details: { الحالة: input.id, من: rows[0].status, إلى: input.status, النتيجة: input.outcome ?? "—" },
       actor: input.actor, actorRole: input.actorRole ?? null,
     });
+    const saved=(await listPatientCases(rows[0].patient_id,client)).find(row=>row.id===input.id)!;
     await client.query("COMMIT");
-    return { ok: true, case: (await getClinicalCase(input.id)) as SpecialtyCase };
+    return {ok:true,case:saved};
   } catch (error) {
     await client.query("ROLLBACK").catch(() => undefined);
     throw error;
@@ -28832,26 +28853,26 @@ export async function changeClinicalCaseStatus(input: {
 }
 
 interface ProblemRow {
-  id: number; patient_id: number; label: string; site: string | null; specialty: string | null; status: string;
+  version:string; id: number; patient_id: number; label: string; site: string | null; specialty: string | null; status: string;
   case_id: number | null; case_title: string | null; noted_by: string; noted_at: Date;
   resolved_by: string | null; resolved_at: Date | null;
 }
 
 const toProblem = (row: ProblemRow): PatientProblem => ({
-  id: row.id, patientId: row.patient_id, label: row.label, site: row.site, specialty: row.specialty,
+  version:row.version, id: row.id, patientId: row.patient_id, label: row.label, site: row.site, specialty: row.specialty,
   status: row.status as ProblemStatus, caseId: row.case_id, caseTitle: row.case_title,
   notedBy: row.noted_by, notedAt: row.noted_at.toISOString(),
   resolvedBy: row.resolved_by, resolvedAt: row.resolved_at ? row.resolved_at.toISOString() : null,
 });
 
 const PROBLEM_SELECT = `
-  SELECT p.id, p.patient_id, p.label, p.site, p.specialty, p.status, p.case_id, c.title AS case_title,
+  SELECT md5(p.id::text||':'||p.xmin::text||':'||p.ctid::text) AS version,p.id, p.patient_id, p.label, p.site, p.specialty, p.status, p.case_id, c.title AS case_title,
          p.noted_by, p.noted_at, p.resolved_by, p.resolved_at
     FROM patient_problems p LEFT JOIN clinical_cases c ON c.id = p.case_id`;
 
-export async function listPatientProblems(patientId: number): Promise<PatientProblem[]> {
-  await ensureSchema();
-  const { rows } = await getPool().query<ProblemRow>(
+export async function listPatientProblems(patientId: number, client?:DbClient): Promise<PatientProblem[]> {
+  if (!client) await ensureSchema();
+  const { rows } = await (client ?? getPool()).query<ProblemRow>(
     `${PROBLEM_SELECT} WHERE p.patient_id = $1
       ORDER BY CASE p.status WHEN 'active' THEN 0 WHEN 'inactive' THEN 1 ELSE 2 END, p.noted_at DESC, p.id DESC`,
     [patientId],
@@ -28860,16 +28881,17 @@ export async function listPatientProblems(patientId: number): Promise<PatientPro
 }
 
 export async function createPatientProblem(input: ProblemDraft & {
-  patientId: number; actor: string; actorRole?: string | null;
+  patientId: number; actor: string; actorRole?: string | null; authorize?:(client:DbClient,patientId:number)=>Promise<void>;
 }): Promise<{ ok: true; problem: PatientProblem } | { ok: false; reason: "no_patient" | "bad_case" }> {
   await ensureSchema();
   const client = await getPool().connect();
   try {
     await client.query("BEGIN");
-    const { rows: patient } = await client.query(`SELECT id FROM patients WHERE id = $1`, [input.patientId]);
+    const { rows: patient } = await client.query(`SELECT id FROM patients WHERE id = $1 FOR NO KEY UPDATE`, [input.patientId]);
+    await input.authorize?.(client,input.patientId);
     if (!patient[0]) { await client.query("ROLLBACK"); return { ok: false, reason: "no_patient" }; }
     if (input.caseId !== null) {
-      const { rows } = await client.query(`SELECT 1 FROM clinical_cases WHERE id = $1 AND patient_id = $2`, [input.caseId, input.patientId]);
+      const { rows } = await client.query(`SELECT 1 FROM clinical_cases WHERE id = $1 AND patient_id = $2 FOR SHARE`, [input.caseId, input.patientId]);
       if (!rows[0]) { await client.query("ROLLBACK"); return { ok: false, reason: "bad_case" }; }
     }
     const { rows: [created] } = await client.query<{ id: number }>(
@@ -28882,8 +28904,8 @@ export async function createPatientProblem(input: ProblemDraft & {
       details: { المشكلة: created.id, الموضع: input.site ?? "—", التخصص: input.specialty ?? "—", الحالة: input.caseId ?? "—" },
       actor: input.actor, actorRole: input.actorRole ?? null,
     });
+    const { rows } = await client.query<ProblemRow>(`${PROBLEM_SELECT} WHERE p.id = $1`, [created.id]);
     await client.query("COMMIT");
-    const { rows } = await getPool().query<ProblemRow>(`${PROBLEM_SELECT} WHERE p.id = $1`, [created.id]);
     return { ok: true, problem: toProblem(rows[0]) };
   } catch (error) {
     await client.query("ROLLBACK").catch(() => undefined);
@@ -28900,15 +28922,17 @@ export async function getPatientProblemOwner(id: number): Promise<number | null>
 }
 
 export async function changePatientProblemStatus(input: {
-  id: number; status: ProblemStatus; actor: string; actorRole?: string | null;
-}): Promise<{ ok: true; problem: PatientProblem } | { ok: false; reason: "not_found" | "unchanged" }> {
+  id: number; status: ProblemStatus; actor: string; actorRole?: string | null; expectedVersion?:string; authorize?:(client:DbClient,patientId:number)=>Promise<void>;
+}): Promise<{ ok: true; problem: PatientProblem } | { ok: false; reason: "not_found" | "unchanged" | "stale" }> {
   await ensureSchema();
   const client = await getPool().connect();
   try {
     await client.query("BEGIN");
-    const { rows } = await client.query<{ patient_id: number; status: string; label: string }>(
-      `SELECT patient_id, status, label FROM patient_problems WHERE id = $1 FOR UPDATE`, [input.id]);
+    const { rows } = await client.query<{ patient_id: number; version:string; status: string; label: string }>(
+      `SELECT patient_id, status, label, md5(id::text||':'||xmin::text||':'||ctid::text) AS version FROM patient_problems WHERE id = $1 FOR UPDATE`, [input.id]);
     if (!rows[0]) { await client.query("ROLLBACK"); return { ok: false, reason: "not_found" }; }
+    await input.authorize?.(client,rows[0].patient_id);
+    if (input.expectedVersion !== undefined && input.expectedVersion !== rows[0].version) { await client.query("ROLLBACK"); return {ok:false,reason:"stale"}; }
     if (rows[0].status === input.status) { await client.query("ROLLBACK"); return { ok: false, reason: "unchanged" }; }
     const resolved = input.status === "resolved";
     await client.query(
@@ -28924,8 +28948,8 @@ export async function changePatientProblemStatus(input: {
       details: { المشكلة: input.id, من: rows[0].status, إلى: input.status },
       actor: input.actor, actorRole: input.actorRole ?? null,
     });
+    const { rows: fresh } = await client.query<ProblemRow>(`${PROBLEM_SELECT} WHERE p.id = $1`, [input.id]);
     await client.query("COMMIT");
-    const { rows: fresh } = await getPool().query<ProblemRow>(`${PROBLEM_SELECT} WHERE p.id = $1`, [input.id]);
     return { ok: true, problem: toProblem(fresh[0]) };
   } catch (error) {
     await client.query("ROLLBACK").catch(() => undefined);
@@ -28936,9 +28960,9 @@ export async function changePatientProblemStatus(input: {
 }
 
 /** بنود خطط المريض القائمة (غير الملغاة) مع حالتها وأولويتها — لترتيب الخطة الشاملة وربطها بالحالات. */
-export async function listCasePlanItems(patientId: number): Promise<{ items: CasePlanItem[]; dependencies: PlanItemDependency[] }> {
-  await ensureSchema();
-  const pool = getPool();
+export async function listCasePlanItems(patientId: number, client?:DbClient): Promise<{ items: CasePlanItem[]; dependencies: PlanItemDependency[] }> {
+  if (!client) await ensureSchema();
+  const pool = client ?? getPool();
   const { rows: items } = await pool.query<{
     id: number; plan_id: number; plan_title: string; service_name: string; category: string | null; tooth_code: number | null;
     surfaces: string | null; billing_status: BillingStatus; case_site: string | null; origin: string | null;

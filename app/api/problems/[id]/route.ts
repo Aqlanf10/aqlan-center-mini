@@ -1,3 +1,6 @@
+import { caseWriter } from "@/lib/staff-case-authority";
+import { caseActionVisible,careKeys } from "@/lib/staff-care-policy";
+import { StaffAccessError } from "@/lib/staff-access-error";
 import { NextResponse } from "next/server";
 import { changePatientProblemStatus, getPatientProblemOwner } from "@/lib/db";
 import { checkProblemStatus } from "@/lib/cases";
@@ -18,14 +21,18 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
     if (!patientId) return json("لا توجد مشكلة بهذا الرقم.", 404);
     const guard = await guardPatient(patientId, true);
     if (!guard.ok) return guard.response;
+    if (!caseActionVisible(guard.session,careKeys.problemsDocument)) return json("لا تملك صلاحية التحديث.",403);
+    if (read.body.expectedVersion!==undefined && (typeof read.body.expectedVersion!=="string" || !/^[a-f0-9]{32}$/.test(read.body.expectedVersion))) return json("نسخة السجل غير صالحة.",400);
     const result = await changePatientProblemStatus({
-      id, status: status.value, actor: guard.session.username, actorRole: guard.session.role,
+      id, authorize:caseWriter(guard.session,careKeys.problemsDocument), expectedVersion:read.body.expectedVersion as string|undefined, status: status.value, actor: guard.session.username, actorRole: guard.session.role,
     });
     if (!result.ok) {
+      if (result.reason === "stale") return json("تغيّرت حالة السجل؛ حدّث الملف وأعد المحاولة.",409);
       return result.reason === "not_found" ? json("لا توجد مشكلة بهذا الرقم.", 404) : json("المشكلة بهذه الحالة سلفًا.", 409);
     }
     return NextResponse.json(result.problem);
-  } catch {
+  } catch (error) {
+    if (error instanceof StaffAccessError) return json(error.message,error.status);
     return json("تعذّر تحديث المشكلة. أعد المحاولة.", 500);
   }
 }

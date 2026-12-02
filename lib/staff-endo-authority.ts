@@ -3,18 +3,15 @@ import { getPool, type DbClient } from "./db";
 import { listPatientEndoWith, type EndoTreatmentView } from "./endodontics-db";
 import { visibleEndoTreatment } from "./endodontics-response";
 import { canAccessPatient } from "./patient-access";
-import { revalidateSessionInTransaction } from "./session";
-import { refuseStaffAccess, StaffAccessError } from "./staff-access-error";
+import { authorizeClinicalPatient } from "./staff-case-authority";
+import { refuseStaffAccess } from "./staff-access-error";
 import { endoVisible } from "./staff-care-policy";
 import { withTransaction } from "./transactions";
 
 async function admit(session:SessionPayload,patientId:number,client:DbClient,write:boolean) {
-  const current=await revalidateSessionInTransaction(session,client,write ? undefined : "snapshot");
-  if (!current) refuseStaffAccess("session-expired");
+  const current=await authorizeClinicalPatient(session,client,patientId,!write);
   if (!endoVisible(current,write)) refuseStaffAccess("forbidden");
   const lock=write ? "nowait" : "snapshot";
-  if (!await canAccessPatient(current,patientId,undefined,client,lock))
-    throw new StaffAccessError(404,"missing-patient","ملف المريض غير موجود.");
   const viewPlans=await canAccessPatient(current,patientId,"canViewPlans",client,lock);
   const editPlans=write && await canAccessPatient(current,patientId,"canEditPlans",client,lock);
   return {current,viewPlans,editPlans};

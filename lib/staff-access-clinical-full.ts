@@ -48,6 +48,10 @@ export const clinicalFullActions: readonly StaffAccessAction[] = [...schedulingA
 const routes: Record<string, Record<string, readonly string[]>> = {
   "/api/patients/[id]": { DELETE: [maintenanceKeys.remove] },
   "/api/patients/[id]/merge": { POST: [maintenanceKeys.merge] },
+  "/api/patients/[id]/problems": {GET:[careKeys.problemsView],POST:[careKeys.problemsDocument]},
+  "/api/problems/[id]": {PATCH:[careKeys.problemsDocument]},
+  "/api/patients/[id]/cases": {POST:[careKeys.caseCreate]},
+  "/api/cases/[id]": {PATCH:[careKeys.caseStatus]},
   "/api/patients/[id]/endo": { GET:[careKeys.endoView],POST:[careKeys.endoDocument] },
   "/api/patients/[id]/endo/[treatmentId]": { PATCH:[careKeys.endoDocument] },
   "/api/patients/[id]/endo/[treatmentId]/crown": { PATCH:[careKeys.endoDocument] },

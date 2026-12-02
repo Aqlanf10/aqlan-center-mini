@@ -283,3 +283,41 @@ it("revalidates clinical root-canal reads and writes before replay or audit and 
   expect((await open()).status).toBe(403);
   expect((await pool.query("SELECT id FROM audit_log WHERE action='endo.open' AND entity_id=$1",[String(p.id)])).rowCount).toBe(1);
 });
+
+it("replays a scoped specialty case once and refuses stale case and problem revisions", async () => {
+  const cases=await import("../../app/api/patients/[id]/cases/route");
+  const problems=await import("../../app/api/patients/[id]/problems/route");
+  const oneCase=await import("../../app/api/cases/[id]/route");
+  const problem=await import("../../app/api/problems/[id]/route");
+  const {careKeys:k}=await import("../../lib/staff-care-policy");
+  const pool=db.getPool();
+  const {rows:[p]}=await pool.query<{id:number}>("INSERT INTO patients(patient_number,full_name,primary_doctor_id) VALUES('SYNCASE2','Synthetic case patient',$1) RETURNING id",[doctor]);
+  const ctx=(id:number)=>({params:Promise.resolve({id:String(id)})});
+  const open=(title:string,assignee=doctor)=>{
+    const req=request("POST","/",{title,specialty:"endodontics",responsiblePartyId:assignee});
+    req.headers.set("Idempotency-Key","case:synthetic-key");
+    return cases.POST(req,ctx(p.id));
+  };
+  await login("doctor");
+  expect((await open("Synthetic root canal",other)).status).toBe(403);
+  const first=await open("Synthetic root canal"); expect(first.status).toBe(201);
+  const existing=await first.json();
+  expect((await (await open("Synthetic root canal")).json()).id).toBe(existing.id);
+  expect((await open("Changed intent")).status).toBe(409);
+  await login("doctor",{[k.caseCreate]:false});actor={...actor,staffAccessOverrides:{}};
+  expect((await open("Synthetic root canal")).status).toBe(403);
+  await login("doctor");
+  const transition=(state:string)=>oneCase.PATCH(request("PATCH","/",{status:state,expectedVersion:existing.version}),ctx(existing.id));
+  expect((await transition("waiting")).status).toBe(200);
+  expect((await transition("active")).status).toBe(409);
+  const added=await problems.POST(request("POST","/",{label:"Synthetic problem",caseId:existing.id}),ctx(p.id));
+  expect(added.status).toBe(201); const saved=await added.json();
+  const update=(status:string)=>problem.PATCH(request("PATCH","/",{status,expectedVersion:saved.version}),ctx(saved.id));
+  expect((await update("resolved")).status).toBe(200); expect((await update("active")).status).toBe(409);
+  await login("admin",{[k.problemsView]:false,[k.caseStatus]:false});actor={...actor,staffAccessOverrides:{}};
+  expect((await problems.GET(request("GET","/"),ctx(p.id))).status).toBe(403);
+  const composite=await cases.GET(request("GET","/"),ctx(p.id));
+  expect(composite.status).toBe(200);expect((await composite.json()).problems).toEqual([]);
+  expect((await transition("active")).status).toBe(403);
+  expect((await pool.query("SELECT id FROM audit_log WHERE action='case.create' AND entity_id=$1",[String(p.id)])).rowCount).toBe(1);
+});

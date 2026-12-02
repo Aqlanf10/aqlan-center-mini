@@ -1,3 +1,6 @@
+import { caseWriter } from "@/lib/staff-case-authority";
+import { caseActionVisible,careKeys } from "@/lib/staff-care-policy";
+import { StaffAccessError } from "@/lib/staff-access-error";
 import { NextResponse } from "next/server";
 import { changeClinicalCaseStatus, getClinicalCase } from "@/lib/db";
 import { checkCaseStatusChange } from "@/lib/cases";
@@ -18,16 +21,20 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
     if (!existing) return json("لا توجد حالة بهذا الرقم.", 404);
     const guard = await guardPatient(existing.patientId, true);
     if (!guard.ok) return guard.response;
+    if (!caseActionVisible(guard.session,careKeys.caseStatus)) return json("لا تملك صلاحية التحديث.",403);
+    if (read.body.expectedVersion!==undefined && (typeof read.body.expectedVersion!=="string" || !/^[a-f0-9]{32}$/.test(read.body.expectedVersion))) return json("نسخة السجل غير صالحة.",400);
     const result = await changeClinicalCaseStatus({
-      id, ...change.value, actor: guard.session.username, actorRole: guard.session.role,
+      id, authorize:caseWriter(guard.session,careKeys.caseStatus), expectedVersion:read.body.expectedVersion as string|undefined, ...change.value, actor: guard.session.username, actorRole: guard.session.role,
     });
     if (!result.ok) {
+      if (result.reason === "stale") return json("تغيّرت حالة السجل؛ حدّث الملف وأعد المحاولة.",409);
       if (result.reason === "not_found") return json("لا توجد حالة بهذا الرقم.", 404);
       if (result.reason === "ortho_managed") return json("حالة التقويم تُدار وتُغلق من «التقويم وسيفالو».", 409);
       return json("لا يمكن نقل الحالة إلى هذه الحالة — المنتهية لا تُعاد فتحها؛ افتح حالةً جديدة.", 409);
     }
     return NextResponse.json(result.case);
-  } catch {
+  } catch (error) {
+    if (error instanceof StaffAccessError) return json(error.message,error.status);
     return json("تعذّر تحديث الحالة. أعد المحاولة.", 500);
   }
 }
