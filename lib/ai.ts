@@ -373,7 +373,9 @@ export async function aiChat(options: AiChatOptions, config?: AiSettingsRow): Pr
       /* (P2-FIX-4) تفصيلة المزود الخام (payload.error.message) بيانات غير
          موثوقة: تُفحص عبر طبقة التعقيم — بريئة ⇒ ملخص مُقيَّد؛ حاملة سرّ/
          مسار/رابط ⇒ التصنيف العام الآمن حصراً. لا رسالة خام تخرج أو تُخزَّن. */
-      const detail = sanitizeProviderDetail(payload?.error?.message ?? payload?.message);
+      const rawDetail = payload?.error?.message ?? payload?.message;
+      const detail = typeof rawDetail === "string" && apiKey && rawDetail.includes(apiKey)
+        ? null : sanitizeProviderDetail(rawDetail);
       return {
         ok: false,
         content: "",
@@ -392,7 +394,9 @@ export async function aiChat(options: AiChatOptions, config?: AiSettingsRow): Pr
        وما عداه ⇒ تعذّر وصول — مع تفصيلة مُعقّمة إن بريئة فقط. */
     const isTimeout = error instanceof Error
       && (error.name === "TimeoutError" || error.name === "AbortError" || /timeout|aborted/i.test(error.message));
-    const detail = isTimeout ? null : sanitizeProviderDetail(error instanceof Error ? error.message : undefined);
+    const rawDetail = error instanceof Error ? error.message : undefined;
+    const detail = isTimeout || (rawDetail && apiKey && rawDetail.includes(apiKey))
+      ? null : sanitizeProviderDetail(rawDetail);
     return {
       ok: false,
       content: "",
