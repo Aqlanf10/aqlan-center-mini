@@ -248,7 +248,7 @@ it.each(["sharp","contaminated"] as const)("P68 directs %s packages to evidenced
     expect(await form.getByLabel("تصنيف الخطورة",{exact:true}).inputValue()).toBe(hazard);
     const policy=form.getByLabel("سياسة إثبات العبوة",{exact:true});
     expect(await policy.inputValue()).toBe("safe_disposal_record");
-    expect(await policy.locator('option[value="safe_empty_return"]').isDisabled()).toBe(true);
+    await expect.poll(() => policy.locator('option[value="safe_empty_return"]').evaluate((option:HTMLOptionElement) => option.disabled)).toBe(true);
     await form.getByLabel("معرف واقعة الإثبات").fill(eventId);
     await form.getByRole("checkbox",{name:/وثّقت التخلص الآمن/}).check();
     await form.getByLabel("ملاحظة إغلاق العبوة / التخلص الآمن").fill("Safe disposal verified against the executed waste record");
@@ -259,4 +259,33 @@ it.each(["sharp","contaminated"] as const)("P68 directs %s packages to evidenced
       evidenceVerificationStatus:"verified_disposal_record",terminalClosure:true,reviewRequired:false,materialStockDeltaAtoms:0});
     expect((await fixture.db.query("SELECT count(*)::int AS n FROM custody_package_closures WHERE lot_id=$1",[lotId])).rows[0].n).toBe(1);
   } finally {await clinical.close();await owner.close();}
+});
+
+it("first-use setup shows protected counts only to the authorized owner and refuses mutation without trusted target identity", async () => {
+  const owner=await fixture.signIn(browser,fixture.owner.username);
+  const clerk=await fixture.addStaff("reception","reference-clerk","موظفة دليل المخزون");
+  const desk=await fixture.signIn(browser,clerk.username,390);
+  try {
+    const page=await owner.newPage();
+    await page.goto("/inventory/procurement/setup");
+    await page.getByText(/إعداد المراجع للقراءة حالياً/).waitFor();
+    await page.getByText("فحص الاستخدام الأول",{exact:true}).waitFor();
+    expect(await page.getByRole("button",{name:"إضافة إصدار",exact:true}).isDisabled()).toBe(true);
+    const observation=await owner.request.get(endpoint+"?view=first-use-readiness");
+    expect(observation.status(),await observation.text()).toBe(200);
+    expect(await observation.json()).toMatchObject({snapshotOnly:true,state:"history_review_required",protectedSupplierFinance:{liabilities:"0",payments:"0"}});
+    const clerkPage=await desk.newPage();
+    await clerkPage.goto("/inventory/procurement/setup");
+    await clerkPage.getByText(/إعداد المراجع للقراءة حالياً/).waitFor();
+    expect(await clerkPage.getByText("فحص الاستخدام الأول",{exact:true}).count()).toBe(0);
+    expect((await desk.request.get(endpoint+"?view=first-use-readiness")).status()).toBe(403);
+    const projection=await (await desk.request.get(endpoint+"?view=reference-setup")).json();
+    expect(projection).toMatchObject({authority:null,allowedActions:[],policy:null,doctors:[]});
+    const before=await fixture.db.query("SELECT COUNT(*)::int AS n FROM inventory_locations");
+    const denied=await post(owner,"reference.admit",{intent:{protocol:"inventory-reference-v1",nonce:randomUUID(),
+      authority:{realmId:randomUUID(),subjectId:randomUUID(),generation:randomUUID()},
+      input:{action:"location.create",id:"ref-"+randomUUID(),label:"Unproven location",kind:"store",doctorPartyId:null,reason:"Synthetic negative test"}}});
+    expect(denied.status(),await denied.text()).toBe(503);
+    expect((await fixture.db.query("SELECT COUNT(*)::int AS n FROM inventory_locations")).rows).toEqual(before.rows);
+  } finally {await desk.close();await owner.close();}
 });

@@ -1,3 +1,4 @@
+import {staffActionVisible} from "@/lib/staff-access-types";
 import { historyAccessError } from "@/lib/staff-history-access";
 import { readHistoryTreatments } from "@/lib/staff-history-reads";
 import { recordHistoryTreatment } from "@/lib/staff-history-writes";
@@ -44,6 +45,7 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
 export async function POST(request: Request, context: { params: Promise<{ id: string }> }) {
   const session = await requireSession();
   if (!session) return denied();
+  if (!staffActionVisible(session, "finance.legacy.record", session.role === "admin" || session.role === "reception")) return NextResponse.json({message: "لا تملك صلاحية هذه العملية."}, {status: 403});
   const patientId = patientIdOf((await context.params).id);
   if (patientId === null) return NextResponse.json({ message: "رقم المريض غير صالح." }, { status: 400 });
 

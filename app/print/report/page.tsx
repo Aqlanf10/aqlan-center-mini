@@ -1,3 +1,6 @@
+import { readExpensePayees } from "@/lib/staff-expense-report-access";
+import { expenseReportAllowed } from "@/lib/staff-expense-report-policy";
+import { StaffAccessError } from "@/lib/staff-access-error";
 import { staffActionAllowed } from "@/lib/staff-action-access";
 import { notFound } from "next/navigation";
 import { PrintButton } from "@/components/PrintButton";
@@ -32,7 +35,7 @@ export default async function OfficialReportPrintPage({
   const search = await searchParams;
   const params = toParams(search);
   const report = params.get("report") ?? "daily";
-  if ((report === "patient-statement" && !await staffActionAllowed(session, "finance.patient-ledger.view", true)) || !canAccessUnifiedReport(session.role, report, session.financeAccess) || report === "options") notFound();
+  if ((report === "patient-statement" && !await staffActionAllowed(session, "finance.patient-ledger.view", true)) || !(report === "expense-payees" ? expenseReportAllowed(session,"print") : canAccessUnifiedReport(session.role, report, session.financeAccess)) || report === "options") notFound();
 
   let settings: Awaited<ReturnType<typeof getSettingsSafe>>;
   let result: Awaited<ReturnType<typeof buildReport>>;
@@ -44,12 +47,11 @@ export default async function OfficialReportPrintPage({
       }
     }
     if (report === "debt" || isDisbursementReport(report)) validateCustomReportRange(params);
-    const [today, printSettings] = await Promise.all([dbTodayISO(), getSettingsSafe()]);
-    settings = printSettings;
-    const filters = parseFilters(params, today);
-    result = projectReportForRole(await buildReport(report, filters, session.role), session.role);
+    settings = await getSettingsSafe();
+    result = report === "expense-payees" ? await readExpensePayees(session, params, "print")
+      : projectReportForRole(await buildReport(report, parseFilters(params, await dbTodayISO()), session.role), session.role);
   } catch (error) {
-    if (error instanceof ReportInputError) notFound();
+    if (error instanceof ReportInputError || error instanceof StaffAccessError) notFound();
     throw error;
   }
 

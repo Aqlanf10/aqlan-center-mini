@@ -8,7 +8,7 @@ const SENSITIVE_KEY_PATTERN =
   /(?:pass(?:word)?|secret|token|api_?key|private_?key|access_?key|client_?secret|auth(?:orization)?|cookie|session|database_?url|connection_?string|dsn|stack|sql|raw_?error|credential)/i;
 
 const FINANCIAL_KEY_PATTERN =
-  /^(requestidentity|value|valuation|price|currency|[a-z]*minor|ratetobase|payableid|valueceiling|quote|supplierinvoicenumber|invoicenumber|costsnapshot|purchaseprice|secretprice)$/i;
+  /^(requestidentity|value|valuation|price|currency|[a-z_]*minor|ratetobase|payableid|valueceiling|quote|supplierinvoicenumber|invoicenumber|costsnapshot|purchaseprice|secretprice)$/i;
 
 const SENSITIVE_TEXT_PATTERN =
   /(?:postgres(?:ql)?:\/\/\S+|\b(?:bearer|basic)\s+[a-z0-9._~+/-]+=*|\b(?:api_?key|access_?token|refresh_?token|auth_?token|id_?token|secret|password|passwd|private_?key|access_?key|client_?secret|session_?(?:id|token)|aqlan_session|cookie|set-cookie|credential|authorization|database_?url|connection_?string|dsn)\b(?:\s*[:=]\s*\S+|[^\n,;)"']*)|password\s+authentication\s+failed[^\n,;)"]*|(?:permission\s+denied|violates\s+(?:unique|foreign\s+key|check)\s+constraint|relation\s+"[^"]+"\s+does\s+not\s+exist)[^\n,;)"']*)/gi;

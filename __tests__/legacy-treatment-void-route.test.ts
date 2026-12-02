@@ -3,6 +3,7 @@ const boundary = vi.hoisted(() => ({ requireSession: vi.fn(), getLegacyVoidPrevi
 vi.mock("@/lib/session", () => ({ requireSession: boundary.requireSession }));
 vi.mock("@/lib/staff-history-writes", () => ({ previewHistoryVoid: boundary.getLegacyVoidPreview, applyHistoryVoid: boundary.voidLegacyTreatment }));
 import { GET, POST } from "../app/api/patients/[id]/legacy-treatments/[agreementId]/void/route";
+import { LegacyTreatmentWriteError } from "../lib/legacy-treatment-db";
 import { HTTP_PERMISSIONS } from "../lib/http-permissions";
 const context = () => ({ params: Promise.resolve({ id: "7", agreementId: "11" }) });
 const get = (mode = "ordinary") => new Request(`http://test.invalid/api/patients/7/legacy-treatments/11/void?mode=${mode}`);
@@ -49,7 +50,7 @@ describe("void HTTP authority and explicit operation", () => {
     expect(boundary.voidLegacyTreatment).not.toHaveBeenCalled();
   });
   it("returns stale and collection refusals without retrying or downgrading the operation", async () => {
-    boundary.voidLegacyTreatment.mockResolvedValue({ ok: false, reason: "preview_stale" });
+    boundary.voidLegacyTreatment.mockRejectedValue(new LegacyTreatmentWriteError("preview_stale"));
     const response = await POST(post({ reason: "Historical correction", mode: "manager_authorized", previewToken: "a".repeat(64) }), context());
     expect(response.status).toBe(409);
     expect(await response.json()).toMatchObject({ reason: "preview_stale" });

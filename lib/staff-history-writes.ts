@@ -14,6 +14,7 @@ export function recordHistoryTreatment(session: SessionPayload, patientId: numbe
     requireHistory(access.canRecord);
     // The standalone repayment writer and pre-existing case linkage retain their released admission.
     requireHistory(!request.repaymentTerms || access.sourceWriter);
+    requireHistory(access.sourceWriter || request.caseId === null);
     const settings = await getSettingsInTransaction(client);
     const result = await createLegacyTreatmentOn(client, { patientId, request, actor: session.username, actorRole: session.role,
       canEditOpening: access.canEdit, templates: effectiveTemplates(settings["plans.specialty_templates"]).templates, session },
@@ -26,7 +27,10 @@ export function recordHistoryTreatment(session: SessionPayload, patientId: numbe
 export function previewHistoryTreatment(session: SessionPayload, patientId: number, request: LegacyTreatmentRequest) {
   return withPatientHistory(session, patientId, false, async (client, access) => {
     requireHistory(access.canRecord);
+    requireHistory(access.sourceWriter || (!request.repaymentTerms && request.caseId === null));
     const result = await previewLegacyTreatmentWith(client, {patientId, request, canEditOpening: access.canEdit});
+    if (result.ok && !access.sourceWriter && result.preview.case)
+      requireHistory(result.preview.case.mode === "none" || result.preview.case.mode === "new");
     if (!result.ok || access.ledger || !result.preview.opening) return result;
     const {effect} = result.preview.opening;
     return {...result, preview: {...result.preview, opening: {effect}}};

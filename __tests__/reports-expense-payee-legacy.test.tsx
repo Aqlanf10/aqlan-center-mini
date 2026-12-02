@@ -5,6 +5,7 @@ import type { ReportResult } from "../lib/reports-types";
 import { clinicDateString } from "../lib/schedule";
 
 vi.mock("@/lib/session", () => ({
+  revalidateSessionInTransaction: async (admitted: unknown) => admitted,
   requireSession: async () => ({ role: "admin", username: "SYN-EXPENSE-REPORT" }),
 }));
 

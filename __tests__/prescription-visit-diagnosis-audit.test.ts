@@ -125,7 +125,7 @@ beforeEach(() => {
   hooks.pending = [];
   vi.clearAllMocks();
   props = {
-    isOpen: false, onClose: closeMock, patientId: 91001,
+    canPrint: true, isOpen: false, onClose: closeMock, patientId: 91001,
     patientName: "Synthetic patient", medicalAlert: null, defaultDiagnosis: "",
   };
   fetchMock.mockImplementation(async (url: string, options?: RequestInit) => {
@@ -179,6 +179,18 @@ describe("prescription draft inherits current visit diagnosis without losing cli
     expect(payload.patientId).toBe(91001);
     expect(payload.items[0].name).toBe("SyntheticDrug");
     expect(payload.diagnosis).toBe("Synthetic current visit diagnosis");
+  });
+
+  it("lets an issuing clinician save a prescription without opening or offering official print", async () => {
+    render({ isOpen: true, canPrint: false });
+    click("إضافة دواء جديد");
+    change(medicinePlaceholder, "SyntheticDrug");
+    click("حفظ الوصفة");
+    await vi.waitFor(() => expect(fetchMock.mock.calls.some(([url, options]) => url === "/api/prescriptions" && options?.method === "POST")).toBe(true));
+    await vi.waitFor(() => expect(contents(render().tree)).toContain("حُفظت الوصفة الطبية."));
+    expect(openMock).not.toHaveBeenCalled();
+    expect(elements(render().tree).some(node => node.type === "a" && String(node.props.href).includes("/print/prescription"))).toBe(false);
+    expect(contents(render().tree)).toContain("معاينة مسودة غير محفوظة");
   });
 
   it("retains a clinician-edited prescription diagnosis, medicine and notes after closing and reopening", () => {

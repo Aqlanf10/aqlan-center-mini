@@ -10,6 +10,7 @@ import { SavedReportsBar } from "@/components/reports/SavedReportsBar";
 import { EMPTY_REPORT_VIEW, parseReportView, writeReportView, type ReportViewSpec } from "@/lib/report-view";
 import { financeLinks } from "@/components/financeLinks";
 import type { ReportOptions, ReportResult } from "@/lib/reports-types";
+import { expenseReportAllowed } from "@/lib/staff-expense-report-policy";
 import { isDisbursementReport, reportVisibleToRole } from "@/lib/report-access";
 import { useSession } from "@/components/SessionProvider";
 
@@ -210,6 +211,11 @@ export default function ReportsPage() {
   const financeAccess = session?.permissions?.financeAccess;
   const canReadOptions = reportVisibleToRole(sessionRole, "options", financeAccess);
   const admin = sessionRole === "admin";
+  const expenseView = expenseReportAllowed(session, "view");
+  const expensePrint = expenseReportAllowed(session, "print");
+  const expenseExport = expenseReportAllowed(session, "export");
+  const reportVisible = useCallback((report: string) => report === "expense-payees" ? expenseView
+    : reportVisibleToRole(sessionRole, report, financeAccess), [expenseView, financeAccess, sessionRole]);
   const [section, setSection] = useState<SectionId>("operational");
   const [reportId, setReportId] = useState<string>("visits");
   const [options, setOptions] = useState<ReportOptions | null>(null);
@@ -246,10 +252,10 @@ export default function ReportsPage() {
     () => SECTIONS
       .map((item) => ({
         ...item,
-        reports: item.reports.filter((report) => reportVisibleToRole(sessionRole, report.id, financeAccess)),
+        reports: item.reports.filter((report) => reportVisible(report.id)),
       }))
       .filter((item) => item.reports.length > 0),
-    [sessionRole, financeAccess],
+    [reportVisible],
   );
 
   const currentReport = useMemo(
@@ -314,7 +320,7 @@ export default function ReportsPage() {
   // خيارات الفلاتر مرة واحدة.
   useEffect(() => {
     setOptions(null);
-    if (!canReadOptions) return;
+    if (!canReadOptions || isDisbursementReport(reportId) || isDisbursementReport(new URLSearchParams(window.location.search).get("report"))) return;
     let cancelled = false;
     (async () => {
       try {
@@ -327,7 +333,7 @@ export default function ReportsPage() {
       }
     })();
     return () => { cancelled = true; };
-  }, [canReadOptions, sessionUsername, sessionRole]);
+  }, [canReadOptions, reportId, sessionUsername, sessionRole]);
 
   // أول تقرير يُحمَّل من الرابط إن كان محددًا، وإلا من الافتراضي.
   // هذا يجعل مركز التقارير قابلًا للربط المباشر من المالية/الطبيب/المختبر،
@@ -348,7 +354,7 @@ export default function ReportsPage() {
     const allowedSections = SECTIONS
       .map((item) => ({
         ...item,
-        reports: item.reports.filter((report) => reportVisibleToRole(sessionRole, report.id, financeAccess)),
+        reports: item.reports.filter((report) => reportVisible(report.id)),
       }))
       .filter((item) => item.reports.length > 0);
     if (allowedSections.length === 0) return;
@@ -388,7 +394,7 @@ export default function ReportsPage() {
     const url = new URL(window.location.href);
     window.history.replaceState(null, "", `${url.pathname}?${canonical.toString()}`);
     void load(initialTarget, initialState, initialSection.id, () => setPatientDrill(initialDrill));
-  }, [admin, load, sessionRole, sessionUsername, financeAccess]);
+  }, [admin, load, reportVisible, sessionRole, sessionUsername, financeAccess]);
 
   function patchFilters(patch: Partial<FilterState>) {
     setFilters((current) => ({ ...current, ...patch }));
@@ -458,7 +464,7 @@ export default function ReportsPage() {
     } : undefined,
   };
 
-  if (sessionRole && !canReadOptions) {
+  if (sessionRole && !canReadOptions && !expenseView) {
     return <p role="status" className="p-4 text-navy-800">مركز التقارير غير متاح لهذا الحساب.</p>;
   }
 
@@ -467,14 +473,14 @@ export default function ReportsPage() {
       <PageHeader
         title="مركز التقارير"
         subtitle="فلاتر موحدة، أرقام قابلة للنقر، وطباعة واحدة لكل التقارير"
-        links={financeLinks("/reports")}
+        links={canReadOptions ? financeLinks("/reports") : []}
       >
         <div className="flex flex-wrap gap-1.5">
           {([
             { id: "collections", label: "حركة التحصيل اليومية" },
             { id: "daily-outflow", label: "حركة الخرج اليومية" },
             { id: "expense-payees", label: "المصروفات حسب المستفيد والبند" },
-          ] as const).filter(item => reportVisibleToRole(sessionRole, item.id, financeAccess)).map(item => (
+          ] as const).filter(item => reportVisible(item.id)).map(item => (
             <a key={item.id} href={`/reports?section=financial&report=${item.id}&preset=today`}
               className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-navy-800 hover:bg-slate-50">
               {item.label}
@@ -488,6 +494,7 @@ export default function ReportsPage() {
               كشف إقفال اليوم السريري والمالي
             </a>
           ) : null}
+          {canReadOptions ? <>
           <a
             href="/report"
             className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-navy-800 hover:bg-slate-50"
@@ -506,10 +513,11 @@ export default function ReportsPage() {
           >
             ورديات وتقارير Z
           </a>
+          </> : null}
         </div>
       </PageHeader>
 
-      <SavedReportsBar
+      {canReadOptions ? <SavedReportsBar
         currentName={data?.result.title ?? currentReport.label}
         reportId={data?.result.report ?? reportId}
         sectionId={data?.sectionId ?? section}
@@ -518,7 +526,7 @@ export default function ReportsPage() {
           data?.filters ?? filters,
           view,
         ).toString()}
-      />
+      /> : null}
 
       {/* الأقسام الخمسة */}
       <nav className="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6 print:hidden" aria-label="أقسام التقارير">
@@ -606,12 +614,15 @@ export default function ReportsPage() {
         <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center text-xs text-slate-400 print:hidden">
           جارٍ إعداد {currentReport.label}…
         </div>
-      ) : data ? (
+      ) : data && (data.result.report !== "expense-payees" || expenseView) ? (
         <ReportView
           result={data.result}
           clinicName={clinicName}
           generated={{ at: data.generatedAt, by: data.generatedBy, clinicTimeZone: data.clinicTimeZone }}
-          printHref={`/print/report?${reportSearchParams(
+          expenseExportHref={data.result.report === "expense-payees" && expenseExport ? `/api/reports?${reportSearchParams(
+            data.result.report, {...data.filters, preset:"custom", from:data.result.from, to:data.result.to}, view,
+          )}` : undefined}
+          printHref={data.result.report === "expense-payees" && !expensePrint ? undefined : `/print/report?${reportSearchParams(
             data.result.report,
             { ...data.filters, preset: "custom", from: data.result.from, to: data.result.to },
             view,

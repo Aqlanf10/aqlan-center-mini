@@ -295,6 +295,27 @@ describe("historical operations on a named employee account", () => {
   const admit = async (patientId: number) => db.addVisit({patientId,patientName:"Synthetic history",patientPhone:null,note:null});
   const bind = async () => (await import("./_staff-owner-proof")).bindTestStaffOwner(session.userId, session.credentialVersion!);
 
+  it("inherits the published reception opening default when the setting row is absent and honors a configured denial", async () => {
+    const {previewHistoryTreatment} = await import("../../lib/staff-history-writes");
+    const {parseLegacyTreatmentRequest} = await import("../../lib/legacy-treatment");
+    const staff=await employee("history-default-desk", "reception");
+    const {patientId}=await command();
+    const parsed=parseLegacyTreatmentRequest({serviceId:endo,toothCode:17,currency:"YER",agreedAmount:"50000",previouslyPaidAmount:"12000",
+      historicalAsOf:"2026-10-01",idempotencyKey:"desk-inherited-historical-default"},"2026-11-01");
+    if (!parsed.ok) throw new Error(parsed.message);
+    const key="finance.reception_adds_opening_balance";
+    const old=await q("DELETE FROM settings WHERE key=$1 RETURNING value",[key]);
+    try {
+      expect(await previewHistoryTreatment(staff,patientId,parsed.value)).toMatchObject({ok:true,preview:{opening:{effect:"created",afterMinor:38000}}});
+      await q("INSERT INTO settings(key,value) VALUES($1,'false')",[key]);
+      await expect(previewHistoryTreatment(staff,patientId,parsed.value)).rejects.toMatchObject({status:403});
+      expect(await counts(patientId)).toMatchObject({invoices:0,payments:0,agreements:0,openings:0});
+    } finally {
+      await q("DELETE FROM settings WHERE key=$1",[key]);
+      if(old[0])await q("INSERT INTO settings(key,value) VALUES($1,$2)",[key,old[0].value]);
+    }
+  });
+
   it("limits same-day clinical reads to identities, adds ledger facts only by grant and hides outside patients", async () => {
     await bind();
     const {readHistoryDocuments, readHistoryArchive} = await import("../../lib/staff-history-reads");
@@ -337,7 +358,7 @@ describe("historical operations on a named employee account", () => {
     await expect(recordHistoryArrangement(staff,target)).rejects.toMatchObject({status:403});
     await expect(recordHistoryTreatment(staff,patientId,{...request.value,idempotencyKey:"history-debt-denied",repaymentTerms:{mode:"full",installments:[]},repaymentRemainingMinor:43000})).rejects.toMatchObject({status:403});
     await rights(staff,{"finance.patient-ledger.view":true,"finance.opening-balances.manage":true,"finance.legacy.void":true});
-    await expect(recordHistoryTreatment(staff,patientId,{...request.value,idempotencyKey:"history-link-denied",toothCode:17,caseId:recorded.agreement.caseId})).rejects.toBeDefined();
+    await expect(recordHistoryTreatment(staff,patientId,{...request.value,idempotencyKey:"history-link-denied",toothCode:17,caseId:recorded.agreement.caseId})).rejects.toMatchObject({status:403});
     const created=await recordHistoryArrangement(staff,target);
     if(!created.ok)throw new Error(created.reason);
     expect(created.arrangement.startingDueMinor).toBe(43000);

@@ -1,3 +1,4 @@
+import {staffActionVisible} from "@/lib/staff-access-types";
 import { historyAccessError } from "@/lib/staff-history-access";
 import { NextResponse } from "next/server";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
@@ -20,6 +21,7 @@ export const dynamic = "force-dynamic";
 export async function POST(request: Request, context: { params: Promise<{ id: string }> }) {
   const session = await requireSession();
   if (!session) return NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
+  if (!staffActionVisible(session, "finance.legacy.record", session.role === "admin" || session.role === "reception")) return NextResponse.json({message: "لا تملك صلاحية هذه العملية."}, {status: 403});
   const patientId = Number((await context.params).id);
   if (!Number.isInteger(patientId) || patientId <= 0) return NextResponse.json({ message: "رقم المريض غير صالح." }, { status: 400 });
 

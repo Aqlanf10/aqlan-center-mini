@@ -64,18 +64,18 @@ export function StaffHistoryPanel(props: Props) {
   const [revision, setRevision] = useState(0);
   const active = useRef(false);
   const pending = useRef(false);
-  const [uncertain, setUncertain] = useState(false);
+  const [unconfirmed, setUnconfirmed] = useState<string | null>(null);
   useEffect(() => {
     active.current = true;
     return () => { active.current = false; };
   }, []);
   function reload() { setRevision(r => r + 1); router.refresh(); }
-  async function record(body: Record<string, unknown>) {
+  async function submitIntent(intent: string) {
     if (pending.current) return;
     pending.current = true; setBusy(true); setMessage("");
     try {
       const response = await fetch(`/api/patients/${props.patientId}/legacy-treatments`, {
-        method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body),
+        method: "POST", headers: {"Content-Type": "application/json"}, body: intent,
       });
       const data: unknown = await response.json();
       if (!active.current) return;
@@ -84,11 +84,11 @@ export function StaffHistoryPanel(props: Props) {
         return;
       }
       if (!obj(data) || !obj(data.agreement) || data.agreement.patientId !== props.patientId) throw new Error("unconfirmed");
-      setMessage("حُفظ العلاج السابق."); setEditing(false); setUncertain(false); reload();
+      setMessage("حُفظ العلاج السابق."); setEditing(false); setUnconfirmed(null); reload();
     } catch {
       if (active.current) {
         setMessage("تعذّر تأكيد نتيجة الحفظ. راجع السجل قبل إدخال اتفاق آخر.");
-        setUncertain(true);
+        setUnconfirmed(intent);
       }
     } finally {
       pending.current = false;
@@ -104,8 +104,10 @@ export function StaffHistoryPanel(props: Props) {
     {props.view && props.ledger && !props.correct && <HistoricalDocuments patientId={props.patientId} refreshKey={revision} />}
     {(props.document || props.correct) && <PatientLedger patientId={props.patientId} historyOnly />}
     {props.record && !editing && <button className="min-h-11 rounded-xl bg-slate-900 px-4 font-bold text-white" onClick={() => setEditing(true)}>تسجيل علاج سابق</button>}
+    {unconfirmed && <button type="button" disabled={busy} className="min-h-11 rounded-xl border px-4 font-bold"
+      onClick={() => void submitIntent(unconfirmed)}>تحقّق بإعادة طلب الحفظ نفسه</button>}
     {editing && props.record && <LegacyTreatmentForm patientId={props.patientId} base={props.base} services={props.services} positions={props.positions}
-      busy={busy || uncertain} onSubmit={record} onCancel={() => { if (!busy && !uncertain) setEditing(false); }} />}
+      busy={busy || unconfirmed !== null} onSubmit={body => submitIntent(JSON.stringify(body))} onCancel={() => { if (!busy && !unconfirmed) setEditing(false); }} />}
     {props.arrange && <LegacyBalanceArrangementPanel patientId={props.patientId} openingPositions={props.positions}
       arrangements={props.arrangements} canManage onChanged={reload} />}
   </section>;

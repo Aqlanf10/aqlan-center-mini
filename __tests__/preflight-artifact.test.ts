@@ -36,8 +36,8 @@ describe("packaged read-only preflight", () => {
       "../other/node_modules/pg/index.js", "../shared-install/node_modules-copy/pg/index.js"]) {
       expect(classify(file)).toBe("unreviewed");
     }
-    expect(manifest.sourceFiles).not.toHaveProperty("lib/migrations.ts");
-    expect(manifest.sourceFiles).not.toHaveProperty("lib/db.ts");
+    expect(Object.hasOwn(manifest.sourceFiles, "lib/migrations.ts")).toBe(false);
+    expect(Object.hasOwn(manifest.sourceFiles, "lib/db.ts")).toBe(false);
   });
 
   it("runs from an isolated directory without TypeScript or node_modules", async () => {

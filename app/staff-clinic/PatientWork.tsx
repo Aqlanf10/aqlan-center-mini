@@ -1,5 +1,7 @@
 "use client";
 
+import { useSession } from "@/components/SessionProvider";
+import { canPrintSavedPrescription } from "@/lib/staff-prescription-print";
 import { useRef, useState, type FormEvent } from "react";
 import { PatientTagsPanel } from "@/components/PatientTagsPanel";
 import { StaffMedicalRecord } from "@/components/StaffMedicalRecord";
@@ -43,6 +45,7 @@ export function PatientWork({ options }: { options: WorkOption[] }) {
 }
 
 function WorkForm({ section }: { section: ClinicSection }) {
+  const canPrint = canPrintSavedPrescription(useSession());
   const formRef = useRef<HTMLFormElement>(null);
   const [number, setNumber] = useState("");
   const [output, setOutput] = useState<Output | null>(null);
@@ -75,7 +78,7 @@ function WorkForm({ section }: { section: ClinicSection }) {
         setOutput({ rows: data.records.map(r => ({ id: r.id, title: `السن ${r.toothCode} — ${CONDITION_LABEL[r.condition]}`, date: r.recordedAt.slice(0, 10) })) });
       } else if (section === "prescriptions") {
         const data = await read<{ prescriptions: PrescriptionRecord[] }>(endpoint + "/prescriptions");
-        setOutput({ rows: data.prescriptions.map(rx => ({ id: rx.id, title: rx.items.map(i => [i.name, i.dose].filter(Boolean).join(" ")).join("، "),
+        setOutput({ patientId: result.patientId, rows: data.prescriptions.map(rx => ({ id: rx.id, title: rx.items.map(i => [i.name, i.dose].filter(Boolean).join(" ")).join("، "),
           date: rx.createdAt.slice(0, 10), status: rx.status })) });
       } else setOutput(result);
     } catch (error) { setMessage(error instanceof Error ? error.message : "تعذّر إتمام العملية."); }
@@ -112,6 +115,8 @@ function WorkForm({ section }: { section: ClinicSection }) {
     {output?.rows && (output.rows.length ? <ul className="divide-y border-t">
       {output.rows.map(row => <li className="flex flex-wrap items-center gap-3 py-3" key={row.id}>
         <span>#{row.id}</span>{row.href ? <a className="font-bold underline" href={row.href} target="_blank" rel="noreferrer">{row.title || "فتح المستند"}</a> : <strong>{row.title}</strong>}
+        {section === "prescriptions" && canPrint && output.patientId && <a href={`/print/prescription/${output.patientId}?rx=${row.id}`}
+          target="_blank" rel="noopener noreferrer" className="font-bold underline">طباعة الوصفة المحفوظة</a>}
         <span dir="ltr">{row.date}</span>{row.status && <span>{statusLabels[row.status] ?? row.status}</span>}
       </li>)}
     </ul> : <p role="status">لا توجد سجلات لهذا المريض.</p>)}

@@ -11857,13 +11857,16 @@ export async function createParty(input: {
   whatsapp?: string | null; address?: string | null; contactPerson?: string | null;
   currency?: Currency; deliveryDays?: number;
   commissionPercent: number; note: string | null;
-}, ctx: CommissionChangeContext = SYSTEM_COMMISSION_CONTEXT): Promise<Party> {
+}, ctx: CommissionChangeContext = SYSTEM_COMMISSION_CONTEXT, authorizeLabWrite?: (client: DbClient) => Promise<void>): Promise<Party> {
   await ensureSchema();
   /* (P0-1) الطبيب يولد بسجلٍّ زمني: شروطه الأولى لقطةُ «baseline» في المعاملة
      نفسها — فأول تغييرٍ لنسبته لاحقًا مستقبليٌّ من لحظته. */
   const { result } = await withDoctorCommissionChange(
     ctx, "party",
-    async () => [],
+    async client => {
+      if (input.kind === "lab") await authorizeLabWrite?.(client);
+      return [];
+    },
     async (client) => (await client.query<PartyRow>(
     `INSERT INTO parties (name, kind, phone, whatsapp, address, contact_person, currency, delivery_days, commission_percent, note)
      VALUES ($1, $2, $3::text, $4::text, $5::text, $6::text, $7::text, $8, $9, $10::text)
@@ -11904,13 +11907,16 @@ export async function updateParty(id: number, input: {
   currency?: Currency; deliveryDays?: number;
   commissionPercent?: number;
   note?: string | null; isActive?: boolean;
-}, ctx: CommissionChangeContext = SYSTEM_COMMISSION_CONTEXT): Promise<Party | null> {
+}, ctx: CommissionChangeContext = SYSTEM_COMMISSION_CONTEXT, authorizeLabWrite?: (client: DbClient) => Promise<void>): Promise<Party | null> {
   await ensureSchema();
   /* (P0-1) تغيير النسبة **مستقبلي**: يُلتقط خط الأساس قبل الكتابة، وتُسجَّل
      اللقطة الجديدة بسريانٍ من الآن في المعاملة نفسها، ويُدوَّن التغيير قبل/بعد. */
   const { result: rows } = await withDoctorCommissionChange(
     ctx, "party",
-    async () => (input.commissionPercent !== undefined ? [id] : []),
+    async client => {
+      await authorizeLabWrite?.(client);
+      return input.commissionPercent !== undefined ? [id] : [];
+    },
     async (client) => (await client.query<PartyRow>(
     `UPDATE parties SET
        name               = COALESCE($2::text, name),

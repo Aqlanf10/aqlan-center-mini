@@ -5,7 +5,7 @@ import { createParty, listParties, recordAudit } from "@/lib/db";
 import { PARTY_AUDIT_FIELDS, auditSnapshot } from "@/lib/audit-diff";
 import { isPartyKind } from "@/lib/expenses";
 import { labCatalogManageVisible, labDirectoryVisible, labOperationsRole } from "@/lib/staff-access-lab";
-import { labAccessDenied, labDirectoryProjection, labPartyRow, privateLabJson } from "@/lib/lab-directory-access";
+import { authorizeLabPartyWrite, LabPartyWriteDenied, labAccessDenied, labDirectoryProjection, labPartyRow, privateLabJson } from "@/lib/lab-directory-access";
 import { isAdmin } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
 
@@ -79,9 +79,11 @@ export async function POST(request: Request) {
     ? source.note.trim().slice(0, 300) : null;
 
   try {
+    let labSession = session;
     const party = await createParty(
       { name, kind: source.kind, phone, commissionPercent: percentRaw, note },
       { actor: session.username, actorRole: session.role, reason: "إنشاء جهة" },
+      source.kind === "lab" ? async client => { labSession = await authorizeLabPartyWrite(session, client); } : undefined,
     );
     // (P1-4) إنشاء الجهة نفسه يُدقَّق (سجلّ النسبة الزمني لا يغني عنه لغير الأطباء).
     await recordAudit({
@@ -90,9 +92,10 @@ export async function POST(request: Request) {
       details: auditSnapshot(party as unknown as Record<string, unknown>, PARTY_AUDIT_FIELDS),
       actor: session.username, actorRole: session.role,
     });
-    if (party.kind === "lab") return privateLabJson(labPartyRow(party, session, (await labDirectoryProjection(session)).currency), 201);
+    if (party.kind === "lab") return privateLabJson(labPartyRow(party, labSession, (await labDirectoryProjection(labSession)).currency), 201);
     return NextResponse.json(party, { status: 201 });
-  } catch {
+  } catch (error) {
+    if (error instanceof LabPartyWriteDenied) return labAccessDenied();
     return NextResponse.json({ message: "تعذّر حفظ الجهة." }, { status: 500 });
   }
 }

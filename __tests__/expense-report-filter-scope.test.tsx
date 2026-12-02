@@ -61,7 +61,8 @@ vi.mock("react", async original => {
 });
 vi.mock("../components/SessionProvider", () => ({ useSession: () => ({ username: "synthetic-report", role: "admin" }) }));
 vi.mock("../components/SettingsProvider", () => ({ useClinicName: () => "مختبر اختباري", useSetting: () => "" }));
-vi.mock("../lib/session", () => ({ requireSession: async () => ({ username: "synthetic-report", role: "admin" }) }));
+vi.mock("../lib/session", () => ({ revalidateSessionInTransaction: async (admitted: unknown) => admitted,
+  requireSession: async () => ({ username: "synthetic-report", role: "admin" }) }));
 
 const DAY = "2027-01-01";
 const JUNE = { preset: "custom", from: "2026-06-01", to: "2026-06-30", currency: "SAR" } as const;
@@ -300,7 +301,7 @@ it("carries the real recorded-name and party selectors through applied screen, o
     }
     async function assertSurfaces(wanted: string[], omitted: string[]) {
       const props = shownReport()!;
-      const print = new URL(props.printHref, urlRoot);
+      const print = new URL(props.printHref!, urlRoot);
       expect(print.searchParams.get("from")).toBe(JUNE.from);
       expect(print.searchParams.get("to")).toBe(JUNE.to);
       expect(print.searchParams.get("expenseRecipient")).toBe(latest().params.get("expenseRecipient"));
@@ -312,24 +313,15 @@ it("carries the real recorded-name and party selectors through applied screen, o
       hooks.owner = hooks.make();
       const official = renderToStaticMarkup(printElement);
       hooks.owner = hooks.make();
-      const csvAction = walk(ReportView(props), "button").find(element =>
-        Array.isArray(element.props.children) && element.props.children.includes("CSV"));
+      const csvAction = walk(ReportView(props), "a").find(element => element.props.download === "expense-payees.csv");
       expect(csvAction).toBeDefined();
-      const anchor = { download: "", click: vi.fn(), remove: vi.fn() };
-      vi.stubGlobal("document", { createElement: () => anchor, body: { appendChild: vi.fn() } });
-      const createObjectUrl = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:synthetic-expense");
-      const revokeObjectUrl = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
-      let csv: string;
-      try {
-        (csvAction!.props.onClick as () => void)();
-        expect(anchor.download).toBe("expense-payees.csv");
-        expect(anchor.click).toHaveBeenCalledOnce();
-        expect(createObjectUrl).toHaveBeenCalledOnce();
-        csv = await (createObjectUrl.mock.calls[0][0] as Blob).text();
-      } finally {
-        createObjectUrl.mockRestore();
-        revokeObjectUrl.mockRestore();
-      }
+      const fileUrl = new URL(String(csvAction!.props.href), urlRoot);
+      expect(fileUrl.searchParams.get("expenseRecipient")).toBe(print.searchParams.get("expenseRecipient"));
+      expect(fileUrl.searchParams.get("expenseCategory")).toBe(print.searchParams.get("expenseCategory"));
+      const response = await report(new Request(fileUrl));
+      expect(response.status).toBe(200);
+      expect(response.headers.get("Content-Disposition")).toBe('attachment; filename="expense-payees.csv"');
+      const csv = await response.text();
       for (const output of [screen, official, csv]) {
         for (const reference of wanted) expect(output).toContain(reference);
         for (const reference of omitted) expect(output).not.toContain(reference);

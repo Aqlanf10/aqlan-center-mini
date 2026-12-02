@@ -95,6 +95,10 @@ describe("Inventory foundation desired invariants", () => {
     expect(JSON.stringify(scrubbedAdmin)).not.toContain("supersecret");
     expect(JSON.stringify(scrubbedAdmin)).not.toContain("sk_live_999888777");
     expect(scrubbedAdmin.unitCostMinor).toBe(45000);
+    const pricedApproval = {requestIdentity:'{"value":{"amountMinor":987654}}', amount_minor:987654,
+      value:{currency:"YER",amountMinor:987654}, decisions:[{lineId:"one",quantity:"3"}]};
+    expect(sanitizeInventoryAuditDetails(pricedApproval,{includeFinancials:false}))
+      .toEqual({decisions:[{lineId:"one",quantity:"3"}]});
 
     const sensitiveErrors = [
       "SELECT * FROM inventory_items WHERE id = 1",

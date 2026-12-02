@@ -4,6 +4,7 @@ import { revalidateSessionInTransaction } from "./session";
 import { StaffAccessError, refuseStaffAccess } from "./staff-access-error";
 import { staffActionVisible } from "./staff-access-types";
 import { staffFinancialPatientInScope } from "./staff-financial-patient";
+import { SETTING_DEFAULTS } from "./settings";
 import { NextResponse } from "next/server";
 
 export type HistoryAccess = Awaited<ReturnType<typeof historicalAccess>>;
@@ -22,7 +23,15 @@ export async function historicalAccess(client: DbClient, session: SessionPayload
   const ordinaryHistory = admin || desk || doctorMoney;
   const grant = (key: string, fallback: boolean) => staffActionVisible(fresh, key, fallback);
   const ledger = grant("finance.patient-ledger.view", ordinaryHistory || fresh.financeAccess?.viewPatientLedger === true);
-  const receptionSetting = desk && (await client.query("SELECT value FROM settings WHERE key='finance.reception_adds_opening_balance'" + (write ? " FOR SHARE" : ""))).rows[0]?.value === "true";
+  const settingKey = "finance.reception_adds_opening_balance";
+  if (write) {
+    const settingKeys = desk ? ["finance.locked_before", settingKey] : ["finance.locked_before"];
+    for (const key of settingKeys) {
+      await client.query("SELECT pg_advisory_xact_lock_shared(hashtext('clinic-setting:' || $1))", [key]);
+    }
+  }
+  const receptionSetting = desk && ((await client.query("SELECT value FROM settings WHERE key=$1" + (write ? " FOR SHARE" : ""), [settingKey]))
+    .rows[0]?.value ?? SETTING_DEFAULTS[settingKey]) === "true";
   const sourceWriter = admin || receptionSetting;
   const canRecord = grant("finance.legacy.record", sourceWriter);
   const canEdit = grant("finance.opening-balances.manage", admin);
@@ -45,7 +54,7 @@ export function requireHistory(allowed: boolean) {
 }
 
 export async function withPatientHistory<T>(session: SessionPayload, patientId: number, write: boolean,
-  use: (client: DbClient, access: HistoryAccess) => Promise<T>) {
+  operation: (client: DbClient, access: HistoryAccess) => Promise<T>) {
   await ensureSchema();
   const client = await getPool().connect();
   let discard = false;
@@ -54,7 +63,7 @@ export async function withPatientHistory<T>(session: SessionPayload, patientId: 
     // The patient lock precedes scope checks, domain reads and idempotent replays.
     if (write) await client.query("SELECT id FROM patients WHERE id=$1 FOR NO KEY UPDATE", [patientId]);
     const access = await historicalAccess(client, session, patientId, write);
-    const result = await use(client, access);
+    const result = await operation(client, access);
     if (write) {
       // A grant can depend on the independently verified owner. Re-prove that
       // authority after domain and audit writes, including insert/lock waits.

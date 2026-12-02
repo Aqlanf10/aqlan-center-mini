@@ -1,6 +1,7 @@
 // Run with Node 22, two worktrees with standalone builds and a disposable PostgreSQL 18 server.
 // NODE_ENV=test DATABASE_ENVIRONMENT=test TEST_DATABASE_URL=postgresql://...@127.0.0.1:PORT/aqlan_rollback_test \
 // node scripts/rehearse-paid-ortho-rollback.mjs /path/to/previous /path/to/candidate
+// Add --stage-governance for published Stage (#660) and the additive 0146 candidate.
 // Build each clean checkout with npm run build. For just the release routes used here:
 // npx next build --experimental-build-mode compile --debug-build-paths 'app/api/services/*/route.ts,app/api/finance/commissions/route.ts,app/api/hr/payroll/runs/route.ts'
 // The local test role needs CREATEDB. The runner creates and removes only uniquely named fixture databases.
@@ -11,6 +12,7 @@ import { once } from 'node:events';
 import { createServer } from 'node:net';
 import { createHash, randomBytes } from 'node:crypto';
 import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -20,11 +22,19 @@ import { gzipSync } from 'node:zlib';
 import { validateLocalVerificationTarget, validateOperationalVerificationEnvironment } from '../lib/verification-target-policy.mjs';
 
 const script = fileURLToPath(import.meta.url);
-const addedVersions = ['0140', '0145'];
+const stageGovernance = process.argv.includes('--stage-governance');
+const addedVersions = stageGovernance ? ['0146'] : ['0140', '0145'];
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const app = tree => createRequire(join(tree, 'package.json'));
 const registryQuery = 'SELECT version,name,checksum,adopted FROM schema_migrations ORDER BY version';
-const source = tree => execFileSync('git', ['rev-parse', 'HEAD'], { cwd: tree, encoding: 'utf8' }).trim();
+function source(tree) {
+  if (!stageGovernance) return execFileSync('git', ['rev-parse', 'HEAD'], {cwd:tree, encoding:'utf8'}).trim();
+  const buildId = readFileSync(join(tree, '.next/BUILD_ID'), 'utf8').trim();
+  const facts = { buildId, dbSourceSha256: hash(readFileSync(join(tree, 'lib/db.ts'))),
+    lockfileSha256: hash(readFileSync(join(tree, 'package-lock.json'))) };
+  if (existsSync(join(tree, '.git'))) facts.commit = execFileSync('git', ['rev-parse', 'HEAD'], {cwd:tree, encoding:'utf8'}).trim();
+  return facts;
+}
 const namedConstraint = e => e?.code === '23514' && e.constraint === 'invoiced_service_category_locked';
 const newPatient = fullName => ({ fullName, gender: 'unknown', phone: null, altPhone: null, birthYear: null,
   birthDate: null, address: null, medicalAlert: null, note: null });
@@ -52,7 +62,7 @@ async function run(previous, candidate) {
   }
   function phase(tree, action, connection, documents) {
     const loader = app(tree).resolve('tsx');
-    execFileSync(process.execPath, ['--import', loader, script, '--worker', action, directory], {
+    execFileSync(process.execPath, ['--import', loader, script, '--worker', action, directory, ...(stageGovernance ? ['--stage-governance'] : [])], {
       cwd: tree, stdio: 'inherit', env: { PATH: process.env.PATH, HOME: tmpdir(), NODE_ENV: 'test',
         SESSION_SECRET: 'isolated-orthodontic-rollback-rehearsal-only', DATABASE_ENVIRONMENT: 'test',
         DATABASE_URL: connection, SKIP_SEED: 'true', DOCUMENTS_DIR: join(directory, documents), TZ: 'Asia/Aden',
@@ -174,10 +184,37 @@ async function worker(action, directory) {
       const report = (await response.json()).rows.find(row => row.doctorId === 1 && row.currency === 'YER');
       assert.deepEqual([report.paidMinor, report.dueMinor], [1200, 0]);
       const result = { paid: report.paidMinor, due: report.dueMinor };
+      if (stageGovernance) {
+        const original = ['baseline', 'upgrade', 'restore-baseline', 'read-baseline'].includes(action);
+        const expected = await read(original ? 'baseline-clinical' : 'clinical');
+        const verifiedCases = [];
+        for (const caseId of [1, 2]) {
+          const response = await request(`/api/ortho/workspace/1?orthoCaseId=${caseId}`);
+          assert.equal(response.status, 200);
+          const { workspace } = await response.json();
+          assert.equal(workspace.orthoCaseId, caseId);
+          assert.equal(workspace.diagnosisSummary.finalDiagnosisAr, clinicalText(caseId).diagnosis);
+          assert.equal(workspace.revision, expected.workspaces.find(w => w.data.ortho_case_id === caseId).data.revision);
+          verifiedCases.push([caseId, workspace.revision]);
+        }
+        const documents = await request('/api/patients/1/documents');
+        assert.equal(documents.status, 200);
+        const listing = (await documents.json()).documents;
+        assert.equal(listing.length, 5);
+        for (const doc of expected.documents) {
+          const listed = listing.find(item => item.id === doc.id);
+          assert.deepEqual([listed?.orthoCaseId, listed?.parentDocumentId], [doc.ortho_case_id, doc.parent_document_id]);
+          const download = await request(`/api/documents/${doc.id}`);
+          assert.equal(download.status, 200);
+          assert.equal(hash(Buffer.from(await download.arrayBuffer())), doc.sha256);
+        }
+        result.verifiedCaseRevisions = verifiedCases;
+        result.verifiedImageDownloads = listing.length;
+      }
       if (guarded) {
         const before = await db.getService(1);
         const denied = await request('/api/services/1', 'PATCH', { category: 'unrated', price: '900' });
-        assert.equal(denied.status, older ? 500 : 409);
+        assert.equal(denied.status, older && !stageGovernance ? 500 : 409);
         assert.deepEqual(await db.getService(1), before);
         const unused = await db.createService({ name: `Synthetic API ${action}`, category: null, priceMinor: 500 });
         const changed = await request(`/api/services/${unused.id}`, 'PATCH', { category: 'new_unused' });
@@ -232,39 +269,61 @@ async function worker(action, directory) {
     assert.ok(payment.expense?.id);
     const { month } = await one("SELECT to_char(created_at AT TIME ZONE $1,'YYYY-MM') AS month FROM expenses WHERE id=$2", [db.CLINIC_TIME_ZONE, payment.expense.id]);
     facts.settled = await finance(month, 0);
-    // Positive control: the actual older writer and the same month's recalculation expose the defect before protection exists.
-    await db.updateService(1, { category: 'unrated' });
-    facts.previousControl = await finance(month, 2000);
-    await db.updateService(1, { category: 'synthetic' });
-    await finance(month, 0);
+    if (stageGovernance) {
+      // Both deployed generations already reject recategorizing an invoiced service.
+      await assert.rejects(db.updateService(1, { category: 'unrated' }), namedConstraint);
+      assert.equal((await db.getService(1)).category, 'synthetic');
+      facts.previousControl = await finance(month, 0);
+      const closed = await db.closeOrthoCase({ id:1, status:'discontinued', actor:admin.username, note:'Synthetic prior case' });
+      assert.equal(closed.ok, true);
+      await rows("INSERT INTO ortho_cases(patient_id,created_by) VALUES (1,$1)", [admin.username]);
+    } else {
+      // Positive control: the actual older writer and the same month's recalculation expose the defect before protection exists.
+      await db.updateService(1, { category: 'unrated' });
+      facts.previousControl = await finance(month, 2000);
+      await db.updateService(1, { category: 'synthetic' });
+      await finance(month, 0);
+    }
     const legacyBytes = await load('sharp')({ create: { width: 2, height: 2, channels: 3, background: '#557799' } }).png().toBuffer();
     const original = await saveImage('Legacy image', legacyBytes);
     await save('baseline', { month, patientNumber: patient.patientNumber, registry: await rows(registryQuery),
       finance: await immutableFinance(), legacySha: original.sha256 });
+    if (stageGovernance) {
+      await clinicalSave(1);
+      await clinicalSave(2);
+      await save('baseline-clinical', await clinicalState());
+    }
     await archive('baseline');
-    await httpBalances(false, true);
+    await httpBalances(stageGovernance, true);
   }
-  async function clinicalSave() {
+  function clinicalText(caseId) {
+    const suffix = caseId === 1 ? '' : ' case ' + caseId;
+    return { complaint: 'Synthetic baseline complaint' + suffix, diagnosis: 'Synthetic saved diagnosis' + suffix };
+  }
+  async function clinicalSave(caseId = 1) {
+    const { complaint, diagnosis } = clinicalText(caseId);
     const store = load('./lib/ortho-workspace-store.ts');
-    const options = { orthoCaseId: 1, actorRole: 'admin', authorize: async client =>
+    const options = { orthoCaseId: caseId, actorRole: 'admin', authorize: async client =>
       (await client.query("SELECT id FROM users WHERE id=$1 AND role='admin'", [admin.userId])).rows.length === 1 };
-    const first = await store.saveOrthoWorkspaceRecord(1, { questionnaire: { chiefComplaint: 'Synthetic baseline complaint' } },
+    const first = await store.saveOrthoWorkspaceRecord(1, { questionnaire: { chiefComplaint: complaint } },
       admin.username, 0, options);
     assert.equal(first.ok, true);
-    const originalBytes = await load('sharp')({ create: { width: 4, height: 3, channels: 3, background: '#3377aa' } }).png().toBuffer();
+    const originalBytes = await load('sharp')({ create: { width: 4, height: 3, channels: 3, background: caseId === 1 ? '#3377aa' : '#77aa33' } }).png().toBuffer();
     const cropBytes = await load('sharp')(originalBytes).extract({ left: 1, top: 1, width: 2, height: 1 }).png().toBuffer();
-    const original = await saveImage('Synthetic original', originalBytes, 1);
-    const crop = await saveImage('Synthetic crop', cropBytes, 1, original.id);
+    const original = await saveImage('Synthetic original', originalBytes, caseId);
+    const crop = await saveImage('Synthetic crop', cropBytes, caseId, original.id);
     assert.notEqual(crop.sha256, original.sha256);
-    const second = await store.saveOrthoWorkspaceRecord(1, { diagnosisSummary: { finalDiagnosisAr: 'Synthetic saved diagnosis' } },
+    const second = await store.saveOrthoWorkspaceRecord(1, { diagnosisSummary: { finalDiagnosisAr: diagnosis } },
       admin.username, first.record.revision, options);
     assert.equal(second.ok, true);
     const state = await clinicalState();
-    assert.deepEqual(state.revisions.map(r => r.data.revision), [1, 2]);
-    assert.equal(state.revisions[0].data.snapshot.questionnaire.chiefComplaint, 'Synthetic baseline complaint');
-    assert.equal(state.revisions[0].data.snapshot.diagnosisSummary.finalDiagnosisAr, '');
-    assert.equal(state.revisions[1].data.snapshot.diagnosisSummary.finalDiagnosisAr, 'Synthetic saved diagnosis');
-    assert.deepEqual(state.documents.map(d => [d.id, d.ortho_case_id, d.parent_document_id]), [[1, null, null], [original.id, 1, null], [crop.id, 1, original.id]]);
+    const revisions = stageGovernance ? state.revisions.filter(r => r.data.ortho_case_id === caseId) : state.revisions;
+    assert.deepEqual(revisions.map(r => r.data.revision), [1, 2]);
+    assert.equal(revisions[0].data.snapshot.questionnaire.chiefComplaint, complaint);
+    assert.equal(revisions[0].data.snapshot.diagnosisSummary.finalDiagnosisAr, '');
+    assert.equal(revisions[1].data.snapshot.diagnosisSummary.finalDiagnosisAr, diagnosis);
+    const links = stageGovernance ? state.documents.filter(d => d.ortho_case_id === null || d.ortho_case_id === caseId) : state.documents;
+    assert.deepEqual(links.map(d => [d.id, d.ortho_case_id, d.parent_document_id]), [[1, null, null], [original.id, caseId, null], [crop.id, caseId, original.id]]);
     assert.equal(state.documents[0].sha256, (await read('baseline')).legacySha);
     await assert.rejects(pool.query('DELETE FROM ortho_clinical_workspace_revisions WHERE revision=1'), /immutable/i);
     await save('clinical', state);
@@ -351,7 +410,7 @@ async function worker(action, directory) {
       assert.deepEqual(restored.validationErrors, []);
       assert.equal(restored.ok, true);
       assert.equal(restored.verification.migrationConsistent, true);
-      assert.equal(restored.documentsVerified, label === 'upgraded' ? 3 : 1);
+      assert.equal(restored.documentsVerified, stageGovernance ? 5 : label === 'upgraded' ? 3 : 1);
       facts.restoredDocuments = restored.documentsVerified;
     }
     await db.ensureSchema();
@@ -367,7 +426,24 @@ async function worker(action, directory) {
     assert.deepEqual(status.unknownApplied.map(r => r.version), older ? addedVersions : []);
     if (action === 'upgrade') {
       await catalog();
-      await clinicalSave();
+      if (stageGovernance) {
+        const store = load('./lib/ortho-workspace-store.ts');
+        assert.deepEqual(await clinicalState(), await read('baseline-clinical'));
+        const before = await store.loadOrthoWorkspaceRecord(1, 2);
+        const update = await store.saveOrthoWorkspaceRecord(1, { questionnaire: { chiefComplaint: 'Synthetic updated second case' } },
+          admin.username, before.revision, { orthoCaseId:2, actorRole:'admin', authorize:async client =>
+            (await client.query("SELECT 1 FROM users WHERE id=$1 AND role='admin' AND is_active", [admin.userId])).rows.length === 1 });
+        assert.equal(update.ok,true);
+        const state = await clinicalState();
+        const previous = await read('baseline-clinical');
+        assert.deepEqual(state.documents, previous.documents);
+        assert.deepEqual(state.revisions.slice(0, previous.revisions.length), previous.revisions);
+        assert.deepEqual(state.revisions.at(-1).data.ortho_case_id, 2);
+        assert.equal(state.revisions.at(-1).data.revision, 3);
+        assert.equal(state.revisions.at(-1).data.snapshot.questionnaire.chiefComplaint, 'Synthetic updated second case');
+        assert.deepEqual(state.workspaces.filter(w=>w.data.ortho_case_id===1),previous.workspaces.filter(w=>w.data.ortho_case_id===1));
+        await save('clinical',state);
+      } else await clinicalSave();
       await archive('upgraded');
     }
     if (action === 'rollback') {
@@ -377,7 +453,17 @@ async function worker(action, directory) {
     }
     facts.settled = await finance(baselineState.month, 0);
     const clinical = await clinicalState();
-    if (action.endsWith('-baseline')) {
+    if (stageGovernance) {
+      const baselineArchive = action.endsWith('-baseline');
+      assert.deepEqual(clinical, await read(baselineArchive ? 'baseline-clinical' : 'clinical'));
+      assert.equal(clinical.documents.length, 5);
+      assert.equal(clinical.revisions.length, baselineArchive ? 4 : 5);
+      for (const caseId of [1,2]) {
+        const record = await load('./lib/ortho-workspace-store.ts').loadOrthoWorkspaceRecord(1, caseId);
+        assert.equal(record.revision, caseId === 2 && !baselineArchive ? 3 : 2);
+        assert.equal(record.diagnosisSummary.finalDiagnosisAr, clinicalText(caseId).diagnosis);
+      }
+    } else if (action.endsWith('-baseline')) {
       assert.deepEqual(clinical.revisions, []);
       assert.equal(clinical.documents.length, 1);
       assert.equal(clinical.documents[0].sha256, baselineState.legacySha);
@@ -390,6 +476,7 @@ async function worker(action, directory) {
       }
     }
     facts.clinical = { documents: clinical.documents.length, revisions: clinical.revisions.length, originalsAndLineageVerified: true };
+    if (stageGovernance && !live) await httpBalances(false, older);
     if (action === 'read-upgraded') await races();
   }
   try {
@@ -400,6 +487,7 @@ async function worker(action, directory) {
 
 if (process.argv[2] === '--worker') await worker(process.argv[3], process.argv[4]);
 else {
-  assert.equal(process.argv.length, 4, 'Pass previous checkout and candidate checkout');
-  await run(resolve(process.argv[2]), resolve(process.argv[3]));
+  const paths = process.argv.slice(2).filter(value => value !== '--stage-governance');
+  assert.equal(paths.length, 2, 'Pass previous checkout and candidate checkout, optionally --stage-governance');
+  await run(resolve(paths[0]), resolve(paths[1]));
 }

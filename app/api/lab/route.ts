@@ -125,7 +125,7 @@ export async function POST(request: Request) {
     const today = clinicDateString(new Date(), CLINIC_ZONE_FALLBACK);
     try {
       const order = await createLabOrder({
-      request: receipt,
+        request: receipt,
         session,
         operational: true,
         patientId: Number(source.patientId),

@@ -56,6 +56,7 @@ These are the individual control keys. “Patient projection” means `GET /api/
 | `clinical.referrals.print` | `/patients` | GET /print/referral/[id], limit to scoped letter and visible alert | 200 / 201 |
 | `clinical.chart.view` | `/staff-clinic` | GET /api/patients/[id]/chart and patient projection, view=chart | 200 |
 | `clinical.prescriptions.view` | `/staff-clinic` | GET /api/patients/[id]/prescriptions and patient projection, view=prescriptions | 200 |
+| `clinical.prescriptions.print` | `/staff-clinic` | GET /print/prescription/[id]?rx= and POST /api/print-log, saved prescription and current subject scope | 200 |
 | `clinical.prescriptions.issue` | `/patients` | POST /api/prescriptions, existing eligible role and active clinician identity | 201, supported replay 200 |
 | `clinical.ortho.case-status` | `/staff-clinic` | Patient projection, view=ortho | 200 |
 | `clinical.ortho.assessment.edit` | `/ortho` | POST /api/ortho/[id]/assessment, clinical writer and patient checks | 201, replay 200 |
@@ -82,6 +83,9 @@ These are the individual control keys. “Patient projection” means `GET /api/
 | `lab.orders.track` | `/lab` | PATCH /api/lab/[id]?view=operations, operational status/note or delivery date | 200 |
 | `lab.orders.cancel-pending` | `/lab` | PATCH /api/lab/[id]?view=operations, cancel pending order | 200 |
 | `lab.orders.cancel-sent` | `/lab` | PATCH /api/lab/[id]?view=operations, cancel sent order | 200 |
+| `finance.expense-payees.view` | `/reports?report=expense-payees` | GET /api/reports?report=expense-payees, filtered expense report for up to 731 days | 200 |
+| `finance.expense-payees.print` | `/reports?report=expense-payees` | GET /print/report?report=expense-payees, same bounded report and source data | 200 |
+| `finance.expense-payees.export` | `/reports?report=expense-payees` | GET /api/reports?report=expense-payees with format=csv or format=xls and selected columns | 200 |
 | `finance.patient-ledger.view` | `/staff/finance` | GET /api/patients/[id]/balance, minimum currency-separated patient balance. Legacy statements retain additional guards. | 200 |
 | `finance.invoices.create` | `/staff/finance` | POST /api/invoices, scoped patient and approved source. The clinical preview retains its additional constraints. | 201, replay 200 |
 | `finance.discounts.apply` | `/staff/finance` | POST /api/invoices/[id]/correct, reduced prices or an increased permitted discount in a scoped correction | 200 |

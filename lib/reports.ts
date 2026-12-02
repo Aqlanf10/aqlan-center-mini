@@ -174,9 +174,9 @@ const num = (value: string | number | null | undefined): number => Number(value 
  * العيادة. ومن يحسب «اليوم» بطريقة غير التي حُسبت بها تواريخ الفواتير والدفعات
  * يرى تقرير اليوم فارغًا مع بيانات موجودة — بلا خطأ ظاهر.
  */
-export async function dbTodayISO(): Promise<string> {
-  await ensureSchema();
-  const { rows } = await getPool().query<{ today: string }>(
+export async function dbTodayISO(reader?: Pick<ReturnType<typeof getPool>, "query">): Promise<string> {
+  if (!reader) await ensureSchema();
+  const { rows } = await (reader ?? getPool()).query<{ today: string }>(
     `SELECT (NOW() AT TIME ZONE $1)::date::text AS today`,
     [CLINIC_TIME_ZONE],
   );
@@ -6129,7 +6129,7 @@ function validateReportMonthRange(
 }
 
 const EXPENSE_SELECTOR = /^[0-9a-f]{64}$/;
-function validateDisbursementDays(report: DisbursementReportId, from: string | null, to: string | null): void {
+export function validateDisbursementDays(report: DisbursementReportId, from: string | null, to: string | null): void {
   const date = (value: string | null) => {
     if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value) || value.startsWith("0000-")) return NaN;
     const instant = toUTC(value);

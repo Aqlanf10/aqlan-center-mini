@@ -139,7 +139,7 @@ async function requests(page: Page) {
   ));
 }
 async function waitForRequest(page: Page, index: number) {
-  await expect.poll(async () => (await requests(page)).length).toBe(index + 1);
+  await expect.poll(async () => (await requests(page)).length, { timeout: 10_000 }).toBe(index + 1);
 }
 async function finish(page: Page, index: number, status: number, payload: unknown, malformed = false) {
   await page.evaluate(({ index, status, payload, malformed }) => {
@@ -168,7 +168,7 @@ async function assertOriginalRows(page: Page) {
 }
 async function assertWrite(page: Page, index: number, command: (typeof commands)[number]) {
   expect((await requests(page))[index]).toEqual({ method: "PATCH", path: `/api/lab/${command.id}`,
-    query: "", body: { status: command.status }, settled: false });
+    query: "", body: { status: command.status, expectedStatus: orders().find(order => order.id === command.id)?.status }, settled: false });
 }
 async function paintedBounds(locator: Locator) {
   await locator.evaluate((element) => element.scrollIntoView({ block: "center", inline: "nearest" }));

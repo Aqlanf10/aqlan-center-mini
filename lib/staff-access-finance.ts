@@ -4,7 +4,15 @@ import type { StaffAccessAction } from "./staff-access-types";
 
 const page = "/staff/finance";
 const moduleName = "المالية والصندوق";
+const expenseReport = { module: "التقارير المالية", page: "/reports?report=expense-payees",
+  allowDelegation: false, legacy: (role: string) => role === "admin" };
 export const financeStaffActions: readonly StaffAccessAction[] = [
+  { ...expenseReport, key: "finance.expense-payees.view", label: "عرض تقرير المصروفات حسب المستفيد والبند",
+    scope: "مصروفات المركز للفترة والمستفيد والبند المحددين، بحد أقصى 731 يومًا" },
+  { ...expenseReport, key: "finance.expense-payees.print", label: "طباعة تقرير المصروفات",
+    scope: "عرض الطباعة للفترة والمرشحات المحددة", dependencies: ["finance.expense-payees.view"] },
+  { ...expenseReport, key: "finance.expense-payees.export", label: "تصدير تقرير المصروفات",
+    scope: "CSV أو Excel من أعمدة ونتائج التقرير المصرح بعرضه", dependencies: ["finance.expense-payees.view"] },
   { key: "finance.patient-ledger.view", module: moduleName, label: "عرض رصيد مريض", page, allowDelegation: false,
     scope: "الرصيد بعملة كل حساب، ضمن نطاق مرضى الموظف",
     legacy: (r, p) => r === "admin" || r === "reception" || (r === "doctor" && p.canViewPatientPayments)

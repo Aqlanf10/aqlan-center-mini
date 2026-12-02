@@ -93,7 +93,9 @@ describe("patient lab query through the built HTTP application", () => {
     expect(reception.orders.map(row => row.id)).toEqual(admin.orders.map(row => row.id));
     for (const row of reception.orders) for (const key of ["costMinor","costCurrency","baseAmountMinor","exchangeRate","expenseAccountCode","isPosted"]) expect(row).not.toHaveProperty(key);
     const doctor = await list(path, h.sessions.doctorA);
-    expect(doctor).toEqual(reception);
+    expect(doctor.orders).toEqual(reception.orders);
+    expect(doctor.labs).toContainEqual({labName:doctor.orders[0].labName,labPhone:doctor.orders[0].labPhone});
+    expect(doctor.labs.some(lab => lab.labName.endsWith(" other lab"))).toBe(false);
     expect((await list(queryPath(fixture.otherPatientId), h.sessions.doctorA)).orders).toEqual([]);
   });
 
@@ -106,7 +108,9 @@ describe("patient lab query through the built HTTP application", () => {
       await db.query(`UPDATE users SET permissions = $2::jsonb WHERE username = $1`,
         [TEST_USERS.doctorA.username, JSON.stringify({ ...permissions, canViewCostPrices: true })]);
       const path = queryPath(fixture.targetPatientId);
-      expect(await list(path, h.sessions.doctorA)).toEqual(await list(path));
+      const doctor = await list(path, h.sessions.doctorA);
+      expect(doctor.orders).toEqual((await list(path)).orders);
+      expect(doctor.labs.some(lab => lab.labName.endsWith(" other lab"))).toBe(false);
       expect((await list(queryPath(fixture.otherPatientId), h.sessions.doctorA)).orders).toEqual([]);
     } finally {
       await db.query(`UPDATE users SET permissions = $2::jsonb WHERE username = $1`,

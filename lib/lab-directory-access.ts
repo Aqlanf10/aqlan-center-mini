@@ -40,6 +40,14 @@ export function labPartyRow(party: Party, session: SessionPayload, currency: boo
     ...(currency && { currency: party.currency }), ...(labCatalogManageVisible(session) && { note: party.note }) };
 }
 
+export class LabPartyWriteDenied extends Error {}
+
+export async function authorizeLabPartyWrite(session: SessionPayload, client: DbClient) {
+  const current = await revalidateSessionInTransaction(session, client);
+  if (!current || !labCatalogManageVisible(current)) throw new LabPartyWriteDenied();
+  return current;
+}
+
 export function withLabCatalogWrite(session: SessionPayload, services: boolean, financial: boolean,
   work: (client: DbClient, current: SessionPayload) => Promise<Response>) {
   return withTransaction(getPool(), async client => {

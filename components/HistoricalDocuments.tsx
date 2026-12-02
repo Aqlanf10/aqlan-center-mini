@@ -9,16 +9,17 @@ const record=(value:unknown):value is Record<string,unknown>=>!!value&&typeof va
 
 export function HistoricalDocuments({patientId,refreshKey,enabled=false,onCorrect}:{patientId:number;refreshKey:unknown;enabled?:boolean;onCorrect?:(document:HistoricalDocumentView)=>void}){
   const session=useSession();
-  const [state,setState]=useState<{patientId:number;documents:HistoricalDocumentView[];error:string|null}|null>(null);
+  const owner=JSON.stringify([patientId,session?.username,session?.role,session?.permissions,session?.staffAccessOverrides]);
+  const [state,setState]=useState<{owner:string;patientId:number;documents:HistoricalDocumentView[];error:string|null}|null>(null);
   useEffect(()=>{const controller=new AbortController();
     void fetch(`/api/patients/${patientId}/historical-documents`,{cache:"no-store",signal:controller.signal}).then(async response=>{
       const value=await response.json().catch(()=>null);if(controller.signal.aborted)return;
       const documents=response.ok?readHistoricalDocuments(value,patientId):null;
-      setState({patientId,documents:documents??[],error:documents?null:record(value)&&typeof value.message==="string"?value.message:"تعذّر قراءة الاتفاقات التاريخية."});
-    }).catch(()=>{if(!controller.signal.aborted)setState({patientId,documents:[],error:"تعذّر قراءة الاتفاقات التاريخية."});});
+      setState({owner,patientId,documents:documents??[],error:documents?null:record(value)&&typeof value.message==="string"?value.message:"تعذّر قراءة الاتفاقات التاريخية."});
+    }).catch(()=>{if(!controller.signal.aborted)setState({owner,patientId,documents:[],error:"تعذّر قراءة الاتفاقات التاريخية."});});
     return()=>controller.abort();
-  },[patientId,refreshKey]);
-  if(!state||state.patientId!==patientId)return null;
+  },[owner,patientId,refreshKey]);
+  if(!state||state.owner!==owner||state.patientId!==patientId)return null;
   if(state.error)return <p role="alert" className="my-3 text-sm text-rose-800">{state.error}</p>;
   if(!state.documents.length)return null;
   return <section aria-label="الاتفاقات التاريخية متعددة البنود" data-testid="historical-documents" className="my-4 min-w-0 space-y-3">

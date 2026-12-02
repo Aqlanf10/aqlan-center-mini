@@ -53,6 +53,7 @@ const LANG_LABELS: { key: InstructionsLang; label: string }[] = [
  * بيد الطبيب، ومع قائمة تحققٍ سريري تظهر قبل الوصف. */
 
 interface PrescriptionModalProps {
+  canPrint?: boolean;
   isOpen: boolean;
   onClose: () => void;
   /** اختياري (من عمل الوكيل المساعد): وصفة من مساحة الزيارة قد لا تملك ملفًّا
@@ -87,8 +88,11 @@ function PrescriptionModalForm({
   patientContextStatus,
   defaultDiagnosis = "",
   defaultDoctorName = "",
+  canPrint = false,
 }: PrescriptionModalProps) {
   const clinicName = useClinicName();
+  const printAllowed = useRef(canPrint);
+  printAllowed.current = canPrint;
   // A closed modal stays mounted while the visit diagnosis is loaded/edited.
   // null inherits that current value; manual edits (including clearing) and
   // explicit template/print choices own the Rx draft across cancellation/reopening.
@@ -263,7 +267,7 @@ function PrescriptionModalForm({
     setDraftPreviewOpen(false);
     // Closing changes the print intent, not the server's completed save.
     const href = `/print/prescription/${patientId}?rx=${prescriptionId}`;
-    if (!modalOpen.current || closeGeneration.current !== generationAtSubmit) {
+    if (!printAllowed.current || !modalOpen.current || closeGeneration.current !== generationAtSubmit) {
       setSavedPrintHref(href);
       return;
     }
@@ -579,10 +583,10 @@ function PrescriptionModalForm({
 
           {savedPrintHref ? (
             <p role="status" className="print:hidden rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-950">
-              حُفظت الوصفة ولم تُفتح للطباعة تلقائيًا.{" "}
-              <a href={savedPrintHref} target="_blank" rel="noopener noreferrer" className="font-bold underline">
+              {canPrint ? "حُفظت الوصفة ولم تُفتح للطباعة تلقائيًا." : "حُفظت الوصفة الطبية."}{" "}
+              {canPrint && <a href={savedPrintHref} target="_blank" rel="noopener noreferrer" className="font-bold underline">
                 فتح الوصفة المحفوظة للطباعة (A5)
-              </a>
+              </a>}
             </p>
           ) : null}
 
@@ -652,7 +656,7 @@ function PrescriptionModalForm({
             <div className="space-y-2.5 rounded-2xl border-2 border-amber-400 bg-amber-50/90 p-4 shadow-xs">
               <div className="flex items-center gap-2 text-xs font-black text-amber-950">
                 <span className="text-base">⚠️</span>
-                <span>تحذيرات سلامة دوائية من الخادم — إقرارك مطلوب قبل الحفظ والطباعة الرسمية:</span>
+                <span>{canPrint ? "تحذيرات سلامة دوائية من الخادم — إقرارك مطلوب قبل الحفظ والطباعة الرسمية:" : "تحذيرات سلامة دوائية من الخادم — إقرارك مطلوب قبل حفظ الوصفة:"}</span>
               </div>
               <div className="space-y-2">
                 {safetyPreview.notice ? (
@@ -680,7 +684,7 @@ function PrescriptionModalForm({
                   disabled={preserving}
                   className="rounded-xl bg-amber-600 px-4 py-2 text-xs font-black text-white shadow-xs hover:bg-amber-700 transition-all disabled:opacity-50"
                 >
-                  {preserving ? "جارٍ الحفظ بعد الإقرار…" : "أقرّ قراءة التحذيرات — حفظ الوصفة وطباعتها رسميًا"}
+                  {preserving ? "جارٍ الحفظ بعد الإقرار…" : canPrint ? "أقرّ قراءة التحذيرات — حفظ الوصفة وطباعتها رسميًا" : "أقرّ قراءة التحذيرات — حفظ الوصفة"}
                 </button>
                 <button
                   type="button"
@@ -928,8 +932,8 @@ function PrescriptionModalForm({
               disabled={preserving}
               className="flex items-center gap-1.5 rounded-xl bg-brand-navy px-5 py-2 text-xs font-bold text-white shadow-xs hover:bg-navy-900 transition-all disabled:opacity-50"
             >
-              <Icon name="print" className="h-4 w-4" />
-              <span>{preserving ? "جارٍ حفظ الوصفة…" : "طباعة الروشتة (A5)"}</span>
+              {canPrint && <Icon name="print" className="h-4 w-4" />}
+              <span>{preserving ? "جارٍ حفظ الوصفة…" : canPrint ? "طباعة الروشتة (A5)" : "حفظ الوصفة"}</span>
             </button>
           </div>
         </div>

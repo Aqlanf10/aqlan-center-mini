@@ -14,7 +14,8 @@ export default async function StaffFinancePage({ searchParams }: {searchParams: 
   const employee = await findUserByUsername(session.username);
   if (!employee || !employee.isActive || employee.id !== session.userId || employee.role !== session.role) notFound();
   const permissions = employee.permissions ?? parseDoctorPermissions(null, employee.role);
-  const allowed = await Promise.all(financeStaffActions.map(async action =>
+  const workspaceActions = financeStaffActions.filter(action => action.page === "/staff/finance");
+  const allowed = await Promise.all(workspaceActions.map(async action =>
     await staffActionAllowed(session, action.key, action.legacy(employee.role, permissions)) ? action.key : null));
   const keys = allowed.filter((key): key is string => key !== null);
   if (await staffActionAllowed(session, "finance.invoices.cancel", false)) keys.push("finance.invoices.cancel");

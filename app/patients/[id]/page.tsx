@@ -1,5 +1,6 @@
 "use client";
 
+import { canPrintSavedPrescription } from "@/lib/staff-prescription-print";
 import { clinicDateString } from "@/lib/schedule";
 import { HistoricalClinicalNote } from "@/components/HistoricalClinicalNote";
 import { CLINIC_ZONE_FALLBACK } from "@/lib/clinicZone";
@@ -1117,6 +1118,7 @@ function PatientFileWorkspace({ id, checkoutVisitRequest }: { id: string; checko
       ) : null}
 
       <PrescriptionModal
+        canPrint={canPrintSavedPrescription(session)}
         isOpen={showRxModal}
         onClose={() => setShowRxModal(false)}
         patientId={patient.id}
@@ -1186,7 +1188,7 @@ function PatientFileWorkspace({ id, checkoutVisitRequest }: { id: string; checko
       {tab === "summary" ? <PatientAppointmentsPanel patientId={patient.id} /> : null}
       {tab === "summary" && canViewPrescriptionHistory ? (
         <div className="mb-4">
-          <PatientPrescriptionHistory patientId={patient.id} {...prescriptionHistory} openHistory={() => setTab("prescriptions")} />
+          <PatientPrescriptionHistory canPrint={canPrintSavedPrescription(session)} patientId={patient.id} {...prescriptionHistory} openHistory={() => setTab("prescriptions")} />
         </div>
       ) : null}
       {/* محتوى التبويب — كل وحدة تحمّل بياناتها عند فتحها (§٤٨) */}
@@ -1454,7 +1456,7 @@ function PatientFileWorkspace({ id, checkoutVisitRequest }: { id: string; checko
           <LegacyHistory patientId={patient.id} />
         </>
       ) : tab === "prescriptions" ? (
-        canViewPrescriptionHistory ? <PatientPrescriptionHistory patientId={patient.id} {...prescriptionHistory} />
+        canViewPrescriptionHistory ? <PatientPrescriptionHistory canPrint={canPrintSavedPrescription(session)} patientId={patient.id} {...prescriptionHistory} />
           : <p role="alert" className="rounded-xl border border-slate-200 bg-white p-4 text-sm">تعذّر الوصول إلى الوصفات المحفوظة.</p>
       ) : (
         <div className="space-y-4">

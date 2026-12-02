@@ -1,10 +1,9 @@
 import { staffActionVisible } from "@/lib/staff-access-types";
-import { staffActionAllowed } from "@/lib/staff-action-access";
+import { canPrintSavedPrescription } from "@/lib/staff-prescription-print";
 import { PrintMetadata } from "@/components/PrintDocument";
 import { notFound } from "next/navigation";
 import { CLINIC_TIME_ZONE, getPatient, getPrescription, getSettingsSafe } from "@/lib/db";
-import { canAccessPatient } from "@/lib/patient-access";
-import { isAdmin } from "@/lib/roles";
+import { inStaffPatientScope } from "@/lib/staff-clinic-authority";
 import { ageFromBirthYear, ageText, GENDER_LABEL } from "@/lib/patient";
 import { friendlyDateLong } from "@/lib/reminders";
 import { clinicDateString } from "@/lib/schedule";
@@ -42,9 +41,7 @@ export default async function PrescriptionPrintPage({
   const session = await requireSession();
   if (!session) notFound();
 
-  /* Saved prescriptions are clinical documents: existing doctor/admin access
-     and the patient's own scope still apply. */
-  if (!isAdmin(session.role) && session.role !== "doctor") notFound();
+  if (!canPrintSavedPrescription(session)) notFound();
 
   const patientId = savedId((await params).id);
   const query = await searchParams;
@@ -54,7 +51,7 @@ export default async function PrescriptionPrintPage({
   if (patientId === null || prescriptionId === null
     || LEGACY_RX_DRAFT_KEYS.some(key => Object.hasOwn(query, key))) notFound();
 
-  if (!await staffActionAllowed(session, "clinical.prescriptions.view", true) || !(await canAccessPatient(session, patientId).catch(() => false))) notFound();
+  if (!(await inStaffPatientScope(session, patientId).catch(() => false))) notFound();
   const stored = await getPrescription(prescriptionId);
   if (!stored || stored.id !== prescriptionId || stored.patientId !== patientId) notFound();
 
@@ -67,7 +64,7 @@ export default async function PrescriptionPrintPage({
 
   return (
     <>
-      <PrintButton docType="prescription" docId={stored.id} />
+      <PrintButton docType="prescription" docId={stored.id} requireAuthorization />
       <div className="sheet sheet-a5">
         <PrintHeader settings={settings} title="وصفة طبية (روشتة)" compact />
 
@@ -92,7 +89,7 @@ export default async function PrescriptionPrintPage({
         </PrintMetadata>
 
         {/* تنبيه الحساسية والأمراض المزمنة */}
-        {staffActionVisible(session, "clinical.vitals.view", true) && patient.medicalAlert ? (
+        {staffActionVisible(session, "clinical.vitals.view", session.role === "admin" || session.role === "doctor") && patient.medicalAlert ? (
           <div style={{
             border: "1px solid #b91c1c",
             backgroundColor: "#fef2f2",

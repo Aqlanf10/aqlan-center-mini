@@ -98,7 +98,9 @@ describe("saved prescriptions (synthetic React output and GET data)", () => {
     expect(compactHtml).toContain("92002");
     expect(compactHtml).not.toContain("92001");
     expect(compactHtml).not.toContain("/print/");
-    const full = PatientPrescriptionHistory({ patientId: patient, ...ReadSyntheticHistory(h) });
+    const full = PatientPrescriptionHistory({ patientId: patient, canPrint: true, ...ReadSyntheticHistory(h) });
+    const readOnly = PatientPrescriptionHistory({ patientId: patient, canPrint: false, ...ReadSyntheticHistory(h) });
+    expect(renderToStaticMarkup(readOnly)).not.toContain("/print/prescription/");
     const fullHtml = renderToStaticMarkup(full);
     expect(fullHtml).toContain("سارية");
     expect(fullHtml).toContain("مُبطلة، لا تُصرف");
@@ -148,7 +150,7 @@ describe("saved prescriptions (synthetic React output and GET data)", () => {
     expect(ReadSyntheticHistory(h, other, "SYN-DOCTOR-B").history.kind).toBe("loading");
     finish(response([record(92001)]));
     await flush();
-    expect(renderToStaticMarkup(<PatientPrescriptionHistory patientId={other} {...ReadSyntheticHistory(h, other, "SYN-DOCTOR-B")} />)).toContain("rx=93001");
+    expect(renderToStaticMarkup(<PatientPrescriptionHistory canPrint patientId={other} {...ReadSyntheticHistory(h, other, "SYN-DOCTOR-B")} />)).toContain("rx=93001");
     ReadSyntheticHistory(h, null);
     expect(ReadSyntheticHistory(h).history.kind).toBe("loading");
     await flush();

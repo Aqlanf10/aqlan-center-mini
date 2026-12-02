@@ -20,6 +20,7 @@ const reads: Record<string, readonly string[]> = {
   "/api/lab/pricing": ["finance.lab-price-list.view"],
   "/settings/lab-pricing": ["finance.lab-prices.edit"],
   "/print/receipt/[id]": receipt,
+  "/print/prescription/[id]": ["clinical.prescriptions.print"],
   "/api/patients/[id]/balance": ["finance.patient-ledger.view"],
   "/api/invoices/[id]/correct": ["finance.invoices.correct"],
   "/api/patients/[id]/tags": ["patients.tags.edit"],
@@ -54,7 +55,7 @@ const posts: Record<string, readonly string[]> = {
   "/api/waiting-list": ["waiting.entries.create"],
   "/api/inventory/[id]/movements": ["inventory.purchases.record"],
   "/api/payments": ["finance.payments.collect"],
-  "/api/print-log": receipt,
+  "/api/print-log": [...receipt, "clinical.prescriptions.print"],
   "/api/staff-clinic/patient": ["appointments.arrive"],
   "/api/patients/[id]/documents": ["clinical.documents.upload"],
   "/api/inventory": ["inventory.items.create"],
@@ -73,6 +74,11 @@ export function staffRouteActions(pathname: string, method: string, query = new 
   const inventoryActions = inventoryOperationRouteActions(path, method, query);
   if (inventoryActions.length) return inventoryActions;
   if (method === "GET" || method === "HEAD") {
+    if (query.getAll("report").length === 1 && query.get("report") === "expense-payees") {
+      if (path === "/print/report") return ["finance.expense-payees.print"];
+      if (path === "/reports") return ["finance.expense-payees.view"];
+      if (path === "/api/reports") return [query.has("format") ? "finance.expense-payees.export" : "finance.expense-payees.view"];
+    }
     if (path === "/api/lab" && query.get("view") === "order-cost") return [labOrderGrants.cost];
     if (path === "/api/invoices/[id]" && query.get("view") === "manual-settlement") return ["finance.invoices.mark-paid"];
     if (path === "/api/invoices/[id]" && query.get("view") === "cancellation") return ["finance.invoices.cancel"];
@@ -102,5 +108,6 @@ export function staffRouteActions(pathname: string, method: string, query = new 
 }
 
 export function hasStaffRouteGrant(overrides: StaffAccessOverrides | undefined, path: string): boolean {
-  return staffRouteActions(path, "GET").some(key => overrides?.[key] === true);
+  const [pathname, query] = path.split("?", 2);
+  return staffRouteActions(pathname, "GET", new URLSearchParams(query)).some(key => overrides?.[key] === true);
 }

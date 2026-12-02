@@ -4,7 +4,7 @@ import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
 import { getParty, recordAudit, updateParty } from "@/lib/db";
 import { PARTY_AUDIT_FIELDS, auditChanges } from "@/lib/audit-diff";
 import { labCatalogManageVisible } from "@/lib/staff-access-lab";
-import { labAccessDenied, labDirectoryProjection, labPartyRow, privateLabJson } from "@/lib/lab-directory-access";
+import { authorizeLabPartyWrite, LabPartyWriteDenied, labAccessDenied, labDirectoryProjection, labPartyRow, privateLabJson } from "@/lib/lab-directory-access";
 import { isAdmin } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
 
@@ -64,10 +64,12 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
     const reason = typeof source.reason === "string" && source.reason.trim()
       ? source.reason.trim().slice(0, 300) : null;
     const before = await getParty(id);
-    if (before?.kind === "lab" && !labCatalogManageVisible(session)) return labAccessDenied();
+    if (!before) return NextResponse.json({ message: "الجهة غير موجودة." }, { status: 404 });
+    if (before.kind === "lab" && !labCatalogManageVisible(session)) return labAccessDenied();
+    let labSession = session;
     const updated = await updateParty(id, patch, {
       actor: session.username, actorRole: session.role, reason,
-    });
+    }, before.kind === "lab" ? async client => { labSession = await authorizeLabPartyWrite(session, client); } : undefined);
     if (!updated) return NextResponse.json({ message: "الجهة غير موجودة." }, { status: 404 });
     // (P1-4) الاسم والهاتف والتفعيل والملاحظة كانت تتغيّر بلا أثر؛ النسبة لها سجلّها الزمني أيضًا.
     const changes = auditChanges(
@@ -83,9 +85,10 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
         actor: session.username, actorRole: session.role,
       });
     }
-    if (updated.kind === "lab") return privateLabJson(labPartyRow(updated, session, (await labDirectoryProjection(session)).currency));
+    if (updated.kind === "lab") return privateLabJson(labPartyRow(updated, labSession, (await labDirectoryProjection(labSession)).currency));
     return NextResponse.json(updated);
-  } catch {
+  } catch (error) {
+    if (error instanceof LabPartyWriteDenied) return labAccessDenied();
     return NextResponse.json({ message: "تعذّر حفظ التعديل." }, { status: 500 });
   }
 }

@@ -17,7 +17,7 @@ import { lockDebtAccountForSchedule } from "./debt-account-position";
 import { openingBalanceAccess } from "./opening-access";
 import {
   CLINIC_TIME_ZONE, OpeningBalanceChanged, OpeningBalanceExists, PLAN_ITEM_FINANCIAL_LINEAGE_SQL, PLAN_ITEM_FINANCIAL_REVIEW_SQL, PLAN_ITEM_LEGACY_LINEAGE_SQL, PLAN_ITEM_LEGACY_CONTEXT_SQL, clearPatientOpeningBalanceInTx, ensureSchema,
-  getPool, getSettingsInTransaction, insertAuditRow, insertPlanV2InTx, isPeriodLocked, setPatientOpeningBalanceInTx,
+  getPool, getSettingsInTransaction, insertAuditRow, insertPlanV2InTx, setPatientOpeningBalanceInTx,
   type AuditInput, type DbClient,
 } from "./db";
 import {
@@ -283,6 +283,10 @@ export async function decideLegacyTreatment(client: DbClient, input: {
   let opening: LegacyDecision["opening"] = { effect: "none", before: null, after: null, existingNote: null };
   if (request.remainingMinor > 0) {
     const existing = await lockedOpening(client, patientId, request.currency, lock && input.canEditOpening);
+    if (lock) await client.query("SELECT pg_advisory_xact_lock_shared(hashtext('clinic-setting:finance.locked_before'))");
+    const {rows: [period]} = await client.query<{value: string}>(
+      "SELECT value FROM settings WHERE key='finance.locked_before'" + (lock ? " FOR SHARE" : ""));
+    const lockedBefore = (period?.value ?? "").trim();
     if (existing) {
       /* رصيدٌ قائم: يُضاف إليه فقط إن كان كلّه متبقيات اتفاقاتٍ حيّة (لا رصيدٌ يدوي قد يشمل هذا العلاج فيُحسب مرتين)،
          والإضافة إلى رصيدٍ قائم تعديلٌ — للمدير وحده كما في المحرّك. */
@@ -291,14 +295,14 @@ export async function decideLegacyTreatment(client: DbClient, input: {
       }
       if (!input.canEditOpening) throw new Refusal("opening_edit_forbidden");
       const asOfDate = existing.asOfDate < request.historicalAsOf ? existing.asOfDate : request.historicalAsOf;
-      if (await isPeriodLocked(existing.asOfDate) || await isPeriodLocked(asOfDate)) throw new Refusal("period_locked");
+      if (lockedBefore && (existing.asOfDate < lockedBefore || asOfDate < lockedBefore)) throw new Refusal("period_locked");
       opening = {
         effect: "increased", existingNote: existing.note,
         before: { amountMinor: existing.amountMinor, asOfDate: existing.asOfDate },
         after: { amountMinor: existing.amountMinor + request.remainingMinor, asOfDate },
       };
     } else {
-      if (await isPeriodLocked(request.historicalAsOf)) throw new Refusal("period_locked");
+      if (lockedBefore && request.historicalAsOf < lockedBefore) throw new Refusal("period_locked");
       opening = { effect: "created", existingNote: null, before: null,
         after: { amountMinor: request.remainingMinor, asOfDate: request.historicalAsOf } };
     }

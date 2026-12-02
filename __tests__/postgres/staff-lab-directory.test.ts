@@ -21,6 +21,7 @@ const prices = await import("../../app/api/lab/pricing/route");
 const price = await import("../../app/api/lab/pricing/[id]/route");
 const accounting = await import("../../app/api/finance/lab-accounting/route");
 const parties = await import("../../app/api/parties/route");
+const party = await import("../../app/api/parties/[id]/route");
 const testUser = new Map<string, number>();
 const request = (method: string, body?: unknown) => new Request("http://localhost", {
   method, ...(body !== undefined && { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }),
@@ -127,5 +128,20 @@ it("rechecks an already admitted directory edit against a revoked grant inside t
   await login("admin",{[grants.manage]:false});
   actor = {...actor,staffAccessOverrides:{}};
   const denied = await lab.PATCH(request("PATCH",{name:"Stale change"}),params(partyId));
-  expect(denied.status).toBe(403); expect((await db.getLaboratory(partyId))?.name).toBe("Updated Lab");
+  expect(denied.status).toBe(403);
+  expect((await parties.POST(request("POST",{name:"Stale lab",kind:"lab"}))).status).toBe(403);
+  expect((await party.PATCH(request("PATCH",{name:"Stale generic mutation"}),params(partyId))).status).toBe(403);
+  expect((await db.getLaboratory(partyId))?.name).toBe("Updated Lab");
+});
+
+it("projects generic lab mutation responses using the financial grants that were current at write time", async () => {
+  await login("admin", { [grants.accounting]: false, "finance.lab-price-list.view": false, "lab.orders.view-cost": false });
+  actor = {...actor, staffAccessOverrides: {}};
+  const created = await parties.POST(request("POST", { name: "Projected lab", kind: "lab" }));
+  expect(created.status).toBe(201);
+  const row = await created.json();
+  expect(row).not.toHaveProperty("currency");
+  const edited = await party.PATCH(request("PATCH", { name: "Projected lab edit" }), params(row.id));
+  expect(edited.status).toBe(200);
+  expect(await edited.json()).not.toHaveProperty("currency");
 });

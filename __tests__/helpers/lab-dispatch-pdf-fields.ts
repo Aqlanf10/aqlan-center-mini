@@ -47,7 +47,11 @@ function visibleLines(page: LabDispatchPdfPage, block: LabDispatchPdfBlock): Pri
 function labelEquals(block: LabDispatchPdfBlock, expected: string[]): boolean {
   if (block.lines.length !== 1) return false;
   const words = [...block.lines[0]].sort((a, b) => b.xMin - a.xMin);
-  return words.length === expected.length && expected.every((word, index) => matchesPrintPdfWord(words[index].text, word));
+  // Poppler can group the terminal colon and its Arabic word into one box.
+  const tokens = words.length === expected.length
+    ? [...expected.slice(0, -1), expected[expected.length - 1] + ":"]
+    : [...expected, ":"];
+  return words.length === tokens.length && tokens.every((word, index) => matchesPrintPdfWord(words[index].text, word));
 }
 
 /**
@@ -65,8 +69,8 @@ export function assertLabDispatchPdfFields(pages: LabDispatchPdfPage[], expected
     || !/^SYNTHETIC-DISPATCH-LAB-[AB]-[0-9]+$/.test(lab)
     || !/^[0-9]{9}$/.test(expected.labPhone)) throw new Error("Invalid synthetic PDF field expectation");
   const blocks = pages.flatMap(page => page.blocks.map(block => ({ page, block })));
-  const serviceLabel = only(blocks.filter(({ block }) => labelEquals(block, ["نوع", "العمل", "والتركيبة", ":"])), "service label");
-  const impressionLabel = only(blocks.filter(({ block }) => labelEquals(block, ["نوع", "الطبعة", ":"])), "impression label");
+  const serviceLabel = only(blocks.filter(({ block }) => labelEquals(block, ["نوع", "العمل", "والتركيبة"])), "service label");
+  const impressionLabel = only(blocks.filter(({ block }) => labelEquals(block, ["نوع", "الطبعة"])), "impression label");
   visibleLines(serviceLabel.page, serviceLabel.block);
   visibleLines(impressionLabel.page, impressionLabel.block);
   const serviceField = only(blocks.filter(({ page, block }) => {
@@ -78,13 +82,14 @@ export function assertLabDispatchPdfFields(pages: LabDispatchPdfPage[], expected
   }), "complete service identifier in its labeled table cell");
   visibleLines(serviceField.page, serviceField.block);
 
-  const labField = only(blocks.filter(({ block }) => block.lines.flat()
-    .some(word => matchesPrintPdfWord(word.text, "المختبر"))), "lab label");
+  const labLabel = (word: PrintPdfWord) => matchesPrintPdfWord(word.text, "المختبر") || matchesPrintPdfWord(word.text, "المختبر:");
+  const labField = only(blocks.filter(({ block }) => block.lines.flat().some(labLabel)), "lab label");
   const labLines = visibleLines(labField.page, labField.block);
-  const label = labLines.flat().filter(word => matchesPrintPdfWord(word.text, "المختبر"));
+  const label = labLines.flat().filter(labLabel);
   const colon = labLines.flat().filter(word => compact(word.text) === ":");
   const phone = labLines.flat().filter(word => compact(word.text) === `(${expected.labPhone})`);
-  if (label.length !== 1 || colon.length !== 1 || phone.length !== 1) throw new Error("PDF lab field label/phone boundary changed");
+  const attachedColons = label.filter(word => matchesPrintPdfWord(word.text, "المختبر:")).length;
+  if (label.length !== 1 || colon.length + attachedColons !== 1 || phone.length !== 1) throw new Error("PDF lab field label/phone boundary changed");
   const ancillary = new Set([...label, ...colon, ...phone]);
   const identifier = labLines.flat().filter(word => !ancillary.has(word)).map(word => compact(word.text)).join("");
   if (identifier !== lab) throw new Error("PDF complete lab identifier mismatch inside labeled field");

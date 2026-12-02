@@ -6,7 +6,8 @@ import { reportCsv } from "../lib/report-export";
 import type { ReportResult } from "../lib/reports-types";
 
 const session = vi.hoisted(() => ({ role: "admin" as string | null, viewReports: true }));
-vi.mock("@/lib/session", () => ({ requireSession: async () => session.role ? { role: session.role, username: "SYN-REPORT", financeAccess: { viewReports: session.viewReports } } : null }));
+vi.mock("@/lib/session", () => ({ revalidateSessionInTransaction: async (admitted: unknown) => admitted,
+  requireSession: async () => session.role ? { role: session.role, username: "SYN-REPORT", financeAccess: { viewReports: session.viewReports } } : null }));
 vi.mock("@/components/SessionProvider", () => ({ useSession: () => session.role ? { role: session.role, username: "SYN-REPORT", permissions: { financeAccess: { viewReports: session.viewReports } } } : null }));
 vi.mock("@/components/SettingsProvider", () => ({
   useClinicName: () => "مركز الاختبار الاصطناعي",
