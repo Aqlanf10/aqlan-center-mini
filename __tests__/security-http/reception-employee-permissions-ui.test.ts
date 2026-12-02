@@ -186,14 +186,14 @@ it("shows the owner the last twenty changes to this reception employee in clinic
   const peer = await fixture.addStaff("reception", "history-other", "موظف استقبال آخر");
   const path = `/api/staff-access/${employee.id}?view=audit`;
   try {
-    await fixture.db.query(`INSERT INTO audit_log (action,entity,entity_id,actor,details,created_at)
-      SELECT 'user.finance-permissions.update','user',$1,'synthetic-historic-' || n::text,
+    await fixture.db.query(`INSERT INTO audit_log (summary,action,entity,entity_id,actor,details,created_at)
+      SELECT 'Synthetic history verification', 'user.finance-permissions.update','user',$1,'synthetic-historic-' || n::text,
              '{"changes":{"canCollectPayments":true},"reason":"private-legacy-reason"}'::jsonb,'2026-03-01T02:00:00Z'::timestamptz
         FROM generate_series(1,21) n`, [String(employee.id)]);
-    await fixture.db.query(`INSERT INTO audit_log (action,entity,entity_id,actor,details) VALUES
-      ('user.finance-permissions.update','user',$2,'synthetic-other-employee','{"changes":{"canCollectPayments":false}}'),
-      ('staff.access.update','user',$1,'synthetic-irrelevant','{"changes":[{"key":"patients.create","after":true}]}'),
-      ('staff.access.update','user',$1,'synthetic-current','{"reason":"private-central-reason","changes":[{"key":"finance.receipts.print-own","after":null},{"key":"patients.create","after":false}]}')`,
+    await fixture.db.query(`INSERT INTO audit_log (summary,action,entity,entity_id,actor,details) VALUES
+      ('Synthetic history verification','user.finance-permissions.update','user',$2,'synthetic-other-employee','{"changes":{"canCollectPayments":false}}'),
+      ('Synthetic history verification','staff.access.update','user',$1,'synthetic-irrelevant','{"changes":[{"key":"patients.create","after":true}]}'),
+      ('Synthetic history verification','staff.access.update','user',$1,'synthetic-current','{"reason":"private-central-reason","changes":[{"key":"finance.receipts.print-own","after":null},{"key":"patients.create","after":false}]}')`,
       [String(employee.id), String(peer.id)]);
     const read = await owner.request.get(path);
     expect(read.status()).toBe(200);
