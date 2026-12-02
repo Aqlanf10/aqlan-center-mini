@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { chromium, type Browser, type BrowserContext, type Locator, type Page } from "playwright";
 import { afterAll, beforeAll, expect, it } from "vitest";
@@ -15,7 +16,8 @@ let requesterId: number, purchaserId: number, receiverId: number, supplierId: nu
 beforeAll(async () => {
   const previous = process.env.INVENTORY_INTEGRATION_ENABLED;
   process.env.INVENTORY_INTEGRATION_ENABLED = "true";
-  try { fixture = await staffAccessFixture(); } finally {
+  try { fixture = await staffAccessFixture({inventoryTarget:true});
+    await fixture.inventoryOperator("bind",fixture.owner.id); } finally {
     if (previous === undefined) delete process.env.INVENTORY_INTEGRATION_ENABLED;
     else process.env.INVENTORY_INTEGRATION_ENABLED = previous;
   }
@@ -311,4 +313,168 @@ it("P05 keeps 3 × 50 on the issued documents after a new package version, and c
       FROM purchase_request_revisions WHERE request_id=$1 AND version=1`, [source.requestId])).rows)
       .toEqual([{ conversion: source.line.conversion }]);
   } finally { await page.close(); }
+});
+
+it("P07/P08 authorizes a rejected delivery replacement and prints the exact original source", async () => {
+  const source = await approvedItem("P08 synthetic replacement", 2, 10);
+  const order = await issue([source]);
+  const {page,form} = await receiptForm(receiver, order);
+  try {
+    await form.getByLabel("المقبول الآن", {exact:true}).fill("0");
+    await form.getByLabel("المرفوض الآن", {exact:true}).fill("2");
+    const rejected = await submitReceipt(page,form);
+    expect(rejected.status(),await rejected.text()).toBe(201);
+    expect(await effects(order)).toMatchObject({receipts:1,lots:0,movements:0,allocations:0});
+    const {rows:[line]}=await fixture.db.query("SELECT id FROM goods_receipt_lines WHERE order_id=$1",[order.id]);
+    const originalId=String(line.id);
+    const input={orderId:order.id,orderVersion:1,originalReceiptLineId:originalId,quantity:"20",reason:"Replacement for torn packaging"};
+    expect((await post(receiver,"receipt.replacement.approve",{document:input})).status()).toBe(403);
+    const accepted=await receiptForm(receiver,order);
+    try {
+      const blocked=await submitReceipt(accepted.page,accepted.form);
+      expect(blocked.status(),await blocked.text()).toBe(409);
+      expect(await blocked.json()).toMatchObject({code:"replacement_required"});
+    } finally {await accepted.page.close();}
+    const approvalPage=await owner.newPage();
+    await approvalPage.goto("/inventory/procurement/operations");
+    await approvalPage.locator("article").filter({hasText:order.id.slice(0,8)}).getByRole("button").click();
+    const approvalForm=approvalPage.getByTestId("replacement-decision");
+    await approvalForm.getByLabel("بند الاستلام الأصلي").selectOption(originalId);
+    await approvalForm.getByLabel("كمية الاستبدال بوحدة الأساس").fill("20");
+    await approvalForm.getByLabel("سبب الاستبدال").fill(input.reason);
+    const pending=submittedThrough(approvalPage,"receipt.replacement.approve");
+    await approvalForm.getByRole("button",{name:"اعتماد الاستبدال"}).click();
+    const approved=await pending;
+    expect(approved.status(),await approved.text()).toBe(201);
+    const {id:decisionId}=await approved.json();
+    await approvalPage.close();
+    const duplicate=await post(owner,"receipt.replacement.approve",{document:input});
+    expect(duplicate.status(),await duplicate.text()).toBe(409);
+    const replacement=await receiptForm(receiver,order);
+    try {
+      await replacement.form.getByLabel("اعتماد الاستبدال").selectOption(decisionId);
+      const posted=await submitReceipt(replacement.page,replacement.form);
+      expect(posted.status(),await posted.text()).toBe(201);
+      const result=await posted.json();
+      expect(await effects(order)).toMatchObject({receipts:2,lots:1,movements:1,allocations:1});
+      await replacement.page.getByLabel("مستند الطباعة").selectOption("receipt:"+result.id);
+      await replacement.page.emulateMedia({media:"print"});
+      await replacement.page.getByText("استبدال لبند الاستلام", {exact:false}).filter({hasText:originalId}).waitFor();
+      const extracted=execFileSync("pdftotext",["-","-"],{input:await replacement.page.pdf({format:"A4"}),encoding:"utf8"});
+      expect(extracted.replaceAll(/[^a-z0-9-]/gi,"")).toContain(originalId);
+    } finally {await replacement.page.close();}
+  } finally {await page.close();}
+},60000);
+
+it("P11 observes a lost committed receipt after reload without resubmission, and keeps lookup actor-scoped",async()=>{
+  const order=await issue([await approvedItem("P11 synthetic receipt",2,10)]);
+  const {page,form}=await receiptForm(receiver,order);
+  try{
+    let submitted:{operationKey:string;document:{id:string}}|undefined;
+    const intercepted=new Promise<void>((resolve,reject)=>{
+      void page.route("**/api/inventory/procurement",async route=>{
+        if(route.request().method()!=="POST" || route.request().postDataJSON().command!=="receipt.post")return route.fallback();
+        try{
+          submitted=route.request().postDataJSON();
+          const server=await route.fetch();
+          expect(server.status(),await server.text()).toBe(201);
+          await route.abort();resolve();
+        }catch(error){reject(error);}
+      });
+    });
+    await form.getByRole("button",{name:"ترحيل الفحص والاستلام"}).click();
+    await intercepted;
+    await page.reload();
+    await page.getByRole("button",{name:"التحقق من آخر استلام غير مؤكد"}).click();
+    await page.getByRole("status").filter({hasText:submitted!.document.id}).waitFor();
+    expect(await effects(order)).toMatchObject({receipts:1,movements:1,allocations:1,audits:1});
+    const params=new URLSearchParams({view:"receipt-result",operationKey:submitted!.operationKey,receiptId:submitted!.document.id});
+    const other=await purchaser.request.get(endpoint+"?"+params);
+    expect(other.status()).toBe(200);expect(await other.json()).toEqual({status:"unconfirmed"});
+    expect((await requester.request.get(endpoint+"?"+params)).status()).toBe(403);
+  }finally{await page.close();}
+},60000);
+
+it("P32/P33 maps a workbook to a verified target, preserves original historic movements/payables and rejects duplicate imports",async()=>{
+  const db=fixture.db;
+  await db.query("INSERT INTO inventory_locations(id,branch_key,label,kind) VALUES('P33-IMPORT-STORE','clinic','Synthetic import store','store')");
+  const page=await owner.newPage();
+  try{
+    await page.goto("/inventory/procurement/setup");
+    const ui=page.getByTestId("opening-import");
+    await ui.locator("summary").click();
+    await ui.getByLabel("مرجع المصدر",{exact:true}).fill("Synthetic opening P33");
+    await ui.getByLabel("تاريخ الجرد الافتتاحي").fill("2026-10-14");
+    await ui.locator("input[type=file]").setInputFiles("__tests__/fixtures/inventory-opening.xlsx");
+    const previewResponse=submittedThrough(page,"opening.preview");
+    await ui.getByRole("button",{name:"معاينة دون ترحيل"}).click();
+    const preview=await previewResponse;expect(preview.status(),await preview.text()).toBe(200);
+    expect(await preview.json()).toMatchObject({applicable:true,rows:[{rowKey:"XR01",costReview:true}]});
+    await ui.getByText("تكلفة غير معلومة؛ راجعها",{exact:false}).waitFor();
+    expect((await db.query("SELECT id FROM inventory_items WHERE name='P33 synthetic workbook item'")).rowCount).toBe(0);
+    const saved=submittedThrough(page,"opening.apply");
+    await ui.getByRole("button",{name:"تأكيد الدفعة المراجعة"}).click();
+    const applied=await saved;
+    expect(applied.status(),await applied.text()).toBe(200);
+    const batch=await applied.json();const {itemId,movementId,lotId}=batch.rows[0];
+    expect((await db.query("SELECT kind,qty::int,payable_id FROM inventory_movements WHERE id=$1",[movementId])).rows)
+      .toEqual([{kind:"adjust",qty:10,payable_id:null}]);
+    expect((await db.query("SELECT status,cost_status,lot_code FROM stock_lots WHERE id=$1",[lotId])).rows)
+      .toEqual([{status:"accepted",cost_status:"missing",lot_code:"SYN-P33"}]);
+    const replay=await owner.request.post(endpoint,{headers:{Origin:fixture.origin},data:applied.request().postDataJSON()});
+    expect(replay.status()).toBe(200);expect(await replay.json()).toMatchObject({id:batch.id,replayed:true});
+    const sameFile=await post(owner,"opening.preview",{sheet:applied.request().postDataJSON().sheet});
+    expect(await sameFile.json()).toMatchObject({applicable:false,rows:[{issue:"duplicate_row"}]});
+    // CSV headings are user-mapped; an existing opening cannot be imported as a second count.
+    const csv="External,mode,itemId,baseUnit,precision,locationId,quantity,lot,expiry\nCSV-2,opening,"+itemId+",piece,0,P33-IMPORT-STORE,10,SYN-P33,2028-12-31";
+    await ui.locator("input[type=file]").setInputFiles({name:"renamed.csv",mimeType:"text/csv",buffer:Buffer.from(csv)});
+    await ui.getByLabel("مرجع السطر في المصدر",{exact:true}).selectOption("0");
+    const csvReply=submittedThrough(page,"opening.preview");
+    await ui.getByRole("button",{name:"معاينة دون ترحيل"}).click();
+    expect(await (await csvReply).json()).toMatchObject({applicable:false,rows:[{issue:"opening_history_exists"}]});
+    const download=page.waitForEvent("download");
+    await ui.getByRole("button",{name:"تنزيل تقرير الصفوف المرفوضة"}).click();
+    expect((await download).suggestedFilename()).toContain("rejections");
+    const historic=await approvedItem("P32 synthetic legacy material",1,1);
+    const {rows:[debt]}=await db.query("INSERT INTO payables(party_id,category,description,amount_minor,currency,base_amount_minor,created_by) VALUES($1,'supplier','Prior actual purchase',156,'YER',156,$2) RETURNING id",[supplierId,fixture.owner.username]);
+    const {rows:[movement]}=await db.query("INSERT INTO inventory_movements(item_id,kind,qty,expiry_date,unit_cost_minor,reason,created_by,payable_id) VALUES($1,'in',12,'2028-12-31',13,'Prior purchase',$2,$3) RETURNING id",
+      [historic.line.itemId,fixture.owner.username,debt.id]);
+    const financialState=()=>db.query("SELECT (SELECT count(*)::int FROM payables) AS debts,(SELECT count(*)::int FROM expenses) AS cash,(SELECT amount_minor::int FROM payables WHERE id=$1) AS original",[debt.id]).then(r=>r.rows);
+    const beforeMoney=await financialState();
+    const itemLedger=()=>db.query("SELECT id,kind,qty::text,unit_cost_minor::text,payable_id,reason FROM inventory_movements WHERE item_id=$1 ORDER BY id",[historic.line.itemId]).then(r=>r.rows);
+    const previous=await itemLedger();
+    const sheet={source:"P32 historic register",cutover:"2026-10-14",rows:[{rowKey:"H1",mode:"history",itemId:String(historic.line.itemId),name:"",category:"",baseUnit:"piece",precision:"0",locationId:store,quantity:"12",lot:"",expiry:"",unitCostMinor:""}]};
+    const historicalPreview=await post(owner,"opening.preview",{sheet});
+    expect(await historicalPreview.json()).toMatchObject({applicable:true,rows:[{historyQuantity:"12.000"}]});
+    const history=await post(owner,"opening.apply",{sheet,digest:(await historicalPreview.json()).digest});
+    expect(history.status(),await history.text()).toBe(200);expect(await itemLedger()).toEqual(previous);expect(await financialState()).toEqual(beforeMoney);
+    expect((await db.query("SELECT qty::int FROM inventory_movement_allocations WHERE movement_id=$1",[movement.id])).rows).toEqual([{qty:12}]);
+    expect((await post(requester,"opening.preview",{sheet})).status()).toBe(403);
+    const second=await owner.request.post(endpoint,{headers:{Origin:fixture.origin},data:{...applied.request().postDataJSON(),operationKey:randomUUID()}});
+    expect(second.status()).toBe(409);
+  }finally{await page.close();}
+},60000);
+
+it("P01/P04/P07/P09/P34 rejects forged branch, supplier and oversupply and keeps partial stock and demand distinct",async()=>{
+  const source=await approvedItem("P07 partial original supply",3,50);
+  const order=await issue([source]);
+  expect(await effects(order)).toEqual(zero);
+  const receipt={id:randomUUID(),version:1,orderId:order.id,orderVersion:1,supplierPartyId:supplierId,
+    branchId:"clinic",actualArrivalDate:"2026-10-14",lines:[{orderLineId:order.lines[0].id,arrivedQuantity:"2",portions:[{
+    id:randomUUID(),quantity:"2",disposition:"accepted",lotCode:"SYN-P07",expiryDate:"2028-04-02",locationId:store,damaged:false,reason:"Partial delivery verified"}]}]};
+  const before=await fixture.db.query("SELECT count(*)::int AS n FROM payables");
+  for(const overrides of [{branchId:"other"},{supplierPartyId:clinicianId}]){
+    const forged=await post(receiver,"receipt.post",{document:{...receipt,...overrides}});
+    expect(forged.status()).toBeGreaterThanOrEqual(400);
+    expect(await effects(order)).toEqual(zero);
+  }
+  expect((await post(requester,"receipt.post",{document:receipt})).status()).toBe(403);
+  const accepted=await post(receiver,"receipt.post",{document:receipt});
+  expect(accepted.status(),await accepted.text()).toBe(201);
+  const result=await accepted.json();
+  expect(result.remaining[0]).toMatchObject({acceptedBaseQuantity:"100",remainingDeliveryBaseQuantity:"50"});
+  const excess=await post(receiver,"receipt.post",{document:{...receipt,id:randomUUID(),lines:[{...receipt.lines[0],portions:[{...receipt.lines[0].portions[0],id:randomUUID()}]}]}});
+  expect(excess.status()).toBeGreaterThanOrEqual(400);
+  expect(await effects(order)).toMatchObject({receipts:1,lots:1,movements:1,allocations:1,audits:1});
+  expect((await fixture.db.query("SELECT count(*)::int AS n FROM payables")).rows).toEqual(before.rows);
 });

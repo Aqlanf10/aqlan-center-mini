@@ -739,6 +739,7 @@ export interface ReceiptRevision {
   readonly lines: ReadonlyArray<{
     readonly orderLineId: string;
     readonly arrivedQuantity: string;
+    readonly replacementApprovalId?: string | null;
     readonly excessDecision?: ExcessArrivalAction | null;
     readonly excessReason?: string | null;
     readonly portions: readonly InspectionPortion[];
@@ -756,6 +757,9 @@ export interface InspectedReceiptLine {
   readonly baseQuantity: string; readonly enteredQuantity: string; readonly conversion: UnitConversionSnapshot;
   readonly disposition: InspectionDisposition; readonly lotCode: string | null;
   readonly expiryDate: string | null; readonly locationId: string; readonly reason: string;
+  readonly replacementApprovalId?: string;
+  readonly replaceableBaseQuantity?: string;
+  readonly replacementBaseQuantity?: string;
   readonly orderLineAcceptedAtReceiptBaseQuantity?: string;
   readonly orderLineHeldStartBaseQuantity?: string;
   readonly heldForOrderAmendmentBaseQuantity?: string;
@@ -897,6 +901,8 @@ export function planInspectedReceipt(order: IssuedPurchaseOrder, receipt: Receip
       }
       const withinOrderQuarantineCap = remainingDelivery > currentAccepted ? remainingDelivery - currentAccepted : 0n;
       let seenQuarantineAtoms = 0n;
+      let remainingRejectedCapacity = remainingDelivery - currentAccepted - currentQuarantined;
+      if (remainingRejectedCapacity < 0n) remainingRejectedCapacity = 0n;
       const acceptedAndDisposedAfterReceiptText = quantityText(accepted + withinOrderDisposed);
       for (const { portion, converted, amount } of linePortions) {
         let heldForAmendmentText: string | undefined;
@@ -918,8 +924,11 @@ export function planInspectedReceipt(order: IssuedPurchaseOrder, receipt: Receip
           const heldStartAtoms = priorNonRejectedAtoms + currentAccepted + prevSeen + (amount - heldAtomsForPortion);
           heldStartText = quantityText(heldStartAtoms);
         }
+        const replaceable = amount < remainingRejectedCapacity ? amount : remainingRejectedCapacity;
+        if (portion.disposition === "rejected") remainingRejectedCapacity -= replaceable;
         lines.push({
           id: portion.id,
+          ...(portion.disposition === "rejected" && { replaceableBaseQuantity: quantityText(replaceable) }),
           receiptId: receipt.id,
           orderId: order.id,
           orderVersion: order.version,
@@ -930,6 +939,8 @@ export function planInspectedReceipt(order: IssuedPurchaseOrder, receipt: Receip
           baseQuantity: converted.baseQuantity,
           enteredQuantity: converted.enteredQuantity,
           conversion: converted.conversion,
+          ...(current.replacementApprovalId && { replacementApprovalId: current.replacementApprovalId,
+            replacementBaseQuantity:quantityText(portion.disposition==="rejected" ? replaceable : amount-quantityAtoms(heldForAmendmentText??"0",3,true)) }),
           disposition: portion.disposition,
           lotCode: portion.lotCode,
           expiryDate: portion.expiryDate,

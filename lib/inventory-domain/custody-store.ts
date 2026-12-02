@@ -246,7 +246,9 @@ export async function acknowledgeCustodyTransfer(actor:InventoryActor,key:string
 export async function reconcileHistoricalMovements(actor:InventoryActor,key:string,input:LegacyReconciliationInput){
  uuid(input.id);reason(input.reason);
  invariant(Number.isSafeInteger(input.itemId)&&input.itemId>0,"invalid_identifier","A positive itemId is required");
- await ready();return inventoryOperation(actor,key,"legacy.reconcile",input,true,async client=>{
+ await ready();return inventoryOperation(actor,key,"legacy.reconcile",input,true,client=>reconcileHistoricalMovementsOn(client,actor,input));
+}
+export async function reconcileHistoricalMovementsOn(client:DbClient,actor:InventoryActor,input:LegacyReconciliationInput){
   const itemRows=await client.query<{id:number;unit:string;is_active:boolean}>("SELECT id,unit,is_active FROM inventory_items WHERE id=$1 FOR UPDATE",[input.itemId]);
   const item=itemRows.rows[0];invariant(item?.is_active,"item_unavailable","Historical reconciliation item must be active");
   const placeRows=await locations(client,[input.locationId]);const place=placeRows[0];
@@ -312,7 +314,6 @@ export async function reconcileHistoricalMovements(actor:InventoryActor,key:stri
   await verifyLedgerReconciliation(client,[item.id]);
   await writeInventoryAudit(client,actor,"inventory_reconciliation",input.id,"legacy_reconcile",{itemId:item.id,locationId:place.id,netReconciledBaseQuantity:plan.netReconciledBaseQuantity,lotsCreated:plan.lotsToCreate.length,allocationsCreated:plan.allocationsToCreate.length,reason:input.reason});
   return {id:input.id,itemId:item.id,locationId:place.id,status:"reconciled" as const,netReconciledBaseQuantity:plan.netReconciledBaseQuantity,lotsCreated:plan.lotsToCreate.length,allocationsCreated:plan.allocationsToCreate.length,clinicMovementEffects:0,payableEffects:0,cashEffects:0};
- });
 }
 export async function approveCustodyWaste(actor:InventoryActor,key:string,input:CustodyWasteApprovalInput){
  uuid(input.id);uuid(input.lotId);reason(input.reason);
@@ -1028,7 +1029,7 @@ export async function objectCustodySettlement(actor:InventoryActor,key:string,in
 function roundedQuote(lot:Lot,quantity:string):{currency:Currency;amountMinor:number}|null{
  try{const price=lot.cost_snapshot.price as {state:string;currency:string;unitPriceMinor:number};const conversion=lot.cost_snapshot.conversion as {baseUnitsPerEnteredUnit:string};const currency=lot.cost_snapshot.currency as Currency;
   if(!price||price.state!=="known"||!["YER","SAR","USD"].includes(currency)||price.currency!==currency||!Number.isSafeInteger(price.unitPriceMinor)||price.unitPriceMinor<0)return null;
-  const factor=decimalRatio(conversion.baseUnitsPerEnteredUnit);if(factor.numerator<=0n)return null;const numerator=BigInt(price.unitPriceMinor)*quantityAtoms(quantity,3,true)*factor.denominator,denominator=1000n*factor.numerator;const rounded=(numerator*2n+denominator)/(denominator*2n);if(rounded>BigInt(Number.MAX_SAFE_INTEGER))return null;return {currency,amountMinor:Number(rounded)};
+  const factor=decimalRatio(lot.cost_snapshot.origin==="opening_count" ? "1" : conversion.baseUnitsPerEnteredUnit);if(factor.numerator<=0n)return null;const numerator=BigInt(price.unitPriceMinor)*quantityAtoms(quantity,3,true)*factor.denominator,denominator=1000n*factor.numerator;const rounded=(numerator*2n+denominator)/(denominator*2n);if(rounded>BigInt(Number.MAX_SAFE_INTEGER))return null;return {currency,amountMinor:Number(rounded)};
  }catch{return null;}
 }
 export async function readDoctorCustody(actor:InventoryActor,offset=0){invariant(Number.isSafeInteger(offset)&&offset>=0&&offset<=100000,"invalid_page","Invalid page offset");await ready();return withTransaction(getPool(),async client=>{

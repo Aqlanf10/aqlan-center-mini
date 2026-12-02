@@ -3,6 +3,8 @@ import { NextResponse } from "next/server";
 import { readStaffActionOverride } from "@/lib/staff-access-store";
 import { staffActionAllowed } from "@/lib/staff-action-access";
 import { recordVarianceReview, type VarianceInput, type VarianceStep } from "@/lib/inventory-domain/custody-variance";
+import { openingImport } from "@/lib/inventory-domain/opening-import";
+import type { OpeningSheet } from "@/lib/inventory-domain/opening-import-fields";
 import { stageReferenceTransport } from "@/lib/inventory-domain/stage-reference";
 import type { ReferenceIntent } from "@/lib/inventory-reference-protocol";
 import { legacyProcurementCommandAllowed, procurementCommandAction, procurementViewAction } from "@/lib/inventory-domain/staff-actions";
@@ -23,6 +25,7 @@ import {
   issuePurchaseOrder,
   amendPurchaseOrder,
   postInspectedReceipt,
+  observeInspectedReceipt,
   resolveQuarantineReceipt,
   recordSupplierInvoiceMatch,
   readProcurementRequests,
@@ -54,6 +57,7 @@ import {
   type CustodyWasteApprovalInput,
 } from "@/lib/inventory-domain/custody-store";
 import type { RequestRevision, PurchaseOrder, ReceiptRevision, SupplierInvoiceRevision } from "@/lib/inventory-domain/procurement";
+import { approveReplacement } from "@/lib/inventory-domain/replacement-receipts";
 export const dynamic = "force-dynamic";
 
 const CONFLICT_CODES = new Set([
@@ -66,6 +70,8 @@ const CONFLICT_CODES = new Set([
   "source_budget_exceeded",
   "overdelivery",
   "order_amendment_required",
+  "replacement_overallocated",
+  "replacement_required",
   "receipt_already_invoiced",
   "quarantine_overresolved",
   "already_reconciled",
@@ -148,8 +154,9 @@ export async function GET(request: Request) {
     const view = query.get("view");
     if (view === "first-use-readiness") return NextResponse.json(await stageReferenceTransport.readiness(session));
     if (view === "reference-setup") return NextResponse.json(await stageReferenceTransport.read(session, query.get("query") ?? "", Number(query.get("page") ?? "0")));
-    const legacy = view === "workbench" || view === "replenishment-review" ? session.role === "admin" : ["admin", "doctor", "reception"].includes(session.role);
+    const legacy = view === "workbench" || view === "replenishment-review" || view === "receipt-result" ? session.role === "admin" : ["admin", "doctor", "reception"].includes(session.role);
     invariant(await staffActionAllowed(session, procurementViewAction(view), legacy), "operation_forbidden", "View is not authorized");
+    if (view === "receipt-result") return NextResponse.json(await observeInspectedReceipt(actor, query.get("operationKey") ?? "", query.get("receiptId") ?? ""));
     if (view === "replenishment-review") return NextResponse.json(await readReplenishmentPreview(actor, query.get("requestId") ?? ""));
     if (view === "workbench") return NextResponse.json(await readProcurementWorkbench(actor, Number(query.get("requestOffset") ?? "0"), Number(query.get("orderOffset") ?? "0")));
     if (view === "custody") return NextResponse.json(await readDoctorCustody(actor, Number(query.get("offset") ?? "0")));
@@ -188,6 +195,12 @@ export async function POST(request:Request){const session=await requireSession()
     return NextResponse.json({ id, version, status, kind, replayed }, init);
   }
   switch(command){
+    case "opening.preview":
+    case "opening.apply":{
+      const sheet=record(source.sheet) as unknown as OpeningSheet;
+      if(command==="opening.apply")invariant(typeof source.digest==="string","invalid_document","Review the import first");
+      return NextResponse.json(await openingImport(actor,source.operationKey,sheet,command==="opening.apply" ? source.digest as string : undefined));
+    }
     case "custody.variance.investigate":
     case "custody.variance.approve":
     case "custody.variance.reopen":
@@ -207,6 +220,7 @@ export async function POST(request:Request){const session=await requireSession()
     case "legacy.reconcile":{const reconciliation=record(source.reconciliation ?? source.document);return respond(await reconcileHistoricalMovements(actor,source.operationKey,reconciliation as unknown as LegacyReconciliationInput),{status:201});}
     case "request.submit":shape(source.document,command);return respond(await submitPurchaseRequest(actor,source.operationKey,{...source.document as RequestRevision,requestedBy:actor.userId}),{status:201});
     case "request.approve":{const approval=record(source.approval);list(approval.decisions);invariant(typeof approval.requestId==="string"&&Number.isSafeInteger(approval.version),"invalid_approval","Approval targets an exact request/version");return respond(await approvePurchaseRequest(actor,source.operationKey,approval as Parameters<typeof approvePurchaseRequest>[2]));}
+    case "receipt.replacement.approve": return NextResponse.json(await approveReplacement(actor,source.operationKey,record(source.document) as unknown as Parameters<typeof approveReplacement>[2]),{status:201});
     case "order.issue":shape(source.document,command);return respond(await issuePurchaseOrder(actor,source.operationKey,source.document as PurchaseOrder),{status:201});
     case "order.amend":{const amendment=record(source.amendment ?? source.document);shape(amendment.order,command);invariant(typeof amendment.reason==="string","reason_required","Amendment reason is required");return respond(await amendPurchaseOrder(actor,source.operationKey,{order:amendment.order as PurchaseOrder,reason:amendment.reason}),{status:201});}
     case "receipt.post":shape(source.document,command);return respond(await postInspectedReceipt(actor,source.operationKey,source.document as ReceiptRevision),{status:201});

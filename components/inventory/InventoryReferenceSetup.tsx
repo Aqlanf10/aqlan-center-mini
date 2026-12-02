@@ -1,6 +1,7 @@
 "use client";
 import { validateReferenceInput } from "@/lib/inventory-domain/reference-validation";
 import Link from "next/link";
+import { InventoryOpeningImport } from "./InventoryOpeningImport";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
   Boxes,
@@ -343,6 +344,8 @@ function ReferenceSetupScreen() {
       dir={locale === "ar" ? "rtl" : "ltr"}
       lang={locale}
     >
+      {binding && staffActionVisible(session,"inventory.reconcile",session?.role==="admin") && staffActionVisible(session,"inventory.costs.view",session?.role==="admin")
+        && <InventoryOpeningImport key={binding.generation} locale={locale}/>}
       {data && !binding && <p role="status" className={setup.notice}>{t("إعداد المراجع للقراءة حالياً. يتطلب حفظ التغييرات ربط هوية الحساب بالنسخة المستهدفة.", "Reference setup is read-only until this target has a verified command identity.")}</p>}
       <header className={styles.toolbar}>
         <div>

@@ -309,13 +309,8 @@ export async function readReferenceFacts<A extends ReferenceAuthority | null>(cl
   };
 }
 
-async function write(
-  client: DbClient,
-  actor: InventoryActor,
-  input: ReferenceInput,
-): Promise<ReferenceResult> {
-  let result: ReferenceResult;
-  if (input.action === "item.create") {
+export async function insertInventoryReferenceItem(client:DbClient,actor:InventoryActor,input:Extract<ReferenceInput,{action:"item.create"}>) {
+  validateReferenceInput(input);
     const item = await client.query<{ id: number }>(
       "INSERT INTO inventory_items(name,category,unit,min_level,note,created_by) VALUES($1,$2,$3,$4::numeric,$5,$6) RETURNING id",
       [
@@ -332,6 +327,17 @@ async function write(
       "INSERT INTO inventory_item_unit_versions(item_id,version,entered_unit,base_unit,factor,entered_precision,base_precision) VALUES($1,1,$2,$2,1,$3,$3)",
       [id, input.baseUnit, input.basePrecision],
     );
+    return id;
+}
+
+async function write(
+  client: DbClient,
+  actor: InventoryActor,
+  input: ReferenceInput,
+): Promise<ReferenceResult> {
+  let result: ReferenceResult;
+  if (input.action === "item.create") {
+    const id = await insertInventoryReferenceItem(client,actor,input);
     result = { action: input.action, id: String(id), version: 1 };
   } else if (input.action === "unit.revise") {
     const item = await client.query<{ unit: string; is_active: boolean }>(

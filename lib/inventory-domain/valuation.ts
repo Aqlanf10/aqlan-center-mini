@@ -14,7 +14,7 @@ export interface Valuation {
  * previous purchase price. Unlinked legacy returns are estimates, not proven
  * original-issue reversals. A recorded zero purchase price remains a known zero.
  */
-export function inventoryValuation(movements: readonly CostedMovement[]): Valuation {
+export function inventoryValuation(movements: readonly (CostedMovement & {openingCount?:boolean})[]): Valuation {
   const states = costStates(movements);
   let status: ValuationStatus = "known";
   for (let i = 0; i < movements.length; i++) {
@@ -22,7 +22,7 @@ export function inventoryValuation(movements: readonly CostedMovement[]): Valuat
     if (!Number.isFinite(movement.qty)) throw new Error("invalid_inventory_quantity");
     const change = signedQty(movement.kind, movement.qty);
     if (change > 0) {
-      const priced = movement.kind === "in" && !movement.isReturn
+      const priced = (movement.kind === "in" || movement.kind === "adjust" && movement.openingCount===true) && !movement.isReturn
         && typeof movement.unitCostMinor === "number"
         && Number.isFinite(movement.unitCostMinor) && movement.unitCostMinor >= 0;
       if (!priced) {

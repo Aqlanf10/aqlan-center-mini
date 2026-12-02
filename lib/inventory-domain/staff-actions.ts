@@ -54,6 +54,8 @@ export const procurementCommands = {
   "request.submit": "inventory.requests.create", "request.revise": "inventory.requests.create",
   "request.approve": "inventory.requests.approve", "order.issue": "inventory.orders.manage",
   "order.amend": "inventory.orders.manage", "receipt.post": "inventory.receipts.post",
+  "opening.preview": "inventory.reconcile", "opening.apply": "inventory.reconcile",
+  "receipt.replacement.approve": "inventory.quarantine.resolve",
   "quarantine.resolve": "inventory.quarantine.resolve", "invoice.match": "inventory.supplier-invoices.record",
   "custody.dispatch": "inventory.custody.dispatch", "custody.acknowledge": "inventory.custody.acknowledge",
   "custody.consume": "inventory.custody.use", "custody.return_to_store": "inventory.custody.use",
@@ -77,6 +79,7 @@ export function procurementViewAction(view: string | null) {
   switch (view) {
     case "replenishment-review": return "inventory.requests.approve";
     case "custody": return "inventory.custody.view";
+    case "receipt-result": return "inventory.receipts.post";
     case "workbench": return "inventory.orders.view";
     case "catalog": return "inventory.references.view";
     default: return "inventory.requests.view";

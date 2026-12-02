@@ -538,11 +538,30 @@ export async function postInspectedReceiptInTransaction(client: DbClient, actor:
   docId(receipt.id); scope(receipt.branchId);
   return inventoryOperationInTransaction(client, actor, key, "receipt.post", receipt, true, tx => writeInspectedReceiptInTransaction(tx, actor, receipt));
 }
+/** Lookup waits on the same command key as a pending receipt. A missing result
+ * grants no authority to recreate a document, including after a target restore. */
+export async function observeInspectedReceipt(actor: InventoryActor, key: string, receiptId: string) {
+  inventoryOperationDigest(key, { id: receiptId });
+  docId(receiptId);
+  await ready();
+  return withTransaction(getPool(), async client => {
+    await requireInventoryAction(client, actor, "inventory.receipts.post", actor.role === "admin");
+    await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [JSON.stringify(["receipt.post",actor.userId,key])]);
+    const { rows } = await client.query<{id:string;order_id:string}>(`
+      SELECT r.id,r.order_id FROM inventory_operations o JOIN goods_receipts r ON r.id::text=o.result->>'id'
+      WHERE o.scope='receipt.post' AND o.actor_id=$1 AND r.created_by=$1 AND o.operation_key=$2 AND r.id=$3`,
+      [actor.userId,key,receiptId]);
+    await requireInventoryAction(client, actor, "inventory.receipts.post", actor.role === "admin");
+    return rows[0] ? { status:"posted" as const, receiptId:rows[0].id, orderId:rows[0].order_id }
+      : { status:"unconfirmed" as const };
+  });
+}
 async function writeInspectedReceiptInTransaction(client: DbClient, actor: InventoryActor, receipt: ReceiptRevision) {
   const order=await lockedOrder(client,receipt.orderId);
   const prior=await orderPriorInspectedQuantities(client,order);
   const postingDate=clinicDateString(new Date(),CLINIC_ZONE_FALLBACK);
   const plan=planInspectedReceipt(order,receipt,prior,postingDate);
+  await (await import("./replacement-receipts")).requireReplacementAuthority(client, order, receipt, prior, plan);
   const locations=[...new Set(plan.lines.map(line=>line.locationId))].sort();
   const places = await client.query<{ id: string; branch_key: string; is_active: boolean; kind: string; doctor_party_id: number | null }>(
     "SELECT id,branch_key,is_active,kind,doctor_party_id FROM inventory_locations WHERE id=ANY($1::text[]) ORDER BY id FOR SHARE", [locations],
@@ -782,6 +801,7 @@ export async function readProcurementWorkbench(actor:InventoryActor,requestOffse
     const shownOrders=orders.rows.slice(0,20).map(row=>({id:row.id,document:latestAmendmentByOrderId.get(row.id)?.order ?? row.document}));
     const orderResults=await client.query<{result:{id:string;totalMinor:number;currency:PurchaseOrder["currency"]}}>("SELECT result FROM inventory_operations WHERE scope='order.issue' AND result->>'id'=ANY($1::text[])",[orderIds]);
     const effectiveOrderResults=orderResults.rows.map(row=>{const amended=latestAmendmentByOrderId.get(row.result.id);return amended?{id:amended.id,totalMinor:amended.totalMinor,currency:amended.currency}:row.result;});
+    const replacementDecisions = await (await import("./replacement-receipts")).readReplacementDecisions(client, orderIds);
     const receiptHeaders=await client.query<{id:string;document:ReceiptRevision}>("SELECT id,document FROM goods_receipts WHERE order_id=ANY($1::uuid[]) ORDER BY created_at,id",[orderIds]);
     const receipts=await client.query<{id:string;order_id:string;document:InspectedReceiptLine}>("SELECT id,order_id,document FROM goods_receipt_lines WHERE order_id=ANY($1::uuid[]) ORDER BY receipt_id,id",[orderIds]);
     const hasQuarantineTable=await client.query<{present:boolean}>("SELECT to_regclass('quarantine_dispositions') IS NOT NULL AS present");
@@ -796,7 +816,7 @@ export async function readProcurementWorkbench(actor:InventoryActor,requestOffse
     const invoices=await client.query<{id:string;order_id:string;document:SupplierInvoiceRevision;match_plan:ReturnType<typeof matchSupplierInvoice>}>(`SELECT id,order_id,document,match_plan FROM ${invoiceSource} WHERE order_id=ANY($1::uuid[]) ORDER BY created_at,id`,[orderIds]);
     const itemIds=[...new Set([...requests.rows.slice(0,20).flatMap(row=>row.document.lines.map(line=>line.itemId)),...shownOrders.flatMap(row=>row.document.lines.map(line=>line.itemId))])];
     const names=await client.query<{id:number;name:string}>("SELECT id,name FROM inventory_items WHERE id=ANY($1::int[])",[itemIds]);
-    return {scope:INVENTORY_CLINIC_SCOPE,requests:requests.rows.slice(0,20),sourceAllocations:sources.rows,suppliers:suppliers.rows,locations:locations.rows,orders:shownOrders,orderResults:effectiveOrderResults,receiptHeaders:receiptHeaders.rows,receipts:receipts.rows,quarantineDispositions,invoiceAllocations:allocations.rows,invoices:invoices.rows,itemNames:Object.fromEntries(names.rows.map(row=>[row.id,row.name])),hasMoreRequests:requests.rows.length>20,hasMoreOrders:orders.rows.length>20,requestOffset,orderOffset,financialPosting:"pending_shared_finance_review" as const};
+    return {scope:INVENTORY_CLINIC_SCOPE,requests:requests.rows.slice(0,20),sourceAllocations:sources.rows,suppliers:suppliers.rows,locations:locations.rows,orders:shownOrders,orderResults:effectiveOrderResults,replacementDecisions, receiptHeaders:receiptHeaders.rows,receipts:receipts.rows,quarantineDispositions,invoiceAllocations:allocations.rows,invoices:invoices.rows,itemNames:Object.fromEntries(names.rows.map(row=>[row.id,row.name])),hasMoreRequests:requests.rows.length>20,hasMoreOrders:orders.rows.length>20,requestOffset,orderOffset,financialPosting:"pending_shared_finance_review" as const};
   });
 }
 /** One effective reservation projection for legacy matching and the prepared finance core.
