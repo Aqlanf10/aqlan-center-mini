@@ -45,11 +45,12 @@ async function doctorBlocked(patientId: number, skipAllGrant = false): Promise<s
     // A second lookup must fail closed; never fall back to a stale signed party
     // association if the current account is missing, inactive or no longer linked.
     if (!user || !user.isActive) return "انتهت الجلسة. سجّل الدخول من جديد.";
-    if (!skipAllGrant && user.permissions?.canViewAllPatients) return null;
     const doctorPartyId = user.partyId;
     if (!doctorPartyId) {
       return "حساب الطبيب غير مرتبط بجهة سريرية معتمدة. تواصل مع إدارة المركز.";
     }
+    // An all-patients grant changes scope, not the requirement for a current clinician association.
+    if (!skipAllGrant && user.permissions?.canViewAllPatients) return null;
     const owns = await doctorOwnsPatient(doctorPartyId, patientId).catch(() => false);
     if (!owns) return "هذا الملف ليس من مرضاك.";
   }
