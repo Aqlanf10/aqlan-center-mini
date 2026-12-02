@@ -58,7 +58,7 @@ export async function GET() {
         name: maskName(visit.patientName, privacy),
         // النطق بالاسم الأول فقط كما يُنادى به في الصالة أصلًا: نطق «أحمد م.»
         // يُخرج «ميم» من آلة النطق، والاسم الأول هو ما يتجاوب معه المريض.
-        speechName: firstNameOnly(visit.patientName),
+        speechName: firstNameOnly(maskName(visit.patientName, privacy)),
         chair: visit.chair,
       })),
       // الكرسي المحجوز بالنداء يُعرض «في الطريق» لا «فارغ»: المريض المنادى عليه

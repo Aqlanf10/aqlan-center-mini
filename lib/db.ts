@@ -7999,9 +7999,17 @@ import { FOLLOW_UP_LOOKBACK_DAYS, daysBetween, type OpenPastAppointment, type Re
  * موعد فائت بلا مكالمة هو المريض الذي يفهم أن العيادة لم تلاحظ غيابه. والمدى محدود
  * بشهر: الاتصال بمن تغيّب قبل ثلاثة أشهر ليس متابعة غياب — إنه استدعاء، وله قائمته.
  */
+function recallScopeFilter(param: number): string {
+  return `AND EXISTS (SELECT 1 FROM patients WHERE patients.id = p.id AND ${DOCTOR_PATIENT_CONDITION.replaceAll(":doc", `$${param}`)})`;
+}
+
 export async function listMissedAppointments(): Promise<RecallRow[]> {
   await ensureSchema();
-  const { rows } = await getPool().query<{
+  return listMissedAppointmentsWith(getPool(), null);
+}
+
+export async function listMissedAppointmentsWith(q: Pick<DbClient, "query">, doctorPartyId: number | null): Promise<RecallRow[]> {
+  const { rows } = await q.query<{
     id: number; patient_id: number; full_name: string; phone: string | null;
     scheduled_date: Date; note: string | null;
   }>(
@@ -8010,9 +8018,10 @@ export async function listMissedAppointments(): Promise<RecallRow[]> {
       WHERE a.status = 'no_show'
         AND a.follow_up_at IS NULL
         AND a.scheduled_date > (NOW() AT TIME ZONE $1)::date - ($2::int * INTERVAL '1 day')
+        ${doctorPartyId === null ? "" : recallScopeFilter(3)}
       ORDER BY a.scheduled_date ASC
       LIMIT 100`,
-    [CLINIC_TIME_ZONE, await followUpLookbackDays()],
+    [CLINIC_TIME_ZONE, await followUpLookbackDays(q), ...(doctorPartyId === null ? [] : [doctorPartyId])],
   );
   return rows.map((row) => ({
     kind: "missed" as const,
@@ -8031,8 +8040,8 @@ export async function listMissedAppointments(): Promise<RecallRow[]> {
  * تقرؤه القائمتان معًا (المعلّقة والمتغيّبون) من هذه الدالّة الواحدة، فيستحيل أن
  * يختلف حدّاهما ويضيع مريضٌ بينهما — وهي العلّة التي أثبتتها رحلة المواعيد.
  */
-async function followUpLookbackDays(): Promise<number> {
-  const settings = await getSettings();
+async function followUpLookbackDays(q?: Pick<DbClient, "query">): Promise<number> {
+  const settings = q ? await readSettings(q) : await getSettings();
   const value = Number(settings["ops.follow_up_lookback_days"]);
   return Number.isInteger(value) && value > 0 ? value : FOLLOW_UP_LOOKBACK_DAYS;
 }
@@ -8051,7 +8060,11 @@ async function followUpLookbackDays(): Promise<number> {
  */
 export async function listOpenPastAppointments(): Promise<OpenPastAppointment[]> {
   await ensureSchema();
-  const { rows } = await getPool().query<{
+  return listOpenPastAppointmentsWith(getPool(), null);
+}
+
+export async function listOpenPastAppointmentsWith(q: Pick<DbClient, "query">, doctorPartyId: number | null): Promise<OpenPastAppointment[]> {
+  const { rows } = await q.query<{
     id: number; patient_id: number; full_name: string; phone: string | null;
     scheduled_date: Date; scheduled_time: string; note: string | null;
     doctor_name: string | null; today: string;
@@ -8068,9 +8081,10 @@ export async function listOpenPastAppointments(): Promise<OpenPastAppointment[]>
            هذا اليومَ الثلاثين وذاك استثناه، لصار موعدٌ عمره ثلاثون يومًا يظهر
            هنا، وحين يُقال «لم يحضر» يخرج من هنا ولا يدخل هناك — فيختفي المريض. */
         AND a.scheduled_date > (NOW() AT TIME ZONE $1)::date - ($2::int * INTERVAL '1 day')
+        ${doctorPartyId === null ? "" : recallScopeFilter(3)}
       ORDER BY a.scheduled_date ASC, a.scheduled_time ASC
       LIMIT 200`,
-    [CLINIC_TIME_ZONE, await followUpLookbackDays()],
+    [CLINIC_TIME_ZONE, await followUpLookbackDays(q), ...(doctorPartyId === null ? [] : [doctorPartyId])],
   );
   return rows.map((row) => {
     const date = row.scheduled_date;
@@ -8141,8 +8155,12 @@ export async function closeBookedAppointment(
  */
 export async function listLapsedPatients(weeks: number): Promise<RecallRow[]> {
   await ensureSchema();
+  return listLapsedPatientsWith(getPool(), weeks, null);
+}
+
+export async function listLapsedPatientsWith(q: Pick<DbClient, "query">, weeks: number, doctorPartyId: number | null): Promise<RecallRow[]> {
   const days = Math.max(1, Math.round(weeks * 7));
-  const { rows } = await getPool().query<{
+  const { rows } = await q.query<{
     id: number; full_name: string; phone: string | null; last_activity: Date; note: string | null;
   }>(
     `WITH activity AS (
@@ -8159,6 +8177,7 @@ export async function listLapsedPatients(weeks: number): Promise<RecallRow[]> {
                    AND f.scheduled_date >= CURRENT_DATE
                    AND f.status IN ('booked', 'arrived')
               )
+          ${doctorPartyId === null ? "" : recallScopeFilter(2)}
      )
      SELECT id, full_name, phone, note, last_activity
        FROM activity
@@ -8166,7 +8185,7 @@ export async function listLapsedPatients(weeks: number): Promise<RecallRow[]> {
         AND (recalled_at IS NULL OR recalled_at < NOW() - INTERVAL '30 days')
       ORDER BY last_activity ASC
       LIMIT 100`,
-    [days],
+    [days, ...(doctorPartyId === null ? [] : [doctorPartyId])],
   );
   return rows.map((row) => ({
     kind: "lapsed" as const,
@@ -8188,7 +8207,11 @@ export async function listLapsedPatients(weeks: number): Promise<RecallRow[]> {
  */
 export async function markAppointmentFollowedUp(id: number): Promise<boolean> {
   await ensureSchema();
-  const { rowCount } = await getPool().query(
+  return markAppointmentFollowedUpWith(getPool(), id);
+}
+
+export async function markAppointmentFollowedUpWith(q: Pick<DbClient, "query">, id: number): Promise<boolean> {
+  const { rowCount } = await q.query(
     `UPDATE appointments SET follow_up_at = COALESCE(follow_up_at, NOW())
       WHERE id = $1 AND status = 'no_show'`,
     [id],
@@ -8202,7 +8225,11 @@ export async function markAppointmentFollowedUp(id: number): Promise<boolean> {
  */
 export async function markPatientRecalled(id: number): Promise<boolean> {
   await ensureSchema();
-  const { rowCount } = await getPool().query(
+  return markPatientRecalledWith(getPool(), id);
+}
+
+export async function markPatientRecalledWith(q: Pick<DbClient, "query">, id: number): Promise<boolean> {
+  const { rowCount } = await q.query(
     `UPDATE patients SET recalled_at = NOW() WHERE id = $1`, [id],
   );
   return (rowCount ?? 0) > 0;
@@ -27396,26 +27423,35 @@ export async function cancelProviderBlock(
   id: string, actor: { actor: string; actorRole?: string | null },
 ): Promise<{ ok: boolean; reason?: "not_found" | "already_cancelled" }> {
   await ensureSchema();
+  const result = await cancelProviderBlockWith(getPool(), id, actor);
+  if (!result.ok) return { ok: false, reason: result.reason };
+  await recordAudit(result.audit).catch(() => {});
+  return { ok: true };
+}
+
+/** The guarded cancel on the caller's runner; the caller writes `audit`. */
+export async function cancelProviderBlockWith(
+  runner: Pick<DbClient, "query">, id: string, actor: { actor: string; actorRole?: string | null },
+): Promise<{ ok: true; providerId: number; audit: AuditInput } | { ok: false; reason: "not_found" | "already_cancelled" }> {
   /* الحارس داخل الجملة لا في فحصٍ قبلها: ضغطتان معًا على «إلغاء» — واحدةٌ تنجح
      والأخرى تعرف أنها لم تفعل شيئًا، بدل أن تكتبا ختمين ويضيع الأول. */
-  const { rows } = await getPool().query<{ id: string }>(
+  const { rows } = await runner.query<{ id: string; provider_id: number }>(
     `UPDATE provider_blocks
         SET cancelled_at = NOW(), cancelled_by = $2
       WHERE id = $1::bigint AND cancelled_at IS NULL
-      RETURNING id::text`,
+      RETURNING id::text, provider_id`,
     [id, actor.actor],
   );
   if (rows.length === 0) {
-    const { rows: existing } = await getPool().query<{ id: string }>(
+    const { rows: existing } = await runner.query<{ id: string }>(
       `SELECT id::text FROM provider_blocks WHERE id = $1::bigint`, [id],
     );
     return { ok: false, reason: existing.length ? "already_cancelled" : "not_found" };
   }
-  await recordAudit({
-    action: "provider_block.cancel", entity: "provider_block", entityId: id,
-    actor: actor.actor, actorRole: actor.actorRole ?? null, details: {},
-  }).catch(() => {});
-  return { ok: true };
+  return {
+    ok: true, providerId: rows[0].provider_id,
+    audit: { action: "provider_block.cancel", entity: "provider_block", entityId: id, actor: actor.actor, actorRole: actor.actorRole ?? null, details: {} },
+  };
 }
 
 export async function createProviderBlock(input: {
@@ -27423,21 +27459,36 @@ export async function createProviderBlock(input: {
   actor: string; actorRole?: string | null;
 }): Promise<{ ok: true; id: string } | { ok: false; message: string }> {
   await ensureSchema();
+  const result = await createProviderBlockWith(getPool(), input);
+  if (!result.ok) return result;
+  await recordAudit(result.audit).catch(() => {});
+  return { ok: true, id: result.id };
+}
+
+/** The block insert on the caller's runner (legacy pool or an admitted transaction);
+ * the caller writes `audit` (legacy: after the insert, best effort; canonical: in the
+ * same transaction). */
+export async function createProviderBlockWith(runner: Pick<DbClient, "query">, input: {
+  providerId: number; startsAt: string; endsAt: string; reason: string;
+  actor: string; actorRole?: string | null;
+}): Promise<{ ok: true; id: string; audit: AuditInput } | { ok: false; message: string }> {
   if (!(input.reason ?? "").trim()) return { ok: false, message: "اكتب سبب الحجب." };
   if (new Date(input.endsAt).getTime() <= new Date(input.startsAt).getTime()) {
     return { ok: false, message: "نهاية الحجب يجب أن تكون بعد بدايته." };
   }
-  const { rows } = await getPool().query<{ id: string }>(
+  const { rows } = await runner.query<{ id: string }>(
     `INSERT INTO provider_blocks (provider_id, starts_at, ends_at, reason, created_by)
      VALUES ($1, $2, $3, $4, $5) RETURNING id::text`,
     [input.providerId, input.startsAt, input.endsAt, input.reason.trim().slice(0, 300), input.actor],
   );
-  await recordAudit({
-    action: "provider_block.create", entity: "provider_block", entityId: rows[0].id,
-    actor: input.actor, actorRole: input.actorRole ?? null,
-    details: { الطبيب: String(input.providerId), من: input.startsAt, إلى: input.endsAt, السبب: input.reason },
-  }).catch(() => {});
-  return { ok: true, id: rows[0].id };
+  return {
+    ok: true, id: rows[0].id,
+    audit: {
+      action: "provider_block.create", entity: "provider_block", entityId: rows[0].id,
+      actor: input.actor, actorRole: input.actorRole ?? null,
+      details: { الطبيب: String(input.providerId), من: input.startsAt, إلى: input.endsAt, السبب: input.reason },
+    },
+  };
 }
 
 /* ═══ (المرحلة ٥) قائمة الانتظار ══════════════════════════════════════════ */

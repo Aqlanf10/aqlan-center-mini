@@ -1,7 +1,10 @@
 import { NextResponse } from "next/server";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
-import { getSettings, recordAudit, saveSettings } from "@/lib/db";
+import { schedulingKeys as key } from "@/lib/staff-access-clinical-full";
+import { clinicDenied } from "@/lib/staff-clinic-authority";
+import { schedulingAllowed, schedulingError } from "@/lib/staff-scheduling";
+import { readStaffNotice, writeStaffNotice } from "@/lib/staff-display-notice";
 import { requireSession } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
@@ -21,6 +24,7 @@ export async function PATCH(request: Request) {
   if (!session) {
     return NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
   }
+  if (!schedulingAllowed(session, key.toggle)) return clinicDenied();
   let body: unknown;
   try {
     body = await readJsonBody(request, JSON_BODY_LIMIT_BYTES);
@@ -31,29 +35,26 @@ export async function PATCH(request: Request) {
   if (typeof raw !== "boolean") {
     return NextResponse.json({ message: "القيمة المطلوبة: on صحيح أو خطأ." }, { status: 400 });
   }
+  const expected = (body as Record<string, unknown>).expectedVersion;
+  if (expected !== undefined && expected !== null && typeof expected !== "string") {
+    return NextResponse.json({ message: "إصدار الإشعار غير صالح." }, { status: 400 });
+  }
   try {
-    await saveSettings({ "display.delay_notice": raw ? "true" : "false" });
-    // القيمة لا اسم الموظف: السجل يفسر «متى شُغّل» لا «من يلوم» — رسالة اعتذار
-    // ليست إجراءً يحتاج محاسبة، لكن تاريخها يفيد الإدارة في فهم أيام التأخير.
-    await recordAudit({
-      action: "display.delay_notice",
-      actor: session.username,
-      details: { القيمة: raw ? "مفعّلة" : "متوقفة" },
-    });
-    return NextResponse.json({ ok: true, on: raw });
-  } catch {
-    return NextResponse.json({ message: "تعذّر الحفظ. أعد المحاولة." }, { status: 500 });
+    return NextResponse.json(await writeStaffNotice(session, raw, expected), { headers: { "Cache-Control": "private, no-store" } });
+  } catch (error) {
+    return schedulingError(error, "تعذّر الحفظ. أعد المحاولة.");
   }
 }
 
 export async function GET() {
-  if (!(await requireSession())) {
+  const session = await requireSession();
+  if (!session) {
     return NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
   }
+  if (!schedulingAllowed(session, key.notice)) return clinicDenied();
   try {
-    const settings = await getSettings();
-    return NextResponse.json({ on: settings["display.delay_notice"] === "true" });
-  } catch {
-    return NextResponse.json({ message: "تعذّر التحميل." }, { status: 500 });
+    return NextResponse.json(await readStaffNotice(session), { headers: { "Cache-Control": "private, no-store" } });
+  } catch (error) {
+    return schedulingError(error, "تعذّر التحميل.");
   }
 }

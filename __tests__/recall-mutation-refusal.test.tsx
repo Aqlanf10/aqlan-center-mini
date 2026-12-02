@@ -112,6 +112,7 @@ const response = (status: number, payload: unknown) => ({
 
 const initialFeed = {
   weeks: 6,
+  canRecord: true,
   openPast: [{
     id: 81001, patientId: 82001, patientName: "Synthetic pending patient", patientPhone: null,
     scheduledDate: "2026-10-01", scheduledTime: "09:00", doctorName: null, note: null, daysLate: 1,

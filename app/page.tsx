@@ -141,6 +141,8 @@ export default function FlowBoard() {
   };
   // رسالة الاعتذار عن التأخير — تشغيلها بضغطة من هنا لا من شاشة الإعدادات،
   // لأن الموقف لحظي: تأخير اليوم لا يستحق رحلة إلى إعدادات المركز.
+  const [noticeVersion, setNoticeVersion] = useState<string | null>(null);
+  const [canToggleNotice, setCanToggleNotice] = useState(false);
   const [delayNotice, setDelayNotice] = useState<boolean | null>(null);
   /*
    * مواعيد اليوم المحجوزة — مصدر فقرة «مُنتظَرون».
@@ -241,6 +243,8 @@ export default function FlowBoard() {
         if (!response.ok) return;
         const payload = await response.json();
         setDelayNotice(Boolean(payload.on));
+        setNoticeVersion(payload.version ?? null);
+        setCanToggleNotice(payload.canEdit === true);
       } catch {
         // فشل القراءة لا يعطّل اللوحة: الزر يظهر بحالته الغامضة «—».
       }
@@ -438,7 +442,7 @@ export default function FlowBoard() {
 
   /** تشغيل/إيقاف شريط الاعتذار على تلفاز الصالة — ضغطة واحدة، لأي طاقم. */
   const toggleDelayNotice = useCallback(async () => {
-    if (delayNotice === null || inFlight.current) return;
+    if (!canToggleNotice || delayNotice === null || inFlight.current) return;
     inFlight.current = true;
     setBusy(true);
     const next = !delayNotice;
@@ -446,16 +450,20 @@ export default function FlowBoard() {
       const response = await fetch("/api/display/notice", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ on: next }),
+        body: JSON.stringify({ on: next, expectedVersion: noticeVersion }),
       });
-      if (response.ok) setDelayNotice(next);
+      const state = response.ok ? await response.json() : await fetch("/api/display/notice", { cache: "no-store" }).then(r => r.ok ? r.json() : null);
+      if (state && typeof state.on === "boolean") {
+        setDelayNotice(state.on); setNoticeVersion(state.version ?? null);
+        if (!response.ok) setCanToggleNotice(state.canEdit === true);
+      } else setCanToggleNotice(false);
     } catch {
       // فشل التبديل يترك القيمة كما هي — لا رسالة خطأ تُزعج الاستقبال لميزة تزيينية.
     } finally {
       inFlight.current = false;
       setBusy(false);
     }
-  }, [delayNotice]);
+  }, [delayNotice, canToggleNotice, noticeVersion]);
 
   const seat = useCallback((id: number, chair: number) => act(() => sendGatedMove(id, { action: "seat", chair })), [act]);
 
@@ -564,7 +572,7 @@ export default function FlowBoard() {
           </a>
           <button
             onClick={toggleDelayNotice}
-            disabled={busy || delayNotice === null}
+            disabled={busy || !canToggleNotice || delayNotice === null}
             className={`rounded-xl border px-3 py-1.5 text-xs font-bold disabled:opacity-40 ${
               delayNotice
                 ? "border-amber-300 bg-amber-100 text-amber-900"

@@ -21,6 +21,8 @@ import { awaitsReminder, friendlyDateLong, bookingConfirmationText, toWhatsAppNu
 import { useChairCount, useSetting } from "@/components/SettingsProvider";
 import { useSession } from "@/components/SessionProvider";
 import { staffActionVisible } from "@/lib/staff-access-types";
+import { ProviderBlocksPanel } from "@/components/appointments/ProviderBlocksPanel";
+import { schedulingKeys } from "@/lib/staff-access-clinical-full";
 import { isAdmin } from "@/lib/roles";
 import { PageHeader } from "@/components/PageHeader";
 import { hasPendingLabWork } from "@/lib/lab-readiness";
@@ -878,6 +880,7 @@ export default function AppointmentsPage() {
       </div>
 
       {/* قائمة المواعيد المجدولة */}
+      {usualDesk && staffActionVisible(session, schedulingKeys.blocks, true) ? <ProviderBlocksPanel date={date} /> : null}
       <section aria-label="مواعيد اليوم">
         {loading ? (
           <p className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-xs text-slate-400">
