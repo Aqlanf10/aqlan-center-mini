@@ -4,7 +4,8 @@ import { useEffect, useRef, useState } from "react";
 import { useSession } from "../SessionProvider";
 import styles from "./leadership.module.css";
 import { LAB_STATUS_LABEL } from "@/lib/lab";
-import { canReadLabBacklog, decodeLabBacklog, LAB_BACKLOG_FILTERS, LAB_BACKLOG_FILTER_LABEL,
+import { labBacklogVisible } from "@/lib/staff-access-lab";
+import { decodeLabBacklog, LAB_BACKLOG_FILTERS, LAB_BACKLOG_FILTER_LABEL,
   labBacklogAge, labBacklogNextAction, labBacklogPatientHref, type LabBacklogFilter, type LabBacklogItem,
   type LabBacklogSnapshot } from "@/lib/lab-backlog";
 
@@ -17,7 +18,7 @@ const eventLabel: Record<string, string> = { create: "إنشاء الطلب", st
 /** Separate from the selected-day operational view: old open orders must not disappear. */
 export function LabBacklogOverview() {
   const session = useSession();
-  if (!session || !canReadLabBacklog(session.role)) return null;
+  if (!session || !labBacklogVisible(session)) return null;
   return <LabBacklogPanel key={`${session.username}:${session.role}`} />;
 }
 export function LabBacklogPanel() {

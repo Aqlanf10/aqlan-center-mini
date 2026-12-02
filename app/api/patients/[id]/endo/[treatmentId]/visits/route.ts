@@ -1,8 +1,10 @@
-import { visibleEndoTreatment } from "@/lib/endodontics-response";
+import { endoVisible } from "@/lib/staff-care-policy";
+import { writeStaffEndo } from "@/lib/staff-endo-authority";
+import { StaffAccessError } from "@/lib/staff-access-error";
 import { NextResponse } from "next/server";
 import { checkEndoVisitDraft } from "@/lib/endodontics";
-import { saveEndoVisit, SAVE_ENDO_VISIT_MESSAGE, type SaveEndoVisitRefusal } from "@/lib/endodontics-db";
-import { canViewPlanItems, guardPatient, idOf, json, readBody } from "@/lib/case-route";
+import { saveEndoVisitOn, SAVE_ENDO_VISIT_MESSAGE, type SaveEndoVisitRefusal } from "@/lib/endodontics-db";
+import { guardPatient, idOf, json, readBody } from "@/lib/case-route";
 
 export const dynamic = "force-dynamic";
 
@@ -23,6 +25,7 @@ export async function PUT(request: Request, { params }: { params: Promise<{ id: 
   if (!patientId || !treatmentId) return json("رقم غير صالح.", 400);
   const guard = await guardPatient(patientId, true);
   if (!guard.ok) return guard.response;
+  if (!endoVisible(guard.session,true)) return json("لا تملك صلاحية توثيق علاج الجذور.",403);
   const read = await readBody(request);
   if (!read.ok) return read.response;
   const visitId = idOf(String(read.body.visitId ?? ""));
@@ -36,14 +39,15 @@ export async function PUT(request: Request, { params }: { params: Promise<{ id: 
   const draft = checkEndoVisitDraft(read.body);
   if (!draft.ok) return json(draft.message, 400);
   try {
-    const result = await saveEndoVisit({
+    const result = await writeStaffEndo(guard.session,patientId,(client,authority)=>saveEndoVisitOn(client,{
       patientId, treatmentId, visitId, draft: draft.value, expectedVersion,
-      actorPartyId: guard.session.partyId ?? null,
-      actor: guard.session.username, actorRole: guard.session.role,
-    });
+      actorPartyId: authority.current.partyId ?? null,
+      actor: authority.current.username, actorRole: authority.current.role,
+    }));
     if (!result.ok) return json(SAVE_ENDO_VISIT_MESSAGE[result.reason], STATUS[result.reason]);
-    return NextResponse.json(visibleEndoTreatment(result.treatment, await canViewPlanItems(guard.session, patientId)), { status: result.created ? 201 : 200 });
-  } catch {
+    return NextResponse.json(result.treatment, { status: result.created ? 201 : 200 });
+  } catch (error) {
+    if (error instanceof StaffAccessError) return json(error.message,error.status);
     return json("تعذّر حفظ سجل علاج الجذور. أعد المحاولة.", 500);
   }
 }

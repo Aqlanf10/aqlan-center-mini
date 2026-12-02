@@ -21,16 +21,19 @@ export interface ValuedInventoryItem extends Valuation {
 }
 export async function readInventoryValuation() {
   await ensureSchema();
-  const { rows } = await getPool().query<{
-    id: number; name: string; category: string; unit: string; kind: CostedMovement["kind"];
+  const pool=getPool();
+  const {rows:[tracking]}=await pool.query<{present:boolean}>("SELECT to_regclass('public.stock_lots') IS NOT NULL AS present");
+  const opening=tracking?.present ? "EXISTS(SELECT 1 FROM stock_lots l WHERE l.movement_id=m.id AND l.item_id=m.item_id AND l.cost_snapshot->>'origin'='opening_count' AND l.cost_snapshot->>'source'='legacy_reconciliation')" : "FALSE";
+  const { rows } = await pool.query<{
+    id: number; name: string; category: string; unit: string; kind: CostedMovement["kind"]; opening_count:boolean;
     qty: string; unit_cost_minor: string | null; is_return: boolean | null;
-  }>(`SELECT i.id, i.name, i.category, i.unit, m.kind, m.qty, m.unit_cost_minor, m.is_return
+  }>(`SELECT i.id, i.name, i.category, i.unit, m.kind, m.qty, m.unit_cost_minor, m.is_return, ${opening} AS opening_count
       FROM inventory_items i JOIN inventory_movements m ON m.item_id = i.id
       WHERE i.is_active ORDER BY i.id, m.id`);
-  const grouped = new Map<number, { meta: Pick<ValuedInventoryItem, "id" | "name" | "category" | "unit">; movements: CostedMovement[] }>();
+  const grouped = new Map<number, { meta: Pick<ValuedInventoryItem, "id" | "name" | "category" | "unit">; movements: (CostedMovement & {openingCount?:boolean})[] }>();
   for (const row of rows) {
     const entry = grouped.get(row.id) ?? { meta: { id: row.id, name: row.name, category: row.category, unit: row.unit }, movements: [] };
-    entry.movements.push({ kind: row.kind, qty: Number(row.qty), unitCostMinor: row.unit_cost_minor === null ? null : Number(row.unit_cost_minor), isReturn: Boolean(row.is_return) });
+    entry.movements.push({ kind: row.kind, openingCount:row.opening_count, qty: Number(row.qty), unitCostMinor: row.unit_cost_minor === null ? null : Number(row.unit_cost_minor), isReturn: Boolean(row.is_return) });
     grouped.set(row.id, entry);
   }
   const items: ValuedInventoryItem[] = [...grouped.values()].map(entry => ({ ...entry.meta, ...inventoryValuation(entry.movements) }));

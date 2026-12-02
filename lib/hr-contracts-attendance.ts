@@ -18,6 +18,8 @@ import type { SessionPayload } from "./auth";
 import type { AuditAction } from "./audit";
 import { CLINIC_TIME_ZONE } from "./db";
 import { governingContractToday, hasSalary } from "./hr-pay-terms";
+import { staffActionAllowed } from "./staff-action-access";
+import { clinicOperationsRole } from "./staff-access-ops";
 import { revalidateSessionInTransaction } from "./session";
 import { lockPersonIdentityForOperation } from "./hr-person-identity-schema-state";
 import { assertDocumentedStaffForOperation, assertPersonMayApprove, captureRequestIdentity } from "./hr-person-identity-approval";
@@ -230,15 +232,15 @@ export async function listContracts(options?: {
   return rows.map(mapContractRow);
 }
 
-export async function getContract(id: number | string): Promise<HrContractView | null> {
+export async function getContract(id: number | string, employeeUserId?: number): Promise<HrContractView | null> {
   const contractId = Number(id);
   const pool = getPool();
   const { rows } = await pool.query(
     `SELECT c.*, s.full_name as staff_name, s.department as staff_department
      FROM hr_contracts c
      JOIN hr_staff s ON s.id = c.staff_id
-     WHERE c.id = $1`,
-    [contractId],
+     WHERE c.id = $1 AND ($2::int IS NULL OR (s.user_id=$2 AND (c.status IN ('active','approved','expired') OR (c.status='terminated' AND c.approved_at IS NOT NULL))))`,
+    [contractId, employeeUserId ?? null],
   );
   if (!rows[0]) return null;
   return mapContractRow(rows[0]);
@@ -566,7 +568,7 @@ export async function createContractAddendum(
 }
 
 export async function listContractAddenda(
-  parentContractId: number | string,
+  parentContractId: number | string, employeeUserId?: number,
 ): Promise<HrContractView[]> {
   const pId = Number(parentContractId);
   const pool = getPool();
@@ -575,8 +577,9 @@ export async function listContractAddenda(
      FROM hr_contracts c
      JOIN hr_staff s ON s.id = c.staff_id
      WHERE c.parent_contract_id = $1
+       ${employeeUserId === undefined ? "" : "AND s.user_id=$2 AND (c.status IN ('active','approved','expired') OR (c.status='terminated' AND c.approved_at IS NOT NULL))"}
      ORDER BY c.version_number ASC`,
-    [pId],
+    employeeUserId === undefined ? [pId] : [pId, employeeUserId],
   );
   return rows.map(mapContractRow);
 }
@@ -1672,6 +1675,9 @@ export async function createLeaveRequest(
     const staff = await client.query("SELECT user_id FROM hr_staff WHERE id=$1 FOR UPDATE",[staffId]);
     if (!staff.rows[0] || (session.role!=="admin" && staff.rows[0].user_id!==session.userId)) throw new Error("الموظف غير موجود.");
     await authorizeWorkforceMutation(client, session);
+    if (!await staffActionAllowed(session, "hr.leaves.request", clinicOperationsRole(session.role), client)) {
+      throw new HrWorkforceMutationError("لا تملك صلاحية تقديم طلب إجازة.", 403);
+    }
     await assertDocumentedStaffForOperation(client, staffId);
     const identityEvidence = await captureRequestIdentity(client, staffId, session.userId);
     // ١) منع التداخل مع إجازات أخرى معتمدة أو قيد المراجعة
@@ -1764,6 +1770,10 @@ export async function decideLeaveRequest(
 
     // Serialize balance, overlap and decisions on the same staff row.
     await client.query("SELECT id FROM hr_staff WHERE id=$1 FOR UPDATE",[curr.staff_id]);
+    await authorizeWorkforceMutation(client, session);
+    if (session.role === "admin" && !await staffActionAllowed(session, "hr.leaves.approve", true, client)) {
+      throw new HrWorkforceMutationError("لا تملك صلاحية اتخاذ قرار بشأن طلب إجازة.", 403);
+    }
     if (decision === "approved") await assertPersonMayApprove(client, { actorUserId: session.userId, subjectStaffId: curr.staff_id, requesterUserId: curr.requester_user_id, evidence: curr.identity_evidence, hasRequest: true });
     // منع الموافقة الذاتية: لا يجوز لأي مستخدم (حتى المدير) اعتماد طلبه الخاص
     if (decision === "approved" && curr.staff_user_id === session.userId) {
@@ -1771,7 +1781,6 @@ export async function decideLeaveRequest(
     }
 
     if (session.role !== "admin") throw new Error("قرار الإجازة للمدير وحده.");
-    await authorizeWorkforceMutation(client, session);
     // إن كانت الحالة هي نفسها تمامًا، فالعملية idempotent تعيد السجل فورًا دون تكرار أي أثر مالي أو زمني
     if (curr.status === decision) {
       return mapLeaveRequestRow(curr);

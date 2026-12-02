@@ -1,3 +1,5 @@
+import { StaffAccessError } from "@/lib/staff-access-error";
+import { guardOwnPasswordChange } from "@/lib/staff-access-store";
 import { NextResponse } from "next/server";
 import { createHash } from "node:crypto";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
@@ -71,7 +73,7 @@ export async function POST(request: Request) {
     }
 
     const passwordHash = await hashPassword(newPassword);
-    const updated = await updateUser(user.id, { passwordHash });
+    const updated = await updateUser(user.id, { passwordHash }, undefined, client => guardOwnPasswordChange(client, session, user.passwordHash));
     if (!updated) {
       return NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
     }
@@ -103,7 +105,8 @@ export async function POST(request: Request) {
       maxAge: Math.floor(SESSION_DURATION_MS / 1000),
     });
     return response;
-  } catch {
+  } catch (error) {
+    if (error instanceof StaffAccessError) return NextResponse.json({message:error.message, code:error.code}, {status:error.status});
     return NextResponse.json({ message: "تعذّر تغيير كلمة المرور. أعد المحاولة." }, { status: 500 });
   }
 }

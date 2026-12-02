@@ -177,7 +177,7 @@ describe("lab quote scope and financial provenance", () => {
       expect(await f.cost.inputValue()).toBe("");
       expect(await f.save.isDisabled()).toBe(true);
       // Also test the submit handler, independently of the button guard.
-      await f.page.locator("form").evaluate((form) => (form as HTMLFormElement).requestSubmit());
+      await f.page.locator("form").filter({ has: f.save }).evaluate((form) => (form as HTMLFormElement).requestSubmit());
       expect(f.orders).toEqual([]);
       await f.service.selectOption("9101");
       await expect.poll(() => f.pending.length).toBe(2);

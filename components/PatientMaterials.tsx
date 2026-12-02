@@ -1,4 +1,6 @@
 "use client";
+import { StoreIssueSource } from "./inventory/StoreIssueSource";
+import { useInventoryIssueRequest } from "@/lib/inventory-issue-request";
 
 import { useCallback, useEffect, useState } from "react";
 import { friendlyDateLong } from "@/lib/reminders";
@@ -41,6 +43,10 @@ export function PatientMaterials({
   const [error, setError] = useState<string | null>(null);
 
   // Form states
+  const [tracked,setTracked]=useState(false);
+  const [place,setPlace]=useState("");
+  const [serviceId,setServiceId]=useState("");
+  const [services,setServices]=useState<{serviceId:number;itemId:number;name:string;quantity:string}[]>([]);
   const [selectedItemId, setSelectedItemId] = useState<number | "">("");
   const [qty, setQty] = useState("1");
   const [selectedVisitId, setSelectedVisitId] = useState<number | "">("");
@@ -61,6 +67,7 @@ export function PatientMaterials({
 
       if (invRes.ok) {
         const invData = await invRes.json();
+        setTracked(invData.trackedSourcesEnabled===true);
         const rawItems = (invData.items ?? invData) as InventoryItem[];
         setItems(rawItems.filter((i) => i.isActive !== false));
       }
@@ -76,6 +83,14 @@ export function PatientMaterials({
     void load();
   }, [load]);
 
+  useEffect(()=>{
+    if(!tracked || !selectedVisitId)return;
+    let live=true;
+    fetch(`/api/visits/${selectedVisitId}/materials`,{cache:"no-store"}).then(async response=>response.ok?response.json():null)
+      .then(data=>{if(live)setServices(Array.isArray(data?.services)?data.services:[]);}).catch(()=>{if(live)setServices([]);});
+    return ()=>{live=false;};
+  },[tracked,selectedVisitId]);
+  const issue=useInventoryIssueRequest();
   const selectedItem = items.find((i) => i.id === selectedItemId);
 
   const submitConsumption = async (e: React.FormEvent) => {
@@ -90,6 +105,8 @@ export function PatientMaterials({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           kind: "out",
+          issueId:issue.forInput([selectedItemId,qty,reason,selectedVisitId,patientId,place,serviceId]), locationId:place||null,
+          serviceId:serviceId && serviceId!=="extra"?Number(serviceId):null,additional:serviceId==="extra",
           qty: Number(qty),
           reason: reason.trim() || `صرف علاجي للمريض #${patientId}`,
           visitId: selectedVisitId || null,
@@ -103,6 +120,7 @@ export function PatientMaterials({
         return;
       }
 
+      issue.complete();
       setShowAdd(false);
       setSelectedItemId("");
       setQty("1");
@@ -144,7 +162,7 @@ export function PatientMaterials({
               <span className="mb-1 block font-bold text-slate-600">اختر المادة / المستهلك *</span>
               <select
                 value={selectedItemId}
-                onChange={(e) => setSelectedItemId(e.target.value ? Number(e.target.value) : "")}
+                onChange={(e) => {setPlace("");setServiceId("");setSelectedItemId(e.target.value ? Number(e.target.value) : "");}}
                 required
                 className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs outline-none focus:border-navy-800"
               >
@@ -158,7 +176,8 @@ export function PatientMaterials({
               </select>
             </label>
 
-            <label className="text-xs">
+            {tracked && selectedItemId && <StoreIssueSource itemId={selectedItemId} value={place} onSelect={setPlace}/>}
+          <label className="text-xs">
               <span className="mb-1 block font-bold text-slate-600">
                 الكمية المصروفة {selectedItem ? `(${selectedItem.unit})` : ""} *
               </span>
@@ -177,7 +196,7 @@ export function PatientMaterials({
               <span className="mb-1 block font-bold text-slate-600">ربط بزيارة علاجية (اختياري)</span>
               <select
                 value={selectedVisitId}
-                onChange={(e) => setSelectedVisitId(e.target.value ? Number(e.target.value) : "")}
+                onChange={(e) => {setServiceId("");setServices([]);setSelectedVisitId(e.target.value ? Number(e.target.value) : "");}}
                 className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs"
               >
                 <option value="">— بدون ربط بزيارة محددة —</option>
@@ -189,6 +208,14 @@ export function PatientMaterials({
               </select>
             </label>
 
+            {tracked && selectedVisitId && services.some(row=>row.itemId===selectedItemId) && <label className="grid gap-1 text-xs">مصدر استهلاك المادة
+              <select required value={serviceId} onChange={e=>{
+                setServiceId(e.target.value);
+                const source=services.find(row=>row.itemId===selectedItemId && row.serviceId===Number(e.target.value));
+                if(source)setQty(source.quantity);
+              }}><option value="">اختر نوع الصرف</option><option value="extra">كمية إضافية مستقلة</option>
+                {services.filter(row=>row.itemId===selectedItemId).map(row=><option key={row.serviceId} value={row.serviceId}>{row.name} · {row.quantity}</option>)}
+              </select></label>}
             <label className="text-xs sm:col-span-2">
               <span className="mb-1 block font-bold text-slate-600">بيان الاستخدام / الإجراء السريري</span>
               <input

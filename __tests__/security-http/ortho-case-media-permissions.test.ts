@@ -153,3 +153,33 @@ it("retains the signed diagnosis and revision when its approving clinician tries
   expect(read.status).toBe(200);
   expect((await read.json()).workspace).toMatchObject({ revision: approved.revision, diagnosisSummary: approved.diagnosisSummary });
 });
+
+it("revokes an assigned doctor's authored photograph across workspace, file, PDF and PPTX using the same session", async () => {
+  const original = await sourceImage(sourceA);
+  const initial = await (await authedGet(workspace(), sessions.doctorA)).json();
+  const authored = await save(sessions.doctorA, initial.workspace.revision, {
+    orthoCoreCase: { ...initial.workspace.orthoCoreCase, media: [{ id: `doc-${original}`, originalUrl: `/api/documents/${original}` }] },
+  });
+  expect(authored.status).toBe(200);
+  const { rows: [actor] } = await db.query("SELECT id,staff_access FROM users WHERE username=$1", [TEST_USERS.doctorA.username]);
+  try {
+    await db.query("UPDATE users SET staff_access=$2::jsonb WHERE id=$1", [actor.id, JSON.stringify({
+      revision: 1, overrides: { "clinical.documents.view": false, "clinical.chart.view": false }, delegable: [],
+    })]);
+    const response = await authedGet(workspace(), sessions.doctorA);
+    expect(response.status).toBe(200);
+    const body = await response.json();
+    expect(body.workspace.orthoCoreCase.media).toEqual([]);
+    expect(body.workspace.clinicalExam.teeth).toEqual({});
+    expect(body.access.fields).toMatchObject({ previousPhotos: false, toothChart: false });
+    expect((await authedGet(`/api/documents/${original}`, sessions.doctorA)).status).toBe(403);
+    for (const format of ["pdf", "pptx"]) {
+      const exportResult = await authedMutation(`/api/ortho/presentation/${patient}`, sessions.doctorA, "POST",
+        JSON.stringify({ format, orthoCaseId: selectedCase, selectedMediaIds: [`doc-${original}`] }));
+      expect(exportResult.status).toBe(403);
+    }
+  } finally {
+    await db.query("UPDATE users SET staff_access=$2::jsonb WHERE id=$1", [actor.id, actor.staff_access]);
+  }
+  expect((await authedGet(`/api/documents/${original}`, sessions.doctorA)).status).toBe(200);
+});

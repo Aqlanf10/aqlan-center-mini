@@ -1,8 +1,10 @@
 import { NextResponse } from "next/server";
 import { SETTINGS_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
-import { getAppointmentService, updateAppointmentService } from "@/lib/db";
+import { getAppointmentService, getPool, updateAppointmentService } from "@/lib/db";
 import { isAdmin } from "@/lib/roles";
+import { staffActionAllowed } from "@/lib/staff-action-access";
+import { withTransaction } from "@/lib/transactions";
 import { requireSession } from "@/lib/session";
 import { readServiceInput } from "@/lib/appointment-service-input";
 
@@ -22,9 +24,10 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
   if (!session) {
     return NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
   }
-  if (!isAdmin(session.role)) {
-    return NextResponse.json({ message: "إدارة خدمات المواعيد للمدير وحده." }, { status: 403 });
-  }
+  const legacy = isAdmin(session.role);
+  const forbidden = () => NextResponse.json({ message: "لا تملك صلاحية هذا التغيير في خدمة المواعيد." }, { status: 403 });
+  if (!await staffActionAllowed(session, "settings.appointment-services.edit", legacy)
+    && !await staffActionAllowed(session, "settings.appointment-services.set-active", legacy)) return forbidden();
   const { id: rawId } = await context.params;
   const id = Number(rawId);
   if (!Number.isInteger(id) || id <= 0) {
@@ -41,21 +44,29 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
   }
 
   try {
-    const current = await getAppointmentService(id);
-    if (!current) {
-      return NextResponse.json({ message: "الخدمة غير موجودة." }, { status: 404 });
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      return NextResponse.json({ message: "طلب غير صالح." }, { status: 400 });
     }
-    /* تعديلٌ جزئيّ على ما هو قائم: الشاشة قد ترسل حقلًا واحدًا (تعطيل مثلًا)،
-       فالحقول الغائبة تبقى كما هي ولا تُصفَّر بصمت. */
-    const parsed = readServiceInput(body, current);
-    if (!parsed.ok) return NextResponse.json({ message: parsed.message }, { status: 400 });
+    // A mixed PATCH needs both actions. Decide on the submitted fields and
+    // merge into the locked current row, so a concurrent edit cannot undo a toggle.
+    const changesState = Object.hasOwn(body, "isActive");
+    const changesDetails = !changesState || Object.keys(body).some(key => key !== "isActive");
+    return await withTransaction(getPool(), async client => {
+      if (changesDetails && !await staffActionAllowed(session, "settings.appointment-services.edit", legacy, client)) return forbidden();
+      if (changesState && !await staffActionAllowed(session, "settings.appointment-services.set-active", legacy, client)) return forbidden();
 
-    const result = await updateAppointmentService(id, parsed.input, {
-      actor: session.username, actorRole: session.role,
+      const current = await getAppointmentService(id, client);
+      if (!current) return NextResponse.json({ message: "الخدمة غير موجودة." }, { status: 404 });
+      const parsed = readServiceInput(body, current);
+      if (!parsed.ok) return NextResponse.json({ message: parsed.message }, { status: 400 });
+
+      const result = await updateAppointmentService(id, parsed.input, {
+        actor: session.username, actorRole: session.role,
+      }, client);
+      return result.ok
+        ? NextResponse.json(result.service)
+        : NextResponse.json({ message: result.message }, { status: 400 });
     });
-    return result.ok
-      ? NextResponse.json(result.service)
-      : NextResponse.json({ message: result.message }, { status: 400 });
   } catch {
     return NextResponse.json({ message: "تعذّر حفظ الخدمة. أعد المحاولة." }, { status: 500 });
   }

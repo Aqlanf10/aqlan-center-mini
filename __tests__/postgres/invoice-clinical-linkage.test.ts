@@ -1,3 +1,4 @@
+import { restoreHistoricalCancelledInvoice } from "./_historical-invoice-cancellation";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { assertRealPostgresUrl, dropPublicSchema, stubPostgresEnv } from "./_setup";
 import { DEFAULT_SPECIALTY_TEMPLATES } from "../../lib/specialty-templates";
@@ -14,7 +15,7 @@ stubPostgresEnv();
 
 const db = await import("../../lib/db");
 const linkage = await import("../../lib/invoice-linkage-db");
-const { ensureSchema, getPool, resetPoolForTesting, setInvoiceStatus, correctInvoice, createPlanV2, recordPlanConsent } = db;
+const { ensureSchema, getPool, resetPoolForTesting, correctInvoice, createPlanV2, recordPlanConsent } = db;
 const { createLinkedInvoice } = linkage;
 
 async function q<T = Record<string, unknown>>(sql: string, params: unknown[] = []): Promise<T[]> {
@@ -214,7 +215,7 @@ describe("scenario 4 — cancellation and correction keep the clinical record", 
     const patient = await newPatient("INV-CANCEL");
     const result = await invoice(patient, [{ service: "rct", price: 80_000, tooth: 36 }]);
     if (!result.ok) throw new Error("create");
-    await setInvoiceStatus(result.invoice.id, "cancelled", { actor: "admin", actorRole: "admin" });
+    await restoreHistoricalCancelledInvoice(result.invoice.id, { actor: "admin", actorRole: "admin" });
     const [item] = await q<{ billing_status: string; billed_invoice_id: number | null; case_id: number }>(
       `SELECT i.billing_status, i.billed_invoice_id, i.case_id FROM plan_items i JOIN treatment_plans t ON t.id = i.plan_id WHERE t.patient_id = $1`, [patient]);
     expect(item).toMatchObject({ billing_status: "needs_financial_review", billed_invoice_id: result.invoice.id });
@@ -386,7 +387,7 @@ describe("Codex review hardening", () => {
       const { rows: [{ pid }] } = await signer.query<{ pid: number }>(`SELECT pg_backend_pid() AS pid`);
       await signer.query(`SELECT id FROM plan_items WHERE id = $1 FOR UPDATE`, [itemId]);
       let done = false;
-      const cancel = setInvoiceStatus(result.invoice.id, "cancelled", { actor: "admin", actorRole: "admin" }).then((r) => { done = true; return r; });
+      const cancel = restoreHistoricalCancelledInvoice(result.invoice.id, { actor: "admin", actorRole: "admin" }).then((r) => { done = true; return r; });
       await waitForBlocker(pid);
       expect(done).toBe(false); // the cancellation queues behind the item lock, not behind a half-read invoice
       // the sign-off's next step — share-locking the covering invoice — must not collide with a cancellation holding it

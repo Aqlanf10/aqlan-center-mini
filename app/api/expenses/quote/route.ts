@@ -1,10 +1,13 @@
+import { expensePermitted } from "@/lib/staff-expense-policy";
+import { expenseCommandGuard } from "@/lib/staff-expense-command";
+import { StaffAccessError } from "@/lib/staff-access-error";
 import { NextResponse } from "next/server";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
 import { getSettings, ratesFromSettings, recordExpense } from "@/lib/db";
 import { parseExpenseRequest, refusalStatus } from "@/lib/expense-request";
 import { CLINIC_BASE_CURRENCY } from "@/lib/money";
-import { canHandleMoney, isAdmin } from "@/lib/roles";
+import { isAdmin } from "@/lib/roles";
 import { refusalMessage } from "@/lib/supplier-payments";
 import { requireSession } from "@/lib/session";
 
@@ -20,11 +23,8 @@ export async function POST(request: Request) {
   if (!session) {
     return NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
   }
-  if (session.role === "reception") {
-    return NextResponse.json({ message: "المصروفات غير متاحة للاستقبال." }, { status: 403 });
-  }
-  if (!canHandleMoney(session.role) || (session.role === "cashier" && !session.financeAccess?.createExpenses)) {
-    return NextResponse.json({ message: "الصندوق والفواتير للإدارة والاستقبال." }, { status: 403 });
+  if (!expensePermitted(session, "create")) {
+    return NextResponse.json({ message: "إصدار سند صرف غير مصرح." }, { status: 403 });
   }
   let body: unknown;
   try { body = await readJsonBody(request, JSON_BODY_LIMIT_BYTES); } catch (error) {
@@ -45,7 +45,7 @@ export async function POST(request: Request) {
       rateOverrideReason: value.rateOverrideReason,
       prepaymentReason: value.prepaymentReason,
       quoteOnly: true,
-    });
+    }, expenseCommandGuard(session,"create",{supplierBalance:Boolean(value.partyId || value.payableId)}));
     return NextResponse.json({
       ok: reason === null,
       code: reason,
@@ -54,7 +54,8 @@ export async function POST(request: Request) {
       quote,
       settingsRates,
     });
-  } catch {
+  } catch (error) {
+    if (error instanceof StaffAccessError) return NextResponse.json({message:error.message},{status:error.status});
     return NextResponse.json({ message: "تعذّر حساب المعاينة. أعد المحاولة." }, { status: 500 });
   }
 }

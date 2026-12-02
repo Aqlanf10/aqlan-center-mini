@@ -1,16 +1,11 @@
+import { historyAccessError } from "@/lib/staff-history-access";
 import { NextResponse } from "next/server";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
-import { recordAudit, CLINIC_TIME_ZONE } from "@/lib/db";
-import {
-  cancelLegacyBalanceArrangement,
-  createLegacyBalanceArrangement,
-  listLegacyBalanceArrangements,
-} from "@/lib/legacy-balance-arrangements-db";
+import { CLINIC_TIME_ZONE } from "@/lib/db";
+import { cancelHistoryArrangement, recordHistoryArrangement, readHistoryArrangements } from "@/lib/staff-history-writes";
 import { isLegacyArrangementCadence } from "@/lib/legacy-balance-arrangements";
 import { isCurrency, parseAmount } from "@/lib/money";
-import { canAccessPatient } from "@/lib/patient-access";
-import { canViewMoney } from "@/lib/roles";
 import { clinicDateString } from "@/lib/schedule";
 import { requireSession } from "@/lib/session";
 
@@ -23,33 +18,16 @@ function idOf(raw: string): number | null {
   return Number.isInteger(id) && id > 0 ? id : null;
 }
 
-function canManage(role: string): boolean {
-  return role === "admin" || role === "reception";
-}
-
-async function mayView(session: Awaited<ReturnType<typeof requireSession>>, patientId: number): Promise<boolean> {
-  if (!session) return false;
-  if (session.role === "doctor") {
-    return canAccessPatient(session, patientId, "canViewPatientPayments").catch(() => false);
-  }
-  return canViewMoney(session.role);
-}
-
 export async function GET(_request: Request, { params }: { params: Promise<{ id: string }> }) {
   const session = await requireSession();
   if (!session) return NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
   const patientId = idOf((await params).id);
   if (!patientId) return NextResponse.json({ message: "رقم المريض غير صالح." }, { status: 400 });
-  if (!(await mayView(session, patientId))) {
-    return NextResponse.json({ message: "غير مصرّح لك بالاطلاع على ترتيب رصيد هذا المريض." }, { status: 403 });
-  }
   try {
     const today = clinicDateString(new Date(), CLINIC_TIME_ZONE);
-    return NextResponse.json({
-      arrangements: await listLegacyBalanceArrangements(patientId, today),
-      canManage: canManage(session.role),
-    });
-  } catch {
+    return NextResponse.json(await readHistoryArrangements(session, patientId, today), {headers: {"Cache-Control": "private, no-store"}});
+  } catch(error) {
+    const denied=historyAccessError(error);if(denied)return denied;
     return NextResponse.json({ message: "تعذّر تحميل ترتيب الرصيد السابق." }, { status: 500 });
   }
 }
@@ -57,9 +35,6 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
 export async function POST(request: Request, { params }: { params: Promise<{ id: string }> }) {
   const session = await requireSession();
   if (!session) return NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
-  if (!canManage(session.role)) {
-    return NextResponse.json({ message: "ترتيب أقساط الرصيد السابق للإدارة والاستقبال." }, { status: 403 });
-  }
   const patientId = idOf((await params).id);
   if (!patientId) return NextResponse.json({ message: "رقم المريض غير صالح." }, { status: 400 });
 
@@ -97,7 +72,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     : null;
 
   try {
-    const result = await createLegacyBalanceArrangement({
+    const result = await recordHistoryArrangement(session, {
       patientId,
       currency: source.currency,
       cadence: source.cadence,
@@ -118,23 +93,9 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
       const status = result.reason === "patient_not_found" || result.reason === "no_opening_balance" ? 404 : 409;
       return NextResponse.json({ message: messages[result.reason] }, { status });
     }
-    await recordAudit({
-      action: "legacy_balance_arrangement.create",
-      entity: "patient",
-      entityId: patientId,
-      details: {
-        العملة: result.arrangement.currency,
-        الرصيد_عند_الترتيب: result.arrangement.startingDueMinor,
-        القسط: result.arrangement.installmentMinor,
-        النمط: result.arrangement.cadence,
-        أول_استحقاق: result.arrangement.firstDueDate,
-        ملاحظة: result.arrangement.note,
-      },
-      actor: session.username,
-      actorRole: session.role,
-    });
     return NextResponse.json(result.arrangement, { status: 201 });
-  } catch {
+  } catch(error) {
+    const denied=historyAccessError(error);if(denied)return denied;
     return NextResponse.json({ message: "تعذّر إنشاء ترتيب تحصيل الرصيد السابق." }, { status: 500 });
   }
 }
@@ -142,9 +103,6 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
 export async function PATCH(request: Request, { params }: { params: Promise<{ id: string }> }) {
   const session = await requireSession();
   if (!session) return NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
-  if (!canManage(session.role)) {
-    return NextResponse.json({ message: "تعديل ترتيب الرصيد السابق للإدارة والاستقبال." }, { status: 403 });
-  }
   const patientId = idOf((await params).id);
   if (!patientId) return NextResponse.json({ message: "رقم المريض غير صالح." }, { status: 400 });
 
@@ -166,7 +124,7 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
     return NextResponse.json({ message: "اكتب سبب إلغاء أو تغيير ترتيب القسط." }, { status: 400 });
   }
   try {
-    const result = await cancelLegacyBalanceArrangement({
+    const result = await cancelHistoryArrangement(session, {
       patientId, arrangementId, actor: session.username, reason,
     });
     if (!result.ok) {
@@ -174,21 +132,9 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
         message: result.reason === "already_cancelled" ? "هذا الترتيب ملغى مسبقًا." : "ترتيب الرصيد غير موجود.",
       }, { status: 404 });
     }
-    await recordAudit({
-      action: "legacy_balance_arrangement.cancel",
-      entity: "patient",
-      entityId: patientId,
-      details: {
-        الترتيب: arrangementId,
-        العملة: result.arrangement.currency,
-        القسط: result.arrangement.installmentMinor,
-        السبب: reason,
-      },
-      actor: session.username,
-      actorRole: session.role,
-    });
     return NextResponse.json({ ok: true });
-  } catch {
+  } catch(error) {
+    const denied=historyAccessError(error);if(denied)return denied;
     return NextResponse.json({ message: "تعذّر إلغاء ترتيب الرصيد السابق." }, { status: 500 });
   }
 }

@@ -351,9 +351,9 @@ export async function approvePayrollRun(runId: number | string, session: Session
 const itemBalanceSelect = `i.*,s.full_name AS staff_name,s.job_title AS staff_job_title,s.department,
   CASE WHEN b.id IS NULL THEN i.base_salary_minor ELSE ${payableAmountSql("b")} - ${payableSettledTotalSql("b")} END AS salary_remaining,
   CASE WHEN c.id IS NULL THEN i.commissions_minor ELSE ${payableAmountSql("c")} - ${payableSettledTotalSql("c")} END AS commission_remaining`;
-export async function listPayrollItems(runId: number | string): Promise<HrPayrollItemView[]> {
+export async function listPayrollItems(runId: number | string, employeeUserId?: number): Promise<HrPayrollItemView[]> {
   const { rows } = await getPool().query(`SELECT ${itemBalanceSelect} FROM hr_payroll_items i JOIN hr_staff s ON s.id=i.staff_id
-    LEFT JOIN payables b ON b.id=i.payable_id LEFT JOIN payables c ON c.id=i.commission_payable_id WHERE i.run_id=$1 ORDER BY s.full_name`, [idOf(runId)]);
+    LEFT JOIN payables b ON b.id=i.payable_id LEFT JOIN payables c ON c.id=i.commission_payable_id WHERE i.run_id=$1 AND ($2::int IS NULL OR (s.user_id=$2 AND EXISTS (SELECT 1 FROM hr_payroll_runs r WHERE r.id=i.run_id AND (r.status='approved' OR (r.status='closed' AND r.approved_at IS NOT NULL))))) ORDER BY s.full_name`, [idOf(runId), employeeUserId ?? null]);
   const views = rows.map(mapItemRow);
   for (const view of views) {
     const disb = await getPool().query("SELECT * FROM hr_payroll_disbursements WHERE item_id=$1 ORDER BY id", [view.id]);
@@ -605,7 +605,7 @@ export async function updateHrSettings(
 
 /* ── ٥. تقارير الموارد البشرية التنفيذية ───────────────────────────────────── */
 
-export async function getHrReportSummary(): Promise<{
+export async function getHrReportSummary(groups = { contracts: true, payroll: true }, contractUserId?: number): Promise<{
   staffSummary: {
     totalStaff: number;
     activeStaff: number;
@@ -655,16 +655,16 @@ export async function getHrReportSummary(): Promise<{
       }
       return { rows: [...groups.values()] };
     }),
-    pool.query(`
+    !groups.contracts ? { rows: [] } : pool.query(`
       SELECT c.id, c.staff_id, s.full_name as staff_name, c.contract_number, c.end_date::text AS end_date,
              (c.end_date - $1::date)::int as days_remaining
       FROM hr_contracts c
       JOIN hr_staff s ON s.id = c.staff_id
-      WHERE c.status IN ('active', 'approved')
+      WHERE c.status IN ('active', 'approved') AND ($2::int IS NULL OR s.user_id=$2)
         AND c.end_date IS NOT NULL
         AND c.end_date BETWEEN $1::date AND ($1::date + INTERVAL '30 days')
       ORDER BY c.end_date ASC
-    `, [day]),
+    `, [day, contractUserId ?? null]),
     pool.query(`
       SELECT COUNT(*) FILTER (WHERE status = 'late')::int as late_count,
              COUNT(*) FILTER (WHERE is_incomplete = true)::int as incomplete_count,
@@ -678,7 +678,7 @@ export async function getHrReportSummary(): Promise<{
              COALESCE(SUM(days_count) FILTER (WHERE status = 'approved' AND EXTRACT(YEAR FROM start_date) = EXTRACT(YEAR FROM $1::date)), 0)::numeric as consumed_days
       FROM hr_leave_requests
     `, [day]),
-    pool.query(`
+    !groups.payroll ? { rows: [] } : pool.query(`
       SELECT currency,
              COALESCE(SUM(total_net_due_minor), 0)::bigint as total_net,
              COALESCE(SUM(total_paid_minor), 0)::bigint as total_paid,

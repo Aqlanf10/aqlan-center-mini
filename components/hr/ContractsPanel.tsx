@@ -1,5 +1,8 @@
 "use client";
 
+import { useSession } from "@/components/SessionProvider";
+import { hrReportRights } from "@/lib/staff-access-operations";
+
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useHrNavigation, useHrStaffSelection } from "./HrNavigation";
 import { Modal } from "@/components/Modal";
@@ -73,6 +76,7 @@ export function HrContractsPanel({ session, pendingSave, saveAdmission, mountSav
   onReserveSave: (request: PendingContractSave, lease: ContractSaveAdmissionLease) => boolean;
   onSettleSave: (owner: string, expectedToken: string, request?: PendingContractSave) => boolean;
 }) {
+  const printRights = hrReportRights(useSession());
   const navigation = useHrNavigation();
   const [selectedStaff, setSelectedStaff] = useHrStaffSelection();
   const alive = useRef(false), readSequence = useRef(0), detailSequence = useRef(0);
@@ -566,7 +570,7 @@ export function HrContractsPanel({ session, pendingSave, saveAdmission, mountSav
                         >
                           عرض وتعديل
                         </button>
-                        <a
+                        {printRights.printContracts && <a
                           href={`/print/hr/contracts/${c.id}`}
                           target="_blank"
                           rel="noreferrer"
@@ -574,7 +578,7 @@ export function HrContractsPanel({ session, pendingSave, saveAdmission, mountSav
                           title="طباعة العقد"
                         >
                           طباعة
-                        </a>
+                        </a>}
                       </div>
                     </td>
                   </tr>
@@ -919,14 +923,14 @@ export function HrContractsPanel({ session, pendingSave, saveAdmission, mountSav
             </div>
 
             <div className="flex justify-between border-t border-navy-100 pt-3">
-              <a
+              {printRights.printContracts && <a
                 href={`/print/hr/contracts/${contractDetails.contract.id}`}
                 target="_blank"
                 rel="noreferrer"
                 className="rounded-xl border border-navy-200 px-4 py-2 text-xs font-semibold text-navy-700 hover:bg-navy-50"
               >
                 طباعة العقد الرسمي
-              </a>
+              </a>}
               <button
                 type="button"
                 onClick={closeDetails}

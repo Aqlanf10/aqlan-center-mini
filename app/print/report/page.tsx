@@ -1,7 +1,11 @@
+import { readExpensePayees } from "@/lib/staff-expense-report-access";
+import { scopeReportFilters, unifiedReportAllowed } from "@/lib/staff-unified-report-policy";
+import { StaffAccessError } from "@/lib/staff-access-error";
+import { staffActionAllowed } from "@/lib/staff-action-access";
 import { notFound } from "next/navigation";
-import { PrintButton } from "@/components/PrintButton";
+import { TaskPrintControl } from "@/app/print/hr/tasks/TaskPrintControl";
 import { PrintableReportDocument } from "@/components/reports/PrintableReportDocument";
-import { canAccessUnifiedReport, projectReportForRole, isDisbursementReport } from "@/lib/report-access";
+import { projectReportForRole, isDisbursementReport } from "@/lib/report-access";
 import { buildReport, dbTodayISO, parseFilters, ReportInputError, validateCustomReportRange } from "@/lib/reports";
 import { CLINIC_TIME_ZONE, getSettingsSafe } from "@/lib/db";
 import { requireSession } from "@/lib/session";
@@ -31,7 +35,7 @@ export default async function OfficialReportPrintPage({
   const search = await searchParams;
   const params = toParams(search);
   const report = params.get("report") ?? "daily";
-  if (!canAccessUnifiedReport(session.role, report, session.financeAccess) || report === "options") notFound();
+  if ((report === "patient-statement" && !await staffActionAllowed(session, "finance.patient-ledger.view", true)) || !unifiedReportAllowed(session, report, "print") || report === "options") notFound();
 
   let settings: Awaited<ReturnType<typeof getSettingsSafe>>;
   let result: Awaited<ReturnType<typeof buildReport>>;
@@ -43,12 +47,11 @@ export default async function OfficialReportPrintPage({
       }
     }
     if (report === "debt" || isDisbursementReport(report)) validateCustomReportRange(params);
-    const [today, printSettings] = await Promise.all([dbTodayISO(), getSettingsSafe()]);
-    settings = printSettings;
-    const filters = parseFilters(params, today);
-    result = projectReportForRole(await buildReport(report, filters), session.role);
+    settings = await getSettingsSafe();
+    result = report === "expense-payees" ? await readExpensePayees(session, params, "print")
+      : projectReportForRole(await buildReport(report, parseFilters(scopeReportFilters(session, report, params), await dbTodayISO()), session.role), session.role);
   } catch (error) {
-    if (error instanceof ReportInputError) notFound();
+    if (error instanceof ReportInputError || error instanceof StaffAccessError) notFound();
     throw error;
   }
 
@@ -63,7 +66,7 @@ export default async function OfficialReportPrintPage({
 
   return (
     <>
-      <PrintButton />
+      <TaskPrintControl printNow={params.get("print") === "1"} />
       <PrintableReportDocument
         result={result}
         settings={settings}

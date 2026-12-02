@@ -24,6 +24,7 @@ const json = (route: Route, payload: unknown) =>
   route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(payload) });
 const feed = {
   weeks: 6,
+  canRecord: true, canClosePast: true,
   openPast: [{
     id: 81001, patientId: 82001, patientName: "مريض معلّق تجريبي", patientPhone: null,
     scheduledDate: "2026-10-01", scheduledTime: "09:00", doctorName: null, note: null, daysLate: 1,

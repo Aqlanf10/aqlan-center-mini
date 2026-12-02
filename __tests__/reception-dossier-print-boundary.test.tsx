@@ -6,7 +6,7 @@ const mocks = vi.hoisted(() => ({
   ledger: vi.fn(), planCurrencies: vi.fn(), settings: vi.fn(), endo: vi.fn(),
 }));
 vi.mock("@/lib/session", () => ({ requireSession: mocks.session }));
-vi.mock("@/lib/patient-access", () => ({ canAccessPatient: mocks.access }));
+vi.mock("@/lib/patient-access", () => ({ canAccessPatient: mocks.access, canViewPatientMoney: (session:unknown,id:number)=>mocks.access(session,id,"canViewPatientPayments") }));
 vi.mock("@/lib/db", async (importOriginal) => ({
   ...await importOriginal<typeof import("../lib/db")>(),
   getPatientFile: mocks.patient,
@@ -15,7 +15,7 @@ vi.mock("@/lib/db", async (importOriginal) => ({
   patientPlanCurrencies: mocks.planCurrencies,
   getSettingsSafe: mocks.settings,
 }));
-vi.mock("@/lib/endodontics-db", () => ({ listPatientEndo: mocks.endo }));
+vi.mock("@/lib/staff-endo-authority", () => ({ readStaffEndo: (_session:unknown,id:number)=>mocks.endo(id) }));
 vi.mock("@/components/PrintHeader", () => ({ PrintHeader: () => null }));
 vi.mock("@/components/PrintButton", () => ({ PrintButton: () => null }));
 import DossierPage from "../app/print/dossier/[id]/page";

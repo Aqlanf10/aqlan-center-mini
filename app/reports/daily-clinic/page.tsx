@@ -1,3 +1,4 @@
+import { dailyClinicAllowed } from "@/lib/staff-unified-report-policy";
 import { notFound, redirect } from "next/navigation";
 import { requireSession } from "@/lib/session";
 import { CLINIC_TIME_ZONE } from "@/lib/db";
@@ -11,7 +12,7 @@ export default async function DailyClinicReportPage({ searchParams }: {
 }) {
   const session = await requireSession();
   if (!session) redirect("/login");
-  if (session.role !== "admin") notFound();
+  if (!dailyClinicAllowed(session, "view")) notFound();
 
   const params = await searchParams;
   const today = getDailyClinicReportToday();

@@ -1,3 +1,4 @@
+import { seedFinanceActor } from "../helpers/finance-actor";
 import { createHash } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DbClient, Payment } from "../../lib/db";
@@ -18,7 +19,9 @@ const originalEnvironment = { ...process.env };
 validatePostgresTestTarget(originalEnvironment);
 stubPostgresEnv();
 const auth = vi.hoisted(() => ({ session: { username: "synthetic-payment-ack", role: "admin", userId: 1 } }));
-vi.mock("@/lib/session", () => ({ requireSession: async () => auth.session }));
+vi.mock("@/lib/session", async original => ({
+  ...await original<typeof import("../../lib/session")>(), requireSession: async () => auth.session,
+}));
 const db = await import("../../lib/db");
 const { POST: paymentPOST } = await import("../../app/api/payments/route");
 const { POST: correctionPOST } = await import("../../app/api/payments/[id]/correct/route");
@@ -140,6 +143,7 @@ async function insertCorrectionAudit(f: Fixture, origin: Payment, reversal: Paym
 beforeAll(async () => {
   await prepareManualCashFixture(originalEnvironment);
   await db.ensureSchema();
+  auth.session = await seedFinanceActor(db.getPool(), auth.session.username);
   const [version] = await q<{ version: string }>("SELECT current_setting('server_version_num') AS version");
   expect(Number(version.version)).toBeGreaterThanOrEqual(180000);
   expect(Number(version.version)).toBeLessThan(190000);

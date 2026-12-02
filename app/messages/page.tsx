@@ -1,5 +1,8 @@
 "use client";
 
+import { useSession } from "@/components/SessionProvider";
+import { messageRights } from "@/lib/staff-access-operations";
+
 import { ExternalMessages } from "@/components/ExternalMessages";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
@@ -94,9 +97,12 @@ const POLL_MS = 5_000;
 
 export default function MessagesPage() {
   const searchParams = useSearchParams();
+  const session = useSession();
+  const rights = messageRights(session);
   const [tab, setTab] = useState<ConversationTab>("staff");
   /* (MSG-1) الداخلية كما كانت، والقنوات الخارجية (واتساب/نصية/بريد) في وضعٍ مستقل. */
-  const [mode, setMode] = useState<"internal" | "external">("internal");
+  const [selectedMode, setMode] = useState<"internal" | "external">("internal");
+  const mode = !rights.view && rights.external ? "external" : !rights.external ? "internal" : selectedMode;
   const [staffState, setStaff] = useState<StaffItem[]>([]);
   const [patients, setPatients] = useState<PatientItem[]>([]);
   const [broadcast, setBroadcast] = useState<BroadcastItem | null>(null);
@@ -115,10 +121,14 @@ export default function MessagesPage() {
   const lastSeenIdRef = useRef<number | null>(null);
 
   const loadConversations = useCallback(async () => {
+    if (!rights.view) return;
     try {
       const response = await fetch("/api/messages?conversations=1", { cache: "no-store" });
       const payload = await response.json();
-      if (!response.ok) throw new Error(payload?.message ?? "تعذّر تحميل المحادثات.");
+      if (!response.ok) {
+        if ([401,403].includes(response.status)) { setStaff([]); setPatients([]); setBroadcast(null); setMessages([]); setActive(null); }
+        throw new Error(payload?.message ?? "تعذّر تحميل المحادثات.");
+      }
       setStaff(payload.staff ?? []);
       setPatients(payload.patients ?? []);
       setBroadcast(payload.broadcast ?? null);
@@ -129,7 +139,7 @@ export default function MessagesPage() {
     } finally {
       setReady(true);
     }
-  }, []);
+  }, [rights.view]);
 
   const chatQuery = useCallback((target: Active): string => {
     if (target.kind === "user") return `withUser=${target.id}`;
@@ -157,7 +167,7 @@ export default function MessagesPage() {
   useEffect(() => {
     void loadConversations();
     const patientParam = Number(searchParams.get("patient"));
-    if (Number.isInteger(patientParam) && patientParam > 0) {
+    if (rights.clinical && Number.isInteger(patientParam) && patientParam > 0) {
       setTab("patients");
       setActive({
         kind: "patient",
@@ -166,17 +176,17 @@ export default function MessagesPage() {
         subtitle: `ملف رقم ${patientParam}`,
       });
     }
-  }, [loadConversations, searchParams]);
+  }, [loadConversations, searchParams, rights.clinical]);
 
   useEffect(() => {
-    if (active) void loadChat(active);
-  }, [active, loadChat]);
+    if (active && rights.view && (active.kind === "user" || rights.clinical)) void loadChat(active);
+  }, [active, loadChat, rights.view, rights.clinical]);
 
   // استطلاع التحديث ما دامت الشاشة ظاهرة — ونغمة عند كل وارد جديد من غيري،
   // ونغمة الاستغاثة إن كان الوارد العاجلة عاجلة رسالة مريض.
   useEffect(() => {
     const tick = () => {
-      if (document.visibilityState !== "visible") return;
+      if (!rights.view || document.visibilityState !== "visible") return;
       const target = activeRef.current;
       if (target) {
         void fetch(`/api/messages?${chatQuery(target)}`, { cache: "no-store" })
@@ -340,6 +350,8 @@ export default function MessagesPage() {
     return groups;
   }, [messages]);
 
+  if (!rights.view && !rights.external) return <p role="status">لا تملك صلاحية عرض الرسائل.</p>;
+
   return (
     <div className="mx-auto max-w-6xl p-4 sm:p-6">
       <PageHeader
@@ -348,17 +360,17 @@ export default function MessagesPage() {
       />
 
       <div className="mb-4 grid max-w-md grid-cols-2 gap-1 rounded-xl bg-slate-100 p-1" role="tablist" aria-label="نوع الرسائل">
-        <button type="button" role="tab" aria-selected={mode === "internal"} onClick={() => setMode("internal")}
+        <button hidden={!rights.view} type="button" role="tab" aria-selected={mode === "internal"} onClick={() => setMode("internal")}
           className={`rounded-lg py-1.5 text-xs font-black ${mode === "internal" ? "bg-white text-navy-900 shadow-xs" : "text-slate-500"}`}>
           الداخلية والبوابة
         </button>
-        <button type="button" role="tab" aria-selected={mode === "external"} onClick={() => setMode("external")}
+        <button hidden={!rights.external} type="button" role="tab" aria-selected={mode === "external"} onClick={() => setMode("external")}
           className={`rounded-lg py-1.5 text-xs font-black ${mode === "external" ? "bg-white text-navy-900 shadow-xs" : "text-slate-500"}`}>
           واتساب · رسائل نصية · بريد
         </button>
       </div>
 
-      {mode === "external" ? <ExternalMessages /> : null}
+      {mode === "external" ? <ExternalMessages canSend={rights.externalSend} desk={session?.role === "admin" || session?.role === "reception"} /> : null}
 
       {mode === "internal" && error && (
         <p className="mb-4 rounded-xl border border-danger-200 bg-danger-50 p-3 text-sm font-bold text-danger-800" role="alert">
@@ -387,7 +399,7 @@ export default function MessagesPage() {
               </button>
               <button
                 type="button"
-                onClick={() => setTab("patients")}
+                hidden={!rights.clinical} onClick={() => setTab("patients")}
                 className={`relative rounded-lg py-1.5 text-xs font-black transition-colors ${
                   tab === "patients" ? "bg-white text-navy-900 shadow-xs" : "text-slate-500"
                 }`}
@@ -537,9 +549,9 @@ export default function MessagesPage() {
                           <MessageBubble
                             message={message}
                             mine={mine}
-                            onReply={startReply}
-                            onEdit={(target) => setEditing({ id: target.id, body: target.body ?? "" })}
-                            onDelete={deleteMessage}
+                            onReply={rights.send ? startReply : undefined}
+                            onEdit={rights.edit ? (target) => setEditing({ id: target.id, body: target.body ?? "" }) : undefined}
+                            onDelete={rights.remove ? deleteMessage : undefined}
                           />
                         </div>
                       );
@@ -550,7 +562,7 @@ export default function MessagesPage() {
               </div>
 
               <footer className="border-t border-slate-200 bg-white p-3">
-                <ChatComposer
+                {rights.send && <ChatComposer
                   onSendText={(body, options) => sendMessage({
                     body, kind: "text",
                     replyToId: options?.replyToId ?? null,
@@ -576,7 +588,7 @@ export default function MessagesPage() {
                   editing={editing}
                   onSaveEdit={saveEdit}
                   onCancelEdit={() => setEditing(null)}
-                />
+                />}
               </footer>
             </>
           ) : (

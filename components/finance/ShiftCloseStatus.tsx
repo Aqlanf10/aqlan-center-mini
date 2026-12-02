@@ -2,7 +2,7 @@
 
 import { useSession } from "@/components/SessionProvider";
 import { CURRENCIES, formatMoney, type Currency } from "@/lib/money";
-import { canPrintShiftReport } from "@/lib/shift-print-permissions";
+import { canPrintStaffShift } from "@/lib/staff-shift-policy";
 
 /**
  * (P1-3) حالة إقفال الوردية كما هي — لا «مقفل ومطابق» لكل وردية مقفلة.
@@ -62,7 +62,7 @@ export function ShiftCloseStatus({ shift, compact = false }: { shift: ShiftClose
       {!compact && off.length > 0 && shift.differenceReason ? (
         <span className="text-[10px] text-slate-500">السبب: {shift.differenceReason}</span>
       ) : null}
-      {canPrintShiftReport(session?.role) ? (
+      {canPrintStaffShift(session) ? (
         <a
           href={`/print/shift/${shift.id}`}
           target="_blank"

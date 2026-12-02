@@ -1,11 +1,12 @@
+import {FinanceLeafDenied,financeLeafDenied,withFinanceLeaf} from "@/lib/finance-leaf-authority";
 import { JournalReadIntegrityError, JOURNAL_REVIEW_RESPONSE } from "@/lib/journal-read-integrity";
+import {staffActionVisible} from "@/lib/staff-access-types";
 import { NextResponse } from "next/server";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
 import { CLINIC_TIME_ZONE, fxReport, postRevaluation } from "@/lib/db";
 import { FinancialCurrencyIntegrityError, isCurrency } from "@/lib/money";
 import { clinicDateString } from "@/lib/schedule";
-import { canViewFinancialReports, isAdmin } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
@@ -15,9 +16,6 @@ const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 const denied = () =>
   NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
 
-/** إعادة التقييم تُغيّر ربح الفترة — للمدير وحده. */
-const forbidden = () =>
-  NextResponse.json({ message: "إعادة تقييم العملات للمدير وحده." }, { status: 403 });
 
 function asOfFrom(request: Request): string {
   const today = clinicDateString(new Date(), CLINIC_TIME_ZONE);
@@ -28,11 +26,12 @@ function asOfFrom(request: Request): string {
 export async function GET(request: Request) {
   const session = await requireSession();
   if (!session) return denied();
-  if (!canViewFinancialReports(session.role)) return forbidden();
+  if (!staffActionVisible(session, "finance.reconciliation.view", session.role === "admin" || session.role === "accountant" && session.financeAccess?.viewReconciliation !== false)) return financeLeafDenied();
 
   try {
-    return NextResponse.json(await fxReport(asOfFrom(request)));
+    return NextResponse.json(await withFinanceLeaf(session,["finance.reconciliation.view"],false,client=>fxReport(asOfFrom(request),client)));
   } catch (error) {
+    if(error instanceof FinanceLeafDenied)return financeLeafDenied();
     if (error instanceof JournalReadIntegrityError) return NextResponse.json(JOURNAL_REVIEW_RESPONSE, { status: 409 });
     if (error instanceof FinancialCurrencyIntegrityError) {
       return NextResponse.json(
@@ -47,14 +46,17 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   const session = await requireSession();
   if (!session) return denied();
-  if (!isAdmin(session.role)) return forbidden();
+  if(!staffActionVisible(session,"finance.fx.manage",session.role==="admin"))return financeLeafDenied();
+
 
   let body: unknown;
-  try { body = await readJsonBody(request, JSON_BODY_LIMIT_BYTES); } catch (error) { const bounded = bodyErrorResponse(error); if (bounded) return bounded;
+  try { body = await readJsonBody(request, JSON_BODY_LIMIT_BYTES); } catch (error) {
+    if(error instanceof FinanceLeafDenied)return financeLeafDenied(); const bounded = bodyErrorResponse(error); if (bounded) return bounded;
     return NextResponse.json({ message: "طلب غير صالح." }, { status: 400 });
   }
   const source = (body ?? {}) as Record<string, unknown>;
-  if (!isCurrency(source.currency)) {
+  const currency = source.currency;
+  if (!isCurrency(currency)) {
     return NextResponse.json({ message: "اختر العملة." }, { status: 400 });
   }
 
@@ -63,9 +65,9 @@ export async function POST(request: Request) {
     ? source.asOf : today;
 
   try {
-    const { reason } = await postRevaluation({
-      currency: source.currency, asOf, createdBy: session.username,
-    });
+    const { reason } = await withFinanceLeaf(session,["finance.fx.manage"],false,client=>postRevaluation({
+      currency, asOf, createdBy: session.username,
+    },client));
     if (reason === "locked") {
       return NextResponse.json(
         { message: "الفترة مقفلة. لا يُرحَّل فيها قيد." }, { status: 409 },
@@ -80,7 +82,8 @@ export async function POST(request: Request) {
       },
       { status: 409 },
     );
-  } catch {
+  } catch(error) {
+    if(error instanceof FinanceLeafDenied)return financeLeafDenied();
     return NextResponse.json({ message: "تعذّر معالجة طلب إعادة التقييم." }, { status: 500 });
   }
 }

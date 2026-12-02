@@ -1,10 +1,12 @@
+import { HrTaskAuthorityError } from "@/lib/hr";
+import { taskAccess } from "@/lib/staff-access-tasks";
 import { CLINIC_TIME_ZONE } from "@/lib/db";
 import { parseTaskDeadline } from "@/lib/hr-task-time";
 import { NextResponse } from "next/server";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
 import {
-  canUseTasks, createTask, isTaskPriority, listTasks, type TaskListFilters, type HrTaskWriteAuthorizer,
+  createTask, isTaskPriority, listTasks, type TaskListFilters, type HrTaskWriteAuthorizer,
 } from "@/lib/hr";
 import { requireSession } from "@/lib/session";
 
@@ -17,7 +19,7 @@ const denied = () =>
 export async function GET(request: Request) {
   const session = await requireSession();
   if (!session) return denied();
-  if (!canUseTasks(session.role)) {
+  if (!taskAccess(session).view) {
     return NextResponse.json({ message: "المهام خارج صلاحيات دورك." }, { status: 403 });
   }
   const url = new URL(request.url);
@@ -39,7 +41,8 @@ export async function GET(request: Request) {
   };
   try {
     return NextResponse.json({...await listTasks(session, filters), timeZone: CLINIC_TIME_ZONE});
-  } catch {
+  } catch (error) {
+    if (error instanceof HrTaskAuthorityError) return NextResponse.json({ message: error.message }, { status: error.status });
     return NextResponse.json({ message: "تعذّر تحميل المهام." }, { status: 500 });
   }
 }
@@ -48,7 +51,7 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   const session = await requireSession();
   if (!session) return denied();
-  if (!canUseTasks(session.role)) {
+  if (!taskAccess(session).create) {
     return NextResponse.json({ message: "المهام خارج صلاحيات دورك." }, { status: 403 });
   }
 
@@ -107,7 +110,7 @@ export async function POST(request: Request) {
     const authorize: HrTaskWriteAuthorizer = Object.assign(async (client: Parameters<HrTaskWriteAuthorizer>[0]) => {
       const live = await requireSession(client);
       return !!live && live.userId === session.userId && live.username === session.username
-        && live.role === session.role && canUseTasks(live.role);
+        && live.role === session.role && taskAccess(live).create;
     }, { isCurrent: () => session.expiresAt >= Date.now() });
     const result = await createTask({ title, description, isPrivate, priority: priorityInput, dueAt, plannedFor, assigneeStaffId, clientRequestId }, session, authorize);
     if (!result.ok) return NextResponse.json({ message: result.error,

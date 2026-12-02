@@ -1,5 +1,8 @@
 "use client";
 
+import { useSession } from "@/components/SessionProvider";
+import { hrReportRights } from "@/lib/staff-access-operations";
+
 import { useHrReadEpoch } from "./useHrReadEpoch";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { formatAmount, CURRENCY_SHORT, type Currency } from "@/lib/money";
@@ -38,6 +41,7 @@ interface HrReportData {
 }
 
 export function HrReportsPanel() {
+  const rights = hrReportRights(useSession());
   const readEpoch = useHrReadEpoch(), sequence = useRef(0);
   const [report, setReport] = useState<HrReportData | null>(null);
   const [loading, setLoading] = useState(true);
@@ -88,11 +92,11 @@ export function HrReportsPanel() {
           <div className="text-xs text-emerald-700">{report.staffSummary.activeStaff} نشط على رأس العمل</div>
         </div>
 
-        <div className="rounded-2xl border border-amber-100 bg-amber-50/50 p-4 shadow-sm">
+        {rights.contracts && <div className="rounded-2xl border border-amber-100 bg-amber-50/50 p-4 shadow-sm">
           <div className="text-xs font-semibold text-amber-800">عقود تنتهي قريباً (30 يوماً)</div>
-          <div className="mt-1 text-2xl font-bold text-amber-900">{report.expiringContracts.length}</div>
+          <div className="mt-1 text-2xl font-bold text-amber-900">{(report.expiringContracts?.length ?? 0)}</div>
           <div className="text-xs text-amber-700">تتطلب تجديداً أو إجراءً</div>
-        </div>
+        </div>}
 
         <div className="rounded-2xl border border-navy-100 bg-white p-4 shadow-sm">
           <div className="text-xs font-semibold text-navy-500">استثناءات الدوام اليوم</div>
@@ -113,15 +117,15 @@ export function HrReportsPanel() {
       </div>
 
       {/* 2. Expiring Contracts Table */}
-      <div className="rounded-2xl border border-navy-100 bg-white p-4 shadow-sm">
+      {rights.contracts && <div className="rounded-2xl border border-navy-100 bg-white p-4 shadow-sm">
         <div className="mb-3 flex items-center justify-between">
           <h3 className="font-bold text-navy-900">العقود التي تنتهي خلال 30 يوماً</h3>
           <span className="rounded-lg bg-amber-100 px-2 py-0.5 text-xs font-bold text-amber-800">
-            {report.expiringContracts.length} عقد
+            {(report.expiringContracts?.length ?? 0)} عقد
           </span>
         </div>
 
-        {report.expiringContracts.length === 0 ? (
+        {(report.expiringContracts?.length ?? 0) === 0 ? (
           <div className="p-4 text-center text-xs text-navy-400">لا توجد عقود تقترب من الانتهاء حالياً.</div>
         ) : (
           <div className="overflow-x-auto">
@@ -136,21 +140,21 @@ export function HrReportsPanel() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-navy-100">
-                {report.expiringContracts.map((c) => (
+                {(report.expiringContracts ?? []).map((c) => (
                   <tr key={c.id}>
                     <td className="px-3 py-2 font-medium text-navy-900">{c.staffName}</td>
                     <td className="px-3 py-2 font-mono text-navy-700">{c.contractNumber}</td>
                     <td className="px-3 py-2 text-navy-600">{c.endDate}</td>
                     <td className="px-3 py-2 font-bold text-amber-700">{c.daysRemaining} يوم</td>
                     <td className="px-3 py-2 text-center">
-                      <a
+                      {rights.printContracts && <a
                         href={`/print/hr/contracts/${c.id}`}
                         target="_blank"
                         rel="noreferrer"
                         className="rounded-lg border border-navy-200 px-2 py-1 text-navy-700 hover:bg-navy-50"
                       >
                         معاينة
-                      </a>
+                      </a>}
                     </td>
                   </tr>
                 ))}
@@ -158,13 +162,13 @@ export function HrReportsPanel() {
             </table>
           </div>
         )}
-      </div>
+      </div>}
 
       {/* 3. Multi-Currency Payroll Liabilities Report */}
-      <div className="rounded-2xl border border-navy-100 bg-white p-4 shadow-sm">
+      {rights.payroll && <div className="rounded-2xl border border-navy-100 bg-white p-4 shadow-sm">
         <h3 className="mb-3 font-bold text-navy-900">ملخص الرواتب والذمم الدائنة (مفصول حسب العملة)</h3>
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-          {report.payrollSummaryByCurrency.map((p) => {
+          {(report.payrollSummaryByCurrency ?? []).map((p) => {
             const curr = p.currency as Currency;
             return (
               <div key={p.currency} className="rounded-xl border border-navy-100 bg-navy-50/40 p-4">
@@ -192,7 +196,7 @@ export function HrReportsPanel() {
             );
           })}
         </div>
-      </div>
+      </div>}
     </section>
   );
 }

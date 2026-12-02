@@ -551,6 +551,7 @@ function PatientWorkspace({
 
             {activeTab === "exam" && perms.canSection("exam") && (
               <ExamTab
+                showToothChart={perms.canField("toothChart")}
                 patient={orthoCoreDraft}
                 lang={lang}
                 role={orthoRole}

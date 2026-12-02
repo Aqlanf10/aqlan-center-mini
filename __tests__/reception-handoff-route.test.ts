@@ -4,7 +4,8 @@ const state = vi.hoisted(() => ({ session: { username: "reception", role: "recep
   list: vi.fn(), today: vi.fn() }));
 vi.mock("../lib/session", () => ({ requireSession: async () => state.session }));
 vi.mock("../lib/reception-handoff-db", () => ({ listReceptionHandoffs: state.list }));
-vi.mock("../lib/db", () => ({ listTodayVisits: state.today, ActiveVisitExists: class extends Error {}, addVisit: vi.fn(), recordAudit: vi.fn(), startVisitFromPlannedVisit: vi.fn() }));
+vi.mock("../lib/staff-visit-access", () => ({ readStaffVisitQueue: state.today }));
+vi.mock("../lib/db", () => ({ ActiveVisitExists: class extends Error {}, addVisit: vi.fn(), recordAudit: vi.fn(), startVisitFromPlannedVisit: vi.fn() }));
 const { GET } = await import("../app/api/visits/route");
 const get = (search = "?view=reception-handoff") => GET(new Request(`http://localhost/api/visits${search}`));
 beforeEach(() => {

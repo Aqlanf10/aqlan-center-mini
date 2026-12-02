@@ -1,6 +1,9 @@
 "use client";
+import { useInventoryIssueRequest } from "@/lib/inventory-issue-request";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { staffActionVisible } from "@/lib/staff-access-types";
+import { clinicOperationsRole } from "@/lib/staff-access-ops";
 import { useSession } from "@/components/SessionProvider";
 import { CLINIC_BASE_CURRENCY, formatMoney, type Currency } from "@/lib/money";
 import { PageHeader } from "@/components/PageHeader";
@@ -17,6 +20,10 @@ import {
   type MovementKind,
   type StockStatus,
 } from "@/lib/inventory";
+import { BranchStockTransfer } from "./BranchStockTransfer";
+import { StoreIssueSource } from "./StoreIssueSource";
+import { StoreLotControl } from "./StoreLotControl";
+import { InventoryItemOperations } from "./InventoryItemOperations";
 import { useDurablePurchaseAttempt } from "./useDurablePurchaseAttempt";
 import { purchaseDocument, PURCHASE_UNCERTAIN } from "@/lib/inventory-purchase-command";
 import { friendlyDateLong } from "@/lib/reminders";
@@ -92,6 +99,9 @@ function InventoryOverviewContent({ integrationEnabled }: { integrationEnabled: 
   const isAdmin = session?.role === "admin";
   const canBill = session?.role === "admin" || session?.role === "reception";
 
+  const canCreate = staffActionVisible(session, "inventory.items.create", canBill);
+  const prices = staffActionVisible(session, "inventory.costs.view", isAdmin);
+  const canReadMovements = clinicOperationsRole(session?.role);
   const [suppliersError, setSuppliersError] = useState(false);
   useEffect(() => {
     if (!canBill) return;
@@ -120,6 +130,8 @@ function InventoryOverviewContent({ integrationEnabled }: { integrationEnabled: 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [chosenSource,setChosenSource]=useState<{itemId:number;id:string}|null>(null);
+  const issue=useInventoryIssueRequest();
   const movementInFlight = useRef(false);
   const [message, setMessage] = useState<string | null>(null);
 
@@ -213,7 +225,8 @@ function InventoryOverviewContent({ integrationEnabled }: { integrationEnabled: 
     void load();
   }, [load]);
 
-  const openDetail = useCallback(async (id: number) => {
+  const openDetail = useCallback(async (id: number, refresh = false) => {
+    if (!refresh) {
     setDetail(null);
     setKind("out");
     setQty("");
@@ -222,6 +235,7 @@ function InventoryOverviewContent({ integrationEnabled }: { integrationEnabled: 
     setUnitCost("");
     setSupplierId("");
     setSupplierDue("");
+    }
     try {
       const response = await fetch(`/api/inventory/${id}`, { cache: "no-store" });
       const payload = await response.json();
@@ -234,7 +248,7 @@ function InventoryOverviewContent({ integrationEnabled }: { integrationEnabled: 
 
   const addItem = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (busy || !name.trim()) return;
+    if (!canCreate || busy || !name.trim()) return;
     setBusy(true);
     setMessage(null);
     try {
@@ -254,7 +268,7 @@ function InventoryOverviewContent({ integrationEnabled }: { integrationEnabled: 
       /* إضافة حركة افتتاحية إذا تم تحديد كمية أولية — (INV-AUDIT) ونتيجتها تُقرأ: رصيدٌ
          افتتاحي لم يُسجَّل لا يُعلن «تم بنجاح» فيُكتشف يوم الصرف. */
       let openingFailed: string | null = null;
-      if (initialQty && Number(initialQty) > 0 && payload?.id) {
+      if (canBill && initialQty && Number(initialQty) > 0 && payload?.id) {
         const opening = await fetch(`/api/inventory/${payload.id}/movements`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -340,10 +354,11 @@ function InventoryOverviewContent({ integrationEnabled }: { integrationEnabled: 
     setBusy(true); setMessage(null);
     try {
       const response = await fetch(`/api/inventory/${detail.item.id}/movements`, {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(document),
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({...document,...(kind==="out"?{issueId:issue.forInput([detail.item.id,document,chosenSource]),locationId:chosenSource?.itemId===detail.item.id?chosenSource.id:null}:{})}),
       });
       const payload = await response.json();
       if (!response.ok) throw new Error(payload?.message ?? "تعذّر تسجيل الحركة.");
+      issue.complete();
       setQty(""); setExpiry(""); setUnitCost(""); setReason(""); setSupplierId(""); setSupplierDue("");
       setMessage("تم تسجيل حركة المخزون بنجاح.");
       await Promise.all([load(), openDetail(detail.item.id)]);
@@ -382,14 +397,15 @@ function InventoryOverviewContent({ integrationEnabled }: { integrationEnabled: 
       <PageHeader
         title="إدارة المخزون والمستهلكات السنية"
         subtitle="تتبع دقيق للمواد، حركة الوارد والصرف، وتنبيهات الصلاحية وحد الطلب التلقائية"
-        links={[{ href: "/inventory", label: "المخزون", current: true }, ...(integrationEnabled ? [{ href: "/inventory/procurement", label: "طلبات شراء المواد" }, ...(["admin", "doctor"].includes(session?.role ?? "") ? [{ href: "/inventory/custody", label: "عهد المواد للأطباء" }] : [])] : []), ...(isAdmin ? [{ href: "/inventory/review", label: "التقييم والطباعة · English" }] : [])]}
+        links={[{ href: "/inventory", label: "المخزون", current: true }, ...(integrationEnabled && staffActionVisible(session, "inventory.requests.view", canReadMovements) ? [{ href: "/inventory/procurement", label: "طلبات شراء المواد" }] : []),
+          ...(integrationEnabled && staffActionVisible(session, "inventory.custody.view", ["admin", "doctor"].includes(session?.role ?? "")) ? [{ href: "/inventory/custody", label: "عهد المواد للأطباء" }] : []), ...(prices ? [{ href: "/inventory/review", label: "التقييم والطباعة · English" }] : [])]}
       >
-        <button
+        {canCreate && <button
           onClick={() => setShowAdd((v) => !v)}
           className="rounded-xl bg-navy-800 px-4 py-2 text-xs font-bold text-white shadow-xs transition-opacity hover:opacity-90"
         >
           {showAdd ? "✕ إغلاق النموذج" : "+ إضافة مادة جديدة للمخزن"}
-        </button>
+        </button>}
       </PageHeader>
 
       {message ? (
@@ -408,7 +424,7 @@ function InventoryOverviewContent({ integrationEnabled }: { integrationEnabled: 
         * مشتقّة بالمتوسّط المرجّح من أثمان الشراء. وتُفتح بزرٍّ لا تُحمَّل دائمًا:
         * رقمٌ ماليّ لا يحتاجه من يفتح الشاشة ليرى رصيدًا وتكفيه الأرصدة.
         */}
-      {isAdmin ? (
+      {prices ? (
         <div className="mb-5 rounded-2xl border-2 border-emerald-600/30 bg-emerald-50/50 p-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
@@ -462,6 +478,8 @@ function InventoryOverviewContent({ integrationEnabled }: { integrationEnabled: 
         </div>
       ) : null}
 
+      <InventoryItemOperations items={items} reload={load} />
+
       {/* مؤشر صحة وكفاءة المخزون السني */}
       <div className="mb-5 rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
@@ -514,7 +532,7 @@ function InventoryOverviewContent({ integrationEnabled }: { integrationEnabled: 
       </div>
 
       {/* نموذج إضافة بند جديد */}
-      {showAdd ? (
+      {showAdd && canCreate ? (
         <form onSubmit={addItem} className="mb-5 rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-sm font-extrabold text-navy-900">+ إضافة مادة / مستهلك جديد للمخزن</h3>
@@ -587,7 +605,7 @@ function InventoryOverviewContent({ integrationEnabled }: { integrationEnabled: 
                 placeholder="3"
               />
             </label>
-            <label className="text-xs">
+            {canBill && <><label className="text-xs">
               <span className="mb-1 block font-bold text-slate-700">الكمية الافتتاحية الحالية</span>
               <input
                 value={initialQty}
@@ -605,7 +623,7 @@ function InventoryOverviewContent({ integrationEnabled }: { integrationEnabled: 
                 onChange={(e) => setInitialExpiry(e.target.value)}
                 className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs outline-none focus:border-navy-800"
               />
-            </label>
+            </label></>}
           </div>
           <div className="mt-3 flex justify-end gap-2">
             <button
@@ -756,7 +774,7 @@ function InventoryOverviewContent({ integrationEnabled }: { integrationEnabled: 
                   <th className="px-4 py-3">حد الطلب</th>
                   <th className="px-4 py-3">الحالة</th>
                   <th className="px-4 py-3">أقرب صلاحية</th>
-                  <th className="px-4 py-3 text-center">إجراء</th>
+                  {canReadMovements && <th className="px-4 py-3 text-center">إجراء</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -769,7 +787,7 @@ function InventoryOverviewContent({ integrationEnabled }: { integrationEnabled: 
                   return (
                     <tr
                       key={item.id}
-                      onClick={() => void openDetail(item.id)}
+                      onClick={canReadMovements ? () => void openDetail(item.id) : undefined}
                       className={`cursor-pointer transition-colors hover:bg-slate-50/80 ${
                         isSelected ? "bg-navy-50/60" : item.isActive ? "" : "opacity-50"
                       }`}
@@ -800,14 +818,14 @@ function InventoryOverviewContent({ integrationEnabled }: { integrationEnabled: 
                       >
                         {expiry ?? "—"}
                       </td>
-                      <td className="px-4 py-3 text-center">
+                      {canReadMovements && <td className="px-4 py-3 text-center">
                         <button
                           type="button"
                           className="rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-bold text-navy-800 hover:bg-white shadow-2xs"
                         >
                           سجل الحركات
                         </button>
-                      </td>
+                      </td>}
                     </tr>
                   );
                 })}
@@ -818,7 +836,7 @@ function InventoryOverviewContent({ integrationEnabled }: { integrationEnabled: 
       </section>
 
       {/* لوحة تفاصيل البند المفتوح وتسجيل الحركات */}
-      {detail ? (
+      {detail && canReadMovements ? (
         <section className="mt-5 rounded-2xl border border-navy-800 bg-white p-5 shadow-lg">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
             <div>
@@ -890,6 +908,7 @@ function InventoryOverviewContent({ integrationEnabled }: { integrationEnabled: 
                   />
                 </label>
 
+                {integrationEnabled && movementKind==="out" && <StoreIssueSource itemId={detail.item.id} value={chosenSource?.itemId===detail.item.id?chosenSource.id:""} onSelect={id=>setChosenSource({itemId:detail.item.id,id})}/>}
                 {movementKind === "in" ? (
                   <>
                   <label className="text-xs">
@@ -989,6 +1008,9 @@ function InventoryOverviewContent({ integrationEnabled }: { integrationEnabled: 
               </button>
               </fieldset>
             </form>
+
+            {integrationEnabled && <BranchStockTransfer key={"branch-"+detail.item.id} itemId={detail.item.id} onChange={()=>{void load();void openDetail(detail.item.id,true);}} />}
+            {integrationEnabled && <StoreLotControl key={detail.item.id} itemId={detail.item.id} onMovement={()=>{void load();void openDetail(detail.item.id,true);}} />}
 
             {/* سجل الحركات والدفعات */}
             <div className="space-y-3">

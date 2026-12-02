@@ -26,6 +26,8 @@ import { readCurrentStaffPay } from "./hr-current-pay";
 import { canAccessPatient } from "./patient-access";
 import type { SessionPayload } from "./auth";
 import { revalidateSessionInTransaction } from "./session";
+import { readStaffActionOverrides } from "./staff-access-store";
+import { taskAccess } from "./staff-access-tasks";
 import type { AuditAction } from "./audit";
 import {
   canAssignTasks, canManageTask, canSeeTask, canUseTasks, canWorkOnTask,
@@ -94,10 +96,15 @@ export async function listStaff(options: {
   department?: HrDepartment | null;
   status?: HrWorkStatus | null;
   search?: string | null;
+  employeeUserId?: number;
   includePayTerms: boolean;
 }): Promise<HrStaffView[]> {
   const conditions: string[] = [];
   const params: unknown[] = [];
+  if (options.employeeUserId !== undefined) {
+    params.push(options.employeeUserId);
+    conditions.push(`user_id = $${params.length}`);
+  }
   if (options.department) {
     params.push(options.department);
     conditions.push(`department = $${params.length}`);
@@ -567,8 +574,24 @@ export interface TaskListResult {
  * للإدارة المخولة كلها ولصاحبها وللمسؤول. الشرط يُبنى في WHERE على الخادم —
  * أي معرّفٍ يُمرَّر من العميل لا يوسّع الرؤية أبدًا.
  */
-export async function listTasks(session: SessionPayload, filters: TaskListFilters): Promise<TaskListResult> {
-  const viewerStaffId = await staffIdForUser(session.userId);
+export async function listTasks(session: SessionPayload, filters: TaskListFilters, purpose: "view" | "print" = "view"): Promise<TaskListResult> {
+  return withIsolation(getPool(), "REPEATABLE READ", async client => {
+    const current = await taskReader(session, client);
+    if (!taskAccess(current)[purpose]) throw new HrTaskAuthorityError(403);
+    return listTasksOn(client, current, filters);
+  });
+}
+
+async function taskReader(session: SessionPayload, client: DbClient) {
+  const overrides = await readStaffActionOverrides(session, client, "snapshot");
+  if (!overrides) throw new HrTaskAuthorityError(401);
+  const current = { ...session, staffAccessOverrides: overrides };
+  if (!taskAccess(current).view) throw new HrTaskAuthorityError(403);
+  return current;
+}
+
+async function listTasksOn(client: DbClient, session: SessionPayload, filters: TaskListFilters): Promise<TaskListResult> {
+  const viewerStaffId = await staffIdForUser(session.userId, client);
   const oversight = canAssignTasks(session.role);
   const params: unknown[] = [session.userId];
 
@@ -616,12 +639,12 @@ export async function listTasks(session: SessionPayload, filters: TaskListFilter
   }
 
   const where = `WHERE ${conditions.join(" AND ")}`;
-  const rows = await getPool().query(
+  const rows = await client.query(
     `SELECT t.* FROM hr_tasks t ${where} ORDER BY t.updated_at DESC LIMIT 300`,
     params,
   );
   // العدادات بنفس شرط الرؤية نفسه: ما لا يظهر في القائمة لا يُحصى.
-  const countResult = await getPool().query(
+  const countResult = await client.query(
     `SELECT t.status, COUNT(*)::int AS n,
        COUNT(*) FILTER (WHERE t.due_at IS NOT NULL AND t.due_at < NOW()
          AND t.status IN ('planned','in_progress','blocked'))::int AS overdue
@@ -647,19 +670,24 @@ export async function listTasks(session: SessionPayload, filters: TaskListFilter
  * قراءة مهمةٍ بمعرّفها: غير المرئي يُجاب بـ404 لا 403 — لا إفشاء بوجود ملفٍ
  * خاص عبر الفرق بين الرفضين. الروابط تُصفّى بصلاحية القارئ نفسها.
  */
-export async function getTaskForSession(
+export async function getTaskForSession(session: SessionPayload, taskId: number, client?: DbClient) {
+  const read = async (runner: DbClient) => getTaskOn(await taskReader(session, runner), taskId, runner);
+  return client ? read(client) : withIsolation(getPool(), "REPEATABLE READ", read);
+}
+
+async function getTaskOn(
   session: SessionPayload,
   taskId: number,
-  client?: QueryRunner,
+  runner: DbClient,
 ): Promise<{
   task: HrTaskView;
   checklist: { id: number; label: string; done: boolean; doneBy: string | null; doneAt: string | null }[];
   comments: { id: number; authorUserId: number; authorDisplayName: string; body: string; createdAt: string }[];
   events: { id: number; actorUserId: number; actorDisplayName: string; action: string; field: string | null; oldValue: string | null; newValue: string | null; createdAt: string }[];
-  links: { id: number; kind: TaskLinkKind; linkId: number; label: string; readable: boolean }[];
-  permissions: { canManage: boolean; canWork: boolean };
+  links: { id: number; kind: TaskLinkKind; linkId: number | null; label: string; readable: boolean }[];
+  permissions: { canManage: boolean; canWork: boolean; canCancel: boolean; canLink: boolean };
 } | null> {
-  const runner = client ?? getPool();
+  const access = taskAccess(session);
   const result = await runner.query(`SELECT * FROM hr_tasks WHERE id = $1`, [taskId]);
   if (!result.rowCount || result.rowCount === 0) return null;
   const row = taskRowMapper(result.rows[0]);
@@ -672,19 +700,21 @@ export async function getTaskForSession(
   const commentsResult = await runner.query(
     `SELECT id, author_user_id, author_display_name, body, created_at FROM hr_task_comments WHERE task_id = $1 ORDER BY id`, [taskId],
   );
+  const includeLinks = canUseTasks(session.role);
   const eventsResult = await runner.query(
     `SELECT id, actor_user_id, actor_display_name, action, field, old_value, new_value, link_id, created_at
-     FROM hr_task_events WHERE task_id = $1 ORDER BY id DESC LIMIT 200`, [taskId],
+     FROM hr_task_events WHERE task_id = $1 AND ($2::boolean OR action NOT IN ('link', 'unlink'))
+     ORDER BY id DESC LIMIT 200`, [taskId, includeLinks],
   );
-  const linksResult = await runner.query(
+  const linkRows = includeLinks ? (await runner.query(
     `SELECT id, link_kind, link_id, link_label FROM hr_task_links WHERE task_id = $1 ORDER BY id`, [taskId],
-  );
-  const links: { id: number; kind: TaskLinkKind; linkId: number; label: string; readable: boolean }[] = [];
-  for (const link of linksResult.rows) {
+  )).rows : [];
+  const links: { id: number; kind: TaskLinkKind; linkId: number | null; label: string; readable: boolean }[] = [];
+  for (const link of linkRows) {
     const kind = String(link.link_kind) as TaskLinkKind;
     const linkId = Number(link.link_id);
     const readable = await linkReadableForSession(session, kind, linkId, runner);
-    links.push({ id: Number(link.id), kind, linkId, label: readable ? String(link.link_label) : "", readable });
+    links.push({ id: Number(link.id), kind, linkId: readable ? linkId : null, label: readable ? String(link.link_label) : "", readable });
   }
 
   return {
@@ -738,8 +768,10 @@ export async function getTaskForSession(
     })),
     links,
     permissions: {
-      canManage: canManageTask(row, session),
-      canWork: canWorkOnTask(row, session, viewerStaffId),
+      canManage: access.manage && canManageTask(row, session),
+      canCancel: access.cancel && canWorkOnTask(row, session, viewerStaffId),
+      canLink: access.links && canManageTask(row, session),
+      canWork: access.work && canWorkOnTask(row, session, viewerStaffId),
     },
   };
 }
@@ -752,13 +784,17 @@ export async function linkReadableForSession(
   client?: QueryRunner,
 ): Promise<boolean> {
   const runner = client ?? getPool();
+  if (!canUseTasks(session.role)) return false;
   if (kind === "patient") {
     return canAccessPatient(session, linkId, undefined, client as DbClient | undefined);
   }
   if (kind === "lab_order") {
-    const exists = await runner.query(`SELECT 1 FROM lab_orders WHERE id = $1`, [linkId]);
-    return Boolean(exists.rowCount);
+    if (session.staffAccessOverrides?.["clinical.lab.view"] === false) return false;
+    const { rows: [order] } = await runner.query("SELECT patient_id FROM lab_orders WHERE id = $1", [linkId]);
+    return !!order?.patient_id && canAccessPatient(session, Number(order.patient_id), undefined, client as DbClient | undefined);
+
   }
+  if (session.staffAccessOverrides?.["inventory.references.view"] === false) return false;
   const exists = await runner.query(`SELECT 1 FROM inventory_items WHERE id = $1`, [linkId]);
   return Boolean(exists.rowCount);
 }
@@ -814,7 +850,7 @@ export type TaskMutationResult<T> = { ok: true; value: T } | { ok: false; error:
  * إعادة الإرسال بنفس clientRequestId تعيد المهمة الأصلية ولا تنشئ نسخة.
  */
 export type HrTaskWriteAuthorizer = ((client: DbClient) => Promise<boolean>) & { isCurrent: () => boolean };
-class HrTaskAuthorityError extends Error {
+export class HrTaskAuthorityError extends Error {
   constructor(public status: number) { super("تغيّرت صلاحية الجلسة؛ لم تُنفّذ العملية."); }
 }
 /** Existing task → current account → subordinate records. A revocation which
@@ -823,13 +859,17 @@ class HrTaskAuthorityError extends Error {
  * throws inside the transaction so domain rows and task events roll back. */
 async function withTaskMutationTransaction<T>(
   taskId: number, session: SessionPayload,
-  work: (client: DbClient, row: HrTaskRow | undefined) => Promise<T>,
+  permission: keyof ReturnType<typeof taskAccess>,
+  work: (client: DbClient, row: HrTaskRow | undefined, access: ReturnType<typeof taskAccess>, current: SessionPayload) => Promise<T>,
 ): Promise<T | { ok: false; error: string; status: number }> {
   try {
     return await withTransaction(getPool(), async client => {
       const current = await client.query('SELECT * FROM hr_tasks WHERE id=$1 FOR UPDATE', [taskId]);
-      if (!(await revalidateSessionInTransaction(session, client))) throw new HrTaskAuthorityError(401);
-      const result = await work(client, current.rows[0] ? taskRowMapper(current.rows[0]) : undefined);
+      const live = await revalidateSessionInTransaction(session, client);
+      if (!live) throw new HrTaskAuthorityError(401);
+      const access = taskAccess(live);
+      if (!access[permission]) throw new HrTaskAuthorityError(403);
+      const result = await work(client, current.rows[0] ? taskRowMapper(current.rows[0]) : undefined, access, live);
       if (session.expiresAt < Date.now()) throw new HrTaskAuthorityError(401);
       return result;
     });
@@ -873,6 +913,10 @@ export async function createTask(
       if (key !== null) await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`hr-task-create:${key}`]);
       const existing = key === null ? null : await client.query("SELECT * FROM hr_tasks WHERE client_request_id = $1 FOR UPDATE", [key]);
       if (authorize && !(await authorize(client))) throw new HrTaskAuthorityError(403);
+      const live = await revalidateSessionInTransaction(session, client);
+      if (!live) throw new HrTaskAuthorityError(401);
+      const access = taskAccess(live);
+      if (!access.create || (canonical.assigneeStaffId !== null && !access.assign)) throw new HrTaskAuthorityError(403);
       const assertCurrent = () => {
         if (session.expiresAt < Date.now() || (authorize && !authorize.isCurrent())) throw new HrTaskAuthorityError(401);
       };
@@ -985,7 +1029,6 @@ const TASK_STATUS_EVENT: Record<TaskStatus, string> = {
 export async function updateTask(
   taskId: number, patch: UpdateTaskPatch, session: SessionPayload,
 ): Promise<TaskMutationResult<HrTaskView>> {
-  if (!canUseTasks(session.role)) return { ok: false as const, error: "المهام خارج صلاحيات دورك.", status: 403 };
 
   const managementChangeRequested =
     patch.title !== undefined
@@ -998,7 +1041,7 @@ export async function updateTask(
 
   /* التدقيق بعد الالتزام — انظر updateStaff: سطر التدقيق لا يُكتب داخل معاملةٍ
      تحتفظ بقفل الصف، فلا جمود اتصالي تحت التحميل المتوازي. */
-  return withTaskMutationTransaction(taskId, session, async (client, row) => {
+  return withTaskMutationTransaction(taskId, session, "view", async (client, row, access) => {
     if (!row) return { ok: false as const, error: "المهمة غير موجودة أو غير مرئية لك.", status: 404 };
     const displayName = await sessionDisplayName(session, client);
     const viewerStaffId = await staffIdForUser(session.userId, client);
@@ -1007,13 +1050,18 @@ export async function updateTask(
     }
     // الحماية الحقلية في الخادم: canManageTask قرارٌ مستقل عن canSeeTask —
     // اختبار الدالة وحدها لا يحمي المسار؛ هذا الحارس هنا يحميه.
-    if (managementChangeRequested && !canManageTask(row, session)) {
+    if (patch.status !== undefined && (
+      (patch.status !== "cancelled" && !access.work) ||
+      ((patch.status === "cancelled" || row.status === "cancelled") && !access.cancel)
+    )) throw new HrTaskAuthorityError(403);
+    if (managementChangeRequested && (!access.manage || !canManageTask(row, session))) {
       return {
         ok: false as const,
         error: "تعديل عنوان المهمة أو وصفها أو أولويتها أو موعديها أو مسؤولها أو مشاركتها يتطلب صلاحية إدارة المهمة — المكلّف يغيّر الحالة ويعلّق ويعمل في القائمة.",
         status: 403,
       };
     }
+    if (patch.assigneeStaffId !== undefined && patch.assigneeStaffId !== row.assignee_staff_id && !access.assign) throw new HrTaskAuthorityError(403);
     if (patch.expectedUpdatedAt !== undefined) {
       const expected = new Date(patch.expectedUpdatedAt).getTime();
       if (!Number.isFinite(expected) || expected !== new Date(row.updated_at).getTime()) {
@@ -1126,8 +1174,7 @@ export async function updateTask(
 export async function addTaskComment(
   taskId: number, body: string, session: SessionPayload, clientRequestId?: string | null,
 ): Promise<TaskMutationResult<{ id: number; createdAt: string }>> {
-  if (!canUseTasks(session.role)) return { ok: false, error: "المهام خارج صلاحيات دورك.", status: 403 };
-  const inserted = await withTaskMutationTransaction(taskId, session, async (client, row) => {
+  const inserted = await withTaskMutationTransaction(taskId, session, "work", async (client, row) => {
     if (!row) return { ok: false as const, error: "المهمة غير موجودة أو غير مرئية لك.", status: 404 };
     const displayName = await sessionDisplayName(session, client);
     const viewerStaffId = await staffIdForUser(session.userId, client);
@@ -1185,8 +1232,7 @@ export type ChecklistOperation =
 export async function mutateTaskChecklist(
   taskId: number, operation: ChecklistOperation, session: SessionPayload,
 ): Promise<TaskMutationResult<{ ok: true }>> {
-  if (!canUseTasks(session.role)) return { ok: false, error: "المهام خارج صلاحيات دورك.", status: 403 };
-  const outcome = await withTaskMutationTransaction(taskId, session, async (client, row) => {
+  const outcome = await withTaskMutationTransaction(taskId, session, "work", async (client, row) => {
     if (!row) return { ok: false as const, error: "المهمة غير موجودة أو غير مرئية لك.", status: 404 };
     const displayName = await sessionDisplayName(session, client);
     const viewerStaffId = await staffIdForUser(session.userId, client);
@@ -1262,9 +1308,8 @@ export async function mutateTaskChecklist(
 export async function addTaskLink(
   taskId: number, kind: TaskLinkKind, linkId: number, session: SessionPayload,
 ): Promise<TaskMutationResult<{ label: string }>> {
-  if (!canUseTasks(session.role)) return { ok: false, error: "المهام خارج صلاحيات دورك.", status: 403 };
 
-  const outcome = await withTaskMutationTransaction(taskId, session, async (client, row) => {
+  const outcome = await withTaskMutationTransaction(taskId, session, "links", async (client, row, _access, current) => {
     if (!row) return { ok: false as const, error: "المهمة غير موجودة أو غير مرئية لك.", status: 404 };
     const displayName = await sessionDisplayName(session, client);
     const viewerStaffId = await staffIdForUser(session.userId, client);
@@ -1273,7 +1318,7 @@ export async function addTaskLink(
       return { ok: false as const, error: "المهمة غير موجودة أو غير مرئية لك.", status: 404 };
     }
     if (!canManageTask(row, session)) return { ok: false as const, error: "لا تدير هذه المهمة.", status: 403 };
-    if (!(await linkReadableForSession(session, kind, linkId, client))) {
+    if (!(await linkReadableForSession(current, kind, linkId, client))) {
       return { ok: false as const, error: "السجل المطلوب ربطه غير موجود أو خارج صلاحياتك — الربط لا يمنح وصولًا.", status: 404 };
     }
     const label = await describeLinkTarget(session, kind, linkId, client);
@@ -1300,8 +1345,7 @@ export async function addTaskLink(
 }
 
 export async function removeTaskLink(taskId: number, linkId: number, session: SessionPayload): Promise<TaskMutationResult<{ ok: true }>> {
-  if (!canUseTasks(session.role)) return { ok: false, error: "المهام خارج صلاحيات دورك.", status: 403 };
-  const outcome = await withTaskMutationTransaction(taskId, session, async (client, row) => {
+  const outcome = await withTaskMutationTransaction(taskId, session, "links", async (client, row, _access, current) => {
     if (!row) return { ok: false as const, error: "المهمة غير موجودة أو غير مرئية لك.", status: 404 };
     const displayName = await sessionDisplayName(session, client);
     const viewerStaffId = await staffIdForUser(session.userId, client);
@@ -1310,7 +1354,10 @@ export async function removeTaskLink(taskId: number, linkId: number, session: Se
     }
     if (!canManageTask(row, session)) return { ok: false as const, error: "لا تدير هذه المهمة.", status: 403 };
     const link = await client.query(`SELECT id, link_kind, link_id, link_label FROM hr_task_links WHERE id = $1 AND task_id = $2`, [linkId, taskId]);
-    if (!link.rowCount) return { ok: false as const, error: "الرابط غير موجود.", status: 404 };
+    const target = link.rows[0];
+    if (!target || !await linkReadableForSession(current, target.link_kind, Number(target.link_id), client)) {
+      return { ok: false as const, error: "الرابط غير موجود.", status: 404 };
+    }
     await client.query(`DELETE FROM hr_task_links WHERE id = $1`, [linkId]);
     await client.query(`UPDATE hr_tasks SET updated_at = NOW() WHERE id = $1`, [taskId]);
     await recordTaskEvent(client, {

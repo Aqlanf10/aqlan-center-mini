@@ -1,7 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { chromium, type Browser, type Page } from "playwright";
+import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
 import { Client } from "pg";
 import { authedGet, authedMutation, baseUrl, harness } from "./_server";
+import { staffAccessFixture } from "./_staff-access-server";
 import type { CommissionDetailLine } from "../../lib/commission";
 
 // Actual built app + isolated synthetic PG fixtures. No Production probes or writes.
@@ -14,64 +15,78 @@ beforeAll(async () => {
   h = await harness();
   expect(new URL(baseUrl).hostname).toBe("127.0.0.1");
   expect(new URL(h.seeded.dbUrl).pathname).toBe("/aqlan_sec_http");
+  // Boot the settings page before the synthetic doctor exists. Its cold-start
+  // commission migration creates history for every existing doctor.
+  expect((await authedGet("/settings/users", h.sessions.admin)).status).toBe(200);
   db = new Client({ connectionString: h.seeded.dbUrl, ssl: false }); await db.connect();
   browser = await chromium.launch({ headless: true, executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE || undefined });
 }, 240_000);
 afterAll(async () => { await browser?.close(); await db?.end(); });
 
-async function fixture(tag: string, rawConfig: Record<string, unknown> | ((serviceName: string) => Record<string, unknown>) | null = null) {
+async function fixture(tag: string, rawConfig: Record<string, unknown> | ((serviceName: string) => Record<string, unknown>) | null = null, authority?: {db: Client; context: BrowserContext}) {
+  const connection = authority?.db ?? db;
   const id = `${stamp}-${++sequence}`;
   const name = `طبيب سياسة اصطناعي ${tag} ${id}`;
   const serviceName = `عمل قديم اصطناعي ${id}`;
   const storedConfig = typeof rawConfig === "function" ? rawConfig(serviceName) : rawConfig;
-  const [{ id: partyId }] = (await db.query<{ id: number }>(`INSERT INTO parties (name, kind, commission_percent) VALUES ($1, 'doctor', 20) RETURNING id`, [name])).rows;
-  const [{ id: userId }] = (await db.query<{ id: number }>(`INSERT INTO users (username, display_name, password_hash, role, party_id, commission_config)
+  const [{ id: partyId }] = (await connection.query<{ id: number }>(`INSERT INTO parties (name, kind, commission_percent) VALUES ($1, 'doctor', 20) RETURNING id`, [name])).rows;
+  const [{ id: userId }] = (await connection.query<{ id: number }>(`INSERT INTO users (username, display_name, password_hash, role, party_id, commission_config)
     VALUES ($1, $2, 'unused-synthetic-hash', 'doctor', $3, $4) RETURNING id`, [`intent-${id}`, name, partyId, storedConfig === null ? null : JSON.stringify(storedConfig)])).rows;
-  const [{ id: patientId }] = (await db.query<{ id: number }>(`INSERT INTO patients (patient_number, full_name) VALUES ($1, $2) RETURNING id`, [`INTENT-${id}`, name])).rows;
+  const [{ id: patientId }] = (await connection.query<{ id: number }>(`INSERT INTO patients (patient_number, full_name) VALUES ($1, $2) RETURNING id`, [`INTENT-${id}`, name])).rows;
   // Closed fixture avoids the one-open-shift index and the shared cash workflow.
-  const [{ id: shiftId }] = (await db.query<{ id: number }>(`INSERT INTO cashier_shifts (opened_by, status, closed_by, closed_at) VALUES ('synthetic', 'closed', 'synthetic', NOW()) RETURNING id`)).rows;
-  const [{ id: serviceId }] = (await db.query<{ id: number }>(`INSERT INTO services (name, category) VALUES ($1, 'rct') RETURNING id`, [serviceName])).rows;
+  const [{ id: shiftId }] = (await connection.query<{ id: number }>(`INSERT INTO cashier_shifts (opened_by, status, closed_by, closed_at) VALUES ('synthetic', 'closed', 'synthetic', NOW()) RETURNING id`)).rows;
+  const [{ id: serviceId }] = (await connection.query<{ id: number }>(`INSERT INTO services (name, category) VALUES ($1, 'rct') RETURNING id`, [serviceName])).rows;
   const fact = async (suffix: string, at: string) => {
-    const [{ id: invoiceId }] = (await db.query<{ id: number }>(`INSERT INTO invoices (invoice_number, patient_id, total_minor, discount_minor, base_currency, created_by, created_at)
+    const [{ id: invoiceId }] = (await connection.query<{ id: number }>(`INSERT INTO invoices (invoice_number, patient_id, total_minor, discount_minor, base_currency, created_by, created_at)
       VALUES ($1, $2, 10000, 0, 'YER', 'synthetic', $3::timestamptz) RETURNING id`, [`INTENT-INV-${id}-${suffix}`, patientId, at])).rows;
-    await db.query(`INSERT INTO invoice_items (invoice_id, service_id, description, quantity, unit_price_minor, total_minor, doctor_id)
+    await connection.query(`INSERT INTO invoice_items (invoice_id, service_id, description, quantity, unit_price_minor, total_minor, doctor_id)
       VALUES ($1, $2, $3, 1, 10000, 10000, $4)`, [invoiceId, serviceId, serviceName, partyId]);
-    await db.query(`INSERT INTO visits (patient_name, patient_id, doctor_id, status, invoice_id, arrived_at, signed_at, signed_by)
+    await connection.query(`INSERT INTO visits (patient_name, patient_id, doctor_id, status, invoice_id, arrived_at, signed_at, signed_by)
       VALUES ($1, $2, $3, 'done', $4, $5::timestamptz, $5::timestamptz, 'synthetic')`, [name, patientId, partyId, invoiceId, at]);
-    await db.query(`INSERT INTO payments (receipt_number, patient_id, invoice_id, shift_id, kind, amount_minor, currency, exchange_rate, base_amount_minor, base_currency, method, created_by, created_at)
+    await connection.query(`INSERT INTO payments (receipt_number, patient_id, invoice_id, shift_id, kind, amount_minor, currency, exchange_rate, base_amount_minor, base_currency, method, created_by, created_at)
       VALUES ($1, $2, $3, $4, 'payment', 10000, 'YER', 1, 10000, 'YER', 'cash', 'synthetic', $5::timestamptz)`, [`INTENT-PAY-${id}-${suffix}`, patientId, invoiceId, shiftId, at]);
     return invoiceId;
   };
-  const storage = async (): Promise<string | null> => (await db.query(`SELECT commission_config FROM users WHERE id = $1`, [userId])).rows[0].commission_config;
-  const history = async () => (await db.query(`SELECT * FROM doctor_commission_history WHERE party_id = $1 ORDER BY id`, [partyId])).rows;
-  const audits = async () => (await db.query(`SELECT * FROM audit_log WHERE action = 'doctor.commission.update' AND entity = 'party' AND entity_id = $1 ORDER BY id`, [String(partyId)])).rows;
+  const storage = async (): Promise<string | null> => (await connection.query(`SELECT commission_config FROM users WHERE id = $1`, [userId])).rows[0].commission_config;
+  const history = async () => (await connection.query(`SELECT * FROM doctor_commission_history WHERE party_id = $1 ORDER BY id`, [partyId])).rows;
+  const audits = async () => (await connection.query(`SELECT * FROM audit_log WHERE action = 'doctor.commission.update' AND entity = 'party' AND entity_id = $1 ORDER BY id`, [String(partyId)])).rows;
   const facts = async () => ({
-    invoices: (await db.query(`SELECT * FROM invoices WHERE patient_id = $1 ORDER BY id`, [patientId])).rows,
-    items: (await db.query(`SELECT ii.* FROM invoice_items ii JOIN invoices i ON i.id = ii.invoice_id WHERE i.patient_id = $1 ORDER BY ii.id`, [patientId])).rows,
-    payments: (await db.query(`SELECT * FROM payments WHERE patient_id = $1 ORDER BY id`, [patientId])).rows,
-    visits: (await db.query(`SELECT * FROM visits WHERE patient_id = $1 ORDER BY id`, [patientId])).rows,
+    invoices: (await connection.query(`SELECT * FROM invoices WHERE patient_id = $1 ORDER BY id`, [patientId])).rows,
+    items: (await connection.query(`SELECT ii.* FROM invoice_items ii JOIN invoices i ON i.id = ii.invoice_id WHERE i.patient_id = $1 ORDER BY ii.id`, [patientId])).rows,
+    payments: (await connection.query(`SELECT * FROM payments WHERE patient_id = $1 ORDER BY id`, [patientId])).rows,
+    visits: (await connection.query(`SELECT * FROM visits WHERE patient_id = $1 ORDER BY id`, [patientId])).rows,
   });
   const report = async () => {
-    const response = await authedGet(`/api/finance/commissions?detail=1&from=1970-01-01&to=2099-12-31&doctorId=${partyId}`, h.sessions.admin);
+    const path = `/api/finance/commissions?detail=1&from=1970-01-01&to=2099-12-31&doctorId=${partyId}`;
+    if (authority) {
+      const response = await authority.context.request.get(path);
+      expect(response.status()).toBe(200);
+      return (await response.json()).lines as CommissionDetailLine[];
+    }
+    const response = await authedGet(path, h.sessions.admin);
     expect(response.status).toBe(200); return (await response.json()).lines as CommissionDetailLine[];
   };
+  const ordinaryPercent = async () => Number((await connection.query("SELECT commission_percent FROM parties WHERE id=$1",[partyId])).rows[0].commission_percent);
   const snapshot = async () => ({ storage: await storage(), history: await history(), audits: await audits(), facts: await facts(), lines: await report(),
-    ordinaryPercent: Number((await db.query(`SELECT commission_percent FROM parties WHERE id = $1`, [partyId])).rows[0].commission_percent) });
-  return { name, userId, partyId, fact, storage, history, audits, facts, report, snapshot };
+    ordinaryPercent: await ordinaryPercent() });
+  return { name, userId, partyId, fact, storage, history, audits, facts, report, snapshot, ordinaryPercent };
 }
 type Fixture = Awaited<ReturnType<typeof fixture>>;
-const saveLabel = "حفظ التغييرات والصلاحيات";
+const saveLabel = "حفظ التغييرات";
 function omitted(body: Record<string, unknown>) {
   for (const key of ["commissionConfig", "commissionPercent", "clearCommissionConfig"]) expect(Object.hasOwn(body, key)).toBe(false);
 }
-async function ui(f: Fixture) {
-  const context = await browser.newContext({ viewport: { width: 390, height: 1000 }, locale: "ar-YE" });
-  const [name, ...value] = h.sessions.admin.cookie.split("=");
-  await context.addCookies([{ name, value: value.join("="), url: baseUrl }]);
+async function ui(f: Fixture, authority?: {context:BrowserContext; origin:string}) {
+  const origin = authority?.origin ?? baseUrl;
+  const context = authority?.context ?? await browser.newContext({ viewport: { width: 390, height: 1000 }, locale: "ar-YE" });
+  if (!authority) {
+    const [name, ...value] = h.sessions.admin.cookie.split("=");
+    await context.addCookies([{ name, value: value.join("="), url: origin }]);
+  }
   const page = await context.newPage();
   const writes: Array<{ url: string; body: Record<string, unknown> }> = [];
   page.on("request", request => { if (!["GET", "HEAD"].includes(request.method())) writes.push({ url: request.url(), body: request.postDataJSON() }); });
-  await page.goto(`${baseUrl}/settings/users`);
+  await page.goto(`${origin}/settings/users`);
   const open = async (target = f) => {
     await page.getByPlaceholder("بحث بالاسم أو التخصص...").fill(target.name);
     await page.getByRole("button", { name: "تعديل الملف", exact: true }).click();
@@ -85,19 +100,19 @@ async function finance(page: Page) {
   return page.getByText("النسبة المئوية العامة في المسودة", { exact: true }).locator("..").getByRole("spinbutton").first();
 }
 async function save(page: Page, userId: number, status = 200) {
-  const response = page.waitForResponse(r => r.url() === `${baseUrl}/api/users/${userId}` && r.request().method() === "PATCH");
+  const response = page.waitForResponse(r => r.url() === new URL(`/api/users/${userId}`,page.url()).href && r.request().method() === "PATCH");
   await page.getByRole("button", { name: saveLabel, exact: true }).click(); expect((await response).status()).toBe(status);
   if (status === 200) await page.getByRole("button", { name: "إغلاق", exact: true }).waitFor({ state: "hidden" });
 }
-async function expectExplicit(f: Fixture, before: Awaited<ReturnType<Fixture["snapshot"]>>, percent: number) {
+async function expectExplicit(f: Fixture, before: Awaited<ReturnType<Fixture["snapshot"]>>, percent: number, actor = "secadmin") {
   const history = await f.history(); expect(before.history).toEqual([]); expect(history).toHaveLength(2);
   expect(history[0]).toMatchObject({ config: null, source: "baseline" }); expect(Number(history[0].percent)).toBe(20);
   expect(history[1]).toMatchObject({ source: "advanced", config: { defaultPercent: percent } }); expect(Number(history[1].percent)).toBe(20);
   expect(JSON.parse((await f.storage())!)).toMatchObject({ calculationMode: "percentage", defaultPercent: percent });
   const audits = await f.audits(); expect(audits).toHaveLength(before.audits.length + 1);
-  expect(audits.at(-1)).toMatchObject({ actor: "secadmin", details: { "قبل_القيمة": { percent: 20, config: null }, "بعد_القيمة": { percent: 20, config: { defaultPercent: percent } } } });
+  expect(audits.at(-1)).toMatchObject({ actor, details: { "قبل_القيمة": { percent: 20, config: null }, "بعد_القيمة": { percent: 20, config: { defaultPercent: percent } } } });
   expect(await f.facts()).toEqual(before.facts); expect(await f.report()).toEqual(before.lines);
-  expect(Number((await db.query(`SELECT commission_percent FROM parties WHERE id = $1`, [f.partyId])).rows[0].commission_percent)).toBe(20);
+  expect(await f.ordinaryPercent()).toBe(before.ordinaryPercent);
   return new Date(history[1].effective_from).getTime();
 }
 
@@ -168,31 +183,38 @@ describe("actual Basic omission and explicit financial Save", () => {
   }, 180_000);
 
   it("a delayed successful Save cannot close a newly opened same-account editor or leak intent through cancellation/role changes", async () => {
-    const f = await fixture("lifetime"); const other = await fixture("other");
-    await f.fact("old", new Date(Date.now() - 3_600_000).toISOString()); const before = await f.snapshot();
-    const u = await ui(f);
-    let release!: () => void; const held = new Promise<void>(resolve => { release = resolve; });
-    let requested!: () => void; const started = new Promise<void>(resolve => { requested = resolve; });
-    let first = true;
-    await u.page.route(`**/api/users/${f.userId}`, async route => {
-      if (route.request().method() === "PATCH" && first) { first = false; requested(); await held; }
-      await route.continue();
-    });
+    const ownerServer = await staffAccessFixture();
     try {
-      await (await finance(u.page)).fill("12.345");
-      const response = u.page.waitForResponse(r => r.url() === `${baseUrl}/api/users/${f.userId}` && r.request().method() === "PATCH");
-      await u.page.getByRole("button", { name: saveLabel, exact: true }).click(); await started;
-      await u.page.getByRole("button", { name: "إغلاق", exact: true }).click(); await u.open(); release();
-      expect((await response).status()).toBe(200);
-      await u.page.getByRole("button", { name: saveLabel, exact: true }).waitFor();
-      await expectExplicit(f, before, 12.345); const afterFinancial = await f.snapshot();
-      await save(u.page, f.userId); expect(u.writes).toHaveLength(2); omitted(u.writes[1].body); expect(await f.snapshot()).toEqual(afterFinancial);
-      await u.open(); await (await finance(u.page)).fill("88"); await u.page.getByRole("button", { name: "إغلاق", exact: true }).click();
-      await u.open(other); const otherBefore = await other.snapshot();
-      await (await finance(u.page)).fill("77"); await u.page.getByRole("button", { name: "👤 البيانات الأساسية", exact: true }).click();
-      const role = u.page.getByText("الدور الوظيفي", { exact: true }).locator("..").locator("select");
-      await role.selectOption("reception"); await role.selectOption("doctor");
-      await save(u.page, other.userId); expect(u.writes).toHaveLength(3); omitted(u.writes[2].body); expect(await other.snapshot()).toEqual(otherBefore);
-    } finally { release(); await u.context.close(); }
+      const context = await ownerServer.signIn(browser,ownerServer.owner.username,390);
+      expect((await context.request.get("/settings/users")).status()).toBe(200);
+      const authority = {db:ownerServer.db,context,origin:ownerServer.origin};
+      const f = await fixture("lifetime",null,authority);
+      const other = await fixture("other",null,authority);
+      await f.fact("old", new Date(Date.now() - 3_600_000).toISOString()); const before = await f.snapshot();
+      const u = await ui(f,authority);
+      let release!: () => void; const held = new Promise<void>(resolve => { release = resolve; });
+      let requested!: () => void; const started = new Promise<void>(resolve => { requested = resolve; });
+      let first = true;
+      await u.page.route(`**/api/users/${f.userId}`, async route => {
+        if (route.request().method() === "PATCH" && first) { first = false; requested(); await held; }
+        await route.continue();
+      });
+      try {
+        await (await finance(u.page)).fill("12.345");
+        const response = u.page.waitForResponse(r => r.url() === `${ownerServer.origin}/api/users/${f.userId}` && r.request().method() === "PATCH");
+        await u.page.getByRole("button", { name: saveLabel, exact: true }).click(); await started;
+        await u.page.getByRole("button", { name: "إغلاق", exact: true }).click(); await u.open(); release();
+        expect((await response).status()).toBe(200);
+        await u.page.getByRole("button", { name: saveLabel, exact: true }).waitFor();
+        await expectExplicit(f, before, 12.345, ownerServer.owner.username); const afterFinancial = await f.snapshot();
+        await save(u.page, f.userId); expect(u.writes).toHaveLength(2); omitted(u.writes[1].body); expect(await f.snapshot()).toEqual(afterFinancial);
+        await u.open(); await (await finance(u.page)).fill("88"); await u.page.getByRole("button", { name: "إغلاق", exact: true }).click();
+        await u.open(other); const otherBefore = await other.snapshot();
+        await (await finance(u.page)).fill("77"); await u.page.getByRole("button", { name: "👤 البيانات الأساسية", exact: true }).click();
+        const role = u.page.getByText("الدور الوظيفي", { exact: true }).locator("..").locator("select");
+        await role.selectOption("reception"); await role.selectOption("doctor");
+        await save(u.page, other.userId); expect(u.writes).toHaveLength(3); omitted(u.writes[2].body); expect(await other.snapshot()).toEqual(otherBefore);
+      } finally { release(); await u.context.close(); }
+    } finally { await ownerServer.close(); }
   }, 180_000);
 });

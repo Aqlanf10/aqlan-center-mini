@@ -1,5 +1,7 @@
 "use client";
 
+import { StoreIssueSource } from "./inventory/StoreIssueSource";
+import { useInventoryIssueRequest } from "@/lib/inventory-issue-request";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 interface MaterialLine {
@@ -33,6 +35,11 @@ function formatQty(qty: number): string {
  * الخادم يربطها بمريض الزيارة، ويرفض الصرف فوق الرصيد، ويسجّلها في التدقيق.
  */
 export function VisitMaterials({ visitId, canAdd }: { visitId: number; canAdd: boolean }) {
+  const issue=useInventoryIssueRequest();
+  const [tracked,setTracked]=useState(false);
+  const [place,setPlace]=useState("");
+  const [services,setServices]=useState<{serviceId:number;itemId:number;name:string;quantity:string}[]>([]);
+  const [service,setService]=useState("");
   const [lines, setLines] = useState<MaterialLine[]>([]);
   const [patientId, setPatientId] = useState<number | null>(null);
   const [items, setItems] = useState<StockItem[]>([]);
@@ -49,6 +56,7 @@ export function VisitMaterials({ visitId, canAdd }: { visitId: number; canAdd: b
       const response = await fetch(`/api/visits/${visitId}/materials`, { cache: "no-store" });
       const payload = await response.json().catch(() => null);
       if (!response.ok) return;
+      setServices(Array.isArray(payload?.services)?payload.services:[]);
       setLines(Array.isArray(payload?.lines) ? payload.lines : []);
       setPatientId(typeof payload?.patientId === "number" ? payload.patientId : null);
     } catch {
@@ -65,6 +73,7 @@ export function VisitMaterials({ visitId, canAdd }: { visitId: number; canAdd: b
         const response = await fetch("/api/inventory", { cache: "no-store" });
         if (!response.ok) return;
         const payload = await response.json();
+        setTracked(payload.trackedSourcesEnabled===true);
         setItems((payload.items ?? []) as StockItem[]);
       } catch {
         setError("تعذّر تحميل بنود المخزون.");
@@ -96,8 +105,9 @@ export function VisitMaterials({ visitId, canAdd }: { visitId: number; canAdd: b
           kind: "out",
           qty: amount,
           visitId,
-          patientId,
-          reason: note.trim() ? `استهلاك إضافي في الزيارة — ${note.trim()}` : "استهلاك إضافي في الزيارة",
+          patientId, issueId:issue.forInput([selected.id,amount,visitId,patientId,note,service,place]), locationId:place||null,
+          serviceId:service && service!=="extra"?Number(service):null, additional:service==="extra",
+          reason: service && service!=="extra" ? `تأكيد استهلاك مادة الإجراء #${service}` : note.trim() ? `استهلاك إضافي في الزيارة — ${note.trim()}` : "استهلاك إضافي في الزيارة",
         }),
       });
       const payload = await response.json().catch(() => null);
@@ -105,6 +115,7 @@ export function VisitMaterials({ visitId, canAdd }: { visitId: number; canAdd: b
         setError(payload?.message ?? "تعذّر تسجيل الصرف.");
         return;
       }
+      issue.complete();setService("");
       setNotice(`تم صرف ${formatQty(amount)} ${selected.unit} من ${selected.name} لهذه الزيارة.`);
       setItems((current) => current.map((item) => item.id === selected.id
         ? { ...item, balance: typeof payload?.balance === "number" ? payload.balance : item.balance - amount } : item));
@@ -158,7 +169,7 @@ export function VisitMaterials({ visitId, canAdd }: { visitId: number; canAdd: b
           <p className="text-[10px] font-semibold leading-4 text-slate-500">
             للكمية الإضافية أو المادة غير المربوطة بالخدمة — مواد الخدمات تُخصم تلقائيًا عند التوقيع فلا تكرّرها.
           </p>
-          <select value={itemId} onChange={(event) => setItemId(event.target.value)} aria-label="المادة"
+          <select value={itemId} onChange={(event) => {setItemId(event.target.value);setService("");setPlace("");}} aria-label="المادة"
             className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm">
             <option value="">— اختر المادة —</option>
             {activeItems.map((item) => (
@@ -167,6 +178,14 @@ export function VisitMaterials({ visitId, canAdd }: { visitId: number; canAdd: b
               </option>
             ))}
           </select>
+          {tracked && selected && <StoreIssueSource itemId={selected.id} value={place} onSelect={setPlace}/>}
+          {services.some(row=>row.itemId===Number(itemId)) && <label>سبب صرف مادة الخدمة
+            <select aria-label="مصدر استهلاك المادة" value={service} onChange={e=>{
+              setService(e.target.value);const chosen=services.find(row=>row.serviceId===Number(e.target.value)&&row.itemId===Number(itemId));if(chosen)setQty(chosen.quantity);
+            }}>
+              <option value="">اختر نوع الصرف</option><option value="extra">كمية إضافية مستقلة</option>
+              {services.filter(row=>row.itemId===Number(itemId)).map(row=><option key={row.serviceId} value={row.serviceId}>تأكيد مادة {row.name} · {row.quantity}</option>)}
+            </select></label>}
           <div className="grid grid-cols-3 gap-2">
             <input value={qty} onChange={(event) => setQty(event.target.value)} inputMode="decimal" dir="ltr"
               aria-label="الكمية" className="rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm font-bold" />
@@ -175,7 +194,7 @@ export function VisitMaterials({ visitId, canAdd }: { visitId: number; canAdd: b
               className="col-span-2 rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm" />
           </div>
           {error ? <p className="rounded-lg bg-rose-50 px-3 py-2 text-[11px] font-bold text-rose-700">{error}</p> : null}
-          <button type="submit" disabled={busy || !selected}
+          <button type="submit" disabled={busy || !selected || (!service && services.some(row=>row.itemId===Number(itemId)))}
             className="w-full rounded-xl bg-navy-900 py-2.5 text-sm font-extrabold text-white disabled:opacity-40">
             {busy ? "جارٍ الصرف…" : selected ? `صرف لهذه الزيارة — ${selected.name}` : "اختر المادة"}
           </button>

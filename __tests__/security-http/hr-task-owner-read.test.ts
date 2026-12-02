@@ -6,7 +6,7 @@ import {chromium,type Browser,type Page,type Route} from "playwright";
 // No application route, account, persistence, or production test hook is added.
 let browser:Browser,bundle:string;
 beforeAll(async()=>{
- const result=await build({stdin:{contents:`import React from 'react';import {createRoot} from 'react-dom/client';import {flushSync} from 'react-dom';import {HrTasksPanel} from './components/hr/TasksPanel';const root=createRoot(document.getElementById('root'));window.mountOwner=(username)=>flushSync(()=>root.render(React.createElement(HrTasksPanel,{session:username?{username,role:'doctor'}:null})));`,resolveDir:process.cwd(),sourcefile:"synthetic-task-owner.jsx",loader:"jsx"},bundle:true,write:false,jsx:"automatic",platform:"browser",format:"iife",define:{"process.env.NODE_ENV":'"development"'},logLevel:"silent"});
+ const result=await build({stdin:{contents:`import React from 'react';import {createRoot} from 'react-dom/client';import {flushSync} from 'react-dom';import {HrTasksPanel} from './components/hr/TasksPanel';const root=createRoot(document.getElementById('root'));window.mountOwner=(username,role='doctor',decisions={})=>flushSync(()=>root.render(React.createElement(HrTasksPanel,{session:username?{username,role,staffAccessOverrides:decisions}:null})));`,resolveDir:process.cwd(),sourcefile:"synthetic-task-owner.jsx",loader:"jsx"},bundle:true,write:false,jsx:"automatic",platform:"browser",format:"iife",define:{"process.env.NODE_ENV":'"development"'},logLevel:"silent"});
  if(!result.outputFiles?.[0])throw new Error("Synthetic component bundle was not produced");
  bundle=result.outputFiles[0].text;browser=await chromium.launch({headless:true,executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE||undefined});
 },120000);
@@ -98,5 +98,31 @@ it("retains exact uncertain A and B commands without retired completions clearin
   await modal.getByRole("button",{name:"تحقق وأعد نفس الطلب",exact:true}).click();await expect.poll(()=>posts.length).toBe(4);expect(posts[3].body).toEqual(posts[0].body);await json(posts[3].route,receipt(posts[3].body,1),201);await expect.poll(()=>modal.count()).toBe(0);
   await mount(page,"synthetic-b");await open();expect(await modal.getByLabel("العنوان",{exact:true}).inputValue()).toBe("PRIVATE-PENDING-B");await modal.getByRole("button",{name:"تحقق وأعد نفس الطلب",exact:true}).click();await expect.poll(()=>posts.length).toBe(5);expect(posts[4].body).toEqual(posts[1].body);await json(posts[4].route,receipt(posts[4].body,2),201);await expect.poll(()=>modal.count()).toBe(0);
   expect(await page.evaluate(()=>({local:localStorage.length,session:sessionStorage.length}))).toEqual({local:0,session:0});
+ }finally{await fixture.close();}
+});
+
+
+it("shows an assigned worker only task work, and removes an open detail after view is withdrawn",async()=>{
+ const fixture=await setup(),{page}=fixture;
+ const value=task(180,"Synthetic assigned task");
+ await page.route("**/api/tasks?**",route=>json(route,list(value)));
+ await page.route("**/api/tasks/180",route=>json(route,{...detail(value),permissions:{canWork:true,canManage:false,canLink:false,canCancel:false}}));
+ async function render(view:boolean,work:boolean){
+   await page.evaluate(({view,work})=>(window as unknown as {
+     mountOwner(name:string,role:string,grants:Record<string,boolean>):void
+   }).mountOwner("synthetic-assignee","assistant",{"tasks.view":view,"tasks.work":work}),{view,work});
+ }
+ try{
+   await render(true,true);
+   await page.getByText(value.title,{exact:true}).click();
+   await page.getByRole("dialog").waitFor();
+   expect(await page.getByRole("button",{name:"متابعة الفريق",exact:true}).count()).toBe(0);
+   expect(await page.getByRole("link",{name:"طباعة كشف المهام"}).count()).toBe(0);
+   expect(await page.getByRole("button",{name:/مهمة جديدة/}).count()).toBe(0);
+   expect(await page.getByPlaceholder(/اكتب تعليقًا/).isVisible()).toBe(true);
+   await render(false,false);
+   expect(await page.getByText(value.title,{exact:true}).count()).toBe(0);
+   expect(await page.getByRole("button",{name:"إغلاق",exact:true}).count()).toBe(0);
+   expect(await page.getByText("المهام خارج صلاحيات دورك.",{exact:true}).count()).toBe(1);
  }finally{await fixture.close();}
 });

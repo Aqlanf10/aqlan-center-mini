@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PatientReferrals } from "../components/PatientReferrals";
 import type { Referral } from "../lib/referrals";
 // Actual leaf handlers with synthetic hook storage/fetch, not browser acceptance.
+vi.mock("../components/SessionProvider", () => ({ useSession: () => ({ role: "doctor" }) }));
 const hooks = vi.hoisted(() => ({
   values: [] as unknown[], cursor: 0, changed: false,
   effects: new Map<number, { deps?: readonly unknown[]; cleanup?: () => void }>(),

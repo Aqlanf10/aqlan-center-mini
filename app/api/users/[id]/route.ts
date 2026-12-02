@@ -1,3 +1,6 @@
+import { guardLegacyAccountWrite } from "@/lib/staff-access-store";
+import { StaffAccessError } from "@/lib/staff-access-error";
+import { invalidLegacyAccessFields } from "@/lib/staff-access-legacy-input";
 import { NextResponse } from "next/server";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
@@ -39,6 +42,10 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
     return NextResponse.json({ message: "طلب غير صالح." }, { status: 400 });
   }
   const source = (body ?? {}) as Record<string, unknown>;
+  if (invalidLegacyAccessFields(source)) {
+    return NextResponse.json({ message: "استخدم لوحة صلاحيات الموظفين لتعديل التفويض." }, { status: 400 });
+  }
+
 
   if (resolveOwnerProofConfig().kind !== "unconfigured" && ownerAuth.proofState === "unreachable") {
     return NextResponse.json(
@@ -76,11 +83,12 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
         { status: 400 },
       );
     }
+    try {
     const updated = await linkUserDoctor(id, partyId, {
       actor: session.username,
       actorRole: session.role,
       reason: "ربط حساب الطبيب بجهته",
-    });
+    }, client => guardLegacyAccountWrite(client, session, id, "link"));
     if (!updated) {
       return NextResponse.json(
         { message: "الجهة ليست طبيبًا فاعلًا، أو المستخدم غير موجود." },
@@ -100,6 +108,10 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
       actorRole: session.role,
     });
     return NextResponse.json(updated);
+    } catch (error) {
+      if (error instanceof StaffAccessError) return NextResponse.json({ message: error.message, code: error.code }, { status: error.status });
+      throw error;
+    }
   }
 
   const patch: {
@@ -284,10 +296,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
           { status: 403 },
         );
       }
-      patch.permissions = {
-        ...patch.permissions,
-        canCancelMistakenInvoices: explicitCanCancel,
-      };
+
     }
 
     const droppingAdmin =
@@ -306,7 +315,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
       actor: session.username,
       actorRole: session.role,
       reason: commissionReason,
-    });
+    }, client => guardLegacyAccountWrite(client, session, id, "update", patch, source.legacyPermissionRevision));
     if (!updated) return NextResponse.json({ message: "المستخدم غير موجود." }, { status: 404 });
 
     if (patch.permissions) {
@@ -365,7 +374,8 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
       }).catch(() => {});
     }
     return NextResponse.json(updated);
-  } catch {
+  } catch (error) {
+    if (error instanceof StaffAccessError) return NextResponse.json({ message: error.message, code: error.code }, { status: error.status });
     return NextResponse.json({ message: "تعذّر حفظ التعديل." }, { status: 500 });
   }
 }

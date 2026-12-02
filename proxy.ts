@@ -6,6 +6,7 @@ import {
   PROXY_JSON_DECLARED_LIMIT_BYTES,
   UPLOAD_BODY_LIMIT_BYTES,
 } from "@/lib/security-limits";
+import { staffRouteActions } from "@/lib/staff-access-routes";
 import { verifiedSessionAccess } from "@/lib/proxy-role";
 import { LEGACY_RX_DRAFT_KEYS } from "@/lib/prescription-print-query";
 import { ROLE_HOME, RESTRICTED_ROUTE_DENIED, isGatedRole, restrictedRouteAllowed } from "@/lib/role-routes";
@@ -266,10 +267,11 @@ function securedNext(request: NextRequest): NextResponse {
   // أيضًا باسم صريح يقرؤه الخادم عند الحاجة.
   requestHeaders.set("Content-Security-Policy", csp);
   requestHeaders.set("x-nonce", nonce);
+  requestHeaders.set("x-aqlan-public-display", pathname === "/display" ? "1" : "0");
 
   const response = NextResponse.next({ request: { headers: requestHeaders } });
   response.headers.set("Content-Security-Policy", csp);
-  if (pathname.startsWith("/api/") || pathname.startsWith("/portal/") || pathname.startsWith("/print/")) {
+  if (pathname === "/display" || pathname.startsWith("/api/") || pathname.startsWith("/portal/") || pathname.startsWith("/print/")) {
     response.headers.set("Cache-Control", "private, no-store");
   }
   return response;
@@ -287,9 +289,22 @@ async function restrictedRoleVerdict(request: NextRequest, bearer: string | null
   // لا يمنعها كوكي كاشيرٍ قائم (القائمة تضيّق ما وراء الجلسة لا ما قبلها).
   if (PUBLIC_PATHS.has(pathname) || PUBLIC_API.has(pathname) || pathname.startsWith("/portal/")) return null;
   const cookieToken = request.cookies.get(SESSION_COOKIE)?.value;
-  const access = (cookieToken ? await verifiedSessionAccess(cookieToken) : null)
-    ?? (bearer ? await verifiedSessionAccess(bearer) : null);
+  const cookieAccess = await verifiedSessionAccess(cookieToken);
+  const access = cookieAccess ?? (bearer ? await verifiedSessionAccess(bearer) : null);
+  const selectedToken = cookieAccess ? cookieToken : bearer;
   const role = access?.role;
+  const admittedGrant = async () => {
+    if (!process.env.OWNER_PROOF_REDEEMER_URL || !process.env.OWNER_PROOF_CLINIC || !process.env.OWNER_PROOF_ENVIRONMENT) return false;
+    const management = (["/settings", "/staff-access", "/api/staff-access"].includes(pathname)
+      && ["GET", "HEAD"].includes(request.method))
+      || (/^\/api\/staff-access\/\d+$/.test(pathname) && ["GET", "HEAD", "PATCH"].includes(request.method));
+    const actions = staffRouteActions(pathname, request.method, request.nextUrl.searchParams);
+    if (!actions.length && !management) return false;
+    try {
+      const { proxyStaffAccess } = await import("@/lib/staff-proxy-access");
+      return await proxyStaffAccess(selectedToken ?? "", actions, management);
+    } catch { return false; }
+  };
   if (role === "reception") {
     const clinicFinance = /^\/api\/(?:accounting|executive|reports|export|payables|finance\/(?:report|commissions|commission-overrides|debts|lab-accounting|lab-reconciliation|reconciliation)|lab\/pricing)(?:\/|$)/.test(pathname);
     const dailyTransactions = /^\/api\/(?:payments|expenses)\/?$/.test(pathname) && ["GET", "HEAD"].includes(request.method);
@@ -299,13 +314,19 @@ async function restrictedRoleVerdict(request: NextRequest, bearer: string | null
       && (pathname === "/api/ortho/followups" || /^\/api\/ortho\/\d+\/return-booking$/.test(pathname));
     const agreementLink = request.method === "PATCH" && /^\/api\/ortho\/\d+$/.test(pathname);
     if ((clinicFinance && !operationalReport) || dailyTransactions || (clinicalMedia && !bookingRead && !agreementLink)) {
+      if (await admittedGrant()) return null;
       return NextResponse.json({ message: RESTRICTED_ROUTE_DENIED }, { status: 403, headers: { "Cache-Control": "private, no-store" } });
     }
     if (pathname !== "/ortho" && pathname !== "/print/report" && /^\/(?:finance\/(?:plans|debts|lab-accounting|reports|reconciliation|accounting|commissions|fx)|reports|executive|ortho|ceph|print\/(?:shift|report|party|commission-statement|dossier|ceph|ceph-compare))(?:\/|$)/.test(pathname)) {
+      if (await admittedGrant()) return null;
       return NextResponse.redirect(new URL("/patients", request.url));
     }
   }
   if (!isGatedRole(role) || restrictedRouteAllowed(role, pathname, request.method, access?.financeAccess)) return null;
+  if (await admittedGrant()) {
+    if (pathname === "/settings") return NextResponse.redirect(new URL("/staff-access", request.url));
+    return null;
+  }
   if (pathname.startsWith("/api/")) {
     return NextResponse.json({ message: RESTRICTED_ROUTE_DENIED }, { status: 403 });
   }

@@ -280,3 +280,142 @@ describe("daily close reads unified historical document facts once", () => {
     expect((await counts(source.patientId)).invoices).toBe(0);
   });
 });
+
+describe("historical operations on a named employee account", () => {
+  const rights = async (employee: SessionPayload, grants: Record<string, boolean>) => {
+    const {staffAccessTarget, updateStaffAccess} = await import("../../lib/staff-access-store");
+    const snapshot = await staffAccessTarget(session, employee.userId);
+    await updateStaffAccess(session, employee.userId, {grants, expectedRevision: snapshot.revision, reason: "Synthetic historical access review"});
+  };
+  const employee = async (username: string, role: string): Promise<SessionPayload> => {
+    const passwordHash = await auth.hashPassword("synthetic-history-account");
+    const [{id}] = await q("INSERT INTO users(username,display_name,password_hash,role) VALUES($1,$1,$2,$3) RETURNING id",[username,passwordHash,role]);
+    return {userId: id, username, role, expiresAt: Date.now()+3_600_000, credentialVersion: auth.sessionCredentialVersion(passwordHash)};
+  };
+  const admit = async (patientId: number) => db.addVisit({patientId,patientName:"Synthetic history",patientPhone:null,note:null});
+  const bind = async () => (await import("./_staff-owner-proof")).bindTestStaffOwner(session.userId, session.credentialVersion!);
+
+  it("inherits the published reception opening default when the setting row is absent and honors a configured denial", async () => {
+    const {previewHistoryTreatment} = await import("../../lib/staff-history-writes");
+    const {parseLegacyTreatmentRequest} = await import("../../lib/legacy-treatment");
+    const staff=await employee("history-default-desk", "reception");
+    const {patientId}=await command();
+    const parsed=parseLegacyTreatmentRequest({serviceId:endo,toothCode:17,currency:"YER",agreedAmount:"50000",previouslyPaidAmount:"12000",
+      historicalAsOf:"2026-10-01",idempotencyKey:"desk-inherited-historical-default"},"2026-11-01");
+    if (!parsed.ok) throw new Error(parsed.message);
+    const key="finance.reception_adds_opening_balance";
+    const old=await q("DELETE FROM settings WHERE key=$1 RETURNING value",[key]);
+    try {
+      expect(await previewHistoryTreatment(staff,patientId,parsed.value)).toMatchObject({ok:true,preview:{opening:{effect:"created",afterMinor:38000}}});
+      await q("INSERT INTO settings(key,value) VALUES($1,'false')",[key]);
+      await expect(previewHistoryTreatment(staff,patientId,parsed.value)).rejects.toMatchObject({status:403});
+      expect(await counts(patientId)).toMatchObject({invoices:0,payments:0,agreements:0,openings:0});
+    } finally {
+      await q("DELETE FROM settings WHERE key=$1",[key]);
+      if(old[0])await q("INSERT INTO settings(key,value) VALUES($1,$2)",[key,old[0].value]);
+    }
+  });
+
+  it("limits same-day clinical reads to identities, adds ledger facts only by grant and hides outside patients", async () => {
+    await bind();
+    const {readHistoryDocuments, readHistoryArchive} = await import("../../lib/staff-history-reads");
+    const staff = await employee("history-scope-staff","assistant");
+    const body = await command();
+    const written = await documents.createHistoricalDocument(body.patientId,body,session);
+    await admit(body.patientId);
+    const outside = await command();
+    await rights(staff, {"patients.history.view":true});
+    const clinical = await readHistoryDocuments(staff,body.patientId);
+    expect(clinical.documents[0]).toMatchObject({id:written.document.id,version:1,lines:[expect.objectContaining({serviceId:endo}),expect.anything(),expect.anything()],correctionAvailable:false});
+    expect(JSON.stringify(clinical)).not.toMatch(/currency|minor|discount|sourceHash|reason|repayment|idempotencyKey/i);
+    await expect(readHistoryArchive(staff,body.patientId)).rejects.toMatchObject({status:403});
+    await expect(readHistoryDocuments(staff,outside.patientId)).rejects.toMatchObject({status:404});
+    await expect(readHistoryDocuments(staff,2_000_000_000)).rejects.toMatchObject({status:404});
+    await rights(staff, {"finance.patient-ledger.view":true});
+    expect((await readHistoryDocuments(staff,body.patientId)).documents[0]).toMatchObject({totalMinor:320000,remainingMinor:180000,correctionAvailable:false});
+    await rights(staff, {"finance.patient-ledger.view":false});
+    expect(JSON.stringify(await readHistoryDocuments(staff,body.patientId))).not.toMatch(/currency|minor|sourceHash/i);
+  });
+
+  it("records a scoped opening without cash, manages a separate collection arrangement, refuses linked cases and debt schedules, and voids once", async () => {
+    await bind();
+    const {recordHistoryTreatment,previewHistoryTreatment,recordHistoryArrangement,cancelHistoryArrangement,previewHistoryVoid,applyHistoryVoid} =
+      await import("../../lib/staff-history-writes");
+    const {parseLegacyTreatmentRequest} = await import("../../lib/legacy-treatment");
+    const staff = await employee("history-treatment-staff","assistant");
+    const {patientId} = await command(); await admit(patientId);
+    const request = parseLegacyTreatmentRequest({serviceId:endo, toothCode:16, currency:"YER",agreedAmount:"55000",previouslyPaidAmount:"12000",
+      historicalAsOf:"2026-10-01",idempotencyKey:"history-treatment-scope-key"},"2026-11-01");
+    if (!request.ok) throw new Error(request.message);
+    await rights(staff, {"finance.legacy.record":true});
+    const preview = await previewHistoryTreatment(staff,patientId,request.value);
+    expect(preview).toMatchObject({ok:true,preview:{opening:{effect:"created"}}});
+    expect(JSON.stringify(preview)).not.toMatch(/beforeMinor|afterMinor|currency/);
+    const recorded = await recordHistoryTreatment(staff,patientId,request.value);
+    expect(recorded.agreement.remainingMinor).toBe(43000);
+    expect(await counts(patientId)).toMatchObject({invoices:0,payments:0,agreements:1,openings:1});
+    const target = {patientId,currency:"YER" as const,cadence:"per_visit" as const, installmentMinor:10000,firstDueDate:null,note:null,createdBy:staff.username,today:"2026-11-01"};
+    await expect(recordHistoryArrangement(staff,target)).rejects.toMatchObject({status:403});
+    await expect(recordHistoryTreatment(staff,patientId,{...request.value,idempotencyKey:"history-debt-denied",repaymentTerms:{mode:"full",installments:[]},repaymentRemainingMinor:43000})).rejects.toMatchObject({status:403});
+    await rights(staff,{"finance.patient-ledger.view":true,"finance.opening-balances.manage":true,"finance.legacy.void":true});
+    await expect(recordHistoryTreatment(staff,patientId,{...request.value,idempotencyKey:"history-link-denied",toothCode:17,caseId:recorded.agreement.caseId})).rejects.toMatchObject({status:403});
+    const created=await recordHistoryArrangement(staff,target);
+    if(!created.ok)throw new Error(created.reason);
+    expect(created.arrangement.startingDueMinor).toBe(43000);
+    await cancelHistoryArrangement(staff,{patientId,arrangementId:created.arrangement.id,actor:staff.username,reason:"Synthetic prior collection arrangement correction"});
+    const voidTarget={patientId,agreementId:recorded.agreement.id,mode:"ordinary" as const};
+    expect(await previewHistoryVoid(staff,voidTarget)).toMatchObject({ok:true,preview:{canVoid:true}});
+    expect(await applyHistoryVoid(staff,{...voidTarget,reason:"Synthetic mistaken historical treatment"})).toMatchObject({ok:true,agreement:{status:"void"}});
+    await expect(applyHistoryVoid(staff,{...voidTarget,reason:"Synthetic repeated void"})).rejects.toMatchObject({reason:"already_void"});
+    expect(await counts(patientId)).toMatchObject({invoices:0,payments:0,agreements:1,openings:0});
+    expect((await q("SELECT action FROM audit_log WHERE actor=$1 AND action LIKE 'legacy_balance_arrangement.%' ORDER BY id",[staff.username])).map(row=>row.action)).toEqual(["legacy_balance_arrangement.create","legacy_balance_arrangement.cancel"]);
+  });
+
+  it("rechecks a revoked record grant after the writer's patient lock wait", async () => {
+    await bind();
+    const {recordHistoryTreatment} = await import("../../lib/staff-history-writes");
+    const {parseLegacyTreatmentRequest} = await import("../../lib/legacy-treatment");
+    const staff = await employee("history-late-grant","assistant");
+    const {patientId} = await command(); await admit(patientId);
+    await rights(staff, {"finance.legacy.record":true});
+    const req = parseLegacyTreatmentRequest({serviceId:endo,toothCode:16,currency:"YER",agreedAmount:"30000",previouslyPaidAmount:"10000",
+      historicalAsOf:"2026-10-01",idempotencyKey:"historical-late-permission"},"2026-11-01");
+    if (!req.ok) throw new Error(req.message);
+    const blocker=await db.getPool().connect();
+    try {
+      await blocker.query("BEGIN");
+      const {rows:[backend]}=await blocker.query<{pid:number}>("SELECT pg_backend_pid() AS pid");
+      await blocker.query("SELECT id FROM patients WHERE id=$1 FOR UPDATE",[patientId]);
+      const result=recordHistoryTreatment(staff,patientId,req.value).catch(error=>error);
+      await expect.poll(async ()=>(await q("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND query LIKE 'SELECT id FROM patients WHERE id=$1 FOR NO KEY UPDATE%' AND $1=ANY(pg_blocking_pids(pid))) AS waiting",[backend.pid]))[0].waiting,{timeout:5000}).toBe(true);
+      await rights(staff,{"finance.legacy.record":false});
+      await blocker.query("COMMIT");
+      expect(await result).toMatchObject({status:403});
+      expect(await counts(patientId)).toMatchObject({invoices:0,payments:0,agreements:0,openings:0});
+    } finally { await blocker.query("ROLLBACK").catch(()=>undefined); blocker.release(); }
+  });
+
+  it("keeps the true document author, independent correction price decisions and external repayment evidence", async () => {
+    await bind();
+    const {previewHistoryDocument,recordHistoryDocument,correctHistoryDocument} = await import("../../lib/staff-history-writes");
+    const staff=await employee("history-doc-desk","reception"), assistant=await employee("history-doc-assistant","assistant");
+    const raw=await command();
+    const body={...raw,items:[raw.items[0]],discount:"0",discountReason:null,previouslyPaidAmount:"55000",repaymentRemainingMinor:0,repaymentTerms:terms(0)};
+    await admit(body.patientId);
+    await rights(staff,{"patients.history.record":true});
+    await rights(assistant,{"finance.patient-ledger.view":true,"patients.history.record":true,"finance.opening-balances.manage":true,"patients.history.correct":true});
+    expect(await previewHistoryDocument(assistant,body.patientId,body)).toMatchObject({patientId:body.patientId,remainingMinor:0});
+    await expect(recordHistoryDocument(assistant,body.patientId,body)).rejects.toMatchObject({status:403});
+    const created=await recordHistoryDocument(staff,body.patientId,body);
+    expect(await q("SELECT created_role,created_by FROM legacy_treatment_documents WHERE id=$1",[created.document.id])).toEqual([{created_role:"reception",created_by:staff.username}]);
+    const change=await correction(created.document,"55000");
+    const unchanged=await correctHistoryDocument(assistant,body.patientId,created.document.id,change);
+    expect(unchanged.document.version).toBe(2);
+    const next=await correction(unchanged.document,"55000");
+    await expect(correctHistoryDocument(assistant,body.patientId,created.document.id,{...next,prices:["56000"],previouslyPaidAmount:"56000"})).rejects.toMatchObject({code:"unauthorized"});
+    await expect(correctHistoryDocument(assistant,body.patientId,created.document.id,{...next,discount:"1000",discountReason:"Synthetic new discount",previouslyPaidAmount:"54000"})).rejects.toMatchObject({code:"unauthorized"});
+    await expect(correctHistoryDocument(assistant,body.patientId,created.document.id,{...next,repaymentRemainingMinor:1000})).rejects.toMatchObject({status:403});
+    expect((await documents.listHistoricalDocuments(body.patientId))[0]).toMatchObject({version:2,remainingMinor:0});
+    expect(await counts(body.patientId)).toMatchObject({documents:1,agreements:1,openings:0,payments:0,invoices:0});
+  });
+});

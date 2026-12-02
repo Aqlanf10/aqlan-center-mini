@@ -12,7 +12,7 @@ import { CURRENCY_LABEL, formatMoney, type Currency } from "@/lib/money";
  * الكتابة للاستقبال والإدارة (الخادم يفرضها).
  */
 
-interface Payload { family: FamilyView | null; canEdit: boolean }
+interface Payload { family: FamilyView | null; canEdit: boolean; canEditGuarantor?: boolean }
 interface PatientHit { id: number; patientNumber: string; fullName: string; phone: string | null }
 interface FamilyHit { id: number; name: string; memberCount: number }
 
@@ -150,8 +150,8 @@ export function PatientFamilyPanel({ patientId, patientName, patientPhone }: {
               <>
                 <button type="button" disabled={busy} onClick={() => { setName(family.name); setMode(mode === "rename" ? "idle" : "rename"); }}
                   className="rounded-lg border border-slate-200 px-2 py-1 text-xs font-bold text-slate-600 hover:bg-slate-50">تعديل الاسم</button>
-                <button type="button" disabled={busy} onClick={() => (mode === "guarantor" ? setMode("idle") : openGuarantor())}
-                  className="rounded-lg border border-slate-200 px-2 py-1 text-xs font-bold text-slate-600 hover:bg-slate-50">الضامن</button>
+                {data?.canEditGuarantor ? <button type="button" disabled={busy} onClick={() => (mode === "guarantor" ? setMode("idle") : openGuarantor())}
+                  className="rounded-lg border border-slate-200 px-2 py-1 text-xs font-bold text-slate-600 hover:bg-slate-50">الضامن</button> : null}
                 <button type="button" disabled={busy} onClick={() => { setRole(null); setMode(mode === "add" ? "idle" : "add"); }}
                   className="rounded-lg bg-navy-800 px-2 py-1 text-xs font-bold text-white">+ فرد</button>
               </>
@@ -240,7 +240,7 @@ export function PatientFamilyPanel({ patientId, patientName, patientPhone }: {
             <span className="mr-1 text-[11px] text-slate-400">— معلومةٌ وكشف؛ حساب كل فردٍ مستقل.</span>
           </p>
 
-          {mode === "guarantor" && canEdit ? (
+          {mode === "guarantor" && data?.canEditGuarantor ? (
             <div className="mb-2 space-y-1.5 rounded-xl bg-slate-50 p-2 text-xs">
               <div className="flex flex-wrap gap-3">
                 {(["none", "patient", "external"] as const).map((kind) => (

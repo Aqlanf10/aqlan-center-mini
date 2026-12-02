@@ -986,15 +986,20 @@ describe("Batch 1 (#636) End-to-End Guarantees: Verified Owner, Unified Issuance
     await bridge.commitReserveToIndependentAuthority(sourceGen, "BRW", 7000n, 7003n, 7004n);
 
     // (e) Concurrency test: 12 parallel POST /api/patients requests produce strictly contiguous unique BRW-07005..BRW-07016!
+    // Independent identities let each unconfirmed request pass ordinary duplicate review,
+    // including when some parallel writes commit before the remaining checks run.
+    const concurrentNames = ["Cedar Ash", "Acacia Elm", "Willow Maple", "Linden Alder",
+      "Birch Olive", "Laurel Cypress", "Apricot Fir", "Beech Juniper",
+      "Aspen Yew", "Plum Palm", "Rowan Spruce", "Pine Oak"];
     const parallelResponses = await Promise.all(
-      Array.from({ length: 12 }, (_, idx) => {
+      concurrentNames.map((fullName, idx) => {
         const reqId = `register:${randomUUID()}`;
         return postPatientsRoute(
           new Request("http://localhost/api/patients", {
             method: "POST",
             headers: { "Content-Type": "application/json", "Idempotency-Key": reqId },
             body: JSON.stringify({
-              fullName: `مريض تزامن اصطناعي ${idx + 1}`,
+              fullName,
               phone: `7730070${String(idx + 5).padStart(2, "0")}`,
               requestId: reqId,
             }),
@@ -1002,6 +1007,7 @@ describe("Batch 1 (#636) End-to-End Guarantees: Verified Owner, Unified Issuance
         );
       }),
     );
+    expect(parallelResponses.map(response => response.status)).toEqual(concurrentNames.map(() => 201));
     const parallelNumbers = (await Promise.all(parallelResponses.map((r) => r.json())))
       .map((p: { patientNumber: string }) => p.patientNumber)
       .sort();

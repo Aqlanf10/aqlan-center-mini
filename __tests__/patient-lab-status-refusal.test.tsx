@@ -179,7 +179,7 @@ function assertWrite(action: Action, index = 0) {
   expect(url).toBe(`/api/lab/${action.id}`);
   expect(init?.method).toBe("PATCH");
   expect(init?.headers).toEqual({ "Content-Type": "application/json" });
-  expect(JSON.parse(String(init?.body))).toEqual({ status: action.status });
+  expect(JSON.parse(String(init?.body))).toEqual({ status: action.status, expectedStatus: originalOrders.find(order => order.id === action.id)?.status });
 }
 
 beforeEach(async () => {
@@ -411,7 +411,7 @@ it("keeps cancellation payload, confirmation and lock ownership intact", async (
   expect(confirmMock).toHaveBeenCalledTimes(1);
   expect(writes()).toHaveLength(1);
   expect(writes()[0][0]).toBe("/api/lab/81001");
-  expect(JSON.parse(String(writes()[0][1]?.body))).toEqual({ status: "cancelled", note: "إلغاء من ملف المريض" });
+  expect(JSON.parse(String(writes()[0][1]?.body))).toEqual({ status: "cancelled", expectedStatus: "sent", note: "إلغاء من ملف المريض" });
   pending.resolve(response(403, { message: "Synthetic cancellation refusal" }));
   await flush();
   expect(alerts()).toEqual(["Synthetic cancellation refusal"]);

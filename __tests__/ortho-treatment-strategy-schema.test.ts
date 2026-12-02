@@ -14,10 +14,10 @@ describe("reserved0051 case strategy schema ownership", () => {
     const runtime = runtimeMigrations.find(file => file.version === "0051");
     expect(runtime?.sql).toBe(migration);
     expect(runtime?.checksum).toBe(createHash("sha256").update(migration).digest("hex"));
-    expect(db.match(/await applyOrthoAssessmentRuntime\(getPool\(\)\);/g)).toHaveLength(1);
+    expect(db.match(/await applyOrthoAssessmentRuntime\(initializationPool\);/g)).toHaveLength(1);
     expect(db).not.toContain("query(ORTHO_TREATMENT_STRATEGY_SQL)");
-    expect(db).toContain("await applyRuntimeMigrationFiles(getPool(), HR_TEMPORAL_RUNTIME_MIGRATIONS)");
-    expect(db.indexOf("applyOrthoAssessmentRuntime(getPool())")).toBeLessThan(db.indexOf('if (process.env.SKIP_SEED === "true") return;'));
+    expect(db).toContain("await applyRuntimeMigrationFiles(initializationPool, HR_TEMPORAL_RUNTIME_MIGRATIONS)");
+    expect(db.indexOf("applyOrthoAssessmentRuntime(initializationPool)")).toBeLessThan(db.indexOf('if (process.env.SKIP_SEED === "true") return;'));
   });
   it("adds only strategy history, with no backfill or existing clinical/financial changes", () => {
     expect(ORTHO_TREATMENT_STRATEGY_SQL).not.toMatch(/\b(?:INSERT\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM|ALTER\s+TABLE|DROP\s+TABLE|TRUNCATE)\b/i);

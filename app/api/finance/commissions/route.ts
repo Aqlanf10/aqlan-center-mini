@@ -1,7 +1,8 @@
+import {FinanceLeafDenied,financeLeafDenied,withFinanceLeaf} from "@/lib/finance-leaf-authority";
 import { NextResponse } from "next/server";
 import { CLINIC_TIME_ZONE, commissionDetailReport, commissionReport } from "@/lib/db";
 import { mergeCommissionBalances } from "@/lib/commission-balance";
-import { resolveCommissionViewer } from "@/lib/commission-access";
+import { commissionViewerOn } from "@/lib/commission-access";
 import { isCurrency, CLINIC_BASE_CURRENCY } from "@/lib/money";
 import { clinicDateString } from "@/lib/schedule";
 import { requireSession } from "@/lib/session";
@@ -24,7 +25,9 @@ export async function GET(request: Request) {
      الإدارة كما كانت، والاستقبال خارج الباب تمامًا. الربط بجهة الطبيب عبر
      party_id (V2 §٣٥). (COMM-DETAIL-1) القاعدة في lib/commission-access.ts —
      وطبيبٌ شخصيّ بلا جهة مربوطة لا يرى شيئًا بدل أن يرى الجميع. */
-  const viewer = await resolveCommissionViewer(session);
+  try {
+    return await withFinanceLeaf(session,["finance.commissions.view-own","finance.commissions.view-all"],false,async(client,who)=>{
+  const viewer = await commissionViewerOn(who,client);
   if (viewer.kind === "denied") {
     return NextResponse.json({ message: viewer.message }, { status: viewer.status });
   }
@@ -40,7 +43,6 @@ export async function GET(request: Request) {
   // (TD-05) الأساس دستوري من الكود.
   const base = CLINIC_BASE_CURRENCY;
 
-  try {
     /* (COMM-DETAIL-1 · F-8) وضع التفصيل: سطرٌ لكل حصة طبيب من المحرّك نفسه — بمرشّحات
        الطبيب والتخصص والعملة. الطبيب الشخصيّ مقيَّدٌ بجهته مهما طلب. */
     if (params.get("detail") === "1") {
@@ -60,7 +62,7 @@ export async function GET(request: Request) {
         doctorId,
         currency: currencyParam && isCurrency(currencyParam) ? currencyParam : null,
         category: categoryParam && CATEGORY_PATTERN.test(categoryParam) ? categoryParam : null,
-      });
+      },client);
       return NextResponse.json({
         ...report,
         // المواد غير المنسوبة لا تخصّ طبيبًا بعينه — للإدارة وحدها.
@@ -70,13 +72,13 @@ export async function GET(request: Request) {
       });
     }
 
-    const periodRows = await commissionReport(start, end);
+    const periodRows = await commissionReport(start, end,undefined,client);
     /* الرصيد المالي للطبيب لا يبدأ من مرشح الشاشة: أي زيادة صُرفت في شهر سابق
        تظل مديونية حتى تغطيها عمولة لاحقة. لذلك نحسب رصيدًا مشتقًا من كامل
        التاريخ حتى نهاية التقرير، من نفس محرك العمولة ونفس سندات الصرف. */
     const cumulativeRows = start === COMMISSION_BALANCE_EPOCH
       ? periodRows
-      : await commissionReport(COMMISSION_BALANCE_EPOCH, end);
+      : await commissionReport(COMMISSION_BALANCE_EPOCH, end,undefined,client);
     const allRows = mergeCommissionBalances(periodRows, cumulativeRows);
 
     const rows = isPersonalOnly
@@ -90,7 +92,9 @@ export async function GET(request: Request) {
       baseCurrency: isCurrency(base) ? base : "YER",
       isPersonalOnly,
     });
-  } catch {
+    });
+  } catch(error) {
+    if(error instanceof FinanceLeafDenied)return financeLeafDenied();
     return NextResponse.json({ message: "تعذّر تحميل العمولات." }, { status: 500 });
   }
 }

@@ -3,7 +3,7 @@ name: CI
 on:
   pull_request:
     # Run the same mandatory gates for the current Staging integration PRs.
-    branches: [main, "feat/dot-staging-integrated-20261128", "feat/dot-staging-632-numbering-639-20261201", "feat/numbering-activation-closure-20261201", "fix/stage-legacy-full-restore-profile-20261202"]
+    branches: [main, "feat/dot-staging-integrated-20261128", "feat/dot-staging-632-numbering-639-20261201", "feat/numbering-activation-closure-20261201", "fix/stage-legacy-full-restore-profile-20261202", "fix/staging-owner-clinician-cancel-on-656-20261202"]
   push:
     branches: [main, "feat/**", "hardening/**", "fix/**"]
   workflow_dispatch:
@@ -363,7 +363,20 @@ jobs:
       - name: HTTP security integration tests
         env:
           HR_EVIDENCE_DIR: /tmp/hr-evidence
+          STAFF_ACCESS_EVIDENCE_DIR: /tmp/staff-access-evidence
         run: npm run test:security-http
+
+      - name: Upload synthetic staff access and cancellation screens
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: staff-access-browser
+          path: |
+            /tmp/staff-access-evidence/desktop-invoice-preview.png
+            /tmp/staff-access-evidence/mobile-dependency.png
+            /tmp/staff-access-evidence/desktop-cancel-impact.png
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Isolated inventory proposal HTTP tests (explicit opt-in)
         env:

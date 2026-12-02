@@ -19,6 +19,7 @@ vi.mock("@/lib/db", () => ({
   recordAudit: mocks.audit,
   setPatientOpeningBalance: mocks.opening,
   getPatientFile: mocks.file,
+  getPatient: async (id: number) => (await mocks.file(id))?.patient ?? null,
   doctorOwnsPatient: mocks.owns,
   patientHasVisitToday: mocks.visitToday,
   getSettings: mocks.settings,
@@ -109,14 +110,17 @@ describe.each(cases)("$method patient write authority", ({ method, permission, s
     expect(await response.json()).toMatchObject({ id: patient.id, fullName });
     expect(writer).toHaveBeenCalledTimes(1);
     if (method === "POST") {
-      expect(mocks.create).toHaveBeenCalledWith(expect.objectContaining({ fullName }), false);
+      expect(mocks.create).toHaveBeenCalledWith(expect.objectContaining({ fullName }), false, {
+        actor: session.username, actorId: session.userId, actorRole: session.role, key: null,
+        opening: null, openingDateSpecified: false, authorize: expect.any(Function),
+      });
       expect(mocks.update).not.toHaveBeenCalled();
     } else {
       expect(mocks.owns).toHaveBeenCalledExactlyOnceWith(7, patient.id);
       expect(mocks.update).toHaveBeenCalledWith(patient.id, expect.objectContaining({ fullName }));
       expect(mocks.create).not.toHaveBeenCalled();
     }
-    expect(mocks.audit).toHaveBeenCalledTimes(1);
+    expect(mocks.audit).toHaveBeenCalledTimes(method === "POST" ? 0 : 1);
     expect(mocks.opening).not.toHaveBeenCalled();
     expect(mocks.delete).not.toHaveBeenCalled();
   });
@@ -124,9 +128,11 @@ describe.each(cases)("$method patient write authority", ({ method, permission, s
   it.each(["admin", "reception", "assistant"] as const)("preserves the existing %s role path", async (role) => {
     mocks.session.mockResolvedValue({ ...session, role });
     mocks.user.mockRejectedValue(new Error("Doctor-only lookup must not run"));
-    expect((await invoke(request(method))).status).toBe(status);
+    // The released assistant proxy only admits today's visit file; registration requires its individual grant.
+    const needsGrant = method === "POST" && role === "assistant";
+    expect((await invoke(request(method))).status).toBe(needsGrant ? 403 : status);
     expect(mocks.user).not.toHaveBeenCalled();
-    expect(writer).toHaveBeenCalledTimes(1);
+    expect(writer).toHaveBeenCalledTimes(needsGrant ? 0 : 1);
   });
 
   it("still rejects an absent session", async () => {
@@ -144,5 +150,46 @@ describe("PATCH patient access remains independent of edit permission", () => {
     expect((await PATCH(request("PATCH"), { params: Promise.resolve({ id: "91" }) })).status).toBe(403);
     expect(mocks.owns).toHaveBeenCalledExactlyOnceWith(7, patient.id);
     expectNoWrites();
+  });
+});
+
+describe("registration retry identity and privacy", () => {
+  const key = "synthetic-registration-retry";
+  function register(body: Record<string, unknown>, headerKey?: string) {
+    return POST(new Request("http://test.invalid/api/patients", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...(headerKey && { "Idempotency-Key": headerKey }) },
+      body: JSON.stringify({ fullName, ...body }),
+    }));
+  }
+
+  it.each([undefined, key])("accepts the body request ID for a basic registration grant (header %s)", async header => {
+    mocks.session.mockResolvedValue({ ...session, role: "assistant", staffAccessOverrides: { "patients.create": true } });
+    expect((await register({ requestId: key }, header)).status).toBe(201);
+    expect(mocks.create.mock.calls[0][2]).toMatchObject({ key, actorId: session.userId, authorize: expect.any(Function) });
+  });
+
+  it("rejects a different or malformed body key before registration", async () => {
+    expect((await register({ requestId: key }, "another-registration-key")).status).toBe(400);
+    expect((await register({ requestId: "x" })).status).toBe(400);
+    expect(mocks.create).not.toHaveBeenCalled();
+  });
+
+  it("returns a reviewable duplicate warning without another patient's identity", async () => {
+    mocks.create.mockResolvedValue({ ok: false, duplicates: [{ reason: "phone", patient, score: 10 }] });
+    const response = await register({ requestId: key }, key);
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ code: "duplicate-review", message: expect.any(String) });
+  });
+
+  it("preserves published receipt failure codes and an earlier opening warning", async () => {
+    mocks.create.mockResolvedValueOnce({ ok: false, status: 410, code: "patient_gone", message: "اختبار" })
+      .mockResolvedValueOnce({ ok: true, patient, warning: "تحذير تجريبي" });
+    const gone = await register({ requestId: key });
+    expect(gone.status).toBe(410);
+    expect(await gone.json()).toEqual({ code: "patient_gone", message: "اختبار" });
+    const replay = await register({ requestId: key });
+    expect(replay.status).toBe(201);
+    expect(await replay.json()).toMatchObject({ id: patient.id, warning: "تحذير تجريبي" });
   });
 });

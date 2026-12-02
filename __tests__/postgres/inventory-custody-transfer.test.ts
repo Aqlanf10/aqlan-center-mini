@@ -683,3 +683,95 @@ describe("P49/51/55/61 custody allocation transactions (no financial posting)",(
 
 
 
+
+it("P67 compares reconciled physical custody and a versioned target before independent emergency approval", async () => {
+  const f = await fixture();
+  const sent = transfer(f);
+  await custody.dispatchCustodyTransfer(admin, key(), sent);
+  await custody.acknowledgeCustodyTransfer(doctorA, key(), ack(sent));
+  const target = { locationId:f.destination,itemId:f.itemId,targetQuantity:"60",expectedVersion:0,reason:"Synthetic target approved for this clinician" };
+  await expect(custody.setCustodyTarget(doctorA,key(),target)).rejects.toMatchObject({code:"operation_forbidden"});
+  await custody.setCustodyTarget(admin,key(),target);
+  const request = { id:key(),version:1,branchId:"clinic",requestedBy:doctorA.userId,reason:"Synthetic emergency requirement",
+    proposedSupplierPartyId:null,value:null,custodyReplenishment:{locationId:f.destination,emergency:true,reason:"Urgent additional treatment"},
+    lines:[{id:key(),itemId:f.itemId,quantity:"1",conversion:{itemId:f.itemId,version:1,enteredUnit:"box",baseUnit:"cartridge",
+      baseUnitsPerEnteredUnit:"50",enteredPrecision:0,basePrecision:0}}] };
+  await expect(procurement.submitPurchaseRequest(doctorB,key(),{...request,requestedBy:doctorB.userId})).rejects.toMatchObject({code:"custody_owner_forbidden"});
+  await procurement.submitPurchaseRequest(doctorA,key(),request);
+  const approval = {requestId:request.id,version:1,decisions:[{lineId:request.lines[0].id,quantity:"1",reason:"Reviewed additional demand"}],valuation:null};
+  const preview = await procurement.readReplenishmentPreview(admin,request.id);
+  expect(preview.lines).toEqual([{itemId:f.itemId,targetVersion:1,targetQuantity:"60",remainingQuantity:"30"}]);
+  await expect(procurement.approvePurchaseRequest(admin,key(),approval)).rejects.toMatchObject({code:"stale_version"});
+  await custody.recordCustodyUsage(doctorA,key(),{id:key(),locationId:f.destination,lotId:f.lot,kind:"consumed",quantity:"1",reason:"Use after preview"});
+  await expect(procurement.approvePurchaseRequest(admin,key(),{...approval,expectedCustody:preview.lines})).rejects.toMatchObject({code:"stale_version"});
+  const changed = await procurement.readReplenishmentPreview(admin,request.id);
+  await custody.setCustodyTarget(admin,key(),{...target,expectedVersion:1,targetQuantity:"65"});
+  await expect(procurement.approvePurchaseRequest(admin,key(),{...approval,expectedCustody:changed.lines})).rejects.toMatchObject({code:"stale_version"});
+  const latest = await procurement.readReplenishmentPreview(admin,request.id);
+  expect(latest.lines[0]).toMatchObject({targetVersion:2,targetQuantity:"65",remainingQuantity:"29"});
+  const effects = await moneyEffects();
+  const op = key();
+  await procurement.approvePurchaseRequest(admin,op,{...approval,expectedCustody:latest.lines});
+  expect(await procurement.approvePurchaseRequest(admin,op,{...approval,expectedCustody:latest.lines})).toMatchObject({replayed:true});
+  const { rows } = await db.getPool().query("SELECT actor_id,decision FROM purchase_approval_events WHERE request_id=$1",[request.id]);
+  expect(rows).toHaveLength(1);
+  expect(rows[0]).toMatchObject({actor_id:admin.userId,decision:{custodyReview:{locationId:f.destination,emergency:true,
+    lines:[{itemId:f.itemId,targetVersion:2,targetQuantity:"65",remainingQuantity:"29",approvedQuantity:"50",
+      earlyReplenishment:true,exceptionReviewRequired:true}]}}});
+  expect(await moneyEffects()).toEqual(effects);
+});
+
+it("P69 records a disputed loss once; a stocktake or package document cannot assign a financial obligation", async () => {
+  const f = await fixture();
+  const sent = transfer(f);
+  await custody.dispatchCustodyTransfer(admin,key(),sent);
+  await custody.acknowledgeCustodyTransfer(doctorA,key(),ack(sent));
+  const effects = await moneyEffects();
+  const document = {id:key(),locationId:f.destination,lotId:f.lot,countedQuantity:"27",reason:"Three pieces missing on count"};
+  const op = key();
+  const injected = {...document,doctorDebtMinor:5000,assistantDebtMinor:5000};
+  await expect(custody.recordCustodyStocktake(doctorA,op,injected)).rejects.toMatchObject({code:"invalid_document"});
+  const observed = await custody.recordCustodyStocktake(doctorA,op,document);
+  expect(observed).toMatchObject({differenceQuantity:"-3",reviewRequired:true,automaticFinancialAdjustmentMinor:0,payableEffects:0,cashEffects:0});
+  expect(await custody.recordCustodyStocktake(doctorA,op,document)).toMatchObject({replayed:true});
+  const closure = {id:key(),locationId:f.destination,lotId:f.lot,packageId:sent.lines[0].id,evidenceEventId:document.id,hazard:"sharp" as const,
+    policy:"safe_disposal_record" as const,originalQuantity:"30",recordedConsumptionQuantity:"0",returnedOrTransferredQuantity:"0",
+    approvedWasteQuantity:"0",remainingQuantity:"27",reason:"Investigate missing pieces",assistantDebtMinor:5000};
+  await expect(custody.closeCustodyPackage(doctorA,key(),closure)).rejects.toMatchObject({code:"invalid_document"});
+  expect((await db.getPool().query("SELECT count(*)::int AS n FROM custody_stocktakes WHERE id=$1",[document.id])).rows[0].n).toBe(1);
+  expect(await moneyEffects()).toEqual(effects);
+});
+
+it("P65 retains separate, independent, reversible cause decisions on the original discrepancy without changing stock or money", async () => {
+  const variance = await import("../../lib/inventory-domain/custody-variance");
+  const f = await fixture();
+  const transferToDoctor = transfer(f,"100");
+  await custody.dispatchCustodyTransfer(admin,key(),transferToDoctor);
+  await custody.acknowledgeCustodyTransfer(doctorA,key(),ack(transferToDoctor,"100"));
+  await custody.recordCustodyUsage(doctorA,key(),{id:key(),locationId:f.destination,lotId:f.lot,kind:"consumed",quantity:"60",reason:"Documented use"});
+  const count = {id:key(),locationId:f.destination,lotId:f.lot,countedQuantity:"0",reason:"Empty on count"};
+  const counted = await custody.recordCustodyStocktake(doctorA,key(),count);
+  expect(counted).toMatchObject({differenceQuantity:"-40",reviewRequired:true});
+  const before = await moneyEffects();
+  const input = {source:"stocktake" as const,sourceId:count.id,expectedVersion:0,reason:"Signed independent recount and supplier packing note"};
+  await expect(variance.recordVarianceReview(doctorB,key(),"investigate",input)).rejects.toMatchObject({code:"custody_owner_forbidden"});
+  const created = await variance.recordVarianceReview(doctorA,key(),"investigate",input);
+  expect(created).toMatchObject({version:1,step:"investigate",previousId:null});
+  await expect(variance.recordVarianceReview(admin,key(),"approve",{...input,reason:"",expectedVersion:1})).rejects.toMatchObject({code:"reason_required"});
+  const approvals = await Promise.allSettled([1,2].map(() => variance.recordVarianceReview(admin,key(),"approve",{
+    ...input,expectedVersion:1,reason:"Approved cause against documented count and supplier note"})));
+  expect(approvals.filter(r => r.status === "fulfilled")).toHaveLength(1);
+  expect(approvals.find(r => r.status === "rejected")).toMatchObject({reason:{code:"stale_version"}});
+  const approved = (await custody.readDoctorCustody(doctorA)).varianceReviews.find(row => row.sourceId === count.id)!;
+  expect(approved).toMatchObject({sourceId:count.id,actorId:admin.userId,investigatedBy:doctorA.userId,version:2,previousId:created.id});
+  expect((await custody.readDoctorCustody(doctorB)).varianceReviews.some(row=>row.sourceId===count.id)).toBe(false);
+  const reopened = await variance.recordVarianceReview(admin,key(),"reopen",{...input,expectedVersion:2,reason:"Later count requires an amended explanation"});
+  expect(reopened).toMatchObject({step:"reopen",version:3,previousId:approved.id});
+  const selfInvestigated = await variance.recordVarianceReview(admin,key(),"investigate",{...input,expectedVersion:3,reason:"Additional packing record arrived"});
+  await expect(variance.recordVarianceReview(admin,key(),"approve",{...input,expectedVersion:4})).rejects.toMatchObject({code:"variance_independence_forbidden"});
+  expect(selfInvestigated.previousId).toBe(reopened.id);
+  expect((await db.getPool().query("SELECT count(*)::int AS n FROM inventory_operations WHERE result->>'sourceId'=$1",[count.id])).rows[0].n).toBe(4);
+  expect((await db.getPool().query("SELECT document FROM custody_stocktakes WHERE id=$1",[count.id])).rows[0].document)
+    .toMatchObject({differenceQuantity:"-40",reviewRequired:true,automaticFinancialAdjustmentMinor:0});
+  expect(await moneyEffects()).toEqual(before);
+});

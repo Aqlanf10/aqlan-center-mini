@@ -1,3 +1,6 @@
+import { bindTestStaffOwner } from "./_staff-owner-proof";
+import { restoreHistoricalCancelledInvoice } from "./_historical-invoice-cancellation";
+import { seedFinanceActor } from "../helpers/finance-actor";
 import { Client } from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { assertRealPostgresUrl, dropPublicSchema, stubPostgresEnv } from "./_setup";
@@ -86,16 +89,17 @@ async function invoiceSource(target: Issued) {
     items: await q(`SELECT * FROM invoice_items WHERE invoice_id = $1 ORDER BY id`, [target.invoiceId]) };
 }
 /** Independent autocommit witness, matching the repository's TD05 lock-order pattern. */
-async function waiting(pattern: string, minimum = 1) {
+async function waiting(condition: string | { blockedBy: number }, minimum = 1) {
   const deadline = Date.now() + 15_000;
   while (Date.now() < deadline) {
-    const { rows: [row] } = await witness.query<{ count: number }>(
-      `SELECT COUNT(*)::int AS count FROM pg_stat_activity WHERE datname = current_database()
-       AND wait_event_type = 'Lock' AND query LIKE $1`, [pattern]);
-    if (row.count >= minimum) return;
+    const { rows } = await witness.query<{ pid: number }>(
+      `SELECT pid FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'
+       AND query LIKE $1 AND ($2::integer IS NULL OR $2 = ANY(pg_blocking_pids(pid)))`,
+      typeof condition === "string" ? [condition, null] : ["%", condition.blockedBy]);
+    if (rows.length >= minimum) return rows[0].pid;
     await new Promise((resolve) => setTimeout(resolve, 25));
   }
-  throw new Error(`No deterministic lock witness for ${pattern}`);
+  throw new Error(`No deterministic lock witness for ${JSON.stringify(condition)}`);
 }
 
 describe("explicit issued-installment recovery on canonical PostgreSQL", () => {
@@ -199,7 +203,7 @@ describe("explicit issued-installment recovery on canonical PostgreSQL", () => {
     const shift = await db.getOpenShift(); if (!shift) throw new Error("no shift");
     await rate("SAR", "0");
     await db.setPlanStatus(target.planId, "completed", { actor: "recovery-admin", actorRole: "admin" });
-    await db.setInvoiceStatus(target.invoiceId, "cancelled", { actor: "recovery-admin", actorRole: "admin" });
+    await restoreHistoricalCancelledInvoice(target.invoiceId, { actor: "recovery-admin", actorRole: "admin" });
     expect((await db.closeShift({ id: shift.id, closedBy: "recovery-test", counted: shift.expected, note: "Synthetic closure" })).reason).toBeNull();
     try {
       const replay = await db.recordReversedInstallmentRecovery(request);
@@ -567,7 +571,7 @@ describe("explicit issued-installment recovery on canonical PostgreSQL", () => {
     }
   });
 
-  it("cancellation owning the invoice first refuses recovery without reviving it", async () => {
+  it("restoring a historical cancellation before recovery refuses recovery without reviving the invoice", async () => {
     const target = await issued(); await refund(target);
     let pending: ReturnType<typeof db.recordReversedInstallmentRecovery> | undefined;
     await gate.query("BEGIN"); await gate.query(`SELECT id FROM invoices WHERE id = $1 FOR UPDATE`, [target.invoiceId]);
@@ -580,20 +584,55 @@ describe("explicit issued-installment recovery on canonical PostgreSQL", () => {
     } finally { await gate.query("ROLLBACK").catch(() => {}); await pending; }
   });
 
-  it("recovery owning the invoice first commits once before a later cancellation", async () => {
+  it("recovery owning the invoice first commits once before a historical cancellation is restored", async () => {
     const target = await issued(); await refund(target);
     let pending: ReturnType<typeof db.recordReversedInstallmentRecovery> | undefined;
-    let cancel: ReturnType<typeof db.setInvoiceStatus> | undefined;
+    let cancel: ReturnType<typeof restoreHistoricalCancelledInvoice> | undefined;
     await gate.query("BEGIN"); await gate.query(`SELECT id FROM treatment_plans WHERE id = $1 FOR UPDATE`, [target.planId]);
     try {
       pending = db.recordReversedInstallmentRecovery(recovery(target, "recovery-before-cancel")); void pending.catch(() => {});
-      await waiting("%FROM treatment_plans WHERE patient_id =%ORDER BY id FOR SHARE%");
-      cancel = db.setInvoiceStatus(target.invoiceId, "cancelled", { actor: "recovery-admin", actorRole: "admin" }); void cancel.catch(() => {});
-      await waiting("%FROM invoices WHERE id =%FOR UPDATE%");
+      const recoveryPid = await waiting("%FROM treatment_plans WHERE patient_id =%ORDER BY id FOR SHARE%");
+      cancel = restoreHistoricalCancelledInvoice(target.invoiceId, { actor: "recovery-admin", actorRole: "admin" }); void cancel.catch(() => {});
+      await waiting({ blockedBy: recoveryPid });
       await gate.query("COMMIT");
       const result = await pending; expect(result.reason).toBeNull(); expect((await cancel)?.status).toBe("cancelled");
       expect(await audits(result.payment!.id)).toHaveLength(1); expect(await due(target)).toBe(-7_000);
     } finally { await gate.query("ROLLBACK").catch(() => {}); await Promise.allSettled([pending, cancel].filter((p) => p !== undefined)); }
+  });
+
+  it("a signed cancellation waits for recovery and refuses to cancel the recovered invoice", async () => {
+    const { cancelMistakenInvoice } = await import("../../lib/invoice-cancellation");
+    const target = await issued();
+    await refund(target);
+    const owner = await seedFinanceActor(db.getPool(), "recovery-owner");
+    bindTestStaffOwner(owner.userId, owner.credentialVersion!);
+    let pending: ReturnType<typeof db.recordReversedInstallmentRecovery> | undefined;
+    let cancel: ReturnType<typeof cancelMistakenInvoice> | undefined;
+    await gate.query("BEGIN");
+    try {
+      await gate.query("SELECT id FROM treatment_plans WHERE id=$1 FOR UPDATE", [target.planId]);
+      pending = db.recordReversedInstallmentRecovery(recovery(target, "recovery-before-signed-cancel"));
+      void pending.catch(() => {});
+      const recoveryPid = await waiting("%FROM treatment_plans WHERE patient_id =%ORDER BY id FOR SHARE%");
+      cancel = cancelMistakenInvoice(target.invoiceId, "Synthetic cancellation after recovery", owner);
+      void cancel.catch(() => {});
+      await waiting({ blockedBy: recoveryPid });
+      await gate.query("COMMIT");
+      const result = await pending;
+      expect(result.reason).toBeNull();
+      await expect(cancel).rejects.toMatchObject({ status: 409, review: { canCancel: false, links: { payment: true } } });
+      expect(await due(target)).toBe(0);
+      expect(await audits(result.payment!.id)).toHaveLength(1);
+      expect((await db.patientLedger(target.patientId)).payments).toHaveLength(3);
+      expect(await q("SELECT id FROM invoices WHERE id=$1 AND status<>'cancelled'", [target.invoiceId]))
+        .toEqual([{ id: target.invoiceId }]);
+      expect(await q("SELECT id FROM audit_log WHERE action='invoice.cancel' AND entity='invoice' AND entity_id=$1", [String(target.invoiceId)]))
+        .toHaveLength(0);
+    } finally {
+      await gate.query("ROLLBACK");
+      await Promise.allSettled([pending, cancel]);
+      vi.unstubAllEnvs();
+    }
   });
 
   async function unrelatedPaidInvoice(target: Issued) {
@@ -609,7 +648,7 @@ describe("explicit issued-installment recovery on canonical PostgreSQL", () => {
   it("refuses recovery cash above positive actual account due, even when linked invoice remainder is larger", async () => {
     const target = await issued(); await refund(target);
     const otherInvoice = await unrelatedPaidInvoice(target);
-    await db.setInvoiceStatus(otherInvoice, "cancelled", { actor: "recovery-admin", actorRole: "admin" });
+    await restoreHistoricalCancelledInvoice(otherInvoice, { actor: "recovery-admin", actorRole: "admin" });
     const before = await db.patientLedger(target.patientId); const cash = await drawer();
     const projection = await db.patientReversedInstallmentRecoveries(target.patientId);
     expect(projection.recoveries[0]).toMatchObject({ remainingMinor: 7_000, actualAccountDueMinor: 0, suggestedCashMinor: 0, accountCreditReview: true });
@@ -632,7 +671,7 @@ describe("explicit issued-installment recovery on canonical PostgreSQL", () => {
   it.each(["opening-first", "recovery-first"] as const)("opening addOnly and recovery obey the patient-before-table fence: %s", async (order) => {
     const target = await issued(); await refund(target);
     const creditedInvoice = await unrelatedPaidInvoice(target);
-    await db.setInvoiceStatus(creditedInvoice, "cancelled", { actor: "recovery-admin", actorRole: "admin" });
+    await restoreHistoricalCancelledInvoice(creditedInvoice, { actor: "recovery-admin", actorRole: "admin" });
     expect(await due(target)).toBe(0);
     const openingRequest = { patientId: target.patientId, currency: "SAR" as const, amountMinor: 7_000, asOfDate: "2026-01-01",
       note: "Synthetic opening debt against existing receipt credit", createdBy: "recovery-admin", addOnly: true };
@@ -663,7 +702,7 @@ describe("explicit issued-installment recovery on canonical PostgreSQL", () => {
   it.each(["set", "clear"] as const)("the account cap waits for an in-flight canonical opening %s and releases its table lock at commit", async (mode) => {
     const target = await issued(); await refund(target);
     const creditedInvoice = await unrelatedPaidInvoice(target);
-    await db.setInvoiceStatus(creditedInvoice, "cancelled", { actor: "recovery-admin", actorRole: "admin" });
+    await restoreHistoricalCancelledInvoice(creditedInvoice, { actor: "recovery-admin", actorRole: "admin" });
     const openingRequest = { patientId: target.patientId, currency: "SAR" as const, amountMinor: mode === "set" ? 1_000 : 7_000,
       asOfDate: "2026-01-01", note: "Synthetic strictly positive opening", createdBy: "recovery-admin" };
     await db.setPatientOpeningBalance(openingRequest);

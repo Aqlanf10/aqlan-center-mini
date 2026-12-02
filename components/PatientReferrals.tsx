@@ -6,6 +6,10 @@ import {
   REFERRAL_URGENCY_LABEL, WORKFLOW_STATE_LABEL,
   type Referral, type ReferralAction, type ReferralSpecialty, type ReferralUrgency,
 } from "@/lib/referrals";
+import { useSession } from "./SessionProvider";
+import { staffActionVisible } from "@/lib/staff-access-types";
+import { createRegistrationKey } from "@/lib/patient-create-warning";
+import { referralActions, referralClinicianRole, referralDeskRole } from "@/lib/staff-access-referrals";
 import type { Appointment } from "@/lib/schedule";
 import { friendlyDateLong } from "@/lib/reminders";
 import { clinicDateString } from "@/lib/schedule";
@@ -41,6 +45,7 @@ function createReferralOwner() {
   let write = 0;
   let pending = false;
   return {
+    requestKey: createRegistrationKey(),
     activate: () => { active = true; },
     retire: () => { active = false; read++; write++; pending = false; },
     beginRead: () => active ? ++read : null,
@@ -59,12 +64,25 @@ function createReferralOwner() {
   };
 }
 
-export function PatientReferrals({ patientId, canIssue, appointments = [] }: {
+export function PatientReferrals({ patientId, canIssue: nativeIssue, appointments = [] }: {
   patientId: number; canIssue: boolean;
   /** (REF-1) مواعيد المريض القادمة — «حجز الإحالة» يربط أحدها بالإحالة. */
   appointments?: Pick<Appointment, "id" | "scheduledDate" | "scheduledTime" | "status" | "doctorId" | "doctorName">[];
 }) {
-  const owner = useMemo(createReferralOwner, [patientId, canIssue]);
+  const session = useSession();
+  const role = session?.role ?? (nativeIssue ? "doctor" : "reception");
+  const canView = staffActionVisible(session, referralActions.view, referralClinicianRole(role));
+  const canIssue = nativeIssue && staffActionVisible(session, referralActions.issue, true);
+  const canPrint = referralClinicianRole(role) && staffActionVisible(session, referralActions.print, true);
+  const canClose = staffActionVisible(session, referralActions.close, referralDeskRole(role));
+  const canSchedule = staffActionVisible(session, referralActions.schedule, referralDeskRole(role));
+  const canTransition = staffActionVisible(session, referralActions.transition, referralClinicianRole(role));
+  const owner = useMemo(createReferralOwner, [patientId, role, canView, canIssue, canPrint, canClose, canSchedule, canTransition]);
+  const { requestKey } = owner;
+  const expected = (id: number) => {
+    const row = items.find(referral => referral.id === id);
+    return row ? {status:row.status, workflowState:row.workflowState, appointmentId:row.appointmentId} : undefined;
+  };
   useLayoutEffect(() => { owner.activate(); return owner.retire; }, [owner]);
   const [context, setContext] = useState(owner);
   const [items, setItems] = useState<Referral[]>([]);
@@ -82,12 +100,12 @@ export function PatientReferrals({ patientId, canIssue, appointments = [] }: {
   const [step, setStep] = useState<Step | null>(null);
 
   useEffect(() => {
-    if (!canIssue && appointments.length === 0) return;
+    if (!canView || (!canIssue && appointments.length === 0)) return;
     void fetch("/api/parties?kind=doctor", { cache: "no-store" })
       .then((response) => response.ok ? response.json() : [])
       .then((rows: unknown) => setDoctors(Array.isArray(rows) ? (rows as { id: number; name: string }[]) : []))
       .catch(() => setDoctors([]));
-  }, [canIssue, appointments.length]);
+  }, [canView, canIssue, appointments.length]);
 
   /** خطوةٌ داخلية واحدة — رسالة الخادم العربية كما هي عند الرفض (الصلاحية أو الحالة). */
   const runStep = async () => {
@@ -99,7 +117,7 @@ export function PatientReferrals({ patientId, canIssue, appointments = [] }: {
       const response = await fetch(`/api/referrals/${step.id}/transition`, {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          action: step.action, note: step.note || null, appointmentId: step.appointmentId || null,
+          expected: expected(step.id), action: step.action, note: step.note || null, appointmentId: step.appointmentId || null,
           procedurePerformed: step.procedurePerformed || null,
           followupRequired: step.action === "complete" ? step.followupRequired : null,
           mayReturn: step.action === "complete" ? step.mayReturn : null,
@@ -123,13 +141,15 @@ export function PatientReferrals({ patientId, canIssue, appointments = [] }: {
     if (operation === null) return;
     setBusy(true);
     try {
+      const body = JSON.stringify({ ...form, kind: "internal", toPartyId });
       const response = await fetch(`/api/patients/${patientId}/referrals`, {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...form, kind: "internal", toPartyId }),
+        method: "POST", headers: { "Content-Type": "application/json", "Idempotency-Key":requestKey.forBody(body) }, body,
       });
-      const payload = await response.json().catch(() => null) as { message?: string } | null;
+      const payload = await response.json().catch(() => null) as { id?: number; message?: string } | null;
       if (!owner.currentWrite(operation)) return;
       if (!response.ok) { setError(payload?.message ?? "تعذّر حفظ الإحالة."); return; }
+      if (!payload?.id || !Number.isSafeInteger(payload.id) || payload.id < 1) { setError("تعذّر تأكيد إصدار الإحالة. أعد المحاولة."); return; }
+      requestKey.acknowledged();
       setCreating(false);
       setToPartyId("");
       setForm({ toName: "", toSpecialty: "oral_surgery", reason: "", teeth: "", urgency: "routine" });
@@ -143,6 +163,7 @@ export function PatientReferrals({ patientId, canIssue, appointments = [] }: {
   };
 
   const load = useCallback(async () => {
+    if (!canView) return;
     const operation = owner.beginRead();
     if (operation === null) return;
     try {
@@ -160,7 +181,7 @@ export function PatientReferrals({ patientId, canIssue, appointments = [] }: {
     } finally {
       if (owner.currentRead(operation)) setLoading(false);
     }
-  }, [patientId, owner]);
+  }, [patientId, owner, canView]);
 
   useEffect(() => { void load(); }, [load]);
 
@@ -170,21 +191,23 @@ export function PatientReferrals({ patientId, canIssue, appointments = [] }: {
     /* نافذة الطباعة تُفتح هنا متزامنةً مع الضغطة — Safari يحجب النوافذ التي تُفتح بعد
        انتظار الشبكة، فتُحفظ الإحالة ولا يظهر الخطاب. تُوجَّه إلى الخطاب بعد الحفظ،
        وتُغلق إن فشل. */
-    const printTab = window.open("", "_blank");
+    const printTab = canPrint ? window.open("", "_blank") : null;
     setBusy(true);
     let printed = false;
     try {
       const response = await fetch(`/api/patients/${patientId}/referrals`, {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(form),
+        method: "POST", headers: { "Content-Type": "application/json", "Idempotency-Key":requestKey.forBody(JSON.stringify(form)) }, body: JSON.stringify(form),
       });
       const payload = await response.json().catch(() => null) as (Referral & { message?: string }) | null;
       if (!owner.currentWrite(operation)) return;
       if (!response.ok) { setError(payload?.message ?? "تعذّر حفظ الإحالة."); return; }
-      if (payload?.id && printTab) {
+      if (!payload?.id || !Number.isSafeInteger(payload.id) || payload.id < 1) { setError("تعذّر تأكيد إصدار الإحالة. أعد المحاولة."); return; }
+      if (printTab) {
         printTab.opener = null;
         printTab.location.href = `/print/referral/${payload.id}`;
         printed = true;
       }
+      requestKey.acknowledged();
       setCreating(false);
       setForm({ toName: "", toSpecialty: "oral_surgery", reason: "", teeth: "", urgency: "routine" });
       await load();
@@ -204,7 +227,7 @@ export function PatientReferrals({ patientId, canIssue, appointments = [] }: {
     try {
       const response = await fetch(`/api/referrals/${closing.id}`, {
         method: "PATCH", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: closing.action, note: closing.note }),
+        body: JSON.stringify({ action: closing.action, note: closing.note, expected: expected(closing.id) }),
       });
       const payload = await response.json().catch(() => null) as { message?: string } | null;
       if (!owner.currentWrite(operation)) return;
@@ -235,6 +258,7 @@ export function PatientReferrals({ patientId, canIssue, appointments = [] }: {
     return null;
   }
 
+  if (!canView) return <p role="status">لا تملك صلاحية عرض تفاصيل الإحالات.</p>;
   const ordered = [...items].sort((a, b) => Number(b.status === "sent") - Number(a.status === "sent"));
 
   return (
@@ -359,7 +383,7 @@ export function PatientReferrals({ patientId, canIssue, appointments = [] }: {
               ) : null}
               {item.kind === "internal" && item.workflowState ? (
                 <div className="mt-2 flex flex-wrap gap-1.5">
-                  {(INTERNAL_ACTIONS[item.workflowState] ?? []).map((option) => (
+                  {(INTERNAL_ACTIONS[item.workflowState] ?? []).filter(option => option.action === "schedule" ? canSchedule : canTransition).map((option) => (
                     <button key={option.action} type="button"
                       onClick={() => setStep({ id: item.id, action: option.action, note: "", appointmentId: "", procedurePerformed: "", followupRequired: false, mayReturn: false })}
                       className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-bold text-slate-700">
@@ -415,13 +439,13 @@ export function PatientReferrals({ patientId, canIssue, appointments = [] }: {
                 </div>
               ) : null}
               <div className="mt-2 flex flex-wrap gap-1.5">
-                {canIssue && item.kind !== "internal" ? (
+                {canPrint && item.kind !== "internal" ? (
                   <a href={`/print/referral/${item.id}`} target="_blank" rel="noopener"
                     className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-bold text-slate-700">
                     🖨️ الخطاب
                   </a>
                 ) : null}
-                {item.status === "sent" && item.kind !== "internal" ? (
+                {canClose && item.status === "sent" && item.kind !== "internal" ? (
                   <>
                     <button type="button" onClick={() => setClosing({ id: item.id, action: "complete", note: "" })}
                       className="rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-[11px] font-bold text-emerald-800">

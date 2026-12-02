@@ -14,6 +14,7 @@ import { PrintHeader, PrintFooter } from "@/components/PrintHeader";
 import { PrintButton } from "@/components/PrintButton";
 import { PrintableReportDocument } from "@/components/reports/PrintableReportDocument";
 import { buildReport, parseFilters, ReportInputError } from "@/lib/reports";
+import { canViewPatientMoney } from "@/lib/patient-access";
 import { canViewMoney } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
 import { historicalOpeningBuckets } from "@/lib/statement-historical-details";
@@ -46,7 +47,7 @@ export default async function StatementPage({ params, searchParams }: {
 
   const { id: rawId } = await params;
   const id = Number(rawId);
-  if (!Number.isInteger(id) || id <= 0) notFound();
+  if (!Number.isInteger(id) || id <= 0 || !await canViewPatientMoney(session, id)) notFound();
 
   const query = await searchParams ?? {};
   // The path remains the patient authority; a copied/tampered query cannot retarget it.

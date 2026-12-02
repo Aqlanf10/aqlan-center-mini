@@ -32,6 +32,7 @@ const DELIVERY_PRESETS = [2, 3, 5, 6, 7, 8, 10, 14];
 
 export default function LabServicesSettingsPage() {
   const [services, setServices] = useState<LabService[]>([]);
+  const [canManage, setCanManage] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
@@ -87,8 +88,11 @@ export default function LabServicesSettingsPage() {
         throw new Error(err?.message || "تعذّر تحميل دليل خدمات المختبر.");
       }
       const data = await res.json();
+      setCanManage(data.canManage === true);
       setServices(data.services || []);
     } catch (err) {
+      setCanManage(false);
+      setServices([]);
       setError(err instanceof Error ? err.message : "حدث خطأ غير متوقع.");
     } finally {
       setLoading(false);
@@ -322,7 +326,7 @@ export default function LabServicesSettingsPage() {
         ]}
       >
         <div className="flex flex-wrap items-center gap-2">
-          <button
+          {canManage && <button
             type="button"
             onClick={handleSeedDefaults}
             disabled={isSeeding || busy}
@@ -331,15 +335,15 @@ export default function LabServicesSettingsPage() {
           >
             <Icon name="refresh" className={`h-4 w-4 ${isSeeding ? "animate-spin text-brand-orange" : "text-slate-500"}`} />
             <span>بذر الدليل القياسي</span>
-          </button>
-          <button
+          </button>}
+          {canManage && <button
             type="button"
             onClick={openCreateModal}
             className="inline-flex items-center gap-2 rounded-xl bg-brand-orange px-4 py-2.5 text-xs font-extrabold text-white shadow-sm transition hover:opacity-95"
           >
             <Icon name="plus" className="h-4 w-4" />
             <span>إضافة خدمة جديدة</span>
-          </button>
+          </button>}
         </div>
       </PageHeader>
 
@@ -580,18 +584,18 @@ export default function LabServicesSettingsPage() {
               : "يمكنك إضافة خدمة معملية جديدة أو النقر على 'بذر الدليل القياسي' لتحميل الخدمات السنية الشائعة فورًا."}
           </p>
           <div className="mt-5 flex items-center gap-3">
-            <button
+            {canManage && <button
               onClick={handleSeedDefaults}
               className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-bold text-slate-700 shadow-xs hover:bg-slate-50"
             >
               بذر الدليل القياسي
-            </button>
-            <button
+            </button>}
+            {canManage && <button
               onClick={openCreateModal}
               className="rounded-xl bg-brand-orange px-4 py-2 text-xs font-extrabold text-white shadow-sm hover:opacity-95"
             >
               + إضافة خدمة جديدة
-            </button>
+            </button>}
           </div>
         </div>
       ) : viewMode === "grid" ? (
@@ -629,7 +633,7 @@ export default function LabServicesSettingsPage() {
                     </div>
 
                     {/* Active/Inactive Toggle Switch */}
-                    <button
+                    {canManage && <button
                       type="button"
                       onClick={() => toggleServiceStatus(service)}
                       className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-extrabold transition ${
@@ -645,7 +649,7 @@ export default function LabServicesSettingsPage() {
                         }`}
                       />
                       <span>{service.isActive ? "متاحة للطلب" : "معطلة"}</span>
-                    </button>
+                    </button>}
                   </div>
 
                   {/* Title & Description */}
@@ -706,22 +710,22 @@ export default function LabServicesSettingsPage() {
                   </span>
 
                   <div className="flex items-center gap-1">
-                    <button
+                    {canManage && <button
                       type="button"
                       onClick={() => openEditModal(service)}
                       className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 font-bold text-brand-blue transition hover:bg-blue-50"
                     >
                       <Icon name="edit" className="h-3.5 w-3.5" />
                       <span>تعديل</span>
-                    </button>
-                    <button
+                    </button>}
+                    {canManage && <button
                       type="button"
                       onClick={() => setDeleteConfirmService(service)}
                       className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 font-bold text-danger-600 transition hover:bg-danger-50"
                     >
                       <Icon name="trash" className="h-3.5 w-3.5" />
                       <span>حذف</span>
-                    </button>
+                    </button>}
                   </div>
                 </div>
               </div>
@@ -801,7 +805,7 @@ export default function LabServicesSettingsPage() {
                         ⏱️ {service.defaultDays || 5} أيام
                       </td>
                       <td className="p-3">
-                        <button
+                        {canManage && <button
                           type="button"
                           onClick={() => toggleServiceStatus(service)}
                           className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10px] font-extrabold transition ${
@@ -816,26 +820,26 @@ export default function LabServicesSettingsPage() {
                             }`}
                           />
                           <span>{service.isActive ? "نشط" : "معطل"}</span>
-                        </button>
+                        </button>}
                       </td>
                       <td className="p-3 text-left">
                         <div className="flex items-center justify-end gap-1">
-                          <button
+                          {canManage && <button
                             type="button"
                             onClick={() => openEditModal(service)}
                             className="rounded-lg p-1.5 text-brand-blue hover:bg-blue-50"
                             title="تعديل"
                           >
                             <Icon name="edit" className="h-4 w-4" />
-                          </button>
-                          <button
+                          </button>}
+                          {canManage && <button
                             type="button"
                             onClick={() => setDeleteConfirmService(service)}
                             className="rounded-lg p-1.5 text-danger-600 hover:bg-danger-50"
                             title="حذف"
                           >
                             <Icon name="trash" className="h-4 w-4" />
-                          </button>
+                          </button>}
                         </div>
                       </td>
                     </tr>
@@ -848,7 +852,7 @@ export default function LabServicesSettingsPage() {
       )}
 
       {/* Add / Edit Modal */}
-      {isModalOpen && (
+      {isModalOpen && canManage && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs">
           <div
             role="dialog"
@@ -1092,7 +1096,7 @@ export default function LabServicesSettingsPage() {
       )}
 
       {/* Delete / Deactivate Confirmation Dialog */}
-      {deleteConfirmService && (
+      {deleteConfirmService && canManage && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs">
           <div
             role="dialog"

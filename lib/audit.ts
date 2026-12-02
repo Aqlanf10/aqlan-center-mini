@@ -61,7 +61,7 @@ export type AuditAction =
   | "clinic_settings.update" | "clinic_settings.reset"
   | "clinic_settings.secret.replace" | "clinic_settings.secret.remove"
   | "user.create" | "user.update" | "user.disable"
-  | "doctor.permissions.update" | "user.finance-permissions.update" | "doctor.commission.update"
+  | "staff.access.update" | "doctor.permissions.update" | "user.finance-permissions.update" | "doctor.commission.update"
   /* (COMM-DETAIL-1) نسبة خاصة بحالة/خطة لطبيب — تعيين أو إلغاء بصفٍّ جديد مسبَّب. */
   | "commission.case_override.set" | "commission.case_override.void"
   | "backup.download" | "export.download"
@@ -95,7 +95,7 @@ export type AuditAction =
   /* (CASE-1) حالة تقويمٍ سابقة (قبل النظام)، وشدّةٌ سُجّلت (من التبويب أو داخل توقيع الزيارة). */
   | "ortho.baseline" | "ortho.adjustment" | "ortho.plan_link" | "ortho.billing_decision" | "ortho.responsible_doctor"
   | "ortho.workspace_update" | "ortho.access_denied" | "ortho.presentation_export"
-  | "ortho.case_create" | "visit.create"
+  | "ortho.case_create" | "visit.create" | "visit.link"
   | "ortho.strategy_revision" | "ortho.assessment.append"
   | "service_material.set" | "service_material.remove" | "recall.contact" | "plan.installment_reminder"
   | "appointment.create" | "appointment.update" | "lab_order.create"
@@ -259,6 +259,7 @@ export const AUDIT_LABEL: Record<AuditAction, string> = {
   "user.update": "تعديل مستخدم",
   "user.disable": "تعطيل مستخدم",
   "doctor.permissions.update": "تعديل صلاحيات الطبيب",
+  "staff.access.update": "تعديل صلاحيات الموظف وحدود تفويضه",
   "user.finance-permissions.update": "تعديل صلاحيات مالية لمستخدم",
   "doctor.commission.update": "تعديل نسبة/طريقة احتساب الطبيب",
   "commission.case_override.set": "تعيين نسبة عمولة خاصة بحالة",
@@ -383,6 +384,7 @@ export const AUDIT_LABEL: Record<AuditAction, string> = {
   "ortho.strategy_revision": "توثيق مراجعة خطة الحالة التقويمية",
   "ortho.assessment.append": "حفظ مراجعة تقييم وقياسات الحالة التقويمية",
   "visit.create": "فتح زيارة اليوم",
+  "visit.link": "ربط زيارة بملف المريض",
   "service_material.set": "ربط خدمة بمادة استهلاك",
   "service_material.remove": "إزالة ربط خدمة بمادة",
   "recall.contact": "متابعة مريض (موعد فائت أو انقطاع)",
@@ -430,7 +432,7 @@ export const SENSITIVE_ACTIONS: AuditAction[] = [
   "journal.manual", "fx.revalue", "settings.update", "user.create", "user.update",
   "clinic_settings.update", "clinic_settings.reset",
   "clinic_settings.secret.replace", "clinic_settings.secret.remove",
-  "user.disable", "doctor.permissions.update", "user.finance-permissions.update", "doctor.commission.update",
+  "staff.access.update", "user.disable", "doctor.permissions.update", "user.finance-permissions.update", "doctor.commission.update",
   "commission.case_override.set", "commission.case_override.void",
   "backup.download", "export.download", "document.reprint",
   "visit.addendum", "visit.clearance_bypass", "ai.settings.update", "ai.provider.save", "ai.provider.delete",

@@ -1,3 +1,4 @@
+import { acquireRestoreLifecycleLock } from "../staff-lifecycle-target.mjs";
 import { NUMBERING_CUTOVER_BLOCKER } from "./numbering-hold";
 import { mkdir, writeFile, readFile, rm } from "node:fs/promises";
 import { createHash } from "node:crypto";
@@ -176,6 +177,9 @@ export async function stagedRestore(options: StagedRestoreOptions): Promise<Stag
   const client = new Client(restoreClientConfigFor(options.targetUrl));
   try {
     await client.connect();
+    // Keep this dedicated session exclusive through preflight, migrations, replay, and verification.
+    // Nested migrate() takes the corresponding shared lock on this same session.
+    await acquireRestoreLifecycleLock(client);
 
     if (profile) {
       const { rows: [metadata] } = await client.query(

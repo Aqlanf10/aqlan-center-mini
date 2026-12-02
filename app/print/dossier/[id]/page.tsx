@@ -1,12 +1,14 @@
+import { staffActionAllowed } from "@/lib/staff-action-access";
 import { PrintMetadata, PrintTableFrame } from "@/components/PrintDocument";
 import { notFound } from "next/navigation";
 import { getPatientFile, getSettingsSafe, ledgerBalancesByCurrency, patientChart, patientLedger, patientPlanCurrencies } from "@/lib/db";
 import { PrintHeader } from "@/components/PrintHeader";
 import { PrintButton } from "@/components/PrintButton";
 import { PatientDossierEndo } from "@/components/PatientDossierEndo";
-import { listPatientEndo } from "@/lib/endodontics-db";
+import { readStaffEndo } from "@/lib/staff-endo-authority";
+import { endoVisible } from "@/lib/staff-care-policy";
 import { requireSession } from "@/lib/session";
-import { canAccessPatient } from "@/lib/patient-access";
+import { canAccessPatient, canViewPatientMoney } from "@/lib/patient-access";
 import { clinicDateString } from "@/lib/schedule";
 import { friendlyDateLong } from "@/lib/reminders";
 import {
@@ -99,17 +101,19 @@ export default async function PatientDossierPage({
   // Full clinical dossier: administrative intake and receipt printing do not grant clinical print access.
   if (session.role !== "admin" && session.role !== "doctor") notFound();
   if (!(await canAccessPatient(session, id))) notFound();
-  const showFinance = await canAccessPatient(session, id, "canViewPatientPayments");
+  const showVitals = await staffActionAllowed(session, "clinical.vitals.view", true);
+  const showChart = await staffActionAllowed(session, "clinical.chart.view", true);
+  const showFinance = await canViewPatientMoney(session,id);
 
   const today = clinicDateString(new Date(), CLINIC_ZONE_FALLBACK);
 
   const [patientData, chartData, ledgerData, planCurrencies, settings, endoTreatments] = await Promise.all([
     getPatientFile(id).catch(() => null),
-    patientChart(id).catch(() => null),
+    showChart ? patientChart(id).catch(() => null) : Promise.resolve(null),
     showFinance ? patientLedger(id).catch(() => null) : Promise.resolve(null),
     showFinance ? patientPlanCurrencies(id).catch(() => null) : Promise.resolve(null),
     getSettingsSafe(),
-    listPatientEndo(id).catch(() => null),
+    endoVisible(session) ? readStaffEndo(session,id).catch(() => null) : null,
   ]);
   /* (P1-5ب) الموقف المالي بعملاته — بقاعدة كشف الحساب نفسها: الدين بالسعودي يبقى
      سعوديًّا ودفعته تُسوّيه هو، لا رصيدًا يمنيًّا سالبًا. وأي فسادٍ في العملة يُخفي
@@ -127,7 +131,7 @@ export default async function PatientDossierPage({
 
   const { patient, visits } = patientData;
   const age = ageFromBirthYear(patient.birthYear, today);
-  const { badges, customNote, vitals } = parseMedicalAlerts(patient.medicalAlert);
+  const { badges, customNote, vitals } = parseMedicalAlerts(showVitals ? patient.medicalAlert : null);
   const bpRisk = getBloodPressureRisk(vitals?.bpSystolic, vitals?.bpDiastolic);
 
   const chartRecords = chartData?.records ?? [];
@@ -194,7 +198,7 @@ export default async function PatientDossierPage({
         </>
 
         {/* 2. محطة العلامات الحيوية وفصيلة الدم */}
-        <div style={{ margin: "3mm 0", border: "1px solid #cbd5e1", borderRadius: "2mm", overflow: "hidden" }}>
+        {showVitals && <div style={{ margin: "3mm 0", border: "1px solid #cbd5e1", borderRadius: "2mm", overflow: "hidden" }}>
           <div style={{ background: "#0f172a", color: "#fff", padding: "1.5mm 3mm", fontSize: "9.5pt", fontWeight: 700 }}>
             🩺 العلامات الحيوية ومؤشرات الخطورة السريرية (Vital Signs)
           </div>
@@ -237,10 +241,10 @@ export default async function PatientDossierPage({
               </div>
             </div>
           </div>
-        </div>
+        </div>}
 
         {/* 3. التنبيهات الطبية والسوابق المرضية والحساسية */}
-        <div style={{ margin: "3mm 0", border: "1px solid #fca5a5", background: "#fff1f2", borderRadius: "2mm", padding: "2.5mm 3mm" }}>
+        {showVitals && <div style={{ margin: "3mm 0", border: "1px solid #fca5a5", background: "#fff1f2", borderRadius: "2mm", padding: "2.5mm 3mm" }}>
           <div style={{ display: "flex", alignItems: "center", gap: "2mm", marginBottom: "1.5mm" }}>
             <span style={{ fontSize: "12pt" }}>⚠️</span>
             <span style={{ fontWeight: 800, fontSize: "9.5pt", color: "#9f1239" }}>
@@ -276,7 +280,7 @@ export default async function PatientDossierPage({
               ملاحظة الطبيب: {customNote}
             </p>
           )}
-        </div>
+        </div>}
 
         {/* 4. ملخص تشخيص ومخطط الأسنان */}
         <div style={{ margin: "3mm 0" }}>
@@ -375,7 +379,7 @@ export default async function PatientDossierPage({
           )}
         </div>
 
-        <PatientDossierEndo patientId={id} treatments={endoTreatments} />
+        {endoVisible(session) && <PatientDossierEndo patientId={id} treatments={endoTreatments} />}
 
         {/* 6. الموقف المالي للمريض */}
         {showFinance && !balances ? <p role="alert" style={{ margin: "3mm 0", fontSize: "8.5pt", color: "#9f1239" }}>

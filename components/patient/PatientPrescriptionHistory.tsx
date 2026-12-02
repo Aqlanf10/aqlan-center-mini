@@ -69,7 +69,8 @@ export function usePatientPrescriptionHistory(patientId: number | null, principa
   };
 }
 
-export function PatientPrescriptionHistory({ patientId, history, refresh, openHistory }: {
+export function PatientPrescriptionHistory({ patientId, history, refresh, openHistory, canPrint = false }: {
+  canPrint?: boolean;
   patientId: number;
   history: History;
   refresh: () => void;
@@ -124,7 +125,7 @@ export function PatientPrescriptionHistory({ patientId, history, refresh, openHi
                     {voided ? "مُبطلة، لا تُصرف" : "سارية"}
                   </span>
                 </div>
-                {!compact ? (
+                {!compact && canPrint ? (
                   <a href={`/print/prescription/${patientId}?rx=${row.id}`} target="_blank" rel="noopener noreferrer"
                     aria-label={`${label} رقم ${row.id} (علامة تبويب جديدة)`}
                     className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-bold text-navy-800 hover:bg-slate-50">

@@ -1,3 +1,4 @@
+vi.mock("../lib/finance-leaf-authority", () => import("./_finance-leaf-transport"));
 import { NextRequest } from "next/server";
 import { afterAll, describe, expect, it, vi } from "vitest";
 
@@ -10,7 +11,7 @@ vi.mock("../lib/session", () => ({
 }));
 vi.mock("../lib/db", async (importOriginal) => {
   const db = await importOriginal<typeof import("../lib/db")>();
-  return { ...db, getOpenShift: vi.fn(async () => null), listShifts: vi.fn(async () => []) };
+  return { ...db, getOpenShiftWith: vi.fn(async () => null), listShiftsWith: vi.fn(async () => []), getOpenShift: vi.fn(async () => null), listShifts: vi.fn(async () => []) };
 });
 
 const { CLINIC_TIME_ZONE, getOpenShift } = await import("../lib/db");

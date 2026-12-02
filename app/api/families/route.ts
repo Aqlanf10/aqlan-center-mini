@@ -1,7 +1,8 @@
+import { familyEditVisible } from "@/lib/staff-family-policy";
 import { NextResponse } from "next/server";
 import { createPatientFamily, findFamiliesByPhone, searchPatientFamilies } from "@/lib/db";
 import { json, readBody } from "@/lib/case-route";
-import { familyFailure, familyResponse, familyWriter } from "@/lib/family-route";
+import { familyFailure, familyResponse, familyWriter, familyMutationActor, familyWriteError } from "@/lib/family-route";
 import { validateFamilyDraft } from "@/lib/patient-families";
 
 export const dynamic = "force-dynamic";
@@ -20,8 +21,8 @@ export async function GET(request: Request) {
     if (phone) return NextResponse.json({ suggestions: await findFamiliesByPhone(phone) });
     if (term) return NextResponse.json({ families: await searchPatientFamilies(term) });
     return NextResponse.json({ families: [] });
-  } catch {
-    return json("تعذّر البحث عن العائلات.", 500);
+  } catch (error) {
+    return familyWriteError(error, "تعذّر البحث عن العائلات.");
   }
 }
 
@@ -34,10 +35,11 @@ export async function POST(request: Request) {
   const draft = validateFamilyDraft(read.body);
   if (!draft.ok) return json(draft.message, 400);
   try {
-    const result = await createPatientFamily(draft.value, { actor: guard.session.username, actorRole: guard.session.role });
+    if (draft.value.guarantor.kind !== "none" && !familyEditVisible(guard.session, true)) return json("لا تملك صلاحية تعيين الضامن.", 403);
+    const result = await createPatientFamily(draft.value, familyMutationActor(guard.session, draft.value.guarantor.kind !== "none"));
     if (!result.ok) return familyFailure(result.reason);
     return familyResponse(guard.session, result.family, 201);
-  } catch {
-    return json("تعذّر إنشاء العائلة. أعد المحاولة.", 500);
+  } catch (error) {
+    return familyWriteError(error, "تعذّر إنشاء العائلة. أعد المحاولة.");
   }
 }

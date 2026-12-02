@@ -25,6 +25,7 @@ import type { HrOperationalEmployment } from "./hr-operational-employment-shared
 
 import type { SessionPayload } from "./auth";
 import { isCurrency } from "./money";
+import { postgresDateOnly } from "./postgres-date-only";
 
 /* ── المفردات المغلقة ─────────────────────────────────────────────────────── */
 
@@ -381,7 +382,7 @@ export function cleanDate(value: unknown): string | null | undefined {
 /** عمود DATE يعود من pg ككائن Date — الوجهة الواجهية نصٌّ YYYY-MM-DD دائمًا. */
 function dateToIsoDate(value: Date | string | null): string | null {
   if (value === null) return null;
-  if (value instanceof Date) return value.toISOString().slice(0, 10);
+  if (value instanceof Date) return postgresDateOnly(value);
   return value;
 }
 

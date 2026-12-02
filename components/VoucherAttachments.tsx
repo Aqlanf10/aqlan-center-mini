@@ -17,7 +17,7 @@ interface Attachment {
  * تظهر على الشاشة وحدها (print-actions) فلا تدخل الورقة المطبوعة. الرفع يمرّ من
  * فحوص الخادم نفسها التي تمرّ منها الأشعة، والمرفق لا يُحذف: شاهدٌ مالي.
  */
-export function VoucherAttachments({ expenseId }: { expenseId: number }) {
+export function VoucherAttachments({ expenseId, mayUpload = true }: { expenseId: number; mayUpload?: boolean }) {
   const [items, setItems] = useState<Attachment[]>([]);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
@@ -72,7 +72,7 @@ export function VoucherAttachments({ expenseId }: { expenseId: number }) {
           ))}
         </ul>
       )}
-      <label style={{ display: "inline-block", cursor: busy ? "wait" : "pointer", fontWeight: 700 }}>
+      {mayUpload && <label style={{ display: "inline-block", cursor: busy ? "wait" : "pointer", fontWeight: 700 }}>
         📎 {busy ? "جارٍ الرفع…" : "إرفاق صورة أو PDF"}
         <input
           type="file"
@@ -82,7 +82,7 @@ export function VoucherAttachments({ expenseId }: { expenseId: number }) {
           onChange={(event) => { void upload(event.target.files?.[0] ?? null); event.target.value = ""; }}
           style={{ display: "none" }}
         />
-      </label>
+      </label>}
       {message ? <p role="status" style={{ margin: "6px 0 0" }}>{message}</p> : null}
     </div>
   );

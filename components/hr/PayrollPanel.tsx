@@ -1,5 +1,8 @@
 "use client";
 
+import { useSession } from "@/components/SessionProvider";
+import { hrReportRights } from "@/lib/staff-access-operations";
+
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Modal } from "@/components/Modal";
 import { payrollBlockerLabel, payrollReviewContractIds } from "@/lib/hr-payroll-review";
@@ -23,6 +26,7 @@ const pendingKey = (itemId: number) => `hr:payroll:pending:${itemId}`;
 const reversalKey = (itemId: number) => `hr:payroll:pending-reversal:${itemId}`;
 
 export function HrPayrollPanel() {
+  const printRights = hrReportRights(useSession());
   const [periods, setPeriods] = useState<PayrollPeriodItem[]>([]);
   const [selectedPeriod, setSelectedPeriod] = useState<string>("");
   const [selectedCurrency, setSelectedCurrency] = useState<HrCurrency>("YER");
@@ -385,7 +389,7 @@ export function HrPayrollPanel() {
             </button>
           )}
 
-          {activeRun && (
+          {activeRun && printRights.printPayroll && (
             <a
               href={`/print/hr/payroll/${activeRun.id}`}
               target="_blank"
@@ -482,7 +486,7 @@ export function HrPayrollPanel() {
                         <p className="font-semibold">الاستحقاق محجوب حتى مراجعة شروط الأجر</p>
                         <ul className="list-inside list-disc space-y-1">{item.blockerCodes.map(code => <li key={code}>{payrollBlockerLabel(code)}</li>)}</ul>
                         <p>المبلغ الصفري هنا لا يثبت عدم الاستحقاق. راجع العقود وتاريخ العمل؛ ثم أعد الاحتساب بعد توثيق القرار المطلوب.</p>
-                        {payrollReviewContractIds(item.payTermsSnapshot).map(id => <a key={id} className="block py-1 text-navy-800 underline" href={`/print/hr/contracts/${id}`} target="_blank" rel="noreferrer">قراءة العقد المرجعي #{id}</a>)}
+                        {printRights.printContracts && payrollReviewContractIds(item.payTermsSnapshot).map(id => <a key={id} className="block py-1 text-navy-800 underline" href={`/print/hr/contracts/${id}`} target="_blank" rel="noreferrer">قراءة العقد المرجعي #{id}</a>)}
                       </div>}
                     </td>
                     <td className="px-4 py-3">{formatAmount(item.baseSalaryMinor, activeRun.currency as Currency)}</td>

@@ -1,4 +1,6 @@
+import { isDeepStrictEqual } from "node:util";
 import { NextRequest, NextResponse } from "next/server";
+import { withTransaction } from "@/lib/transactions";
 import { requireSession } from "@/lib/session";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
 import {
@@ -241,24 +243,32 @@ export async function POST(
     mediaAssets,
   });
 
-  // A failed audit aborts the export before any patient data is returned.
-  await insertAuditRow(getPool(), {
-    action: "ortho.presentation_export",
-    entity: "patient",
-    entityId: String(patientId),
-    entityLabel: `عرض حالة تقويم #${patientId}`,
-    details: {
-      الصيغة: format,
-      إخفاء_الهوية: false,
-      عدد_الشرائح: deck.slides.length,
-      حالة_التقويم: orthoCaseId,
-      عدد_الصور_المحددة: selectedPhotos.length,
-    },
-    actor: session.username,
-    actorRole: session.role,
+  const pptxBytes = format === "pptx" ? generateEditablePptxBytes(deck) : null;
+  // Reading and embedding many images can outlast an employee permission edit.
+  // Commit the export audit only while the original clinical scope still holds.
+  const authorized = await withTransaction(getPool(), async client => {
+    const current = await evaluateOrthoPermission(session, { permission: "presentation.create", section: "reports" }, { patientId, orthoCaseId }, client);
+    if (!current.allowed || !isDeepStrictEqual(current.access, evalCreate.access)) return false;
+    await insertAuditRow(client, {
+      action: "ortho.presentation_export",
+      entity: "patient",
+      entityId: String(patientId),
+      entityLabel: `عرض حالة تقويم #${patientId}`,
+      details: {
+        الصيغة: format,
+        إخفاء_الهوية: false,
+        عدد_الشرائح: deck.slides.length,
+        حالة_التقويم: orthoCaseId,
+        عدد_الصور_المحددة: selectedPhotos.length,
+      },
+      actor: session.username,
+      actorRole: session.role,
+    });
+    return true;
   });
+  if (!authorized) return orthoForbiddenResponse();
 
-  if (format === "pdf") {
+  if (pptxBytes === null) {
     const cleanDeck = {
       ...deck,
       slides: deck.slides.map(({ images: _i, ...rest }) => rest),
@@ -266,7 +276,6 @@ export async function POST(
     return NextResponse.json({ ok: true, deck: cleanDeck, selectedPhotos, selectedPhotoDocumentIds: selectedPhotos.map(p => p.documentId) }, { status: 200, headers: NO_STORE_HEADERS });
   }
 
-  const pptxBytes = generateEditablePptxBytes(deck);
   const safeCode = (patient.patientNumber ?? String(patientId)).replace(/[^A-Za-z0-9_-]/g, "");
   const fileName = `AQLAN-Ortho-Case-${safeCode}.pptx`;
 

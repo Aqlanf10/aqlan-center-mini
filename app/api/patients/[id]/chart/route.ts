@@ -1,3 +1,4 @@
+import { clinicActionForPatient } from "@/lib/staff-clinic-authority";
 import { NextResponse } from "next/server";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
@@ -23,7 +24,7 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
   if (!session) return denied();
   const patientId = await patientIdFrom(context);
   if (!patientId) return NextResponse.json({ message: "رقم المريض غير صالح." }, { status: 400 });
-  if (!(await canAccessPatient(session, patientId))) {
+  if (!(await clinicActionForPatient(session, patientId, "clinical.chart.view", session.role === "admin" || session.role === "doctor"))) {
     return NextResponse.json({ message: "غير مصرّح لك بالاطلاع على مخطط هذا المريض." }, { status: 403 });
   }
 

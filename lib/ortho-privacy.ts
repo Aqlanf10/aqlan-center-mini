@@ -4,7 +4,7 @@ type ClinicalPermissions = Pick<DoctorPermissions,
   "canViewXrays" | "canUploadXrays" | "canViewPlans" | "canEditPlans" | "canEditPatient">;
 
 /** The case editor uses the same patient, plan and image grants as the clinical chart. */
-export function clinicalWorkspaceAccess(role: "admin" | "doctor", central: ClinicalPermissions) {
+export function clinicalWorkspaceAccess(role: "admin" | "doctor", central: ClinicalPermissions, toothChart = true) {
   const viewImages = central.canViewXrays === true;
   const editRecord = central.canEditPatient === true;
   const editImages = viewImages && central.canUploadXrays === true && editRecord;
@@ -29,7 +29,7 @@ export function clinicalWorkspaceAccess(role: "admin" | "doctor", central: Clini
       plan: viewPlan, appliances: viewPlan, sessions: true, retention: true, reports: true,
     },
     fields: {
-      medicalHistory: true, clinicalNotes: true, previousPhotos: viewImages,
+      medicalHistory: true, clinicalNotes: true, previousPhotos: viewImages, toothChart,
       financialBalances: role === "admin", internalNotes: true, identityFields: true,
     },
   };

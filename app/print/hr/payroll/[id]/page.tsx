@@ -4,7 +4,8 @@ import { canManageStaff } from "@/lib/hr";
 import { requireSession } from "@/lib/session";
 import { getSettingsSafe } from "@/lib/db";
 import { PrintFooter, PrintHeader } from "@/components/PrintHeader";
-import { PrintButton } from "@/components/PrintButton";
+import { TaskPrintControl } from "@/app/print/hr/tasks/TaskPrintControl";
+import { hrReportRights } from "@/lib/staff-access-operations";
 import { getPayrollRunById, listPayrollItems } from "@/lib/hr-payroll";
 import { formatAmount, CURRENCY_SHORT, type Currency } from "@/lib/money";
 import {
@@ -15,13 +16,14 @@ import {
 export const dynamic = "force-dynamic";
 
 export default async function PayrollPrintPage({
-  params,
+  params, searchParams,
 }: {
+  searchParams?: Promise<{ print?: string }>;
   params: Promise<{ id: string }>;
 }) {
   const session = await requireSession();
-  if (!session || !canManageStaff(session.role)) {
-    return <p className="p-6 text-sm">كشف مسير الرواتب للمدير وحده.</p>;
+  if (!session || !hrReportRights(session).printPayroll) {
+    return <p className="p-6 text-sm">لا تملك صلاحية طباعة كشف الرواتب.</p>;
   }
 
   const { id } = await params;
@@ -29,12 +31,16 @@ export default async function PayrollPrintPage({
   // missing resources, not unhandled domain errors during server rendering.
   const runId = Number(id);
   if (!Number.isSafeInteger(runId) || runId <= 0) notFound();
-  const run = await getPayrollRunById(id);
-  if (!run) {
-    notFound();
-  }
-
-  const items = await listPayrollItems(id);
+  const office = canManageStaff(session.role);
+  const ownItems = office ? null : await listPayrollItems(id, session.userId);
+  if (ownItems && ownItems.length !== 1) notFound();
+  const saved = await getPayrollRunById(id);
+  if (!saved || (!office && !(saved.status === "approved" || (saved.status === "closed" && saved.approvedAt)))) notFound();
+  const items = ownItems ?? await listPayrollItems(id);
+  const own = ownItems?.[0];
+  const run = own ? { ...saved, totalBaseSalaryMinor: own.baseSalaryMinor, totalAllowancesMinor: own.allowancesMinor,
+    totalCommissionsMinor: own.commissionsMinor, totalDeductionsMinor: own.deductionsMinor,
+    totalNetDueMinor: own.netDueMinor, totalPaidMinor: own.paidMinor } : saved;
   const settings = await getSettingsSafe();
   const currency = run.currency as Currency;
 
@@ -42,7 +48,7 @@ export default async function PayrollPrintPage({
     <div className="sheet sheet-report sheet-report-landscape print-document payroll-print" dir="rtl">
       <style>{`@page aqlan-payroll { size: A4 landscape; margin: 8mm; } @media print { .payroll-print { page: aqlan-payroll; } }`}</style>
       <div className="mb-4 flex justify-end print:hidden">
-        <PrintButton />
+        <TaskPrintControl printNow={(await searchParams)?.print === "1"} />
       </div>
 
       <PrintHeader title={run.status === "approved" ? "كشف مسير الرواتب والمستحقات المعتمد" : "كشف مسير الرواتب والمستحقات"} settings={settings} />
@@ -111,7 +117,7 @@ export default async function PayrollPrintPage({
             <tfoot className="bg-gray-100 font-bold font-mono border-t-2 border-gray-400">
               <tr>
                 <td colSpan={3} className="p-2 border font-sans text-center">
-                  الإجماليات الكلية ({run.currency}):
+                  {office ? "الإجماليات الكلية" : "إجمالي الموظف"} ({run.currency}):
                 </td>
                 <td className="p-2 border">{formatAmount(run.totalBaseSalaryMinor, currency)}</td>
                 <td className="p-2 border">{formatAmount(run.totalAllowancesMinor, currency)}</td>

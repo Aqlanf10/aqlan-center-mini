@@ -1,3 +1,5 @@
+import { InventoryDomainError } from "@/lib/inventory-domain/quantities";
+import { InventoryBusy } from "@/lib/inventory-domain/legacy-write-guard";
 import { NextResponse } from "next/server";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
@@ -6,6 +8,8 @@ import { isMovementKind } from "@/lib/inventory";
 import { parseAmount, CLINIC_BASE_CURRENCY, type Currency } from "@/lib/money";
 import { inventoryMovementForRead } from "@/lib/inventory-domain/presentation";
 import { canHandleMoney, canManageInventory, isAdmin } from "@/lib/roles";
+import { staffActionAllowed } from "@/lib/staff-action-access";
+import { clinicOperationsRole } from "@/lib/staff-access-ops";
 import { requireSession } from "@/lib/session";
 import { canAccessPatient } from "@/lib/patient-access";
 import { createInventoryPurchase } from "@/lib/inventory-purchase-db";
@@ -29,6 +33,9 @@ const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 export async function POST(request: Request, context: { params: Promise<{ id: string }> }) {
   const session = await requireSession();
   if (!session) return denied();
+  const canRecordPurchase = await staffActionAllowed(session, "inventory.purchases.record", canManageInventory(session.role));
+  const forbiddenPurchase = () => NextResponse.json({ message: "لا تملك صلاحية تسجيل عملية الشراء هذه." }, { status: 403 });
+  if (!clinicOperationsRole(session.role) && !canRecordPurchase) return forbiddenPurchase();
   const { id: rawId } = await context.params;
   const itemId = Number(rawId);
   if (!Number.isInteger(itemId) || itemId <= 0 || itemId > 2_147_483_647) {
@@ -42,6 +49,8 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   const requestKey = request.headers.get(INVENTORY_PURCHASE_KEY_HEADER);
   const envelope = purchaseEnvelope(body);
   const keyed = requestKey !== null || (isPurchaseRecord(body) && Object.hasOwn(body, "protocol"));
+  if (keyed && !canRecordPurchase) return forbiddenPurchase();
+  if (!keyed && !clinicOperationsRole(session.role)) return forbiddenPurchase();
   if (keyed && (!isPurchaseKey(requestKey) || !envelope)) {
     return NextResponse.json({ message: "صيغة طلب الشراء المحمي غير صالحة. حدّث الصفحة دون حذف الطلب المحفوظ." }, { status: 400 });
   }
@@ -57,6 +66,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   }
   const source = envelope ?? (isPurchaseRecord(body) ? body : {});
   if (!keyed && isUnwrappedFinancialPurchase(source)) {
+    if (!canRecordPurchase) return forbiddenPurchase();
     return NextResponse.json({ message: "يلزم تحديث الصفحة لتسجيل الشراء بطلب محمي من التكرار." }, { status: 409 });
   }
   const refuse = async (message: string, status: 400 | 404 | 409 = 400) => {
@@ -74,7 +84,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     return refuse("نوع الحركة غير معروف.");
   }
   const kind = source.kind;
-  if (!canManageInventory(session.role) && kind !== "out") {
+  if (!keyed && !canManageInventory(session.role) && kind !== "out") {
     return NextResponse.json(
       { message: "الإدخال والتسوية للمدير والاستقبال — والطبيب يسجّل استهلاكه." },
       { status: 403 },
@@ -115,7 +125,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
      من الإعدادات — فالثمن لحظةَ الشراء لا بسعر اليوم. */
   // (TD-05) الأساس دستوري من الكود.
   const baseCurrency: Currency = CLINIC_BASE_CURRENCY;
-  const unitCost = kind === "in" && canManageInventory(session.role)
+  const unitCost = kind === "in" && (keyed ? canRecordPurchase : canManageInventory(session.role))
     && typeof source.unitCost === "string" && source.unitCost.trim() !== ""
     ? parseAmount(source.unitCost, baseCurrency) : null;
   if (kind === "in" && typeof source.unitCost === "string"
@@ -181,7 +191,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     }
     supplierPartyId = parsedSupplier;
   }
-  if (supplierPartyId !== null && !canHandleMoney(session.role)) {
+  if (supplierPartyId !== null && (!canHandleMoney(session.role) || (keyed && !canManageInventory(session.role)))) {
     return NextResponse.json({ message: "تسجيل فاتورة المورّد للإدارة والاستقبال." }, { status: 403 });
   }
   const supplierDueDate = typeof source.supplierDueDate === "string" && DATE_PATTERN.test(source.supplierDueDate)
@@ -196,12 +206,24 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
       const result = await createInventoryPurchase({ session, requestKey, itemId, purchase: envelope, input });
       return NextResponse.json(result.body, { status: result.httpStatus });
     }
-    const result = await createInventoryMovement(input);
+    const tracked = isPurchaseRecord(body) && kind === "out" ? body : {};
+    if (tracked.serviceId != null && !(typeof tracked.serviceId === "number" && Number.isSafeInteger(tracked.serviceId) && tracked.serviceId>0))
+      return refuse("رقم خدمة الإجراء غير صالح.");
+    const result = await createInventoryMovement({...input, trackedIssue: kind === "out" ? {
+      session, requestId: typeof tracked.issueId === "string" ? tracked.issueId : null,
+      locationId: typeof tracked.locationId === "string" ? tracked.locationId : null,
+      additional: tracked.additional === true,
+      serviceId: typeof tracked.serviceId === "number" ? tracked.serviceId : null,
+    }:undefined});
     if (!result.ok) {
       return NextResponse.json({ message: result.message }, { status: 409 });
     }
-    return NextResponse.json({ ...result, movement: inventoryMovementForRead(result.movement, isAdmin(session.role)) }, { status: 201 });
-  } catch {
+    const prices = await staffActionAllowed(session, "inventory.costs.view", isAdmin(session.role));
+    return NextResponse.json({ ...result, movement: inventoryMovementForRead(result.movement, prices, isAdmin(session.role)) }, { status: 201 });
+  } catch (error) {
+    if (error instanceof InventoryDomainError) return NextResponse.json({message:error.message,code:error.code},
+      {status:["operation_forbidden","clinical_context_forbidden","actor_forbidden"].includes(error.code)?403:409});
+    if ((error as {code?:string})?.code==="55P03") return NextResponse.json({message:new InventoryBusy().message,code:"inventory_busy"},{status:409});
     return NextResponse.json({ message: "تعذّر تسجيل الحركة. أعد المحاولة." }, { status: 500 });
   }
 }

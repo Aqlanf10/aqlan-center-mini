@@ -1,5 +1,6 @@
 "use client";
 
+import { canPrintSavedPrescription } from "@/lib/staff-prescription-print";
 import { UNVERIFIED_VISIT_INVOICE_LABEL } from "@/lib/visit-financial-presentation";
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -1891,6 +1892,7 @@ export function ClinicalVisit({ visitId, onSigned, autoReview = false, expectedP
       {/* وصفة طبية من مساحة العمل (من عمل الوكيل المساعد): التشخيص المكتوب
           والطبيب المختار يُعبّآن تلقائيًا — وصفةٌ من سياق الزيارة نفسها. */}
       <PrescriptionModal
+        canPrint={canPrintSavedPrescription(session)}
         isOpen={rxOpen}
         onClose={() => { if (currentOwner()) setRxOpen(false); }}
         patientId={visit?.patientId ?? undefined}

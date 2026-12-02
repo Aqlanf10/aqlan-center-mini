@@ -10,7 +10,7 @@ import { createHash } from "node:crypto";
 import type { SessionPayload } from "./auth";
 import { getPool, insertAuditRow } from "./db";
 import { IDEMPOTENCY_KEY_PATTERN } from "./idempotency-key";
-import { canHandleMoney } from "./roles";
+import { canCollectStaffPayment } from "./staff-collection-access";
 import { revalidateSessionInTransaction } from "./session";
 
 export const COLLECTION_KEY_COMMITTED = "collection key already committed";
@@ -53,7 +53,7 @@ export async function retireCollectionAttempt(attempt: CollectionAttemptIdentity
   try {
     await client.query("BEGIN ISOLATION LEVEL READ COMMITTED");
     const current = await revalidateSessionInTransaction(session, client);
-    if (!current || !canHandleMoney(current.role)) throw new CollectionAttemptError(403, "التحقق من محاولة التحصيل للإدارة والاستقبال والصندوق.");
+    if (!current || !await canCollectStaffPayment(current, patientId, client)) throw new CollectionAttemptError(403, "التحقق من محاولة التحصيل للإدارة والاستقبال والصندوق.");
     // A replaced session never retires another user's uncertain attempt.
     if (current.username !== originalActor) throw new CollectionAttemptError(409, ATTEMPT_OWNER_CHANGED);
     // The attempt belongs to one patient; a missing patient proves nothing and retires nothing.

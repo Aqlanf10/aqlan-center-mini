@@ -1,7 +1,10 @@
+import { guardLegacyAccountWrite } from "@/lib/staff-access-store";
+import { refuseStaffAccess, StaffAccessError } from "@/lib/staff-access-error";
+import { invalidLegacyAccessFields } from "@/lib/staff-access-legacy-input";
 import { NextResponse } from "next/server";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
-import { createStaffUser, findUserByUsername, listUsers, recordAudit } from "@/lib/db";
+import { createStaffUser, findUserByUsername, insertAuditRow, listUsers, recordAudit } from "@/lib/db";
 import { hashPassword } from "@/lib/auth";
 import { isAdmin, isRole } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
@@ -56,6 +59,10 @@ export async function POST(request: Request) {
     return NextResponse.json({ message: "طلب غير صالح." }, { status: 400 });
   }
   const source = (body ?? {}) as Record<string, unknown>;
+  if (invalidLegacyAccessFields(source)) {
+    return NextResponse.json({ message: "استخدم لوحة صلاحيات الموظفين لتعديل التفويض." }, { status: 400 });
+  }
+
 
   const rawPermissions =
     source.permissions && typeof source.permissions === "object"
@@ -155,23 +162,34 @@ export async function POST(request: Request) {
         commissionConfig,
       },
       { actor: session.username, actorRole: session.role, reason: "إنشاء مستخدم" },
-    );
-    await recordAudit({
-      action: "user.create",
-      entity: "user",
-      entityId: created.id,
-      entityLabel: created.username,
-      details: {
-        الدور: created.role,
-        الاسم: created.displayName,
-        ...(specialty ? { التخصص: specialty } : {}),
-        ...(permissions ? { الصلاحيات: "مخصّصة" } : {}),
-        ...(requestsMistakenInvoiceGrant ? { إلغاء_فاتورة_بالخطأ: true } : {}),
-        ...(commissionConfig ? { العمولة: "مخصّصة" } : {}),
+      client => guardLegacyAccountWrite(client, session, null, "create", { role: String(source.role), permissions }),
+      async (client, account) => {
+        await insertAuditRow(client, {
+          action: "user.create",
+          entity: "user",
+          entityId: account.id,
+          entityLabel: account.username,
+          details: {
+            الدور: account.role,
+            الاسم: account.displayName,
+            ...(specialty ? { التخصص: specialty } : {}),
+            ...(permissions ? { الصلاحيات: "مخصّصة" } : {}),
+            ...(requestsMistakenInvoiceGrant ? { إلغاء_فاتورة_بالخطأ: true } : {}),
+            ...(commissionConfig ? { العمولة: "مخصّصة" } : {}),
+          },
+          actor: session.username,
+          actorRole: session.role,
+        });
+        const requireOwner = ownerAuth.isVerifiedOwner || resolveOwnerProofConfig().kind !== "unconfigured";
+        const final = requireOwner ? await evaluateOwnerAuthorityForSession(session, client) : null;
+        if (session.expiresAt <= Date.now()) refuseStaffAccess("session-expired");
+        if (final) {
+          if (!final.isVerifiedOwner || final.boundOwnerUserId !== session.userId) refuseStaffAccess("owner-unverified");
+          if (!ownerAuth.authorizationFingerprint || final.authorizationFingerprint !== ownerAuth.authorizationFingerprint ||
+              final.bindingGeneration !== ownerAuth.bindingGeneration) refuseStaffAccess("stale-revision");
+        }
       },
-      actor: session.username,
-      actorRole: session.role,
-    });
+    );
     return NextResponse.json(
       {
         id: created.id,
@@ -182,7 +200,8 @@ export async function POST(request: Request) {
       },
       { status: 201 },
     );
-  } catch {
+  } catch (error) {
+    if (error instanceof StaffAccessError) return NextResponse.json({ message: error.message, code: error.code }, { status: error.status });
     return NextResponse.json({ message: "تعذّر إنشاء المستخدم." }, { status: 500 });
   }
 }

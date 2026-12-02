@@ -1,8 +1,7 @@
+import { historyAccessError } from "@/lib/staff-history-access";
 import { NextResponse } from "next/server";
-import { patientLegacyOnboarding } from "@/lib/legacy-onboarding-db";
-import { canAccessPatient } from "@/lib/patient-access";
+import { readHistoryOnboarding } from "@/lib/staff-history-reads";
 import { requireSession } from "@/lib/session";
-import { doctorOwnsPatient, findUserByUsername } from "@/lib/db";
 
 export const dynamic = "force-dynamic";
 
@@ -17,29 +16,10 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
     || caseId !== undefined && (!Number.isSafeInteger(caseId) || caseId <= 0)) {
     return NextResponse.json({ message: "رقم المريض غير صالح." }, { status: 400 });
   }
-  if (!(await canAccessPatient(session, patientId))) {
-    return NextResponse.json({ message: "هذا الملف ليس من مرضاك." }, { status: 403 });
-  }
   try {
-    const onboarding = await patientLegacyOnboarding(patientId, caseId);
-    // Clinical classification remains visible through the existing patient gate.
-    // New plan/item/document identities require the existing plan-read capability.
-    let canReadSources = session.role === "admin" || session.role === "reception";
-    if (session.role === "doctor") {
-      // Match /api/plans, not global clinical visibility: canViewAllPatients
-      // does not grant access to another doctor's treatment-plan identities.
-      const user = await findUserByUsername(session.username).catch(() => null);
-      canReadSources = !!user?.isActive && user.permissions?.canViewPlans !== false && !!user.partyId
-        && await doctorOwnsPatient(user.partyId, patientId).catch(() => false);
-    }
-    if (onboarding && !canReadSources) {
-      onboarding.financialReference = { state: "restricted", sources: [], clinicalCaseIds: [], hasRecordedSchedule: false };
-      onboarding.steps = onboarding.steps.filter((step) => step.key === "baseline");
-      onboarding.complete = false;
-      onboarding.warning = "تفاصيل المرجع المالي غير متاحة بصلاحيتك؛ لا يمكن تأكيد اكتمال التهيئة من هذه الشاشة.";
-    }
-    return NextResponse.json({ onboarding }, { headers: { "Cache-Control": "no-store" } });
-  } catch {
+    return NextResponse.json(await readHistoryOnboarding(session, patientId, caseId), {headers: {"Cache-Control": "private, no-store"}});
+  } catch (error) {
+    const denied = historyAccessError(error); if (denied) return denied;
     return NextResponse.json({ message: "تعذّر تحميل تهيئة الحالة السابقة." }, { status: 500 });
   }
 }

@@ -3,10 +3,9 @@ import path from "node:path";
 import { checksumOf } from "../lib/migration-files";
 
 /** Derive third-party notices from the exact modules included by the bundler. */
-export async function preflightThirdPartyNotices(projectRoot: string, inputs: string[]) {
+export async function preflightThirdPartyNotices(projectRoot: string, packageInputs: string[]) {
   const roots = new Set<string>();
-  for (const input of inputs) {
-    if (!input.replace(/\\/g, "/").includes("node_modules/")) continue;
+  for (const input of packageInputs) {
     let directory = path.dirname(path.resolve(projectRoot, input));
     while (directory !== path.dirname(directory)) {
       try {

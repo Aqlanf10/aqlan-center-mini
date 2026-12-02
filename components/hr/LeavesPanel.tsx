@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useHrStaffSelection } from "./HrNavigation";
+import { clinicOperationsRole } from "@/lib/staff-access-ops";
+import { staffActionVisible } from "@/lib/staff-access-types";
 import { useSession } from "@/components/SessionProvider";
 import { Modal } from "@/components/Modal";
 import { CLINIC_ZONE_FALLBACK } from "@/lib/clinicZone";
@@ -32,11 +34,15 @@ function leaveReferenceLabel(value: unknown): string {
 
 export function HrLeavesPanel(props: { isAdmin?: boolean }) {
   const session = useSession();
+  const legacy = clinicOperationsRole(session?.role);
+  if (!staffActionVisible(session, "hr.leaves.view", legacy)) return <p role="alert">لا تملك صلاحية عرض طلبات الإجازات.</p>;
+  const canRequest = staffActionVisible(session, "hr.leaves.request", legacy);
+  const canDecide = props.isAdmin === true && staffActionVisible(session, "hr.leaves.approve", session?.role === "admin");
   // A new signed owner gets a new view, including forms, selections and readers.
-  return <HrLeavesView key={session ? `${session.username}\u0000${session.role}` : "signed-out"} {...props} />;
+  return <HrLeavesView key={session ? `${session.username}\u0000${session.role}` : "signed-out"} canRequest={canRequest} canDecide={canDecide} {...props} />;
 }
 
-function HrLeavesView({ isAdmin = false }: { isAdmin?: boolean }) {
+function HrLeavesView({ isAdmin = false, canRequest, canDecide }: { isAdmin?: boolean; canRequest: boolean; canDecide: boolean }) {
   const [requests, setRequests] = useState<LeaveRequestItem[]>([]);
   const [leaveTypes, setLeaveTypes] = useState<LeaveTypeItem[]>([]);
   const [staffOptions, setStaffOptions] = useState<StaffOption[]>([]);
@@ -176,7 +182,7 @@ function HrLeavesView({ isAdmin = false }: { isAdmin?: boolean }) {
   };
 
   const handleDecideRequest = async (id: number, status: "approved" | "rejected" | "cancelled") => {
-    if (!alive.current || !isAdmin || decisionInFlight.current) return;
+    if (!alive.current || !canDecide || decisionInFlight.current) return;
     const notes = prompt(status === "approved" ? "ملاحظة الاعتماد (اختياري):" : status === "cancelled" ? "سبب إلغاء الإجازة:" : "سبب رفض الإجازة:");
     if (notes === null || !alive.current) return;
     decisionInFlight.current = true; setSubmitting(true);
@@ -275,14 +281,14 @@ function HrLeavesView({ isAdmin = false }: { isAdmin?: boolean }) {
               تعديل رصيد
             </button>
           )}
-          <button
+          {canRequest && <button
             type="button"
             onClick={() => setRequestModalOpen(true)}
             className="flex items-center gap-2 rounded-xl bg-navy-800 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-navy-700"
           >
             <span>+</span>
             <span>تقديم طلب إجازة</span>
-          </button>
+          </button>}
         </div>
       </div>
 
@@ -381,7 +387,7 @@ function HrLeavesView({ isAdmin = false }: { isAdmin?: boolean }) {
                     </span>
                   </td>
                   <td className="px-4 py-3 text-center">
-                    {isAdmin && r.status === "pending" ? (
+                    {canDecide && r.status === "pending" ? (
                       <div className="flex items-center justify-center gap-1.5">
                         <button
                           type="button"
@@ -399,7 +405,7 @@ function HrLeavesView({ isAdmin = false }: { isAdmin?: boolean }) {
                         </button>
                       </div>
                     ) : (
-                      isAdmin && r.status === "approved" ? <button type="button" onClick={() => void handleDecideRequest(r.id,"cancelled")} className="rounded-lg bg-rose-600 px-2.5 py-1 text-white">إلغاء الإجازة وعكس الرصيد</button> : <span className="text-xs text-navy-400">مكتمل</span>
+                      canDecide && r.status === "approved" ? <button type="button" onClick={() => void handleDecideRequest(r.id,"cancelled")} className="rounded-lg bg-rose-600 px-2.5 py-1 text-white">إلغاء الإجازة وعكس الرصيد</button> : <span className="text-xs text-navy-400">مكتمل</span>
                     )}
                   </td>
                 </tr>
@@ -410,7 +416,7 @@ function HrLeavesView({ isAdmin = false }: { isAdmin?: boolean }) {
       )}
 
       {/* Request Leave Modal */}
-      {requestModalOpen && (
+      {canRequest && requestModalOpen && (
         <Modal alignTop onClose={() => setRequestModalOpen(false)}>
           <form onSubmit={handleCreateRequest} className="mx-auto w-full min-w-0 max-w-3xl rounded-2xl border border-navy-100 bg-white p-4 shadow-raised sm:p-5 [overflow-wrap:anywhere] [&_div]:min-w-0 [&_fieldset]:min-w-0 [&_input]:min-w-0 [&_select]:min-w-0 [&_textarea]:min-w-0 space-y-3">
             <h3 className="text-base font-bold text-navy-900">طلب إجازة جديدة</h3>

@@ -1,7 +1,9 @@
+import {FinanceLeafDenied,financeLeafDenied,withFinanceLeaf} from "@/lib/finance-leaf-authority";
+import {staffActionVisible} from "@/lib/staff-access-types";
 import { NextResponse } from "next/server";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
-import { getService, recordAudit, updateService } from "@/lib/db";
+import { getService, insertAuditRow, updateService } from "@/lib/db";
 import { SERVICE_AUDIT_FIELDS, auditChanges } from "@/lib/audit-diff";
 import { parseAmount, CLINIC_BASE_CURRENCY } from "@/lib/money";
 import { canHandleMoney, isAdmin } from "@/lib/roles";
@@ -15,10 +17,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
   if (!session) {
     return NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
   }
-  if (!canHandleMoney(session.role)) {
-    return NextResponse.json({ message: "الصندوق والفواتير للإدارة والاستقبال." }, { status: 403 });
-  }
-  if (!isAdmin(session.role)) {
+  if (!staffActionVisible(session,"finance.service-prices.edit",isAdmin(session.role))) {
     return NextResponse.json({ message: "تعديل الأسعار للمدير وحده." }, { status: 403 });
   }
 
@@ -69,8 +68,9 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
   }
 
   try {
-    const before = await getService(id);
-    const updated = await updateService(id, patch);
+    return await withFinanceLeaf(session,["finance.service-prices.edit"],true,async client=>{
+    const before = await getService(id,client,true);
+    const updated = await updateService(id, patch,client);
     if (!updated) return NextResponse.json({ message: "الخدمة غير موجودة." }, { status: 404 });
     // (P1-4) «من رفع سعر هذه الخدمة ومتى؟» — السعر قبل وبعد في سجل التدقيق.
     const changes = auditChanges(
@@ -79,7 +79,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
       SERVICE_AUDIT_FIELDS,
     );
     if (Object.keys(changes).length > 0) {
-      await recordAudit({
+      await insertAuditRow(client,{
         action: "service.update",
         entity: "service", entityId: id, entityLabel: updated.name,
         details: changes,
@@ -87,7 +87,9 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
       });
     }
     return NextResponse.json(updated);
+    });
   } catch (error) {
+    if(error instanceof FinanceLeafDenied)return financeLeafDenied();
     if (error instanceof Error && "code" in error && error.code === "23514" &&
         "constraint" in error && error.constraint === "invoiced_service_category_locked") {
       return NextResponse.json({

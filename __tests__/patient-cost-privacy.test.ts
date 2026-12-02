@@ -86,3 +86,22 @@ describe("Doctor A يرى تكلفة مريض B — الحجب", () => {
     expect(data.materialCostMinor).toBe(3_500_000);
   });
 });
+
+it.each([
+  ["admin", false, null],
+  ["doctor", true, 3_500_000],
+] as const)("applies the inventory cost decision to a scoped %s", async (role, granted, cost) => {
+  mocks.requireSession.mockResolvedValue({ userId: 12, username: "synthetic", role, staffAccessOverrides: { "inventory.costs.view": granted } });
+  mocks.findUserByUsername.mockResolvedValue({ permissions: { canViewCostPrices: false } });
+  const response = await patientCost(new Request("http://localhost/api/inventory/patient-cost?patientId=20"));
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({ issuedCount: 7, materialCostMinor: cost });
+});
+
+it("keeps a cost grant inside the current patient scope", async () => {
+  mocks.requireSession.mockResolvedValue({ userId: 12, username: "synthetic", role: "doctor", staffAccessOverrides: { "inventory.costs.view": true } });
+  mocks.canAccessPatient.mockResolvedValue(false);
+  const response = await patientCost(new Request("http://localhost/api/inventory/patient-cost?patientId=20"));
+  expect(response.status).toBe(403);
+  expect(mocks.issuedCostForPatient).not.toHaveBeenCalled();
+});

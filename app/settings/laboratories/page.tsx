@@ -13,7 +13,7 @@ interface Laboratory {
   whatsapp: string | null;
   address: string | null;
   contactPerson: string | null;
-  currency: Currency;
+  currency?: Currency;
   deliveryDays: number;
   note: string | null;
   isActive: boolean;
@@ -32,6 +32,7 @@ const DELIVERY_PRESETS = [3, 5, 7, 10, 14];
 
 export default function LaboratoriesSettingsPage() {
   const [laboratories, setLaboratories] = useState<Laboratory[]>([]);
+  const [projection, setProjection] = useState({ accounting: false, currency: false, counts: false, profile: false });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
@@ -54,7 +55,7 @@ export default function LaboratoriesSettingsPage() {
     whatsapp: string;
     address: string;
     contactPerson: string;
-    currency: Currency;
+    currency: Currency | "";
     deliveryDays: number;
     note: string;
     isActive: boolean;
@@ -84,8 +85,14 @@ export default function LaboratoriesSettingsPage() {
         throw new Error(err?.message || "تعذّر تحميل قائمة المختبرات.");
       }
       const data = await res.json();
+      setProjection({
+        accounting: data.projection?.accounting === true, currency: data.projection?.currency === true,
+        counts: data.projection?.counts === true, profile: data.projection?.profile === true,
+      });
       setLaboratories(data.laboratories || []);
     } catch (err) {
+      setLaboratories([]);
+      setProjection({ accounting: false, currency: false, counts: false, profile: false });
       setError(err instanceof Error ? err.message : "حدث خطأ غير متوقع.");
     } finally {
       setLoading(false);
@@ -120,7 +127,7 @@ export default function LaboratoriesSettingsPage() {
       whatsapp: lab.whatsapp || "",
       address: lab.address || "",
       contactPerson: lab.contactPerson || "",
-      currency: lab.currency || "YER",
+      currency: lab.currency ?? "",
       deliveryDays: lab.deliveryDays || 7,
       note: lab.note || "",
       isActive: lab.isActive,
@@ -154,7 +161,7 @@ export default function LaboratoriesSettingsPage() {
           whatsapp: formData.whatsapp.trim() || null,
           address: formData.address.trim() || null,
           contactPerson: formData.contactPerson.trim() || null,
-          currency: formData.currency,
+          ...(projection.accounting && formData.currency && { currency: formData.currency }),
           deliveryDays: Number(formData.deliveryDays) || 7,
           note: formData.note.trim() || null,
           isActive: formData.isActive,
@@ -274,13 +281,13 @@ export default function LaboratoriesSettingsPage() {
           { href: "/settings/ai", label: "الذكاء الاصطناعي" },
         ]}
       >
-        <button
+        {projection.profile && <button
           onClick={openCreateModal}
           className="inline-flex items-center gap-2 rounded-xl bg-brand-orange px-4 py-2.5 text-xs font-extrabold text-white shadow-sm transition hover:opacity-95"
         >
           <Icon name="plus" className="h-4 w-4" />
           <span>إضافة مختبر جديد</span>
-        </button>
+        </button>}
       </PageHeader>
 
       {/* Navigation Sub-Tabs between Laboratories, Catalog, and Pricing */}
@@ -392,7 +399,7 @@ export default function LaboratoriesSettingsPage() {
         <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
           <span className="block text-[11px] font-bold text-slate-500">طلبات قيد الإنجاز</span>
           <div className="mt-1 flex items-baseline gap-2">
-            <span className="text-2xl font-black text-amber-600">{stats.totalActiveOrders}</span>
+            <span className="text-2xl font-black text-amber-600">{projection.counts ? stats.totalActiveOrders : "—"}</span>
             <span className="text-xs font-semibold text-slate-400">عمل مفتوح</span>
           </div>
         </div>
@@ -441,7 +448,7 @@ export default function LaboratoriesSettingsPage() {
           </div>
 
           {/* Currency Filter */}
-          <select
+          {projection.currency && <select
             value={currencyFilter}
             onChange={(e) => setCurrencyFilter(e.target.value)}
             className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-700 focus:border-navy-500 focus:outline-none"
@@ -452,7 +459,7 @@ export default function LaboratoriesSettingsPage() {
                 {c}
               </option>
             ))}
-          </select>
+          </select>}
         </div>
       </div>
 
@@ -477,7 +484,7 @@ export default function LaboratoriesSettingsPage() {
               ? "جرّب تغيير عبارة البحث أو إعادة ضبط خيارات التصفية."
               : "أضف مختبرات الأسنان التي تتعامل معها العيادة لتوثيق أعمال التركيبات ومتابعة مواعيد تسليمها تلقائيًا."}
           </p>
-          {!searchQuery && statusFilter === "all" && currencyFilter === "all" && (
+          {projection.profile && !searchQuery && statusFilter === "all" && currencyFilter === "all" && (
             <button
               onClick={openCreateModal}
               className="mt-4 inline-flex items-center gap-1.5 rounded-xl bg-brand-orange px-4 py-2 text-xs font-extrabold text-white transition hover:opacity-95"
@@ -537,10 +544,10 @@ export default function LaboratoriesSettingsPage() {
                 <div className="mt-3.5 space-y-2 text-xs">
                   {/* Currency & Delivery Time */}
                   <div className="grid grid-cols-2 gap-2 rounded-xl bg-slate-50 p-2.5">
-                    <div>
+                    {lab.currency && <div>
                       <span className="block text-[10px] font-bold text-slate-400">عملة التعامل</span>
-                      <span className="font-extrabold text-navy-900">{CURRENCY_LABELS[lab.currency] || lab.currency}</span>
-                    </div>
+                      <span className="font-extrabold text-navy-900">{CURRENCY_LABELS[lab.currency]}</span>
+                    </div>}
                     <div>
                       <span className="block text-[10px] font-bold text-slate-400">مدة التسليم الافتراضية</span>
                       <span className="flex items-center gap-1 font-extrabold text-brand-blue">
@@ -633,12 +640,12 @@ export default function LaboratoriesSettingsPage() {
                     className="inline-flex items-center gap-1 rounded-lg bg-navy-50 px-2.5 py-1.5 text-xs font-bold text-navy-800 hover:bg-navy-100"
                     title="سجل طلبات المختبر"
                   >
-                    <span>الطلبات ({lab.activeOrdersCount})</span>
+                    <span>الطلبات {projection.counts ? `(${lab.activeOrdersCount})` : ""}</span>
                   </a>
                 </div>
 
                 <div className="flex items-center gap-1.5">
-                  <button
+                  {projection.profile && <button
                     onClick={() => toggleLabStatus(lab)}
                     disabled={busy}
                     className={`rounded-lg px-2.5 py-1.5 text-xs font-bold transition ${
@@ -648,23 +655,23 @@ export default function LaboratoriesSettingsPage() {
                     }`}
                   >
                     {lab.isActive ? "تعطيل" : "تفعيل"}
-                  </button>
+                  </button>}
 
-                  <button
+                  {projection.profile && <button
                     onClick={() => openEditModal(lab)}
                     className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-navy-800 transition hover:bg-slate-50"
                   >
                     <Icon name="edit" className="h-3.5 w-3.5 text-slate-400" />
                     <span>تعديل</span>
-                  </button>
+                  </button>}
 
-                  <button
+                  {projection.profile && <button
                     onClick={() => setDeleteConfirmLab(lab)}
                     className="rounded-lg p-1.5 text-slate-400 transition hover:bg-danger-50 hover:text-danger-600"
                     title="حذف المختبر"
                   >
                     <Icon name="trash" className="h-4 w-4" />
-                  </button>
+                  </button>}
                 </div>
               </div>
             </div>
@@ -673,7 +680,7 @@ export default function LaboratoriesSettingsPage() {
       )}
 
       {/* Add / Edit Laboratory Modal */}
-      {isModalOpen && (
+      {isModalOpen && projection.profile && (
         <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-slate-900/60 p-4 backdrop-blur-xs">
           <div className="relative w-full max-w-lg rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl">
             {/* Modal Header */}
@@ -760,7 +767,7 @@ export default function LaboratoriesSettingsPage() {
 
               {/* Currency & Delivery Duration (العملة ومدة التسليم) */}
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div>
+                {projection.accounting && <div>
                   <label className="mb-1 block text-xs font-bold text-navy-900">
                     العملة المعتمدة
                   </label>
@@ -775,7 +782,7 @@ export default function LaboratoriesSettingsPage() {
                       </option>
                     ))}
                   </select>
-                </div>
+                </div>}
 
                 <div>
                   <label className="mb-1 block text-xs font-bold text-navy-900">
@@ -888,7 +895,7 @@ export default function LaboratoriesSettingsPage() {
       )}
 
       {/* Delete Confirmation Modal */}
-      {deleteConfirmLab && (
+      {deleteConfirmLab && projection.profile && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs">
           <div className="w-full max-w-sm rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl">
             <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-danger-50 text-danger-600">

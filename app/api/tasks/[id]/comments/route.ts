@@ -1,7 +1,8 @@
+import { taskAccess } from "@/lib/staff-access-tasks";
 import { NextResponse } from "next/server";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
-import { addTaskComment, canUseTasks } from "@/lib/hr";
+import { addTaskComment } from "@/lib/hr";
 import { requireSession } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
@@ -13,7 +14,7 @@ const denied = () =>
 export async function POST(request: Request, context: { params: Promise<{ id: string }> }) {
   const session = await requireSession();
   if (!session) return denied();
-  if (!canUseTasks(session.role)) {
+  if (!taskAccess(session).work) {
     return NextResponse.json({ message: "المهام خارج صلاحيات دورك." }, { status: 403 });
   }
   const { id: rawId } = await context.params;

@@ -1,9 +1,10 @@
 import { NextResponse } from "next/server";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
-import { createLaboratory, listLaboratories, recordAudit } from "@/lib/db";
+import { createLaboratory, listLaboratories, insertAuditRow } from "@/lib/db";
 import { isCurrency, type Currency } from "@/lib/money";
-import { isAdmin } from "@/lib/roles";
+import { labAccountingVisible, labCatalogManageVisible, labDirectoryVisible } from "@/lib/staff-access-lab";
+import { includesLabFinancialField, labDirectoryProjection, labDirectoryRow, labAccessDenied, privateLabJson, withLabCatalogWrite } from "@/lib/lab-directory-access";
 import { requireSession } from "@/lib/session";
 import { toWhatsAppNumber } from "@/lib/reminders";
 
@@ -15,9 +16,11 @@ const denied = () =>
 export async function GET() {
   const session = await requireSession();
   if (!session) return denied();
+  if (!labDirectoryVisible(session)) return labAccessDenied();
   try {
     const laboratories = await listLaboratories();
-    return NextResponse.json({ laboratories });
+    const projection = await labDirectoryProjection(session);
+    return privateLabJson({ laboratories: laboratories.map(lab => labDirectoryRow(lab, projection)), projection });
   } catch (error) {
     console.error("Failed to list laboratories:", error);
     return NextResponse.json({ message: "تعذّر تحميل بيانات المختبرات." }, { status: 500 });
@@ -27,7 +30,7 @@ export async function GET() {
 export async function POST(request: Request) {
   const session = await requireSession();
   if (!session) return denied();
-  if (!isAdmin(session.role)) {
+  if (!labCatalogManageVisible(session)) {
     return NextResponse.json({ message: "إدارة المختبرات للمدير وحده." }, { status: 403 });
   }
 
@@ -37,7 +40,10 @@ export async function POST(request: Request) {
   } catch (error) { const bounded = bodyErrorResponse(error); if (bounded) return bounded;
     return NextResponse.json({ message: "طلب غير صالح." }, { status: 400 });
   }
-  const source = (body ?? {}) as Record<string, unknown>;
+  if (!body || typeof body !== "object" || Array.isArray(body)) return privateLabJson({ message: "طلب غير صالح." }, 400);
+  const source = body as Record<string, unknown>;
+  const financial = includesLabFinancialField(source);
+  if (financial && !labAccountingVisible(session)) return labAccessDenied();
 
   const name = typeof source.name === "string" ? source.name.trim() : "";
   if (!name || name.length > 120) {
@@ -62,7 +68,10 @@ export async function POST(request: Request) {
     : null;
 
   const currencyRaw = typeof source.currency === "string" ? source.currency.trim().toUpperCase() : "YER";
-  const currency: Currency = isCurrency(currencyRaw) ? currencyRaw : "YER";
+  if (source.currency !== undefined && (typeof source.currency !== "string" || !isCurrency(currencyRaw))) {
+    return privateLabJson({ message: "عملة غير صالحة." }, 400);
+  }
+  const currency = currencyRaw as Currency;
 
   const deliveryDaysRaw = Number(source.deliveryDays ?? 7);
   const deliveryDays = Number.isInteger(deliveryDaysRaw) && deliveryDaysRaw > 0 && deliveryDaysRaw <= 365
@@ -90,35 +99,37 @@ export async function POST(request: Request) {
     : null;
 
   try {
-    const lab = await createLaboratory({
-      name,
-      phone,
-      whatsapp,
-      address,
-      contactPerson,
-      currency,
-      deliveryDays,
-      note,
-      isActive,
-      expenseAccountCode,
-      payableAccountCode,
-      autoPostJournal,
-      customAccountName,
-    });
-
-    await recordAudit({
-      action: "settings.update",
-      actor: session.username,
-      details: {
-        entity: "laboratory",
+    return await withLabCatalogWrite(session, false, financial, async (client, current) => {
+      const lab = await createLaboratory({
         name,
+        phone,
+        whatsapp,
+        address,
+        contactPerson,
         currency,
         deliveryDays,
-        message: `إضافة مختبر جديد: ${name} (العملة: ${currency}، مدة التسليم: ${deliveryDays} أيام)`,
-      },
-    });
+        note,
+        isActive,
+        expenseAccountCode,
+        payableAccountCode,
+        autoPostJournal,
+        customAccountName,
+      }, client);
 
-    return NextResponse.json(lab, { status: 201 });
+      await insertAuditRow(client, {
+        action: "settings.update",
+        actor: session.username,
+        details: {
+          entity: "laboratory",
+          name,
+          currency,
+          deliveryDays,
+          message: `إضافة مختبر جديد: ${name} (العملة: ${currency}، مدة التسليم: ${deliveryDays} أيام)`,
+        },
+      });
+
+      return privateLabJson(labDirectoryRow(lab, await labDirectoryProjection(current, client)), 201);
+    });
   } catch (error) {
     console.error("Failed to create laboratory:", error);
     return NextResponse.json({ message: "تعذّر حفظ بيانات المختبر." }, { status: 500 });

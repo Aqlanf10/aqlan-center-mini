@@ -1,14 +1,13 @@
 import { PrintMetadata, PrintTableFrame } from "@/components/PrintDocument";
 import { notFound } from "next/navigation";
-import { getParty, getSettingsSafe, partyStatement } from "@/lib/db";
+import { getParty, getSettingsInTransaction, partyStatement } from "@/lib/db";
 import { EXPENSE_CATEGORY_LABEL, PARTY_KIND_LABEL } from "@/lib/expenses";
 import { CURRENCY_LABEL, formatMoney } from "@/lib/money";
 import { partyStatementNetMinor, partyStatementUnlinkedPaidMinor } from "@/lib/party-statement";
 import { friendlyDateLong } from "@/lib/reminders";
 import { PrintHeader, PrintFooter } from "@/components/PrintHeader";
 import { PrintButton } from "@/components/PrintButton";
-import { canViewMoney } from "@/lib/roles";
-import { restrictedRouteAllowed } from "@/lib/role-routes";
+import { FinanceLeafDenied, withFinanceLeaf } from "@/lib/finance-leaf-authority";
 import { requireSession } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
@@ -23,17 +22,18 @@ export const dynamic = "force-dynamic";
 export default async function PartyStatementPrintPage({ params }: { params: Promise<{ id: string }> }) {
   // صفحة الطباعة بابٌ خلفي إلى المال لو تُركت مفتوحة لكل من يملك جلسة.
   const session = await requireSession();
-  if (!session || session.role === "reception" || !canViewMoney(session.role)) notFound();
+  if (!session) notFound();
 
   const { id: rawId } = await params;
   const id = Number(rawId);
   if (!Number.isInteger(id) || id <= 0) notFound();
-  // Reuse the route gate with freshly revalidated permissions before any data reads.
-  if (!restrictedRouteAllowed(session.role, `/print/party/${id}`, "GET", session.financeAccess)) notFound();
-
-  const [party, statement, settings] = await Promise.all([
-    getParty(id), partyStatement(id), getSettingsSafe(),
-  ]);
+  const [party, statement, settings] = await withFinanceLeaf(session, ["finance.payables.view"], false, (client, who) => {
+    if (!who.permits("finance.suppliers.view")) throw new FinanceLeafDenied();
+    return Promise.all([getParty(id, client), partyStatement(id, client), getSettingsInTransaction(client)]);
+  }).catch(error => {
+    if (error instanceof FinanceLeafDenied) notFound();
+    throw error;
+  });
   if (!party) notFound();
 
   const { payables, expenses, totals } = statement;

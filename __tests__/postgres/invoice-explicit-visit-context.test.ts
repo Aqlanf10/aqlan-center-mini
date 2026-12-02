@@ -1,3 +1,4 @@
+import { restoreHistoricalCancelledInvoice } from "./_historical-invoice-cancellation";
 import {afterAll,beforeAll,describe,it,expect} from "vitest";
 import {assertRealPostgresUrl,dropPublicSchema,stubPostgresEnv} from "./_setup";
 import {invoiceCatalogRequestFingerprint,invoiceCommandFingerprint,parseInvoiceCommand} from "../../lib/invoice-template";
@@ -54,7 +55,7 @@ describe("explicit invoice visit binding without generic visit inference",()=>{
     expect(await linked.recoverLinkedInvoice({patientId:owner,visitId:context,idempotencyKey:input.idempotencyKey!,requestHash:input.requestHash,createdBy:session.username,session})).toMatchObject({ok:true,replayed:true,visitId:context,invoice:{id:saved.invoice.id}});
     expect(await q("SELECT invoice_id FROM visits WHERE id=$1",[context])).toEqual([{invoice_id:current}]);
     expect(await count(owner)).toEqual(before);
-    await db.setInvoiceStatus(current,"cancelled",{actor:session.username,actorRole:session.role});
+    await restoreHistoricalCancelledInvoice(current, {actor:session.username,actorRole:session.role});
     expect(await linked.recoverLinkedInvoice({patientId:owner,visitId:context,idempotencyKey:input.idempotencyKey!,requestHash:input.requestHash,createdBy:session.username,session})).toMatchObject({ok:true,replayed:true,visitId:context,invoice:{id:saved.invoice.id}});
     const unrelated=await linked.createLinkedInvoice((await command(owner)).input);if(!unrelated.ok)throw new Error("Fixture");
     await q("UPDATE visits SET invoice_id=$2 WHERE id=$1",[context,unrelated.invoice.id]);

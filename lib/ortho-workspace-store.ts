@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import * as db from "./db";
 import type { DbClient } from "./db";
 import { withIsolation } from "./transactions";
@@ -73,6 +74,77 @@ export function mergeOrthoWorkspaceRecord(
   };
 }
 
+function objectRow(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+/** Project only typed media fields. On a whole-form save the stored references
+ * are restored to their own record IDs without trusting client references. */
+function protectNestedMedia(next: Record<string, unknown>, saved?: Record<string, unknown>) {
+  for (const [section, field] of [["sessions", "photoIds"], ["problems", "evidenceLinks"]] as const) {
+    const previous = Array.isArray(saved?.[section]) ? saved[section].filter(objectRow) : [];
+    const incoming = next[section];
+    if (!Array.isArray(incoming)) {
+      if (saved && previous.length) next[section] = previous;
+      continue;
+    }
+    const protectedValues = (row: Record<string, unknown>) => {
+      const entries = row[field];
+      return Array.isArray(entries) ? entries.filter(value => field === "photoIds" || (objectRow(value) && value.type === "media")) : [];
+    };
+    const byId = new Map(previous.map(row => [row.id, row]));
+    const restored = incoming.filter(objectRow).map(row => {
+      const old = typeof row.id === "string" ? byId.get(row.id) : undefined;
+      byId.delete(row.id);
+      const values = row[field];
+      const visible = field === "evidenceLinks" && Array.isArray(values) ? values.filter(value => objectRow(value) && value.type !== "media") : [];
+      if (saved && field === "photoIds") {
+        const restored = { ...row };
+        if (old && Object.hasOwn(old, field)) restored[field] = old[field];
+        else delete restored[field];
+        return restored;
+      }
+      const keep = old ? protectedValues(old) : [];
+      if (old && Array.isArray(old[field]) && isDeepStrictEqual(visible, old[field].filter(value => !objectRow(value) || value.type !== "media"))) {
+        return { ...row, [field]: old[field] };
+      }
+      if (!keep.length && !Array.isArray(values)) return row;
+      return { ...row, [field]: [...visible, ...keep] };
+    });
+    // Removing a row also removes its media associations. Keep rows containing
+    // protected associations until a clinician with image-edit access removes them.
+    next[section] = [...restored, ...Array.from(byId.values()).filter(row => protectedValues(row).length)];
+  }
+  const previousTimeline = Array.isArray(saved?.timeline) ? saved.timeline.filter(objectRow) : [];
+  if (Array.isArray(next.timeline)) {
+    const media = previousTimeline.filter(row => row.category === "media");
+    const protectedIds = new Set(media.map(row => row.id));
+    const visible = next.timeline.filter(row => objectRow(row) && row.category !== "media" && !protectedIds.has(row.id));
+    next.timeline = saved && isDeepStrictEqual(visible, previousTimeline.filter(row => row.category !== "media"))
+      ? previousTimeline : [...visible, ...media];
+  } else if (previousTimeline.length) next.timeline = previousTimeline;
+}
+
+export function retainHiddenOrthoFields(incoming: Partial<OrthoWorkspaceRecord>, saved: OrthoWorkspaceRecord, access: ResolvedOrthoAccess) {
+  if (!access.fields.toothChart && "clinicalExam" in incoming) {
+    incoming.clinicalExam = incoming.clinicalExam
+      ? { ...incoming.clinicalExam, teeth: saved.clinicalExam.teeth } : saved.clinicalExam;
+  }
+  if (!objectRow(incoming.orthoCoreCase)) return;
+  const next = { ...incoming.orthoCoreCase };
+  const old = saved.orthoCoreCase ?? {};
+  if (!access.fields.toothChart) {
+    if (objectRow(next.clinicalExam)) {
+      const exam = { ...next.clinicalExam };
+      if (objectRow(old.clinicalExam) && "fdiChart" in old.clinicalExam) exam.fdiChart = old.clinicalExam.fdiChart;
+      else delete exam.fdiChart;
+      next.clinicalExam = exam;
+    } else if (objectRow(old.clinicalExam)) next.clinicalExam = old.clinicalExam;
+  }
+  if (!access.permissions["photos.edit"]) protectNestedMedia(next, old);
+  incoming.orthoCoreCase = next;
+}
+
 /**
  * Deeply strips any workspace sections, nested `orthoCoreCase` properties, or sensitive fields
  * that the user is not permitted to view according to central + ortho capabilities (TD-06).
@@ -119,6 +191,7 @@ export function filterWorkspaceByPrivacy(
     hiddenSections.push("exam");
     next.clinicalExam = blank.clinicalExam;
   }
+  if (!access.fields.toothChart) next.clinicalExam = { ...next.clinicalExam, teeth: {} };
   if (!access.sections.photo_analysis) {
     hiddenSections.push("photo_analysis");
     next.facialPhoto = blank.facialPhoto;
@@ -174,8 +247,10 @@ export function filterWorkspaceByPrivacy(
       delete oc.medicalAlerts;
     }
     if (!access.sections.exam) delete oc.clinicalExam;
+    if (!access.fields.toothChart && objectRow(oc.clinicalExam)) delete oc.clinicalExam.fdiChart;
     if (!access.sections.media || !access.permissions["photos.view"] || !access.fields.previousPhotos) {
       oc.media = [];
+      protectNestedMedia(oc);
     }
     if (!access.sections.ceph) {
       oc.cephAnalyses = [];

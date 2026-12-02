@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import ts from "typescript";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { classifyStaffPermissionEnvelope } from "../lib/staff-permission-envelope";
 import type { DbClient } from "../lib/db";
 const mocks = vi.hoisted(() => ({ cookie: vi.fn(), user: vi.fn(), owns: vi.fn(), today: vi.fn() }));
 vi.mock("next/headers", () => ({ cookies: async () => ({ get: mocks.cookie }), headers: async () => ({ get: () => null }) }));
@@ -35,6 +36,10 @@ describe("canonical session and patient access with optional transaction ownersh
     expect(mocks.user.mock.calls).toEqual([["synthetic", client], ["synthetic", client]]);
     expect(mocks.owns).toHaveBeenCalledExactlyOnceWith(42, 8, client);
   });
+  it("uses the same transaction client without requesting row locks for an explicitly read-only snapshot", async () => {
+    expect(await requireSession(client, "snapshot")).toMatchObject({ partyId: 42 });
+    expect(mocks.user).toHaveBeenCalledExactlyOnceWith("synthetic", client, "snapshot");
+  });
   it.each(["inactive", "id", "role", "credential"])("retains canonical %s session refusal on the client path", async (reason) => {
     const user = await mocks.user();
     if (reason === "inactive") user.isActive = false;
@@ -66,6 +71,8 @@ describe("canonical session and patient access with optional transaction ownersh
     expect(await canAccessPatient(session, 8)).toBe(true); expect(mocks.today).toHaveBeenLastCalledWith(8);
     expect(await canAccessPatient(session, 8, undefined, client)).toBe(true);
     expect(mocks.today).toHaveBeenLastCalledWith(8, client);
+    expect(await canAccessPatient(session, 8, undefined, client, "nowait")).toBe(true);
+    expect(mocks.today).toHaveBeenLastCalledWith(8, client, "nowait");
     expect(await canAccessPatient(session, 8, "canViewXrays", client)).toBe(false);
   });
   it("keeps permission and all-patient decisions on current locked user facts", async () => {
@@ -94,8 +101,8 @@ function ownerFunctions() {
   const js = ts.transpile(chunks, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None });
   const query = vi.fn().mockResolvedValue({ rows: [] }); const ensure = vi.fn(); const getPool = vi.fn(() => ({ query }));
   const date = vi.fn(() => "2026-10-06");
-  const owners = new Function("ensureSchema", "getPool", "toUser", "CLINIC_TIME_ZONE", "clinicDateString",
-    `${js};return {${names.join(",")}}`)(ensure, getPool, (row: unknown) => row, "Asia/Aden", date) as {
+  const owners = new Function("ensureSchema", "getPool", "toUser", "CLINIC_TIME_ZONE", "clinicDateString", "classifyStaffPermissionEnvelope",
+    `${js};return {${names.join(",")}}`)(ensure, getPool, (row: unknown) => row, "Asia/Aden", date, classifyStaffPermissionEnvelope) as {
       findUserByUsername: (name: string, client?: DbClient) => Promise<unknown>;
       doctorOwnsPatient: (party: number, patient: number, client?: DbClient) => Promise<boolean>;
       patientHasVisitToday: (patient: number, client?: DbClient) => Promise<boolean>;
@@ -112,6 +119,14 @@ describe("canonical database-reader executor contract", () => {
     await f.owners.findUserByUsername("Synthetic", locked);
     expect(query).toHaveBeenCalledExactlyOnceWith("SELECT * FROM users WHERE LOWER(username) = LOWER($1) AND is_active LIMIT 1 FOR SHARE", ["Synthetic"]);
     expect(f.ensure).toHaveBeenCalledOnce(); expect(f.getPool).toHaveBeenCalledOnce();
+  });
+  it("refuses incomplete capability envelopes on both user reads", async () => {
+    const f = ownerFunctions();
+    const rows = [{ id: 7, permissions: { revision: 2 } }];
+    f.query.mockResolvedValue({ rows });
+    const locked = { query: vi.fn().mockResolvedValue({ rows }), release: vi.fn() } as DbClient;
+    expect(await f.owners.findUserByUsername("Synthetic")).toBeNull();
+    expect(await f.owners.findUserByUsername("Synthetic", locked)).toBeNull();
   });
   it("derives legacy EXISTS and all six row locks from the same canonical predicates", async () => {
     const f = ownerFunctions(); f.query.mockResolvedValue({ rows: [{ ok: true }] });

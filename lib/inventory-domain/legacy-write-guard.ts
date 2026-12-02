@@ -45,7 +45,7 @@ export async function legacyInventoryWriteRefusal(client: DbClient, itemIds: num
  * lock order, never wait here while custody may hold an item and need a visit.
  * No automatic retry: 55P03 becomes an explicit rollback/refusal, all other
  * database failures retain their original identity. */
-export async function guardLegacyClinicalMaterials(client: DbClient, itemIds: number[]): Promise<void> {
+export async function guardLegacyClinicalMaterials(client: DbClient, itemIds: number[], onTracked?: () => Promise<void>): Promise<void> {
   if (!legacyInventoryGuardEnabled() || itemIds.length === 0) return;
   const ids = [...new Set(itemIds)].sort((a, b) => a - b);
   try {
@@ -55,5 +55,8 @@ export async function guardLegacyClinicalMaterials(client: DbClient, itemIds: nu
     throw error;
   }
   const refusal = await legacyInventoryWriteRefusal(client, ids);
-  if (refusal) throw refusal;
+  if (refusal) {
+    if (onTracked) await onTracked();
+    else throw refusal;
+  }
 }

@@ -1,12 +1,15 @@
 import { NextResponse } from "next/server";
 import { SETTINGS_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
-import { getPool, getSettings, readStoredSettings, saveSettingsAudited } from "@/lib/db";
+import { getPool, getSettings, readStoredSettings, saveSettingsAudited, type DbClient } from "@/lib/db";
 import { ALL_SETTING_KEYS, SETTING_DEFAULTS, withDefaults, type SettingKey } from "@/lib/settings";
 import { settingDefinition } from "@/lib/settings-definitions";
-import { canManageCategory, denialMessage, roleCan } from "@/lib/settings-permissions";
+import { denialMessage } from "@/lib/settings-permissions";
 import { validateSettingSet, validateTypedSetting } from "@/lib/settings-validate";
-import { requireSession } from "@/lib/session";
+import { mayViewSettings, settingRights } from "@/lib/staff-settings-key-policy";
+import { ownerOperationRefusal } from "@/lib/staff-owner-operation";
+import type { SessionPayload } from "@/lib/auth";
+import { revalidateSessionInTransaction, requireSession } from "@/lib/session";
 import { canPerformOwnerOperation } from "@/lib/staff-capabilities";
 import { loadPatientNumberingOwnerAccess } from "@/lib/patient-numbering-owner-provider";
 import { inspectPatientNumberingReadiness } from "@/lib/patient-numbering";
@@ -16,6 +19,22 @@ export const dynamic = "force-dynamic";
 const denied = () =>
   NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
 
+class SettingsWriteDenied extends Error {}
+async function permitKeys(session: SessionPayload, keys: string[], client?: DbClient) {
+  const needsOwner = keys.some(key => !settingRights(session, key, false).write);
+  const isOwner = needsOwner && keys.every(key => settingRights(session, key, true).write)
+    && !await ownerOperationRefusal(session, client);
+  if (!keys.every(key => settingRights(session, key, isOwner).write)) throw new SettingsWriteDenied();
+}
+function settingAuthorizer(session: SessionPayload, keys: string[]) {
+  return async (client: DbClient) => {
+    const current = await revalidateSessionInTransaction(session, client);
+    if (!current) throw new SettingsWriteDenied();
+    await permitKeys(current, keys, client);
+  };
+}
+const settingWriteRefusal = () => NextResponse.json({ message: "لا تملك صلاحية تغيير أحد الإعدادات المحددة." }, { status: 403 });
+
 /**
  * حمولة القراءة: القيم الآمنة، وطوابعُها، وحالات الأسرار — من لقطةٍ واحدة.
  *
@@ -24,13 +43,17 @@ const denied = () =>
  * حفظه هو، فارتدّ حفظُه التالي بـ409 على تغييرٍ أحدثه بنفسه. وهذا ما كسر شاشة
  * «نسب إهلاك المواد» فعلًا.
  */
-async function settingsSnapshot(extra: Record<string, unknown> = {}) {
+async function settingsSnapshot(session: SessionPayload, owner: boolean, extra: Record<string, unknown> = {}) {
   const stored = await readStoredSettings();
   const values = withDefaults(Object.fromEntries([...stored].map(([key, row]) => [key, row.value])));
   const safe: Record<string, string> = {};
   const versions: Record<string, string | null> = {};
   const secrets: Record<string, boolean> = {};
+  const writable: string[] = [];
   for (const key of ALL_SETTING_KEYS) {
+    const rights = settingRights(session, key, owner);
+    if (!rights.read) continue;
+    if (rights.write) writable.push(key);
     versions[key] = stored.get(key)?.updatedAt ?? null;
     if (settingDefinition(key)?.sensitivity === "secret") {
       secrets[key] = (stored.get(key)?.value ?? "").trim() !== "";
@@ -38,7 +61,7 @@ async function settingsSnapshot(extra: Record<string, unknown> = {}) {
     }
     safe[key] = values[key];
   }
-  return NextResponse.json({ ...safe, __versions: versions, __secrets: secrets, ...extra });
+  return NextResponse.json({ ...safe, __versions: versions, __secrets: secrets, __canWrite: writable, ...extra });
 }
 
 /**
@@ -50,7 +73,7 @@ async function settingsSnapshot(extra: Record<string, unknown> = {}) {
 export async function GET() {
   const session = await requireSession();
   if (!session) return denied();
-  if (!roleCan(session.role, "settings.view")) {
+  if (!mayViewSettings(session)) {
     return NextResponse.json({ message: "عرض الإعدادات غير مسموح لهذا الدور." }, { status: 403 });
   }
   try {
@@ -60,7 +83,7 @@ export async function GET() {
         ? await inspectPatientNumberingReadiness(getPool())
         : null;
     const extra = readiness?.ready ? { __patientNumbering: readiness.snapshot } : {};
-    return await settingsSnapshot(extra);
+    return await settingsSnapshot(session, !!ownerAccess, extra);
   } catch {
     return NextResponse.json({ message: "تعذّر تحميل الإعدادات." }, { status: 500 });
   }
@@ -89,6 +112,8 @@ export async function PATCH(request: Request) {
   if (Object.keys(source).some((key) => !key.startsWith("__") && !settingDefinition(key))) {
     return NextResponse.json({ message: "مفتاح إعداد غير معروف." }, { status: 400 });
   }
+  try { await permitKeys(session, Object.keys(source).filter(key => !key.startsWith("__"))); }
+  catch { return settingWriteRefusal(); }
   for (const key of ALL_SETTING_KEYS) {
     const raw = source[key];
     if (raw === undefined) continue;
@@ -97,7 +122,7 @@ export async function PATCH(request: Request) {
     }
     const definition = settingDefinition(key);
     if (!definition) return NextResponse.json({ message: "مفتاح غير معروف.", key }, { status: 400 });
-    if (!canManageCategory(session.role, definition.category)) {
+    if (!settingRights(session, key, true).write && !definition.systemLocked) {
       return NextResponse.json({ message: denialMessage(definition.category), key }, { status: 403 });
     }
     const problem = validateTypedSetting(key, raw);
@@ -128,6 +153,7 @@ export async function PATCH(request: Request) {
       : undefined;
 
     const result = await saveSettingsAudited({
+      transactionalAudit: true, authorize: settingAuthorizer(session, Object.keys(values)),
       values, expected, reason,
       actor: session.username, actorRole: session.role,
     });
@@ -141,8 +167,9 @@ export async function PATCH(request: Request) {
         currentUpdatedAt: result.conflict.currentUpdatedAt,
       }, { status: 409 });
     }
-    return await settingsSnapshot({ __changed: result.changed });
-  } catch {
+    return await settingsSnapshot(session, !!await loadPatientNumberingOwnerAccess(session), { __changed: result.changed });
+  } catch (error) {
+    if (error instanceof SettingsWriteDenied) return settingWriteRefusal();
     return NextResponse.json({ message: "تعذّر حفظ الإعدادات. أعد المحاولة." }, { status: 500 });
   }
 }
@@ -173,10 +200,11 @@ export async function POST(request: Request) {
   if (keys.length === 0) return NextResponse.json({ message: "حدّد المفاتيح." }, { status: 400 });
 
   const values: Record<string, string> = {};
+  try { await permitKeys(session, keys); } catch { return settingWriteRefusal(); }
   for (const key of keys) {
     const definition = settingDefinition(key);
     if (!definition) return NextResponse.json({ message: "مفتاح غير معروف.", key }, { status: 400 });
-    if (!canManageCategory(session.role, definition.category)) {
+    if (!settingRights(session, key, true).write && !definition.systemLocked) {
       return NextResponse.json({ message: denialMessage(definition.category), key }, { status: 403 });
     }
     if (definition.systemLocked) {
@@ -204,6 +232,7 @@ export async function POST(request: Request) {
       typeof versions[key] === "string" ? String(versions[key]) : null,
     ]));
     const result = await saveSettingsAudited({
+      transactionalAudit: true, authorize: settingAuthorizer(session, Object.keys(values)),
       values, expected, mode: "reset",
       reason,
       actor: session.username, actorRole: session.role,
@@ -218,8 +247,9 @@ export async function POST(request: Request) {
         currentUpdatedAt: result.conflict.currentUpdatedAt,
       }, { status: 409 });
     }
-    return await settingsSnapshot({ __changed: result.changed });
-  } catch {
+    return await settingsSnapshot(session, !!await loadPatientNumberingOwnerAccess(session), { __changed: result.changed });
+  } catch (error) {
+    if (error instanceof SettingsWriteDenied) return settingWriteRefusal();
     return NextResponse.json({ message: "تعذّرت الإعادة إلى الافتراضي." }, { status: 500 });
   }
 }

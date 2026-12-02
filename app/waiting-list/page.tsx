@@ -1,8 +1,13 @@
 "use client";
+import { useNearbyBooking } from "@/components/useNearbyBooking";
 
 import { useCallback, useEffect, useState } from "react";
 import { PageHeader } from "@/components/PageHeader";
 import { clinicDateString } from "@/lib/schedule";
+import { useSession } from "@/components/SessionProvider";
+import { staffActionVisible } from "@/lib/staff-access-types";
+import { rosterVisible, waitingRosterKeys } from "@/lib/staff-waiting-roster-policy";
+import { clinicOperationsRole } from "@/lib/staff-access-ops";
 import { CLINIC_ZONE_FALLBACK } from "@/lib/clinicZone";
 import {
   CONTACT_CHANNELS, CONTACT_CHANNEL_LABEL, CONTACT_OUTCOMES, CONTACT_OUTCOME_LABEL,
@@ -66,6 +71,11 @@ function formatMoment(value: string | null | undefined): string {
 }
 
 export default function WaitingListPage() {
+  const session = useSession();
+  const legacy = clinicOperationsRole(session?.role);
+  const canContact=rosterVisible(session,waitingRosterKeys.contact);
+  const canEdit = staffActionVisible(session, "waiting.entries.edit-preferences", legacy);
+  const canClose = staffActionVisible(session, "waiting.entries.close", legacy);
   const [entries, setEntries] = useState<WaitingEntry[]>([]);
   const [history, setHistory] = useState<Record<number, ContactEvent[]>>({});
   const [loading, setLoading] = useState(true);
@@ -77,12 +87,14 @@ export default function WaitingListPage() {
   const [editing, setEditing] = useState<{ id: number; draft: PreferenceDraft } | null>(null);
   const [expanded, setExpanded] = useState<number | null>(null);
 
+  const { bookingFetch, nearbyBookingDialog } = useNearbyBooking(JSON.stringify([closing, contacting, editing, expanded]));
   const load = useCallback(async () => {
     setLoading(true);
     try {
       const res = await fetch("/api/waiting-list?withHistory=1", { cache: "no-store" });
       const data = await res.json().catch(() => null);
       if (!res.ok) {
+        if (res.status === 401 || res.status === 403) { setEntries([]); setHistory({}); }
         setError(data?.message ?? "تعذّر تحميل قائمة الانتظار.");
         return;
       }
@@ -101,7 +113,7 @@ export default function WaitingListPage() {
   const act = async (id: number, body: Record<string, unknown>, done?: () => void) => {
     setBusyId(id);
     try {
-      const res = await fetch(`/api/waiting-list/${id}`, {
+      const res = await bookingFetch(`/api/waiting-list/${id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
@@ -138,6 +150,7 @@ export default function WaitingListPage() {
 
   return (
     <div className="mx-auto w-full max-w-5xl px-4 py-5" dir="rtl">
+      {nearbyBookingDialog}
       <PageHeader
         title="قائمة الانتظار"
         subtitle="من طلب موعدًا ولم يجد مكانًا — يُنادى حين يشغر"
@@ -235,7 +248,7 @@ export default function WaitingListPage() {
                   </div>
 
                   <div className="flex shrink-0 flex-wrap gap-1.5">
-                    <button
+                    {canContact && <button
                       type="button"
                       data-action="contact"
                       disabled={busyId === entry.id}
@@ -246,8 +259,8 @@ export default function WaitingListPage() {
                       className="rounded-xl border border-sky-300 bg-sky-50 px-3 py-1.5 text-xs font-bold text-sky-800 hover:bg-sky-100 disabled:opacity-50"
                     >
                       سجّل مكالمة
-                    </button>
-                    <button
+                    </button>}
+                    {canEdit && <button
                       type="button"
                       data-action="edit-preferences"
                       disabled={busyId === entry.id}
@@ -255,7 +268,7 @@ export default function WaitingListPage() {
                       className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
                     >
                       تعديل التفضيلات
-                    </button>
+                    </button>}
                     {events.length > 0 && (
                       <button
                         type="button"
@@ -266,7 +279,7 @@ export default function WaitingListPage() {
                         سجلّ الاتصال ({events.length})
                       </button>
                     )}
-                    <button
+                    {canClose && <button
                       type="button"
                       data-action="close"
                       disabled={busyId === entry.id}
@@ -274,7 +287,7 @@ export default function WaitingListPage() {
                       className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
                     >
                       إغلاق
-                    </button>
+                    </button>}
                   </div>
                 </div>
 
@@ -295,7 +308,7 @@ export default function WaitingListPage() {
                 )}
 
                 {/* تسجيلُ مكالمة */}
-                {contacting?.id === entry.id && (
+                {canContact && contacting?.id === entry.id && (
                   <div data-contact-form={entry.id} className="mt-2.5 rounded-xl border border-sky-200 bg-sky-50/60 p-2.5">
                     <div className="flex flex-wrap gap-2">
                       <label className="text-[11px] font-bold text-slate-700">
@@ -368,7 +381,7 @@ export default function WaitingListPage() {
                 )}
 
                 {/* تعديلُ التفضيلات — الأقدميّة تبقى، فلا يُلغى الصفّ ويُنشأ غيره. */}
-                {editing?.id === entry.id && (
+                {canEdit && editing?.id === entry.id && (
                   <div data-preferences-form={entry.id} className="mt-2.5 rounded-xl border border-slate-200 bg-slate-50 p-2.5">
                     <div className="flex flex-wrap items-center gap-2">
                       <label className="text-[11px] font-bold text-slate-700">
@@ -516,7 +529,7 @@ export default function WaitingListPage() {
                   </div>
                 )}
 
-                {closing?.id === entry.id && (
+                {canClose && closing?.id === entry.id && (
                   <div className="mt-2.5 rounded-xl border border-slate-200 bg-slate-50 p-2.5">
                     <label htmlFor={`reason-${entry.id}`} className="mb-1 block text-[11px] font-bold text-slate-700">
                       سبب الإغلاق — يُسأل عنه حين يتّصل المريض بعد شهرٍ يسأل عن دوره

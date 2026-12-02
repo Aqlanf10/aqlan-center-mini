@@ -1,5 +1,7 @@
+import {FinanceLeafDenied,financeLeafDenied,withFinanceLeaf} from "@/lib/finance-leaf-authority";
+import {staffActionVisible} from "@/lib/staff-access-types";
 import { NextResponse } from "next/server";
-import { fillProvisionalServicePrices, listServices, recordAudit } from "@/lib/db";
+import { fillProvisionalServicePrices, listServices, insertAuditRow } from "@/lib/db";
 import { isAdmin } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
 import { provisionalFills } from "@/lib/provisionalPrices";
@@ -18,11 +20,12 @@ export async function POST() {
   if (!session) {
     return NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
   }
-  if (!isAdmin(session.role)) {
+  if (!staffActionVisible(session,"finance.service-prices.edit",isAdmin(session.role))) {
     return NextResponse.json({ message: "التسعير التخميني للمدير وحده." }, { status: 403 });
   }
   try {
-    const services = await listServices(true);
+    return await withFinanceLeaf(session,["finance.service-prices.edit"],true,async client=>{
+    const services = await listServices(true,client,true);
     const fills = provisionalFills(services.map((service) => ({
       id: service.id,
       category: service.category,
@@ -34,18 +37,20 @@ export async function POST() {
         message: "لا خدمات نشطة بلا سعر تناسب التخميني — كل النشط مسعّر أصلًا.",
       }, { status: 400 });
     }
-    const result = await fillProvisionalServicePrices(fills, session.username);
+    const result = await fillProvisionalServicePrices(fills, session.username,client);
     if (!result.ok) return NextResponse.json({ message: result.message }, { status: 400 });
     // (P1-4) الأسعار التقديرية تدخل الفواتير — فمن ملأها ومتى وبأي قيمة يُدقَّق.
     const nameOf = new Map(services.map((service) => [service.id, service.name]));
-    await recordAudit({
+    await insertAuditRow(client,{
       action: "service.prices.provisional",
       entity: "service", entityLabel: `${fills.length} خدمة`,
       details: { الأسعار: fills.map((fill) => ({ الخدمة: nameOf.get(fill.id) ?? null, رقم: fill.id, السعر: fill.priceMinor })) },
       actor: session.username, actorRole: session.role,
     });
     return NextResponse.json({ filled: result.filled });
-  } catch {
+    });
+  } catch(error) {
+    if(error instanceof FinanceLeafDenied)return financeLeafDenied();
     return NextResponse.json({ message: "تعذّر ملء الأسعار التخمينية." }, { status: 500 });
   }
 }

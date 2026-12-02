@@ -47,6 +47,13 @@ const FRONT_DESK: readonly Role[] = ["admin", "reception"];
 const CLINICAL: readonly Role[] = ["admin", "doctor"];
 
 export const HTTP_PERMISSIONS: Readonly<Record<string, Readonly<Partial<Record<HttpMethod, HttpAccess>>>>> = {
+  // Inherited role decisions. A matched individual grant can additionally admit
+  // only its registered method, followed by the resource check in its handler.
+  "/api/staff-access": { GET: CLINIC },
+  "/api/staff-access/[id]": { GET: ADMIN, PATCH: ADMIN },
+  "/api/staff/referrals": { GET: CLINIC },
+  "/api/staff-clinic/patient": { GET: CLINIC, POST: CLINIC },
+  "/api/patients/[id]/balance": { GET: ["admin", "reception", "doctor", "cashier", "accountant"] },
   "/api/hr/identity-preview": { GET: ADMIN, POST: ADMIN },
   "/api/hr/staff": { GET: ADMIN, POST: ADMIN },
   "/api/hr/staff/[id]": { GET: ADMIN, PATCH: ADMIN },
@@ -131,10 +138,14 @@ export const HTTP_PERMISSIONS: Readonly<Record<string, Readonly<Partial<Record<H
   "/api/health": { GET: PUBLIC },
   "/api/internal/backup/run": { POST: INTERNAL },
   "/api/internal/reminders/run": { POST: INTERNAL },
+  "/api/inventory/purchase-receipts": { GET: ADMIN },
   "/api/inventory": { GET: CLINIC, POST: FRONT_DESK },
   "/api/inventory/[id]": { GET: CLINIC, PATCH: FRONT_DESK },
   "/api/inventory/[id]/movements": { POST: CLINIC },
+  "/api/inventory/[id]/stock": { GET: CLINIC, POST: CLINIC },
   "/api/inventory/patient-cost": { GET: CLINIC },
+  "/api/inventory/settlements": { GET: ADMIN, POST: ADMIN },
+  "/api/inventory/supplier-commands": { GET: ADMIN, POST: ADMIN },
   "/api/inventory/procurement": { GET: CLINIC, POST: CLINIC },
   "/api/inventory/value": { GET: ADMIN },
   "/api/invoices": { GET: ["admin", "reception", "cashier", "accountant"], POST: FRONT_DESK },
@@ -200,6 +211,7 @@ export const HTTP_PERMISSIONS: Readonly<Record<string, Readonly<Partial<Record<H
   "/api/patients/[id]/legacy-treatments/preview": { POST: FRONT_DESK },
   "/api/patients/[id]/legacy-treatments/[agreementId]/void": { GET: ADMIN, POST: ADMIN },
   "/api/patients/[id]/materials": { GET: CLINIC },
+  "/api/patients/[id]/tags": { GET: CLINIC, PATCH: CLINIC },
   "/api/patients/[id]/medical-history": { GET: CLINIC, POST: CLINIC },
   "/api/patients/[id]/merge": { POST: ADMIN },
   "/api/patients/[id]/photo": { PUT: CLINIC },

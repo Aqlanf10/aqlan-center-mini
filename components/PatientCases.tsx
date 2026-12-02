@@ -6,6 +6,8 @@ import {
   type CaseStatus, type DependencyRequirement, type ProblemStatus,
 } from "@/lib/cases";
 import type { ClinicalNavigationContext } from "@/lib/patient-navigation";
+import { caseActionVisible,careKeys } from "@/lib/staff-care-policy";
+import { newIdempotencyKey } from "@/lib/idempotency-key";
 import { useSession } from "./SessionProvider";
 import { SPECIALTIES, type ServiceSpecialty } from "@/lib/appointment-services";
 import type { CasePlanItem, PatientProblem, PlanItemDependency, SpecialtyCase } from "@/lib/db";
@@ -83,13 +85,19 @@ function useCaseDraft<T>(owner: CasesOwner, key: string): [T | null, (next: T | 
 
 export function PatientCases(props: PatientCasesProps) {
   const session = useSession();
-  const scope = JSON.stringify([props.patientId, session?.username, session?.role, session?.permissions ?? null, props.canWrite]);
+  const scope = JSON.stringify([props.patientId, session?.username, session?.role, session?.permissions ?? null, session?.staffAccessOverrides, props.canWrite]);
   const canRead = !!session?.username?.trim() && ["admin", "doctor", "reception", "assistant"].includes(session.role);
   return <PatientCasesWorkspace key={scope} {...props} canRead={canRead} />;
 }
 
 function PatientCasesWorkspace({ patientId, canWrite, canRead, context, onOpenOrtho, onOpenClinicalContext, onNavigationGuardChange, onOpenTreatmentEntry }:
   PatientCasesProps & { canRead: boolean }) {
+  const session=useSession();
+  const allowCaseCreate=canWrite && caseActionVisible(session,careKeys.caseCreate);
+  const allowCaseStatus=canWrite && caseActionVisible(session,careKeys.caseStatus);
+  const allowProblems=caseActionVisible(session,careKeys.problemsView);
+  const allowProblemWrite=canWrite && caseActionVisible(session,careKeys.problemsDocument);
+  const idempotency=useRef<{body:string;key:string}|null>(null);
   const [data, setData] = useState<Payload | null>(null);
   const [doctors, setDoctors] = useState<Doctor[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -195,8 +203,11 @@ function PatientCasesWorkspace({ patientId, canWrite, canRead, context, onOpenOr
         || owner.drafts.get(draftKey) !== draftIdentity))) return false;
     owner.writes++; setBusy(true);
     try {
+      const casePost=method==="POST" && url===`/api/patients/${patientId}/cases`;
+      const intent=JSON.stringify(body);
+      if (casePost && idempotency.current?.body!==intent) idempotency.current={body:intent,key:newIdempotencyKey("case")};
       const response = await fetch(url, {
-        method, headers: { "Content-Type": "application/json" },
+        method, headers: { "Content-Type": "application/json", ...(casePost && idempotency.current ? {"Idempotency-Key":idempotency.current.key} : {}) },
         body: body === undefined ? undefined : JSON.stringify(body),
       });
       if (!owner.active) return false;
@@ -211,6 +222,7 @@ function PatientCasesWorkspace({ patientId, canWrite, canRead, context, onOpenOr
       if (response.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== "application/json" || !confirmsMutation(url, method, payload)) {
         markUncertain(draftKey); return false;
       }
+      if (casePost) idempotency.current=null;
       setError(null); await load();
       return owner.active;
     } catch {
@@ -260,13 +272,13 @@ function PatientCasesWorkspace({ patientId, canWrite, canRead, context, onOpenOr
       <section className="rounded-2xl border border-slate-200 bg-white p-3" aria-label="الحالات التخصصية">
         <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-sm font-black text-navy-900">الحالات التخصصية</h3>
-          {canWrite && !caseForm ? (
+          {allowCaseCreate && !caseForm ? (
             <button type="button" disabled={writeBlocked} onClick={() => setCaseForm({ specialty: "endodontics", title: "", site: "", problem: "", responsiblePartyId: "" })}
               className="rounded-lg bg-navy-900 px-3 py-1.5 text-xs font-bold text-white">+ حالة جديدة</button>
           ) : null}
         </div>
 
-        {caseForm ? (
+        {allowCaseCreate && caseForm ? (
           <div className="mb-3 grid gap-2 rounded-xl border border-navy-100 bg-navy-50/40 p-2 sm:grid-cols-2">
             <label className="text-xs font-bold text-slate-600">التخصص
               <select disabled={writeBlocked || owner.uncertainDrafts.has("case")} value={caseForm.specialty} onChange={(event) => setCaseForm({ ...caseForm, specialty: event.target.value as ServiceSpecialty })}
@@ -286,7 +298,7 @@ function PatientCasesWorkspace({ patientId, canWrite, canRead, context, onOpenOr
               <select disabled={writeBlocked || owner.uncertainDrafts.has("case")} value={caseForm.responsiblePartyId} onChange={(event) => setCaseForm({ ...caseForm, responsiblePartyId: event.target.value })}
                 className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-sm">
                 <option value="">—</option>
-                {doctors.map((doctor) => <option key={doctor.id} value={doctor.id}>{doctor.name}</option>)}
+                {doctors.filter(doctor=>session?.role!=="doctor" || doctor.id===session.partyId).map((doctor) => <option key={doctor.id} value={doctor.id}>{doctor.name}</option>)}
               </select>
             </label>
             <label className="text-xs font-bold text-slate-600 sm:col-span-2">المشكلة / التشخيص
@@ -350,7 +362,7 @@ function PatientCasesWorkspace({ patientId, canWrite, canRead, context, onOpenOr
                     ) : null}
                   </div>
                 ) : null}
-                {canWrite && item.kind === "ortho" && item.orthoCaseId !== null ? (
+                {allowCaseCreate && item.kind === "ortho" && item.orthoCaseId !== null ? (
                   <button type="button" disabled={writeBlocked}
                     onClick={() => void send(`/api/patients/${patientId}/cases`, "POST", {
                       specialty: "orthodontics", title: item.title, orthoCaseId: item.orthoCaseId,
@@ -360,7 +372,7 @@ function PatientCasesWorkspace({ patientId, canWrite, canRead, context, onOpenOr
                     ربطها بالمشاكل وبنود الخطة
                   </button>
                 ) : null}
-                {canWrite && item.id !== null && item.orthoCaseId === null && !CASE_TERMINAL.includes(item.status) ? (
+                {allowCaseStatus && item.id !== null && item.orthoCaseId === null && !CASE_TERMINAL.includes(item.status) ? (
                   closing?.id === item.id ? (
                     <div className="mt-2 space-y-1">
                       <textarea disabled={writeBlocked || owner.uncertainDrafts.has("closing")} value={closing.outcome} onChange={(event) => setClosing({ ...closing, outcome: event.target.value })}
@@ -369,7 +381,7 @@ function PatientCasesWorkspace({ patientId, canWrite, canRead, context, onOpenOr
                       <div className="flex gap-2">
                         <button type="button" disabled={writeBlocked || owner.uncertainDrafts.has("closing") || (closing.status === "cancelled" && !closing.outcome.trim())}
                           onClick={async () => {
-                            if (await send(`/api/cases/${item.id}`, "PATCH", { status: closing.status, outcome: closing.outcome || null }, "closing", closing)) clearClosingAfterSave();
+                            if (await send(`/api/cases/${item.id}`, "PATCH", { expectedVersion:item.version, status: closing.status, outcome: closing.outcome || null }, "closing", closing)) clearClosingAfterSave();
                           }}
                           className="rounded-lg bg-navy-900 px-2.5 py-1 text-[11px] font-bold text-white disabled:opacity-40">
                           تأكيد: {CASE_STATUS_LABEL[closing.status]}
@@ -380,10 +392,10 @@ function PatientCasesWorkspace({ patientId, canWrite, canRead, context, onOpenOr
                   ) : (
                     <div className="mt-2 flex flex-wrap gap-1.5">
                       {item.status === "active" ? (
-                        <button type="button" disabled={writeBlocked} onClick={() => void send(`/api/cases/${item.id}`, "PATCH", { status: "waiting" })}
+                        <button type="button" disabled={writeBlocked} onClick={() => void send(`/api/cases/${item.id}`, "PATCH", { expectedVersion:item.version, status: "waiting" })}
                           className="rounded-lg border border-amber-200 px-2 py-0.5 text-[11px] font-bold text-amber-800">بانتظار</button>
                       ) : (
-                        <button type="button" disabled={writeBlocked} onClick={() => void send(`/api/cases/${item.id}`, "PATCH", { status: "active" })}
+                        <button type="button" disabled={writeBlocked} onClick={() => void send(`/api/cases/${item.id}`, "PATCH", { expectedVersion:item.version, status: "active" })}
                           className="rounded-lg border border-emerald-200 px-2 py-0.5 text-[11px] font-bold text-emerald-800">استئناف</button>
                       )}
                       {(["completed", "closed", "cancelled"] as CaseStatus[]).map((status) => (
@@ -400,15 +412,15 @@ function PatientCasesWorkspace({ patientId, canWrite, canRead, context, onOpenOr
       </section>
 
       {/* ── قائمة المشاكل ── */}
-      <section className="rounded-2xl border border-slate-200 bg-white p-3" aria-label="قائمة المشاكل">
+      {allowProblems && <section className="rounded-2xl border border-slate-200 bg-white p-3" aria-label="قائمة المشاكل">
         <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-sm font-black text-navy-900">قائمة المشاكل</h3>
-          {canWrite && !problemForm ? (
+          {allowProblemWrite && !problemForm ? (
             <button type="button" disabled={writeBlocked} onClick={() => setProblemForm({ label: "", site: "", specialty: "", caseId: "" })}
               className="rounded-lg bg-navy-900 px-3 py-1.5 text-xs font-bold text-white">+ مشكلة</button>
           ) : null}
         </div>
-        {problemForm ? (
+        {allowProblemWrite && problemForm ? (
           <div className="mb-3 grid gap-2 rounded-xl border border-navy-100 bg-navy-50/40 p-2 sm:grid-cols-4">
             <input disabled={writeBlocked || owner.uncertainDrafts.has("problem")} value={problemForm.label} onChange={(event) => setProblemForm({ ...problemForm, label: event.target.value })}
               placeholder="التهاب لب غير عكوس" aria-label="المشكلة" className="rounded-lg border border-slate-200 px-2 py-1.5 text-sm sm:col-span-2" />
@@ -445,11 +457,11 @@ function PatientCasesWorkspace({ patientId, canWrite, canRead, context, onOpenOr
                 </span>
                 <span className="flex items-center gap-1.5">
                   <span className="text-[11px] text-slate-500">{PROBLEM_STATUS_LABEL[problem.status]}</span>
-                  {canWrite ? (["active", "resolved", "inactive"] as ProblemStatus[])
+                  {allowProblemWrite ? (["active", "resolved", "inactive"] as ProblemStatus[])
                     .filter((status) => status !== problem.status)
                     .map((status) => (
                       <button key={status} type="button" disabled={writeBlocked}
-                        onClick={() => void send(`/api/problems/${problem.id}`, "PATCH", { status })}
+                        onClick={() => void send(`/api/problems/${problem.id}`, "PATCH", { status,expectedVersion:problem.version })}
                         className="rounded border border-slate-200 px-1.5 py-0.5 text-[10px] font-bold text-slate-600">
                         {status === "resolved" ? "حُلّت" : status === "inactive" ? "غير نشطة" : "إعادة تنشيط"}
                       </button>
@@ -459,7 +471,7 @@ function PatientCasesWorkspace({ patientId, canWrite, canRead, context, onOpenOr
             ))}
           </ul>
         )}
-      </section>
+      </section>}
 
       {/* ── ترتيب الخطة الشاملة وما يتطلبه كل بند ── */}
       <section className="rounded-2xl border border-slate-200 bg-white p-3" aria-label="ترتيب الخطة الشاملة">

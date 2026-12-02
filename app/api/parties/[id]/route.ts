@@ -1,8 +1,11 @@
+import {FinanceLeafDenied,financeLeafDenied,requireFinanceLeaf} from "@/lib/finance-leaf-authority";
+import {staffActionVisible} from "@/lib/staff-access-types";
 import { NextResponse } from "next/server";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
-import { getParty, recordAudit, updateParty } from "@/lib/db";
+import { getParty, insertAuditRow, updateParty, type Party } from "@/lib/db";
 import { PARTY_AUDIT_FIELDS, auditChanges } from "@/lib/audit-diff";
+import { authorizeLabPartyWrite, LabPartyWriteDenied, labAccessDenied, labDirectoryProjection, labPartyRow, privateLabJson } from "@/lib/lab-directory-access";
 import { isAdmin } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
 
@@ -13,7 +16,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
   if (!session) {
     return NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
   }
-  if (!isAdmin(session.role)) {
+  if (!staffActionVisible(session,"finance.parties.manage",isAdmin(session.role))) {
     return NextResponse.json({ message: "إدارة الجهات للمدير وحده." }, { status: 403 });
   }
 
@@ -61,27 +64,26 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
        والسبب إن أُرسل يُحمل معه. */
     const reason = typeof source.reason === "string" && source.reason.trim()
       ? source.reason.trim().slice(0, 300) : null;
-    const before = await getParty(id);
-    const updated = await updateParty(id, patch, {
-      actor: session.username, actorRole: session.role, reason,
-    });
-    if (!updated) return NextResponse.json({ message: "الجهة غير موجودة." }, { status: 404 });
-    // (P1-4) الاسم والهاتف والتفعيل والملاحظة كانت تتغيّر بلا أثر؛ النسبة لها سجلّها الزمني أيضًا.
-    const changes = auditChanges(
-      before as unknown as Record<string, unknown>,
-      updated as unknown as Record<string, unknown>,
-      PARTY_AUDIT_FIELDS,
-    );
-    if (Object.keys(changes).length > 0) {
-      await recordAudit({
-        action: "party.update",
-        entity: "party", entityId: id, entityLabel: updated.name,
-        details: { ...changes, ...(reason ? { السبب: reason } : {}) },
-        actor: session.username, actorRole: session.role,
+    let before:Party|null=null,labSession=session,seeRates=false;
+    const updated=await updateParty(id,patch,{actor:session.username,actorRole:session.role,reason},
+      async client=>{
+        const who=await requireFinanceLeaf(session,client,"finance.parties.manage");
+        if(!before)before=await getParty(id,client,true);
+        if(before?.kind==="lab")labSession=await authorizeLabPartyWrite(session,client);
+        seeRates=who.permits("finance.commissions.manage-rates");
+        if(patch.commissionPercent!==undefined && !seeRates)throw new FinanceLeafDenied();
+      },async(client,after)=>{
+        if(!before)return;
+        const changes=auditChanges(before as unknown as Record<string,unknown>,after as unknown as Record<string,unknown>,PARTY_AUDIT_FIELDS);
+        if(Object.keys(changes).length)await insertAuditRow(client,{action:"party.update",entity:"party",entityId:id,entityLabel:after.name,
+          details:{...changes,...(reason?{السبب:reason}:{})},actor:session.username,actorRole:session.role});
       });
-    }
-    return NextResponse.json(updated);
-  } catch {
+    if(!updated)return NextResponse.json({message:"الجهة غير موجودة."},{status:404});
+    if (updated.kind === "lab") return privateLabJson(labPartyRow(updated, labSession, (await labDirectoryProjection(labSession)).currency));
+    return NextResponse.json(updated.kind==="doctor" && !seeRates?{...updated,commissionPercent:0}:updated);
+  } catch (error) {
+    if(error instanceof FinanceLeafDenied)return financeLeafDenied();
+    if (error instanceof LabPartyWriteDenied) return labAccessDenied();
     return NextResponse.json({ message: "تعذّر حفظ التعديل." }, { status: 500 });
   }
 }

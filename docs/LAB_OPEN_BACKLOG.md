@@ -24,7 +24,7 @@ outside the proven backlog and requires record review, not synthetic dates.
 
 ## Boundaries
 
-The endpoint and data function both require admin access. The HTTP permissions
+The endpoint and data function both require an administrator with `lab.backlog.view`. An individual suspension also hides the executive panel and clinic-wide catalog counts. Attached task titles, assignees and counts require the separate `tasks.view` permission. The HTTP permissions
 registry grants only admin GET. The response is private/no-store and the current
 principal is checked again after reading. The clinical projection includes no
 cost, currency, payable or commission data.

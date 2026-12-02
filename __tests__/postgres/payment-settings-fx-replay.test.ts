@@ -1,3 +1,5 @@
+import { seedFinanceActor } from "../helpers/finance-actor";
+import type { SessionPayload } from "../../lib/auth";
 import { createHash } from "node:crypto";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { assertRealPostgresUrl, dropPublicSchema, stubPostgresEnv } from "./_setup";
@@ -13,7 +15,9 @@ const auth = vi.hoisted(() => ({
     financeAccess?: { collectPayments: boolean };
   } | null,
 }));
-vi.mock("@/lib/session", () => ({ requireSession: async () => auth.session }));
+vi.mock("@/lib/session", async original => ({
+  ...await original<typeof import("../../lib/session")>(), requireSession: async () => auth.session,
+}));
 
 const db = await import("../../lib/db");
 const { POST } = await import("../../app/api/payments/route");
@@ -29,10 +33,14 @@ let otherPatientId: number;
 let otherInvoiceId: number;
 let planId: number;
 let sequence = 0;
+let admin: SessionPayload;
+let peer: SessionPayload;
 
 beforeAll(async () => {
   await dropPublicSchema(process.env.DATABASE_URL!);
   await db.ensureSchema();
+  admin = await seedFinanceActor(db.getPool(), actor);
+  peer = await seedFinanceActor(db.getPool(), "ci-other-actor");
   ({ rows: [{ id: patientId }] } = await db.getPool().query(
     "INSERT INTO patients(patient_number,full_name) VALUES('CI-SETTINGS-FX','Synthetic FX patient') RETURNING id",
   ));
@@ -55,12 +63,12 @@ beforeAll(async () => {
 }, 180000);
 
 beforeEach(async () => {
-  auth.session = { username: actor, role: "admin", userId: 1 };
+  auth.session = admin;
   await setRate(String(rawRate));
 });
 afterEach(() => {
   vi.restoreAllMocks();
-  auth.session = { username: actor, role: "admin", userId: 1 };
+  auth.session = admin;
 });
 afterAll(async () => { await db.resetPoolForTesting(); });
 
@@ -287,7 +295,7 @@ describe("A07–A08: every original identity/authorization gate stays in force",
     const original = await createHttp(f);
     const overrides: Record<string, unknown> = {};
     let status = 409;
-    if (field === "actor") auth.session = { username: "ci-other-actor", role: "admin", userId: 2 };
+    if (field === "actor") auth.session = peer;
     if (field === "patient") overrides.patientId = otherPatientId;
     if (field === "amount") overrides.amount = "0.82";
     if (field === "currency") overrides.currency = "USD";

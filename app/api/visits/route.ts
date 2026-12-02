@@ -1,8 +1,12 @@
+import { visitAllowed, visitKeys } from "@/lib/staff-visit-policy";
+import { readStaffVisitQueue, visitCreationGuard } from "@/lib/staff-visit-access";
+import { StaffAccessError } from "@/lib/staff-access-error";
+import { clinicDenied } from "@/lib/staff-clinic-authority";
 import { NextResponse } from "next/server";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
 import { requireSession } from "@/lib/session";
-import { ActiveVisitExists, addVisit, listTodayVisits, recordAudit, startVisitFromPlannedVisit } from "@/lib/db";
+import { ActiveVisitExists, addVisit, startVisitFromPlannedVisit } from "@/lib/db";
 import { listReceptionHandoffs } from "@/lib/reception-handoff-db";
 import { canReadReceptionHandoff, isHandoffDate } from "@/lib/reception-handoff";
 
@@ -18,6 +22,7 @@ export async function GET(request: Request) {
   if (!session) {
     return NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
   }
+  if (!visitAllowed(session,visitKeys.view)) return clinicDenied();
   const params = new URL(request.url).searchParams;
   if (params.has("view")) {
     if (params.getAll("view").length !== 1 || params.get("view") !== "reception-handoff") {
@@ -32,8 +37,9 @@ export async function GET(request: Request) {
     } catch { return failed("تعذّر تحديث الزيارات الموقّعة. أعد المحاولة."); }
   }
   try {
-    return NextResponse.json(await listTodayVisits());
-  } catch {
+    return NextResponse.json(await readStaffVisitQueue(session), { headers: { "Cache-Control": "private, no-store" } });
+  } catch (error) {
+    if (error instanceof StaffAccessError) return failed(error.message,error.status);
     // تفاصيل الاستثناء لا تخرج في الاستجابة — قد تحمل رابط قاعدة البيانات.
     return failed("تعذّر تحميل قائمة اليوم. تحقق من الاتصال ثم أعد المحاولة.");
   }
@@ -44,6 +50,8 @@ export async function POST(request: Request) {
   if (!session) {
     return NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
   }
+  if (!visitAllowed(session,visitKeys.create)) return clinicDenied();
+  const admission = { actor: session.username, actorRole: session.role, authorize: visitCreationGuard(session) };
   let body: unknown;
   try {
     body = await readJsonBody(request, JSON_BODY_LIMIT_BYTES);
@@ -64,7 +72,7 @@ export async function POST(request: Request) {
   if (Number.isInteger(rawPlannedVisitId) && rawPlannedVisitId > 0) {
     try {
       const started = await startVisitFromPlannedVisit({
-        plannedVisitId: rawPlannedVisitId,
+        plannedVisitId: rawPlannedVisitId, admission,
         actor: session.username,
         actorRole: session.role,
       });
@@ -80,13 +88,10 @@ export async function POST(request: Request) {
       if (!started) {
         return failed("الزيارة المخطَّطة غير موجودة أو لا يمكن بدؤها.", 404);
       }
-      await recordAudit({
-        action: "visit.create", entity: "visit", entityId: started.id, entityLabel: started.patientName,
-        details: { المصدر: "جلسة مخططة", الجلسة_المخططة: rawPlannedVisitId },
-        actor: session.username, actorRole: session.role,
-      });
+
       return NextResponse.json(started, { status: 201 });
-    } catch {
+    } catch (error) {
+      if (error instanceof StaffAccessError) return failed(error.message,error.status);
       return failed("تعذّر بدء الزيارة من الجلسة المخطَّطة. أعد المحاولة.");
     }
   }
@@ -117,15 +122,12 @@ export async function POST(request: Request) {
       note: noteRaw ? noteRaw.slice(0, 300) : null,
       patientId,
       doctorId,
-    });
+    }, admission);
     // (TD-06) فتح زيارة اليوم (دخول مباشر) — من فتحها ولأي مريض.
-    await recordAudit({
-      action: "visit.create", entity: "visit", entityId: visit.id, entityLabel: visit.patientName,
-      details: { المصدر: "دخول مباشر", المريض: patientId, الطبيب: doctorId },
-      actor: session.username, actorRole: session.role,
-    });
+
     return NextResponse.json(visit, { status: 201 });
   } catch (error) {
+    if (error instanceof StaffAccessError) return failed(error.message,error.status);
     if (error instanceof ActiveVisitExists) {
       return NextResponse.json({ message: error.message, visitId: error.visitId }, { status: 409 });
     }

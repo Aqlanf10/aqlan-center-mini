@@ -4,18 +4,42 @@ interface Pending {operationKey:string;command:string;body:Record<string,unknown
 /** Uncertain completion retains the exact payload/key and locks editing. Retry is
  * explicit and reuses server idempotency; it never starts a replacement command.
  */
-export function useInventoryCommand(){
+export function useInventoryCommand(receiptOwner?: string | null){
+ const receiptKey=receiptOwner ? "inventory.pending-receipt."+encodeURIComponent(receiptOwner) : null;
+ function retainReceipt(operation: Pending|null) {
+  if(!receiptKey)return;
+  try {
+   if (!operation) { sessionStorage.removeItem(receiptKey); return; }
+   const document=operation.body.document as {id?:string};
+   if (document?.id) sessionStorage.setItem(receiptKey,JSON.stringify({operationKey:operation.operationKey,receiptId:document.id}));
+  } catch { /* The exact in-tab command remains available when storage is disabled. */ }
+ }
+ async function observeReceipt() {
+  if(!receiptKey)return null;
+  try {
+   const stored=sessionStorage.getItem(receiptKey); if (!stored) return null;
+   const {operationKey,receiptId}=JSON.parse(stored);
+   const response=await fetch("/api/inventory/procurement?"+new URLSearchParams({view:"receipt-result",operationKey,receiptId}),{cache:"no-store"});
+   if(!response.ok)return {status:"unconfirmed"};
+   const result=await response.json() as {status:string;orderId?:string;receiptId?:string};
+   if(result.status==="posted")retainReceipt(null);
+   return result;
+  } catch { return {status:"unconfirmed"}; }
+ }
  const pending=useRef<Pending|null>(null);const inFlight=useRef(false);const uncertain=useRef(false);
  const [status,setStatus]=useState<"idle"|"submitting"|"uncertain">("idle");const [message,setMessage]=useState("");
  async function post(input:Pending):Promise<Record<string,unknown>|null>{
   if(inFlight.current)return null;inFlight.current=true;setStatus("submitting");setMessage("");
   try{
+   if(input.command==="receipt.post") retainReceipt(input);
    const response=await fetch("/api/inventory/procurement",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({command:input.command,operationKey:input.operationKey,...input.body})});
    const result=await response.json() as Record<string,unknown>;
    if(!response.ok){
     if(response.status>=500&&result.code!=="schema_not_ready")throw new Error("uncertain_result");
+    if(input.command==="receipt.post") retainReceipt(null);
     pending.current=null;uncertain.current=false;setStatus("idle");setMessage(typeof result.message==="string"?result.message:"لم تُقبل العملية. راجع المدخلات والصلاحية.");return null;
    }
+   if(input.command==="receipt.post") retainReceipt(null);
    pending.current=null;uncertain.current=false;setStatus("idle");return result;
   }catch{
    pending.current=input;uncertain.current=true;setStatus("uncertain");setMessage("تعذّر تأكيد النتيجة. أعد تأكيد العملية نفسها؛ تبقى المدخلات محفوظة حتى تتأكد النتيجة.");return null;
@@ -25,5 +49,5 @@ export function useInventoryCommand(){
   if(uncertain.current||inFlight.current)return null;
   const input={command,body,operationKey:crypto.randomUUID()};pending.current=input;return post(input);
  }
- return {status,message,locked:status!=="idle",busy:status==="submitting",send,retry:()=>pending.current?post(pending.current):Promise.resolve(null)};
+ return {status,message,observeReceipt,locked:status!=="idle",busy:status==="submitting",send,retry:()=>pending.current?post(pending.current):Promise.resolve(null)};
 }

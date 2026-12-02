@@ -61,7 +61,8 @@ vi.mock("react", async original => {
 });
 vi.mock("../components/SessionProvider", () => ({ useSession: () => ({ username: "synthetic-report", role: "admin" }) }));
 vi.mock("../components/SettingsProvider", () => ({ useClinicName: () => "مختبر اختباري", useSetting: () => "" }));
-vi.mock("../lib/session", () => ({ requireSession: async () => ({ username: "synthetic-report", role: "admin" }) }));
+vi.mock("../lib/session", () => ({ revalidateSessionInTransaction: async (admitted: unknown) => admitted,
+  requireSession: async () => ({ username: "synthetic-report", role: "admin" }) }));
 
 const DAY = "2027-01-01";
 const JUNE = { preset: "custom", from: "2026-06-01", to: "2026-06-30", currency: "SAR" } as const;
@@ -102,6 +103,12 @@ function renderPage() {
 }
 const filter = () => walk(renderPage(), FilterBar)[0].props as unknown as ComponentProps<typeof FilterBar>;
 const shownReport = () => walk(renderPage(), ReportView)[0]?.props as unknown as ComponentProps<typeof ReportView> | undefined;
+function shownPrintParams() {
+  const href = shownReport()?.printHref;
+  if (!href) throw new Error("The authorized report must include its print link.");
+  return new URL(href, urlRoot).searchParams;
+}
+
 const formMarkup = () => {
   const props = filter();
   hooks.owner = form;
@@ -163,7 +170,7 @@ it("loads options once per explicit apply, binds them to the result's interval/c
   await answer(ok(JUNE.from, JUNE.to, JUNE_CHOICES, []));
   expect(selects().every(disabledSelect)).toBe(true);
   expect(selects()[0]).not.toContain(JUNE_CHOICES.payees[0].label);
-  expect(new URL(shownReport()!.printHref, urlRoot).searchParams.toString()).toContain("from=2026-06-01");
+  expect(shownPrintParams().toString()).toContain("from=2026-06-01");
   expect(requests).toHaveLength(2);
   filter().onApply();
   expect(Object.fromEntries(latest().params)).toMatchObject({ ...JULY, expenseRecipient: recipient, expenseCategory: category });
@@ -179,7 +186,7 @@ it("loads options once per explicit apply, binds them to the result's interval/c
   // The choices stay active until the operator explicitly changes both.
   filter().onChange({ expenseRecipient: null, expenseCategory: null });
   expect(requests).toHaveLength(3);
-  expect(new URL(shownReport()!.printHref, urlRoot).searchParams.get("expenseRecipient")).toBe(recipient);
+  expect(shownPrintParams().get("expenseRecipient")).toBe(recipient);
   filter().onApply();
   expect(Object.fromEntries(latest().params)).toMatchObject(JULY);
   expect(latest().params.has("expenseRecipient")).toBe(false);
@@ -198,7 +205,7 @@ it("distinguishes failure (retain applied report) from verified emptiness and re
   expect(formMarkup()).not.toContain("لا توجد سندات صرف مسجّلة في هذه الفترة");
   expect(selects().every(disabledSelect)).toBe(true);
   expect(shownReport()?.result.from).toBe(DAY);
-  expect(new URL(shownReport()!.printHref, urlRoot).searchParams.get("expenseRecipient")).toBeNull();
+  expect(shownPrintParams().get("expenseRecipient")).toBeNull();
   filter().onApply();
   expect(latest().params.get("expenseRecipient")).toBe(recipient);
   await answer(ok(JUNE.from, JUNE.to, EMPTY_CHOICES, []));
@@ -228,7 +235,7 @@ it("applies changed selectors to the dates that furnished choices but keeps the 
   });
   await answer(ok(DAY, DAY, TODAY_CHOICES));
   expect(replaceUrl.mock.lastCall?.[2]).toContain("preset=today");
-  const print = new URL(shownReport()!.printHref, urlRoot).searchParams;
+  const print = shownPrintParams();
   expect(print.get("preset")).toBe("custom");
   expect(print.get("from")).toBe(DAY);
   expect(print.get("expenseCategory")).toBe(category);
@@ -300,7 +307,7 @@ it("carries the real recorded-name and party selectors through applied screen, o
     }
     async function assertSurfaces(wanted: string[], omitted: string[]) {
       const props = shownReport()!;
-      const print = new URL(props.printHref, urlRoot);
+      const print = new URL(props.printHref!, urlRoot);
       expect(print.searchParams.get("from")).toBe(JUNE.from);
       expect(print.searchParams.get("to")).toBe(JUNE.to);
       expect(print.searchParams.get("expenseRecipient")).toBe(latest().params.get("expenseRecipient"));
@@ -312,24 +319,15 @@ it("carries the real recorded-name and party selectors through applied screen, o
       hooks.owner = hooks.make();
       const official = renderToStaticMarkup(printElement);
       hooks.owner = hooks.make();
-      const csvAction = walk(ReportView(props), "button").find(element =>
-        Array.isArray(element.props.children) && element.props.children.includes("CSV"));
+      const csvAction = walk(ReportView(props), "a").find(element => element.props.download === "expense-payees.csv");
       expect(csvAction).toBeDefined();
-      const anchor = { download: "", click: vi.fn(), remove: vi.fn() };
-      vi.stubGlobal("document", { createElement: () => anchor, body: { appendChild: vi.fn() } });
-      const createObjectUrl = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:synthetic-expense");
-      const revokeObjectUrl = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
-      let csv: string;
-      try {
-        (csvAction!.props.onClick as () => void)();
-        expect(anchor.download).toBe("expense-payees.csv");
-        expect(anchor.click).toHaveBeenCalledOnce();
-        expect(createObjectUrl).toHaveBeenCalledOnce();
-        csv = await (createObjectUrl.mock.calls[0][0] as Blob).text();
-      } finally {
-        createObjectUrl.mockRestore();
-        revokeObjectUrl.mockRestore();
-      }
+      const fileUrl = new URL(String(csvAction!.props.href), urlRoot);
+      expect(fileUrl.searchParams.get("expenseRecipient")).toBe(print.searchParams.get("expenseRecipient"));
+      expect(fileUrl.searchParams.get("expenseCategory")).toBe(print.searchParams.get("expenseCategory"));
+      const response = await report(new Request(fileUrl));
+      expect(response.status).toBe(200);
+      expect(response.headers.get("Content-Disposition")).toBe('attachment; filename="expense-payees.csv"');
+      const csv = await response.text();
       for (const output of [screen, official, csv]) {
         for (const reference of wanted) expect(output).toContain(reference);
         for (const reference of omitted) expect(output).not.toContain(reference);

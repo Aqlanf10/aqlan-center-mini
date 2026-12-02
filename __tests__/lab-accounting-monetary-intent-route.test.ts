@@ -51,6 +51,15 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it("omits accounting fields from a normal write receipt after cost revocation", async () => {
+  boundary.requireSession.mockResolvedValue({ username: "synthetic", role: "admin", staffAccessOverrides: { "lab.orders.view-cost": false } });
+  boundary.updateLabOrderAccounting.mockResolvedValue(savedOrder);
+  const response = await patch({ action: "update_accounting", ...mapping });
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual({ id: savedOrder.id });
+
+});
+
 describe("actual accounting PATCH boundary preserves omitted monetary intent", () => {
   it.each([
     ["update_accounting", undefined], ["post", true], ["unpost", false],

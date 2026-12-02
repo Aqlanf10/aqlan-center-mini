@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { Icon } from "@/components/Icon";
-import { DataTable, KpiGrid, ComparisonPanel, BarsChart, PrintFrame, PrintFrameFooter, exportCsv, exportExcel } from "./shared";
+import { DataTable, KpiGrid, ComparisonPanel, BarsChart, PrintFrame, PrintFrameFooter } from "./shared";
 import type { ReportResult } from "@/lib/reports-types";
 import { applyReportView, type ReportViewSpec } from "@/lib/report-view";
 import { formatReportGeneratedAt } from "@/lib/report-generated-time";
@@ -17,12 +17,13 @@ import { formatReportGeneratedAt } from "@/lib/report-generated-time";
  * واحدة في الرابط، تمرّ بـ`applyReportView` نفسها في الشاشة والطباعة والتصدير.
  */
 export function ReportView({
-  result, clinicName, generated, printHref, view, onViewChange, onPatientClick, onBack,
+  result, clinicName, generated, printHref, reportExportHref, view, onViewChange, onPatientClick, onBack,
 }: {
   result: ReportResult;
   clinicName: string;
   generated: { at: string; by: string; clinicTimeZone?: unknown };
-  printHref: string;
+  printHref?: string;
+  reportExportHref?: string;
   view: ReportViewSpec;
   onViewChange: (view: ReportViewSpec) => void;
   onPatientClick: (patientId: number) => void;
@@ -62,7 +63,7 @@ export function ReportView({
   }
 
   return (
-    <div className="report-view-print print-document-on-print space-y-4">
+    <div className={result.report === "expense-payees" ? "space-y-4" : "report-view-print print-document-on-print space-y-4"}>
       <PrintFrame result={result} clinicName={clinicName} />
 
       {/* الترويسة على الشاشة */}
@@ -155,27 +156,12 @@ export function ReportView({
               {action.label}
             </a>
           )) : null}
-          {result.rows && result.columns ? (
-            <>
-              <button
-                type="button"
-                onClick={() => exportExcel(result.report, safeColumns, applied.rows, result.baseCurrency)}
-                className="flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-[11px] font-bold text-navy-800 hover:bg-slate-50"
-              >
-                <Icon name="download" className="h-3.5 w-3.5" aria-hidden="true" />
-                Excel
-              </button>
-              <button
-                type="button"
-                onClick={() => exportCsv(result.report, safeColumns, applied.rows, result.baseCurrency)}
-                className="flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-[11px] font-bold text-navy-800 hover:bg-slate-50"
-              >
-                <Icon name="download" className="h-3.5 w-3.5" aria-hidden="true" />
-                CSV
-              </button>
-            </>
-          ) : null}
-          <a
+          {reportExportHref && result.rows && result.columns && (["xls","csv"] as const).map(format =>
+            <a key={format} href={`${reportExportHref}&format=${format}`} download={`${result.report}.${format}`}
+              className="flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-[11px] font-bold text-navy-800 hover:bg-slate-50">
+              <Icon name="download" className="h-3.5 w-3.5" aria-hidden="true" />{format === "xls" ? "Excel" : "CSV"}
+            </a>)}
+          {printHref ? <a
             href={printHref}
             target="_blank"
             rel="noopener"
@@ -183,7 +169,7 @@ export function ReportView({
           >
             <Icon name="print" className="h-3.5 w-3.5" aria-hidden="true" />
             مستند رسمي / PDF
-          </a>
+          </a> : null}
         </div>
       </header>
 

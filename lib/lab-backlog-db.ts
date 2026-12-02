@@ -1,6 +1,8 @@
 import type { DbPool } from "./db";
 import type { SessionPayload } from "./auth";
-import { canReadLabBacklog, decodeLabBacklog, LAB_BACKLOG_PAGE_SIZE, type LabBacklogFilter, type LabBacklogSnapshot } from "./lab-backlog";
+import { taskAccess } from "./staff-access-tasks";
+import { labBacklogVisible } from "./staff-access-lab";
+import { decodeLabBacklog, LAB_BACKLOG_PAGE_SIZE, type LabBacklogFilter, type LabBacklogSnapshot } from "./lab-backlog";
 import { LAB_READINESS_STATUSES } from "./lab-readiness";
 
 /** Aggregate the whole open population; enrich only one bounded page. This query is read-only. */
@@ -31,7 +33,7 @@ export const LAB_BACKLOG_SQL = `WITH
     ROW_NUMBER() OVER (PARTITION BY link.link_id ORDER BY ht.due_at ASC NULLS LAST, ht.id ASC) AS position
     FROM hr_task_links link JOIN page_rows pr ON pr.id = link.link_id
     JOIN hr_tasks ht ON ht.id = link.task_id
-    WHERE link.link_kind = 'lab_order' AND ht.status IN ('planned', 'in_progress', 'blocked')
+    WHERE $7::boolean AND link.link_kind = 'lab_order' AND ht.status IN ('planned', 'in_progress', 'blocked')
       -- Admin oversight sees shared tasks, never another user's private tasks.
       AND (NOT ht.is_private OR ht.owner_user_id = $6::int)),
   tasks AS (SELECT lab_order_id, MAX(visible_count)::int AS total,
@@ -57,12 +59,12 @@ export const LAB_BACKLOG_SQL = `WITH
   FROM clock CROSS JOIN paging CROSS JOIN counts`;
 
 export async function readLabBacklog(pool: Pick<DbPool, "query">, input: { filter: LabBacklogFilter; page: number }, timeZone: string,
-  session: Pick<SessionPayload, "role" | "userId">): Promise<LabBacklogSnapshot> {
+  session: Pick<SessionPayload, "role" | "userId" | "staffAccessOverrides">): Promise<LabBacklogSnapshot> {
   // Keep the data function fail-closed too; SQL task visibility below is admin-only.
-  if (!canReadLabBacklog(session.role) || !Number.isInteger(session.userId) || session.userId <= 0) throw new Error("lab_backlog_forbidden");
+  if (!labBacklogVisible(session) || !Number.isInteger(session.userId) || session.userId <= 0) throw new Error("lab_backlog_forbidden");
   const { rows: [row] } = await pool.query<{ as_of: Date; today: string; total: number; page: number;
     counts: LabBacklogSnapshot["counts"]; items: LabBacklogSnapshot["items"] }>(LAB_BACKLOG_SQL,
-    [timeZone, [...LAB_READINESS_STATUSES], input.filter, input.page, LAB_BACKLOG_PAGE_SIZE, session.userId]);
+    [timeZone, [...LAB_READINESS_STATUSES], input.filter, input.page, LAB_BACKLOG_PAGE_SIZE, session.userId, taskAccess(session).view]);
   const value = row && decodeLabBacklog({ scope: "all_open_now", asOf: row.as_of.toISOString(), today: row.today, timeZone,
     filter: input.filter, counts: row.counts, total: row.total, page: row.page,
     hasMore: (row.page + 1) * LAB_BACKLOG_PAGE_SIZE < row.total, items: row.items }, input.filter);

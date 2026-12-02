@@ -1,3 +1,4 @@
+import { restoreHistoricalCancelledInvoice } from "./_historical-invoice-cancellation";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -47,7 +48,7 @@ beforeAll(async () => {
   const cancelled = await db.createInvoice({ patientId, baseCurrency: "SAR", discountMinor: 0, note: null, createdBy: "synthetic-reception",
     items: [{ serviceId: null, doctorId: null, description: "CANCELLED-PRINT-LINE", quantity: 1, unitPriceMinor: 40_000 }] });
   if (!cancelled) throw new Error("Synthetic cancelled invoice failed");
-  expect(await db.setInvoiceStatus(cancelled.id, "cancelled", { actor: "synthetic-admin", actorRole: "admin" })).toBeTruthy();
+  expect(await restoreHistoricalCancelledInvoice(cancelled.id, { actor: "synthetic-admin", actorRole: "admin" })).toBeTruthy();
   const plan = await db.createPlan({ patientId, title: "Synthetic print agreement", totalMinor: 300_000, baseCurrency: "SAR",
     startDate: "2026-10-01", note: null, createdBy: "synthetic-doctor",
     installments: [{ number: 1, dueDate: "2026-10-15", amountMinor: 150_000 }, { number: 2, dueDate: "2027-01-15", amountMinor: 150_000 }] });

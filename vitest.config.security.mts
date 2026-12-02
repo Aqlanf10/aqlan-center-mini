@@ -12,6 +12,13 @@ import { fileURLToPath } from "node:url";
  *  * إلزامية في CI — ليست اختيارية: رؤوس الأمن وCSP وCSRF وحدود الأجسام
  *    ومصفوفة RBAC لا تُثبت إلا على طلب HTTP حقيقي عبر التطبيق المبني.
  */
+const inventoryJourneys = [
+  "__tests__/security-http/inventory-procurement-http-ui.test.ts",
+  "__tests__/security-http/inventory-custody-governance.test.ts",
+  "__tests__/security-http/inventory-receipt-governance.test.ts",
+  "__tests__/security-http/inventory-stock-movement.test.ts",
+];
+
 export default defineConfig({
   resolve: {
     alias: {
@@ -23,9 +30,9 @@ export default defineConfig({
     // بين الملفات، وإيقافه/إسقاط القاعدة في التفكيك العالمي.
     globalSetup: ["__tests__/security-http/_global-setup.ts"],
     include: process.env.INVENTORY_SCHEMA_TEST === "1"
-      ? ["__tests__/security-http/inventory-procurement-http-ui.test.ts"]
+      ? inventoryJourneys
       : ["__tests__/security-http/**/*.test.ts"],
-    exclude: process.env.INVENTORY_SCHEMA_TEST === "1" ? [] : ["__tests__/security-http/inventory-procurement-http-ui.test.ts"],
+    exclude: process.env.INVENTORY_SCHEMA_TEST === "1" ? [] : inventoryJourneys,
     pool: "forks",
     fileParallelism: false,
     maxConcurrency: 1,

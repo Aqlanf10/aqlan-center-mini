@@ -1,3 +1,4 @@
+import { staffActionAllowed } from "@/lib/staff-action-access";
 import { NextResponse } from "next/server";
 import { requireSession } from "@/lib/session";
 import { canAccessPatient } from "@/lib/patient-access";
@@ -25,7 +26,7 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
     }
     const result = await getVisitFinancialContext(id, visit.patientId);
     if (!result) return NextResponse.json({ message: "الزيارة غير موجودة." }, { status: 404 });
-    return NextResponse.json(redactVisitFinancialContext(result, canViewMoney(session.role)), {
+    return NextResponse.json(redactVisitFinancialContext(result, canViewMoney(session.role) && await staffActionAllowed(session, "finance.patient-ledger.view", true)), {
       headers: { "Cache-Control": "private, no-store" },
     });
   } catch {

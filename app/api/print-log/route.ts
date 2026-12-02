@@ -1,11 +1,15 @@
+import { expensePermitted } from "@/lib/staff-expense-policy";
+import { recordStaffVoucherPrint } from "@/lib/staff-expense-command";
 import { NextResponse } from "next/server";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
-import { recordReceptionReceiptPrint } from "@/lib/reception-receipt-print";
+import { recordStaffReceiptPrint } from "@/lib/reception-receipt-print";
 import { CollectionScopeDenied } from "@/lib/reception-collection-scope";
-import { getPrescription, recordAudit, recordPrint } from "@/lib/db";
-import { canAccessPatient } from "@/lib/patient-access";
-import { canHandleMoney, isAdmin } from "@/lib/roles";
+import { recordAudit, recordPrint } from "@/lib/db";
+import { PrescriptionPrintDenied, recordPrescriptionPrint } from "@/lib/prescription-print-log";
+import { canPrintSavedPrescription } from "@/lib/staff-prescription-print";
+import { StaffAccessError } from "@/lib/staff-access-error";
+import { canHandleMoney } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
@@ -30,25 +34,45 @@ export async function POST(request: Request) {
   }
   const source = (body ?? {}) as Record<string, unknown>;
   const docType = String(source.docType ?? "");
-  let docId = String(source.docId ?? "");
+  const docId = String(source.docId ?? "");
   if (!(DOC_TYPES as readonly string[]).includes(docType) || !docId) {
     return NextResponse.json({ message: "مستند غير معروف." }, { status: 400 });
   }
 
   /* الوصفات وثائق سريرية: طباعتها وإعادة طباعتها للطبيب والمدير — والسندات
      المالية للإدارة والاستقبال. فحص النوع قبل فحص الدور. */
-  // Reception may print patient receipts, not clinic disbursements.
-  // Deny before touching the print counter or append-only audit.
-  if (docType === "voucher" && session.role === "reception") {
-    return NextResponse.json({ message: "المصروفات غير متاحة للاستقبال." }, { status: 403 });
+  if (docType === "voucher") {
+    if (!expensePermitted(session,"print")) return NextResponse.json({message:"طباعة سندات الصرف غير مصرح بها."},{status:403});
+    if (!/^[1-9]\d*$/.test(docId) || Number(docId)>2147483647) return NextResponse.json({message:"رقم السند غير صالح."},{status:400});
+    try {
+      const previous = await recordStaffVoucherPrint(session, Number(docId));
+      if (previous === null) return NextResponse.json({message:"سند الصرف غير موجود."},{status:404});
+      return NextResponse.json({reprint:previous>0,previous});
+    } catch (error) {
+      if (error instanceof StaffAccessError) return NextResponse.json({message:error.message},{status:error.status});
+      return NextResponse.json({message:"تعذّر التحقق من طباعة سند الصرف."},{status:503});
+    }
   }
-  if (docType === "receipt" && session.role === "reception") {
+  if (docType === "invoice" && (session.staffAccessOverrides?.["finance.invoices.view"] !== undefined
+    || session.staffAccessOverrides?.["finance.invoices.print"] !== undefined)) {
+    if (!/^[1-9]\d*$/.test(docId) || Number(docId)>2147483647) return NextResponse.json({message:"رقم الفاتورة غير صالح."},{status:400});
+    try {
+      const {recordEmployeeInvoicePrint} = await import("@/lib/staff-financial-documents");
+      const previous = await recordEmployeeInvoicePrint(session,Number(docId));
+      if (previous === null) return NextResponse.json({message:"الفاتورة غير موجودة."},{status:404});
+      return NextResponse.json({reprint:previous>0,previous});
+    } catch (error) {
+      if (error instanceof StaffAccessError) return NextResponse.json({message:error.message},{status:error.status});
+      return NextResponse.json({message:"تعذّر التحقق من طباعة الفاتورة."},{status:503});
+    }
+  }
+  if (docType === "receipt") {
     const id = Number(docId);
     if (!/^[1-9]\d*$/.test(docId) || !Number.isSafeInteger(id)) {
       return NextResponse.json({ message: "رقم السند غير صالح." }, { status: 400 });
     }
     try {
-      const previous = await recordReceptionReceiptPrint(id, session.username);
+      const previous = await recordStaffReceiptPrint(id, session);
       if (previous === null) return NextResponse.json({ message: "السند غير موجود." }, { status: 404 });
       return NextResponse.json({ reprint: previous > 0, previous });
     } catch (error) {
@@ -57,20 +81,20 @@ export async function POST(request: Request) {
     }
   }
   if (docType === "prescription") {
-    if (!isAdmin(session.role) && session.role !== "doctor") {
-      return NextResponse.json({ message: "طباعة الوصفات للطبيب والمدير." }, { status: 403 });
+    if (!canPrintSavedPrescription(session)) {
+      return NextResponse.json({ message: "لا تملك صلاحية طباعة الوصفة المحفوظة." }, { status: 403 });
     }
-    // The log must be scoped to the same saved patient document as the print
-    // page. Logging is neither issuance nor a record of dispensing medication.
-    const rxId = Number(docId);
-    if (!/^\d+$/.test(docId) || !Number.isSafeInteger(rxId) || rxId <= 0) {
+    const id = Number(docId);
+    if (!/^[1-9]\d*$/.test(docId) || !Number.isSafeInteger(id) || id > 2147483647) {
       return NextResponse.json({ message: "رقم الوصفة غير صالح." }, { status: 400 });
     }
-    const saved = await getPrescription(rxId).catch(() => null);
-    if (!saved || !await canAccessPatient(session, saved.patientId).catch(() => false)) {
-      return NextResponse.json({ message: "الوصفة غير موجودة." }, { status: 404 });
+    try {
+      const previous = await recordPrescriptionPrint(id, session);
+      return NextResponse.json({ reprint: previous > 0, previous });
+    } catch (error) {
+      if (error instanceof PrescriptionPrintDenied) return NextResponse.json({ message: error.message }, { status: error.status });
+      return NextResponse.json({ message: "تعذّر التحقق من طباعة الوصفة. أعد المحاولة." }, { status: 503 });
     }
-    docId = String(saved.id);
   } else if (!canHandleMoney(session.role)) {
     return NextResponse.json({ message: "المستندات المالية للإدارة والاستقبال." }, { status: 403 });
   }

@@ -1,9 +1,13 @@
 "use client";
 
+import { PatientTagsPanel } from "@/components/PatientTagsPanel";
+import { useSession } from "@/components/SessionProvider";
+import { staffActionVisible } from "@/lib/staff-access-types";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import type { readReceptionPatientAccount } from "@/lib/reception-patient-account";
 import { PlannedVisitBooking } from "@/components/patient/PlannedVisitBooking";
 import type { WorkflowSummary } from "@/components/patient/SummaryTab";
+import { ReceptionOpeningBalance } from "@/components/patient/ReceptionOpeningBalance";
 import { PatientLedger } from "@/components/PatientLedger";
 import { InvoiceCancellation } from "@/components/InvoiceCancellation";
 import { ApprovedAgreementPanel } from "@/components/ApprovedAgreementPanel";
@@ -187,6 +191,7 @@ function ReceptionPlannedVisits({ patient, todayTab, version, refresh }: { patie
 }
 
 export function ReceptionWorkspace({ id, checkout, accountTab, todayTab }: { todayTab: boolean; id: number; checkout: CheckoutVisitRequest; accountTab: boolean }) {
+  const session = useSession();
   const [version, setVersion] = useState(0);
   const [booking, setBooking] = useState(false);
   const accountGuard = useRef<(() => boolean) | null>(null);
@@ -215,10 +220,14 @@ export function ReceptionWorkspace({ id, checkout, accountTab, todayTab }: { tod
       {patient.phone && <p>الهاتف <bdi>{patient.phone}</bdi></p>}
       <button className={action} onClick={() => setBooking(true)}>حجز موعد</button>
     </header>
+    {!accountTab && !todayTab && checkout === null && <PatientTagsPanel patientId={id} />}
     {checkout === null && <a className={action} data-testid="patient-tab-today" href={`/patients/${id}?tab=today`}
       onClick={event => { if (accountGuard.current?.() === false) event.preventDefault(); }}>زيارة اليوم</a>}
     {accountTab && <a className={action} href={`/patients/${id}?tab=summary`} data-testid="patient-tab-summary"
       onClick={event => { if (accountGuard.current?.() === false) event.preventDefault(); }}>ملخص المريض</a>}
+    {accountTab && checkout === null && session?.role === "reception" &&
+      !staffActionVisible(session, "finance.patient-ledger.view", true) &&
+      <ReceptionOpeningBalance key={id} patientId={id} onSaved={() => setLedgerVersion(value => value + 1)} />}
     <PatientMoney accountTab={accountTab} patient={patient} checkout={checkout} ledgerVersion={ledgerVersion} />
     {accountTab && checkout === null
       ? <PatientLedger patientId={id} bookingVersion={appointmentsVersion} onNavigationGuardChange={registerGuard} onClinicalChange={() => setLedgerVersion(value => value + 1)} />
@@ -226,7 +235,7 @@ export function ReceptionWorkspace({ id, checkout, accountTab, todayTab }: { tod
     <PatientAppointmentsPanel key={appointmentsVersion} patientId={id} />
     {checkout === null && !accountTab && <ReceptionPlannedVisits patient={patient} todayTab={todayTab} version={appointmentsVersion}
       refresh={bookingChanged} />}
-    <ExternalUpload id={id} />
+    {staffActionVisible(session, "clinical.documents.upload", true) && <ExternalUpload id={id} />}
     {booking && <QuickAppointmentModal patientId={id} patientName={patient.fullName} isOpen onClose={() => setBooking(false)}
       onSuccess={() => { setBooking(false); bookingChanged(); }} />}
   </main>;

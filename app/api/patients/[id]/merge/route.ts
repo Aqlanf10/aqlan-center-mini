@@ -1,8 +1,10 @@
 import { NextResponse } from "next/server";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
-import { findPatientIdByNumber, getPatient, mergeDuplicatePatient } from "@/lib/db";
-import { isAdmin } from "@/lib/roles";
+import { mergeDuplicatePatient } from "@/lib/db";
+import { maintenanceKeys, patientMaintenanceVisible } from "@/lib/staff-patient-maintenance-policy";
+import { maintenanceAdmission } from "@/lib/staff-patient-maintenance";
+import { StaffAccessError } from "@/lib/staff-access-error";
 import { requireSession } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
@@ -19,8 +21,8 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   if (!session) {
     return NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
   }
-  if (!isAdmin(session.role)) {
-    return NextResponse.json({ message: "دمج الملفات للمدير وحده." }, { status: 403 });
+  if (!patientMaintenanceVisible(session,maintenanceKeys.merge)) {
+    return NextResponse.json({ message: "لا تملك صلاحية دمج الملفات." }, { status: 403 });
   }
   const { id: rawId } = await context.params;
   const targetId = Number(rawId);
@@ -45,12 +47,10 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   }
 
   try {
-    const [sourceId, target] = await Promise.all([findPatientIdByNumber(duplicateNumber), getPatient(targetId)]);
-    if (!target) return NextResponse.json({ message: "لا يوجد مريض بهذا الرقم." }, { status: 404 });
-    if (!sourceId) return NextResponse.json({ message: "لا يوجد ملف بهذا الرقم." }, { status: 404 });
-
-    const result = await mergeDuplicatePatient(sourceId, targetId, {
+    let projection = { money:false, alert:false };
+    const result = await mergeDuplicatePatient(duplicateNumber, targetId, {
       actor: session.username, actorRole: session.role, reason,
+      authorize: async (client, ids) => { projection = await maintenanceAdmission(session,maintenanceKeys.merge,client,ids); },
     });
     if (!result.ok) {
       const messages: Record<typeof result.reason, [string, number]> = {
@@ -63,14 +63,15 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
         conflict: ["تعارضٌ يمنع الدمج (سجلٌّ لا يتكرر لكل مريض موجودٌ في الملفين). لم يُغيَّر شيء.", 409],
       };
       const [message, status] = messages[result.reason];
-      return NextResponse.json({ message, counts: result.counts ?? {} }, { status });
+      return NextResponse.json({ message, counts: projection.money ? result.counts ?? {} : {} }, { status });
     }
     return NextResponse.json({
-      message: `دُمج الملف ${duplicateNumber} في ملف «${target.fullName}» وحُذف المكرر.`,
-      moved: result.moved,
-      patient: result.target,
+      message: `دُمج الملف ${duplicateNumber} في ملف «${result.target.fullName}» وحُذف المكرر.`,
+      moved: projection.money ? result.moved : {},
+      patient: projection.alert ? result.target : {...result.target, medicalAlert:null},
     });
-  } catch {
+  } catch (error) {
+    if (error instanceof StaffAccessError) return NextResponse.json({message:error.message}, {status:error.status});
     return NextResponse.json({ message: "تعذّر دمج الملفين. أعد المحاولة." }, { status: 500 });
   }
 }

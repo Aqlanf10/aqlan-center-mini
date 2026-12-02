@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { findUserByUsername, issuedCostForPatient } from "@/lib/db";
 import { canAccessPatient } from "@/lib/patient-access";
 import { canDoctorViewCostPrices } from "@/lib/doctor-permissions";
+import { staffActionAllowed } from "@/lib/staff-action-access";
 import { requireSession } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
@@ -40,7 +41,7 @@ export async function GET(request: Request) {
 
   try {
     const result = await issuedCostForPatient(patientId);
-    if (maskCost) {
+    if (!await staffActionAllowed(session, "inventory.costs.view", !maskCost)) {
       return NextResponse.json({
         issuedCount: result.issuedCount,
         firstIssuedAt: result.firstIssuedAt,

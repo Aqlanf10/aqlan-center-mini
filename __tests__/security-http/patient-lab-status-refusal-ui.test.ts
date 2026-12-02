@@ -153,6 +153,7 @@ async function fail(page: Page, index: number) {
 }
 async function open(page: Page) {
   await page.goto(`${baseUrl}/patients/${h.seeded.patientAId}?tab=treatment&sub=lab`, { waitUntil: "domcontentloaded" });
+  await section(page).getByText("جارٍ التحميل…", { exact: true }).waitFor({ state: "visible" });
   await waitForRequest(page, 0);
   expect((await requests(page))[0]).toEqual({ method: "GET", path: "/api/lab",
     query: `?patientId=${h.seeded.patientAId}`, body: null, settled: false });
@@ -168,7 +169,7 @@ async function assertOriginalRows(page: Page) {
 }
 async function assertWrite(page: Page, index: number, command: (typeof commands)[number]) {
   expect((await requests(page))[index]).toEqual({ method: "PATCH", path: `/api/lab/${command.id}`,
-    query: "", body: { status: command.status }, settled: false });
+    query: "", body: { status: command.status, expectedStatus: orders().find(order => order.id === command.id)?.status }, settled: false });
 }
 async function paintedBounds(locator: Locator) {
   await locator.evaluate((element) => element.scrollIntoView({ block: "center", inline: "nearest" }));

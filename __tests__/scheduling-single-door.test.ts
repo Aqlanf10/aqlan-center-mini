@@ -85,7 +85,9 @@ describe("TD-03: بابٌ واحد للحكم على المواعيد", () => {
       "lib/ai-tools/action-tools.ts",
       "lib/waiting-list-booking.ts",
     ]);
-    expect(callers("rescheduleAppointment")).toEqual(["app/api/appointments/[id]/route.ts"]);
+    expect(callers("rescheduleAppointment")).toEqual([
+      "app/api/appointments/[id]/route.ts", "lib/staff-appointment-route.ts",
+    ]);
   });
 
   it("إدراجات appointments الخام: في lib/db.ts وحده، وفي كتّاب اليوم المقفل المعروفين فقط", () => {

@@ -1,10 +1,13 @@
+import { labBacklogVisible, labDirectoryVisible, labServiceDirectoryRow, labBoardCostVisible, labOperationsRole, labOrderGrants, labTrackingReceipt } from "@/lib/staff-access-lab";
+import { staffActionAllowed } from "@/lib/staff-action-access";
 import { NextResponse } from "next/server";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
 import { createLabOrder, findUserByUsername, getSettings, labCounts, listLabNames, listLabOrders, listLabServices, listParties, recordAudit } from "@/lib/db";
+import { IDEMPOTENCY_KEY_PATTERN } from "@/lib/idempotency-key";
 import { clinicalLabOrder, DEFAULT_LAB_DAYS, PENDING_LAB_NAME, labToothInputProblem, parseLabTeeth } from "@/lib/lab";
 import { LabOrderPricingConflict } from "@/lib/lab-order-pricing";
-import { canDoctorViewCostPrices } from "@/lib/doctor-permissions";
+import { lookupLabOrderCost } from "@/lib/lab-order-cost-lookup";
 import { isCurrency, parseAmount, type Currency, CLINIC_BASE_CURRENCY } from "@/lib/money";
 import { toWhatsAppNumber } from "@/lib/reminders";
 import { rateFromSettings } from "@/lib/settings";
@@ -24,6 +27,7 @@ export async function GET(request: Request) {
   const session = await requireSession();
   if (!session) return denied();
   const url = new URL(request.url);
+  if (url.searchParams.getAll("view").includes("order-cost")) return lookupLabOrderCost(session, url.searchParams);
   const summaryOnly = url.searchParams.get("summary") === "1";
   const patientIdRaw = url.searchParams.get("patientId");
   const patientId = patientIdRaw ? Number(patientIdRaw) : null;
@@ -37,7 +41,7 @@ export async function GET(request: Request) {
 
   /* صلاحيات الوكيل المساعد: أسعار تكلفة المعامل من «المالية المخفية» — تُحجب
      عن الطبيب ما لم يصرّح المدير. الطلب نفسه يبقى مرئيًا: مسار العمل سريري. */
-  if (!["admin", "doctor", "reception"].includes(session.role)) {
+  if (!["admin", "doctor", "reception"].includes(session.role) || !await staffActionAllowed(session, "clinical.lab.view", true)) {
     return NextResponse.json({ message: "غير مصرّح بقراءة أعمال المختبر." }, { status: 403 });
   }
   const doctor = session.role === "doctor" ? await findUserByUsername(session.username).catch(() => null) : null;
@@ -47,7 +51,7 @@ export async function GET(request: Request) {
   }
   const scopeDoctorPartyId = ownScope ? doctor?.partyId ?? undefined : undefined;
   const filters = { ...(scopeDoctorPartyId ? { scopeDoctorPartyId } : {}), ...(patientFilter === null ? {} : { patientId: patientFilter }) };
-  const showCosts = session.role === "admin" || (session.role === "doctor" && canDoctorViewCostPrices(doctor?.permissions));
+  const showCosts = labBoardCostVisible(session, doctor?.permissions);
   try {
     if (summaryOnly) {
       return NextResponse.json(scopeDoctorPartyId ? await labCounts(undefined, scopeDoctorPartyId) : await labCounts());
@@ -56,14 +60,22 @@ export async function GET(request: Request) {
       patientOutOfRange
         ? Promise.resolve([])
         : listLabOrders(scopeDoctorPartyId || patientFilter !== null ? filters : undefined),
-      listLabNames(),
-      withServices ? listLabServices() : Promise.resolve([]),
+      labDirectoryVisible(session) ? listLabNames(scopeDoctorPartyId) : Promise.resolve([]),
+      withServices && labDirectoryVisible(session) ? listLabServices() : Promise.resolve([]),
     ]);
     const orders = showCosts ? rawOrders : rawOrders.map(clinicalLabOrder);
-    return NextResponse.json({ orders, labs, ...(withServices ? { labServices } : {}) });
+    return NextResponse.json({ orders, labs, ...(withServices ? { labServices: labServices.map(service => labServiceDirectoryRow(service, labBacklogVisible(session))) } : {}) });
   } catch {
     return NextResponse.json({ message: "تعذّر تحميل أعمال المختبر." }, { status: 500 });
   }
+}
+
+function labReplayConflict(error: unknown) {
+  const code = error instanceof Error ? error.message : "";
+  if (code === "LAB_REQUEST_KEY_REUSED" || code === "LAB_REQUEST_KEY_USED") return NextResponse.json({
+    code: code.toLowerCase(), message: "استُعمل مفتاح الطلب سابقاً. راجع الطلب قبل إنشاء طلب آخر.",
+  }, { status: 409 });
+  return null;
 }
 
 export async function POST(request: Request) {
@@ -73,8 +85,86 @@ export async function POST(request: Request) {
   try { body = await readJsonBody(request, JSON_BODY_LIMIT_BYTES); } catch (error) { const bounded = bodyErrorResponse(error); if (bounded) return bounded;
     return NextResponse.json({ message: "طلب غير صالح." }, { status: 400 });
   }
-  const source = (body ?? {}) as Record<string, unknown>;
+  if (!body || typeof body !== "object" || Array.isArray(body)) return NextResponse.json({message:"طلب غير صالح."}, {status:400});
+  const { requestKey: bodyKey, ...source } = body as Record<string, unknown>;
+  const headerKey = request.headers.get("Idempotency-Key");
+  if ((bodyKey !== undefined && (typeof bodyKey !== "string" || !IDEMPOTENCY_KEY_PATTERN.test(bodyKey)))
+    || (headerKey !== null && (!IDEMPOTENCY_KEY_PATTERN.test(headerKey) || (bodyKey !== undefined && bodyKey !== headerKey)))) {
+    return NextResponse.json({message:"مفتاح إعادة طلب المختبر غير صالح."}, {status:400});
+  }
+  const key = headerKey ?? (typeof bodyKey === "string" ? bodyKey : null);
+  const receipt = key ? { key, body: source } : undefined;
 
+  const operational = new URL(request.url).searchParams.get("view") === "operations";
+  if (
+    !(await staffActionAllowed(session, labOrderGrants.create, labOperationsRole(session.role))) ||
+    (!operational && !labOperationsRole(session.role))
+  ) {
+    return NextResponse.json({ message: "لا تملك صلاحية إنشاء طلب مختبر." }, { status: 403 });
+  }
+  if (operational) {
+    const allowed = ["patientId", "visitId", "workType", "note", "toothCode"];
+    if (
+      !source ||
+      typeof source !== "object" ||
+      Array.isArray(source) ||
+      Object.keys(source).some((key) => !allowed.includes(key)) ||
+      !Number.isSafeInteger(source.patientId) ||
+      Number(source.patientId) <= 0 ||
+      !Number.isSafeInteger(source.visitId) ||
+      Number(source.visitId) <= 0 ||
+      typeof source.workType !== "string" ||
+      !source.workType.trim() ||
+      source.workType.length > 80 ||
+      (source.note !== undefined && (typeof source.note !== "string" || source.note.length > 300)) ||
+      (source.toothCode !== undefined &&
+        (!Number.isInteger(source.toothCode) || !/^[1-4][1-8]$|^[5-8][1-5]$/.test(String(source.toothCode))))
+    ) {
+      return NextResponse.json({ message: "راجع رقم المريض والزيارة ونوع العمل." }, { status: 400 });
+    }
+    const today = clinicDateString(new Date(), CLINIC_ZONE_FALLBACK);
+    try {
+      const order = await createLabOrder({
+        request: receipt,
+        session,
+        operational: true,
+        patientId: Number(source.patientId),
+        visitId: Number(source.visitId),
+        toothCode: source.toothCode === undefined ? null : Number(source.toothCode),
+        workType: source.workType.trim(),
+        note: typeof source.note === "string" ? source.note.trim() : null,
+        details: null,
+        source: "manual",
+        labName: PENDING_LAB_NAME,
+        labPhone: null,
+        sentDate: today,
+        dueDate: addDays(today, DEFAULT_LAB_DAYS),
+        status: "needed",
+        partyId: null,
+        costMinor: null,
+        costCurrency: null,
+        exchangeRate: 1,
+        baseCurrency: CLINIC_BASE_CURRENCY,
+        isPosted: false,
+        createdBy: session.username,
+        actorRole: session.role,
+        doctorId: session.role === "doctor" ? session.partyId : null,
+      });
+      if (!order)
+        return NextResponse.json({ message: "يوجد طلب سابق مرتبط بهذه الزيارة والسن." }, { status: 409 });
+      return NextResponse.json(labTrackingReceipt(order), { status: order.replayed ? 200 : 201 });
+    } catch (error) {
+      const conflict = labReplayConflict(error);
+      if (conflict) return conflict;
+      const code = error instanceof Error ? error.message : "";
+      if (code === "LAB_ACTION_DENIED" || code === "LAB_PATIENT_SCOPE_DENIED")
+        return NextResponse.json({ message: "الزيارة أو الإجراء غير متاح." }, { status: 403 });
+      return NextResponse.json(
+        { message: "تعذّر التحقق من إنشاء الطلب. راجع سجل الزيارة." },
+        { status: 500 },
+      );
+    }
+  }
   const patientId = Number(source.patientId);
   if (!Number.isInteger(patientId) || patientId <= 0) {
     return NextResponse.json({ message: "اختر المريض أولًا." }, { status: 400 });
@@ -208,6 +298,7 @@ export async function POST(request: Request) {
       if (serviceProblem) return NextResponse.json({ message: serviceProblem }, { status: 400 });
     }
     const created = await createLabOrder({
+      request: receipt,
       session,
       patientId, labName, labPhone, workType, details, sentDate, dueDate, note,
       partyId, costMinor, costCurrency, baseCurrency: base, exchangeRate,
@@ -248,7 +339,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ message: "تعذّر حفظ العمل." }, { status: 500 });
     }
     // (TD-06) أمر المختبر يحمل تكلفةً على الذمم — يُسجَّل من أنشأه كما يُسجَّل من مساعد AI.
-    await recordAudit({
+    if (!receipt) await recordAudit({
       action: "lab_order.create", entity: "lab_order", entityId: String(created.id),
       entityLabel: `أمر معمل: ${created.patientName} (${created.labName})`,
       details: {
@@ -258,11 +349,20 @@ export async function POST(request: Request) {
       },
       actor: session.username, actorRole: session.role,
     });
-    const costs = session.role === "admin" || (session.role === "doctor" && canDoctorViewCostPrices((await findUserByUsername(session.username))?.permissions));
-    return NextResponse.json(costs ? created : clinicalLabOrder(created), { status: 201 });
+    // A concurrent retry can wait for the first transaction. Recheck disclosure against the current account.
+    const current = receipt ? await requireSession() : session;
+    if (!current || current.userId !== session.userId || current.username !== session.username || current.role !== session.role) return denied();
+    const { replayed, ...order } = created;
+    const status = replayed ? 200 : 201;
+    if (!await staffActionAllowed(current,"clinical.lab.view",true)) return NextResponse.json(labTrackingReceipt(order),{status});
+    const reader = current.role === "doctor" ? await findUserByUsername(current.username) : null;
+    const costs = labBoardCostVisible(current, reader?.permissions);
+    return NextResponse.json(costs ? order : clinicalLabOrder(order), { status });
 
   } catch (error) {
-    if ((error as Error).message === "LAB_PATIENT_SCOPE_DENIED") return NextResponse.json({ message: "الملف غير متاح." }, { status: 403 });
+    const conflict = labReplayConflict(error);
+    if (conflict) return conflict;
+    if (["LAB_ACTION_DENIED","LAB_PATIENT_SCOPE_DENIED"].includes((error as Error).message)) return NextResponse.json({ message: "الملف غير متاح." }, { status: 403 });
     if (error instanceof LabOrderPricingConflict) {
       return NextResponse.json({ code: error.code, message: error.message }, { status: 409 });
     }

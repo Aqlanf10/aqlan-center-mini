@@ -1,5 +1,7 @@
 "use client";
 
+import { useSession } from "@/components/SessionProvider";
+
 import { useMemo, useState } from "react";
 import { clinicDateString } from "@/lib/schedule";
 import { CLINIC_ZONE_FALLBACK } from "@/lib/clinicZone";
@@ -27,9 +29,12 @@ const TABLES: { key: string; label: string; dated: boolean; hint?: string }[] = 
 ];
 
 export default function ExportPage() {
+  const session = useSession();
   const today = useMemo(() => clinicDateString(new Date(), CLINIC_ZONE_FALLBACK), []);
   const [from, setFrom] = useState(`${today.slice(0, 4)}-01-01`);
   const [to, setTo] = useState(today);
+
+  if (!session?.isOwner) return <main className="mx-auto max-w-3xl p-4" role="status">النسخ والتصدير متاحان لمالك المركز الموثّق فقط.</main>;
 
   return (
     <main className="mx-auto max-w-3xl p-4 pb-24">

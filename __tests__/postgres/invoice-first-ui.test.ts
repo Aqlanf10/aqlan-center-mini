@@ -1,3 +1,4 @@
+import { restoreHistoricalCancelledInvoice } from "./_historical-invoice-cancellation";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { assertRealPostgresUrl, dropPublicSchema, stubPostgresEnv } from "./_setup";
 import { DEFAULT_SPECIALTY_TEMPLATES } from "../../lib/specialty-templates";
@@ -201,7 +202,7 @@ describe("needs-assessment, next action and ortho bridging", () => {
     const pending = [expect.objectContaining({ id: caseId, specialty: "orthodontics" })];
     expect((await patientWorkflow(patient, "2026-10-07")).assessmentCases).toEqual(pending);
 
-    await db.setInvoiceStatus(created.invoice.id, "cancelled", { actor: "admin", actorRole: "admin" });
+    await restoreHistoricalCancelledInvoice(created.invoice.id, { actor: "admin", actorRole: "admin" });
     const financialState = async () => ({
       invoices: await q(`SELECT id, status FROM invoices WHERE patient_id = $1 ORDER BY id`, [patient]),
       plans: await q(`SELECT id, consent_at FROM treatment_plans WHERE patient_id = $1 ORDER BY id`, [patient]),

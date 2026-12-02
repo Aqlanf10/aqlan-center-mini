@@ -1,4 +1,5 @@
 "use client";
+import { useNearbyBooking } from "@/components/useNearbyBooking";
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ArrivalPanel } from "@/components/ArrivalPanel";
@@ -18,7 +19,11 @@ import { URGENCY_LABEL, describeWindow, type WaitingEntry } from "@/lib/waiting-
 
 import { awaitsReminder, friendlyDateLong, bookingConfirmationText, toWhatsAppNumber } from "@/lib/reminders";
 import { useChairCount, useSetting } from "@/components/SettingsProvider";
+import { rosterVisible, waitingRosterKeys } from "@/lib/staff-waiting-roster-policy";
 import { useSession } from "@/components/SessionProvider";
+import { staffActionVisible } from "@/lib/staff-access-types";
+import { ProviderBlocksPanel } from "@/components/appointments/ProviderBlocksPanel";
+import { schedulingKeys } from "@/lib/staff-access-clinical-full";
 import { isAdmin } from "@/lib/roles";
 import { PageHeader } from "@/components/PageHeader";
 import { hasPendingLabWork } from "@/lib/lab-readiness";
@@ -101,7 +106,13 @@ function isAppointmentDeleteSuccess(payload: unknown): boolean {
 
 export default function AppointmentsPage() {
   const session = useSession();
-  const admin = isAdmin(session?.role);
+  const usualDesk = !!session && ["admin", "reception", "doctor"].includes(session.role);
+  const canReschedule = staffActionVisible(session, "appointments.reschedule", usualDesk);
+  const canCancelAppointment = staffActionVisible(session, "appointments.cancel", usualDesk);
+  const canContactWaiting=rosterVisible(session,waitingRosterKeys.contact);
+  const canBook = staffActionVisible(session,"appointments.create",!!session && ["admin","reception","doctor"].includes(session.role));
+  const canDeleteAppointment = usualDesk && canCancelAppointment && staffActionVisible(session, schedulingKeys.delete, isAdmin(session?.role));
+  const canRecordReminder = usualDesk && staffActionVisible(session, schedulingKeys.reminder, true);
   const CHAIRS = useChairCount();
   /* ساعات الدوام من الإعدادات لا من افتراضٍ في دالّة الحساب: مركزٌ مسائيّ كان يرى
      حمله نصف حقيقته لأنّ الحساب يفترض يومًا من ١٢ ساعة لم يُهيِّئه أحد. */
@@ -202,6 +213,7 @@ export default function AppointmentsPage() {
     { id: number; date: string; time: string; reason: string } | null
   >(null);
 
+  const { bookingFetch, nearbyBookingDialog } = useNearbyBooking(JSON.stringify([date, moving, freed?.slot, session?.username]));
   const findCandidates = useCallback(async (item: Appointment) => {
     const request = ++candidateRequestRef.current;
     const revision = dateRevisionRef.current;
@@ -255,11 +267,11 @@ export default function AppointmentsPage() {
     const isCurrent = () => request === candidateRequestRef.current && revision === dateRevisionRef.current;
     setCandidateBusy(id);
     try {
-      const res = await fetch(`/api/waiting-list/${id}`, {
+      const res = await bookingFetch(`/api/waiting-list/${id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
-      });
+      }, isCurrent);
       const data = await res.json().catch(() => null);
       if (!res.ok) {
         if (isCurrent()) setCandidateNote(data?.message ?? "تعذّر تنفيذ الإجراء.");
@@ -279,7 +291,7 @@ export default function AppointmentsPage() {
       candidateInFlight.current = false;
       setCandidateBusy(null);
     }
-  }, []);
+  }, [bookingFetch]);
 
   useEffect(() => {
     void (async () => {
@@ -421,7 +433,7 @@ export default function AppointmentsPage() {
     if (target.reason.length < 3 || !target.date || !target.time) return;
     await act(
       () =>
-        fetch(`/api/appointments/${item.id}`, {
+        bookingFetch(`/api/appointments/${item.id}`, {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -496,6 +508,7 @@ export default function AppointmentsPage() {
 
   return (
     <main className="mx-auto max-w-5xl p-4 pb-24">
+      {nearbyBookingDialog}
       <PageHeader
         title="جدول المواعيد والعيادات"
         subtitle="حجز وإدارة المواعيد مع التحويل الفوري لقائمة الانتظار وكراسي العلاج"
@@ -523,13 +536,13 @@ export default function AppointmentsPage() {
             </button>
           </div>
 
-          <button
+          {canBook && <button
             type="button"
             onClick={() => setShowAddModal(true)}
             className="rounded-xl bg-brand-orange px-4 py-2 text-xs font-extrabold text-white shadow-xs transition-opacity hover:opacity-90"
           >
             + حجز موعد جديد
-          </button>
+          </button>}
         </div>
       </PageHeader>
 
@@ -712,7 +725,7 @@ export default function AppointmentsPage() {
                 )}
 
                 <div className="mt-1.5 flex flex-wrap gap-1.5">
-                  <button
+                  {canBook && <button
                     type="button"
                     data-action="book-candidate"
                     disabled={candidateBusy !== null}
@@ -730,8 +743,8 @@ export default function AppointmentsPage() {
                     className="rounded-lg bg-emerald-700 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-emerald-800 disabled:opacity-50"
                   >
                     احجز له
-                  </button>
-                  <button
+                  </button>}
+                  {canContactWaiting && <><button
                     type="button"
                     data-action="candidate-no-answer"
                     disabled={candidateBusy !== null}
@@ -754,7 +767,7 @@ export default function AppointmentsPage() {
                     className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
                   >
                     اعتذر عن هذا الوقت
-                  </button>
+                  </button></>}
                 </div>
               </li>
             ))}
@@ -870,6 +883,7 @@ export default function AppointmentsPage() {
       </div>
 
       {/* قائمة المواعيد المجدولة */}
+      {usualDesk && staffActionVisible(session, schedulingKeys.blocks, true) ? <ProviderBlocksPanel date={date} /> : null}
       <section aria-label="مواعيد اليوم">
         {loading ? (
           <p className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-xs text-slate-400">
@@ -948,7 +962,7 @@ export default function AppointmentsPage() {
                   <div className="flex flex-wrap items-center gap-1.5">
                     {item.status === "booked" || item.status === "no_show" ? (
                       <>
-                        <AppointmentReminder
+                        {canRecordReminder ? <AppointmentReminder
                           item={item}
                           clinicTimeZone={clinicTimeZone}
                           busy={busy}
@@ -962,7 +976,7 @@ export default function AppointmentsPage() {
                               }),
                             )
                           }
-                        />
+                        /> : null}
                         {item.status === "booked" && <ConfirmationButton item={item} />}
                       </>
                     ) : null}
@@ -977,7 +991,7 @@ export default function AppointmentsPage() {
                         >
                           🪑 وصل للعيادة
                         </button>
-                        <button
+                        {canReschedule && <button
                           data-action="reschedule"
                           onClick={() => setMoving({
                             id: item.id,
@@ -990,8 +1004,8 @@ export default function AppointmentsPage() {
                           title="نقل الموعد إلى وقتٍ آخر بلا إلغائه"
                         >
                           نقل الموعد
-                        </button>
-                        <button
+                        </button>}
+                        {canCancelAppointment && <button
                           onClick={() =>
                             act(() =>
                               fetch(`/api/appointments/${item.id}`, {
@@ -1006,8 +1020,8 @@ export default function AppointmentsPage() {
                           className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-600 hover:bg-slate-50 disabled:opacity-40"
                         >
                           لم يحضر
-                        </button>
-                        <button
+                        </button>}
+                        {canCancelAppointment && <button
                           onClick={() =>
                             act(() =>
                               fetch(`/api/appointments/${item.id}`, {
@@ -1022,12 +1036,12 @@ export default function AppointmentsPage() {
                           className="rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold text-red-500 hover:bg-red-50 disabled:opacity-40"
                         >
                           إلغاء
-                        </button>
+                        </button>}
                       </>
                     ) : null}
 
                     {/* حذف الموعد نهائيًا — المدير وحده (الملغى والمحجوز غير الواصل). */}
-                    {admin && (item.status === "booked" || item.status === "cancelled" || item.status === "no_show") ? (
+                    {canDeleteAppointment && (item.status === "booked" || item.status === "cancelled" || item.status === "no_show") ? (
                       <button
                         onClick={() => {
                           if (
@@ -1059,7 +1073,7 @@ export default function AppointmentsPage() {
                 {/* لوحةُ النقل — على الصفّ نفسه لا في نافذةٍ منفصلة: الموظّفة ترى
                     الموعد الذي تنقله وهي تكتب وقته الجديد. والسببُ إلزاميّ لأنّ
                     الخادم يرفض بدونه، فلا يُرسَل طلبٌ يُعرف رفضُه سلفًا. */}
-                {moving?.id === item.id ? (
+                {canReschedule && moving?.id === item.id ? (
                   <div className="mt-3 rounded-2xl border border-sky-200 bg-sky-50/70 p-3">
                     <p className="text-xs font-black text-sky-900">
                       نقل موعد {item.patientName}
@@ -1260,7 +1274,7 @@ export default function AppointmentsPage() {
 
       {/* نافذة حجز موعد منبثقة */}
       <QuickAppointmentModal
-        isOpen={showAddModal}
+        isOpen={canBook && showAddModal}
         onClose={() => setShowAddModal(false)}
         onSuccess={() => {
           setShowAddModal(false);

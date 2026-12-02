@@ -41,6 +41,11 @@ const nextConfig: NextConfig = {
    * التي لا يقرأها التشغيل أصلًا، فيبطؤ كل نشر وتتّسع مساحة الهجوم بلا مقابل.
    */
   output: "standalone",
+  // Restore loads the ordered SQL files by name at runtime. Include that
+  // directory explicitly in the standalone output when no source tree exists.
+  outputFileTracingIncludes: {
+    "/api/settings/backup/restore": ["./migrations/*.sql"],
+  },
 
   /**
    * The backup/restore filesystem traces can discover project-root files that

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { CLINIC_BASE_CURRENCY, formatAmount, formatMoney, type Currency } from "@/lib/money";
 import { PageHeader } from "@/components/PageHeader";
 import { financeLinks } from "@/components/financeLinks";
+import {staffActionVisible} from "@/lib/staff-access-types";
 import { useSession } from "@/components/SessionProvider";
 import {
   DENTAL_SERVICE_CATEGORIES,
@@ -39,7 +40,8 @@ interface BatchPrice {
 }
 
 export default function ServicesPage() {
-  const readOnly = useSession()?.role === "accountant";
+  const session=useSession();
+  const readOnly=!staffActionVisible(session,"finance.service-prices.edit",session?.role==="admin");
   // (TD-05) الأساس دستوري من الكود.
   const base: Currency = CLINIC_BASE_CURRENCY;
 

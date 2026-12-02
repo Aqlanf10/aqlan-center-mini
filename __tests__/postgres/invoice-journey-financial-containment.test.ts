@@ -1,3 +1,4 @@
+import { restoreHistoricalCancelledInvoice } from "./_historical-invoice-cancellation";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { assertRealPostgresUrl, dropPublicSchema, stubPostgresEnv } from "./_setup";
 import { DEFAULT_SPECIALTY_TEMPLATES } from "../../lib/specialty-templates";
@@ -150,7 +151,7 @@ describe("Invoice-origin clinical work is financially contained", () => {
     const created = await invoiced(patientId);
     await consent(created.planId);
     const visitId = await staged(patientId, created.planItemId);
-    expect(await db.setInvoiceStatus(created.invoice.id, "cancelled", { actor: "acceptance-admin", actorRole: "admin" })).not.toBeNull();
+    expect(await restoreHistoricalCancelledInvoice(created.invoice.id, { actor: "acceptance-admin", actorRole: "admin" })).not.toBeNull();
     expect((await q(`SELECT billing_status, billed_invoice_id, origin_invoice_id FROM plan_items WHERE id = $1`, [created.planItemId]))[0])
       .toEqual({ billing_status: "needs_financial_review", billed_invoice_id: created.invoice.id, origin_invoice_id: created.invoice.id });
     const before = await durable(patientId, visitId);
@@ -249,7 +250,7 @@ describe("Invoice-origin clinical work is financially contained", () => {
     const created = { ...result, planItemId: result.links[0].planItemId };
     expect(created.planItemId).toBe(originalItems[0].id);
     const visitId = await staged(patientId, created.planItemId);
-    await db.setInvoiceStatus(created.invoice.id, "cancelled", { actor: "acceptance-admin", actorRole: "admin" });
+    await restoreHistoricalCancelledInvoice(created.invoice.id, { actor: "acceptance-admin", actorRole: "admin" });
     // Historical fixture, not the desired cancellation writer: older versions cleared
     // these columns on a reused plan-origin item, but retained its invoice_items lineage.
     await q(`UPDATE plan_items SET billed_invoice_id = NULL, origin_invoice_id = NULL,

@@ -1,8 +1,13 @@
+import { visitAllowed, visitKeys } from "@/lib/staff-visit-policy";
+import { visitMutationGuard } from "@/lib/staff-visit-access";
+import { clinicDenied } from "@/lib/staff-clinic-authority";
+import { intakeGuard } from "@/lib/staff-intake-authority";
+import { StaffAccessError } from "@/lib/staff-access-error";
 import { NextResponse } from "next/server";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
 import { requireSession } from "@/lib/session";
-import { callVisitAgain, callVisitGated, clearVisit, deferVisitPayment, deleteVisit, finishVisit, linkVisitToPatient, openVisitPatientFile, recordAudit, returnVisitToWaiting, seatVisitGated, type GatedMoveResult } from "@/lib/db";
+import { callVisitAgain, callVisitGated, clearVisit, deferVisitPayment, deleteVisit, finishVisit, linkVisitToPatient, openVisitPatientFile, returnVisitToWaiting, seatVisitGated, type GatedMoveResult } from "@/lib/db";
 import { normalizeEmergencyReason } from "@/lib/chair-readiness";
 import { authorizeVisit, authorizeVisitLink } from "@/lib/operational-access";
 import { canHandleMoney, isAdmin } from "@/lib/roles";
@@ -36,6 +41,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
 
   /* حارسُ المورد قبل قراءة الجسد: الجلسةُ وحدها ليست تفويضًا على زيارةِ مريضٍ
      بعينه. وزيارةُ الطابور غير المربوطة تمرّ — الصالة مشتركة. */
+  if (!visitAllowed(session,visitKeys.move)) return clinicDenied();
   const allowed = await authorizeVisit(session, id);
   if (!allowed.ok) {
     return NextResponse.json({ message: allowed.message }, { status: allowed.status });
@@ -51,7 +57,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
   const source = (body ?? {}) as Record<string, unknown>;
   const action = typeof source.action === "string" ? source.action : "";
   /* (LIVE-3) الفاعل يصل إلى القاعدة: كل حركة طابور تُسجَّل في التدقيق باسمه ودوره. */
-  const actor = { actor: session.username, actorRole: session.role };
+  const actor = { actor: session.username, actorRole: session.role, authorize: visitMutationGuard(session,visitKeys.move,id) };
   /* (CHAIR-1) دخول طوارئ قبل إقرار الجاهزية: لا يُستعمل إلا حين يمنع الإعدادُ النداء، وسببه يُدقَّق. */
   const emergency = {
     requested: source.emergency === true,
@@ -156,7 +162,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
       if (!target.ok) {
         return NextResponse.json({ message: target.message }, { status: target.status });
       }
-      const linked = await linkVisitToPatient(id, patientId);
+      const linked = await linkVisitToPatient(id, patientId, { ...actor, authorize: visitMutationGuard(session,visitKeys.move,id,patientId) });
       if (!linked.ok) return NextResponse.json({ message: linked.message }, { status: 409 });
       return NextResponse.json({ ok: true, patientName: linked.patientName });
     }
@@ -167,25 +173,20 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
       if (!isAdmin(session.role) && session.role !== "doctor" && session.role !== "reception") {
         return NextResponse.json({ message: "فتح الملف للطبيب أو المدير أو الاستقبال." }, { status: 403 });
       }
-      const opened = await openVisitPatientFile(id);
+      const opened = await openVisitPatientFile(id, intakeGuard(session,"patients.create",true), actor,
+        (client,patientId) => visitMutationGuard(session,visitKeys.move,id,patientId)(client));
       if (!opened.ok) {
         return NextResponse.json(
           { message: opened.reason === "signed" ? "الزيارة موقَّعة — ملفّها فُتح عند توقيعها." : "الزيارة غير موجودة." },
           { status: opened.reason === "signed" ? 409 : 404 },
         );
       }
-      if (opened.created) {
-        await recordAudit({
-          action: "patient.create", entity: "patient", entityId: opened.patientId,
-          details: { المصدر: "زيارة سريرية", الزيارة: id },
-          actor: session.username, actorRole: session.role,
-        });
-      }
       return NextResponse.json({ ok: true, patientId: opened.patientId, created: opened.created });
     }
 
     return NextResponse.json({ message: "إجراء غير معروف." }, { status: 400 });
-  } catch {
+  } catch (error) {
+    if (error instanceof StaffAccessError) return NextResponse.json({message:error.message}, {status:error.status});
     return NextResponse.json({ message: "تعذّر تنفيذ الإجراء. أعد المحاولة." }, { status: 500 });
   }
 }
@@ -196,7 +197,7 @@ export async function DELETE(request: Request, context: { params: Promise<{ id: 
   if (!session) {
     return NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
   }
-  if (!isAdmin(session.role)) {
+  if (!visitAllowed(session,visitKeys.remove)) {
     return NextResponse.json({ message: "حذف الزيارات للمدير وحده." }, { status: 403 });
   }
   const { id: rawId } = await context.params;
@@ -218,7 +219,7 @@ export async function DELETE(request: Request, context: { params: Promise<{ id: 
   } catch (error) { const bounded = bodyErrorResponse(error); if (bounded) return bounded; /* لا سبب — ليس شرطًا */ }
 
   try {
-    const result = await deleteVisit(id, { actor: session.username, actorRole: session.role, reason });
+    const result = await deleteVisit(id, { actor: session.username, actorRole: session.role, reason, authorize: visitMutationGuard(session,visitKeys.remove,id) });
     if (!result.ok) {
       if (result.reason === "signed") {
         return NextResponse.json(
@@ -235,7 +236,8 @@ export async function DELETE(request: Request, context: { params: Promise<{ id: 
       return NextResponse.json({ message: "الزيارة غير موجودة." }, { status: 404 });
     }
     return NextResponse.json({ message: "حُذفت الزيارة وسُجِّل الحذف في التدقيق." });
-  } catch {
+  } catch (error) {
+    if (error instanceof StaffAccessError) return NextResponse.json({message:error.message},{status:error.status});
     return NextResponse.json({ message: "تعذّر حذف الزيارة. أعد المحاولة." }, { status: 500 });
   }
 }

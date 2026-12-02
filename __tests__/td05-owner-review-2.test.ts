@@ -1,3 +1,5 @@
+import { seedFinanceActor } from "./helpers/finance-actor";
+import type { SessionPayload } from "../lib/auth";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 /**
@@ -20,7 +22,9 @@ vi.stubEnv("NODE_ENV", "test");
 vi.stubEnv("RAILWAY_PROJECT_ID", "");
 
 const sessionMock = vi.hoisted(() => ({ requireSession: vi.fn() }));
-vi.mock("@/lib/session", () => ({ requireSession: sessionMock.requireSession }));
+vi.mock("@/lib/session", async original => ({
+  ...await original<typeof import("../lib/session")>(), requireSession: sessionMock.requireSession,
+}));
 
 const {
   getPool, resetPoolForTesting, ensureSchema, openShift, recordPayment,
@@ -35,10 +39,11 @@ let yerInvoiceId: number;
 let usdPlanId: number;
 let sarPlanId: number;
 let yerPlanId: number;
-const adminSession = { userId: 1, username: "ownrev2", role: "admin" };
+let adminSession: SessionPayload;
 
 beforeAll(async () => {
   await ensureSchema();
+  adminSession = await seedFinanceActor(getPool(), "ownrev2");
   await openShift({ openedBy: "ownrev2", opening: { YER: 0, SAR: 0, USD: 0 } });
   const pool = getPool();
   const { rows: [patient] } = await pool.query(

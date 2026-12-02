@@ -4,6 +4,8 @@ import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
 import { getPatient, isVerifiedInboundReply, listMessageDeliveries, messagingChannelWithSecret, patientIdsForOutboundRecipient, patientMessagingConsent, recordAudit, recordMessageDelivery } from "@/lib/db";
 import { isChannel } from "@/lib/messaging-channels";
 import { sendOutbound } from "@/lib/messaging-send";
+import { inStaffPatientScope } from "@/lib/staff-clinic-authority";
+import { messageRights } from "@/lib/staff-access-operations";
 import { requireSession } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
@@ -15,22 +17,26 @@ export const dynamic = "force-dynamic";
  * POST: إرسال رسالة لمريض (رقمه من ملفه إن لم يُكتب) أو لرقمٍ/بريدٍ مباشر، وتسجيلها.
  */
 
-const STAFF = new Set(["admin", "reception"]);
+
 
 export async function GET(request: Request) {
   const session = await requireSession();
   if (!session) return NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
-  if (!STAFF.has(session.role)) return NextResponse.json({ message: "سجل الرسائل للإدارة والاستقبال." }, { status: 403 });
+  if (!messageRights(session).external) return NextResponse.json({ message: "سجل الرسائل للإدارة والاستقبال." }, { status: 403 });
   const params = new URL(request.url).searchParams;
   const patientId = Number(params.get("patientId"));
   const channel = params.get("channel");
+  const desk = session.role === "admin" || session.role === "reception";
+  if (!desk && (!Number.isSafeInteger(patientId) || !await inStaffPatientScope(session, patientId))) {
+    return NextResponse.json({rows:[]}, {headers:{"Cache-Control":"private, no-store"}});
+  }
   try {
     const rows = await listMessageDeliveries({
       patientId: Number.isInteger(patientId) && patientId > 0 ? patientId : null,
       channel: isChannel(channel) ? channel : null,
-      limit: 200,
+      limit: 200, sender: desk ? undefined : {id:session.userId,username:session.username},
     });
-    return NextResponse.json({ rows });
+    return NextResponse.json({ rows }, {headers:{"Cache-Control":"private, no-store"}});
   } catch {
     return NextResponse.json({ message: "تعذّر تحميل سجل الرسائل." }, { status: 500 });
   }
@@ -39,7 +45,7 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   const session = await requireSession();
   if (!session) return NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
-  if (!STAFF.has(session.role)) return NextResponse.json({ message: "إرسال الرسائل للمرضى للإدارة والاستقبال." }, { status: 403 });
+  if (!messageRights(session).externalSend) return NextResponse.json({ message: "إرسال الرسائل للمرضى للإدارة والاستقبال." }, { status: 403 });
   let body: Record<string, unknown>;
   try {
     const raw = await readJsonBody(request, JSON_BODY_LIMIT_BYTES);
@@ -52,16 +58,25 @@ export async function POST(request: Request) {
   if (!isChannel(body.channel)) return NextResponse.json({ message: "اختر القناة: واتساب أو رسالة نصية أو بريد." }, { status: 400 });
   const channel = body.channel;
   const patientId = Number(body.patientId);
+  const desk = session.role === "admin" || session.role === "reception";
+  if (!desk && (!Number.isSafeInteger(patientId) || !await inStaffPatientScope(session, patientId))) {
+    return NextResponse.json({ message: "اختر المريض في نطاق هذا الحساب." }, {status:403});
+  }
   let patient = Number.isInteger(patientId) && patientId > 0 ? await getPatient(patientId).catch(() => null) : null;
   if (body.patientId !== undefined && body.patientId !== null && !patient) {
     return NextResponse.json({ message: "المريض غير موجود." }, { status: 404 });
   }
   const typed = typeof body.to === "string" ? body.to.trim().slice(0, 200) : "";
+  const storedContact = channel === "email" ? patient?.email?.trim() : patient?.phone?.trim();
+  if (!desk && (!storedContact || (typed && typed !== storedContact) || body.purpose === "reply" || body.replyToInboundId != null)) {
+    return NextResponse.json({message:"الإرسال المفوّض متاح فقط لوسيلة الاتصال المسجلة للمريض."}, {status:403});
+  }
   const to = typed || (channel !== "email" ? patient?.phone ?? "" : patient?.email ?? "");
   if (!to) return NextResponse.json({ message: channel === "email" ? "لا بريد لهذا المريض — أدخل بريد المستلم." : "لا رقم جوال لهذا المريض — أدخل الرقم." }, { status: 400 });
 
   try {
     const matchingPatients = await patientIdsForOutboundRecipient(channel, to);
+    if (!desk && (matchingPatients.length !== 1 || matchingPatients[0] !== patientId)) return NextResponse.json({message:"تعذّر تأكيد مستلم واحد."},{status:403});
     if (patient && matchingPatients.length > 0 && !matchingPatients.includes(patient.id)) {
       return NextResponse.json({ message: "وسيلة التواصل تخص مريضًا آخر؛ اختر ملف المستلم الصحيح." }, { status: 409 });
     }
@@ -74,6 +89,13 @@ export async function POST(request: Request) {
   }
 
   try {
+    const current = await requireSession();
+    if (!current || current.userId !== session.userId || !messageRights(current).externalSend || (!desk && !await inStaffPatientScope(current, patientId))) return NextResponse.json({ message: "لا تملك صلاحية الإرسال الآن." }, { status: 403 });
+    if (!desk) {
+      const latest = await getPatient(patientId);
+      const currentContact = channel === "email" ? latest?.email?.trim() : latest?.phone?.trim();
+      if (currentContact !== to) return NextResponse.json({message:"تغيّرت وسيلة الاتصال. حدّث البيانات."},{status:409});
+    }
     const result = await sendOutbound(
       {
         channel, to, subject: typeof body.subject === "string" ? body.subject.slice(0, 200) : null,
@@ -94,7 +116,7 @@ export async function POST(request: Request) {
       entity: patient ? "patient" : "message_delivery",
       entityId: patient?.id ?? result.deliveryId,
       entityLabel: patient?.fullName ?? channel,
-      details: { channel, ok: result.ok },
+      details: { channel, ok: result.ok, actorUserId: session.userId, deliveryId: result.deliveryId },
       actor: session.username,
       actorRole: session.role,
     });

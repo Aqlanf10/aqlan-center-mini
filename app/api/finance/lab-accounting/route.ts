@@ -5,7 +5,7 @@ import {
   listLabAccountingMappings,
   updateLabAccountingMapping,
   batchUpdateLabAccountingMappings,
-  recordAudit,
+  insertAuditRow, getPool,
   getLaboratory,
 } from "@/lib/db";
 import {
@@ -13,8 +13,11 @@ import {
   STANDARD_LAB_PAYABLE_ACCOUNTS,
   getAccountName,
 } from "@/lib/accounting";
+import { labAccountingVisible } from "@/lib/staff-access-lab";
+import { labAccessDenied, privateLabJson } from "@/lib/lab-directory-access";
+import { withTransaction } from "@/lib/transactions";
 import { canViewFinancialReports, isAdmin } from "@/lib/roles";
-import { requireSession } from "@/lib/session";
+import { revalidateSessionInTransaction, requireSession } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
 
@@ -26,7 +29,7 @@ export async function GET() {
   if (!session) return denied();
   // P1: supplier debt, lab spend, payment totals and account mappings are not reception data.
   // Gate before listLabAccountingMappings() so no financial DB rows are read for denied roles.
-  if (!canViewFinancialReports(session.role)) {
+  if (!canViewFinancialReports(session.role) || (session.role === "accountant" && session.financeAccess?.viewSuppliers === false) || !labAccountingVisible(session)) {
     return NextResponse.json({ message: "حسابات المختبرات للإدارة والمحاسب المخوّل فقط." }, { status: 403 });
   }
 
@@ -45,7 +48,7 @@ export async function GET() {
       ).length,
     };
 
-    return NextResponse.json({
+    return privateLabJson({
       mappings,
       standardExpenseAccounts: STANDARD_LAB_EXPENSE_ACCOUNTS,
       standardPayableAccounts: STANDARD_LAB_PAYABLE_ACCOUNTS,
@@ -63,7 +66,7 @@ export async function GET() {
 export async function PATCH(request: Request) {
   const session = await requireSession();
   if (!session) return denied();
-  if (!isAdmin(session.role)) {
+  if (!isAdmin(session.role) || !labAccountingVisible(session)) {
     return NextResponse.json(
       { message: "تعديل شجرة الحسابات والربط المالي للمدير وحده." },
       { status: 403 },
@@ -94,20 +97,24 @@ export async function PATCH(request: Request) {
     }
 
     try {
-      const result = await batchUpdateLabAccountingMappings(updates);
+      return await withTransaction(getPool(), async client => {
+        const current = await revalidateSessionInTransaction(session, client);
+        if (!current || !isAdmin(current.role) || !labAccountingVisible(current)) return labAccessDenied();
+        const result = await batchUpdateLabAccountingMappings(updates, client);
 
-      await recordAudit({
-        action: "settings.update",
-        actor: session.username,
-        details: {
-          entity: "lab_accounting_mappings",
-          count: result.updatedCount,
-          message: `تحديث جماعي لربط الحسابات لعدد ${result.updatedCount} مختبر`,
-        },
+        await insertAuditRow(client, {
+          action: "settings.update",
+          actor: session.username,
+          details: {
+            entity: "lab_accounting_mappings",
+            count: result.updatedCount,
+            message: `تحديث جماعي لربط الحسابات لعدد ${result.updatedCount} مختبر`,
+          },
+        });
+
+        const refreshed = await listLabAccountingMappings(client);
+        return privateLabJson({ ok: true, updatedCount: result.updatedCount, mappings: refreshed });
       });
-
-      const refreshed = await listLabAccountingMappings();
-      return NextResponse.json({ ok: true, updatedCount: result.updatedCount, mappings: refreshed });
     } catch (error) {
       console.error("Failed to batch update lab accounting:", error);
       return NextResponse.json({ message: "تعذّر حفظ التحديثات الجماعية." }, { status: 500 });
@@ -130,38 +137,42 @@ export async function PATCH(request: Request) {
     : undefined;
 
   try {
-    const lab = await getLaboratory(id);
-    if (!lab) {
-      return NextResponse.json({ message: "المختبر غير موجود." }, { status: 404 });
-    }
+    return await withTransaction(getPool(), async client => {
+      const current = await revalidateSessionInTransaction(session, client);
+      if (!current || !isAdmin(current.role) || !labAccountingVisible(current)) return labAccessDenied();
+      const lab = await getLaboratory(id, client);
+      if (!lab) {
+        return NextResponse.json({ message: "المختبر غير موجود." }, { status: 404 });
+      }
 
-    const success = await updateLabAccountingMapping(id, {
-      expenseAccountCode: expenseCode,
-      payableAccountCode: payableCode,
-      autoPostJournal: autoPost,
-      customAccountName: customName,
-    });
-
-    if (!success) {
-      return NextResponse.json({ message: "تعذّر حفظ التعديلات." }, { status: 500 });
-    }
-
-    await recordAudit({
-      action: "settings.update",
-      actor: session.username,
-      details: {
-        entity: "lab_accounting_mapping",
-        id,
-        labName: lab.name,
-        expenseAccount: expenseCode ? `${expenseCode} (${getAccountName(expenseCode)})` : undefined,
-        payableAccount: payableCode ? `${payableCode} (${getAccountName(payableCode)})` : undefined,
+      const success = await updateLabAccountingMapping(id, {
+        expenseAccountCode: expenseCode,
+        payableAccountCode: payableCode,
         autoPostJournal: autoPost,
-        message: `تحديث ربط الحسابات للمختبر: ${lab.name} (حساب المصروف: ${expenseCode ?? lab.expenseAccountCode})`,
-      },
-    });
+        customAccountName: customName,
+      }, client);
 
-    const refreshed = await listLabAccountingMappings();
-    return NextResponse.json({ ok: true, mappings: refreshed });
+      if (!success) {
+        return NextResponse.json({ message: "تعذّر حفظ التعديلات." }, { status: 500 });
+      }
+
+      await insertAuditRow(client, {
+        action: "settings.update",
+        actor: session.username,
+        details: {
+          entity: "lab_accounting_mapping",
+          id,
+          labName: lab.name,
+          expenseAccount: expenseCode ? `${expenseCode} (${getAccountName(expenseCode)})` : undefined,
+          payableAccount: payableCode ? `${payableCode} (${getAccountName(payableCode)})` : undefined,
+          autoPostJournal: autoPost,
+          message: `تحديث ربط الحسابات للمختبر: ${lab.name} (حساب المصروف: ${expenseCode ?? lab.expenseAccountCode})`,
+        },
+      });
+
+      const refreshed = await listLabAccountingMappings(client);
+      return privateLabJson({ ok: true, mappings: refreshed });
+    });
   } catch (error) {
     console.error("Failed to update lab accounting mapping:", error);
     return NextResponse.json({ message: "تعذّر حفظ التعديلات." }, { status: 500 });

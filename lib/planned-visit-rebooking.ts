@@ -1,3 +1,4 @@
+import { staffActionVisible } from "./staff-access-types";
 import {
   CLINIC_TIME_ZONE, getPool, insertAppointmentOnClient, insertAuditRow,
   lockAppointmentServiceForBooking, transitionInternalReferralOnClient, writeAppointmentInDay,
@@ -51,7 +52,7 @@ const INTENT_CONFLICT = "استُخدم رقم هذه المحاولة لطلب 
 export async function rebookPlannedVisit(input: PlannedRebookIntent, admitted: SessionPayload): Promise<PlannedRebookResult> {
   const parsed = parsePlannedRebookIntent(input.plannedVisitId, {
     expectedAppointmentId: input.expectedAppointmentId, expectedGeneration: input.expectedGeneration, date: input.date, time: input.time,
-    reason: input.reason, requestId: input.requestId,
+    reason: input.reason, requestId: input.requestId, nearbyAppointmentConfirmation: input.nearbyAppointmentConfirmation,
   });
   if (!parsed) return { ok: false, status: 400, message: "أدخل موعدًا صحيحًا وسبب إعادة الحجز ورقم محاولة صالحًا." };
   input = parsed;
@@ -97,6 +98,7 @@ export async function rebookPlannedVisit(input: PlannedRebookIntent, admitted: S
         if (!plan) reject(404, "الزيارة المخطَّطة غير موجودة.");
         session = await revalidateSessionInTransaction(admitted, client);
         if (!session) reject(401, "انتهت الجلسة أو تغيّرت صلاحيات الحساب. سجّل الدخول من جديد.");
+        if (!staffActionVisible(session,"appointments.create",true)) reject(403,"لا تملك صلاحية حجز المواعيد.");
         if (!await canAccessPatient(session, plan.patient_id, undefined, client, "nowait")) reject(403, "غير مصرّح لك بملف هذا المريض.");
         // Reset keeps users/audit but reuses clinical IDs. The held planned and
         // appointment table locks conflict with its EXCLUSIVE/TRUNCATE locks.
@@ -160,7 +162,8 @@ export async function rebookPlannedVisit(input: PlannedRebookIntent, admitted: S
         service = serviceId ? await lockAppointmentServiceForBooking(client, serviceId) : null;
         if (serviceId && !service?.isActive) reject(409, "خدمة الموعد غير متاحة للحجز. راجع الجلسة أولًا.");
         if (old.chair_no !== null && (old.chair_no < 1 || old.chair_no > capacityContext.chairs)) reject(409, "كرسي الموعد غير متاح. راجع الجلسة أولًا.");
-        const judged = await judgeBookingInDay({ sameDay: day, client, date: input.date, time: input.time,
+        const judged = await judgeBookingInDay({ nearbyAppointmentConfirmation: input.nearbyAppointmentConfirmation,
+          bookingActor: JSON.stringify([admitted.userId, admitted.username]), bookingScope: JSON.stringify(["planned-rebook", input.plannedVisitId, input.requestId, input.expectedGeneration, input.expectedAppointmentId, input.reason]), sameDay: day, client, date: input.date, time: input.time,
           durationMinutes: plan.duration_minutes, service, context: capacityContext,
           providerId: doctorId, chairNo: old.chair_no, isNewPatient: old.is_new_patient,
           patientId: plan.patient_id, canOverride: false, overrideReason: "" });
@@ -186,6 +189,7 @@ export async function rebookPlannedVisit(input: PlannedRebookIntent, admitted: S
           }, {
             lockedAppointmentIds: [...appointmentLocks, created.id],
             authorize: async current => {
+              if (!staffActionVisible(session!, "appointments.referrals.schedule", true)) reject(403, "لا تملك صلاحية ربط موعد الإحالة.");
               if (current.patient_id !== plan!.patient_id || current.to_party_id !== doctorId) reject(409, STALE);
               if (!canActOnReferral({ action: "schedule", role: session!.role, actorPartyId: session!.partyId ?? null,
                 referringPartyId: current.doctor_party_id, receivingPartyId: current.to_party_id })) reject(403, "إعادة حجز الإحالة للاستقبال أو الطبيب المحال إليه.");

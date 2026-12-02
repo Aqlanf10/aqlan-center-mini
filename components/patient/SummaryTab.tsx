@@ -87,7 +87,7 @@ export function SummaryTab({
   patientNumber: string;
   patientPhone: string | null;
   base: Currency;
-  onVisitStarted: () => void;
+  onVisitStarted?: () => void;
   onChanged: () => void;
   onGoToTab: (tab: string) => void;
 }) {

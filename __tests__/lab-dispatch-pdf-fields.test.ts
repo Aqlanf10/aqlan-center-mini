@@ -26,6 +26,23 @@ describe("field-bounded lab dispatch PDF identifiers", () => {
   it("accepts complete RTL-wrapped fields despite neighboring column/phone interleaving", () => {
     expect(() => assertLabDispatchPdfFields(fixture(), expected)).not.toThrow();
   });
+  it("accepts a terminal colon grouped into the same physical box as its RTL label", () => {
+    const pages = fixture();
+    for (const index of [1, 2, 3]) {
+      const line = pages[0].blocks[index].lines[0];
+      const position = line.findIndex(word => word.text === ":");
+      const [colon] = line.splice(position, 1);
+      line[position].text = ":" + line[position].text;
+      line[position].xMin = colon.xMin;
+    }
+    expect(() => assertLabDispatchPdfFields(pages, expected)).not.toThrow();
+  });
+  it.each([1, 2, 3])("rejects an extra colon in field %i", index => {
+    const pages = fixture(), line = pages[0].blocks[index].lines[0];
+    const position = line.findIndex(word => word.text === ":");
+    line[position + 1].text = ":" + line[position + 1].text;
+    expect(() => assertLabDispatchPdfFields(pages, expected)).toThrow();
+  });
   it.each(["1791625080164", "179162508016", ""]) ("rejects wrong or missing service tail %j", tail => {
     const pages = fixture(); pages[0].blocks[0].lines[1][0].text = tail;
     expect(() => assertLabDispatchPdfFields(pages, expected)).toThrow();

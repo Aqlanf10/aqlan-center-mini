@@ -1,5 +1,10 @@
 "use client";
 
+import { LabOrderCostForm } from "@/components/LabOrderCostForm";
+import { LabOperationalDesk } from "@/components/LabOperationalDesk";
+import { newIdempotencyKey } from "@/lib/idempotency-key";
+import { labPriceEditVisible, labBoardCostVisible, labOperationsRole, labOrderGrants, legacyLabOrderCost } from "@/lib/staff-access-lab";
+import { staffActionVisible } from "@/lib/staff-access-types";
 import { LabOrderClinicalEditor } from "@/components/LabOrderClinicalEditor";
 import { LabOrderShadeEditor } from "@/components/LabOrderShadeEditor";
 import { LabShadeSelector } from "@/components/LabShadeSelector";
@@ -57,7 +62,7 @@ interface LaboratoryItem {
   name: string;
   phone: string | null;
   whatsapp: string | null;
-  currency: Currency;
+  currency?: Currency;
   deliveryDays: number;
   isActive: boolean;
 }
@@ -76,9 +81,22 @@ interface LabPricingState {
 const FILTERS: LabFilter[] = ["pending", "late", "outstanding", "unposted", "received", "all"];
 
 export default function LabPage() {
+  const session = useSession();
+  if (!labOperationsRole(session?.role) || !staffActionVisible(session,"clinical.lab.view",true)) return <LabOperationalDesk key={session?.username} />;
+  return <LabBoard key={session?.username + ":" + (session && labBoardCostVisible(session, session.permissions))} />;
+}
+function LabBoard() {
   const clinicName = useClinicName();
   const session = useSession();
   const admin = isAdmin(session?.role);
+  const legacyPrice = legacyLabOrderCost(session?.role, session?.permissions);
+  const mayReadBoardAccounting = !!session && labBoardCostVisible(session, session.permissions);
+  const canResolvePrice = legacyPrice && staffActionVisible(session, "finance.lab-price-list.view", true);
+  const showCostLookup = staffActionVisible(session, labOrderGrants.cost, legacyLabOrderCost(session?.role, session?.permissions));
+  const mayCreate = staffActionVisible(session,labOrderGrants.create,true);
+  const mayTrack = staffActionVisible(session,labOrderGrants.track,true);
+  const mayCancelPending = staffActionVisible(session,labOrderGrants.pending,true);
+  const mayCancelSent = staffActionVisible(session,labOrderGrants.dispatched,admin);
   // (TD-05) الأساس دستوري من الكود.
   const baseSettingValue: string = CLINIC_BASE_CURRENCY;
   const clinicPhone = useSetting("clinic.phone");
@@ -91,6 +109,7 @@ export default function LabPage() {
   const [busy, setBusy] = useState(false);
   const [adding, setAdding] = useState(false);
   const inFlight = useRef(false);
+  const createKey = useRef<string | null>(null);
 
   // External Catalogs
   const [services, setServices] = useState<LabService[]>([]);
@@ -134,9 +153,9 @@ export default function LabPage() {
   const [pricingState, setPricingState] = useState<LabPricingState | null>(null);
   // لا يجوز عرض سعر اختيارٍ سابق أو إرساله أثناء انتظار سعر الاختيار الحالي.
   const pricingSelectionKey = `${partyId}:${labServiceId}:${sentDate}`;
-  const currentPricingState = pricingState?.selectionKey === pricingSelectionKey ? pricingState : null;
+  const currentPricingState = canResolvePrice && pricingState?.selectionKey === pricingSelectionKey ? pricingState : null;
   const resolvedPricingInfo = currentPricingState?.resolved ?? null;
-  const pricingPending = Boolean(partyId && labServiceId && !currentPricingState);
+  const pricingPending = Boolean(canResolvePrice && partyId && labServiceId && !currentPricingState);
   const hasManualCost = costEdited && cost.trim() !== "";
 
   // Dental Chart & Prescription Sheet Modals
@@ -192,7 +211,7 @@ export default function LabPage() {
         const [labsRes, svcsRes, expRes] = await Promise.all([
           fetch("/api/laboratories", { cache: "no-store" }),
           fetch("/api/lab/services", { cache: "no-store" }),
-          fetch("/api/finance/expense-categories", { cache: "no-store" }),
+          mayReadBoardAccounting ? fetch("/api/finance/expense-categories", { cache: "no-store" }) : null,
         ]);
         if (labsRes.ok) {
           const labsData = await labsRes.json();
@@ -202,7 +221,7 @@ export default function LabPage() {
           const svcsData = await svcsRes.json();
           setServices((svcsData.services || []).filter((s: LabService) => s.isActive));
         }
-        if (expRes.ok) {
+        if (expRes?.ok) {
           const expData = await expRes.json();
           setExpenseCategories(expData.categories || []);
         }
@@ -210,11 +229,11 @@ export default function LabPage() {
         /* ignore */
       }
     })();
-  }, []);
+  }, [mayReadBoardAccounting]);
 
   // Auto-resolve pricing when lab, service, and sentDate are selected
   useEffect(() => {
-    if (!partyId || !labServiceId) {
+    if (!canResolvePrice || !partyId || !labServiceId) {
       setPricingState(null);
       return;
     }
@@ -258,7 +277,7 @@ export default function LabPage() {
     return () => {
       active = false;
     };
-  }, [partyId, labServiceId, sentDate, pricingSelectionKey]);
+  }, [canResolvePrice, partyId, labServiceId, sentDate, pricingSelectionKey]);
 
   /* الكمية من نوع الخدمة: خدمة السن المفرد والجسر تُسعّران بالسنّ (سعر الوحدة ×
      عدد الأسنان المحددة)، والقوس الكامل والعمل العام وحدةٌ واحدة — «٣ أسنان
@@ -349,7 +368,7 @@ export default function LabPage() {
       const ok = await act(() =>
         fetch("/api/lab", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", "Idempotency-Key": createKey.current ??= newIdempotencyKey("lab") },
           body: JSON.stringify({
             patientId: patient.id,
             doctorId: session?.role === "doctor" ? undefined : Number(effectiveDoctorId),
@@ -428,7 +447,7 @@ export default function LabPage() {
       fetch(`/api/lab/${orderId}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ status }),
+        body: JSON.stringify({ status, expectedStatus: feed.orders.find(order => order.id === orderId)?.status }),
       }),
     );
     if (ok && status === "received") {
@@ -451,7 +470,7 @@ export default function LabPage() {
       fetch(`/api/lab/${order.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ status: "cancelled", note: "إلغاء من لوحة أعمال المختبر" }),
+        body: JSON.stringify({ status: "cancelled", expectedStatus: order.status, note: "إلغاء من لوحة أعمال المختبر" }),
       }),
     );
   };
@@ -475,7 +494,7 @@ export default function LabPage() {
       fetch(`/api/lab/${order.id}`, {
         method: "DELETE",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ reason: reason.trim() || null }),
+        body: JSON.stringify({ reason: reason.trim() || null, expectedStatus: order.status }),
       }),
     );
   };
@@ -516,15 +535,16 @@ export default function LabPage() {
           >
             دليل الخدمات ‹
           </a>
-          <a
+          {session && (labPriceEditVisible(session) || staffActionVisible(session, "finance.lab-price-list.view", legacyLabOrderCost(session.role, session.permissions))) && <a
             href="/settings/lab-pricing"
             className="rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800 transition hover:bg-emerald-100"
           >
             🏷️ جدول التسعير ‹
-          </a>
+          </a>}
           {!adding ? (
             <button
-              onClick={() => setAdding(true)}
+              disabled={!mayCreate}
+              onClick={() => { createKey.current = null; setAdding(true); }}
               className="rounded-xl bg-brand-orange px-4 py-2 text-xs font-extrabold text-white shadow-xs hover:opacity-90"
             >
               + إرسال عمل جديد للمختبر
@@ -532,6 +552,7 @@ export default function LabPage() {
           ) : null}
         </div>
       </PageHeader>
+      {showCostLookup && <LabOrderCostForm />}
 
       {/* ملخص إحصاءات أعمال المختبر */}
       <section className="mb-4 grid grid-cols-3 gap-2" aria-label="ملخص المختبر">
@@ -547,7 +568,7 @@ export default function LabPage() {
       ) : null}
 
       {/* نموذج إضافة عمل مخبري جديد */}
-      {adding && (
+      {adding && mayCreate && (
         <form onSubmit={submit} className="mb-5 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
           <div className="mb-3 flex items-center justify-between border-b border-slate-100 pb-3">
             <h2 className="text-xs font-extrabold text-navy-900">+ تسجيل عمل مخبري جديد مع التسعير الآلي</h2>
@@ -637,7 +658,7 @@ export default function LabPage() {
                     if (selectedLab) {
                       setLabName(selectedLab.name);
                       setLabPhone(selectedLab.whatsapp || selectedLab.phone || "");
-                      if (!costEdited) setCostCurrency(selectedLab.currency);
+                      if (!costEdited && selectedLab.currency) setCostCurrency(selectedLab.currency);
                       if (selectedLab.deliveryDays) {
                         setDueDate(addDays(sentDate, selectedLab.deliveryDays));
                       }
@@ -648,7 +669,7 @@ export default function LabPage() {
                   <option value="">-- اختر المختبر المعتمد --</option>
                   {laboratories.map((lab) => (
                     <option key={lab.id} value={lab.id}>
-                      {lab.name} ({lab.currency})
+                      {lab.name}{lab.currency ? ` (${lab.currency})` : ""}
                     </option>
                   ))}
                 </select>
@@ -1232,7 +1253,7 @@ export default function LabPage() {
                         <button
                           type="button"
                           onClick={() => updateOrderStatus(order.id, "sent")}
-                          disabled={busy}
+                          disabled={busy || !mayTrack}
                           className="rounded-xl bg-sky-600 px-3 py-1.5 text-xs font-bold text-white shadow-2xs hover:bg-sky-700 disabled:opacity-40"
                         >
                           📦 أُرسل للمعمل
@@ -1240,7 +1261,7 @@ export default function LabPage() {
                         <button
                           type="button"
                           onClick={() => updateOrderStatus(order.id, "cancelled")}
-                          disabled={busy}
+                          disabled={busy || !mayCancelPending}
                           className="rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-600 hover:bg-slate-50 disabled:opacity-40"
                         >
                           إلغاء
@@ -1254,7 +1275,7 @@ export default function LabPage() {
                         <button
                           type="button"
                           onClick={() => updateOrderStatus(order.id, "in_progress")}
-                          disabled={busy}
+                          disabled={busy || !mayTrack}
                           className="rounded-xl border border-violet-300 bg-violet-50 px-2.5 py-1.5 text-xs font-bold text-violet-800 hover:bg-violet-100 disabled:opacity-40"
                         >
                           ⚙️ بدأ المعمل التصنيع
@@ -1262,14 +1283,14 @@ export default function LabPage() {
                         <button
                           type="button"
                           onClick={() => updateOrderStatus(order.id, "received")}
-                          disabled={busy}
+                          disabled={busy || !mayTrack}
                           className="rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white shadow-2xs hover:bg-emerald-700 disabled:opacity-40"
                         >
                           ✓ تم الاستلام من المعمل
                         </button>
                         {/* إلغاء الإرسالية المُرسَلة — سلطة المدير وحده (بوابة الخادم
                             تحرسها أيضًا، والزر لا يظهر لغيره أصلًا). */}
-                        {admin ? (
+                        {mayCancelSent ? (
                           <button
                             type="button"
                             onClick={() => void cancelSubmission(order)}
@@ -1288,12 +1309,12 @@ export default function LabPage() {
                         <button
                           type="button"
                           onClick={() => updateOrderStatus(order.id, "received")}
-                          disabled={busy}
+                          disabled={busy || !mayTrack}
                           className="rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white shadow-2xs hover:bg-emerald-700 disabled:opacity-40"
                         >
                           ✓ تم الاستلام من المعمل
                         </button>
-                        {admin ? (
+                        {mayCancelSent ? (
                           <button
                             type="button"
                             onClick={() => void cancelSubmission(order)}
@@ -1331,7 +1352,7 @@ export default function LabPage() {
                         <button
                           type="button"
                           onClick={() => updateOrderStatus(order.id, "delivered")}
-                          disabled={busy}
+                          disabled={busy || !mayTrack}
                           className="rounded-xl bg-navy-800 px-3 py-1.5 text-xs font-bold text-white shadow-2xs hover:opacity-90 disabled:opacity-40"
                         >
                           🦷 تم التركيب والتسليم
@@ -1341,7 +1362,7 @@ export default function LabPage() {
                         <button
                           type="button"
                           onClick={() => updateOrderStatus(order.id, "remake")}
-                          disabled={busy}
+                          disabled={busy || !mayTrack}
                           className="rounded-xl border border-red-300 bg-red-50 px-2.5 py-1.5 text-xs font-bold text-red-700 hover:bg-red-100 disabled:opacity-40"
                         >
                           ↺ إعادة تصنيع

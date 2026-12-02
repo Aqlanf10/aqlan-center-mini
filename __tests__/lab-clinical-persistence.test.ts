@@ -1,3 +1,4 @@
+import { syntheticLegacyBootstrap } from "./helpers/synthetic-legacy-bootstrap";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LabClinicalSnapshot } from "../lib/lab-clinical-edit";
 import type { SessionPayload } from "../lib/auth";
@@ -26,7 +27,7 @@ beforeEach(async () => {
   vi.stubEnv("USE_LOCAL_DB", undefined); vi.stubEnv("RAILWAY_PROJECT_ID", undefined); vi.stubEnv("SKIP_SEED", "true");
   boundary.end.mockResolvedValue(undefined); await resetPoolForTesting();
   boundary.poolQuery.mockResolvedValue({ rows: [], rowCount: 0 });
-  boundary.query.mockImplementation(async (sql: string) => ({ rows: sql.includes("AS present") ? [{ present: false }] : [] }));
+  boundary.query.mockImplementation(syntheticLegacyBootstrap);
   boundary.connect.mockResolvedValue({ query: boundary.query, release: boundary.release });
   await ensureSchema();
   boundary.poolQuery.mockClear(); boundary.query.mockClear(); boundary.connect.mockClear(); boundary.release.mockClear();

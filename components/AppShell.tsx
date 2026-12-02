@@ -1,8 +1,10 @@
 "use client";
 
 import { usePathname, useRouter } from "next/navigation";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useClinicName } from "./SettingsProvider";
+import { bookingRequestAccess } from "@/lib/staff-booking-requests";
+import { hasStaffRouteGrant } from "@/lib/staff-access-routes";
 import { useSessionActions } from "./SessionProvider";
 import { canHandleMoney, canUseAiChat, isAdmin, ROLE_LABEL, type Role } from "@/lib/roles";
 import { Icon, Logo, type IconName } from "./Icon";
@@ -27,6 +29,7 @@ interface NavItem {
   icon: IconName;
   badge?: "requests" | "lab" | "messages";
   /** من يرى هذا الرابط. الغياب يعني الجميع. */
+  grantPage?: boolean;
   needs?: "money" | "admin" | "doctor" | "clinician" | "settings";
 }
 
@@ -52,6 +55,27 @@ const NAV: NavItem[] = [
   { href: "/requests", label: "الطلبات", icon: "inbox", badge: "requests" },
   { href: "/reports", label: "التقارير", icon: "chart", needs: "money" },
   { href: "/executive", label: "القيادة", icon: "crown", needs: "admin" },
+  { href: "/hr/tasks", label: "المهام المخوّلة", icon: "calendar", grantPage: true },
+  { href: "/staff/intake", label: "التسجيل والحجز", icon: "calendar", grantPage: true },
+  { href: "/staff/referrals", label: "متابعة الإحالات", icon: "calendar", grantPage: true },
+  { href: "/staff-clinic", label: "عمليات ملف المريض", icon: "user", grantPage: true },
+  { href: "/staff/history", label: "السجل السابق للمريض", icon: "user", grantPage: true },
+  { href: "/report", label: "تقرير اليوم", icon: "chart", grantPage: true },
+  { href: "/reports/daily-clinic", label: "تقرير العيادة اليومي", icon: "chart", grantPage: true },
+  { href: "/hr/documents", label: "مستندات الطاقم", icon: "briefcase", grantPage: true },
+  { href: "/inventory/treatment-cost", label: "تكلفة العلاج", icon: "wallet", grantPage: true },
+  { href: "/hr/reports", label: "تقارير الطاقم", icon: "chart", grantPage: true },
+  { href: "/finance/accounting", label: "الدفاتر المحاسبية", icon: "chart", grantPage: true },
+  { href: "/inventory/settlements", label: "تسويات عهدة الطبيب", icon: "wallet", grantPage: true },
+  { href: "/inventory/suppliers", label: "مستندات الموردين", icon: "wallet", grantPage: true },
+  { href: "/staff/expenses", label: "سندات الصرف", icon: "wallet", grantPage: true },
+  { href: "/staff/shifts", label: "ورديات الصندوق", icon: "wallet", grantPage: true },
+  { href: "/staff/finance", label: "عمليات مالية مخوّلة", icon: "wallet", grantPage: true },
+  { href: "/reports?report=expense-payees", label: "تقرير المصروفات", icon: "chart", grantPage: true },
+  { href: "/finance/reports", label: "ملخص الإيراد", icon: "chart", grantPage: true },
+  { href: "/hr/directory", label: "دليل الموظفين", icon: "briefcase", grantPage: true },
+  { href: "/hr/leaves", label: "الإجازات", icon: "briefcase", grantPage: true },
+  { href: "/settings/appointment-services", label: "خدمات المواعيد", icon: "calendar", grantPage: true },
   { href: "/settings", label: "الإعدادات", icon: "settings", needs: "settings" },
 ];
 
@@ -67,8 +91,16 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
   const { session, logout } = useSessionActions();
 
   const restricted = isGatedRole(session?.role);
+  const mayViewRequests = !!session && bookingRequestAccess(session.role, session.staffAccessOverrides).view;
   const nav = NAV.filter((item) => {
     // (P2-1) الكاشير والمحاسب: القائمة هي قائمة السماح نفسها التي يحرسها الباب.
+    if (item.href === "/requests") return mayViewRequests;
+    if (item.grantPage) return hasStaffRouteGrant(session?.staffAccessOverrides, item.href);
+    if (item.href === "/inventory" && session?.staffAccessOverrides?.["inventory.references.view"] !== undefined) {
+      return session.staffAccessOverrides["inventory.references.view"];
+    }
+    if (["/lab", "/appointments", "/messages", "/settings", "/recall", "/waiting-list"].includes(item.href) && hasStaffRouteGrant(session?.staffAccessOverrides, item.href)) return true;
+    if (item.href === "/settings" && session?.mayManageStaffAccess) return true;
     if (restricted && !pageVisibleToRole(session?.role, item.href)) return false;
     if (item.needs === "settings") return roleCan(session?.role, "settings.view");
     if (item.needs === "admin") return isAdmin(session?.role);
@@ -107,40 +139,6 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
   const [clock, setClock] = useState({ date: "", time: "" });
 
   const bare = BARE_PATHS.some((path) => pathname === path || pathname.startsWith(`${path}/`));
-
-  const loadBadges = useCallback(async () => {
-    try {
-      const [requests, lab, messages] = await Promise.all([
-        fetch("/api/booking-requests?status=new", { cache: "no-store" }),
-        fetch("/api/lab?summary=1", { cache: "no-store"}),
-        fetch("/api/messages?unread=1", { cache: "no-store" }),
-      ]);
-      const next = { requests: 0, lab: 0, messages: 0, urgentMessages: 0 };
-      if (requests.ok) next.requests = ((await requests.json()) as unknown[]).length;
-      if (lab.ok) next.lab = Number(((await lab.json()) as { late?: number }).late ?? 0);
-      if (messages.ok) {
-        const payload = (await messages.json()) as { unread?: number; urgent?: number };
-        next.messages = Number(payload.unread ?? 0);
-        next.urgentMessages = Number(payload.urgent ?? 0);
-      }
-      // نغمة الرسالة الجديدة: عند ارتفاع غير المقروء فقط لا عند أول تحميل — فمن
-      // يفتح البرنامج على رسائل قديمة لا يُفاجأ بنغمة، ومن تصله رسالة وهو في
-      // شاشةٍ أخرى يسمعها. والرسالة العاجلة لها نغمة الاستغاثة — ثلاث دقّات
-      // عالية لا نقرتين مهذبتين.
-      const prev = prevMessagesBadgeRef.current;
-      const prevUrgent = prevUrgentBadgeRef.current;
-      if (prevUrgent !== null && next.urgentMessages > prevUrgent) {
-        playUrgentChime();
-      } else if (prev !== null && next.messages > prev) {
-        playNewMessageChime();
-      }
-      prevMessagesBadgeRef.current = next.messages;
-      prevUrgentBadgeRef.current = next.urgentMessages;
-      setBadges(next);
-    } catch {
-      // العدّادات تبقى على آخر قيمة
-    }
-  }, []);
 
   // تاريخ المركز وساعته من توقيت الخادم المحسوم، لا من توقيت جهاز المشاهد.
   useEffect(() => {
@@ -209,10 +207,45 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
   useEffect(() => {
     // (P2-1) عدّادات الطلبات والمختبر والرسائل خارج حدود الكاشير والمحاسب.
     if (bare || !session || restricted) return;
+    let current = true;
+    async function loadBadges() {
+      try {
+        const [requests, lab, messages] = await Promise.all([
+          mayViewRequests ? fetch("/api/booking-requests?status=new", { cache: "no-store" }) : null,
+          fetch("/api/lab?summary=1", { cache: "no-store"}),
+          fetch("/api/messages?unread=1", { cache: "no-store" }),
+        ]);
+        const next = { requests: 0, lab: 0, messages: 0, urgentMessages: 0 };
+        if (requests?.ok) next.requests = ((await requests.json()) as unknown[]).length;
+        if (lab.ok) next.lab = Number(((await lab.json()) as { late?: number }).late ?? 0);
+        if (messages.ok) {
+          const payload = (await messages.json()) as { unread?: number; urgent?: number };
+          next.messages = Number(payload.unread ?? 0);
+          next.urgentMessages = Number(payload.urgent ?? 0);
+        }
+        // نغمة الرسالة الجديدة: عند ارتفاع غير المقروء فقط لا عند أول تحميل — فمن
+        // يفتح البرنامج على رسائل قديمة لا يُفاجأ بنغمة، ومن تصله رسالة وهو في
+        // شاشةٍ أخرى يسمعها. والرسالة العاجلة لها نغمة الاستغاثة — ثلاث دقّات
+        // عالية لا نقرتين مهذبتين.
+        if (!current) return;
+        const prev = prevMessagesBadgeRef.current;
+        const prevUrgent = prevUrgentBadgeRef.current;
+        if (prevUrgent !== null && next.urgentMessages > prevUrgent) {
+          playUrgentChime();
+        } else if (prev !== null && next.messages > prev) {
+          playNewMessageChime();
+        }
+        prevMessagesBadgeRef.current = next.messages;
+        prevUrgentBadgeRef.current = next.urgentMessages;
+        setBadges(next);
+      } catch {
+        // العدّادات تبقى على آخر قيمة
+      }
+    }
     void loadBadges();
     const timer = setInterval(() => { void loadBadges(); }, 60_000);
-    return () => clearInterval(timer);
-  }, [bare, session, restricted, loadBadges]);
+    return () => { current = false; clearInterval(timer); };
+  }, [bare, session, restricted, mayViewRequests]);
 
   // عودة سلاح البانر: نزول العاجلة إلى الصفر يعني أن أحدهم فتحها وقرأها.
   useEffect(() => {

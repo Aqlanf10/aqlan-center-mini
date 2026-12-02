@@ -8,7 +8,7 @@ const SENSITIVE_KEY_PATTERN =
   /(?:pass(?:word)?|secret|token|api_?key|private_?key|access_?key|client_?secret|auth(?:orization)?|cookie|session|database_?url|connection_?string|dsn|stack|sql|raw_?error|credential)/i;
 
 const FINANCIAL_KEY_PATTERN =
-  /^(unitcostminor|unitpriceminor|payableid|baseamountminor|valueceiling|quote|supplierinvoicenumber|invoicenumber|costsnapshot|purchaseprice|secretprice)$/i;
+  /^(requestidentity|value|valuation|price|currency|[a-z_]*minor|ratetobase|payableid|valueceiling|quote|supplierinvoicenumber|invoicenumber|costsnapshot|purchaseprice|secretprice)$/i;
 
 const SENSITIVE_TEXT_PATTERN =
   /(?:postgres(?:ql)?:\/\/\S+|\b(?:bearer|basic)\s+[a-z0-9._~+/-]+=*|\b(?:api_?key|access_?token|refresh_?token|auth_?token|id_?token|secret|password|passwd|private_?key|access_?key|client_?secret|session_?(?:id|token)|aqlan_session|cookie|set-cookie|credential|authorization|database_?url|connection_?string|dsn)\b(?:\s*[:=]\s*\S+|[^\n,;)"']*)|password\s+authentication\s+failed[^\n,;)"]*|(?:permission\s+denied|violates\s+(?:unique|foreign\s+key|check)\s+constraint|relation\s+"[^"]+"\s+does\s+not\s+exist)[^\n,;)"']*)/gi;
@@ -20,6 +20,8 @@ const ALLOWLISTED_DOMAIN_ERROR_MESSAGES: Record<string, string> = {
   schema_not_ready: "دورة المشتريات بانتظار اعتماد ترحيل المخطط. لم تُسجّل العملية.",
   actor_forbidden: "لا تملك صلاحية تنفيذ هذه العملية.",
   operation_forbidden: "تتطلب هذه العملية صلاحية الإدارة.",
+  replenishment_self_approval_forbidden: "يتطلب طلب التزويد الطارئ أو المتجاوز للهدف اعتماد شخص آخر مخوّل.",
+  variance_independence_forbidden: "يتطلب سبب فرق العهدة مراجعة مستقلة عن مسجّل المصدر والمحقق.",
   custody_forbidden: "العهدة المحددة لا تخص هذا الطبيب أو غير مصرح بها.",
   custody_owner_forbidden: "لا تملك صلاحية التصرف في عهدة طبيب آخر.",
   custody_read_forbidden: "لا تملك صلاحية الاطلاع على كشوف عهد المواد للأطباء.",
@@ -61,6 +63,9 @@ const ALLOWLISTED_DOMAIN_ERROR_MESSAGES: Record<string, string> = {
   quarantine_release_expired: "لا يمكن الإفراج عن دفعة منتهية الصلاحية أو دون الحد الأدنى للصلاحية.",
   expired_receipt: "الدفعة المستلمة أو المفرج عنها منتهية الصلاحية أو دون الحد الأدنى للصلاحية.",
   damaged_stock: "لا يمكن قبول أو الإفراج عن مواد تالفة إلى المخزون الصالح.",
+  replacement_source_invalid: "اختر جزءًا مرفوضًا أو معادًا من نفس بند الأمر.",
+  replacement_overallocated: "الكمية أكبر من المتبقي في قرار الاستبدال أو التوريد المرفوض.",
+  replacement_required: "هذه الكمية محجوزة لبديل معتمد. اختر قرار الاستبدال.",
   missing_lot: "يتطلب هذا الصنف إدخال رقم دفعة المورد (LOT).",
   missing_expiry: "يتطلب هذا الصنف إدخال تاريخ صلاحية معلوم.",
   invalid_resolution_date: "تاريخ قرار معالجة الحجر غير صالح أو في المستقبل.",
@@ -195,12 +200,13 @@ export function safeInventoryErrorMessage(
 }
 
 /** Operational response is an allowlist: added financial properties stay private. */
-export function inventoryMovementForRead(movement: InventoryMovement, pricesAllowed: boolean) {
-  if (pricesAllowed) return movement;
+export function inventoryMovementForRead(movement: InventoryMovement, pricesAllowed: boolean, fullLedger = pricesAllowed) {
+  if (pricesAllowed && fullLedger) return movement;
   return {
     id: movement.id, itemId: movement.itemId, kind: movement.kind, qty: movement.qty,
     expiryDate: movement.expiryDate, reason: movement.reason, visitId: movement.visitId,
     createdBy: movement.createdBy, createdAt: movement.createdAt, isReturn: movement.isReturn,
+    ...(pricesAllowed ? { unitCostMinor: movement.unitCostMinor } : {}),
   };
 }
 

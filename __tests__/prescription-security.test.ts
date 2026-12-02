@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
   voidPrescription: vi.fn(),
   getSettingsSafe: vi.fn(),
   recordPrint: vi.fn(),
+  recordPrescriptionPrint: vi.fn(),
   recordAudit: vi.fn(),
 }));
 
@@ -37,6 +38,10 @@ vi.mock("@/lib/db", async (importOriginal) => {
   };
 });
 
+vi.mock("@/lib/prescription-print-log", async importOriginal => ({
+  ...await importOriginal<typeof import("../lib/prescription-print-log")>(), recordPrescriptionPrint: mocks.recordPrescriptionPrint,
+}));
+import { PrescriptionPrintDenied } from "../lib/prescription-print-log";
 import PrescriptionPrintPage from "../app/print/prescription/[id]/page";
 import { POST as createPrescription } from "../app/api/prescriptions/route";
 import { POST as voidPrescription } from "../app/api/prescriptions/[id]/void/route";
@@ -827,34 +832,38 @@ describe("saved prescription print logging preserves patient scope", () => {
     body: JSON.stringify({ docType: "prescription", docId }),
   });
 
-  it("does not record or audit a colleague's out-of-scope saved document", async () => {
-    mocks.getPrescription.mockResolvedValue({ ...STORED_RX, patientId: 77 });
-    mocks.canAccessPatient.mockResolvedValue(false);
+  it("returns the transactional writer's uniform missing-or-out-of-scope refusal", async () => {
+    mocks.recordPrescriptionPrint.mockRejectedValue(new PrescriptionPrintDenied(404));
     expect((await registerPrint(request(311))).status).toBe(404);
-    expect(mocks.canAccessPatient).toHaveBeenCalledWith(DOCTOR_SESSION, 77);
-    expect(mocks.recordPrint).not.toHaveBeenCalled();
+    expect(mocks.recordPrescriptionPrint).toHaveBeenCalledWith(311, DOCTOR_SESSION);
     expect(mocks.recordAudit).not.toHaveBeenCalled();
   });
-
-  it("does not log a missing or malformed saved document", async () => {
-    expect((await registerPrint(request(311))).status).toBe(404);
+  it("rejects malformed saved IDs before the writer", async () => {
     expect((await registerPrint(request("malformed"))).status).toBe(400);
-    expect(mocks.recordPrint).not.toHaveBeenCalled();
+    expect(mocks.recordPrescriptionPrint).not.toHaveBeenCalled();
   });
-
-  it("logs a saved in-scope prescription without any prescription mutation", async () => {
-    mocks.getPrescription.mockResolvedValue(STORED_RX);
-    mocks.recordPrint.mockResolvedValue(1);
+  it("reports a reprint without issuing or voiding a prescription", async () => {
+    mocks.recordPrescriptionPrint.mockResolvedValue(1);
     const response = await registerPrint(request(311));
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ reprint: true, previous: 1 });
-    expect(mocks.canAccessPatient).toHaveBeenCalledWith(DOCTOR_SESSION, STORED_RX.patientId);
-    expect(mocks.recordPrint).toHaveBeenCalledWith({ docType: "prescription", docId: "311", printedBy: DOCTOR_SESSION.username });
-    expect(mocks.recordAudit).toHaveBeenCalledWith(expect.objectContaining({ action: "document.reprint", entity: "prescription" }));
+    expect(mocks.recordPrescriptionPrint).toHaveBeenCalledWith(311, DOCTOR_SESSION);
     expect(mocks.savePrescription).not.toHaveBeenCalled();
     expect(mocks.voidPrescription).not.toHaveBeenCalled();
   });
-
+  it("preserves history access while the independent print grant is withdrawn", async () => {
+    mocks.requireSession.mockResolvedValue({ ...DOCTOR_SESSION, staffAccessOverrides: {
+      "clinical.prescriptions.view": true, "clinical.prescriptions.print": false,
+    } });
+    await expect(PrescriptionPrintPage(pageProps({ rx: "311" }))).rejects.toThrow();
+    expect((await registerPrint(request(311))).status).toBe(403);
+    expect(mocks.getPrescription).not.toHaveBeenCalled();
+    expect(mocks.recordPrescriptionPrint).not.toHaveBeenCalled();
+  });
+  it("fails closed before opening the native print dialog when logging is unavailable", async () => {
+    mocks.recordPrescriptionPrint.mockRejectedValue(new Error("Synthetic unavailable print store"));
+    expect((await registerPrint(request(311))).status).toBe(503);
+  });
   it("retains reception denial for saved logs and does not reach the stored row", async () => {
     mocks.requireSession.mockResolvedValue({ userId: 3, username: "synthetic-reception", role: "reception" });
     expect((await registerPrint(request(311))).status).toBe(403);

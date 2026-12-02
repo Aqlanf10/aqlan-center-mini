@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { chromium, type Browser, type Locator, type Page, type Request, type Response, type Route } from "playwright";
 import { Client } from "pg";
-import { authedMutation, baseUrl, harness } from "./_server";
+import { authedGet, authedMutation, baseUrl, harness } from "./_server";
 import { invoiceViewportProof, revealInvoiceControlByWheel, settleBrowser } from "./_invoice-browser-geometry";
 
 /** Real form and shared chart; transport failures/delays are controlled at the browser boundary.
@@ -123,8 +123,11 @@ async function chooseNativeTemplate(page: Page) {
   await nativeSelect(page, template, "endo");
   await nativeSelect(page, page.getByLabel("خدمة علاج الجذور", { exact: true }), String(rootCanal));
   await nativeSelect(page, page.getByLabel("طبيب بنود القالب", { exact: true }), String(doctorPartyId));
+  const chart = page.waitForResponse(response => /^\/api\/patients\/\d+\/chart$/.test(new URL(response.url()).pathname) && response.request().method() === "GET");
   await nativeClick(page, page.getByTestId("invoice-template-teeth"));
-  await page.locator('[data-testid="tooth-dialog"][data-chart-state="ready"]').waitFor();
+  expect((await chart).status()).toBe(403);
+  await page.locator('[data-testid="tooth-dialog"][data-chart-state="unavailable"]').waitFor();
+  expect(await page.getByTestId("odontogram-tooth-18").getAttribute("data-chart-known")).toBe("false");
   const navigation = page.getByTestId("tooth-chart-navigation");
   expect(await navigation.innerText()).toContain("اسحب المخطط أفقيًا");
   await visibleModalClick(page, page.getByTestId("odontogram-tooth-18"));
@@ -464,6 +467,27 @@ async function waitForState(target: Locator, attribute: string, expected: string
 }
 
 describe("invoice form preview safety and shared chart interruption journeys", () => {
+  it("exposes the recorded tooth condition to the treating clinician while reception can select the tooth for billing", async () => {
+    const { page, context, patientId } = await openInvoice();
+    try {
+      const path = `/api/patients/${patientId}/chart`;
+      const note = "Synthetic private tooth condition";
+      const recorded = await authedMutation(path, h.sessions.doctorA, "POST",
+        JSON.stringify({ toothCode: 26, condition: "caries", stage: "existing", note }));
+      expect(recorded.status).toBe(201);
+      const clinician = await authedGet(path, h.sessions.doctorA);
+      expect(clinician.status).toBe(200);
+      expect((await clinician.json()).records).toEqual(expect.arrayContaining([expect.objectContaining({ toothCode: 26, condition: "caries", note })]));
+      const denied = await authedGet(path, h.sessions.reception);
+      expect(denied.status).toBe(403);
+      expect(Object.keys(await denied.json())).toEqual(["message"]);
+      await selectFilling(page, 0, 26);
+      await ready(page);
+      expect(await page.getByTestId("invoice-row-0").getAttribute("data-tooth")).toBe("26");
+      expect(await save(page).isEnabled()).toBe(true);
+      expect(await page.getByText(note, { exact: false }).count()).toBe(0);
+    } finally { await context.close(); }
+  });
   it("requires a fresh preview generation when A returns after B, without reviving the earlier ready A", async () => {
     const { page, context, patientId } = await openInvoice();
     const held: Route[] = [];

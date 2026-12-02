@@ -1,6 +1,6 @@
 import { build } from "esbuild";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { isBuiltin } from "node:module";
@@ -10,6 +10,16 @@ import { preflightThirdPartyNotices } from "./preflight-licenses";
 import { preflightSourceDigests, PREFLIGHT_SOURCE_FILES } from "../lib/preflight-provenance";
 
 const projectRoot = fileURLToPath(new URL("../", import.meta.url));
+
+const reviewedSources = new Set<string>(PREFLIGHT_SOURCE_FILES);
+export function classifyPreflightInput(name: string, project: string, installedPackages: string) {
+  if (name === "preflight-internal:native-disabled" || name === "<define:__PREFLIGHT_SOURCE_DIGESTS__>") return "internal";
+  const physical = path.resolve(project, name);
+  const packagePath = path.relative(installedPackages, physical);
+  if (packagePath && packagePath !== ".." && !packagePath.startsWith(".." + path.sep) && !path.isAbsolute(packagePath)) return "package";
+  const sourcePath = path.relative(project, physical).split(path.sep).join("/");
+  return reviewedSources.has(sourcePath) ? "source" : "unreviewed";
+}
 
 /** Build-only: does not import the application DB, run SQL, or read .env files. */
 export async function buildPreflightArtifact(outputRoot = path.join(projectRoot, ".preflight")) {
@@ -41,13 +51,14 @@ export async function buildPreflightArtifact(outputRoot = path.join(projectRoot,
       banner: { js: "import { createRequire as preflightCreateRequire } from 'node:module'; const require = preflightCreateRequire(import.meta.url);" },
       metafile: true, sourcemap: false, logLevel: "silent",
     });
-    const allowedSources = new Set<string>(PREFLIGHT_SOURCE_FILES);
-    if (Object.keys(result.metafile!.inputs).some((name) => {
-      const relative = path.relative(projectRoot, path.resolve(projectRoot, name)).replace(/\\/g, "/");
-      return name !== "preflight-internal:native-disabled" && name !== "<define:__PREFLIGHT_SOURCE_DIGESTS__>"
-        && !relative.startsWith("node_modules/") && !allowedSources.has(relative);
-    })) {
-      throw new Error("Preflight artifact imported an unreviewed application module.");
+    // esbuild's default resolver reports physical paths. A shared, linked
+    // node_modules directory is valid; a sibling package tree is not ours.
+    const installedPackages = await realpath(path.join(projectRoot, "node_modules"));
+    const packageInputs: string[] = [];
+    for (const input of Object.keys(result.metafile!.inputs)) {
+      const kind = classifyPreflightInput(input, projectRoot, installedPackages);
+      if (kind === "unreviewed") throw new Error("Preflight artifact imported an unreviewed application module.");
+      if (kind === "package") packageInputs.push(input);
     }
     const imports = Object.values(result.metafile!.outputs).flatMap((output) => output.imports);
     if (imports.some((entry) => entry.external && !isBuiltin(entry.path))) {
@@ -55,7 +66,7 @@ export async function buildPreflightArtifact(outputRoot = path.join(projectRoot,
     }
     for (const file of files) await writeFile(path.join(stage, "migrations", file.filename), file.sql, "utf8");
     const bundle = await readFile(path.join(stage, "runner/run.mjs"));
-    const notices = await preflightThirdPartyNotices(projectRoot, Object.keys(result.metafile!.inputs));
+    const notices = await preflightThirdPartyNotices(projectRoot, packageInputs);
     await writeFile(path.join(stage, "THIRD_PARTY_NOTICES.txt"), notices.text);
     const manifest: PreflightArtifactManifest = {
       format: "aqlan-read-only-preflight-artifact", formatVersion: 2, nodeMajor: 22,

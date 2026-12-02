@@ -2,6 +2,7 @@
 import "./load-env.mjs";
 import { readFileSync } from "node:fs";
 import { Client } from "pg";
+import { acquireRestoreLifecycleLock, requireLegacyTarget } from "../lib/staff-lifecycle-target.mjs";
 import { prepareBackupSql } from "../lib/restore/sql.mjs";
 import { assertSafeLegacyRestoreTarget } from "./security/synthetic-restore-target-guard.mjs";
 
@@ -50,6 +51,8 @@ try {
 const client = new Client({ connectionString: validatedTarget.connectionString, ssl: false });
 try {
   await client.connect();
+  await acquireRestoreLifecycleLock(client);
+  await requireLegacyTarget(client);
   // Match the backup writer's quote escaping even on a differently configured server.
   await client.query("SET standard_conforming_strings = on");
   await client.query(sql);

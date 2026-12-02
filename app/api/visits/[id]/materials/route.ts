@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { visitMaterialMovements, visitPatientOf } from "@/lib/db";
+import { getPool, visitMaterialMovements, visitPatientOf } from "@/lib/db";
 import { canAccessPatient } from "@/lib/patient-access";
 import { requireSession } from "@/lib/session";
 
@@ -26,7 +26,9 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
     if (visit.patientId !== null && !(await canAccessPatient(session, visit.patientId))) {
       return NextResponse.json({ message: "غير مصرّح لك بالاطلاع على مواد هذه الزيارة." }, { status: 403 });
     }
-    return NextResponse.json({ patientId: visit.patientId, lines: await visitMaterialMovements(visitId) });
+    const { inventoryIntegrationEnabled } = await import("@/lib/inventory-domain/rollout-flag");
+    const services=inventoryIntegrationEnabled() ? await (await import("@/lib/inventory-domain/stock-issue")).visitStockServices(getPool(),visitId) : undefined;
+    return NextResponse.json({ patientId: visit.patientId, lines: await visitMaterialMovements(visitId), services });
   } catch {
     return NextResponse.json({ message: "تعذّر تحميل مواد الزيارة." }, { status: 500 });
   }

@@ -9,11 +9,11 @@ import type { EndoTreatmentView, EndoVisitView } from "../lib/endodontics-db";
 const mocks = vi.hoisted(() => ({ session: vi.fn(), access: vi.fn(), patient: vi.fn(), chart: vi.fn(),
   ledger: vi.fn(), planCurrencies: vi.fn(), settings: vi.fn(), endo: vi.fn() }));
 vi.mock("@/lib/session", () => ({ requireSession: mocks.session }));
-vi.mock("@/lib/patient-access", () => ({ canAccessPatient: mocks.access }));
+vi.mock("@/lib/patient-access", () => ({ canAccessPatient: mocks.access, canViewPatientMoney: (session:unknown,id:number)=>mocks.access(session,id,"canViewPatientPayments") }));
 vi.mock("@/lib/db", async (importOriginal) => ({ ...await importOriginal<typeof import("../lib/db")>(),
   getPatientFile: mocks.patient, patientChart: mocks.chart, patientLedger: mocks.ledger,
   patientPlanCurrencies: mocks.planCurrencies, getSettingsSafe: mocks.settings }));
-vi.mock("@/lib/endodontics-db", () => ({ listPatientEndo: mocks.endo }));
+vi.mock("@/lib/staff-endo-authority", () => ({ readStaffEndo: (_session:unknown,id:number)=>mocks.endo(id) }));
 vi.mock("@/components/PrintHeader", () => ({ PrintHeader: ({ title }: { title: string }) => createElement("h1", null, title) }));
 vi.mock("@/components/PrintButton", () => ({ PrintButton: () => null }));
 import DossierPage from "../app/print/dossier/[id]/page";

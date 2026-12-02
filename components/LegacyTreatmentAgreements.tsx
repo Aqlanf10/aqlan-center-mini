@@ -5,6 +5,7 @@ import { formatMoney } from "@/lib/money";
 import { friendlyDateLong } from "@/lib/reminders";
 import { LEGACY_CASE_LABEL, LEGACY_TREATMENT_MESSAGE } from "@/lib/legacy-treatment";
 import { parseLegacyVoidPreview, type LegacyVoidMode, type LegacyVoidPreview } from "@/lib/legacy-treatment-void";
+import { staffActionVisible } from "@/lib/staff-access-types";
 import { useSession } from "./SessionProvider";
 import { legacyCoverageLabel, readLegacyAgreements, type LegacyAgreementView as Agreement } from "./legacy-treatment-view";
 
@@ -29,12 +30,12 @@ type VoidPreviewState = { status: "idle" | "loading" | "unavailable" } | { statu
 
 export function LegacyTreatmentAgreements(props: Props) {
   const session = useSession();
-  const owner = JSON.stringify([props.patientId, session?.username, session?.role, session?.permissions ?? null, props.refreshKey ?? 0]);
+  const owner = JSON.stringify([props.patientId, session?.username, session?.role, session?.permissions ?? null, session?.staffAccessOverrides ?? null, props.refreshKey ?? 0]);
   if (!session) return null;
-  return <LegacyTreatmentAgreementsContent key={owner} {...props} />;
+  return <LegacyTreatmentAgreementsContent key={owner} {...props} canUseException={staffActionVisible(session, "finance.opening-balances.manage", session.role === "admin")} />;
 }
 
-function LegacyTreatmentAgreementsContent({ patientId, refreshKey, onChanged }: Props) {
+function LegacyTreatmentAgreementsContent({ patientId, refreshKey, onChanged, canUseException }: Props & { canUseException: boolean }) {
   const [read, setRead] = useState<ReadState>({ status: "loading" });
   const [voiding, setVoiding] = useState<number | null>(null);
   const [reason, setReason] = useState("");
@@ -256,11 +257,11 @@ function LegacyTreatmentAgreementsContent({ patientId, refreshKey, onChanged }: 
                           onChange={() => void loadVoidPreview(agreement.id, "ordinary")} />
                         إبطال عادي: يُرفض عند وجود أي تحصيل صافٍ على الرصيد السابق بهذه العملة
                       </label>
-                      <label className="flex items-center gap-2">
+                      {canUseException ? <label className="flex items-center gap-2">
                         <input type="radio" name={`legacy-void-mode-${agreement.id}`} checked={mode === "manager_authorized"}
                           onChange={() => void loadVoidPreview(agreement.id, "manager_authorized")} />
                         إبطال إداري صريح بعد مراجعة الأثر المالي
-                      </label>
+                      </label> : null}
                     </fieldset>
                     {preview.status === "ready" ? (
                       <div data-testid="legacy-void-impact-preview" className="w-full rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs">

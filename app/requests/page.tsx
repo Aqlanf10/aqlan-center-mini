@@ -1,4 +1,5 @@
 "use client";
+import { useNearbyBooking } from "@/components/useNearbyBooking";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useClinicName, useSetting } from "@/components/SettingsProvider";
@@ -37,6 +38,7 @@ function todayLocal(): string {
 export default function RequestsPage() {
   const CLINIC_NAME = useClinicName();
   const clinicPhone = useSetting("clinic.phone");
+  const [access, setAccess] = useState({ view: false, confirm: false, reject: false });
   const [requests, setRequests] = useState<BookingRequest[]>([]);
   const [now, setNow] = useState(() => new Date());
   const [loading, setLoading] = useState(true);
@@ -46,25 +48,39 @@ export default function RequestsPage() {
   const [date, setDate] = useState(todayLocal());
   const [time, setTime] = useState("10:00");
   const [duration, setDuration] = useState(30);
+  const { bookingFetch, nearbyBookingDialog } = useNearbyBooking(JSON.stringify([openId, date, time, duration]));
   const [confirmed, setConfirmed] = useState<{ id: number; link: string | null } | null>(null);
   const inFlight = useRef(false);
+  const listing = useRef<AbortController | null>(null);
 
   const load = useCallback(async (showSpinner = false, keepError = false) => {
+    listing.current?.abort();
+    const controller = new AbortController();
+    listing.current = controller;
     if (showSpinner) setLoading(true);
     try {
-      const response = await fetch("/api/booking-requests?status=new", { cache: "no-store" });
+      const response = await fetch("/api/booking-requests?status=new&view=workspace", { cache: "no-store", signal: controller.signal });
       const payload = await response.json();
-      if (!response.ok) throw new Error(payload?.message ?? "تعذّر التحميل.");
-      setRequests(payload as BookingRequest[]);
+      if (controller.signal.aborted) return;
+      if (!response.ok || !Array.isArray(payload?.requests) || payload?.access?.view !== true) {
+        setRequests([]);
+        setOpenId(null);
+        setConfirmed(null);
+        setAccess({ view: false, confirm: false, reject: false });
+        throw new Error(payload?.message ?? "تعذّر التحميل.");
+      }
+      setAccess({ view: true, confirm: payload.access.confirm === true, reject: payload.access.reject === true });
+      if (!payload.access.confirm) setOpenId(null);
+      setRequests(payload.requests);
       if (!keepError) setError(null);
     } catch (loadError) {
-      setError(loadError instanceof Error ? loadError.message : "تعذّر التحميل.");
+      if (!controller.signal.aborted) setError(loadError instanceof Error ? loadError.message : "تعذّر التحميل.");
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) setLoading(false);
     }
   }, []);
 
-  useEffect(() => { void load(true); }, [load]);
+  useEffect(() => { void load(true); return () => listing.current?.abort(); }, [load]);
   useEffect(() => {
     const tick = setInterval(() => setNow(new Date()), 30_000);
     const poll = setInterval(() => { void load(false); }, REFRESH_MS);
@@ -81,11 +97,11 @@ export default function RequestsPage() {
   }, []);
 
   const confirm = useCallback(async (request: BookingRequest) => {
-    if (inFlight.current) return;
+    if (inFlight.current || !access.confirm) return;
     inFlight.current = true;
     setBusy(true);
     try {
-      const response = await fetch(`/api/booking-requests/${request.id}`, {
+      const response = await bookingFetch(`/api/booking-requests/${request.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "confirm", date, time, durationMinutes: duration }),
@@ -95,6 +111,7 @@ export default function RequestsPage() {
         // اقتراح وقت بديل بدل رفض مجرّد: الاستقبال تقول للمريض وقتًا في نفس المكالمة.
         setError([payload?.message, payload?.suggestionMessage].filter(Boolean).join(" ") || "تعذّر التأكيد.");
         if (typeof payload?.suggestion === "string") setTime(payload.suggestion);
+        if (response.status === 401 || response.status === 403) await load(false, true);
         return;
       }
       const number = toWhatsAppNumber(request.phone);
@@ -117,10 +134,10 @@ export default function RequestsPage() {
       inFlight.current = false;
       setBusy(false);
     }
-  }, [date, time, duration, load, CLINIC_NAME, clinicPhone]);
+  }, [date, time, duration, load, CLINIC_NAME, clinicPhone, access.confirm, bookingFetch]);
 
   const reject = useCallback(async (id: number) => {
-    if (inFlight.current) return;
+    if (inFlight.current || !access.reject) return;
     inFlight.current = true;
     setBusy(true);
     try {
@@ -139,12 +156,13 @@ export default function RequestsPage() {
       inFlight.current = false;
       setBusy(false);
     }
-  }, [load]);
+  }, [load, access.reject]);
 
   const oldest = useMemo(() => (requests[0] ? minutesSince(requests[0].createdAt, now) : 0), [requests, now]);
 
   return (
     <main className="mx-auto max-w-3xl p-4 pb-24">
+      {nearbyBookingDialog}
       <PageHeader
         title="طلبات المرضى"
         subtitle="وصلت من صفحة الحجز، الأقدم أولًا"
@@ -205,24 +223,24 @@ export default function RequestsPage() {
                   ) : null}
                 </div>
                 <div className="flex shrink-0 gap-1.5">
-                  <button
+                  {access.confirm && <button
                     onClick={() => openConfirm(request)}
                     disabled={busy}
                     className="rounded-xl bg-navy-800 px-4 py-2 text-xs font-bold text-white disabled:opacity-30"
                   >
                     حدّد موعدًا
-                  </button>
-                  <button
+                  </button>}
+                  {access.reject && <button
                     onClick={() => reject(request.id)}
                     disabled={busy}
                     className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-slate-600 disabled:opacity-30"
                   >
                     إغلاق
-                  </button>
+                  </button>}
                 </div>
               </div>
 
-              {openId === request.id ? (
+              {access.confirm && openId === request.id ? (
                 <div className="mt-3 rounded-xl border border-slate-200 bg-slate-50 p-3">
                   <div className="flex flex-wrap gap-2">
                     <label className="flex-1">

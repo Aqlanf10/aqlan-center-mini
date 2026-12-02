@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { updateFamilyDetails } from "@/lib/db";
 import { idOf, json, readBody } from "@/lib/case-route";
 import { buildFamilyView } from "@/lib/family-view";
-import { familyFailure, familyResponse, familyWriter } from "@/lib/family-route";
+import { familyFailure, familyResponse, familyWriter, familyMutationActor, familyWriteError } from "@/lib/family-route";
 import { parseFamilyName, parseFamilyNote } from "@/lib/patient-families";
 import { requireSession } from "@/lib/session";
 
@@ -20,8 +20,8 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
       return result.reason === "not_found" ? json("لا توجد عائلة بهذا الرقم.", 404) : json("غير مصرّح لك بهذه العائلة.", 403);
     }
     return NextResponse.json(result.view);
-  } catch {
-    return json("تعذّر تحميل العائلة.", 500);
+  } catch (error) {
+    return familyWriteError(error, "تعذّر تحميل العائلة.");
   }
 }
 
@@ -46,10 +46,10 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
   }
   if (update.name === undefined && update.note === undefined) return json("لا تعديل في الطلب.", 400);
   try {
-    const result = await updateFamilyDetails({ familyId, ...update }, { actor: guard.session.username, actorRole: guard.session.role });
+    const result = await updateFamilyDetails({ familyId, ...update }, familyMutationActor(guard.session));
     if (!result.ok) return familyFailure(result.reason);
     return familyResponse(guard.session, result.family);
-  } catch {
-    return json("تعذّر حفظ العائلة. أعد المحاولة.", 500);
+  } catch (error) {
+    return familyWriteError(error, "تعذّر حفظ العائلة. أعد المحاولة.");
   }
 }

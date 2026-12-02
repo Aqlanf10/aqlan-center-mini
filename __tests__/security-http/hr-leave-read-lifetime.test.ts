@@ -4,7 +4,7 @@ import { chromium, type Browser, type Page, type Route } from "playwright";
 
 let browser: Browser, script: string;
 beforeAll(async () => {
-  const built = await build({ stdin: { contents: `import React from 'react';import {createRoot} from 'react-dom/client';import {flushSync} from 'react-dom';import {HrLeavesPanel} from './components/hr/LeavesPanel';import {HrAttendancePanel} from './components/hr/AttendancePanel';const root=createRoot(document.getElementById('root'));window.mount=(owner='owner-a',view='leaves')=>{window.syntheticSession={username:owner,role:'admin'};flushSync(()=>root.render(React.createElement(view==='leaves'?HrLeavesPanel:HrAttendancePanel,{isAdmin:true})));};`, resolveDir: process.cwd(), sourcefile: "hr-read-fixture.jsx", loader: "jsx" }, bundle: true, write: false, jsx: "automatic", platform: "browser", format: "iife", define: { "process.env.NODE_ENV": '"development"' }, logLevel: "silent", plugins: [{ name: "signed-session-fixture", setup(builder) {
+  const built = await build({ stdin: { contents: `import React from 'react';import {createRoot} from 'react-dom/client';import {flushSync} from 'react-dom';import {HrLeavesPanel} from './components/hr/LeavesPanel';import {HrAttendancePanel} from './components/hr/AttendancePanel';const root=createRoot(document.getElementById('root'));window.mount=(owner='owner-a',view='leaves',overrides={})=>{window.syntheticSession={username:owner,role:'admin',staffAccessOverrides:overrides};flushSync(()=>root.render(React.createElement(view==='leaves'?HrLeavesPanel:HrAttendancePanel,{isAdmin:true})));};`, resolveDir: process.cwd(), sourcefile: "hr-read-fixture.jsx", loader: "jsx" }, bundle: true, write: false, jsx: "automatic", platform: "browser", format: "iife", define: { "process.env.NODE_ENV": '"development"' }, logLevel: "silent", plugins: [{ name: "signed-session-fixture", setup(builder) {
     builder.onResolve({ filter: /(?:^|\/)SessionProvider$/ }, () => ({ path: "session", namespace: "hr-read-fixture" }));
     builder.onLoad({ filter: /.*/, namespace: "hr-read-fixture" }, () => ({ contents: "export const useSession=()=>window.syntheticSession;", loader: "js" }));
   } }] });
@@ -34,9 +34,27 @@ async function fixture(width = 390) {
   await page.goto("http://127.0.0.1:47896"); await page.addScriptTag({ content: script });
   return { page, context, writes, reads, balances, outside, delayReads: () => { delayReads = true; }, delayBalances: () => { delayBalances = true; } };
 }
-async function mount(page: Page, owner = "owner-a", view = "leaves") {
-  await page.evaluate(({ owner, view }) => (window as unknown as { mount(owner: string, view: string): void }).mount(owner, view), { owner, view });
+async function mount(page: Page, owner = "owner-a", view = "leaves", overrides: Record<string, boolean> = {}) {
+  await page.evaluate(({ owner, view, overrides }) => (
+    window as unknown as { mount(owner: string, view: string, overrides: Record<string, boolean>): void }
+  ).mount(owner, view, overrides), { owner, view, overrides });
 }
+it("withdraws the leave decision controls independently of leave requests and balance edits", async () => {
+  const f = await fixture();
+  try {
+    await mount(f.page);
+    const approve = f.page.getByRole("button", { name: "قبول", exact: true });
+    await approve.waitFor();
+    await mount(f.page, "owner-a", "leaves", { "hr.leaves.approve": false });
+    await approve.waitFor({ state: "hidden" });
+    expect(await f.page.getByRole("button", { name: "رفض", exact: true }).count()).toBe(0);
+    expect(await f.page.getByRole("button", { name: "تعديل رصيد", exact: true }).isVisible()).toBe(true);
+    expect(await f.page.getByRole("button", { name: /تقديم طلب إجازة/ }).isVisible()).toBe(true);
+    expect(f.writes).toEqual([]);
+    await mount(f.page, "owner-a", "leaves", { "hr.leaves.approve": true });
+    await approve.waitFor();
+  } finally { await f.context.close(); }
+});
 it.each(["1e2", "2.5", "0", "366", "0.01", "365.99"])("preserves valid numeric leave allocation %s through native browser submission", async value => {
   const f = await fixture();
   try {

@@ -24,6 +24,9 @@ import { canAccessPatient } from "@/lib/patient-access";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
 import { JSON_BODY_LIMIT_BYTES, MESSAGES_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 
+import { messageRights } from "@/lib/staff-access-operations";
+import { MessageActionDenied, messageRefusal, runMessageCommand } from "@/lib/staff-message-command";
+
 export const dynamic = "force-dynamic";
 
 const denied = () =>
@@ -39,23 +42,30 @@ const denied = () =>
 export async function GET(request: Request) {
   const session = await requireSession();
   if (!session) return denied();
+  const rights = messageRights(session);
+  if (!rights.view) return messageRefusal();
   const url = new URL(request.url);
 
   try {
-    if (url.searchParams.get("conversations") === "1") {
-      const [list, unread, urgent] = await Promise.all([
-        staffConversationList(session.userId),
-        unreadMessageCount(session.userId),
-        urgentUnreadMessageCount(session.userId),
-      ]);
-      return NextResponse.json({ ...list, unread, urgent, meUserId: session.userId });
+    const directory = url.searchParams.get("conversations") === "1";
+    if (directory || (session.role === "doctor" && url.searchParams.get("unread") === "1")) {
+      const list = await staffConversationList(session.userId, !rights.clinical);
+      if (session.role === "doctor") {
+        const patients = [];
+        for (const thread of list.patients) {
+          if (await canAccessPatient(session, thread.patientId)) patients.push(thread);
+        }
+        const unread = patients.reduce((n,row)=>n+row.unread,0) + list.staff.reduce((n,row)=>n+row.unread,0) + list.broadcast.unread;
+        const urgent = patients.reduce((n,row)=>n+row.urgentUnread,0);
+        return NextResponse.json(directory ? { ...list, patients, unread, urgent, meUserId: session.userId } : {unread,urgent});
+      }
+      const [unread, urgent] = await Promise.all([unreadMessageCount(session.userId, !rights.clinical),
+        rights.clinical ? urgentUnreadMessageCount(session.userId) : 0]);
+      return NextResponse.json({ ...list, broadcast: rights.clinical ? list.broadcast : null, unread, urgent, meUserId: session.userId });
     }
-
     if (url.searchParams.get("unread") === "1") {
-      const [unread, urgent] = await Promise.all([
-        unreadMessageCount(session.userId),
-        urgentUnreadMessageCount(session.userId),
-      ]);
+      const [unread, urgent] = await Promise.all([unreadMessageCount(session.userId, !rights.clinical),
+        rights.clinical ? urgentUnreadMessageCount(session.userId) : 0]);
       return NextResponse.json({ unread, urgent });
     }
 
@@ -63,6 +73,7 @@ export async function GET(request: Request) {
     const withPatient = Number(url.searchParams.get("withPatient"));
 
     if (url.searchParams.get("broadcast") === "1") {
+      if (!rights.clinical) return messageRefusal();
       const messages = await broadcastMessages();
       await markConversationRead(session.userId, { broadcast: true });
       return NextResponse.json({ messages });
@@ -75,7 +86,7 @@ export async function GET(request: Request) {
     }
 
     if (Number.isInteger(withPatient) && withPatient > 0) {
-      if (!(await canAccessPatient(session, withPatient))) {
+      if (!rights.clinical || !(await canAccessPatient(session, withPatient))) {
         return NextResponse.json({ message: "غير مصرّح لك بالاطلاع على محادثات هذا المريض." }, { status: 403 });
       }
       const messages = await patientThreadMessages(withPatient);
@@ -100,6 +111,8 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   const session = await requireSession();
   if (!session) return denied();
+  const rights = messageRights(session);
+  if (!rights.send) return messageRefusal();
 
   let body: unknown;
   try { body = await readJsonBody(request, MESSAGES_BODY_LIMIT_BYTES); } catch (error) {
@@ -120,6 +133,7 @@ export async function POST(request: Request) {
   }
   const message = verdict.value;
 
+  if (target.type !== "user" && !rights.clinical) return messageRefusal();
   if (target.type === "user") {
     const recipient = await getStaffUserById(target.id!);
     if (!recipient || !recipient.isActive) {
@@ -141,7 +155,12 @@ export async function POST(request: Request) {
   }
 
   try {
-    const created = await insertMessage({
+    const created = await runMessageCommand(session, "send", async client => {
+      if (target.type === "user") {
+        const recipient = await client.query("SELECT id FROM users WHERE id=$1 AND is_active FOR SHARE", [target.id]);
+        if (!recipient.rowCount) throw new MessageActionDenied();
+      }
+      return insertMessage({
       senderType: "user",
       senderUserId: session.userId,
       senderPatientId: null,
@@ -158,9 +177,11 @@ export async function POST(request: Request) {
       fileSize: message.fileSize,
       fileData: message.fileData,
       replyToId: message.replyToId,
-    });
+      }, client);
+    }, { patient: target.type === "patient" ? target.id ?? undefined : undefined, broadcast: target.type === "staff_broadcast" });
     return NextResponse.json(created, { status: 201 });
   } catch (error) {
+    if (error instanceof MessageActionDenied) return messageRefusal();
     if (error instanceof Error && error.message === "reply-out-of-thread") {
       return NextResponse.json(
         { message: "لا يُردّ إلا على رسالة من المحادثة نفسها." },
@@ -180,6 +201,8 @@ export async function POST(request: Request) {
 export async function PATCH(request: Request) {
   const session = await requireSession();
   if (!session) return denied();
+  const rights = messageRights(session);
+  if (!rights.edit) return messageRefusal();
 
   let body: unknown;
   try { body = await readJsonBody(request, MESSAGES_BODY_LIMIT_BYTES); } catch (error) {
@@ -193,7 +216,8 @@ export async function PATCH(request: Request) {
   }
 
   try {
-    const result = await editStaffMessage(verdict.value.messageId, session.userId, verdict.value.body);
+    const result = await runMessageCommand(session, "edit", (client, current) =>
+      editStaffMessage(verdict.value.messageId, current.userId, verdict.value.body, client, !messageRights(current).clinical));
     if (!result.ok) {
       return NextResponse.json(
         { message: "لا يمكن تعديل هذه الرسالة — النصية غير المحذوفة لك وحدك." },
@@ -201,7 +225,8 @@ export async function PATCH(request: Request) {
       );
     }
     return NextResponse.json(result.message);
-  } catch {
+  } catch (error) {
+    if (error instanceof MessageActionDenied) return messageRefusal();
     return NextResponse.json({ message: "تعذّر تعديل الرسالة." }, { status: 500 });
   }
 }
@@ -213,6 +238,8 @@ export async function PATCH(request: Request) {
 export async function DELETE(request: Request) {
   const session = await requireSession();
   if (!session) return denied();
+  const rights = messageRights(session);
+  if (!rights.remove) return messageRefusal();
 
   const url = new URL(request.url);
   let id = parseMessageId(url.searchParams.get("id"));
@@ -231,7 +258,8 @@ export async function DELETE(request: Request) {
   }
 
   try {
-    const result = await deleteStaffMessage(id, session.userId);
+    const result = await runMessageCommand(session, "remove", (client, current) =>
+      deleteStaffMessage(id, current.userId, client, !messageRights(current).clinical));
     if (!result.ok) {
       return NextResponse.json(
         { message: "لا يمكن حذف هذه الرسالة — رسائلك المرسلة وحدك." },
@@ -239,7 +267,8 @@ export async function DELETE(request: Request) {
       );
     }
     return NextResponse.json(result.message);
-  } catch {
+  } catch (error) {
+    if (error instanceof MessageActionDenied) return messageRefusal();
     return NextResponse.json({ message: "تعذّر حذف الرسالة." }, { status: 500 });
   }
 }

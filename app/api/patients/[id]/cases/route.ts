@@ -1,7 +1,11 @@
+import { IDEMPOTENCY_KEY_PATTERN } from "@/lib/idempotency-key";
+import { caseWriter, readStaffCases } from "@/lib/staff-case-authority";
+import { caseActionVisible,careKeys } from "@/lib/staff-care-policy";
+import { StaffAccessError } from "@/lib/staff-access-error";
 import { NextResponse } from "next/server";
-import { createClinicalCase, listCasePlanItems, listPatientCases, listPatientProblems } from "@/lib/db";
+import { createClinicalCase } from "@/lib/db";
 import { checkCaseDraft } from "@/lib/cases";
-import { canViewPlanItems, guardPatient, idOf, json, readBody } from "@/lib/case-route";
+import { guardPatient, idOf, json, readBody } from "@/lib/case-route";
 
 export const dynamic = "force-dynamic";
 
@@ -12,13 +16,9 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
   const guard = await guardPatient(patientId, false);
   if (!guard.ok) return guard.response;
   try {
-    const planVisible = await canViewPlanItems(guard.session, patientId);
-    const [cases, problems, plan] = await Promise.all([
-      listPatientCases(patientId), listPatientProblems(patientId),
-      planVisible ? listCasePlanItems(patientId) : Promise.resolve({ items: [], dependencies: [] }),
-    ]);
-    return NextResponse.json({ cases, problems, items: plan.items, dependencies: plan.dependencies, planVisible });
-  } catch {
+    return NextResponse.json(await readStaffCases(guard.session,patientId,false), {headers:{"Cache-Control":"private, no-store"}});
+  } catch (error) {
+    if (error instanceof StaffAccessError) return json(error.message,error.status);
     return json("تعذّر تحميل الحالات التخصصية.", 500);
   }
 }
@@ -31,14 +31,19 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
   if (!guard.ok) return guard.response;
   const read = await readBody(request);
   if (!read.ok) return read.response;
+  if (!caseActionVisible(guard.session,careKeys.caseCreate)) return json("لا تملك صلاحية فتح الحالة.",403);
+  const key=request.headers.get("Idempotency-Key");
+  if (key!==null && !IDEMPOTENCY_KEY_PATTERN.test(key)) return json("مفتاح الطلب غير صالح.",400);
   const draft = checkCaseDraft(read.body);
   if (!draft.ok) return json(draft.message, 400);
   try {
     const result = await createClinicalCase({
-      ...draft.value, patientId, actor: guard.session.username, actorRole: guard.session.role,
+      ...draft.value, patientId, authorize:caseWriter(guard.session,careKeys.caseCreate,draft.value.responsiblePartyId),
+      request:key ? {key,userId:guard.session.userId} : undefined, actor: guard.session.username, actorRole: guard.session.role,
     });
     if (!result.ok) {
       const messages = {
+        key_conflict: ["تغيّر طلب فتح الحالة؛ حدّث الملف وراجع الحالة.",409],
         no_patient: ["لا يوجد مريض بهذا الرقم.", 404],
         bad_responsible: ["الطبيب المسؤول يجب أن يكون طبيبًا مسجّلًا.", 400],
         bad_ortho: ["حالة التقويم لا تخص هذا المريض.", 400],
@@ -48,7 +53,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
       return json(message, status);
     }
     return NextResponse.json(result.case, { status: 201 });
-  } catch {
+  } catch (error) {
+    if (error instanceof StaffAccessError) return json(error.message,error.status);
     return json("تعذّر حفظ الحالة. أعد المحاولة.", 500);
   }
 }

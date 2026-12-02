@@ -1,3 +1,5 @@
+import { staffActionVisible } from "./staff-access-types";
+import { schedulingKeys } from "./staff-access-clinical-full";
 import { NextResponse } from "next/server";
 import type { SessionPayload } from "./auth";
 import { canAccessPatient } from "@/lib/patient-access";
@@ -30,7 +32,7 @@ export async function patientAppointmentsResponse(request: Request, session: Ses
         status: a.status, doctorId: a.doctorId, doctorName: a.doctorName, reminderSentAt: a.reminderSentAt,
         cancelReason: null, note: null,
       })) : result.appointments,
-      timeZone: CLINIC_TIME_ZONE, generatedAt: now.toISOString(), canRemind: canRemindPatientRole(session.role) };
+      timeZone: CLINIC_TIME_ZONE, generatedAt: now.toISOString(), canRemind: canRemindPatientRole(session.role) && staffActionVisible(session, schedulingKeys.reminder, true) };
     if (!readPatientAppointmentsPage(payload, patientId, query.view, query.requestCursor)) throw new Error("Invalid appointment data");
     return json(payload);
   } catch {

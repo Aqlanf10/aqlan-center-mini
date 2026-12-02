@@ -10,6 +10,7 @@ import {
 import {
   filterWorkspaceByPrivacy,
   loadOrthoWorkspaceRecord,
+  retainHiddenOrthoFields,
   orthoWorkspaceCaseBelongsToPatient,
   saveOrthoWorkspaceRecord,
 } from "@/lib/ortho-workspace-store";
@@ -215,6 +216,7 @@ export async function PUT(
     return NextResponse.json({ message: "تغيّر إصدار السجل. حدّث الصفحة قبل الحفظ.", currentRevision: current.revision },
       { status: 409, headers: NO_STORE_HEADERS });
   }
+  retainHiddenOrthoFields(incoming, current, evalRes.access);
   const timestamp = new Date().toISOString();
   const actor = session.username;
   const protectionDenied = () => orthoForbiddenResponse("التعديل المقترح يمس اعتمادًا سريريًا محميًا.");

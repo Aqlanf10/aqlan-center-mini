@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { PageHeader } from "@/components/PageHeader";
+import { labAccountingVisible } from "@/lib/staff-access-lab";
 import { useSession } from "@/components/SessionProvider";
 import { financeLinks } from "@/components/financeLinks";
 import { Icon } from "@/components/Icon";
@@ -54,7 +55,14 @@ interface SummaryData {
 
 export default function LabAccountingPage() {
   const session = useSession();
-  const readOnly = session?.role === "accountant";
+  if (!session) return null;
+  const financeAccess = session.permissions?.financeAccess;
+  if ((session.role !== "admin" && session.role !== "accountant") || (session.role === "accountant" && financeAccess?.viewSuppliers === false)
+    || !labAccountingVisible({...session, financeAccess})) return <p className="p-4">لا تملك صلاحية حسابات المختبر.</p>;
+  return <LabAccountingReport key={session.username} readOnly={session.role === "accountant"} />;
+}
+
+function LabAccountingReport({readOnly}: {readOnly: boolean}) {
   // (TD-05) الأساس دستوري من الكود.
   const baseSetting: Currency = CLINIC_BASE_CURRENCY;
   // useSetting يرجع الافتراضيات الرسمية عند غياب القيمة — فالسقوط النصي القديم
@@ -124,6 +132,7 @@ export default function LabAccountingPage() {
       }
       setDrafts(initialDrafts);
     } catch (err) {
+      setMappings([]); setSummary(null); setDrafts({}); setShowAuditModal(false); setPreviewLab(null);
       setError(err instanceof Error ? err.message : "حدث خطأ غير متوقع.");
     } finally {
       setLoading(false);

@@ -1,18 +1,18 @@
+import {staffActionVisible} from "@/lib/staff-access-types";
 import { readReceptionPatientAccount } from "@/lib/reception-patient-account";
 import { NextResponse } from "next/server";
 import {
-  findUserByUsername, getSettings, listPatientPlans, patientLedger, patientReceiptRemainders, patientReversedInstallmentRecoveries,
+  getSettings, listPatientPlans, patientLedger, patientReceiptRemainders, patientReversedInstallmentRecoveries,
 } from "@/lib/db";
 import { openingBalanceAccess } from "@/lib/opening-access";
 import { planLedgerSummary } from "@/lib/plans";
 import {
   CLINIC_BASE_CURRENCY, patientBalancesByCurrency, toCurrencyPaymentLikes,
 } from "@/lib/money";
-import { canViewMoney } from "@/lib/roles";
 import { CLINIC_TIME_ZONE, openingMinorsOf } from "@/lib/db";
 import { clinicDateString } from "@/lib/schedule";
 import { requireSession } from "@/lib/session";
-import { canAccessPatient } from "@/lib/patient-access";
+import { canViewPatientMoney } from "@/lib/patient-access";
 import { listLegacyBalanceArrangements, listLegacyOpeningPositions } from "@/lib/legacy-balance-arrangements-db";
 import { readReceiptProvenance } from "@/lib/receipt-provenance-db";
 
@@ -33,16 +33,8 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
   /* صلاحيات الوكيل المساعد + «المالية المخفية»: مدفوعات مريضٍ أمرٌ مالي يُدار
      بصراحة — الطبيب يراها فقط إن منحه المدير ذلك، ومعها عزل مرضاه. V2 أبقى
      الباب مفتوحًا للإدارة والاستقبال كما هو. */
-  if (session.role === "doctor") {
-    const allowed = await canAccessPatient(session, id, "canViewPatientPayments");
-    if (!allowed) {
-      return NextResponse.json(
-        { message: "غير مصرّح لك بالاطلاع على حساب هذا المريض." },
-        { status: 403 },
-      );
-    }
-  } else if (!canViewMoney(session.role)) {
-    return NextResponse.json({ message: "الصندوق والفواتير للإدارة والاستقبال." }, { status: 403 });
+  if (!await canViewPatientMoney(session, id)) {
+    return NextResponse.json({ message: "غير مصرّح لك بالاطلاع على حساب هذا المريض." }, { status: 403 });
   }
 
   try {
@@ -60,7 +52,7 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
         legacyBalanceArrangements: arrangements.map(({ id, currency, cadence, installmentMinor, startingDueMinor, firstDueDate, progress }) =>
           ({ id, currency, cadence, installmentMinor, startingDueMinor, firstDueDate, progress, note: null })),
         legacyOpeningPositions: account.legacyOpeningPositions,
-        legacyArrangementAccess: { manage: true },
+        legacyArrangementAccess: { manage: staffActionVisible(session, "finance.legacy.record", true) && staffActionVisible(session, "finance.patient-ledger.view", true) },
       };
       if (expanded && account.invoiceWorkspace) {
         const ledger = account.invoiceWorkspace;
@@ -85,7 +77,7 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
     const today = clinicDateString(new Date(), CLINIC_TIME_ZONE);
     const [
       { invoices, payments, openings }, plans, settings, receiptRemaining,
-      legacyBalanceArrangements, legacyOpeningPositions, installmentRecovery, liveStaff,
+      legacyBalanceArrangements, legacyOpeningPositions, installmentRecovery,
     ] = await Promise.all([
       patientLedger(id),
       listPatientPlans(id, today),
@@ -95,7 +87,6 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
       listLegacyBalanceArrangements(id, today),
       listLegacyOpeningPositions(id),
       patientReversedInstallmentRecoveries(id),
-      findUserByUsername(session.username).catch(() => null),
     ]);
     /* (TD-05) أرصدة بعملاتها المستقلة: كل عملة اتفاقٍ بدلوها، والدفعات تسوّي
        دلو فاتورتها إن رُبطت به، ودلو خطتها إن قُيّدت عليها (المقدَّمة قبل
@@ -145,10 +136,8 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
       legacyBalanceArrangements,
       legacyOpeningPositions,
       installmentRecovery,
-      canCancelMistakenInvoices:
-        (session.role === "admin" || session.role === "reception") &&
-        liveStaff?.permissions?.canCancelMistakenInvoices === true,
-      legacyArrangementAccess: { manage: session.role === "admin" || session.role === "reception" },
+      canCancelMistakenInvoices: session.staffAccessOverrides?.["finance.invoices.cancel"] === true,
+      legacyArrangementAccess: { manage: staffActionVisible(session, "finance.legacy.record", session.role === "admin" || session.role === "reception") && staffActionVisible(session, "finance.patient-ledger.view", true) },
     }, { headers: { "Cache-Control": "private, no-store" } });
   } catch {
     return NextResponse.json({ message: "تعذّر تحميل حساب المريض." }, { status: 500 });

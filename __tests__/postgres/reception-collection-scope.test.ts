@@ -83,6 +83,11 @@ it("serializes concurrent approved-agreement retries and checks current employee
 
     await setCollectorPermission(false);
     await expect(collectApprovedAgreement(input)).rejects.toMatchObject({status:403});
+    await expect(collectApprovedAgreement({ ...input, idempotencyKey: "scope-new-after-revocation" })).rejects.toMatchObject({status:403});
+    await expect(collectApprovedAgreement({
+      ...input, session: { ...reception, credentialVersion: sessionCredentialVersion("different-password") },
+    })).rejects.toMatchObject({code:"unauthorized"});
+    expect((await pool.query("SELECT id FROM payments WHERE patient_id=$1", [patientId])).rowCount).toBe(1);
   } finally { await hold.query("ROLLBACK"); hold.release(); await observers.end(); }
 });
 
@@ -105,4 +110,28 @@ it("honours a permission update that is already in progress when collection star
     expect(await pending).toMatchObject([{ status: "rejected", reason: { status: 403 } }]);
     expect((await observers.query("SELECT id FROM payments WHERE idempotency_key=$1", [key])).rowCount).toBe(0);
   } finally { await update.query("ROLLBACK"); update.release(); await observers.end(); }
+});
+
+it("shows personal cancellation authority to a verified owner at the reception desk and hides it after the binding moves", async () => {
+  const { sessionCredentialVersion } = await import("../../lib/auth");
+  const { bindTestStaffOwner } = await import("./_staff-owner-proof");
+  const { setOwnerProofPoolForTesting } = await import("../../lib/owner-proof-runtime");
+  vi.stubEnv("SESSION_SECRET", "synthetic-personal-owner-at-reception-desk");
+  const db = getPool();
+  const [oldOwner, nextOwner] = (await db.query<{ id: number; username: string }>(
+    `INSERT INTO users(username,display_name,password_hash,role) VALUES
+      ('synthetic-owner-desk','Owner desk','desk-hash','reception'),
+      ('synthetic-next-desk','Other desk','desk-hash','reception') RETURNING id,username`)).rows;
+  try {
+    const credential = sessionCredentialVersion("desk-hash");
+    bindTestStaffOwner(oldOwner.id, credential);
+    expect((await readReceptionMoneyPermissions(db, oldOwner.username)).canCancelMistakenInvoices).toBe(true);
+    expect((await readReceptionMoneyPermissions(db, nextOwner.username)).canCancelMistakenInvoices).toBe(false);
+    bindTestStaffOwner(nextOwner.id, credential, "2");
+    expect((await readReceptionMoneyPermissions(db, oldOwner.username)).canCancelMistakenInvoices).toBe(false);
+    expect((await readReceptionMoneyPermissions(db, nextOwner.username)).canCancelMistakenInvoices).toBe(true);
+  } finally {
+    setOwnerProofPoolForTesting(null);
+    vi.unstubAllEnvs();
+  }
 });

@@ -1,10 +1,12 @@
+import { historyAccessError } from "@/lib/staff-history-access";
 import { NextResponse } from "next/server";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
-import { getLegacyVoidPreview, voidLegacyTreatment } from "@/lib/legacy-treatment-db";
+import { previewHistoryVoid, applyHistoryVoid } from "@/lib/staff-history-writes";
+import { LegacyTreatmentWriteError } from "@/lib/legacy-treatment-db";
 import { LEGACY_TREATMENT_MESSAGE, LEGACY_TREATMENT_STATUS, type LegacyVoidRefusal } from "@/lib/legacy-treatment";
 import { isLegacyVoidMode, parseLegacyVoidRequest } from "@/lib/legacy-treatment-void";
-import { isAdmin } from "@/lib/roles";
+import { staffActionVisible } from "@/lib/staff-access-types";
 import { requireSession } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
@@ -23,17 +25,19 @@ const idsFrom = (params: { id: string; agreementId: string }) => {
 export async function GET(request: Request, context: Context) {
   const session = await requireSession();
   if (!session) return NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401, headers });
-  if (!isAdmin(session.role)) return refused("void_forbidden");
+  if (!staffActionVisible(session, "finance.legacy.void", session.role === "admin")) return refused("void_forbidden");
   const ids = idsFrom(await context.params);
   if (!ids) return refused("bad_void_request");
   const modes = new URL(request.url).searchParams.getAll("mode");
   const mode = modes[0] ?? "ordinary";
   if (modes.length > 1 || !isLegacyVoidMode(mode)) return refused("bad_void_request");
   try {
-    const result = await getLegacyVoidPreview({ ...ids, mode, actor: session.username, actorRole: session.role });
+    const result = await previewHistoryVoid(session, {...ids, mode});
     if (!result.ok) return refused(result.reason);
     return NextResponse.json({ preview: result.preview }, { headers });
-  } catch {
+  } catch(error) {
+    if(error instanceof LegacyTreatmentWriteError)return refused(error.reason as LegacyVoidRefusal);
+    const denied=historyAccessError(error);if(denied)return denied;
     return NextResponse.json({ message: "تعذّر عرض أثر إبطال الاتفاق. أعد المحاولة." }, { status: 500, headers });
   }
 }
@@ -42,7 +46,7 @@ export async function GET(request: Request, context: Context) {
 export async function POST(request: Request, context: Context) {
   const session = await requireSession();
   if (!session) return NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401, headers });
-  if (!isAdmin(session.role)) return refused("void_forbidden");
+  if (!staffActionVisible(session, "finance.legacy.void", session.role === "admin")) return refused("void_forbidden");
   const ids = idsFrom(await context.params);
   if (!ids) return refused("bad_void_request");
   let body: unknown;
@@ -53,10 +57,11 @@ export async function POST(request: Request, context: Context) {
   const parsed = parseLegacyVoidRequest(body);
   if (!parsed.ok) return refused(parsed.reason);
   try {
-    const result = await voidLegacyTreatment({ ...ids, ...parsed.value, actor: session.username, actorRole: session.role });
-    if (!result.ok) return refused(result.reason);
+    const result = await applyHistoryVoid(session, {...ids, ...parsed.value});
     return NextResponse.json({ agreement: result.agreement }, { headers });
-  } catch {
+  } catch(error) {
+    if(error instanceof LegacyTreatmentWriteError)return refused(error.reason as LegacyVoidRefusal);
+    const denied=historyAccessError(error);if(denied)return denied;
     return NextResponse.json({ message: "تعذّر إبطال الاتفاق التاريخي. أعد المحاولة." }, { status: 500, headers });
   }
 }

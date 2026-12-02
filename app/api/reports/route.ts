@@ -1,5 +1,10 @@
+import { scopeReportFilters, unifiedReportAllowed } from "@/lib/staff-unified-report-policy";
+import { unifiedReportFile, readExpensePayees } from "@/lib/staff-expense-report-access";
+
+import { StaffAccessError } from "@/lib/staff-access-error";
+import { staffActionAllowed } from "@/lib/staff-action-access";
 import { NextResponse } from "next/server";
-import { canAccessUnifiedReport, projectReportForRole, isDisbursementReport, isKnownUnifiedReport } from "@/lib/report-access";
+import { projectReportForRole, isDisbursementReport, isKnownUnifiedReport } from "@/lib/report-access";
 import { requireSession } from "@/lib/session";
 import { CLINIC_TIME_ZONE } from "@/lib/db";
 import { ReportInputError, buildReport, dbTodayISO, parseFilters, reportOptions, validateCustomReportRange } from "@/lib/reports";
@@ -32,7 +37,11 @@ export async function GET(request: Request) {
   if (!isKnownUnifiedReport(report)) {
     return NextResponse.json({ message: "نوع تقرير غير معروف." }, { status: 400 });
   }
-  if (!canAccessUnifiedReport(session.role, report, session.financeAccess)) {
+  const format = params.get("format");
+  if (format !== null && (!["csv", "xls"].includes(format) || params.getAll("format").length !== 1 || report === "options"))
+    return NextResponse.json({ message: "صيغة التصدير غير صالحة لهذا التقرير." }, {status:400});
+  if ((report === "patient-statement" && !await staffActionAllowed(session, "finance.patient-ledger.view", true))
+    || !unifiedReportAllowed(session, report, format ? "export" : "view")) {
     return NextResponse.json(
       { message: internal || session.role === "reception"
           ? "هذا التقرير مالي/إداري ومتاح للمدير فقط."
@@ -55,8 +64,17 @@ export async function GET(request: Request) {
     // التحقق من المدخلات الخام قبل أن يستبدل محلّل الفلاتر تاريخًا غير صالح بقيمة افتراضية.
     validateCustomReportRange(params);
     // «اليوم» من القاعدة نفسها — مطابقةً للطريقة التي حُسبت بها تواريخ كل حركة.
-    const filters = parseFilters(params, await dbTodayISO());
-    const result = projectReportForRole(await buildReport(report, filters), session.role);
+    const result = report === "expense-payees"
+      ? await readExpensePayees(session, params, format ? "export" : "view")
+      : projectReportForRole(await buildReport(report, parseFilters(scopeReportFilters(session, report, params), await dbTodayISO()), session.role), session.role);
+    if (format === "csv" || format === "xls") {
+      const current = await requireSession();
+      if (!current || current.userId !== session.userId || !unifiedReportAllowed(current, report, "export")
+        || (report === "patient-statement" && !await staffActionAllowed(current, "finance.patient-ledger.view", true))) {
+        return NextResponse.json({message:"لا تملك صلاحية تنزيل هذا التقرير."},{status:403});
+      }
+      return unifiedReportFile(result, params, format);
+    }
     /* (P1-2) العقد الذي تقرؤه الصفحة (`LoadedReport`): التقرير داخل `result`. كان
        يُعاد مسطّحًا ({...result}) فتقرأ الصفحة `data.result` غير معرَّف وتنهار لكل
        مستخدم — والمسار نفسه يعيد 200. */
@@ -66,6 +84,7 @@ export async function GET(request: Request) {
     }, { headers: responseHeaders });
   } catch (error) {
     // رسائل المدخلات عربية مكتوبة للمستخدم؛ غيرها لا تُكشف تفاصيله (CLAUDE.md).
+    if (error instanceof StaffAccessError) return NextResponse.json({ message:error.message }, { status:error.status, headers:responseHeaders });
     if (error instanceof ReportInputError) {
       return NextResponse.json({ message: error.message }, { status: 400, headers: responseHeaders });
     }

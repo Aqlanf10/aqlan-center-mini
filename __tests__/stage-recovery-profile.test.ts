@@ -9,11 +9,18 @@ const dir=defaultMigrationsDir();
 const registry=async()=>Object.entries(JSON.parse(await readFile(path.join(dir,'stage-recovery/manifest.json'),'utf8')) as Record<string,string>)
   .map(([filename,hash])=>`INSERT INTO schema_migrations ("version", "name", "checksum", "applied_at", "adopted") VALUES ('${filename.slice(0,4)}', '${filename.slice(5,-4)}', '${hash}', '2026-12-02T03:30:00.000Z', FALSE);`);
 
-it('keeps the production/runtime migration list unchanged', async()=>{
+it('keeps all 33 historical migrations outside the production/runtime chain', async()=>{
   const base=await loadMigrationFiles(dir);
   const all=await loadStageRecoveryMigrations(await registry(),dir);
-  expect(base).toHaveLength(68);
-  expect(all).toHaveLength(101);
+  expect(base.filter(f=>f.version<='0145')).toHaveLength(68);
+  expect(base.filter(f=>f.version>'0145').map(f=>[f.version,f.name,f.checksum])).toEqual([
+    ['0146','staff_access','24158efbc7ff940b5534f71bcc2652dd8ca13af1f73cc537a176fb1b1b1599c7'],
+  ]);
+  const historical = JSON.parse(await readFile(path.join(dir,'stage-recovery/manifest.json'),'utf8'));
+  const additions = all.filter(f=>!base.some(b=>b.version===f.version));
+  expect(additions).toHaveLength(33);
+  expect(Object.fromEntries(additions.map(f=>[f.filename,f.checksum]))).toEqual(historical);
+  expect(all).toHaveLength(102);
   expect(all.map(f=>f.version)).toEqual(all.map(f=>f.version).sort());
   expect(all.filter(f=>!base.some(x=>x.version===f.version))).toContainEqual(expect.objectContaining({version:'0080',name:'patient_numbering'}));
 });

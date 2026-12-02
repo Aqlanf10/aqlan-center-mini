@@ -1,3 +1,4 @@
+import { syntheticLegacyBootstrap } from "./helpers/synthetic-legacy-bootstrap";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const boundary = vi.hoisted(() => ({
@@ -34,7 +35,7 @@ beforeEach(async () => {
   boundary.end.mockResolvedValue(undefined);
   await resetPoolForTesting();
   boundary.poolQuery.mockResolvedValue({ rows: [] });
-  boundary.query.mockImplementation(async(sql:string)=>({rows:sql.includes("AS present")?[{present:false}]:[]}));
+  boundary.query.mockImplementation(syntheticLegacyBootstrap);
   boundary.connect.mockResolvedValue({ query: boundary.query, release: boundary.release });
   await ensureSchema();
   // The real additive bootstrap now reserves a migration connection. Start

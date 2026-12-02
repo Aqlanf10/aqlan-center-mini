@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CLINIC_BASE_CURRENCY, isCurrency, type Currency } from "@/lib/money";
 import { useClinicName, useSetting } from "@/components/SettingsProvider";
+import { canOperateShift, shiftPolicyChanged } from "@/lib/staff-shift-policy";
+import { StaffShifts } from "@/components/finance/StaffShifts";
 import { ReceptionShift } from "./ReceptionShift";
 import { useSession } from "@/components/SessionProvider";
 import { canHandleMoney, canViewFinancialReports, isAdmin } from "@/lib/roles";
@@ -142,7 +144,7 @@ function FinanceWorkspace() {
   const access = financeAccessFor(session?.role, session?.permissions?.financeAccess);
   const canCollect = !readOnlyMoney && (session?.role !== "cashier" || access.collectPayments);
   const canExpense = !readOnlyMoney && (session?.role !== "cashier" || access.createExpenses);
-  const canShift = !readOnlyMoney && (session?.role !== "cashier" || access.operateShift);
+  const canShift = !!session && canOperateShift({ ...session, financeAccess: access });
   const canReconcile = admin;
   const labAuthorityKey = admin && session?.username.trim()
     ? JSON.stringify([session.username, session.role, session.permissions ?? null]) : null;
@@ -376,6 +378,7 @@ function FinanceWorkspace() {
   const expected = useMemo(() => {
     if (!feed?.open) return null;
     if (feed.drawer) return feed.drawer.expected;
+    if (!feed.totals || !feed.expenseTotals) return null;
     return expectedInBox(feed.open.opening, feed.totals.byCurrency, feed.expenseTotals.byCurrency);
   }, [feed]);
 
@@ -696,7 +699,7 @@ function FinanceWorkspace() {
           {/* Keep same-shift drafts mounted, but no stale UI can be seen or used.
               A new shift/principal gets a fresh form, never the old counted cash. */}
           {feed && feedPrincipal === principalKey ? <div hidden={shiftReadState !== "ready"} inert={shiftReadState !== "ready"}>
-            <CashShiftTab
+            {session && shiftPolicyChanged(session) ? <StaffShifts username={session.username} /> : <CashShiftTab
               key={`${principalKey}:${feed.open?.id ?? "closed"}`}
               canMutate={!readOnlyMoney}
               canCollect={canCollect}
@@ -730,7 +733,7 @@ function FinanceWorkspace() {
               setSpending={setSpending}
               closing={closing}
               setClosing={setClosing}
-            />
+            />}
           </div> : null}
         </div>
       ) : activeTab !== "accounting" && loading && !feed ? (

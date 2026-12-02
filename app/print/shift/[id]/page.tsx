@@ -6,7 +6,7 @@ import { friendlyDateLong, friendlyTime } from "@/lib/reminders";
 import { clinicDateString } from "@/lib/schedule";
 import { PrintHeader, PrintFooter } from "@/components/PrintHeader";
 import { PrintButton } from "@/components/PrintButton";
-import { canPrintShiftReport } from "@/lib/shift-print-permissions";
+import { canPrintStaffShift, shiftAction, legacyShiftTotals } from "@/lib/staff-shift-policy";
 import { requireSession } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
@@ -30,7 +30,9 @@ function clockOf(iso: string): { date: string; time: string } {
 
 export default async function ShiftCloseReportPage({ params }: { params: Promise<{ id: string }> }) {
   const session = await requireSession();
-  if (!canPrintShiftReport(session?.role)) notFound();
+  if (!session || !canPrintStaffShift(session)) notFound();
+  const releasedDetails = legacyShiftTotals(session.role);
+  const notes = ["admin", "cashier", "reception", "accountant"].includes(session.role) && (session.staffAccessOverrides?.[shiftAction.payments] ?? releasedDetails) && (session.staffAccessOverrides?.[shiftAction.expenses] ?? releasedDetails);
 
   const { id: rawId } = await params;
   const id = Number(rawId);
@@ -123,13 +125,13 @@ export default async function ShiftCloseReportPage({ params }: { params: Promise
           </tbody>
         </table></PrintTableFrame>
 
-        {shift.differenceReason ? (
+        {notes && shift.differenceReason ? (
           <>
             <div className="rule-light" />
             <p className="footer-note">سبب الفرق: {shift.differenceReason}</p>
           </>
         ) : null}
-        {shift.note ? <p className="footer-note">ملاحظة الإقفال: {shift.note}</p> : null}
+        {notes && shift.note ? <p className="footer-note">ملاحظة الإقفال: {shift.note}</p> : null}
 
         <div className="sign-row">
           <span>أمين الصندوق: ................</span>

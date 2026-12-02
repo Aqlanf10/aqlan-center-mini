@@ -1,3 +1,4 @@
+import { isRole } from "./roles";
 import { createHash } from "node:crypto";
 import { Pool } from "pg";
 import { sessionCredentialVersion, type SessionPayload } from "./auth";
@@ -240,8 +241,8 @@ async function loadVerifiedStaffAccount(
 
 async function queryAuthorityState(
   config: OwnerProofConfig,
-  accountId: number,
-  credentialVersion: string,
+  accountId?: number,
+  credentialVersion?: string,
 ): Promise<{
   readonly selfBindingGeneration: string | null;
   readonly boundOwnerUserId: number | null;
@@ -253,12 +254,11 @@ async function queryAuthorityState(
   try {
     await client.query("BEGIN TRANSACTION ISOLATION LEVEL READ COMMITTED");
     began = true;
-    const {
-      rows: [selfRow],
-    } = await client.query<{ version: string | null }>(
-      "SELECT owner_proof.current_binding($1, $2, $3, $4)::text AS version",
-      [config.clinic, config.environment, accountId, credentialVersion],
-    );
+    const self = accountId !== undefined && credentialVersion !== undefined
+      ? await client.query<{ version: string | null }>(
+        "SELECT owner_proof.current_binding($1, $2, $3, $4)::text AS version",
+        [config.clinic, config.environment, accountId, credentialVersion],
+      ) : undefined;
     const { rows: boundRows } = await client.query<{
       owner_account_id: number;
       binding_version: string;
@@ -269,7 +269,7 @@ async function queryAuthorityState(
     await client.query("COMMIT");
     began = false;
     return {
-      selfBindingGeneration: selfRow?.version ?? null,
+      selfBindingGeneration: self?.rows[0]?.version ?? null,
       boundOwnerUserId:
         boundRows[0]?.owner_account_id !== undefined && boundRows[0]?.owner_account_id !== null
           ? Number(boundRows[0].owner_account_id)
@@ -281,6 +281,37 @@ async function queryAuthorityState(
     throw error;
   } finally {
     client.release();
+  }
+}
+
+/** Staff delegation is valid only while the independent clinic binding matches a live credential. */
+export async function readStaffOwnerScope() {
+  const resolution = resolveOwnerProofConfig();
+  if (resolution.kind !== "configured") {
+    return { configured: resolution.kind !== "unconfigured", id: 0, generation: null, config: null };
+  }
+  const config = resolution.config;
+  try {
+    // The proof functions attest their scope only under READ COMMITTED, regardless of the login's default.
+    const state = await queryAuthorityState(config);
+    return { configured: true, id: state.boundOwnerUserId ?? 0, generation: state.scopeBindingGeneration, config };
+  } catch {
+    return { configured: true, id: 0, generation: null, config: null };
+  }
+}
+
+export async function verifiesStaffOwnerCredential(
+  scope: Awaited<ReturnType<typeof readStaffOwnerScope>>,
+  account: { id: number; is_active: boolean; role: string; password_hash: string } | undefined,
+) {
+  if (!scope.config || !scope.generation || !account?.is_active || account.id !== scope.id ||
+      !isRole(account.role)) return false;
+  try {
+    const state = await queryAuthorityState(scope.config, account.id, sessionCredentialVersion(account.password_hash));
+    return state.boundOwnerUserId === account.id && state.selfBindingGeneration === scope.generation &&
+      state.scopeBindingGeneration === scope.generation;
+  } catch {
+    return false;
   }
 }
 
@@ -375,7 +406,8 @@ export async function evaluateOwnerAuthorityForSession(
   try {
     const authority = await queryAuthorityState(config, account.id, account.credentialVersion);
 
-    if (authority.selfBindingGeneration !== null) {
+    if (authority.selfBindingGeneration !== null && authority.boundOwnerUserId === account.id &&
+        authority.scopeBindingGeneration === authority.selfBindingGeneration) {
       const bindingVersionHash = createHash("sha256")
         .update(JSON.stringify([config.clinic, config.environment, authority.selfBindingGeneration]))
         .digest("hex");

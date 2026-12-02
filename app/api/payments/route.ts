@@ -3,6 +3,7 @@ import { isRetiredCollectionKey, retiredCollectionRefusal } from "@/lib/collecti
 import { parseSimilarCollectionReviewHeader, similarCollectionRefusal, SimilarCollectionReviewRequired, SIMILAR_COLLECTION_REVIEW_HEADER } from "@/lib/similar-collection";
 import { collectApprovedAgreement } from "@/lib/approved-agreements";
 import { DebtRepaymentError } from "@/lib/debt-installments-db";
+import { canCollectStaffPayment } from "@/lib/staff-collection-access";
 import { NextResponse } from "next/server";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
@@ -11,6 +12,7 @@ import { parseRecoveryIntent } from "@/lib/reversed-installment-recovery";
 import { isCurrency, parseAmount, CLINIC_BASE_CURRENCY } from "@/lib/money";
 import { CLINIC_TIME_ZONE } from "@/lib/db";
 import { clinicDateString } from "@/lib/schedule";
+import { StaffAccessError } from "@/lib/staff-access-error";
 import { canHandleMoney, canViewMoney } from "@/lib/roles";
 import { rateFromSettings } from "@/lib/settings";
 import { requireSession } from "@/lib/session";
@@ -26,7 +28,16 @@ const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 export async function GET(request: Request) {
   const session = await requireSession();
   if (!session) return denied();
-  if (session.role === "reception" || !canViewMoney(session.role)) {
+  if (session.staffAccessOverrides?.["finance.payments.view"] === true) {
+    try {
+      const {readEmployeeDayPayments} = await import("@/lib/staff-financial-documents");
+      return NextResponse.json(await readEmployeeDayPayments(session,new URL(request.url).searchParams.get("date")), {headers:{"Cache-Control":"private, no-store"}});
+    } catch (error) {
+      if (error instanceof StaffAccessError) return NextResponse.json({message:error.message},{status:error.status});
+      return NextResponse.json({message:"تعذّر تحميل المقبوضات."},{status:500});
+    }
+  }
+  if (session.staffAccessOverrides?.["finance.payments.view"] === false || session.role === "reception" || !canViewMoney(session.role)) {
     return NextResponse.json({ message: "قائمة المقبوضات اليومية غير متاحة لهذا الحساب." }, { status: 403 });
   }
   const requested = new URL(request.url).searchParams.get("date") ?? "";
@@ -42,18 +53,25 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   const session = await requireSession();
   if (!session) return denied();
-  if (session.role === "reception" && session.canCollectPayments !== true) {
-    return NextResponse.json({ message: COLLECTION_SCOPE_MESSAGE }, { status: 403 });
-  }
-  if (!canHandleMoney(session.role) || (session.role === "cashier" && !session.financeAccess?.collectPayments)) {
-    return NextResponse.json({ message: "الصندوق والفواتير للإدارة والاستقبال." }, { status: 403 });
-  }
+  if (session.role !== "admin" && !await canCollectStaffPayment(session)) return NextResponse.json({ message: COLLECTION_SCOPE_MESSAGE }, { status: 403 });
 
   let body: unknown;
   try { body = await readJsonBody(request, JSON_BODY_LIMIT_BYTES); } catch (error) { const bounded = bodyErrorResponse(error); if (bounded) return bounded;
     return NextResponse.json({ message: "طلب غير صالح." }, { status: 400 });
   }
   const source = (body ?? {}) as Record<string, unknown>;
+
+  if (session.role === "admin" && source.kind !== "refund" && !await canCollectStaffPayment(session)) {
+    return NextResponse.json({ message: COLLECTION_SCOPE_MESSAGE }, { status: 403 });
+  }
+  if (!canHandleMoney(session.role)
+    && Object.keys(source).some(key => !["patientId", "invoiceId", "kind", "amount", "currency", "method", "note", "idempotencyKey"].includes(key))) {
+    return NextResponse.json({ message: "صلاحية القبض الفردية تتيح دفعة على الحساب أو على فاتورة قائمة فقط." }, { status: 403 });
+  }
+  const target = Number(source.patientId);
+  if (source.kind !== "refund" && Number.isSafeInteger(target) && target > 0 && !await canCollectStaffPayment(session, target)) {
+    return NextResponse.json({ message: "المريض غير متاح." }, { status: 404 });
+  }
 
   // A refund reverses a receipt. Only the manager may correct an issued receipt.
   if (source.kind === "refund" && session.role !== "admin") {
@@ -76,7 +94,7 @@ export async function POST(request: Request) {
       const result = await recordReversedInstallmentRecovery({
         ...recovery.intent, idempotencyKey: recovery.idempotencyKey,
         createdBy: session.username, actorRole: session.role,
-      }, { similarityReview });
+      }, { similarityReview, admittedSession: session });
       if (result.reason || !result.payment) {
         const messages: Record<string, string> = {
           invalid_recovery_request: "طلب إعادة تحصيل القسط غير صالح.",
@@ -224,7 +242,7 @@ export async function POST(request: Request) {
           const result = await recordPlanInstallment({
             planId, patientId, installmentNumber, planTitle: plan.title,
             amountMinor, currency, baseCurrency: base, exchangeRate, method, note,
-            createdBy: session.username, actorRole: session.role, idempotencyKey, similarityReview,
+            createdBy: session.username, actorRole: session.role, idempotencyKey, similarityReview, admittedSession: session,
           });
           if ("reason" in result) {
             const messages = {
@@ -270,7 +288,7 @@ export async function POST(request: Request) {
     // retain their inherited origin snapshot and their existing route FX gate.
     if (kind === "refund" && exchangeRate === null) return exchangeRateRequired();
     const result = kind === "payment"
-      ? await recordSettingsOwnedPayment({ ...receiptInput, similarityReview }, settings)
+      ? await recordSettingsOwnedPayment({ ...receiptInput, similarityReview }, settings, session)
       : await recordPayment({ ...receiptInput, kind, exchangeRate: exchangeRate!, reversalOfId });
     const { payment, reason, replayed } = result;
     const acknowledgmentEvidence = "acknowledgmentEvidence" in result ? result.acknowledgmentEvidence : undefined;

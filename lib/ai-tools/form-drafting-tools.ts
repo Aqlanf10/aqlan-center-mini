@@ -11,6 +11,7 @@
  * 5. التقارير والشهادات الطبية الرسمية (draft_medical_report_form)
  */
 
+import { staffActionVisible } from "../staff-access-types";
 import { getPatient, searchPatients, getSettings } from "../db";
 import { CONSENT_TEMPLATES, getConsentTemplate, type ConsentTemplate } from "../consent-templates";
 import { buildInstallmentPlanAgreement, STANDARD_PLAN_TERMS, type Installment } from "../plans";
@@ -40,6 +41,10 @@ export async function draftConsentFormAction(
   },
   context: AiToolContext,
 ): Promise<ToolExecutionResult> {
+  if (context.isDbConnected && (params.patientId || params.patientName || context.currentPatientId || context.currentPatientName)
+    && !staffActionVisible(context, "clinical.vitals.view", true)) {
+    return { success: false, textSummary: "لا تتوفر صلاحية استخدام التنبيه الطبي لهذا المريض." };
+  }
   let patientName = params.patientName || context.currentPatientName || "المريض";
   let patientPhone: string | null = null;
   let patientId = params.patientId;

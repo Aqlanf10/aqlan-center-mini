@@ -1,3 +1,5 @@
+import { canAccessPatient } from "../patient-access";
+import { readStaffActionOverrideForAccount } from "../staff-access-store";
 import { requireInventoryIntegration } from "./rollout";
 import { randomUUID } from "node:crypto";
 import { doctorOwnsPatient,ensureSchema,getPool,type DbClient } from "../db";
@@ -5,13 +7,12 @@ import { withTransaction } from "../transactions";
 import { clinicDateString } from "../schedule";
 import { CLINIC_ZONE_FALLBACK } from "../clinicZone";
 import { invariant,InventoryDomainError,quantityAtoms,quantityText,decimalRatio } from "./quantities";
-import { allocateMinor,planHistoricalReconciliation } from "./procurement";
-import { canonicalCustodyReferenceKey,canonicalSettlementPeriodId,classifyDefaultPackageSafety,matchCustodyPackageSource,packageEvidenceAction,proposeSettlement,reconcileCustody,reconcileEmptyPackage,resolveCustodyPackageSources,resolvePackageSafetyWithFieldObservation,type PackageSafetyPolicy } from "./custody";
-import { INVENTORY_CLINIC_SCOPE,inventoryOperation,requireInventoryActor,writeInventoryAudit,type InventoryActor } from "./procurement-store";
+import { type RequestRevision, type RequestApproval, type ReplenishmentSnapshot, type ReplenishmentDecisionLine, allocateMinor,planHistoricalReconciliation } from "./procurement";
+import { reviewReplenishment, canonicalCustodyReferenceKey,canonicalSettlementPeriodId,classifyDefaultPackageSafety,matchCustodyPackageSource,packageEvidenceAction,proposeSettlement,reconcileCustody,reconcileEmptyPackage,resolveCustodyPackageSources,resolvePackageSafetyWithFieldObservation,type PackageSafetyPolicy } from "./custody";
+import { INVENTORY_CLINIC_SCOPE,inventoryOperation,inventoryAllowed,requireInventoryAction,requireInventoryActor,writeInventoryAudit,type InventoryActor } from "./procurement-store";
 import { requireCurrency,type Currency } from "../money";
 
-interface Location {id:string;label:string;kind:"store"|"custody"|"transit";doctor_party_id:number|null;branch_key:string;is_active:boolean}
-interface Lot {id:string;item_id:number;name:string;category:string;unit:string;status:string;unreleased_qty:string;receipt_location_id:string;expiry_date:string|null;lot_code:string|null;cost_status:string;cost_snapshot:Record<string,unknown>}
+import { balances, lots, locations, locationCapacity, verifyLedgerReconciliation, basePrecision, eligible, ledgerRows, reconciled, type Lot, type Location } from "./stock-evidence";
 export interface CustodyDispatch {id:string;fromLocationId:string;toLocationId:string;transitLocationId:string;reason:string;lines:{id:string;lotId:string;quantity:string}[]}
 export interface CustodyAcknowledgement {id:string;transferId:string;reason:string;lines:{lineId:string;acceptedQuantity:string;returnedQuantity:string}[]}
 export interface LegacyReconciliationInput {id:string;itemId:number;locationId:string;reason:string;requiresExpiry?:boolean}
@@ -36,6 +37,8 @@ export interface CustodyUsageInput {
  visitId?:string|null;
  caseId?:string|null;
  procedureId?:string|null;
+ serviceId?:number|null;
+ additional?:boolean;
  wasteApprovalId?:string|null;
  approvalId?:string|null;
  reason:string;
@@ -82,76 +85,119 @@ const uuid=(id:string)=>invariant(typeof id==="string"&&/^[0-9a-f]{8}-[0-9a-f]{4
 const reason=(value:string)=>invariant(typeof value==="string"&&value.trim().length>0&&value.length<=2000,"reason_required","A bounded reason is required");
 function mapDomainCall<T>(fn:()=>T):T{try{return fn();}catch(err){if(err instanceof InventoryDomainError)throw err;const code=err instanceof Error&&err.message?err.message:"invalid_custody_operation";throw new InventoryDomainError(code,code);}}
 async function ready(){requireInventoryIntegration();await ensureSchema();const r=await getPool().query<{present:boolean}>("SELECT to_regclass('inventory_transfers') IS NOT NULL AS present");if(!r.rows[0]?.present)throw new InventoryDomainError("schema_not_ready","Doctor custody schema awaits coordinated migration");}
-const BALANCES_SQL=`SELECT lot_id,location_id,SUM(delta)::text AS qty FROM (
- SELECT a.lot_id,a.location_id,CASE WHEN m.kind='out' OR(m.kind='adjust' AND m.qty<0) THEN -a.qty ELSE a.qty END AS delta
- FROM inventory_movement_allocations a JOIN inventory_movements m ON m.id=a.movement_id
- UNION ALL SELECT l.lot_id,t.from_location_id,-l.qty FROM inventory_transfer_lines l JOIN inventory_transfers t ON t.id=l.transfer_id
- UNION ALL SELECT l.lot_id,t.transit_location_id,l.qty FROM inventory_transfer_lines l JOIN inventory_transfers t ON t.id=l.transfer_id
- UNION ALL SELECT l.lot_id,t.transit_location_id,-(a.accepted_qty+a.returned_qty) FROM inventory_transfer_ack_lines a JOIN inventory_transfer_lines l ON l.id=a.transfer_line_id JOIN inventory_transfers t ON t.id=l.transfer_id
- UNION ALL SELECT l.lot_id,t.to_location_id,a.accepted_qty FROM inventory_transfer_ack_lines a JOIN inventory_transfer_lines l ON l.id=a.transfer_line_id JOIN inventory_transfers t ON t.id=l.transfer_id
- UNION ALL SELECT l.lot_id,t.from_location_id,a.returned_qty FROM inventory_transfer_ack_lines a JOIN inventory_transfer_lines l ON l.id=a.transfer_line_id JOIN inventory_transfers t ON t.id=l.transfer_id
- UNION ALL SELECT u.lot_id,u.location_id,-u.qty FROM custody_usage_events u WHERE u.kind='returned_to_store'
- UNION ALL SELECT u.lot_id,u.store_location_id,u.qty FROM custody_usage_events u WHERE u.kind='returned_to_store' AND u.store_location_id IS NOT NULL
-) allocations GROUP BY lot_id,location_id`;
-async function balances(client:DbClient){const r=await client.query<{lot_id:string;location_id:string;qty:string}>(BALANCES_SQL);for(const row of r.rows)invariant(!row.qty.startsWith("-"),"allocation_reconciliation_required","A location/lot allocation is negative; reconcile source records before transfer");return r.rows;}
-async function locations(client:DbClient,ids?:string[]){return (await client.query<Location>("SELECT id,label,kind,doctor_party_id,branch_key,is_active FROM inventory_locations WHERE branch_key=$1 AND ($2::text[] IS NULL OR id=ANY($2::text[])) ORDER BY id FOR SHARE",[INVENTORY_CLINIC_SCOPE,ids??null])).rows;}
-async function lots(client:DbClient,ids?:string[]){return (await client.query<Lot>(`SELECT l.id,l.item_id,i.name,i.category,i.unit,
- CASE
-  WHEN l.status='quarantined' AND l.receipt_line_id IS NOT NULL THEN
-   CASE
-    WHEN COALESCE((SELECT SUM(qd.base_qty) FROM quarantine_dispositions qd WHERE qd.receipt_line_id=l.receipt_line_id),0)>=grl.base_qty THEN
-     CASE WHEN COALESCE((SELECT SUM(qd.base_qty) FILTER(WHERE qd.action='release') FROM quarantine_dispositions qd WHERE qd.receipt_line_id=l.receipt_line_id),0)>0 THEN 'accepted' ELSE 'recalled' END
-    WHEN COALESCE((SELECT SUM(qd.base_qty) FILTER(WHERE qd.action='release') FROM quarantine_dispositions qd WHERE qd.receipt_line_id=l.receipt_line_id),0)>0 THEN 'accepted'
-    ELSE 'quarantined'
-   END
-  ELSE l.status
- END AS status,
- CASE
-  WHEN l.status='quarantined' AND l.receipt_line_id IS NOT NULL THEN
-   GREATEST(grl.base_qty-COALESCE((SELECT SUM(qd.base_qty) FROM quarantine_dispositions qd WHERE qd.receipt_line_id=l.receipt_line_id),0),0)::text
-  ELSE '0'
- END AS unreleased_qty,
- l.location_id AS receipt_location_id,
- l.expiry_date::text,l.lot_code,l.cost_status,l.cost_snapshot
- FROM stock_lots l JOIN inventory_items i ON i.id=l.item_id LEFT JOIN goods_receipt_lines grl ON grl.id=l.receipt_line_id
- WHERE ($1::uuid[] IS NULL OR l.id=ANY($1::uuid[])) ORDER BY l.id`,[ids??null])).rows;}
-async function ledgerRows(client:DbClient,itemIds?:number[]){
- const r=await client.query<{id:number;name:string;unit:string;global_qty:string;allocated_qty:string;source_allocations_complete:boolean}>(`SELECT i.id,i.name,i.unit,
- COALESCE((SELECT SUM(CASE m.kind WHEN 'out' THEN -m.qty ELSE m.qty END) FROM inventory_movements m WHERE m.item_id=i.id),0)::text AS global_qty,
- COALESCE((SELECT SUM(CASE WHEN m.kind='out' OR(m.kind='adjust' AND m.qty<0) THEN -a.qty ELSE a.qty END) FROM inventory_movement_allocations a JOIN inventory_movements m ON m.id=a.movement_id WHERE m.item_id=i.id),0)::text AS allocated_qty,
- NOT EXISTS (
-  SELECT 1 FROM inventory_movements m WHERE m.item_id=i.id AND (
-   ABS(m.qty) <> COALESCE((SELECT SUM(a.qty) FROM inventory_movement_allocations a WHERE a.movement_id=m.id),0)
-   OR EXISTS (SELECT 1 FROM inventory_movement_allocations a JOIN stock_lots l ON l.id=a.lot_id WHERE a.movement_id=m.id AND l.item_id<>m.item_id)
-  )
- ) AND NOT EXISTS (
-  SELECT 1 FROM inventory_movement_allocations a
-  JOIN stock_lots l ON l.id=a.lot_id JOIN inventory_movements m ON m.id=a.movement_id
-  WHERE l.item_id=i.id AND m.item_id<>l.item_id
- ) AS source_allocations_complete
- FROM inventory_items i
- WHERE ($1::int[] IS NULL AND (EXISTS (SELECT 1 FROM inventory_movements m WHERE m.item_id=i.id) OR EXISTS (SELECT 1 FROM stock_lots l WHERE l.item_id=i.id)))
-    OR i.id=ANY($1::int[])
- ORDER BY i.id`,[itemIds??null]);
- return r.rows;
-}
-function reconciled(row:{global_qty:string;allocated_qty:string;source_allocations_complete:boolean}){try{return row.source_allocations_complete&&(row.global_qty===row.allocated_qty||decimalRatio(row.global_qty).numerator*decimalRatio(row.allocated_qty).denominator===decimalRatio(row.allocated_qty).numerator*decimalRatio(row.global_qty).denominator);}catch{return false;}}
-/** Held inspection quantity remains at its receipt origin until a quarantine
- * disposition retires it. Custody usage/waste/returns cannot spend that reserve. */
-function locationCapacity(lot:Lot,locationId:string,current:readonly {lot_id:string;location_id:string;qty:string}[]){
- const at=(id:string)=>quantityAtoms(current.find(row=>row.lot_id===lot.id&&row.location_id===id)?.qty??"0",3,true);
- const total=at(locationId);
- const reserve=quantityAtoms(lot.unreleased_qty??"0",3,true);
- // Check the receipt origin even when reading/spending another location. A
- // zero/missing origin must not hide held stock that escaped in old data.
- invariant(reserve<=at(lot.receipt_location_id),"allocation_reconciliation_required","Quarantine reserve exceeds its tracked receipt-origin balance");
- const held=locationId===lot.receipt_location_id?reserve:0n;
- return {total,held,available:total-held};
-}
-async function verifyLedgerReconciliation(client:DbClient,itemIds:number[]){const rows=await ledgerRows(client,itemIds);invariant(rows.every(reconciled),"legacy_allocation_incomplete","Clinic movements are not fully allocated to lots/locations; reconcile before transfer");}
-function basePrecision(lot:Lot){const conversion=lot.cost_snapshot.conversion as {basePrecision?:number;baseUnit?:string}|undefined;invariant(conversion&&typeof conversion.basePrecision==="number"&&Number.isInteger(conversion.basePrecision)&&conversion.basePrecision>=0&&conversion.basePrecision<=3&&conversion.baseUnit===lot.unit,"unit_precision_unconfirmed","Use the lot's recorded base unit/precision before transferring it");return conversion.basePrecision;}
-function eligible(lot:Lot,today:string){return lot.status==="accepted"&&((lot.expiry_date===null&&lot.cost_snapshot.requiresExpiry===false)||(lot.expiry_date!==null&&lot.expiry_date>=today));}
 async function lockItems(client:DbClient,itemIds:number[]){const ids=[...new Set(itemIds)].sort((a,b)=>a-b);const r=await client.query<{id:number;is_active:boolean}>("SELECT id,is_active FROM inventory_items WHERE id=ANY($1::int[]) ORDER BY id FOR UPDATE",[ids]);invariant(r.rows.length===ids.length&&r.rows.every(row=>row.is_active),"item_unavailable","Transfer items must remain active");await verifyLedgerReconciliation(client,ids);}
+async function custodyOwnerAllowed(client: DbClient, actor: InventoryActor, partyId: number | null, owner: number | null,
+  oversight = "inventory.custody.dispatch") {
+  if (actor.role === "doctor" && partyId !== null && partyId === owner) return true;
+  return inventoryAllowed(client, actor, oversight, actor.role === "admin");
+}
+
+interface CustodyTarget {
+  locationId: string;
+  itemId: number;
+  version: number;
+  targetQuantity: string;
+}
+
+export async function requireCustodyLocation(client: DbClient, actor: InventoryActor, locationId: string) {
+  await requireInventoryAction(client, actor, "inventory.custody.view", ["admin", "doctor"].includes(actor.role));
+  const who = await requireInventoryActor(client, actor);
+  const [place] = await locations(client, [locationId]);
+  invariant(place?.kind === "custody" && place.is_active && place.doctor_party_id !== null
+    && await custodyOwnerAllowed(client, actor, who.party_id, place.doctor_party_id),
+    "custody_owner_forbidden", "Select a custody location within current scope");
+  const doctor = await client.query("SELECT id FROM parties WHERE id=$1 AND kind='doctor' AND is_active FOR SHARE", [place.doctor_party_id]);
+  invariant(doctor.rows.length === 1, "custody_owner_forbidden", "Custody clinician must be active");
+}
+
+async function loadCustodyTargets(client: DbClient, locationIds: string[]) {
+  const { rows } = await client.query<{result: CustodyTarget}>(`SELECT DISTINCT ON (result->>'locationId',result->>'itemId') result
+    FROM inventory_operations WHERE scope='custody.target.set' AND result->>'locationId'=ANY($1::text[])
+    ORDER BY result->>'locationId',result->>'itemId',(result->>'version')::int DESC`, [locationIds]);
+  return rows.map(row => row.result);
+}
+
+export async function setCustodyTarget(actor: InventoryActor, key: string, input: {
+  locationId: string; itemId: number; targetQuantity: string; expectedVersion: number; reason: string;
+}) {
+  await ready();
+  const { locationId, itemId, targetQuantity, expectedVersion } = input;
+  reason(input.reason);
+  invariant(typeof locationId === "string" && locationId.length > 0 && locationId.length <= 120
+    && Number.isSafeInteger(itemId) && itemId > 0 && Number.isSafeInteger(expectedVersion) && expectedVersion >= 0,
+    "invalid_document", "Target must identify an item, custody and current version");
+  return inventoryOperation(actor, key, "custody.target.set", input, true, async client => {
+    await requireCustodyLocation(client, actor, locationId);
+    await lockItems(client, [itemId]);
+    const {rows: [unit]} = await client.query<{base_precision: number}>("SELECT base_precision FROM inventory_item_unit_versions WHERE item_id=$1 ORDER BY version DESC LIMIT 1", [itemId]);
+    invariant(unit, "conversion_version_mismatch", "Set up the item unit before its target");
+    const target = quantityText(quantityAtoms(targetQuantity, unit.base_precision, true));
+    const current = (await loadCustodyTargets(client, [locationId])).find(row => row.itemId === itemId);
+    invariant((current?.version ?? 0) === expectedVersion, "stale_version", "Refresh the custody target");
+    const result = { locationId, itemId, version: expectedVersion + 1, targetQuantity: target };
+    await writeInventoryAudit(client, actor, "custody_target", locationId, "set_target", {...result, reason: input.reason});
+    return result;
+  });
+}
+
+/** Current authenticated physical custody; item locks serialize target changes,
+ * transfers and consumption through the approval transaction. */
+export async function replenishmentSnapshot(client: DbClient, actor: InventoryActor, locationId: string, itemIds: readonly number[]) {
+  await requireCustodyLocation(client, actor, locationId);
+  const items = [...new Set(itemIds)].sort((a,b) => a-b);
+  await lockItems(client, items);
+  const targets = await loadCustodyTargets(client, [locationId]);
+  const current = (await balances(client)).filter(row => row.location_id === locationId);
+  const stock = current.length ? await lots(client, current.map(row => row.lot_id)) : [];
+  const quantities = new Map<number,bigint>();
+  const itemByLot = new Map(stock.map(lot => [lot.id, lot.item_id]));
+  for (const row of current) {
+    const itemId = itemByLot.get(row.lot_id);
+    if (itemId !== undefined) quantities.set(itemId, (quantities.get(itemId) ?? 0n) + quantityAtoms(row.qty, 3, true));
+  }
+  return items.map(itemId => {
+    const target = targets.find(row => row.itemId === itemId);
+    invariant(target, "policy_not_configured", "Record the approved custody target for each requested material");
+    return { itemId, targetVersion: target.version, targetQuantity: target.targetQuantity,
+      remainingQuantity: quantityText(quantities.get(itemId) ?? 0n) };
+  });
+}
+
+export async function reviewCustodyReplenishment(client: DbClient, actor: InventoryActor, request: RequestRevision,
+  decision: RequestApproval, expected: readonly ReplenishmentSnapshot[] | undefined) {
+  const context = request.custodyReplenishment;
+  if (!context) return decision;
+  await requireCustodyLocation(client, actor, context.locationId);
+  if (decision.status === "rejected") return decision;
+  const approved = new Map<number, bigint>();
+  for (const line of decision.lines) {
+    const amount = quantityAtoms(line.baseQuantity, 3, true);
+    if (amount > 0n) approved.set(line.itemId, (approved.get(line.itemId) ?? 0n) + amount);
+  }
+  const snapshot = await replenishmentSnapshot(client, actor, context.locationId, [...approved.keys()]);
+  invariant(Array.isArray(expected) && expected.length <= request.lines.length && expected.every(row => row && Number.isSafeInteger(row.itemId)),
+    "stale_version", "Review the latest physical stock and target before approving");
+  const reviewed = new Map(expected.map(row => [row.itemId, row]));
+  invariant(reviewed.size === expected.length, "stale_version", "Only one reviewed snapshot per item is accepted");
+  const lines: ReplenishmentDecisionLine[] = [];
+  for (const row of snapshot) {
+    const old = reviewed.get(row.itemId);
+    invariant(old && old.targetVersion === row.targetVersion && old.targetQuantity === row.targetQuantity && old.remainingQuantity === row.remainingQuantity,
+      "stale_version", "Review the latest physical stock and target before approving");
+    const remaining = quantityAtoms(row.remainingQuantity, 3, true);
+    const ceiling = quantityAtoms(row.targetQuantity, 3, true);
+    const requested = approved.get(row.itemId)!;
+    invariant(!(context.emergency || remaining + requested > ceiling) || actor.userId !== request.requestedBy,
+      "replenishment_self_approval_forbidden", "An independent approver must authorize a replenishment exception");
+    const review = reviewReplenishment({ requestedAtoms: Number(requested), remainingAtoms: Number(remaining), approvedTargetAtoms: Number(ceiling),
+      emergency: context.emergency, requesterId: String(request.requestedBy), approverId: String(actor.userId),
+      approverAuthorized: true, reason: context.reason });
+    lines.push({...row, approvedQuantity: quantityText(requested), earlyReplenishment: review.earlyReplenishment,
+      exceptionReviewRequired: review.exceptionReviewRequired });
+  }
+  return { ...decision, custodyReview: { locationId: context.locationId, emergency: context.emergency, lines } };
+}
+
 export async function dispatchCustodyTransfer(actor:InventoryActor,key:string,input:CustodyDispatch){
  uuid(input.id);reason(input.reason);invariant(Array.isArray(input.lines)&&input.lines.length>0&&input.lines.length<=100,"invalid_lines","Use one to 100 transfer lines");
  const lineIds=new Set<string>(),lotIds=new Set<string>();for(const line of input.lines){uuid(line.id);uuid(line.lotId);quantityAtoms(line.quantity);invariant(!lineIds.has(line.id)&&!lotIds.has(line.lotId),"duplicate_source","Transfer lines/lots must be unique");lineIds.add(line.id);lotIds.add(line.lotId);}
@@ -175,8 +221,8 @@ export async function acknowledgeCustodyTransfer(actor:InventoryActor,key:string
  uuid(input.id);uuid(input.transferId);reason(input.reason);invariant(Array.isArray(input.lines)&&input.lines.length>0&&input.lines.length<=100,"invalid_lines","Acknowledgement lines are required");
  const ids=new Set<string>();for(const line of input.lines){uuid(line.lineId);invariant(!ids.has(line.lineId),"duplicate_source","Acknowledgement line is duplicated");ids.add(line.lineId);invariant(quantityAtoms(line.acceptedQuantity,3,true)+quantityAtoms(line.returnedQuantity,3,true)>0n,"zero_quantity","Acknowledge or return a positive quantity");}
  await ready();return inventoryOperation(actor,key,"custody.acknowledge",input,false,async client=>{
-  const who=await requireInventoryActor(client,actor,false);const r=await client.query<{id:string;from_location_id:string;to_location_id:string;transit_location_id:string}>("SELECT id,from_location_id,to_location_id,transit_location_id FROM inventory_transfers WHERE id=$1 FOR UPDATE",[input.transferId]);const transfer=r.rows[0];invariant(transfer,"not_found","Transfer was not found");
-  const places=await locations(client,[transfer.from_location_id,transfer.to_location_id,transfer.transit_location_id]);const dest=places.find(row=>row.id===transfer.to_location_id);invariant(dest?.is_active,"location_forbidden","Destination is inactive");if(dest.kind==="custody"){const party=await client.query<{kind:string;is_active:boolean}>("SELECT kind,is_active FROM parties WHERE id=$1 FOR SHARE",[dest.doctor_party_id]);invariant(party.rows[0]?.kind==="doctor"&&party.rows[0]?.is_active,"doctor_unavailable","Destination must belong to an active doctor");}invariant(actor.role==="admin"||(actor.role==="doctor"&&dest.kind==="custody"&&who.party_id!==null&&dest.doctor_party_id===who.party_id),"custody_owner_forbidden","Only the receiving doctor or authorized administrator can acknowledge custody");
+  const who=await requireInventoryActor(client,actor);const r=await client.query<{id:string;from_location_id:string;to_location_id:string;transit_location_id:string}>("SELECT id,from_location_id,to_location_id,transit_location_id FROM inventory_transfers WHERE id=$1 FOR UPDATE",[input.transferId]);const transfer=r.rows[0];invariant(transfer,"not_found","Transfer was not found");
+  const places=await locations(client,[transfer.from_location_id,transfer.to_location_id,transfer.transit_location_id]);const dest=places.find(row=>row.id===transfer.to_location_id);invariant(dest?.is_active,"location_forbidden","Destination is inactive");if(dest.kind==="custody"){const party=await client.query<{kind:string;is_active:boolean}>("SELECT kind,is_active FROM parties WHERE id=$1 FOR SHARE",[dest.doctor_party_id]);invariant(party.rows[0]?.kind==="doctor"&&party.rows[0]?.is_active,"doctor_unavailable","Destination must belong to an active doctor");}invariant(await custodyOwnerAllowed(client,actor,who.party_id,dest.kind==="custody"?dest.doctor_party_id:null),"custody_owner_forbidden","Only the receiving doctor or authorized administrator can acknowledge custody");
   const lines=await client.query<{id:string;lot_id:string;qty:string;accepted:string;returned:string}>(`SELECT l.id,l.lot_id,l.qty::text,
  COALESCE((SELECT SUM(a.accepted_qty) FROM inventory_transfer_ack_lines a WHERE a.transfer_line_id=l.id),0)::text AS accepted,
  COALESCE((SELECT SUM(a.returned_qty) FROM inventory_transfer_ack_lines a WHERE a.transfer_line_id=l.id),0)::text AS returned
@@ -200,7 +246,9 @@ export async function acknowledgeCustodyTransfer(actor:InventoryActor,key:string
 export async function reconcileHistoricalMovements(actor:InventoryActor,key:string,input:LegacyReconciliationInput){
  uuid(input.id);reason(input.reason);
  invariant(Number.isSafeInteger(input.itemId)&&input.itemId>0,"invalid_identifier","A positive itemId is required");
- await ready();return inventoryOperation(actor,key,"legacy.reconcile",input,true,async client=>{
+ await ready();return inventoryOperation(actor,key,"legacy.reconcile",input,true,client=>reconcileHistoricalMovementsOn(client,actor,input));
+}
+export async function reconcileHistoricalMovementsOn(client:DbClient,actor:InventoryActor,input:LegacyReconciliationInput,preview=false){
   const itemRows=await client.query<{id:number;unit:string;is_active:boolean}>("SELECT id,unit,is_active FROM inventory_items WHERE id=$1 FOR UPDATE",[input.itemId]);
   const item=itemRows.rows[0];invariant(item?.is_active,"item_unavailable","Historical reconciliation item must be active");
   const placeRows=await locations(client,[input.locationId]);const place=placeRows[0];
@@ -250,6 +298,8 @@ export async function reconcileHistoricalMovements(actor:InventoryActor,key:stri
     payableId:row.payable_id,
    })),
   });
+  if(preview)return {id:input.id,itemId:item.id,locationId:place.id,status:"preview" as const,netReconciledBaseQuantity:plan.netReconciledBaseQuantity,
+    lotsCreated:0,allocationsCreated:0,clinicMovementEffects:0,payableEffects:0,cashEffects:0,plan};
   for(const lot of plan.lotsToCreate){
    let lotId=lotIdByMovement.get(lot.movementId);
    if(!lotId){
@@ -266,13 +316,12 @@ export async function reconcileHistoricalMovements(actor:InventoryActor,key:stri
   await verifyLedgerReconciliation(client,[item.id]);
   await writeInventoryAudit(client,actor,"inventory_reconciliation",input.id,"legacy_reconcile",{itemId:item.id,locationId:place.id,netReconciledBaseQuantity:plan.netReconciledBaseQuantity,lotsCreated:plan.lotsToCreate.length,allocationsCreated:plan.allocationsToCreate.length,reason:input.reason});
   return {id:input.id,itemId:item.id,locationId:place.id,status:"reconciled" as const,netReconciledBaseQuantity:plan.netReconciledBaseQuantity,lotsCreated:plan.lotsToCreate.length,allocationsCreated:plan.allocationsToCreate.length,clinicMovementEffects:0,payableEffects:0,cashEffects:0};
- });
 }
 export async function approveCustodyWaste(actor:InventoryActor,key:string,input:CustodyWasteApprovalInput){
  uuid(input.id);uuid(input.lotId);reason(input.reason);
  invariant(typeof input.locationId==="string"&&input.locationId.trim().length>0,"invalid_location","Custody location is required");
  await ready();return inventoryOperation(actor,key,"custody.approve_waste",input,true,async client=>{
-  const who=await requireInventoryActor(client,actor,true);
+  const who=await requireInventoryActor(client,actor);
   const places=await locations(client,[input.locationId]);const source=places[0];
   invariant(source?.is_active&&source.kind==="custody"&&source.doctor_party_id!==null,"location_forbidden","Waste approval requires an active doctor custody location");
   invariant(who.party_id===null||who.party_id!==source.doctor_party_id,"invalid_waste_approval","Custody waste approval requires an independent administrator");
@@ -299,14 +348,14 @@ export async function recordCustodyUsage(actor:InventoryActor,key:string,input:C
  if(input.kind==="returned_to_store")invariant(typeof input.storeLocationId==="string"&&input.storeLocationId.trim().length>0,"location_forbidden","Returning unused custody material requires a store location");
  const opScope=input.kind==="returned_to_store"?"custody.return_to_store":"custody.consume";
  await ready();return inventoryOperation(actor,key,opScope,input,false,async client=>{
-  const who=await requireInventoryActor(client,actor,false);
+  const who=await requireInventoryActor(client,actor);
   const placeIds=input.kind==="returned_to_store"&&input.storeLocationId?[input.locationId,input.storeLocationId]:[input.locationId];
   const places=await locations(client,placeIds);
   const source=places.find(row=>row.id===input.locationId);
   invariant(source?.is_active&&source.kind==="custody"&&source.doctor_party_id!==null,"location_forbidden","Source must be an active doctor custody location");
   const party=await client.query<{kind:string;is_active:boolean}>("SELECT kind,is_active FROM parties WHERE id=$1 FOR SHARE",[source.doctor_party_id]);
   invariant(party.rows[0]?.kind==="doctor"&&party.rows[0]?.is_active,"doctor_unavailable","Custody location must belong to an active doctor");
-  invariant(actor.role==="admin"||(actor.role==="doctor"&&who.party_id!==null&&source.doctor_party_id===who.party_id),"custody_owner_forbidden","Only the custody owner doctor or an administrator can record custody usage or return");
+  invariant(await custodyOwnerAllowed(client,actor,who.party_id,source.doctor_party_id),"custody_owner_forbidden","Only the custody owner doctor or an administrator can record custody usage or return");
   let storePlace:Location|null=null;
   if(input.kind==="returned_to_store"){
    storePlace=places.find(row=>row.id===input.storeLocationId)??null;
@@ -335,8 +384,9 @@ export async function recordCustodyUsage(actor:InventoryActor,key:string,input:C
     u.role AS approver_role,u.is_active AS approver_active,u.party_id AS approver_party_id
     FROM custody_waste_approvals a JOIN users u ON u.id=a.approved_by WHERE a.id=$1 FOR UPDATE OF a FOR SHARE OF u`,[approvalId]);
    const approval=approvalRows.rows[0];
-   invariant(approval&&approval.approver_role==="admin"&&approval.approver_active,"invalid_waste_approval","Approved waste requires an active administrator approval record");
-   invariant(approval.approver_party_id===null||approval.approver_party_id!==source.doctor_party_id,"invalid_waste_approval","Self-approval of custody waste is forbidden");
+   const approvalCurrent = approval?.approver_active && ((await readStaffActionOverrideForAccount(client, approval.approved_by, "inventory.custody.approve-waste")) ?? approval.approver_role === "admin");
+   invariant(approvalCurrent,"invalid_waste_approval","Approved waste requires an active administrator approval record");
+   invariant((approval.approver_party_id===null||approval.approver_party_id!==source.doctor_party_id),"invalid_waste_approval","Self-approval of custody waste is forbidden");
    invariant(approval.location_id===source.id&&approval.lot_id===lot.id&&approval.doctor_party_id===source.doctor_party_id,"invalid_waste_approval","Waste approval does not match this custody location, doctor, or lot");
    const usedRows=await client.query<{used_qty:string}>("SELECT COALESCE(SUM(qty),0)::text AS used_qty FROM custody_usage_events WHERE waste_approval_id=$1 AND kind='approved_waste'",[approvalId]);
    const usedAtoms=quantityAtoms(usedRows.rows[0]?.used_qty??"0",3,true);
@@ -428,9 +478,28 @@ export async function recordCustodyUsage(actor:InventoryActor,key:string,input:C
     clinicalAttributionStatus="verified";
    }
    invariant(patientIdNum!==null,"clinical_context_mismatch","Clinical attribution requires a verified patient");
-   const allowed=await doctorOwnsPatient(source.doctor_party_id,patientIdNum,client);
+   const allowed=await doctorOwnsPatient(source.doctor_party_id,patientIdNum,client)
+     && (!actor.session || await canAccessPatient(actor.session, patientIdNum, undefined, client));
    invariant(allowed,"clinical_context_forbidden","Doctor is not authorized to attribute material consumption to this patient");
    verifiedPatientId=String(patientIdNum);
+  }
+  let serviceKey:string|null=null;
+  let executionRows:import("./stock-issue").StockProcedureSource[]=[];
+  if(input.serviceId!=null || input.additional===true){
+   const {stockSchemaReady,stockSourceKey,serviceEvidence}=await import("./stock-issue");
+   invariant(await stockSchemaReady(client),"schema_not_ready","يحتاج ربط مادة الإجراء إلى جداول الحركات المتتبعة.");
+   invariant(input.kind==="consumed" && verifiedVisitId && verifiedPatientId && clinicalAttributionStatus==="verified" && quantityState==="confirmed",
+    "clinical_context_mismatch","يلزم استهلاك مؤكد وزيارة ومريض مثبتان.");
+   invariant(input.serviceId==null || Number.isSafeInteger(input.serviceId) && input.serviceId>0,"clinical_context_mismatch","اختر الخدمة المسجلة في الزيارة.");
+   const binding={itemId:lot.item_id,visitId:Number(verifiedVisitId),patientId:Number(verifiedPatientId),serviceId:input.serviceId,additional:input.additional,
+    requestId:input.id,quantity:normalizedQty,reason:input.reason};
+   const service=await serviceEvidence(client,binding);
+   executionRows=service?.rows??[];
+   if(service)invariant(service.doctor_party_id!==null && service.doctor_party_id===source.doctor_party_id,"clinical_context_forbidden","العهدة ليست للطبيب المنفذ للخدمة.");
+   serviceKey=service?stockSourceKey(binding):"custody:"+input.id;
+   await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",["stock-issue:"+serviceKey]);
+   const used=await client.query("SELECT 1 FROM inventory_stock_issues WHERE source_key=$1",[serviceKey]);
+   invariant(!used.rowCount,"duplicate_consumption","تم تأكيد نفس استهلاك الإجراء من مصدر سابق.");
   }
   let movementId:number|null=null;
   if(input.kind==="consumed"||input.kind==="approved_waste"){
@@ -439,19 +508,25 @@ export async function recordCustodyUsage(actor:InventoryActor,key:string,input:C
    movementId=movement.rows[0].id;
    await client.query("INSERT INTO inventory_movement_allocations(id,movement_id,lot_id,location_id,qty) VALUES($1,$2,$3,$4,$5::numeric)",[randomUUID(),movementId,lot.id,source.id,normalizedQty]);
   }
-  const doc={id:input.id,usageKey,locationId:source.id,storeLocationId:storePlace?.id??null,lotId:lot.id,itemId:lot.item_id,kind:input.kind,baseQuantity:normalizedQty,quantityState,patientId:verifiedPatientId,visitId:verifiedVisitId,caseId:verifiedCaseId,procedureId:verifiedProcedureId,clinicalAttributionStatus,wasteApprovalId:rawWasteApprovalId,reason:input.reason};
+  if(serviceKey && movementId)await client.query(`INSERT INTO inventory_stock_issues
+   (movement_id,source_key,item_id,location_id,qty,actor_id,visit_id,patient_id,service_id,doctor_party_id,issue_kind,request_reason)
+   VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'custody',$11)`,[movementId,serviceKey,lot.item_id,source.id,normalizedQty,actor.userId,
+   Number(verifiedVisitId),Number(verifiedPatientId),input.serviceId??null,source.doctor_party_id,input.reason]);
+  if(movementId&&executionRows.length)await (await import("./stock-issue")).saveProcedureSources(client,movementId,executionRows);
+  const doc={id:input.id,usageKey,locationId:source.id,doctorPartyId:source.doctor_party_id,storeLocationId:storePlace?.id??null,lotId:lot.id,itemId:lot.item_id,kind:input.kind,baseQuantity:normalizedQty,quantityState,patientId:verifiedPatientId,visitId:verifiedVisitId,caseId:verifiedCaseId,procedureId:verifiedProcedureId,clinicalAttributionStatus,wasteApprovalId:rawWasteApprovalId,reason:input.reason};
   await client.query("INSERT INTO custody_usage_events(id,usage_key,location_id,store_location_id,lot_id,movement_id,kind,qty,quantity_state,patient_id,visit_id,case_id,procedure_id,waste_approval_id,reason,cost_snapshot,document,created_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8::numeric,$9,$10,$11,$12,$13,$14,$15,$16::jsonb,$17::jsonb,$18)",[input.id,usageKey,source.id,storePlace?.id??null,lot.id,movementId,input.kind,normalizedQty,quantityState,verifiedPatientId,verifiedVisitId,verifiedCaseId,verifiedProcedureId,rawWasteApprovalId,input.reason,JSON.stringify(lot.cost_snapshot),JSON.stringify(doc),actor.userId]);
   await writeInventoryAudit(client,actor,"custody_usage",input.id,input.kind,{locationId:source.id,storeLocationId:storePlace?.id??null,lotId:lot.id,baseQuantity:normalizedQty,quantityState,patientId:verifiedPatientId,visitId:verifiedVisitId,caseId:verifiedCaseId,procedureId:verifiedProcedureId,clinicalAttributionStatus});
   return {id:input.id,usageKey,kind:input.kind,locationId:source.id,storeLocationId:storePlace?.id??null,lotId:lot.id,baseQuantity:normalizedQty,clinicalAttributionStatus,movementId,clinicMovementEffects:movementId?1:0,payableEffects:0,cashEffects:0};
  });
 }
 export async function recordCustodyStocktake(actor:InventoryActor,key:string,input:CustodyStocktakeInput){
+ invariant(Object.keys(input).every(key => "id locationId lotId countedQuantity reason".split(" ").includes(key)), "invalid_document", "Unknown custody document field");
  uuid(input.id);uuid(input.lotId);reason(input.reason);
  await ready();return inventoryOperation(actor,key,"custody.stocktake",input,false,async client=>{
-  const who=await requireInventoryActor(client,actor,false);
+  const who=await requireInventoryActor(client,actor);
   const places=await locations(client,[input.locationId]);const source=places[0];
   invariant(source?.is_active&&source.kind==="custody","location_forbidden","Stocktake requires an active doctor custody location");
-  invariant(actor.role==="admin"||(actor.role==="doctor"&&who.party_id!==null&&source.doctor_party_id===who.party_id),"custody_owner_forbidden","Only the custody owner doctor or an administrator can record a custody stocktake");
+  invariant(await custodyOwnerAllowed(client,actor,who.party_id,source.doctor_party_id),"custody_owner_forbidden","Only the custody owner doctor or an administrator can record a custody stocktake");
   const stock=await lots(client,[input.lotId]);const lot=stock[0];invariant(lot,"not_found","Custody lot was not found");
   await lockItems(client,[lot.item_id]);const current=await balances(client);
   const precision=basePrecision(lot);const scale=10n**BigInt(3-precision);
@@ -664,14 +739,15 @@ async function verifyPackageEvidence(client:DbClient,evKey:string,locationId:str
  };
 }
 export async function closeCustodyPackage(actor:InventoryActor,key:string,input:CustodyPackageClosureInput){
+ invariant(Object.keys(input).every(key => "id packageId evidenceEventId locationId lotId hazard policy evidenceAction originalQuantity recordedConsumptionQuantity returnedOrTransferredQuantity approvedWasteQuantity remainingQuantity reason".split(" ").includes(key)), "invalid_document", "Unknown custody document field");
  uuid(input.id);uuid(input.lotId);reason(input.reason);
  invariant(typeof input.packageId==="string"&&input.packageId.trim().length>0&&input.packageId.trim().length<=240,"invalid_document_id","A packageId is required");
  invariant(typeof input.evidenceEventId==="string"&&input.evidenceEventId.trim().length>0&&input.evidenceEventId.trim().length<=240,"invalid_document_id","An evidenceEventId is required");
  await ready();return inventoryOperation(actor,key,"custody.close_package",input,false,async client=>{
-  const who=await requireInventoryActor(client,actor,false);
+  const who=await requireInventoryActor(client,actor);
   const places=await locations(client,[input.locationId]);const source=places[0];
   invariant(source?.is_active&&source.kind==="custody","location_forbidden","Package closure requires an active doctor custody location");
-  invariant(actor.role==="admin"||(actor.role==="doctor"&&who.party_id!==null&&source.doctor_party_id===who.party_id),"custody_owner_forbidden","Only the custody owner doctor or an administrator can close a custody package");
+  invariant(await custodyOwnerAllowed(client,actor,who.party_id,source.doctor_party_id),"custody_owner_forbidden","Only the custody owner doctor or an administrator can close a custody package");
   const stock=await lots(client,[input.lotId]);const lot=stock[0];invariant(lot,"not_found","Custody lot was not found");
   await lockItems(client,[lot.item_id]);
   await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",[`custody.lot_loc:${source.id}:${lot.id}`]);
@@ -946,10 +1022,10 @@ export async function proposeAnnualCustodySettlement(actor:InventoryActor,key:st
 export async function objectCustodySettlement(actor:InventoryActor,key:string,input:CustodySettlementObjectionInput){
  uuid(input.id);uuid(input.settlementId);reason(input.reason);
  await ready();return inventoryOperation(actor,key,"custody.object_settlement",input,false,async client=>{
-  const who=await requireInventoryActor(client,actor,false);
+  const who=await requireInventoryActor(client,actor);
   const settlementRows=await client.query<{id:string;doctor_party_id:number;period_id:string}>("SELECT id::text,doctor_party_id,period_id FROM custody_annual_settlements WHERE id=$1 FOR SHARE",[input.settlementId]);
   const settlement=settlementRows.rows[0];invariant(settlement,"not_found","Custody settlement proposal was not found");
-  invariant(actor.role==="admin"||(actor.role==="doctor"&&who.party_id!==null&&settlement.doctor_party_id===who.party_id),"custody_owner_forbidden","Only the settlement doctor or an administrator can record an objection");
+  invariant(await custodyOwnerAllowed(client,actor,who.party_id,settlement.doctor_party_id,"inventory.custody.settlement.propose"),"custody_owner_forbidden","Only the settlement doctor or an administrator can record an objection");
   await client.query("INSERT INTO custody_settlement_objections(id,settlement_id,actor_id,reason) VALUES($1,$2,$3,$4)",[input.id,settlement.id,actor.userId,input.reason]);
   await writeInventoryAudit(client,actor,"custody_settlement",settlement.id,"object",{objectionId:input.id,reason:input.reason});
   return {id:input.id,settlementId:settlement.id,status:"objected_under_review" as const,clinicMovementEffects:0,payableEffects:0,cashEffects:0};
@@ -958,20 +1034,34 @@ export async function objectCustodySettlement(actor:InventoryActor,key:string,in
 function roundedQuote(lot:Lot,quantity:string):{currency:Currency;amountMinor:number}|null{
  try{const price=lot.cost_snapshot.price as {state:string;currency:string;unitPriceMinor:number};const conversion=lot.cost_snapshot.conversion as {baseUnitsPerEnteredUnit:string};const currency=lot.cost_snapshot.currency as Currency;
   if(!price||price.state!=="known"||!["YER","SAR","USD"].includes(currency)||price.currency!==currency||!Number.isSafeInteger(price.unitPriceMinor)||price.unitPriceMinor<0)return null;
-  const factor=decimalRatio(conversion.baseUnitsPerEnteredUnit);if(factor.numerator<=0n)return null;const numerator=BigInt(price.unitPriceMinor)*quantityAtoms(quantity,3,true)*factor.denominator,denominator=1000n*factor.numerator;const rounded=(numerator*2n+denominator)/(denominator*2n);if(rounded>BigInt(Number.MAX_SAFE_INTEGER))return null;return {currency,amountMinor:Number(rounded)};
+  const factor=decimalRatio(lot.cost_snapshot.origin==="opening_count" ? "1" : conversion.baseUnitsPerEnteredUnit);if(factor.numerator<=0n)return null;const numerator=BigInt(price.unitPriceMinor)*quantityAtoms(quantity,3,true)*factor.denominator,denominator=1000n*factor.numerator;const rounded=(numerator*2n+denominator)/(denominator*2n);if(rounded>BigInt(Number.MAX_SAFE_INTEGER))return null;return {currency,amountMinor:Number(rounded)};
  }catch{return null;}
 }
 export async function readDoctorCustody(actor:InventoryActor,offset=0){invariant(Number.isSafeInteger(offset)&&offset>=0&&offset<=100000,"invalid_page","Invalid page offset");await ready();return withTransaction(getPool(),async client=>{
  await client.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
- const who=await requireInventoryActor(client,actor,false);invariant(actor.role==="admin"||(actor.role==="doctor"&&who.party_id!==null),"custody_read_forbidden","Custody statements are limited to the doctor owner or administrator");
- const allLocations=await locations(client);const visible=allLocations.filter(row=>actor.role==="admin"||(row.kind==="custody"&&row.doctor_party_id===who.party_id));const visibleIds=visible.map(row=>row.id);const stock=await lots(client);const current=await balances(client);const today=clinicDateString(new Date(),CLINIC_ZONE_FALLBACK);const ledger=await ledgerRows(client);const incomplete=new Set(ledger.filter(row=>!reconciled(row)).map(row=>row.id));
- const values=new Map<string,{currency:Currency;amountMinor:number}>();if(actor.role==="admin")for(const lot of stock){const rows=current.filter(row=>row.lot_id===lot.id&&quantityAtoms(row.qty,3,true)>0n);if(!rows.length)continue;const total=rows.reduce((sum,row)=>sum+quantityAtoms(row.qty),0n);const quote=roundedQuote(lot,quantityText(total));if(quote)for(const share of allocateMinor(quote.amountMinor,rows.map(row=>({id:row.location_id,weight:String(quantityAtoms(row.qty))}))))values.set(`${lot.id}:${share.id}`,{currency:quote.currency,amountMinor:share.amountMinor});}
- const transfers=await client.query<{id:string;from_location_id:string;to_location_id:string;transit_location_id:string;reason:string;created_at:Date}>(`SELECT t.id,t.from_location_id,t.to_location_id,t.transit_location_id,t.reason,t.created_at FROM inventory_transfers t WHERE (t.to_location_id=ANY($1::text[]) OR ($2 AND t.from_location_id=ANY($1::text[]))) AND EXISTS (SELECT 1 FROM inventory_transfer_lines l WHERE l.transfer_id=t.id AND l.qty>COALESCE((SELECT SUM(a.accepted_qty+a.returned_qty) FROM inventory_transfer_ack_lines a WHERE a.transfer_line_id=l.id),0)) ORDER BY t.created_at DESC,t.id LIMIT 21 OFFSET $3`,[visibleIds,actor.role==="admin",offset]);
+ await (await import("./stock-branches")).requireClinicInventoryScope(client,actor,true);
+ const who=await requireInventoryActor(client,actor);
+ invariant(await inventoryAllowed(client, actor, "inventory.custody.view", actor.role === "admin" || actor.role === "doctor"),
+   "custody_read_forbidden", "Custody statement requires current read authority");
+ const oversight = await inventoryAllowed(client, actor, "inventory.custody.dispatch", actor.role === "admin");
+ const prices = await inventoryAllowed(client, actor, "inventory.costs.view", actor.role === "admin");
+ const settlementValues = await inventoryAllowed(client, actor, "inventory.costs.view", actor.role === "admin" || actor.role === "doctor");
+ const reconcile = await inventoryAllowed(client, actor, "inventory.reconcile", actor.role === "admin");
+ const partyId = actor.role === "doctor" ? who.party_id : null;
+ invariant(oversight || partyId !== null, "custody_read_forbidden", "Custody statement requires oversight or a linked clinician");
+ const allLocations=await locations(client);const visible=allLocations.filter(row=>oversight||(row.kind==="custody"&&row.doctor_party_id===partyId));const visibleIds=visible.map(row=>row.id);const stock=await lots(client);const current=await balances(client);const today=clinicDateString(new Date(),CLINIC_ZONE_FALLBACK);const ledger=await ledgerRows(client);const incomplete=new Set(ledger.filter(row=>!reconciled(row)).map(row=>row.id));
+ const values=new Map<string,{currency:Currency;amountMinor:number}>();if(prices)for(const lot of stock){const rows=current.filter(row=>row.lot_id===lot.id&&quantityAtoms(row.qty,3,true)>0n);if(!rows.length)continue;const total=rows.reduce((sum,row)=>sum+quantityAtoms(row.qty),0n);const quote=roundedQuote(lot,quantityText(total));if(quote)for(const share of allocateMinor(quote.amountMinor,rows.map(row=>({id:row.location_id,weight:String(quantityAtoms(row.qty))}))))values.set(`${lot.id}:${share.id}`,{currency:quote.currency,amountMinor:share.amountMinor});}
+ const transfers=await client.query<{id:string;from_location_id:string;to_location_id:string;transit_location_id:string;reason:string;created_at:Date}>(`SELECT t.id,t.from_location_id,t.to_location_id,t.transit_location_id,t.reason,t.created_at FROM inventory_transfers t WHERE (t.to_location_id=ANY($1::text[]) OR ($2 AND t.from_location_id=ANY($1::text[]))) AND EXISTS (SELECT 1 FROM inventory_transfer_lines l WHERE l.transfer_id=t.id AND l.qty>COALESCE((SELECT SUM(a.accepted_qty+a.returned_qty) FROM inventory_transfer_ack_lines a WHERE a.transfer_line_id=l.id),0)) ORDER BY t.created_at DESC,t.id LIMIT 21 OFFSET $3`,[visibleIds,oversight,offset]);
  const pending=[];for(const transfer of transfers.rows.slice(0,20)){const lines=await client.query<{id:string;lot_id:string;remaining:string}>(`SELECT l.id,l.lot_id,(l.qty-COALESCE((SELECT SUM(a.accepted_qty+a.returned_qty) FROM inventory_transfer_ack_lines a WHERE a.transfer_line_id=l.id),0))::text AS remaining FROM inventory_transfer_lines l WHERE transfer_id=$1 ORDER BY id`,[transfer.id]);const open=lines.rows.filter(line=>quantityAtoms(line.remaining,3,true)>0n);if(open.length)pending.push({id:transfer.id,reason:transfer.reason,fromLabel:allLocations.find(row=>row.id===transfer.from_location_id)?.label??"",destinationLabel:allLocations.find(row=>row.id===transfer.to_location_id)?.label??"",createdAt:transfer.created_at.toISOString(),lines:open.map(line=>({id:line.id,lotId:line.lot_id,name:stock.find(row=>row.id===line.lot_id)?.name??"",unit:stock.find(row=>row.id===line.lot_id)?.unit??"",remainingQuantity:quantityText(quantityAtoms(line.remaining))}))});}
  const usageRows=visibleIds.length?(await client.query<{id:string;usage_key:string;location_id:string;store_location_id:string|null;lot_id:string;kind:string;qty:string;quantity_state:string;patient_id:string|null;visit_id:string|null;case_id:string|null;procedure_id:string|null;reason:string;created_at:Date}>("SELECT id::text,usage_key,location_id,store_location_id,lot_id::text,kind,qty::text,quantity_state,patient_id,visit_id,case_id,procedure_id,reason,created_at FROM custody_usage_events WHERE location_id=ANY($1::text[]) ORDER BY created_at DESC,id LIMIT 25",[visibleIds])).rows:[];
- const stocktakeRows=visibleIds.length?(await client.query<{id:string;location_id:string;lot_id:string;expected_qty:string;counted_qty:string;difference_qty:string;review_required:boolean;reason:string;created_at:Date}>("SELECT id::text,location_id,lot_id::text,expected_qty::text,counted_qty::text,difference_qty::text,review_required,reason,created_at FROM custody_stocktakes WHERE location_id=ANY($1::text[]) ORDER BY created_at DESC,id LIMIT 25",[visibleIds])).rows:[];
- const closureRows=visibleIds.length?(await client.query<{id:string;package_id:string;evidence_event_id:string;location_id:string;lot_id:string;hazard:string;policy:string;evidence_action:string;unexplained_atoms:string;review_required:boolean;reason:string;created_at:Date}>("SELECT id::text,package_id,evidence_event_id,location_id,lot_id::text,hazard,policy,evidence_action,unexplained_atoms::text,review_required,reason,created_at FROM custody_package_closures WHERE location_id=ANY($1::text[]) ORDER BY created_at DESC,id LIMIT 25",[visibleIds])).rows:[];
- const settlementRows=(await client.query<{id:string;doctor_party_id:number;period_id:string;currency:Currency;applied_deductions_minor:string;attributable_consumption_minor:string|null;supplemental_minor:string|null;direction:string;status:string;reason:string;created_at:Date;objection_count:number}>("SELECT s.id::text,s.doctor_party_id,s.period_id,s.currency,s.applied_deductions_minor::text,s.attributable_consumption_minor::text,s.supplemental_minor::text,s.direction,s.status,s.reason,s.created_at,(SELECT COUNT(*)::int FROM custody_settlement_objections o WHERE o.settlement_id=s.id) AS objection_count FROM custody_annual_settlements s WHERE ($1 OR s.doctor_party_id=$2) ORDER BY s.created_at DESC,s.id LIMIT 25",[actor.role==="admin",who.party_id])).rows;
+ const visibleUsage = [];
+ for (const row of usageRows) {
+   if (actor.session && row.patient_id && !await canAccessPatient(actor.session, Number(row.patient_id), undefined, client, "snapshot")) continue;
+   visibleUsage.push(row);
+ }
+ const stocktakeRows=visibleIds.length?(await client.query<{id:string;location_id:string;lot_id:string;expected_qty:string;counted_qty:string;difference_qty:string;review_required:boolean;created_by:number;reason:string;created_at:Date}>("SELECT id::text,created_by,location_id,lot_id::text,expected_qty::text,counted_qty::text,difference_qty::text,review_required,reason,created_at FROM custody_stocktakes WHERE location_id=ANY($1::text[]) ORDER BY created_at DESC,id LIMIT 25",[visibleIds])).rows:[];
+ const closureRows=visibleIds.length?(await client.query<{id:string;package_id:string;evidence_event_id:string;location_id:string;lot_id:string;hazard:string;policy:string;evidence_action:string;unexplained_atoms:string;review_required:boolean;created_by:number;reason:string;created_at:Date}>("SELECT id::text,created_by,package_id,evidence_event_id,location_id,lot_id::text,hazard,policy,evidence_action,unexplained_atoms::text,review_required,reason,created_at FROM custody_package_closures WHERE location_id=ANY($1::text[]) ORDER BY created_at DESC,id LIMIT 25",[visibleIds])).rows:[];
+ const settlementRows=(await client.query<{id:string;doctor_party_id:number;period_id:string;currency:Currency;applied_deductions_minor:string;attributable_consumption_minor:string|null;supplemental_minor:string|null;direction:string;status:string;reason:string;created_at:Date;objection_count:number}>("SELECT s.id::text,s.doctor_party_id,s.period_id,s.currency,s.applied_deductions_minor::text,s.attributable_consumption_minor::text,s.supplemental_minor::text,s.direction,s.status,s.reason,s.created_at,(SELECT COUNT(*)::int FROM custody_settlement_objections o WHERE o.settlement_id=s.id) AS objection_count FROM custody_annual_settlements s WHERE ($1 OR s.doctor_party_id=$2) ORDER BY s.created_at DESC,s.id LIMIT 25",[oversight,partyId])).rows;
  // Build closableLots per custody location (including depleted 0-balance lots that had historical custody inbound allocation at that location — R06)
  // Uses full-table unclosed tranche calculation in custodyLotHistory (never truncated by closureRows LIMIT 25).
  const custodyLocationIds=visible.filter(p=>p.kind==="custody").map(p=>p.id);
@@ -1108,19 +1198,23 @@ export async function readDoctorCustody(actor:InventoryActor,offset=0){invariant
  const allClosableLots=Array.from(closableByLocation.values()).flat().filter(c=>!c.alreadyClosed);
  return {
   scope:INVENTORY_CLINIC_SCOPE,
-  pricesAllowed:actor.role==="admin",
-  locations:visible.map(place=>({id:place.id,label:place.label,kind:place.kind,doctorPartyId:place.doctor_party_id,lots:current.filter(row=>row.location_id===place.id&&quantityAtoms(row.qty,3,true)>0n).map(row=>{const lot=stock.find(lot=>lot.id===row.lot_id)!;const quote=values.get(`${lot.id}:${place.id}`);const capacity=locationCapacity(lot,place.id,current);const canIssue=eligible(lot,today)&&!incomplete.has(lot.item_id);return {lotId:lot.id,itemId:lot.item_id,name:lot.name,unit:lot.unit,quantity:quantityText(capacity.total),availableQuantity:quantityText(canIssue?capacity.available:0n),wasteQuantity:quantityText(!incomplete.has(lot.item_id)?capacity.available:0n),heldQuantity:quantityText(capacity.held),lotCode:lot.lot_code,expiryDate:lot.expiry_date,availability:canIssue&&capacity.available>0n?"available":"unavailable",trackingState:incomplete.has(lot.item_id)?"incomplete":"allocated",...(actor.role==="admin"?{quote:quote??null,costState:quote?"estimated":lot.cost_status==="known"?"known":"missing"}:{})};}),closableLots:(closableByLocation.get(place.id)??[]).filter(c=>!c.alreadyClosed)})),
+  replenishmentTargets: await loadCustodyTargets(client, visibleIds),
+  pricesAllowed:prices,
+  locations:visible.map(place=>({id:place.id,label:place.label,kind:place.kind,doctorPartyId:place.doctor_party_id,lots:current.filter(row=>row.location_id===place.id&&quantityAtoms(row.qty,3,true)>0n).map(row=>{const lot=stock.find(lot=>lot.id===row.lot_id)!;const quote=values.get(`${lot.id}:${place.id}`);const capacity=locationCapacity(lot,place.id,current);const canIssue=eligible(lot,today)&&!incomplete.has(lot.item_id);return {lotId:lot.id,itemId:lot.item_id,name:lot.name,unit:lot.unit,quantity:quantityText(capacity.total),availableQuantity:quantityText(canIssue?capacity.available:0n),wasteQuantity:quantityText(!incomplete.has(lot.item_id)?capacity.available:0n),heldQuantity:quantityText(capacity.held),lotCode:lot.lot_code,expiryDate:lot.expiry_date,availability:canIssue&&capacity.available>0n?"available":"unavailable",trackingState:incomplete.has(lot.item_id)?"incomplete":"allocated",...(prices?{quote:quote??null,costState:quote?"estimated":lot.cost_status==="known"?"known":"missing"}:{})};}),closableLots:(closableByLocation.get(place.id)??[]).filter(c=>!c.alreadyClosed)})),
   closableLots:allClosableLots,
   storeLocations:allLocations.filter(row=>row.kind==="store"&&row.is_active).map(row=>({id:row.id,label:row.label})),
   pendingTransfers:pending,
   transferOffset:offset,
   hasMoreTransfers:transfers.rows.length>20,
-  reconciliationRequired:actor.role==="admin"?ledger.filter(row=>!reconciled(row)).map(row=>({itemId:row.id,name:row.name,unit:row.unit,clinicQuantity:row.global_qty,allocatedQuantity:row.allocated_qty})):[],
+  reconciliationRequired:reconcile?ledger.filter(row=>!reconciled(row)).map(row=>({itemId:row.id,name:row.name,unit:row.unit,clinicQuantity:row.global_qty,allocatedQuantity:row.allocated_qty})):[],
   legacySourceReconciliationRequired,
-  usageEvents:usageRows.map(row=>({id:row.id,usageKey:row.usage_key,locationId:row.location_id,storeLocationId:row.store_location_id,lotId:row.lot_id,name:stock.find(l=>l.id===row.lot_id)?.name??"",unit:stock.find(l=>l.id===row.lot_id)?.unit??"",kind:row.kind,quantity:quantityText(quantityAtoms(row.qty,3,true)),quantityState:row.quantity_state,patientId:row.patient_id,visitId:row.visit_id,caseId:row.case_id,procedureId:row.procedure_id,reason:row.reason,createdAt:row.created_at.toISOString()})),
+  usageEvents:visibleUsage.map(row=>({id:row.id,usageKey:row.usage_key,locationId:row.location_id,storeLocationId:row.store_location_id,lotId:row.lot_id,name:stock.find(l=>l.id===row.lot_id)?.name??"",unit:stock.find(l=>l.id===row.lot_id)?.unit??"",kind:row.kind,quantity:quantityText(quantityAtoms(row.qty,3,true)),quantityState:row.quantity_state,patientId:row.patient_id,visitId:row.visit_id,caseId:row.case_id,procedureId:row.procedure_id,reason:row.reason,createdAt:row.created_at.toISOString()})),
+  varianceReviews: (await (await import("./custody-variance")).readVarianceReviews(client, [...stocktakeRows, ...closureRows].map(row => row.id)))
+    .map(row => ({...row, independentReviewer: actor.userId !== row.investigatedBy &&
+      (row.source === "stocktake" ? stocktakeRows : closureRows).some(source => source.id === row.sourceId && source.created_by !== actor.userId)})),
   stocktakes:stocktakeRows.map(row=>({id:row.id,locationId:row.location_id,lotId:row.lot_id,name:stock.find(l=>l.id===row.lot_id)?.name??"",unit:stock.find(l=>l.id===row.lot_id)?.unit??"",expectedQuantity:quantityText(quantityAtoms(row.expected_qty,3,true)),countedQuantity:quantityText(quantityAtoms(row.counted_qty,3,true)),differenceQuantity:row.difference_qty.startsWith("-")?`-${quantityText(quantityAtoms(row.difference_qty.slice(1),3,true))}`:quantityText(quantityAtoms(row.difference_qty,3,true)),reviewRequired:row.review_required,reason:row.reason,createdAt:row.created_at.toISOString()})),
   packageClosures:closureRows.map(row=>({id:row.id,packageId:row.package_id,evidenceEventId:row.evidence_event_id,locationId:row.location_id,lotId:row.lot_id,name:stock.find(l=>l.id===row.lot_id)?.name??"",hazard:row.hazard,policy:row.policy,evidenceAction:row.evidence_action,unexplainedAtoms:Number(row.unexplained_atoms),reviewRequired:row.review_required,reason:row.reason,createdAt:row.created_at.toISOString()})),
-  settlements:settlementRows.map(row=>({id:row.id,doctorPartyId:row.doctor_party_id,periodId:row.period_id,currency:row.currency,appliedDeductionsMinor:Number(row.applied_deductions_minor),attributableConsumptionMinor:row.attributable_consumption_minor===null?null:Number(row.attributable_consumption_minor),supplementalMinor:row.supplemental_minor===null?null:Number(row.supplemental_minor),direction:row.direction,status:row.objection_count>0?"objected_under_review":row.status,objectionCount:row.objection_count,reason:row.reason,createdAt:row.created_at.toISOString()})),
+  settlements:settlementRows.filter(row => prices || (row.doctor_party_id === partyId && settlementValues)).map(row=>({id:row.id,doctorPartyId:row.doctor_party_id,periodId:row.period_id,currency:row.currency,appliedDeductionsMinor:Number(row.applied_deductions_minor),attributableConsumptionMinor:row.attributable_consumption_minor===null?null:Number(row.attributable_consumption_minor),supplementalMinor:row.supplemental_minor===null?null:Number(row.supplemental_minor),direction:row.direction,status:row.objection_count>0?"objected_under_review":row.status,objectionCount:row.objection_count,reason:row.reason,createdAt:row.created_at.toISOString()})),
   financialAdjustments:"not_automatic" as const,
  };
  });}

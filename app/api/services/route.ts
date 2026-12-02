@@ -1,12 +1,13 @@
+import {FinanceLeafDenied,financeLeafDenied,withFinanceLeaf} from "@/lib/finance-leaf-authority";
+import {staffActionVisible} from "@/lib/staff-access-types";
 import { invoicePriceQuote } from "@/lib/invoice-price-quote";
-import { invoicePricingSettings } from "@/lib/invoice-price-settings-db";
 import { NextResponse } from "next/server";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
-import { createService, findUserByUsername, getSettings, listServices, recordAudit } from "@/lib/db";
+import { createService, getSettingsInTransaction, listServices, insertAuditRow } from "@/lib/db";
 import { SERVICE_AUDIT_FIELDS, auditSnapshot } from "@/lib/audit-diff";
 import { parseAmount, CLINIC_BASE_CURRENCY } from "@/lib/money";
-import { canHandleMoney, canViewMoney, isAdmin } from "@/lib/roles";
+import { canHandleMoney, isAdmin } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
 import { readForeignPrices } from "@/lib/service-foreign-prices";
 import { catalogPricesByCurrency, foreignRatesFromSettings } from "@/lib/service-pricing";
@@ -21,20 +22,11 @@ export async function GET(request: Request) {
   if (!session) return denied();
   /* صلاحيات الوكيل المساعد: لائحة الأسعار من «المالية المخفية» — الطبيب يراها
      بتصريح المدير فقط (بعض المراكز تُبعد أسعارها عن أطبائها المتعاونين). */
-  if (session.role === "doctor") {
-    const user = await findUserByUsername(session.username).catch(() => null);
-    if (!user?.permissions?.canViewServicePrices) {
-      return NextResponse.json(
-        { message: "لائحة أسعار الخدمات مخفية بحسب إعدادات الصلاحيات." },
-        { status: 403 },
-      );
-    }
-  } else if (!canViewMoney(session.role)) {
-    return NextResponse.json({ message: "الصندوق والفواتير للإدارة والاستقبال." }, { status: 403 });
-  }
   const includeInactive = new URL(request.url).searchParams.get("all") === "1";
   try {
-    const [services, settings, invoiceSettings] = await Promise.all([listServices(includeInactive), getSettings(), canHandleMoney(session.role) ? invoicePricingSettings() : Promise.resolve(null)]);
+    return await withFinanceLeaf(session,["finance.service-prices.view"],false,async client=>{
+    const [services, settings, invoiceSettings] = await Promise.all([listServices(includeInactive,client), getSettingsInTransaction(client),
+      canHandleMoney(session.role) ? getSettingsInTransaction(client,{requireStoredExchangeRates:true}) : Promise.resolve(null)]);
     // (DAY1) سعر كل خدمة بكل عملة كما ستُسعَّر في الزيارة — الخاص أو المحوَّل بسعر الصرف.
     const rates = foreignRatesFromSettings(settings);
     return NextResponse.json(services.map((service) => ({
@@ -42,7 +34,9 @@ export async function GET(request: Request) {
       priceIn: catalogPricesByCurrency(service, rates),
       ...(invoiceSettings ? { invoiceQuotes: Object.fromEntries((["YER", "SAR", "USD"] as const).map(currency => [currency, invoicePriceQuote(service, currency, foreignRatesFromSettings(invoiceSettings))])) } : {}),
     })));
-  } catch {
+    });
+  } catch(error) {
+    if(error instanceof FinanceLeafDenied)return financeLeafDenied();
     return NextResponse.json({ message: "تعذّر تحميل قائمة الأسعار." }, { status: 500 });
   }
 }
@@ -50,11 +44,8 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   const session = await requireSession();
   if (!session) return denied();
-  if (!canHandleMoney(session.role)) {
-    return NextResponse.json({ message: "الصندوق والفواتير للإدارة والاستقبال." }, { status: 403 });
-  }
   // قائمة الأسعار تحكم كل فاتورة بعدها، فتحريرها للمدير وحده.
-  if (!isAdmin(session.role)) {
+  if (!staffActionVisible(session,"finance.service-prices.edit",isAdmin(session.role))) {
     return NextResponse.json({ message: "تعديل الأسعار للمدير وحده." }, { status: 403 });
   }
 
@@ -81,16 +72,19 @@ export async function POST(request: Request) {
   if (!foreign.ok) return NextResponse.json({ message: foreign.message }, { status: 400 });
 
   try {
-    const service = await createService({ name, category, priceMinor, ...foreign.patch });
+    return await withFinanceLeaf(session,["finance.service-prices.edit"],true,async client=>{
+    const service = await createService({ name, category, priceMinor, ...foreign.patch },client);
     // (P1-4) قائمة الأسعار تحكم كل فاتورة: إضافة خدمةٍ بسعرها تُدقَّق.
-    await recordAudit({
+    await insertAuditRow(client,{
       action: "service.create",
       entity: "service", entityId: service.id, entityLabel: service.name,
       details: auditSnapshot(service as unknown as Record<string, unknown>, SERVICE_AUDIT_FIELDS),
       actor: session.username, actorRole: session.role,
     });
     return NextResponse.json(service, { status: 201 });
-  } catch {
+    });
+  } catch(error) {
+    if(error instanceof FinanceLeafDenied)return financeLeafDenied();
     return NextResponse.json({ message: "تعذّر حفظ الخدمة." }, { status: 500 });
   }
 }

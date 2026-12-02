@@ -13,6 +13,7 @@ import { friendlyDateLong } from "@/lib/reminders";
 import { PLAN_STATUS_LABEL } from "@/lib/plans";
 import { ServiceSelect } from "./ServiceSelect";
 import { CollectPaymentModal } from "./CollectPaymentModal";
+import { staffActionVisible } from "@/lib/staff-access-types";
 import { InvoiceCancellation } from "./InvoiceCancellation";
 import { InvoiceCorrection } from "./InvoiceCorrection";
 import { restoreInvoiceRevision, type InvoiceRevisionCommand } from "@/lib/invoice-revision-view";
@@ -350,6 +351,8 @@ function restoreInvoiceCommand(command: FinancialCommand, patientId: number): In
 const ignoreDebtHold = () => {};
 
 interface PatientLedgerProps {
+  historyOnly?: boolean;
+  correctionOnly?: { invoiceId: number; onClose: () => void; onDone: (message: string) => void };
   receptionSchedules?: boolean;
   receptionCanCollect?: boolean;
   receptionCanPrintOwnReceipts?: boolean;
@@ -365,7 +368,7 @@ interface PatientLedgerProps {
   accountDetails?: ReactNode;
 }
 
-export function PatientLedger({ receptionSchedules, receptionCanCollect, receptionCanPrintOwnReceipts, bookingVersion, patientId, visitId, selectionContextKey = "", onClinicalChange, entryRequestKey = 0, onEntryRequestConsumed, onNavigationGuardChange, accountDetails }: PatientLedgerProps) {
+export function PatientLedger({ historyOnly, correctionOnly, receptionSchedules, receptionCanCollect, receptionCanPrintOwnReceipts, bookingVersion, patientId, visitId, selectionContextKey = "", onClinicalChange, entryRequestKey = 0, onEntryRequestConsumed, onNavigationGuardChange, accountDetails }: PatientLedgerProps) {
   const session = useSession();
   // A fresh patient/principal/permission owner cannot reuse another owner's read.
   const scope = JSON.stringify([patientId, session, visitId??null]);
@@ -407,6 +410,10 @@ export function PatientLedger({ receptionSchedules, receptionCanCollect, recepti
     let active = true,generation=0;
     const read=()=>{const request=++generation;void readFinancialJournal({ actor: session.username, patientId }).then(saved => {
       if (!active||request!==generation) return;
+      if (saved.command?.kind === "standalone-invoice") {
+        setJournal({ scope, revision: saved.revision, error: "أكمل الفاتورة اليدوية المحفوظة من صفحة عمليات الموظف المالية." });
+        return;
+      }
       adoptDurable(saved.command); setJournal({ scope, revision: saved.revision, error: null });
     }).catch(() => { if (active&&request===generation) setJournal({ scope, revision: 0, error: new FinancialRecoveryError("unavailable").message }); });};
     read();window.addEventListener(MONEY_JOURNAL_EVENT,read);
@@ -443,6 +450,25 @@ export function PatientLedger({ receptionSchedules, receptionCanCollect, recepti
       if(recoveryLifetime.current.owner!==recoveryOwner||!recoveryLifetime.current.active)return;
       setDebtRecoveries(current=>{const next=new Map(current);if(command)next.set(recoveryKey,command);else next.delete(recoveryKey);return next;});
   };
+  const changeRevisionRecovery = (command: InvoiceRevisionCommand | null) => {
+    if (recoveryLifetime.current.owner !== recoveryOwner || !recoveryLifetime.current.active) return;
+    setRevisionRecoveries(current => {
+      const next = new Map(current);
+      if (command) next.set(recoveryKey, command); else next.delete(recoveryKey);
+      return next;
+    });
+  };
+  if (correctionOnly) {
+    if (!staffActionVisible(session, "finance.invoices.correct", session.role === "admin")) return null;
+    const saved = revisionRecoveries.get(recoveryKey) ?? null;
+    const otherCommand = recovery || debtRecoveries.get(recoveryKey) || historicalRecoveries.get(recoveryKey)
+      || moneyRecoveries.get(recoveryKey) || reconciliationRecovery || (saved && saved.invoiceId !== correctionOnly.invoiceId);
+    if (otherCommand || !financialRecovery.ready) return <div><p role="status">{financialRecovery.error ?? (otherCommand
+      ? "توجد عملية مالية أخرى محفوظة لهذا المريض. أكمل الطلب الأصلي أولًا." : "جارٍ التحقق من الطلبات المحفوظة…")}</p>
+      <button type="button" onClick={correctionOnly.onClose}>إغلاق التصحيح</button></div>;
+    return <InvoiceCorrection key={scope} patientId={patientId} invoiceId={correctionOnly.invoiceId} recovery={saved}
+      onRecoveryChange={changeRevisionRecovery} financialRecovery={financialRecovery} onDone={correctionOnly.onDone} onCancel={correctionOnly.onClose}/>;
+  }
   if (receptionSchedules) {
     const held = !!(recovery || moneyRecoveries.get(recoveryKey) || historicalRecoveries.get(recoveryKey)
       || revisionRecoveries.get(recoveryKey) || reconciliationRecovery);
@@ -450,7 +476,7 @@ export function PatientLedger({ receptionSchedules, receptionCanCollect, recepti
       recovery={debtRecoveries.get(recoveryKey) ?? null} onRecoveryChange={changeDebtRecovery} onHold={ignoreDebtHold}
       enabled={session.role === "reception" && financialRecovery.ready && !held} onChanged={onClinicalChange ?? ignoreDebtHold} />;
   }
-  return <PatientLedgerContent key={scope} bookingVersion={bookingVersion} reconciliationRecovery={reconciliationRecovery} patientId={patientId} visitId={visitId} selectionContextKey={selectionContextKey} onClinicalChange={onClinicalChange} entryRequestKey={entryRequestKey} onEntryRequestConsumed={onEntryRequestConsumed} onNavigationGuardChange={onNavigationGuardChange}
+  return <PatientLedgerContent historyOnly={historyOnly} key={scope} bookingVersion={bookingVersion} reconciliationRecovery={reconciliationRecovery} patientId={patientId} visitId={visitId} selectionContextKey={selectionContextKey} onClinicalChange={onClinicalChange} entryRequestKey={entryRequestKey} onEntryRequestConsumed={onEntryRequestConsumed} onNavigationGuardChange={onNavigationGuardChange}
     accountDetails={accountDetails} financialRecovery={financialRecovery} restoredCommandKey={restoredCommandKey}
     debtRecovery={debtRecoveries.get(recoveryKey)??null}
     moneyRecovery={moneyRecoveries.get(recoveryKey)??null} onMoneyRecoveryChange={command=>{
@@ -463,10 +489,7 @@ export function PatientLedger({ receptionSchedules, receptionCanCollect, recepti
       setHistoricalRecoveries(current=>{const next=new Map(current);if(command)next.set(recoveryKey,command);else next.delete(recoveryKey);return next;});
     }}
     revisionRecovery={revisionRecoveries.get(recoveryKey)??null}
-    onRevisionRecoveryChange={command=>{
-      if(recoveryLifetime.current.owner!==recoveryOwner||!recoveryLifetime.current.active)return;
-      setRevisionRecoveries(current=>{const next=new Map(current);if(command)next.set(recoveryKey,command);else next.delete(recoveryKey);return next;});
-    }}
+    onRevisionRecoveryChange={changeRevisionRecovery}
     onDebtRecoveryChange={changeDebtRecovery}
     recovery={recovery?.patientId === patientId && recovery.principal === principal ? recovery.command : null}
     onRecoveryChange={command => {
@@ -475,7 +498,7 @@ export function PatientLedger({ receptionSchedules, receptionCanCollect, recepti
     }} />;
 }
 
-function PatientLedgerContent({ reconciliationRecovery, bookingVersion, patientId, visitId, selectionContextKey = "", onClinicalChange, entryRequestKey = 0, onEntryRequestConsumed, onNavigationGuardChange, recovery, onRecoveryChange, debtRecovery,onDebtRecoveryChange,revisionRecovery,onRevisionRecoveryChange,historicalRecovery,onHistoricalRecoveryChange,moneyRecovery,onMoneyRecoveryChange,accountDetails,financialRecovery,restoredCommandKey }: PatientLedgerProps & { reconciliationRecovery: ReconciliationDraft | null; recovery: InvoiceCommandState | null; onRecoveryChange: (command: InvoiceCommandState | null) => void;debtRecovery:DebtRepaymentCommand|null;onDebtRecoveryChange:(command:DebtRepaymentCommand|null)=>void;financialRecovery:FinancialRecoveryControl;restoredCommandKey:string;moneyRecovery:DurableMoneyCommand|null;onMoneyRecoveryChange:(command:DurableMoneyCommand|null)=>void;historicalRecovery:HistoricalCorrectionCommand|null;onHistoricalRecoveryChange:(command:HistoricalCorrectionCommand|null)=>void;revisionRecovery:InvoiceRevisionCommand|null;onRevisionRecoveryChange:(command:InvoiceRevisionCommand|null)=>void }) {
+function PatientLedgerContent({ historyOnly, reconciliationRecovery, bookingVersion, patientId, visitId, selectionContextKey = "", onClinicalChange, entryRequestKey = 0, onEntryRequestConsumed, onNavigationGuardChange, recovery, onRecoveryChange, debtRecovery,onDebtRecoveryChange,revisionRecovery,onRevisionRecoveryChange,historicalRecovery,onHistoricalRecoveryChange,moneyRecovery,onMoneyRecoveryChange,accountDetails,financialRecovery,restoredCommandKey }: PatientLedgerProps & { reconciliationRecovery: ReconciliationDraft | null; recovery: InvoiceCommandState | null; onRecoveryChange: (command: InvoiceCommandState | null) => void;debtRecovery:DebtRepaymentCommand|null;onDebtRecoveryChange:(command:DebtRepaymentCommand|null)=>void;financialRecovery:FinancialRecoveryControl;restoredCommandKey:string;moneyRecovery:DurableMoneyCommand|null;onMoneyRecoveryChange:(command:DurableMoneyCommand|null)=>void;historicalRecovery:HistoricalCorrectionCommand|null;onHistoricalRecoveryChange:(command:HistoricalCorrectionCommand|null)=>void;revisionRecovery:InvoiceRevisionCommand|null;onRevisionRecoveryChange:(command:InvoiceRevisionCommand|null)=>void }) {
   // (TD-05) الأساس دستوري من الكود.
   const fallbackBase: Currency = CLINIC_BASE_CURRENCY;
 
@@ -506,8 +529,12 @@ function PatientLedgerContent({ reconciliationRecovery, bookingVersion, patientI
   /* (DAY1 — قرار المالك) الاستقبال يضيف الرصيد السابق، والتعديل والحذف للمدير. */
   const canAddOpening = ledger?.openingAccess?.add ?? admin;
   const canEditOpening = ledger?.openingAccess?.edit ?? admin;
-  const canAddLegacy = !loading && !error && ledger?.openingAccess?.add === true;
-  const canStartTreatment = financialRecovery.ready && !moneyRecovery && !historicalRecovery && !historicalCorrecting && !revisionRecovery && correcting===null && !loading && !error && !!session && canHandleMoney(session.role);
+  const [historyAccess, setHistoryAccess] = useState<{record: boolean; correct: boolean; readDocuments: boolean} | null>(null);
+  const canAddLegacy = !loading && !error && (historyOnly ? historyAccess?.record === true : !!session && ["admin", "reception"].includes(session.role)
+    && staffActionVisible(session, "patients.history.record", ledger?.openingAccess?.add === true));
+  const canCorrectInvoice = !!session && staffActionVisible(session, "finance.invoices.correct", admin);
+  const canIssueInvoice = !!session && staffActionVisible(session, "finance.invoices.create", ["admin", "reception"].includes(session.role));
+  const canStartTreatment = (canAddLegacy || canIssueInvoice) && financialRecovery.ready && !moneyRecovery && !historicalRecovery && !historicalCorrecting && !revisionRecovery && correcting===null && !loading && !error && !!session && canHandleMoney(session.role);
   const readRef = useRef({ active: false, authorized: false, generation: 0, controller: null as AbortController | null });
   const writePending = useRef(false);
   const invoiceUnresolved = useRef(false);
@@ -567,6 +594,16 @@ function PatientLedgerContent({ reconciliationRecovery, bookingVersion, patientI
         const nextServices: unknown = await response.json();
         if (current() && Array.isArray(nextServices)) setServices(nextServices);
       }).catch(() => {});
+      if (historyOnly) {
+        const response = await fetch(`/api/patients/${patientId}/historical-documents?view=commands`, {cache: "no-store", signal: controller.signal});
+        if (!response.ok) throw new Error("تعذّر تحميل صلاحيات السجل التاريخي.");
+        const rights: unknown = await response.json();
+        if (!current()) return;
+        if (!record(rights) || typeof rights.record !== "boolean" || typeof rights.correct !== "boolean" || typeof rights.readDocuments !== "boolean")
+          throw new Error("تعذّر التحقق من صلاحيات السجل التاريخي.");
+        setHistoryAccess({record: rights.record, correct: rights.correct, readDocuments: rights.readDocuments});
+        lifetime.authorized = true; setError(null); return;
+      }
       const ledgerResponse = await fetch(`/api/patients/${patientId}/ledger${session?.role === "reception" ? "?view=account" : ""}`, { cache: "no-store", signal: controller.signal });
       if (!current()) return;
       // Retire denied data before awaiting an error body that may never arrive.
@@ -586,7 +623,7 @@ function PatientLedgerContent({ reconciliationRecovery, bookingVersion, patientI
     } finally {
       if (current()) setLoading(false);
     }
-  }, [patientId, session?.role]);
+  }, [patientId, session?.role, historyOnly]);
 
   const notifyFinancialChange = useCallback(() => {
     if (readRef.current.active) onClinicalChange?.();
@@ -634,6 +671,29 @@ function PatientLedgerContent({ reconciliationRecovery, bookingVersion, patientI
     }
   }, [busy, load, financialRecovery.ready, notifyFinancialChange]);
 
+  const historicalEntry = mode === "legacy" && canAddLegacy ? <InvoiceForm key={`historical-${patientId}`}
+        originControl={historyOnly ? undefined : <TreatmentEntryChoice canIssue={canIssueInvoice} canAddLegacy={canAddLegacy} activeMode="legacy" disabled={!canStartTreatment || busy || !!recovery} onSelect={changeMode}/>}
+        historical patientId={patientId} base={base} services={services} onReloadCatalogue={()=>void load()} busy={busy} selectionContextKey={selectionContextKey}
+        financialRecovery={financialRecovery}
+        canChangeDraft={() => financialRecovery.ready && !debtRecovery && readRef.current.active && readRef.current.authorized && !writePending.current}
+        recovery={recovery} onRecoveryHold={value=>{invoiceUnresolved.current=value;}} onRecoveryChange={onRecoveryChange}
+        onSubmit={async(body,validateReceipt)=>{
+          if(!validateReceipt)return "uncertain";
+          let outcome:InvoiceCommandOutcome="uncertain";
+          const saved=await send(signal=>fetch(`/api/patients/${patientId}/historical-documents`,{method:"POST",headers:{"Content-Type":"application/json"},signal,body:JSON.stringify(body)}),
+            (response,payload)=>{outcome=invoiceCommandOutcome(response.status,payload,validateReceipt(payload),response.redirected);return outcome==="saved";},true);
+          if(readRef.current.active&&saved){onClinicalChange?.();setMode("none");setLegacyRefresh(value=>value+1);
+            setLinkNotice("حُفظ الاتفاق التاريخي وربطت بنوده بالخطة والحالات. المتبقي وحده أضيف إلى الرصيد السابق، دون فاتورة أو سند للمدفوع القديم.");}
+          return outcome;
+        }}/>:null;
+  const historyDocuments = <>
+{mode==="none"&&(historyOnly ? historyAccess?.readDocuments : ledger)&&!loading&&!error?<HistoricalDocuments patientId={patientId} refreshKey={historyOnly ? legacyRefresh : ledger} enabled={!financialBlocked&&!busy&&!collectOpen&&correctingReceipt===null} onCorrect={document=>{if(!financialBlocked){setHistoricalCorrecting(document);setNotice(null);}}} />:null}
+      {!historyOnly && moneyRecovery && (session?.role !== "reception" || ledger?.canCollect === true)?<MoneyCommandRecovery command={moneyRecovery} onDone={(message,paymentId)=>{onMoneyRecoveryChange(null);setNotice(message);if(paymentId!==null)setLastReceiptId(paymentId);void load();notifyFinancialChange();}}/>:null}
+      {session && staffActionVisible(session, "patients.history.correct", admin) && (historicalRecovery||historicalCorrecting)?<HistoricalCorrection key={historicalRecovery?.documentId??historicalCorrecting!.id}
+        original={historicalRecovery?.original??historicalCorrecting!} recovery={historicalRecovery} onRecoveryChange={onHistoricalRecoveryChange} financialRecovery={financialRecovery}
+        onCancel={()=>setHistoricalCorrecting(null)} onDone={message=>{setHistoricalCorrecting(null);setNotice(message);void load();onClinicalChange?.();}}/>:null}
+  </>;
+
   if (loading && !ledger) {
     return <p className="rounded-2xl border border-slate-200 bg-white p-6 text-center text-sm text-slate-400">جارٍ التحميل…</p>;
   }
@@ -641,6 +701,16 @@ function PatientLedgerContent({ reconciliationRecovery, bookingVersion, patientI
     <p role="alert" aria-label="خطأ حساب المريض">{error}</p>
     <button type="button" className="mt-2 min-h-11 rounded-lg border px-3" onClick={() => void load()}>إعادة التحقق من الحساب</button>
   </div>;
+
+  if (historyOnly) {
+    const other = moneyRecovery || debtRecovery || revisionRecovery || reconciliationRecovery || (recovery && !isHistoricalRecovery(recovery));
+    if (other || !financialRecovery.ready) return <p role="status">{financialRecovery.error ?? (other
+      ? "توجد عملية مالية محفوظة لهذا المريض. أكملها أولاً." : "جارٍ التحقق من الطلبات المحفوظة…")}</p>;
+    return <section>{mode === "none" && canAddLegacy && !historicalCorrecting && !historicalRecovery
+      ? <button type="button" className="min-h-11 rounded-xl border px-4" onClick={() => setMode("legacy")}>تسجيل اتفاق تاريخي</button> : null}
+      {mode === "legacy" && !recovery ? <button type="button" className="min-h-11 px-4" onClick={() => setMode("none")}>رجوع</button> : null}
+      {historicalEntry}{historyDocuments}{writeError ? <p role="alert">{writeError}</p> : null}{linkNotice ? <p role="status">{linkNotice}</p> : null}</section>;
+  }
 
   return (
     <div>
@@ -718,12 +788,12 @@ function PatientLedgerContent({ reconciliationRecovery, bookingVersion, patientI
       </div> : null}
       {financialRecovery.error ? <p role="alert" className="my-3 text-sm text-rose-800">{financialRecovery.error}</p> : null}
 
-      {mode === "entry" ? <TreatmentEntryChoice canAddLegacy={canAddLegacy}
+      {mode === "entry" ? <TreatmentEntryChoice canIssue={canIssueInvoice} canAddLegacy={canAddLegacy}
         disabled={!canStartTreatment || busy || !!recovery} onSelect={changeMode} /> : null}
 
       {mode === "invoice" ? (
         <InvoiceForm key={patientId}
-          originControl={<TreatmentEntryChoice canAddLegacy={canAddLegacy} activeMode="invoice" disabled={!canStartTreatment || busy || !!recovery} onSelect={changeMode}/>}
+          originControl={<TreatmentEntryChoice canIssue={canIssueInvoice} canAddLegacy={canAddLegacy} activeMode="invoice" disabled={!canStartTreatment || busy || !!recovery} onSelect={changeMode}/>}
           patientId={patientId} visitId={visitId} base={base} services={services} onReloadCatalogue={()=>void load()} busy={busy} selectionContextKey={selectionContextKey}
           financialRecovery={financialRecovery}
           canChangeDraft={() => financialRecovery.ready && !debtRecovery && readRef.current.active && readRef.current.authorized && !writePending.current}
@@ -731,7 +801,7 @@ function PatientLedgerContent({ reconciliationRecovery, bookingVersion, patientI
           recovery={recovery} onRecoveryChange={onRecoveryChange}
           onSubmit={async (body, validateReceipt) => {
             // Every invoice uses its retained actor/patient command and complete acknowledgement.
-            if (!validateReceipt) return "uncertain";
+            if (!validateReceipt || !session || !staffActionVisible(session, "finance.invoices.create", ["admin", "reception"].includes(session.role))) return "uncertain";
             let outcome: InvoiceCommandOutcome = "uncertain";
             const created = await send(signal => fetch("/api/invoices", {
               method: "POST", headers: { "Content-Type": "application/json" }, signal,
@@ -754,21 +824,7 @@ function PatientLedgerContent({ reconciliationRecovery, bookingVersion, patientI
         />
       ) : null}
 
-      {mode === "legacy" && canAddLegacy ? <InvoiceForm key={`historical-${patientId}`}
-        originControl={<TreatmentEntryChoice canAddLegacy={canAddLegacy} activeMode="legacy" disabled={!canStartTreatment || busy || !!recovery} onSelect={changeMode}/>}
-        historical patientId={patientId} base={base} services={services} onReloadCatalogue={()=>void load()} busy={busy} selectionContextKey={selectionContextKey}
-        financialRecovery={financialRecovery}
-        canChangeDraft={() => financialRecovery.ready && !debtRecovery && readRef.current.active && readRef.current.authorized && !writePending.current}
-        recovery={recovery} onRecoveryHold={value=>{invoiceUnresolved.current=value;}} onRecoveryChange={onRecoveryChange}
-        onSubmit={async(body,validateReceipt)=>{
-          if(!validateReceipt)return "uncertain";
-          let outcome:InvoiceCommandOutcome="uncertain";
-          const saved=await send(signal=>fetch(`/api/patients/${patientId}/historical-documents`,{method:"POST",headers:{"Content-Type":"application/json"},signal,body:JSON.stringify(body)}),
-            (response,payload)=>{outcome=invoiceCommandOutcome(response.status,payload,validateReceipt(payload),response.redirected);return outcome==="saved";},true);
-          if(readRef.current.active&&saved){onClinicalChange?.();setMode("none");setLegacyRefresh(value=>value+1);
-            setLinkNotice("حُفظ الاتفاق التاريخي وربطت بنوده بالخطة والحالات. المتبقي وحده أضيف إلى الرصيد السابق، دون فاتورة أو سند للمدفوع القديم.");}
-          return outcome;
-        }}/>:null}
+      {historicalEntry}
 
       {ledger && !loading && !error ? (
         <LegacyReconciliationPreview patientId={patientId} ready
@@ -780,11 +836,7 @@ function PatientLedgerContent({ reconciliationRecovery, bookingVersion, patientI
         recovery={debtRecovery} onRecoveryChange={onDebtRecoveryChange} onHold={holdDebt}
         enabled={financialRecovery.ready&&!moneyRecovery&&!historicalRecovery&&!historicalCorrecting&&!recovery&&!revisionRecovery&&correcting===null&&!!ledger&&!loading&&!error&&!busy&&mode==="none"} onChanged={()=>{void load();onClinicalChange?.();}}/>:null}
 
-      {mode==="none"&&ledger&&!loading&&!error?<HistoricalDocuments patientId={patientId} refreshKey={ledger} enabled={!financialBlocked&&!busy&&!collectOpen&&correctingReceipt===null} onCorrect={document=>{if(!financialBlocked){setHistoricalCorrecting(document);setNotice(null);}}} />:null}
-      {moneyRecovery && (session?.role !== "reception" || ledger?.canCollect === true)?<MoneyCommandRecovery command={moneyRecovery} onDone={(message,paymentId)=>{onMoneyRecoveryChange(null);setNotice(message);if(paymentId!==null)setLastReceiptId(paymentId);void load();notifyFinancialChange();}}/>:null}
-      {admin&&(historicalRecovery||historicalCorrecting)?<HistoricalCorrection key={historicalRecovery?.documentId??historicalCorrecting!.id}
-        original={historicalRecovery?.original??historicalCorrecting!} recovery={historicalRecovery} onRecoveryChange={onHistoricalRecoveryChange} financialRecovery={financialRecovery}
-        onCancel={()=>setHistoricalCorrecting(null)} onDone={message=>{setHistoricalCorrecting(null);setNotice(message);void load();onClinicalChange?.();}}/>:null}
+      {historyDocuments}
 
       {ledger ? (
         <LegacyBalanceArrangementPanel
@@ -1075,7 +1127,7 @@ function PatientLedgerContent({ reconciliationRecovery, bookingVersion, patientI
                               }}
                             />
                           ) : null}
-                          {admin && invoice.status !== "cancelled" && correcting !== invoice.id ? (
+                          {canCorrectInvoice && invoice.status !== "cancelled" && correcting !== invoice.id ? (
                             <button
                               type="button"
                               disabled={
@@ -1120,7 +1172,7 @@ function PatientLedgerContent({ reconciliationRecovery, bookingVersion, patientI
         })()}
       </section>
 
-      {admin&&(revisionRecovery||correcting!==null)?<InvoiceCorrection key={revisionRecovery?.invoiceId??correcting!}
+      {canCorrectInvoice&&(revisionRecovery||correcting!==null)?<InvoiceCorrection key={revisionRecovery?.invoiceId??correcting!}
         patientId={patientId} invoiceId={revisionRecovery?.invoiceId??correcting!} recovery={revisionRecovery}
         onRecoveryChange={onRevisionRecoveryChange} financialRecovery={financialRecovery}
         onCancel={()=>setCorrecting(null)} onDone={message=>{setCorrecting(null);setNotice(message);void load();onClinicalChange?.();}}/>:null}
@@ -1211,7 +1263,7 @@ function InvoiceForm({ patientId, visitId, base, services, onReloadCatalogue, bu
 }) {
   const summaryId = useId();
   const formSession = useSession();
-  const canSubmit = canHandleMoney(formSession?.role);
+  const canSubmit = !!formSession && (historical ? ["admin", "reception"].includes(formSession.role) && staffActionVisible(formSession, "patients.history.record", true) : staffActionVisible(formSession, "finance.invoices.create", ["admin", "reception"].includes(formSession.role)));
   const authorityKey = JSON.stringify([formSession,visitId??null]);
   const authority = useMemo(() => ({ authorityKey, canSubmit }), [authorityKey, canSubmit]);
   // Preserve the revision this draft started from; another tab's completed save

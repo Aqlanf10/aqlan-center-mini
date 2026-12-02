@@ -64,7 +64,7 @@ export const REPORT_TEMPLATES: readonly ReportTemplate[] = [
 
 export function templatesForRole(
   role: string | null | undefined,
-  access?: { viewCommissions?: boolean } | null,
+  access?: { viewReports?: boolean; viewCommissions?: boolean } | null,
 ): ReportTemplate[] {
   return REPORT_TEMPLATES.filter((template) => canAccessUnifiedReport(role, template.reportId, access));
 }

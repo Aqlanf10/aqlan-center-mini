@@ -5,10 +5,12 @@ import { missingOrthoFinancialReference, readOrthoFinancialReference } from "../
 import { LEGACY_FINANCIAL_HINT, LEGACY_FINANCIAL_LABEL } from "../lib/ortho-baseline";
 
 const mocks = vi.hoisted(() => ({ session: vi.fn(), access: vi.fn(), user: vi.fn(), owns: vi.fn(), onboarding: vi.fn() }));
-vi.mock("@/lib/session", () => ({ requireSession: mocks.session }));
+const snapshot = vi.hoisted(() => ({ query: vi.fn(async () => ({rowCount: 1, rows: [{value: "false"}]})), release: vi.fn() }));
+vi.mock("@/lib/session", () => ({ requireSession: mocks.session, revalidateSessionInTransaction: async (session: {expiresAt?: number}) => ({...session, expiresAt: Date.now() + 60_000}) }));
 vi.mock("@/lib/patient-access", () => ({ canAccessPatient: mocks.access }));
-vi.mock("@/lib/legacy-onboarding-db", () => ({ patientLegacyOnboarding: mocks.onboarding }));
+vi.mock("@/lib/legacy-onboarding-db", () => ({ patientLegacyOnboardingWith: mocks.onboarding }));
 vi.mock("@/lib/db", () => ({
+  ensureSchema: async () => {}, getPool: () => ({connect: async () => snapshot}),
   doctorOwnsPatient: mocks.owns, findUserByUsername: mocks.user,
   PLAN_ITEM_FINANCIAL_REVIEW_SQL: "canonical_financial_review", PLAN_ITEM_INVOICE_LINEAGE_SQL: "canonical_invoice_lineage",
   PLAN_ITEM_LEGACY_LINEAGE_SQL: "canonical_legacy_lineage", PLAN_ITEM_LEGACY_CONTEXT_SQL: "canonical_legacy_context",
@@ -116,15 +118,14 @@ const read = (patient = "901", caseId = "905") => GET(new Request(`http://localh
 describe("money-free case reference permission boundary", () => {
   it.each(["admin", "reception", "doctor"])("returns exact reference for authorized %s without monetary fields", async role => {
     mocks.session.mockResolvedValue({ username: "reader", role }); const response = await read();
-    expect(response.status).toBe(200); expect(response.headers.get("Cache-Control")).toBe("no-store");
+    expect(response.status).toBe(200); expect(response.headers.get("Cache-Control")).toContain("no-store");
     const body = await response.json(); expect(body.onboarding.financialReference).toEqual(source());
-    expect(mocks.onboarding).toHaveBeenCalledWith(901, 905);
+    expect(mocks.onboarding).toHaveBeenCalledWith(snapshot, 901, 905);
     expect(JSON.stringify(body)).not.toMatch(/agreedMinor|paidMinor|remainingMinor|totalMinor|paymentId|receiptId/);
   });
-  it.each(["assistant", "no-plan-permission", "inactive", "unowned-global-clinical", "no-doctor-party"])("redacts references for %s without inventing missing linkage", async scenario => {
+  it.each(["assistant", "no-plan-permission", "unowned-global-clinical", "no-doctor-party"])("redacts references for %s without inventing missing linkage", async scenario => {
     if (scenario === "assistant") mocks.session.mockResolvedValue({ username: "reader", role: "assistant" });
     if (scenario === "no-plan-permission") mocks.user.mockResolvedValue({ isActive: true, partyId: 7, permissions: { canViewPlans: false } });
-    if (scenario === "inactive") mocks.user.mockResolvedValue({ isActive: false, partyId: 7, permissions: { canViewPlans: true } });
     if (scenario === "no-doctor-party") mocks.user.mockResolvedValue({ isActive: true, partyId: null, permissions: { canViewPlans: true } });
     if (scenario === "unowned-global-clinical") {
       mocks.user.mockResolvedValue({ isActive: true, partyId: 7, permissions: { canViewPlans: true, canViewAllPatients: true } });
@@ -135,10 +136,15 @@ describe("money-free case reference permission boundary", () => {
     expect(body.onboarding.financialReference).toEqual({ state: "restricted", sources: [], clinicalCaseIds: [], hasRecordedSchedule: false });
     expect(JSON.stringify(body)).not.toMatch(/sourceId|planItemId|planId|مرجع مالي موثّق|جدول تحصيل/);
   });
+  it("refuses an inactive account before reading the scoped reference", async () => {
+    mocks.user.mockResolvedValue({isActive: false});
+    expect((await read()).status).toBe(401);
+    expect(mocks.onboarding).not.toHaveBeenCalled();
+  });
   it("fails closed before source reads for expired session or inaccessible patient", async () => {
     mocks.session.mockResolvedValue(null); expect((await read()).status).toBe(401); expect(mocks.onboarding).not.toHaveBeenCalled();
     mocks.session.mockResolvedValue({ role: "doctor" }); mocks.access.mockResolvedValue(false);
-    expect((await read()).status).toBe(403); expect(mocks.onboarding).not.toHaveBeenCalled();
+    expect((await read()).status).toBe(404); expect(mocks.onboarding).not.toHaveBeenCalled();
   });
   it.each([["0", "905"], ["901", "0"], ["901", "bad"], ["901", "9007199254740992"]])("rejects malformed exact identities %s/%s", async (patient, caseId) => {
     expect((await read(patient, caseId)).status).toBe(400); expect(mocks.onboarding).not.toHaveBeenCalled();

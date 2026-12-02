@@ -3,6 +3,7 @@ import Link from "next/link";
 import { ArrowLeft, RefreshCw, Printer, Languages, Package, ShieldCheck, X } from "lucide-react";
 import styles from "./inventory.module.css";
 import { useEffect, useState } from "react";
+import { staffActionVisible } from "@/lib/staff-access-types";
 import { useSession } from "@/components/SessionProvider";
 import { ReportPrintHeader, ReportPrintFooter } from "@/components/ReportPrintHeader";
 import { PrintMetadata } from "@/components/PrintDocument";
@@ -22,7 +23,7 @@ export function InventoryValuationReview() {
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
   const [state, setState] = useState<{ key: string; report: Report | null } | null>(null);
-  const owner = session?.role === "admin" ? session.username : null;
+  const owner = session && staffActionVisible(session, "inventory.costs.view", session.role === "admin") ? session.username : null;
   const requestKey = `${owner ?? "none"}:${revision}`;
   const loading = state?.key !== requestKey;
   const failed = !loading && state?.report === null;

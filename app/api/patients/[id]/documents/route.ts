@@ -5,10 +5,11 @@ import {
 } from "@/lib/db";
 import { putFile, storageStatus } from "@/lib/files";
 import { imageSize } from "@/lib/imageSize";
+import { canAccessPatient } from "@/lib/patient-access";
 import { isAdmin } from "@/lib/roles";
 import { DEFAULT_MAX_BYTES, isDocumentKind, validateUpload } from "@/lib/storage";
 import { requireSession } from "@/lib/session";
-import { canAccessPatient } from "@/lib/patient-access";
+import { canAuthorClinicalDocument, ClinicActionDenied, clinicDenied, documentAllowed } from "@/lib/staff-clinic-authority";
 import { bodyErrorResponse, readBoundedFormData } from "@/lib/http-body";
 import { UPLOAD_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { contentMatchesMimeType, SIGNATURE_MISMATCH_MESSAGE } from "@/lib/magic-bytes";
@@ -40,17 +41,12 @@ const patientIdFrom = async (context: { params: Promise<{ id: string }> }) => {
 export async function GET(_request: Request, context: { params: Promise<{ id: string }> }) {
   const session = await requireSession();
   if (!session) return denied();
-  if (session.role === "reception") return NextResponse.json(
-    { message: "يمكن للاستقبال رفع المستندات الخارجية فقط." },
-    { status: 403, headers: { "Cache-Control": "private, no-store" } },
-  );
-
   const patientId = await patientIdFrom(context);
   if (!patientId) return NextResponse.json({ message: "رقم الملف غير صالح." }, { status: 400 });
 
   /* صلاحيات الوكيل المساعد + عزل V2: الطبيب بلا صلاحية الأشعة ممنوع، ومن يملكها
      لا يرى إلا أشعة مرضاه — الفحص في الخادم لا في الشاشة. */
-  if (!(await canAccessPatient(session, patientId, "canViewXrays"))) {
+  if (!(await documentAllowed(session, patientId, "view"))) {
     return NextResponse.json({ message: "غير مصرّح لك بالوصول إلى مستندات هذا المريض." }, { status: 403 });
   }
 
@@ -75,7 +71,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
 
   /* صلاحيات الوكيل المساعد + عزل V2: رفع الأشعة بابٌ يغلقه المدير، والعزل قائم
      حتى على المسموح له — الكتابة أضيق من القراءة دائمًا. */
-  if (!(await canAccessPatient(session, patientId, "canUploadXrays"))) {
+  if (!(await documentAllowed(session, patientId, "upload"))) {
     return NextResponse.json({ message: "غير مصرّح لك بالوصول إلى مستندات هذا المريض." }, { status: 403 });
   }
 
@@ -96,7 +92,8 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     return NextResponse.json({ message: "طلب غير صالح." }, { status: 400 });
   }
 
-  if (session.role === "reception") {
+  const externalOnly = !await canAuthorClinicalDocument(session, patientId);
+  if (externalOnly) {
     const allowed = new Set(["file", "kind", "title", "takenOn"]);
     if (Array.from(form.keys()).some(key => !allowed.has(key) || form.getAll(key).length !== 1)
       || !["xray", "report", "other"].includes(String(form.get("kind")))) {
@@ -197,6 +194,9 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
       photoView,
       width: dimensions?.width ?? null,
       height: dimensions?.height ?? null,
+    }, async (client) => {
+      if (!await documentAllowed(session, patientId, "upload", client)
+        || (!externalOnly && !await canAuthorClinicalDocument(session, patientId, client))) throw new ClinicActionDenied();
     });
     void recordAudit({
       action: "document.upload",
@@ -207,9 +207,10 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
       actor: session.username,
       actorRole: session.role,
     });
-    return NextResponse.json(session.role === "reception" ? { uploaded: true } : document,
+    return NextResponse.json(externalOnly ? { uploaded: true } : document,
       { status: 201, headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {
+    if (error instanceof ClinicActionDenied) return clinicDenied();
     if (error instanceof DocumentAssociationError) {
       return NextResponse.json({ message: error.message }, { status: 400 });
     }

@@ -1,7 +1,9 @@
+import {FinanceLeafDenied,financeLeafDenied,withFinanceLeaf} from "@/lib/finance-leaf-authority";
+import {staffActionVisible} from "@/lib/staff-access-types";
 import { NextResponse } from "next/server";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
-import { listServices, priceServiceBatch, recordAudit } from "@/lib/db";
+import { listServices, priceServiceBatch, insertAuditRow } from "@/lib/db";
 import { parseAmount, type Currency, CLINIC_BASE_CURRENCY } from "@/lib/money";
 import { isAdmin } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
@@ -22,7 +24,7 @@ export async function POST(request: Request) {
   if (!session) {
     return NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
   }
-  if (!isAdmin(session.role)) {
+  if (!staffActionVisible(session,"finance.service-prices.edit",isAdmin(session.role))) {
     return NextResponse.json({ message: "تسعير الدليل للمدير وحده." }, { status: 403 });
   }
   let body: unknown;
@@ -36,7 +38,9 @@ export async function POST(request: Request) {
 
   // (TD-05) العملة الأساسية دستورية من الكود — لا إعدادٌ يبدّلها.
   const base: Currency = CLINIC_BASE_CURRENCY;
-  const services = await listServices(true);
+  try {
+    return await withFinanceLeaf(session,["finance.service-prices.edit"],true,async client=>{
+  const services = await listServices(true,client,true);
   const nameOf = (id: number) => services.find((service) => service.id === id)?.name ?? null;
 
   const batch = readPriceBatch(
@@ -47,12 +51,11 @@ export async function POST(request: Request) {
   if (!batch.ok) {
     return NextResponse.json({ message: batch.message }, { status: 400 });
   }
-  try {
-    const result = await priceServiceBatch(batch.prices, session.username);
+    const result = await priceServiceBatch(batch.prices, session.username,client);
     if (!result.ok) return NextResponse.json({ message: result.message }, { status: 400 });
     // (P1-4) الدفعة سطرُ تدقيقٍ واحد يحمل كل سعرٍ قبل وبعد.
     const priceOf = new Map(services.map((service) => [service.id, service.priceMinor]));
-    await recordAudit({
+    await insertAuditRow(client,{
       action: "service.prices.batch",
       entity: "service", entityLabel: `${batch.prices.length} خدمة`,
       details: {
@@ -63,7 +66,9 @@ export async function POST(request: Request) {
       actor: session.username, actorRole: session.role,
     });
     return NextResponse.json({ updated: result.updated });
-  } catch {
+    });
+  } catch(error) {
+    if(error instanceof FinanceLeafDenied)return financeLeafDenied();
     return NextResponse.json({ message: "تعذّر حفظ الدفعة." }, { status: 500 });
   }
 }

@@ -2,11 +2,14 @@ import { NextResponse } from "next/server";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
 import {
-  createInventoryItem, inventoryAlerts, listInventoryItems,
+  createInventoryItem, getPool, inventoryAlerts, listInventoryItems,
 } from "@/lib/db";
 import { itemCategoryLabel } from "@/lib/inventory";
 import { clinicDateString } from "@/lib/schedule";
 import { canManageInventory } from "@/lib/roles";
+import { staffActionAllowed } from "@/lib/staff-action-access";
+import { clinicOperationsRole } from "@/lib/staff-access-ops";
+import { withTransaction } from "@/lib/transactions";
 import { requireSession } from "@/lib/session";
 import { CLINIC_ZONE_FALLBACK } from "@/lib/clinicZone";
 
@@ -15,16 +18,27 @@ export const dynamic = "force-dynamic";
 const denied = () =>
   NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
 
+const forbidden = () => NextResponse.json({ message: "لا تملك صلاحية هذه العملية في المخزون." }, { status: 403 });
+
 /** قائمة المخزون مع التنبيهات — القراءة لكل من دخول البرنامج: المخزون ليس سرًّا. */
 export async function GET() {
   const session = await requireSession();
   if (!session) return denied();
+  const legacy = clinicOperationsRole(session.role);
+  if (!await staffActionAllowed(session, "inventory.references.view", legacy)) return forbidden();
   try {
-    const [items, alerts] = await Promise.all([
+    const {branchOverview}=await import("@/lib/inventory-domain/branch-read");
+    const {inventoryIntegrationEnabled}=await import("@/lib/inventory-domain/rollout-flag");
+    const today=clinicDateString(new Date(),CLINIC_ZONE_FALLBACK);
+    const scoped=inventoryIntegrationEnabled()?await withTransaction(getPool(),client=>branchOverview(client,session,today)):null;
+    const [items, alerts] = scoped?[scoped.items,scoped.alerts] as const:await Promise.all([
       listInventoryItems(),
       inventoryAlerts(clinicDateString(new Date(), CLINIC_ZONE_FALLBACK)),
     ]);
-    return NextResponse.json({ items, alerts });
+    const visibleItems = legacy ? items : items.map(({ id, name, category, unit, minLevel, balance, status, isActive }) =>
+      ({ id, name, category, unit, minLevel, balance, status, isActive }));
+    const trackedSourcesEnabled=inventoryIntegrationEnabled() && await (await import("@/lib/inventory-domain/stock-issue")).stockSchemaReady(getPool());
+    return NextResponse.json({ items: visibleItems, alerts, ...(trackedSourcesEnabled?{trackedSourcesEnabled:true}:{}) });
   } catch {
     return NextResponse.json({ message: "تعذّر تحميل المخزون." }, { status: 500 });
   }
@@ -34,7 +48,7 @@ export async function GET() {
 export async function POST(request: Request) {
   const session = await requireSession();
   if (!session) return denied();
-  if (!canManageInventory(session.role)) {
+  if (!await staffActionAllowed(session, "inventory.items.create", canManageInventory(session.role))) {
     return NextResponse.json(
       { message: "بنود المخزون للمدير والاستقبال — الطبيب يسجّل الاستهلاك على البنود القائمة." },
       { status: 403 },
@@ -63,13 +77,13 @@ export async function POST(request: Request) {
   }
 
   try {
-    const item = await createInventoryItem({
-      name, category, unit, minLevel, note, createdBy: session.username,
+    return await withTransaction(getPool(), async client => {
+      if (!await staffActionAllowed(session, "inventory.items.create", canManageInventory(session.role), client)) return forbidden();
+      const item = await createInventoryItem({
+        name, category, unit, minLevel, note, createdBy: session.username,
+      }, client);
+      return NextResponse.json({ ...item, categoryLabel: itemCategoryLabel(item.category) }, { status: 201 });
     });
-    return NextResponse.json(
-      { ...item, categoryLabel: itemCategoryLabel(item.category) },
-      { status: 201 },
-    );
   } catch {
     return NextResponse.json({ message: "تعذّر إنشاء البند. أعد المحاولة." }, { status: 500 });
   }

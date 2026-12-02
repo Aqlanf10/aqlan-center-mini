@@ -22,6 +22,9 @@ vi.mock("react", async (original) => {
       if (!(index in frame.values)) frame.values[index] = { current: initial };
       return frame.values[index];
     },
+    // Each frame is mounted once and then unmounted through its captured cleanups.
+    useMemo: (init: () => unknown) => init(),
+    useLayoutEffect: (effect: () => void | (() => void)) => { runtime.frame!.effects.push(effect); },
     useCallback: (callback: unknown) => callback,
     useEffect: (effect: () => void | (() => void)) => { runtime.frame!.effects.push(effect); },
   };
@@ -59,7 +62,7 @@ describe("checkout visit/principal ownership", () => {
     runtime.session = null;
     expect(CheckoutExtras(props(1))).toBeNull();
   });
-  it("contains a delayed booking completion from A after a B owner has mounted, including an immediate duplicate click", async () => {
+  it.each([201, 409])("contains a delayed booking %i response from A after B mounts, including an immediate duplicate click", async status => {
     let resolve!: (value: unknown) => void;
     const pending = new Promise((done) => { resolve = done; });
     const fetcher = vi.fn((_url: string, _init?: RequestInit) => pending);
@@ -73,8 +76,10 @@ describe("checkout visit/principal ownership", () => {
     expect(fetcher.mock.calls[0][0]).toBe("/api/visits/1/next");
     a.unmount();
     const b = mount(2, changedB);
-    resolve({ ok: true, json: async () => ({}) });
+    const inspectWarning = vi.fn();
+    resolve({ status, ok: status === 201, clone: inspectWarning, json: async () => ({}) });
     for (let turn = 0; turn < 5; turn++) await Promise.resolve();
+    expect(inspectWarning).not.toHaveBeenCalled();
     expect(changedA).not.toHaveBeenCalled();
     expect(changedB).not.toHaveBeenCalled();
     expect(fetcher).toHaveBeenCalledTimes(1); // No stale A reload after its command completed.

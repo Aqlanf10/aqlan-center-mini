@@ -9,6 +9,7 @@ import {
 import { friendlyDateLong } from "@/lib/reminders";
 import { clinicDateString } from "@/lib/schedule";
 import { useSession } from "./SessionProvider";
+import { staffActionVisible } from "@/lib/staff-access-types";
 import { isAdmin } from "@/lib/roles";
 import { ConsentModal } from "./ConsentModal";
 import { BeforeAfterSlider } from "./BeforeAfterSlider";
@@ -55,6 +56,12 @@ interface PatientDocumentsProps {
 }
 
 export function PatientDocuments(props: PatientDocumentsProps) {
+  const session = useSession();
+  if (!staffActionVisible(session, "clinical.documents.view", true)) {
+    return staffActionVisible(session, "clinical.documents.upload", session?.role === "admin" || session?.permissions?.canUploadXrays === true)
+      ? <a className="font-bold underline" href="/staff-clinic">رفع مستند خارجي</a>
+      : <p>عرض المستندات غير متاح لهذا الحساب.</p>;
+  }
   // Patient navigation must discard selected files, previews and pending UI state.
   return <PatientDocumentsForPatient key={props.patientId} {...props} />;
 }
@@ -68,6 +75,7 @@ function PatientDocumentsForPatient({
 }: PatientDocumentsProps) {
   const session = useSession();
   const admin = isAdmin(session?.role);
+  const mayUpload = staffActionVisible(session, "clinical.documents.upload", admin || session?.permissions?.canUploadXrays !== false);
   const today = clinicDateString(new Date(), CLINIC_ZONE_FALLBACK);
 
   const [documents, setDocuments] = useState<PatientDocument[]>([]);
@@ -228,14 +236,14 @@ function PatientDocumentsForPatient({
       {/* شريط الأدوات السريرية: الإقرارات الطبية ومقارنة الابتسامة */}
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-gradient-to-r from-slate-50 to-navy-50/40 p-2.5">
         <div className="flex flex-wrap items-center gap-2">
-          <button
+          {mayUpload && <button
             type="button"
             onClick={() => setShowConsentModal(true)}
             className="flex items-center gap-1.5 rounded-xl bg-navy-900 px-3.5 py-1.5 text-xs font-bold text-white shadow-xs hover:bg-navy-800 active:scale-95 transition-all"
           >
             <span>✍️</span>
             <span>إقرار طبي رقمي جديد</span>
-          </button>
+          </button>}
 
           {imageDocs.length >= 2 && (
             <button
@@ -254,7 +262,7 @@ function PatientDocumentsForPatient({
         </div>
       </div>
 
-      <form onSubmit={upload} className="mb-3 rounded-2xl border border-slate-200 bg-white p-3">
+      {mayUpload && <form onSubmit={upload} className="mb-3 rounded-2xl border border-slate-200 bg-white p-3">
         <div className="mb-2 flex flex-wrap items-end gap-2">
           <label className="min-w-[7rem]">
             <span className="mb-1 block text-[10px] font-bold text-slate-500">النوع</span>
@@ -349,7 +357,7 @@ function PatientDocumentsForPatient({
             {busy ? "جارٍ الرفع…" : "ارفع"}
           </button>
         </div>
-      </form>
+      </form>}
 
       {loading && documents.length === 0 ? (
         <p className="rounded-2xl border border-slate-200 bg-white p-6 text-center text-sm text-slate-400">جارٍ التحميل…</p>

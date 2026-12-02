@@ -1,3 +1,4 @@
+import { sessionCredentialVersion, type SessionPayload } from "../../lib/auth";
 import { createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -5,9 +6,8 @@ import { assertRealPostgresUrl, dropPublicSchema, rawPool, stubPostgresEnv } fro
 
 // Exercise real request handlers and PostgreSQL transactions with a synthetic
 // administrator. Only cookie/session resolution is substituted.
-vi.mock("@/lib/session", () => ({
-  requireSession: async () => ({ userId: 1, username: "synthetic-registration-admin", role: "admin" }),
-}));
+let admitted: SessionPayload;
+vi.mock("@/lib/session", () => ({requireSession: async () => admitted}));
 
 const fixtureUrl = assertRealPostgresUrl();
 stubPostgresEnv();
@@ -43,6 +43,9 @@ function csvRequest(fullName: string, phone: string, openingMinor?: number, incl
 beforeAll(async () => {
   await dropPublicSchema(fixtureUrl);
   await ensureSchema();
+  process.env.SESSION_SECRET ||= 'synthetic-individual-registration-signed-session-key';
+  const {rows:[actor]} = await getPool().query<{id:number}>("INSERT INTO users(username,display_name,role,password_hash) VALUES('synthetic-registration-admin','Synthetic registration admin','admin','synthetic-test') RETURNING id");
+  admitted = {userId:actor.id,username:'synthetic-registration-admin',role:'admin',expiresAt:Date.now()+3600000,credentialVersion:sessionCredentialVersion('synthetic-test')};
   // Pauses only the two synthetic INSERTs after each owning transaction takes
   // its real patient-import lock. Waits below observe actual blocked backends.
   await getPool().query(`

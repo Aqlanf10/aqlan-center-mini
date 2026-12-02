@@ -275,7 +275,7 @@ export async function recoverLinkedInvoice(input: {
     await client.query("BEGIN");
     const { rows: patient } = await client.query("SELECT id FROM patients WHERE id = $1 FOR NO KEY UPDATE", [input.patientId]);
     if (!patient[0]) throw new Refusal("no_patient", null);
-    await assertInvoiceTemplateSession(client, input.session, { createdBy: input.createdBy, actorRole: input.session.role });
+    await assertInvoiceTemplateSession(client, input.session, { createdBy: input.createdBy, actorRole: input.session.role, patientId: input.patientId });
     const { rows: [prior] } = await client.query<{ id: number; patient_id: number; created_by: string; idempotency_request_hash: string | null }>(
       "SELECT id, patient_id, created_by, idempotency_request_hash FROM invoices WHERE idempotency_key = $1", [input.idempotencyKey]);
     if (!prior) { await client.query("ROLLBACK"); return null; }
@@ -284,7 +284,7 @@ export async function recoverLinkedInvoice(input: {
     }
     if(input.visitId!==undefined)await readInvoiceVisitContext(client,input.patientId,input.visitId,prior.id);
     const receipt = await lockedInvoiceReceipt(client, prior.id, input);
-    await assertInvoiceTemplateSession(client, input.session, { createdBy: input.createdBy, actorRole: input.session.role });
+    await assertInvoiceTemplateSession(client, input.session, { createdBy: input.createdBy, actorRole: input.session.role, patientId: input.patientId });
     await client.query("ROLLBACK");
     return { ok: true, ...receipt, replayed: true,...(input.visitId!==undefined?{visitId:input.visitId}:{}) };
   } catch (error) {

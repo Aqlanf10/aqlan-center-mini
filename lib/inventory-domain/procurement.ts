@@ -196,12 +196,30 @@ export interface RequestLine {
   readonly id: string; readonly itemId: number; readonly quantity: string;
   readonly conversion: UnitConversionSnapshot;
 }
+export interface CustodyReplenishment {
+  readonly locationId: string;
+  readonly emergency: boolean;
+  readonly reason: string;
+}
+export interface ReplenishmentSnapshot {
+  readonly itemId: number;
+  readonly targetVersion: number;
+  readonly targetQuantity: string;
+  readonly remainingQuantity: string;
+}
+export interface ReplenishmentDecisionLine extends ReplenishmentSnapshot {
+  readonly approvedQuantity: string;
+  readonly earlyReplenishment: boolean;
+  readonly exceptionReviewRequired: boolean;
+}
 export interface RequestRevision {
+  readonly custodyReplenishment?: CustodyReplenishment;
   readonly id: string; readonly version: number; readonly branchId: string; readonly requestedBy: number;
   readonly reason: string; readonly proposedSupplierPartyId: number | null;
   readonly value: MoneyAmount | null; readonly lines: readonly RequestLine[];
 }
 export interface RequestApproval {
+  readonly custodyReview?: { readonly locationId: string; readonly emergency: boolean; readonly lines: readonly ReplenishmentDecisionLine[] };
   readonly requestId: string; readonly requestVersion: number; readonly requestIdentity: string;
   readonly branchId: string; readonly actorId: number; readonly policyVersion: number;
   readonly selfApprovalReason: string | null; readonly status: "approved" | "partially_approved" | "rejected";
@@ -210,6 +228,13 @@ export interface RequestApproval {
 }
 
 export function validateRequest(request: RequestRevision): void {
+  if (request.custodyReplenishment !== undefined) {
+    const context = request.custodyReplenishment;
+    invariant(context && typeof context === "object" && Object.keys(context).every(key => ["locationId", "emergency", "reason"].includes(key))
+      && typeof context.emergency === "boolean", "invalid_document", "Invalid custody replenishment context");
+    identifier(context.locationId, "custody location");
+    reason(context.reason);
+  }
   identifier(request.id, "request id"); identifier(request.branchId, "branch id");
   positiveId(request.version, "request version"); positiveId(request.requestedBy, "requester");
   reason(request.reason);
@@ -714,6 +739,7 @@ export interface ReceiptRevision {
   readonly lines: ReadonlyArray<{
     readonly orderLineId: string;
     readonly arrivedQuantity: string;
+    readonly replacementApprovalId?: string | null;
     readonly excessDecision?: ExcessArrivalAction | null;
     readonly excessReason?: string | null;
     readonly portions: readonly InspectionPortion[];
@@ -731,6 +757,9 @@ export interface InspectedReceiptLine {
   readonly baseQuantity: string; readonly enteredQuantity: string; readonly conversion: UnitConversionSnapshot;
   readonly disposition: InspectionDisposition; readonly lotCode: string | null;
   readonly expiryDate: string | null; readonly locationId: string; readonly reason: string;
+  readonly replacementApprovalId?: string;
+  readonly replaceableBaseQuantity?: string;
+  readonly replacementBaseQuantity?: string;
   readonly orderLineAcceptedAtReceiptBaseQuantity?: string;
   readonly orderLineHeldStartBaseQuantity?: string;
   readonly heldForOrderAmendmentBaseQuantity?: string;
@@ -872,6 +901,8 @@ export function planInspectedReceipt(order: IssuedPurchaseOrder, receipt: Receip
       }
       const withinOrderQuarantineCap = remainingDelivery > currentAccepted ? remainingDelivery - currentAccepted : 0n;
       let seenQuarantineAtoms = 0n;
+      let remainingRejectedCapacity = remainingDelivery - currentAccepted - currentQuarantined;
+      if (remainingRejectedCapacity < 0n) remainingRejectedCapacity = 0n;
       const acceptedAndDisposedAfterReceiptText = quantityText(accepted + withinOrderDisposed);
       for (const { portion, converted, amount } of linePortions) {
         let heldForAmendmentText: string | undefined;
@@ -893,8 +924,11 @@ export function planInspectedReceipt(order: IssuedPurchaseOrder, receipt: Receip
           const heldStartAtoms = priorNonRejectedAtoms + currentAccepted + prevSeen + (amount - heldAtomsForPortion);
           heldStartText = quantityText(heldStartAtoms);
         }
+        const replaceable = amount < remainingRejectedCapacity ? amount : remainingRejectedCapacity;
+        if (portion.disposition === "rejected") remainingRejectedCapacity -= replaceable;
         lines.push({
           id: portion.id,
+          ...(portion.disposition === "rejected" && { replaceableBaseQuantity: quantityText(replaceable) }),
           receiptId: receipt.id,
           orderId: order.id,
           orderVersion: order.version,
@@ -905,6 +939,8 @@ export function planInspectedReceipt(order: IssuedPurchaseOrder, receipt: Receip
           baseQuantity: converted.baseQuantity,
           enteredQuantity: converted.enteredQuantity,
           conversion: converted.conversion,
+          ...(current.replacementApprovalId && { replacementApprovalId: current.replacementApprovalId,
+            replacementBaseQuantity:quantityText(portion.disposition==="rejected" ? replaceable : amount-quantityAtoms(heldForAmendmentText??"0",3,true)) }),
           disposition: portion.disposition,
           lotCode: portion.lotCode,
           expiryDate: portion.expiryDate,
@@ -985,7 +1021,8 @@ export function supplierInvoiceDuplicateKey(supplierPartyId: number, invoiceNumb
  * goods received just because an invoice exists.
  */
 export function matchSupplierInvoice(order: IssuedPurchaseOrder, invoice: SupplierInvoiceRevision,
-  postedReceiptLines: readonly InspectedReceiptLine[], priorAllocations: readonly InvoiceReceiptAllocation[]): InvoiceMatchPlan {
+  postedReceiptLines: readonly InspectedReceiptLine[], priorAllocations: readonly InvoiceReceiptAllocation[],
+  priorCharges?: Readonly<{shippingMinor:number;discountMinor:number}>): InvoiceMatchPlan {
   validateOrder(order);
   invariant(order.status === "issued", "order_not_issued", "Invoice matching needs an issued order");
   identifier(invoice.id, "supplier invoice id"); positiveId(invoice.version, "invoice version");
@@ -1032,11 +1069,9 @@ export function matchSupplierInvoice(order: IssuedPurchaseOrder, invoice: Suppli
   const seenAllocationIds = new Set(prior.keys());
   const issues = new Set<MatchIssue>();
   if (duplicateKey === null) issues.add("missing_invoice_number");
-  // Quantity allocations alone do not prove how earlier invoices used header
-  // charges. Until finance supplies cumulative charge allocations, require review.
-  if (invoice.shippingMinor !== 0 || invoice.discountMinor !== 0 || order.shippingMinor !== 0 || order.discountMinor !== 0) {
-    issues.add("header_charge_review");
-  }
+  const hasCharges=invoice.shippingMinor!==0 || invoice.discountMinor!==0 || order.shippingMinor!==0 || order.discountMinor!==0;
+  // Callers lacking independently read document-level allocations retain the historical review state.
+  if (hasCharges && !priorCharges) issues.add("header_charge_review");
   const lines: InvoiceMatchPlan["lines"][number][] = [];
   for (const line of invoice.lines) {
     const source = orders.get(line.orderLineId);
@@ -1071,6 +1106,17 @@ export function matchSupplierInvoice(order: IssuedPurchaseOrder, invoice: Suppli
     lineIssues.forEach((issue) => issues.add(issue));
     lines.push({ invoiceLineId: line.id, baseQuantity: quantityText(base), matchedBaseQuantity: quantityText(matched),
       unreceivedBaseQuantity: quantityText(base - matched), priceDifferenceMinor, lineTotalMinor, issues: [...lineIssues] });
+  }
+  if (hasCharges && priorCharges) {
+    minorAmount(priorCharges.shippingMinor);
+    minorAmount(priorCharges.discountMinor);
+    const shipping=BigInt(priorCharges.shippingMinor)+BigInt(invoice.shippingMinor);
+    const discount=BigInt(priorCharges.discountMinor)+BigInt(invoice.discountMinor);
+    const closed=order.lines.every(line=>(allocatedOrder.get(line.id)??0n)===quantityAtoms(convertQuantity(line.quantity,line.conversion).baseQuantity));
+    if (shipping>BigInt(order.shippingMinor) || discount>BigInt(order.discountMinor)
+      || (closed && (shipping!==BigInt(order.shippingMinor) || discount!==BigInt(order.discountMinor)))) {
+      issues.add("header_charge_review");
+    }
   }
   const hasMissingPrice = lines.some((line) => line.lineTotalMinor === null);
   let total: MoneyAmount | null = null;

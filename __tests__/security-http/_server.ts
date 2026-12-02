@@ -27,7 +27,7 @@ interface SeededState {
   baseUrl: string;
 }
 
-function seededState(): SeededState {
+export function seededState(): SeededState {
   try {
     return JSON.parse(readFileSync(STATE_FILE, "utf8")) as SeededState;
   } catch {
