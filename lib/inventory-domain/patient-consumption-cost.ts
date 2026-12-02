@@ -32,6 +32,7 @@ import {
   summarizeTreatmentCost,
   type CostSnapshot,
   type TreatmentIssue,
+  type TreatmentScope, type TreatmentReturn,
 } from "./treatment-cost";
 
 export interface PatientCostReadGrant {
@@ -325,7 +326,7 @@ async function invoicePortions(
 async function valueLot(
   client: DbClient,
   lot: Lot,
-  principal: InventoryPrincipal,
+  principal: InventoryPrincipal | null,
   at: string,
   invoiceCache: Map<string, Awaited<ReturnType<typeof invoicePortions>>>,
 ): Promise<Valuation> {
@@ -434,6 +435,7 @@ async function valueLot(
         quantity,
       "partial_or_excess_billing",
     );
+    evidence(principal, "supplier_principal_required");
     const invoices = new Map<
       string,
       Awaited<ReturnType<typeof invoicePortions>>
@@ -492,6 +494,18 @@ async function valueLot(
       );
     throw error;
   }
+}
+
+/** Transactional valuation of an exact lot. Callers enforce their document and actor scope.
+ * The supplier proof binds each final payable and frozen invoice to the same realm. */
+export async function readSettlementLotCost(client: DbClient, lotId: string, principal: InventoryPrincipal | null, at: string) {
+  const lot = (await client.query<Lot>(
+    `SELECT l.id::text,l.receipt_line_id,l.item_id,l.location_id,l.movement_id,l.cost_snapshot,gr.created_at,
+            g.base_qty::text AS receipt_qty,g.document AS receipt_document,g.order_id::text,g.order_line_id
+       FROM stock_lots l LEFT JOIN goods_receipt_lines g ON g.id=l.receipt_line_id
+       LEFT JOIN goods_receipts gr ON gr.id=g.receipt_id WHERE l.id=$1`, [lotId],
+  )).rows[0];
+  return lot ? valueLot(client, lot, principal, at, new Map()) : failed(lotId, at, "lot_evidence_missing");
 }
 
 async function clinical(client: DbClient, u: Usage, patientId: string) {
@@ -569,8 +583,10 @@ export function createPatientConsumptionCostReader(
     client: DbClient,
     actor: InventoryActor,
     patientId: string,
+    scope: TreatmentScope = { kind: "patient", patientId },
   ) {
     requireInventoryIntegration();
+    invariant(scope.patientId===patientId,"patient_scope_mismatch","Scope must match the authorized patient");
     invariant(
       validId(patientId),
       "invalid_patient_id",
@@ -829,18 +845,26 @@ export function createPatientConsumptionCostReader(
       }
       rows.push(row);
     }
+    const installed=(await client.query<{ready:boolean}>("SELECT to_regclass('public.inventory_treatment_returns') IS NOT NULL AS ready")).rows[0].ready;
+    const returns:TreatmentReturn[]=installed?(await client.query<{movement_id:number;issue_id:number;usage_id:string;qty:string}>(
+      `SELECT r.movement_id,u.movement_id issue_id,r.usage_id,m.qty::text FROM inventory_treatment_returns r
+       JOIN custody_usage_events u ON u.id=r.usage_id JOIN inventory_movements m ON m.id=r.movement_id
+       WHERE u.patient_id=$1 AND r.realm=$2 AND m.kind='in' AND m.is_return AND m.patient_id=$1::int
+       ORDER BY r.id`,[patientId,principal.realmId])).rows.map(r=>({movementId:String(r.movement_id),issueMovementId:String(r.issue_id),allocationId:r.usage_id,quantityAtoms:safe(quantityAtoms(r.qty))})):[];
     // Keep base and native streams distinct even when native currency is YER.
     const summarize = (currency: Currency, selected: TreatmentIssue[]) =>
       summarizeTreatmentCost({
         currency,
-        scope: { kind: "patient", patientId },
+        scope,
         issues: selected,
-        returns: [],
+        returns: returns.filter(r=>selected.some(i=>i.movementId===r.issueMovementId)),
         registrationComplete: false,
       });
     return {
       patientId,
       asOf: at,
+      scope,
+      returns:returns.filter(r=>rows.some(row=>row.usageId===r.allocationId)),
       registration: {
         state: "unproven" as const,
         reason: "No authoritative complete material-registration evidence",
