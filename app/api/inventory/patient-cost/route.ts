@@ -15,8 +15,8 @@ export const dynamic = "force-dynamic";
  *
  * والمال المخفي يبقى مخفيًا (P0.13): التكلفة بالوحدة والربحية من «المالية
  * المخفية» — تُحجب قيمتها عن الطبيب ما لم يصرّح له المدير (سياسة أسعار
- * التكلفة نفسها التي يحكمها مسار المعمل). الكميات والتواريخ تبقى: مسار
- * العمل سريري.
+ * التكلفة نفسها التي يحكمها مسار المعمل). صلاحية الاستقبال لتحصيل رصيد
+ * المريض لا تمنح عرض تكلفة المواد الداخلية. تبقى أعداد الصرف والتواريخ.
  */
 export async function GET(request: Request) {
   const session = await requireSession();
@@ -31,8 +31,8 @@ export async function GET(request: Request) {
     return NextResponse.json({ message: "غير مصرّح لك بالوصول لهذا الملف." }, { status: 403 });
   }
 
-  /* حجب قيمة التكلفة عن الطبيب بلا منحٍ صريحة — الكمية تبقى، القيمة لا. */
-  let maskCost = false;
+  /* أعداد الصرف والتواريخ للتشغيل؛ رقم التكلفة للتحليل المالي المصرّح به. */
+  let maskCost = session.role === "reception";
   if (session.role === "doctor") {
     const user = await findUserByUsername(session.username).catch(() => null);
     if (!canDoctorViewCostPrices(user?.permissions, session.role)) maskCost = true;
