@@ -9,7 +9,7 @@ export async function GET(req: NextRequest) {
   if (!session) return NextResponse.json({ message: "غير مصرح." }, { status: 401 });
   // P1: reconcile 30 historical shifts and clinic-wide cash/expense totals are administrative data.
   // Deny before calling any database readers; patient-specific collection remains in /api/payments.
-  if (!canViewFinancialReports(session.role)) {
+  if (!canViewFinancialReports(session.role) || session.staffAccessOverrides?.["finance.shifts.view"] === false) {
     return NextResponse.json({ message: "المطابقة المالية للإدارة والمحاسب المخوّل فقط." }, { status: 403 });
   }
 
@@ -43,11 +43,14 @@ export async function GET(req: NextRequest) {
 
     const pastShifts = await listShifts(30);
 
+    const mayReadNotes = session.staffAccessOverrides?.["finance.payments.view"] !== false && session.staffAccessOverrides?.["finance.expenses.view"] !== false;
+    const redactNotes = <T extends { note?: string | null; differenceReason?: string | null }>(shift: T) =>
+      mayReadNotes ? shift : { ...shift, note: null, differenceReason: null };
     return NextResponse.json({
       clinicTimeZone: CLINIC_TIME_ZONE,
       baseCurrency,
-      openShift: currentShiftSummary,
-      shifts: pastShifts,
+      openShift: currentShiftSummary ? { ...currentShiftSummary, shift: redactNotes(currentShiftSummary.shift) } : null,
+      shifts: pastShifts.map(redactNotes),
     });
   } catch (error) {
     console.error("Reconciliation error:", error);

@@ -1,3 +1,4 @@
+import { shiftAction } from "./staff-shift-policy";
 import { historyRouteActions } from "./staff-history-access-routes";
 import { taskRouteActions } from "./staff-access-tasks";
 import { inventoryOperationRouteActions } from "./inventory-domain/staff-actions";
@@ -7,6 +8,11 @@ import type { StaffAccessOverrides } from "./staff-access-types";
 
 const receipt = ["finance.receipts.print-own", "finance.receipts.print-others"];
 const reads: Record<string, readonly string[]> = {
+  "/inventory/suppliers": ["finance.suppliers.view"],
+  "/api/inventory/supplier-commands": ["finance.suppliers.view"],
+  "/staff/shifts": [shiftAction.operate, shiftAction.view],
+  "/api/shifts": [shiftAction.operate, shiftAction.view],
+  "/print/shift/[id]": [shiftAction.print],
   "/lab": [...Object.values(labOrderGrants), labPrintGrant],
   "/print/lab/[id]": [labPrintGrant],
   "/staff-clinic": Object.values(clinicSections),
@@ -43,6 +49,8 @@ const reads: Record<string, readonly string[]> = {
   "/api/settings/appointment-services": ["settings.appointment-services.view"],
 };
 const posts: Record<string, readonly string[]> = {
+  "/api/inventory/supplier-commands": ["inventory.supplier-invoices.record", "inventory.supplier-invoices.cancel"],
+  "/api/shifts": [shiftAction.operate],
   "/api/lab/pricing": ["finance.lab-prices.edit"],
   "/api/referrals/[id]/transition": ["appointments.referrals.schedule"],
   "/api/invoices": ["finance.invoices.create"],
@@ -95,6 +103,7 @@ export function staffRouteActions(pathname: string, method: string, query = new 
   }
   if ((method === "PUT" || method === "DELETE") && path === "/api/lab/pricing/[id]") return ["finance.lab-prices.edit"];
   if (method === "POST") return Object.hasOwn(posts, path) ? posts[path] : [];
+  if (method === "PATCH" && path === "/api/shifts") return [shiftAction.operate];
   if (method === "PATCH" && path === "/api/appointments/[id]" && query.get("view") === "scheduling") return ["appointments.reschedule", "appointments.cancel"];
   if (method === "PATCH" && path === "/api/referrals/[id]") return ["appointments.referrals.close"];
   if (method === "PATCH" && path === "/api/patients/[id]/tags") return ["patients.tags.edit"];

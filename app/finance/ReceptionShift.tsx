@@ -2,9 +2,13 @@
 
 import { useEffect, useState, type FormEvent } from "react";
 import { ShiftExpenseForm, type PartyItem } from "@/components/finance/CashShiftTab";
+import { useSession } from "@/components/SessionProvider";
+import { canOperateShift } from "@/lib/staff-shift-policy";
 import { CURRENCIES } from "@/lib/money";
 
 export function ReceptionShift() {
+  const session = useSession();
+  const mayOperate = !!session && canOperateShift(session);
   const [shift, setShift] = useState<number | null>();
   const [expense, setExpense] = useState(false);
   const [parties, setParties] = useState<PartyItem[]>([]);
@@ -35,7 +39,7 @@ export function ReceptionShift() {
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (busy || shift === undefined) return;
+    if (busy || !mayOperate || shift === undefined) return;
     const values = new FormData(event.currentTarget);
     const amounts = Object.fromEntries(CURRENCIES.map(currency => [currency, values.get(currency)]));
     setBusy(true);
@@ -57,7 +61,7 @@ export function ReceptionShift() {
   return <main dir="rtl" className="mx-auto max-w-lg space-y-4 p-4">
     <h1 className="text-xl font-bold">وردية الاستقبال</h1>
     <a href="/patients" className="underline">اختيار مريض للتحصيل</a>
-    {shift === undefined ? <button onClick={() => setVersion(v => v + 1)}>تحديث حالة الوردية</button> :
+    {shift === undefined ? <button onClick={() => setVersion(v => v + 1)}>تحديث حالة الوردية</button> : !mayOperate ? <p>{shift ? "الوردية مفتوحة" : "لا توجد وردية مفتوحة"}</p> :
       <form key={shift ?? "new"} onSubmit={submit} className="space-y-3 rounded-xl border p-4">
         <h2>{shift ? "المبلغ المعدود عند الإغلاق" : "الرصيد الافتتاحي"}</h2>
         {CURRENCIES.map(currency => <label key={currency} className="block">{currency}

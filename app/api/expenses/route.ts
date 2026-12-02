@@ -20,6 +20,7 @@ const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 export async function GET(request: Request) {
   const session = await requireSession();
   if (!session) return denied();
+  if (session.staffAccessOverrides?.["finance.expenses.view"] === false) return NextResponse.json({ message: "عرض المصروفات غير مصرح." }, { status: 403 });
   if (session.role === "reception") {
     return NextResponse.json({ message: "المصروفات غير متاحة للاستقبال." }, { status: 403 });
   }
