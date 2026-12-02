@@ -32,6 +32,24 @@ describe("OpenAI response model metadata before persisted connection proof", () 
     expect(result.message).not.toContain(syntheticKey);
     expect(result.message).not.toContain("الاتصال ناجح");
   });
+  it("rejects a returned model containing an opaque custom header credential", async () => {
+    const opaque = "synthetic-header-value-987654";
+    const result = await new OpenAiResponsesAdapter().testConnection(
+      { ...provider(), customHeaders: { "X-Custom-Credential": opaque } },
+      response("gpt-" + opaque),
+    );
+    expect(result.ok).toBe(false);
+    expect(result.message).not.toContain(opaque);
+    expect(result.message).not.toContain("الاتصال ناجح");
+  });
+  it("accepts valid returned metadata with an unrelated custom header", async () => {
+    const result = await new OpenAiResponsesAdapter().testConnection(
+      { ...provider(), customHeaders: { "X-Custom-Credential": "synthetic-unrelated-credential" } },
+      response("gpt-4o-mini-2024-07-18"),
+    );
+    expect(result.ok).toBe(true);
+    expect(result.message).toContain("gpt-4o-mini-2024-07-18");
+  });
   it.each(["gpt-4o-mini-2024-07-18", "ft:gpt-4o-mini:org::synthetic"])("preserves a valid returned model ID (%s)", async model => {
     const result = await new OpenAiResponsesAdapter().testConnection(provider(), response(model));
     expect(result.ok).toBe(true);
