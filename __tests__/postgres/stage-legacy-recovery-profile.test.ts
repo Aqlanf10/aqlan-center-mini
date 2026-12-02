@@ -15,7 +15,15 @@ vi.mock('next/headers', () => ({headers:async()=>new Headers(),cookies:async()=>
 
 it('runs canonical staged restore on a fresh target with the pinned historical schema and a real archive attachment',async()=>{
   const directory=await mkdtemp(join(tmpdir(),'stage-legacy-recovery-'));
-  const fixture=await openBackupTimestampFixture(process.env,'stage-recovery');
+  // The dedicated hosted fixture listens on the runner's own loopback.
+  // A published Docker bridge port can look local to the client while the DB
+  // correctly observes its container address instead of physical loopback.
+  const dedicated=process.env.STAGE_RECOVERY_TEST_DATABASE_URL;
+  if (process.env.GITHUB_ACTIONS==='true' && !dedicated) throw new Error('Missing dedicated loopback recovery test fixture');
+  const fixture=await openBackupTimestampFixture({
+    ...process.env,
+    ...(dedicated ? { TEST_DATABASE_URL: dedicated } : {}),
+  },'stage-recovery');
   const bytes=Buffer.from('Synthetic recovery document\n');
   const docHash=createHash('sha256').update(bytes).digest('hex');
   const storageKey='synthetic-recovery.txt';

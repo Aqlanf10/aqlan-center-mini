@@ -209,7 +209,21 @@ jobs:
           MANUAL_CASH_CI_DISPOSABLE_FIXTURE: "1"
         # P1.22: إلزامي لا اختياري — إثبات التزامن المالي (الإقرارات، الدفعات،
         # الردود، WAC) وتدريب الاستعادة على قاعدة حقيقية معزولة.
-        run: npm run test:postgres
+        run: |
+          # The production recovery guard deliberately checks PostgreSQL's
+          # observed server IP. Run its isolated fixture without Docker NAT.
+          stage_recovery_container="stage-recovery-pg-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          trap 'docker rm -f "$stage_recovery_container" >/dev/null 2>&1 || true' EXIT
+          docker run --detach --name "$stage_recovery_container" --network host \
+            -e POSTGRES_USER=ci -e POSTGRES_PASSWORD=ci -e POSTGRES_DB=aqlan_p1_test \
+            postgres:18-alpine -c listen_addresses=127.0.0.1 -c port=15432
+          for attempt in $(seq 1 30); do
+            if docker exec "$stage_recovery_container" pg_isready -h 127.0.0.1 -p 15432 -U ci -d aqlan_p1_test; then break; fi
+            sleep 1
+          done
+          docker exec "$stage_recovery_container" pg_isready -h 127.0.0.1 -p 15432 -U ci -d aqlan_p1_test
+          export STAGE_RECOVERY_TEST_DATABASE_URL='postgresql://ci:ci@127.0.0.1:15432/aqlan_p1_test?sslmode=disable'
+          npm run test:postgres
 
       # (P0) رحلات التحقق التشغيلية — إلزامية لا اختيارية.
       #
