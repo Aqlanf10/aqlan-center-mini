@@ -210,12 +210,19 @@ export default function ReportsPage() {
   const sessionRole = session?.role;
   const sessionUsername = session?.username;
   const financeAccess = session?.permissions?.financeAccess;
+  const viewReports = financeAccess?.viewReports;
+  const viewCommissions = financeAccess?.viewCommissions;
+  const reportGrant = session?.staffAccessOverrides?.["reports.unified.view"];
   const canReadOptions = unifiedReportAllowed(session, "options", "view");
   const admin = sessionRole === "admin";
   const expenseView = expenseReportAllowed(session, "view");
   const chairReport = unifiedReportAllowed(session, "chair-utilization", "view");
-  const reportVisible = useCallback((report: string) => report === "expense-payees" ? expenseView
-    : unifiedReportAllowed(session, report, "view"), [expenseView, session]);
+  const reportVisible = useCallback((report: string) => {
+    if (report === "expense-payees") return expenseView;
+    if (!sessionRole) return false;
+    return unifiedReportAllowed({role:sessionRole,financeAccess:{viewReports,viewCommissions},
+      staffAccessOverrides:reportGrant === undefined ? undefined : {"reports.unified.view":reportGrant}}, report, "view");
+  }, [expenseView, sessionRole, reportGrant, viewReports, viewCommissions]);
   const [section, setSection] = useState<SectionId>("operational");
   const [reportId, setReportId] = useState<string>("visits");
   const [options, setOptions] = useState<ReportOptions | null>(null);
@@ -394,7 +401,7 @@ export default function ReportsPage() {
     const url = new URL(window.location.href);
     window.history.replaceState(null, "", `${url.pathname}?${canonical.toString()}`);
     void load(initialTarget, initialState, initialSection.id, () => setPatientDrill(initialDrill));
-  }, [admin, load, reportVisible, sessionRole, sessionUsername, financeAccess]);
+  }, [admin, load, reportVisible, sessionRole, sessionUsername]);
 
   function patchFilters(patch: Partial<FilterState>) {
     setFilters((current) => ({ ...current, ...patch }));
