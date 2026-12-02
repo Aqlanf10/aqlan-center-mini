@@ -1,7 +1,46 @@
+import { PGlite } from "@electric-sql/pglite";
 import { describe, expect, it } from "vitest";
-import { backupSelectColumns, insertStatement, insertionOrder, sequenceResets, sqlValue, sqlValueForColumn } from "../lib/backup";
+import { backupSelectColumns, insertStatement, insertionOrder, legacyPreparedNumberingBackupColumns, sequenceResets, sqlValue, sqlValueForColumn } from "../lib/backup";
 
 describe("النسخة الاحتياطية", () => {
+  it("emits an 0080-compatible legacy INSERT after preparing empty numbering fields", () => {
+    const columns = ["singleton", "minimum_next", "version", "prefix", "first_number"];
+    const row = { singleton: true, minimum_next: 7430, version: 4, prefix: null, first_number: null };
+    const projected = legacyPreparedNumberingBackupColumns(columns, row);
+    const statement = insertStatement("patient_numbering_policy", projected, row);
+    expect(statement).toBe('INSERT INTO patient_numbering_policy ("singleton", "minimum_next", "version") VALUES (TRUE, 7430, 4);');
+    expect(columns).toHaveLength(5);
+  });
+
+  it("restores both the original and the prepared legacy snapshot to the original database shape", async () => {
+    const db = new PGlite();
+    try {
+      await db.exec("CREATE TABLE patient_numbering_policy (singleton boolean PRIMARY KEY CHECK (singleton), minimum_next bigint NOT NULL, version bigint NOT NULL)");
+      const columns = ["singleton", "minimum_next", "version"];
+      const row = { singleton: true, minimum_next: 7430, version: 4, prefix: null, first_number: null };
+      const before = insertStatement("patient_numbering_policy", columns, row);
+      const projected = legacyPreparedNumberingBackupColumns([...columns, "prefix", "first_number"], row);
+      const after = insertStatement("patient_numbering_policy", projected, row);
+      for (const statement of [before, after]) {
+        await db.exec("BEGIN");
+        await db.exec(statement);
+        const { rows } = await db.query("SELECT singleton, minimum_next::int AS minimum_next, version::int AS version FROM patient_numbering_policy");
+        expect(rows).toEqual([{ singleton: true, minimum_next: 7430, version: 4 }]);
+        await db.exec("ROLLBACK");
+      }
+    } finally {
+      await db.close();
+    }
+  });
+
+  it("never silently discards a stored choice or accepts a partial legacy shape", () => {
+    const columns = ["singleton", "minimum_next", "version", "prefix", "first_number"];
+    const row = { singleton: true, minimum_next: 7430, version: 4, prefix: null, first_number: null };
+    expect(() => legacyPreparedNumberingBackupColumns(columns, { ...row, prefix: "A", first_number: "1" })).toThrow(/not empty/);
+    expect(() => legacyPreparedNumberingBackupColumns(columns, { ...row, first_number: "1" })).toThrow(/not empty/);
+    expect(() => legacyPreparedNumberingBackupColumns(columns.slice(0, -1), row)).toThrow(/incomplete/);
+  });
+
   it("projects scalar dates and timestamps as PostgreSQL ISO text before driver decoding", () => {
     expect(backupSelectColumns([
       { column_name: "recorded_at", data_type: "timestamp with time zone" },
