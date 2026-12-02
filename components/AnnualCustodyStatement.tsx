@@ -357,6 +357,25 @@ export function AnnualCustodyStatement({
                 )}
             </article>
           ))}
+          {data.permissions.includes("register") &&
+            data.snapshot.pending.includes("deduction_register_missing") && (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void act("register", {
+                    reference: String(
+                      new FormData(e.currentTarget).get("reference"),
+                    ),
+                  });
+                }}
+              >
+                <label>
+                  مرجع السجل الموقّع المثبت لعدم وجود استقطاع{" "}
+                  <input name="reference" required minLength={3} />
+                </label>
+                <button disabled={busy}>توثيق الاستقطاع الصفري</button>
+              </form>
+            )}
           {data.permissions.includes("agreement") && (
             <details>
               <summary>إثبات اتفاق موقع</summary>
@@ -379,6 +398,20 @@ export function AnnualCustodyStatement({
                     basis: v("basis") as SettlementAgreement["basis"],
                     coveredWaste: f.has("waste"),
                     counterAccount: v("offset"),
+                    ...(v("fxBasis") === "posted_invoice"
+                      ? { fx: { basis: "posted_invoice" as const } }
+                      : v("fxBasis") === "signed_rate"
+                        ? {
+                            fx: {
+                              basis: "signed_rate" as const,
+                              from: v("fxFrom") as Currency,
+                              numerator: Number(v("fxNum")),
+                              denominator: Number(v("fxDen")),
+                              quotedAt: v("fxDate"),
+                              quoteRef: v("fxRef"),
+                            },
+                          }
+                        : {}),
                   };
                   void act("agreement", { agreement });
                 }}
@@ -416,6 +449,38 @@ export function AnnualCustodyStatement({
                 <label>
                   <input type="checkbox" name="waste" />
                   يشمل الاتفاق التالف المعتمد
+                </label>
+                <label>
+                  تقييم العملات{" "}
+                  <select name="fxBasis">
+                    <option value="">عملة الاتفاق الأصلية</option>
+                    <option value="posted_invoice">
+                      تقييم الفاتورة المرحل بالريال اليمني
+                    </option>
+                    <option value="signed_rate">
+                      سعر تحويل متفق عليه للوحدات الصغرى
+                    </option>
+                  </select>
+                </label>
+                <label>
+                  عملة المصدر{" "}
+                  <select name="fxFrom">
+                    <option>SAR</option>
+                    <option>USD</option>
+                    <option>YER</option>
+                  </select>
+                </label>
+                <label>
+                  بسط السعر <input name="fxNum" type="number" min="1" />
+                </label>
+                <label>
+                  مقام السعر <input name="fxDen" type="number" min="1" />
+                </label>
+                <label>
+                  تاريخ السعر <input name="fxDate" type="date" />
+                </label>
+                <label>
+                  مرجع سعر الاتفاق <input name="fxRef" />
                 </label>
                 <button disabled={busy}>حفظ الاتفاق</button>
               </form>

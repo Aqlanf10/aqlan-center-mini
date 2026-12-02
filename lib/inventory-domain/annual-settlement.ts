@@ -41,6 +41,7 @@ type Review = {
 type Snapshot = Awaited<ReturnType<typeof settlementSources>>;
 type Action =
   | { kind: "agreement"; agreement: SettlementAgreement }
+  | { kind: "register"; reference: string }
   | { kind: "deduction"; agreementId: string; source: AppliedJournal }
   | { kind: "propose"; counterAccount: string; reversePost?: string }
   | {
@@ -58,6 +59,7 @@ export type SettlementCommand = SettlementPeriod & {
 } & Action;
 const keys = {
   agreement: "configure",
+  register: "configure",
   deduction: "configure",
   propose: "propose",
   approve: "approve",
@@ -183,6 +185,22 @@ async function saveAgreement(
   p: SettlementPeriod,
   g: SettlementAgreement,
 ) {
+  if (g?.fx !== undefined)
+    invariant(
+      (g.fx?.basis === "posted_invoice" && p.currency === "YER") ||
+        (g.fx?.basis === "signed_rate" &&
+          ["YER", "SAR", "USD"].includes(g.fx.from) &&
+          g.fx.from !== p.currency &&
+          Number.isSafeInteger(g.fx.numerator) &&
+          g.fx.numerator > 0 &&
+          Number.isSafeInteger(g.fx.denominator) &&
+          g.fx.denominator > 0 &&
+          validRef(g.fx.quoteRef) &&
+          validDate(g.fx.quotedAt) &&
+          g.fx.quotedAt <= g.starts),
+      "invalid_fx_policy",
+      "A dated invoice policy or a signed minor-unit quote is required",
+    );
   invariant(
     g &&
       uuid(g.id) &&
@@ -560,7 +578,32 @@ export function createAnnualSettlementService(binding: SettlementBinding) {
         x.agreementId,
         x.source,
       );
-    else if (x.kind === "propose") {
+    else if (x.kind === "register") {
+      const snapshot = await settlementSources(c, principal(auth, a), p);
+      invariant(
+        validRef(x.reference) &&
+          snapshot.agreementIds.length > 0 &&
+          snapshot.deductionSources.length === 0 &&
+          !snapshot.pending.some(
+            (id) => id.startsWith("unlinked_deduction") || id === "period_open",
+          ),
+        "register_reconciliation_required",
+        "A signed zero register for the closed year is required",
+      );
+      await c.query(
+        "INSERT INTO custody_finance_zero_registers(realm,doctor_id,year,currency,id,reference,actor_id) VALUES($1,$2,$3,$4,$5,$6,$7)",
+        [
+          auth.realmId,
+          p.doctorId,
+          p.year,
+          p.currency,
+          x.nonce,
+          x.reference,
+          a.userId,
+        ],
+      );
+      result = { id: x.nonce, registeredZero: true };
+    } else if (x.kind === "propose") {
       const snapshot = await settlementSources(c, principal(auth, a), p);
       invariant(
         snapshot.counterAccounts.includes(x.counterAccount),

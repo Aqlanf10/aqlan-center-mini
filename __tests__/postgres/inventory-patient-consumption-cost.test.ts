@@ -1,3 +1,4 @@
+import { sessionCredentialVersion } from "../../lib/auth";
 vi.mock("server-only", () => ({}));
 import { randomUUID } from "node:crypto";
 import { beforeAll, afterAll, describe, it, expect, vi } from "vitest";
@@ -131,6 +132,7 @@ async function fixture(
   approvalAmount = amountMinor,
   approvedQuantity = quantity,
   receiptQuantities = [quantity],
+  shippingMinor = 0,
 ) {
   const supplierId = (
     await db
@@ -186,7 +188,7 @@ async function fixture(
     branchId: "clinic",
     supplierPartyId: supplierId,
     currency,
-    shippingMinor: 0,
+    shippingMinor,
     discountMinor: 0,
     lines: [
       {
@@ -256,14 +258,14 @@ async function fixture(
     invoiceNumber: `SYN-${key()}`,
     invoiceDate: "2026-10-26",
     missingNumberReason: null,
-    shippingMinor: 0,
+    shippingMinor,
     discountMinor: 0,
     valuation: missingValuation
       ? null
       : valuationSnapshot({
           purpose: "invoice_valuation",
           currency,
-          amountMinor,
+          amountMinor: amountMinor+shippingMinor,
           rateToBase: rate,
           capturedAt: "2026-10-26T01:00:00Z",
           sourceRef: "Synthetic invoice FX",
@@ -976,3 +978,93 @@ async function cloneUsage(
   );
   return next;
 }
+
+describe("dated clinical cost observations using the native lot, agreement and expense evidence",()=>{
+  const periodAuth=()=>({realmId:"synthetic-supplier-realm",subjectId:`synthetic:${admin.userId}`,generation:"synthetic-cost-generation"});
+  const run=async(input:Record<string,unknown>)=>{
+    const {analysisCommand}=await import("../../lib/inventory-domain/treatment-analysis-service");
+    return tx(c=>analysisCommand(c,{...admin,session:{...admin,expiresAt:Date.now()+3600000,credentialVersion:sessionCredentialVersion("synthetic-disabled")}},periodAuth(),input as Parameters<typeof analysisCommand>[3]));
+  };
+  beforeAll(async()=>{
+    const {ANNUAL_SETTLEMENT_SQL}=await import("../../lib/inventory-domain/settlement-schema-proposal");
+    await db.getPool().query(ANNUAL_SETTLEMENT_SQL);
+  });
+  it("retains an estimate and records the invoice-after-issue allocation, distinct replacement and bounded original return",async()=>{
+    const i=await fixture("SAR",false,20000,"2",undefined,60000,"3");
+    const f=await consume(i,[]),pid=Number(f.patientId);
+    const cases=(await db.getPool().query("INSERT INTO treatment_plans(patient_id,title,total_minor,primary_doctor_id) VALUES($1,'SYN case A',20000,$2),($1,'SYN case B',20000,$2) RETURNING id",[pid,doctorParty])).rows;
+    const uids=[key(),key()];
+    for(let n=0;n<2;n++)await custody.recordCustodyUsage(doctor,key(),{id:uids[n],kind:"consumed",locationId:f.destination,lotId:f.lot,quantity:"1",patientId:f.patientId,caseId:String(cases[n].id),reason:"SYN exact case issue"});
+    const obs=(kind:string,extra:object)=>({id:key(),kind,authority:periodAuth(),reason:"SYN dated cost evidence",...extra});
+    const before=obs("valuation",{lotId:f.lot});const pre=await run(before);
+    expect(pre).toMatchObject({document:{report:{receipt:{totalMinor:20000},billed:{totalMinor:null},issuedAtoms:2000,remainingAtoms:0}}});
+    const order=(await db.getPool().query("SELECT document FROM purchase_orders WHERE id=$1",[i.orderId])).rows[0].document;
+    await store.amendPurchaseOrder(admin,key(),{order:{...order,version:2,lines:order.lines.map((l:PurchaseOrder["lines"][number])=>({...l,quantity:"3",sources:[...l.sources,{id:key(),requestId:l.sources[0].requestId,requestLineId:l.sources[0].requestLineId,baseQuantity:"1"}],price:{...l.price,unitPriceMinor:12000}}))},reason:"SYN authorized revised vendor price"});
+    const revised={...i,version:2,orderVersion:2,lines:i.lines.map(l=>({...l,price:{...l.price,state:"known" as const,currency:"SAR" as const,unitPriceMinor:12000,reason:"SYN amended purchase order"}})),valuation:valuationSnapshot({purpose:"invoice_valuation",currency:"SAR",amountMinor:24000,rateToBase:"123.456789",capturedAt:"2026-10-26T01:00:00Z",sourceRef:"SYN frozen freight"})};
+    await tx(c=>service.revise(c,admin,key(),{...expectation(i),document:revised}));await post(revised);
+    const usage=await read(f.patientId);
+    expect(usage.native[0].knownMinor).toBe(24000);
+    const ret=obs("return",{});const document={...ret,inspection:{id:ret.id,patientId:pid,usageId:uids[0],quantity:"1",condition:"sealed_unused",inspectionRef:"SYN-inspection-"+key(),reason:ret.reason,authority:periodAuth()}};
+    await run(document);expect(await run(document)).toMatchObject({replayed:true});
+    const excess=key();
+    await expect(run({...document,id:excess,inspection:{...document.inspection,id:excess,inspectionRef:"SYN-excess-"+key()}})).rejects.toMatchObject({code:"return_exceeds_issue"});
+    async function scoped(caseId:number){
+      return tx(async c=>{await c.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");return reader(c,doctor,f.patientId,{kind:"case",patientId:f.patientId,caseId:String(caseId)});});
+    }
+    expect((await scoped(cases[0].id)).native[0]).toMatchObject({knownMinor:0,totalMinor:null});
+    expect((await scoped(cases[1].id)).native[0]).toMatchObject({knownMinor:12000,totalMinor:null});
+    const replacement=await fixture("SAR",false,30000,"2");await post(replacement);
+    const replacementLot=(await db.getPool().query("SELECT id FROM stock_lots WHERE receipt_line_id=$1",[replacement.lines[0].receiptAllocations[0].receiptLineId])).rows[0].id;
+    const after=await run(obs("valuation",{lotId:f.lot,replacementLotId:replacementLot}));
+    expect(after).toMatchObject({document:{report:{currency:"SAR",receipt:{issuedMinor:10000,remainingMinor:10000},billed:{issuedMinor:12000,remainingMinor:12000},
+      variance:{totalMinor:4000,issuedMinor:2000,remainingMinor:2000},replacement:{lotId:replacementLot,native:{state:"known",amountMinor:30000},invoiceIds:[replacement.id]}}}});
+    expect(await run(before)).toMatchObject({replayed:true,document:{report:{billed:{totalMinor:null}}}});
+  });
+  it("rechecks exact approved freight in native lot value after part of the lot was issued",async()=>{
+    const invoice=await fixture("SAR",false,20000,"2",undefined,50000,"2",["2"],4000);
+    const f=await consume(invoice,["1"]);
+    await post(invoice);
+    const r=await run({id:key(),kind:"valuation",authority:periodAuth(),lotId:f.lot,reason:"SYN freight after clinical issue"});
+    expect(r).toMatchObject({document:{report:{receipt:{totalMinor:20000},billed:{totalMinor:24000},variance:{totalMinor:4000,issuedMinor:2000,remainingMinor:2000}}}});
+  });
+  it("allocates source expenses to real and idle capacity once and keeps direct wages outside overhead",async()=>{
+    const voucher=(category:string,amountMinor:number)=>db.recordExpense({category,partyId:null,payeeText:"SYN utilities",amountMinor,currency:"YER",baseCurrency:"YER",exchangeRate:1,payableId:null,note:"SYN native expense",createdBy:admin.username,actorRole:"admin"});
+    const rent=await voucher("rent",10000),wage=await voucher("salary",1000);
+    const year=(await db.getPool().query("SELECT EXTRACT(YEAR FROM now())::int AS y")).rows[0].y;
+    const make=(expenseIds:number[])=>({kind:"overhead",id:key(),reason:"SYN approved floor-capacity allocation",authority:periodAuth(),policy:{
+      approvedPolicyRef:"SYN signed occupancy driver",expenseIds,starts:`${year}-01-01`,ends:`${year+1}-01-01`,currency:"YER",capacityUnits:100,targets:[{id:"SYN case A",units:20},{id:"SYN case B",units:10}]}});
+    const actual=make([rent.expense!.id]);
+    expect(await run(actual)).toMatchObject({document:{report:{allocation:{totalMinor:10000,unallocatedMinor:7000,unusedCapacityUnits:70,
+      allocations:[{amountMinor:2000},{amountMinor:1000}]}}}});
+    expect(await run(actual)).toMatchObject({replayed:true});
+    await expect(run(make([rent.expense!.id]))).rejects.toMatchObject({code:"23505"});
+    await expect(run(make([wage.expense!.id]))).rejects.toMatchObject({code:"overhead_source_unproven"});
+  });
+  it("keeps performed stage revenue, invoiced principal, actual receipts and remaining-case estimate separate",async()=>{
+    const {approveAgreement,collectApprovedAgreement}=await import("../../lib/approved-agreements");
+    const session={...admin,expiresAt:Date.now()+3600000,credentialVersion:sessionCredentialVersion("synthetic-disabled")};
+    const pid=Number(await patient()),date=(await db.getPool().query("SELECT (now() AT TIME ZONE 'Asia/Aden')::date::text d")).rows[0].d;
+    const plan=await db.createPlanV2({patientId:pid,title:"SYN staged case",specialty:null,primaryDoctorId:doctorParty,billingMode:"installments",baseCurrency:"YER",startDate:date,note:null,createdBy:admin.username,
+      items:[],installments:[{dueDate:date,amountMinor:10000}]});
+    if(!plan.ok)throw Error(plan.message);
+    const item=(await db.getPool().query("INSERT INTO plan_items(plan_id,service_name,quantity,unit_price_minor,status,done_at) VALUES($1,'SYN completed stage',1,4000,'done',now()) RETURNING id",[plan.planId])).rows[0].id;
+    await db.getPool().query("INSERT INTO plan_items(plan_id,service_name,quantity,unit_price_minor,status) VALUES($1,'SYN unfinished stage',1,6000,'planned')",[plan.planId]);
+    await db.recordPlanConsent({planId:plan.planId,actor:admin.username,note:"SYN case approval"});
+    await approveAgreement({planId:plan.planId,expectedTotalMinor:10000,currency:"YER",source:{kind:"new"},reason:"SYN signed account",idempotencyKey:key(),session});
+    await collectApprovedAgreement({planId:plan.planId,amountMinor:3000,currency:"YER",method:"cash",note:"SYN case payment",idempotencyKey:key(),session});
+    const x={id:key(),kind:"forecast",authority:periodAuth(),reason:"SYN signed per-stage allocation",forecast:{patientId:pid,caseId:plan.planId,currency:"YER",asOf:date,
+      stagePolicyRef:"SYN completed item only",completedItemIds:[item],costToDateMinor:2000,remainingCostMinor:1500,costEstimateRef:"SYN dated remaining forecast"}};
+    expect(await run(x)).toMatchObject({document:{report:{financial:{agreementMinor:10000,billedMinor:10000,collectedMinor:3000},result:{performedRevenueMinor:4000,projectedCompletionContributionMinor:6500}}}});
+    await expect(run({...x,id:key(),forecast:{...x.forecast,completedItemIds:[item,item]}})).rejects.toMatchObject({code:"invalid_case_policy"});
+  });
+  it("distinguishes dated prices, commissions and exchange currencies without posting a journal",async()=>{
+    const model={fixedCost:{currency:"USD",amountMinor:18000},netPrice:{currency:"USD",amountMinor:20000},targetMarginBp:2500,commission:{basis:"included_in_fixed_cost"},quoteRef:"SYN dated cost components",quoteDate:"2026-10-26"};
+    const record=(m:object)=>run({id:key(),authority:periodAuth(),kind:"price",reason:"SYN pricing simulation",model:m});
+    const before=(await db.getPool().query("SELECT count(*) n FROM journal_manual")).rows[0].n;
+    expect(await record(model)).toMatchObject({document:{report:{targetNetPriceMinor:24000,marginBp:1000}}});
+    expect(await record({...model,commission:{basis:"net_price",rateBp:1500}})).toMatchObject({document:{report:{targetNetPriceMinor:30000,commissionMinor:3000}}});
+    await expect(record({...model,commission:{basis:"net_price",rateBp:8000}})).rejects.toThrow(/denominator/);
+    await expect(record({...model,netPrice:{currency:"SAR",amountMinor:20000}})).rejects.toThrow(/currency/);
+    expect((await db.getPool().query("SELECT count(*) n FROM journal_manual")).rows[0].n).toBe(before);
+  });
+});

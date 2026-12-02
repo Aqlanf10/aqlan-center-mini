@@ -1,6 +1,6 @@
 import type { DbClient } from "../db";
 import { type Currency } from "../money";
-import type { InventoryActor } from "./procurement-store";
+import { readInvoiceChargeTotals, readEffectiveInvoiceAllocations, type InventoryActor } from "./procurement-store";
 import {
   closedInventoryPrincipalResolver,
   resolveInventoryPrincipal,
@@ -248,7 +248,12 @@ async function invoicePortions(
       : r.document,
   );
   // Revalidate the approved historical document, not today's amended order or FX.
-  const checked = matchSupplierInvoice(order, doc, accepted, []);
+  const hasCharges=!!(order.shippingMinor||order.discountMinor||doc.shippingMinor||doc.discountMinor);
+  const previousAllocations=hasCharges?await readEffectiveInvoiceAllocations(client,[order.id],doc.id):[];
+  const priorCharges=hasCharges?await readInvoiceChargeTotals(client,order.id,doc.id):undefined;
+  // Once the original approved match and frozen amounts agree, later sibling invoices
+  // can fill remaining order capacity. A conflicting correction fails this recheck.
+  const checked = matchSupplierInvoice(order, doc, accepted, previousAllocations,priorCharges);
   evidence(
     payloadIdentity(checked) === payloadIdentity(saved.match_plan),
     "saved_match_mismatch",

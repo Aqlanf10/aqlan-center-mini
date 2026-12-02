@@ -4,7 +4,11 @@ import { proposeSettlement, summarizeAppliedDeductions } from "./custody";
 import { readSettlementLotCost } from "./patient-consumption-cost";
 import type { InventoryPrincipal } from "./principal";
 import { invariant, quantityAtoms } from "./quantities";
-import { type TreatmentIssue, summarizeTreatmentCost } from "./treatment-cost";
+import {
+  type TreatmentIssue,
+  summarizeTreatmentCost,
+  proportionalCostMinor,
+} from "./treatment-cost";
 
 export interface SettlementPeriod {
   doctorId: number;
@@ -23,6 +27,16 @@ export interface SettlementAgreement {
   coveredWaste: boolean;
   counterAccount: string;
   documentRef: string;
+  fx?:
+    | { basis: "posted_invoice" }
+    | {
+        basis: "signed_rate";
+        from: Currency;
+        numerator: number;
+        denominator: number;
+        quoteRef: string;
+        quotedAt: string;
+      };
 }
 export interface AppliedJournal {
   id: string;
@@ -117,20 +131,24 @@ export async function settlementSources(
     ).rows[0].ended
   )
     pending.push("period_open");
-  const locations = [
+  const agreementLocations = [
     ...new Set(agreements.flatMap((a) => a.locationIds)),
   ].sort();
   const heldLocations = (
     await c.query<{ id: string; doctor_party_id: number | null }>(
       "SELECT id,doctor_party_id FROM inventory_locations WHERE id=ANY($1::text[]) ORDER BY id",
-      [locations],
+      [agreementLocations],
     )
   ).rows;
   if (
-    heldLocations.length !== locations.length ||
+    heldLocations.length !== agreementLocations.length ||
     heldLocations.some((row) => row.doctor_party_id !== period.doctorId)
   )
     pending.push("custody_ownership_requires_original_evidence");
+  // Do not expose a successor doctor's live counts, sources or costs through an old location ID.
+  const locations = heldLocations
+    .filter((l) => l.doctor_party_id === period.doctorId)
+    .map((l) => l.id);
   const entries = (
     await c.query<{
       id: string;
@@ -152,6 +170,15 @@ export async function settlementSources(
       [principal.realmId, period.doctorId, period.currency, start, end],
     )
   ).rows;
+  const zeroRegister =
+    (
+      await c.query<{ id: string; reference: string }>(
+        "SELECT id,reference FROM custody_finance_zero_registers WHERE realm=$1 AND doctor_id=$2 AND year=$3 AND currency=$4",
+        [principal.realmId, period.doctorId, period.year, period.currency],
+      )
+    ).rows[0] ?? null;
+  if (!entries.length && !zeroRegister)
+    pending.push("deduction_register_missing");
   // A missing link to an already posted deduction or refund must never certify zero.
   const unlinked = await c.query<{ id: number }>(
     `SELECT j.id FROM journal_manual j
@@ -243,6 +270,13 @@ export async function settlementSources(
     agreementId: string;
     lotId: string;
     sourceIds: string[];
+    usageDate: string;
+    kind: string;
+    nativeCurrency: Currency;
+    originalLotMinor: number;
+    frozenBaseLotMinor: number | null;
+    fx: SettlementAgreement["fx"] | null;
+    fxDifferenceBaseMinor: number | null;
     shareBp: number;
     basisMinor: number;
     pricedAtoms: number;
@@ -283,15 +317,43 @@ export async function settlementSources(
       value = await readSettlementLotCost(c, u.lot_id, principal, end);
       lotCosts.set(u.lot_id, value);
     }
-    const price =
-      value.native?.currency === period.currency
-        ? value.native
-        : period.currency === "YER"
-          ? value.base
-          : null;
-    if (!price || price.state !== "known") {
+    const original = value.native;
+    if (!original || original.state !== "known") {
       pending.push(`valuation:${u.id}`);
       continue;
+    }
+    let amount = original.amountMinor;
+    let denominator = original.pricedQuantityAtoms;
+    let difference: number | null = null;
+    if (original.currency !== period.currency) {
+      if (
+        agreement.fx?.basis === "posted_invoice" &&
+        period.currency === "YER" &&
+        value.base.state === "known"
+      ) {
+        amount = value.base.amountMinor;
+        denominator = value.base.pricedQuantityAtoms;
+      } else if (
+        agreement.fx?.basis === "signed_rate" &&
+        agreement.fx.from === original.currency &&
+        agreement.fx.quotedAt <= u.usage_day
+      ) {
+        // Keep the rational quote intact until all quantities and shares are summed.
+        amount = safe(BigInt(amount) * BigInt(agreement.fx.numerator));
+        denominator = safe(
+          BigInt(denominator) * BigInt(agreement.fx.denominator),
+        );
+        if (period.currency === "YER" && value.base.state === "known")
+          difference =
+            proportionalCostMinor(
+              amount,
+              original.pricedQuantityAtoms,
+              denominator,
+            ) - value.base.amountMinor;
+      } else {
+        pending.push(`fx_snapshot:${u.id}`);
+        continue;
+      }
     }
     costRows.push({
       id: u.id,
@@ -299,10 +361,18 @@ export async function settlementSources(
       lotId: u.lot_id,
       sourceIds: value.invoiceIds,
       shareBp: agreement.shareBp,
-      basisMinor: price.amountMinor,
-      pricedAtoms: price.pricedQuantityAtoms,
+      basisMinor: amount,
+      pricedAtoms: denominator,
+      usageDate: u.usage_day,
+      kind: u.kind,
+      nativeCurrency: original.currency,
+      originalLotMinor: original.amountMinor,
+      frozenBaseLotMinor:
+        value.base.state === "known" ? value.base.amountMinor : null,
+      fx: original.currency === period.currency ? null : (agreement.fx ?? null),
+      fxDifferenceBaseMinor: difference,
       atoms: safe(quantityAtoms(u.qty) - quantityAtoms(u.returned, 3, true)),
-      at: price.recordedAt,
+      at: original.recordedAt,
     });
   }
   // Keep fractions through aggregation, including the percentage, and round once per currency.
@@ -380,6 +450,7 @@ export async function settlementSources(
     agreementIds: agreements.map((a) => a.id),
     counterAccounts: [...new Set(agreements.map((a) => a.counterAccount))],
     deductions,
+    zeroRegister,
     deductionSources: entries.map((e) => ({
       agreementId: e.agreement_id,
       ...e.document,

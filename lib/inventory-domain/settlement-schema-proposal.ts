@@ -14,6 +14,11 @@ CREATE TABLE IF NOT EXISTS custody_finance_deductions (
  actor_id integer NOT NULL REFERENCES users(id), created_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE UNIQUE INDEX IF NOT EXISTS custody_finance_one_source ON custody_finance_deductions(agreement_id,(document->>'documentRef')) WHERE original_id IS NULL;
+CREATE TABLE IF NOT EXISTS custody_finance_zero_registers (
+ realm text NOT NULL, doctor_id integer NOT NULL REFERENCES parties(id), year integer NOT NULL, currency text NOT NULL,
+ id uuid UNIQUE NOT NULL, reference text NOT NULL, actor_id integer NOT NULL REFERENCES users(id),
+ PRIMARY KEY(realm,doctor_id,year,currency)
+);
 CREATE TABLE IF NOT EXISTS custody_finance_reviews (
  id uuid PRIMARY KEY, realm text NOT NULL, doctor_id integer NOT NULL REFERENCES parties(id),
  year integer NOT NULL, currency text NOT NULL CHECK(currency IN ('YER','SAR','USD')),
@@ -65,7 +70,7 @@ DO $annual$
 DECLARE rel text;
 BEGIN
  FOREACH rel IN ARRAY ARRAY['custody_finance_agreements','custody_finance_deductions','custody_finance_reviews',
- 'custody_finance_decisions','custody_finance_postings','custody_finance_rollovers','custody_finance_commands','inventory_treatment_returns','inventory_cost_observations','inventory_cost_overhead_sources'] LOOP
+ 'custody_finance_decisions','custody_finance_postings','custody_finance_rollovers','custody_finance_commands','custody_finance_zero_registers','inventory_treatment_returns','inventory_cost_observations','inventory_cost_overhead_sources'] LOOP
  IF NOT EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid=to_regclass(rel) AND tgname=rel||'_immutable') THEN
  EXECUTE format('CREATE TRIGGER %I BEFORE UPDATE OR DELETE ON %I FOR EACH ROW EXECUTE FUNCTION inventory_procurement_append_only()',rel||'_immutable',rel);
  END IF;

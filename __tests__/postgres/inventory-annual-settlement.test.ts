@@ -231,7 +231,13 @@ beforeAll(async () => {
     .query(
       "ALTER TABLE custody_stocktakes ALTER COLUMN created_at SET DEFAULT '2025-12-31'::timestamptz",
     );
-  const invoice = await createSyntheticSupplierInvoice(catalog, "SAR");
+  const invoice = await createSyntheticSupplierInvoice(
+    catalog,
+    "SAR",
+    false,
+    false,
+    3,
+  );
   const supplier = createSupplierInvoiceFinanceService({
     resolvePrincipal: async (a) => ({
       ...binding(a),
@@ -259,23 +265,59 @@ beforeAll(async () => {
     fromLocationId: catalog.location,
     toLocationId: location,
     transitLocationId: transit,
-    lines: [{ id: lineId, lotId, quantity: "2" }],
-    reason: "Synthetic dispatch of two units",
+    lines: [{ id: lineId, lotId, quantity: "3" }],
+    reason: "Synthetic dispatch of three units",
   });
   await acknowledgeCustodyTransfer(catalog.doctor, key(), {
     id: key(),
     transferId,
-    lines: [{ lineId, acceptedQuantity: "2", returnedQuantity: "0" }],
+    lines: [{ lineId, acceptedQuantity: "3", returnedQuantity: "0" }],
     reason: "Synthetic count on receipt",
   });
+  const {
+    rows: [patient],
+  } = await db
+    .getPool()
+    .query(
+      "INSERT INTO patients(patient_number,full_name,primary_doctor_id) VALUES('SYN-ANNUAL-'||nextval('patient_number_seq'),'Synthetic stock case',$1) RETURNING id",
+      [party],
+    );
+  const {
+    rows: [plan],
+  } = await db
+    .getPool()
+    .query(
+      "INSERT INTO treatment_plans(patient_id,title,total_minor,primary_doctor_id) VALUES($1,'Synthetic stock case',10000,$2) RETURNING id",
+      [patient.id, party],
+    );
   await recordCustodyUsage(catalog.doctor, key(), {
     id: key(),
     locationId: location,
     lotId,
     kind: "consumed",
     quantity: "1",
+    patientId: String(patient.id),
+    caseId: String(plan.id),
     reason: "Synthetic single confirmed usage",
   });
+  await recordCustodyUsage(catalog.doctor, key(), {
+    id: key(),
+    locationId: location,
+    storeLocationId: catalog.location,
+    lotId,
+    kind: "returned_to_store",
+    quantity: "1",
+    reason: "Synthetic unused sealed unit returned to store",
+  });
+  const physical = (
+    await db
+      .getPool()
+      .query(
+        "SELECT SUM(CASE WHEN kind='out' THEN -qty ELSE qty END)::text qty FROM inventory_movements WHERE item_id=$1",
+        [catalog.itemId],
+      )
+  ).rows[0].qty;
+  expect(Number(physical)).toBe(2);
   agreement = {
     id: key(),
     starts: "2025-01-01",

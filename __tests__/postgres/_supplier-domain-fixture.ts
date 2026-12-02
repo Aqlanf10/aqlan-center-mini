@@ -55,7 +55,9 @@ export async function prepareSyntheticSupplierCatalog(): Promise<SupplierCatalog
   return {admin, doctor, itemId, location};
 }
 
-export async function createSyntheticSupplierInvoice({admin, doctor, itemId, location}: SupplierCatalog, currency: Currency = "SAR", missingValuation = false, missingNumber = false) {
+export async function createSyntheticSupplierInvoice({admin, doctor, itemId, location}: SupplierCatalog, currency: Currency = "SAR", missingValuation = false, missingNumber = false, purchasedUnits = 2) {
+  const quantity = String(purchasedUnits);
+  const purchaseMinor = purchasedUnits * 10000;
   const supplierId = (
     await db
       .getPool()
@@ -81,20 +83,20 @@ export async function createSyntheticSupplierInvoice({admin, doctor, itemId, loc
     requestedBy: doctor.userId,
     reason: "Synthetic needed supplies",
     proposedSupplierPartyId: supplierId,
-    value: { currency, amountMinor: 20000 },
-    lines: [{ id: key(), itemId, quantity: "2", conversion }],
+    value: { currency, amountMinor: purchaseMinor },
+    lines: [{ id: key(), itemId, quantity, conversion }],
   };
   await store.submitPurchaseRequest(doctor, key(), r);
   await store.approvePurchaseRequest(admin, key(), {
     requestId: r.id,
     version: 1,
     decisions: [
-      { lineId: r.lines[0].id, quantity: "2", reason: "Synthetic approval" },
+      { lineId: r.lines[0].id, quantity, reason: "Synthetic approval" },
     ],
     valuation: valuationSnapshot({
       purpose: "approval_estimate",
       currency,
-      amountMinor: 20000,
+      amountMinor: purchaseMinor,
       rateToBase: rate,
       capturedAt: "2026-10-26T01:00:00Z",
       sourceRef: "synthetic frozen quote",
@@ -113,7 +115,7 @@ export async function createSyntheticSupplierInvoice({admin, doctor, itemId, loc
         id: key(),
         itemId,
         kind: "stock",
-        quantity: "2",
+        quantity,
         conversion,
         price: {
           state: "known",
@@ -129,7 +131,7 @@ export async function createSyntheticSupplierInvoice({admin, doctor, itemId, loc
             id: key(),
             requestId: r.id,
             requestLineId: r.lines[0].id,
-            baseQuantity: "2",
+            baseQuantity: quantity,
           },
         ],
       },
@@ -148,11 +150,11 @@ export async function createSyntheticSupplierInvoice({admin, doctor, itemId, loc
     lines: [
       {
         orderLineId: o.lines[0].id,
-        arrivedQuantity: "2",
+        arrivedQuantity: quantity,
         portions: [
           {
             id: receiptLine,
-            quantity: "2",
+            quantity,
             disposition: "accepted",
             lotCode: "SYN-SFIN",
             expiryDate: null,
@@ -183,7 +185,7 @@ export async function createSyntheticSupplierInvoice({admin, doctor, itemId, loc
       : valuationSnapshot({
           purpose: "invoice_valuation",
           currency,
-          amountMinor: 20000,
+          amountMinor: purchaseMinor,
           rateToBase: rate,
           capturedAt: "2026-10-26T01:00:00Z",
           sourceRef: "Synthetic invoice FX",
@@ -192,14 +194,14 @@ export async function createSyntheticSupplierInvoice({admin, doctor, itemId, loc
       {
         id: lineId,
         orderLineId: o.lines[0].id,
-        quantity: "2",
+        quantity,
         price: o.lines[0].price,
         receiptAllocations: [
           {
             id: key(),
             invoiceLineId: lineId,
             receiptLineId: receiptLine,
-            baseQuantity: "2",
+            baseQuantity: quantity,
           },
         ],
       },
