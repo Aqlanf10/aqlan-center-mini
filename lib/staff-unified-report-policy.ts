@@ -31,6 +31,15 @@ export function unifiedReportAllowed(session: Subject, id: string, operation: "v
   return (legacy || grantableAggregate) && (session.staffAccessOverrides?.["reports.unified.view"] ?? legacy)
     && (session.staffAccessOverrides?.["reports.unified."+operation] ?? legacy);
 }
+/** A newly delegated aggregate has no staff/patient filter or directory projection. */
+export function scopeReportFilters(session: NonNullable<Subject>, reportId: string, params: URLSearchParams) {
+  if (reportId !== "chair-utilization" || canAccessUnifiedReport(session.role,reportId,session.financeAccess ?? session.permissions?.financeAccess)) return params;
+  const scoped = new URLSearchParams();
+  for (const key of ["report","preset","from","to"]) {
+    for (const value of params.getAll(key)) scoped.append(key,value);
+  }
+  return scoped;
+}
 export function dailyClinicAllowed(session: Subject, operation: "view" | "print") {
   const legacy = session?.role === "admin";
   return !!session && (session.staffAccessOverrides?.["reports.daily-clinic.view"] ?? legacy)

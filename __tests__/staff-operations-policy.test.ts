@@ -1,4 +1,4 @@
-import { dailyClinicAllowed, unifiedReportAllowed } from "../lib/staff-unified-report-policy";
+import { dailyClinicAllowed, scopeReportFilters, unifiedReportAllowed } from "../lib/staff-unified-report-policy";
 import { describe, expect, it } from "vitest";
 import { hrReportRights, messageRights, operationsRouteActions } from "../lib/staff-access-operations";
 import { mayViewSettings, settingRights } from "../lib/staff-settings-key-policy";
@@ -23,6 +23,9 @@ describe("staff operations preserve independent decisions", () => {
     expect(unifiedReportAllowed(reader, "chair-utilization", "print")).toBe(false);
     expect(unifiedReportAllowed(reader, "chair-utilization", "export")).toBe(false);
     expect(unifiedReportAllowed(reader, "options", "view")).toBe(false);
+    const candidate = new URLSearchParams({report:"chair-utilization",preset:"today",doctorId:"42",patientId:"77",receivedBy:"synthetic"});
+    expect(scopeReportFilters(reader,"chair-utilization",candidate).toString()).toBe("report=chair-utilization&preset=today");
+    expect(scopeReportFilters({role:"admin"},"chair-utilization",candidate)).toBe(candidate);
     expect(unifiedReportAllowed({...cashier,staffAccessOverrides:{...view,"reports.unified.export":true}}, "chair-utilization", "export")).toBe(true);
     expect(unifiedReportAllowed({...cashier,staffAccessOverrides:{...view,"reports.unified.export":true}}, "daily", "export")).toBe(false);
     expect(dailyClinicAllowed({...cashier,staffAccessOverrides:{"reports.daily-clinic.view":true}}, "print")).toBe(false);

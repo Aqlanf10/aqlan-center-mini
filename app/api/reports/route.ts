@@ -1,4 +1,4 @@
-import { unifiedReportAllowed } from "@/lib/staff-unified-report-policy";
+import { scopeReportFilters, unifiedReportAllowed } from "@/lib/staff-unified-report-policy";
 import { unifiedReportFile, readExpensePayees } from "@/lib/staff-expense-report-access";
 
 import { StaffAccessError } from "@/lib/staff-access-error";
@@ -66,7 +66,7 @@ export async function GET(request: Request) {
     // «اليوم» من القاعدة نفسها — مطابقةً للطريقة التي حُسبت بها تواريخ كل حركة.
     const result = report === "expense-payees"
       ? await readExpensePayees(session, params, format ? "export" : "view")
-      : projectReportForRole(await buildReport(report, parseFilters(params, await dbTodayISO()), session.role), session.role);
+      : projectReportForRole(await buildReport(report, parseFilters(scopeReportFilters(session, report, params), await dbTodayISO()), session.role), session.role);
     if (format === "csv" || format === "xls") {
       const current = await requireSession();
       if (!current || current.userId !== session.userId || !unifiedReportAllowed(current, report, "export")

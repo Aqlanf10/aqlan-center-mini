@@ -1,5 +1,5 @@
 import { readExpensePayees } from "@/lib/staff-expense-report-access";
-import { unifiedReportAllowed } from "@/lib/staff-unified-report-policy";
+import { scopeReportFilters, unifiedReportAllowed } from "@/lib/staff-unified-report-policy";
 import { StaffAccessError } from "@/lib/staff-access-error";
 import { staffActionAllowed } from "@/lib/staff-action-access";
 import { notFound } from "next/navigation";
@@ -49,7 +49,7 @@ export default async function OfficialReportPrintPage({
     if (report === "debt" || isDisbursementReport(report)) validateCustomReportRange(params);
     settings = await getSettingsSafe();
     result = report === "expense-payees" ? await readExpensePayees(session, params, "print")
-      : projectReportForRole(await buildReport(report, parseFilters(params, await dbTodayISO()), session.role), session.role);
+      : projectReportForRole(await buildReport(report, parseFilters(scopeReportFilters(session, report, params), await dbTodayISO()), session.role), session.role);
   } catch (error) {
     if (error instanceof ReportInputError || error instanceof StaffAccessError) notFound();
     throw error;
