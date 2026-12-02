@@ -65,6 +65,7 @@ import { PatientCockpit } from "@/components/patient/PatientCockpit";
 import { useDismissibleDetails } from "@/components/useDismissibleDetails";
 import { CLINIC_BASE_CURRENCY, CURRENCY_LABEL, formatMoney, type Currency } from "@/lib/money";
 import { nextStep } from "@/lib/workflow";
+import { visitAllowed, visitKeys } from "@/lib/staff-visit-policy";
 import { useSession, useSessionActions } from "@/components/SessionProvider";
 import { useSetting } from "@/components/SettingsProvider";
 import { isAdmin, canViewMoney, canHandleMoney } from "@/lib/roles";
@@ -1224,11 +1225,11 @@ function PatientFileWorkspace({ id, checkoutVisitRequest }: { id: string; checko
             patientNumber={patient.patientNumber}
             patientPhone={patient.phone}
             base={base}
-            onVisitStarted={() => {
+            onVisitStarted={session && visitAllowed(session,visitKeys.create) ? () => {
               setSuccessMsg("بدأت الزيارة — انتقل إلى تبويب «زيارة اليوم».");
               setTab("today");
               void load();
-            }}
+            } : undefined}
             onChanged={() => void load()}
             onGoToTab={goTo}
           />
@@ -1401,10 +1402,10 @@ function PatientFileWorkspace({ id, checkoutVisitRequest }: { id: string; checko
           canCollect={summary?.canSeeFinancial ?? false}
           requestedCheckoutVisitId={checkoutVisitRequest}
           onNavigationGuardChange={trackClinicalGuard}
-          onVisitStarted={() => {
+          onVisitStarted={session && visitAllowed(session,visitKeys.create) ? () => {
             setSuccessMsg("بدأت الزيارة.");
             void load();
-          }}
+          } : undefined}
           onChanged={() => void load()}
           onOpenTabletMode={() => setShowTabletMode(true)}
         />

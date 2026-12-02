@@ -145,3 +145,42 @@ it("keeps administrative family edits independent of the recorded guarantor and 
   expect((await family.PATCH(request("PATCH","/", {name:"Stale family write"}),ctx)).status).toBe(403);
   expect((await db.getPatientFamilyRecord(created.id))?.name).toBe("Synthetic revised");
 });
+
+it("filters the queue by the current clinician and rechecks movement, creation, deletion and patient scope at write time", async () => {
+  const live = await import("../../app/api/visits/route");
+  const visit = await import("../../app/api/visits/[id]/route");
+  const { visitKeys } = await import("../../lib/staff-visit-policy");
+  const create = (patientName:string, doctorId:number, extra={}) => live.POST(request("POST","/",{patientName, doctorId, note:"synthetic intake note",...extra}));
+  await login("doctor");
+  expect((await create("Synthetic unrelated walk-in",other)).status).toBe(404);
+  const pool = db.getPool();
+  const {rows:[privateFile]} = await pool.query<{id:number}>("INSERT INTO patients (patient_number,full_name,phone) VALUES ('SYNWALK','Synthetic existing record','777123456') RETURNING id");
+  const byPhone = await create("Synthetic matching walk-in",doctor,{patientPhone:"777123456"});
+  const matchingId = (await byPhone.json()).id;
+  const byPhoneContext = {params:Promise.resolve({id:String(matchingId)})};
+  expect((await visit.PATCH(request("PATCH","/",{action:"open_file"}),byPhoneContext)).status).toBe(404);
+  expect(await db.getVisitOwner(matchingId)).toEqual({found:true,patientId:null});
+  expect(await db.getPatient(privateFile.id)).not.toBeNull();
+  const own = await create("Synthetic clinician walk-in",doctor); expect(own.status).toBe(201);
+  const ownId = (await own.json()).id;
+  await login("admin"); const outside=await create("Synthetic other queue",other); expect(outside.status).toBe(201);
+  const otherId=(await outside.json()).id;
+  await login("doctor",{[visitKeys.notes]:false});
+  const queue=await (await live.GET(request("GET","/"))).json();
+  expect(queue.find((row:{id:number})=>row.id===ownId).note).toBeNull();
+  expect(queue.some((row:{id:number})=>row.id===otherId)).toBe(false);
+  const ctx = {params:Promise.resolve({id:String(ownId)})};
+  await login("admin",{[visitKeys.move]:false,[visitKeys.remove]:false,[visitKeys.create]:false});
+  actor={...actor, staffAccessOverrides:{}};
+  expect((await create("Stale walk-in",doctor)).status).toBe(403);
+  expect((await visit.PATCH(request("PATCH","/",{action:"call",chair:1}),ctx)).status).toBe(403);
+  expect((await visit.DELETE(request("DELETE","/",{reason:"synthetic"}),ctx)).status).toBe(403);
+  await login("admin");
+  expect((await visit.PATCH(request("PATCH","/",{action:"call",chair:1}),ctx)).status).toBe(200);
+  await pool.query("CREATE FUNCTION refuse_visit_delete_audit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.action='visit.delete' THEN RAISE EXCEPTION 'synthetic audit failure'; END IF; RETURN NEW; END $$");
+  await pool.query("CREATE TRIGGER refuse_visit_delete_audit BEFORE INSERT ON audit_log FOR EACH ROW EXECUTE FUNCTION refuse_visit_delete_audit()");
+  try {
+    expect((await visit.DELETE(request("DELETE","/",{reason:"synthetic"}),ctx)).status).toBe(500);
+    expect((await db.getVisitOwner(ownId)).found).toBe(true);
+  } finally { await pool.query("DROP TRIGGER refuse_visit_delete_audit ON audit_log"); }
+});

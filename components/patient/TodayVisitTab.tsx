@@ -50,7 +50,7 @@ function OwnedTodayVisitTab({
   canPrintOwnReceipts?: boolean;
   requestedCheckoutVisitId?: number | null;
   currentVisitId?: number | null;
-  onVisitStarted: () => void;
+  onVisitStarted?: () => void;
   onChanged: () => void;
   onOpenTabletMode?: () => void;
   onNavigationGuardChange?: (guard: (() => boolean) | null) => void;
@@ -275,7 +275,7 @@ function OwnedTodayVisitTab({
   }, [canCollect, checkout, lastSignedId, loadCurrentBalances, requestedCheckoutVisitId]);
 
   const startManualVisit = async () => {
-    if (busy || !summary || workflowIsCurrent?.() === false) return;
+    if (!onVisitStarted || busy || !summary || workflowIsCurrent?.() === false) return;
     setBusy(true);
     setError(null);
     try {
@@ -447,6 +447,7 @@ function OwnedTodayVisitTab({
       ) : (
         <div className="rounded-2xl border border-dashed border-slate-200 bg-white p-6 text-center">
           <p className="text-sm font-bold text-slate-600">{summary ? "لا زيارة قائمة اليوم" : "تعذّر التحقق من الزيارة القائمة"}</p>
+          {onVisitStarted && <>
           {summary && summary.plannedVisits.length > 0 ? (
             <p className="mt-1 text-xs text-slate-500">
               ابدأ الجلسة المخطَّطة «{summary.plannedVisits[0].title}» من تبويب الملخص —
@@ -463,6 +464,7 @@ function OwnedTodayVisitTab({
           >
             {busy ? "جارٍ التسجيل…" : "🪑 بدء زيارة اليوم"}
           </button>
+          </>}
         </div>
       )}
 

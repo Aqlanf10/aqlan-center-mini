@@ -2514,6 +2514,18 @@ export async function listTodayVisits(): Promise<Visit[]> {
   return rows.map(toVisit);
 }
 
+export async function listTodayVisitsWith(q: Pick<DbClient, "query">, doctorPartyId: number | null): Promise<Visit[]> {
+  if (doctorPartyId === null) return (await q.query<VisitRow>(TODAY_VISITS_SQL, [CLINIC_TIME_ZONE])).rows.map(toVisit);
+  const { rows } = await q.query<VisitRow>(
+    `SELECT v.* FROM visits v
+      WHERE ${onClinicDaySql("v.arrived_at", "$1", clinicTodaySql("$1"))}
+        AND (v.doctor_id = $2 OR EXISTS (SELECT 1 FROM patients WHERE patients.id = v.patient_id AND ${DOCTOR_PATIENT_CONDITION.replaceAll(":doc", "$2")}))
+      ORDER BY v.arrived_at ASC`,
+    [CLINIC_TIME_ZONE, doctorPartyId],
+  );
+  return rows.map(toVisit);
+}
+
 /* توقيت العيادة من مصدره الواحد — والمنطقة المجهولة تُردّ إلى الافتراضي لا تُمرَّر
    إلى Intl فتُسقط كل حسابٍ لليوم في كل شاشة. */
 export const CLINIC_TIME_ZONE = resolveClinicZone(process.env.CLINIC_TIME_ZONE);
@@ -2598,7 +2610,7 @@ export async function addVisit(input: {
   patientId?: number | null;
   /** جهة الطبيب المعالج للزيارة (لحساب العمولات والمتابعة السريرية). */
   doctorId?: number | null;
-}): Promise<Visit> {
+}, admission?: VisitCreationAdmission): Promise<Visit> {
   await ensureSchema();
   const client = await getPool().connect();
   try {
@@ -2607,6 +2619,9 @@ export async function addVisit(input: {
        صاحبه فلا يُحجب. */
     if (input.patientId) {
       await lockPatientDay(client, input.patientId);
+    }
+    await admission?.authorize(client, input.patientId ?? null, input.doctorId ?? null);
+    if (input.patientId) {
       const active = await activeVisitToday(client, input.patientId);
       if (active) throw new ActiveVisitExists(active.id, active.status);
     }
@@ -2615,6 +2630,8 @@ export async function addVisit(input: {
        VALUES ($1, $2, $3, $4::int, $5::int) RETURNING *`,
       [input.patientName, input.patientPhone, input.note, input.patientId ?? null, input.doctorId ?? null],
     );
+    if (admission) await insertAuditRow(client, { action: "visit.create", entity: "visit", entityId: rows[0].id, entityLabel: input.patientName,
+      actor: admission.actor, actorRole: admission.actorRole, details: { المصدر: "دخول مباشر", المريض: input.patientId ?? null, الطبيب: input.doctorId ?? null } });
     await client.query("COMMIT");
     return toVisit(rows[0]);
   } catch (error) {
@@ -2665,7 +2682,7 @@ export async function getVisitOwner(
  * التوقيع (resolveVisitPatient): الهاتف المطابق لملفٍّ قائم يُربط به، وإلا يُنشأ ملفٌّ جديد —
  * داخل معاملة تحت قفل الزيارة، فلا ينشأ ملفّان لنقرتين متزامنتين.
  */
-export async function openVisitPatientFile(visitId: number, authorizeCreate?: (client:DbClient)=>Promise<void>): Promise<
+export async function openVisitPatientFile(visitId: number, authorizeCreate?: (client:DbClient)=>Promise<void>, actor?: VisitActor, authorizePatient?: (client:DbClient,patientId:number)=>Promise<void>): Promise<
   { ok: true; patientId: number; created: boolean } | { ok: false; reason: "not_found" | "signed" }
 > {
   await ensureSchema();
@@ -2678,13 +2695,17 @@ export async function openVisitPatientFile(visitId: number, authorizeCreate?: (c
       `SELECT id, patient_name, patient_phone, patient_id, signed_at FROM visits WHERE id = $1 FOR UPDATE`, [visitId],
     );
     const visit = rows[0];
+    await actor?.authorize?.(client);
     if (!visit) { await client.query("ROLLBACK"); return { ok: false, reason: "not_found" }; }
     if (visit.patient_id !== null) {
+      await authorizePatient?.(client,visit.patient_id);
       await client.query("COMMIT");
       return { ok: true, patientId: visit.patient_id, created: false };
     }
     if (visit.signed_at) { await client.query("ROLLBACK"); return { ok: false, reason: "signed" }; }
-    const { patientId, created } = await resolveVisitPatientDetailed(client, visit, undefined, undefined, authorizeCreate);
+    const { patientId, created } = await resolveVisitPatientDetailed(client, visit, undefined, undefined, authorizeCreate, authorizePatient);
+    if (created && actor) await insertAuditRow(client, { action: "patient.create", entity: "patient", entityId: patientId,
+      details: { المصدر: "زيارة سريرية", الزيارة: visitId }, actor: actor.actor, actorRole: actor.actorRole });
     await client.query("COMMIT");
     return { ok: true, patientId, created };
   } catch (error) {
@@ -2695,7 +2716,7 @@ export async function openVisitPatientFile(visitId: number, authorizeCreate?: (c
   }
 }
 
-export async function linkVisitToPatient(visitId: number, patientId: number): Promise<
+export async function linkVisitToPatient(visitId: number, patientId: number, actor?: VisitActor): Promise<
   { ok: true; patientName: string } | { ok: false; message: string }
 > {
   await ensureSchema();
@@ -2705,6 +2726,7 @@ export async function linkVisitToPatient(visitId: number, patientId: number): Pr
     const { rows: visits } = await client.query<{ signed_at: Date | null; patient_id: number | null }>(
       `SELECT signed_at, patient_id FROM visits WHERE id = $1 FOR UPDATE`, [visitId],
     );
+    await actor?.authorize?.(client);
     if (!visits[0]) { await client.query("ROLLBACK"); return { ok: false, message: "الزيارة غير موجودة." }; }
     if (visits[0].signed_at) {
       await client.query("ROLLBACK");
@@ -2736,6 +2758,8 @@ export async function linkVisitToPatient(visitId: number, patientId: number): Pr
         WHERE id = $1`,
       [visitId, patientId, patients[0].full_name, patients[0].phone],
     );
+    if (actor && visits[0].patient_id !== patientId) await insertAuditRow(client, { action: "visit.link", entity: "visit", entityId: visitId,
+      details: { patientId, previousPatientId: visits[0].patient_id }, actor: actor.actor, actorRole: actor.actorRole });
     await client.query("COMMIT");
     return { ok: true, patientName: patients[0].full_name };
   } catch (error) {
@@ -2813,6 +2837,7 @@ export async function finishVisit(id: number, actor?: VisitActor): Promise<Visit
   try {
     await client.query("BEGIN");
     const before = await lockVisitState(client, id);
+    await actor?.authorize?.(client);
     // `chair` يبقى كما كان — لا يُصفَّر هنا. كل من يقرأ «هل الكرسي مشغول؟» في
     // النظام (seatVisit، callVisit، chairRows، heldChairs) يشترط أيضًا الحالة
     // 'in_chair'/'called'، فتصفير الكرسي هنا لا يحرّره فعليًا بل يمحو فقط رقم
@@ -2852,7 +2877,7 @@ export async function finishVisit(id: number, actor?: VisitActor): Promise<Visit
  */
 export async function deleteVisit(
   id: number,
-  context: { actor: string; actorRole?: string | null; reason?: string | null },
+  context: VisitActor & { reason?: string | null },
 ): Promise<{ ok: boolean; reason?: "not_found" | "signed" | "invoiced" }> {
   await ensureSchema();
   const client = await getPool().connect();
@@ -2872,6 +2897,7 @@ export async function deleteVisit(
       return { ok: false, reason: "not_found" };
     }
     const current = rowsV[0];
+    await context.authorize?.(client);
     snapshot = {
       id: current.id, patientId: current.patient_id, patientName: current.patient_name,
       status: current.status, arrivedAt: current.arrived_at, note: current.note,
@@ -2895,6 +2921,15 @@ export async function deleteVisit(
     /* إجراءات الزيارة تتالي معها (visit_procedures ON DELETE CASCADE). */
     await client.query(`DELETE FROM visit_procedures WHERE visit_id = $1`, [id]);
     await client.query(`DELETE FROM visits WHERE id = $1`, [id]);
+    await insertAuditRow(client, {
+      action: "visit.delete",
+      entity: "visit",
+      entityId: id,
+      entityLabel: snapshot ? String((snapshot as Record<string, unknown>).patientName ?? "") : `#${id}`,
+      details: snapshot,
+      actor: context.actor,
+      actorRole: context.actorRole ?? null,
+    });
     await client.query("COMMIT");
   } catch (error) {
     await client.query("ROLLBACK").catch(() => {});
@@ -2902,15 +2937,7 @@ export async function deleteVisit(
   } finally {
     client.release();
   }
-  await recordAudit({
-    action: "visit.delete",
-    entity: "visit",
-    entityId: id,
-    entityLabel: snapshot ? String((snapshot as Record<string, unknown>).patientName ?? "") : `#${id}`,
-    details: snapshot,
-    actor: context.actor,
-    actorRole: context.actorRole ?? null,
-  });
+
   return { ok: true };
 }
 
@@ -2953,6 +2980,7 @@ async function resolveVisitPatientDetailed(
   overridePhone?: string | null,
   lockedPatientId?: number | null,
   authorizeCreate?: (client:DbClient)=>Promise<void>,
+  authorizePatient?: (client:DbClient,patientId:number)=>Promise<void>,
 ): Promise<{ patientId: number; created: boolean }> {
   let created = false;
   const rawPhone = overridePhone ?? visit.patient_phone;
@@ -2973,6 +3001,7 @@ async function resolveVisitPatientDetailed(
     // Refuse before updating that patient; retry can acquire patient → visit in the proper order.
     throw new ClinicalPlanConflict("تغير ربط ملف المريض أثناء الحفظ. حدّث الزيارة وأعد المحاولة.");
   }
+  if (patientId) await authorizePatient?.(client,patientId);
   if (!patientId) {
     await client.query(PATIENT_CREATE_SHARED_LOCK_SQL);
     await authorizeCreate?.(client);
@@ -5081,7 +5110,8 @@ async function withChairLock<T>(
 }
 
 /** (LIVE-3) من نفّذ حركة الطابور — يُكتب في التدقيق داخل معاملة الحركة نفسها. */
-export interface VisitActor { actor: string; actorRole?: string | null }
+export interface VisitActor { actor: string; actorRole?: string | null; authorize?: (client: DbClient) => Promise<void> }
+export interface VisitCreationAdmission { actor: string; actorRole: string; authorize: (client: DbClient, patientId: number | null, doctorId: number | null) => Promise<void> }
 
 /** حال الزيارة قبل الحركة — بقفل صفّها، فالحالة «من» هي ما غيّرته الحركة فعلًا. */
 async function lockVisitState(client: DbClient, id: number): Promise<{ status: string; chair: number | null } | null> {
@@ -5127,6 +5157,7 @@ async function inVisitTransaction<T>(run: (client: DbClient) => Promise<T>): Pro
 export async function returnVisitToWaiting(id: number, actor?: VisitActor): Promise<Visit | null> {
   return inVisitTransaction(async (client) => {
     const before = await lockVisitState(client, id);
+    await actor?.authorize?.(client);
     const { rows } = await client.query<VisitRow>(
       `UPDATE visits SET status = 'waiting', chair = NULL, called_at = NULL,
               no_response_count = COALESCE(no_response_count, 0) + 1
@@ -5186,6 +5217,7 @@ async function callVisitInLock(
 export async function callVisitAgain(id: number, actor?: VisitActor): Promise<Visit | null> {
   return inVisitTransaction(async (client) => {
     const before = await lockVisitState(client, id);
+    await actor?.authorize?.(client);
     const { rows } = await client.query<VisitRow>(
       `UPDATE visits SET called_at = NOW()
         WHERE id = $1 AND status = 'called' AND chair IS NOT NULL RETURNING *`,
@@ -22487,6 +22519,7 @@ export async function startVisitFromPlannedVisit(input: {
   plannedVisitId: number;
   actor: string;
   actorRole?: string;
+  admission?: VisitCreationAdmission;
 }): Promise<Visit | null | { alreadyActive: true; visitId: number } | { appointmentConflict: true }> {
   await ensureSchema();
   const client = await getPool().connect();
@@ -22510,6 +22543,7 @@ export async function startVisitFromPlannedVisit(input: {
     );
     const planned = plannedRows[0];
     if (!planned) { await client.query("ROLLBACK"); return null; }
+    await input.admission?.authorize(client, planned.patient_id, planned.doctor_id);
 
     // Recheck without taking new appointment locks: a concurrent scheduling/retarget
     // operation may have committed while we waited for the plan. Retry via the API.
@@ -22585,6 +22619,8 @@ export async function startVisitFromPlannedVisit(input: {
         who: { actor: input.actor, actorRole: input.actorRole },
       });
     }
+    if (input.admission) await insertAuditRow(client, { action: "visit.create", entity: "visit", entityId: created[0].id, entityLabel: planned.full_name,
+      actor: input.actor, actorRole: input.actorRole, details: { المصدر: "جلسة مخططة", الجلسة_المخططة: planned.id } });
     await client.query("COMMIT");
     return toVisit(created[0]);
   } catch (error) {
@@ -30445,6 +30481,7 @@ export async function clearVisit(id: number, actor: VisitActor): Promise<ClearVi
       [CLINIC_TIME_ZONE, id],
     );
     const row = rows[0];
+    await actor.authorize?.(client);
     if (!row) return { ok: false, reason: "not_found" };
     if (row.cleared_at) {
       return { ok: true, clearedAt: row.cleared_at.toISOString(), clearedBy: row.cleared_by ?? "", already: true };
@@ -30492,6 +30529,7 @@ async function gatedVisitMove(
     const { rows } = await client.query<{ status: string; cleared_at: Date | null }>(
       `SELECT status, cleared_at FROM visits WHERE id = $1 FOR UPDATE`, [id],
     );
+    await actor.authorize?.(client);
     if (!rows[0]) return { ok: false, reason: "conflict" } as const;
     const decision = clearanceGate({
       cleared: rows[0].cleared_at !== null,
@@ -30548,6 +30586,7 @@ export async function deferVisitPayment(id: number, actor: VisitActor, reason: s
       [CLINIC_TIME_ZONE, id],
     );
     const row = rows[0];
+    await actor.authorize?.(client);
     if (!row) return { ok: false, reason: "not_found" };
     if (!row.signed_at) return { ok: false, reason: "not_signed" };
     if (row.deferred) return { ok: true, already: true, invoiceId: row.invoice_id };

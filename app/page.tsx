@@ -15,7 +15,7 @@ import {
 import { useChairCount, useClinicName, useNumberSetting, useSetting } from "@/components/SettingsProvider";
 import { useSession } from "@/components/SessionProvider";
 import { TomorrowCard } from "@/components/TomorrowCard";
-import { isAdmin } from "@/lib/roles";
+import { visitAllowed, visitKeys } from "@/lib/staff-visit-policy";
 import { clinicDateString, sessionAfterWeeks } from "@/lib/schedule";
 import { CLINIC_ZONE_FALLBACK } from "@/lib/clinicZone";
 import { friendlyDate, friendlyTime, toWhatsAppNumber } from "@/lib/reminders";
@@ -92,7 +92,9 @@ const LEVEL_BADGE: Record<WaitLevel, string> = {
 
 export default function FlowBoard() {
   const session = useSession();
-  const admin = isAdmin(session?.role);
+  const canDeleteVisit = !!session && visitAllowed(session, visitKeys.remove);
+  const canMoveVisit = !!session && visitAllowed(session, visitKeys.move);
+  const canCreateVisit = !!session && visitAllowed(session, visitKeys.create);
   const CHAIR_COUNT = useChairCount();
   const CLINIC_NAME = useClinicName();
   const clinicPhone = useSetting("clinic.phone");
@@ -176,7 +178,10 @@ export default function FlowBoard() {
     try {
       const response = await fetch("/api/visits", { cache: "no-store" });
       const payload = await response.json();
-      if (!response.ok) throw new Error(payload?.message ?? "تعذّر التحميل.");
+      if (!response.ok) {
+        if (response.status === 401 || response.status === 403) { setVisits([]); prevVisitsRef.current = null; }
+        throw new Error(payload?.message ?? "تعذّر التحميل.");
+      }
       const nextVisits = payload as Visit[];
       // فحص التنبيهات الصوتية: وصول مريض جديد أو تغيّر حالة بين دورتي التحديث.
       if (prevVisitsRef.current !== null) {
@@ -209,7 +214,10 @@ export default function FlowBoard() {
   const loadExpected = useCallback(async () => {
     try {
       const response = await fetch(`/api/appointments?date=${localToday()}`, { cache: "no-store" });
-      if (!response.ok) { setExpectedFailed(true); return; }
+      if (!response.ok) {
+        if (response.status === 401 || response.status === 403) setExpected([]);
+        setExpectedFailed(true); return;
+      }
       const payload = await response.json();
       if (!Array.isArray(payload)) { setExpectedFailed(true); return; }
       setExpected(payload as Appointment[]);
@@ -764,7 +772,7 @@ export default function FlowBoard() {
         )}
       </section>
 
-      <form onSubmit={addPatient} className="mb-5 rounded-2xl border border-slate-200 bg-white p-4">
+      {canCreateVisit ? <form onSubmit={addPatient} className="mb-5 rounded-2xl border border-slate-200 bg-white p-4">
         <h2 className="mb-3 text-sm font-bold">وصل مريض</h2>
         <div className="flex flex-wrap gap-2">
           <input
@@ -831,7 +839,7 @@ export default function FlowBoard() {
             </ul>
           </div>
         ) : null}
-      </form>
+      </form> : null}
 
       {notice ? (
         <p role="status" className="mb-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-2 text-xs font-bold text-amber-900">{notice}</p>
@@ -994,7 +1002,7 @@ export default function FlowBoard() {
                     </a>
                     <button
                       onClick={() => finish(chair.occupant!)}
-                      disabled={busy}
+                      disabled={!canMoveVisit || busy}
                       title="يُنهي الجلوس ويحرّر الكرسي فقط — التوثيق والتوقيع والفاتورة من «وثّق وأغلق»"
                       className="rounded-xl border border-slate-200 px-4 py-2 text-sm font-bold disabled:opacity-50"
                     >
@@ -1037,20 +1045,20 @@ export default function FlowBoard() {
                         {sinceCall === 0 ? "نُودي الآن" : `مضى على النداء ${minutesText(sinceCall)}`}
                       </p>
                       <ReadinessChip item={readiness.byVisit.get(visit.id)} visit={visit}
-                        state={readiness.state} canClear={readiness.canClear} busy={busy}
+                        state={readiness.state} canClear={canMoveVisit && readiness.canClear} busy={busy}
                         onClear={clearReadiness} onRetry={reloadReadiness} />
                     </div>
                     <div className="flex shrink-0 gap-1.5">
                       <button
                         onClick={() => seat(visit.id, visit.chair ?? 0)}
-                        disabled={busy || !visit.chair}
+                        disabled={!canMoveVisit || busy || !visit.chair}
                         className="rounded-xl bg-navy-800 px-4 py-2 text-xs font-bold text-white disabled:opacity-30"
                       >
                         دخل الكرسي
                       </button>
                       <button
                         onClick={() => callAgain(visit.id)}
-                        disabled={busy}
+                        disabled={!canMoveVisit || busy}
                         className="rounded-xl border border-brand-orange bg-white px-3 py-2 text-xs font-bold text-brand-orange disabled:opacity-30"
                       >
                         إعادة النداء
@@ -1103,7 +1111,7 @@ export default function FlowBoard() {
                       <p className="text-xs text-slate-500" dir="ltr">{row.visit.patientPhone}</p>
                     ) : null}
                     <ReadinessChip item={readiness.byVisit.get(row.visit.id)} visit={row.visit}
-                      state={readiness.state} canClear={readiness.canClear} busy={busy}
+                      state={readiness.state} canClear={canMoveVisit && readiness.canClear} busy={busy}
                       onClear={clearReadiness} onRetry={reloadReadiness} />
                   </div>
                   <div className="flex shrink-0 items-center gap-1.5">
@@ -1111,13 +1119,13 @@ export default function FlowBoard() {
                       <button
                         key={chair.chair}
                         onClick={() => call(row.visit.id, chair.chair)}
-                        disabled={busy || Boolean(chair.occupant) || Boolean(chair.calledFor)}
+                        disabled={!canMoveVisit || busy || Boolean(chair.occupant) || Boolean(chair.calledFor)}
                         className="rounded-xl bg-brand-orange px-3 py-2 text-xs font-bold text-white disabled:opacity-30"
                       >
                         نادِ · كرسي {chair.chair}
                       </button>
                     ))}
-                    {admin ? (
+                    {canDeleteVisit ? (
                       <button
                         onClick={() => removeVisit(row.visit)}
                         disabled={busy}
