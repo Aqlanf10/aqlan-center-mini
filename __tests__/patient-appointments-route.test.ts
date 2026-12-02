@@ -30,17 +30,27 @@ describe("patient appointments projection GET", () => {
     expect(deps.access).toHaveBeenCalledWith(session, 31); expect(deps.full).not.toHaveBeenCalled();
     expect((await response.json()).canRemind).toBe(role !== "assistant");
   });
-  it.each(["missing", "failed", "inactive", "unlinked"])("fails closed for %s current doctor rather than trusting a stale session party", async mode => {
+  it.each(["missing", "failed", "inactive", "unlinked", "unlinked-with-all-grant"])("fails closed for %s current doctor rather than trusting a stale session party", async mode => {
     deps.session.mockResolvedValue({ username: "synthetic", role: "doctor", partyId: 5 });
     if (mode === "missing") deps.user.mockResolvedValue(null);
     if (mode === "failed") deps.user.mockRejectedValueOnce(new Error("Synthetic lookup failure"));
     if (mode === "inactive") deps.user.mockResolvedValue({ isActive: false, partyId: 5, permissions: { canViewAllPatients: true } });
     if (mode === "unlinked") deps.user.mockResolvedValue({ isActive: true, partyId: null });
+    if (mode === "unlinked-with-all-grant") deps.user.mockResolvedValue({ isActive: true, partyId: null, permissions: { canViewAllPatients: true } });
     const response = await GET(new Request("http://localhost/api/patients/31"), { params: Promise.resolve({ id: "31" }) });
-    expect(response.status).toBe(mode === "unlinked" ? 403 : 401);
+    expect(response.status).toBe(mode.startsWith("unlinked") ? 403 : 401);
     expect(response.headers.get("Cache-Control")).toBe("private, no-store");
     expect(deps.owns).not.toHaveBeenCalled();
     expect(deps.full).not.toHaveBeenCalled();
+  });
+  it("preserves a linked active doctor's explicit all-patients grant", async () => {
+    deps.user.mockResolvedValue({ isActive: true, partyId: 5, permissions: { canViewAllPatients: true } });
+    deps.owns.mockResolvedValue(false);
+    deps.full.mockResolvedValue({ patient: { id: 31 } });
+    const response = await GET(new Request("http://localhost/api/patients/31"), { params: Promise.resolve({ id: "31" }) });
+    expect(response.status).toBe(200);
+    expect(deps.owns).not.toHaveBeenCalled();
+    expect(deps.full).toHaveBeenCalledWith(31);
   });
   it("keeps the normal patient GET response and full reader unchanged", async () => {
     const full = { patient: { id: 31 }, visits: ["existing"], appointments: ["existing"] }; deps.full.mockResolvedValue(full);
