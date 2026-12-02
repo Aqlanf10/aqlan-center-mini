@@ -59,3 +59,34 @@ describe('writer backup SQL boundaries', () => {
     expect(() => prepareBackupSql(sql)).toThrow();
   });
 });
+
+describe('historical finance and lab replay ordering', () => {
+  it('reorders exact writer statements without editing quoted content, and is idempotent', () => {
+    const amendment = "INSERT INTO agreement_delta_amendments (id, note) VALUES (11, 'INSERT INTO invoice_items (fake);');";
+    const item = 'INSERT INTO "invoice_items" (id) VALUES (9);';
+    const parent = 'INSERT INTO public.lab_work_intents (id) VALUES (13);';
+    const memberA = 'INSERT INTO "public"."lab_work_members" (id) VALUES (15);';
+    const memberB = "INSERT INTO lab_work_members (id, note) VALUES (16, 'first line\nsecond line');";
+    const decoy = '-- INSERT INTO lab_work_intents (id) VALUES (9999);';
+    const original = ['BEGIN;', decoy, amendment, item, parent, memberA, memberB, 'COMMIT;'].join('\n');
+    const { sql, dataSql, sqlRowsStatementLines } = prepareBackupSql(original);
+    expect(sql).toContain(decoy);
+    expect(sqlRowsStatementLines).toBe(5);
+    for (const statement of [amendment, item, parent, memberA, memberB]) {
+      expect(sql.split(statement)).toHaveLength(2);
+      expect(dataSql).toContain(statement);
+    }
+    expect(sql.indexOf(item)).toBeLessThan(sql.indexOf(amendment));
+    expect(sql.indexOf(memberA)).toBeLessThan(sql.indexOf(memberB));
+    expect(sql.indexOf(memberB)).toBeLessThan(sql.indexOf(parent));
+    expect(prepareBackupSql(sql).sql).toBe(sql);
+  });
+
+  it('leaves an already guard-compatible archive byte-for-byte unchanged', () => {
+    const sql = 'BEGIN;\nINSERT INTO invoice_items (id) VALUES (1);\n'
+      + 'INSERT INTO agreement_delta_amendments (id) VALUES (2);\n'
+      + 'INSERT INTO lab_work_members (id) VALUES (3);\n'
+      + 'INSERT INTO lab_work_intents (id) VALUES (4);\nCOMMIT;';
+    expect(prepareBackupSql(sql).sql).toBe(sql);
+  });
+});
