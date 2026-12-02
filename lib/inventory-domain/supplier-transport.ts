@@ -484,3 +484,4 @@ export function createSupplierTransport(authority: SupplierOperationAuthority = 
     },
   };
 }
+export type SupplierFinanceView = Awaited<ReturnType<ReturnType<typeof createSupplierTransport>["read"]>>;
