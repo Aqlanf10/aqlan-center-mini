@@ -27,35 +27,33 @@ const idFrom = async (context: { params: Promise<{ id: string }> }) => {
   return Number.isInteger(value) && value > 0 ? value : null;
 };
 
+// Cache policy applies to metadata-bearing errors as well as successful media.
+const downloadError = (message: string, status: number) =>
+  NextResponse.json({ message }, { status, headers: { "Cache-Control": "private, no-store" } });
+
 export async function GET(request: Request, context: { params: Promise<{ id: string }> }) {
   const session = await requireSession();
-  if (!session) return denied();
-  if (session.role === "reception") return NextResponse.json(
-    { message: "يمكن للاستقبال رفع المستندات الخارجية فقط." },
-    { status: 403, headers: { "Cache-Control": "private, no-store" } },
-  );
+  if (!session) return downloadError("انتهت الجلسة. سجّل الدخول من جديد.", 401);
+  if (session.role === "reception") return downloadError("يمكن للاستقبال رفع المستندات الخارجية فقط.", 403);
 
   const id = await idFrom(context);
-  if (!id) return NextResponse.json({ message: "رقم المستند غير صالح." }, { status: 400 });
+  if (!id) return downloadError("رقم المستند غير صالح.", 400);
 
   try {
     const found = await getDocumentForDownload(id);
-    if (!found) return NextResponse.json({ message: "المستند غير موجود." }, { status: 404 });
+    if (!found) return downloadError("المستند غير موجود.", 404);
     if (!(await canAccessPatient(session, found.document.patientId, "canViewXrays"))) {
-      return NextResponse.json({ message: "غير مصرّح لك بعرض هذا المستند." }, { status: 403 });
+      return downloadError("غير مصرّح لك بعرض هذا المستند.", 403);
     }
     if (found.document.removedAt && !isAdmin(session.role)) {
-      return NextResponse.json({ message: "المستند مخفيّ." }, { status: 404 });
+      return downloadError("المستند مخفيّ.", 404);
     }
 
     const bytes = await readFileByKey(found.storageKey);
     if (!bytes) {
       // الصف موجود والملف مفقود: عطلٌ في التخزين لا في الطلب — ويُقال صراحةً بدل
       // صفحةٍ فارغة تجعل الطبيب يظنّ أن الأشعة لم تُرفع أصلًا.
-      return NextResponse.json(
-        { message: "وصف المستند موجود وملفّه مفقود من التخزين. راجع القرص الملحق." },
-        { status: 410 },
-      );
+      return downloadError("وصف المستند موجود وملفّه مفقود من التخزين. راجع القرص الملحق.", 410);
     }
 
     const download = new URL(request.url).searchParams.get("download") === "1";
@@ -72,7 +70,7 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
       },
     });
   } catch {
-    return NextResponse.json({ message: "تعذّر فتح المستند." }, { status: 500 });
+    return downloadError("تعذّر فتح المستند.", 500);
   }
 }
 
