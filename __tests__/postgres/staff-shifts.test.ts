@@ -89,3 +89,32 @@ it("posts an independent journal grant atomically while account reports stay pri
   expect((await fixture.source.query("SELECT count(*)::int AS n FROM journal_manual WHERE description='SYN-noncash-adjustment'")).rows[0].n).toBe(1);
   expect((await fixture.source.query("SELECT actor FROM audit_log WHERE action='journal.manual' AND entity_id=$1",[String(id)])).rows).toEqual([{actor:actor.username}]);
 });
+
+it("a current assistant's invoice and print grants cover today's own scope and never the excluded patient", async () => {
+  const { readEmployeeInvoiceList, readEmployeeInvoice, recordEmployeeInvoicePrint, readEmployeeDayPayments } = await import("../../lib/staff-financial-documents");
+  const {rows:patients}=await fixture.source.query("INSERT INTO patients(patient_number,full_name) VALUES ('SYN-invoice-fin-doc-1','SYN-authorized'),('SYN-invoice-fin-doc-2','SYN-private') RETURNING id,full_name");
+  const [one,two]=patients;
+  await fixture.source.query("INSERT INTO visits(patient_id,patient_name) VALUES($1,$2)",[one.id,one.full_name]);
+  const {rows:invoices}=await fixture.source.query("INSERT INTO invoices(patient_id,invoice_number,total_minor,note) VALUES ($1,'SYN-IN-A',700,'SYN-internal'),($2,'SYN-IN-B',900,'SYN-foreign') RETURNING id",[one.id,two.id]);
+  const shift = await commandStaffShiftOpen(owner, {opening:{YER:"0"}});
+  await fixture.source.query(`INSERT INTO payments(receipt_number,patient_id,invoice_id,shift_id,kind,amount_minor,currency,exchange_rate,base_amount_minor,base_currency,method)
+    VALUES('SYN-receipt-visible',$1,$2,$5,'payment',40,'YER',1,40,'YER','cash'),
+          ('SYN-receipt-private',$3,$4,$5,'payment',80,'YER',1,80,'YER','cash')`,
+    [one.id,invoices[0].id,two.id,invoices[1].id,shift.id]);
+  await change({"finance.payments.view":true});
+  expect((await readEmployeeDayPayments(actor,null)).payments.map(row=>row.receiptNumber)).toEqual(["SYN-receipt-visible"]);
+  await change({"finance.payments.view":false});
+  await expect(readEmployeeDayPayments(actor,null)).rejects.toMatchObject({status:403});
+  await change({"finance.invoices.view":true});
+  expect(await readEmployeeInvoiceList(actor,one.id)).toMatchObject([{invoiceNumber:"SYN-IN-A",totalMinor:700}]);
+  expect(JSON.stringify(await readEmployeeInvoiceList(actor,one.id))).not.toContain("SYN-internal");
+  await expect(readEmployeeInvoiceList(actor,two.id)).rejects.toMatchObject({status:403});
+  await expect(recordEmployeeInvoicePrint(actor,invoices[0].id)).rejects.toMatchObject({status:403});
+  await change({"finance.invoices.print":true});
+  expect(await recordEmployeeInvoicePrint(actor,invoices[0].id)).toBe(0);
+  expect(await readEmployeeInvoice(actor,invoices[1].id,true)).toBeNull();
+  expect(await recordEmployeeInvoicePrint(actor,invoices[1].id)).toBeNull();
+  await change({"finance.invoices.print":false});
+  await expect(recordEmployeeInvoicePrint(actor,invoices[0].id)).rejects.toMatchObject({status:403});
+  expect((await fixture.source.query("SELECT doc_id FROM document_prints WHERE doc_type='invoice'")).rows).toEqual([{doc_id:String(invoices[0].id)}]);
+});

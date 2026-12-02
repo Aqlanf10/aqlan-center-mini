@@ -1,5 +1,7 @@
 "use client";
 
+import { StaffFinancialDocuments } from "./StaffFinancialDocuments";
+
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { StaffInvoiceMaintenance } from "./StaffInvoiceMaintenance";
 import { InvoiceCancellation } from "@/components/InvoiceCancellation";
@@ -148,6 +150,7 @@ export function StaffFinanceWorkspace({ allowed, actor, initialPatientId }: {all
     } catch { setNotice("تعذّر عرض أسعار المختبر."); }
   }
   return <main dir="rtl" className="mx-auto max-w-4xl space-y-5 p-5"><h1 className="text-2xl font-bold">عمليات الموظف المالية</h1>
+    <StaffFinancialDocuments allowed={allowed} />
     {(balance || issue || collect) && <form className={card} onSubmit={e=>{e.preventDefault(); void loadPatient();}}>
       <label>معرّف المريض <input className={field} required inputMode="numeric" pattern="[1-9][0-9]*" value={id} onChange={e=>{
         ++serial.current; setId(e.target.value); setPatient(null); setCollecting(false); setNotice(""); }} /></label>

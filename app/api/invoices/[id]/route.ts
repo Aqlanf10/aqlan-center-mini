@@ -10,6 +10,7 @@ import {
 } from "@/lib/invoice-cancellation";
 import { DebtRepaymentError } from "@/lib/debt-installments-db";
 import { markInvoicePaidAction, readManualSettlement } from "@/lib/staff-invoice-maintenance";
+import { StaffAccessError } from "@/lib/staff-access-error";
 import { staffActionVisible } from "@/lib/staff-access-types";
 import { canHandleMoney, canViewMoney } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
@@ -47,14 +48,21 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
       return cancellationFailure(error);
     }
   }
-  if (!canViewMoney(session.role)) {
+  if (!staffActionVisible(session,"finance.invoices.view",canViewMoney(session.role))) {
     return NextResponse.json({ message: "الصندوق والفواتير للإدارة والاستقبال." }, { status: 403 });
   }
   try {
+    if (session.staffAccessOverrides?.["finance.invoices.view"] === true) {
+      const {readEmployeeInvoice, invoiceSummary} = await import("@/lib/staff-financial-documents");
+      const record = await readEmployeeInvoice(session,id);
+      return record ? NextResponse.json(invoiceSummary(record), {headers:NO_STORE_HEADERS})
+        : NextResponse.json({message:"الفاتورة غير موجودة."},{status:404});
+    }
     const invoice = await getInvoice(id);
     if (!invoice) return NextResponse.json({ message: "الفاتورة غير موجودة." }, { status: 404 });
     return NextResponse.json(invoice);
-  } catch {
+  } catch (error) {
+    if (error instanceof StaffAccessError) return NextResponse.json({message:error.message},{status:error.status});
     return NextResponse.json({ message: "تعذّر تحميل الفاتورة." }, { status: 500 });
   }
 }

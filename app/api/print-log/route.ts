@@ -6,6 +6,7 @@ import { CollectionScopeDenied } from "@/lib/reception-collection-scope";
 import { recordAudit, recordPrint } from "@/lib/db";
 import { PrescriptionPrintDenied, recordPrescriptionPrint } from "@/lib/prescription-print-log";
 import { canPrintSavedPrescription } from "@/lib/staff-prescription-print";
+import { StaffAccessError } from "@/lib/staff-access-error";
 import { canHandleMoney } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
 
@@ -42,6 +43,19 @@ export async function POST(request: Request) {
   // Deny before touching the print counter or append-only audit.
   if (docType === "voucher" && session.role === "reception") {
     return NextResponse.json({ message: "المصروفات غير متاحة للاستقبال." }, { status: 403 });
+  }
+  if (docType === "invoice" && (session.staffAccessOverrides?.["finance.invoices.view"] !== undefined
+    || session.staffAccessOverrides?.["finance.invoices.print"] !== undefined)) {
+    if (!/^[1-9]\d*$/.test(docId) || Number(docId)>2147483647) return NextResponse.json({message:"رقم الفاتورة غير صالح."},{status:400});
+    try {
+      const {recordEmployeeInvoicePrint} = await import("@/lib/staff-financial-documents");
+      const previous = await recordEmployeeInvoicePrint(session,Number(docId));
+      if (previous === null) return NextResponse.json({message:"الفاتورة غير موجودة."},{status:404});
+      return NextResponse.json({reprint:previous>0,previous});
+    } catch (error) {
+      if (error instanceof StaffAccessError) return NextResponse.json({message:error.message},{status:error.status});
+      return NextResponse.json({message:"تعذّر التحقق من طباعة الفاتورة."},{status:503});
+    }
   }
   if (docType === "receipt") {
     const id = Number(docId);

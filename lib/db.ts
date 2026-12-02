@@ -10156,6 +10156,19 @@ export async function listPaymentsByDate(date: string): Promise<Payment[]> {
   return rows.map(toPayment);
 }
 
+/** The day is the clinic day for the receipt; an assistant's patient scope is the clinic day of the request. */
+export async function listScopedDayPayments(client: DbClient, date: string, doctorPartyId: number | null, todayOnly: boolean) {
+  const {rows} = await client.query<PaymentRow>(
+    `${PAYMENT_SELECT} WHERE (y.created_at AT TIME ZONE $1)::date=$2::date
+      AND ($3::int IS NULL OR EXISTS (SELECT 1 FROM patients WHERE patients.id=y.patient_id
+        AND ${DOCTOR_PATIENT_CONDITION.replaceAll(":doc", "$3")}))
+      AND (NOT $4::boolean OR EXISTS (SELECT 1 FROM visits v WHERE v.patient_id=y.patient_id
+        AND (v.arrived_at AT TIME ZONE $1)::date=(CURRENT_TIMESTAMP AT TIME ZONE $1)::date))
+      ORDER BY y.created_at DESC, y.id DESC`,
+    [CLINIC_TIME_ZONE, date, doctorPartyId, todayOnly]);
+  return rows.map(toPayment);
+}
+
 /**
  * يسجّل دفعة أو استردادًا داخل الوردية المفتوحة.
  *

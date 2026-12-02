@@ -12,6 +12,7 @@ import { parseRecoveryIntent } from "@/lib/reversed-installment-recovery";
 import { isCurrency, parseAmount, CLINIC_BASE_CURRENCY } from "@/lib/money";
 import { CLINIC_TIME_ZONE } from "@/lib/db";
 import { clinicDateString } from "@/lib/schedule";
+import { StaffAccessError } from "@/lib/staff-access-error";
 import { canHandleMoney, canViewMoney } from "@/lib/roles";
 import { rateFromSettings } from "@/lib/settings";
 import { requireSession } from "@/lib/session";
@@ -27,6 +28,15 @@ const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 export async function GET(request: Request) {
   const session = await requireSession();
   if (!session) return denied();
+  if (session.staffAccessOverrides?.["finance.payments.view"] === true) {
+    try {
+      const {readEmployeeDayPayments} = await import("@/lib/staff-financial-documents");
+      return NextResponse.json(await readEmployeeDayPayments(session,new URL(request.url).searchParams.get("date")), {headers:{"Cache-Control":"private, no-store"}});
+    } catch (error) {
+      if (error instanceof StaffAccessError) return NextResponse.json({message:error.message},{status:error.status});
+      return NextResponse.json({message:"تعذّر تحميل المقبوضات."},{status:500});
+    }
+  }
   if (session.staffAccessOverrides?.["finance.payments.view"] === false || session.role === "reception" || !canViewMoney(session.role)) {
     return NextResponse.json({ message: "قائمة المقبوضات اليومية غير متاحة لهذا الحساب." }, { status: 403 });
   }

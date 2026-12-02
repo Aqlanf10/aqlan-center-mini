@@ -6,6 +6,7 @@ import { formatClinicDate } from "@/lib/clinic-clock";
 import { invoiceWhatsAppSummaryText, toWhatsAppNumber, whatsAppDirectLink } from "@/lib/reminders";
 import { PrintHeader, PrintFooter } from "@/components/PrintHeader";
 import { PrintButton, ReprintMark } from "@/components/PrintButton";
+import { staffActionVisible } from "@/lib/staff-access-types";
 import { canViewMoney } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
 
@@ -16,17 +17,19 @@ export default async function InvoicePage({ params }: { params: Promise<{ id: st
   // الطبيب لا يرى السندات والفواتير: صفحة الطباعة بابٌ خلفي إلى المال لو تُركت
   // مفتوحة لكل من يملك جلسة.
   const session = await requireSession();
-  if (!session || !canViewMoney(session.role)) notFound();
+  if (!session || !staffActionVisible(session, "finance.invoices.view", canViewMoney(session.role))
+    || !staffActionVisible(session, "finance.invoices.print", canViewMoney(session.role))) notFound();
 
   const { id: rawId } = await params;
   const id = Number(rawId);
   if (!Number.isInteger(id) || id <= 0) notFound();
 
-  const [invoice, settings] = await Promise.all([getInvoice(id), getSettingsSafe()]);
-  const printed = await printCount("invoice", id);
+  const explicit = session.staffAccessOverrides?.["finance.invoices.print"] === true || session.staffAccessOverrides?.["finance.invoices.view"] === true;
+  const invoice = explicit ? await (await import("@/lib/staff-financial-documents")).readEmployeeInvoice(session,id,true) : await getInvoice(id);
   if (!invoice) notFound();
-
-  const patient = await getPatient(invoice.patientId);
+  const settings = await getSettingsSafe();
+  const printed = await printCount("invoice", id);
+  const patient = !explicit ? await getPatient(invoice.patientId) : null;
 
   const base = isCurrency(invoice.baseCurrency) ? invoice.baseCurrency : "YER";
   const net = Math.max(0, invoice.totalMinor - invoice.discountMinor);

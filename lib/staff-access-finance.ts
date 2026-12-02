@@ -21,6 +21,10 @@ export const financeStaffActions: readonly StaffAccessAction[] = [
     scope: "الرصيد بعملة كل حساب، ضمن نطاق مرضى الموظف",
     legacy: (r, p) => r === "admin" || r === "reception" || (r === "doctor" && p.canViewPatientPayments)
       || (["cashier", "accountant"].includes(r) && financeAccessFor(r, p.financeAccess).viewPatientLedger) },
+  { key: "finance.invoices.view", module: moduleName, label: "عرض فواتير المريض", page, allowDelegation: false,
+    scope: "أرقام الفواتير وحالاتها ومبالغها في نطاق ملفات المريض؛ لا يتيح سندات القبض", legacy: r => ["admin","reception","cashier","accountant"].includes(r) },
+  { key: "finance.invoices.print", module: "الطباعة والتصدير", label: "طباعة فاتورة مريض", page, allowDelegation: false,
+    scope: "نسخة الفاتورة وبنودها للمريض المخول", dependencies:["finance.invoices.view"], legacy: r => ["admin","reception","cashier","accountant"].includes(r) },
   { key: "finance.invoices.create", module: moduleName, label: "إصدار فاتورة لمريض", page, allowDelegation: false,
     scope: "فاتورة بسعر معتمد أو بند يدوي مسبب، ضمن نطاق المرضى؛ لا يمنح قبضًا أو إلغاءً",
     legacy: r => r === "admin" || r === "reception" },

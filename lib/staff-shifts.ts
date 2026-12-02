@@ -1,6 +1,7 @@
 import "server-only";
 import { CLINIC_TIME_ZONE, closeShiftWith, getOpenShiftWith, getPool, insertAuditRow, listShiftExpensesWith, listShiftPaymentsWith, listShiftsWith, openShiftWith, shiftDrawerBreakdown, type CashierShift, type Payment, type Expense } from "./db";
 import { findUserByUsername, type DbClient } from "./db";
+import { shiftPaymentPatientScope } from "./staff-financial-documents";
 import type { SessionPayload } from "./auth";
 import { revalidateSessionInTransaction } from "./session";
 import { refuseStaffAccess } from "./staff-access-error";
@@ -50,13 +51,7 @@ export async function readStaffShifts(session: SessionPayload): Promise<StaffShi
     const open = await getOpenShiftWith(query);
     if (!view) return { clinicTimeZone: CLINIC_TIME_ZONE, open: open ? { id: open.id } : null,
       recent: [], drawer: null, canOperate, projection: { payments: false, expenses: false, notes: false, patientScope: "none" } };
-    let patientScope: "all" | "own" | "today" | "none" = "none";
-    if (["admin", "reception", "cashier", "accountant"].includes(fresh.role)) patientScope = "all";
-    if (fresh.role === "assistant") patientScope = "today";
-    if (fresh.role === "doctor") {
-      if (employee.permissions?.canViewAllPatients) patientScope = "all";
-      else if (fresh.partyId && (await query.query("SELECT id FROM parties WHERE id=$1 AND kind='doctor' AND is_active", [fresh.partyId])).rows.length) patientScope = "own";
-    }
+    const patientScope = await shiftPaymentPatientScope(query, fresh, employee.permissions?.canViewAllPatients === true);
     const payments = staffActionVisible(fresh, shiftAction.payments, released) && patientScope !== "none";
     const expenses = staffActionVisible(fresh, shiftAction.expenses, released);
     const notes = payments && expenses && patientScope === "all";

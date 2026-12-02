@@ -13,6 +13,8 @@ import { foreignRatesFromSettings } from "@/lib/service-pricing";
 import { parseInvoiceCommand, invoiceCommandFingerprint, invoiceTemplateRequestFingerprint, hasInvoiceCatalogQuote, invoiceCatalogRequestFingerprint } from "@/lib/invoice-template";
 import { InvoiceTemplateAuthorityError, InvoiceTemplateBusyError, InvoiceTemplateAuthorizationError } from "@/lib/invoice-template-db";
 import { canIssueStaffInvoice, legacyInvoiceIssuer, standaloneStaffInvoice } from "@/lib/staff-invoice-access";
+import { StaffAccessError } from "@/lib/staff-access-error";
+import { staffActionVisible } from "@/lib/staff-access-types";
 import { canViewMoney } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
 import { DebtRepaymentError, invoiceDebtRepaymentReceipt } from "@/lib/debt-installments-db";
@@ -25,7 +27,7 @@ const denied = () =>
 export async function GET(request: Request) {
   const session = await requireSession();
   if (!session) return denied();
-  if (!canViewMoney(session.role)) {
+  if (!staffActionVisible(session,"finance.invoices.view",canViewMoney(session.role))) {
     return NextResponse.json({ message: "الصندوق والفواتير للإدارة والاستقبال." }, { status: 403 });
   }
   const patientId = Number(new URL(request.url).searchParams.get("patientId"));
@@ -33,13 +35,18 @@ export async function GET(request: Request) {
     return NextResponse.json({ message: "رقم المريض غير صالح." }, { status: 400 });
   }
   try {
+    if (session.staffAccessOverrides?.["finance.invoices.view"] === true) {
+      const {readEmployeeInvoiceList} = await import("@/lib/staff-financial-documents");
+      return NextResponse.json(await readEmployeeInvoiceList(session,patientId), {headers:{"Cache-Control":"private, no-store"}});
+    }
     const invoices = await listPatientInvoices(patientId);
     if (session.role === "reception") {
       return NextResponse.json(invoices.map(({id, invoiceNumber, patientId, status, totalMinor, discountMinor, baseCurrency, createdAt}) =>
         ({id, invoiceNumber, patientId, status, totalMinor, discountMinor, baseCurrency, createdAt})));
     }
     return NextResponse.json(invoices);
-  } catch {
+  } catch (error) {
+    if (error instanceof StaffAccessError) return NextResponse.json({ message:error.message },{status:error.status});
     return NextResponse.json({ message: "تعذّر تحميل الفواتير." }, { status: 500 });
   }
 }
