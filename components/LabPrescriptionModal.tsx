@@ -15,11 +15,13 @@ import {
 } from "@/lib/lab";
 import { LabDentalChart } from "./LabDentalChart";
 import { toUniversal } from "@/lib/dental";
+import { isLabDispatchPrintRole } from "@/lib/lab-dispatch-print-role";
 import { useSetting } from "./SettingsProvider";
 import { ReportPrintIdentity } from "./ReportPrintHeader";
 
 interface LabPrescriptionModalProps {
   order: LabOrderClinicalDTO | LabOrder;
+  viewerRole: string | null;
   clinicName?: string;
   clinicPhone?: string;
   onClose: () => void;
@@ -29,6 +31,7 @@ type PaperSize = "a4" | "a5";
 
 export function LabPrescriptionModal({
   order: internalOrder,
+  viewerRole,
   clinicName,
   clinicPhone,
   onClose,
@@ -42,6 +45,7 @@ export function LabPrescriptionModal({
   const identityMode = useSetting("lab.patient_identity_mode");
   const dispatchSettings = { "lab.patient_identity_mode": identityMode };
   const order = toLabDispatchExternal(internalOrder, dispatchSettings);
+  const showPrintLink = isLabDispatchPrintRole(viewerRole);
   const [paperSize, setPaperSize] = useState<PaperSize>("a4");
   const [qrCode, setQrCode] = useState<{ reference: string; url: string } | null>(null);
   const qrCodeDataUrl = qrCode?.reference === order.reference ? qrCode.url : "";
@@ -110,7 +114,9 @@ export function LabPrescriptionModal({
                 </span>
               </div>
               <p className="text-xs text-slate-500">
-                راجع المواصفات والتنبيهات الفنية؛ للطباعة استخدم صفحة الإرسالية المنفصلة
+                {showPrintLink
+                  ? "راجع المواصفات والتنبيهات الفنية؛ للطباعة استخدم صفحة الإرسالية المنفصلة."
+                  : "راجع المواصفات والتنبيهات الفنية. الطباعة متاحة للطبيب والإدارة."}
               </p>
             </div>
           </div>
@@ -155,14 +161,16 @@ export function LabPrescriptionModal({
             </button>
 
             {/* Open Dedicated Print Page */}
-            <a
-              href={`/print/lab/${internalOrder.id}`}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="flex items-center gap-1.5 rounded-xl border border-sky-300 bg-sky-50 px-3 py-2 text-xs font-bold text-sky-800 hover:bg-sky-100"
-            >
-              <span>🖨️ صفحة طباعة الإرسالية (A4)</span>
-            </a>
+            {showPrintLink && (
+              <a
+                href={`/print/lab/${internalOrder.id}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex items-center gap-1.5 rounded-xl border border-sky-300 bg-sky-50 px-3 py-2 text-xs font-bold text-sky-800 hover:bg-sky-100"
+              >
+                <span>🖨️ صفحة طباعة الإرسالية (A4)</span>
+              </a>
+            )}
 
             {/* Close */}
             <button

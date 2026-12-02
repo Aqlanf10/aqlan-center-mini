@@ -442,6 +442,19 @@ it.each(["success", "refusal-body", "network"])("retired mutation %s cannot refr
   expect(alerts()).toEqual(["Current B refusal"]);
 });
 
+it.each([
+  ["reception", "معاينة الاستمارة السريرية"],
+  ["doctor", "عرض وطباعة الاستمارة السريرية"],
+  ["admin", "عرض وطباعة الاستمارة السريرية"],
+])("keeps the %s patient's lab form available with the current viewer role", async (role, title) => {
+  hooks.session = { username: `synthetic-${role}`, role };
+  await mountSuccess();
+  expect(button("📋 استمارة المختبر").props.title).toBe(title);
+  click("📋 استمارة المختبر");
+  const preview = elements(render()).find((item) => item.type === LabPrescriptionModal);
+  expect(preview?.props.viewerRole).toBe(role);
+});
+
 it("retires open modal selections and patient-specific create drafts on a scope change", async () => {
   await mountSuccess();
   click("📋 استمارة المختبر"); click("📅حجز موعد تسليم"); click("+ طلب معمل جديد");

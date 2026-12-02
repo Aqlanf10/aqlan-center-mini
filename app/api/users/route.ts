@@ -26,8 +26,9 @@ export async function GET() {
   if (!isAdmin(session.role) && !ownerAuth.isVerifiedOwner) return forbidden();
   try {
     const users = await listUsers();
+    const headers = { "Cache-Control": "private, no-store" };
     if (ownerAuth.boundOwnerUserId === null) {
-      return NextResponse.json(users);
+      return NextResponse.json(users, { headers });
     }
     return NextResponse.json(
       users.map((entry) =>
@@ -35,6 +36,7 @@ export async function GET() {
           ? { ...entry, isBoundOwner: true }
           : entry,
       ),
+      { headers },
     );
   } catch {
     return NextResponse.json({ message: "تعذّر تحميل المستخدمين." }, { status: 500 });
@@ -62,6 +64,12 @@ export async function POST(request: Request) {
       ? (source.permissions as Record<string, unknown>)
       : null;
   const requestsMistakenInvoiceGrant = rawPermissions?.canCancelMistakenInvoices === true;
+  if (rawPermissions && Object.hasOwn(rawPermissions, "financeAccess")) {
+    return NextResponse.json(
+      { message: "أنشئ الحساب أولًا، ثم اضبط الأذونات المالية من لوحة صلاحيات الموظفين." },
+      { status: 409, headers: { "Cache-Control": "private, no-store" } },
+    );
+  }
 
   if (
     (source.role === "admin" || requestsMistakenInvoiceGrant) &&

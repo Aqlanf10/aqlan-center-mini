@@ -119,6 +119,20 @@ describe("ortho list patient and image isolation over real HTTP", () => {
     }
   });
 
+  it("never caches a clinical document list across staff sessions", async () => {
+    const path = `/api/patients/${patientA}/documents`;
+    const visible = await authedGet(path, h.sessions.admin);
+    expect(visible.status).toBe(200);
+    expect(visible.headers.get("cache-control")).toContain("no-store");
+    expect(JSON.stringify(await visible.json())).toContain("Synthetic image A");
+    for (const session of [h.sessions.reception, noImages, h.sessions.doctorB]) {
+      const hidden = await authedGet(path, session);
+      expect(hidden.status).toBe(403);
+      expect(hidden.headers.get("cache-control")).toContain("no-store");
+      expect(JSON.stringify(await hidden.json())).not.toContain("Synthetic image A");
+    }
+  });
+
   it("preserves admin list and direct metadata access", async () => {
     const who = "admin";
     const body = await listAs(h.sessions[who]);
