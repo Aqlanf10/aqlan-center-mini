@@ -1,3 +1,4 @@
+import { supplierDocumentActions, supplierDocumentPermissions } from "./supplier-document-actions";
 import type { StaffAccessAction } from "../staff-access-types";
 
 const procurement = "/inventory/procurement";
@@ -11,7 +12,14 @@ function action(key: string, label: string, scope: string, page: string, legacy:
   return { key, label, scope, page, legacy, dependencies, module: "المخزون والمشتريات", allowDelegation: false };
 }
 
+const settlement = "/inventory/settlements";
+const explicitlyGranted = () => false;
+const settlementPrerequisites = ["inventory.custody.view", "inventory.costs.view"];
 export const inventoryOperationActions: readonly StaffAccessAction[] = [
+  ...supplierDocumentActions,
+  action("inventory.custody.settlement.configure", "تعريف فترة ومصادر تسوية عهدة", "تهيئة الفترة ومصادر الخصم وسعر الصرف المثبت بأدلة مستقلة", settlement, explicitlyGranted, settlementPrerequisites),
+  action("inventory.custody.settlement.approve", "اعتماد تسوية عهدة", "مراجعة اقتراح موظف آخر في الفترة المحددة واعتماد مقداره ومصدره", settlement, explicitlyGranted, settlementPrerequisites),
+  action("inventory.custody.settlement.post", "ترحيل تسوية عهدة معتمدة", "قيد مستقل غير نقدي بعد الاعتماد المالي، مع ربط الأثر بمستنده", settlement, explicitlyGranted, settlementPrerequisites),
   action("inventory.units.revise", "تعريف عبوة وتحويل وحدة", "إصدار جديد للتحويل مع ثبات وحدة الأساس ودقتها", procurement + "/setup", manager, ["inventory.references.view"]),
   action("inventory.locations.create", "إنشاء موقع مخزون", "مخزن أو قيد النقل أو عهدة مرتبطة بطبيب نشط", procurement + "/setup", manager, ["inventory.references.view"]),
   action("inventory.approval-policy.manage", "تعديل حدود الاعتماد", "حد اعتماد مسبب أو هدف كمية للعهدة دون تفعيل اعتماد الطلب الذاتي", procurement + "/setup", manager, ["inventory.references.view"]),
@@ -87,6 +95,13 @@ export function procurementViewAction(view: string | null) {
 }
 
 export function inventoryOperationRouteActions(path: string, method: string, query = new URLSearchParams()): readonly string[] {
+  if ((path === settlement || path === "/api/inventory/settlements") && ["GET","HEAD","POST"].includes(method)) {
+    return ["inventory.custody.settlement.propose", "inventory.custody.settlement.object", "inventory.custody.settlement.configure",
+      "inventory.custody.settlement.approve", "inventory.custody.settlement.post", "inventory.costs.view"];
+  }
+  if (path === "/api/inventory/supplier-commands" && method === "POST") {
+    return ["inventory.supplier-invoices.record", "inventory.supplier-invoices.cancel", ...Object.values(supplierDocumentPermissions)];
+  }
   if (path==="/api/inventory/[id]/stock" || /^\/api\/inventory\/[0-9]+\/stock$/.test(path)) return ["inventory.stock.decompose","inventory.stock.issue","inventory.stock.count","inventory.stock.recall","inventory.custody.approve-waste"];
   if (method === "POST" && path === "/api/inventory/procurement") return [...Object.values(procurementCommands), ...Object.values(referenceActions)];
   if ((method === "GET" || method === "HEAD") && path === "/api/inventory/procurement" && ["reference-setup", "first-use-readiness"].includes(query.get("view") ?? "")) return ["inventory.references.view"];

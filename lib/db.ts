@@ -10,7 +10,7 @@ import { STAFF_ACCESS_SQL } from "./staff-access-schema";
 import { ORTHO_WORKSPACE_SQL } from "./ortho-workspace-schema";
 import { LAB_SHADE_SPECIFICATION_SQL } from "./lab-shade-schema";
 import { parseLabShadeSpecification, readLabShadeSpecification, type LabShadeSpecification } from "./lab-shades";
-import { guardLegacyClinicalMaterials, legacyInventoryWriteRefusal } from "./inventory-domain/legacy-write-guard";
+import { guardLegacyClinicalMaterials, legacyInventoryGuardEnabled, legacyInventoryWriteRefusal } from "./inventory-domain/legacy-write-guard";
 import { PLANNED_REBOOK_GENERATION_SQL, PLANNED_REBOOK_BLOCK_REASON_SQL, PLANNED_REBOOK_REASONS, type PlannedRebookBlockReason } from "./planned-visit-rebooking-contract";
 import { patientNumberBackupSql } from "./patient-number-backup-sql";
 import { counterIdentifierBigintSql } from "./counter-identifier-sql";
@@ -19067,6 +19067,7 @@ async function assertLegacyCaseSignable(client: DbClient, patientId: number, cli
 }
 
 export async function signClinicalVisit(input: {
+  inventorySession?: import("./auth").SessionPayload;
   authorizePatientCreate?: (client:DbClient)=>Promise<void>;
   visitId: number;
   baseCurrency: Currency;
@@ -19570,7 +19571,7 @@ export async function signClinicalVisit(input: {
      */
     const materialsDeducted = await deductServiceMaterials({
       client, patientId, visitId: input.visitId, procedures: existing.procedures,
-      signedBy: input.signedBy,
+      signedBy: input.signedBy, inventorySession: input.inventorySession,
     });
 
     /* (REF-2) الإحالة الداخلية التي تنفّذ هذه الزيارةُ عملَها تصير «قيد العلاج» — في معاملة
@@ -20017,7 +20018,12 @@ async function deductServiceMaterials(input: {
   visitId: number;
   procedures: ProcedureLine[];
   signedBy: string;
+  inventorySession?: import("./auth").SessionPayload;
 }): Promise<number> {
+  if (legacyInventoryGuardEnabled()) {
+    const { verifyRecordedServiceIssues } = await import("./inventory-domain/stock-issue");
+    await verifyRecordedServiceIssues(input.client, input.visitId, input.patientId);
+  }
   if (input.procedures.length === 0) return 0;
 
   const serviceIds = [...new Set(input.procedures.map((line) => line.serviceId))];
@@ -20039,10 +20045,20 @@ async function deductServiceMaterials(input: {
 
   // Check the same captured mappings used below, after procedure normalization.
   // Feature-off performs no proposal query or extra item locking.
+  const trackedItems = new Set<number>();
   await guardLegacyClinicalMaterials(input.client, mappings.filter(mapping => {
     const qty = Number(mapping.qty_per_unit) * (qtyByService.get(mapping.service_id) ?? 0);
     return Number.isFinite(qty) && qty > 0;
-  }).map(mapping => mapping.item_id));
+  }).map(mapping => mapping.item_id), async () => {
+    const { stockSchemaReady } = await import("./inventory-domain/stock-issue");
+    if (!input.inventorySession || !await stockSchemaReady(input.client)) {
+      const { InventoryTrackingRequired } = await import("./inventory-domain/legacy-write-guard");
+      throw new InventoryTrackingRequired();
+    }
+    const tracked = await input.client.query<{item_id:number}>(
+      "SELECT DISTINCT item_id FROM stock_lots WHERE item_id=ANY($1::int[])", [mappings.map(row => row.item_id)]);
+    for (const row of tracked.rows) trackedItems.add(row.item_id);
+  });
 
   let movements = 0;
   for (const mapping of mappings) {
@@ -20050,6 +20066,18 @@ async function deductServiceMaterials(input: {
     if (executed <= 0) continue;
     const qty = Number(mapping.qty_per_unit) * executed;
     if (!Number.isFinite(qty) || qty <= 0) continue;
+
+    if (trackedItems.has(mapping.item_id)) {
+      const { issueTrackedStock } = await import("./inventory-domain/stock-issue");
+      const { quantityText } = await import("./inventory-domain/quantities");
+      const issued = await issueTrackedStock(input.client, {
+        itemId:mapping.item_id, quantity:quantityText(quantityAtoms(mapping.qty_per_unit) * BigInt(executed)),
+        visitId:input.visitId, patientId:input.patientId, serviceId:mapping.service_id, session:input.inventorySession,
+        reason:AUTO_MATERIAL_REASON_PREFIX + mapping.item_name + " (" + mapping.unit + ")", automatic:true,
+      });
+      movements += issued.created ? 1 : 0;
+      continue;
+    }
 
     /* (P1.9) قفلٌ وتحقق رصيد قبل الخصم التلقائي: كان الإدراج بلا FOR UPDATE
        ولا فحص مخزون — فتوقيع زيارتين متزامنتين على خدمة تستهلك نفس المادة
@@ -25603,6 +25631,7 @@ async function inventoryBalanceFor(id: number, row: InventoryItemRow, client?: D
  * وتاريخ الصلاحية لا يُقبل إلا على الإدخال — فالدفعة واقعةُ شراء لا رأي.
  */
 export interface InventoryMovementInput {
+  trackedIssue?: { session: import("./auth").SessionPayload; requestId?: string | null; locationId?: string | null; serviceId?: number | null; additional?:boolean };
   itemId: number;
   kind: MovementKind;
   qty: number;
@@ -25645,7 +25674,18 @@ export async function createInventoryMovementInTransaction(client: DbClient, inp
   // Expected refusal remains a business result so keyed purchases can persist
   // their existing durable rejection receipt. Readiness/SQL failures still throw.
   const trackingRefusal = await legacyInventoryWriteRefusal(client, [input.itemId]);
-  if (trackingRefusal) return { ok: false, message: trackingRefusal.message };
+  if (trackingRefusal && (input.kind !== "out" || !input.trackedIssue)) return { ok:false, message:trackingRefusal.message };
+  if (trackingRefusal && input.trackedIssue) {
+    const { issueTrackedStock, stockSchemaReady } = await import("./inventory-domain/stock-issue");
+    if (!await stockSchemaReady(client)) return {ok:false,message:trackingRefusal.message};
+    const { movementId } = await issueTrackedStock(client, {
+      ...input.trackedIssue,itemId:input.itemId,quantity:String(input.qty),patientId:input.patientId,
+      visitId:input.visitId,reason:input.reason??null,
+    });
+    const row=await client.query<InventoryMovementRow>("SELECT * FROM inventory_movements WHERE id=$1",[movementId]);
+    const total=await client.query<{balance:string}>(`SELECT ${INVENTORY_BALANCE_SELECT} AS balance FROM inventory_movements m WHERE m.item_id=$1`,[input.itemId]);
+    return {ok:true,movement:toMovement(row.rows[0]),balance:Number(total.rows[0].balance)};
+  }
   const { rows: bal } = await client.query<{ balance: string }>(
     `SELECT ${INVENTORY_BALANCE_SELECT} AS balance
        FROM inventory_items i LEFT JOIN inventory_movements m ON m.item_id = i.id

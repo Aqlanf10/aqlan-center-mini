@@ -144,6 +144,7 @@ export const HTTP_PERMISSIONS: Readonly<Record<string, Readonly<Partial<Record<H
   "/api/inventory/[id]/movements": { POST: CLINIC },
   "/api/inventory/[id]/stock": { GET: CLINIC, POST: CLINIC },
   "/api/inventory/patient-cost": { GET: CLINIC },
+  "/api/inventory/settlements": { GET: ADMIN, POST: ADMIN },
   "/api/inventory/supplier-commands": { GET: ADMIN, POST: ADMIN },
   "/api/inventory/procurement": { GET: CLINIC, POST: CLINIC },
   "/api/inventory/value": { GET: ADMIN },
