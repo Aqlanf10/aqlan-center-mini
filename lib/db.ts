@@ -16507,7 +16507,7 @@ export async function isPeriodLocked(date: string): Promise<boolean> {
 
 // ─── النسخة الاحتياطية الكاملة ───────────────────────────────────────────────
 
-import { backupSelectColumns, insertStatement, insertionOrder, sequenceResets } from "./backup";
+import { backupSelectColumns, insertStatement, insertionOrder, legacyPreparedNumberingBackupColumns, sequenceResets } from "./backup";
 
 /**
  * يبني ملف النسخة الاحتياطية سطرًا سطرًا.
@@ -16580,13 +16580,21 @@ export async function* backupSnapshotSqlLines(pool: Queryable): AsyncGenerator<s
        )`,
   );
   if (hiddenNumberingState.length) throw new Error("Patient numbering policy, patients and audit must be fully exportable");
-  const { rows: managedNumbering } = await pool.query(
-    `SELECT 1 WHERE pg_catalog.to_regnamespace('numbering_bridge') IS NOT NULL
+  const { rows: [numberingSchema] } = await pool.query<{
+    managed: boolean;
+    prepared: boolean;
+  }>(
+    `SELECT (pg_catalog.to_regnamespace('numbering_bridge') IS NOT NULL
       OR EXISTS (SELECT FROM pg_catalog.pg_constraint
         WHERE conrelid = pg_catalog.to_regclass('public.patient_numbering_policy')
-          AND conname = 'patient_numbering_managed_first_range')`,
+          AND conname = 'patient_numbering_managed_first_range')) AS managed,
+      EXISTS (SELECT FROM pg_catalog.pg_constraint
+        WHERE conrelid = pg_catalog.to_regclass('public.patient_numbering_policy')
+          AND conname = 'patient_numbering_preflight_pair' AND convalidated) AS prepared`,
   );
-  if (managedNumbering.length && !tables.includes("patient_numbering_policy")) {
+  const managedNumbering = numberingSchema.managed;
+  const legacyPreparation = numberingSchema.prepared && !managedNumbering;
+  if ((managedNumbering || legacyPreparation) && !tables.includes("patient_numbering_policy")) {
     throw new Error("Managed patient numbering policy must be exportable");
   }
 
@@ -16643,7 +16651,7 @@ export async function* backupSnapshotSqlLines(pool: Queryable): AsyncGenerator<s
     // Also protects SQL downloads replayed directly in psql. Take locks before
     // checking emptiness so a concurrent registration cannot interleave.
     yield `${patientNumberRestoreGuard(tables.includes("patient_numbering_policy"))}\n`;
-    if (managedNumbering.length) yield `${managedPatientNumberRestoreGuard}\n`;
+    if (managedNumbering) yield `${managedPatientNumberRestoreGuard}\n`;
   }
 
   // العدّادات تُعاد فقط لجداول لها عمود `id`. الجداول ذات المفتاح الطبيعي —
@@ -16683,7 +16691,10 @@ export async function* backupSnapshotSqlLines(pool: Queryable): AsyncGenerator<s
     const { rows } = await pool.query(`SELECT ${backupSelectColumns(columnRows)} FROM "${table}"${restoreOrder}`);
     yield `\n-- ${table} (${rows.length})\n`;
     for (const row of rows) {
-      if (table === "plan_items" && typeof row.id === "number" && typeof row.visit_id === "number") {
+      if (table === "patient_numbering_policy" && legacyPreparation) {
+        const compatibleColumns = legacyPreparedNumberingBackupColumns(columns, row);
+        yield `${insertStatement(table, compatibleColumns, row, columnType, identityInsert)}\n`;
+      } else if (table === "plan_items" && typeof row.id === "number" && typeof row.visit_id === "number") {
         planVisitLinks.push({itemId:row.id,visitId:row.visit_id});
         yield `${insertStatement(table, columns, {...row,visit_id:null}, columnType, identityInsert)}\n`;
       } else if (table === "patient_families" && typeof row.id === "number" && typeof row.guarantor_patient_id === "number") {
