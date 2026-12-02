@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { sessionCredentialVersion, sessionPermissionVersion, type SessionPayload } from "./auth";
-import { getPool, insertAuditRow, usesSharedLocalDatabaseConnection, type DbClient, type DbPool } from "./db";
+import { CLINIC_TIME_ZONE, getPool, insertAuditRow, usesSharedLocalDatabaseConnection, type DbClient, type DbPool } from "./db";
 import { parseDoctorPermissions } from "./doctor-permissions";
 import { inventoryIntegrationActions } from "./inventory-domain/staff-actions";
 import { inventoryIntegrationEnabled } from "./inventory-domain/rollout-flag";
@@ -12,6 +12,7 @@ import { legacyPermissionRevision } from "./staff-access-legacy-revision";
 import { classifyStaffPermissionEnvelope, isPlainCapabilityRecord } from "./staff-permission-envelope";
 import type { StaffAccessDirectory, StaffAccessEdit, StaffAccessSummary, StaffAccessTarget } from "./staff-access-types";
 import { withTransaction } from "./transactions";
+import { receptionHistoryChanges } from "./staff-reception-access-history";
 
 type Reader = Pick<DbPool, "query">;
 interface StaffRow {
@@ -348,6 +349,32 @@ export async function staffAccessTarget(session: SessionPayload, targetId: numbe
   const target = await rowById(reader, targetId);
   if (!target) refuseStaffAccess("missing-target");
   return targetView(actor, target);
+}
+export function staffReceptionAccessHistory(session: SessionPayload, targetId: number) {
+  return withTransaction(getPool(), async client => {
+    const actor = await editor(client, session, true);
+    if (!actor.isOwner || actor.row.id === targetId) refuseStaffAccess("forbidden");
+    const target = await rowById(client, targetId, " FOR SHARE");
+    if (!target) refuseStaffAccess("missing-target");
+    if (target.role !== "reception" || !target.is_active || !policyOf(target.staff_access)
+      || classifyStaffPermissionEnvelope(target.permissions).kind !== "legacy") refuseStaffAccess("invalid-profile");
+    const { rows } = await client.query<{ id: string; actor: string; created_at: Date; changes: unknown }>(
+      `SELECT id::text, actor, created_at, details->'changes' AS changes
+         FROM audit_log WHERE entity='user' AND entity_id=$1 AND (
+            (action='user.finance-permissions.update' AND jsonb_typeof(details->'changes')='object'
+             AND (details->'changes') ?| ARRAY['canCollectPayments','canPrintOwnReceipts'])
+            OR (action='staff.access.update' AND jsonb_typeof(details->'changes')='array'
+             AND ((details->'changes') @> '[{"key":"finance.payments.collect"}]'
+                  OR (details->'changes') @> '[{"key":"finance.receipts.print-own"}]')))
+         ORDER BY audit_log.id DESC LIMIT 20`, [String(targetId)]);
+    if (!validSession(session, actor.row)) refuseStaffAccess("session-expired");
+    return { staffId: targetId, timeZone: CLINIC_TIME_ZONE, audit: rows.flatMap(row => {
+      const changes = receptionHistoryChanges(row.changes);
+      return Object.keys(changes).length
+        ? [{ id: row.id, actor: row.actor, createdAt: row.created_at.toISOString(), changes }]
+        : [];
+    }) };
+  });
 }
 export function parseStaffAccessEdit(raw: unknown): StaffAccessEdit {
   if (

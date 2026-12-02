@@ -178,3 +178,49 @@ it("applies the verified owner’s collection and own-receipt decisions independ
     await peer.page.context().close();
   }
 }, 120_000);
+
+it("shows the owner the last twenty changes to this reception employee in clinic time, with both audit formats", async () => {
+  const owner = await fixture.signIn(browser, fixture.owner.username);
+  const page = await owner.newPage();
+  const employee = await createReceptionist(page, "history");
+  const peer = await fixture.addStaff("reception", "history-other", "موظف استقبال آخر");
+  const path = `/api/staff-access/${employee.id}?view=audit`;
+  try {
+    await fixture.db.query(`INSERT INTO audit_log (action,entity,entity_id,actor,details,created_at)
+      SELECT 'user.finance-permissions.update','user',$1,'synthetic-historic-' || n::text,
+             '{"changes":{"canCollectPayments":true},"reason":"private-legacy-reason"}'::jsonb,'2026-03-01T02:00:00Z'::timestamptz
+        FROM generate_series(1,21) n`, [String(employee.id)]);
+    await fixture.db.query(`INSERT INTO audit_log (action,entity,entity_id,actor,details) VALUES
+      ('user.finance-permissions.update','user',$2,'synthetic-other-employee','{"changes":{"canCollectPayments":false}}'),
+      ('staff.access.update','user',$1,'synthetic-irrelevant','{"changes":[{"key":"patients.create","after":true}]}'),
+      ('staff.access.update','user',$1,'synthetic-current','{"reason":"private-central-reason","changes":[{"key":"finance.receipts.print-own","after":null},{"key":"patients.create","after":false}]}')`,
+      [String(employee.id), String(peer.id)]);
+    const read = await owner.request.get(path);
+    expect(read.status()).toBe(200);
+    expect(read.headers()["cache-control"]).toContain("no-store");
+    const result = await read.json();
+    expect(result.staffId).toBe(employee.id);
+    expect(result.timeZone).toBeTruthy();
+    expect(result.audit).toHaveLength(20);
+    expect(Object.keys(result.audit[0]).sort()).toEqual(["actor", "changes", "createdAt", "id"]);
+    expect(result.audit[0]).toMatchObject({ actor: "synthetic-current", changes: { canPrintOwnReceipts: null } });
+    expect(result.audit[1]).toMatchObject({ actor: "synthetic-historic-21", changes: { canCollectPayments: true } });
+    expect(JSON.stringify(result)).not.toMatch(/private-(?:central|legacy)-reason|synthetic-(?:other-employee|irrelevant)|patients\.create/);
+    expect((await employee.page.request.get(path)).status()).toBe(403);
+    expect((await owner.request.get(`/api/staff-access/${fixture.owner.id}?view=audit`)).status()).toBe(403);
+    await page.goto("/staff-access?employee=" + employee.id);
+    await page.getByRole("button", { name: "عرض سجل تغييرات الأذونات" }).click();
+    const history = page.getByRole("list", { name: "سجل تغييرات الأذونات" });
+    await history.getByText("synthetic-current", { exact: true }).waitFor();
+    expect(await history.getByText(/استعادة قالب الدور/).count()).toBe(1);
+    const stamp = history.locator("time").nth(1);
+    expect(await stamp.textContent()).toBe(new Date(result.audit[1].createdAt).toLocaleString("ar-YE", { timeZone: result.timeZone }));
+    await page.goto("/staff-access?employee=" + peer.id);
+    expect(await page.getByText("synthetic-current", {exact: true}).count()).toBe(0);
+    await fixture.db.query("UPDATE users SET is_active=false WHERE id=$1", [employee.id]);
+    expect((await owner.request.get(path)).status()).toBe(409);
+  } finally {
+    await employee.page.context().close();
+    await owner.close();
+  }
+});

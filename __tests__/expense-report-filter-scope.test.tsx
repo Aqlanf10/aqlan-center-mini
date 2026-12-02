@@ -103,6 +103,12 @@ function renderPage() {
 }
 const filter = () => walk(renderPage(), FilterBar)[0].props as unknown as ComponentProps<typeof FilterBar>;
 const shownReport = () => walk(renderPage(), ReportView)[0]?.props as unknown as ComponentProps<typeof ReportView> | undefined;
+function shownPrintParams() {
+  const href = shownReport()?.printHref;
+  if (!href) throw new Error("The authorized report must include its print link.");
+  return new URL(href, urlRoot).searchParams;
+}
+
 const formMarkup = () => {
   const props = filter();
   hooks.owner = form;
@@ -164,7 +170,7 @@ it("loads options once per explicit apply, binds them to the result's interval/c
   await answer(ok(JUNE.from, JUNE.to, JUNE_CHOICES, []));
   expect(selects().every(disabledSelect)).toBe(true);
   expect(selects()[0]).not.toContain(JUNE_CHOICES.payees[0].label);
-  expect(new URL(shownReport()!.printHref, urlRoot).searchParams.toString()).toContain("from=2026-06-01");
+  expect(shownPrintParams().toString()).toContain("from=2026-06-01");
   expect(requests).toHaveLength(2);
   filter().onApply();
   expect(Object.fromEntries(latest().params)).toMatchObject({ ...JULY, expenseRecipient: recipient, expenseCategory: category });
@@ -180,7 +186,7 @@ it("loads options once per explicit apply, binds them to the result's interval/c
   // The choices stay active until the operator explicitly changes both.
   filter().onChange({ expenseRecipient: null, expenseCategory: null });
   expect(requests).toHaveLength(3);
-  expect(new URL(shownReport()!.printHref, urlRoot).searchParams.get("expenseRecipient")).toBe(recipient);
+  expect(shownPrintParams().get("expenseRecipient")).toBe(recipient);
   filter().onApply();
   expect(Object.fromEntries(latest().params)).toMatchObject(JULY);
   expect(latest().params.has("expenseRecipient")).toBe(false);
@@ -199,7 +205,7 @@ it("distinguishes failure (retain applied report) from verified emptiness and re
   expect(formMarkup()).not.toContain("لا توجد سندات صرف مسجّلة في هذه الفترة");
   expect(selects().every(disabledSelect)).toBe(true);
   expect(shownReport()?.result.from).toBe(DAY);
-  expect(new URL(shownReport()!.printHref, urlRoot).searchParams.get("expenseRecipient")).toBeNull();
+  expect(shownPrintParams().get("expenseRecipient")).toBeNull();
   filter().onApply();
   expect(latest().params.get("expenseRecipient")).toBe(recipient);
   await answer(ok(JUNE.from, JUNE.to, EMPTY_CHOICES, []));
@@ -229,7 +235,7 @@ it("applies changed selectors to the dates that furnished choices but keeps the 
   });
   await answer(ok(DAY, DAY, TODAY_CHOICES));
   expect(replaceUrl.mock.lastCall?.[2]).toContain("preset=today");
-  const print = new URL(shownReport()!.printHref, urlRoot).searchParams;
+  const print = shownPrintParams();
   expect(print.get("preset")).toBe("custom");
   expect(print.get("from")).toBe(DAY);
   expect(print.get("expenseCategory")).toBe(category);

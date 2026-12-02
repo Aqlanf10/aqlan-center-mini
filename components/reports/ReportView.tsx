@@ -63,7 +63,7 @@ export function ReportView({
   }
 
   return (
-    <div className="report-view-print print-document-on-print space-y-4">
+    <div className={result.report === "expense-payees" ? "space-y-4" : "report-view-print print-document-on-print space-y-4"}>
       <PrintFrame result={result} clinicName={clinicName} />
 
       {/* الترويسة على الشاشة */}

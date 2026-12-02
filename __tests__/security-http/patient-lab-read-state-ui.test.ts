@@ -153,6 +153,7 @@ async function failed(page: Page) {
 }
 async function open(page: Page) {
   await page.goto(`${baseUrl}/patients/${h.seeded.patientAId}?tab=treatment&sub=lab`, { waitUntil: "domcontentloaded" });
+  await section(page).getByText("جارٍ التحميل…", { exact: true }).waitFor({ state: "visible" });
   await waitForRequest(page, 0); await pending(page);
 }
 

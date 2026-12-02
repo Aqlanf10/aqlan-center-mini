@@ -53,14 +53,23 @@ it("offers bounded file and print links to the chosen employee, then rechecks th
     expect(response.status()).toBe(200);
     expect(response.headers()["content-disposition"]).toContain("expense-payees."+extension);
   }
-  expect((await request.get(urls[2].href)).status()).toBe(200);
+  const document = await request.get(urls[2].href, {maxRedirects:0});
+  expect(document.status()).toBe(200);
+  expect(await document.text()).toContain("المصروفات حسب المستفيد والبند");
+  await page.emulateMedia({media:"print"});
+  expect(await csv.isVisible()).toBe(false);
+  expect(await page.getByText("المصروفات حسب المستفيد والبند",{exact:true}).first().isVisible()).toBe(false);
+  await page.emulateMedia({media:"screen"});
   expect(options).toEqual([]);
   for (const path of ["/api/reports?report=options","/api/reports?report=daily-outflow","/api/export"]) {
     expect((await request.get(path)).status()).toBe(403);
   }
   await grant(worker.id,{[file]:false,[print]:false});
   for (const url of urls.slice(0,2)) expect((await request.get(url.href)).status()).toBe(403);
-  expect([403,404]).toContain((await request.get(urls[2].href)).status());
+  const deniedPrint = await request.get(urls[2].href, {maxRedirects:0});
+  expect([307,403,404]).toContain(deniedPrint.status());
+  if (deniedPrint.status() === 307) expect(new URL(deniedPrint.headers().location, fixture.origin).pathname).toBe("/");
+  expect(await deniedPrint.text()).not.toContain("المصروفات حسب المستفيد والبند");
   await page.reload();
   await page.getByText("المصروفات حسب المستفيد والبند",{exact:true}).first().waitFor();
   expect(await page.getByRole("link",{name:"CSV",exact:true}).count()).toBe(0);

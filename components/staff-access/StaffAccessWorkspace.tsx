@@ -300,6 +300,7 @@ export function StaffAccessWorkspace({ initialEmployee }: { initialEmployee: num
               <StaffPermissionEditor
                 key={selected}
                 employee={selected}
+                viewerIsOwner={session?.isOwner === true}
                 onDirty={setDirty}
                 onSaving={setSaving}
               />

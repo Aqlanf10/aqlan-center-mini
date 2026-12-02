@@ -452,7 +452,7 @@ export default function ReportsPage() {
   const showDebtMode = reportId === "debt";
   const showCompare = reportId === "monthly";
 
-  const expenseData = data?.result.report === "expense-payees" ? data : null;
+  const expenseData = expenseView && data?.result.report === "expense-payees" ? data : null;
   const expenseScopeMatches = !!expenseData && sameExpenseScope(filters, expenseData.filters);
   const expenseChoiceScope: ExpenseChoiceScope = {
     status: loading ? "loading"
@@ -469,7 +469,7 @@ export default function ReportsPage() {
   }
 
   return (
-    <main className="mx-auto max-w-6xl p-4 pb-24">
+    <main className={data?.result.report === "expense-payees" ? "mx-auto max-w-6xl p-4 pb-24 print:hidden" : "mx-auto max-w-6xl p-4 pb-24"}>
       <PageHeader
         title="مركز التقارير"
         subtitle="فلاتر موحدة، أرقام قابلة للنقر، وطباعة واحدة لكل التقارير"

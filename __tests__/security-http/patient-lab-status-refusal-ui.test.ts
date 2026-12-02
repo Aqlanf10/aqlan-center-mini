@@ -139,7 +139,7 @@ async function requests(page: Page) {
   ));
 }
 async function waitForRequest(page: Page, index: number) {
-  await expect.poll(async () => (await requests(page)).length, { timeout: 10_000 }).toBe(index + 1);
+  await expect.poll(async () => (await requests(page)).length).toBe(index + 1);
 }
 async function finish(page: Page, index: number, status: number, payload: unknown, malformed = false) {
   await page.evaluate(({ index, status, payload, malformed }) => {
@@ -153,6 +153,7 @@ async function fail(page: Page, index: number) {
 }
 async function open(page: Page) {
   await page.goto(`${baseUrl}/patients/${h.seeded.patientAId}?tab=treatment&sub=lab`, { waitUntil: "domcontentloaded" });
+  await section(page).getByText("جارٍ التحميل…", { exact: true }).waitFor({ state: "visible" });
   await waitForRequest(page, 0);
   expect((await requests(page))[0]).toEqual({ method: "GET", path: "/api/lab",
     query: `?patientId=${h.seeded.patientAId}`, body: null, settled: false });

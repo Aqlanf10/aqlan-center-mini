@@ -1,5 +1,7 @@
 "use client";
 
+import { ReceptionPermissionHistory } from "./ReceptionPermissionHistory";
+
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Icon, type IconName } from "@/components/Icon";
 import { Modal } from "@/components/Modal";
@@ -53,10 +55,12 @@ function validTarget(value: StaffAccessTarget | null, employee: number): value i
 
 export function StaffPermissionEditor({
   employee,
+  viewerIsOwner,
   onDirty,
   onSaving,
 }: {
   employee: number;
+  viewerIsOwner?: boolean;
   onDirty: (value: boolean) => void;
   onSaving: (value: boolean) => void;
 }) {
@@ -327,6 +331,9 @@ export function StaffPermissionEditor({
           </div>
         )}
       </header>
+      {viewerIsOwner && target.role === "reception" && target.isActive && !target.isSelf && (
+        <ReceptionPermissionHistory key={target.revision} employee={target.id} />
+      )}
       {error && (
         <section
           role="alert"
