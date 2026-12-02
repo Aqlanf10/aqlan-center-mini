@@ -60,6 +60,7 @@ const NAV: NavItem[] = [
   { href: "/staff/referrals", label: "متابعة الإحالات", icon: "calendar", grantPage: true },
   { href: "/staff-clinic", label: "عمليات ملف المريض", icon: "user", grantPage: true },
   { href: "/staff/history", label: "السجل السابق للمريض", icon: "user", grantPage: true },
+  { href: "/hr/reports", label: "تقارير الطاقم", icon: "chart", grantPage: true },
   { href: "/staff/shifts", label: "ورديات الصندوق", icon: "wallet", grantPage: true },
   { href: "/staff/finance", label: "عمليات مالية مخوّلة", icon: "wallet", grantPage: true },
   { href: "/reports?report=expense-payees", label: "تقرير المصروفات", icon: "chart", grantPage: true },
@@ -90,7 +91,7 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
     if (item.href === "/inventory" && session?.staffAccessOverrides?.["inventory.references.view"] !== undefined) {
       return session.staffAccessOverrides["inventory.references.view"];
     }
-    if (item.href === "/lab" && hasStaffRouteGrant(session?.staffAccessOverrides, item.href)) return true;
+    if (["/lab", "/appointments", "/messages", "/settings", "/recall"].includes(item.href) && hasStaffRouteGrant(session?.staffAccessOverrides, item.href)) return true;
     if (item.href === "/settings" && session?.mayManageStaffAccess) return true;
     if (restricted && !pageVisibleToRole(session?.role, item.href)) return false;
     if (item.needs === "settings") return roleCan(session?.role, "settings.view");

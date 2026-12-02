@@ -6,6 +6,8 @@ import { bookingRequestStaffActions } from "./staff-booking-requests";
 import { inventoryOperationActions } from "./inventory-domain/staff-actions";
 import { orthoReportActions } from "./staff-access-ortho-reports";
 import { clinicStaffActions } from "./staff-access-clinic";
+import { clinicalFullActions } from "./staff-access-clinical-full";
+import { operationsStaffActions } from "./staff-access-operations";
 import { shiftActions } from "./staff-shift-policy";
 import { financeStaffActions } from "./staff-access-finance";
 import { intakeStaffActions } from "./staff-access-intake";
@@ -16,7 +18,7 @@ import { patientTagStaffActions } from "./staff-access-patient-tags";
 import type { StaffAccessAction } from "./staff-access-types";
 
 export const STAFF_ACCESS_ACTIONS: readonly StaffAccessAction[] = [
-  ...intakeStaffActions, ...patientTagStaffActions, ...clinicStaffActions, ...financeStaffActions, ...shiftActions, ...referralStaffActions, ...opsStaffActions, ...labStaffActions, labPrintAction,
+  ...intakeStaffActions, ...patientTagStaffActions, ...clinicStaffActions, ...financeStaffActions, ...shiftActions, ...clinicalFullActions, ...operationsStaffActions, ...referralStaffActions, ...opsStaffActions, ...labStaffActions, labPrintAction,
   ...orthoReportActions, ...inventoryOperationActions, ...bookingRequestStaffActions, ...taskStaffActions, ...historyStaffActions, prescriptionPrintAction,
   {
     key: "finance.invoices.cancel", module: "المالية والصندوق", label: "إلغاء الفواتير الصادرة بالخطأ",

@@ -1,3 +1,5 @@
+import { clinicalFullRouteActions } from "./staff-access-clinical-full";
+import { operationsRouteActions } from "./staff-access-operations";
 import { shiftAction } from "./staff-shift-policy";
 import { historyRouteActions } from "./staff-history-access-routes";
 import { taskRouteActions } from "./staff-access-tasks";
@@ -75,6 +77,13 @@ const posts: Record<string, readonly string[]> = {
  * Never admit sibling actions or a prefix of an existing workspace. */
 export function staffRouteActions(pathname: string, method: string, query = new URLSearchParams()): readonly string[] {
   const path = pathname.replace(/\/$/, "").replace(/\/\d+(?=\/|$)/g, "/[id]");
+  const verb = method === "HEAD" ? "GET" : method;
+  return [...new Set([
+    ...clinicalFullRouteActions(path, verb), ...operationsRouteActions(path, verb),
+    ...existingRouteActions(path, verb, query),
+  ])];
+}
+function existingRouteActions(path: string, method: string, query: URLSearchParams): readonly string[] {
   const historyActions = historyRouteActions(path, method);
   if (historyActions.length) return historyActions;
   const taskActions = taskRouteActions(path, method);
