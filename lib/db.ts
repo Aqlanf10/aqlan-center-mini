@@ -4436,6 +4436,7 @@ export async function insertAppointmentOnClient(
 export async function deleteAppointment(
   id: number,
   context: { actor: string; actorRole?: string | null; reason?: string | null },
+  authorize?: (client: DbClient, patientId: number) => Promise<void>,
 ): Promise<{ ok: boolean; reason?: "not_found" | "arrived" }> {
   await ensureSchema();
   const client = await getPool().connect();
@@ -4455,6 +4456,7 @@ export async function deleteAppointment(
       return { ok: false, reason: "not_found" };
     }
     const current = rowsA[0];
+    await authorize?.(client, current.patient_id);
     snapshot = { ...current, reason: context.reason ?? null };
     if (current.arrived_at) {
       await client.query("ROLLBACK");
@@ -4467,6 +4469,15 @@ export async function deleteAppointment(
     /* زيارة القادم من الموعد إن وُجدت تفقد إشارتها إليه ثم يُحذف الموعد. */
     await client.query(`UPDATE visits SET appointment_id = NULL WHERE appointment_id = $1`, [id]);
     await client.query(`DELETE FROM appointments WHERE id = $1`, [id]);
+    await insertAuditRow(client, {
+      action: "appointment.delete",
+      entity: "appointment",
+      entityId: id,
+      entityLabel: `#${id}`,
+      details: snapshot,
+      actor: context.actor,
+      actorRole: context.actorRole ?? null,
+    });
     await client.query("COMMIT");
   } catch (error) {
     await client.query("ROLLBACK").catch(() => {});
@@ -4474,15 +4485,7 @@ export async function deleteAppointment(
   } finally {
     client.release();
   }
-  await recordAudit({
-    action: "appointment.delete",
-    entity: "appointment",
-    entityId: id,
-    entityLabel: `#${id}`,
-    details: snapshot,
-    actor: context.actor,
-    actorRole: context.actorRole ?? null,
-  });
+
   return { ok: true };
 }
 
@@ -8112,11 +8115,12 @@ export async function resolvePastBooking(
   id: number,
   outcome: "done" | "no_show",
   who: TransitionActor = { actor: "الاستقبال" },
+  authorize?: (client: DbClient) => Promise<void>,
 ): Promise<boolean> {
   const result = await transitionAppointment(id, outcome, {
     ...who,
     reason: who.reason ?? null,
-  }, { pastBookingOnly: true });
+  }, { pastBookingOnly: true, authorize });
   return result.ok;
 }
 

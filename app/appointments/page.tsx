@@ -109,7 +109,8 @@ export default function AppointmentsPage() {
   const canReschedule = staffActionVisible(session, "appointments.reschedule", usualDesk);
   const canCancelAppointment = staffActionVisible(session, "appointments.cancel", usualDesk);
   const canBook = staffActionVisible(session,"appointments.create",!!session && ["admin","reception","doctor"].includes(session.role));
-  const admin = isAdmin(session?.role);
+  const canDeleteAppointment = usualDesk && canCancelAppointment && staffActionVisible(session, schedulingKeys.delete, isAdmin(session?.role));
+  const canRecordReminder = usualDesk && staffActionVisible(session, schedulingKeys.reminder, true);
   const CHAIRS = useChairCount();
   /* ساعات الدوام من الإعدادات لا من افتراضٍ في دالّة الحساب: مركزٌ مسائيّ كان يرى
      حمله نصف حقيقته لأنّ الحساب يفترض يومًا من ١٢ ساعة لم يُهيِّئه أحد. */
@@ -959,7 +960,7 @@ export default function AppointmentsPage() {
                   <div className="flex flex-wrap items-center gap-1.5">
                     {item.status === "booked" || item.status === "no_show" ? (
                       <>
-                        <AppointmentReminder
+                        {canRecordReminder ? <AppointmentReminder
                           item={item}
                           clinicTimeZone={clinicTimeZone}
                           busy={busy}
@@ -973,7 +974,7 @@ export default function AppointmentsPage() {
                               }),
                             )
                           }
-                        />
+                        /> : null}
                         {item.status === "booked" && <ConfirmationButton item={item} />}
                       </>
                     ) : null}
@@ -1002,7 +1003,7 @@ export default function AppointmentsPage() {
                         >
                           نقل الموعد
                         </button>}
-                        <button
+                        {canCancelAppointment && <button
                           onClick={() =>
                             act(() =>
                               fetch(`/api/appointments/${item.id}`, {
@@ -1017,7 +1018,7 @@ export default function AppointmentsPage() {
                           className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-600 hover:bg-slate-50 disabled:opacity-40"
                         >
                           لم يحضر
-                        </button>
+                        </button>}
                         {canCancelAppointment && <button
                           onClick={() =>
                             act(() =>
@@ -1038,7 +1039,7 @@ export default function AppointmentsPage() {
                     ) : null}
 
                     {/* حذف الموعد نهائيًا — المدير وحده (الملغى والمحجوز غير الواصل). */}
-                    {admin && (item.status === "booked" || item.status === "cancelled" || item.status === "no_show") ? (
+                    {canDeleteAppointment && (item.status === "booked" || item.status === "cancelled" || item.status === "no_show") ? (
                       <button
                         onClick={() => {
                           if (

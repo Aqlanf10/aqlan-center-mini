@@ -5,7 +5,7 @@ import { staffActionAllowed } from "./staff-action-access";
 import { StaffAccessError, refuseStaffAccess } from "./staff-access-error";
 import { usualIntakeRole } from "./staff-intake-authority";
 
-export type AppointmentChange = "appointments.cancel" | "appointments.reschedule";
+export type AppointmentChange = "appointments.cancel" | "appointments.reschedule" | "appointments.reminders.record" | "appointments.past.close" | "appointments.delete";
 export type AppointmentSlotEvidence = { patientNumber: string; fromDate: string; fromTime: string };
 
 export function appointmentChangeGuard(session: SessionPayload, id: number, key: AppointmentChange, source?: AppointmentSlotEvidence) {
@@ -21,7 +21,9 @@ export function appointmentChangeGuard(session: SessionPayload, id: number, key:
             OR EXISTS (SELECT 1 FROM planned_visits pv WHERE pv.appointment_id=a.id)
             OR EXISTS (SELECT 1 FROM visits v WHERE v.appointment_id=a.id)) AS paired
           FROM appointments a JOIN patients p ON p.id=a.patient_id WHERE a.id=$1 FOR SHARE OF p NOWAIT`, [id]);
-    if (!await staffActionAllowed(session, key, usualIntakeRole(session.role), client)) refuseStaffAccess("forbidden");
+    const inherited = key === "appointments.delete" ? session.role === "admin" : usualIntakeRole(session.role);
+    if (!await staffActionAllowed(session, key, inherited, client)
+      || (key === "appointments.delete" && !await staffActionAllowed(session, "appointments.cancel", usualIntakeRole(session.role), client))) refuseStaffAccess("forbidden");
     if (!row || (expectedPatient !== undefined && row.patient_id !== expectedPatient)
       || (source && (row.paired || row.patient_number !== source.patientNumber))
       || !await inStaffPatientScope(session, row.patient_id, client)) {

@@ -100,3 +100,32 @@ it("restricts recall before list limits and records only an in-scope first follo
   await login("reception", { "appointments.create": false });
   expect((await (await recall.GET(request("GET","/"))).json()).canRecord).toBe(false);
 });
+
+it("protects ordinary reminder, no-show, past close and delete including rollback when deletion auditing fails", async () => {
+  const appointments = await import("../../app/api/appointments/[id]/route");
+  const pool = db.getPool();
+  const {rows:[p]} = await pool.query<{id:number}>("INSERT INTO patients (patient_number,full_name) VALUES('SYNCLOSE','Synthetic lifecycle') RETURNING id");
+  const {rows:[a]} = await pool.query<{id:number; day:string}>("INSERT INTO appointments (patient_id,doctor_id,scheduled_date,scheduled_time,status) VALUES($1,$2,CURRENT_DATE-2,'10:15','booked') RETURNING id,scheduled_date::text AS day",[p.id,doctor]);
+  const ctx = { params: Promise.resolve({ id:String(a.id) }) };
+  const patch = (action:string, data:object={}) => appointments.PATCH(request("PATCH","/",{ action, ...data }),ctx);
+  const remove = () => appointments.DELETE(request("DELETE","/",{reason:"synthetic"}),ctx);
+  const snapshot = { patientId:p.id, patientName:"Synthetic lifecycle",patientPhone:null,scheduledDate:a.day,scheduledTime:"10:15",status:"booked" };
+  await login("admin",{[key.reminder]:false,[key.closePast]:false,"appointments.cancel":false,[key.delete]:false});
+  actor = {...actor,staffAccessOverrides:{}};
+  expect((await patch("reminded",{snapshot})).status).toBe(403);
+  expect((await patch("no_show")).status).toBe(403);
+  expect((await patch("close_done")).status).toBe(403);
+  expect((await remove()).status).toBe(403);
+  await login("reception", { [key.delete]:true });
+  expect((await patch("reminded",{snapshot})).status).toBe(200);
+  await pool.query("CREATE FUNCTION refuse_appt_delete_audit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.action='appointment.delete' THEN RAISE EXCEPTION 'synthetic audit failure'; END IF; RETURN NEW; END $$");
+  await pool.query("CREATE TRIGGER refuse_appt_delete_audit BEFORE INSERT ON audit_log FOR EACH ROW EXECUTE FUNCTION refuse_appt_delete_audit()");
+  try {
+    expect((await remove()).status).toBe(500);
+    expect((await db.getAppointment(a.id))?.status).toBe("booked");
+  } finally { await pool.query("DROP TRIGGER refuse_appt_delete_audit ON audit_log"); }
+  expect((await patch("close_no_show")).status).toBe(200);
+  expect((await db.getAppointment(a.id))?.status).toBe("no_show");
+  expect((await remove()).status).toBe(200);
+  expect(await db.getAppointment(a.id)).toBeNull();
+});

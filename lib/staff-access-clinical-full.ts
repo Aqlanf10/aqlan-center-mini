@@ -1,6 +1,9 @@
 import type { StaffAccessAction } from "./staff-access-types";
 
 export const schedulingKeys = {
+  reminder: "appointments.reminders.record",
+  closePast: "appointments.past.close",
+  delete: "appointments.delete",
   blocks: "appointments.schedule.view",
   manageBlocks: "appointments.schedule.manage",
   recalls: "appointments.recall.view",
@@ -14,6 +17,13 @@ const clinic = (role: string) => clinicRoles.some(value => value === role);
 const desk = (role: string) => role === "admin" || role === "reception";
 
 export const clinicalFullActions: readonly StaffAccessAction[] = [
+  { key: schedulingKeys.reminder, label: "تسجيل تذكير الموعد", page: "/appointments", legacy: clinic,
+    scope: "تأكيد تذكير الموعد المعروض ضمن ملف المريض، بعد مطابقة التاريخ والوقت والاسم والهاتف." },
+  { key: schedulingKeys.closePast, label: "إقفال موعد فائت", page: "/recall", legacy: clinic,
+    scope: "إقفال موعد محجوز فات يومه بنتيجة تمّت أو لم يحضر، مع تسجيل السبب والحركة." },
+  { key: schedulingKeys.delete, label: "حذف موعد قبل وصول المريض", page: "/appointments",
+    legacy: (role: string) => role === "admin", dependencies: ["appointments.cancel"],
+    scope: "حذف الموعد الذي لم يتحول إلى زيارة مع تسجيل بيانات حذفه وتحرير إحالة الحجز." },
   { key: schedulingKeys.blocks, label: "عرض حجب جدول الطبيب", page: "/appointments", legacy: clinic,
     scope: "ساعات الحجب لطبيب في نطاق الجدول؛ الطبيب يرى جدوله فقط." },
   { key: schedulingKeys.manageBlocks, label: "حجب وقت الطبيب أو إلغاؤه", page: "/appointments", legacy: (role: string) => role === "admin",
@@ -29,6 +39,10 @@ export const clinicalFullActions: readonly StaffAccessAction[] = [
 ].map(action => ({ ...action, module: "المواعيد والجدولة", allowDelegation: false, eligibleRoles: clinicRoles }));
 
 const routes: Record<string, Record<string, readonly string[]>> = {
+  "/api/appointments/[id]": {
+    PATCH: ["appointments.cancel", "appointments.reschedule", "appointments.arrive", schedulingKeys.closePast, schedulingKeys.reminder],
+    DELETE: [schedulingKeys.delete],
+  },
   "/api/recall": { GET: [schedulingKeys.recalls], POST: [schedulingKeys.contact] },
   "/api/provider-blocks": { GET: [schedulingKeys.blocks], POST: [schedulingKeys.manageBlocks] },
   "/api/provider-blocks/[id]": { DELETE: [schedulingKeys.manageBlocks] },

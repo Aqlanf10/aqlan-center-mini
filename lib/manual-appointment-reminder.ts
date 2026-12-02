@@ -1,4 +1,5 @@
-import { ensureSchema, getPool } from "./db";
+import { ensureSchema, getPool, type DbClient } from "./db";
+import { withTransaction } from "./transactions";
 
 /** The displayed message/contact context, not a claim about delivery. */
 export type ManualAppointmentReminderSnapshot = Readonly<{
@@ -47,10 +48,19 @@ export async function recordManualAppointmentReminder(
   appointmentId: number,
   authorizedPatientId: number | null,
   snapshot: ManualAppointmentReminderSnapshot,
+  authorize?: (client: DbClient) => Promise<void>,
 ): Promise<boolean> {
   if (authorizedPatientId === null || snapshot.patientId !== authorizedPatientId) return false;
   await ensureSchema();
-  const { rowCount } = await getPool().query(
+  if (authorize) return withTransaction(getPool(), async client => {
+    await authorize(client);
+    return markDisplayedReminder(client, appointmentId, authorizedPatientId, snapshot);
+  });
+  return markDisplayedReminder(getPool(), appointmentId, authorizedPatientId, snapshot);
+}
+async function markDisplayedReminder(client: Pick<DbClient, "query">, appointmentId: number, authorizedPatientId: number,
+  snapshot: ManualAppointmentReminderSnapshot) {
+  const { rowCount } = await client.query(
     `WITH displayed_patient AS MATERIALIZED (
        SELECT id FROM patients
        WHERE id = $2 AND full_name = $6 AND phone IS NOT DISTINCT FROM $7::text

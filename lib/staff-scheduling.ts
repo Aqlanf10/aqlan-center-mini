@@ -8,7 +8,7 @@ import { withTransaction } from "./transactions";
 import { DEFAULT_DOCTOR_PERMISSIONS } from "./doctor-permissions";
 
 export function schedulingAllowed(session: SessionPayload, key: string): boolean {
-  if (key === "appointments.create") return staffActionVisible(session, key, ["admin", "doctor", "reception"].includes(session.role));
+  if (key === "appointments.create" || key === "appointments.cancel") return staffActionVisible(session, key, ["admin", "doctor", "reception"].includes(session.role));
   const action = clinicalFullActions.find(entry => entry.key === key);
   if (!action || !action.eligibleRoles?.includes(session.role)) return false;
   return staffActionVisible(session, key, action.legacy(session.role, DEFAULT_DOCTOR_PERMISSIONS))

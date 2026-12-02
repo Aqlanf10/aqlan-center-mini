@@ -14,7 +14,8 @@ import { findWaitingCandidatesForSlot } from "@/lib/waiting-list-match";
 import { authorizeAppointment } from "@/lib/operational-access";
 import { rescheduleAppointment } from "@/lib/book-appointment";
 import { findUserByUsername } from "@/lib/db";
-import { isAdmin } from "@/lib/roles";
+import { schedulingKeys } from "@/lib/staff-access-clinical-full";
+import { schedulingAllowed } from "@/lib/staff-scheduling";
 import { requireSession } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
@@ -101,10 +102,11 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
       return NextResponse.json({ ok: true });
     }
     if (action === "reminded") {
+      if (!schedulingAllowed(session, schedulingKeys.reminder)) return clinicDenied();
       // إفادة صريحة من الموظف بأنه ذكّر المريض؛ فتح مسودة واتساب لا يستدعي هذا الإجراء.
       const snapshot = readManualReminderSnapshot((body as Record<string, unknown>).snapshot);
       if (!snapshot) return NextResponse.json({ message: "بيانات التذكير المعروض غير صالحة. حدّث القائمة قبل التأكيد." }, { status: 400 });
-      const ok = await recordManualAppointmentReminder(id, allowed.patientId, snapshot);
+      const ok = await recordManualAppointmentReminder(id, allowed.patientId, snapshot, appointmentChangeGuard(session, id, schedulingKeys.reminder));
       if (!ok) return NextResponse.json({ message: STALE_MANUAL_REMINDER_MESSAGE }, { status: 409 });
       return NextResponse.json({ ok: true });
     }
@@ -116,7 +118,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
       const closed = await closeBookedAppointment(
         id, action === "cancel" ? "cancelled" : "no_show",
         { actor: session.username, actorRole: session.role, reason: bodyReason },
-        action === "cancel" ? appointmentChangeGuard(session, id, "appointments.cancel") : undefined,
+        appointmentChangeGuard(session, id, "appointments.cancel"),
       );
       if (!closed) {
         return NextResponse.json(
@@ -168,9 +170,11 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
 
     if (action === "close_done" || action === "close_no_show") {
       // إغلاق موعدٍ مضى من قائمة المعلّقة: «تمّت» أو «لم يحضر».
+      if (!schedulingAllowed(session, schedulingKeys.closePast)) return clinicDenied();
       const resolved = await resolvePastBooking(
         id, action === "close_done" ? "done" : "no_show",
         { actor: session.username, actorRole: session.role, reason: bodyReason },
+        appointmentChangeGuard(session, id, schedulingKeys.closePast),
       );
       if (!resolved) {
         return NextResponse.json(
@@ -198,7 +202,7 @@ export async function DELETE(request: Request, context: { params: Promise<{ id: 
   if (!session) {
     return NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
   }
-  if (!isAdmin(session.role)) {
+  if (!schedulingAllowed(session, schedulingKeys.delete)) {
     return NextResponse.json({ message: "حذف المواعيد للمدير وحده." }, { status: 403 });
   }
   const { id: rawId } = await context.params;
@@ -220,7 +224,7 @@ export async function DELETE(request: Request, context: { params: Promise<{ id: 
   } catch (error) { const bounded = bodyErrorResponse(error); if (bounded) return bounded; /* لا سبب — ليس شرطًا */ }
 
   try {
-    const result = await deleteAppointment(id, { actor: session.username, actorRole: session.role, reason });
+    const result = await deleteAppointment(id, { actor: session.username, actorRole: session.role, reason }, appointmentChangeGuard(session, id, schedulingKeys.delete));
     if (!result.ok) {
       if (result.reason === "arrived") {
         return NextResponse.json(
@@ -231,7 +235,8 @@ export async function DELETE(request: Request, context: { params: Promise<{ id: 
       return NextResponse.json({ message: "الموعد غير موجود." }, { status: 404 });
     }
     return NextResponse.json({ message: "حُذف الموعد وسُجِّل في التدقيق." });
-  } catch {
+  } catch (error) {
+    if (error instanceof StaffAccessError) return NextResponse.json({ message: error.message }, { status: error.status });
     return NextResponse.json({ message: "تعذّر حذف الموعد. أعد المحاولة." }, { status: 500 });
   }
 }

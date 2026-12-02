@@ -26,6 +26,7 @@ import { CLINIC_ZONE_FALLBACK } from "@/lib/clinicZone";
 
 interface RecallFeed {
   canRecord?: boolean;
+  canClosePast?: boolean;
   /** مواعيد مضت وما زالت محجوزة — أوّل المسار قبل الغياب والانقطاع. */
   openPast: OpenPastAppointment[];
   missed: RecallRow[];
@@ -322,7 +323,7 @@ export default function RecallPage() {
                       <button
                         type="button"
                         onClick={() => { void closeOpenPast(row.id, "close_done"); }}
-                        disabled={busy}
+                        disabled={busy || !feed.canClosePast}
                         className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 disabled:opacity-40"
                       >
                         تمّت
@@ -330,7 +331,7 @@ export default function RecallPage() {
                       <button
                         type="button"
                         onClick={() => { void closeOpenPast(row.id, "close_no_show"); }}
-                        disabled={busy}
+                        disabled={busy || !feed.canClosePast}
                         className="rounded-xl bg-amber-600 px-3 py-1.5 text-xs font-extrabold text-white disabled:opacity-40"
                         title="يُدرَج في قائمة المتغيّبين أسفله ليُتصل به"
                       >

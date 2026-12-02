@@ -14,7 +14,7 @@ export function readStaffRecall(session: SessionPayload, weeks: number) {
     const openPast = await listOpenPastAppointmentsWith(client, doctor);
     const missed = await listMissedAppointmentsWith(client, doctor);
     const lapsed = await listLapsedPatientsWith(client, weeks, doctor);
-    return { openPast, missed, lapsed, weeks, canRecord: schedulingAllowed(current, key.contact) };
+    return { openPast, missed, lapsed, weeks, canRecord: schedulingAllowed(current, key.contact), canClosePast: schedulingAllowed(current, key.closePast) };
   });
 }
 
