@@ -94,6 +94,19 @@ export async function controlStock(
   const lot = (await lots(client, [input.lotId]))[0];
   invariant(lot?.item_id === itemId, "lot_mismatch", "الدفعة لا تخص هذه المادة.");
   const current = await balances(client);
+  if (allowed !== null) {
+    invariant(
+      current.some((row) => row.lot_id === lot.id && row.location_id === place.id),
+      "branch_scope_forbidden",
+      "لا يوجد دليل للدفعة في مخزن الفرع المحدد.",
+    );
+    if (input.command === "recall")
+      invariant(
+        await inventoryAllowed(client, actor, "inventory.stock.aggregate", session.role === "admin"),
+        "branch_scope_forbidden",
+        "الاستدعاء الشامل لمواقع دفعة مشتركة يحتاج صلاحية تجميع الفروع.",
+      );
+  }
   const capacity = locationCapacity(lot, place.id, current);
   const precision = basePrecision(lot);
   await verifyLedgerReconciliation(client, [itemId]);

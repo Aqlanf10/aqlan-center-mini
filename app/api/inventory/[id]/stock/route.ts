@@ -79,6 +79,7 @@ async function handle(request: Request, context: Context) {
             "actor_forbidden",
             "location_forbidden",
             "branch_scope_forbidden",
+            "clinical_context_forbidden",
           ].includes(error.code)
             ? 403
             : error.code === "inventory_integration_disabled"

@@ -618,6 +618,12 @@ export function stockMovementScenarios(
       (await f.db.query("SELECT count(*)::int AS count FROM inventory_movements WHERE item_id=$1", [stock]))
         .rows[0].count,
     ).toBe(1);
+    const forgedCount = await control(owner, stock, source, {
+      command: "count.open",
+      id: randomUUID(),
+      locationId: "north-store",
+    });
+    expect(forgedCount.status()).toBe(403);
     const hidden = await issue(operator, stock, 1, { locationId: store });
     expect(hidden.status()).toBe(409);
     const local = await issue(operator, stock, 1, { locationId: "north-store" });
