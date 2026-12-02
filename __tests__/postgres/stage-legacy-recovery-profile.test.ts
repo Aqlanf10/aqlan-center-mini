@@ -1,11 +1,12 @@
 import { expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { openBackupTimestampFixture } from './_backup-timestamp-fixture';
-import { stagedRestore } from '../../lib/restore/staging';
 import { loadStageRecoveryMigrations } from '../../lib/restore/stage-recovery-profile';
 import { defaultMigrationsDir } from '../../lib/migration-files';
 import { migrate } from '../../lib/migrations';
@@ -13,7 +14,7 @@ import { fullBackupBlocks } from '../../lib/fullBackup';
 
 vi.mock('next/headers', () => ({headers:async()=>new Headers(),cookies:async()=>({get:()=>undefined})}));
 
-it('runs canonical staged restore on a fresh target with the pinned historical schema and a real archive attachment',async()=>{
+it('runs the restore-full CLI on a fresh target with the pinned historical schema and a real archive attachment',async()=>{
   const directory=await mkdtemp(join(tmpdir(),'stage-legacy-recovery-'));
   // The dedicated hosted fixture listens on the runner's own loopback.
   // A published Docker bridge port can look local to the client while the DB
@@ -45,11 +46,16 @@ it('runs canonical staged restore on a fresh target with the pinned historical s
     } finally {src.release();}
     const url=new URL(fixture.archiveTarget.options.connectionString!); url.search='';
     const stagingDir=join(directory,'documents');
-    const result=await stagedRestore({archivePath,targetUrl:url.toString(),stagingDir,stageLegacyProfile:true});
-    expect(result.errors).toEqual([]);
-    expect(result).toMatchObject({ok:true,readyForCutover:false,documentsRestored:1,documentsVerified:1});
-    expect(result.migrationsApplied).toHaveLength(101);
-    expect(result.skippedMigrationRecordLines).toBe(101);
+    const { stdout } = await promisify(execFile)(
+      process.execPath, ['--import', 'tsx', 'scripts/restore-full.ts', archivePath, '--stage-legacy-profile'],
+      { env: { PATH: process.env.PATH, HOME: process.env.HOME, NODE_ENV: 'test',
+        DATABASE_ENVIRONMENT: 'staging', DATABASE_URL: url.toString(), DOCUMENTS_DIR: stagingDir } },
+    );
+    expect(stdout).toContain('مستندات: 1 مستعادًا و1 متحققًا منه بعد الكتابة');
+    expect(stdout).toContain('واستُبعدت 101 سطر تسجيل هجرات');
+    expect(stdout).toContain('فحص حرج=سليم');
+    const { rows: [migrations] } = await fixture.archiveTarget.query('SELECT count(*)::int AS count FROM schema_migrations');
+    expect(migrations.count).toBe(101);
     expect(await readFile(join(stagingDir,storageKey))).toEqual(bytes);
     expect((await fixture.archiveTarget.query('SELECT patient_number FROM patients WHERE id=840')).rows).toEqual([{patient_number:'P-07004'}]);
     expect((await fixture.archiveTarget.query('SELECT patient_number FROM retired_patient_numbers WHERE patient_id=840')).rows).toEqual([{patient_number:'P-07429'}]);
