@@ -537,7 +537,7 @@ describe("built daily report design evidence", () => {
       expect(await f.page.getByRole("button", { name: "أعد المحاولة", exact: true }).count()).toBe(1);
       expect(await f.page.locator('[aria-label="الحضور"]').count()).toBe(0);
       expect(await f.page.locator('[data-testid="print-report"]').count()).toBe(0);
-      expect(await f.page.locator('a[href*="wa.me"]').count()).toBe(0);
+      expect(await f.page.locator('[data-testid="share-report"]').count()).toBe(0);
       await f.page.screenshot({ fullPage: true, path: `${ARTIFACTS}/daily-report-error-390.png` });
 
       // Valid empty day: a valid report that says so — no alert, print and share intact.
@@ -575,7 +575,7 @@ describe("built daily report design evidence", () => {
         expect(alert.id).toBe("__next-route-announcer__");
       }
       expect(await f.page.locator('[data-testid="print-report"]').count()).toBe(1);
-      expect(await f.page.locator('a[href*="wa.me"]').count()).toBe(1);
+      expect(await f.page.locator('[data-testid="share-report"]').count()).toBe(1);
 
       // Cleared date: a truthful notice, no request, nothing stale.
       await f.page.getByTestId("daily-report").locator('input[type="date"]').fill("");

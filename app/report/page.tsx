@@ -1,6 +1,9 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
+import { useSession } from "@/components/SessionProvider";
+import { recapRights } from "@/lib/staff-unified-report-policy";
 import { useClinicName } from "@/components/SettingsProvider";
 import { Icon } from "@/components/Icon";
 import { PrintMetadata } from "@/components/PrintDocument";
@@ -88,12 +91,12 @@ function ReportStat({ label, value, unit, tone = "calm" }: {
 /** زر الطباعة المحلي للشاشة — زرٌّ بحدٍّ وأيقونة وتسمية وحالة تركيز واضحة،
  *  ويختفي من الورقة. يُرسم فقط حين يوجد تقريرٌ صحيحٌ للتاريخ المختار، فلا
  *  زرَّ طباعة أثناء التحميل أو الخطأ أو عدم تطابق التاريخ. */
-function ReportPrintButton() {
+function ReportPrintButton({onPrint}:{onPrint:()=>void}) {
   return (
     <button
       type="button"
       data-testid="print-report"
-      onClick={() => window.print()}
+      onClick={onPrint}
       className="inline-flex items-center gap-1.5 rounded-xl border border-navy-200 bg-white px-3 py-2 text-xs font-extrabold text-navy-800 shadow-xs transition-colors hover:bg-navy-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-navy-700 focus-visible:ring-offset-2 print:hidden"
     >
       <Icon name="print" className="h-4 w-4" />
@@ -103,6 +106,13 @@ function ReportPrintButton() {
 }
 
 export default function ReportPage() {
+  const session = useSession();
+  const rights = recapRights(session);
+  const principal = JSON.stringify([session?.username,session?.role,rights.view,rights.print,rights.share]);
+  return <DailyReportBody key={principal} rights={rights} />;
+}
+
+function DailyReportBody({rights}:{rights:ReturnType<typeof recapRights>}) {
   const clinicName = useClinicName();
   const today = useMemo(() => clinicDateString(new Date(), CLINIC_ZONE_FALLBACK), []);
   const [date, setDate] = useState(today);
@@ -114,12 +124,18 @@ export default function ReportPage() {
   const [failure, setFailure] = useState<{ requestedDate: string; message: string } | null>(null);
   const [retry, setRetry] = useState(0);
 
+  const active = useRef("");
+  const printKey = date+"|"+retry;
+  useLayoutEffect(() => {
+    active.current = printKey;
+    return () => { active.current = ""; };
+  },[printKey]);
   const dateSelectable = isSelectableDate(date);
 
   useEffect(() => {
     /* حقلٌ مُمسوح أو قيمةٌ فاسدة: لا طلبَ يُرسَل، ولا تقريرَ قديمَ يبقى، ولا
      * «جارٍ التحميل» بلا طلبٍ فعلّي. الاستعادة بزر «اليوم» أو بإدخال تاريخٍ صحيح. */
-    if (!isSelectableDate(date)) {
+    if (!rights.view || !isSelectableDate(date)) {
       setLoadedFeed(null);
       setFailure(null);
       setLoading(false);
@@ -157,17 +173,17 @@ export default function ReportPage() {
     }
     void load();
     return () => { active = false; controller.abort(); };
-  }, [date, retry]);
+  }, [date, retry,rights.view]);
 
   /* القيم المعروضة (والطباعة والمشاركة) مقيدة بالطلب الذي أنتجها، لا بتاريخ
    * الاستجابة المُطبَّع. ردٌّ متأخرٌ لا يظهر، ورسمةٌ بعد تغيير التاريخ وقبل
    * بدء التأثير لا تجد تقريرًا قديمًا متخفيًا تحت التاريخ الجديد. */
-  const feed = loadedFeed?.requestedDate === date ? loadedFeed.feed : null;
+  const feed = rights.view && loadedFeed?.requestedDate === date ? loadedFeed.feed : null;
   const error = failure?.requestedDate === date ? failure.message : null;
   const waiting = loading || (loadedFeed !== null && feed === null);
 
   const shareLink = useMemo(() => {
-    if (!feed) return null;
+    if (!feed || !rights.share) return null;
     const text = reportText({
       clinicName,
       dateText: friendlyDateNamed(feed.date),
@@ -175,8 +191,8 @@ export default function ReportPage() {
       tomorrowPercent: feed.tomorrow.percent,
       lateLabOrders: feed.lab.late,
     });
-    return `https://wa.me/?text=${encodeURIComponent(text)}`;
-  }, [feed, clinicName]);
+    return { href:`/api/report?output=share&date=${feed.date}`,title:text };
+  }, [feed, clinicName, rights.share]);
 
   return (
     <main data-testid="daily-report" className={`${styles.report} print-document-on-print mx-auto max-w-4xl p-4 pb-24`}>
@@ -189,7 +205,18 @@ export default function ReportPage() {
           {/* لا طباعة إلا لتقريرٍ صحيحٍ للتاريخ المختار — والطباعة من المتصفح
               نفسها لا تجد في الصفحة تقريرًا قديمًا لأن جسم التقرير غير موجود،
               ولا زرًّا تفاعليًّا على الورقة. */}
-          {feed ? <ReportPrintButton /> : null}
+          {feed && rights.print ? <ReportPrintButton onPrint={async () => {
+            const reply = await fetch(`/api/report?output=print&date=${date}`, {cache:"no-store"}).catch(()=>null);
+            const latest: ReportFeed | null = reply?.ok ? await reply.json().catch(()=>null) : null;
+            if (active.current !== printKey) return;
+            if (!latest || latest.date !== date) {
+              setLoadedFeed(null);
+              setFailure({requestedDate:date,message:"تعذّر التحقق من صلاحية طباعة التقرير."});
+              return;
+            }
+            flushSync(()=>setLoadedFeed({requestedDate:date,feed:latest}));
+            window.print();
+          }} /> : null}
         </PageHeader>
       </div>
 
@@ -567,7 +594,9 @@ export default function ReportPage() {
           {/* زر مشاركة التقرير — لا يُجهَّز الرابط إلا لتقريرٍ صحيحٍ للتاريخ المختار. */}
           {shareLink ? (
             <a
-              href={shareLink}
+              data-testid="share-report"
+              href={shareLink.href}
+              title={shareLink.title}
               target="_blank"
               rel="noopener"
               className="flex items-center justify-center gap-2 rounded-2xl bg-[#25D366] py-3 text-center text-xs font-black text-white shadow-2xs transition-opacity hover:opacity-90 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700 focus-visible:ring-offset-2 print:hidden"

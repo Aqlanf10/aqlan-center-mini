@@ -97,7 +97,7 @@ async function fixture(width = 1280) {
           date: dateInput?.value ?? null,
           hasReport: Boolean(report?.querySelector('[aria-label="الحضور"]')),
           hasPrintAction: Boolean(report?.querySelector('[data-testid="print-report"]')),
-          hasShare: Boolean(report?.querySelector('a[href*="wa.me"]')),
+          hasShare: Boolean(report?.querySelector('[data-testid="share-report"]')),
         },
         respond: (status) => respond({ ok: status >= 200 && status < 300, status,
           json: () => { record.bodyStarted = true; return payload; },
@@ -142,7 +142,7 @@ async function requestDate(page: Page, index: number) {
 async function noReport(page: Page) {
   await expect.poll(() => page.locator('[aria-label="الحضور"]').count()).toBe(0);
   await expect.poll(() => page.locator('[data-testid="print-report"]').count()).toBe(0);
-  await expect.poll(() => page.locator('a[href*="wa.me"]').count()).toBe(0);
+  await expect.poll(() => page.locator('[data-testid="share-report"]').count()).toBe(0);
 }
 async function assertReportBounds(page: Page, width: number) {
   const bounds = await page.getByTestId("daily-report").evaluate((report) => {
@@ -155,8 +155,7 @@ async function assertReportBounds(page: Page, width: number) {
   expect(bounds.scrollWidth).toBeLessThanOrEqual(bounds.clientWidth + 1);
 }
 async function shareParams(page: Page) {
-  const href = await page.locator('a[href*="wa.me"]').getAttribute("href");
-  return decodeURIComponent(new URL(href!, baseUrl).searchParams.get("text")!);
+  return page.getByTestId("share-report").getAttribute("title");
 }
 
 describe("built daily report page date identity and stale-response containment", () => {
@@ -192,7 +191,7 @@ describe("built daily report page date identity and stale-response containment",
       expect(headerText).toContain("تقرير الأداء اليومي");
       expect(await f.page.getByText(`تقرير يوم: ${friendlyDateNamed(today)}`, { exact: false }).isHidden()).toBe(true);
       expect(await f.page.locator('input[type="date"]').isHidden()).toBe(true);
-      expect(await f.page.locator('a[href*="wa.me"]').isHidden()).toBe(true);
+      expect(await f.page.locator('[data-testid="share-report"]').isHidden()).toBe(true);
       expect(await f.page.getByTestId("daily-report").locator('[data-testid="print-report"]').isHidden()).toBe(true);
       expect(await f.page.getByRole("link", { name: "فتح شاشة المختبر" }).isHidden()).toBe(true);
       await assertReportBounds(f.page, width);

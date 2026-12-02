@@ -48,6 +48,10 @@ export function messageRights(session: Subject) {
 }
 
 export function operationsRouteActions(path: string, method: string, query = new URLSearchParams()): readonly string[] {
+  if (method === "GET" && (path === "/report" || path === "/api/report")) {
+    const output = query.get("output");
+    return [output === "share" ? "reports.day.share" : output === "print" ? "reports.day.print" : "reports.day.view"];
+  }
   if (method === "GET" && query.get("report") === "chair-utilization") {
     if (path === "/print/report") return ["reports.unified.print"];
     if (path === "/api/reports") return [query.has("format") ? "reports.unified.export" : "reports.unified.view"];

@@ -21,6 +21,7 @@ vi.mock("react", async (importOriginal) => {
     }];
   }, useEffect: (effect: () => void | (() => void)) => { harness.effects.push(effect); } };
 });
+vi.mock("../components/SessionProvider",()=>({useSession:()=>({username:"synthetic",role:"admin"})}));
 vi.mock("../components/PageHeader", () => ({
   PageHeader: ({ children }: { children: ReactNode }) => createElement("header", null, children),
   StatCard: ({ label, value }: { label: string; value: string | number }) =>
@@ -82,11 +83,11 @@ async function settle() { for (let i = 0; i < 8; i += 1) await Promise.resolve()
 function noReport(html: string) {
   expect(html).not.toContain("تقرير يوم:");
   expect(html).not.toContain('data-testid="print-report"');
-  expect(html).not.toContain("wa.me");
+  expect(html).not.toContain('data-testid="share-report"');
 }
 function shareText(html: string): string | null {
-  const match = html.match(/href="https:\/\/wa\.me\/\?text=([^"]*)"/);
-  return match ? decodeURIComponent(match[1]) : null;
+  const match = html.match(/data-testid="share-report"[^>]*title="([^"]*)"/);
+  return match ? match[1].replaceAll("&amp;","&") : null;
 }
 const fetchedDate = (call: number) => {
   const url = vi.mocked(fetch).mock.calls[call][0] as string;
@@ -582,7 +583,7 @@ describe("daily report date clarity and state design", () => {
     const next = addDays(today(), 1);
     // Next-day load names its own date explicitly — no ambiguous «الغد».
     expect(html).toContain(`حجوزات اليوم التالي — ${friendlyDateNamed(next)}`);
-    expect(html).not.toContain("حِمل الغد");
+    expect(html.replace(/title="[^"]*"/g,"")).not.toContain("حِمل الغد");
     // Lab figures declare their current-state semantics, not a day balance.
     expect(html).toContain("أعمال المختبر — الحالة الآن");
     expect(html).toContain("ليست رصيد يوم التقرير");
