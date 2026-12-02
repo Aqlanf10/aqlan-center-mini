@@ -42,8 +42,11 @@ async function doctorBlocked(patientId: number, skipAllGrant = false): Promise<s
   }
   if (session.role === "doctor") {
     const user = await findUserByUsername(session.username).catch(() => null);
-    if (!skipAllGrant && user?.permissions?.canViewAllPatients) return null;
-    const doctorPartyId = user?.partyId ?? (typeof session.partyId === "number" ? session.partyId : null);
+    // A second lookup must fail closed; never fall back to a stale signed party
+    // association if the current account is missing, inactive or no longer linked.
+    if (!user || !user.isActive) return "انتهت الجلسة. سجّل الدخول من جديد.";
+    if (!skipAllGrant && user.permissions?.canViewAllPatients) return null;
+    const doctorPartyId = user.partyId;
     if (!doctorPartyId) {
       return "حساب الطبيب غير مرتبط بجهة سريرية معتمدة. تواصل مع إدارة المركز.";
     }
