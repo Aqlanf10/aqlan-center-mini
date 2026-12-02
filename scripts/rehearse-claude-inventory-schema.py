@@ -141,6 +141,9 @@ def main():
             def build_props(db):
                 for sql in ddl:
                     query(db, "BEGIN;\n" + sql + "\nCOMMIT;")
+            def reconcile_archive_triggers(db):
+                sql = (ROOT / "schema/inventory-archive-trigger-path.sql").read_text()
+                query(db, "BEGIN;\n" + sql + "\nCOMMIT;")
             def snapshot(db, tables):
                 return {table: digest(query(db,f"SELECT to_jsonb(t) FROM {table} t ORDER BY to_jsonb(t)::text COLLATE \"C\"").encode())
                         for table in tables}
@@ -283,25 +286,29 @@ def main():
             for db in [restored,rollback]:
                 pg("pg_restore","--exit-on-error","-d",db,"/tmp/stage.dump")
             build_props(restored)
-            # The target owns its registered schema. Replay only named business fixtures in FK order.
-            # Number claims must be reconstructed identically by the database triggers.
+            # Preserve the exact native dump (including its empty search_path) for each history table.
+            # Derived official-number claims are deliberately rebuilt by their original triggers.
+            # First prove the historical failure, then install the separate forward reconciliation.
+            raw_tables = {table: pg("pg_dump", "--no-owner", "--no-privileges", "--data-only",
+                                    "--column-inserts", "-t", "public." + table, stage) for table in ORDERED_HISTORY}
+            reconciled = False
             for table in ORDERED_HISTORY:
+                raw = raw_tables[table]
+                restore_args = ["psql", "-X", "-q", "--single-transaction", "-v", "ON_ERROR_STOP=1", "-d", restored]
                 if table == "supplier_invoices":
-                    # Native data-only INSERT dumps set an empty search_path. This source trigger resolves
-                    # sibling tables by name, so we also prove that unsupported replay refuses atomically.
-                    raw = pg("pg_dump","--no-owner","--no-privileges","--data-only","--column-inserts","-t",table,stage)
                     try:
-                        pg("psql","-X","-q","--single-transaction","-v","ON_ERROR_STOP=1","-d",restored,data=raw)
+                        pg(*restore_args, data=raw)
                     except RuntimeError as error:
                         if 'relation "supplier_invoice_number_claims" does not exist' not in str(error):
                             raise
                     else:
-                        raise RuntimeError("raw empty-search-path INSERT replay unexpectedly succeeded")
-                    equal(query(restored,"SELECT count(*) FROM supplier_invoices"),"0","refused raw replay")
-                data = pg("psql","-X","-qAt","-v","ON_ERROR_STOP=1","-d",stage,
-                          "-c",f"COPY public.{table} TO STDOUT")
-                pg("psql","-X","-q","-v","ON_ERROR_STOP=1","-d",restored,
-                   "-c","SET search_path=pg_catalog,public","-c",f"COPY public.{table} FROM STDIN",data=data)
+                        raise RuntimeError("Unreconciled historical trigger unexpectedly accepted the dump")
+                    equal(query(restored, "SELECT count(*) FROM supplier_invoices"), "0", "atomic historical refusal")
+                    reconcile_archive_triggers(restored)
+                    reconcile_archive_triggers(restored)
+                    reconciled = True
+                pg(*restore_args, data=raw)
+            equal(reconciled, True, "native replay passed after the reconciliation")
             equal(snapshot(restored,ORDERED_HISTORY+["supplier_invoice_number_claims"]),business,"restored rows and derived registry")
             equal(query(restored,CHECK_CLAIMS),"0","two-way exact restored number claims")
             for db in [restored,rollback]:
@@ -312,7 +319,7 @@ def main():
             for table in expected:
                 equal(query(rollback,f"SELECT to_regclass('{table}') IS NULL"),"t","rollback schema")
             elapsed("Two restores, ordered replay and old runtime verification",began)
-            print("PASS: direct proposal dependencies, rollback-only frozen check, replay, restart, return to Stage.")
+            print("PASS: direct proposal dependencies, rollback-only frozen identity, raw pg_dump replay after additive trigger reconciliation, restart and return to Stage.")
         finally:
             run(["docker","rm","-f",name])
 
