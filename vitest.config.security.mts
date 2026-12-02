@@ -16,6 +16,7 @@ const inventoryJourneys = [
   "__tests__/security-http/inventory-procurement-http-ui.test.ts",
   "__tests__/security-http/inventory-custody-governance.test.ts",
   "__tests__/security-http/inventory-receipt-governance.test.ts",
+  "__tests__/security-http/inventory-stock-movement.test.ts",
 ];
 
 export default defineConfig({
