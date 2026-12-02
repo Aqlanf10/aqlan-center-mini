@@ -5,6 +5,8 @@ import { CURRENCIES, CURRENCY_LABEL, formatMoney, isCurrency, type Currency } fr
 import { EXPENSE_CATEGORY_LABEL, type ExpenseCategory } from "@/lib/expenses";
 import { partyStatementNetMinor, readPartyStatementTotals, type PartyCurrencyTotals } from "@/lib/party-statement";
 import { friendlyDateLong } from "@/lib/reminders";
+import {financeAccessFor} from "@/lib/finance-permissions";
+import {staffActionVisible} from "@/lib/staff-access-types";
 import { useSession } from "@/components/SessionProvider";
 import { canHandleMoney } from "@/lib/roles";
 import PayBillForm from "@/components/finance/PayBillForm";
@@ -48,12 +50,23 @@ export default function PartyStatementPage({ params }: { params: Promise<{ id: s
   const [form, setForm] = useState({ description: "", amount: "", currency: "YER" as Currency, dueDate: "" });
   const [paying, setPaying] = useState<number | null>(null);
   const session = useSession();
-  const canMutate = canHandleMoney(session?.role);
+  const canMutate=canHandleMoney(session?.role);
+  const canRecord=staffActionVisible(session,"finance.payables.record",session?.role==="admin");
+  const defaultRead = session?.role === "admin" || session?.role === "accountant" && financeAccessFor(session.role, session.permissions?.financeAccess).viewSuppliers;
+  const canRead = ["finance.suppliers.view","finance.payables.view"].every(key => staffActionVisible(session, key, defaultRead));
   const isAdmin = session?.role === "admin";
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
+      if (!canRead) {
+        const directory = await fetch("/api/parties", {cache:"no-store"});
+        if (!directory.ok) throw new Error("تعذّر تحميل اسم الجهة.");
+        const parties = await directory.json() as {id:number;name:string}[];
+        setPartyName(parties.find(p => p.id === Number(id))?.name ?? "تسجيل مستحق جهة");
+        setError(null);
+        return;
+      }
       const response = await fetch(`/api/payables?partyId=${id}`, { cache: "no-store" });
       const payload = await response.json();
       if (!response.ok) throw new Error(payload?.message ?? "تعذّر التحميل.");
@@ -71,7 +84,7 @@ export default function PartyStatementPage({ params }: { params: Promise<{ id: s
     } finally {
       setLoading(false);
     }
-  }, [id]);
+  }, [id,canRead]);
 
   useEffect(() => { void load(); }, [load]);
 
@@ -110,12 +123,12 @@ export default function PartyStatementPage({ params }: { params: Promise<{ id: s
     <main className="mx-auto max-w-3xl p-4 pb-24">
       <header className="mb-4">
         <h1 className="text-xl font-extrabold leading-tight">{partyName || "كشف حساب جهة"}</h1>
-        <p className="text-xs text-slate-500">ما عليها وما دُفع لها</p>
+        {canRead && <p className="text-xs text-slate-500">ما عليها وما دُفع لها</p>}
         <nav className="mt-2 flex flex-wrap gap-1.5">
           <a href="/finance/parties" className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-navy-800">‹ الجهات</a>
           <a href="/finance" className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-navy-800">الصندوق</a>
-          <a href={`/print/party/${id}`} target="_blank" rel="noopener"
-            className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-navy-800">🖨 طباعة الكشف</a>
+          {canRead && <a href={`/print/party/${id}`} target="_blank" rel="noopener"
+            className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-navy-800">🖨 طباعة الكشف</a>}
         </nav>
       </header>
 
@@ -123,7 +136,7 @@ export default function PartyStatementPage({ params }: { params: Promise<{ id: s
         <p role="alert" className="mb-4 rounded-xl border border-red-200 bg-red-50 px-4 py-2 text-sm text-red-700">{error}</p>
       ) : null}
 
-      {loading || readFailed ? (
+      {!canRead ? null : loading || readFailed ? (
         <p role="status" className="mb-4 text-center text-sm text-slate-500">
           {loading ? "جارٍ تحميل رصيد الجهة…" : "رصيد الجهة غير متاح."}
         </p>
@@ -144,7 +157,7 @@ export default function PartyStatementPage({ params }: { params: Promise<{ id: s
         ))}
       </section>}
 
-      {!canMutate ? null : !adding ? (
+      {!canRecord ? null : !adding ? (
         <button onClick={() => setAdding(true)}
           className="mb-4 w-full rounded-2xl bg-navy-800 py-2.5 text-sm font-extrabold text-white">
           + سجّل التزامًا (فاتورة مورّد أو عمل مختبر)
@@ -181,7 +194,7 @@ export default function PartyStatementPage({ params }: { params: Promise<{ id: s
         </form>
       )}
 
-      {loading ? (
+      {!canRead ? null : loading ? (
         <p className="rounded-2xl border border-slate-200 bg-white p-6 text-center text-sm text-slate-400">جارٍ التحميل…</p>
       ) : readFailed ? null : (
         <>

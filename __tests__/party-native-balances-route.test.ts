@@ -1,3 +1,4 @@
+vi.mock("../lib/finance-leaf-authority", () => import("./_finance-leaf-transport"));
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const boundary = vi.hoisted(() => ({
@@ -6,9 +7,9 @@ const boundary = vi.hoisted(() => ({
 }));
 vi.mock("../lib/session", () => ({ requireSession: boundary.requireSession }));
 vi.mock("../lib/db", () => ({
-  createPayable: boundary.createPayable, getParty: boundary.getParty, getSettings: boundary.getSettings,
-  partyBalances: boundary.partyBalances, partyNativeBalanceSnapshot: boundary.partyNativeBalanceSnapshot,
-  partyStatement: boundary.partyStatement, recordAudit: boundary.recordAudit,
+  createPayableInTransaction: (_client: unknown, input: unknown) => boundary.createPayable(input), getParty: boundary.getParty, getSettingsInTransaction: boundary.getSettings,
+  partyBalances: boundary.partyBalances, loadPartyNativeBalanceSnapshot: boundary.partyNativeBalanceSnapshot,
+  partyStatement: boundary.partyStatement, insertAuditRow: (_client: unknown, input: unknown) => boundary.recordAudit(input),
 }));
 import { GET } from "../app/api/payables/route";
 
@@ -40,7 +41,7 @@ describe("versioned native party balance read", () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ view: "party-balances-v1", ...snapshot, observedAt: expect.any(String) });
     expect(response.headers.get("Cache-Control")).toBe("private, no-store");
-    expect(boundary.partyNativeBalanceSnapshot).toHaveBeenCalledExactlyOnceWith();
+    expect(boundary.partyNativeBalanceSnapshot).toHaveBeenCalledExactlyOnceWith(expect.any(Object));
     expect(boundary.partyBalances).not.toHaveBeenCalled();
     expect(boundary.getSettings).not.toHaveBeenCalled();
     expect(boundary.createPayable).not.toHaveBeenCalled();
@@ -66,14 +67,14 @@ describe("versioned native party balance read", () => {
     expect((await request()).status).toBe(401); noReads();
   });
 
-  it.each(["doctor", "assistant", "patient", "unknown"])("keeps %s denied before reads", async (role) => {
+  it.each(["doctor", "assistant", "patient", "unknown", "reception", "cashier"])("keeps %s denied before reads", async (role) => {
     boundary.requireSession.mockResolvedValue({ username: "synthetic-user", role });
     const response = await request();
     expect(response.status).toBe(403); noReads();
     expect(JSON.stringify(await response.json())).not.toMatch(/partyIdentities|balancesByCurrency|dueMinor|Synthetic lab|Zero supplier|USD|SAR/);
   });
 
-  it.each(["admin", "reception", "accountant", "cashier"])("preserves existing handler-level %s admission, with unchanged proxy gates", async (role) => {
+  it.each(["admin", "accountant"])("preserves authorized %s admission", async (role) => {
     boundary.requireSession.mockResolvedValue({ username: "synthetic-user", role });
     expect((await request()).status).toBe(200);
   });

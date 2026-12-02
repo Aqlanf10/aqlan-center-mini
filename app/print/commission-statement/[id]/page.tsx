@@ -1,7 +1,8 @@
 import { PrintMetadata, PrintTableFrame } from "@/components/PrintDocument";
 import { notFound } from "next/navigation";
-import { CLINIC_TIME_ZONE, commissionDetailReport, commissionReport, getParty, getSettingsSafe, type CommissionDetailLineView } from "@/lib/db";
-import { resolveCommissionViewer } from "@/lib/commission-access";
+import { CLINIC_TIME_ZONE, commissionDetailReport, commissionReport, getParty, getSettingsInTransaction, type CommissionDetailLineView } from "@/lib/db";
+import {commissionViewerOn} from "@/lib/commission-access";
+import {FinanceLeafDenied,withFinanceLeaf} from "@/lib/finance-leaf-authority";
 import { mergeCommissionBalances } from "@/lib/commission-balance";
 import { CURRENCIES, formatMoney, isCurrency, type Currency } from "@/lib/money";
 import { RULE_SOURCE_LABEL } from "@/lib/commission";
@@ -97,15 +98,8 @@ export default async function CommissionStatementPrintPage({
 }) {
   const session = await requireSession();
   if (!session) notFound();
-  const viewer = await resolveCommissionViewer(session);
-  if (viewer.kind === "denied") notFound();
-
-  const doctorId = Number((await params).id);
-  if (!Number.isInteger(doctorId) || doctorId <= 0) notFound();
-  if (viewer.kind === "own" && viewer.partyId !== doctorId) notFound();
-  const doctor = await getParty(doctorId);
-  if (!doctor || doctor.kind !== "doctor") notFound();
-
+  const doctorId=Number((await params).id);
+  if(!Number.isSafeInteger(doctorId) || doctorId<1)notFound();
   const query = await searchParams;
   const pick = (key: string) => (typeof query[key] === "string" ? (query[key] as string) : "");
   const today = clinicDateString(new Date(), CLINIC_TIME_ZONE);
@@ -115,12 +109,19 @@ export default async function CommissionStatementPrintPage({
   const currency: Currency | null = isCurrency(pick("currency")) ? (pick("currency") as Currency) : null;
   const specialty = /^[a-z_]{1,40}$/.test(pick("specialty")) ? pick("specialty") : null;
 
-  const [report, cumulativeRows, settings] = await Promise.all([
-    commissionDetailReport(from, to, { doctorId, currency, category: specialty }),
+  const {doctor,report,cumulativeRows,settings}=await withFinanceLeaf(session,[],false,async(client,who)=>{
+    const viewer=await commissionViewerOn(who,client);
+    if(viewer.kind==="denied" || viewer.kind==="own" && viewer.partyId!==doctorId)notFound();
+    const doctor=await getParty(doctorId,client);
+    if(!doctor || doctor.kind!=="doctor")notFound();
+    const [report,cumulativeRows,settings]=await Promise.all([
+    commissionDetailReport(from, to, { doctorId, currency, category: specialty },client),
     /* المصروف والرصيد لا يقسّمهما المصدر حسب التخصص — فلا يُطلبان مع مرشّح التخصص. */
-    specialty === null && from !== COMMISSION_BALANCE_EPOCH ? commissionReport(COMMISSION_BALANCE_EPOCH, to) : Promise.resolve(null),
-    getSettingsSafe(),
-  ]);
+    specialty === null && from !== COMMISSION_BALANCE_EPOCH ? commissionReport(COMMISSION_BALANCE_EPOCH, to,undefined,client) : Promise.resolve(null),
+    getSettingsInTransaction(client),
+    ]);
+    return {doctor,report,cumulativeRows,settings};
+  }).catch(error=>{if(error instanceof FinanceLeafDenied)notFound();throw error;});
   const lines = report.lines;
 
   /* صفوف المحرّك لهذا الطبيب: الفترة مدموجةً برصيدها التراكمي حتى نهاية الكشف. */

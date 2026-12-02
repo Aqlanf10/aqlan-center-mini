@@ -15,9 +15,9 @@ export const privateLabJson = (value: unknown, status = 200) =>
   NextResponse.json(value, { status, headers: { "Cache-Control": "private, no-store" } });
 export const labAccessDenied = () => privateLabJson({ message: "لا تملك الصلاحية المطلوبة لدليل المختبر." }, 403);
 
-export async function labDirectoryProjection(session: SessionPayload, client?: DbClient) {
+export async function labDirectoryProjection(session: SessionPayload, client?: DbClient,readMode?:"snapshot") {
   const accounting = labAccountingVisible(session);
-  const doctor = !accounting && session.role === "doctor" ? await findUserByUsername(session.username, client) : null;
+  const doctor = !accounting && session.role === "doctor" ? await findUserByUsername(session.username, client,readMode) : null;
   const currency = accounting || labBoardCostVisible(session, doctor?.permissions)
     || staffActionVisible(session, "finance.lab-price-list.view", session.role === "admin" || doctor?.permissions?.canViewCostPrices === true);
   return { accounting, currency, counts: labBacklogVisible(session), profile: labCatalogManageVisible(session) };

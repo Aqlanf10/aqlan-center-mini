@@ -7,6 +7,7 @@ import { addDays, clinicDateString } from "@/lib/schedule";
 import { CLINIC_ZONE_FALLBACK } from "@/lib/clinicZone";
 import { CommissionDetailPanel } from "@/components/finance/CommissionDetailPanel";
 import { CommissionOverridesPanel } from "@/components/finance/CommissionOverridesPanel";
+import {staffActionVisible} from "@/lib/staff-access-types";
 import { useSession } from "@/components/SessionProvider";
 
 /**
@@ -265,7 +266,7 @@ export default function CommissionsPage() {
 
       {/* (COMM-DETAIL-1) التفصيل من المحرّك نفسه — والنسب الخاصة بالحالات للمدير وحده. */}
       <CommissionDetailPanel from={from} to={to} base={base} />
-      {session?.role === "admin" ? <CommissionOverridesPanel today={today} /> : null}
+      {staffActionVisible(session,"finance.commissions.manage-rates",session?.role==="admin") ? <CommissionOverridesPanel today={today} /> : null}
 
       <p className="mt-4 text-center text-[11px] leading-relaxed text-slate-400">
         الفرق بين «على الفواتير» و«المستحق» هو المرضى الذين لم يدفعوا. الرصيد التراكمي

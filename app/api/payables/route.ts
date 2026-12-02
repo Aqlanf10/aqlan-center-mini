@@ -1,9 +1,10 @@
+import {FinanceLeafDenied,financeLeafDenied,withFinanceLeaf} from "@/lib/finance-leaf-authority";
+import {staffActionVisible} from "@/lib/staff-access-types";
 import { NextResponse } from "next/server";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
-import { createPayable, getParty, getSettings, partyBalances, partyNativeBalanceSnapshot, partyStatement, recordAudit } from "@/lib/db";
+import { createPayableInTransaction, getParty, getSettingsInTransaction, partyBalances, loadPartyNativeBalanceSnapshot, partyStatement, insertAuditRow } from "@/lib/db";
 import { isCurrency, parseAmount, type Currency, CLINIC_BASE_CURRENCY } from "@/lib/money";
-import { canHandleMoney, canViewMoney } from "@/lib/roles";
 import { rateFromSettings } from "@/lib/settings";
 import { requireSession } from "@/lib/session";
 
@@ -17,7 +18,7 @@ const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 export async function GET(request: Request) {
   const session = await requireSession();
   if (!session) return denied();
-  if (!canViewMoney(session.role)) {
+  if (!staffActionVisible(session,"finance.payables.view",session.role==="admin" || session.role==="accountant" && session.financeAccess?.viewSuppliers!==false)) {
     return NextResponse.json({ message: "الصندوق والفواتير للإدارة والاستقبال." }, { status: 403 });
   }
   const params = new URL(request.url).searchParams;
@@ -29,8 +30,10 @@ export async function GET(request: Request) {
   const partyId = Number(params.get("partyId"));
 
   try {
+    return await withFinanceLeaf(session,["finance.payables.view"],false,async(client,who)=>{
+    if(!who.permits("finance.suppliers.view"))throw new FinanceLeafDenied();
     if (nativeView) {
-      const snapshot = await partyNativeBalanceSnapshot();
+      const snapshot = await loadPartyNativeBalanceSnapshot(client);
       return NextResponse.json({ view: "party-balances-v1", partyIdentities: snapshot.partyIdentities,
         balancesByCurrency: snapshot.balancesByCurrency,
         observedAt: new Date().toISOString() }, { headers: { "Cache-Control": "private, no-store" } });
@@ -39,7 +42,7 @@ export async function GET(request: Request) {
     const baseCurrency = CLINIC_BASE_CURRENCY;
 
     if (Number.isInteger(partyId) && partyId > 0) {
-      const [party, statement] = await Promise.all([getParty(partyId), partyStatement(partyId)]);
+      const [party, statement] = await Promise.all([getParty(partyId,client), partyStatement(partyId,client)]);
       if (!party) {
         return NextResponse.json({ message: "الجهة غير موجودة." }, { status: 404 });
       }
@@ -48,8 +51,10 @@ export async function GET(request: Request) {
         party: { id: party.id, name: party.name, kind: party.kind, phone: party.phone },
       });
     }
-    return NextResponse.json({ balances: await partyBalances(), baseCurrency });
-  } catch {
+    return NextResponse.json({ balances: await partyBalances(client), baseCurrency });
+    });
+  } catch(error) {
+    if(error instanceof FinanceLeafDenied)return financeLeafDenied();
     return NextResponse.json({ message: "تعذّر تحميل المستحقات." }, {
       status: 500, ...(nativeView ? { headers: { "Cache-Control": "private, no-store" } } : {}),
     });
@@ -59,7 +64,7 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   const session = await requireSession();
   if (!session) return denied();
-  if (!canHandleMoney(session.role)) {
+  if (!staffActionVisible(session,"finance.payables.record",session.role==="admin")) {
     return NextResponse.json({ message: "الصندوق والفواتير للإدارة والاستقبال." }, { status: 403 });
   }
 
@@ -90,7 +95,9 @@ export async function POST(request: Request) {
   const requestedCategory = typeof source.category === "string" && source.category.trim()
     ? source.category.trim().slice(0, 40) : null;
 
-  const settings = await getSettings();
+  try {
+   return await withFinanceLeaf(session,["finance.payables.record"],true,async client=>{
+  const settings = await getSettingsInTransaction(client);
   // (TD-05) الأساس دستوري من الكود — والإعدادات تبقى لأسعار الصرف.
   const base = CLINIC_BASE_CURRENCY;
   const exchangeRate = rateFromSettings(settings, currency, base);
@@ -98,20 +105,19 @@ export async function POST(request: Request) {
     return NextResponse.json({ message: "سعر الصرف غير مضبوط في الإعدادات." }, { status: 409 });
   }
 
-  try {
-    const party = await getParty(partyId);
+    const party = await getParty(partyId,client,true);
     if (!party) return NextResponse.json({ message: "الجهة غير موجودة." }, { status: 404 });
     // The manual form omits category. Resolve its default from the stored party,
     // while retaining explicit categories and the existing non-lab fallback.
     const category = requestedCategory ?? (party.kind === "lab" ? "lab" : "supplier");
-    const payable = await createPayable({
+    const payable = await createPayableInTransaction(client,{
       partyId, category, description, amountMinor, currency,
       baseCurrency: base, exchangeRate, labOrderId: null, dueDate,
       createdBy: session.username,
     });
     if (!payable) return NextResponse.json({ message: "تعذّر حفظ الالتزام." }, { status: 500 });
     /* (P0-2) الالتزام أصل رصيد المورد وحارس سداده — تسجيله يُدقَّق. */
-    await recordAudit({
+    await insertAuditRow(client,{
       action: "payable.create",
       entity: "payable", entityId: payable.id, entityLabel: payable.description,
       details: {
@@ -122,7 +128,9 @@ export async function POST(request: Request) {
       actor: session.username, actorRole: session.role,
     });
     return NextResponse.json(payable, { status: 201 });
-  } catch {
+    });
+  } catch(error) {
+    if(error instanceof FinanceLeafDenied)return financeLeafDenied();
     return NextResponse.json({ message: "تعذّر حفظ الالتزام. تأكد من الجهة." }, { status: 500 });
   }
 }

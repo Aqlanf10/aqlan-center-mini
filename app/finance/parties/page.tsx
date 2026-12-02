@@ -7,7 +7,8 @@ import { PARTY_BALANCE_VIEW, partyBalanceIdentities, readPartyNativeBalances, ty
 import { PageHeader } from "@/components/PageHeader";
 import { financeLinks } from "@/components/financeLinks";
 import { useSession } from "@/components/SessionProvider";
-import { canHandleMoney, canViewMoney } from "@/lib/roles";
+import {staffActionVisible} from "@/lib/staff-access-types";
+import {financeAccessFor} from "@/lib/finance-permissions";
 
 /**
  * الجهات: مختبرات وموردون وأطباء.
@@ -28,11 +29,11 @@ export default function PartiesPage() {
   const session = useSession();
   // Remount in the identity-changing render, before any effect can expose the
   // previous principal's financial snapshot. Cleanup also rejects late reads.
-  return <PartyList key={JSON.stringify([session?.username, session?.role, session?.permissions ?? null])}
-    canMutate={canHandleMoney(session?.role)} canRead={canViewMoney(session?.role)} />;
+  return <PartyList key={JSON.stringify([session?.username, session?.role, session?.permissions ?? null, session?.staffAccessOverrides])}
+    canRecord={staffActionVisible(session,"finance.payables.record",session?.role==="admin")} canMutate={staffActionVisible(session,"finance.parties.manage",session?.role==="admin")} canRead={["finance.suppliers.view","finance.payables.view"].every(k=>staffActionVisible(session,k,session?.role==="admin" || session?.role==="accountant" && financeAccessFor(session.role,session.permissions?.financeAccess).viewSuppliers))} canRates={staffActionVisible(session,"finance.commissions.manage-rates",session?.role==="admin")} />;
 }
 
-function PartyList({ canMutate, canRead }: { canMutate: boolean; canRead: boolean }) {
+function PartyList({ canMutate, canRead, canRates, canRecord }: { canRecord: boolean; canMutate: boolean; canRead: boolean;canRates:boolean }) {
   const [parties, setParties] = useState<Party[]>([]);
   const [balances, setBalances] = useState<Map<number, PartyNativeBalance[]> | null>(null);
   const [loading, setLoading] = useState(true);
@@ -71,6 +72,7 @@ function PartyList({ canMutate, canRead }: { canMutate: boolean; canRead: boolea
       // can remain visible with explicit unavailable badges and a retry.
       partyBalanceIdentities(rows);
       setParties(rows);
+      if(!canRead)return;
       if (native.status !== "fulfilled") throw new Error("Unavailable");
       // Complete native identity coverage must match this catalog before any
       // omitted currency buckets can mean zero, including no-activity parties.
@@ -134,7 +136,7 @@ function PartyList({ canMutate, canRead }: { canMutate: boolean; canRead: boolea
         <p role="alert" className="mb-4 rounded-xl border border-red-200 bg-red-50 px-4 py-2 text-sm text-red-700">{error}</p>
       ) : null}
 
-      <div className="mb-4 rounded-xl border border-slate-200 bg-white p-3 text-sm text-slate-600">
+      {canRead && <div className="mb-4 rounded-xl border border-slate-200 bg-white p-3 text-sm text-slate-600">
         <p>صافي الجهة بكل عملة على حدة، ويشمل الدفعات على الحساب غير المرتبطة بفاتورة. صافي الصفر لا يعني تسوية كل فاتورة.</p>
         {loadError ? <p role="alert" className="mt-2 text-red-700">{loadError}</p> : null}
         <button type="button" onClick={() => { void load(); }} disabled={busy}
@@ -142,7 +144,8 @@ function PartyList({ canMutate, canRead }: { canMutate: boolean; canRead: boolea
           className="mt-2 rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-bold text-navy-800 disabled:opacity-40">
           {loadError ? "إعادة المحاولة" : "تحديث الأرصدة"}
         </button>
-      </div>
+      </div>}
+      {!canRead && loadError && <p role="alert">تعذّر تحميل دليل الجهات.</p>}
 
       {canMutate ? <form onSubmit={add} className="mb-5 rounded-2xl border border-slate-200 bg-white p-4">
         <h2 className="mb-3 text-sm font-bold">جهة جديدة</h2>
@@ -163,7 +166,7 @@ function PartyList({ canMutate, canRead }: { canMutate: boolean; canRead: boolea
           <input value={form.phone} onChange={(e) => setForm((c) => ({ ...c, phone: e.target.value }))}
             placeholder="الجوال" aria-label="الجوال" dir="ltr" inputMode="tel"
             className="w-36 rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-brand-blue" />
-          {form.kind === "doctor" ? (
+          {form.kind === "doctor" && canRates ? (
             <input value={form.commissionPercent} onChange={(e) => setForm((c) => ({ ...c, commissionPercent: e.target.value }))}
               placeholder="نسبة %" aria-label="نسبة العمولة" dir="ltr" inputMode="decimal"
               className="w-24 rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-brand-blue" />
@@ -194,12 +197,12 @@ function PartyList({ canMutate, canRead }: { canMutate: boolean; canRead: boolea
                     party.isActive ? "border-slate-200 bg-white" : "border-slate-200 bg-slate-50 opacity-60"
                   }`}>
                     <div className="min-w-[8rem] flex-1">
-                      <a href={`/finance/parties/${party.id}`} className="block truncate text-sm font-extrabold underline decoration-slate-300 underline-offset-4">
+                      <a href={canRead || canRecord?`/finance/parties/${party.id}`:undefined} className="block truncate text-sm font-extrabold underline decoration-slate-300 underline-offset-4">
                         {party.name}
                       </a>
                       {party.phone ? <p className="text-[11px] text-slate-500" dir="ltr">{party.phone}</p> : null}
                     </div>
-                    {kind === "doctor" ? (
+                    {kind === "doctor" && canRates ? (
                       <span className="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-bold text-slate-600">
                         عمولة {party.commissionPercent}%
                       </span>
@@ -207,7 +210,7 @@ function PartyList({ canMutate, canRead }: { canMutate: boolean; canRead: boolea
                     {/* الرصيد بجانب الاسم لا في شاشة أخرى: من يفتح قائمة الجهات
                         يسأل عن المستحق، لا عن أسمائها. والأطباء مستثنون لأن
                         مستحقهم يُحسب من نسبتهم على المحصّل في تقرير العمولات. */}
-                    {kind !== "doctor" ? (
+                    {kind !== "doctor" && canRead ? (
                       !balances?.has(party.id) ? (
                         <span className="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-bold text-slate-600">الرصيد غير متاح</span>
                       ) : balances.get(party.id)!.length === 0 ? (
@@ -219,7 +222,7 @@ function PartyList({ canMutate, canRead }: { canMutate: boolean; canRead: boolea
                         </span>
                       ))
                     ) : null}
-                    {kind === "doctor" ? (
+                    {kind === "doctor" && canRates ? (
                       <a href="/finance/commissions" className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-bold text-navy-800">
                         عمولاته
                       </a>

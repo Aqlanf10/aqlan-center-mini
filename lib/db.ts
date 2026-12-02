@@ -9073,12 +9073,12 @@ const toService = (row: ServiceRow): Service => ({
 
 const SERVICE_COLUMNS = "id, name, category, price_minor, is_active, sort_order, price_configured, price_provisional, price_sar_minor, price_usd_minor";
 
-export async function listServices(includeInactive = false): Promise<Service[]> {
-  await ensureSchema();
-  const { rows } = await getPool().query<ServiceRow>(
+export async function listServices(includeInactive = false, client?: DbClient,lock=false): Promise<Service[]> {
+  if(!client)await ensureSchema();
+  const { rows } = await (client ?? getPool()).query<ServiceRow>(
     `SELECT ${SERVICE_COLUMNS} FROM services
       ${includeInactive ? "" : "WHERE is_active"}
-      ORDER BY sort_order, name`,
+      ORDER BY sort_order, name, id ${lock?"FOR UPDATE":""}`,
   );
   return rows.map(toService);
 }
@@ -9093,10 +9093,10 @@ export async function listInvoiceCorrectionServices(client: DbClient, serviceIds
 }
 
 /** خدمةٌ واحدة من الدليل — لأن سعرًا يأتي من المتصفّح سعرٌ يمكن تغييره في المتصفّح. */
-export async function getService(id: number): Promise<Service | null> {
-  await ensureSchema();
-  const { rows } = await getPool().query<ServiceRow>(
-    `SELECT ${SERVICE_COLUMNS} FROM services WHERE id = $1`,
+export async function getService(id: number, client?: DbClient,lock=false): Promise<Service | null> {
+  if(!client)await ensureSchema();
+  const { rows } = await (client ?? getPool()).query<ServiceRow>(
+    `SELECT ${SERVICE_COLUMNS} FROM services WHERE id = $1 ${lock?"FOR UPDATE":""}`,
     [id],
   );
   return rows[0] ? toService(rows[0]) : null;
@@ -9105,9 +9105,9 @@ export async function getService(id: number): Promise<Service | null> {
 export async function createService(input: {
   name: string; category: string | null; priceMinor: number;
   priceSarMinor?: number | null; priceUsdMinor?: number | null;
-}): Promise<Service> {
-  await ensureSchema();
-  const { rows } = await getPool().query<ServiceRow>(
+}, client?: DbClient): Promise<Service> {
+  if(!client)await ensureSchema();
+  const { rows } = await (client ?? getPool()).query<ServiceRow>(
     `INSERT INTO services (name, category, price_minor, price_configured, price_sar_minor, price_usd_minor)
      VALUES ($1, $2::text, $3, $4, $5::bigint, $6::bigint) RETURNING ${SERVICE_COLUMNS}`,
     [input.name, input.category, input.priceMinor, input.priceMinor > 0, input.priceSarMinor ?? null, input.priceUsdMinor ?? null],
@@ -9119,9 +9119,9 @@ export async function updateService(id: number, input: {
   name?: string; category?: string | null; priceMinor?: number; isActive?: boolean;
   /** (DAY1) undefined يُبقي، null يمسح (فيعود التحويل بسعر الصرف). */
   priceSarMinor?: number | null; priceUsdMinor?: number | null;
-}): Promise<Service | null> {
-  await ensureSchema();
-  const { rows } = await getPool().query<ServiceRow>(
+}, client?: DbClient): Promise<Service | null> {
+  if(!client)await ensureSchema();
+  const { rows } = await (client ?? getPool()).query<ServiceRow>(
     `UPDATE services SET
        name             = COALESCE($2::text, name),
        category         = CASE WHEN $3::boolean THEN $4::text ELSE category END,
@@ -9188,12 +9188,11 @@ export async function servicePricingStats(): Promise<ServicePricingStats> {
 export async function priceServiceBatch(
   prices: { id: number; priceMinor: number }[],
   actor: string,
+  runner?:DbClient,
 ): Promise<{ ok: true; updated: number } | { ok: false; message: string }> {
-  await ensureSchema();
-  if (prices.length === 0) return { ok: false, message: "لا أسعار في الدفعة." };
-  const client = await getPool().connect();
-  try {
-    await client.query("BEGIN");
+  if(!runner)await ensureSchema();
+  if (prices.length === 0) return { ok: false as const, message: "لا أسعار في الدفعة." };
+  const apply=async(client:DbClient)=>{
     const { rows: found } = await client.query<{ id: number; name: string }>(
       `SELECT id, name FROM services WHERE id = ANY($1::int[]) FOR UPDATE`,
       [prices.map((price) => price.id)],
@@ -9201,8 +9200,7 @@ export async function priceServiceBatch(
     const nameById = new Map(found.map((row) => [row.id, row.name]));
     for (const price of prices) {
       if (!nameById.has(price.id)) {
-        await client.query("ROLLBACK");
-        return { ok: false, message: `خدمة رقم ${price.id} غير موجودة.` };
+        return { ok: false as const, message: `خدمة رقم ${price.id} غير موجودة.` };
       }
     }
     for (const price of prices) {
@@ -9212,20 +9210,16 @@ export async function priceServiceBatch(
         [price.id, price.priceMinor],
       );
     }
-    await client.query("COMMIT");
-    void recordAudit({
+
+    await insertAuditRow(client,{
       action: "services.price_batch", entity: "services", entityId: 0,
       entityLabel: "تسعير دفعة واحدة",
       details: { عدد_الخدمات: prices.length },
       actor,
     });
-    return { ok: true, updated: prices.length };
-  } catch (error) {
-    await client.query("ROLLBACK").catch(() => {});
-    throw error;
-  } finally {
-    client.release();
-  }
+    return { ok: true as const, updated: prices.length };
+  };
+  return runner ? apply(runner) : withTransaction(getPool(),apply);
 }
 
 /**
@@ -9236,12 +9230,11 @@ export async function priceServiceBatch(
 export async function fillProvisionalServicePrices(
   fills: { id: number; priceMinor: number }[],
   actor: string,
+  runner?:DbClient,
 ): Promise<{ ok: true; filled: number } | { ok: false; message: string }> {
-  await ensureSchema();
-  if (fills.length === 0) return { ok: false, message: "لا خدمات بلا سعر تناسب التخميني." };
-  const client = await getPool().connect();
-  try {
-    await client.query("BEGIN");
+  if(!runner)await ensureSchema();
+  if (fills.length === 0) return { ok: false as const, message: "لا خدمات بلا سعر تناسب التخميني." };
+  const apply=async(client:DbClient)=>{
     for (const fill of fills) {
       await client.query(
         `UPDATE services SET price_minor = $2, price_provisional = TRUE
@@ -9249,20 +9242,16 @@ export async function fillProvisionalServicePrices(
         [fill.id, fill.priceMinor],
       );
     }
-    await client.query("COMMIT");
-    void recordAudit({
+
+    await insertAuditRow(client,{
       action: "services.provisional", entity: "services", entityId: 0,
       entityLabel: "أسعار تخمينية موسومة",
       details: { عدد_الخدمات: fills.length },
       actor,
     });
-    return { ok: true, filled: fills.length };
-  } catch (error) {
-    await client.query("ROLLBACK").catch(() => {});
-    throw error;
-  } finally {
-    client.release();
-  }
+    return { ok: true as const, filled: fills.length };
+  };
+  return runner ? apply(runner) : withTransaction(getPool(),apply);
 }
 
 // ── نسب إهلاك المواد (من مستودع الوكيل الآخر) ────────────────────────────────
@@ -11952,9 +11941,9 @@ function currentCommissionPercent(policies: {
   return value.config ? value.config.defaultPercent : value.percent;
 }
 
-export async function listParties(kind?: PartyKind): Promise<Party[]> {
-  await ensureSchema();
-  const { rows } = await getPool().query<PartyRow>(
+export async function listParties(kind?: PartyKind, client?: DbClient): Promise<Party[]> {
+  if(!client)await ensureSchema();
+  const { rows } = await (client ?? getPool()).query<PartyRow>(
     `SELECT ${PARTY_COLUMNS} FROM parties
       WHERE ($1::text IS NULL OR kind = $1::text)
       ORDER BY is_active DESC, name`,
@@ -11964,9 +11953,9 @@ export async function listParties(kind?: PartyKind): Promise<Party[]> {
 }
 
 /** (P1-4) جهةٌ واحدة — لقطة «قبل» في تدقيق التعديل. */
-export async function getParty(id: number): Promise<Party | null> {
-  await ensureSchema();
-  const { rows } = await getPool().query<PartyRow>(`SELECT ${PARTY_COLUMNS} FROM parties WHERE id = $1`, [id]);
+export async function getParty(id: number, client?: DbClient,lock=false): Promise<Party | null> {
+  if(!client)await ensureSchema();
+  const { rows } = await (client ?? getPool()).query<PartyRow>(`SELECT ${PARTY_COLUMNS} FROM parties WHERE id = $1 ${lock?"FOR UPDATE":""}`, [id]);
   return rows[0] ? toParty(rows[0]) : null;
 }
 
@@ -11975,14 +11964,14 @@ export async function createParty(input: {
   whatsapp?: string | null; address?: string | null; contactPerson?: string | null;
   currency?: Currency; deliveryDays?: number;
   commissionPercent: number; note: string | null;
-}, ctx: CommissionChangeContext = SYSTEM_COMMISSION_CONTEXT, authorizeLabWrite?: (client: DbClient) => Promise<void>): Promise<Party> {
+}, ctx: CommissionChangeContext = SYSTEM_COMMISSION_CONTEXT, authorizeWrite?: (client: DbClient) => Promise<void>,auditWrite?: (client:DbClient,party:Party)=>Promise<void>): Promise<Party> {
   await ensureSchema();
   /* (P0-1) الطبيب يولد بسجلٍّ زمني: شروطه الأولى لقطةُ «baseline» في المعاملة
      نفسها — فأول تغييرٍ لنسبته لاحقًا مستقبليٌّ من لحظته. */
   const { result } = await withDoctorCommissionChange(
     ctx, "party",
     async client => {
-      if (input.kind === "lab") await authorizeLabWrite?.(client);
+      await authorizeWrite?.(client);
       return [];
     },
     async (client) => (await client.query<PartyRow>(
@@ -11997,6 +11986,7 @@ export async function createParty(input: {
     ],
     )).rows[0],
     async (_client, row) => (row.kind === "doctor" ? [row.id] : []),
+    async(client,row)=>{await auditWrite?.(client,toParty(row));await authorizeWrite?.(client);},
   );
   if (result.kind === "doctor") {
     await recordAudit({
@@ -12025,14 +12015,14 @@ export async function updateParty(id: number, input: {
   currency?: Currency; deliveryDays?: number;
   commissionPercent?: number;
   note?: string | null; isActive?: boolean;
-}, ctx: CommissionChangeContext = SYSTEM_COMMISSION_CONTEXT, authorizeLabWrite?: (client: DbClient) => Promise<void>): Promise<Party | null> {
+}, ctx: CommissionChangeContext = SYSTEM_COMMISSION_CONTEXT, authorizeWrite?: (client: DbClient) => Promise<void>,auditWrite?: (client:DbClient,party:Party)=>Promise<void>): Promise<Party | null> {
   await ensureSchema();
   /* (P0-1) تغيير النسبة **مستقبلي**: يُلتقط خط الأساس قبل الكتابة، وتُسجَّل
      اللقطة الجديدة بسريانٍ من الآن في المعاملة نفسها، ويُدوَّن التغيير قبل/بعد. */
   const { result: rows } = await withDoctorCommissionChange(
     ctx, "party",
     async client => {
-      await authorizeLabWrite?.(client);
+      await authorizeWrite?.(client);
       return input.commissionPercent !== undefined ? [id] : [];
     },
     async (client) => (await client.query<PartyRow>(
@@ -12061,7 +12051,8 @@ export async function updateParty(id: number, input: {
       input.note !== undefined, input.note ?? null,
       input.isActive ?? null,
     ],
-    )).rows,
+    )).rows,undefined,
+    async(client,rows)=>{if(rows[0])await auditWrite?.(client,toParty(rows[0]));await authorizeWrite?.(client);},
   );
   return rows[0] ? toParty(rows[0]) : null;
 }
@@ -12980,9 +12971,9 @@ export async function listExpensesBetween(from: string, to: string): Promise<Exp
   return rows.map(toExpense);
 }
 
-export async function listPartyExpenses(partyId: number): Promise<(Expense & { allocatedPaidMinor: number; payableExists: boolean })[]> {
-  await ensureSchema();
-  const { rows } = await getPool().query<ExpenseRow & { allocated_paid_minor: string; payable_exists: boolean }>(
+export async function listPartyExpenses(partyId: number, client?: DbClient): Promise<(Expense & { allocatedPaidMinor: number; payableExists: boolean })[]> {
+  if(!client)await ensureSchema();
+  const { rows } = await (client ?? getPool()).query<ExpenseRow & { allocated_paid_minor: string; payable_exists: boolean }>(
     `SELECT statement_expense.*,
             EXISTS (SELECT 1 FROM payables p WHERE p.id = statement_expense.payable_id) AS payable_exists,
             COALESCE((SELECT SUM(a.paid_minor) FROM expense_payable_allocations a
@@ -15231,12 +15222,12 @@ export interface PartyBalance {
  * والمقارنة بالعملة الأساسية: الالتزام قد يكون بالدولار والسداد بالريال، وكلاهما
  * محفوظ بسعر يومه — فالطرح بالمكافئ الأساسي هو الوحيد الذي يعطي رقمًا صحيحًا.
  */
-export async function partyBalances(): Promise<PartyBalance[]> {
-  await ensureSchema();
+export async function partyBalances(client?: DbClient): Promise<PartyBalance[]> {
+  if(!client)await ensureSchema();
   // الأطباء مستثنون: مستحقهم لا يأتي من التزامات مسجّلة بل يُحسب من نسبتهم على
   // المحصّل، وهو حسابٌ بمدى تاريخي مكانه تقرير العمولات. إدراجهم هنا كان يُظهر
   // «دُفع زيادة» لطبيب مستحقُّه محسوب في مكان آخر — رقمٌ صحيح حسابيًا وكاذب معنى.
-  const { rows } = await getPool().query<{
+  const { rows } = await (client ?? getPool()).query<{
     id: number; name: string; kind: string; owed: string; paid: string;
   }>(
     `SELECT t.id, t.name, t.kind,
@@ -15334,16 +15325,16 @@ export async function loadPartyNativeBalanceSnapshot(runner: Pick<DbPool, "query
  * قديمٍ رصيدًا خاطئًا بصمت. الجهة الواحدة حجمها محدود، والكشف ورقةٌ تُسلَّم
  * للمورّد: إمّا كاملٌ أو لا شيء. والإجماليات لكل عملةٍ من القائمة نفسها.
  */
-export async function partyStatement(partyId: number): Promise<{
+export async function partyStatement(partyId: number, client?: DbClient): Promise<{
   payables: Payable[]; expenses: (Expense & { allocatedPaidMinor: number; payableExists: boolean })[]; advances: PartyOpeningAdvance[]; totals: PartyCurrencyTotals[];
 }> {
-  await ensureSchema();
+  if(!client)await ensureSchema();
   const [{ rows }, expenses, advances] = await Promise.all([
-    getPool().query<PayableRow>(
+    (client ?? getPool()).query<PayableRow>(
       `${PAYABLE_SELECT} WHERE b.party_id = $1 ORDER BY b.created_at DESC, b.id DESC`, [partyId],
     ),
-    listPartyExpenses(partyId),
-    listPartyAdvances(partyId),
+    listPartyExpenses(partyId,client),
+    listPartyAdvances(partyId,client),
   ]);
   const payables = rows.map(toPayable);
   const activeAdvances = advances.filter((advance) => advance.voidedAt === null);
@@ -15735,9 +15726,9 @@ export async function listPartyOpenings(): Promise<{
 }
 
 /** الأرصدة المقدَّمة السابقة لجهةٍ واحدة — لكشف حسابها. */
-export async function listPartyAdvances(partyId: number): Promise<PartyOpeningAdvance[]> {
-  await ensureSchema();
-  const { rows } = await getPool().query<AdvanceRow>(`${ADVANCE_SELECT} WHERE o.party_id = $1 ORDER BY o.id`, [partyId]);
+export async function listPartyAdvances(partyId: number, client?: DbClient): Promise<PartyOpeningAdvance[]> {
+  if(!client)await ensureSchema();
+  const { rows } = await (client ?? getPool()).query<AdvanceRow>(`${ADVANCE_SELECT} WHERE o.party_id = $1 ORDER BY o.id`, [partyId]);
   return rows.map(toAdvance);
 }
 
@@ -16893,8 +16884,8 @@ export async function createManualEntry(input: ManualJournalInput, execution?: {
  * أن قُرئ وصُدّق. وبلا قفل يستطيع قيدٌ يُكتب اليوم أن يغيّر ربح مارس الذي بُنيت عليه
  * قرارات — وهو ما يجعل أي محاسب يرفض النظام كله.
  */
-export async function isPeriodLocked(date: string): Promise<boolean> {
-  const settings = await getSettings();
+export async function isPeriodLocked(date: string,client?:DbClient): Promise<boolean> {
+  const settings = client?await getSettingsInTransaction(client):await getSettings();
   const lockedBefore = (settings["finance.locked_before"] ?? "").trim();
   if (!lockedBefore) return false;
   return date < lockedBefore;
@@ -17197,15 +17188,15 @@ export interface FxReport {
  * وقيود «إعادة التقييم» التي رُحّلت في الدفتر الأساسي القديم تُسرد كما هي: لم تُحذف ولم تُعدَّل،
  * ويستطيع المحاسب عكسها بقيدٍ يدوي مسبَّب إن رأى ذلك.
  */
-export async function fxReport(asOf: string): Promise<FxReport> {
-  await ensureSchema();
-  const settings = await getSettings();
+export async function fxReport(asOf: string,client?:DbClient): Promise<FxReport> {
+  if(!client)await ensureSchema();
+  const settings = client?await getSettingsInTransaction(client):await getSettings();
   // (TD-05) الأساس دستوري من الكود لا من الإعدادات — والإعدادات تبقى لأسعار الصرف.
   const baseCurrency: Currency = CLINIC_BASE_CURRENCY;
 
   const [entries, { rows: historical }] = await Promise.all([
-    journalEntries(FX_EPOCH, asOf),
-    getPool().query<{ id: number; entry_date: Date; description: string; account_code: string; currency: string; amount_minor: string; side: string }>(
+    journalEntries(FX_EPOCH, asOf,client),
+    (client??getPool()).query<{ id: number; entry_date: Date; description: string; account_code: string; currency: string; amount_minor: string; side: string }>(
       `SELECT m.id, m.entry_date, m.description, l.account_code, l.currency, l.amount_minor, l.side
          FROM journal_manual m JOIN journal_manual_lines l ON l.entry_id = m.id
         WHERE m.description LIKE 'إعادة تقييم %' AND m.entry_date <= $1::date
@@ -17256,8 +17247,8 @@ export async function postRevaluation(input: {
   currency: Currency;
   asOf: string;
   createdBy: string;
-}): Promise<{ entryId: number | null; reason: "locked" | "native_ledger" }> {
-  if (await isPeriodLocked(input.asOf)) return { entryId: null, reason: "locked" };
+},client?:DbClient): Promise<{ entryId: number | null; reason: "locked" | "native_ledger" }> {
+  if (await isPeriodLocked(input.asOf,client)) return { entryId: null, reason: "locked" };
   return { entryId: null, reason: "native_ledger" };
 }
 
@@ -29377,12 +29368,12 @@ export async function commissionDetailReport(
   from: string,
   to: string,
   filter: CommissionDetailFilter = {},
-): Promise<CommissionDetailReport> {
+  client?: DbClient): Promise<CommissionDetailReport> {
   const collector: CommissionDetailCollector = {
     lines: [], unallocatedMaterials: [], serviceRateFindings: [], invoiceClinicDate: new Map(),
   };
-  const allRows = await commissionReport(from, to, collector);
-  const pool = getPool();
+  const allRows = await commissionReport(from, to, collector,client);
+  const pool = client ?? getPool();
 
   const lines = collector.lines.filter((line) =>
     (filter.doctorId == null || line.doctorId === filter.doctorId)
@@ -29477,9 +29468,9 @@ export interface CaseOverrideView {
 }
 
 /** (F-11) سجل النسب الخاصة للقراءة الإدارية — الأحدث أولًا. */
-export async function listCaseOverrides(filter: { patientId?: number | null } = {}): Promise<CaseOverrideView[]> {
-  await ensureSchema();
-  const { rows } = await getPool().query<{
+export async function listCaseOverrides(filter: { patientId?: number | null } = {}, client?: DbClient): Promise<CaseOverrideView[]> {
+  if(!client)await ensureSchema();
+  const { rows } = await (client ?? getPool()).query<{
     id: number; doctor_id: number; doctor_name: string; case_id: number | null; plan_id: number | null;
     case_title: string | null; case_specialty: string | null; plan_title: string | null;
     patient_id: number | null; patient_name: string | null; percent: string | null; action: "set" | "void";
@@ -29524,13 +29515,13 @@ export async function listCaseOverrides(filter: { patientId?: number | null } = 
 }
 
 /** (F-11) ما يمكن أن تُعلَّق عليه نسبة خاصة لمريض: حالاته التخصصية وخطط علاجه، والأطباء. */
-export async function caseOverrideTargets(patientId: number): Promise<{
+export async function caseOverrideTargets(patientId: number, client?: DbClient): Promise<{
   cases: Array<{ id: number; title: string; specialty: string; status: string }>;
   plans: Array<{ id: number; title: string | null; status: string | null }>;
   doctors: Array<{ id: number; name: string }>;
 }> {
-  await ensureSchema();
-  const pool = getPool();
+  if(!client)await ensureSchema();
+  const pool = client ?? getPool();
   const [cases, plans, doctors] = await Promise.all([
     pool.query<{ id: number; title: string; specialty: string; status: string }>(
       `SELECT id, title, specialty, status FROM clinical_cases WHERE patient_id = $1 ORDER BY id DESC`, [patientId]),
@@ -29566,11 +29557,12 @@ export type CaseOverrideResult =
  * لا صفَّ يُعدَّل: التغيير يخلف رأس السلسلة، والسريان لا يسبق سريان ما يخلفه، وقفلٌ
  * استشاري على (الطبيب، الهدف) يرتّب المتزامنين (والفهرس الفريد على `supersedes_id` شبكة الأمان).
  */
-export async function createCaseOverride(input: CaseOverrideInput): Promise<CaseOverrideResult> {
+export async function createCaseOverride(input: CaseOverrideInput, authorize?:(client:DbClient)=>Promise<void>): Promise<CaseOverrideResult> {
   await ensureSchema();
   const client = await getPool().connect();
   try {
     await client.query("BEGIN");
+    await authorize?.(client);
     const fail = async (status: 400 | 404 | 409, message: string): Promise<CaseOverrideResult> => {
       await client.query("ROLLBACK");
       return { ok: false, status, message };
@@ -29637,6 +29629,7 @@ export async function createCaseOverride(input: CaseOverrideInput): Promise<Case
       actor: input.actor,
       actorRole: input.actorRole ?? null,
     });
+    await authorize?.(client);
     await client.query("COMMIT");
     const [view] = (await listCaseOverrides()).filter((row) => row.id === inserted[0].id);
     return { ok: true, override: view };

@@ -1,3 +1,4 @@
+vi.mock("../lib/finance-leaf-authority", () => import("./_finance-leaf-transport"));
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const boundary = vi.hoisted(() => ({
@@ -7,9 +8,9 @@ const boundary = vi.hoisted(() => ({
 vi.mock("../lib/session", () => ({ requireSession: boundary.requireSession }));
 // Complete route DB surface: no actual pool, schema initialization or financial write.
 vi.mock("../lib/db", () => ({
-  createPayable: boundary.createPayable, getParty: boundary.getParty, getSettings: boundary.getSettings,
-  partyBalances: boundary.partyBalances, partyNativeBalanceSnapshot: boundary.partyNativeBalanceSnapshot,
-  partyStatement: boundary.partyStatement, recordAudit: boundary.recordAudit,
+  createPayableInTransaction: (_client: unknown, input: unknown) => boundary.createPayable(input), getParty: boundary.getParty, getSettingsInTransaction: boundary.getSettings,
+  partyBalances: boundary.partyBalances, loadPartyNativeBalanceSnapshot: boundary.partyNativeBalanceSnapshot,
+  partyStatement: boundary.partyStatement, insertAuditRow: (_client: unknown, input: unknown) => boundary.recordAudit(input),
 }));
 import { POST } from "../app/api/payables/route";
 
@@ -40,7 +41,7 @@ describe("manual payable category default follows the stored party", () => {
     expect(response.status).toBe(201);
     const saved = await response.json();
     expect(saved.category).toBe("lab");
-    expect(boundary.getParty).toHaveBeenCalledExactlyOnceWith(17);
+    expect(boundary.getParty).toHaveBeenCalledExactlyOnceWith(17, expect.any(Object), true);
     expect(boundary.createPayable).toHaveBeenCalledExactlyOnceWith({
       partyId: 17, category: "lab", description: input.description, amountMinor: 10000,
       currency: "USD", baseCurrency: "YER", exchangeRate: 530, labOrderId: null,
@@ -106,7 +107,7 @@ describe("manual payable category default follows the stored party", () => {
 });
 
 describe("manual payable existing admission and monetary contract", () => {
-  it.each([null, "doctor", "accountant", "assistant", "unknown"])("rejects unauthenticated/denied %s before reads or writes", async (role) => {
+  it.each([null, "doctor", "accountant", "assistant", "unknown", "reception", "cashier"])("rejects unauthenticated/denied %s before reads or writes", async (role) => {
     boundary.requireSession.mockResolvedValue(role ? { userId: 3, username: "synthetic", role } : null);
     expect((await send()).status).toBe(role ? 403 : 401);
     expect(boundary.getParty).not.toHaveBeenCalled();
@@ -114,9 +115,7 @@ describe("manual payable existing admission and monetary contract", () => {
     noWrite();
   });
 
-  // This is the direct-handler gate only. Existing proxy restrictions still
-  // govern cashier HTTP access; no role-route or permission policy is changed.
-  it.each(["admin", "reception", "cashier"])("retains the existing direct-handler canHandleMoney gate for %s", async (role) => {
+  it.each(["admin"])("retains the available payable writer for %s", async (role) => {
     boundary.requireSession.mockResolvedValue({ userId: 3, username: "synthetic", role });
     expect((await send()).status).toBe(201);
     expect(boundary.createPayable).toHaveBeenCalledTimes(1);

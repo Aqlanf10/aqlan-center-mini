@@ -1,3 +1,4 @@
+vi.mock("../lib/finance-leaf-authority", () => import("./_finance-leaf-transport"));
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 
@@ -10,10 +11,10 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@/lib/session", () => ({ requireSession: mocks.session }));
 vi.mock("@/lib/db", () => ({
   CLINIC_TIME_ZONE: "Asia/Aden",
-  getOpenShift: mocks.openShift,
-  listShifts: mocks.shifts,
-  listShiftPayments: mocks.shiftPayments,
-  listShiftExpenses: mocks.shiftExpenses,
+  getOpenShiftWith: mocks.openShift,
+  listShiftsWith: mocks.shifts,
+  listShiftPaymentsWith: mocks.shiftPayments,
+  listShiftExpensesWith: mocks.shiftExpenses,
   shiftDrawerBreakdown: mocks.drawer,
   listLabAccountingMappings: mocks.labMappings,
 }));

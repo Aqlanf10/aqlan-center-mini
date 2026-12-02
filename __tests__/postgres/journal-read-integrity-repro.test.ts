@@ -1,9 +1,12 @@
+import { bindTestStaffOwner } from "./_staff-owner-proof";
+import { sessionCredentialVersion, type SessionPayload } from "../../lib/auth";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { assertRealPostgresUrl, dropPublicSchema, stubPostgresEnv } from "./_setup";
 assertRealPostgresUrl();
 stubPostgresEnv();
-const auth = vi.hoisted(() => ({ session: { username: "ci", role: "admin", userId: 1 } as { username: string; role: string; userId: number } | null }));
-vi.mock("@/lib/session", () => ({ requireSession: async () => auth.session }));
+const auth = vi.hoisted(() => ({ session: null as SessionPayload | null }));
+vi.mock("@/lib/session", async original => ({ ...await original<typeof import("../../lib/session")>(), requireSession: async () => auth.session }));
+let owner: SessionPayload, reception: SessionPayload;
 const { ensureSchema, getPool, journalEntries, resetPoolForTesting } = await import("../../lib/db");
 const { JournalReadIntegrityError, JOURNAL_REVIEW_RESPONSE } = await import("../../lib/journal-read-integrity");
 const { GET: accounting } = await import("../../app/api/accounting/route");
@@ -17,6 +20,18 @@ beforeAll(async () => {
   await dropPublicSchema(process.env.DATABASE_URL!);
   await ensureSchema();
   const pool = getPool();
+  vi.stubEnv("SESSION_SECRET", "synthetic-journal-credential-scope");
+  const credentialVersion = sessionCredentialVersion("synthetic-ci-hash");
+  for (const role of ["admin", "reception"] as const) {
+    const username = "ci-journal-" + role;
+    const {rows: [user]} = await pool.query("INSERT INTO users(username, role, display_name, password_hash) VALUES($1,$2,$1,'synthetic-ci-hash') RETURNING id", [username, role]);
+    const signed = {role, username, userId:user.id, credentialVersion, expiresAt: Date.now() + 3600000};
+    if (role === "admin") {
+      owner = signed;
+      auth.session = signed;
+      bindTestStaffOwner(user.id, credentialVersion);
+    } else reception = signed;
+  }
   const { rows: [shift] } = await pool.query("INSERT INTO cashier_shifts(opened_by,opening_yer,opening_sar,opening_usd) VALUES('ci',0,0,0) RETURNING id");
   await pool.query(`INSERT INTO expense_categories(key,name,account_code,auto_post_journal) VALUES
     ('ci-ambiguous','Synthetic category one','5901',TRUE),('ci-other','ci-ambiguous','5901',TRUE),
@@ -36,7 +51,7 @@ beforeAll(async () => {
   ({ rows: [{ id: manualId }] } = await pool.query("INSERT INTO journal_manual(entry_date,description,created_by) VALUES('2026-08-08','Synthetic historical malformed journal','ci') RETURNING id"));
   await pool.query("INSERT INTO journal_manual_lines(entry_id,account_code,currency,amount_minor,side) VALUES($1,'1101','YER',100,'debit'),($1,'5901','YER',90,'credit')",[manualId]);
 }, 180000);
-afterAll(async () => { await resetPoolForTesting(); });
+afterAll(async () => { await resetPoolForTesting(); vi.unstubAllEnvs(); });
 it("refuses a balanced duplicate projection with internal source identity", async () => {
   await expect(journalEntries("2026-08-10","2026-08-10")).rejects.toMatchObject({
     name: 'JournalReadIntegrityError', reason: 'ambiguous_expense_category', source: 'expense', reference: `expense:${ambiguousId}`,
@@ -86,9 +101,9 @@ for (const [label,handler,url] of consumers) {
     try {
       auth.session=null;
       expect((await handler(new Request(url.replace('DATE','2026-08-10')))).status).toBe(401);
-      auth.session={username:'ci',role:'reception',userId:1};
+      auth.session=reception;
       expect((await handler(new Request(url.replace('DATE','2026-08-10')))).status).toBe(403);
-    } finally { auth.session={username:'ci',role:'admin',userId:1}; }
+    } finally { auth.session=owner; }
   });
 }
 it("true empty remains successful while invalid source is unavailable", async () => {

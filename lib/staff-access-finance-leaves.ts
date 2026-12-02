@@ -12,7 +12,7 @@ function action(key:string,label:string,scope:string,page:string,legacy:StaffAcc
 export const financeLeafActions=[
   action("finance.suppliers.view","عرض دليل الموردين","أسماء الموردين والبيانات اللازمة لاختيار طرف مسجل","/finance/parties",suppliers),
   action("finance.payables.view","عرض أرصدة وكشوف الجهات","أرصدة الجهات بكل عملة وتاريخ مستحقاتها ومدفوعاتها","/finance/parties",suppliers,["finance.suppliers.view"]),
-  action("finance.payables.record","تسجيل مستحق جهة","تسجيل التزام تشغيلي لجهة نشطة وفق العملة والسعر المعتمد","/finance/parties",admin),
+  action("finance.payables.record","تسجيل مستحق جهة","تسجيل التزام تشغيلي لجهة مسجلة وفق العملة والسعر المعتمد","/finance/parties",admin),
   action("finance.parties.manage","إدارة الجهات","الأسماء وبيانات الاتصال والتفعيل؛ نسب العمولات ودليل المختبر لهما صلاحيات مستقلة","/finance/parties",admin),
   action("finance.service-prices.view","عرض دليل أسعار الخدمات","الأسعار المسجلة والمحولة لكل عملة","/finance/services",(r,p)=>r==="admin"||r==="reception"||r==="accountant"||r==="doctor"&&p.canViewServicePrices===true),
   action("finance.service-prices.edit","تعديل دليل أسعار الخدمات","إنشاء خدمة وتعديلها أو تسعير دفعة أو إدخال سعر تخميني موسوم","/finance/services",admin,["finance.service-prices.view"]),
@@ -25,8 +25,8 @@ export const financeLeafActions=[
 const view=["finance.commissions.view-own","finance.commissions.view-all"];
 const reads:Record<string,readonly string[]>={
   "/finance/parties":["finance.suppliers.view","finance.payables.view","finance.parties.manage","finance.payables.record"],
-  "/finance/parties/[id]":["finance.payables.view"],"/api/payables":["finance.payables.view"],
-  "/api/parties":["finance.suppliers.view","finance.payments.view","inventory.references.view","finance.parties.manage"],
+  "/finance/parties/[id]":["finance.payables.view","finance.payables.record"], "/print/party/[id]":["finance.payables.view"],"/api/payables":["finance.payables.view"],
+  "/api/parties":["finance.payables.record","finance.suppliers.view","finance.payments.view","inventory.references.view","finance.parties.manage"],
   "/api/services":["finance.service-prices.view"],"/finance/services":["finance.service-prices.view"],
   "/finance/commissions":[...view,"finance.commissions.manage-rates"],"/api/finance/commissions":view,
   "/api/finance/commission-overrides":["finance.commissions.manage-rates"],
