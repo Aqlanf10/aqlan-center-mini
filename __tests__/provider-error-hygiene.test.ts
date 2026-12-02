@@ -80,6 +80,15 @@ describe("sanitizeProviderDetail — وحدة التعقيم", () => {
     expect(sanitizeProviderDetail("AIzaSyA-1234567890-abcdefg malformed")).toBeNull();
   });
 
+  it("rejects URL credentials, signed query strings and custom secret labels", () => {
+    expect(sanitizeProviderDetail("upstream https://user:synthetic-password@internal.invalid/path")).toBeNull();
+    expect(sanitizeProviderDetail("request failed https://provider.invalid/path?signature=synthetic-value")).toBeNull();
+    expect(sanitizeProviderDetail("redis://internal.invalid/0")).toBeNull();
+    expect(sanitizeProviderDetail("token=synthetic-opaque-value")).toBeNull();
+    expect(sanitizeProviderDetail("password: synthetic-opaque-value")).toBeNull();
+    expect(sanitizeProviderDetail("Invalid model parameter")).toBe("Invalid model parameter");
+  });
+
   it("مسار ملف أو stack trace أو node_modules ⇒ null", () => {
     expect(sanitizeProviderDetail("cannot read config at /home/app/server/.env")).toBeNull();
     expect(sanitizeProviderDetail("at Object.handler (/app/dist/route.js:12:34)")).toBeNull();
