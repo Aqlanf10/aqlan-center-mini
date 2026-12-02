@@ -1,9 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-vi.mock("@/lib/session", () => ({ requireSession: vi.fn() }));
+vi.mock("@/lib/session", () => ({ requireSession: vi.fn(), revalidateSessionInTransaction: async (session:unknown)=>session }));
+vi.mock("@/lib/db", () => ({ getPool:()=>({}) }));
+vi.mock("@/lib/transactions", () => ({ withTransaction: (_pool:unknown,work:(client:unknown)=>unknown)=>work({query:async ()=>({rows:[{id:1}]})}) }));
 vi.mock("@/lib/patient-access", () => ({ canAccessPatient: vi.fn() }));
 vi.mock("@/lib/endodontics-db", () => ({
-  listPatientEndo: vi.fn(), openEndoTreatment: vi.fn(), changeEndoStatus: vi.fn(),
-  saveEndoVisit: vi.fn(), addEndoAddendum: vi.fn(), setEndoCrown: vi.fn(),
+  listPatientEndoWith: vi.fn(), openEndoTreatmentOn: vi.fn(), changeEndoStatusOn: vi.fn(),
+  saveEndoVisitOn: vi.fn(), addEndoAddendumOn: vi.fn(), setEndoCrownOn: vi.fn(),
   OPEN_ENDO_MESSAGE: {}, ENDO_STATUS_MESSAGE: {}, SAVE_ENDO_VISIT_MESSAGE: {}, ENDO_ADDENDUM_MESSAGE: {}, ENDO_CROWN_MESSAGE: {},
 }));
 import { requireSession } from "../lib/session";
@@ -24,20 +26,25 @@ beforeEach(() => {
   vi.resetAllMocks();
   vi.mocked(requireSession).mockResolvedValue({ username: "synthetic", role: "doctor", userId: 1, expiresAt: Date.now() + 10000 });
   vi.mocked(canAccessPatient).mockImplementation(async (_session, _id, capability) => capability !== "canViewPlans");
-  vi.mocked(db.listPatientEndo).mockResolvedValue([view]);
-  vi.mocked(db.openEndoTreatment).mockResolvedValue({ ok: true, treatment: view });
-  vi.mocked(db.changeEndoStatus).mockResolvedValue({ ok: true, treatment: view });
-  vi.mocked(db.saveEndoVisit).mockResolvedValue({ ok: true, treatment: view, created: false, unchanged: false });
-  vi.mocked(db.addEndoAddendum).mockResolvedValue({ ok: true, created: true, treatment: view });
-  vi.mocked(db.setEndoCrown).mockResolvedValue({ ok: true, treatment: view });
+  vi.mocked(db.listPatientEndoWith).mockResolvedValue([view]);
+  vi.mocked(db.openEndoTreatmentOn).mockResolvedValue({ ok: true, treatment: view });
+  vi.mocked(db.changeEndoStatusOn).mockResolvedValue({ ok: true, treatment: view });
+  vi.mocked(db.saveEndoVisitOn).mockResolvedValue({ ok: true, treatment: view, created: false, unchanged: false });
+  vi.mocked(db.addEndoAddendumOn).mockResolvedValue({ ok: true, created: true, treatment: view });
+  vi.mocked(db.setEndoCrownOn).mockResolvedValue({ ok: true, treatment: view });
 });
 describe("Endodontics response permissions across actual handlers", () => {
-  it.each(["doctor", "assistant"] as const)("redacts plan fields and derived progress for %s on GET", async (role) => {
+  it.each(["doctor", "reception"] as const)("redacts plan fields and derived progress for %s on GET", async (role) => {
     vi.mocked(requireSession).mockResolvedValue({ username: "synthetic", role, userId: 1, expiresAt: Date.now() + 10000 });
     const response = await GET(req(), params);
     const text = await response.text();
     expect(response.status).toBe(200); expect(text).not.toContain("PRIVATE"); expect(text).not.toContain("999");
     expect(JSON.parse(text).treatments[0]).toMatchObject({ crownPlanItem: null, crown: "ready" });
+  });
+  it("preserves the published assistant endodontics route boundary", async () => {
+    vi.mocked(requireSession).mockResolvedValue({username:"synthetic",role:"assistant",userId:1,expiresAt:Date.now()+10000});
+    expect((await GET(req(),params)).status).toBe(403);
+    expect(db.listPatientEndoWith).not.toHaveBeenCalled();
   });
   it.each([
     ["open", () => POST(req({ caseId: 1, toothCode: 36 }), params)],

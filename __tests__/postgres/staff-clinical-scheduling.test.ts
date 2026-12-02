@@ -258,3 +258,28 @@ it("keeps waiting roster, slot facts, contact events and contact writes inside c
   expect((await contact()).status).toBe(200);
   expect((await (await row.GET(request("GET","/"),ctx(ownEntry.id))).json()).events).toHaveLength(1);
 });
+
+it("revalidates clinical root-canal reads and writes before replay or audit and guards the same patient", async () => {
+  const endo=await import("../../app/api/patients/[id]/endo/route");
+  const crown=await import("../../app/api/patients/[id]/endo/[treatmentId]/crown/route");
+  const {careKeys}=await import("../../lib/staff-care-policy");
+  const pool=db.getPool();
+  const {rows:[p]}=await pool.query<{id:number}>("INSERT INTO patients(patient_number,full_name,primary_doctor_id) VALUES('SYNENDO2','Synthetic patient',$1) RETURNING id",[doctor]);
+  const {rows:[c]}=await pool.query<{id:number}>("INSERT INTO clinical_cases(patient_id,specialty,title,created_by) VALUES($1,'endodontics','Synthetic case','synthetic') RETURNING id",[p.id]);
+  const ctx={params:Promise.resolve({id:String(p.id)})};
+  const open=()=>endo.POST(request("POST","/",{caseId:c.id,toothCode:36}),ctx);
+  await login("admin",{[careKeys.endoDocument]:false}); actor={...actor,staffAccessOverrides:{}};
+  expect((await open()).status).toBe(403);
+  expect((await pool.query("SELECT id FROM endo_treatments WHERE patient_id=$1",[p.id])).rowCount).toBe(0);
+  await login("doctor");
+  const made=await open(); expect(made.status).toBe(201);
+  const tx=await made.json();
+  const crownCtx={params:Promise.resolve({id:String(p.id),treatmentId:String(tx.id)})};
+  await login("doctor",{[careKeys.endoView]:false}); actor={...actor,staffAccessOverrides:{}};
+  expect((await endo.GET(request("GET","/"),ctx)).status).toBe(403);
+  expect((await crown.PATCH(request("PATCH","/",{crownRequired:true}),crownCtx)).status).toBe(403);
+  await login("reception");
+  expect((await (await endo.GET(request("GET","/"),ctx)).json()).treatments).toHaveLength(1);
+  expect((await open()).status).toBe(403);
+  expect((await pool.query("SELECT id FROM audit_log WHERE action='endo.open' AND entity_id=$1",[String(p.id)])).rowCount).toBe(1);
+});

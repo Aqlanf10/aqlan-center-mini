@@ -5,9 +5,10 @@ import { getPatientFile, getSettingsSafe, ledgerBalancesByCurrency, patientChart
 import { PrintHeader } from "@/components/PrintHeader";
 import { PrintButton } from "@/components/PrintButton";
 import { PatientDossierEndo } from "@/components/PatientDossierEndo";
-import { listPatientEndo } from "@/lib/endodontics-db";
+import { readStaffEndo } from "@/lib/staff-endo-authority";
+import { endoVisible } from "@/lib/staff-care-policy";
 import { requireSession } from "@/lib/session";
-import { canAccessPatient } from "@/lib/patient-access";
+import { canAccessPatient, canViewPatientMoney } from "@/lib/patient-access";
 import { clinicDateString } from "@/lib/schedule";
 import { friendlyDateLong } from "@/lib/reminders";
 import {
@@ -102,7 +103,7 @@ export default async function PatientDossierPage({
   if (!(await canAccessPatient(session, id))) notFound();
   const showVitals = await staffActionAllowed(session, "clinical.vitals.view", true);
   const showChart = await staffActionAllowed(session, "clinical.chart.view", true);
-  const showFinance = await canAccessPatient(session, id, "canViewPatientPayments");
+  const showFinance = await canViewPatientMoney(session,id);
 
   const today = clinicDateString(new Date(), CLINIC_ZONE_FALLBACK);
 
@@ -112,7 +113,7 @@ export default async function PatientDossierPage({
     showFinance ? patientLedger(id).catch(() => null) : Promise.resolve(null),
     showFinance ? patientPlanCurrencies(id).catch(() => null) : Promise.resolve(null),
     getSettingsSafe(),
-    listPatientEndo(id).catch(() => null),
+    endoVisible(session) ? readStaffEndo(session,id).catch(() => null) : null,
   ]);
   /* (P1-5ب) الموقف المالي بعملاته — بقاعدة كشف الحساب نفسها: الدين بالسعودي يبقى
      سعوديًّا ودفعته تُسوّيه هو، لا رصيدًا يمنيًّا سالبًا. وأي فسادٍ في العملة يُخفي
@@ -378,7 +379,7 @@ export default async function PatientDossierPage({
           )}
         </div>
 
-        <PatientDossierEndo patientId={id} treatments={endoTreatments} />
+        {endoVisible(session) && <PatientDossierEndo patientId={id} treatments={endoTreatments} />}
 
         {/* 6. الموقف المالي للمريض */}
         {showFinance && !balances ? <p role="alert" style={{ margin: "3mm 0", fontSize: "8.5pt", color: "#9f1239" }}>

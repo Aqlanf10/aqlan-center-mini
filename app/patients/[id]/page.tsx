@@ -65,6 +65,7 @@ import { PatientCockpit } from "@/components/patient/PatientCockpit";
 import { useDismissibleDetails } from "@/components/useDismissibleDetails";
 import { CLINIC_BASE_CURRENCY, CURRENCY_LABEL, formatMoney, type Currency } from "@/lib/money";
 import { nextStep } from "@/lib/workflow";
+import { endoVisible } from "@/lib/staff-care-policy";
 import { maintenanceKeys, patientMaintenanceVisible } from "@/lib/staff-patient-maintenance-policy";
 import { visitAllowed, visitKeys } from "@/lib/staff-visit-policy";
 import { useSession, useSessionActions } from "@/components/SessionProvider";
@@ -151,6 +152,7 @@ function PatientFileWorkspace({ id, checkoutVisitRequest }: { id: string; checko
   const session = useSession();
   const admin = isAdmin(session?.role);
   const canRemoveFile = patientMaintenanceVisible(session,maintenanceKeys.remove);
+  const visibleTreatmentSubtabs = TREATMENT_SUBTABS.filter(tab=>tab.id !== "endo" || endoVisible(session));
   const canMergeFile = patientMaintenanceVisible(session,maintenanceKeys.merge);
   // (TD-05) الأساس دستوري من الكود.
   const base: Currency = CLINIC_BASE_CURRENCY;
@@ -1253,12 +1255,12 @@ function PatientFileWorkspace({ id, checkoutVisitRequest }: { id: string; checko
                   if (!setTreatmentSubTab(event.target.value as TreatmentSubTab)) event.currentTarget.value = treatmentSubTab;
                 }}
                 className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-2 py-2 text-sm font-bold text-navy-900">
-                {TREATMENT_SUBTABS.map((section) => <option key={section.id} value={section.id}>{section.title}</option>)}
+                {visibleTreatmentSubtabs.map((section) => <option key={section.id} value={section.id}>{section.title}</option>)}
               </select>
             </label>
 
             <div className="hidden flex-wrap gap-1 sm:flex" aria-label="أقسام العلاج">
-              {TREATMENT_SUBTABS.map((subTab) => {
+              {visibleTreatmentSubtabs.map((subTab) => {
                 const isSelected = treatmentSubTab === subTab.id;
                 let badgeContent: React.ReactNode = null;
                 if (subTab.id === "ortho" && summary?.counts.orthoCase) {
@@ -1340,12 +1342,12 @@ function PatientFileWorkspace({ id, checkoutVisitRequest }: { id: string; checko
             </section>
           )}
 
-          {treatmentSubTab === "endo" && (
+          {treatmentSubTab === "endo" && endoVisible(session) && (
             <section aria-label="علاج الجذور">
               <AssessmentBanner cases={summary?.assessmentCases ?? []} specialty="endodontics"
                 hint="افتح السنّ في علاج الجذور واختر هذه الحالة — التشخيص والقنوات يسجّلها الطبيب." />
               <LegacyCaseBanner cases={summary?.legacyCases ?? []} specialty="endodontics" />
-              <PatientEndo {...endoNavigation} patientId={patient.id} pendingAssessments={summary?.assessmentCases} onClinicalChange={refreshWorkflow} canWrite={session?.role === "doctor" || admin}
+              <PatientEndo {...endoNavigation} patientId={patient.id} pendingAssessments={summary?.assessmentCases} onClinicalChange={refreshWorkflow} canWrite={endoVisible(session,true)}
                 authorityKey={`${session?.username ?? ""}:${JSON.stringify(session?.permissions ?? {})}`}
                 canEditPlans={admin || session?.permissions?.canEditPlans === true} onDraftChange={trackEndoDraft}
                 openVisitId={draftVisit?.id ?? null} workflowReady={summary !== null} workflowIsCurrent={workflowIsCurrent} />

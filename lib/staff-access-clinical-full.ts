@@ -1,3 +1,4 @@
+import { careActions, careKeys } from "./staff-care-policy";
 import { waitingRosterActions, waitingRosterKeys } from "./staff-waiting-roster-policy";
 import { maintenanceKeys, patientMaintenanceActions } from "./staff-patient-maintenance-policy";
 import { visitActions, visitKeys } from "./staff-visit-policy";
@@ -42,11 +43,16 @@ const schedulingActions: readonly StaffAccessAction[] = [
     scope: "تشغيل أو إيقاف إشعار التأخير فقط مع توثيق التغيير." },
 ].map(action => ({ ...action, module: "المواعيد والجدولة", allowDelegation: false, eligibleRoles: clinicRoles }));
 
-export const clinicalFullActions: readonly StaffAccessAction[] = [...schedulingActions, ...familyActions, ...visitActions, ...patientMaintenanceActions, ...waitingRosterActions];
+export const clinicalFullActions: readonly StaffAccessAction[] = [...schedulingActions, ...familyActions, ...visitActions, ...patientMaintenanceActions, ...waitingRosterActions, ...careActions];
 
 const routes: Record<string, Record<string, readonly string[]>> = {
   "/api/patients/[id]": { DELETE: [maintenanceKeys.remove] },
   "/api/patients/[id]/merge": { POST: [maintenanceKeys.merge] },
+  "/api/patients/[id]/endo": { GET:[careKeys.endoView],POST:[careKeys.endoDocument] },
+  "/api/patients/[id]/endo/[treatmentId]": { PATCH:[careKeys.endoDocument] },
+  "/api/patients/[id]/endo/[treatmentId]/crown": { PATCH:[careKeys.endoDocument] },
+  "/api/patients/[id]/endo/[treatmentId]/visits": { PUT:[careKeys.endoDocument] },
+  "/api/patients/[id]/endo/[treatmentId]/visits/[endoVisitId]/addenda": { POST:[careKeys.endoDocument] },
   "/waiting-list": { GET:[waitingRosterKeys.view] },
   "/api/waiting-list": { GET:[waitingRosterKeys.view] },
   "/api/waiting-list/[id]": { GET:[waitingRosterKeys.view], PATCH:["waiting.entries.edit-preferences","waiting.entries.close",waitingRosterKeys.contact,"appointments.create"] },
