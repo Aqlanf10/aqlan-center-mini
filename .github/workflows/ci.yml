@@ -3,7 +3,7 @@ name: CI
 on:
   pull_request:
     # Run the same mandatory gates for the current Staging integration PRs.
-    branches: [main, "feat/dot-staging-integrated-20261128", "feat/dot-staging-632-numbering-639-20261201"]
+    branches: [main, "feat/dot-staging-integrated-20261128", "feat/dot-staging-632-numbering-639-20261201", "feat/numbering-activation-closure-20261201"]
   push:
     branches: [main, "feat/**", "hardening/**", "fix/**"]
   workflow_dispatch:
