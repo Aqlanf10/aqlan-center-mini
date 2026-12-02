@@ -92,8 +92,6 @@ async function credit(c:DbClient,doc:SupplierDocument,inv:Invoice,actor:Inventor
   return {priorId:doc.returnId,adjustmentId:a.id,nativeMinor:Number(native)};
 }
 async function reverse(c:DbClient,doc:SupplierDocument,inv:Invoice,actor:InventoryActor):Promise<Effect>{
-  invariant(actor.role==="admin","operation_forbidden","Existing cash-void eligibility required");
-  await requireInventoryAction(c,actor,"finance.expenses.void",true);
   invariant(positive(doc.expenseId),"invalid_document","Choose an original payment");
   const {rows:[e]}=await c.query("SELECT amount_minor FROM expenses WHERE id=$1 AND payable_id=$2 AND party_id=$3 AND amount_minor>0 AND reversal_of_id IS NULL FOR UPDATE",
     [doc.expenseId,inv.payable_id,inv.party_id]);
@@ -112,6 +110,10 @@ export async function postSupplierDocument(signed:SessionPayload,input:SupplierD
     await requireInventoryAction(c,actor,"finance.suppliers.view",fresh.role==="admin");
     await requireInventoryAction(c,actor,supplierDocumentPermissions[saved.kind],false);
     if(saved.kind==="supplier.return.stock") await requireInventoryAction(c,actor,"inventory.orders.view",fresh.role==="admin");
+    if(saved.kind==="supplier.payment.reverse"){
+      invariant(actor.role==="admin","operation_forbidden","Existing cash-void eligibility required");
+      await requireInventoryAction(c,actor,"finance.expenses.void",true);
+    }
     const claims=await proof?.current(c,fresh);
     invariant(claims && saved.authority?.realmId===claims.realmId && saved.authority.subjectId===claims.subjectId,
       "supplier_saved_authority_mismatch","Verified target and subject required");

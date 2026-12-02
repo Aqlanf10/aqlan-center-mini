@@ -114,27 +114,6 @@ it("P36 uses real target-bound commands for 150/148 cartridges, two supplier inv
   const newer=await get(owner,suppliers+"?orderId="+order.id);
   expect(newer.authority.realmId).toBe(authority.realmId);expect(newer.authority.executionEpochId).not.toBe(authority.generation);
   expect((await post(owner,suppliers,{command:"supplier.execute",admission:first.admission})).status).toBe("committed");
-  if(process.env.SUPPLIER_PREVIOUS_STANDALONE){
-    const pending=await post(owner,suppliers,{command:"supplier.admit",intent:{...first.intent,nonce:k(),authority:newer.authority}});
-    await f.restoredSupplierServers(proposals,process.env.SUPPLIER_PREVIOUS_STANDALONE,async ({restoredOrigin,previousOrigin,restoredPool,prepare,bind})=>{
-      const relative=suppliers+"?orderId="+order.id;
-      expect((await owner.request.get(previousOrigin+relative)).status()).not.toBe(200);
-      expect((await owner.request.get(restoredOrigin+relative)).status()).toBe(503);
-      expect((await restoredPool.query("SELECT count(*)::int n FROM supplier_invoice_postings")).rows[0].n).toBe(2);
-      await prepare();
-      expect((await owner.request.get(restoredOrigin+relative)).status()).toBe(503);
-      await bind(f.owner.id);
-      const restored=await get(owner,restoredOrigin+relative);
-      expect(restored.authority.realmId).not.toBe(newer.authority.realmId);
-      expect(restored.authority.subjectId).not.toBe(newer.authority.subjectId);
-      expect(restored.authority.executionEpochId).not.toBe(newer.authority.executionEpochId);
-      for(const admission of [first.admission,pending]){
-        const res=await owner.request.post(restoredOrigin+suppliers,{headers:{Origin:restoredOrigin},data:{command:"supplier.execute",admission}});
-        expect(res.status(),await res.text()).toBe(403);
-      }
-      expect((await restoredPool.query("SELECT COUNT(*)::int AS count,SUM(amount_minor)::int AS cash FROM expenses WHERE party_id=$1",[supplier])).rows[0]).toEqual({count:1,cash:50000});
-    });
-  }
   // The complete P36 figures are verified above before independent return/advance documents.
   const staff=await f.addStaff("admin","supplier-finance","Synthetic supplier document operator");
   await f.inventoryOperator("bind",staff.id);
@@ -170,6 +149,40 @@ it("P36 uses real target-bound commands for 150/148 cartridges, two supplier inv
   const settled=await get(finance,suppliers+"?orderId="+order.id);
   expect(settled.invoices.map((r:{effectiveMinor:number,settledMinor:number})=>[r.effectiveMinor,r.settledMinor]).sort()).toEqual([[10000,5000],[18000,0]]);
   expect((await f.db.query("SELECT count(*)::int n FROM inventory_supplier_documents")).rows[0].n).toBe(4);
+  if(process.env.SUPPLIER_PREVIOUS_STANDALONE){
+    const pending=await post(owner,suppliers,{command:"supplier.admit",intent:{...first.intent,nonce:k(),authority:newer.authority}});
+    const competitor={...first.intent,nonce:k(),authority:newer.authority};
+    const denied=await post(owner,suppliers,{command:"supplier.admit",intent:competitor});
+    expect(denied).toMatchObject({status:"rejected",code:"supplier_invoice_intent_pending"});
+    const retired=await post(owner,suppliers,{command:"supplier.admit",intent:{...second.intent,nonce:k(),authority:newer.authority}});
+    expect((await post(owner,suppliers,{command:"supplier.retire",admission:retired,reason})).status).toBe("retired");
+    await f.restoredSupplierServers(proposals,process.env.SUPPLIER_PREVIOUS_STANDALONE,async ({restoredOrigin,previousOrigin,restoredPool,prepare,bind})=>{
+      const relative=suppliers+"?orderId="+order.id;
+      expect((await owner.request.get(previousOrigin+relative)).status()).not.toBe(200);
+      expect((await owner.request.get(restoredOrigin+relative)).status()).toBe(503);
+      expect((await restoredPool.query("SELECT count(*)::int n FROM supplier_invoice_postings")).rows[0].n).toBe(2);
+      await prepare();
+      expect((await owner.request.get(restoredOrigin+relative)).status()).toBe(503);
+      await bind(f.owner.id);
+      const restored=await get(owner,restoredOrigin+relative);
+      expect(restored.authority.realmId).not.toBe(newer.authority.realmId);
+      expect(restored.authority.subjectId).not.toBe(newer.authority.subjectId);
+      expect(restored.authority.executionEpochId).not.toBe(newer.authority.executionEpochId);
+      for(const [command,admission] of [["supplier.execute",first.admission],["supplier.execute",retired],["supplier.execute",pending],["supplier.retire",pending]]){
+        const res=await owner.request.post(restoredOrigin+suppliers,{headers:{Origin:restoredOrigin},data:{command,admission,reason}});
+        expect(res.status(),await res.text()).toBe(403);
+      }
+      expect(restored.invoices.map((r:{effectiveMinor:number,settledMinor:number})=>[r.effectiveMinor,r.settledMinor]).sort()).toEqual([[10000,5000],[18000,0]]);
+      for(const row of restored.invoices)expect(row).toMatchObject({canPost:false,canCancel:false});
+      const sourceBlock=await owner.request.post(restoredOrigin+suppliers,{headers:{Origin:restoredOrigin},data:{command:"supplier.admit",intent:{...first.intent,nonce:k(),authority:restored.authority}}});
+      expect(await sourceBlock.json()).toMatchObject({status:"rejected",code:"supplier_invoice_intent_pending"});
+      const expenses=await restoredPool.query("SELECT currency, array_agg(amount_minor::text ORDER BY id) AS amounts FROM expenses WHERE party_id=$1 GROUP BY currency ORDER BY currency",[supplier]);
+      expect(expenses.rows).toEqual([{currency:"SAR",amounts:["40000"]},{currency:"YER",amounts:["50000","-50000"]}]);
+      await bind(staff.id);
+      const replay=await finance.request.post(restoredOrigin+suppliers,{headers:{Origin:restoredOrigin},data:{command:ret.kind,document:ret}});
+      expect(replay.status()).toBe(403);
+    });
+  }
   await finance.close();
   await f.revokeOwner();
   expect((await owner.request.get(suppliers+"?orderId="+order.id)).status()).toBe(503);

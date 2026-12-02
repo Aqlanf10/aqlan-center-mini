@@ -64,6 +64,16 @@ export async function withRestoredSupplierServers<T>(input:{
     }finally{sourceConnection.release();}
     const restore=(local:URL,path:string)=>stagedRestore({archivePath:archive,targetUrl:local.href,stagingDir:join(input.directory,path),allowNonEmptyTarget:true});
     const result=await restore(url,"restored-documents");assert.ok(result.ok,result.errors.join(", "));
+    const tables=["inventory_supplier_intents","inventory_supplier_intent_rejections","inventory_command_bindings",
+      "inventory_command_retirements","inventory_operations","supplier_invoices","supplier_invoice_postings","supplier_invoice_number_claims",
+      "supplier_invoice_payable_links","inventory_supplier_documents","expenses","payables","expense_payable_allocations",
+      "payable_adjustments","inventory_movements","inventory_movement_allocations","stock_lots","custody_usage_events"];
+    for(const table of tables){
+      // PostgreSQL assigns a fresh creating transaction ID when the binding is restored.
+      const fields=table==="inventory_command_bindings"?"to_jsonb(t)-'created_xid'":"to_jsonb(t)";
+      const query=`SELECT ${fields} row FROM public.${table} t ORDER BY (${fields})::text`;
+      assert.deepEqual((await target.query(query)).rows,(await source.query(query)).rows,table);
+    }
     assert.equal((await target.query("SELECT count(*)::int n FROM pg_db_role_setting s CROSS JOIN LATERAL unnest(s.setconfig) entry WHERE s.setdatabase=(SELECT oid FROM pg_database WHERE datname=current_database()) AND split_part(entry,'=',1)='aqlan.inventory_target'")).rows[0].n,0);
     const candidate=resolve(".next/standalone"),previous=resolve(input.previous);
     assert.notEqual((await readFile(join(candidate,".next/BUILD_ID"),"utf8")).trim(),(await readFile(join(previous,".next/BUILD_ID"),"utf8")).trim());
