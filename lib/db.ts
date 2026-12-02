@@ -16580,10 +16580,7 @@ export async function* backupSnapshotSqlLines(pool: Queryable): AsyncGenerator<s
        )`,
   );
   if (hiddenNumberingState.length) throw new Error("Patient numbering policy, patients and audit must be fully exportable");
-  const { rows: [numberingSchema] } = await pool.query<{
-    managed: boolean;
-    prepared: boolean;
-  }>(
+  const { rows: [numberingSchema] } = (await pool.query(
     `SELECT (pg_catalog.to_regnamespace('numbering_bridge') IS NOT NULL
       OR EXISTS (SELECT FROM pg_catalog.pg_constraint
         WHERE conrelid = pg_catalog.to_regclass('public.patient_numbering_policy')
@@ -16591,7 +16588,7 @@ export async function* backupSnapshotSqlLines(pool: Queryable): AsyncGenerator<s
       EXISTS (SELECT FROM pg_catalog.pg_constraint
         WHERE conrelid = pg_catalog.to_regclass('public.patient_numbering_policy')
           AND conname = 'patient_numbering_preflight_pair' AND convalidated) AS prepared`,
-  );
+  )) as { rows: { managed: boolean; prepared: boolean }[] };
   const managedNumbering = numberingSchema.managed;
   const legacyPreparation = numberingSchema.prepared && !managedNumbering;
   if ((managedNumbering || legacyPreparation) && !tables.includes("patient_numbering_policy")) {
