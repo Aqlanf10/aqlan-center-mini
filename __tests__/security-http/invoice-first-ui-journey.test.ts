@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
-import { Client } from "pg";
+import { Pool } from "pg";
+import { restoreHistoricalCancelledInvoice } from "../postgres/_historical-invoice-cancellation";
 import { authedGet, authedMutation, baseUrl, harness } from "./_server";
 
 /**
@@ -11,7 +12,7 @@ import { authedGet, authedMutation, baseUrl, harness } from "./_server";
 
 let browser: Browser;
 let h: Awaited<ReturnType<typeof harness>>;
-let db: Client;
+let db: Pool;
 let patientId = 0;
 let serviceId = 0;
 let doctorId = 0;
@@ -19,8 +20,7 @@ const stamp = Date.now();
 
 beforeAll(async () => {
   h = await harness();
-  db = new Client({ connectionString: h.seeded.dbUrl, ssl: false });
-  await db.connect();
+  db = new Pool({ connectionString: h.seeded.dbUrl, ssl: false });
   browser = await chromium.launch({ headless: true, executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE || undefined });
   const { rows: [doctor] } = await db.query<{ party_id: number }>(`SELECT party_id FROM users WHERE username = 'secdoctora'`);
   doctorId = doctor.party_id;
@@ -193,10 +193,9 @@ describe("INV-LINK D — invoice-first journey", () => {
     };
     expect(created.clinical.links).toHaveLength(1);
     const { caseId, planItemId } = created.clinical.links[0];
-    const cancelledResponse = await authedMutation(`/api/invoices/${created.id}`, h.sessions.admin, "PATCH", JSON.stringify({
-      status: "cancelled", reason: "إلغاء الفاتورة قبل التقييم السريري للاختبار",
-    }));
-    expect(cancelledResponse.status).toBe(200);
+    // Existing releases could cancel this linked invoice. Restore that precise historical
+    // state to exercise the clinical reader without admitting a new cancellation today.
+    await restoreHistoricalCancelledInvoice(created.id, { actor: "historical-clinic", actorRole: "admin" }, db);
     const financialState = async () => ({
       invoices: (await db.query(`SELECT id, status FROM invoices WHERE patient_id = $1 ORDER BY id`, [cancelledPatientId])).rows,
       plans: (await db.query(`SELECT id, consent_at FROM treatment_plans WHERE patient_id = $1 ORDER BY id`, [cancelledPatientId])).rows,

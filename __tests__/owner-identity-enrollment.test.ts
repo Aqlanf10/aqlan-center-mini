@@ -1,5 +1,12 @@
 import { createHash, randomBytes } from "node:crypto";
 import { describe, expect, it } from "vitest";
+import { clinicalCapabilityOf } from "@/lib/clinical-identity";
+import {
+  ADMIN_PERMISSIONS,
+  DEFAULT_DOCTOR_PERMISSIONS,
+  parseDoctorPermissions,
+  RECEPTION_PERMISSIONS,
+} from "@/lib/doctor-permissions";
 import {
   OWNER_EXCLUSIVE_OPERATIONS_LIST,
   formatOwnerEnrollmentTarget,
@@ -109,5 +116,50 @@ describe("owner-identity-contract", () => {
       if (savedEnv === undefined) delete process.env.DATABASE_ENVIRONMENT;
       else process.env.DATABASE_ENVIRONMENT = savedEnv;
     }
+  });
+});
+
+describe("Batch 2 — Owner clinician capability & per-employee mistaken invoice cancel grant", () => {
+  it("activates clinical capability for a protected admin account linked to an active doctor party", () => {
+    expect(clinicalCapabilityOf({ role: "admin", doctorPartyId: null })).toMatchObject({
+      ok: false,
+      partyId: null,
+    });
+    expect(clinicalCapabilityOf({ role: "admin", doctorPartyId: 17 })).toEqual({
+      ok: true,
+      partyId: 17,
+      reason: "",
+    });
+    expect(clinicalCapabilityOf({ role: "reception", doctorPartyId: 17 })).toMatchObject({
+      ok: false,
+      partyId: null,
+    });
+  });
+
+  it("defaults canCancelMistakenInvoices to false for every role including admin, and preserves explicit grants without wiping other permissions", () => {
+    expect(ADMIN_PERMISSIONS.canCancelMistakenInvoices).toBe(false);
+    expect(RECEPTION_PERMISSIONS.canCancelMistakenInvoices).toBe(false);
+    expect(DEFAULT_DOCTOR_PERMISSIONS.canCancelMistakenInvoices).toBe(false);
+
+    for (const role of ["admin", "reception", "doctor", "cashier", "accountant"]) {
+      expect(parseDoctorPermissions(null, role).canCancelMistakenInvoices).toBe(false);
+      expect(parseDoctorPermissions("{}", role).canCancelMistakenInvoices).toBe(false);
+    }
+
+    const grantedReception = parseDoctorPermissions(
+      JSON.stringify({ canCollectPayments: true, canCancelMistakenInvoices: true }),
+      "reception",
+    );
+    expect(grantedReception.canCollectPayments).toBe(true);
+    expect(grantedReception.canPrintOwnReceipts).toBe(false);
+    expect(grantedReception.canCancelMistakenInvoices).toBe(true);
+
+    const grantedAdmin = parseDoctorPermissions(
+      JSON.stringify({ canCancelMistakenInvoices: true }),
+      "admin",
+    );
+    expect(grantedAdmin.canCancelMistakenInvoices).toBe(true);
+    expect(grantedAdmin.canViewAllPatients).toBe(true);
+    expect(grantedAdmin.canManageUsers).toBe(true);
   });
 });

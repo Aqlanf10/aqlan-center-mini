@@ -5,6 +5,10 @@ import { createStaffUser, findUserByUsername, listUsers, recordAudit } from "@/l
 import { hashPassword } from "@/lib/auth";
 import { isAdmin, isRole } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
+import {
+  evaluateOwnerAuthorityForSession,
+  resolveOwnerProofConfig,
+} from "@/lib/owner-proof-runtime";
 import type { DoctorPermissions, DoctorCommissionConfig } from "@/lib/doctor-permissions";
 import { validateDoctorCommissionConfigInput } from "@/lib/doctor-permissions";
 
@@ -18,9 +22,20 @@ const forbidden = () =>
 export async function GET() {
   const session = await requireSession();
   if (!session) return denied();
-  if (!isAdmin(session.role)) return forbidden();
+  const ownerAuth = await evaluateOwnerAuthorityForSession(session);
+  if (!isAdmin(session.role) && !ownerAuth.isVerifiedOwner) return forbidden();
   try {
-    return NextResponse.json(await listUsers());
+    const users = await listUsers();
+    if (ownerAuth.boundOwnerUserId === null) {
+      return NextResponse.json(users);
+    }
+    return NextResponse.json(
+      users.map((entry) =>
+        entry.id === ownerAuth.boundOwnerUserId
+          ? { ...entry, isBoundOwner: true }
+          : entry,
+      ),
+    );
   } catch {
     return NextResponse.json({ message: "تعذّر تحميل المستخدمين." }, { status: 500 });
   }
@@ -29,17 +44,72 @@ export async function GET() {
 export async function POST(request: Request) {
   const session = await requireSession();
   if (!session) return denied();
-  if (!isAdmin(session.role)) return forbidden();
+  const ownerAuth = await evaluateOwnerAuthorityForSession(session);
+  if (!isAdmin(session.role) && !ownerAuth.isVerifiedOwner) return forbidden();
 
   let body: unknown;
-  try { body = await readJsonBody(request, JSON_BODY_LIMIT_BYTES); } catch (error) { const bounded = bodyErrorResponse(error); if (bounded) return bounded;
+  try {
+    body = await readJsonBody(request, JSON_BODY_LIMIT_BYTES);
+  } catch (error) {
+    const bounded = bodyErrorResponse(error);
+    if (bounded) return bounded;
     return NextResponse.json({ message: "طلب غير صالح." }, { status: 400 });
   }
   const source = (body ?? {}) as Record<string, unknown>;
 
+  const rawPermissions =
+    source.permissions && typeof source.permissions === "object"
+      ? (source.permissions as Record<string, unknown>)
+      : null;
+  const requestsMistakenInvoiceGrant = rawPermissions?.canCancelMistakenInvoices === true;
+
+  if (
+    (source.role === "admin" || requestsMistakenInvoiceGrant) &&
+    resolveOwnerProofConfig().kind !== "unconfigured" &&
+    ownerAuth.proofState === "unreachable"
+  ) {
+    return NextResponse.json(
+      {
+        message:
+          "خدمة إثبات هوية المالك غير متاحة حاليًا — تُحجب صلاحيات المالك الحصرية وحسابات الإدارة لحين عودة الخدمة.",
+      },
+      { status: 503 },
+    );
+  }
+
+  if (source.role === "admin" && !ownerAuth.isVerifiedOwner) {
+    await recordAudit({
+      action: "user.protected_owner.denied",
+      entity: "user",
+      entityId: session.userId,
+      entityLabel: session.username,
+      details: { المحاولة: "إنشاء حساب مدير دون هوية المالك المرتبط" },
+      actor: session.username,
+      actorRole: session.role,
+    }).catch(() => {});
+    return NextResponse.json(
+      { message: "إنشاء حساب مدير صلاحية حصرية للمالك المرتبط." },
+      { status: 403 },
+    );
+  }
+
+  if (requestsMistakenInvoiceGrant && !ownerAuth.isVerifiedOwner) {
+    await recordAudit({
+      action: "user.protected_owner.denied",
+      entity: "user",
+      entityId: session.userId,
+      entityLabel: session.username,
+      details: { المحاولة: "منح إذن إلغاء فاتورة صادرة بالخطأ عند إنشاء مستخدم" },
+      actor: session.username,
+      actorRole: session.role,
+    }).catch(() => {});
+    return NextResponse.json(
+      { message: "منح أو سحب إذن «إلغاء فاتورة صادرة بالخطأ» صلاحية حصرية للمالك المرتبط." },
+      { status: 403 },
+    );
+  }
+
   const username = typeof source.username === "string" ? source.username.trim() : "";
-  // اسم الدخول بلا مسافات ولا حروف عربية: يُكتب على لوحة مفاتيح قد تكون بالإنجليزية،
-  // ومسافةٌ في آخره خطأٌ لا يراه أحد ويمنع الدخول إلى الأبد.
   if (!/^[A-Za-z0-9._-]{3,32}$/.test(username)) {
     return NextResponse.json(
       { message: "اسم الدخول بالإنجليزية والأرقام فقط، من 3 إلى 32 حرفًا." },
@@ -58,16 +128,10 @@ export async function POST(request: Request) {
     return NextResponse.json({ message: "اختر الدور." }, { status: 400 });
   }
 
-  /* التخصص والفرع والصلاحيات والعمولة (صلاحيات الوكيل المساعد) — اختيارية.
-     الصلاحيات المرسلة تُخزّن كما جاءت من المدير؛ والخادم يدمجها بالقيم
-     الافتراضية الآمنة عند القراءة، فحقلٌ ناقص لا يفتح ما أُغلق. */
   const specialty = typeof source.specialty === "string" ? source.specialty.trim() : undefined;
   const branch = typeof source.branch === "string" ? source.branch.trim() : undefined;
-  const permissions = (source.permissions && typeof source.permissions === "object")
-    ? (source.permissions as DoctorPermissions)
-    : undefined;
-  /* (P0-1) إعداد العمولة يُتحقَّق منه قبل الحفظ: نسبةٌ خارج المدى تُرفض برسالة،
-     لا تُستبدل بالافتراضي بصمت. */
+  const permissions = rawPermissions ? (rawPermissions as unknown as DoctorPermissions) : undefined;
+
   let commissionConfig: DoctorCommissionConfig | undefined;
   if (source.commissionConfig !== undefined && source.commissionConfig !== null) {
     const checked = validateDoctorCommissionConfigInput(source.commissionConfig);
@@ -79,26 +143,45 @@ export async function POST(request: Request) {
     if (await findUserByUsername(username)) {
       return NextResponse.json({ message: "اسم الدخول مستخدم بالفعل." }, { status: 409 });
     }
-    const created = await createStaffUser({
-      username, displayName, role: source.role,
-      passwordHash: await hashPassword(password),
-      specialty, branch, permissions, commissionConfig,
-    }, { actor: session.username, actorRole: session.role, reason: "إنشاء مستخدم" });
+    const created = await createStaffUser(
+      {
+        username,
+        displayName,
+        role: source.role,
+        passwordHash: await hashPassword(password),
+        specialty,
+        branch,
+        permissions,
+        commissionConfig,
+      },
+      { actor: session.username, actorRole: session.role, reason: "إنشاء مستخدم" },
+    );
     await recordAudit({
-      action: "user.create", entity: "user", entityId: created.id,
+      action: "user.create",
+      entity: "user",
+      entityId: created.id,
       entityLabel: created.username,
       details: {
-        الدور: created.role, الاسم: created.displayName,
+        الدور: created.role,
+        الاسم: created.displayName,
         ...(specialty ? { التخصص: specialty } : {}),
         ...(permissions ? { الصلاحيات: "مخصّصة" } : {}),
+        ...(requestsMistakenInvoiceGrant ? { إلغاء_فاتورة_بالخطأ: true } : {}),
         ...(commissionConfig ? { العمولة: "مخصّصة" } : {}),
       },
-      actor: session.username, actorRole: session.role,
+      actor: session.username,
+      actorRole: session.role,
     });
-    return NextResponse.json({
-      id: created.id, username: created.username,
-      displayName: created.displayName, role: created.role, isActive: created.isActive,
-    }, { status: 201 });
+    return NextResponse.json(
+      {
+        id: created.id,
+        username: created.username,
+        displayName: created.displayName,
+        role: created.role,
+        isActive: created.isActive,
+      },
+      { status: 201 },
+    );
   } catch {
     return NextResponse.json({ message: "تعذّر إنشاء المستخدم." }, { status: 500 });
   }

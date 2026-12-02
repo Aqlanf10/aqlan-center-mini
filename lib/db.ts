@@ -9576,7 +9576,7 @@ export async function lockPlanItemsBilledBy(client: DbClient, invoiceId: number)
  * (INV-LINK B) فاتورةٌ أُلغيت لا تبقى سندًا لقبول بند الخطة ماليًّا: يبقى نسب الفاتورة محفوظًا ويصبح البند «يحتاج مراجعةً
  * مالية) ويبقى سجلّه السريري والحالة كما هما — لا حذف ولا مسح. في معاملة الإلغاء نفسها، ومُدقَّقًا.
  */
-async function releasePlanItemFinancialLinks(
+export async function releasePlanItemFinancialLinks(
   client: DbClient, invoiceId: number, actor: string, actorRole: string | null, why: string,
 ): Promise<void> {
   const { rows } = await client.query<{ id: number; service_name: string; patient_id: number }>(
@@ -9598,7 +9598,7 @@ async function releasePlanItemFinancialLinks(
  * (P1-C) فاتورةٌ أُلغيت (أو صُحّحت بإلغاءٍ وإعادة إصدار) لا تبقى سندًا لقرار «فوتِرت»: تعود الشدّة المرتبطة
  * بها معلّقةً لقرارٍ جديد، في معاملة الإلغاء نفسها، ومُدقَّقة.
  */
-async function reopenOrthoDecisionsForInvoice(client: DbClient, invoiceId: number, actor: string, actorRole: string | null): Promise<void> {
+export async function reopenOrthoDecisionsForInvoice(client: DbClient, invoiceId: number, actor: string, actorRole: string | null): Promise<void> {
   const { rows } = await client.query<{ id: number }>(
     `UPDATE ortho_adjustments
         SET billing_decision = NULL, billing_decision_reason = NULL, billing_decided_by = NULL,
@@ -13614,111 +13614,72 @@ export interface CommissionRow {
   labCostNotDeductedCount: number;
 }
 
-/**
- * عمولات الأطباء عن مدى تاريخي — (P-01 owner review — تصحيح ٢) لكل (طبيب × عملة).
- *
- * التوزيع يجري على **كل** فواتير المريض ودفعاته — لا على المدى وحده — ثم تُحسب
- * فواتير المدى. وكل جانبٍ بعملة الاتفاق: الاستحقاق بعملة كل فاتورة، والتحصيل
- * بدلول عملته (عقد التسوية نفسه: عملة فاتورتها أو خطتها أو الأساس، وبمبلغها إن
- * وافقت الدلو وبمكافئها المسجَّل وإلا)، والمصروف للطبيب بعملته نفسها حصرًا. فلا
- * يُحوَّل عملٌ إلى يمني بصمت، ولا يُخلط دلوٌ بدلو.
- */
-export async function commissionReport(
-  from: string,
-  to: string,
-  /** (COMM-DETAIL-1) مجمِّع التفصيل — اختياري؛ لا يغيّر أي رقم من المجاميع. */
-  detail?: CommissionDetailCollector,
-  queryRunner?: DbClient | DbPool,
-): Promise<CommissionRow[]> {
-  await ensureSchema();
-  if(!queryRunner)return withFinancialReadSnapshot(getPool(),runner=>commissionReport(from,to,detail,runner),pgliteInstance!==null);
-  const pool = queryRunner ?? getPool();
-
-  const [{ rows: doctorRows }, { rows: invoiceRows }, { rows: paidRows }] = await Promise.all([
-    pool.query<{ id: number; name: string; commission_percent: string }>(
-      `SELECT id, name, commission_percent FROM parties WHERE kind = 'doctor'`,
-    ),
-    pool.query<{
-      patient_id: number; invoice_id: number; net_minor: string; created_at: Date; created_at_us: string; issued_at: Date; issued_at_us: string;
-      clinic_date: Date; doctor_id: number | null; share_minor: string; base_currency: string;
-      service_id: number | null; category: string | null; service_name: string | null;
-      case_id: number | null; plan_id: number | null; allocation_origin_id: number | null;
-    }>(
-      `SELECT i.patient_id,
-              i.id AS invoice_id,
-              /* Follow persisted same-patient/currency edges, not MIN(id) or a note.
-                 A currency reissue starts a new allocation identity; its policy time is separate. */
-              (WITH RECURSIVE lineage(id) AS (
-                SELECT i.id UNION
-                SELECT original.id FROM invoice_corrections c
-                  JOIN lineage l ON c.corrected_invoice_id=l.id
-                  JOIN invoices original ON original.id=c.original_invoice_id
-                 WHERE c.patient_id=i.patient_id AND original.patient_id=i.patient_id
-                   AND original.base_currency=i.base_currency AND c.currency=i.base_currency
-                   AND COALESCE(c.original_currency,c.currency)=i.base_currency
-              ) SELECT l.id FROM lineage l WHERE NOT EXISTS (
-                SELECT 1 FROM invoice_corrections c WHERE c.corrected_invoice_id=l.id
-                  AND c.original_invoice_id IN(SELECT id FROM lineage)
-              )) AS allocation_origin_id,
-              GREATEST(0, i.total_minor - i.discount_minor) AS net_minor,
-              i.base_currency,
-              i.created_at AS issued_at, to_char(i.created_at, 'US') AS issued_at_us,
-              COALESCE(currency_origin.created_at,i.created_at) AS created_at, to_char(COALESCE(currency_origin.created_at,i.created_at), 'US') AS created_at_us,
-              (i.created_at AT TIME ZONE $1)::date AS clinic_date,
-              it.doctor_id,
-              it.service_id,
-              s.category,
-              COALESCE(s.name, it.description) AS service_name,
-              pi.case_id,
-              /* فاتورة القسط لا تمرّ بإجراء زيارة: خطتها على الفاتورة نفسها (فتسري نسبة الخطة الخاصة عليها). */
-              COALESCE(pi.plan_id, i.plan_id) AS plan_id,
-              COALESCE(SUM(it.total_minor), 0) AS share_minor
-         FROM invoices i
-         LEFT JOIN LATERAL (
-           WITH RECURSIVE lineage(id) AS (SELECT i.id UNION
-             SELECT c.original_invoice_id FROM invoice_corrections c JOIN lineage l ON c.corrected_invoice_id=l.id)
-           SELECT original.created_at FROM invoice_corrections c
-           JOIN invoice_settlement_reclassifications d ON d.correction_id=c.id
-           JOIN invoices original ON original.id=c.original_invoice_id
-           WHERE c.corrected_invoice_id IN(SELECT id FROM lineage) ORDER BY d.id LIMIT 1
-         ) currency_origin ON TRUE
-         LEFT JOIN invoice_items it ON it.invoice_id = i.id
-         LEFT JOIN services s ON s.id = it.service_id
-         /* (COMM-DETAIL-1) الحالة والخطة مشتقتان لا منسوختان: بند الفاتورة ← إجراء الزيارة ← بند الخطة. */
-         LEFT JOIN visit_procedures vp ON it.source_type = 'visit_procedure' AND vp.id = it.source_id
-         LEFT JOIN plan_items pi ON pi.id = COALESCE(it.plan_item_id,
-           CASE WHEN it.source_type = 'plan_item' THEN it.source_id END, vp.plan_item_id)
-        WHERE (i.status <> 'cancelled' OR EXISTS(SELECT 1 FROM invoice_corrections correction JOIN invoice_settlement_reclassifications d ON d.correction_id=correction.id
-          WHERE correction.original_invoice_id=i.id AND (d.created_at AT TIME ZONE $1)::date>$3::date))
-          AND (currency_origin.created_at IS NULL OR (i.created_at AT TIME ZONE $1)::date <= $3::date)
-          AND i.patient_id IN (
-                SELECT historical.patient_id FROM invoices historical
-                 WHERE (historical.status <> 'cancelled' OR EXISTS(SELECT 1 FROM invoice_corrections correction JOIN invoice_settlement_reclassifications d ON d.correction_id=correction.id
-                   WHERE correction.original_invoice_id=historical.id AND (d.created_at AT TIME ZONE $1)::date>$3::date))
-                   AND (historical.created_at AT TIME ZONE $1)::date BETWEEN $2::date AND $3::date
-              )
-        GROUP BY i.patient_id, i.id, i.total_minor, i.discount_minor, i.base_currency, i.created_at, currency_origin.created_at, clinic_date, it.doctor_id, it.service_id, s.category, COALESCE(s.name, it.description), pi.case_id, COALESCE(pi.plan_id, i.plan_id)`,
-      [CLINIC_TIME_ZONE, from, to],
-    ),
-    // (P-01 owner review — تصحيح ٢) المصروف للطبيب بعملته التي صُرف بها (سجلُّ
-    // الصرف يحمل عملته الكاملة) — لا بمكافئه الأساسي: المقارنة داخل العملة
-    // الواحدة حصرًا، وما صُرف بعملةٍ أخرى لا يُطرح من دَين هذه العملة أبدًا.
-    pool.query<{ party_id: number; currency: string; paid: string }>(
-      `SELECT e.party_id, e.currency, COALESCE(SUM(e.amount_minor), 0) AS paid
-         FROM expenses e
-         LEFT JOIN hr_payroll_disbursement_parts hp ON hp.expense_id = COALESCE(e.reversal_of_id,e.id) AND hp.component='commission'
-         LEFT JOIN hr_payroll_disbursements hd ON hd.id=hp.disbursement_id
-         LEFT JOIN hr_payroll_items hi ON hi.id=hd.item_id
-         LEFT JOIN hr_payroll_runs hr ON hr.id=hi.run_id
-         LEFT JOIN hr_payroll_periods period ON period.id=hr.period_id
-        WHERE e.category = 'commission' AND e.party_id IS NOT NULL
-          AND COALESCE(period.end_date,(e.created_at AT TIME ZONE $1)::date) BETWEEN $2::date AND $3::date
-        GROUP BY e.party_id, e.currency`,
-      [CLINIC_TIME_ZONE, from, to],
-    ),
-  ]);
-
-  const nameByDoctor = new Map(doctorRows.map((row) => [row.id, row.name]));
+/** Reads the same posted invoices, receipts, refunds and opening balances for
+ * a single patient or for all patients included in a historical report. */
+async function readCommissionAccounts(pool: DbClient | DbPool, selection: { from: string } | { patientId: number }, to: string) {
+  const patientFilter = "patientId" in selection ? "i.patient_id=$2::int" : `i.patient_id IN (
+            SELECT historical.patient_id FROM invoices historical
+             WHERE (historical.status <> 'cancelled' OR EXISTS(SELECT 1 FROM invoice_corrections correction JOIN invoice_settlement_reclassifications d ON d.correction_id=correction.id
+               WHERE correction.original_invoice_id=historical.id AND (d.created_at AT TIME ZONE $1)::date>$3::date))
+               AND (historical.created_at AT TIME ZONE $1)::date BETWEEN $2::date AND $3::date
+      )`;
+  const { rows: invoiceRows } = await pool.query<{
+    patient_id: number; invoice_id: number; net_minor: string; created_at: Date; created_at_us: string; issued_at: Date; issued_at_us: string;
+    clinic_date: Date; doctor_id: number | null; share_minor: string; base_currency: string;
+    service_id: number | null; category: string | null; service_name: string | null;
+    case_id: number | null; plan_id: number | null; allocation_origin_id: number | null;
+  }>(
+    `SELECT i.patient_id,
+            i.id AS invoice_id,
+            /* Follow persisted same-patient/currency edges, not MIN(id) or a note.
+               A currency reissue starts a new allocation identity; its policy time is separate. */
+            (WITH RECURSIVE lineage(id) AS (
+              SELECT i.id UNION
+              SELECT original.id FROM invoice_corrections c
+                JOIN lineage l ON c.corrected_invoice_id=l.id
+                JOIN invoices original ON original.id=c.original_invoice_id
+               WHERE c.patient_id=i.patient_id AND original.patient_id=i.patient_id
+                 AND original.base_currency=i.base_currency AND c.currency=i.base_currency
+                 AND COALESCE(c.original_currency,c.currency)=i.base_currency
+            ) SELECT l.id FROM lineage l WHERE NOT EXISTS (
+              SELECT 1 FROM invoice_corrections c WHERE c.corrected_invoice_id=l.id
+                AND c.original_invoice_id IN(SELECT id FROM lineage)
+            )) AS allocation_origin_id,
+            GREATEST(0, i.total_minor - i.discount_minor) AS net_minor,
+            i.base_currency,
+            i.created_at AS issued_at, to_char(i.created_at, 'US') AS issued_at_us,
+            COALESCE(currency_origin.created_at,i.created_at) AS created_at, to_char(COALESCE(currency_origin.created_at,i.created_at), 'US') AS created_at_us,
+            (i.created_at AT TIME ZONE $1)::date AS clinic_date,
+            it.doctor_id,
+            it.service_id,
+            s.category,
+            COALESCE(s.name, it.description) AS service_name,
+            pi.case_id,
+            /* فاتورة القسط لا تمرّ بإجراء زيارة: خطتها على الفاتورة نفسها (فتسري نسبة الخطة الخاصة عليها). */
+            COALESCE(pi.plan_id, i.plan_id) AS plan_id,
+            COALESCE(SUM(it.total_minor), 0) AS share_minor
+       FROM invoices i
+       LEFT JOIN LATERAL (
+         WITH RECURSIVE lineage(id) AS (SELECT i.id UNION
+           SELECT c.original_invoice_id FROM invoice_corrections c JOIN lineage l ON c.corrected_invoice_id=l.id)
+         SELECT original.created_at FROM invoice_corrections c
+         JOIN invoice_settlement_reclassifications d ON d.correction_id=c.id
+         JOIN invoices original ON original.id=c.original_invoice_id
+         WHERE c.corrected_invoice_id IN(SELECT id FROM lineage) ORDER BY d.id LIMIT 1
+       ) currency_origin ON TRUE
+       LEFT JOIN invoice_items it ON it.invoice_id = i.id
+       LEFT JOIN services s ON s.id = it.service_id
+       /* (COMM-DETAIL-1) الحالة والخطة مشتقتان لا منسوختان: بند الفاتورة ← إجراء الزيارة ← بند الخطة. */
+       LEFT JOIN visit_procedures vp ON it.source_type = 'visit_procedure' AND vp.id = it.source_id
+       LEFT JOIN plan_items pi ON pi.id = COALESCE(it.plan_item_id,
+         CASE WHEN it.source_type = 'plan_item' THEN it.source_id END, vp.plan_item_id)
+      WHERE (i.status <> 'cancelled' OR EXISTS(SELECT 1 FROM invoice_corrections correction JOIN invoice_settlement_reclassifications d ON d.correction_id=correction.id
+        WHERE correction.original_invoice_id=i.id AND (d.created_at AT TIME ZONE $1)::date>$3::date))
+        AND (currency_origin.created_at IS NULL OR (i.created_at AT TIME ZONE $1)::date <= $3::date)
+        AND ${patientFilter}
+      GROUP BY i.patient_id, i.id, i.total_minor, i.discount_minor, i.base_currency, i.created_at, currency_origin.created_at, clinic_date, it.doctor_id, it.service_id, s.category, COALESCE(s.name, it.description), pi.case_id, COALESCE(pi.plan_id, i.plan_id)`,
+    [CLINIC_TIME_ZONE, "patientId" in selection ? selection.patientId : selection.from, to],
+  );
 
   // تجميع الفواتير لكل مريض مع حصص الأطباء فيها — بعملة كل فاتورة (تصحيح ٢).
   const byPatient = new Map<number, Map<number, CommissionInvoice>>();
@@ -13958,6 +13919,150 @@ export async function commissionReport(
   // مرتين عن عمل واحد. (يُستهلك أوّل طاقةٍ في دلو الأساس — انظر الأجزاء أدناه.)
   const openingByPatient = await openingBalanceAmounts(patientIds,pool);
 
+  function allocationFor(patientId: number, invoices: Map<number, CommissionInvoice>) {
+    const payments = paymentsByPatient.get(patientId) ?? [];
+    const openings = openingByPatient.get(patientId) ?? {};
+
+    const capacitiesByCurrency = new Map<Currency, Array<{ invoiceId: number | null; remaining: number }>>();
+    for (const currency of CURRENCIES) {
+      capacitiesByCurrency.set(currency, []);
+      const opening = Math.max(0, openings[currency] ?? 0);
+      if (opening > 0) capacitiesByCurrency.get(currency)!.push({ invoiceId: null, remaining: opening });
+    }
+    for (const currency of CURRENCIES) {
+      const ordered = [...invoices.values()]
+        .filter((invoice) => invoice.currency === currency)
+        .sort((a, b) => allocationTimeOfInvoice.get(a.id)!.localeCompare(allocationTimeOfInvoice.get(b.id)!)
+          || (a.allocationOriginId ?? a.id) - (b.allocationOriginId ?? b.id) || a.id - b.id);
+      for (const invoice of ordered) {
+        const net = Math.max(0, invoice.netMinor);
+        if (net > 0) capacitiesByCurrency.get(currency)!.push({ invoiceId: invoice.id, remaining: net });
+      }
+    }
+    const capIndexByCurrency = new Map<Currency, number>();
+    for (const currency of CURRENCIES) capIndexByCurrency.set(currency, 0);
+
+    const chunks: Array<{
+      invoiceId: number; amount: number; currency: Currency;
+      sourcePaymentId: number; sourceTime: string;
+    }> = [];
+    const orderedPayments = [...payments.filter(payment => payment.allocatedInvoiceId !== undefined), ...payments.filter(payment => payment.allocatedInvoiceId === undefined)];
+    for (const payment of orderedPayments) {
+      let amount = payment.effectiveMinor;
+      if (payment.allocatedInvoiceId !== undefined) {
+        const capacity = capacitiesByCurrency.get(payment.target)!.find(row => row.invoiceId === payment.allocatedInvoiceId);
+        const take = Math.min(amount, capacity?.remaining ?? 0);
+        if (capacity && take > 0) {
+          capacity.remaining -= take;
+          chunks.push({ invoiceId: payment.allocatedInvoiceId, amount: take, currency: payment.target, sourcePaymentId: payment.id, sourceTime: payment.createdAt });
+        }
+        continue;
+      }
+      const capacities = capacitiesByCurrency.get(payment.target)!;
+      let capIndex = capIndexByCurrency.get(payment.target) ?? 0;
+      while (amount > 0 && capIndex < capacities.length) {
+        const cap = capacities[capIndex];
+        if (cap.remaining <= 0) {
+          capIndex += 1;
+          continue;
+        }
+        const take = Math.min(cap.remaining, amount);
+        cap.remaining -= take;
+        amount -= take;
+        if (cap.invoiceId !== null) {
+          chunks.push({
+            invoiceId: cap.invoiceId,
+            amount: take,
+            currency: payment.target,
+            sourcePaymentId: payment.id,
+            sourceTime: payment.createdAt,
+          });
+        }
+        if (cap.remaining <= 0) capIndex += 1;
+      }
+      capIndexByCurrency.set(payment.target, capIndex);
+    }
+
+    const commissionChunks = chunks.map((chunk) => ({ ...chunk }));
+    const freeRefunds = unlinkedRefundsByPatient.get(patientId);
+    if (freeRefunds) {
+      for (const currency of CURRENCIES) {
+        let remaining = Math.max(0, freeRefunds[currency]);
+        for (let i = commissionChunks.length - 1; remaining > 0 && i >= 0; i -= 1) {
+          if (commissionChunks[i].currency !== currency) continue;
+          const take = Math.min(commissionChunks[i].amount, remaining);
+          commissionChunks[i].amount -= take;
+          remaining -= take;
+        }
+      }
+    }
+    return { chunks, commissionChunks };
+  }
+
+  return { byPatient, clinicDateOfInvoice, allocationFor };
+}
+
+/** Requires a validated patient/invoice pair. Use the same transaction and patient
+ * lock as a cancellation write. All posted receipts have the same horizon as a
+ * commission settlement. A missing open target is held for reconciliation. */
+export async function cancellationHasAllocatedCash(client: DbClient, patientId: number, invoiceId: number): Promise<boolean> {
+  const ledger = await readCommissionAccounts(client, { patientId }, "9999-12-31");
+  const invoices = ledger.byPatient.get(patientId);
+  if (!invoices?.has(invoiceId)) return true;
+  const before = ledger.allocationFor(patientId, invoices);
+  if (before.commissionChunks.some(chunk => chunk.invoiceId === invoiceId && chunk.amount > 0)) return true;
+  if (!before.chunks.some(chunk => chunk.invoiceId === invoiceId && chunk.amount > 0)) return false;
+
+  const surviving = new Map(invoices);
+  surviving.delete(invoiceId);
+  const after = ledger.allocationFor(patientId, surviving);
+  function shiftsSibling(previous: typeof before.chunks, next: typeof before.chunks) {
+    const existing = previous.filter(chunk => chunk.invoiceId !== invoiceId && chunk.amount > 0);
+    const remaining = next.filter(chunk => chunk.amount > 0);
+    return existing.length !== remaining.length || existing.some((chunk, index) => {
+      const other = remaining[index];
+      return chunk.invoiceId !== other.invoiceId || chunk.amount !== other.amount || chunk.sourcePaymentId !== other.sourcePaymentId;
+    });
+  }
+  return shiftsSibling(before.chunks, after.chunks) || shiftsSibling(before.commissionChunks, after.commissionChunks);
+}
+
+/**
+ * عمولات الأطباء عن مدى تاريخي — (P-01 owner review — تصحيح ٢) لكل (طبيب × عملة).
+ */
+export async function commissionReport(
+  from: string,
+  to: string,
+  /** (COMM-DETAIL-1) مجمِّع التفصيل — اختياري؛ لا يغيّر أي رقم من المجاميع. */
+  detail?: CommissionDetailCollector,
+  queryRunner?: DbClient | DbPool,
+): Promise<CommissionRow[]> {
+  await ensureSchema();
+  if(!queryRunner)return withFinancialReadSnapshot(getPool(),runner=>commissionReport(from,to,detail,runner),pgliteInstance!==null);
+  const pool = queryRunner ?? getPool();
+
+  const [{ rows: doctorRows }, { byPatient, clinicDateOfInvoice, allocationFor }, { rows: paidRows }] = await Promise.all([
+    pool.query<{ id: number; name: string; commission_percent: string }>(
+      `SELECT id, name, commission_percent FROM parties WHERE kind = 'doctor'`,
+    ),
+    readCommissionAccounts(pool, { from }, to),
+    pool.query<{ party_id: number; currency: string; paid: string }>(
+      `SELECT e.party_id, e.currency, COALESCE(SUM(e.amount_minor), 0) AS paid
+         FROM expenses e
+         LEFT JOIN hr_payroll_disbursement_parts hp ON hp.expense_id = COALESCE(e.reversal_of_id,e.id) AND hp.component='commission'
+         LEFT JOIN hr_payroll_disbursements hd ON hd.id=hp.disbursement_id
+         LEFT JOIN hr_payroll_items hi ON hi.id=hd.item_id
+         LEFT JOIN hr_payroll_runs hr ON hr.id=hi.run_id
+         LEFT JOIN hr_payroll_periods period ON period.id=hr.period_id
+        WHERE e.category = 'commission' AND e.party_id IS NOT NULL
+          AND COALESCE(period.end_date,(e.created_at AT TIME ZONE $1)::date) BETWEEN $2::date AND $3::date
+        GROUP BY e.party_id, e.currency`,
+      [CLINIC_TIME_ZONE, from, to],
+    ),
+  ]);
+
+  const nameByDoctor = new Map(doctorRows.map((row) => [row.id, row.name]));
+
   /* (P0-1) سياسات الأطباء من سجلّها الزمني — لا من القيمة الحيّة. كل طبيبٍ
      مستقل: إعدادٌ متقدّم لطبيبٍ لا يمسّ غيره، ومن لا إعداد له على نسبة جهته. */
   const policies = await loadCommissionPolicyTimelines(queryRunner);
@@ -14074,91 +14179,7 @@ export async function commissionReport(
   const rateTimeline = await materialRateTimeline(pool);
   const coveredByDoctorRate = new Map<number, Map<Currency, Map<string | null, Map<number | null, number>>>>();
   for (const [patientId, invoices] of byPatient) {
-    const payments = paymentsByPatient.get(patientId) ?? [];
-    const openings = openingByPatient.get(patientId) ?? {};
-
-    /* طوابير الطاقة بدلو لكل عملة: الرصيد الافتتاحي أولًا في دلو عملته (دَين
-       سابق — P1-5ب: بعملته)، ثم فواتير كل دلو بالأقدم. */
-    const capacitiesByCurrency = new Map<Currency, Array<{ invoiceId: number | null; remaining: number }>>();
-    for (const currency of CURRENCIES) {
-      capacitiesByCurrency.set(currency, []);
-      const opening = Math.max(0, openings[currency] ?? 0);
-      if (opening > 0) capacitiesByCurrency.get(currency)!.push({ invoiceId: null, remaining: opening });
-    }
-    for (const currency of CURRENCIES) {
-      const ordered = [...invoices.values()]
-        .filter((invoice) => invoice.currency === currency)
-        // Retain the persisted source's position through same-currency corrections.
-        // Explicit allocatedInvoiceId reservations below still bypass FIFO order.
-        .sort((a, b) => allocationTimeOfInvoice.get(a.id)!.localeCompare(allocationTimeOfInvoice.get(b.id)!)
-          || (a.allocationOriginId ?? a.id) - (b.allocationOriginId ?? b.id) || a.id - b.id);
-      for (const invoice of ordered) {
-        const net = Math.max(0, invoice.netMinor);
-        if (net > 0) capacitiesByCurrency.get(currency)!.push({ invoiceId: invoice.id, remaining: net });
-      }
-    }
-    const capIndexByCurrency = new Map<Currency, number>();
-    for (const currency of CURRENCIES) capIndexByCurrency.set(currency, 0);
-
-    const chunks: Array<{
-      invoiceId: number; amount: number; currency: Currency;
-      sourcePaymentId: number; sourceTime: string;
-    }> = [];
-    // Proven invoice allocations reserve their own capacity before legacy FIFO.
-    // Any excess stays patient credit; it cannot earn on another treatment.
-    const orderedPayments=[...payments.filter(payment=>payment.allocatedInvoiceId!==undefined),...payments.filter(payment=>payment.allocatedInvoiceId===undefined)];
-    for (const payment of orderedPayments) {
-      let amount = payment.effectiveMinor;
-      if(payment.allocatedInvoiceId!==undefined){
-        const capacity=capacitiesByCurrency.get(payment.target)!.find(row=>row.invoiceId===payment.allocatedInvoiceId);
-        const take=Math.min(amount,capacity?.remaining??0);
-        if(capacity&&take>0){capacity.remaining-=take;chunks.push({invoiceId:payment.allocatedInvoiceId,amount:take,currency:payment.target,sourcePaymentId:payment.id,sourceTime:payment.createdAt});}
-        continue;
-      }
-      const capacities = capacitiesByCurrency.get(payment.target)!;
-      let capIndex = capIndexByCurrency.get(payment.target) ?? 0;
-      while (amount > 0 && capIndex < capacities.length) {
-        const cap = capacities[capIndex];
-        if (cap.remaining <= 0) {
-          capIndex += 1;
-          continue;
-        }
-        const take = Math.min(cap.remaining, amount);
-        cap.remaining -= take;
-        amount -= take;
-        if (cap.invoiceId !== null) {
-          chunks.push({
-            invoiceId: cap.invoiceId,
-            amount: take,
-            currency: payment.target,
-            sourcePaymentId: payment.id,
-            sourceTime: payment.createdAt,
-          });
-        }
-        if (cap.remaining <= 0) capIndex += 1;
-      }
-      capIndexByCurrency.set(payment.target, capIndex);
-      /* ما فاض فوق طاقة دلو العملة = رصيد للمريض في عملته — لا يُنسب لفاتورة
-         ولا عمولة عليه. */
-    }
-
-    /* (P0-1) أجزاء العمولة = أجزاء التحصيل نفسها بعد خصم الردود الحرة (بلا أصل —
-       بيانات قديمة) من آخرها داخل كل دلو: مطابقٌ حرفيًّا لتوزيع FIFO القديم على
-       المحصّل الصافي، لكن كل جزءٍ يحمل طابع دفعته الأصلية — فالنسبة تُحلّ وقت
-       التحصيل، وتغييرها لاحقًا لا يمسّه. */
-    const commissionChunks = chunks.map((chunk) => ({ ...chunk }));
-    const freeRefunds = unlinkedRefundsByPatient.get(patientId);
-    if (freeRefunds) {
-      for (const currency of CURRENCIES) {
-        let remaining = Math.max(0, freeRefunds[currency]);
-        for (let i = commissionChunks.length - 1; remaining > 0 && i >= 0; i -= 1) {
-          if (commissionChunks[i].currency !== currency) continue;
-          const take = Math.min(commissionChunks[i].amount, remaining);
-          commissionChunks[i].amount -= take;
-          remaining -= take;
-        }
-      }
-    }
+    const { chunks, commissionChunks } = allocationFor(patientId, invoices);
     perPatient.push(commissionForPatientAtEventTime(
       [...invoices.values()],
       commissionChunks.map((chunk) => ({

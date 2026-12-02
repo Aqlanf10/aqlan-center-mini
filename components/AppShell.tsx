@@ -27,15 +27,15 @@ interface NavItem {
   icon: IconName;
   badge?: "requests" | "lab" | "messages";
   /** من يرى هذا الرابط. الغياب يعني الجميع. */
-  needs?: "money" | "admin" | "doctor" | "settings";
+  needs?: "money" | "admin" | "doctor" | "clinician" | "settings";
 }
 
 const NAV: NavItem[] = [
   { href: "/", label: "اليوم", icon: "tooth" },
   { href: "/appointments", label: "المواعيد", icon: "calendar" },
   { href: "/patients", label: "المرضى", icon: "user" },
-  /* (REF-2) عملي السريري: الإحالات إليّ ومني والعائدة إليّ ومرضاي اليوم — للأطباء وحدهم. */
-  { href: "/my-work", label: "عملي السريري", icon: "inbox", needs: "doctor" },
+  /* (REF-2) عملي السريري: للأطباء، وللمدير/المالك متى ارتبط بحساب طبيب نشط. */
+  { href: "/my-work", label: "عملي السريري", icon: "inbox", needs: "clinician" },
   /* (HR-1/HR-2) الموارد البشرية والمهام: ملفات الطاقم (المدير) والمهام (المدير والاستقبال
      والطبيب — مهامي ومهام الفريق). الأدوار المقيّدة عند الباب لا يرونها ولا يصلون إليها. */
   { href: "/hr", label: "الموارد البشرية والمهام", mobileLabel: "الموظفون", icon: "briefcase" },
@@ -74,6 +74,12 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
     if (item.needs === "admin") return isAdmin(session?.role);
     if (item.needs === "money") return canHandleMoney(session?.role);
     if (item.needs === "doctor") return session?.role === "doctor";
+    if (item.needs === "clinician") {
+      return (
+        session?.role === "doctor" ||
+        (session?.role === "admin" && typeof session?.doctorPartyId === "number" && session.doctorPartyId > 0)
+      );
+    }
     return true;
   });
   const [badges, setBadges] = useState<{ requests: number; lab: number; messages: number; urgentMessages: number }>({
