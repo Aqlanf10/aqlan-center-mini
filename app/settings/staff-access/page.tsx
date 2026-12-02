@@ -12,6 +12,7 @@ const permissionLabels = {
 type Key = keyof typeof permissionLabels;
 type GrantView = { id: number; revision: string; grants: Record<Key, boolean> };
 type Employee = { id: number; username: string; displayName: string; role: Role };
+type Audit = { id: string; actor: string; createdAt: string; changes: Partial<Record<Key, boolean>> };
 const keys = Object.keys(permissionLabels) as Key[];
 
 export default function StaffAccessPage() {
@@ -19,6 +20,8 @@ export default function StaffAccessPage() {
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [query, setQuery] = useState("");
   const [view, setView] = useState<GrantView | null>(null);
+  const [audit, setAudit] = useState<Audit[] | null>(null);
+  const [auditLoading, setAuditLoading] = useState(false);
   const [draft, setDraft] = useState<Record<Key, boolean> | null>(null);
   const [reason, setReason] = useState("");
   const [error, setError] = useState("");
@@ -58,9 +61,10 @@ export default function StaffAccessPage() {
 
   const changes = view && draft && view.id === activeReceptionId ? keys.filter((key) => view.grants[key] !== draft[key]) : [];
   function select(id: number | null) {
-    if (busy || changes.length) return;
+    if (busy || auditLoading || changes.length) return;
     setSelectedId(id);
     setView(null);
+    setAudit(null);
     setDraft(null);
     setReason("");
     setError("");
@@ -72,8 +76,25 @@ export default function StaffAccessPage() {
     setStatus("");
     setError("");
   }
+  async function loadAudit() {
+    if (!activeReceptionId || busy || auditLoading) return;
+    setAuditLoading(true);
+    setError("");
+    try {
+      const res = await fetch(`/api/staff-access/${activeReceptionId}?view=audit`, { cache: "no-store" });
+      const js = await res.json();
+      if (!res.ok || js.staffId !== activeReceptionId || !Array.isArray(js.audit)) {
+        throw new Error(js.message ?? "تعذّر تحميل سجل التغييرات.");
+      }
+      setAudit(js.audit);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "تعذّر تحميل سجل التغييرات.");
+    } finally {
+      setAuditLoading(false);
+    }
+  }
   async function save() {
-    if (busy || !view || !draft || view.id !== activeReceptionId || !changes.length || !reason.trim()) return;
+    if (busy || auditLoading || !view || !draft || view.id !== activeReceptionId || !changes.length || !reason.trim()) return;
     setBusy(true);
     setError("");
     setStatus("");
@@ -94,6 +115,7 @@ export default function StaffAccessPage() {
       setView(js.staff);
       setDraft(js.staff.grants);
       setReason("");
+      setAudit(null);
       setStatus("حُفظت الأذونات وسُجّل التغيير.");
     } catch (e) {
       setError(e instanceof Error ? e.message : "تعذّر التحقق من الحفظ.");
@@ -119,7 +141,7 @@ export default function StaffAccessPage() {
             <ul className="max-h-[26rem] space-y-1 overflow-y-auto">
               {staff.filter((person) => `${person.displayName} ${person.username}`.toLowerCase().includes(query.trim().toLowerCase())).map((person) => (
                 <li key={person.id}>
-                  <button type="button" aria-pressed={person.id === selectedId} disabled={busy || changes.length > 0} onClick={() => select(person.id)} className="w-full rounded-lg border border-slate-200 p-2 text-start text-sm aria-pressed:border-brand-blue aria-pressed:bg-blue-50 disabled:opacity-70">
+                  <button type="button" aria-pressed={person.id === selectedId} disabled={busy || auditLoading || changes.length > 0} onClick={() => select(person.id)} className="w-full rounded-lg border border-slate-200 p-2 text-start text-sm aria-pressed:border-brand-blue aria-pressed:bg-blue-50 disabled:opacity-70">
                     <span className="block font-bold">{person.displayName}</span><span className="text-xs text-slate-600">{ROLE_LABEL[person.role]}</span>
                   </button>
                 </li>
@@ -141,6 +163,24 @@ export default function StaffAccessPage() {
                     </label>
                   ))}
                 </fieldset>
+                <div className="space-y-2 border-t border-slate-200 pt-3">
+                  <button type="button" disabled={busy || auditLoading} onClick={() => void loadAudit()} className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-bold">
+                    {auditLoading ? "جارٍ التحميل…" : "عرض سجل تغييرات الأذونات"}
+                  </button>
+                  {audit?.length === 0 && <p className="text-sm text-slate-600">لا توجد تغييرات من هذه اللوحة لهذا الموظف.</p>}
+                  {audit && audit.length > 0 && (
+                    <ul aria-label="سجل تغييرات الأذونات" className="space-y-2">
+                      {audit.map((entry) => (
+                        <li key={entry.id} className="rounded-lg border border-slate-200 p-2 text-sm">
+                          <p className="font-bold">{entry.actor} · <time dateTime={entry.createdAt}>{new Date(entry.createdAt).toLocaleString("ar-YE", { timeZone: "Asia/Aden" })}</time></p>
+                          <ul className="mt-1 text-slate-700">
+                            {keys.filter((key) => typeof entry.changes[key] === "boolean").map((key) => <li key={key}>{entry.changes[key] ? "منح" : "سحب"}: {permissionLabels[key]}</li>)}
+                          </ul>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
                 {changes.length > 0 && (
                   <section className="space-y-2 rounded-xl border border-blue-200 bg-blue-50 p-4">
                     <h3 className="text-sm font-bold">مراجعة قبل الحفظ</h3>
@@ -150,7 +190,7 @@ export default function StaffAccessPage() {
                     <label htmlFor="permission-change-reason" className="block text-sm font-bold">سبب التغيير</label>
                     <textarea id="permission-change-reason" disabled={busy} value={reason} maxLength={240} onChange={(e) => setReason(e.target.value)} className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm" />
                     <div className="flex flex-wrap gap-2">
-                      <button type="button" disabled={busy || !reason.trim()} onClick={() => void save()} className="rounded-lg bg-brand-blue px-4 py-2 text-sm font-bold text-white disabled:opacity-50">حفظ الأذونات</button>
+                      <button type="button" disabled={busy || auditLoading || !reason.trim()} onClick={() => void save()} className="rounded-lg bg-brand-blue px-4 py-2 text-sm font-bold text-white disabled:opacity-50">حفظ الأذونات</button>
                       <button type="button" disabled={busy} onClick={discardDraft} className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm">تجاهل التعديلات</button>
                     </div>
                   </section>

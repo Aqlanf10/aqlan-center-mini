@@ -25,11 +25,14 @@ beforeEach(async () => {
   h.proof.mockResolvedValue({ isVerifiedOwner: true, boundOwnerUserId: 1, authorizationFingerprint: "synthetic" });
   h.query.mockImplementation((sql: string, values?: unknown[]) => db.query(sql, values));
   h.audit.mockImplementation(async (_client, input) => {
-    await db.query("INSERT INTO audit_staff_test (subject, detail) VALUES ($1, $2::jsonb)", [input.entityId, JSON.stringify(input.details)]);
+    await db.query(
+      "INSERT INTO audit_log (action, entity, entity_id, actor, details) VALUES ($1, $2, $3, $4, $5::jsonb)",
+      [input.action, input.entity, String(input.entityId), input.actor, JSON.stringify(input.details)],
+    );
   });
   await db.exec(`
     CREATE TABLE users(id int PRIMARY KEY, username text, role text, is_active boolean, permissions text);
-    CREATE TABLE audit_staff_test(subject int, detail jsonb);
+    CREATE TABLE audit_log(id serial PRIMARY KEY, entity text, entity_id text, action text, actor text, created_at timestamptz DEFAULT now(), details jsonb);
     INSERT INTO users VALUES
       (1, 'test-verifier', 'admin', true, NULL),
       (2, 'synthetic-desk-one', 'reception', true, '{"canCollectPayments":true,"canPrintOwnReceipts":true,"canUseAiChat":false}'),
@@ -52,8 +55,17 @@ describe("central reception grants on a disposable SQL database", () => {
     expect(live).toMatchObject({ canCollectPayments: false, canPrintOwnReceipts: true });
     expect(await readReceptionMoneyPermissions({ query: h.query }, "synthetic-desk-two")).toMatchObject({ canCollectPayments: true, canPrintOwnReceipts: true });
     expect((await write()).status).toBe(409);
-    expect((await db.query("SELECT subject, detail FROM audit_staff_test")).rows).toEqual([
-      { subject: 2, detail: { reason: "حالة اصطناعية", changes: { canCollectPayments: false } } },
+    expect((await db.query("SELECT entity_id, details FROM audit_log")).rows).toEqual([
+      { entity_id: "2", details: { reason: "حالة اصطناعية", changes: { canCollectPayments: false } } },
     ]);
+    await db.query(
+      "INSERT INTO audit_log (action, entity, entity_id, actor, details) VALUES ($1, $2, $3, $4, $5::jsonb)",
+      ["user.finance-permissions.update", "user", "3", "synthetic-other-reviewer", JSON.stringify({ changes: { canPrintOwnReceipts: false } })],
+    );
+    const history = await GET(new Request(`${endpoint}/2?view=audit`), context(2));
+    const { audit } = await history.json();
+    expect(audit).toHaveLength(1);
+    expect(Object.keys(audit[0]).sort()).toEqual(["actor", "changes", "createdAt", "id"]);
+    expect(audit[0].changes).toEqual({ canCollectPayments: false });
   });
 });

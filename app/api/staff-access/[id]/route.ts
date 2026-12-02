@@ -25,7 +25,7 @@ async function staffId(context: Params) {
   return /^[1-9][0-9]{0,9}$/.test(id) && Number(id) <= 2147483647 ? Number(id) : null;
 }
 
-export async function GET(_request: Request, context: Params) {
+export async function GET(request: Request, context: Params) {
   try {
     const session = await requireSession();
     if (!session) return unauthenticated();
@@ -37,7 +37,30 @@ export async function GET(_request: Request, context: Params) {
     await ensureSchema();
     const { rows: [row] } = (await getPool().query(`${SELECT} WHERE id=$1`, [id])) as { rows: ReceptionAuthorityRow[] };
     const view = row ? receptionPermissionsView(row) : null;
-    return view ? reply({ staff: { id, ...view } }) : unsupported();
+    if (!view) return unsupported();
+    if (new URL(request.url).searchParams.get("view") === "audit") {
+      const { rows: history } = await getPool().query<{
+        id: string;
+        actor: string;
+        created_at: Date;
+        changes: unknown;
+      }>(
+        `SELECT id::text, actor, created_at, details->'changes' AS changes
+           FROM audit_log
+          WHERE action = 'user.finance-permissions.update' AND entity = 'user'
+            AND entity_id = $1 AND jsonb_typeof(details->'changes') = 'object'
+          ORDER BY id DESC LIMIT 20`,
+        [String(id)],
+      );
+      return reply({
+        staffId: id,
+        audit: history.flatMap((entry) => {
+          const changes = parseReceptionGrantPatch(entry.changes);
+          return changes ? [{ id: entry.id, actor: entry.actor, createdAt: entry.created_at, changes }] : [];
+        }),
+      });
+    }
+    return reply({ staff: { id, ...view } });
   } catch {
     return unavailable();
   }

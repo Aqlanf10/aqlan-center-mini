@@ -668,7 +668,14 @@ async function main() {
     })).status === 409, "Stale legacy editor cannot reverse newer withdrawal");
     await saveCentral(true);
     assert((await api(deskCookie, "/api/payments", "POST", {})).status === 400, "Same session regains collection admission");
-    console.log("✓ Central reception grant: browser preview, audited save, same-session revoke, stale editor refused, restore");
+    await aqlanPage.getByRole("button", { name: "عرض سجل تغييرات الأذونات" }).click();
+    const centralAudit = aqlanPage.getByRole("list", { name: "سجل تغييرات الأذونات" });
+    await centralAudit.getByText("سحب: تحصيل مدفوعات المرضى", { exact: true }).waitFor({ state: "visible" });
+    await centralAudit.getByText("منح: تحصيل مدفوعات المرضى", { exact: true }).waitFor({ state: "visible" });
+    assert(!(await centralAudit.innerText()).includes("تحقق اصطناعي من فصل الأذونات"), "History shows grant changes without the reason text");
+    const deskAudit = await api(deskCookie, "/api/staff-access/3?view=audit");
+    assert(deskAudit.status === 403, "Reception cannot read the central change history");
+    console.log("✓ Central reception grant: preview, audited save, same-session revoke, stale editor refused, restore and scoped history");
 
     // Step 6: Owner grants «إلغاء فاتورة صادرة بالخطأ» to desk.staff from /settings/users UI
     await aqlanPage.goto(`${baseUrl}/settings/users`);
