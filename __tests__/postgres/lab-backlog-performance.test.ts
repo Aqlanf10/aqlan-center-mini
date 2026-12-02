@@ -27,7 +27,7 @@ type Plan = { "Node Type": string; "Relation Name"?: string; "Actual Loops"?: nu
 function nodes(plan: Plan): Plan[] { return [plan, ...(plan.Plans ?? []).flatMap(nodes)]; }
 it("enriches at most 20 rows and does not repeat an unindexed HR-link scan per order (synthetic 20k orders/100k tasks)", async () => {
   const [{ "QUERY PLAN": explain }] = await q(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${LAB_BACKLOG_SQL}`,
-    ["Asia/Aden", [...LAB_READINESS_STATUSES], "all", 0, 20, userId]);
+    ["Asia/Aden", [...LAB_READINESS_STATUSES], "all", 0, 20, userId, true]);
   const tree = nodes(explain[0].Plan as Plan);
   const sequentialLinkScans = tree.filter(node => node["Relation Name"] === "hr_task_links" && node["Node Type"] === "Seq Scan");
   expect(sequentialLinkScans.every(node => (node["Actual Loops"] ?? 0) <= 1)).toBe(true);
@@ -43,6 +43,11 @@ it("enriches at most 20 rows and does not repeat an unindexed HR-link scan per o
     expect(result.items).toHaveLength(20); expect(result.counts.orders).toBe(20000); expect(result.counts.patients).toBe(1);
     expect(result.items.every(item => item.tasks.length <= 3 && item.visibleTaskCount === 5)).toBe(true);
   }
+  const privateTasks = await readLabBacklog(db.getPool(), { filter: "all", page: 0 }, "Asia/Aden",
+    { userId, role: "admin", staffAccessOverrides: { "tasks.view": false } });
+  expect(privateTasks.counts.orders).toBe(20000);
+  expect(privateTasks.items).toHaveLength(20);
+  expect(privateTasks.items.every(item => item.tasks.length === 0 && item.visibleTaskCount === 0)).toBe(true);
   elapsed.sort((a, b) => a - b);
   console.info(JSON.stringify({ syntheticRows: { orders: 20000, tasks: 100000, links: 100000 }, queryCountPerRead: Math.max(...queryCounts),
     samples: elapsed.length, p95Ms: Math.round(elapsed[18] * 10) / 10, maxMs: Math.round(elapsed[19] * 10) / 10,
