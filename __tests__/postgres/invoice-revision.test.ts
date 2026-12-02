@@ -625,13 +625,13 @@ it("requires separate price and discount grants for a delegated correction and r
     expect(await q("SELECT id FROM invoice_corrections WHERE original_invoice_id=$1", [original.id])).toEqual([]);
     await grant({ "finance.discounts.apply": true });
     const reduced = await revision.reviseInvoice(original.id, lowered, employee);
-    expect(reduced.afterMinor).toBe(9000);
+    expect(reduced).toMatchObject({ afterMinor: 9000 });
     const [replacement] = await q("SELECT corrected_invoice_id AS id FROM invoice_corrections WHERE original_invoice_id=$1", [original.id]);
     await expect(revision.reviseInvoice(replacement.id, await command(replacement.id, 8100), employee)).rejects.toMatchObject({ code: "unauthorized" });
     await expect(revision.reviseInvoice(replacement.id, await command(replacement.id, 12000), employee)).rejects.toMatchObject({ code: "unauthorized" });
     await grant({ "finance.price-increases.apply": true });
     const increased = await revision.reviseInvoice(replacement.id, await command(replacement.id, 12000), employee);
-    expect(increased.afterMinor).toBe(12000);
+    expect(increased).toMatchObject({ afterMinor: 12000 });
     const [audit] = await q("SELECT details FROM audit_log WHERE action='invoice.correct' AND entity_id=$1", [String(replacement.id)]);
     expect(audit.details.priceChanges.lines).toMatchObject([{ previousUnitMinor: 9000, newUnitMinor: 12000, reference: { kind: "recorded", unitMinor: 10000 } }]);
     expect(audit.details.priceAuthority.grantsUsed).toEqual(["finance.price-increases.apply"]);

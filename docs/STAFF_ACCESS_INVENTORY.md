@@ -74,6 +74,9 @@ These are the individual control keys. “Patient projection” means `GET /api/
 | `lab.orders.cancel-sent` | `/lab` | PATCH /api/lab/[id]?view=operations, cancel sent order | 200 |
 | `finance.patient-ledger.view` | `/staff/finance` | GET /api/patients/[id]/balance, minimum currency-separated patient balance. Legacy statements retain additional guards. | 200 |
 | `finance.invoices.create` | `/staff/finance` | POST /api/invoices, scoped patient and approved source. The clinical preview retains its additional constraints. | 201, replay 200 |
+| `finance.discounts.apply` | `/staff/finance` | POST /api/invoices/[id]/correct, reduced prices or an increased permitted discount in a scoped correction | 200 |
+| `finance.discounts.override` | `/staff/finance` | POST /api/invoices/[id]/correct, discount exceeding the clinic limit with authority and reason | 200 |
+| `finance.price-increases.apply` | `/staff/finance` | POST /api/invoices/[id]/correct, raising a scoped line price under the locked writer | 200 |
 | `finance.invoices.correct` | `/staff/finance` | GET and POST /api/invoices/[id]/correct, scoped corrections with recorded reason and prior document preserved | 200 |
 | `finance.invoices.mark-paid` | `/staff/finance` | GET /api/invoices/[id]?view=manual-settlement and PATCH the same invoice, open period with independent authority | 200 |
 | `finance.invoices.cancel` | `/staff/finance` | GET /api/invoices/[id]?view=cancellation, PATCH /api/invoices/[id] with reviewed impact and nonblank reason | 200 |
