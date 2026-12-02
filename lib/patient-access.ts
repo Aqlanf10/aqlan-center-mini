@@ -12,7 +12,10 @@ export async function canAccessPatient(
   ownershipLockMode?: "nowait",
 ): Promise<boolean> {
   if (client && session.expiresAt < Date.now()) return false;
-  if (session.role === "admin" || session.role === "reception") return true;
+  if (session.role === "admin") return true;
+  // Reception may upload external documents but never read clinical media.
+  // Keep administrative and per-patient collection access unchanged.
+  if (session.role === "reception") return permission !== "canViewXrays";
   /* (P0-F) المساعد السريري: مرضى زيارات اليوم وحدهم — وبلا صلاحيات طبيبٍ إضافية (مدفوعات، أشعة…). */
   if (session.role === "assistant") {
     if (permission) return false;

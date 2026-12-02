@@ -976,6 +976,151 @@ async function main() {
     }
     console.log("✓ Central finance: cashier/accountant revoke and grant in UI, valid relogin, unchanged peers, role limits, and four audit entries");
 
+    // One central-controls witness with two genuine reception sessions. Keep the
+    // isolated monetary mutation after all preceding exact fee/count assertions.
+    {
+      const peerUsername = `b2.reception.${suffix}`;
+      const peerPassword = `B2Reception!${randomBytes(8).toString("hex")}`;
+      const peerName = "استقبال التحقق الزميل";
+      const createdPeer = await api(aqlanCookie, "/api/users", "POST", {
+        username: peerUsername, displayName: peerName, role: "reception", password: peerPassword,
+      });
+      const peerId = createdPeer.json.id;
+      assert(createdPeer.status === 201 && Number.isInteger(peerId) && peerId > 3, "Separate synthetic receptionist created normally");
+      const peerCtx = await browser.newContext({ locale: "ar-YE", serviceWorkers: "block" });
+      try {
+        const peerPage = await peerCtx.newPage();
+        const peerCookie = await loginViaUi(peerCtx, peerPage, peerUsername, peerPassword);
+        await peerPage.close();
+        const accountPath = `/api/patients/${seeded.patientId}/ledger?view=account`;
+        const targetPath = "/api/staff-access/3";
+        const peerPath = `/api/staff-access/${peerId}`;
+        const collectLabel = "تحصيل مدفوعات المرضى";
+        const printLabel = "طباعة سندات القبض التي أصدرها الموظف";
+        const reason = "تحقق اصطناعي مستقل من سجل زميل الاستقبال";
+        const targetBefore = await api(aqlanCookie, `${targetPath}?view=audit`);
+        const peerBefore = await api(aqlanCookie, `${peerPath}?view=audit`);
+        assert(targetBefore.status === 200 && targetBefore.json.staffId === 3 &&
+          targetBefore.json.audit.some((entry) => entry.changes.canCollectPayments === true) &&
+          targetBefore.json.audit.some((entry) => entry.changes.canCollectPayments === false),
+        "Target begins with separately observed collection grant and withdrawal");
+        assert(peerBefore.status === 200 && peerBefore.json.staffId === peerId && peerBefore.json.audit.length === 0,
+          "New peer starts with no permission changes, not the target's history");
+        const peerAccountBefore = await api(peerCookie, accountPath);
+        assert(peerAccountBefore.status === 200 && peerAccountBefore.json.canCollect === false &&
+          peerAccountBefore.json.canPrintOwnReceipts === false, "Independent receptionist has normal read-only account access");
+
+        await aqlanPage.getByLabel("اختر الموظف").fill(peerUsername);
+        await aqlanPage.getByRole("button", { name: new RegExp(peerName) }).click();
+        await aqlanPage.getByRole("heading", { name: peerName, exact: true }).waitFor();
+        const peerPrint = aqlanPage.getByRole("checkbox", { name: printLabel, exact: true });
+        await peerPrint.waitFor({ state: "visible" });
+        assert(!(await peerPrint.isChecked()), "Selected peer starts without print authority");
+        await peerPrint.check();
+        await aqlanPage.getByLabel("سبب التغيير").fill(reason);
+        const [peerSaved] = await Promise.all([
+          aqlanPage.waitForResponse((response) => new URL(response.url()).pathname === peerPath &&
+            response.request().method() === "PATCH"),
+          aqlanPage.getByRole("button", { name: "حفظ الأذونات", exact: true }).click(),
+        ]);
+        assert(peerSaved.status() === 200, "Verified owner saved only peer's receipt-print grant");
+        await aqlanPage.getByText("حُفظت الأذونات وسُجّل التغيير.", { exact: true }).waitFor();
+        await aqlanPage.getByRole("button", { name: "عرض سجل تغييرات الأذونات" }).click();
+        const history = aqlanPage.getByRole("list", { name: "سجل تغييرات الأذونات" });
+        await history.getByText(`منح: ${printLabel}`, { exact: true }).waitFor();
+        assert(!(await history.innerText()).includes(collectLabel) && !(await history.innerText()).includes(reason),
+          "Selected peer shows its own print history without target's collection changes or stored reason");
+
+        const [targetAfter, peerAfter, deskView, peerAccountAfter] = await Promise.all([
+          api(aqlanCookie, `${targetPath}?view=audit`),
+          api(aqlanCookie, `${peerPath}?view=audit`),
+          api(aqlanCookie, targetPath),
+          api(peerCookie, accountPath),
+        ]);
+        assert(targetAfter.status === 200 && JSON.stringify(targetAfter.json) === JSON.stringify(targetBefore.json),
+          "Saving the peer did not replace target's history");
+        const [peerEvent] = peerAfter.json.audit ?? [];
+        assert(peerAfter.status === 200 && peerAfter.json.staffId === peerId && peerAfter.json.audit.length === 1 &&
+          peerEvent.actor === "dr.aqlan" && Object.keys(peerEvent.changes).length === 1 &&
+          peerEvent.changes.canPrintOwnReceipts === true && !Object.hasOwn(peerEvent, "reason") &&
+          !targetAfter.json.audit.some((entry) => entry.id === peerEvent.id),
+        "Per-account owner JSON contains exact actor and one changed gate, no reason or cross-account event");
+        assert(deskView.status === 200 && deskView.json.staff.grants.canCollectPayments === true &&
+          deskView.json.staff.grants.canPrintOwnReceipts === true && peerAccountAfter.status === 200 &&
+          peerAccountAfter.json.canCollect === false && peerAccountAfter.json.canPrintOwnReceipts === true,
+        "Existing sessions reflect only their own permission sets");
+        assert((await api(peerCookie, `${peerPath}?view=audit`)).status === 403 &&
+          (await api(peerCookie, `${targetPath}?view=audit`)).status === 403,
+        "Reception cannot see either central audit list");
+
+        await aqlanPage.getByLabel("اختر الموظف").fill("desk.staff");
+        await aqlanPage.getByRole("button", { name: /^موظف الاستقبال/ }).click();
+        await aqlanPage.getByRole("heading", { name: "موظف الاستقبال", exact: true }).waitFor();
+        await aqlanPage.getByRole("button", { name: "عرض سجل تغييرات الأذونات" }).click();
+        await history.getByText(`منح: ${collectLabel}`, { exact: true }).waitFor();
+        assert(!(await history.innerText()).includes(printLabel), "Switching back does not retain the previous employee's history");
+
+        await deskPage.goto(`${baseUrl}/patients/${seeded.patientId}?tab=account`);
+        await deskPage.getByRole("heading", { name: "حساب المريض" }).waitFor();
+        await deskPage.getByLabel("تقييد الدفعة").selectOption("account");
+        await deskPage.getByRole("button", { name: "تحصيل دفعة", exact: true }).click();
+        await deskPage.getByLabel("المبلغ", { exact: true }).fill("13");
+        const [posted] = await Promise.all([
+          deskPage.waitForResponse((response) => new URL(response.url()).pathname === "/api/payments" &&
+            response.request().method() === "POST"),
+          deskPage.getByRole("dialog", { name: "تحصيل دفعة" }).getByRole("button", { name: /سجّل الدفعة/ }).click(),
+        ]);
+        assert(posted.status() === 201, `Same session submitted a real on-account payment (${posted.status()})`);
+        const receipt = await posted.json();
+        assert(Number.isInteger(receipt.id) && typeof receipt.receiptNumber === "string" && receipt.receiptNumber.length > 0,
+          "Successful ordinary collection returns the newly issued receipt");
+        await deskPage.reload();
+        await deskPage.getByRole("heading", { name: "حساب المريض" }).waitFor();
+        await deskPage.getByText(/^الدفعات والسندات \(\d+\)$/).click();
+        const ownReceipt = deskPage.getByRole("link", { name: "طباعة السند", exact: true })
+          .and(deskPage.locator(`a[href="/print/receipt/${receipt.id}?patientId=${seeded.patientId}"]`));
+        const [popup] = await Promise.all([deskPage.waitForEvent("popup"), ownReceipt.click()]);
+        try {
+          await popup.getByText(receipt.receiptNumber, { exact: true }).waitFor();
+          // Only suppress the host's native print dialog; application logging is real.
+          await popup.evaluate(() => {
+            document.body.dataset.printCalls = "0";
+            window.print = () => { document.body.dataset.printCalls = "1"; };
+          });
+          const [printed] = await Promise.all([
+            popup.waitForResponse((response) => new URL(response.url()).pathname === "/api/print-log" &&
+              response.request().method() === "POST"),
+            popup.getByRole("button", { name: "اطبع", exact: true }).click(),
+          ]);
+          assert(printed.status() === 200, "Issuer's real print-log accepted");
+          await popup.waitForFunction(() => document.body.dataset.printCalls === "1");
+        } finally {
+          await popup.close();
+        }
+        assert((await peerCtx.request.get(`${baseUrl}/print/receipt/${receipt.id}`)).status() === 404 &&
+          (await api(peerCookie, "/api/print-log", "POST", { docType: "receipt", docId: receipt.id })).status === 404,
+        "Print-enabled second receptionist cannot print the first employee's receipt");
+        const verification = new Client({ connectionString: appBridge.url, ssl: false });
+        await verification.connect();
+        try {
+          const { rows: [witness] } = await verification.query(
+            `SELECT count(*)::int AS prints, min(printed_by) AS printer
+               FROM document_prints WHERE doc_type = 'receipt' AND doc_id = $1`, [String(receipt.id)]);
+          const { rows: payments } = await verification.query(
+            "SELECT created_by, currency, amount_minor::text AS amount_minor FROM payments WHERE receipt_number = $1",
+            [receipt.receiptNumber]);
+          assert(witness.prints === 1 && witness.printer === "desk.staff" && payments.length === 1 &&
+            payments[0].created_by === "desk.staff" && payments[0].currency === "YER" && payments[0].amount_minor === "13",
+          "Exactly one owned synthetic payment and one issuer-owned print persisted after peer refusal");
+        } finally {
+          await verification.end();
+        }
+        console.log("✓ Central reception: two distinct audit histories, peer isolation, real collection and issuer-only print");
+      } finally {
+        await peerCtx.close();
+      }
+    }
+
     // Step 10: Independent proof DB outage fails closed (503) on user/permission mutations while keeping ordinary login working
     await aqlanCtx.close();
     await otherCtx.close();

@@ -24,6 +24,7 @@ import { LabDeliveryAppointmentModal } from "./LabDeliveryAppointmentModal";
 import { useClinicName, useSetting } from "./SettingsProvider";
 import { useSession } from "./SessionProvider";
 import { isAdmin } from "@/lib/roles";
+import { isLabDispatchPrintRole } from "@/lib/lab-dispatch-print-role";
 
 const STATUS_MAP: Record<string, { label: string; bg: string; text: string }> = {
   needed: { label: "لم يُرسل بعد — من إجراء الزيارة", bg: "bg-sky-50 border-sky-200", text: "text-sky-700" },
@@ -715,7 +716,9 @@ export function PatientLabOrders({
                       type="button"
                       onClick={() => setPrescriptionOrder(order)}
                       className="rounded-lg border border-navy-200 bg-navy-50/80 px-2.5 py-1 text-xs font-bold text-navy-900 hover:bg-navy-100"
-                      title="عرض وطباعة الاستمارة السريرية"
+                      title={isLabDispatchPrintRole(session?.role)
+                        ? "عرض وطباعة الاستمارة السريرية"
+                        : "معاينة الاستمارة السريرية"}
                     >
                       📋 استمارة المختبر
                     </button>
@@ -794,6 +797,7 @@ export function PatientLabOrders({
       {prescriptionOrder && (
         <LabPrescriptionModal
           order={prescriptionOrder}
+          viewerRole={session?.role ?? null}
           clinicName={clinicName}
           clinicPhone={clinicPhone}
           onClose={() => setPrescriptionOrder(null)}
