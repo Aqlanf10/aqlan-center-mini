@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
-import { countActiveAdmins, linkUserDoctor, listUsers, recordAudit, updateUser } from "@/lib/db";
+import { countActiveAdmins, linkUserDoctor, listUsers, readReceptionPermissionsPrecondition, recordAudit, updateUser } from "@/lib/db";
 import { hashPassword } from "@/lib/auth";
 import { isAdmin, isRole } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
@@ -301,13 +301,30 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
       }
     }
 
+    const permissionConflict = () => NextResponse.json(
+      { message: "تغيّرت أذونات موظف الاستقبال أو لم تُحمّل. حدّث المستخدمين وراجع الأذونات قبل الحفظ." },
+      { status: 409, headers: { "Cache-Control": "private, no-store" } },
+    );
+    const needsReceptionPrecondition = Boolean(patch.permissions && target.role === "reception");
+    if (needsReceptionPrecondition && target.receptionPermissionRevision !== source.receptionPermissionRevision) {
+      return permissionConflict();
+    }
+    const receptionPermissionsPrecondition = needsReceptionPrecondition
+      ? await readReceptionPermissionsPrecondition(id, source.receptionPermissionRevision)
+      : null;
+    if (needsReceptionPrecondition && !receptionPermissionsPrecondition) return permissionConflict();
+
     const previous = patch.commissionConfig || patch.clearCommissionConfig ? target : null;
-    const updated = await updateUser(id, patch, {
+    const updated = await updateUser(id, {
+      ...patch,
+      ...(receptionPermissionsPrecondition ? { receptionPermissionsPrecondition } : {}),
+    }, {
       actor: session.username,
       actorRole: session.role,
       reason: commissionReason,
     });
-    if (!updated) return NextResponse.json({ message: "المستخدم غير موجود." }, { status: 404 });
+    if (!updated) return needsReceptionPrecondition ? permissionConflict()
+      : NextResponse.json({ message: "المستخدم غير موجود." }, { status: 404 });
 
     if (patch.permissions) {
       const prevCanCancel = target.permissions?.canCancelMistakenInvoices === true;

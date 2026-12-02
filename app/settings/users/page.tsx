@@ -42,6 +42,7 @@ interface StaffAccount {
   partyId?: number | null;
   partyName?: string | null;
   permissions?: DoctorPermissions | null;
+  receptionPermissionRevision?: string | null;
   commissionConfig?: DoctorCommissionConfig | null;
   isBoundOwner?: boolean;
   createdAt: string;
@@ -101,6 +102,7 @@ export default function UsersAndDoctorsPage() {
   // Edit Form State
   const [editForm, setEditForm] = useState<{
     owner: object | null;
+    receptionPermissionRevision?: string | null;
     commissionBaseline: DoctorCommissionConfig;
     legacyServiceRatesReadOnly: boolean;
     displayName: string;
@@ -323,6 +325,7 @@ export default function UsersAndDoctorsPage() {
     );
     setEditForm({
       owner,
+      receptionPermissionRevision: user.receptionPermissionRevision,
       commissionBaseline,
       legacyServiceRatesReadOnly,
       displayName: user.displayName,
@@ -420,6 +423,7 @@ export default function UsersAndDoctorsPage() {
       (editForm.role === "admin" && viewerIsOwner)
     ) {
       patchBody.permissions = editForm.permissions;
+      if (editingUser.role === "reception") patchBody.receptionPermissionRevision = editForm.receptionPermissionRevision;
     }
 
     if (editsCommission) {
@@ -484,7 +488,12 @@ export default function UsersAndDoctorsPage() {
             إدارة حسابات الأطباء والموظفين، الصلاحيات الدقيقة، ونِسب وتصنيفات احتساب المستحقات
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {viewerIsOwner && (
+            <a href="/settings/staff-access" className="rounded-xl border border-blue-200 bg-blue-50 px-3.5 py-2 text-xs font-bold text-blue-900">
+              صلاحيات الطاقم حسب الوحدات
+            </a>
+          )}
           <a
             href="/settings"
             className="rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold text-navy-800 transition-colors hover:bg-slate-50"
