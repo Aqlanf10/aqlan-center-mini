@@ -468,12 +468,24 @@ export default function SettingsPage() {
               </div>
             )}
 
+            {!query && selectedCategory === "patient_workflow" &&
+              (role === "admin" || role === "doctor") ? (
+                <Link href="/settings/patient-numbering" className="mt-4 inline-block rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-bold text-brand-blue">
+                  عرض حالة ترقيم الملفات
+                </Link>
+              ) : null}
+
             {!query && selectedCategory === "patient_workflow" && snapshot.patientNumbering ? (
               <PatientNumberingEditor
                 initial={snapshot.patientNumbering}
                 onSaved={(patientNumbering) =>
                   setSnapshot((current) => ({ ...current, patientNumbering }))
                 }
+                onUnavailable={() => {
+                  setSnapshot((current) => ({ ...current, patientNumbering: undefined }));
+                  setNumberingLockMessage(null);
+                  void load();
+                }}
               />
             ) : !query &&
               selectedCategory === "patient_workflow" &&

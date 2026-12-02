@@ -9,6 +9,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useClinicName, useSetting } from "@/components/SettingsProvider";
 import { useSession } from "@/components/SessionProvider";
 import { isAdmin } from "@/lib/roles";
+import { isLabDispatchPrintRole } from "@/lib/lab-dispatch-print-role";
 import { CLINIC_BASE_CURRENCY, CURRENCIES, CURRENCY_LABEL, CURRENCY_SHORT, formatAmount, isCurrency, toInputAmount, type Currency } from "@/lib/money";
 import { friendlyDateLong, toWhatsAppNumber } from "@/lib/reminders";
 import { addDays, clinicDateString } from "@/lib/schedule";
@@ -1220,7 +1221,9 @@ export default function LabPage() {
                       type="button"
                       onClick={() => setPrescriptionOrder(order)}
                       className="flex items-center gap-1 rounded-xl border border-navy-200 bg-navy-50/70 px-2.5 py-1.5 text-xs font-bold text-navy-900 hover:bg-navy-100 shadow-2xs"
-                      title="عرض وطباعة استمارة طلب المختبر الرسمية بمخطط الأسنان السريري"
+                      title={isLabDispatchPrintRole(session?.role)
+                        ? "عرض وطباعة استمارة طلب المختبر الرسمية بمخطط الأسنان السريري"
+                        : "معاينة استمارة طلب المختبر الرسمية بمخطط الأسنان السريري"}
                     >
                       <span>📋</span>
                       <span>استمارة المختبر</span>
@@ -1393,6 +1396,7 @@ export default function LabPage() {
       {prescriptionOrder && (
         <LabPrescriptionModal
           order={prescriptionOrder}
+          viewerRole={session?.role ?? null}
           clinicName={clinicName}
           clinicPhone={clinicPhone}
           onClose={() => setPrescriptionOrder(null)}

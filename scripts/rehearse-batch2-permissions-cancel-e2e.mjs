@@ -6,6 +6,7 @@
  * - منح وسحب إذن «إلغاء فاتورة صادرة بالخطأ» في الجلسة المفتوحة نفسها
  * - رفض إلغاء الفواتير المدفوعة أو المرتبطة أو الواقعة في فترة مقفلة دون تغيير الأرصدة أو حذف السجلات
  * - الحفاظ على حدود رؤية الاستقبال لرصيد المريض دون إجماليات العيادة أو بياناته السريرية
+ * - تعديل أذونات الكاشير والمحاسب من لوحة المالك وتجربتها بعد دخول جديد دون المساس بزملائهما
  *
  * الاستخدام بعد `npm run build`:
  *   node scripts/rehearse-batch2-permissions-cancel-e2e.mjs
@@ -232,6 +233,7 @@ async function main() {
   }
 
   const suffix = randomBytes(4).toString("hex");
+  const financePassword = "Batch2#" + randomBytes(16).toString("hex");
   console.log("=== STARTING ISOLATED BATCH 2 BUILT-APP E2E REHEARSAL ===");
   const appBridge = await startIsolatedPgServer(`aqlan_b2_app_e2e_${suffix}`, false);
   const proofBridge = await startIsolatedPgServer(`aqlan_b2_proof_e2e_${suffix}`, true);
@@ -286,6 +288,7 @@ async function main() {
         const hOther = await hashPassword("OtherAdmin#Pass1");
         const hOwner = await hashPassword("DrAqlan#Pass1234");
         const hDesk = await hashPassword("DeskStaff#Pass12");
+        const hFinance = await hashPassword(process.env.BATCH2_TEST_FINANCE_PASSWORD);
 
         await pool.query(
           \`INSERT INTO users (username, display_name, password_hash, role, permissions)
@@ -299,6 +302,17 @@ async function main() {
             "desk.staff", "موظف الاستقبال", hDesk,
             JSON.stringify({ canCollectPayments: true, canPrintOwnReceipts: true }),
           ]
+        );
+
+        const { rows: financeStaff } = await pool.query(
+          \`INSERT INTO users (username, display_name, password_hash, role, permissions)
+           VALUES
+             ('b2.cashier.target', 'كاشير التحقق المستهدف', $1, 'cashier', NULL),
+             ('b2.cashier.peer', 'كاشير التحقق الزميل', $1, 'cashier', NULL),
+             ('b2.accountant.target', 'محاسب التحقق المستهدف', $1, 'accountant', NULL),
+             ('b2.accountant.peer', 'محاسب التحقق الزميل', $1, 'accountant', NULL)
+           RETURNING id, username\`,
+          [hFinance]
         );
 
         const { rows: [docA] } = await pool.query(
@@ -370,11 +384,12 @@ async function main() {
           "INSERT INTO settings (key, value) VALUES ('finance.locked_before', '2026-04-01') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value"
         );
 
-        console.log(JSON.stringify({ patientId, doctorAId: docA.id, doctorBId: docB.id, invMistaken1, invMistaken2, invPaid, invPlan, invLocked }));
+        console.log(JSON.stringify({ patientId, doctorAId: docA.id, doctorBId: docB.id, invMistaken1, invMistaken2, invPaid, invPlan, invLocked,
+          financeStaffIds: Object.fromEntries(financeStaff.map(({ id, username }) => [username, id])) }));
         await resetPoolForTesting();
         `,
       ],
-      { cwd: ROOT },
+      { cwd: ROOT, env: { ...process.env, BATCH2_TEST_FINANCE_PASSWORD: financePassword } },
     );
     const seeded = JSON.parse(seedStdout.trim().split("\n").pop());
 
@@ -398,6 +413,9 @@ async function main() {
         APP_ORIGIN: baseUrl,
         CI: "false",
         CLINIC_TIME_ZONE: "Asia/Aden",
+        // The fake wire server has one PGlite backend. Do not interleave two
+        // logical app connections or their transactions on that one backend.
+        DB_POOL_MAX: "1",
         SESSION_SECRET: randomBytes(32).toString("hex"),
         DATABASE_URL: appBridge.url,
         TEST_DATABASE_URL: appBridge.url,
@@ -639,6 +657,44 @@ async function main() {
     assert((await api(deskCookie, `/api/invoices/${seeded.invMistaken1}`, "PATCH", { status: "cancelled", reason: "محاولة قبل المنح", confirmed: true })).status === 403, "Reception denied cancellation before grant");
     console.log("✓ 5/10 Reception sees patient balance (90,000 YER) while blocked (403) from clinic totals, clinical data, and ungranted cancellation");
 
+    // Focused central-panel acceptance: no payment is created. Empty input
+    // crosses the collection admission only while that employee has the grant.
+    const oldDesk = (await api(aqlanCookie, "/api/users")).json.find((user) => user.id === 3);
+    assert(typeof oldDesk?.receptionPermissionRevision === "string", "Legacy editor exposes current revision");
+    assert((await api(deskCookie, "/api/payments", "POST", {})).status === 400, "Same-session baseline crosses collection admission");
+    await aqlanPage.goto(`${baseUrl}/settings/staff-access`);
+    await aqlanPage.getByLabel("اختر الموظف").fill("desk.staff");
+    await aqlanPage.getByRole("button", { name: /desk|موظف الاستقبال/ }).first().click();
+    const deskCollect = aqlanPage.getByRole("checkbox", { name: "تحصيل مدفوعات المرضى" });
+    await deskCollect.waitFor({ state: "visible" });
+    assert(await deskCollect.isChecked(), "Central editor shows current collection grant");
+    const saveCentral = async (checked) => {
+      await deskCollect.setChecked(checked);
+      await aqlanPage.getByLabel("سبب التغيير").fill("تحقق اصطناعي من فصل الأذونات");
+      const [res] = await Promise.all([
+        aqlanPage.waitForResponse((r) => new URL(r.url()).pathname === "/api/staff-access/3" && r.request().method() === "PATCH"),
+        aqlanPage.getByRole("button", { name: "حفظ الأذونات" }).click(),
+      ]);
+      assert(res.status() === 200, "Central editor committed audited permission update");
+    };
+    await saveCentral(false);
+    assert((await api(deskCookie, "/api/payments", "POST", {})).status === 403, "Same open session denied after collection withdrawal");
+    assert(await aqlanPage.getByRole("checkbox", { name: "طباعة سندات القبض التي أصدرها الموظف" }).isChecked(), "Receipt printing remains unchanged");
+    assert((await api(aqlanCookie, "/api/users/3", "PATCH", {
+      receptionPermissionRevision: oldDesk.receptionPermissionRevision,
+      permissions: oldDesk.permissions,
+    })).status === 409, "Stale legacy editor cannot reverse newer withdrawal");
+    await saveCentral(true);
+    assert((await api(deskCookie, "/api/payments", "POST", {})).status === 400, "Same session regains collection admission");
+    await aqlanPage.getByRole("button", { name: "عرض سجل تغييرات الأذونات" }).click();
+    const centralAudit = aqlanPage.getByRole("list", { name: "سجل تغييرات الأذونات" });
+    await centralAudit.getByText("سحب: تحصيل مدفوعات المرضى", { exact: true }).waitFor({ state: "visible" });
+    await centralAudit.getByText("منح: تحصيل مدفوعات المرضى", { exact: true }).waitFor({ state: "visible" });
+    assert(!(await centralAudit.innerText()).includes("تحقق اصطناعي من فصل الأذونات"), "History shows grant changes without the reason text");
+    const deskAudit = await api(deskCookie, "/api/staff-access/3?view=audit");
+    assert(deskAudit.status === 403, "Reception cannot read the central change history");
+    console.log("✓ Central reception grant: preview, audited save, same-session revoke, stale editor refused, restore and scoped history");
+
     // Step 6: Owner grants «إلغاء فاتورة صادرة بالخطأ» to desk.staff from /settings/users UI
     await aqlanPage.goto(`${baseUrl}/settings/users`);
     const deskCard = aqlanPage.locator("div.rounded-2xl", { hasText: "@desk.staff" }).first();
@@ -774,6 +830,434 @@ async function main() {
     assert(ledgerAfterRevoke.balances.YER.dueMinor === 65000, "Balance remains 65,000 YER after revoked attempt");
     console.log("✓ 9/10 Revoking permission took effect immediately in Receptionist's SAME open browser session (403)");
 
+    // Genuine owner proof is already active. Empty collection input tests admission
+    // without creating a payment; the report uses only the funded synthetic date.
+    const checkCollection = (cookie) => api(cookie, "/api/payments", "POST", {});
+    const checkReport = (cookie) => api(cookie, "/api/finance/report?from=2026-06-18&to=2026-06-18");
+    const financeScenarios = [
+      { role: "cashier", name: "كاشير التحقق المستهدف", key: "collectPayments",
+        label: "تحصيل المدفوعات", absent: "عرض التقارير المالية", check: checkCollection, admitted: 400, outsideRole: checkReport },
+      { role: "accountant", name: "محاسب التحقق المستهدف", key: "viewReports",
+        label: "عرض التقارير المالية", absent: "تحصيل المدفوعات", check: checkReport, admitted: 200, outsideRole: checkCollection },
+    ];
+    await aqlanPage.goto(`${baseUrl}/settings/staff-access`);
+    const financeSearch = aqlanPage.getByLabel("اختر الموظف");
+    const editor = aqlanPage.getByRole("region", { name: "الأذونات المالية للموظف" });
+    const expectedFinanceAudits = [];
+    for (const { role, name, key, label, absent, check, admitted, outsideRole } of financeScenarios) {
+      const target = `b2.${role}.target`;
+      const peer = `b2.${role}.peer`;
+      const targetId = seeded.financeStaffIds[target];
+      const peerId = seeded.financeStaffIds[peer];
+      assert(targetId > 3 && peerId > 3 && targetId !== peerId, `${role}: separate synthetic fixtures`);
+      const financeRoute = `/api/staff-access/${targetId}/finance`;
+      const peerRoute = `/api/staff-access/${peerId}/finance`;
+      const targetCtx = await browser.newContext({ locale: "ar-YE" });
+      const peerCtx = await browser.newContext({ locale: "ar-YE" });
+      try {
+        const signInFinance = async (ctx, username) => {
+          const page = await ctx.newPage();
+          try {
+            return await loginViaUi(ctx, page, username, financePassword);
+          } finally {
+            // The API checks below use the real browser login's signed cookie.
+            // Stop dashboard background fetches before inspecting database state.
+            await page.close();
+          }
+        };
+        const initialCookie = await signInFinance(targetCtx, target);
+        const peerCookie = await signInFinance(peerCtx, peer);
+        const assertStatus = async (response, status, message) => {
+          const result = await response;
+          assert(result.status === status, `${role}: ${message} (got ${result.status}, expected ${status})`);
+          return result;
+        };
+        const assertAdmitted = async (cookie, message) => {
+          const { json } = await assertStatus(check(cookie), admitted, message);
+          if (role === "cashier") {
+            assert(json.message === "اختر المريض أولًا.", "Collection passed admission and stopped at patient input validation");
+          } else {
+            assert(json.income?.byCurrency?.YER === 30000, "Financial report reads exactly the seeded payment");
+          }
+        };
+        await assertAdmitted(initialCookie, "target has unmodified role default");
+        await assertAdmitted(peerCookie, "peer has unmodified role default");
+        await assertStatus(outsideRole(initialCookie), 403, "other finance role operation stays closed");
+        await assertStatus(api(otherCookie, financeRoute), 403, "ordinary admin cannot load central finance data");
+        const peerBefore = (await assertStatus(api(aqlanCookie, peerRoute), 200, "owner can read peer's baseline")).json.staff;
+        assert(peerBefore.id === peerId && peerBefore.grants[key] === true, `${role}: correct peer's default`);
+
+        await financeSearch.fill(target);
+        const [viewResponse] = await Promise.all([
+          aqlanPage.waitForResponse((r) => new URL(r.url()).pathname === financeRoute && r.request().method() === "GET"),
+          aqlanPage.getByRole("button", { name: new RegExp(name) }).click(),
+        ]);
+        assert(viewResponse.status() === 200, `${role}: selected target loaded in central editor`);
+        const initial = (await viewResponse.json()).staff;
+        assert(initial.id === targetId && initial.role === role && initial.grants[key] === true, `${role}: exact target and safe default`);
+        const checkbox = editor.getByRole("checkbox", { name: label, exact: true });
+        await checkbox.waitFor({ state: "visible" });
+        assert(await checkbox.isChecked(), `${role}: current effective grant visible`);
+        assert((await editor.getByRole("checkbox", { name: absent, exact: true }).count()) === 0, `${role}: controls stay within role ceiling`);
+
+        const saveFinance = async (enabled, previous) => {
+          await checkbox.setChecked(enabled);
+          const reason = enabled ? "إرجاع إذن الاختبار الاصطناعي" : "سحب مؤقت في الاختبار الاصطناعي";
+          await editor.getByLabel("سبب التغيير", { exact: true }).fill(reason);
+          const [res] = await Promise.all([
+            aqlanPage.waitForResponse((r) => new URL(r.url()).pathname === financeRoute && r.request().method() === "PATCH"),
+            editor.getByRole("button", { name: "حفظ الأذونات المالية", exact: true }).click(),
+          ]);
+          assert(res.status() === 200, `${role}: editor saved ${enabled ? "grant" : "revoke"} (HTTP ${res.status()})`);
+          const request = res.request().postDataJSON();
+          assert(request.revision === previous.revision && request.reason === reason &&
+            Object.keys(request.grants).length === 1 && request.grants[key] === enabled,
+          `${role}: browser submits only the changed grant, current revision and reason`);
+          const staff = (await res.json()).staff;
+          assert(staff.id === targetId && staff.role === role && staff.revision !== previous.revision &&
+            staff.grants[key] === enabled &&
+            Object.entries(previous.grants).every(([name, value]) => name === key || staff.grants[name] === value),
+          `${role}: exact employee and unchanged sibling grants in saved response`);
+          await editor.getByText("حُفظت الأذونات المالية.", { exact: true }).waitFor({ state: "visible" });
+          expectedFinanceAudits.push({ targetId, role, key, enabled, reason });
+          return staff;
+        };
+        const reloginTarget = async () => {
+          await targetCtx.clearCookies();
+          const cookie = await signInFinance(targetCtx, target);
+          const me = await assertStatus(api(cookie, "/api/auth/me"), 200, "fresh signed session is valid");
+          assert(me.json.id === targetId && me.json.role === role, `${role}: valid fresh login for same target`);
+          return cookie;
+        };
+        const revoked = await saveFinance(false, initial);
+        await assertStatus(api(initialCookie, "/api/auth/me"), 401, "previous permission version no longer matches");
+        const revokedCookie = await reloginTarget();
+        const blocked = await assertStatus(check(revokedCookie), 403, "fresh target login has the selected permission revoked");
+        assert(!Object.hasOwn(blocked.json, "income"), "Denied response does not disclose synthetic report totals");
+        await assertAdmitted(peerCookie, "same peer session still admitted while target is revoked");
+
+        await saveFinance(true, revoked);
+        await assertStatus(api(revokedCookie, "/api/auth/me"), 401, "prior revoked permission version no longer matches");
+        const grantedCookie = await reloginTarget();
+        await assertAdmitted(grantedCookie, "fresh target login regained the selected operation");
+        await assertStatus(outsideRole(grantedCookie), 403, "grant does not open other finance role operation");
+        await assertAdmitted(peerCookie, "same peer session unchanged after grant");
+        const peerAfter = (await assertStatus(api(aqlanCookie, peerRoute), 200, "owner can still read peer")).json.staff;
+        assert(peerAfter.revision === peerBefore.revision, `${role}: peer persisted permission row unchanged`);
+      } finally {
+        await targetCtx.close();
+        await peerCtx.close();
+      }
+    }
+
+    const financeAuditClient = new Client({ connectionString: appBridge.url, ssl: false });
+    await financeAuditClient.connect();
+    try {
+      const { rows } = await financeAuditClient.query(
+        // The earlier legacy receptionist workflow uses this action label as
+        // well. Include all four finance fixtures (even the untouched peers).
+        `SELECT entity, entity_id, actor, actor_role, details FROM audit_log
+           WHERE action = $1 AND entity_id = ANY($2::text[]) ORDER BY id`,
+        ["user.finance-permissions.update", Object.values(seeded.financeStaffIds).map(String)],
+      );
+      assert(rows.length === 4 && rows.length === expectedFinanceAudits.length,
+        `Only four central finance changes were audited across targets and peers (got ${rows.length})`);
+      for (const [index, expected] of expectedFinanceAudits.entries()) {
+        const row = rows[index];
+        assert(row.entity === "user" && row.entity_id === String(expected.targetId) && row.actor === "dr.aqlan" &&
+          row.actor_role === "admin" && row.details.targetRole === expected.role && row.details.reason === expected.reason &&
+          Object.keys(row.details.changes).length === 1 && row.details.changes[expected.key] === expected.enabled,
+        "Each finance audit identifies the genuine owner, exact target, one change and reason");
+      }
+      const { rows: [payments] } = await financeAuditClient.query("SELECT count(*)::int AS count FROM payments");
+      assert(payments.count === 1, "Finance permission witness created no new payment");
+    } finally {
+      await financeAuditClient.end();
+    }
+    console.log("✓ Central finance: cashier/accountant revoke and grant in UI, valid relogin, unchanged peers, role limits, and four audit entries");
+
+    // One central-controls witness with two genuine reception sessions. Keep the
+    // isolated monetary mutation after all preceding exact fee/count assertions.
+    {
+      const peerUsername = `b2.reception.${suffix}`;
+      const peerPassword = `B2Reception!${randomBytes(8).toString("hex")}`;
+      const peerName = "استقبال التحقق الزميل";
+      const createdPeer = await api(aqlanCookie, "/api/users", "POST", {
+        username: peerUsername, displayName: peerName, role: "reception", password: peerPassword,
+      });
+      const peerId = createdPeer.json.id;
+      assert(createdPeer.status === 201 && Number.isInteger(peerId) && peerId > 3, "Separate synthetic receptionist created normally");
+      const peerCtx = await browser.newContext({ locale: "ar-YE", serviceWorkers: "block" });
+      try {
+        const peerPage = await peerCtx.newPage();
+        const peerCookie = await loginViaUi(peerCtx, peerPage, peerUsername, peerPassword);
+        await peerPage.close();
+        const accountPath = `/api/patients/${seeded.patientId}/ledger?view=account`;
+        const targetPath = "/api/staff-access/3";
+        const peerPath = `/api/staff-access/${peerId}`;
+        const collectLabel = "تحصيل مدفوعات المرضى";
+        const printLabel = "طباعة سندات القبض التي أصدرها الموظف";
+        const reason = "تحقق اصطناعي مستقل من سجل زميل الاستقبال";
+        const targetBefore = await api(aqlanCookie, `${targetPath}?view=audit`);
+        const peerBefore = await api(aqlanCookie, `${peerPath}?view=audit`);
+        assert(targetBefore.status === 200 && targetBefore.json.staffId === 3 &&
+          targetBefore.json.audit.some((entry) => entry.changes.canCollectPayments === true) &&
+          targetBefore.json.audit.some((entry) => entry.changes.canCollectPayments === false),
+        "Target begins with separately observed collection grant and withdrawal");
+        assert(peerBefore.status === 200 && peerBefore.json.staffId === peerId && peerBefore.json.audit.length === 0,
+          "New peer starts with no permission changes, not the target's history");
+        const peerAccountBefore = await api(peerCookie, accountPath);
+        assert(peerAccountBefore.status === 200 && peerAccountBefore.json.canCollect === false &&
+          peerAccountBefore.json.canPrintOwnReceipts === false, "Independent receptionist has normal read-only account access");
+
+        // The staff directory is loaded on mount; refresh after creating the peer.
+        await aqlanPage.reload();
+        await aqlanPage.getByLabel("اختر الموظف").fill(peerUsername);
+        await aqlanPage.getByRole("button", { name: new RegExp(peerName) }).click();
+        await aqlanPage.getByRole("heading", { name: peerName, exact: true }).waitFor();
+        const peerPrint = aqlanPage.getByRole("checkbox", { name: printLabel, exact: true });
+        await peerPrint.waitFor({ state: "visible" });
+        assert(!(await peerPrint.isChecked()), "Selected peer starts without print authority");
+        await peerPrint.check();
+        await aqlanPage.getByLabel("سبب التغيير").fill(reason);
+        const [peerSaved] = await Promise.all([
+          aqlanPage.waitForResponse((response) => new URL(response.url()).pathname === peerPath &&
+            response.request().method() === "PATCH"),
+          aqlanPage.getByRole("button", { name: "حفظ الأذونات", exact: true }).click(),
+        ]);
+        assert(peerSaved.status() === 200, "Verified owner saved only peer's receipt-print grant");
+        await aqlanPage.getByText("حُفظت الأذونات وسُجّل التغيير.", { exact: true }).waitFor();
+        await aqlanPage.getByRole("button", { name: "عرض سجل تغييرات الأذونات" }).click();
+        const history = aqlanPage.getByRole("list", { name: "سجل تغييرات الأذونات" });
+        await history.getByText(`منح: ${printLabel}`, { exact: true }).waitFor();
+        assert(!(await history.innerText()).includes(collectLabel) && !(await history.innerText()).includes(reason),
+          "Selected peer shows its own print history without target's collection changes or stored reason");
+
+        const [targetAfter, peerAfter, deskView, peerAccountAfter] = await Promise.all([
+          api(aqlanCookie, `${targetPath}?view=audit`),
+          api(aqlanCookie, `${peerPath}?view=audit`),
+          api(aqlanCookie, targetPath),
+          api(peerCookie, accountPath),
+        ]);
+        assert(targetAfter.status === 200 && JSON.stringify(targetAfter.json) === JSON.stringify(targetBefore.json),
+          "Saving the peer did not replace target's history");
+        const [peerEvent] = peerAfter.json.audit ?? [];
+        assert(peerAfter.status === 200 && peerAfter.json.staffId === peerId && peerAfter.json.audit.length === 1 &&
+          peerEvent.actor === "dr.aqlan" && Object.keys(peerEvent.changes).length === 1 &&
+          peerEvent.changes.canPrintOwnReceipts === true && !Object.hasOwn(peerEvent, "reason") &&
+          !targetAfter.json.audit.some((entry) => entry.id === peerEvent.id),
+        "Per-account owner JSON contains exact actor and one changed gate, no reason or cross-account event");
+        assert(deskView.status === 200 && deskView.json.staff.grants.canCollectPayments === true &&
+          deskView.json.staff.grants.canPrintOwnReceipts === true && peerAccountAfter.status === 200 &&
+          peerAccountAfter.json.canCollect === false && peerAccountAfter.json.canPrintOwnReceipts === true,
+        "Existing sessions reflect only their own permission sets");
+        assert((await api(peerCookie, `${peerPath}?view=audit`)).status === 403 &&
+          (await api(peerCookie, `${targetPath}?view=audit`)).status === 403,
+        "Reception cannot see either central audit list");
+
+        await aqlanPage.getByLabel("اختر الموظف").fill("desk.staff");
+        await aqlanPage.getByRole("button", { name: /^موظف الاستقبال/ }).click();
+        await aqlanPage.getByRole("heading", { name: "موظف الاستقبال", exact: true }).waitFor();
+        await aqlanPage.getByRole("button", { name: "عرض سجل تغييرات الأذونات" }).click();
+        await history.getByText(`منح: ${collectLabel}`, { exact: true }).waitFor();
+        assert(!(await history.innerText()).includes(printLabel), "Switching back does not retain the previous employee's history");
+
+        await deskPage.goto(`${baseUrl}/patients/${seeded.patientId}?tab=account`);
+        await deskPage.getByRole("heading", { name: "حساب المريض" }).waitFor();
+        await deskPage.getByLabel("تقييد الدفعة").selectOption("account");
+        await deskPage.getByRole("button", { name: "تحصيل دفعة", exact: true }).click();
+        await deskPage.getByLabel("المبلغ", { exact: true }).fill("13");
+        const [posted] = await Promise.all([
+          deskPage.waitForResponse((response) => new URL(response.url()).pathname === "/api/payments" &&
+            response.request().method() === "POST"),
+          deskPage.getByRole("dialog", { name: "تحصيل دفعة" }).getByRole("button", { name: /سجّل الدفعة/ }).click(),
+        ]);
+        assert(posted.status() === 201, `Same session submitted a real on-account payment (${posted.status()})`);
+        const receipt = await posted.json();
+        assert(Number.isInteger(receipt.id) && typeof receipt.receiptNumber === "string" && receipt.receiptNumber.length > 0,
+          "Successful ordinary collection returns the newly issued receipt");
+        await deskPage.reload();
+        await deskPage.getByRole("heading", { name: "حساب المريض" }).waitFor();
+        await deskPage.getByText(/^الدفعات والسندات \(\d+\)$/).click();
+        const ownReceipt = deskPage.getByRole("link", { name: "طباعة السند", exact: true })
+          .and(deskPage.locator(`a[href="/print/receipt/${receipt.id}?patientId=${seeded.patientId}"]`));
+        const [popup] = await Promise.all([deskPage.waitForEvent("popup"), ownReceipt.click()]);
+        try {
+          await popup.getByText(receipt.receiptNumber, { exact: true }).waitFor();
+          // Only suppress the host's native print dialog; application logging is real.
+          await popup.evaluate(() => {
+            document.body.dataset.printCalls = "0";
+            window.print = () => { document.body.dataset.printCalls = "1"; };
+          });
+          const [printed] = await Promise.all([
+            popup.waitForResponse((response) => new URL(response.url()).pathname === "/api/print-log" &&
+              response.request().method() === "POST"),
+            popup.getByRole("button", { name: "اطبع", exact: true }).click(),
+          ]);
+          assert(printed.status() === 200, "Issuer's real print-log accepted");
+          await popup.waitForFunction(() => document.body.dataset.printCalls === "1");
+        } finally {
+          await popup.close();
+        }
+        assert((await peerCtx.request.get(`${baseUrl}/print/receipt/${receipt.id}`)).status() === 404 &&
+          (await api(peerCookie, "/api/print-log", "POST", { docType: "receipt", docId: receipt.id })).status === 404,
+        "Print-enabled second receptionist cannot print the first employee's receipt");
+        const verification = new Client({ connectionString: appBridge.url, ssl: false });
+        await verification.connect();
+        try {
+          const { rows: [witness] } = await verification.query(
+            `SELECT count(*)::int AS prints, min(printed_by) AS printer
+               FROM document_prints WHERE doc_type = 'receipt' AND doc_id = $1`, [String(receipt.id)]);
+          const { rows: payments } = await verification.query(
+            "SELECT created_by, currency, amount_minor::text AS amount_minor FROM payments WHERE receipt_number = $1",
+            [receipt.receiptNumber]);
+          assert(witness.prints === 1 && witness.printer === "desk.staff" && payments.length === 1 &&
+            payments[0].created_by === "desk.staff" && payments[0].currency === "YER" && payments[0].amount_minor === "13",
+          "Exactly one owned synthetic payment and one issuer-owned print persisted after peer refusal");
+        } finally {
+          await verification.end();
+        }
+        console.log("✓ Central reception: two distinct audit histories, peer isolation, real collection and issuer-only print");
+      } finally {
+        await peerCtx.close();
+      }
+    }
+
+    // Legacy doctor editor must preserve its own versioned permission intent,
+    // including when a genuine second editor already has a stale snapshot open.
+    {
+      const doctorUser = `b2.doctor.${suffix}`;
+      const doctorName = "طبيب تحقق الصلاحيات القديمة";
+      const profileName = `${doctorName} - تحديث الملف`;
+      const password = `B2Doctor!${randomBytes(8).toString("hex")}`;
+      const seedClient = new Client({ connectionString: appBridge.url, ssl: false });
+      await seedClient.connect();
+      const doctorContext = await browser.newContext({ locale: "ar-YE", serviceWorkers: "block" });
+      const pages = [];
+      try {
+        const { stdout: hashOut } = await execFileAsync(process.execPath, [
+          "--import", "tsx", "-e", 'import("./lib/auth.ts").then(({hashPassword}) => hashPassword(process.env.BATCH2_TEST_PASSWORD)).then((value) => console.log(value))',
+        ], { cwd: ROOT, env: { PATH: process.env.PATH, BATCH2_TEST_PASSWORD: password } });
+        const rawFlags = {
+          canViewServicePrices: true, canEditPlans: true, canViewXrays: true, canViewAllPatients: false,
+          canUseAiChat: false, activeOnlyUnderAnotherRole: { provenance: "synthetic" },
+          financeAccess: { viewReports: false, operateShift: false },
+        };
+        const { rows: [created] } = await seedClient.query(
+          `INSERT INTO users (username, display_name, password_hash, role, permissions)
+           VALUES ($1, $2, $3, 'doctor', $4) RETURNING id`,
+          [doctorUser, doctorName, hashOut.trim(), JSON.stringify(rawFlags)]);
+        const userId = created.id;
+        const userPath = `/api/users/${userId}`;
+        const doctorPage = await doctorContext.newPage();
+        const doctorCookie = await loginViaUi(doctorContext, doctorPage, doctorUser, password);
+        await doctorPage.close();
+        const catalogue = (cookie) => api(cookie, "/api/services");
+        const snapshot = async () => {
+          const { rows: [row] } = await seedClient.query(
+            "SELECT display_name, role, permissions::text AS permissions, commission_config::text AS commission_config FROM users WHERE id = $1", [userId]);
+          const { rows: [audit] } = await seedClient.query(
+            `SELECT count(*)::int AS n FROM audit_log
+             WHERE action = 'doctor.permissions.update' AND entity = 'user' AND entity_id = $1`, [String(userId)]);
+          return { row, auditCount: audit.n };
+        };
+        const flags = ({ row }) => JSON.parse(row.permissions);
+        const unrelated = (state) => {
+          const stored = flags(state);
+          return JSON.stringify(stored.activeOnlyUnderAnotherRole) === JSON.stringify(rawFlags.activeOnlyUnderAnotherRole) &&
+            JSON.stringify(stored.financeAccess) === JSON.stringify(rawFlags.financeAccess) &&
+            stored.canUseAiChat === false && stored.canViewAllPatients === false &&
+            state.row.commission_config === null;
+        };
+        const open = async (tab, name, permissions = false) => {
+          await tab.goto(`${baseUrl}/settings/users`);
+          await tab.getByPlaceholder("بحث بالاسم أو التخصص...").fill(name);
+          await tab.getByRole("button", { name: permissions ? "🔐 الصلاحيات" : "تعديل الملف", exact: true }).click();
+        };
+        const save = async (tab, expected) => {
+          const [response] = await Promise.all([
+            tab.waitForResponse((result) => new URL(result.url()).pathname === userPath && result.request().method() === "PATCH"),
+            tab.getByRole("button", { name: "حفظ التغييرات والصلاحيات", exact: true }).click(),
+          ]);
+          assert(response.status() === expected, `Legacy doctor save expected HTTP ${expected}, got ${response.status()}`);
+          if (expected === 200) await tab.getByRole("button", { name: "إغلاق", exact: true }).waitFor({ state: "hidden" });
+          return { body: response.request().postDataJSON(), response };
+        };
+        const nameInput = (tab) => tab.getByText("الاسم الظاهر", { exact: true }).locator("..").locator("input");
+        const editor = async () => {
+          const tab = await aqlanCtx.newPage();
+          pages.push(tab);
+          return tab;
+        };
+        const isDoctorWrite = (body) => /^[a-f0-9]{64}$/.test(body.doctorPermissionsRevision ?? "") &&
+          Boolean(body.permissions) && !Object.hasOwn(body.permissions, "financeAccess");
+        const noPermissionIntent = (body) =>
+          ["permissions", "doctorPermissionsRevision", "receptionPermissionRevision", "commissionConfig"]
+            .every((key) => !Object.hasOwn(body, key));
+        assert((await catalogue(doctorCookie)).status === 200, "Initial genuine doctor session has catalogue access");
+        const preset = await editor();
+        await open(preset, doctorName, true);
+        await preset.getByRole("button", { name: /مقيد سريرياً/ }).click();
+        const presetSave = await save(preset, 200);
+        const afterPreset = await snapshot();
+        assert(isDoctorWrite(presetSave.body) && presetSave.body.permissions.canViewServicePrices === false &&
+          presetSave.body.permissions.canEditPlans === false && afterPreset.auditCount === 1 &&
+          flags(afterPreset).canEditPlans === false && unrelated(afterPreset), "Restricted preset persists intended doctor flags only");
+        assert((await catalogue(doctorCookie)).status === 403, "Restricted preset affects this already-signed-in doctor");
+
+        const [fresh, stale, basic] = [await editor(), await editor(), await editor()];
+        await open(fresh, doctorName, true);
+        await open(stale, doctorName, true);
+        await open(basic, doctorName);
+        await nameInput(basic).fill(profileName);
+        await stale.getByRole("button", { name: /استعراض صور وأشعة المرضى/ }).click();
+        await stale.getByRole("button", { name: "👤 البيانات الأساسية", exact: true }).click();
+        await nameInput(stale).fill(`${doctorName} - يجب ألا يحفظ`);
+        await fresh.getByRole("button", { name: /الاطلاع على لائحة أسعار الخدمات الرسمية/ }).click();
+        const freshSave = await save(fresh, 200);
+        const afterFresh = await snapshot();
+        assert(isDoctorWrite(freshSave.body) && freshSave.body.permissions.canViewServicePrices === true &&
+          afterFresh.auditCount === 2 && flags(afterFresh).canViewServicePrices === true &&
+          flags(afterFresh).canViewXrays === true && unrelated(afterFresh), "Fresh single toggle preserves unrelated stored flags");
+        assert((await catalogue(doctorCookie)).status === 200, "Fresh grant immediately allows the same doctor session");
+
+        const staleSave = await save(stale, 409);
+        assert(isDoctorWrite(staleSave.body) && staleSave.body.doctorPermissionsRevision === freshSave.body.doctorPermissionsRevision &&
+          staleSave.body.permissions.canViewXrays === false && staleSave.body.displayName !== doctorName &&
+          (staleSave.response.headers()["cache-control"] ?? "").includes("no-store"), "Conflict is a real outdated browser form, not a synthetic error");
+        assert(JSON.stringify(await snapshot()) === JSON.stringify(afterFresh),
+          "Stale permission form cannot alter the live grant, other flags, profile, role, or audit");
+        const basicSave = await save(basic, 200);
+        const afterBasic = await snapshot();
+        assert(noPermissionIntent(basicSave.body) && basicSave.body.displayName === profileName &&
+          afterBasic.row.display_name === profileName && afterBasic.row.permissions === afterFresh.row.permissions &&
+          afterBasic.row.role === "doctor" && afterBasic.auditCount === afterFresh.auditCount,
+        "Basic save from before the grant update does not rewrite current permission data");
+
+        await open(fresh, profileName, true);
+        await fresh.getByRole("button", { name: /استعراض صور وأشعة المرضى/ }).click();
+        await fresh.getByRole("button", { name: "👤 البيانات الأساسية", exact: true }).click();
+        await fresh.getByText("الدور الوظيفي", { exact: true }).locator("..").locator("select").selectOption("reception");
+        const roleSave = await save(fresh, 200);
+        const afterRole = await snapshot();
+        assert(noPermissionIntent(roleSave.body) && roleSave.body.role === "reception" &&
+          afterRole.row.role === "reception" && afterRole.row.display_name === profileName &&
+          afterRole.row.permissions === afterFresh.row.permissions && unrelated(afterRole) &&
+          afterRole.auditCount === afterFresh.auditCount, "Owner role-only transition does not apply the discarded permission draft");
+        assert((await api(doctorCookie, "/api/auth/me")).status === 401, "Old doctor session ends after an actual role change");
+        const freshRolePage = await doctorContext.newPage();
+        const receptionCookie = await loginViaUi(doctorContext, freshRolePage, doctorUser, password);
+        const roleIdentity = await api(receptionCookie, "/api/auth/me");
+        assert(roleIdentity.status === 200 && roleIdentity.json.role === "reception" &&
+          (await api(receptionCookie, "/api/finance/report")).status === 403, "Ordinary re-login receives only the new role boundary");
+        console.log("✓ Legacy doctor: preset, fresh grant, stale refusal, profile-only and role-only safe saves");
+      } finally {
+        await Promise.all(pages.map((tab) => tab.close()));
+        await doctorContext.close();
+        await seedClient.end();
+      }
+    }
+
     // Step 10: Independent proof DB outage fails closed (503) on user/permission mutations while keeping ordinary login working
     await aqlanCtx.close();
     await otherCtx.close();
@@ -788,7 +1272,7 @@ async function main() {
     assert((await api(aqlanCookie, "/api/users/2", "PATCH", { action: "link_doctor", partyId: null })).status === 503, "Clinician link mutation returns 503 during proof outage");
     console.log("✓ 10/10 Proof DB outage fails closed (503) on account/permission mutations while ordinary login succeeds (200)");
 
-    console.log("=== ALL 10 BATCH 2 E2E CHECKS PASSED ===");
+    console.log("=== ALL 10 BATCH 2 E2E CHECKS AND CENTRAL RECEPTION/FINANCE WITNESSES PASSED ===");
   } finally {
     if (browser) await browser.close().catch(() => {});
     if (nextServer) nextServer.kill("SIGKILL");

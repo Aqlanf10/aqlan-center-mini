@@ -1,3 +1,5 @@
+import { receptionPermissionRevision, type ReceptionAuthorityRow } from "./reception-permissions-revision";
+import { doctorPermissionRevision, isDoctorPermissionRevision, type DoctorPermissionsAuthorityRow, type DoctorPermissionsPrecondition } from "./doctor-permissions-revision";
 import { requireReceptionCollection } from "./reception-collection-scope";
 import { labClinicalEditProblem, sameLabClinicalSnapshot, type LabClinicalSnapshot } from "./lab-clinical-edit";
 import { parseLabTeeth } from "./lab";
@@ -15427,6 +15429,8 @@ export interface StaffAccount {
   specialty?: string | null;
   branch?: string | null;
   permissions?: DoctorPermissions | null;
+  receptionPermissionRevision?: string | null;
+  doctorPermissionsRevision?: string | null;
   commissionConfig?: DoctorCommissionConfig | null;
 }
 
@@ -15570,8 +15574,35 @@ export async function listUsers(): Promise<StaffAccount[]> {
     specialty: row.specialty ?? null,
     branch: row.branch ?? null,
     permissions: parseDoctorPermissions(row.permissions, row.role),
+    ...(row.role === "reception" ? { receptionPermissionRevision: receptionPermissionRevision(row) } : {}),
+    ...(row.role === "doctor" ? { doctorPermissionsRevision: doctorPermissionRevision(row) } : {}),
     commissionConfig: parseDoctorCommissionConfig(row.commission_config),
   }));
+}
+
+export async function readReceptionPermissionsPrecondition(id: number, expectedRevision: unknown):
+  Promise<Pick<ReceptionAuthorityRow, "permissions" | "is_active"> | null> {
+  if (typeof expectedRevision !== "string" || !/^[0-9a-f]{64}$/.test(expectedRevision)) return null;
+  await ensureSchema();
+  const { rows: [row] } = await getPool().query<ReceptionAuthorityRow>(
+    "SELECT id, role, is_active, permissions FROM users WHERE id=$1 AND role='reception'",
+    [id],
+  );
+  return row && receptionPermissionRevision(row) === expectedRevision
+    ? { permissions: row.permissions, is_active: row.is_active }
+    : null;
+}
+
+export async function readDoctorPermissionsPrecondition(id: number, expectedRevision: unknown): Promise<DoctorPermissionsPrecondition | null> {
+  if (!isDoctorPermissionRevision(expectedRevision)) return null;
+  await ensureSchema();
+  const { rows: [row] } = await getPool().query<DoctorPermissionsAuthorityRow>(
+    "SELECT id, role, is_active, party_id, permissions FROM users WHERE id=$1 AND role='doctor'",
+    [id],
+  );
+  return row && doctorPermissionRevision(row) === expectedRevision
+    ? { permissions: row.permissions, is_active: row.is_active, party_id: row.party_id }
+    : null;
 }
 
 /**
@@ -15777,7 +15808,15 @@ export async function updateUser(id: number, input: {
   permissions?: DoctorPermissions; commissionConfig?: DoctorCommissionConfig;
   /** (P0-1) إزالة الإعداد المتقدّم: يعود الطبيب إلى نسبة جهته — من الآن. */
   clearCommissionConfig?: boolean;
+  receptionPermissionsPrecondition?: Pick<ReceptionAuthorityRow, "permissions" | "is_active">;
+  doctorPermissionsPrecondition?: DoctorPermissionsPrecondition;
+  /** Same-role doctor's effective delta from the exact precondition row. */
+  doctorPermissionDelta?: Partial<DoctorPermissions>;
+  permissionWriteRole?: string;
 }, ctx: CommissionChangeContext = SYSTEM_COMMISSION_CONTEXT): Promise<StaffAccount | null> {
+  if (input.doctorPermissionDelta && (!input.doctorPermissionsPrecondition || input.permissions || (input.role !== undefined && input.role !== "doctor"))) {
+    return null;
+  }
   await ensureSchema();
   const touchesCommission = input.commissionConfig !== undefined || input.clearCommissionConfig === true;
   const { result: rows } = await withDoctorCommissionChange(
@@ -15803,9 +15842,18 @@ export async function updateUser(id: number, input: {
        password_hash    = COALESCE($5::text, password_hash),
        specialty        = COALESCE($6::text, specialty),
        branch           = COALESCE($7::text, branch),
-       permissions      = COALESCE($8::text, permissions),
+       permissions      = CASE WHEN $19::jsonb IS NOT NULL THEN (
+         CASE WHEN jsonb_typeof(NULLIF(permissions, '')::jsonb) = 'object'
+           THEN NULLIF(permissions, '')::jsonb ELSE '{}'::jsonb END || $19::jsonb
+       )::text ELSE COALESCE($8::text, permissions) END,
        commission_config = CASE WHEN $10::boolean THEN NULL ELSE COALESCE($9::text, commission_config) END
-     WHERE id = $1
+     WHERE id = $1 AND (NOT $11::boolean OR (
+       role = 'reception' AND permissions IS NOT DISTINCT FROM $12::text AND is_active = $13::boolean
+     )) AND ($14::text IS NULL OR role = $14::text)
+     AND (NOT $15::boolean OR (
+       role = 'doctor' AND permissions IS NOT DISTINCT FROM $16::text
+       AND is_active = $17::boolean AND party_id IS NOT DISTINCT FROM $18::integer
+     ))
      RETURNING id, username, display_name, role, is_active, created_at, party_id,
                specialty, branch, permissions, commission_config`,
     [
@@ -15814,6 +15862,16 @@ export async function updateUser(id: number, input: {
       input.permissions ? JSON.stringify(input.permissions) : null,
       input.commissionConfig ? JSON.stringify(input.commissionConfig) : null,
       input.clearCommissionConfig === true,
+      input.receptionPermissionsPrecondition !== undefined,
+      input.receptionPermissionsPrecondition?.permissions ?? null,
+      input.receptionPermissionsPrecondition?.is_active ?? null,
+      input.permissionWriteRole ?? null,
+      input.doctorPermissionsPrecondition !== undefined,
+      input.doctorPermissionsPrecondition?.permissions ?? null,
+      input.doctorPermissionsPrecondition?.is_active ?? null,
+      input.doctorPermissionsPrecondition?.party_id ?? null,
+      input.doctorPermissionsPrecondition && input.doctorPermissionDelta && Object.keys(input.doctorPermissionDelta).length
+        ? JSON.stringify(input.doctorPermissionDelta) : null,
     ],
     )).rows,
   );
@@ -15837,6 +15895,8 @@ export async function updateUser(id: number, input: {
     specialty: rows[0].specialty ?? null,
     branch: rows[0].branch ?? null,
     permissions: parseDoctorPermissions(rows[0].permissions, rows[0].role),
+    ...(rows[0].role === "reception" ? { receptionPermissionRevision: receptionPermissionRevision(rows[0]) } : {}),
+    ...(rows[0].role === "doctor" ? { doctorPermissionsRevision: doctorPermissionRevision(rows[0]) } : {}),
     commissionConfig: parseDoctorCommissionConfig(rows[0].commission_config),
   };
 }
