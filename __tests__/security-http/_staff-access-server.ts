@@ -7,12 +7,12 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { Client } from "pg";
 import type { Browser } from "playwright";
-import { baseUrl, harness, TEST_USERS } from "./_server";
+import { baseUrl, seededState, TEST_USERS } from "./_server";
 
 /** Start a second copy of the built app. Its owner binding belongs solely to a
  * new synthetic account and database, independent of the legacy HTTP server. */
-export async function staffAccessFixture() {
-  const { seeded } = await harness();
+export async function staffAccessFixture(options: { inventoryTarget?: boolean } = {}) {
+  const seeded = seededState();
   const url = new URL(seeded.dbUrl);
   if (url.pathname !== "/aqlan_sec_http" || !["127.0.0.1", "localhost", "[::1]"].includes(url.hostname)) {
     throw new Error("Staff access fixture requires the local isolated HTTP test database.");
@@ -125,6 +125,18 @@ export async function staffAccessFixture() {
       SESSION_SECRET: sessionSecret, OWNER_PROOF_REDEEMER_URL: provisioned.redeemerUrl,
       OWNER_PROOF_CLINIC: prefix, OWNER_PROOF_ENVIRONMENT: "staff-http",
     };
+    async function inventoryOperator(command: "install"|"prepare"|"bind"|"rotate"|"hold", accountId?: number) {
+      if (!options.inventoryTarget) throw new Error("An explicitly isolated inventory fixture is required");
+      return JSON.parse(execFileSync(process.execPath, ["scripts/inventory-target-rehearsal.mjs",command,...(accountId?[String(accountId)]:[])], {
+        env:{...childEnv,INVENTORY_PROOF_BOOTSTRAP_URL:proofUrl.href,INVENTORY_REHEARSAL_TARGET_URL:privateUrl.href},encoding:"utf8",
+      }));
+    }
+    if (options.inventoryTarget) {
+      childEnv.INVENTORY_INTEGRATION_ENABLED="true";
+      childEnv.INVENTORY_TARGET_REHEARSAL="local-synthetic";
+      await inventoryOperator("install");
+      await inventoryOperator("prepare");
+    }
     const child = spawn(process.execPath, [".next/standalone/server.js"], { env: childEnv, stdio: "ignore" });
     server = child;
     const deadline = Date.now() + 60000;
@@ -164,6 +176,6 @@ export async function staffAccessFixture() {
         await issuer.end();
       }
     }
-    return { db, owner, signIn, addStaff, revokeOwner, origin, close };
+    return { db, owner, signIn, addStaff, revokeOwner, origin, close, inventoryOperator };
   } catch (error) { await close(); throw error; }
 }
