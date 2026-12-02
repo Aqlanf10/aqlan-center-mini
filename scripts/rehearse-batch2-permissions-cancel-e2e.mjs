@@ -455,7 +455,7 @@ async function main() {
     };
 
     const aqlanPage = await aqlanCtx.newPage();
-    const aqlanCookie = await loginViaUi(aqlanCtx, aqlanPage, "dr.aqlan", "DrAqlan#Pass1234");
+    let aqlanCookie = await loginViaUi(aqlanCtx, aqlanPage, "dr.aqlan", "DrAqlan#Pass1234");
     const otherPage = await otherCtx.newPage();
     const otherCookie = await loginViaUi(otherCtx, otherPage, "other.admin", "OtherAdmin#Pass1");
     const deskPage = await deskCtx.newPage();
@@ -550,6 +550,21 @@ async function main() {
     assert(Number(aqlanMeLinked.doctorPartyId) === seeded.doctorAId, "Dr. Aqlan doctorPartyId populated on same login");
     assert((await api(aqlanCookie, "/api/appointments/mine")).status === 200, "Personal doctor schedule 200 on same login without second account");
 
+    // Reject incomplete linking without removing the current doctor.
+    assert((await api(aqlanCookie, "/api/users/2", "PATCH", { action: "link_doctor" })).status === 400,
+      "Missing doctor identifier cannot unlink the Owner");
+    assert((await api(aqlanCookie, "/api/users/2", "PATCH", { action: "link_doctor", partyId: String(seeded.doctorAId) })).status === 400,
+      "A nonnumeric doctor identifier cannot unlink or relink the Owner");
+    assert((await api(aqlanCookie, "/api/auth/me")).json.doctorPartyId === seeded.doctorAId,
+      "Rejected input preserved the active doctor link");
+
+    // Sign in with the same account after it has a doctor, so the login
+    // cookie contains the previous doctor link. Unlink within THIS session.
+    await aqlanCtx.clearCookies();
+    aqlanCookie = await loginViaUi(aqlanCtx, aqlanPage, "dr.aqlan", "DrAqlan#Pass1234");
+    const linkedLogin = await api(aqlanCookie, "/api/auth/me");
+    assert(linkedLogin.status === 200 && linkedLogin.json.doctorPartyId === seeded.doctorAId,
+      "The same account signs in already linked before the unlink test");
     // Now unlink in SAME session -> sidebar hides link immediately, clinical view disappears, Owner remains protected!
     await aqlanPage.goto(`${baseUrl}/settings/users`);
     await aqlanPage.locator("div.rounded-2xl", { hasText: "@dr.aqlan" }).first().getByRole("button", { name: /^تعديل/ }).click();
@@ -567,6 +582,9 @@ async function main() {
     );
     await aqlanPage.getByRole("button", { name: "إغلاق" }).click();
     assert((await api(aqlanCookie, "/api/appointments/mine")).status === 403, "Personal doctor schedule returns 403 immediately after unlink");
+    const currentUnlinked = await api(aqlanCookie, "/api/auth/me");
+    assert(currentUnlinked.json.doctorPartyId === null && currentUnlinked.json.isOwner === true,
+      "The stale linked cookie cannot restore doctor access or lose owner protection");
     await aqlanPage.goto(`${baseUrl}/my-work`);
     await aqlanPage.getByTestId("my-work-unlinked-notice").waitFor({ state: "visible" });
     const unlinkedMyWorkText = await aqlanPage.locator("body").innerText();

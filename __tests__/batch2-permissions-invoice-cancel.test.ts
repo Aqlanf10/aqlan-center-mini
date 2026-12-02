@@ -618,10 +618,32 @@ describe("Batch 2 — Owner clinician link, protected owner account, and mistake
     const { GET: getMine } = await import("@/app/api/appointments/mine/route");
     const { findUserByUsername } = await import("@/lib/db");
 
-    const ownerLinkedPartyId = (await findUserByUsername("dr.aqlan"))!.partyId;
+    const { createSessionToken, sessionCredentialVersion } = await import("@/lib/auth");
+    const linkedOwner = (await findUserByUsername("dr.aqlan"))!;
+    const ownerLinkedPartyId = linkedOwner.partyId;
     expect(ownerLinkedPartyId).toBeGreaterThan(0);
-
-    await withSessionToken(ownerToken, async () => {
+    // Match the claim issued when the existing, already-linked Owner signs in.
+    // This token remains unchanged during unlink; live state must take precedence.
+    const linkedLoginToken = createSessionToken({
+      userId: linkedOwner.id, username: linkedOwner.username, role: "admin",
+      expiresAt: Date.now() + 60_000, partyId: ownerLinkedPartyId,
+      credentialVersion: sessionCredentialVersion(linkedOwner.passwordHash),
+    });
+    await withSessionToken(linkedLoginToken, async () => {
+      const endpoint = `http://127.0.0.1/api/users/${ownerUserId}`;
+      for (const invalid of [
+        {}, { partyId: "" }, { partyId: String(ownerLinkedPartyId) },
+        { partyId: 0 }, { partyId: -1 }, { partyId: 1.5 },
+        { partyId: Number.MAX_SAFE_INTEGER + 1 }, { partyId: true }, { partyId: {} }, { partyId: [] },
+      ]) {
+        const denied = await patchUser(
+          jsonRequest(endpoint, "PATCH", { action: "link_doctor", ...invalid }),
+          { params: Promise.resolve({ id: String(ownerUserId) }) },
+        );
+        expect(denied.status).toBe(400);
+        expect((await findUserByUsername("dr.aqlan"))!.partyId).toBe(ownerLinkedPartyId);
+      }
+      expect((await getMine(new Request("http://127.0.0.1/api/appointments/mine"))).status).toBe(200);
       const unlinkRes = await patchUser(
         jsonRequest(`http://127.0.0.1/api/users/${ownerUserId}`, "PATCH", {
           action: "link_doctor",

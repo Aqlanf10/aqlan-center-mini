@@ -66,8 +66,16 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
         { status: 403 },
       );
     }
-    const rawParty = Number(source.partyId);
-    const partyId = Number.isInteger(rawParty) && rawParty > 0 ? rawParty : null;
+    // Unlink requires an explicit null. Do not coerce a missing, invalid,
+    // or non-numeric value into a write that removes the current doctor.
+    const partyId = source.partyId;
+    if (partyId !== null &&
+        (typeof partyId !== "number" || !Number.isSafeInteger(partyId) || partyId <= 0)) {
+      return NextResponse.json(
+        { message: "معرّف الطبيب غير صالح. لفك الربط، أرسل قيمة فارغة صراحةً." },
+        { status: 400 },
+      );
+    }
     const updated = await linkUserDoctor(id, partyId, {
       actor: session.username,
       actorRole: session.role,

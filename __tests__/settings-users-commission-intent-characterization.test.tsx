@@ -10,6 +10,12 @@ type Hooks = { values: unknown[]; cursor: number; changed: boolean; mounted: boo
   effects: Map<number, { deps?: readonly unknown[]; cleanup?: () => void; layout: boolean }>;
   memos: Map<number, { deps?: readonly unknown[]; value: unknown }>; pending: Array<() => void>; layout: Array<() => void> };
 const runtime = vi.hoisted(() => ({ current: null as Hooks | null }));
+// This synthetic harness calls the Settings page without mounting a React
+// tree; isolate only the unrelated session refresh hook. The commission
+// editor, captured writes, and all existing assertions remain real.
+vi.mock("../components/SessionProvider", () => ({
+  useSessionActions: () => ({ refreshSession: async () => {} }),
+}));
 vi.mock("react", async (original) => {
   const react = await original<typeof import("react")>();
   const same = (a?: readonly unknown[], b?: readonly unknown[]) => !!a && !!b && a.length === b.length && a.every((value, index) => Object.is(value, b[index]));
