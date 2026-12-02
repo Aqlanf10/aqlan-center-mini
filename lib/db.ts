@@ -12921,15 +12921,24 @@ const toExpenseAttachment = (row: ExpenseAttachmentRow): ExpenseAttachment => ({
 export async function recordExpenseAttachment(input: {
   expenseId: number; title: string; mimeType: string; sizeBytes: number;
   sha256: string; storageKey: string; uploadedBy: string;
-}): Promise<ExpenseAttachment | null> {
+}, command?: {authorize:(client:DbClient)=>Promise<void>; actorRole:string; voucherNumber:string}): Promise<ExpenseAttachment | null> {
   await ensureSchema();
-  const { rows } = await getPool().query<ExpenseAttachmentRow>(
+  return withTransaction(getPool(), async client => {
+    await command?.authorize(client);
+    const { rows } = await client.query<ExpenseAttachmentRow>(
     `INSERT INTO expense_attachments (expense_id, title, mime_type, size_bytes, sha256, storage_key, uploaded_by)
      SELECT $1, $2, $3, $4, $5, $6, $7 WHERE EXISTS (SELECT 1 FROM expenses WHERE id = $1)
      RETURNING *`,
     [input.expenseId, input.title, input.mimeType, input.sizeBytes, input.sha256, input.storageKey, input.uploadedBy],
   );
-  return rows[0] ? toExpenseAttachment(rows[0]) : null;
+    if (!rows[0]) return null;
+    if (command) await insertAuditRow(client, {
+      action:"expense.attachment", entity:"expense", entityId:input.expenseId, entityLabel:command.voucherNumber,
+      actor:input.uploadedBy, actorRole:command.actorRole,
+      details:{السند:command.voucherNumber, الملف:input.title, الحجم:input.sizeBytes},
+    });
+    return toExpenseAttachment(rows[0]);
+  });
 }
 
 export async function listExpenseAttachments(expenseId: number): Promise<ExpenseAttachment[]> {
@@ -13337,7 +13346,7 @@ export async function recordExpenseInTx(
  * الدفع، محفوظًا لقطةً في السند)، ولا صرف لمورد/مختبر فوق رصيده المستحق إلا
  * «دفعة مقدمة» بسببٍ مكتوب. والمعاينة (quoteOnly) هي الحساب نفسه بلا تسجيل.
  */
-export async function recordExpense(input: RecordExpenseInput): Promise<RecordExpenseResult> {
+export async function recordExpense(input: RecordExpenseInput, authorize?: (client: DbClient) => Promise<void>): Promise<RecordExpenseResult> {
   await ensureSchema();
   const settingsRates = input.rates ?? ratesFromSettings(await getSettings());
   const client = await getPool().connect();
@@ -13347,6 +13356,7 @@ export async function recordExpense(input: RecordExpenseInput): Promise<RecordEx
   };
   try {
     await client.query("BEGIN");
+    await authorize?.(client);
     const result = await recordExpenseInTx(client, input, settingsRates);
     if (result.id === null) {
       await rollback();
@@ -13428,6 +13438,7 @@ export async function recordExpense(input: RecordExpenseInput): Promise<RecordEx
 export async function voidExpense(
   id: number,
   context: { actor: string; actorRole?: string | null; reason?: string | null },
+  authorize?: (client: DbClient) => Promise<void>,
 ): Promise<{
   ok: boolean;
   reason?: "not_found" | "closed_shift" | "no_shift" | "already_voided" | "missing_reason";
@@ -13438,6 +13449,7 @@ export async function voidExpense(
 }> {
   await ensureSchema();
   return withTransaction(getPool(), async (client) => {
+    await authorize?.(client);
     const linked = await client.query("SELECT 1 FROM hr_payroll_disbursement_parts WHERE expense_id=$1 UNION SELECT 1 FROM hr_payroll_disbursements WHERE expense_id=$1 LIMIT 1",[id]);
     if (linked.rows.length) throw new Error("اعكس صرف المسير من وحدة الموظفين لتحديث جزأي الصرف ومستحقاته معًا.");
     // READ COMMITTED can see a payout committed after the early lookup. Lock

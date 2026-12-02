@@ -1,3 +1,4 @@
+import { expenseStaffActions } from "./staff-expense-policy";
 import { financeLeafActions } from "./staff-access-finance-leaves";
 import { parseDoctorPermissions } from "./doctor-permissions";
 import { prescriptionPrintAction } from "./staff-prescription-print";
@@ -19,7 +20,7 @@ import { patientTagStaffActions } from "./staff-access-patient-tags";
 import type { StaffAccessAction } from "./staff-access-types";
 
 export const STAFF_ACCESS_ACTIONS: readonly StaffAccessAction[] = [
-  ...intakeStaffActions, ...patientTagStaffActions, ...clinicStaffActions, ...financeStaffActions, ...financeLeafActions, ...shiftActions, ...clinicalFullActions, ...operationsStaffActions, ...referralStaffActions, ...opsStaffActions, ...labStaffActions, labPrintAction,
+  ...intakeStaffActions, ...patientTagStaffActions, ...clinicStaffActions, ...expenseStaffActions, ...financeStaffActions, ...financeLeafActions, ...shiftActions, ...clinicalFullActions, ...operationsStaffActions, ...referralStaffActions, ...opsStaffActions, ...labStaffActions, labPrintAction,
   ...orthoReportActions, ...inventoryOperationActions, ...bookingRequestStaffActions, ...taskStaffActions, ...historyStaffActions, prescriptionPrintAction,
   {
     key: "finance.invoices.cancel", module: "المالية والصندوق", label: "إلغاء الفواتير الصادرة بالخطأ",

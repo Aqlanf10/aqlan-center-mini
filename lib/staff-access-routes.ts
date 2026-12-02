@@ -1,3 +1,4 @@
+import { expenseAction } from "./staff-expense-policy";
 import { financeLeafRouteActions } from "./staff-access-finance-leaves";
 import { clinicalFullRouteActions } from "./staff-access-clinical-full";
 import { operationsRouteActions } from "./staff-access-operations";
@@ -15,6 +16,11 @@ const reads: Record<string, readonly string[]> = {
   "/api/inventory/supplier-commands": ["finance.suppliers.view"],
   "/finance/accounting": ["finance.journal.post", "reports.financial.view"],
   "/api/accounting": ["reports.financial.view"],
+  "/staff/expenses": Object.values(expenseAction),
+  "/api/expenses": [expenseAction.view],
+  "/api/expenses/[id]/attachments": [expenseAction.view],
+  "/api/expense-attachments/[id]": [expenseAction.view],
+  "/print/voucher/[id]": [expenseAction.print],
   "/staff/shifts": [shiftAction.operate, shiftAction.view],
   "/api/shifts": [shiftAction.operate, shiftAction.view],
   "/print/shift/[id]": [shiftAction.print],
@@ -59,6 +65,9 @@ const reads: Record<string, readonly string[]> = {
 };
 const posts: Record<string, readonly string[]> = {
   "/api/inventory/supplier-commands": ["inventory.supplier-invoices.record", "inventory.supplier-invoices.cancel"],
+  "/api/expenses": [expenseAction.create],
+  "/api/expenses/quote": [expenseAction.create],
+  "/api/expenses/[id]/attachments": [expenseAction.create],
   "/api/shifts": [shiftAction.operate],
   "/api/accounting": ["finance.journal.post"],
   "/api/lab/pricing": ["finance.lab-prices.edit"],
@@ -73,7 +82,7 @@ const posts: Record<string, readonly string[]> = {
   "/api/waiting-list": ["waiting.entries.create"],
   "/api/inventory/[id]/movements": ["inventory.purchases.record"],
   "/api/payments": ["finance.payments.collect"],
-  "/api/print-log": ["finance.invoices.print", ...receipt, "clinical.prescriptions.print"],
+  "/api/print-log": [expenseAction.print, "finance.invoices.print", ...receipt, "clinical.prescriptions.print"],
   "/api/staff-clinic/patient": ["appointments.arrive"],
   "/api/patients/[id]/documents": ["clinical.documents.upload"],
   "/api/inventory": ["inventory.items.create"],
@@ -119,6 +128,7 @@ function existingRouteActions(path: string, method: string, query: URLSearchPara
     if (method === "PATCH" && path === "/api/lab/[id]") return [labOrderGrants.track, labOrderGrants.pending, labOrderGrants.dispatched];
   }
   if ((method === "PUT" || method === "DELETE") && path === "/api/lab/pricing/[id]") return ["finance.lab-prices.edit"];
+  if (method === "DELETE" && path === "/api/expenses") return [expenseAction.void];
   if (method === "POST") return Object.hasOwn(posts, path) ? posts[path] : [];
   if (method === "PATCH" && path === "/api/shifts") return [shiftAction.operate];
   if (method === "PATCH" && path === "/api/appointments/[id]" && query.get("view") === "scheduling") return ["appointments.reschedule", "appointments.cancel"];

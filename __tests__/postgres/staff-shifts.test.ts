@@ -118,3 +118,28 @@ it("a current assistant's invoice and print grants cover today's own scope and n
   await expect(recordEmployeeInvoicePrint(actor,invoices[0].id)).rejects.toMatchObject({status:403});
   expect((await fixture.source.query("SELECT doc_id FROM document_prints WHERE doc_type='invoice'")).rows).toEqual([{doc_id:String(invoices[0].id)}]);
 });
+
+it("allows issuing a disbursement independently of its print and compensating entry and rejects a stale command",async()=>{
+  const {POST, DELETE: cancel} = await import("../../app/api/expenses/route");
+  const {recordStaffVoucherPrint}=await import("../../lib/staff-expense-command");
+  const current=async()=>{submitted.session=await withTransaction(db.getPool(),c=>revalidateSessionInTransaction(actor,c));};
+  const form=(body:object,method:string)=>new Request("http://localhost/api/expenses",{method,headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+  const issue=()=>POST(form({category:"rent",payee:"SYN-operating-cost",amount:"36",currency:"YER"},"POST"));
+  await change({"finance.expenses.create":true});await current();
+  const posted=await issue();
+  expect(posted.status).toBe(201);
+  const voucher=await posted.json();
+  await expect(recordStaffVoucherPrint(actor,voucher.id)).rejects.toMatchObject({status:403});
+  expect((await cancel(form({id:voucher.id,reason:"SYN-error"},"DELETE"))).status).toBe(403);
+  await change({"finance.expenses.create":false});
+  expect((await issue()).status).toBe(403);
+  expect((await fixture.source.query("SELECT count(*)::int AS n FROM expenses WHERE payee_text='SYN-operating-cost'")).rows[0].n).toBe(1);
+  await change({"finance.expenses.view":true,"finance.expenses.print":true,"finance.expenses.void":true});await current();
+  expect(await recordStaffVoucherPrint(actor,voucher.id)).toBe(0);
+  expect((await cancel(form({id:voucher.id,reason:"SYN-error"},"DELETE"))).status).toBe(200);
+  await change({"finance.expenses.print":false,"finance.expenses.void":false});
+  await expect(recordStaffVoucherPrint(actor,voucher.id)).rejects.toMatchObject({status:403});
+  expect((await cancel(form({id:voucher.id,reason:"SYN-repeat"},"DELETE"))).status).toBe(403);
+  const entries=await fixture.source.query("SELECT amount_minor::int AS amount FROM expenses WHERE id=$1 OR reversal_of_id=$1 ORDER BY id",[voucher.id]);
+  expect(entries.rows.map(row=>row.amount)).toEqual([36,-36]);
+});

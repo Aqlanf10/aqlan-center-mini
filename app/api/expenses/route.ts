@@ -1,3 +1,6 @@
+import { expensePermitted } from "@/lib/staff-expense-policy";
+import { expenseCommandGuard } from "@/lib/staff-expense-command";
+import { StaffAccessError } from "@/lib/staff-access-error";
 import { NextResponse } from "next/server";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
@@ -6,7 +9,7 @@ import { parseExpenseRequest, refusalStatus } from "@/lib/expense-request";
 import { CLINIC_BASE_CURRENCY } from "@/lib/money";
 import { refusalMessage } from "@/lib/supplier-payments";
 import { clinicDateString } from "@/lib/schedule";
-import { canHandleMoney, canViewMoney, isAdmin } from "@/lib/roles";
+import { canViewMoney, isAdmin } from "@/lib/roles";
 import { canDoctorViewExpenses } from "@/lib/doctor-permissions";
 import { requireSession } from "@/lib/session";
 
@@ -21,6 +24,7 @@ export async function GET(request: Request) {
   const session = await requireSession();
   if (!session) return denied();
   if (session.staffAccessOverrides?.["finance.expenses.view"] === false) return NextResponse.json({ message: "عرض المصروفات غير مصرح." }, { status: 403 });
+  if (session.staffAccessOverrides?.["finance.expenses.view"] !== true) {
   if (session.role === "reception") {
     return NextResponse.json({ message: "المصروفات غير متاحة للاستقبال." }, { status: 403 });
   }
@@ -36,13 +40,15 @@ export async function GET(request: Request) {
   } else if (!canViewMoney(session.role)) {
     return NextResponse.json({ message: "الصندوق والفواتير للإدارة والاستقبال." }, { status: 403 });
   }
+  }
   const params = new URL(request.url).searchParams;
   const today = clinicDateString(new Date(), CLINIC_TIME_ZONE);
   const from = DATE_PATTERN.test(params.get("from") ?? "") ? params.get("from")! : today;
   const to = DATE_PATTERN.test(params.get("to") ?? "") ? params.get("to")! : today;
   try {
     return NextResponse.json({ from, to, expenses: await listExpensesBetween(from, to) });
-  } catch {
+  } catch (error) {
+    if (error instanceof StaffAccessError) return NextResponse.json({message:error.message},{status:error.status});
     return NextResponse.json({ message: "تعذّر تحميل المصروفات." }, { status: 500 });
   }
 }
@@ -50,13 +56,9 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   const session = await requireSession();
   if (!session) return denied();
-  if (session.role === "reception") {
-    return NextResponse.json({ message: "المصروفات غير متاحة للاستقبال." }, { status: 403 });
+  if (!expensePermitted(session, "create")) {
+    return NextResponse.json({ message: "إصدار سند صرف غير مصرح." }, { status: 403 });
   }
-  if (!canHandleMoney(session.role) || (session.role === "cashier" && !session.financeAccess?.createExpenses)) {
-    return NextResponse.json({ message: "الصندوق والفواتير للإدارة والاستقبال." }, { status: 403 });
-  }
-
   let body: unknown;
   try { body = await readJsonBody(request, JSON_BODY_LIMIT_BYTES); } catch (error) { const bounded = bodyErrorResponse(error); if (bounded) return bounded;
     return NextResponse.json({ message: "طلب غير صالح." }, { status: 400 });
@@ -80,7 +82,7 @@ export async function POST(request: Request) {
       rateOverrideReason: request_.rateOverrideReason,
       prepaymentReason: request_.prepaymentReason,
       expectedQuote: request_.expectedQuote,
-    });
+    }, expenseCommandGuard(session,"create",{supplierBalance:Boolean(request_.partyId || request_.payableId)}));
     if (reason) {
       return NextResponse.json(
         { message: refusalMessage(reason, quote), code: reason, quote },
@@ -88,7 +90,8 @@ export async function POST(request: Request) {
       );
     }
     return NextResponse.json(expense, { status: 201 });
-  } catch {
+  } catch (error) {
+    if (error instanceof StaffAccessError) return NextResponse.json({message:error.message},{status:error.status});
     return NextResponse.json({ message: "تعذّر تسجيل الصرف. أعد المحاولة." }, { status: 500 });
   }
 }
@@ -97,8 +100,8 @@ export async function POST(request: Request) {
 export async function DELETE(request: Request) {
   const session = await requireSession();
   if (!session) return denied();
-  if (!isAdmin(session.role)) {
-    return NextResponse.json({ message: "حذف سندات الصرف للمدير وحده." }, { status: 403 });
+  if (!expensePermitted(session,"void")) {
+    return NextResponse.json({ message: "إبطال سند صرف غير مصرح." }, { status: 403 });
   }
 
   /* الجسم يُقرأ مرة واحدة (قيد الاستهلاك): الرقم من الاستعلام أو من الجسم،
@@ -128,7 +131,7 @@ export async function DELETE(request: Request) {
   }
 
   try {
-    const result = await voidExpense(id, { actor: session.username, actorRole: session.role, reason });
+    const result = await voidExpense(id, { actor: session.username, actorRole: session.role, reason }, expenseCommandGuard(session,"void"));
     if (!result.ok) {
       if (result.reason === "missing_reason") {
         return NextResponse.json(
@@ -159,7 +162,8 @@ export async function DELETE(request: Request) {
     return NextResponse.json({
       message: `أُبطل السند بقيد معاكس (${result.voidedVoucherNumber ?? ""}) وسُجِّل الإبطال في التدقيق — الأصل باقٍ بلا تعديل.`,
     });
-  } catch {
+  } catch (error) {
+    if (error instanceof StaffAccessError) return NextResponse.json({message:error.message},{status:error.status});
     return NextResponse.json({ message: "تعذّر حذف السند. أعد المحاولة." }, { status: 500 });
   }
 }

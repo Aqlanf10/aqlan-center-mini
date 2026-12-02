@@ -1,4 +1,4 @@
-import { canReadExpenseVoucher } from "@/lib/expense-voucher-access";
+import { expensePermitted } from "@/lib/staff-expense-policy";
 import { PrintMetadata } from "@/components/PrintDocument";
 import { notFound } from "next/navigation";
 import { getExpense, getSettingsSafe, printCount } from "@/lib/db";
@@ -17,14 +17,14 @@ export default async function VoucherPage({ params }: { params: Promise<{ id: st
   // الطبيب لا يرى السندات والفواتير: صفحة الطباعة بابٌ خلفي إلى المال لو تُركت
   // مفتوحة لكل من يملك جلسة.
   const session = await requireSession();
-  if (!session || !canReadExpenseVoucher(session)) notFound();
+  if (!session || !expensePermitted(session, "print")) notFound();
 
   const { id: rawId } = await params;
   const id = Number(rawId);
   if (!Number.isInteger(id) || id <= 0) notFound();
 
   const [expense, settings] = await Promise.all([getExpense(id), getSettingsSafe()]);
-  if (!expense || !canReadExpenseVoucher(session, expense)) notFound();
+  if (!expense) notFound();
   const printed = await printCount("voucher", id);
 
   // (TD-05) الأساس دستوري من الكود.
@@ -94,7 +94,7 @@ export default async function VoucherPage({ params }: { params: Promise<{ id: st
 
         <PrintFooter settings={settings} />
       </div>
-      <VoucherAttachments expenseId={id} />
+      <VoucherAttachments expenseId={id} mayUpload={expensePermitted(session, "create")} />
     </>
   );
 }

@@ -726,8 +726,8 @@ export function CashShiftTab({
 }
 
 
-export function ShiftExpenseForm({ parties, baseCurrency, isAdmin, busy, onCreateExpense, onCancel }:
-  Pick<CashShiftTabProps, "parties" | "baseCurrency" | "isAdmin" | "busy" | "onCreateExpense"> & { onCancel: () => void }) {
+export function ShiftExpenseForm({ parties, baseCurrency, isAdmin, busy, onCreateExpense, onCancel, submitLabel }:
+  Pick<CashShiftTabProps, "parties" | "baseCurrency" | "isAdmin" | "busy" | "onCreateExpense"> & { onCancel: () => void; submitLabel?: string }) {
   const [expenseForm, setExpenseForm] = useState({
     category: "lab" as ExpenseCategory,
     partyId: "",
@@ -882,7 +882,7 @@ export function ShiftExpenseForm({ parties, baseCurrency, isAdmin, busy, onCreat
                   disabled={busy || !expenseForm.amount.trim()}
                   className="flex-1 rounded-xl bg-rose-700 py-2.5 text-xs font-black text-white hover:bg-rose-800 disabled:opacity-50"
                 >
-                  {busy ? "جارٍ الصرف…" : "سجّل الصرف واطبع السند 🖨️"}
+                  {busy ? "جارٍ الصرف…" : submitLabel ?? "سجّل الصرف واطبع السند 🖨️"}
                 </button>
                 <button
                   type="button"

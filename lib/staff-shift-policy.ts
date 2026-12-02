@@ -18,7 +18,7 @@ export const shiftActions: readonly StaffAccessAction[] = [
   { ...section, key: shiftAction.operate, label: "فتح وردية وإقفالها", scope: "يفتح الصندوق ويُدخل المعدود، ويحتاج سببًا عند وجود فرق",
     legacy: (r, p) => canHandleMoney(r) && (r !== "cashier" || financeAccessFor(r, p.financeAccess).operateShift) },
   { ...section, key: shiftAction.payments, page: "/staff/finance", label: "عرض سندات القبض اليومية", scope: "السندات لليوم المحدد أو للوردية المفتوحة ضمن نطاق المرضى المصرح بهم", legacy: legacyShiftTotals },
-  { ...section, key: shiftAction.expenses, label: "عرض تفاصيل مصروفات الوردية", scope: "مستفيدو سندات الصرف وبنودها ومبالغها", legacy: legacyShiftTotals },
+  { ...section, key: shiftAction.expenses, page: "/staff/expenses", label: "عرض تفاصيل مصروفات المركز", scope: "سندات الصرف ومرفقاتها والمستفيد والبند والمبلغ، ضمن الفترة المحددة", legacy: legacyShiftTotals },
   { ...section, key: shiftAction.print, label: "طباعة تقرير إغلاق الوردية", scope: "إجماليات تقرير الإقفال بالعملة؛ تخضع الملاحظات لصلاحيات التفاصيل",
     dependencies: [shiftAction.view], legacy: canPrintShiftReport },
 ];

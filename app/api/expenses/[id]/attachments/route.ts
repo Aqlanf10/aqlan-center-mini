@@ -1,8 +1,10 @@
 import { canReadExpenseVoucher } from "@/lib/expense-voucher-access";
 import { NextResponse } from "next/server";
-import { getExpense, getSettings, listExpenseAttachments, recordAudit, recordExpenseAttachment } from "@/lib/db";
+import { getExpense, getSettings, listExpenseAttachments, recordExpenseAttachment } from "@/lib/db";
 import { putFile, storageStatus } from "@/lib/files";
-import { canHandleMoney } from "@/lib/roles";
+import { expensePermitted } from "@/lib/staff-expense-policy";
+import { expenseCommandGuard } from "@/lib/staff-expense-command";
+import { StaffAccessError } from "@/lib/staff-access-error";
 import { DEFAULT_MAX_BYTES, validateUpload } from "@/lib/storage";
 import { requireSession } from "@/lib/session";
 import { bodyErrorResponse, readBoundedFormData } from "@/lib/http-body";
@@ -47,7 +49,7 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
 export async function POST(request: Request, context: { params: Promise<{ id: string }> }) {
   const session = await requireSession();
   if (!session) return denied();
-  if (!canReadExpenseVoucher(session) || !canHandleMoney(session.role) || (session.role === "cashier" && !session.financeAccess?.createExpenses)) return forbidden();
+  if (!canReadExpenseVoucher(session) || !expensePermitted(session, "create")) return forbidden();
   const expenseId = await expenseIdFrom(context);
   if (!expenseId) return NextResponse.json({ message: "رقم السند غير صالح." }, { status: 400 });
 
@@ -87,18 +89,11 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     const attachment = await recordExpenseAttachment({
       expenseId, title, mimeType: file.type, sizeBytes: stored.sizeBytes,
       sha256: stored.sha256, storageKey: stored.key, uploadedBy: session.username,
-    });
+    }, {authorize:expenseCommandGuard(session,"create",{attachment:true}), actorRole:session.role, voucherNumber:expense.voucherNumber});
     if (!attachment) return NextResponse.json({ message: "سند الصرف غير موجود." }, { status: 404 });
-    /* يُنتظر قبل الرد: سطر التدقيق جزءٌ من الفعل لا ذيلٌ بعده — من رأى «تم»
-       ثم فتح السجل يجده (وكان يسبقه أحيانًا تحت الحِمل). وrecordAudit يبتلع أخطاءه. */
-    await recordAudit({
-      action: "expense.attachment", entity: "expense", entityId: expenseId,
-      entityLabel: expense.voucherNumber,
-      details: { السند: expense.voucherNumber, الملف: title, الحجم: attachment.sizeBytes },
-      actor: session.username, actorRole: session.role,
-    });
     return NextResponse.json(attachment, { status: 201 });
-  } catch {
+  } catch (error) {
+    if (error instanceof StaffAccessError) return NextResponse.json({message:error.message},{status:error.status});
     return NextResponse.json({ message: "تعذّر حفظ الملف. أعد المحاولة." }, { status: 500 });
   }
 }

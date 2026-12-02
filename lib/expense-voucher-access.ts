@@ -1,10 +1,10 @@
 import type { SessionPayload } from "./auth";
-import { canViewMoney } from "./roles";
+import { expensePermitted } from "./staff-expense-policy";
 
-/** Reception collects patient payments, but cannot read any expense voucher. */
+/** Released voucher access is inherited until the account receives a specific decision. */
 export function canReadExpenseVoucher(
-  session: Pick<SessionPayload, "username" | "role">,
+  session: Pick<SessionPayload, "username" | "role" | "staffAccessOverrides" | "financeAccess">,
   _expense?: { createdBy: string | null },
 ): boolean {
-  return session.role !== "reception" && canViewMoney(session.role);
+  return expensePermitted(session, "view");
 }

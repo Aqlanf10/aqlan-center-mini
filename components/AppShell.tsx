@@ -68,6 +68,7 @@ const NAV: NavItem[] = [
   { href: "/finance/accounting", label: "الدفاتر المحاسبية", icon: "chart", grantPage: true },
   { href: "/inventory/settlements", label: "تسويات عهدة الطبيب", icon: "wallet", grantPage: true },
   { href: "/inventory/suppliers", label: "مستندات الموردين", icon: "wallet", grantPage: true },
+  { href: "/staff/expenses", label: "سندات الصرف", icon: "wallet", grantPage: true },
   { href: "/staff/shifts", label: "ورديات الصندوق", icon: "wallet", grantPage: true },
   { href: "/staff/finance", label: "عمليات مالية مخوّلة", icon: "wallet", grantPage: true },
   { href: "/reports?report=expense-payees", label: "تقرير المصروفات", icon: "chart", grantPage: true },

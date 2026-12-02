@@ -1,3 +1,5 @@
+import { expensePermitted } from "@/lib/staff-expense-policy";
+import { recordStaffVoucherPrint } from "@/lib/staff-expense-command";
 import { NextResponse } from "next/server";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
@@ -39,10 +41,17 @@ export async function POST(request: Request) {
 
   /* الوصفات وثائق سريرية: طباعتها وإعادة طباعتها للطبيب والمدير — والسندات
      المالية للإدارة والاستقبال. فحص النوع قبل فحص الدور. */
-  // Reception may print patient receipts, not clinic disbursements.
-  // Deny before touching the print counter or append-only audit.
-  if (docType === "voucher" && session.role === "reception") {
-    return NextResponse.json({ message: "المصروفات غير متاحة للاستقبال." }, { status: 403 });
+  if (docType === "voucher") {
+    if (!expensePermitted(session,"print")) return NextResponse.json({message:"طباعة سندات الصرف غير مصرح بها."},{status:403});
+    if (!/^[1-9]\d*$/.test(docId) || Number(docId)>2147483647) return NextResponse.json({message:"رقم السند غير صالح."},{status:400});
+    try {
+      const previous = await recordStaffVoucherPrint(session, Number(docId));
+      if (previous === null) return NextResponse.json({message:"سند الصرف غير موجود."},{status:404});
+      return NextResponse.json({reprint:previous>0,previous});
+    } catch (error) {
+      if (error instanceof StaffAccessError) return NextResponse.json({message:error.message},{status:error.status});
+      return NextResponse.json({message:"تعذّر التحقق من طباعة سند الصرف."},{status:503});
+    }
   }
   if (docType === "invoice" && (session.staffAccessOverrides?.["finance.invoices.view"] !== undefined
     || session.staffAccessOverrides?.["finance.invoices.print"] !== undefined)) {
