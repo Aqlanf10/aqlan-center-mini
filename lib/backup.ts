@@ -140,6 +140,25 @@ export function sqlValueForColumn(value: unknown, dataType: string | undefined):
  * text also preserves SQL NULL. Only backup SELECTs use this projection; normal
  * application reads keep their existing Date/number/JSON/array decoders.
  */
+/** A temporarily prepared legacy policy is still an 0080 archive.
+ * Omit only the two known, empty preparation fields, never a stored choice.
+ * The checked constraint marker is verified by the caller in the same snapshot.
+ */
+export function legacyPreparedNumberingBackupColumns(
+  columns: string[],
+  row: Record<string, unknown>,
+): string[] {
+  for (const required of ["singleton", "minimum_next", "version", "prefix", "first_number"]) {
+    if (!columns.includes(required) || !Object.hasOwn(row, required)) {
+      throw new Error("Prepared legacy numbering policy shape is incomplete");
+    }
+  }
+  if (row.prefix !== null || row.first_number !== null) {
+    throw new Error("Prepared legacy numbering policy is not empty; cannot emit a legacy backup");
+  }
+  return columns.filter((column) => column !== "prefix" && column !== "first_number");
+}
+
 export function backupSelectColumns(columns: readonly { column_name: string; data_type: string }[]): string {
   const needsIsoText = (dataType: string) => dataType === "date"
     || dataType === "timestamp with time zone" || dataType === "timestamp without time zone";
