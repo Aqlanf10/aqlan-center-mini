@@ -29,7 +29,7 @@ describe('writer backup SQL boundaries', () => {
       + `-- INSERT INTO schema_migrations ('decoy');\n`
       + `INSERT INTO example ("semi;""colon", "note") VALUES (1, 'INSERT INTO schema_migrations');\n`;
     const sql = `BEGIN;${body}COMMIT;\n-- trailing comment`;
-    expect(prepareBackupSql(sql)).toEqual({ sql, dataSql: body, skippedMigrationRecordLines: 0, sqlRowsStatementLines: 1 });
+    expect(prepareBackupSql(sql)).toEqual({ sql, dataSql: body, skippedMigrationRecordLines: 0, registryStatements: [], sqlRowsStatementLines: 1 });
   });
 
   it('does not silently discard unknown application tables with migration-like names', () => {
@@ -88,5 +88,23 @@ describe('historical finance and lab replay ordering', () => {
       + 'INSERT INTO lab_work_members (id) VALUES (3);\n'
       + 'INSERT INTO lab_work_intents (id) VALUES (4);\nCOMMIT;';
     expect(prepareBackupSql(sql).sql).toBe(sql);
+  });
+});
+
+describe('migration-seeded lab capability marker', () => {
+  const marker = 'INSERT INTO lab_work_intent_schema ("singleton", "version") VALUES (TRUE, 1);';
+  it('preserves the marker and checks a conflicting target rather than overwriting it', () => {
+    const original = ['BEGIN;', marker, "INSERT INTO lab_work_members (id) VALUES (1);", 'COMMIT;'].join('\n');
+    const prepared = prepareBackupSql(original);
+    expect(prepared.sqlRowsStatementLines).toBe(2);
+    expect(prepared.dataSql).toContain(marker.slice(0, -1) + ' ON CONFLICT ("singleton") DO NOTHING;');
+    expect(prepared.dataSql).toContain('Incompatible lab capability marker');
+    expect(prepared.dataSql).toContain('INSERT INTO lab_work_members (id) VALUES (1);');
+    expect(prepareBackupSql(prepared.sql).sql).toBe(prepared.sql);
+  });
+  it('does not treat an unknown marker version as a compatible duplicate', () => {
+    const unknown = marker.replace('TRUE, 1','TRUE, 2');
+    expect(prepareBackupSql('BEGIN;\n' + unknown + '\nCOMMIT;').dataSql).toContain(unknown);
+    expect(() => prepareBackupSql('BEGIN;\n' + marker + '\n' + marker + '\nCOMMIT;')).toThrow(/Duplicate lab capability/);
   });
 });
