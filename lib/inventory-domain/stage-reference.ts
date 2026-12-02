@@ -10,6 +10,7 @@ import { invariant } from "./quantities";
 import { createReferenceSetupService, readReferenceFacts } from "./reference-setup";
 import { requireInventoryIntegration } from "./rollout";
 import { referenceActions } from "./staff-actions";
+import { withStageInventoryTargetProof } from "./stage-target-proof";
 
 /** Durable target provenance is outside a clinic backup. A restored users row,
  * signed session, numeric account ID or display name cannot supply these facts. */
@@ -78,6 +79,10 @@ export function createStageReferenceTransport(target?: InventoryTargetProof) {
   };
 }
 
-// The released Stage account system can authorize observations. Durable target
-// provenance is supplied only by an independently composed rehearsal or cutover.
-export const stageReferenceTransport = createStageReferenceTransport();
+export const stageReferenceTransport: ReturnType<typeof createStageReferenceTransport> = {
+  read: (session, query, page) => withStageInventoryTargetProof(proof =>
+    createStageReferenceTransport(proof).read(session, query, page)),
+  readiness: session => createStageReferenceTransport().readiness(session),
+  command: (session, intent, mode, reason) => withStageInventoryTargetProof(proof =>
+    createStageReferenceTransport(proof).command(session, intent, mode, reason)),
+};
