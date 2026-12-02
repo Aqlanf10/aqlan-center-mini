@@ -26,9 +26,24 @@ export async function stockIssueValue(
   movementId: number,
   readValue: ValuationReader,
   principal: InventoryPrincipal | null = null,
+  readMode?: "snapshot",
 ) {
   requireInventoryIntegration();
-  await requireInventoryAction(client, { ...session, session }, "inventory.costs.view", session.role === "admin");
+  if (readMode === "snapshot") {
+    const { readStaffActionOverride } = await import("../staff-access-store");
+    invariant(
+      (await readStaffActionOverride(session, "inventory.costs.view", client, "snapshot")) ??
+        session.role === "admin",
+      "operation_forbidden",
+      "تحتاج صلاحية عرض تكلفة المخزون.",
+    );
+  } else
+    await requireInventoryAction(
+      client,
+      { ...session, session },
+      "inventory.costs.view",
+      session.role === "admin",
+    );
   if (principal)
     invariant(
       principal.actorUserId === session.userId && principal.username === session.username,
@@ -48,7 +63,7 @@ export async function stockIssueValue(
     )
   ).rows[0];
   invariant(issue, "not_found", "لم توجد حركة صرف متتبعة بهذه البيانات.");
-  const scope = await (await import("./stock-branches")).branchLocationScope(client, session, "read");
+  const scope = await (await import("./stock-branches")).branchLocationScope(client, session, "read", readMode);
   invariant(
     scope === null || scope.includes(issue.location_id),
     "branch_scope_forbidden",
@@ -56,7 +71,7 @@ export async function stockIssueValue(
   );
   if (issue.patient_id)
     invariant(
-      await canAccessPatient(session, issue.patient_id, undefined, client),
+      await canAccessPatient(session, issue.patient_id, undefined, client, readMode),
       "clinical_context_forbidden",
       "لا تملك صلاحية ملف المريض.",
     );

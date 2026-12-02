@@ -1038,8 +1038,8 @@ function roundedQuote(lot:Lot,quantity:string):{currency:Currency;amountMinor:nu
  }catch{return null;}
 }
 export async function readDoctorCustody(actor:InventoryActor,offset=0){invariant(Number.isSafeInteger(offset)&&offset>=0&&offset<=100000,"invalid_page","Invalid page offset");await ready();return withTransaction(getPool(),async client=>{
- await (await import("./stock-branches")).requireClinicInventoryScope(client,actor,true);
  await client.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
+ await (await import("./stock-branches")).requireClinicInventoryScope(client,actor,true);
  const who=await requireInventoryActor(client,actor);
  invariant(await inventoryAllowed(client, actor, "inventory.custody.view", actor.role === "admin" || actor.role === "doctor"),
    "custody_read_forbidden", "Custody statement requires current read authority");

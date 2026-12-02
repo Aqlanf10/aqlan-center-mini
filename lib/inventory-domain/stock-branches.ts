@@ -403,18 +403,34 @@ export async function branchLocationScope(
   client: DbClient,
   session: SessionPayload | InventoryActor,
   mode: "read" | "issue",
+  readMode?: "snapshot",
 ) {
   const { inventoryIntegrationEnabled } = await import("./rollout-flag");
   if (!inventoryIntegrationEnabled() || !(await branchSchemaPresent(client))) return null;
   if (!(await client.query("SELECT 1 FROM inventory_branch_sites WHERE branch_key<>'clinic' LIMIT 1")).rowCount)
     return null;
   const actor: InventoryActor = "expiresAt" in session ? { ...session, session } : session;
-  await requireInventoryActor(client, actor);
-  if (
-    mode === "read" &&
-    (await inventoryAllowed(client, actor, "inventory.stock.aggregate", session.role === "admin"))
-  )
-    return null;
+  let aggregate: boolean;
+  if (readMode === "snapshot") {
+    invariant(mode === "read" && actor.session, "actor_forbidden", "يلزم حساب موثّق لقراءة نطاق الفرع.");
+    const { revalidateSessionInTransaction } = await import("../session");
+    const current = await revalidateSessionInTransaction(actor.session, client, "snapshot");
+    invariant(
+      current && current.userId === actor.userId && current.role === actor.role,
+      "actor_forbidden",
+      "تغير حساب قارئ نطاق الفرع.",
+    );
+    const { readStaffActionOverride } = await import("../staff-access-store");
+    aggregate =
+      (await readStaffActionOverride(current, "inventory.stock.aggregate", client, "snapshot")) ??
+      current.role === "admin";
+  } else {
+    await requireInventoryActor(client, actor);
+    aggregate =
+      mode === "read" &&
+      (await inventoryAllowed(client, actor, "inventory.stock.aggregate", session.role === "admin"));
+  }
+  if (aggregate) return null;
   const grants = await client.query<{ branch_key: string; can_send: boolean; can_receive: boolean }>(
     `SELECT DISTINCT ON(branch_key) branch_key,can_send,can_receive
     FROM inventory_branch_access_events WHERE user_id=$1 ORDER BY branch_key,seq DESC`,
