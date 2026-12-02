@@ -29,7 +29,7 @@ interface PatientHit { id: number; fullName: string; patientNumber: string; phon
 const STATUS_LABEL: Record<Delivery["status"], string> = { sent: "أُرسلت", failed: "فشلت", received: "وصلت" };
 const PURPOSE_LABEL: Record<string, string> = { manual: "يدوية", reminder: "تذكير آلي", test: "اختبار", reply: "رد", inbound: "واردة", app: "من تطبيق الجوال" };
 
-export function ExternalMessages() {
+export function ExternalMessages({ canSend }: { canSend: boolean }) {
   const [channel, setChannel] = useState<Channel>("whatsapp");
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<PatientHit[]>([]);
@@ -47,6 +47,7 @@ export function ExternalMessages() {
     if (patient) params.set("patientId", String(patient.id));
     const response = await fetch(`/api/messages/outbound?${params}`, { cache: "no-store" });
     if (response.ok) setLog(((await response.json()) as { rows: Delivery[] }).rows);
+    else setLog([]);
   }, [patient]);
 
   useEffect(() => { void loadLog(); }, [loadLog]);
@@ -99,7 +100,7 @@ export function ExternalMessages() {
 
   return (
     <div className="grid gap-4 lg:grid-cols-2">
-      <section className="rounded-2xl border border-slate-200 bg-white p-4" aria-label="رسالة جديدة">
+      {canSend && <section className="rounded-2xl border border-slate-200 bg-white p-4" aria-label="رسالة جديدة">
         <h2 className="mb-3 text-sm font-extrabold text-navy-900">رسالة لمريض</h2>
         <div className="mb-3 grid grid-cols-3 gap-1 rounded-xl bg-slate-100 p-1">
           {(["whatsapp", "sms", "email"] as const).map((value) => (
@@ -161,7 +162,7 @@ export function ExternalMessages() {
           {busy ? "جارٍ الإرسال…" : `إرسال عبر ${CHANNEL_LABEL[channel]}`}
         </button>
         {note ? <p role={note.ok ? "status" : "alert"} className={`mt-2 text-xs font-bold ${note.ok ? "text-emerald-700" : "text-rose-700"}`}>{note.text}</p> : null}
-      </section>
+      </section>}
 
       <section className="rounded-2xl border border-slate-200 bg-white p-4" aria-label="سجل الرسائل">
         <h2 className="mb-3 text-sm font-extrabold text-navy-900">
@@ -170,9 +171,9 @@ export function ExternalMessages() {
         {log.length === 0 ? <p className="text-sm text-slate-500">لا رسائل بعد.</p> : (
           <ul className="max-h-[60vh] space-y-2 overflow-auto">
             {log.map((item) => (
-              <li key={item.id} className={`rounded-xl border p-2 text-xs ${item.direction === "in" ? "border-sky-200 bg-sky-50" : "border-slate-200"}`}>
+              <li key={item.id} className={`rounded-xl border p-2 text-xs ${canSend && item.direction === "in" ? "border-sky-200 bg-sky-50" : "border-slate-200"}`}>
                 <div className="flex flex-wrap items-center justify-between gap-1 font-bold text-slate-600">
-                  <span>{CHANNEL_LABEL[item.channel]} · {item.direction === "in" ? "واردة من" : "إلى"} <span dir="ltr">{item.counterpart}</span>{item.patientName ? ` · ${item.patientName}` : ""}</span>
+                  <span>{CHANNEL_LABEL[item.channel]} · {canSend && item.direction === "in" ? "واردة من" : "إلى"} <span dir="ltr">{item.counterpart}</span>{item.patientName ? ` · ${item.patientName}` : ""}</span>
                   <span className={item.status === "failed" ? "text-rose-700" : "text-emerald-700"}>
                     {STATUS_LABEL[item.status]} · {PURPOSE_LABEL[item.purpose] ?? item.purpose}
                   </span>
@@ -180,7 +181,7 @@ export function ExternalMessages() {
                 {item.subject ? <p className="mt-1 font-bold">{item.subject}</p> : null}
                 <p className="mt-1 whitespace-pre-wrap text-slate-800">{item.body}</p>
                 {item.error ? <p className="mt-1 text-rose-700">{item.error}</p> : null}
-                {item.direction === "in" ? (
+                {canSend && item.direction === "in" ? (
                   <button type="button" className="mt-1 rounded-lg border border-sky-300 bg-white px-2 py-0.5 font-bold text-sky-800"
                     onClick={() => reply(item)}>
                     رد

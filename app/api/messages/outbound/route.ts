@@ -4,6 +4,7 @@ import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
 import { getPatient, isVerifiedInboundReply, listMessageDeliveries, messagingChannelWithSecret, patientIdsForOutboundRecipient, patientMessagingConsent, recordAudit, recordMessageDelivery } from "@/lib/db";
 import { isChannel } from "@/lib/messaging-channels";
 import { sendOutbound } from "@/lib/messaging-send";
+import { messageRights } from "@/lib/staff-access-operations";
 import { requireSession } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
@@ -15,12 +16,12 @@ export const dynamic = "force-dynamic";
  * POST: إرسال رسالة لمريض (رقمه من ملفه إن لم يُكتب) أو لرقمٍ/بريدٍ مباشر، وتسجيلها.
  */
 
-const STAFF = new Set(["admin", "reception"]);
+
 
 export async function GET(request: Request) {
   const session = await requireSession();
   if (!session) return NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
-  if (!STAFF.has(session.role)) return NextResponse.json({ message: "سجل الرسائل للإدارة والاستقبال." }, { status: 403 });
+  if (!messageRights(session).external) return NextResponse.json({ message: "سجل الرسائل للإدارة والاستقبال." }, { status: 403 });
   const params = new URL(request.url).searchParams;
   const patientId = Number(params.get("patientId"));
   const channel = params.get("channel");
@@ -39,7 +40,7 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   const session = await requireSession();
   if (!session) return NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
-  if (!STAFF.has(session.role)) return NextResponse.json({ message: "إرسال الرسائل للمرضى للإدارة والاستقبال." }, { status: 403 });
+  if (!messageRights(session).externalSend) return NextResponse.json({ message: "إرسال الرسائل للمرضى للإدارة والاستقبال." }, { status: 403 });
   let body: Record<string, unknown>;
   try {
     const raw = await readJsonBody(request, JSON_BODY_LIMIT_BYTES);
@@ -74,6 +75,8 @@ export async function POST(request: Request) {
   }
 
   try {
+    const current = await requireSession();
+    if (!current || current.userId !== session.userId || !messageRights(current).externalSend) return NextResponse.json({ message: "لا تملك صلاحية الإرسال الآن." }, { status: 403 });
     const result = await sendOutbound(
       {
         channel, to, subject: typeof body.subject === "string" ? body.subject.slice(0, 200) : null,

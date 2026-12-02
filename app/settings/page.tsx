@@ -31,6 +31,7 @@ import {
 import { CLINIC_HOURS_KEYS, validateSettingSet, validateTypedSetting } from "@/lib/settings-validate";
 
 interface SettingsSnapshot {
+  writable: string[];
   values: Record<string, string>;
   versions: Record<string, string | null>;
   secrets: Record<string, boolean>;
@@ -112,7 +113,7 @@ function parseSettingsPayload(payload: Record<string, unknown>): SettingsSnapsho
           ...(numbering.perPrefix === true && { perPrefix: true as const }),
         }
       : undefined;
-  return { values, versions, secrets, patientNumbering };
+  return { values, versions, secrets, patientNumbering, writable: Array.isArray(payload.__canWrite) ? payload.__canWrite.filter(k => typeof k === "string") : [] };
 }
 
 async function readJson(response: Response): Promise<Record<string, unknown>> {
@@ -175,7 +176,7 @@ export default function SettingsPage() {
   const router = useRouter();
   const categories = useMemo(() => visibleCategories(), []);
   const [selectedCategory, setSelectedCategory] = useState<SettingCategory>(categories[0] ?? "general");
-  const [snapshot, setSnapshot] = useState<SettingsSnapshot>({ values: {}, versions: {}, secrets: {} });
+  const [snapshot, setSnapshot] = useState<SettingsSnapshot>({ writable: [], values: {}, versions: {}, secrets: {} });
   const [role, setRole] = useState<string | null>(null);
   const [staffAccess, setStaffAccess] = useState<{ available: boolean; ownerVerified: boolean; isOwner: boolean } | null>(null);
   const [displayName, setDisplayName] = useState<string | null>(null);
@@ -231,10 +232,10 @@ export default function SettingsPage() {
   }, []);
 
   const searchResults = useMemo(() => {
-    if (!query.trim()) return definitionsInCategory(selectedCategory);
+    if (!query.trim()) return definitionsInCategory(selectedCategory).filter(definition => Object.hasOwn(snapshot.versions, definition.key));
     const visible = new Set(categories);
-    return searchDefinitions(query).filter((definition) => visible.has(definition.category));
-  }, [categories, query, selectedCategory]);
+    return searchDefinitions(query).filter((definition) => visible.has(definition.category) && Object.hasOwn(snapshot.versions, definition.key));
+  }, [categories, query, selectedCategory, snapshot.versions]);
 
   const openEditor = (definition: SettingDefinition, mode: EditMode) => {
     const current = snapshot.values[definition.key] ?? definition.defaultValue;
@@ -363,7 +364,7 @@ export default function SettingsPage() {
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4">
         <div>
           <p className="text-sm font-black text-navy-950">{displayName ? `مرحبًا ${displayName}` : "إدارة إعدادات المركز"}</p>
-          <p className="mt-1 text-xs text-slate-500">{role && canManageCategory(role, "general") ? "يمكنك تعديل الفئات المصرح بها. التغييرات الحساسة تُسجّل مع سببها." : "عرض للقراءة فقط حسب صلاحيات حسابك."}</p>
+          <p className="mt-1 text-xs text-slate-500">{snapshot.writable.length > 0 ? "يمكنك تعديل الفئات المصرح بها. التغييرات الحساسة تُسجّل مع سببها." : "عرض للقراءة فقط حسب صلاحيات حسابك."}</p>
         </div>
         <div className="flex items-center gap-2">
           <Link href="/settings/plan-templates" className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50">قوالب الخطط</Link>
@@ -428,7 +429,7 @@ export default function SettingsPage() {
               <div className="grid gap-3 xl:grid-cols-2">
                 {searchResults.some((definition) => LOGIN_PHOTO_KEYS.some(key => key === definition.key)) ? (
                   <LoginPhotoEditor values={snapshot.values} versions={snapshot.versions}
-                    editable={Boolean(role && canManageCategory(role, "branding"))}
+                    editable={LOGIN_PHOTO_KEYS.every(key => snapshot.writable.includes(key))}
                     onSaved={(payload) => {
                       setSnapshot(current => current ? {
                         ...current,
@@ -440,12 +441,12 @@ export default function SettingsPage() {
                 ) : null}
                 {searchResults.some((definition) => CLINIC_HOURS_KEYS.some((key) => key === definition.key)) ? (
                   <ClinicHoursEditor values={snapshot.values} versions={snapshot.versions}
-                    editable={Boolean(role && canManageCategory(role, "hours"))}
+                    editable={CLINIC_HOURS_KEYS.every(key => snapshot.writable.includes(key))}
                     onSaved={(payload) => { setSnapshot(parseSettingsPayload(payload)); router.refresh(); }} />
                 ) : null}
                 {searchResults.filter((definition) => !LOGIN_PHOTO_KEYS.some(key => key === definition.key) && !CLINIC_HOURS_KEYS.some((key) => key === definition.key)).map((definition) => {
                   const value = snapshot.values[definition.key] ?? definition.defaultValue;
-                  const editable = Boolean(role && canManageCategory(role, definition.category) && !definition.systemLocked);
+                  const editable = snapshot.writable.includes(definition.key);
                   const isDefault = definition.sensitivity === "secret" ? false : isDefaultSettingValue(definition, value);
                   return (
                     <article key={definition.key} aria-label={definition.label} className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">

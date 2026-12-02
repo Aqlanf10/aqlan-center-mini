@@ -1,3 +1,5 @@
+import { ownerOperationRefusal, requireBoundOwner, OwnerOperationDenied } from "@/lib/staff-owner-operation";
+import type { SessionPayload } from "@/lib/auth";
 import { NextResponse } from "next/server";
 import { readStoredSettings, saveSettingsAudited } from "@/lib/db";
 import { requireSession } from "@/lib/session";
@@ -14,6 +16,8 @@ async function actor() {
   const session = await requireSession();
   if (!session) return { error: fail("انتهت الجلسة. سجّل الدخول من جديد.", 401) } as const;
   if (!canManageCategory(session.role, "branding")) return { error: fail("تعديل صورة الدخول يحتاج صلاحية إدارة الهوية.", 403) } as const;
+  const refused = await ownerOperationRefusal(session);
+  if (refused) return { error: refused } as const;
   return { session } as const;
 }
 async function snapshot() {
@@ -25,10 +29,10 @@ async function snapshot() {
   }, { headers });
 }
 async function save(values: Record<string, string>, expected: Record<string, string | null>,
-  session: { username: string; role: string }) {
+  session: SessionPayload) {
   const result = await saveSettingsAudited({
     values, expected, actor: session.username, actorRole: session.role,
-    transactionalAudit: true, // Never client-controlled; both setting rows and audit commit together.
+    authorize: client => requireBoundOwner(session, client), transactionalAudit: true, // Never client-controlled; both setting rows and audit commit together.
   });
   if (!result.ok) return fail("تغيرت الصورة أو حالة إظهارها. حدّث الإعدادات قبل إعادة المحاولة.", 409);
   return snapshot();
@@ -60,6 +64,7 @@ export async function POST(request: Request) {
     // Replacement is private until the owner explicitly publishes this exact version.
     return await save({ [LOGIN_PHOTO_ASSET]: JSON.stringify(asset), [LOGIN_PHOTO_VISIBLE]: "false" }, expected, access.session);
   } catch (error) {
+    if (error instanceof OwnerOperationDenied) return fail("يلزم إثبات المالك لتعديل صورة الدخول.", 403);
     const bounded = bodyErrorResponse(error);
     if (bounded) { bounded.headers.set("Cache-Control", "private, no-store"); bounded.headers.set("X-Content-Type-Options", "nosniff"); return bounded; }
     return fail("تعذّر حفظ الصورة. تحقق من التخزين الدائم وحدّث الإعدادات قبل إعادة المحاولة.", 500);
@@ -78,6 +83,7 @@ export async function PATCH(request: Request) {
     if (body.visible && (!asset || !(await readVerifiedLoginPhoto(asset)))) return fail("ارفع صورة صالحة قبل إظهارها.", 400);
     return await save({ [LOGIN_PHOTO_ASSET]: raw, [LOGIN_PHOTO_VISIBLE]: String(body.visible) }, expected, access.session);
   } catch (error) {
+    if (error instanceof OwnerOperationDenied) return fail("يلزم إثبات المالك لتعديل صورة الدخول.", 403);
     const bounded = bodyErrorResponse(error);
     if (bounded) { bounded.headers.set("Cache-Control", "private, no-store"); bounded.headers.set("X-Content-Type-Options", "nosniff"); return bounded; }
     return fail("تعذّر تأكيد التغيير. حدّث الإعدادات قبل إعادة المحاولة.", 500);

@@ -4,7 +4,8 @@ import { canManageStaff } from "@/lib/hr";
 import { requireSession } from "@/lib/session";
 import { getSettingsSafe } from "@/lib/db";
 import { PrintFooter, PrintHeader } from "@/components/PrintHeader";
-import { PrintButton } from "@/components/PrintButton";
+import { TaskPrintControl } from "@/app/print/hr/tasks/TaskPrintControl";
+import { hrReportRights } from "@/lib/staff-access-operations";
 import { getPayrollRunById, listPayrollItems } from "@/lib/hr-payroll";
 import { formatAmount, CURRENCY_SHORT, type Currency } from "@/lib/money";
 import {
@@ -15,12 +16,13 @@ import {
 export const dynamic = "force-dynamic";
 
 export default async function PayrollPrintPage({
-  params,
+  params, searchParams,
 }: {
+  searchParams?: Promise<{ print?: string }>;
   params: Promise<{ id: string }>;
 }) {
   const session = await requireSession();
-  if (!session || !canManageStaff(session.role)) {
+  if (!session || !canManageStaff(session.role) || !hrReportRights(session).printPayroll) {
     return <p className="p-6 text-sm">كشف مسير الرواتب للمدير وحده.</p>;
   }
 
@@ -42,7 +44,7 @@ export default async function PayrollPrintPage({
     <div className="sheet sheet-report sheet-report-landscape print-document payroll-print" dir="rtl">
       <style>{`@page aqlan-payroll { size: A4 landscape; margin: 8mm; } @media print { .payroll-print { page: aqlan-payroll; } }`}</style>
       <div className="mb-4 flex justify-end print:hidden">
-        <PrintButton />
+        <TaskPrintControl printNow={(await searchParams)?.print === "1"} />
       </div>
 
       <PrintHeader title={run.status === "approved" ? "كشف مسير الرواتب والمستحقات المعتمد" : "كشف مسير الرواتب والمستحقات"} settings={settings} />

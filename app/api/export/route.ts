@@ -3,7 +3,7 @@ import { NextResponse } from "next/server";
 import { CLINIC_TIME_ZONE, ensureSchema, getPool, journalEntries, recordAudit } from "@/lib/db";
 import { csvFile, exportFileName } from "@/lib/csv";
 import { clinicDateString } from "@/lib/schedule";
-import { isAdmin } from "@/lib/roles";
+import { ownerOperationRefusal } from "@/lib/staff-owner-operation";
 import { staffActionVisible } from "@/lib/staff-access-types";
 import { requireSession } from "@/lib/session";
 
@@ -155,10 +155,8 @@ export async function GET(request: Request) {
   if (!session) {
     return NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
   }
-  // التصدير يُخرج كل بيانات المرضى والمال في ملف واحد — للمدير وحده.
-  if (!isAdmin(session.role)) {
-    return NextResponse.json({ message: "التصدير للمدير وحده." }, { status: 403 });
-  }
+  const refused = await ownerOperationRefusal(session);
+  if (refused) return refused;
 
   const params = new URL(request.url).searchParams;
   const table = params.get("table") ?? "";
@@ -190,8 +188,11 @@ export async function GET(request: Request) {
       details: { الجدول: "journal", من: from, إلى: to, عدد_الأسطر: rows.length },
       actor: session.username, actorRole: session.role,
     });
+    const finalRefusal = await ownerOperationRefusal(session);
+    if (finalRefusal) return finalRefusal;
     return new NextResponse(body, {
       headers: {
+        "Cache-Control": "private, no-store",
         "Content-Type": "text/csv; charset=utf-8",
         "Content-Disposition": `attachment; filename="${exportFileName("journal", from, to)}"`,
       },
@@ -228,8 +229,11 @@ export async function GET(request: Request) {
       details: { الجدول: table, من: from, إلى: to, عدد_الأسطر: rows.length },
       actor: session.username, actorRole: session.role,
     });
+    const finalRefusal = await ownerOperationRefusal(session);
+    if (finalRefusal) return finalRefusal;
     return new NextResponse(body, {
       headers: {
+        "Cache-Control": "private, no-store",
         "Content-Type": "text/csv; charset=utf-8",
         "Content-Disposition": `attachment; filename="${exportFileName(table, from, to)}"`,
       },

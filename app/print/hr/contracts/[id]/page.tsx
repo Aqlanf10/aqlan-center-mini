@@ -4,7 +4,8 @@ import { canManageStaff } from "@/lib/hr";
 import { requireSession } from "@/lib/session";
 import { getSettingsSafe } from "@/lib/db";
 import { PrintFooter, PrintHeader } from "@/components/PrintHeader";
-import { PrintButton } from "@/components/PrintButton";
+import { TaskPrintControl } from "@/app/print/hr/tasks/TaskPrintControl";
+import { hrReportRights } from "@/lib/staff-access-operations";
 import { getContractById, listContractAddenda } from "@/lib/hr-contracts-attendance";
 import {
   HR_CONTRACT_TEMPLATE_LABEL, hrContractPayMissing,
@@ -16,12 +17,13 @@ import { formatAmount, CURRENCY_SHORT, type Currency } from "@/lib/money";
 export const dynamic = "force-dynamic";
 
 export default async function ContractPrintPage({
-  params,
+  params, searchParams,
 }: {
+  searchParams?: Promise<{ print?: string }>;
   params: Promise<{ id: string }>;
 }) {
   const session = await requireSession();
-  if (!session || !canManageStaff(session.role)) {
+  if (!session || !canManageStaff(session.role) || !hrReportRights(session).printContracts) {
     return <p className="p-6 text-sm">طباعة العقود للمدير وحده.</p>;
   }
 
@@ -46,7 +48,7 @@ export default async function ContractPrintPage({
   return (
     <div className="sheet sheet-a4 print-document" dir="rtl">
       <div className="mb-4 flex justify-end print:hidden">
-        <PrintButton />
+        <TaskPrintControl printNow={(await searchParams)?.print === "1"} />
       </div>
 
       <PrintHeader title={contract.status==="draft"||contract.status==="under_review"?"مسودة عقد عمل غير معتمدة":"عقد عمل وظيفي"} settings={settings} />

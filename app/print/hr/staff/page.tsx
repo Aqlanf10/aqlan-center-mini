@@ -6,7 +6,8 @@ import { getSettingsSafe } from "@/lib/db";
 import { dbTodayISO } from "@/lib/reports";
 import { friendlyDateLong } from "@/lib/reminders";
 import { PrintFooter, PrintHeader } from "@/components/PrintHeader";
-import { PrintButton } from "@/components/PrintButton";
+import { TaskPrintControl } from "@/app/print/hr/tasks/TaskPrintControl";
+import { hrReportRights } from "@/lib/staff-access-operations";
 import { HR_CONTRACT_KIND_LABEL, HR_DEPARTMENT_LABEL, HR_SALARY_PERIOD_LABEL, HR_WORK_STATUS_LABEL } from "@/lib/hr";
 import { PAY_BLOCKER_LABEL } from "@/lib/hr-pay-terms";
 import { isCurrency, formatAmount, CURRENCY_SHORT } from "@/lib/money";
@@ -23,10 +24,10 @@ export const dynamic = "force-dynamic";
 export default async function HrStaffPrintPage({
   searchParams,
 }: {
-  searchParams: Promise<{ department?: string | string[]; status?: string | string[] }>;
+  searchParams: Promise<{ print?: string; department?: string | string[]; status?: string | string[] }>;
 }) {
   const session = await requireSession();
-  if (!session || !canManageStaff(session.role)) {
+  if (!session || !canManageStaff(session.role) || !hrReportRights(session).printStaff) {
     return <p className="p-6 text-sm">كشف الطاقم بشروط الأجر للمدير وحده.</p>;
   }
   const params = await searchParams;
@@ -126,7 +127,7 @@ export default async function HrStaffPrintPage({
       <p className="hr-note">نسب العقود لا تُجمع مع الراتب هنا. الاستحقاق الفعلي يتبع سياسة محرك العمولات ومسار المسير المعتمد. يوم العيادة ومصدر شروط الأجر: {reportAsOf}</p>
 
       <PrintFooter settings={settings} />
-      <PrintButton />
+      <TaskPrintControl printNow={params.print === "1"} />
     </div>
   );
 }

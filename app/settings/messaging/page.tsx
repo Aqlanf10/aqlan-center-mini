@@ -1,5 +1,7 @@
 "use client";
 
+import { useSession } from "@/components/SessionProvider";
+
 import { useEffect, useState } from "react";
 import { CHANNEL_LABEL, SECRET_FIELDS, type Channel } from "@/lib/messaging-channels";
 
@@ -196,6 +198,7 @@ function ChannelCard({ initial, onSaved }: { initial: ChannelView; onSaved: (vie
 }
 
 export default function MessagingSettingsPage() {
+  const session = useSession();
   const [channels, setChannels] = useState<ChannelView[] | null>(null);
   const [error, setError] = useState("");
 
@@ -208,6 +211,7 @@ export default function MessagingSettingsPage() {
     })();
   }, []);
 
+  if (!session?.isOwner) return <p role="status">إعدادات القنوات متاحة لمالك المركز الموثّق فقط.</p>;
   return (
     <main className="mx-auto max-w-4xl space-y-4 p-4 pb-24">
       <header>

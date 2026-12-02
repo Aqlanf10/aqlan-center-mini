@@ -12,6 +12,11 @@ import { PUBLIC_SETTING_KEYS } from "../lib/settings";
 const mocks = vi.hoisted(() => ({
   session: vi.fn(), read: vi.fn(), save: vi.fn(), put: vi.fn(), file: vi.fn(),
 }));
+vi.mock("../lib/owner-proof-runtime", () => ({
+  evaluateOwnerAuthorityForSession: vi.fn(async (session: {userId: number}) => ({
+    kind: "verified_owner", proofState: "available", isVerifiedOwner: session.userId === 31, boundOwnerUserId: 31,
+  })),
+}));
 vi.mock("../lib/session", () => ({ requireSession: mocks.session }));
 vi.mock("../lib/db", () => ({ readStoredSettings: mocks.read, saveSettingsAudited: mocks.save }));
 vi.mock("../lib/files", () => ({ putFile: mocks.put, readFileByKey: mocks.file }));
@@ -42,7 +47,7 @@ function toggleRequest(visible: unknown, expected: unknown = versions(), extra: 
 beforeEach(() => {
   vi.clearAllMocks();
   stored = new Map();
-  mocks.session.mockResolvedValue({ username: "synthetic-admin", role: "admin" });
+  mocks.session.mockResolvedValue({ userId: 31, username: "synthetic-admin", role: "admin", expiresAt: Date.now() + 60_000 });
   mocks.read.mockImplementation(async () => new Map(stored));
   mocks.file.mockResolvedValue(PNG);
   mocks.put.mockImplementation(async (bytes: Buffer, extension: string) => {

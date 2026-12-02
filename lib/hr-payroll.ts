@@ -605,7 +605,7 @@ export async function updateHrSettings(
 
 /* ── ٥. تقارير الموارد البشرية التنفيذية ───────────────────────────────────── */
 
-export async function getHrReportSummary(): Promise<{
+export async function getHrReportSummary(groups = { contracts: true, payroll: true }): Promise<{
   staffSummary: {
     totalStaff: number;
     activeStaff: number;
@@ -655,7 +655,7 @@ export async function getHrReportSummary(): Promise<{
       }
       return { rows: [...groups.values()] };
     }),
-    pool.query(`
+    !groups.contracts ? { rows: [] } : pool.query(`
       SELECT c.id, c.staff_id, s.full_name as staff_name, c.contract_number, c.end_date::text AS end_date,
              (c.end_date - $1::date)::int as days_remaining
       FROM hr_contracts c
@@ -678,7 +678,7 @@ export async function getHrReportSummary(): Promise<{
              COALESCE(SUM(days_count) FILTER (WHERE status = 'approved' AND EXTRACT(YEAR FROM start_date) = EXTRACT(YEAR FROM $1::date)), 0)::numeric as consumed_days
       FROM hr_leave_requests
     `, [day]),
-    pool.query(`
+    !groups.payroll ? { rows: [] } : pool.query(`
       SELECT currency,
              COALESCE(SUM(total_net_due_minor), 0)::bigint as total_net,
              COALESCE(SUM(total_paid_minor), 0)::bigint as total_paid,

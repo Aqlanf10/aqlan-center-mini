@@ -8468,6 +8468,7 @@ export async function saveSettingsAudited(input: {
   mode?: "update" | "reset";
   /** Opt-in for public branding publication: audit failure rolls back settings. */
   transactionalAudit?: boolean;
+  authorize?: (client: DbClient) => Promise<void>;
 }): Promise<SettingsWriteResult> {
   await ensureSchema();
   const keys = Object.keys(input.values);
@@ -8492,6 +8493,7 @@ export async function saveSettingsAudited(input: {
     );
     const stored = new Map(rows.map((row) => [row.key, row]));
 
+    await input.authorize?.(client);
     if (input.expected) {
       for (const key of keys) {
         if (!(key in input.expected)) continue;
@@ -8545,6 +8547,7 @@ export async function saveSettingsAudited(input: {
         });
       }
     }
+    await input.authorize?.(client);
     await client.query("COMMIT");
 
     invalidateSettingsCache();
@@ -17252,9 +17255,9 @@ export async function listMessagingChannels(): Promise<MessagingChannelView[]> {
 }
 
 /** القناة وأسرارها مفكوكةً — للإرسال والتحقق وحدهما، لا تخرج من الخادم. `secret` هو الأساسي. */
-export async function messagingChannelWithSecret(channel: Channel): Promise<{ view: MessagingChannelView; secret: string | null; secrets: ChannelSecrets }> {
-  await ensureSchema();
-  const { rows } = await getPool().query<MessagingChannelRow>(`SELECT * FROM messaging_channels WHERE channel = $1`, [channel]);
+export async function messagingChannelWithSecret(channel: Channel, client?: DbClient): Promise<{ view: MessagingChannelView; secret: string | null; secrets: ChannelSecrets }> {
+  if (!client) await ensureSchema();
+  const { rows } = await (client ?? getPool()).query<MessagingChannelRow>(`SELECT * FROM messaging_channels WHERE channel = $1`, [channel]);
   const secrets = decodeChannelSecrets(rows[0]?.secret_enc);
   return { view: messagingChannelView(channel, rows[0], secrets), secret: primarySecret(channel, secrets), secrets };
 }
@@ -17275,9 +17278,10 @@ export async function saveMessagingChannel(input: {
   secrets?: Record<string, string | null | undefined>;
   actor: string;
   actorRole: string | null;
-}): Promise<MessagingChannelView> {
-  await ensureSchema();
-  const before = await messagingChannelWithSecret(input.channel);
+}, client?: DbClient): Promise<MessagingChannelView> {
+  if (!client) await ensureSchema();
+  if (client) await client.query("SELECT pg_advisory_xact_lock(hashtext('messaging-channel:' || $1))", [input.channel]);
+  const before = await messagingChannelWithSecret(input.channel, client);
   const nextSecrets = mergeSecrets(input.channel, before.secrets, input.secrets ?? {});
   const config = { ...input.config } as Record<string, unknown>;
   const previous = before.view.config as unknown as Record<string, unknown>;
@@ -17287,7 +17291,7 @@ export async function saveMessagingChannel(input: {
   }
   if (input.channel === "sms") config.inboundKey = String(config.inboundKey || previous.inboundKey || generatedInboundToken());
   const secretEnc = Object.keys(nextSecrets).length > 0 ? encryptSecret(JSON.stringify(nextSecrets)) : null;
-  const { rows } = await getPool().query<MessagingChannelRow>(
+  const { rows } = await (client ?? getPool()).query<MessagingChannelRow>(
     `INSERT INTO messaging_channels (channel, enabled, config, secret_enc, updated_by, updated_at)
      VALUES ($1, $2, $3::jsonb, $4, $5, NOW())
      ON CONFLICT (channel) DO UPDATE SET
@@ -17304,7 +17308,7 @@ export async function saveMessagingChannel(input: {
     keyStates[key] = input.secrets?.[key] === undefined ? (has ? "UNCHANGED" : "NOT_CONFIGURED")
       : has ? (had ? "REPLACED" : "CONFIGURED") : (had ? "REMOVED" : "NOT_CONFIGURED");
   }
-  await recordAudit({
+  const audit: Parameters<typeof recordAudit>[0] = {
     action: "messaging.channel.update",
     entity: "messaging_channel",
     entityId: input.channel,
@@ -17312,7 +17316,8 @@ export async function saveMessagingChannel(input: {
     details: { enabled: input.enabled, wasEnabled: before.view.enabled, keyStates },
     actor: input.actor,
     actorRole: input.actorRole,
-  });
+  };
+  if (client) await insertAuditRow(client, audit); else await recordAudit(audit);
   return messagingChannelView(input.channel, rows[0], nextSecrets);
 }
 
@@ -26430,8 +26435,8 @@ async function replyFitsThread(replyToId: number, input: {
   recipientType: "user" | "patient" | "staff_all";
   recipientUserId: number | null;
   recipientPatientId: number | null;
-}): Promise<boolean> {
-  const { rows } = await getPool().query<{
+}, client?: DbClient): Promise<boolean> {
+  const { rows } = await (client ?? getPool()).query<{
     sender_type: string; sender_user_id: number | null; sender_patient_id: number | null;
     recipient_type: string; recipient_user_id: number | null; recipient_patient_id: number | null;
   }>(
@@ -26472,16 +26477,16 @@ async function replyFitsThread(replyToId: number, input: {
  * المرسِل يقرأ رسالته مقروءةً من لحظتها (سطر قراءةٍ له) فلا تظهر له غير مقروءة
  * في محادثته هو، بينما تبقى عند الطرف الآخر حتى يفتحها.
  */
-export async function insertMessage(input: SendMessageInput): Promise<MessageView> {
-  await ensureSchema();
+export async function insertMessage(input: SendMessageInput, client?: DbClient): Promise<MessageView> {
+  if (!client) await ensureSchema();
   const urgent = input.isUrgent === true && input.senderType === "patient";
   let replyToId: number | null = null;
   if (input.replyToId) {
-    const fits = await replyFitsThread(input.replyToId, input);
+    const fits = await replyFitsThread(input.replyToId, input, client);
     if (!fits) throw new Error("reply-out-of-thread");
     replyToId = input.replyToId;
   }
-  const { rows } = await getPool().query<MessageRow>(
+  const { rows } = await (client ?? getPool()).query<MessageRow>(
     `INSERT INTO messages (
        sender_type, sender_user_id, sender_patient_id,
        recipient_type, recipient_user_id, recipient_patient_id,
@@ -26504,18 +26509,18 @@ export async function insertMessage(input: SendMessageInput): Promise<MessageVie
   const row = rows[0];
   let senderName: string | null = null;
   if (input.senderType === "user" && input.senderUserId) {
-    const nameRes = await getPool().query<{ display_name: string }>(
+    const nameRes = await (client ?? getPool()).query<{ display_name: string }>(
       `SELECT display_name FROM users WHERE id = $1`, [input.senderUserId],
     );
     senderName = nameRes.rows[0]?.display_name ?? null;
   } else if (input.senderType === "patient" && input.senderPatientId) {
-    const nameRes = await getPool().query<{ full_name: string }>(
+    const nameRes = await (client ?? getPool()).query<{ full_name: string }>(
       `SELECT full_name FROM patients WHERE id = $1`, [input.senderPatientId],
     );
     senderName = nameRes.rows[0]?.full_name ?? null;
   }
   if (input.senderType === "user" && input.senderUserId) {
-    await getPool().query(
+    await (client ?? getPool()).query(
       `INSERT INTO message_reads (message_id, user_id) VALUES ($1, $2)
        ON CONFLICT (message_id, user_id) DO NOTHING`,
       [row.id, input.senderUserId],
@@ -26640,8 +26645,8 @@ export async function broadcastMessages(): Promise<MessageView[]> {
 }
 
 /** رسالة بمعرفها بصيغة العرض — لاستجابات التعديل والحذف. */
-async function getMessageViewById(id: number): Promise<MessageView | null> {
-  const { rows } = await getPool().query<MessageRow>(
+async function getMessageViewById(id: number, client?: DbClient): Promise<MessageView | null> {
+  const { rows } = await (client ?? getPool()).query<MessageRow>(
     `SELECT ${MESSAGE_COLUMNS} WHERE m.id = $1`,
     [id],
   );
@@ -26661,34 +26666,34 @@ export type MessageMutationResult =
  * يُختم بedited_at فيعلم من يقرأ أن النصّ الذي أمامه قيل ثم قُوّل.
  */
 export async function editStaffMessage(
-  messageId: number, userId: number, body: string,
+  messageId: number, userId: number, body: string, client?: DbClient, staffOnly = false,
 ): Promise<MessageMutationResult> {
-  await ensureSchema();
-  const { rowCount } = await getPool().query(
+  if (!client) await ensureSchema();
+  const { rowCount } = await (client ?? getPool()).query(
     `UPDATE messages SET body = $3, edited_at = NOW()
      WHERE id = $1 AND sender_type = 'user' AND sender_user_id = $2
-       AND kind = 'text' AND deleted_at IS NULL`,
-    [messageId, userId, body],
+       AND (NOT $4 OR recipient_type='user') AND kind = 'text' AND deleted_at IS NULL`,
+    [messageId, userId, body, staffOnly],
   );
   if (!rowCount) return { ok: false, reason: "not-allowed" };
-  const view = await getMessageViewById(messageId);
+  const view = await getMessageViewById(messageId, client);
   if (!view) return { ok: false, reason: "not-found" };
   return { ok: true, message: view };
 }
 
 /** حذف لطيف لرسالة أرسلها عضو طاقم — قبرٌ يُرى مكانه، لا اختفاء يُنكر الكلام. */
 export async function deleteStaffMessage(
-  messageId: number, userId: number,
+  messageId: number, userId: number, client?: DbClient, staffOnly = false,
 ): Promise<MessageMutationResult> {
-  await ensureSchema();
-  const { rowCount } = await getPool().query(
+  if (!client) await ensureSchema();
+  const { rowCount } = await (client ?? getPool()).query(
     `UPDATE messages SET deleted_at = NOW()
      WHERE id = $1 AND sender_type = 'user' AND sender_user_id = $2
-       AND deleted_at IS NULL`,
-    [messageId, userId],
+       AND (NOT $3 OR recipient_type='user') AND deleted_at IS NULL`,
+    [messageId, userId, staffOnly],
   );
   if (!rowCount) return { ok: false, reason: "not-allowed" };
-  const view = await getMessageViewById(messageId);
+  const view = await getMessageViewById(messageId, client);
   if (!view) return { ok: false, reason: "not-found" };
   return { ok: true, message: view };
 }
@@ -26787,7 +26792,7 @@ export interface BroadcastSummary {
  * غير المقروء يحسب من سطور القراءة لا من عمود على الرسالة: قراءةُ صندوق
  * المرضى شخصية لكل عضو، وقراءةُ المحادثة المباشرة كذلك.
  */
-export async function staffConversationList(userId: number): Promise<{
+export async function staffConversationList(userId: number, staffOnly = false): Promise<{
   staff: StaffConversationItem[];
   patients: PatientConversationItem[];
   broadcast: BroadcastSummary;
@@ -26827,7 +26832,7 @@ export async function staffConversationList(userId: number): Promise<{
        GROUP BY m.sender_user_id`,
       [userId],
     ),
-    pool.query<{
+    staffOnly ? { rows: [] } : pool.query<{
       patient_id: number; patient_name: string; patient_number: string; phone: string | null;
       id: number; kind: "text" | "voice" | "file"; body: string | null;
       voice_ms: number | null; file_name: string | null; created_at: Date; sender_type: "user" | "patient";
@@ -26845,7 +26850,7 @@ export async function staffConversationList(userId: number): Promise<{
        ) thread
        ORDER BY patient_id, id DESC`,
     ),
-    pool.query<{ patient_id: number; unread: number }>(
+    staffOnly ? { rows: [] } : pool.query<{ patient_id: number; unread: number }>(
       `SELECT m.sender_patient_id AS patient_id, count(*)::int AS unread
        FROM messages m
        WHERE m.recipient_type = 'staff_all' AND m.sender_type = 'patient' AND m.deleted_at IS NULL
@@ -26853,7 +26858,7 @@ export async function staffConversationList(userId: number): Promise<{
        GROUP BY m.sender_patient_id`,
       [userId],
     ),
-    pool.query<{ patient_id: number; urgent: number }>(
+    staffOnly ? { rows: [] } : pool.query<{ patient_id: number; urgent: number }>(
       `SELECT m.sender_patient_id AS patient_id, count(*)::int AS urgent
        FROM messages m
        WHERE m.recipient_type = 'staff_all' AND m.sender_type = 'patient'
@@ -26952,7 +26957,7 @@ export async function staffConversationList(userId: number): Promise<{
 }
 
 /** إجمالي غير المقروء عند مستخدم طاقم — لشارة القشرة. المحذوف لا يُعدّ. */
-export async function unreadMessageCount(userId: number): Promise<number> {
+export async function unreadMessageCount(userId: number, staffOnly = false): Promise<number> {
   await ensureSchema();
   const { rows } = await getPool().query<{ c: number }>(
     `SELECT count(*)::int AS c FROM messages m
@@ -26960,11 +26965,11 @@ export async function unreadMessageCount(userId: number): Promise<number> {
              (m.recipient_type = 'user' AND m.recipient_user_id = $1 AND m.sender_type = 'user')
           OR m.recipient_type = 'staff_all'
            )
-       AND m.deleted_at IS NULL
+       AND (NOT $2 OR m.recipient_type='user') AND m.deleted_at IS NULL
        AND NOT EXISTS (
          SELECT 1 FROM message_reads r WHERE r.message_id = m.id AND r.user_id = $1
        )`,
-    [userId],
+    [userId, staffOnly],
   );
   return Number(rows[0]?.c ?? 0);
 }

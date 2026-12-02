@@ -1,3 +1,4 @@
+import { messageRights } from "@/lib/staff-access-operations";
 import { NextResponse } from "next/server";
 import { fileMessagePayload } from "@/lib/db";
 import { requireSessionStrict } from "@/lib/session";
@@ -32,6 +33,7 @@ export async function GET(
     return NextResponse.json({ message: "سجّل الدخول للوصول إلى الملف." }, { status: 401 });
   }
 
+  if (session && !messageRights(session).view) return NextResponse.json({ message: "لا تملك صلاحية قراءة المراسلات." }, { status: 403 });
   const payload = await fileMessagePayload(messageId);
   if (!payload) {
     return NextResponse.json({ message: "المرفق غير موجود." }, { status: 404 });
@@ -50,6 +52,9 @@ export async function GET(
     return NextResponse.json({ message: "سجّل الدخول للوصول إلى الملف." }, { status: 401 });
   }
 
+  if (!messageRights(session).clinical && (payload.senderType !== "user" || payload.recipientType !== "user")) {
+    return NextResponse.json({ message: "هذا المرفق خارج نطاق المحادثات الخاصة للموظف." }, { status: 403 });
+  }
   if (payload.senderType === "user" && payload.recipientType === "user") {
     const participant = payload.senderUserId === session.userId
       || payload.recipientUserId === session.userId;
@@ -84,7 +89,7 @@ function fileResponse(mime: string, base64: string, name: string | null): NextRe
       "Content-Type": mime,
       "Content-Length": String(buffer.byteLength),
       "Content-Disposition": `${isImage ? "inline" : "attachment"}; filename*=UTF-8''${encodedName}`,
-      "Cache-Control": "private, max-age=86400",
+      "Cache-Control": "private, no-store",
       "X-Content-Type-Options": "nosniff",
       "Accept-Ranges": "none",
     },

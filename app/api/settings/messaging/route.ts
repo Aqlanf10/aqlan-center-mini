@@ -1,3 +1,4 @@
+import { ownerOperationRefusal, withBoundOwner, OwnerOperationDenied } from "@/lib/staff-owner-operation";
 import { NextResponse } from "next/server";
 import { SETTINGS_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
@@ -23,6 +24,8 @@ async function admin() {
   const session = await requireSession();
   if (!session) return { error: noStore({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, 401) } as const;
   if (!isAdmin(session.role)) return { error: noStore({ message: "إعدادات قنوات المراسلة للمدير وحده." }, 403) } as const;
+  const refused = await ownerOperationRefusal(session);
+  if (refused) return { error: refused } as const;
   return { session } as const;
 }
 
@@ -71,12 +74,14 @@ export async function PUT(request: Request) {
     }
     const missing = enabled ? missingSecretForEnable(body.channel, normalized.config, present) : null;
     if (missing) return noStore({ message: missing }, 400);
-    const saved = await saveMessagingChannel({
-      channel: body.channel, enabled, config: normalized.config, secrets,
+    const channel = body.channel;
+    const saved = await withBoundOwner(auth.session, client => saveMessagingChannel({
+      channel, enabled, config: normalized.config, secrets,
       actor: auth.session.username, actorRole: auth.session.role,
-    });
+    }, client));
     return noStore({ channel: saved }, 200);
-  } catch {
+  } catch (error) {
+    if (error instanceof OwnerOperationDenied) return noStore({message:"يلزم إثبات المالك لتعديل القناة."},403);
     return noStore({ message: "تعذّر حفظ إعدادات القناة." }, 500);
   }
 }

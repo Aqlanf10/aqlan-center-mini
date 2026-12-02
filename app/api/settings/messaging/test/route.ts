@@ -1,3 +1,4 @@
+import { ownerOperationRefusal } from "@/lib/staff-owner-operation";
 import { NextResponse } from "next/server";
 import { SETTINGS_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
@@ -14,6 +15,8 @@ export async function POST(request: Request) {
   const session = await requireSession();
   if (!session) return NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
   if (!isAdmin(session.role)) return NextResponse.json({ message: "اختبار القنوات للمدير وحده." }, { status: 403 });
+  const refused = await ownerOperationRefusal(session);
+  if (refused) return refused;
   let body: Record<string, unknown>;
   try {
     const raw = await readJsonBody(request, SETTINGS_BODY_LIMIT_BYTES);
@@ -28,6 +31,8 @@ export async function POST(request: Request) {
   const to = typeof body.to === "string" ? body.to.trim().slice(0, 200) : "";
   if (!to) return NextResponse.json({ message: "أدخل رقمًا أو بريدًا لرسالة الاختبار." }, { status: 400 });
   try {
+    const finalRefusal = await ownerOperationRefusal(session);
+    if (finalRefusal) return finalRefusal;
     const result = await sendOutbound(
       { channel, to, subject: "رسالة اختبار", body: "رسالة اختبار من نظام المركز — القناة تعمل.", patientId: null, purpose: "test", actor: session.username },
       { channel: messagingChannelWithSecret, record: recordMessageDelivery },
