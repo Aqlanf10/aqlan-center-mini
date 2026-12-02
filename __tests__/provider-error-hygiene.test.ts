@@ -208,6 +208,21 @@ describe("aiChat — فشل المزود لا يسرّب أي تفصيلة خا�
 });
 
 describe("المحولات — نفس قاعدة التعقيم على مستوى كل بروتوكول", () => {
+  it.each(["http", "transport"])("does not expose opaque custom header credentials in errors (%s)", async mode => {
+    const opaque = "synthetic-header-value-987654";
+    const fetchImpl = (async () => {
+      if (mode === "transport") throw new Error("rejected " + opaque);
+      return json({ error: { message: "rejected " + opaque } }, 401);
+    }) as typeof fetch;
+    const result = await new OpenAiCompatibleAdapter().chat(
+      { messages: [{ role: "user", content: "فحص" }], fetchImpl },
+      providerConfig({ customHeaders: { "X-Custom-Credential": opaque } }),
+    );
+    expect(result.ok).toBe(false);
+    expect(result.error).not.toContain(opaque);
+    expect(result.error).not.toContain("rejected ");
+  });
+
   it.each(["http", "transport"])("suppresses opaque saved credentials in compatible adapter errors (%s)", async mode => {
     const opaque = "synthetic-opaque-value-987654";
     const fetchImpl = (async () => {
