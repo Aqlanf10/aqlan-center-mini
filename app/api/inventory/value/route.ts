@@ -25,6 +25,13 @@ export async function GET() {
     // (TD-05) الأساس دستوري من الكود — والعملة تخرج مع الأرقام كما هي:
     // شاشةٌ تفترض الريال تعرض دولارًا على أنه ريال.
     const baseCurrency = CLINIC_BASE_CURRENCY;
+    const {inventoryIntegrationEnabled}=await import("@/lib/inventory-domain/rollout-flag");
+    if(inventoryIntegrationEnabled()){
+      const {branchLocationScope}=await import("@/lib/inventory-domain/stock-branches");
+      const {withTransaction}=await import("@/lib/transactions");const {getPool}=await import("@/lib/db");
+      const limited=await withTransaction(getPool(),client=>branchLocationScope(client,session,"read"));
+      if(limited!==null)return NextResponse.json({message:"تجميع القيمة لجميع الفروع يحتاج صلاحية التجميع."},{status:403});
+    }
     const valuation = await readInventoryValuation();
     return NextResponse.json({ ...valuation, baseCurrency });
   } catch {

@@ -20,7 +20,8 @@ export const INVENTORY_PROTECTED_HISTORY_TABLES = [
   "custody_finance_reviews", "custody_finance_decisions", "custody_finance_postings",
   "custody_finance_rollovers", "custody_finance_commands",
   "inventory_cost_observations", "inventory_treatment_returns", "inventory_cost_overhead_sources",
-  "inventory_stock_issues", "inventory_lot_recalls", "inventory_store_counts", "inventory_store_count_results",
+  "inventory_branch_sites", "inventory_branch_access_events", "inventory_branch_shipments", "inventory_branch_receipt_reports", "inventory_branch_commands",
+  "inventory_stock_issues", "inventory_stock_confirmations", "inventory_stock_procedure_sources", "inventory_lot_recalls", "inventory_store_counts", "inventory_store_count_results",
   "inventory_package_openings", "inventory_kit_decompositions", "inventory_kit_components",
   "inventory_store_waste_approvals", "inventory_store_waste_results",
 ] as const;

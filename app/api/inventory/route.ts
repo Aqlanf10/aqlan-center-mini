@@ -27,13 +27,16 @@ export async function GET() {
   const legacy = clinicOperationsRole(session.role);
   if (!await staffActionAllowed(session, "inventory.references.view", legacy)) return forbidden();
   try {
-    const [items, alerts] = await Promise.all([
+    const {branchOverview}=await import("@/lib/inventory-domain/branch-read");
+    const {inventoryIntegrationEnabled}=await import("@/lib/inventory-domain/rollout-flag");
+    const today=clinicDateString(new Date(),CLINIC_ZONE_FALLBACK);
+    const scoped=inventoryIntegrationEnabled()?await withTransaction(getPool(),client=>branchOverview(client,session,today)):null;
+    const [items, alerts] = scoped?[scoped.items,scoped.alerts] as const:await Promise.all([
       listInventoryItems(),
       inventoryAlerts(clinicDateString(new Date(), CLINIC_ZONE_FALLBACK)),
     ]);
     const visibleItems = legacy ? items : items.map(({ id, name, category, unit, minLevel, balance, status, isActive }) =>
       ({ id, name, category, unit, minLevel, balance, status, isActive }));
-    const {inventoryIntegrationEnabled}=await import("@/lib/inventory-domain/rollout-flag");
     const trackedSourcesEnabled=inventoryIntegrationEnabled() && await (await import("@/lib/inventory-domain/stock-issue")).stockSchemaReady(getPool());
     return NextResponse.json({ items: visibleItems, alerts, ...(trackedSourcesEnabled?{trackedSourcesEnabled:true}:{}) });
   } catch {

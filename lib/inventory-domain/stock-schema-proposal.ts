@@ -7,8 +7,20 @@ CREATE TABLE IF NOT EXISTS inventory_stock_issues (
   qty NUMERIC(12,3) NOT NULL CHECK(qty>0), actor_id INTEGER NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
   visit_id INTEGER REFERENCES visits(id) ON DELETE RESTRICT, patient_id INTEGER REFERENCES patients(id) ON DELETE RESTRICT,
   service_id INTEGER REFERENCES services(id) ON DELETE RESTRICT, doctor_party_id INTEGER REFERENCES parties(id) ON DELETE RESTRICT,
+  quantity_state TEXT NOT NULL DEFAULT 'confirmed' CHECK(quantity_state IN ('estimated','confirmed')),
   issue_kind TEXT NOT NULL CHECK(issue_kind IN ('manual','service','custody')), request_reason TEXT,
   CHECK(service_id IS NULL OR (visit_id IS NOT NULL AND patient_id IS NOT NULL))
+);
+CREATE TABLE IF NOT EXISTS inventory_stock_procedure_sources (
+  movement_id INTEGER NOT NULL REFERENCES inventory_stock_issues(movement_id) ON DELETE RESTRICT,
+  visit_procedure_id INTEGER NOT NULL,plan_item_id INTEGER,plan_id INTEGER,clinical_case_id INTEGER,
+  doctor_party_id INTEGER,tooth_code INTEGER,qty NUMERIC(12,3) NOT NULL CHECK(qty>0),
+  PRIMARY KEY(movement_id,visit_procedure_id)
+);
+CREATE TABLE IF NOT EXISTS inventory_stock_confirmations (
+  movement_id INTEGER PRIMARY KEY REFERENCES inventory_stock_issues(movement_id) ON DELETE RESTRICT,
+  actor_id INTEGER NOT NULL REFERENCES users(id) ON DELETE RESTRICT,reason TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE UNIQUE INDEX IF NOT EXISTS inventory_stock_service_once ON inventory_stock_issues(visit_id,service_id,item_id)
   WHERE service_id IS NOT NULL;
@@ -70,7 +82,7 @@ DO $provenance$ BEGIN
  END IF;
 END $provenance$;
 DO $guard$ DECLARE rel TEXT; BEGIN
-  FOREACH rel IN ARRAY ARRAY['inventory_stock_issues','inventory_lot_recalls','inventory_store_counts','inventory_store_count_results','inventory_store_waste_approvals','inventory_store_waste_results','inventory_package_openings','inventory_kit_decompositions','inventory_kit_components'] LOOP
+  FOREACH rel IN ARRAY ARRAY['inventory_stock_issues','inventory_stock_confirmations','inventory_stock_procedure_sources','inventory_lot_recalls','inventory_store_counts','inventory_store_count_results','inventory_store_waste_approvals','inventory_store_waste_results','inventory_package_openings','inventory_kit_decompositions','inventory_kit_components'] LOOP
     EXECUTE format('DROP TRIGGER IF EXISTS stock_evidence_immutable ON %I',rel);
     EXECUTE format('CREATE TRIGGER stock_evidence_immutable BEFORE UPDATE OR DELETE ON %I FOR EACH ROW EXECUTE FUNCTION inventory_procurement_append_only()',rel);
   END LOOP;

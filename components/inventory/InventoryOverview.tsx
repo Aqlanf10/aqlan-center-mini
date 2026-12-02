@@ -20,6 +20,7 @@ import {
   type MovementKind,
   type StockStatus,
 } from "@/lib/inventory";
+import { BranchStockTransfer } from "./BranchStockTransfer";
 import { StoreIssueSource } from "./StoreIssueSource";
 import { StoreLotControl } from "./StoreLotControl";
 import { InventoryItemOperations } from "./InventoryItemOperations";
@@ -224,7 +225,8 @@ function InventoryOverviewContent({ integrationEnabled }: { integrationEnabled: 
     void load();
   }, [load]);
 
-  const openDetail = useCallback(async (id: number) => {
+  const openDetail = useCallback(async (id: number, refresh = false) => {
+    if (!refresh) {
     setDetail(null);
     setKind("out");
     setQty("");
@@ -233,6 +235,7 @@ function InventoryOverviewContent({ integrationEnabled }: { integrationEnabled: 
     setUnitCost("");
     setSupplierId("");
     setSupplierDue("");
+    }
     try {
       const response = await fetch(`/api/inventory/${id}`, { cache: "no-store" });
       const payload = await response.json();
@@ -1006,7 +1009,8 @@ function InventoryOverviewContent({ integrationEnabled }: { integrationEnabled: 
               </fieldset>
             </form>
 
-            {integrationEnabled && <StoreLotControl key={detail.item.id} itemId={detail.item.id} onMovement={()=>{void load();void openDetail(detail.item.id);}} />}
+            {integrationEnabled && <BranchStockTransfer key={"branch-"+detail.item.id} itemId={detail.item.id} onChange={()=>{void load();void openDetail(detail.item.id,true);}} />}
+            {integrationEnabled && <StoreLotControl key={detail.item.id} itemId={detail.item.id} onMovement={()=>{void load();void openDetail(detail.item.id,true);}} />}
 
             {/* سجل الحركات والدفعات */}
             <div className="space-y-3">

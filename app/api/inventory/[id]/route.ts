@@ -31,6 +31,16 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
   const id = readId(rawId);
   if (!id) return NextResponse.json({ message: "رقم البند غير صالح." }, { status: 400 });
   try {
+    const {inventoryIntegrationEnabled}=await import("@/lib/inventory-domain/rollout-flag");
+    if(inventoryIntegrationEnabled()){
+      const {branchItemDetail}=await import("@/lib/inventory-domain/branch-read");
+      const {clinicDateString}=await import("@/lib/schedule");const {CLINIC_ZONE_FALLBACK}=await import("@/lib/clinicZone");
+      const scoped=await withTransaction(getPool(),client=>branchItemDetail(client,session,id,clinicDateString(new Date(),CLINIC_ZONE_FALLBACK)));
+      if(scoped){
+        if(!scoped.item)return NextResponse.json({message:"البند غير موجود."},{status:404});
+        return NextResponse.json(scoped);
+      }
+    }
     const detail = await inventoryDetailWithLinks(id);
     if (!detail) return NextResponse.json({ message: "البند غير موجود." }, { status: 404 });
     const prices = await staffActionAllowed(session, "inventory.costs.view", isAdmin(session.role));

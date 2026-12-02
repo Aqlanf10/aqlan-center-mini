@@ -484,6 +484,7 @@ export async function recordCustodyUsage(actor:InventoryActor,key:string,input:C
    verifiedPatientId=String(patientIdNum);
   }
   let serviceKey:string|null=null;
+  let executionRows:import("./stock-issue").StockProcedureSource[]=[];
   if(input.serviceId!=null || input.additional===true){
    const {stockSchemaReady,stockSourceKey,serviceEvidence}=await import("./stock-issue");
    invariant(await stockSchemaReady(client),"schema_not_ready","يحتاج ربط مادة الإجراء إلى جداول الحركات المتتبعة.");
@@ -493,7 +494,8 @@ export async function recordCustodyUsage(actor:InventoryActor,key:string,input:C
    const binding={itemId:lot.item_id,visitId:Number(verifiedVisitId),patientId:Number(verifiedPatientId),serviceId:input.serviceId,additional:input.additional,
     requestId:input.id,quantity:normalizedQty,reason:input.reason};
    const service=await serviceEvidence(client,binding);
-   if(service?.doctor_party_id!=null)invariant(service.doctor_party_id===source.doctor_party_id,"clinical_context_forbidden","العهدة ليست للطبيب المنفذ للخدمة.");
+   executionRows=service?.rows??[];
+   if(service)invariant(service.doctor_party_id!==null && service.doctor_party_id===source.doctor_party_id,"clinical_context_forbidden","العهدة ليست للطبيب المنفذ للخدمة.");
    serviceKey=service?stockSourceKey(binding):"custody:"+input.id;
    await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",["stock-issue:"+serviceKey]);
    const used=await client.query("SELECT 1 FROM inventory_stock_issues WHERE source_key=$1",[serviceKey]);
@@ -510,6 +512,7 @@ export async function recordCustodyUsage(actor:InventoryActor,key:string,input:C
    (movement_id,source_key,item_id,location_id,qty,actor_id,visit_id,patient_id,service_id,doctor_party_id,issue_kind,request_reason)
    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'custody',$11)`,[movementId,serviceKey,lot.item_id,source.id,normalizedQty,actor.userId,
    Number(verifiedVisitId),Number(verifiedPatientId),input.serviceId??null,source.doctor_party_id,input.reason]);
+  if(movementId&&executionRows.length)await (await import("./stock-issue")).saveProcedureSources(client,movementId,executionRows);
   const doc={id:input.id,usageKey,locationId:source.id,doctorPartyId:source.doctor_party_id,storeLocationId:storePlace?.id??null,lotId:lot.id,itemId:lot.item_id,kind:input.kind,baseQuantity:normalizedQty,quantityState,patientId:verifiedPatientId,visitId:verifiedVisitId,caseId:verifiedCaseId,procedureId:verifiedProcedureId,clinicalAttributionStatus,wasteApprovalId:rawWasteApprovalId,reason:input.reason};
   await client.query("INSERT INTO custody_usage_events(id,usage_key,location_id,store_location_id,lot_id,movement_id,kind,qty,quantity_state,patient_id,visit_id,case_id,procedure_id,waste_approval_id,reason,cost_snapshot,document,created_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8::numeric,$9,$10,$11,$12,$13,$14,$15,$16::jsonb,$17::jsonb,$18)",[input.id,usageKey,source.id,storePlace?.id??null,lot.id,movementId,input.kind,normalizedQty,quantityState,verifiedPatientId,verifiedVisitId,verifiedCaseId,verifiedProcedureId,rawWasteApprovalId,input.reason,JSON.stringify(lot.cost_snapshot),JSON.stringify(doc),actor.userId]);
   await writeInventoryAudit(client,actor,"custody_usage",input.id,input.kind,{locationId:source.id,storeLocationId:storePlace?.id??null,lotId:lot.id,baseQuantity:normalizedQty,quantityState,patientId:verifiedPatientId,visitId:verifiedVisitId,caseId:verifiedCaseId,procedureId:verifiedProcedureId,clinicalAttributionStatus});
@@ -1035,6 +1038,7 @@ function roundedQuote(lot:Lot,quantity:string):{currency:Currency;amountMinor:nu
  }catch{return null;}
 }
 export async function readDoctorCustody(actor:InventoryActor,offset=0){invariant(Number.isSafeInteger(offset)&&offset>=0&&offset<=100000,"invalid_page","Invalid page offset");await ready();return withTransaction(getPool(),async client=>{
+ await (await import("./stock-branches")).requireClinicInventoryScope(client,actor,true);
  await client.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
  const who=await requireInventoryActor(client,actor);
  invariant(await inventoryAllowed(client, actor, "inventory.custody.view", actor.role === "admin" || actor.role === "doctor"),
