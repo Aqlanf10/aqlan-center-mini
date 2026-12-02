@@ -97,6 +97,25 @@ async function readJson(path: string) {
   return response.json();
 }
 
+// Both sides of every cash equality must use the same tie handling.
+async function readStableCashSnapshot() {
+  const rawCash = await readJson("/api/shifts");
+  const payments = [...(rawCash.payments as { id: number; createdAt: string }[])];
+  // The shift reader orders by timestamp. Canonicalize only groups tied on
+  // that timestamp so comparison still checks every row, value and distinct
+  // timestamp order without relying on PostgreSQL's unspecified tie order.
+  for (let start = 0; start < payments.length;) {
+    let end = start + 1;
+    while (end < payments.length && payments[end].createdAt === payments[start].createdAt) end++;
+    if (end - start > 1) {
+      const tied = payments.slice(start, end).sort((a, b) => a.id - b.id);
+      tied.forEach((row, offset) => { payments[start + offset] = row; });
+    }
+    start = end;
+  }
+  return { ...rawCash, payments };
+}
+
 /** Compare full stored rows, not just counts/totals, plus the cash and commission readers.
  * Raw rows stay inside the test process. The evidence contains only synthetic aggregate observations.
  */
@@ -122,21 +141,7 @@ async function financialState(patientId: number) {
     'repaymentRevisions',(SELECT jsonb_agg(to_jsonb(x) ORDER BY x.id) FROM debt_repayment_revisions x JOIN debt_repayment_arrangements a ON a.id=x.arrangement_id WHERE a.patient_id=$1),
     'doctorCommissionHistory',(SELECT jsonb_agg(to_jsonb(x) ORDER BY id) FROM doctor_commission_history x WHERE party_id=$2)
     ) AS snapshot`, [patientId, doctorPartyId]))[0].snapshot;
-  const rawCash = await readJson("/api/shifts");
-  const payments = [...(rawCash.payments as { id: number; createdAt: string }[])];
-  // The shift reader orders by timestamp. Canonicalize only groups tied on
-  // that timestamp so comparison still checks every row, value and distinct
-  // timestamp order without relying on PostgreSQL's unspecified tie order.
-  for (let start = 0; start < payments.length;) {
-    let end = start + 1;
-    while (end < payments.length && payments[end].createdAt === payments[start].createdAt) end++;
-    if (end - start > 1) {
-      const tied = payments.slice(start, end).sort((a, b) => a.id - b.id);
-      tied.forEach((row, offset) => { payments[start + offset] = row; });
-    }
-    start = end;
-  }
-  const cash = { ...rawCash, payments };
+  const cash = await readStableCashSnapshot();
   const commission = await readJson(`/api/finance/commissions?detail=1&from=1970-01-01&to=2099-12-31&doctorId=${doctorPartyId}`);
   const lines = (commission.lines as { patientId: number; accruedMinor: number; earnedMinor: number }[])
     .filter((line) => line.patientId === patientId);
@@ -363,7 +368,7 @@ describe("19 crowns: historical treatment created by direct HTTP API (not a brow
   it("requires one grouped 19-tooth plan item and historical paid fact, then refuses GET and POST without mutations", async () => {
     (evidence.scenarios as Record<string, string>).historicalApi = "started_not_completed";
     const patientId = await newPatient("hist");
-    const cashBeforeCreation = await readJson("/api/shifts");
+    const cashBeforeCreation = await readStableCashSnapshot();
     const body = { patientId, currency: "YER", items: [{ serviceId: services.original, quantity: 1, price: "950000", catalogPriceMinor: 50000,
       toothCode: TEETH[0], episodeTeeth: TEETH, priceReason: "اتفاق تاريخي اصطناعي لحلقة التيجان كاملة" }],
       discount: "0", discountReason: null, previouslyPaidAmount: "180000", historicalAsOf: "2026-09-20", note: null,
