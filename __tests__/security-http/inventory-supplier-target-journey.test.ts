@@ -10,6 +10,8 @@ import {INVENTORY_SUPPLIER_TRANSPORT_SQL} from "../../lib/inventory-domain/suppl
 import {INVENTORY_SUPPLIER_NUMBER_SQL} from "../../lib/inventory-domain/supplier-number-schema-proposal";
 import {valuationSnapshot} from "../../lib/inventory-domain/procurement";
 import {REFERENCE_PROTOCOL, type ReferenceInput, type ReferenceAuthority} from "../../lib/inventory-reference-protocol";
+import {INVENTORY_SUPPLIER_DOCUMENTS_SQL} from "../../lib/inventory-domain/supplier-document-schema-proposal";
+import {supplierDocumentPermissions} from "../../lib/inventory-domain/supplier-document-actions";
 import {SUPPLIER_PROTOCOL} from "../../lib/inventory-supplier-protocol";
 
 let f:Awaited<ReturnType<typeof staffAccessFixture>>, browser:Browser, owner:BrowserContext, doctor:BrowserContext;
@@ -26,7 +28,7 @@ async function get(who:BrowserContext,path:string) {
   const r=await who.request.get(path); const body=await r.text(); expect(r.status(),body).toBe(200); return JSON.parse(body);
 }
 const inventory=(who:BrowserContext,command:string,body:object,key=k())=>post(who,proc,{command,operationKey:key,...body});
-const proposals=[INVENTORY_PROCUREMENT_SQL,INVENTORY_CUSTODY_SQL,INVENTORY_SUPPLIER_FINANCE_SQL,INVENTORY_COMMAND_LIFECYCLE_SQL,INVENTORY_SUPPLIER_TRANSPORT_SQL,INVENTORY_SUPPLIER_NUMBER_SQL];
+const proposals=[INVENTORY_PROCUREMENT_SQL,INVENTORY_CUSTODY_SQL,INVENTORY_SUPPLIER_FINANCE_SQL,INVENTORY_COMMAND_LIFECYCLE_SQL,INVENTORY_SUPPLIER_TRANSPORT_SQL,INVENTORY_SUPPLIER_NUMBER_SQL,INVENTORY_SUPPLIER_DOCUMENTS_SQL];
 beforeAll(async()=>{
   f=await staffAccessFixture({inventoryTarget:true});
   for(const sql of proposals) await f.db.query(sql);
@@ -85,7 +87,7 @@ it("P36 uses real target-bound commands for 150/148 cartridges, two supplier inv
     const ack=await post(owner,suppliers,{command:"supplier.execute",admission});
     expect((await post(owner,suppliers,{command:"supplier.execute",admission})).status).toBe("committed");
     const lot=(await f.db.query("SELECT id FROM stock_lots WHERE receipt_line_id=$1",[receiptLine])).rows[0].id;
-    return {payable:Number(ack.result.payableId),lot,admission,intent};
+    return {payable:Number(ack.result.payableId),lot,admission,intent,invoiceId:invoice.id,lineId:invoiceLine,receiptLineId:receiptLine};
   }
   const first=await receiveAndPost(2,100);
   const cash={category:"supplier",partyId:supplier,payableId:first.payable,amount:"50000",currency:"YER"};
@@ -94,7 +96,7 @@ it("P36 uses real target-bound commands for 150/148 cartridges, two supplier inv
   const expected={paymentExchangeRate:1,payableExchangeRate:500,payableSettledMinor:10000,payableRemainingBeforeMinor:20000};
   await post(owner,"/api/expenses",{...cash,expected},201);
   await post(owner,"/api/expenses",{...cash,expected},409);
-  await receiveAndPost(1,150);
+  const second=await receiveAndPost(1,150);
   const transfer={id:k(),fromLocationId:store,toLocationId:custody,transitLocationId:transit,reason,lines:[{id:k(),lotId:first.lot,quantity:"2"}]};
   await inventory(owner,"custody.dispatch",{transfer});
   await inventory(doctor,"custody.acknowledge",{acknowledgement:{id:k(),transferId:transfer.id,reason,lines:[{lineId:transfer.lines[0].id,acceptedQuantity:"2",returnedQuantity:"0"}]}});
@@ -132,6 +134,42 @@ it("P36 uses real target-bound commands for 150/148 cartridges, two supplier inv
       expect((await restoredPool.query("SELECT COUNT(*)::int AS count,SUM(amount_minor)::int AS cash FROM expenses WHERE party_id=$1",[supplier])).rows[0]).toEqual({count:1,cash:50000});
     });
   }
+  // The complete P36 figures are verified above before independent return/advance documents.
+  const staff=await f.addStaff("admin","supplier-finance","Synthetic supplier document operator");
+  await f.inventoryOperator("bind",staff.id);
+  const finance=await f.signIn(browser,staff.username);
+  const beforeGrant=await get(finance,suppliers+"?orderId="+order.id);
+  expect(beforeGrant.documentActions).toEqual([]);
+  const rights=await get(owner,"/api/staff-access/"+staff.id);
+  const grant=await owner.request.patch("/api/staff-access/"+staff.id,{headers:{Origin:f.origin},data:{expectedRevision:rights.revision,
+    grants:Object.fromEntries(Object.values(supplierDocumentPermissions).map(key=>[key,true])),reason:"Synthetic independently scoped supplier documents"}});
+  expect(grant.status(),await grant.text()).toBe(200);
+  const financeView=await get(finance,suppliers+"?orderId="+order.id);
+  expect(financeView.documentActions.sort()).toEqual(Object.keys(supplierDocumentPermissions).sort());
+  const document=(kind:keyof typeof supplierDocumentPermissions,invoiceId:string,fields:object)=>({id:k(),kind,invoiceId,reason,authority:financeView.authority,...fields});
+  const send=(d:ReturnType<typeof document>,status=201)=>post(finance,suppliers,{command:d.kind,document:d},status);
+  const advance=await post(owner,"/api/expenses",{category:"supplier",partyId:supplier,amount:"400",currency:"SAR",prepayment:true,prepaymentReason:"Synthetic advance before next settlement"},201);
+  const cashCount=async()=>(await f.db.query("SELECT COUNT(*)::int n FROM expenses WHERE party_id=$1",[supplier])).rows[0].n;
+  expect(await cashCount()).toBe(2);
+  const allocate=document("supplier.advance.apply",second.invoiceId,{expenseId:advance.id,amountMinor:5000,expectedRemainingMinor:10000});
+  const applied=await send(allocate);expect(applied.nativeMinor).toBe(5000);expect(await send(allocate)).toEqual(applied);
+  await send({...allocate,id:k(),amountMinor:10000,expectedRemainingMinor:5000},409);
+  expect(await cashCount()).toBe(2);
+  const ret=document("supplier.return.stock",first.invoiceId,{lineId:first.lineId,receiptLineId:first.receiptLineId,quantity:"10"});
+  const moved=await send(ret);expect(moved.nativeMinor).toBe(2000);expect(await stock()).toBe(138);expect(await send(ret)).toEqual(moved);
+  await send({...ret,id:k(),quantity:"99"},409);
+  const credit=document("supplier.return.credit",first.invoiceId,{returnId:ret.id,expectedRemainingMinor:10000});
+  const credited=await send(credit);expect(credited.nativeMinor).toBe(2000);expect(await send(credit)).toEqual(credited);
+  await send({...credit,id:k(),expectedRemainingMinor:8000},409);expect(await cashCount()).toBe(2);
+  const original=(await f.db.query("SELECT id FROM expenses WHERE payable_id=$1 AND reversal_of_id IS NULL",[first.payable])).rows[0].id;
+  const reversal=document("supplier.payment.reverse",first.invoiceId,{expenseId:original});
+  const reversed=await send(reversal);expect(reversed.sourceExpenseId).toBe(original);expect(await send(reversal)).toEqual(reversed);
+  await send({...reversal,id:k()},409);
+  expect(await cashCount()).toBe(3);expect(await stock()).toBe(138);
+  const settled=await get(finance,suppliers+"?orderId="+order.id);
+  expect(settled.invoices.map((r:{effectiveMinor:number,settledMinor:number})=>[r.effectiveMinor,r.settledMinor]).sort()).toEqual([[10000,5000],[18000,0]]);
+  expect((await f.db.query("SELECT count(*)::int n FROM inventory_supplier_documents")).rows[0].n).toBe(4);
+  await finance.close();
   await f.revokeOwner();
   expect((await owner.request.get(suppliers+"?orderId="+order.id)).status()).toBe(503);
 },180000);
