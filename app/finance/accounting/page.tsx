@@ -6,6 +6,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CLINIC_BASE_CURRENCY, formatMoney, parseAmount, type Currency } from "@/lib/money";
 import { friendlyDateLong } from "@/lib/reminders";
 import { addDays, clinicDateString } from "@/lib/schedule";
+import { POSTABLE_ACCOUNTS } from "@/lib/accounting";
+import { staffActionVisible } from "@/lib/staff-access-types";
 import type { Account, AccountBalance, BalanceSheet, IncomeStatement } from "@/lib/accounting";
 import type { AccountLedgerRow, AccountPeriodSummary } from "@/lib/accounting-reports";
 import { PageHeader } from "@/components/PageHeader";
@@ -58,7 +60,10 @@ const CURRENCY_LABEL: Record<Currency, string> = { YER: "ريال يمني", SAR
 const ALL_CURRENCIES: Currency[] = ["YER", "SAR", "USD"];
 
 export default function AccountingPage() {
-  const readOnly = useSession()?.role === "accountant";
+  const session = useSession();
+  const mayRead = !!session && staffActionVisible(session, "reports.financial.view", ["admin", "accountant"].includes(session.role));
+  const mayPost = !!session && staffActionVisible(session, "finance.journal.post", session.role === "admin");
+  const readOnly = !mayPost;
   // (TD-05) الأساس دستوري من الكود.
   const baseSetting = CLINIC_BASE_CURRENCY;
   const today = useMemo(() => clinicDateString(new Date(), CLINIC_ZONE_FALLBACK), []);
@@ -101,7 +106,7 @@ export default function AccountingPage() {
     }
   }, []);
 
-  useEffect(() => { void load(start, end); }, [start, end, load]);
+  useEffect(() => { if (mayRead) void load(start, end); }, [start, end, load, mayRead]);
 
   useEffect(() => {
     if (tab !== "ledger") return;
@@ -141,6 +146,12 @@ export default function AccountingPage() {
     .filter((group) => group.rows.length > 0), [feed]);
   const allBalanced = trialByCurrency.every((group) => group.balanced);
   const statement = feed?.statements.find((item) => item.currency === currency) ?? null;
+
+  if (!mayRead) return <main dir="rtl" className="mx-auto max-w-4xl p-4">
+    <PageHeader title="الدفاتر المحاسبية" />
+    {mayPost ? <ManualEntryForm accounts={POSTABLE_ACCOUNTS} today={today} baseCurrency={baseSetting} onSaved={() => {}} />
+      : <p role="status">لا تملك صلاحية عرض الدفاتر المحاسبية.</p>}
+  </main>;
 
   return (
     <main className="mx-auto max-w-4xl p-4 pb-24">

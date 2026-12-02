@@ -16732,6 +16732,8 @@ export function validateManualEntryLines(lines: ManualEntryLine[]): void {
   }
 }
 
+export class ManualJournalPeriodClosed extends Error {}
+
 export interface ManualJournalInput {
   date: string;
   description: string;
@@ -16770,7 +16772,10 @@ export async function createNonCashManualEntryInTransaction(client: DbClient, in
   return insertManualJournal(client, input, lines);
 }
 
-export async function createManualEntry(input: ManualJournalInput): Promise<number | null> {
+export async function createManualEntry(input: ManualJournalInput, execution?: {
+  authorize: (client: DbClient) => Promise<void>;
+  audit: (client: DbClient, id: number) => Promise<void>;
+}): Promise<number | null> {
   // Validate, classify and insert the same values even if a direct caller
   // later changes its draft while this asynchronous writer is waiting.
   const lines = input.lines.map((line) => ({ ...line }));
@@ -16794,7 +16799,16 @@ export async function createManualEntry(input: ManualJournalInput): Promise<numb
       );
       if (open.length) throw new ManualCashEntryConflictError();
     }
+    if (execution) {
+      await execution.authorize(client);
+      await client.query("SELECT pg_advisory_xact_lock_shared(hashtext('clinic-setting:finance.locked_before'))");
+      const { rows: [locked] } = await client.query<{ value: string }>("SELECT value FROM settings WHERE key='finance.locked_before' FOR SHARE");
+      if (locked?.value.trim() && input.date < locked.value.trim()) {
+        throw new ManualJournalPeriodClosed();
+      }
+    }
     const id = await insertManualJournal(client, input, lines);
+    if (execution) await execution.audit(client, id);
     await client.query("COMMIT");
     return id;
   } catch (error) {

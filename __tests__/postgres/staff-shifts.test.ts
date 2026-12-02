@@ -7,6 +7,13 @@ import { staffAccessTarget, updateStaffAccess } from "../../lib/staff-access-sto
 import { commandStaffShiftClose, commandStaffShiftOpen, readStaffShifts } from "../../lib/staff-shifts";
 
 vi.mock("server-only", () => ({}));
+const submitted = vi.hoisted(() => ({ session: null as SessionPayload | null }));
+vi.mock("../../lib/session", async original => ({ ...await original<typeof import("../../lib/session")>(),
+  requireSession: () => Promise.resolve(submitted.session),
+}));
+import { POST as postJournal, GET as readJournal } from "../../app/api/accounting/route";
+import { revalidateSessionInTransaction } from "../../lib/session";
+import { withTransaction } from "../../lib/transactions";
 let fixture: Awaited<ReturnType<typeof openBackupTimestampFixture>>;
 let owner: SessionPayload, actor: SessionPayload, coworker: SessionPayload;
 async function change(grants: Record<string, boolean>) {
@@ -60,3 +67,25 @@ it("separates totals, independent details, blind closing and same-session revoca
   const audit=await fixture.source.query("SELECT action,actor FROM audit_log WHERE entity='shift' AND entity_id=$1 ORDER BY id",[String(open.id)]);
   expect(audit.rows).toEqual([{action:"shift.open",actor:actor.username},{action:"shift.close",actor:owner.username}]);
 }, 90_000);
+
+it("posts an independent journal grant atomically while account reports stay private", async () => {
+  const request = () => new Request("http://localhost/api/accounting", { method: "POST", headers: { "Content-Type":"application/json" },
+    body: JSON.stringify({date:"2027-01-08", description:"SYN-noncash-adjustment", lines:[
+      { accountCode:"1111", currency:"YER", amount:"31", side:"debit" },
+      { accountCode:"3101", currency:"YER", amount:"31", side:"credit" },
+    ]}) });
+  const current = async () => { submitted.session = await withTransaction(db.getPool(), c => revalidateSessionInTransaction(actor, c)); };
+  await change({"finance.journal.post":true});
+  await current();
+  const result=await postJournal(request());
+  expect(result.status).toBe(201);
+  const {id}=await result.json();
+  const ledger=await fixture.source.query("SELECT journal_manual.description, count(*)::int AS lines FROM journal_manual JOIN journal_manual_lines ON entry_id=journal_manual.id WHERE journal_manual.id=$1 GROUP BY description",[id]);
+  expect(ledger.rows).toEqual([{description:"SYN-noncash-adjustment",lines:2}]);
+  expect((await readJournal(new Request("http://localhost/api/accounting"))).status).toBe(403);
+  await change({"finance.journal.post":false});
+  // The submitted request keeps the earlier allowed decision. The command re-proves it under its account lock.
+  expect((await postJournal(request())).status).toBe(403);
+  expect((await fixture.source.query("SELECT count(*)::int AS n FROM journal_manual WHERE description='SYN-noncash-adjustment'")).rows[0].n).toBe(1);
+  expect((await fixture.source.query("SELECT actor FROM audit_log WHERE action='journal.manual' AND entity_id=$1",[String(id)])).rows).toEqual([{actor:actor.username}]);
+});

@@ -7,6 +7,10 @@ const moduleName = "المالية والصندوق";
 const expenseReport = { module: "التقارير المالية", page: "/reports?report=expense-payees",
   allowDelegation: false, legacy: (role: string) => role === "admin" };
 export const financeStaffActions: readonly StaffAccessAction[] = [
+  { key: "reports.financial.view", module: "الدفاتر المحاسبية", label: "عرض الدفاتر والقوائم المالية للمركز", page: "/finance/accounting", allowDelegation: false,
+    scope: "كل القيود ومصادرها وأسماء أطرافها وميزان المراجعة حسب العملة", legacy: r => r === "admin" || r === "accountant" },
+  { key: "finance.journal.post", module: "الدفاتر المحاسبية", label: "تسجيل قيد يدوي", page: "/finance/accounting", allowDelegation: false,
+    scope: "قيد متوازن لكل عملة في فترة مفتوحة؛ تبقى حركة النقد مقيدة بالوردية", legacy: r => r === "admin" },
   { ...expenseReport, key: "finance.expense-payees.view", label: "عرض تقرير المصروفات حسب المستفيد والبند",
     scope: "مصروفات المركز للفترة والمستفيد والبند المحددين، بحد أقصى 731 يومًا" },
   { ...expenseReport, key: "finance.expense-payees.print", label: "طباعة تقرير المصروفات",

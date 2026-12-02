@@ -3,7 +3,7 @@ import { NextResponse } from "next/server";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
 import {
-  CLINIC_TIME_ZONE, ManualEntryInvalidError, createManualEntry, isPeriodLocked, journalEntries, recordAudit,
+  CLINIC_TIME_ZONE, ManualEntryInvalidError, createManualEntry, isPeriodLocked, journalEntries, insertAuditRow, ManualJournalPeriodClosed,
   type ManualEntryLine,
 } from "@/lib/db";
 import {
@@ -14,7 +14,9 @@ import { accountLedger, accountingPeriod, LEDGER_HISTORY_START } from "@/lib/acc
 import { FinancialCurrencyIntegrityError, isCurrency, parseAmount, CLINIC_BASE_CURRENCY, type Currency } from "@/lib/money";
 import { clinicDateString } from "@/lib/schedule";
 import { canViewFinancialReports, isAdmin } from "@/lib/roles";
-import { requireSession } from "@/lib/session";
+import { staffActionVisible } from "@/lib/staff-access-types";
+import { StaffAccessError, refuseStaffAccess } from "@/lib/staff-access-error";
+import { requireSession, revalidateSessionInTransaction } from "@/lib/session";
 import { ManualCashEntryConflictError } from "@/lib/manual-cash-entry";
 
 export const dynamic = "force-dynamic";
@@ -24,12 +26,12 @@ const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 const denied = () =>
   NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
 const forbidden = () =>
-  NextResponse.json({ message: "الدفاتر المحاسبية للمدير وحده." }, { status: 403 });
+  NextResponse.json({ message: "لا تملك الصلاحية المطلوبة للدفاتر المحاسبية." }, { status: 403 });
 
 export async function GET(request: Request) {
   const session = await requireSession();
   if (!session) return denied();
-  if (!canViewFinancialReports(session.role)) return forbidden();
+  if (!staffActionVisible(session, "reports.financial.view", canViewFinancialReports(session.role))) return forbidden();
 
   const params = new URL(request.url).searchParams;
   const today = clinicDateString(new Date(), CLINIC_TIME_ZONE);
@@ -88,7 +90,7 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   const session = await requireSession();
   if (!session) return denied();
-  if (!isAdmin(session.role)) return forbidden();
+  if (!staffActionVisible(session, "finance.journal.post", isAdmin(session.role))) return forbidden();
 
   let body: unknown;
   try { body = await readJsonBody(request, JSON_BODY_LIMIT_BYTES); } catch (error) { const bounded = bodyErrorResponse(error); if (bounded) return bounded;
@@ -140,19 +142,25 @@ export async function POST(request: Request) {
 
   try {
     // الفحص الحاسم (التوازن داخل كل عملة) داخل createManualEntry نفسها — لا يتجاوزه مسارٌ آخر.
-    const id = await createManualEntry({ date, description, lines, createdBy: session.username });
-    await recordAudit({
-      action: "journal.manual", entity: "journal", entityId: id,
-      entityLabel: description,
-      details: {
-        التاريخ: date,
-        البيان: description,
-        الأسطر: lines.map((line) => `${line.side === "debit" ? "مدين" : "دائن"} ${line.accountCode} ${line.amountMinor} ${line.currency}`).join(" | "),
+    const id = await createManualEntry({ date, description, lines, createdBy: session.username }, {
+      async authorize(client) {
+        const fresh = await revalidateSessionInTransaction(session, client);
+        if (!fresh) refuseStaffAccess("session-expired");
+        if (!staffActionVisible(fresh, "finance.journal.post", isAdmin(fresh.role))) refuseStaffAccess("forbidden");
       },
-      actor: session.username, actorRole: session.role,
+      async audit(client, entryId) {
+        await insertAuditRow(client, {
+          action: "journal.manual", entity: "journal", entityId: entryId, entityLabel: description,
+          details: { التاريخ: date, البيان: description, الأسطر: lines.map(line =>
+            `${line.side === "debit" ? "مدين" : "دائن"} ${line.accountCode} ${line.amountMinor} ${line.currency}`).join(" | ") },
+          actor: session.username, actorRole: session.role,
+        });
+      },
     });
     return NextResponse.json({ id }, { status: 201 });
   } catch (error) {
+    if (error instanceof StaffAccessError) return NextResponse.json({message:error.message}, {status:error.status});
+    if (error instanceof ManualJournalPeriodClosed) return NextResponse.json({message:"تاريخ القيد داخل فترة مالية مقفلة."}, {status:409});
     if (error instanceof ManualCashEntryConflictError) {
       return NextResponse.json({ message: error.message, code: error.code }, { status: 409 });
     }

@@ -12,6 +12,8 @@ const receipt = ["finance.receipts.print-own", "finance.receipts.print-others"];
 const reads: Record<string, readonly string[]> = {
   "/inventory/suppliers": ["finance.suppliers.view"],
   "/api/inventory/supplier-commands": ["finance.suppliers.view"],
+  "/finance/accounting": ["finance.journal.post", "reports.financial.view"],
+  "/api/accounting": ["reports.financial.view"],
   "/staff/shifts": [shiftAction.operate, shiftAction.view],
   "/api/shifts": [shiftAction.operate, shiftAction.view],
   "/print/shift/[id]": [shiftAction.print],
@@ -53,6 +55,7 @@ const reads: Record<string, readonly string[]> = {
 const posts: Record<string, readonly string[]> = {
   "/api/inventory/supplier-commands": ["inventory.supplier-invoices.record", "inventory.supplier-invoices.cancel"],
   "/api/shifts": [shiftAction.operate],
+  "/api/accounting": ["finance.journal.post"],
   "/api/lab/pricing": ["finance.lab-prices.edit"],
   "/api/referrals/[id]/transition": ["appointments.referrals.schedule"],
   "/api/invoices": ["finance.invoices.create"],

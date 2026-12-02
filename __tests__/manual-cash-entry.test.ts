@@ -8,7 +8,7 @@ vi.mock("@/lib/session", () => ({ requireSession: mocks.requireSession }));
 vi.mock("@/lib/db", () => ({
   CLINIC_TIME_ZONE: "Asia/Aden", ManualEntryInvalidError: class extends Error {},
   createManualEntry: mocks.createManualEntry, isPeriodLocked: mocks.isPeriodLocked,
-  recordAudit: mocks.recordAudit, journalEntries: vi.fn(),
+  insertAuditRow: mocks.recordAudit, ManualJournalPeriodClosed: class extends Error {}, journalEntries: vi.fn(),
 }));
 import { POST } from "../app/api/accounting/route";
 
@@ -27,7 +27,7 @@ beforeEach(() => {
   vi.resetAllMocks();
   mocks.requireSession.mockResolvedValue({ username: "synthetic-admin", role: "admin" });
   mocks.isPeriodLocked.mockResolvedValue(false);
-  mocks.createManualEntry.mockResolvedValue(7);
+  mocks.createManualEntry.mockImplementation(async (_input, execution) => { await execution.audit({}, 7); return 7; });
 });
 
 describe("manual cash classification is a prospective account boundary", () => {

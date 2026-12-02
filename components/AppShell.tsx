@@ -61,6 +61,7 @@ const NAV: NavItem[] = [
   { href: "/staff-clinic", label: "عمليات ملف المريض", icon: "user", grantPage: true },
   { href: "/staff/history", label: "السجل السابق للمريض", icon: "user", grantPage: true },
   { href: "/hr/reports", label: "تقارير الطاقم", icon: "chart", grantPage: true },
+  { href: "/finance/accounting", label: "الدفاتر المحاسبية", icon: "chart", grantPage: true },
   { href: "/staff/shifts", label: "ورديات الصندوق", icon: "wallet", grantPage: true },
   { href: "/staff/finance", label: "عمليات مالية مخوّلة", icon: "wallet", grantPage: true },
   { href: "/reports?report=expense-payees", label: "تقرير المصروفات", icon: "chart", grantPage: true },
