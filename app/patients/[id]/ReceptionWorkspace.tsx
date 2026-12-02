@@ -5,6 +5,7 @@ import type { readReceptionPatientAccount } from "@/lib/reception-patient-accoun
 import { PlannedVisitBooking } from "@/components/patient/PlannedVisitBooking";
 import type { WorkflowSummary } from "@/components/patient/SummaryTab";
 import { PatientLedger } from "@/components/PatientLedger";
+import { InvoiceCancellation } from "@/components/InvoiceCancellation";
 import { ApprovedAgreementPanel } from "@/components/ApprovedAgreementPanel";
 import { CollectPaymentModal } from "@/components/CollectPaymentModal";
 import { QuickAppointmentModal } from "@/components/QuickAppointmentModal";
@@ -106,7 +107,17 @@ function PatientMoney({ patient, checkout, ledgerVersion, accountTab }: { accoun
     {money.history.length > 0 && <section><h3 className="font-bold">الاتفاقات السابقة عند الترحيل</h3>{money.history.map(a =>
       <p key={a.kind+a.id}>{a.historicalAsOf} · المتفق عليه {formatMoney(a.agreedMinor,a.currency)} · المدفوع سابقًا {formatMoney(a.previouslyPaidMinor,a.currency)} · المتبقي وقت الترحيل {formatMoney(a.remainingMinor,a.currency)}</p>)}</section>}
     <details><summary className="cursor-pointer font-bold">الفواتير ({money.invoices.length})</summary>
-      {money.invoices.map(i=><p key={i.id}><bdi>{i.number}</bdi> · {i.createdAt.slice(0,10)} · {formatMoney(i.netMinor,i.currency)} · {i.status==="cancelled"?"ملغاة":i.status==="paid"?"مسددة":"مفتوحة"}</p>)}</details>
+      <div className="mt-2 space-y-2">
+        {money.invoices.map(i => (
+          <div key={i.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-100 p-2">
+            <p><bdi>{i.number}</bdi> · {i.createdAt.slice(0,10)} · {formatMoney(i.netMinor,i.currency)} · {i.status==="cancelled"?"ملغاة":i.status==="paid"?"مسددة":"مفتوحة"}</p>
+            {!accountTab && money.canCancelMistakenInvoices && i.status !== "cancelled" ? (
+              <InvoiceCancellation invoiceId={i.id} invoiceNumber={i.number} onDone={() => refresh()} onPermissionDenied={() => refresh()} />
+            ) : null}
+          </div>
+        ))}
+      </div>
+    </details>
     <details><summary className="cursor-pointer font-bold">الدفعات والسندات ({money.receipts.length})</summary>
       {money.receipts.map(r=><p key={r.id}>{r.kind==="refund"?"رد مبلغ":"قبض"} · <bdi>{r.number}</bdi> · {r.createdAt.slice(0,10)} · {formatMoney(r.amountMinor,r.currency)}
         {r.canPrint && <> · <a className="underline" href={`/print/receipt/${r.id}?patientId=${patient.id}`} target="_blank" rel="noopener">طباعة السند</a></>}</p>)}</details>

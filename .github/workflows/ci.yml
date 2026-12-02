@@ -370,6 +370,9 @@ jobs:
           INVENTORY_SCHEMA_TEST: "1"
         run: npm run test:security-http
 
+      - name: Verify owner clinician link and mistaken-invoice permission in the built browser
+        run: node scripts/rehearse-batch2-permissions-cancel-e2e.mjs
+
       # Four pristine unauthenticated login views only, before any credentials.
       # Never upload cookies, browser storage, traces, videos, or broad directories.
       - name: Upload official-identity login screenshots
