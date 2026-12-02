@@ -494,7 +494,10 @@ export class OpenAiResponsesAdapter implements AIProviderAdapter {
       // Accept bounded identifier syntax only, and never echo the saved credential.
       if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$/.test(payload.model)
         || sanitizeProviderDetail(payload.model) !== payload.model
-        || (apiKey.length > 0 && payload.model.includes(apiKey))) {
+        || (apiKey.length > 0 && payload.model.includes(apiKey))
+        // Provider metadata may echo an opaque credential from an allowed custom header.
+        || Object.values(guard.headers).some((value) => value.trim().length > 0
+          && payload.model!.includes(value.trim()))) {
         return fail("أعاد OpenAI معرّف نموذج غير صالح.");
       }
       return { ok: true, content, model: payload.model, latencyMs: Date.now() - started };
