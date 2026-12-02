@@ -2,19 +2,18 @@ import { NextResponse } from "next/server";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
 import {
-  addWaitingEntry, listWaitingContactEventsFor, listWaitingEntries,
+  addWaitingEntry,
 } from "@/lib/db";
 import { clinicOperationsRole } from "@/lib/staff-access-ops";
 import { staffActionAllowed } from "@/lib/staff-action-access";
 import { inStaffPatientScope } from "@/lib/staff-clinic-authority";
-import { waitingForbidden, writePatientWaitingAction } from "@/lib/staff-waiting-action";
-import {
-  clinicToday, findWaitingCandidatesForSlot, markStale, scopeWaitingEntries,
-  waitingHoldDays,
-} from "@/lib/waiting-list-match";
+import { waitingForbidden, waitingAssignment, writePatientWaitingAction } from "@/lib/staff-waiting-action";
+import { rosterVisible, waitingRosterKeys } from "@/lib/staff-waiting-roster-policy";
+import { readWaitingRoster } from "@/lib/staff-waiting-roster";
+import { StaffAccessError } from "@/lib/staff-access-error";
 import {
   PERIODS, SHIFTS, URGENCIES, normalizeWeekdays,
-  type ContactEvent, type PreferredPeriod, type PreferredShift, type WaitingUrgency,
+  type PreferredPeriod, type PreferredShift, type WaitingUrgency,
 } from "@/lib/waiting-list";
 import { requireSession } from "@/lib/session";
 
@@ -39,55 +38,20 @@ export async function GET(request: Request) {
   if (!session) {
     return NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
   }
+  if (!rosterVisible(session,waitingRosterKeys.view)) return waitingForbidden();
   const params = new URL(request.url).searchParams;
   try {
-    const raw = await listWaitingEntries({
-      includeResolved: params.get("includeResolved") === "1",
+    const date = params.get("date") ?? "", time = params.get("time") ?? "";
+    const positive = (name:string) => {
+      const value=Number(params.get(name)); return Number.isSafeInteger(value) && value>0 ? value : null;
+    };
+    const slot = DATE_PATTERN.test(date) && TIME_PATTERN.test(time) ? {
+      date,time,durationMinutes:positive("durationMinutes"),serviceId:positive("serviceId"),
+      doctorId:positive("doctorId"),appointmentId:positive("appointmentId"),
+    } : undefined;
+    const {entries,history,match} = await readWaitingRoster(session, {
+      includeResolved:params.get("includeResolved")==="1",withHistory:params.get("withHistory")==="1",slot,
     });
-
-    /* عزلُ الطبيب — الحارس نفسه الذي يحمي `/api/patients` و`/api/appointments`،
-       ومن الوحدة المشتركة فلا يتفرّق تطبيقُه بين مسارٍ وآخر. */
-    const scoped = await scopeWaitingEntries(session, raw);
-
-    /* مدّة البقاء: إعدادٌ يُقرأ ويُطبَّق. وإعدادٌ يبدو فاعلًا وهو معطَّل أسوأ من
-       إعدادٍ غير موجود — وهو الدرس نفسه من حدّ المرضى الجدد في المرحلة ٤ب.
-       والانتهاء علامةٌ للمراجعة لا حذف: الصفّ يبقى ويُعلَّم.
-       و«اليوم» بتوقيت المركز: `toISOString` تُقدّم اليوم ثلاث ساعاتٍ مساءً في
-       تعز، فتُعلَّم صفوفٌ لم تنتهِ بعد. */
-    const entries = markStale(scoped, clinicToday(), await waitingHoldDays());
-
-    /* سجلّ الاتصال يُرسَل مع القائمة: الشاشة تحتاجه لتقول «كُلّم ٣ مرات، آخرها
-       لم يردّ» بدل «نودي» الغامضة. */
-    let history: Record<number, ContactEvent[]> = {};
-    if (params.get("withHistory") === "1" && entries.length > 0) {
-      const map = await listWaitingContactEventsFor(entries.map((entry) => entry.id))
-        .catch(() => new Map<number, ContactEvent[]>());
-      history = Object.fromEntries(map);
-    }
-
-    const date = params.get("date") ?? "";
-    const time = params.get("time") ?? "";
-    if (!DATE_PATTERN.test(date) || !TIME_PATTERN.test(time)) {
-      return NextResponse.json({ entries, history });
-    }
-
-    const requestedDuration = Number(params.get("durationMinutes"));
-    const requestedService = Number(params.get("serviceId"));
-    const requestedDoctor = Number(params.get("doctorId"));
-    const requestedAppointment = Number(params.get("appointmentId"));
-
-    const match = await findWaitingCandidatesForSlot({
-      date, time,
-      durationMinutes: Number.isFinite(requestedDuration) && requestedDuration > 0
-        ? requestedDuration : null,
-      serviceId: Number.isInteger(requestedService) && requestedService > 0
-        ? requestedService : null,
-      doctorId: Number.isInteger(requestedDoctor) && requestedDoctor > 0
-        ? requestedDoctor : null,
-      appointmentId: Number.isInteger(requestedAppointment) && requestedAppointment > 0
-        ? requestedAppointment : null,
-    }, { session });
-
     if (!match) return NextResponse.json({ entries, history });
     return NextResponse.json({
       entries,
@@ -98,7 +62,8 @@ export async function GET(request: Request) {
         ...candidate.entry, matchFacts: candidate.facts, matchReason: candidate.reason,
       })),
     });
-  } catch {
+  } catch (error) {
+    if (error instanceof StaffAccessError) return NextResponse.json({message:error.message}, {status:error.status});
     return NextResponse.json({ message: "تعذّر تحميل قائمة الانتظار." }, { status: 500 });
   }
 }
@@ -166,11 +131,13 @@ export async function POST(request: Request) {
   }
 
   try {
-    return await writePatientWaitingAction(session, "waiting.entries.create", patientId, null, async client => {
+    return await writePatientWaitingAction(session, "waiting.entries.create", patientId, null, async (client,current) => {
+      const assigned=await waitingAssignment(client,current,integer("doctorId"),integer("serviceId"));
+      if (assigned.response) return assigned.response;
       const result = await addWaitingEntry({
         patientId,
         serviceId: integer("serviceId"),
-        doctorId: integer("doctorId"),
+        doctorId: assigned.doctorId,
         earliestDate: text("earliestDate"),
         latestDate: text("latestDate"),
         preferredPeriod: period as PreferredPeriod,
@@ -187,7 +154,8 @@ export async function POST(request: Request) {
       const { id, status } = result.entry;
       return NextResponse.json(clinicOperationsRole(session.role) ? result.entry : { id, status }, { status: 201 });
     });
-  } catch {
+  } catch (error) {
+    if (error instanceof StaffAccessError) return NextResponse.json({message:error.message}, {status:error.status});
     return NextResponse.json({ message: "تعذّر حفظ الانتظار. أعد المحاولة." }, { status: 500 });
   }
 }

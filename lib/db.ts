@@ -27694,15 +27694,20 @@ function toWaitingEntry(row: WaitingRow): WaitingEntry {
  * منذ شهر يجعلها لا تُقرأ. والمُغلقة تُطلب صراحةً للمراجعة.
  */
 export async function listWaitingEntries(
-  options: { includeResolved?: boolean; patientId?: number } = {},
+  options: { includeResolved?: boolean; patientId?: number; clinicianId?:number | null; entryId?:number } = {}, client?:DbClient,
 ): Promise<WaitingEntry[]> {
-  await ensureSchema();
+  if (!client) await ensureSchema();
   const clauses: string[] = [];
   const params: unknown[] = [];
   if (!options.includeResolved) clauses.push(`w.status = ANY($${params.push(OPEN_STATUSES)}::text[])`);
   if (options.patientId) clauses.push(`w.patient_id = $${params.push(options.patientId)}`);
+  if (options.entryId) clauses.push(`w.id = $${params.push(options.entryId)}`);
+  if (options.clinicianId) {
+    const doctor = "$"+params.push(options.clinicianId);
+    clauses.push(`(w.doctor_id = ${doctor} OR EXISTS (SELECT 1 FROM patients WHERE patients.id = w.patient_id AND ${DOCTOR_PATIENT_CONDITION.replaceAll(":doc",doctor)}))`);
+  }
   const where = clauses.length ? ` WHERE ${clauses.join(" AND ")}` : "";
-  const { rows } = await getPool().query<WaitingRow>(
+  const { rows } = await (client ?? getPool()).query<WaitingRow>(
     `${WAITING_SELECT}${where}
       ORDER BY CASE w.urgency WHEN 'urgent' THEN 0 WHEN 'soon' THEN 1 ELSE 2 END,
                w.created_at, w.id`,
@@ -27802,10 +27807,10 @@ export async function addWaitingEntry(
  * تظنّا كلتاهما أنها نادت، فيُتّصل بالمريض مرتين أو لا يُتّصل به أصلًا.
  */
 export async function markWaitingOffered(
-  id: number, actor: { actor: string; actorRole?: string | null },
+  id: number, actor: { actor: string; actorRole?: string | null }, client?: DbClient,
 ): Promise<{ ok: boolean; reason?: "not_found" | "not_open" }> {
-  await ensureSchema();
-  const { rows } = await getPool().query<{ id: number }>(
+  if (!client) await ensureSchema();
+  const { rows } = await (client ?? getPool()).query<{ id: number }>(
     `UPDATE waiting_list
         SET status = 'offered', offered_at = NOW(), offered_by = $2, updated_at = NOW()
       WHERE id = $1 AND status = 'waiting'
@@ -27813,13 +27818,13 @@ export async function markWaitingOffered(
     [id, actor.actor],
   );
   if (rows.length === 0) {
-    const current = await getWaitingEntry(id);
+    const current = await getWaitingEntry(id,client);
     return { ok: false, reason: current ? "not_open" : "not_found" };
   }
-  await recordAudit({
+  await writeWaitingAudit(client,{
     action: "waiting_list.offer", entity: "waiting_list", entityId: String(id),
     actor: actor.actor, actorRole: actor.actorRole ?? null, details: {},
-  }).catch(() => {});
+  });
   return { ok: true };
 }
 
@@ -27902,12 +27907,12 @@ export async function listWaitingContactEvents(
 
 /** سجلُّ الاتصال لعدّة صفوف دفعةً — لترشيحٍ يعرف من اتُّصل به دون استعلامٍ لكلٍّ. */
 export async function listWaitingContactEventsFor(
-  waitingListIds: readonly number[],
+  waitingListIds: readonly number[], client?: DbClient,
 ): Promise<Map<number, ContactEvent[]>> {
   const byEntry = new Map<number, ContactEvent[]>();
   if (waitingListIds.length === 0) return byEntry;
-  await ensureSchema();
-  const { rows } = await getPool().query<ContactEventRow>(
+  if (!client) await ensureSchema();
+  const { rows } = await (client ?? getPool()).query<ContactEventRow>(
     `SELECT id::text, waiting_list_id, contacted_at, contacted_by, contacted_by_role,
             channel, outcome, note, slot_date::text, slot_time::text, appointment_id
        FROM waiting_list_contact_events
@@ -27937,13 +27942,13 @@ export async function recordWaitingContact(
     outcome: ContactOutcome; channel: ContactChannel; note?: string | null;
     slotDate?: string | null; slotTime?: string | null; appointmentId?: number | null;
   },
-  actor: { actor: string; actorRole?: string | null },
+  actor: { actor: string; actorRole?: string | null }, client?: DbClient,
 ): Promise<{ ok: true; event: ContactEvent } | { ok: false; message: string }> {
-  await ensureSchema();
-  const entry = await getWaitingEntry(waitingListId);
+  if (!client) await ensureSchema();
+  const entry = await getWaitingEntry(waitingListId,client);
   if (!entry) return { ok: false, message: "الانتظار غير موجود." };
 
-  const { rows } = await getPool().query<ContactEventRow>(
+  const { rows } = await (client ?? getPool()).query<ContactEventRow>(
     `INSERT INTO waiting_list_contact_events
        (waiting_list_id, contacted_by, contacted_by_role, channel, outcome, note,
         slot_date, slot_time, appointment_id)
@@ -27958,7 +27963,7 @@ export async function recordWaitingContact(
   /* الحالة تتبع المحاولة ولا تُغلق القائمة من تلقاء نفسها: رفضُ موعدٍ ليس
      انسحابًا من الانتظار. و«نودي» تُرفع لتعرف الشاشة أنه كُلِّم. */
   if (OPEN_STATUSES.includes(entry.status)) {
-    await getPool().query(
+    await (client ?? getPool()).query(
       `UPDATE waiting_list SET status = 'offered', offered_at = COALESCE(offered_at, NOW()),
               offered_by = COALESCE(offered_by, $2), updated_at = NOW()
         WHERE id = $1 AND status = 'waiting'`,
@@ -27966,12 +27971,12 @@ export async function recordWaitingContact(
     );
   }
 
-  await recordAudit({
+  await writeWaitingAudit(client,{
     action: "waiting_list.contact", entity: "waiting_list", entityId: String(waitingListId),
     entityLabel: entry.patientName ?? `#${waitingListId}`,
     actor: actor.actor, actorRole: actor.actorRole ?? null,
     details: { النتيجة: input.outcome, القناة: input.channel },
-  }).catch(() => {});
+  });
 
   return { ok: true, event: toContactEvent(rows[0]) };
 }

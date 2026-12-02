@@ -28,7 +28,10 @@ export interface CapacityContext {
 
 /** يقرأ سياسة السعة من الإعدادات — مصدرٌ واحد لساعات المركز وطاقته. */
 export async function loadCapacityContext(): Promise<CapacityContext> {
-  const settings = await getSettings();
+  return capacityFromSettings(await getSettings());
+}
+
+export function capacityFromSettings(settings:Awaited<ReturnType<typeof getSettings>>):CapacityContext {
   const shifts: Shift[] = [
     { start: settings["clinic.day_start"], end: settings["clinic.day_end"] },
   ];

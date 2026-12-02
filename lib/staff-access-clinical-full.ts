@@ -1,3 +1,4 @@
+import { waitingRosterActions, waitingRosterKeys } from "./staff-waiting-roster-policy";
 import { maintenanceKeys, patientMaintenanceActions } from "./staff-patient-maintenance-policy";
 import { visitActions, visitKeys } from "./staff-visit-policy";
 import { familyActions, familyKeys } from "./staff-family-policy";
@@ -41,11 +42,14 @@ const schedulingActions: readonly StaffAccessAction[] = [
     scope: "تشغيل أو إيقاف إشعار التأخير فقط مع توثيق التغيير." },
 ].map(action => ({ ...action, module: "المواعيد والجدولة", allowDelegation: false, eligibleRoles: clinicRoles }));
 
-export const clinicalFullActions: readonly StaffAccessAction[] = [...schedulingActions, ...familyActions, ...visitActions, ...patientMaintenanceActions];
+export const clinicalFullActions: readonly StaffAccessAction[] = [...schedulingActions, ...familyActions, ...visitActions, ...patientMaintenanceActions, ...waitingRosterActions];
 
 const routes: Record<string, Record<string, readonly string[]>> = {
   "/api/patients/[id]": { DELETE: [maintenanceKeys.remove] },
   "/api/patients/[id]/merge": { POST: [maintenanceKeys.merge] },
+  "/waiting-list": { GET:[waitingRosterKeys.view] },
+  "/api/waiting-list": { GET:[waitingRosterKeys.view] },
+  "/api/waiting-list/[id]": { GET:[waitingRosterKeys.view], PATCH:["waiting.entries.edit-preferences","waiting.entries.close",waitingRosterKeys.contact,"appointments.create"] },
   "/api/visits": { GET: [visitKeys.view], POST: [visitKeys.create] },
   "/api/visits/[id]": { PATCH: [visitKeys.move], DELETE: [visitKeys.remove] },
   "/api/families": { GET: [familyKeys.manage], POST: [familyKeys.manage] },

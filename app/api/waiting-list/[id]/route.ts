@@ -1,16 +1,18 @@
 import { intakeGuard, intakeVisible } from "@/lib/staff-intake-authority";
+import { readWaitingRoster } from "@/lib/staff-waiting-roster";
+import { rosterVisible, waitingRosterKeys } from "@/lib/staff-waiting-roster-policy";
 import { StaffAccessError } from "@/lib/staff-access-error";
 import { NextResponse } from "next/server";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
 import {
-  findUserByUsername, getWaitingEntry, listWaitingContactEvents, markWaitingOffered,
+  findUserByUsername, getWaitingEntry, markWaitingOffered,
   recordWaitingContact, resolveWaitingEntry, updateWaitingPreferences,
 } from "@/lib/db";
 import { clinicOperationsRole } from "@/lib/staff-access-ops";
 import { inStaffPatientScope } from "@/lib/staff-clinic-authority";
 import { staffActionAllowed } from "@/lib/staff-action-access";
-import { writePatientWaitingAction, waitingForbidden } from "@/lib/staff-waiting-action";
+import { writePatientWaitingAction, waitingAssignment, waitingForbidden } from "@/lib/staff-waiting-action";
 import { canAccessPatient } from "@/lib/patient-access";
 import { convertWaitingToAppointment } from "@/lib/waiting-list-booking";
 import {
@@ -32,14 +34,18 @@ const TIME_PATTERN = /^\d{1,2}:\d{2}$/;
  * الاتصال به ولا ملاحظاتها.
  */
 export async function GET(_request: Request, context: { params: Promise<{ id: string }> }) {
-  const guard = await authorize(context);
-  if ("response" in guard) return guard.response;
-
+  const session = await requireSession();
+  if (!session) return NextResponse.json({message:"انتهت الجلسة."}, {status:401});
+  if (!rosterVisible(session,waitingRosterKeys.view)) return waitingForbidden();
+  const id=Number((await context.params).id);
+  if (!Number.isSafeInteger(id) || id<1) return NextResponse.json({message:"رقم الانتظار غير صالح."}, {status:400});
   try {
-    const events = await listWaitingContactEvents(guard.id);
-    return NextResponse.json({ entry: guard.entry, events });
-  } catch {
-    return NextResponse.json({ message: "تعذّر تحميل سجلّ الاتصال." }, { status: 500 });
+    const {entries,history} = await readWaitingRoster(session,{entryId:id,withHistory:true});
+    const {isStale: _listOnly, ...entry} = entries[0];
+    return NextResponse.json({entry,events:history[id] ?? []}, {headers:{"Cache-Control":"private, no-store"}});
+  } catch (error) {
+    if (error instanceof StaffAccessError) return NextResponse.json({message:error.message}, {status:error.status});
+    return NextResponse.json({message:"تعذّر تحميل سجلّ الاتصال."}, {status:500});
   }
 }
 
@@ -77,7 +83,9 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
 
   try {
     if (action === "offer") {
-      const result = await markWaitingOffered(id, actor);
+      if (!rosterVisible(session,waitingRosterKeys.contact)) return waitingForbidden();
+      return await writePatientWaitingAction(session,waitingRosterKeys.contact,guard.entry.patientId,id,async client => {
+      const result = await markWaitingOffered(id, actor, client);
       if (result.ok) return NextResponse.json({ ok: true });
       return NextResponse.json(
         {
@@ -86,12 +94,14 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
         },
         { status: result.reason === "not_open" ? 409 : 404 },
       );
+      });
     }
 
     /* تسجيلُ المكالمة — واقعةٌ تُضاف ولا تُعدَّل.
        كانت الشاشة تعرض «نودي» وحدها: كلمةٌ لا تقول أردّ أم لم يردّ، ولا متى،
        ولا من اتّصل. فالاستقبال يعاود الاتصال بمن رفض، ويترك من طلب أن يُعاود. */
     if (action === "contact") {
+      if (!rosterVisible(session,waitingRosterKeys.contact)) return waitingForbidden();
       const outcome = String(body.outcome ?? "");
       const channel = String(body.channel ?? "phone");
       if (!CONTACT_OUTCOMES.includes(outcome as ContactOutcome)) {
@@ -107,14 +117,16 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
       const note = typeof body.note === "string" && body.note.trim()
         ? body.note.trim().slice(0, 300) : null;
 
+      return await writePatientWaitingAction(session,waitingRosterKeys.contact,guard.entry.patientId,id,async client => {
       const result = await recordWaitingContact(id, {
         outcome: outcome as ContactOutcome,
         channel: channel as ContactChannel,
         note, slotDate, slotTime,
-      }, actor);
+      }, actor,client);
       return result.ok
         ? NextResponse.json({ ok: true, event: result.event })
         : NextResponse.json({ message: result.message }, { status: 409 });
+      });
     }
 
     /* تعديلُ التفضيلات — لأنّ المريض يتّصل فيقول «صرت أقدر صباحًا».
@@ -165,7 +177,10 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
         return NextResponse.json({ message: "لا يوجد تعديل." }, { status: 400 });
       }
 
-      return await writePatientWaitingAction(session, "waiting.entries.edit-preferences", guard.entry.patientId, id, async client => {
+      return await writePatientWaitingAction(session, "waiting.entries.edit-preferences", guard.entry.patientId, id, async (client,current) => {
+        const assigned=await waitingAssignment(client,current,patch.doctorId as number|null|undefined,patch.serviceId as number|null|undefined);
+        if (assigned.response) return assigned.response;
+        if (assigned.doctorId !== undefined) patch.doctorId=assigned.doctorId;
         const result = await updateWaitingPreferences(id, patch, actor, client);
         if (!result.ok) return NextResponse.json({ message: result.message }, { status: 409 });
         const { id: entryId, status } = result.entry;

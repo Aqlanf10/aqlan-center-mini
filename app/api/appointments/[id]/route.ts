@@ -10,7 +10,8 @@ import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
 import { closeBookedAppointment, deleteAppointment, getAppointment, resolvePastBooking } from "@/lib/db";
 import { readManualReminderSnapshot, recordManualAppointmentReminder, STALE_MANUAL_REMINDER_MESSAGE } from "@/lib/manual-appointment-reminder";
-import { findWaitingCandidatesForSlot } from "@/lib/waiting-list-match";
+import { readWaitingRoster } from "@/lib/staff-waiting-roster";
+import { rosterVisible, waitingRosterKeys } from "@/lib/staff-waiting-roster-policy";
 import { authorizeAppointment } from "@/lib/operational-access";
 import { rescheduleAppointment } from "@/lib/book-appointment";
 import { findUserByUsername } from "@/lib/db";
@@ -34,13 +35,14 @@ async function candidatesForFreedSlot(
   session: NonNullable<Awaited<ReturnType<typeof requireSession>>>,
 ): Promise<{ count: number; slot: { date: string; time: string } } | null> {
   try {
+    if (!rosterVisible(session,waitingRosterKeys.view)) return null;
     const appointment = await getAppointment(appointmentId);
     if (!appointment) return null;
-    const match = await findWaitingCandidatesForSlot({
+    const {match} = await readWaitingRoster(session, {slot:{
       appointmentId,
       date: appointment.scheduledDate,
       time: appointment.scheduledTime.slice(0, 5),
-    }, { session });
+    } });
     if (!match || match.candidates.length === 0) return null;
     /* عددٌ وموضعٌ فقط: أسماءُ المنتظرين تُقرأ من مسار قائمة الانتظار بحارسه،
        فلا يصير ردُّ الإلغاء بابًا ثانيًا لبيانات المرضى. */

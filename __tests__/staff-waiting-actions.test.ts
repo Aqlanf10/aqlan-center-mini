@@ -9,7 +9,7 @@ const s = vi.hoisted(() => ({
 }));
 vi.mock("@/lib/db", () => ({ getPool: () => ({}), getWaitingEntry: async () => s.entry, addWaitingEntry: s.add,
   updateWaitingPreferences: s.update, resolveWaitingEntry: s.close, markWaitingOffered: s.offer, listWaitingContactEvents: s.history }));
-vi.mock("@/lib/session", () => ({ requireSession: async () => ({ username: "cash-operator", role: "cashier" }) }));
+vi.mock("@/lib/session", () => ({ revalidateSessionInTransaction: async (session:unknown) => session, requireSession: async () => ({ username: "cash-operator", role: "cashier" }) }));
 vi.mock("@/lib/transactions", () => ({ withTransaction: (_: unknown, work: (tx: unknown) => Promise<unknown>) => work(s.tx) }));
 vi.mock("@/lib/staff-action-access", () => ({ staffActionAllowed: (_: unknown, key: string, _legacy: boolean, tx?: unknown) =>
   s.grants.has(key) && !(tx && s.revoked.has(key)) }));

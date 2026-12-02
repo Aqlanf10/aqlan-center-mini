@@ -218,3 +218,43 @@ it("checks both locked files, retains the numbered confirmation, redacts counts 
   expect((await pool.query("SELECT COUNT(*)::int AS n FROM audit_log WHERE action='patient.merge' AND entity_id=$1",[String(original.id)])).rows[0].n).toBe(1);
   expect((await pool.query("SELECT COUNT(*)::int AS n FROM audit_log WHERE action='patient.delete' AND entity_id=$1",[String(third.id)])).rows[0].n).toBe(1);
 });
+
+it("keeps waiting roster, slot facts, contact events and contact writes inside current authority", async () => {
+  const list = await import("../../app/api/waiting-list/route");
+  const row = await import("../../app/api/waiting-list/[id]/route");
+  const {waitingRosterKeys: keys} = await import("../../lib/staff-waiting-roster-policy");
+  const pool=db.getPool();
+  const {rows:[mine,foreign]} = await pool.query<{id:number}>("INSERT INTO patients(patient_number,full_name,primary_doctor_id) VALUES('SYNWL1','Synthetic own waiting',$1),('SYNWL2','Synthetic outside waiting',$2) RETURNING id",[doctor,other]);
+  await login("doctor");
+  const put=(patientId:number, doctorId?:number)=>list.POST(request("POST","/",{patientId,doctorId}));
+  expect((await put(mine.id,other)).status).toBe(403);
+  const own=await put(mine.id); expect(own.status).toBe(201);
+  const ownEntry=await own.json(); expect(ownEntry.doctorId).toBe(doctor);
+  await login("admin");
+  const otherEntry=await (await put(foreign.id,other)).json();
+  const {rows:[slot]}=await pool.query<{id:number}>("INSERT INTO appointments(patient_id,doctor_id,scheduled_date,scheduled_time,duration_minutes,status) VALUES($1,$2,'2030-01-16','11:15',75,'booked') RETURNING id",[foreign.id,other]);
+  const ctx=(id:number)=>({params:Promise.resolve({id:String(id)})});
+  const contact=()=>row.PATCH(request("PATCH","/",{action:"contact",outcome:"no_answer"}),ctx(ownEntry.id));
+  await login("doctor",{[keys.contact]:false});
+  expect((await row.GET(request("GET","/"),ctx(otherEntry.id))).status).toBe(404);
+  const response=await list.GET(request("GET","/?date=2030-01-16&time=11:15&withHistory=1&appointmentId="+slot.id)); expect(response.status).toBe(200);
+  const feed=await response.json(); expect(feed.entries.map((e:{id:number})=>e.id)).toEqual([ownEntry.id]);
+  expect(feed.slot).toMatchObject({doctorId:null,durationMinutes:30});
+  actor={...actor,staffAccessOverrides:{}};
+  expect((await contact()).status).toBe(403);
+  await login("reception",{[keys.view]:false});
+  actor={...actor,staffAccessOverrides:{}};
+  expect((await list.GET(request("GET","/"))).status).toBe(403);
+  expect((await row.GET(request("GET","/"),ctx(ownEntry.id))).status).toBe(403);
+  expect((await contact()).status).toBe(403);
+  await login("reception");
+  await pool.query("CREATE FUNCTION refuse_waiting_contact_audit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.action='waiting_list.contact' THEN RAISE EXCEPTION 'synthetic'; END IF; RETURN NEW; END $$");
+  await pool.query("CREATE TRIGGER refuse_waiting_contact_audit BEFORE INSERT ON audit_log FOR EACH ROW EXECUTE FUNCTION refuse_waiting_contact_audit()");
+  try {
+    expect((await contact()).status).toBe(500);
+    expect((await db.getWaitingEntry(ownEntry.id))?.status).toBe("waiting");
+    expect(await db.listWaitingContactEvents(ownEntry.id)).toEqual([]);
+  } finally { await pool.query("DROP TRIGGER refuse_waiting_contact_audit ON audit_log"); }
+  expect((await contact()).status).toBe(200);
+  expect((await (await row.GET(request("GET","/"),ctx(ownEntry.id))).json()).events).toHaveLength(1);
+});

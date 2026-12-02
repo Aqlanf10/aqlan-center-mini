@@ -6,6 +6,7 @@ import { PageHeader } from "@/components/PageHeader";
 import { clinicDateString } from "@/lib/schedule";
 import { useSession } from "@/components/SessionProvider";
 import { staffActionVisible } from "@/lib/staff-access-types";
+import { rosterVisible, waitingRosterKeys } from "@/lib/staff-waiting-roster-policy";
 import { clinicOperationsRole } from "@/lib/staff-access-ops";
 import { CLINIC_ZONE_FALLBACK } from "@/lib/clinicZone";
 import {
@@ -72,6 +73,7 @@ function formatMoment(value: string | null | undefined): string {
 export default function WaitingListPage() {
   const session = useSession();
   const legacy = clinicOperationsRole(session?.role);
+  const canContact=rosterVisible(session,waitingRosterKeys.contact);
   const canEdit = staffActionVisible(session, "waiting.entries.edit-preferences", legacy);
   const canClose = staffActionVisible(session, "waiting.entries.close", legacy);
   const [entries, setEntries] = useState<WaitingEntry[]>([]);
@@ -92,6 +94,7 @@ export default function WaitingListPage() {
       const res = await fetch("/api/waiting-list?withHistory=1", { cache: "no-store" });
       const data = await res.json().catch(() => null);
       if (!res.ok) {
+        if (res.status === 401 || res.status === 403) { setEntries([]); setHistory({}); }
         setError(data?.message ?? "تعذّر تحميل قائمة الانتظار.");
         return;
       }
@@ -245,7 +248,7 @@ export default function WaitingListPage() {
                   </div>
 
                   <div className="flex shrink-0 flex-wrap gap-1.5">
-                    <button
+                    {canContact && <button
                       type="button"
                       data-action="contact"
                       disabled={busyId === entry.id}
@@ -256,7 +259,7 @@ export default function WaitingListPage() {
                       className="rounded-xl border border-sky-300 bg-sky-50 px-3 py-1.5 text-xs font-bold text-sky-800 hover:bg-sky-100 disabled:opacity-50"
                     >
                       سجّل مكالمة
-                    </button>
+                    </button>}
                     {canEdit && <button
                       type="button"
                       data-action="edit-preferences"
@@ -305,7 +308,7 @@ export default function WaitingListPage() {
                 )}
 
                 {/* تسجيلُ مكالمة */}
-                {contacting?.id === entry.id && (
+                {canContact && contacting?.id === entry.id && (
                   <div data-contact-form={entry.id} className="mt-2.5 rounded-xl border border-sky-200 bg-sky-50/60 p-2.5">
                     <div className="flex flex-wrap gap-2">
                       <label className="text-[11px] font-bold text-slate-700">

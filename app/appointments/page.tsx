@@ -19,6 +19,7 @@ import { URGENCY_LABEL, describeWindow, type WaitingEntry } from "@/lib/waiting-
 
 import { awaitsReminder, friendlyDateLong, bookingConfirmationText, toWhatsAppNumber } from "@/lib/reminders";
 import { useChairCount, useSetting } from "@/components/SettingsProvider";
+import { rosterVisible, waitingRosterKeys } from "@/lib/staff-waiting-roster-policy";
 import { useSession } from "@/components/SessionProvider";
 import { staffActionVisible } from "@/lib/staff-access-types";
 import { ProviderBlocksPanel } from "@/components/appointments/ProviderBlocksPanel";
@@ -108,6 +109,7 @@ export default function AppointmentsPage() {
   const usualDesk = !!session && ["admin", "reception", "doctor"].includes(session.role);
   const canReschedule = staffActionVisible(session, "appointments.reschedule", usualDesk);
   const canCancelAppointment = staffActionVisible(session, "appointments.cancel", usualDesk);
+  const canContactWaiting=rosterVisible(session,waitingRosterKeys.contact);
   const canBook = staffActionVisible(session,"appointments.create",!!session && ["admin","reception","doctor"].includes(session.role));
   const canDeleteAppointment = usualDesk && canCancelAppointment && staffActionVisible(session, schedulingKeys.delete, isAdmin(session?.role));
   const canRecordReminder = usualDesk && staffActionVisible(session, schedulingKeys.reminder, true);
@@ -723,7 +725,7 @@ export default function AppointmentsPage() {
                 )}
 
                 <div className="mt-1.5 flex flex-wrap gap-1.5">
-                  <button
+                  {canBook && <button
                     type="button"
                     data-action="book-candidate"
                     disabled={candidateBusy !== null}
@@ -741,8 +743,8 @@ export default function AppointmentsPage() {
                     className="rounded-lg bg-emerald-700 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-emerald-800 disabled:opacity-50"
                   >
                     احجز له
-                  </button>
-                  <button
+                  </button>}
+                  {canContactWaiting && <><button
                     type="button"
                     data-action="candidate-no-answer"
                     disabled={candidateBusy !== null}
@@ -765,7 +767,7 @@ export default function AppointmentsPage() {
                     className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
                   >
                     اعتذر عن هذا الوقت
-                  </button>
+                  </button></>}
                 </div>
               </li>
             ))}
