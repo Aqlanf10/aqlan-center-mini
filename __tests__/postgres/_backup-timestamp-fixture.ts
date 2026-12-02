@@ -4,7 +4,7 @@ import { assertPostgresMajorOrThrow, postgresMajorFromVersionNum } from "../../l
 import { validateOperationalVerificationEnvironment } from "../../lib/verification-target-policy.mjs";
 import { validatePostgresTestTarget } from "./_safe-target";
 
-const NAME = /^aqlan_backup_precision_[a-f0-9]{32}(?![\s\S])/;
+const NAME = /^aqlan_(?:backup_precision|stage_recovery)_[a-f0-9]{32}(?![\s\S])/;
 type Identity = { name: string; oid: string; owner: string };
 
 export function validateBackupTimestampFixtureTarget(environment: NodeJS.ProcessEnv) {
@@ -21,7 +21,7 @@ export function assertBackupTimestampFixtureIdentity(expected: Identity, actual:
 }
 
 /** CI-only fixture. No reset of a supplied database, app globals or migrations. */
-export async function openBackupTimestampFixture(environment: NodeJS.ProcessEnv) {
+export async function openBackupTimestampFixture(environment: NodeJS.ProcessEnv, profile: "stage-recovery" | "default" = "default") {
   // Check original aliases, classifications and Railway markers before connecting.
   const target = validateBackupTimestampFixtureTarget(environment);
   const admin = new Client({ connectionString: target.maintenanceUrl.toString(), ssl: false });
@@ -53,7 +53,8 @@ export async function openBackupTimestampFixture(environment: NodeJS.ProcessEnv)
       "SELECT current_setting('server_version_num') AS version");
     assertPostgresMajorOrThrow(postgresMajorFromVersionNum(server.version));
     const open = async () => {
-      const name = `aqlan_backup_precision_${randomUUID().replaceAll("-", "")}`;
+      const prefix = profile === "stage-recovery" ? "aqlan_stage_recovery_" : "aqlan_backup_precision_";
+      const name = `${prefix}${randomUUID().replaceAll("-", "")}`;
       if (!NAME.test(name)) throw new Error("Unsafe backup timestamp fixture name.");
       await admin.query(`CREATE DATABASE "${name}" TEMPLATE template0`);
       const database: (typeof owned)[number] = { name };

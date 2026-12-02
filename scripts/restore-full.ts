@@ -63,6 +63,7 @@ async function main(): Promise<number> {
     targetUrl: checkedTarget.connectionString,
     stagingDir,
     allowNonEmptyTarget: allowNonEmpty,
+    stageLegacyProfile: process.argv.includes("--stage-legacy-profile"),
   });
 
   console.log("─".repeat(60));

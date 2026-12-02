@@ -10,6 +10,7 @@ import { readTarGzEntries } from "./archive";
 import { validateBackupArchive, type ValidationOk } from "./validate";
 import { prepareBackupSql } from "./sql.mjs";
 import { loginPhotoRestoreProblem } from "./login-photo";
+import { assertStageRecoveryTarget, loadStageRecoveryMigrations } from "./stage-recovery-profile";
 
 /**
  * الاستعادة بإعداد Staging/Cutover (P1.15) — لا حالة نصف مستعادة أبدًا.
@@ -35,6 +36,7 @@ export interface StagedRestoreOptions {
   stagingDir: string;
   /** يرفض الهدف غير الفارغ افتراضًا — لا استعادة فوق بيانات بلا علم صريح. */
   allowNonEmptyTarget?: boolean;
+  stageLegacyProfile?: boolean;
 }
 
 export interface StagedRestoreResult {
@@ -158,9 +160,40 @@ export async function stagedRestore(options: StagedRestoreOptions): Promise<Stag
     return result; // لا استعادة قاعدة أصلًا (P1.12)
   }
 
+  // The historical corpus is a separate, explicit local rehearsal path. Verify
+  // the archive and pinned migration files before connecting or creating files.
+  let profile: Awaited<ReturnType<typeof loadStageRecoveryMigrations>> | undefined;
+  if (options.stageLegacyProfile) {
+    try {
+      assertStageRecoveryTarget(options.targetUrl, !!options.allowNonEmptyTarget);
+      const prepared = prepareBackupSql(Buffer.from(validated.sql).toString("utf8"));
+      profile = await loadStageRecoveryMigrations(prepared.registryStatements);
+    } catch (error) {
+      result.errors.push(error instanceof Error ? error.message : "STAGE_RECOVERY_PROFILE_REJECTED");
+      return result;
+    }
+  }
   const client = new Client(restoreClientConfigFor(options.targetUrl));
   try {
     await client.connect();
+
+    if (profile) {
+      const { rows: [metadata] } = await client.query(
+        `SELECT current_database() AS database,
+                pg_catalog.host(inet_server_addr()) AS server_ip,
+                EXISTS (SELECT FROM pg_catalog.pg_namespace n
+                  WHERE n.nspname NOT IN ('public', 'information_schema') AND n.nspname !~ '^pg_') OR
+                EXISTS (SELECT FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n
+                  ON n.oid=c.relnamespace WHERE n.nspname='public') OR
+                EXISTS (SELECT FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n
+                  ON n.oid=p.pronamespace WHERE n.nspname='public') AS occupied`,
+      );
+      if (!metadata || metadata.database !== new URL(options.targetUrl).pathname.slice(1) ||
+          metadata.server_ip !== "127.0.0.1" || metadata.occupied) {
+        result.errors.push("STAGE_RECOVERY_TARGET_NOT_EMPTY_OR_NOT_LOCAL");
+        return result;
+      }
+    }
 
     // ── الخطوة ٢: الهدف فارغ؟ (رفض غير الفارغ افتراضًا)
     const tables = await targetTableCount(client);
@@ -175,9 +208,10 @@ export async function stagedRestore(options: StagedRestoreOptions): Promise<Stag
     // ── الخطوة ٣: المخطط من نظام الهجرات (بلا بذور أبدًا) — قاعدة فارغة.
     // كل فشل من هنا فصاعدًا يُبلَّغ نتيجةً (ok=false + errors) لا استثناءً يُرمى —
     // فالسطر الذي يُفشله يهمّ من يشغّل الاستعادة، والهدف المعزول يُتخلّص منه بأمان.
-    const migrationFiles = await loadMigrationFiles();
+    const migrationFiles = profile ?? await loadMigrationFiles();
     const migrationPool = clientAsPool(client);
     try {
+      if (profile) await mkdir(options.stagingDir, { mode: 0o700 });
       const migrationRun = await migrate(migrationPool, { apply: true, files: migrationFiles });
       result.migrationsApplied = migrationRun.appliedVersions;
 
@@ -234,7 +268,7 @@ export async function stagedRestore(options: StagedRestoreOptions): Promise<Stag
     for (const document of validated.documents) {
       const target = path.join(options.stagingDir, document.relativePath);
       await mkdir(path.dirname(target), { recursive: true });
-      await writeFile(target, document.bytes);
+      await writeFile(target, document.bytes, profile ? { mode: 0o600, flag: "wx" } : undefined);
       result.documentsRestored += 1;
       // تحقق مستقل بعد الكتابة: قراءة من القرص وبصمة جديدة.
       const written = await readFile(target);
