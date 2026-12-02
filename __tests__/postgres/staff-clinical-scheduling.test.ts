@@ -184,3 +184,37 @@ it("filters the queue by the current clinician and rechecks movement, creation, 
     expect((await db.getVisitOwner(ownId)).found).toBe(true);
   } finally { await pool.query("DROP TRIGGER refuse_visit_delete_audit ON audit_log"); }
 });
+
+it("checks both locked files, retains the numbered confirmation, redacts counts and rolls back destructive actions when auditing fails", async () => {
+  const { maintenanceKeys: keys } = await import("../../lib/staff-patient-maintenance-policy");
+  const merge = await import("../../app/api/patients/[id]/merge/route");
+  const file = await import("../../app/api/patients/[id]/route");
+  const pool = db.getPool();
+  const {rows: patients} = await pool.query<{id:number;patient_number:string}>("INSERT INTO patients(patient_number,full_name,medical_alert) VALUES ('SYNMAINA','Synthetic original','sensitive'),('SYNMAINB','Synthetic duplicate',NULL),('SYNMAINC','Synthetic third',NULL) RETURNING id,patient_number");
+  const [original, duplicate, third] = patients;
+  const context = (id:number) => ({params:Promise.resolve({id:String(id)})});
+  const remove = (confirmation:string) => file.DELETE(request("DELETE","/",{confirmPatientNumber:confirmation}),context(third.id));
+  const join = () => merge.POST(request("POST","/",{duplicatePatientNumber:duplicate.patient_number,confirmDuplicateNumber:duplicate.patient_number}),context(original.id));
+  await login("admin",{[keys.remove]:false,[keys.merge]:false});
+  actor={...actor,staffAccessOverrides:{}};
+  expect((await join()).status).toBe(403);
+  expect((await remove(third.patient_number)).status).toBe(403);
+  await pool.query("INSERT INTO visits(patient_name,doctor_id,patient_id) VALUES('Synthetic scoped patient',$1,$2)",[doctor,original.id]);
+  await login("doctor",{[keys.merge]:true,[keys.remove]:true});
+  expect((await join()).status).toBe(404);
+  expect((await remove(third.patient_number)).status).toBe(404);
+  await login("admin",{"finance.patient-ledger.view":false,"clinical.vitals.view":false});
+  expect((await remove("wrong-number")).status).toBe(400);
+  await pool.query("CREATE FUNCTION refuse_maintenance_audit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.action IN ('patient.delete','patient.merge') THEN RAISE EXCEPTION 'synthetic'; END IF; RETURN NEW; END $$");
+  await pool.query("CREATE TRIGGER refuse_maintenance_audit BEFORE INSERT ON audit_log FOR EACH ROW EXECUTE FUNCTION refuse_maintenance_audit()");
+  try {
+    expect((await join()).status).toBe(500);
+    expect((await remove(third.patient_number)).status).toBe(500);
+    expect((await pool.query("SELECT id FROM patients WHERE id=ANY($1::int[])",[patients.map(row=>row.id)])).rowCount).toBe(3);
+  } finally { await pool.query("DROP TRIGGER refuse_maintenance_audit ON audit_log"); }
+  const done=await join(); expect(done.status).toBe(200);
+  expect(await done.json()).toMatchObject({moved:{},patient:{id:original.id,medicalAlert:null}});
+  expect((await remove(third.patient_number)).status).toBe(200);
+  expect((await pool.query("SELECT COUNT(*)::int AS n FROM audit_log WHERE action='patient.merge' AND entity_id=$1",[String(original.id)])).rows[0].n).toBe(1);
+  expect((await pool.query("SELECT COUNT(*)::int AS n FROM audit_log WHERE action='patient.delete' AND entity_id=$1",[String(third.id)])).rows[0].n).toBe(1);
+});

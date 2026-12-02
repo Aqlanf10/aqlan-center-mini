@@ -1,3 +1,4 @@
+import { maintenanceKeys, patientMaintenanceActions } from "./staff-patient-maintenance-policy";
 import { visitActions, visitKeys } from "./staff-visit-policy";
 import { familyActions, familyKeys } from "./staff-family-policy";
 import type { StaffAccessAction } from "./staff-access-types";
@@ -40,9 +41,11 @@ const schedulingActions: readonly StaffAccessAction[] = [
     scope: "تشغيل أو إيقاف إشعار التأخير فقط مع توثيق التغيير." },
 ].map(action => ({ ...action, module: "المواعيد والجدولة", allowDelegation: false, eligibleRoles: clinicRoles }));
 
-export const clinicalFullActions: readonly StaffAccessAction[] = [...schedulingActions, ...familyActions, ...visitActions];
+export const clinicalFullActions: readonly StaffAccessAction[] = [...schedulingActions, ...familyActions, ...visitActions, ...patientMaintenanceActions];
 
 const routes: Record<string, Record<string, readonly string[]>> = {
+  "/api/patients/[id]": { DELETE: [maintenanceKeys.remove] },
+  "/api/patients/[id]/merge": { POST: [maintenanceKeys.merge] },
   "/api/visits": { GET: [visitKeys.view], POST: [visitKeys.create] },
   "/api/visits/[id]": { PATCH: [visitKeys.move], DELETE: [visitKeys.remove] },
   "/api/families": { GET: [familyKeys.manage], POST: [familyKeys.manage] },

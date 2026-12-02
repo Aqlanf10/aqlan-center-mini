@@ -21,7 +21,9 @@ import { withTransaction } from "@/lib/transactions";
 import { isPatientAdministrativePatchField } from "@/lib/patient-administrative-edit";
 import { validatePatient, type PatientInput } from "@/lib/patient";
 import { isPreferredChannel, normalizePatientEmail, normalizePatientFlags, parseFlagList } from "@/lib/patient-identity";
-import { isAdmin } from "@/lib/roles";
+import { maintenanceKeys, patientMaintenanceVisible } from "@/lib/staff-patient-maintenance-policy";
+import { maintenanceAdmission } from "@/lib/staff-patient-maintenance";
+import { StaffAccessError } from "@/lib/staff-access-error";
 import { clinicDateString } from "@/lib/schedule";
 import { staffActionVisible } from "@/lib/staff-access-types";
 import { requireSession } from "@/lib/session";
@@ -284,22 +286,15 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
 export async function DELETE(request: Request, context: { params: Promise<{ id: string }> }) {
   const session = await requireSession();
   if (!session) return denied();
-  if (!isAdmin(session.role)) {
+  if (!patientMaintenanceVisible(session,maintenanceKeys.remove)) {
     return NextResponse.json(
-      { message: "حذف ملفات المرضى للمدير وحده." },
+      { message: "لا تملك صلاحية حذف ملفات المرضى." },
       { status: 403 },
     );
   }
   const { id: rawId } = await context.params;
   const id = readId(rawId);
   if (id === null) return NextResponse.json({ message: "رقم المريض غير صالح." }, { status: 400 });
-
-  /* عزلة الطبيب تسري حتى على العرض، فتسري على الحذف من باب أولى — لكن الحذف
-   * مديريّ أصلًا، والفحص صمّام إضافي. */
-  const blocked = await doctorBlocked(id, true);
-  if (blocked) {
-    return NextResponse.json({ message: blocked }, { status: blocked.includes("جلسة") ? 401 : 403 });
-  }
 
   let reason: string | null = null;
   let confirmNumber: string | null = null;
@@ -316,42 +311,34 @@ export async function DELETE(request: Request, context: { params: Promise<{ id: 
     /* الجسم فارغ — يُرفض التحذير أدناه */
   }
 
-  /* تأكيد صارم: رقم الملف نفسه — حذف سجلٍ كامل بضغطة عابرة كارثةٌ لا تُدار. */
-  const file = await getPatientFile(id).catch(() => null);
-  if (!file) return NextResponse.json({ message: "لا يوجد مريض بهذا الرقم." }, { status: 404 });
-  if (confirmNumber !== file.patient.patientNumber) {
-    return NextResponse.json(
-      { message: "تأكيد الحذف يتطلب كتابة رقم ملف المريض نفسه." },
-      { status: 400 },
-    );
-  }
-
   try {
+    let money = false;
     const result = await deletePatientCascade(id, {
-      actor: session.username,
-      actorRole: session.role,
-      reason,
+      actor: session.username, actorRole: session.role, reason, confirmNumber,
+      authorize: async (client, ids) => { money = (await maintenanceAdmission(session,maintenanceKeys.remove,client,ids)).money; },
     });
     if (!result.ok) {
+      if (result.reason === "wrong_number") return NextResponse.json({message:"تأكيد الحذف يتطلب كتابة رقم ملف المريض نفسه."}, {status:400});
       if (result.reason === "has_financial_history") {
         return NextResponse.json({
           message: "هذا الملف له أثر مالي (دفعات/فواتير/رصيد افتتاحي/حركات مخزون/التزامات أعمال معمل أو صرفها) لا يجوز محوه — السجل المالي يبقى شاهدًا، والتصحيح بأحداث معاكسة، وأي محو قانوني/GDPR مستقبلًا workflow منفصل مصرَّح ومدقَّق.",
-          counts: result.counts ?? {},
+          counts: money ? result.counts ?? {} : {},
         }, { status: 409 });
       }
       if (result.reason === "has_clinical_history") {
         return NextResponse.json({
           message: "هذا الملف يحمل سجلًّا طبيًّا (زيارات موقّعة/أشعة ومستندات/سيفالو/تقويم/تشخيصات/وصفات/إحالات/تاريخ طبي وعلامات حيوية) يجب حفظه — لا يُحذف. الحذف متاحٌ فقط لملفٍّ سُجّل خطأً بلا سجلٍّ طبي.",
-          counts: result.counts ?? {},
+          counts: money ? result.counts ?? {} : {},
         }, { status: 409 });
       }
       return NextResponse.json({ message: "لا يوجد مريض بهذا الرقم." }, { status: 404 });
     }
     return NextResponse.json({
-      message: `حُذف ملف «${file.patient.fullName}» بكل سجلاته وسُجّل الحذف في التدقيق.`,
-      counts: result.counts ?? {},
+      message: `حُذف ملف «${result.patientName}» بكل سجلاته وسُجّل الحذف في التدقيق.`,
+      counts: money ? result.counts ?? {} : {},
     });
-  } catch {
+  } catch (error) {
+    if (error instanceof StaffAccessError) return NextResponse.json({message:error.message}, {status:error.status});
     return NextResponse.json(
       { message: "تعذّر حذف الملف — أعد المحاولة أو راجع سجل التدقيق." },
       { status: 500 },

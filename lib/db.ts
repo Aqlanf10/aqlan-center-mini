@@ -5508,25 +5508,30 @@ export type PatientMergeResult =
  * خطةٍ واحدة لكل مريض) يتراجع بالدمج كله: لا دمج نصفيّ أبدًا.
  */
 export async function mergeDuplicatePatient(
-  sourceId: number,
+  sourceReference: number | string,
   targetId: number,
-  ctx: { actor: string; actorRole?: string | null; reason?: string | null },
+  ctx: { actor: string; actorRole?: string | null; reason?: string | null; authorize?: (client: DbClient, ids: readonly number[]) => Promise<void> },
 ): Promise<PatientMergeResult> {
-  if (sourceId === targetId) return { ok: false, reason: "same_patient" };
+
   await ensureSchema();
   const client = await getPool().connect();
   try {
     await client.query("BEGIN");
+    const sourceId = typeof sourceReference === "number" ? sourceReference : (await client.query<{id:number}>(
+      "SELECT id FROM patients WHERE upper(patient_number) = upper($1)", [sourceReference])).rows[0]?.id;
     const { rows: locked } = await client.query<PatientRow>(
       `SELECT ${PATIENT_COLUMNS} FROM patients WHERE id = ANY($1::int[]) ORDER BY id FOR UPDATE`,
-      [[sourceId, targetId]],
+      [sourceId ? [sourceId,targetId] : [targetId]],
     );
     const source = locked.find((row) => row.id === sourceId);
     const target = locked.find((row) => row.id === targetId);
-    if (!source || !target) {
+    await ctx.authorize?.(client, locked.map(row => row.id));
+    if (!source || !target || (typeof sourceReference === "string" && source.patient_number.toUpperCase() !== sourceReference.toUpperCase())) {
       await client.query("ROLLBACK");
       return { ok: false, reason: "not_found" };
     }
+
+    if (sourceId === targetId) { await client.query("ROLLBACK"); return { ok: false, reason: "same_patient" }; }
 
     const { rows: [footprint] } = await client.query<{
       payments: number; movements: number; opening: number; legacy_treatments: number; legacy_payments: number; collection_attempts: number;
@@ -5629,11 +5634,7 @@ export async function mergeDuplicatePatient(
       ],
     );
     await client.query(`DELETE FROM patients WHERE id = $1`, [sourceId]);
-    await client.query("COMMIT");
-
-    /* مُنتظَر لا «أطلق وانسَ»: دمجٌ يحذف ملفًّا يجب أن يكون أثره مكتوبًا قبل الرد
-       (recordAudit لا يرمي أبدًا). */
-    await recordAudit({
+    await insertAuditRow(client, {
       action: "patient.merge", entity: "patient", entityId: targetId,
       entityLabel: target.full_name,
       details: {
@@ -5644,6 +5645,7 @@ export async function mergeDuplicatePatient(
       },
       actor: ctx.actor, actorRole: ctx.actorRole ?? null,
     });
+    await client.query("COMMIT");
     return { ok: true, moved, target: toPatient(updated[0]) };
   } catch (error) {
     await client.query("ROLLBACK").catch(() => {});
@@ -5840,8 +5842,8 @@ export async function contactConsentStates(
  */
 export async function deletePatientCascade(
   id: number,
-  context: { actor: string; actorRole?: string | null; reason?: string | null },
-): Promise<{ ok: boolean; reason?: "not_found" | "has_financial_history" | "has_clinical_history"; counts?: Record<string, number> }> {
+  context: { actor: string; actorRole?: string | null; reason?: string | null; confirmNumber?: string | null; authorize?: (client: DbClient, ids: readonly number[]) => Promise<void> },
+): Promise<{ ok: boolean; reason?: "not_found" | "has_financial_history" | "has_clinical_history" | "wrong_number"; patientName?: string; counts?: Record<string, number> }> {
   await ensureSchema();
   const client = await getPool().connect();
   let snapshot: Record<string, unknown> | null = null;
@@ -5852,11 +5854,15 @@ export async function deletePatientCascade(
       `SELECT ${PATIENT_COLUMNS} FROM patients WHERE id = $1 FOR UPDATE`,
       [id],
     );
+    await context.authorize?.(client, patientRows.map(row=>row.id));
     if (!patientRows[0]) {
       await client.query("ROLLBACK");
       return { ok: false, reason: "not_found" };
     }
     const patient = toPatient(patientRows[0]);
+    if (context.confirmNumber !== undefined && context.confirmNumber !== patient.patientNumber) {
+      await client.query("ROLLBACK"); return { ok: false, reason: "wrong_number" };
+    }
 
     // عُدّ ما سيُمحى — صورة الحذف في سجل التدقيق وإحصاءاته في رسالة التأكيد.
     const countOf = async (table: string, where: string, args: unknown[]): Promise<number> => {
@@ -6082,27 +6088,28 @@ export async function deletePatientCascade(
       await client.query("ROLLBACK");
       return { ok: false, reason: "not_found" };
     }
+    await insertAuditRow(client,{
+      action: "patient.delete",
+      entity: "patient",
+      entityId: id,
+      entityLabel: snapshot
+        ? `${(snapshot.patient as { fullName?: string }).fullName ?? ""} (${
+            (snapshot.patient as { patientNumber?: string }).patientNumber ?? ""
+          })`
+        : `#${id}`,
+      details: snapshot,
+      actor: context.actor,
+      actorRole: context.actorRole ?? null,
+    });
     await client.query("COMMIT");
+    return context.authorize ? { ok: true, patientName: patient.fullName } : { ok: true };
   } catch (error) {
     await client.query("ROLLBACK").catch(() => {});
     throw error;
   } finally {
     client.release();
   }
-  await recordAudit({
-    action: "patient.delete",
-    entity: "patient",
-    entityId: id,
-    entityLabel: snapshot
-      ? `${(snapshot.patient as { fullName?: string }).fullName ?? ""} (${
-          (snapshot.patient as { patientNumber?: string }).patientNumber ?? ""
-        })`
-      : `#${id}`,
-    details: snapshot,
-    actor: context.actor,
-    actorRole: context.actorRole ?? null,
-  });
-  return { ok: true };
+
 }
 
 // ─── أعمال المختبر ───────────────────────────────────────────────────────────

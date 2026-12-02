@@ -65,6 +65,7 @@ import { PatientCockpit } from "@/components/patient/PatientCockpit";
 import { useDismissibleDetails } from "@/components/useDismissibleDetails";
 import { CLINIC_BASE_CURRENCY, CURRENCY_LABEL, formatMoney, type Currency } from "@/lib/money";
 import { nextStep } from "@/lib/workflow";
+import { maintenanceKeys, patientMaintenanceVisible } from "@/lib/staff-patient-maintenance-policy";
 import { visitAllowed, visitKeys } from "@/lib/staff-visit-policy";
 import { useSession, useSessionActions } from "@/components/SessionProvider";
 import { useSetting } from "@/components/SettingsProvider";
@@ -149,6 +150,8 @@ function PatientFileWorkspace({ id, checkoutVisitRequest }: { id: string; checko
   const router = useRouter();
   const session = useSession();
   const admin = isAdmin(session?.role);
+  const canRemoveFile = patientMaintenanceVisible(session,maintenanceKeys.remove);
+  const canMergeFile = patientMaintenanceVisible(session,maintenanceKeys.merge);
   // (TD-05) الأساس دستوري من الكود.
   const base: Currency = CLINIC_BASE_CURRENCY;
 
@@ -973,7 +976,7 @@ function PatientFileWorkspace({ id, checkoutVisitRequest }: { id: string; checko
                   className="block rounded-lg px-3 py-2 text-xs font-bold text-slate-600 hover:bg-slate-50">
                   ‹ قائمة المرضى
                 </a>
-                {admin ? (
+                {canRemoveFile ? (
                   <button type="button"
                     onClick={() => {
                       setMoreOpen(false);
@@ -983,7 +986,7 @@ function PatientFileWorkspace({ id, checkoutVisitRequest }: { id: string; checko
                     🗑 حذف الملف نهائيًا
                   </button>
                 ) : null}
-                {admin ? (
+                {canMergeFile ? (
                   <button type="button"
                     onClick={() => {
                       setMoreOpen(false);
@@ -1582,7 +1585,7 @@ function PatientFileWorkspace({ id, checkoutVisitRequest }: { id: string; checko
       ) : null}
 
       {/* (P2-7) نافذة دمج ملفٍّ مكرر — المدير وحده */}
-      {showMerge && file ? (
+      {canMergeFile && showMerge && file ? (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-navy-950/70 p-4 backdrop-blur-xs overflow-y-auto"
           onClick={(e) => {
@@ -1661,7 +1664,7 @@ function PatientFileWorkspace({ id, checkoutVisitRequest }: { id: string; checko
       ) : null}
 
       {/* نافذة حذف الملف نهائيًا — المدير وحده، والتأكيد برقم الملف نفسه */}
-      {showDeleteFile && file ? (
+      {canRemoveFile && showDeleteFile && file ? (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-navy-950/70 p-4 backdrop-blur-xs overflow-y-auto"
           onClick={(e) => {
