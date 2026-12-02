@@ -16,8 +16,8 @@ import { openingImportFields, type OpeningReport, type OpeningRow, type OpeningS
 const sha=(value:unknown)=>createHash("sha256").update(payloadIdentity(value)).digest("hex");
 const validDate=(v:string)=>/^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(v)) && new Date(v+"T00:00:00Z").toISOString().slice(0,10)===v;
 type ItemFacts={id:number;name:string;unit:string;precision:number|null;version:number|null;enteredUnit:string|null;enteredPrecision:number|null;factor:string|null;is_active:boolean;history:number;net:string;historyDigest:string|null};
-interface Plan {row:OpeningRow;item:ItemFacts|null;quantity:string;price:number|null}
-async function classify(client:DbClient,sheet:OpeningSheet) {
+interface Plan {row:OpeningRow;item:ItemFacts|null;quantity:string;price:number|null;historicDigest?:string}
+async function classify(client:DbClient,actor:InventoryActor,sheet:OpeningSheet) {
   invariant(typeof sheet.source==="string" && /^[\p{L}\p{N}._ -]{3,100}$/u.test(sheet.source) && sheet.source===sheet.source.trim()
     && typeof sheet.cutover==="string" && validDate(sheet.cutover) && sheet.cutover<=clinicDateString(new Date(),CLINIC_ZONE_FALLBACK),
     "invalid_document","Choose a valid source and completed count date");
@@ -28,7 +28,8 @@ async function classify(client:DbClient,sheet:OpeningSheet) {
   const previously=await client.query<{key:string}>(`SELECT v->>'rowKey' AS key FROM inventory_operations o
     CROSS JOIN LATERAL jsonb_array_elements(o.result->'rows') v WHERE o.scope='opening.apply' AND o.result->>'source'=$1`,[source]);
   const imported=new Set(previously.rows.map(row=>row.key));
-  for(const [index,row] of sheet.rows.entries()){
+  for(const [index,input] of sheet.rows.entries()){
+    const row={doctorPartyId:"",...Object.fromEntries(Object.entries(input??{}))} as OpeningRow;
     try{
       invariant(row && Object.keys(row).length===openingImportFields.length && openingImportFields.every(k=>typeof row[k]==="string" && row[k]===row[k].trim() && row[k].length<=120),"invalid_document","Invalid row");
       invariant(/^[\p{L}\p{N}._:-]{1,80}$/u.test(row.rowKey) && !keys.has(row.rowKey) && !imported.has(row.rowKey),"duplicate_row","Duplicate or missing source row");
@@ -46,16 +47,20 @@ async function classify(client:DbClient,sheet:OpeningSheet) {
       const item=matches[0]??null;
       if(row.itemId) invariant(item?.is_active && (!row.name || row.name===item.name) && item.unit===row.baseUnit && item.precision===Number(row.precision),"item_unit_mismatch","Existing item, established unit and precision must match");
       const itemKey=item ? "id:"+item.id : "name:"+row.name.toLocaleLowerCase("en");
-      let quantity="0";let price:number|null=null;
+      let quantity="0";let price:number|null=null;let historicDigest:string|undefined;
       if(row.mode==="item"){
-        invariant(!item && !row.quantity && !row.locationId && !row.lot && !row.expiry && !row.unitCostMinor,"invalid_document","Catalog-only rows have no stock facts");
+        invariant(!item && !row.quantity && !row.locationId && !row.doctorPartyId && !row.lot && !row.expiry && !row.unitCostMinor,"invalid_document","Catalog-only rows have no stock facts");
       }else{
-        const {rows:[location]}=await client.query("SELECT kind FROM inventory_locations WHERE id=$1 AND branch_key='clinic' AND is_active",[row.locationId]);
-        invariant(location?.kind==="store","location_forbidden","Select a registered active store");
+        const {rows:[location]}=await client.query(`SELECT l.kind,l.doctor_party_id,p.is_active AS doctor_active FROM inventory_locations l
+          LEFT JOIN parties p ON p.id=l.doctor_party_id AND p.kind='doctor' WHERE l.id=$1 AND l.branch_key='clinic' AND l.is_active`,[row.locationId]);
+        const namedCustody=location?.kind==="custody" && row.mode==="opening" && location.doctor_active && String(location.doctor_party_id)===row.doctorPartyId;
+        invariant(location?.kind==="store" && !row.doctorPartyId || namedCustody,"location_forbidden","Select the active store or name the verified custody doctor");
         quantity=quantityText(quantityAtoms(row.quantity,Number(row.precision),true));
         if(row.mode==="history"){
           invariant(item && item.history>0 && !histories.has(itemKey) && !counts.has(itemKey) && !row.lot && !row.expiry && !row.unitCostMinor
             && Number(item.net)>=0 && quantityAtoms(item.net,3,true)===quantityAtoms(quantity,3,true),"history_mismatch","Historical quantity must match the signed existing ledger; original prices, lots and expiry are retained");
+          const preview=await reconcileHistoricalMovementsOn(client,actor,{id:"00000000-0000-0000-0000-000000000000",itemId:item.id,locationId:row.locationId,reason:source+" "+row.rowKey},true);
+          historicDigest=sha("plan" in preview ? preview.plan : null);
           histories.add(itemKey);
         }else{
           invariant(!item?.history && !histories.has(itemKey),"opening_history_exists","Existing movements require history reconciliation");
@@ -72,7 +77,7 @@ async function classify(client:DbClient,sheet:OpeningSheet) {
       signatures.add(signature);
       const sameNew=plans.find(p=>!p.item && !item && p.row.name.toLocaleLowerCase("en")===row.name.toLocaleLowerCase("en"));
       invariant(!sameNew || sameNew.row.name===row.name && sameNew.row.baseUnit===row.baseUnit && sameNew.row.precision===row.precision && sameNew.row.category===row.category,"item_unit_mismatch","All rows for a new item must use one unit definition");
-      plans.push({row,item,quantity,price});
+      plans.push({row,item,quantity,price,...(historicDigest && {historicDigest})});
       report.push({number:index+2,rowKey:row.rowKey,issue:null,effect:row.mode,...(row.mode==="opening" && {costReview:price===null,quarantined:!row.lot || !row.expiry || row.expiry<=clinicDateString(new Date(),CLINIC_ZONE_FALLBACK)}),...(item?.history ? {historyQuantity:item.net}: {})});
     }catch(error){
       if(!(error instanceof InventoryDomainError))throw error;
@@ -96,7 +101,7 @@ async function writeOpening(client:DbClient,actor:InventoryActor,plan:Plan,itemI
   // registry definition even when the current purchasing package is a box.
   const conversion={itemId,version:plan.item?.version??1,enteredUnit:plan.item?.enteredUnit??row.baseUnit,baseUnit:row.baseUnit,
     enteredPrecision:plan.item?.enteredPrecision??Number(row.precision),basePrecision:Number(row.precision),baseUnitsPerEnteredUnit:plan.item?.factor??"1"};
-  const snapshot={source:"legacy_reconciliation",origin:"opening_count",sourceName:source,cutover,sourceRow:row.rowKey,conversion,
+  const snapshot={source:"legacy_reconciliation",origin:"opening_count",sourceName:source,cutover,sourceRow:row.rowKey,...(row.doctorPartyId && {doctorPartyId:Number(row.doctorPartyId)}),conversion,
     requiresExpiry:true,currency:"YER",priceUnit:row.baseUnit,unitCostMinor:price,price:price===null ? {state:"missing",reason} : {state:"known",unitPriceMinor:price,currency:"YER",reason}};
   const today=clinicDateString(new Date(),CLINIC_ZONE_FALLBACK);
   const status=row.lot && row.expiry && row.expiry>today ? "accepted" : "quarantined";
@@ -118,11 +123,12 @@ export async function openingImport(actor:InventoryActor,key:string,sheet:Openin
     const binding=await proof?.current(client,session);
     invariant(binding,"schema_not_ready","A proven external target and current employee are required");
     invariant(sheet && Array.isArray(sheet.rows),"invalid_document","Sheet is missing");
+    if(sheet.rows.some(row=>row?.doctorPartyId))await requireInventoryAction(client,actor,"inventory.custody.dispatch",admin);
     if(sheet.rows.some(row=>row?.mode==="opening"))await requireInventoryAction(client,actor,"inventory.stock.count",admin);
     if(sheet.rows.some(row=>!row?.itemId))await requireInventoryAction(client,actor,"inventory.items.create",canManageInventory(actor.role));
     const check=async()=>{
-      const {plans,report,source}=await classify(client,sheet);
-      const digest=sha({binding,sheet,facts:plans.map(p=>p.item),report});
+      const {plans,report,source}=await classify(client,actor,sheet);
+      const digest=sha({binding,sheet,facts:plans.map(p=>({item:p.item,historicDigest:p.historicDigest??null})),report});
       return {plans,source,result:{rows:report,digest,applicable:report.every(row=>!row.issue)} satisfies OpeningReport};
     };
     if(expectedDigest===undefined)return (await check()).result;
@@ -131,6 +137,8 @@ export async function openingImport(actor:InventoryActor,key:string,sheet:Openin
       // Hold existing movement and item writers across the physical count. FK inserts
       // into movements/allocations or concurrent item renaming cannot slip into the snapshot.
       await client.query("LOCK TABLE inventory_items,inventory_item_unit_versions,inventory_locations,inventory_movements,inventory_movement_allocations,stock_lots IN SHARE ROW EXCLUSIVE MODE");
+      const doctorIds=sheet.rows.map(row=>row?.doctorPartyId).filter((id):id is string=>typeof id==="string" && /^[1-9]\d{0,8}$/.test(id));
+      if(doctorIds.length)await client.query("SELECT id FROM parties WHERE id=ANY($1::int[]) ORDER BY id FOR SHARE",[doctorIds]);
       const {plans,source,result}=await check();
       invariant(result.applicable && result.digest===expectedDigest,"stale_version","Preview no longer applies");
       const newItems=new Map<string,number>(), applied=[];

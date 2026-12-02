@@ -248,7 +248,7 @@ export async function reconcileHistoricalMovements(actor:InventoryActor,key:stri
  invariant(Number.isSafeInteger(input.itemId)&&input.itemId>0,"invalid_identifier","A positive itemId is required");
  await ready();return inventoryOperation(actor,key,"legacy.reconcile",input,true,client=>reconcileHistoricalMovementsOn(client,actor,input));
 }
-export async function reconcileHistoricalMovementsOn(client:DbClient,actor:InventoryActor,input:LegacyReconciliationInput){
+export async function reconcileHistoricalMovementsOn(client:DbClient,actor:InventoryActor,input:LegacyReconciliationInput,preview=false){
   const itemRows=await client.query<{id:number;unit:string;is_active:boolean}>("SELECT id,unit,is_active FROM inventory_items WHERE id=$1 FOR UPDATE",[input.itemId]);
   const item=itemRows.rows[0];invariant(item?.is_active,"item_unavailable","Historical reconciliation item must be active");
   const placeRows=await locations(client,[input.locationId]);const place=placeRows[0];
@@ -298,6 +298,8 @@ export async function reconcileHistoricalMovementsOn(client:DbClient,actor:Inven
     payableId:row.payable_id,
    })),
   });
+  if(preview)return {id:input.id,itemId:item.id,locationId:place.id,status:"preview" as const,netReconciledBaseQuantity:plan.netReconciledBaseQuantity,
+    lotsCreated:0,allocationsCreated:0,clinicMovementEffects:0,payableEffects:0,cashEffects:0,plan};
   for(const lot of plan.lotsToCreate){
    let lotId=lotIdByMovement.get(lot.movementId);
    if(!lotId){

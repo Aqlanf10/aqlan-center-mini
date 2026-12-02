@@ -9,7 +9,7 @@ import styles from "./inventory.module.css";
 const fields:Record<keyof OpeningRow,[string,string]> = {
   rowKey:["مرجع السطر في المصدر","Source row reference"],mode:["نوع السطر","Row type"],itemId:["رقم المادة القائمة","Existing item ID"],
   name:["اسم المادة","Item name"],category:["فئة المادة الجديدة","New item category"],baseUnit:["وحدة الأساس","Base unit"],
-  precision:["منازل الكمية العشرية","Quantity decimal places"],locationId:["معرف المخزن","Store ID"],quantity:["الرصيد المعدود","Counted quantity"],
+  precision:["منازل الكمية العشرية","Quantity decimal places"],locationId:["معرف موقع الجرد","Count location ID"],doctorPartyId:["رقم الطبيب صاحب العهدة","Custody doctor party ID"],quantity:["الرصيد المعدود","Counted quantity"],
   lot:["دفعة التصنيع","Manufacturer lot"],expiry:["تاريخ الصلاحية","Expiry date"],unitCostMinor:["تكلفة وحدة الأساس بفلس يمني","Cost per base unit in YER minor units"],
 };
 const issues:Record<string,[string,string]> = {
@@ -71,8 +71,8 @@ export function InventoryOpeningImport({locale}:{locale:"ar"|"en"}) {
         <select aria-label={fields[k][lang]} value={mapping[k]??-1} onChange={e=>{setMapping({...mapping,[k]:Number(e.target.value)});setReview(null);}}>
           <option value={-1}>{t("غير مربوط","Unmapped")}</option>{table[0].map((h,i)=><option value={i} key={i}>{h}</option>)}
         </select></label>)}</div><button type="button" className={styles.button} onClick={()=>void send(false)}>{t("معاينة دون ترحيل","Preview without posting")}</button></>}
-      {review && <><table><thead><tr>{[t("السطر","Row"),t("مرجع المصدر","Source reference"),t("النتيجة","Result")].map(h=><th key={h}>{h}</th>)}</tr></thead>
-        <tbody>{review.report.rows.map(r=><tr key={r.number}><td>{r.number}</td><td>{r.rowKey}</td><td>{r.issue?issueLabel(r.issue):r.effect==="opening"?t("رصيد جرد فعلي","Physical opening balance"):r.effect==="history"?t("تخصيص الحركات القائمة","Allocate existing movements"):t("مادة بلا رصيد","Catalog entry")}{r.costReview && " · "+t("تكلفة غير معلومة؛ راجعها","Unknown cost; review")}{r.quarantined && " · "+t("محجور","Quarantined")}</td></tr>)}</tbody></table>
+      {review && <><div className="overflow-x-auto"><table><thead><tr>{[t("السطر","Row"),t("مرجع المصدر","Source reference"),t("المادة والكمية","Item and quantity"),t("الموقع والدفعة","Location and lot"),t("تكلفة الوحدة","Unit cost"),t("النتيجة","Result")].map(h=><th key={h}>{h}</th>)}</tr></thead>
+        <tbody>{review.report.rows.map(r=><tr key={r.number}><td>{r.number}</td><td>{r.rowKey}</td><td>{review.sheet.rows[r.number-2].name || review.sheet.rows[r.number-2].itemId} · {review.sheet.rows[r.number-2].quantity} {review.sheet.rows[r.number-2].baseUnit}</td><td>{[review.sheet.rows[r.number-2].locationId,review.sheet.rows[r.number-2].lot,review.sheet.rows[r.number-2].expiry].filter(Boolean).join(" · ")}</td><td>{review.sheet.rows[r.number-2].unitCostMinor!=="" ? review.sheet.rows[r.number-2].unitCostMinor+" YER "+t("وحدة صغرى","minor units") : "—"}</td><td>{r.issue?issueLabel(r.issue):r.effect==="opening"?t("رصيد جرد فعلي","Physical opening balance"):r.effect==="history"?t("تخصيص الحركات القائمة","Allocate existing movements"):t("مادة بلا رصيد","Catalog entry")}{r.costReview && " · "+t("تكلفة غير معلومة؛ راجعها","Unknown cost; review")}{r.quarantined && " · "+t("محجور","Quarantined")}</td></tr>)}</tbody></table></div>
         {review.report.applicable ? <button type="button" className={styles.button} onClick={()=>void send(true)}>{t("تأكيد الدفعة المراجعة","Confirm reviewed import")}</button>
           : <button type="button" className={styles.button} onClick={download}>{t("تنزيل تقرير الصفوف المرفوضة","Download rejected rows")}</button>}</>}
       {message && <p role="status">{message}</p>}

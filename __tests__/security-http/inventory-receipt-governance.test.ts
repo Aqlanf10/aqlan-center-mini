@@ -478,3 +478,90 @@ it("P01/P04/P07/P09/P34 rejects forged branch, supplier and oversupply and keeps
   expect(await effects(order)).toMatchObject({receipts:1,lots:1,movements:1,allocations:1,audits:1});
   expect((await fixture.db.query("SELECT count(*)::int AS n FROM payables")).rows).toEqual(before.rows);
 });
+
+it("P49–P51 carries 100 → 70/30 → 72/20 and a doctor-to-doctor transfer through the same stock and patient trail",async()=>{
+  const order=await issue([await approvedItem("P50 synthetic clinical supply",2,50)]);
+  const {page,form}=await receiptForm(receiver,order);
+  try{
+    const delivered=await submitReceipt(page,form);expect(delivered.status()).toBe(201);
+  }finally{await page.close();}
+  const db=fixture.db,item=order.lines[0].itemId;
+  const {rows:[lot]}=await db.query("SELECT id FROM stock_lots WHERE item_id=$1",[item]);
+  const patient=(await db.query("INSERT INTO patients(patient_number,full_name) VALUES($1,'Synthetic patient') RETURNING id",[randomUUID()])).rows[0].id;
+  const visit=(await db.query("INSERT INTO visits(patient_id,patient_name,doctor_id) VALUES($1,'Synthetic patient',$2) RETURNING id",[patient,clinicianId])).rows[0].id;
+  const money=()=>db.query("SELECT (SELECT count(*) FROM payables) AS debt,(SELECT count(*) FROM expenses) AS expenses").then(r=>r.rows);
+  const beforeMoney=await money();
+  async function at(location:string){
+    const result=await owner.request.get(endpoint+"?view=custody");expect(result.status()).toBe(200);
+    const view=await result.json();
+    const place=view.locations.find((row:{id:string})=>row.id===location);
+    const entry=place?.lots.find((r:{lotId:string})=>r.lotId===lot.id);
+    return Number(entry?.quantity??0);
+  }
+  async function sendTo(from:string,to:string,qty:string,doctor:BrowserContext){
+    const line={id:randomUUID(),lotId:lot.id,quantity:qty};
+    const transfer={id:randomUUID(),fromLocationId:from,toLocationId:to,transitLocationId:transit,lines:[line],reason:"Counted handover of the same lot"};
+    const sent=await post(owner,"custody.dispatch",{transfer});expect(sent.status(),await sent.text()).toBe(201);
+    const ack=await post(doctor,"custody.acknowledge",{acknowledgement:{id:randomUUID(),transferId:transfer.id,reason:"Counted and accepted",
+      lines:[{lineId:line.id,acceptedQuantity:qty,returnedQuantity:"0"}]}});
+    expect(ack.status(),await ack.text()).toBe(201);
+  }
+  await sendTo(store,custody,"30",requester);
+  expect([await at(store),await at(custody)]).toEqual([70,30]);
+  const use=await post(requester,"custody.consume",{usage:{id:randomUUID(),locationId:custody,lotId:lot.id,quantity:"8",
+    patientId:String(patient),visitId:String(visit),reason:"Eight confirmed pieces at this patient visit"}});
+  expect(use.status(),await use.text()).toBe(201);
+  const returned=await post(requester,"custody.return_to_store",{usage:{id:randomUUID(),locationId:custody,storeLocationId:store,lotId:lot.id,
+    quantity:"2",reason:"Two unused pieces returned to the store"}});
+  expect(returned.status(),await returned.text()).toBe(201);
+  expect([await at(store),await at(custody)]).toEqual([72,20]);
+  const next=await fixture.addStaff("doctor","transferdoctor","طبيب مستلم تجريبي");
+  const newParty=(await db.query("INSERT INTO parties(name,kind) VALUES('Synthetic receiving doctor','doctor') RETURNING id")).rows[0].id;
+  const newPlace="P51-"+randomUUID();
+  await db.query("UPDATE users SET party_id=$1 WHERE id=$2",[newParty,next.id]);
+  await db.query("INSERT INTO inventory_locations(id,branch_key,label,kind,doctor_party_id) VALUES($1,'clinic','Second custody','custody',$2)",[newPlace,newParty]);
+  const nextDoctor=await fixture.signIn(browser,next.username);
+  try{
+    await sendTo(custody,newPlace,"5",nextDoctor);
+    expect([await at(store),await at(custody),await at(newPlace)]).toEqual([72,15,5]);
+    const count=await post(nextDoctor,"custody.stocktake",{stocktake:{id:randomUUID(),locationId:newPlace,lotId:lot.id,
+      countedQuantity:"4",reason:"One piece under investigation"}});
+    expect(count.status(),await count.text()).toBe(201);
+    expect(await count.json()).toMatchObject({differenceQuantity:"-1",reviewRequired:true,automaticFinancialAdjustmentMinor:0});
+    expect(await at(newPlace)).toBe(5);
+    expect((await db.query("SELECT m.kind,m.qty::int,u.patient_id::int,u.visit_id::int FROM inventory_movements m LEFT JOIN custody_usage_events u ON u.movement_id=m.id WHERE m.item_id=$1 ORDER BY m.id",[item])).rows)
+      .toEqual([{kind:"in",qty:100,patient_id:null,visit_id:null},{kind:"out",qty:8,patient_id:patient,visit_id:visit}]);
+    expect(await money()).toEqual(beforeMoney);
+  }finally{await nextDoctor.close();}
+},60000);
+
+it("R167 imports a verified doctor's counted opening once and keeps clinic, patient and supplier ledgers distinct",async()=>{
+  const base={rowKey:"C1",mode:"opening",itemId:"",name:"Counted synthetic custody pack",category:"materials",baseUnit:"piece",precision:"0",
+    locationId:custody,doctorPartyId:String(clinicianId),quantity:"12",lot:"SYN-OPENING-C",expiry:"2028-10-14",unitCostMinor:"17"};
+  const sheet={source:"Signed custody count",cutover:"2026-10-14",rows:[base]};
+  const invalid=await post(owner,"opening.preview",{sheet:{...sheet,rows:[{...base,doctorPartyId:String(supplierId)}]}});
+  expect(await invalid.json()).toMatchObject({applicable:false,rows:[{issue:"location_forbidden"}]});
+  const count=()=>fixture.db.query("SELECT (SELECT count(*) FROM expenses) AS expenses,(SELECT count(*) FROM payables) AS debts,(SELECT count(*) FROM custody_usage_events) AS consumption").then(r=>r.rows);
+  const before=await count();
+  const initial=await post(owner,"opening.preview",{sheet});expect(initial.status()).toBe(200);
+  const preview=await initial.json();expect(preview.applicable).toBe(true);
+  const payload={command:"opening.apply",operationKey:randomUUID(),sheet,digest:preview.digest};
+  const replies=await Promise.all([1,2].map(()=>owner.request.post(endpoint,{headers:{Origin:fixture.origin},data:payload})));
+  const results=await Promise.all(replies.map(async reply=>{expect(reply.status(),await reply.text()).toBe(200);return reply.json();}));
+  expect(results.map(row=>row.id)).toEqual([results[0].id,results[0].id]);
+  expect(results.map(row=>row.replayed).sort()).toEqual([false,true]);
+  const {itemId,lotId,movementId}=results[0].rows[0];
+  expect((await fixture.db.query(`SELECT m.kind,m.qty::int,m.unit_cost_minor::int,m.payable_id,l.location_id,
+    l.cost_snapshot->>'doctorPartyId' AS doctor,l.cost_snapshot->>'cutover' AS cutover,l.cost_snapshot->>'sourceRow' AS source,
+    l.cost_snapshot->'conversion'->>'baseUnit' AS unit,a.qty::int AS assigned FROM inventory_movements m JOIN stock_lots l ON l.movement_id=m.id
+    JOIN inventory_movement_allocations a ON a.movement_id=m.id AND a.lot_id=l.id WHERE m.id=$1`,[movementId])).rows)
+    .toEqual([{kind:"adjust",qty:12,unit_cost_minor:17,payable_id:null,location_id:custody,doctor:String(clinicianId),cutover:sheet.cutover,source:"C1",unit:"piece",assigned:12}]);
+  const custodyRead=await requester.request.get(endpoint+"?view=custody");
+  const statement=(await custodyRead.json()).locations.find((l:{id:string})=>l.id===custody);
+  expect(statement.lots).toContainEqual(expect.objectContaining({lotId,quantity:"12"}));
+  const value=await owner.request.get("/api/inventory/value");
+  expect(value.status()).toBe(200);
+  const report=await value.json();
+  expect(report.items).toContainEqual(expect.objectContaining({id:itemId,qty:12,valueMinor:204,costStatus:"known"}));
+  expect(await count()).toEqual(before);
+});

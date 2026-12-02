@@ -1,4 +1,4 @@
-export const openingImportFields = ["rowKey","mode","itemId","name","category","baseUnit","precision","locationId","quantity","lot","expiry","unitCostMinor"] as const;
+export const openingImportFields = ["rowKey","mode","itemId","name","category","baseUnit","precision","locationId","doctorPartyId","quantity","lot","expiry","unitCostMinor"] as const;
 export type OpeningRow = Record<typeof openingImportFields[number],string>;
 export interface OpeningSheet {
   source:string;
