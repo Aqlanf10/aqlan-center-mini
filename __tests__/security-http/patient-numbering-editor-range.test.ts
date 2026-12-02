@@ -16,7 +16,8 @@ it("previews independent prefixes, preserves the P and legacy floors, and submit
         function Fixture() {
           const [settings, save] = useState({ prefix: "P", nextNumber: location.hash === "#exhausted" ? "1000000000000000000" : "7000",
             ...(location.hash && { perPrefix: true }) });
-          return <PatientNumberingEditor initial={settings} onSaved={save} />;
+          return <PatientNumberingEditor initial={settings} onSaved={save}
+            onUnavailable={() => { throw new Error("Unexpected lock in the range fixture"); }} />;
         }
         createRoot(document.getElementById("root")).render(<Fixture />);
       `,
@@ -86,6 +87,10 @@ it("previews independent prefixes, preserves the P and legacy floors, and submit
         expect(await save.isEnabled()).toBe(true);
         await prefix.fill("brw");
         expect(await prefix.inputValue()).toBe("BRW");
+        expect(await number.inputValue()).toBe("");
+        expect(await save.isDisabled()).toBe(true);
+        await number.press("Enter");
+        expect(submitted).toHaveLength(1);
         await number.fill("1000000000000");
         expect(await save.isDisabled()).toBe(false);
         await number.fill("10000000000000000");
@@ -98,6 +103,8 @@ it("previews independent prefixes, preserves the P and legacy floors, and submit
         await number.fill("١٤٩٩");
         expect(await save.isDisabled()).toBe(true);
         await prefix.fill("p");
+        expect(await number.inputValue()).toBe("");
+        expect(await save.isDisabled()).toBe(true);
         await number.fill("۶۹۹۹");
         expect(await save.isDisabled()).toBe(true);
         await number.fill("۷۰۰۰");

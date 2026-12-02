@@ -37,7 +37,7 @@ interface SettingsSnapshot {
   patientNumbering?: PatientNumberingSnapshot;
 }
 
-interface MePayload { role?: string | null; displayName?: string | null; }
+interface MePayload { role?: string | null; displayName?: string | null; isOwner?: boolean; }
 
 interface ManualBackupPayload {
   ok?: boolean;
@@ -178,6 +178,7 @@ export default function SettingsPage() {
   const [selectedCategory, setSelectedCategory] = useState<SettingCategory>(categories[0] ?? "general");
   const [snapshot, setSnapshot] = useState<SettingsSnapshot>({ values: {}, versions: {}, secrets: {} });
   const [role, setRole] = useState<string | null>(null);
+  const [isVerifiedOwner, setIsVerifiedOwner] = useState(false);
   const [displayName, setDisplayName] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [categoriesOpen, setCategoriesOpen] = useState(false);
@@ -207,9 +208,11 @@ export default function SettingsPage() {
       if (!meResponse.ok) throw new Error("تعذّر التحقق من صلاحيات المستخدم.");
       setSnapshot(nextSnapshot);
       setRole(typeof me.role === "string" ? me.role : null);
+      setIsVerifiedOwner(me.isOwner === true);
       setDisplayName(typeof me.displayName === "string" ? me.displayName : null);
       setError(null);
     } catch (loadError) {
+      setIsVerifiedOwner(false);
       setError(loadError instanceof Error ? loadError.message : "تعذّر تحميل الإعدادات.");
     } finally {
       setLoading(false);
@@ -337,6 +340,7 @@ export default function SettingsPage() {
   const headerLinks = [
     { href: "/settings", label: "الإعدادات المركزية", current: true },
     ...(canViewHistory ? [{ href: "/settings/history", label: "سجل تغييرات الإعدادات" }] : []),
+    ...(isVerifiedOwner ? [{ href: "/settings/staff-access", label: "الطاقم والصلاحيات" }] : []),
     { href: "/settings/users", label: "المستخدمون والصلاحيات" },
     { href: "/settings/audit", label: "سجل التدقيق العام" },
   ];
@@ -471,7 +475,7 @@ export default function SettingsPage() {
             {!query && selectedCategory === "patient_workflow" &&
               (role === "admin" || role === "doctor") ? (
                 <Link href="/settings/patient-numbering" className="mt-4 inline-block rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-bold text-brand-blue">
-                  فتح صفحة ترقيم الملفات
+                  عرض حالة ترقيم الملفات
                 </Link>
               ) : null}
 
@@ -481,6 +485,11 @@ export default function SettingsPage() {
                 onSaved={(patientNumbering) =>
                   setSnapshot((current) => ({ ...current, patientNumbering }))
                 }
+                onUnavailable={() => {
+                  setSnapshot((current) => ({ ...current, patientNumbering: undefined }));
+                  setNumberingLockMessage(null);
+                  void load();
+                }}
               />
             ) : !query &&
               selectedCategory === "patient_workflow" &&
