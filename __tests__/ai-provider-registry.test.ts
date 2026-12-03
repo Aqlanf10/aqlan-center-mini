@@ -296,6 +296,23 @@ describe("التحقق من صحة مدخلات المزود (Provider Input Val
     expect(validateProviderInput(validInput)).toBeNull();
   });
 
+  const invalidCustomHeaderNames: Record<string, string>[] = [
+    { "X-Custom-Token": "first", "x-custom-token": "second" },
+    { " X-Custom-Token": "first" },
+    { "X Custom Token": "first" },
+    { "X-Custom-Token ": "first" },
+    { "X-Custom-Token\t": "first" },
+  ];
+  it.each(invalidCustomHeaderNames)("rejects ambiguous or invalid header names at save validation", customHeaders => {
+    expect(validateProviderInput({ ...validInput, customHeaders })).not.toBeNull();
+  });
+
+  it("allows distinct valid custom header names at save validation", () => {
+    expect(validateProviderInput({
+      ...validInput, customHeaders: { "X-Custom-Token": "synthetic", "X-Trace_ID": "synthetic" },
+    })).toBeNull();
+  });
+
   it("يرفض مزوداً بدون اسم أو بمعرف غير صالح", () => {
     expect(validateProviderInput({ ...validInput, name: "  " })).not.toBeNull();
     expect(validateProviderInput({ ...validInput, id: "invalid id with spaces!" })).not.toBeNull();
