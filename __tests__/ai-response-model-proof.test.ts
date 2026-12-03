@@ -42,6 +42,25 @@ describe("OpenAI response model metadata before persisted connection proof", () 
     expect(result.message).not.toContain(opaque);
     expect(result.message).not.toContain("الاتصال ناجح");
   });
+  it.each([
+    { "content-type": "text/plain" },
+    { "Content-Type": "application/json" },
+    { "openai-organization": "synthetic-other-org" },
+    { "X-Custom-Token": "synthetic-first", "x-custom-token": "synthetic-second" },
+  ])("rejects ambiguous custom transport headers before fetch", async customHeaders => {
+    let calls = 0;
+    const transport = (async () => {
+      calls++;
+      return new Response("{}");
+    }) as typeof fetch;
+    const result = await new OpenAiResponsesAdapter().testConnection(
+      { ...provider(), organizationId: "synthetic-configured-org", customHeaders: customHeaders as Record<string, string> },
+      transport,
+    );
+    expect(result.ok).toBe(false);
+    expect(calls).toBe(0);
+    expect(result.message).not.toContain("synthetic-other-org");
+  });
   it("accepts valid returned metadata with an unrelated custom header", async () => {
     const result = await new OpenAiResponsesAdapter().testConnection(
       { ...provider(), customHeaders: { "X-Custom-Credential": "synthetic-unrelated-credential" } },
