@@ -357,6 +357,23 @@ describe("عمليات المدير المشروعة وعدم تسريب الم�
     },
   );
 
+  it.each([
+    new Error("synthetic-private-driver-detail"),
+    new Error("Authorization: Bearer synthetic-credential"),
+    "synthetic-non-error-detail",
+  ])("does not expose unexpected provider connection exceptions", async (failure) => {
+    mocks.testProviderConnection.mockRejectedValueOnce(failure);
+    const request = new Request("http://localhost/api/settings/ai/providers/openai/test", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: "{}",
+    });
+    const response = await testProvider(request, { params: Promise.resolve({ id: "openai" }) });
+    expect(response.status).toBe(500);
+    expect(await response.json()).toEqual({
+      ok: false, message: "تعذّر فحص الاتصال بالمزوّد.", latencyMs: 0,
+    });
+    expect(mocks.testProviderConnection).toHaveBeenCalledTimes(1);
+  });
+
   it("tests the saved OpenAI credential with an empty JSON object", async () => {
     mocks.testProviderConnection.mockResolvedValue({ ok: true, message: "Synthetic", latencyMs: 1 });
     const request = new Request("http://localhost/api/settings/ai/providers/openai/test", {
