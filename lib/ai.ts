@@ -216,7 +216,7 @@ export async function saveAiSettings(
     ? encryptSecret(input.apiKey.trim())
     : null;
 
-  await getPool().query(
+  const saved = await getPool().query(
     `INSERT INTO ai_settings (id, enabled, provider, base_url, model, api_key_enc, updated_by, updated_at)
      VALUES (1, $1, $2, $3, $4, $5, $6, clock_timestamp())
      ON CONFLICT (id) DO UPDATE SET
@@ -230,9 +230,17 @@ export async function saveAiSettings(
        last_test_ok = NULL,
        last_test_message = NULL,
        updated_by = EXCLUDED.updated_by,
-       updated_at = EXCLUDED.updated_at`,
+       updated_at = EXCLUDED.updated_at
+     WHERE EXCLUDED.api_key_enc IS NOT NULL
+       OR ai_settings.api_key_enc IS NULL
+       OR (ai_settings.provider = EXCLUDED.provider AND ai_settings.base_url = EXCLUDED.base_url)`,
     [input.enabled, input.provider, base, model, newKeyEnc, actor],
   );
+  // A saved credential is scoped to the exact provider and destination. Check
+  // the predicate in the atomic upsert, not a stale preflight read.
+  if (saved.rowCount === 0) {
+    throw new Error("أدخل مفتاحًا جديدًا عند تغيير المزوّد أو عنوان الخدمة.");
+  }
 
   // تفاصيل التدقيق: المفاتيح لا القيم — يكفي للسؤال «من غيّر إعدادات الخدمة؟»
   // بلا نقل أي سرّ إلى سجل لا يُحذف منه.
