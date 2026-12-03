@@ -361,12 +361,29 @@ export async function saveAiProvider(
          updated_by = EXCLUDED.updated_by,
          updated_at = clock_timestamp()
        -- A saved credential belongs to its original transport destination.
-       WHERE ai_providers.api_key_enc IS NULL
-          OR EXCLUDED.api_key_enc IS NOT NULL
-          OR (ai_providers.protocol_type IS NOT DISTINCT FROM EXCLUDED.protocol_type
-              AND ai_providers.base_url IS NOT DISTINCT FROM EXCLUDED.base_url
-              AND ai_providers.api_endpoint IS NOT DISTINCT FROM EXCLUDED.api_endpoint
-              AND ai_providers.organization_id IS NOT DISTINCT FROM EXCLUDED.organization_id)
+       WHERE (
+         ai_providers.api_key_enc IS NULL
+         OR EXCLUDED.api_key_enc IS NOT NULL
+         OR (ai_providers.protocol_type IS NOT DISTINCT FROM EXCLUDED.protocol_type
+             AND ai_providers.base_url IS NOT DISTINCT FROM EXCLUDED.base_url
+             AND ai_providers.api_endpoint IS NOT DISTINCT FROM EXCLUDED.api_endpoint
+             AND ai_providers.organization_id IS NOT DISTINCT FROM EXCLUDED.organization_id)
+       )
+       -- Custom headers may also hold opaque credentials. A new API key
+       -- does not authorize forwarding an old header value to a new destination.
+       AND (
+         (ai_providers.protocol_type IS NOT DISTINCT FROM EXCLUDED.protocol_type
+          AND ai_providers.base_url IS NOT DISTINCT FROM EXCLUDED.base_url
+          AND ai_providers.api_endpoint IS NOT DISTINCT FROM EXCLUDED.api_endpoint
+          AND ai_providers.organization_id IS NOT DISTINCT FROM EXCLUDED.organization_id)
+         OR NOT EXISTS (
+           SELECT 1
+           FROM jsonb_each_text(COALESCE(ai_providers.custom_headers::jsonb, '{}'::jsonb)) AS previous_header
+           JOIN jsonb_each_text(COALESCE(EXCLUDED.custom_headers::jsonb, '{}'::jsonb)) AS incoming_header
+             ON btrim(previous_header.value) = btrim(incoming_header.value)
+           WHERE btrim(previous_header.value) <> ''
+         )
+       )
        RETURNING *`,
       [
         id,
@@ -392,7 +409,7 @@ export async function saveAiProvider(
 
     // A rejected upsert must also roll back any default-provider switch.
     if (saved.rows.length === 0) {
-      throw new Error("يلزم إدخال مفتاحًا جديدًا عند تغيير وجهة اتصال المزود أو بروتوكوله أو مؤسسته.");
+      throw new Error("يلزم إدخال مفتاحًا جديدًا عند تغيير وجهة اتصال المزود أو بروتوكوله أو مؤسسته، وإزالة الترويسات السابقة أو استبدال قيمها.");
     }
 
     // تحديث ai_settings القديم إن كان هذا هو المزود الافتراضي (للتوافق الرجعي الكامل)
