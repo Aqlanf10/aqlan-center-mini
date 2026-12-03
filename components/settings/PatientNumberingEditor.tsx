@@ -14,9 +14,11 @@ import {
 export function PatientNumberingEditor({
   initial,
   onSaved,
+  onUnavailable,
 }: {
   initial: PatientNumberingSnapshot;
   onSaved: (next: PatientNumberingSnapshot) => void;
+  onUnavailable: () => void;
 }) {
   const [prefix, setPrefix] = useState(initial.prefix);
   const [firstNumber, setFirstNumber] = useState(initial.nextNumber);
@@ -66,6 +68,10 @@ export function PatientNumberingEditor({
         },
         body: JSON.stringify(body),
       });
+      if (response.status === 401 || response.status === 403 || response.status === 503) {
+        onUnavailable();
+        return;
+      }
       const result = await response.json();
       if (!response.ok) throw new Error(result?.message || "تعذّر حفظ ترقيم الملفات.");
       if (
@@ -83,7 +89,7 @@ export function PatientNumberingEditor({
       });
       setPrefix(result.prefix);
       setFirstNumber(result.nextNumber);
-      setConfirmation(`حُفظ طلب الترقيم بدءًا من ${canonicalPrefix}-${digits.padStart(5, "0")} للملفات الجديدة.`);
+      setConfirmation(`حُفظ إعداد الترقيم للملفات الجديدة بدءًا من ${canonicalPrefix}-${digits.padStart(5, "0")}. لم يصدر رقم ملف بهذا الحفظ.`);
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "تعذّر حفظ ترقيم الملفات.");
     } finally {
@@ -104,7 +110,9 @@ export function PatientNumberingEditor({
       <p className="mt-1 text-xs text-slate-600">
         تحتفظ الملفات السابقة والفواتير والسندات بأرقامها دون أي تغيير.{" "}
         {switchingSeries ? (
-          "سيتحقق النظام عند الحفظ من الرقم المتاح للبادئة المختارة."
+          canonicalPrefix === "P"
+            ? "أدخل رقم بداية لا يقل عن ٧٠٠٠. سيتحقق النظام عند الحفظ من الرقم المتاح لهذه البادئة."
+            : "أدخل رقم البداية للبادئة المختارة. يمكن البدء من ١ لبادئة غير مستخدمة؛ سيتحقق النظام عند الحفظ."
         ) : exhausted ? (
           "استُنفد نطاق الترقيم الحالي."
         ) : (
@@ -124,7 +132,11 @@ export function PatientNumberingEditor({
             className={field}
             required
             onChange={(event) => {
-              setPrefix(canonicalPatientPrefix(event.target.value) ?? event.target.value);
+              const nextPrefix = canonicalPatientPrefix(event.target.value) ?? event.target.value;
+              if (nextPrefix !== prefix) {
+                setFirstNumber(nextPrefix === initial.prefix ? initial.nextNumber : "");
+              }
+              setPrefix(nextPrefix);
               setConfirmation("");
               setError("");
             }}
@@ -151,8 +163,10 @@ export function PatientNumberingEditor({
       </div>
       {valid && canonicalPrefix ? (
         <p className="mt-2 text-xs">
-          أول رقم مطلوب <bdi>{canonicalPrefix}-{digits.padStart(5, "0")}</bdi>
+          الرقم المقترح قبل الحفظ <bdi>{canonicalPrefix}-{digits.padStart(5, "0")}</bdi>
         </p>
+      ) : canonicalPrefix && firstNumber === "" ? (
+        <p className="mt-2 text-xs text-slate-600">أدخل رقم بداية للمعاينة.</p>
       ) : (
         <p className="mt-2 text-xs text-red-700">تحقق من البادئة وأدخل عددًا صحيحًا ضمن النطاق المتاح.</p>
       )}
