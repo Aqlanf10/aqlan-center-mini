@@ -327,7 +327,7 @@ describe("التحقق من صحة مدخلات المزود (Provider Input Val
     ["synthetic"],
     "synthetic",
   ];
-  it.each(invalidCustomHeaderValues)("rejects malformed header value or container at save validation (%#)", customHeaders => {
+  it.each(invalidCustomHeaderValues.map(value => ({ value })))("rejects malformed header value or container at save validation (%#)", ({ value: customHeaders }) => {
     expect(validateProviderInput({
       ...validInput, customHeaders: customHeaders as AiProviderInput["customHeaders"],
     })).not.toBeNull();
