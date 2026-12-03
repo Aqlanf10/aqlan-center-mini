@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { OpenAiResponsesAdapter } from "../lib/ai-providers/adapters";
+import { OpenAiResponsesAdapter, OpenAiCompatibleAdapter, AnthropicCompatibleAdapter, GoogleGeminiAdapter } from "../lib/ai-providers/adapters";
 import { encryptSecret } from "../lib/secretbox";
 import type { AiProviderConfig } from "../lib/ai-providers/types";
 
@@ -74,5 +74,49 @@ describe("OpenAI response model metadata before persisted connection proof", () 
     const result = await new OpenAiResponsesAdapter().testConnection(provider(), response(model));
     expect(result.ok).toBe(true);
     expect(result.message).toContain(model);
+  });
+});
+
+describe("Other AI protocol adapters reject ambiguous managed headers before fetch", () => {
+  const cases: Array<{
+    adapter: OpenAiCompatibleAdapter | AnthropicCompatibleAdapter | GoogleGeminiAdapter;
+    baseUrl: string;
+    headers: Record<string, string>;
+  }> = [
+    { adapter: new OpenAiCompatibleAdapter(), baseUrl: "https://api.openai.com/v1", headers: { "content-type": "text/plain" } },
+    { adapter: new OpenAiCompatibleAdapter(), baseUrl: "https://api.openai.com/v1", headers: { "openai-organization": "synthetic-other-org" } },
+    { adapter: new AnthropicCompatibleAdapter(), baseUrl: "https://api.anthropic.com", headers: { "X-API-Key": "synthetic-other-key" } },
+    { adapter: new AnthropicCompatibleAdapter(), baseUrl: "https://api.anthropic.com", headers: { "Anthropic-Version": "invalid-version" } },
+    { adapter: new GoogleGeminiAdapter(), baseUrl: "https://generativelanguage.googleapis.com", headers: { "x-goog-api-key": "synthetic-other-key" } },
+    ...[new OpenAiCompatibleAdapter(), new AnthropicCompatibleAdapter(), new GoogleGeminiAdapter()].map(adapter => ({
+      adapter, baseUrl: "https://api.openai.com/v1", headers: { "X-Custom-Token": "first", "x-custom-token": "second" },
+    })),
+  ];
+  it.each(cases)("rejects ambiguous headers without sending a request", async ({ adapter, baseUrl, headers }) => {
+    let calls = 0;
+    const transport = (async () => {
+      calls++;
+      return new Response("{}");
+    }) as typeof fetch;
+    const result = await adapter.testConnection({
+      ...provider(), baseUrl, protocolType: adapter.protocol, organizationId: "synthetic-configured-org",
+      customHeaders: headers,
+    }, transport);
+    expect(result.ok).toBe(false);
+    expect(calls).toBe(0);
+    expect(result.message).not.toContain("synthetic-other-key");
+  });
+  it("allows an unrelated custom header for Chat Completions", async () => {
+    let calls = 0;
+    const transport = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      calls++;
+      expect(new Headers(init?.headers).get("x-custom-token")).toBe("synthetic-unrelated");
+      return new Response(JSON.stringify({ choices: [{ message: { content: "READY" } }] }));
+    }) as typeof fetch;
+    const result = await new OpenAiCompatibleAdapter().testConnection({
+      ...provider(), protocolType: "openai-compatible", customHeaders: { "X-Custom-Token": "synthetic-unrelated" },
+    }, transport);
+    expect(result.ok).toBe(true);
+    expect(calls).toBe(1);
   });
 });
