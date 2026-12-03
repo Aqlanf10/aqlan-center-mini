@@ -140,7 +140,7 @@ describe("provider connection evidence belongs to saved configuration", () => {
       baseUrl: row.base_url, model: "new-synthetic-model",
     }, "synthetic-owner");
     const [sql, params] = query.mock.calls.find(([statement]) => statement.includes("INSERT INTO ai_providers"))!;
-    expect(sql).toContain("WHERE ai_providers.api_key_enc IS NULL");
+    expect(sql).toContain("ai_providers.api_key_enc IS NULL");
     expect(sql).toContain("OR EXCLUDED.api_key_enc IS NOT NULL");
     for (const field of ["protocol_type", "base_url", "api_endpoint", "organization_id"]) {
       expect(sql).toContain("ai_providers." + field + " IS NOT DISTINCT FROM EXCLUDED." + field);
@@ -163,6 +163,37 @@ describe("provider connection evidence belongs to saved configuration", () => {
     expect(query.mock.calls.at(-1)?.[0]).toBe("ROLLBACK");
     expect(query.mock.calls.some(([sql]) => sql.includes("UPDATE ai_settings") || sql === "COMMIT")).toBe(false);
     expect(release).toHaveBeenCalledOnce();
+    expect(audit).not.toHaveBeenCalled();
+  });
+
+  it("guards reused custom header values on a changed destination even with a replacement key", async () => {
+    await saveAiProvider({
+      id: row.id, name: row.name, protocolType: "openai-responses",
+      baseUrl: "https://synthetic.invalid/v1", model: row.model,
+      apiKey: "synthetic-new-key",
+      customHeaders: { "X-Proxy-Token": "synthetic-opaque-header" },
+    }, "synthetic-owner");
+    const [sql, params] = query.mock.calls.find(([statement]) => statement.includes("INSERT INTO ai_providers"))!;
+    expect(sql).toContain("AND (");
+    expect(sql).toContain("OR NOT EXISTS");
+    expect(sql).toContain("jsonb_each_text(COALESCE(ai_providers.custom_headers::jsonb");
+    expect(sql).toContain("jsonb_each_text(COALESCE(EXCLUDED.custom_headers::jsonb");
+    expect(sql).toContain("btrim(previous_header.value) = btrim(incoming_header.value)");
+    expect(sql).toContain("WHERE btrim(previous_header.value) <> ''");
+    expect(params[7]).toBe("synthetic-temporary-ciphertext");
+    expect(params[9]).toBe(JSON.stringify({ "X-Proxy-Token": "synthetic-opaque-header" }));
+  });
+
+  it("rolls back the default switch when the custom header credential guard rejects the save", async () => {
+    query.mockImplementation(async () => ({ rows: [], rowCount: 0 }));
+    await expect(saveAiProvider({
+      id: row.id, name: row.name, protocolType: "openai-responses",
+      baseUrl: "https://synthetic.invalid/v1", model: row.model,
+      apiKey: "synthetic-new-key", isDefault: true,
+      customHeaders: { "X-Renamed-Token": "synthetic-opaque-header" },
+    }, "synthetic-owner")).rejects.toThrow(/الترويسات السابقة/);
+    expect(query.mock.calls.at(-1)?.[0]).toBe("ROLLBACK");
+    expect(query.mock.calls.some(([sql]) => sql.includes("UPDATE ai_settings") || sql === "COMMIT")).toBe(false);
     expect(audit).not.toHaveBeenCalled();
   });
 
