@@ -170,3 +170,21 @@ describe("Patient inventory cost handler cache policy", () => {
     expect((await response.json()).materialCostMinor).toBeNull();
   });
 });
+
+describe("Patient inventory cost handler role allowlist", () => {
+  it.each(["assistant", "cashier", "accountant"] as const)(
+    "rejects %s before patient scope or cost reads, even without proxy",
+    async (role) => {
+      mocks.requireSession.mockResolvedValue({ userId: 4, username: "synthetic.staff", role });
+      const response = await patientCost(
+        new Request("http://localhost/api/inventory/patient-cost?patientId=42"),
+      );
+      expect(response.status).toBe(403);
+      expect(response.headers.get("cache-control")).toBe("private, no-store");
+      expect(mocks.canAccessPatient).not.toHaveBeenCalled();
+      expect(mocks.issuedCostForPatient).not.toHaveBeenCalled();
+      expect(mocks.findUserByUsername).not.toHaveBeenCalled();
+      expect(await response.json()).toEqual({ message: "غير مصرّح لك بالوصول لهذا الملف." });
+    },
+  );
+});
