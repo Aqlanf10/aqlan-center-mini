@@ -11,3 +11,8 @@ No clinic database, production runtime configuration, or numbering activation is
 ## Not enabled
 The newer Studio export contains empty policy/authority dependencies. Its full server-side matrix, Claims v3, and stage attestation were not copied. Manager, clinician and service-worker controls are not presented as editable unless backed by a verified canonical editor. Keep the existing authority, restore and rollback gates intact.
 Before enabling numbering, demonstrate verified owner denial boundaries, independent reservation, an unused first number, preservation of old numbers and the high-water mark through an isolated restore, and safe return to the previous series. Do not infer activation from a healthy app or a green build.
+
+## Follow-up on the same branch
+- Mini's owner-only Governance Readiness screen uses the live numbering prerequisite read, not a copied Studio milestone report. It never certifies a release or exposes a number or authority identifier.
+- The central patient module includes the existing doctor's patient-creation permission, for one active doctor at a time. It does not change patient scope, imaging, finance or other doctor grants; existing revision checks fence both editors. The audit is in the same transaction as the permission change.
+- The Studio Leadership presentation is adapted to Mini's existing five tabs and read-only data contracts. The donor Trial Balance card is not imported: it uses an initialization write and does not match the existing Mini interface.

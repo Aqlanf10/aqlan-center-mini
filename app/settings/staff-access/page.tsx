@@ -7,6 +7,7 @@ import type { ReactNode } from "react";
 import { parseStaffAccessEmployee } from "@/lib/staff-access-location";
 import { StudioStaffAccessFrame, type StudioModuleId } from "@/components/settings/studio-staff-access-frame";
 import { CLINIC_ZONE_FALLBACK } from "@/lib/clinicZone";
+import { StaffDoctorIntakeEditor } from "@/components/settings/staff-doctor-intake-editor";
 import { StaffFinanceEditor } from "@/components/settings/staff-finance-editor";
 
 const permissionLabels = {
@@ -32,6 +33,7 @@ export default function StaffAccessPage() {
   const [status, setStatus] = useState("");
   const [busy, setBusy] = useState(false);
   const [financeNavigationBlocked, setFinanceNavigationBlocked] = useState(false);
+  const [doctorNavigationBlocked, setDoctorNavigationBlocked] = useState(false);
   const [reload, setReload] = useState(0);
 
   useEffect(() => {
@@ -73,7 +75,7 @@ export default function StaffAccessPage() {
 
   const changes = view && draft && view.id === activeReceptionId ? keys.filter((key) => view.grants[key] !== draft[key]) : [];
   function select(id: number | null) {
-    if (busy || auditLoading || changes.length || financeNavigationBlocked) return;
+    if (busy || auditLoading || changes.length || financeNavigationBlocked || doctorNavigationBlocked) return;
     setSelectedId(id);
     setView(null);
     setAudit(null);
@@ -137,6 +139,10 @@ export default function StaffAccessPage() {
   }
 
   const editors: Partial<Record<StudioModuleId, ReactNode>> = {};
+  if (selected?.role === "doctor") {
+    editors.patients = <StaffDoctorIntakeEditor key={selected.id} staffId={selected.id}
+      displayName={selected.displayName} onNavigationBlockedChange={setDoctorNavigationBlocked} />;
+  }
   const auditContent = (
     <div className="space-y-2 border-t border-slate-200 pt-3">
       <button type="button" disabled={busy || auditLoading} onClick={() => void loadAudit()} className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-bold">
@@ -199,6 +205,7 @@ export default function StaffAccessPage() {
         <Link href="/settings">الإعدادات</Link>
         {staff !== null && <>
           <Link href="/settings/patient-numbering">ترقيم ملفات المرضى</Link>
+          <Link href="/settings/staff-access/readiness">جاهزية الحوكمة</Link>
           <Link href="/settings/readiness">فحوصات جاهزية الإطلاق</Link>
         </>}
       </nav>
@@ -207,9 +214,9 @@ export default function StaffAccessPage() {
       {staff === null && !error && <p role="status" className="rounded-xl border bg-white p-4 text-sm">جارٍ تحميل حسابات الطاقم…</p>}
       {staff !== null && <StudioStaffAccessFrame
         staff={staff} selectedId={selectedId} onSelect={select} moduleEditors={editors}
-        navigationBlocked={busy || auditLoading || changes.length > 0 || financeNavigationBlocked}
-        backedActions={receptionLoaded ? ["finance.payments.collect", "finance.receipts.print_own"] : []}
-        notice={selected && activeReceptionId === null && !activeFinance
+        navigationBlocked={busy || auditLoading || changes.length > 0 || financeNavigationBlocked || doctorNavigationBlocked}
+        backedActions={receptionLoaded ? ["finance.payments.collect", "finance.receipts.print_own"] : selected?.role === "doctor" ? ["patients.create"] : []}
+        notice={selected && selected.role !== "doctor" && activeReceptionId === null && !activeFinance
           ? <p className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950">لا يوجد محرّر مرتبط لهذا الحساب هنا بعد. صلاحياته الحالية لا تتغير بتصفح هذه اللوحة.</p> : undefined}
         onAuditOpen={activeReceptionId === null ? undefined : () => void loadAudit()}
         audit={activeReceptionId === null ? undefined : auditContent}
