@@ -148,3 +148,25 @@ describe("Reception patient amounts stay separate from inventory costing", () =>
     expect(mocks.issuedCostForPatient).not.toHaveBeenCalled();
   });
 });
+
+describe("Patient inventory cost handler cache policy", () => {
+  it.each([200, 400, 401, 403, 500])("marks direct response %s private and no-store", async (status) => {
+    mocks.requireSession.mockResolvedValue(status === 401 ? null : {
+      userId: 1, username: "synthetic.admin", role: "admin",
+    });
+    mocks.canAccessPatient.mockResolvedValue(status !== 403);
+    if (status === 500) mocks.issuedCostForPatient.mockRejectedValueOnce(new Error("synthetic read failure"));
+    const id = status === 400 ? "invalid" : "42";
+    const response = await patientCost(new Request("http://localhost/api/inventory/patient-cost?patientId=" + id));
+    expect(response.status).toBe(status);
+    expect(response.headers.get("cache-control")).toBe("private, no-store");
+  });
+
+  it("marks a masked reception response private and no-store too", async () => {
+    mocks.requireSession.mockResolvedValue({ userId: 3, username: "synthetic.desk", role: "reception" });
+    const response = await patientCost(new Request("http://localhost/api/inventory/patient-cost?patientId=42"));
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe("private, no-store");
+    expect((await response.json()).materialCostMinor).toBeNull();
+  });
+});
