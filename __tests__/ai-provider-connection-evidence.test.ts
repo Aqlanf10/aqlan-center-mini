@@ -134,6 +134,49 @@ describe("provider connection evidence belongs to saved configuration", () => {
   });
 
 
+  it("binds saved credential reuse to the original transport in the atomic upsert", async () => {
+    await saveAiProvider({
+      id: row.id, name: row.name, protocolType: "openai-responses",
+      baseUrl: row.base_url, model: "new-synthetic-model",
+    }, "synthetic-owner");
+    const [sql, params] = query.mock.calls.find(([statement]) => statement.includes("INSERT INTO ai_providers"))!;
+    expect(sql).toContain("WHERE ai_providers.api_key_enc IS NULL");
+    expect(sql).toContain("OR EXCLUDED.api_key_enc IS NOT NULL");
+    for (const field of ["protocol_type", "base_url", "api_endpoint", "organization_id"]) {
+      expect(sql).toContain("ai_providers." + field + " IS NOT DISTINCT FROM EXCLUDED." + field);
+    }
+    expect(params[7]).toBeNull();
+  });
+
+  it.each([
+    { baseUrl: "https://synthetic.invalid/v1" },
+    { protocolType: "openai-compatible" as const },
+    { apiEndpoint: "/synthetic" },
+    { organizationId: "synthetic-org" },
+  ])("rolls back a rejected credential destination change (%j)", async change => {
+    query.mockImplementation(async () => ({ rows: [], rowCount: 0 }));
+    await expect(saveAiProvider({
+      id: row.id, name: row.name, protocolType: "openai-responses",
+      baseUrl: row.base_url, model: row.model, isDefault: true,
+      enabled: false, ...change,
+    }, "synthetic-owner")).rejects.toThrow(/مفتاحًا جديدًا/);
+    expect(query.mock.calls.at(-1)?.[0]).toBe("ROLLBACK");
+    expect(query.mock.calls.some(([sql]) => sql.includes("UPDATE ai_settings") || sql === "COMMIT")).toBe(false);
+    expect(release).toHaveBeenCalledOnce();
+    expect(audit).not.toHaveBeenCalled();
+  });
+
+  it("passes a replacement credential for a changed destination", async () => {
+    await saveAiProvider({
+      id: row.id, name: row.name, protocolType: "openai-responses",
+      baseUrl: "https://synthetic.invalid/v1", model: row.model,
+      apiKey: "synthetic-new-key",
+    }, "synthetic-owner");
+    const [, params] = query.mock.calls.find(([statement]) => statement.includes("INSERT INTO ai_providers"))!;
+    expect(params[7]).toBe("synthetic-temporary-ciphertext");
+    expect(query.mock.calls.at(-1)?.[0]).toBe("COMMIT");
+  });
+
   it("rolls back the registry save when legacy synchronization fails", async () => {
     query.mockImplementation(async (sql: string) => {
       if (sql.includes("UPDATE ai_settings")) throw new Error("synthetic sync failure");
