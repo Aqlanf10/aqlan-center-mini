@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { PGlite } from "@electric-sql/pglite";
 import { saveAiProvider, testAiProviderConnection } from "../lib/ai-providers/registry";
 
 const { query, connect, release, audit, testConnection, encryptSecret } = vi.hoisted(() => ({
@@ -195,6 +196,41 @@ describe("provider connection evidence belongs to saved configuration", () => {
     expect(query.mock.calls.at(-1)?.[0]).toBe("ROLLBACK");
     expect(query.mock.calls.some(([sql]) => sql.includes("UPDATE ai_settings") || sql === "COMMIT")).toBe(false);
     expect(audit).not.toHaveBeenCalled();
+  });
+
+  it("executes the custom-header destination guard against an isolated SQL fixture", async () => {
+    const db = new PGlite();
+    try {
+      await db.exec(`CREATE TABLE ai_providers (
+        id text PRIMARY KEY, name text, protocol_type text, base_url text, api_endpoint text,
+        model text, models text[], api_key_enc text, organization_id text, custom_headers jsonb,
+        timeout_ms integer, max_tokens integer, temperature numeric, enabled boolean,
+        is_default boolean, priority integer, task_models jsonb, updated_by text,
+        updated_at timestamptz, last_test_at timestamptz, last_test_ok boolean,
+        last_test_message text, last_test_latency integer, created_at timestamptz
+      )`);
+      await db.query("INSERT INTO ai_providers (id,name,protocol_type,base_url,model,api_key_enc,custom_headers,is_default) VALUES ($1,$2,$3,$4,$5,$6,$7,true)",
+        [row.id, row.name, row.protocol_type, row.base_url, row.model, row.api_key_enc, JSON.stringify({ "X-Original": "synthetic-opaque-header" })]);
+      query.mockImplementation(async (sql: string, params: unknown[] = []) => {
+        const result = await db.query(sql, params);
+        return { rows: result.rows, rowCount: result.affectedRows };
+      });
+      const input = { id: row.id, name: row.name, protocolType: "openai-responses" as const,
+        baseUrl: row.base_url, model: row.model, customHeaders: { "X-Original": "synthetic-opaque-header" } };
+      const newDestination = { ...input, baseUrl: "https://synthetic.invalid/v1", apiKey: "synthetic-new-key" };
+      await expect(saveAiProvider({ ...newDestination, customHeaders: { "X-Renamed": " synthetic-opaque-header " } }, "synthetic-owner")).rejects.toThrow(/الترويسات السابقة/);
+      expect((await db.query("SELECT base_url,api_key_enc,custom_headers,is_default FROM ai_providers")).rows).toEqual([
+        { base_url: row.base_url, api_key_enc: row.api_key_enc, custom_headers: input.customHeaders, is_default: true },
+      ]);
+      expect(audit).not.toHaveBeenCalled();
+      await saveAiProvider({ ...input, model: "new-synthetic-model" }, "synthetic-owner");
+      await saveAiProvider({ ...newDestination, customHeaders: { "X-Original": "synthetic-replacement-header" } }, "synthetic-owner");
+      expect((await db.query("SELECT base_url,api_key_enc,custom_headers FROM ai_providers")).rows).toEqual([
+        { base_url: newDestination.baseUrl, api_key_enc: "synthetic-temporary-ciphertext", custom_headers: { "X-Original": "synthetic-replacement-header" } },
+      ]);
+    } finally {
+      await db.close();
+    }
   });
 
   it("passes a replacement credential for a changed destination", async () => {
