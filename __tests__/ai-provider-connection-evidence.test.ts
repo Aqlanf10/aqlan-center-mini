@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
-import { reorderAiProviders, saveAiProvider, testAiProviderConnection } from "../lib/ai-providers/registry";
+import { deleteAiProvider, reorderAiProviders, saveAiProvider, testAiProviderConnection } from "../lib/ai-providers/registry";
 
 const { query, connect, release, audit, testConnection, encryptSecret } = vi.hoisted(() => ({
   query: vi.fn(), connect: vi.fn(), release: vi.fn(), audit: vi.fn(), testConnection: vi.fn(), encryptSecret: vi.fn(),
@@ -257,6 +257,64 @@ describe("provider connection evidence belongs to saved configuration", () => {
     expect(query.mock.calls.some(([sql]) => sql === "COMMIT")).toBe(false);
     expect(release).toHaveBeenCalledOnce();
     expect(audit).not.toHaveBeenCalled();
+  });
+
+  it("protects the last provider and a missing provider under the write lock", async () => {
+    query.mockImplementation(async (sql: string) => ({
+      rows: sql.startsWith("SELECT id, name") ? [{ id: row.id, name: row.name, is_default: true }] : [],
+      rowCount: 1,
+    }));
+    expect((await deleteAiProvider("missing", "synthetic-owner")).ok).toBe(false);
+    expect((await deleteAiProvider(row.id, "synthetic-owner")).ok).toBe(false);
+    expect(query.mock.calls.filter(([sql]) => sql.startsWith("LOCK TABLE"))).toHaveLength(2);
+    expect(query.mock.calls.some(([sql]) => sql.startsWith("DELETE") || sql.startsWith("UPDATE"))).toBe(false);
+    expect(audit).not.toHaveBeenCalled();
+  });
+
+  it("rolls back deletion if legacy default synchronization fails, then switches both stores in isolated SQL", async () => {
+    const db = new PGlite();
+    try {
+      await db.exec(`CREATE TABLE ai_providers (
+        id text PRIMARY KEY, name text, is_default boolean, priority integer,
+        base_url text, model text, api_key_enc text, enabled boolean
+      );
+      CREATE TABLE ai_settings (
+        id integer PRIMARY KEY, provider text, base_url text, model text, api_key_enc text,
+        enabled boolean, updated_at timestamptz, last_test_at timestamptz,
+        last_test_ok boolean, last_test_message text
+      );
+      INSERT INTO ai_providers VALUES
+        ('old','Old',true,1,'https://old.invalid','old-model','old-key',true),
+        ('z-next','Z',false,2,'https://z.invalid','z-model','z-key',true),
+        ('a-next','A',false,2,'https://a.invalid','a-model',NULL,true);
+      INSERT INTO ai_settings VALUES
+        (1,'old','https://old.invalid','old-model','old-key',true,NOW(),NOW(),true,'old-proof');`);
+      let failSync = true;
+      query.mockImplementation(async (sql: string, params: unknown[] = []) => {
+        if (failSync && sql.includes("UPDATE ai_settings")) throw new Error("synthetic legacy sync failure");
+        const result = await db.query(sql, params);
+        return { rows: result.rows, rowCount: result.affectedRows };
+      });
+      await expect(deleteAiProvider("old", "synthetic-owner")).rejects.toThrow("synthetic legacy sync failure");
+      expect((await db.query("SELECT id FROM ai_providers WHERE is_default")).rows).toEqual([{ id: "old" }]);
+      expect((await db.query("SELECT provider, api_key_enc FROM ai_settings")).rows).toEqual([{ provider: "old", api_key_enc: "old-key" }]);
+      expect(audit).not.toHaveBeenCalled();
+      failSync = false;
+      expect(await deleteAiProvider("old", "synthetic-owner")).toEqual({ ok: true });
+      expect((await db.query("SELECT id,is_default FROM ai_providers ORDER BY id")).rows).toEqual([
+        { id: "a-next", is_default: true }, { id: "z-next", is_default: false },
+      ]);
+      expect((await db.query("SELECT provider,base_url,model,api_key_enc,last_test_at,last_test_ok,last_test_message FROM ai_settings")).rows).toEqual([
+        { provider: "a-next", base_url: "https://a.invalid", model: "a-model", api_key_enc: null,
+          last_test_at: null, last_test_ok: null, last_test_message: null },
+      ]);
+      expect(audit).toHaveBeenCalledOnce();
+      expect(await deleteAiProvider("z-next", "synthetic-owner")).toEqual({ ok: true });
+      expect((await db.query("SELECT provider FROM ai_settings")).rows).toEqual([{ provider: "a-next" }]);
+      expect((await deleteAiProvider("a-next", "synthetic-owner")).ok).toBe(false);
+    } finally {
+      await db.close();
+    }
   });
 
   it("commits all provider priority updates under the registry write lock", async () => {
