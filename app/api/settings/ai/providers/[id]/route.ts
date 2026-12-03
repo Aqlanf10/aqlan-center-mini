@@ -29,9 +29,13 @@ export async function PUT(
   }
 
   const { id } = await params;
-  const existing = await getAiProvider(id);
-  if (!existing) {
-    return NextResponse.json({ message: "المزود غير موجود." }, { status: 404 });
+  try {
+    const existing = await getAiProvider(id);
+    if (!existing) {
+      return NextResponse.json({ message: "المزود غير موجود." }, { status: 404 });
+    }
+  } catch {
+    return NextResponse.json({ message: "تعذّر تحميل المزود." }, { status: 500 });
   }
 
   let body: unknown;
@@ -79,10 +83,14 @@ export async function DELETE(
   }
 
   const { id } = await params;
-  const result = await deleteAiProvider(id, session.username, session.role);
-  if (!result.ok) {
-    return NextResponse.json({ message: result.message || "تعذر الحذف." }, { status: 400 });
-  }
+  try {
+    const result = await deleteAiProvider(id, session.username, session.role);
+    if (!result.ok) {
+      return NextResponse.json({ message: result.message || "تعذر الحذف." }, { status: 400 });
+    }
 
-  return NextResponse.json({ ok: true });
+    return NextResponse.json({ ok: true });
+  } catch {
+    return NextResponse.json({ message: "تعذّر حذف المزود." }, { status: 500 });
+  }
 }

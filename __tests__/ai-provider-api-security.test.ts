@@ -262,6 +262,40 @@ describe("عمليات المدير المشروعة وعدم تسريب الم�
     },
   );
 
+  it.each([new Error("synthetic-lookup-secret"), "synthetic-lookup-secret"])(
+    "returns a generic error when update lookup fails",
+    async (failure) => {
+      mocks.getProvider.mockRejectedValueOnce(failure);
+      const req = new Request("http://localhost/api/settings/ai/providers/openai", {
+        method: "PUT", body: JSON.stringify({}),
+      });
+      const res = await updateProvider(req, { params: Promise.resolve({ id: "openai" }) });
+      expect(res.status).toBe(500);
+      expect(await res.json()).toEqual({ message: "تعذّر تحميل المزود." });
+      expect(mocks.saveProvider).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([new Error("synthetic-delete-secret"), "synthetic-delete-secret"])(
+    "returns a generic error when deletion fails unexpectedly",
+    async (failure) => {
+      mocks.deleteProvider.mockRejectedValueOnce(failure);
+      const req = new Request("http://localhost/api/settings/ai/providers/openai", { method: "DELETE" });
+      const res = await removeProvider(req, { params: Promise.resolve({ id: "openai" }) });
+      expect(res.status).toBe(500);
+      expect(await res.json()).toEqual({ message: "تعذّر حذف المزود." });
+      expect(mocks.deleteProvider).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("preserves the last-provider deletion guard", async () => {
+    mocks.deleteProvider.mockResolvedValue({ ok: false, message: "لا يمكن حذف المزود الوحيد في النظام." });
+    const req = new Request("http://localhost/api/settings/ai/providers/openai", { method: "DELETE" });
+    const res = await removeProvider(req, { params: Promise.resolve({ id: "openai" }) });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ message: "لا يمكن حذف المزود الوحيد في النظام." });
+  });
+
   it("يسمح للمدير بحذف مزود بنجاح", async () => {
     mocks.deleteProvider.mockResolvedValue({ ok: true });
 
