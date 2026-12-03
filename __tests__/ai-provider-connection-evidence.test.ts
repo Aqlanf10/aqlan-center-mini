@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
-import { saveAiProvider, testAiProviderConnection } from "../lib/ai-providers/registry";
+import { reorderAiProviders, saveAiProvider, testAiProviderConnection } from "../lib/ai-providers/registry";
 
 const { query, connect, release, audit, testConnection, encryptSecret } = vi.hoisted(() => ({
   query: vi.fn(), connect: vi.fn(), release: vi.fn(), audit: vi.fn(), testConnection: vi.fn(), encryptSecret: vi.fn(),
@@ -257,6 +257,58 @@ describe("provider connection evidence belongs to saved configuration", () => {
     expect(query.mock.calls.some(([sql]) => sql === "COMMIT")).toBe(false);
     expect(release).toHaveBeenCalledOnce();
     expect(audit).not.toHaveBeenCalled();
+  });
+
+  it("commits all provider priority updates under the registry write lock", async () => {
+    await reorderAiProviders(["synthetic-b", "synthetic-a"], "synthetic-owner");
+    expect(query.mock.calls.map(([sql]) => sql)).toEqual([
+      "BEGIN", "LOCK TABLE ai_providers IN SHARE ROW EXCLUSIVE MODE",
+      "UPDATE ai_providers SET priority = $1 WHERE id = $2",
+      "UPDATE ai_providers SET priority = $1 WHERE id = $2", "COMMIT",
+    ]);
+    expect(query.mock.calls[2][1]).toEqual([1, "synthetic-b"]);
+    expect(query.mock.calls[3][1]).toEqual([2, "synthetic-a"]);
+    expect(release).toHaveBeenCalledOnce();
+    expect(audit).toHaveBeenCalledOnce();
+    expect(audit.mock.calls[0][0].details).toEqual({ orderedIds: ["synthetic-b", "synthetic-a"] });
+  });
+
+  it("rolls back priority updates and suppresses the success audit on a mid-list write failure", async () => {
+    query.mockImplementation(async (sql: string, params: unknown[] = []) => {
+      if (sql.startsWith("UPDATE") && params[1] === "synthetic-a") {
+        throw new Error("synthetic write failure");
+      }
+      return { rows: [], rowCount: 1 };
+    });
+    await expect(reorderAiProviders(["synthetic-b", "synthetic-a"], "synthetic-owner"))
+      .rejects.toThrow("synthetic write failure");
+    expect(query.mock.calls.at(-1)?.[0]).toBe("ROLLBACK");
+    expect(query.mock.calls.some(([sql]) => sql === "COMMIT")).toBe(false);
+    expect(release).toHaveBeenCalledOnce();
+    expect(audit).not.toHaveBeenCalled();
+  });
+
+  it("preserves persisted priorities when a reorder contains a missing provider in isolated SQL", async () => {
+    const db = new PGlite();
+    try {
+      await db.exec("CREATE TABLE ai_providers (id text PRIMARY KEY, priority integer NOT NULL)");
+      await db.exec("INSERT INTO ai_providers VALUES ('synthetic-a', 1), ('synthetic-b', 2)");
+      query.mockImplementation(async (sql: string, params: unknown[] = []) => {
+        const result = await db.query(sql, params);
+        return { rows: result.rows, rowCount: result.affectedRows };
+      });
+      await expect(reorderAiProviders(["synthetic-b", "synthetic-missing"], "synthetic-owner"))
+        .rejects.toThrow(/غير موجود/);
+      expect((await db.query("SELECT id, priority FROM ai_providers ORDER BY id")).rows)
+        .toEqual([{ id: "synthetic-a", priority: 1 }, { id: "synthetic-b", priority: 2 }]);
+      expect(audit).not.toHaveBeenCalled();
+      await reorderAiProviders(["synthetic-b", "synthetic-a"], "synthetic-owner");
+      expect((await db.query("SELECT id, priority FROM ai_providers ORDER BY id")).rows)
+        .toEqual([{ id: "synthetic-a", priority: 2 }, { id: "synthetic-b", priority: 1 }]);
+      expect(audit).toHaveBeenCalledOnce();
+    } finally {
+      await db.close();
+    }
   });
 
   it("serializes interleaved saves so a rotation cannot be overwritten by an older saved row", async () => {
