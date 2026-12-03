@@ -315,6 +315,30 @@ describe("التحقق من صحة مدخلات المزود (Provider Input Val
     })).toBeNull();
   });
 
+  const invalidCustomHeaderValues: unknown[] = [
+    { "X-Token": "bad\u0000value" },
+    { "X-Token": "bad\u000bvalue" },
+    { "X-Token": "bad\u007fvalue" },
+    { "X-Token": "bad\r\nvalue" },
+    { "X-Token": "bad\u0100value" },
+    { "X-Token": 123 },
+    { "X-Token": null },
+    { "X-Token": ["synthetic"] },
+    ["synthetic"],
+    "synthetic",
+  ];
+  it.each(invalidCustomHeaderValues)("rejects malformed header value or container at save validation (%#)", customHeaders => {
+    expect(validateProviderInput({
+      ...validInput, customHeaders: customHeaders as AiProviderInput["customHeaders"],
+    })).not.toBeNull();
+  });
+
+  it("accepts valid byte-valued custom headers, including horizontal tab", () => {
+    expect(validateProviderInput({
+      ...validInput, customHeaders: { "X-Token": "synthetic\tvalue\u00e9" },
+    })).toBeNull();
+  });
+
   const managedHeaderCases: Array<[AiProviderInput["protocolType"], string]> = [
     ["openai-compatible", "CoNtEnT-TyPe"],
     ["openai-responses", "Content-Type"],
