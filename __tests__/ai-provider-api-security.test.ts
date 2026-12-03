@@ -146,6 +146,19 @@ describe("عمليات المدير المشروعة وعدم تسريب الم�
     expect(p.keyMasked).toContain("••••");
   });
 
+  it.each([new Error("synthetic-provider-secret"), "synthetic-provider-secret"])(
+    "does not expose raw registry read errors to an authenticated administrator",
+    async (failure) => {
+      mocks.listProviders.mockRejectedValue(failure);
+      const res = await getProviders();
+      expect(res.status).toBe(500);
+      const body = await res.json();
+      expect(body).toEqual({ message: "تعذّر تحميل مزودي الذكاء الاصطناعي." });
+      expect(JSON.stringify(body)).not.toContain("synthetic-provider-secret");
+      expect(mocks.listProviders).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it("يسمح للمدير بإنشاء مزود جديد بنجاح", async () => {
     mocks.saveProvider.mockResolvedValue({
       id: "groq-fast",
