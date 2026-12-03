@@ -31,6 +31,10 @@ export async function GET(request: Request) {
   if (!session) {
     return privateJson({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, 401);
   }
+  // Mirror the existing CLINIC route allowlist even when called without proxy.
+  if (session.role !== "admin" && session.role !== "doctor" && session.role !== "reception") {
+    return privateJson({ message: "غير مصرّح لك بالوصول لهذا الملف." }, 403);
+  }
   const patientId = Number(new URL(request.url).searchParams.get("patientId"));
   if (!Number.isInteger(patientId) || patientId <= 0) {
     return privateJson({ message: "رقم الملف غير صالح." }, 400);
