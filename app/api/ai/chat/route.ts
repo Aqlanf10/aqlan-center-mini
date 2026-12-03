@@ -254,7 +254,9 @@ export async function POST(request: Request) {
         : [
           { role: "system", content: ADMIN_ASSISTANT_SYSTEM_PROMPT },
           // أسماء المسجّلين في المركز تُقنَّع أولًا، ثم الهواتف والأرقام والبريد.
-          { role: "user", content: deIdentifyClinicalContext(redactPersonNames(latestUserMsg, await personNameTokens().catch(() => new Set<string>()))) },
+          // A failed name lookup must abort external egress, not simulate an empty clinic.
+          // The surrounding catch preserves the authorized local response.
+          { role: "user", content: deIdentifyClinicalContext(redactPersonNames(latestUserMsg, await personNameTokens())) },
         ];
 
       const cloudResult = await aiChat({
