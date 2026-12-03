@@ -185,11 +185,18 @@ export function sanitizeCustomHeaders(
 ): { ok: boolean; reason?: string; headers: Record<string, string> } {
   if (!headers) return { ok: true, headers: {} };
   const clean: Record<string, string> = {};
+  const seen = new Set<string>();
   for (const [rawName, rawValue] of Object.entries(headers)) {
-    const name = rawName.trim().toLowerCase();
-    if (!name || name.includes(":") || /[\r\n]/.test(rawName) || /[\r\n]/.test(String(rawValue))) {
+    const name = rawName.toLowerCase();
+    // HTTP field names are tokens, not free text. Reject ambiguity before
+    // persisting settings, including case-insensitive duplicate names.
+    if (!/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(rawName) || /[\r\n]/.test(String(rawValue))) {
       return { ok: false, reason: "ترويسة مخصصة غير صالحة.", headers: {} };
     }
+    if (seen.has(name)) {
+      return { ok: false, reason: "ترويسات المزود المخصصة تحتوي أسماء مكررة.", headers: {} };
+    }
+    seen.add(name);
     if (FORBIDDEN_CUSTOM_HEADERS.has(name)) {
       return {
         ok: false,
@@ -199,7 +206,7 @@ export function sanitizeCustomHeaders(
     }
     // الاسم الأصلي كما كتبه المدير (HTTP غير حساس لحالة الأحرف أصلًا) —
     // الفحص يجري على الصغيرة، والتمرير على الشكل الأصلي.
-    clean[rawName] = String(rawValue);
+    Object.defineProperty(clean, rawName, { value: String(rawValue), enumerable: true, writable: true, configurable: true });
   }
   return { ok: true, headers: clean };
 }
