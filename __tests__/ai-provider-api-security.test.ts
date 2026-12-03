@@ -11,6 +11,11 @@ const mocks = vi.hoisted(() => ({
   testProviderConnection: vi.fn(),
   getProviderById: vi.fn(),
   getProvider: vi.fn(),
+  consumeSecurityLimit: vi.fn(),
+}));
+
+vi.mock("@/lib/security-rate-limit", () => ({
+  consumeSecurityLimit: mocks.consumeSecurityLimit,
 }));
 
 vi.mock("@/lib/session", () => ({
@@ -39,6 +44,7 @@ import { POST as testProvider } from "../app/api/settings/ai/providers/[id]/test
 
 beforeEach(() => {
   vi.resetAllMocks();
+  mocks.consumeSecurityLimit.mockResolvedValue({ allowed: true, retryAfterSeconds: 0 });
   // الوضع الافتراضي: جلسة مستخدم غير مدير (استقبال/طبيب)
   mocks.session.mockResolvedValue({
     userId: 10,
@@ -372,6 +378,32 @@ describe("عمليات المدير المشروعة وعدم تسريب الم�
       ok: false, message: "تعذّر فحص الاتصال بالمزوّد.", latencyMs: 0,
     });
     expect(mocks.testProviderConnection).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not call a paid provider when rate-limit accounting is unavailable", async () => {
+    mocks.consumeSecurityLimit.mockRejectedValueOnce(new Error("synthetic-private-limiter-detail"));
+    const request = new Request("http://localhost/api/settings/ai/providers/openai/test", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: "{}",
+    });
+    const result = await testProvider(request, { params: Promise.resolve({ id: "openai" }) });
+    expect(result.status).toBe(503);
+    expect(result.headers.get("Cache-Control")).toBe("no-store");
+    expect(await result.json()).toEqual({ message: "اختبار الاتصال غير متاح مؤقتًا. أعد المحاولة لاحقًا." });
+    expect(mocks.consumeSecurityLimit).toHaveBeenCalledWith(expect.objectContaining({
+      scope: "ai-provider-test", failClosed: true,
+    }));
+    expect(mocks.testProviderConnection).not.toHaveBeenCalled();
+  });
+
+  it("preserves rate-limit denial and Retry-After without calling the provider", async () => {
+    mocks.consumeSecurityLimit.mockResolvedValueOnce({ allowed: false, retryAfterSeconds: 23 });
+    const request = new Request("http://localhost/api/settings/ai/providers/openai/test", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: "{}",
+    });
+    const result = await testProvider(request, { params: Promise.resolve({ id: "openai" }) });
+    expect(result.status).toBe(429);
+    expect(result.headers.get("Retry-After")).toBe("23");
+    expect(mocks.testProviderConnection).not.toHaveBeenCalled();
   });
 
   it("tests the saved OpenAI credential with an empty JSON object", async () => {

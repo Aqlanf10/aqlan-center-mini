@@ -25,13 +25,24 @@ export async function POST(
 
   /* (P2/S10) اختبار الاتصال نداء صادر فعلي إلى مزود — حدّ موزّع لكل مدير
      يمنع الاستنزاف والتكلفة، وبصمة HMAC لا تخزّن مفتاحًا خامًا. */
-  const limit = await consumeSecurityLimit({
-    scope: "ai-provider-test",
-    identifier: session.username,
-    maximum: AI_PROVIDER_TEST_RATE_LIMIT.maximum,
-    windowMinutes: AI_PROVIDER_TEST_RATE_LIMIT.windowMinutes,
-    headers: request.headers,
-  });
+  let limit: Awaited<ReturnType<typeof consumeSecurityLimit>>;
+  try {
+    limit = await consumeSecurityLimit({
+      scope: "ai-provider-test",
+      identifier: session.username,
+      maximum: AI_PROVIDER_TEST_RATE_LIMIT.maximum,
+      windowMinutes: AI_PROVIDER_TEST_RATE_LIMIT.windowMinutes,
+      headers: request.headers,
+      failClosed: true,
+    });
+  } catch {
+    // This endpoint can incur external provider costs. Never continue when
+    // distributed rate-limit accounting cannot be established.
+    return NextResponse.json(
+      { message: "اختبار الاتصال غير متاح مؤقتًا. أعد المحاولة لاحقًا." },
+      { status: 503, headers: { "Cache-Control": "no-store" } },
+    );
+  }
   if (!limit.allowed) {
     return NextResponse.json(
       { message: "اختبارات اتصال كثيرة. أعد المحاولة بعد قليل." },

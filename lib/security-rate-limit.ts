@@ -30,6 +30,8 @@ export interface SecurityLimitSpec {
   identifier: string;
   maximum: number;
   windowMinutes: number;
+  /** Paid or otherwise sensitive callers must not bypass an unavailable limiter. */
+  failClosed?: boolean;
   /** ترويسات الطلب — لاستخراج المصدر خلف وسيط موثوق. */
   headers: Headers;
 }
@@ -39,11 +41,13 @@ export interface SecurityLimitSpec {
  * مفتوح هنا؟ لا: نعيد allowed=true (استمرار الخدمة) — نفس قرار حدود
  * الدخول القائمة: الحدّ طبقة حماية ضد الإساءة، وعطل القاعدة لا يوقف
  * العيادة. المسارات الحرجة (الدخول) لديها حدودها الخاصة المتشددة.
+ * Explicit failClosed callers instead receive an unavailable error and must stop.
  */
 export async function consumeSecurityLimit(spec: SecurityLimitSpec): Promise<SecurityLimitResult> {
   const secret = process.env.SESSION_SECRET;
   if (!secret || secret.length < 32) {
     // بلا سرّ لا بصمة HMAC — لا نخزن هوية خام بأي حال.
+    if (spec.failClosed) throw new Error("Security rate limiter unavailable");
     return { allowed: true, retryAfterSeconds: 0 };
   }
   const hmac = (value: string) => createHmac("sha256", secret).update(value).digest("hex");
@@ -61,6 +65,7 @@ export async function consumeSecurityLimit(spec: SecurityLimitSpec): Promise<Sec
   try {
     return await consumeLoginAttempt(limits, spec.windowMinutes);
   } catch {
+    if (spec.failClosed) throw new Error("Security rate limiter unavailable");
     return { allowed: true, retryAfterSeconds: 0 };
   }
 }

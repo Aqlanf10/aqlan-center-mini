@@ -89,6 +89,28 @@ describe("consumeSecurityLimit", () => {
     expect(mocks.consume).not.toHaveBeenCalled();
   });
 
+  it.each(["missing-secret", "short-secret", "database-error"] as const)(
+    "fails closed for an explicitly strict caller (%s)",
+    async (failure) => {
+      if (failure === "missing-secret") delete process.env.SESSION_SECRET;
+      if (failure === "short-secret") process.env.SESSION_SECRET = "short";
+      mocks.consume.mockRejectedValue(new Error("synthetic-private-driver-detail"));
+      await expect(consumeSecurityLimit({
+        scope: "ai-provider-test", identifier: "admin", maximum: 5,
+        windowMinutes: 15, headers: new Headers(), failClosed: true,
+      })).rejects.toThrow("Security rate limiter unavailable");
+      expect(mocks.consume).toHaveBeenCalledTimes(failure === "database-error" ? 1 : 0);
+    },
+  );
+
+  it("preserves a valid distributed limit result for strict callers", async () => {
+    mocks.consume.mockResolvedValue({ allowed: false, retryAfterSeconds: 15 });
+    await expect(consumeSecurityLimit({
+      scope: "ai-provider-test", identifier: "admin", maximum: 5,
+      windowMinutes: 15, headers: new Headers(), failClosed: true,
+    })).resolves.toEqual({ allowed: false, retryAfterSeconds: 15 });
+  });
+
   it("عطل قاعدة البيانات لا يوقف الخدمة — يسمح (حدود الدخول الخاصة أشد)", async () => {
     mocks.consume.mockRejectedValue(new Error("db down"));
     const result = await consumeSecurityLimit({
