@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { PGlite } from "@electric-sql/pglite";
 
 const m = vi.hoisted(() => ({ query: vi.fn(), audit: vi.fn() }));
 vi.mock("../lib/db", () => ({ getPool: () => ({ query: m.query }), recordAudit: m.audit }));
@@ -103,5 +104,43 @@ describe("legacy AI connection evidence — synthetic transport only", () => {
     expect(sql).toContain("last_test_ok = NULL");
     expect(sql).toContain("last_test_message = NULL");
     expect(transport).not.toHaveBeenCalled();
+  });
+});
+
+describe("legacy saved credential destination binding — isolated SQL fixture", () => {
+  it("keeps the old destination and credential unless a fresh key is supplied", async () => {
+    const db = new PGlite();
+    try {
+      await db.exec(`CREATE TABLE ai_settings (
+        id integer PRIMARY KEY, enabled boolean, provider text, base_url text,
+        model text, api_key_enc text, updated_by text, updated_at timestamptz,
+        last_test_at timestamptz, last_test_ok boolean, last_test_message text
+      )`);
+      await db.query("INSERT INTO ai_settings VALUES (1, true, $1, $2, $3, $4, NULL, now(), now(), true, 'synthetic proof')",
+        [stored.provider, stored.base_url, stored.model, stored.api_key_enc]);
+      m.query.mockReset().mockImplementation(async (sql: string, params: unknown[]) => {
+        const result = await db.query(sql, params);
+        return { rows: result.rows, rowCount: result.affectedRows };
+      });
+      const changed = { enabled: true, provider: "openai" as const, baseUrl: "https://synthetic.invalid/v1", model: stored.model };
+      await expect(saveAiSettings(changed, "synthetic-admin", "admin")).rejects.toThrow(/مفتاحًا جديدًا/);
+      await expect(saveAiSettings({ ...changed, enabled: false }, "synthetic-admin", "admin")).rejects.toThrow(/مفتاحًا جديدًا/);
+      await expect(saveAiSettings({ ...changed, provider: "custom", baseUrl: stored.base_url }, "synthetic-admin", "admin")).rejects.toThrow(/مفتاحًا جديدًا/);
+      expect(m.audit).not.toHaveBeenCalled();
+      expect((await db.query("SELECT provider, base_url, api_key_enc, last_test_ok FROM ai_settings")).rows).toEqual([
+        { provider: stored.provider, base_url: stored.base_url, api_key_enc: stored.api_key_enc, last_test_ok: true },
+      ]);
+      await saveAiSettings({ ...changed, baseUrl: stored.base_url, model: "new-synthetic-model" }, "synthetic-admin", "admin");
+      expect((await db.query("SELECT api_key_enc, last_test_ok FROM ai_settings")).rows).toEqual([
+        { api_key_enc: stored.api_key_enc, last_test_ok: null },
+      ]);
+      await saveAiSettings({ ...changed, apiKey: "synthetic-replacement" }, "synthetic-admin", "admin");
+      expect((await db.query("SELECT base_url, api_key_enc FROM ai_settings")).rows).toEqual([
+        { base_url: changed.baseUrl, api_key_enc: "synthetic-encrypted:synthetic-replacement" },
+      ]);
+      expect(transport).not.toHaveBeenCalled();
+    } finally {
+      await db.close();
+    }
   });
 });
