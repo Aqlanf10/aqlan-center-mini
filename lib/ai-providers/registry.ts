@@ -499,14 +499,20 @@ export async function reorderAiProviders(
   actor: string,
 ): Promise<void> {
   const pool = getPool();
-  for (let idx = 0; idx < orderedIds.length; idx++) {
-    const pId = orderedIds[idx];
-    const priority = idx + 1;
-    await pool.query(
-      `UPDATE ai_providers SET priority = $1 WHERE id = $2`,
-      [priority, pId],
-    );
-  }
+  await withTransaction(pool, async (client) => {
+    // Use the same registry write lock as saveAiProvider so concurrent
+    // reorder/save operations cannot leave a partially applied priority list.
+    await client.query("LOCK TABLE ai_providers IN SHARE ROW EXCLUSIVE MODE");
+    for (let idx = 0; idx < orderedIds.length; idx++) {
+      const result = await client.query(
+        `UPDATE ai_providers SET priority = $1 WHERE id = $2`,
+        [idx + 1, orderedIds[idx]],
+      );
+      if (result.rowCount !== 1) {
+        throw new Error("تعذّر إعادة ترتيب مزود غير موجود.");
+      }
+    }
+  });
 
   await recordAudit({
     action: "ai.providers.reorder",
