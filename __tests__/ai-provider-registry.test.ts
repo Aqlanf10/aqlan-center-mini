@@ -302,6 +302,8 @@ describe("التحقق من صحة مدخلات المزود (Provider Input Val
     { "X Custom Token": "first" },
     { "X-Custom-Token ": "first" },
     { "X-Custom-Token\t": "first" },
+    { "X-Custom-Token\n": "first" },
+    { "X-Custom-Token\r": "first" },
   ];
   it.each(invalidCustomHeaderNames)("rejects ambiguous or invalid header names at save validation", customHeaders => {
     expect(validateProviderInput({ ...validInput, customHeaders })).not.toBeNull();
