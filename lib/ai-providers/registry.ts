@@ -18,7 +18,7 @@ import type {
   AiProviderView,
   FallbackChatResult,
 } from "./types";
-import { getProviderAdapter } from "./adapters";
+import { getProviderAdapter, hasCustomHeaderConflict } from "./adapters";
 import type { AiChatMessage, AiChatOptions, AiTestOutcome } from "../ai";
 
 // ─── 1. استرجاع المزودين وتكوين المزود الأساسي ───────────────────────────────
@@ -282,6 +282,9 @@ export function validateProviderInput(input: AiProviderInput): string | null {
   const headerCheck = sanitizeCustomHeaders(input.customHeaders);
   if (!headerCheck.ok) {
     return headerCheck.reason ?? "ترويسات مخصصة غير صالحة.";
+  }
+  if (hasCustomHeaderConflict(headerCheck.headers, input.protocolType, input.organizationId?.trim())) {
+    return "ترويسات المزود المخصصة تتعارض مع ترويسات يديرها النظام.";
   }
   const model = input.model?.trim();
   if (!model || !/^[A-Za-z0-9._:/-]{1,120}$/.test(model)) {

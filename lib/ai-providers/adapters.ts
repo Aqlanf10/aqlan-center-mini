@@ -30,8 +30,17 @@ function safeAdapterDetail(raw: unknown, apiKey: string, customHeaders: AiProvid
 
 // Fetch treats header names case-insensitively. Reject ambiguous transport
 // headers before network I/O rather than merging custom and managed values.
-function hasCustomHeaderConflict(headers: Record<string, string>, managed: string[]): boolean {
-  const seen = new Set(managed.map((name) => name.toLowerCase()));
+export function hasCustomHeaderConflict(
+  headers: Record<string, string>,
+  protocol: AiProtocolType,
+  organizationId?: string | null,
+): boolean {
+  const managed = protocol === "anthropic-compatible"
+    ? ["content-type", "x-api-key", "anthropic-version"]
+    : protocol === "google-gemini"
+      ? ["content-type", "x-goog-api-key"]
+      : ["authorization", "content-type", ...(organizationId ? ["openai-organization"] : [])];
+  const seen = new Set(managed);
   for (const rawName of Object.keys(headers)) {
     const name = rawName.trim().toLowerCase();
     if (seen.has(name)) return true;
@@ -120,7 +129,7 @@ export class OpenAiCompatibleAdapter implements AIProviderAdapter {
       return { ok: false, content: "", model: config.model, latencyMs: Date.now() - started, error: guard.error };
     }
 
-    if (hasCustomHeaderConflict(guard.headers, ["authorization", "content-type", ...(config.organizationId ? ["openai-organization"] : [])])) {
+    if (hasCustomHeaderConflict(guard.headers, "openai-compatible", config.organizationId)) {
       return { ok: false, content: "", model: config.model, latencyMs: Date.now() - started, error: CUSTOM_HEADER_CONFLICT };
     }
 
@@ -249,7 +258,7 @@ export class AnthropicCompatibleAdapter implements AIProviderAdapter {
       return { ok: false, content: "", model: config.model, latencyMs: Date.now() - started, error: guard.error };
     }
 
-    if (hasCustomHeaderConflict(guard.headers, ["content-type", "x-api-key", "anthropic-version"])) {
+    if (hasCustomHeaderConflict(guard.headers, "anthropic-compatible")) {
       return { ok: false, content: "", model: config.model, latencyMs: Date.now() - started, error: CUSTOM_HEADER_CONFLICT };
     }
 
@@ -377,7 +386,7 @@ export class GoogleGeminiAdapter implements AIProviderAdapter {
       return { ok: false, content: "", model: config.model, latencyMs: Date.now() - started, error: guard.error };
     }
 
-    if (hasCustomHeaderConflict(guard.headers, ["content-type", "x-goog-api-key"])) {
+    if (hasCustomHeaderConflict(guard.headers, "google-gemini")) {
       return { ok: false, content: "", model: config.model, latencyMs: Date.now() - started, error: CUSTOM_HEADER_CONFLICT };
     }
 
@@ -473,9 +482,7 @@ export class OpenAiResponsesAdapter implements AIProviderAdapter {
     if ("error" in guard) return fail(guard.error);
     // Fetch normalizes header names case-insensitively. Never let custom
     // headers merge with the transport headers owned by this adapter.
-    if (hasCustomHeaderConflict(guard.headers, [
-      "authorization", "content-type", ...(config.organizationId ? ["openai-organization"] : []),
-    ])) return fail(CUSTOM_HEADER_CONFLICT);
+    if (hasCustomHeaderConflict(guard.headers, "openai-responses", config.organizationId)) return fail(CUSTOM_HEADER_CONFLICT);
     const input = options.messages.map((m) => ({
       role: m.role === "system" ? "developer" : m.role,
       content: m.role === "system" ? m.content : sanitizeForPrivacy(m.content),

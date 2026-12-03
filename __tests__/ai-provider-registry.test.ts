@@ -315,6 +315,30 @@ describe("التحقق من صحة مدخلات المزود (Provider Input Val
     })).toBeNull();
   });
 
+  const managedHeaderCases: Array<[AiProviderInput["protocolType"], string]> = [
+    ["openai-compatible", "CoNtEnT-TyPe"],
+    ["openai-responses", "Content-Type"],
+    ["custom-http", "CONTENT-TYPE"],
+    ["anthropic-compatible", "X-API-KEY"],
+    ["anthropic-compatible", "Anthropic-Version"],
+    ["google-gemini", "X-Goog-Api-Key"],
+    ["openai-responses", "OpenAI-Organization"],
+    ["custom-http", "openai-organization"],
+  ];
+  it.each(managedHeaderCases)("rejects managed header %s / %s before saving", (protocolType, header) => {
+    expect(validateProviderInput({
+      ...validInput, protocolType, organizationId: "synthetic-org",
+      customHeaders: { [header]: "synthetic" },
+    })).not.toBeNull();
+  });
+
+  it("allows protocol-specific nonconflicting custom headers", () => {
+    expect(validateProviderInput({
+      ...validInput, protocolType: "custom-http",
+      customHeaders: { "X-API-Key": "synthetic", "X-Trace-ID": "synthetic" },
+    })).toBeNull();
+  });
+
   it("يرفض مزوداً بدون اسم أو بمعرف غير صالح", () => {
     expect(validateProviderInput({ ...validInput, name: "  " })).not.toBeNull();
     expect(validateProviderInput({ ...validInput, id: "invalid id with spaces!" })).not.toBeNull();
