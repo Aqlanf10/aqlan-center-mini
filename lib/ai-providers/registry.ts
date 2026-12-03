@@ -477,33 +477,52 @@ export async function deleteAiProvider(
   actorRole?: string | null,
 ): Promise<{ ok: boolean; message?: string }> {
   const pool = getPool();
-  const existing = await getAiProvider(id);
-  if (!existing) {
-    return { ok: false, message: "المزود غير موجود." };
-  }
+  const deletion = await withTransaction(pool, async (client) => {
+    // Serialize the last-provider guard and default switch with save/reorder.
+    await client.query("LOCK TABLE ai_providers IN SHARE ROW EXCLUSIVE MODE");
+    const { rows } = await client.query(
+      "SELECT id, name, is_default FROM ai_providers ORDER BY priority ASC, id ASC",
+    );
+    const existing = rows.find((row) => row.id === id);
+    if (!existing) {
+      return { ok: false as const, message: "المزود غير موجود." };
+    }
+    if (rows.length <= 1) {
+      return { ok: false as const, message: "لا يمكن حذف المزود الوحيد في النظام." };
+    }
 
-  const all = await listAiProviders();
-  if (all.length <= 1) {
-    return { ok: false, message: "لا يمكن حذف المزود الوحيد في النظام." };
-  }
+    const removed = await client.query("DELETE FROM ai_providers WHERE id = $1", [id]);
+    if (removed.rowCount !== 1) throw new Error("Provider deletion failed");
 
-  await pool.query(`DELETE FROM ai_providers WHERE id = $1`, [id]);
-
-  // إذا حُذف المزود الافتراضي، تعيين المزود الأول بدلاً منه
-  if (existing.isDefault) {
-    await pool.query(`
-      UPDATE ai_providers
-      SET is_default = TRUE
-      WHERE id = (SELECT id FROM ai_providers ORDER BY priority ASC LIMIT 1)
-    `);
-  }
+    if (existing.is_default) {
+      const replacement = await client.query(
+        `UPDATE ai_providers SET is_default = TRUE
+         WHERE id = (SELECT id FROM ai_providers ORDER BY priority ASC, id ASC LIMIT 1)
+         RETURNING id, base_url, model, api_key_enc, enabled`,
+      );
+      if (replacement.rows.length !== 1) throw new Error("Default provider replacement failed");
+      const next = replacement.rows[0];
+      // Keep the legacy settings aligned; never retain the deleted provider's
+      // credential or certify the replacement using the previous test evidence.
+      await client.query(
+        `UPDATE ai_settings
+         SET provider = $1, base_url = $2, model = $3, api_key_enc = $4,
+             enabled = $5, updated_at = clock_timestamp(),
+             last_test_at = NULL, last_test_ok = NULL, last_test_message = NULL
+         WHERE id = 1`,
+        [next.id, next.base_url, next.model, next.api_key_enc ?? null, next.enabled],
+      );
+    }
+    return { ok: true as const, name: String(existing.name) };
+  });
+  if (!deletion.ok) return deletion;
 
   await recordAudit({
     action: "ai.provider.delete",
     entity: "ai_providers",
     entityId: id,
-    entityLabel: existing.name,
-    details: { providerId: id, name: existing.name },
+    entityLabel: deletion.name,
+    details: { providerId: id, name: deletion.name },
     actor,
     actorRole: actorRole ?? null,
   });
