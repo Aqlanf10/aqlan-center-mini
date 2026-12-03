@@ -445,6 +445,18 @@ export class OpenAiResponsesAdapter implements AIProviderAdapter {
     const targetUrl = joinUrl(config.baseUrl, config.apiEndpoint || "/responses");
     const guard = await guardOutbound(targetUrl, config, options);
     if ("error" in guard) return fail(guard.error);
+    // Fetch normalizes header names case-insensitively. Never let custom
+    // headers merge with the transport headers owned by this adapter.
+    const managedHeaders = new Set(["authorization", "content-type"]);
+    if (config.organizationId) managedHeaders.add("openai-organization");
+    const seenCustomHeaders = new Set<string>();
+    for (const rawName of Object.keys(guard.headers)) {
+      const name = rawName.trim().toLowerCase();
+      if (managedHeaders.has(name) || seenCustomHeaders.has(name)) {
+        return fail("ترويسات OpenAI المخصصة تتعارض مع ترويسات يديرها النظام أو تحتوي أسماء مكررة.");
+      }
+      seenCustomHeaders.add(name);
+    }
     const input = options.messages.map((m) => ({
       role: m.role === "system" ? "developer" : m.role,
       content: m.role === "system" ? m.content : sanitizeForPrivacy(m.content),
