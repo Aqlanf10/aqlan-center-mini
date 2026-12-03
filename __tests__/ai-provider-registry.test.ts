@@ -303,6 +303,25 @@ describe("التحقق من صحة مدخلات المزود (Provider Input Val
     expect(validateProviderInput({ ...validInput, ...fields } as unknown as AiProviderInput)).not.toBeNull();
   });
 
+  it.each([
+    { timeoutMs: "15000" }, { timeoutMs: 1500.5 }, { timeoutMs: null },
+    { maxTokens: "1024" }, { maxTokens: 1.5 }, { maxTokens: true },
+    { temperature: "0.2" }, { temperature: null }, { temperature: false },
+    { temperature: NaN }, { temperature: Infinity },
+    { enabled: "false" }, { enabled: null }, { isDefault: "true" },
+    { isDefault: 1 }, { priority: "1" }, { priority: 1.5 },
+    { priority: 2147483648 }, { priority: null },
+  ].map(fields => ({ fields })))("rejects invalid scalar settings before persistence (%#)", ({ fields }) => {
+    expect(validateProviderInput({ ...validInput, ...fields } as unknown as AiProviderInput)).not.toBeNull();
+  });
+
+  it("accepts explicit false and valid numeric zero or boundary values", () => {
+    expect(validateProviderInput({
+      ...validInput, enabled: false, isDefault: false, timeoutMs: 1000,
+      maxTokens: 1, temperature: 0, priority: 0,
+    })).toBeNull();
+  });
+
   it("accepts nullable endpoint and organization and an omitted key", () => {
     expect(validateProviderInput({ ...validInput, apiEndpoint: null, organizationId: null })).toBeNull();
   });

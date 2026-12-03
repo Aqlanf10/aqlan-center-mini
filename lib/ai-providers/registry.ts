@@ -303,6 +303,17 @@ export function validateProviderInput(input: AiProviderInput): string | null {
   if (input.apiKey !== undefined && input.apiKey.trim().length > 0 && input.apiKey.trim().length < 4) {
     return "مفتاح API قصير جداً.";
   }
+  // JSON scalar values must not be coerced by comparisons or by PostgreSQL.
+  // In particular, a string "false" is not a boolean and must not enable a provider.
+  if ((input.enabled !== undefined && typeof input.enabled !== "boolean")
+    || (input.isDefault !== undefined && typeof input.isDefault !== "boolean")
+    || (input.timeoutMs !== undefined && !Number.isInteger(input.timeoutMs))
+    || (input.maxTokens !== undefined && !Number.isInteger(input.maxTokens))
+    || (input.temperature !== undefined && !Number.isFinite(input.temperature))
+    || (input.priority !== undefined && (!Number.isInteger(input.priority)
+      || input.priority < -2147483648 || input.priority > 2147483647))) {
+    return "أنواع الحقول الرقمية أو المنطقية للمزود غير صالحة.";
+  }
   if (input.timeoutMs !== undefined && (input.timeoutMs < 1000 || input.timeoutMs > 120000)) {
     return "مهلة الاتصال (Timeout) يجب أن تتراوح بين 1000 و 120000 مللي ثانية.";
   }

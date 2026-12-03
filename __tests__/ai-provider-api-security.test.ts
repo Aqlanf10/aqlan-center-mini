@@ -244,6 +244,23 @@ describe("عمليات المدير المشروعة وعدم تسريب الم�
     });
   });
 
+  it.each(["POST", "PUT"] as const)("rejects coercible provider settings on %s before persistence", async (method) => {
+    mocks.getProvider.mockResolvedValue({ id: "openai" });
+    const url = "http://localhost/api/settings/ai/providers" + (method === "PUT" ? "/openai" : "");
+    const request = new Request(url, {
+      method, headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        id: "openai", name: "Synthetic", protocolType: "openai-compatible",
+        baseUrl: "https://api.openai.com/v1", model: "gpt-4o-mini",
+        enabled: "false", maxTokens: "1024",
+      }),
+    });
+    const result = method === "POST" ? await createProvider(request) :
+      await updateProvider(request, { params: Promise.resolve({ id: "openai" }) });
+    expect(result.status).toBe(400);
+    expect(mocks.saveProvider).not.toHaveBeenCalled();
+  });
+
   it("rejects malformed create fields without calling persistence", async () => {
     const req = new Request("http://localhost/api/settings/ai/providers", {
       method: "POST", headers: { "Content-Type": "application/json" },
