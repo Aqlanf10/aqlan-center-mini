@@ -28,6 +28,20 @@ function safeAdapterDetail(raw: unknown, apiKey: string, customHeaders: AiProvid
   return sanitizeProviderDetail(raw);
 }
 
+// Fetch treats header names case-insensitively. Reject ambiguous transport
+// headers before network I/O rather than merging custom and managed values.
+function hasCustomHeaderConflict(headers: Record<string, string>, managed: string[]): boolean {
+  const seen = new Set(managed.map((name) => name.toLowerCase()));
+  for (const rawName of Object.keys(headers)) {
+    const name = rawName.trim().toLowerCase();
+    if (seen.has(name)) return true;
+    seen.add(name);
+  }
+  return false;
+}
+
+const CUSTOM_HEADER_CONFLICT = "ترويسات المزود المخصصة تتعارض مع ترويسات يديرها النظام أو تحتوي أسماء مكررة.";
+
 function joinUrl(baseUrl: string, path: string): string {
   return `${baseUrl.replace(/\/+$/, "")}${path.startsWith("/") ? path : `/${path}`}`;
 }
@@ -104,6 +118,10 @@ export class OpenAiCompatibleAdapter implements AIProviderAdapter {
     const guard = await guardOutbound(targetUrl, config, options);
     if ("error" in guard) {
       return { ok: false, content: "", model: config.model, latencyMs: Date.now() - started, error: guard.error };
+    }
+
+    if (hasCustomHeaderConflict(guard.headers, ["authorization", "content-type", ...(config.organizationId ? ["openai-organization"] : [])])) {
+      return { ok: false, content: "", model: config.model, latencyMs: Date.now() - started, error: CUSTOM_HEADER_CONFLICT };
     }
 
     const headers: Record<string, string> = {
@@ -231,6 +249,10 @@ export class AnthropicCompatibleAdapter implements AIProviderAdapter {
       return { ok: false, content: "", model: config.model, latencyMs: Date.now() - started, error: guard.error };
     }
 
+    if (hasCustomHeaderConflict(guard.headers, ["content-type", "x-api-key", "anthropic-version"])) {
+      return { ok: false, content: "", model: config.model, latencyMs: Date.now() - started, error: CUSTOM_HEADER_CONFLICT };
+    }
+
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
       "x-api-key": apiKey,
@@ -355,6 +377,10 @@ export class GoogleGeminiAdapter implements AIProviderAdapter {
       return { ok: false, content: "", model: config.model, latencyMs: Date.now() - started, error: guard.error };
     }
 
+    if (hasCustomHeaderConflict(guard.headers, ["content-type", "x-goog-api-key"])) {
+      return { ok: false, content: "", model: config.model, latencyMs: Date.now() - started, error: CUSTOM_HEADER_CONFLICT };
+    }
+
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
       "X-goog-api-key": apiKey,
@@ -447,16 +473,9 @@ export class OpenAiResponsesAdapter implements AIProviderAdapter {
     if ("error" in guard) return fail(guard.error);
     // Fetch normalizes header names case-insensitively. Never let custom
     // headers merge with the transport headers owned by this adapter.
-    const managedHeaders = new Set(["authorization", "content-type"]);
-    if (config.organizationId) managedHeaders.add("openai-organization");
-    const seenCustomHeaders = new Set<string>();
-    for (const rawName of Object.keys(guard.headers)) {
-      const name = rawName.trim().toLowerCase();
-      if (managedHeaders.has(name) || seenCustomHeaders.has(name)) {
-        return fail("ترويسات OpenAI المخصصة تتعارض مع ترويسات يديرها النظام أو تحتوي أسماء مكررة.");
-      }
-      seenCustomHeaders.add(name);
-    }
+    if (hasCustomHeaderConflict(guard.headers, [
+      "authorization", "content-type", ...(config.organizationId ? ["openai-organization"] : []),
+    ])) return fail(CUSTOM_HEADER_CONFLICT);
     const input = options.messages.map((m) => ({
       role: m.role === "system" ? "developer" : m.role,
       content: m.role === "system" ? m.content : sanitizeForPrivacy(m.content),
