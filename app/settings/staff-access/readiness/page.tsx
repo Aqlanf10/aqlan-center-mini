@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
+import { CLINIC_ZONE_FALLBACK } from "@/lib/clinicZone";
 
 type Report = {
   checkedAt: string;
@@ -56,7 +57,7 @@ export default function StaffGovernanceReadinessPage() {
       <article className="rounded-xl border bg-white p-4"><h2 className="font-bold">هوية المالك</h2><p className="text-sm">تم التحقق من هوية المالك في الجلسة الحالية.</p></article>
       <article className="rounded-xl border bg-white p-4"><h2 className="font-bold">سلطة ترقيم الملفات</h2><p className="text-sm">{report.numbering.state === "verified" ? "اجتازت متطلبات القراءة. هذا الفحص لا يغيّر السلسلة أو يصدر رقمًا." : report.numbering.reason}</p></article>
       <article className="rounded-xl border border-amber-200 bg-amber-50 p-4"><h2 className="font-bold">اعتماد النشر</h2><p className="text-sm">غير معتمد من هذه الشاشة. قبول الاستينج وفحص الاستعادة والرجوع منفصلان.</p></article>
-      <p className="text-xs text-slate-600">وقت الفحص: <time dateTime={report.checkedAt}>{new Date(report.checkedAt).toLocaleString("ar-YE", { timeZone: "Asia/Aden" })}</time></p>
+      <p className="text-xs text-slate-600">وقت الفحص: <time dateTime={report.checkedAt}>{new Date(report.checkedAt).toLocaleString("ar-YE", { timeZone: CLINIC_ZONE_FALLBACK })}</time></p>
     </section>}
     <button type="button" className="rounded-lg border bg-white px-4 py-2 text-sm" onClick={() => { setView({}); setRevision(r => r + 1); }}>أعد التحقق</button>
   </main>;
