@@ -42,19 +42,20 @@ describe("OpenAI response model metadata before persisted connection proof", () 
     expect(result.message).not.toContain(opaque);
     expect(result.message).not.toContain("الاتصال ناجح");
   });
-  it.each([
+  const ambiguousHeaders: Record<string, string>[] = [
     { "content-type": "text/plain" },
     { "Content-Type": "application/json" },
     { "openai-organization": "synthetic-other-org" },
     { "X-Custom-Token": "synthetic-first", "x-custom-token": "synthetic-second" },
-  ])("rejects ambiguous custom transport headers before fetch", async customHeaders => {
+  ];
+  it.each(ambiguousHeaders)("rejects ambiguous custom transport headers before fetch", async customHeaders => {
     let calls = 0;
     const transport = (async () => {
       calls++;
       return new Response("{}");
     }) as typeof fetch;
     const result = await new OpenAiResponsesAdapter().testConnection(
-      { ...provider(), organizationId: "synthetic-configured-org", customHeaders: customHeaders as Record<string, string> },
+      { ...provider(), organizationId: "synthetic-configured-org", customHeaders },
       transport,
     );
     expect(result.ok).toBe(false);
