@@ -35,8 +35,10 @@ export async function GET(request: Request) {
   if (session.role !== "admin" && session.role !== "doctor" && session.role !== "reception") {
     return privateJson({ message: "غير مصرّح لك بالوصول لهذا الملف." }, 403);
   }
-  const patientId = Number(new URL(request.url).searchParams.get("patientId"));
-  if (!Number.isInteger(patientId) || patientId <= 0) {
+  const rawPatientId = new URL(request.url).searchParams.get("patientId");
+  const patientId = Number(rawPatientId);
+  // Reject alternate numeric syntax and lossy IEEE-754 conversions before any patient lookup.
+  if (rawPatientId === null || !/^\d+$/.test(rawPatientId) || !Number.isSafeInteger(patientId) || patientId <= 0) {
     return privateJson({ message: "رقم الملف غير صالح." }, 400);
   }
   if (!(await canAccessPatient(session, patientId))) {
