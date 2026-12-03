@@ -31,6 +31,7 @@ vi.mock("@/lib/ai-providers/registry", async (importOriginal) => {
   };
 });
 
+import { AiProviderCredentialConflictError } from "@/lib/ai-providers/registry";
 import { GET as getProviders, POST as createProvider } from "../app/api/settings/ai/providers/route";
 import { PUT as updateProvider, DELETE as removeProvider } from "../app/api/settings/ai/providers/[id]/route";
 import { POST as reorderProviders } from "../app/api/settings/ai/providers/reorder/route";
@@ -200,6 +201,41 @@ describe("عمليات المدير المشروعة وعدم تسريب الم�
     // المفتاح المشفر محذوف من العرض
     expect(body.provider.apiKeyEnc).toBeUndefined();
     expect(body.provider.hasKey).toBe(true);
+  });
+
+  describe("provider write error hygiene", () => {
+    const input = {
+      id: "openai", name: "Synthetic", protocolType: "openai-compatible",
+      baseUrl: "https://api.openai.com/v1", model: "gpt-4o-mini",
+    };
+    async function writeProvider(method: "POST" | "PUT") {
+      const url = "http://localhost/api/settings/ai/providers" + (method === "PUT" ? "/openai" : "");
+      const req = new Request(url, { method, headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(input) });
+      return method === "POST" ? createProvider(req) :
+        updateProvider(req, { params: Promise.resolve({ id: "openai" }) });
+    }
+    beforeEach(() => {
+      mocks.getProvider.mockResolvedValue({ id: "openai" });
+    });
+    it.each(["POST", "PUT"] as const)("redacts unexpected %s persistence failures", async (method) => {
+      for (const failure of [new Error("synthetic-write-secret"), "synthetic-write-secret"]) {
+        mocks.saveProvider.mockRejectedValueOnce(failure);
+        const response = await writeProvider(method);
+        expect(response.status).toBe(500);
+        expect(await response.json()).toEqual({
+          message: method === "POST" ? "تعذّر حفظ المزود." : "تعذّر تحديث المزود.",
+        });
+      }
+      expect(mocks.saveProvider).toHaveBeenCalledTimes(2);
+    });
+    it.each(["POST", "PUT"] as const)("preserves actionable credential conflict on %s", async (method) => {
+      mocks.saveProvider.mockRejectedValueOnce(new AiProviderCredentialConflictError());
+      const response = await writeProvider(method);
+      expect(response.status).toBe(409);
+      expect(await response.json()).toEqual({ message: "يلزم إدخال مفتاحًا جديدًا عند تغيير وجهة اتصال المزود أو بروتوكوله أو مؤسسته، وإزالة الترويسات السابقة أو استبدال قيمها." });
+      expect(mocks.saveProvider).toHaveBeenCalledTimes(1);
+    });
   });
 
   it("rejects malformed create fields without calling persistence", async () => {

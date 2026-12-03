@@ -315,6 +315,13 @@ export function validateProviderInput(input: AiProviderInput): string | null {
   return null;
 }
 
+export class AiProviderCredentialConflictError extends Error {
+  constructor() {
+    super("يلزم إدخال مفتاحًا جديدًا عند تغيير وجهة اتصال المزود أو بروتوكوله أو مؤسسته، وإزالة الترويسات السابقة أو استبدال قيمها.");
+    this.name = "AiProviderCredentialConflictError";
+  }
+}
+
 export async function saveAiProvider(
   input: AiProviderInput,
   actor: string,
@@ -422,7 +429,7 @@ export async function saveAiProvider(
 
     // A rejected upsert must also roll back any default-provider switch.
     if (saved.rows.length === 0) {
-      throw new Error("يلزم إدخال مفتاحًا جديدًا عند تغيير وجهة اتصال المزود أو بروتوكوله أو مؤسسته، وإزالة الترويسات السابقة أو استبدال قيمها.");
+      throw new AiProviderCredentialConflictError();
     }
 
     // تحديث ai_settings القديم إن كان هذا هو المزود الافتراضي (للتوافق الرجعي الكامل)

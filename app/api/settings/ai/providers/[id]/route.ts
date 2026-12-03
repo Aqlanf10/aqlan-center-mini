@@ -6,6 +6,7 @@ import { requireSession } from "@/lib/session";
 import {
   getAiProvider,
   saveAiProvider,
+  AiProviderCredentialConflictError,
   deleteAiProvider,
   toAiProviderView,
   validateProviderInput,
@@ -56,8 +57,12 @@ export async function PUT(
       provider: toAiProviderView(updated),
     });
   } catch (err) {
+    if (err instanceof AiProviderCredentialConflictError) {
+      return NextResponse.json({ message: err.message }, { status: 409 });
+    }
+    // Never expose raw driver, encryption or audit errors to the client.
     return NextResponse.json(
-      { message: `تعذّر تحديث المزود: ${(err as Error).message}` },
+      { message: "تعذّر تحديث المزود." },
       { status: 500 },
     );
   }
