@@ -232,6 +232,35 @@ describe("عمليات المدير المشروعة وعدم تسريب الم�
     expect(mocks.reorderProviders).toHaveBeenCalledWith(["openai", "zai"], "admin");
   });
 
+  it.each([[["openai", 42]], [["openai", null]], [["openai", {}]],
+    [["openai", "openai"]], [["openai", " "]]])(
+    "rejects invalid or duplicate provider reorder ids %j before persistence",
+    async (orderedIds) => {
+      const req = new Request("http://localhost/api/settings/ai/providers/reorder", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ orderedIds }),
+      });
+      const res = await reorderProviders(req);
+      expect(res.status).toBe(400);
+      expect(mocks.reorderProviders).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([new Error("synthetic-reorder-secret"), "synthetic-reorder-secret"])(
+    "does not expose raw provider reorder errors",
+    async (failure) => {
+      mocks.reorderProviders.mockRejectedValue(failure);
+      const req = new Request("http://localhost/api/settings/ai/providers/reorder", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ orderedIds: ["openai", "zai"] }),
+      });
+      const res = await reorderProviders(req);
+      expect(res.status).toBe(500);
+      expect(await res.json()).toEqual({ message: "تعذّر حفظ الترتيب." });
+      expect(mocks.reorderProviders).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it("tests the saved OpenAI credential with an empty JSON object", async () => {
     mocks.testProviderConnection.mockResolvedValue({ ok: true, message: "Synthetic", latencyMs: 1 });
     const request = new Request("http://localhost/api/settings/ai/providers/openai/test", {
