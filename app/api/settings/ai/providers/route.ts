@@ -32,9 +32,10 @@ export async function GET() {
       providers,
       presets: AI_PROVIDER_PRESETS,
     });
-  } catch (err) {
+  } catch {
+    // Database and driver errors may contain provider configuration or credentials.
     return NextResponse.json(
-      { message: `تعذّر تحميل مزودي الذكاء الاصطناعي: ${(err as Error).message}` },
+      { message: "تعذّر تحميل مزودي الذكاء الاصطناعي." },
       { status: 500 },
     );
   }
