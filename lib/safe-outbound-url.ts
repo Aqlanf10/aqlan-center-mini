@@ -190,7 +190,7 @@ export function sanitizeCustomHeaders(
     const name = rawName.toLowerCase();
     // HTTP field names are tokens, not free text. Reject ambiguity before
     // persisting settings, including case-insensitive duplicate names.
-    if (!/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(rawName) || /[\r\n]/.test(String(rawValue))) {
+    if (!rawName || /[^!#$%&'*+.^_`|~0-9A-Za-z-]/.test(rawName) || /[\r\n]/.test(String(rawValue))) {
       return { ok: false, reason: "ترويسة مخصصة غير صالحة.", headers: {} };
     }
     if (seen.has(name)) {
