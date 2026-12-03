@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   reorderProviders: vi.fn(),
   testProviderConnection: vi.fn(),
   getProviderById: vi.fn(),
+  getProvider: vi.fn(),
 }));
 
 vi.mock("@/lib/session", () => ({
@@ -26,6 +27,7 @@ vi.mock("@/lib/ai-providers/registry", async (importOriginal) => {
     reorderAiProviders: mocks.reorderProviders,
     testAiProviderConnection: mocks.testProviderConnection,
     getAiProviderById: mocks.getProviderById,
+    getAiProvider: mocks.getProvider,
   };
 });
 
@@ -199,6 +201,30 @@ describe("عمليات المدير المشروعة وعدم تسريب الم�
     expect(body.provider.apiKeyEnc).toBeUndefined();
     expect(body.provider.hasKey).toBe(true);
   });
+
+  it("rejects malformed create fields without calling persistence", async () => {
+    const req = new Request("http://localhost/api/settings/ai/providers", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: 42, name: "Synthetic" }),
+    });
+    const res = await createProvider(req);
+    expect(res.status).toBe(400);
+    expect(mocks.saveProvider).not.toHaveBeenCalled();
+  });
+
+  it.each([null, [], "synthetic", 42].map(body => ({ body })))(
+    "rejects non-object update body without calling persistence (%#)",
+    async ({ body }) => {
+      mocks.getProvider.mockResolvedValue({ id: "openai" });
+      const req = new Request("http://localhost/api/settings/ai/providers/openai", {
+        method: "PUT", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const res = await updateProvider(req, { params: Promise.resolve({ id: "openai" }) });
+      expect(res.status).toBe(400);
+      expect(mocks.saveProvider).not.toHaveBeenCalled();
+    },
+  );
 
   it("يسمح للمدير بحذف مزود بنجاح", async () => {
     mocks.deleteProvider.mockResolvedValue({ ok: true });

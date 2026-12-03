@@ -40,8 +40,10 @@ export async function PUT(
     return NextResponse.json({ message: "طلب غير صالح (JSON غير صحيح)." }, { status: 400 });
   }
 
-  const input = (body ?? {}) as AiProviderInput;
-  input.id = id; // تثبيت الـ id الأصلي
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return NextResponse.json({ message: "طلب غير صالح." }, { status: 400 });
+  }
+  const input = { ...body, id } as AiProviderInput; // تثبيت الـ id الأصلي
   const validationProblem = validateProviderInput(input);
   if (validationProblem) {
     return NextResponse.json({ message: validationProblem }, { status: 400 });

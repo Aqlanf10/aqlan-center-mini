@@ -296,6 +296,17 @@ describe("التحقق من صحة مدخلات المزود (Provider Input Val
     expect(validateProviderInput(validInput)).toBeNull();
   });
 
+  it.each([
+    { id: 42 }, { name: [] }, { baseUrl: {} }, { model: false },
+    { apiEndpoint: 42 }, { organizationId: {} }, { apiKey: null }, { apiKey: 42 },
+  ].map(fields => ({ fields })))("rejects non-string provider fields before trim (%#)", ({ fields }) => {
+    expect(validateProviderInput({ ...validInput, ...fields } as unknown as AiProviderInput)).not.toBeNull();
+  });
+
+  it("accepts nullable endpoint and organization and an omitted key", () => {
+    expect(validateProviderInput({ ...validInput, apiEndpoint: null, organizationId: null })).toBeNull();
+  });
+
   const invalidCustomHeaderNames: Record<string, string>[] = [
     { "X-Custom-Token": "first", "x-custom-token": "second" },
     { " X-Custom-Token": "first" },

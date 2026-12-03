@@ -241,6 +241,16 @@ export function toAiProviderView(config: AiProviderConfig): AiProviderView {
 // ─── 2. التحقق والحفظ ─────────────────────────────────────────────────────────
 
 export function validateProviderInput(input: AiProviderInput): string | null {
+  // JSON from an HTTP caller is not guaranteed to match the TypeScript type.
+  // Reject malformed fields before calling trim or performing any persistence.
+  if (!input || typeof input !== "object" || Array.isArray(input)
+    || typeof input.id !== "string" || typeof input.name !== "string"
+    || typeof input.baseUrl !== "string" || typeof input.model !== "string"
+    || (input.apiEndpoint != null && typeof input.apiEndpoint !== "string")
+    || (input.organizationId != null && typeof input.organizationId !== "string")
+    || (input.apiKey !== undefined && typeof input.apiKey !== "string")) {
+    return "أنواع حقول إعدادات المزود غير صالحة.";
+  }
   const id = input.id?.trim();
   if (!id || !/^[a-z0-9-_]{2,50}$/i.test(id)) {
     return "معرف المزود الداخلي (ID) يجب أن يحتوي على حروف لاتينية وأرقام وشرطات فقط (2-50 حرفاً).";
