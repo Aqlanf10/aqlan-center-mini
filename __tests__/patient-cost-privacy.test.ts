@@ -122,6 +122,16 @@ describe("Reception patient amounts stay separate from inventory costing", () =>
     });
   });
 
+  it.each([false, true])("denies a patient outside reception scope before cost reads, canCollectPayments=%s", async (canCollectPayments) => {
+    mocks.requireSession.mockResolvedValue({ userId: 3, username: "synthetic.desk", role: "reception", canCollectPayments });
+    mocks.canAccessPatient.mockResolvedValue(false);
+    const response = await patientCost(new Request("http://localhost/api/inventory/patient-cost?patientId=77"));
+    expect(response.status).toBe(403);
+    expect(response.headers.get("cache-control")).toBe("private, no-store");
+    expect(mocks.issuedCostForPatient).not.toHaveBeenCalled();
+    expect(await response.json()).toEqual({ message: "غير مصرّح لك بالوصول لهذا الملف." });
+  });
+
   it("keeps the existing private, no-store policy on the admitted API path", async () => {
     vi.stubEnv("SESSION_SECRET", "synthetic-patient-inventory-privacy-fixture-no-live-session");
     vi.stubEnv("NODE_ENV", "production");
@@ -140,7 +150,7 @@ describe("Reception patient amounts stay separate from inventory costing", () =>
     }
   });
 
-  it.each(["", "0", "1.25", "not-an-id"])("rejects an invalid patient ID before either database read: %j", async (id) => {
+  it.each(["", "0", "1.25", "not-an-id", "1e2", "0x2a", "%2B42", "%2042", "9007199254740992", "9007199254740993", "42.000000000000001"])("rejects an invalid patient ID before either database read: %j", async (id) => {
     mocks.requireSession.mockResolvedValue({ userId: 3, username: "synthetic.desk", role: "reception" });
     const response = await patientCost(new Request("http://localhost/api/inventory/patient-cost?patientId=" + id));
     expect(response.status).toBe(400);
