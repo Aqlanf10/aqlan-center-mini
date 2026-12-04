@@ -100,6 +100,18 @@ describe("P1: laboratory reconciliation financial read boundary", () => {
     for (const reader of readers) expect(reader).not.toHaveBeenCalled();
   });
 
+  it.each(["?partyId=", "?partyId=0", "?partyId=-1", "?partyId=NaN", "?partyId=1.5",
+    "?partyId=1e2", "?partyId=0x11", "?partyId=%2017", "?partyId=2147483648",
+    "?partyId=17&partyId=18", "?partyId=17&partyId=17"])(
+    "rejects malformed or ambiguous detail selectors before any DB read: %s", async (query) => {
+      signIn("admin");
+      const response = await GET(request(query));
+      expect(response.status).toBe(400);
+      expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+      for (const reader of readers) expect(reader).not.toHaveBeenCalled();
+    },
+  );
+
   it("attributes linked orders only by party ID, preserving unique legacy name fallback", async () => {
     signIn("admin");
     mocks.parties.mockResolvedValue([
