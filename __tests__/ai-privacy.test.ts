@@ -42,6 +42,11 @@ describe("طبقة الخصوصية وإلغاء تحديد الهوية الس�
     },
   );
 
+  it.each(["رقم الملف: BRW-07429","رقم ملف المريض BRW-٠٧٤٢٩","ملف: عيادة-۰۷۴۲۹","رقم الملف: ABC-123456789","رقم ملف المريضة: \"ZZ-٠٧٠٠١\""])("redacts explicitly labeled custom file numbers: %s", (identifier) => {
+    const clinical = "زاوية ANB-4، سلك NiTi-16، جرعة 0.04 مجم";
+    expect(deIdentifyClinicalContext(identifier + "، " + clinical)).toBe("ملف [محمي]، " + clinical);
+  });
+
   it("تقنّع عناوين البريد الإلكتروني", () => {
     const text = "بريد المريض info@example.com ومراسلات aqlan.clinic@test.ye";
     const cleaned = deIdentifyClinicalContext(text);
