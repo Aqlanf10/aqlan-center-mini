@@ -21,6 +21,10 @@ export function deIdentifyClinicalContext(
   // 1. تقنيع البريد الإلكتروني
   cleaned = cleaned.replace(/[\w.+-]+@[\w-]+\.[\w.]+/g, "[بريد محمي]");
 
+  // Explicit file-number labels can carry an owner-configured prefix (e.g. BRW).
+  // Mask before generic long-digit matching; avoid touching unlabeled clinical codes.
+  cleaned = cleaned.replace(/(?:رقم\s+(?:الملف|ملف(?:\s+المريض(?:ة)?)?)|ملف)\s*[:#]?\s*[`'"]?[\p{L}]{1,16}-[0-9\u0660-\u0669\u06f0-\u06f9]+(?![\p{L}\p{N}])[`'"]?/giu, "ملف [محمي]");
+
   // 2. تقنيع أرقام الهواتف (اليمنية والدولية والأرقام الطويلة 7-15 خانة)
   // Treat ASCII, Arabic-Indic and Eastern Arabic-Indic digits identically,
   // including mixed-script numbers and common 3-3-3 phone grouping.
