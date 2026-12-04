@@ -21,6 +21,16 @@ describe("طبقة الخصوصية وإلغاء تحديد الهوية الس�
     expect(cleaned).toContain("[ملف محمي]");
   });
 
+  it.each(["P-٠٧٠٠٠", "p-۰۷۰۰۱", "م-٠٧٠٠٢", "رقم الملف: ٠٧٠٠٣", "رقم الملف: ۰۷۰۰۴", "P-07005"])(
+    "redacts a localized short patient file number: %s",
+    (identifier) => {
+      const cleaned = deIdentifyClinicalContext(`مرجع ${identifier}، زاوية ANB 4 درجات`);
+      expect(cleaned).not.toMatch(/[0-9\u0660-\u0669\u06f0-\u06f9]{5}/);
+      expect(cleaned).toContain("محمي");
+      expect(cleaned).toContain("ANB 4");
+    },
+  );
+
   it("تقنّع عناوين البريد الإلكتروني", () => {
     const text = "بريد المريض info@example.com ومراسلات aqlan.clinic@test.ye";
     const cleaned = deIdentifyClinicalContext(text);
