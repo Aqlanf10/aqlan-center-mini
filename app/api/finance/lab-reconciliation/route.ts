@@ -80,6 +80,15 @@ export async function GET(request: Request) {
 
     const upcomingAppts = [...todayAppts, ...tomorrowAppts, ...afterAppts];
     const risks = detectLabAppointmentMismatches(upcomingAppts, allOrders, todayStr);
+    // A persisted party ID is authoritative, including after a laboratory rename.
+    // Only an unlinked legacy order with an unambiguous exact name may fall back.
+    const nameCounts = new Map<string, number>();
+    for (const lab of labParties) {
+      nameCounts.set(lab.name, (nameCounts.get(lab.name) ?? 0) + 1);
+    }
+    const ordersForParty = (party: (typeof labParties)[number]) =>
+      allOrders.filter((order) => order.partyId === party.id ||
+        (order.partyId == null && nameCounts.get(party.name) === 1 && order.labName === party.name));
 
     // إذا طُلب مختبر بعينه:
     if (targetPartyId) {
@@ -89,9 +98,7 @@ export async function GET(request: Request) {
       }
 
       // الأوامر الخاصة بهذا المختبر غير المسددة أو المستلمة حديثاً
-      const partyOrders = allOrders.filter(
-        (o) => o.partyId === targetPartyId || o.labName === party.name,
-      );
+      const partyOrders = ordersForParty(party);
 
       const reconcileItems: ReconcileOrderItem[] = partyOrders.map((o) => ({
         orderId: o.id,
@@ -112,15 +119,13 @@ export async function GET(request: Request) {
         party,
         orders: reconcileItems,
         unsettledCount: reconcileItems.filter((i) => i.financialStatus !== "paid").length,
-        risks: risks.filter((r) => r.labName === party.name),
+        risks: detectLabAppointmentMismatches(upcomingAppts, partyOrders, todayStr),
       });
     }
 
     // إحصائيات عامة لكافة المختبرات
     const labStats = labParties.map((party) => {
-      const partyOrders = allOrders.filter(
-        (o) => o.partyId === party.id || o.labName === party.name,
-      );
+      const partyOrders = ordersForParty(party);
       const unsettled = partyOrders.filter((o) => o.financialStatus !== "paid");
 
       return {
