@@ -27,8 +27,11 @@ export function deIdentifyClinicalContext(
   cleaned = cleaned.replace(/[\u0660-\u0669]{7,15}/g, "[رقم محمي] •••");
 
   // 3. تقنيع أرقام الملفات السكنية بنمط P-001 أو P-123 أو م-123
-  cleaned = cleaned.replace(/\b[Pp]-?\d+\b/g, "[ملف محمي]");
-  cleaned = cleaned.replace(/(?:ملف|رقم\s+الملف)\s*[:#]?\s*[`'"]?[Pp]?-?\d+[`'"]?/gi, "ملف [محمي]");
+  // Match Arabic-Indic and Eastern Arabic-Indic digits as well as ASCII.
+  // Short file numbers must not depend on the generic long-phone redactor.
+  cleaned = cleaned.replace(/\b[Pp]-?[0-9\u0660-\u0669\u06f0-\u06f9]+(?![\w\u0660-\u0669\u06f0-\u06f9])/g, "[ملف محمي]");
+  cleaned = cleaned.replace(/(?<![\p{L}\p{N}])م-[0-9\u0660-\u0669\u06f0-\u06f9]+(?![\p{L}\p{N}])/gu, "[ملف محمي]");
+  cleaned = cleaned.replace(/(?:ملف|رقم\s+الملف)\s*[:#]?\s*[`'"]?[Pp]?-?[0-9\u0660-\u0669\u06f0-\u06f9]+[`'"]?/gi, "ملف [محمي]");
 
   // 4. تقنيع الأسماء المعروفة الممررة صراحة
   for (const name of knownNames) {
