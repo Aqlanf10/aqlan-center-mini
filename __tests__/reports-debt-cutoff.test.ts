@@ -153,6 +153,24 @@ describe("debt movement clips each monthly row to the selected clinic dates", ()
     return buildReport("debt", parseFilters(params));
   }
 
+  it.each([{ doctorId: "2147483647" }, { specialty: "ortho" }])("excludes unmatched patient balances as well as flows (%j)", async (cohort) => {
+    const pid = await patient();
+    const old = await invoice(pid, "YER", 100, "2026-12-30T12:00:00+03:00");
+    await payment(pid, old, "YER", 30, "2027-01-01T12:00:00+03:00");
+    await invoice(pid, "YER", 20, "2027-01-01T13:00:00+03:00");
+    const unfiltered = await movement(pid, "2027-01-01", "2027-01-01");
+    expect(unfiltered.monthly?.rows).toEqual([expect.objectContaining({
+      openingMinor: 100, newDebtMinor: 20, collectedMinor: 30, closingMinor: 90,
+    })]);
+    const params = new URLSearchParams({ report: "debt", debtMode: "movement", preset: "custom",
+      from: "2027-01-01", to: "2027-01-01", patientId: String(pid), currency: "YER" });
+    for (const [key, value] of Object.entries(cohort)) params.set(key, String(value));
+    const result = await buildReport("debt", parseFilters(params));
+    expect(result.monthly?.rows).toEqual([]);
+    expect(result.kpis.map(kpi => kpi.minor)).toEqual([0, 0, 0, 0, 0]);
+    expect(result.bars).toEqual([{ label: "يناير", minor: 0 }]);
+  });
+
   it("reports December and January in order and reconciles movements and boundary balances by currency", async () => {
     const pid = await patient();
     const cases = [
