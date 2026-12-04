@@ -38,13 +38,17 @@ export function deIdentifyClinicalContext(
   cleaned = cleaned.replace(/(?<![\p{L}\p{N}])م-[0-9\u0660-\u0669\u06f0-\u06f9]+(?![\p{L}\p{N}])/gu, "[ملف محمي]");
   cleaned = cleaned.replace(/(?:ملف|رقم\s+الملف)\s*[:#]?\s*[`'"]?[Pp]?-?[0-9\u0660-\u0669\u06f0-\u06f9]+[`'"]?/gi, "ملف [محمي]");
 
-  // 4. تقنيع الأسماء المعروفة الممررة صراحة
-  for (const name of knownNames) {
-    if (name && name.trim().length >= 2) {
-      const escaped = name.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      const reg = new RegExp(escaped, "gi");
-      cleaned = cleaned.replace(reg, "[المريض]");
-    }
+  // 4. Mask known names longest-first and match whitespace variants
+  // without normalizing the surrounding clinical text.
+  const normalizedNames = knownNames
+    .map((name) => name?.trim().replace(/\s+/gu, " ") ?? "")
+    .filter((name) => name.length >= 2)
+    .sort((a, b) => b.length - a.length);
+  for (const name of normalizedNames) {
+    const escaped = name.split(" ")
+      .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+      .join("\\s+");
+    cleaned = cleaned.replace(new RegExp(escaped, "giu"), "[المريض]");
   }
 
   // 5. تقنيع أنماط الأسماء الصريحة التي تبدأ بـ "المريض فلان" أو "المريضة فلانة"
