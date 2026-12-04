@@ -112,13 +112,19 @@ describe("P1: laboratory reconciliation financial read boundary", () => {
       sentDate: "2026-12-04", dueDate: "2026-12-05",
     });
     mocks.orders.mockResolvedValue([
-      order(1, 18, "Synthetic Lab A"),
+      { ...order(1, 18, "Synthetic Lab A"), patientId: 2 },
       order(2, 17, "Former laboratory name"),
       order(3, null, "Synthetic Lab A"),
     ]);
+    mocks.appointments.mockResolvedValueOnce([{
+      id: 42, patientId: 2, patientName: "Synthetic patient", scheduledDate: "2099-01-01",
+      scheduledTime: "09:00", status: "booked",
+    }]);
     const detail = await GET(request("?partyId=17"));
     expect(detail.status).toBe(200);
-    expect((await detail.json()).orders.map((row: { orderId: number }) => row.orderId)).toEqual([2, 3]);
+    const detailBody = await detail.json();
+    expect(detailBody.orders.map((row: { orderId: number }) => row.orderId)).toEqual([2, 3]);
+    expect(detailBody.risks.map((row: { labOrderId: number }) => row.labOrderId)).toEqual([2]);
     const overview = await GET(request());
     expect((await overview.json()).labs.map((row: { activeOrdersCount: number }) => row.activeOrdersCount)).toEqual([2, 1]);
   });
