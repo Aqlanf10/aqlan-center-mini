@@ -57,3 +57,21 @@ describe("outbound DNS answer and absolute hostname boundary", () => {
     expect(result.ok).toBe(true);
   });
 });
+
+
+describe("outbound provider query parameter policy", () => {
+  it.each([
+    "redirect", "redirect_uri", "CALLBACK", "next", "url",
+    "%72edirect", "redirect%5Furi", "%63allback", "n%65xt", "%75rl",
+  ])("rejects blocked parameter name %s after URL parsing", (name) => {
+    expect(validateOutboundUrl(`https://api.openai.com/v1/responses?${name}=synthetic`, { isProduction: true }).ok).toBe(false);
+  });
+
+  it("rejects a blocked parameter without an explicit value", () => {
+    expect(validateOutboundUrl("https://api.openai.com/v1/responses?redirect", { isProduction: true }).ok).toBe(false);
+  });
+
+  it("does not reject a permitted parameter merely because its value contains a blocked word", () => {
+    expect(validateOutboundUrl("https://api.openai.com/v1/responses?api-version=synthetic&label=redirect", { isProduction: true }).ok).toBe(true);
+  });
+});
