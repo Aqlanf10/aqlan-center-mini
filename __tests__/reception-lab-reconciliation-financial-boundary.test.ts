@@ -100,6 +100,46 @@ describe("P1: laboratory reconciliation financial read boundary", () => {
     for (const reader of readers) expect(reader).not.toHaveBeenCalled();
   });
 
+  it("attributes linked orders only by party ID, preserving unique legacy name fallback", async () => {
+    signIn("admin");
+    mocks.parties.mockResolvedValue([
+      { id: 17, name: "Synthetic Lab A", currency: "YER" },
+      { id: 18, name: "Synthetic Lab B", currency: "YER" },
+    ]);
+    const order = (id: number, partyId: number | null, labName: string) => ({
+      id, partyId, labName, patientId: id, patientName: "Synthetic patient", patientNumber: "TEST",
+      workType: "crown", costMinor: 100, costCurrency: "YER", status: "sent", financialStatus: "pending_delivery",
+      sentDate: "2026-12-04", dueDate: "2026-12-05",
+    });
+    mocks.orders.mockResolvedValue([
+      order(1, 18, "Synthetic Lab A"),
+      order(2, 17, "Former laboratory name"),
+      order(3, null, "Synthetic Lab A"),
+    ]);
+    const detail = await GET(request("?partyId=17"));
+    expect(detail.status).toBe(200);
+    expect((await detail.json()).orders.map((row: { orderId: number }) => row.orderId)).toEqual([2, 3]);
+    const overview = await GET(request());
+    expect((await overview.json()).labs.map((row: { activeOrdersCount: number }) => row.activeOrdersCount)).toEqual([2, 1]);
+  });
+
+  it("does not assign ambiguous legacy names to either duplicate laboratory", async () => {
+    signIn("admin");
+    mocks.parties.mockResolvedValue([
+      { id: 17, name: "Synthetic Lab", currency: "YER" },
+      { id: 18, name: "Synthetic Lab", currency: "YER" },
+    ]);
+    mocks.orders.mockResolvedValue([
+      { id: 1, partyId: null, labName: "Synthetic Lab", status: "sent" },
+      { id: 2, partyId: 17, labName: "Synthetic Lab", status: "sent" },
+    ]);
+    for (const [id, expected] of [[17, [2]], [18, []]] as const) {
+      const response = await GET(request(`?partyId=${id}`));
+      expect(response.status).toBe(200);
+      expect((await response.json()).orders.map((row: { orderId: number }) => row.orderId)).toEqual(expected);
+    }
+  });
+
   it("keeps the existing admin-only canonical balance view intact", async () => {
     signIn("admin");
     const response = await GET(request("?view=lab-balances-v1"));
