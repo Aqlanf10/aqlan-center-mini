@@ -88,7 +88,11 @@ export async function POST(
       session.username,
       session.role,
     );
-    return privateJson(outcome);
+    // A successful temporary-key probe is not evidence that the saved key works.
+    // Keep the distinction visible even in clients that only display message.
+    return privateJson(apiKey !== undefined && outcome.ok
+      ? { ...outcome, message: outcome.message + " — اختبار مفتاح مؤقت فقط؛ لم يُعتمد المفتاح المحفوظ." }
+      : outcome);
   } catch {
     // Unexpected registry, database or encryption exceptions may contain
     // arbitrary credentials; never echo them, even after pattern redaction.
