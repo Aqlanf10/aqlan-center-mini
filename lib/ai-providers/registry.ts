@@ -9,6 +9,7 @@
  */
 
 import { getPool, recordAudit } from "../db";
+import { withTransaction } from "../transactions";
 import { encryptSecret, maskKey, decryptSecret } from "../secretbox";
 import { sanitizeCustomHeaders, validateOutboundUrl } from "../safe-outbound-url";
 import type {
@@ -17,7 +18,7 @@ import type {
   AiProviderView,
   FallbackChatResult,
 } from "./types";
-import { getProviderAdapter } from "./adapters";
+import { getProviderAdapter, hasCustomHeaderConflict } from "./adapters";
 import type { AiChatMessage, AiChatOptions, AiTestOutcome } from "../ai";
 
 // ─── 1. استرجاع المزودين وتكوين المزود الأساسي ───────────────────────────────
@@ -85,11 +86,13 @@ export const AI_PROVIDERS_UNREADABLE = "تعذّر قراءة إعدادات م�
 
 /**
  * (TD-06 / TD-REG-018) خطوةٌ جانبية فشلت (بذر/توافق رجعي): لا تُسقط ما بعدها، لكنها لا
- * تُبتلع صامتة — تُسجَّل بوسمٍ ثابت ورسالة الخطأ وحدها (بلا مفاتيح ولا بيانات).
+ * تُبتلع صامتة — تُسجَّل بوسمٍ ثابت فقط دون نص الخطأ الخام (بلا مفاتيح ولا بيانات).
  */
 function logRegistryFailure(step: string): (error: unknown) => null {
-  return (error) => {
-    console.error(`[ai-providers] ${step} failed:`, error instanceof Error ? error.message : "unknown error");
+  return (_error) => {
+    // Database/transport errors may embed credentials, URLs or raw row values.
+    // Keep the fixed operation marker, never the untrusted error payload.
+    console.error(`[ai-providers] ${step} failed`);
     return null;
   };
 }
@@ -238,6 +241,16 @@ export function toAiProviderView(config: AiProviderConfig): AiProviderView {
 // ─── 2. التحقق والحفظ ─────────────────────────────────────────────────────────
 
 export function validateProviderInput(input: AiProviderInput): string | null {
+  // JSON from an HTTP caller is not guaranteed to match the TypeScript type.
+  // Reject malformed fields before calling trim or performing any persistence.
+  if (!input || typeof input !== "object" || Array.isArray(input)
+    || typeof input.id !== "string" || typeof input.name !== "string"
+    || typeof input.baseUrl !== "string" || typeof input.model !== "string"
+    || (input.apiEndpoint != null && typeof input.apiEndpoint !== "string")
+    || (input.organizationId != null && typeof input.organizationId !== "string")
+    || (input.apiKey !== undefined && typeof input.apiKey !== "string")) {
+    return "أنواع حقول إعدادات المزود غير صالحة.";
+  }
   const id = input.id?.trim();
   if (!id || !/^[a-z0-9-_]{2,50}$/i.test(id)) {
     return "معرف المزود الداخلي (ID) يجب أن يحتوي على حروف لاتينية وأرقام وشرطات فقط (2-50 حرفاً).";
@@ -280,12 +293,26 @@ export function validateProviderInput(input: AiProviderInput): string | null {
   if (!headerCheck.ok) {
     return headerCheck.reason ?? "ترويسات مخصصة غير صالحة.";
   }
+  if (hasCustomHeaderConflict(headerCheck.headers, input.protocolType, input.organizationId?.trim())) {
+    return "ترويسات المزود المخصصة تتعارض مع ترويسات يديرها النظام.";
+  }
   const model = input.model?.trim();
   if (!model || !/^[A-Za-z0-9._:/-]{1,120}$/.test(model)) {
     return "اسم النموذج الافتراضي غير صالح (1-120 حرفاً).";
   }
   if (input.apiKey !== undefined && input.apiKey.trim().length > 0 && input.apiKey.trim().length < 4) {
     return "مفتاح API قصير جداً.";
+  }
+  // JSON scalar values must not be coerced by comparisons or by PostgreSQL.
+  // In particular, a string "false" is not a boolean and must not enable a provider.
+  if ((input.enabled !== undefined && typeof input.enabled !== "boolean")
+    || (input.isDefault !== undefined && typeof input.isDefault !== "boolean")
+    || (input.timeoutMs !== undefined && !Number.isInteger(input.timeoutMs))
+    || (input.maxTokens !== undefined && !Number.isInteger(input.maxTokens))
+    || (input.temperature !== undefined && !Number.isFinite(input.temperature))
+    || (input.priority !== undefined && (!Number.isInteger(input.priority)
+      || input.priority < -2147483648 || input.priority > 2147483647))) {
+    return "أنواع الحقول الرقمية أو المنطقية للمزود غير صالحة.";
   }
   if (input.timeoutMs !== undefined && (input.timeoutMs < 1000 || input.timeoutMs > 120000)) {
     return "مهلة الاتصال (Timeout) يجب أن تتراوح بين 1000 و 120000 مللي ثانية.";
@@ -297,6 +324,13 @@ export function validateProviderInput(input: AiProviderInput): string | null {
     return "درجة العشوائية (Temperature) يجب أن تكون بين 0 و 2.";
   }
   return null;
+}
+
+export class AiProviderCredentialConflictError extends Error {
+  constructor() {
+    super("يلزم إدخال مفتاحًا جديدًا عند تغيير وجهة اتصال المزود أو بروتوكوله أو مؤسسته، وإزالة الترويسات السابقة أو استبدال قيمها.");
+    this.name = "AiProviderCredentialConflictError";
+  }
 }
 
 export async function saveAiProvider(
@@ -317,76 +351,115 @@ export async function saveAiProvider(
   }
 
   const isDefault = input.isDefault === true;
-  if (isDefault) {
-    // إلغاء تعيين كافتراضي عن باقي المزودين
-    await pool.query(`UPDATE ai_providers SET is_default = FALSE WHERE id <> $1`, [id]);
-  }
+  const result = await withTransaction(pool, async (client) => {
+    // Serialize all registry saves, including two different default providers.
+    // A lock on only the chosen row would not protect the default switch.
+    await client.query("LOCK TABLE ai_providers IN SHARE ROW EXCLUSIVE MODE");
+    if (isDefault) {
+      // إلغاء تعيين كافتراضي عن باقي المزودين
+      await client.query(`UPDATE ai_providers SET is_default = FALSE WHERE id <> $1`, [id]);
+    }
 
-  const result = await pool.query(
-    `INSERT INTO ai_providers (
-       id, name, protocol_type, base_url, api_endpoint, model, models,
-       api_key_enc, organization_id, custom_headers, timeout_ms, max_tokens,
-       temperature, enabled, is_default, priority, task_models,
-       updated_by, updated_at
-     )
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, NOW())
-     ON CONFLICT (id) DO UPDATE SET
-       name = EXCLUDED.name,
-       protocol_type = EXCLUDED.protocol_type,
-       base_url = EXCLUDED.base_url,
-       api_endpoint = EXCLUDED.api_endpoint,
-       model = EXCLUDED.model,
-       models = EXCLUDED.models,
-       api_key_enc = COALESCE(EXCLUDED.api_key_enc, ai_providers.api_key_enc),
-       organization_id = EXCLUDED.organization_id,
-       custom_headers = EXCLUDED.custom_headers,
-       timeout_ms = EXCLUDED.timeout_ms,
-       max_tokens = EXCLUDED.max_tokens,
-       temperature = EXCLUDED.temperature,
-       enabled = EXCLUDED.enabled,
-       is_default = EXCLUDED.is_default,
-       priority = EXCLUDED.priority,
-       task_models = EXCLUDED.task_models,
-       last_test_at = NULL,
-       last_test_ok = NULL,
-       last_test_message = NULL,
-       last_test_latency = NULL,
-       updated_by = EXCLUDED.updated_by,
-       updated_at = NOW()
-     RETURNING *`,
-    [
-      id,
-      name,
-      input.protocolType || "openai-compatible",
-      baseUrl,
-      input.apiEndpoint?.trim() || null,
-      model,
-      models,
-      newKeyEnc,
-      input.organizationId?.trim() || null,
-      JSON.stringify(input.customHeaders || {}),
-      input.timeoutMs ?? 30000,
-      input.maxTokens ?? 2048,
-      input.temperature ?? 0.2,
-      input.enabled !== false,
-      isDefault,
-      input.priority ?? 10,
-      JSON.stringify(input.taskModels || {}),
-      actor,
-    ],
-  );
+    const saved = await client.query(
+      `INSERT INTO ai_providers (
+         id, name, protocol_type, base_url, api_endpoint, model, models,
+         api_key_enc, organization_id, custom_headers, timeout_ms, max_tokens,
+         temperature, enabled, is_default, priority, task_models,
+         updated_by, updated_at
+       )
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, clock_timestamp())
+       ON CONFLICT (id) DO UPDATE SET
+         name = EXCLUDED.name,
+         protocol_type = EXCLUDED.protocol_type,
+         base_url = EXCLUDED.base_url,
+         api_endpoint = EXCLUDED.api_endpoint,
+         model = EXCLUDED.model,
+         models = EXCLUDED.models,
+         api_key_enc = COALESCE(EXCLUDED.api_key_enc, ai_providers.api_key_enc),
+         organization_id = EXCLUDED.organization_id,
+         custom_headers = EXCLUDED.custom_headers,
+         timeout_ms = EXCLUDED.timeout_ms,
+         max_tokens = EXCLUDED.max_tokens,
+         temperature = EXCLUDED.temperature,
+         enabled = EXCLUDED.enabled,
+         is_default = EXCLUDED.is_default,
+         priority = EXCLUDED.priority,
+         task_models = EXCLUDED.task_models,
+         last_test_at = NULL,
+         last_test_ok = NULL,
+         last_test_message = NULL,
+         last_test_latency = NULL,
+         updated_by = EXCLUDED.updated_by,
+         updated_at = clock_timestamp()
+       -- A saved credential belongs to its original transport destination.
+       WHERE (
+         ai_providers.api_key_enc IS NULL
+         OR EXCLUDED.api_key_enc IS NOT NULL
+         OR (ai_providers.protocol_type IS NOT DISTINCT FROM EXCLUDED.protocol_type
+             AND ai_providers.base_url IS NOT DISTINCT FROM EXCLUDED.base_url
+             AND ai_providers.api_endpoint IS NOT DISTINCT FROM EXCLUDED.api_endpoint
+             AND ai_providers.organization_id IS NOT DISTINCT FROM EXCLUDED.organization_id)
+       )
+       -- Custom headers may also hold opaque credentials. A new API key
+       -- does not authorize forwarding an old header value to a new destination.
+       AND (
+         (ai_providers.protocol_type IS NOT DISTINCT FROM EXCLUDED.protocol_type
+          AND ai_providers.base_url IS NOT DISTINCT FROM EXCLUDED.base_url
+          AND ai_providers.api_endpoint IS NOT DISTINCT FROM EXCLUDED.api_endpoint
+          AND ai_providers.organization_id IS NOT DISTINCT FROM EXCLUDED.organization_id)
+         OR NOT EXISTS (
+           SELECT 1
+           FROM jsonb_each_text(COALESCE(ai_providers.custom_headers::jsonb, '{}'::jsonb)) AS previous_header
+           JOIN jsonb_each_text(COALESCE(EXCLUDED.custom_headers::jsonb, '{}'::jsonb)) AS incoming_header
+             ON btrim(previous_header.value) = btrim(incoming_header.value)
+           WHERE btrim(previous_header.value) <> ''
+         )
+       )
+       RETURNING *`,
+      [
+        id,
+        name,
+        input.protocolType || "openai-compatible",
+        baseUrl,
+        input.apiEndpoint?.trim() || null,
+        model,
+        models,
+        newKeyEnc,
+        input.organizationId?.trim() || null,
+        JSON.stringify(input.customHeaders || {}),
+        input.timeoutMs ?? 30000,
+        input.maxTokens ?? 2048,
+        input.temperature ?? 0.2,
+        input.enabled !== false,
+        isDefault,
+        input.priority ?? 10,
+        JSON.stringify(input.taskModels || {}),
+        actor,
+      ],
+    );
 
-  // تحديث ai_settings القديم إن كان هذا هو المزود الافتراضي (للتوافق الرجعي الكامل)
-  if (isDefault) {
-    await pool.query(
-      `UPDATE ai_settings
-       SET provider = $1, base_url = $2, model = $3,
-           api_key_enc = COALESCE($4, api_key_enc),
-           enabled = $5, updated_at = NOW()
-       WHERE id = 1`,
-      [id, baseUrl, model, newKeyEnc, input.enabled !== false],
-    ).catch(logRegistryFailure("sync legacy ai_settings"));
-  }
+    // A rejected upsert must also roll back any default-provider switch.
+    if (saved.rows.length === 0) {
+      throw new AiProviderCredentialConflictError();
+    }
+
+    // تحديث ai_settings القديم إن كان هذا هو المزود الافتراضي (للتوافق الرجعي الكامل)
+    if (isDefault) {
+      // The saved registry row owns the credential. Never carry over the
+      // previous default provider's legacy credential or connection evidence.
+      await client.query(
+        `UPDATE ai_settings
+         SET provider = $1, base_url = $2, model = $3,
+             api_key_enc = $4,
+             enabled = $5, updated_at = clock_timestamp(),
+             last_test_at = NULL, last_test_ok = NULL, last_test_message = NULL
+         WHERE id = 1`,
+        [id, baseUrl, model, saved.rows[0].api_key_enc ?? null, input.enabled !== false],
+      );
+    }
+
+    return saved;
+  });
 
   await recordAudit({
     action: "ai.provider.save",
@@ -415,33 +488,52 @@ export async function deleteAiProvider(
   actorRole?: string | null,
 ): Promise<{ ok: boolean; message?: string }> {
   const pool = getPool();
-  const existing = await getAiProvider(id);
-  if (!existing) {
-    return { ok: false, message: "المزود غير موجود." };
-  }
+  const deletion = await withTransaction(pool, async (client) => {
+    // Serialize the last-provider guard and default switch with save/reorder.
+    await client.query("LOCK TABLE ai_providers IN SHARE ROW EXCLUSIVE MODE");
+    const { rows } = await client.query(
+      "SELECT id, name, is_default FROM ai_providers ORDER BY priority ASC, id ASC",
+    );
+    const existing = rows.find((row) => row.id === id);
+    if (!existing) {
+      return { ok: false as const, message: "المزود غير موجود." };
+    }
+    if (rows.length <= 1) {
+      return { ok: false as const, message: "لا يمكن حذف المزود الوحيد في النظام." };
+    }
 
-  const all = await listAiProviders();
-  if (all.length <= 1) {
-    return { ok: false, message: "لا يمكن حذف المزود الوحيد في النظام." };
-  }
+    const removed = await client.query("DELETE FROM ai_providers WHERE id = $1", [id]);
+    if (removed.rowCount !== 1) throw new Error("Provider deletion failed");
 
-  await pool.query(`DELETE FROM ai_providers WHERE id = $1`, [id]);
-
-  // إذا حُذف المزود الافتراضي، تعيين المزود الأول بدلاً منه
-  if (existing.isDefault) {
-    await pool.query(`
-      UPDATE ai_providers
-      SET is_default = TRUE
-      WHERE id = (SELECT id FROM ai_providers ORDER BY priority ASC LIMIT 1)
-    `);
-  }
+    if (existing.is_default) {
+      const replacement = await client.query(
+        `UPDATE ai_providers SET is_default = TRUE
+         WHERE id = (SELECT id FROM ai_providers ORDER BY priority ASC, id ASC LIMIT 1)
+         RETURNING id, base_url, model, api_key_enc, enabled`,
+      );
+      if (replacement.rows.length !== 1) throw new Error("Default provider replacement failed");
+      const next = replacement.rows[0];
+      // Keep the legacy settings aligned; never retain the deleted provider's
+      // credential or certify the replacement using the previous test evidence.
+      await client.query(
+        `UPDATE ai_settings
+         SET provider = $1, base_url = $2, model = $3, api_key_enc = $4,
+             enabled = $5, updated_at = clock_timestamp(),
+             last_test_at = NULL, last_test_ok = NULL, last_test_message = NULL
+         WHERE id = 1`,
+        [next.id, next.base_url, next.model, next.api_key_enc ?? null, next.enabled],
+      );
+    }
+    return { ok: true as const, name: String(existing.name) };
+  });
+  if (!deletion.ok) return deletion;
 
   await recordAudit({
     action: "ai.provider.delete",
     entity: "ai_providers",
     entityId: id,
-    entityLabel: existing.name,
-    details: { providerId: id, name: existing.name },
+    entityLabel: deletion.name,
+    details: { providerId: id, name: deletion.name },
     actor,
     actorRole: actorRole ?? null,
   });
@@ -454,14 +546,20 @@ export async function reorderAiProviders(
   actor: string,
 ): Promise<void> {
   const pool = getPool();
-  for (let idx = 0; idx < orderedIds.length; idx++) {
-    const pId = orderedIds[idx];
-    const priority = idx + 1;
-    await pool.query(
-      `UPDATE ai_providers SET priority = $1 WHERE id = $2`,
-      [priority, pId],
-    );
-  }
+  await withTransaction(pool, async (client) => {
+    // Use the same registry write lock as saveAiProvider so concurrent
+    // reorder/save operations cannot leave a partially applied priority list.
+    await client.query("LOCK TABLE ai_providers IN SHARE ROW EXCLUSIVE MODE");
+    for (let idx = 0; idx < orderedIds.length; idx++) {
+      const result = await client.query(
+        `UPDATE ai_providers SET priority = $1 WHERE id = $2`,
+        [idx + 1, orderedIds[idx]],
+      );
+      if (result.rowCount !== 1) {
+        throw new Error("تعذّر إعادة ترتيب مزود غير موجود.");
+      }
+    }
+  });
 
   await recordAudit({
     action: "ai.providers.reorder",
@@ -482,12 +580,21 @@ export async function testAiProviderConnection(
   actorRole?: string | null,
   fetchImpl?: typeof fetch,
 ): Promise<AiTestOutcome> {
-  const provider = await getAiProvider(id);
-  if (!provider) {
+  // Read the transport and its precise save revision in one snapshot. Do not
+  // round PostgreSQL timestamps through Date or expose this revision in views.
+  const { rows } = await getPool().query<any>(
+    `SELECT *, updated_at::text AS saved_revision FROM ai_providers WHERE id = $1`,
+    [id],
+  );
+  if (rows.length === 0) {
     return { ok: false, message: "المزود غير موجود.", latencyMs: 0 };
   }
-
+  const provider = mapRowToConfig(rows[0]);
+  const savedRevision: unknown = rows[0].saved_revision;
   const usesUnsavedKey = Boolean(unsavedApiKey?.trim());
+  if (!usesUnsavedKey && (typeof savedRevision !== "string" || !savedRevision.trim())) {
+    return { ok: false, message: "تعذّر التحقق من إصدار إعدادات المزود؛ احفظ الإعدادات ثم أعد الاختبار.", latencyMs: 0 };
+  }
   const testConfig: AiProviderConfig = {
     ...provider,
     apiKeyEnc: usesUnsavedKey
@@ -513,11 +620,12 @@ export async function testAiProviderConnection(
          AND COALESCE(custom_headers::jsonb, '{}'::jsonb) = $11::jsonb
          AND COALESCE(timeout_ms, 30000) = $12
          AND COALESCE(max_tokens, 2048) = $13
-         AND COALESCE(temperature, 0.2) = $14`,
+         AND COALESCE(temperature, 0.2) = $14
+         AND updated_at::text = $15`,
       [outcome.ok, outcome.message, outcome.latencyMs, id, provider.apiKeyEnc,
         provider.protocolType, provider.baseUrl, provider.model, provider.apiEndpoint ?? null,
         provider.organizationId ?? null, JSON.stringify(provider.customHeaders ?? {}),
-        provider.timeoutMs, provider.maxTokens, provider.temperature],
+        provider.timeoutMs, provider.maxTokens, provider.temperature, savedRevision],
     );
     if (persisted.rowCount !== 1) {
       outcome = { ok: false, message: "تغيّرت إعدادات المزود أثناء الاختبار؛ أعد الاختبار بالإعدادات الحالية.", latencyMs: outcome.latencyMs };

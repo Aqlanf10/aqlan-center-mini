@@ -989,7 +989,7 @@ async function processAssistantQueryImpl(
     norm.includes("نواقص") ||
     norm.includes("المواد المنتهية") ||
     norm.includes("رصيد مادة") ||
-    norm.includes("ليدوكايين") ||
+    // A drug name alone is not an inventory intent; dose questions must reach the clinical identity gate.
     norm.includes("حد الطلب") ||
     norm.includes("مواد ناقصة") ||
     norm.includes("نفاد")

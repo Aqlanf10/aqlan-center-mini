@@ -4,6 +4,7 @@ import { requireSession } from "@/lib/session";
 import {
   listAiProviders,
   saveAiProvider,
+  AiProviderCredentialConflictError,
   toAiProviderView,
   validateProviderInput,
 } from "@/lib/ai-providers/registry";
@@ -32,9 +33,10 @@ export async function GET() {
       providers,
       presets: AI_PROVIDER_PRESETS,
     });
-  } catch (err) {
+  } catch {
+    // Database and driver errors may contain provider configuration or credentials.
     return NextResponse.json(
-      { message: `تعذّر تحميل مزودي الذكاء الاصطناعي: ${(err as Error).message}` },
+      { message: "تعذّر تحميل مزودي الذكاء الاصطناعي." },
       { status: 500 },
     );
   }
@@ -70,8 +72,12 @@ export async function POST(request: Request) {
       provider: toAiProviderView(saved),
     });
   } catch (err) {
+    if (err instanceof AiProviderCredentialConflictError) {
+      return NextResponse.json({ message: err.message }, { status: 409 });
+    }
+    // Never expose raw driver, encryption or audit errors to the client.
     return NextResponse.json(
-      { message: `تعذّر حفظ المزود: ${(err as Error).message}` },
+      { message: "تعذّر حفظ المزود." },
       { status: 500 },
     );
   }

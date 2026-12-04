@@ -28,13 +28,17 @@ export async function POST(request: Request) {
   if (!Array.isArray(orderedIds) || orderedIds.length === 0) {
     return NextResponse.json({ message: "قائمة المعرفات مطلوبة." }, { status: 400 });
   }
+  if (orderedIds.some((id) => typeof id !== "string" || !/^[a-z0-9_-]{2,50}$/i.test(id))
+    || new Set(orderedIds).size !== orderedIds.length) {
+    return NextResponse.json({ message: "قائمة معرفات المزودين غير صالحة أو تحتوي على تكرار." }, { status: 400 });
+  }
 
   try {
     await reorderAiProviders(orderedIds, session.username);
     return NextResponse.json({ ok: true });
-  } catch (err) {
+  } catch {
     return NextResponse.json(
-      { message: `تعذّر حفظ الترتيب: ${(err as Error).message}` },
+      { message: "تعذّر حفظ الترتيب." },
       { status: 500 },
     );
   }

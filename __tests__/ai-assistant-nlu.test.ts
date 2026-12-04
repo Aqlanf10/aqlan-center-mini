@@ -124,6 +124,7 @@ describe("Aqlan AI Assistant - NLU & Arabic/Yemeni Dialect Router", () => {
     { q: "علاج التهاب دواعم السن الحاد", expectedIntent: "clinical_general" },
     { q: "تعليمات ما بعد قلع ضرس العقل الجراحي", expectedIntent: "clinical_general" },
     { q: "التخدير الموضعي لمريض ضغط وسكر", expectedIntent: "clinical_general" },
+    { q: "ما جرعة الليدوكايين؟", expectedIntent: "clinical_general" },
   ];
 
   it("classifies all non-clinical Arabic & Yemeni queries correctly — strict, no tolerated mismatches", async () => {

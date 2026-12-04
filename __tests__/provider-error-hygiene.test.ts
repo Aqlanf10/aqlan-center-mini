@@ -80,6 +80,15 @@ describe("sanitizeProviderDetail — وحدة التعقيم", () => {
     expect(sanitizeProviderDetail("AIzaSyA-1234567890-abcdefg malformed")).toBeNull();
   });
 
+  it("rejects URL credentials, signed query strings and custom secret labels", () => {
+    expect(sanitizeProviderDetail("upstream https://user:synthetic-password@internal.invalid/path")).toBeNull();
+    expect(sanitizeProviderDetail("request failed https://provider.invalid/path?signature=synthetic-value")).toBeNull();
+    expect(sanitizeProviderDetail("redis://internal.invalid/0")).toBeNull();
+    expect(sanitizeProviderDetail("token=synthetic-opaque-value")).toBeNull();
+    expect(sanitizeProviderDetail("password: synthetic-opaque-value")).toBeNull();
+    expect(sanitizeProviderDetail("Invalid model parameter")).toBe("Invalid model parameter");
+  });
+
   it("مسار ملف أو stack trace أو node_modules ⇒ null", () => {
     expect(sanitizeProviderDetail("cannot read config at /home/app/server/.env")).toBeNull();
     expect(sanitizeProviderDetail("at Object.handler (/app/dist/route.js:12:34)")).toBeNull();
@@ -118,6 +127,21 @@ describe("sanitizeProviderDetail — وحدة التعقيم", () => {
 });
 
 describe("aiChat — فشل المزود لا يسرّب أي تفصيلة خام", () => {
+  it.each(["http", "transport"])("suppresses the exact opaque credential echoed by a legacy provider (%s)", async mode => {
+    const opaque = "synthetic-opaque-value-987654";
+    const fetchImpl = (async () => {
+      if (mode === "transport") throw new Error("rejected " + opaque);
+      return json({ error: { message: "rejected " + opaque } }, 401);
+    }) as typeof fetch;
+    const result = await aiChat(
+      { messages: [{ role: "user", content: "فحص" }], fetchImpl },
+      settingsRow({ apiKeyEnc: encryptSecret(opaque) }),
+    );
+    expect(result.ok).toBe(false);
+    expect(result.error).not.toContain(opaque);
+    expect(result.error).toContain(mode === "http" ? "بيانات الاعتماد" : "تعذّر الوصول");
+  });
+
   it("500 مع payload.error.message يحمل رابط قاعدة ⇒ لا DATABASE_URL ولا postgres:// في الخطأ", async () => {
     const fetchImpl = (async () =>
       json({ error: { message: "upstream failure DATABASE_URL=postgres://ci:ci@10.0.0.5/db" } }, 500)) as typeof fetch;
@@ -184,6 +208,52 @@ describe("aiChat — فشل المزود لا يسرّب أي تفصيلة خا�
 });
 
 describe("المحولات — نفس قاعدة التعقيم على مستوى كل بروتوكول", () => {
+  it.each(["http", "transport"])("does not expose opaque custom header credentials in errors (%s)", async mode => {
+    const opaque = "synthetic-header-value-987654";
+    const fetchImpl = (async () => {
+      if (mode === "transport") throw new Error("rejected " + opaque);
+      return json({ error: { message: "rejected " + opaque } }, 401);
+    }) as typeof fetch;
+    const result = await new OpenAiCompatibleAdapter().chat(
+      { messages: [{ role: "user", content: "فحص" }], fetchImpl },
+      providerConfig({ customHeaders: { "X-Custom-Credential": opaque } }),
+    );
+    expect(result.ok).toBe(false);
+    expect(result.error).not.toContain(opaque);
+    expect(result.error).not.toContain("rejected ");
+  });
+
+  it.each(["http", "transport"])("suppresses opaque saved credentials in compatible adapter errors (%s)", async mode => {
+    const opaque = "synthetic-opaque-value-987654";
+    const fetchImpl = (async () => {
+      if (mode === "transport") throw new Error("rejected " + opaque);
+      return json({ error: { message: "rejected " + opaque } }, 401);
+    }) as typeof fetch;
+    const result = await new OpenAiCompatibleAdapter().chat(
+      { messages: [{ role: "user", content: "فحص" }], fetchImpl },
+      providerConfig({ apiKeyEnc: encryptSecret(opaque) }),
+    );
+    expect(result.ok).toBe(false);
+    expect(result.error).not.toContain(opaque);
+    expect(result.error).not.toContain("rejected ");
+  });
+
+  it("suppresses URL-encoded opaque Gemini credentials in provider errors", async () => {
+    const opaque = "synthetic opaque+value";
+    const encoded = encodeURIComponent(opaque);
+    const fetchImpl = (async () => json({ error: { message: "rejected " + encoded } }, 401)) as typeof fetch;
+    const result = await new GoogleGeminiAdapter().chat(
+      { messages: [{ role: "user", content: "فحص" }], fetchImpl },
+      providerConfig({
+        protocolType: "google-gemini", baseUrl: "https://generativelanguage.googleapis.com",
+        apiKeyEnc: encryptSecret(opaque),
+      }),
+    );
+    expect(result.ok).toBe(false);
+    expect(result.error).toContain("بيانات الاعتماد");
+    expect(result.error).not.toContain(encoded);
+  });
+
   it("OpenAI-compatible: 401 برسالة تحمل مفتاحاً ⇒ التصنيف الآمن فقط", async () => {
     const adapter = new OpenAiCompatibleAdapter();
     const fetchImpl = (async () =>

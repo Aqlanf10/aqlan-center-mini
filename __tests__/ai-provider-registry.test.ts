@@ -92,6 +92,20 @@ describe("AI Provider Adapters (هندسة المحولات)", () => {
         config,
       );
       expect(res.ok).toBe(false);
+      // Custom header values may be opaque credentials; retain the safe status
+      // category but never return the provider's untrusted error body.
+      expect(res.error).toContain("حصة المزوّد أو حدّ الاستخدام");
+      expect(res.error).not.toContain("Quota exceeded");
+    });
+
+    it("retains harmless quota detail when no custom headers are configured", async () => {
+      const { impl } = mockFetch({ error: { message: "Quota exceeded" } }, 429);
+      const res = await adapter.chat(
+        { messages: [{ role: "user", content: "مرحبا" }], fetchImpl: impl },
+        { ...config, customHeaders: {} },
+      );
+      expect(res.ok).toBe(false);
+      expect(res.error).toContain("حصة المزوّد أو حدّ الاستخدام");
       expect(res.error).toContain("Quota exceeded");
     });
   });
@@ -280,6 +294,103 @@ describe("التحقق من صحة مدخلات المزود (Provider Input Val
 
   it("يقبل إعدادات صحيحة ومكتملة", () => {
     expect(validateProviderInput(validInput)).toBeNull();
+  });
+
+  it.each([
+    { id: 42 }, { name: [] }, { baseUrl: {} }, { model: false },
+    { apiEndpoint: 42 }, { organizationId: {} }, { apiKey: null }, { apiKey: 42 },
+  ].map(fields => ({ fields })))("rejects non-string provider fields before trim (%#)", ({ fields }) => {
+    expect(validateProviderInput({ ...validInput, ...fields } as unknown as AiProviderInput)).not.toBeNull();
+  });
+
+  it.each([
+    { timeoutMs: "15000" }, { timeoutMs: 1500.5 }, { timeoutMs: null },
+    { maxTokens: "1024" }, { maxTokens: 1.5 }, { maxTokens: true },
+    { temperature: "0.2" }, { temperature: null }, { temperature: false },
+    { temperature: NaN }, { temperature: Infinity },
+    { enabled: "false" }, { enabled: null }, { isDefault: "true" },
+    { isDefault: 1 }, { priority: "1" }, { priority: 1.5 },
+    { priority: 2147483648 }, { priority: null },
+  ].map(fields => ({ fields })))("rejects invalid scalar settings before persistence (%#)", ({ fields }) => {
+    expect(validateProviderInput({ ...validInput, ...fields } as unknown as AiProviderInput)).not.toBeNull();
+  });
+
+  it("accepts explicit false and valid numeric zero or boundary values", () => {
+    expect(validateProviderInput({
+      ...validInput, enabled: false, isDefault: false, timeoutMs: 1000,
+      maxTokens: 1, temperature: 0, priority: 0,
+    })).toBeNull();
+  });
+
+  it("accepts nullable endpoint and organization and an omitted key", () => {
+    expect(validateProviderInput({ ...validInput, apiEndpoint: null, organizationId: null })).toBeNull();
+  });
+
+  const invalidCustomHeaderNames: Record<string, string>[] = [
+    { "X-Custom-Token": "first", "x-custom-token": "second" },
+    { " X-Custom-Token": "first" },
+    { "X Custom Token": "first" },
+    { "X-Custom-Token ": "first" },
+    { "X-Custom-Token\t": "first" },
+    { "X-Custom-Token\n": "first" },
+    { "X-Custom-Token\r": "first" },
+  ];
+  it.each(invalidCustomHeaderNames)("rejects ambiguous or invalid header names at save validation", customHeaders => {
+    expect(validateProviderInput({ ...validInput, customHeaders })).not.toBeNull();
+  });
+
+  it("allows distinct valid custom header names at save validation", () => {
+    expect(validateProviderInput({
+      ...validInput, customHeaders: { "X-Custom-Token": "synthetic", "X-Trace_ID": "synthetic" },
+    })).toBeNull();
+  });
+
+  const invalidCustomHeaderValues: unknown[] = [
+    { "X-Token": "bad\u0000value" },
+    { "X-Token": "bad\u000bvalue" },
+    { "X-Token": "bad\u007fvalue" },
+    { "X-Token": "bad\r\nvalue" },
+    { "X-Token": "bad\u0100value" },
+    { "X-Token": 123 },
+    { "X-Token": null },
+    { "X-Token": ["synthetic"] },
+    ["synthetic"],
+    "synthetic",
+  ];
+  it.each(invalidCustomHeaderValues.map(value => ({ value })))("rejects malformed header value or container at save validation (%#)", ({ value: customHeaders }) => {
+    expect(validateProviderInput({
+      ...validInput, customHeaders: customHeaders as AiProviderInput["customHeaders"],
+    })).not.toBeNull();
+  });
+
+  it("accepts valid byte-valued custom headers, including horizontal tab", () => {
+    expect(validateProviderInput({
+      ...validInput, customHeaders: { "X-Token": "synthetic\tvalue\u00e9" },
+    })).toBeNull();
+  });
+
+  const managedHeaderCases: Array<[AiProviderInput["protocolType"], string]> = [
+    ["openai-compatible", "CoNtEnT-TyPe"],
+    ["openai-responses", "Content-Type"],
+    ["custom-http", "CONTENT-TYPE"],
+    ["anthropic-compatible", "X-API-KEY"],
+    ["anthropic-compatible", "Anthropic-Version"],
+    ["google-gemini", "X-Goog-Api-Key"],
+    ["openai-responses", "OpenAI-Organization"],
+    ["custom-http", "openai-organization"],
+  ];
+  it.each(managedHeaderCases)("rejects managed header %s / %s before saving", (protocolType, header) => {
+    expect(validateProviderInput({
+      ...validInput, protocolType, organizationId: "synthetic-org",
+      customHeaders: { [header]: "synthetic" },
+    })).not.toBeNull();
+  });
+
+  it("allows protocol-specific nonconflicting custom headers", () => {
+    expect(validateProviderInput({
+      ...validInput, protocolType: "custom-http",
+      customHeaders: { "X-API-Key": "synthetic", "X-Trace-ID": "synthetic" },
+    })).toBeNull();
   });
 
   it("يرفض مزوداً بدون اسم أو بمعرف غير صالح", () => {

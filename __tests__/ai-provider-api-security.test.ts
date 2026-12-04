@@ -10,6 +10,12 @@ const mocks = vi.hoisted(() => ({
   reorderProviders: vi.fn(),
   testProviderConnection: vi.fn(),
   getProviderById: vi.fn(),
+  getProvider: vi.fn(),
+  consumeSecurityLimit: vi.fn(),
+}));
+
+vi.mock("@/lib/security-rate-limit", () => ({
+  consumeSecurityLimit: mocks.consumeSecurityLimit,
 }));
 
 vi.mock("@/lib/session", () => ({
@@ -26,9 +32,11 @@ vi.mock("@/lib/ai-providers/registry", async (importOriginal) => {
     reorderAiProviders: mocks.reorderProviders,
     testAiProviderConnection: mocks.testProviderConnection,
     getAiProviderById: mocks.getProviderById,
+    getAiProvider: mocks.getProvider,
   };
 });
 
+import { AiProviderCredentialConflictError } from "@/lib/ai-providers/registry";
 import { GET as getProviders, POST as createProvider } from "../app/api/settings/ai/providers/route";
 import { PUT as updateProvider, DELETE as removeProvider } from "../app/api/settings/ai/providers/[id]/route";
 import { POST as reorderProviders } from "../app/api/settings/ai/providers/reorder/route";
@@ -36,6 +44,7 @@ import { POST as testProvider } from "../app/api/settings/ai/providers/[id]/test
 
 beforeEach(() => {
   vi.resetAllMocks();
+  mocks.consumeSecurityLimit.mockResolvedValue({ allowed: true, retryAfterSeconds: 0 });
   // الوضع الافتراضي: جلسة مستخدم غير مدير (استقبال/طبيب)
   mocks.session.mockResolvedValue({
     userId: 10,
@@ -146,6 +155,19 @@ describe("عمليات المدير المشروعة وعدم تسريب الم�
     expect(p.keyMasked).toContain("••••");
   });
 
+  it.each([new Error("synthetic-provider-secret"), "synthetic-provider-secret"])(
+    "does not expose raw registry read errors to an authenticated administrator",
+    async (failure) => {
+      mocks.listProviders.mockRejectedValue(failure);
+      const res = await getProviders();
+      expect(res.status).toBe(500);
+      const body = await res.json();
+      expect(body).toEqual({ message: "تعذّر تحميل مزودي الذكاء الاصطناعي." });
+      expect(JSON.stringify(body)).not.toContain("synthetic-provider-secret");
+      expect(mocks.listProviders).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it("يسمح للمدير بإنشاء مزود جديد بنجاح", async () => {
     mocks.saveProvider.mockResolvedValue({
       id: "groq-fast",
@@ -187,6 +209,116 @@ describe("عمليات المدير المشروعة وعدم تسريب الم�
     expect(body.provider.hasKey).toBe(true);
   });
 
+  describe("provider write error hygiene", () => {
+    const input = {
+      id: "openai", name: "Synthetic", protocolType: "openai-compatible",
+      baseUrl: "https://api.openai.com/v1", model: "gpt-4o-mini",
+    };
+    async function writeProvider(method: "POST" | "PUT") {
+      const url = "http://localhost/api/settings/ai/providers" + (method === "PUT" ? "/openai" : "");
+      const req = new Request(url, { method, headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(input) });
+      return method === "POST" ? createProvider(req) :
+        updateProvider(req, { params: Promise.resolve({ id: "openai" }) });
+    }
+    beforeEach(() => {
+      mocks.getProvider.mockResolvedValue({ id: "openai" });
+    });
+    it.each(["POST", "PUT"] as const)("redacts unexpected %s persistence failures", async (method) => {
+      for (const failure of [new Error("synthetic-write-secret"), "synthetic-write-secret"]) {
+        mocks.saveProvider.mockRejectedValueOnce(failure);
+        const response = await writeProvider(method);
+        expect(response.status).toBe(500);
+        expect(await response.json()).toEqual({
+          message: method === "POST" ? "تعذّر حفظ المزود." : "تعذّر تحديث المزود.",
+        });
+      }
+      expect(mocks.saveProvider).toHaveBeenCalledTimes(2);
+    });
+    it.each(["POST", "PUT"] as const)("preserves actionable credential conflict on %s", async (method) => {
+      mocks.saveProvider.mockRejectedValueOnce(new AiProviderCredentialConflictError());
+      const response = await writeProvider(method);
+      expect(response.status).toBe(409);
+      expect(await response.json()).toEqual({ message: "يلزم إدخال مفتاحًا جديدًا عند تغيير وجهة اتصال المزود أو بروتوكوله أو مؤسسته، وإزالة الترويسات السابقة أو استبدال قيمها." });
+      expect(mocks.saveProvider).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it.each(["POST", "PUT"] as const)("rejects coercible provider settings on %s before persistence", async (method) => {
+    mocks.getProvider.mockResolvedValue({ id: "openai" });
+    const url = "http://localhost/api/settings/ai/providers" + (method === "PUT" ? "/openai" : "");
+    const request = new Request(url, {
+      method, headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        id: "openai", name: "Synthetic", protocolType: "openai-compatible",
+        baseUrl: "https://api.openai.com/v1", model: "gpt-4o-mini",
+        enabled: "false", maxTokens: "1024",
+      }),
+    });
+    const result = method === "POST" ? await createProvider(request) :
+      await updateProvider(request, { params: Promise.resolve({ id: "openai" }) });
+    expect(result.status).toBe(400);
+    expect(mocks.saveProvider).not.toHaveBeenCalled();
+  });
+
+  it("rejects malformed create fields without calling persistence", async () => {
+    const req = new Request("http://localhost/api/settings/ai/providers", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: 42, name: "Synthetic" }),
+    });
+    const res = await createProvider(req);
+    expect(res.status).toBe(400);
+    expect(mocks.saveProvider).not.toHaveBeenCalled();
+  });
+
+  it.each([null, [], "synthetic", 42].map(body => ({ body })))(
+    "rejects non-object update body without calling persistence (%#)",
+    async ({ body }) => {
+      mocks.getProvider.mockResolvedValue({ id: "openai" });
+      const req = new Request("http://localhost/api/settings/ai/providers/openai", {
+        method: "PUT", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const res = await updateProvider(req, { params: Promise.resolve({ id: "openai" }) });
+      expect(res.status).toBe(400);
+      expect(mocks.saveProvider).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([new Error("synthetic-lookup-secret"), "synthetic-lookup-secret"])(
+    "returns a generic error when update lookup fails",
+    async (failure) => {
+      mocks.getProvider.mockRejectedValueOnce(failure);
+      const req = new Request("http://localhost/api/settings/ai/providers/openai", {
+        method: "PUT", body: JSON.stringify({}),
+      });
+      const res = await updateProvider(req, { params: Promise.resolve({ id: "openai" }) });
+      expect(res.status).toBe(500);
+      expect(await res.json()).toEqual({ message: "تعذّر تحميل المزود." });
+      expect(mocks.saveProvider).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([new Error("synthetic-delete-secret"), "synthetic-delete-secret"])(
+    "returns a generic error when deletion fails unexpectedly",
+    async (failure) => {
+      mocks.deleteProvider.mockRejectedValueOnce(failure);
+      const req = new Request("http://localhost/api/settings/ai/providers/openai", { method: "DELETE" });
+      const res = await removeProvider(req, { params: Promise.resolve({ id: "openai" }) });
+      expect(res.status).toBe(500);
+      expect(await res.json()).toEqual({ message: "تعذّر حذف المزود." });
+      expect(mocks.deleteProvider).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("preserves the last-provider deletion guard", async () => {
+    mocks.deleteProvider.mockResolvedValue({ ok: false, message: "لا يمكن حذف المزود الوحيد في النظام." });
+    const req = new Request("http://localhost/api/settings/ai/providers/openai", { method: "DELETE" });
+    const res = await removeProvider(req, { params: Promise.resolve({ id: "openai" }) });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ message: "لا يمكن حذف المزود الوحيد في النظام." });
+  });
+
   it("يسمح للمدير بحذف مزود بنجاح", async () => {
     mocks.deleteProvider.mockResolvedValue({ ok: true });
 
@@ -217,6 +349,78 @@ describe("عمليات المدير المشروعة وعدم تسريب الم�
     const body = await res.json();
     expect(body.ok).toBe(true);
     expect(mocks.reorderProviders).toHaveBeenCalledWith(["openai", "zai"], "admin");
+  });
+
+  it.each([[["openai", 42]], [["openai", null]], [["openai", {}]],
+    [["openai", "openai"]], [["openai", " "]]])(
+    "rejects invalid or duplicate provider reorder ids %j before persistence",
+    async (orderedIds) => {
+      const req = new Request("http://localhost/api/settings/ai/providers/reorder", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ orderedIds }),
+      });
+      const res = await reorderProviders(req);
+      expect(res.status).toBe(400);
+      expect(mocks.reorderProviders).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([new Error("synthetic-reorder-secret"), "synthetic-reorder-secret"])(
+    "does not expose raw provider reorder errors",
+    async (failure) => {
+      mocks.reorderProviders.mockRejectedValue(failure);
+      const req = new Request("http://localhost/api/settings/ai/providers/reorder", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ orderedIds: ["openai", "zai"] }),
+      });
+      const res = await reorderProviders(req);
+      expect(res.status).toBe(500);
+      expect(await res.json()).toEqual({ message: "تعذّر حفظ الترتيب." });
+      expect(mocks.reorderProviders).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([
+    new Error("synthetic-private-driver-detail"),
+    new Error("Authorization: Bearer synthetic-credential"),
+    "synthetic-non-error-detail",
+  ])("does not expose unexpected provider connection exceptions", async (failure) => {
+    mocks.testProviderConnection.mockRejectedValueOnce(failure);
+    const request = new Request("http://localhost/api/settings/ai/providers/openai/test", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: "{}",
+    });
+    const response = await testProvider(request, { params: Promise.resolve({ id: "openai" }) });
+    expect(response.status).toBe(500);
+    expect(await response.json()).toEqual({
+      ok: false, message: "تعذّر فحص الاتصال بالمزوّد.", latencyMs: 0,
+    });
+    expect(mocks.testProviderConnection).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not call a paid provider when rate-limit accounting is unavailable", async () => {
+    mocks.consumeSecurityLimit.mockRejectedValueOnce(new Error("synthetic-private-limiter-detail"));
+    const request = new Request("http://localhost/api/settings/ai/providers/openai/test", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: "{}",
+    });
+    const result = await testProvider(request, { params: Promise.resolve({ id: "openai" }) });
+    expect(result.status).toBe(503);
+    expect(result.headers.get("Cache-Control")).toBe("no-store");
+    expect(await result.json()).toEqual({ message: "اختبار الاتصال غير متاح مؤقتًا. أعد المحاولة لاحقًا." });
+    expect(mocks.consumeSecurityLimit).toHaveBeenCalledWith(expect.objectContaining({
+      scope: "ai-provider-test", failClosed: true,
+    }));
+    expect(mocks.testProviderConnection).not.toHaveBeenCalled();
+  });
+
+  it("preserves rate-limit denial and Retry-After without calling the provider", async () => {
+    mocks.consumeSecurityLimit.mockResolvedValueOnce({ allowed: false, retryAfterSeconds: 23 });
+    const request = new Request("http://localhost/api/settings/ai/providers/openai/test", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: "{}",
+    });
+    const result = await testProvider(request, { params: Promise.resolve({ id: "openai" }) });
+    expect(result.status).toBe(429);
+    expect(result.headers.get("Retry-After")).toBe("23");
+    expect(mocks.testProviderConnection).not.toHaveBeenCalled();
   });
 
   it("tests the saved OpenAI credential with an empty JSON object", async () => {

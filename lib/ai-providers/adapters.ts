@@ -12,6 +12,45 @@ import { decryptSecret } from "../secretbox";
 import { assertSafeOutboundUrl, sanitizeCustomHeaders } from "../safe-outbound-url";
 import type { AIProviderAdapter, AiProviderConfig, AiProtocolType } from "./types";
 
+// Provider error bodies may echo opaque credentials that have no recognizable prefix.
+function safeAdapterDetail(raw: unknown, apiKey: string, customHeaders: AiProviderConfig["customHeaders"]): string | null {
+  // Custom headers can contain arbitrary credentials; their provider error text is not safe evidence.
+  if (typeof raw !== "string" || Object.keys(customHeaders ?? {}).length > 0) return null;
+  if (apiKey) {
+    if (raw.includes(apiKey)) return null;
+    // Gemini can transport the key in an encoded query parameter.
+    try {
+      if (raw.includes(encodeURIComponent(apiKey))) return null;
+    } catch {
+      return null;
+    }
+  }
+  return sanitizeProviderDetail(raw);
+}
+
+// Fetch treats header names case-insensitively. Reject ambiguous transport
+// headers before network I/O rather than merging custom and managed values.
+export function hasCustomHeaderConflict(
+  headers: Record<string, string>,
+  protocol: AiProtocolType,
+  organizationId?: string | null,
+): boolean {
+  const managed = protocol === "anthropic-compatible"
+    ? ["content-type", "x-api-key", "anthropic-version"]
+    : protocol === "google-gemini"
+      ? ["content-type", "x-goog-api-key"]
+      : ["authorization", "content-type", ...(organizationId ? ["openai-organization"] : [])];
+  const seen = new Set(managed);
+  for (const rawName of Object.keys(headers)) {
+    const name = rawName.trim().toLowerCase();
+    if (seen.has(name)) return true;
+    seen.add(name);
+  }
+  return false;
+}
+
+const CUSTOM_HEADER_CONFLICT = "ترويسات المزود المخصصة تتعارض مع ترويسات يديرها النظام أو تحتوي أسماء مكررة.";
+
 function joinUrl(baseUrl: string, path: string): string {
   return `${baseUrl.replace(/\/+$/, "")}${path.startsWith("/") ? path : `/${path}`}`;
 }
@@ -90,6 +129,10 @@ export class OpenAiCompatibleAdapter implements AIProviderAdapter {
       return { ok: false, content: "", model: config.model, latencyMs: Date.now() - started, error: guard.error };
     }
 
+    if (hasCustomHeaderConflict(guard.headers, "openai-compatible", config.organizationId)) {
+      return { ok: false, content: "", model: config.model, latencyMs: Date.now() - started, error: CUSTOM_HEADER_CONFLICT };
+    }
+
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
       ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
@@ -120,7 +163,7 @@ export class OpenAiCompatibleAdapter implements AIProviderAdapter {
       if (!response.ok) {
         /* (P2-FIX-4) تفصيلة المزود الخام تُعقَّم: بريئة ⇒ ملخص مُقيَّد،
            حاملة سرّ/مسار/رابط ⇒ التصنيف الآمن العام — لا رسالة خام. */
-        const detail = sanitizeProviderDetail(payload?.error?.message ?? payload?.message);
+        const detail = safeAdapterDetail(payload?.error?.message ?? payload?.message, apiKey, config.customHeaders);
         return { ok: false, content: "", model: config.model, latencyMs: Date.now() - started, error: `رفض المزوّد (${config.name}): ${providerFailureCategory(response.status)}${detail ? ` — ${detail}` : ""}` };
       }
 
@@ -133,7 +176,7 @@ export class OpenAiCompatibleAdapter implements AIProviderAdapter {
     } catch (err) {
       const isTimeout = err instanceof Error
         && (err.name === "TimeoutError" || err.name === "AbortError" || /timeout|aborted/i.test(err.message));
-      const detail = isTimeout ? null : sanitizeProviderDetail(err instanceof Error ? err.message : undefined);
+      const detail = isTimeout ? null : safeAdapterDetail(err instanceof Error ? err.message : undefined, apiKey, config.customHeaders);
       return { ok: false, content: "", model: config.model, latencyMs: Date.now() - started, error: isTimeout
         ? `انتهت مهلة الاتصال بـ (${config.name}).${detail ? ` — ${detail}` : ""}`
         : `تعذر الاتصال بـ (${config.name}).${detail ? ` — ${detail}` : ""}` };
@@ -215,6 +258,10 @@ export class AnthropicCompatibleAdapter implements AIProviderAdapter {
       return { ok: false, content: "", model: config.model, latencyMs: Date.now() - started, error: guard.error };
     }
 
+    if (hasCustomHeaderConflict(guard.headers, "anthropic-compatible")) {
+      return { ok: false, content: "", model: config.model, latencyMs: Date.now() - started, error: CUSTOM_HEADER_CONFLICT };
+    }
+
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
       "x-api-key": apiKey,
@@ -244,7 +291,7 @@ export class AnthropicCompatibleAdapter implements AIProviderAdapter {
 
       if (!response.ok) {
         /* (P2-FIX-4) تعقيم تفصيلة المزود الخام قبل أي خروج أو تخزين. */
-        const detail = sanitizeProviderDetail(payload?.error?.message);
+        const detail = safeAdapterDetail(payload?.error?.message, apiKey, config.customHeaders);
         return { ok: false, content: "", model: config.model, latencyMs: Date.now() - started, error: `رفض Anthropic: ${providerFailureCategory(response.status)}${detail ? ` — ${detail}` : ""}` };
       }
 
@@ -257,7 +304,7 @@ export class AnthropicCompatibleAdapter implements AIProviderAdapter {
     } catch (err) {
       const isTimeout = err instanceof Error
         && (err.name === "TimeoutError" || err.name === "AbortError" || /timeout|aborted/i.test(err.message));
-      const detail = isTimeout ? null : sanitizeProviderDetail(err instanceof Error ? err.message : undefined);
+      const detail = isTimeout ? null : safeAdapterDetail(err instanceof Error ? err.message : undefined, apiKey, config.customHeaders);
       return { ok: false, content: "", model: config.model, latencyMs: Date.now() - started, error: isTimeout
         ? `انتهت مهلة الاتصال بـ Anthropic.${detail ? ` — ${detail}` : ""}`
         : `تعذر الاتصال بـ Anthropic.${detail ? ` — ${detail}` : ""}` };
@@ -339,6 +386,10 @@ export class GoogleGeminiAdapter implements AIProviderAdapter {
       return { ok: false, content: "", model: config.model, latencyMs: Date.now() - started, error: guard.error };
     }
 
+    if (hasCustomHeaderConflict(guard.headers, "google-gemini")) {
+      return { ok: false, content: "", model: config.model, latencyMs: Date.now() - started, error: CUSTOM_HEADER_CONFLICT };
+    }
+
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
       "X-goog-api-key": apiKey,
@@ -368,7 +419,7 @@ export class GoogleGeminiAdapter implements AIProviderAdapter {
 
       if (!response.ok) {
         /* (P2-FIX-4) تعقيم تفصيلة المزود الخام قبل أي خروج أو تخزين. */
-        const detail = sanitizeProviderDetail(payload?.error?.message);
+        const detail = safeAdapterDetail(payload?.error?.message, apiKey, config.customHeaders);
         return { ok: false, content: "", model: config.model, latencyMs: Date.now() - started, error: `رفض Gemini: ${providerFailureCategory(response.status)}${detail ? ` — ${detail}` : ""}` };
       }
 
@@ -381,7 +432,7 @@ export class GoogleGeminiAdapter implements AIProviderAdapter {
     } catch (err) {
       const isTimeout = err instanceof Error
         && (err.name === "TimeoutError" || err.name === "AbortError" || /timeout|aborted/i.test(err.message));
-      const detail = isTimeout ? null : sanitizeProviderDetail(err instanceof Error ? err.message : undefined);
+      const detail = isTimeout ? null : safeAdapterDetail(err instanceof Error ? err.message : undefined, apiKey, config.customHeaders);
       return { ok: false, content: "", model: config.model, latencyMs: Date.now() - started, error: isTimeout
         ? `انتهت مهلة الاتصال بـ Gemini.${detail ? ` — ${detail}` : ""}`
         : `تعذر الاتصال بـ Gemini.${detail ? ` — ${detail}` : ""}` };
@@ -429,6 +480,9 @@ export class OpenAiResponsesAdapter implements AIProviderAdapter {
     const targetUrl = joinUrl(config.baseUrl, config.apiEndpoint || "/responses");
     const guard = await guardOutbound(targetUrl, config, options);
     if ("error" in guard) return fail(guard.error);
+    // Fetch normalizes header names case-insensitively. Never let custom
+    // headers merge with the transport headers owned by this adapter.
+    if (hasCustomHeaderConflict(guard.headers, "openai-responses", config.organizationId)) return fail(CUSTOM_HEADER_CONFLICT);
     const input = options.messages.map((m) => ({
       role: m.role === "system" ? "developer" : m.role,
       content: m.role === "system" ? m.content : sanitizeForPrivacy(m.content),
@@ -454,7 +508,7 @@ export class OpenAiResponsesAdapter implements AIProviderAdapter {
         output?: Array<{ type?: string; role?: string; status?: string; content?: Array<{ type?: string; text?: string }> }>;
       } | null;
       if (!response.ok) {
-        const detail = sanitizeProviderDetail(payload?.error?.message);
+        const detail = safeAdapterDetail(payload?.error?.message, apiKey, config.customHeaders);
         return fail(`رفض OpenAI: ${providerFailureCategory(response.status)}${detail ? ` — ${detail}` : ""}`);
       }
       if (payload?.status !== "completed" || payload.error) return fail("لم يكتمل رد OpenAI.");
@@ -473,6 +527,16 @@ export class OpenAiResponsesAdapter implements AIProviderAdapter {
       // Never present the requested model as verified response metadata.
       if (typeof payload.model !== "string" || !payload.model.trim()) {
         return fail("لم يحدد رد OpenAI النموذج الذي نفذ الطلب.");
+      }
+      // The returned model is untrusted metadata persisted in connection evidence.
+      // Accept bounded identifier syntax only, and never echo the saved credential.
+      if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$/.test(payload.model)
+        || sanitizeProviderDetail(payload.model) !== payload.model
+        || (apiKey.length > 0 && payload.model.includes(apiKey))
+        // Provider metadata may echo an opaque credential from an allowed custom header.
+        || Object.values(guard.headers).some((value) => value.trim().length > 0
+          && payload.model!.includes(value.trim()))) {
+        return fail("أعاد OpenAI معرّف نموذج غير صالح.");
       }
       return { ok: true, content, model: payload.model, latencyMs: Date.now() - started };
     } catch {

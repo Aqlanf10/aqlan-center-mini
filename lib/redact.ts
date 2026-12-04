@@ -95,6 +95,8 @@ export function sanitizeErrorMessage(error: unknown, fallback: string): string {
 /** أنماط الأسرار والتفاصيل الداخلية المحظورة في أي تفصيلة مزود. */
 const PROVIDER_DETAIL_FORBIDDEN: RegExp[] = [
   /postgres(ql)?:\/\//i,                    // روابط قاعدة البيانات
+  /\b[a-z][a-z0-9+.-]*:\/\//i,              // URLs may contain credentials, signed queries or internal hosts
+  /\b(?:password|passwd|secret|token|credential|cookie)\s*[:=]/i, // non-standard credential labels
   /database[_-]?url/i,
   /session[_-]?secret/i,
   /authorization\s*:\s*bearer/i,            // ترويسات توثيق كاملة

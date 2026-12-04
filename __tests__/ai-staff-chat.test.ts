@@ -103,6 +103,7 @@ describe("مسار استدعاء المساعد الذكي (POST /api/ai/chat)"
   beforeEach(() => {
     vi.resetAllMocks();
     mocks.getSettingsSafe.mockResolvedValue({ "ai.clinical_external": "true" });
+    mocks.personNameTokens.mockResolvedValue(new Set(["احمد", "علي"]));
     mocks.requireSession.mockResolvedValue({
       userId: 1,
       username: "dr.ahmed",
@@ -242,6 +243,40 @@ describe("مسار استدعاء المساعد الذكي (POST /api/ai/chat)"
     );
   });
 
+  it("redacts registered names throughout explicitly enabled clinical history", async () => {
+    const res = await chatRoute(new Request("http://localhost/api/ai/chat", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ messages: [
+        { role: "user", content: "أحمد علي لديه ألم" },
+        { role: "assistant", content: "أحمد علي يحتاج فحصًا" },
+        { role: "user", content: "ما المضاد الحيوي المناسب للخراج؟" },
+      ] }),
+    }));
+    expect(res.status).toBe(200);
+    expect(mocks.personNameTokens).toHaveBeenCalledTimes(1);
+    expect(mocks.aiChat).toHaveBeenCalledTimes(1);
+    const messages = mocks.aiChat.mock.calls[0][0].messages;
+    const history = JSON.stringify(messages.slice(1));
+    expect(history).not.toContain("أحمد");
+    expect(history).not.toContain("علي");
+    expect(history).toContain("[اسم]");
+    expect(messages.at(-1)).toEqual({ role: "user", content: "ما المضاد الحيوي المناسب للخراج؟" });
+  });
+
+  it("keeps explicitly enabled clinical chat local if name redaction is unavailable", async () => {
+    mocks.personNameTokens.mockRejectedValueOnce(new Error("synthetic-clinical-lookup-failure"));
+    const res = await chatRoute(new Request("http://localhost/api/ai/chat", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ message: "ما المضاد الحيوي المناسب للخراج؟" }),
+    }));
+    expect(res.status).toBe(200);
+    expect(mocks.personNameTokens).toHaveBeenCalledTimes(1);
+    expect(mocks.aiChat).not.toHaveBeenCalled();
+    const data = await res.json();
+    expect(data.sourceType).not.toBe("external_ai");
+    expect(JSON.stringify(data)).not.toContain("synthetic-clinical-lookup-failure");
+  });
+
   it("يسمح لموظف الاستقبال عند تفعيل الصلاحية له صراحة", async () => {
     mocks.requireSession.mockResolvedValue({
       userId: 3,
@@ -273,6 +308,7 @@ describe("\u062d\u0627\u0631\u0633 \u0627\u0644\u0642\u0635\u062f \u0627\u0644\u
   beforeEach(() => {
     vi.resetAllMocks();
     mocks.getSettingsSafe.mockResolvedValue({ "ai.clinical_external": "true" });
+    mocks.personNameTokens.mockResolvedValue(new Set(["احمد", "علي"]));
     mocks.requireSession.mockResolvedValue({
       userId: 2,
       username: "reception2",
@@ -390,6 +426,19 @@ describe("(P2-11) Claude للمهام الإدارية فقط — الافترا
     expect(JSON.stringify(sent)).not.toContain("القلع");
     const data = await res.json();
     expect(data.sourceType).toBe("external_ai");
+  });
+
+  it("keeps administrative prompts local if registered-name redaction is unavailable", async () => {
+    asLinkedDoctor();
+    mocks.personNameTokens.mockRejectedValueOnce(new Error("synthetic-name-lookup-failure"));
+    const res = await post({ message: "اكتب رسالة إلى أحمد علي أن المركز مغلق غدًا" });
+    expect(res.status).toBe(200);
+    expect(mocks.personNameTokens).toHaveBeenCalledTimes(1);
+    expect(mocks.aiChat).not.toHaveBeenCalled();
+    const data = await res.json();
+    expect(data.ok).toBe(true);
+    expect(data.sourceType).not.toBe("external_ai");
+    expect(JSON.stringify(data)).not.toContain("synthetic-name-lookup-failure");
   });
 
   it("(review) reception reaches the administrative assistant, and registered names never leave", async () => {
