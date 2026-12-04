@@ -22,9 +22,10 @@ export function deIdentifyClinicalContext(
   cleaned = cleaned.replace(/[\w.+-]+@[\w-]+\.[\w.]+/g, "[بريد محمي]");
 
   // 2. تقنيع أرقام الهواتف (اليمنية والدولية والأرقام الطويلة 7-15 خانة)
-  cleaned = cleaned.replace(/(?:\+?967[\s-]?)?0?[7138]\d{1}[\s-]?\d{3}[\s-]?\d{3,4}\b/g, "[هاتف محمي] •••");
-  cleaned = cleaned.replace(/\b\d{7,15}\b/g, "[رقم محمي] •••");
-  cleaned = cleaned.replace(/[\u0660-\u0669]{7,15}/g, "[رقم محمي] •••");
+  // Treat ASCII, Arabic-Indic and Eastern Arabic-Indic digits identically,
+  // including mixed-script numbers and common 3-3-3 phone grouping.
+  cleaned = cleaned.replace(/(?<![0-9\u0660-\u0669\u06f0-\u06f9])(?:\+?[9٩۹][6٦۶][7٧۷][\s-]?)?[0٠۰]?[7138٧١٣٨۷۱۳۸](?:[0-9\u0660-\u0669\u06f0-\u06f9]{2}[\s-]?[0-9\u0660-\u0669\u06f0-\u06f9]{3}[\s-]?[0-9\u0660-\u0669\u06f0-\u06f9]{3}|[0-9\u0660-\u0669\u06f0-\u06f9][\s-]?[0-9\u0660-\u0669\u06f0-\u06f9]{3}[\s-]?[0-9\u0660-\u0669\u06f0-\u06f9]{3,4})(?![0-9\u0660-\u0669\u06f0-\u06f9])/g, "[هاتف محمي] •••");
+  cleaned = cleaned.replace(/[0-9\u0660-\u0669\u06f0-\u06f9]{7,}/g, "[رقم محمي] •••");
 
   // 3. تقنيع أرقام الملفات السكنية بنمط P-001 أو P-123 أو م-123
   // Match Arabic-Indic and Eastern Arabic-Indic digits as well as ASCII.
