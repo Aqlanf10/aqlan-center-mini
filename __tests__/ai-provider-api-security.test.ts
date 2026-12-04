@@ -432,6 +432,7 @@ describe("عمليات المدير المشروعة وعدم تسريب الم�
     });
     const result = await testProvider(request, { params: Promise.resolve({ id: "openai" }) });
     expect(result.status).toBe(200);
+    expect(await result.json()).toEqual({ ok: true, message: "Synthetic", latencyMs: 1 });
     expect(mocks.testProviderConnection).toHaveBeenCalledWith("openai", undefined, "admin", "admin");
     expect(mocks.testProviderConnection).toHaveBeenCalledTimes(1);
   });
@@ -485,6 +486,8 @@ describe("عمليات المدير المشروعة وعدم تسريب الم�
     expect(body.ok).toBe(true);
     expect(body.latencyMs).toBe(180);
     expect(body.message).toContain("الاتصال ناجح");
+    expect(body.message).toContain("اختبار مفتاح مؤقت فقط");
+    expect(body.message).not.toContain("sk-optional-temp-key");
   });
 });
 
