@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { assertResolvablePublicHost, isPrivateOrSpecialIp } from "../lib/safe-outbound-url";
+import { assertResolvablePublicHost, isPrivateOrSpecialIp, validateOutboundUrl } from "../lib/safe-outbound-url";
 
 describe("IPv6 outbound address boundary", () => {
   it.each([
@@ -30,5 +30,30 @@ describe("IPv6 outbound address boundary", () => {
       resolveDns: async () => ["2606:4700::1111", "0:0:0:0:0:ffff:7f00:1"],
     });
     expect(result.ok).toBe(false);
+  });
+});
+
+
+describe("outbound DNS answer and absolute hostname boundary", () => {
+  it.each(["https://localhost./", "https://metadata.google.internal./", "https://service.local./", "https://service.localhost./"])(
+    "rejects blocked absolute hostname %s even outside production", (url) => {
+      expect(validateOutboundUrl(url, { isProduction: false }).ok).toBe(false);
+    },
+  );
+
+  it.each(["", "provider.example", "not-an-ip", "999.1.2.3"])(
+    "rejects an invalid DNS answer even when another answer is public: %s", async (address) => {
+      const result = await assertResolvablePublicHost("provider.example", {
+        resolveDns: async () => ["8.8.8.8", address],
+      });
+      expect(result.ok).toBe(false);
+    },
+  );
+
+  it("keeps a valid mixed-family public DNS result eligible", async () => {
+    const result = await assertResolvablePublicHost("api.openai.com", {
+      resolveDns: async () => ["8.8.8.8", "2606:4700::1111"],
+    });
+    expect(result.ok).toBe(true);
   });
 });
