@@ -107,7 +107,16 @@ function isBlockedHostname(hostname: string): boolean {
  * بطاقات IPv4 داخل IPv6 (::ffff:10.0.0.1)، ULA (fc00::/7)، وIPv6 loopback.
  */
 export function isPrivateOrSpecialIp(address: string): boolean {
-  const plain = address.trim().toLowerCase().replace(/^\[|\]$/g, "");
+  let plain = address.trim().toLowerCase().replace(/^\[|\]$/g, "");
+  // DNS results can use expanded or compressed IPv6 spellings. Canonicalize
+  // before testing mapped IPv4 and loopback; scoped addresses fail closed.
+  if (isIP(plain) === 6) {
+    try {
+      plain = new URL(`http://[${plain}]/`).hostname.replace(/^\[|\]$/g, "");
+    } catch {
+      return true;
+    }
+  }
   // IPv4-mapped IPv6 بنسختيه: ::ffff:10.0.0.1 (عشرية منقوطة) و::ffff:a00:1
   // (سداسية عشرية — شكل new URL بعد التطبيع). كلاهما يُفك إلى v4 ويُحكم عليه.
   const dottedMapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(plain);
@@ -142,7 +151,7 @@ export function isPrivateOrSpecialIp(address: string): boolean {
     const normalized = candidate.toLowerCase().replace(/^\[|\]$/g, "");
     if (
       normalized === "::" || normalized === "::1" ||      // unspecified + loopback
-      normalized.startsWith("fe80") ||                    // link-local
+      /^fe[89a-f]/.test(normalized) ||                    // link-local fe80::/10 and deprecated site-local fec0::/10
       normalized.startsWith("fc") || normalized.startsWith("fd") || // ULA fc00::/7
       normalized.startsWith("ff")                         // multicast
     ) {
