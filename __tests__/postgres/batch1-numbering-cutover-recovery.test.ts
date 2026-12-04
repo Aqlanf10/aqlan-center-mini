@@ -1239,9 +1239,16 @@ describe("Batch 1 (#636) PostgreSQL Integration: Owner Authority, Independent Nu
           await lagPool.end();
         }
       } finally {
-        await db.resetPoolForTesting();
-        await maintLag.query(`DROP DATABASE IF EXISTS "${lagDbName}" WITH (FORCE)`).catch(() => {});
-        await maintLag.end();
+        try {
+          await db.resetPoolForTesting();
+          // The pg pool can resolve end() before its backend has fully exited.
+          // A normal DROP waits for departing sessions; FORCE can instead deliver
+          // 57P01 to an idle client and make the entire Vitest run fail asynchronously.
+          // Do not suppress cleanup failures: a genuinely leaked session must fail CI.
+          await maintLag.query(`DROP DATABASE IF EXISTS "${lagDbName}"`);
+        } finally {
+          await maintLag.end();
+        }
       }
     } finally {
       await Promise.all([srcPool.end(), numOpPool.end(), numResPool.end()]);
