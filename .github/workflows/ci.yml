@@ -1347,7 +1347,8 @@ jobs:
       contents: read
     name: Synthetic contract print and watermark
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # Allow hosted browser provisioning to finish without starving the required print checks.
+    timeout-minutes: 40
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
@@ -1361,6 +1362,7 @@ jobs:
       - name: Install locked dependencies
         run: npm ci
       - name: Install hosted Chromium
+        timeout-minutes: 25
         run: npx playwright install --with-deps chromium
       - name: Install PDF inspection tools
         run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends poppler-utils
