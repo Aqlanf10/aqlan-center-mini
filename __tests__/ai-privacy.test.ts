@@ -12,6 +12,17 @@ describe("طبقة الخصوصية وإلغاء تحديد الهوية الس�
     expect(cleaned).toContain("[هاتف محمي]");
   });
 
+  it.each(["777123456","967712345678","+967-733445566","۷۷۷۱۲۳۴۵۶","+٩٦٧-٧٧٧ ١٢٣ ٤٥٦","۷7٧-۱2٣-۴5٦","777 123 456","١٢۳4٥۶٧٨","۱۲۳۴۵۶۷۸۹۰۱۲۳۴۵۶"])(
+    "redacts mixed or localized phone/identifier digits: %s",
+    (identifier) => {
+      const cleaned = deIdentifyClinicalContext(`مرجع ${identifier}، زاوية ANB 4 و SNA ٨٢ وجرعة ۰.۰۴ مجم`);
+      expect(cleaned).not.toContain(identifier);
+      expect(cleaned).toMatch(/محمي/);
+      expect(cleaned).toContain("ANB 4 و SNA ٨٢ وجرعة ۰.۰۴ مجم");
+      expect(cleaned.replace("ANB 4 و SNA ٨٢ وجرعة ۰.۰۴ مجم", "")).not.toMatch(/[0-9\u0660-\u0669\u06f0-\u06f9]/);
+    },
+  );
+
   it("تقنّع أرقام الملفات السكنية P-001 و P-123", () => {
     const text = "رقم ملف المريض هو P-001 وملف آخر p-142";
     const cleaned = deIdentifyClinicalContext(text);
