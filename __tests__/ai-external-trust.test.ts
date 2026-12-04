@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   /* (P2-11) هذه الاختبارات تصف مسار الاستشارة السريرية حين يفعّلها المالك صراحةً —
      والافتراضي معطَّل (Claude للمهام الإدارية فقط، انظر ai-scope.test). */
   getSettingsSafe: vi.fn(async () => ({ "ai.clinical_external": "true" })),
+  personNameTokens: vi.fn(),
   getAiSettings: vi.fn(),
   aiChat: vi.fn(),
   createPatient: vi.fn(),
@@ -28,6 +29,7 @@ vi.mock("@/lib/db", async (importOriginal) => {
     findUserByUsername: mocks.findUserByUsername,
     recordAudit: mocks.recordAudit,
     getSettingsSafe: mocks.getSettingsSafe,
+    personNameTokens: mocks.personNameTokens,
     createPatient: mocks.createPatient,
     recordPayment: mocks.recordPayment,
   };
@@ -47,7 +49,9 @@ import { POST as chatRoute } from "../app/api/ai/chat/route";
 
 beforeEach(() => {
   vi.resetAllMocks();
-    mocks.getSettingsSafe.mockResolvedValue({ "ai.clinical_external": "true" });
+  mocks.getSettingsSafe.mockResolvedValue({ "ai.clinical_external": "true" });
+  // Synthetic name lookup: external consultation must fail closed on lookup failure.
+  mocks.personNameTokens.mockResolvedValue(new Set(["احمد", "علي"]));
   mocks.requireSession.mockResolvedValue({
     userId: 2,
     username: "dr.ahmed",
@@ -85,6 +89,8 @@ describe("حدّ الثقة الخارجي (P0.4): ردّ المزود مشور�
     /* الردُّ نصٌّ كما جاء — لا تنفيذ ولا عرض تأكيد ولا أداة مالية مُنفّذة.
        (المحرك المحلي قد يستخدم خبيره السريري المحلي للنوايا العامة — قراءة
        نصية بحتة، وهذا مسموح؛ الممنوع تنفيذ JSON المزود الخارجي.) */
+    expect(mocks.personNameTokens).toHaveBeenCalledTimes(1);
+    expect(mocks.aiChat).toHaveBeenCalledTimes(1);
     expect(data.sourceType).toBe("external_ai");
     expect(data.toolsUsed ?? []).not.toContain("record_patient_payment");
     expect(data.confirmation).toBeUndefined();
@@ -108,6 +114,8 @@ describe("حدّ الثقة الخارجي (P0.4): ردّ المزود مشور�
     expect(response.status).toBe(200);
     expect(mocks.createPatient).not.toHaveBeenCalled();
     /* النص يُعرض كما هو — مشورة، لا تنفيذ. */
+    expect(mocks.aiChat).toHaveBeenCalledTimes(1);
+    expect(data.sourceType).toBe("external_ai");
     expect(typeof data.reply).toBe("string");
   });
 });
