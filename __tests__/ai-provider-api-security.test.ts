@@ -261,6 +261,31 @@ describe("عمليات المدير المشروعة وعدم تسريب الم�
     expect(mocks.saveProvider).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { models: "gpt-4o-mini" },
+    { models: { chat: "gpt-4o-mini" } },
+    { models: [42] },
+    { models: [""] },
+    { taskModels: ["gpt-4o-mini"] },
+    { taskModels: { chat: 42 } },
+    { taskModels: { chat: "invalid model" } },
+  ])("rejects malformed model collections on both writes: %j", async (fields) => {
+    mocks.getProvider.mockResolvedValue({ id: "openai" });
+    for (const method of ["POST", "PUT"] as const) {
+      const request = new Request("http://localhost/api/settings/ai/providers/openai", {
+        method, headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: "openai", name: "Synthetic", protocolType: "openai-compatible",
+          baseUrl: "https://api.openai.com/v1", model: "gpt-4o-mini", ...fields,
+        }),
+      });
+      const response = method === "POST" ? await createProvider(request) :
+        await updateProvider(request, { params: Promise.resolve({ id: "openai" }) });
+      expect(response.status).toBe(400);
+      expect(mocks.saveProvider).not.toHaveBeenCalled();
+    }
+  });
+
   it("rejects malformed create fields without calling persistence", async () => {
     const req = new Request("http://localhost/api/settings/ai/providers", {
       method: "POST", headers: { "Content-Type": "application/json" },

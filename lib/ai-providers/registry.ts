@@ -300,6 +300,20 @@ export function validateProviderInput(input: AiProviderInput): string | null {
   if (!model || !/^[A-Za-z0-9._:/-]{1,120}$/.test(model)) {
     return "اسم النموذج الافتراضي غير صالح (1-120 حرفاً).";
   }
+  // Model collections arrive from JSON too. A scalar or object must not reach
+  // the database as a model list, and task overrides must be strings.
+  const validModelName = (value: unknown): value is string =>
+    typeof value === "string" && /^[A-Za-z0-9._:/-]{1,120}$/.test(value);
+  if (input.models !== undefined &&
+      (!Array.isArray(input.models) || !input.models.every(validModelName))) {
+    return "قائمة نماذج المزود غير صالحة.";
+  }
+  if (input.taskModels != null &&
+      (typeof input.taskModels !== "object" || Array.isArray(input.taskModels) ||
+       Object.values(input.taskModels).some(value => typeof value !== "string" ||
+         (value !== "" && !validModelName(value))))) {
+    return "نماذج المهام المخصصة غير صالحة.";
+  }
   if (input.apiKey !== undefined && input.apiKey.trim().length > 0 && input.apiKey.trim().length < 4) {
     return "مفتاح API قصير جداً.";
   }
