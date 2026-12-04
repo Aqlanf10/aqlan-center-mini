@@ -74,8 +74,13 @@ describe('release financial integrity', () => {
 });
 
 describe('backup source transaction lifecycle', () => {
+  const mockLegacyBackupQuery = () => vi.fn(async (sql: string) => ({
+    // The real catalog SELECT always returns one row, even for an empty legacy database.
+    rows: sql.includes('AS managed,') ? [{ managed: false, prepared: false }] : [],
+  }));
+
   it('starts one read snapshot and commits only after the export completes', async () => {
-    const query = vi.fn(async (_sql: string) => ({ rows: [] }));
+    const query = mockLegacyBackupQuery();
     const lines: string[] = [];
     for await (const line of backupSqlLines({ query })) lines.push(line);
     expect(query.mock.calls[0]?.[0]).toBe('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
@@ -83,7 +88,7 @@ describe('backup source transaction lifecycle', () => {
     expect(lines.join('')).toContain('COMMIT;');
   });
   it('rolls back the source snapshot when a download is abandoned', async () => {
-    const query = vi.fn(async (_sql: string) => ({ rows: [] }));
+    const query = mockLegacyBackupQuery();
     for await (const _line of backupSqlLines({ query })) break;
     expect(query.mock.calls.at(-1)?.[0]).toBe('ROLLBACK');
   });
