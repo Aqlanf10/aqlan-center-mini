@@ -256,7 +256,8 @@ export function validateOutboundUrl(
   }
   if (parsed.search) {
     // مسموح: مفاتيح API على مسار gemini. لكن نرفض أي query يبدو ترويسة نقل.
-    const suspicious = /[?&](redirect|redirect_uri|callback|next|url)=/i.test(parsed.search);
+    const blockedQueryNames = new Set(["redirect", "redirect_uri", "callback", "next", "url"]);
+    const suspicious = Array.from(parsed.searchParams.keys()).some((name) => blockedQueryNames.has(name.toLowerCase()));
     if (suspicious) {
       return { ok: false, reason: "سلسلة الاستعلام تحتوي تحويلًا غير مسموح." };
     }
