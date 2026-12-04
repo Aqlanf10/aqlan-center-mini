@@ -2349,6 +2349,9 @@ function debtMovementReport(ctx: ReportContext): ReportResult {
 function balanceAsOf(ctx: ReportContext, date: string): Record<Currency, number> {
   const result = emptyCurrencyRecord();
   for (const patient of ctx.movements) {
+    // Use the same patient cohort as the monthly invoice/payment flows.
+    if (ctx.filters.specialty && !patientHasSpecialty(patient, ctx.filters.specialty)) continue;
+    if (ctx.filters.doctorId && !patientHasDoctor(patient, ctx.filters.doctorId)) continue;
     const balances = balancesByCurrencyAt(patient, date);
     for (const currency of CURRENCIES) {
       result[currency] += Math.max(0, balances[currency]);
