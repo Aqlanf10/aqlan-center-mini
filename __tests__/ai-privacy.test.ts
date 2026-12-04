@@ -64,6 +64,19 @@ describe("طبقة الخصوصية وإلغاء تحديد الهوية الس�
     expect(cleaned).toContain("[المريض]");
   });
 
+  it("redacts longer known names before overlapping shorter names", () => {
+    expect(deIdentifyClinicalContext("مرجع سالم أحمد علي، ANB 4", ["سالم أحمد", "سالم أحمد علي"]))
+      .toBe("مرجع [المريض]، ANB 4");
+  });
+
+  it.each(["سالم   أحمد علي", "سالم\u00a0أحمد\tعلي"])(
+    "redacts known names with varied whitespace: %s",
+    (name) => {
+      expect(deIdentifyClinicalContext("مرجع " + name + "، جرعة 0.04 مجم", [" سالم  أحمد علي "]))
+        .toBe("مرجع [المريض]، جرعة 0.04 مجم");
+    },
+  );
+
   it("تقنّع صيغ الأسماء المسبوقة بالمريض فلان دون المساس بالمصطلحات السريرية", () => {
     const textWithPatient = "المريض عبدالله عثمان يحتاج قلع جراحي";
     const cleanedPatient = deIdentifyClinicalContext(textWithPatient);
