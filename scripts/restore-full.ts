@@ -25,6 +25,7 @@ async function main(): Promise<number> {
     ? path.resolve(process.env.DOCUMENTS_DIR)
     : null;
   const allowNonEmpty = process.argv.includes("--allow-non-empty-target");
+  const stageLegacyProfile = process.argv.includes("--stage-legacy-profile");
 
   if (!archivePath || !targetUrl.trim() || !stagingDir) {
     console.error(
@@ -57,13 +58,31 @@ async function main(): Promise<number> {
     return 1;
   }
 
+  let effectiveTargetUrl = checkedTarget.connectionString;
+  if (stageLegacyProfile) {
+    // Reject any query supplied by the caller. The generic guard adds only its
+    // own sslmode=disable to local targets, while the historical restore
+    // profile accepts a validated, query-free physical loopback target only.
+    const { assertStageRecoveryTarget } = await import("../lib/restore/stage-recovery-profile");
+    try {
+      assertStageRecoveryTarget(targetUrl, allowNonEmpty);
+      const canonical = new URL(effectiveTargetUrl);
+      canonical.search = "";
+      effectiveTargetUrl = canonical.toString();
+      assertStageRecoveryTarget(effectiveTargetUrl, allowNonEmpty);
+    } catch (error) {
+      console.error(error instanceof Error ? error.message : "STAGE_RECOVERY_TARGET_INVALID");
+      return 2;
+    }
+  }
+
   const { stagedRestore } = await import("../lib/restore/staging");
   const result = await stagedRestore({
     archivePath,
-    targetUrl: checkedTarget.connectionString,
+    targetUrl: effectiveTargetUrl,
     stagingDir,
     allowNonEmptyTarget: allowNonEmpty,
-    stageLegacyProfile: process.argv.includes("--stage-legacy-profile"),
+    stageLegacyProfile,
   });
 
   console.log("─".repeat(60));

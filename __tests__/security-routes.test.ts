@@ -90,6 +90,34 @@ describe("حدود بيانات المرضى", () => {
     mocks.user.mockResolvedValue({ isActive: true, partyId: 7, permissions: { canViewXrays: false, canViewAllPatients: true } });
     expect((await documentGet(new Request("http://localhost/api/documents/1"), { params: Promise.resolve({ id: "1" }) })).status).toBe(403);
   });
+  it("never caches direct document responses, including errors across sessions", async () => {
+    const read = (id = "1") => documentGet(new Request("http://localhost/api/documents/" + id), {
+      params: Promise.resolve({ id }),
+    });
+    const assertPrivate = async (response: Response, status: number) => {
+      expect(response.status).toBe(status);
+      expect(response.headers.get("cache-control")).toContain("no-store");
+      expect(response.headers.get("cache-control")).toContain("private");
+    };
+    const doctor = await mocks.staff();
+    mocks.staff.mockResolvedValue(null);
+    await assertPrivate(await read(), 401);
+    mocks.staff.mockResolvedValue({ role: "reception" });
+    await assertPrivate(await read(), 403);
+    mocks.staff.mockResolvedValue(doctor);
+    await assertPrivate(await read("invalid"), 400);
+    await assertPrivate(await read(), 403);
+    expect(mocks.bytes).not.toHaveBeenCalled();
+    mocks.owns.mockResolvedValue(true);
+    await assertPrivate(await read(), 200);
+    mocks.bytes.mockResolvedValue(null);
+    await assertPrivate(await read(), 410);
+    mocks.document.mockResolvedValueOnce(null);
+    await assertPrivate(await read(), 404);
+    mocks.document.mockRejectedValueOnce(new Error("synthetic failure"));
+    await assertPrivate(await read(), 500);
+  });
+
   it("الطبيب غير المرتبط وفشل قراءة الصلاحيات لا يفتحان ملفًا", async () => {
     const session = await mocks.staff();
     mocks.user.mockResolvedValue({ isActive: true, partyId: null, permissions: {} });
