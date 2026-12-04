@@ -61,8 +61,16 @@ export async function GET(request: Request) {
       return privateJson({ message: "تعذّر التحقق من أرصدة المختبرات." }, 503);
     }
   }
-  const partyIdParam = searchParams.get("partyId");
-  const targetPartyId = partyIdParam ? Number(partyIdParam) : null;
+  // A malformed detail request must not silently widen into the all-labs overview.
+  const partyIdParams = searchParams.getAll("partyId");
+  const partyIdParam = partyIdParams[0];
+  const targetPartyId = partyIdParam === undefined ? null : Number(partyIdParam);
+  if (partyIdParams.length > 1 || (partyIdParam !== undefined && (
+    !/^[0-9]+$/.test(partyIdParam) || targetPartyId === null ||
+    !Number.isSafeInteger(targetPartyId) || targetPartyId <= 0 || targetPartyId > 2_147_483_647
+  ))) {
+    return privateJson({ message: "معرّف المختبر غير صالح." }, 400);
+  }
 
   try {
     const now = new Date();
@@ -91,7 +99,7 @@ export async function GET(request: Request) {
         (order.partyId == null && nameCounts.get(party.name) === 1 && order.labName === party.name));
 
     // إذا طُلب مختبر بعينه:
-    if (targetPartyId) {
+    if (targetPartyId !== null) {
       const party = labParties.find((p) => p.id === targetPartyId);
       if (!party) {
         return privateJson({ message: "المختبر غير موجود." }, 404);
