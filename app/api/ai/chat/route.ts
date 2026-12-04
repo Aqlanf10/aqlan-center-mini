@@ -245,18 +245,21 @@ export async function POST(request: Request) {
     };
   } else if (plan.kind === "clinical" || plan.kind === "administrative") {
     try {
+      // Both external paths require the registered-name privacy layer. If it
+      // is unavailable, the enclosing catch retains the local response.
+      const nameTokens = await personNameTokens();
+      const redactForExternal = (content: string) =>
+        deIdentifyClinicalContext(redactPersonNames(content, nameTokens));
       const outboundMessages: AiChatMessage[] = plan.kind === "clinical"
         ? [
           { role: "system", content: DENTAL_ASSISTANT_SYSTEM_PROMPT },
           // تعقيم كامل سجل المحادثة قبل إرساله — ورسائل system من العميل أُسقطت أصلًا (P0.5).
-          ...incomingMessages.map((m) => ({ role: m.role, content: deIdentifyClinicalContext(m.content) })),
+          ...incomingMessages.map((m) => ({ role: m.role, content: redactForExternal(m.content) })),
         ]
         : [
           { role: "system", content: ADMIN_ASSISTANT_SYSTEM_PROMPT },
           // أسماء المسجّلين في المركز تُقنَّع أولًا، ثم الهواتف والأرقام والبريد.
-          // A failed name lookup must abort external egress, not simulate an empty clinic.
-          // The surrounding catch preserves the authorized local response.
-          { role: "user", content: deIdentifyClinicalContext(redactPersonNames(latestUserMsg, await personNameTokens())) },
+          { role: "user", content: redactForExternal(latestUserMsg) },
         ];
 
       const cloudResult = await aiChat({
