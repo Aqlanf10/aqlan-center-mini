@@ -487,3 +487,35 @@ describe("عمليات المدير المشروعة وعدم تسريب الم�
     expect(body.message).toContain("الاتصال ناجح");
   });
 });
+
+
+describe("connection test responses are never cacheable", () => {
+  it.each([401, 403, 400, 429, 503, 500, 200])("sends no-store on status %i", async (status) => {
+    mocks.session.mockResolvedValue(status === 401 ? null : {
+      userId: 1, username: "synthetic-admin", role: status === 403 ? "doctor" : "admin",
+    });
+    if (status === 429) mocks.consumeSecurityLimit.mockResolvedValue({ allowed: false, retryAfterSeconds: 17 });
+    if (status === 503) mocks.consumeSecurityLimit.mockRejectedValue(new Error("synthetic limiter"));
+    if (status === 500) mocks.testProviderConnection.mockRejectedValue(new Error("synthetic registry"));
+    if (status === 200) mocks.testProviderConnection.mockResolvedValue({ ok: true, message: "Synthetic", latencyMs: 1 });
+    const request = new Request("http://localhost/api/settings/ai/providers/openai/test", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: status === 400 ? "null" : "{}",
+    });
+    const response = await testProvider(request, { params: Promise.resolve({ id: "openai" }) });
+    expect(response.status).toBe(status);
+    expect(response.headers.get("Cache-Control")).toBe("no-store");
+    if (status === 429) expect(response.headers.get("Retry-After")).toBe("17");
+    if (status !== 500 && status !== 200) expect(mocks.testProviderConnection).not.toHaveBeenCalled();
+  });
+  it("marks malformed JSON responses no-store without a provider call", async () => {
+    mocks.session.mockResolvedValue({ userId: 1, username: "synthetic-admin", role: "admin" });
+    const request = new Request("http://localhost/api/settings/ai/providers/openai/test", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: "{",
+    });
+    const response = await testProvider(request, { params: Promise.resolve({ id: "openai" }) });
+    expect(response.status).toBe(400);
+    expect(response.headers.get("Cache-Control")).toBe("no-store");
+    expect(mocks.testProviderConnection).not.toHaveBeenCalled();
+  });
+});
