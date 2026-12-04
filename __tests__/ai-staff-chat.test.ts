@@ -260,7 +260,7 @@ describe("مسار استدعاء المساعد الذكي (POST /api/ai/chat)"
     expect(history).not.toContain("أحمد");
     expect(history).not.toContain("علي");
     expect(history).toContain("[اسم]");
-    expect(history).toContain("الخراج");
+    expect(messages.at(-1)).toEqual({ role: "user", content: "ما المضاد الحيوي المناسب للخراج؟" });
   });
 
   it("keeps explicitly enabled clinical chat local if name redaction is unavailable", async () => {
