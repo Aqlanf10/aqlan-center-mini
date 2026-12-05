@@ -106,7 +106,7 @@ describe("manual payable category default follows the stored party", () => {
 });
 
 describe("manual payable existing admission and monetary contract", () => {
-  it.each([null, "doctor", "accountant", "assistant", "unknown"])("rejects unauthenticated/denied %s before reads or writes", async (role) => {
+  it.each([null, "reception", "cashier", "doctor", "accountant", "assistant", "unknown"])("rejects unauthenticated/denied %s before reads or writes", async (role) => {
     boundary.requireSession.mockResolvedValue(role ? { userId: 3, username: "synthetic", role } : null);
     expect((await send()).status).toBe(role ? 403 : 401);
     expect(boundary.getParty).not.toHaveBeenCalled();
@@ -114,12 +114,23 @@ describe("manual payable existing admission and monetary contract", () => {
     noWrite();
   });
 
-  // This is the direct-handler gate only. Existing proxy restrictions still
-  // govern cashier HTTP access; no role-route or permission policy is changed.
-  it.each(["admin", "reception", "cashier"])("retains the existing direct-handler canHandleMoney gate for %s", async (role) => {
+  // Supplier liability creation is administrative, not patient collection.
+  it.each(["admin"])("retains authorized supplier liability creation for %s", async (role) => {
     boundary.requireSession.mockResolvedValue({ userId: 3, username: "synthetic", role });
     expect((await send()).status).toBe(201);
     expect(boundary.createPayable).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["reception", "cashier"])("rejects %s before consuming a malformed body", async (role) => {
+    boundary.requireSession.mockResolvedValue({ userId: 3, username: "synthetic-desk", role });
+    const request = new Request("https://synthetic.invalid/api/payables", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{bad" });
+    const response = await POST(request);
+    expect(response.status).toBe(403);
+    expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+    expect(request.bodyUsed).toBe(false);
+    expect(boundary.getParty).not.toHaveBeenCalled();
+    expect(boundary.getSettings).not.toHaveBeenCalled();
+    noWrite();
   });
 
   it.each([
