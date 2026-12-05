@@ -584,3 +584,43 @@ describe("connection test responses are never cacheable", () => {
     expect(mocks.testProviderConnection).not.toHaveBeenCalled();
   });
 });
+
+describe("provider mutation responses are never cacheable", () => {
+  it.each([
+    ["PUT", 401], ["PUT", 403], ["PUT", 404], ["PUT", 400], ["PUT", 409], ["PUT", 500], ["PUT", 200],
+    ["DELETE", 401], ["DELETE", 403], ["DELETE", 400], ["DELETE", 500], ["DELETE", 200],
+    ["REORDER", 401], ["REORDER", 403], ["REORDER", 400], ["REORDER", 500], ["REORDER", 200],
+  ] as const)("sends no-store on %s status %i", async (operation, status) => {
+    mocks.session.mockResolvedValue(status === 401 ? null : {
+      userId: 1, username: "synthetic-admin", role: status === 403 ? "doctor" : "admin",
+    });
+    const provider = {
+      id: "openai", name: "Synthetic", protocolType: "openai-compatible",
+      baseUrl: "https://api.openai.com/v1", model: "gpt-4o-mini",
+      models: ["gpt-4o-mini"], timeoutMs: 15000, maxTokens: 1024,
+      temperature: 0.2, enabled: true, isDefault: true, priority: 1,
+    };
+    mocks.getProvider.mockResolvedValue(status === 404 ? null : provider);
+    mocks.saveProvider.mockResolvedValue(provider);
+    mocks.deleteProvider.mockResolvedValue({ ok: status !== 400 });
+    mocks.reorderProviders.mockResolvedValue(undefined);
+    if (status === 409) mocks.saveProvider.mockRejectedValue(new AiProviderCredentialConflictError());
+    if (status === 500) {
+      mocks.saveProvider.mockRejectedValue(new Error("synthetic"));
+      mocks.deleteProvider.mockRejectedValue(new Error("synthetic"));
+      mocks.reorderProviders.mockRejectedValue(new Error("synthetic"));
+    }
+    const params = { params: Promise.resolve({ id: "openai" }) };
+    const request = new Request("http://localhost/api/settings/ai/providers/" +
+      (operation === "REORDER" ? "reorder" : "openai"), {
+      method: operation === "REORDER" ? "POST" : operation,
+      headers: { "Content-Type": "application/json" },
+      ...(operation === "DELETE" ? {} : { body: JSON.stringify(status === 400 ? {} :
+        operation === "REORDER" ? { orderedIds: ["openai", "zai"] } : provider) }),
+    });
+    const response = operation === "PUT" ? await updateProvider(request, params) :
+      operation === "DELETE" ? await removeProvider(request, params) : await reorderProviders(request);
+    expect(response.status).toBe(status);
+    expect(response.headers.get("Cache-Control")).toBe("no-store");
+  });
+});
