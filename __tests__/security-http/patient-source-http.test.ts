@@ -43,10 +43,18 @@ describe("P3-8ب — مصدر المريض", () => {
 
   it("تعديل حقلٍ آخر لا يمحو المصدر", async () => {
     const response = await authedMutation(`/api/patients/${patientId}`, h.sessions.reception, "PATCH",
-      JSON.stringify({ note: "ملاحظة" }));
+      JSON.stringify({ address: "عنوان اختبار اصطناعي" }));
+    expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ id: patientId });
     const file = await (await authedGet(`/api/patients/${patientId}`, h.sessions.admin)).json();
     expect(file.patient).toMatchObject({ referralSource: "توصية مريض" });
+  });
+
+  it.each(["note", "medicalAlert"])("رفض تعديل الاستقبال للحقل السريري %s", async field => {
+    const response = await authedMutation(`/api/patients/${patientId}`, h.sessions.reception, "PATCH",
+      JSON.stringify({ [field]: "synthetic clinical overwrite" }));
+    expect(response.status).toBe(403);
+    expect(response.headers.get("Cache-Control")).toContain("no-store");
   });
 
   it("تقرير المرضى الجدد يعرض المصدر ويعدّ المرضى بحسبه", async () => {
