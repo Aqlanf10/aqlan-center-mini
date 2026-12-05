@@ -107,6 +107,11 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
 export async function PATCH(request: Request, context: { params: Promise<{ id: string }> }) {
   const session = await requireSession();
   if (!session) return denied();
+  // P0: enforce the role boundary even when the proxy is bypassed.
+  if (!["admin", "doctor", "reception"].includes(session.role)) {
+    return NextResponse.json({ message: "تعديل بيانات المريض غير مصرّح لهذا الدور." },
+      { status: 403, headers: { "Cache-Control": "private, no-store" } });
+  }
   const { id: rawId } = await context.params;
   const id = readId(rawId);
   if (id === null) return NextResponse.json({ message: "رقم المريض غير صالح." }, { status: 400 });
@@ -134,6 +139,11 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
     return NextResponse.json({ message: "طلب غير صالح." }, { status: 400 });
   }
   const source = (body ?? {}) as Record<string, unknown>;
+  // Reception may edit administrative data, not clinical alerts or notes.
+  if (session.role === "reception" && (Object.hasOwn(source, "medicalAlert") || Object.hasOwn(source, "note"))) {
+    return NextResponse.json({ message: "التنبيهات والملاحظات السريرية للطبيب المخوّل فقط." },
+      { status: 403, headers: { "Cache-Control": "private, no-store" } });
+  }
 
   // التعديل يمرّ من نفس تحقّق الإنشاء: قاعدتان مختلفتان للاسم أو سنة الميلاد تعنيان
   // أن ما يُرفض عند الإنشاء يدخل من باب التعديل.

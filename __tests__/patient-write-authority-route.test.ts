@@ -124,9 +124,17 @@ describe.each(cases)("$method patient write authority", ({ method, permission, s
   it.each(["admin", "reception", "assistant"] as const)("preserves the existing %s role path", async (role) => {
     mocks.session.mockResolvedValue({ ...session, role });
     mocks.user.mockRejectedValue(new Error("Doctor-only lookup must not run"));
-    expect((await invoke(request(method))).status).toBe(status);
+    const response = await invoke(request(method));
+    if (method === "PATCH" && role === "assistant") {
+      expect(response.status).toBe(403);
+      expect(response.headers.get("Cache-Control")).toContain("no-store");
+      expect(mocks.file).not.toHaveBeenCalled();
+      expectNoWrites();
+    } else {
+      expect(response.status).toBe(status);
+      expect(writer).toHaveBeenCalledTimes(1);
+    }
     expect(mocks.user).not.toHaveBeenCalled();
-    expect(writer).toHaveBeenCalledTimes(1);
   });
 
   it("still rejects an absent session", async () => {
@@ -143,6 +151,30 @@ describe("PATCH patient access remains independent of edit permission", () => {
     mocks.owns.mockResolvedValue(false);
     expect((await PATCH(request("PATCH"), { params: Promise.resolve({ id: "91" }) })).status).toBe(403);
     expect(mocks.owns).toHaveBeenCalledExactlyOnceWith(7, patient.id);
+    expectNoWrites();
+  });
+});
+
+describe("P0 reception clinical write boundary", () => {
+  it.each(["medicalAlert", "note"])("refuses reception %s before any patient read", async field => {
+    mocks.session.mockResolvedValue({ ...session, role: "reception" });
+    const req = new Request("http://test.invalid/api/patients/91", {
+      method: "PATCH", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ [field]: "synthetic overwrite" }),
+    });
+    const response = await PATCH(req, { params: Promise.resolve({ id: "91" }) });
+    expect(response.status).toBe(403);
+    expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+    expect(mocks.file).not.toHaveBeenCalled();
+    expectNoWrites();
+  });
+  it.each(["cashier", "accountant"])("refuses %s before reading or writing", async role => {
+    mocks.session.mockResolvedValue({ ...session, role });
+    const req = request("PATCH");
+    const response = await PATCH(req, { params: Promise.resolve({ id: "91" }) });
+    expect(response.status).toBe(403);
+    expect(req.bodyUsed).toBe(false);
+    expect(mocks.file).not.toHaveBeenCalled();
     expectNoWrites();
   });
 });
