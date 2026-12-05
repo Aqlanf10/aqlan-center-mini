@@ -99,6 +99,7 @@ describe("حماية أمن المسارات (RBAC & Route Security)", () => {
     });
     const res = await testProvider(req, { params: Promise.resolve({ id: "openai" }) });
     expect(res.status).toBe(403);
+    expect(res.headers.get("cache-control")).toBe("no-store");
     expect(mocks.testProviderConnection).not.toHaveBeenCalled();
   });
 });
@@ -228,6 +229,8 @@ describe("عمليات المدير المشروعة وعدم تسريب الم�
     });
     const result = await testProvider(request, { params: Promise.resolve({ id: "openai" }) });
     expect(result.status).toBe(200);
+    expect(result.headers.get("cache-control")).toBe("no-store");
+    expect((await result.json()).message).toBe("Synthetic");
     expect(mocks.testProviderConnection).toHaveBeenCalledWith("openai", undefined, "admin", "admin");
     expect(mocks.testProviderConnection).toHaveBeenCalledTimes(1);
   });
@@ -243,6 +246,7 @@ describe("عمليات المدير المشروعة وعدم تسريب الم�
       });
       const response = await testProvider(request, { params: Promise.resolve({ id: "openai" }) });
       expect(response.status).toBe(400);
+      expect(response.headers.get("cache-control")).toBe("no-store");
       expect(mocks.testProviderConnection).not.toHaveBeenCalled();
     },
   );
@@ -259,6 +263,19 @@ describe("عمليات المدير المشروعة وعدم تسريب الم�
     } finally {
       reader.releaseLock();
     }
+  });
+
+  it("does not expose unexpected exceptions from the connection registry", async () => {
+    mocks.testProviderConnection.mockRejectedValue(new Error("synthetic-sensitive-detail"));
+    const request = new Request("http://localhost/api/settings/ai/providers/openai/test", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: "{}",
+    });
+    const response = await testProvider(request, { params: Promise.resolve({ id: "openai" }) });
+    expect(response.status).toBe(500);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(await response.json()).toEqual({
+      ok: false, message: "تعذّر فحص الاتصال بالمزوّد.", latencyMs: 0,
+    });
   });
 
   it("يسمح للمدير بإجراء اختبار اتصال للمزود", async () => {
@@ -281,5 +298,8 @@ describe("عمليات المدير المشروعة وعدم تسريب الم�
     expect(body.ok).toBe(true);
     expect(body.latencyMs).toBe(180);
     expect(body.message).toContain("الاتصال ناجح");
+    expect(body.message).toContain("اختبار مفتاح مؤقت فقط");
+    expect(JSON.stringify(body)).not.toContain("sk-optional-temp-key");
+    expect(res.headers.get("cache-control")).toBe("no-store");
   });
 });

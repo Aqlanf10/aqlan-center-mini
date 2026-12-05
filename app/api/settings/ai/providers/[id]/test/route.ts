@@ -5,12 +5,17 @@ import { testAiProviderConnection } from "@/lib/ai-providers/registry";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
 import { AI_PROVIDER_TEST_RATE_LIMIT, SETTINGS_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { consumeSecurityLimit } from "@/lib/security-rate-limit";
-import { sanitizeErrorMessage } from "@/lib/redact";
 
 export const dynamic = "force-dynamic";
 
+function privateJson(body: unknown, init: ResponseInit = {}) {
+  const headers = new Headers(init.headers);
+  headers.set("Cache-Control", "no-store");
+  return NextResponse.json(body, { ...init, headers });
+}
+
 const denied = () =>
-  NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
+  privateJson({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
 
 export async function POST(
   request: Request,
@@ -19,7 +24,7 @@ export async function POST(
   const session = await requireSession();
   if (!session) return denied();
   if (!isAdmin(session.role)) {
-    return NextResponse.json({ message: "اختبار الاتصال للمدير وحده." }, { status: 403 });
+    return privateJson({ message: "اختبار الاتصال للمدير وحده." }, { status: 403 });
   }
 
   const { id } = await params;
@@ -34,7 +39,7 @@ export async function POST(
     headers: request.headers,
   });
   if (!limit.allowed) {
-    return NextResponse.json(
+    return privateJson(
       { message: "اختبارات اتصال كثيرة. أعد المحاولة بعد قليل." },
       { status: 429, headers: { "Retry-After": String(Math.max(1, limit.retryAfterSeconds)) } },
     );
@@ -45,20 +50,23 @@ export async function POST(
     body = await readJsonBody(request, SETTINGS_BODY_LIMIT_BYTES);
   } catch (error) {
     const bounded = bodyErrorResponse(error);
-    if (bounded) return bounded;
+    if (bounded) {
+      bounded.headers.set("Cache-Control", "no-store");
+      return bounded;
+    }
     // A broken or already-consumed request stream must not become a paid
     // connection test against the stored credential.
-    return NextResponse.json({ message: "طلب غير صالح." }, { status: 400 });
+    return privateJson({ message: "طلب غير صالح." }, { status: 400 });
   }
   if (body === null || typeof body !== "object" || Array.isArray(body)) {
-    return NextResponse.json({ message: "طلب غير صالح." }, { status: 400 });
+    return privateJson({ message: "طلب غير صالح." }, { status: 400 });
   }
   const source = body as Record<string, unknown>;
   // Only an explicit empty object tests the saved key. A typo or a blank
   // temporary override must not silently fall back to a paid saved-key test.
   if (Object.keys(source).some(key => key !== "apiKey") ||
       ("apiKey" in source && (typeof source.apiKey !== "string" || !source.apiKey.trim()))) {
-    return NextResponse.json({ message: "طلب غير صالح." }, { status: 400 });
+    return privateJson({ message: "طلب غير صالح." }, { status: 400 });
   }
   const apiKey = typeof source.apiKey === "string" ? source.apiKey : undefined;
 
@@ -69,12 +77,13 @@ export async function POST(
       session.username,
       session.role,
     );
-    return NextResponse.json(outcome);
-  } catch (err) {
-    /* (P2-FIX-4) خطأ الفحص الخام لا يخرج كما هو — طبقة التعقيم تُسقط
-       المسارات والروابط والأسرار ويُعاد التصنيف الآمن. */
-    return NextResponse.json(
-      { ok: false, message: sanitizeErrorMessage(err, "تعذّر فحص الاتصال بالمزوّد."), latencyMs: 0 },
+    return privateJson(apiKey !== undefined && outcome.ok
+      ? { ...outcome, message: outcome.message + " — اختبار مفتاح مؤقت فقط؛ لم يُعتمد المفتاح المحفوظ." }
+      : outcome);
+  } catch {
+    // Unexpected errors can contain arbitrary secrets. Return a generic failure.
+    return privateJson(
+      { ok: false, message: "تعذّر فحص الاتصال بالمزوّد.", latencyMs: 0 },
       { status: 500 },
     );
   }
