@@ -122,6 +122,43 @@ describe("عمليات المدير المشروعة وعدم تسريب الم�
     });
   });
 
+  it("marks provider registry reads and writes as non-cacheable", async () => {
+    const provider = {
+      id: "openai", name: "Synthetic", protocolType: "openai-compatible",
+      baseUrl: "https://api.openai.com/v1", model: "gpt-4o-mini",
+      models: ["gpt-4o-mini"], timeoutMs: 15000, maxTokens: 1024,
+      temperature: 0.2, enabled: true, isDefault: true, priority: 1,
+    };
+    mocks.listProviders.mockResolvedValue([provider]);
+    mocks.saveProvider.mockResolvedValue(provider);
+    const read = await getProviders();
+    expect(read.status).toBe(200);
+    expect(read.headers.get("Cache-Control")).toBe("no-store");
+    const create = await createProvider(new Request("http://localhost/api/settings/ai/providers", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(provider),
+    }));
+    expect(create.status).toBe(200);
+    expect(create.headers.get("Cache-Control")).toBe("no-store");
+    const invalid = await createProvider(new Request("http://localhost/api/settings/ai/providers", {
+      method: "POST", body: JSON.stringify({}),
+    }));
+    expect(invalid.status).toBe(400);
+    expect(invalid.headers.get("Cache-Control")).toBe("no-store");
+    mocks.listProviders.mockRejectedValueOnce(new Error("synthetic"));
+    const failed = await getProviders();
+    expect(failed.status).toBe(500);
+    expect(failed.headers.get("Cache-Control")).toBe("no-store");
+    mocks.session.mockResolvedValueOnce({ role: "doctor" });
+    const forbidden = await getProviders();
+    expect(forbidden.status).toBe(403);
+    expect(forbidden.headers.get("Cache-Control")).toBe("no-store");
+    mocks.session.mockResolvedValueOnce(null);
+    const unauthenticated = await getProviders();
+    expect(unauthenticated.status).toBe(401);
+    expect(unauthenticated.headers.get("Cache-Control")).toBe("no-store");
+  });
+
   it("يسمح للمدير بقراءة المزودات ولا يعيد أي مفتاح صريح أو مشفر", async () => {
     mocks.listProviders.mockResolvedValue([
       {
