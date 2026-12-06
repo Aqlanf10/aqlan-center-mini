@@ -1,7 +1,22 @@
+import { PGlite } from "@electric-sql/pglite";
 import { describe, expect, it } from "vitest";
 import { backupSelectColumns, insertStatement, insertionOrder, sequenceResets, sqlValue, sqlValueForColumn } from "../lib/backup";
 
 describe("النسخة الاحتياطية", () => {
+
+  it("round-trips text arrays containing SQL quotes, array escapes and nulls", async () => {
+    const db = new PGlite();
+    try {
+      const values = ["O'Brien", "a\"b", "a\\b", "a,b", "NULL", "", null, "نص تجريبي'"];
+      await db.exec("CREATE TABLE synthetic_backup_array (tags text[])");
+      await db.exec(insertStatement("synthetic_backup_array", ["tags"], { tags: values }, new Map([["tags", "ARRAY"]])));
+      const { rows } = await db.query("SELECT tags FROM synthetic_backup_array");
+      expect(rows).toEqual([{ tags: values }]);
+    } finally {
+      await db.close();
+    }
+  });
+
   it("projects scalar dates and timestamps as PostgreSQL ISO text before driver decoding", () => {
     expect(backupSelectColumns([
       { column_name: "recorded_at", data_type: "timestamp with time zone" },
