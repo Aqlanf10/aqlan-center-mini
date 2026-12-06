@@ -7,6 +7,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
  */
 
 const mocks = vi.hoisted(() => ({
+  consumeSecurityLimit: vi.fn(),
   requireSession: vi.fn(),
   findUserByUsername: vi.fn(),
   recordAudit: vi.fn(),
@@ -18,6 +19,9 @@ const mocks = vi.hoisted(() => ({
   createPatient: vi.fn(),
   recordPayment: vi.fn(),
 }));
+
+// These isolated chat contract tests assume a healthy quota; storage failure has dedicated tests.
+vi.mock("@/lib/security-rate-limit", () => ({ consumeSecurityLimit: mocks.consumeSecurityLimit }));
 
 vi.mock("@/lib/session", () => ({ requireSession: mocks.requireSession }));
 
@@ -47,6 +51,7 @@ import { POST as chatRoute } from "../app/api/ai/chat/route";
 
 beforeEach(() => {
   vi.resetAllMocks();
+  mocks.consumeSecurityLimit.mockResolvedValue({ allowed: true, retryAfterSeconds: 0 });
     mocks.getSettingsSafe.mockResolvedValue({ "ai.clinical_external": "true" });
   mocks.requireSession.mockResolvedValue({
     userId: 2,
