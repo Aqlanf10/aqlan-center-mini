@@ -77,6 +77,33 @@ describe("AI provider probe rate-limit boundary (synthetic only)", () => {
     },
   );
 
+  it("cannot bypass the actor quota by switching providers", async () => {
+    mocks.limit.mockResolvedValueOnce({ allowed: true, retryAfterSeconds: 0 })
+      .mockResolvedValueOnce({ allowed: false, retryAfterSeconds: 19 });
+    const first = await POST(request(), context());
+    const second = await POST(request({ apiKey: "synthetic-other-provider-key" }), {
+      params: Promise.resolve({ id: "synthetic-other-provider" }),
+    });
+    expect(first.status).toBe(200);
+    expect(second.status).toBe(429);
+    expect(second.headers.get("retry-after")).toBe("19");
+    expect(second.headers.get("cache-control")).toBe("no-store");
+    expect(mocks.probe).toHaveBeenCalledTimes(1);
+    expect(mocks.limit.mock.calls.map(([spec]) => [spec.scope, spec.identifier, spec.failClosed])).toEqual([
+      ["ai-provider-test", "synthetic-admin", true],
+      ["ai-provider-test", "synthetic-admin", true],
+    ]);
+  });
+
+  it("rejects a missing session without consuming quota or contacting a provider", async () => {
+    mocks.session.mockResolvedValue(null);
+    const response = await POST(request({ apiKey: "synthetic-temporary-credential" }), context());
+    expect(response.status).toBe(401);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(mocks.limit).not.toHaveBeenCalled();
+    expect(mocks.probe).not.toHaveBeenCalled();
+  });
+
   it("rejects an unauthorized actor before consuming quota or invoking a provider", async () => {
     mocks.session.mockResolvedValue({ userId: 2, username: "synthetic-doctor", role: "doctor" });
     const response = await POST(request(), context());
