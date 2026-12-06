@@ -8,6 +8,7 @@ import {
 } from "../lib/doctor-permissions";
 
 const mocks = vi.hoisted(() => ({
+  consumeSecurityLimit: vi.fn(),
   requireSession: vi.fn(),
   findUserByUsername: vi.fn(),
   recordAudit: vi.fn(),
@@ -18,6 +19,9 @@ const mocks = vi.hoisted(() => ({
   getAiSettings: vi.fn(),
   aiChat: vi.fn(),
 }));
+
+// These isolated chat contract tests assume a healthy quota; storage failure has dedicated tests.
+vi.mock("@/lib/security-rate-limit", () => ({ consumeSecurityLimit: mocks.consumeSecurityLimit }));
 
 vi.mock("@/lib/session", () => ({
   requireSession: mocks.requireSession,
@@ -102,6 +106,7 @@ describe("تحليل الصلاحيات وقيمها الافتراضية (parse
 describe("مسار استدعاء المساعد الذكي (POST /api/ai/chat)", () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    mocks.consumeSecurityLimit.mockResolvedValue({ allowed: true, retryAfterSeconds: 0 });
     mocks.getSettingsSafe.mockResolvedValue({ "ai.clinical_external": "true" });
     mocks.requireSession.mockResolvedValue({
       userId: 1,
@@ -272,6 +277,7 @@ describe("مسار استدعاء المساعد الذكي (POST /api/ai/chat)"
 describe("\u062d\u0627\u0631\u0633 \u0627\u0644\u0642\u0635\u062f \u0627\u0644\u0633\u0631\u064a\u0631\u064a \u0644\u0644\u0627\u0633\u062a\u0634\u0627\u0631\u0629 \u0627\u0644\u062e\u0627\u0631\u062c\u064a\u0629 (\u0645\u0631\u0627\u062c\u0639\u0629 P0)", () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    mocks.consumeSecurityLimit.mockResolvedValue({ allowed: true, retryAfterSeconds: 0 });
     mocks.getSettingsSafe.mockResolvedValue({ "ai.clinical_external": "true" });
     mocks.requireSession.mockResolvedValue({
       userId: 2,
@@ -345,6 +351,7 @@ describe("\u062d\u0627\u0631\u0633 \u0627\u0644\u0642\u0635\u062f \u0627\u0644\u
 describe("(P2-11) Claude للمهام الإدارية فقط — الافتراضي", () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    mocks.consumeSecurityLimit.mockResolvedValue({ allowed: true, retryAfterSeconds: 0 });
     // الافتراضي: الإرسال السريري معطَّل.
     mocks.getSettingsSafe.mockResolvedValue({ "ai.clinical_external": "false" });
     mocks.personNameTokens.mockResolvedValue(new Set(["احمد", "علي"]));
