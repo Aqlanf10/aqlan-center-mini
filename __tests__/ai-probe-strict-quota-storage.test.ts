@@ -28,6 +28,26 @@ describe("paid provider quota storage (synthetic only)", () => {
     expect(mocks.consume).not.toHaveBeenCalled();
   });
 
+  it("rejects a short HMAC secret without contacting storage", async () => {
+    vi.stubEnv("SESSION_SECRET", "short");
+    await expect(consumeSecurityLimit({ ...spec, failClosed: true })).rejects.toThrow("Security quota unavailable");
+    expect(mocks.consume).not.toHaveBeenCalled();
+  });
+
+  it("keeps actor and scope fingerprints distinct and never stores the raw identity", async () => {
+    mocks.consume.mockResolvedValue({ allowed: false, retryAfterSeconds: 23 });
+    const strict = { ...spec, failClosed: true };
+    await expect(consumeSecurityLimit(strict)).resolves.toEqual({ allowed: false, retryAfterSeconds: 23 });
+    await consumeSecurityLimit(strict);
+    await consumeSecurityLimit({ ...strict, identifier: "synthetic-other-admin" });
+    await consumeSecurityLimit({ ...strict, scope: "ai-chat" });
+    const keys = mocks.consume.mock.calls.map(([limits]) => limits[0].key);
+    expect(keys[0]).toMatch(/^[a-f0-9]{64}$/);
+    expect(keys[0]).toBe(keys[1]);
+    expect(new Set([keys[0], keys[2], keys[3]]).size).toBe(3);
+    expect(JSON.stringify(mocks.consume.mock.calls)).not.toContain("synthetic-admin");
+  });
+
   it("preserves a successful quota result", async () => {
     mocks.consume.mockResolvedValue({ allowed: true, retryAfterSeconds: 0 });
     await expect(consumeSecurityLimit({ ...spec, failClosed: true })).resolves.toEqual({ allowed: true, retryAfterSeconds: 0 });
