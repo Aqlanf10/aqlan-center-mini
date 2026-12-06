@@ -27,7 +27,7 @@ vi.mock("@/lib/patient-access", () => ({ canAccessPatient: vi.fn() }));
 vi.mock("@/lib/reports", () => ({ dbTodayISO: vi.fn() }));
 
 import { POST } from "../app/api/ai/chat/route";
-import { AI_CHAT_RATE_LIMIT } from "@/lib/security-limits";
+import { AI_CHAT_BODY_LIMIT_BYTES, AI_CHAT_RATE_LIMIT } from "@/lib/security-limits";
 
 const request = () => new Request("http://localhost/api/ai/chat", {
   method: "POST",
@@ -82,6 +82,20 @@ describe("AI chat distributed quota boundary (synthetic only)", () => {
     const response = await POST(request());
     expect(response.status).toBe(401);
     expect(mocks.quota).not.toHaveBeenCalled();
+    expectNoProcessing();
+  });
+
+  it.each([
+    { body: "{", status: 400 },
+    { body: "x".repeat(AI_CHAT_BODY_LIMIT_BYTES + 1), status: 413 },
+  ])("prevents caching bounded body errors ($status)", async ({ body, status }) => {
+    const response = await POST(new Request("http://localhost/api/ai/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body,
+    }));
+    expect(response.status).toBe(status);
+    expect(response.headers.get("cache-control")).toBe("private, no-store");
     expectNoProcessing();
   });
 
