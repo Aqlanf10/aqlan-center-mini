@@ -66,16 +66,24 @@ describe("versioned native party balance read", () => {
     expect((await request()).status).toBe(401); noReads();
   });
 
-  it.each(["doctor", "assistant", "patient", "unknown"])("keeps %s denied before reads", async (role) => {
+  it.each(["reception", "cashier", "doctor", "assistant", "patient", "unknown"])("keeps %s denied before reads", async (role) => {
     boundary.requireSession.mockResolvedValue({ username: "synthetic-user", role });
     const response = await request();
     expect(response.status).toBe(403); noReads();
+    expect(response.headers.get("Cache-Control")).toBe("private, no-store");
     expect(JSON.stringify(await response.json())).not.toMatch(/partyIdentities|balancesByCurrency|dueMinor|Synthetic lab|Zero supplier|USD|SAR/);
   });
 
-  it.each(["admin", "reception", "accountant", "cashier"])("preserves existing handler-level %s admission, with unchanged proxy gates", async (role) => {
+  it.each(["admin", "accountant"])("preserves authorized %s supplier-balance reads", async (role) => {
     boundary.requireSession.mockResolvedValue({ username: "synthetic-user", role });
     expect((await request()).status).toBe(200);
+  });
+
+  it.each(["", "partyId=1"])( "rejects reception on legacy payable scope %s before reads", async (query) => {
+    boundary.requireSession.mockResolvedValue({ username: "synthetic-desk", role: "reception" });
+    const response = await request(query);
+    expect(response.status).toBe(403); noReads();
+    expect(response.headers.get("Cache-Control")).toBe("private, no-store");
   });
 
   it.each(["view=", "view=unknown", "view=party-balances-v1&view=party-balances-v1",
