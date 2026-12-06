@@ -41,6 +41,30 @@ describe("النسخة الاحتياطية", () => {
     expect(() => legacyPreparedNumberingBackupColumns(columns.slice(0, -1), row)).toThrow(/incomplete/);
   });
 
+  it("preserves the exact bigint high-water and version in a prepared legacy backup", async () => {
+    // PostgreSQL bigint values may be returned as strings: never coerce to JS Number.
+    const columns = ["singleton", "minimum_next", "version", "prefix", "first_number"];
+    const row = Object.freeze({ singleton: true, minimum_next: "9007199254740993", version: "9007199254740995", prefix: null, first_number: null });
+    const projected = legacyPreparedNumberingBackupColumns(columns, row);
+    const db = new PGlite();
+    try {
+      await db.exec("CREATE TABLE patient_numbering_policy (singleton boolean PRIMARY KEY CHECK (singleton), minimum_next bigint NOT NULL, version bigint NOT NULL)");
+      await db.exec(insertStatement("patient_numbering_policy", projected, row));
+      const { rows } = await db.query("SELECT minimum_next::text AS minimum_next, version::text AS version FROM patient_numbering_policy");
+      expect(rows).toEqual([{ minimum_next: row.minimum_next, version: row.version }]);
+      expect(columns).toEqual(["singleton", "minimum_next", "version", "prefix", "first_number"]);
+    } finally {
+      await db.close();
+    }
+  });
+
+  it("rejects a missing own field rather than treating it as an empty legacy choice", () => {
+    const columns = ["singleton", "minimum_next", "version", "prefix", "first_number"];
+    const row = { singleton: true, minimum_next: 7430, version: 4, prefix: null };
+    expect(() => legacyPreparedNumberingBackupColumns(columns, row)).toThrow(/incomplete/);
+    expect(() => legacyPreparedNumberingBackupColumns(columns, { ...row, first_number: undefined })).toThrow(/not empty/);
+  });
+
   it("projects scalar dates and timestamps as PostgreSQL ISO text before driver decoding", () => {
     expect(backupSelectColumns([
       { column_name: "recorded_at", data_type: "timestamp with time zone" },
