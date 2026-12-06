@@ -82,13 +82,23 @@ export async function POST(request: Request) {
 
   /* (P2/S10) حدّ معدل موزّع لكل مستخدم — نداء AI مكلف ماليًا وتشغيلياً:
      بصمة HMAC للمستخدم على قاعدة البيانات (بين النسخ ومع إعادة التشغيل). */
-  const limit = await consumeSecurityLimit({
-    scope: "ai-chat",
-    identifier: String(user.id),
-    maximum: AI_CHAT_RATE_LIMIT.maximum,
-    windowMinutes: AI_CHAT_RATE_LIMIT.windowMinutes,
-    headers: request.headers,
-  });
+  let limit: Awaited<ReturnType<typeof consumeSecurityLimit>>;
+  try {
+    limit = await consumeSecurityLimit({
+      scope: "ai-chat",
+      identifier: String(user.id),
+      maximum: AI_CHAT_RATE_LIMIT.maximum,
+      windowMinutes: AI_CHAT_RATE_LIMIT.windowMinutes,
+      headers: request.headers,
+      failClosed: true,
+    });
+  } catch {
+    // Never bypass the distributed quota when storage or HMAC configuration fails.
+    return privateChatJson(
+      { message: "المساعد الذكي غير متاح مؤقتًا. أعد المحاولة لاحقًا." },
+      { status: 503 },
+    );
+  }
   if (!limit.allowed) {
     return privateChatJson(
       { message: "طلبات كثيرة على المساعد الذكي. أعد المحاولة بعد قليل." },
