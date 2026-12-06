@@ -9,7 +9,14 @@ const mocks = vi.hoisted(() => ({
   deleteProvider: vi.fn(),
   reorderProviders: vi.fn(),
   testProviderConnection: vi.fn(),
+  quota: vi.fn(),
   getProviderById: vi.fn(),
+}));
+
+// Route unit tests use an explicit successful synthetic quota; outage behavior is
+// covered by ai-provider-connection-rate-limit and ai-probe-strict-quota-storage.
+vi.mock("@/lib/security-rate-limit", () => ({
+  consumeSecurityLimit: mocks.quota,
 }));
 
 vi.mock("@/lib/session", () => ({
@@ -36,6 +43,7 @@ import { POST as testProvider } from "../app/api/settings/ai/providers/[id]/test
 
 beforeEach(() => {
   vi.resetAllMocks();
+  mocks.quota.mockResolvedValue({ allowed: true, retryAfterSeconds: 0 });
   // الوضع الافتراضي: جلسة مستخدم غير مدير (استقبال/طبيب)
   mocks.session.mockResolvedValue({
     userId: 10,
