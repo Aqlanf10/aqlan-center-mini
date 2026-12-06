@@ -47,6 +47,7 @@ async function ask(
   message: string,
 ): Promise<{ status: number; payload: AiChatPayload }> {
   const response = await authedMutation("/api/ai/chat", session, "POST", JSON.stringify({ message }));
+  expect(response.headers.get("cache-control")).toContain("no-store");
   const payload = (await response.json().catch(() => ({}))) as AiChatPayload;
   return { status: response.status, payload };
 }
