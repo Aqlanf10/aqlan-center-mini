@@ -108,6 +108,7 @@ describe("مسار استدعاء المساعد الذكي (POST /api/ai/chat)"
     vi.resetAllMocks();
     mocks.consumeSecurityLimit.mockResolvedValue({ allowed: true, retryAfterSeconds: 0 });
     mocks.getSettingsSafe.mockResolvedValue({ "ai.clinical_external": "true" });
+    mocks.personNameTokens.mockResolvedValue(new Set(["احمد", "علي"]));
     mocks.requireSession.mockResolvedValue({
       userId: 1,
       username: "dr.ahmed",
@@ -247,6 +248,45 @@ describe("مسار استدعاء المساعد الذكي (POST /api/ai/chat)"
     );
   });
 
+  it("redacts registered names from every outbound clinical history message", async () => {
+    mocks.personNameTokens.mockResolvedValue(new Set(["زهران", "تجريبي"]));
+    const res = await chatRoute(new Request("http://localhost/api/ai/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ messages: [
+        { role: "user", content: "المريض زهران يعاني من ألم" },
+        { role: "assistant", content: "تاريخ الحالة: تجريبي" },
+        { role: "user", content: "ما بروتوكول علاج العصب؟" },
+      ] }),
+    }));
+    expect(res.status).toBe(200);
+    expect(mocks.personNameTokens).toHaveBeenCalledTimes(1);
+    expect(mocks.aiChat).toHaveBeenCalledTimes(1);
+    const sent = mocks.aiChat.mock.calls[0][0].messages;
+    expect(sent).toHaveLength(4);
+    expect(JSON.stringify(sent)).not.toContain("زهران");
+    expect(JSON.stringify(sent)).not.toContain("تجريبي");
+    expect(sent[3].content).toContain("علاج العصب");
+    expect((await res.json()).sourceType).toBe("external_ai");
+  });
+
+  it("keeps clinical chat local if registered-name lookup fails", async () => {
+    mocks.personNameTokens.mockRejectedValueOnce(new Error("synthetic lookup failure"));
+    const res = await chatRoute(new Request("http://localhost/api/ai/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ message: "ما بروتوكول علاج العصب؟" }),
+    }));
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Cache-Control")).toBe("private, no-store");
+    expect(mocks.personNameTokens).toHaveBeenCalledTimes(1);
+    expect(mocks.aiChat).not.toHaveBeenCalled();
+    const data = await res.json();
+    expect(data.ok).toBe(true);
+    expect(data.sourceType).not.toBe("external_ai");
+    expect(data.providerId).toBeUndefined();
+  });
+
   it("يسمح لموظف الاستقبال عند تفعيل الصلاحية له صراحة", async () => {
     mocks.requireSession.mockResolvedValue({
       userId: 3,
@@ -279,6 +319,7 @@ describe("\u062d\u0627\u0631\u0633 \u0627\u0644\u0642\u0635\u062f \u0627\u0644\u
     vi.resetAllMocks();
     mocks.consumeSecurityLimit.mockResolvedValue({ allowed: true, retryAfterSeconds: 0 });
     mocks.getSettingsSafe.mockResolvedValue({ "ai.clinical_external": "true" });
+    mocks.personNameTokens.mockResolvedValue(new Set(["احمد", "علي"]));
     mocks.requireSession.mockResolvedValue({
       userId: 2,
       username: "reception2",
