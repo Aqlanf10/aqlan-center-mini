@@ -42,6 +42,7 @@ describe("AI provider probe rate-limit boundary (synthetic only)", () => {
       expect(mocks.limit).toHaveBeenCalledWith(expect.objectContaining({
         scope: "ai-provider-test",
         identifier: "synthetic-admin",
+        failClosed: true,
         maximum: AI_PROVIDER_TEST_RATE_LIMIT.maximum,
         windowMinutes: AI_PROVIDER_TEST_RATE_LIMIT.windowMinutes,
       }));
@@ -63,6 +64,18 @@ describe("AI provider probe rate-limit boundary (synthetic only)", () => {
       ["ai-provider-test", "synthetic-admin"],
     ]);
   });
+
+  it.each([{}, { apiKey: "synthetic-temporary-credential" }])(
+    "does not invoke a paid probe when quota storage is unavailable: %j",
+    async (body) => {
+      mocks.limit.mockRejectedValue(new Error("synthetic-sensitive-quota-detail"));
+      const response = await POST(request(body), context());
+      expect(response.status).toBe(503);
+      expect(response.headers.get("cache-control")).toBe("no-store");
+      expect(await response.text()).not.toContain("synthetic-sensitive-quota-detail");
+      expect(mocks.probe).not.toHaveBeenCalled();
+    },
+  );
 
   it("rejects an unauthorized actor before consuming quota or invoking a provider", async () => {
     mocks.session.mockResolvedValue({ userId: 2, username: "synthetic-doctor", role: "doctor" });

@@ -31,13 +31,19 @@ export async function POST(
 
   /* (P2/S10) اختبار الاتصال نداء صادر فعلي إلى مزود — حدّ موزّع لكل مدير
      يمنع الاستنزاف والتكلفة، وبصمة HMAC لا تخزّن مفتاحًا خامًا. */
-  const limit = await consumeSecurityLimit({
-    scope: "ai-provider-test",
-    identifier: session.username,
-    maximum: AI_PROVIDER_TEST_RATE_LIMIT.maximum,
-    windowMinutes: AI_PROVIDER_TEST_RATE_LIMIT.windowMinutes,
-    headers: request.headers,
-  });
+  let limit: Awaited<ReturnType<typeof consumeSecurityLimit>>;
+  try {
+    limit = await consumeSecurityLimit({
+      scope: "ai-provider-test",
+      identifier: session.username,
+      maximum: AI_PROVIDER_TEST_RATE_LIMIT.maximum,
+      windowMinutes: AI_PROVIDER_TEST_RATE_LIMIT.windowMinutes,
+      headers: request.headers,
+      failClosed: true,
+    });
+  } catch {
+    return privateJson({ ok: false, message: "تعذّر التحقق من حدّ استخدام المزود؛ أعد المحاولة لاحقًا.", latencyMs: 0 }, { status: 503 });
+  }
   if (!limit.allowed) {
     return privateJson(
       { message: "اختبارات اتصال كثيرة. أعد المحاولة بعد قليل." },
