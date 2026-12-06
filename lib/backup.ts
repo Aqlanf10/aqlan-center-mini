@@ -161,7 +161,8 @@ function arrayLiteral(value: unknown[]): string {
       ? JSON.stringify(element) : String(element);
     return `"${text.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
   });
-  return `'{${elements.join(",")}}'`;
+  // The array parser and the surrounding SQL string have separate escaping rules.
+  return sqlValue(`{${elements.join(",")}}`);
 }
 
 export function insertStatement(
