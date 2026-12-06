@@ -211,6 +211,9 @@ export async function POST(request: Request) {
     };
   }
 
+  // Only a successful external response may attest to the actual serving provider.
+  let externalProviderId: string | undefined;
+
   /* (P2-11 — قرار المالك) المزوّد الخارجي: Claude للمهام الإدارية فقط.
      القرار كله في externalConsultPlan (lib/ai-scope):
      - إداري (تشغيل العيادة): رسالة المستخدم الأخيرة وحدها بعد إزالة الهوية — لا سجلّ قد
@@ -264,6 +267,11 @@ export async function POST(request: Request) {
       });
 
       if (cloudResult.ok && cloudResult.content.trim()) {
+        // aiChat delegates to the registry here; do not infer provider from model or settings.
+        if ("providerId" in cloudResult && typeof cloudResult.providerId === "string"
+          && /^[a-z0-9_-]{2,50}$/i.test(cloudResult.providerId) && cloudResult.providerId !== "none") {
+          externalProviderId = cloudResult.providerId;
+        }
         response = {
           ...response,
           answer: cloudResult.content.trim(),
@@ -290,6 +298,7 @@ export async function POST(request: Request) {
         toolsUsed: response.toolsUsed,
         sourceType: response.sourceType,
         model: response.model,
+        ...(externalProviderId ? { providerId: externalProviderId } : {}),
         latencyMs: Date.now() - started,
       },
       actor: session.username,
@@ -303,6 +312,7 @@ export async function POST(request: Request) {
     ok: true,
     reply: response.answer, // للحفاظ على التوافق الرجعي
     ...response,
+    ...(externalProviderId ? { providerId: externalProviderId } : {}),
     latencyMs: Date.now() - started,
   });
 }
