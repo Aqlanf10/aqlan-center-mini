@@ -33,6 +33,7 @@ interface AiChatPayload {
   intent?: string;
   model?: string;
   sourceType?: string;
+  providerId?: string;
   warnings?: string[];
   message?: string;
 }
@@ -188,6 +189,7 @@ describe("(P2-FIX-3) حدود الأدوار مع فشل المزودين", () =
     // ردّ محلي حقيقي (المحرك المُصرّح به بسياق الطبيب أ) لا فارغ ولا اختراع:
     expect(text.length).toBeGreaterThan(80);
     expect(payload.sourceType).toBe("internal_engine");
+    expect(payload).not.toHaveProperty("providerId");
     // بصمة الـfallback القديم (محرك المركز الداخلي الاحتياطي) غائبة كليًا:
     expect(payload.model ?? "").not.toContain("الاحتياطي");
     expect(payload.model ?? "").not.toContain("Aqlan Internal Engine");
