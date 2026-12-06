@@ -399,6 +399,20 @@ describe("(P2-11) Claude للمهام الإدارية فقط — الافترا
     expect(data.sourceType).toBe("external_ai");
   });
 
+  it("keeps administrative chat local when the registered-name lookup fails", async () => {
+    asLinkedDoctor();
+    mocks.personNameTokens.mockRejectedValueOnce(new Error("synthetic lookup failure"));
+    const res = await post({ message: "اكتب رسالة إلى أحمد علي أن المركز مغلق غدًا" });
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Cache-Control")).toBe("private, no-store");
+    expect(mocks.personNameTokens).toHaveBeenCalledTimes(1);
+    expect(mocks.aiChat).not.toHaveBeenCalled();
+    const data = await res.json();
+    expect(data.ok).toBe(true);
+    expect(data.sourceType).not.toBe("external_ai");
+    expect(data.providerId).toBeUndefined();
+  });
+
   it("(review) reception reaches the administrative assistant, and registered names never leave", async () => {
     mocks.requireSession.mockResolvedValue({ userId: 2, username: "reception2", role: "reception" });
     mocks.findUserByUsername.mockResolvedValue({
