@@ -113,7 +113,10 @@ export async function POST(request: Request) {
     body = await readJsonBody(request, AI_CHAT_BODY_LIMIT_BYTES);
   } catch (error) {
     const bounded = bodyErrorResponse(error);
-    if (bounded) return bounded;
+    if (bounded) {
+      bounded.headers.set("Cache-Control", "private, no-store");
+      return bounded;
+    }
     return privateChatJson({ message: "طلب غير صالح." }, { status: 400 });
   }
 
