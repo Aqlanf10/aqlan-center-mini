@@ -201,6 +201,38 @@ describe("AI Provider Adapters (هندسة المحولات)", () => {
       expect((await adapter.testConnection(config, good.impl)).ok).toBe(true);
     });
 
+    it("rejects noncanonical official Chat Completions endpoints for probes and chats without fetch", async () => {
+      for (const override of [
+        { apiEndpoint: "/chat/completions?synthetic=1" },
+        { apiEndpoint: "/chat/completions?" },
+        { apiEndpoint: "/chat/completions#synthetic" },
+        { apiEndpoint: "/responses" },
+        { baseUrl: "https://api.openai.com:8443/v1" },
+      ]) {
+        const witness = mockFetch({ model: config.model, choices: [{ finish_reason: "stop", message: { content: "READY" } }] });
+        const candidate = { ...config, ...override };
+        expect((await adapter.testConnection(candidate, witness.impl)).ok).toBe(false);
+        expect((await adapter.chat({ messages: [{ role: "user", content: "Synthetic" }], fetchImpl: witness.impl }, candidate)).ok).toBe(false);
+        expect(witness.calls).toHaveLength(0);
+      }
+    });
+
+    it("rejects noncanonical official Responses endpoints but accepts its canonical path", async () => {
+      const responses = new OpenAiResponsesAdapter();
+      const candidate: AiProviderConfig = { ...config, protocolType: "openai-responses" };
+      const payload = { status: "completed", model: config.model, output: [{ type: "message", role: "assistant", status: "completed", content: [{ type: "output_text", text: "READY" }] }] };
+      for (const apiEndpoint of ["/responses?synthetic=1", "/responses?", "/responses#synthetic", "/chat/completions"]) {
+        const witness = mockFetch(payload);
+        const invalid = { ...candidate, apiEndpoint };
+        expect((await responses.testConnection(invalid, witness.impl)).ok).toBe(false);
+        expect((await responses.chat({ messages: [{ role: "user", content: "Synthetic" }], fetchImpl: witness.impl }, invalid)).ok).toBe(false);
+        expect(witness.calls).toHaveLength(0);
+      }
+      const witness = mockFetch(payload);
+      expect((await responses.testConnection(candidate, witness.impl)).ok).toBe(true);
+      expect(witness.calls[0].url).toBe("https://api.openai.com/v1/responses");
+    });
+
     it("does not present a compatible host as a verified direct OpenAI connection", async () => {
       const { impl } = mockFetch({ choices: [{ message: { content: "Synthetic" } }] });
       const result = await adapter.testConnection({ ...config, baseUrl: "https://api.openai.com.example.test/v1" }, impl);
