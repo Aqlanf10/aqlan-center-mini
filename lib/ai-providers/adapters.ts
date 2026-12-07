@@ -101,6 +101,11 @@ export class OpenAiCompatibleAdapter implements AIProviderAdapter {
     const timeoutMs = options.timeoutMs ?? config.timeoutMs ?? 30000;
 
     try {
+      // Match the official endpoint, not the provider label or a lookalike host.
+      // Third-party compatible APIs need not implement the store parameter.
+      const url = new URL(targetUrl);
+      const directOpenAi = url.origin === "https://api.openai.com"
+        && url.pathname === "/v1/chat/completions";
       const response = await doFetch(targetUrl, {
         method: "POST",
         headers,
@@ -109,6 +114,7 @@ export class OpenAiCompatibleAdapter implements AIProviderAdapter {
           messages,
           max_tokens: options.maxTokens ?? config.maxTokens ?? 1024,
           temperature: options.temperature ?? config.temperature ?? 0.2,
+          ...(directOpenAi ? { store: false } : {}),
           stream: false,
         }),
         redirect: "error",
