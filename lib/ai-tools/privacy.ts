@@ -22,6 +22,10 @@ export function deIdentifyClinicalContext(
   // Mask Unicode local parts and domains as a whole, including mixed-script addresses.
   cleaned = cleaned.replace(/[\p{L}\p{M}\p{N}._%+-]+@[\p{L}\p{M}\p{N}-]+(?:\.[\p{L}\p{M}\p{N}-]+)+/gu, "[بريد محمي]");
 
+  // Canonical UUIDs can identify patient records even without a label.
+  // Mask the complete identifier before any numeric-fragment redaction.
+  cleaned = cleaned.replace(/(?<![\p{L}\p{N}_])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![\p{L}\p{N}_])/giu, "[معرف محمي]");
+
   // Redact explicit short patient identifiers before generic numeric matching.
   // Preserve clinical numbers without an identity label (FDI, measurements, doses).
   cleaned = cleaned.replace(/(?<![\p{L}\p{N}_])(?:patient[ _-]?id|patient[ _-]?number|معر[ّ]?ف\s+المريض|رقم\s+المريض)["']?\s*[:=#]\s*["']?[0-9\u0660-\u0669\u06F0-\u06F9]+(?![0-9\u0660-\u0669\u06F0-\u06F9])["']?/giu, "[معرف مريض محمي]");
