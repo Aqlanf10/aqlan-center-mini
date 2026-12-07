@@ -112,6 +112,20 @@ describe("AI Provider Adapters (هندسة المحولات)", () => {
       expect((await adapter.testConnection(config, complete.impl)).ok).toBe(true);
     });
 
+    it("rejects contradictory or malformed direct OpenAI probe envelopes", async () => {
+      const ready = { finish_reason: "stop", message: { content: "READY" } };
+      for (const payload of [
+        { model: "gpt-4o-mini", error: { message: "Synthetic upstream error" }, choices: [ready] },
+        { model: "gpt-4o-mini", choices: [{ finish_reason: "stop", message: { content: ["READY"] } }] },
+        { model: "gpt-4o-mini", choices: [{ finish_reason: "stop", message: { content: 42 } }] },
+      ]) {
+        const witness = mockFetch(payload);
+        expect((await adapter.testConnection(config, witness.impl)).ok).toBe(false);
+      }
+      const good = mockFetch({ model: "gpt-4o-mini", choices: [ready] });
+      expect((await adapter.testConnection(config, good.impl)).ok).toBe(true);
+    });
+
     it("does not present a compatible host as a verified direct OpenAI connection", async () => {
       const { impl } = mockFetch({ choices: [{ message: { content: "Synthetic" } }] });
       const result = await adapter.testConnection({ ...config, baseUrl: "https://api.openai.com.example.test/v1" }, impl);
