@@ -346,6 +346,26 @@ describe("مسار استدعاء المساعد الذكي (POST /api/ai/chat)"
     expect(sent[2].content).toContain(measurement);
   });
 
+  it("redacts identifiers split by invisible formatting controls before external clinical chat", async () => {
+    mocks.personNameTokens.mockResolvedValue(new Set(["زهران"]));
+    const measurement = "القياس 12 mm و ١٢ mm";
+    const res = await chatRoute(new Request("http://localhost/api/ai/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ messages: [
+        { role: "user", content: "زهر\u200bان، P-\u200f07000، 771\u2060234567، test\u00ad@example.test" },
+        { role: "assistant", content: measurement },
+        { role: "user", content: "ما بروتوكول علاج العصب؟" },
+      ] }),
+    }));
+    expect(res.status).toBe(200);
+    expect(mocks.aiChat).toHaveBeenCalledTimes(1);
+    const sent = mocks.aiChat.mock.calls[0][0].messages;
+    expect(sent[1].content).toBe("[اسم]، [ملف محمي]، [هاتف محمي] •••، [بريد محمي]");
+    expect(sent[2].content).toBe(measurement);
+    expect(sent[3].content).toContain("علاج العصب");
+  });
+
   it("keeps clinical chat local if registered-name lookup fails", async () => {
     mocks.personNameTokens.mockRejectedValueOnce(new Error("synthetic lookup failure"));
     const res = await chatRoute(new Request("http://localhost/api/ai/chat", {
