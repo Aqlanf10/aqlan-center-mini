@@ -437,12 +437,17 @@ export async function testAiConnection(
     latencyMs: result.latencyMs,
   };
 
-  await getPool().query(
-    `UPDATE ai_settings
-     SET last_test_at = NOW(), last_test_ok = $1, last_test_message = $2
-     WHERE id = 1`,
-    [outcome.ok, outcome.message],
-  );
+  // A temporary credential must never certify or invalidate the saved credential.
+  if (!input.apiKey?.trim()) {
+    await getPool().query(
+      `UPDATE ai_settings
+       SET last_test_at = NOW(), last_test_ok = $1, last_test_message = $2
+       WHERE id = 1`,
+      [outcome.ok, outcome.message],
+    );
+  } else if (outcome.ok) {
+    outcome.message += " — اختبار مفتاح مؤقت فقط؛ لم يُعتمد المفتاح المحفوظ.";
+  }
 
   // في السجل: النتيجة والزمن فقط — لا مفتاح ولا بصمته.
   await recordAudit({
