@@ -404,6 +404,38 @@ describe("مسار استدعاء المساعد الذكي (POST /api/ai/chat)"
     expect(sent[2].content).toBe(measurement);
   });
 
+  it("redacts explicit patient ID JSON scalars while preserving clinical numbers and valid JSON", async () => {
+    const notes = [
+      { patientId: 42, fdi: 42 },
+      { patient_number: "٠٧٠٠٠", dose: "25 mg" },
+      { "رقم المريضة": "P-07001", measurement: "12 mm" },
+      { patientId: "12345678-1234-4abc-8def-123456789abc", fdi: 42 },
+      { patient_id: -42, measurement: "12 mm" },
+      { patientNumber: 1e21, fdi: 42 },
+      { patientId: 'synthetic "alias"', fdi: 42 },
+    ];
+    const res = await chatRoute(new Request("http://localhost/api/ai/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ messages: [
+        { role: "user", content: JSON.stringify(notes) },
+        { role: "user", content: "ما بروتوكول علاج العصب؟" },
+      ] }),
+    }));
+    expect(res.status).toBe(200);
+    expect(mocks.aiChat).toHaveBeenCalledTimes(1);
+    const sent = mocks.aiChat.mock.calls[0][0].messages;
+    expect(JSON.parse(sent[1].content)).toEqual([
+      { patientId: "[معرف مريض محمي]", fdi: 42 },
+      { patient_number: "[معرف مريض محمي]", dose: "25 mg" },
+      { "رقم المريضة": "[معرف مريض محمي]", measurement: "12 mm" },
+      { patientId: "[معرف مريض محمي]", fdi: 42 },
+      { patient_id: "[معرف مريض محمي]", measurement: "12 mm" },
+      { patientNumber: "[معرف مريض محمي]", fdi: 42 },
+      { patientId: "[معرف مريض محمي]", fdi: 42 },
+    ]);
+  });
+
   it("redacts complete labelled address lines while preserving the next clinical line", async () => {
     const addresses = [
       "العنوان: Synthetic Street, Block B. Unit 3",
