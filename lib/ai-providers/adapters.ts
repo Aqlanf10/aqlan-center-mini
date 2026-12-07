@@ -122,7 +122,7 @@ export class OpenAiCompatibleAdapter implements AIProviderAdapter {
         signal: AbortSignal.timeout(timeoutMs),
       });
 
-      const payload = (await response.json().catch(() => null)) as { error?: { message?: string }; message?: string; model?: string; choices?: { message?: { content?: string } }[] } | null;
+      const payload = (await response.json().catch(() => null)) as { error?: { message?: string }; message?: string; model?: string; choices?: { finish_reason?: string; message?: { content?: string; refusal?: string | null } }[] } | null;
 
       if (!response.ok) {
         /* (P2-FIX-4) تفصيلة المزود الخام تُعقَّم: بريئة ⇒ ملخص مُقيَّد،
@@ -131,7 +131,14 @@ export class OpenAiCompatibleAdapter implements AIProviderAdapter {
         return { ok: false, content: "", model: config.model, latencyMs: Date.now() - started, error: `رفض المزوّد (${config.name}): ${providerFailureCategory(response.status)}${detail ? ` — ${detail}` : ""}` };
       }
 
-      const content = payload?.choices?.[0]?.message?.content ?? "";
+      const choice = payload?.choices?.[0];
+      // A truncated, filtered or refused completion is not a successful direct probe,
+      // even when its partial text happens to equal READY.
+      if (options.requireResponseModel && (choice?.finish_reason !== "stop"
+        || choice.message?.refusal != null)) {
+        return { ok: false, content: "", model: config.model, latencyMs: Date.now() - started, error: "لم يكتمل اختبار اتصال OpenAI بنهاية طبيعية أو تضمن رفضًا." };
+      }
+      const content = choice?.message?.content ?? "";
       if (!content.trim()) {
         return { ok: false, content: "", model: config.model, latencyMs: Date.now() - started, error: `أعاد المزود (${config.name}) ناتجاً فارغاً.` };
       }
