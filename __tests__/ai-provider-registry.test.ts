@@ -233,6 +233,24 @@ describe("AI Provider Adapters (هندسة المحولات)", () => {
       expect(witness.calls[0].url).toBe("https://api.openai.com/v1/responses");
     });
 
+    it("rejects absolute DNS alias of the official host for both OpenAI protocols", async () => {
+      const absolute = { ...config, baseUrl: "https://api.openai.com./v1" };
+      const chatWitness = mockFetch({ choices: [{ message: { content: "Synthetic" } }] });
+      const chatProbe = await adapter.testConnection(absolute, chatWitness.impl);
+      expect(chatProbe.ok).toBe(false);
+      expect(chatProbe.message).toContain("مسار البروتوكول");
+      expect((await adapter.chat({ messages: [{ role: "user", content: "Synthetic" }], fetchImpl: chatWitness.impl }, absolute)).ok).toBe(false);
+      expect(chatWitness.calls).toHaveLength(0);
+      const responses = new OpenAiResponsesAdapter();
+      const candidate: AiProviderConfig = { ...absolute, protocolType: "openai-responses" };
+      const responseWitness = mockFetch({ status: "completed", model: config.model, output: [{ type: "message", role: "assistant", status: "completed", content: [{ type: "output_text", text: "READY" }] }] });
+      const responseProbe = await responses.testConnection(candidate, responseWitness.impl);
+      expect(responseProbe.ok).toBe(false);
+      expect(responseProbe.message).toContain("مسار البروتوكول");
+      expect((await responses.chat({ messages: [{ role: "user", content: "Synthetic" }], fetchImpl: responseWitness.impl }, candidate)).ok).toBe(false);
+      expect(responseWitness.calls).toHaveLength(0);
+    });
+
     it("does not present a compatible host as a verified direct OpenAI connection", async () => {
       const { impl } = mockFetch({ choices: [{ message: { content: "Synthetic" } }] });
       const result = await adapter.testConnection({ ...config, baseUrl: "https://api.openai.com.example.test/v1" }, impl);
