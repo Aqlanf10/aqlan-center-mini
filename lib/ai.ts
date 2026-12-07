@@ -413,29 +413,42 @@ export async function testAiConnection(
   fetchImpl?: typeof fetch,
 ): Promise<AiTestOutcome> {
   const settings = await getAiSettings();
-  const result = await aiChat(
-    {
+  const candidate = input.apiKey?.trim()
+    ? { ...settings, apiKeyEnc: encryptSecret(input.apiKey.trim()) }
+    : settings;
+  let directOpenAi = false;
+  try {
+    const url = new URL(joinUrl(candidate.baseUrl, "/chat/completions"));
+    directOpenAi = url.origin === "https://api.openai.com"
+      && url.pathname === "/v1/chat/completions" && !url.search && !url.hash;
+  } catch { /* The legacy transport returns its normal safe validation error. */ }
+
+  let outcome: AiTestOutcome;
+  if (directOpenAi && candidate.enabled) {
+    // Reuse the audited adapter rather than certifying a non-empty legacy response.
+    const { OpenAiCompatibleAdapter } = await import("./ai-providers/adapters");
+    outcome = await new OpenAiCompatibleAdapter().testConnection({
+      id: "legacy-openai", name: "OpenAI", protocolType: "openai-compatible",
+      baseUrl: candidate.baseUrl, model: candidate.model, models: [candidate.model],
+      apiKeyEnc: candidate.apiKeyEnc, enabled: candidate.enabled,
+      timeoutMs: 20000, maxTokens: 256, temperature: 0, priority: 1, isDefault: true,
+    }, fetchImpl);
+  } else {
+    const result = await aiChat({
       messages: [
         { role: "system", content: "أداة فحص اتصال. أجب بكلمة واحدة فقط: جاهز." },
         { role: "user", content: "فحص" },
       ],
-      maxTokens: 16,
-      temperature: 0,
-      timeoutMs: 20_000,
-      fetchImpl,
-    },
-    // إن أُرسل مفتاح جديدًا لم يُحفظ بعد — نختبر به قبل الحفظ حتى لا يضطر المالك
-    // إلى حفظ مفتاح خاطئ ليعرف أنه خاطئ.
-    input.apiKey && input.apiKey.trim().length > 0
-      ? { ...settings, apiKeyEnc: encryptSecret(input.apiKey.trim()) }
-      : settings,
-  );
-
-  const outcome: AiTestOutcome = {
-    ok: result.ok,
-    message: result.ok ? `الاتصال ناجح — النموذج ${result.model} (${result.latencyMs} م.ث)` : (result.error ?? "فشل الاتصال."),
-    latencyMs: result.latencyMs,
-  };
+      maxTokens: 16, temperature: 0, timeoutMs: 20000, fetchImpl,
+    }, candidate);
+    outcome = {
+      ok: result.ok,
+      message: result.ok
+        ? `نجح اختبار المزود المتوافق — ليس إثباتًا لاتصال مباشر بـ OpenAI (${result.latencyMs} م.ث)`
+        : (result.error ?? "فشل الاتصال."),
+      latencyMs: result.latencyMs,
+    };
+  }
 
   // A temporary credential must never certify or invalidate the saved credential.
   if (!input.apiKey?.trim()) {
