@@ -289,6 +289,25 @@ describe("مسار استدعاء المساعد الذكي (POST /api/ai/chat)"
     expect(sent[3].content).toContain("علاج العصب");
   });
 
+  it("redacts long numeric identifiers across mixed digit scripts in outbound clinical history", async () => {
+    const identifiers = ["۷۱۲۳۴۵۶۷۸", "٧1۲3٤5۶7٨", "٠۱۲٣٤٥٦٧٨٩0123456"];
+    const measurement = "القياس 12 mm و ١٢ mm و ۱۲ mm";
+    const res = await chatRoute(new Request("http://localhost/api/ai/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ messages: [
+        { role: "user", content: identifiers.join("، ") },
+        { role: "assistant", content: measurement },
+        { role: "user", content: "ما بروتوكول علاج العصب؟" },
+      ] }),
+    }));
+    expect(res.status).toBe(200);
+    expect(mocks.aiChat).toHaveBeenCalledTimes(1);
+    const sent = mocks.aiChat.mock.calls[0][0].messages;
+    expect(sent[1].content).toBe(identifiers.map(() => "[رقم محمي] •••").join("، "));
+    expect(sent[2].content).toContain(measurement);
+  });
+
   it("keeps clinical chat local if registered-name lookup fails", async () => {
     mocks.personNameTokens.mockRejectedValueOnce(new Error("synthetic lookup failure"));
     const res = await chatRoute(new Request("http://localhost/api/ai/chat", {
