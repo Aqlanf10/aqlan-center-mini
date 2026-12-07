@@ -83,7 +83,9 @@ export function deIdentifyClinicalContext(
   );
 
   // 6. تقنيع العناوين المفصلة الصريحة
-  cleaned = cleaned.replace(/(?:العنوان|عنوانه|عنوانها)\s*:\s*[^\n,،.]+/gi, "العنوان: [عنوان محمي]");
+  // A labelled address can contain commas and periods; mask its entire line.
+  // Never consume a following clinical line.
+  cleaned = cleaned.replace(/(?<![\p{L}\p{N}_])(?:patient[ \t_-]+address|address|العنوان|عنوانه|عنوانها)[ \t]*[:：][ \t]*[^\r\n]+/giu, "العنوان: [عنوان محمي]");
 
   return cleaned;
 }
