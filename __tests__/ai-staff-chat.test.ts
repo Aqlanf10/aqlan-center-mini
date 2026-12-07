@@ -366,6 +366,25 @@ describe("مسار استدعاء المساعد الذكي (POST /api/ai/chat)"
     expect(sent[3].content).toContain("علاج العصب");
   });
 
+  it("redacts canonical UUIDs before external clinical chat without altering measurements", async () => {
+    const identifiers = ["patientId: 12345678-1234-4abc-8def-123456789abc", "ABCDEFAB-1234-4ABC-8DEF-123456789ABC"];
+    const measurement = "FDI 42; 12 mm; ٢٥ mg";
+    const res = await chatRoute(new Request("http://localhost/api/ai/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ messages: [
+        { role: "user", content: identifiers.join("، ") },
+        { role: "assistant", content: measurement },
+        { role: "user", content: "ما بروتوكول علاج العصب؟" },
+      ] }),
+    }));
+    expect(res.status).toBe(200);
+    expect(mocks.aiChat).toHaveBeenCalledTimes(1);
+    const sent = mocks.aiChat.mock.calls[0][0].messages;
+    expect(sent[1].content).toBe("patientId: [معرف محمي]، [معرف محمي]");
+    expect(sent[2].content).toBe(measurement);
+  });
+
   it("redacts explicitly labelled short patient IDs while preserving clinical numbers", async () => {
     const identifiers = ["patientId: 42", "patient_id = ٧۲", "patient number # 1234567", "رقم المريض: ٠٧٠٠٠", "معرّف المريض: ۱۲"];
     const measurement = "FDI 42; 12 mm; ٢٥ mg";
