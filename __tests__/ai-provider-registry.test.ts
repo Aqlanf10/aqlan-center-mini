@@ -101,6 +101,23 @@ describe("AI Provider Adapters (هندسة المحولات)", () => {
       expect((await adapter.testConnection(config, blankModel.impl)).ok).toBe(false);
     });
 
+    it("uses current token limits without sampling overrides for direct reasoning-model probes only", async () => {
+      const ready = { model: "o3-mini-synthetic", choices: [{ finish_reason: "stop", message: { content: "READY" } }] };
+      const direct = mockFetch(ready);
+      expect((await adapter.testConnection({ ...config, model: "o3-mini" }, direct.impl)).ok).toBe(true);
+      const body = JSON.parse(String(direct.calls[0].init.body));
+      expect(body.max_completion_tokens).toBe(256);
+      expect(body.store).toBe(false);
+      expect(body).not.toHaveProperty("max_tokens");
+      expect(body).not.toHaveProperty("temperature");
+      const compatible = mockFetch(ready);
+      expect((await adapter.testConnection({ ...config, baseUrl: "https://api.example.test/v1" }, compatible.impl)).ok).toBe(true);
+      const other = JSON.parse(String(compatible.calls[0].init.body));
+      expect(other.max_tokens).toBe(16);
+      expect(other.temperature).toBe(0);
+      expect(other).not.toHaveProperty("max_completion_tokens");
+    });
+
     it("rejects unfinished, filtered, or refused direct OpenAI probes even with READY text", async () => {
       for (const finish_reason of ["length", "content_filter", "tool_calls", undefined]) {
         const witness = mockFetch({ model: "gpt-4o-mini", choices: [{ finish_reason, message: { content: "READY" } }] });
