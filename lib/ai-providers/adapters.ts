@@ -21,7 +21,9 @@ function joinUrl(baseUrl: string, path: string): string {
 // not a third-party compatible provider eligible for a weaker probe.
 function classifyOpenAiEndpoint(targetUrl: string, path: string): "direct" | "compatible" | "invalid" {
   const url = new URL(targetUrl);
-  if (url.hostname !== "api.openai.com") return "compatible";
+  // A DNS absolute name denotes the same host; do not let its trailing dot
+  // select the less strict compatible-provider contract.
+  if (url.hostname.replace(/\.$/, "") !== "api.openai.com") return "compatible";
   return url.href === `https://api.openai.com${path}` ? "direct" : "invalid";
 }
 
