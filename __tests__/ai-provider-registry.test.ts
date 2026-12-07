@@ -118,6 +118,39 @@ describe("AI Provider Adapters (هندسة المحولات)", () => {
       expect(other).not.toHaveProperty("max_completion_tokens");
     });
 
+    it("uses compatible parameters for ordinary direct OpenAI reasoning chats, without changing third-party requests", async () => {
+      for (const model of ["o3-mini", "gpt-5-mini", "gpt-6-astra"]) {
+        const direct = mockFetch({ model, choices: [{ message: { content: "Synthetic result" } }] });
+        const result = await adapter.chat(
+          { messages: [{ role: "user", content: "Synthetic case" }], maxTokens: 512, temperature: 0.4, fetchImpl: direct.impl },
+          { ...config, model },
+        );
+        expect(result.ok).toBe(true);
+        const body = JSON.parse(String(direct.calls[0].init.body));
+        expect(body.max_completion_tokens).toBe(512);
+        expect(body.store).toBe(false);
+        expect(body).not.toHaveProperty("max_tokens");
+        expect(body).not.toHaveProperty("temperature");
+      }
+      const standard = mockFetch({ choices: [{ message: { content: "Synthetic result" } }] });
+      await adapter.chat({ messages: [{ role: "user", content: "Synthetic case" }], fetchImpl: standard.impl }, config);
+      const body = JSON.parse(String(standard.calls[0].init.body));
+      expect(body.max_completion_tokens).toBe(config.maxTokens);
+      expect(body.temperature).toBe(config.temperature);
+      expect(body).not.toHaveProperty("max_tokens");
+
+      const thirdParty = mockFetch({ choices: [{ message: { content: "Synthetic result" } }] });
+      await adapter.chat(
+        { messages: [{ role: "user", content: "Synthetic case" }], maxTokens: 512, temperature: 0.4, fetchImpl: thirdParty.impl },
+        { ...config, model: "gpt-6-astra", baseUrl: "https://api.example.test/v1" },
+      );
+      const compatible = JSON.parse(String(thirdParty.calls[0].init.body));
+      expect(compatible.max_tokens).toBe(512);
+      expect(compatible.temperature).toBe(0.4);
+      expect(compatible).not.toHaveProperty("max_completion_tokens");
+      expect(compatible).not.toHaveProperty("store");
+    });
+
     it("rejects unfinished, filtered, or refused direct OpenAI probes even with READY text", async () => {
       for (const finish_reason of ["length", "content_filter", "tool_calls", undefined]) {
         const witness = mockFetch({ model: "gpt-4o-mini", choices: [{ finish_reason, message: { content: "READY" } }] });
