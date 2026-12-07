@@ -58,6 +58,7 @@ export class OpenAiCompatibleAdapter implements AIProviderAdapter {
       temperature?: number;
       timeoutMs?: number;
       fetchImpl?: typeof fetch;
+      requireResponseModel?: boolean;
     },
     config: AiProviderConfig,
   ): Promise<AiChatResult> {
@@ -121,7 +122,7 @@ export class OpenAiCompatibleAdapter implements AIProviderAdapter {
         signal: AbortSignal.timeout(timeoutMs),
       });
 
-      const payload = (await response.json().catch(() => null)) as { error?: { message?: string }; message?: string; choices?: { message?: { content?: string } }[] } | null;
+      const payload = (await response.json().catch(() => null)) as { error?: { message?: string }; message?: string; model?: string; choices?: { message?: { content?: string } }[] } | null;
 
       if (!response.ok) {
         /* (P2-FIX-4) تفصيلة المزود الخام تُعقَّم: بريئة ⇒ ملخص مُقيَّد،
@@ -135,7 +136,11 @@ export class OpenAiCompatibleAdapter implements AIProviderAdapter {
         return { ok: false, content: "", model: config.model, latencyMs: Date.now() - started, error: `أعاد المزود (${config.name}) ناتجاً فارغاً.` };
       }
 
-      return { ok: true, content, model: config.model, latencyMs: Date.now() - started };
+      const responseModel = typeof payload?.model === "string" ? payload.model.trim() : "";
+      if (options.requireResponseModel && !responseModel) {
+        return { ok: false, content: "", model: config.model, latencyMs: Date.now() - started, error: "لم يحدد رد OpenAI النموذج الذي نفذ الطلب." };
+      }
+      return { ok: true, content, model: responseModel || config.model, latencyMs: Date.now() - started };
     } catch (err) {
       const isTimeout = err instanceof Error
         && (err.name === "TimeoutError" || err.name === "AbortError" || /timeout|aborted/i.test(err.message));
@@ -147,24 +152,40 @@ export class OpenAiCompatibleAdapter implements AIProviderAdapter {
   }
 
   async testConnection(config: AiProviderConfig, fetchImpl?: typeof fetch): Promise<AiTestOutcome> {
+    let directOpenAi = false;
+    try {
+      const endpoint = new URL(joinUrl(config.baseUrl, config.apiEndpoint || "/chat/completions"));
+      directOpenAi = endpoint.origin === "https://api.openai.com"
+        && endpoint.pathname === "/v1/chat/completions" && !endpoint.search && !endpoint.hash;
+    } catch {
+      return { ok: false, message: "عنوان المزود غير صالح.", latencyMs: 0 };
+    }
     const result = await this.chat(
       {
-        messages: [
-          { role: "system", content: "أداة فحص اتصال. أجب بكلمة واحدة فقط: جاهز." },
-          { role: "user", content: "فحص" },
-        ],
+        messages: directOpenAi
+          ? [{ role: "user", content: "Reply with READY only." }]
+          : [
+            { role: "system", content: "أداة فحص اتصال. أجب بكلمة واحدة فقط: جاهز." },
+            { role: "user", content: "فحص" },
+          ],
         maxTokens: 16,
         temperature: 0,
         timeoutMs: 15000,
         fetchImpl,
+        requireResponseModel: directOpenAi,
       },
       config,
     );
 
+    if (directOpenAi && result.ok && result.content.trim() !== "READY") {
+      return { ok: false, message: "لم يُعد OpenAI علامة التحقق المطلوبة READY.", latencyMs: result.latencyMs };
+    }
     return {
       ok: result.ok,
       message: result.ok
-        ? `الاتصال ناجح بـ ${config.name} — النموذج ${result.model} (${result.latencyMs} م.ث)`
+        ? directOpenAi
+          ? `الاتصال ناجح بـ OpenAI — النموذج ${result.model} (${result.latencyMs} م.ث)`
+          : `نجح اختبار المزود المتوافق ${config.name} — ليس إثباتًا لاتصال مباشر بـ OpenAI.`
         : (result.error ?? "فشل الاتصال بالمزود."),
       latencyMs: result.latencyMs,
     };
