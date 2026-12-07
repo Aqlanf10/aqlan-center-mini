@@ -113,8 +113,13 @@ export class OpenAiCompatibleAdapter implements AIProviderAdapter {
         body: JSON.stringify({
           model: config.model,
           messages,
-          max_tokens: options.maxTokens ?? config.maxTokens ?? 1024,
-          temperature: options.temperature ?? config.temperature ?? 0.2,
+          // Direct probes use the current OpenAI token parameter and omit sampling
+          // overrides, which some reasoning models reject. Leave ordinary chats
+          // and third-party compatible requests unchanged in this small batch.
+          ...(directOpenAi && options.requireResponseModel
+            ? { max_completion_tokens: options.maxTokens ?? 256 }
+            : { max_tokens: options.maxTokens ?? config.maxTokens ?? 1024,
+                temperature: options.temperature ?? config.temperature ?? 0.2 }),
           ...(directOpenAi ? { store: false } : {}),
           stream: false,
         }),
@@ -175,7 +180,7 @@ export class OpenAiCompatibleAdapter implements AIProviderAdapter {
             { role: "system", content: "أداة فحص اتصال. أجب بكلمة واحدة فقط: جاهز." },
             { role: "user", content: "فحص" },
           ],
-        maxTokens: 16,
+        maxTokens: directOpenAi ? 256 : 16,
         temperature: 0,
         timeoutMs: 15000,
         fetchImpl,
