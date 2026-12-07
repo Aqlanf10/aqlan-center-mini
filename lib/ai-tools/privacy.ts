@@ -22,6 +22,10 @@ export function deIdentifyClinicalContext(
   // Mask Unicode local parts and domains as a whole, including mixed-script addresses.
   cleaned = cleaned.replace(/[\p{L}\p{M}\p{N}._%+-]+@[\p{L}\p{M}\p{N}-]+(?:\.[\p{L}\p{M}\p{N}-]+)+/gu, "[بريد محمي]");
 
+  // Redact explicit short patient identifiers before generic numeric matching.
+  // Preserve clinical numbers without an identity label (FDI, measurements, doses).
+  cleaned = cleaned.replace(/(?<![\p{L}\p{N}_])(?:patient[ _-]?id|patient[ _-]?number|معر[ّ]?ف\s+المريض|رقم\s+المريض)["']?\s*[:=#]\s*["']?[0-9\u0660-\u0669\u06F0-\u06F9]+(?![0-9\u0660-\u0669\u06F0-\u06F9])["']?/giu, "[معرف مريض محمي]");
+ 
   // 2. تقنيع أرقام الهواتف (اليمنية والدولية والأرقام الطويلة 7-15 خانة)
   // Consume explicit international prefixes together with the entire mobile number.
   // Do not span line breaks or leave a localized/00 country prefix behind.
