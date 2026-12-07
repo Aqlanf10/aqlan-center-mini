@@ -86,6 +86,28 @@ describe("AI Provider Adapters (هندسة المحولات)", () => {
       expect(body.store).toBe(false);
     });
 
+    it("requires READY and actual response model on the direct OpenAI connection probe", async () => {
+      const good = mockFetch({ model: "gpt-4o-mini-synthetic-version", choices: [{ message: { content: "READY" } }] });
+      const result = await adapter.testConnection(config, good.impl);
+      expect(result.ok).toBe(true);
+      expect(result.message).toContain("gpt-4o-mini-synthetic-version");
+      expect(JSON.parse(String(good.calls[0].init.body)).messages).toEqual([{ role: "user", content: "Reply with READY only." }]);
+
+      const wrong = mockFetch({ model: "gpt-4o-mini", choices: [{ message: { content: "Not READY" } }] });
+      expect((await adapter.testConnection(config, wrong.impl)).ok).toBe(false);
+      const noModel = mockFetch({ choices: [{ message: { content: "READY" } }] });
+      expect((await adapter.testConnection(config, noModel.impl)).ok).toBe(false);
+      const blankModel = mockFetch({ model: "  ", choices: [{ message: { content: "READY" } }] });
+      expect((await adapter.testConnection(config, blankModel.impl)).ok).toBe(false);
+    });
+
+    it("does not present a compatible host as a verified direct OpenAI connection", async () => {
+      const { impl } = mockFetch({ choices: [{ message: { content: "Synthetic" } }] });
+      const result = await adapter.testConnection({ ...config, baseUrl: "https://api.openai.com.example.test/v1" }, impl);
+      expect(result.ok).toBe(true);
+      expect(result.message).toContain("ليس إثباتًا");
+    });
+
     it("keeps OpenAI-specific storage controls out of third-party compatible requests", async () => {
       const { impl, calls } = mockFetch({
         choices: [{ message: { content: "Synthetic" } }],
