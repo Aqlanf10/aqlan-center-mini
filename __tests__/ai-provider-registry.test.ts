@@ -87,18 +87,29 @@ describe("AI Provider Adapters (هندسة المحولات)", () => {
     });
 
     it("requires READY and actual response model on the direct OpenAI connection probe", async () => {
-      const good = mockFetch({ model: "gpt-4o-mini-synthetic-version", choices: [{ message: { content: "READY" } }] });
+      const good = mockFetch({ model: "gpt-4o-mini-synthetic-version", choices: [{ finish_reason: "stop", message: { content: "READY" } }] });
       const result = await adapter.testConnection(config, good.impl);
       expect(result.ok).toBe(true);
       expect(result.message).toContain("gpt-4o-mini-synthetic-version");
       expect(JSON.parse(String(good.calls[0].init.body)).messages).toEqual([{ role: "user", content: "Reply with READY only." }]);
 
-      const wrong = mockFetch({ model: "gpt-4o-mini", choices: [{ message: { content: "Not READY" } }] });
+      const wrong = mockFetch({ model: "gpt-4o-mini", choices: [{ finish_reason: "stop", message: { content: "Not READY" } }] });
       expect((await adapter.testConnection(config, wrong.impl)).ok).toBe(false);
-      const noModel = mockFetch({ choices: [{ message: { content: "READY" } }] });
+      const noModel = mockFetch({ choices: [{ finish_reason: "stop", message: { content: "READY" } }] });
       expect((await adapter.testConnection(config, noModel.impl)).ok).toBe(false);
-      const blankModel = mockFetch({ model: "  ", choices: [{ message: { content: "READY" } }] });
+      const blankModel = mockFetch({ model: "  ", choices: [{ finish_reason: "stop", message: { content: "READY" } }] });
       expect((await adapter.testConnection(config, blankModel.impl)).ok).toBe(false);
+    });
+
+    it("rejects unfinished, filtered, or refused direct OpenAI probes even with READY text", async () => {
+      for (const finish_reason of ["length", "content_filter", "tool_calls", undefined]) {
+        const witness = mockFetch({ model: "gpt-4o-mini", choices: [{ finish_reason, message: { content: "READY" } }] });
+        expect((await adapter.testConnection(config, witness.impl)).ok).toBe(false);
+      }
+      const refused = mockFetch({ model: "gpt-4o-mini", choices: [{ finish_reason: "stop", message: { content: "READY", refusal: "Synthetic refusal" } }] });
+      expect((await adapter.testConnection(config, refused.impl)).ok).toBe(false);
+      const complete = mockFetch({ model: "gpt-4o-mini", choices: [{ finish_reason: "stop", message: { content: "READY", refusal: null } }] });
+      expect((await adapter.testConnection(config, complete.impl)).ok).toBe(true);
     });
 
     it("does not present a compatible host as a verified direct OpenAI connection", async () => {
