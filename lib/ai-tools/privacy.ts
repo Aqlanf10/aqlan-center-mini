@@ -22,6 +22,9 @@ export function deIdentifyClinicalContext(
   cleaned = cleaned.replace(/[\w.+-]+@[\w-]+\.[\w.]+/g, "[بريد محمي]");
 
   // 2. تقنيع أرقام الهواتف (اليمنية والدولية والأرقام الطويلة 7-15 خانة)
+  // Mask common 3-3-3 Yemen mobile formatting before shorter ASCII matches.
+  // Accept mixed digit scripts and horizontal separators without joining separate lines.
+  cleaned = cleaned.replace(/(?<![0-9\u0660-\u0669\u06F0-\u06F9])(?:\+[9٩۹][6٦۶][7٧۷][ \t\u00A0\u202F\-\u2010-\u2015]*)?[7٧۷][0-9\u0660-\u0669\u06F0-\u06F9]{2}[ \t\u00A0\u202F\-\u2010-\u2015]+[0-9\u0660-\u0669\u06F0-\u06F9]{3}[ \t\u00A0\u202F\-\u2010-\u2015]+[0-9\u0660-\u0669\u06F0-\u06F9]{3}(?![0-9\u0660-\u0669\u06F0-\u06F9])/gu, "[هاتف محمي] •••");
   // Preserve the phone-specific marker but never match part of a mixed-script digit run.
   cleaned = cleaned.replace(/(?<![0-9\u0660-\u0669\u06F0-\u06F9])(?:\+?967[\s-]?)?0?[7138]\d{1}[\s-]?\d{3}[\s-]?\d{3,4}\b(?![0-9\u0660-\u0669\u06F0-\u06F9])/gu, "[هاتف محمي] •••");
   // A mixed-script identifier must not survive as several individually short runs.
