@@ -28,7 +28,7 @@ export function deIdentifyClinicalContext(
 
   // 3. تقنيع أرقام الملفات السكنية بنمط P-001 أو P-123 أو م-123
   // Patient numbers may be pasted using ASCII, Arabic-Indic or Eastern Arabic-Indic digits.
-  cleaned = cleaned.replace(/(?<![\p{L}\p{N}])(?:[Pp]\s*[-\u2010-\u2015]?\s*|م\s*[-\u2010-\u2015]\s*)[0-9\u0660-\u0669\u06F0-\u06F9]+(?![\p{L}\p{N}])/gu, "[ملف محمي]");
+  cleaned = cleaned.replace(/(?<![A-Za-z0-9_])(?:[Pp]\s*[-\u2010-\u2015]?\s*|م\s*[-\u2010-\u2015]\s*)[0-9\u0660-\u0669\u06F0-\u06F9]+(?![0-9\u0660-\u0669\u06F0-\u06F9])/gu, "[ملف محمي]");
   cleaned = cleaned.replace(/(?:ملف|رقم\s+الملف)\s*[:#]?\s*[`'"]?[Pp]?-?[0-9\u0660-\u0669\u06F0-\u06F9]+[`'"]?/gi, "ملف [محمي]");
 
   // 4. تقنيع الأسماء المعروفة الممررة صراحة
