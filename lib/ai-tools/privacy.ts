@@ -19,7 +19,8 @@ export function deIdentifyClinicalContext(
   let cleaned = text;
 
   // 1. تقنيع البريد الإلكتروني
-  cleaned = cleaned.replace(/[\w.+-]+@[\w-]+\.[\w.]+/g, "[بريد محمي]");
+  // Mask Unicode local parts and domains as a whole, including mixed-script addresses.
+  cleaned = cleaned.replace(/[\p{L}\p{M}\p{N}._%+-]+@[\p{L}\p{M}\p{N}-]+(?:\.[\p{L}\p{M}\p{N}-]+)+/gu, "[بريد محمي]");
 
   // 2. تقنيع أرقام الهواتف (اليمنية والدولية والأرقام الطويلة 7-15 خانة)
   // Consume explicit international prefixes together with the entire mobile number.
