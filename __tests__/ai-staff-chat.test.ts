@@ -309,7 +309,7 @@ describe("مسار استدعاء المساعد الذكي (POST /api/ai/chat)"
   });
 
   it("redacts grouped Yemen mobile numbers before external clinical chat", async () => {
-    const numbers = ["771 234 567", "٧٧١-٢٣٤-٥٦٧", "۷۷۱\u202f۲۳۴\u202f۵۶۷", "+٩٦٧ ٧7۱–٢3۴–٥6۷"];
+    const numbers = ["771 234 567", "٧٧١-٢٣٤-٥٦٧", "۷۷۱\u202f۲۳۴\u202f۵۶۷", "+٩٦٧ ٧7۱–٢3۴–٥6۷", "+٩٦٧٧٧١٢٣٤٥٦٧", "٠٠٩٦٧ ٧٧١-٢٣٤-٥٦٧", "+967771234567", "00967771234567", "۰۰۹۶۷۷۷۱۲۳۴۵۶۷", "+967 771234 567"];
     const measurement = "القياس 12 mm و ١٢ mm و ۱۲ mm";
     const res = await chatRoute(new Request("http://localhost/api/ai/chat", {
       method: "POST",
