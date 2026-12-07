@@ -113,11 +113,13 @@ export class OpenAiCompatibleAdapter implements AIProviderAdapter {
         body: JSON.stringify({
           model: config.model,
           messages,
-          // Direct probes use the current OpenAI token parameter and omit sampling
-          // overrides, which some reasoning models reject. Leave ordinary chats
-          // and third-party compatible requests unchanged in this small batch.
-          ...(directOpenAi && options.requireResponseModel
-            ? { max_completion_tokens: options.maxTokens ?? 256 }
+          // Official OpenAI uses the current token parameter for chats as well as
+          // probes. Reasoning families can reject custom sampling settings;
+          // retain the configured temperature for other models and providers.
+          ...(directOpenAi
+            ? { max_completion_tokens: options.maxTokens ?? (options.requireResponseModel ? 256 : config.maxTokens ?? 1024),
+                ...(options.requireResponseModel || /^(?:o\d+(?:-|$)|gpt-[56](?:[.-]|$))/i.test(config.model)
+                  ? {} : { temperature: options.temperature ?? config.temperature ?? 0.2 }) }
             : { max_tokens: options.maxTokens ?? config.maxTokens ?? 1024,
                 temperature: options.temperature ?? config.temperature ?? 0.2 }),
           ...(directOpenAi ? { store: false } : {}),
