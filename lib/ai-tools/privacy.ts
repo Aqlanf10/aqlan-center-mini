@@ -22,10 +22,10 @@ export function deIdentifyClinicalContext(
   cleaned = cleaned.replace(/[\w.+-]+@[\w-]+\.[\w.]+/g, "[بريد محمي]");
 
   // 2. تقنيع أرقام الهواتف (اليمنية والدولية والأرقام الطويلة 7-15 خانة)
-  // Mask complete long digit runs across all supported scripts before matching formatted phones.
+  // Preserve the phone-specific marker but never match part of a mixed-script digit run.
+  cleaned = cleaned.replace(/(?<![0-9\u0660-\u0669\u06F0-\u06F9])(?:\+?967[\s-]?)?0?[7138]\d{1}[\s-]?\d{3}[\s-]?\d{3,4}\b(?![0-9\u0660-\u0669\u06F0-\u06F9])/gu, "[هاتف محمي] •••");
   // A mixed-script identifier must not survive as several individually short runs.
   cleaned = cleaned.replace(/(?<![0-9\u0660-\u0669\u06F0-\u06F9])[0-9\u0660-\u0669\u06F0-\u06F9]{7,}(?![0-9\u0660-\u0669\u06F0-\u06F9])/gu, "[رقم محمي] •••");
-  cleaned = cleaned.replace(/(?:\+?967[\s-]?)?0?[7138]\d{1}[\s-]?\d{3}[\s-]?\d{3,4}\b/g, "[هاتف محمي] •••");
 
   // 3. تقنيع أرقام الملفات السكنية بنمط P-001 أو P-123 أو م-123
   // Patient numbers may be pasted using ASCII, Arabic-Indic or Eastern Arabic-Indic digits.
