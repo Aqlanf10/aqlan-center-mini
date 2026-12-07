@@ -23,7 +23,7 @@ beforeEach(() => {
   mocks.session.mockResolvedValue({ userId: 1, username: "synthetic-admin", role: "admin" });
   mocks.quota.mockResolvedValue({ allowed: true, retryAfterSeconds: 0 });
   mocks.test.mockResolvedValue({ ok: true, message: "Synthetic", latencyMs: 1 });
-  mocks.query.mockResolvedValue({ rows: [] });
+  mocks.query.mockResolvedValue({ rows: [], rowCount: 1 });
   mocks.audit.mockResolvedValue(undefined);
 });
 
@@ -98,6 +98,33 @@ describe("legacy OpenAI saved-key evidence", () => {
     expect(mocks.query.mock.calls[1][0]).toContain("UPDATE ai_settings");
     const call = fetchImpl.mock.calls[0] as unknown as [string, RequestInit];
     expect(JSON.parse(String(call[1].body))).toMatchObject({ store: false, max_completion_tokens: 256 });
+  });
+
+  it("rejects a successful response if the saved configuration changed during the probe", async () => {
+    const { testAiConnection } = await vi.importActual<typeof import("../lib/ai")>("../lib/ai");
+    savedRow();
+    mocks.query.mockResolvedValueOnce({ rows: [], rowCount: 0 });
+    const result = await testAiConnection({}, "synthetic-admin", "admin",
+      response("READY") as unknown as typeof fetch);
+    expect(result.ok).toBe(false);
+    expect(result.message).toContain("تغيّرت إعدادات المزود");
+    const [sql, params] = mocks.query.mock.calls[1];
+    expect(sql).toContain("api_key_enc IS NOT DISTINCT FROM $3");
+    expect(sql).toContain("enabled = $4 AND provider = $5 AND base_url = $6 AND model = $7");
+    expect(params.slice(3)).toEqual([true, "openai", "https://api.openai.com/v1", "gpt-4o-mini"]);
+    expect(mocks.audit).toHaveBeenCalledWith(expect.objectContaining({
+      details: expect.objectContaining({ ok: false }),
+    }));
+  });
+
+  it("invalidates saved probe evidence on a settings save", async () => {
+    const { saveAiSettings } = await vi.importActual<typeof import("../lib/ai")>("../lib/ai");
+    await saveAiSettings({ enabled: true, provider: "openai", baseUrl: "https://api.openai.com/v1",
+      model: "gpt-4o-mini" }, "synthetic-admin", "admin");
+    const sql = mocks.query.mock.calls[0][0];
+    expect(sql).toContain("last_test_at = NULL");
+    expect(sql).toContain("last_test_ok = NULL");
+    expect(sql).toContain("last_test_message = NULL");
   });
 
   it("never changes saved evidence for a successful or failed temporary key", async () => {
