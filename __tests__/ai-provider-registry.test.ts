@@ -83,6 +83,20 @@ describe("AI Provider Adapters (هندسة المحولات)", () => {
       const body = JSON.parse(String(calls[0].init.body));
       expect(body.model).toBe("gpt-4o-mini");
       expect(body.messages[0].content).toBe("مرحبا");
+      expect(body.store).toBe(false);
+    });
+
+    it("keeps OpenAI-specific storage controls out of third-party compatible requests", async () => {
+      const { impl, calls } = mockFetch({
+        choices: [{ message: { content: "Synthetic" } }],
+      });
+      const res = await adapter.chat(
+        { messages: [{ role: "user", content: "Synthetic probe" }], fetchImpl: impl },
+        { ...config, baseUrl: "https://api.openai.com.example.test/v1" },
+      );
+      expect(res.ok).toBe(true);
+      expect(calls).toHaveLength(1);
+      expect(JSON.parse(String(calls[0].init.body))).not.toHaveProperty("store");
     });
 
     it("يتعامل مع أخطاء الاستجابة من المزود بشكل آمن ولا يرمي استثناء", async () => {
