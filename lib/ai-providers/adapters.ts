@@ -134,8 +134,8 @@ export class OpenAiCompatibleAdapter implements AIProviderAdapter {
       const choice = payload?.choices?.[0];
       // A truncated, filtered or refused completion is not a successful direct probe,
       // even when its partial text happens to equal READY.
-      if (options.requireResponseModel && (choice?.finish_reason !== "stop"
-        || choice.message?.refusal != null)) {
+      if (options.requireResponseModel && (payload?.error != null || choice?.finish_reason !== "stop"
+        || choice.message?.refusal != null || typeof choice.message?.content !== "string")) {
         return { ok: false, content: "", model: config.model, latencyMs: Date.now() - started, error: "لم يكتمل اختبار اتصال OpenAI بنهاية طبيعية أو تضمن رفضًا." };
       }
       const content = choice?.message?.content ?? "";
