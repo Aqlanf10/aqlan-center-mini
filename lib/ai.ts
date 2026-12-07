@@ -219,7 +219,10 @@ export async function saveAiSettings(
        model = EXCLUDED.model,
        api_key_enc = COALESCE(EXCLUDED.api_key_enc, ai_settings.api_key_enc),
        updated_by = EXCLUDED.updated_by,
-       updated_at = EXCLUDED.updated_at`,
+       updated_at = EXCLUDED.updated_at,
+       last_test_at = NULL,
+       last_test_ok = NULL,
+       last_test_message = NULL`,
     [input.enabled, input.provider, base, model, newKeyEnc, actor],
   );
 
@@ -452,12 +455,20 @@ export async function testAiConnection(
 
   // A temporary credential must never certify or invalidate the saved credential.
   if (!input.apiKey?.trim()) {
-    await getPool().query(
+    // Only certify the exact configuration that was sent to the provider.
+    // A concurrent settings save invalidates existing evidence and must not
+    // receive a late result for the previous credential or model.
+    const persisted = await getPool().query(
       `UPDATE ai_settings
        SET last_test_at = NOW(), last_test_ok = $1, last_test_message = $2
-       WHERE id = 1`,
-      [outcome.ok, outcome.message],
+       WHERE id = 1 AND api_key_enc IS NOT DISTINCT FROM $3
+         AND enabled = $4 AND provider = $5 AND base_url = $6 AND model = $7`,
+      [outcome.ok, outcome.message, settings.apiKeyEnc, settings.enabled,
+        settings.provider, settings.baseUrl, settings.model],
     );
+    if (persisted.rowCount !== 1) {
+      outcome = { ok: false, message: "تغيّرت إعدادات المزود أثناء الاختبار؛ أعد الاختبار بالإعدادات الحالية.", latencyMs: outcome.latencyMs };
+    }
   } else if (outcome.ok) {
     outcome.message += " — اختبار مفتاح مؤقت فقط؛ لم يُعتمد المفتاح المحفوظ.";
   }
