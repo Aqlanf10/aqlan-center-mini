@@ -139,11 +139,13 @@ export class OpenAiCompatibleAdapter implements AIProviderAdapter {
       }
 
       const choice = payload?.choices?.[0];
-      // A truncated, filtered or refused completion is not a successful direct probe,
-      // even when its partial text happens to equal READY.
-      if (options.requireResponseModel && (payload?.error != null || choice?.finish_reason !== "stop"
+      // A direct OpenAI clinical chat must satisfy the same completion contract as
+      // the probe. Partial or refused text must not be presented as a successful answer.
+      // Compatible third-party providers may use a different response contract.
+      const requireCompleteResponse = directOpenAi || options.requireResponseModel;
+      if (requireCompleteResponse && (payload?.error != null || choice?.finish_reason !== "stop"
         || choice.message?.refusal != null || typeof choice.message?.content !== "string")) {
-        return { ok: false, content: "", model: config.model, latencyMs: Date.now() - started, error: "لم يكتمل اختبار اتصال OpenAI بنهاية طبيعية أو تضمن رفضًا." };
+        return { ok: false, content: "", model: config.model, latencyMs: Date.now() - started, error: "لم يكتمل رد OpenAI بنهاية طبيعية أو تضمن رفضًا." };
       }
       const content = choice?.message?.content ?? "";
       if (!content.trim()) {
@@ -151,7 +153,7 @@ export class OpenAiCompatibleAdapter implements AIProviderAdapter {
       }
 
       const responseModel = typeof payload?.model === "string" ? payload.model.trim() : "";
-      if (options.requireResponseModel && !responseModel) {
+      if (requireCompleteResponse && !responseModel) {
         return { ok: false, content: "", model: config.model, latencyMs: Date.now() - started, error: "لم يحدد رد OpenAI النموذج الذي نفذ الطلب." };
       }
       return { ok: true, content, model: responseModel || config.model, latencyMs: Date.now() - started };
