@@ -28,7 +28,7 @@ describe("النسخة الاحتياطية", () => {
       { column_name: "day", data_type: "date" },
     ])).toBe('(pg_catalog.to_json("recorded_at") #>> \'{}\') AS "recorded_at", '
       + '(pg_catalog.to_json("local""time") #>> \'{}\') AS "local""time", '
-      + '"id", "depth", "details", "tags", '
+      + '"id", "depth", "details"::text AS "details", "tags", '
       + '(pg_catalog.to_json("day") #>> \'{}\') AS "day"');
   });
 
@@ -53,12 +53,48 @@ describe("النسخة الاحتياطية", () => {
     expect(sqlValueForColumn("infinity", "timestamp without time zone")).toBe("'infinity'");
   });
 
-  it("leaves the existing selection unchanged for tables without scalar dates or timestamps", () => {
+  it("leaves the existing selection unchanged for tables without dates, timestamps or JSON", () => {
     expect(backupSelectColumns([
       { column_name: "id", data_type: "integer" },
-      { column_name: "details", data_type: "jsonb" },
       { column_name: "tags", data_type: "ARRAY" },
     ])).toBe("*");
+  });
+
+  it("round-trips JSON scalar strings, JSON null, SQL NULL and exact large numbers", async () => {
+    const db = new PGlite();
+    try {
+      await db.exec("CREATE TABLE synthetic_json_source (id integer, data json, details jsonb); CREATE TABLE synthetic_json_target (LIKE synthetic_json_source)");
+      const values = [
+        null,
+        "null",
+        JSON.stringify("نص تجريبي O'Brien"),
+        JSON.stringify("null"),
+        '{"number":9007199254740993,"text":"synthetic"}',
+        '[true,9007199254740993,null]',
+      ];
+      for (const [index, value] of values.entries()) {
+        await db.query("INSERT INTO synthetic_json_source VALUES ($1, $2::json, $3::jsonb)", [index + 1, value, value]);
+      }
+      const columns = [
+        { column_name: "id", data_type: "integer" },
+        { column_name: "data", data_type: "json" },
+        { column_name: "details", data_type: "jsonb" },
+      ];
+      const projection = backupSelectColumns(columns);
+      expect(projection).toBe('"id", "data"::text AS "data", "details"::text AS "details"');
+      const { rows } = await db.query<Record<string, unknown>>(`SELECT ${projection} FROM synthetic_json_source ORDER BY id`);
+      const columnTypes = new Map(columns.map(c => [c.column_name, c.data_type]));
+      for (const row of rows) {
+        await db.exec(insertStatement("synthetic_json_target", columns.map(c => c.column_name), row, columnTypes));
+      }
+      const restored = await db.query(`SELECT ${projection} FROM synthetic_json_target ORDER BY id`);
+      expect(restored.rows).toEqual(rows);
+      expect(rows[0]).toMatchObject({ data: null, details: null });
+      expect(rows[1]).toMatchObject({ data: "null", details: "null" });
+      expect(rows[4].data).toContain("9007199254740993");
+    } finally {
+      await db.close();
+    }
   });
 
   it("يرتّب الجداول: المرجوع إليه قبل من يشير إليه", () => {
