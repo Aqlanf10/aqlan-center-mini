@@ -16,6 +16,17 @@ function joinUrl(baseUrl: string, path: string): string {
   return `${baseUrl.replace(/\/+$/, "")}${path.startsWith("/") ? path : `/${path}`}`;
 }
 
+// One classification for the probe and the actual request. An official host
+// with a wrong path, query, fragment, scheme or port is a configuration error,
+// not a third-party compatible provider eligible for a weaker probe.
+function classifyOpenAiEndpoint(targetUrl: string, path: string): "direct" | "compatible" | "invalid" {
+  const url = new URL(targetUrl);
+  if (url.hostname !== "api.openai.com") return "compatible";
+  return url.href === `https://api.openai.com${path}` ? "direct" : "invalid";
+}
+
+const INVALID_OPENAI_ENDPOINT = "عنوان OpenAI الرسمي لا يطابق مسار البروتوكول المحدد.";
+
 /**
  * (P2/S7) بوابة SSRF الموحدة قبل كل نداء صادر: البنية + السياسة + DNS،
  * وترويسات المزود المخصصة معقّمة. لا محول ينسج fetch خارجها.
@@ -104,9 +115,11 @@ export class OpenAiCompatibleAdapter implements AIProviderAdapter {
     try {
       // Match the official endpoint, not the provider label or a lookalike host.
       // Third-party compatible APIs need not implement the store parameter.
-      const url = new URL(targetUrl);
-      const directOpenAi = url.origin === "https://api.openai.com"
-        && url.pathname === "/v1/chat/completions";
+      const endpointKind = classifyOpenAiEndpoint(targetUrl, "/v1/chat/completions");
+      if (endpointKind === "invalid") {
+        return { ok: false, content: "", model: config.model, latencyMs: Date.now() - started, error: INVALID_OPENAI_ENDPOINT };
+      }
+      const directOpenAi = endpointKind === "direct";
       const response = await doFetch(targetUrl, {
         method: "POST",
         headers,
@@ -170,9 +183,9 @@ export class OpenAiCompatibleAdapter implements AIProviderAdapter {
   async testConnection(config: AiProviderConfig, fetchImpl?: typeof fetch): Promise<AiTestOutcome> {
     let directOpenAi = false;
     try {
-      const endpoint = new URL(joinUrl(config.baseUrl, config.apiEndpoint || "/chat/completions"));
-      directOpenAi = endpoint.origin === "https://api.openai.com"
-        && endpoint.pathname === "/v1/chat/completions" && !endpoint.search && !endpoint.hash;
+      const endpointKind = classifyOpenAiEndpoint(joinUrl(config.baseUrl, config.apiEndpoint || "/chat/completions"), "/v1/chat/completions");
+      if (endpointKind === "invalid") return { ok: false, message: INVALID_OPENAI_ENDPOINT, latencyMs: 0 };
+      directOpenAi = endpointKind === "direct";
     } catch {
       return { ok: false, message: "عنوان المزود غير صالح.", latencyMs: 0 };
     }
@@ -470,6 +483,11 @@ export class OpenAiResponsesAdapter implements AIProviderAdapter {
       return fail("تعذر فك تشفير المفتاح.");
     }
     const targetUrl = joinUrl(config.baseUrl, config.apiEndpoint || "/responses");
+    try {
+      if (classifyOpenAiEndpoint(targetUrl, "/v1/responses") === "invalid") return fail(INVALID_OPENAI_ENDPOINT);
+    } catch {
+      return fail("عنوان المزود غير صالح.");
+    }
     const guard = await guardOutbound(targetUrl, config, options);
     if ("error" in guard) return fail(guard.error);
     const input = options.messages.map((m) => ({
@@ -538,9 +556,7 @@ export class OpenAiResponsesAdapter implements AIProviderAdapter {
       };
     }
     // The wire protocol alone is not proof of a direct OpenAI connection.
-    const endpoint = new URL(joinUrl(config.baseUrl, config.apiEndpoint || "/responses"));
-    const directOpenAi = endpoint.origin === "https://api.openai.com"
-      && endpoint.pathname === "/v1/responses" && !endpoint.search;
+    const directOpenAi = classifyOpenAiEndpoint(joinUrl(config.baseUrl, config.apiEndpoint || "/responses"), "/v1/responses") === "direct";
     return {
       ok: true,
       message: directOpenAi
