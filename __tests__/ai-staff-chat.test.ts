@@ -442,6 +442,32 @@ describe("مسار استدعاء المساعد الذكي (POST /api/ai/chat)"
     expect(sent[1].content).toBe(names.map(() => "[اسم مريض محمي]").join("\n") + "\n" + measurement);
   });
 
+  it("redacts quoted patient-name JSON values while keeping adjacent clinical fields", async () => {
+    const notes = [
+      { patientName: "Synthetic Example", fdi: 42 },
+      { patientFullName: 'Synthetic "Alias"', dose: "25 mg" },
+      { "اسم المريضة": "اسم افتراضي", measurement: "12 mm" },
+      { patient_full_name: "Synthetic Test", measurement: "12 mm" },
+    ];
+    const res = await chatRoute(new Request("http://localhost/api/ai/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ messages: [
+        { role: "user", content: JSON.stringify(notes) },
+        { role: "user", content: "ما بروتوكول علاج العصب؟" },
+      ] }),
+    }));
+    expect(res.status).toBe(200);
+    expect(mocks.aiChat).toHaveBeenCalledTimes(1);
+    const sent = mocks.aiChat.mock.calls[0][0].messages;
+    expect(JSON.parse(sent[1].content)).toEqual([
+      { patientName: "[اسم مريض محمي]", fdi: 42 },
+      { patientFullName: "[اسم مريض محمي]", dose: "25 mg" },
+      { "اسم المريضة": "[اسم مريض محمي]", measurement: "12 mm" },
+      { patient_full_name: "[اسم مريض محمي]", measurement: "12 mm" },
+    ]);
+  });
+
   it("keeps clinical chat local if registered-name lookup fails", async () => {
     mocks.personNameTokens.mockRejectedValueOnce(new Error("synthetic lookup failure"));
     const res = await chatRoute(new Request("http://localhost/api/ai/chat", {
