@@ -218,3 +218,30 @@ describe("الاستدعاء — يقترح ولا يعتمد", () => {
     expect(result.error).toContain("فارغ");
   });
 });
+
+
+describe("Provider-boundary invisible identity separators (synthetic fixtures only)", () => {
+  it.each([
+    ["FDI 42; archive 1234\u200B5678", "FDI 42; archive •••"],
+    ["FDI 14; email synthetic\u200F@example.invalid", "FDI 14; email •••"],
+    ["Wire 0.016 × 0.022; dose 25 mg", "Wire 0.016 × 0.022; dose 25 mg"],
+  ])("normalizes formatting controls before legacy redaction (%j)", (input, expected) => {
+    expect(sanitizeForPrivacy(input)).toBe(expected);
+  });
+
+  it("redacts a JSON identity key with a raw invisible separator", () => {
+    const input = JSON.stringify({ "patient\u200BName": "Synthetic Alias", fdi: 42 });
+    expect(JSON.parse(sanitizeForPrivacy(input))).toEqual({
+      patientName: "[اسم مريض محمي]",
+      fdi: 42,
+    });
+  });
+
+  it("redacts an escaped invisible separator in a decoded JSON identity key", () => {
+    const input = '{"patient\\u200BName":"Synthetic Alias","fdi":42}';
+    expect(JSON.parse(sanitizeForPrivacy(input))).toEqual({
+      "patient\u200BName": "[اسم مريض محمي]",
+      fdi: 42,
+    });
+  });
+});

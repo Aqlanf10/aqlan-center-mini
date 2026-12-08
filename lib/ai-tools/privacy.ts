@@ -6,6 +6,11 @@
  * العنوان، البريد، الهوية) إلى أي مزوّد خارجي إطلاقاً.
  */
 
+// Match the chat route's normalization at the common outbound boundary.
+export function stripPrivacyFormattingControls(text: string): string {
+  return text.replace(/[\u00AD\u061C\u200B-\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]/g, "");
+}
+
 // Redact scalar and compound identity values in complete JSON documents without reserializing
 // adjacent clinical data. Token boundaries, not regex nesting guesses, determine
 // the end of each sensitive object/array (including escaped strings and nested arrays).
@@ -14,7 +19,7 @@ export function maskStructuredIdentityValues(text: string): string {
   try { JSON.parse(text); } catch { return text; }
 
   const markerForKey = (key: string): string | undefined => {
-    const normalized = key.replace(/[ \t_-]+/g, "").toLowerCase();
+    const normalized = stripPrivacyFormattingControls(key).replace(/[ \t_-]+/g, "").toLowerCase();
     if (/^(?:patient(?:id|number|fileid|filenumber)|medicalrecord(?:id|number)|(?:file|record)(?:id|number)|mrn|رقمالملف(?:الطبي)?|معر[ّ]?فالمريض(?:ة)?|رقمالمريض(?:ة)?)$/u.test(normalized)) return "[معرف مريض محمي]";
     if (/^(?:national(?:id|identity)(?:number)?|passport(?:id|number)?|رقم(?:الهوية(?:الوطنية)?|البطاقة(?:الشخصية)?|جوازالسفر))$/u.test(normalized)) return "[وثيقة هوية محمية]";
     if (/^(?:dateofbirth|birthdate|dob|تاريخ(?:الميلاد|الولادة))$/u.test(normalized)) return "[تاريخ ميلاد محمي]";
