@@ -103,3 +103,30 @@ describe("Delimited inline archive identifiers (synthetic fixtures only)", () =>
     expect(deIdentifyClinicalContext(input)).toBe(expected);
   });
 });
+
+describe("Inline short contact numbers (synthetic fixtures only)", () => {
+  it.each([
+  [
+    "FDI: 42; Phone: 1234",
+    "FDI: 42; [بيانات اتصال محمية]"
+  ],
+  [
+    "Dose: 25 mg, patient mobile: ٠١٢٣; FDI: 14",
+    "Dose: 25 mg, [بيانات اتصال محمية]; FDI: 14"
+  ],
+  [
+    "FDI: 14، رقم الهاتف: ۱۲۳۴؛ Dose: 25 mg",
+    "FDI: 14، [بيانات اتصال محمية]؛ Dose: 25 mg"
+  ],
+  [
+    "{\"note\":\"FDI: 42; Phone: 1234\",\"dose\":\"25 mg\"}",
+    "{\"note\":\"FDI: 42; [بيانات اتصال محمية]\",\"dose\":\"25 mg\"}"
+  ],
+  [
+    "FDI: 42; Measurement: 12 mm",
+    "FDI: 42; Measurement: 12 mm"
+  ]
+])("masks short inline phone labels and preserves clinical fields (%j)", (input, expected) => {
+    expect(deIdentifyClinicalContext(input)).toBe(expected);
+  });
+});
