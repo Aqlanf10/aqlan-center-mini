@@ -96,7 +96,8 @@ export interface OutboundPolicy {
 
 /** هل هذا المضيف اسم نطاق محجوب بالاسم أو باللاحقة؟ */
 function isBlockedHostname(hostname: string): boolean {
-  const host = hostname.toLowerCase();
+  // A DNS root dot does not change the identity of a blocked hostname.
+  const host = hostname.toLowerCase().replace(/\.$/, "");
   if (BLOCKED_HOSTNAMES.has(host)) return true;
   return BLOCKED_HOSTNAME_SUFFIXES.some((suffix) => host.endsWith(suffix));
 }
@@ -107,7 +108,16 @@ function isBlockedHostname(hostname: string): boolean {
  * بطاقات IPv4 داخل IPv6 (::ffff:10.0.0.1)، ULA (fc00::/7)، وIPv6 loopback.
  */
 export function isPrivateOrSpecialIp(address: string): boolean {
-  const plain = address.trim().toLowerCase().replace(/^\[|\]$/g, "");
+  let plain = address.trim().toLowerCase().replace(/^\[|\]$/g, "");
+  // DNS results can use expanded or compressed IPv6 spellings. Canonicalize
+  // before testing mapped IPv4 and loopback; scoped addresses fail closed.
+  if (isIP(plain) === 6) {
+    try {
+      plain = new URL(`http://[${plain}]/`).hostname.replace(/^\[|\]$/g, "");
+    } catch {
+      return true;
+    }
+  }
   // IPv4-mapped IPv6 بنسختيه: ::ffff:10.0.0.1 (عشرية منقوطة) و::ffff:a00:1
   // (سداسية عشرية — شكل new URL بعد التطبيع). كلاهما يُفك إلى v4 ويُحكم عليه.
   const dottedMapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(plain);
@@ -142,7 +152,7 @@ export function isPrivateOrSpecialIp(address: string): boolean {
     const normalized = candidate.toLowerCase().replace(/^\[|\]$/g, "");
     if (
       normalized === "::" || normalized === "::1" ||      // unspecified + loopback
-      normalized.startsWith("fe80") ||                    // link-local
+      /^fe[89a-f]/.test(normalized) ||                    // link-local fe80::/10 and deprecated site-local fec0::/10
       normalized.startsWith("fc") || normalized.startsWith("fd") || // ULA fc00::/7
       normalized.startsWith("ff")                         // multicast
     ) {
@@ -183,13 +193,26 @@ export const FORBIDDEN_CUSTOM_HEADERS: ReadonlySet<string> = new Set([
 export function sanitizeCustomHeaders(
   headers: Record<string, string> | null | undefined,
 ): { ok: boolean; reason?: string; headers: Record<string, string> } {
-  if (!headers) return { ok: true, headers: {} };
+  if (headers == null) return { ok: true, headers: {} };
+  if (typeof headers !== "object" || Array.isArray(headers)) {
+    return { ok: false, reason: "ترويسات المزود المخصصة يجب أن تكون كائنًا.", headers: {} };
+  }
   const clean: Record<string, string> = {};
+  const seen = new Set<string>();
   for (const [rawName, rawValue] of Object.entries(headers)) {
-    const name = rawName.trim().toLowerCase();
-    if (!name || name.includes(":") || /[\r\n]/.test(rawName) || /[\r\n]/.test(String(rawValue))) {
+    const name = rawName.toLowerCase();
+    // HTTP field names are tokens, not free text. Reject ambiguity before
+    // persisting settings, including case-insensitive duplicate names.
+    // Fetch requires string field values representable as bytes; reject control
+    // characters (except horizontal tab) and non-byte Unicode at save time.
+    if (!rawName || /[^!#$%&'*+.^_`|~0-9A-Za-z-]/.test(rawName)
+      || typeof rawValue !== "string" || /[^\x09\x20-\x7e\x80-\xff]/.test(rawValue)) {
       return { ok: false, reason: "ترويسة مخصصة غير صالحة.", headers: {} };
     }
+    if (seen.has(name)) {
+      return { ok: false, reason: "ترويسات المزود المخصصة تحتوي أسماء مكررة.", headers: {} };
+    }
+    seen.add(name);
     if (FORBIDDEN_CUSTOM_HEADERS.has(name)) {
       return {
         ok: false,
@@ -199,7 +222,7 @@ export function sanitizeCustomHeaders(
     }
     // الاسم الأصلي كما كتبه المدير (HTTP غير حساس لحالة الأحرف أصلًا) —
     // الفحص يجري على الصغيرة، والتمرير على الشكل الأصلي.
-    clean[rawName] = String(rawValue);
+    Object.defineProperty(clean, rawName, { value: rawValue, enumerable: true, writable: true, configurable: true });
   }
   return { ok: true, headers: clean };
 }
@@ -233,7 +256,8 @@ export function validateOutboundUrl(
   }
   if (parsed.search) {
     // مسموح: مفاتيح API على مسار gemini. لكن نرفض أي query يبدو ترويسة نقل.
-    const suspicious = /[?&](redirect|redirect_uri|callback|next|url)=/i.test(parsed.search);
+    const blockedQueryNames = new Set(["redirect", "redirect_uri", "callback", "next", "url"]);
+    const suspicious = Array.from(parsed.searchParams.keys()).some((name) => blockedQueryNames.has(name.toLowerCase()));
     if (suspicious) {
       return { ok: false, reason: "سلسلة الاستعلام تحتوي تحويلًا غير مسموح." };
     }
@@ -311,6 +335,11 @@ export async function assertResolvablePublicHost(
     return { ok: false, reason: `لا يوجد عنوان لهذا المضيف.` };
   }
   for (const address of addresses) {
+    // A resolver result must be a literal IP address, not an unclassified
+    // hostname or malformed record. Never treat an unknown family as public.
+    if (typeof address !== "string" || isIP(address) === 0) {
+      return { ok: false, reason: "تعذّر التحقق من عنوان المضيف." };
+    }
     if (isPrivateOrSpecialIp(address)) {
       return { ok: false, reason: "اسم المضيف يحلّ إلى عنوان داخلي/خاص — محجوب." };
     }

@@ -275,10 +275,15 @@ describe("AI Provider Adapters (هندسة المحولات)", () => {
       const { impl } = mockFetch({ error: { message: "Quota exceeded" } }, 429);
       const res = await adapter.chat(
         { messages: [{ role: "user", content: "مرحبا" }], fetchImpl: impl },
-        config,
+        { ...config, customHeaders: undefined },
       );
       expect(res.ok).toBe(false);
       expect(res.error).toContain("Quota exceeded");
+      const fromCustom = await adapter.chat(
+        { messages: [{ role: "user", content: "مرحبا" }], fetchImpl: impl }, config,
+      );
+      expect(fromCustom.ok).toBe(false);
+      expect(fromCustom.error).not.toContain("Quota exceeded");
     });
   });
 
