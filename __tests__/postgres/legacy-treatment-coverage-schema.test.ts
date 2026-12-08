@@ -165,6 +165,40 @@ describe("additive immutable coverage on an owned PostgreSQL18 fixture", () => {
     expect(coverageSection).toContain("recorded_at");
     expect(coverageSection).not.toMatch(/setval\(/);
   });
+  it("replays actual PostgreSQL archive INSERTs with float specials, exact numeric, JSON null and native arrays", async () => {
+    // Only the fresh UUID-owned CI fixture is used. The source relation is
+    // transaction-local and the replay target is temporary; neither survives.
+    const client = await pool().connect();
+    try {
+      await client.query("BEGIN");
+      await client.query(`CREATE TABLE public.synthetic_archive_value_witness (
+        id integer PRIMARY KEY, r real, d double precision, amount numeric, payload jsonb, tags text[]
+      )`);
+      await client.query(`INSERT INTO public.synthetic_archive_value_witness VALUES
+        (1, 'NaN', 'Infinity', 9007199254740993.123456789, 'null', '[0:1]={NULL,"NULL"}'),
+        (2, '-Infinity', '-0', -0.000000000123456789, '{"n":9007199254740993}', ARRAY['O''Brien','a,b']),
+        (3, NULL, NULL, NULL, NULL, NULL),
+        (4, '1.234567', '1.2345678901234567', 0, '"text"', '{}'::text[])`);
+      const sql: string[] = [];
+      for await (const line of fixture!.db.backupSnapshotSqlLines(client)) {
+        if (line.startsWith("INSERT INTO synthetic_archive_value_witness ")) sql.push(line);
+      }
+      expect(sql).toHaveLength(4);
+      await client.query("CREATE TEMP TABLE synthetic_archive_replay (LIKE public.synthetic_archive_value_witness INCLUDING ALL)");
+      for (const line of sql) {
+        await client.query(line.replace("INSERT INTO synthetic_archive_value_witness ", "INSERT INTO synthetic_archive_replay "));
+      }
+      const projection = "id, r::text AS r, d::text AS d, amount::text AS amount, payload::text AS payload, tags::text AS tags";
+      const original = (await client.query(`SELECT ${projection} FROM public.synthetic_archive_value_witness ORDER BY id`)).rows;
+      const restored = (await client.query(`SELECT ${projection} FROM synthetic_archive_replay ORDER BY id`)).rows;
+      expect(restored).toEqual(original);
+      expect(restored[0]).toMatchObject({ r: "NaN", d: "Infinity", amount: "9007199254740993.123456789", payload: "null" });
+      expect(restored[1]).toMatchObject({ r: "-Infinity", d: "-0" });
+      expect(restored[2]).toMatchObject({ r: null, d: null, amount: null, payload: null, tags: null });
+    } finally {
+      try { await client.query("ROLLBACK"); } finally { client.release(); }
+    }
+  });
   it("keeps the declared patient-owned cascade, refuses standalone coverage deletion, and the plan's RESTRICT key keeps history while it exists", async () => {
     const agreement = await seedAgreement(pool());
     await insertSnapshot(pool(), agreement);
