@@ -16,6 +16,14 @@ import { consumeSecurityLimit } from "@/lib/security-rate-limit";
 
 export const dynamic = "force-dynamic";
 
+// Authenticated chat replies may contain clinical or financial information.
+// Prevent persistence by browser caches and intermediaries, including errors.
+function privateChatJson(body: unknown, init?: ResponseInit) {
+  const headers = new Headers(init?.headers);
+  headers.set("Cache-Control", "private, no-store");
+  return NextResponse.json(body, { ...init, headers });
+}
+
 /**
  * النظام التوجيهي للمساعد السريري والإداري والتنفيذي لمركز د. عقلان لطب وتقويم الأسنان.
  * يحقق المادة 214 دستوريًا: الذكاء الاصطناعي يقترح ولا يعتمد.
@@ -56,17 +64,17 @@ function isDatabaseOnline(): boolean {
 export async function POST(request: Request) {
   const session = await requireSession();
   if (!session) {
-    return NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
+    return privateChatJson({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
   }
 
   const user = await findUserByUsername(session.username);
   if (!user || !user.isActive) {
-    return NextResponse.json({ message: "حساب المستخدم غير نشط أو غير موجود." }, { status: 403 });
+    return privateChatJson({ message: "حساب المستخدم غير نشط أو غير موجود." }, { status: 403 });
   }
 
   const hasPermission = canUseAiChat(session.role, user.permissions);
   if (!hasPermission) {
-    return NextResponse.json(
+    return privateChatJson(
       { message: "ليس لديك صلاحية استخدام المساعد الذكي. تواصل مع إدارة المركز لمنحك الصلاحية." },
       { status: 403 },
     );
@@ -74,15 +82,25 @@ export async function POST(request: Request) {
 
   /* (P2/S10) حدّ معدل موزّع لكل مستخدم — نداء AI مكلف ماليًا وتشغيلياً:
      بصمة HMAC للمستخدم على قاعدة البيانات (بين النسخ ومع إعادة التشغيل). */
-  const limit = await consumeSecurityLimit({
-    scope: "ai-chat",
-    identifier: String(user.id),
-    maximum: AI_CHAT_RATE_LIMIT.maximum,
-    windowMinutes: AI_CHAT_RATE_LIMIT.windowMinutes,
-    headers: request.headers,
-  });
+  let limit: Awaited<ReturnType<typeof consumeSecurityLimit>>;
+  try {
+    limit = await consumeSecurityLimit({
+      scope: "ai-chat",
+      identifier: String(user.id),
+      maximum: AI_CHAT_RATE_LIMIT.maximum,
+      windowMinutes: AI_CHAT_RATE_LIMIT.windowMinutes,
+      headers: request.headers,
+      failClosed: true,
+    });
+  } catch {
+    // Never bypass the distributed quota when storage or HMAC configuration fails.
+    return privateChatJson(
+      { message: "المساعد الذكي غير متاح مؤقتًا. أعد المحاولة لاحقًا." },
+      { status: 503 },
+    );
+  }
   if (!limit.allowed) {
-    return NextResponse.json(
+    return privateChatJson(
       { message: "طلبات كثيرة على المساعد الذكي. أعد المحاولة بعد قليل." },
       { status: 429, headers: { "Retry-After": String(Math.max(1, limit.retryAfterSeconds)) } },
     );
@@ -95,8 +113,11 @@ export async function POST(request: Request) {
     body = await readJsonBody(request, AI_CHAT_BODY_LIMIT_BYTES);
   } catch (error) {
     const bounded = bodyErrorResponse(error);
-    if (bounded) return bounded;
-    return NextResponse.json({ message: "طلب غير صالح." }, { status: 400 });
+    if (bounded) {
+      bounded.headers.set("Cache-Control", "private, no-store");
+      return bounded;
+    }
+    return privateChatJson({ message: "طلب غير صالح." }, { status: 400 });
   }
 
   const source = (body ?? {}) as Record<string, unknown>;
@@ -126,13 +147,13 @@ export async function POST(request: Request) {
   }
 
   if (incomingMessages.length === 0) {
-    return NextResponse.json({ message: "اكتب رسالتك أو استفسارك أولاً." }, { status: 400 });
+    return privateChatJson({ message: "اكتب رسالتك أو استفسارك أولاً." }, { status: 400 });
   }
 
   // التحقق من تفعيل خدمة الذكاء الاصطناعي
   const settings = await getAiSettings();
   if (!settings.enabled) {
-    return NextResponse.json(
+    return privateChatJson(
       {
         message: "خدمة الذكاء الاصطناعي غير مفعّلة في المركز حالياً. يمكن للمدير تفعيلها من شاشة الإعدادات > الذكاء الاصطناعي.",
       },
@@ -144,7 +165,7 @@ export async function POST(request: Request) {
   // رسالة قديمة ملوثة قد تُحرّك النموذج الخارجي أو المحرك نحو إجراء غير مقصود.
   for (const m of incomingMessages) {
     if (detectPromptInjection(m.content)) {
-      return NextResponse.json(
+      return privateChatJson(
         {
           ok: false,
           message:
@@ -211,6 +232,9 @@ export async function POST(request: Request) {
     };
   }
 
+  // Only a successful external response may attest to the actual serving provider.
+  let externalProviderId: string | undefined;
+
   /* (P2-11 — قرار المالك) المزوّد الخارجي: Claude للمهام الإدارية فقط.
      القرار كله في externalConsultPlan (lib/ai-scope):
      - إداري (تشغيل العيادة): رسالة المستخدم الأخيرة وحدها بعد إزالة الهوية — لا سجلّ قد
@@ -245,16 +269,26 @@ export async function POST(request: Request) {
     };
   } else if (plan.kind === "clinical" || plan.kind === "administrative") {
     try {
+      // Both external paths require the registered-name dictionary. On lookup failure,
+      // the outer catch preserves the local response and sends nothing externally.
+      const names = await personNameTokens();
+      // Invisible formatting controls can split an identifier into apparently safe tokens.
+      // Strip them before both name matching and structured-identifier redaction.
+      const sanitize = (content: string) => deIdentifyClinicalContext(
+        redactPersonNames(content.replace(/[\u00AD\u061C\u200B-\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]/g, ""), names),
+      );
       const outboundMessages: AiChatMessage[] = plan.kind === "clinical"
         ? [
           { role: "system", content: DENTAL_ASSISTANT_SYSTEM_PROMPT },
           // تعقيم كامل سجل المحادثة قبل إرساله — ورسائل system من العميل أُسقطت أصلًا (P0.5).
-          ...incomingMessages.map((m) => ({ role: m.role, content: deIdentifyClinicalContext(m.content) })),
+          ...incomingMessages.map((m) => ({ role: m.role, content: sanitize(m.content) })),
         ]
         : [
           { role: "system", content: ADMIN_ASSISTANT_SYSTEM_PROMPT },
           // أسماء المسجّلين في المركز تُقنَّع أولًا، ثم الهواتف والأرقام والبريد.
-          { role: "user", content: deIdentifyClinicalContext(redactPersonNames(latestUserMsg, await personNameTokens().catch(() => new Set<string>()))) },
+          // Fail closed: an unavailable name dictionary must never be treated as empty.
+          // The outer catch retains the local response without calling the external provider.
+          { role: "user", content: sanitize(latestUserMsg) },
         ];
 
       const cloudResult = await aiChat({
@@ -264,6 +298,11 @@ export async function POST(request: Request) {
       });
 
       if (cloudResult.ok && cloudResult.content.trim()) {
+        // aiChat delegates to the registry here; do not infer provider from model or settings.
+        if ("providerId" in cloudResult && typeof cloudResult.providerId === "string"
+          && /^[a-z0-9_-]{2,50}$/i.test(cloudResult.providerId) && cloudResult.providerId !== "none") {
+          externalProviderId = cloudResult.providerId;
+        }
         response = {
           ...response,
           answer: cloudResult.content.trim(),
@@ -290,6 +329,7 @@ export async function POST(request: Request) {
         toolsUsed: response.toolsUsed,
         sourceType: response.sourceType,
         model: response.model,
+        ...(externalProviderId ? { providerId: externalProviderId } : {}),
         latencyMs: Date.now() - started,
       },
       actor: session.username,
@@ -299,10 +339,11 @@ export async function POST(request: Request) {
     // فشل التدقيق لا يعطل خدمة المساعد
   }
 
-  return NextResponse.json({
+  return privateChatJson({
     ok: true,
     reply: response.answer, // للحفاظ على التوافق الرجعي
     ...response,
+    ...(externalProviderId ? { providerId: externalProviderId } : {}),
     latencyMs: Date.now() - started,
   });
 }

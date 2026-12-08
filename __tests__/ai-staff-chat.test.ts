@@ -8,6 +8,7 @@ import {
 } from "../lib/doctor-permissions";
 
 const mocks = vi.hoisted(() => ({
+  consumeSecurityLimit: vi.fn(),
   requireSession: vi.fn(),
   findUserByUsername: vi.fn(),
   recordAudit: vi.fn(),
@@ -18,6 +19,9 @@ const mocks = vi.hoisted(() => ({
   getAiSettings: vi.fn(),
   aiChat: vi.fn(),
 }));
+
+// These isolated chat contract tests assume a healthy quota; storage failure has dedicated tests.
+vi.mock("@/lib/security-rate-limit", () => ({ consumeSecurityLimit: mocks.consumeSecurityLimit }));
 
 vi.mock("@/lib/session", () => ({
   requireSession: mocks.requireSession,
@@ -102,7 +106,9 @@ describe("تحليل الصلاحيات وقيمها الافتراضية (parse
 describe("مسار استدعاء المساعد الذكي (POST /api/ai/chat)", () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    mocks.consumeSecurityLimit.mockResolvedValue({ allowed: true, retryAfterSeconds: 0 });
     mocks.getSettingsSafe.mockResolvedValue({ "ai.clinical_external": "true" });
+    mocks.personNameTokens.mockResolvedValue(new Set(["احمد", "علي"]));
     mocks.requireSession.mockResolvedValue({
       userId: 1,
       username: "dr.ahmed",
@@ -242,6 +248,301 @@ describe("مسار استدعاء المساعد الذكي (POST /api/ai/chat)"
     );
   });
 
+  it("redacts registered names from every outbound clinical history message", async () => {
+    mocks.personNameTokens.mockResolvedValue(new Set(["زهران", "تجريبي"]));
+    const res = await chatRoute(new Request("http://localhost/api/ai/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ messages: [
+        { role: "user", content: "المريض زهران يعاني من ألم" },
+        { role: "assistant", content: "تاريخ الحالة: تجريبي" },
+        { role: "user", content: "ما بروتوكول علاج العصب؟" },
+      ] }),
+    }));
+    expect(res.status).toBe(200);
+    expect(mocks.personNameTokens).toHaveBeenCalledTimes(1);
+    expect(mocks.aiChat).toHaveBeenCalledTimes(1);
+    const sent = mocks.aiChat.mock.calls[0][0].messages;
+    expect(sent).toHaveLength(4);
+    expect(JSON.stringify(sent)).not.toContain("زهران");
+    expect(JSON.stringify(sent)).not.toContain("تجريبي");
+    expect(sent[3].content).toContain("علاج العصب");
+    expect((await res.json()).sourceType).toBe("external_ai");
+  });
+
+  it("redacts localized file numbers from outbound clinical history without masking ordinary measurements", async () => {
+    const identifiers = ["P-07000", "P-٠٧٠٠١", "P-۰۷۰۰۲", "P– ٠7۰۰3", "م-٠٧٠٠٤"];
+    const res = await chatRoute(new Request("http://localhost/api/ai/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ messages: [
+        { role: "user", content: identifiers.join("، ") },
+        { role: "assistant", content: "القياس 12 mm" },
+        { role: "user", content: "ما بروتوكول علاج العصب؟" },
+      ] }),
+    }));
+    expect(res.status).toBe(200);
+    expect(mocks.aiChat).toHaveBeenCalledTimes(1);
+    const sent = mocks.aiChat.mock.calls[0][0].messages;
+    expect(sent[1].content).toBe(identifiers.map(() => "[ملف محمي]").join("، "));
+    expect(sent[2].content).toContain("12 mm");
+    expect(sent[3].content).toContain("علاج العصب");
+  });
+
+  it("redacts long numeric identifiers across mixed digit scripts in outbound clinical history", async () => {
+    const identifiers = ["۷۱۲۳۴۵۶۷۸", "٧1۲3٤5۶7٨", "٠۱۲٣٤٥٦٧٨٩0123456"];
+    const measurement = "القياس 12 mm و ١٢ mm و ۱۲ mm";
+    const res = await chatRoute(new Request("http://localhost/api/ai/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ messages: [
+        { role: "user", content: identifiers.join("، ") },
+        { role: "assistant", content: measurement },
+        { role: "user", content: "ما بروتوكول علاج العصب؟" },
+      ] }),
+    }));
+    expect(res.status).toBe(200);
+    expect(mocks.aiChat).toHaveBeenCalledTimes(1);
+    const sent = mocks.aiChat.mock.calls[0][0].messages;
+    expect(sent[1].content).toBe(identifiers.map(() => "[رقم محمي] •••").join("، "));
+    expect(sent[2].content).toContain(measurement);
+  });
+
+  it("redacts grouped Yemen mobile numbers before external clinical chat", async () => {
+    const numbers = ["771 234 567", "٧٧١-٢٣٤-٥٦٧", "۷۷۱\u202f۲۳۴\u202f۵۶۷", "+٩٦٧ ٧7۱–٢3۴–٥6۷", "+٩٦٧٧٧١٢٣٤٥٦٧", "٠٠٩٦٧ ٧٧١-٢٣٤-٥٦٧", "+967771234567", "00967771234567", "۰۰۹۶۷۷۷۱۲۳۴۵۶۷", "+967 771234 567"];
+    const measurement = "القياس 12 mm و ١٢ mm و ۱۲ mm";
+    const res = await chatRoute(new Request("http://localhost/api/ai/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ messages: [
+        { role: "user", content: numbers.join("، ") },
+        { role: "assistant", content: measurement },
+        { role: "user", content: "ما بروتوكول علاج العصب؟" },
+      ] }),
+    }));
+    expect(res.status).toBe(200);
+    expect(mocks.aiChat).toHaveBeenCalledTimes(1);
+    const sent = mocks.aiChat.mock.calls[0][0].messages;
+    expect(sent[1].content).toBe(numbers.map(() => "[هاتف محمي] •••").join("، "));
+    expect(sent[2].content).toContain(measurement);
+  });
+
+  it("redacts Unicode email addresses before external clinical chat", async () => {
+    const addresses = ["اختبار@example.test", "test+tag@example.test", "تجريبي.abc@مثال.test", "te%st@example.test", "اختبار@مثال.اختبار"];
+    const measurement = "القياس 12 mm و ١٢ mm";
+    const res = await chatRoute(new Request("http://localhost/api/ai/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ messages: [
+        { role: "user", content: addresses.join("، ") },
+        { role: "assistant", content: measurement },
+        { role: "user", content: "ما بروتوكول علاج العصب؟" },
+      ] }),
+    }));
+    expect(res.status).toBe(200);
+    expect(mocks.aiChat).toHaveBeenCalledTimes(1);
+    const sent = mocks.aiChat.mock.calls[0][0].messages;
+    expect(sent[1].content).toBe(addresses.map(() => "[بريد محمي]").join("، "));
+    expect(sent[2].content).toContain(measurement);
+  });
+
+  it("redacts identifiers split by invisible formatting controls before external clinical chat", async () => {
+    mocks.personNameTokens.mockResolvedValue(new Set(["زهران"]));
+    const measurement = "القياس 12 mm و ١٢ mm";
+    const res = await chatRoute(new Request("http://localhost/api/ai/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ messages: [
+        { role: "user", content: "زهر\u200bان، P-\u200f07000، 771\u2060234567، test\u00ad@example.test" },
+        { role: "assistant", content: measurement },
+        { role: "user", content: "ما بروتوكول علاج العصب؟" },
+      ] }),
+    }));
+    expect(res.status).toBe(200);
+    expect(mocks.aiChat).toHaveBeenCalledTimes(1);
+    const sent = mocks.aiChat.mock.calls[0][0].messages;
+    expect(sent[1].content).toBe("[اسم]، [ملف محمي]، [هاتف محمي] •••، [بريد محمي]");
+    expect(sent[2].content).toBe(measurement);
+    expect(sent[3].content).toContain("علاج العصب");
+  });
+
+  it("redacts canonical UUIDs before external clinical chat without altering measurements", async () => {
+    const identifiers = ["patientId: 12345678-1234-4abc-8def-123456789abc", "ABCDEFAB-1234-4ABC-8DEF-123456789ABC"];
+    const measurement = "FDI 42; 12 mm; ٢٥ mg";
+    const res = await chatRoute(new Request("http://localhost/api/ai/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ messages: [
+        { role: "user", content: identifiers.join("، ") },
+        { role: "assistant", content: measurement },
+        { role: "user", content: "ما بروتوكول علاج العصب؟" },
+      ] }),
+    }));
+    expect(res.status).toBe(200);
+    expect(mocks.aiChat).toHaveBeenCalledTimes(1);
+    const sent = mocks.aiChat.mock.calls[0][0].messages;
+    expect(sent[1].content).toBe("patientId: [معرف محمي]، [معرف محمي]");
+    expect(sent[2].content).toBe(measurement);
+  });
+
+  it("redacts explicitly labelled short patient IDs while preserving clinical numbers", async () => {
+    const identifiers = ["patientId: 42", "patient_id = ٧۲", "patient number # 1234567", "رقم المريض: ٠٧٠٠٠", "معرّف المريض: ۱۲"];
+    const measurement = "FDI 42; 12 mm; ٢٥ mg";
+    const res = await chatRoute(new Request("http://localhost/api/ai/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ messages: [
+        { role: "user", content: identifiers.join("، ") },
+        { role: "assistant", content: measurement },
+        { role: "user", content: "ما بروتوكول علاج العصب؟" },
+      ] }),
+    }));
+    expect(res.status).toBe(200);
+    expect(mocks.aiChat).toHaveBeenCalledTimes(1);
+    const sent = mocks.aiChat.mock.calls[0][0].messages;
+    expect(sent[1].content).toBe(identifiers.map(() => "[معرف مريض محمي]").join("، "));
+    expect(sent[2].content).toBe(measurement);
+  });
+
+  it("redacts explicit patient ID JSON scalars while preserving clinical numbers and valid JSON", async () => {
+    const notes = [
+      { patientId: 42, fdi: 42 },
+      { patient_number: "٠٧٠٠٠", dose: "25 mg" },
+      { "رقم المريضة": "P-07001", measurement: "12 mm" },
+      { patientId: "12345678-1234-4abc-8def-123456789abc", fdi: 42 },
+      { patient_id: -42, measurement: "12 mm" },
+      { patientNumber: 1e21, fdi: 42 },
+      { patientId: 'synthetic "alias"', fdi: 42 },
+    ];
+    const res = await chatRoute(new Request("http://localhost/api/ai/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ messages: [
+        { role: "user", content: JSON.stringify(notes) },
+        { role: "user", content: "ما بروتوكول علاج العصب؟" },
+      ] }),
+    }));
+    expect(res.status).toBe(200);
+    expect(mocks.aiChat).toHaveBeenCalledTimes(1);
+    const sent = mocks.aiChat.mock.calls[0][0].messages;
+    expect(JSON.parse(sent[1].content)).toEqual([
+      { patientId: "[معرف مريض محمي]", fdi: 42 },
+      { patient_number: "[معرف مريض محمي]", dose: "25 mg" },
+      { "رقم المريضة": "[معرف مريض محمي]", measurement: "12 mm" },
+      { patientId: "[معرف مريض محمي]", fdi: 42 },
+      { patient_id: "[معرف مريض محمي]", measurement: "12 mm" },
+      { patientNumber: "[معرف مريض محمي]", fdi: 42 },
+      { patientId: "[معرف مريض محمي]", fdi: 42 },
+    ]);
+  });
+
+  it("redacts complete labelled address lines while preserving the next clinical line", async () => {
+    const addresses = [
+      "العنوان: Synthetic Street, Block B. Unit 3",
+      "Patient address: Synthetic Avenue, Floor 2. Unit 4",
+      "عنوانها： Synthetic Road، Block C",
+    ];
+    const measurement = "FDI 42; 12 mm; ٢٥ mg";
+    const res = await chatRoute(new Request("http://localhost/api/ai/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ messages: [
+        { role: "user", content: addresses.join("\r\n") + "\r\n" + measurement },
+        { role: "user", content: "ما بروتوكول علاج العصب؟" },
+      ] }),
+    }));
+    expect(res.status).toBe(200);
+    expect(mocks.aiChat).toHaveBeenCalledTimes(1);
+    const sent = mocks.aiChat.mock.calls[0][0].messages;
+    expect(sent[1].content).toBe(addresses.map(() => "العنوان: [عنوان محمي]").join("\r\n") + "\r\n" + measurement);
+  });
+
+  it("redacts explicit unregistered patient-name fields without altering the next clinical line", async () => {
+    const names = ["Patient name: Synthetic Person", "اسم المريضة: اسم افتراضي", "patient_full_name： Synthetic Example"];
+    const measurement = "FDI 42; 12 mm; ٢٥ mg";
+    const res = await chatRoute(new Request("http://localhost/api/ai/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ messages: [
+        { role: "user", content: names.join("\n") + "\n" + measurement },
+        { role: "user", content: "ما بروتوكول علاج العصب؟" },
+      ] }),
+    }));
+    expect(res.status).toBe(200);
+    expect(mocks.aiChat).toHaveBeenCalledTimes(1);
+    const sent = mocks.aiChat.mock.calls[0][0].messages;
+    expect(sent[1].content).toBe(names.map(() => "[اسم مريض محمي]").join("\n") + "\n" + measurement);
+  });
+
+  it.each(["compact", "LF", "CRLF"])("redacts quoted patient-name JSON values while keeping adjacent clinical fields (%s)", async (format) => {
+    const notes = [
+      { patientName: "Synthetic Example", fdi: 42 },
+      { patientFullName: 'Synthetic "Alias"', dose: "25 mg" },
+      { "اسم المريضة": "اسم افتراضي", measurement: "12 mm" },
+      { patient_full_name: "Synthetic Test", measurement: "12 mm" },
+    ];
+    const res = await chatRoute(new Request("http://localhost/api/ai/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ messages: [
+        { role: "user", content: format === "compact" ? JSON.stringify(notes) : JSON.stringify(notes).replace(/":/g, format === "LF" ? '"\n:\n' : '"\r\n:\r\n') },
+        { role: "user", content: "ما بروتوكول علاج العصب؟" },
+      ] }),
+    }));
+    expect(res.status).toBe(200);
+    expect(mocks.aiChat).toHaveBeenCalledTimes(1);
+    const sent = mocks.aiChat.mock.calls[0][0].messages;
+    expect(JSON.parse(sent[1].content)).toEqual([
+      { patientName: "[اسم مريض محمي]", fdi: 42 },
+      { patientFullName: "[اسم مريض محمي]", dose: "25 mg" },
+      { "اسم المريضة": "[اسم مريض محمي]", measurement: "12 mm" },
+      { patient_full_name: "[اسم مريض محمي]", measurement: "12 mm" },
+    ]);
+  });
+
+  it.each(["compact", "LF", "CRLF"])("redacts quoted patient-address JSON values while keeping adjacent clinical fields (%s)", async (format) => {
+    const notes = [
+      { patientAddress: "Synthetic Road, Block A.", fdi: 42 },
+      { address: 'Synthetic "Block", Unit A.', dose: "25 mg" },
+      { "العنوان": "عنوان افتراضي، مبنى تجريبي.", measurement: "12 mm" },
+      { patient_address: "Synthetic Block B.", measurement: "12 mm" },
+    ];
+    const res = await chatRoute(new Request("http://localhost/api/ai/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ messages: [
+        { role: "user", content: format === "compact" ? JSON.stringify(notes) : JSON.stringify(notes).replace(/":/g, format === "LF" ? '"\n:\n' : '"\r\n:\r\n') },
+        { role: "user", content: "ما بروتوكول علاج العصب؟" },
+      ] }),
+    }));
+    expect(res.status).toBe(200);
+    expect(mocks.aiChat).toHaveBeenCalledTimes(1);
+    const sent = mocks.aiChat.mock.calls[0][0].messages;
+    expect(JSON.parse(sent[1].content)).toEqual([
+      { patientAddress: "[عنوان محمي]", fdi: 42 },
+      { address: "[عنوان محمي]", dose: "25 mg" },
+      { "العنوان": "[عنوان محمي]", measurement: "12 mm" },
+      { patient_address: "[عنوان محمي]", measurement: "12 mm" },
+    ]);
+  });
+
+  it("keeps clinical chat local if registered-name lookup fails", async () => {
+    mocks.personNameTokens.mockRejectedValueOnce(new Error("synthetic lookup failure"));
+    const res = await chatRoute(new Request("http://localhost/api/ai/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ message: "ما بروتوكول علاج العصب؟" }),
+    }));
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Cache-Control")).toBe("private, no-store");
+    expect(mocks.personNameTokens).toHaveBeenCalledTimes(1);
+    expect(mocks.aiChat).not.toHaveBeenCalled();
+    const data = await res.json();
+    expect(data.ok).toBe(true);
+    expect(data.sourceType).not.toBe("external_ai");
+    expect(data.providerId).toBeUndefined();
+  });
+
   it("يسمح لموظف الاستقبال عند تفعيل الصلاحية له صراحة", async () => {
     mocks.requireSession.mockResolvedValue({
       userId: 3,
@@ -272,7 +573,9 @@ describe("مسار استدعاء المساعد الذكي (POST /api/ai/chat)"
 describe("\u062d\u0627\u0631\u0633 \u0627\u0644\u0642\u0635\u062f \u0627\u0644\u0633\u0631\u064a\u0631\u064a \u0644\u0644\u0627\u0633\u062a\u0634\u0627\u0631\u0629 \u0627\u0644\u062e\u0627\u0631\u062c\u064a\u0629 (\u0645\u0631\u0627\u062c\u0639\u0629 P0)", () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    mocks.consumeSecurityLimit.mockResolvedValue({ allowed: true, retryAfterSeconds: 0 });
     mocks.getSettingsSafe.mockResolvedValue({ "ai.clinical_external": "true" });
+    mocks.personNameTokens.mockResolvedValue(new Set(["احمد", "علي"]));
     mocks.requireSession.mockResolvedValue({
       userId: 2,
       username: "reception2",
@@ -345,6 +648,7 @@ describe("\u062d\u0627\u0631\u0633 \u0627\u0644\u0642\u0635\u062f \u0627\u0644\u
 describe("(P2-11) Claude للمهام الإدارية فقط — الافتراضي", () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    mocks.consumeSecurityLimit.mockResolvedValue({ allowed: true, retryAfterSeconds: 0 });
     // الافتراضي: الإرسال السريري معطَّل.
     mocks.getSettingsSafe.mockResolvedValue({ "ai.clinical_external": "false" });
     mocks.personNameTokens.mockResolvedValue(new Set(["احمد", "علي"]));
@@ -390,6 +694,20 @@ describe("(P2-11) Claude للمهام الإدارية فقط — الافترا
     expect(JSON.stringify(sent)).not.toContain("القلع");
     const data = await res.json();
     expect(data.sourceType).toBe("external_ai");
+  });
+
+  it("keeps administrative chat local when the registered-name lookup fails", async () => {
+    asLinkedDoctor();
+    mocks.personNameTokens.mockRejectedValueOnce(new Error("synthetic lookup failure"));
+    const res = await post({ message: "اكتب رسالة إلى أحمد علي أن المركز مغلق غدًا" });
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Cache-Control")).toBe("private, no-store");
+    expect(mocks.personNameTokens).toHaveBeenCalledTimes(1);
+    expect(mocks.aiChat).not.toHaveBeenCalled();
+    const data = await res.json();
+    expect(data.ok).toBe(true);
+    expect(data.sourceType).not.toBe("external_ai");
+    expect(data.providerId).toBeUndefined();
   });
 
   it("(review) reception reaches the administrative assistant, and registered names never leave", async () => {

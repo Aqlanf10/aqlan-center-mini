@@ -59,7 +59,7 @@ describe("AI Provider Adapters (هندسة المحولات)", () => {
 
     it("يبني الطلب بـ Bearer Token والهيدرز المخصصة ويستخلص الناتج بنجاح", async () => {
       const { impl, calls } = mockFetch({
-        choices: [{ message: { content: "مرحباً! كيف يمكنني مساعدتك اليوم؟" } }],
+        model: config.model, choices: [{ finish_reason: "stop", message: { content: "مرحباً! كيف يمكنني مساعدتك اليوم؟" } }],
       });
 
       const res = await adapter.chat(
@@ -83,6 +83,192 @@ describe("AI Provider Adapters (هندسة المحولات)", () => {
       const body = JSON.parse(String(calls[0].init.body));
       expect(body.model).toBe("gpt-4o-mini");
       expect(body.messages[0].content).toBe("مرحبا");
+      expect(body.store).toBe(false);
+    });
+
+    it("requires READY and actual response model on the direct OpenAI connection probe", async () => {
+      const good = mockFetch({ model: "gpt-4o-mini-synthetic-version", choices: [{ finish_reason: "stop", message: { content: "READY" } }] });
+      const result = await adapter.testConnection(config, good.impl);
+      expect(result.ok).toBe(true);
+      expect(result.message).toContain("gpt-4o-mini-synthetic-version");
+      expect(JSON.parse(String(good.calls[0].init.body)).messages).toEqual([{ role: "user", content: "Reply with READY only." }]);
+
+      const wrong = mockFetch({ model: "gpt-4o-mini", choices: [{ finish_reason: "stop", message: { content: "Not READY" } }] });
+      expect((await adapter.testConnection(config, wrong.impl)).ok).toBe(false);
+      const noModel = mockFetch({ choices: [{ finish_reason: "stop", message: { content: "READY" } }] });
+      expect((await adapter.testConnection(config, noModel.impl)).ok).toBe(false);
+      const blankModel = mockFetch({ model: "  ", choices: [{ finish_reason: "stop", message: { content: "READY" } }] });
+      expect((await adapter.testConnection(config, blankModel.impl)).ok).toBe(false);
+    });
+
+    it("uses current token limits without sampling overrides for direct reasoning-model probes only", async () => {
+      const ready = { model: "o3-mini-synthetic", choices: [{ finish_reason: "stop", message: { content: "READY" } }] };
+      const direct = mockFetch(ready);
+      expect((await adapter.testConnection({ ...config, model: "o3-mini" }, direct.impl)).ok).toBe(true);
+      const body = JSON.parse(String(direct.calls[0].init.body));
+      expect(body.max_completion_tokens).toBe(256);
+      expect(body.store).toBe(false);
+      expect(body).not.toHaveProperty("max_tokens");
+      expect(body).not.toHaveProperty("temperature");
+      const compatible = mockFetch(ready);
+      expect((await adapter.testConnection({ ...config, baseUrl: "https://api.example.test/v1" }, compatible.impl)).ok).toBe(true);
+      const other = JSON.parse(String(compatible.calls[0].init.body));
+      expect(other.max_tokens).toBe(16);
+      expect(other.temperature).toBe(0);
+      expect(other).not.toHaveProperty("max_completion_tokens");
+    });
+
+    it("uses compatible parameters for ordinary direct OpenAI reasoning chats, without changing third-party requests", async () => {
+      for (const model of ["o3-mini", "gpt-5-mini", "gpt-6-astra"]) {
+        const direct = mockFetch({ model, choices: [{ finish_reason: "stop", message: { content: "Synthetic result" } }] });
+        const result = await adapter.chat(
+          { messages: [{ role: "user", content: "Synthetic case" }], maxTokens: 512, temperature: 0.4, fetchImpl: direct.impl },
+          { ...config, model },
+        );
+        expect(result.ok).toBe(true);
+        const body = JSON.parse(String(direct.calls[0].init.body));
+        expect(body.max_completion_tokens).toBe(512);
+        expect(body.store).toBe(false);
+        expect(body).not.toHaveProperty("max_tokens");
+        expect(body).not.toHaveProperty("temperature");
+      }
+      const standard = mockFetch({ model: config.model, choices: [{ finish_reason: "stop", message: { content: "Synthetic result" } }] });
+      await adapter.chat({ messages: [{ role: "user", content: "Synthetic case" }], fetchImpl: standard.impl }, config);
+      const body = JSON.parse(String(standard.calls[0].init.body));
+      expect(body.max_completion_tokens).toBe(config.maxTokens);
+      expect(body.temperature).toBe(config.temperature);
+      expect(body).not.toHaveProperty("max_tokens");
+
+      const thirdParty = mockFetch({ choices: [{ message: { content: "Synthetic result" } }] });
+      await adapter.chat(
+        { messages: [{ role: "user", content: "Synthetic case" }], maxTokens: 512, temperature: 0.4, fetchImpl: thirdParty.impl },
+        { ...config, model: "gpt-6-astra", baseUrl: "https://api.example.test/v1" },
+      );
+      const compatible = JSON.parse(String(thirdParty.calls[0].init.body));
+      expect(compatible.max_tokens).toBe(512);
+      expect(compatible.temperature).toBe(0.4);
+      expect(compatible).not.toHaveProperty("max_completion_tokens");
+      expect(compatible).not.toHaveProperty("store");
+    });
+
+    it("fails closed for incomplete or unverified ordinary direct OpenAI clinical chats", async () => {
+      const answer = { finish_reason: "stop", message: { content: "Synthetic clinical response" } };
+      const model = "gpt-4o-mini-synthetic";
+      for (const payload of [
+        { model, choices: [{ ...answer, finish_reason: "length" }] },
+        { model, choices: [{ ...answer, finish_reason: "content_filter" }] },
+        { model, choices: [{ ...answer, finish_reason: "tool_calls" }] },
+        { model, choices: [{ message: answer.message }] },
+        { model, choices: [{ ...answer, message: { ...answer.message, refusal: "Synthetic refusal" } }] },
+        { model, error: { message: "Synthetic upstream error" }, choices: [answer] },
+        { choices: [answer] },
+        { model: " ", choices: [answer] },
+      ]) {
+        const witness = mockFetch(payload);
+        const result = await adapter.chat({ messages: [{ role: "user", content: "Synthetic case" }], fetchImpl: witness.impl }, config);
+        expect(result.ok).toBe(false);
+        expect(result.content).toBe("");
+      }
+      const good = mockFetch({ model, choices: [answer] });
+      const result = await adapter.chat({ messages: [{ role: "user", content: "Synthetic case" }], fetchImpl: good.impl }, config);
+      expect(result.ok).toBe(true);
+      expect(result.model).toBe(model);
+      expect(result.content).toBe(answer.message.content);
+    });
+
+    it("rejects unfinished, filtered, or refused direct OpenAI probes even with READY text", async () => {
+      for (const finish_reason of ["length", "content_filter", "tool_calls", undefined]) {
+        const witness = mockFetch({ model: "gpt-4o-mini", choices: [{ finish_reason, message: { content: "READY" } }] });
+        expect((await adapter.testConnection(config, witness.impl)).ok).toBe(false);
+      }
+      const refused = mockFetch({ model: "gpt-4o-mini", choices: [{ finish_reason: "stop", message: { content: "READY", refusal: "Synthetic refusal" } }] });
+      expect((await adapter.testConnection(config, refused.impl)).ok).toBe(false);
+      const complete = mockFetch({ model: "gpt-4o-mini", choices: [{ finish_reason: "stop", message: { content: "READY", refusal: null } }] });
+      expect((await adapter.testConnection(config, complete.impl)).ok).toBe(true);
+    });
+
+    it("rejects contradictory or malformed direct OpenAI probe envelopes", async () => {
+      const ready = { finish_reason: "stop", message: { content: "READY" } };
+      for (const payload of [
+        { model: "gpt-4o-mini", error: { message: "Synthetic upstream error" }, choices: [ready] },
+        { model: "gpt-4o-mini", choices: [{ finish_reason: "stop", message: { content: ["READY"] } }] },
+        { model: "gpt-4o-mini", choices: [{ finish_reason: "stop", message: { content: 42 } }] },
+      ]) {
+        const witness = mockFetch(payload);
+        expect((await adapter.testConnection(config, witness.impl)).ok).toBe(false);
+      }
+      const good = mockFetch({ model: "gpt-4o-mini", choices: [ready] });
+      expect((await adapter.testConnection(config, good.impl)).ok).toBe(true);
+    });
+
+    it("rejects noncanonical official Chat Completions endpoints for probes and chats without fetch", async () => {
+      for (const override of [
+        { apiEndpoint: "/chat/completions?synthetic=1" },
+        { apiEndpoint: "/chat/completions?" },
+        { apiEndpoint: "/chat/completions#synthetic" },
+        { apiEndpoint: "/responses" },
+        { baseUrl: "https://api.openai.com:8443/v1" },
+      ]) {
+        const witness = mockFetch({ model: config.model, choices: [{ finish_reason: "stop", message: { content: "READY" } }] });
+        const candidate = { ...config, ...override };
+        expect((await adapter.testConnection(candidate, witness.impl)).ok).toBe(false);
+        expect((await adapter.chat({ messages: [{ role: "user", content: "Synthetic" }], fetchImpl: witness.impl }, candidate)).ok).toBe(false);
+        expect(witness.calls).toHaveLength(0);
+      }
+    });
+
+    it("rejects noncanonical official Responses endpoints but accepts its canonical path", async () => {
+      const responses = new OpenAiResponsesAdapter();
+      const candidate: AiProviderConfig = { ...config, protocolType: "openai-responses" };
+      const payload = { status: "completed", model: config.model, output: [{ type: "message", role: "assistant", status: "completed", content: [{ type: "output_text", text: "READY" }] }] };
+      for (const apiEndpoint of ["/responses?synthetic=1", "/responses?", "/responses#synthetic", "/chat/completions"]) {
+        const witness = mockFetch(payload);
+        const invalid = { ...candidate, apiEndpoint };
+        expect((await responses.testConnection(invalid, witness.impl)).ok).toBe(false);
+        expect((await responses.chat({ messages: [{ role: "user", content: "Synthetic" }], fetchImpl: witness.impl }, invalid)).ok).toBe(false);
+        expect(witness.calls).toHaveLength(0);
+      }
+      const witness = mockFetch(payload);
+      expect((await responses.testConnection(candidate, witness.impl)).ok).toBe(true);
+      expect(witness.calls[0].url).toBe("https://api.openai.com/v1/responses");
+    });
+
+    it("rejects absolute DNS alias of the official host for both OpenAI protocols", async () => {
+      const absolute = { ...config, baseUrl: "https://api.openai.com./v1" };
+      const chatWitness = mockFetch({ choices: [{ message: { content: "Synthetic" } }] });
+      const chatProbe = await adapter.testConnection(absolute, chatWitness.impl);
+      expect(chatProbe.ok).toBe(false);
+      expect(chatProbe.message).toContain("مسار البروتوكول");
+      expect((await adapter.chat({ messages: [{ role: "user", content: "Synthetic" }], fetchImpl: chatWitness.impl }, absolute)).ok).toBe(false);
+      expect(chatWitness.calls).toHaveLength(0);
+      const responses = new OpenAiResponsesAdapter();
+      const candidate: AiProviderConfig = { ...absolute, protocolType: "openai-responses" };
+      const responseWitness = mockFetch({ status: "completed", model: config.model, output: [{ type: "message", role: "assistant", status: "completed", content: [{ type: "output_text", text: "READY" }] }] });
+      const responseProbe = await responses.testConnection(candidate, responseWitness.impl);
+      expect(responseProbe.ok).toBe(false);
+      expect(responseProbe.message).toContain("مسار البروتوكول");
+      expect((await responses.chat({ messages: [{ role: "user", content: "Synthetic" }], fetchImpl: responseWitness.impl }, candidate)).ok).toBe(false);
+      expect(responseWitness.calls).toHaveLength(0);
+    });
+
+    it("does not present a compatible host as a verified direct OpenAI connection", async () => {
+      const { impl } = mockFetch({ choices: [{ message: { content: "Synthetic" } }] });
+      const result = await adapter.testConnection({ ...config, baseUrl: "https://api.openai.com.example.test/v1" }, impl);
+      expect(result.ok).toBe(true);
+      expect(result.message).toContain("ليس إثباتًا");
+    });
+
+    it("keeps OpenAI-specific storage controls out of third-party compatible requests", async () => {
+      const { impl, calls } = mockFetch({
+        choices: [{ message: { content: "Synthetic" } }],
+      });
+      const res = await adapter.chat(
+        { messages: [{ role: "user", content: "Synthetic probe" }], fetchImpl: impl },
+        { ...config, baseUrl: "https://api.openai.com.example.test/v1" },
+      );
+      expect(res.ok).toBe(true);
+      expect(calls).toHaveLength(1);
+      expect(JSON.parse(String(calls[0].init.body))).not.toHaveProperty("store");
     });
 
     it("يتعامل مع أخطاء الاستجابة من المزود بشكل آمن ولا يرمي استثناء", async () => {
