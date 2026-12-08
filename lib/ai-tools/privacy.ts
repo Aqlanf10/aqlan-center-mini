@@ -20,7 +20,7 @@ export function maskStructuredIdentityValues(text: string): string {
     if (/^(?:dateofbirth|birthdate|dob|تاريخ(?:الميلاد|الولادة))$/u.test(normalized)) return "[تاريخ ميلاد محمي]";
     if (/^(?:(?:patient)?(?:phone(?:number)?|mobile(?:number)?|telephone|email)|(?:رقم)?(?:الهاتف|الجوال|الموبايل)|البريدالإلكتروني|هاتفالمريض(?:ة)?)$/u.test(normalized)) return "[بيانات اتصال محمية]";
     if (/^(?:patientaddress|address|العنوان|عنوان(?:المريض(?:ة)?|المراجع(?:ة)?))$/u.test(normalized)) return "[عنوان محمي]";
-    if (/^(?:patient(?:full)?name|اسم(?:المريض(?:ة)?|المراجع(?:ة)?))$/u.test(normalized)) return "[اسم مريض محمي]";
+    if (/^(?:patient(?:full)?name|fullname|اسم(?:المريض(?:ة)?|المراجع(?:ة)?))$/u.test(normalized)) return "[اسم مريض محمي]";
     return undefined;
   };
   const tokens = /"(?:\\[\s\S]|[^"\\])*"|[{}\[\]:,]/g;

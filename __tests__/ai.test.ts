@@ -175,6 +175,7 @@ describe("الاستدعاء — يقترح ولا يعتمد", () => {
     const { impl, calls } = mockFetch({ choices: [{ message: { content: "OK" } }] });
     const synthetic = JSON.stringify({
       patientName: "Synthetic Fixture",
+      fullName: "Synthetic Full Name",
       patientFileNumber: "SYN-A9",
       phone: "1234",
       dob: "2001-02-03",
@@ -189,6 +190,7 @@ describe("الاستدعاء — يقترح ولا يعتمد", () => {
     const outbound = JSON.parse(JSON.parse(String(calls[0].init.body)).messages[0].content);
     expect(outbound).toEqual({
       patientName: "[اسم مريض محمي]",
+      fullName: "[اسم مريض محمي]",
       patientFileNumber: "[معرف مريض محمي]",
       phone: "[بيانات اتصال محمية]",
       dob: "[تاريخ ميلاد محمي]",
