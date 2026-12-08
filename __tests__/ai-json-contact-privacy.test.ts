@@ -34,3 +34,16 @@ describe("Labelled plain-text contact privacy (synthetic fixtures only)", () => 
     expect(deIdentifyClinicalContext(input)).toBe(expected);
   });
 });
+
+describe("Alternate structured record identifiers (synthetic fixtures only)", () => {
+  it.each([
+    [{ mrn: "ARCH-0123", fdi: 42 }, { mrn: "[معرف مريض محمي]", fdi: 42 }],
+    [{ patientFileNumber: "ARCH-0456", dose: "25 mg" }, { patientFileNumber: "[معرف مريض محمي]", dose: "25 mg" }],
+    [{ medical_record_number: 1234, measurement: "12 mm" }, { medical_record_number: "[معرف مريض محمي]", measurement: "12 mm" }],
+    [{ "رقم الملف": "ARCH-0789", fdi: 14 }, { "رقم الملف": "[معرف مريض محمي]", fdi: 14 }],
+    [{ recordId: "SYN-023", fdi: 24 }, { recordId: "[معرف مريض محمي]", fdi: 24 }],
+    [{ fileNumber: null, fdi: 44 }, { fileNumber: null, fdi: 44 }],
+  ])("redacts alternate record IDs without changing clinical values (%j)", (input, expected) => {
+    expect(JSON.parse(deIdentifyClinicalContext(JSON.stringify(input)))).toEqual(expected);
+  });
+});
