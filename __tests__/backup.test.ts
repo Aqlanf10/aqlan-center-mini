@@ -28,7 +28,7 @@ describe("النسخة الاحتياطية", () => {
       { column_name: "day", data_type: "date" },
     ])).toBe('(pg_catalog.to_json("recorded_at") #>> \'{}\') AS "recorded_at", '
       + '(pg_catalog.to_json("local""time") #>> \'{}\') AS "local""time", '
-      + '"id", "depth", "details"::text AS "details", "tags", '
+      + '"id", "depth", "details"::text AS "details", "tags"::text AS "tags", '
       + '(pg_catalog.to_json("day") #>> \'{}\') AS "day"');
   });
 
@@ -53,11 +53,33 @@ describe("النسخة الاحتياطية", () => {
     expect(sqlValueForColumn("infinity", "timestamp without time zone")).toBe("'infinity'");
   });
 
-  it("leaves the existing selection unchanged for tables without dates, timestamps or JSON", () => {
+  it("leaves the existing selection unchanged for scalar tables", () => {
     expect(backupSelectColumns([
       { column_name: "id", data_type: "integer" },
-      { column_name: "tags", data_type: "ARRAY" },
+      { column_name: "label", data_type: "text" },
     ])).toBe("*");
+  });
+
+  it("round-trips native array text with non-default bounds and dimensions", async () => {
+    const db = new PGlite();
+    try {
+      await db.exec("CREATE TABLE synthetic_array_source (id integer, tags text[]); CREATE TABLE synthetic_array_target (LIKE synthetic_array_source)");
+      const values = [null, "{}", "[0:1][2:3]={{\"O'Brien\",NULL},{\"NULL\",\"a,b\"}}"];
+      for (const [index, value] of values.entries()) {
+        await db.query("INSERT INTO synthetic_array_source VALUES ($1, $2::text[])", [index + 1, value]);
+      }
+      const columns = [{ column_name: "id", data_type: "integer" }, { column_name: "tags", data_type: "ARRAY" }];
+      const projection = backupSelectColumns(columns);
+      expect(projection).toBe('"id", "tags"::text AS "tags"');
+      const { rows } = await db.query<Record<string, unknown>>(`SELECT ${projection} FROM synthetic_array_source ORDER BY id`);
+      const types = new Map(columns.map(c => [c.column_name, c.data_type]));
+      for (const row of rows) await db.exec(insertStatement("synthetic_array_target", ["id", "tags"], row, types));
+      const restored = await db.query(`SELECT ${projection} FROM synthetic_array_target ORDER BY id`);
+      expect(restored.rows).toEqual(rows);
+      expect(rows[2].tags).toContain("[0:1][2:3]=");
+    } finally {
+      await db.close();
+    }
   });
 
   it("round-trips JSON scalar strings, JSON null, SQL NULL and exact large numbers", async () => {
