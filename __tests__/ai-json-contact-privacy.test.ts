@@ -130,3 +130,16 @@ describe("Inline short contact numbers (synthetic fixtures only)", () => {
     expect(deIdentifyClinicalContext(input)).toBe(expected);
   });
 });
+
+describe("Structured government identity documents (synthetic fixtures only)", () => {
+  it.each([
+    [{ nationalId: "SYN-A123", fdi: 42 }, { nationalId: "[وثيقة هوية محمية]", fdi: 42 }],
+    [{ passportNumber: 123456789, dose: "25 mg" }, { passportNumber: "[وثيقة هوية محمية]", dose: "25 mg" }],
+    [{ "رقم الهوية الوطنية": "٠١٢٣", fdi: 14 }, { "رقم الهوية الوطنية": "[وثيقة هوية محمية]", fdi: 14 }],
+    [{ "رقم جواز السفر": "SYN-Z9", measurement: "12 mm" }, { "رقم جواز السفر": "[وثيقة هوية محمية]", measurement: "12 mm" }],
+    [{ passport: null, fdi: 44 }, { passport: null, fdi: 44 }],
+    [{ fdi: 42, measurement: "12 mm" }, { fdi: 42, measurement: "12 mm" }],
+  ])("masks identity document scalars without changing clinical fields (%j)", (input, expected) => {
+    expect(JSON.parse(deIdentifyClinicalContext(JSON.stringify(input)))).toEqual(expected);
+  });
+});
