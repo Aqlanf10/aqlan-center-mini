@@ -40,5 +40,14 @@ contents, files, credentials, or environment configuration. Mini issues numbers 
 From a clone with the verified Mini Staging commit:
 `node scripts/verify-mini-port-boundary.mjs <verified-staging-SHA> HEAD`.
 The guard deliberately blocks changes to existing migrations and restore boundaries; a separate
-review is required before changing this policy. This branch currently contains the guard, not the
-integrated feature code.
+review is required before changing this policy. It also rejects newly introduced references to
+the experimental numbering authority in shared callers.
+
+## Incremental status (not a deployable release)
+- Registered receipt printing is integrated on the review branch. It does not change numbering or schema.
+- The source orthodontic clinical calculation, templates, catalogs, and approval core are now staged
+  with five source-derived synthetic tests. The application does not call this new core yet:
+  the visible workspace, existing patient histories, authorization, and persistence still need integration.
+- The larger rehearsal identified nine shared paths carrying experimental numbering references even
+  when all originally protected files were unchanged. Those paths require explicit separation; passing
+  a file guard alone does not prove correct numbering behavior. The larger rehearsal is not this branch.
