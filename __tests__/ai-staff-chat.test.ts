@@ -474,7 +474,7 @@ describe("مسار استدعاء المساعد الذكي (POST /api/ai/chat)"
     expect(sent[1].content).toBe(names.map(() => "[اسم مريض محمي]").join("\n") + "\n" + measurement);
   });
 
-  it("redacts quoted patient-name JSON values while keeping adjacent clinical fields", async () => {
+  it.each(["compact", "LF", "CRLF"])("redacts quoted patient-name JSON values while keeping adjacent clinical fields (%s)", async (format) => {
     const notes = [
       { patientName: "Synthetic Example", fdi: 42 },
       { patientFullName: 'Synthetic "Alias"', dose: "25 mg" },
@@ -485,7 +485,7 @@ describe("مسار استدعاء المساعد الذكي (POST /api/ai/chat)"
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ messages: [
-        { role: "user", content: JSON.stringify(notes) },
+        { role: "user", content: format === "compact" ? JSON.stringify(notes) : JSON.stringify(notes).replace(/":/g, format === "LF" ? '"\n:\n' : '"\r\n:\r\n') },
         { role: "user", content: "ما بروتوكول علاج العصب؟" },
       ] }),
     }));
@@ -500,7 +500,7 @@ describe("مسار استدعاء المساعد الذكي (POST /api/ai/chat)"
     ]);
   });
 
-  it("redacts quoted patient-address JSON values while keeping adjacent clinical fields", async () => {
+  it.each(["compact", "LF", "CRLF"])("redacts quoted patient-address JSON values while keeping adjacent clinical fields (%s)", async (format) => {
     const notes = [
       { patientAddress: "Synthetic Road, Block A.", fdi: 42 },
       { address: 'Synthetic "Block", Unit A.', dose: "25 mg" },
@@ -511,7 +511,7 @@ describe("مسار استدعاء المساعد الذكي (POST /api/ai/chat)"
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ messages: [
-        { role: "user", content: JSON.stringify(notes) },
+        { role: "user", content: format === "compact" ? JSON.stringify(notes) : JSON.stringify(notes).replace(/":/g, format === "LF" ? '"\n:\n' : '"\r\n:\r\n') },
         { role: "user", content: "ما بروتوكول علاج العصب؟" },
       ] }),
     }));
