@@ -31,7 +31,10 @@ export function deIdentifyClinicalContext(
   cleaned = cleaned.replace(/(^|[,،;؛][ \t]*)(?:national[ \t_-]+(?:id|identity)(?:[ \t_-]+number)?|passport[ \t_-]+(?:id|number)|رقم[ \t]+(?:الهوية(?:[ \t]+الوطنية)?|البطاقة(?:[ \t]+الشخصية)?|جواز[ \t]+السفر))[ \t]*[:：=#][ \t]*[\p{L}\p{N}][\p{L}\p{N}_.\/\u2010-\u2015-]*(?=$|[ \t\r\n\u2028\u2029,،;؛"\\}\]])/gimu, "$1[وثيقة هوية محمية]");
 
   // Exact birth dates are identifying; retain age and clinical dates separately.
-  cleaned = cleaned.replace(/("(?:date[ \t_-]*of[ \t_-]*birth|birth[ \t_-]*date|dob|تاريخ[ \t]+(?:الميلاد|الولادة))"[ \t\r\n]*:[ \t\r\n]*)"(?:\\[^\r\n]|[^"\\\r\n])*"(?=[ \t\r\n]*[,}\]])/giu, '$1"[تاريخ ميلاد محمي]"');
+  cleaned = cleaned.replace(/("(?:date[ \t_-]*of[ \t_-]*birth|birth[ \t_-]*date|dob|تاريخ[ \t]+(?:الميلاد|الولادة))"[ \t\r\n]*:[ \t\r\n]*)(?:"(?:\\[^\r\n]|[^"\\\r\n])*"|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)(?=[ \t\r\n]*[,}\]])/giu, '$1"[تاريخ ميلاد محمي]"');
+
+  // Redact explicitly labelled calendar dates in notes, retaining clinical delimiters.
+  cleaned = cleaned.replace(/(^|[,،;؛][ \t]*)(?:date[ \t_-]+of[ \t_-]+birth|birth[ \t_-]+date|dob|تاريخ[ \t]+(?:الميلاد|الولادة))[ \t]*[:：=#][ \t]*(?:\p{Nd}{4}[-/.]\p{Nd}{1,2}[-/.]\p{Nd}{1,2}|\p{Nd}{1,2}[-/.]\p{Nd}{1,2}[-/.]\p{Nd}{4})(?=$|[ \t\r\n\u2028\u2029,،;؛"\\}\]])/gimu, "$1[تاريخ ميلاد محمي]");
 
   // Mask explicit contact fields as whole JSON scalars before free-text rules.
   // This includes short extensions and quoted international numbers; retain valid JSON.

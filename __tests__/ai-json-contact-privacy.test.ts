@@ -245,3 +245,39 @@ describe("Structured birth date privacy (synthetic fixtures only)", () => {
     expect(JSON.parse(deIdentifyClinicalContext(JSON.stringify(input)))).toEqual(expected);
   });
 });
+
+
+describe("Delimited and numeric birth date privacy (synthetic fixtures only)", () => {
+  it.each([
+  [
+    "DOB: 2001-02-03; FDI: 42",
+    "[تاريخ ميلاد محمي]; FDI: 42"
+  ],
+  [
+    "Dose: 25 mg, Date of birth: 03/02/2001; FDI: 14",
+    "Dose: 25 mg, [تاريخ ميلاد محمي]; FDI: 14"
+  ],
+  [
+    "FDI: 14، تاريخ الميلاد: ٢٠٠١-٠٢-٠٣؛ Dose: 25 mg",
+    "FDI: 14، [تاريخ ميلاد محمي]؛ Dose: 25 mg"
+  ],
+  [
+    "{\"note\":\"FDI: 42; DOB: 2001-02-03\",\"dose\":\"25 mg\"}",
+    "{\"note\":\"FDI: 42; [تاريخ ميلاد محمي]\",\"dose\":\"25 mg\"}"
+  ],
+  [
+    "{\"dob\":20010203,\"age\":25,\"fdi\":42}",
+    "{\"dob\":\"[تاريخ ميلاد محمي]\",\"age\":25,\"fdi\":42}"
+  ],
+  [
+    "{\"dob\":null,\"visitDate\":\"2026-12-08\"}",
+    "{\"dob\":null,\"visitDate\":\"2026-12-08\"}"
+  ],
+  [
+    "FDI: 42; Visit date: 2026-12-08",
+    "FDI: 42; Visit date: 2026-12-08"
+  ]
+])("masks labelled birth dates and retains clinical dates (%j)", (input, expected) => {
+    expect(deIdentifyClinicalContext(input)).toBe(expected);
+  });
+});
