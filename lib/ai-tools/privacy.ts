@@ -22,6 +22,10 @@ export function deIdentifyClinicalContext(
   // Keep the key and a valid quoted placeholder for both string and numeric values.
   cleaned = cleaned.replace(/("(?:patient[ \t_-]?(?:id|number)|معر[ّ]?ف[ \t]+المريض(?:ة)?|رقم[ \t]+المريض(?:ة)?)"[ \t\r\n]*:[ \t\r\n]*)(?:"(?:\\[^\r\n]|[^"\\\r\n])*"|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)(?=[ \t\r\n]*[,}\]])/giu, '$1"[معرف مريض محمي]"');
 
+  // Mask explicit contact fields as whole JSON scalars before free-text rules.
+  // This includes short extensions and quoted international numbers; retain valid JSON.
+  cleaned = cleaned.replace(/("(?:patient[ \t_-]*)?(?:phone(?:[ \t_-]*number)?|mobile(?:[ \t_-]*number)?|telephone|e[ \t_-]?mail)"[ \t\r\n]*:[ \t\r\n]*|"(?:الهاتف|الجوال|الموبايل|رقم[ \t]+(?:الهاتف|الجوال|الموبايل)|البريد[ \t]+الإلكتروني|هاتف[ \t]+المريض(?:ة)?)"[ \t\r\n]*:[ \t\r\n]*)(?:"(?:\\[^\r\n]|[^"\\\r\n])*"|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)(?=[ \t\r\n]*[,}\]])/giu, '$1"[بيانات اتصال محمية]"');
+
   // 1. تقنيع البريد الإلكتروني
   // Mask Unicode local parts and domains as a whole, including mixed-script addresses.
   cleaned = cleaned.replace(/[\p{L}\p{M}\p{N}._%+-]+@[\p{L}\p{M}\p{N}-]+(?:\.[\p{L}\p{M}\p{N}-]+)+/gu, "[بريد محمي]");
