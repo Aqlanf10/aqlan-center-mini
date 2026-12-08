@@ -51,3 +51,18 @@ the experimental numbering authority in shared callers.
 - The larger rehearsal identified nine shared paths carrying experimental numbering references even
   when all originally protected files were unchanged. Those paths require explicit separation; passing
   a file guard alone does not prove correct numbering behavior. The larger rehearsal is not this branch.
+
+
+### Functional slice after the first review batch
+
+- At the Mini patient-file entry point, Treatment → Orthodontics now opens one workspace with
+  adjustments first; the existing Mini studies/history and permission model remain intact. This is
+  not proof that the independent experimental cephalometric editor or its storage adapter is ported.
+- At HR → owner contract-trash panel, the protected owner can preview, move and restore an eligible
+  unsigned/unapproved draft for 30 days; original contract IDs are preserved and writes are audited.
+  Approved/signed/linked contracts remain outside trash. Employee/account lifecycle and owner clinician
+  binding are not implied by this slice.
+- Leadership presentation uses the existing Mini authorization and accounting endpoint; no broader
+  live finance access or experimental reconciliation commands are introduced by that slice.
+- Isolated evidence: contract trash 36 tests; unified orthodontic navigation and surrounding
+  workflow/restore checks 113 tests, plus targeted type checks. No deployment or live migration.

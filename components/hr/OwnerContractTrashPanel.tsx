@@ -63,24 +63,24 @@ export function OwnerContractTrashPanel({ onChange }: { onChange: () => void }) 
   };
   const button = "rounded-lg border border-slate-300 px-3 py-2 font-bold disabled:opacity-50";
 
-  return <section className="mb-4 rounded-xl border border-slate-200 bg-white p-3 text-sm" dir="rtl" aria-label="سلة مسودات العقود">
+  return <section className="mb-4 w-full min-w-0 max-w-full rounded-xl border border-slate-200 bg-white p-3 text-sm" dir="rtl" aria-label="سلة مسودات العقود">
     <button type="button" className={button} aria-expanded={open} disabled={busy} onClick={() => {
       setOpen(!open);
       if (!open) void request();
     }}>سلة مسودات العقود للمالك</button>
     {open && <>
       <p className="my-2 text-slate-600">يمكن استعادة المسودة خلال ٣٠ يومًا. لا يُحذف أي عقد نهائيًا.</p>
-      <form className="flex flex-wrap items-end gap-2" onSubmit={inspect}>
+      <form className="grid min-w-0 grid-cols-1 items-end gap-2 sm:grid-cols-[minmax(0,1fr)_auto]" onSubmit={inspect}>
         <label className="grid min-w-0 gap-1">معرّف العقد
           <input value={id} onChange={event => { setId(event.target.value); setPreview(null); }} inputMode="numeric"
-            required disabled={busy} className="rounded-lg border p-2" />
+            required disabled={busy} className="w-full min-w-0 max-w-full rounded-lg border p-2" />
         </label>
         <button className={button} disabled={busy}>معاينة الأثر</button>
       </form>
-      {preview && <p className="my-2 break-words">{preview.label} · {preview.eligible ? "مسودة قابلة للنقل" : preview.message}</p>}
-      <label className="my-2 grid gap-1">سبب النقل أو الاستعادة
+      {preview && <p className="my-2 [overflow-wrap:anywhere]">{preview.label} · {preview.eligible ? "مسودة قابلة للنقل" : preview.message}</p>}
+      <label className="my-2 grid min-w-0 gap-1">سبب النقل أو الاستعادة
         <input value={reason} onChange={event => setReason(event.target.value)} maxLength={240} disabled={busy}
-          className="w-full max-w-md rounded-lg border p-2" />
+          className="w-full min-w-0 max-w-md rounded-lg border p-2" />
       </label>
       {preview?.eligible && <button type="button" className={button} disabled={busy || !reason.trim()} onClick={() => void request({
         operation: "trash", entityKind: "hr_contract", entityId: preview.id, version: preview.version, reason,
@@ -89,7 +89,7 @@ export function OwnerContractTrashPanel({ onChange }: { onChange: () => void }) 
       {message && <p role="status">{message}</p>}
       <ul className="my-2 divide-y">
         {trash.map(item => <li key={item.trashId} className="flex flex-wrap items-center justify-between gap-2 py-2">
-          <span className="min-w-0 break-words">{item.entityLabel} · <bdi>{item.entityId}</bdi></span>
+          <span className="min-w-0 max-w-full [overflow-wrap:anywhere]">{item.entityLabel} · <bdi>{item.entityId}</bdi></span>
           {item.restoredAt ? <span>مستعادة</span> : Date.parse(item.expiresAt) > Date.now() ?
             <button type="button" className={button} disabled={busy || !reason.trim()} onClick={() => void request({
               operation: "restore", trashId: item.trashId, reason,
