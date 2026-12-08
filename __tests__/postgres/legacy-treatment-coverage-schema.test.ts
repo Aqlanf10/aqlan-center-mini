@@ -152,9 +152,16 @@ describe("additive immutable coverage on an owned PostgreSQL18 fixture", () => {
     const isoStamp = recorded.stamp.replace(" ", "T").replace(/([+-]\d{2})$/, "$1:00");
     expect(isoStamp).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?[+-]\d{2}:\d{2}$/);
     expect(coverageSection).toContain(`'${isoStamp}'`);
-    // Arrays are written as quoted-element literals; prove the literal restores to the exact smallint[] value.
-    expect(coverageSection).toContain(`'{"14","15","16"}'`);
-    expect((await pool().query(`SELECT '{"14","15","16"}'::smallint[] = ARRAY[14,15,16]::smallint[] AS same`)).rows[0].same).toBe(true);
+    // PostgreSQL native array text does not quote simple integer elements.
+    // Read the exported literal from this agreement's INSERT and verify its decoded value,
+    // rather than testing a separate hard-coded literal that was never exported.
+    const agreementInsert = coverageSection.split("\n").find(line =>
+      line.startsWith("INSERT INTO legacy_treatment_coverage_snapshots ")
+      && line.includes(`VALUES (${agreement.id}, `));
+    expect(agreementInsert).toBeDefined();
+    const exportedArray = agreementInsert?.match(/'\{([0-9,]+)\}'/)?.[0];
+    expect(exportedArray).toBe("'{14,15,16}'");
+    expect((await pool().query("SELECT $1::smallint[] = ARRAY[14,15,16]::smallint[] AS same", [exportedArray!.slice(1, -1)])).rows[0].same).toBe(true);
     expect(coverageSection).toContain("recorded_at");
     expect(coverageSection).not.toMatch(/setval\(/);
   });
