@@ -175,3 +175,73 @@ describe("Delimited plain-text identity documents (synthetic fixtures only)", ()
     expect(deIdentifyClinicalContext(input)).toBe(expected);
   });
 });
+
+
+describe("Structured birth date privacy (synthetic fixtures only)", () => {
+  it.each([
+  [
+    {
+      "dateOfBirth": "2001-02-03",
+      "age": 25,
+      "fdi": 42
+    },
+    {
+      "dateOfBirth": "[تاريخ ميلاد محمي]",
+      "age": 25,
+      "fdi": 42
+    }
+  ],
+  [
+    {
+      "birth_date": "2002-04-05",
+      "visitDate": "2026-12-08"
+    },
+    {
+      "birth_date": "[تاريخ ميلاد محمي]",
+      "visitDate": "2026-12-08"
+    }
+  ],
+  [
+    {
+      "dob": "2003-06-07",
+      "dose": "25 mg"
+    },
+    {
+      "dob": "[تاريخ ميلاد محمي]",
+      "dose": "25 mg"
+    }
+  ],
+  [
+    {
+      "تاريخ الميلاد": "2004-08-09",
+      "fdi": 14
+    },
+    {
+      "تاريخ الميلاد": "[تاريخ ميلاد محمي]",
+      "fdi": 14
+    }
+  ],
+  [
+    {
+      "تاريخ الولادة": "2005-10-11",
+      "measurement": "12 mm"
+    },
+    {
+      "تاريخ الولادة": "[تاريخ ميلاد محمي]",
+      "measurement": "12 mm"
+    }
+  ],
+  [
+    {
+      "dob": null,
+      "age": 25
+    },
+    {
+      "dob": null,
+      "age": 25
+    }
+  ]
+])("masks explicit birth dates while retaining clinical fields (%j)", (input, expected) => {
+    expect(JSON.parse(deIdentifyClinicalContext(JSON.stringify(input)))).toEqual(expected);
+  });
+});
