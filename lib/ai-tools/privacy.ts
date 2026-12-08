@@ -53,11 +53,11 @@ export function deIdentifyClinicalContext(
 
   // Mask quoted JSON address values before the plain-text address rule.
   // Preserve adjacent fields and escaped quotes in the original JSON.
-  cleaned = cleaned.replace(/("(?:patient[ \t_-]*address|address|العنوان|عنوان[ \t]+(?:المريض(?:ة)?|المراجع(?:ة)?))"[ \t]*:[ \t]*)"(?:\\[^\r\n]|[^"\\\r\n])*"/giu, '$1"[عنوان محمي]"');
+  cleaned = cleaned.replace(/("(?:patient[ \t_-]*address|address|العنوان|عنوان[ \t]+(?:المريض(?:ة)?|المراجع(?:ة)?))"[ \t\r\n]*:[ \t\r\n]*)"(?:\\[^\r\n]|[^"\\\r\n])*"/giu, '$1"[عنوان محمي]"');
 
   // JSON-shaped pasted clinical notes can contain quoted keys and escaped quotes.
   // Replace only the value, preserving adjacent clinical fields and valid JSON.
-  cleaned = cleaned.replace(/("(?:patient[ \t_-]*(?:full[ \t_-]*)?name|اسم[ \t]+(?:المريض(?:ة)?|المراجع(?:ة)?))"[ \t]*:[ \t]*)"(?:\\[^\r\n]|[^"\\\r\n])*"/giu, '$1"[اسم مريض محمي]"');
+  cleaned = cleaned.replace(/("(?:patient[ \t_-]*(?:full[ \t_-]*)?name|اسم[ \t]+(?:المريض(?:ة)?|المراجع(?:ة)?))"[ \t\r\n]*:[ \t\r\n]*)"(?:\\[^\r\n]|[^"\\\r\n])*"/giu, '$1"[اسم مريض محمي]"');
 
   // Explicit patient-name fields may contain an unregistered name in either language.
   // Mask only the labelled line; do not consume subsequent clinical lines.
