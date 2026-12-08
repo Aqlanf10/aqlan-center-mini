@@ -11,6 +11,7 @@ import { PageHeader } from "@/components/PageHeader";
 import { HrTasksPanel } from "@/components/hr/TasksPanel";
 import { HrStaffPanel } from "@/components/hr/StaffPanel";
 import { HrIdentityPreviewPanel } from "@/components/hr/IdentityPreviewPanel";
+import { OwnerContractTrashPanel } from "@/components/hr/OwnerContractTrashPanel";
 import { HrContractsPanel } from "@/components/hr/ContractsPanel";
 import { HrAttendancePanel } from "@/components/hr/AttendancePanel";
 import { HrLeavesPanel } from "@/components/hr/LeavesPanel";
@@ -66,6 +67,7 @@ function HrPageView() {
   const owner = session ? `${session.username}\u0000${session.role}` : "";
   // Private contract intent belongs to this HR page and signed owner, above
   // tab mounting. It is never written to browser storage or automatically retried.
+  const [contractTrashRevision, bumpContractTrashRevision] = useState(0);
   const [contractSaves, setContractSaves] = useState<Record<string, PendingContractSave | undefined>>({});
   const contractSavesRef = useRef(contractSaves);
   const [saveAdmissionGate] = useState(createContractSaveAdmissionGate);
@@ -165,7 +167,9 @@ function HrPageView() {
         {tab === "tasks" && <HrTasksPanel session={session} />}
         {tab === "staff" && admin && <HrStaffPanel key={`${owner}:${staffId}`} />}
         {tab === "identity" && admin && <HrIdentityPreviewPanel key={owner} />}
-        {tab === "contracts" && admin && <HrContractsPanel key={`${owner}:${staffId}:${contractId}`} session={session} pendingSave={contractSaves[owner]} saveAdmission={saveAdmission} mountSaveAdmission={saveAdmissionGate.mount} onReserveSave={reserveContractSave} onSettleSave={settleContractSave} />}
+        {tab === "contracts" && admin && !contractId && !contractSaves[owner] && session?.isOwner === true &&
+          <OwnerContractTrashPanel key={owner} onChange={() => bumpContractTrashRevision(v => v + 1)} />}
+        {tab === "contracts" && admin && <HrContractsPanel key={`${owner}:${staffId}:${contractId}:${contractTrashRevision}`} session={session} pendingSave={contractSaves[owner]} saveAdmission={saveAdmission} mountSaveAdmission={saveAdmissionGate.mount} onReserveSave={reserveContractSave} onSettleSave={settleContractSave} />}
         {tab === "attendance" && <HrAttendancePanel key={`${owner}:${staffId}`} isAdmin={admin} />}
         {tab === "leaves" && <HrLeavesPanel key={`${owner}:${staffId}`} isAdmin={admin} />}
         {tab === "payroll" && admin && <div key={owner} className="space-y-4"><HrPayrollHistoryPanel /><HrPayrollPanel /></div>}

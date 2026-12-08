@@ -6,7 +6,6 @@ import type { AssessmentCase } from "@/lib/patient-workflow-cases";
 import { PatientOrtho } from "@/components/PatientOrtho";
 import type { ClinicalNavigationContext } from "@/lib/patient-navigation";
 import {
-  ORTHO_WORKSPACE_TABS,
   createDefaultOrthoWorkspace,
   type OrthoWorkspaceRecord,
   type OrthoWorkspaceTabId,
@@ -35,7 +34,9 @@ import { PlanTab } from "./orthocore/components/tabs/PlanTab";
 import { RetentionTab } from "./orthocore/components/tabs/RetentionTab";
 import { ReportsTab } from "./orthocore/components/tabs/ReportsTab";
 
-const clinicalTabs = ORTHO_WORKSPACE_TABS.filter(tab => tab.id !== "analysis");
+import { canLeaveMiniOrthoPane, MINI_ORTHO_TABS } from "@/lib/mini-unified-ortho-navigation";
+
+const clinicalTabs = MINI_ORTHO_TABS;
 
 export interface AdvancedOrthoWorkspaceProps {
   patientId: number;
@@ -43,6 +44,7 @@ export interface AdvancedOrthoWorkspaceProps {
   patientGender: PatientCase["gender"];
   patientCode: string;
   hasActiveOrthoCase: boolean;
+  initialTab?: OrthoWorkspaceTabId;
   pendingAssessments?: readonly AssessmentCase[];
   context?: ClinicalNavigationContext;
   onContextChange?: (context: ClinicalNavigationContext) => boolean | Promise<boolean>;
@@ -68,6 +70,7 @@ function PatientWorkspace({
   patientName,
   patientGender,
   patientCode,
+  initialTab = "sessions",
   pendingAssessments,
   context,
   onContextChange,
@@ -83,13 +86,8 @@ function PatientWorkspace({
   const perms = useOrthoPermissions({ enabled: true, patientId });
   const [lang, setLang] = useState<Language>("ar");
 
-  const [activeTab, setActiveTab] = useState<OrthoWorkspaceTabId>(() => {
-    if (typeof window !== "undefined") {
-      const q = new URLSearchParams(window.location.search).get("orthoTab") as OrthoWorkspaceTabId | null;
-      if (q && clinicalTabs.some((t) => t.id === q)) return q;
-    }
-    return "sessions";
-  });
+  const [activeTab, setActiveTab] = useState<OrthoWorkspaceTabId>(initialTab);
+  const nativePaneGuard = useRef<(() => boolean) | null>(null);
 
   const [record, setRecord] = useState<OrthoWorkspaceRecord>(() =>
     createDefaultOrthoWorkspace(patientId),
@@ -230,10 +228,15 @@ function PatientWorkspace({
     return () => { if (autosaveTimer.current) clearTimeout(autosaveTimer.current); };
   }, []);
 
-  useEffect(() => {
-    if (activeTab === "sessions" || !onNavigationGuardChange) return;
-    return onNavigationGuardChange(() => !autosaveTimer.current && !saveInFlight.current && savingState !== "error");
-  }, [activeTab, onNavigationGuardChange, savingState]);
+  const canLeavePane = useCallback(() => canLeaveMiniOrthoPane(
+    activeTab === "sessions" ? nativePaneGuard.current : null,
+    !!autosaveTimer.current, saveInFlight.current, savingState === "error",
+  ), [activeTab, savingState]);
+  useEffect(() => onNavigationGuardChange?.(canLeavePane), [onNavigationGuardChange, canLeavePane]);
+  const registerNativePaneGuard = useCallback((guard: () => boolean) => {
+    nativePaneGuard.current = guard;
+    return () => { if (nativePaneGuard.current === guard) nativePaneGuard.current = null; };
+  }, []);
 
 
   const orthoCoreDraft: PatientCase = useMemo(
@@ -503,8 +506,9 @@ function PatientWorkspace({
               <button
                 key={t.id}
                 type="button"
-                disabled={t.id === "sessions" && (savingState === "saving" || savingState === "error")}
-                onClick={() => setActiveTab(t.id)}
+                aria-pressed={activeTab === t.id}
+                disabled={t.id !== activeTab && (savingState === "saving" || savingState === "error")}
+                onClick={() => { if (t.id !== activeTab && canLeavePane()) setActiveTab(t.id); }}
                 className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
                   activeTab === t.id
                     ? "bg-navy-900 text-white"
@@ -606,13 +610,13 @@ function PatientWorkspace({
               <PatientOrtho
                 patientId={patientId}
                 pendingAssessments={pendingAssessments}
-                context={liveCase && requestedCaseId !== null ? { ...context, orthoCaseId: liveCase.id } : context}
+                context={liveCase && (requestedCaseId !== null || context?.pillar === "diagnostics") ? { ...context, orthoCaseId: liveCase.id } : context}
                 onContextChange={onContextChange}
                 onClinicalChange={() => {
                   onClinicalChange?.();
                   if (needsExtendedWorkspace) void loadWorkspaceAndLiveContext();
                 }}
-                onNavigationGuardChange={onNavigationGuardChange}
+                onNavigationGuardChange={registerNativePaneGuard}
                 onOpenTreatmentEntry={onOpenTreatmentEntry}
                 onOpenAccount={onOpenAccount}
               />

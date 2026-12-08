@@ -53,6 +53,7 @@ export const HTTP_PERMISSIONS: Readonly<Record<string, Readonly<Partial<Record<H
   "/api/hr/staff/[id]/history": { GET: ADMIN, POST: ADMIN },
   "/api/hr/staff/[id]/schedule-history": { GET: ADMIN, POST: ADMIN },
   "/api/hr/directory": { GET: FRONT_DESK },
+  "/api/owner/hr-trash": { GET: ADMIN, POST: ADMIN },
   "/api/hr/contracts": { GET: ADMIN, POST: ADMIN },
   "/api/hr/contracts/[id]": { GET: ADMIN, PATCH: ADMIN, POST: ADMIN },
   "/api/hr/schedules": { GET: FRONT_DESK, POST: ADMIN },

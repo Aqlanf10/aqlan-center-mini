@@ -137,7 +137,7 @@ export type AuditAction =
   | "hr.staff.create" | "hr.staff.update" | "hr.staff.link_user" | "hr.staff.unlink_user"
   | "task.create" | "task.update" | "task.status" | "task.assign" | "task.visibility"
   | "task.comment" | "task.checklist" | "task.link" | "task.unlink"
-  | "hr.contract.create" | "hr.contract.update" | "hr.contract.approve" | "hr.contract.terminate" | "hr.contract.addendum"
+  | "hr.contract.create" | "hr.contract.update" | "hr.contract.approve" | "hr.contract.terminate" | "hr.contract.addendum" | "hr.contract.trash" | "hr.contract.restore"
   | "hr.schedule.create" | "hr.schedule.update"
   | "hr.attendance.record" | "hr.attendance.correct" | "hr.attendance.overtime"
   | "hr.leave.request" | "hr.leave.decision" | "hr.leave.balance_adjust"
@@ -170,6 +170,8 @@ export const AUDIT_LABEL: Record<AuditAction, string> = {
   "hr.contract.update": "تعديل عقد",
   "hr.contract.approve": "اعتماد عقد",
   "hr.contract.terminate": "إنهاء عقد",
+  "hr.contract.trash": "نقل مسودة عقد إلى سلة المالك",
+  "hr.contract.restore": "استعادة مسودة عقد من سلة المالك",
   "hr.contract.addendum": "إصدار ملحق عقد",
   "hr.schedule.create": "إنشاء جدول دوام",
   "hr.schedule.update": "تعديل جدول دوام",
@@ -419,6 +421,7 @@ export const AUDIT_LABEL: Record<AuditAction, string> = {
  * على المالك قراءة ألف سطر ليصل إلى العشرة التي تهمّه.
  */
 export const SENSITIVE_ACTIONS: AuditAction[] = [
+  "hr.contract.trash", "hr.contract.restore",
   "appointment.capacity_override",
   "appointment_service.create", "appointment_service.update",
   "appointment_service.activate", "appointment_service.deactivate",

@@ -23,7 +23,7 @@ vi.mock("@/components/LegacyHistory", () => ({ LegacyHistory: "mock-history" }))
 vi.mock("@/components/PatientPlans", () => ({ PatientPlans: "mock-plans" }));
 vi.mock("@/components/DentalChart", () => ({ DentalChart: "mock-chart" }));
 vi.mock("@/components/PatientDocuments", () => ({ PatientDocuments: "mock-documents" }));
-vi.mock("@/components/PatientOrtho", () => ({ PatientOrtho: "mock-ortho" }));
+vi.mock("next/dynamic", () => ({ default: () => "mock-ortho" }));
 vi.mock("@/components/PatientEndo", () => ({ PatientEndo: "mock-endo" }));
 vi.mock("@/components/PatientLabOrders", () => ({ PatientLabOrders: "mock-lab" }));
 vi.mock("@/components/PatientReferrals", () => ({ PatientReferrals: "mock-referrals" }));
@@ -304,38 +304,39 @@ describe("real patient page workflow owner", () => {
     expect(urls(fetcher).some((url) => url.endsWith("/cases"))).toBe(false);
   });
 
-  it("keeps daily and advanced orthodontic drafts mounted until their own navigation guard releases", async () => {
-    Object.defineProperty(window, "history", { value: {
-      replaceState: (_state: unknown, _title: string, url: URL) => { window.location.href = url.toString(); },
-    } });
+  it("uses one sessions-first orthodontic workspace without exposing an alternate editor switch", async () => {
     seedFetch();
-    const view = mountPage(7, "?tab=ortho&orthoTab=sessions");
+    const view = mountPage(7, "?tab=treatment&sub=ortho");
     await flush();
-    const clickSwitch = () => {
-      const button = elements(view.render()).find(item => item.type === "button" && (
-        words(item.props.children as ReactNode) === "فتح ملف التقويم المتقدم" ||
-        words(item.props.children as ReactNode) === "العودة إلى الشدّات اليومية"
-      ));
-      expect(button).toBeDefined();
-      (button!.props.onClick as () => void)();
-    };
-    const register = child(view.render(), "mock-ortho").props.onNavigationGuardChange as (guard: () => boolean) => () => void;
-    const releaseDaily = register(() => false);
-    clickSwitch();
-    expect(window.location.search).toBe("?tab=ortho&orthoTab=sessions");
-    expect(child(view.render(), "mock-ortho")).toBeDefined();
-    releaseDaily();
-    clickSwitch();
-    expect(window.location.search).toBe("?tab=ortho&orthoTab=overview");
-    const editor = elements(view.render()).find(item => item.props.patientName === "Synthetic patient 7" && item.props.onNavigationGuardChange === register);
-    expect(editor?.props.patientId).toBe(7);
-    const releaseEditor = register(() => false);
-    clickSwitch();
-    expect(window.location.search).toBe("?tab=ortho&orthoTab=overview");
-    releaseEditor();
-    clickSwitch();
-    expect(window.location.search).toBe("?tab=ortho");
-    expect(child(view.render(), "mock-ortho")).toBeDefined();
+    const tree = view.render();
+    const workspace = child(tree, "mock-ortho");
+    expect(workspace.props).toMatchObject({
+      patientId: 7, patientName: "Synthetic patient 7", initialTab: "sessions",
+      onNavigationGuardChange: expect.any(Function),
+    });
+    expect(elements(tree).filter(item => item.type === "mock-ortho")).toHaveLength(1);
+    expect(words(tree)).not.toContain("فتح ملف التقويم المتقدم");
+  });
+
+  it("preserves explicit existing orthodontics and cephalometry links", async () => {
+    seedFetch();
+    const overview = mountPage(7, "?tab=ortho&orthoTab=overview");
+    await flush();
+    expect(child(overview.render(), "mock-ortho").props.initialTab).toBe("overview");
+    seedFetch();
+    const ceph = mountPage(7, "?tab=treatment&sub=ceph&orthoTab=overview");
+    await flush();
+    expect(child(ceph.render(), "mock-ortho").props).toMatchObject({
+      initialTab: "sessions", context: { patientId: 7, pillar: "diagnostics" },
+    });
+  });
+
+  it("does not mount the unified workspace with a malformed explicit case context", async () => {
+    seedFetch();
+    const view = mountPage(7, "?tab=treatment&sub=ortho&orthoCaseId=invalid");
+    await flush();
+    expect(elements(view.render()).some(item => item.type === "mock-ortho")).toBe(false);
+    expect(words(view.render())).toContain("مرجع العلاج في الرابط غير صالح");
   });
 
   it("retires a nonempty legacy banner on malformed refresh and rejects an older success", async () => {
