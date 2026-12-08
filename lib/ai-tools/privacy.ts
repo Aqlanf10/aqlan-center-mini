@@ -6,10 +6,10 @@
  * العنوان، البريد، الهوية) إلى أي مزوّد خارجي إطلاقاً.
  */
 
-// Redact compound identity values in complete JSON documents without reserializing
+// Redact scalar and compound identity values in complete JSON documents without reserializing
 // adjacent clinical data. Token boundaries, not regex nesting guesses, determine
 // the end of each sensitive object/array (including escaped strings and nested arrays).
-function maskStructuredIdentityContainers(text: string): string {
+function maskStructuredIdentityValues(text: string): string {
   if (!/^\s*[\[{]/.test(text)) return text;
   try { JSON.parse(text); } catch { return text; }
 
@@ -25,15 +25,25 @@ function maskStructuredIdentityContainers(text: string): string {
   };
   const tokens = /"(?:\\[\s\S]|[^"\\])*"|[{}\[\]:,]/g;
   const compound = /[ \t\r\n]*:[ \t\r\n]*([\[{])/y;
+  const scalar = /[ \t\r\n]*:[ \t\r\n]*("(?:\\[\s\S]|[^"\\])*"|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)(?=[ \t\r\n]*[,}\]])/y;
   const chunks: string[] = [];
   let cursor = 0;
   let token: RegExpExecArray | null;
   while ((token = tokens.exec(text)) !== null) {
     if (token[0][0] !== '"') continue;
-    compound.lastIndex = tokens.lastIndex;
-    if (!compound.exec(text)) continue;
     const marker = markerForKey(JSON.parse(token[0]));
     if (!marker) continue;
+    scalar.lastIndex = tokens.lastIndex;
+    const scalarMatch = scalar.exec(text);
+    if (scalarMatch) {
+      const start = scalar.lastIndex - scalarMatch[1].length;
+      chunks.push(text.slice(cursor, start), JSON.stringify(marker));
+      cursor = scalar.lastIndex;
+      tokens.lastIndex = cursor;
+      continue;
+    }
+    compound.lastIndex = tokens.lastIndex;
+    if (!compound.exec(text)) continue;
     const start = compound.lastIndex - 1;
     tokens.lastIndex = compound.lastIndex;
     let depth = 1;
@@ -59,7 +69,7 @@ export function deIdentifyClinicalContext(
 ): string {
   if (!text) return "";
 
-  let cleaned = maskStructuredIdentityContainers(text);
+  let cleaned = maskStructuredIdentityValues(text);
 
   // Redact explicit JSON patient identifiers before generic text/number rules.
   // Keep the key and a valid quoted placeholder for both string and numeric values.
