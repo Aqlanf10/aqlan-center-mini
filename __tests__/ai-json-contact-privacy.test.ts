@@ -75,3 +75,31 @@ describe("Labelled plain-text archive identifiers (synthetic fixtures only)", ()
     expect(deIdentifyClinicalContext(input)).toBe(expected);
   });
 });
+
+
+describe("Delimited inline archive identifiers (synthetic fixtures only)", () => {
+  it.each([
+  [
+    "FDI: 42; MRN: ARCH-0123",
+    "FDI: 42; [معرف مريض محمي]"
+  ],
+  [
+    "Dose: 25 mg, Patient file ID: SYN-XY7; FDI: 14",
+    "Dose: 25 mg, [معرف مريض محمي]; FDI: 14"
+  ],
+  [
+    "FDI: 14، رقم الملف الطبي: ARCH-AB1؛ Dose: 25 mg",
+    "FDI: 14، [معرف مريض محمي]؛ Dose: 25 mg"
+  ],
+  [
+    "{\"note\":\"FDI: 42; MRN: ARCH-0123\",\"dose\":\"25 mg\"}",
+    "{\"note\":\"FDI: 42; [معرف مريض محمي]\",\"dose\":\"25 mg\"}"
+  ],
+  [
+    "FDI: 42; Measurement: 12 mm",
+    "FDI: 42; Measurement: 12 mm"
+  ]
+])("masks inline archive identifiers without swallowing adjacent clinical data (%j)", (input, expected) => {
+    expect(deIdentifyClinicalContext(input)).toBe(expected);
+  });
+});
