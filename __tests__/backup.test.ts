@@ -115,6 +115,24 @@ describe("النسخة الاحتياطية", () => {
     expect(sqlValueForColumn("infinity", "timestamp without time zone")).toBe("'infinity'");
   });
 
+  it("preserves PostgreSQL float specials and signed zero instead of silently replacing them with NULL", async () => {
+    const db = new PGlite();
+    try {
+      await db.exec("CREATE TABLE synthetic_float_archive (id integer, r real, d double precision)");
+      const types = new Map([["id", "integer"], ["r", "real"], ["d", "double precision"]]);
+      const values = [null, Number.NaN, Infinity, -Infinity, -0, 1.25];
+      for (const [index, value] of values.entries()) {
+        await db.exec(insertStatement("synthetic_float_archive", ["id", "r", "d"], { id: index + 1, r: value, d: value }, types));
+      }
+      const { rows } = await db.query("SELECT r::text AS r, d::text AS d FROM synthetic_float_archive ORDER BY id");
+      expect(rows).toEqual([null, "NaN", "Infinity", "-Infinity", "-0", "1.25"].map(value => ({ r: value, d: value })));
+      expect(sqlValueForColumn(Number.NaN, "integer")).toBe("NULL");
+      expect(sqlValueForColumn(null, "double precision")).toBe("NULL");
+    } finally {
+      await db.close();
+    }
+  });
+
   it("leaves the existing selection unchanged for scalar tables", () => {
     expect(backupSelectColumns([
       { column_name: "id", data_type: "integer" },
