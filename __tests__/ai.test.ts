@@ -171,6 +171,33 @@ describe("الاستدعاء — يقترح ولا يعتمد", () => {
     expect(sent).toContain("Class II");
   });
 
+  it("masks structured identifiers at the final outbound boundary without relying on the route", async () => {
+    const { impl, calls } = mockFetch({ choices: [{ message: { content: "OK" } }] });
+    const synthetic = JSON.stringify({
+      patientName: "Synthetic Fixture",
+      fullName: "Synthetic Full Name",
+      patientFileNumber: "SYN-A9",
+      phone: "1234",
+      dob: "2001-02-03",
+      clinical: { fdi: 42, dose: "25 mg", wire: [0.016, 0.022] },
+    });
+    const result = await aiChat(
+      { messages: [{ role: "user", content: synthetic }], fetchImpl: impl },
+      config(),
+    );
+    expect(result.ok).toBe(true);
+    expect(calls).toHaveLength(1);
+    const outbound = JSON.parse(JSON.parse(String(calls[0].init.body)).messages[0].content);
+    expect(outbound).toEqual({
+      patientName: "[اسم مريض محمي]",
+      fullName: "[اسم مريض محمي]",
+      patientFileNumber: "[معرف مريض محمي]",
+      phone: "[بيانات اتصال محمية]",
+      dob: "[تاريخ ميلاد محمي]",
+      clinical: { fdi: 42, dose: "25 mg", wire: [0.016, 0.022] },
+    });
+  });
+
   it("خطأ المزوّد يعيد فشلًا برسالة لا يرمي استثناء", async () => {
     const { impl } = mockFetch({ error: { message: "invalid api key" } }, 401);
     const result: AiChatResult = await aiChat(
@@ -189,5 +216,32 @@ describe("الاستدعاء — يقترح ولا يعتمد", () => {
     );
     expect(result.ok).toBe(false);
     expect(result.error).toContain("فارغ");
+  });
+});
+
+
+describe("Provider-boundary invisible identity separators (synthetic fixtures only)", () => {
+  it.each([
+    ["FDI 42; archive 1234\u200B5678", "FDI 42; archive •••"],
+    ["FDI 14; email synthetic\u200F@example.invalid", "FDI 14; email •••"],
+    ["Wire 0.016 × 0.022; dose 25 mg", "Wire 0.016 × 0.022; dose 25 mg"],
+  ])("normalizes formatting controls before legacy redaction (%j)", (input, expected) => {
+    expect(sanitizeForPrivacy(input)).toBe(expected);
+  });
+
+  it("redacts a JSON identity key with a raw invisible separator", () => {
+    const input = JSON.stringify({ "patient\u200BName": "Synthetic Alias", fdi: 42 });
+    expect(JSON.parse(sanitizeForPrivacy(input))).toEqual({
+      patientName: "[اسم مريض محمي]",
+      fdi: 42,
+    });
+  });
+
+  it("redacts an escaped invisible separator in a decoded JSON identity key", () => {
+    const input = '{"patient\\u200BName":"Synthetic Alias","fdi":42}';
+    expect(JSON.parse(sanitizeForPrivacy(input))).toEqual({
+      "patient\u200BName": "[اسم مريض محمي]",
+      fdi: 42,
+    });
   });
 });

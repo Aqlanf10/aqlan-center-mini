@@ -16,6 +16,19 @@ function joinUrl(baseUrl: string, path: string): string {
   return `${baseUrl.replace(/\/+$/, "")}${path.startsWith("/") ? path : `/${path}`}`;
 }
 
+// One classification for the probe and the actual request. An official host
+// with a wrong path, query, fragment, scheme or port is a configuration error,
+// not a third-party compatible provider eligible for a weaker probe.
+function classifyOpenAiEndpoint(targetUrl: string, path: string): "direct" | "compatible" | "invalid" {
+  const url = new URL(targetUrl);
+  // A DNS absolute name denotes the same host; do not let its trailing dot
+  // select the less strict compatible-provider contract.
+  if (url.hostname.replace(/\.$/, "") !== "api.openai.com") return "compatible";
+  return url.href === `https://api.openai.com${path}` ? "direct" : "invalid";
+}
+
+const INVALID_OPENAI_ENDPOINT = "عنوان OpenAI الرسمي لا يطابق مسار البروتوكول المحدد.";
+
 /**
  * (P2/S7) بوابة SSRF الموحدة قبل كل نداء صادر: البنية + السياسة + DNS،
  * وترويسات المزود المخصصة معقّمة. لا محول ينسج fetch خارجها.
@@ -58,6 +71,7 @@ export class OpenAiCompatibleAdapter implements AIProviderAdapter {
       temperature?: number;
       timeoutMs?: number;
       fetchImpl?: typeof fetch;
+      requireResponseModel?: boolean;
     },
     config: AiProviderConfig,
   ): Promise<AiChatResult> {
@@ -101,21 +115,36 @@ export class OpenAiCompatibleAdapter implements AIProviderAdapter {
     const timeoutMs = options.timeoutMs ?? config.timeoutMs ?? 30000;
 
     try {
+      // Match the official endpoint, not the provider label or a lookalike host.
+      // Third-party compatible APIs need not implement the store parameter.
+      const endpointKind = classifyOpenAiEndpoint(targetUrl, "/v1/chat/completions");
+      if (endpointKind === "invalid") {
+        return { ok: false, content: "", model: config.model, latencyMs: Date.now() - started, error: INVALID_OPENAI_ENDPOINT };
+      }
+      const directOpenAi = endpointKind === "direct";
       const response = await doFetch(targetUrl, {
         method: "POST",
         headers,
         body: JSON.stringify({
           model: config.model,
           messages,
-          max_tokens: options.maxTokens ?? config.maxTokens ?? 1024,
-          temperature: options.temperature ?? config.temperature ?? 0.2,
+          // Official OpenAI uses the current token parameter for chats as well as
+          // probes. Reasoning families can reject custom sampling settings;
+          // retain the configured temperature for other models and providers.
+          ...(directOpenAi
+            ? { max_completion_tokens: options.maxTokens ?? (options.requireResponseModel ? 256 : config.maxTokens ?? 1024),
+                ...(options.requireResponseModel || /^(?:o\d+(?:-|$)|gpt-[56](?:[.-]|$))/i.test(config.model)
+                  ? {} : { temperature: options.temperature ?? config.temperature ?? 0.2 }) }
+            : { max_tokens: options.maxTokens ?? config.maxTokens ?? 1024,
+                temperature: options.temperature ?? config.temperature ?? 0.2 }),
+          ...(directOpenAi ? { store: false } : {}),
           stream: false,
         }),
         redirect: "error",
         signal: AbortSignal.timeout(timeoutMs),
       });
 
-      const payload = (await response.json().catch(() => null)) as { error?: { message?: string }; message?: string; choices?: { message?: { content?: string } }[] } | null;
+      const payload = (await response.json().catch(() => null)) as { error?: { message?: string }; message?: string; model?: string; choices?: { finish_reason?: string; message?: { content?: string; refusal?: string | null } }[] } | null;
 
       if (!response.ok) {
         /* (P2-FIX-4) تفصيلة المزود الخام تُعقَّم: بريئة ⇒ ملخص مُقيَّد،
@@ -124,12 +153,25 @@ export class OpenAiCompatibleAdapter implements AIProviderAdapter {
         return { ok: false, content: "", model: config.model, latencyMs: Date.now() - started, error: `رفض المزوّد (${config.name}): ${providerFailureCategory(response.status)}${detail ? ` — ${detail}` : ""}` };
       }
 
-      const content = payload?.choices?.[0]?.message?.content ?? "";
+      const choice = payload?.choices?.[0];
+      // A direct OpenAI clinical chat must satisfy the same completion contract as
+      // the probe. Partial or refused text must not be presented as a successful answer.
+      // Compatible third-party providers may use a different response contract.
+      const requireCompleteResponse = directOpenAi || options.requireResponseModel;
+      if (requireCompleteResponse && (payload?.error != null || choice?.finish_reason !== "stop"
+        || choice.message?.refusal != null || typeof choice.message?.content !== "string")) {
+        return { ok: false, content: "", model: config.model, latencyMs: Date.now() - started, error: "لم يكتمل رد OpenAI بنهاية طبيعية أو تضمن رفضًا." };
+      }
+      const content = choice?.message?.content ?? "";
       if (!content.trim()) {
         return { ok: false, content: "", model: config.model, latencyMs: Date.now() - started, error: `أعاد المزود (${config.name}) ناتجاً فارغاً.` };
       }
 
-      return { ok: true, content, model: config.model, latencyMs: Date.now() - started };
+      const responseModel = typeof payload?.model === "string" ? payload.model.trim() : "";
+      if (requireCompleteResponse && !responseModel) {
+        return { ok: false, content: "", model: config.model, latencyMs: Date.now() - started, error: "لم يحدد رد OpenAI النموذج الذي نفذ الطلب." };
+      }
+      return { ok: true, content, model: responseModel || config.model, latencyMs: Date.now() - started };
     } catch (err) {
       const isTimeout = err instanceof Error
         && (err.name === "TimeoutError" || err.name === "AbortError" || /timeout|aborted/i.test(err.message));
@@ -141,24 +183,40 @@ export class OpenAiCompatibleAdapter implements AIProviderAdapter {
   }
 
   async testConnection(config: AiProviderConfig, fetchImpl?: typeof fetch): Promise<AiTestOutcome> {
+    let directOpenAi = false;
+    try {
+      const endpointKind = classifyOpenAiEndpoint(joinUrl(config.baseUrl, config.apiEndpoint || "/chat/completions"), "/v1/chat/completions");
+      if (endpointKind === "invalid") return { ok: false, message: INVALID_OPENAI_ENDPOINT, latencyMs: 0 };
+      directOpenAi = endpointKind === "direct";
+    } catch {
+      return { ok: false, message: "عنوان المزود غير صالح.", latencyMs: 0 };
+    }
     const result = await this.chat(
       {
-        messages: [
-          { role: "system", content: "أداة فحص اتصال. أجب بكلمة واحدة فقط: جاهز." },
-          { role: "user", content: "فحص" },
-        ],
-        maxTokens: 16,
+        messages: directOpenAi
+          ? [{ role: "user", content: "Reply with READY only." }]
+          : [
+            { role: "system", content: "أداة فحص اتصال. أجب بكلمة واحدة فقط: جاهز." },
+            { role: "user", content: "فحص" },
+          ],
+        maxTokens: directOpenAi ? 256 : 16,
         temperature: 0,
         timeoutMs: 15000,
         fetchImpl,
+        requireResponseModel: directOpenAi,
       },
       config,
     );
 
+    if (directOpenAi && result.ok && result.content.trim() !== "READY") {
+      return { ok: false, message: "لم يُعد OpenAI علامة التحقق المطلوبة READY.", latencyMs: result.latencyMs };
+    }
     return {
       ok: result.ok,
       message: result.ok
-        ? `الاتصال ناجح بـ ${config.name} — النموذج ${result.model} (${result.latencyMs} م.ث)`
+        ? directOpenAi
+          ? `الاتصال ناجح بـ OpenAI — النموذج ${result.model} (${result.latencyMs} م.ث)`
+          : `نجح اختبار المزود المتوافق ${config.name} — ليس إثباتًا لاتصال مباشر بـ OpenAI.`
         : (result.error ?? "فشل الاتصال بالمزود."),
       latencyMs: result.latencyMs,
     };
@@ -427,6 +485,11 @@ export class OpenAiResponsesAdapter implements AIProviderAdapter {
       return fail("تعذر فك تشفير المفتاح.");
     }
     const targetUrl = joinUrl(config.baseUrl, config.apiEndpoint || "/responses");
+    try {
+      if (classifyOpenAiEndpoint(targetUrl, "/v1/responses") === "invalid") return fail(INVALID_OPENAI_ENDPOINT);
+    } catch {
+      return fail("عنوان المزود غير صالح.");
+    }
     const guard = await guardOutbound(targetUrl, config, options);
     if ("error" in guard) return fail(guard.error);
     const input = options.messages.map((m) => ({
@@ -495,9 +558,7 @@ export class OpenAiResponsesAdapter implements AIProviderAdapter {
       };
     }
     // The wire protocol alone is not proof of a direct OpenAI connection.
-    const endpoint = new URL(joinUrl(config.baseUrl, config.apiEndpoint || "/responses"));
-    const directOpenAi = endpoint.origin === "https://api.openai.com"
-      && endpoint.pathname === "/v1/responses" && !endpoint.search;
+    const directOpenAi = classifyOpenAiEndpoint(joinUrl(config.baseUrl, config.apiEndpoint || "/responses"), "/v1/responses") === "direct";
     return {
       ok: true,
       message: directOpenAi

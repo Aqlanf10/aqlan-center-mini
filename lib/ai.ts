@@ -24,6 +24,7 @@ import { getPool, recordAudit } from "./db";
 import { decryptSecret, encryptSecret, maskKey } from "./secretbox";
 import { assertSafeOutboundUrl } from "./safe-outbound-url";
 import { providerFailureCategory, sanitizeProviderDetail } from "./redact";
+import { maskStructuredIdentityValues, stripPrivacyFormattingControls } from "./ai-tools/privacy";
 
 // ─── المزوّدون ───────────────────────────────────────────────────────────────
 
@@ -219,7 +220,10 @@ export async function saveAiSettings(
        model = EXCLUDED.model,
        api_key_enc = COALESCE(EXCLUDED.api_key_enc, ai_settings.api_key_enc),
        updated_by = EXCLUDED.updated_by,
-       updated_at = EXCLUDED.updated_at`,
+       updated_at = EXCLUDED.updated_at,
+       last_test_at = NULL,
+       last_test_ok = NULL,
+       last_test_message = NULL`,
     [input.enabled, input.provider, base, model, newKeyEnc, actor],
   );
 
@@ -252,7 +256,9 @@ export async function saveAiSettings(
  * لا تُنبَّه عليها — لأن ما فات التنبيه فات.
  */
 export function sanitizeForPrivacy(text: string): string {
-  return text
+  // Apply the same structured identity guard at the final provider boundary,
+  // even when a caller bypasses the chat route. Retain the legacy numeric guard.
+  return maskStructuredIdentityValues(stripPrivacyFormattingControls(text))
     // أرقام من 5 خانات فأكثر: هواتف، ملفات، هويات. أقل من ذلك قيمٌ سريرية مشروعة
     // (سنوات ميلاد، زوايا، قياسات) — فلا تُمسّ حتى لا يفسد الاقتراح نفسه.
     .replace(/[\d\u0660-\u0669]{5,}/g, "•••")
@@ -413,36 +419,62 @@ export async function testAiConnection(
   fetchImpl?: typeof fetch,
 ): Promise<AiTestOutcome> {
   const settings = await getAiSettings();
-  const result = await aiChat(
-    {
+  const candidate = input.apiKey?.trim()
+    ? { ...settings, apiKeyEnc: encryptSecret(input.apiKey.trim()) }
+    : settings;
+  let directOpenAi = false;
+  try {
+    const url = new URL(joinUrl(candidate.baseUrl, "/chat/completions"));
+    directOpenAi = url.origin === "https://api.openai.com"
+      && url.pathname === "/v1/chat/completions" && !url.search && !url.hash;
+  } catch { /* The legacy transport returns its normal safe validation error. */ }
+
+  let outcome: AiTestOutcome;
+  if (directOpenAi && candidate.enabled) {
+    // Reuse the audited adapter rather than certifying a non-empty legacy response.
+    const { OpenAiCompatibleAdapter } = await import("./ai-providers/adapters");
+    outcome = await new OpenAiCompatibleAdapter().testConnection({
+      id: "legacy-openai", name: "OpenAI", protocolType: "openai-compatible",
+      baseUrl: candidate.baseUrl, model: candidate.model, models: [candidate.model],
+      apiKeyEnc: candidate.apiKeyEnc, enabled: candidate.enabled,
+      timeoutMs: 20000, maxTokens: 256, temperature: 0, priority: 1, isDefault: true,
+    }, fetchImpl);
+  } else {
+    const result = await aiChat({
       messages: [
         { role: "system", content: "أداة فحص اتصال. أجب بكلمة واحدة فقط: جاهز." },
         { role: "user", content: "فحص" },
       ],
-      maxTokens: 16,
-      temperature: 0,
-      timeoutMs: 20_000,
-      fetchImpl,
-    },
-    // إن أُرسل مفتاح جديدًا لم يُحفظ بعد — نختبر به قبل الحفظ حتى لا يضطر المالك
-    // إلى حفظ مفتاح خاطئ ليعرف أنه خاطئ.
-    input.apiKey && input.apiKey.trim().length > 0
-      ? { ...settings, apiKeyEnc: encryptSecret(input.apiKey.trim()) }
-      : settings,
-  );
+      maxTokens: 16, temperature: 0, timeoutMs: 20000, fetchImpl,
+    }, candidate);
+    outcome = {
+      ok: result.ok,
+      message: result.ok
+        ? `نجح اختبار المزود المتوافق — ليس إثباتًا لاتصال مباشر بـ OpenAI (${result.latencyMs} م.ث)`
+        : (result.error ?? "فشل الاتصال."),
+      latencyMs: result.latencyMs,
+    };
+  }
 
-  const outcome: AiTestOutcome = {
-    ok: result.ok,
-    message: result.ok ? `الاتصال ناجح — النموذج ${result.model} (${result.latencyMs} م.ث)` : (result.error ?? "فشل الاتصال."),
-    latencyMs: result.latencyMs,
-  };
-
-  await getPool().query(
-    `UPDATE ai_settings
-     SET last_test_at = NOW(), last_test_ok = $1, last_test_message = $2
-     WHERE id = 1`,
-    [outcome.ok, outcome.message],
-  );
+  // A temporary credential must never certify or invalidate the saved credential.
+  if (!input.apiKey?.trim()) {
+    // Only certify the exact configuration that was sent to the provider.
+    // A concurrent settings save invalidates existing evidence and must not
+    // receive a late result for the previous credential or model.
+    const persisted = await getPool().query(
+      `UPDATE ai_settings
+       SET last_test_at = NOW(), last_test_ok = $1, last_test_message = $2
+       WHERE id = 1 AND api_key_enc IS NOT DISTINCT FROM $3
+         AND enabled = $4 AND provider = $5 AND base_url = $6 AND model = $7`,
+      [outcome.ok, outcome.message, settings.apiKeyEnc, settings.enabled,
+        settings.provider, settings.baseUrl, settings.model],
+    );
+    if (persisted.rowCount !== 1) {
+      outcome = { ok: false, message: "تغيّرت إعدادات المزود أثناء الاختبار؛ أعد الاختبار بالإعدادات الحالية.", latencyMs: outcome.latencyMs };
+    }
+  } else if (outcome.ok) {
+    outcome.message += " — اختبار مفتاح مؤقت فقط؛ لم يُعتمد المفتاح المحفوظ.";
+  }
 
   // في السجل: النتيجة والزمن فقط — لا مفتاح ولا بصمته.
   await recordAudit({
