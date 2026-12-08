@@ -48,9 +48,10 @@ export default async function ReceiptPage({ params, searchParams }: { params: Pr
 
   return (
     <>
-      <PrintButton docType="receipt" docId={id} requireAuthorization={session.role === "reception"} />
+      <PrintButton docType="receipt" docId={id} />
       <ReprintMark printed={printed > 0} />
-      <div className="sheet sheet-a6">
+      <p className="receipt-print-instruction">استخدم زر «اطبع» في صفحة السند لتسجيل الطباعة.</p>
+      <div className="sheet sheet-a6 receipt-print-sheet">
         <PrintHeader settings={settings} title={receiptDocumentTitle(payment.kind, provenance)} compact />
 
         {/* Native A6 keeps its compact identity flow; the shared boxed grid

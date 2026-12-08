@@ -3,9 +3,9 @@ import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
 import { recordReceptionReceiptPrint } from "@/lib/reception-receipt-print";
 import { CollectionScopeDenied } from "@/lib/reception-collection-scope";
-import { getPrescription, recordAudit, recordPrint } from "@/lib/db";
+import { getPayment, getPrescription, recordAudit, recordPrint } from "@/lib/db";
 import { canAccessPatient } from "@/lib/patient-access";
-import { canHandleMoney, isAdmin } from "@/lib/roles";
+import { canHandleMoney, canViewMoney, isAdmin } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
@@ -71,11 +71,20 @@ export async function POST(request: Request) {
       return NextResponse.json({ message: "الوصفة غير موجودة." }, { status: 404 });
     }
     docId = String(saved.id);
-  } else if (!canHandleMoney(session.role)) {
+  } else if (!(docType === "receipt" ? canViewMoney(session.role) : canHandleMoney(session.role))) {
     return NextResponse.json({ message: "المستندات المالية للإدارة والاستقبال." }, { status: 403 });
   }
 
   try {
+    if (docType === "receipt") {
+      const receiptId = Number(docId);
+      if (!/^[1-9]\d*$/.test(docId) || !Number.isSafeInteger(receiptId)) {
+        return NextResponse.json({ message: "رقم السند غير صالح." }, { status: 400 });
+      }
+      if (!await getPayment(receiptId)) {
+        return NextResponse.json({ message: "السند غير موجود." }, { status: 404 });
+      }
+    }
     const previous = await recordPrint({ docType, docId, printedBy: session.username });
     if (previous > 0) {
       await recordAudit({
@@ -86,7 +95,10 @@ export async function POST(request: Request) {
     }
     return NextResponse.json({ reprint: previous > 0, previous });
   } catch {
-    // الطباعة لا تُمنع لتعذّر التسجيل: ورقةٌ بلا علامة أهون من مريض بلا سند.
+    if (docType === "receipt") {
+      return NextResponse.json({ message: "تعذّر تسجيل طباعة السند. أعد المحاولة." }, { status: 503 });
+    }
+    // لا نغيّر سلوك المستندات الأخرى في هذا النقل.
     return NextResponse.json({ reprint: false, previous: 0 });
   }
 }

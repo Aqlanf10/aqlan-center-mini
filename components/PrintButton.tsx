@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 /**
  * زر الطباعة — ويسجّل الطبعة قبل أن يطبع.
@@ -9,23 +9,47 @@ import { useState } from "react";
  * الخارجة** لا على التي بعدها. ولو سُجّل بعد الطباعة لخرجت النسخة الثانية نظيفة
  * وظهرت العلامة على الثالثة — وهي بالضبط الحالة التي جاءت العلامة لتغطيتها.
  *
- * ويطبع حتى لو تعذّر التسجيل: ورقةٌ بلا علامة أهون من مريض ينتظر سنده.
+ * ينتظر زر السند تأكيد تسجيل محاولة الطباعة قبل فتح حوار المتصفح.
  */
-export function PrintButton({ docType, docId, requireAuthorization = false }: {
-  requireAuthorization?: boolean;
+export function PrintButton({ docType, docId }: {
   docType?: "receipt" | "invoice" | "voucher" | "statement" | "prescription";
   docId?: string | number;
 } = {}) {
   const [busy, setBusy] = useState(false);
-
   const [error, setError] = useState("");
+  const pending = useRef(false);
+  const button = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    delete document.documentElement.dataset.reprint;
+    if (docType !== "receipt") return;
+    const disarm = () => { delete document.documentElement.dataset.registeredReceipt; };
+    const shortcut = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "p") {
+        event.preventDefault();
+        if (!event.repeat) button.current?.click();
+      }
+    };
+    disarm();
+    window.addEventListener("afterprint", disarm);
+    window.addEventListener("keydown", shortcut);
+    return () => {
+      window.removeEventListener("afterprint", disarm);
+      window.removeEventListener("keydown", shortcut);
+      disarm();
+      delete document.documentElement.dataset.reprint;
+    };
+  }, [docType, docId]);
 
   const print = async () => {
-    if (busy) return;
+    if (pending.current) return;
+    pending.current = true;
+    if (docType === "receipt") delete document.documentElement.dataset.registeredReceipt;
     setError("");
     setBusy(true);
-    let canPrint = !requireAuthorization;
+    delete document.documentElement.dataset.reprint;
     try {
+      if (docType === "receipt" && docId === undefined) throw new Error("missing_receipt_id");
       if (docType && docId !== undefined) {
         const response = await fetch("/api/print-log", {
           method: "POST",
@@ -33,27 +57,28 @@ export function PrintButton({ docType, docId, requireAuthorization = false }: {
           body: JSON.stringify({ docType, docId }),
         });
         const payload = await response.json().catch(() => null);
-        if (requireAuthorization) {
-          canPrint = response.ok && typeof payload?.reprint === "boolean";
-          if (!canPrint) setError(payload?.message ?? "تعذّر التحقق من صلاحية الطباعة.");
-        }
+        if (docType === "receipt" && (!response.ok || typeof payload?.reprint !== "boolean" || !Number.isSafeInteger(payload.previous) || payload.previous < 0 || payload.reprint !== (payload.previous > 0))) throw new Error("print_registration_failed");
         if (payload?.reprint) {
           // تُكشف العلامة في الصفحة نفسها، ثم يُنتظر إطار رسم واحد لتخرج معها.
           document.documentElement.dataset.reprint = "true";
           await new Promise((resolve) => requestAnimationFrame(() => resolve(null)));
         }
       }
+      if (docType === "receipt") document.documentElement.dataset.registeredReceipt = "true";
+      window.print();
     } catch {
-      if (requireAuthorization) setError("تعذّر التحقق من صلاحية الطباعة.");
+      delete document.documentElement.dataset.registeredReceipt;
+      if (docType === "receipt") setError("تعذّر تأكيد تسجيل طباعة السند. تحقّق من الاتصال ثم أعد المحاولة.");
+      else window.print();
     } finally {
+      pending.current = false;
       setBusy(false);
-      if (canPrint) window.print();
     }
   };
 
   return (
     <div className="print-actions">
-      <button type="button" onClick={() => void print()} disabled={busy}>
+      <button ref={button} type="button" onClick={() => void print()} disabled={busy}>
         {busy ? "…" : "اطبع"}
       </button>
       {error && <p role="alert">{error}</p>}
