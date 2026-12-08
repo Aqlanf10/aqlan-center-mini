@@ -125,6 +125,13 @@ export function sqlValueForColumn(value: unknown, dataType: string | undefined):
     const text = typeof value === "string" ? value : JSON.stringify(value);
     return `'${text.replace(/'/g, "''")}'`;
   }
+  // pg decodes float4/float8 as JS numbers. Unlike SQL NULL, PostgreSQL
+  // accepts NaN and both infinities; preserve them and signed zero verbatim.
+  // This is archive fidelity, not permission to record invalid clinical values.
+  if ((dataType === "real" || dataType === "double precision") && typeof value === "number") {
+    if (!Number.isFinite(value)) return sqlValue(String(value));
+    if (Object.is(value, -0)) return sqlValue("-0");
+  }
   if (dataType === "ARRAY" && typeof value === "string") return sqlValue(value);
   if (dataType === "ARRAY" || (Array.isArray(value) && dataType === undefined)) {
     return arrayLiteral(value as unknown[]);
