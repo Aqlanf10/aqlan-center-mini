@@ -22,3 +22,15 @@ describe("JSON contact field privacy (synthetic fixtures only)", () => {
     ]);
   });
 });
+
+describe("Labelled plain-text contact privacy (synthetic fixtures only)", () => {
+  it.each([
+    ["Phone: 1234\nFDI: 42", "[بيانات اتصال محمية]\nFDI: 42"],
+    ["Patient phone: +1 (202) 555-0100; dose: 25 mg", "[بيانات اتصال محمية]; dose: 25 mg"],
+    ["رقم الهاتف: ١٢٣٤\nFDI: 14", "[بيانات اتصال محمية]\nFDI: 14"],
+    ['{"phone":"1234","fdi":42}', '{"phone":"[بيانات اتصال محمية]","fdi":42}'],
+    ["FDI: 42\nMeasurement: 12 mm", "FDI: 42\nMeasurement: 12 mm"],
+  ])("redacts explicitly labelled contact values without changing adjacent clinical data (%j)", (input, expected) => {
+    expect(deIdentifyClinicalContext(input)).toBe(expected);
+  });
+});
