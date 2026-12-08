@@ -47,3 +47,31 @@ describe("Alternate structured record identifiers (synthetic fixtures only)", ()
     expect(JSON.parse(deIdentifyClinicalContext(JSON.stringify(input)))).toEqual(expected);
   });
 });
+
+
+describe("Labelled plain-text archive identifiers (synthetic fixtures only)", () => {
+  it.each([
+  [
+    "MRN: ARCH-0123; FDI: 42",
+    "[معرف مريض محمي]; FDI: 42"
+  ],
+  [
+    "Medical record number: SYN-A9\nDose: 25 mg",
+    "[معرف مريض محمي]\nDose: 25 mg"
+  ],
+  [
+    "Patient file ID: SYN-XY7, measurement: 12 mm",
+    "[معرف مريض محمي], measurement: 12 mm"
+  ],
+  [
+    "رقم الملف الطبي: ARCH-AB1\nFDI: 14",
+    "[معرف مريض محمي]\nFDI: 14"
+  ],
+  [
+    "FDI: 42\nMeasurement: 12 mm",
+    "FDI: 42\nMeasurement: 12 mm"
+  ]
+])("redacts archive identifiers while preserving clinical fields (%j)", (input, expected) => {
+    expect(deIdentifyClinicalContext(input)).toBe(expected);
+  });
+});
