@@ -20,7 +20,7 @@ export function deIdentifyClinicalContext(
 
   // Redact explicit JSON patient identifiers before generic text/number rules.
   // Keep the key and a valid quoted placeholder for both string and numeric values.
-  cleaned = cleaned.replace(/("(?:patient[ \t_-]?(?:id|number)|معر[ّ]?ف[ \t]+المريض(?:ة)?|رقم[ \t]+المريض(?:ة)?)"[ \t\r\n]*:[ \t\r\n]*)(?:"(?:\\[^\r\n]|[^"\\\r\n])*"|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)(?=[ \t\r\n]*[,}\]])/giu, '$1"[معرف مريض محمي]"');
+  cleaned = cleaned.replace(/("(?:patient[ \t_-]?(?:id|number)|(?:medical[ \t_-]*record|patient[ \t_-]*file|file|record)[ \t_-]*(?:id|number)|mrn|رقم[ \t]+الملف|معر[ّ]?ف[ \t]+المريض(?:ة)?|رقم[ \t]+المريض(?:ة)?)"[ \t\r\n]*:[ \t\r\n]*)(?:"(?:\\[^\r\n]|[^"\\\r\n])*"|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)(?=[ \t\r\n]*[,}\]])/giu, '$1"[معرف مريض محمي]"');
 
   // Mask explicit contact fields as whole JSON scalars before free-text rules.
   // This includes short extensions and quoted international numbers; retain valid JSON.
