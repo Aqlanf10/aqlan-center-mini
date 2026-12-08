@@ -38,6 +38,10 @@ export function deIdentifyClinicalContext(
   // formatted numbers. Do not consume the next clinical field or JSON keys.
   cleaned = cleaned.replace(/^[ \t]*(?:(?:patient[ \t_-]+)?(?:phone(?:[ \t_-]+number)?|mobile(?:[ \t_-]+number)?|telephone)|(?:رقم[ \t]+)?(?:الهاتف|الجوال|الموبايل)|هاتف[ \t]+المريض(?:ة)?)[ \t]*[:：][ \t]*[^\r\n\u2028\u2029,،;؛]+/gimu, "[بيانات اتصال محمية]");
 
+  // Short labelled contact values may appear after a clinical field or inside a JSON note.
+  // Restrict the match to complete digit tokens and preserve structural delimiters.
+  cleaned = cleaned.replace(/([,،;؛][ \t]*)(?:(?:patient[ \t_-]+)?(?:phone(?:[ \t_-]+number)?|mobile(?:[ \t_-]+number)?|telephone)|(?:رقم[ \t]+)?(?:الهاتف|الجوال|الموبايل)|هاتف[ \t]+المريض(?:ة)?)[ \t]*[:：][ \t]*[0-9\u0660-\u0669\u06F0-\u06F9]{1,6}(?=[ \t]*(?:$|[\r\n\u2028\u2029,،;؛"\\}\]]))/giu, "$1[بيانات اتصال محمية]");
+
   // 1. تقنيع البريد الإلكتروني
   // Mask Unicode local parts and domains as a whole, including mixed-script addresses.
   cleaned = cleaned.replace(/[\p{L}\p{M}\p{N}._%+-]+@[\p{L}\p{M}\p{N}-]+(?:\.[\p{L}\p{M}\p{N}-]+)+/gu, "[بريد محمي]");
