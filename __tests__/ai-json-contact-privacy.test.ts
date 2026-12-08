@@ -281,3 +281,157 @@ describe("Delimited and numeric birth date privacy (synthetic fixtures only)", (
     expect(deIdentifyClinicalContext(input)).toBe(expected);
   });
 });
+
+
+describe("Compound structured identity privacy (synthetic fixtures only)", () => {
+  it.each([
+  [
+    {
+      "phone": [
+        "1234",
+        "5678"
+      ],
+      "fdi": 42
+    },
+    {
+      "phone": "[بيانات اتصال محمية]",
+      "fdi": 42
+    }
+  ],
+  [
+    {
+      "patientAddress": {
+        "line1": "Synthetic House",
+        "district": "Synthetic District"
+      },
+      "dose": "25 mg"
+    },
+    {
+      "patientAddress": "[عنوان محمي]",
+      "dose": "25 mg"
+    }
+  ],
+  [
+    {
+      "passportNumber": {
+        "value": "SYN-Z9"
+      },
+      "fdi": 14
+    },
+    {
+      "passportNumber": "[وثيقة هوية محمية]",
+      "fdi": 14
+    }
+  ],
+  [
+    {
+      "dob": [
+        "2001",
+        "02",
+        "03"
+      ],
+      "age": 25
+    },
+    {
+      "dob": "[تاريخ ميلاد محمي]",
+      "age": 25
+    }
+  ],
+  [
+    {
+      "clinical": {
+        "patientName": {
+          "given": "Synthetic",
+          "family": "Fixture"
+        },
+        "wire": [
+          0.016,
+          0.022
+        ]
+      },
+      "fdi": 24
+    },
+    {
+      "clinical": {
+        "patientName": "[اسم مريض محمي]",
+        "wire": [
+          0.016,
+          0.022
+        ]
+      },
+      "fdi": 24
+    }
+  ],
+  [
+    {
+      "رقم الملف": {
+        "nested": [
+          "ARCH-SYN",
+          {
+            "note": "literal } and [ bracket"
+          }
+        ]
+      },
+      "fdi": 44
+    },
+    {
+      "رقم الملف": "[معرف مريض محمي]",
+      "fdi": 44
+    }
+  ],
+  [
+    {
+      "phone": null,
+      "clinical": {
+        "measurements": [
+          12,
+          25
+        ]
+      }
+    },
+    {
+      "phone": null,
+      "clinical": {
+        "measurements": [
+          12,
+          25
+        ]
+      }
+    }
+  ],
+  [
+    {
+      "notes": [
+        "literal phone text"
+      ],
+      "wire": [
+        0.016,
+        0.022
+      ]
+    },
+    {
+      "notes": [
+        "literal phone text"
+      ],
+      "wire": [
+        0.016,
+        0.022
+      ]
+    }
+  ]
+])("masks explicit compound identity fields while retaining clinical values (%j)", (input, expected) => {
+    expect(JSON.parse(deIdentifyClinicalContext(JSON.stringify(input)))).toEqual(expected);
+  });
+  it.each([
+  [
+    "{ \"\\u0070hone\" : [\"1234\"], \"measurement\": 12.00 }",
+    "{ \"\\u0070hone\" : \"[بيانات اتصال محمية]\", \"measurement\": 12.00 }"
+  ],
+  [
+    "{\"note\":\"quoted \\\"phone\\\": [1234]\",\"fdi\":42}",
+    "{\"note\":\"quoted \\\"phone\\\": [1234]\",\"fdi\":42}"
+  ]
+])("preserves unaffected JSON tokens and escaped keys (%j)", (input, expected) => {
+    expect(deIdentifyClinicalContext(input)).toBe(expected);
+  });
+});
