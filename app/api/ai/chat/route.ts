@@ -72,6 +72,10 @@ export async function POST(request: Request) {
     return privateChatJson({ message: "حساب المستخدم غير نشط أو غير موجود." }, { status: 403 });
   }
 
+  if (user.role && user.role !== session.role) {
+    return privateChatJson({ message: "تغيّرت صلاحيات الحساب. سجّل الدخول من جديد." }, { status: 403 });
+  }
+
   const hasPermission = canUseAiChat(session.role, user.permissions);
   if (!hasPermission) {
     return privateChatJson(
@@ -205,7 +209,7 @@ export async function POST(request: Request) {
     permissions: user.permissions ?? null,
     canViewAllPatients: user.permissions?.canViewAllPatients ?? (session.role !== "doctor"),
     canViewClinicFinance: user.permissions?.canViewClinicFinance ?? session.role === "admin",
-    canViewOwnCommissions: user.permissions?.canViewOwnCommissions ?? true,
+    canViewOwnCommissions: user.permissions?.canViewOwnCommissions ?? (session.role === "admin" || session.role === "doctor"),
     canManageInventory: session.role === "admin" || session.role === "reception",
     todayISO,
     isDbConnected,

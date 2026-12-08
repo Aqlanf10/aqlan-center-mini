@@ -37,7 +37,7 @@ describe("AI Action Tools & Autonomous Bot Capabilities", () => {
     expect(findToolByNameOrAlias("whatsapp_reminder")?.name).toBe("generate_whatsapp_reminder");
   });
 
-  it("should validate and execute create_patient tool in mock mode", async () => {
+  it("should validate and confirm create_patient but refuse offline persistence", async () => {
     // خطأ عند عدم إرسال الاسم
     const failRes = await executeAiTool("create_patient", { fullName: "" }, mockContext);
     expect(failRes.success).toBe(false);
@@ -71,9 +71,14 @@ describe("AI Action Tools & Autonomous Bot Capabilities", () => {
       ...mockContext,
       confirmationToken: res.confirmation!.token,
     });
-    expect(confirmed.success).toBe(true);
-    expect(confirmed.textSummary).toContain("محمد أحمد الكامل");
-    expect(confirmed.cards?.length).toBeGreaterThan(0);
+    // A signed confirmation is not evidence of persistence when the database is offline.
+    expect(confirmed.success).toBe(false);
+    expect(confirmed.textSummary).toContain("لم يتم حفظ أي سجل");
+    expect(confirmed.textSummary).not.toContain("تم بنجاح");
+    expect(confirmed.cards ?? []).toHaveLength(0);
+    expect(confirmed.actions ?? []).toHaveLength(0);
+    expect(confirmed.data).toBeUndefined();
+    expect(confirmed.patientIdAccessed).toBeUndefined();
 
     // حماية إعادة التشغيل (Replay) قاعدةُ بيانات ذرّية — تُختبر بسجلها الخاص
     // في ai-confirmation-security.test.ts بمحاكاة claimToolConfirmation.
@@ -101,12 +106,19 @@ describe("AI Action Tools & Autonomous Bot Capabilities", () => {
     expect(response.cards && response.cards.length).toBeGreaterThan(0);
   });
 
-  it("should process direct appointment booking intent autonomously", async () => {
+  it("routes direct appointment booking intent but refuses offline patient confirmation", async () => {
     const response = await processAssistantQuery(
       "احجز موعد للمريض طارق غداً الساعة 5 عصراً",
-      mockContext,
+      { ...mockContext, pendingConfirmation: undefined },
     );
-    expect(response.answer).toContain("موعد");
+    expect(response.intent).toBe("action_book_appointment");
+    expect(response.toolsUsed).toContain("book_appointment");
+    expect(response.answer).toContain("تعذر تثبيت هوية المريض");
+    expect(response.answer).toContain("قاعدة البيانات غير متصلة");
+    expect(response.confirmation).toBeUndefined();
+    expect(response.cards ?? []).toHaveLength(0);
+    expect(response.actions ?? []).toHaveLength(0);
+    expect(response.patientIdAccessed).toBeUndefined();
   });
 
   it("should process WhatsApp message generation autonomously", async () => {

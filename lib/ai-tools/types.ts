@@ -128,6 +128,8 @@ export interface StructuredAiResponse {
   model: string;
   latencyMs: number;
   generatedAt: string;
+  /** المعرّف الداخلي للمريض الذي فُتح ملفه بصورة قطعية ومصرّح بها — لربط الأسئلة اللاحقة في نفس المحادثة فقط. */
+  patientIdAccessed?: number;
   /** تأكيدٌ معلّق لأداة تغيير حالة — تعرضه الواجهة بأزرار «تأكيد التنفيذ / إلغاء». */
   confirmation?: ToolConfirmationOffer;
 }

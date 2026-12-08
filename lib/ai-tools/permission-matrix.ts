@@ -128,8 +128,8 @@ export const AI_TOOL_API_MATRIX: Record<string, AiToolApiMatrixEntry> = {
   get_cephalometric_summary: {
     canonicalName: "get_cephalometric_summary",
     apiEquivalents: ["/api/ceph", "print/ceph/[id]"],
-    apiPermissionModel: "canViewXrays للطبيب + canAccessPatient.",
-    aiRequiredPermissions: ["canViewXrays"], aiAllowedRoles: ["admin", "reception", "doctor"],
+    apiPermissionModel: "الإدارة والطبيب فقط؛ canViewXrays للطبيب + canAccessPatient.",
+    aiRequiredPermissions: ["canViewXrays"], aiAllowedRoles: ["admin", "doctor"],
     requiresClinicalIdentity: false,
   },
 

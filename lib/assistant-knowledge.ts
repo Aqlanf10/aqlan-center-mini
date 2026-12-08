@@ -1,3 +1,4 @@
+import { assistantBalanceText } from "./ai-tools/balance-text";
 /**
  * بنك المعرفة السريري والإداري الذكي لمركز د. عقلان لطب وتقويم الأسنان
  * (Aqlan Center Assistant Knowledge & Live Database Engine)
@@ -14,6 +15,8 @@
 import {
   getPool,
   ensureSchema,
+  findPatientsByExactFileNumber,
+  findPatientsByExactPhone,
   searchPatients,
   getPatientFile,
   patientLedger,
@@ -26,7 +29,19 @@ import {
 } from "./db";
 import { canAccessPatient } from "./patient-access";
 import type { SessionPayload } from "./auth";
-import { balancesText, patientBalancesByCurrency, toCurrencyPaymentLikes, formatMoney, CLINIC_BASE_CURRENCY, type Currency } from "./money";
+import {
+  activeBalanceCurrencies,
+  patientBalancesByCurrency,
+  toCurrencyPaymentLikes,
+  formatMoney,
+  CLINIC_BASE_CURRENCY,
+  type Currency,
+} from "./money";
+import {
+  classifyStaffPatientTerm,
+  normalizeVisibleDigits,
+  stripYemenPhonePrefix,
+} from "./patient-visible-id";
 import { clinicDateString, getAppointmentTypeLabel } from "./schedule";
 import { CATEGORY_LABEL, DEFAULT_SERVICES } from "./services-catalog";
 import { displayBasePrice, loadAiPriceList } from "./ai-tools/price-list";
@@ -40,13 +55,11 @@ function isDbAvailable(): boolean {
     ""
   ).toLowerCase();
 
-  // تجنب محاولة الاتصال بخادم وهمي في بيئة الفحص الآلي CI أو عناوين الـ placeholder
+  // تجنب محاولة الاتصال بخادم وهمي في عناوين الـ placeholder فقط
   if (
-    url.includes("127.0.0.1:5432/aqlan_center_ci") ||
-    url.includes("ci:ci@") ||
+    url.includes("/aqlan_center_ci") ||
     url.includes("ci-placeholder") ||
-    url.includes("ep-ci-placeholder") ||
-    (process.env.CI === "true" && url.includes("127.0.0.1"))
+    url.includes("ep-ci-placeholder")
   ) {
     return false;
   }
@@ -95,7 +108,23 @@ const GENERIC_PATIENT_WORDS = new Set([
  */
 export function extractPatientIdentifier(text: string): string | null {
   const normalized = text.trim();
-  const lower = normalized.toLowerCase();
+  const withAsciiDigits = normalizeVisibleDigits(normalized);
+  const lower = withAsciiDigits.toLowerCase();
+
+  // 0. إذا كتب الموظف رقم ملف ظاهر أو رقم هاتف منفرداً (مثل «45» أو «BRW-01500» أو «777555111»)
+  const bareTrimmed = withAsciiDigits.replace(/[؟?]+$/, "").trim();
+  if (/^[A-Za-z]{1,8}-\d{1,18}$/.test(bareTrimmed) && bareTrimmed.length <= 27) {
+    return bareTrimmed.toUpperCase();
+  }
+  if (/^\d{1,6}$/.test(bareTrimmed)) {
+    return bareTrimmed;
+  }
+  if (/^[+\d][\d\s()-]{5,24}$/.test(bareTrimmed)) {
+    const compact = bareTrimmed.replace(/[\s()+-]/g, "");
+    if (/^\d{7,18}$/.test(compact)) {
+      return stripYemenPhonePrefix(compact);
+    }
+  }
 
   // استبعاد الاستفسارات السريرية أو شروحات البرنامج أو التقارير العامة
   if (
@@ -120,6 +149,10 @@ export function extractPatientIdentifier(text: string): string | null {
     lower.includes("يعاني من") ||
     lower.includes("يعاني") ||
     lower.includes("مديونية مرضى") ||
+    lower.includes("مديونيات") ||
+    lower.includes("أعمار الديون") ||
+    lower.includes("90 يوم") ||
+    lower.includes("30 يوم") ||
     lower.includes("مرضى التقويم") ||
     lower.includes("أكثر المرضى مديونية") ||
     lower.includes("أكثر عشرة مرضى") ||
@@ -138,20 +171,38 @@ export function extractPatientIdentifier(text: string): string | null {
     return null;
   }
 
+  // فحص رقم الملف ذي البادئة (مثل P-001 أو BRW-01500 أو BRW-7000 أو SECA-001)
+  const prefixedCodeMatch = withAsciiDigits.match(/\b([A-Za-z]{1,8}-\d{1,18})\b/);
+  if (prefixedCodeMatch && !/^(?:covid|sars|icd)-/i.test(prefixedCodeMatch[1])) {
+    return prefixedCodeMatch[1].toUpperCase();
+  }
+  const compactPCodeMatch = withAsciiDigits.match(/\b([Pp]\d{2,18})\b/);
+  if (compactPCodeMatch) return compactPCodeMatch[1].toUpperCase();
+
+  // فحص رقم الهاتف اليمني (9 أرقام تبدأ بـ 7 أو مع رمز الدولة +967 / 00967 / 0)
+  const phoneMatch = withAsciiDigits.match(/(?:^|\s|\+)(?:00967|967)?0?(7\d{8})\b/);
+  if (phoneMatch) return phoneMatch[1];
+
+  const explicitPhoneMatch = withAsciiDigits.match(
+    /(?:برقم\s+الهاتف|رقم\s+الهاتف|هاتف\s+رقم|صاحب\s+الرقم|لرقم\s+الهاتف)\s*:?\s*\+?(\d[\d\s()-]{6,18}\d)/,
+  );
+  if (explicitPhoneMatch) {
+    const digits = explicitPhoneMatch[1].replace(/\D/g, "");
+    if (digits.length >= 7) return stripYemenPhonePrefix(digits);
+  }
+
+  // فحص رقم الملف الورقي القصير ضمن عبارة ملف/مريض صريحة (مثل «ملف 45» أو «رقم الملف 45» أو «المريض رقم 45»)
+  const paperFileMatch = withAsciiDigits.match(
+    /(?:رقم\s+الملف|رقم\s+ملف|ملف\s+رقم|الملف\s+رقم|ملف\s+المريض\s+رقم|ملف\s+المريضة\s+رقم|ملف\s+المريض|ملف\s+المريضة|المريض\s+رقم|المريضة\s+رقم|مريض\s+رقم|مريضة\s+رقم|حساب\s+ملف|رصيد\s+ملف|مديونية\s+ملف|بيانات\s+ملف|معلومات\s+ملف|الملف|لملف|ملف)\s*:?\s*#?(\d{1,6})(?!\d)/,
+  );
+  if (paperFileMatch) return paperFileMatch[1];
+
   // فحص نمط اللهجة اليمنية: "فلان كم عليه؟" / "محمد كم عليه؟"
   const yemeniKamAlayh = normalized.match(/^([^\s؟?,،.:!]+(?:\s+[^\s؟?,،.:!]+){0,2})\s+كم\s+عليه/);
   if (yemeniKamAlayh && yemeniKamAlayh[1]) {
     const candidate = cleanStopWords(yemeniKamAlayh[1]);
     if (candidate.length >= 2) return candidate;
   }
-
-  // فحص رقم الملف بنمط P-001 أو P-123
-  const fileCodeMatch = normalized.match(/\b[Pp]-?\d+\b/);
-  if (fileCodeMatch) return fileCodeMatch[0].toUpperCase();
-
-  // فحص رقم الهاتف اليمني (9 أرقام تبدأ بـ 7 أو مع رمز الدولة 967)
-  const phoneMatch = normalized.match(/\b(?:967)?(7\d{8})\b/);
-  if (phoneMatch) return phoneMatch[1];
 
   // أنماط الاستعلام الصريحة: "المريض فلان" / "المريضة فلانة"
   const patientMatch = normalized.match(
@@ -254,40 +305,36 @@ export async function resolvePatientInquiry(
       ? (context?.doctorPartyId ?? -1)
       : null;
 
-  // 1. البحث عن المريض بالاسم أو الهاتف أو رقم الملف — النتائج من المسموح فقط
-  let matches: PatientSummary[] = [];
-
-  // إذا كان المدخل رقمي صرف: الحاجز المركزي **قبل** فتح أي ملف — كان هنا
-  // getPatientFile(id) مباشرة بلا حارس، فيكفي رقمٌ ممرَّر في النص لفتح ملفٍ
-  // ليس للمتصل. الرفض لا يكشف وجود المريض أصلاً.
-  if (/^\d+$/.test(identifier) && Number(identifier) > 0 && Number(identifier) < 100000) {
-    const allowed = await canAccessPatient(callerSession, Number(identifier)).catch(() => false);
-    if (!allowed) return deniedResult;
-    const file = await getPatientFile(Number(identifier)).catch(() => null);
-    if (file) {
-      matches = [
-        {
-          id: file.patient.id,
-          patientNumber: file.patient.patientNumber,
-          fullName: file.patient.fullName,
-          phone: file.patient.phone,
-          medicalAlert: file.patient.medicalAlert,
-        },
-      ];
+  // 1. البحث عن المريض بالاسم أو الهاتف أو رقم الملف الظاهر — لا استعلام بالمعرّف الداخلي `patients.id`
+  const classified = classifyStaffPatientTerm(identifier);
+  let candidateRows: PatientSummary[] = [];
+  if (
+    classified.kind === "prefixed_file_number" ||
+    classified.kind === "short_paper_file_number"
+  ) {
+    const exactRows = await findPatientsByExactFileNumber(classified.fileNumber).catch(() => []);
+    if (new Set(exactRows.map((m) => m.id)).size > 1) {
+      return deniedResult;
     }
+    candidateRows = exactRows;
+  } else if (classified.kind === "phone_or_file_number") {
+    candidateRows = await findPatientsByExactPhone(
+      classified.rawTerm,
+      classified.normalizedPhone,
+      doctorPartyId,
+    ).catch(() => []);
+  } else {
+    candidateRows = await searchPatients(classified.term, 10, doctorPartyId).catch(() => []);
   }
 
-  if (matches.length === 0) {
-    const scoped = await searchPatients(identifier, 6, doctorPartyId).catch(() => []);
-    // دفاع في العمق: نتائج الاسم تُفلتر بالحارس المركزي نفسه — مجال البحث
-    // بـdoctorPartyId شرطٌ ضروري لا كافٍ (ومن بلا سياقٍ مثبت لا نتائج).
-    const allowed: PatientSummary[] = [];
-    for (const match of scoped) {
-      if (await canAccessPatient(callerSession, match.id).catch(() => false)) {
-        allowed.push(match);
-      }
+  const matches: PatientSummary[] = [];
+  for (const match of candidateRows) {
+    if (await canAccessPatient(callerSession, match.id).catch(() => false)) {
+      matches.push(match);
     }
-    matches = allowed;
+  }
+  if (candidateRows.length > 0 && matches.length === 0) {
+    return deniedResult;
   }
 
   // لم نجد أي مريض
@@ -295,31 +342,28 @@ export async function resolvePatientInquiry(
     return {
       found: false,
       type: "patient",
-      reply: `🔍 **استعلام عن مريض:** لم أجد في النظام أي مريض مسجل باسم أو رقم «${identifier}».
-- يمكنك تجربة كتابة الاسم الثلاثي أو جزء منه.
-- أو البحث برقم الهاتف أو رقم الملف السكني (مثل P-10).`,
+      reply: `🔍 **استعلام عن مريض:** لم أجد في النظام أي مريض مسجل يطابق البحث ضمن صلاحياتك.
+- يمكنك تجربة كتابة الاسم الثلاثي أو البحث برقم الهاتف أو رقم الملف.`,
     };
   }
 
-  // إذا وجدنا أكثر من مريض ولم يحدد المستخدم واحداً بالضبط
-  if (matches.length > 1 && !matches.some((m) => m.fullName.trim() === identifier.trim())) {
+  // عند الالتباس لا يُختار ملف بالتخمين أبداً
+  if (matches.length > 1) {
     const listText = matches
       .map(
         (m, idx) =>
-          `${idx + 1}. **${m.fullName}** — رقم الملف: \`${m.patientNumber}\` — هاتف: \`${m.phone || "غير مسجل"}\`${
-            m.medicalAlert ? ` (⚠️ ${m.medicalAlert})` : ""
-          }`,
+          `${idx + 1}. **${m.fullName}** — رقم الملف: \`${m.patientNumber}\` — هاتف: \`${m.phone || "غير مسجل"}\``,
       )
       .join("\n");
 
     return {
       found: true,
       type: "patient",
-      reply: `🔍 **عثرت على (${matches.length}) نتائج تطابق «${identifier}»:**
+      reply: `🔍 **عثرت على (${matches.length}) نتائج تطابق «${identifier}» — لم يتم اختيار ملف بالتخمين:**
 
 ${listText}
 
-💡 *للإجابة الدقيقة، يرجى كتابة اسم المريض كاملاً أو كتابة رقم ملفه السكني.*`,
+💡 *للإجابة الدقيقة، يرجى كتابة رقم الملف المطلوب.*`,
     };
   }
 
@@ -373,8 +417,11 @@ ${listText}
     ),
     openingMinorsOf(ledger.openings),
   );
-  const balance = balances[CLINIC_BASE_CURRENCY];
-  const balText = balancesText(balances);
+  const activeCurrencies = activeBalanceCurrencies(balances, CLINIC_BASE_CURRENCY);
+  const billedByCurrency = activeCurrencies.map((c) => formatMoney(balances[c].billedMinor, c)).join(" · ");
+  const collectedByCurrency = activeCurrencies.map((c) => formatMoney(balances[c].collectedMinor, c)).join(" · ");
+  const dueByCurrency = activeCurrencies.map((c) => formatMoney(balances[c].dueMinor, c)).join(" · ");
+  const balText = assistantBalanceText(balances);
 
   // تصنيف نية السؤال: هل سأل عن الحساب والمالية؟ أم عن المواعيد؟ أم عن التنبيه الطبي؟
   const isFinanceQuery =
@@ -450,8 +497,8 @@ ${listText}
   if (isFinanceQuery && canSeePatientMoney) {
     headerFocus = `💰 **الوضع المالي والحساب:**
 > ### 💳 **${balText}**
-• **إجمالي المفوتر:** ${formatMoney(balance.billedMinor, CLINIC_BASE_CURRENCY)}
-• **إجمالي المسدد:** ${formatMoney(balance.collectedMinor, CLINIC_BASE_CURRENCY)}
+• **إجمالي المفوتر:** ${billedByCurrency}
+• **إجمالي المسدد:** ${collectedByCurrency}
 ${ledger.openings.map((opening) => `• **رصيد سابق:** ${formatMoney(opening.amountMinor, opening.currency)}\n`).join("")}• **عدد الفواتير:** ${ledger.invoices.length} فاتورة | **عدد سندات القبض:** ${ledger.payments.length} سند
 
 ---`;
@@ -484,7 +531,7 @@ ${headerFocus}
 • **التنبيه الطبي:** ${p.medicalAlert ? `⚠️ **${p.medicalAlert}**` : "سليم (لا توجد موانع مسجلة)"}
 
 ${canSeePatientMoney ? `💵 **الملخص المالي السريع:**
-• **الحساب الحالي:** **${balText}** (المفوتر: ${formatMoney(balance.billedMinor, CLINIC_BASE_CURRENCY)} | المسدد: ${formatMoney(balance.collectedMinor, CLINIC_BASE_CURRENCY)})
+• **الحساب الحالي:** **${balText}** (المفوتر: ${billedByCurrency} | المسدد: ${collectedByCurrency})
 
 ` : "💵 **الملخص المالي:** محجوب — عرض أرصدة المرضى يتطلب صلاحية رؤية مدفوعات المرضى.\n\n"}🗓️ **المواعيد والزيارات:**
 ${aptSummary}
@@ -499,7 +546,7 @@ ${p.note ? `\n📝 **ملاحظة إدارية:** ${p.note}` : ""}`;
 الاسم: ${p.fullName} | رقم الملف: ${p.patientNumber} | الهاتف: ${p.phone || "لا يوجد"}
 التنبيه الطبي: ${p.medicalAlert || "لا يوجد"}
 ${canSeePatientMoney
-    ? `الرصيد المالي: ${balText} (مفوتر: ${balance.billedMinor} ر.ي، مسدد: ${balance.collectedMinor} ر.ي، متبقي: ${balance.dueMinor} ر.ي)`
+    ? `الرصيد المالي: ${balText} (مفوتر: ${billedByCurrency}، مسدد: ${collectedByCurrency}، متبقي: ${dueByCurrency})`
     : "الرصيد المالي: محجوب — المتصل بلا صلاحية رؤية مدفوعات المرضى."}
 المواعيد: ${upcomingApt ? `موعد قادم في ${upcomingApt.scheduledDate} ${upcomingApt.scheduledTime}` : "لا يوجد موعد قادم"}
 آخر زيارة: ${lastVisit ? lastVisit.arrivedAt : "لا توجد"}`;

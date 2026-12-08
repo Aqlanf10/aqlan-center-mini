@@ -79,7 +79,7 @@ const DEFAULTS = {
 };
 
 /** يقرأ الصف الوحيد — بلا صفٍّ يعيد الافتراضي: الخدمة معطّلة حتى يضبطها المالك. */
-export async function getAiSettings(): Promise<AiSettingsRow> {
+export async function getAiSettings(): Promise<AiSettingsRow & { savedRevision: string | null; storedProvider: string | null }> {
   const { rows } = await getPool().query<{
     enabled: boolean;
     provider: string;
@@ -91,8 +91,9 @@ export async function getAiSettings(): Promise<AiSettingsRow> {
     last_test_message: string | null;
     updated_by: string | null;
     updated_at: Date | null;
+    saved_revision: string | null;
   }>(`SELECT enabled, provider, base_url, model, api_key_enc,
-             last_test_at, last_test_ok, last_test_message, updated_by, updated_at
+             last_test_at, last_test_ok, last_test_message, updated_by, updated_at, updated_at::text AS saved_revision
       FROM ai_settings WHERE id = 1`);
 
   if (rows.length === 0) {
@@ -108,6 +109,8 @@ export async function getAiSettings(): Promise<AiSettingsRow> {
       lastTestMessage: null,
       updatedBy: null,
       updatedAt: null,
+      savedRevision: null,
+      storedProvider: null,
     };
   }
 
@@ -136,6 +139,8 @@ export async function getAiSettings(): Promise<AiSettingsRow> {
     lastTestMessage: row.last_test_message,
     updatedBy: row.updated_by,
     updatedAt: row.updated_at,
+    savedRevision: row.saved_revision,
+    storedProvider: row.provider,
   };
 }
 
@@ -210,9 +215,9 @@ export async function saveAiSettings(
     ? encryptSecret(input.apiKey.trim())
     : null;
 
-  await getPool().query(
+  const saved = await getPool().query(
     `INSERT INTO ai_settings (id, enabled, provider, base_url, model, api_key_enc, updated_by, updated_at)
-     VALUES (1, $1, $2, $3, $4, $5, $6, NOW())
+     VALUES (1, $1, $2, $3, $4, $5, $6, clock_timestamp())
      ON CONFLICT (id) DO UPDATE SET
        enabled = EXCLUDED.enabled,
        provider = EXCLUDED.provider,
@@ -223,9 +228,15 @@ export async function saveAiSettings(
        updated_at = EXCLUDED.updated_at,
        last_test_at = NULL,
        last_test_ok = NULL,
-       last_test_message = NULL`,
+       last_test_message = NULL
+     WHERE EXCLUDED.api_key_enc IS NOT NULL OR ai_settings.api_key_enc IS NULL
+       OR (ai_settings.provider = EXCLUDED.provider AND ai_settings.base_url = EXCLUDED.base_url)`,
     [input.enabled, input.provider, base, model, newKeyEnc, actor],
   );
+
+  if (saved.rowCount === 0) {
+    throw new Error("أدخل مفتاحًا جديدًا عند تغيير المزوّد أو عنوان الخدمة.");
+  }
 
   // تفاصيل التدقيق: المفاتيح لا القيم — يكفي للسؤال «من غيّر إعدادات الخدمة؟»
   // بلا نقل أي سرّ إلى سجل لا يُحذف منه.
@@ -368,7 +379,9 @@ export async function aiChat(options: AiChatOptions, config?: AiSettingsRow): Pr
       /* (P2-FIX-4) تفصيلة المزود الخام (payload.error.message) بيانات غير
          موثوقة: تُفحص عبر طبقة التعقيم — بريئة ⇒ ملخص مُقيَّد؛ حاملة سرّ/
          مسار/رابط ⇒ التصنيف العام الآمن حصراً. لا رسالة خام تخرج أو تُخزَّن. */
-      const detail = sanitizeProviderDetail(payload?.error?.message ?? payload?.message);
+      const rawDetail = payload?.error?.message ?? payload?.message;
+      const detail = typeof rawDetail === "string" && rawDetail.includes(apiKey)
+        ? null : sanitizeProviderDetail(rawDetail);
       return {
         ok: false,
         content: "",
@@ -387,7 +400,8 @@ export async function aiChat(options: AiChatOptions, config?: AiSettingsRow): Pr
        وما عداه ⇒ تعذّر وصول — مع تفصيلة مُعقّمة إن بريئة فقط. */
     const isTimeout = error instanceof Error
       && (error.name === "TimeoutError" || error.name === "AbortError" || /timeout|aborted/i.test(error.message));
-    const detail = isTimeout ? null : sanitizeProviderDetail(error instanceof Error ? error.message : undefined);
+    const rawDetail = error instanceof Error ? error.message : undefined;
+    const detail = isTimeout || rawDetail?.includes(apiKey) ? null : sanitizeProviderDetail(rawDetail);
     return {
       ok: false,
       content: "",
@@ -419,6 +433,9 @@ export async function testAiConnection(
   fetchImpl?: typeof fetch,
 ): Promise<AiTestOutcome> {
   const settings = await getAiSettings();
+  if (!input.apiKey?.trim() && !settings.savedRevision) {
+    return { ok: false, message: "تعذّر التحقق من إصدار إعدادات المزود؛ احفظ الإعدادات ثم أعد الاختبار.", latencyMs: 0 };
+  }
   const candidate = input.apiKey?.trim()
     ? { ...settings, apiKeyEnc: encryptSecret(input.apiKey.trim()) }
     : settings;
@@ -465,9 +482,10 @@ export async function testAiConnection(
       `UPDATE ai_settings
        SET last_test_at = NOW(), last_test_ok = $1, last_test_message = $2
        WHERE id = 1 AND api_key_enc IS NOT DISTINCT FROM $3
-         AND enabled = $4 AND provider = $5 AND base_url = $6 AND model = $7`,
+         AND enabled = $4 AND provider = $5 AND base_url = $6 AND model = $7
+         AND updated_at::text IS NOT DISTINCT FROM $8`,
       [outcome.ok, outcome.message, settings.apiKeyEnc, settings.enabled,
-        settings.provider, settings.baseUrl, settings.model],
+        settings.storedProvider, settings.baseUrl, settings.model, settings.savedRevision],
     );
     if (persisted.rowCount !== 1) {
       outcome = { ok: false, message: "تغيّرت إعدادات المزود أثناء الاختبار؛ أعد الاختبار بالإعدادات الحالية.", latencyMs: outcome.latencyMs };

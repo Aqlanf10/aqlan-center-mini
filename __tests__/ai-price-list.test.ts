@@ -123,6 +123,39 @@ describe("get_service_prices (management) — same contract", () => {
     expect(result.textSummary).toContain("تقويم ثابت معدني");
   });
 
+  it("never substitutes unrelated service prices for an unmatched keyword", async () => {
+    mocks.listServices.mockResolvedValue([clinicService()]);
+    const result = await getServicePrices({ keyword: "غير موجود اصطناعياً" }, context);
+    expect(result.success).toBe(true);
+    expect(result.data).toEqual([]);
+    expect(result.table?.rows).toEqual([]);
+    expect(result.textSummary).toContain("لا توجد خدمات مطابقة");
+    expect(JSON.stringify(result)).not.toContain("تقويم ثابت معدني");
+  });
+
+  it("honours the intersection of keyword and category without falling back", async () => {
+    mocks.listServices.mockResolvedValue([clinicService()]);
+    const result = await getServicePrices({ keyword: "تقويم", category: "endodontics" }, context);
+    expect(result.data).toEqual([]);
+    expect(result.table?.rows).toEqual([]);
+    expect(result.cards?.[0]?.value).toBe("0");
+  });
+
+  it("returns an explicit empty result for a genuinely empty clinic catalogue", async () => {
+    mocks.listServices.mockResolvedValue([]);
+    const result = await getServicePrices({}, context);
+    expect(result.success).toBe(true);
+    expect(result.data).toEqual([]);
+    expect(result.textSummary).toContain("لا توجد خدمات مطابقة");
+  });
+
+  it("preserves the starter-catalogue warning for an unmatched offline query", async () => {
+    const result = await getServicePrices({ keyword: "__synthetic_no_matching_service_739__" }, { ...context, isDbConnected: false });
+    expect(result.data).toEqual([]);
+    expect(result.textSummary).toContain(STARTER_CATALOG_NOTE);
+    expect(mocks.listServices).not.toHaveBeenCalled();
+  });
+
   it("unreadable ⇒ explicit failure (was: silent fallback to the starter catalog)", async () => {
     mocks.listServices.mockRejectedValue(new Error("connection reset"));
     const result = await getServicePrices({ keyword: "تقويم" }, context);

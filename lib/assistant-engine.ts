@@ -13,6 +13,11 @@ import { executeAiTool } from "./ai-tools/registry";
 import { clinicalCapabilityOf } from "./clinical-identity";
 import { generateDentalExpertReply } from "./dental-ai-engine";
 import { extractPatientIdentifier } from "./assistant-knowledge";
+import {
+  isStructuredPatientIdentifier,
+  normalizeVisibleDigits,
+  stripYemenPhonePrefix,
+} from "./patient-visible-id";
 import type { PeriodPreset, CurrencyFilter } from "./reports-types";
 import { addDays } from "./schedule";
 
@@ -141,8 +146,11 @@ export function extractActionDate(text: string, todayISO: string): string {
  * استخراج الوقت من النص
  */
 export function extractActionTime(text: string): string {
-  const norm = text.toLowerCase();
-  const timeMatch = text.match(/(?:الساعة\s*)?(\d{1,2})(?::(\d{2}))?\s*(صباحا|صباحاً|عصرا|عصراً|مساء|مساءً|م|ص)?/i);
+  const norm = normalizeVisibleDigits(text);
+  const timeMatch =
+    norm.match(/الساعة\s*(\d{1,2})(?::(\d{2}))?\s*(صباحا|صباحاً|عصرا|عصراً|مساء|مساءً|م|ص)?/i) ||
+    norm.match(/\b(\d{1,2}):(\d{2})\s*(صباحا|صباحاً|عصرا|عصراً|مساء|مساءً|م|ص)?/i) ||
+    norm.match(/\b(\d{1,2})\s+(صباحا|صباحاً|عصرا|عصراً|مساء|مساءً|م|ص)\b/i);
   if (timeMatch) {
     let hours = parseInt(timeMatch[1], 10);
     const minutes = timeMatch[2] ? timeMatch[2].padStart(2, "0") : "00";
@@ -150,13 +158,15 @@ export function extractActionTime(text: string): string {
 
     if ((modifier.includes("عصر") || modifier.includes("مساء") || modifier === "م") && hours < 12) {
       hours += 12;
-    } else if (modifier.includes("صباح") && hours === 12) {
+    } else if ((modifier.includes("صباح") || modifier === "ص") && hours === 12) {
       hours = 0;
     } else if (!modifier && hours >= 1 && hours <= 8) {
       hours += 12;
     }
 
-    return `${String(hours).padStart(2, "0")}:${minutes}`;
+    if (hours >= 0 && hours <= 23) {
+      return `${String(hours).padStart(2, "0")}:${minutes}`;
+    }
   }
   return "16:00";
 }
@@ -182,10 +192,50 @@ export function extractMoneyAmount(text: string): number | undefined {
  * استخراج اسم المريض من سياق الأمر التنفيذي
  */
 export function extractPatientNameFromAction(text: string): string | undefined {
-  const match = text.match(/(?:للمريض|للمريضة|المريض|المريضة|باسم|اسمه|اسمها)\s+([^\d,.:؛!?\n]+?)(?=\s+(?:هاتف|تلفون|رقم|غدا|غداً|بكرة|اليوم|الساعة|عنده|عندها|مبلغ|دفعة|ريال|دولار|كشف|تقويم|عصب|لون|بالموعد|بالحضور|بشأن|حول|عن|$))/i);
+  const withDigits = normalizeVisibleDigits(text);
+
+  // 1. حالة تسجيل مريض جديد «باسم: ...» تأخذ الأولوية كي لا يطغى رقم الهاتف المرفق في نفس الجملة
+  const explicitNamed = text.match(
+    /(?:باسم|اسمه|اسمها)[:\s]+([^\d,.:؛!?\n]+?)(?=\s+(?:هاتف|تلفون|رقم|غدا|غداً|بكرة|اليوم|الساعة|عنده|عندها|مبلغ|دفعة|ريال|دولار|كشف|تقويم|عصب|لون|بالموعد|بالحضور|بشأن|حول|عن|$))/i,
+  );
+  if (explicitNamed && explicitNamed[1]) {
+    const cleaned = explicitNamed[1].trim();
+    if (cleaned.length >= 2 && !["جديد", "جديدة", "سابق", "حالي"].includes(cleaned)) {
+      return cleaned;
+    }
+  }
+
+  // 2. رقم ملف ذو بادئة (مثل BRW-01500 أو BRW-7000 أو P-0012)
+  const prefixed = withDigits.match(/\b([A-Za-z]{1,8}-\d{1,18})\b/);
+  if (prefixed && !/^(?:covid|sars|icd)-/i.test(prefixed[1])) {
+    return prefixed[1].toUpperCase();
+  }
+
+  // 3. رقم ملف ورقي قصير ضمن عبارة ملف/مريض صريحة
+  const paperFile = withDigits.match(
+    /(?:رقم\s+الملف|رقم\s+ملف|ملف\s+رقم|الملف\s+رقم|ملف\s+المريض\s+رقم|ملف\s+المريضة\s+رقم|للمريض\s+رقم|للمريضة\s+رقم|المريض\s+رقم|المريضة\s+رقم|مريض\s+رقم|مريضة\s+رقم|لملف|ملف)\s*:?\s*#?(\d{1,6})(?!\d)/i,
+  );
+  if (paperFile) {
+    return paperFile[1];
+  }
+
+  // 4. رقم هاتف صريح كهدف للأمر التنفيذي (مثل «احجز موعد لرقم الهاتف 777555111»)
+  const actionPhone = withDigits.match(
+    /(?:لرقم\s+الهاتف|برقم\s+الهاتف|رقم\s+الهاتف|هاتف\s+رقم|صاحب\s+الرقم|لرقم|برقم)\s*:?\s*\+?(\d[\d\s()-]{6,18}\d)/i,
+  );
+  if (actionPhone) {
+    const digits = actionPhone[1].replace(/\D/g, "");
+    if (digits.length >= 7) return stripYemenPhonePrefix(digits);
+  }
+
+  // 5. اسم المريض بعد «للمريض / المريض»
+  const match = text.match(/(?:للمريض|للمريضة|المريض|المريضة)\s+([^\d,.:؛!?\n]+?)(?=\s+(?:هاتف|تلفون|رقم|غدا|غداً|بكرة|اليوم|الساعة|عنده|عندها|مبلغ|دفعة|ريال|دولار|كشف|تقويم|عصب|لون|بالموعد|بالحضور|بشأن|حول|عن|$))/i);
   if (match && match[1]) {
     const cleaned = match[1].trim();
-    if (cleaned.length >= 2 && !["جديد", "جديدة", "سابق", "حالي"].includes(cleaned)) {
+    if (
+      cleaned.length >= 2 &&
+      !["جديد", "جديدة", "سابق", "حالي", "رقم", "ملف", "صاحب", "هاتف", "تلفون"].includes(cleaned)
+    ) {
       return cleaned;
     }
   }
@@ -228,7 +278,7 @@ export function extractPatientNameWithHistory(
     direct.includes("معمل") ||
     direct.includes("تقرير") ||
     direct.includes("استمارة") ||
-    /\d/.test(direct);
+    (/\d/.test(direct) && !isStructuredPatientIdentifier(direct));
 
   if (!isInvalidDirect && !hasPronoun) {
     return direct;
@@ -875,6 +925,7 @@ async function processAssistantQueryImpl(
     let textSummary = "";
     let cards = undefined;
     let actions = undefined;
+    let patientIdAccessed: number | undefined = undefined;
 
     if (convPatientId) {
       const patientResult = await executeAiTool(
@@ -885,6 +936,7 @@ async function processAssistantQueryImpl(
       textSummary = patientResult.textSummary;
       cards = patientResult.cards;
       actions = patientResult.actions;
+      patientIdAccessed = patientResult.patientIdAccessed;
     } else {
       const pName = context.currentPatientName || "المريض الحالي";
       textSummary = `👤 **متابعة المريض «${pName}»:**\nالاستفسار عن موعده أو حسابه تم تسجيله، وهو مرتبط بملف المريض الحالي.`;
@@ -896,6 +948,7 @@ async function processAssistantQueryImpl(
       toolsUsed: ["get_patient_summary"],
       cards,
       actions,
+      patientIdAccessed,
       sourceType: "live_database",
       model: "aqlan-patient-engine",
       latencyMs: Date.now() - started,
@@ -911,9 +964,23 @@ async function processAssistantQueryImpl(
     norm.includes("قياسات السيفالومتري") ||
     norm.includes("تحليل سيفالومتري")
   ) {
+    const callerRole = context.role ?? context.userRole;
+    if (callerRole && callerRole !== "admin" && callerRole !== "doctor") {
+      const deniedCeph = await executeAiTool("get_cephalometric_summary", { patientId: convPatientId ?? 0 }, context);
+      return {
+        answer: deniedCeph.textSummary,
+        intent: "ceph_analysis",
+        toolsUsed: ["get_cephalometric_summary"],
+        warnings: deniedCeph.warnings,
+        sourceType: "internal_engine",
+        model: "aqlan-ortho-engine",
+        latencyMs: Date.now() - started,
+        generatedAt: new Date().toISOString(),
+      };
+    }
     /* لا سيفالو بلا مريضٍ معروف: «المريض رقم ١» الافتراضي ليس مريضًا، فالسؤال
        بلا سياقٍ يُسأل عن صاحب التحليل لا يُخترع له ملف. */
-    if (!convPatientId) {
+    if (!convPatientId && !(context.isDbConnected && patientTerm)) {
       return {
         answer: "📐 حدّد المريض أولًا: اكتب رقم ملفه أو اسمه الكامل، أو افتح ملفه من شاشة المرضى ثم اسأل داخل جلسته.",
         intent: "ceph_analysis",
@@ -926,7 +993,7 @@ async function processAssistantQueryImpl(
     }
     const cephResult = await executeAiTool(
       "get_cephalometric_summary",
-      { patientId: convPatientId },
+      convPatientId ? { patientId: convPatientId } : { patientName: patientTerm },
       context,
     );
     return {
@@ -975,6 +1042,7 @@ async function processAssistantQueryImpl(
       toolsUsed: ["search_patient"],
       cards: patientResult.cards,
       actions: patientResult.actions,
+      patientIdAccessed: patientResult.patientIdAccessed,
       sourceType: "live_database",
       model: "aqlan-patient-engine",
       latencyMs: Date.now() - started,
@@ -989,7 +1057,6 @@ async function processAssistantQueryImpl(
     norm.includes("نواقص") ||
     norm.includes("المواد المنتهية") ||
     norm.includes("رصيد مادة") ||
-    norm.includes("ليدوكايين") ||
     norm.includes("حد الطلب") ||
     norm.includes("مواد ناقصة") ||
     norm.includes("نفاد")

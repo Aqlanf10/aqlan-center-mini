@@ -81,6 +81,7 @@ describe("legacy OpenAI saved-key evidence", () => {
       enabled: true, provider: "openai", base_url: "https://api.openai.com/v1",
       model: "gpt-4o-mini", api_key_enc: encryptSecret("synthetic-saved-key"),
       last_test_at: null, last_test_ok: null, last_test_message: null, updated_by: null, updated_at: null,
+      saved_revision: "2026-12-09 00:00:00.000001+00",
     }] });
   }
   const response = (text: string) => vi.fn(async () => new Response(JSON.stringify({
@@ -111,7 +112,8 @@ describe("legacy OpenAI saved-key evidence", () => {
     const [sql, params] = mocks.query.mock.calls[1];
     expect(sql).toContain("api_key_enc IS NOT DISTINCT FROM $3");
     expect(sql).toContain("enabled = $4 AND provider = $5 AND base_url = $6 AND model = $7");
-    expect(params.slice(3)).toEqual([true, "openai", "https://api.openai.com/v1", "gpt-4o-mini"]);
+    expect(sql).toContain("updated_at::text IS NOT DISTINCT FROM $8");
+    expect(params.slice(3)).toEqual([true, "openai", "https://api.openai.com/v1", "gpt-4o-mini", "2026-12-09 00:00:00.000001+00"]);
     expect(mocks.audit).toHaveBeenCalledWith(expect.objectContaining({
       details: expect.objectContaining({ ok: false }),
     }));
@@ -125,6 +127,29 @@ describe("legacy OpenAI saved-key evidence", () => {
     expect(sql).toContain("last_test_at = NULL");
     expect(sql).toContain("last_test_ok = NULL");
     expect(sql).toContain("last_test_message = NULL");
+  });
+
+  it("does not call a provider when saved proof has no exact revision", async () => {
+    const { testAiConnection } = await vi.importActual<typeof import("../lib/ai")>("../lib/ai");
+    mocks.query.mockResolvedValueOnce({ rows: [{
+      enabled: true, provider: "openai", base_url: "https://api.openai.com/v1",
+      model: "gpt-4o-mini", api_key_enc: encryptSecret("synthetic-saved-key"), saved_revision: null,
+    }] });
+    const fetchImpl = response("READY");
+    const result = await testAiConnection({}, "synthetic-admin", "admin", fetchImpl as unknown as typeof fetch);
+    expect(result.ok).toBe(false);
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(mocks.query).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not rebind a saved credential to a changed destination", async () => {
+    const { saveAiSettings } = await vi.importActual<typeof import("../lib/ai")>("../lib/ai");
+    mocks.query.mockResolvedValueOnce({ rows: [], rowCount: 0 });
+    await expect(saveAiSettings({ enabled: true, provider: "openai",
+      baseUrl: "https://synthetic.example/v1", model: "gpt-4o-mini" }, "synthetic-admin", "admin"))
+      .rejects.toThrow("أدخل مفتاحًا جديدًا");
+    expect(mocks.query.mock.calls[0][0]).toContain("ai_settings.base_url = EXCLUDED.base_url");
+    expect(mocks.audit).not.toHaveBeenCalled();
   });
 
   it("never changes saved evidence for a successful or failed temporary key", async () => {
