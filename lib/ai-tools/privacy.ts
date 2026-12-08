@@ -30,6 +30,10 @@ export function deIdentifyClinicalContext(
   // Limit redaction to a labelled line/field; do not consume adjacent clinical fields.
   cleaned = cleaned.replace(/^[ \t]*(?:mrn|medical[ \t_-]+record[ \t_-]+(?:id|number)|patient[ \t_-]+file[ \t_-]+(?:id|number)|رقم[ \t]+الملف(?:[ \t]+الطبي)?)[ \t]*[:：=#][ \t]*[^\r\n\u2028\u2029,،;؛]+/gimu, "[معرف مريض محمي]");
 
+  // A delimited inline archive field can follow an unrelated clinical field.
+  // Only mask an unquoted identifier token; never swallow adjacent JSON syntax.
+  cleaned = cleaned.replace(/([,،;؛][ \t]*)(?:mrn|medical[ \t_-]+record[ \t_-]+(?:id|number)|patient[ \t_-]+file[ \t_-]+(?:id|number)|رقم[ \t]+الملف(?:[ \t]+الطبي)?)[ \t]*[:：=#][ \t]*[\p{L}\p{N}][\p{L}\p{N}_.\/\u2010-\u2015-]*(?=$|[ \t\r\n\u2028\u2029,،;؛"\\}\]])/giu, "$1[معرف مريض محمي]");
+
   // Explicit plain-text phone labels can carry short extensions and non-Yemeni
   // formatted numbers. Do not consume the next clinical field or JSON keys.
   cleaned = cleaned.replace(/^[ \t]*(?:(?:patient[ \t_-]+)?(?:phone(?:[ \t_-]+number)?|mobile(?:[ \t_-]+number)?|telephone)|(?:رقم[ \t]+)?(?:الهاتف|الجوال|الموبايل)|هاتف[ \t]+المريض(?:ة)?)[ \t]*[:：][ \t]*[^\r\n\u2028\u2029,،;؛]+/gimu, "[بيانات اتصال محمية]");
