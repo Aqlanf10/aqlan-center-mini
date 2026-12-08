@@ -24,6 +24,7 @@ import { getPool, recordAudit } from "./db";
 import { decryptSecret, encryptSecret, maskKey } from "./secretbox";
 import { assertSafeOutboundUrl } from "./safe-outbound-url";
 import { providerFailureCategory, sanitizeProviderDetail } from "./redact";
+import { maskStructuredIdentityValues } from "./ai-tools/privacy";
 
 // ─── المزوّدون ───────────────────────────────────────────────────────────────
 
@@ -255,7 +256,9 @@ export async function saveAiSettings(
  * لا تُنبَّه عليها — لأن ما فات التنبيه فات.
  */
 export function sanitizeForPrivacy(text: string): string {
-  return text
+  // Apply the same structured identity guard at the final provider boundary,
+  // even when a caller bypasses the chat route. Retain the legacy numeric guard.
+  return maskStructuredIdentityValues(text)
     // أرقام من 5 خانات فأكثر: هواتف، ملفات، هويات. أقل من ذلك قيمٌ سريرية مشروعة
     // (سنوات ميلاد، زوايا، قياسات) — فلا تُمسّ حتى لا يفسد الاقتراح نفسه.
     .replace(/[\d\u0660-\u0669]{5,}/g, "•••")

@@ -171,6 +171,31 @@ describe("الاستدعاء — يقترح ولا يعتمد", () => {
     expect(sent).toContain("Class II");
   });
 
+  it("masks structured identifiers at the final outbound boundary without relying on the route", async () => {
+    const { impl, calls } = mockFetch({ choices: [{ message: { content: "OK" } }] });
+    const synthetic = JSON.stringify({
+      patientName: "Synthetic Fixture",
+      patientFileNumber: "SYN-A9",
+      phone: "1234",
+      dob: "2001-02-03",
+      clinical: { fdi: 42, dose: "25 mg", wire: [0.016, 0.022] },
+    });
+    const result = await aiChat(
+      { messages: [{ role: "user", content: synthetic }], fetchImpl: impl },
+      config(),
+    );
+    expect(result.ok).toBe(true);
+    expect(calls).toHaveLength(1);
+    const outbound = JSON.parse(JSON.parse(String(calls[0].init.body)).messages[0].content);
+    expect(outbound).toEqual({
+      patientName: "[اسم مريض محمي]",
+      patientFileNumber: "[معرف مريض محمي]",
+      phone: "[بيانات اتصال محمية]",
+      dob: "[تاريخ ميلاد محمي]",
+      clinical: { fdi: 42, dose: "25 mg", wire: [0.016, 0.022] },
+    });
+  });
+
   it("خطأ المزوّد يعيد فشلًا برسالة لا يرمي استثناء", async () => {
     const { impl } = mockFetch({ error: { message: "invalid api key" } }, 401);
     const result: AiChatResult = await aiChat(

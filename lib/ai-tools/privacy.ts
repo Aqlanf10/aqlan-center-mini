@@ -9,7 +9,7 @@
 // Redact scalar and compound identity values in complete JSON documents without reserializing
 // adjacent clinical data. Token boundaries, not regex nesting guesses, determine
 // the end of each sensitive object/array (including escaped strings and nested arrays).
-function maskStructuredIdentityValues(text: string): string {
+export function maskStructuredIdentityValues(text: string): string {
   if (!/^\s*[\[{]/.test(text)) return text;
   try { JSON.parse(text); } catch { return text; }
 
