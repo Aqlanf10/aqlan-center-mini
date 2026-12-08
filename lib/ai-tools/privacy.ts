@@ -26,6 +26,10 @@ export function deIdentifyClinicalContext(
   // Keep the JSON key, null values and neighbouring clinical fields intact.
   cleaned = cleaned.replace(/("(?:national[ \t_-]*(?:id|identity)(?:[ \t_-]*number)?|passport(?:[ \t_-]*(?:id|number))?|رقم[ \t]+(?:الهوية(?:[ \t]+الوطنية)?|البطاقة(?:[ \t]+الشخصية)?|جواز[ \t]+السفر))"[ \t\r\n]*:[ \t\r\n]*)(?:"(?:\\[^\r\n]|[^"\\\r\n])*"|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)(?=[ \t\r\n]*[,}\]])/giu, '$1"[وثيقة هوية محمية]"');
 
+  // Explicitly labelled identity document tokens can also appear in free text.
+  // Preserve adjacent clinical fields and the closing quote of a JSON note.
+  cleaned = cleaned.replace(/(^|[,،;؛][ \t]*)(?:national[ \t_-]+(?:id|identity)(?:[ \t_-]+number)?|passport[ \t_-]+(?:id|number)|رقم[ \t]+(?:الهوية(?:[ \t]+الوطنية)?|البطاقة(?:[ \t]+الشخصية)?|جواز[ \t]+السفر))[ \t]*[:：=#][ \t]*[\p{L}\p{N}][\p{L}\p{N}_.\/\u2010-\u2015-]*(?=$|[ \t\r\n\u2028\u2029,،;؛"\\}\]])/gimu, "$1[وثيقة هوية محمية]");
+
   // Mask explicit contact fields as whole JSON scalars before free-text rules.
   // This includes short extensions and quoted international numbers; retain valid JSON.
   cleaned = cleaned.replace(/("(?:patient[ \t_-]*)?(?:phone(?:[ \t_-]*number)?|mobile(?:[ \t_-]*number)?|telephone|e[ \t_-]?mail)"[ \t\r\n]*:[ \t\r\n]*|"(?:الهاتف|الجوال|الموبايل|رقم[ \t]+(?:الهاتف|الجوال|الموبايل)|البريد[ \t]+الإلكتروني|هاتف[ \t]+المريض(?:ة)?)"[ \t\r\n]*:[ \t\r\n]*)(?:"(?:\\[^\r\n]|[^"\\\r\n])*"|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)(?=[ \t\r\n]*[,}\]])/giu, '$1"[بيانات اتصال محمية]"');

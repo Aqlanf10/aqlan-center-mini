@@ -143,3 +143,35 @@ describe("Structured government identity documents (synthetic fixtures only)", (
     expect(JSON.parse(deIdentifyClinicalContext(JSON.stringify(input)))).toEqual(expected);
   });
 });
+
+
+describe("Delimited plain-text identity documents (synthetic fixtures only)", () => {
+  it.each([
+  [
+    "Passport number: SYN-Z9; FDI: 42",
+    "[وثيقة هوية محمية]; FDI: 42"
+  ],
+  [
+    "FDI: 42; National ID: SYN-A123",
+    "FDI: 42; [وثيقة هوية محمية]"
+  ],
+  [
+    "Dose: 25 mg، رقم الهوية الوطنية: ٠١٢٣؛ FDI: 14",
+    "Dose: 25 mg، [وثيقة هوية محمية]؛ FDI: 14"
+  ],
+  [
+    "رقم البطاقة الشخصية: SYN-XY7\nFDI: 24",
+    "[وثيقة هوية محمية]\nFDI: 24"
+  ],
+  [
+    "{\"note\":\"FDI: 42; رقم جواز السفر: SYN-Z9\",\"dose\":\"25 mg\"}",
+    "{\"note\":\"FDI: 42; [وثيقة هوية محمية]\",\"dose\":\"25 mg\"}"
+  ],
+  [
+    "FDI: 42; Measurement: 12 mm",
+    "FDI: 42; Measurement: 12 mm"
+  ]
+])("masks document identifiers without swallowing clinical values (%j)", (input, expected) => {
+    expect(deIdentifyClinicalContext(input)).toBe(expected);
+  });
+});
