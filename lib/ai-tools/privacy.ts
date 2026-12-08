@@ -6,6 +6,49 @@
  * العنوان، البريد، الهوية) إلى أي مزوّد خارجي إطلاقاً.
  */
 
+// Redact compound identity values in complete JSON documents without reserializing
+// adjacent clinical data. Token boundaries, not regex nesting guesses, determine
+// the end of each sensitive object/array (including escaped strings and nested arrays).
+function maskStructuredIdentityContainers(text: string): string {
+  if (!/^\s*[\[{]/.test(text)) return text;
+  try { JSON.parse(text); } catch { return text; }
+
+  const markerForKey = (key: string): string | undefined => {
+    const normalized = key.replace(/[ \t_-]+/g, "").toLowerCase();
+    if (/^(?:patient(?:id|number|fileid|filenumber)|medicalrecord(?:id|number)|(?:file|record)(?:id|number)|mrn|رقمالملف(?:الطبي)?|معر[ّ]?فالمريض(?:ة)?|رقمالمريض(?:ة)?)$/u.test(normalized)) return "[معرف مريض محمي]";
+    if (/^(?:national(?:id|identity)(?:number)?|passport(?:id|number)?|رقم(?:الهوية(?:الوطنية)?|البطاقة(?:الشخصية)?|جوازالسفر))$/u.test(normalized)) return "[وثيقة هوية محمية]";
+    if (/^(?:dateofbirth|birthdate|dob|تاريخ(?:الميلاد|الولادة))$/u.test(normalized)) return "[تاريخ ميلاد محمي]";
+    if (/^(?:(?:patient)?(?:phone(?:number)?|mobile(?:number)?|telephone|email)|(?:رقم)?(?:الهاتف|الجوال|الموبايل)|البريدالإلكتروني|هاتفالمريض(?:ة)?)$/u.test(normalized)) return "[بيانات اتصال محمية]";
+    if (/^(?:patientaddress|address|العنوان|عنوان(?:المريض(?:ة)?|المراجع(?:ة)?))$/u.test(normalized)) return "[عنوان محمي]";
+    if (/^(?:patient(?:full)?name|اسم(?:المريض(?:ة)?|المراجع(?:ة)?))$/u.test(normalized)) return "[اسم مريض محمي]";
+    return undefined;
+  };
+  const tokens = /"(?:\\[\s\S]|[^"\\])*"|[{}\[\]:,]/g;
+  const compound = /[ \t\r\n]*:[ \t\r\n]*([\[{])/y;
+  const chunks: string[] = [];
+  let cursor = 0;
+  let token: RegExpExecArray | null;
+  while ((token = tokens.exec(text)) !== null) {
+    if (token[0][0] !== '"') continue;
+    compound.lastIndex = tokens.lastIndex;
+    if (!compound.exec(text)) continue;
+    const marker = markerForKey(JSON.parse(token[0]));
+    if (!marker) continue;
+    const start = compound.lastIndex - 1;
+    tokens.lastIndex = compound.lastIndex;
+    let depth = 1;
+    while (depth > 0 && (token = tokens.exec(text)) !== null) {
+      if (token[0] === "{" || token[0] === "[") depth++;
+      else if (token[0] === "}" || token[0] === "]") depth--;
+    }
+    // Valid JSON was established above; the matched container must close.
+    if (depth !== 0) return text;
+    chunks.push(text.slice(cursor, start), JSON.stringify(marker));
+    cursor = tokens.lastIndex;
+  }
+  return chunks.length ? chunks.join("") + text.slice(cursor) : text;
+}
+
 /**
  * تنظيف وتعقيم النصوص والسياق السريري الموجه لأي مزود خارجي (LLM)
  * لضمان عدم تسريب أي بيانات تعريفية شخصية (PII).
@@ -16,7 +59,7 @@ export function deIdentifyClinicalContext(
 ): string {
   if (!text) return "";
 
-  let cleaned = text;
+  let cleaned = maskStructuredIdentityContainers(text);
 
   // Redact explicit JSON patient identifiers before generic text/number rules.
   // Keep the key and a valid quoted placeholder for both string and numeric values.
