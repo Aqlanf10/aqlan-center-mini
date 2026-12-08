@@ -26,6 +26,10 @@ export function deIdentifyClinicalContext(
   // This includes short extensions and quoted international numbers; retain valid JSON.
   cleaned = cleaned.replace(/("(?:patient[ \t_-]*)?(?:phone(?:[ \t_-]*number)?|mobile(?:[ \t_-]*number)?|telephone|e[ \t_-]?mail)"[ \t\r\n]*:[ \t\r\n]*|"(?:الهاتف|الجوال|الموبايل|رقم[ \t]+(?:الهاتف|الجوال|الموبايل)|البريد[ \t]+الإلكتروني|هاتف[ \t]+المريض(?:ة)?)"[ \t\r\n]*:[ \t\r\n]*)(?:"(?:\\[^\r\n]|[^"\\\r\n])*"|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)(?=[ \t\r\n]*[,}\]])/giu, '$1"[بيانات اتصال محمية]"');
 
+  // Explicit plain-text archive labels can contain nonstandard alphanumeric IDs.
+  // Limit redaction to a labelled line/field; do not consume adjacent clinical fields.
+  cleaned = cleaned.replace(/^[ \t]*(?:mrn|medical[ \t_-]+record[ \t_-]+(?:id|number)|patient[ \t_-]+file[ \t_-]+(?:id|number)|رقم[ \t]+الملف(?:[ \t]+الطبي)?)[ \t]*[:：=#][ \t]*[^\r\n\u2028\u2029,،;؛]+/gimu, "[معرف مريض محمي]");
+
   // Explicit plain-text phone labels can carry short extensions and non-Yemeni
   // formatted numbers. Do not consume the next clinical field or JSON keys.
   cleaned = cleaned.replace(/^[ \t]*(?:(?:patient[ \t_-]+)?(?:phone(?:[ \t_-]+number)?|mobile(?:[ \t_-]+number)?|telephone)|(?:رقم[ \t]+)?(?:الهاتف|الجوال|الموبايل)|هاتف[ \t]+المريض(?:ة)?)[ \t]*[:：][ \t]*[^\r\n\u2028\u2029,،;؛]+/gimu, "[بيانات اتصال محمية]");
