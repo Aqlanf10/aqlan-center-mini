@@ -6,6 +6,7 @@ import {
   listAppointmentsByDate,
   listTodayVisits,
 } from "@/lib/db";
+import { displaySpeechOptions } from "@/lib/display-speech";
 import { chairCount } from "@/lib/settings";
 import { calledVisits, chairRows, firstNameOnly } from "@/lib/flow";
 import { clinicDateString } from "@/lib/schedule";
@@ -17,6 +18,7 @@ import {
 } from "@/lib/waiting-room";
 
 export const dynamic = "force-dynamic";
+const NO_STORE = { "Cache-Control": "private, no-store" } as const;
 
 /**
  * ما تعرضه شاشة الصالة — وليس أكثر.
@@ -84,11 +86,12 @@ export async function GET() {
       // النطق الصوتي يُقرأ من الإعدادات، والتشغيل الفعلي يبقى رهنًا بضغطة
       // «تشغيل صوت النداء» على التلفاز نفسه — سياسة المتصفح لا رغبةُنا.
       voice: settings["display.voice"] !== "false",
+      speech: displaySpeechOptions(settings),
       announcements,
       welcomeText: `مرحبًا بكم في ${settings["clinic.name"]}`,
       tagline: settings["display.tagline"] || DEFAULT_TAGLINE,
-    });
+    }, { headers: NO_STORE });
   } catch {
-    return NextResponse.json({ message: "تعذّر التحميل." }, { status: 503 });
+    return NextResponse.json({ message: "تعذّر التحميل." }, { status: 503, headers: NO_STORE });
   }
 }

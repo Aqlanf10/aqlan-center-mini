@@ -1,5 +1,6 @@
 'use client';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { hrIdentityGapReport } from '@/lib/hr-identity-gap-report';
 import { IDENTITY_ACTION_LABEL, IDENTITY_REASON_LABEL, type IdentityPreview } from '@/lib/hr-identity-preview-shared';
 
 /** Temporary review only. No browser persistence and no mutation/apply affordance. */
@@ -33,6 +34,7 @@ export function HrIdentityPreviewPanel() {
     return cancelRead;
   }, [requestPreview, cancelRead]);
   const toggle = (values: number[], id: number) => values.includes(id) ? values.filter(value => value !== id) : [...values, id];
+  const gapReport = useMemo(() => preview ? hrIdentityGapReport(preview) : null, [preview]);
   return <section aria-labelledby="identity-preview-title" className="space-y-4" dir="rtl">
     <div className="rounded-2xl border border-navy-100 bg-white p-4 sm:p-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -48,6 +50,87 @@ export function HrIdentityPreviewPanel() {
       <dl aria-label="نتائج المعاينة" className="grid grid-cols-2 gap-3 sm:grid-cols-4">
         {(Object.keys(IDENTITY_ACTION_LABEL) as Array<keyof typeof IDENTITY_ACTION_LABEL>).map(action => <div key={action} className="rounded-xl border bg-white p-4"><dt className="text-sm">{IDENTITY_ACTION_LABEL[action]} <span dir="ltr">({action})</span></dt><dd className="mt-2 text-xl font-bold">{preview.counts[action]}</dd></div>)}
       </dl>
+      {gapReport && (
+        <div
+          data-testid="identity-gap-summary"
+          className="grid grid-cols-1 gap-3 sm:grid-cols-2"
+          aria-label="ملخص السجلات الناقصة وتعارضات الربط"
+        >
+          <div className="min-w-0 rounded-2xl border border-navy-100 bg-white p-4">
+            <h3 className="text-sm font-bold text-navy-900">
+              حسابات دخول بلا ملف HR ({gapReport.accountsWithoutStaff.length})
+            </h3>
+            {gapReport.accountsWithoutStaff.length === 0 ? (
+              <p className="mt-2 text-xs text-navy-500">كل الحسابات مرتبطة بملف موارد بشرية.</p>
+            ) : (
+              <ul className="mt-2 max-h-40 space-y-1.5 overflow-y-auto text-xs leading-6 text-navy-800">
+                {gapReport.accountsWithoutStaff.map((a) => (
+                  <li key={a.id} className="break-words rounded-lg bg-navy-50/60 px-2.5 py-1.5">
+                    حساب #{a.id} — {a.label} <bdi>({a.role})</bdi>
+                    {a.partyId ? ` · مصدر ربط جهة الحساب: users.party_id ← جهة #${a.partyId}` : ' · بلا جهة مرتبطة'}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+
+          <div className="min-w-0 rounded-2xl border border-navy-100 bg-white p-4">
+            <h3 className="text-sm font-bold text-navy-900">
+              جهات أطباء/موظفين بلا مرجع لملف HR ({gapReport.partiesWithoutStaff.length})
+            </h3>
+            {gapReport.partiesWithoutStaff.length === 0 ? (
+              <p className="mt-2 text-xs text-navy-500">لا توجد جهات داخلية منفصلة عن ملفات HR.</p>
+            ) : (
+              <ul className="mt-2 max-h-40 space-y-1.5 overflow-y-auto text-xs leading-6 text-navy-800">
+                {gapReport.partiesWithoutStaff.map((p) => (
+                  <li key={p.id} className="break-words rounded-lg bg-navy-50/60 px-2.5 py-1.5">
+                    جهة #{p.id} — {p.label} <bdi>({p.kind})</bdi>{!p.active ? ' · غير نشطة' : ''}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+
+          <div className="min-w-0 rounded-2xl border border-navy-100 bg-white p-4">
+            <h3 className="text-sm font-bold text-navy-900">
+              ملفات HR بلا رابط حساب أو مرجع جهة ({gapReport.staffMissingLinks.length})
+            </h3>
+            {gapReport.staffMissingLinks.length === 0 ? (
+              <p className="mt-2 text-xs text-navy-500">لكل ملف معروض رابط حساب ومرجع جهة؛ هذه المعاينة ليست تأكيدًا لصحة الرابط.</p>
+            ) : (
+              <ul className="mt-2 max-h-40 space-y-1.5 overflow-y-auto text-xs leading-6 text-navy-800">
+                {gapReport.staffMissingLinks.map(({ staff, missingAccount, missingParty, accountSources, partySources }) => (
+                  <li key={staff.id} className="break-words rounded-lg bg-navy-50/60 px-2.5 py-1.5">
+                    ملف HR #{staff.id} — {staff.label}:{' '}
+                    {missingAccount ? 'بلا حساب دخول' : accountSources.join('، ')}
+                    {' · '}
+                    {missingParty ? 'بلا مرجع جهة' : partySources.join('، ')}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+
+          <div className="min-w-0 rounded-2xl border border-navy-100 bg-white p-4">
+            <h3 className="text-sm font-bold text-red-900">
+              تعارضات الربط الفعلية ({gapReport.conflicts.length})
+            </h3>
+            {gapReport.conflicts.length === 0 ? (
+              <p className="mt-2 text-xs text-navy-500">لا توجد تعارضات ربط فعلية في اللقطة الحالية.</p>
+            ) : (
+              <ul className="mt-2 max-h-40 space-y-1.5 overflow-y-auto text-xs leading-6 text-red-900">
+                {gapReport.conflicts.map((c) => (
+                  <li key={c.key} className="break-words rounded-lg bg-red-50 px-2.5 py-1.5">
+                    <strong dir="ltr">{c.key}</strong>:{' '}
+                    {c.reasons.map((r) => IDENTITY_REASON_LABEL[r]).join(' — ')}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </div>
+      )}
+
       <details className="rounded-2xl border border-navy-100 bg-white p-4">
         <summary className="cursor-pointer font-bold">مراجعة شخص بمعرفات صريحة — مؤقتة</summary>
         <form className="mt-4 space-y-4" onSubmit={event => { event.preventDefault(); void read(true); }}>

@@ -5,7 +5,7 @@ on:
     # Run the same mandatory gates for the current Staging integration PRs.
     branches: [main, "feat/dot-staging-integrated-20261128", "feat/dot-staging-632-numbering-639-20261201", "feat/numbering-activation-closure-20261201", "fix/stage-legacy-full-restore-profile-20261202", "fix/staging-owner-clinician-cancel-on-656-20261202"]
   push:
-    branches: [main, "feat/**", "hardening/**", "fix/**", "test/dot-ai-probe-rate-limit-20261206"]
+    branches: [main, "feat/**", "hardening/**", "fix/**", "test/dot-ai-probe-rate-limit-20261206", "integration/aqlan-center-to-mini-20261209"]
   workflow_dispatch:
 
 concurrency:

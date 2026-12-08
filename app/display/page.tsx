@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import QRCode from "qrcode";
 import { Logo } from "@/components/Icon";
 import { InstallApp } from "@/components/InstallApp";
-import { speakDisplayCallOnDevice } from "@/lib/display-local-voice";
+import { createDisplaySpeaker, DISPLAY_SPEECH_DEFAULTS, type DisplaySpeechOptions } from "@/lib/display-speech";
 import { readDisplayCallAlert, type DisplayCallCursor } from "@/lib/display-call-alert";
 
 /**
@@ -35,6 +35,7 @@ interface DisplayFeed {
   queue: QueueEntry[];
   delayNotice: boolean;
   voice: boolean;
+  speech?: DisplaySpeechOptions;
   announcements: Announcement[];
   welcomeText: string;
   tagline: string;
@@ -101,25 +102,24 @@ export default function DisplayScreen() {
    * نطق الاسم صوتيًا بصوت عربي محلي فقط. إذا غاب هذا الصوت، تبقى النغمة
    * والبطاقة المرئية كما هما ولا يُحفظ النداء ليُعاد بعد تحميل الأصوات.
    */
-  const speak = useCallback((speechName: string, chair: number | null) => {
-    if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
-    speakDisplayCallOnDevice(
-      window.speechSynthesis,
-      chair
-        ? `${speechName}، يرجى التوجه إلى غرفة العلاج رقم ${chair}`
-        : `${speechName}، يرجى التوجه إلى الاستقبال`,
-      text => new SpeechSynthesisUtterance(text),
-    );
+  const speakerRef = useRef<ReturnType<typeof createDisplaySpeaker> | null>(null);
+  const speak = useCallback((speechName: string, chair: number | null, options: DisplaySpeechOptions) => {
+    speakerRef.current?.speak(speechName, chair, options);
   }, []);
 
-  // أصوات النطق تُحمَّل في الخلفية متأخرة على بعض الأجهزة — نطلبها مرة عند
-  // الفتح ونستمع لوصولها، وإلا كانت قائمة الأصوات فارغة عند أول نداء.
   useEffect(() => {
-    if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
-    const load = () => window.speechSynthesis.getVoices();
-    load();
-    window.speechSynthesis.addEventListener?.("voiceschanged", load);
-    return () => window.speechSynthesis.removeEventListener?.("voiceschanged", load);
+    if (!("speechSynthesis" in window)) return;
+    const synth = window.speechSynthesis;
+    const speaker = createDisplaySpeaker(synth);
+    speakerRef.current = speaker;
+    const changed = () => { speaker.cancel(); void synth.getVoices(); };
+    void synth.getVoices();
+    synth.addEventListener?.("voiceschanged", changed);
+    return () => {
+      speaker.cancel();
+      speakerRef.current = null;
+      synth.removeEventListener?.("voiceschanged", changed);
+    };
   }, []);
 
   const requestWakeLock = useCallback(async () => {
@@ -218,6 +218,11 @@ export default function DisplayScreen() {
   // أمر عادي، وتمييزهما بالاسم كان سيبتلع نداء الثاني بلا صوت ولا وميض.
   // إعادة النداء تُحدّث الختمة فيصدر الصوت والوميض من جديد بلا ضغطة ثانية.
   const topCall = feed?.called[0] ?? null;
+  const callPresent = topCall !== null;
+  useEffect(() => {
+    if (!soundOn || !feed?.voice || !callPresent || stale) speakerRef.current?.cancel();
+  }, [soundOn, feed?.voice, callPresent, stale]);
+
   const feedReady = feed !== null;
   useEffect(() => {
     const key = topCall ? `${topCall.at ?? ""}|${topCall.chair ?? ""}` : null;
@@ -226,10 +231,10 @@ export default function DisplayScreen() {
     if (!alert || !topCall) return;
     setFlash(true);
     chime();
-    if (speech) speak(topCall.speechName, topCall.chair);
+    if (speech && !stale) speak(topCall.speechName, topCall.chair, feed?.speech ?? DISPLAY_SPEECH_DEFAULTS);
     const stop = setTimeout(() => setFlash(false), FLASH_MS);
     return () => clearTimeout(stop);
-  }, [feedReady, topCall, chime, speak, soundOn, feed?.voice]);
+  }, [feedReady, topCall, chime, speak, soundOn, feed?.voice, feed?.speech, stale]);
 
   // تناوب الإعلانات: يتوقف حساب المؤشر حين لا توجد إعلانات، والقسمة تُعيد
   // المؤشر إلى أول القائمة حين تُحذف إعلاناتٌ والشاشة تعمل.
