@@ -435,3 +435,74 @@ describe("Compound structured identity privacy (synthetic fixtures only)", () =>
     expect(deIdentifyClinicalContext(input)).toBe(expected);
   });
 });
+
+
+describe("Decoded JSON identity scalar keys (synthetic fixtures only)", () => {
+  it.each<[string, Record<string, unknown>]>([
+  [
+    "{\"\\u0070hone\":\"1234\",\"fdi\":42}",
+    {
+      "phone": "[بيانات اتصال محمية]",
+      "fdi": 42
+    }
+  ],
+  [
+    "{\"\\u0064ob\":\"2001-02-03\",\"visitDate\":\"2026-12-08\"}",
+    {
+      "dob": "[تاريخ ميلاد محمي]",
+      "visitDate": "2026-12-08"
+    }
+  ],
+  [
+    "{\"patient\\u004eame\":\"Synthetic Alias\",\"dose\":\"25 mg\"}",
+    {
+      "patientName": "[اسم مريض محمي]",
+      "dose": "25 mg"
+    }
+  ],
+  [
+    "{\"clinical\":{\"\\u006drn\":1234,\"measurement\":12.00}}",
+    {
+      "clinical": {
+        "mrn": "[معرف مريض محمي]",
+        "measurement": 12
+      }
+    }
+  ],
+  [
+    "{\"e-mail\":\"synthetic alias\",\"fdi\":14}",
+    {
+      "e-mail": "[بيانات اتصال محمية]",
+      "fdi": 14
+    }
+  ],
+  [
+    "{\"phone\":null,\"clinical\":{\"wire\":[0.016,0.022]}}",
+    {
+      "phone": null,
+      "clinical": {
+        "wire": [
+          0.016,
+          0.022
+        ]
+      }
+    }
+  ],
+  [
+    "{\"phone\":[\"1234\",\"5678\"],\"fdi\":42}",
+    {
+      "phone": "[بيانات اتصال محمية]",
+      "fdi": 42
+    }
+  ],
+  [
+    "{\"note\":\"literal phone text\",\"fdi\":42}",
+    {
+      "note": "literal phone text",
+      "fdi": 42
+    }
+  ]
+])("redacts scalar identity values with escaped keys (%j)", (input, expected) => {
+    expect(JSON.parse(deIdentifyClinicalContext(input))).toEqual(expected);
+  });
+});
