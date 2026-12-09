@@ -282,7 +282,7 @@ describe("النسخة الاحتياطية", () => {
       .toBe('INSERT INTO synthetic_archive ("id", "note") VALUES (1, NULL);');
   });
 
-
+  it("يعيد ضبط العدّادات — وإلا اصطدمت أول فاتورة جديدة برقم موجود", () => {
     const [reset] = sequenceResets(["invoices"]);
     expect(reset).toContain("pg_get_serial_sequence('invoices', 'id')");
     expect(reset).toContain("MAX(id)");
