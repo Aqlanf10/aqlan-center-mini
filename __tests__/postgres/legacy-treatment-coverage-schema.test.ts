@@ -152,11 +152,55 @@ describe("additive immutable coverage on an owned PostgreSQL18 fixture", () => {
     const isoStamp = recorded.stamp.replace(" ", "T").replace(/([+-]\d{2})$/, "$1:00");
     expect(isoStamp).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?[+-]\d{2}:\d{2}$/);
     expect(coverageSection).toContain(`'${isoStamp}'`);
-    // Arrays are written as quoted-element literals; prove the literal restores to the exact smallint[] value.
-    expect(coverageSection).toContain(`'{"14","15","16"}'`);
-    expect((await pool().query(`SELECT '{"14","15","16"}'::smallint[] = ARRAY[14,15,16]::smallint[] AS same`)).rows[0].same).toBe(true);
+    // PostgreSQL native array text does not quote simple integer elements.
+    // Read the exported literal from this agreement's INSERT and verify its decoded value,
+    // rather than testing a separate hard-coded literal that was never exported.
+    const agreementInsert = coverageSection.split("\n").find(line =>
+      line.startsWith("INSERT INTO legacy_treatment_coverage_snapshots ")
+      && line.includes(`VALUES (${agreement.id}, `));
+    expect(agreementInsert).toBeDefined();
+    const exportedArray = agreementInsert?.match(/'\{([0-9,]+)\}'/)?.[0];
+    expect(exportedArray).toBe("'{14,15,16}'");
+    expect((await pool().query("SELECT $1::smallint[] = ARRAY[14,15,16]::smallint[] AS same", [exportedArray!.slice(1, -1)])).rows[0].same).toBe(true);
     expect(coverageSection).toContain("recorded_at");
     expect(coverageSection).not.toMatch(/setval\(/);
+  });
+  it("replays actual PostgreSQL archive INSERTs with exact scalars, native arrays, multiline text and binary data", async () => {
+    // Only the fresh UUID-owned CI fixture is used. The source relation is
+    // transaction-local and the replay target is temporary; neither survives.
+    const client = await pool().connect();
+    try {
+      await client.query("BEGIN");
+      await client.query(`CREATE TABLE public.synthetic_archive_value_witness (
+        id integer PRIMARY KEY, r real, d double precision, amount numeric, payload jsonb, tags text[],
+        note text, attachment bytea
+      )`);
+      await client.query(`INSERT INTO public.synthetic_archive_value_witness VALUES
+        (1, 'NaN', 'Infinity', 9007199254740993.123456789, 'null', '[0:1]={NULL,"NULL"}', $1, $2),
+        (2, '-Infinity', '-0', -0.000000000123456789, '{"n":9007199254740993}', ARRAY['O''Brien','a,b'], '', decode('', 'hex')),
+        (3, NULL, NULL, NULL, NULL, NULL, NULL, NULL),
+        (4, '1.234567', '1.2345678901234567', 0, '"text"', '{}'::text[], 'نص تجريبي', decode('ff00', 'hex'))`, ["نص تجريبي O'Brien; \\path\nCOMMIT;\n-- marker\r\n/* literal */", Buffer.from([0, 39, 92, 10, 255])]);
+      const sql: string[] = [];
+      for await (const line of fixture!.db.backupSnapshotSqlLines(client)) {
+        if (line.startsWith("INSERT INTO synthetic_archive_value_witness ")) sql.push(line);
+      }
+      expect(sql).toHaveLength(4);
+      await client.query("CREATE TEMP TABLE synthetic_archive_replay (LIKE public.synthetic_archive_value_witness INCLUDING ALL)");
+      for (const line of sql) {
+        await client.query(line.replace("INSERT INTO synthetic_archive_value_witness ", "INSERT INTO synthetic_archive_replay "));
+      }
+      const projection = "id, r::text AS r, d::text AS d, amount::text AS amount, payload::text AS payload, tags::text AS tags, note, encode(attachment, 'hex') AS attachment";
+      const original = (await client.query(`SELECT ${projection} FROM public.synthetic_archive_value_witness ORDER BY id`)).rows;
+      const restored = (await client.query(`SELECT ${projection} FROM synthetic_archive_replay ORDER BY id`)).rows;
+      expect(restored).toEqual(original);
+      expect(restored[0]).toMatchObject({ r: "NaN", d: "Infinity", amount: "9007199254740993.123456789", payload: "null" });
+      expect(restored[1]).toMatchObject({ r: "-Infinity", d: "-0" });
+      expect(restored[0]).toMatchObject({ note: "نص تجريبي O'Brien; \\path\nCOMMIT;\n-- marker\r\n/* literal */", attachment: "00275c0aff" });
+      expect(restored[1]).toMatchObject({ note: "", attachment: "" });
+      expect(restored[2]).toMatchObject({ r: null, d: null, amount: null, payload: null, tags: null, note: null, attachment: null });
+    } finally {
+      try { await client.query("ROLLBACK"); } finally { client.release(); }
+    }
   });
   it("keeps the declared patient-owned cascade, refuses standalone coverage deletion, and the plan's RESTRICT key keeps history while it exists", async () => {
     const agreement = await seedAgreement(pool());

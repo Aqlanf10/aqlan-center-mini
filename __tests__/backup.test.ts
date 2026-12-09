@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { backupSelectColumns, insertStatement, insertionOrder, legacyPreparedNumberingBackupColumns, sequenceResets, sqlValue, sqlValueForColumn } from "../lib/backup";
 
 describe("النسخة الاحتياطية", () => {
+
   it("emits an 0080-compatible legacy INSERT after preparing empty numbering fields", () => {
     const columns = ["singleton", "minimum_next", "version", "prefix", "first_number"];
     const row = { singleton: true, minimum_next: 7430, version: 4, prefix: null, first_number: null };
@@ -65,6 +66,19 @@ describe("النسخة الاحتياطية", () => {
     expect(() => legacyPreparedNumberingBackupColumns(columns, { ...row, first_number: undefined })).toThrow(/not empty/);
   });
 
+  it("round-trips text arrays containing SQL quotes, array escapes and nulls", async () => {
+    const db = new PGlite();
+    try {
+      const values = ["O'Brien", "a\"b", "a\\b", "a,b", "NULL", "", null, "نص تجريبي'"];
+      await db.exec("CREATE TABLE synthetic_backup_array (tags text[])");
+      await db.exec(insertStatement("synthetic_backup_array", ["tags"], { tags: values }, new Map([["tags", "ARRAY"]])));
+      const { rows } = await db.query("SELECT tags FROM synthetic_backup_array");
+      expect(rows).toEqual([{ tags: values }]);
+    } finally {
+      await db.close();
+    }
+  });
+
   it("projects scalar dates and timestamps as PostgreSQL ISO text before driver decoding", () => {
     expect(backupSelectColumns([
       { column_name: "recorded_at", data_type: "timestamp with time zone" },
@@ -76,7 +90,7 @@ describe("النسخة الاحتياطية", () => {
       { column_name: "day", data_type: "date" },
     ])).toBe('(pg_catalog.to_json("recorded_at") #>> \'{}\') AS "recorded_at", '
       + '(pg_catalog.to_json("local""time") #>> \'{}\') AS "local""time", '
-      + '"id", "depth", "details", "tags", '
+      + '"id", "depth", "details"::text AS "details", "tags"::text AS "tags", '
       + '(pg_catalog.to_json("day") #>> \'{}\') AS "day"');
   });
 
@@ -101,12 +115,105 @@ describe("النسخة الاحتياطية", () => {
     expect(sqlValueForColumn("infinity", "timestamp without time zone")).toBe("'infinity'");
   });
 
-  it("leaves the existing selection unchanged for tables without scalar dates or timestamps", () => {
+  it("preserves PostgreSQL float specials and signed zero instead of silently replacing them with NULL", async () => {
+    const db = new PGlite();
+    try {
+      await db.exec("CREATE TABLE synthetic_float_archive (id integer, r real, d double precision)");
+      const types = new Map([["id", "integer"], ["r", "real"], ["d", "double precision"]]);
+      const values = [null, Number.NaN, Infinity, -Infinity, -0, 1.25];
+      for (const [index, value] of values.entries()) {
+        await db.exec(insertStatement("synthetic_float_archive", ["id", "r", "d"], { id: index + 1, r: value, d: value }, types));
+      }
+      const { rows } = await db.query("SELECT r::text AS r, d::text AS d FROM synthetic_float_archive ORDER BY id");
+      expect(rows).toEqual([null, "NaN", "Infinity", "-Infinity", "-0", "1.25"].map(value => ({ r: value, d: value })));
+      expect(sqlValueForColumn(Number.NaN, "integer")).toBe("NULL");
+      expect(sqlValueForColumn(null, "double precision")).toBe("NULL");
+    } finally {
+      await db.close();
+    }
+  });
+
+  it("leaves the existing selection unchanged for scalar tables", () => {
     expect(backupSelectColumns([
       { column_name: "id", data_type: "integer" },
-      { column_name: "details", data_type: "jsonb" },
-      { column_name: "tags", data_type: "ARRAY" },
+      { column_name: "label", data_type: "text" },
     ])).toBe("*");
+  });
+
+  it("round-trips a projected column whose identifier contains a double quote", async () => {
+    const db = new PGlite();
+    try {
+      await db.exec('CREATE TABLE synthetic_quoted_source ("local""time" timestamp without time zone); CREATE TABLE synthetic_quoted_target (LIKE synthetic_quoted_source)');
+      await db.exec(`INSERT INTO synthetic_quoted_source VALUES ('2026-12-09 11:00:00.123456')`);
+      const columns = [{ column_name: 'local"time', data_type: "timestamp without time zone" }];
+      const projection = backupSelectColumns(columns);
+      const { rows } = await db.query<Record<string, unknown>>(`SELECT ${projection} FROM synthetic_quoted_source`);
+      const statement = insertStatement("synthetic_quoted_target", columns.map(c => c.column_name), rows[0], new Map(columns.map(c => [c.column_name, c.data_type])));
+      expect(statement).toContain('("local""time")');
+      await db.exec(statement);
+      expect((await db.query(`SELECT ${projection} FROM synthetic_quoted_target`)).rows).toEqual(rows);
+    } finally {
+      await db.close();
+    }
+  });
+
+  it("round-trips native array text with non-default bounds and dimensions", async () => {
+    const db = new PGlite();
+    try {
+      await db.exec("CREATE TABLE synthetic_array_source (id integer, tags text[]); CREATE TABLE synthetic_array_target (LIKE synthetic_array_source)");
+      const values = [null, "{}", "[0:1][2:3]={{\"O'Brien\",NULL},{\"NULL\",\"a,b\"}}"];
+      for (const [index, value] of values.entries()) {
+        await db.query("INSERT INTO synthetic_array_source VALUES ($1, $2::text[])", [index + 1, value]);
+      }
+      const columns = [{ column_name: "id", data_type: "integer" }, { column_name: "tags", data_type: "ARRAY" }];
+      const projection = backupSelectColumns(columns);
+      expect(projection).toBe('"id", "tags"::text AS "tags"');
+      const { rows } = await db.query<Record<string, unknown>>(`SELECT ${projection} FROM synthetic_array_source ORDER BY id`);
+      const types = new Map(columns.map(c => [c.column_name, c.data_type]));
+      for (const row of rows) await db.exec(insertStatement("synthetic_array_target", ["id", "tags"], row, types));
+      const restored = await db.query(`SELECT ${projection} FROM synthetic_array_target ORDER BY id`);
+      expect(restored.rows).toEqual(rows);
+      expect(rows[2].tags).toContain("[0:1][2:3]=");
+    } finally {
+      await db.close();
+    }
+  });
+
+  it("round-trips JSON scalar strings, JSON null, SQL NULL and exact large numbers", async () => {
+    const db = new PGlite();
+    try {
+      await db.exec("CREATE TABLE synthetic_json_source (id integer, data json, details jsonb); CREATE TABLE synthetic_json_target (LIKE synthetic_json_source)");
+      const values = [
+        null,
+        "null",
+        JSON.stringify("نص تجريبي O'Brien"),
+        JSON.stringify("null"),
+        '{"number":9007199254740993,"text":"synthetic"}',
+        '[true,9007199254740993,null]',
+      ];
+      for (const [index, value] of values.entries()) {
+        await db.query("INSERT INTO synthetic_json_source VALUES ($1, $2::json, $3::jsonb)", [index + 1, value, value]);
+      }
+      const columns = [
+        { column_name: "id", data_type: "integer" },
+        { column_name: "data", data_type: "json" },
+        { column_name: "details", data_type: "jsonb" },
+      ];
+      const projection = backupSelectColumns(columns);
+      expect(projection).toBe('"id", "data"::text AS "data", "details"::text AS "details"');
+      const { rows } = await db.query<Record<string, unknown>>(`SELECT ${projection} FROM synthetic_json_source ORDER BY id`);
+      const columnTypes = new Map(columns.map(c => [c.column_name, c.data_type]));
+      for (const row of rows) {
+        await db.exec(insertStatement("synthetic_json_target", columns.map(c => c.column_name), row, columnTypes));
+      }
+      const restored = await db.query(`SELECT ${projection} FROM synthetic_json_target ORDER BY id`);
+      expect(restored.rows).toEqual(rows);
+      expect(rows[0]).toMatchObject({ data: null, details: null });
+      expect(rows[1]).toMatchObject({ data: "null", details: "null" });
+      expect(rows[4].data).toContain("9007199254740993");
+    } finally {
+      await db.close();
+    }
   });
 
   it("يرتّب الجداول: المرجوع إليه قبل من يشير إليه", () => {
@@ -161,6 +268,18 @@ describe("النسخة الاحتياطية", () => {
   it("يبني جملة إدراج بأعمدة مقتبسة", () => {
     expect(insertStatement("patients", ["id", "full_name"], { id: 3, full_name: "سعيد" }))
       .toBe(`INSERT INTO patients ("id", "full_name") VALUES (3, 'سعيد');`);
+  });
+
+  it("rejects missing, undefined and inherited projected archive values rather than writing SQL NULL", () => {
+    for (const row of [{ id: 1 }, { id: 1, note: undefined }, Object.assign(Object.create({ note: "inherited" }), { id: 1 })]) {
+      expect(() => insertStatement("synthetic_archive", ["id", "note"], row))
+        .toThrow("Backup row is missing a selected column");
+    }
+  });
+
+  it("preserves explicit SQL NULL and allows deliberate column projection", () => {
+    expect(insertStatement("synthetic_archive", ["id", "note"], { id: 1, note: null, omitted: "not exported" }))
+      .toBe('INSERT INTO synthetic_archive ("id", "note") VALUES (1, NULL);');
   });
 
   it("يعيد ضبط العدّادات — وإلا اصطدمت أول فاتورة جديدة برقم موجود", () => {
