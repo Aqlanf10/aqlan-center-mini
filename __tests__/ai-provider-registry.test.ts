@@ -277,6 +277,25 @@ describe("AI Provider Adapters (هندسة المحولات)", () => {
       expect((await responses.testConnection({ ...candidate, baseUrl: "https://example.com/v1" }, compatible.impl)).ok).toBe(true);
     });
 
+    it("does not conceal malformed direct Responses content behind valid READY text", async () => {
+      const responses = new OpenAiResponsesAdapter();
+      const candidate: AiProviderConfig = { ...config, protocolType: "openai-responses" };
+      const ready = { type: "output_text", text: "READY" };
+      const message = { type: "message", role: "assistant", status: "completed", content: [ready] };
+      const payload = { status: "completed", model: config.model, output: [message] };
+      for (const extra of [null, { type: "output_text", text: 42 }, { type: "unknown", text: "ignored" }]) {
+        const witness = mockFetch({ ...payload, output: [{ ...message, content: [ready, extra] }] });
+        expect((await responses.testConnection(candidate, witness.impl)).ok).toBe(false);
+        expect((await responses.chat({ messages: [{ role: "user", content: "Synthetic" }], fetchImpl: witness.impl }, candidate)).ok).toBe(false);
+      }
+      for (const content of [[], null, { type: "output_text", text: "ignored" }]) {
+        const witness = mockFetch({ ...payload, output: [message, { ...message, content }] });
+        expect((await responses.testConnection(candidate, witness.impl)).ok).toBe(false);
+      }
+      const valid = mockFetch({ ...payload, output: [{ ...message, content: [{ ...ready, annotations: [] }] }] });
+      expect((await responses.testConnection(candidate, valid.impl)).ok).toBe(true);
+    });
+
     it("rejects noncanonical official Responses endpoints but accepts its canonical path", async () => {
       const responses = new OpenAiResponsesAdapter();
       const candidate: AiProviderConfig = { ...config, protocolType: "openai-responses" };
