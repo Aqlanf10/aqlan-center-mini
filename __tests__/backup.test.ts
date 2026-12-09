@@ -270,7 +270,19 @@ describe("النسخة الاحتياطية", () => {
       .toBe(`INSERT INTO patients ("id", "full_name") VALUES (3, 'سعيد');`);
   });
 
-  it("يعيد ضبط العدّادات — وإلا اصطدمت أول فاتورة جديدة برقم موجود", () => {
+  it("rejects missing, undefined and inherited projected archive values rather than writing SQL NULL", () => {
+    for (const row of [{ id: 1 }, { id: 1, note: undefined }, Object.assign(Object.create({ note: "inherited" }), { id: 1 })]) {
+      expect(() => insertStatement("synthetic_archive", ["id", "note"], row))
+        .toThrow("Backup row is missing a selected column");
+    }
+  });
+
+  it("preserves explicit SQL NULL and allows deliberate column projection", () => {
+    expect(insertStatement("synthetic_archive", ["id", "note"], { id: 1, note: null, omitted: "not exported" }))
+      .toBe('INSERT INTO synthetic_archive ("id", "note") VALUES (1, NULL);');
+  });
+
+
     const [reset] = sequenceResets(["invoices"]);
     expect(reset).toContain("pg_get_serial_sequence('invoices', 'id')");
     expect(reset).toContain("MAX(id)");
