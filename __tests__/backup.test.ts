@@ -140,6 +140,23 @@ describe("النسخة الاحتياطية", () => {
     ])).toBe("*");
   });
 
+  it("round-trips a projected column whose identifier contains a double quote", async () => {
+    const db = new PGlite();
+    try {
+      await db.exec('CREATE TABLE synthetic_quoted_source ("local""time" timestamp without time zone); CREATE TABLE synthetic_quoted_target (LIKE synthetic_quoted_source)');
+      await db.exec(`INSERT INTO synthetic_quoted_source VALUES ('2026-12-09 11:00:00.123456')`);
+      const columns = [{ column_name: 'local"time', data_type: "timestamp without time zone" }];
+      const projection = backupSelectColumns(columns);
+      const { rows } = await db.query<Record<string, unknown>>(`SELECT ${projection} FROM synthetic_quoted_source`);
+      const statement = insertStatement("synthetic_quoted_target", columns.map(c => c.column_name), rows[0], new Map(columns.map(c => [c.column_name, c.data_type])));
+      expect(statement).toContain('("local""time")');
+      await db.exec(statement);
+      expect((await db.query(`SELECT ${projection} FROM synthetic_quoted_target`)).rows).toEqual(rows);
+    } finally {
+      await db.close();
+    }
+  });
+
   it("round-trips native array text with non-default bounds and dimensions", async () => {
     const db = new PGlite();
     try {
