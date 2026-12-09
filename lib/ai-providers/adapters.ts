@@ -524,6 +524,13 @@ export class OpenAiResponsesAdapter implements AIProviderAdapter {
         return fail(`رفض OpenAI: ${providerFailureCategory(response.status)}${detail ? ` — ${detail}` : ""}`);
       }
       if (payload?.status !== "completed" || payload.error != null || payload.incomplete_details != null) return fail("لم يكتمل رد OpenAI.");
+      // No tools are sent in this direct request. A mixed text/tool response
+      // is not proof of a completed assistant answer; reasoning items are normal.
+      if (classifyOpenAiEndpoint(targetUrl, "/v1/responses") === "direct"
+        && (!Array.isArray(payload.output) || payload.output.some((item) =>
+          item?.type !== "reasoning" && (item?.type !== "message" || item.role !== "assistant")))) {
+        return fail("تضمن رد OpenAI مخرجات غير متوقعة.");
+      }
       const messages = (Array.isArray(payload.output) ? payload.output : [])
         .filter((item) => item?.type === "message" && item.role === "assistant");
       // A refusal or incomplete assistant message must not be hidden by a separate READY text part.

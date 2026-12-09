@@ -258,6 +258,25 @@ describe("AI Provider Adapters (هندسة المحولات)", () => {
       expect((await responses.testConnection(candidate, good.impl)).ok).toBe(true);
     });
 
+    it("rejects unexpected direct Responses output items without rejecting reasoning or compatible providers", async () => {
+      const responses = new OpenAiResponsesAdapter();
+      const candidate: AiProviderConfig = { ...config, protocolType: "openai-responses" };
+      const ready = { type: "message", role: "assistant", status: "completed", content: [{ type: "output_text", text: "READY" }] };
+      const payload = { status: "completed", model: config.model, output: [ready] };
+      const functionCall = { type: "function_call", status: "completed", name: "synthetic", arguments: "{}" };
+      for (const extra of [functionCall, { type: "web_search_call", status: "completed" }, { type: "message", role: "user" }, null]) {
+        const witness = mockFetch({ ...payload, output: [ready, extra] });
+        expect((await responses.testConnection(candidate, witness.impl)).ok).toBe(false);
+        const result = await responses.chat({ messages: [{ role: "user", content: "Synthetic" }], fetchImpl: witness.impl }, candidate);
+        expect(result.ok).toBe(false);
+        expect(result.content).toBe("");
+      }
+      const reasoning = mockFetch({ ...payload, output: [{ type: "reasoning", summary: [] }, ready] });
+      expect((await responses.testConnection(candidate, reasoning.impl)).ok).toBe(true);
+      const compatible = mockFetch({ ...payload, output: [ready, functionCall] });
+      expect((await responses.testConnection({ ...candidate, baseUrl: "https://example.com/v1" }, compatible.impl)).ok).toBe(true);
+    });
+
     it("rejects noncanonical official Responses endpoints but accepts its canonical path", async () => {
       const responses = new OpenAiResponsesAdapter();
       const candidate: AiProviderConfig = { ...config, protocolType: "openai-responses" };
