@@ -19,7 +19,8 @@ async function stagingOpenAiSavedKeyWitness(origin, transport, timeoutSignal) {
   const status = response.status;
   if (response.url !== staging + path || response.redirected) return { ok: false, classification: "unexpected_response_url", status };
   if (!response.ok) return { ok: false, classification: status === 401 || status === 403 ? "authorization_required" : status === 429 ? "rate_limited" : "http_failure", status };
-  if (!/\bno-store\b/i.test(response.headers.get("cache-control") ?? "")) return { ok: false, classification: "cache_policy_missing", status };
+  // The route sets exactly no-store. Reject ambiguous extension/quoted directives.
+  if ((response.headers.get("cache-control") ?? "").trim().toLowerCase() !== "no-store") return { ok: false, classification: "cache_policy_missing", status };
   let outcome;
   try { outcome = await response.json(); } catch { return { ok: false, classification: "invalid_json", status }; }
   if (outcome?.ok !== true || typeof outcome.message !== "string") return { ok: false, classification: "provider_not_verified", status };
