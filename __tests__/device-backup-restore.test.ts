@@ -97,3 +97,22 @@ it("requires both explicitly bound Mini owner identifiers and the live admin rol
   expect(isDeviceRestoreOwner({ ...session, username: "other" }, env)).toBe(false);
   expect(isDeviceRestoreOwner({ ...session, role: "doctor" }, env)).toBe(false);
 });
+
+it("requires Mini Staging identity and dedicated CA rather than accepting the other project's settings", () => {
+  const mainCa = "-----BEGIN CERTIFICATE-----\nSYNTHETIC-APP-ANCHOR\n-----END CERTIFICATE-----";
+  const restoreCa = "-----BEGIN CERTIFICATE-----\nSYNTHETIC-MINI-RESTORE-ANCHOR\n-----END CERTIFICATE-----";
+  const hosted = { ...base, DATABASE_ENVIRONMENT: "staging", RAILWAY_ENVIRONMENT_NAME: "staging",
+    RAILWAY_PROJECT_ID: "synthetic-mini", RAILWAY_ENVIRONMENT_ID: "synthetic-mini-staging",
+    DEVICE_RESTORE_RAILWAY_PROJECT_ID: "synthetic-mini", DEVICE_RESTORE_RAILWAY_ENVIRONMENT_ID: "synthetic-mini-staging",
+    DATABASE_URL: "postgresql://app@mini-active.railway.internal/clinic",
+    DEVICE_RESTORE_DATABASE_URL: "postgresql://restore@mini-restore.railway.internal/aqlan_restore_trial",
+    PGSSL_ROOT_CERT_PEM: mainCa };
+  expect(deviceRestoreConfig(hosted)).toBeNull();
+  expect(deviceRestoreConfig({ ...hosted, DEVICE_RESTORE_TLS_ROOT_CERT_PEM: mainCa })).toBeNull();
+  const ready = { ...hosted, DEVICE_RESTORE_TLS_ROOT_CERT_PEM: restoreCa };
+  expect(deviceRestoreConfig(ready)?.tls).toEqual({ rootCertPem: restoreCa });
+  expect(deviceRestoreConfig({ ...ready, DEVICE_RESTORE_RAILWAY_PROJECT_ID: "synthetic-experimental" })).toBeNull();
+  expect(deviceRestoreConfig({ ...ready, DEVICE_RESTORE_RAILWAY_ENVIRONMENT_ID: "synthetic-experimental-trial" })).toBeNull();
+  expect(deviceRestoreConfig({ ...ready, RAILWAY_ENVIRONMENT_NAME: "production" })).toBeNull();
+  expect(ready.PGSSL_ROOT_CERT_PEM).toBe(mainCa);
+});

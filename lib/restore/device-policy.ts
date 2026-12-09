@@ -1,6 +1,6 @@
 import path from "node:path";
 import { resolveBackupDirectory } from "../backupVolume";
-import { restoreClientConfigFor } from "./client-config";
+import { restoreClientConfigFor, type RestoreClientTls } from "./client-config";
 
 export const DEVICE_RESTORE_CHUNK_BYTES = 1024 * 1024;
 export const DEVICE_RESTORE_MAX_BYTES = 192 * 1024 * 1024;
@@ -13,7 +13,12 @@ export function deviceRestoreConfig(env: Env = process.env) {
   // A hosted caller must be in a staging service, even if someone mistakenly
   // labels the active database URL as staging within a production deployment.
   if (env.RAILWAY_ENVIRONMENT_NAME && env.RAILWAY_ENVIRONMENT_NAME !== "staging") return null;
-  if (env.RAILWAY_PROJECT_ID && env.RAILWAY_ENVIRONMENT_NAME !== "staging") return null;
+  const onRailway = Boolean(env.RAILWAY_PROJECT_ID || env.RAILWAY_ENVIRONMENT_ID || env.RAILWAY_SERVICE_ID);
+  if (onRailway && (
+    env.DATABASE_ENVIRONMENT !== "staging" || env.RAILWAY_ENVIRONMENT_NAME !== "staging" ||
+    !env.RAILWAY_PROJECT_ID || env.DEVICE_RESTORE_RAILWAY_PROJECT_ID !== env.RAILWAY_PROJECT_ID ||
+    !env.RAILWAY_ENVIRONMENT_ID || env.DEVICE_RESTORE_RAILWAY_ENVIRONMENT_ID !== env.RAILWAY_ENVIRONMENT_ID
+  )) return null;
   const digest = env.DEVICE_RESTORE_TRUSTED_SHA256 ?? "";
   const bytes = Number(env.DEVICE_RESTORE_TRUSTED_BYTES);
   if (!/^[a-f0-9]{64}$/.test(digest) || !Number.isSafeInteger(bytes) ||
@@ -31,7 +36,13 @@ export function deviceRestoreConfig(env: Env = process.env) {
     // Do not allow ambient libpq settings to redirect or change this connection.
     if (["PGHOST","PGHOSTADDR","PGPORT","PGDATABASE","PGSERVICE","PGSERVICEFILE","PGOPTIONS",
       "PGSSLMODE","PGSSLROOTCERT","PGSSLCERT","PGSSLKEY"].some((key) => env[key] !== undefined)) return null;
-    restoreClientConfigFor(url.toString());
+    const privateCa = env.DEVICE_RESTORE_TLS_ROOT_CERT_PEM?.trim();
+    let tls: RestoreClientTls | undefined;
+    if (!localTest) {
+      if (!onRailway || !privateCa || privateCa === env.PGSSL_ROOT_CERT_PEM?.trim()) return null;
+      tls = { rootCertPem: privateCa };
+    }
+    restoreClientConfigFor(url.toString(), tls);
     const root = env.DEVICE_RESTORE_PRIVATE_DIR ?? "";
     const documents = env.DOCUMENTS_DIR ?? "";
     const backup = env.RAILWAY_VOLUME_MOUNT_PATH ?? "";
@@ -40,7 +51,7 @@ export function deviceRestoreConfig(env: Env = process.env) {
     const overlaps = (p: string) => root === p || root.startsWith(p + path.sep) || p.startsWith(root + path.sep);
     if (overlaps(path.resolve(documents)) || overlaps(path.join(process.cwd(), "public")) ||
         (backup && (root === path.resolve(backup) || overlaps(resolveBackupDirectory(backup))))) return null;
-    return { root, bytes, digest, url: url.toString() };
+    return { root, bytes, digest, url: url.toString(), ...(tls ? { tls } : {}) };
   } catch {
     return null;
   }
