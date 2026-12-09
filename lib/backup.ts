@@ -206,9 +206,14 @@ export function insertStatement(
   columnTypes?: Map<string, string>,
   identityInsert = false,
 ): string {
-  const values = columns.map((column) =>
-    sqlValueForColumn(row[column], columnTypes?.get(column)),
-  ).join(", ");
+  const values = columns.map((column) => {
+    // SQL NULL is explicit. A missing/undefined projected value indicates an
+    // incomplete archive row and must not be silently restored as NULL.
+    if (!Object.hasOwn(row, column) || row[column] === undefined) {
+      throw new Error("Backup row is missing a selected column");
+    }
+    return sqlValueForColumn(row[column], columnTypes?.get(column));
+  }).join(", ");
   return `INSERT INTO ${table} (${columns.map((c) => `"${c.replace(/"/g, '""')}"`).join(", ")}) ${identityInsert ? "OVERRIDING SYSTEM VALUE " : ""}VALUES (${values});`;
 }
 
