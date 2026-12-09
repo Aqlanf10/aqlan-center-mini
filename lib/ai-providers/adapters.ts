@@ -158,7 +158,8 @@ export class OpenAiCompatibleAdapter implements AIProviderAdapter {
       // the probe. Partial or refused text must not be presented as a successful answer.
       // Compatible third-party providers may use a different response contract.
       const requireCompleteResponse = directOpenAi || options.requireResponseModel;
-      if (requireCompleteResponse && (payload?.error != null || choice?.finish_reason !== "stop"
+      if (requireCompleteResponse && (!Array.isArray(payload?.choices) || payload.choices.length !== 1
+        || payload?.error != null || choice?.finish_reason !== "stop"
         || choice.message?.refusal != null || typeof choice.message?.content !== "string")) {
         return { ok: false, content: "", model: config.model, latencyMs: Date.now() - started, error: "لم يكتمل رد OpenAI بنهاية طبيعية أو تضمن رفضًا." };
       }
