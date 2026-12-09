@@ -538,6 +538,12 @@ export class OpenAiResponsesAdapter implements AIProviderAdapter {
         || (Array.isArray(item.content) && item.content.some((part) => part?.type === "refusal")))) {
         return fail("تضمن رد OpenAI رفضًا أو رسالة غير مكتملة.");
       }
+      // A valid text part must not conceal malformed sibling parts from the official API.
+      if (classifyOpenAiEndpoint(targetUrl, "/v1/responses") === "direct"
+        && messages.some((item) => !Array.isArray(item.content) || item.content.length === 0
+          || item.content.some((part) => part?.type !== "output_text" || typeof part.text !== "string"))) {
+        return fail("تضمن رد OpenAI أجزاء نصية غير صالحة.");
+      }
       const content = messages
         .flatMap((item) => Array.isArray(item.content) ? item.content : [])
         .filter((part) => part?.type === "output_text" && typeof part.text === "string")
