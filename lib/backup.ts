@@ -209,7 +209,7 @@ export function insertStatement(
   const values = columns.map((column) =>
     sqlValueForColumn(row[column], columnTypes?.get(column)),
   ).join(", ");
-  return `INSERT INTO ${table} (${columns.map((c) => `"${c}"`).join(", ")}) ${identityInsert ? "OVERRIDING SYSTEM VALUE " : ""}VALUES (${values});`;
+  return `INSERT INTO ${table} (${columns.map((c) => `"${c.replace(/"/g, '""')}"`).join(", ")}) ${identityInsert ? "OVERRIDING SYSTEM VALUE " : ""}VALUES (${values});`;
 }
 
 /**
