@@ -187,6 +187,23 @@ describe("AI Provider Adapters (هندسة المحولات)", () => {
       expect((await adapter.testConnection(config, complete.impl)).ok).toBe(true);
     });
 
+    it("does not accept contradictory tool calls as completed direct OpenAI text", async () => {
+      const ready = { model: config.model, choices: [{ finish_reason: "stop", message: { content: "READY" } }] };
+      for (const extra of [
+        { tool_calls: [{ id: "synthetic", type: "function" }] },
+        { tool_calls: { id: "synthetic" } },
+        { function_call: { name: "synthetic", arguments: "{}" } },
+      ]) {
+        const witness = mockFetch({ ...ready, choices: [{ ...ready.choices[0], message: { ...ready.choices[0].message, ...extra } }] });
+        expect((await adapter.testConnection(config, witness.impl)).ok).toBe(false);
+        const chat = await adapter.chat({ messages: [{ role: "user", content: "Synthetic" }], fetchImpl: witness.impl }, config);
+        expect(chat.ok).toBe(false);
+        expect(chat.content).toBe("");
+      }
+      const good = mockFetch({ ...ready, choices: [{ ...ready.choices[0], message: { content: "READY", tool_calls: [], function_call: null } }] });
+      expect((await adapter.testConnection(config, good.impl)).ok).toBe(true);
+    });
+
     it("rejects contradictory or malformed direct OpenAI probe envelopes", async () => {
       const ready = { finish_reason: "stop", message: { content: "READY" } };
       for (const payload of [
