@@ -65,10 +65,18 @@ describe("legacy archive read authority", () => {
     expect(await response.json()).toEqual({ treatments: [imported], orphanPayments: [] });
     expect(mocks.history).toHaveBeenCalledExactlyOnceWith(11);
   });
-  it("preserves explicitly granted all-patient doctor scope with financial permission", async () => {
-    mocks.user.mockResolvedValue({ isActive: true, permissions: { canViewAllPatients: true, canViewPatientPayments: true } });
+  it("preserves explicitly granted all-patient doctor scope with financial permission for a linked clinician", async () => {
+    mocks.user.mockResolvedValue({ isActive: true, partyId: 31, permissions: { canViewAllPatients: true, canViewPatientPayments: true } });
     mocks.owns.mockResolvedValue(false);
     expect((await get()).status).toBe(200); expect(mocks.owns).not.toHaveBeenCalled();
+    expect(mocks.history).toHaveBeenCalledExactlyOnceWith(11);
+  });
+  it.each([null, undefined, 0])("denies an unlinked all-patient doctor (%s) before archive reads", async (partyId) => {
+    mocks.session.mockResolvedValue({ role: "doctor", username: "synthetic-doctor", partyId: 31 });
+    mocks.user.mockResolvedValue({ isActive: true, partyId, permissions: { canViewAllPatients: true, canViewPatientPayments: true } });
+    expect((await get()).status).toBe(404);
+    expect(mocks.owns).not.toHaveBeenCalled();
+    expect(mocks.history).not.toHaveBeenCalled();
   });
   it("returns nullable genuine identities without inventing payment detail", async () => {
     const manual = { ...imported, id: 52, legacyNumber: null, sourceKind: "manual_history", historicalAsOf: "2026-09-01", rate: null };
