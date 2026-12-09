@@ -23,7 +23,7 @@ describe.each(["", "scripts/dependency-review/consumer-fixture/"])("official dep
     expect(lock.packages["node_modules/postcss-nested"].version).toBe("6.2.0");
     expect(manifest.overrides).toEqual(prefix ? overrides : {
       ...overrides,
-      "@typescript-eslint/typescript-estree@8.70.0": { minimatch: "11.0.3" },
+      "@typescript-eslint/typescript-estree@8.70.0": { minimatch: "11.0.12" },
     });
   });
   it("contains only the two exact official patched parser copies", () => {
@@ -61,4 +61,16 @@ describe.each(["", "scripts/dependency-review/consumer-fixture/"])("official dep
     expect(lock.packages["node_modules/braces"].dev).toBe(true);
     expect(manifest.overrides).not.toHaveProperty("braces");
   });
+});
+
+it("resolves only the patched development cross-spawn allowed by ESLint", () => {
+  const lock = read("package-lock.json");
+  const copies = Object.keys(lock.packages).filter((path) => path.endsWith("/cross-spawn"));
+  expect(copies).toEqual(["node_modules/cross-spawn"]);
+  expect(lock.packages[copies[0]]).toMatchObject({
+    version: "7.1.2",
+    resolved: "https://registry.npmjs.org/cross-spawn/-/cross-spawn-7.1.2.tgz",
+    dev: true,
+  });
+  expect(lock.packages["node_modules/eslint"].dependencies["cross-spawn"]).toBe("^7.0.6");
 });
