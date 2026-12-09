@@ -57,6 +57,10 @@ export function PrintButton({ docType, docId }: {
           body: JSON.stringify({ docType, docId }),
         });
         const payload = await response.json().catch(() => null);
+        if (docType === "receipt" && response.status === 403) {
+          setError("لا تملك صلاحية طباعة سندات القبض لهذا السند.");
+          return;
+        }
         if (docType === "receipt" && (!response.ok || typeof payload?.reprint !== "boolean" || !Number.isSafeInteger(payload.previous) || payload.previous < 0 || payload.reprint !== (payload.previous > 0))) throw new Error("print_registration_failed");
         if (payload?.reprint) {
           // تُكشف العلامة في الصفحة نفسها، ثم يُنتظر إطار رسم واحد لتخرج معها.
