@@ -144,7 +144,7 @@ export class OpenAiCompatibleAdapter implements AIProviderAdapter {
         signal: AbortSignal.timeout(timeoutMs),
       });
 
-      const payload = (await response.json().catch(() => null)) as { error?: { message?: string }; message?: string; model?: string; choices?: { finish_reason?: string; message?: { content?: string; refusal?: string | null } }[] } | null;
+      const payload = (await response.json().catch(() => null)) as { error?: { message?: string }; message?: string; model?: string; choices?: { finish_reason?: string; message?: { content?: string; refusal?: string | null; function_call?: unknown; tool_calls?: unknown } }[] } | null;
 
       if (!response.ok) {
         /* (P2-FIX-4) تفصيلة المزود الخام تُعقَّم: بريئة ⇒ ملخص مُقيَّد،
@@ -160,7 +160,9 @@ export class OpenAiCompatibleAdapter implements AIProviderAdapter {
       const requireCompleteResponse = directOpenAi || options.requireResponseModel;
       if (requireCompleteResponse && (!Array.isArray(payload?.choices) || payload.choices.length !== 1
         || payload?.error != null || choice?.finish_reason !== "stop"
-        || choice.message?.refusal != null || typeof choice.message?.content !== "string")) {
+        || choice.message?.refusal != null || typeof choice.message?.content !== "string"
+        || choice.message?.function_call != null
+        || (choice.message?.tool_calls != null && (!Array.isArray(choice.message.tool_calls) || choice.message.tool_calls.length !== 0)))) {
         return { ok: false, content: "", model: config.model, latencyMs: Date.now() - started, error: "لم يكتمل رد OpenAI بنهاية طبيعية أو تضمن رفضًا." };
       }
       const content = choice?.message?.content ?? "";
