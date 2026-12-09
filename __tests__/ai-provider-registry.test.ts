@@ -86,6 +86,20 @@ describe("AI Provider Adapters (هندسة المحولات)", () => {
       expect(body.store).toBe(false);
     });
 
+    it("gives the official Groq GPT-OSS probe room for reasoning and still rejects empty output", async () => {
+      const groq = { ...config, id: "groq", name: "Groq", baseUrl: "https://api.groq.com/openai/v1", model: "openai/gpt-oss-20b" };
+      const ok = mockFetch({ choices: [{ finish_reason: "stop", message: { content: "جاهز" } }] });
+      expect((await adapter.testConnection(groq, ok.impl)).ok).toBe(true);
+      expect(ok.calls[0].url).toBe("https://api.groq.com/openai/v1/chat/completions");
+      expect(JSON.parse(String(ok.calls[0].init.body)).max_tokens).toBe(512);
+      const blank = mockFetch({ choices: [{ finish_reason: "length", message: { content: "" } }] });
+      expect((await adapter.testConnection(groq, blank.impl)).ok).toBe(false);
+
+      const other = mockFetch({ choices: [{ message: { content: "جاهز" } }] });
+      expect((await adapter.testConnection({ ...groq, baseUrl: "https://api.deepseek.com/v1" }, other.impl)).ok).toBe(true);
+      expect(JSON.parse(String(other.calls[0].init.body)).max_tokens).toBe(16);
+    });
+
     it("requires READY and actual response model on the direct OpenAI connection probe", async () => {
       const good = mockFetch({ model: "gpt-4o-mini-synthetic-version", choices: [{ finish_reason: "stop", message: { content: "READY" } }] });
       const result = await adapter.testConnection(config, good.impl);
