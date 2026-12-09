@@ -220,6 +220,27 @@ describe("AI Provider Adapters (هندسة المحولات)", () => {
       }
     });
 
+    it("rejects contradictory completed Responses envelopes in probes and ordinary chats", async () => {
+      const responses = new OpenAiResponsesAdapter();
+      const candidate: AiProviderConfig = { ...config, protocolType: "openai-responses" };
+      const payload = { status: "completed", model: config.model, output: [
+        { type: "message", role: "assistant", status: "completed", content: [{ type: "output_text", text: "READY" }] },
+      ] };
+      for (const invalid of [
+        { ...payload, incomplete_details: { reason: "max_output_tokens" } },
+        { ...payload, incomplete_details: {} },
+        { ...payload, error: false },
+      ]) {
+        const witness = mockFetch(invalid);
+        expect((await responses.testConnection(candidate, witness.impl)).ok).toBe(false);
+        const result = await responses.chat({ messages: [{ role: "user", content: "Synthetic" }], fetchImpl: witness.impl }, candidate);
+        expect(result.ok).toBe(false);
+        expect(result.content).toBe("");
+      }
+      const good = mockFetch({ ...payload, incomplete_details: null, error: null });
+      expect((await responses.testConnection(candidate, good.impl)).ok).toBe(true);
+    });
+
     it("rejects noncanonical official Responses endpoints but accepts its canonical path", async () => {
       const responses = new OpenAiResponsesAdapter();
       const candidate: AiProviderConfig = { ...config, protocolType: "openai-responses" };
