@@ -191,6 +191,9 @@ describe("AI Provider Adapters (هندسة المحولات)", () => {
       const ready = { finish_reason: "stop", message: { content: "READY" } };
       for (const payload of [
         { model: "gpt-4o-mini", error: { message: "Synthetic upstream error" }, choices: [ready] },
+        { model: "gpt-4o-mini", choices: { "0": ready } },
+        { model: "gpt-4o-mini", choices: [ready, { finish_reason: "length", message: { content: "partial" } }] },
+        { model: "gpt-4o-mini", choices: [] },
         { model: "gpt-4o-mini", choices: [{ finish_reason: "stop", message: { content: ["READY"] } }] },
         { model: "gpt-4o-mini", choices: [{ finish_reason: "stop", message: { content: 42 } }] },
       ]) {
