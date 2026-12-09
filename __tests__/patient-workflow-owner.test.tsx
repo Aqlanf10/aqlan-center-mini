@@ -316,6 +316,19 @@ describe("real patient page workflow owner", () => {
     });
     expect(elements(tree).filter(item => item.type === "mock-ortho")).toHaveLength(1);
     expect(words(tree)).not.toContain("فتح ملف التقويم المتقدم");
+    expect(elements(tree).find(item => item.props["aria-label"] === "وحدة التقويم")?.props.className).toMatch(/\bw-full\b/);
+    expect(elements(tree).find(item => item.props["data-testid"] === "patient-workspace")?.props.className).toContain("max-w-[96rem]");
+  });
+
+  it("keeps the standard patient layout outside orthodontics and points Files to the same unit", async () => {
+    seedFetch();
+    const files = mountPage(7, "?tab=files");
+    await flush();
+    const tree = files.render();
+    expect(elements(tree).find(item => item.props["data-testid"] === "patient-workspace")?.props.className).toMatch(/\bmax-w-5xl\b/);
+    expect(elements(tree).some(item => item.type === "mock-ortho")).toBe(false);
+    expect(words(tree)).toContain("فتح وحدة التقويم");
+    expect(words(tree)).not.toContain("فتح كابينة التقويم والسيفالو");
   });
 
   it("preserves explicit existing orthodontics and cephalometry links", async () => {

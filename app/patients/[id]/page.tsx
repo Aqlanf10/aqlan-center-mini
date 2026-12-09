@@ -117,7 +117,7 @@ export const TREATMENT_SUBTABS: { id: TreatmentSubTab; title: string; icon: stri
   { id: "plans", title: "خطط العلاج", icon: "📋", desc: "الخطط العلاجية، التكلفة، والأقساط المالية" },
   { id: "cases", title: "الحالات والمشاكل", icon: "🩺", desc: "الحالات التخصصية، قائمة المشاكل، وترتيب الخطة الشاملة" },
   { id: "endo", title: "علاج الجذور", icon: "🦷", desc: "التشخيص، القنوات وأطوالها العاملة، الجلسات، والتاج بعد العلاج" },
-  { id: "ortho", title: "التقويم وسيفالو WebCeph", icon: "📐", desc: "الحالة التقويمية، دراسات ويب سيف، وسلسلة الأسلاك" },
+  { id: "ortho", title: "وحدة التقويم", icon: "📐", desc: "الشدّات والجلسات، التشخيص، وخطة التقويم" },
   { id: "lab", title: "المعمل والتركيبات", icon: "🧪", desc: "طلبات التيجان والجسور والمختبرات" },
   { id: "referrals", title: "الإحالات", icon: "📨", desc: "خطاب إحالة إلى الجرّاح أو الأخصائي، ونتيجتها حين تعود" },
   { id: "materials", title: "المستهلكات", icon: "📦", desc: "المواد والأدوات المصروفة للمريض" },
@@ -569,6 +569,7 @@ function PatientFileWorkspace({ id, checkoutVisitRequest }: { id: string; checko
   const legacyCephLink = orthoQuery?.get("tab") === "ceph" || orthoQuery?.get("sub") === "ceph";
   const orthoContext = clinicalContext.context ?? (legacyCephLink ? { patientId: patient.id, pillar: "diagnostics" as const } : undefined);
   const orthoFirstTab = initialMiniOrthoWorkspaceTab(orthoSearch, orthoContext);
+  const wideOrthoWorkspace = tab === "treatment" && treatmentSubTab === "ortho" && clinicalContext.ready;
   const orthoProps = {
     patientId: patient.id,
     pendingAssessments: summary?.assessmentCases,
@@ -679,7 +680,7 @@ function PatientFileWorkspace({ id, checkoutVisitRequest }: { id: string; checko
         ) : null;
 
   return (
-    <main className="mx-auto max-w-5xl p-3 pb-[calc(6rem+env(safe-area-inset-bottom))] sm:px-4 sm:pt-4 lg:pb-24 [&_input]:scroll-mb-28 [&_textarea]:scroll-mb-28 [&_button]:scroll-mb-28" data-testid="patient-workspace" data-compact={compactWorkspace ? "true" : "false"}>
+    <main className={`mx-auto w-full min-w-0 ${wideOrthoWorkspace ? "max-w-[96rem]" : "max-w-5xl"} p-3 pb-[calc(6rem+env(safe-area-inset-bottom))] sm:px-4 sm:pt-4 lg:pb-24 [&_input]:scroll-mb-28 [&_textarea]:scroll-mb-28 [&_button]:scroll-mb-28`} data-testid="patient-workspace" data-compact={compactWorkspace ? "true" : "false"}>
       {/* (CHAIR-1) قمرة المريض: سياق الملف بالحالة والمراحل و«إدخال إلى الكرسي» — تركيبٌ لا محرّك. */}
       <PatientCockpit
         patientId={patient.id}
@@ -1293,7 +1294,7 @@ function PatientFileWorkspace({ id, checkoutVisitRequest }: { id: string; checko
           )}
 
           {treatmentSubTab === "ortho" && (
-            <section aria-label="كابينة تقويم الأسنان والسيفالومتري">
+            <section aria-label="وحدة التقويم" className="w-full min-w-0">
               <AssessmentBanner cases={summary?.assessmentCases ?? []} specialty="orthodontics"
                 hint="بعد تقييم الطبيب، افتح حالة التقويم بالنطاق المطابق. ربط السجل السريري لا يثبت التغطية المالية؛ راجع حالة الفاتورة وبند العلاج قبل التوقيع." />
               <LegacyCaseBanner cases={summary?.legacyCases ?? []} specialty="orthodontics" />
@@ -1459,7 +1460,7 @@ function PatientFileWorkspace({ id, checkoutVisitRequest }: { id: string; checko
             />
           </section>
 
-          {/* توجيه احترافي يربط السيفالومتري بكابينة التقويم ويزيل التشتت والعشوائية */}
+          {/* إحالة إلى التشخيص ضمن وحدة التقويم، دون إنشاء مسار ثانٍ */}
           <div className="rounded-2xl border border-sky-200 bg-gradient-to-r from-sky-50 to-indigo-50/40 p-4 shadow-xs">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2.5">
@@ -1468,10 +1469,10 @@ function PatientFileWorkspace({ id, checkoutVisitRequest }: { id: string; checko
                 </span>
                 <div>
                   <h3 className="text-sm font-black text-navy-900">
-                    التحليل السيفالومتري ومخطط ويب سيف (WebCeph)
+                    التحليل السيفالومتري
                   </h3>
                   <p className="text-xs text-slate-600">
-                    تم دمج وتوحيد دراسات السيفالومتري التخصصية داخل <strong>كابينة تقويم الأسنان</strong> في تبويب العلاج، لترتبط تلقائياً بمراحل التقويم الأربعة (T1 إلى T4) وسلسلة الأسلاك.
+                    تجد سجلات التشخيص ودراسات السيفالومتري داخل <strong>وحدة التقويم</strong> في تبويب العلاج.
                   </p>
                 </div>
               </div>
@@ -1482,7 +1483,7 @@ function PatientFileWorkspace({ id, checkoutVisitRequest }: { id: string; checko
                 }}
                 className="inline-flex items-center gap-1.5 rounded-xl bg-navy-800 px-4 py-2 text-xs font-black text-white hover:bg-navy-900 transition-colors shadow-xs"
               >
-                <span>فتح كابينة التقويم والسيفالو</span>
+                <span>فتح وحدة التقويم</span>
                 <span>←</span>
               </button>
             </div>

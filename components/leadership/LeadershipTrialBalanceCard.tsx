@@ -8,17 +8,22 @@ import styles from "./leadership.module.css";
 
 type Totals = { debitMinor: number; creditMinor: number };
 type CurrencyProof = Totals & { currency: Currency; sheetDifferenceMinor: number };
-type BalanceSnapshot = { throughDay: string; currencies: CurrencyProof[] };
+type BalanceSnapshot = { fromDay: string; throughDay: string; periodEntries: number; currencies: CurrencyProof[] };
 
 const object = (value: unknown): Record<string, unknown> | null =>
   value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
 const minor = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value);
+const day = (value: unknown): value is string =>
+  typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value);
+const isBalanced = ({ debitMinor, creditMinor, sheetDifferenceMinor }: CurrencyProof) =>
+  debitMinor === creditMinor && sheetDifferenceMinor === 0;
 
 /** Mini adapter: use the real cumulative account report, not a new writer or a duplicate ledger.
  * Reject partial currency coverage or unsafe money rather than showing a reassuring zero. */
 export function decodeLeadershipTrialBalance(raw: unknown): BalanceSnapshot | null {
   const source = object(raw);
-  if (!source || typeof source.to !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(source.to)
+  if (!source || !day(source.from) || !day(source.to) || source.from > source.to
+    || !minor(source.entryCount) || source.entryCount < 0
     || !Array.isArray(source.cumulativeBalances) || !Array.isArray(source.statements)) return null;
 
   const totals = new Map<Currency, Totals>();
@@ -54,7 +59,8 @@ export function decodeLeadershipTrialBalance(raw: unknown): BalanceSnapshot | nu
     if (sheetDifferenceMinor === undefined) return null;
     currencies.push({ currency, ...total, sheetDifferenceMinor });
   }
-  return { throughDay: source.to, currencies };
+  if (source.entryCount > 0 && currencies.length === 0) return null;
+  return { fromDay: source.from, throughDay: source.to, periodEntries: source.entryCount, currencies };
 }
 
 export function LeadershipTrialBalanceReadout({ snapshot }: { snapshot: BalanceSnapshot }) {
@@ -62,11 +68,17 @@ export function LeadershipTrialBalanceReadout({ snapshot }: { snapshot: BalanceS
     return <p className={styles.sourceState}>لم يعرض الدفتر قيودًا حتى <bdi>{snapshot.throughDay}</bdi>.</p>;
   }
 
+  const needsReview = snapshot.currencies.filter(row => !isBalanced(row));
   return <>
+    <p className={needsReview.length ? styles.attention : styles.sourceLine}>
+      {needsReview.length
+        ? <>تحتاج المراجعة: {needsReview.map(row => CURRENCY_LABEL[row.currency]).join("، ")}.</>
+        : "متوازن حسابيًا ضمن الأرصدة المتاحة لكل عملة."}
+    </p>
     <p className={styles.sourceLine}>أرصدة تراكمية حتى <bdi>{snapshot.throughDay}</bdi> · كل عملة مستقلة.</p>
     <div className={styles.breakdownStrip}>
       {snapshot.currencies.map(({ currency, debitMinor, creditMinor, sheetDifferenceMinor }) => {
-        const balanced = debitMinor === creditMinor && sheetDifferenceMinor === 0;
+        const balanced = isBalanced({ currency, debitMinor, creditMinor, sheetDifferenceMinor });
         return <div key={currency} className={`${styles.breakdownCell} ${balanced ? "" : styles.breakdownCellAccent}`}>
           <span>{CURRENCY_LABEL[currency]} (<bdi>{currency}</bdi>)</span>
           <strong>{balanced ? "متوازن" : "غير متوازن"}</strong>
@@ -80,6 +92,10 @@ export function LeadershipTrialBalanceReadout({ snapshot }: { snapshot: BalanceS
         </div>;
       })}
     </div>
+    <p className={styles.footnote}>
+      عدد القيود خلال الفترة <bdi>{snapshot.fromDay}</bdi> إلى <bdi>{snapshot.throughDay}</bdi>:{" "}
+      <bdi>{snapshot.periodEntries.toLocaleString("en")}</bdi>. الأرصدة أعلاه تشمل الرصيد السابق للفترة.
+    </p>
   </>;
 }
 
@@ -100,6 +116,6 @@ export default function LeadershipTrialBalanceCard() {
     </div>
     <SourceState {...read} onRetry={read.refresh} />
     {read.data && <LeadershipTrialBalanceReadout snapshot={read.data} />}
-    <p className={styles.footnote}>لا تُجمع عملتان. هذه القراءة لا تثبّت فحصًا يوميًا في سجل التدقيق.</p>
+    <p className={styles.footnote}>لا تُجمع عملتان. توازن المجاميع لا يعني فحص كل قيد منفردًا، وهذه القراءة لا تُسجّل فحصًا يوميًا في سجل التدقيق.</p>
   </section>;
 }

@@ -17,7 +17,7 @@ function feed(balanced = true) {
       { accountCode: "2101", currency: "SAR", amountMinor: balanced ? 2_000 : 2_200, side: "credit" },
     ],
   };
-  return { to: day, ...accountingPeriod([entry], day, day) };
+  return { from: day, to: day, ...accountingPeriod([entry], day, day) };
 }
 
 it("reads cumulative opening-only balances from Mini's real accounting projection", () => {
@@ -25,7 +25,9 @@ it("reads cumulative opening-only balances from Mini's real accounting projectio
   expect(report.entryCount).toBe(0);
   const snapshot = decodeLeadershipTrialBalance(report)!;
   expect(snapshot).toEqual({
+    fromDay: day,
     throughDay: day,
+    periodEntries: 0,
     currencies: [
       { currency: "YER", debitMinor: 1000, creditMinor: 1000, sheetDifferenceMinor: 0 },
       { currency: "SAR", debitMinor: 2000, creditMinor: 2000, sheetDifferenceMinor: 0 },
@@ -33,6 +35,8 @@ it("reads cumulative opening-only balances from Mini's real accounting projectio
   });
   const html = renderToStaticMarkup(<LeadershipTrialBalanceReadout snapshot={snapshot} />);
   expect(html).toContain(day);
+  expect(html).toContain("الأرصدة أعلاه تشمل الرصيد السابق للفترة.");
+  expect(html).toContain("<bdi>0</bdi>");
   expect(html).not.toContain("USD");
   expect(html).not.toContain("غير متوازن");
   expect(html.match(/>متوازن</g)).toHaveLength(2);
@@ -43,6 +47,8 @@ it("never cancels opposite discrepancies across currencies", () => {
   expect(snapshot.currencies.map(row => row.debitMinor - row.creditMinor)).toEqual([200, -200]);
   const html = renderToStaticMarkup(<LeadershipTrialBalanceReadout snapshot={snapshot} />);
   expect(html.match(/غير متوازن/g)).toHaveLength(2);
+  expect(html).toContain("تحتاج المراجعة");
+  expect(html).not.toContain("متوازن حسابيًا");
 });
 
 it("rejects partial or duplicate evidence, unsafe amounts and conflicting statement currency", () => {
@@ -54,8 +60,15 @@ it("rejects partial or duplicate evidence, unsafe amounts and conflicting statem
 });
 
 it("renders genuinely empty evidence without claiming the ledger is balanced", () => {
-  const snapshot = decodeLeadershipTrialBalance({ to: day, cumulativeBalances: [], statements: [] })!;
+  const snapshot = decodeLeadershipTrialBalance({ from: day, to: day, entryCount: 0, cumulativeBalances: [], statements: [] })!;
   const html = renderToStaticMarkup(<LeadershipTrialBalanceReadout snapshot={snapshot} />);
   expect(html).toContain("لم يعرض الدفتر قيودًا");
   expect(html).not.toContain("متوازن");
+});
+
+it("does not display a purported entry count on missing, inconsistent or invalid evidence", () => {
+  expect(decodeLeadershipTrialBalance({ ...feed(), entryCount: undefined })).toBeNull();
+  expect(decodeLeadershipTrialBalance({ ...feed(), entryCount: -1 })).toBeNull();
+  expect(decodeLeadershipTrialBalance({ ...feed(), from: "2026-12-10" })).toBeNull();
+  expect(decodeLeadershipTrialBalance({ from: day, to: day, entryCount: 1, cumulativeBalances: [], statements: [] })).toBeNull();
 });
