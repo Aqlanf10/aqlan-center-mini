@@ -6,6 +6,14 @@ import { requireSession } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
 
+// Enforce the privacy policy at the handler too, independently of proxy routing.
+function privateJson(body: unknown, status = 200) {
+  return NextResponse.json(body, {
+    status,
+    headers: { "Cache-Control": "private, no-store" },
+  });
+}
+
 /**
  * تكلفة المواد المشتقّة لما صُرف على مريض — لربحية الحالة.
  *
@@ -15,24 +23,30 @@ export const dynamic = "force-dynamic";
  *
  * والمال المخفي يبقى مخفيًا (P0.13): التكلفة بالوحدة والربحية من «المالية
  * المخفية» — تُحجب قيمتها عن الطبيب ما لم يصرّح له المدير (سياسة أسعار
- * التكلفة نفسها التي يحكمها مسار المعمل). الكميات والتواريخ تبقى: مسار
- * العمل سريري.
+ * التكلفة نفسها التي يحكمها مسار المعمل). صلاحية الاستقبال لتحصيل رصيد
+ * المريض لا تمنح عرض تكلفة المواد الداخلية. تبقى أعداد الصرف والتواريخ.
  */
 export async function GET(request: Request) {
   const session = await requireSession();
   if (!session) {
-    return NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
+    return privateJson({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, 401);
   }
-  const patientId = Number(new URL(request.url).searchParams.get("patientId"));
-  if (!Number.isInteger(patientId) || patientId <= 0) {
-    return NextResponse.json({ message: "رقم الملف غير صالح." }, { status: 400 });
+  // Mirror the existing CLINIC route allowlist even when called without proxy.
+  if (session.role !== "admin" && session.role !== "doctor" && session.role !== "reception") {
+    return privateJson({ message: "غير مصرّح لك بالوصول لهذا الملف." }, 403);
+  }
+  const rawPatientId = new URL(request.url).searchParams.get("patientId");
+  const patientId = Number(rawPatientId);
+  // Reject alternate numeric syntax and lossy IEEE-754 conversions before any patient lookup.
+  if (rawPatientId === null || !/^\d+$/.test(rawPatientId) || !Number.isSafeInteger(patientId) || patientId <= 0) {
+    return privateJson({ message: "رقم الملف غير صالح." }, 400);
   }
   if (!(await canAccessPatient(session, patientId))) {
-    return NextResponse.json({ message: "غير مصرّح لك بالوصول لهذا الملف." }, { status: 403 });
+    return privateJson({ message: "غير مصرّح لك بالوصول لهذا الملف." }, 403);
   }
 
-  /* حجب قيمة التكلفة عن الطبيب بلا منحٍ صريحة — الكمية تبقى، القيمة لا. */
-  let maskCost = false;
+  /* أعداد الصرف والتواريخ للتشغيل؛ رقم التكلفة للتحليل المالي المصرّح به. */
+  let maskCost = session.role === "reception";
   if (session.role === "doctor") {
     const user = await findUserByUsername(session.username).catch(() => null);
     if (!canDoctorViewCostPrices(user?.permissions, session.role)) maskCost = true;
@@ -41,15 +55,15 @@ export async function GET(request: Request) {
   try {
     const result = await issuedCostForPatient(patientId);
     if (maskCost) {
-      return NextResponse.json({
+      return privateJson({
         issuedCount: result.issuedCount,
         firstIssuedAt: result.firstIssuedAt,
         materialCostMinor: null,
         costHidden: true,
       });
     }
-    return NextResponse.json(result);
+    return privateJson(result);
   } catch {
-    return NextResponse.json({ message: "تعذّر حساب تكلفة المواد." }, { status: 500 });
+    return privateJson({ message: "تعذّر حساب تكلفة المواد." }, 500);
   }
 }
