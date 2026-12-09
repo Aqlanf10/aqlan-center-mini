@@ -506,3 +506,37 @@ describe("Decoded JSON identity scalar keys (synthetic fixtures only)", () => {
     expect(JSON.parse(deIdentifyClinicalContext(input))).toEqual(expected);
   });
 });
+
+describe("Compatibility-normalized structured identity keys", () => {
+  it.each([
+  [
+    "patient name",
+    "[اسم مريض محمي]"
+  ],
+  [
+    "patient phone",
+    "[بيانات اتصال محمية]"
+  ],
+  [
+    "ｐａｔｉｅｎｔＩＤ",
+    "[معرف مريض محمي]"
+  ],
+  [
+    "تاريخ الميلاد",
+    "[تاريخ ميلاد محمي]"
+  ],
+  [
+    "رقم الملف",
+    "[معرف مريض محمي]"
+  ],
+  [
+    "wire size",
+    "SYN-A1"
+  ]
+])("masks compatibility-equivalent identity keys without changing clinical values (%j)", (key, expected) => {
+    const input = JSON.stringify({ [key]: "SYN-A1", wire: [0.016, 0.022], fdi: 42 });
+    expect(JSON.parse(deIdentifyClinicalContext(input))).toEqual({
+      [key]: expected, wire: [0.016, 0.022], fdi: 42,
+    });
+  });
+});
