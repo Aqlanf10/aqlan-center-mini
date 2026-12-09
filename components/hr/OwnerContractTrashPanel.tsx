@@ -11,6 +11,7 @@ interface TrashItem {
 
 export function OwnerContractTrashPanel({ onChange }: { onChange: () => void }) {
   const [open, setOpen] = useState(false);
+  const [entityKind, setEntityKind] = useState<"hr_contract" | "hr_staff">("hr_contract");
   const [id, setId] = useState("");
   const [preview, setPreview] = useState<TrashPreview | null>(null);
   const [trash, setTrash] = useState<TrashItem[]>([]);
@@ -59,19 +60,27 @@ export function OwnerContractTrashPanel({ onChange }: { onChange: () => void }) 
     const entityId = Number(id);
     if (!/^[1-9]\d*$/.test(id) || !Number.isSafeInteger(entityId)) return;
     setPreview(null);
-    void request({ operation: "preview", entityKind: "hr_contract", entityId });
+    void request({ operation: "preview", entityKind, entityId });
   };
   const button = "rounded-lg border border-slate-300 px-3 py-2 font-bold disabled:opacity-50";
 
-  return <section className="mb-4 w-full min-w-0 max-w-full rounded-xl border border-slate-200 bg-white p-3 text-sm" dir="rtl" aria-label="سلة مسودات العقود">
+  return <section className="mb-4 w-full min-w-0 max-w-full rounded-xl border border-slate-200 bg-white p-3 text-sm" dir="rtl" aria-label="سلة الموارد البشرية">
     <button type="button" className={button} aria-expanded={open} disabled={busy} onClick={() => {
       setOpen(!open);
       if (!open) void request();
-    }}>سلة مسودات العقود للمالك</button>
+    }}>سلة الموارد البشرية للمالك</button>
     {open && <>
       <p className="my-2 text-slate-600">يمكن استعادة المسودة خلال ٣٠ يومًا. لا يُحذف أي عقد نهائيًا.</p>
-      <form className="grid min-w-0 grid-cols-1 items-end gap-2 sm:grid-cols-[minmax(0,1fr)_auto]" onSubmit={inspect}>
-        <label className="grid min-w-0 gap-1">معرّف العقد
+      <form className="grid min-w-0 grid-cols-1 items-end gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]" onSubmit={inspect}>
+        <label className="grid min-w-0 gap-1">نوع السجل
+          <select value={entityKind} disabled={busy} className="w-full min-w-0 rounded-lg border p-2" onChange={event => {
+            setEntityKind(event.target.value === "hr_staff" ? "hr_staff" : "hr_contract"); setId(""); setPreview(null);
+          }}>
+            <option value="hr_contract">مسودة عقد</option>
+            <option value="hr_staff">ملف موظف (معاينة فقط)</option>
+          </select>
+        </label>
+        <label className="grid min-w-0 gap-1">معرّف السجل
           <input value={id} onChange={event => { setId(event.target.value); setPreview(null); }} inputMode="numeric"
             required disabled={busy} className="w-full min-w-0 max-w-full rounded-lg border p-2" />
         </label>

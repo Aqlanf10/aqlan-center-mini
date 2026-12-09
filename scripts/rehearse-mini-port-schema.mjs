@@ -1,10 +1,11 @@
 // Offline-only schema rehearsal; does not accept a database URL or run migrations on a service.
-const assert = require("node:assert/strict");
-const { readdir, readFile } = require("node:fs/promises");
-const path = require("node:path");
-const { PGlite } = require("@electric-sql/pglite");
+import assert from "node:assert/strict";
+import { readdir, readFile } from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { PGlite } from "@electric-sql/pglite";
 
-const root = path.resolve(__dirname, "..");
+const root = fileURLToPath(new URL("../", import.meta.url));
 const fixtureDir = path.join(root, "docs/handoffs/mini-port-schema");
 const sqlNames = /^(\d{4})_[a-z0-9_]+\.sql$/;
 const explicitlyExcluded = new Set(["0080", "0103", "0104"]);

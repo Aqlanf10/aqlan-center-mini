@@ -6,6 +6,7 @@ import {
   listOwnerContractTrash, moveOwnerContractTrash, OwnerHrContractTrashError,
   previewOwnerContractTrash, restoreOwnerContractTrash,
 } from "@/lib/owner-hr-contract-trash";
+import { previewOwnerHrStaffTrash } from "@/lib/owner-hr-staff-trash-preview";
 import { requireSession, revalidateSessionInTransaction } from "@/lib/session";
 import type { SessionPayload } from "@/lib/auth";
 import { withTransaction } from "@/lib/transactions";
@@ -13,7 +14,7 @@ import { withTransaction } from "@/lib/transactions";
 export const dynamic = "force-dynamic";
 const headers = { "Cache-Control": "private, no-store" };
 const json = (data: unknown, status = 200) => NextResponse.json(data, { status, headers });
-const denied = () => json({ message: "سلة مسودات العقود للمالك المحمي فقط." }, 403);
+const denied = () => json({ message: "سلة الموارد البشرية للمالك المحمي فقط." }, 403);
 const verificationError = () => json({ message: "تعذّر التحقق من السلة. أعد المحاولة." }, 503);
 
 async function ownerAction(action: (client: DbClient, session: SessionPayload) => Promise<unknown>) {
@@ -61,6 +62,12 @@ export function POST(request: Request) {
     if (data.operation === "restore" && typeof data.trashId === "string"
       && /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(data.trashId) && reason && reason.length <= 240) {
       return restoreOwnerContractTrash(client, session, { trashId: data.trashId, reason });
+    }
+    if (data.operation === "preview" && data.entityKind === "hr_staff"
+      && typeof entity === "number" && Number.isSafeInteger(entity) && entity > 0) {
+      const preview = await previewOwnerHrStaffTrash(client, entity);
+      if (!preview) throw new OwnerHrContractTrashError("staff_not_found", 404, "ملف الموظف غير موجود.");
+      return preview;
     }
     if (data.entityKind === "hr_contract" && typeof entity === "number" && Number.isSafeInteger(entity) && entity > 0) {
       if (data.operation === "preview") return previewOwnerContractTrash(client, entity);

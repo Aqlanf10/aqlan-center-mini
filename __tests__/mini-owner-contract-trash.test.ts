@@ -39,7 +39,7 @@ const rows = (id: number) => db.query("SELECT c.id, c.status FROM hr_contracts c
 beforeAll(async () => {
   db = new PGlite();
   await db.exec(`
-    CREATE TABLE hr_staff(id serial PRIMARY KEY);
+    CREATE TABLE hr_staff(id serial PRIMARY KEY, full_name text NOT NULL DEFAULT 'Synthetic staff', user_id integer);
     CREATE TABLE parties(id serial PRIMARY KEY);
     CREATE TABLE qa_audit(action text NOT NULL, entity_id int NOT NULL);
   `);
@@ -115,4 +115,17 @@ it("rolls back an otherwise valid trash move if the owner proof changes before c
   expect((await run("trash", { version: draft.version, reason: "Synthetic proof rotation" })).status).toBe(403);
   expect((await rows(contract)).rows).toHaveLength(1);
   expect((await db.query("SELECT count(*)::int AS n FROM qa_audit")).rows).toEqual(before.rows);
+});
+
+
+it("previews linked staff, history and clean staff read-only without allowing a move", async () => {
+  await db.exec("INSERT INTO hr_staff (full_name,user_id) VALUES ('Linked staff',7),('Clean staff',NULL)");
+  const preview = async (entityId: number) => (await post({ operation: "preview", entityKind: "hr_staff", entityId })).json();
+  expect(await preview(1)).toMatchObject({ eligible: false, readOnly: true, message: expect.stringContaining("مرتبط بسجلات") });
+  expect(await preview(2)).toMatchObject({ eligible: false, message: expect.stringContaining("مرتبط بحساب") });
+  expect(await preview(3)).toMatchObject({ eligible: false, message: expect.stringContaining("غير مفعّل") });
+  const move = await post({ operation: "trash", entityKind: "hr_staff", entityId: 3, version: "any", reason: "synthetic" });
+  expect(move.status).toBe(400);
+  mock.owner.mockResolvedValueOnce({ ...verified, isVerifiedOwner: false });
+  expect((await post({ operation: "preview", entityKind: "hr_staff", entityId: 3 })).status).toBe(403);
 });

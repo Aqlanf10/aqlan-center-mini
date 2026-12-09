@@ -54,6 +54,10 @@ it("prints the same clinic day on invoice, statement and native A6 receipt witho
       await page.setContent(`<html dir="rtl" lang="ar"><style>${css}</style><body><div class="print-root">${body.replaceAll('src="/logo.png"', `src="${logo}"`)}</div></body></html>`);
       await page.evaluate(async () => { await document.fonts.ready; await Promise.all([...document.images].map(image => image.decode().catch(() => undefined))); });
       await page.emulateMedia({ media: "print" });
+      // Static PDF geometry starts after the audited button has armed printing.
+      if (kind === "receipt") {
+        await page.evaluate(() => { document.documentElement.dataset.registeredReceipt = "true"; });
+      }
       expect(await page.getByText("الجمعة 30/10/2026", { exact: false }).count()).toBe(kind === "statement" ? 2 : 1);
       await page.screenshot({ path: resolve(output, `financial-date-${kind}.png`), fullPage: true });
       const pdf = await page.pdf({ path: resolve(output, `financial-date-${kind}.pdf`), format: kind === "receipt" ? "A6" : "A4", printBackground: true });

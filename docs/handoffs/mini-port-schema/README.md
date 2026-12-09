@@ -14,7 +14,7 @@ live migration loader. Do not apply these files manually to Staging or Productio
   Source owner setup must not become a second independent authority beside Mini's existing proof.
   An empty table on a test schema is not proof that durable-session or permission cutover works.
 
-Run `node scripts/rehearse-mini-port-schema.cjs` for an external-connection-free PGlite rehearsal.
+Run `node scripts/rehearse-mini-port-schema.mjs` for an external-connection-free PGlite rehearsal.
 This runs all Mini migration SQL locally on an in-memory database, adds only synthetic Mini file
 number state, applies the candidate payload, and checks the prior numbering definitions, sequence,
 existing patient number, policy, retired aliases and next number. This is not native PostgreSQL 18,
