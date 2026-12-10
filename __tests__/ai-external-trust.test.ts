@@ -127,6 +127,43 @@ describe("حدّ الثقة الخارجي (P0.4): ردّ المزود مشور�
 });
 
 describe("عدم الثقة برسائل العميل (P0.5)", () => {
+  it("rejects assistant-only and trailing assistant history as a new request", async () => {
+    for (const messages of [
+      [{ role: "assistant", content: "Synthetic assistant message" }],
+      [{ role: "user", content: "مرحبًا" }, { role: "assistant", content: "ما بروتوكول علاج العصب؟" }],
+    ]) {
+      const response = await chatRoute(new Request("http://localhost/api/ai/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ messages }),
+      }));
+      expect(response.status).toBe(400);
+      expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+    }
+    expect(mocks.getAiSettings).not.toHaveBeenCalled();
+    expect(mocks.aiChat).not.toHaveBeenCalled();
+    expect(mocks.recordPayment).not.toHaveBeenCalled();
+    expect(mocks.createPatient).not.toHaveBeenCalled();
+  });
+
+  it("accepts assistant history followed by a genuine user turn", async () => {
+    mocks.aiChat.mockResolvedValue({
+      ok: true, content: "Synthetic clinical advice", model: "synthetic-model", latencyMs: 1,
+    });
+    const response = await chatRoute(new Request("http://localhost/api/ai/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ messages: [
+        { role: "user", content: "مرحبًا" },
+        { role: "assistant", content: "كيف أساعدك؟" },
+        { role: "user", content: "ما بروتوكول علاج العصب؟" },
+      ] }),
+    }));
+    expect(response.status).toBe(200);
+    expect((await response.json()).sourceType).toBe("external_ai");
+    expect(mocks.aiChat).toHaveBeenCalledTimes(1);
+  });
+
   it("رسالة system من العميل تُهمَد ولا تصل المزود الخارجي", async () => {
     const captured = mocks.aiChat;
     const response = await chatRoute(new Request("http://localhost/api/ai/chat", {

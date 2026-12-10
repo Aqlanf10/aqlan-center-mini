@@ -146,7 +146,9 @@ export async function POST(request: Request) {
     });
   }
 
-  if (incomingMessages.length === 0) {
+  // History is client-controlled context, not a new user request. Never route a
+  // trailing assistant message through local intent detection or external consultation.
+  if (incomingMessages.length === 0 || incomingMessages[incomingMessages.length - 1].role !== "user") {
     return privateChatJson({ message: "اكتب رسالتك أو استفسارك أولاً." }, { status: 400 });
   }
 
