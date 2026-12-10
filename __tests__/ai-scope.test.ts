@@ -60,6 +60,24 @@ describe("external consult plan", () => {
     }
   });
 
+  it("blocks hidden or vocalized clinical words from the administrative external path", () => {
+    for (const message of [
+      "اكتب رسالة عن ع\u200Bصب",
+      "اكتب رسالة عن تخ\u2060دير",
+      "اكتب رسالة عن تَخْدِير",
+      "اكتب رسالة عن عـصب",
+      "اكتب رسالة عن amoxi\u00ADcillin",
+    ]) {
+      expect(hasClinicalSignal(message), message).toBe(true);
+      expect(externalConsultPlan({ ...base, intent: "clinical_general", message }))
+        .toEqual({ kind: "clinical_blocked", reason: "scope" });
+      expect(externalConsultPlan({ ...base, intent: "clinical_scope_rejection", clinicalIdentity: false, message }))
+        .toEqual({ kind: "none" });
+    }
+    expect(externalConsultPlan({ ...base, intent: "clinical_general", message: adminRequest }))
+      .toEqual({ kind: "administrative" });
+  });
+
   it("the administrative prompt forbids clinical advice", () => {
     expect(ADMIN_ASSISTANT_SYSTEM_PROMPT).toContain("لا تقدّم أي رأي سريري");
   });
