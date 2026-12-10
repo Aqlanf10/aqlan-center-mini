@@ -50,19 +50,22 @@ const CLINICAL_SIGNALS = [
   "amoxicillin", "ibuprofen", "paracetamol", "antibiotic", "dose", "infection",
 ];
 
-// Normalize before classifying so invisible formatting, Arabic vowel marks
-// and elongation cannot hide a clinical term from the external scope gate.
+// Normalize before classifying so compatibility forms, invisible formatting,
+// Arabic vowel marks and elongation cannot hide a clinical term from the gate.
 function normalizeClinicalSignalText(text: string): string {
-  return text.toLowerCase()
-    .replace(/[\u00AD\u061C\u0640\u200B-\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]/g, "")
-    .replace(/[\u064B-\u065F]/g, "")
-    .replace(/\u0670/g, "")
+  return text.replace(/\p{Cf}/gu, "")
+    .replace(/\u0640/g, "")
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/\p{M}/gu, "")
     .replace(/\s+/g, " ");
 }
 
+const NORMALIZED_CLINICAL_SIGNALS = CLINICAL_SIGNALS.map(normalizeClinicalSignalText);
+
 export function hasClinicalSignal(text: string): boolean {
   const normalized = ` ${normalizeClinicalSignalText(text)} `;
-  return CLINICAL_SIGNALS.some((signal) => normalized.includes(signal.toLowerCase()));
+  return NORMALIZED_CLINICAL_SIGNALS.some((signal) => normalized.includes(signal));
 }
 
 /**

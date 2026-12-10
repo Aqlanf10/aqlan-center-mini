@@ -67,6 +67,12 @@ describe("external consult plan", () => {
       "اكتب رسالة عن تَخْدِير",
       "اكتب رسالة عن عـصب",
       "اكتب رسالة عن amoxi\u00ADcillin",
+      "اكتب رسالة عن ا\u0654لم",
+      "اكتب رسالة عن ا\u2062\u0654لم",
+      "اكتب رسالة عن ع\u06D6صب",
+      "اكتب رسالة عن تخ\u2062دير",
+      "اكتب رسالة عن ﺗﻘﻮﻳﻢ",
+      "اكتب رسالة عن ａｍｏｘｉｃｉｌｌｉｎ",
     ]) {
       expect(hasClinicalSignal(message), message).toBe(true);
       expect(externalConsultPlan({ ...base, intent: "clinical_general", message }))
