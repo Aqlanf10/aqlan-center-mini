@@ -202,7 +202,6 @@ export async function POST(request: Request) {
   // سياق المريض الجلسي إن أُرسل من العميل: لا يُصدَّق قبل فحص ملكيته (P0.5) —
   // conversationPatientId مُسَمّم لا يفتح ملف مريض زميل.
   let conversationPatientId: number | null = null;
-  let droppedPatientContext = false;
   if (typeof source.conversationPatientId === "number" && source.conversationPatientId > 0) {
     const allowed = isDbConnected
       ? await canAccessPatient(session, source.conversationPatientId).catch(() => false)
@@ -210,7 +209,8 @@ export async function POST(request: Request) {
     if (allowed) {
       conversationPatientId = source.conversationPatientId;
     } else {
-      droppedPatientContext = true;
+      // Do not process history or consult a provider after an explicit scope denial.
+      return privateChatJson({ message: "سياق المريض غير مصرح به. افتح محادثة جديدة دون هذا السياق." }, { status: 403 });
     }
   }
 
@@ -237,17 +237,6 @@ export async function POST(request: Request) {
     assistantContext,
     incomingMessages,
   );
-
-  /* سياق مريضٍ مسموم أُسقط: يُعلَن للمستخدم لا يُمرَّر بصمت (P0.5). */
-  if (droppedPatientContext) {
-    response = {
-      ...response,
-      warnings: [
-        ...(response.warnings || []),
-        "أُسقط سياق مريضٍ مرسل من العميل لست مصرّحًا لك بالوصول إليه (P0.5)",
-      ],
-    };
-  }
 
   // Only a successful external response may attest to the actual serving provider.
   let externalProviderId: string | undefined;

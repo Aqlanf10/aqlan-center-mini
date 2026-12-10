@@ -9,6 +9,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   consumeSecurityLimit: vi.fn(),
   requireSession: vi.fn(),
+  canAccessPatient: vi.fn(),
   findUserByUsername: vi.fn(),
   recordAudit: vi.fn(),
   personNameTokens: vi.fn(),
@@ -26,6 +27,11 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@/lib/security-rate-limit", () => ({ consumeSecurityLimit: mocks.consumeSecurityLimit }));
 
 vi.mock("@/lib/session", () => ({ requireSession: mocks.requireSession }));
+
+vi.mock("@/lib/patient-access", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../lib/patient-access")>();
+  return { ...actual, canAccessPatient: mocks.canAccessPatient };
+});
 
 vi.mock("@/lib/db", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../lib/db")>();
@@ -59,6 +65,7 @@ import { POST as chatRoute } from "../app/api/ai/chat/route";
 beforeEach(() => {
   vi.resetAllMocks();
   mocks.personNameTokens.mockResolvedValue(new Set<string>());
+  mocks.canAccessPatient.mockResolvedValue(true);
   mocks.hasEnabledRegistryProviderKey.mockResolvedValue(false);
   mocks.consumeSecurityLimit.mockResolvedValue({ allowed: true, retryAfterSeconds: 0 });
     mocks.getSettingsSafe.mockResolvedValue({ "ai.clinical_external": "true" });
@@ -287,7 +294,34 @@ describe("عدم الثقة برسائل العميل (P0.5)", () => {
     expect(mocks.aiChat).not.toHaveBeenCalled();
   });
 
-  it("conversationPatientId لمريض غير مملوك يُسقط ويُعلَن لا يُمرَّر", async () => {
+  it("rejects a denied or unverifiable patient context before local actions or external consultation", async () => {
+    // Only select the online authorization branch; the access check is mocked.
+    // No connection to a database is made.
+    vi.stubEnv("DATABASE_URL", "postgresql://synthetic.invalid/synthetic");
+    try {
+      mocks.canAccessPatient.mockResolvedValueOnce(false)
+        .mockRejectedValueOnce(new Error("synthetic scope lookup failure"));
+      for (const message of ["ما بروتوكول التخدير الموضعي؟", "سجل دفعة للمريض 1000 ريال"]) {
+        const response = await chatRoute(new Request("http://localhost/api/ai/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ message, conversationPatientId: 77 }),
+        }));
+        expect(response.status).toBe(403);
+        expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+        expect((await response.json()).message).toContain("غير مصرح");
+      }
+      expect(mocks.canAccessPatient).toHaveBeenCalledTimes(2);
+      expect(mocks.personNameTokens).not.toHaveBeenCalled();
+      expect(mocks.aiChat).not.toHaveBeenCalled();
+      expect(mocks.recordPayment).not.toHaveBeenCalled();
+      expect(mocks.createPatient).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("accepts a synthetic clinical question without an online database", async () => {
     mocks.aiChat.mockResolvedValue({ ok: true, content: "مشورة سريرية عامة.", model: "glm-4.6", latencyMs: 5 });
     const response = await chatRoute(new Request("http://localhost/api/ai/chat", {
       method: "POST",
