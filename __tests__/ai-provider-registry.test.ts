@@ -201,10 +201,30 @@ describe("AI Provider Adapters (هندسة المحولات)", () => {
       expect((await adapter.testConnection(config, complete.impl)).ok).toBe(true);
     });
 
+    it("does not accept contradictory tool calls as completed direct OpenAI text", async () => {
+      const ready = { model: config.model, choices: [{ finish_reason: "stop", message: { content: "READY" } }] };
+      for (const extra of [
+        { tool_calls: [{ id: "synthetic", type: "function" }] },
+        { tool_calls: { id: "synthetic" } },
+        { function_call: { name: "synthetic", arguments: "{}" } },
+      ]) {
+        const witness = mockFetch({ ...ready, choices: [{ ...ready.choices[0], message: { ...ready.choices[0].message, ...extra } }] });
+        expect((await adapter.testConnection(config, witness.impl)).ok).toBe(false);
+        const chat = await adapter.chat({ messages: [{ role: "user", content: "Synthetic" }], fetchImpl: witness.impl }, config);
+        expect(chat.ok).toBe(false);
+        expect(chat.content).toBe("");
+      }
+      const good = mockFetch({ ...ready, choices: [{ ...ready.choices[0], message: { content: "READY", tool_calls: [], function_call: null } }] });
+      expect((await adapter.testConnection(config, good.impl)).ok).toBe(true);
+    });
+
     it("rejects contradictory or malformed direct OpenAI probe envelopes", async () => {
       const ready = { finish_reason: "stop", message: { content: "READY" } };
       for (const payload of [
         { model: "gpt-4o-mini", error: { message: "Synthetic upstream error" }, choices: [ready] },
+        { model: "gpt-4o-mini", choices: { "0": ready } },
+        { model: "gpt-4o-mini", choices: [ready, { finish_reason: "length", message: { content: "partial" } }] },
+        { model: "gpt-4o-mini", choices: [] },
         { model: "gpt-4o-mini", choices: [{ finish_reason: "stop", message: { content: ["READY"] } }] },
         { model: "gpt-4o-mini", choices: [{ finish_reason: "stop", message: { content: 42 } }] },
       ]) {
@@ -229,6 +249,65 @@ describe("AI Provider Adapters (هندسة المحولات)", () => {
         expect((await adapter.chat({ messages: [{ role: "user", content: "Synthetic" }], fetchImpl: witness.impl }, candidate)).ok).toBe(false);
         expect(witness.calls).toHaveLength(0);
       }
+    });
+
+    it("rejects contradictory completed Responses envelopes in probes and ordinary chats", async () => {
+      const responses = new OpenAiResponsesAdapter();
+      const candidate: AiProviderConfig = { ...config, protocolType: "openai-responses" };
+      const payload = { status: "completed", model: config.model, output: [
+        { type: "message", role: "assistant", status: "completed", content: [{ type: "output_text", text: "READY" }] },
+      ] };
+      for (const invalid of [
+        { ...payload, incomplete_details: { reason: "max_output_tokens" } },
+        { ...payload, incomplete_details: {} },
+        { ...payload, error: false },
+      ]) {
+        const witness = mockFetch(invalid);
+        expect((await responses.testConnection(candidate, witness.impl)).ok).toBe(false);
+        const result = await responses.chat({ messages: [{ role: "user", content: "Synthetic" }], fetchImpl: witness.impl }, candidate);
+        expect(result.ok).toBe(false);
+        expect(result.content).toBe("");
+      }
+      const good = mockFetch({ ...payload, incomplete_details: null, error: null });
+      expect((await responses.testConnection(candidate, good.impl)).ok).toBe(true);
+    });
+
+    it("rejects unexpected direct Responses output items without rejecting reasoning or compatible providers", async () => {
+      const responses = new OpenAiResponsesAdapter();
+      const candidate: AiProviderConfig = { ...config, protocolType: "openai-responses" };
+      const ready = { type: "message", role: "assistant", status: "completed", content: [{ type: "output_text", text: "READY" }] };
+      const payload = { status: "completed", model: config.model, output: [ready] };
+      const functionCall = { type: "function_call", status: "completed", name: "synthetic", arguments: "{}" };
+      for (const extra of [functionCall, { type: "web_search_call", status: "completed" }, { type: "message", role: "user" }, null]) {
+        const witness = mockFetch({ ...payload, output: [ready, extra] });
+        expect((await responses.testConnection(candidate, witness.impl)).ok).toBe(false);
+        const result = await responses.chat({ messages: [{ role: "user", content: "Synthetic" }], fetchImpl: witness.impl }, candidate);
+        expect(result.ok).toBe(false);
+        expect(result.content).toBe("");
+      }
+      const reasoning = mockFetch({ ...payload, output: [{ type: "reasoning", summary: [] }, ready] });
+      expect((await responses.testConnection(candidate, reasoning.impl)).ok).toBe(true);
+      const compatible = mockFetch({ ...payload, output: [ready, functionCall] });
+      expect((await responses.testConnection({ ...candidate, baseUrl: "https://example.com/v1" }, compatible.impl)).ok).toBe(true);
+    });
+
+    it("does not conceal malformed direct Responses content behind valid READY text", async () => {
+      const responses = new OpenAiResponsesAdapter();
+      const candidate: AiProviderConfig = { ...config, protocolType: "openai-responses" };
+      const ready = { type: "output_text", text: "READY" };
+      const message = { type: "message", role: "assistant", status: "completed", content: [ready] };
+      const payload = { status: "completed", model: config.model, output: [message] };
+      for (const extra of [null, { type: "output_text", text: 42 }, { type: "unknown", text: "ignored" }]) {
+        const witness = mockFetch({ ...payload, output: [{ ...message, content: [ready, extra] }] });
+        expect((await responses.testConnection(candidate, witness.impl)).ok).toBe(false);
+        expect((await responses.chat({ messages: [{ role: "user", content: "Synthetic" }], fetchImpl: witness.impl }, candidate)).ok).toBe(false);
+      }
+      for (const content of [[], null, { type: "output_text", text: "ignored" }]) {
+        const witness = mockFetch({ ...payload, output: [message, { ...message, content }] });
+        expect((await responses.testConnection(candidate, witness.impl)).ok).toBe(false);
+      }
+      const valid = mockFetch({ ...payload, output: [{ ...message, content: [{ ...ready, annotations: [] }] }] });
+      expect((await responses.testConnection(candidate, valid.impl)).ok).toBe(true);
     });
 
     it("rejects noncanonical official Responses endpoints but accepts its canonical path", async () => {
