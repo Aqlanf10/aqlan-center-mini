@@ -13,7 +13,7 @@ describe("النسخة الاحتياطية", () => {
       { column_name: "day", data_type: "date" },
     ])).toBe('(pg_catalog.to_json("recorded_at") #>> \'{}\') AS "recorded_at", '
       + '(pg_catalog.to_json("local""time") #>> \'{}\') AS "local""time", '
-      + '"id", "depth", "details"::text AS "details", "tags", '
+      + '"id", "depth", "details"::text AS "details", "tags"::text AS "tags", '
       + '(pg_catalog.to_json("day") #>> \'{}\') AS "day"');
   });
 
@@ -44,11 +44,11 @@ describe("النسخة الاحتياطية", () => {
       { column_name: 'detail"s', data_type: "jsonb" },
       { column_name: "original", data_type: "json" },
       { column_name: "tags", data_type: "ARRAY" },
-    ])).toBe('"id", "detail""s"::text AS "detail""s", "original"::text AS "original", "tags"');
+    ])).toBe('"id", "detail""s"::text AS "detail""s", "original"::text AS "original", "tags"::text AS "tags"');
     expect(backupSelectColumns([
       { column_name: "id", data_type: "integer" },
       { column_name: "tags", data_type: "ARRAY" },
-    ])).toBe("*");
+    ])).toBe('"id", "tags"::text AS "tags"');
   });
 
   it("preserves database JSON text, scalar strings, large numbers and JSON null versus SQL NULL", () => {
@@ -131,6 +131,14 @@ describe("النسخة الاحتياطية", () => {
       .toBe(`'{"O''Brien","a,b",NULL,"NULL"}'`);
     expect(insertStatement("synthetic_archive", ["tags"], { tags: ["O'Brien"] }, new Map([["tags", "ARRAY"]])))
       .toBe(`INSERT INTO synthetic_archive ("tags") VALUES ('{"O''Brien"}');`);
+  });
+
+  it("preserves native PostgreSQL array bounds and multidimensional text", () => {
+    expect(sqlValueForColumn("[0:1]={a,b}", "ARRAY")).toBe("'[0:1]={a,b}'");
+    expect(sqlValueForColumn("{{a,b},{c,NULL}}", "ARRAY")).toBe("'{{a,b},{c,NULL}}'");
+    expect(sqlValueForColumn("{O'Brien}", "ARRAY")).toBe("'{O''Brien}'");
+    expect(sqlValueForColumn(null, "ARRAY")).toBe("NULL");
+    expect(() => sqlValueForColumn(42, "ARRAY")).toThrow("Invalid backup array value");
   });
 
   it("يعيد ضبط العدّادات — وإلا اصطدمت أول فاتورة جديدة برقم موجود", () => {

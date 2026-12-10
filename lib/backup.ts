@@ -126,7 +126,11 @@ export function sqlValueForColumn(value: unknown, dataType: string | undefined):
     return `'${text.replace(/'/g, "''")}'`;
   }
   if (dataType === "ARRAY" || (Array.isArray(value) && dataType === undefined)) {
-    return arrayLiteral(value as unknown[]);
+    // Backup SELECTs return PostgreSQL array text, including dimensions and
+    // lower bounds. Keep the legacy decoded-array path for existing callers.
+    if (typeof value === "string") return sqlValue(value);
+    if (!Array.isArray(value)) throw new Error("Invalid backup array value");
+    return arrayLiteral(value);
   }
   return sqlValue(value);
 }
@@ -145,13 +149,14 @@ export function sqlValueForColumn(value: unknown, dataType: string | undefined):
 export function backupSelectColumns(columns: readonly { column_name: string; data_type: string }[]): string {
   const needsIsoText = (dataType: string) => dataType === "date"
     || dataType === "timestamp with time zone" || dataType === "timestamp without time zone";
-  const needsJsonText = (dataType: string) => dataType === "json" || dataType === "jsonb";
-  if (!columns.some(({ data_type }) => needsIsoText(data_type) || needsJsonText(data_type))) return "*";
+  const needsNativeText = (dataType: string) => dataType === "json" || dataType === "jsonb" || dataType === "ARRAY";
+  if (!columns.some(({ data_type }) => needsIsoText(data_type) || needsNativeText(data_type))) return "*";
   return columns.map(({ column_name, data_type }) => {
     const identifier = `"${column_name.replace(/"/g, '""')}"`;
     // Driver JSON.parse loses large integers, confuses JSON null with SQL NULL,
     // and unquotes JSON strings. Preserve the database representation instead.
-    if (needsJsonText(data_type)) return `${identifier}::text AS ${identifier}`;
+    // Native array output also preserves non-default bounds, dimensions and NULLs.
+    if (needsNativeText(data_type)) return `${identifier}::text AS ${identifier}`;
     return needsIsoText(data_type)
       ? `(pg_catalog.to_json(${identifier}) #>> '{}') AS ${identifier}`
       : identifier;

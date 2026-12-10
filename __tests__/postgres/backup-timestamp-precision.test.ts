@@ -45,7 +45,7 @@ async function state(pool: Pool) {
   // SQL numeric epoch text is an independent full-precision oracle. Do not
   // compare JS Date values, or source and restored loss can cancel each other.
   return {
-    clinical: (await pool.query(`SELECT id,depth_mm,details::text AS details,tags,
+    clinical: (await pool.query(`SELECT id,depth_mm,details::text AS details,tags::text AS tags,
       EXTRACT(EPOCH FROM recorded_at)::text AS recorded_at,
       EXTRACT(EPOCH FROM local_at)::text AS local_at,
       EXTRACT(EPOCH FROM nullable_at)::text AS nullable_at
@@ -87,6 +87,11 @@ beforeAll(async () => {
     await source.query(`INSERT INTO audit_log (clinical_id,created_at,actor)
       VALUES ($1,$2::timestamptz,'synthetic-backup-actor')`, [row.id, audited]);
   }
+
+  // Native array text preserves shape and non-default lower bounds even
+  // though the pg driver's decoded JS arrays cannot represent those bounds.
+  await source.query("UPDATE clinical_records SET tags=$1::text[] WHERE id=2", ["[0:1]={a,b}"]);
+  await source.query("UPDATE clinical_records SET tags=$1::text[] WHERE id=3", ["{{a,b},{c,NULL}}"]);
 
   // Deliberately reproduce the old SELECT * -> pg Date -> SQL literal route.
   // ISO/UTC isolates precision loss, independently of the hostile-style test.
@@ -178,6 +183,15 @@ describe("canonical backup timestamp precision on owned PostgreSQL fixtures", ()
         { id: 3, kind: "null", value: "null" },
         { id: 4, kind: "number", value: "9007199254740993" },
         { id: 5, kind: "object", value: '{"exact": 9007199254740993, "fraction": 0.1234567890123456789}' },
+      ]);
+    }
+  });
+
+  it("round-trips non-default array bounds and multidimensional arrays through both exports", async () => {
+    for (const pool of [fixture!.source, fixture!.sqlTarget, fixture!.archiveTarget]) {
+      expect((await pool.query("SELECT id, tags::text AS tags, array_dims(tags) AS dims FROM clinical_records WHERE id IN (2,3) ORDER BY id")).rows).toEqual([
+        { id: 2, tags: "[0:1]={a,b}", dims: "[0:1]" },
+        { id: 3, tags: "{{a,b},{c,NULL}}", dims: "[1:2][1:2]" },
       ]);
     }
   });
