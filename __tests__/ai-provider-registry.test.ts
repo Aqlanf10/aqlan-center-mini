@@ -235,6 +235,26 @@ describe("AI Provider Adapters (هندسة المحولات)", () => {
       expect((await adapter.testConnection(config, good.impl)).ok).toBe(true);
     });
 
+    it("rejects contradictory direct OpenAI message roles and choice indices in probes and chats", async () => {
+      const answer = { index: 0, finish_reason: "stop", message: { role: "assistant", content: "READY" } };
+      for (const choice of [
+        { ...answer, index: 1 },
+        { ...answer, index: "0" },
+        { ...answer, index: null },
+        { ...answer, message: { ...answer.message, role: "user" } },
+        { ...answer, message: { ...answer.message, role: "tool" } },
+        { ...answer, message: { ...answer.message, role: null } },
+      ]) {
+        const witness = mockFetch({ model: config.model, choices: [choice] });
+        expect((await adapter.testConnection(config, witness.impl)).ok).toBe(false);
+        const chat = await adapter.chat({ messages: [{ role: "user", content: "Synthetic" }], fetchImpl: witness.impl }, config);
+        expect(chat.ok).toBe(false);
+        expect(chat.content).toBe("");
+      }
+      const valid = mockFetch({ model: config.model, choices: [answer] });
+      expect((await adapter.testConnection(config, valid.impl)).ok).toBe(true);
+    });
+
     it("rejects noncanonical official Chat Completions endpoints for probes and chats without fetch", async () => {
       for (const override of [
         { apiEndpoint: "/chat/completions?synthetic=1" },

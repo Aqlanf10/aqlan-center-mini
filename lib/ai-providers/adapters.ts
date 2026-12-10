@@ -144,7 +144,7 @@ export class OpenAiCompatibleAdapter implements AIProviderAdapter {
         signal: AbortSignal.timeout(timeoutMs),
       });
 
-      const payload = (await response.json().catch(() => null)) as { error?: { message?: string }; message?: string; model?: string; choices?: { finish_reason?: string; message?: { content?: string; refusal?: string | null; function_call?: unknown; tool_calls?: unknown } }[] } | null;
+      const payload = (await response.json().catch(() => null)) as { error?: { message?: string }; message?: string; model?: string; choices?: { index?: unknown; finish_reason?: string; message?: { role?: unknown; content?: string; refusal?: string | null; function_call?: unknown; tool_calls?: unknown } }[] } | null;
 
       if (!response.ok) {
         /* (P2-FIX-4) تفصيلة المزود الخام تُعقَّم: بريئة ⇒ ملخص مُقيَّد،
@@ -160,6 +160,8 @@ export class OpenAiCompatibleAdapter implements AIProviderAdapter {
       const requireCompleteResponse = directOpenAi || options.requireResponseModel;
       if (requireCompleteResponse && (!Array.isArray(payload?.choices) || payload.choices.length !== 1
         || payload?.error != null || choice?.finish_reason !== "stop"
+        || (directOpenAi && ((choice.index !== undefined && choice.index !== 0)
+          || (choice.message?.role !== undefined && choice.message.role !== "assistant")))
         || choice.message?.refusal != null || typeof choice.message?.content !== "string"
         || choice.message?.function_call != null
         || (choice.message?.tool_calls != null && (!Array.isArray(choice.message.tool_calls) || choice.message.tool_calls.length !== 0)))) {
