@@ -321,21 +321,45 @@ describe("عدم الثقة برسائل العميل (P0.5)", () => {
     }
   });
 
-  it("accepts a synthetic clinical question without an online database", async () => {
-    mocks.aiChat.mockResolvedValue({ ok: true, content: "مشورة سريرية عامة.", model: "glm-4.6", latencyMs: 5 });
-    const response = await chatRoute(new Request("http://localhost/api/ai/chat", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        message: "ما بروتوكول التخدير الموضعي؟",
-        conversationPatientId: 77,
-      }),
-    }));
-    expect(response.status).toBe(200);
-    const data = await response.json();
-    /* بلا قاعدة بيانات في الاختبار يمر السياق — لكن لا نقرأ ملف 77 في المحرك
-       لأن الاستعلام استشاري لا مريضي. الحاسم: الرد سليم ولا تسريب. */
-    expect(data.ok).toBe(true);
+  it("rejects malformed patient contexts without consulting providers or executing actions", async () => {
+    for (const conversationPatientId of [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, "77", {}, []]) {
+      const response = await chatRoute(new Request("http://localhost/api/ai/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message: "ما بروتوكول التخدير الموضعي؟", conversationPatientId }),
+      }));
+      expect(response.status).toBe(400);
+      expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+    }
+    expect(mocks.canAccessPatient).not.toHaveBeenCalled();
+    expect(mocks.aiChat).not.toHaveBeenCalled();
+    expect(mocks.recordPayment).not.toHaveBeenCalled();
+    expect(mocks.createPatient).not.toHaveBeenCalled();
+  });
+
+  it("rejects patient-scoped chat without an online database but keeps general advice available", async () => {
+    vi.stubEnv("DATABASE_URL", "postgresql://ci:ci@127.0.0.1:5432/aqlan_center_ci");
+    try {
+      mocks.aiChat.mockResolvedValue({ ok: true, content: "مشورة سريرية عامة.", model: "glm-4.6", latencyMs: 5 });
+      const request = (conversationPatientId: number | null) => chatRoute(new Request("http://localhost/api/ai/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message: "ما بروتوكول التخدير الموضعي؟", conversationPatientId }),
+      }));
+      const denied = await request(77);
+      expect(denied.status).toBe(403);
+      expect(denied.headers.get("Cache-Control")).toBe("private, no-store");
+      expect(mocks.canAccessPatient).not.toHaveBeenCalled();
+      expect(mocks.aiChat).not.toHaveBeenCalled();
+      expect(mocks.recordPayment).not.toHaveBeenCalled();
+      expect(mocks.createPatient).not.toHaveBeenCalled();
+
+      const general = await request(null);
+      expect(general.status).toBe(200);
+      expect((await general.json()).ok).toBe(true);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });
 

@@ -202,12 +202,16 @@ export async function POST(request: Request) {
   // سياق المريض الجلسي إن أُرسل من العميل: لا يُصدَّق قبل فحص ملكيته (P0.5) —
   // conversationPatientId مُسَمّم لا يفتح ملف مريض زميل.
   let conversationPatientId: number | null = null;
-  if (typeof source.conversationPatientId === "number" && source.conversationPatientId > 0) {
+  if (source.conversationPatientId !== undefined && source.conversationPatientId !== null) {
+    const patientId = source.conversationPatientId;
+    if (typeof patientId !== "number" || !Number.isSafeInteger(patientId) || patientId <= 0) {
+      return privateChatJson({ message: "سياق المريض غير صالح." }, { status: 400 });
+    }
+    // A supplied patient context always requires a verified scope, even offline.
     const allowed = isDbConnected
-      ? await canAccessPatient(session, source.conversationPatientId).catch(() => false)
-      : true; /* بلا قاعدة بيانات لا ملفات تُفتح أصلًا */
+      && await canAccessPatient(session, patientId).catch(() => false);
     if (allowed) {
-      conversationPatientId = source.conversationPatientId;
+      conversationPatientId = patientId;
     } else {
       // Do not process history or consult a provider after an explicit scope denial.
       return privateChatJson({ message: "سياق المريض غير مصرح به. افتح محادثة جديدة دون هذا السياق." }, { status: 403 });
