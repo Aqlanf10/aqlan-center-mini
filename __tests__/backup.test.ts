@@ -13,7 +13,7 @@ describe("النسخة الاحتياطية", () => {
       { column_name: "day", data_type: "date" },
     ])).toBe('(pg_catalog.to_json("recorded_at") #>> \'{}\') AS "recorded_at", '
       + '(pg_catalog.to_json("local""time") #>> \'{}\') AS "local""time", '
-      + '"id", "depth", "details", "tags", '
+      + '"id", "depth", "details"::text AS "details", "tags", '
       + '(pg_catalog.to_json("day") #>> \'{}\') AS "day"');
   });
 
@@ -38,12 +38,26 @@ describe("النسخة الاحتياطية", () => {
     expect(sqlValueForColumn("infinity", "timestamp without time zone")).toBe("'infinity'");
   });
 
-  it("leaves the existing selection unchanged for tables without scalar dates or timestamps", () => {
+  it("projects JSON and JSONB even without date columns and preserves quoted identifiers", () => {
     expect(backupSelectColumns([
       { column_name: "id", data_type: "integer" },
-      { column_name: "details", data_type: "jsonb" },
+      { column_name: 'detail"s', data_type: "jsonb" },
+      { column_name: "original", data_type: "json" },
+      { column_name: "tags", data_type: "ARRAY" },
+    ])).toBe('"id", "detail""s"::text AS "detail""s", "original"::text AS "original", "tags"');
+    expect(backupSelectColumns([
+      { column_name: "id", data_type: "integer" },
       { column_name: "tags", data_type: "ARRAY" },
     ])).toBe("*");
+  });
+
+  it("preserves database JSON text, scalar strings, large numbers and JSON null versus SQL NULL", () => {
+    for (const type of ["json", "jsonb"]) {
+      expect(sqlValueForColumn('"O\'Brien"', type)).toBe(`'"O''Brien"'`);
+      expect(sqlValueForColumn("9007199254740993", type)).toBe("'9007199254740993'");
+      expect(sqlValueForColumn("null", type)).toBe("'null'");
+      expect(sqlValueForColumn(null, type)).toBe("NULL");
+    }
   });
 
   it("يرتّب الجداول: المرجوع إليه قبل من يشير إليه", () => {

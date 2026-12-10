@@ -139,13 +139,19 @@ export function sqlValueForColumn(value: unknown, dataType: string | undefined):
  * retaining microseconds, timezone offsets and infinity. Extracting its scalar
  * text also preserves SQL NULL. Only backup SELECTs use this projection; normal
  * application reads keep their existing Date/number/JSON/array decoders.
+ * JSON/JSONB are likewise selected as their original database text: never
+ * round-trip a JSON scalar or arbitrary-precision number through JS decoding.
  */
 export function backupSelectColumns(columns: readonly { column_name: string; data_type: string }[]): string {
   const needsIsoText = (dataType: string) => dataType === "date"
     || dataType === "timestamp with time zone" || dataType === "timestamp without time zone";
-  if (!columns.some(({ data_type }) => needsIsoText(data_type))) return "*";
+  const needsJsonText = (dataType: string) => dataType === "json" || dataType === "jsonb";
+  if (!columns.some(({ data_type }) => needsIsoText(data_type) || needsJsonText(data_type))) return "*";
   return columns.map(({ column_name, data_type }) => {
     const identifier = `"${column_name.replace(/"/g, '""')}"`;
+    // Driver JSON.parse loses large integers, confuses JSON null with SQL NULL,
+    // and unquotes JSON strings. Preserve the database representation instead.
+    if (needsJsonText(data_type)) return `${identifier}::text AS ${identifier}`;
     return needsIsoText(data_type)
       ? `(pg_catalog.to_json(${identifier}) #>> '{}') AS ${identifier}`
       : identifier;

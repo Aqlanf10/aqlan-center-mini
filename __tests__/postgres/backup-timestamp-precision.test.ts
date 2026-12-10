@@ -45,7 +45,7 @@ async function state(pool: Pool) {
   // SQL numeric epoch text is an independent full-precision oracle. Do not
   // compare JS Date values, or source and restored loss can cancel each other.
   return {
-    clinical: (await pool.query(`SELECT id,depth_mm,details,tags,
+    clinical: (await pool.query(`SELECT id,depth_mm,details::text AS details,tags,
       EXTRACT(EPOCH FROM recorded_at)::text AS recorded_at,
       EXTRACT(EPOCH FROM local_at)::text AS local_at,
       EXTRACT(EPOCH FROM nullable_at)::text AS nullable_at
@@ -71,11 +71,18 @@ beforeAll(async () => {
     ["2001-02-03T09:50:06.000001+05:45", "2001-02-03T04:05:06.000001", "2001-02-03T00:35:06.999999-03:30"],
     [null, null, null], ["infinity", "infinity", "infinity"], ["-infinity", "-infinity", "-infinity"],
   ];
-  for (const [recorded, local, audited] of values) {
+  const jsonValues = [
+    JSON.stringify({ note: "Synthetic timestamp fixture", active: false, count: 2 }),
+    JSON.stringify("Synthetic O'Brien"),
+    "null",
+    "9007199254740993",
+    '{"exact":9007199254740993,"fraction":0.1234567890123456789}',
+  ];
+  for (const [index, [recorded, local, audited]] of values.entries()) {
     const { rows: [row] } = await source.query<{ id: number }>(`INSERT INTO clinical_records
       (recorded_at,local_at,nullable_at,depth_mm,details,tags)
       VALUES ($1::timestamptz,$2::timestamp,NULL,99999999999999.9,$3::jsonb,$4::text[]) RETURNING id`,
-    [recorded, local, JSON.stringify({ note: "Synthetic timestamp fixture", active: false, count: 2 }),
+    [recorded, local, jsonValues[index],
       ["synthetic", "comma,tag", 'quote"tag', null]]);
     await source.query(`INSERT INTO audit_log (clinical_id,created_at,actor)
       VALUES ($1,$2::timestamptz,'synthetic-backup-actor')`, [row.id, audited]);
@@ -159,6 +166,19 @@ describe("canonical backup timestamp precision on owned PostgreSQL fixtures", ()
         .toEqual([{ last_value: 5, is_called: true }]);
       expect((await pool.query("SELECT last_value::int,is_called FROM audit_log_id_seq")).rows)
         .toEqual([{ last_value: 5, is_called: true }]);
+    }
+  });
+
+  it("round-trips JSONB scalar strings, JSON null and numbers beyond JS precision", async () => {
+    for (const pool of [fixture!.source, fixture!.sqlTarget, fixture!.archiveTarget]) {
+      const rows = (await pool.query(`SELECT id, jsonb_typeof(details) AS kind, details::text AS value
+        FROM clinical_records WHERE id >= 2 ORDER BY id`)).rows;
+      expect(rows).toEqual([
+        { id: 2, kind: "string", value: JSON.stringify("Synthetic O'Brien") },
+        { id: 3, kind: "null", value: "null" },
+        { id: 4, kind: "number", value: "9007199254740993" },
+        { id: 5, kind: "object", value: '{"exact": 9007199254740993, "fraction": 0.1234567890123456789}' },
+      ]);
     }
   });
 
