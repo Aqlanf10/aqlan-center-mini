@@ -161,7 +161,8 @@ function arrayLiteral(value: unknown[]): string {
       ? JSON.stringify(element) : String(element);
     return `"${text.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
   });
-  return `'{${elements.join(",")}}'`;
+  // Array-element quoting is separate from SQL string quoting. Preserve both.
+  return sqlValue(`{${elements.join(",")}}`);
 }
 
 export function insertStatement(

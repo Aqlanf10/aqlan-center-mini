@@ -112,6 +112,13 @@ describe("النسخة الاحتياطية", () => {
       .toBe('INSERT INTO synthetic_archive ("id", "local""time") VALUES (1, NULL);');
   });
 
+  it("escapes apostrophes in PostgreSQL array elements at the SQL literal layer", () => {
+    expect(sqlValueForColumn(["O'Brien", "a,b", null, "NULL"], "ARRAY"))
+      .toBe(`'{"O''Brien","a,b",NULL,"NULL"}'`);
+    expect(insertStatement("synthetic_archive", ["tags"], { tags: ["O'Brien"] }, new Map([["tags", "ARRAY"]])))
+      .toBe(`INSERT INTO synthetic_archive ("tags") VALUES ('{"O''Brien"}');`);
+  });
+
   it("يعيد ضبط العدّادات — وإلا اصطدمت أول فاتورة جديدة برقم موجود", () => {
     const [reset] = sequenceResets(["invoices"]);
     expect(reset).toContain("pg_get_serial_sequence('invoices', 'id')");
