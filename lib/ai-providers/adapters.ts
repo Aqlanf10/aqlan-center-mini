@@ -144,7 +144,7 @@ export class OpenAiCompatibleAdapter implements AIProviderAdapter {
         signal: AbortSignal.timeout(timeoutMs),
       });
 
-      const payload = (await response.json().catch(() => null)) as { error?: { message?: string }; message?: string; model?: string; choices?: { finish_reason?: string; message?: { content?: string; refusal?: string | null } }[] } | null;
+      const payload = (await response.json().catch(() => null)) as { error?: { message?: string }; message?: string; model?: string; choices?: { finish_reason?: string; message?: { content?: string; refusal?: string | null; function_call?: unknown; tool_calls?: unknown } }[] } | null;
 
       if (!response.ok) {
         /* (P2-FIX-4) تفصيلة المزود الخام تُعقَّم: بريئة ⇒ ملخص مُقيَّد،
@@ -158,8 +158,11 @@ export class OpenAiCompatibleAdapter implements AIProviderAdapter {
       // the probe. Partial or refused text must not be presented as a successful answer.
       // Compatible third-party providers may use a different response contract.
       const requireCompleteResponse = directOpenAi || options.requireResponseModel;
-      if (requireCompleteResponse && (payload?.error != null || choice?.finish_reason !== "stop"
-        || choice.message?.refusal != null || typeof choice.message?.content !== "string")) {
+      if (requireCompleteResponse && (!Array.isArray(payload?.choices) || payload.choices.length !== 1
+        || payload?.error != null || choice?.finish_reason !== "stop"
+        || choice.message?.refusal != null || typeof choice.message?.content !== "string"
+        || choice.message?.function_call != null
+        || (choice.message?.tool_calls != null && (!Array.isArray(choice.message.tool_calls) || choice.message.tool_calls.length !== 0)))) {
         return { ok: false, content: "", model: config.model, latencyMs: Date.now() - started, error: "لم يكتمل رد OpenAI بنهاية طبيعية أو تضمن رفضًا." };
       }
       const content = choice?.message?.content ?? "";
@@ -520,20 +523,33 @@ export class OpenAiResponsesAdapter implements AIProviderAdapter {
         signal: AbortSignal.timeout(options.timeoutMs ?? config.timeoutMs ?? 30000),
       });
       const payload = await response.json().catch(() => null) as {
-        status?: string; model?: string; error?: { message?: string };
+        status?: string; model?: string; error?: { message?: string }; incomplete_details?: unknown;
         output?: Array<{ type?: string; role?: string; status?: string; content?: Array<{ type?: string; text?: string }> }>;
       } | null;
       if (!response.ok) {
         const detail = sanitizeProviderDetail(payload?.error?.message);
         return fail(`رفض OpenAI: ${providerFailureCategory(response.status)}${detail ? ` — ${detail}` : ""}`);
       }
-      if (payload?.status !== "completed" || payload.error) return fail("لم يكتمل رد OpenAI.");
+      if (payload?.status !== "completed" || payload.error != null || payload.incomplete_details != null) return fail("لم يكتمل رد OpenAI.");
+      // No tools are sent in this direct request. A mixed text/tool response
+      // is not proof of a completed assistant answer; reasoning items are normal.
+      if (classifyOpenAiEndpoint(targetUrl, "/v1/responses") === "direct"
+        && (!Array.isArray(payload.output) || payload.output.some((item) =>
+          item?.type !== "reasoning" && (item?.type !== "message" || item.role !== "assistant")))) {
+        return fail("تضمن رد OpenAI مخرجات غير متوقعة.");
+      }
       const messages = (Array.isArray(payload.output) ? payload.output : [])
         .filter((item) => item?.type === "message" && item.role === "assistant");
       // A refusal or incomplete assistant message must not be hidden by a separate READY text part.
       if (messages.some((item) => item.status !== "completed"
         || (Array.isArray(item.content) && item.content.some((part) => part?.type === "refusal")))) {
         return fail("تضمن رد OpenAI رفضًا أو رسالة غير مكتملة.");
+      }
+      // A valid text part must not conceal malformed sibling parts from the official API.
+      if (classifyOpenAiEndpoint(targetUrl, "/v1/responses") === "direct"
+        && messages.some((item) => !Array.isArray(item.content) || item.content.length === 0
+          || item.content.some((part) => part?.type !== "output_text" || typeof part.text !== "string"))) {
+        return fail("تضمن رد OpenAI أجزاء نصية غير صالحة.");
       }
       const content = messages
         .flatMap((item) => Array.isArray(item.content) ? item.content : [])
