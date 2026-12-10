@@ -95,8 +95,10 @@ export function isAdministrativeRequest(text: string): boolean {
  */
 export function redactPersonNames(text: string, nameTokens: ReadonlySet<string>): string {
   if (nameTokens.size === 0) return text;
-  return text.replace(/[\p{L}\p{M}]+/gu, (word) => {
-    const normalized = normalizeName(word);
+  // Treat formatting controls as part of the token, not as word boundaries.
+  // Normalize compatibility forms for matching without altering unmatched text.
+  return text.replace(/[\p{L}\p{M}\p{Cf}]+/gu, (word) => {
+    const normalized = normalizeName(word.replace(/\p{Cf}/gu, "").normalize("NFKC")).replace(/\p{M}/gu, "");
     if (normalized.length > 1 && nameTokens.has(normalized)) return "[اسم]";
     // سوابق ملتصقة قد تتراكب: «ولسعيد»، «فبأحمد»، «وللطبيب».
     const stripped = normalized.replace(/^(?:و|ف)?(?:ل|ب|ك)?(?:ال)?/, "");

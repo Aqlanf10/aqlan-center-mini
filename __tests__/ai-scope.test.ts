@@ -107,6 +107,15 @@ describe("(review) administrative dispatch is explicit, clinical-safe and name-f
       .toEqual({ kind: "none" });
   });
 
+  it("masks names split by Unicode controls or written with compatibility letters", () => {
+    const tokens = new Set(["سعيد", "احمد", "alice"]);
+    for (const name of ["س\u2062عيد", "ﺳﻌﻴﺪ", "ا\u0654حمد", "س\u06D6عيد", "Ａｌｉｃｅ"]) {
+      expect(redactPersonNames("إعلان إلى " + name + " غدًا", tokens), name)
+        .toBe("إعلان إلى [اسم] غدًا");
+    }
+    expect(redactPersonNames("إعلان عام غدًا", tokens)).toBe("إعلان عام غدًا");
+  });
+
   it("names of people registered in the clinic are masked before anything leaves", () => {
     const tokens = new Set(["احمد", "علي", "سعيد"]);
     const out = redactPersonNames("اكتب رسالة إلى أحمد علي ولسعيد أن المركز مغلق غدًا", tokens);
