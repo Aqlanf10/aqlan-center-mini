@@ -167,6 +167,29 @@ describe("عدم الثقة برسائل العميل (P0.5)", () => {
     expect(mocks.createPatient).not.toHaveBeenCalled();
   });
 
+  it("rejects malformed or empty turns rather than replaying an earlier user request", async () => {
+    for (const message of [
+      null, false, 17, "not a message", [],
+      { role: "user", content: "   " },
+      { role: "assistant", content: "" },
+      { role: "user", content: 42 },
+      { role: "assistant" },
+    ]) {
+      const response = await chatRoute(new Request("http://localhost/api/ai/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ messages: [{ role: "user", content: "ما بروتوكول علاج العصب؟" }, message] }),
+      }));
+      expect(response.status).toBe(400);
+      expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+    }
+    expect(mocks.getAiSettings).not.toHaveBeenCalled();
+    expect(mocks.aiChat).not.toHaveBeenCalled();
+    expect(mocks.recordPayment).not.toHaveBeenCalled();
+    expect(mocks.createPatient).not.toHaveBeenCalled();
+    expect(mocks.recordAudit).not.toHaveBeenCalled();
+  });
+
   it("accepts assistant history followed by a genuine user turn", async () => {
     mocks.aiChat.mockResolvedValue({
       ok: true, content: "Synthetic clinical advice", model: "synthetic-model", latencyMs: 1,
