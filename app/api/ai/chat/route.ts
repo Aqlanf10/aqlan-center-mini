@@ -133,7 +133,14 @@ export async function POST(request: Request) {
         return privateChatJson({ message: "طلب غير صالح." }, { status: 400 });
       }
       const item = m as Record<string, unknown>;
-      if (item.role === "system") continue; // برومبت نظام من العميل: مهمل
+      if (item.role === "system") {
+        // Ignore client system context, but never let a trailing system turn
+        // replay an earlier user request as though it were the current turn.
+        if (m === source.messages[source.messages.length - 1]) {
+          return privateChatJson({ message: "طلب غير صالح." }, { status: 400 });
+        }
+        continue;
+      }
       // Only supported client roles may become conversation turns. In particular,
       // tool/developer/unknown roles must never be promoted into a user request.
       if (item.role !== "user" && item.role !== "assistant") {
