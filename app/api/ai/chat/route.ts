@@ -247,13 +247,18 @@ export async function POST(request: Request) {
     role: session.role,
     doctorPartyId,
   });
-  const clinicalExternalAllowed = settings.hasKey
+  // Keys saved in the provider registry need not exist in the legacy ai_settings row.
+  // Reading readiness here does not change the external scope decision below.
+  const hasExternalProviderKey = settings.hasKey || await import("@/lib/ai-providers/registry")
+    .then(({ hasEnabledRegistryProviderKey }) => hasEnabledRegistryProviderKey())
+    .catch(() => false);
+  const clinicalExternalAllowed = hasExternalProviderKey
     ? (await getSettingsSafe().catch(() => null))?.["ai.clinical_external"] === "true"
     : false;
   const plan = externalConsultPlan({
     intent: response.intent,
     message: latestUserMsg,
-    hasKey: settings.hasKey,
+    hasKey: hasExternalProviderKey,
     clinicalExternalAllowed,
     clinicalIdentity: clinicalCapability.ok,
   });
