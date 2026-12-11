@@ -132,6 +132,25 @@ describe("حدّ الثقة الخارجي (P0.4): ردّ المزود مشور�
     expect(outbound).not.toContain("07000");
   });
 
+  it("masks fullwidth and mixed-script archive numbers at the outbound boundary", async () => {
+    mocks.aiChat.mockResolvedValue({
+      ok: true, content: "Synthetic clinical advice", model: "synthetic-model", latencyMs: 1,
+    });
+    const message = "ما بروتوكول علاج العصب؟\nＰ－０７０００\np-０٧۰00\nANB 5.2";
+    const response = await chatRoute(new Request("http://localhost/api/ai/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ message }),
+    }));
+    expect(response.status).toBe(200);
+    expect(mocks.aiChat).toHaveBeenCalledTimes(1);
+    const outbound = mocks.aiChat.mock.calls[0][0].messages[1].content;
+    expect(outbound).not.toContain("Ｐ－０７０００");
+    expect(outbound).not.toContain("０٧۰00");
+    expect(outbound.match(/\[ملف محمي\]/g)).toHaveLength(2);
+    expect(outbound).toContain("ANB 5.2");
+  });
+
   it("ردٌّ يزعم أدوات تنفيذية متعددة لا يفتح أي مسار كتابة", async () => {
     mocks.aiChat.mockResolvedValue({
       ok: true,

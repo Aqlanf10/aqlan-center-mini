@@ -139,8 +139,8 @@ export function deIdentifyClinicalContext(
   cleaned = cleaned.replace(/(?<![0-9\u0660-\u0669\u06F0-\u06F9])[0-9\u0660-\u0669\u06F0-\u06F9]{7,}(?![0-9\u0660-\u0669\u06F0-\u06F9])/gu, "[رقم محمي] •••");
 
   // 3. تقنيع أرقام الملفات السكنية بنمط P-001 أو P-123 أو م-123
-  // Patient numbers may be pasted using ASCII, Arabic-Indic or Eastern Arabic-Indic digits.
-  cleaned = cleaned.replace(/(?<![A-Za-z0-9_])(?:[Pp]\s*[-\u2010-\u2015]?\s*|م\s*[-\u2010-\u2015]\s*)[0-9\u0660-\u0669\u06F0-\u06F9]+(?![0-9\u0660-\u0669\u06F0-\u06F9])/gu, "[ملف محمي]");
+  // Patient numbers may use ASCII, Arabic-Indic, Eastern Arabic-Indic or fullwidth forms.
+  cleaned = cleaned.replace(/(?<![A-Za-z0-9_\uFF10-\uFF19\uFF21-\uFF3A\uFF41-\uFF5A])(?:[Pp\uFF30\uFF50]\s*[-\u2010-\u2015\uFF0D]?\s*|م\s*[-\u2010-\u2015\uFF0D]\s*)[0-9\u0660-\u0669\u06F0-\u06F9\uFF10-\uFF19]+(?![0-9\u0660-\u0669\u06F0-\u06F9\uFF10-\uFF19])/gu, "[ملف محمي]");
   cleaned = cleaned.replace(/(?:ملف|رقم\s+الملف)\s*[:#]?\s*[`'"]?[Pp]?-?[0-9\u0660-\u0669\u06F0-\u06F9]+[`'"]?/gi, "ملف [محمي]");
 
   // Mask quoted JSON address values before the plain-text address rule.
