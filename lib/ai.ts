@@ -262,7 +262,7 @@ export function sanitizeForPrivacy(text: string): string {
     // أرقام من 5 خانات فأكثر: هواتف، ملفات، هويات. أقل من ذلك قيمٌ سريرية مشروعة
     // (سنوات ميلاد، زوايا، قياسات) — فلا تُمسّ حتى لا يفسد الاقتراح نفسه.
     // Mask the complete email before its numeric fragments can break the match.
-    .replace(/[\p{L}\p{M}\p{N}._%+-]+@[\p{L}\p{M}\p{N}-]+(?:\.[\p{L}\p{M}\p{N}-]+)+/gu, "•••")
+    .replace(/[\p{L}\p{M}\p{N}._%+\uFF0E\uFF3F\uFF05\uFF0B\uFF0D-]+[@\uFF20][\p{L}\p{M}\p{N}\uFF0D-]+(?:[.\uFF0E\u3002\uFF61][\p{L}\p{M}\p{N}\uFF0D-]+)+/gu, "•••")
     .replace(/\p{Nd}{5,}/gu, "•••");
 }
 

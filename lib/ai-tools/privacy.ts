@@ -116,7 +116,7 @@ export function deIdentifyClinicalContext(
 
   // 1. تقنيع البريد الإلكتروني
   // Mask Unicode local parts and domains as a whole, including mixed-script addresses.
-  cleaned = cleaned.replace(/[\p{L}\p{M}\p{N}._%+-]+@[\p{L}\p{M}\p{N}-]+(?:\.[\p{L}\p{M}\p{N}-]+)+/gu, "[بريد محمي]");
+  cleaned = cleaned.replace(/[\p{L}\p{M}\p{N}._%+\uFF0E\uFF3F\uFF05\uFF0B\uFF0D-]+[@\uFF20][\p{L}\p{M}\p{N}\uFF0D-]+(?:[.\uFF0E\u3002\uFF61][\p{L}\p{M}\p{N}\uFF0D-]+)+/gu, "[بريد محمي]");
 
   // Canonical UUIDs can identify patient records even without a label.
   // Mask the complete identifier before any numeric-fragment redaction.

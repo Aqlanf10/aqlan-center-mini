@@ -227,6 +227,9 @@ describe("Provider-boundary invisible identity separators (synthetic fixtures on
     ["FDI 42; archive ۰７0٠0","FDI 42; archive •••"],
     ["FDI 14; email synthetic12345@example.invalid","FDI 14; email •••"],
     ["ANB 5.2; email مثال@مثال.invalid","ANB 5.2; email •••"],
+    ["ANB 5.2; email synthetic＠example．invalid", "ANB 5.2; email •••"],
+    ["FDI 14; email ｓｙｎｔｈｅｔｉｃ＠ｅｘａｍｐｌｅ。invalid", "FDI 14; email •••"],
+    ["FDI 42; email synthetic＿alias@example｡invalid", "FDI 42; email •••"],
     ["Wire 0.016 × 0.022; dose 25 mg", "Wire 0.016 × 0.022; dose 25 mg"],
   ])("normalizes formatting controls before legacy redaction (%j)", (input, expected) => {
     expect(sanitizeForPrivacy(input)).toBe(expected);
