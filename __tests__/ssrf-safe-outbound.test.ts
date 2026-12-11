@@ -149,6 +149,37 @@ describe("بوابة SSRF — طبقة DNS (A + AAAA)", () => {
     });
     expect(result.ok).toBe(false);
   });
+  it("denies absolute DNS spellings of blocked internal names before resolution", async () => {
+    for (const host of ["localhost.", "metadata.google.internal.", "clinic.local."]) {
+      expect(validateOutboundUrl(`https://${host}/v1`, publicPolicy).ok).toBe(false);
+    }
+    expect(validateOutboundUrl("https://api.example.test./v1", publicPolicy).ok).toBe(true);
+    expect(validateOutboundUrl("https://api.openai.com/v1", productionPolicy).ok).toBe(true);
+  });
+  it("rejects a single DNS label even when written as an absolute name", async () => {
+    for (const host of ["path-only.", "intranet.", "path-only"]) {
+      expect(validateOutboundUrl(`https://${host}/v1`, publicPolicy).ok).toBe(false);
+      let resolved = false;
+      const result = await assertSafeOutboundUrl(`https://${host}/v1`, {
+        ...publicPolicy,
+        resolveDns: async () => { resolved = true; return ["93.184.216.34"]; },
+      });
+      expect(result.ok).toBe(false);
+      expect(resolved).toBe(false);
+    }
+    expect(validateOutboundUrl("https://api.example.test./v1", publicPolicy).ok).toBe(true);
+    expect(validateOutboundUrl("https://api.openai.com/v1", productionPolicy).ok).toBe(true);
+    expect(validateOutboundUrl("https://8.8.8.8/v1", publicPolicy).ok).toBe(true);
+  });
+  it("fails closed on invalid DNS address records even alongside a valid public IP", async () => {
+    for (const address of ["not-an-address", "", "999.1.2.3"]) {
+      const result = await assertSafeOutboundUrl("https://api.openai.com/v1", {
+        ...productionPolicy,
+        resolveDns: async () => ["93.184.216.34", address],
+      });
+      expect(result.ok).toBe(false);
+    }
+  });
   it("اسم مضيف يحل إلى عام → ALLOW", async () => {
     const result = await assertSafeOutboundUrl("https://api.example.test/v1", {
       ...publicPolicy,
@@ -164,6 +195,26 @@ describe("بوابة SSRF — طبقة DNS (A + AAAA)", () => {
       },
     });
     expect(result.ok).toBe(false);
+  });
+  it("rejects alternate IPv6 spellings and the entire link-local range", async () => {
+    for (const address of [
+      "0:0:0:0:0:0:0:1", "0:0:0:0:0:0:0:0",
+      "0:0:0:0:0:ffff:7f00:1", "0:0:0:0:0:ffff:10.0.0.1",
+      "fe80::1", "fe90::1", "fea0::1", "febf::1",
+    ]) {
+      expect(isPrivateOrSpecialIp(address)).toBe(true);
+      const result = await assertSafeOutboundUrl("https://api.openai.com/v1", {
+        ...productionPolicy,
+        resolveDns: async () => ["93.184.216.34", address],
+      });
+      expect(result.ok).toBe(false);
+    }
+    expect(isPrivateOrSpecialIp("2606:4700:4700::1111")).toBe(false);
+    expect(isPrivateOrSpecialIp("::ffff:8.8.8.8")).toBe(false);
+    expect((await assertSafeOutboundUrl("https://api.openai.com/v1", {
+      ...productionPolicy,
+      resolveDns: async () => ["2606:4700:4700::1111"],
+    })).ok).toBe(true);
   });
   it("عنوان IP حرفي لا يمر بDNS أصلاً — المدى الخاص يرفض مباشرة", () => {
     expect(isPrivateOrSpecialIp("127.0.0.1")).toBe(true);
@@ -184,6 +235,27 @@ describe("بوابة SSRF — الترويسات المخصصة", () => {
     const result = sanitizeCustomHeaders({ "X-Test-Header": "AqlanClinic" });
     expect(result.ok).toBe(true);
     expect(result.headers["X-Test-Header"]).toBe("AqlanClinic");
+  });
+  it("rejects malformed HTTP header names and control bytes before fetch", () => {
+    for (const name of [" X-Test", "X-Test ", "X Test", "X/Test", "X=Test", "X-\tTest", "X-تجربة"]) {
+      expect(sanitizeCustomHeaders({ [name]: "value" }).ok).toBe(false);
+    }
+    for (const value of ["a\0b", "a\x01b", "a\x0bb", "a\x7fb"]) {
+      expect(sanitizeCustomHeaders({ "X-Test": value }).ok).toBe(false);
+    }
+    expect(sanitizeCustomHeaders({ "X-Test_2": "one\ttwo" }).ok).toBe(true);
+  });
+  it("rejects non-ByteString values before dispatch while preserving Latin-1", () => {
+    for (const value of ["مرحبا", "😀", "a\u0100"]) {
+      expect(sanitizeCustomHeaders({ "X-Test": value }).ok).toBe(false);
+      expect(() => new Headers({ "X-Test": value })).toThrow();
+    }
+    for (const value of ["caf\u00e9", "one\ttwo", "plain"]) {
+      const result = sanitizeCustomHeaders({ "X-Test": value });
+      expect(result.ok).toBe(true);
+      expect(result.headers["X-Test"]).toBe(value);
+      expect(() => new Headers(result.headers)).not.toThrow();
+    }
   });
   it("ترويسة بحقن سطر → رفض", () => {
     expect(sanitizeCustomHeaders({ "X-Test": "value\r\nHost: evil" }).ok).toBe(false);
