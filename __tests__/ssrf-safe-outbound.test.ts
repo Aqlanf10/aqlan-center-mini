@@ -221,6 +221,15 @@ describe("بوابة SSRF — الترويسات المخصصة", () => {
     expect(result.ok).toBe(true);
     expect(result.headers["X-Test-Header"]).toBe("AqlanClinic");
   });
+  it("rejects malformed HTTP header names and control bytes before fetch", () => {
+    for (const name of [" X-Test", "X-Test ", "X Test", "X/Test", "X=Test", "X-\tTest", "X-تجربة"]) {
+      expect(sanitizeCustomHeaders({ [name]: "value" }).ok).toBe(false);
+    }
+    for (const value of ["a\0b", "a\x01b", "a\x0bb", "a\x7fb"]) {
+      expect(sanitizeCustomHeaders({ "X-Test": value }).ok).toBe(false);
+    }
+    expect(sanitizeCustomHeaders({ "X-Test_2": "one\ttwo" }).ok).toBe(true);
+  });
   it("ترويسة بحقن سطر → رفض", () => {
     expect(sanitizeCustomHeaders({ "X-Test": "value\r\nHost: evil" }).ok).toBe(false);
     expect(sanitizeCustomHeaders({ "Bad:Name": "x" }).ok).toBe(false);
