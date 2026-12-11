@@ -261,8 +261,9 @@ export function sanitizeForPrivacy(text: string): string {
   return maskStructuredIdentityValues(stripPrivacyFormattingControls(text))
     // أرقام من 5 خانات فأكثر: هواتف، ملفات، هويات. أقل من ذلك قيمٌ سريرية مشروعة
     // (سنوات ميلاد، زوايا، قياسات) — فلا تُمسّ حتى لا يفسد الاقتراح نفسه.
-    .replace(/[\d\u0660-\u0669]{5,}/g, "•••")
-    .replace(/[\w.+-]+@[\w-]+\.[\w.]+/g, "•••");
+    // Mask the complete email before its numeric fragments can break the match.
+    .replace(/[\p{L}\p{M}\p{N}._%+-]+@[\p{L}\p{M}\p{N}-]+(?:\.[\p{L}\p{M}\p{N}-]+)+/gu, "•••")
+    .replace(/\p{Nd}{5,}/gu, "•••");
 }
 
 // ─── الاستدعاء ───────────────────────────────────────────────────────────────
