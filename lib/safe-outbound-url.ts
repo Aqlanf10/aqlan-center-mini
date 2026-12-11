@@ -198,8 +198,8 @@ export function sanitizeCustomHeaders(
   for (const [rawName, rawValue] of Object.entries(headers)) {
     const name = rawName.trim().toLowerCase();
     // Fetch requires an HTTP token for the unmodified header name. Reject malformed
-    // names and control bytes at configuration time rather than at network dispatch.
-    if (!/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(rawName) || /[\x00-\x08\x0a-\x1f\x7f]/.test(String(rawValue))) {
+    // names, control bytes and non-ByteString values before network dispatch.
+    if (!/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(rawName) || /[\x00-\x08\x0a-\x1f\x7f\u0100-\uffff]/.test(String(rawValue))) {
       return { ok: false, reason: "ترويسة مخصصة غير صالحة.", headers: {} };
     }
     if (FORBIDDEN_CUSTOM_HEADERS.has(name)) {
