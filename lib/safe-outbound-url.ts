@@ -96,7 +96,8 @@ export interface OutboundPolicy {
 
 /** هل هذا المضيف اسم نطاق محجوب بالاسم أو باللاحقة؟ */
 function isBlockedHostname(hostname: string): boolean {
-  const host = hostname.toLowerCase();
+  // Absolute DNS names with a trailing root dot must use the same deny rules.
+  const host = hostname.toLowerCase().replace(/\.$/, "");
   if (BLOCKED_HOSTNAMES.has(host)) return true;
   return BLOCKED_HOSTNAME_SUFFIXES.some((suffix) => host.endsWith(suffix));
 }
@@ -320,7 +321,7 @@ export async function assertResolvablePublicHost(
     return { ok: false, reason: `لا يوجد عنوان لهذا المضيف.` };
   }
   for (const address of addresses) {
-    if (isPrivateOrSpecialIp(address)) {
+    if (!isIP(address) || isPrivateOrSpecialIp(address)) {
       return { ok: false, reason: "اسم المضيف يحلّ إلى عنوان داخلي/خاص — محجوب." };
     }
   }
