@@ -19,7 +19,7 @@ export function maskStructuredIdentityValues(text: string): string {
   try { JSON.parse(text); } catch { return text; }
 
   const markerForKey = (key: string): string | undefined => {
-    const normalized = stripPrivacyFormattingControls(key).normalize("NFKC").replace(/[ \t_-]+/g, "").toLowerCase();
+    const normalized = stripPrivacyFormattingControls(key).normalize("NFKC").replace(/[\s_\-\u0640\p{M}]+/gu, "").toLowerCase();
     if (/^(?:patient(?:id|number|fileid|filenumber)|medicalrecord(?:id|number)|(?:file|record)(?:id|number)|mrn|رقمالملف(?:الطبي)?|معر[ّ]?فالمريض(?:ة)?|رقمالمريض(?:ة)?)$/u.test(normalized)) return "[معرف مريض محمي]";
     if (/^(?:national(?:id|identity)(?:number)?|passport(?:id|number)?|رقم(?:الهوية(?:الوطنية)?|البطاقة(?:الشخصية)?|جوازالسفر))$/u.test(normalized)) return "[وثيقة هوية محمية]";
     if (/^(?:dateofbirth|birthdate|dob|تاريخ(?:الميلاد|الولادة))$/u.test(normalized)) return "[تاريخ ميلاد محمي]";

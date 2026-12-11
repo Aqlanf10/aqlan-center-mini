@@ -248,3 +248,22 @@ describe("Provider-boundary invisible identity separators (synthetic fixtures on
     });
   });
 });
+
+describe("Structured identity keys with formatting and diacritics (synthetic)", () => {
+  it("masks decorated Arabic identity labels and Unicode whitespace at the outbound boundary", () => {
+    const input = JSON.stringify({
+      "اِسْمُ المَرِيض": "Synthetic Alias",
+      "رقـم الملف": "SYN-B7",
+      "patient\u00a0name": "Synthetic Second Alias",
+      "phone\u202fnumber": "1234",
+      clinical: { fdi: 42, anb: 5.2, note: "قياس سريري" },
+    });
+    expect(JSON.parse(sanitizeForPrivacy(input))).toEqual({
+      "اِسْمُ المَرِيض": "[اسم مريض محمي]",
+      "رقـم الملف": "[معرف مريض محمي]",
+      "patient\u00a0name": "[اسم مريض محمي]",
+      "phone\u202fnumber": "[بيانات اتصال محمية]",
+      clinical: { fdi: 42, anb: 5.2, note: "قياس سريري" },
+    });
+  });
+});
