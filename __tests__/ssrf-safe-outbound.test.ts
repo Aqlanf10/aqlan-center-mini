@@ -230,6 +230,18 @@ describe("بوابة SSRF — الترويسات المخصصة", () => {
     }
     expect(sanitizeCustomHeaders({ "X-Test_2": "one\ttwo" }).ok).toBe(true);
   });
+  it("rejects non-ByteString values before dispatch while preserving Latin-1", () => {
+    for (const value of ["مرحبا", "😀", "a\u0100"]) {
+      expect(sanitizeCustomHeaders({ "X-Test": value }).ok).toBe(false);
+      expect(() => new Headers({ "X-Test": value })).toThrow();
+    }
+    for (const value of ["caf\u00e9", "one\ttwo", "plain"]) {
+      const result = sanitizeCustomHeaders({ "X-Test": value });
+      expect(result.ok).toBe(true);
+      expect(result.headers["X-Test"]).toBe(value);
+      expect(() => new Headers(result.headers)).not.toThrow();
+    }
+  });
   it("ترويسة بحقن سطر → رفض", () => {
     expect(sanitizeCustomHeaders({ "X-Test": "value\r\nHost: evil" }).ok).toBe(false);
     expect(sanitizeCustomHeaders({ "Bad:Name": "x" }).ok).toBe(false);
