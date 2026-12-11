@@ -278,7 +278,7 @@ export function validateOutboundUrl(
   /* اسم أحادي بلا نقطة (مثل "path-only" أو اسم جهاز داخلي): يُحل عبر
      نطاقات البحث الداخلية للمؤسسة لا عبر DNS العام — يرفض حصرًا. المزودون
      الحقيقيون كلهم FQDN بنقطة واحدة على الأقل. */
-  if (!isIP(hostname) && !hostname.includes(".")) {
+  if (!isIP(hostname) && !hostname.replace(/\.$/, "").includes(".")) {
     return { ok: false, reason: "اسم المضيف يجب أن يكون نطاقًا مؤهلًا كاملاً (FQDN)." };
   }
 
