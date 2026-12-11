@@ -21,8 +21,10 @@ export function csvCell(value: unknown): string {
   // but force formula-like text into a literal cell before CSV escaping.
   const negativeNumber = /^-\d+(?:\.\d+)?$(?![\s\S])/.test(raw)
     || (typeof value === "number" && Number.isFinite(value)) || typeof value === "bigint";
-  const dangerousText = /^[\s\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u206f]*[=+\-@\uff1d\uff0b\uff0d\uff20]/u.test(raw)
-    || /^[\t\r\n]/.test(raw);
+  // Reuse the normalized inspection from #721 without altering exported text.
+  const probe = raw.normalize("NFKC");
+  const dangerousText = /^[\p{White_Space}\p{Cf}\p{Cc}]*[=+\-@]/u.test(probe)
+    || /^[\p{White_Space}\p{Cf}]*[\t\r\n]/u.test(probe);
   const text = dangerousText && !negativeNumber ? "'" + raw : raw;
   if (!/[",\n\r]/.test(text)) return text;
   return `"${text.replace(/"/g, '""')}"`;
