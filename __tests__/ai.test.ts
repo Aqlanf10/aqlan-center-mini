@@ -159,6 +159,50 @@ describe("الاستدعاء — يقترح ولا يعتمد", () => {
     expect(body.stream).toBe(false);
   });
 
+  it("uses the audited direct OpenAI contract even for legacy explicit settings", async () => {
+    const { impl, calls } = mockFetch({
+      model: "gpt-5-synthetic-response",
+      choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: "Synthetic advice" } }],
+    });
+    const result = await aiChat(
+      { messages: [{ role: "user", content: "FDI 42" }], maxTokens: 512, temperature: 0.3, fetchImpl: impl },
+      config({ baseUrl: "https://api.openai.com/v1", model: "gpt-5" }),
+    );
+    expect(result).toMatchObject({ ok: true, model: "gpt-5-synthetic-response", content: "Synthetic advice" });
+    expect(calls).toHaveLength(1);
+    expect(calls[0].url).toBe("https://api.openai.com/v1/chat/completions");
+    const body = JSON.parse(String(calls[0].init.body));
+    expect(body).toMatchObject({ max_completion_tokens: 512, store: false, stream: false });
+    expect(body).not.toHaveProperty("max_tokens");
+    expect(body).not.toHaveProperty("temperature");
+  });
+
+  it("rejects incomplete legacy official OpenAI responses instead of returning partial advice", async () => {
+    const { impl, calls } = mockFetch({
+      model: "gpt-5",
+      choices: [{ index: 0, finish_reason: "length", message: { role: "assistant", content: "Incomplete synthetic advice" } }],
+    });
+    const result = await aiChat(
+      { messages: [{ role: "user", content: "FDI 42" }], fetchImpl: impl },
+      config({ baseUrl: "https://api.openai.com/v1", model: "gpt-5" }),
+    );
+    expect(calls).toHaveLength(1);
+    expect(result).toMatchObject({ ok: false, content: "" });
+  });
+
+  it.each(["https://api.openai.com./v1", "https://api.openai.com/v2"])(
+    "rejects noncanonical legacy official OpenAI addresses without sending a request (%s)",
+    async (baseUrl) => {
+      const { impl, calls } = mockFetch({});
+      const result = await aiChat(
+        { messages: [{ role: "user", content: "FDI 42" }], fetchImpl: impl },
+        config({ baseUrl, model: "gpt-5" }),
+      );
+      expect(result.ok).toBe(false);
+      expect(calls).toHaveLength(0);
+    },
+  );
+
   it("لا تخرج هوية صريحة في جسم الطلب حتى دخلت في النص المُرسل", async () => {
     const { impl, calls } = mockFetch({ choices: [{ message: { content: "تم" } }] });
     await aiChat(
