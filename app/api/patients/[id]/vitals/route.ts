@@ -11,6 +11,11 @@ export const dynamic = "force-dynamic";
 
 const denied = () => NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
 
+const clinicalDenied = () => NextResponse.json(
+  { message: "السجل السريري للطبيب المخوّل والإدارة فقط." },
+  { status: 403, headers: { "Cache-Control": "private, no-store" } },
+);
+
 const patientIdFrom = async (context: { params: Promise<{ id: string }> }) => {
   const value = Number((await context.params).id);
   return Number.isInteger(value) && value > 0 ? value : null;
@@ -20,13 +25,14 @@ const patientIdFrom = async (context: { params: Promise<{ id: string }> }) => {
 export async function GET(_request: Request, context: { params: Promise<{ id: string }> }) {
   const session = await requireSession();
   if (!session) return denied();
+  if (session.role !== "admin" && session.role !== "doctor") return clinicalDenied();
   const patientId = await patientIdFrom(context);
   if (!patientId) return NextResponse.json({ message: "رقم الملف غير صالح." }, { status: 400 });
   if (!(await canAccessPatient(session, patientId))) {
     return NextResponse.json({ message: "هذا الملف ليس من مرضاك." }, { status: 403 });
   }
   try {
-    return NextResponse.json({ vitals: await listVitals(patientId, 30) });
+    return NextResponse.json({ vitals: await listVitals(patientId, 30) }, { headers: { "Cache-Control": "private, no-store" } });
   } catch {
     return NextResponse.json({ message: "تعذّر تحميل العلامات الحيوية." }, { status: 500 });
   }
@@ -35,6 +41,7 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
 export async function POST(request: Request, context: { params: Promise<{ id: string }> }) {
   const session = await requireSession();
   if (!session) return denied();
+  if (session.role !== "admin" && session.role !== "doctor") return clinicalDenied();
   const patientId = await patientIdFrom(context);
   if (!patientId) return NextResponse.json({ message: "رقم الملف غير صالح." }, { status: 400 });
   if (!(await canAccessPatient(session, patientId, "canEditPatient"))) {
@@ -75,7 +82,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     });
     // recordVitals commits this exact validated value in the same transaction;
     // it does not normalize it. Omission must not imply an alert removal.
-    return NextResponse.json({ ...saved, ...(medicalAlert !== undefined ? { medicalAlert } : {}) }, { status: 201 });
+    return NextResponse.json({ ...saved, ...(medicalAlert !== undefined ? { medicalAlert } : {}) }, { status: 201, headers: { "Cache-Control": "private, no-store" } });
   } catch {
     return NextResponse.json({ message: "تعذّر حفظ العلامات الحيوية." }, { status: 500 });
   }
