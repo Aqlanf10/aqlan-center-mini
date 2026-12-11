@@ -152,13 +152,19 @@ export async function POST(request: Request) {
       if (!content) {
         return privateChatJson({ message: "طلب غير صالح." }, { status: 400 });
       }
+      // Never classify or execute a silently shortened user request. A clinical
+      // qualifier or negation beyond the limit can change the intent of its prefix.
+      if (role === "user" && content.length > 4000) {
+        return privateChatJson({ message: "الرسالة طويلة جدًا. اختصرها إلى 4000 حرف." }, { status: 400 });
+      }
       incomingMessages.push({ role, content: content.slice(0, 4000) });
     }
   } else if (typeof source.message === "string" && source.message.trim()) {
-    incomingMessages.push({
-      role: "user",
-      content: source.message.trim().slice(0, 4000),
-    });
+    const content = source.message.trim();
+    if (content.length > 4000) {
+      return privateChatJson({ message: "الرسالة طويلة جدًا. اختصرها إلى 4000 حرف." }, { status: 400 });
+    }
+    incomingMessages.push({ role: "user", content });
   }
 
   // History is client-controlled context, not a new user request. Never route a

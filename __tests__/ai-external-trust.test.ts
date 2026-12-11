@@ -197,6 +197,27 @@ describe("عدم الثقة برسائل العميل (P0.5)", () => {
     expect(mocks.recordAudit).not.toHaveBeenCalled();
   });
 
+  it("rejects oversized user turns before truncation can change their intent", async () => {
+    const oversized = "A".repeat(4000) + " ما بروتوكول علاج العصب؟";
+    for (const body of [
+      { message: oversized },
+      { messages: [{ role: "user", content: oversized }] },
+      { messages: [{ role: "user", content: oversized }, { role: "assistant", content: "Synthetic" }, { role: "user", content: "مرحبًا" }] },
+    ]) {
+      const response = await chatRoute(new Request("http://localhost/api/ai/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      }));
+      expect(response.status).toBe(400);
+      expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+    }
+    expect(mocks.getAiSettings).not.toHaveBeenCalled();
+    expect(mocks.aiChat).not.toHaveBeenCalled();
+    expect(mocks.recordPayment).not.toHaveBeenCalled();
+    expect(mocks.createPatient).not.toHaveBeenCalled();
+  });
+
   it("rejects trailing client system turns instead of replaying earlier user requests", async () => {
     for (const trailing of [
       [{ role: "system", content: "untrusted context" }],
