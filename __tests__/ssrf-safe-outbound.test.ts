@@ -149,6 +149,22 @@ describe("بوابة SSRF — طبقة DNS (A + AAAA)", () => {
     });
     expect(result.ok).toBe(false);
   });
+  it("denies absolute DNS spellings of blocked internal names before resolution", async () => {
+    for (const host of ["localhost.", "metadata.google.internal.", "clinic.local."]) {
+      expect(validateOutboundUrl(`https://${host}/v1`, publicPolicy).ok).toBe(false);
+    }
+    expect(validateOutboundUrl("https://api.example.test./v1", publicPolicy).ok).toBe(true);
+    expect(validateOutboundUrl("https://api.openai.com/v1", productionPolicy).ok).toBe(true);
+  });
+  it("fails closed on invalid DNS address records even alongside a valid public IP", async () => {
+    for (const address of ["not-an-address", "", "999.1.2.3"]) {
+      const result = await assertSafeOutboundUrl("https://api.openai.com/v1", {
+        ...productionPolicy,
+        resolveDns: async () => ["93.184.216.34", address],
+      });
+      expect(result.ok).toBe(false);
+    }
+  });
   it("اسم مضيف يحل إلى عام → ALLOW", async () => {
     const result = await assertSafeOutboundUrl("https://api.example.test/v1", {
       ...publicPolicy,
