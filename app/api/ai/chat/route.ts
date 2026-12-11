@@ -4,7 +4,7 @@ import { findUserByUsername, getSettingsSafe, personNameTokens, recordAudit } fr
 import { type Role, canUseAiChat } from "@/lib/roles";
 import { clinicalCapabilityOf } from "@/lib/clinical-identity";
 import { aiChat, getAiSettings, type AiChatMessage } from "@/lib/ai";
-import { deIdentifyClinicalContext } from "@/lib/ai-tools/privacy";
+import { deIdentifyClinicalContext, stripPrivacyFormattingControls } from "@/lib/ai-tools/privacy";
 import { ADMIN_ASSISTANT_SYSTEM_PROMPT, CLINICAL_SCOPE_NOTICE, externalConsultPlan, redactPersonNames } from "@/lib/ai-scope";
 import type { AiToolContext, StructuredAiResponse } from "@/lib/ai-tools/types";
 import { canAccessPatient } from "@/lib/patient-access";
@@ -296,7 +296,7 @@ export async function POST(request: Request) {
       // Invisible formatting controls can split an identifier into apparently safe tokens.
       // Strip them before both name matching and structured-identifier redaction.
       const sanitize = (content: string) => deIdentifyClinicalContext(
-        redactPersonNames(content.replace(/[\u00AD\u061C\u200B-\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]/g, ""), names),
+        redactPersonNames(stripPrivacyFormattingControls(content), names),
       );
       const outboundMessages: AiChatMessage[] = plan.kind === "clinical"
         ? [

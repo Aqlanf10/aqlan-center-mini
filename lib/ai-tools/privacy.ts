@@ -8,7 +8,7 @@
 
 // Match the chat route's normalization at the common outbound boundary.
 export function stripPrivacyFormattingControls(text: string): string {
-  return text.replace(/[\u00AD\u061C\u200B-\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]/g, "");
+  return text.replace(/\p{Cf}/gu, "");
 }
 
 // Redact scalar and compound identity values in complete JSON documents without reserializing
