@@ -114,6 +114,7 @@ export class OpenAiCompatibleAdapter implements AIProviderAdapter {
     const doFetch = options.fetchImpl ?? fetch;
     const timeoutMs = options.timeoutMs ?? config.timeoutMs ?? 30000;
 
+    let directOpenAi = false;
     try {
       // Match the official endpoint, not the provider label or a lookalike host.
       // Third-party compatible APIs need not implement the store parameter.
@@ -121,7 +122,7 @@ export class OpenAiCompatibleAdapter implements AIProviderAdapter {
       if (endpointKind === "invalid") {
         return { ok: false, content: "", model: config.model, latencyMs: Date.now() - started, error: INVALID_OPENAI_ENDPOINT };
       }
-      const directOpenAi = endpointKind === "direct";
+      directOpenAi = endpointKind === "direct";
       const response = await doFetch(targetUrl, {
         method: "POST",
         headers,
@@ -183,7 +184,9 @@ export class OpenAiCompatibleAdapter implements AIProviderAdapter {
       const detail = isTimeout ? null : sanitizeProviderDetail(err instanceof Error ? err.message : undefined);
       return { ok: false, content: "", model: config.model, latencyMs: Date.now() - started, error: isTimeout
         ? `انتهت مهلة الاتصال بـ (${config.name}).${detail ? ` — ${detail}` : ""}`
-        : `تعذر الاتصال بـ (${config.name}).${detail ? ` — ${detail}` : ""}` };
+        : directOpenAi
+          ? `${providerFailureCategory(null)}${detail ? ` — ${detail}` : ""}`
+          : `تعذر الاتصال بـ (${config.name}).${detail ? ` — ${detail}` : ""}` };
     }
   }
 
