@@ -165,6 +165,26 @@ describe("بوابة SSRF — طبقة DNS (A + AAAA)", () => {
     });
     expect(result.ok).toBe(false);
   });
+  it("rejects alternate IPv6 spellings and the entire link-local range", async () => {
+    for (const address of [
+      "0:0:0:0:0:0:0:1", "0:0:0:0:0:0:0:0",
+      "0:0:0:0:0:ffff:7f00:1", "0:0:0:0:0:ffff:10.0.0.1",
+      "fe80::1", "fe90::1", "fea0::1", "febf::1",
+    ]) {
+      expect(isPrivateOrSpecialIp(address)).toBe(true);
+      const result = await assertSafeOutboundUrl("https://api.openai.com/v1", {
+        ...productionPolicy,
+        resolveDns: async () => ["93.184.216.34", address],
+      });
+      expect(result.ok).toBe(false);
+    }
+    expect(isPrivateOrSpecialIp("2606:4700:4700::1111")).toBe(false);
+    expect(isPrivateOrSpecialIp("::ffff:8.8.8.8")).toBe(false);
+    expect((await assertSafeOutboundUrl("https://api.openai.com/v1", {
+      ...productionPolicy,
+      resolveDns: async () => ["2606:4700:4700::1111"],
+    })).ok).toBe(true);
+  });
   it("عنوان IP حرفي لا يمر بDNS أصلاً — المدى الخاص يرفض مباشرة", () => {
     expect(isPrivateOrSpecialIp("127.0.0.1")).toBe(true);
     expect(isPrivateOrSpecialIp("::ffff:10.0.0.1")).toBe(true);
