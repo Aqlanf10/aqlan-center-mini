@@ -197,7 +197,9 @@ export function sanitizeCustomHeaders(
   const clean: Record<string, string> = {};
   for (const [rawName, rawValue] of Object.entries(headers)) {
     const name = rawName.trim().toLowerCase();
-    if (!name || name.includes(":") || /[\r\n]/.test(rawName) || /[\r\n]/.test(String(rawValue))) {
+    // Fetch requires an HTTP token for the unmodified header name. Reject malformed
+    // names and control bytes at configuration time rather than at network dispatch.
+    if (!/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(rawName) || /[\x00-\x08\x0a-\x1f\x7f]/.test(String(rawValue))) {
       return { ok: false, reason: "ترويسة مخصصة غير صالحة.", headers: {} };
     }
     if (FORBIDDEN_CUSTOM_HEADERS.has(name)) {
