@@ -156,6 +156,21 @@ describe("بوابة SSRF — طبقة DNS (A + AAAA)", () => {
     expect(validateOutboundUrl("https://api.example.test./v1", publicPolicy).ok).toBe(true);
     expect(validateOutboundUrl("https://api.openai.com/v1", productionPolicy).ok).toBe(true);
   });
+  it("rejects a single DNS label even when written as an absolute name", async () => {
+    for (const host of ["path-only.", "intranet.", "path-only"]) {
+      expect(validateOutboundUrl(`https://${host}/v1`, publicPolicy).ok).toBe(false);
+      let resolved = false;
+      const result = await assertSafeOutboundUrl(`https://${host}/v1`, {
+        ...publicPolicy,
+        resolveDns: async () => { resolved = true; return ["93.184.216.34"]; },
+      });
+      expect(result.ok).toBe(false);
+      expect(resolved).toBe(false);
+    }
+    expect(validateOutboundUrl("https://api.example.test./v1", publicPolicy).ok).toBe(true);
+    expect(validateOutboundUrl("https://api.openai.com/v1", productionPolicy).ok).toBe(true);
+    expect(validateOutboundUrl("https://8.8.8.8/v1", publicPolicy).ok).toBe(true);
+  });
   it("fails closed on invalid DNS address records even alongside a valid public IP", async () => {
     for (const address of ["not-an-address", "", "999.1.2.3"]) {
       const result = await assertSafeOutboundUrl("https://api.openai.com/v1", {
