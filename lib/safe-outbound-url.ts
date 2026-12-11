@@ -96,7 +96,8 @@ export interface OutboundPolicy {
 
 /** هل هذا المضيف اسم نطاق محجوب بالاسم أو باللاحقة؟ */
 function isBlockedHostname(hostname: string): boolean {
-  const host = hostname.toLowerCase();
+  // Absolute DNS names with a trailing root dot must use the same deny rules.
+  const host = hostname.toLowerCase().replace(/\.$/, "");
   if (BLOCKED_HOSTNAMES.has(host)) return true;
   return BLOCKED_HOSTNAME_SUFFIXES.some((suffix) => host.endsWith(suffix));
 }
@@ -107,7 +108,16 @@ function isBlockedHostname(hostname: string): boolean {
  * بطاقات IPv4 داخل IPv6 (::ffff:10.0.0.1)، ULA (fc00::/7)، وIPv6 loopback.
  */
 export function isPrivateOrSpecialIp(address: string): boolean {
-  const plain = address.trim().toLowerCase().replace(/^\[|\]$/g, "");
+  let plain = address.trim().toLowerCase().replace(/^\[|\]$/g, "");
+  // DNS results need not use the same compressed IPv6 spelling as URL hosts.
+  // Canonicalize before checking loopback and IPv4-mapped addresses.
+  if (isIP(plain) === 6) {
+    try {
+      plain = new URL(`http://[${plain}]/`).hostname.replace(/^\[|\]$/g, "");
+    } catch {
+      return true; // A scoped or otherwise unparseable IPv6 address is not public.
+    }
+  }
   // IPv4-mapped IPv6 بنسختيه: ::ffff:10.0.0.1 (عشرية منقوطة) و::ffff:a00:1
   // (سداسية عشرية — شكل new URL بعد التطبيع). كلاهما يُفك إلى v4 ويُحكم عليه.
   const dottedMapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(plain);
@@ -142,7 +152,7 @@ export function isPrivateOrSpecialIp(address: string): boolean {
     const normalized = candidate.toLowerCase().replace(/^\[|\]$/g, "");
     if (
       normalized === "::" || normalized === "::1" ||      // unspecified + loopback
-      normalized.startsWith("fe80") ||                    // link-local
+      /^fe[89ab]/.test(normalized) ||                    // link-local
       normalized.startsWith("fc") || normalized.startsWith("fd") || // ULA fc00::/7
       normalized.startsWith("ff")                         // multicast
     ) {
@@ -187,7 +197,9 @@ export function sanitizeCustomHeaders(
   const clean: Record<string, string> = {};
   for (const [rawName, rawValue] of Object.entries(headers)) {
     const name = rawName.trim().toLowerCase();
-    if (!name || name.includes(":") || /[\r\n]/.test(rawName) || /[\r\n]/.test(String(rawValue))) {
+    // Fetch requires an HTTP token for the unmodified header name. Reject malformed
+    // names, control bytes and non-ByteString values before network dispatch.
+    if (!/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(rawName) || /[\x00-\x08\x0a-\x1f\x7f\u0100-\uffff]/.test(String(rawValue))) {
       return { ok: false, reason: "ترويسة مخصصة غير صالحة.", headers: {} };
     }
     if (FORBIDDEN_CUSTOM_HEADERS.has(name)) {
@@ -266,7 +278,7 @@ export function validateOutboundUrl(
   /* اسم أحادي بلا نقطة (مثل "path-only" أو اسم جهاز داخلي): يُحل عبر
      نطاقات البحث الداخلية للمؤسسة لا عبر DNS العام — يرفض حصرًا. المزودون
      الحقيقيون كلهم FQDN بنقطة واحدة على الأقل. */
-  if (!isIP(hostname) && !hostname.includes(".")) {
+  if (!isIP(hostname) && !hostname.replace(/\.$/, "").includes(".")) {
     return { ok: false, reason: "اسم المضيف يجب أن يكون نطاقًا مؤهلًا كاملاً (FQDN)." };
   }
 
@@ -311,7 +323,7 @@ export async function assertResolvablePublicHost(
     return { ok: false, reason: `لا يوجد عنوان لهذا المضيف.` };
   }
   for (const address of addresses) {
-    if (isPrivateOrSpecialIp(address)) {
+    if (!isIP(address) || isPrivateOrSpecialIp(address)) {
       return { ok: false, reason: "اسم المضيف يحلّ إلى عنوان داخلي/خاص — محجوب." };
     }
   }
