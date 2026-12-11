@@ -41,7 +41,7 @@ describe("ملف CSV", () => {
 });
 
 describe("spreadsheet formula boundary", () => {
-  it.each(["=1+1", "+1+2", "-1+2", "@SUM(1)", "  =1+1", "\ttext", "\rtext", "\ntext", "\u200b=1+1", "＝1+1", "＋1+1", "－1+1", "＠SUM(1)", "-42\n"])("literalizes unsafe text %j", (value) => {
+  it.each(["=1+1", "+1+2", "-1+2", "@SUM(1)", "  =1+1", "\ttext", "\rtext", "\ntext", "\u200b=1+1", "＝1+1", "＋1+1", "－1+1", "＠SUM(1)", "-42\n", "\u061c=1+1", "﹦1+1", " \ttext", "\ufeff@SUM(1)"])("literalizes unsafe text %j", (value) => {
     const literal = "'" + value;
     const escaped = /[",\n\r]/.test(literal) ? '"' + literal.replace(/"/g, '""') + '"' : literal;
     expect(csvCell(value)).toBe(escaped);
