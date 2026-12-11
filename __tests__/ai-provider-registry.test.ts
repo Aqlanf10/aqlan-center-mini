@@ -100,6 +100,19 @@ describe("AI Provider Adapters (هندسة المحولات)", () => {
       expect(JSON.parse(String(other.calls[0].init.body)).max_tokens).toBe(16);
     });
 
+    it("masks compatibility-form identity keys at the provider boundary", async () => {
+      const { impl, calls } = mockFetch({
+        model: config.model, choices: [{ finish_reason: "stop", message: { content: "Synthetic result" } }],
+      });
+      const content = JSON.stringify({ "ｐａｔｉｅｎｔＩｄ": 42, "ｐａｔｉｅｎｔＮａｍｅ": "Synthetic Alias", angle: 42 });
+      const res = await adapter.chat({ messages: [{ role: "user", content }], fetchImpl: impl }, config);
+      expect(res.ok).toBe(true);
+      const outbound = JSON.parse(JSON.parse(String(calls[0].init.body)).messages[0].content);
+      expect(outbound["ｐａｔｉｅｎｔＩｄ"]).toBe("[معرف مريض محمي]");
+      expect(outbound["ｐａｔｉｅｎｔＮａｍｅ"]).toBe("[اسم مريض محمي]");
+      expect(outbound.angle).toBe(42);
+    });
+
     it("requires READY and actual response model on the direct OpenAI connection probe", async () => {
       const good = mockFetch({ model: "gpt-4o-mini-synthetic-version", choices: [{ finish_reason: "stop", message: { content: "READY" } }] });
       const result = await adapter.testConnection(config, good.impl);
