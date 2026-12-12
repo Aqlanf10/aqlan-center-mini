@@ -6,7 +6,7 @@ import {
   validateOutboundUrl,
   BUILTIN_PROVIDER_HOSTS,
 } from "../lib/safe-outbound-url";
-import { OpenAiCompatibleAdapter } from "../lib/ai-providers/adapters";
+import { OpenAiCompatibleAdapter, getProviderAdapter } from "../lib/ai-providers/adapters";
 import type { AiProviderConfig } from "../lib/ai-providers/types";
 import { encryptSecret } from "../lib/secretbox";
 
@@ -302,6 +302,34 @@ describe("بوابة SSRF — على مستوى المحول (redirect: error)",
     updatedAt: new Date(),
     updatedBy: null,
     ...over,
+  });
+
+  it("rejects adapter-owned custom headers before any provider request", async () => {
+    const cases = [
+      { protocolType: "openai-compatible", baseUrl: "https://api.openai.com/v1", header: "oPeNaI-OrGaNiZaTiOn" },
+      { protocolType: "openai-responses", baseUrl: "https://api.openai.com/v1", header: "content-type" },
+      { protocolType: "anthropic-compatible", baseUrl: "https://api.anthropic.com", header: "X-Api-Key" },
+      { protocolType: "anthropic-compatible", baseUrl: "https://api.anthropic.com", header: "Anthropic-Version" },
+      { protocolType: "google-gemini", baseUrl: "https://generativelanguage.googleapis.com", header: "x-goog-api-key" },
+    ] as const;
+    for (const item of cases) {
+      let calls = 0;
+      const result = await getProviderAdapter(item.protocolType).chat({
+        messages: [{ role: "user", content: "synthetic check" }],
+        fetchImpl: (async () => {
+          calls++;
+          return new Response("{}");
+        }) as typeof fetch,
+      }, config({
+        protocolType: item.protocolType,
+        baseUrl: item.baseUrl,
+        organizationId: "synthetic-organization",
+        customHeaders: { [item.header]: "synthetic-override" },
+      }));
+      expect(result.ok).toBe(false);
+      expect(result.error).toContain("تتعارض");
+      expect(calls).toBe(0);
+    }
   });
 
   it("localhost في baseUrl يُرفض حتى مع fetchImpl محقون — والنداء لا يصدر", async () => {
