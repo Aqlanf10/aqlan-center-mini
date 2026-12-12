@@ -14,8 +14,8 @@ const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
  * جداول التصدير.
  *
  * الاستعلامات مكتوبة هنا بأسماء أعمدة عربية لا مشتقّة من الجداول آليًا: ملفٌ برؤوس
- * `base_amount_minor` لا يقرأه صاحب العيادة ولا محاسبه. والمبالغ تُقسم على وحدتها
- * الصغرى في الاستعلام نفسه فتظهر أرقامًا كما تُكتب.
+ * `base_amount_minor` لا يقرأه صاحب العيادة ولا محاسبه. والمبالغ بوحداتها
+ * الصغرى لا تُحوّل: التصدير يحفظ القيمة المسجلة ويصرّح بالعملة والوحدة في العناوين.
  */
 const TABLES: Record<string, {
   label: string;
@@ -66,10 +66,10 @@ const TABLES: Record<string, {
   },
   invoices: {
     label: "الفواتير",
-    headers: ["رقم الفاتورة", "المريض", "التاريخ", "الإجمالي", "الخصم", "الصافي", "الحالة", "أنشأها"],
+    headers: ["رقم الفاتورة", "المريض", "التاريخ", "الإجمالي (وحدات صغرى)", "الخصم (وحدات صغرى)", "الصافي (وحدات صغرى)", "الحالة", "أنشأها", "العملة"],
     sql: `SELECT i.invoice_number, p.full_name, (i.created_at AT TIME ZONE $1)::date,
                  i.total_minor, i.discount_minor,
-                 GREATEST(0, i.total_minor - i.discount_minor), i.status, i.created_by
+                 GREATEST(0, i.total_minor - i.discount_minor), i.status, i.created_by, i.base_currency
             FROM invoices i JOIN patients p ON p.id = i.patient_id
            WHERE (i.created_at AT TIME ZONE $1)::date BETWEEN $2::date AND $3::date
            ORDER BY i.id`,
@@ -78,9 +78,9 @@ const TABLES: Record<string, {
   },
   invoice_items: {
     label: "بنود الفواتير",
-    headers: ["رقم الفاتورة", "المريض", "التاريخ", "البند", "الكمية", "سعر الوحدة", "الإجمالي", "الطبيب"],
+    headers: ["رقم الفاتورة", "المريض", "التاريخ", "البند", "الكمية", "سعر الوحدة (وحدات صغرى)", "الإجمالي (وحدات صغرى)", "الطبيب", "العملة"],
     sql: `SELECT i.invoice_number, p.full_name, (i.created_at AT TIME ZONE $1)::date,
-                 it.description, it.quantity, it.unit_price_minor, it.total_minor, d.name
+                 it.description, it.quantity, it.unit_price_minor, it.total_minor, d.name, i.base_currency
             FROM invoice_items it
             JOIN invoices i ON i.id = it.invoice_id
             JOIN patients p ON p.id = i.patient_id
@@ -92,7 +92,7 @@ const TABLES: Record<string, {
   },
   payments: {
     label: "سندات القبض",
-    headers: ["رقم السند", "النوع", "المريض", "التاريخ", "المبلغ", "العملة", "سعر الصرف", "المكافئ", "الطريقة", "المستلم", "ملاحظة"],
+    headers: ["رقم السند", "النوع", "المريض", "التاريخ", "المبلغ (وحدات صغرى)", "العملة", "سعر الصرف", "المكافئ (YER، وحدات صغرى)", "الطريقة", "المستلم", "ملاحظة"],
     sql: `SELECT y.receipt_number, y.kind, p.full_name, (y.created_at AT TIME ZONE $1)::date,
                  y.amount_minor, y.currency, y.exchange_rate, y.base_amount_minor,
                  y.method, y.created_by, y.note
@@ -104,7 +104,7 @@ const TABLES: Record<string, {
   },
   expenses: {
     label: "سندات الصرف",
-    headers: ["رقم السند", "البند", "الجهة", "التاريخ", "المبلغ", "العملة", "سعر الصرف", "المكافئ", "الصارف", "بيان"],
+    headers: ["رقم السند", "البند", "الجهة", "التاريخ", "المبلغ (وحدات صغرى)", "العملة", "سعر الصرف", "المكافئ (YER، وحدات صغرى)", "الصارف", "بيان"],
     sql: `SELECT e.voucher_number, e.category, COALESCE(t.name, e.payee_text),
                  (e.created_at AT TIME ZONE $1)::date, e.amount_minor, e.currency,
                  e.exchange_rate, e.base_amount_minor, e.created_by, e.note
@@ -116,7 +116,7 @@ const TABLES: Record<string, {
   },
   payables: {
     label: "الالتزامات",
-    headers: ["الجهة", "البند", "البيان", "التاريخ", "المبلغ", "العملة", "المكافئ", "تاريخ الاستحقاق"],
+    headers: ["الجهة", "البند", "البيان", "التاريخ", "المبلغ (وحدات صغرى)", "العملة", "المكافئ (YER، وحدات صغرى)", "تاريخ الاستحقاق"],
     sql: `SELECT t.name, b.category, b.description, (b.created_at AT TIME ZONE $1)::date,
                  b.amount_minor, b.currency, b.base_amount_minor, b.due_date
             FROM payables b JOIN parties t ON t.id = b.party_id
@@ -127,7 +127,7 @@ const TABLES: Record<string, {
   },
   opening_balances: {
     label: "الأرصدة الافتتاحية",
-    headers: ["رقم الملف", "المريض", "الجوال", "المبلغ", "العملة", "تاريخ الرصيد", "ملاحظة", "أدخله"],
+    headers: ["رقم الملف", "المريض", "الجوال", "المبلغ (وحدات صغرى)", "العملة", "تاريخ الرصيد", "ملاحظة", "أدخله"],
     sql: `SELECT p.patient_number, p.full_name, p.phone, o.amount_minor, o.currency,
                  o.as_of_date, o.note, o.created_by
             FROM patient_opening_balances o JOIN patients p ON p.id = o.patient_id
@@ -138,7 +138,7 @@ const TABLES: Record<string, {
   },
   lab_orders: {
     label: "أعمال المختبر",
-    headers: ["المريض", "المختبر", "نوع العمل", "التفاصيل", "أُرسل", "الاستحقاق", "الحالة", "التكلفة", "العملة"],
+    headers: ["المريض", "المختبر", "نوع العمل", "التفاصيل", "أُرسل", "الاستحقاق", "الحالة", "التكلفة (وحدات صغرى)", "العملة"],
     sql: `SELECT p.full_name, l.lab_name, l.work_type, l.details, l.sent_date, l.due_date,
                  l.status, l.cost_minor, l.cost_currency
             FROM lab_orders l JOIN patients p ON p.id = l.patient_id
