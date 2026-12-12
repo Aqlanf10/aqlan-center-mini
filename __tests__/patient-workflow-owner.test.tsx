@@ -331,7 +331,11 @@ describe("real patient page workflow owner", () => {
     expect(words(tree)).not.toContain("فتح كابينة التقويم والسيفالو");
   });
 
-  it("preserves explicit existing orthodontics and cephalometry links", async () => {
+  it("keeps tightening first and sends explicit cephalometry links to unified analysis", async () => {
+    seedFetch();
+    const primary = mountPage(7, "?tab=ortho");
+    await flush();
+    expect(child(primary.render(), "mock-ortho").props.initialTab).toBe("sessions");
     seedFetch();
     const overview = mountPage(7, "?tab=ortho&orthoTab=overview");
     await flush();
@@ -340,7 +344,7 @@ describe("real patient page workflow owner", () => {
     const ceph = mountPage(7, "?tab=treatment&sub=ceph&orthoTab=overview");
     await flush();
     expect(child(ceph.render(), "mock-ortho").props).toMatchObject({
-      initialTab: "sessions", context: { patientId: 7, pillar: "diagnostics" },
+      initialTab: "analysis", context: { patientId: 7, pillar: "diagnostics" },
     });
   });
 
