@@ -151,6 +151,18 @@ describe("(review) administrative dispatch is explicit, clinical-safe and name-f
       .toBe("[اسم] [اسم]");
   });
 
+  it("masks registered names joined by formatting controls without regressing embedded controls", () => {
+    const tokens = new Set([...nameTokens("أحمد علي"), ...nameTokens("عبد الله"), ...nameTokens("Alice Bob")]);
+    for (const name of ["أحمد\u2062علي", "أحمد\u200Dعلي", "ولأحمد\u2060وعلي",
+      "أح\u2062مد\u2062علي", "عبد\u2062الله", "أح\u2062مد", "Alice\u2062Bob",
+      "أحمد\u2062مجهول", "مجهول\u2062علي"]) {
+      expect(redactPersonNames("إعلان إلى " + name + " غدًا", tokens), name)
+        .toBe("إعلان إلى [اسم] غدًا");
+    }
+    expect(redactPersonNames("إعلان عام غدًا", tokens)).toBe("إعلان عام غدًا");
+    expect(redactPersonNames("إعلان إلى أحمد علي غدًا", tokens)).toBe("إعلان إلى [اسم] [اسم] غدًا");
+  });
+
   it("names of people registered in the clinic are masked before anything leaves", () => {
     const tokens = new Set(["احمد", "علي", "سعيد"]);
     const out = redactPersonNames("اكتب رسالة إلى أحمد علي ولسعيد أن المركز مغلق غدًا", tokens);
