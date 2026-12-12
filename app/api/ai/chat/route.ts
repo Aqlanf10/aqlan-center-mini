@@ -4,7 +4,7 @@ import { findUserByUsername, getSettingsSafe, personNameTokens, recordAudit } fr
 import { type Role, canUseAiChat } from "@/lib/roles";
 import { clinicalCapabilityOf } from "@/lib/clinical-identity";
 import { aiChat, getAiSettings, type AiChatMessage } from "@/lib/ai";
-import { deIdentifyClinicalContext } from "@/lib/ai-tools/privacy";
+import { deIdentifyClinicalContext, stripPrivacyFormattingControls } from "@/lib/ai-tools/privacy";
 import { ADMIN_ASSISTANT_SYSTEM_PROMPT, CLINICAL_SCOPE_NOTICE, externalConsultPlan, redactPersonNames } from "@/lib/ai-scope";
 import type { AiToolContext, StructuredAiResponse } from "@/lib/ai-tools/types";
 import { canAccessPatient } from "@/lib/patient-access";
@@ -129,24 +129,47 @@ export async function POST(request: Request) {
 
   if (Array.isArray(source.messages) && source.messages.length > 0) {
     for (const m of source.messages) {
-      if (m && typeof m === "object") {
-        const item = m as Record<string, unknown>;
-        if (item.role === "system") continue; // برومبت نظام من العميل: مهمل
-        const role = item.role === "assistant" ? "assistant" : "user";
-        const content = typeof item.content === "string" ? item.content.trim() : "";
-        if (content) {
-          incomingMessages.push({ role, content: content.slice(0, 4000) });
-        }
+      if (!m || typeof m !== "object" || Array.isArray(m)) {
+        return privateChatJson({ message: "طلب غير صالح." }, { status: 400 });
       }
+      const item = m as Record<string, unknown>;
+      if (item.role === "system") {
+        // Ignore client system context, but never let a trailing system turn
+        // replay an earlier user request as though it were the current turn.
+        if (m === source.messages[source.messages.length - 1]) {
+          return privateChatJson({ message: "طلب غير صالح." }, { status: 400 });
+        }
+        continue;
+      }
+      // Only supported client roles may become conversation turns. In particular,
+      // tool/developer/unknown roles must never be promoted into a user request.
+      if (item.role !== "user" && item.role !== "assistant") {
+        return privateChatJson({ message: "طلب غير صالح." }, { status: 400 });
+      }
+      const role = item.role;
+      const content = typeof item.content === "string" ? item.content.trim() : "";
+      // Dropping malformed or empty turns could replay a previous user request.
+      if (!content) {
+        return privateChatJson({ message: "طلب غير صالح." }, { status: 400 });
+      }
+      // Never classify or execute a silently shortened user request. A clinical
+      // qualifier or negation beyond the limit can change the intent of its prefix.
+      if (role === "user" && content.length > 4000) {
+        return privateChatJson({ message: "الرسالة طويلة جدًا. اختصرها إلى 4000 حرف." }, { status: 400 });
+      }
+      incomingMessages.push({ role, content: content.slice(0, 4000) });
     }
   } else if (typeof source.message === "string" && source.message.trim()) {
-    incomingMessages.push({
-      role: "user",
-      content: source.message.trim().slice(0, 4000),
-    });
+    const content = source.message.trim();
+    if (content.length > 4000) {
+      return privateChatJson({ message: "الرسالة طويلة جدًا. اختصرها إلى 4000 حرف." }, { status: 400 });
+    }
+    incomingMessages.push({ role: "user", content });
   }
 
-  if (incomingMessages.length === 0) {
+  // History is client-controlled context, not a new user request. Never route a
+  // trailing assistant message through local intent detection or external consultation.
+  if (incomingMessages.length === 0 || incomingMessages[incomingMessages.length - 1].role !== "user") {
     return privateChatJson({ message: "اكتب رسالتك أو استفسارك أولاً." }, { status: 400 });
   }
 
@@ -185,15 +208,19 @@ export async function POST(request: Request) {
   // سياق المريض الجلسي إن أُرسل من العميل: لا يُصدَّق قبل فحص ملكيته (P0.5) —
   // conversationPatientId مُسَمّم لا يفتح ملف مريض زميل.
   let conversationPatientId: number | null = null;
-  let droppedPatientContext = false;
-  if (typeof source.conversationPatientId === "number" && source.conversationPatientId > 0) {
+  if (source.conversationPatientId !== undefined && source.conversationPatientId !== null) {
+    const patientId = source.conversationPatientId;
+    if (typeof patientId !== "number" || !Number.isSafeInteger(patientId) || patientId <= 0) {
+      return privateChatJson({ message: "سياق المريض غير صالح." }, { status: 400 });
+    }
+    // A supplied patient context always requires a verified scope, even offline.
     const allowed = isDbConnected
-      ? await canAccessPatient(session, source.conversationPatientId).catch(() => false)
-      : true; /* بلا قاعدة بيانات لا ملفات تُفتح أصلًا */
+      && await canAccessPatient(session, patientId).catch(() => false);
     if (allowed) {
-      conversationPatientId = source.conversationPatientId;
+      conversationPatientId = patientId;
     } else {
-      droppedPatientContext = true;
+      // Do not process history or consult a provider after an explicit scope denial.
+      return privateChatJson({ message: "سياق المريض غير مصرح به. افتح محادثة جديدة دون هذا السياق." }, { status: 403 });
     }
   }
 
@@ -220,17 +247,6 @@ export async function POST(request: Request) {
     assistantContext,
     incomingMessages,
   );
-
-  /* سياق مريضٍ مسموم أُسقط: يُعلَن للمستخدم لا يُمرَّر بصمت (P0.5). */
-  if (droppedPatientContext) {
-    response = {
-      ...response,
-      warnings: [
-        ...(response.warnings || []),
-        "أُسقط سياق مريضٍ مرسل من العميل لست مصرّحًا لك بالوصول إليه (P0.5)",
-      ],
-    };
-  }
 
   // Only a successful external response may attest to the actual serving provider.
   let externalProviderId: string | undefined;
@@ -280,7 +296,7 @@ export async function POST(request: Request) {
       // Invisible formatting controls can split an identifier into apparently safe tokens.
       // Strip them before both name matching and structured-identifier redaction.
       const sanitize = (content: string) => deIdentifyClinicalContext(
-        redactPersonNames(content.replace(/[\u00AD\u061C\u200B-\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]/g, ""), names),
+        redactPersonNames(stripPrivacyFormattingControls(content), names),
       );
       const outboundMessages: AiChatMessage[] = plan.kind === "clinical"
         ? [

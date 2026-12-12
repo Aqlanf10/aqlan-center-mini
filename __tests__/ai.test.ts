@@ -159,6 +159,50 @@ describe("الاستدعاء — يقترح ولا يعتمد", () => {
     expect(body.stream).toBe(false);
   });
 
+  it("uses the audited direct OpenAI contract even for legacy explicit settings", async () => {
+    const { impl, calls } = mockFetch({
+      model: "gpt-5-synthetic-response",
+      choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: "Synthetic advice" } }],
+    });
+    const result = await aiChat(
+      { messages: [{ role: "user", content: "FDI 42" }], maxTokens: 512, temperature: 0.3, fetchImpl: impl },
+      config({ baseUrl: "https://api.openai.com/v1", model: "gpt-5" }),
+    );
+    expect(result).toMatchObject({ ok: true, model: "gpt-5-synthetic-response", content: "Synthetic advice" });
+    expect(calls).toHaveLength(1);
+    expect(calls[0].url).toBe("https://api.openai.com/v1/chat/completions");
+    const body = JSON.parse(String(calls[0].init.body));
+    expect(body).toMatchObject({ max_completion_tokens: 512, store: false, stream: false });
+    expect(body).not.toHaveProperty("max_tokens");
+    expect(body).not.toHaveProperty("temperature");
+  });
+
+  it("rejects incomplete legacy official OpenAI responses instead of returning partial advice", async () => {
+    const { impl, calls } = mockFetch({
+      model: "gpt-5",
+      choices: [{ index: 0, finish_reason: "length", message: { role: "assistant", content: "Incomplete synthetic advice" } }],
+    });
+    const result = await aiChat(
+      { messages: [{ role: "user", content: "FDI 42" }], fetchImpl: impl },
+      config({ baseUrl: "https://api.openai.com/v1", model: "gpt-5" }),
+    );
+    expect(calls).toHaveLength(1);
+    expect(result).toMatchObject({ ok: false, content: "" });
+  });
+
+  it.each(["https://api.openai.com./v1", "https://api.openai.com/v2"])(
+    "rejects noncanonical legacy official OpenAI addresses without sending a request (%s)",
+    async (baseUrl) => {
+      const { impl, calls } = mockFetch({});
+      const result = await aiChat(
+        { messages: [{ role: "user", content: "FDI 42" }], fetchImpl: impl },
+        config({ baseUrl, model: "gpt-5" }),
+      );
+      expect(result.ok).toBe(false);
+      expect(calls).toHaveLength(0);
+    },
+  );
+
   it("لا تخرج هوية صريحة في جسم الطلب حتى دخلت في النص المُرسل", async () => {
     const { impl, calls } = mockFetch({ choices: [{ message: { content: "تم" } }] });
     await aiChat(
@@ -224,6 +268,12 @@ describe("Provider-boundary invisible identity separators (synthetic fixtures on
   it.each([
     ["FDI 42; archive 1234\u200B5678", "FDI 42; archive •••"],
     ["FDI 14; email synthetic\u200F@example.invalid", "FDI 14; email •••"],
+    ["FDI 42; archive ۰７0٠0","FDI 42; archive •••"],
+    ["FDI 14; email synthetic12345@example.invalid","FDI 14; email •••"],
+    ["ANB 5.2; email مثال@مثال.invalid","ANB 5.2; email •••"],
+    ["ANB 5.2; email synthetic＠example．invalid", "ANB 5.2; email •••"],
+    ["FDI 14; email ｓｙｎｔｈｅｔｉｃ＠ｅｘａｍｐｌｅ。invalid", "FDI 14; email •••"],
+    ["FDI 42; email synthetic＿alias@example｡invalid", "FDI 42; email •••"],
     ["Wire 0.016 × 0.022; dose 25 mg", "Wire 0.016 × 0.022; dose 25 mg"],
   ])("normalizes formatting controls before legacy redaction (%j)", (input, expected) => {
     expect(sanitizeForPrivacy(input)).toBe(expected);
@@ -242,6 +292,25 @@ describe("Provider-boundary invisible identity separators (synthetic fixtures on
     expect(JSON.parse(sanitizeForPrivacy(input))).toEqual({
       "patient\u200BName": "[اسم مريض محمي]",
       fdi: 42,
+    });
+  });
+});
+
+describe("Structured identity keys with formatting and diacritics (synthetic)", () => {
+  it("masks decorated Arabic identity labels and Unicode whitespace at the outbound boundary", () => {
+    const input = JSON.stringify({
+      "اِسْمُ المَرِيض": "Synthetic Alias",
+      "رقـم الملف": "SYN-B7",
+      "patient\u00a0name": "Synthetic Second Alias",
+      "phone\u202fnumber": "1234",
+      clinical: { fdi: 42, anb: 5.2, note: "قياس سريري" },
+    });
+    expect(JSON.parse(sanitizeForPrivacy(input))).toEqual({
+      "اِسْمُ المَرِيض": "[اسم مريض محمي]",
+      "رقـم الملف": "[معرف مريض محمي]",
+      "patient\u00a0name": "[اسم مريض محمي]",
+      "phone\u202fnumber": "[بيانات اتصال محمية]",
+      clinical: { fdi: 42, anb: 5.2, note: "قياس سريري" },
     });
   });
 });

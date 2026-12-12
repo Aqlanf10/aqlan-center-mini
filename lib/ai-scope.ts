@@ -50,9 +50,22 @@ const CLINICAL_SIGNALS = [
   "amoxicillin", "ibuprofen", "paracetamol", "antibiotic", "dose", "infection",
 ];
 
+// Normalize before classifying so compatibility forms, invisible formatting,
+// Arabic vowel marks and elongation cannot hide a clinical term from the gate.
+function normalizeClinicalSignalText(text: string): string {
+  return text.replace(/\p{Cf}/gu, "")
+    .replace(/\u0640/g, "")
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/\p{M}/gu, "")
+    .replace(/\s+/g, " ");
+}
+
+const NORMALIZED_CLINICAL_SIGNALS = CLINICAL_SIGNALS.map(normalizeClinicalSignalText);
+
 export function hasClinicalSignal(text: string): boolean {
-  const normalized = ` ${text.toLowerCase().replace(/\s+/g, " ")} `;
-  return CLINICAL_SIGNALS.some((signal) => normalized.includes(signal.toLowerCase()));
+  const normalized = ` ${normalizeClinicalSignalText(text)} `;
+  return NORMALIZED_CLINICAL_SIGNALS.some((signal) => normalized.includes(signal));
 }
 
 /**
@@ -82,8 +95,10 @@ export function isAdministrativeRequest(text: string): boolean {
  */
 export function redactPersonNames(text: string, nameTokens: ReadonlySet<string>): string {
   if (nameTokens.size === 0) return text;
-  return text.replace(/[\p{L}\p{M}]+/gu, (word) => {
-    const normalized = normalizeName(word);
+  // Treat formatting controls as part of the token, not as word boundaries.
+  // Normalize compatibility forms for matching without altering unmatched text.
+  return text.replace(/[\p{L}\p{M}\p{Cf}]+/gu, (word) => {
+    const normalized = normalizeName(word.replace(/\p{Cf}/gu, "").normalize("NFKC")).replace(/\p{M}/gu, "");
     if (normalized.length > 1 && nameTokens.has(normalized)) return "[اسم]";
     // سوابق ملتصقة قد تتراكب: «ولسعيد»، «فبأحمد»، «وللطبيب».
     const stripped = normalized.replace(/^(?:و|ف)?(?:ل|ب|ك)?(?:ال)?/, "");

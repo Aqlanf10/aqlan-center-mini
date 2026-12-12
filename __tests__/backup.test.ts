@@ -13,7 +13,7 @@ describe("النسخة الاحتياطية", () => {
       { column_name: "day", data_type: "date" },
     ])).toBe('(pg_catalog.to_json("recorded_at") #>> \'{}\') AS "recorded_at", '
       + '(pg_catalog.to_json("local""time") #>> \'{}\') AS "local""time", '
-      + '"id", "depth", "details", "tags", '
+      + '"id", "depth", "details"::text AS "details", "tags"::text AS "tags", '
       + '(pg_catalog.to_json("day") #>> \'{}\') AS "day"');
   });
 
@@ -38,12 +38,26 @@ describe("النسخة الاحتياطية", () => {
     expect(sqlValueForColumn("infinity", "timestamp without time zone")).toBe("'infinity'");
   });
 
-  it("leaves the existing selection unchanged for tables without scalar dates or timestamps", () => {
+  it("projects JSON and JSONB even without date columns and preserves quoted identifiers", () => {
     expect(backupSelectColumns([
       { column_name: "id", data_type: "integer" },
-      { column_name: "details", data_type: "jsonb" },
+      { column_name: 'detail"s', data_type: "jsonb" },
+      { column_name: "original", data_type: "json" },
       { column_name: "tags", data_type: "ARRAY" },
-    ])).toBe("*");
+    ])).toBe('"id", "detail""s"::text AS "detail""s", "original"::text AS "original", "tags"::text AS "tags"');
+    expect(backupSelectColumns([
+      { column_name: "id", data_type: "integer" },
+      { column_name: "tags", data_type: "ARRAY" },
+    ])).toBe('"id", "tags"::text AS "tags"');
+  });
+
+  it("preserves database JSON text, scalar strings, large numbers and JSON null versus SQL NULL", () => {
+    for (const type of ["json", "jsonb"]) {
+      expect(sqlValueForColumn('"O\'Brien"', type)).toBe(`'"O''Brien"'`);
+      expect(sqlValueForColumn("9007199254740993", type)).toBe("'9007199254740993'");
+      expect(sqlValueForColumn("null", type)).toBe("'null'");
+      expect(sqlValueForColumn(null, type)).toBe("NULL");
+    }
   });
 
   it("يرتّب الجداول: المرجوع إليه قبل من يشير إليه", () => {
@@ -98,6 +112,33 @@ describe("النسخة الاحتياطية", () => {
   it("يبني جملة إدراج بأعمدة مقتبسة", () => {
     expect(insertStatement("patients", ["id", "full_name"], { id: 3, full_name: "سعيد" }))
       .toBe(`INSERT INTO patients ("id", "full_name") VALUES (3, 'سعيد');`);
+  });
+
+  it("rejects missing, undefined and inherited archive values instead of silently restoring NULL", () => {
+    for (const row of [{ id: 1 }, { id: 1, note: undefined }, Object.assign(Object.create({ note: "inherited" }), { id: 1 })]) {
+      expect(() => insertStatement("synthetic_archive", ["id", "note"], row))
+        .toThrow("Backup row is missing a selected column");
+    }
+  });
+
+  it("preserves explicit NULL and escapes quoted projected column names", () => {
+    expect(insertStatement("synthetic_archive", ["id", 'local"time'], { id: 1, 'local"time': null, omitted: "not exported" }))
+      .toBe('INSERT INTO synthetic_archive ("id", "local""time") VALUES (1, NULL);');
+  });
+
+  it("escapes apostrophes in PostgreSQL array elements at the SQL literal layer", () => {
+    expect(sqlValueForColumn(["O'Brien", "a,b", null, "NULL"], "ARRAY"))
+      .toBe(`'{"O''Brien","a,b",NULL,"NULL"}'`);
+    expect(insertStatement("synthetic_archive", ["tags"], { tags: ["O'Brien"] }, new Map([["tags", "ARRAY"]])))
+      .toBe(`INSERT INTO synthetic_archive ("tags") VALUES ('{"O''Brien"}');`);
+  });
+
+  it("preserves native PostgreSQL array bounds and multidimensional text", () => {
+    expect(sqlValueForColumn("[0:1]={a,b}", "ARRAY")).toBe("'[0:1]={a,b}'");
+    expect(sqlValueForColumn("{{a,b},{c,NULL}}", "ARRAY")).toBe("'{{a,b},{c,NULL}}'");
+    expect(sqlValueForColumn("{O'Brien}", "ARRAY")).toBe("'{O''Brien}'");
+    expect(sqlValueForColumn(null, "ARRAY")).toBe("NULL");
+    expect(() => sqlValueForColumn(42, "ARRAY")).toThrow("Invalid backup array value");
   });
 
   it("يعيد ضبط العدّادات — وإلا اصطدمت أول فاتورة جديدة برقم موجود", () => {

@@ -126,7 +126,11 @@ export function sqlValueForColumn(value: unknown, dataType: string | undefined):
     return `'${text.replace(/'/g, "''")}'`;
   }
   if (dataType === "ARRAY" || (Array.isArray(value) && dataType === undefined)) {
-    return arrayLiteral(value as unknown[]);
+    // Backup SELECTs return PostgreSQL array text, including dimensions and
+    // lower bounds. Keep the legacy decoded-array path for existing callers.
+    if (typeof value === "string") return sqlValue(value);
+    if (!Array.isArray(value)) throw new Error("Invalid backup array value");
+    return arrayLiteral(value);
   }
   return sqlValue(value);
 }
@@ -139,13 +143,20 @@ export function sqlValueForColumn(value: unknown, dataType: string | undefined):
  * retaining microseconds, timezone offsets and infinity. Extracting its scalar
  * text also preserves SQL NULL. Only backup SELECTs use this projection; normal
  * application reads keep their existing Date/number/JSON/array decoders.
+ * JSON/JSONB are likewise selected as their original database text: never
+ * round-trip a JSON scalar or arbitrary-precision number through JS decoding.
  */
 export function backupSelectColumns(columns: readonly { column_name: string; data_type: string }[]): string {
   const needsIsoText = (dataType: string) => dataType === "date"
     || dataType === "timestamp with time zone" || dataType === "timestamp without time zone";
-  if (!columns.some(({ data_type }) => needsIsoText(data_type))) return "*";
+  const needsNativeText = (dataType: string) => dataType === "json" || dataType === "jsonb" || dataType === "ARRAY";
+  if (!columns.some(({ data_type }) => needsIsoText(data_type) || needsNativeText(data_type))) return "*";
   return columns.map(({ column_name, data_type }) => {
     const identifier = `"${column_name.replace(/"/g, '""')}"`;
+    // Driver JSON.parse loses large integers, confuses JSON null with SQL NULL,
+    // and unquotes JSON strings. Preserve the database representation instead.
+    // Native array output also preserves non-default bounds, dimensions and NULLs.
+    if (needsNativeText(data_type)) return `${identifier}::text AS ${identifier}`;
     return needsIsoText(data_type)
       ? `(pg_catalog.to_json(${identifier}) #>> '{}') AS ${identifier}`
       : identifier;
@@ -161,7 +172,8 @@ function arrayLiteral(value: unknown[]): string {
       ? JSON.stringify(element) : String(element);
     return `"${text.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
   });
-  return `'{${elements.join(",")}}'`;
+  // Array-element quoting is separate from SQL string quoting. Preserve both.
+  return sqlValue(`{${elements.join(",")}}`);
 }
 
 export function insertStatement(
@@ -171,10 +183,15 @@ export function insertStatement(
   columnTypes?: Map<string, string>,
   identityInsert = false,
 ): string {
-  const values = columns.map((column) =>
-    sqlValueForColumn(row[column], columnTypes?.get(column)),
-  ).join(", ");
-  return `INSERT INTO ${table} (${columns.map((c) => `"${c}"`).join(", ")}) ${identityInsert ? "OVERRIDING SYSTEM VALUE " : ""}VALUES (${values});`;
+  const values = columns.map((column) => {
+    // SQL NULL is explicit. A missing/undefined projected value indicates an
+    // incomplete archive row and must not be silently restored as NULL.
+    if (!Object.hasOwn(row, column) || row[column] === undefined) {
+      throw new Error("Backup row is missing a selected column");
+    }
+    return sqlValueForColumn(row[column], columnTypes?.get(column));
+  }).join(", ");
+  return `INSERT INTO ${table} (${columns.map((c) => `"${c.replace(/"/g, '""')}"`).join(", ")}) ${identityInsert ? "OVERRIDING SYSTEM VALUE " : ""}VALUES (${values});`;
 }
 
 /**

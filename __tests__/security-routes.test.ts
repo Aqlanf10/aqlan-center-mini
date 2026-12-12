@@ -45,8 +45,22 @@ describe("حدود بيانات المرضى", () => {
     }
   });
   it("يسمح بقراءة الزيارة للطبيب المصرح له بجميع المرضى", async () => {
-    mocks.user.mockResolvedValue({ id: 7, isActive: true, permissions: { canViewAllPatients: true } });
+    mocks.user.mockResolvedValue({ id: 7, isActive: true, partyId: 7, permissions: { canViewAllPatients: true } });
     expect((await clinicalGet(new Request('http://localhost/api/visits/1/clinical'), {params:Promise.resolve({id:'1'})})).status).toBe(200);
+  });
+  it.each([null, undefined, 0])("denies unlinked all-patient doctor (%s) even with a stale session party", async partyId => {
+    const session = await mocks.staff();
+    mocks.user.mockResolvedValue({ id: 7, isActive: true, partyId, permissions: { canViewAllPatients: true, canViewXrays: true } });
+    expect(await canAccessPatient(session, 42)).toBe(false);
+    expect(await canAccessPatient(session, 42, "canViewXrays")).toBe(false);
+    expect((await clinicalGet(new Request('http://localhost/api/visits/1/clinical'), {params:Promise.resolve({id:'1'})})).status).toBe(403);
+    expect(mocks.owns).not.toHaveBeenCalled();
+  });
+  it("retains the explicit all-patient grant for a current linked clinician", async () => {
+    mocks.user.mockResolvedValue({ id: 7, isActive: true, partyId: 7, permissions: { canViewAllPatients: true, canViewXrays: true } });
+    const session = await mocks.staff();
+    expect(await canAccessPatient(session, 42, "canViewXrays")).toBe(true);
+    expect(mocks.owns).not.toHaveBeenCalled();
   });
   it("يرفض البحث العام بالهاتف ومتابعة التذكرة دون جلسة قبل قراءة البيانات", async () => {
     for (const query of ["phone=770000000", "visitId=42"]) {

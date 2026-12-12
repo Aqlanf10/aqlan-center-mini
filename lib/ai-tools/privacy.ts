@@ -8,7 +8,7 @@
 
 // Match the chat route's normalization at the common outbound boundary.
 export function stripPrivacyFormattingControls(text: string): string {
-  return text.replace(/[\u00AD\u061C\u200B-\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]/g, "");
+  return text.replace(/\p{Cf}/gu, "");
 }
 
 // Redact scalar and compound identity values in complete JSON documents without reserializing
@@ -19,7 +19,7 @@ export function maskStructuredIdentityValues(text: string): string {
   try { JSON.parse(text); } catch { return text; }
 
   const markerForKey = (key: string): string | undefined => {
-    const normalized = stripPrivacyFormattingControls(key).replace(/[ \t_-]+/g, "").toLowerCase();
+    const normalized = stripPrivacyFormattingControls(key).normalize("NFKC").replace(/[\s_\-\u0640\p{M}]+/gu, "").toLowerCase();
     if (/^(?:patient(?:id|number|fileid|filenumber)|medicalrecord(?:id|number)|(?:file|record)(?:id|number)|mrn|رقمالملف(?:الطبي)?|معر[ّ]?فالمريض(?:ة)?|رقمالمريض(?:ة)?)$/u.test(normalized)) return "[معرف مريض محمي]";
     if (/^(?:national(?:id|identity)(?:number)?|passport(?:id|number)?|رقم(?:الهوية(?:الوطنية)?|البطاقة(?:الشخصية)?|جوازالسفر))$/u.test(normalized)) return "[وثيقة هوية محمية]";
     if (/^(?:dateofbirth|birthdate|dob|تاريخ(?:الميلاد|الولادة))$/u.test(normalized)) return "[تاريخ ميلاد محمي]";
@@ -116,7 +116,7 @@ export function deIdentifyClinicalContext(
 
   // 1. تقنيع البريد الإلكتروني
   // Mask Unicode local parts and domains as a whole, including mixed-script addresses.
-  cleaned = cleaned.replace(/[\p{L}\p{M}\p{N}._%+-]+@[\p{L}\p{M}\p{N}-]+(?:\.[\p{L}\p{M}\p{N}-]+)+/gu, "[بريد محمي]");
+  cleaned = cleaned.replace(/[\p{L}\p{M}\p{N}._%+\uFF0E\uFF3F\uFF05\uFF0B\uFF0D-]+[@\uFF20][\p{L}\p{M}\p{N}\uFF0D-]+(?:[.\uFF0E\u3002\uFF61][\p{L}\p{M}\p{N}\uFF0D-]+)+/gu, "[بريد محمي]");
 
   // Canonical UUIDs can identify patient records even without a label.
   // Mask the complete identifier before any numeric-fragment redaction.
@@ -139,8 +139,8 @@ export function deIdentifyClinicalContext(
   cleaned = cleaned.replace(/(?<![0-9\u0660-\u0669\u06F0-\u06F9])[0-9\u0660-\u0669\u06F0-\u06F9]{7,}(?![0-9\u0660-\u0669\u06F0-\u06F9])/gu, "[رقم محمي] •••");
 
   // 3. تقنيع أرقام الملفات السكنية بنمط P-001 أو P-123 أو م-123
-  // Patient numbers may be pasted using ASCII, Arabic-Indic or Eastern Arabic-Indic digits.
-  cleaned = cleaned.replace(/(?<![A-Za-z0-9_])(?:[Pp]\s*[-\u2010-\u2015]?\s*|م\s*[-\u2010-\u2015]\s*)[0-9\u0660-\u0669\u06F0-\u06F9]+(?![0-9\u0660-\u0669\u06F0-\u06F9])/gu, "[ملف محمي]");
+  // Patient numbers may use ASCII, Arabic-Indic, Eastern Arabic-Indic or fullwidth forms.
+  cleaned = cleaned.replace(/(?<![A-Za-z0-9_\uFF10-\uFF19\uFF21-\uFF3A\uFF41-\uFF5A])(?:[Pp\uFF30\uFF50]\s*[-\u2010-\u2015\uFF0D]?\s*|م\s*[-\u2010-\u2015\uFF0D]\s*)[0-9\u0660-\u0669\u06F0-\u06F9\uFF10-\uFF19]+(?![0-9\u0660-\u0669\u06F0-\u06F9\uFF10-\uFF19])/gu, "[ملف محمي]");
   cleaned = cleaned.replace(/(?:ملف|رقم\s+الملف)\s*[:#]?\s*[`'"]?[Pp]?-?[0-9\u0660-\u0669\u06F0-\u06F9]+[`'"]?/gi, "ملف [محمي]");
 
   // Mask quoted JSON address values before the plain-text address rule.
