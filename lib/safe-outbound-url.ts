@@ -195,6 +195,7 @@ export function sanitizeCustomHeaders(
 ): { ok: boolean; reason?: string; headers: Record<string, string> } {
   if (!headers) return { ok: true, headers: {} };
   const clean: Record<string, string> = {};
+  const seen = new Set<string>();
   for (const [rawName, rawValue] of Object.entries(headers)) {
     const name = rawName.trim().toLowerCase();
     // Fetch requires an HTTP token for the unmodified header name. Reject malformed
@@ -209,6 +210,12 @@ export function sanitizeCustomHeaders(
         headers: {},
       };
     }
+    // Fetch combines case-insensitive duplicate names into a single value.
+    // Reject the ambiguous configuration instead of silently changing it.
+    if (seen.has(name)) {
+      return { ok: false, reason: "اسم ترويسة مكرر في إعدادات المزود.", headers: {} };
+    }
+    seen.add(name);
     // الاسم الأصلي كما كتبه المدير (HTTP غير حساس لحالة الأحرف أصلًا) —
     // الفحص يجري على الصغيرة، والتمرير على الشكل الأصلي.
     clean[rawName] = String(rawValue);
