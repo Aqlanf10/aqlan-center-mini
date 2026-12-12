@@ -594,6 +594,20 @@ describe("التحقق من صحة مدخلات المزود (Provider Input Val
     expect(validateProviderInput(validInput)).toBeNull();
   });
 
+  it("rejects mismatched official OpenAI endpoint configurations before saving", () => {
+    for (const protocolType of ["openai-compatible", "openai-responses", "custom-http"] as const) {
+      const apiEndpoint = protocolType === "openai-responses" ? "/responses" : "/chat/completions";
+      const input = { ...validInput, protocolType, baseUrl: "https://api.openai.com/v1" };
+      expect(validateProviderInput(input)).toBeNull();
+      expect(validateProviderInput({ ...input, baseUrl: "https://api.openai.com", apiEndpoint: `/v1${apiEndpoint}` })).toBeNull();
+      for (const invalid of ["/wrong", `${apiEndpoint}?extra=1`, `${apiEndpoint}#fragment`]) {
+        expect(validateProviderInput({ ...input, apiEndpoint: invalid })).not.toBeNull();
+      }
+      expect(validateProviderInput({ ...input, baseUrl: "https://api.openai.com" })).not.toBeNull();
+      expect(validateProviderInput({ ...input, baseUrl: "https://api.deepseek.com/v1", apiEndpoint: "/custom" })).toBeNull();
+    }
+  });
+
   it("rejects malformed custom header JSON at settings validation", () => {
     for (const invalid of [false, 0, "", ["value"], { "X-Test": 12 }, { "X-Test": null }]) {
       expect(validateProviderInput({ ...validInput, customHeaders: invalid as never })).not.toBeNull();
