@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { nameTokens } from "../lib/duplicates";
 import { ADMIN_ASSISTANT_SYSTEM_PROMPT, externalConsultPlan, hasClinicalSignal, redactPersonNames } from "../lib/ai-scope";
 import { SETTING_DEFAULTS, validateSetting } from "../lib/settings";
 import { AI_PROVIDER_PRESETS } from "../lib/ai-providers/presets";
@@ -114,6 +115,25 @@ describe("(review) administrative dispatch is explicit, clinical-safe and name-f
         .toBe("إعلان إلى [اسم] غدًا");
     }
     expect(redactPersonNames("إعلان عام غدًا", tokens)).toBe("إعلان عام غدًا");
+  });
+
+  it("canonicalizes the legacy registered-name dictionary on both sides of redaction", () => {
+    const pairs = [
+      ["ا\u0654حمد", "أحمد"],
+      ["Ａｌｉｃｅ", "Alice"],
+      ["س\u2062عيد", "ولسعيد"],
+      ["س\u06D6عيد", "سعيد"],
+      ["ﺳﻌﻴﺪ", "سعيد"],
+    ];
+    for (const [registered, outbound] of pairs) {
+      // Use exactly the legacy token builder used by personNameTokens in db.ts.
+      const tokens = new Set(nameTokens(registered));
+      expect(redactPersonNames("إعلان إلى " + registered + " غدًا", tokens), registered)
+        .toBe("إعلان إلى [اسم] غدًا");
+      expect(redactPersonNames("إعلان إلى " + outbound + " غدًا", tokens), outbound)
+        .toBe("إعلان إلى [اسم] غدًا");
+      expect(redactPersonNames("إعلان عام غدًا", tokens)).toBe("إعلان عام غدًا");
+    }
   });
 
   it("names of people registered in the clinic are masked before anything leaves", () => {

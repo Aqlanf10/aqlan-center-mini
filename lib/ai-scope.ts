@@ -93,16 +93,23 @@ export function isAdministrativeRequest(text: string): boolean {
  * كلمةً من أسمائهم — ولو بحرف جرٍّ أو عطفٍ ملتصق (لأحمد، وعلي، بسعيد) — تصير «[اسم]».
  * والمقارنة بعد التطبيع (الهمزات، التاء المربوطة، الألف المقصورة).
  */
+function normalizeRedactionNameToken(word: string): string {
+  return normalizeName(word.replace(/\p{Cf}/gu, "").normalize("NFKC")).replace(/\p{M}/gu, "");
+}
+
 export function redactPersonNames(text: string, nameTokens: ReadonlySet<string>): string {
   if (nameTokens.size === 0) return text;
+  // The cached dictionary uses legacy nameTokens normalization. Canonicalize
+  // both sides at this privacy boundary; do not change duplicate-patient matching.
+  const canonicalTokens = new Set(Array.from(nameTokens, normalizeRedactionNameToken));
   // Treat formatting controls as part of the token, not as word boundaries.
   // Normalize compatibility forms for matching without altering unmatched text.
   return text.replace(/[\p{L}\p{M}\p{Cf}]+/gu, (word) => {
-    const normalized = normalizeName(word.replace(/\p{Cf}/gu, "").normalize("NFKC")).replace(/\p{M}/gu, "");
-    if (normalized.length > 1 && nameTokens.has(normalized)) return "[اسم]";
+    const normalized = normalizeRedactionNameToken(word);
+    if (normalized.length > 1 && canonicalTokens.has(normalized)) return "[اسم]";
     // سوابق ملتصقة قد تتراكب: «ولسعيد»، «فبأحمد»، «وللطبيب».
     const stripped = normalized.replace(/^(?:و|ف)?(?:ل|ب|ك)?(?:ال)?/, "");
-    if (stripped.length > 1 && nameTokens.has(stripped)) return "[اسم]";
+    if (stripped.length > 1 && canonicalTokens.has(stripped)) return "[اسم]";
     return word;
   });
 }
