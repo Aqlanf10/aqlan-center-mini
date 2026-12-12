@@ -236,6 +236,28 @@ describe("بوابة SSRF — الترويسات المخصصة", () => {
     expect(result.ok).toBe(true);
     expect(result.headers["X-Test-Header"]).toBe("AqlanClinic");
   });
+  it("rejects non-record header maps and non-string JSON values without coercion", () => {
+    for (const invalid of [false, 0, "", "X-Test", [], ["value"], new Date(), new Map()]) {
+      expect(sanitizeCustomHeaders(invalid)).toMatchObject({ ok: false, headers: {} });
+    }
+    for (const invalid of [null, false, 12, ["value"], { nested: true }]) {
+      expect(sanitizeCustomHeaders({ "X-Test": invalid })).toMatchObject({ ok: false, headers: {} });
+    }
+    for (const absent of [null, undefined, {}]) {
+      expect(sanitizeCustomHeaders(absent)).toEqual({ ok: true, headers: {} });
+    }
+    expect(sanitizeCustomHeaders({ "X-Test": "12" })).toEqual({
+      ok: true, headers: { "X-Test": "12" },
+    });
+  });
+  it("preserves own string header properties without invoking prototype setters", () => {
+    const input = JSON.parse('{"__proto__":"synthetic","X-Test":"value"}');
+    const result = sanitizeCustomHeaders(input);
+    expect(result.ok).toBe(true);
+    expect(Object.hasOwn(result.headers, "__proto__")).toBe(true);
+    expect(result.headers["__proto__"]).toBe("synthetic");
+    expect(Object.getPrototypeOf(result.headers)).toBe(Object.prototype);
+  });
   it("rejects case-insensitive duplicate custom header names without merging values", () => {
     const result = sanitizeCustomHeaders({ "X-Test": "first", "x-test": "second" });
     expect(result.ok).toBe(false);
