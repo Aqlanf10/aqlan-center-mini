@@ -191,16 +191,21 @@ export const FORBIDDEN_CUSTOM_HEADERS: ReadonlySet<string> = new Set([
  * Authorization يديره المحول نفسه، فلا يجوز أن يمر عبر customHeaders.
  */
 export function sanitizeCustomHeaders(
-  headers: Record<string, string> | null | undefined,
+  headers: unknown,
 ): { ok: boolean; reason?: string; headers: Record<string, string> } {
-  if (!headers) return { ok: true, headers: {} };
-  const clean: Record<string, string> = {};
+  if (headers == null) return { ok: true, headers: {} };
+  // Settings JSON and stored configuration are runtime data, not TypeScript types.
+  if (typeof headers !== "object" || Array.isArray(headers) ||
+      (Object.getPrototypeOf(headers) !== Object.prototype && Object.getPrototypeOf(headers) !== null)) {
+    return { ok: false, reason: "الترويسات المخصصة يجب أن تكون كائنًا من أسماء وقيم نصية.", headers: {} };
+  }
+  const clean: [string, string][] = [];
   const seen = new Set<string>();
   for (const [rawName, rawValue] of Object.entries(headers)) {
     const name = rawName.trim().toLowerCase();
     // Fetch requires an HTTP token for the unmodified header name. Reject malformed
     // names, control bytes and non-ByteString values before network dispatch.
-    if (!/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(rawName) || /[\x00-\x08\x0a-\x1f\x7f\u0100-\uffff]/.test(String(rawValue))) {
+    if (typeof rawValue !== "string" || !/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(rawName) || /[\x00-\x08\x0a-\x1f\x7f\u0100-\uffff]/.test(rawValue)) {
       return { ok: false, reason: "ترويسة مخصصة غير صالحة.", headers: {} };
     }
     if (FORBIDDEN_CUSTOM_HEADERS.has(name)) {
@@ -218,9 +223,10 @@ export function sanitizeCustomHeaders(
     seen.add(name);
     // الاسم الأصلي كما كتبه المدير (HTTP غير حساس لحالة الأحرف أصلًا) —
     // الفحص يجري على الصغيرة، والتمرير على الشكل الأصلي.
-    clean[rawName] = String(rawValue);
+    clean.push([rawName, rawValue]);
   }
-  return { ok: true, headers: clean };
+  // Build own data properties without invoking Object.prototype setters.
+  return { ok: true, headers: Object.fromEntries(clean) };
 }
 
 /**
