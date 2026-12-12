@@ -29,6 +29,18 @@ function classifyOpenAiEndpoint(targetUrl: string, path: string): "direct" | "co
 
 const INVALID_OPENAI_ENDPOINT = "عنوان OpenAI الرسمي لا يطابق مسار البروتوكول المحدد.";
 
+/** Use the same URL classification for settings and actual OpenAI requests. */
+export function validateOpenAiEndpointConfiguration(protocol: AiProtocolType, baseUrl: string, endpoint?: string | null): string | null {
+  if (protocol !== "openai-compatible" && protocol !== "openai-responses" && protocol !== "custom-http") return null;
+  const path = protocol === "openai-responses" ? "/responses" : "/chat/completions";
+  try {
+    return classifyOpenAiEndpoint(joinUrl(baseUrl, endpoint?.trim() || path), `/v1${path}`) === "invalid"
+      ? INVALID_OPENAI_ENDPOINT : null;
+  } catch {
+    return "عنوان المزود غير صالح.";
+  }
+}
+
 /** Shared by settings validation and the dispatch guard. */
 export function hasAdapterOwnedHeader(protocolType: AiProtocolType, headers: Record<string, string>): boolean {
   // A custom header may be valid on its own but collide with a header
