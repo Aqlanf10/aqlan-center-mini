@@ -25,6 +25,8 @@ async function main() {
   if (Object.keys(process.env).some((name) =>
     /^(?:RAILWAY_|PG(?:HOST|PORT|DATABASE|USER|PASSWORD|SERVICE|SSLMODE)|DATABASE_|POSTGRES_|SOURCE_DATABASE_|TEST_DATABASE_|USE_LOCAL_DB|SESSION_SECRET)/.test(name)
   )) return fail("ISOLATED_ENVIRONMENT_REQUIRED");
+  // A live witness must not accept a TLS connection with certificate checks disabled.
+  if (process.env.NODE_TLS_REJECT_UNAUTHORIZED === "0") return fail("TLS_VERIFICATION_REQUIRED");
   const apiKey = process.env.OPENAI_API_KEY?.trim();
   const model = process.env.AQLAN_WITNESS_MODEL?.trim();
   const protocol = process.env.AQLAN_WITNESS_PROTOCOL ?? "openai-compatible";
