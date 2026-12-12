@@ -184,10 +184,16 @@ export class OpenAiCompatibleAdapter implements AIProviderAdapter {
 
   async testConnection(config: AiProviderConfig, fetchImpl?: typeof fetch): Promise<AiTestOutcome> {
     let directOpenAi = false;
+    let groqReasoningProbe = false;
     try {
-      const endpointKind = classifyOpenAiEndpoint(joinUrl(config.baseUrl, config.apiEndpoint || "/chat/completions"), "/v1/chat/completions");
+      const targetUrl = joinUrl(config.baseUrl, config.apiEndpoint || "/chat/completions");
+      const endpointKind = classifyOpenAiEndpoint(targetUrl, "/v1/chat/completions");
       if (endpointKind === "invalid") return { ok: false, message: INVALID_OPENAI_ENDPOINT, latencyMs: 0 };
       directOpenAi = endpointKind === "direct";
+      const target = new URL(targetUrl);
+      groqReasoningProbe = target.origin === "https://api.groq.com"
+        && target.pathname === "/openai/v1/chat/completions"
+        && /^(?:openai\/gpt-oss-(?:20|120)b)$/.test(config.model);
     } catch {
       return { ok: false, message: "عنوان المزود غير صالح.", latencyMs: 0 };
     }
@@ -199,7 +205,8 @@ export class OpenAiCompatibleAdapter implements AIProviderAdapter {
             { role: "system", content: "أداة فحص اتصال. أجب بكلمة واحدة فقط: جاهز." },
             { role: "user", content: "فحص" },
           ],
-        maxTokens: directOpenAi ? 256 : 16,
+        // GPT-OSS counts reasoning in the same budget as the visible answer.
+        maxTokens: directOpenAi ? 256 : groqReasoningProbe ? 512 : 16,
         temperature: 0,
         timeoutMs: 15000,
         fetchImpl,

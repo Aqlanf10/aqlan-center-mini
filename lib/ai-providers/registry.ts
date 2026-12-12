@@ -94,6 +94,17 @@ function logRegistryFailure(step: string): (error: unknown) => null {
   };
 }
 
+/** Read only the readiness bit; never select, decrypt, or return the secret here. */
+export async function hasEnabledRegistryProviderKey(): Promise<boolean> {
+  const { rows } = await getPool().query<{ ready: boolean }>(
+    `SELECT EXISTS (
+       SELECT 1 FROM ai_providers
+       WHERE enabled = TRUE AND NULLIF(BTRIM(api_key_enc), '') IS NOT NULL
+     ) AS ready`,
+  );
+  return rows[0]?.ready === true;
+}
+
 export async function listAiProviders(): Promise<AiProviderConfig[]> {
   const pool = getPool();
 

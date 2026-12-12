@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
      والافتراضي معطَّل (Claude للمهام الإدارية فقط، انظر ai-scope.test). */
   getSettingsSafe: vi.fn(async () => ({ "ai.clinical_external": "true" })),
   getAiSettings: vi.fn(),
+  hasEnabledRegistryProviderKey: vi.fn(),
   aiChat: vi.fn(),
   createPatient: vi.fn(),
   recordPayment: vi.fn(),
@@ -44,6 +45,10 @@ vi.mock("@/lib/ai", async (importOriginal) => {
   return { ...actual, getAiSettings: mocks.getAiSettings, aiChat: mocks.aiChat };
 });
 
+vi.mock("@/lib/ai-providers/registry", () => ({
+  hasEnabledRegistryProviderKey: mocks.hasEnabledRegistryProviderKey,
+}));
+
 vi.mock("@/lib/reports", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../lib/reports")>();
   return { ...actual, dbTodayISO: async () => "2026-09-08" };
@@ -54,6 +59,7 @@ import { POST as chatRoute } from "../app/api/ai/chat/route";
 beforeEach(() => {
   vi.resetAllMocks();
   mocks.personNameTokens.mockResolvedValue(new Set<string>());
+  mocks.hasEnabledRegistryProviderKey.mockResolvedValue(false);
   mocks.consumeSecurityLimit.mockResolvedValue({ allowed: true, retryAfterSeconds: 0 });
     mocks.getSettingsSafe.mockResolvedValue({ "ai.clinical_external": "true" });
   mocks.requireSession.mockResolvedValue({
@@ -195,5 +201,34 @@ describe("عدم الثقة برسائل العميل (P0.5)", () => {
     /* بلا قاعدة بيانات في الاختبار يمر السياق — لكن لا نقرأ ملف 77 في المحرك
        لأن الاستعلام استشاري لا مريضي. الحاسم: الرد سليم ولا تسريب. */
     expect(data.ok).toBe(true);
+  });
+});
+
+describe("readiness from keys configured in the provider registry", () => {
+  const query = () => chatRoute(new Request("http://localhost/api/ai/chat", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ message: "اكتب إعلانًا للمرضى أن المركز مغلق يوم العيد" }),
+  }));
+
+  it("uses the real provider label for an eligible request even without a legacy settings key", async () => {
+    mocks.getAiSettings.mockResolvedValue({ enabled: true, hasKey: false });
+    mocks.hasEnabledRegistryProviderKey.mockResolvedValue(true);
+    mocks.aiChat.mockResolvedValue({
+      ok: true, content: "نرجو الحضور قبل الموعد.", model: "openai/gpt-oss-20b",
+      providerId: "groq", latencyMs: 10,
+    });
+    const response = await query();
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ sourceType: "external_ai", providerId: "groq" });
+    expect(mocks.aiChat).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the reply local when the registry cannot be verified", async () => {
+    mocks.getAiSettings.mockResolvedValue({ enabled: true, hasKey: false });
+    mocks.hasEnabledRegistryProviderKey.mockRejectedValue(new Error("synthetic registry failure"));
+    const response = await query();
+    expect(response.status).toBe(200);
+    expect((await response.json()).sourceType).not.toBe("external_ai");
+    expect(mocks.aiChat).not.toHaveBeenCalled();
   });
 });

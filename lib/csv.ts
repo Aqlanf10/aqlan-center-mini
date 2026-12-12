@@ -15,7 +15,18 @@
  */
 export function csvCell(value: unknown): string {
   if (value === null || value === undefined) return "";
-  const text = String(value);
+  const raw = String(value);
+  // Quoting a CSV cell alone does not prevent spreadsheet formula execution.
+  // Inspect a normalized copy only; never normalize the exported patient text.
+  const probe = raw.normalize("NFKC");
+  const formulaLike = /^[\p{White_Space}\p{Cf}\p{Cc}]*[=+\-@]/u.test(probe)
+    || /^[\p{White_Space}\p{Cf}]*[\t\r\n]/u.test(probe);
+  // PostgreSQL may return signed numeric amounts as strings. A plain negative
+  // decimal has no executable expression; preserve it for financial totals.
+  const plainNegative = /^-\d+(?:\.\d+)?$/.test(raw);
+  const text = typeof value === "string" && formulaLike && !plainNegative
+    ? "'" + raw
+    : raw;
   if (!/[",\n\r]/.test(text)) return text;
   return `"${text.replace(/"/g, '""')}"`;
 }
