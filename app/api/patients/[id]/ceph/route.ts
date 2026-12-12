@@ -30,6 +30,10 @@ const patientIdFrom = async (context: { params: Promise<{ id: string }> }) => {
 export async function GET(_request: Request, context: { params: Promise<{ id: string }> }) {
   const session = await requireSession();
   if (!session) return denied();
+  // An external-document upload grant is not a clinical cephalometry grant.
+  if (session.role !== "admin" && session.role !== "doctor") {
+    return NextResponse.json({ message: "السيفالومتري متاح للطبيب المخوّل والإدارة فقط." }, { status: 403, headers: { "Cache-Control": "private, no-store" } });
+  }
   const patientId = await patientIdFrom(context);
   if (!patientId) return NextResponse.json({ message: "رقم الملف غير صالح." }, { status: 400 });
   if (!(await canAccessPatient(session, patientId, "canViewXrays"))) {
@@ -61,6 +65,10 @@ const textOrNull = (v: unknown, cap: number): string | null => {
 export async function POST(request: Request, context: { params: Promise<{ id: string }> }) {
   const session = await requireSession();
   if (!session) return denied();
+  // An external-document upload grant is not a clinical cephalometry grant.
+  if (session.role !== "admin" && session.role !== "doctor") {
+    return NextResponse.json({ message: "السيفالومتري متاح للطبيب المخوّل والإدارة فقط." }, { status: 403, headers: { "Cache-Control": "private, no-store" } });
+  }
   const patientId = await patientIdFrom(context);
   if (!patientId) return NextResponse.json({ message: "رقم الملف غير صالح." }, { status: 400 });
   if (!(await canAccessPatient(session, patientId, "canUploadXrays"))) {
