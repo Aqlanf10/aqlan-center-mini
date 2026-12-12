@@ -92,6 +92,16 @@ describe("بوابة SSRF — المدى الخاص والمحجوب", () => {
     expect(validateOutboundUrl("https://api.openai.com:22/v1", publicPolicy).ok).toBe(false);
   });
 
+  it("rejects decoded redirect query parameter names without blocking ordinary parameters", () => {
+    const base = "https://api.example.test/v1?";
+    for (const query of ["redirect=x", "%72edirect=x", "safe=1&redirect%5Furi=x", "%4EEXT=x", "callback", "%75rl=x"]) {
+      expect(validateOutboundUrl(base + query, publicPolicy).ok).toBe(false);
+    }
+    for (const query of ["model=synthetic", "key=synthetic", "redirect_hint=x", "value=redirect%3Dx"]) {
+      expect(validateOutboundUrl(base + query, publicPolicy).ok).toBe(true);
+    }
+  });
+
   it("fragment في العنوان → DENY", () => {
     expect(validateOutboundUrl("https://api.openai.com/v1#frag", publicPolicy).ok).toBe(false);
   });
