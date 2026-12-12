@@ -19,6 +19,9 @@ export interface LivePatientDocument {
   photoStage: string | null;
   photoView: string | null;
   adjustmentId: number | null;
+  width?: number | null;
+  height?: number | null;
+  removedAt?: string | null;
   note?: string | null;
 }
 

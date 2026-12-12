@@ -20,12 +20,12 @@ export function clinicalWorkspaceAccess(role: "admin" | "doctor", central: Clini
       "reports.export": true, "reports.print": true, "presentation.create": true,
       "diagnosis.approve": editRecord, "plan.approve": editRecord && viewPlan && central.canEditPlans,
       "sessions.record": editRecord, "sessions.approve": editRecord,
-      "measurements.perform": false, "measurements.edit": false, "measurements.approve": false,
+      "measurements.perform": viewImages && editRecord, "measurements.edit": false, "measurements.approve": false,
       "finance.view": role === "admin",
     },
     sections: {
       followup: true, overview: true, medical_history: true, exam: true, media: viewImages,
-      photo_analysis: false, ceph: false, model3d: false, measurements: false, diagnosis: true,
+      photo_analysis: false, ceph: viewImages, model3d: false, measurements: false, diagnosis: true,
       plan: viewPlan, appliances: viewPlan, sessions: true, retention: true, reports: true,
     },
     fields: {

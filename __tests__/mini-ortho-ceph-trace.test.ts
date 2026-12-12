@@ -1,0 +1,65 @@
+import { describe, expect, it } from "vitest";
+import { compileMiniCephTrace, verifyMiniCephRaster } from "@/lib/mini-ortho-ceph-trace";
+
+const scope = { patientId: 7, caseId: 5 };
+const raster = { ...scope, documentId: 3, stage: "T0" as const, width: 1200, height: 600 };
+const trace = {
+  documentId: 3, stage: "T0", system: "steiner",
+  landmarks: { S: { x: 0.3, y: 0.3 }, N: { x: 0.5, y: 0.3 }, A: { x: 0.4, y: 0.5 }, B: { x: 0.4, y: 0.7 } },
+  calibration: { first: { x: 0.1, y: 0.2 }, second: { x: 0.2, y: 0.4 }, mm: 20 },
+};
+
+describe("Mini unified ceph draft compiler", () => {
+  it("uses both axes of the actual raster; does not accept client metrics, scale or approvals", () => {
+    const result = compileMiniCephTrace(scope, raster, {
+      ...trace, pixelsPerMm: 999, approvedBy: "Impersonated", metrics: [{ key: "SNA", value: 999 }],
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw Error(result.reason);
+    expect(result.pixelsPerMm).toBeCloseTo(Math.hypot(120, 120) / 20);
+    expect(result.metrics.find(metric => metric.key === "SNA")?.value).toBeCloseTo(45);
+    expect(result).not.toHaveProperty("approvedBy");
+    expect(result.readyForApproval).toBe(false);
+  });
+
+  it("rejects mismatches of case, patient, image, and stage", () => {
+    for (const mismatch of [
+      { caseId: 6 }, { patientId: 8 }, { documentId: 4 }, { stage: "T1" as const }, { width: 0 },
+    ]) {
+      expect(compileMiniCephTrace(scope, { ...raster, ...mismatch }, trace)).toEqual({ ok: false, reason: "source" });
+    }
+  });
+
+  it("does not synthesize a calibration or accept zero-length landmarks of the scale", () => {
+    expect(compileMiniCephTrace(scope, raster, { ...trace, calibration: null, calibrationValid: true })).toMatchObject({
+      ok: true, pixelsPerMm: null, readyForApproval: false,
+    });
+    expect(compileMiniCephTrace(scope, raster, { ...trace, calibration: {
+      ...trace.calibration, second: trace.calibration.first,
+    } })).toEqual({ ok: false, reason: "calibration" });
+  });
+
+  it("rejects unknown labels or non-normalized positions instead of counting them toward approval", () => {
+    expect(compileMiniCephTrace(scope, raster, { ...trace, landmarks: { ...trace.landmarks, Fake: { x: 0.3, y: 0.4 } } })).toEqual({
+      ok: false, reason: "landmarks",
+    });
+    expect(compileMiniCephTrace(scope, raster, { ...trace, landmarks: { ...trace.landmarks, S: { x: 2, y: 0.3 } } })).toEqual({
+      ok: false, reason: "landmarks",
+    });
+  });
+});
+
+describe("trace source from the case document store", () => {
+  const original = { id: 3, patientId: 7, orthoCaseId: 5, kind: "xray", photoView: "lateral_ceph",
+    photoStage: "initial", mimeType: "image/png", width: 1200, height: 600, removedAt: null };
+  it("uses a labeled lateral radiograph and an explicit clinical stage", () => {
+    expect(verifyMiniCephRaster(scope, original)).toEqual(raster);
+  });
+  it("does not infer provenance from a filename, placeholder dimensions, or an older unrelated image", () => {
+    for (const change of [{ kind: "photo" }, { patientId: 8 }, { orthoCaseId: null }, { orthoCaseId: 6 },
+      { photoView: "panoramic" }, { photoStage: null }, { mimeType: "image/svg+xml" },
+      { width: null }, { removedAt: "2026-12-13T02:30:00Z" }]) {
+      expect(verifyMiniCephRaster(scope, { ...original, ...change })).toBeNull();
+    }
+  });
+});

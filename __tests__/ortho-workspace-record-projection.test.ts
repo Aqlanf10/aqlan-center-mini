@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { clinicalWorkspaceAccess } from "@/lib/ortho-privacy";
+import { filterWorkspaceByPrivacy } from "@/lib/ortho-workspace-store";
 import { createDefaultOrthoWorkspace, type OrthoWorkspaceRecord } from "@/lib/ortho-workspace-types";
 import {
   applyOrthoCoreCaseToWorkspace,
@@ -64,5 +66,33 @@ describe("clinical case projections", () => {
     const record = createDefaultOrthoWorkspace(7, 11);
     record.orthoCoreCase = { stage: "planning" };
     expect(open(record, status).stage).toBe(expectedStage);
+  });
+});
+
+describe("unified analysis privacy", () => {
+  it("projects each modality with its own section grant, not any measurement grant", () => {
+    const record = createDefaultOrthoWorkspace(7, 11);
+    const analyses = ["cephalometric", "mixed_dentition", "cast_bolton", "photo_analysis", "model3d_mesh", "cbct_3d", "unknown"]
+      .map(analysisType => ({ id: analysisType, analysisType }));
+    record.orthoCoreCase = { analyses, cephAnalyses: [{ id: "prior" }] };
+    const access = clinicalWorkspaceAccess("doctor", {
+      canEditPatient: true, canViewXrays: true, canUploadXrays: false, canViewPlans: true, canEditPlans: false,
+    });
+    access.sections.media = false;
+    access.sections.ceph = false;
+    access.sections.measurements = true;
+    expect(filterWorkspaceByPrivacy(record, access).filtered.orthoCoreCase).toMatchObject({
+      analyses: [analyses[1], analyses[2]], cephAnalyses: [],
+    });
+    access.sections.measurements = false;
+    access.sections.ceph = true;
+    expect(filterWorkspaceByPrivacy(record, access).filtered.orthoCoreCase).toMatchObject({
+      analyses: [analyses[0]], cephAnalyses: [{ id: "prior" }],
+    });
+    access.permissions["photos.view"] = false;
+    expect(filterWorkspaceByPrivacy(record, access).filtered.orthoCoreCase).toMatchObject({
+      analyses: [], cephAnalyses: [],
+    });
+    expect(record.orthoCoreCase).toEqual({ analyses, cephAnalyses: [{ id: "prior" }] });
   });
 });

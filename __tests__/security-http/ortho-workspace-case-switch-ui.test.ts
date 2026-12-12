@@ -304,3 +304,64 @@ it("records today's adjustment and books the current doctor's return without mov
     expect(await historical()).toEqual(before);
   } finally { await page.context().close(); }
 }, 90_000);
+
+it("saves and reloads tracing from unified analysis with the matching lateral radiograph", async () => {
+  const { patient, a, b } = await patientCases(), page = await doctorPage();
+  try {
+    await page.goto(patientUrl(patient, "media"));
+    const b64 = await page.evaluate(() => {
+      const canvas = document.createElement("canvas");
+      canvas.width = 240;
+      canvas.height = 120;
+      const ctx = canvas.getContext("2d")!;
+      const gradient = ctx.createLinearGradient(0, 0, 240, 120);
+      gradient.addColorStop(0, "#202d40");
+      gradient.addColorStop(1, "#6c8295");
+      ctx.fillStyle = gradient;
+      ctx.fillRect(0, 0, 240, 120);
+      return canvas.toDataURL("image/png").split(",")[1];
+    });
+    const upload = await page.request.post(`${baseUrl}/api/patients/${patient}/documents`, {
+      headers: { Origin: baseUrl },
+      multipart: { file: { name: "synthetic-lateral.png", mimeType: "image/png", buffer: Buffer.from(b64, "base64") },
+        kind: "xray", title: "Synthetic lateral radiograph", orthoCaseId: String(b), photoStage: "initial", photoView: "lateral_ceph" },
+    });
+    expect(upload.status(), await upload.text()).toBe(201);
+    const doc = (await upload.json()).id;
+    await page.goto(patientUrl(patient, "analysis"));
+    const area = page.getByTestId("mini-ceph-raster");
+    await area.waitFor();
+    const byName = (name: string) => page.getByRole("button", { name, exact: true });
+    await expect.poll(() => byName("معايرة نقطتين").isEnabled()).toBe(true);
+    const place = (x: number, y: number) => area.evaluate((element, { x, y }) => {
+      const bounds = element.getBoundingClientRect();
+      element.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0,
+        clientX: bounds.left + bounds.width * x, clientY: bounds.top + bounds.height * y }));
+    }, { x, y });
+    await byName("معايرة نقطتين").click();
+    await place(0.1, 0.7);
+    await place(0.2, 0.7);
+    for (const [point, x, y] of [["S", 0.3, 0.3], ["N", 0.5, 0.3], ["A", 0.4, 0.5], ["B", 0.4, 0.7]] as const) {
+      await page.getByRole("button").filter({ hasText: new RegExp(`^${point}( ✓)?$`) }).click();
+      await place(x, y);
+    }
+    const response = page.waitForResponse(result => result.request().method() === "POST" && result.url() === baseUrl + workspacePath(patient, b));
+    await byName("حفظ مسودة السيفالو").click();
+    const saved = await response;
+    expect(saved.status(), await saved.text()).toBe(201);
+    await page.getByText("حُفظت مسودة الرسم والقياسات في هذه الحالة.").waitFor();
+    const receipt = await saved.json();
+    const state = await authedGet(workspacePath(patient, b), h.sessions.doctorA);
+    const row = (await state.json()).workspace.orthoCoreCase.analyses[0];
+    expect(row).toMatchObject({ id: receipt.draftId, linkedMediaId: `doc-${doc}`, stage: "T0", approvalStatus: "draft",
+      rasterWidth: 240, rasterHeight: 120, calibrationValid: true });
+    expect(row.metrics.find((metric: { key: string }) => metric.key === "SNA").value).toBeCloseTo(45, 0);
+    await page.reload();
+    await byName("فتح مسودة 1").waitFor();
+    expect(await page.getByText("45 deg", { exact: true }).count()).toBeGreaterThan(0);
+    await switcher(page).selectOption(String(a));
+    await page.getByText("لا توجد أشعة سيفالومترية جانبية صالحة لهذه الحالة.", { exact: false }).waitFor();
+    expect(await byName("فتح مسودة 1").count()).toBe(0);
+    expect((await authedGet(workspacePath(patient, b), h.sessions.reception)).status).toBe(403);
+  } finally { await page.context().close(); }
+}, 90_000);

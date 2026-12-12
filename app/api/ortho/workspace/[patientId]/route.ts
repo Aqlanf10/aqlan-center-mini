@@ -301,3 +301,44 @@ export async function PUT(
     { status: 200, headers: NO_STORE_HEADERS },
   );
 }
+
+/** Dedicated append-only operation; generic workspace updates still cannot alter analyses. */
+export async function POST(
+  req: NextRequest,
+  context: { params: Promise<{ patientId: string }> },
+) {
+  const session = await requireSession();
+  if (!session) return NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401, headers: NO_STORE_HEADERS });
+  if (session.role !== "admin" && session.role !== "doctor") return orthoForbiddenResponse();
+  const { patientId: rawId } = await context.params;
+  const patientId = parsePatientId(rawId);
+  const orthoCaseId = scopeOf(req);
+  if (!patientId || !orthoCaseId || patientId > 2147483647 || orthoCaseId > 2147483647) return invalidCase();
+  const scope = { patientId, orthoCaseId };
+  const requirement = { permission: "measurements.perform", section: "ceph", field: "previousPhotos" } as const;
+  const access = await evaluateOrthoPermission(session, requirement, scope);
+  if (!access.allowed || !access.access?.permissions["records.edit"] || !access.access.permissions["photos.view"]) return orthoForbiddenResponse();
+
+  let input: unknown;
+  try {
+    input = await readJsonBody<unknown>(req, 24 * 1024);
+  } catch (err) {
+    return bodyErrorResponse(err) ?? NextResponse.json({ message: "تعذّر قراءة الرسم." }, { status: 400, headers: NO_STORE_HEADERS });
+  }
+  const command = clinicalObject(input);
+  if (command?.operation !== "append-ceph-draft" || typeof command.expectedRevision !== "number" ||
+    !Number.isSafeInteger(command.expectedRevision) || command.expectedRevision < 0 || !clinicalObject(command.trace)) {
+    return NextResponse.json({ message: "طلب حفظ مسودة الرسم غير صالح." }, { status: 422, headers: NO_STORE_HEADERS });
+  }
+  const saved = await saveOrthoWorkspaceRecord(patientId, {}, session.username, command.expectedRevision, {
+    orthoCaseId, actorRole: session.role, cephDraft: { input: command.trace },
+    authorize: async client => {
+      const fresh = await evaluateOrthoPermission(session, requirement, scope, client);
+      return fresh.allowed && isDeepStrictEqual(fresh.access, access.access);
+    },
+  });
+  if (!saved.ok) return NextResponse.json({ message: saved.message, code: saved.code, currentRevision: saved.currentRevision },
+    { status: saved.status, headers: NO_STORE_HEADERS });
+  return NextResponse.json({ ok: true, revision: saved.record.revision, draftId: saved.draftId },
+    { status: 201, headers: NO_STORE_HEADERS });
+}

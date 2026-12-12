@@ -6,6 +6,27 @@ import {
   type OrthoWorkspaceRecord,
 } from "./ortho-workspace-types";
 import type { OrthoSectionKey, ResolvedOrthoAccess } from "./ortho-privacy";
+import type { MeasurementAnalysis } from "./orthocore/types";
+import { prepareMiniCephDraft } from "./mini-ortho-ceph-draft";
+
+const analysisSection: Record<MeasurementAnalysis["analysisType"], OrthoSectionKey> = {
+  cephalometric: "ceph",
+  photo_analysis: "photo_analysis",
+  cast_bolton: "measurements",
+  mixed_dentition: "measurements",
+  model3d_mesh: "model3d",
+  cbct_3d: "media",
+};
+
+function canProjectAnalysis(row: unknown, access: ResolvedOrthoAccess): boolean {
+  if (!row || typeof row !== "object" || Array.isArray(row)) return false;
+  const type = (row as { analysisType?: unknown }).analysisType;
+  if (typeof type !== "string" || !Object.hasOwn(analysisSection, type)) return false;
+  const section = analysisSection[type as MeasurementAnalysis["analysisType"]];
+  // Radiograph, photograph and scanner derivatives must respect the source image boundary.
+  return access.sections[section] === true &&
+    (section === "measurements" || (access.permissions["photos.view"] && access.fields.previousPhotos));
+}
 
 /** Case-scoped clinical records and their revision history are committed together. */
 export function workspaceScopeKey(orthoCaseId?: number | null): string {
@@ -177,12 +198,12 @@ export function filterWorkspaceByPrivacy(
     if (!access.sections.media || !access.permissions["photos.view"] || !access.fields.previousPhotos) {
       oc.media = [];
     }
-    if (!access.sections.ceph) {
+    if (!access.sections.ceph || !access.permissions["photos.view"] || !access.fields.previousPhotos) {
       oc.cephAnalyses = [];
     }
-    if (!access.sections.measurements && !access.sections.ceph && !access.sections.photo_analysis) {
-      oc.analyses = [];
-    }
+    oc.analyses = Array.isArray(oc.analyses)
+      ? oc.analyses.filter(entry => canProjectAnalysis(entry, access))
+      : [];
     if (!access.sections.diagnosis) {
       oc.problems = [];
       delete oc.diagnosis;
@@ -319,15 +340,19 @@ export async function saveOrthoWorkspaceRecord(
     orthoCaseId: number | null;
     actorRole: "admin" | "doctor";
     authorize: (client: DbClient) => Promise<boolean>;
+    cephDraft?: { input: unknown };
   },
 ): Promise<
-  | { ok: true; record: OrthoWorkspaceRecord }
+  | { ok: true; record: OrthoWorkspaceRecord; draftId?: string }
   | { ok: false; status: number; code?: string; message: string; currentRevision?: number }
 > {
   await db.ensureSchema();
   const pool = db.getPool();
 
-  const { orthoCaseId, actorRole } = options;
+  const { orthoCaseId, actorRole, cephDraft } = options;
+  if (cephDraft && (orthoCaseId === null || Object.keys(incoming).length !== 0)) {
+    return { ok: false, status: 400, message: "اختر حالة تقويم لإضافة مسودة مستقلة." };
+  }
   const scope = workspaceScopeKey(orthoCaseId);
   return withIsolation(pool, "READ COMMITTED", async (client) => {
     if (!await options.authorize(client)) {
@@ -360,7 +385,12 @@ export async function saveOrthoWorkspaceRecord(
       };
     }
 
-    const merged = mergeOrthoWorkspaceRecord(patientId, { ...existing, ...incoming }, orthoCaseId);
+    const draft = cephDraft && orthoCaseId !== null
+      ? await prepareMiniCephDraft(client, { patientId, caseId: orthoCaseId }, existing.orthoCoreCase, cephDraft.input, actorUsername)
+      : null;
+    if (draft && !draft.ok) return draft;
+    const patch = draft ? { orthoCoreCase: draft.orthoCoreCase } : incoming;
+    const merged = mergeOrthoWorkspaceRecord(patientId, { ...existing, ...patch }, orthoCaseId);
     const next: OrthoWorkspaceRecord = {
       ...merged,
       patientId,
@@ -446,7 +476,7 @@ export async function saveOrthoWorkspaceRecord(
         patientId,
         orthoCaseId,
         next.revision,
-        "save_workspace",
+        draft ? "save_ceph_draft" : "save_workspace",
         actorUsername,
         actorRole,
         null,
@@ -463,11 +493,12 @@ export async function saveOrthoWorkspaceRecord(
       details: {
         النطاق: scope,
         رقم_الإصدار: next.revision,
+        ...(draft ? { الإجراء: "save_ceph_draft", معرّف_المسودة: draft.draftId } : {}),
       },
       actor: actorUsername,
       actorRole,
     });
 
-    return { ok: true as const, record: next };
+    return { ok: true as const, record: next, ...(draft ? { draftId: draft.draftId } : {}) };
   });
 }

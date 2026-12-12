@@ -12,6 +12,10 @@ import {
 } from "@/lib/ortho-workspace-types";
 import { useOrthoPermissions } from "./useOrthoPermissions";
 import { useSession } from "@/components/SessionProvider";
+import { MiniCephAnalysis, type MiniCephInput, type MiniCephSavedTrace } from "./MiniCephAnalysis";
+import { MiniCephArchive } from "./MiniCephArchive";
+import { verifyMiniCephRaster, compileMiniCephTrace } from "@/lib/mini-ortho-ceph-trace";
+import type { MiniCephDraft } from "@/lib/mini-ortho-ceph-draft";
 
 // Exact OrthoCore UI & Clinical Studios (ported cleanly over AQLAN PostgreSQL & Auth)
 import type { Language, PatientCase, UserRole } from "./orthocore/types/ortho";
@@ -88,6 +92,8 @@ function PatientWorkspace({
 
   const [activeTab, setActiveTab] = useState<OrthoWorkspaceTabId>(initialTab);
   const nativePaneGuard = useRef<(() => boolean) | null>(null);
+  const analysisPaneGuard = useRef<(() => boolean) | null>(null);
+  const unresolvedCephSave = useRef(false);
 
   const [record, setRecord] = useState<OrthoWorkspaceRecord>(() =>
     createDefaultOrthoWorkspace(patientId),
@@ -229,7 +235,7 @@ function PatientWorkspace({
   }, []);
 
   const canLeavePane = useCallback(() => canLeaveMiniOrthoPane(
-    activeTab === "sessions" ? nativePaneGuard.current : null,
+    activeTab === "sessions" ? nativePaneGuard.current : activeTab === "analysis" ? analysisPaneGuard.current : null,
     !!autosaveTimer.current, saveInFlight.current, savingState === "error",
   ), [activeTab, savingState]);
   useEffect(() => onNavigationGuardChange?.(canLeavePane), [onNavigationGuardChange, canLeavePane]);
@@ -238,6 +244,87 @@ function PatientWorkspace({
     return () => { if (nativePaneGuard.current === guard) nativePaneGuard.current = null; };
   }, []);
 
+
+  const registerAnalysisPaneGuard = useCallback((guard: () => boolean) => {
+    analysisPaneGuard.current = guard;
+    return () => { if (analysisPaneGuard.current === guard) analysisPaneGuard.current = null; };
+  }, []);
+
+  const cephDocuments = useMemo(() => liveCase === null || !canViewPhotos ? [] : liveDocs.flatMap(doc => {
+    if (doc.removedAt !== null) return [];
+    const raster = verifyMiniCephRaster({ patientId, caseId: liveCase.id }, {
+      ...doc, patientId, orthoCaseId: doc.orthoCaseId ?? null, removedAt: doc.removedAt,
+      mimeType: doc.mimeType ?? "", width: doc.width ?? null, height: doc.height ?? null,
+    });
+    return raster ? [{ ...raster, title: doc.title }] : [];
+  }), [liveCase, canViewPhotos, liveDocs, patientId]);
+
+  const cephDrafts = useMemo((): MiniCephSavedTrace[] => {
+    const entries = record.orthoCoreCase?.analyses;
+    if (!Array.isArray(entries) || !workspaceMatchesCase) return [];
+    return entries.flatMap((entry: Partial<MiniCephDraft> | null): MiniCephSavedTrace[] => {
+      if (!entry || typeof entry.id !== "string" || !entry.id.startsWith("mini-ceph-") ||
+        entry.analysisType !== "cephalometric" || typeof entry.version !== "number") return [];
+      const doc = cephDocuments.find(candidate => entry.linkedMediaId === `doc-${candidate.documentId}` &&
+        entry.stage === candidate.stage && entry.rasterWidth === candidate.width && entry.rasterHeight === candidate.height);
+      if (!doc) return [];
+      const parsed = compileMiniCephTrace({ patientId, caseId: doc.caseId }, doc, {
+        documentId: doc.documentId, stage: doc.stage, system: entry.analysisSystem,
+        landmarks: entry.landmarks, calibration: entry.calibrationPoints,
+      });
+      return parsed.ok ? [{ id: entry.id, version: entry.version, documentId: doc.documentId, stage: doc.stage,
+        system: parsed.system, landmarks: parsed.landmarks, calibration: parsed.calibration }] : [];
+    });
+  }, [record.orthoCoreCase?.analyses, cephDocuments, patientId, workspaceMatchesCase]);
+
+  const saveCephDraft = useCallback(async (trace: MiniCephInput) => {
+    const current = latestRecordRef.current;
+    if (unresolvedCephSave.current) throw new Error("أعد فتح الحالة للتأكد من نتيجة الحفظ السابق قبل محاولة أخرى.");
+    if (loadTicket.current !== loadedTicket || current.patientId !== patientId || current.orthoCaseId === null ||
+      !cephDocuments.some(doc => doc.caseId === current.orthoCaseId && doc.documentId === trace.documentId && doc.stage === trace.stage) ||
+      !perms.can("measurements.perform") || saveInFlight.current || autosaveTimer.current) {
+      throw new Error("الحالة غير جاهزة للحفظ. راجع الحالة والصلاحيات.");
+    }
+    saveInFlight.current = true;
+    const endpoint = `/api/ortho/workspace/${patientId}?orthoCaseId=${current.orthoCaseId}`;
+    let accepted = false;
+    try {
+      // If the write has no response the app must reconcile before submitting another append.
+      unresolvedCephSave.current = true;
+      const response = await fetch(endpoint, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ operation: "append-ceph-draft", trace, expectedRevision: current.revision }),
+      });
+      const payload = await response.json().catch(() => null);
+      if (!response.ok) {
+        if (response.status < 500 && response.status !== 409) unresolvedCephSave.current = false;
+        throw new Error(payload?.message ?? "تعذّر حفظ مسودة الرسم.");
+      }
+      accepted = true;
+      if (response.status !== 201 || typeof payload?.draftId !== "string" || payload.revision !== current.revision + 1) {
+        throw new Error("تعذّر التحقق من وصل حفظ المسودة.");
+      }
+      const read = await fetch(endpoint, { cache: "no-store" });
+      const data = await read.json().catch(() => null) as { workspace?: OrthoWorkspaceRecord } | null;
+      const persisted = data?.workspace;
+      const entries = persisted?.orthoCoreCase?.analyses;
+      if (!read.ok || loadTicket.current !== loadedTicket || !persisted || persisted.patientId !== patientId ||
+        persisted.orthoCaseId !== current.orthoCaseId || persisted.revision < payload.revision ||
+        !Array.isArray(entries) || !entries.some(row => row && row.id === payload.draftId)) {
+        throw new Error("تعذّر التحقق من إعادة فتح المسودة.");
+      }
+      latestRecordRef.current = persisted;
+      setRecord(persisted);
+      unresolvedCephSave.current = false;
+    } catch (failure) {
+      if (accepted || unresolvedCephSave.current) throw new Error(accepted
+        ? "استلم الخادم الحفظ، لكن لم نتحقق من فتح المسودة. حدّث الصفحة قبل محاولة جديدة."
+        : "نتيجة الحفظ غير مؤكدة أو تغيّر السجل. انسخ ملاحظاتك ثم حدّث الصفحة قبل محاولة جديدة.");
+      throw failure;
+    } finally {
+      saveInFlight.current = false;
+    }
+  }, [cephDocuments, patientId, perms, loadedTicket]);
 
   const orthoCoreDraft: PatientCase = useMemo(
     () =>
@@ -330,7 +417,9 @@ function PatientWorkspace({
       return clinicalTabs.filter((t) => t.id === "sessions");
     }
     return clinicalTabs.filter(
-      (t) => perms.canSection(t.sectionKey) || (t.id === "sessions" && perms.can("records.read")),
+      (t) => t.id === "analysis"
+        ? perms.can("records.read") && perms.canSection("ceph") && perms.can("photos.view") && perms.canField("previousPhotos")
+        : perms.canSection(t.sectionKey) || (t.id === "sessions" && perms.can("records.read")),
     );
   }, [perms]);
 
@@ -437,7 +526,7 @@ function PatientWorkspace({
                     disabled={loadingWorkspace || savingState === "saving" || savingState === "error"}
                     onChange={(e) => {
                       const v = Number(e.target.value);
-                      if (Number.isInteger(v) && v >= 0 && !autosaveTimer.current && !saveInFlight.current && savingState !== "error") {
+                      if (Number.isInteger(v) && v >= 0 && canLeavePane()) {
                         invalidateWorkspaceRead();
                         setLoadingWorkspace(true);
                         setSelectedCaseId(v);
@@ -477,7 +566,7 @@ function PatientWorkspace({
                 {lang === "ar" ? "EN" : "عربي"}
               </button>
 
-              {needsExtendedWorkspace && !isBlindOnly && canEdit ? (
+              {needsExtendedWorkspace && activeTab !== "analysis" && !isBlindOnly && canEdit ? (
                 <button
                   type="button"
                   disabled={loadingWorkspace || Boolean(workspaceReadError) || !workspaceMatchesCase}
@@ -563,7 +652,7 @@ function PatientWorkspace({
               />
             )}
 
-            {documentsUnavailable && (activeTab === "media" || activeTab === "reports") && (
+            {documentsUnavailable && (activeTab === "media" || activeTab === "reports" || activeTab === "analysis") && (
               <div role="status" className="mb-2 text-xs text-slate-700">
                 {tr(lang, "تعذّر تحميل مستندات المريض.", "Patient documents could not be loaded.")}{" "}
                 <button type="button" className="underline" onClick={() => setDocumentsVersion(version => version + 1)}>
@@ -583,6 +672,16 @@ function PatientWorkspace({
                 previousCasesMedia={previousCasesMedia}
                 onChange={handleOrthoCoreUpdate}
               />
+            )}
+
+            {activeTab === "analysis" && perms.canSection("ceph") && canViewPhotos && !documentsUnavailable && (
+              <div className="space-y-4">
+                <MiniCephAnalysis key={liveCase?.id ?? "intake"} documents={cephDocuments} traces={cephDrafts}
+                  canDraw={perms.can("measurements.perform") && perms.can("records.edit")}
+                  onSave={saveCephDraft} registerGuard={registerAnalysisPaneGuard} />
+                <MiniCephArchive key={`${patientId}:${liveCase?.id ?? "intake"}`} patientId={patientId}
+                  caseId={liveCase?.id ?? null} />
+              </div>
             )}
 
             {activeTab === "diagnosis" && perms.canSection("diagnosis") && (

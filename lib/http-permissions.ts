@@ -158,7 +158,7 @@ export const HTTP_PERMISSIONS: Readonly<Record<string, Readonly<Partial<Record<H
   "/api/opening-balances": { GET: ["admin", "accountant"], POST: FRONT_DESK, DELETE: ADMIN },
   "/api/opening-balances/access": { GET: CLINIC },
   "/api/ortho/my-permissions": { GET: CLINICAL },
-  "/api/ortho/workspace/[patientId]": { GET: CLINICAL, PUT: CLINICAL },
+  "/api/ortho/workspace/[patientId]": { GET: CLINICAL, PUT: CLINICAL, POST: CLINICAL },
   "/api/ortho/presentation/[patientId]": { POST: CLINICAL },
   "/api/ortho": { GET: CLINIC, POST: CLINIC },
   "/api/ortho/[id]": { GET: CLINIC, POST: CLINIC, PATCH: CLINIC },

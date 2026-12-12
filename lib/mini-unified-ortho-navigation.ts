@@ -3,16 +3,14 @@ import type { ClinicalNavigationContext } from "./patient-navigation";
 
 export const MINI_ORTHO_TABS = [
   ...ORTHO_WORKSPACE_TABS.filter(tab => tab.id === "sessions"),
-  ...ORTHO_WORKSPACE_TABS.filter(tab => tab.id !== "sessions" && tab.id !== "analysis"),
+  ...ORTHO_WORKSPACE_TABS.filter(tab => tab.id !== "sessions"),
 ];
 
-/** Source's sessions-first navigation with Mini's existing live writers.
- * Diagnostics deliberately stays in the native records workflow until the
- * standalone source analysis editor shares Mini's validated case storage. */
+/** Keep tightening first; explicit ceph navigation enters unified analysis. */
 export function initialMiniOrthoWorkspaceTab(search: string, context?: ClinicalNavigationContext): OrthoWorkspaceTabId {
   const query = new URLSearchParams(search);
   if (query.get("tab") === "ceph" || query.get("sub") === "ceph" || context?.pillar === "diagnostics") {
-    return "sessions";
+    return "analysis";
   }
   if (context?.pillar === "prescription") return "plan";
   if (context?.pillar === "retention") return "retention";
