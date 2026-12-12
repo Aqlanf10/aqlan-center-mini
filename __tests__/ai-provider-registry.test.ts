@@ -114,10 +114,10 @@ describe("AI Provider Adapters (هندسة المحولات)", () => {
     });
 
     it("requires READY and actual response model on the direct OpenAI connection probe", async () => {
-      const good = mockFetch({ model: "gpt-4o-mini-synthetic-version", choices: [{ finish_reason: "stop", message: { content: "READY" } }] });
+      const good = mockFetch({ model: "gpt-4o-mini-2024-07-18", choices: [{ finish_reason: "stop", message: { content: "READY" } }] });
       const result = await adapter.testConnection(config, good.impl);
       expect(result.ok).toBe(true);
-      expect(result.message).toContain("gpt-4o-mini-synthetic-version");
+      expect(result.message).toContain("gpt-4o-mini-2024-07-18");
       expect(JSON.parse(String(good.calls[0].init.body)).messages).toEqual([{ role: "user", content: "Reply with READY only." }]);
 
       const wrong = mockFetch({ model: "gpt-4o-mini", choices: [{ finish_reason: "stop", message: { content: "Not READY" } }] });
@@ -128,8 +128,22 @@ describe("AI Provider Adapters (هندسة المحولات)", () => {
       expect((await adapter.testConnection(config, blankModel.impl)).ok).toBe(false);
     });
 
+    it("rejects different models on both direct OpenAI connection probes, but preserves compatible providers", async () => {
+      const responses = new OpenAiResponsesAdapter();
+      const candidate: AiProviderConfig = { ...config, protocolType: "openai-responses" };
+      for (const model of [config.model, `${config.model}-2024-07-18`, "gpt-4o", `${config.model}-other`]) {
+        const expected = model === config.model || model === `${config.model}-2024-07-18`;
+        const chat = { model, choices: [{ finish_reason: "stop", message: { content: "READY" } }] };
+        const response = { model, status: "completed", output: [{ type: "message", role: "assistant", status: "completed", content: [{ type: "output_text", text: "READY" }] }] };
+        expect((await adapter.testConnection(config, mockFetch(chat).impl)).ok).toBe(expected);
+        expect((await responses.testConnection(candidate, mockFetch(response).impl)).ok).toBe(expected);
+        expect((await adapter.testConnection({ ...config, baseUrl: "https://api.example.test/v1" }, mockFetch(chat).impl)).ok).toBe(true);
+        expect((await responses.testConnection({ ...candidate, baseUrl: "https://api.example.test/v1" }, mockFetch(response).impl)).ok).toBe(true);
+      }
+    });
+
     it("uses current token limits without sampling overrides for direct reasoning-model probes only", async () => {
-      const ready = { model: "o3-mini-synthetic", choices: [{ finish_reason: "stop", message: { content: "READY" } }] };
+      const ready = { model: "o3-mini-2025-01-31", choices: [{ finish_reason: "stop", message: { content: "READY" } }] };
       const direct = mockFetch(ready);
       expect((await adapter.testConnection({ ...config, model: "o3-mini" }, direct.impl)).ok).toBe(true);
       const body = JSON.parse(String(direct.calls[0].init.body));
