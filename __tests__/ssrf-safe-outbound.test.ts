@@ -236,6 +236,15 @@ describe("بوابة SSRF — الترويسات المخصصة", () => {
     expect(result.ok).toBe(true);
     expect(result.headers["X-Test-Header"]).toBe("AqlanClinic");
   });
+  it("rejects case-insensitive duplicate custom header names without merging values", () => {
+    const result = sanitizeCustomHeaders({ "X-Test": "first", "x-test": "second" });
+    expect(result.ok).toBe(false);
+    expect(result.headers).toEqual({});
+    expect(sanitizeCustomHeaders({ "X-Test": "same", "X-TEST": "same" }).ok).toBe(false);
+    const distinct = sanitizeCustomHeaders({ "X-Test": "first", "x-other": "second" });
+    expect(distinct.ok).toBe(true);
+    expect(distinct.headers).toEqual({ "X-Test": "first", "x-other": "second" });
+  });
   it("rejects malformed HTTP header names and control bytes before fetch", () => {
     for (const name of [" X-Test", "X-Test ", "X Test", "X/Test", "X=Test", "X-\tTest", "X-تجربة"]) {
       expect(sanitizeCustomHeaders({ [name]: "value" }).ok).toBe(false);
