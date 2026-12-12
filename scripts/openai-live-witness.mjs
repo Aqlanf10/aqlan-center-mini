@@ -50,7 +50,7 @@ async function main() {
   // enforces a completed response, actual model, no redirects and store:false.
   const result = await getProviderAdapter(protocol).chat({
     messages: [{ role: "user", content: "Reply with READY only." }],
-    maxTokens: 256, timeoutMs: 15000,
+    maxTokens: 256, timeoutMs: 15000, requireResponseModel: true,
   }, config);
   if (!result.ok || result.content.trim() !== "READY") return fail("PROVIDER_WITNESS_FAILED");
   if (!isExpectedModel(model, result.model)) return fail("UNEXPECTED_RESPONSE_MODEL");
