@@ -136,6 +136,21 @@ describe("(review) administrative dispatch is explicit, clinical-safe and name-f
     }
   });
 
+  it("masks spaced and joined compound Arabic names from the legacy dictionary", () => {
+    const tokens = new Set([...nameTokens("عبد الله"), ...nameTokens("عبد الرحمن")]);
+    for (const name of ["عبد الله", "عبدالله", "ولعبد الله", "عَبْدُ  اللَّه",
+      "عبد\tالرحمن", "ولعبد الرحمن", "عبد\u00a0الله", "ﻋﺒﺪ الله"]) {
+      expect(redactPersonNames("إعلان إلى " + name + " غدًا", tokens), name)
+        .toBe("إعلان إلى [اسم] غدًا");
+    }
+    expect(redactPersonNames("عبد مجهول، إعلان عام غدًا", tokens))
+      .toBe("عبد مجهول، إعلان عام غدًا");
+    expect(redactPersonNames("عبد، الله", tokens)).toBe("عبد، الله");
+    expect(redactPersonNames("عبد الله", new Set())).toBe("عبد الله");
+    expect(redactPersonNames("عبد الله وسعيد", new Set([...tokens, "سعيد"])))
+      .toBe("[اسم] [اسم]");
+  });
+
   it("names of people registered in the clinic are masked before anything leaves", () => {
     const tokens = new Set(["احمد", "علي", "سعيد"]);
     const out = redactPersonNames("اكتب رسالة إلى أحمد علي ولسعيد أن المركز مغلق غدًا", tokens);
