@@ -594,6 +594,23 @@ describe("التحقق من صحة مدخلات المزود (Provider Input Val
     expect(validateProviderInput(validInput)).toBeNull();
   });
 
+  it("rejects adapter-owned custom headers at settings validation", () => {
+    const cases = [
+      ["openai-compatible", "https://api.openai.com/v1", "oPeNaI-OrGaNiZaTiOn"],
+      ["openai-responses", "https://api.openai.com/v1", "content-type"],
+      ["anthropic-compatible", "https://api.anthropic.com", "X-Api-Key"],
+      ["anthropic-compatible", "https://api.anthropic.com", "Anthropic-Version"],
+      ["google-gemini", "https://generativelanguage.googleapis.com", "x-goog-api-key"],
+      ["custom-http", "https://api.deepseek.com/v1", "Content-Type"],
+    ] as const;
+    for (const [protocolType, baseUrl, header] of cases) {
+      expect(validateProviderInput({ ...validInput, protocolType, baseUrl,
+        customHeaders: { [header]: "synthetic-override" } })).toContain("تتعارض");
+      expect(validateProviderInput({ ...validInput, protocolType, baseUrl,
+        customHeaders: { "X-Test-Header": "synthetic" } })).toBeNull();
+    }
+  });
+
   it("يرفض مزوداً بدون اسم أو بمعرف غير صالح", () => {
     expect(validateProviderInput({ ...validInput, name: "  " })).not.toBeNull();
     expect(validateProviderInput({ ...validInput, id: "invalid id with spaces!" })).not.toBeNull();
