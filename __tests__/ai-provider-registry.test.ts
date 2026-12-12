@@ -594,6 +594,13 @@ describe("التحقق من صحة مدخلات المزود (Provider Input Val
     expect(validateProviderInput(validInput)).toBeNull();
   });
 
+  it("rejects malformed custom header JSON at settings validation", () => {
+    for (const invalid of [false, 0, "", ["value"], { "X-Test": 12 }, { "X-Test": null }]) {
+      expect(validateProviderInput({ ...validInput, customHeaders: invalid as never })).not.toBeNull();
+    }
+    expect(validateProviderInput({ ...validInput, customHeaders: { "X-Test": "12" } })).toBeNull();
+  });
+
   it("rejects adapter-owned custom headers at settings validation", () => {
     const cases = [
       ["openai-compatible", "https://api.openai.com/v1", "oPeNaI-OrGaNiZaTiOn"],
