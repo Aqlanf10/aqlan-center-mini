@@ -13,7 +13,7 @@ describe("isolated OpenAI operator witness", () => {
     [{ AQLAN_OPENAI_WITNESS: "1", OPENAI_API_KEY: "synthetic" }, "MODEL_REQUIRED"],
     [{ AQLAN_OPENAI_WITNESS: "1", OPENAI_API_KEY: "synthetic", AQLAN_WITNESS_MODEL: "gpt-4o", AQLAN_WITNESS_PROTOCOL: "invalid" }, "INVALID_PROTOCOL"],
   ] as const)("refuses invalid invocation before provider imports", (env, code) => {
-    const child = spawnSync(process.execPath, [script], { env: { ...env }, encoding: "utf8", timeout: 5000 });
+    const child = spawnSync(process.execPath, [script], { env: { NODE_ENV: "test", ...env }, encoding: "utf8", timeout: 5000 });
     expect(child.status).toBe(1);
     expect(child.stderr).toBe("");
     expect(JSON.parse(child.stdout)).toEqual({ ok: false, code });
@@ -23,7 +23,7 @@ describe("isolated OpenAI operator witness", () => {
     const child = spawnSync(process.execPath, ["--input-type=module", "-e",
       `import { isExpectedModel } from ${JSON.stringify(pathToFileURL(script).href)};
       console.log(JSON.stringify(["gpt-4o", "gpt-4o-2024-08-06", "gpt-4o-mini", "gpt-4o-other", "", null].map(actual => isExpectedModel("gpt-4o", actual))));`
-    ], { env: {}, encoding: "utf8", timeout: 5000 });
+    ], { env: { NODE_ENV: "test" }, encoding: "utf8", timeout: 5000 });
     expect(child.status).toBe(0);
     expect(child.stderr).toBe("");
     expect(JSON.parse(child.stdout)).toEqual([true, true, false, false, false, false]);
