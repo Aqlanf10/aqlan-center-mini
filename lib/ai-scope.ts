@@ -102,16 +102,29 @@ export function redactPersonNames(text: string, nameTokens: ReadonlySet<string>)
   // The cached dictionary uses legacy nameTokens normalization. Canonicalize
   // both sides at this privacy boundary; do not change duplicate-patient matching.
   const canonicalTokens = new Set(Array.from(nameTokens, normalizeRedactionNameToken));
-  // Treat formatting controls as part of the token, not as word boundaries.
-  // Normalize compatibility forms for matching without altering unmatched text.
-  return text.replace(/[\p{L}\p{M}\p{Cf}]+/gu, (word) => {
-    const normalized = normalizeRedactionNameToken(word);
-    if (normalized.length > 1 && canonicalTokens.has(normalized)) return "[اسم]";
-    // سوابق ملتصقة قد تتراكب: «ولسعيد»، «فبأحمد»، «وللطبيب».
-    const stripped = normalized.replace(/^(?:و|ف)?(?:ل|ب|ك)?(?:ال)?/, "");
-    if (stripped.length > 1 && canonicalTokens.has(stripped)) return "[اسم]";
-    return word;
-  });
+  // Keep separators intact while looking ahead for the compound عبد + name
+  // form that the legacy nameTokens() dictionary stores as one token.
+  const stripPrefix = (word: string) => word.replace(/^(?:و|ف)?(?:ل|ب|ك)?(?:ال)?/, "");
+  const matches = (word: string) =>
+    (word.length > 1 && canonicalTokens.has(word)) ||
+    (stripPrefix(word).length > 1 && canonicalTokens.has(stripPrefix(word)));
+  const parts = text.split(/([\p{L}\p{M}\p{Cf}]+)/gu);
+  for (let i = 1; i < parts.length; i += 2) {
+    const normalized = normalizeRedactionNameToken(parts[i]);
+    if (stripPrefix(normalized) === "عبد" && i + 2 < parts.length &&
+        /^\s+$/u.test(parts[i + 1])) {
+      const next = normalizeRedactionNameToken(parts[i + 2]);
+      if (next && matches(normalized + next)) {
+        parts[i] = "[اسم]";
+        parts[i + 1] = "";
+        parts[i + 2] = "";
+        i += 2;
+        continue;
+      }
+    }
+    if (matches(normalized)) parts[i] = "[اسم]";
+  }
+  return parts.join("");
 }
 
 export type ExternalConsultPlan =
