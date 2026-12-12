@@ -73,7 +73,7 @@ describe("OpenAI Responses transport (synthetic, no network)", () => {
     expect(calls).toHaveLength(0);
   });
   it("accepts the exact synthetic readiness marker on the official endpoint", async () => {
-    const { fetchImpl } = mock({ ...completed, output: [{ type: "message", role: "assistant", status: "completed", content: [{ type: "output_text", text: "READY" }] }] });
+    const { fetchImpl } = mock({ ...completed, model: "synthetic-model-2026-12-01", output: [{ type: "message", role: "assistant", status: "completed", content: [{ type: "output_text", text: "READY" }] }] });
     const result = await getProviderAdapter("openai-responses").testConnection(config(), fetchImpl);
     expect(result.ok).toBe(true);
     expect(result.message).toContain("OpenAI");
@@ -93,13 +93,13 @@ describe("OpenAI Responses transport (synthetic, no network)", () => {
       { type: "message", role: "assistant", status: "incomplete", content: [{ type: "output_text", text: "partial" }] },
     ] },
   ])("rejects contradictory readiness even with completed top-level status", async ({ output }) => {
-    const { fetchImpl } = mock({ ...completed, output });
+    const { fetchImpl } = mock({ ...completed, model: config().model, output });
     const adapter = getProviderAdapter("openai-responses");
     expect((await adapter.testConnection(config(), fetchImpl)).ok).toBe(false);
     expect((await adapter.chat({ messages: [{ role: "user", content: "synthetic" }], fetchImpl }, config())).ok).toBe(false);
   });
   it("does not report readiness for an unrelated completed message", async () => {
-    const { fetchImpl } = mock(completed);
+    const { fetchImpl } = mock({ ...completed, model: config().model });
     expect((await getProviderAdapter("openai-responses").testConnection(config(), fetchImpl)).ok).toBe(false);
   });
   it("does not describe a compatible endpoint as direct OpenAI", async () => {
