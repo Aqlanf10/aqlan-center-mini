@@ -100,6 +100,19 @@ describe("AI Provider Adapters (هندسة المحولات)", () => {
       expect(JSON.parse(String(other.calls[0].init.body)).max_tokens).toBe(16);
     });
 
+    it("masks compatibility-form identity keys at the provider boundary", async () => {
+      const { impl, calls } = mockFetch({
+        model: config.model, choices: [{ finish_reason: "stop", message: { content: "Synthetic result" } }],
+      });
+      const content = JSON.stringify({ "ｐａｔｉｅｎｔＩｄ": 42, "ｐａｔｉｅｎｔＮａｍｅ": "Synthetic Alias", angle: 42 });
+      const res = await adapter.chat({ messages: [{ role: "user", content }], fetchImpl: impl }, config);
+      expect(res.ok).toBe(true);
+      const outbound = JSON.parse(JSON.parse(String(calls[0].init.body)).messages[0].content);
+      expect(outbound["ｐａｔｉｅｎｔＩｄ"]).toBe("[معرف مريض محمي]");
+      expect(outbound["ｐａｔｉｅｎｔＮａｍｅ"]).toBe("[اسم مريض محمي]");
+      expect(outbound.angle).toBe(42);
+    });
+
     it("requires READY and actual response model on the direct OpenAI connection probe", async () => {
       const good = mockFetch({ model: "gpt-4o-mini-synthetic-version", choices: [{ finish_reason: "stop", message: { content: "READY" } }] });
       const result = await adapter.testConnection(config, good.impl);
@@ -201,10 +214,30 @@ describe("AI Provider Adapters (هندسة المحولات)", () => {
       expect((await adapter.testConnection(config, complete.impl)).ok).toBe(true);
     });
 
+    it("does not accept contradictory tool calls as completed direct OpenAI text", async () => {
+      const ready = { model: config.model, choices: [{ finish_reason: "stop", message: { content: "READY" } }] };
+      for (const extra of [
+        { tool_calls: [{ id: "synthetic", type: "function" }] },
+        { tool_calls: { id: "synthetic" } },
+        { function_call: { name: "synthetic", arguments: "{}" } },
+      ]) {
+        const witness = mockFetch({ ...ready, choices: [{ ...ready.choices[0], message: { ...ready.choices[0].message, ...extra } }] });
+        expect((await adapter.testConnection(config, witness.impl)).ok).toBe(false);
+        const chat = await adapter.chat({ messages: [{ role: "user", content: "Synthetic" }], fetchImpl: witness.impl }, config);
+        expect(chat.ok).toBe(false);
+        expect(chat.content).toBe("");
+      }
+      const good = mockFetch({ ...ready, choices: [{ ...ready.choices[0], message: { content: "READY", tool_calls: [], function_call: null } }] });
+      expect((await adapter.testConnection(config, good.impl)).ok).toBe(true);
+    });
+
     it("rejects contradictory or malformed direct OpenAI probe envelopes", async () => {
       const ready = { finish_reason: "stop", message: { content: "READY" } };
       for (const payload of [
         { model: "gpt-4o-mini", error: { message: "Synthetic upstream error" }, choices: [ready] },
+        { model: "gpt-4o-mini", choices: { "0": ready } },
+        { model: "gpt-4o-mini", choices: [ready, { finish_reason: "length", message: { content: "partial" } }] },
+        { model: "gpt-4o-mini", choices: [] },
         { model: "gpt-4o-mini", choices: [{ finish_reason: "stop", message: { content: ["READY"] } }] },
         { model: "gpt-4o-mini", choices: [{ finish_reason: "stop", message: { content: 42 } }] },
       ]) {
@@ -213,6 +246,26 @@ describe("AI Provider Adapters (هندسة المحولات)", () => {
       }
       const good = mockFetch({ model: "gpt-4o-mini", choices: [ready] });
       expect((await adapter.testConnection(config, good.impl)).ok).toBe(true);
+    });
+
+    it("rejects contradictory direct OpenAI message roles and choice indices in probes and chats", async () => {
+      const answer = { index: 0, finish_reason: "stop", message: { role: "assistant", content: "READY" } };
+      for (const choice of [
+        { ...answer, index: 1 },
+        { ...answer, index: "0" },
+        { ...answer, index: null },
+        { ...answer, message: { ...answer.message, role: "user" } },
+        { ...answer, message: { ...answer.message, role: "tool" } },
+        { ...answer, message: { ...answer.message, role: null } },
+      ]) {
+        const witness = mockFetch({ model: config.model, choices: [choice] });
+        expect((await adapter.testConnection(config, witness.impl)).ok).toBe(false);
+        const chat = await adapter.chat({ messages: [{ role: "user", content: "Synthetic" }], fetchImpl: witness.impl }, config);
+        expect(chat.ok).toBe(false);
+        expect(chat.content).toBe("");
+      }
+      const valid = mockFetch({ model: config.model, choices: [answer] });
+      expect((await adapter.testConnection(config, valid.impl)).ok).toBe(true);
     });
 
     it("rejects noncanonical official Chat Completions endpoints for probes and chats without fetch", async () => {
@@ -229,6 +282,65 @@ describe("AI Provider Adapters (هندسة المحولات)", () => {
         expect((await adapter.chat({ messages: [{ role: "user", content: "Synthetic" }], fetchImpl: witness.impl }, candidate)).ok).toBe(false);
         expect(witness.calls).toHaveLength(0);
       }
+    });
+
+    it("rejects contradictory completed Responses envelopes in probes and ordinary chats", async () => {
+      const responses = new OpenAiResponsesAdapter();
+      const candidate: AiProviderConfig = { ...config, protocolType: "openai-responses" };
+      const payload = { status: "completed", model: config.model, output: [
+        { type: "message", role: "assistant", status: "completed", content: [{ type: "output_text", text: "READY" }] },
+      ] };
+      for (const invalid of [
+        { ...payload, incomplete_details: { reason: "max_output_tokens" } },
+        { ...payload, incomplete_details: {} },
+        { ...payload, error: false },
+      ]) {
+        const witness = mockFetch(invalid);
+        expect((await responses.testConnection(candidate, witness.impl)).ok).toBe(false);
+        const result = await responses.chat({ messages: [{ role: "user", content: "Synthetic" }], fetchImpl: witness.impl }, candidate);
+        expect(result.ok).toBe(false);
+        expect(result.content).toBe("");
+      }
+      const good = mockFetch({ ...payload, incomplete_details: null, error: null });
+      expect((await responses.testConnection(candidate, good.impl)).ok).toBe(true);
+    });
+
+    it("rejects unexpected direct Responses output items without rejecting reasoning or compatible providers", async () => {
+      const responses = new OpenAiResponsesAdapter();
+      const candidate: AiProviderConfig = { ...config, protocolType: "openai-responses" };
+      const ready = { type: "message", role: "assistant", status: "completed", content: [{ type: "output_text", text: "READY" }] };
+      const payload = { status: "completed", model: config.model, output: [ready] };
+      const functionCall = { type: "function_call", status: "completed", name: "synthetic", arguments: "{}" };
+      for (const extra of [functionCall, { type: "web_search_call", status: "completed" }, { type: "message", role: "user" }, null]) {
+        const witness = mockFetch({ ...payload, output: [ready, extra] });
+        expect((await responses.testConnection(candidate, witness.impl)).ok).toBe(false);
+        const result = await responses.chat({ messages: [{ role: "user", content: "Synthetic" }], fetchImpl: witness.impl }, candidate);
+        expect(result.ok).toBe(false);
+        expect(result.content).toBe("");
+      }
+      const reasoning = mockFetch({ ...payload, output: [{ type: "reasoning", summary: [] }, ready] });
+      expect((await responses.testConnection(candidate, reasoning.impl)).ok).toBe(true);
+      const compatible = mockFetch({ ...payload, output: [ready, functionCall] });
+      expect((await responses.testConnection({ ...candidate, baseUrl: "https://example.com/v1" }, compatible.impl)).ok).toBe(true);
+    });
+
+    it("does not conceal malformed direct Responses content behind valid READY text", async () => {
+      const responses = new OpenAiResponsesAdapter();
+      const candidate: AiProviderConfig = { ...config, protocolType: "openai-responses" };
+      const ready = { type: "output_text", text: "READY" };
+      const message = { type: "message", role: "assistant", status: "completed", content: [ready] };
+      const payload = { status: "completed", model: config.model, output: [message] };
+      for (const extra of [null, { type: "output_text", text: 42 }, { type: "unknown", text: "ignored" }]) {
+        const witness = mockFetch({ ...payload, output: [{ ...message, content: [ready, extra] }] });
+        expect((await responses.testConnection(candidate, witness.impl)).ok).toBe(false);
+        expect((await responses.chat({ messages: [{ role: "user", content: "Synthetic" }], fetchImpl: witness.impl }, candidate)).ok).toBe(false);
+      }
+      for (const content of [[], null, { type: "output_text", text: "ignored" }]) {
+        const witness = mockFetch({ ...payload, output: [message, { ...message, content }] });
+        expect((await responses.testConnection(candidate, witness.impl)).ok).toBe(false);
+      }
+      const valid = mockFetch({ ...payload, output: [{ ...message, content: [{ ...ready, annotations: [] }] }] });
+      expect((await responses.testConnection(candidate, valid.impl)).ok).toBe(true);
     });
 
     it("rejects noncanonical official Responses endpoints but accepts its canonical path", async () => {
@@ -482,6 +594,44 @@ describe("التحقق من صحة مدخلات المزود (Provider Input Val
     expect(validateProviderInput(validInput)).toBeNull();
   });
 
+  it("rejects mismatched official OpenAI endpoint configurations before saving", () => {
+    for (const protocolType of ["openai-compatible", "openai-responses", "custom-http"] as const) {
+      const apiEndpoint = protocolType === "openai-responses" ? "/responses" : "/chat/completions";
+      const input = { ...validInput, protocolType, baseUrl: "https://api.openai.com/v1" };
+      expect(validateProviderInput(input)).toBeNull();
+      expect(validateProviderInput({ ...input, baseUrl: "https://api.openai.com", apiEndpoint: `/v1${apiEndpoint}` })).toBeNull();
+      for (const invalid of ["/wrong", `${apiEndpoint}?extra=1`, `${apiEndpoint}#fragment`]) {
+        expect(validateProviderInput({ ...input, apiEndpoint: invalid })).not.toBeNull();
+      }
+      expect(validateProviderInput({ ...input, baseUrl: "https://api.openai.com" })).not.toBeNull();
+      expect(validateProviderInput({ ...input, baseUrl: "https://api.deepseek.com/v1", apiEndpoint: "/custom" })).toBeNull();
+    }
+  });
+
+  it("rejects malformed custom header JSON at settings validation", () => {
+    for (const invalid of [false, 0, "", ["value"], { "X-Test": 12 }, { "X-Test": null }]) {
+      expect(validateProviderInput({ ...validInput, customHeaders: invalid as never })).not.toBeNull();
+    }
+    expect(validateProviderInput({ ...validInput, customHeaders: { "X-Test": "12" } })).toBeNull();
+  });
+
+  it("rejects adapter-owned custom headers at settings validation", () => {
+    const cases = [
+      ["openai-compatible", "https://api.openai.com/v1", "oPeNaI-OrGaNiZaTiOn"],
+      ["openai-responses", "https://api.openai.com/v1", "content-type"],
+      ["anthropic-compatible", "https://api.anthropic.com", "X-Api-Key"],
+      ["anthropic-compatible", "https://api.anthropic.com", "Anthropic-Version"],
+      ["google-gemini", "https://generativelanguage.googleapis.com", "x-goog-api-key"],
+      ["custom-http", "https://api.deepseek.com/v1", "Content-Type"],
+    ] as const;
+    for (const [protocolType, baseUrl, header] of cases) {
+      expect(validateProviderInput({ ...validInput, protocolType, baseUrl,
+        customHeaders: { [header]: "synthetic-override" } })).toContain("تتعارض");
+      expect(validateProviderInput({ ...validInput, protocolType, baseUrl,
+        customHeaders: { "X-Test-Header": "synthetic" } })).toBeNull();
+    }
+  });
+
   it("يرفض مزوداً بدون اسم أو بمعرف غير صالح", () => {
     expect(validateProviderInput({ ...validInput, name: "  " })).not.toBeNull();
     expect(validateProviderInput({ ...validInput, id: "invalid id with spaces!" })).not.toBeNull();
@@ -491,6 +641,19 @@ describe("التحقق من صحة مدخلات المزود (Provider Input Val
     expect(validateProviderInput({ ...validInput, protocolType: "unknown-proto" as never })).not.toBeNull();
     expect(validateProviderInput({ ...validInput, baseUrl: "not-a-valid-url" })).not.toBeNull();
     expect(validateProviderInput({ ...validInput, baseUrl: "ftp://api.example.com" })).not.toBeNull();
+  });
+
+  it("rejects nonnumeric, nonfinite and fractional integer provider settings before saving", () => {
+    for (const field of ["timeoutMs", "maxTokens", "temperature"] as const) {
+      for (const value of [null, NaN, Infinity, -Infinity, "1", true]) {
+        expect(validateProviderInput({ ...validInput, [field]: value } as AiProviderInput)).not.toBeNull();
+      }
+    }
+    expect(validateProviderInput({ ...validInput, timeoutMs: 15000.5 })).not.toBeNull();
+    expect(validateProviderInput({ ...validInput, maxTokens: 1024.5 })).not.toBeNull();
+    expect(validateProviderInput({ ...validInput, timeoutMs: 1000, maxTokens: 1, temperature: 0 })).toBeNull();
+    expect(validateProviderInput({ ...validInput, timeoutMs: 120000, maxTokens: 128000, temperature: 2 })).toBeNull();
+    expect(validateProviderInput({ ...validInput, temperature: 0.25 })).toBeNull();
   });
 
   it("يرفض القيم الرقمية غير المنطقية للـ timeout أو maxTokens أو temperature", () => {

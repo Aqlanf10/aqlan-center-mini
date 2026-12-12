@@ -311,7 +311,9 @@ jobs:
   security_http:
     name: Built-app HTTP security and hosted browser
     needs: [quality]
-    runs-on: ubuntu-latest
+    # Keep Playwright on the supported runner baseline; ubuntu-latest can roll
+    # forward before the locked browser dependency packages are available.
+    runs-on: ubuntu-24.04
     timeout-minutes: 75
     services:
       postgres:
@@ -1346,7 +1348,8 @@ jobs:
     permissions:
       contents: read
     name: Synthetic contract print and watermark
-    runs-on: ubuntu-latest
+    # Match the HTTP/browser runner for reproducible Chromium and font dependencies.
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - name: Check out repository

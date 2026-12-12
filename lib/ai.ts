@@ -261,8 +261,9 @@ export function sanitizeForPrivacy(text: string): string {
   return maskStructuredIdentityValues(stripPrivacyFormattingControls(text))
     // أرقام من 5 خانات فأكثر: هواتف، ملفات، هويات. أقل من ذلك قيمٌ سريرية مشروعة
     // (سنوات ميلاد، زوايا، قياسات) — فلا تُمسّ حتى لا يفسد الاقتراح نفسه.
-    .replace(/[\d\u0660-\u0669]{5,}/g, "•••")
-    .replace(/[\w.+-]+@[\w-]+\.[\w.]+/g, "•••");
+    // Mask the complete email before its numeric fragments can break the match.
+    .replace(/[\p{L}\p{M}\p{N}._%+\uFF0E\uFF3F\uFF05\uFF0B\uFF0D-]+[@\uFF20][\p{L}\p{M}\p{N}\uFF0D-]+(?:[.\uFF0E\u3002\uFF61][\p{L}\p{M}\p{N}\uFF0D-]+)+/gu, "•••")
+    .replace(/\p{Nd}{5,}/gu, "•••");
 }
 
 // ─── الاستدعاء ───────────────────────────────────────────────────────────────
@@ -312,6 +313,24 @@ export async function aiChat(options: AiChatOptions, config?: AiSettingsRow): Pr
   }
   if (!settings.apiKeyEnc) {
     return { ok: false, content: "", model: settings.model, latencyMs: 0, error: "لا يوجد مفتاح محفوظ." };
+  }
+
+  // The legacy explicit-config path must not bypass the audited official
+  // OpenAI adapter (token parameters, store:false, and complete response checks).
+  // Match the DNS host even for noncanonical official URLs so the adapter
+  // rejects those rather than treating them as third-party compatible services.
+  let officialOpenAiHost = false;
+  try {
+    officialOpenAiHost = new URL(settings.baseUrl).hostname.replace(/\.$/, "") === "api.openai.com";
+  } catch { /* The existing outbound guard handles invalid URLs below. */ }
+  if (officialOpenAiHost) {
+    const { OpenAiCompatibleAdapter } = await import("./ai-providers/adapters");
+    return new OpenAiCompatibleAdapter().chat(options, {
+      id: "legacy-openai", name: "OpenAI", protocolType: "openai-compatible",
+      baseUrl: settings.baseUrl, model: settings.model, models: [settings.model],
+      apiKeyEnc: settings.apiKeyEnc, enabled: settings.enabled,
+      timeoutMs: 30000, maxTokens: 1024, temperature: 0.2, priority: 1, isDefault: true,
+    });
   }
 
   let apiKey: string;

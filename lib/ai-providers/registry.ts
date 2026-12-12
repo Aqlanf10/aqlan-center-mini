@@ -17,7 +17,7 @@ import type {
   AiProviderView,
   FallbackChatResult,
 } from "./types";
-import { getProviderAdapter } from "./adapters";
+import { getProviderAdapter, hasAdapterOwnedHeader, validateOpenAiEndpointConfiguration } from "./adapters";
 import type { AiChatMessage, AiChatOptions, AiTestOutcome } from "../ai";
 
 // ─── 1. استرجاع المزودين وتكوين المزود الأساسي ───────────────────────────────
@@ -285,11 +285,16 @@ export function validateProviderInput(input: AiProviderInput): string | null {
     && input.apiEndpoint.trim() !== "" && !input.apiEndpoint.trim().startsWith("/")) {
     return "مسار API الفرعي يجب أن يبدأ بشرطة مائلة ويكون مساراً نسبياً.";
   }
+  const endpointError = validateOpenAiEndpointConfiguration(input.protocolType, base, input.apiEndpoint);
+  if (endpointError) return endpointError;
   /* ترويسات المزود المخصصة: المحجوبة (Host/Cookie/Transfer-Encoding/…)
      تُرفض هنا — قبل أن تصل يوماً إلى fetch. */
   const headerCheck = sanitizeCustomHeaders(input.customHeaders);
   if (!headerCheck.ok) {
     return headerCheck.reason ?? "ترويسات مخصصة غير صالحة.";
+  }
+  if (hasAdapterOwnedHeader(input.protocolType, headerCheck.headers)) {
+    return "ترويسة مخصصة تتعارض مع ترويسة يديرها محول المزود.";
   }
   const model = input.model?.trim();
   if (!model || !/^[A-Za-z0-9._:/-]{1,120}$/.test(model)) {
@@ -298,13 +303,13 @@ export function validateProviderInput(input: AiProviderInput): string | null {
   if (input.apiKey !== undefined && input.apiKey.trim().length > 0 && input.apiKey.trim().length < 4) {
     return "مفتاح API قصير جداً.";
   }
-  if (input.timeoutMs !== undefined && (input.timeoutMs < 1000 || input.timeoutMs > 120000)) {
+  if (input.timeoutMs !== undefined && (!Number.isInteger(input.timeoutMs) || input.timeoutMs < 1000 || input.timeoutMs > 120000)) {
     return "مهلة الاتصال (Timeout) يجب أن تتراوح بين 1000 و 120000 مللي ثانية.";
   }
-  if (input.maxTokens !== undefined && (input.maxTokens < 1 || input.maxTokens > 128000)) {
+  if (input.maxTokens !== undefined && (!Number.isInteger(input.maxTokens) || input.maxTokens < 1 || input.maxTokens > 128000)) {
     return "أقصى عدد للرموز (Max Tokens) يجب أن يكون بين 1 و 128000.";
   }
-  if (input.temperature !== undefined && (input.temperature < 0 || input.temperature > 2)) {
+  if (input.temperature !== undefined && (!Number.isFinite(input.temperature) || input.temperature < 0 || input.temperature > 2)) {
     return "درجة العشوائية (Temperature) يجب أن تكون بين 0 و 2.";
   }
   return null;
