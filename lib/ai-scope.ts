@@ -122,7 +122,15 @@ export function redactPersonNames(text: string, nameTokens: ReadonlySet<string>)
         continue;
       }
     }
-    if (matches(normalized)) parts[i] = "[اسم]";
+    // A format control may join two otherwise independent name words.
+    // Check the joined form AND the original fragments; mask the entire
+    // ambiguous run when any fragment is a registered name.
+    const controlFragments = parts[i].split(/\p{Cf}+/u);
+    if (matches(normalized) ||
+        (controlFragments.length > 1 &&
+         controlFragments.some((fragment) => matches(normalizeRedactionNameToken(fragment))))) {
+      parts[i] = "[اسم]";
+    }
   }
   return parts.join("");
 }
