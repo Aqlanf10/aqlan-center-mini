@@ -4,6 +4,15 @@
 // Set AQLAN_OPENAI_WITNESS=1, OPENAI_API_KEY and AQLAN_WITNESS_MODEL securely
 // in the process environment. No application session, patient data or DB access.
 import { randomBytes } from "node:crypto";
+import { pathToFileURL } from "node:url";
+
+// Accept the exact requested model or its dated snapshot, not a different
+// model family variant (e.g. a mini model sharing the requested prefix).
+export function isExpectedModel(requested, actual) {
+  return typeof actual === "string" && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}$/.test(actual) &&
+    (actual === requested || (actual.startsWith(`${requested}-`) &&
+      /^\d{4}-\d{2}-\d{2}$/.test(actual.slice(requested.length + 1))));
+}
 
 function fail(code) {
   console.log(JSON.stringify({ ok: false, code }));
@@ -42,12 +51,13 @@ async function main() {
     maxTokens: 256, timeoutMs: 15000,
   }, config);
   if (!result.ok || result.content.trim() !== "READY") return fail("PROVIDER_WITNESS_FAILED");
-  if (typeof result.model !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}$/.test(result.model) ||
-      (result.model !== model && !result.model.startsWith(`${model}-`))) return fail("UNEXPECTED_RESPONSE_MODEL");
+  if (!isExpectedModel(model, result.model)) return fail("UNEXPECTED_RESPONSE_MODEL");
   console.log(JSON.stringify({ ok: true, marker: "READY", model: result.model,
     protocol, latencyMs: result.latencyMs, at: new Date().toISOString(),
     scope: "direct-adapter-only-not-hosted-app-acceptance" }));
 }
 
 // Never print provider diagnostics, configuration, secrets or stack traces.
-main().catch(() => fail("WITNESS_RUNTIME_FAILED"));
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch(() => fail("WITNESS_RUNTIME_FAILED"));
+}
