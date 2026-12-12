@@ -303,13 +303,13 @@ export function validateProviderInput(input: AiProviderInput): string | null {
   if (input.apiKey !== undefined && input.apiKey.trim().length > 0 && input.apiKey.trim().length < 4) {
     return "مفتاح API قصير جداً.";
   }
-  if (input.timeoutMs !== undefined && (input.timeoutMs < 1000 || input.timeoutMs > 120000)) {
+  if (input.timeoutMs !== undefined && (!Number.isInteger(input.timeoutMs) || input.timeoutMs < 1000 || input.timeoutMs > 120000)) {
     return "مهلة الاتصال (Timeout) يجب أن تتراوح بين 1000 و 120000 مللي ثانية.";
   }
-  if (input.maxTokens !== undefined && (input.maxTokens < 1 || input.maxTokens > 128000)) {
+  if (input.maxTokens !== undefined && (!Number.isInteger(input.maxTokens) || input.maxTokens < 1 || input.maxTokens > 128000)) {
     return "أقصى عدد للرموز (Max Tokens) يجب أن يكون بين 1 و 128000.";
   }
-  if (input.temperature !== undefined && (input.temperature < 0 || input.temperature > 2)) {
+  if (input.temperature !== undefined && (!Number.isFinite(input.temperature) || input.temperature < 0 || input.temperature > 2)) {
     return "درجة العشوائية (Temperature) يجب أن تكون بين 0 و 2.";
   }
   return null;
