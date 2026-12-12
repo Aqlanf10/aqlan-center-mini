@@ -643,6 +643,19 @@ describe("التحقق من صحة مدخلات المزود (Provider Input Val
     expect(validateProviderInput({ ...validInput, baseUrl: "ftp://api.example.com" })).not.toBeNull();
   });
 
+  it("rejects nonnumeric, nonfinite and fractional integer provider settings before saving", () => {
+    for (const field of ["timeoutMs", "maxTokens", "temperature"] as const) {
+      for (const value of [null, NaN, Infinity, -Infinity, "1", true]) {
+        expect(validateProviderInput({ ...validInput, [field]: value } as AiProviderInput)).not.toBeNull();
+      }
+    }
+    expect(validateProviderInput({ ...validInput, timeoutMs: 15000.5 })).not.toBeNull();
+    expect(validateProviderInput({ ...validInput, maxTokens: 1024.5 })).not.toBeNull();
+    expect(validateProviderInput({ ...validInput, timeoutMs: 1000, maxTokens: 1, temperature: 0 })).toBeNull();
+    expect(validateProviderInput({ ...validInput, timeoutMs: 120000, maxTokens: 128000, temperature: 2 })).toBeNull();
+    expect(validateProviderInput({ ...validInput, temperature: 0.25 })).toBeNull();
+  });
+
   it("يرفض القيم الرقمية غير المنطقية للـ timeout أو maxTokens أو temperature", () => {
     expect(validateProviderInput({ ...validInput, timeoutMs: 500 })).not.toBeNull(); // أقل من 1000
     expect(validateProviderInput({ ...validInput, temperature: 2.5 })).not.toBeNull(); // أكبر من 2
