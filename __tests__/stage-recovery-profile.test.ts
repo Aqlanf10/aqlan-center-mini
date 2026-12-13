@@ -9,11 +9,11 @@ const dir=defaultMigrationsDir();
 const registry=async()=>Object.entries(JSON.parse(await readFile(path.join(dir,'stage-recovery/manifest.json'),'utf8')) as Record<string,string>)
   .map(([filename,hash])=>`INSERT INTO schema_migrations ("version", "name", "checksum", "applied_at", "adopted") VALUES ('${filename.slice(0,4)}', '${filename.slice(5,-4)}', '${hash}', '2026-12-02T03:30:00.000Z', FALSE);`);
 
-it('keeps the production/runtime migration list unchanged', async()=>{
+it('composes the numbered migrations with exactly the pinned archive profile', async()=>{
   const base=await loadMigrationFiles(dir);
   const all=await loadStageRecoveryMigrations(await registry(),dir);
-  expect(base).toHaveLength(68);
-  expect(all).toHaveLength(101);
+  expect(base).toHaveLength(69);
+  expect(all).toHaveLength(102);
   expect(all.map(f=>f.version)).toEqual(all.map(f=>f.version).sort());
   expect(all.filter(f=>!base.some(x=>x.version===f.version))).toContainEqual(expect.objectContaining({version:'0080',name:'patient_numbering'}));
 });

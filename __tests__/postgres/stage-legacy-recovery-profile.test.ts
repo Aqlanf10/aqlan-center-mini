@@ -48,8 +48,8 @@ it('runs canonical staged restore on a fresh target with the pinned historical s
     const result=await stagedRestore({archivePath,targetUrl:url.toString(),stagingDir,stageLegacyProfile:true});
     expect(result.errors).toEqual([]);
     expect(result).toMatchObject({ok:true,readyForCutover:false,documentsRestored:1,documentsVerified:1});
-    expect(result.migrationsApplied).toHaveLength(101);
-    expect(result.skippedMigrationRecordLines).toBe(101);
+    expect(result.migrationsApplied).toHaveLength(102);
+    expect(result.skippedMigrationRecordLines).toBe(102);
     expect(await readFile(join(stagingDir,storageKey))).toEqual(bytes);
     expect((await fixture.archiveTarget.query('SELECT patient_number FROM patients WHERE id=840')).rows).toEqual([{patient_number:'P-07004'}]);
     expect((await fixture.archiveTarget.query('SELECT patient_number FROM retired_patient_numbers WHERE patient_id=840')).rows).toEqual([{patient_number:'P-07429'}]);

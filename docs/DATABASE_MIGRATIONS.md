@@ -628,3 +628,7 @@ Exact-head CI and Staging verification remain required before Production rollout
 ### 0145 — Preserve the category of invoiced services
 
 `0145_invoiced_service_category_guard.sql` prevents changing a service's category after an invoice item references it. The database enforces the restriction for both the candidate and the previous staging application. Services without invoice items can still change category. To use a different category for future work, create a separate catalog service. The numbered runner and runtime register the same SQL bytes.
+
+### 0146 — Reversible presentation on the original photo record
+
+`0146_document_photo_appearance.sql` adds nullable `patient_documents.presentation_state` JSONB. The numbered and runtime runners use the same SQL bytes. It makes no changes to existing rows, file contents, storage keys, dimensions, diagnostic input, or numbering. Older application versions can still read original files; an application rollback must preserve the column and migration registry. Resetting the display keeps the original bytes and records the change separately in audit.

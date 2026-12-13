@@ -1,4 +1,5 @@
 import { INVOICED_SERVICE_CATEGORY_GUARD_SQL } from "../../lib/invoiced-service-category-guard";
+import { DOCUMENT_PHOTO_APPEARANCE_SQL } from "../../lib/document-photo-appearance-schema";
 import { LAB_SHADE_SPECIFICATION_SQL } from "../../lib/lab-shade-schema";
 import { ORTHO_WORKSPACE_SQL } from "../../lib/ortho-workspace-schema";
 import { AGREEMENT_REMINDER_GUARD_SQL } from "../../lib/agreement-reminder-guard-schema";
@@ -43,6 +44,8 @@ it('runtime registers exact additive contracts without fabricating facts, receip
   const categoryGuard = files.find(file => file.version === "0145")!;
   expect(categoryGuard.checksum).toBe("ffa00d54e2622284bbf8793e51c16f7f5d675426724a78dc7352442251b3835d");
   expect(categoryGuard.sql).toBe(INVOICED_SERVICE_CATEGORY_GUARD_SQL);
+  const appearance = files.find(file => file.version === "0146")!;
+  expect(appearance.sql).toBe(DOCUMENT_PHOTO_APPEARANCE_SQL);
   expect(approved).toMatchObject({name:"approved_agreement_principal",filename:"0064_approved_agreement_principal.sql",checksum:"aefc040a29c8b887a8eeca073103ce4268a8851b89e0025b406941e48f247655"});
   expect(approved.sql).toBe(APPROVED_AGREEMENT_SQL);
   const registered = (await fixture.source.query('SELECT version,name,checksum,adopted FROM schema_migrations ORDER BY version')).rows;
@@ -57,6 +60,7 @@ it('runtime registers exact additive contracts without fabricating facts, receip
     { version: "0089", name: "lab_shade_specification", checksum: createHash("sha256").update(LAB_SHADE_SPECIFICATION_SQL).digest("hex") },
     { version: "0140", name: "ortho_clinical_workspaces", checksum: createHash("sha256").update(ORTHO_WORKSPACE_SQL).digest("hex") },
     { version: "0145", name: "invoiced_service_category_guard", checksum: createHash("sha256").update(INVOICED_SERVICE_CATEGORY_GUARD_SQL).digest("hex") },
+    { version: "0146", name: "document_photo_appearance", checksum: createHash("sha256").update(DOCUMENT_PHOTO_APPEARANCE_SQL).digest("hex") },
   ].map(file => ({ version: file.version, name: file.name, checksum: file.checksum, adopted: false })));
   for (const table of ['hr_effective_streams', 'hr_effective_revisions', 'hr_temporal_write_receipts', 'hr_staff', 'hr_settings', 'inventory_purchase_receipts', 'ortho_clinical_workspaces', 'ortho_clinical_workspace_revisions']) {
     expect((await fixture.source.query(`SELECT count(*)::int AS n FROM ${table}`)).rows[0].n, table).toBe(0);
