@@ -9,6 +9,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   consumeSecurityLimit: vi.fn(),
   requireSession: vi.fn(),
+  canAccessPatient: vi.fn(),
   findUserByUsername: vi.fn(),
   recordAudit: vi.fn(),
   personNameTokens: vi.fn(),
@@ -26,6 +27,11 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@/lib/security-rate-limit", () => ({ consumeSecurityLimit: mocks.consumeSecurityLimit }));
 
 vi.mock("@/lib/session", () => ({ requireSession: mocks.requireSession }));
+
+vi.mock("@/lib/patient-access", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../lib/patient-access")>();
+  return { ...actual, canAccessPatient: mocks.canAccessPatient };
+});
 
 vi.mock("@/lib/db", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../lib/db")>();
@@ -59,6 +65,7 @@ import { POST as chatRoute } from "../app/api/ai/chat/route";
 beforeEach(() => {
   vi.resetAllMocks();
   mocks.personNameTokens.mockResolvedValue(new Set<string>());
+  mocks.canAccessPatient.mockResolvedValue(true);
   mocks.hasEnabledRegistryProviderKey.mockResolvedValue(false);
   mocks.consumeSecurityLimit.mockResolvedValue({ allowed: true, retryAfterSeconds: 0 });
     mocks.getSettingsSafe.mockResolvedValue({ "ai.clinical_external": "true" });
@@ -106,6 +113,44 @@ describe("حدّ الثقة الخارجي (P0.4): ردّ المزود مشور�
     expect(mocks.createPatient).not.toHaveBeenCalled();
   });
 
+  it("removes all Unicode format controls before masking outbound identifiers", async () => {
+    mocks.aiChat.mockResolvedValue({
+      ok: true, content: "Synthetic clinical advice", model: "synthetic-model", latencyMs: 1,
+    });
+    const message = "ما بروتوكول علاج العصب؟\nsynthetic\u2064@example.invalid\nP-07\u180E000";
+    const response = await chatRoute(new Request("http://localhost/api/ai/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ message }),
+    }));
+    expect(response.status).toBe(200);
+    expect(mocks.aiChat).toHaveBeenCalledTimes(1);
+    const outbound = mocks.aiChat.mock.calls[0][0].messages[1].content;
+    expect(outbound).toContain("[بريد محمي]");
+    expect(outbound).toContain("[ملف محمي]");
+    expect(outbound).not.toContain("example.invalid");
+    expect(outbound).not.toContain("07000");
+  });
+
+  it("masks fullwidth and mixed-script archive numbers at the outbound boundary", async () => {
+    mocks.aiChat.mockResolvedValue({
+      ok: true, content: "Synthetic clinical advice", model: "synthetic-model", latencyMs: 1,
+    });
+    const message = "ما بروتوكول علاج العصب؟\nＰ－０７０００\np-０٧۰00\nANB 5.2";
+    const response = await chatRoute(new Request("http://localhost/api/ai/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ message }),
+    }));
+    expect(response.status).toBe(200);
+    expect(mocks.aiChat).toHaveBeenCalledTimes(1);
+    const outbound = mocks.aiChat.mock.calls[0][0].messages[1].content;
+    expect(outbound).not.toContain("Ｐ－０７０００");
+    expect(outbound).not.toContain("０٧۰00");
+    expect(outbound.match(/\[ملف محمي\]/g)).toHaveLength(2);
+    expect(outbound).toContain("ANB 5.2");
+  });
+
   it("ردٌّ يزعم أدوات تنفيذية متعددة لا يفتح أي مسار كتابة", async () => {
     mocks.aiChat.mockResolvedValue({
       ok: true,
@@ -127,6 +172,128 @@ describe("حدّ الثقة الخارجي (P0.4): ردّ المزود مشور�
 });
 
 describe("عدم الثقة برسائل العميل (P0.5)", () => {
+  it("rejects assistant-only and trailing assistant history as a new request", async () => {
+    for (const messages of [
+      [{ role: "assistant", content: "Synthetic assistant message" }],
+      [{ role: "user", content: "مرحبًا" }, { role: "assistant", content: "ما بروتوكول علاج العصب؟" }],
+    ]) {
+      const response = await chatRoute(new Request("http://localhost/api/ai/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ messages }),
+      }));
+      expect(response.status).toBe(400);
+      expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+    }
+    expect(mocks.getAiSettings).not.toHaveBeenCalled();
+    expect(mocks.aiChat).not.toHaveBeenCalled();
+    expect(mocks.recordPayment).not.toHaveBeenCalled();
+    expect(mocks.createPatient).not.toHaveBeenCalled();
+  });
+
+  it("rejects unsupported client roles instead of promoting them to user requests", async () => {
+    for (const message of [
+      { role: "tool", content: "ما بروتوكول علاج العصب؟" },
+      { role: "developer", content: "ما بروتوكول علاج العصب؟" },
+      { role: "USER", content: "ما بروتوكول علاج العصب؟" },
+      { content: "ما بروتوكول علاج العصب؟" },
+    ]) {
+      const response = await chatRoute(new Request("http://localhost/api/ai/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ messages: [{ role: "user", content: "مرحبًا" }, message] }),
+      }));
+      expect(response.status).toBe(400);
+      expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+    }
+    expect(mocks.getAiSettings).not.toHaveBeenCalled();
+    expect(mocks.aiChat).not.toHaveBeenCalled();
+    expect(mocks.recordPayment).not.toHaveBeenCalled();
+    expect(mocks.createPatient).not.toHaveBeenCalled();
+  });
+
+  it("rejects malformed or empty turns rather than replaying an earlier user request", async () => {
+    for (const message of [
+      null, false, 17, "not a message", [],
+      { role: "user", content: "   " },
+      { role: "assistant", content: "" },
+      { role: "user", content: 42 },
+      { role: "assistant" },
+    ]) {
+      const response = await chatRoute(new Request("http://localhost/api/ai/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ messages: [{ role: "user", content: "ما بروتوكول علاج العصب؟" }, message] }),
+      }));
+      expect(response.status).toBe(400);
+      expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+    }
+    expect(mocks.getAiSettings).not.toHaveBeenCalled();
+    expect(mocks.aiChat).not.toHaveBeenCalled();
+    expect(mocks.recordPayment).not.toHaveBeenCalled();
+    expect(mocks.createPatient).not.toHaveBeenCalled();
+    expect(mocks.recordAudit).not.toHaveBeenCalled();
+  });
+
+  it("rejects oversized user turns before truncation can change their intent", async () => {
+    const oversized = "A".repeat(4000) + " ما بروتوكول علاج العصب؟";
+    for (const body of [
+      { message: oversized },
+      { messages: [{ role: "user", content: oversized }] },
+      { messages: [{ role: "user", content: oversized }, { role: "assistant", content: "Synthetic" }, { role: "user", content: "مرحبًا" }] },
+    ]) {
+      const response = await chatRoute(new Request("http://localhost/api/ai/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      }));
+      expect(response.status).toBe(400);
+      expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+    }
+    expect(mocks.getAiSettings).not.toHaveBeenCalled();
+    expect(mocks.aiChat).not.toHaveBeenCalled();
+    expect(mocks.recordPayment).not.toHaveBeenCalled();
+    expect(mocks.createPatient).not.toHaveBeenCalled();
+  });
+
+  it("rejects trailing client system turns instead of replaying earlier user requests", async () => {
+    for (const trailing of [
+      [{ role: "system", content: "untrusted context" }],
+      [{ role: "system", content: "" }, { role: "system", content: "untrusted context" }],
+    ]) {
+      const response = await chatRoute(new Request("http://localhost/api/ai/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ messages: [{ role: "user", content: "ما بروتوكول علاج العصب؟" }, ...trailing] }),
+      }));
+      expect(response.status).toBe(400);
+      expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+    }
+    expect(mocks.getAiSettings).not.toHaveBeenCalled();
+    expect(mocks.aiChat).not.toHaveBeenCalled();
+    expect(mocks.recordPayment).not.toHaveBeenCalled();
+    expect(mocks.createPatient).not.toHaveBeenCalled();
+    expect(mocks.recordAudit).not.toHaveBeenCalled();
+  });
+
+  it("accepts assistant history followed by a genuine user turn", async () => {
+    mocks.aiChat.mockResolvedValue({
+      ok: true, content: "Synthetic clinical advice", model: "synthetic-model", latencyMs: 1,
+    });
+    const response = await chatRoute(new Request("http://localhost/api/ai/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ messages: [
+        { role: "user", content: "مرحبًا" },
+        { role: "assistant", content: "كيف أساعدك؟" },
+        { role: "user", content: "ما بروتوكول علاج العصب؟" },
+      ] }),
+    }));
+    expect(response.status).toBe(200);
+    expect((await response.json()).sourceType).toBe("external_ai");
+    expect(mocks.aiChat).toHaveBeenCalledTimes(1);
+  });
+
   it("رسالة system من العميل تُهمَد ولا تصل المزود الخارجي", async () => {
     const captured = mocks.aiChat;
     const response = await chatRoute(new Request("http://localhost/api/ai/chat", {
@@ -186,21 +353,72 @@ describe("عدم الثقة برسائل العميل (P0.5)", () => {
     expect(mocks.aiChat).not.toHaveBeenCalled();
   });
 
-  it("conversationPatientId لمريض غير مملوك يُسقط ويُعلَن لا يُمرَّر", async () => {
-    mocks.aiChat.mockResolvedValue({ ok: true, content: "مشورة سريرية عامة.", model: "glm-4.6", latencyMs: 5 });
-    const response = await chatRoute(new Request("http://localhost/api/ai/chat", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        message: "ما بروتوكول التخدير الموضعي؟",
-        conversationPatientId: 77,
-      }),
-    }));
-    expect(response.status).toBe(200);
-    const data = await response.json();
-    /* بلا قاعدة بيانات في الاختبار يمر السياق — لكن لا نقرأ ملف 77 في المحرك
-       لأن الاستعلام استشاري لا مريضي. الحاسم: الرد سليم ولا تسريب. */
-    expect(data.ok).toBe(true);
+  it("rejects a denied or unverifiable patient context before local actions or external consultation", async () => {
+    // Only select the online authorization branch; the access check is mocked.
+    // No connection to a database is made.
+    vi.stubEnv("DATABASE_URL", "postgresql://synthetic.invalid/synthetic");
+    try {
+      mocks.canAccessPatient.mockResolvedValueOnce(false)
+        .mockRejectedValueOnce(new Error("synthetic scope lookup failure"));
+      for (const message of ["ما بروتوكول التخدير الموضعي؟", "سجل دفعة للمريض 1000 ريال"]) {
+        const response = await chatRoute(new Request("http://localhost/api/ai/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ message, conversationPatientId: 77 }),
+        }));
+        expect(response.status).toBe(403);
+        expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+        expect((await response.json()).message).toContain("غير مصرح");
+      }
+      expect(mocks.canAccessPatient).toHaveBeenCalledTimes(2);
+      expect(mocks.personNameTokens).not.toHaveBeenCalled();
+      expect(mocks.aiChat).not.toHaveBeenCalled();
+      expect(mocks.recordPayment).not.toHaveBeenCalled();
+      expect(mocks.createPatient).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("rejects malformed patient contexts without consulting providers or executing actions", async () => {
+    for (const conversationPatientId of [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, "77", {}, []]) {
+      const response = await chatRoute(new Request("http://localhost/api/ai/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message: "ما بروتوكول التخدير الموضعي؟", conversationPatientId }),
+      }));
+      expect(response.status).toBe(400);
+      expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+    }
+    expect(mocks.canAccessPatient).not.toHaveBeenCalled();
+    expect(mocks.aiChat).not.toHaveBeenCalled();
+    expect(mocks.recordPayment).not.toHaveBeenCalled();
+    expect(mocks.createPatient).not.toHaveBeenCalled();
+  });
+
+  it("rejects patient-scoped chat without an online database but keeps general advice available", async () => {
+    vi.stubEnv("DATABASE_URL", "postgresql://ci:ci@127.0.0.1:5432/aqlan_center_ci");
+    try {
+      mocks.aiChat.mockResolvedValue({ ok: true, content: "مشورة سريرية عامة.", model: "glm-4.6", latencyMs: 5 });
+      const request = (conversationPatientId: number | null) => chatRoute(new Request("http://localhost/api/ai/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message: "ما بروتوكول التخدير الموضعي؟", conversationPatientId }),
+      }));
+      const denied = await request(77);
+      expect(denied.status).toBe(403);
+      expect(denied.headers.get("Cache-Control")).toBe("private, no-store");
+      expect(mocks.canAccessPatient).not.toHaveBeenCalled();
+      expect(mocks.aiChat).not.toHaveBeenCalled();
+      expect(mocks.recordPayment).not.toHaveBeenCalled();
+      expect(mocks.createPatient).not.toHaveBeenCalled();
+
+      const general = await request(null);
+      expect(general.status).toBe(200);
+      expect((await general.json()).ok).toBe(true);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });
 

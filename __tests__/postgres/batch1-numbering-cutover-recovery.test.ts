@@ -1240,8 +1240,14 @@ describe("Batch 1 (#636) PostgreSQL Integration: Owner Authority, Independent Nu
         }
       } finally {
         await db.resetPoolForTesting();
-        await maintLag.query(`DROP DATABASE IF EXISTS "${lagDbName}" WITH (FORCE)`).catch(() => {});
-        await maintLag.end();
+        // All test-owned pools must be closed before dropping this database.
+        // FORCE can race a closing pg socket (57P01) and hide leaked sessions.
+        // A normal DROP waits for exiting backends and fails if a session remains.
+        try {
+          await maintLag.query(`DROP DATABASE IF EXISTS "${lagDbName}"`);
+        } finally {
+          await maintLag.end();
+        }
       }
     } finally {
       await Promise.all([srcPool.end(), numOpPool.end(), numResPool.end()]);

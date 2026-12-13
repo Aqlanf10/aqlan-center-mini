@@ -60,6 +60,30 @@ describe("external consult plan", () => {
     }
   });
 
+  it("blocks hidden or vocalized clinical words from the administrative external path", () => {
+    for (const message of [
+      "اكتب رسالة عن ع\u200Bصب",
+      "اكتب رسالة عن تخ\u2060دير",
+      "اكتب رسالة عن تَخْدِير",
+      "اكتب رسالة عن عـصب",
+      "اكتب رسالة عن amoxi\u00ADcillin",
+      "اكتب رسالة عن ا\u0654لم",
+      "اكتب رسالة عن ا\u2062\u0654لم",
+      "اكتب رسالة عن ع\u06D6صب",
+      "اكتب رسالة عن تخ\u2062دير",
+      "اكتب رسالة عن ﺗﻘﻮﻳﻢ",
+      "اكتب رسالة عن ａｍｏｘｉｃｉｌｌｉｎ",
+    ]) {
+      expect(hasClinicalSignal(message), message).toBe(true);
+      expect(externalConsultPlan({ ...base, intent: "clinical_general", message }))
+        .toEqual({ kind: "clinical_blocked", reason: "scope" });
+      expect(externalConsultPlan({ ...base, intent: "clinical_scope_rejection", clinicalIdentity: false, message }))
+        .toEqual({ kind: "none" });
+    }
+    expect(externalConsultPlan({ ...base, intent: "clinical_general", message: adminRequest }))
+      .toEqual({ kind: "administrative" });
+  });
+
   it("the administrative prompt forbids clinical advice", () => {
     expect(ADMIN_ASSISTANT_SYSTEM_PROMPT).toContain("لا تقدّم أي رأي سريري");
   });
@@ -81,6 +105,15 @@ describe("(review) administrative dispatch is explicit, clinical-safe and name-f
       .toEqual({ kind: "administrative" });
     expect(externalConsultPlan({ ...base, clinicalIdentity: false, intent: "clinical_scope_rejection", message: clinicalQuestion }))
       .toEqual({ kind: "none" });
+  });
+
+  it("masks names split by Unicode controls or written with compatibility letters", () => {
+    const tokens = new Set(["سعيد", "احمد", "alice"]);
+    for (const name of ["س\u2062عيد", "ﺳﻌﻴﺪ", "ا\u0654حمد", "س\u06D6عيد", "Ａｌｉｃｅ"]) {
+      expect(redactPersonNames("إعلان إلى " + name + " غدًا", tokens), name)
+        .toBe("إعلان إلى [اسم] غدًا");
+    }
+    expect(redactPersonNames("إعلان عام غدًا", tokens)).toBe("إعلان عام غدًا");
   });
 
   it("names of people registered in the clinic are masked before anything leaves", () => {

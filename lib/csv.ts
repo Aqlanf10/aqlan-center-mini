@@ -16,17 +16,16 @@
 export function csvCell(value: unknown): string {
   if (value === null || value === undefined) return "";
   const raw = String(value);
-  // Quoting a CSV cell alone does not prevent spreadsheet formula execution.
-  // Inspect a normalized copy only; never normalize the exported patient text.
+  // Spreadsheet programs can interpret a quoted CSV cell as a formula.
+  // Preserve canonical negative numbers (including PostgreSQL numeric strings),
+  // but force formula-like text into a literal cell before CSV escaping.
+  const negativeNumber = /^-\d+(?:\.\d+)?$(?![\s\S])/.test(raw)
+    || (typeof value === "number" && Number.isFinite(value)) || typeof value === "bigint";
+  // Reuse the normalized inspection from #721 without altering exported text.
   const probe = raw.normalize("NFKC");
-  const formulaLike = /^[\p{White_Space}\p{Cf}\p{Cc}]*[=+\-@]/u.test(probe)
+  const dangerousText = /^[\p{White_Space}\p{Cf}\p{Cc}]*[=+\-@]/u.test(probe)
     || /^[\p{White_Space}\p{Cf}]*[\t\r\n]/u.test(probe);
-  // PostgreSQL may return signed numeric amounts as strings. A plain negative
-  // decimal has no executable expression; preserve it for financial totals.
-  const plainNegative = /^-\d+(?:\.\d+)?$/.test(raw);
-  const text = typeof value === "string" && formulaLike && !plainNegative
-    ? "'" + raw
-    : raw;
+  const text = dangerousText && !negativeNumber ? "'" + raw : raw;
   if (!/[",\n\r]/.test(text)) return text;
   return `"${text.replace(/"/g, '""')}"`;
 }

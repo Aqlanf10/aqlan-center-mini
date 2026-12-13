@@ -27,8 +27,9 @@ export async function canAccessPatient(
     const user = client ? await findUserByUsername(session.username, client) : await findUserByUsername(session.username);
     if (!user || !user.isActive || (client && session.expiresAt < Date.now())) return false;
     if (permission && user.permissions?.[permission] !== true) return false;
-    if (user.permissions?.canViewAllPatients) return true;
+    // An all-patient grant never substitutes for a current clinician linkage.
     if (!user.partyId) return false;
+    if (user.permissions?.canViewAllPatients === true) return true;
     const allowed = await (client ? (ownershipLockMode ? doctorOwnsPatient(user.partyId, patientId, client, ownershipLockMode) : doctorOwnsPatient(user.partyId, patientId, client)) : doctorOwnsPatient(user.partyId, patientId));
     return allowed && (!client || session.expiresAt >= Date.now());
   } catch (error) {
