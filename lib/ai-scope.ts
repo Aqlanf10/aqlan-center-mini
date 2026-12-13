@@ -48,6 +48,10 @@ const CLINICAL_SIGNALS = [
   "قرحة", "قرح", "فموي", "فموية", "كسر", "السن", "سنه", "ضرس", "اضراس", "أضراس", "ناب",
   "حالة", "مصاب", "مصابة", "مريض", "مريضة", "المريض", "توصيات", "أعراض", "اعراض", "نزف",
   "amoxicillin", "ibuprofen", "paracetamol", "antibiotic", "dose", "infection",
+  // Mixed Arabic/English administrative wording must not hide dental clinical topics.
+  "root canal", "endodontic", "pulpitis", "toothache", "orthodontic", "malocclusion",
+  "cephalometr", "periodont", "gingivitis", "dental implant", "tooth extraction",
+  "local anesthe", "local anaesthe", "oral surgery", "dental crown",
 ];
 
 // Normalize before classifying so compatibility forms, invisible formatting,
