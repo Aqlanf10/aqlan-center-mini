@@ -124,8 +124,19 @@ describe("مطابقة أرقام الهواتف", () => {
     ["", "١٢٣٤", false],
     ["غير متاح", "1234", false],
   ] as const)("matches digit scripts without changing number boundaries: %s / %s", (left, right, expected) => {
-    expect(samePhone(left, right)).toBe(expected);
-    expect(samePhone(right, left)).toBe(expected);
+    const matches = (given: string, stored: string) => findDuplicates(
+      { fullName: "SYNTHETIC A", phone: given, altPhone: null, birthYear: null },
+      [patient({ fullName: "UNRELATED B", phone: stored, altPhone: null })],
+    ).some(match => match.reason === "phone");
+    expect(matches(left, right)).toBe(expected);
+    expect(matches(right, left)).toBe(expected);
+  });
+
+  it("does not broaden the shared authentication matcher when warning on duplicates", () => {
+    expect(samePhone("١٢٣٤", "1234")).toBe(false);
+    expect(samePhone("٩٩٩٠٠٠١٢٣", "999000123")).toBe(false);
+    expect(samePhone("111111111٩٩٩٠٠٠١٢٣", "967999000123")).toBe(false);
+    expect(samePhone("999000123", "967999000123")).toBe(true);
   });
 
   it("warns on an existing alternative phone written in Arabic digits", () => {

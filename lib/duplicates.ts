@@ -50,17 +50,22 @@ export function nameTokens(raw: string): string[] {
  */
 export function samePhone(a: string | null, b: string | null): boolean {
   if (!a || !b) return false;
-  // Fold Arabic-Indic and Eastern Arabic-Indic digits before stripping separators.
-  // Keep the existing local/international and short-number matching rules.
-  const digitsOnly = (value: string) => value
-    .replace(/[٠-٩]/g, (digit) => String(digit.charCodeAt(0) - 0x0660))
-    .replace(/[۰-۹]/g, (digit) => String(digit.charCodeAt(0) - 0x06f0))
-    .replace(/\D/g, "");
-  const digitsA = digitsOnly(a);
-  const digitsB = digitsOnly(b);
+  const digitsA = a.replace(/\D/g, "");
+  const digitsB = b.replace(/\D/g, "");
   if (!digitsA || !digitsB) return false;
   if (digitsA.length < 7 || digitsB.length < 7) return digitsA === digitsB;
   return digitsA.slice(-9) === digitsB.slice(-9);
+}
+
+// Only duplicate warnings may fold digit scripts; authentication keeps its existing matcher.
+function normalizeDuplicatePhone(value: string): string {
+  return value
+    .replace(/[٠-٩]/g, (digit) => String(digit.charCodeAt(0) - 0x0660))
+    .replace(/[۰-۹]/g, (digit) => String(digit.charCodeAt(0) - 0x06f0));
+}
+
+function sameDuplicatePhone(a: string, b: string): boolean {
+  return samePhone(normalizeDuplicatePhone(a), normalizeDuplicatePhone(b));
 }
 
 export interface CandidatePatient {
@@ -118,7 +123,7 @@ export function findDuplicates(
 
   for (const candidate of candidates) {
     const candidatePhones = [candidate.phone, candidate.altPhone].filter(Boolean) as string[];
-    const phoneMatch = candidatePhones.some((stored) => phones.some((given) => samePhone(given, stored)));
+    const phoneMatch = candidatePhones.some((stored) => phones.some((given) => sameDuplicatePhone(given, stored)));
     const sameName = normalizeName(candidate.fullName) === target;
     const overlap = nameOverlap(input.fullName, candidate.fullName);
     const sameYear =
