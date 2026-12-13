@@ -52,25 +52,36 @@ const CLINICAL_SIGNALS = [
 
 // Normalize before classifying so compatibility forms, invisible formatting,
 // Arabic vowel marks and elongation cannot hide a clinical term from the gate.
-function normalizeClinicalSignalText(text: string): string {
-  return text.replace(/\p{Cf}/gu, "")
+function normalizeClinicalSignalText(text: string, foldLatinDiacritics: boolean): string {
+  const cleaned = text.replace(/\p{Cf}/gu, "")
     .replace(/\u0640/g, "")
     .normalize("NFKC")
-    .toLowerCase()
-    .replace(/\p{M}/gu, "")
+    .toLowerCase();
+  // Folding Arabic hamza changes the meaning of ordinary staff copy. Only
+  // deaccent Latin letters in the fallback, then recompose the other scripts.
+  const folded = foldLatinDiacritics
+    ? cleaned.normalize("NFD").replace(/(\p{Script=Latin})\p{M}+/gu, "$1").normalize("NFC")
+    : cleaned;
+  return folded.replace(/\p{M}/gu, "")
     .replace(/\s+/g, " ");
 }
 
-const NORMALIZED_CLINICAL_SIGNALS = CLINICAL_SIGNALS.map(normalizeClinicalSignalText);
+const CLINICAL_SIGNAL_FORMS = ([false, true] as const).map((foldLatinDiacritics) => ({
+  foldLatinDiacritics,
+  signals: [...new Set(CLINICAL_SIGNALS.map((text) => normalizeClinicalSignalText(text, foldLatinDiacritics)))],
+}));
 
 export function hasClinicalSignal(text: string): boolean {
-  const normalized = ` ${normalizeClinicalSignalText(text)} `;
-  // A formatting control can stand in for the space in a multiword signal.
-  // Match its compact form as well, including mixed intra-word controls.
-  const compact = normalized.replace(/\s+/g, "");
-  return NORMALIZED_CLINICAL_SIGNALS.some((signal) =>
-    normalized.includes(signal) ||
-    (signal.includes(" ") && compact.includes(signal.replace(/\s+/g, ""))));
+  // Keep the composed matcher and also recognize base letters after removing
+  // marks. Any positive form is enough to keep text in clinical scope.
+  return CLINICAL_SIGNAL_FORMS.some(({ foldLatinDiacritics, signals }) => {
+    const normalized = ` ${normalizeClinicalSignalText(text, foldLatinDiacritics)} `;
+    // A formatting control can stand in for the space in a multiword signal.
+    const compact = normalized.replace(/\s+/g, "");
+    return signals.some((signal) =>
+      normalized.includes(signal) ||
+      (signal.includes(" ") && compact.includes(signal.replace(/\s+/g, ""))));
+  });
 }
 
 /**

@@ -90,6 +90,14 @@ describe("external consult plan", () => {
       .toEqual({ kind: "administrative" });
   });
 
+  it("keeps accented and canonically equivalent clinical terms clinical and keeps ordinary staff copy administrative", () => {
+    for (const term of ["amoxicilliń", "paracétamol", "تَخْدِير"]) {
+      expect(hasClinicalSignal(term.normalize("NFC"))).toBe(true);
+      expect(hasClinicalSignal(term.normalize("NFD"))).toBe(true);
+    }
+    expect(hasClinicalSignal(adminRequest)).toBe(false);
+  });
+
   it("the administrative prompt forbids clinical advice", () => {
     expect(ADMIN_ASSISTANT_SYSTEM_PROMPT).toContain("لا تقدّم أي رأي سريري");
   });
