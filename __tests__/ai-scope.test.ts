@@ -132,6 +132,23 @@ describe("external consult plan", () => {
     }
   });
 
+  it("keeps punctuation-separated multiword clinical terms local by default", () => {
+    for (const term of ["root/canal", "root.canal", "root_canal", "dental/implant",
+      "tooth:extraction", "oral،surgery", "local(anesthesia)", "ضغط/الدم", "ضغط،الدم"]) {
+      const message = "اكتب رسالة عن " + term;
+      expect(hasClinicalSignal(message), message).toBe(true);
+      expect(externalConsultPlan({ ...base, intent: "clinical_general", message }))
+        .toEqual({ kind: "clinical_blocked", reason: "scope" });
+      expect(externalConsultPlan({ ...base, intent: "clinical_scope_rejection", clinicalIdentity: false, message }))
+        .toEqual({ kind: "none" });
+    }
+    for (const message of ["اكتب رسالة عن staff/meeting", "اكتب رسالة عن payment.schedule", adminRequest]) {
+      expect(hasClinicalSignal(message), message).toBe(false);
+      expect(externalConsultPlan({ ...base, intent: "clinical_general", message }))
+        .toEqual({ kind: "administrative" });
+    }
+  });
+
   it("the administrative prompt forbids clinical advice", () => {
     expect(ADMIN_ASSISTANT_SYSTEM_PROMPT).toContain("لا تقدّم أي رأي سريري");
   });
