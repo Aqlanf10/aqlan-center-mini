@@ -9,6 +9,7 @@ import type { OrthoSectionKey, ResolvedOrthoAccess } from "./ortho-privacy";
 import type { MeasurementAnalysis } from "./orthocore/types";
 import { prepareMiniCephDraft } from "./mini-ortho-ceph-draft";
 import { MINI_CAST_DRAFTS_KEY, prepareMiniCastDraft } from "./mini-ortho-cast-draft";
+import { MINI_FRONTAL_DRAFTS_KEY, prepareMiniFrontalDraft } from "./mini-ortho-frontal-draft";
 
 const analysisSection: Record<MeasurementAnalysis["analysisType"], OrthoSectionKey> = {
   cephalometric: "ceph",
@@ -119,6 +120,7 @@ export function filterWorkspaceByPrivacy(
         "model3d",
         "measurements",
         "cast_drafts",
+        "frontal_drafts",
         "diagnosis",
         "plan",
         "appliances",
@@ -160,6 +162,7 @@ export function filterWorkspaceByPrivacy(
     next.approvedAnalyses = [];
   }
   if (!access.sections.cast_drafts) hiddenSections.push("cast_drafts");
+  if (!access.sections.frontal_drafts || !access.fields.previousPhotos) hiddenSections.push("frontal_drafts");
   if (!access.sections.diagnosis) {
     hiddenSections.push("diagnosis");
     next.problems = [];
@@ -194,6 +197,7 @@ export function filterWorkspaceByPrivacy(
   if (next.orthoCoreCase && typeof next.orthoCoreCase === "object") {
     const oc = structuredClone(next.orthoCoreCase as Record<string, unknown>);
     if (!access.sections.cast_drafts) delete oc[MINI_CAST_DRAFTS_KEY];
+    if (!access.sections.frontal_drafts || !access.fields.previousPhotos) delete oc[MINI_FRONTAL_DRAFTS_KEY];
     if (!access.sections.medical_history || !access.fields.medicalHistory) {
       delete oc.questionnaire;
       delete oc.medicalAlerts;
@@ -346,6 +350,7 @@ export async function saveOrthoWorkspaceRecord(
     authorize: (client: DbClient) => Promise<boolean>;
     cephDraft?: { input: unknown };
     castDraft?: { input: unknown };
+    frontalDraft?: { input: unknown };
   },
 ): Promise<
   | { ok: true; record: OrthoWorkspaceRecord; draftId?: string }
@@ -354,8 +359,9 @@ export async function saveOrthoWorkspaceRecord(
   await db.ensureSchema();
   const pool = db.getPool();
 
-  const { orthoCaseId, actorRole, cephDraft, castDraft } = options;
-  if ((cephDraft && castDraft) || ((cephDraft || castDraft) && (orthoCaseId === null || Object.keys(incoming).length !== 0))) {
+  const { orthoCaseId, actorRole, cephDraft, castDraft, frontalDraft } = options;
+  const draftCommands = Number(Boolean(cephDraft)) + Number(Boolean(castDraft)) + Number(Boolean(frontalDraft));
+  if (draftCommands > 1 || (draftCommands === 1 && (orthoCaseId === null || Object.keys(incoming).length !== 0))) {
     return { ok: false, status: 400, message: "اختر حالة تقويم لإضافة مسودة مستقلة." };
   }
   const scope = workspaceScopeKey(orthoCaseId);
@@ -392,9 +398,11 @@ export async function saveOrthoWorkspaceRecord(
 
     const draft = cephDraft && orthoCaseId !== null
       ? await prepareMiniCephDraft(client, { patientId, caseId: orthoCaseId }, existing.orthoCoreCase, cephDraft.input, actorUsername)
-      : castDraft ? prepareMiniCastDraft(existing.orthoCoreCase, castDraft.input) : null;
+      : castDraft ? prepareMiniCastDraft(existing.orthoCoreCase, castDraft.input)
+      : frontalDraft && orthoCaseId !== null
+        ? await prepareMiniFrontalDraft(client, { patientId, caseId: orthoCaseId }, existing.orthoCoreCase, frontalDraft.input) : null;
     if (draft && !draft.ok) return draft;
-    const commandType = castDraft ? "save_cast_draft" : cephDraft ? "save_ceph_draft" : "save_workspace";
+    const commandType = castDraft ? "save_cast_draft" : cephDraft ? "save_ceph_draft" : frontalDraft ? "save_frontal_draft" : "save_workspace";
     const patch = draft ? { orthoCoreCase: draft.orthoCoreCase } : incoming;
     const merged = mergeOrthoWorkspaceRecord(patientId, { ...existing, ...patch }, orthoCaseId);
     const next: OrthoWorkspaceRecord = {

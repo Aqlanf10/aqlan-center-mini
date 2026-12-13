@@ -26,7 +26,7 @@ export function clinicalWorkspaceAccess(role: "admin" | "doctor", central: Clini
     },
     sections: {
       followup: true, overview: true, medical_history: true, exam: true, media: viewImages,
-      photo_analysis: false, ceph: viewImages, model3d: false, measurements: false, cast_drafts: true, diagnosis: true,
+      photo_analysis: false, ceph: viewImages, model3d: false, measurements: false, cast_drafts: true, frontal_drafts: viewImages, diagnosis: true,
       plan: viewPlan, appliances: viewPlan, sessions: true, retention: true, reports: true,
     },
     fields: {

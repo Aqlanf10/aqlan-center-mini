@@ -17,6 +17,7 @@ import type { OrthoWorkspaceRecord } from "@/lib/ortho-workspace-types";
 import { recordAudit } from "@/lib/db";
 import { canAccessPatient } from "@/lib/patient-access";
 import { MINI_CAST_DRAFTS_KEY } from "@/lib/mini-ortho-cast-draft";
+import { MINI_FRONTAL_DRAFTS_KEY } from "@/lib/mini-ortho-frontal-draft";
 
 export const dynamic = "force-dynamic";
 
@@ -263,7 +264,7 @@ export async function PUT(
   if (sanitizedIncoming.orthoCoreCase) {
     const nested = { ...sanitizedIncoming.orthoCoreCase };
     const previous = current.orthoCoreCase ?? {};
-    for (const key of ["analyses", "cephAnalyses", MINI_CAST_DRAFTS_KEY]) nested[key] = previous[key];
+    for (const key of ["analyses", "cephAnalyses", MINI_CAST_DRAFTS_KEY, MINI_FRONTAL_DRAFTS_KEY]) nested[key] = previous[key];
     if (!perms["photos.edit"]) nested.media = previous.media;
     if (!perms["plan.approve"]) nested.treatmentPlan = previous.treatmentPlan;
     sanitizedIncoming.orthoCoreCase = nested;
@@ -324,15 +325,16 @@ export async function POST(
   }
   const command = clinicalObject(input);
   const isCast = command?.operation === "append-cast-draft";
-  if (!command || (!isCast && command.operation !== "append-ceph-draft") ||
+  const isFrontal = command?.operation === "append-frontal-draft";
+  if (!command || (!isCast && !isFrontal && command.operation !== "append-ceph-draft") ||
     typeof command.expectedRevision !== "number" ||
     !Number.isSafeInteger(command.expectedRevision) || command.expectedRevision < 0 ||
-    !clinicalObject(isCast ? command.cast : command.trace)) {
+    !clinicalObject(isCast ? command.cast : isFrontal ? command.frontal : command.trace)) {
     return NextResponse.json({ message: "طلب حفظ مسودة القياس غير صالح." }, { status: 422, headers: NO_STORE_HEADERS });
   }
   const requirement = isCast
     ? { permission: "cast_drafts.edit", section: "cast_drafts" } as const
-    : { permission: "measurements.perform", section: "ceph", field: "previousPhotos" } as const;
+    : { permission: "measurements.perform", section: isFrontal ? "frontal_drafts" : "ceph", field: "previousPhotos" } as const;
   const access = await evaluateOrthoPermission(session, requirement, scope);
   if (!access.allowed || !access.access?.permissions["records.edit"] ||
     (isCast ? !access.access.permissions["records.read"] || !access.access.sections.exam : !access.access.permissions["photos.view"])) {
@@ -340,7 +342,7 @@ export async function POST(
   }
   const saved = await saveOrthoWorkspaceRecord(patientId, {}, session.username, command.expectedRevision, {
     orthoCaseId, actorRole: session.role,
-    ...(isCast ? { castDraft: { input: command.cast } } : { cephDraft: { input: command.trace } }),
+    ...(isCast ? { castDraft: { input: command.cast } } : isFrontal ? { frontalDraft: { input: command.frontal } } : { cephDraft: { input: command.trace } }),
     authorize: async client => {
       const fresh = await evaluateOrthoPermission(session, requirement, scope, client);
       return fresh.allowed && isDeepStrictEqual(fresh.access, access.access);

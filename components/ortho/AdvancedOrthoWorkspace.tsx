@@ -16,6 +16,9 @@ import { MiniCephAnalysis, type MiniCephInput, type MiniCephSavedTrace } from ".
 import { MiniCephArchive } from "./MiniCephArchive";
 import { verifyMiniCephRaster, compileMiniCephTrace } from "@/lib/mini-ortho-ceph-trace";
 import { MiniCastAnalysis } from "./MiniCastAnalysis";
+import { MiniFrontalAnalysis, type FrontalInput } from "./MiniFrontalAnalysis";
+import { verifyMiniFrontalRaster } from "@/lib/mini-ortho-frontal-trace";
+import type { SavedMiniFrontalDraft } from "@/lib/mini-ortho-frontal-draft";
 import { recordedMiniCastStage } from "@/lib/mini-ortho-cast-input";
 import type { SavedMiniCastDraft } from "@/lib/mini-ortho-cast-draft";
 import type { MiniCephDraft } from "@/lib/mini-ortho-ceph-draft";
@@ -97,6 +100,7 @@ function PatientWorkspace({
   const nativePaneGuard = useRef<(() => boolean) | null>(null);
   const analysisPaneGuard = useRef<(() => boolean) | null>(null);
   const castPaneGuard = useRef<(() => boolean) | null>(null);
+  const frontalPaneGuard = useRef<(() => boolean) | null>(null);
   const unresolvedMeasurementSave = useRef(false);
 
   const [record, setRecord] = useState<OrthoWorkspaceRecord>(() =>
@@ -240,7 +244,7 @@ function PatientWorkspace({
 
   const canLeavePane = useCallback(() => canLeaveMiniOrthoPane(
     activeTab === "sessions" ? nativePaneGuard.current : activeTab === "analysis"
-      ? () => (analysisPaneGuard.current?.() ?? true) && (castPaneGuard.current?.() ?? true) : null,
+      ? () => (analysisPaneGuard.current?.() ?? true) && (castPaneGuard.current?.() ?? true) && (frontalPaneGuard.current?.() ?? true) : null,
     !!autosaveTimer.current, saveInFlight.current, savingState === "error",
   ), [activeTab, savingState]);
   useEffect(() => onNavigationGuardChange?.(canLeavePane), [onNavigationGuardChange, canLeavePane]);
@@ -387,6 +391,76 @@ function PatientWorkspace({
       saveInFlight.current = false;
     }
   }, [patientId, perms, loadedTicket]);
+
+  const registerFrontalPaneGuard = useCallback((guard: () => boolean) => {
+    frontalPaneGuard.current = guard;
+    return () => { if (frontalPaneGuard.current === guard) frontalPaneGuard.current = null; };
+  }, []);
+  const frontalPhotos = useMemo(() => liveCase === null || !canViewPhotos ? [] : liveDocs.flatMap(doc => {
+    if (doc.removedAt !== null || doc.parentDocumentId != null) return [];
+    const raster = verifyMiniFrontalRaster({ patientId, caseId: liveCase.id }, {
+      ...doc, patientId, orthoCaseId: doc.orthoCaseId ?? null, removedAt: doc.removedAt,
+      mimeType: doc.mimeType ?? "", width: doc.width ?? null, height: doc.height ?? null,
+    });
+    return raster ? [{ ...raster, title: doc.title }] : [];
+  }), [liveCase, canViewPhotos, liveDocs, patientId]);
+  const frontalDrafts = useMemo(() => {
+    const entries = workspaceMatchesCase ? record.orthoCoreCase?.miniFrontalDrafts : null;
+    if (!Array.isArray(entries)) return [];
+    return entries.filter((row): row is SavedMiniFrontalDraft =>
+      row?.status === "draft" && typeof row.id === "string" && row.id.startsWith("mini-frontal-") &&
+      row.landmarks && Array.isArray(row.metrics) && frontalPhotos.some(photo => row.documentId === photo.documentId &&
+        row.stage === photo.stage && row.imageWidth === photo.width && row.imageHeight === photo.height));
+  }, [frontalPhotos, record.orthoCoreCase, workspaceMatchesCase]);
+
+  const saveFrontalDraft = useCallback(async (frontal: FrontalInput) => {
+    const current = latestRecordRef.current;
+    if (unresolvedMeasurementSave.current) throw new Error("حدّث الصفحة للتحقق من الحفظ السابق قبل محاولة أخرى.");
+    if (loadTicket.current !== loadedTicket || current.patientId !== patientId || current.orthoCaseId === null ||
+        !frontalPhotos.some(photo => photo.caseId === current.orthoCaseId && photo.documentId === frontal.documentId
+          && photo.stage === frontal.stage) || !perms.can("records.edit") || !perms.can("photos.view") ||
+        !perms.can("measurements.perform") || !perms.canField("previousPhotos") || !perms.canSection("frontal_drafts") ||
+        saveInFlight.current || autosaveTimer.current) {
+      throw new Error("الحالة غير جاهزة للحفظ. راجع الحالة والصلاحيات.");
+    }
+    saveInFlight.current = true;
+    unresolvedMeasurementSave.current = true;
+    const endpoint = `/api/ortho/workspace/${patientId}?orthoCaseId=${current.orthoCaseId}`;
+    try {
+      const response = await fetch(endpoint, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ operation: "append-frontal-draft", frontal, expectedRevision: current.revision }),
+      });
+      const payload = await response.json().catch(() => null);
+      if (!response.ok) {
+        if (response.status < 500 && response.status !== 409) unresolvedMeasurementSave.current = false;
+        throw new Error(payload?.message ?? "تعذّر حفظ مسودة صورة الوجه.");
+      }
+      if (response.status !== 201 || typeof payload?.draftId !== "string" || payload.revision !== current.revision + 1) {
+        throw new Error("تعذّر التحقق من وصل الحفظ.");
+      }
+      const read = await fetch(endpoint, { cache: "no-store" });
+      const data = await read.json().catch(() => null) as { workspace?: OrthoWorkspaceRecord } | null;
+      const persisted = data?.workspace;
+      const entries = persisted?.orthoCoreCase?.miniFrontalDrafts;
+      if (!read.ok || loadTicket.current !== loadedTicket || !persisted || persisted.patientId !== patientId ||
+        persisted.orthoCaseId !== current.orthoCaseId || persisted.revision < payload.revision ||
+        !Array.isArray(entries) || !entries.some(entry => entry?.id === payload.draftId &&
+          entry.documentId === frontal.documentId && entry.stage === frontal.stage)) {
+        throw new Error("تعذّر التأكد من إعادة فتح المسودة.");
+      }
+      latestRecordRef.current = persisted;
+      setRecord(persisted);
+      unresolvedMeasurementSave.current = false;
+    } catch (error) {
+      if (unresolvedMeasurementSave.current) {
+        throw new Error("نتيجة الحفظ غير مؤكدة أو تغيّر السجل. حدّث الصفحة للتحقق قبل محاولة جديدة.");
+      }
+      throw error;
+    } finally {
+      saveInFlight.current = false;
+    }
+  }, [frontalPhotos, patientId, perms, loadedTicket]);
 
   const orthoCoreDraft: PatientCase = useMemo(
     () =>
@@ -751,6 +825,13 @@ function PatientWorkspace({
               <MiniCastAnalysis key={`${patientId}:${liveCase.id}`} stage={recordedMiniCastStage(record.orthoCoreCase)}
                 drafts={castDrafts} canEdit={perms.can("cast_drafts.edit")} onSave={saveCastDraft}
                 registerGuard={registerCastPaneGuard} />
+            )}
+
+            {activeTab === "analysis" && liveCase && workspaceMatchesCase && canViewPhotos &&
+              perms.canSection("frontal_drafts") && !documentsUnavailable && (
+              <MiniFrontalAnalysis key={`${patientId}:${liveCase.id}`} photos={frontalPhotos} drafts={frontalDrafts}
+                canEdit={perms.can("measurements.perform") && perms.can("records.edit")} onSave={saveFrontalDraft}
+                registerGuard={registerFrontalPaneGuard} />
             )}
 
             {activeTab === "diagnosis" && perms.canSection("diagnosis") && (
