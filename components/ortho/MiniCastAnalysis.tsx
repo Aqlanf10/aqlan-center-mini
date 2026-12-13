@@ -20,6 +20,43 @@ const quadrants = [
   ["castRefTooth", "عرض السن المرجعي على القالب"], ["xrayRefTooth", "عرض السن المرجعي على الأشعة"],
   ["xrayCanine", "عرض الناب على الأشعة"], ["xrayPm", "مجموع عرض الضاحكين على الأشعة"],
 ] as const;
+const toothCodes = [1, 2, 3, 4].flatMap(q => [1, 2, 3, 4, 5, 6].map(t => String(q * 10 + t)));
+const incisors = ["12", "11", "21", "22", "42", "41", "31", "32"];
+const flCodes = ["42", "41", "31", "32"] as const;
+const mixedDetail = ["archPerimeterU", "archPerimeterL", "primaryUpperIncisorsSum", "primaryLowerIncisorsSum", "xrayMagFactor",
+  ...incisors.map(t => `w${t}`), ...quadrants.flatMap(([key]) => quads.map(([q]) => `${key}${q}`))];
+const decimal = new Intl.NumberFormat("en-US", { useGrouping: false, maximumSignificantDigits: 21 });
+const permanentOptions = { sex: "", confidence: "75", spaceMode: "quadrant", canineSource: "predicted" };
+
+function formFromDraft(input: SavedMiniCastDraft["input"]) {
+  const values: Record<string, string> = {};
+  const copy = (key: string, value: unknown) => {
+    if (typeof value !== "number" || !Number.isFinite(value)) return;
+    const text = String(value);
+    values[key] = /e/i.test(text) ? decimal.format(value) : text;
+  };
+  const measurements = input.measurements as Record<string, unknown>;
+  for (const [key] of dimensions) copy(key, measurements[key]);
+  if (input.stage === "permanent") {
+    const detail = input.measurements as { flWidths?: Partial<Record<(typeof flCodes)[number], number | null>>; littleContacts?: readonly (number | null)[] };
+    for (const [key] of permanentDimensions) copy(key, measurements[key]);
+    for (const key of toothCodes) copy(`tooth${key}`, input.toothWidths[key]);
+    for (const key of flCodes) copy(`fl${key}`, detail.flWidths?.[key]);
+    for (let index = 0; index < 5; index++) copy(`little${index}`, detail.littleContacts?.[index]);
+    copy("spaceU", input.spaceAvailableUpper);
+    copy("spaceL", input.spaceAvailableLower);
+    return { values, ...permanentOptions };
+  }
+  for (const key of mixedDetail) copy(key, measurements[key]);
+  return {
+    values,
+    sex: typeof measurements.sex === "string" ? measurements.sex : "",
+    confidence: String(measurements.moyersConfidence),
+    spaceMode: String(measurements.spaceMode),
+    canineSource: String(measurements.canineSource),
+  };
+}
+
 const permanentResults = [
   ["pontPremolarIdeal", "عرض الضواحك المرجعي (Pont)", "مم"], ["pontMolarIdeal", "عرض الأرحاء المرجعي (Pont)", "مم"],
   ["pontPremolarDiff", "فرق عرض الضواحك (Pont)", "مم"], ["pontMolarDiff", "فرق عرض الأرحاء (Pont)", "مم"],
@@ -89,6 +126,7 @@ export function MiniCastAnalysis({ stage, drafts, canEdit, onSave, registerGuard
   const [dirty, setDirty] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [resumed, setResumed] = useState(false);
   const startLock = useRef(false);
   useEffect(() => registerGuard(() => !startLock.current && (!dirty ||
     window.confirm("قياسات القالب لم تُحفظ. هل تريد مغادرة القياسات؟"))), [dirty, registerGuard]);
@@ -107,8 +145,20 @@ export function MiniCastAnalysis({ stage, drafts, canEdit, onSave, registerGuard
     </label>
   );
   const grid = (children: React.ReactNode) => <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">{children}</div>;
-  const toothCodes = [1, 2, 3, 4].flatMap(q => [1, 2, 3, 4, 5, 6].map(t => String(q * 10 + t)));
-  const incisors = ["12", "11", "21", "22", "42", "41", "31", "32"];
+  function resume(draftId: string) {
+    const draft = drafts.find(entry => entry.id === draftId);
+    if (!canEdit || startLock.current || !draft || draft.input.stage !== stage) return;
+    if (dirty && !window.confirm("عند متابعة مسودة محفوظة ستُستبدل القياسات غير المحفوظة هنا. هل تريد المتابعة؟")) return;
+    const previous = formFromDraft(draft.input);
+    setValues(previous.values);
+    setSex(previous.sex);
+    setConfidence(previous.confidence);
+    setSpaceMode(previous.spaceMode);
+    setCanineSource(previous.canineSource);
+    setDirty(false);
+    setError("");
+    setResumed(true);
+  }
 
   async function save(e: FormEvent) {
     e.preventDefault();
@@ -122,19 +172,18 @@ export function MiniCastAnalysis({ stage, drafts, canEdit, onSave, registerGuard
         const toothWidths = Object.fromEntries(toothCodes.map(key => [key, get(`tooth${key}`)]));
         const measurements = {
           ...common, ...Object.fromEntries(permanentDimensions.map(([key]) => [key, get(key)])),
-          flWidths: Object.fromEntries(["42", "41", "31", "32"].map(key => [key, get(`fl${key}`)])),
+          flWidths: Object.fromEntries(flCodes.map(key => [key, get(`fl${key}`)])),
           littleContacts: Array.from({ length: 5 }, (_, i) => get(`little${i}`)),
         };
         await onSave({ stage, toothWidths, measurements, spaceAvailableUpper: get("spaceU"), spaceAvailableLower: get("spaceL") });
       } else {
-        const detail = ["archPerimeterU", "archPerimeterL", "primaryUpperIncisorsSum", "primaryLowerIncisorsSum", "xrayMagFactor",
-          ...incisors.map(t => `w${t}`), ...quadrants.flatMap(([key]) => quads.map(([q]) => `${key}${q}`))];
-        const measurements = { ...common, ...Object.fromEntries(detail.map(key => [key, get(key)])),
+        const measurements = { ...common, ...Object.fromEntries(mixedDetail.map(key => [key, get(key)])),
           sex, moyersConfidence: Number(confidence), spaceMode, canineSource };
         await onSave({ stage, measurements });
       }
       setValues({});
       setDirty(false);
+      setResumed(false);
     } catch (e) {
       setError(e instanceof Error ? e.message : "تعذّر حفظ مسودة القالب.");
     } finally {
@@ -148,6 +197,7 @@ export function MiniCastAnalysis({ stage, drafts, canEdit, onSave, registerGuard
     <p className="my-2 text-sm text-slate-600">مسودات حسابية يراجعها الطبيب. لا تغيّر التشخيص أو خطة العلاج.</p>
     {(stage === "permanent" || stage === "mixed") ? <form onSubmit={save} className="space-y-3">
       <p className="text-sm">المرحلة المسجلة: <strong>{stage === "permanent" ? "الأسنان الدائمة" : "الأسنان المختلطة"}</strong></p>
+      {resumed && <p role="status" className="text-sm text-slate-700">عُبّئت القياسات من المسودة المحفوظة. أي حفظ بعد التعديل ينشئ مسودة جديدة ويترك الأصل كما هو.</p>}
       <fieldset disabled={!canEdit || busy} className="space-y-3">
         {grid(dimensions.map(([key, label]) => field(key, label)))}
         {stage === "permanent" ? <>
@@ -189,6 +239,11 @@ export function MiniCastAnalysis({ stage, drafts, canEdit, onSave, registerGuard
             })}
           </dl>
           <DraftResults draft={draft} />
+          {canEdit && stage === draft.input.stage &&
+            <button type="button" disabled={busy} onClick={() => resume(draft.id)}
+              className="mt-3 rounded border border-slate-300 px-3 py-2 text-sm font-semibold disabled:opacity-50">
+              متابعة من هذه المسودة
+            </button>}
         </details>
       </li>)}
     </ul>

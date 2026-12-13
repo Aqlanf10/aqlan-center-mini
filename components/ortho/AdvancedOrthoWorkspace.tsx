@@ -339,6 +339,7 @@ function PatientWorkspace({
     castPaneGuard.current = guard;
     return () => { if (castPaneGuard.current === guard) castPaneGuard.current = null; };
   }, []);
+  const castStage = recordedMiniCastStage(record.orthoCoreCase);
   const castDrafts = useMemo(() => {
     const entries = workspaceMatchesCase ? record.orthoCoreCase?.miniCastDrafts : null;
     return Array.isArray(entries) ? entries.filter((x): x is SavedMiniCastDraft =>
@@ -822,7 +823,7 @@ function PatientWorkspace({
             )}
 
             {activeTab === "analysis" && liveCase && perms.can("records.read") && perms.canSection("cast_drafts") && (
-              <MiniCastAnalysis key={`cast-measurements:${patientId}:${liveCase.id}`} stage={recordedMiniCastStage(record.orthoCoreCase)}
+              <MiniCastAnalysis key={`cast-measurements:${patientId}:${liveCase.id}:${castStage ?? "unset"}`} stage={castStage}
                 drafts={castDrafts} canEdit={perms.can("cast_drafts.edit")} onSave={saveCastDraft}
                 registerGuard={registerCastPaneGuard} />
             )}

@@ -428,7 +428,7 @@ it("nudges, removes, and restores a selected ceph landmark without touching othe
   } finally { await page.context().close(); }
 }, 90_000);
 
-it("saves and reopens cast measurements and Bolton results without images in the selected case", async () => {
+it("resumes a permanent cast draft without overwriting its historical measurements", async () => {
   const { patient, a, b } = await patientCases(), page = await doctorPage();
   try {
     const path = workspacePath(patient, b);
@@ -443,9 +443,11 @@ it("saves and reopens cast measurements and Bolton results without images in the
     await pane.waitFor();
     expect(await pane.innerText()).toContain("الأسنان الدائمة");
     await pane.getByLabel(/البروز الأفقي/).fill("٠");
+    await pane.getByLabel(/التراكب العمودي/).fill("-١٫٥");
     await pane.getByText("عرض الأسنان والمسافة بالقوس (Bolton)", { exact: true }).click();
     for (const q of [1, 2, 3, 4]) {
       for (const tooth of [1, 2, 3, 4, 5, 6]) {
+        if (q === 4 && tooth === 6) continue;
         await pane.getByLabel(`عرض السن ${q * 10 + tooth} (مم)`, { exact: true }).fill(q < 3 ? "8" : "7");
       }
     }
@@ -453,12 +455,36 @@ it("saves and reopens cast measurements and Bolton results without images in the
     await pane.getByRole("button", { name: "حفظ مسودة القالب", exact: true }).click();
     const response = await receipt;
     expect(response.status(), await response.text()).toBe(201);
-    await pane.getByText("بولتون الكلي", { exact: true }).waitFor();
+    const readDrafts = async () => (await (await authedGet(path, h.sessions.doctorA)).json()).workspace.orthoCoreCase.miniCastDrafts;
+    const [original] = await readDrafts();
+    expect(Object.keys(original.input.toothWidths)).toHaveLength(23);
     await page.reload();
     const history = pane.getByRole("list", { name: "مسودات القوالب المحفوظة" });
+    const resume = history.getByRole("button", { name: "متابعة من هذه المسودة" });
+    await resume.waitFor();
+    await pane.getByLabel(/البروز الأفقي/).fill("4");
+    page.once("dialog", dialog => dialog.dismiss());
+    await resume.click();
+    expect(await pane.getByLabel(/البروز الأفقي/).inputValue()).toBe("4");
+    page.once("dialog", dialog => dialog.accept());
+    await resume.click();
+    expect(await pane.getByLabel(/البروز الأفقي/).inputValue()).toBe("0");
+    expect(await pane.getByLabel(/التراكب العمودي/).inputValue()).toBe("-1.5");
+    const button = pane.getByRole("button", { name: "حفظ مسودة القالب", exact: true });
+    expect(await button.isEnabled()).toBe(false);
+    await pane.getByText("عرض الأسنان والمسافة بالقوس (Bolton)", { exact: true }).click();
+    expect(await pane.getByLabel("عرض السن 11 (مم)", { exact: true }).inputValue()).toBe("8");
+    expect(await pane.getByLabel("عرض السن 46 (مم)", { exact: true }).inputValue()).toBe("");
+    await pane.getByLabel("عرض السن 46 (مم)", { exact: true }).fill("7");
+    const secondReceipt = page.waitForResponse(r => r.request().method() === "POST" && r.url() === baseUrl + path);
+    await button.click();
+    expect((await secondReceipt).status()).toBe(201);
     await history.getByText("بولتون الكلي", { exact: true }).waitFor();
-    expect(await history.getByText("87.5", { exact: true }).count()).toBe(2);
-    expect(await history.getByText("0", { exact: true }).count()).toBe(1);
+    expect(await history.getByRole("listitem").first().getByText("87.5", { exact: true }).count()).toBe(2);
+    const [completed, historical] = await readDrafts();
+    expect(Object.keys(completed.input.toothWidths)).toHaveLength(24);
+    expect(historical).toEqual(original);
+    expect(completed.id).not.toBe(original.id);
     await switcher(page).selectOption(String(a));
     await pane.getByText("سجّل مرحلة الأسنان في الفحص داخل الحالة قبل إدخال القياسات.").waitFor();
     expect(await history.getByRole("listitem").count()).toBe(0);
@@ -486,6 +512,10 @@ it("requires the mixed-stage inputs explicitly and reopens Tanaka–Johnston fro
     const button = pane.getByRole("button", { name: "حفظ مسودة القالب", exact: true });
     expect(await button.isEnabled()).toBe(false);
     await pane.getByLabel("الجنس لجدول Moyers").selectOption("female");
+    await pane.getByLabel("النسبة في Moyers").selectOption("85");
+    await pane.getByLabel("طريقة المسافة").selectOption("arch_perimeter");
+    await pane.getByLabel("مصدر قياس الناب").selectOption("radiographic");
+    await pane.getByLabel("محيط القوس العلوي (مم)", { exact: true }).fill("72.5");
     const receipt = page.waitForResponse(r => r.request().method() === "POST" && r.url() === baseUrl + path);
     await button.click();
     const response = await receipt;
@@ -495,6 +525,24 @@ it("requires the mixed-stage inputs explicitly and reopens Tanaka–Johnston fro
     await upper.getByText("22", { exact: true }).waitFor();
     await page.reload();
     await lower.getByText("21.5", { exact: true }).waitFor();
+    await pane.getByRole("button", { name: "متابعة من هذه المسودة" }).click();
+    expect(await pane.getByLabel("الجنس لجدول Moyers").inputValue()).toBe("female");
+    expect(await pane.getByLabel("النسبة في Moyers").inputValue()).toBe("85");
+    expect(await pane.getByLabel("طريقة المسافة").inputValue()).toBe("arch_perimeter");
+    expect(await pane.getByLabel("مصدر قياس الناب").inputValue()).toBe("radiographic");
+    await pane.getByText("القواطع ومحيط القوس", { exact: true }).click();
+    expect(await pane.getByLabel("محيط القوس العلوي (مم)", { exact: true }).inputValue()).toBe("72.5");
+    const { revision } = await response.json();
+    const newStage = await authedMutation(path, h.sessions.doctorA, "PUT", JSON.stringify({
+      expectedRevision: revision, workspace: { orthoCoreCase: { clinicalExam: { intraoral: {
+        dentitionStage: { status: "normal", value: "أسنان دائمة مكتملة (Permanent Dentition)" },
+      } } } },
+    }));
+    expect(newStage.status, await newStage.clone().text()).toBe(200);
+    await page.reload();
+    await pane.getByText("الأسنان الدائمة", { exact: true }).waitFor();
+    await lower.getByText("21.5", { exact: true }).waitFor(); // Historical draft is still readable.
+    expect(await pane.getByRole("button", { name: "متابعة من هذه المسودة" }).count()).toBe(0);
     expect((await authedGet(path, h.sessions.reception)).status).toBe(403);
   } finally { await page.context().close(); }
 }, 90_000);
