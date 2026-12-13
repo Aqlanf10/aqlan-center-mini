@@ -15,6 +15,9 @@ import { useSession } from "@/components/SessionProvider";
 import { MiniCephAnalysis, type MiniCephInput, type MiniCephSavedTrace } from "./MiniCephAnalysis";
 import { MiniCephArchive } from "./MiniCephArchive";
 import { verifyMiniCephRaster, compileMiniCephTrace } from "@/lib/mini-ortho-ceph-trace";
+import { MiniCastAnalysis } from "./MiniCastAnalysis";
+import { recordedMiniCastStage } from "@/lib/mini-ortho-cast-input";
+import type { SavedMiniCastDraft } from "@/lib/mini-ortho-cast-draft";
 import type { MiniCephDraft } from "@/lib/mini-ortho-ceph-draft";
 
 // Exact OrthoCore UI & Clinical Studios (ported cleanly over AQLAN PostgreSQL & Auth)
@@ -93,7 +96,8 @@ function PatientWorkspace({
   const [activeTab, setActiveTab] = useState<OrthoWorkspaceTabId>(initialTab);
   const nativePaneGuard = useRef<(() => boolean) | null>(null);
   const analysisPaneGuard = useRef<(() => boolean) | null>(null);
-  const unresolvedCephSave = useRef(false);
+  const castPaneGuard = useRef<(() => boolean) | null>(null);
+  const unresolvedMeasurementSave = useRef(false);
 
   const [record, setRecord] = useState<OrthoWorkspaceRecord>(() =>
     createDefaultOrthoWorkspace(patientId),
@@ -235,7 +239,8 @@ function PatientWorkspace({
   }, []);
 
   const canLeavePane = useCallback(() => canLeaveMiniOrthoPane(
-    activeTab === "sessions" ? nativePaneGuard.current : activeTab === "analysis" ? analysisPaneGuard.current : null,
+    activeTab === "sessions" ? nativePaneGuard.current : activeTab === "analysis"
+      ? () => (analysisPaneGuard.current?.() ?? true) && (castPaneGuard.current?.() ?? true) : null,
     !!autosaveTimer.current, saveInFlight.current, savingState === "error",
   ), [activeTab, savingState]);
   useEffect(() => onNavigationGuardChange?.(canLeavePane), [onNavigationGuardChange, canLeavePane]);
@@ -279,7 +284,7 @@ function PatientWorkspace({
 
   const saveCephDraft = useCallback(async (trace: MiniCephInput) => {
     const current = latestRecordRef.current;
-    if (unresolvedCephSave.current) throw new Error("أعد فتح الحالة للتأكد من نتيجة الحفظ السابق قبل محاولة أخرى.");
+    if (unresolvedMeasurementSave.current) throw new Error("أعد فتح الحالة للتأكد من نتيجة الحفظ السابق قبل محاولة أخرى.");
     if (loadTicket.current !== loadedTicket || current.patientId !== patientId || current.orthoCaseId === null ||
       !cephDocuments.some(doc => doc.caseId === current.orthoCaseId && doc.documentId === trace.documentId && doc.stage === trace.stage) ||
       !perms.can("measurements.perform") || saveInFlight.current || autosaveTimer.current) {
@@ -290,14 +295,14 @@ function PatientWorkspace({
     let accepted = false;
     try {
       // If the write has no response the app must reconcile before submitting another append.
-      unresolvedCephSave.current = true;
+      unresolvedMeasurementSave.current = true;
       const response = await fetch(endpoint, {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ operation: "append-ceph-draft", trace, expectedRevision: current.revision }),
       });
       const payload = await response.json().catch(() => null);
       if (!response.ok) {
-        if (response.status < 500 && response.status !== 409) unresolvedCephSave.current = false;
+        if (response.status < 500 && response.status !== 409) unresolvedMeasurementSave.current = false;
         throw new Error(payload?.message ?? "تعذّر حفظ مسودة الرسم.");
       }
       accepted = true;
@@ -315,9 +320,9 @@ function PatientWorkspace({
       }
       latestRecordRef.current = persisted;
       setRecord(persisted);
-      unresolvedCephSave.current = false;
+      unresolvedMeasurementSave.current = false;
     } catch (failure) {
-      if (accepted || unresolvedCephSave.current) throw new Error(accepted
+      if (accepted || unresolvedMeasurementSave.current) throw new Error(accepted
         ? "استلم الخادم الحفظ، لكن لم نتحقق من فتح المسودة. حدّث الصفحة قبل محاولة جديدة."
         : "نتيجة الحفظ غير مؤكدة أو تغيّر السجل. انسخ ملاحظاتك ثم حدّث الصفحة قبل محاولة جديدة.");
       throw failure;
@@ -325,6 +330,63 @@ function PatientWorkspace({
       saveInFlight.current = false;
     }
   }, [cephDocuments, patientId, perms, loadedTicket]);
+
+  const registerCastPaneGuard = useCallback((guard: () => boolean) => {
+    castPaneGuard.current = guard;
+    return () => { if (castPaneGuard.current === guard) castPaneGuard.current = null; };
+  }, []);
+  const castDrafts = useMemo(() => {
+    const entries = workspaceMatchesCase ? record.orthoCoreCase?.miniCastDrafts : null;
+    return Array.isArray(entries) ? entries.filter((x): x is SavedMiniCastDraft =>
+      x?.status === "draft" && typeof x.id === "string" && x.id.startsWith("mini-cast-") &&
+      typeof x.createdAt === "string" && (x.input?.stage === "permanent" || x.input?.stage === "mixed") &&
+      x.input.measurements && x.computed) : [];
+  }, [record.orthoCoreCase, workspaceMatchesCase]);
+
+  const saveCastDraft = useCallback(async (cast: unknown) => {
+    const current = latestRecordRef.current;
+    if (unresolvedMeasurementSave.current) throw new Error("حدّث الصفحة للتحقق من الحفظ السابق قبل محاولة أخرى.");
+    if (loadTicket.current !== loadedTicket || current.patientId !== patientId || current.orthoCaseId === null ||
+        !perms.can("cast_drafts.edit") || !perms.canSection("cast_drafts") || saveInFlight.current || autosaveTimer.current) {
+      throw new Error("الحالة غير جاهزة للحفظ. راجع الحالة والصلاحيات.");
+    }
+    saveInFlight.current = true;
+    unresolvedMeasurementSave.current = true;
+    const endpoint = `/api/ortho/workspace/${patientId}?orthoCaseId=${current.orthoCaseId}`;
+    try {
+      const response = await fetch(endpoint, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ operation: "append-cast-draft", cast, expectedRevision: current.revision }),
+      });
+      const payload = await response.json().catch(() => null);
+      if (!response.ok) {
+        if (response.status < 500 && response.status !== 409) unresolvedMeasurementSave.current = false;
+        throw new Error(payload?.message ?? "تعذّر حفظ مسودة القالب.");
+      }
+      if (response.status !== 201 || typeof payload?.draftId !== "string" || payload.revision !== current.revision + 1) {
+        throw new Error("تعذّر التحقق من وصل الحفظ.");
+      }
+      const read = await fetch(endpoint, { cache: "no-store" });
+      const data = await read.json().catch(() => null) as { workspace?: OrthoWorkspaceRecord } | null;
+      const persisted = data?.workspace;
+      const entries = persisted?.orthoCoreCase?.miniCastDrafts;
+      if (!read.ok || loadTicket.current !== loadedTicket || !persisted || persisted.patientId !== patientId ||
+        persisted.orthoCaseId !== current.orthoCaseId || persisted.revision < payload.revision ||
+        !Array.isArray(entries) || !entries.some(entry => entry?.id === payload.draftId)) {
+        throw new Error("تعذّر التأكد من إعادة فتح المسودة.");
+      }
+      latestRecordRef.current = persisted;
+      setRecord(persisted);
+      unresolvedMeasurementSave.current = false;
+    } catch (error) {
+      if (unresolvedMeasurementSave.current) {
+        throw new Error("نتيجة الحفظ غير مؤكدة أو تغيّر السجل. احتفظ بقياساتك وحدّث الصفحة قبل محاولة جديدة.");
+      }
+      throw error;
+    } finally {
+      saveInFlight.current = false;
+    }
+  }, [patientId, perms, loadedTicket]);
 
   const orthoCoreDraft: PatientCase = useMemo(
     () =>
@@ -418,7 +480,8 @@ function PatientWorkspace({
     }
     return clinicalTabs.filter(
       (t) => t.id === "analysis"
-        ? perms.can("records.read") && perms.canSection("ceph") && perms.can("photos.view") && perms.canField("previousPhotos")
+        ? perms.can("records.read") && (perms.canSection("cast_drafts") ||
+          (perms.canSection("ceph") && perms.can("photos.view") && perms.canField("previousPhotos")))
         : perms.canSection(t.sectionKey) || (t.id === "sessions" && perms.can("records.read")),
     );
   }, [perms]);
@@ -682,6 +745,12 @@ function PatientWorkspace({
                 <MiniCephArchive key={`${patientId}:${liveCase?.id ?? "intake"}`} patientId={patientId}
                   caseId={liveCase?.id ?? null} />
               </div>
+            )}
+
+            {activeTab === "analysis" && liveCase && perms.can("records.read") && perms.canSection("cast_drafts") && (
+              <MiniCastAnalysis key={`${patientId}:${liveCase.id}`} stage={recordedMiniCastStage(record.orthoCoreCase)}
+                drafts={castDrafts} canEdit={perms.can("cast_drafts.edit")} onSave={saveCastDraft}
+                registerGuard={registerCastPaneGuard} />
             )}
 
             {activeTab === "diagnosis" && perms.canSection("diagnosis") && (

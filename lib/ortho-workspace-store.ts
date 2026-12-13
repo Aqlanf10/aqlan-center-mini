@@ -8,6 +8,7 @@ import {
 import type { OrthoSectionKey, ResolvedOrthoAccess } from "./ortho-privacy";
 import type { MeasurementAnalysis } from "./orthocore/types";
 import { prepareMiniCephDraft } from "./mini-ortho-ceph-draft";
+import { MINI_CAST_DRAFTS_KEY, prepareMiniCastDraft } from "./mini-ortho-cast-draft";
 
 const analysisSection: Record<MeasurementAnalysis["analysisType"], OrthoSectionKey> = {
   cephalometric: "ceph",
@@ -117,6 +118,7 @@ export function filterWorkspaceByPrivacy(
         "photo_analysis",
         "model3d",
         "measurements",
+        "cast_drafts",
         "diagnosis",
         "plan",
         "appliances",
@@ -157,6 +159,7 @@ export function filterWorkspaceByPrivacy(
     next.castInputs = blank.castInputs;
     next.approvedAnalyses = [];
   }
+  if (!access.sections.cast_drafts) hiddenSections.push("cast_drafts");
   if (!access.sections.diagnosis) {
     hiddenSections.push("diagnosis");
     next.problems = [];
@@ -190,6 +193,7 @@ export function filterWorkspaceByPrivacy(
   // Deep scrub nested orthoCoreCase snapshot so no hidden section, clinical note, timeline, or financial field leaks
   if (next.orthoCoreCase && typeof next.orthoCoreCase === "object") {
     const oc = structuredClone(next.orthoCoreCase as Record<string, unknown>);
+    if (!access.sections.cast_drafts) delete oc[MINI_CAST_DRAFTS_KEY];
     if (!access.sections.medical_history || !access.fields.medicalHistory) {
       delete oc.questionnaire;
       delete oc.medicalAlerts;
@@ -341,6 +345,7 @@ export async function saveOrthoWorkspaceRecord(
     actorRole: "admin" | "doctor";
     authorize: (client: DbClient) => Promise<boolean>;
     cephDraft?: { input: unknown };
+    castDraft?: { input: unknown };
   },
 ): Promise<
   | { ok: true; record: OrthoWorkspaceRecord; draftId?: string }
@@ -349,8 +354,8 @@ export async function saveOrthoWorkspaceRecord(
   await db.ensureSchema();
   const pool = db.getPool();
 
-  const { orthoCaseId, actorRole, cephDraft } = options;
-  if (cephDraft && (orthoCaseId === null || Object.keys(incoming).length !== 0)) {
+  const { orthoCaseId, actorRole, cephDraft, castDraft } = options;
+  if ((cephDraft && castDraft) || ((cephDraft || castDraft) && (orthoCaseId === null || Object.keys(incoming).length !== 0))) {
     return { ok: false, status: 400, message: "اختر حالة تقويم لإضافة مسودة مستقلة." };
   }
   const scope = workspaceScopeKey(orthoCaseId);
@@ -387,8 +392,9 @@ export async function saveOrthoWorkspaceRecord(
 
     const draft = cephDraft && orthoCaseId !== null
       ? await prepareMiniCephDraft(client, { patientId, caseId: orthoCaseId }, existing.orthoCoreCase, cephDraft.input, actorUsername)
-      : null;
+      : castDraft ? prepareMiniCastDraft(existing.orthoCoreCase, castDraft.input) : null;
     if (draft && !draft.ok) return draft;
+    const commandType = castDraft ? "save_cast_draft" : cephDraft ? "save_ceph_draft" : "save_workspace";
     const patch = draft ? { orthoCoreCase: draft.orthoCoreCase } : incoming;
     const merged = mergeOrthoWorkspaceRecord(patientId, { ...existing, ...patch }, orthoCaseId);
     const next: OrthoWorkspaceRecord = {
@@ -476,7 +482,7 @@ export async function saveOrthoWorkspaceRecord(
         patientId,
         orthoCaseId,
         next.revision,
-        draft ? "save_ceph_draft" : "save_workspace",
+        commandType,
         actorUsername,
         actorRole,
         null,
@@ -493,7 +499,7 @@ export async function saveOrthoWorkspaceRecord(
       details: {
         النطاق: scope,
         رقم_الإصدار: next.revision,
-        ...(draft ? { الإجراء: "save_ceph_draft", معرّف_المسودة: draft.draftId } : {}),
+        ...(draft ? { الإجراء: commandType, معرّف_المسودة: draft.draftId } : {}),
       },
       actor: actorUsername,
       actorRole,

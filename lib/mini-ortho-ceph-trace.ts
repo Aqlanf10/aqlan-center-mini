@@ -8,6 +8,7 @@ import {
 import type { AnalysisMetric, RecordStage } from "./orthocore/types";
 
 const landmarkKeys = new Set(CEPH_LANDMARKS_CATALOG.map(landmark => landmark.key));
+const miniFormulaVersion = `${ORTHO_FORMULA_VERSION}+mini-explicit-wits-v1`;
 const systems = new Set<string>(["all", "steiner", "tweed", "downs", "mcnamara", "ricketts", "jarabak", "kim"]);
 
 // Populated by the document resolver, never by the trace submitted by the browser.
@@ -117,12 +118,36 @@ export function compileMiniCephTrace(
     landmarks, calibrationValid: pixelsPerMm !== null, pixelsPerMm, analysisSystem: system,
     imgW: raster.width, imgH: raster.height,
   });
-  const metrics = result.recomputedMetrics.map(metric =>
-    metric.value !== null && !Number.isFinite(metric.value) ? { ...metric, value: null } : metric);
+  const metrics = result.recomputedMetrics.map(metric => {
+    const value = metric.value !== null && !Number.isFinite(metric.value) ? null : metric.value;
+    if (metric.key !== "WITS_MM") return value === metric.value ? metric : { ...metric, value };
+    const missing = ["S", "N", "A", "B", "OcclP", "OcclA"].filter(key => !landmarks[key]);
+    const rear = landmarks.OcclP, front = landmarks.OcclA;
+    const validPlane = rear && front && Math.hypot((rear.x - front.x) * raster.width, (rear.y - front.y) * raster.height) >= 1;
+    // The shared engine supports reconstructed planes. A Mini draft must not
+    // publish those values under the same label as the clinician-traced line.
+    const request = [
+      missing.length ? `حدّد النقاط: ${missing.join("، ")}.` : "",
+      pixelsPerMm === null ? "عاير الصورة بنقطتين ومسافة معلومة." : "",
+      rear && front && !validPlane ? "افصل نقطتي خط الإطباق OcclP وOcclA." : "",
+    ].filter(Boolean).join(" ");
+    return {
+      ...metric,
+      labelAr: "ويتس على خط الإطباق المرسوم (OcclP–OcclA)",
+      labelEn: "Wits on manually traced OcclP–OcclA line",
+      value: !request && validPlane ? value : null,
+      source: "ceph_manually_traced_occlp_occla",
+      referenceCitation: "Jacobson 1975, doi:10.1016/0002-9416(75)90065-2; Thayer 1990, doi:10.1016/0889-5406(90)70114-R",
+      limitationsAr: "تعتمد النتيجة على خط الإطباق المختار. لا تُقارن تلقائيًا بنتائج خط آخر.",
+      normRange: "",
+      formulaDesc: "المسافة الموقّعة AO − BO على خط OcclP–OcclA المحدد في الرسم؛ لا تُستبدل أي نقطة بحدبة أو حافة قاطع.",
+      interpretation: request || (value === null ? "راجع اتجاه الصورة والنقاط المحددة." : ""),
+    };
+  });
   if (!metrics.some(metric => metric.value !== null)) return { ok: false, reason: "no_metrics" };
 
   // This is readiness only. Approval identity, independent sign-off and versioning belong to the transactional writer.
   return { ok: true, documentId: raster.documentId, stage: raster.stage, system,
-    calibration, pixelsPerMm, landmarks, metrics, formulaVersion: ORTHO_FORMULA_VERSION,
+    calibration, pixelsPerMm, landmarks, metrics, formulaVersion: miniFormulaVersion,
     readyForApproval: result.validForApproval };
 }

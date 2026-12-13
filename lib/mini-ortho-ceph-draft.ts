@@ -71,8 +71,8 @@ export async function prepareMiniCephDraft(
     rasterWidth: raster.width, rasterHeight: raster.height,
     formulaVersion: validated.formulaVersion, measurementSource: "ceph_tracing_landmarks",
     landmarks: validated.landmarks, landmarkCount: Object.keys(validated.landmarks).length,
-    metrics: validated.metrics.map(value => ({ ...value, source: "ceph_tracing_landmarks",
-      referenceCitation: ref.citation, limitationsAr: ref.limitationsAr, formulaVersion: validated.formulaVersion })),
+    metrics: validated.metrics.map(value => ({ ...value, source: value.source ?? "ceph_tracing_landmarks",
+      referenceCitation: value.referenceCitation ?? ref.citation, limitationsAr: value.limitationsAr ?? ref.limitationsAr, formulaVersion: validated.formulaVersion })),
     examiner: actor, createdAt: new Date().toISOString(), approvalStatus: "draft",
   };
   return { ok: true, orthoCoreCase: { ...current, analyses: [draft, ...prior] }, draftId: draft.id };

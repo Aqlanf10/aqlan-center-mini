@@ -345,6 +345,8 @@ it("saves and reloads tracing from unified analysis with the matching lateral ra
       await page.getByRole("button").filter({ hasText: new RegExp(`^${point}( ✓)?$`) }).click();
       await place(x, y);
     }
+    const wits = page.locator("dt").filter({ hasText: "ويتس على خط الإطباق المرسوم" }).locator("..");
+    await wits.getByText(/غير متاح.*OcclP.*OcclA/).waitFor();
     const response = page.waitForResponse(result => result.request().method() === "POST" && result.url() === baseUrl + workspacePath(patient, b));
     await byName("حفظ مسودة السيفالو").click();
     const saved = await response;
@@ -423,5 +425,76 @@ it("nudges, removes, and restores a selected ceph landmark without touching othe
     await expect.poll(() => raster.count()).toBe(0);
     await switcher(page).selectOption(String(b));
     await expect.poll(x).toBeCloseTo(73, 6);
+  } finally { await page.context().close(); }
+}, 90_000);
+
+it("saves and reopens cast measurements and Bolton results without images in the selected case", async () => {
+  const { patient, a, b } = await patientCases(), page = await doctorPage();
+  try {
+    const path = workspacePath(patient, b);
+    const seed = await authedMutation(path, h.sessions.doctorA, "PUT", JSON.stringify({
+      expectedRevision: 0, workspace: { orthoCoreCase: { clinicalExam: { intraoral: {
+        dentitionStage: { status: "normal", value: "أسنان دائمة مكتملة (Permanent Dentition)" },
+      } } } },
+    }));
+    expect(seed.status, await seed.clone().text()).toBe(200);
+    await page.goto(patientUrl(patient, "analysis"));
+    const pane = page.getByRole("region", { name: "قياسات القوالب" });
+    await pane.waitFor();
+    expect(await pane.innerText()).toContain("الأسنان الدائمة");
+    await pane.getByLabel(/البروز الأفقي/).fill("٠");
+    await pane.getByText("عرض الأسنان والمسافة بالقوس (Bolton)", { exact: true }).click();
+    for (const q of [1, 2, 3, 4]) {
+      for (const tooth of [1, 2, 3, 4, 5, 6]) {
+        await pane.getByLabel(`عرض السن ${q * 10 + tooth} (مم)`, { exact: true }).fill(q < 3 ? "8" : "7");
+      }
+    }
+    const receipt = page.waitForResponse(r => r.request().method() === "POST" && r.url() === baseUrl + path);
+    await pane.getByRole("button", { name: "حفظ مسودة القالب", exact: true }).click();
+    const response = await receipt;
+    expect(response.status(), await response.text()).toBe(201);
+    await pane.getByText("بولتون الكلي", { exact: true }).waitFor();
+    await page.reload();
+    const history = pane.getByRole("list", { name: "مسودات القوالب المحفوظة" });
+    await history.getByText("بولتون الكلي", { exact: true }).waitFor();
+    expect(await history.getByText("87.5", { exact: true }).count()).toBe(2);
+    expect(await history.getByText("0", { exact: true }).count()).toBe(1);
+    await switcher(page).selectOption(String(a));
+    await pane.getByText("سجّل مرحلة الأسنان في الفحص داخل الحالة قبل إدخال القياسات.").waitFor();
+    expect(await history.getByRole("listitem").count()).toBe(0);
+  } finally { await page.context().close(); }
+}, 90_000);
+
+it("requires the mixed-stage inputs explicitly and reopens Tanaka–Johnston from its case", async () => {
+  const { patient, b } = await patientCases(), page = await doctorPage();
+  try {
+    const path = workspacePath(patient, b);
+    const seed = await authedMutation(path, h.sessions.doctorA, "PUT", JSON.stringify({
+      expectedRevision: 0, workspace: { orthoCoreCase: { clinicalExam: { intraoral: {
+        dentitionStage: { status: "finding", value: "أسنان مختلطة مبكرة (Early Mixed Dentition)" },
+      } } } },
+    }));
+    expect(seed.status, await seed.clone().text()).toBe(200);
+    await page.goto(patientUrl(patient, "analysis"));
+    const pane = page.getByRole("region", { name: "قياسات القوالب" });
+    await pane.waitFor();
+    expect(await pane.innerText()).toContain("الأسنان المختلطة");
+    await pane.getByText("القواطع ومحيط القوس", { exact: true }).click();
+    for (const tooth of [42, 41, 31, 32]) {
+      await pane.getByLabel(`عرض السن ${tooth} (مم)`, { exact: true }).fill("5.5");
+    }
+    const button = pane.getByRole("button", { name: "حفظ مسودة القالب", exact: true });
+    expect(await button.isEnabled()).toBe(false);
+    await pane.getByLabel("الجنس لجدول Moyers").selectOption("female");
+    const receipt = page.waitForResponse(r => r.request().method() === "POST" && r.url() === baseUrl + path);
+    await button.click();
+    const response = await receipt;
+    expect(response.status(), await response.text()).toBe(201);
+    const upper = pane.locator("dt").filter({ hasText: "Tanaka–Johnston · تقدير الربع العلوي" }).locator("..");
+    const lower = pane.locator("dt").filter({ hasText: "Tanaka–Johnston · تقدير الربع السفلي" }).locator("..");
+    await upper.getByText("22", { exact: true }).waitFor();
+    await page.reload();
+    await lower.getByText("21.5", { exact: true }).waitFor();
+    expect((await authedGet(path, h.sessions.reception)).status).toBe(403);
   } finally { await page.context().close(); }
 }, 90_000);

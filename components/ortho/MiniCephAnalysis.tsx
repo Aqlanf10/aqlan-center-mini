@@ -255,10 +255,10 @@ function TracePanel({ doc, saved, canDraw, onSave, guard }: {
               setImageState(image.naturalWidth === doc.width && image.naturalHeight === doc.height ? "ready" : "error");
             }} />
           <svg className="pointer-events-none absolute inset-0 size-full" viewBox={`0 0 ${doc.width} ${doc.height}`} aria-hidden="true">
-            {[["S", "N"], ["N", "A"], ["N", "B"], ["Po", "Or"], ["Go", "Me"], ["ANS", "PNS"]].map(([start, end]) => {
+            {[["S", "N"], ["N", "A"], ["N", "B"], ["Po", "Or"], ["Go", "Me"], ["ANS", "PNS"], ["OcclP", "OcclA"]].map(([start, end]) => {
               const a = landmarks[start], b = landmarks[end];
               return a && b ? <line key={`${start}-${end}`} x1={a.x * doc.width} y1={a.y * doc.height} x2={b.x * doc.width} y2={b.y * doc.height}
-                stroke="#38bdf8" strokeWidth="2" vectorEffect="non-scaling-stroke" /> : null;
+                stroke={start === "OcclP" ? "#f5d061" : "#38bdf8"} strokeWidth="2" vectorEffect="non-scaling-stroke" /> : null;
             })}
             {Object.entries(landmarks).map(([name, p]) => <g key={name}>
               <circle data-landmark={name} cx={p.x * doc.width} cy={p.y * doc.height} r={doc.width / 200} fill={name === activeLandmark ? "#67e8f9" : "#fb923c"} />
@@ -273,9 +273,11 @@ function TracePanel({ doc, saved, canDraw, onSave, guard }: {
       <div className="max-h-[34rem] overflow-auto rounded border p-2">
         <h4 className="font-medium">القياسات المحسوبة</h4>
         <p className="text-xs">{calibration ? "الصورة معايرة" : "بدون معايرة؛ القياسات الخطية غير متاحة."}</p>
-        {computed.ok ? <dl className="mt-2 text-xs">{computed.metrics.filter(metric => metric.value !== null).map(metric =>
+        {computed.ok ? <dl className="mt-2 text-xs">{computed.metrics.filter(metric => metric.value !== null || metric.key === "WITS_MM").map(metric =>
           <div key={metric.key} className="flex justify-between gap-1 border-t py-1">
-            <dt>{metric.labelAr}</dt><dd dir="ltr">{metric.value} {metric.unit}</dd>
+            <dt>{metric.labelAr}</dt>
+            {metric.value === null ? <dd className="text-slate-700">غير متاح. {metric.interpretation}</dd> :
+              <dd dir="ltr">{metric.value} {metric.unit}</dd>}
           </div>)}</dl> : <p className="mt-2 text-xs text-slate-600">حدد المعالم المطلوبة لإظهار القيم.</p>}
       </div>
     </div>

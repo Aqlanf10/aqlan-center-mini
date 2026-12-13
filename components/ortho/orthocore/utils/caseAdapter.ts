@@ -363,7 +363,14 @@ export function buildOrthoCorePatientCase(input: {
         fullName: patientName,
         assignedDoctor: liveCase?.responsibleDoctorName || saved.assignedDoctor || baseCase.assignedDoctor,
         questionnaire: saved.questionnaire ?? baseCase.questionnaire,
-        clinicalExam: saved.clinicalExam ?? baseCase.clinicalExam,
+        // Clinical save commands may capture only one section of the exam.
+        // Keep display defaults for omitted fields without treating them as recorded.
+        clinicalExam: {
+          ...baseCase.clinicalExam, ...saved.clinicalExam,
+          extraoral: { ...baseCase.clinicalExam.extraoral, ...saved.clinicalExam?.extraoral },
+          intraoral: { ...baseCase.clinicalExam.intraoral, ...saved.clinicalExam?.intraoral },
+          fdiChart: saved.clinicalExam?.fdiChart ?? baseCase.clinicalExam.fdiChart,
+        },
         diagnosis: saved.diagnosis ?? baseCase.diagnosis,
         treatmentPlan: saved.treatmentPlan ?? baseCase.treatmentPlan,
         retention: saved.retention ?? baseCase.retention,

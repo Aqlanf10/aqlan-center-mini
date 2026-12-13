@@ -1,0 +1,196 @@
+"use client";
+
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import type { SavedMiniCastDraft } from "@/lib/mini-ortho-cast-draft";
+
+type Stage = "permanent" | "mixed" | "primary" | null;
+const dimensions = [
+  ["overjet", "البروز الأفقي (Overjet)"], ["overbite", "التراكب العمودي (Overbite)"],
+  ["intercanineU", "المسافة بين النابين العلويين"], ["intercanineL", "المسافة بين النابين السفليين"],
+  ["intermolarU", "المسافة بين الأرحاء العلوية"], ["intermolarL", "المسافة بين الأرحاء السفلية"],
+] as const;
+const permanentDimensions = [
+  ["interpremolarU", "عرض القوس عند الضواحك العلوية"], ["premolarDiameterPmdU", "قطر الضواحك العلوية (PMD)"],
+  ["premolarBasalWidthU", "العرض القاعدي عند الضواحك العلوية (PMBAW)"],
+  ["anteriorArchLenU", "طول القوس الأمامي العلوي"], ["curveOfSpee", "عمق منحنى سبي"],
+] as const;
+const quads = [["UR", "علوي أيمن"], ["UL", "علوي أيسر"], ["LR", "سفلي أيمن"], ["LL", "سفلي أيسر"]] as const;
+const quadrants = [
+  ["space", "المسافة المتاحة"], ["primaryCde", "مجموع عرض الأسنان اللبنية CDE"],
+  ["castRefTooth", "عرض السن المرجعي على القالب"], ["xrayRefTooth", "عرض السن المرجعي على الأشعة"],
+  ["xrayCanine", "عرض الناب على الأشعة"], ["xrayPm", "مجموع عرض الضاحكين على الأشعة"],
+] as const;
+const permanentResults = [
+  ["pontPremolarIdeal", "عرض الضواحك المرجعي (Pont)", "مم"], ["pontMolarIdeal", "عرض الأرحاء المرجعي (Pont)", "مم"],
+  ["pontPremolarDiff", "فرق عرض الضواحك (Pont)", "مم"], ["pontMolarDiff", "فرق عرض الأرحاء (Pont)", "مم"],
+  ["linderPremolarDiff", "فرق الضواحك (Linder–Harth)", "مم"], ["linderMolarDiff", "فرق الأرحاء (Linder–Harth)", "مم"],
+  ["korkhausDiff", "فرق طول القوس الأمامي (Korkhaus)", "مم"],
+  ["ashleyHowePct", "مؤشر قاعدة القوس (Ashley–Howe)", "%"],
+  ["ashleyExpansionDiff", "فرق العرض القاعدي والقطر (Ashley–Howe)", "مم"],
+  ["littleSum", "مؤشر عدم الانتظام (Little)", "مم"], ["careyNetLower", "فرق المسافة السفلي (Carey)", "مم"],
+  ["peck41", "نسبة Peck & Peck للسن 41", "%"], ["peck31", "نسبة Peck & Peck للسن 31", "%"],
+  ["peck42", "نسبة Peck & Peck للسن 42", "%"], ["peck32", "نسبة Peck & Peck للسن 32", "%"],
+] as const;
+const mixedResults = [
+  ["moyersUpperQuad", "Moyers · تقدير الربع العلوي"], ["moyersLowerQuad", "Moyers · تقدير الربع السفلي"],
+  ["tjUpperQuad", "Tanaka–Johnston · تقدير الربع العلوي"], ["tjLowerQuad", "Tanaka–Johnston · تقدير الربع السفلي"],
+  ["nanceRadTotalUpperDisc", "Nance · فرق المسافة العلوي"], ["nanceRadTotalLowerDisc", "Nance · فرق المسافة السفلي"],
+  ["huckabaTotalUpperDisc", "Huckaba · فرق المسافة العلوي"], ["huckabaTotalLowerDisc", "Huckaba · فرق المسافة السفلي"],
+  ["totalUpperLeeway", "Leeway · العلوي"], ["totalLowerLeeway", "Leeway · السفلي"],
+  ["upperIncisorLiability", "فرق عرض القواطع العلوية"], ["lowerIncisorLiability", "فرق عرض القواطع السفلية"],
+  ["hixonPredLR", "Hixon–Oldfather · سفلي أيمن"], ["hixonPredLL", "Hixon–Oldfather · سفلي أيسر"],
+  ["staleyPredLR", "Staley–Kerber · سفلي أيمن"], ["staleyPredLL", "Staley–Kerber · سفلي أيسر"],
+] as const;
+
+function DraftResults({ draft }: { draft: SavedMiniCastDraft }) {
+  const result = draft.computed as Record<string, unknown>;
+  const values: [string, string, unknown, string][] = draft.input.stage === "permanent"
+    ? permanentResults.map(([key, label, unit]) => [key, label, result[key], unit])
+    : mixedResults.map(([key, label]) => [key, label, result[key], "مم"]);
+  if (draft.input.stage === "permanent" && result.bolton && typeof result.bolton === "object") {
+    const bolton = result.bolton as Record<string, unknown>;
+    values.unshift(["boltonAnterior", "بولتون الأمامي", bolton.anteriorRatio, "%"],
+      ["boltonOverall", "بولتون الكلي", bolton.overallRatio, "%"],
+      ["upperSpace", "فرق المسافة في القوس العلوي", bolton.upperDiscrepancy, "مم"],
+      ["lowerSpace", "فرق المسافة في القوس السفلي", bolton.lowerDiscrepancy, "مم"]);
+  }
+  const available = values.filter(([, , value]) => typeof value === "number" && Number.isFinite(value));
+  return <>
+    {draft.input.stage === "mixed" && result.incisorRangeValid === false && typeof result.incisorRangeWarningAr === "string" &&
+      <p className="mt-2 text-sm text-amber-800">{result.incisorRangeWarningAr}</p>}
+    {available.length === 0 ? <p className="mt-2 text-sm text-slate-600">المدخلات الحالية لا تكفي لحساب مؤشر.</p> :
+      <dl className="mt-2 grid grid-cols-2 gap-3 text-sm sm:grid-cols-4">{available.map(([key, label, value, unit]) =>
+        <div key={key}><dt>{label}</dt><dd><bdi>{String(value)}</bdi> {unit}</dd></div>)}</dl>}
+  </>;
+}
+
+function readNumber(text: string): number | null {
+  if (!text) return null;
+  const raw = text.trim().replace(/[٠-٩]/g, d => String(d.charCodeAt(0) - 0x660))
+    .replace(/[۰-۹]/g, d => String(d.charCodeAt(0) - 0x6f0)).replace("٫", ".");
+  if (!/^-?(?:\d+(?:\.\d+)?|\.\d+)$/.test(raw) || !Number.isFinite(Number(raw))) {
+    throw new Error("أدخل قياسًا رقميًا، مثل 4.5 أو ٤٫٥.");
+  }
+  return Number(raw);
+}
+
+export function MiniCastAnalysis({ stage, drafts, canEdit, onSave, registerGuard }: {
+  stage: Stage;
+  drafts: readonly SavedMiniCastDraft[];
+  canEdit: boolean;
+  onSave: (value: unknown) => Promise<void>;
+  registerGuard: (guard: () => boolean) => () => void;
+}) {
+  const [values, setValues] = useState<Record<string, string>>({});
+  const [sex, setSex] = useState("");
+  const [confidence, setConfidence] = useState("75");
+  const [spaceMode, setSpaceMode] = useState("quadrant");
+  const [canineSource, setCanineSource] = useState("predicted");
+  const [dirty, setDirty] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const startLock = useRef(false);
+  useEffect(() => registerGuard(() => !startLock.current && (!dirty ||
+    window.confirm("قياسات القالب لم تُحفظ. هل تريد مغادرة القياسات؟"))), [dirty, registerGuard]);
+  useEffect(() => {
+    if (!dirty && !busy) return;
+    const guard = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = ""; };
+    window.addEventListener("beforeunload", guard);
+    return () => window.removeEventListener("beforeunload", guard);
+  }, [dirty, busy]);
+
+  const get = (key: string) => readNumber(values[key]?.trim() ?? "");
+  const field = (key: string, label: string, unit = "مم") => (
+    <label key={key} className="block min-w-0 text-sm">{label} ({unit})
+      <input value={values[key] ?? ""} onChange={e => { setDirty(true); setValues(prev => ({ ...prev, [key]: e.target.value })); }}
+        inputMode="decimal" dir="ltr" className="mt-1 block w-full rounded border border-slate-300 px-2 py-1.5" />
+    </label>
+  );
+  const grid = (children: React.ReactNode) => <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">{children}</div>;
+  const toothCodes = [1, 2, 3, 4].flatMap(q => [1, 2, 3, 4, 5, 6].map(t => String(q * 10 + t)));
+  const incisors = ["12", "11", "21", "22", "42", "41", "31", "32"];
+
+  async function save(e: FormEvent) {
+    e.preventDefault();
+    if (!dirty || !canEdit || startLock.current || (stage !== "permanent" && stage !== "mixed")) return;
+    startLock.current = true;
+    setBusy(true);
+    setError("");
+    try {
+      const common = Object.fromEntries(dimensions.map(([key]) => [key, get(key)]));
+      if (stage === "permanent") {
+        const toothWidths = Object.fromEntries(toothCodes.map(key => [key, get(`tooth${key}`)]));
+        const measurements = {
+          ...common, ...Object.fromEntries(permanentDimensions.map(([key]) => [key, get(key)])),
+          flWidths: Object.fromEntries(["42", "41", "31", "32"].map(key => [key, get(`fl${key}`)])),
+          littleContacts: Array.from({ length: 5 }, (_, i) => get(`little${i}`)),
+        };
+        await onSave({ stage, toothWidths, measurements, spaceAvailableUpper: get("spaceU"), spaceAvailableLower: get("spaceL") });
+      } else {
+        const detail = ["archPerimeterU", "archPerimeterL", "primaryUpperIncisorsSum", "primaryLowerIncisorsSum", "xrayMagFactor",
+          ...incisors.map(t => `w${t}`), ...quadrants.flatMap(([key]) => quads.map(([q]) => `${key}${q}`))];
+        const measurements = { ...common, ...Object.fromEntries(detail.map(key => [key, get(key)])),
+          sex, moyersConfidence: Number(confidence), spaceMode, canineSource };
+        await onSave({ stage, measurements });
+      }
+      setValues({});
+      setDirty(false);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "تعذّر حفظ مسودة القالب.");
+    } finally {
+      startLock.current = false;
+      setBusy(false);
+    }
+  }
+
+  return <section aria-labelledby="mini-cast-title" className="rounded-xl border border-slate-200 bg-white p-4">
+    <h3 id="mini-cast-title" className="font-bold">قياسات القوالب</h3>
+    <p className="my-2 text-sm text-slate-600">مسودات حسابية يراجعها الطبيب. لا تغيّر التشخيص أو خطة العلاج.</p>
+    {(stage === "permanent" || stage === "mixed") ? <form onSubmit={save} className="space-y-3">
+      <p className="text-sm">المرحلة المسجلة: <strong>{stage === "permanent" ? "الأسنان الدائمة" : "الأسنان المختلطة"}</strong></p>
+      <fieldset disabled={!canEdit || busy} className="space-y-3">
+        {grid(dimensions.map(([key, label]) => field(key, label)))}
+        {stage === "permanent" ? <>
+          <details><summary className="cursor-pointer py-2 font-semibold">عرض الأسنان والمسافة بالقوس (Bolton)</summary>
+            {grid([...toothCodes.map(t => field(`tooth${t}`, `عرض السن ${t}`)), field("spaceU", "المسافة العلوية المتاحة"), field("spaceL", "المسافة السفلية المتاحة")])}
+          </details>
+          <details><summary className="cursor-pointer py-2 font-semibold">القياسات العرضية وعدم انتظام القواطع</summary>
+            {grid([...permanentDimensions.map(([key, label]) => field(key, label)),
+              ...["42", "41", "31", "32"].map(t => field(`fl${t}`, `العرض الشفوي اللساني للسن ${t}`)),
+              ...["43–42", "42–41", "41–31", "31–32", "32–33"].map((pair, i) => field(`little${i}`, `انزياح نقطة التماس ${pair}`))])}
+          </details>
+        </> : <>
+          <div className="flex flex-wrap gap-4">
+            <label>الجنس لجدول Moyers <select required value={sex} onChange={e => { setDirty(true); setSex(e.target.value); }}><option value="">اختر</option><option value="female">أنثى</option><option value="male">ذكر</option></select></label>
+            <label>النسبة في Moyers <select value={confidence} onChange={e => { setDirty(true); setConfidence(e.target.value); }}>{[50, 75, 85, 95].map(n => <option key={n} value={n}>{n}%</option>)}</select></label>
+            <label>طريقة المسافة <select value={spaceMode} onChange={e => { setDirty(true); setSpaceMode(e.target.value); }}><option value="quadrant">كل ربع</option><option value="arch_perimeter">محيط القوس</option></select></label>
+            <label>مصدر قياس الناب <select value={canineSource} onChange={e => { setDirty(true); setCanineSource(e.target.value); }}><option value="predicted">تقديري</option><option value="radiographic">قياس الأشعة</option></select></label>
+          </div>
+          <details><summary className="cursor-pointer py-2 font-semibold">القواطع ومحيط القوس</summary>
+            {grid([...incisors.map(t => field(`w${t}`, `عرض السن ${t}`)), field("archPerimeterU", "محيط القوس العلوي"), field("archPerimeterL", "محيط القوس السفلي"),
+              field("primaryUpperIncisorsSum", "مجموع عرض القواطع اللبنية العلوية"), field("primaryLowerIncisorsSum", "مجموع عرض القواطع اللبنية السفلية")])}
+          </details>
+          <details><summary className="cursor-pointer py-2 font-semibold">قياسات الأرباع والقياسات المستخرجة من الأشعة</summary>
+            {grid([...quads.flatMap(([q, name]) => quadrants.map(([key, label]) => field(`${key}${q}`, `${label} · ${name}`))), field("xrayMagFactor", "معامل التكبير", "بلا وحدة")])}
+          </details>
+        </>}
+        {canEdit && <button type="submit" disabled={!dirty || (stage === "mixed" && !sex)} className="rounded-lg bg-slate-800 px-3 py-2 text-white disabled:opacity-50">{busy ? "جارٍ التحقق من الحفظ…" : "حفظ مسودة القالب"}</button>}
+      </fieldset>
+      {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
+    </form> : <p className="text-sm">{stage === "primary" ? "هذا النموذج لا يحسب مؤشرات الدائم أو المختلط على الأسنان اللبنية." : "سجّل مرحلة الأسنان في الفحص داخل الحالة قبل إدخال القياسات."}</p>}
+    <ul aria-label="مسودات القوالب المحفوظة" className="mt-4 space-y-3">
+      {drafts.map((draft, i) => <li key={draft.id} className="rounded border border-slate-200 p-3">
+        <details open={i === 0}>
+          <summary className="cursor-pointer font-semibold">مسودة {draft.input.stage === "permanent" ? "الأسنان الدائمة" : "الأسنان المختلطة"} · <time dateTime={draft.createdAt}>{draft.createdAt.slice(0, 10)}</time></summary>
+          <dl className="mt-2 grid grid-cols-2 gap-3 text-sm sm:grid-cols-4">
+            {dimensions.flatMap(([key, label]) => {
+              const value = (draft.input.measurements as Record<string, unknown>)[key];
+              return typeof value === "number" ? [<div key={key}><dt>{label}</dt><dd><bdi>{value}</bdi> مم</dd></div>] : [];
+            })}
+          </dl>
+          <DraftResults draft={draft} />
+        </details>
+      </li>)}
+    </ul>
+  </section>;
+}

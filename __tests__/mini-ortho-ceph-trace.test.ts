@@ -63,3 +63,33 @@ describe("trace source from the case document store", () => {
     }
   });
 });
+
+describe("Wits on the documented line", () => {
+  const image = { ...raster, width: 240, height: 160 };
+  const pt = (x: number, y: number) => ({ x: x / image.width, y: y / image.height });
+  const fixed = { S: pt(30, 10), N: pt(100, 10), A: pt(146, 80), B: pt(140, 120), OcclP: pt(70, 100), U1Tip: pt(170, 135) };
+  const input = { ...trace, calibration: { first: pt(30, 145), second: pt(50, 145), mm: 10 } };
+  it("uses the explicitly placed line, with method and version recorded", () => {
+    const result = compileMiniCephTrace(scope, image, { ...input, landmarks: { ...fixed, OcclA: pt(170, 100) } });
+    if (!result.ok) throw Error(result.reason);
+    expect(result.formulaVersion).toContain("mini-explicit-wits-v1");
+    expect(result.metrics.find(metric => metric.key === "WITS_MM")).toMatchObject({
+      value: 3, source: "ceph_manually_traced_occlp_occla", normRange: "", interpretation: "",
+    });
+  });
+  it("does not substitute the single incisal edge when OcclA is removed", () => {
+    const result = compileMiniCephTrace(scope, image, { ...input, landmarks: fixed });
+    if (!result.ok) throw Error(result.reason);
+    expect(result.metrics.find(metric => metric.key === "WITS_MM")).toMatchObject({ value: null, interpretation: "حدّد النقاط: OcclA." });
+    expect(result.metrics.find(metric => metric.key === "SNA")?.value).toBeGreaterThan(0);
+  });
+  it("keeps valid angles but requests calibration or distinct endpoints for Wits", () => {
+    const unscaled = compileMiniCephTrace(scope, image, { ...input, calibration: null, landmarks: { ...fixed, OcclA: pt(170, 100) } });
+    const collapsed = compileMiniCephTrace(scope, image, { ...input, landmarks: { ...fixed, OcclA: fixed.OcclP } });
+    for (const [result, ask] of [[unscaled, "عاير"], [collapsed, "افصل"]] as const) {
+      if (!result.ok) throw Error(result.reason);
+      expect(result.metrics.find(metric => metric.key === "WITS_MM")).toMatchObject({ value: null, interpretation: expect.stringContaining(ask) });
+      expect(result.metrics.find(metric => metric.key === "SNB")?.value).toBeGreaterThan(0);
+    }
+  });
+});

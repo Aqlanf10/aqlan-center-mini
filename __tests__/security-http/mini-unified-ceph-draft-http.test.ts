@@ -30,7 +30,8 @@ it("commits one scoped draft with server metrics, then reloads it from PostgreSQ
     const path = `/api/ortho/workspace/${patient}?orthoCaseId=${caseId}`;
     const body = JSON.stringify({ operation: "append-ceph-draft", expectedRevision: 0,
       trace: { documentId, stage: "T0", system: "steiner", approvedBy: "not authoritative",
-        landmarks: { S: { x: 0.3, y: 0.3 }, N: { x: 0.5, y: 0.3 }, A: { x: 0.4, y: 0.5 }, B: { x: 0.4, y: 0.7 } },
+        landmarks: { S: { x: 0.3, y: 0.3 }, N: { x: 0.5, y: 0.3 }, A: { x: 0.4, y: 0.5 }, B: { x: 0.4, y: 0.7 },
+          OcclP: { x: 0.2, y: 0.6 }, OcclA: { x: 0.8, y: 0.6 } },
         calibration: { first: { x: 0.1, y: 0.7 }, second: { x: 0.2, y: 0.7 }, mm: 10 } } });
     const saved = await authedMutation(path, h.sessions.doctorA, "POST", body);
     expect(saved.status, await saved.clone().text()).toBe(201);
@@ -48,6 +49,9 @@ it("commits one scoped draft with server metrics, then reloads it from PostgreSQ
     expect(draft).toMatchObject({ id: receipt.draftId, linkedMediaId: `doc-${documentId}`, approvalStatus: "draft", examiner: TEST_USERS.doctorA.username });
     expect(draft).not.toHaveProperty("approvedBy");
     expect(draft.metrics.find((metric: { key: string }) => metric.key === "SNA").value).toBeCloseTo(45, 0);
+    expect(draft.metrics.find((metric: { key: string }) => metric.key === "WITS_MM")).toMatchObject({
+      value: 0, source: "ceph_manually_traced_occlp_occla", formulaVersion: expect.stringContaining("mini-explicit-wits-v1"),
+    });
     const revisions = await db.query("SELECT command_type FROM ortho_clinical_workspace_revisions WHERE patient_id=$1 AND ortho_case_id=$2", [patient, caseId]);
     expect(revisions.rows).toEqual([{ command_type: "save_ceph_draft" }]);
   } finally {
