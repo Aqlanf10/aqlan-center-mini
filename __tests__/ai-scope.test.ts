@@ -162,6 +162,12 @@ describe("(review) administrative dispatch is explicit, clinical-safe and name-f
       expect(redactPersonNames("إعلان إلى " + name + " غدًا", tokens), name)
         .toBe("إعلان إلى [اسم] غدًا");
     }
+    for (const name of ["عبد/الله", "عبد : الله", "عبد؛الله", "عبد_الرحمن", "ولعبد/الله"]) {
+      expect(redactPersonNames("إعلان إلى " + name + " غدًا", tokens), name)
+        .toBe("إعلان إلى [اسم] غدًا");
+    }
+    expect(redactPersonNames("عبد 42 الله", tokens)).toBe("عبد 42 الله");
+    expect(redactPersonNames("عبد/مجهول", tokens)).toBe("عبد/مجهول");
     expect(redactPersonNames("عبد، مجهول", tokens)).toBe("عبد، مجهول");
     expect(redactPersonNames("عبد الله", new Set())).toBe("عبد الله");
     expect(redactPersonNames("عبد الله وسعيد", new Set([...tokens, "سعيد"])))
