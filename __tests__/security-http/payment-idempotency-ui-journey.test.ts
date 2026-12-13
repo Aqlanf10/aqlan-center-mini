@@ -28,8 +28,8 @@ async function paymentsCount(): Promise<number> {
   return rows[0].n;
 }
 
-async function openCollect(): Promise<{ context: BrowserContext; page: Page }> {
-  const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, locale: "ar-YE" });
+async function openCollect(viewport = { width: 1280, height: 900 }): Promise<{ context: BrowserContext; page: Page }> {
+  const context = await browser.newContext({ viewport, locale: "ar-YE" });
   await context.addCookies([{ ...sessionCookie(securityHarness.sessions.admin.cookie), url: baseUrl }]);
   const page = await context.newPage();
   await page.goto(`${baseUrl}/patients/${patientId}?tab=account`);
@@ -58,6 +58,46 @@ afterAll(async () => {
   await browser?.close();
   await db?.end();
 });
+
+it("يرفض فواصل المبلغ الملتبسة على الجوال ويسجّل القيمة العربية المعروضة مرة واحدة", async () => {
+  const { context, page } = await openCollect({ width: 412, height: 850 });
+  const requests: Request[] = [];
+  page.on("request", request => {
+    if (request.url().endsWith("/api/payments") && request.method() === "POST") requests.push(request);
+  });
+  try {
+    const before = await paymentsCount();
+    const dialog = page.getByRole("dialog", { name: "تحصيل دفعة" });
+    const field = dialog.getByLabel("المبلغ");
+    const submit = dialog.getByRole("button", { name: "سجّل الدفعة واطبع السند" });
+    await field.fill("15,87");
+    await dialog.getByText(/فاصلة الآلاف/).waitFor();
+    expect(await submit.isEnabled()).toBe(false);
+    expect(requests).toHaveLength(0);
+    expect(await paymentsCount()).toBe(before);
+    const malformed = await context.request.post(`${baseUrl}/api/payments`, {
+      headers: { Origin: baseUrl, "Idempotency-Key": "synthetic-amount-format-invalid" },
+      data: { patientId, amount: "15,87", currency: "YER" },
+    });
+    expect(malformed.status()).toBe(400);
+    expect((await malformed.json()).message).toMatch(/فاصلة الآلاف/);
+    expect(await paymentsCount()).toBe(before);
+
+    await field.fill("١٬٥٨٧");
+    await dialog.getByText(/سيُسجّل:.*1,587/).waitFor();
+    const posted = page.waitForResponse(r => r.url().endsWith("/api/payments") && r.request().method() === "POST");
+    await submit.click();
+    const response = await posted;
+    expect(response.status(), await response.text()).toBe(201);
+    const receipt = await response.json();
+    expect(requests).toHaveLength(1);
+    expect(await paymentsCount()).toBe(before + 1);
+    expect((await db.query("SELECT amount_minor::int AS amount, currency FROM payments WHERE id=$1", [receipt.id])).rows)
+      .toEqual([{ amount: 1587, currency: "YER" }]);
+  } finally {
+    await context.close();
+  }
+}, 90_000);
 
 describe("نافذة التحصيل — سندٌ واحد مهما أُعيد الطلب", () => {
   it("انقطاع الشبكة بعد تسجيل الخادم ثم إعادة المحاولة ⇒ سندٌ واحد بالمفتاح نفسه", async () => {

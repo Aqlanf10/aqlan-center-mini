@@ -28,6 +28,18 @@ describe("قراءة المبالغ وكتابتها", () => {
     }
   });
 
+  it("يتحقق من تجميع الآلاف قبل إزالة الفواصل", () => {
+    expect(parseAmount("12,500.50", "USD")).toBe(1250050);
+    expect(parseAmount("١٢٬٥٠٠٫٥٠", "USD")).toBe(1250050);
+    expect(parseAmount("١٢٬٥٠٠", "YER")).toBe(12500);
+    expect(parseAmount("۱۲٬۵۰۰٫۵۰", "SAR")).toBe(1250050);
+    expect(parseAmount("  12،50  ", "USD")).toBe(1250);
+    expect(parseAmount("1,234,567", "YER")).toBe(1234567);
+    for (const bad of ["12,50", "12,50.50", "12 50", "12_50", "1,234٬567", "1٬234,567", "12.5,00", ",100", "1000,000"]) {
+      expect(parseAmount(bad, "USD"), bad).toBeNull();
+    }
+  });
+
   it("تُخزَّن أعدادًا صحيحة فلا يتراكم خطأ الكسور العشرية", () => {
     // 0.1 + 0.2 في جافاسكربت ليست 0.3؛ الجمع بالوحدات الصغرى يعطي الرقم الصحيح.
     const cents = [parseAmount("0.10", "USD")!, parseAmount("0.20", "USD")!];

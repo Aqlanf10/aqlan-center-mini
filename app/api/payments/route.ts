@@ -8,7 +8,7 @@ import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
 import { getPayment, getPaymentByIdempotencyKey, getPlan, getSettings, isPlanFundedByAgreement, listPaymentsByDate, recordAudit, recordPayment, recordSettingsOwnedPayment, recordPlanInstallment, recordReversedInstallmentRecovery } from "@/lib/db";
 import { parseRecoveryIntent } from "@/lib/reversed-installment-recovery";
-import { isCurrency, parseAmount, CLINIC_BASE_CURRENCY } from "@/lib/money";
+import { isCurrency, INVALID_AMOUNT_FORMAT_AR, parseAmount, CLINIC_BASE_CURRENCY } from "@/lib/money";
 import { CLINIC_TIME_ZONE } from "@/lib/db";
 import { clinicDateString } from "@/lib/schedule";
 import { canHandleMoney, canViewMoney } from "@/lib/roles";
@@ -113,7 +113,10 @@ export async function POST(request: Request) {
   }
 
   const amountMinor = parseAmount(String(source.amount ?? ""), currency);
-  if (amountMinor === null || amountMinor === 0) {
+  if (amountMinor === null) {
+    return NextResponse.json({ message: INVALID_AMOUNT_FORMAT_AR }, { status: 400 });
+  }
+  if (amountMinor === 0) {
     return NextResponse.json({ message: "اكتب مبلغًا أكبر من صفر." }, { status: 400 });
   }
 

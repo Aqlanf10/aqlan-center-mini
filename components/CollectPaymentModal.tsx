@@ -2,11 +2,13 @@
 
 import { CurrentCollectionGuidance } from "./LegacyMoneyGuidance";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import {
   CURRENCIES,
   CURRENCY_LABEL,
   formatAmount,
+  INVALID_AMOUNT_FORMAT_AR,
+  parseAmount,
   type Currency,
 } from "@/lib/money";
 import { CLINIC_BASE_CURRENCY } from "@/lib/money";
@@ -94,6 +96,10 @@ export function CollectPaymentModal({
 
   const [amount, setAmount] = useState("");
   const [currency, setCurrency] = useState<Currency>(base);
+  const amountDescriptionId = useId();
+  const enteredAmount = parseAmount(amount, currency);
+  const hasAmount = amount.trim().length > 0;
+  const isPositiveAmount = enteredAmount !== null && enteredAmount > 0;
   const [invoiceId, setInvoiceId] = useState("");
   const [planId, setPlanId] = useState("");
   const [openingCurrency, setOpeningCurrency] = useState<Currency | "">("");
@@ -145,7 +151,7 @@ export function CollectPaymentModal({
   const missingForeignTarget = currency !== base && !invoiceId && !planId && !openingCurrency;
 
   const submit = async (retry = false, review?: { observedReceiptIds: number[] }) => {
-    if (busy || !money.ready || (!retry && (!formReady || !amount.trim()))) return;
+    if (busy || !money.ready || (!retry && (!formReady || !isPositiveAmount))) return;
     if (!retry && missingForeignTarget) {
       setError("التحصيل بالريال السعودي أو الدولار يتطلب اختيار فاتورة أو خطة أو رصيد سابق بنفس العملة.");
       return;
@@ -231,6 +237,8 @@ export function CollectPaymentModal({
             onChange={(event) => setAmount(event.target.value)}
             placeholder="المبلغ"
             aria-label="المبلغ"
+            aria-describedby={amountDescriptionId}
+            aria-invalid={hasAmount && !isPositiveAmount}
             inputMode="decimal"
             dir="ltr"
             autoFocus
@@ -247,6 +255,12 @@ export function CollectPaymentModal({
             ))}
           </select>
         </div>
+
+        <p id={amountDescriptionId} aria-live="polite" className={`mb-3 text-xs ${hasAmount && !isPositiveAmount ? "text-red-700" : "text-slate-600"}`}>
+          {!hasAmount ? "أدخل المبلغ لمراجعة القيمة قبل التسجيل." : enteredAmount === null ? INVALID_AMOUNT_FORMAT_AR :
+            enteredAmount === 0 ? "اكتب مبلغًا أكبر من صفر." :
+            <>سيُسجّل: <bdi>{formatAmount(enteredAmount, currency)}</bdi> {CURRENCY_LABEL[currency]}</>}
+        </p>
 
         {invoices.length > 0 ? (
           <label className="mb-3 block">
@@ -371,7 +385,7 @@ export function CollectPaymentModal({
         <button
           type="button"
           onClick={() => void submit()}
-          disabled={!money.ready || !formReady || busy || money.attempt !== null || !amount.trim() || missingForeignTarget}
+          disabled={!money.ready || !formReady || busy || money.attempt !== null || !isPositiveAmount || missingForeignTarget}
           className="w-full rounded-xl bg-brand-orange py-2.5 text-sm font-extrabold text-white disabled:opacity-50"
         >
           {busy ? "جارٍ التسجيل…" : canPrintOwnReceipts ? "سجّل الدفعة واطبع السند" : "سجّل الدفعة"}
