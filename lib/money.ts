@@ -136,7 +136,14 @@ export function parseAmount(input: string, currency: Currency): number | null {
 export function formatAmount(minor: number, currency: Currency): string {
   const units = MINOR_UNITS[currency];
   const value = minor / units;
-  const fixed = units === 1 ? Math.round(value).toString() : value.toFixed(2);
+  // Safe integer cents must survive formatting without a binary division round-trip.
+  // Preserve the legacy formatting for non-integer inputs.
+  const magnitude = Math.abs(minor);
+  const cents = magnitude % 100;
+  const fixed = units === 1 ? Math.round(value).toString()
+    : units === 100 && Number.isSafeInteger(minor)
+      ? `${minor < 0 ? "-" : ""}${(magnitude - cents) / 100}.${String(cents).padStart(2, "0")}`
+      : value.toFixed(2);
   const [whole, fraction] = fixed.split(".");
   const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
   return fraction ? `${grouped}.${fraction}` : grouped;
