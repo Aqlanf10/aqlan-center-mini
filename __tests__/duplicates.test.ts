@@ -99,6 +99,28 @@ describe("كشف تكرار المرضى", () => {
 });
 
 describe("مطابقة أرقام الهواتف", () => {
+  it.each([
+    ["٩٩٩٠٠٠١٢٣", "+967 999 000 123", true],
+    ["۹۹۹۰۰۰۱۲۳", "0999000123", true],
+    ["999٠٠٠123", "999000123", true],
+    ["٩٩٩٠٠٠١٢٤", "999000123", false],
+    ["١٢٣٤", "1234", true],
+    ["١٢٣٤", "991234", false],
+    ["", "١٢٣٤", false],
+    ["غير متاح", "1234", false],
+  ] as const)("matches digit scripts without changing number boundaries: %s / %s", (left, right, expected) => {
+    expect(samePhone(left, right)).toBe(expected);
+    expect(samePhone(right, left)).toBe(expected);
+  });
+
+  it("warns on an existing alternative phone written in Arabic digits", () => {
+    const [match] = findDuplicates(
+      { fullName: "SYNTHETIC A", phone: "٩٩٩٠٠٠١٢٣", altPhone: null, birthYear: null },
+      [patient({ fullName: "SYNTHETIC B", phone: null, altPhone: "967999000123" })],
+    );
+    expect(match.reason).toBe("phone");
+  });
+
   it("يطابق الصيغة المحلية بالدولية — وهي أشيع سبب لتكرار الملفات", () => {
     expect(samePhone("770245745", "967770245745")).toBe(true);
     expect(samePhone("+967 770 245 745", "0770245745")).toBe(true);
