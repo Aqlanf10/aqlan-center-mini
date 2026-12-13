@@ -813,23 +813,23 @@ function PatientWorkspace({
 
             {activeTab === "analysis" && perms.canSection("ceph") && canViewPhotos && !documentsUnavailable && (
               <div className="space-y-4">
-                <MiniCephAnalysis key={liveCase?.id ?? "intake"} documents={cephDocuments} traces={cephDrafts}
+                <MiniCephAnalysis key={`ceph-editor:${patientId}:${liveCase?.id ?? "intake"}`} documents={cephDocuments} traces={cephDrafts}
                   canDraw={perms.can("measurements.perform") && perms.can("records.edit")}
                   onSave={saveCephDraft} registerGuard={registerAnalysisPaneGuard} />
-                <MiniCephArchive key={`${patientId}:${liveCase?.id ?? "intake"}`} patientId={patientId}
+                <MiniCephArchive key={`ceph-archive:${patientId}:${liveCase?.id ?? "intake"}`} patientId={patientId}
                   caseId={liveCase?.id ?? null} />
               </div>
             )}
 
             {activeTab === "analysis" && liveCase && perms.can("records.read") && perms.canSection("cast_drafts") && (
-              <MiniCastAnalysis key={`${patientId}:${liveCase.id}`} stage={recordedMiniCastStage(record.orthoCoreCase)}
+              <MiniCastAnalysis key={`cast-measurements:${patientId}:${liveCase.id}`} stage={recordedMiniCastStage(record.orthoCoreCase)}
                 drafts={castDrafts} canEdit={perms.can("cast_drafts.edit")} onSave={saveCastDraft}
                 registerGuard={registerCastPaneGuard} />
             )}
 
             {activeTab === "analysis" && liveCase && workspaceMatchesCase && canViewPhotos &&
               perms.canSection("frontal_drafts") && !documentsUnavailable && (
-              <MiniFrontalAnalysis key={`${patientId}:${liveCase.id}`} photos={frontalPhotos} drafts={frontalDrafts}
+              <MiniFrontalAnalysis key={`frontal-measurements:${patientId}:${liveCase.id}`} photos={frontalPhotos} drafts={frontalDrafts}
                 canEdit={perms.can("measurements.perform") && perms.can("records.edit")} onSave={saveFrontalDraft}
                 registerGuard={registerFrontalPaneGuard} />
             )}
