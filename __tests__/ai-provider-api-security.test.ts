@@ -32,6 +32,7 @@ vi.mock("@/lib/ai-providers/registry", async (importOriginal) => {
     deleteAiProvider: mocks.deleteProvider,
     reorderAiProviders: mocks.reorderProviders,
     testAiProviderConnection: mocks.testProviderConnection,
+    getAiProvider: mocks.getProviderById,
     getAiProviderById: mocks.getProviderById,
   };
 });
@@ -194,6 +195,28 @@ describe("عمليات المدير المشروعة وعدم تسريب الم�
     // المفتاح المشفر محذوف من العرض
     expect(body.provider.apiKeyEnc).toBeUndefined();
     expect(body.provider.hasKey).toBe(true);
+  });
+
+  it("rejects malformed provider settings before saving on both create and update", async () => {
+    mocks.getProviderById.mockResolvedValue({ id: "openai" });
+    const valid = {
+      id: "openai", name: "OpenAI", protocolType: "openai-compatible",
+      baseUrl: "https://api.openai.com/v1", model: "gpt-4o-mini",
+    };
+    for (const body of [null, [], "invalid", 123,
+      { ...valid, name: 123 }, { ...valid, baseUrl: {} },
+      { ...valid, model: [] }, { ...valid, apiKey: null },
+      { ...valid, apiEndpoint: 42 }, { ...valid, organizationId: {} },
+      { ...valid, models: "gpt-4o-mini" }, { ...valid, models: [null] },
+      { ...valid, enabled: "false" }, { ...valid, isDefault: 1 },
+    ]) {
+      const request = (method: string) => new Request("http://localhost/api/settings/ai/providers/openai", {
+        method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+      });
+      expect((await createProvider(request("POST"))).status).toBe(400);
+      expect((await updateProvider(request("PUT"), { params: Promise.resolve({ id: "openai" }) })).status).toBe(400);
+    }
+    expect(mocks.saveProvider).not.toHaveBeenCalled();
   });
 
   it("يسمح للمدير بحذف مزود بنجاح", async () => {
