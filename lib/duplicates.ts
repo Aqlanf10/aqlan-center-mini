@@ -50,8 +50,14 @@ export function nameTokens(raw: string): string[] {
  */
 export function samePhone(a: string | null, b: string | null): boolean {
   if (!a || !b) return false;
-  const digitsA = a.replace(/\D/g, "");
-  const digitsB = b.replace(/\D/g, "");
+  // Fold Arabic-Indic and Eastern Arabic-Indic digits before stripping separators.
+  // Keep the existing local/international and short-number matching rules.
+  const digitsOnly = (value: string) => value
+    .replace(/[٠-٩]/g, (digit) => String(digit.charCodeAt(0) - 0x0660))
+    .replace(/[۰-۹]/g, (digit) => String(digit.charCodeAt(0) - 0x06f0))
+    .replace(/\D/g, "");
+  const digitsA = digitsOnly(a);
+  const digitsB = digitsOnly(b);
   if (!digitsA || !digitsB) return false;
   if (digitsA.length < 7 || digitsB.length < 7) return digitsA === digitsB;
   return digitsA.slice(-9) === digitsB.slice(-9);
