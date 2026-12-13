@@ -48,6 +48,10 @@ const CLINICAL_SIGNALS = [
   "قرحة", "قرح", "فموي", "فموية", "كسر", "السن", "سنه", "ضرس", "اضراس", "أضراس", "ناب",
   "حالة", "مصاب", "مصابة", "مريض", "مريضة", "المريض", "توصيات", "أعراض", "اعراض", "نزف",
   "amoxicillin", "ibuprofen", "paracetamol", "antibiotic", "dose", "infection",
+  // Mixed Arabic/English administrative wording must not hide dental clinical topics.
+  "root canal", "endodontic", "pulpitis", "toothache", "orthodontic", "malocclusion",
+  "cephalometr", "periodont", "gingivitis", "dental implant", "tooth extraction",
+  "local anesthe", "local anaesthe", "oral surgery", "dental crown",
 ];
 
 // Normalize before classifying so compatibility forms, invisible formatting,
@@ -76,8 +80,8 @@ export function hasClinicalSignal(text: string): boolean {
   // marks. Any positive form is enough to keep text in clinical scope.
   return CLINICAL_SIGNAL_FORMS.some(({ foldLatinDiacritics, signals }) => {
     const normalized = ` ${normalizeClinicalSignalText(text, foldLatinDiacritics)} `;
-    // A formatting control can stand in for the space in a multiword signal.
-    const compact = normalized.replace(/\s+/g, "");
+    // Formatting controls and punctuation can stand in for spaces in multiword signals.
+    const compact = normalized.replace(/[\s\p{P}]+/gu, "");
     return signals.some((signal) =>
       normalized.includes(signal) ||
       (signal.includes(" ") && compact.includes(signal.replace(/\s+/g, ""))));
@@ -120,7 +124,7 @@ export function redactPersonNames(text: string, nameTokens: ReadonlySet<string>)
   const canonicalTokens = new Set(Array.from(nameTokens, normalizeRedactionNameToken));
   // Keep separators intact while looking ahead for the compound عبد + name
   // form that the legacy nameTokens() dictionary stores as one token.
-  // A typed comma, period or dash between its parts must not expose the name.
+  // Punctuation between compound-name parts must not expose the name.
   const stripPrefix = (word: string) => word.replace(/^(?:و|ف)?(?:ل|ب|ك)?(?:ال)?/, "");
   const matches = (word: string) =>
     (word.length > 1 && canonicalTokens.has(word)) ||
@@ -129,7 +133,7 @@ export function redactPersonNames(text: string, nameTokens: ReadonlySet<string>)
   for (let i = 1; i < parts.length; i += 2) {
     const normalized = normalizeRedactionNameToken(parts[i]);
     if (stripPrefix(normalized) === "عبد" && i + 2 < parts.length &&
-        /^(?:\s|\p{Pd}|[،,.])+$/u.test(parts[i + 1])) {
+        /^[\s\p{P}]+$/u.test(parts[i + 1])) {
       const next = normalizeRedactionNameToken(parts[i + 2]);
       if (next && matches(normalized + next)) {
         parts[i] = "[اسم]";
