@@ -96,10 +96,10 @@ export interface DuplicateMatch {
  */
 export function nameOverlap(a: string, b: string): number {
   const first = new Set(nameTokens(a));
-  const second = nameTokens(b);
-  if (first.size === 0 || second.length === 0) return 0;
-  const shared = second.filter((word) => first.has(word)).length;
-  return shared / Math.min(first.size, second.length);
+  const second = new Set(nameTokens(b));
+  if (first.size === 0 || second.size === 0) return 0;
+  const shared = [...second].filter((word) => first.has(word)).length;
+  return shared / Math.min(first.size, second.size);
 }
 
 /**
