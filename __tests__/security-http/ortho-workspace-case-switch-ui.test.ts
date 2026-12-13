@@ -365,3 +365,63 @@ it("saves and reloads tracing from unified analysis with the matching lateral ra
     expect((await authedGet(workspacePath(patient, b), h.sessions.reception)).status).toBe(403);
   } finally { await page.context().close(); }
 }, 90_000);
+
+it("nudges, removes, and restores a selected ceph landmark without touching other measurements or cases", async () => {
+  const { patient, a, b } = await patientCases(), page = await doctorPage();
+  try {
+    const photo = await page.evaluate(() => {
+      const canvas = document.createElement("canvas");
+      canvas.width = 240; canvas.height = 120;
+      const ctx = canvas.getContext("2d")!;
+      ctx.fillStyle = "#7c8794"; ctx.fillRect(0, 0, canvas.width, canvas.height);
+      return canvas.toDataURL("image/png").split(",")[1];
+    });
+    const upload = await page.request.post(`${baseUrl}/api/patients/${patient}/documents`, {
+      headers: { Origin: baseUrl },
+      multipart: {
+        file: { name: "edit-ceph.png", mimeType: "image/png", buffer: Buffer.from(photo, "base64") },
+        kind: "xray", title: "Synthetic positional correction", orthoCaseId: String(b),
+        photoStage: "initial", photoView: "lateral_ceph",
+      },
+    });
+    expect(upload.status(), await upload.text()).toBe(201);
+    const { id: documentId } = await upload.json();
+    const route = workspacePath(patient, b);
+    const draft = await authedMutation(route, h.sessions.doctorA, "POST", JSON.stringify({
+      operation: "append-ceph-draft", expectedRevision: 0,
+      trace: {
+        documentId, stage: "T0", system: "steiner", calibration: null,
+        landmarks: { S: { x: 0.3, y: 0.3 }, N: { x: 0.5, y: 0.3 }, A: { x: 0.4, y: 0.5 }, B: { x: 0.4, y: 0.7 } },
+      },
+    }));
+    expect(draft.status, await draft.text()).toBe(201);
+    await page.goto(patientUrl(patient, "analysis"));
+    const raster = page.getByTestId("mini-ceph-raster");
+    const s = raster.locator('[data-landmark="S"]'), n = raster.locator('[data-landmark="N"]');
+    const x = () => s.getAttribute("cx").then(Number);
+    await expect.poll(() => raster.getAttribute("tabindex")).toBe("0");
+    await expect.poll(x).toBeCloseTo(72, 6);
+    await raster.press("ArrowRight");
+    await expect.poll(x).toBeCloseTo(73, 6);
+    await raster.press("Shift+ArrowRight");
+    await expect.poll(x).toBeCloseTo(78, 6);
+    await page.getByRole("button", { name: "تراجع عن تعديل المعلم" }).click();
+    await expect.poll(x).toBeCloseTo(73, 6);
+    await page.getByRole("button", { name: "إزالة المعلم المحدد" }).click();
+    await expect.poll(() => s.count()).toBe(0);
+    await page.getByRole("button", { name: "تراجع عن تعديل المعلم" }).click();
+    await expect.poll(x).toBeCloseTo(73, 6);
+    expect(Number(await n.getAttribute("cx"))).toBeCloseTo(120, 6);
+    const [save] = await Promise.all([
+      page.waitForResponse(r => r.url() === baseUrl + route && r.request().method() === "POST"),
+      page.getByRole("button", { name: "حفظ مسودة السيفالو" }).click(),
+    ]);
+    expect(save.status(), await save.text()).toBe(201);
+    await page.reload();
+    await expect.poll(x).toBeCloseTo(73, 6);
+    await switcher(page).selectOption(String(a));
+    await expect.poll(() => raster.count()).toBe(0);
+    await switcher(page).selectOption(String(b));
+    await expect.poll(x).toBeCloseTo(73, 6);
+  } finally { await page.context().close(); }
+}, 90_000);

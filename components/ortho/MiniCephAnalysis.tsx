@@ -5,6 +5,7 @@ import { Crosshair, RotateCcw, Ruler, Save, ZoomIn } from "lucide-react";
 import {
   CEPH_LANDMARKS_CATALOG, type CephSystemId, type Point2D,
 } from "@/lib/orthocore/orthoMath";
+import { editMiniCephLandmark, nudgeMiniCephLandmark, MINI_CEPH_EDIT_LIMIT } from "@/lib/mini-ceph-landmark-edit";
 import { compileMiniCephTrace, type VerifiedMiniCephRaster } from "@/lib/mini-ortho-ceph-trace";
 
 const schools = {
@@ -58,6 +59,7 @@ function TracePanel({ doc, saved, canDraw, onSave, guard }: {
 }) {
   const initial = saved[0];
   const [landmarks, setLandmarks] = useState<Record<string, Point2D>>(initial?.landmarks ?? {});
+  const [editHistory, setEditHistory] = useState<Array<{ points: Record<string, Point2D>; active: string }>>([]);
   const [system, setSystem] = useState<CephSystemId>(initial?.system ?? "all");
   const [calibration, setCalibration] = useState<Calibration | null>(initial?.calibration ?? null);
   const [activeLandmark, setActiveLandmark] = useState("S");
@@ -87,6 +89,54 @@ function TracePanel({ doc, saved, canDraw, onSave, guard }: {
     };
   }, [calibrating, dirty, guard]);
 
+  const edit = (point: Point2D | null) => {
+    const updated = editMiniCephLandmark(landmarks, activeLandmark, point);
+    if (updated === landmarks) return false;
+    setEditHistory(history => [...history.slice(1 - MINI_CEPH_EDIT_LIMIT), { points: landmarks, active: activeLandmark }]);
+    setLandmarks(updated);
+    setDirty(true);
+    setStatus("");
+    setError("");
+    return true;
+  };
+
+  const undo = () => {
+    if (!canDraw || sending.current || calibrating || imageState !== "ready") return;
+    const previous = editHistory.at(-1);
+    if (!previous) return;
+    setEditHistory(history => history.slice(0, -1));
+    setLandmarks(previous.points);
+    setActiveLandmark(previous.active);
+    setDirty(true);
+    setStatus("");
+    setError("");
+  };
+
+  const keyboardEdit = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (!canDraw || sending.current || calibrating || imageState !== "ready") return;
+    if ((event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "z") {
+      event.preventDefault();
+      undo();
+      return;
+    }
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    const point = landmarks[activeLandmark];
+    if (!point) return;
+    if (event.key === "Delete") {
+      event.preventDefault();
+      edit(null);
+      return;
+    }
+    const directions: Record<string, [number, number]> = {
+      ArrowUp: [0, -1], ArrowDown: [0, 1], ArrowLeft: [-1, 0], ArrowRight: [1, 0],
+    };
+    const delta = directions[event.key];
+    if (!delta) return;
+    event.preventDefault();
+    const pixels = event.shiftKey ? 5 : 1;
+    edit(nudgeMiniCephLandmark(point, delta[0] * pixels, delta[1] * pixels, doc.width, doc.height));
+  };
+
   const place = (event: React.PointerEvent<HTMLDivElement>) => {
     if (!canDraw || sending.current || imageState !== "ready" || event.button !== 0) return;
     const rect = event.currentTarget.getBoundingClientRect();
@@ -105,10 +155,10 @@ function TracePanel({ doc, saved, canDraw, onSave, guard }: {
       setFirst(null);
       setCalibrating(false);
     } else {
-      setLandmarks({ ...landmarks, [activeLandmark]: p });
+      if (!edit(p)) return;
       const idx = CEPH_LANDMARKS_CATALOG.findIndex(item => item.key === activeLandmark);
       const next = CEPH_LANDMARKS_CATALOG.slice(idx + 1).find(item => !landmarks[item.key]);
-      if (next) setActiveLandmark(next.key);
+      if (!landmarks[activeLandmark] && next) setActiveLandmark(next.key);
     }
     setDirty(true);
   };
@@ -116,6 +166,7 @@ function TracePanel({ doc, saved, canDraw, onSave, guard }: {
   function restore(value: MiniCephSavedTrace | undefined) {
     if (!guard.current()) return;
     setLandmarks(value?.landmarks ?? {});
+    setEditHistory([]);
     setSystem(value?.system ?? "all");
     setCalibration(value?.calibration ?? null);
     setFirst(null);
@@ -133,6 +184,7 @@ function TracePanel({ doc, saved, canDraw, onSave, guard }: {
     setError("");
     try {
       await onSave(trace);
+      setEditHistory([]);
       setDirty(false);
       setStatus("حُفظت مسودة الرسم والقياسات في هذه الحالة.");
     } catch (failure) {
@@ -160,6 +212,10 @@ function TracePanel({ doc, saved, canDraw, onSave, guard }: {
         <input type="range" min={1} max={2.5} step={0.1} value={zoom} onChange={event => setZoom(Number(event.target.value))} />
       </label>
       <label>التباين <input type="range" min={60} max={180} value={contrast} onChange={event => setContrast(Number(event.target.value))} /></label>
+      <button type="button" disabled={!canDraw || busy || calibrating || imageState !== "ready" || !editHistory.length}
+        onClick={undo} className="rounded border px-2 py-1">تراجع عن تعديل المعلم</button>
+      <button type="button" disabled={!canDraw || busy || calibrating || imageState !== "ready" || !landmarks[activeLandmark]}
+        onClick={() => edit(null)} className="rounded border px-2 py-1">إزالة المعلم المحدد</button>
       <button type="button" disabled={!canDraw || !dirty || calibrating || busy || imageState !== "ready" || !computed.ok}
         onClick={() => void saveDraft()} className="inline-flex items-center gap-1 rounded bg-slate-900 px-3 py-1.5 text-white disabled:opacity-45">
         <Save className="size-4" />{busy ? "جارٍ الحفظ…" : "حفظ مسودة السيفالو"}
@@ -168,6 +224,7 @@ function TracePanel({ doc, saved, canDraw, onSave, guard }: {
     {error && <p role="alert" className="rounded border border-rose-300 bg-rose-50 p-2 text-sm">{error}</p>}
     {status && <p role="status" className="rounded bg-emerald-50 p-2 text-sm">{status}</p>}
     {imageState === "error" && <p role="alert" className="text-sm text-rose-700">تعذّر تحميل الأشعة أو لا تطابق أبعاد الملف المعروض أبعاد السجل. لن يُحفظ الرسم.</p>}
+    {canDraw && <p id="mini-ceph-keyboard-help" className="text-xs text-slate-600">اختر معلمًا ثم ركّز على الصورة: الأسهم للتحريك الدقيق، ومع Shift للتحريك ٥ بكسل.</p>}
     {calibrating && <p className="text-sm">{first ? "حدد نهاية مسافة المعايرة." : "حدد بداية مسافة المعايرة."}</p>}
     <div className="grid min-w-0 gap-3 xl:grid-cols-[minmax(9rem,1fr)_minmax(0,3fr)_minmax(12rem,1fr)]">
       <div className="max-h-[34rem] overflow-auto rounded border p-2">
@@ -185,7 +242,8 @@ function TracePanel({ doc, saved, canDraw, onSave, guard }: {
         </div>)}
       </div>
       <div dir="ltr" className="max-h-[42rem] min-w-0 overflow-auto rounded bg-slate-950">
-        <div data-testid="mini-ceph-raster" onPointerDown={place}
+        <div data-testid="mini-ceph-raster" onPointerDown={place} onKeyDown={keyboardEdit}
+          tabIndex={canDraw && imageState === "ready" ? 0 : undefined} aria-describedby={canDraw ? "mini-ceph-keyboard-help" : undefined}
           className="relative select-none"
           style={{ width: `${zoom * 100}%`, aspectRatio: `${doc.width} / ${doc.height}`, cursor: canDraw ? "crosshair" : "default" }}>
           <img src={`/api/documents/${doc.documentId}`} alt={doc.title} draggable={false}
@@ -203,7 +261,7 @@ function TracePanel({ doc, saved, canDraw, onSave, guard }: {
                 stroke="#38bdf8" strokeWidth="2" vectorEffect="non-scaling-stroke" /> : null;
             })}
             {Object.entries(landmarks).map(([name, p]) => <g key={name}>
-              <circle cx={p.x * doc.width} cy={p.y * doc.height} r={doc.width / 200} fill="#fb923c" />
+              <circle data-landmark={name} cx={p.x * doc.width} cy={p.y * doc.height} r={doc.width / 200} fill={name === activeLandmark ? "#67e8f9" : "#fb923c"} />
               <text x={p.x * doc.width + doc.width / 100} y={p.y * doc.height} fontSize={doc.width / 65} fill="white">{name}</text>
             </g>)}
             {calibration && <line x1={calibration.first.x * doc.width} y1={calibration.first.y * doc.height}
