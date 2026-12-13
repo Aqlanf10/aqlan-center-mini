@@ -197,6 +197,31 @@ describe("عمليات المدير المشروعة وعدم تسريب الم�
     expect(body.provider.hasKey).toBe(true);
   });
 
+  it("returns generic, non-cacheable provider settings errors without exception details", async () => {
+    const marker = "synthetic-sensitive-detail";
+    mocks.listProviders.mockRejectedValue(new Error(marker));
+    mocks.saveProvider.mockRejectedValue(new Error(marker));
+    mocks.getProviderById.mockResolvedValue({ id: "openai" });
+    const valid = {
+      id: "openai", name: "OpenAI", protocolType: "openai-compatible",
+      baseUrl: "https://api.openai.com/v1", model: "gpt-4o-mini",
+    };
+    const request = (method: string) => new Request("http://localhost/api/settings/ai/providers/openai", {
+      method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(valid),
+    });
+    const responses = [
+      await getProviders(),
+      await createProvider(request("POST")),
+      await updateProvider(request("PUT"), { params: Promise.resolve({ id: "openai" }) }),
+    ];
+    for (const response of responses) {
+      expect(response.status).toBe(500);
+      expect(response.headers.get("cache-control")).toBe("no-store");
+      expect(await response.text()).not.toContain(marker);
+    }
+    expect(mocks.saveProvider).toHaveBeenCalledTimes(2);
+  });
+
   it("rejects malformed provider settings before saving on both create and update", async () => {
     mocks.getProviderById.mockResolvedValue({ id: "openai" });
     const valid = {
