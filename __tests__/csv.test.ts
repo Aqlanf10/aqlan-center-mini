@@ -39,3 +39,24 @@ describe("ملف CSV", () => {
     expect(row).toBe('"تاج, جسر",5');
   });
 });
+
+
+describe("spreadsheet formula safety", () => {
+  it.each(["=1+1", "+SUM(1)", "-1+2", "@SUM(1)", "  =1", "\u200f=1", "＝1", "＋1", "－1", "＠SUM(1)", "\ttext"])(
+    "neutralizes formula-like text %j",
+    (value) => expect(csvCell(value)).toBe("'" + value),
+  );
+  it("quotes guarded multiline cells and escapes embedded quotes", () => {
+    expect(csvCell('\r=1,"x"')).toBe('"\'\r=1,""x"""');
+    expect(csvCell("\ntext")).toBe('"\'\ntext"');
+  });
+  it("preserves negative amounts, Arabic text and original Unicode", () => {
+    expect(csvCell(-125)).toBe("-125");
+    expect(csvCell("-125.50")).toBe("-125.50");
+    expect(csvCell("مريض ١٢٣")).toBe("مريض ١٢٣");
+    expect(csvCell("Ａ")).toBe("Ａ");
+  });
+  it("guards both header and data cells without changing the CSV framing", () => {
+    expect(csvFile(["=header"], [["=1"], [-2]])).toBe("\uFEFF'=header\r\n'=1\r\n-2\r\n");
+  });
+});
