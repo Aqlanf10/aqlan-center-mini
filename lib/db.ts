@@ -3,6 +3,8 @@ import { doctorPermissionRevision, isDoctorPermissionRevision, type DoctorPermis
 import { requireReceptionCollection } from "./reception-collection-scope";
 import { labClinicalEditProblem, sameLabClinicalSnapshot, type LabClinicalSnapshot } from "./lab-clinical-edit";
 import { parseLabTeeth } from "./lab";
+import { readStoredDocumentPhotoAppearance, type DocumentPhotoAppearance } from "./document-photo-appearance";
+import { DOCUMENT_PHOTO_APPEARANCE_SQL } from "./document-photo-appearance-schema";
 import { INVOICED_SERVICE_CATEGORY_GUARD_SQL } from "./invoiced-service-category-guard";
 import { ORTHO_WORKSPACE_SQL } from "./ortho-workspace-schema";
 import { LAB_SHADE_SPECIFICATION_SQL } from "./lab-shade-schema";
@@ -2129,6 +2131,7 @@ export function ensureSchema(): Promise<void> {
     await applyRuntimeMigrationFiles(getPool(), [{ version: "0089", name: "lab_shade_specification", filename: "0089_lab_shade_specification.sql", sql: LAB_SHADE_SPECIFICATION_SQL, checksum: checksumOf(LAB_SHADE_SPECIFICATION_SQL) }]);
     await applyRuntimeMigrationFiles(getPool(), [{ version: "0140", name: "ortho_clinical_workspaces", filename: "0140_ortho_clinical_workspaces.sql", sql: ORTHO_WORKSPACE_SQL, checksum: checksumOf(ORTHO_WORKSPACE_SQL) }]);
     await applyRuntimeMigrationFiles(getPool(), [{ version: "0145", name: "invoiced_service_category_guard", filename: "0145_invoiced_service_category_guard.sql", sql: INVOICED_SERVICE_CATEGORY_GUARD_SQL, checksum: checksumOf(INVOICED_SERVICE_CATEGORY_GUARD_SQL) }]);
+    await applyRuntimeMigrationFiles(getPool(), [{ version: "0146", name: "document_photo_appearance", filename: "0146_document_photo_appearance.sql", sql: DOCUMENT_PHOTO_APPEARANCE_SQL, checksum: checksumOf(DOCUMENT_PHOTO_APPEARANCE_SQL) }]);
     await getPool().query(HR_STAFF_SQL);
     await getPool().query(HR_TASKS_SQL);
     await getPool().query(HR_CONTRACTS_ATTENDANCE_LEAVES_SQL);
@@ -22844,6 +22847,7 @@ export interface PatientDocument {
   /** أبعاد الصورة بالبكسل من ترويسة الملف — أو `null` لما لا يُقرأ (PDF وغيره). */
   width: number | null;
   height: number | null;
+  appearanceRevision?: number;
 }
 
 interface DocumentRow {
@@ -22855,6 +22859,7 @@ interface DocumentRow {
   ortho_case_id: number | null; adjustment_id: number | null;
   photo_stage: string | null; photo_view: string | null;
   width: number | null; height: number | null;
+  appearance_revision?: string | null;
 }
 
 const toDocument = (row: DocumentRow): PatientDocument => ({
@@ -22880,11 +22885,12 @@ const toDocument = (row: DocumentRow): PatientDocument => ({
   photoView: row.photo_view,
   width: row.width ?? null,
   height: row.height ?? null,
+  appearanceRevision: Number(row.appearance_revision) || undefined,
 });
 
 const DOCUMENT_COLUMNS = `id, patient_id, visit_id, kind, title, mime_type, size_bytes,
        note, taken_on, uploaded_by, uploaded_at, removed_at, removed_by, removed_note,
-       ortho_case_id, adjustment_id, photo_stage, photo_view, width, height, parent_document_id`;
+       ortho_case_id, adjustment_id, photo_stage, photo_view, width, height, parent_document_id, CASE WHEN presentation_state->'state' <> 'null'::jsonb THEN presentation_state->>'revision' END AS appearance_revision`;
 
 /**
  * ملفّات المريض.
@@ -22917,6 +22923,43 @@ export async function getDocumentForDownload(id: number): Promise<
   );
   if (!rows[0]) return null;
   return { document: toDocument(rows[0]), storageKey: rows[0].storage_key };
+}
+
+export async function getDocumentAppearance(documentId: number, patientId: number): Promise<DocumentPhotoAppearance | null> {
+  await ensureSchema();
+  const { rows } = await getPool().query<{presentation_state: unknown}>(
+    `SELECT presentation_state FROM patient_documents WHERE id=$1 AND patient_id=$2
+      AND removed_at IS NULL AND parent_document_id IS NULL AND mime_type IN ('image/png','image/jpeg','image/webp')`,
+    [documentId, patientId]);
+  return rows[0] ? readStoredDocumentPhotoAppearance(rows[0].presentation_state) : null;
+}
+
+export async function saveDocumentAppearance(input: {
+  documentId: number; patientId: number; expectedRevision: number;
+  state: DocumentPhotoAppearance["state"]; session: import("./auth").SessionPayload;
+}): Promise<{status:"saved";result:DocumentPhotoAppearance}|{status:"denied"|"conflict"}> {
+  await ensureSchema();
+  return withTransaction(getPool(), async client => {
+    const session=input.session;
+    const access=(await import("./patient-access")).canAccessPatient;
+    if (!["admin","doctor"].includes(session.role) ||
+        !await access(session,input.patientId,"canViewXrays",client,"nowait") ||
+        !await access(session,input.patientId,"canUploadXrays",client,"nowait")) return {status:"denied"};
+    const {rows:[doc]} = await client.query<{presentation_state:unknown}>(
+      `SELECT presentation_state FROM patient_documents WHERE id=$1 AND patient_id=$2
+        AND removed_at IS NULL AND parent_document_id IS NULL AND mime_type IN ('image/png','image/jpeg','image/webp')
+        AND photo_view IS DISTINCT FROM 'edited_copy' FOR UPDATE`,
+      [input.documentId,input.patientId]);
+    if (!doc || session.expiresAt < Date.now()) return {status:"denied"};
+    const previous=readStoredDocumentPhotoAppearance(doc.presentation_state);
+    if (previous.revision !== input.expectedRevision) return {status:"conflict"};
+    const result={revision:previous.revision+1,state:input.state};
+    await client.query("UPDATE patient_documents SET presentation_state=$2::jsonb WHERE id=$1",
+      [input.documentId,JSON.stringify(result)]);
+    await insertAuditRow(client, {action:"document.appearance.save",entity:"patient_documents",entityId:input.documentId,
+      actor:session.username,actorRole:session.role,details:{revision:result.revision,reset:input.state===null}});
+    return {status:"saved",result};
+  });
 }
 
 /** One opaque refusal for nonexistent, unlinked, foreign, or inconsistent references. */

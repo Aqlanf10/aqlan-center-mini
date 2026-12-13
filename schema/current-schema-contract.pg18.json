@@ -5,7 +5,7 @@
   "generatedOnServerVersion": "18.6",
   "counts": {
     "tables": 135,
-    "columns": 1727,
+    "columns": 1728,
     "constraints": 1995,
     "indexes": 419,
     "triggers": 102
@@ -11794,6 +11794,10 @@
         },
         "photo_view": {
           "type": "text",
+          "nullable": true
+        },
+        "presentation_state": {
+          "type": "jsonb",
           "nullable": true
         },
         "removed_at": {

@@ -1,0 +1,21 @@
+import type { DocumentPhotoAppearance } from "./document-photo-appearance";
+import type { PhotoEditorState } from "./photo-editor-engine";
+
+function endpoint(originalUrl: string): string {
+  if (!/^\/api\/documents\/[1-9]\d*$/.test(originalUrl)) throw Error("لم يتم تحديد الصورة الأصلية.");
+  return originalUrl + "/appearance";
+}
+
+export async function readPhotoAppearance(originalUrl: string, signal?: AbortSignal): Promise<DocumentPhotoAppearance> {
+  const response = await fetch(endpoint(originalUrl),{cache:"no-store",signal});
+  if (!response.ok) throw Error("تعذّر تحميل مظهر الصورة المحفوظ.");
+  const value=await response.json() as DocumentPhotoAppearance;
+  if (!Number.isSafeInteger(value.revision) || value.revision<0) throw Error("تعذّر تحديد نسخة العرض.");
+  return value;
+}
+export async function savePhotoAppearance(originalUrl:string,expectedRevision:number,state:PhotoEditorState|null) {
+  const response=await fetch(endpoint(originalUrl),{method:"PUT",headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({expectedRevision,state})});
+  const result=await response.json().catch(()=>null);
+  if (!response.ok || result?.revision!==expectedRevision+1) throw Error(result?.message??"تعذّر تأكيد الحفظ. أعد فتح الصورة قبل المحاولة.");
+}

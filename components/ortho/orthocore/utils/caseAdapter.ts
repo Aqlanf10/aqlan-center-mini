@@ -9,6 +9,7 @@ export interface LivePatientDocument {
   id: number;
   orthoCaseId?: number | null;
   parentDocumentId?: number | null;
+  appearanceRevision?: number;
   kind: string;
   title: string;
   mimeType?: string;
@@ -112,6 +113,8 @@ function mapDocToMediaRecord(doc: LivePatientDocument): MediaRecord {
     },
     isDerivedCopy: Boolean(doc.parentDocumentId || doc.note?.includes("[نسخة مشتقة]")),
     parentMediaId: doc.parentDocumentId ? `doc-${doc.parentDocumentId}` : undefined,
+    appearanceRevision: doc.appearanceRevision,
+    isHiddenDocument: Boolean(doc.removedAt),
   };
 }
 
@@ -431,6 +434,8 @@ export function buildOrthoCorePatientCase(input: {
         caseMedia.push({
           ...mapped,
           ...prev,
+          appearanceRevision: mapped.appearanceRevision,
+          isHiddenDocument: mapped.isHiddenDocument,
           editorState: {
             ...mapped.editorState,
             ...prev.editorState,

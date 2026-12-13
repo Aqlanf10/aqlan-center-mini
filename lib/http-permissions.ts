@@ -107,6 +107,7 @@ export const HTTP_PERMISSIONS: Readonly<Record<string, Readonly<Partial<Record<H
   "/api/display": { GET: PUBLIC },
   "/api/display/notice": { GET: CLINIC, PATCH: CLINIC },
   "/api/documents/[id]": { GET: CLINIC, DELETE: ADMIN },
+  "/api/documents/[id]/appearance": { GET: CLINICAL, PUT: CLINICAL },
   "/api/executive": { GET: CLINICAL },
   "/api/executive/operations": { GET: ADMIN },
   "/api/executive/pulse": { GET: ADMIN },

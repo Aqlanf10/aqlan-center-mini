@@ -17,6 +17,7 @@ import type { PreviousCaseMediaGroup } from '../../utils/caseAdapter';
 import { REQUIRED_T0_VIEWS, VIEW_TYPE_LABELS, tr } from '../../i18n/translations';
 import { api } from '../../services/api';
 import { PhotoEditorModal } from '../PhotoEditorModal';
+import { SavedPhotoAppearance } from '../SavedPhotoAppearance';
 
 interface MediaTabProps {
   patient: PatientCase;
@@ -28,6 +29,7 @@ interface MediaTabProps {
   canUploadPhotos: boolean;
   previousCasesMedia?: PreviousCaseMediaGroup[];
   onChange: (next: PatientCase, timelineMsg?: { ar: string; en: string }) => void;
+  onAppearanceSaved: () => void;
 }
 
 export const MediaTab: React.FC<MediaTabProps> = ({
@@ -40,6 +42,7 @@ export const MediaTab: React.FC<MediaTabProps> = ({
   canUploadPhotos,
   previousCasesMedia = [],
   onChange,
+  onAppearanceSaved,
 }) => {
   const [stageFilter, setStageFilter] = useState<'ALL' | RecordStage>('ALL');
   const [uploadStage, setUploadStage] = useState<RecordStage>('T0');
@@ -348,7 +351,7 @@ export const MediaTab: React.FC<MediaTabProps> = ({
               <div key={m.id} className="bg-white border border-slate-200 rounded-xl overflow-hidden flex flex-col">
                 <div className="h-52 bg-slate-900 flex items-center justify-center relative">
                   {m.mediaKind === 'photo' || m.mediaKind === 'radiograph' ? (
-                    <img
+                    m.appearanceRevision ? <SavedPhotoAppearance key={`appearance:${m.id}:${m.appearanceRevision}`} originalUrl={m.originalUrl} title={m.title} language={lang} /> : <img
                       src={m.originalUrl}
                       alt={m.title}
                       referrerPolicy="no-referrer"
@@ -387,7 +390,7 @@ export const MediaTab: React.FC<MediaTabProps> = ({
                       <>
                         <button
                           type="button"
-                          disabled={!canUpload || !canEditPhotos}
+                          disabled={!canUpload || !canEditPhotos || m.isHiddenDocument}
                           onClick={() => setEditorMedia(m)}
                           className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-lg"
                         >
@@ -463,10 +466,15 @@ export const MediaTab: React.FC<MediaTabProps> = ({
       {/* Specialized Modals */}
       {editorMedia && <PhotoEditorModal
         key={editorMedia.id}
+        open
+        allMedia={patient.media.filter(item => item.orthoCaseId === activeCaseId &&
+          !item.isHiddenDocument && !item.isDerivedCopy && (item.mediaKind === 'photo' || item.mediaKind === 'radiograph'))}
+        allowCollage={activeCaseId != null}
         scope={{ patientId, orthoCaseId: activeCaseId }}
         media={editorMedia}
         lang={lang}
         onClose={() => setEditorMedia(null)}
+        onAppearanceSaved={!editorMedia.isDerivedCopy && activeCaseId != null ? onAppearanceSaved : undefined}
         onSaveDerived={(derived, updatedState) => {
           const nextMedia = patient.media.map((item) =>
             item.id === derived.parentMediaId && updatedState ? { ...item, editorState: updatedState } : item,
