@@ -34,7 +34,12 @@ export async function PUT(
   }
 
   const { id } = await params;
-  const existing = await getAiProvider(id);
+  let existing: Awaited<ReturnType<typeof getAiProvider>>;
+  try {
+    existing = await getAiProvider(id);
+  } catch {
+    return privateJson({ message: "تعذّر تحديث المزود." }, { status: 500 });
+  }
   if (!existing) {
     return privateJson({ message: "المزود غير موجود." }, { status: 404 });
   }
@@ -85,10 +90,13 @@ export async function DELETE(
   }
 
   const { id } = await params;
-  const result = await deleteAiProvider(id, session.username, session.role);
-  if (!result.ok) {
-    return privateJson({ message: result.message || "تعذر الحذف." }, { status: 400 });
+  try {
+    const result = await deleteAiProvider(id, session.username, session.role);
+    if (!result.ok) {
+      return privateJson({ message: result.message || "تعذر الحذف." }, { status: 400 });
+    }
+    return privateJson({ ok: true });
+  } catch {
+    return privateJson({ message: "تعذّر حذف المزود." }, { status: 500 });
   }
-
-  return privateJson({ ok: true });
 }
