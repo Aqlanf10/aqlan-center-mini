@@ -222,6 +222,25 @@ describe("عمليات المدير المشروعة وعدم تسريب الم�
     expect(mocks.saveProvider).toHaveBeenCalledTimes(2);
   });
 
+  it("returns generic no-store errors when provider lookup or deletion fails", async () => {
+    const marker = "synthetic-sensitive-detail";
+    mocks.getProviderById.mockRejectedValue(new Error(marker));
+    mocks.deleteProvider.mockRejectedValue(new Error(marker));
+    const params = { params: Promise.resolve({ id: "openai" }) };
+    const url = "http://localhost/api/settings/ai/providers/openai";
+    const responses = [
+      await updateProvider(new Request(url, { method: "PUT", body: "{}" }), params),
+      await removeProvider(new Request(url, { method: "DELETE" }), params),
+    ];
+    for (const response of responses) {
+      expect(response.status).toBe(500);
+      expect(response.headers.get("cache-control")).toBe("no-store");
+      expect(await response.text()).not.toContain(marker);
+    }
+    expect(mocks.saveProvider).not.toHaveBeenCalled();
+    expect(mocks.deleteProvider).toHaveBeenCalledTimes(1);
+  });
+
   it("rejects malformed provider settings before saving on both create and update", async () => {
     mocks.getProviderById.mockResolvedValue({ id: "openai" });
     const valid = {
