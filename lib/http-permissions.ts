@@ -175,7 +175,7 @@ export const HTTP_PERMISSIONS: Readonly<Record<string, Readonly<Partial<Record<H
   "/api/patients/[id]": { GET: ["admin", "reception", "doctor", "assistant"], PATCH: CLINIC, DELETE: ADMIN },
   "/api/patients/[id]/arrival-panel": { GET: ["admin", "reception", "doctor", "cashier"] },
   "/api/patients/[id]/cases": { GET: CLINIC, POST: CLINICAL },
-  "/api/patients/[id]/ceph": { GET: CLINIC, POST: CLINIC },
+  "/api/patients/[id]/ceph": { GET: CLINICAL, POST: CLINICAL },
   "/api/patients/[id]/chart": { GET: CLINIC, POST: CLINICAL },
   "/api/patients/[id]/contact": { GET: CLINIC, POST: FRONT_DESK },
   "/api/patients/[id]/debt-repayments": { GET: FRONT_DESK, POST: FRONT_DESK },
