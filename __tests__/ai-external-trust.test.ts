@@ -61,6 +61,7 @@ vi.mock("@/lib/reports", async (importOriginal) => {
 });
 
 import { POST as chatRoute } from "../app/api/ai/chat/route";
+import { nameTokens } from "../lib/duplicates";
 
 beforeEach(() => {
   vi.resetAllMocks();
@@ -130,6 +131,25 @@ describe("حدّ الثقة الخارجي (P0.4): ردّ المزود مشور�
     expect(outbound).toContain("[ملف محمي]");
     expect(outbound).not.toContain("example.invalid");
     expect(outbound).not.toContain("07000");
+  });
+
+  it("redacts compound and control-adjacent synthetic names in the provider payload", async () => {
+    mocks.personNameTokens.mockResolvedValue(new Set([
+      ...nameTokens("عبد الله"), ...nameTokens("أحمد"),
+    ]));
+    mocks.aiChat.mockResolvedValue({ ok: true, content: "Synthetic reply", model: "synthetic-model", latencyMs: 1 });
+    const response = await chatRoute(new Request("http://localhost/api/ai/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ message: "ما بروتوكول علاج العصب؟\nعبد، الله\nتنبيه\u2062أحمد\nANB 5.2" }),
+    }));
+    expect(response.status).toBe(200);
+    expect(mocks.aiChat).toHaveBeenCalledTimes(1);
+    const outbound = mocks.aiChat.mock.calls[0][0].messages[1].content;
+    expect(outbound.match(/\[اسم\]/g)).toHaveLength(2);
+    expect(outbound).not.toContain("أحمد");
+    expect(outbound).not.toContain("عبد");
+    expect(outbound).toContain("ANB 5.2");
   });
 
   it("masks fullwidth and mixed-script archive numbers at the outbound boundary", async () => {

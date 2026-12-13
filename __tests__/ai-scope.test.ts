@@ -74,6 +74,11 @@ describe("external consult plan", () => {
       "اكتب رسالة عن تخ\u2062دير",
       "اكتب رسالة عن ﺗﻘﻮﻳﻢ",
       "اكتب رسالة عن ａｍｏｘｉｃｉｌｌｉｎ",
+      "اكتب رسالة عن ضغط\u2062الدم",
+      "اكتب رسالة عن ضغط\u200Bالدم",
+      "اكتب رسالة عن ضغ\u2062ط\u2060الدم",
+      "اكتب رسالة عن ضغطالدم",
+      "اكتب رسالة عن ضغط الدم",
     ]) {
       expect(hasClinicalSignal(message), message).toBe(true);
       expect(externalConsultPlan({ ...base, intent: "clinical_general", message }))
@@ -134,6 +139,37 @@ describe("(review) administrative dispatch is explicit, clinical-safe and name-f
         .toBe("إعلان إلى [اسم] غدًا");
       expect(redactPersonNames("إعلان عام غدًا", tokens)).toBe("إعلان عام غدًا");
     }
+  });
+
+  it("masks spaced and joined compound Arabic names from the legacy dictionary", () => {
+    const tokens = new Set([...nameTokens("عبد الله"), ...nameTokens("عبد الرحمن")]);
+    for (const name of ["عبد الله", "عبدالله", "ولعبد الله", "عَبْدُ  اللَّه",
+      "عبد\tالرحمن", "ولعبد الرحمن", "عبد\u00a0الله", "ﻋﺒﺪ الله"]) {
+      expect(redactPersonNames("إعلان إلى " + name + " غدًا", tokens), name)
+        .toBe("إعلان إلى [اسم] غدًا");
+    }
+    expect(redactPersonNames("عبد مجهول، إعلان عام غدًا", tokens))
+      .toBe("عبد مجهول، إعلان عام غدًا");
+    for (const name of ["عبد، الله", "عبد-الله", "عبد.الله", "ولعبد–الله", "عبد, الرحمن"]) {
+      expect(redactPersonNames("إعلان إلى " + name + " غدًا", tokens), name)
+        .toBe("إعلان إلى [اسم] غدًا");
+    }
+    expect(redactPersonNames("عبد، مجهول", tokens)).toBe("عبد، مجهول");
+    expect(redactPersonNames("عبد الله", new Set())).toBe("عبد الله");
+    expect(redactPersonNames("عبد الله وسعيد", new Set([...tokens, "سعيد"])))
+      .toBe("[اسم] [اسم]");
+  });
+
+  it("masks registered names joined by formatting controls without regressing embedded controls", () => {
+    const tokens = new Set([...nameTokens("أحمد علي"), ...nameTokens("عبد الله"), ...nameTokens("Alice Bob")]);
+    for (const name of ["أحمد\u2062علي", "أحمد\u200Dعلي", "ولأحمد\u2060وعلي",
+      "أح\u2062مد\u2062علي", "عبد\u2062الله", "أح\u2062مد", "Alice\u2062Bob",
+      "أحمد\u2062مجهول", "مجهول\u2062علي"]) {
+      expect(redactPersonNames("إعلان إلى " + name + " غدًا", tokens), name)
+        .toBe("إعلان إلى [اسم] غدًا");
+    }
+    expect(redactPersonNames("إعلان عام غدًا", tokens)).toBe("إعلان عام غدًا");
+    expect(redactPersonNames("إعلان إلى أحمد علي غدًا", tokens)).toBe("إعلان إلى [اسم] [اسم] غدًا");
   });
 
   it("names of people registered in the clinic are masked before anything leaves", () => {

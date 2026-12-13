@@ -293,10 +293,11 @@ export async function POST(request: Request) {
       // Both external paths require the registered-name dictionary. On lookup failure,
       // the outer catch preserves the local response and sends nothing externally.
       const names = await personNameTokens();
-      // Invisible formatting controls can split an identifier into apparently safe tokens.
-      // Strip them before both name matching and structured-identifier redaction.
+      // Name matching needs both joined forms and the original fragments around
+      // formatting controls. Strip the controls afterwards, before structured
+      // identifiers (patient numbers, email and phone) are redacted.
       const sanitize = (content: string) => deIdentifyClinicalContext(
-        redactPersonNames(stripPrivacyFormattingControls(content), names),
+        stripPrivacyFormattingControls(redactPersonNames(content, names)),
       );
       const outboundMessages: AiChatMessage[] = plan.kind === "clinical"
         ? [
