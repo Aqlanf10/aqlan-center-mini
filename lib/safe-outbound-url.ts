@@ -142,6 +142,7 @@ export function isPrivateOrSpecialIp(address: string): boolean {
       (a === 169 && b === 254) ||                  // 169.254.0.0/16 — link-local + metadata
       (a === 172 && b >= 16 && b <= 31) ||         // 172.16.0.0/12 — RFC1918
       (a === 192 && b === 168) ||                  // 192.168.0.0/16 — RFC1918
+      (a === 198 && (b === 18 || b === 19)) ||      // 198.18.0.0/15 — benchmarking, not public
       a >= 224                                    // 224.0.0.0/3 — multicast + reserved
     ) {
       return true;
@@ -153,6 +154,8 @@ export function isPrivateOrSpecialIp(address: string): boolean {
     if (
       normalized === "::" || normalized === "::1" ||      // unspecified + loopback
       /^fe[89ab]/.test(normalized) ||                    // link-local
+      /^fe[c-f]/.test(normalized) ||                     // deprecated site-local (fec0::/10)
+      normalized.startsWith("64:ff9b:") ||               // NAT64 translation prefixes; may reach IPv4 private networks
       normalized.startsWith("fc") || normalized.startsWith("fd") || // ULA fc00::/7
       normalized.startsWith("ff")                         // multicast
     ) {
@@ -258,7 +261,10 @@ export function validateOutboundUrl(
   }
   if (parsed.search) {
     // مسموح: مفاتيح API على مسار gemini. لكن نرفض أي query يبدو ترويسة نقل.
-    const suspicious = /[?&](redirect|redirect_uri|callback|next|url)=/i.test(parsed.search);
+    // Inspect decoded parameter names, not their raw percent-encoded spelling.
+    const suspicious = Array.from(parsed.searchParams.keys()).some(
+      (name) => /^(redirect|redirect_uri|callback|next|url)$/i.test(name),
+    );
     if (suspicious) {
       return { ok: false, reason: "سلسلة الاستعلام تحتوي تحويلًا غير مسموح." };
     }

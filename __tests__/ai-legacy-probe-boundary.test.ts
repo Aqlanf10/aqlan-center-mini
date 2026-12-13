@@ -84,7 +84,7 @@ describe("legacy OpenAI saved-key evidence", () => {
     }] });
   }
   const response = (text: string) => vi.fn(async () => new Response(JSON.stringify({
-    model: "gpt-4o-mini-synthetic", choices: [{ finish_reason: "stop", message: { content: text } }],
+    model: "gpt-4o-mini-2024-07-18", choices: [{ finish_reason: "stop", message: { content: text } }],
   })));
 
   it("requires READY, records the actual model, and requests no storage", async () => {
@@ -93,7 +93,7 @@ describe("legacy OpenAI saved-key evidence", () => {
     const fetchImpl = response("READY");
     const result = await testAiConnection({}, "synthetic-admin", "admin", fetchImpl as unknown as typeof fetch);
     expect(result.ok).toBe(true);
-    expect(result.message).toContain("gpt-4o-mini-synthetic");
+    expect(result.message).toContain("gpt-4o-mini-2024-07-18");
     expect(mocks.query).toHaveBeenCalledTimes(2);
     expect(mocks.query.mock.calls[1][0]).toContain("UPDATE ai_settings");
     const call = fetchImpl.mock.calls[0] as unknown as [string, RequestInit];

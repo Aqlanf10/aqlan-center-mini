@@ -28,6 +28,14 @@ function classifyOpenAiEndpoint(targetUrl: string, path: string): "direct" | "co
 }
 
 const INVALID_OPENAI_ENDPOINT = "عنوان OpenAI الرسمي لا يطابق مسار البروتوكول المحدد.";
+const UNEXPECTED_OPENAI_PROBE_MODEL = "استجاب OpenAI بنموذج مختلف عن النموذج المحدد.";
+
+// Match the isolated operator witness: exact model or its dated snapshot.
+function isExpectedProbeModel(requested: string, actual: string): boolean {
+  return /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}$/.test(actual) &&
+    (actual === requested || (actual.startsWith(`${requested}-`) &&
+      /^\d{4}-\d{2}-\d{2}$/.test(actual.slice(requested.length + 1))));
+}
 
 /** Use the same URL classification for settings and actual OpenAI requests. */
 export function validateOpenAiEndpointConfiguration(protocol: AiProtocolType, baseUrl: string, endpoint?: string | null): string | null {
@@ -260,6 +268,9 @@ export class OpenAiCompatibleAdapter implements AIProviderAdapter {
 
     if (directOpenAi && result.ok && result.content.trim() !== "READY") {
       return { ok: false, message: "لم يُعد OpenAI علامة التحقق المطلوبة READY.", latencyMs: result.latencyMs };
+    }
+    if (directOpenAi && result.ok && !isExpectedProbeModel(config.model, result.model)) {
+      return { ok: false, message: UNEXPECTED_OPENAI_PROBE_MODEL, latencyMs: result.latencyMs };
     }
     return {
       ok: result.ok,
@@ -622,6 +633,9 @@ export class OpenAiResponsesAdapter implements AIProviderAdapter {
     }
     // The wire protocol alone is not proof of a direct OpenAI connection.
     const directOpenAi = classifyOpenAiEndpoint(joinUrl(config.baseUrl, config.apiEndpoint || "/responses"), "/v1/responses") === "direct";
+    if (directOpenAi && !isExpectedProbeModel(config.model, result.model)) {
+      return { ok: false, message: UNEXPECTED_OPENAI_PROBE_MODEL, latencyMs: result.latencyMs };
+    }
     return {
       ok: true,
       message: directOpenAi
