@@ -57,6 +57,8 @@ function normalizeClinicalSignalText(text: string): string {
     .replace(/\u0640/g, "")
     .normalize("NFKC")
     .toLowerCase()
+    // Decompose Latin accents only; Arabic hamza must stay distinct (ألم vs المركز).
+    .replace(/\p{Script=Latin}\p{M}*/gu, (letter) => letter.normalize("NFD").replace(/\p{M}/gu, ""))
     .replace(/\p{M}/gu, "")
     .replace(/\s+/g, " ");
 }
@@ -64,6 +66,9 @@ function normalizeClinicalSignalText(text: string): string {
 const NORMALIZED_CLINICAL_SIGNALS = CLINICAL_SIGNALS.map(normalizeClinicalSignalText);
 
 export function hasClinicalSignal(text: string): boolean {
+  // Keep previously detectable raw terms even if normalization changes their spelling.
+  const raw = ` ${text.toLowerCase().replace(/\s+/g, " ")} `;
+  if (CLINICAL_SIGNALS.some((signal) => raw.includes(signal.toLowerCase()))) return true;
   const normalized = ` ${normalizeClinicalSignalText(text)} `;
   // A formatting control can stand in for the space in a multiword signal.
   // Match its compact form as well, including mixed intra-word controls.
