@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { shiftTotals } from "../../lib/money";
 import { assertRealPostgresUrl, dropPublicSchema, rawPool, stubPostgresEnv } from "./_setup";
 
 /**
@@ -20,6 +21,7 @@ stubPostgresEnv();
 
 const {
   getPool, resetPoolForTesting, ensureSchema, openShift, recordPayment,
+  getOpenShift, listShiftPayments, asPaymentLikes,
 } = await import("../../lib/db");
 
 let patientId: number;
@@ -198,12 +200,23 @@ describe("تزامن الدفعات (PostgreSQL حقيقي)", () => {
 
   it("عشر مطالبات متزامنة بنفس المفتاح ⇒ سند واحد بالضبط", async () => {
     const key = `pg-storm-${Date.now()}`;
+    const shift = await getOpenShift();
+    expect(shift).not.toBeNull();
+    const before = shiftTotals(asPaymentLikes(await listShiftPayments(shift!.id)));
     const results = await Promise.all(
       Array.from({ length: 10 }, () => recordPayment(payment(1000, { idempotencyKey: key }))),
     );
+    expect(results.every((result) => result.payment !== null && result.reason === null)).toBe(true);
     const ids = new Set(results.map((result) => result.payment?.id));
     expect(ids.size).toBe(1);
+    expect(new Set(results.map((result) => result.payment?.receiptNumber)).size).toBe(1);
     expect(results.filter((result) => result.replayed)).toHaveLength(9);
+    const after = shiftTotals(asPaymentLikes(await listShiftPayments(shift!.id)));
+    expect(after).toEqual({
+      byCurrency: { ...before.byCurrency, YER: before.byCurrency.YER + 1000 },
+      baseTotalMinor: before.baseTotalMinor + 1000,
+      paymentCount: before.paymentCount + 1,
+    });
     const pool = getPool();
     const { rows } = await pool.query(
       `SELECT COUNT(*)::int AS n FROM payments WHERE idempotency_key = $1`, [key],
@@ -229,20 +242,24 @@ describe("تزامن الدفعات (PostgreSQL حقيقي)", () => {
   });
 
   it("مجموع العملة عبر shiftTotals بعد التزامن = مجموع ما سُجّل فعلًا (لا اختفاء)", async () => {
-    const pool = getPool();
-    const { rows: [shiftRow] } = await pool.query(
-      `SELECT id FROM cashier_shifts WHERE status = 'open' LIMIT 1`,
+    const shift = await getOpenShift();
+    expect(shift).not.toBeNull();
+    const actual = shiftTotals(asPaymentLikes(await listShiftPayments(shift!.id)));
+    const { rows: [expected] } = await getPool().query(
+      `SELECT
+         COALESCE(SUM(CASE WHEN kind = 'refund' THEN -amount_minor ELSE amount_minor END) FILTER (WHERE currency = 'YER'), 0) AS yer,
+         COALESCE(SUM(CASE WHEN kind = 'refund' THEN -amount_minor ELSE amount_minor END) FILTER (WHERE currency = 'SAR'), 0) AS sar,
+         COALESCE(SUM(CASE WHEN kind = 'refund' THEN -amount_minor ELSE amount_minor END) FILTER (WHERE currency = 'USD'), 0) AS usd,
+         COALESCE(SUM(CASE WHEN kind = 'refund' THEN -base_amount_minor ELSE base_amount_minor END), 0) AS base,
+         COUNT(*)::int AS n
+       FROM payments WHERE shift_id = $1`, [shift!.id],
     );
-    const { rows: [sumRow] } = await pool.query(
-      `SELECT COALESCE(SUM(base_amount_minor), 0) AS total FROM payments WHERE shift_id = $1`,
-      [shiftRow.id],
-    );
-    const { rows: [countRow] } = await pool.query(
-      `SELECT COUNT(*)::int AS n FROM payments WHERE shift_id = $1`, [shiftRow.id],
-    );
-    // كل دفعة سُجِّلت تظهر في جرد الوردية: مجموع مستمر لا يعتمد على ترتيب التزامن
-    expect(Number(sumRow.total)).toBeGreaterThan(0);
-    expect(countRow.n).toBeGreaterThanOrEqual(4);
+    expect(expected.n).toBeGreaterThan(0);
+    expect(actual).toEqual({
+      byCurrency: { YER: Number(expected.yer), SAR: Number(expected.sar), USD: Number(expected.usd) },
+      baseTotalMinor: Number(expected.base),
+      paymentCount: expected.n,
+    });
   });
 
   it("طلبا ردٍّ كاملين متزامنين لنفس السند ⇒ ردٌّ واحد فقط (المجموع ≤ الأصل هو الحارس)", async () => {
