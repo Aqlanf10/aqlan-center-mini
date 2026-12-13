@@ -77,6 +77,21 @@ describe("كشف تكرار المرضى", () => {
     expect(match.reason).toBe("similar_name");
   });
 
+  it("counts distinct shared tokens once and is symmetric", () => {
+    expect(nameOverlap("محمد سالم", "محمد محمد سالم")).toBe(1);
+    expect(nameOverlap("محمد محمد سالم", "محمد سالم")).toBe(1);
+    expect(nameOverlap("اسم سالم خالد ناصر", "اسم اسم اسم مختلف")).toBe(0.5);
+    expect(nameOverlap("اسم اسم اسم مختلف", "اسم سالم خالد ناصر")).toBe(0.5);
+    expect(nameOverlap("", "اسم اسم")).toBe(0);
+  });
+
+  it("does not warn merely because a shared token occurs repeatedly", () => {
+    expect(findDuplicates(
+      { fullName: "اسم سالم خالد ناصر", phone: null, altPhone: null, birthYear: null },
+      [patient({ fullName: "اسم اسم اسم مختلف", phone: null })],
+    )).toEqual([]);
+  });
+
   it("لا يُنبّه على اسمين مختلفين فعلًا", () => {
     expect(findDuplicates(
       { fullName: "خالد ناصر الحكيمي", phone: "967700000009", altPhone: null, birthYear: null },
