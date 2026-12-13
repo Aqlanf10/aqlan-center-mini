@@ -546,3 +546,70 @@ it("requires the mixed-stage inputs explicitly and reopens Tanaka–Johnston fro
     expect((await authedGet(path, h.sessions.reception)).status).toBe(403);
   } finally { await page.context().close(); }
 }, 90_000);
+
+it("opens unlinked legacy reports from either case without moving the study or including other case records", async () => {
+  const { patient, a, b } = await patientCases(), page = await doctorPage();
+  const unrelated = await patientCases();
+  try {
+    await page.goto(patientUrl(patient, "media"));
+    const encoded = await page.evaluate(() => {
+      const canvas = document.createElement("canvas");
+      canvas.width = 80;
+      canvas.height = 60;
+      return canvas.toDataURL("image/png").split(",")[1];
+    });
+    async function seedStudy(owner: number, caseId: number | null, fileCase: number) {
+      const upload = await page.request.post(`${baseUrl}/api/patients/${owner}/documents`, {
+        headers: { Origin: baseUrl },
+        multipart: { file: { name: "synthetic-legacy.png", mimeType: "image/png", buffer: Buffer.from(encoded, "base64") },
+          kind: "xray", title: "Synthetic archived radiograph", orthoCaseId: String(fileCase),
+          photoStage: "initial", photoView: "lateral_ceph" },
+      });
+      expect(upload.status(), await upload.text()).toBe(201);
+      const doc = (await upload.json()).id;
+      const result = await db.query<{ id: string }>(`INSERT INTO ceph_analyses
+        (patient_id, document_id, ortho_case_id, status, created_by, xray_date)
+        VALUES ($1,$2,$3,'draft',$4,'2023-07-13') RETURNING id`, [owner, doc, caseId, TEST_USERS.doctorA.username]);
+      // End the fixture's draft so each case can have its own historical study.
+      await db.query("UPDATE ceph_analyses SET status='completed', completed_by=$2, completed_at=now() WHERE id=$1",
+        [result.rows[0].id, TEST_USERS.doctorA.username]);
+      return Number(result.rows[0].id);
+    }
+    const old = await seedStudy(patient, null, a);
+    const studyA = await seedStudy(patient, a, a);
+    const studyB = await seedStudy(patient, b, b);
+    const other = await seedStudy(unrelated.patient, null, unrelated.b);
+    const listed = await page.request.get(`${baseUrl}/api/patients/${patient}/ceph`);
+    expect(listed.status()).toBe(200);
+    const { analyses } = await listed.json();
+    expect(analyses.map((item: { id: number | string }) => Number(item.id)).sort((x: number, y: number) => x - y))
+      .toEqual([old, studyA, studyB]);
+    const rows = async () => (await db.query("SELECT * FROM ceph_analyses WHERE patient_id=$1 ORDER BY id", [patient])).rows;
+    const before = await rows();
+    await page.goto(patientUrl(patient, "analysis"));
+    const archive = page.getByRole("button", { name: "الدراسات السيفالومترية المحفوظة سابقًا", exact: true });
+    const matched = page.getByRole("region", { name: "دراسات مرتبطة بالحالة المحددة" });
+    const unlinked = page.getByRole("region", { name: "دراسات قديمة في ملف المريض غير مرتبطة بحالة" });
+    const link = (id: number) => `a[href="/print/ceph/${id}"]`;
+    await archive.click();
+    await unlinked.locator(link(old)).waitFor();
+    expect(await matched.locator(link(studyB)).count()).toBe(1);
+    expect(await page.locator(link(studyA)).count()).toBe(0);
+    expect(await page.locator(link(other)).count()).toBe(0);
+    const [report] = await Promise.all([page.waitForEvent("popup"), unlinked.locator(link(old)).click()]);
+    await report.getByText(/تقرير التحليل السيفالومتري الرقمي/).first().waitFor();
+    expect(new URL(report.url()).pathname).toBe(`/print/ceph/${old}`);
+    await report.close();
+    await switcher(page).selectOption(String(a));
+    await expect.poll(() => archive.getAttribute("aria-expanded")).toBe("false");
+    await archive.click();
+    await matched.locator(link(studyA)).waitFor();
+    expect(await unlinked.locator(link(old)).count()).toBe(1);
+    expect(await page.locator(link(studyB)).count()).toBe(0);
+    expect(await rows()).toEqual(before);
+    const denied = await authedGet(`/api/patients/${patient}/ceph`, h.sessions.reception);
+    expect(denied.status).toBe(403);
+    const deniedPrint = await authedGet(`/print/ceph/${old}`, h.sessions.reception);
+    expect(await deniedPrint.text()).not.toContain("Digital Cephalometric Report");
+  } finally { await page.context().close(); }
+}, 90_000);

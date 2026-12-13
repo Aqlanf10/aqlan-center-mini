@@ -817,9 +817,12 @@ function PatientWorkspace({
                 <MiniCephAnalysis key={`ceph-editor:${patientId}:${liveCase?.id ?? "intake"}`} documents={cephDocuments} traces={cephDrafts}
                   canDraw={perms.can("measurements.perform") && perms.can("records.edit")}
                   onSave={saveCephDraft} registerGuard={registerAnalysisPaneGuard} />
-                <MiniCephArchive key={`ceph-archive:${patientId}:${liveCase?.id ?? "intake"}`} patientId={patientId}
-                  caseId={liveCase?.id ?? null} />
               </div>
+            )}
+
+            {activeTab === "analysis" && perms.canSection("ceph") && canViewPhotos && (
+              <MiniCephArchive key={`ceph-archive:${patientId}:${liveCase?.id ?? "intake"}`} patientId={patientId}
+                caseId={liveCase?.id ?? null} />
             )}
 
             {activeTab === "analysis" && liveCase && perms.can("records.read") && perms.canSection("cast_drafts") && (
