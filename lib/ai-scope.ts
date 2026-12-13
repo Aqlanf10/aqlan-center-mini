@@ -80,8 +80,8 @@ export function hasClinicalSignal(text: string): boolean {
   // marks. Any positive form is enough to keep text in clinical scope.
   return CLINICAL_SIGNAL_FORMS.some(({ foldLatinDiacritics, signals }) => {
     const normalized = ` ${normalizeClinicalSignalText(text, foldLatinDiacritics)} `;
-    // Formatting controls and dashes can stand in for spaces in multiword signals.
-    const compact = normalized.replace(/[\s\p{Pd}]+/gu, "");
+    // Formatting controls and punctuation can stand in for spaces in multiword signals.
+    const compact = normalized.replace(/[\s\p{P}]+/gu, "");
     return signals.some((signal) =>
       normalized.includes(signal) ||
       (signal.includes(" ") && compact.includes(signal.replace(/\s+/g, ""))));
