@@ -65,7 +65,12 @@ const NORMALIZED_CLINICAL_SIGNALS = CLINICAL_SIGNALS.map(normalizeClinicalSignal
 
 export function hasClinicalSignal(text: string): boolean {
   const normalized = ` ${normalizeClinicalSignalText(text)} `;
-  return NORMALIZED_CLINICAL_SIGNALS.some((signal) => normalized.includes(signal));
+  // A formatting control can stand in for the space in a multiword signal.
+  // Match its compact form as well, including mixed intra-word controls.
+  const compact = normalized.replace(/\s+/g, "");
+  return NORMALIZED_CLINICAL_SIGNALS.some((signal) =>
+    normalized.includes(signal) ||
+    (signal.includes(" ") && compact.includes(signal.replace(/\s+/g, ""))));
 }
 
 /**
