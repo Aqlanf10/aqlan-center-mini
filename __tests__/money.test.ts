@@ -35,6 +35,20 @@ describe("قراءة المبالغ وكتابتها", () => {
     expect(formatMoney(30, "USD")).toBe("0.30 $");
   });
 
+  it("rounds decimal text exactly at minor-unit boundaries", () => {
+    expect(parseAmount("1.005", "USD")).toBe(101);
+    expect(parseAmount("10.075", "SAR")).toBe(1008);
+    expect(parseAmount("١٫٠٠٥", "USD")).toBe(101);
+    expect(parseAmount("1.004999", "USD")).toBe(100);
+    expect(parseAmount(".005", "SAR")).toBe(1);
+    expect(parseAmount("12.5", "YER")).toBe(13);
+    expect(parseAmount("12.4999", "YER")).toBe(12);
+    expect(parseAmount("90071992547409.91", "USD")).toBe(Number.MAX_SAFE_INTEGER);
+    expect(parseAmount("90071992547409.915", "USD")).toBeNull();
+    expect(parseAmount("90071992547409.92", "USD")).toBeNull();
+    expect(parseAmount("9007199254740991.5", "YER")).toBeNull();
+  });
+
   it("تكتب الريال بلا كسور وبفواصل آلاف", () => {
     expect(formatMoney(1250000, "YER")).toBe("1,250,000 ر.ي");
     expect(formatMoney(150050, "SAR")).toBe("1,500.50 ر.س");

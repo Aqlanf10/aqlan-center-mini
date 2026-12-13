@@ -112,10 +112,16 @@ export function parseAmount(input: string, currency: Currency): number | null {
     .replace(/[,\s_]/g, "")
     .trim();
   if (!western || !/^\d*\.?\d*$/.test(western) || western === ".") return null;
-  const value = Number(western);
-  if (!Number.isFinite(value) || value < 0) return null;
-  const minor = Math.round(value * MINOR_UNITS[currency]);
-  return Number.isSafeInteger(minor) ? minor : null;
+  // Round the decimal text directly: binary floating point can turn 1.005 USD
+  // into 100 cents instead of 101. Preserve the existing nonnegative half-up rule.
+  const units = MINOR_UNITS[currency];
+  if (units === undefined) return null;
+  const places = units === 1 ? 0 : 2;
+  const [whole, fraction = ""] = western.split(".");
+  const minor = Number((whole || "0") + fraction.slice(0, places).padEnd(places, "0"));
+  if (!Number.isSafeInteger(minor)) return null;
+  const rounded = minor + (fraction.charCodeAt(places) >= 53 ? 1 : 0);
+  return Number.isSafeInteger(rounded) ? rounded : null;
 }
 
 /** يعيد العدد الصحيح إلى صورته المقروءة. */
