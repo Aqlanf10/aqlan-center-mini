@@ -121,6 +121,12 @@ export function sqlValue(value: unknown): string {
  */
 export function sqlValueForColumn(value: unknown, dataType: string | undefined): string {
   if (value === null || value === undefined) return "NULL";
+  // PostgreSQL real/double precision support NaN and +/-Infinity. The pg
+  // driver decodes them as non-finite JS numbers; the generic serializer
+  // would silently turn them into SQL NULL and lose archived information.
+  if ((dataType === "real" || dataType === "double precision") && typeof value === "number" && !Number.isFinite(value)) {
+    return sqlValue(String(value));
+  }
   if (dataType === "json" || dataType === "jsonb") {
     const text = typeof value === "string" ? value : JSON.stringify(value);
     return `'${text.replace(/'/g, "''")}'`;

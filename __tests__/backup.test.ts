@@ -121,6 +121,18 @@ describe("النسخة الاحتياطية", () => {
     }
   });
 
+  it("preserves PostgreSQL non-finite floating-point values instead of restoring NULL", () => {
+    for (const type of ["real", "double precision"]) {
+      expect(sqlValueForColumn(Number.NaN, type)).toBe("'NaN'");
+      expect(sqlValueForColumn(Infinity, type)).toBe("'Infinity'");
+      expect(sqlValueForColumn(-Infinity, type)).toBe("'-Infinity'");
+      expect(sqlValueForColumn(null, type)).toBe("NULL");
+      expect(sqlValueForColumn(1.25, type)).toBe("1.25");
+      expect(insertStatement("synthetic_archive", ["value"], { value: Infinity }, new Map([["value", type]])))
+        .toBe(`INSERT INTO synthetic_archive ("value") VALUES ('Infinity');`);
+    }
+  });
+
   it("preserves explicit NULL and escapes quoted projected column names", () => {
     expect(insertStatement("synthetic_archive", ["id", 'local"time'], { id: 1, 'local"time': null, omitted: "not exported" }))
       .toBe('INSERT INTO synthetic_archive ("id", "local""time") VALUES (1, NULL);');
