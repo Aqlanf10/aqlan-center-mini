@@ -120,7 +120,7 @@ export function redactPersonNames(text: string, nameTokens: ReadonlySet<string>)
   const canonicalTokens = new Set(Array.from(nameTokens, normalizeRedactionNameToken));
   // Keep separators intact while looking ahead for the compound عبد + name
   // form that the legacy nameTokens() dictionary stores as one token.
-  // A typed comma, period or dash between its parts must not expose the name.
+  // Punctuation between compound-name parts must not expose the name.
   const stripPrefix = (word: string) => word.replace(/^(?:و|ف)?(?:ل|ب|ك)?(?:ال)?/, "");
   const matches = (word: string) =>
     (word.length > 1 && canonicalTokens.has(word)) ||
@@ -129,7 +129,7 @@ export function redactPersonNames(text: string, nameTokens: ReadonlySet<string>)
   for (let i = 1; i < parts.length; i += 2) {
     const normalized = normalizeRedactionNameToken(parts[i]);
     if (stripPrefix(normalized) === "عبد" && i + 2 < parts.length &&
-        /^(?:\s|\p{Pd}|[،,.])+$/u.test(parts[i + 1])) {
+        /^[\s\p{P}]+$/u.test(parts[i + 1])) {
       const next = normalizeRedactionNameToken(parts[i + 2]);
       if (next && matches(normalized + next)) {
         parts[i] = "[اسم]";
