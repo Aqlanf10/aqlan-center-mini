@@ -57,6 +57,17 @@ export function samePhone(a: string | null, b: string | null): boolean {
   return digitsA.slice(-9) === digitsB.slice(-9);
 }
 
+// Only duplicate warnings may fold digit scripts; authentication keeps its existing matcher.
+function normalizeDuplicatePhone(value: string): string {
+  return value
+    .replace(/[٠-٩]/g, (digit) => String(digit.charCodeAt(0) - 0x0660))
+    .replace(/[۰-۹]/g, (digit) => String(digit.charCodeAt(0) - 0x06f0));
+}
+
+function sameDuplicatePhone(a: string, b: string): boolean {
+  return samePhone(normalizeDuplicatePhone(a), normalizeDuplicatePhone(b));
+}
+
 export interface CandidatePatient {
   id: number;
   patientNumber: string;
@@ -90,10 +101,10 @@ export interface DuplicateMatch {
  */
 export function nameOverlap(a: string, b: string): number {
   const first = new Set(nameTokens(a));
-  const second = nameTokens(b);
-  if (first.size === 0 || second.length === 0) return 0;
-  const shared = second.filter((word) => first.has(word)).length;
-  return shared / Math.min(first.size, second.length);
+  const second = new Set(nameTokens(b));
+  if (first.size === 0 || second.size === 0) return 0;
+  const shared = [...second].filter((word) => first.has(word)).length;
+  return shared / Math.min(first.size, second.size);
 }
 
 /**
@@ -112,7 +123,7 @@ export function findDuplicates(
 
   for (const candidate of candidates) {
     const candidatePhones = [candidate.phone, candidate.altPhone].filter(Boolean) as string[];
-    const phoneMatch = candidatePhones.some((stored) => phones.some((given) => samePhone(given, stored)));
+    const phoneMatch = candidatePhones.some((stored) => phones.some((given) => sameDuplicatePhone(given, stored)));
     const sameName = normalizeName(candidate.fullName) === target;
     const overlap = nameOverlap(input.fullName, candidate.fullName);
     const sameYear =
