@@ -36,7 +36,7 @@ async function fixture() {
 function body(patientId: number, target: Record<string, unknown> = {}) {
   return JSON.stringify({ patientId, amount: "205000", currency: "YER", kind: "payment", method: "cash", ...target });
 }
-async function financialSnapshot() {
+async function financialSnapshot({ includeAudit = true } = {}) {
   const snapshot: Record<string, unknown> = {};
   // Include the drawer and all persisted commission tables, not just receipts and installment rows.
   const { rows: commissionTables } = await db.query<{ tablename: string }>(
@@ -44,6 +44,7 @@ async function financialSnapshot() {
   );
   const tables = ["payments", "cashier_shifts", "invoices", "invoice_items", "plan_installments", "treatment_plans", "audit_log", "patient_opening_balances", ...commissionTables.map(row => row.tablename)];
   for (const table of tables) {
+    if (!includeAudit && table === "audit_log") continue;
     if (!/^[a-z_][a-z0-9_]*$/.test(table)) throw new Error("Unexpected SQL identifier in snapshot");
     snapshot[table] = (await db.query(`SELECT md5(COALESCE(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)::text)::text, '[]')) AS digest FROM "${table}" t`)).rows;
   }
@@ -92,10 +93,16 @@ it.each(["account", "invoice", "plan", "direct-plan"])("preserves same-key paral
   for (const receipt of receipts) { expect(receipt.id).toBeGreaterThan(0); expect(receipt.receiptNumber).toBeTruthy(); }
   expect(new Set(receipts.map(receipt => receipt.id)).size).toBe(1);
   expect(new Set(receipts.map(receipt => receipt.receiptNumber)).size).toBe(1);
+  // Before any distinct command, the parallel requests must have posted exactly one receipt.
+  const initial = await db.query(`SELECT count(*)::int AS count, sum(amount_minor)::text AS total FROM payments WHERE patient_id = $1`, [f.patientId]);
+  expect(initial.rows).toEqual([{ count: 1, total: "205000" }]);
   // Discard the original response; a later client retries the exact serialized command.
+  // Replay may append an audit trace, but must not alter any persisted financial row.
+  const beforeReplay = await financialSnapshot({ includeAudit: false });
   const replay = await send();
   expect(replay.status).toBe(200);
-  expect((await receiptOf(await replay.json())).id).toBe(receipts[0].id);
+  expect(await receiptOf(await replay.json())).toEqual(receipts[0]);
+  expect(await financialSnapshot({ includeAudit: false })).toEqual(beforeReplay);
   const beforeConflict = await financialSnapshot();
   const changed = await send(key, requestBody.replace('"205000"', '"205001"'));
   expect(changed.status).toBe(409);
