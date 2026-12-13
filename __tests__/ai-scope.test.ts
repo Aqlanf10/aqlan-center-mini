@@ -98,6 +98,24 @@ describe("external consult plan", () => {
     expect(hasClinicalSignal(adminRequest)).toBe(false);
   });
 
+  it("keeps mixed Arabic-English dental requests out of the administrative external path", () => {
+    for (const term of ["root canal","endodontic retreatment","pulpitis","toothache","orthodontic traction","malocclusion","cephalometric analysis","periodontitis","gingivitis","dental implant","tooth extraction","local anesthesia","local anaesthesia","oral surgery","dental crown"]) {
+      for (const variant of [term, term.toUpperCase(), term.replace(" ", "\u2060")]) {
+        const message = "اكتب رسالة عن " + variant;
+        expect(hasClinicalSignal(message), message).toBe(true);
+        expect(externalConsultPlan({ ...base, intent: "clinical_general", message }))
+          .toEqual({ kind: "clinical_blocked", reason: "scope" });
+        expect(externalConsultPlan({ ...base, intent: "clinical_scope_rejection", clinicalIdentity: false, message }))
+          .toEqual({ kind: "none" });
+      }
+    }
+    for (const message of ["اكتب إعلانًا للمرضى أن المركز مغلق يوم العيد","رتب لي جدول دوام الاستقبال للأسبوع القادم","نحتاج حملة تسويقية","اكتب رسالة عن staff meeting","اكتب رسالة عن payment schedule"]) {
+      expect(hasClinicalSignal(message), message).toBe(false);
+      expect(externalConsultPlan({ ...base, intent: "clinical_general", message }))
+        .toEqual({ kind: "administrative" });
+    }
+  });
+
   it("the administrative prompt forbids clinical advice", () => {
     expect(ADMIN_ASSISTANT_SYSTEM_PROMPT).toContain("لا تقدّم أي رأي سريري");
   });
