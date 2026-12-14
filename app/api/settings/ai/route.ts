@@ -40,9 +40,17 @@ export async function PUT(request: Request) {
   try { body = await readJsonBody(request, SETTINGS_BODY_LIMIT_BYTES); } catch (error) { const bounded = bodyErrorResponse(error); if (bounded) return bounded;
     return NextResponse.json({ message: "طلب غير صالح." }, { status: 400 });
   }
-  const source = (body ?? {}) as Record<string, unknown>;
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return NextResponse.json({ message: "طلب غير صالح." }, { status: 400 });
+  }
+  const source = body as Record<string, unknown>;
 
-  const enabled = source.enabled === true;
+  // PUT replaces the complete settings. Never silently disable a provider
+  // because a JSON caller omitted or misspelled the boolean value.
+  if (typeof source.enabled !== "boolean") {
+    return NextResponse.json({ message: "حالة تفعيل الخدمة يجب أن تكون قيمة منطقية." }, { status: 400 });
+  }
+  const enabled = source.enabled;
   const provider = source.provider;
   if (!isAiProvider(provider)) {
     return NextResponse.json({ message: "المزوّد غير معروف." }, { status: 400 });
