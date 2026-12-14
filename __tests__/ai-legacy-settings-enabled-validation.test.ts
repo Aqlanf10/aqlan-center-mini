@@ -16,6 +16,7 @@ vi.mock("@/lib/ai", () => ({
 }));
 
 import { GET, PUT } from "../app/api/settings/ai/route";
+import { SETTINGS_BODY_LIMIT_BYTES } from "../lib/security-limits";
 
 const base = {
   provider: "openai", baseUrl: "https://api.openai.com/v1",
@@ -65,7 +66,34 @@ describe("legacy AI settings require explicit enablement", () => {
     );
   });
 
-  it("prevents caching of authorized settings reads", async () => {
+  it.each([
+    ["malformed JSON", "{", undefined, 400],
+    ["empty body", "", undefined, 400],
+    ["declared oversized body", "{}", String(SETTINGS_BODY_LIMIT_BYTES + 1), 413],
+    ["oversized body without declared length", "x".repeat(Math.floor(SETTINGS_BODY_LIMIT_BYTES) + 1), undefined, 413],
+  ] as const)("fails closed without caching or settings side effects: %s", async (_name, body, length, status) => {
+    const headers = new Headers({ "Content-Type": "application/json" });
+    if (length !== undefined) headers.set("Content-Length", length);
+    const response = await PUT(new Request("http://localhost/api/settings/ai", {
+      method: "PUT", headers, body,
+    }));
+    expect(response.status).toBe(status);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(mocks.read).not.toHaveBeenCalled();
+    expect(mocks.save).not.toHaveBeenCalled();
+  });
+
+  it("fails closed for a consumed body stream without caching or settings side effects", async () => {
+    const consumed = request({ ...base, enabled: true });
+    await consumed.text();
+    const response = await PUT(consumed);
+    expect(response.status).toBe(400);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(mocks.read).not.toHaveBeenCalled();
+    expect(mocks.save).not.toHaveBeenCalled();
+  });
+
+
     const response = await GET();
     expect(response.status).toBe(200);
     expect(response.headers.get("cache-control")).toBe("no-store");
