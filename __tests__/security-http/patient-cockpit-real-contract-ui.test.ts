@@ -56,10 +56,17 @@ async function storedState(patientId: number) {
   )).rows;
 }
 
-function waitForGet(page: Page, path: string) {
+function waitForGet<T>(page: Page, path: string): Promise<{ status: number; body: T }> {
   return page.waitForResponse((response) => response.request().method() === "GET"
     && new URL(response.url()).origin === baseUrl
-    && `${new URL(response.url()).pathname}${new URL(response.url()).search}` === path);
+    && `${new URL(response.url()).pathname}${new URL(response.url()).search}` === path)
+    .then(async (response) => {
+      // Consume each real response as it arrives, rather than holding its
+      // browser handle until the other request and navigation have completed.
+      const status = response.status();
+      expect(status).toBe(200);
+      return { status, body: await response.json() as T };
+    });
 }
 
 describe("actual visit API contract reaches the cockpit", () => {
@@ -90,12 +97,12 @@ describe("actual visit API contract reaches the cockpit", () => {
       const settings = await settingsResponse.json() as Partial<SettingsMap>;
       const count = chairCount({ ...SETTING_DEFAULTS, ...settings });
       const [listResponse, readyResponse] = await Promise.all([
-        waitForGet(page, "/api/visits"),
-        waitForGet(page, `/api/visits/readiness?patientId=${patientId}`),
+        waitForGet<ChairRow[]>(page, "/api/visits"),
+        waitForGet<{ visit: null | { visitId: number; patientId: number; status: string } }>(page, `/api/visits/readiness?patientId=${patientId}`),
         page.goto(`${baseUrl}/patients/${patientId}?tab=summary`, { waitUntil: "domcontentloaded" }),
       ]);
-      expect(listResponse.status()).toBe(200); expect(readyResponse.status()).toBe(200);
-      const rows = await listResponse.json() as ChairRow[];
+      expect(listResponse.status).toBe(200); expect(readyResponse.status).toBe(200);
+      const rows = listResponse.body;
       expect(Array.isArray(rows)).toBe(true);
       // Only status counts enter failure diagnostics; no patient names or records.
       const statusCounts = rows.reduce<Record<string, number>>((counts, row) => {
@@ -106,7 +113,7 @@ describe("actual visit API contract reaches the cockpit", () => {
       expect(rows.every((row) => Number.isSafeInteger(row.id) && row.id > 0
         && (row.patientId === null || (Number.isSafeInteger(row.patientId) && row.patientId > 0))
         && (row.chair === null || (Number.isSafeInteger(row.chair) && row.chair > 0)))).toBe(true);
-      const readiness = await readyResponse.json() as { visit: null | { visitId: number; patientId: number; status: string } };
+      const readiness = readyResponse.body;
       if (kind === "no-visit") expect(readiness.visit).toBeNull();
       else expect(readiness.visit).toMatchObject({ visitId: waitingVisitId, patientId, status: "waiting" });
 
