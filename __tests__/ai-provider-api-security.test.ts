@@ -253,6 +253,13 @@ describe("عمليات المدير المشروعة وعدم تسريب الم�
       { ...valid, apiEndpoint: 42 }, { ...valid, organizationId: {} },
       { ...valid, models: "gpt-4o-mini" }, { ...valid, models: [null] },
       { ...valid, enabled: "false" }, { ...valid, isDefault: 1 },
+      { ...valid, isDefault: true, priority: "1" },
+      { ...valid, isDefault: true, priority: 1.5 },
+      { ...valid, isDefault: true, priority: 2147483648 },
+      { ...valid, isDefault: true, priority: -2147483649 },
+      { ...valid, isDefault: true, priority: null },
+      { ...valid, taskModels: [] }, { ...valid, taskModels: "gpt-4o-mini" },
+      { ...valid, taskModels: { chat: 123 } }, { ...valid, taskModels: { clinical: {} } },
     ]) {
       const request = (method: string) => new Request("http://localhost/api/settings/ai/providers/openai", {
         method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
