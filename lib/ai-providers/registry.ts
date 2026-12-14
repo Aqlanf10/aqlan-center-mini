@@ -23,8 +23,9 @@ import type { AiChatMessage, AiChatOptions, AiTestOutcome } from "../ai";
 // ─── 1. استرجاع المزودين وتكوين المزود الأساسي ───────────────────────────────
 
 export async function seedGeminiProviderIfMissing(pool: any): Promise<void> {
-  const envKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
-  if (!envKey || !envKey.trim()) return;
+  // A whitespace-only primary value must not hide a configured fallback key.
+  const envKey = process.env.GEMINI_API_KEY?.trim() || process.env.GOOGLE_API_KEY?.trim();
+  if (!envKey) return;
 
   try {
     const { rows } = await pool.query(
