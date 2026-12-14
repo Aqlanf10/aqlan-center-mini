@@ -302,6 +302,37 @@ describe("عمليات المدير المشروعة وعدم تسريب الم�
     expect(mocks.reorderProviders).toHaveBeenCalledWith(["openai", "zai"], "admin");
   });
 
+  it("rejects invalid reorder IDs before any registry write", async () => {
+    for (const orderedIds of [[], ["openai", null], ["openai", 7],
+      ["openai", {}], ["openai", ""], ["openai", " "],
+      ["openai", " zai"], ["openai", "openai"]]) {
+      const request = new Request("http://localhost/api/settings/ai/providers/reorder", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ orderedIds }),
+      });
+      const response = await reorderProviders(request);
+      expect(response.status).toBe(400);
+      expect(response.headers.get("cache-control")).toBe("no-store");
+    }
+    expect(mocks.reorderProviders).not.toHaveBeenCalled();
+  });
+
+  it("returns a generic non-cacheable reorder error", async () => {
+    const marker = "synthetic-sensitive-detail";
+    mocks.reorderProviders.mockRejectedValue(new Error(marker));
+    const request = new Request("http://localhost/api/settings/ai/providers/reorder", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ orderedIds: ["openai", "zai"] }),
+    });
+    const response = await reorderProviders(request);
+    expect(response.status).toBe(500);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(await response.text()).not.toContain(marker);
+    expect(mocks.reorderProviders).toHaveBeenCalledWith(["openai", "zai"], "admin");
+  });
+
   it("tests the saved OpenAI credential with an empty JSON object", async () => {
     mocks.testProviderConnection.mockResolvedValue({ ok: true, message: "Synthetic", latencyMs: 1 });
     const request = new Request("http://localhost/api/settings/ai/providers/openai/test", {
