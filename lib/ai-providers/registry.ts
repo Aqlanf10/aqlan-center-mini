@@ -269,6 +269,18 @@ export function validateProviderInput(input: AiProviderInput): string | null {
   for (const value of [input.enabled, input.isDefault]) {
     if (value !== undefined && typeof value !== "boolean") return "بيانات المزود غير صالحة.";
   }
+  // Validate before saveAiProvider can clear another provider's default flag.
+  // PostgreSQL stores priority as a signed INTEGER; retain that existing range.
+  if (input.priority !== undefined &&
+      (!Number.isInteger(input.priority) || input.priority < -2147483648 || input.priority > 2147483647)) {
+    return "أولوية المزود غير صالحة.";
+  }
+  // task_models is JSONB, so the database alone cannot enforce this map's shape.
+  if (input.taskModels != null &&
+      (typeof input.taskModels !== "object" || Array.isArray(input.taskModels) ||
+        Object.values(input.taskModels).some(value => typeof value !== "string"))) {
+    return "نماذج المهام غير صالحة.";
+  }
   const id = input.id?.trim();
   if (!id || !/^[a-z0-9-_]{2,50}$/i.test(id)) {
     return "معرف المزود الداخلي (ID) يجب أن يحتوي على حروف لاتينية وأرقام وشرطات فقط (2-50 حرفاً).";
