@@ -85,11 +85,13 @@ export const AI_PROVIDERS_UNREADABLE = "تعذّر قراءة إعدادات م�
 
 /**
  * (TD-06 / TD-REG-018) خطوةٌ جانبية فشلت (بذر/توافق رجعي): لا تُسقط ما بعدها، لكنها لا
- * تُبتلع صامتة — تُسجَّل بوسمٍ ثابت ورسالة الخطأ وحدها (بلا مفاتيح ولا بيانات).
+ * تُبتلع صامتة — تُسجَّل بوسمٍ ثابت للعملية دون نص الاستثناء (بلا مفاتيح ولا بيانات).
  */
 function logRegistryFailure(step: string): (error: unknown) => null {
-  return (error) => {
-    console.error(`[ai-providers] ${step} failed:`, error instanceof Error ? error.message : "unknown error");
+  // Driver errors can embed SQL details, credentials or row contents in message.
+  // Keep the fixed operation tag, never the raw exception or its message.
+  return () => {
+    console.error(`[ai-providers] ${step} failed`);
     return null;
   };
 }
