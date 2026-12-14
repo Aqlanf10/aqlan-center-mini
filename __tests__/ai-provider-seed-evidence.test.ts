@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { seedGeminiProviderIfMissing, toAiProviderView } from "../lib/ai-providers/registry";
+import { decryptSecret } from "../lib/secretbox";
 import type { AiProviderConfig } from "../lib/ai-providers/types";
 
 describe("environment provider seed is not API connection evidence", () => {
@@ -33,6 +34,25 @@ describe("environment provider seed is not API connection evidence", () => {
 
   it("does nothing without an environment key", async () => {
     vi.stubEnv("GEMINI_API_KEY", "");
+    const query = vi.fn();
+    await seedGeminiProviderIfMissing({ query });
+    expect(query).not.toHaveBeenCalled();
+  });
+
+  it.each(["", "   "])("uses the fallback environment key when the primary is blank: %j", async (primary) => {
+    vi.stubEnv("GEMINI_API_KEY", primary);
+    vi.stubEnv("GOOGLE_API_KEY", "  synthetic-fallback-key  ");
+    const query = vi.fn(async (_sql: string, _params?: unknown[]) => ({ rows: [] }));
+    await seedGeminiProviderIfMissing({ query });
+    expect(query).toHaveBeenCalledTimes(2);
+    const ciphertext = query.mock.calls[1][1]?.[0];
+    expect(typeof ciphertext).toBe("string");
+    expect(decryptSecret(ciphertext as string)).toBe("synthetic-fallback-key");
+  });
+
+  it("does not seed when both environment keys are whitespace", async () => {
+    vi.stubEnv("GEMINI_API_KEY", "  ");
+    vi.stubEnv("GOOGLE_API_KEY", "  ");
     const query = vi.fn();
     await seedGeminiProviderIfMissing({ query });
     expect(query).not.toHaveBeenCalled();
