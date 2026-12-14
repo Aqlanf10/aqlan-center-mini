@@ -506,10 +506,8 @@ export async function reorderAiProviders(
       orderedIds.some(id => typeof id !== "string" || !id || id.trim() !== id)) {
     throw new Error("Invalid provider order");
   }
-  const client = await getPool().connect();
-  let discard = false;
-  try {
-    await client.query("BEGIN");
+  const pool = getPool();
+  const apply = async (client: import("../db").DbClient) => {
     // Lock in a consistent order before updating. A missing/deleted ID must not
     // leave the other providers partially reordered or produce a success audit.
     const locked = await client.query<{ id: string }>(
@@ -536,6 +534,18 @@ export async function reorderAiProviders(
       details: { orderedIds },
       actor,
     });
+  };
+  // The local pool shares one physical session; its native transaction owns
+  // that session exclusively, unlike a checked-out PostgreSQL client.
+  if (pool.exclusiveLocalTransaction) {
+    await pool.exclusiveLocalTransaction(apply);
+    return;
+  }
+  const client = await pool.connect();
+  let discard = false;
+  try {
+    await client.query("BEGIN");
+    await apply(client);
     await client.query("COMMIT");
   } catch (error) {
     try {
