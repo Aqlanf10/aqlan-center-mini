@@ -8,7 +8,7 @@
  * 4. ربط المحولات (Adapters)
  */
 
-import { getPool, recordAudit } from "../db";
+import { getPool, insertAuditRow, recordAudit } from "../db";
 import { encryptSecret, maskKey, decryptSecret } from "../secretbox";
 import { sanitizeCustomHeaders, validateOutboundUrl } from "../safe-outbound-url";
 import type {
@@ -501,24 +501,52 @@ export async function reorderAiProviders(
   orderedIds: string[],
   actor: string,
 ): Promise<void> {
-  const pool = getPool();
-  for (let idx = 0; idx < orderedIds.length; idx++) {
-    const pId = orderedIds[idx];
-    const priority = idx + 1;
-    await pool.query(
-      `UPDATE ai_providers SET priority = $1 WHERE id = $2`,
-      [priority, pId],
-    );
+  // The registry can also be called directly, not only through the HTTP guard.
+  if (orderedIds.length === 0 || new Set(orderedIds).size !== orderedIds.length ||
+      orderedIds.some(id => typeof id !== "string" || !id || id.trim() !== id)) {
+    throw new Error("Invalid provider order");
   }
+  const client = await getPool().connect();
+  let discard = false;
+  try {
+    await client.query("BEGIN");
+    // Lock in a consistent order before updating. A missing/deleted ID must not
+    // leave the other providers partially reordered or produce a success audit.
+    const locked = await client.query<{ id: string }>(
+      `SELECT id FROM ai_providers WHERE id = ANY($1::text[]) ORDER BY id FOR UPDATE`,
+      [orderedIds],
+    );
+    if (locked.rows.length !== orderedIds.length) {
+      throw new Error("Unknown provider in order");
+    }
+    for (let idx = 0; idx < orderedIds.length; idx++) {
+      const updated = await client.query<{ id: string }>(
+        `UPDATE ai_providers SET priority = $1 WHERE id = $2 RETURNING id`,
+        [idx + 1, orderedIds[idx]],
+      );
+      if (updated.rows.length !== 1) throw new Error("Provider reorder incomplete");
+    }
 
-  await recordAudit({
-    action: "ai.providers.reorder",
-    entity: "ai_providers",
-    entityId: "order",
-    entityLabel: "إعادة ترتيب الأولويات الاحتياطية",
-    details: { orderedIds },
-    actor,
-  });
+    // Use the same transaction: the audit is not a best-effort second write.
+    await insertAuditRow(client, {
+      action: "ai.providers.reorder",
+      entity: "ai_providers",
+      entityId: "order",
+      entityLabel: "إعادة ترتيب الأولويات الاحتياطية",
+      details: { orderedIds },
+      actor,
+    });
+    await client.query("COMMIT");
+  } catch (error) {
+    try {
+      await client.query("ROLLBACK");
+    } catch {
+      discard = true;
+    }
+    throw error;
+  } finally {
+    client.release(discard);
+  }
 }
 
 // ─── 3. اختبار الاتصال بالمزود ───────────────────────────────────────────────
