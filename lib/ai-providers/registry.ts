@@ -69,7 +69,10 @@ export async function seedGeminiProviderIfMissing(pool: any): Promise<void> {
           last_test_message = NULL,
           last_test_latency = NULL,
           updated_at = NOW()
-        WHERE ai_providers.api_key_enc IS NULL OR ai_providers.api_key_enc = ''`,
+        WHERE (ai_providers.api_key_enc IS NULL OR ai_providers.api_key_enc = '')
+          AND ai_providers.protocol_type = 'google-gemini'
+          AND ai_providers.base_url = 'https://generativelanguage.googleapis.com'
+          AND ai_providers.api_endpoint IS NULL`,
         [keyEnc],
       );
 
@@ -385,7 +388,15 @@ export async function saveAiProvider(
        api_endpoint = EXCLUDED.api_endpoint,
        model = EXCLUDED.model,
        models = EXCLUDED.models,
-       api_key_enc = COALESCE(EXCLUDED.api_key_enc, ai_providers.api_key_enc),
+       -- Reuse a saved credential only within the same outbound boundary.
+       api_key_enc = CASE
+         WHEN EXCLUDED.api_key_enc IS NOT NULL THEN EXCLUDED.api_key_enc
+         WHEN ai_providers.protocol_type = EXCLUDED.protocol_type
+           AND ai_providers.base_url = EXCLUDED.base_url
+           AND ai_providers.api_endpoint IS NOT DISTINCT FROM EXCLUDED.api_endpoint
+         THEN ai_providers.api_key_enc
+         ELSE NULL
+       END,
        organization_id = EXCLUDED.organization_id,
        custom_headers = EXCLUDED.custom_headers,
        timeout_ms = EXCLUDED.timeout_ms,
