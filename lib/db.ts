@@ -209,6 +209,8 @@ export interface DbClient {
 export interface DbPool {
   query<T = any>(sql: string, values?: any[]): Promise<QueryResult<T>>;
   connect(): Promise<DbClient>;
+  // Only the shared local adapter supplies this exclusive transaction boundary.
+  exclusiveLocalTransaction?<T>(work: (client: DbClient) => Promise<T>): Promise<T>;
   end?(): Promise<void>;
 }
 
@@ -276,27 +278,43 @@ export function normalizePgliteResult<T>(res: { rows: unknown[]; affectedRows?: 
 
 function createPglitePool(): DbPool {
   const pglite = getPgliteInstance();
-  const executeQuery = async <T = any>(sql: string, values?: any[]): Promise<QueryResult<T>> => {
+  // Serialize entry to the native transaction and every ordinary adapter query.
+  // This also makes the legacy-transaction check atomic with opening our own.
+  let tail: Promise<void> = Promise.resolve();
+  function exclusive<T>(work: () => Promise<T>): Promise<T> {
+    const result = tail.then(work);
+    tail = result.then(() => undefined, () => undefined);
+    return result;
+  }
+  const executeQuery = async <T = any>(executor: Pick<PGlite, "query" | "exec">, sql: string, values?: any[]): Promise<QueryResult<T>> => {
     const adapted = adaptSqlForPglite(sql, values);
     if ((!adapted.values || adapted.values.length === 0) && (adapted.sql.includes(";\n") || adapted.sql.includes(";\r\n") || (adapted.sql.match(/;/g) || []).length > 1)) {
-      const execRes = await pglite.exec(adapted.sql);
+      const execRes = await executor.exec(adapted.sql);
       const lastRes = execRes[execRes.length - 1];
       return {
         rows: (lastRes?.rows ?? []) as T[],
         rowCount: lastRes?.affectedRows ?? 0,
       };
     }
-    return normalizePgliteResult<T>(await pglite.query(adapted.sql, adapted.values));
+    return normalizePgliteResult<T>(await executor.query(adapted.sql, adapted.values));
   };
 
+  const query = <T = any>(sql: string, values?: any[]): Promise<QueryResult<T>> =>
+    exclusive(() => executeQuery<T>(pglite, sql, values));
+
   return {
-    query: executeQuery,
-    connect: async (): Promise<DbClient> => {
-      return {
-        query: executeQuery,
+    query,
+    connect: async (): Promise<DbClient> => ({ query, release: () => {} }),
+    exclusiveLocalTransaction: <T>(work: (client: DbClient) => Promise<T>) => exclusive(async () => {
+      await pglite.waitReady;
+      // A legacy caller may still have issued a raw BEGIN. Never commit or
+      // roll back that caller's transaction; refuse this operation instead.
+      if (pglite.isInTransaction()) throw new Error("Local database transaction already active");
+      return pglite.transaction(tx => work({
+        query: <R = any>(sql: string, values?: any[]) => executeQuery<R>(tx, sql, values),
         release: () => {},
-      };
-    },
+      }));
+    }),
   };
 }
 
