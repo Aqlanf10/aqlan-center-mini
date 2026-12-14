@@ -66,6 +66,25 @@ describe("real shared PGlite provider order isolation", () => {
     expect((await pool.query("SELECT actor FROM audit_log WHERE actor = 'synthetic-refused'")).rows).toEqual([]);
   });
 
+  it("refuses an aborted legacy transaction without recovering or committing it", async () => {
+    const initial = await priorities();
+    const legacy = await pool.connect();
+    await legacy.query("BEGIN");
+    try {
+      await legacy.query("UPDATE ai_providers SET priority = 98 WHERE id = 'synthetic-b'");
+      await expect(legacy.query("SELECT 1 / 0")).rejects.toThrow();
+      await expect(reorderAiProviders(["synthetic-a", "synthetic-b"], "synthetic-aborted"))
+        .rejects.toThrow("Local database transaction already active");
+      // The original transaction must remain aborted until its owner rolls back.
+      await expect(legacy.query("SELECT 1")).rejects.toThrow();
+    } finally {
+      await legacy.query("ROLLBACK");
+      legacy.release();
+    }
+    expect(await priorities()).toEqual(initial);
+    expect((await pool.query("SELECT actor FROM audit_log WHERE actor = 'synthetic-aborted'")).rows).toEqual([]);
+  });
+
   it("rolls back the reordered priorities when the audit insert fails, then permits another transaction", async () => {
     const initial = await priorities();
     await pool.query("ALTER TABLE audit_log ADD CONSTRAINT synthetic_actor_guard CHECK (actor <> 'synthetic-denied')");
