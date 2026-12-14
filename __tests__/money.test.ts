@@ -66,6 +66,22 @@ describe("قراءة المبالغ وكتابتها", () => {
     expect(formatMoney(150050, "SAR")).toBe("1,500.50 ر.س");
   });
 
+  it("formats distinct safe integer minor amounts without losing cents", () => {
+    for (const currency of ["USD", "SAR"] as const) {
+      const suffix = currency === "USD" ? "$" : "ر.س";
+      expect(formatMoney(9007199254740990, currency)).toBe(`90,071,992,547,409.90 ${suffix}`);
+      expect(formatMoney(9007199254740991, currency)).toBe(`90,071,992,547,409.91 ${suffix}`);
+      expect(formatMoney(-9007199254740990, currency)).toBe(`-90,071,992,547,409.90 ${suffix}`);
+      expect(formatMoney(-1, currency)).toBe(`-0.01 ${suffix}`);
+      expect(formatMoney(0, currency)).toBe(`0.00 ${suffix}`);
+      for (let delta = 0; delta < 100; delta++) {
+        const minor = Number.MAX_SAFE_INTEGER - delta;
+        const displayed = formatMoney(minor, currency).split(" ")[0];
+        expect(parseAmount(displayed, currency)).toBe(minor);
+      }
+    }
+  });
+
   it("تعيد المخزَّن صغرًا نصًّا كبريًّا يُعاد قراءته بالمقدار نفسه", () => {
     // دورة ملء النماذج: ٢٠ دولارًا تُخزَّن ٢٠٠٠ سنت وتعود «20» — لا «2000».
     expect(toInputAmount(2000, "USD")).toBe("20");

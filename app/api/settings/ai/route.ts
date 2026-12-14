@@ -62,19 +62,18 @@ export async function PUT(request: Request) {
     return NextResponse.json({ message: problem }, { status: 400 });
   }
 
-  // تمكين بلا مفتاح: لا مفتاح جديد أُرسل ولا مفتاح محفوظ من قبل — خدمة مفعّلة
-  // لا تعرف ماذا تستدعي. تُرفض هنا حيث يُعرف وجود المفتاح المحفوظ.
-  if (enabled && !apiKey?.trim()) {
-    const existing = await getAiSettings();
-    if (!existing.hasKey) {
-      return NextResponse.json(
-        { message: "لا يمكن تمكين الخدمة قبل إدخال مفتاح." },
-        { status: 400 },
-      );
-    }
-  }
-
   try {
+    // A key saved for another provider or endpoint cannot authorize this one.
+    if (enabled && !apiKey?.trim()) {
+      const existing = await getAiSettings();
+      if (!existing.hasKey || existing.provider !== provider ||
+          existing.baseUrl !== input.baseUrl.trim()) {
+        return NextResponse.json(
+          { message: "لا يمكن تمكين الخدمة قبل إدخال مفتاح للمزوّد والعنوان المحددين." },
+          { status: 400 },
+        );
+      }
+    }
     await saveAiSettings(input, session.username, session.role);
     return NextResponse.json(toAiSettingsView(await getAiSettings()));
   } catch {
