@@ -429,10 +429,12 @@ export async function saveAiProvider(
     await pool.query(
       `UPDATE ai_settings
        SET provider = $1, base_url = $2, model = $3,
-           api_key_enc = COALESCE($4, api_key_enc),
-           enabled = $5, updated_at = NOW()
+           api_key_enc = $4,
+           enabled = $5, updated_at = NOW(),
+           last_test_at = NULL, last_test_ok = NULL, last_test_message = NULL
        WHERE id = 1`,
-      [id, baseUrl, model, newKeyEnc, input.enabled !== false],
+      // Mirror the selected registry credential, never another provider's legacy key.
+      [id, baseUrl, model, result.rows[0].api_key_enc ?? null, input.enabled !== false],
     ).catch(logRegistryFailure("sync legacy ai_settings"));
   }
 
