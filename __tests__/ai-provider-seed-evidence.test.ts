@@ -22,7 +22,7 @@ describe("environment provider seed is not API connection evidence", () => {
     expect(conflict).toContain("last_test_ok = NULL");
     expect(conflict).not.toContain("is_default =");
     expect(conflict).not.toContain("enabled =");
-    expect(conflict).toContain("WHERE ai_providers.api_key_enc IS NULL");
+    expect(conflict).toMatch(/WHERE\s*\(ai_providers\.api_key_enc IS NULL OR ai_providers\.api_key_enc = ''\)\s*AND ai_providers\.protocol_type = 'google-gemini'\s*AND ai_providers\.base_url = 'https:\/\/generativelanguage\.googleapis\.com'\s*AND ai_providers\.api_endpoint IS NULL/);
   });
 
   it("leaves an existing configured provider untouched", async () => {
