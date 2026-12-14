@@ -307,9 +307,23 @@ function createPglitePool(): DbPool {
     connect: async (): Promise<DbClient> => ({ query, release: () => {} }),
     exclusiveLocalTransaction: <T>(work: (client: DbClient) => Promise<T>) => exclusive(async () => {
       await pglite.waitReady;
-      // A legacy caller may still have issued a raw BEGIN. Never commit or
-      // roll back that caller's transaction; refuse this operation instead.
-      if (pglite.isInTransaction()) throw new Error("Local database transaction already active");
+      // PGlite 0.5.8 has no public transaction-state accessor. A SAVEPOINT
+      // is legal only inside an explicit transaction (25P01 means idle).
+      // Probe under the same exclusive gate; never COMMIT/ROLLBACK a legacy
+      // transaction. If it is aborted (25P02), also refuse the operation.
+      let idle = false;
+      try {
+        await pglite.exec("SAVEPOINT aqlan_local_transaction_probe");
+      } catch (error) {
+        const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
+        if (code === "25P01") idle = true;
+        else if (code === "25P02") throw new Error("Local database transaction already active");
+        else throw error;
+      }
+      if (!idle) {
+        await pglite.exec("RELEASE SAVEPOINT aqlan_local_transaction_probe");
+        throw new Error("Local database transaction already active");
+      }
       return pglite.transaction(tx => work({
         query: <R = any>(sql: string, values?: any[]) => executeQuery<R>(tx, sql, values),
         release: () => {},
