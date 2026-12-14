@@ -613,11 +613,12 @@ export async function testAiProviderConnection(
          AND COALESCE(custom_headers::jsonb, '{}'::jsonb) = $11::jsonb
          AND COALESCE(timeout_ms, 30000) = $12
          AND COALESCE(max_tokens, 2048) = $13
-         AND COALESCE(temperature, 0.2) = $14`,
+         AND COALESCE(temperature, 0.2) = $14
+         AND enabled = $15::boolean`,
       [outcome.ok, outcome.message, outcome.latencyMs, id, provider.apiKeyEnc,
         provider.protocolType, provider.baseUrl, provider.model, provider.apiEndpoint ?? null,
         provider.organizationId ?? null, JSON.stringify(provider.customHeaders ?? {}),
-        provider.timeoutMs, provider.maxTokens, provider.temperature],
+        provider.timeoutMs, provider.maxTokens, provider.temperature, provider.enabled],
     );
     if (persisted.rowCount !== 1) {
       outcome = { ok: false, message: "تغيّرت إعدادات المزود أثناء الاختبار؛ أعد الاختبار بالإعدادات الحالية.", latencyMs: outcome.latencyMs };
