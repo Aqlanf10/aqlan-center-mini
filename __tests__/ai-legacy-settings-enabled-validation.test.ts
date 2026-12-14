@@ -94,6 +94,7 @@ describe("legacy AI settings require explicit enablement", () => {
   });
 
 
+  it("prevents caching of authorized settings reads", async () => {
     const response = await GET();
     expect(response.status).toBe(200);
     expect(response.headers.get("cache-control")).toBe("no-store");
