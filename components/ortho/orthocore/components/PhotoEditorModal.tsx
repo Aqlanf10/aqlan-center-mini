@@ -161,6 +161,7 @@ const PhotoEditorWorkspace: React.FC<{
   const [appearanceReadError, setAppearanceReadError] = useState(false);
   const [imageReady, setImageReady] = useState<{ src: string; w: number; h: number } | null>(null);
   const [imageError, setImageError] = useState(false);
+  const [previewRenderError, setPreviewRenderError] = useState(false);
   const [state, setState] = useState<PhotoEditorState>(() => fromLegacyMediaEditorState(media.editorState));
   const [undoStack, setUndoStack] = useState<PhotoEditorState[]>([]);
   const [redoStack, setRedoStack] = useState<PhotoEditorState[]>([]);
@@ -200,17 +201,20 @@ const PhotoEditorWorkspace: React.FC<{
   );
 
   const canSaveSameImage = Boolean(onAppearanceSaved && !media.isDerivedCopy);
+  const requiresAppearanceRead = !media.isDerivedCopy;
+  const appearanceBlocked = requiresAppearanceRead && (!savedAppearance || appearanceReadError);
   useEffect(() => {
-    if (!canSaveSameImage) return;
+    if (!requiresAppearanceRead) return;
     const controller = new AbortController();
     readPhotoAppearance(media.originalUrl, controller.signal).then(result => {
       if (controller.signal.aborted) return;
+      if (result.revision < (media.appearanceRevision ?? 0)) throw Error("Saved appearance revision unavailable");
       setSavedAppearance(result);
       const authoritativeState = resolvePhotoEditorAppearance(result);
       if (authoritativeState) setState(authoritativeState);
     }).catch(() => { if (!controller.signal.aborted) setAppearanceReadError(true); });
     return () => controller.abort();
-  }, [canSaveSameImage, media.originalUrl]);
+  }, [requiresAppearanceRead, media.originalUrl, media.appearanceRevision]);
 
   // Load source image once per media URL
   useEffect(() => {
@@ -241,7 +245,7 @@ const PhotoEditorWorkspace: React.FC<{
   }, [media.originalUrl]);
 
   useEffect(() => {
-    if (restoredLegacyCrop.current || !imageReady || (canSaveSameImage && !savedAppearance && !appearanceReadError)) return;
+    if (restoredLegacyCrop.current || !imageReady || appearanceBlocked) return;
     restoredLegacyCrop.current = true;
     const previous = media.editorState;
     if (hasSavedPhotoAppearance(savedAppearance) || previous.advanced || previous.crop ||
@@ -253,7 +257,7 @@ const PhotoEditorWorkspace: React.FC<{
       const crop = computeAspectCropRect(preset, "landscape", oriented.width, oriented.height, seed.crop);
       return { ...seed, aspectPreset: preset, crop };
     });
-  }, [appearanceReadError, canSaveSameImage, imageReady, media.editorState, savedAppearance]);
+  }, [appearanceBlocked, imageReady, media.editorState, savedAppearance]);
 
   const commitState = useCallback((next: PhotoEditorState) => {
     setState((prev) => {
@@ -328,26 +332,37 @@ const PhotoEditorWorkspace: React.FC<{
 
   // Render preview canvas with requestAnimationFrame throttling
   useEffect(() => {
-    if (collageMode || !imageReady || !loadedImageRef.current || !canvasRef.current) return;
+    if (appearanceBlocked || collageMode || !imageReady || !loadedImageRef.current || !canvasRef.current) return;
     const img = loadedImageRef.current;
     const canvas = canvasRef.current;
     const raf = window.requestAnimationFrame(() => {
-      renderPhotoToCanvas(canvas, img, effectiveRenderState, {
-        previewMaxDim: 1100,
-        applyCrop: activeTab !== "crop" || compareMode !== "off",
-        draftAnnotation,
-        showOriginal: compareMode === "original",
-      });
-      if (compareMode === "split" && originalCanvasRef.current) {
-        renderPhotoToCanvas(originalCanvasRef.current, img, effectiveRenderState, {
+      // The engine may already have drawn source pixels before a pixel pass throws.
+      // Clear both canvases synchronously on failure, before the browser paints.
+      try {
+        renderPhotoToCanvas(canvas, img, effectiveRenderState, {
           previewMaxDim: 1100,
-          applyCrop: false,
-          showOriginal: true,
+          applyCrop: activeTab !== "crop" || compareMode !== "off",
+          draftAnnotation,
+          showOriginal: compareMode === "original",
+          requireCompleteRender: true,
         });
+        if (compareMode === "split" && originalCanvasRef.current) {
+          renderPhotoToCanvas(originalCanvasRef.current, img, effectiveRenderState, {
+            previewMaxDim: 1100,
+            applyCrop: false,
+            showOriginal: true,
+            requireCompleteRender: true,
+          });
+        }
+        setPreviewRenderError(false);
+      } catch {
+        canvas.width = 0;
+        if (originalCanvasRef.current) originalCanvasRef.current.width = 0;
+        setPreviewRenderError(true);
       }
     });
     return () => window.cancelAnimationFrame(raf);
-  }, [activeTab, collageMode, compareMode, draftAnnotation, effectiveRenderState, imageReady, savedAppearance, appearanceReadError]);
+  }, [activeTab, appearanceBlocked, collageMode, compareMode, draftAnnotation, effectiveRenderState, imageReady, savedAppearance]);
 
   const orientedDims = useMemo(
     () => getOrientedBaseDimensions(imageReady?.w ?? 800, imageReady?.h ?? 600, state.rotationDeg),
@@ -676,22 +691,16 @@ const PhotoEditorWorkspace: React.FC<{
   };
 
   const renderFullExport = useCallback(async (): Promise<{ dataUrl: string; blob: Blob; mimeType: string; filename: string }> => {
-    const canvas = typeof document !== "undefined" ? document.createElement("canvas") : canvasRef.current;
-    if (!canvas) throw new Error("Canvas unavailable");
-
-    if (loadedImageRef.current) {
-      renderPhotoToCanvas(canvas, loadedImageRef.current, state, {
-        previewMaxDim: 2200,
-        applyCrop: true,
-        showOriginal: false,
-      });
-    } else if (canvasRef.current) {
-      // Fallback to currently rendered preview canvas (e.g. headless test mock)
-      const dataUrl = canvasRef.current.toDataURL(state.exportFormat, state.exportQuality);
-      const ext = exportExtensionFor(state.exportFormat);
-      const safeName = `${((state.anonymizeBar.enabled ? "eye-area-masked" : media.title) || "photo").replace(/[^\w\u0600-\u06FF-]+/g, "_")}-edited.${ext}`;
-      return { dataUrl, blob: dataUrlToBlob(dataUrl), mimeType: state.exportFormat, filename: safeName };
+    if (appearanceBlocked || !imageReady || !loadedImageRef.current || typeof document === "undefined") {
+      throw Error("Verified image unavailable for export");
     }
+    const canvas = document.createElement("canvas");
+    renderPhotoToCanvas(canvas, loadedImageRef.current, state, {
+      previewMaxDim: 2200,
+      applyCrop: true,
+      showOriginal: false,
+      requireCompleteRender: true,
+    });
 
     const mimeType = state.exportFormat;
     const dataUrl = canvas.toDataURL(mimeType, mimeType === "image/png" ? undefined : state.exportQuality);
@@ -709,7 +718,7 @@ const PhotoEditorWorkspace: React.FC<{
     const ext = exportExtensionFor(mimeType);
     const safeName = `${((state.anonymizeBar.enabled ? "eye-area-masked" : media.title) || "photo").replace(/[^\w\u0600-\u06FF-]+/g, "_")}-edited.${ext}`;
     return { dataUrl, blob, mimeType, filename: safeName };
-  }, [media.title, state]);
+  }, [appearanceBlocked, imageReady, media.title, state]);
 
   const handleDownloadLocal = async () => {
     setSaveError("");
@@ -802,7 +811,7 @@ const PhotoEditorWorkspace: React.FC<{
   };
 
   const handleExportCollage = async () => {
-    if (saveInFlight.current || !scope || !allowCollage) return;
+    if (appearanceBlocked || saveInFlight.current || !scope || !allowCollage) return;
     const selected = allMedia.filter((m) => collageIds.includes(m.id) && m.orthoCaseId === scope.orthoCaseId
       && !m.isHiddenDocument && !m.isDerivedCopy && /^\/api\/documents\/[1-9]\d*$/.test(m.originalUrl)).slice(0, 4);
     if (selected.length === 0) return;
@@ -866,7 +875,7 @@ const PhotoEditorWorkspace: React.FC<{
     }
   };
 
-  if (canSaveSameImage && !savedAppearance && !appearanceReadError) return <div role="dialog" aria-label="محرر الصور والأشعة" className="fixed inset-0 z-50 grid place-items-center bg-slate-950/85"><div className="bg-white p-4 rounded-xl"><p role="status">جارٍ تحميل مظهر الصورة…</p><button type="button" onClick={onClose}>إغلاق</button></div></div>;
+  if (appearanceBlocked) return <div role="dialog" aria-label="محرر الصور والأشعة" className="fixed inset-0 z-50 grid place-items-center bg-slate-950/85"><div className="bg-white p-4 rounded-xl"><p role="status">{appearanceReadError ? tr(lang, "تعذّر التحقق من مظهر الصورة. أغلق المحرر وأعد فتحه.", "Saved appearance could not be verified. Close and reopen the editor.") : tr(lang, "جارٍ تحميل مظهر الصورة…", "Loading saved appearance…")}</p><button type="button" onClick={onClose}>{tr(lang, "إغلاق", "Close")}</button></div></div>;
 
   const tabs: Array<{ id: StudioTab; ar: string; en: string; icon: React.ComponentType<{ className?: string }> }> = [
     { id: "crop", ar: "القص والتدوير", en: "Crop", icon: Crop },
@@ -1068,6 +1077,7 @@ const PhotoEditorWorkspace: React.FC<{
             <div className="grid grid-cols-1 lg:grid-cols-12 flex-1 min-h-0 overflow-hidden">
               {/* Interactive Canvas Stage */}
               <div className="lg:col-span-8 xl:col-span-9 bg-slate-950 flex flex-col items-center justify-center p-4 overflow-auto relative">
+                {previewRenderError && <p role="alert" className="text-center text-sm text-red-300">{tr(lang, "تعذّر معالجة مظهر الصورة بالكامل.", "Complete image rendering failed.")}</p>}
                 {imageError ? (
                   <div className="text-center text-sm text-red-300 bg-red-950/40 border border-red-800 rounded-xl p-4">
                     {tr(lang, "تعذر تحميل الصورة للتحرير.", "Failed to load image into editor.")}
@@ -1220,7 +1230,7 @@ const PhotoEditorWorkspace: React.FC<{
                       lang={lang}
                       filterPreset={state.filterPreset}
                       filterIntensity={state.filterIntensity}
-                      thumbnails={filterThumbs}
+                      thumbnails={savedAppearance?.state || state.anonymizeBar.enabled || state.blurStrokes.length > 0 || state.backgroundBlur.enabled || state.crop.x !== 0 || state.crop.y !== 0 || state.crop.w !== 1 || state.crop.h !== 1 ? {} : filterThumbs}
                       onSelectFilter={(presetId: PhotoFilterPresetId) =>
                         commitState({ ...state, filterPreset: presetId })
                       }
@@ -1356,9 +1366,6 @@ const PhotoEditorWorkspace: React.FC<{
                     className="px-3 py-1 underline text-xs text-slate-300">
                     {tr(lang, "استعد عرض الصورة الأصلية", "Restore original appearance")}
                   </button>}
-                  {appearanceReadError && <p role="status" className="text-xs text-amber-300">
-                    {tr(lang,"تعذّر تحميل المظهر المحفوظ. حفظ نفس الصورة غير متاح الآن.","Could not verify the saved appearance; same-image saving is unavailable.")}
-                  </p>}
                 </div>
               </div>
             </div>
@@ -1450,7 +1457,7 @@ export const PhotoEditorModal: React.FC<PhotoEditorModalProps> = ({
   if (!open || !media) return null;
   return (
     <PhotoEditorWorkspace
-      key={`${media.id}-${media.originalUrl}`}
+      key={`${media.id}-${media.originalUrl}-${media.appearanceRevision ?? 0}`}
       media={media}
       allMedia={allMedia}
       lang={lang}
