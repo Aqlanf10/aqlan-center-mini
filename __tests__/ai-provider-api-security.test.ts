@@ -391,6 +391,19 @@ describe("عمليات المدير المشروعة وعدم تسريب الم�
     });
   });
 
+  it("does not duplicate the saved-key warning already emitted by the real registry", async () => {
+    const message = "Synthetic READY — اختبار مفتاح مؤقت فقط؛ لم يُعتمد المفتاح المحفوظ.";
+    mocks.testProviderConnection.mockResolvedValue({ ok: true, message, latencyMs: 20 });
+    const request = new Request("http://localhost/api/settings/ai/providers/openai/test", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ apiKey: "synthetic-temporary-key" }),
+    });
+    const response = await testProvider(request, { params: Promise.resolve({ id: "openai" }) });
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(await response.json()).toEqual({ ok: true, message, latencyMs: 20 });
+  });
+
   it("يسمح للمدير بإجراء اختبار اتصال للمزود", async () => {
     mocks.testProviderConnection.mockResolvedValue({
       ok: true,
