@@ -376,7 +376,7 @@ function PatientDocumentsForPatient({
               <button type="button" onClick={() => { setViewing(document); setShowOriginalAppearance(false); }}
                 className="block w-full text-right">
                 {document.isImage ? (document.appearanceRevision ?
-                  <div className="h-36 w-full bg-slate-900"><SavedPhotoAppearance key={document.appearanceRevision} originalUrl={`/api/documents/${document.id}`} title={document.title} language="ar" /></div> :
+                  <div className="h-36 w-full bg-slate-900"><SavedPhotoAppearance key={document.appearanceRevision} expectedRevision={document.appearanceRevision} originalUrl={`/api/documents/${document.id}`} title={document.title} language="ar" /></div> :
                   <img src={`/api/documents/${document.id}`} alt={document.title}
                     loading="lazy"
                     className="h-36 w-full bg-slate-900 object-contain" />
@@ -485,7 +485,7 @@ function PatientDocumentsForPatient({
             </div> : null}
             {viewing.isImage ? (viewing.appearanceRevision && !showOriginalAppearance ?
               <div className="flex h-[68vh] items-center justify-center bg-slate-900">
-                <SavedPhotoAppearance key={viewing.appearanceRevision} originalUrl={`/api/documents/${viewing.id}`}
+                <SavedPhotoAppearance key={viewing.appearanceRevision} expectedRevision={viewing.appearanceRevision} originalUrl={`/api/documents/${viewing.id}`}
                   title={viewing.title} language="ar" maxDimension={1100} />
               </div> :
               <img src={`/api/documents/${viewing.id}`} alt={viewing.title}

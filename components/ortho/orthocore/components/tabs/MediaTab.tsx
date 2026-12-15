@@ -351,7 +351,7 @@ export const MediaTab: React.FC<MediaTabProps> = ({
               <div key={m.id} className="bg-white border border-slate-200 rounded-xl overflow-hidden flex flex-col">
                 <div className="h-52 bg-slate-900 flex items-center justify-center relative">
                   {m.mediaKind === 'photo' || m.mediaKind === 'radiograph' ? (
-                    m.appearanceRevision ? <SavedPhotoAppearance key={`appearance:${m.id}:${m.appearanceRevision}`} originalUrl={m.originalUrl} title={m.title} language={lang} /> : <img
+                    m.appearanceRevision ? <SavedPhotoAppearance key={`appearance:${m.id}:${m.appearanceRevision}`} expectedRevision={m.appearanceRevision} originalUrl={m.originalUrl} title={m.title} language={lang} /> : <img
                       src={m.originalUrl}
                       alt={m.title}
                       referrerPolicy="no-referrer"

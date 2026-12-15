@@ -973,10 +973,15 @@ export function renderPhotoToCanvas(
     applyCrop?: boolean;
     draftAnnotation?: AnnotationItem | null;
     showOriginal?: boolean;
+    /** A saved presentation must never fall back to unprocessed pixels. */
+    requireCompleteRender?: boolean;
   },
 ): void {
   const ctx = canvas.getContext("2d");
-  if (!ctx) return;
+  if (!ctx) {
+    if (options?.requireCompleteRender) throw Error("Canvas context unavailable");
+    return;
+  }
 
   const srcW = sourceImage.naturalWidth || sourceImage.width || 800;
   const srcH = sourceImage.naturalHeight || sourceImage.height || 600;
@@ -1005,13 +1010,17 @@ export function renderPhotoToCanvas(
 
   const workCanvas = typeof document !== "undefined" ? document.createElement("canvas") : null;
   if (!workCanvas) {
+    if (options?.requireCompleteRender) throw Error("Working canvas unavailable");
     ctx.drawImage(sourceImage, 0, 0, dims.width, dims.height);
     return;
   }
   workCanvas.width = fullW;
   workCanvas.height = fullH;
   const wCtx = workCanvas.getContext("2d");
-  if (!wCtx) return;
+  if (!wCtx) {
+    if (options?.requireCompleteRender) throw Error("Working canvas context unavailable");
+    return;
+  }
 
   wCtx.fillStyle = "#0f172a";
   wCtx.fillRect(0, 0, fullW, fullH);
@@ -1059,7 +1068,11 @@ export function renderPhotoToCanvas(
     effectiveClarity > 0 ||
     Object.values(state.adjustments).some((v) => v !== 0);
 
-  if (needsPixelPass && typeof ctx.getImageData === "function" && typeof ctx.putImageData === "function") {
+  const supportsPixelPass = typeof ctx.getImageData === "function" && typeof ctx.putImageData === "function";
+  if (needsPixelPass && !supportsPixelPass && options?.requireCompleteRender) {
+    throw Error("Pixel processing unavailable");
+  }
+  if (needsPixelPass && supportsPixelPass) {
     try {
       const imgData = ctx.getImageData(0, 0, dims.width, dims.height);
       applySpotFix(imgData.data, dims.width, dims.height, state.retouchSpots);
@@ -1082,7 +1095,8 @@ export function renderPhotoToCanvas(
         state.backgroundBlur,
       );
       ctx.putImageData(imgData, 0, 0);
-    } catch {
+    } catch (error) {
+      if (options?.requireCompleteRender) throw error;
       // Fallback for headless/mock canvas without full ImageData implementation
     }
   }

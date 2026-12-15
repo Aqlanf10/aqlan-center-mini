@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   applyBlurAndPrivacy,
   applyPixelAdjustments,
@@ -12,6 +12,7 @@ import {
   fromLegacyMediaEditorState,
   PHOTO_FILTER_PRESETS,
   toLegacyMediaEditorState,
+  renderPhotoToCanvas,
 } from "../lib/photo-editor-engine";
 
 function makeSolidBuffer(w: number, h: number, r: number, g: number, b: number): Uint8ClampedArray {
@@ -168,5 +169,32 @@ describe("Windows-grade photo editor engine", () => {
     const dark = makeSolidBuffer(16, 16, 45, 45, 45);
     const proposal = computeAutoEnhanceAdjustments(dark, 16, 16);
     expect(proposal.exposure).toBeGreaterThan(10);
+  });
+});
+
+
+describe("strict saved photo rendering", () => {
+  it("fails closed if the output context is unavailable", () => {
+    const canvas = { getContext: () => null } as unknown as HTMLCanvasElement;
+    const image = { naturalWidth: 10, naturalHeight: 10 } as HTMLImageElement;
+    expect(() => renderPhotoToCanvas(canvas, image, createDefaultPhotoEditorState(), { requireCompleteRender: true })).toThrow();
+  });
+  it("fails closed when the privacy pixel pass cannot be completed", () => {
+    const context = {
+      clearRect: vi.fn(), fillRect: vi.fn(), save: vi.fn(), restore: vi.fn(),
+      translate: vi.fn(), rotate: vi.fn(), scale: vi.fn(), drawImage: vi.fn(),
+      getImageData: vi.fn(() => { throw Error("synthetic pixel failure"); }),
+      putImageData: vi.fn(),
+    };
+    const canvas = { getContext: () => context } as unknown as HTMLCanvasElement;
+    const image = { naturalWidth: 10, naturalHeight: 10 } as HTMLImageElement;
+    const state = createDefaultPhotoEditorState();
+    state.backgroundBlur.enabled = true;
+    vi.stubGlobal("document", { createElement: () => ({ getContext: () => context }) });
+    try {
+      expect(() => renderPhotoToCanvas(canvas, image, state, { requireCompleteRender: true })).toThrow("synthetic pixel failure");
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

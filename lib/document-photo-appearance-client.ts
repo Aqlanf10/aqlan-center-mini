@@ -1,4 +1,4 @@
-import type { DocumentPhotoAppearance } from "./document-photo-appearance";
+import { normalizePhotoAppearance, type DocumentPhotoAppearance } from "./document-photo-appearance";
 import { createDefaultPhotoEditorState, type PhotoEditorState } from "./photo-editor-engine";
 
 /** Revision zero permits legacy initialization; a positive revision supersedes it, even on reset. */
@@ -21,7 +21,10 @@ export async function readPhotoAppearance(originalUrl: string, signal?: AbortSig
   if (!response.ok) throw Error("تعذّر تحميل مظهر الصورة المحفوظ.");
   const value=await response.json() as DocumentPhotoAppearance;
   if (!Number.isSafeInteger(value.revision) || value.revision<0) throw Error("تعذّر تحديد نسخة العرض.");
-  return value;
+  if (value.state === null) return { revision: value.revision, state: null };
+  const state = normalizePhotoAppearance(value.state);
+  if (!state || value.revision === 0) throw Error("تعذّر التحقق من مظهر الصورة المحفوظ.");
+  return { revision: value.revision, state };
 }
 export async function savePhotoAppearance(originalUrl:string,expectedRevision:number,state:PhotoEditorState|null) {
   const response=await fetch(endpoint(originalUrl),{method:"PUT",headers:{"Content-Type":"application/json"},

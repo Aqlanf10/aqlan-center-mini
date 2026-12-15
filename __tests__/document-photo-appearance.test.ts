@@ -1,7 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { SavedPhotoAppearance } from "@/components/ortho/orthocore/components/SavedPhotoAppearance";
 import { createDefaultPhotoEditorState } from "@/lib/photo-editor-engine";
 import { normalizePhotoAppearance, readStoredDocumentPhotoAppearance } from "@/lib/document-photo-appearance";
-import { hasSavedPhotoAppearance, resolvePhotoEditorAppearance } from "@/lib/document-photo-appearance-client";
+import { hasSavedPhotoAppearance, resolvePhotoEditorAppearance, readPhotoAppearance } from "@/lib/document-photo-appearance-client";
 
 describe("document photo recipe boundary", () => {
   it("preserves a supported recipe and drops transport or clinical fields", () => {
@@ -33,5 +36,32 @@ describe("document photo recipe boundary", () => {
     const stored = readStoredDocumentPhotoAppearance({revision:3,state:edited});
     expect(hasSavedPhotoAppearance(stored)).toBe(true);
     expect(resolvePhotoEditorAppearance(stored)).toEqual(edited);
+  });
+});
+
+
+describe("saved appearance presentation privacy", () => {
+  it("does not emit the original image while the saved appearance is loading", () => {
+    const html = renderToStaticMarkup(createElement(SavedPhotoAppearance, {
+      originalUrl: "/api/documents/123", title: "Synthetic", language: "en", expectedRevision: 2,
+    }));
+    expect(html).toContain("Loading saved appearance");
+    expect(html).not.toContain("<img");
+    expect(html).not.toContain("/api/documents/123");
+    expect(html).toMatch(/<canvas[^>]*hidden/);
+  });
+  it("rejects malformed recipe responses instead of treating them as a reset", async () => {
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    try {
+      for (const value of [{revision: 2}, {revision: 2, state: {}}, {revision: 0, state: createDefaultPhotoEditorState()}]) {
+        fetch.mockResolvedValueOnce(new Response(JSON.stringify(value)));
+        await expect(readPhotoAppearance("/api/documents/123")).rejects.toThrow();
+      }
+      fetch.mockResolvedValueOnce(new Response(JSON.stringify({revision: 2, state: null})));
+      await expect(readPhotoAppearance("/api/documents/123")).resolves.toEqual({revision: 2, state: null});
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
