@@ -34,6 +34,24 @@ describe("Mini ceph append operation", () => {
     expect(list.slice(1)).toEqual(existing.analyses);
   });
 
+  it("persists early points and calibration-only revisions as drafts", async () => {
+    const client = { query: vi.fn().mockResolvedValue({ rows: [raster] }) } as unknown as Pick<DbClient, "query">;
+    let current: Record<string, unknown> = {};
+    for (const partial of [
+      { landmarks: { S: { x: 0.3, y: 0.3 } }, calibration: null },
+      { landmarks: {}, calibration: { first: { x: 0.1, y: 0.2 }, second: { x: 0.2, y: 0.2 }, mm: 10 } },
+      { landmarks: {}, calibration: null },
+    ]) {
+      const result = await prepareMiniCephDraft(client, scope, current, { ...trace, ...partial }, "Synthetic clinician");
+      if (!result.ok) throw Error(result.code);
+      current = result.orthoCoreCase;
+      const rows = current.analyses as Array<Record<string, unknown>>;
+      expect(rows[0]).toMatchObject({ approvalStatus: "draft", landmarks: partial.landmarks,
+        calibrationPoints: partial.calibration, version: rows.length });
+      expect(rows[0]).not.toHaveProperty("approvedBy");
+    }
+  });
+
   it("fails closed when the case/document link no longer matches and reads nothing for an invalid id", async () => {
     const query = vi.fn().mockResolvedValue({ rows: [{ ...raster, orthoCaseId: 8 }] });
     const client = { query } as unknown as Pick<DbClient, "query">;

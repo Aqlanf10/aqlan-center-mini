@@ -49,7 +49,7 @@ export function verifyMiniCephRaster(
 }
 
 export type MiniCephTraceResult =
-  | { ok: false; reason: "source" | "system" | "landmarks" | "calibration" | "no_metrics" }
+  | { ok: false; reason: "source" | "system" | "landmarks" | "calibration" }
   | { ok: true; documentId: number; stage: RecordStage; system: CephSystemId;
       calibration: { first: Point2D; second: Point2D; mm: number } | null;
       pixelsPerMm: number | null; landmarks: Record<string, Point2D>; metrics: AnalysisMetric[];
@@ -144,7 +144,8 @@ export function compileMiniCephTrace(
       interpretation: request || (value === null ? "راجع اتجاه الصورة والنقاط المحددة." : ""),
     };
   });
-  if (!metrics.some(metric => metric.value !== null)) return { ok: false, reason: "no_metrics" };
+  // Incomplete work is still a valid draft: calibration and early landmarks
+  // must survive save/reopen before enough points exist for a measurement.
 
   // This is readiness only. Approval identity, independent sign-off and versioning belong to the transactional writer.
   return { ok: true, documentId: raster.documentId, stage: raster.stage, system,

@@ -273,6 +273,8 @@ function TracePanel({ doc, saved, canDraw, onSave, guard }: {
       <div className="max-h-[34rem] overflow-auto rounded border p-2">
         <h4 className="font-medium">القياسات المحسوبة</h4>
         <p className="text-xs">{calibration ? "الصورة معايرة" : "بدون معايرة؛ القياسات الخطية غير متاحة."}</p>
+        {computed.ok && !computed.metrics.some(metric => metric.value !== null) &&
+          <p className="mt-2 text-xs text-slate-600">يمكن حفظ المسودة الآن. أكمل المعالم المطلوبة لإظهار القياسات.</p>}
         {computed.ok ? <dl className="mt-2 text-xs">{computed.metrics.filter(metric => metric.value !== null || metric.key === "WITS_MM").map(metric =>
           <div key={metric.key} className="flex justify-between gap-1 border-t py-1">
             <dt>{metric.labelAr}</dt>

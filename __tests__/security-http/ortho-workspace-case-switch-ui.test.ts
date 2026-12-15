@@ -713,3 +713,83 @@ it("saves a presentation copy from patient files without changing or replacing t
     throw new Error(`Synthetic presentation copy step: ${step}`, {cause:error});
   } finally { await page.context().close(); }
 }, 90_000);
+
+it("saves incomplete ceph drafts through the patient file without mixing images or stages", async () => {
+  const { patient, a, b } = await patientCases(), page = await doctorPage();
+  try {
+    const encoded = await page.evaluate(() => {
+      const canvas = document.createElement("canvas");
+      canvas.width = 240; canvas.height = 120;
+      canvas.getContext("2d")!.fillRect(0, 0, 240, 120);
+      return canvas.toDataURL("image/png").split(",")[1];
+    });
+    const ids: number[] = [];
+    for (const [index, stage] of ["initial", "initial", "progress"].entries()) {
+      const upload = await page.request.post(`${baseUrl}/api/patients/${patient}/documents`, {
+        headers: { Origin: baseUrl },
+        multipart: { file: { name: `synthetic-${index}.png`, mimeType: "image/png", buffer: Buffer.from(encoded, "base64") },
+          kind: "xray", title: `Synthetic partial ${index}`, orthoCaseId: String(b), photoStage: stage, photoView: "lateral_ceph" },
+      });
+      expect(upload.status(), await upload.text()).toBe(201);
+      ids.push((await upload.json()).id);
+    }
+    await page.goto(`${baseUrl}/patients/${patient}?tab=treatment&sub=ortho`);
+    // The doctor's ordinary entry still starts on adjustments.
+    await page.getByRole("button", { name: /سجّل شدّة وجلسة جديدة الآن/ }).waitFor();
+    expect(await page.getByRole("button", { name: "الشدّات والجلسات", exact: true }).getAttribute("aria-pressed")).toBe("true");
+    await page.getByRole("button", { name: "القياسات والتحليلات", exact: true }).click();
+    const area = page.getByTestId("mini-ceph-raster");
+    const image = page.getByRole("region", { name: "مساحة رسم السيفالو", exact: true }).getByRole("combobox").first();
+    const save = page.getByRole("button", { name: "حفظ مسودة السيفالو", exact: true });
+    const place = async (x: number, y: number) => {
+      const bounds = await area.boundingBox();
+      if (!bounds) throw Error("Missing tracing canvas");
+      await area.click({ position: { x: bounds.width * x, y: bounds.height * y } });
+    };
+    const saveAndRead = async () => {
+      const response = page.waitForResponse(r => r.request().method() === "POST" && r.url() === baseUrl + workspacePath(patient, b));
+      await save.click();
+      const saved = await response;
+      expect(saved.status(), await saved.text()).toBe(201);
+      await page.getByText("حُفظت مسودة الرسم والقياسات في هذه الحالة.", { exact: true }).waitFor();
+      return (await (await authedGet(workspacePath(patient, b), h.sessions.doctorA)).json()).workspace;
+    };
+    for (const [index, id] of ids.entries()) {
+      await image.selectOption(String(id));
+      await expect.poll(() => area.getAttribute("tabindex")).toBe("0");
+      expect(await area.locator("circle[data-landmark]").count()).toBe(0);
+      expect(await page.getByRole("button", { name: "فتح مسودة 1", exact: true }).count()).toBe(0);
+      const bounds = await area.boundingBox();
+      expect(bounds!.width / bounds!.height).toBeCloseTo(2, 2);
+      await place(0.2 + index * 0.1, 0.3);
+      const workspace = await saveAndRead();
+      const latest = workspace.orthoCoreCase.analyses[0];
+      expect(latest).toMatchObject({ linkedMediaId: `doc-${id}`, stage: index === 2 ? "T1" : "T0",
+        version: 1, approvalStatus: "draft", calibrationPoints: null });
+      expect(latest.landmarks.S.x).toBeCloseTo(0.2 + index * 0.1, 2);
+      expect(latest.metrics.every((metric: { value: number | null }) => metric.value === null)).toBe(true);
+    }
+    await page.reload();
+    await page.getByRole("button", { name: "القياسات والتحليلات", exact: true }).click();
+    for (const [index, id] of ids.entries()) {
+      await image.selectOption(String(id));
+      await page.getByRole("button", { name: "فتح مسودة 1", exact: true }).waitFor();
+      await expect.poll(async () => Number(await area.locator('[data-landmark="S"]').getAttribute("cx"))).toBeCloseTo((0.2 + index * 0.1) * 240, 0);
+    }
+    await image.selectOption(String(ids[0]));
+    await page.getByRole("button", { name: "معايرة نقطتين", exact: true }).click();
+    await place(0.1, 0.7); await place(0.2, 0.7);
+    await page.getByRole("button", { name: "إزالة المعلم المحدد", exact: true }).click();
+    const calibrated = (await saveAndRead()).orthoCoreCase.analyses[0];
+    expect(calibrated).toMatchObject({ version: 2, landmarks: {}, calibrationValid: true });
+    expect(calibrated.pixelsPerMm).toBeCloseTo(2.4, 1);
+    await page.reload();
+    await page.getByRole("button", { name: "القياسات والتحليلات", exact: true }).click();
+    await image.selectOption(String(ids[0]));
+    await page.getByRole("button", { name: "فتح مسودة 2", exact: true }).waitFor();
+    expect(await area.locator("circle[data-landmark]").count()).toBe(0);
+    await page.getByText("الصورة معايرة", { exact: true }).waitFor();
+    await switcher(page).selectOption(String(a));
+    await page.getByText("لا توجد أشعة سيفالومترية جانبية صالحة لهذه الحالة.", { exact: false }).waitFor();
+  } finally { await page.context().close(); }
+}, 120_000);

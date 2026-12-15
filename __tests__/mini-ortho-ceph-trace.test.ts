@@ -22,6 +22,20 @@ describe("Mini unified ceph draft compiler", () => {
     expect(result.readyForApproval).toBe(false);
   });
 
+  it.each([
+    { landmarks: { S: { x: 0.3, y: 0.3 } }, calibration: null },
+    { landmarks: {}, calibration: trace.calibration },
+    { landmarks: {}, calibration: null },
+  ])("retains incomplete draft progress without inventing measurements: %j", partial => {
+    const result = compileMiniCephTrace(scope, raster, { ...trace, ...partial });
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw Error(result.reason);
+    expect(result.landmarks).toEqual(partial.landmarks);
+    expect(result.calibration).toEqual(partial.calibration);
+    expect(result.metrics.every(metric => metric.value === null)).toBe(true);
+    expect(result.readyForApproval).toBe(false);
+  });
+
   it("rejects mismatches of case, patient, image, and stage", () => {
     for (const mismatch of [
       { caseId: 6 }, { patientId: 8 }, { documentId: 4 }, { stage: "T1" as const }, { width: 0 },

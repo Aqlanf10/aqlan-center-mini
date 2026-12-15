@@ -663,7 +663,7 @@ async function main() {
     assert(typeof oldDesk?.receptionPermissionRevision === "string", "Legacy editor exposes current revision");
     assert((await api(deskCookie, "/api/payments", "POST", {})).status === 400, "Same-session baseline crosses collection admission");
     await aqlanPage.goto(`${baseUrl}/settings/staff-access`);
-    await aqlanPage.getByLabel("اختر الموظف").fill("desk.staff");
+    await aqlanPage.getByLabel("بحث في دليل الطاقم").fill("desk.staff");
     await aqlanPage.getByRole("button", { name: /desk|موظف الاستقبال/ }).first().click();
     const deskCollect = aqlanPage.getByRole("checkbox", { name: "تحصيل مدفوعات المرضى" });
     await deskCollect.waitFor({ state: "visible" });
@@ -841,7 +841,7 @@ async function main() {
         label: "عرض التقارير المالية", absent: "تحصيل المدفوعات", check: checkReport, admitted: 200, outsideRole: checkCollection },
     ];
     await aqlanPage.goto(`${baseUrl}/settings/staff-access`);
-    const financeSearch = aqlanPage.getByLabel("اختر الموظف");
+    const financeSearch = aqlanPage.getByLabel("بحث في دليل الطاقم");
     const editor = aqlanPage.getByRole("region", { name: "الأذونات المالية للموظف" });
     const expectedFinanceAudits = [];
     for (const { role, name, key, label, absent, check, admitted, outsideRole } of financeScenarios) {
@@ -1012,7 +1012,7 @@ async function main() {
 
         // The staff directory is loaded on mount; refresh after creating the peer.
         await aqlanPage.reload();
-        await aqlanPage.getByLabel("اختر الموظف").fill(peerUsername);
+        await aqlanPage.getByLabel("بحث في دليل الطاقم").fill(peerUsername);
         await aqlanPage.getByRole("button", { name: new RegExp(peerName) }).click();
         await aqlanPage.getByRole("heading", { name: peerName, exact: true }).waitFor();
         const peerPrint = aqlanPage.getByRole("checkbox", { name: printLabel, exact: true });
@@ -1055,8 +1055,8 @@ async function main() {
           (await api(peerCookie, `${targetPath}?view=audit`)).status === 403,
         "Reception cannot see either central audit list");
 
-        await aqlanPage.getByLabel("اختر الموظف").fill("desk.staff");
-        await aqlanPage.getByRole("button", { name: /^موظف الاستقبال/ }).click();
+        await aqlanPage.getByLabel("بحث في دليل الطاقم").fill("desk.staff");
+        await aqlanPage.getByRole("button", { name: "صلاحيات موظف الاستقبال", exact: true }).click();
         await aqlanPage.getByRole("heading", { name: "موظف الاستقبال", exact: true }).waitFor();
         await aqlanPage.getByRole("button", { name: "عرض سجل تغييرات الأذونات" }).click();
         await history.getByText(`منح: ${collectLabel}`, { exact: true }).waitFor();

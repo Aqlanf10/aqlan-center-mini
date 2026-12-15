@@ -7,7 +7,7 @@ type Key = keyof FinanceAccess;
 type Role = "cashier" | "accountant";
 type Grants = Partial<Record<Key, boolean>>;
 type Staff = { id: number; role: Role; grants: Grants; revision: string };
-type Props = { staffId: number; role: string; displayName: string; onNavigationBlockedChange?: (blocked: boolean) => void };
+type Props = { staffId: number; role: string; displayName: string; permissionQuery?: string; onNavigationBlockedChange?: (blocked: boolean) => void };
 
 const controls = {
   cashier: ["operateShift", "collectPayments", "createExpenses", "viewPatientLedger"],
@@ -47,7 +47,7 @@ type State = { kind: "loading" } | { kind: "blocked"; message: string } |
 
 const focus = " min-h-11 rounded-lg px-3 py-2 text-sm font-bold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-blue disabled:opacity-50";
 
-function FinanceAccountEditor({ staffId, role, displayName, onNavigationBlockedChange }: Props & { role: Role }) {
+function FinanceAccountEditor({ staffId, role, displayName, permissionQuery = "", onNavigationBlockedChange }: Props & { role: Role }) {
   const [state, setState] = useState<State>({ kind: "loading" });
   const [reload, setReload] = useState(0);
   const inFlight = useRef(false);
@@ -135,7 +135,7 @@ function FinanceAccountEditor({ staffId, role, displayName, onNavigationBlockedC
     {ready && <>
       <fieldset disabled={ready.kind === "saving"} className="grid gap-2 sm:grid-cols-2">
         <legend className="mb-2 text-sm font-bold">الأذونات المتاحة لهذا الدور</legend>
-        {controls[role].map(key => <label key={key} className="flex min-h-11 items-center gap-2 rounded-lg border border-slate-200 p-2 text-sm">
+        {controls[role].filter(key => label[key].includes(permissionQuery.trim()) || key.toLowerCase().includes(permissionQuery.trim().toLowerCase())).map(key => <label key={key} className="flex min-h-11 items-center gap-2 rounded-lg border border-slate-200 p-2 text-sm">
           <input type="checkbox" checked={ready.draft[key] === true} onChange={event =>
             setState({ ...ready, draft: { ...ready.draft, [key]: event.target.checked }, saved: false })}/>
           {label[key]}

@@ -38,7 +38,7 @@ interface SettingsSnapshot {
   patientNumbering?: PatientNumberingSnapshot;
 }
 
-interface MePayload { role?: string | null; displayName?: string | null; }
+interface MePayload { role?: string | null; displayName?: string | null; isOwner?: boolean; }
 
 interface ManualBackupPayload {
   ok?: boolean;
@@ -178,6 +178,7 @@ export default function SettingsPage() {
   const categories = useMemo(() => visibleCategories(), []);
   const [selectedCategory, setSelectedCategory] = useState<SettingCategory>(categories[0] ?? "general");
   const [snapshot, setSnapshot] = useState<SettingsSnapshot>({ values: {}, versions: {}, secrets: {} });
+  const [isOwner, setIsOwner] = useState(false);
   const [role, setRole] = useState<string | null>(null);
   const [displayName, setDisplayName] = useState<string | null>(null);
   const [query, setQuery] = useState("");
@@ -207,6 +208,7 @@ export default function SettingsPage() {
       const me = await readJson(meResponse) as MePayload;
       if (!meResponse.ok) throw new Error("تعذّر التحقق من صلاحيات المستخدم.");
       setSnapshot(nextSnapshot);
+      setIsOwner(me.isOwner === true);
       setRole(typeof me.role === "string" ? me.role : null);
       setDisplayName(typeof me.displayName === "string" ? me.displayName : null);
       setError(null);
@@ -337,6 +339,7 @@ export default function SettingsPage() {
 
   const headerLinks = [
     { href: "/settings", label: "الإعدادات المركزية", current: true },
+    ...(isOwner ? [{ href: "/settings/staff-access", label: "الطاقم والصلاحيات" }] : []),
     ...(canViewHistory ? [{ href: "/settings/history", label: "سجل تغييرات الإعدادات" }] : []),
     { href: "/settings/users", label: "المستخدمون والصلاحيات" },
     ...((role === "admin" || role === "doctor") ? [{ href: "/settings/owner-setup", label: "إعداد حساب المالك" }] : []),
