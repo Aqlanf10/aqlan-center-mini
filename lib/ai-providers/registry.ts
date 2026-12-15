@@ -8,7 +8,7 @@
  * 4. ربط المحولات (Adapters)
  */
 
-import { getPool, recordAudit } from "../db";
+import { getPool, insertAuditRow, recordAudit } from "../db";
 import { encryptSecret, maskKey, decryptSecret } from "../secretbox";
 import { sanitizeCustomHeaders, validateOutboundUrl } from "../safe-outbound-url";
 import type {
@@ -19,12 +19,20 @@ import type {
 } from "./types";
 import { getProviderAdapter, hasAdapterOwnedHeader, validateOpenAiEndpointConfiguration } from "./adapters";
 import type { AiChatMessage, AiChatOptions, AiTestOutcome } from "../ai";
+import { AI_PROTOCOL_LABELS } from "./types";
+
+// Persisted rows can predate request validation; never reinterpret an unknown
+// protocol as OpenAI-compatible and dispatch its saved credential.
+function hasKnownProviderProtocol(protocol: unknown): boolean {
+  return typeof protocol === "string" && Object.prototype.hasOwnProperty.call(AI_PROTOCOL_LABELS, protocol);
+}
 
 // ─── 1. استرجاع المزودين وتكوين المزود الأساسي ───────────────────────────────
 
 export async function seedGeminiProviderIfMissing(pool: any): Promise<void> {
-  const envKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
-  if (!envKey || !envKey.trim()) return;
+  // A whitespace-only primary value must not hide a configured fallback key.
+  const envKey = process.env.GEMINI_API_KEY?.trim() || process.env.GOOGLE_API_KEY?.trim();
+  if (!envKey) return;
 
   try {
     const { rows } = await pool.query(
@@ -69,7 +77,10 @@ export async function seedGeminiProviderIfMissing(pool: any): Promise<void> {
           last_test_message = NULL,
           last_test_latency = NULL,
           updated_at = NOW()
-        WHERE ai_providers.api_key_enc IS NULL OR ai_providers.api_key_enc = ''`,
+        WHERE (ai_providers.api_key_enc IS NULL OR ai_providers.api_key_enc = '')
+          AND ai_providers.protocol_type = 'google-gemini'
+          AND ai_providers.base_url = 'https://generativelanguage.googleapis.com'
+          AND ai_providers.api_endpoint IS NULL`,
         [keyEnc],
       );
 
@@ -85,11 +96,13 @@ export const AI_PROVIDERS_UNREADABLE = "تعذّر قراءة إعدادات م�
 
 /**
  * (TD-06 / TD-REG-018) خطوةٌ جانبية فشلت (بذر/توافق رجعي): لا تُسقط ما بعدها، لكنها لا
- * تُبتلع صامتة — تُسجَّل بوسمٍ ثابت ورسالة الخطأ وحدها (بلا مفاتيح ولا بيانات).
+ * تُبتلع صامتة — تُسجَّل بوسمٍ ثابت للعملية دون نص الاستثناء (بلا مفاتيح ولا بيانات).
  */
 function logRegistryFailure(step: string): (error: unknown) => null {
-  return (error) => {
-    console.error(`[ai-providers] ${step} failed:`, error instanceof Error ? error.message : "unknown error");
+  // Driver errors can embed SQL details, credentials or row contents in message.
+  // Keep the fixed operation tag, never the raw exception or its message.
+  return () => {
+    console.error(`[ai-providers] ${step} failed`);
     return null;
   };
 }
@@ -100,7 +113,9 @@ export async function hasEnabledRegistryProviderKey(): Promise<boolean> {
     `SELECT EXISTS (
        SELECT 1 FROM ai_providers
        WHERE enabled = TRUE AND NULLIF(BTRIM(api_key_enc), '') IS NOT NULL
+         AND protocol_type = ANY($1::text[])
      ) AS ready`,
+    [Object.keys(AI_PROTOCOL_LABELS)],
   );
   return rows[0]?.ready === true;
 }
@@ -249,6 +264,36 @@ export function toAiProviderView(config: AiProviderConfig): AiProviderView {
 // ─── 2. التحقق والحفظ ─────────────────────────────────────────────────────────
 
 export function validateProviderInput(input: AiProviderInput): string | null {
+  // JSON callers are not protected by TypeScript's interface. Reject malformed
+  // field types before trim(), SQL, or any change to a saved credential.
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    return "بيانات المزود غير صالحة.";
+  }
+  for (const value of [input.id, input.name, input.protocolType, input.baseUrl, input.model, input.apiKey]) {
+    if (value !== undefined && typeof value !== "string") return "بيانات المزود غير صالحة.";
+  }
+  for (const value of [input.apiEndpoint, input.organizationId]) {
+    if (value != null && typeof value !== "string") return "بيانات المزود غير صالحة.";
+  }
+  if (input.models !== undefined &&
+      (!Array.isArray(input.models) || input.models.some(model => typeof model !== "string"))) {
+    return "قائمة النماذج غير صالحة.";
+  }
+  for (const value of [input.enabled, input.isDefault]) {
+    if (value !== undefined && typeof value !== "boolean") return "بيانات المزود غير صالحة.";
+  }
+  // Validate before saveAiProvider can clear another provider's default flag.
+  // PostgreSQL stores priority as a signed INTEGER; retain that existing range.
+  if (input.priority !== undefined &&
+      (!Number.isInteger(input.priority) || input.priority < -2147483648 || input.priority > 2147483647)) {
+    return "أولوية المزود غير صالحة.";
+  }
+  // task_models is JSONB, so the database alone cannot enforce this map's shape.
+  if (input.taskModels != null &&
+      (typeof input.taskModels !== "object" || Array.isArray(input.taskModels) ||
+        Object.values(input.taskModels).some(value => typeof value !== "string"))) {
+    return "نماذج المهام غير صالحة.";
+  }
   const id = input.id?.trim();
   if (!id || !/^[a-z0-9-_]{2,50}$/i.test(id)) {
     return "معرف المزود الداخلي (ID) يجب أن يحتوي على حروف لاتينية وأرقام وشرطات فقط (2-50 حرفاً).";
@@ -353,7 +398,15 @@ export async function saveAiProvider(
        api_endpoint = EXCLUDED.api_endpoint,
        model = EXCLUDED.model,
        models = EXCLUDED.models,
-       api_key_enc = COALESCE(EXCLUDED.api_key_enc, ai_providers.api_key_enc),
+       -- Reuse a saved credential only within the same outbound boundary.
+       api_key_enc = CASE
+         WHEN EXCLUDED.api_key_enc IS NOT NULL THEN EXCLUDED.api_key_enc
+         WHEN ai_providers.protocol_type = EXCLUDED.protocol_type
+           AND ai_providers.base_url = EXCLUDED.base_url
+           AND ai_providers.api_endpoint IS NOT DISTINCT FROM EXCLUDED.api_endpoint
+         THEN ai_providers.api_key_enc
+         ELSE NULL
+       END,
        organization_id = EXCLUDED.organization_id,
        custom_headers = EXCLUDED.custom_headers,
        timeout_ms = EXCLUDED.timeout_ms,
@@ -397,10 +450,12 @@ export async function saveAiProvider(
     await pool.query(
       `UPDATE ai_settings
        SET provider = $1, base_url = $2, model = $3,
-           api_key_enc = COALESCE($4, api_key_enc),
-           enabled = $5, updated_at = NOW()
+           api_key_enc = $4,
+           enabled = $5, updated_at = NOW(),
+           last_test_at = NULL, last_test_ok = NULL, last_test_message = NULL
        WHERE id = 1`,
-      [id, baseUrl, model, newKeyEnc, input.enabled !== false],
+      // Mirror the selected registry credential, never another provider's legacy key.
+      [id, baseUrl, model, result.rows[0].api_key_enc ?? null, input.enabled !== false],
     ).catch(logRegistryFailure("sync legacy ai_settings"));
   }
 
@@ -469,24 +524,62 @@ export async function reorderAiProviders(
   orderedIds: string[],
   actor: string,
 ): Promise<void> {
-  const pool = getPool();
-  for (let idx = 0; idx < orderedIds.length; idx++) {
-    const pId = orderedIds[idx];
-    const priority = idx + 1;
-    await pool.query(
-      `UPDATE ai_providers SET priority = $1 WHERE id = $2`,
-      [priority, pId],
-    );
+  // The registry can also be called directly, not only through the HTTP guard.
+  if (orderedIds.length === 0 || new Set(orderedIds).size !== orderedIds.length ||
+      orderedIds.some(id => typeof id !== "string" || !id || id.trim() !== id)) {
+    throw new Error("Invalid provider order");
   }
+  const pool = getPool();
+  const apply = async (client: import("../db").DbClient) => {
+    // Lock in a consistent order before updating. A missing/deleted ID must not
+    // leave the other providers partially reordered or produce a success audit.
+    const locked = await client.query<{ id: string }>(
+      `SELECT id FROM ai_providers WHERE id = ANY($1::text[]) ORDER BY id FOR UPDATE`,
+      [orderedIds],
+    );
+    if (locked.rows.length !== orderedIds.length) {
+      throw new Error("Unknown provider in order");
+    }
+    for (let idx = 0; idx < orderedIds.length; idx++) {
+      const updated = await client.query<{ id: string }>(
+        `UPDATE ai_providers SET priority = $1 WHERE id = $2 RETURNING id`,
+        [idx + 1, orderedIds[idx]],
+      );
+      if (updated.rows.length !== 1) throw new Error("Provider reorder incomplete");
+    }
 
-  await recordAudit({
-    action: "ai.providers.reorder",
-    entity: "ai_providers",
-    entityId: "order",
-    entityLabel: "إعادة ترتيب الأولويات الاحتياطية",
-    details: { orderedIds },
-    actor,
-  });
+    // Use the same transaction: the audit is not a best-effort second write.
+    await insertAuditRow(client, {
+      action: "ai.providers.reorder",
+      entity: "ai_providers",
+      entityId: "order",
+      entityLabel: "إعادة ترتيب الأولويات الاحتياطية",
+      details: { orderedIds },
+      actor,
+    });
+  };
+  // The local pool shares one physical session; its native transaction owns
+  // that session exclusively, unlike a checked-out PostgreSQL client.
+  if (pool.exclusiveLocalTransaction) {
+    await pool.exclusiveLocalTransaction(apply);
+    return;
+  }
+  const client = await pool.connect();
+  let discard = false;
+  try {
+    await client.query("BEGIN");
+    await apply(client);
+    await client.query("COMMIT");
+  } catch (error) {
+    try {
+      await client.query("ROLLBACK");
+    } catch {
+      discard = true;
+    }
+    throw error;
+  } finally {
+    client.release(discard);
+  }
 }
 
 // ─── 3. اختبار الاتصال بالمزود ───────────────────────────────────────────────
@@ -501,6 +594,10 @@ export async function testAiProviderConnection(
   const provider = await getAiProvider(id);
   if (!provider) {
     return { ok: false, message: "المزود غير موجود.", latencyMs: 0 };
+  }
+
+  if (!hasKnownProviderProtocol(provider.protocolType)) {
+    return { ok: false, message: "نوع بروتوكول المزود غير مدعوم.", latencyMs: 0 };
   }
 
   const usesUnsavedKey = Boolean(unsavedApiKey?.trim());
@@ -529,11 +626,12 @@ export async function testAiProviderConnection(
          AND COALESCE(custom_headers::jsonb, '{}'::jsonb) = $11::jsonb
          AND COALESCE(timeout_ms, 30000) = $12
          AND COALESCE(max_tokens, 2048) = $13
-         AND COALESCE(temperature, 0.2) = $14`,
+         AND COALESCE(temperature, 0.2) = $14
+         AND enabled = $15::boolean`,
       [outcome.ok, outcome.message, outcome.latencyMs, id, provider.apiKeyEnc,
         provider.protocolType, provider.baseUrl, provider.model, provider.apiEndpoint ?? null,
         provider.organizationId ?? null, JSON.stringify(provider.customHeaders ?? {}),
-        provider.timeoutMs, provider.maxTokens, provider.temperature],
+        provider.timeoutMs, provider.maxTokens, provider.temperature, provider.enabled],
     );
     if (persisted.rowCount !== 1) {
       outcome = { ok: false, message: "تغيّرت إعدادات المزود أثناء الاختبار؛ أعد الاختبار بالإعدادات الحالية.", latencyMs: outcome.latencyMs };
@@ -590,6 +688,10 @@ export async function executeAiChatWithFallback(
   });
 
   for (const provider of sorted) {
+    if (!hasKnownProviderProtocol(provider.protocolType)) {
+      console.error("[ai-providers] unsupported stored protocol");
+      continue;
+    }
     fallbackChainUsed.push(provider.name);
     const adapter = getProviderAdapter(provider.protocolType);
 

@@ -108,6 +108,32 @@ describe('new-only patient numbering: numeric 7000 is displayed P-07000', () => 
     expect(await db.confirmBookingRequest({id:request.id,date:'2026-11-19',time:'12:00',durationMinutes:30})).toBeNull();
     expect((await db.createPatient(input('AFTER BOOKING'))).patientNumber).toBe('P-07001');
   });
+  it('concurrent retries of one walk-in open exactly one file and preserve its archived identifier', async () => {
+    const visit=await db.addVisit({patientName:'SYNTHETIC WALK IN REPLAY',patientPhone:null,note:null});
+    const results=await Promise.all(Array.from({length:4},()=>db.openVisitPatientFile(visit.id)));
+    const successes=results.flatMap(r=>r.ok?[r]:[]);
+    expect(successes).toHaveLength(4);
+    expect(new Set(successes.map(r=>r.patientId)).size).toBe(1);
+    expect(successes.filter(r=>r.created)).toHaveLength(1);
+    const id=successes[0].patientId;
+    expect((await db.getPatient(id))?.patientNumber).toBe('P-07000');
+    expect((await q("SELECT count(*)::int AS n FROM patients WHERE full_name='SYNTHETIC WALK IN REPLAY'")).rows[0].n).toBe(1);
+    await restart();
+    expect((await db.getPatient(id))?.patientNumber).toBe('P-07000');
+    expect((await db.createPatient(input('AFTER WALK IN REPLAY'))).patientNumber).toBe('P-07001');
+  });
+  it('concurrent confirmation retries of one booking create only one archived file', async () => {
+    const request=await db.createBookingRequest({fullName:'SYNTHETIC BOOKING REPLAY',phone:'999900002',reason:null,preferredDate:null,preferredPeriod:'any'},'synthetic-numbering-source');
+    const results=await Promise.all(Array.from({length:4},()=>db.confirmBookingRequest({id:request.id,date:'2026-11-19',time:'12:00',durationMinutes:30})));
+    const confirmed=results.filter(r=>r!==null);
+    expect(confirmed).toHaveLength(1);
+    const id=confirmed[0]!.patientId;
+    expect((await db.getPatient(id))?.patientNumber).toBe('P-07000');
+    expect((await q("SELECT count(*)::int AS n FROM patients WHERE full_name='SYNTHETIC BOOKING REPLAY'")).rows[0].n).toBe(1);
+    await restart();
+    expect((await db.getPatient(id))?.patientNumber).toBe('P-07000');
+    expect((await db.createPatient(input('AFTER BOOKING REPLAY'))).patientNumber).toBe('P-07001');
+  });
   it('equal and occupied unconsumed number is marked consumed, not allocated again', async () => {
     await q("INSERT INTO patients(patient_number,full_name) VALUES('P-07000','SYNTHETIC OCCUPIED TARGET')");
     await q("SELECT setval('patient_number_seq',7000,false)");await restart();

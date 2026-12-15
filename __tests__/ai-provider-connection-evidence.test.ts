@@ -46,8 +46,9 @@ describe("provider connection evidence belongs to saved configuration", () => {
     expect(sql).toContain("protocol_type = $6 AND base_url = $7 AND model = $8");
     expect(sql).toContain("api_endpoint IS NOT DISTINCT FROM $9");
     expect(sql).toContain("custom_headers::jsonb");
+    expect(sql).toContain("enabled = $15::boolean");
     expect(params).toEqual([true, outcome.message, 20, row.id, row.api_key_enc,
-      row.protocol_type, row.base_url, row.model, null, null, "{}", 30000, 2048, 0.2]);
+      row.protocol_type, row.base_url, row.model, null, null, "{}", 30000, 2048, 0.2, row.enabled]);
     expect(audit.mock.calls[0][0].details).toMatchObject({ usesUnsavedKey: false });
   });
 
@@ -72,7 +73,7 @@ describe("provider connection evidence belongs to saved configuration", () => {
     expect(sql).toContain("COALESCE(timeout_ms, 30000) = $12");
     expect(sql).toContain("COALESCE(max_tokens, 2048) = $13");
     expect(sql).toContain("COALESCE(temperature, 0.2) = $14");
-    expect(params.slice(11)).toEqual([30000, 2048, 0.2]);
+    expect(params.slice(11)).toEqual([30000, 2048, 0.2, row.enabled]);
   });
 
   it("invalidates prior connection evidence when saving configuration", async () => {

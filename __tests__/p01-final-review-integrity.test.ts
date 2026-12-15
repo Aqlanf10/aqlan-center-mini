@@ -1,5 +1,21 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { insertLegacyRow } from "./helpers/legacy-row";
+import { writeSync } from "node:fs";
+
+// Worker-side fixed phase labels: distinguish the last started operation from
+// the reporter\'s buffered case notifications. No fixture values are logged.
+async function tracePhase<T>(label: string, work: () => Promise<T>): Promise<T> {
+  if (process.env.GITHUB_ACTIONS !== "true") return work();
+  writeSync(2, `[p01-integrity:begin] ${label}\n`);
+  try {
+    const result = await work();
+    writeSync(2, `[p01-integrity:end] ${label}\n`);
+    return result;
+  } catch (error) {
+    writeSync(2, `[p01-integrity:error] ${label}\n`);
+    throw error;
+  }
+}
 
 /**
  * اختبارات المراجعة النهائية لمالك PR #46 — سلامة العملة في المسارات المالية
@@ -134,7 +150,7 @@ beforeAll(async () => {
 }, 60000);
 
 afterAll(async () => {
-  await resetPoolForTesting();
+  await tracePhase("teardown:reset-pool", () => resetPoolForTesting());
 });
 
 /* ══ ٠ — العقد الكانوني: المرجع الضائع يُقال لا يُسقط إلى الأساس ══ */
@@ -267,24 +283,25 @@ describe("العمولة: مرجع دفعة ضائع ⇒ fail-closed", () => {
 
   it("دفعة مقيدة على خطة مريضٍ آخر ⇒ FinancialCurrencyIntegrityError", async () => {
     const pool = getPool();
-    const { rows: [patient] } = await pool.query(
+    const { rows: [patient] } = await tracePhase("dangling-plan:patient", () => pool.query(
       `INSERT INTO patients (patient_number, full_name) VALUES ('P01-FR-DANGLE-PLAN', 'مريض مرجع الخطة الضائع') RETURNING id`,
-    );
-    await seedInvoice("P01-FR-INV-DANGLE-2", patient.id, "YER", 1000, docA);
-    const { rows: [other] } = await pool.query(
+    ));
+    await tracePhase("dangling-plan:invoice", () => seedInvoice("P01-FR-INV-DANGLE-2", patient.id, "YER", 1000, docA));
+    const { rows: [other] } = await tracePhase("dangling-plan:other-patient", () => pool.query(
       `INSERT INTO patients (patient_number, full_name) VALUES ('P01-FR-DANGLE-PLAN-O', 'مريض الخطة الآخر') RETURNING id`,
-    );
-    const { rows: [plan] } = await pool.query(
+    ));
+    const { rows: [plan] } = await tracePhase("dangling-plan:plan", () => pool.query(
       `INSERT INTO treatment_plans (patient_id, title, total_minor, base_currency, status, start_date)
        VALUES ($1, 'خطة المريض الآخر', 5000, 'SAR', 'active', CURRENT_DATE) RETURNING id`,
       [other.id],
-    );
-    await pool.query(
+    ));
+    await tracePhase("dangling-plan:payment", () => pool.query(
       `INSERT INTO payments (receipt_number, patient_id, invoice_id, plan_id, shift_id, kind, amount_minor, currency, exchange_rate, base_amount_minor, base_currency, method)
        VALUES ('P01-FR-PAY-DANGLE-PLAN', $1, NULL, $2, $3, 'payment', 1000, 'SAR', 1, 1000, 'YER', 'cash')`,
       [patient.id, plan.id, shiftId],
-    );
-    await expect(commissionReport(TODAY, TODAY)).rejects.toThrow(FinancialCurrencyIntegrityError);
+    ));
+    await tracePhase("dangling-plan:commission-report", () =>
+      expect(commissionReport(TODAY, TODAY)).rejects.toThrow(FinancialCurrencyIntegrityError));
   });
 });
 
@@ -293,20 +310,23 @@ describe("العمولة: مرجع دفعة ضائع ⇒ fail-closed", () => {
 describe("دفعة بعملة EUR ⇒ كل المسارات المالية تُغلق فاشلة", () => {
   it("financeSummary ⇒ FinancialCurrencyIntegrityError (لا NaN ولا دلو undefined)", async () => {
     const pool = getPool();
-    const { rows: [patient] } = await pool.query(
+    const { rows: [patient] } = await tracePhase("legacy-eur:patient", () => pool.query(
       `INSERT INTO patients (patient_number, full_name) VALUES ('P01-FR-EUR', 'مريض اليورو') RETURNING id`,
-    );
+    ));
     // صفٌّ قديمٌ سبق قيد العملة (NOT VALID يُبقيه) — القراءة يجب أن تُغلق فاشلةً عليه.
-    await insertLegacyRow(pool, "payments", "payments_currency_known",
-      () => seedPayment("P01-FR-PAY-EUR", patient.id, null, "payment", 777, "EUR", 777));
-    await expect(financeSummary(TODAY, TODAY)).rejects.toThrow(FinancialCurrencyIntegrityError);
+    await tracePhase("legacy-eur:insert-legacy-row", () => insertLegacyRow(pool, "payments", "payments_currency_known",
+      () => seedPayment("P01-FR-PAY-EUR", patient.id, null, "payment", 777, "EUR", 777)));
+    await tracePhase("legacy-eur:finance-summary", () =>
+      expect(financeSummary(TODAY, TODAY)).rejects.toThrow(FinancialCurrencyIntegrityError));
   });
 
   it("journalEntries (الدفتر المشتق) ⇒ FinancialCurrencyIntegrityError", async () => {
-    await expect(journalEntries(TODAY, TODAY)).rejects.toThrow(FinancialCurrencyIntegrityError);
+    await tracePhase("legacy-eur:journal-entries", () =>
+      expect(journalEntries(TODAY, TODAY)).rejects.toThrow(FinancialCurrencyIntegrityError));
   });
 
   it("executiveKpis (غرفة القيادة عبر الدفتر) ⇒ FinancialCurrencyIntegrityError", async () => {
-    await expect(executiveKpis(TODAY, TODAY)).rejects.toThrow(FinancialCurrencyIntegrityError);
+    await tracePhase("legacy-eur:executive-kpis", () =>
+      expect(executiveKpis(TODAY, TODAY)).rejects.toThrow(FinancialCurrencyIntegrityError));
   });
 });
