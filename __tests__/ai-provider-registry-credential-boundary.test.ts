@@ -98,6 +98,22 @@ describe("registry credentials cannot cross outbound endpoints (isolated PGlite)
       .toEqual([{ enabled: false, last_test_ok: null }]);
   });
 
+  it("rejects stale evidence even when edited settings return to their original values", async () => {
+    await saveAiProvider({ ...base, enabled: true }, "synthetic-admin");
+    // Fixed timestamps guarantee distinct revisions without timing sleeps.
+    await db.query("UPDATE ai_providers SET updated_at = '2026-12-15 04:00:00.123456+00' WHERE id = $1", [base.id]);
+    mocks.testConnection.mockImplementationOnce(async () => {
+      await saveAiProvider({ ...base, enabled: false }, "synthetic-admin");
+      await saveAiProvider({ ...base, enabled: true }, "synthetic-admin");
+      await db.query("UPDATE ai_providers SET updated_at = '2026-12-15 04:00:00.123457+00' WHERE id = $1", [base.id]);
+      return { ok: true, message: "synthetic stale success", latencyMs: 10 };
+    });
+    const result = await testAiProviderConnection(base.id, undefined, "synthetic-admin");
+    expect(result.ok).toBe(false);
+    expect((await db.query("SELECT enabled, last_test_ok FROM ai_providers WHERE id = $1", [base.id])).rows)
+      .toEqual([{ enabled: true, last_test_ok: null }]);
+  });
+
   it("records the test when the enabled state and other settings remain unchanged", async () => {
     await saveAiProvider({ ...base, enabled: true }, "synthetic-admin");
     mocks.testConnection.mockResolvedValueOnce({ ok: true, message: "synthetic success", latencyMs: 10 });
