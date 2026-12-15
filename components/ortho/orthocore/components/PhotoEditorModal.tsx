@@ -24,7 +24,7 @@ import {
 import { AnnotationItem, Language, MediaEditorState, MediaRecord } from "../types/ortho";
 import { tr } from "../i18n/translations";
 import { api, type OrthoMediaScope } from "../services/api";
-import { hasSavedPhotoAppearance, readPhotoAppearance, readVerifiedPhotoAppearance, resolvePhotoEditorAppearance, savePhotoAppearance } from "@/lib/document-photo-appearance-client";
+import { assertRenderedPhotoAppearancesCurrent, hasSavedPhotoAppearance, readPhotoAppearance, readVerifiedPhotoAppearance, resolvePhotoEditorAppearance, savePhotoAppearance } from "@/lib/document-photo-appearance-client";
 import type { DocumentPhotoAppearance } from "@/lib/document-photo-appearance";
 import { DOCUMENT_PRESENTATION_COPY_VIEW } from "@/lib/document-presentation-copy";
 import {
@@ -838,10 +838,12 @@ const PhotoEditorWorkspace: React.FC<{
         { x: 612, y: 462, w: 564, h: 414 },
       ];
 
+      const renderedSources: { originalUrl: string; revision: number }[] = [];
       for (let i = 0; i < selected.length; i++) {
         const item = selected[i];
         const slot = slots[i];
         const appearance = await readVerifiedPhotoAppearance(item.originalUrl, item.appearanceRevision ?? 0);
+        renderedSources.push({ originalUrl: item.originalUrl, revision: appearance.revision });
         const im = new Image();
         im.crossOrigin = "anonymous";
         im.src = item.originalUrl;
@@ -863,6 +865,8 @@ const PhotoEditorWorkspace: React.FC<{
       }
 
       const dataUrl = board.toDataURL("image/jpeg", 0.92);
+      // An earlier tile may have changed while later tiles were being rendered.
+      await assertRenderedPhotoAppearancesCurrent(renderedSources);
       const res = await saveScopedCopy(dataUrlToBlob(dataUrl), "clinical-board.jpg",
         tr(lang, "لوحة صور للعرض", "Presentation photo board"));
       onSaveDerived({
