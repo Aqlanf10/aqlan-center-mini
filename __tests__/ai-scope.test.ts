@@ -98,6 +98,57 @@ describe("external consult plan", () => {
     expect(hasClinicalSignal(adminRequest)).toBe(false);
   });
 
+  it("keeps mixed Arabic-English dental requests out of the administrative external path", () => {
+    for (const term of ["root canal","endodontic retreatment","pulpitis","toothache","orthodontic traction","malocclusion","cephalometric analysis","periodontitis","gingivitis","dental implant","tooth extraction","local anesthesia","local anaesthesia","oral surgery","dental crown"]) {
+      for (const variant of [term, term.toUpperCase(), term.replace(" ", "\u2060")]) {
+        const message = "اكتب رسالة عن " + variant;
+        expect(hasClinicalSignal(message), message).toBe(true);
+        expect(externalConsultPlan({ ...base, intent: "clinical_general", message }))
+          .toEqual({ kind: "clinical_blocked", reason: "scope" });
+        expect(externalConsultPlan({ ...base, intent: "clinical_scope_rejection", clinicalIdentity: false, message }))
+          .toEqual({ kind: "none" });
+      }
+    }
+    for (const message of ["اكتب إعلانًا للمرضى أن المركز مغلق يوم العيد","رتب لي جدول دوام الاستقبال للأسبوع القادم","نحتاج حملة تسويقية","اكتب رسالة عن staff meeting","اكتب رسالة عن payment schedule"]) {
+      expect(hasClinicalSignal(message), message).toBe(false);
+      expect(externalConsultPlan({ ...base, intent: "clinical_general", message }))
+        .toEqual({ kind: "administrative" });
+    }
+  });
+
+  it("keeps dash-separated multiword clinical topics out of the administrative route", () => {
+    for (const term of ["root-canal", "dental–implant", "tooth—extraction", "oral‑surgery", "local-anesthesia", "ضغط-الدم"]) {
+      const message = "اكتب رسالة عن " + term;
+      expect(hasClinicalSignal(message), message).toBe(true);
+      expect(externalConsultPlan({ ...base, intent: "clinical_general", message }))
+        .toEqual({ kind: "clinical_blocked", reason: "scope" });
+      expect(externalConsultPlan({ ...base, intent: "clinical_scope_rejection", clinicalIdentity: false, message }))
+        .toEqual({ kind: "none" });
+    }
+    for (const message of ["اكتب رسالة عن staff-meeting", "اكتب رسالة عن payment-schedule", "نحتاج حملة تسويقية", adminRequest]) {
+      expect(hasClinicalSignal(message), message).toBe(false);
+      expect(externalConsultPlan({ ...base, intent: "clinical_general", message }))
+        .toEqual({ kind: "administrative" });
+    }
+  });
+
+  it("keeps punctuation-separated multiword clinical terms local by default", () => {
+    for (const term of ["root/canal", "root.canal", "root_canal", "dental/implant",
+      "tooth:extraction", "oral،surgery", "local(anesthesia)", "ضغط/الدم", "ضغط،الدم"]) {
+      const message = "اكتب رسالة عن " + term;
+      expect(hasClinicalSignal(message), message).toBe(true);
+      expect(externalConsultPlan({ ...base, intent: "clinical_general", message }))
+        .toEqual({ kind: "clinical_blocked", reason: "scope" });
+      expect(externalConsultPlan({ ...base, intent: "clinical_scope_rejection", clinicalIdentity: false, message }))
+        .toEqual({ kind: "none" });
+    }
+    for (const message of ["اكتب رسالة عن staff/meeting", "اكتب رسالة عن payment.schedule", adminRequest]) {
+      expect(hasClinicalSignal(message), message).toBe(false);
+      expect(externalConsultPlan({ ...base, intent: "clinical_general", message }))
+        .toEqual({ kind: "administrative" });
+    }
+  });
+
   it("the administrative prompt forbids clinical advice", () => {
     expect(ADMIN_ASSISTANT_SYSTEM_PROMPT).toContain("لا تقدّم أي رأي سريري");
   });
@@ -162,6 +213,12 @@ describe("(review) administrative dispatch is explicit, clinical-safe and name-f
       expect(redactPersonNames("إعلان إلى " + name + " غدًا", tokens), name)
         .toBe("إعلان إلى [اسم] غدًا");
     }
+    for (const name of ["عبد/الله", "عبد : الله", "عبد؛الله", "عبد_الرحمن", "ولعبد/الله"]) {
+      expect(redactPersonNames("إعلان إلى " + name + " غدًا", tokens), name)
+        .toBe("إعلان إلى [اسم] غدًا");
+    }
+    expect(redactPersonNames("عبد 42 الله", tokens)).toBe("عبد 42 الله");
+    expect(redactPersonNames("عبد/مجهول", tokens)).toBe("عبد/مجهول");
     expect(redactPersonNames("عبد، مجهول", tokens)).toBe("عبد، مجهول");
     expect(redactPersonNames("عبد الله", new Set())).toBe("عبد الله");
     expect(redactPersonNames("عبد الله وسعيد", new Set([...tokens, "سعيد"])))
