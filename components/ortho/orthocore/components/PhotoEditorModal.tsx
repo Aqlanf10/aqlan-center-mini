@@ -24,7 +24,7 @@ import {
 import { AnnotationItem, Language, MediaEditorState, MediaRecord } from "../types/ortho";
 import { tr } from "../i18n/translations";
 import { api, type OrthoMediaScope } from "../services/api";
-import { hasSavedPhotoAppearance, readPhotoAppearance, resolvePhotoEditorAppearance, savePhotoAppearance } from "@/lib/document-photo-appearance-client";
+import { hasSavedPhotoAppearance, readPhotoAppearance, readVerifiedPhotoAppearance, resolvePhotoEditorAppearance, savePhotoAppearance } from "@/lib/document-photo-appearance-client";
 import type { DocumentPhotoAppearance } from "@/lib/document-photo-appearance";
 import { DOCUMENT_PRESENTATION_COPY_VIEW } from "@/lib/document-presentation-copy";
 import {
@@ -48,6 +48,7 @@ import {
   type PhotoEditorState,
   type PhotoFilterPresetId,
 } from "@/lib/photo-editor-engine";
+import { SavedPhotoAppearance } from "./SavedPhotoAppearance";
 import { CropOverlay } from "./photo-editor/CropOverlay";
 import {
   AdjustInspectorPanel,
@@ -193,9 +194,11 @@ const PhotoEditorWorkspace: React.FC<{
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState("");
   const [collageMode, setCollageMode] = useState(false);
+  const collageCandidates = allMedia.filter((m) => scope && m.orthoCaseId === scope.orthoCaseId
+    && (m.mediaKind === "photo" || m.mediaKind === "radiograph")
+    && !m.isHiddenDocument && !m.isDerivedCopy && /^\/api\/documents\/[1-9]\d*$/.test(m.originalUrl));
   const [collageIds, setCollageIds] = useState<string[]>(() =>
-    allMedia
-      .filter((m) => m.mediaKind === "photo" || m.mediaKind === "radiograph")
+    collageCandidates
       .slice(0, 4)
       .map((m) => m.id),
   );
@@ -812,9 +815,11 @@ const PhotoEditorWorkspace: React.FC<{
 
   const handleExportCollage = async () => {
     if (appearanceBlocked || saveInFlight.current || !scope || !allowCollage) return;
-    const selected = allMedia.filter((m) => collageIds.includes(m.id) && m.orthoCaseId === scope.orthoCaseId
-      && !m.isHiddenDocument && !m.isDerivedCopy && /^\/api\/documents\/[1-9]\d*$/.test(m.originalUrl)).slice(0, 4);
-    if (selected.length === 0) return;
+    const selected = collageCandidates.filter((m) => collageIds.includes(m.id));
+    if (selected.length === 0 || selected.length > 4 || selected.length !== collageIds.length) {
+      setSaveError(tr(lang, "تغيرت الصور المختارة. أعد تحديدها.", "Selected images changed. Select them again."));
+      return;
+    }
     saveInFlight.current = true;
     setSaving(true);
     setSaveError("");
@@ -836,14 +841,20 @@ const PhotoEditorWorkspace: React.FC<{
       for (let i = 0; i < selected.length; i++) {
         const item = selected[i];
         const slot = slots[i];
+        const appearance = await readVerifiedPhotoAppearance(item.originalUrl, item.appearanceRevision ?? 0);
         const im = new Image();
         im.crossOrigin = "anonymous";
         im.src = item.originalUrl;
         await im.decode();
-        const ratio = Math.min(slot.w / (im.naturalWidth || 1), slot.h / (im.naturalHeight || 1));
-        const dw = (im.naturalWidth || 400) * ratio;
-        const dh = (im.naturalHeight || 300) * ratio;
-        ctx.drawImage(im, slot.x + (slot.w - dw) / 2, slot.y + (slot.h - dh) / 2, dw, dh);
+        const rendered = document.createElement("canvas");
+        renderPhotoToCanvas(rendered, im, appearance.state ?? createDefaultPhotoEditorState(), {
+          previewMaxDim: Math.max(slot.w, slot.h), requireCompleteRender: true,
+        });
+        if (!rendered.width || !rendered.height) throw Error("Saved appearance unavailable");
+        const ratio = Math.min(slot.w / rendered.width, slot.h / rendered.height);
+        const dw = rendered.width * ratio;
+        const dh = rendered.height * ratio;
+        ctx.drawImage(rendered, slot.x + (slot.w - dw) / 2, slot.y + (slot.h - dh) / 2, dw, dh);
         ctx.fillStyle = "rgba(15,23,42,0.75)";
         ctx.fillRect(slot.x, slot.y + slot.h - 28, slot.w, 28);
         ctx.fillStyle = "#e2e8f0";
@@ -1035,9 +1046,7 @@ const PhotoEditorWorkspace: React.FC<{
               )}
             </p>
             <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-              {allMedia
-                .filter((m) => m.mediaKind === "photo" || m.mediaKind === "radiograph")
-                .map((m) => {
+              {collageCandidates.map((m) => {
                   const active = collageIds.includes(m.id);
                   return (
                     <button
@@ -1052,7 +1061,10 @@ const PhotoEditorWorkspace: React.FC<{
                         active ? "border-teal-500 bg-teal-950/50" : "border-slate-700 bg-slate-800"
                       }`}
                     >
-                      <img src={m.originalUrl} alt={m.title} className="w-full h-28 object-cover rounded mb-2" />
+                      <div className="w-full h-28 overflow-hidden rounded mb-2">
+                        <SavedPhotoAppearance originalUrl={m.originalUrl} title={m.title} language={lang}
+                          expectedRevision={m.appearanceRevision ?? 0} />
+                      </div>
                       <p className="text-xs font-medium truncate">{m.title}</p>
                       <p className="text-[11px] text-slate-400 font-mono tabular-nums">
                         {m.stage} · {m.captureDate}
