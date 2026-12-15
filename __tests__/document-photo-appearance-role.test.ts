@@ -42,6 +42,22 @@ describe("document appearance role responses", () => {
     },
   );
 
+  it.each([[400, "{"], [413, "x".repeat(64 * 1024 + 1)]] as const)(
+    "keeps rejected authenticated writes private and non-cacheable (status %i)", async (status, body) => {
+      mocks.requireSession.mockResolvedValue({ role: "doctor" });
+      mocks.getDocumentForDownload.mockResolvedValue({
+        document: { id: 12, patientId: 42, isImage: true, mimeType: "image/png", removedAt: null },
+      });
+      mocks.canAccessPatient.mockResolvedValue(true);
+      const response = await PUT(new Request(url, {
+        method: "PUT", headers: { "Content-Type": "application/json" }, body,
+      }), context);
+      expect(response.status).toBe(status);
+      expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+      expect(mocks.saveDocumentAppearance).not.toHaveBeenCalled();
+    },
+  );
+
   it("keeps not-found handling for an eligible role", async () => {
     mocks.requireSession.mockResolvedValue({ role: "doctor" });
     mocks.getDocumentForDownload.mockResolvedValue(null);
