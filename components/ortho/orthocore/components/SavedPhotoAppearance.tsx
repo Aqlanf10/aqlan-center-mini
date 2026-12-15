@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { renderPhotoToCanvas } from "@/lib/photo-editor-engine";
-import { readPhotoAppearance } from "@/lib/document-photo-appearance-client";
+import { readVerifiedPhotoAppearance } from "@/lib/document-photo-appearance-client";
 import type { Language } from "../types/ortho";
 
 type Props = {
@@ -22,11 +22,8 @@ function SavedPhotoAppearanceView({ originalUrl, title, language, expectedRevisi
     const controller = new AbortController();
     async function render() {
       try {
-        const appearance = await readPhotoAppearance(originalUrl, controller.signal);
+        const appearance = await readVerifiedPhotoAppearance(originalUrl, expectedRevision, controller.signal);
         if (controller.signal.aborted) return;
-        if (!Number.isSafeInteger(expectedRevision) || expectedRevision <= 0 || appearance.revision < expectedRevision) {
-          throw Error("Saved appearance revision unavailable");
-        }
         if (appearance.state === null) {
           setStatus("reset");
           return;
