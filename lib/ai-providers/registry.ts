@@ -223,6 +223,8 @@ export function toAiProviderView(config: AiProviderConfig): AiProviderView {
   // Previous environment seeding fabricated this exact success message without a network call.
   const unverifiedLegacySeed = config.id === "google-gemini"
     && config.lastTestMessage === "الاتصال ناجح ومعتمد — النموذج gemini-2.5-flash";
+  const unsupportedProtocol = !hasKnownProviderProtocol(config.protocolType);
+  const unverifiedTest = unsupportedProtocol || unverifiedLegacySeed;
   let keyMasked = "";
   if (config.apiKeyEnc) {
     try {
@@ -251,10 +253,11 @@ export function toAiProviderView(config: AiProviderConfig): AiProviderView {
     isDefault: config.isDefault,
     priority: config.priority,
     taskModels: config.taskModels ?? {},
-    lastTestAt: !unverifiedLegacySeed && config.lastTestAt ? config.lastTestAt.toISOString() : null,
-    lastTestOk: unverifiedLegacySeed ? null : (config.lastTestOk ?? null),
-    lastTestMessage: unverifiedLegacySeed ? "لم يُثبت الاتصال بعد — أعد اختبار المزود." : (config.lastTestMessage ?? null),
-    lastTestLatency: unverifiedLegacySeed ? null : (config.lastTestLatency ?? null),
+    lastTestAt: !unverifiedTest && config.lastTestAt ? config.lastTestAt.toISOString() : null,
+    lastTestOk: unverifiedTest ? null : (config.lastTestOk ?? null),
+    lastTestMessage: unsupportedProtocol ? "نوع بروتوكول المزود غير مدعوم." :
+      unverifiedLegacySeed ? "لم يُثبت الاتصال بعد — أعد اختبار المزود." : (config.lastTestMessage ?? null),
+    lastTestLatency: unverifiedTest ? null : (config.lastTestLatency ?? null),
     createdAt: config.createdAt ? config.createdAt.toISOString() : null,
     updatedAt: config.updatedAt ? config.updatedAt.toISOString() : null,
     updatedBy: config.updatedBy ?? null,
