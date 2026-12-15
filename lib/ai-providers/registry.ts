@@ -10,6 +10,7 @@
 
 import { getPool, insertAuditRow, recordAudit } from "../db";
 import { encryptSecret, maskKey, decryptSecret } from "../secretbox";
+import { sanitizeProviderDetail } from "../redact";
 import { sanitizeCustomHeaders, validateOutboundUrl } from "../safe-outbound-url";
 import type {
   AiProviderConfig,
@@ -226,16 +227,19 @@ export function toAiProviderView(config: AiProviderConfig): AiProviderView {
   const unsupportedProtocol = !hasKnownProviderProtocol(config.protocolType);
   // Older persisted diagnostics predate the write-side credential echo guard.
   // Check them at the read boundary without rewriting historical records.
-  let unsafeStoredEvidence = false;
+  // Historical messages can contain a previously rotated key or internal details.
+  // Use the shared provider diagnostic filter even if no saved key remains.
+  let unsafeStoredEvidence = Boolean(config.lastTestMessage?.trim() &&
+    sanitizeProviderDetail(config.lastTestMessage) === null);
   let keyMasked = "";
   if (config.apiKeyEnc) {
     try {
       const key = decryptSecret(config.apiKeyEnc);
       keyMasked = maskKey(key);
-      unsafeStoredEvidence = Boolean(config.lastTestMessage && key && config.lastTestMessage.includes(key));
+      unsafeStoredEvidence = unsafeStoredEvidence || Boolean(config.lastTestMessage && key && config.lastTestMessage.includes(key));
     } catch {
       keyMasked = "•••••••• (محفوظ)";
-      unsafeStoredEvidence = Boolean(config.lastTestMessage || config.lastTestAt || config.lastTestOk != null);
+      unsafeStoredEvidence = unsafeStoredEvidence || Boolean(config.lastTestMessage || config.lastTestAt || config.lastTestOk != null);
     }
   }
   const unverifiedTest = unsupportedProtocol || unverifiedLegacySeed || unsafeStoredEvidence;
