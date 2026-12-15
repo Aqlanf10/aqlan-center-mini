@@ -224,15 +224,21 @@ export function toAiProviderView(config: AiProviderConfig): AiProviderView {
   const unverifiedLegacySeed = config.id === "google-gemini"
     && config.lastTestMessage === "الاتصال ناجح ومعتمد — النموذج gemini-2.5-flash";
   const unsupportedProtocol = !hasKnownProviderProtocol(config.protocolType);
-  const unverifiedTest = unsupportedProtocol || unverifiedLegacySeed;
+  // Older persisted diagnostics predate the write-side credential echo guard.
+  // Check them at the read boundary without rewriting historical records.
+  let unsafeStoredEvidence = false;
   let keyMasked = "";
   if (config.apiKeyEnc) {
     try {
-      keyMasked = maskKey(decryptSecret(config.apiKeyEnc));
+      const key = decryptSecret(config.apiKeyEnc);
+      keyMasked = maskKey(key);
+      unsafeStoredEvidence = Boolean(config.lastTestMessage && key && config.lastTestMessage.includes(key));
     } catch {
       keyMasked = "•••••••• (محفوظ)";
+      unsafeStoredEvidence = Boolean(config.lastTestMessage || config.lastTestAt || config.lastTestOk != null);
     }
   }
+  const unverifiedTest = unsupportedProtocol || unverifiedLegacySeed || unsafeStoredEvidence;
 
   return {
     id: config.id,
@@ -256,7 +262,8 @@ export function toAiProviderView(config: AiProviderConfig): AiProviderView {
     lastTestAt: !unverifiedTest && config.lastTestAt ? config.lastTestAt.toISOString() : null,
     lastTestOk: unverifiedTest ? null : (config.lastTestOk ?? null),
     lastTestMessage: unsupportedProtocol ? "نوع بروتوكول المزود غير مدعوم." :
-      unverifiedLegacySeed ? "لم يُثبت الاتصال بعد — أعد اختبار المزود." : (config.lastTestMessage ?? null),
+      unverifiedLegacySeed ? "لم يُثبت الاتصال بعد — أعد اختبار المزود." :
+      unsafeStoredEvidence ? "تعذّر اعتماد نتيجة الاختبار بأمان." : (config.lastTestMessage ?? null),
     lastTestLatency: unverifiedTest ? null : (config.lastTestLatency ?? null),
     createdAt: config.createdAt ? config.createdAt.toISOString() : null,
     updatedAt: config.updatedAt ? config.updatedAt.toISOString() : null,

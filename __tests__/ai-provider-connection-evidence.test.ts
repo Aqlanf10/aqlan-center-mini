@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { saveAiProvider, testAiProviderConnection } from "../lib/ai-providers/registry";
+import { saveAiProvider, testAiProviderConnection, toAiProviderView } from "../lib/ai-providers/registry";
+import type { AiProviderConfig } from "../lib/ai-providers/types";
 
 const { query, audit, testConnection, encryptSecret, decryptSecret } = vi.hoisted(() => ({
   query: vi.fn(), audit: vi.fn(), testConnection: vi.fn(), encryptSecret: vi.fn(), decryptSecret: vi.fn(),
@@ -79,6 +80,40 @@ describe("provider connection evidence belongs to saved configuration", () => {
     expect(result.ok).toBe(false);
     expect(query.mock.calls[1][1][0]).toBe(false);
     expect(JSON.stringify([result, query.mock.calls, audit.mock.calls])).not.toContain("synthetic-sensitive-error");
+  });
+
+  const historical: AiProviderConfig = {
+    id: row.id, name: row.name, protocolType: "openai-responses",
+    baseUrl: row.base_url, model: row.model, models: [],
+    apiKeyEnc: row.api_key_enc, enabled: true, isDefault: false, priority: 10,
+    timeoutMs: 30000, maxTokens: 2048, temperature: 0.2,
+    lastTestAt: new Date("2026-12-15T00:00:00Z"), lastTestOk: true, lastTestLatency: 20,
+    lastTestMessage: "synthetic READY",
+  };
+
+  it.each([true, false])("hides historical evidence echoing the saved key (ok=%s)", (ok) => {
+    const key = "synthetic-saved-credential";
+    const config = { ...historical, lastTestOk: ok, lastTestMessage: "Historical echo " + key };
+    const view = toAiProviderView(config);
+    expect(view).toMatchObject({ lastTestOk: null, lastTestAt: null, lastTestLatency: null,
+      lastTestMessage: "تعذّر اعتماد نتيجة الاختبار بأمان." });
+    expect(JSON.stringify(view)).not.toContain(key);
+    expect(config.lastTestMessage).toContain(key);
+  });
+
+  it("hides unverifiable historical evidence if decryption fails", () => {
+    decryptSecret.mockImplementation(() => { throw new Error("synthetic-sensitive-error"); });
+    const view = toAiProviderView(historical);
+    expect(view).toMatchObject({ lastTestOk: null, lastTestAt: null, lastTestLatency: null,
+      lastTestMessage: "تعذّر اعتماد نتيجة الاختبار بأمان." });
+    expect(JSON.stringify(view)).not.toContain("synthetic-sensitive-error");
+  });
+
+  it("preserves a safe historical result for a readable saved credential", () => {
+    expect(toAiProviderView(historical)).toMatchObject({
+      lastTestOk: true, lastTestAt: "2026-12-15T00:00:00.000Z",
+      lastTestLatency: 20, lastTestMessage: "synthetic READY",
+    });
   });
 
   it("persists saved-key evidence only under matching transport configuration", async () => {
