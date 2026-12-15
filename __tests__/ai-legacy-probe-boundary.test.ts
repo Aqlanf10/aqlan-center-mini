@@ -80,7 +80,9 @@ describe("legacy OpenAI saved-key evidence", () => {
     mocks.query.mockResolvedValueOnce({ rows: [{
       enabled: true, provider: "openai", base_url: "https://api.openai.com/v1",
       model: "gpt-4o-mini", api_key_enc: encryptSecret("synthetic-saved-key"),
-      last_test_at: null, last_test_ok: null, last_test_message: null, updated_by: null, updated_at: null,
+      last_test_at: null, last_test_ok: null, last_test_message: null, updated_by: null,
+      updated_at: new Date("2026-12-15T04:00:00.123Z"),
+      connection_revision: "2026-12-15 04:00:00.123456+00",
     }] });
   }
   const response = (text: string) => vi.fn(async () => new Response(JSON.stringify({
@@ -111,7 +113,9 @@ describe("legacy OpenAI saved-key evidence", () => {
     const [sql, params] = mocks.query.mock.calls[1];
     expect(sql).toContain("api_key_enc IS NOT DISTINCT FROM $3");
     expect(sql).toContain("enabled = $4 AND provider = $5 AND base_url = $6 AND model = $7");
-    expect(params.slice(3)).toEqual([true, "openai", "https://api.openai.com/v1", "gpt-4o-mini"]);
+    expect(sql).toContain("updated_at IS NOT DISTINCT FROM $8::timestamptz");
+    expect(params.slice(3)).toEqual([true, "openai", "https://api.openai.com/v1", "gpt-4o-mini",
+      "2026-12-15 04:00:00.123456+00"]);
     expect(mocks.audit).toHaveBeenCalledWith(expect.objectContaining({
       details: expect.objectContaining({ ok: false }),
     }));
