@@ -39,6 +39,11 @@ const num = (v: unknown): number | null => {
 export async function GET(_request: Request, context: { params: Promise<{ id: string }> }) {
   const session = await requireSession();
   if (!session) return denied();
+  // External-document upload permission does not grant clinical cephalometry access.
+  if (session.role !== "admin" && session.role !== "doctor") {
+    return NextResponse.json({ message: "السيفالومتري للطبيب المخوّل والإدارة فقط." },
+      { status: 403, headers: { "Cache-Control": "private, no-store" } });
+  }
   const id = await idFrom(context);
   if (!id) return NextResponse.json({ message: "رقم التحليل غير صالح." }, { status: 400 });
 
@@ -57,6 +62,11 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
 export async function PATCH(request: Request, context: { params: Promise<{ id: string }> }) {
   const session = await requireSession();
   if (!session) return denied();
+  // External-document upload permission does not grant clinical cephalometry access.
+  if (session.role !== "admin" && session.role !== "doctor") {
+    return NextResponse.json({ message: "السيفالومتري للطبيب المخوّل والإدارة فقط." },
+      { status: 403, headers: { "Cache-Control": "private, no-store" } });
+  }
   const id = await idFrom(context);
   if (!id) return NextResponse.json({ message: "رقم التحليل غير صالح." }, { status: 400 });
 
@@ -129,6 +139,11 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
 export async function DELETE(request: Request, context: { params: Promise<{ id: string }> }) {
   const session = await requireSession();
   if (!session) return denied();
+  // External-document upload permission does not grant clinical cephalometry access.
+  if (session.role !== "admin" && session.role !== "doctor") {
+    return NextResponse.json({ message: "السيفالومتري للطبيب المخوّل والإدارة فقط." },
+      { status: 403, headers: { "Cache-Control": "private, no-store" } });
+  }
   const id = await idFrom(context);
   if (!id) return NextResponse.json({ message: "رقم التحليل غير صالح." }, { status: 400 });
 
