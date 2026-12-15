@@ -109,6 +109,22 @@ describe("provider connection evidence belongs to saved configuration", () => {
     expect(JSON.stringify(view)).not.toContain("synthetic-sensitive-error");
   });
 
+  it.each([null, row.api_key_enc])("rejects a historical rotated-key echo regardless of saved key: %s", (apiKeyEnc) => {
+    const previousKey = "sk-syntheticPreviousCredential123";
+    const config = { ...historical, apiKeyEnc, lastTestMessage: "Provider echoed " + previousKey };
+    const view = toAiProviderView(config);
+    expect(view).toMatchObject({ lastTestAt: null, lastTestOk: null, lastTestLatency: null,
+      lastTestMessage: "تعذّر اعتماد نتيجة الاختبار بأمان." });
+    expect(JSON.stringify(view)).not.toContain(previousKey);
+    expect(config.lastTestMessage).toContain(previousKey);
+  });
+
+  it("rejects internal historical provider diagnostics without a saved key", () => {
+    const view = toAiProviderView({ ...historical, apiKeyEnc: null, lastTestMessage: "DATABASE_URL was unavailable" });
+    expect(view).toMatchObject({ lastTestOk: null, lastTestAt: null, lastTestLatency: null,
+      lastTestMessage: "تعذّر اعتماد نتيجة الاختبار بأمان." });
+  });
+
   it("preserves a safe historical result for a readable saved credential", () => {
     expect(toAiProviderView(historical)).toMatchObject({
       lastTestOk: true, lastTestAt: "2026-12-15T00:00:00.000Z",
