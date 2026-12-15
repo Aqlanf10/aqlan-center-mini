@@ -11,9 +11,18 @@ type Context = {params:Promise<{id:string}>};
 const json = (body: object,status=200) => NextResponse.json(body,{status,headers:{"Cache-Control":"private, no-store"}});
 const inaccessible = () => json({message:"لا يمكن الوصول إلى إعدادات عرض هذه الصورة."},404);
 
-async function target(context: Context, writing:boolean) {
+type DocumentSession = NonNullable<Awaited<ReturnType<typeof requireSession>>>;
+
+async function authorizeAppearance() {
   const session=await requireSession();
-  if (!session || !["admin","doctor"].includes(session.role)) return null;
+  if (!session) return json({message:"انتهت الجلسة. سجّل الدخول من جديد."},401);
+  if (session.role!=="admin" && session.role!=="doctor") {
+    return json({message:"غير مصرّح لك بالوصول إلى إعدادات عرض الصور."},403);
+  }
+  return session;
+}
+
+async function target(session: DocumentSession,context: Context,writing:boolean) {
   const id=Number((await context.params).id);
   if (!Number.isSafeInteger(id) || id<=0 || id>2147483647) return null;
   const found=await getDocumentForDownload(id);
@@ -26,7 +35,9 @@ async function target(context: Context, writing:boolean) {
 
 export async function GET(_request:Request,context:Context) {
   try {
-    const source=await target(context,false);
+    const session=await authorizeAppearance();
+    if (session instanceof NextResponse) return session;
+    const source=await target(session,context,false);
     if (!source) return inaccessible();
     const state=await getDocumentAppearance(source.id,source.patientId);
     return state?json(state):inaccessible();
@@ -37,7 +48,9 @@ export async function GET(_request:Request,context:Context) {
 
 export async function PUT(request:Request,context:Context) {
   try {
-    const source=await target(context,true);
+    const session=await authorizeAppearance();
+    if (session instanceof NextResponse) return session;
+    const source=await target(session,context,true);
     if (!source) return inaccessible();
     let body:unknown;
     try { body=await readJsonBody(request,PHOTO_APPEARANCE_BODY_LIMIT); }

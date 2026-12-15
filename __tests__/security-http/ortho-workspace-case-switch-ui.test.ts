@@ -694,7 +694,7 @@ it("saves a presentation copy from patient files without changing or replacing t
     expect((await afterState.json()).documents).toHaveLength(documents.length);
     expect(await read(original.id)).toEqual(originalBytes);
     const deniedAppearance = await authedGet(`/api/documents/${original.id}/appearance`,h.sessions.reception);
-    expect([403,404]).toContain(deniedAppearance.status);
+    expect(deniedAppearance.status).toBe(403);
     await edit.click();
     const [restored] = await Promise.all([page.waitForResponse(r=>r.url()===appearanceUrl && r.request().method()==="PUT",
       {timeout:8_000}), editor.getByRole("button",{name:"استعد عرض الصورة الأصلية",exact:true}).click()]);
