@@ -6,7 +6,7 @@ import { createDefaultPhotoEditorState, toLegacyMediaEditorState } from "@/lib/p
 import { PhotoEditorModal } from "@/components/ortho/orthocore/components/PhotoEditorModal";
 import type { MediaRecord } from "@/components/ortho/orthocore/types/ortho";
 import { normalizePhotoAppearance, readStoredDocumentPhotoAppearance } from "@/lib/document-photo-appearance";
-import { hasSavedPhotoAppearance, resolvePhotoEditorAppearance, readPhotoAppearance, readVerifiedPhotoAppearance } from "@/lib/document-photo-appearance-client";
+import { assertRenderedPhotoAppearancesCurrent, hasSavedPhotoAppearance, resolvePhotoEditorAppearance, readPhotoAppearance, readVerifiedPhotoAppearance } from "@/lib/document-photo-appearance-client";
 
 describe("document photo recipe boundary", () => {
   it("preserves a supported recipe and drops transport or clinical fields", () => {
@@ -72,6 +72,26 @@ describe("saved appearance presentation privacy", () => {
       await expect(readVerifiedPhotoAppearance("/api/documents/123", 3)).rejects.toThrow();
       fetch.mockResolvedValueOnce(new Response(null, {status: 503}));
       await expect(readVerifiedPhotoAppearance("/api/documents/123", 0)).rejects.toThrow();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+  it.each([4, 5, 3, 503])("requires all rendered revisions to remain current before composite upload (%s)", async (second) => {
+    const fetch = vi.fn(async (url: string) => {
+      if (url === "/api/documents/123/appearance") return new Response(JSON.stringify({revision: 2, state: null}));
+      if (url !== "/api/documents/456/appearance") throw Error("unexpected URL");
+      return second === 503 ? new Response(null, {status: 503}) : new Response(JSON.stringify({revision: second, state: null}));
+    });
+    vi.stubGlobal("fetch", fetch);
+    try {
+      const result = assertRenderedPhotoAppearancesCurrent([
+        {originalUrl: "/api/documents/123", revision: 2},
+        {originalUrl: "/api/documents/456", revision: 4},
+      ]);
+      if (second === 4) await expect(result).resolves.toBeUndefined();
+      else await expect(result).rejects.toThrow();
+      expect(fetch).toHaveBeenCalledTimes(2);
+      expect(fetch.mock.calls.map(([url]) => url)).toEqual(["/api/documents/123/appearance", "/api/documents/456/appearance"]);
     } finally {
       vi.unstubAllGlobals();
     }
