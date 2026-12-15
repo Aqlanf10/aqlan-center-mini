@@ -22971,7 +22971,8 @@ export async function saveDocumentAppearance(input: {
   state: DocumentPhotoAppearance["state"]; session: import("./auth").SessionPayload;
 }): Promise<{status:"saved";result:DocumentPhotoAppearance}|{status:"denied"|"conflict"}> {
   await ensureSchema();
-  return withTransaction(getPool(), async client => {
+  const pool = getPool();
+  const save = async (client: DbClient): Promise<{status:"saved";result:DocumentPhotoAppearance}|{status:"denied"|"conflict"}> => {
     const session=input.session;
     const access=(await import("./patient-access")).canAccessPatient;
     if (!["admin","doctor"].includes(session.role) ||
@@ -22991,7 +22992,13 @@ export async function saveDocumentAppearance(input: {
     await insertAuditRow(client, {action:"document.appearance.save",entity:"patient_documents",entityId:input.documentId,
       actor:session.username,actorRole:session.role,details:{revision:result.revision,reset:input.state===null}});
     return {status:"saved",result};
-  });
+  };
+  // PGlite shares one physical session. Hold its exclusive transaction gate
+  // through permission checks, revision comparison, write and audit insertion.
+  // PostgreSQL retains its independent checked-out client and row locks.
+  return pool.exclusiveLocalTransaction
+    ? pool.exclusiveLocalTransaction(save)
+    : withTransaction(pool, save);
 }
 
 /** One opaque refusal for nonexistent, unlinked, foreign, or inconsistent references. */
