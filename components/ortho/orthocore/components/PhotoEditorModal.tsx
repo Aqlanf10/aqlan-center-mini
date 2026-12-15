@@ -24,7 +24,7 @@ import {
 import { AnnotationItem, Language, MediaEditorState, MediaRecord } from "../types/ortho";
 import { tr } from "../i18n/translations";
 import { api, type OrthoMediaScope } from "../services/api";
-import { readPhotoAppearance, savePhotoAppearance } from "@/lib/document-photo-appearance-client";
+import { hasSavedPhotoAppearance, readPhotoAppearance, resolvePhotoEditorAppearance, savePhotoAppearance } from "@/lib/document-photo-appearance-client";
 import type { DocumentPhotoAppearance } from "@/lib/document-photo-appearance";
 import { DOCUMENT_PRESENTATION_COPY_VIEW } from "@/lib/document-presentation-copy";
 import {
@@ -206,7 +206,8 @@ const PhotoEditorWorkspace: React.FC<{
     readPhotoAppearance(media.originalUrl, controller.signal).then(result => {
       if (controller.signal.aborted) return;
       setSavedAppearance(result);
-      if (result.state) setState(result.state);
+      const authoritativeState = resolvePhotoEditorAppearance(result);
+      if (authoritativeState) setState(authoritativeState);
     }).catch(() => { if (!controller.signal.aborted) setAppearanceReadError(true); });
     return () => controller.abort();
   }, [canSaveSameImage, media.originalUrl]);
@@ -243,7 +244,7 @@ const PhotoEditorWorkspace: React.FC<{
     if (restoredLegacyCrop.current || !imageReady || (canSaveSameImage && !savedAppearance && !appearanceReadError)) return;
     restoredLegacyCrop.current = true;
     const previous = media.editorState;
-    if (savedAppearance?.state || previous.advanced || previous.crop ||
+    if (hasSavedPhotoAppearance(savedAppearance) || previous.advanced || previous.crop ||
         !previous.cropRatio || previous.cropRatio === "none") return;
     setState(seed => {
       const oriented = getOrientedBaseDimensions(imageReady.w, imageReady.h, seed.rotationDeg);
