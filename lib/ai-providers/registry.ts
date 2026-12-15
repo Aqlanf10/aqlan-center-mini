@@ -602,10 +602,17 @@ export async function testAiProviderConnection(
   actorRole?: string | null,
   fetchImpl?: typeof fetch,
 ): Promise<AiTestOutcome> {
-  const provider = await getAiProvider(id);
-  if (!provider) {
+  // Read configuration and exact database timestamp in one snapshot.
+  // A JS Date would discard PostgreSQL's sub-millisecond precision.
+  const { rows } = await getPool().query<any>(
+    `SELECT *, updated_at::text AS connection_revision FROM ai_providers WHERE id = $1`,
+    [id],
+  );
+  if (rows.length === 0) {
     return { ok: false, message: "المزود غير موجود.", latencyMs: 0 };
   }
+  const provider = mapRowToConfig(rows[0]);
+  const connectionRevision = rows[0].connection_revision ?? null;
 
   if (!hasKnownProviderProtocol(provider.protocolType)) {
     return { ok: false, message: "نوع بروتوكول المزود غير مدعوم.", latencyMs: 0 };
@@ -638,11 +645,12 @@ export async function testAiProviderConnection(
          AND COALESCE(timeout_ms, 30000) = $12
          AND COALESCE(max_tokens, 2048) = $13
          AND COALESCE(temperature, 0.2) = $14
-         AND enabled = $15::boolean`,
+         AND enabled = $15::boolean
+         AND updated_at IS NOT DISTINCT FROM $16`,
       [outcome.ok, outcome.message, outcome.latencyMs, id, provider.apiKeyEnc,
         provider.protocolType, provider.baseUrl, provider.model, provider.apiEndpoint ?? null,
         provider.organizationId ?? null, JSON.stringify(provider.customHeaders ?? {}),
-        provider.timeoutMs, provider.maxTokens, provider.temperature, provider.enabled],
+        provider.timeoutMs, provider.maxTokens, provider.temperature, provider.enabled, connectionRevision],
     );
     if (persisted.rowCount !== 1) {
       outcome = { ok: false, message: "تغيّرت إعدادات المزود أثناء الاختبار؛ أعد الاختبار بالإعدادات الحالية.", latencyMs: outcome.latencyMs };
