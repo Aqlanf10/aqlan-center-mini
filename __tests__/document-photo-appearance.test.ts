@@ -6,7 +6,7 @@ import { createDefaultPhotoEditorState, toLegacyMediaEditorState } from "@/lib/p
 import { PhotoEditorModal } from "@/components/ortho/orthocore/components/PhotoEditorModal";
 import type { MediaRecord } from "@/components/ortho/orthocore/types/ortho";
 import { normalizePhotoAppearance, readStoredDocumentPhotoAppearance } from "@/lib/document-photo-appearance";
-import { hasSavedPhotoAppearance, resolvePhotoEditorAppearance, readPhotoAppearance } from "@/lib/document-photo-appearance-client";
+import { hasSavedPhotoAppearance, resolvePhotoEditorAppearance, readPhotoAppearance, readVerifiedPhotoAppearance } from "@/lib/document-photo-appearance-client";
 
 describe("document photo recipe boundary", () => {
   it("preserves a supported recipe and drops transport or clinical fields", () => {
@@ -51,6 +51,30 @@ describe("saved appearance presentation privacy", () => {
     expect(html).not.toContain("<img");
     expect(html).not.toContain("/api/documents/123");
     expect(html).toMatch(/<canvas[^>]*hidden/);
+  });
+  it("does not expose an unverified revision-zero thumbnail", () => {
+    const html = renderToStaticMarkup(createElement(SavedPhotoAppearance, {
+      originalUrl: "/api/documents/123", title: "Synthetic", language: "en", expectedRevision: 0,
+    }));
+    expect(html).toContain("Loading saved appearance");
+    expect(html).not.toContain("<img");
+    expect(html).not.toContain("/api/documents/123");
+  });
+  it("checks current presentation even when the list has revision zero and rejects stale responses", async () => {
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    try {
+      const state = createDefaultPhotoEditorState();
+      state.backgroundBlur.enabled = true;
+      fetch.mockResolvedValueOnce(new Response(JSON.stringify({revision: 3, state})));
+      await expect(readVerifiedPhotoAppearance("/api/documents/123", 0)).resolves.toEqual({revision: 3, state});
+      fetch.mockResolvedValueOnce(new Response(JSON.stringify({revision: 2, state: null})));
+      await expect(readVerifiedPhotoAppearance("/api/documents/123", 3)).rejects.toThrow();
+      fetch.mockResolvedValueOnce(new Response(null, {status: 503}));
+      await expect(readVerifiedPhotoAppearance("/api/documents/123", 0)).rejects.toThrow();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
   it("rejects malformed recipe responses instead of treating them as a reset", async () => {
     const fetch = vi.fn();
