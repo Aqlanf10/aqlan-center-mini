@@ -2,7 +2,9 @@ import { describe, expect, it, vi } from "vitest";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { SavedPhotoAppearance } from "@/components/ortho/orthocore/components/SavedPhotoAppearance";
-import { createDefaultPhotoEditorState } from "@/lib/photo-editor-engine";
+import { createDefaultPhotoEditorState, toLegacyMediaEditorState } from "@/lib/photo-editor-engine";
+import { PhotoEditorModal } from "@/components/ortho/orthocore/components/PhotoEditorModal";
+import type { MediaRecord } from "@/components/ortho/orthocore/types/ortho";
 import { normalizePhotoAppearance, readStoredDocumentPhotoAppearance } from "@/lib/document-photo-appearance";
 import { hasSavedPhotoAppearance, resolvePhotoEditorAppearance, readPhotoAppearance } from "@/lib/document-photo-appearance-client";
 
@@ -63,5 +65,27 @@ describe("saved appearance presentation privacy", () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+});
+
+describe("photo editor appearance gate", () => {
+  const media: MediaRecord = {
+    id: "doc-123", title: "Synthetic", stage: "T0", mediaKind: "photo",
+    viewType: "document", captureDate: "", uploadDate: "", source: "synthetic", notes: "",
+    originalUrl: "/api/documents/123", appearanceRevision: 2,
+    calibration: { isCalibrated: false, pixelsPerMm: null, source: "", unit: "mm" },
+    editorState: toLegacyMediaEditorState(createDefaultPhotoEditorState()),
+  };
+
+  it.each([true, false])("blocks the initial editor and export whether or not same-image saving is enabled (%s)", (canSave) => {
+    const html = renderToStaticMarkup(createElement(PhotoEditorModal, {
+      open: true, media, allMedia: [], lang: "en", onClose: () => {},
+      onSaveDerived: () => {}, onAppearanceSaved: canSave ? () => {} : undefined,
+    }));
+    expect(html).toContain("Loading saved appearance");
+    expect(html).not.toContain("photo-editor-canvas");
+    expect(html).not.toContain("/api/documents/123");
+    expect(html).not.toContain("Save Derived Copy");
+    expect(html).not.toContain("Download");
   });
 });
