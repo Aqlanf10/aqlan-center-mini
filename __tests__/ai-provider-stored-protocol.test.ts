@@ -6,7 +6,7 @@ const { query, getAdapter, chat, testConnection } = vi.hoisted(() => ({
 vi.mock("../lib/db", () => ({ getPool: () => ({ query }), recordAudit: vi.fn() }));
 vi.mock("../lib/ai-providers/adapters", () => ({ getProviderAdapter: getAdapter }));
 
-import { executeAiChatWithFallback, testAiProviderConnection } from "../lib/ai-providers/registry";
+import { executeAiChatWithFallback, getAiProvider, testAiProviderConnection, toAiProviderView } from "../lib/ai-providers/registry";
 
 const invalid = {
   id: "synthetic-invalid", name: "Unknown protocol", protocol_type: "constructor",
@@ -24,6 +24,25 @@ describe("stored unsupported provider protocols fail closed", () => {
   beforeEach(() => {
     vi.resetAllMocks();
     getAdapter.mockReturnValue({ chat, testConnection });
+  });
+
+  it.each([invalid, valid])("does not present stale success for an unsupported protocol: $id", async (row) => {
+    query.mockResolvedValue({ rows: [{
+      ...row, api_key_enc: null, last_test_ok: true,
+      last_test_at: "2026-01-01T00:00:00.000Z", last_test_latency: 10,
+      last_test_message: "synthetic success",
+    }] });
+    const provider = await getAiProvider(row.id);
+    expect(provider).not.toBeNull();
+    const view = toAiProviderView(provider!);
+    if (row === invalid) {
+      expect(view).toMatchObject({ lastTestOk: null, lastTestAt: null,
+        lastTestLatency: null, lastTestMessage: "نوع بروتوكول المزود غير مدعوم." });
+    } else {
+      expect(view).toMatchObject({ lastTestOk: true, lastTestAt: "2026-01-01T00:00:00.000Z",
+        lastTestLatency: 10, lastTestMessage: "synthetic success" });
+    }
+    expect(getAdapter).not.toHaveBeenCalled();
   });
 
   it("rejects an unsupported stored protocol before testing any credential", async () => {
