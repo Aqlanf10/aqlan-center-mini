@@ -450,6 +450,13 @@ export async function saveAiProvider(
 
   // تحديث ai_settings القديم إن كان هذا هو المزود الافتراضي (للتوافق الرجعي الكامل)
   if (isDefault) {
+    // The legacy transport always uses Bearer /chat/completions and cannot
+    // represent a different protocol, endpoint, organization or custom headers.
+    // Preserve the registry credential, but never copy it across that boundary.
+    const legacyCanRepresentBoundary = input.protocolType === "openai-compatible"
+      && (!input.apiEndpoint?.trim() || input.apiEndpoint.trim() === "/chat/completions")
+      && !input.organizationId?.trim()
+      && Object.keys(input.customHeaders ?? {}).length === 0;
     await pool.query(
       `UPDATE ai_settings
        SET provider = $1, base_url = $2, model = $3,
@@ -457,8 +464,9 @@ export async function saveAiProvider(
            enabled = $5, updated_at = NOW(),
            last_test_at = NULL, last_test_ok = NULL, last_test_message = NULL
        WHERE id = 1`,
-      // Mirror the selected registry credential, never another provider's legacy key.
-      [id, baseUrl, model, result.rows[0].api_key_enc ?? null, input.enabled !== false],
+      // Clear the legacy key when its transport cannot faithfully represent
+      // the selected provider. Do not alter the registry's actual credential.
+      [id, baseUrl, model, legacyCanRepresentBoundary ? (result.rows[0].api_key_enc ?? null) : null, input.enabled !== false],
     ).catch(logRegistryFailure("sync legacy ai_settings"));
   }
 
