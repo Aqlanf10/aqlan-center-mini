@@ -113,7 +113,9 @@ export async function hasEnabledRegistryProviderKey(): Promise<boolean> {
     `SELECT EXISTS (
        SELECT 1 FROM ai_providers
        WHERE enabled = TRUE AND NULLIF(BTRIM(api_key_enc), '') IS NOT NULL
+         AND protocol_type = ANY($1::text[])
      ) AS ready`,
+    [Object.keys(AI_PROTOCOL_LABELS)],
   );
   return rows[0]?.ready === true;
 }
