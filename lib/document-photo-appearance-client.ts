@@ -1,5 +1,15 @@
 import type { DocumentPhotoAppearance } from "./document-photo-appearance";
-import type { PhotoEditorState } from "./photo-editor-engine";
+import { createDefaultPhotoEditorState, type PhotoEditorState } from "./photo-editor-engine";
+
+/** Revision zero permits legacy initialization; a positive revision supersedes it, even on reset. */
+export function hasSavedPhotoAppearance(appearance: DocumentPhotoAppearance | null): boolean {
+  return appearance !== null && appearance.revision > 0;
+}
+
+export function resolvePhotoEditorAppearance(appearance: DocumentPhotoAppearance): PhotoEditorState | null {
+  if (!hasSavedPhotoAppearance(appearance)) return null;
+  return appearance.state ?? createDefaultPhotoEditorState();
+}
 
 function endpoint(originalUrl: string): string {
   if (!/^\/api\/documents\/[1-9]\d*$/.test(originalUrl)) throw Error("لم يتم تحديد الصورة الأصلية.");
