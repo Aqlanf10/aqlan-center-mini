@@ -633,6 +633,11 @@ export async function testAiProviderConnection(
 
   const adapter = getProviderAdapter(testConfig.protocolType);
   let outcome = await adapter.testConnection(testConfig, fetchImpl);
+  // Custom-compatible providers may echo arbitrary credentials that do not
+  // match known secret formats. Never return or audit the temporary key.
+  if (usesUnsavedKey && outcome.message.includes(unsavedApiKey!.trim())) {
+    outcome = { ok: false, message: "تعذّر اعتماد نتيجة الاختبار بأمان.", latencyMs: outcome.latencyMs };
+  }
 
   // A temporary key can be tested, but its result is not evidence about the saved credential.
   if (!usesUnsavedKey) {

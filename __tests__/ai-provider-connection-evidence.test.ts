@@ -50,6 +50,17 @@ describe("provider connection evidence belongs to saved configuration", () => {
     expect(audit).not.toHaveBeenCalled();
   });
 
+  it.each([true, false])("suppresses a provider message echoing the temporary credential (ok=%s)", async (ok) => {
+    const key = "synthetic-unrecognized-credential";
+    testConnection.mockResolvedValue({ ok, message: "Provider echoed " + key, latencyMs: 20 });
+    const result = await testAiProviderConnection(row.id, key);
+    expect(result).toEqual({ ok: false, message: "تعذّر اعتماد نتيجة الاختبار بأمان.", latencyMs: 20 });
+    expect(query).toHaveBeenCalledTimes(1);
+    expect(audit).toHaveBeenCalledTimes(1);
+    expect(audit.mock.calls[0][0].details).toMatchObject({ usesUnsavedKey: true, ok: false });
+    expect(JSON.stringify(audit.mock.calls)).not.toContain(key);
+  });
+
   it("persists saved-key evidence only under matching transport configuration", async () => {
     expect(await testAiProviderConnection(row.id)).toEqual(outcome);
     expect(testConnection.mock.calls[0][0].apiKeyEnc).toBe(row.api_key_enc);
