@@ -655,6 +655,8 @@ export async function testAiProviderConnection(
     if (persisted.rowCount !== 1) {
       outcome = { ok: false, message: "تغيّرت إعدادات المزود أثناء الاختبار؛ أعد الاختبار بالإعدادات الحالية.", latencyMs: outcome.latencyMs };
     }
+  } else if (outcome.ok) {
+    outcome = { ...outcome, message: outcome.message + " — اختبار مفتاح مؤقت فقط؛ لم يُعتمد المفتاح المحفوظ." };
   }
 
   await recordAudit({

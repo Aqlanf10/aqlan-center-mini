@@ -32,7 +32,9 @@ describe("provider connection evidence belongs to saved configuration", () => {
   });
 
   it("returns temporary-key result without writing saved connection status", async () => {
-    expect(await testAiProviderConnection(row.id, "synthetic-unsaved-key")).toEqual(outcome);
+    const result = await testAiProviderConnection(row.id, "synthetic-unsaved-key");
+    expect(result).toEqual({ ...outcome, message: outcome.message + " — اختبار مفتاح مؤقت فقط؛ لم يُعتمد المفتاح المحفوظ." });
+    expect(outcome.message).toBe("synthetic READY");
     expect(testConnection.mock.calls[0][0].apiKeyEnc).toBe("synthetic-temporary-ciphertext");
     expect(query).toHaveBeenCalledTimes(1);
     expect(audit.mock.calls[0][0].details).toMatchObject({ usesUnsavedKey: true, ok: true });
