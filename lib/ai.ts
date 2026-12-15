@@ -79,7 +79,7 @@ const DEFAULTS = {
 };
 
 /** يقرأ الصف الوحيد — بلا صفٍّ يعيد الافتراضي: الخدمة معطّلة حتى يضبطها المالك. */
-export async function getAiSettings(): Promise<AiSettingsRow> {
+async function readAiSettings(): Promise<AiSettingsRow & { connectionRevision: string | null }> {
   const { rows } = await getPool().query<{
     enabled: boolean;
     provider: string;
@@ -91,8 +91,10 @@ export async function getAiSettings(): Promise<AiSettingsRow> {
     last_test_message: string | null;
     updated_by: string | null;
     updated_at: Date | null;
+    connection_revision: string | null;
   }>(`SELECT enabled, provider, base_url, model, api_key_enc,
-             last_test_at, last_test_ok, last_test_message, updated_by, updated_at
+             last_test_at, last_test_ok, last_test_message, updated_by, updated_at,
+             updated_at::text AS connection_revision
       FROM ai_settings WHERE id = 1`);
 
   if (rows.length === 0) {
@@ -108,6 +110,7 @@ export async function getAiSettings(): Promise<AiSettingsRow> {
       lastTestMessage: null,
       updatedBy: null,
       updatedAt: null,
+      connectionRevision: null,
     };
   }
 
@@ -136,7 +139,13 @@ export async function getAiSettings(): Promise<AiSettingsRow> {
     lastTestMessage: row.last_test_message,
     updatedBy: row.updated_by,
     updatedAt: row.updated_at,
+    connectionRevision: row.connection_revision ?? null,
   };
+}
+
+export async function getAiSettings(): Promise<AiSettingsRow> {
+  const { connectionRevision: _connectionRevision, ...settings } = await readAiSettings();
+  return settings;
 }
 
 /**
@@ -452,7 +461,7 @@ export async function testAiConnection(
   actorRole?: string | null,
   fetchImpl?: typeof fetch,
 ): Promise<AiTestOutcome> {
-  const settings = await getAiSettings();
+  const settings = await readAiSettings();
   const candidate = input.apiKey?.trim()
     ? { ...settings, apiKeyEnc: encryptSecret(input.apiKey.trim()) }
     : settings;
@@ -499,9 +508,10 @@ export async function testAiConnection(
       `UPDATE ai_settings
        SET last_test_at = NOW(), last_test_ok = $1, last_test_message = $2
        WHERE id = 1 AND api_key_enc IS NOT DISTINCT FROM $3
-         AND enabled = $4 AND provider = $5 AND base_url = $6 AND model = $7`,
+         AND enabled = $4 AND provider = $5 AND base_url = $6 AND model = $7
+         AND updated_at IS NOT DISTINCT FROM $8::timestamptz`,
       [outcome.ok, outcome.message, settings.apiKeyEnc, settings.enabled,
-        settings.provider, settings.baseUrl, settings.model],
+        settings.provider, settings.baseUrl, settings.model, settings.connectionRevision],
     );
     if (persisted.rowCount !== 1) {
       outcome = { ok: false, message: "تغيّرت إعدادات المزود أثناء الاختبار؛ أعد الاختبار بالإعدادات الحالية.", latencyMs: outcome.latencyMs };

@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
 
-const mocks = vi.hoisted(() => ({ query: vi.fn(), recordAudit: vi.fn() }));
+const mocks = vi.hoisted(() => ({ query: vi.fn(), recordAudit: vi.fn(), testConnection: vi.fn() }));
 vi.mock("../lib/db", () => ({
   getPool: () => ({ query: mocks.query }),
   recordAudit: mocks.recordAudit,
@@ -11,7 +11,10 @@ vi.mock("../lib/secretbox", () => ({
   decryptSecret: (value: string) => value,
   maskKey: () => "masked",
 }));
-import { saveAiSettings, type AiSettingsInput } from "../lib/ai";
+vi.mock("../lib/ai-providers/adapters", () => ({
+  OpenAiCompatibleAdapter: class { testConnection = mocks.testConnection; },
+}));
+import { getAiSettings, saveAiSettings, testAiConnection, type AiSettingsInput } from "../lib/ai";
 
 describe("legacy AI settings credential boundary on isolated PGlite", () => {
   let db: PGlite;
@@ -33,6 +36,7 @@ describe("legacy AI settings credential boundary on isolated PGlite", () => {
   }, 30000);
   beforeEach(async () => {
     mocks.recordAudit.mockClear();
+    mocks.testConnection.mockReset();
     await db.exec("DELETE FROM ai_settings");
     await db.query(
       "INSERT INTO ai_settings (id, enabled, provider, base_url, model, api_key_enc, last_test_ok) VALUES (1, true, 'openai', $1, 'old-model', 'synthetic-old-ciphertext', true)",
@@ -67,6 +71,27 @@ describe("legacy AI settings credential boundary on isolated PGlite", () => {
     await saveAiSettings({ ...settings, provider: "custom", baseUrl: "https://example.com/v1", apiKey: "synthetic-new-key" }, "synthetic-admin");
     expect(await current()).toMatchObject({ enabled: true, provider: "custom", api_key_enc: "synthetic-encrypted:synthetic-new-key", last_test_ok: null });
     expect(JSON.stringify(mocks.recordAudit.mock.calls)).not.toContain("synthetic-new-key");
+  });
+
+  it("rejects stale legacy connection evidence after settings are restored to the same values", async () => {
+    await saveAiSettings(settings, "synthetic-admin");
+    await db.exec("UPDATE ai_settings SET updated_at = '2026-12-15 04:00:00.123456+00' WHERE id = 1");
+    mocks.testConnection.mockImplementationOnce(async () => {
+      await saveAiSettings({ ...settings, enabled: false }, "synthetic-admin");
+      await saveAiSettings(settings, "synthetic-admin");
+      await db.exec("UPDATE ai_settings SET updated_at = '2026-12-15 04:00:00.123457+00' WHERE id = 1");
+      return { ok: true, message: "synthetic success", latencyMs: 10 };
+    });
+    expect((await testAiConnection({}, "synthetic-admin")).ok).toBe(false);
+    expect(await current()).toMatchObject({ enabled: true, last_test_ok: null });
+  });
+
+  it("persists matching legacy evidence without exposing its internal revision", async () => {
+    await saveAiSettings(settings, "synthetic-admin");
+    mocks.testConnection.mockResolvedValueOnce({ ok: true, message: "synthetic success", latencyMs: 10 });
+    expect((await testAiConnection({}, "synthetic-admin")).ok).toBe(true);
+    expect(await current()).toMatchObject({ last_test_ok: true });
+    expect(await getAiSettings()).not.toHaveProperty("connectionRevision");
   });
 
   it("does not insert an enabled row with no key", async () => {
