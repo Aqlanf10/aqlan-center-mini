@@ -1,9 +1,10 @@
-﻿"use client";
+"use client";
 import React, { useState } from 'react';
-import { AlertTriangle, CheckCircle2, Link2, Plus, Trash2 } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Link2, Plus, RefreshCw, Sparkles, Trash2 } from 'lucide-react';
 import { Language, PatientCase, ProblemCategory, ProblemItem, UserRole } from '../../types/ortho';
 import { tr } from '../../i18n/translations';
 import { getCaseCompleteness } from '../../utils/orthoMath';
+import { syncAutoProblems } from '@/lib/orthocore/problemExtractor';
 
 interface DiagnosisTabProps {
   patient: PatientCase;
@@ -71,6 +72,22 @@ export const DiagnosisTab: React.FC<DiagnosisTabProps> = ({ patient, lang, role,
 
   const canApprove = role === 'doctor';
   const completeness = getCaseCompleteness(patient);
+  const autoCount = patient.problems.filter((p) => p.id.startsWith('auto-')).length;
+
+  const handleManualResync = () => {
+    const res = syncAutoProblems(patient as Parameters<typeof syncAutoProblems>[0], lang, { ignoreDismissed: true });
+    onChange(
+      {
+        ...patient,
+        problems: res.nextProblems as ProblemItem[],
+        dismissedAutoProblemIds: [],
+      },
+      {
+        ar: 'مزامنة قائمة المشكلات من الفحص والتشخيص والقياسات',
+        en: 'Re-synced problem list from clinical exam, diagnosis & measurements',
+      },
+    );
+  };
 
   const addProblem = () => {
     if (!title.trim()) return;
@@ -134,9 +151,27 @@ export const DiagnosisTab: React.FC<DiagnosisTabProps> = ({ patient, lang, role,
 
       {/* Categorized Problem List */}
       <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
-        <h3 className="text-sm font-semibold text-slate-900">
-          {tr(lang, 'قائمة المشكلات السريرية المصنفة', 'Categorized Orthodontic Problem List')}
-        </h3>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="text-sm font-semibold text-slate-900">
+              {tr(lang, 'قائمة المشكلات السريرية المصنفة', 'Categorized Orthodontic Problem List')}
+            </h3>
+            {autoCount > 0 && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium bg-emerald-50 text-emerald-800 border border-emerald-200 rounded-md">
+                <Sparkles className="w-3 h-3" />
+                <span>{tr(lang, `مدرجة تلقائيًا (${autoCount})`, `Auto-extracted (${autoCount})`)}</span>
+              </span>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={handleManualResync}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200 rounded-lg"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            <span>{tr(lang, 'مزامنة المشكلات من الفحص والقياسات', 'Sync Problems from Exam & Measurements')}</span>
+          </button>
+        </div>
 
         <div className="grid grid-cols-1 md:grid-cols-5 gap-2.5 p-3.5 bg-slate-50 border border-slate-200 rounded-lg">
           <select

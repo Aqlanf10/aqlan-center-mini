@@ -12,6 +12,7 @@ import { canAccessPatient } from "@/lib/patient-access";
 import { bodyErrorResponse, readBoundedFormData } from "@/lib/http-body";
 import { UPLOAD_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { contentMatchesMimeType, SIGNATURE_MISMATCH_MESSAGE } from "@/lib/magic-bytes";
+import { isClinicalOrthoBinaryExtension, validateClinicalOrthoBinaryUpload } from "@/lib/ortho-clinical-media-upload";
 import { CONSENT_RECORD_NOTE_LIMIT, DOCUMENT_NOTE_LIMIT, parseStoredConsent } from "@/lib/consent-record";
 
 const CONSENT_NOTE_INVALID_MESSAGE = "بيانات الإقرار ناقصة أو أطول من الحد المسموح، فلم يُحفظ شيء. أعد فتح نموذج الإقرار وحاول مجددًا.";
@@ -117,10 +118,11 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     ? Math.round(configured * 1024 * 1024) : DEFAULT_MAX_BYTES;
 
   const check = validateUpload({ mimeType: file.type, sizeBytes: file.size, maxBytes });
-  if (!check.ok) return NextResponse.json({ message: check.message }, { status: 400 });
+  const isClinicalBinaryCandidate = !check.ok && session.role !== "reception" && isClinicalOrthoBinaryExtension(file.name);
+  if (!check.ok && !isClinicalBinaryCandidate) return NextResponse.json({ message: check.message }, { status: 400 });
 
   const rawKind = form.get("kind");
-  const kind = isDocumentKind(rawKind) ? rawKind : "other";
+  let kind = isDocumentKind(rawKind) ? rawKind : "other";
   const rawTitle = typeof form.get("title") === "string" ? String(form.get("title")).trim() : "";
   const title = (rawTitle || file.name || "مستند").slice(0, 120);
   const rawNote = typeof form.get("note") === "string" ? String(form.get("note")).trim() : "";
@@ -165,28 +167,51 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   try {
     await validateDocumentAssociations({ patientId, visitId, orthoCaseId, adjustmentId, parentDocumentId });
     const bytes = Buffer.from(await file.arrayBuffer());
-    /* (P2/S9) بصمة المحتوى الفعلية (magic bytes): المُمَوّه يكتبه العميل —
-       البايتات لا تكذب. ملف يقول image/png ومحتواه تنفيذي/نص ⇒ رفض قبل
-       أي كتابة على القرص، والتخزين يبقى content-addressed كما هو. */
-    if (!contentMatchesMimeType(bytes, file.type)) {
-      await recordAudit({
-        action: "document.upload.rejected_signature",
-        entity: "patient_documents",
-        entityId: String(patientId),
-        details: { declared_mime: file.type, size: bytes.length },
-        actor: session.username,
-        actorRole: session.role,
-      });
-      return NextResponse.json({ message: SIGNATURE_MISMATCH_MESSAGE }, { status: 400 });
+    let effectiveExtension: string;
+    let effectiveMimeType: string;
+    let dimensions: { width: number; height: number } | null = null;
+    if (isClinicalBinaryCandidate) {
+      const binaryCheck = validateClinicalOrthoBinaryUpload({ fileName: file.name, bytes, maxBytes });
+      if (!binaryCheck.ok) {
+        await recordAudit({
+          action: "document.upload.rejected_signature",
+          entity: "patient_documents",
+          entityId: String(patientId),
+          details: { declared_mime: file.type, file_name: file.name.slice(0, 80), size: bytes.length },
+          actor: session.username,
+          actorRole: session.role,
+        });
+        return NextResponse.json({ message: binaryCheck.message }, { status: 400 });
+      }
+      effectiveExtension = binaryCheck.extension;
+      effectiveMimeType = binaryCheck.canonicalMime;
+      kind = binaryCheck.kind;
+    } else {
+      /* (P2/S9) بصمة المحتوى الفعلية (magic bytes): المُمَوّه يكتبه العميل —
+         البايتات لا تكذب. ملف يقول image/png ومحتواه تنفيذي/نص ⇒ رفض قبل
+         أي كتابة على القرص، والتخزين يبقى content-addressed كما هو. */
+      if (!contentMatchesMimeType(bytes, file.type)) {
+        await recordAudit({
+          action: "document.upload.rejected_signature",
+          entity: "patient_documents",
+          entityId: String(patientId),
+          details: { declared_mime: file.type, size: bytes.length },
+          actor: session.username,
+          actorRole: session.role,
+        });
+        return NextResponse.json({ message: SIGNATURE_MISMATCH_MESSAGE }, { status: 400 });
+      }
+      /* أبعاد الصورة من ترويسة الملف (من مستودع الوكيل الآخر) — بلا مكتبة:
+         التراكب والمقارنة يرسمان فوق الشععة فيحتاجان مقاسها، و`null` ليست عطلًا
+         فالمستندُ PDF لا أبعاد صورة له. */
+      dimensions = imageSize(bytes);
+      effectiveExtension = check.ok ? check.extension : "bin";
+      effectiveMimeType = file.type;
     }
-    /* أبعاد الصورة من ترويسة الملف (من مستودع الوكيل الآخر) — بلا مكتبة:
-       التراكب والمقارنة يرسمان فوق الشععة فيحتاجان مقاسها، و`null` ليست عطلًا
-       فالمستندُ PDF لا أبعاد صورة له. */
-    const dimensions = imageSize(bytes);
-    const stored = await putFile(bytes, check.extension);
+    const stored = await putFile(bytes, effectiveExtension);
     const document = await recordDocument({
       patientId, visitId, kind, title,
-      mimeType: file.type,
+      mimeType: effectiveMimeType,
       sizeBytes: stored.sizeBytes,
       sha256: stored.sha256,
       storageKey: stored.key,

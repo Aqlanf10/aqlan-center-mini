@@ -1,45 +1,429 @@
 "use client";
 
-import React from "react";
+import React, { useState } from "react";
 import { createPortal } from "react-dom";
 import type { PresentationDeck } from "@/lib/ortho-case-presentation";
-import { tr } from "../i18n/translations";
-import type { Language } from "../types/ortho";
+import { STAGE_LABELS, tr } from "../i18n/translations";
+import type { Language, PatientCase } from "../types/ortho";
 
-export interface ReportPhoto { id: string; title: string; url: string }
+export interface ReportPhoto {
+  id: string;
+  title: string;
+  url: string;
+  stage?: string;
+}
 
-export function PrintView({ deck, photos, lang, onClose }: {
+export interface PrintDossierSections {
+  editableNarrative: boolean;
+  presentationSlides: boolean;
+  demographicsAndAlerts: boolean;
+  clinicalExamAndFdi: boolean;
+  diagnosticAnalyses: boolean;
+  diagnosisAndProblems: boolean;
+  treatmentPlanAndMechanics: boolean;
+  sessionsSummary: boolean;
+  retentionProtocol: boolean;
+  diagnosticMedia: boolean;
+}
+
+export function PrintView({
+  deck,
+  photos,
+  lang,
+  patient,
+  anonymize = false,
+  customNarrativeTitle,
+  customNarrativeBody,
+  onClose,
+}: {
   deck: PresentationDeck;
   photos: ReportPhoto[];
   lang: Language;
+  patient?: PatientCase;
+  anonymize?: boolean;
+  customNarrativeTitle?: string;
+  customNarrativeBody?: string;
   onClose: () => void;
 }) {
+  const [sections, setSections] = useState<PrintDossierSections>({
+    editableNarrative: Boolean(customNarrativeBody?.trim()),
+    presentationSlides: true,
+    demographicsAndAlerts: Boolean(patient),
+    clinicalExamAndFdi: Boolean(patient),
+    diagnosticAnalyses: Boolean(patient),
+    diagnosisAndProblems: Boolean(patient),
+    treatmentPlanAndMechanics: Boolean(patient),
+    sessionsSummary: Boolean(patient && patient.sessions.length > 0),
+    retentionProtocol: Boolean(patient),
+    diagnosticMedia: photos.length > 0,
+  });
+
+  const toggle = (k: keyof PrintDossierSections) =>
+    setSections((prev) => ({ ...prev, [k]: !prev[k] }));
+
+  const fdiFindings = patient
+    ? Object.values(patient.clinicalExam.fdiChart ?? {}).filter((entry) => entry.status !== "present" || entry.note)
+    : [];
+
+  const cephAnalyses = patient
+    ? patient.analyses.filter((a) => a.analysisType === "cephalometric")
+    : [];
+
+  const stageLabel = patient
+    ? lang === "ar"
+      ? STAGE_LABELS[patient.stage]?.ar ?? patient.stage
+      : STAGE_LABELS[patient.stage]?.en ?? patient.stage
+    : "";
+
   return createPortal(
-    <div id="ortho-case-print" role="dialog" aria-modal="true" aria-label={tr(lang, "معاينة الطباعة", "Print preview")}
-      dir={lang === "ar" ? "rtl" : "ltr"} className="fixed inset-0 z-50 overflow-auto bg-white p-6 text-slate-900">
+    <div
+      id="ortho-case-print"
+      role="dialog"
+      aria-modal="true"
+      aria-label={tr(lang, "معاينة الطباعة", "Print preview")}
+      dir={lang === "ar" ? "rtl" : "ltr"}
+      className="fixed inset-0 z-50 overflow-auto bg-white p-6 text-slate-900"
+    >
       <style>{`@media print {
         body > :not(#ortho-case-print) { display: none !important; }
         #ortho-case-print { position: static !important; overflow: visible !important; padding: 0; }
-        #ortho-case-print figure { break-inside: avoid; }
+        #ortho-case-print figure, #ortho-case-print section { break-inside: avoid; }
       }`}</style>
-      <div className="mx-auto max-w-3xl">
-        <div className="mb-4 flex gap-3 print:hidden">
-          <button type="button" className="rounded bg-slate-900 px-4 py-2 text-white" onClick={() => window.print()}>{tr(lang, "طباعة", "Print")}</button>
-          <button type="button" className="rounded border px-4 py-2" onClick={onClose}>{tr(lang, "إغلاق", "Close")}</button>
+      <div className="mx-auto max-w-4xl space-y-5">
+        {/* Interactive Print Controls Bar (Hidden in Print) */}
+        <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 space-y-3 print:hidden">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-800"
+                onClick={() => window.print()}
+              >
+                {tr(lang, "طباعة / حفظ PDF", "Print / Save PDF")}
+              </button>
+              <button
+                type="button"
+                className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold hover:bg-slate-100"
+                onClick={onClose}
+              >
+                {tr(lang, "إغلاق", "Close")}
+              </button>
+            </div>
+            <span className="text-xs font-mono text-slate-500">{deck.generatedAt.slice(0, 10)}</span>
+          </div>
+
+          {patient && (
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 border-t border-slate-200 pt-2.5 text-xs">
+              <span className="font-bold text-slate-700">{tr(lang, "أقسام ملف الطباعة:", "Dossier Sections:")}</span>
+              {(
+                [
+                  ...(customNarrativeBody?.trim() ? [["editableNarrative", "التقرير المحرّر", "Edited Narrative"] as const] : []),
+                  ["presentationSlides", "ملخص العرض", "Presentation Summary"],
+                  ["demographicsAndAlerts", "البيانات والتاريخ الطبي", "Demographics & History"],
+                  ["clinicalExamAndFdi", "الفحص ومخطط FDI", "Clinical Exam & FDI"],
+                  ["diagnosticAnalyses", "التحليلات السيفالومترية", "Ceph & Lab Analyses"],
+                  ["diagnosisAndProblems", "المشكلات والتشخيص", "Problems & Diagnosis"],
+                  ["treatmentPlanAndMechanics", "خطة العلاج والميكانيكا", "Plan & Mechanics"],
+                  ["sessionsSummary", "سجل الجلسات", "Sessions Table"],
+                  ["retentionProtocol", "التثبيت", "Retention"],
+                  ["diagnosticMedia", "الصور والأشعة", "Clinical Photos"],
+                ] as const
+              ).map(([key, ar, en]) => (
+                <label key={key} className="inline-flex items-center gap-1 cursor-pointer text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={sections[key]}
+                    onChange={() => toggle(key)}
+                  />
+                  <span>{lang === "ar" ? ar : en}</span>
+                </label>
+              ))}
+            </div>
+          )}
         </div>
-        <h1 className="text-xl font-bold">{deck.clinicName}</h1>
-        <p>{deck.displayPatientLabel}</p>
-        {deck.slides.map(slide => (
-          <section key={slide.id} className="mt-5 border-t pt-3">
-            <h2 className="font-bold">{slide.titleAr}</h2>
-            {slide.subtitleAr && <p>{slide.subtitleAr}</p>}
-            <ul className="list-inside list-disc">{slide.bulletsAr.map((line, i) => <li key={i}>{line}</li>)}</ul>
+
+        {/* Official Clinic Dossier Header */}
+        <header className="border-b-2 border-slate-900 pb-3 flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <h1 className="text-2xl font-bold text-slate-950">{deck.clinicName}</h1>
+            <p className="mt-1 text-sm font-semibold text-slate-700">{deck.displayPatientLabel}</p>
+            {patient && (
+              <p className="text-xs text-slate-600 mt-0.5">
+                {tr(lang, "المرحلة:", "Stage:")} {stageLabel} · {tr(lang, "الطبيب المعالج:", "Clinician:")} {patient.assignedDoctor}
+              </p>
+            )}
+          </div>
+          <div className="text-end text-xs text-slate-600">
+            <p className="font-mono">{deck.generatedAt.slice(0, 10)}</p>
+            {anonymize && (
+              <p className="mt-1 rounded bg-amber-100 px-2 py-0.5 font-semibold text-amber-900">
+                {tr(lang, "نسخة مجهّلة الهوية", "ANONYMIZED COPY")}
+              </p>
+            )}
+          </div>
+        </header>
+
+        {/* 1. Custom Editable Clinical Narrative */}
+        {sections.editableNarrative && customNarrativeBody && customNarrativeBody.trim().length > 0 && (
+          <section className="rounded-xl border border-slate-300 bg-slate-50/70 p-4 space-y-2">
+            <h2 className="text-base font-bold text-slate-950">
+              {customNarrativeTitle || tr(lang, "التقرير السريري المحرّر", "Edited Clinical Report")}
+            </h2>
+            <div className="whitespace-pre-wrap text-sm leading-relaxed text-slate-800">
+              {customNarrativeBody}
+            </div>
           </section>
-        ))}
-        {photos.map(photo => <figure key={photo.id} className="mt-5">
-          <img src={photo.url} alt={photo.title} className="max-h-80 object-contain" />
-          <figcaption>{photo.title}</figcaption>
-        </figure>)}
+        )}
+
+        {/* 2. Server-Verified Presentation Slides */}
+        {sections.presentationSlides &&
+          deck.slides.map((slide) => (
+            <section key={slide.id} className="border-t border-slate-200 pt-3">
+              <h2 className="text-base font-bold text-slate-950">{slide.titleAr}</h2>
+              {slide.subtitleAr && <p className="text-xs text-slate-600 mt-0.5">{slide.subtitleAr}</p>}
+              <ul className="mt-2 list-inside list-disc space-y-1 text-sm text-slate-800">
+                {slide.bulletsAr.map((line, i) => (
+                  <li key={i}>{line}</li>
+                ))}
+              </ul>
+            </section>
+          ))}
+
+        {/* 3. Demographics, Chief Complaint & Medical Alerts */}
+        {sections.demographicsAndAlerts && patient && (
+          <section className="border-t border-slate-200 pt-3 space-y-2">
+            <h2 className="text-base font-bold text-slate-950">
+              {tr(lang, "الشكوى الرئيسية والتنبيهات الطبية", "Chief Complaint & Medical Alerts")}
+            </h2>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 text-xs">
+              <div className="rounded-lg border border-slate-200 p-2.5">
+                <p className="font-bold text-slate-700">{tr(lang, "الشكوى الرئيسية", "Chief Complaint")}</p>
+                <p className="mt-0.5 text-slate-800">{patient.chiefComplaintPatientWords || "—"}</p>
+              </div>
+              <div className="rounded-lg border border-slate-200 p-2.5">
+                <p className="font-bold text-slate-700">{tr(lang, "التاريخ الطبي والحساسية والأدوية", "Medical History, Allergies & Medications")}</p>
+                <p className="mt-0.5 text-slate-800">
+                  {tr(lang, "التاريخ الطبي:", "Medical:")} {patient.questionnaire.medicalHistory.value || patient.questionnaire.medicalHistory.status} ·{" "}
+                  {tr(lang, "الحساسية:", "Allergies:")} {patient.questionnaire.allergies.value || patient.questionnaire.allergies.status} ·{" "}
+                  {tr(lang, "الأدوية:", "Meds:")} {patient.questionnaire.medications.value || patient.questionnaire.medications.status}
+                </p>
+              </div>
+            </div>
+          </section>
+        )}
+
+        {/* 4. Clinical Exam & FDI Tooth Chart Summary */}
+        {sections.clinicalExamAndFdi && patient && (
+          <section className="border-t border-slate-200 pt-3 space-y-2">
+            <h2 className="text-base font-bold text-slate-950">
+              {tr(lang, "الفحص السريري ومخطط الأسنان (FDI)", "Clinical Examination & FDI Dental Chart")}
+            </h2>
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 text-xs">
+              {[
+                [tr(lang, "البروفايل", "Profile"), patient.clinicalExam.extraoral.profile.value],
+                [tr(lang, "تناظر الوجه", "Symmetry"), patient.clinicalExam.extraoral.symmetry.value],
+                [tr(lang, "مرحلة الأسنان", "Dentition"), patient.clinicalExam.intraoral.dentitionStage.value],
+                [tr(lang, "Overjet", "Overjet"), patient.clinicalExam.intraoral.overjetMm.value],
+                [tr(lang, "Overbite", "Overbite"), patient.clinicalExam.intraoral.overbiteMm.value],
+                [tr(lang, "الأرحاء يمين", "Molar Right"), patient.clinicalExam.intraoral.molarRelRight.value],
+                [tr(lang, "الأرحاء يسار", "Molar Left"), patient.clinicalExam.intraoral.molarRelLeft.value],
+                [tr(lang, "الازدحام العلوي/السفلي", "Crowding U/L"), `${patient.clinicalExam.intraoral.crowdingUpper.value || "—"} / ${patient.clinicalExam.intraoral.crowdingLower.value || "—"}`],
+              ].map(([k, v]) => (
+                <div key={k} className="rounded border border-slate-200 p-2">
+                  <p className="text-[11px] text-slate-500">{k}</p>
+                  <p className="font-semibold text-slate-900">{v || "—"}</p>
+                </div>
+              ))}
+            </div>
+            {fdiFindings.length > 0 && (
+              <div className="rounded-lg border border-slate-200 p-2.5 text-xs">
+                <p className="font-bold text-slate-800 mb-1">{tr(lang, "موجودات مخطط الأسنان FDI:", "FDI Chart Findings:")}</p>
+                <div className="flex flex-wrap gap-1.5">
+                  {fdiFindings.map((entry) => (
+                    <span key={entry.fdi} className="rounded bg-slate-100 px-2 py-0.5 font-mono">
+                      #{entry.fdi}: {entry.status}{entry.note ? ` (${entry.note})` : ""}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* 5. Saved Cephalometric & Diagnostic Analyses */}
+        {sections.diagnosticAnalyses && cephAnalyses.length > 0 && (
+          <section className="border-t border-slate-200 pt-3 space-y-2">
+            <h2 className="text-base font-bold text-slate-950">
+              {tr(lang, "قياسات التحليل السيفالومتري المسجلة", "Recorded Cephalometric Measurements")}
+            </h2>
+            {cephAnalyses.slice(0, 2).map((analysis) => (
+              <div key={analysis.id} className="space-y-1">
+                <p className="text-xs font-semibold text-slate-700">
+                  {analysis.stage} · v{analysis.version} · {analysis.analysisSystem || "all"}
+                </p>
+                <table className="w-full text-xs border-collapse border border-slate-200">
+                  <thead>
+                    <tr className="bg-slate-100">
+                      <th className="border border-slate-200 p-1.5 text-start">{tr(lang, "المعيار", "Metric")}</th>
+                      <th className="border border-slate-200 p-1.5 text-center">{tr(lang, "القيمة", "Value")}</th>
+                      <th className="border border-slate-200 p-1.5 text-center">{tr(lang, "المرجع", "Norm")}</th>
+                      <th className="border border-slate-200 p-1.5 text-start">{tr(lang, "التفسير", "Interpretation")}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {analysis.metrics
+                      .filter((m) => m.value !== null)
+                      .slice(0, 14)
+                      .map((m) => (
+                        <tr key={m.key}>
+                          <td className="border border-slate-200 p-1.5 font-medium">{lang === "ar" ? m.labelAr : m.labelEn}</td>
+                          <td className="border border-slate-200 p-1.5 text-center font-mono font-bold" dir="ltr">
+                            {m.value}{m.unit === "deg" ? "°" : ` ${m.unit}`}
+                          </td>
+                          <td className="border border-slate-200 p-1.5 text-center font-mono text-slate-600" dir="ltr">{m.normRange || "—"}</td>
+                          <td className="border border-slate-200 p-1.5 text-slate-700">{m.interpretation || "—"}</td>
+                        </tr>
+                      ))}
+                  </tbody>
+                </table>
+              </div>
+            ))}
+          </section>
+        )}
+
+        {/* 6. Problems & Clinical Diagnosis */}
+        {sections.diagnosisAndProblems && patient && (
+          <section className="border-t border-slate-200 pt-3 space-y-2">
+            <h2 className="text-base font-bold text-slate-950">
+              {tr(lang, "المشكلات والتشخيص السريري", "Problem List & Clinical Diagnosis")}
+            </h2>
+            {patient.problems.length > 0 && (
+              <ol className="list-inside list-decimal text-xs space-y-0.5 text-slate-800">
+                {patient.problems.map((p) => (
+                  <li key={p.id}>
+                    <span className="font-semibold">{p.title}</span> ({p.category} · {p.priority})
+                  </li>
+                ))}
+              </ol>
+            )}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+              <div className="rounded border border-slate-200 p-2.5">
+                <p className="font-bold text-slate-700">{tr(lang, "الموجودات الموضوعية", "Objective Findings")}</p>
+                <p className="mt-0.5 whitespace-pre-wrap text-slate-800">{patient.diagnosis.objectiveFindingsSummary || "—"}</p>
+              </div>
+              <div className="rounded border border-slate-200 p-2.5">
+                <p className="font-bold text-slate-700">{tr(lang, "التشخيص النهائي", "Clinical Interpretation")}</p>
+                <p className="mt-0.5 whitespace-pre-wrap text-slate-800">{patient.diagnosis.clinicalInterpretation || "—"}</p>
+              </div>
+            </div>
+          </section>
+        )}
+
+        {/* 7. Treatment Plan & Mechanotherapy */}
+        {sections.treatmentPlanAndMechanics && patient && (
+          <section className="border-t border-slate-200 pt-3 space-y-2 text-xs">
+            <h2 className="text-base font-bold text-slate-950">
+              {tr(lang, "خطة العلاج والميكانيكا", "Treatment Plan & Mechanotherapy")}
+            </h2>
+            <p>
+              <strong>{tr(lang, "المدة التقديرية:", "Est. Duration:")}</strong>{" "}
+              {patient.treatmentPlan.estimatedDurationMonths ?? "—"} {tr(lang, "شهرًا", "months")} ·{" "}
+              <strong>{tr(lang, "نظام الحاصرات:", "Bracket Slot:")}</strong>{" "}
+              {patient.treatmentPlan.mechanotherapy.bracketSlot || "—"} ·{" "}
+              <strong>{tr(lang, "خطة الإرساء:", "Anchorage:")}</strong>{" "}
+              {patient.treatmentPlan.mechanotherapy.anchoragePlan || "—"}
+            </p>
+            {patient.treatmentPlan.phases.length > 0 && (
+              <ul className="list-inside list-disc space-y-0.5 text-slate-800">
+                {patient.treatmentPlan.phases.map((st, idx) => (
+                  <li key={st.id || idx}>
+                    <strong>{st.name}</strong> ({st.durationMonths ?? "—"} {tr(lang, "شهر", "mo")}): {st.objectives}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+        )}
+
+        {/* 8. Treatment Sessions Table */}
+        {sections.sessionsSummary && patient && patient.sessions.length > 0 && (
+          <section className="border-t border-slate-200 pt-3 space-y-2">
+            <h2 className="text-base font-bold text-slate-950">
+              {tr(lang, `سجل جلسات الشدّ (${patient.sessions.length})`, `Treatment Sessions History (${patient.sessions.length})`)}
+            </h2>
+            <table className="w-full text-xs border-collapse border border-slate-200">
+              <thead>
+                <tr className="bg-slate-100">
+                  <th className="border border-slate-200 p-1.5 text-center">#</th>
+                  <th className="border border-slate-200 p-1.5 text-center">{tr(lang, "التاريخ", "Date")}</th>
+                  <th className="border border-slate-200 p-1.5 text-start">{tr(lang, "الإجراء", "Procedure")}</th>
+                  <th className="border border-slate-200 p-1.5 text-center">{tr(lang, "الأسلاك U/L", "Wires U/L")}</th>
+                  <th className="border border-slate-200 p-1.5 text-start">{tr(lang, "المطاطات / ملاحظات", "Elastics / Notes")}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {patient.sessions.slice(0, 15).map((s) => (
+                  <tr key={s.id}>
+                    <td className="border border-slate-200 p-1.5 text-center font-mono">{s.visitNumber}</td>
+                    <td className="border border-slate-200 p-1.5 text-center font-mono">{s.date}</td>
+                    <td className="border border-slate-200 p-1.5">{s.proceduresDone || "—"}</td>
+                    <td className="border border-slate-200 p-1.5 text-center font-mono" dir="ltr">
+                      {s.archwireUpper || "—"} / {s.archwireLower || "—"}
+                    </td>
+                    <td className="border border-slate-200 p-1.5">{[s.elasticsInstructed, s.progressNotes].filter(Boolean).join(" · ") || "—"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </section>
+        )}
+
+        {/* 9. Retention Protocol */}
+        {sections.retentionProtocol && patient && (
+          <section className="border-t border-slate-200 pt-3 space-y-1 text-xs">
+            <h2 className="text-base font-bold text-slate-950">
+              {tr(lang, "بروتوكول التثبيت والمتابعة", "Retention & Follow-Up Protocol")}
+            </h2>
+            <p>
+              <strong>{tr(lang, "تاريخ الفك:", "Debond:")}</strong> {patient.retention.debondDate || "—"} ·{" "}
+              <strong>{tr(lang, "المثبّت العلوي:", "Upper Retainer:")}</strong> {patient.retention.upperRetainerType || "—"} ·{" "}
+              <strong>{tr(lang, "المثبّت السفلي:", "Lower Retainer:")}</strong> {patient.retention.lowerRetainerType || "—"}
+            </p>
+            <p>
+              <strong>{tr(lang, "نظام الارتداء:", "Wear Protocol:")}</strong> {patient.retention.wearProtocol || "—"}
+            </p>
+          </section>
+        )}
+
+        {/* 10. Verified Clinical Photos Grid */}
+        {sections.diagnosticMedia && photos.length > 0 && (
+          <section className="border-t border-slate-200 pt-4">
+            <h2 className="text-base font-bold text-slate-950 mb-3">
+              {tr(lang, "الصور والأشعة السريرية الموثّقة", "Verified Clinical Photos & Radiographs")}
+            </h2>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              {photos.map((photo) => (
+                <figure key={photo.id} className="rounded-lg border border-slate-200 p-2 space-y-1.5">
+                  <img src={photo.url} alt={photo.title} className="max-h-72 w-full rounded object-contain bg-slate-950" />
+                  <figcaption className="text-xs font-semibold text-slate-700">
+                    {photo.title}
+                    {photo.stage ? ` · ${photo.stage}` : ""}
+                  </figcaption>
+                </figure>
+              ))}
+            </div>
+          </section>
+        )}
+
+        {/* Clinician Signature Footer */}
+        <footer className="border-t border-slate-300 pt-4 mt-6 flex flex-wrap items-center justify-between text-xs text-slate-600">
+          <span>{deck.clinicName}</span>
+          <span>
+            {tr(lang, "توقيع الطبيب المعالج:", "Clinician Signature:")} {patient?.assignedDoctor || "__________________"}
+          </span>
+        </footer>
       </div>
-    </div>, document.body);
+    </div>,
+    document.body,
+  );
 }

@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import type { SavedMiniCastDraft } from "@/lib/mini-ortho-cast-draft";
+import { calculateMiniCastDraft } from "@/lib/mini-ortho-cast-input";
 
 type Stage = "permanent" | "mixed" | "primary" | null;
 const dimensions = [
@@ -79,6 +80,35 @@ const mixedResults = [
   ["staleyPredLR", "Staley–Kerber · سفلي أيمن"], ["staleyPredLL", "Staley–Kerber · سفلي أيسر"],
 ] as const;
 
+function classifyCastMetric(key: string, value: number): { tone: string; badge?: string } {
+  if (key === "boltonAnterior") {
+    if (value >= 75.5 && value <= 78.9) return { tone: "border-emerald-200 bg-emerald-50/70", badge: "طبيعي (77.2% ± 1.65)" };
+    return { tone: "border-amber-200 bg-amber-50/80", badge: value > 78.9 ? "زيادة سفلية أمامية" : "زيادة علوية أمامية" };
+  }
+  if (key === "boltonOverall") {
+    if (value >= 89.4 && value <= 93.2) return { tone: "border-emerald-200 bg-emerald-50/70", badge: "طبيعي (91.3% ± 1.91)" };
+    return { tone: "border-amber-200 bg-amber-50/80", badge: value > 93.2 ? "زيادة سفلية كلية" : "زيادة علوية كلية" };
+  }
+  if (key === "upperSpace" || key === "lowerSpace" || key === "careyNetLower" || key.endsWith("Disc")) {
+    if (value < -4) return { tone: "border-rose-200 bg-rose-50/80", badge: "ازدحام شديد" };
+    if (value < 0) return { tone: "border-amber-200 bg-amber-50/80", badge: "عجز مسافة / ازدحام" };
+    if (value > 2) return { tone: "border-sky-200 bg-sky-50/80", badge: "فراغات / زيادة مسافة" };
+    return { tone: "border-emerald-200 bg-emerald-50/70", badge: "مسافة متوازنة" };
+  }
+  if (key === "littleSum") {
+    if (value <= 1) return { tone: "border-emerald-200 bg-emerald-50/70", badge: "انتظام مثالي" };
+    if (value <= 3.5) return { tone: "border-sky-200 bg-sky-50/80", badge: "عدم انتظام طفيف" };
+    if (value <= 6.5) return { tone: "border-amber-200 bg-amber-50/80", badge: "عدم انتظام متوسط" };
+    return { tone: "border-rose-200 bg-rose-50/80", badge: "عدم انتظام شديد" };
+  }
+  if (key === "ashleyHowePct") {
+    if (value >= 44) return { tone: "border-emerald-200 bg-emerald-50/70", badge: "ملائم دون خلع (≥44%)" };
+    if (value <= 37) return { tone: "border-rose-200 bg-rose-50/80", badge: "حالة حدّية / تميل للخلع (≤37%)" };
+    return { tone: "border-amber-200 bg-amber-50/80", badge: "حالة حدّية (37–44%)" };
+  }
+  return { tone: "border-slate-200 bg-slate-50/70" };
+}
+
 function DraftResults({ draft }: { draft: SavedMiniCastDraft }) {
   const result = draft.computed as Record<string, unknown>;
   const values: [string, string, unknown, string][] = draft.input.stage === "permanent"
@@ -94,10 +124,19 @@ function DraftResults({ draft }: { draft: SavedMiniCastDraft }) {
   const available = values.filter(([, , value]) => typeof value === "number" && Number.isFinite(value));
   return <>
     {draft.input.stage === "mixed" && result.incisorRangeValid === false && typeof result.incisorRangeWarningAr === "string" &&
-      <p className="mt-2 text-sm text-amber-800">{result.incisorRangeWarningAr}</p>}
+      <p className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">{result.incisorRangeWarningAr}</p>}
     {available.length === 0 ? <p className="mt-2 text-sm text-slate-600">المدخلات الحالية لا تكفي لحساب مؤشر.</p> :
-      <dl className="mt-2 grid grid-cols-2 gap-3 text-sm sm:grid-cols-4">{available.map(([key, label, value, unit]) =>
-        <div key={key}><dt>{label}</dt><dd><bdi>{String(value)}</bdi> {unit}</dd></div>)}</dl>}
+      <dl className="mt-3 grid grid-cols-2 gap-2.5 text-sm sm:grid-cols-4">{available.map(([key, label, value, unit]) => {
+        const num = Number(value);
+        const visual = classifyCastMetric(key, num);
+        return (
+          <div key={key} className={`rounded-xl border p-2.5 ${visual.tone}`}>
+            <dt className="text-xs font-medium text-slate-700">{label}</dt>
+            <dd className="mt-1 text-base font-bold text-slate-950"><bdi>{String(value)}</bdi> <span className="text-xs font-semibold text-slate-600">{unit}</span></dd>
+            {visual.badge && <p className="mt-1 text-[11px] font-semibold text-slate-700">{visual.badge}</p>}
+          </div>
+        );
+      })}</dl>}
   </>;
 }
 
@@ -138,6 +177,45 @@ export function MiniCastAnalysis({ stage, drafts, canEdit, onSave, registerGuard
   }, [dirty, busy]);
 
   const get = (key: string) => readNumber(values[key]?.trim() ?? "");
+
+  // Real-time live calculation preview using Mini's single calculation engine before saving
+  const livePreview = useMemo(() => {
+    if (!dirty || (stage !== "permanent" && stage !== "mixed")) return null;
+    try {
+      const safeNum = (k: string) => readNumber(values[k]?.trim() ?? "");
+      const common = Object.fromEntries(dimensions.map(([key]) => [key, safeNum(key)]));
+      const raw =
+        stage === "permanent"
+          ? {
+              stage,
+              toothWidths: Object.fromEntries(toothCodes.map((key) => [key, safeNum(`tooth${key}`)])),
+              measurements: {
+                ...common,
+                ...Object.fromEntries(permanentDimensions.map(([key]) => [key, safeNum(key)])),
+                flWidths: Object.fromEntries(flCodes.map((key) => [key, safeNum(`fl${key}`)])),
+                littleContacts: Array.from({ length: 5 }, (_, i) => safeNum(`little${i}`)),
+              },
+              spaceAvailableUpper: safeNum("spaceU"),
+              spaceAvailableLower: safeNum("spaceL"),
+            }
+          : {
+              stage,
+              measurements: {
+                ...common,
+                ...Object.fromEntries(mixedDetail.map((key) => [key, safeNum(key)])),
+                sex: sex || "male",
+                moyersConfidence: Number(confidence),
+                spaceMode,
+                canineSource,
+              },
+            };
+      const checked = calculateMiniCastDraft(raw, stage);
+      if (!checked.ok) return null;
+      return { ...checked, id: "live-preview", createdAt: "", status: "draft" as const } as SavedMiniCastDraft;
+    } catch {
+      return null;
+    }
+  }, [dirty, stage, values, sex, confidence, spaceMode, canineSource]);
   const field = (key: string, label: string, unit = "مم") => (
     <label key={key} className="block min-w-0 text-sm">{label} ({unit})
       <input value={values[key] ?? ""} onChange={e => { setDirty(true); setValues(prev => ({ ...prev, [key]: e.target.value })); }}
@@ -224,6 +302,12 @@ export function MiniCastAnalysis({ stage, drafts, canEdit, onSave, registerGuard
             {grid([...quads.flatMap(([q, name]) => quadrants.map(([key, label]) => field(`${key}${q}`, `${label} · ${name}`))), field("xrayMagFactor", "معامل التكبير", "بلا وحدة")])}
           </details>
         </>}
+        {livePreview && (
+          <div className="rounded-xl border border-teal-200 bg-teal-50/50 p-3 space-y-1" aria-label="معاينة حسابية فورية لقياسات القوالب">
+            <p className="text-xs font-bold text-teal-900">معاينة حسابية فورية قبل الحفظ (تحسب تلقائيًا مع الإدخال):</p>
+            <DraftResults draft={livePreview} />
+          </div>
+        )}
         {canEdit && <button type="submit" disabled={!dirty || (stage === "mixed" && !sex)} className="rounded-lg bg-slate-800 px-3 py-2 text-white disabled:opacity-50">{busy ? "جارٍ التحقق من الحفظ…" : "حفظ مسودة القالب"}</button>}
       </fieldset>
       {error && <p role="alert" className="text-sm text-red-700">{error}</p>}

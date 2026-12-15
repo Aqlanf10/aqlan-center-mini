@@ -146,6 +146,7 @@ export function CephTracer({
   refValues,
   refSetName,
   diagnosis,
+  readOnlyArchive = false,
 }: {
   patientName: string;
   patientBirthYear: number | null;
@@ -155,8 +156,10 @@ export function CephTracer({
   refValues: Record<string, { mean: number; sd: number }> | null;
   refSetName: string | null;
   diagnosis: DiagnosisProp | null;
+  readOnlyArchive?: boolean;
 }) {
-  const completed = analysis.status === "completed";
+  const isCompleted = analysis.status === "completed";
+  const completed = isCompleted || readOnlyArchive;
   const [points, setPoints] = useState<LandmarkMap>(() => {
     const map: LandmarkMap = {};
     for (const lm of initialLandmarks) map[lm.code] = { x: lm.x, y: lm.y };
@@ -696,8 +699,8 @@ export function CephTracer({
         <Link href={`/patients/${analysis.patientId}?tab=ceph`} className="text-sm text-blue-700 hover:underline">
           ← ملف {patientName}
         </Link>
-        <span className={`rounded-full border px-2 py-0.5 text-xs ${completed ? "border-emerald-200 bg-emerald-50 text-emerald-700" : "border-amber-200 bg-amber-50 text-amber-700"}`}>
-          {completed ? `معتمد — ${analysis.completedBy ?? ""}` : "مسودة"}
+        <span className={`rounded-full border px-2 py-0.5 text-xs ${isCompleted ? "border-emerald-200 bg-emerald-50 text-emerald-700" : readOnlyArchive ? "border-slate-300 bg-slate-100 text-slate-700" : "border-amber-200 bg-amber-50 text-amber-700"}`}>
+          {isCompleted ? `معتمد — ${analysis.completedBy ?? ""}` : readOnlyArchive ? "أرشيف للعرض والطباعة فقط" : "مسودة"}
         </span>
         <span className="rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-xs text-slate-600">
           {PHASE_LABEL[analysis.phase] ?? analysis.phase}
@@ -762,7 +765,7 @@ export function CephTracer({
           <span>🖨️</span>
           <span>طباعة التقرير الرسمي</span>
         </Link>
-        {completed && (
+        {completed && !readOnlyArchive && (
           <button
             type="button"
             onClick={() => void duplicate()}

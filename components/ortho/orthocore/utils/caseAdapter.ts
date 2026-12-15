@@ -50,14 +50,17 @@ export interface LiveOrthoCaseSummary {
 
 function mapDocToMediaRecord(doc: LivePatientDocument): MediaRecord {
   const lower = (doc.title || "").toLowerCase();
+  const mime = (doc.mimeType || "").toLowerCase();
   const mediaKind: MediaRecord["mediaKind"] =
-    doc.kind === "xray" || doc.kind === "ceph" || lower.includes("ceph") || lower.includes("opg")
-      ? "radiograph"
-      : lower.endsWith(".dcm")
-        ? "dicom"
-        : lower.endsWith(".stl") || lower.endsWith(".obj")
-          ? "model3d"
-          : "photo";
+    mime === "application/dicom" || lower.endsWith(".dcm")
+      ? "dicom"
+      : mime === "model/stl" || mime === "model/obj" || lower.endsWith(".stl") || lower.endsWith(".obj")
+        ? "model3d"
+        : mime === "application/pdf" || lower.endsWith(".pdf")
+          ? "document"
+          : doc.kind === "xray" || doc.kind === "ceph" || lower.includes("ceph") || lower.includes("opg")
+            ? "radiograph"
+            : "photo";
 
   const stage: MediaRecord["stage"] =
     doc.photoStage === "start" || doc.photoStage === "initial" || doc.photoStage === "T0"

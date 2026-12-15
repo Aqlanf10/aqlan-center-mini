@@ -32,7 +32,9 @@ export const api = {
       opts?.kind ??
       (lower.endsWith(".dcm") || lower.includes("ceph") || lower.includes("opg")
         ? "xray"
-        : "photo");
+        : lower.endsWith(".stl") || lower.endsWith(".obj") || lower.endsWith(".pdf")
+          ? "other"
+          : "photo");
     const stageMap: Record<string, string> = {
       T0: "initial",
       T1: "progress",
@@ -60,7 +62,7 @@ export const api = {
       method: "POST",
       body: form,
     });
-    const payload = (await res.json().catch(() => null)) as { id?: number; ok?: boolean; message?: string } | null;
+    const payload = (await res.json().catch(() => null)) as { id?: number; ok?: boolean; mimeType?: string; message?: string } | null;
     if (!res.ok) {
       throw new Error(payload?.message || "تعذّر رفع الملف عبر خادم المركز المصادَق عليه.");
     }
@@ -68,7 +70,7 @@ export const api = {
       return {
         url: "",
         fileName: "",
-        mimeType: file.type || "application/octet-stream",
+        mimeType: payload.mimeType || file.type || "application/octet-stream",
         sizeBytes: file.size,
       };
     }
@@ -78,7 +80,7 @@ export const api = {
     return {
       url: `/api/documents/${payload.id}`,
       fileName: file.name,
-      mimeType: file.type || "application/octet-stream",
+      mimeType: payload.mimeType || file.type || "application/octet-stream",
       sizeBytes: file.size,
       docId: payload.id,
     };

@@ -129,6 +129,19 @@ export function buildCasePresentationDeck(input: {
     value("الأدوية", "Medications", history.medications),
     value("علاج تقويمي سابق", "Prior orthodontic treatment", history.priorOrthoDetails),
   ]);
+  const exam = record.clinicalExam;
+  const numLine = (ar: string, en: string, num: unknown, unit = "mm") =>
+    typeof num === "number" && Number.isFinite(num) ? `${tr(ar, en)} · ${num} ${unit}` : "";
+  add("clinical_exam", tr("ملخص الفحص السريري", "Clinical examination"), [
+    value("شكل الوجه", "Facial form", exam.extraoral.facialForm),
+    value("البروفايل", "Profile", exam.extraoral.profileType),
+    value("التناظر الوجهي", "Facial symmetry", exam.extraoral.facialSymmetry),
+    value("العلاقة الرحوية يمين", "Right molar", exam.intraoral.molarRight),
+    value("العلاقة الرحوية يسار", "Left molar", exam.intraoral.molarLeft),
+    numLine("البروز الأفقي (Overjet)", "Overjet", exam.intraoral.overjetMm),
+    numLine("التراكب العمودي (Overbite)", "Overbite", exam.intraoral.overbiteMm),
+    value("ملاحظات الفحص", "Exam notes", exam.intraoral.notes || exam.extraoral.notes),
+  ]);
   const diagnosis = record.diagnosisSummary;
   if (diagnosis.approvedAt && diagnosis.approvedBy) {
     add("problem_diagnosis", tr("التشخيص المعتمد", "Approved diagnosis"), [
@@ -147,6 +160,13 @@ export function buildCasePresentationDeck(input: {
       value("خطة العلاج", "Treatment mechanics", plan.mechanicsSummary),
     ]);
   }
+  const retention = record.retention;
+  add("retention_plan", tr("التثبيت والاستبقاء", "Retention & stability"), [
+    value("تاريخ فك التقويم", "Debond date", retention.debondDate),
+    value("المثبت العلوي", "Upper retainer", retention.upperRetainerType),
+    value("المثبت السفلي", "Lower retainer", retention.lowerRetainerType),
+    value("بروتوكول الارتداء", "Wear protocol", retention.wearProtocol),
+  ]);
   for (const session of input.sessionSummaries ?? []) {
     add("sessions_timeline", tr("جلسة الشدّ", "Adjustment visit"), [
       value("التاريخ", "Date", session.date),

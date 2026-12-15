@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, Save, ShieldAlert } from "lucide-react";
+import { AlertTriangle, FileBox, Printer, Save, Scan, ShieldAlert, Table } from "lucide-react";
 import type { AssessmentCase } from "@/lib/patient-workflow-cases";
 import { PatientOrtho } from "@/components/PatientOrtho";
 import type { ClinicalNavigationContext } from "@/lib/patient-navigation";
@@ -19,9 +19,15 @@ import { MiniCastAnalysis } from "./MiniCastAnalysis";
 import { MiniFrontalAnalysis, type FrontalInput } from "./MiniFrontalAnalysis";
 import { verifyMiniFrontalRaster } from "@/lib/mini-ortho-frontal-trace";
 import type { SavedMiniFrontalDraft } from "@/lib/mini-ortho-frontal-draft";
+import { MiniFacialPhotoAnalysis, type FacialInput } from "./MiniFacialPhotoAnalysis";
+import { isMiniFacialView, verifyMiniFacialRaster } from "@/lib/mini-ortho-facial-trace";
+import { MINI_FACIAL_DRAFTS_KEY, type SavedMiniFacialDraft } from "@/lib/mini-ortho-facial-draft";
+import { MiniManualCephPanel } from "./MiniManualCephPanel";
 import { recordedMiniCastStage } from "@/lib/mini-ortho-cast-input";
 import type { SavedMiniCastDraft } from "@/lib/mini-ortho-cast-draft";
 import type { MiniCephDraft } from "@/lib/mini-ortho-ceph-draft";
+import { Model3DViewer } from "./orthocore/components/Model3DViewer";
+import { CbctStudio } from "./orthocore/components/CbctStudio";
 
 // Exact OrthoCore UI & Clinical Studios (ported cleanly over AQLAN PostgreSQL & Auth)
 import type { Language, PatientCase, UserRole } from "./orthocore/types/ortho";
@@ -97,10 +103,14 @@ function PatientWorkspace({
   const [lang, setLang] = useState<Language>("ar");
 
   const [activeTab, setActiveTab] = useState<OrthoWorkspaceTabId>(initialTab);
+  const [analysisSection, setAnalysisSection] = useState<"all" | "ceph" | "facial" | "cast" | "models3d" | "cbct" | "compare" | "archive">("all");
+  const [selected3DUrl, setSelected3DUrl] = useState<string | undefined>(undefined);
+  const [selectedDicomUrl, setSelectedDicomUrl] = useState<string | undefined>(undefined);
   const nativePaneGuard = useRef<(() => boolean) | null>(null);
   const analysisPaneGuard = useRef<(() => boolean) | null>(null);
   const castPaneGuard = useRef<(() => boolean) | null>(null);
   const frontalPaneGuard = useRef<(() => boolean) | null>(null);
+  const facialPaneGuard = useRef<(() => boolean) | null>(null);
   const unresolvedMeasurementSave = useRef(false);
 
   const [record, setRecord] = useState<OrthoWorkspaceRecord>(() =>
@@ -244,7 +254,7 @@ function PatientWorkspace({
 
   const canLeavePane = useCallback(() => canLeaveMiniOrthoPane(
     activeTab === "sessions" ? nativePaneGuard.current : activeTab === "analysis"
-      ? () => (analysisPaneGuard.current?.() ?? true) && (castPaneGuard.current?.() ?? true) && (frontalPaneGuard.current?.() ?? true) : null,
+      ? () => (analysisPaneGuard.current?.() ?? true) && (castPaneGuard.current?.() ?? true) && (frontalPaneGuard.current?.() ?? true) && (facialPaneGuard.current?.() ?? true) : null,
     !!autosaveTimer.current, saveInFlight.current, savingState === "error",
   ), [activeTab, savingState]);
   useEffect(() => onNavigationGuardChange?.(canLeavePane), [onNavigationGuardChange, canLeavePane]);
@@ -462,6 +472,79 @@ function PatientWorkspace({
       saveInFlight.current = false;
     }
   }, [frontalPhotos, patientId, perms, loadedTicket]);
+
+  const registerFacialPaneGuard = useCallback((guard: () => boolean) => {
+    facialPaneGuard.current = guard;
+    return () => { if (facialPaneGuard.current === guard) facialPaneGuard.current = null; };
+  }, []);
+  const facialPhotos = useMemo(() => liveCase === null || !canViewPhotos ? [] : liveDocs.flatMap(doc => {
+    if (doc.removedAt !== null || doc.parentDocumentId != null) return [];
+    const docRow = {
+      ...doc, patientId, orthoCaseId: doc.orthoCaseId ?? null, removedAt: doc.removedAt,
+      mimeType: doc.mimeType ?? "", width: doc.width ?? null, height: doc.height ?? null,
+    };
+    const raster = verifyMiniFacialRaster({ patientId, caseId: liveCase.id }, docRow)
+      ?? verifyMiniFacialRaster({ patientId, caseId: liveCase.id }, docRow, "extraoral_profile");
+    return raster ? [{ ...raster, title: doc.title }] : [];
+  }), [liveCase, canViewPhotos, liveDocs, patientId]);
+  const facialDrafts = useMemo(() => {
+    const entries = workspaceMatchesCase ? record.orthoCoreCase?.[MINI_FACIAL_DRAFTS_KEY] : null;
+    if (!Array.isArray(entries)) return [];
+    return entries.filter((row): row is SavedMiniFacialDraft =>
+      row?.status === "draft" && typeof row.id === "string" && row.id.startsWith("mini-facial-") &&
+      isMiniFacialView(row.view) && row.landmarks && Array.isArray(row.metrics) && facialPhotos.some(photo =>
+        row.documentId === photo.documentId && row.stage === photo.stage && row.imageWidth === photo.width && row.imageHeight === photo.height));
+  }, [facialPhotos, record.orthoCoreCase, workspaceMatchesCase]);
+
+  const saveFacialDraft = useCallback(async (facial: FacialInput) => {
+    const current = latestRecordRef.current;
+    if (unresolvedMeasurementSave.current) throw new Error("حدّث الصفحة للتحقق من الحفظ السابق قبل محاولة أخرى.");
+    if (loadTicket.current !== loadedTicket || current.patientId !== patientId || current.orthoCaseId === null ||
+        !isMiniFacialView(facial.view) ||
+        !facialPhotos.some(photo => photo.caseId === current.orthoCaseId && photo.documentId === facial.documentId
+          && photo.stage === facial.stage) || !perms.can("records.edit") || !perms.can("photos.view") ||
+        !perms.can("measurements.perform") || !perms.canField("previousPhotos") || !perms.canSection("frontal_drafts") ||
+        saveInFlight.current || autosaveTimer.current) {
+      throw new Error("الحالة غير جاهزة للحفظ. راجع الحالة والصلاحيات.");
+    }
+    saveInFlight.current = true;
+    unresolvedMeasurementSave.current = true;
+    const endpoint = `/api/ortho/workspace/${patientId}?orthoCaseId=${current.orthoCaseId}`;
+    try {
+      const response = await fetch(endpoint, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ operation: "append-facial-draft", facial, expectedRevision: current.revision }),
+      });
+      const payload = await response.json().catch(() => null);
+      if (!response.ok) {
+        if (response.status < 500 && response.status !== 409) unresolvedMeasurementSave.current = false;
+        throw new Error(payload?.message ?? "تعذّر حفظ مسودة البروفايل/الابتسامة.");
+      }
+      if (response.status !== 201 || typeof payload?.draftId !== "string" || payload.revision !== current.revision + 1) {
+        throw new Error("تعذّر التحقق من وصل الحفظ.");
+      }
+      const read = await fetch(endpoint, { cache: "no-store" });
+      const data = await read.json().catch(() => null) as { workspace?: OrthoWorkspaceRecord } | null;
+      const persisted = data?.workspace;
+      const entries = persisted?.orthoCoreCase?.[MINI_FACIAL_DRAFTS_KEY];
+      if (!read.ok || loadTicket.current !== loadedTicket || !persisted || persisted.patientId !== patientId ||
+        persisted.orthoCaseId !== current.orthoCaseId || persisted.revision < payload.revision ||
+        !Array.isArray(entries) || !entries.some(entry => entry?.id === payload.draftId &&
+          entry.documentId === facial.documentId && entry.stage === facial.stage && entry.view === facial.view)) {
+        throw new Error("تعذّر التأكد من إعادة فتح المسودة.");
+      }
+      latestRecordRef.current = persisted;
+      setRecord(persisted);
+      unresolvedMeasurementSave.current = false;
+    } catch (error) {
+      if (unresolvedMeasurementSave.current) {
+        throw new Error("نتيجة الحفظ غير مؤكدة أو تغيّر السجل. حدّث الصفحة للتحقق قبل محاولة جديدة.");
+      }
+      throw error;
+    } finally {
+      saveInFlight.current = false;
+    }
+  }, [facialPhotos, patientId, perms, loadedTicket]);
 
   const orthoCoreDraft: PatientCase = useMemo(
     () =>
@@ -704,6 +787,17 @@ function PatientWorkspace({
                 {lang === "ar" ? "EN" : "عربي"}
               </button>
 
+              {!isBlindOnly && perms.can("reports.print") && perms.canSection("reports") && activeTab !== "reports" ? (
+                <button
+                  type="button"
+                  onClick={() => { if (canLeavePane()) setActiveTab("reports"); }}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold border border-slate-300 bg-white hover:bg-slate-50 text-navy-900 rounded-lg whitespace-nowrap shrink-0"
+                >
+                  <Printer className="w-3.5 h-3.5 text-teal-700" />
+                  <span>{tr(lang, "التقارير والطباعة", "Reports & Print")}</span>
+                </button>
+              ) : null}
+
               {needsExtendedWorkspace && activeTab !== "analysis" && !isBlindOnly && canEdit ? (
                 <button
                   type="button"
@@ -814,30 +908,324 @@ function PatientWorkspace({
               />
             )}
 
-            {activeTab === "analysis" && perms.canSection("ceph") && canViewPhotos && !documentsUnavailable && (
-              <div className="space-y-4">
-                <MiniCephAnalysis key={`ceph-editor:${patientId}:${liveCase?.id ?? "intake"}`} documents={cephDocuments} traces={cephDrafts}
-                  canDraw={perms.can("measurements.perform") && perms.can("records.edit")}
-                  onSave={saveCephDraft} registerGuard={registerAnalysisPaneGuard} />
+            {activeTab === "analysis" && (
+              <div className="mb-4 flex flex-wrap items-center gap-1.5 rounded-xl border border-slate-200 bg-white p-2 text-xs shadow-sm" role="navigation" aria-label="أقسام القياسات والتحليلات">
+                {(
+                  [
+                    ["all", "الكل", "All Studios"],
+                    ["ceph", "السيفالومتري والقيم اليدوية", "Cephalometric & Manual Lab"],
+                    ["facial", "تحليل الصور (8 مناظر)", "Photo Analysis (8 Views)"],
+                    ["cast", "المسافة وبولتون والقوالب", "Space, Bolton & Casts"],
+                    ["models3d", "النماذج 3D (STL/OBJ)", "3D Models (STL/OBJ)"],
+                    ["cbct", "الأشعة المقطعية CBCT", "CBCT / DICOM"],
+                    ["compare", "مقارنة المراحل والسجل", "Compare & Studies Log"],
+                    ["archive", "أرشيف الدراسات", "Studies Archive"],
+                  ] as const
+                ).map(([secId, ar, en]) => (
+                  <button
+                    key={secId}
+                    type="button"
+                    aria-pressed={analysisSection === secId}
+                    onClick={() => setAnalysisSection(secId)}
+                    className={`rounded-lg px-2.5 py-1.5 font-semibold transition-colors ${
+                      analysisSection === secId
+                        ? "bg-navy-900 text-white shadow-sm"
+                        : "bg-slate-50 text-slate-700 hover:bg-slate-100"
+                    }`}
+                  >
+                    {lang === "ar" ? ar : en}
+                  </button>
+                ))}
               </div>
             )}
 
-            {activeTab === "analysis" && perms.canSection("ceph") && canViewPhotos && (
-              <MiniCephArchive key={`ceph-archive:${patientId}:${liveCase?.id ?? "intake"}`} patientId={patientId}
-                caseId={liveCase?.id ?? null} />
+            {activeTab === "analysis" && (analysisSection === "all" || analysisSection === "ceph") && perms.canSection("ceph") && canViewPhotos && !documentsUnavailable && (
+              <div className="mb-4 space-y-4">
+                <MiniCephAnalysis key={`ceph-editor:${patientId}:${liveCase?.id ?? "intake"}`} documents={cephDocuments} traces={cephDrafts}
+                  canDraw={perms.can("measurements.perform") && perms.can("records.edit")}
+                  onSave={saveCephDraft} registerGuard={registerAnalysisPaneGuard} />
+                <MiniManualCephPanel
+                  key={`manual-ceph:${patientId}:${liveCase?.id ?? "intake"}`}
+                  lang={lang}
+                  canEdit={perms.can("measurements.perform") && perms.can("records.edit")}
+                  initialMetrics={
+                    Array.isArray(record.orthoCoreCase?.analyses)
+                      ? (record.orthoCoreCase.analyses.find((a) => a?.analysisType === "cephalometric")?.metrics ?? [])
+                      : []
+                  }
+                  onSaveSummary={(summaryBlock) => {
+                    const prev = orthoCoreDraft.diagnosis.objectiveFindingsSummary?.trim() || "";
+                    handleOrthoCoreUpdate(
+                      {
+                        ...orthoCoreDraft,
+                        diagnosis: {
+                          ...orthoCoreDraft.diagnosis,
+                          objectiveFindingsSummary: prev ? `${prev}\n\n${summaryBlock}` : summaryBlock,
+                        },
+                      },
+                      { ar: "حفظ قيم السيفالومتري اليدوية ضمن الموجودات السريرية", en: "Saved manual cephalometric lab values to clinical findings" },
+                    );
+                  }}
+                />
+              </div>
             )}
 
-            {activeTab === "analysis" && liveCase && perms.can("records.read") && perms.canSection("cast_drafts") && (
-              <MiniCastAnalysis key={`cast-measurements:${patientId}:${liveCase.id}:${castStage ?? "unset"}`} stage={castStage}
-                drafts={castDrafts} canEdit={perms.can("cast_drafts.edit")} onSave={saveCastDraft}
-                registerGuard={registerCastPaneGuard} />
+            {activeTab === "analysis" && analysisSection === "compare" && (
+              <div className="mb-4 rounded-2xl border border-slate-200 bg-white p-4 space-y-4 shadow-sm" aria-label="لوحة مقارنة التحليلات والمراحل">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
+                  <h3 className="text-sm font-bold text-slate-900 inline-flex items-center gap-2">
+                    <Table className="w-4 h-4 text-teal-700" />
+                    <span>{tr(lang, "مقارنة التحليلات المحفوظة عبر المراحل وسجل الدراسات التشخيصية", "Longitudinal Analyses Comparison & Diagnostic Studies Log")}</span>
+                  </h3>
+                  <span className="text-xs font-mono text-slate-500">
+                    {tr(
+                      lang,
+                      `إجمالي المسودات: ${cephDrafts.length + frontalDrafts.length + facialDrafts.length + castDrafts.length}`,
+                      `Total saved drafts: ${cephDrafts.length + frontalDrafts.length + facialDrafts.length + castDrafts.length}`,
+                    )}
+                  </span>
+                </div>
+
+                {cephDrafts.length > 0 && (
+                  <div className="space-y-2">
+                    <h4 className="text-xs font-bold text-slate-800">{tr(lang, "مقارنة السيفالومتري عبر المراحل والإصدارات", "Cephalometric Measurements Across Stages & Versions")}</h4>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-xs border-collapse border border-slate-200 rounded-lg overflow-hidden">
+                        <thead>
+                          <tr className="bg-slate-100 text-slate-700">
+                            <th className="p-2 text-start border border-slate-200">{tr(lang, "المعيار", "Metric")}</th>
+                            {cephDrafts.slice(0, 6).map((d) => (
+                              <th key={d.id} className="p-2 text-center font-mono border border-slate-200">
+                                {d.stage} (v{d.version})
+                              </th>
+                            ))}
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {(["SNA", "SNB", "ANB", "FMA", "SN_GOGN", "U1_SN", "IMPA", "INTERINCISAL", "WITS_MM"] as const).map((metricKey) => {
+                            const vals = cephDrafts.slice(0, 6).map((d) => {
+                              const doc = cephDocuments.find((c) => c.documentId === d.documentId && c.stage === d.stage);
+                              if (!doc) return null;
+                              const res = compileMiniCephTrace({ patientId, caseId: doc.caseId }, doc, {
+                                documentId: doc.documentId, stage: doc.stage, system: "all", landmarks: d.landmarks, calibration: d.calibration,
+                              });
+                              return res.ok ? res.metrics.find((m) => m.key === metricKey)?.value ?? null : null;
+                            });
+                            if (!vals.some((v) => v !== null)) return null;
+                            return (
+                              <tr key={metricKey}>
+                                <td className="p-2 font-mono font-semibold border border-slate-200">{metricKey}</td>
+                                {vals.map((val, idx) => (
+                                  <td key={idx} className="p-2 text-center font-mono border border-slate-200" dir="ltr">
+                                    {val ?? "—"}
+                                  </td>
+                                ))}
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+
+                <div className="space-y-2">
+                  <h4 className="text-xs font-bold text-slate-800">{tr(lang, "سجل جميع الدراسات التشخيصية المحفوظة لهذه الحالة", "All Saved Diagnostic Studies for This Case")}</h4>
+                  {cephDrafts.length + frontalDrafts.length + facialDrafts.length + castDrafts.length === 0 ? (
+                    <p className="text-xs text-slate-500 rounded-lg border border-dashed border-slate-200 p-3">
+                      {tr(lang, "لا توجد دراسات محفوظة لهذه الحالة بعد. ابدأ من السيفالو أو تحليل الصور أو قياسات القوالب.", "No saved studies for this case yet.")}
+                    </p>
+                  ) : (
+                    <div className="divide-y divide-slate-100 rounded-xl border border-slate-200">
+                      {cephDrafts.map((d) => (
+                        <div key={d.id} className="flex flex-wrap items-center justify-between gap-2 p-2.5 text-xs">
+                          <div>
+                            <span className="font-bold text-slate-900">{tr(lang, "تحليل سيفالومتري", "Cephalometric Trace")}</span>{" "}
+                            <span className="rounded bg-sky-100 px-1.5 py-0.5 font-mono text-[11px] text-sky-900">{d.stage} · v{d.version}</span>{" "}
+                            <span className="text-slate-500">({Object.keys(d.landmarks).length} {tr(lang, "معلم", "landmarks")})</span>
+                          </div>
+                          <button type="button" onClick={() => setAnalysisSection("ceph")} className="rounded border border-slate-300 px-2 py-1 font-semibold hover:bg-slate-50">
+                            {tr(lang, "فتح في السيفالو", "Open in Ceph")}
+                          </button>
+                        </div>
+                      ))}
+                      {frontalDrafts.map((d, idx) => (
+                        <div key={d.id} className="flex flex-wrap items-center justify-between gap-2 p-2.5 text-xs">
+                          <div>
+                            <span className="font-bold text-slate-900">{tr(lang, "تحليل الوجه الأمامي", "Frontal Photo Analysis")}</span>{" "}
+                            <span className="rounded bg-indigo-100 px-1.5 py-0.5 font-mono text-[11px] text-indigo-900">{d.stage} · #{frontalDrafts.length - idx}</span>{" "}
+                            <span className="text-slate-500">{d.createdAt.slice(0, 10)}</span>
+                          </div>
+                          <button type="button" onClick={() => setAnalysisSection("facial")} className="rounded border border-slate-300 px-2 py-1 font-semibold hover:bg-slate-50">
+                            {tr(lang, "فتح في تحليل الصور", "Open in Photos")}
+                          </button>
+                        </div>
+                      ))}
+                      {facialDrafts.map((d) => (
+                        <div key={d.id} className="flex flex-wrap items-center justify-between gap-2 p-2.5 text-xs">
+                          <div>
+                            <span className="font-bold text-slate-900">{tr(lang, "تحليل صور خارج/داخل الفم", "Extra/Intraoral Photo Analysis")}</span>{" "}
+                            <span className="rounded bg-teal-100 px-1.5 py-0.5 font-mono text-[11px] text-teal-900">{d.view} · {d.stage} · v{d.version}</span>{" "}
+                            <span className="text-slate-500">{d.createdAt.slice(0, 10)}</span>
+                          </div>
+                          <button type="button" onClick={() => setAnalysisSection("facial")} className="rounded border border-slate-300 px-2 py-1 font-semibold hover:bg-slate-50">
+                            {tr(lang, "فتح في تحليل الصور", "Open in Photos")}
+                          </button>
+                        </div>
+                      ))}
+                      {castDrafts.map((d) => (
+                        <div key={d.id} className="flex flex-wrap items-center justify-between gap-2 p-2.5 text-xs">
+                          <div>
+                            <span className="font-bold text-slate-900">{tr(lang, "تحليل القوالب وبولتون والمسافة", "Cast, Bolton & Space Analysis")}</span>{" "}
+                            <span className="rounded bg-amber-100 px-1.5 py-0.5 font-mono text-[11px] text-amber-900">{d.input.stage}</span>{" "}
+                            <span className="text-slate-500">{d.createdAt.slice(0, 10)}</span>
+                          </div>
+                          <button type="button" onClick={() => setAnalysisSection("cast")} className="rounded border border-slate-300 px-2 py-1 font-semibold hover:bg-slate-50">
+                            {tr(lang, "فتح في القوالب", "Open in Casts")}
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
             )}
 
-            {activeTab === "analysis" && liveCase && workspaceMatchesCase && canViewPhotos &&
+            {activeTab === "analysis" && (analysisSection === "all" || analysisSection === "archive") && perms.canSection("ceph") && canViewPhotos && (
+              <div className="mb-4 space-y-3">
+                {workspaceMatchesCase && (cephDrafts.length > 0 || frontalDrafts.length > 0 || facialDrafts.length > 0 || castDrafts.length > 0) && (
+                  <div className="rounded-xl border border-slate-200 bg-white p-3.5 text-xs space-y-2" aria-label="ملخص أرشيف مسودات الحالة">
+                    <p className="font-bold text-slate-900">
+                      {tr(lang, "أرشيف دراسات ومسودات الحالة الحالية", "Current Case Saved Studies Summary")}
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      <span className="rounded-md bg-slate-100 px-2.5 py-1 font-medium text-slate-800">
+                        {tr(lang, `سيفالو: ${cephDrafts.length}`, `Ceph: ${cephDrafts.length}`)}
+                      </span>
+                      <span className="rounded-md bg-slate-100 px-2.5 py-1 font-medium text-slate-800">
+                        {tr(lang, `وجه أمامي: ${frontalDrafts.length}`, `Frontal: ${frontalDrafts.length}`)}
+                      </span>
+                      <span className="rounded-md bg-slate-100 px-2.5 py-1 font-medium text-slate-800">
+                        {tr(lang, `صور خارج وداخل الفم: ${facialDrafts.length}`, `Extra/Intraoral Photos: ${facialDrafts.length}`)}
+                      </span>
+                      <span className="rounded-md bg-slate-100 px-2.5 py-1 font-medium text-slate-800">
+                        {tr(lang, `المسافة وبولتون: ${castDrafts.length}`, `Cast/Bolton: ${castDrafts.length}`)}
+                      </span>
+                    </div>
+                  </div>
+                )}
+                <MiniCephArchive key={`ceph-archive:${patientId}:${liveCase?.id ?? "intake"}`} patientId={patientId}
+                  caseId={liveCase?.id ?? null} />
+              </div>
+            )}
+
+            {activeTab === "analysis" && (analysisSection === "all" || analysisSection === "cast") && liveCase && perms.can("records.read") && perms.canSection("cast_drafts") && (
+              <div className="mb-4">
+                <MiniCastAnalysis key={`cast-measurements:${patientId}:${liveCase.id}:${castStage ?? "unset"}`} stage={castStage}
+                  drafts={castDrafts} canEdit={perms.can("cast_drafts.edit")} onSave={saveCastDraft}
+                  registerGuard={registerCastPaneGuard} />
+              </div>
+            )}
+
+            {activeTab === "analysis" && (analysisSection === "all" || analysisSection === "facial") && liveCase && workspaceMatchesCase && canViewPhotos &&
               perms.canSection("frontal_drafts") && !documentsUnavailable && (
-              <MiniFrontalAnalysis key={`frontal-measurements:${patientId}:${liveCase.id}`} photos={frontalPhotos} drafts={frontalDrafts}
-                canEdit={perms.can("measurements.perform") && perms.can("records.edit")} onSave={saveFrontalDraft}
-                registerGuard={registerFrontalPaneGuard} />
+              <div className="mb-4 space-y-4">
+                <MiniFrontalAnalysis key={`frontal-measurements:${patientId}:${liveCase.id}`} photos={frontalPhotos} drafts={frontalDrafts}
+                  canEdit={perms.can("measurements.perform") && perms.can("records.edit")} onSave={saveFrontalDraft}
+                  registerGuard={registerFrontalPaneGuard} />
+                <MiniFacialPhotoAnalysis key={`facial-measurements:${patientId}:${liveCase.id}`} photos={facialPhotos} drafts={facialDrafts}
+                  canEdit={perms.can("measurements.perform") && perms.can("records.edit")} onSave={saveFacialDraft}
+                  registerGuard={registerFacialPaneGuard} />
+              </div>
+            )}
+
+            {activeTab === "analysis" && (analysisSection === "all" || analysisSection === "models3d") && perms.canSection("media") && canViewPhotos && (
+              <div className="mb-4 rounded-2xl border border-slate-200 bg-white p-4 space-y-3 shadow-sm">
+                {(() => {
+                  const stlDocs = orthoCoreDraft.media.filter((m) => m.mediaKind === "model3d" && !m.isHiddenDocument);
+                  return (
+                    <>
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <span className="font-bold text-sm text-slate-900 inline-flex items-center gap-2">
+                          <FileBox className="w-4 h-4 text-teal-700" />
+                          {tr(lang, "استوديو النماذج ثلاثية الأبعاد (STL / OBJ) والقياس الرقمي", "3D Dental Models (STL / OBJ) & Digital Caliper Studio")}
+                        </span>
+                        {stlDocs.length > 0 && (
+                          <select
+                            value={selected3DUrl ?? stlDocs[0].originalUrl}
+                            onChange={(e) => setSelected3DUrl(e.target.value)}
+                            className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs"
+                          >
+                            {stlDocs.map((d) => (
+                              <option key={d.id} value={d.originalUrl}>{d.title}</option>
+                            ))}
+                          </select>
+                        )}
+                      </div>
+                      <Model3DViewer
+                        key={`embedded-3d:${liveCase?.id ?? "intake"}:${selected3DUrl ?? stlDocs[0]?.originalUrl ?? "local"}`}
+                        open
+                        embedded
+                        lang={lang}
+                        initialUrl={selected3DUrl ?? stlDocs[0]?.originalUrl}
+                        title={stlDocs.find((d) => d.originalUrl === (selected3DUrl ?? stlDocs[0]?.originalUrl))?.title}
+                        onSaveMeasurement={(distMm, label) => {
+                          const line = `[3D STL] ${label}: ${distMm} mm`;
+                          const prev = orthoCoreDraft.diagnosis.objectiveFindingsSummary?.trim() || "";
+                          handleOrthoCoreUpdate(
+                            {
+                              ...orthoCoreDraft,
+                              diagnosis: {
+                                ...orthoCoreDraft.diagnosis,
+                                objectiveFindingsSummary: prev ? `${prev}\n${line}` : line,
+                              },
+                            },
+                            { ar: `تسجيل قياس نموذج 3D (${label}: ${distMm} مم)`, en: `Recorded 3D model measurement (${label}: ${distMm} mm)` },
+                          );
+                        }}
+                      />
+                    </>
+                  );
+                })()}
+              </div>
+            )}
+
+            {activeTab === "analysis" && (analysisSection === "all" || analysisSection === "cbct") && perms.canSection("media") && canViewPhotos && (
+              <div className="mb-4 rounded-2xl border border-slate-200 bg-white p-4 space-y-3 shadow-sm">
+                {(() => {
+                  const dcmDocs = orthoCoreDraft.media.filter((m) => m.mediaKind === "dicom" && !m.isHiddenDocument);
+                  return (
+                    <>
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <span className="font-bold text-sm text-slate-900 inline-flex items-center gap-2">
+                          <Scan className="w-4 h-4 text-teal-700" />
+                          {tr(lang, "استوديو الأشعة المقطعية ثلاثية الأبعاد (CBCT / DICOM MPR)", "CBCT / DICOM 3-Plane MPR & MIP Studio")}
+                        </span>
+                        {dcmDocs.length > 0 && (
+                          <select
+                            value={selectedDicomUrl ?? dcmDocs[0].originalUrl}
+                            onChange={(e) => setSelectedDicomUrl(e.target.value)}
+                            className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs"
+                          >
+                            {dcmDocs.map((d) => (
+                              <option key={d.id} value={d.originalUrl}>{d.title}</option>
+                            ))}
+                          </select>
+                        )}
+                      </div>
+                      <CbctStudio
+                        key={`embedded-cbct:${liveCase?.id ?? "intake"}:${selectedDicomUrl ?? dcmDocs[0]?.originalUrl ?? "local"}`}
+                        patient={orthoCoreDraft}
+                        lang={lang}
+                        role={orthoRole}
+                        actorName={actorName}
+                        initialUrl={selectedDicomUrl ?? dcmDocs[0]?.originalUrl}
+                        onChange={handleOrthoCoreUpdate}
+                      />
+                    </>
+                  );
+                })()}
+              </div>
             )}
 
             {activeTab === "diagnosis" && perms.canSection("diagnosis") && (
@@ -886,8 +1274,18 @@ function PatientWorkspace({
             )}
 
             {activeTab === "reports" && perms.canSection("reports") && (
-              <ReportsTab key={liveCase?.id ?? "intake"} patientId={patientId} orthoCaseId={liveCase?.id ?? null}
-                media={orthoCoreDraft.media} lang={lang} canPrint={perms.can("reports.print")} canExport={perms.can("reports.export")}
+              <ReportsTab
+                key={liveCase?.id ?? "intake"}
+                patientId={patientId}
+                orthoCaseId={liveCase?.id ?? null}
+                media={orthoCoreDraft.media}
+                lang={lang}
+                canPrint={perms.can("reports.print")}
+                canExport={perms.can("reports.export")}
+                patient={orthoCoreDraft}
+                actorName={actorName}
+                canEdit={canEdit}
+                onChange={handleOrthoCoreUpdate}
               />
             )}
           </fieldset>

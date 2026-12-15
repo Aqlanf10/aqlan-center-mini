@@ -8,9 +8,12 @@ import {
   CheckCircle2,
   Columns2,
   Edit3,
+  Eye,
   FileBox,
+  LayoutGrid,
   Scan,
   Upload,
+  X,
 } from 'lucide-react';
 import { Language, MediaKind, MediaRecord, PatientCase, RecordStage, UserRole } from '../../types/ortho';
 import type { PreviousCaseMediaGroup } from '../../utils/caseAdapter';
@@ -18,6 +21,8 @@ import { REQUIRED_T0_VIEWS, VIEW_TYPE_LABELS, tr } from '../../i18n/translations
 import { api } from '../../services/api';
 import { PhotoEditorModal } from '../PhotoEditorModal';
 import { SavedPhotoAppearance } from '../SavedPhotoAppearance';
+import { DicomViewerModal } from '../DicomViewerModal';
+import { Model3DViewer } from '../Model3DViewer';
 
 interface MediaTabProps {
   patient: PatientCase;
@@ -54,24 +59,45 @@ export const MediaTab: React.FC<MediaTabProps> = ({
 
   const [compareMode, setCompareMode] = useState(false);
   const [compareView, setCompareView] = useState<string>('extraoral_smile');
+  const [collageMode, setCollageMode] = useState(false);
+  const [collageStage, setCollageStage] = useState<RecordStage>('T0');
+  const [lightboxMedia, setLightboxMedia] = useState<MediaRecord | null>(null);
 
   const [editorMedia, setEditorMedia] = useState<MediaRecord | null>(null);
+  const [dicomOpen, setDicomOpen] = useState<{ open: boolean; url?: string; title?: string; mediaId?: string }>({ open: false });
+  const [model3DOpen, setModel3DOpen] = useState<{ open: boolean; url?: string; title?: string }>({ open: false });
+  const [uploadError, setUploadError] = useState('');
 
   const canUpload = canUploadPhotos && (role === 'doctor' || role === 'assistant' || role === 'admin');
   const handleFiles = async (files: FileList | null) => {
     if (!files || files.length === 0 || !canUpload) return;
     setUploading(true);
+    setUploadError('');
     try {
       const added: MediaRecord[] = [];
       for (let i = 0; i < files.length; i++) {
         const f = files[i];
         const lower = f.name.toLowerCase();
-        const detectedKind = lower.endsWith('.pdf') ? 'document' : uploadKind;
+        const detectedKind: MediaKind = lower.endsWith('.dcm')
+          ? 'dicom'
+          : lower.endsWith('.stl') || lower.endsWith('.obj')
+            ? 'model3d'
+            : lower.endsWith('.pdf')
+              ? 'document'
+              : uploadKind;
         const labelObj = VIEW_TYPE_LABELS[uploadView];
-        const displayTitle = `${labelObj ? (lang === 'ar' ? labelObj.ar : labelObj.en) : f.name} (${uploadStage})`;
+        const displayTitle =
+          detectedKind === 'dicom' || detectedKind === 'model3d'
+            ? `${f.name} (${uploadStage})`
+            : `${labelObj ? (lang === 'ar' ? labelObj.ar : labelObj.en) : f.name} (${uploadStage})`;
         const uploaded = await api.uploadFile({ patientId, orthoCaseId: activeCaseId }, f, {
           title: displayTitle,
-          kind: detectedKind === 'radiograph' ? 'xray' : detectedKind === 'document' ? 'other' : 'photo',
+          kind:
+            detectedKind === 'radiograph' || detectedKind === 'dicom'
+              ? 'xray'
+              : detectedKind === 'document' || detectedKind === 'model3d'
+                ? 'other'
+                : 'photo',
           takenOn: captureDate,
           photoStage: uploadStage,
           photoView: uploadView,
@@ -112,6 +138,8 @@ export const MediaTab: React.FC<MediaTabProps> = ({
           },
         );
       }
+    } catch (err) {
+      setUploadError(err instanceof Error ? err.message : tr(lang, 'تعذّر رفع الملف.', 'File upload failed.'));
     } finally {
       setUploading(false);
     }
@@ -139,7 +167,33 @@ export const MediaTab: React.FC<MediaTabProps> = ({
               )}
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setModel3DOpen({ open: true })}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border bg-white border-slate-300 text-slate-700 hover:bg-slate-50"
+            >
+              <FileBox className="w-3.5 h-3.5 text-teal-700" />
+              <span>{tr(lang, 'عارض النماذج 3D (STL)', '3D STL Viewer')}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setDicomOpen({ open: true })}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border bg-white border-slate-300 text-slate-700 hover:bg-slate-50"
+            >
+              <Scan className="w-3.5 h-3.5 text-teal-700" />
+              <span>{tr(lang, 'عارض CBCT / DICOM', 'CBCT / DICOM Viewer')}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setCollageMode((v) => !v)}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border ${
+                collageMode ? 'bg-navy-900 border-navy-900 text-white' : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              <LayoutGrid className="w-3.5 h-3.5" />
+              <span>{tr(lang, 'لوحة الصور القياسية (8 مناظر)', '8-View Clinical Board')}</span>
+            </button>
             <button
               type="button"
               onClick={() => setCompareMode((v) => !v)}
@@ -175,6 +229,98 @@ export const MediaTab: React.FC<MediaTabProps> = ({
           })}
         </div>
       </div>
+
+      {/* 8-View Standard Orthodontic Clinical Photo Board */}
+      {collageMode && (
+        <div className="bg-slate-950 border border-slate-800 rounded-xl p-4 space-y-3 text-white">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h4 className="text-sm font-bold">
+              {tr(lang, 'لوحة الصور التقويمية القياسية (3 خارج فموي + 5 داخل فموي)', 'Standard 8-View Orthodontic Photo Composite')}
+            </h4>
+            <div className="flex items-center gap-1 text-xs">
+              {stageGroups.map((st) => (
+                <button
+                  key={st}
+                  type="button"
+                  onClick={() => setCollageStage(st)}
+                  className={`px-2.5 py-1 rounded-md font-mono font-semibold ${
+                    collageStage === st ? 'bg-amber-500 text-slate-950' : 'bg-slate-800 text-slate-200 hover:bg-slate-700'
+                  }`}
+                >
+                  {st}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+            {(
+              [
+                'extraoral_frontal',
+                'extraoral_smile',
+                'extraoral_profile',
+                'intraoral_frontal',
+                'intraoral_right',
+                'intraoral_left',
+                'intraoral_upper',
+                'intraoral_lower',
+              ] as const
+            ).map((viewKey) => {
+              const found = patient.media.find((m) => m.stage === collageStage && m.viewType === viewKey && !m.isHiddenDocument);
+              const lbl = VIEW_TYPE_LABELS[viewKey];
+              return (
+                <div key={viewKey} className="rounded-lg border border-slate-800 bg-slate-900 overflow-hidden flex flex-col">
+                  <div className="px-2 py-1 text-[11px] font-semibold text-slate-300 bg-slate-900/90 border-b border-slate-800 truncate">
+                    {lbl ? (lang === 'ar' ? lbl.ar : lbl.en) : viewKey}
+                  </div>
+                  {found ? (
+                    <button
+                      type="button"
+                      onClick={() => setLightboxMedia(found)}
+                      className="relative aspect-[4/3] w-full bg-black overflow-hidden group"
+                    >
+                      <img src={found.derivedUrl || found.originalUrl} alt={found.title} className="size-full object-cover group-hover:scale-105 transition-transform" />
+                    </button>
+                  ) : (
+                    <div className="aspect-[4/3] flex items-center justify-center text-[11px] text-slate-500 px-2 text-center">
+                      {tr(lang, 'غير متوفرة لهذه المرحلة', 'Not captured')}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Full-Screen Clinical Lightbox Preview */}
+      {lightboxMedia && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={lightboxMedia.title}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4"
+          onClick={() => setLightboxMedia(null)}
+        >
+          <div className="relative max-w-5xl w-full space-y-2" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between text-white text-sm">
+              <span className="font-bold">{lightboxMedia.title} ({lightboxMedia.stage})</span>
+              <button
+                type="button"
+                onClick={() => setLightboxMedia(null)}
+                className="rounded-lg bg-white/10 hover:bg-red-600 p-1.5 text-white"
+                aria-label="Close"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <img
+              src={lightboxMedia.derivedUrl || lightboxMedia.originalUrl}
+              alt={lightboxMedia.title}
+              className="max-h-[82vh] w-full rounded-xl object-contain bg-slate-950"
+            />
+          </div>
+        </div>
+      )}
 
       {/* Synchronized Multi-Stage Comparison */}
       {compareMode && (
@@ -265,6 +411,8 @@ export const MediaTab: React.FC<MediaTabProps> = ({
               >
                 <option value="photo">{tr(lang, 'صورة سريرية', 'Clinical Photo')}</option>
                 <option value="radiograph">{tr(lang, 'أشعة (OPG/Ceph)', 'Radiograph')}</option>
+                <option value="dicom">DICOM (.dcm)</option>
+                <option value="model3d">{tr(lang, 'نموذج ثلاثي الأبعاد (.stl / .obj)', '3D Model (.stl / .obj)')}</option>
                 <option value="document">{tr(lang, 'مستند موافقة', 'Document')}</option>
               </select>
             </div>
@@ -292,8 +440,8 @@ export const MediaTab: React.FC<MediaTabProps> = ({
             <p className="text-xs text-slate-500">
               {tr(
                 lang,
-                'اختر صورة سريرية أو أشعة أو مستند PDF.',
-                'Choose a clinical photo, radiograph or PDF.',
+                'اختر صورة سريرية أو أشعة أو ملف DICOM (.dcm) أو نموذج ثلاثي الأبعاد (.stl/.obj) أو PDF.',
+                'Choose clinical photos, radiographs, DICOM (.dcm), 3D models (.stl/.obj), or PDF.',
               )}
             </p>
             <div className="flex items-center gap-2">
@@ -303,7 +451,7 @@ export const MediaTab: React.FC<MediaTabProps> = ({
                 <input
                   type="file"
                   multiple
-                  accept="image/*,.pdf"
+                  accept="image/*,.dcm,.stl,.obj,.pdf"
                   className="hidden"
                   onChange={(e) => handleFiles(e.target.files)}
                 />
@@ -321,6 +469,11 @@ export const MediaTab: React.FC<MediaTabProps> = ({
               </label>
             </div>
           </div>
+          {uploadError && (
+            <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">
+              {uploadError}
+            </p>
+          )}
         </div>
       )}
 
@@ -398,6 +551,28 @@ export const MediaTab: React.FC<MediaTabProps> = ({
                           <span>{tr(lang, 'تحرير وتعليق', 'Edit & Annotate')}</span>
                         </button>
                       </>
+                    )}
+                    {m.mediaKind === 'dicom' && (
+                      <button
+                        type="button"
+                        disabled={m.isHiddenDocument}
+                        onClick={() => setDicomOpen({ open: true, url: m.originalUrl, title: m.title, mediaId: m.id })}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-teal-700 hover:bg-teal-800 text-white rounded-lg"
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                        <span>{tr(lang, 'فتح عارض DICOM', 'Open DICOM Viewer')}</span>
+                      </button>
+                    )}
+                    {m.mediaKind === 'model3d' && (
+                      <button
+                        type="button"
+                        disabled={m.isHiddenDocument}
+                        onClick={() => setModel3DOpen({ open: true, url: m.originalUrl, title: m.title })}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-teal-700 hover:bg-teal-800 text-white rounded-lg"
+                      >
+                        <FileBox className="w-3.5 h-3.5" />
+                        <span>{tr(lang, 'فتح النموذج 3D', 'Open 3D Model')}</span>
+                      </button>
                     )}
                   </div>
                 </div>
@@ -485,6 +660,52 @@ export const MediaTab: React.FC<MediaTabProps> = ({
           );
         }}
       />}
+
+      <DicomViewerModal
+        open={dicomOpen.open}
+        lang={lang}
+        initialUrl={dicomOpen.url}
+        title={dicomOpen.title}
+        patient={patient}
+        role={role}
+        onChange={onChange}
+        onClose={() => setDicomOpen({ open: false })}
+        onCalibrateFromDicom={(pxPerMm, source) => {
+          if (!dicomOpen.mediaId) return;
+          const nextMedia = patient.media.map((item) =>
+            item.id === dicomOpen.mediaId
+              ? { ...item, calibration: { isCalibrated: true, pixelsPerMm: pxPerMm, source, unit: 'mm' as const } }
+              : item,
+          );
+          onChange(
+            { ...patient, media: nextMedia },
+            { ar: `معايرة ملف DICOM (${source})`, en: `Calibrated DICOM (${source})` },
+          );
+          setDicomOpen({ open: false });
+        }}
+      />
+
+      <Model3DViewer
+        open={model3DOpen.open}
+        lang={lang}
+        initialUrl={model3DOpen.url}
+        title={model3DOpen.title}
+        onClose={() => setModel3DOpen({ open: false })}
+        onSaveMeasurement={(distMm, label) => {
+          const line = `[3D STL] ${label}: ${distMm} mm`;
+          const prev = patient.diagnosis.objectiveFindingsSummary?.trim() || '';
+          onChange(
+            {
+              ...patient,
+              diagnosis: {
+                ...patient.diagnosis,
+                objectiveFindingsSummary: prev ? `${prev}\n${line}` : line,
+              },
+            },
+            { ar: `حفظ قياس نموذج 3D (${label}: ${distMm} مم)`, en: `Saved 3D measurement (${label}: ${distMm} mm)` },
+          );
+        }}
+      />
 
     </div>
   );

@@ -65,8 +65,8 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
       visitId: Number.isInteger(Number(source.visitId)) && Number(source.visitId) > 0
         ? Number(source.visitId) : null,
       doneOn, phase,
-      upperWire: text(source.upperWire, 40),
-      lowerWire: text(source.lowerWire, 40),
+      upperWire: text(source.upperWire, 64),
+      lowerWire: text(source.lowerWire, 64),
       elastics,
       elasticNote: text(source.elasticNote, 120),
       done: text(source.done, 400),

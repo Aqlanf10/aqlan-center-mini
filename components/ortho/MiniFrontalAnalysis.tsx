@@ -56,6 +56,7 @@ function FrontalCanvas({ photo, drafts, canEdit, onSave, register }: {
   const [reference, setReference] = useState(() => drafts[0]?.calibration?.reference ?? "");
   const [active, setActive] = useState<FrontalChoice>("Tr");
   const [image, setImage] = useState<"loading" | "ready" | "invalid">("loading");
+  const [overlayMode, setOverlayMode] = useState<"all" | "fifths" | "thirds" | "off">("all");
   const [dirty, setDirty] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
@@ -113,6 +114,18 @@ function FrontalCanvas({ photo, drafts, canEdit, onSave, register }: {
   const latest = drafts[0];
   const metrics = dirty ? preview?.ok ? preview.metrics : [] : latest?.metrics ?? [];
 
+  function reopenDraft(draft: SavedMiniFrontalDraft | undefined) {
+    if (dirty && !window.confirm("لم تُحفظ التعديلات على هذه الصورة. هل تريد استبدالها؟")) return;
+    setLandmarks(draft?.landmarks ?? {});
+    setFirst(draft?.calibration?.first ?? null);
+    setSecond(draft?.calibration?.second ?? null);
+    setMm(String(draft?.calibration?.measuredMm ?? ""));
+    setReference(draft?.calibration?.reference ?? "");
+    setDirty(false);
+    setMessage("");
+    setError("");
+  }
+
   async function save() {
     if (!canPlace || locked.current || !dirty || !preview?.ok) return;
     locked.current = true; setBusy(true); setError(""); setMessage("");
@@ -146,7 +159,31 @@ function FrontalCanvas({ photo, drafts, canEdit, onSave, register }: {
       </div>
     </fieldset>
     <div className="min-w-0">
-      {canEdit && <p className="mb-1 text-xs text-slate-600">اختر معلمًا ثم اضغط الصورة. بلوحة المفاتيح: Enter يضع نقطة أولية والأسهم تحرّكها.</p>}
+      <div className="mb-1.5 flex flex-wrap items-center justify-between gap-1.5 text-xs">
+        {canEdit && <p className="text-slate-600">اختر معلمًا ثم اضغط الصورة. بلوحة المفاتيح: Enter يضع نقطة أولية والأسهم تحرّكها.</p>}
+        <div className="flex flex-wrap items-center gap-1" role="group" aria-label="طبقات تخطيط الوجه الأمامي">
+          {(
+            [
+              ["all", "الأخماس والأثلاث"],
+              ["fifths", "الأخماس الأفقية"],
+              ["thirds", "الأثلاث العمودية"],
+              ["off", "إخفاء الخطوط"],
+            ] as const
+          ).map(([modeId, label]) => (
+            <button
+              key={modeId}
+              type="button"
+              aria-pressed={overlayMode === modeId}
+              onClick={() => setOverlayMode(modeId)}
+              className={`rounded border px-2 py-0.5 text-[11px] font-medium ${
+                overlayMode === modeId ? "bg-slate-900 text-white border-slate-900" : "bg-white text-slate-700 hover:bg-slate-100"
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
       <div dir="ltr" data-testid="mini-frontal-raster" aria-label="صورة تحديد معالم الوجه"
         tabIndex={canPlace ? 0 : undefined} onPointerDown={place} onKeyDown={nudge}
         className="relative w-full select-none rounded bg-slate-900 focus-visible:outline" style={{ aspectRatio: `${photo.width} / ${photo.height}`, cursor: canPlace ? "crosshair" : "default" }}>
@@ -155,6 +192,63 @@ function FrontalCanvas({ photo, drafts, canEdit, onSave, register }: {
           onError={() => setImage("invalid")} onLoad={e => setImage(e.currentTarget.naturalWidth === photo.width &&
             e.currentTarget.naturalHeight === photo.height ? "ready" : "invalid")} />
         <svg className="pointer-events-none absolute inset-0 size-full" viewBox={`0 0 ${photo.width} ${photo.height}`} aria-hidden="true">
+          {/* Classic Rule of Fifths & Vertical Facial Thirds Overlays */}
+          {(overlayMode === "all" || overlayMode === "thirds") && (() => {
+            const leftX = photo.width * 0.08;
+            const rightX = photo.width * 0.92;
+            const pts = [landmarks.Tr, landmarks.G, landmarks.Sn, landmarks.MeS].filter((pt): pt is Point2D => Boolean(pt));
+            return (
+              <g>
+                {pts.map((pt, idx) => (
+                  <line key={`third-${idx}`} x1={leftX} y1={pt.y * photo.height} x2={rightX} y2={pt.y * photo.height}
+                    stroke="#facc15" strokeWidth="1.8" strokeDasharray="6 4" vectorEffect="non-scaling-stroke" />
+                ))}
+                {landmarks.Sn && landmarks.MeS && (
+                  <line
+                    x1={photo.width * 0.14}
+                    y1={(landmarks.Sn.y + (landmarks.MeS.y - landmarks.Sn.y) * 0.333) * photo.height}
+                    x2={photo.width * 0.86}
+                    y2={(landmarks.Sn.y + (landmarks.MeS.y - landmarks.Sn.y) * 0.333) * photo.height}
+                    stroke="#38bdf8" strokeWidth="1.4" strokeDasharray="4 4" vectorEffect="non-scaling-stroke"
+                  />
+                )}
+              </g>
+            );
+          })()}
+          {(overlayMode === "all" || overlayMode === "fifths") && (() => {
+            const topY = photo.height * 0.08;
+            const botY = photo.height * 0.92;
+            const lines: React.ReactNode[] = [];
+            if (landmarks.AlR && landmarks.AlL) {
+              const minX = Math.min(landmarks.AlR.x, landmarks.AlL.x) * photo.width;
+              const maxX = Math.max(landmarks.AlR.x, landmarks.AlL.x) * photo.width;
+              const w = Math.max(4, maxX - minX);
+              for (const [idx, vx] of [minX - w * 2, minX - w, minX, maxX, maxX + w, maxX + w * 2].entries()) {
+                if (vx > 4 && vx < photo.width - 4) {
+                  lines.push(<line key={`fifth-${idx}`} x1={vx} y1={topY} x2={vx} y2={botY}
+                    stroke="#facc15" strokeWidth="1.6" strokeDasharray="5 4" vectorEffect="non-scaling-stroke" />);
+                }
+              }
+            }
+            if (landmarks.PuR && landmarks.PuL) {
+              const midX = ((landmarks.PuR.x + landmarks.PuL.x) / 2) * photo.width;
+              lines.push(
+                <line key="pu-line" x1={landmarks.PuR.x * photo.width} y1={landmarks.PuR.y * photo.height}
+                  x2={landmarks.PuL.x * photo.width} y2={landmarks.PuL.y * photo.height}
+                  stroke="#22c55e" strokeWidth="2" vectorEffect="non-scaling-stroke" />,
+                <line key="mid-line" x1={midX} y1={topY} x2={midX} y2={botY}
+                  stroke="#f97316" strokeWidth="1.8" strokeDasharray="6 4" vectorEffect="non-scaling-stroke" />,
+              );
+            }
+            if (landmarks.ChR && landmarks.ChL) {
+              lines.push(
+                <line key="ch-line" x1={landmarks.ChR.x * photo.width} y1={landmarks.ChR.y * photo.height}
+                  x2={landmarks.ChL.x * photo.width} y2={landmarks.ChL.y * photo.height}
+                  stroke="#f472b6" strokeWidth="2" vectorEffect="non-scaling-stroke" />,
+              );
+            }
+            return <g>{lines}</g>;
+          })()}
           {Object.entries(landmarks).map(([key,p]) => <circle key={key} data-landmark={key} cx={p.x * photo.width} cy={p.y * photo.height}
             r={Math.max(2, photo.width / 170)} fill={active === key ? "#67e8f9" : "#fb923c"} stroke="#111827" />)}
           {first && second && <line x1={first.x * photo.width} y1={first.y * photo.height} x2={second.x * photo.width}
@@ -171,6 +265,12 @@ function FrontalCanvas({ photo, drafts, canEdit, onSave, register }: {
       {canEdit && <button type="button" onClick={() => void save()} disabled={!canPlace || !dirty || !preview?.ok}
         className="rounded bg-slate-900 px-3 py-2 font-semibold text-white disabled:opacity-50">{busy ? "جارٍ التحقق من الحفظ…" : "حفظ مسودة صورة الوجه"}</button>}
       {message && <p role="status">{message}</p>}{error && <p role="alert" className="text-rose-800">{error}</p>}
+      {drafts.length > 0 && <div className="flex flex-wrap items-center gap-1.5 border-t pt-2 text-xs" aria-label="مسودات الصورة الأمامية السابقة">
+        <button type="button" disabled={!canEdit || busy} onClick={() => reopenDraft(undefined)}
+          className="rounded border px-2 py-1">بدء رسم جديد</button>
+        {drafts.map((d, idx) => <button key={d.id} type="button" disabled={busy} onClick={() => reopenDraft(d)}
+          className="rounded border px-2 py-1">فتح مسودة {drafts.length - idx}</button>)}
+      </div>}
     </div>
   </div>;
 }
