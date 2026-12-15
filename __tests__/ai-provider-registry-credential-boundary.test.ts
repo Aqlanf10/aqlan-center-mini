@@ -18,7 +18,7 @@ vi.mock("../lib/ai-providers/adapters", async (importOriginal) => ({
   getProviderAdapter: () => ({ testConnection: mocks.testConnection }),
 }));
 
-import { saveAiProvider, seedGeminiProviderIfMissing, testAiProviderConnection } from "../lib/ai-providers/registry";
+import { hasEnabledRegistryProviderKey, saveAiProvider, seedGeminiProviderIfMissing, testAiProviderConnection } from "../lib/ai-providers/registry";
 import type { AiProviderInput } from "../lib/ai-providers/types";
 
 describe("registry credentials cannot cross outbound endpoints (isolated PGlite)", () => {
@@ -51,6 +51,19 @@ describe("registry credentials cannot cross outbound endpoints (isolated PGlite)
   });
   afterEach(() => vi.unstubAllEnvs());
   afterAll(async () => { await db?.close(); });
+
+  it("does not report readiness for a stored unsupported protocol with a key", async () => {
+    await db.query("UPDATE ai_providers SET enabled = TRUE, protocol_type = 'constructor' WHERE id = $1", [base.id]);
+    expect(await hasEnabledRegistryProviderKey()).toBe(false);
+  });
+
+  it("reports readiness when at least one supported enabled provider has a key", async () => {
+    await db.query("UPDATE ai_providers SET enabled = TRUE WHERE id = $1", [base.id]);
+    await db.exec("INSERT INTO ai_providers (id, protocol_type, enabled, api_key_enc) VALUES ('synthetic-invalid', 'constructor', TRUE, 'synthetic-key')");
+    expect(await hasEnabledRegistryProviderKey()).toBe(true);
+    await db.query("UPDATE ai_providers SET enabled = FALSE WHERE id = $1", [base.id]);
+    expect(await hasEnabledRegistryProviderKey()).toBe(false);
+  });
 
   it("retains the credential on a model-only change", async () => {
     const saved = await saveAiProvider({ ...base, model: "another-model" }, "synthetic-admin");
