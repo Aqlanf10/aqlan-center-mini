@@ -40,8 +40,18 @@ describe("provider connection evidence belongs to saved configuration", () => {
     expect(audit.mock.calls[0][0].details).toMatchObject({ usesUnsavedKey: true, ok: true });
   });
 
+  it.each(["", "  ", "\t\n"])("rejects blank temporary overrides without a paid probe or saved evidence: %j", async (key) => {
+    const result = await testAiProviderConnection(row.id, key);
+    expect(result.ok).toBe(false);
+    expect(result.latencyMs).toBe(0);
+    expect(query).not.toHaveBeenCalled();
+    expect(testConnection).not.toHaveBeenCalled();
+    expect(encryptSecret).not.toHaveBeenCalled();
+    expect(audit).not.toHaveBeenCalled();
+  });
+
   it("persists saved-key evidence only under matching transport configuration", async () => {
-    expect(await testAiProviderConnection(row.id, "  ")).toEqual(outcome);
+    expect(await testAiProviderConnection(row.id)).toEqual(outcome);
     expect(testConnection.mock.calls[0][0].apiKeyEnc).toBe(row.api_key_enc);
     expect(query).toHaveBeenCalledTimes(2);
     const [sql, params] = query.mock.calls[1];

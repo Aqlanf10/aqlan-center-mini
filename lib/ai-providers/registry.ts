@@ -602,6 +602,11 @@ export async function testAiProviderConnection(
   actorRole?: string | null,
   fetchImpl?: typeof fetch,
 ): Promise<AiTestOutcome> {
+  // Only omission requests the saved key. A blank temporary override must
+  // never trigger a paid probe or update evidence for a different credential.
+  if (unsavedApiKey !== undefined && (typeof unsavedApiKey !== "string" || !unsavedApiKey.trim())) {
+    return { ok: false, message: "مفتاح الاختبار المؤقت غير صالح.", latencyMs: 0 };
+  }
   // Read configuration and exact database timestamp in one snapshot.
   // A JS Date would discard PostgreSQL's sub-millisecond precision.
   const { rows } = await getPool().query<any>(
@@ -618,7 +623,7 @@ export async function testAiProviderConnection(
     return { ok: false, message: "نوع بروتوكول المزود غير مدعوم.", latencyMs: 0 };
   }
 
-  const usesUnsavedKey = Boolean(unsavedApiKey?.trim());
+  const usesUnsavedKey = unsavedApiKey !== undefined;
   const testConfig: AiProviderConfig = {
     ...provider,
     apiKeyEnc: usesUnsavedKey
