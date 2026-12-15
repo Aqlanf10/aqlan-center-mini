@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createDefaultPhotoEditorState } from "@/lib/photo-editor-engine";
 import { normalizePhotoAppearance, readStoredDocumentPhotoAppearance } from "@/lib/document-photo-appearance";
+import { hasSavedPhotoAppearance, resolvePhotoEditorAppearance } from "@/lib/document-photo-appearance-client";
 
 describe("document photo recipe boundary", () => {
   it("preserves a supported recipe and drops transport or clinical fields", () => {
@@ -17,5 +18,20 @@ describe("document photo recipe boundary", () => {
     expect(readStoredDocumentPhotoAppearance(null)).toEqual({revision:0,state:null});
     expect(readStoredDocumentPhotoAppearance({revision:2,state:null})).toEqual({revision:2,state:null});
     expect(()=>readStoredDocumentPhotoAppearance({revision:1,state:{}})).toThrow();
+  });
+  it("keeps legacy fallback only for untouched photos and resets the editor for a positive null revision", () => {
+    const untouched = readStoredDocumentPhotoAppearance(null);
+    expect(hasSavedPhotoAppearance(untouched)).toBe(false);
+    expect(hasSavedPhotoAppearance(null)).toBe(false);
+    expect(resolvePhotoEditorAppearance(untouched)).toBeNull();
+
+    const reset = readStoredDocumentPhotoAppearance({revision:2,state:null});
+    expect(hasSavedPhotoAppearance(reset)).toBe(true);
+    expect(resolvePhotoEditorAppearance(reset)).toEqual(createDefaultPhotoEditorState());
+
+    const edited = {...createDefaultPhotoEditorState(), rotationDeg:90 as const};
+    const stored = readStoredDocumentPhotoAppearance({revision:3,state:edited});
+    expect(hasSavedPhotoAppearance(stored)).toBe(true);
+    expect(resolvePhotoEditorAppearance(stored)).toEqual(edited);
   });
 });
