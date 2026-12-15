@@ -54,7 +54,14 @@ export async function PUT(request:Request,context:Context) {
     if (!source) return inaccessible();
     let body:unknown;
     try { body=await readJsonBody(request,PHOTO_APPEARANCE_BODY_LIMIT); }
-    catch(error){return bodyErrorResponse(error)??json({message:"الإعدادات غير صالحة."},400);}
+    catch(error){
+      const bounded=bodyErrorResponse(error);
+      if (bounded) {
+        bounded.headers.set("Cache-Control","private, no-store");
+        return bounded;
+      }
+      return json({message:"الإعدادات غير صالحة."},400);
+    }
     if (!body || typeof body!=="object" || Array.isArray(body)) return json({message:"الإعدادات غير صالحة."},400);
     const input=body as Record<string,unknown>;
     const revision=input.expectedRevision;
