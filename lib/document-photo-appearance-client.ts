@@ -34,6 +34,14 @@ export async function readVerifiedPhotoAppearance(originalUrl: string, expectedR
   return appearance;
 }
 
+/** Recheck rendered revisions before persisting a composite. This narrows, but cannot eliminate, a concurrent edit race. */
+export async function assertRenderedPhotoAppearancesCurrent(sources: readonly { originalUrl: string; revision: number }[]): Promise<void> {
+  await Promise.all(sources.map(async ({ originalUrl, revision }) => {
+    const current = await readVerifiedPhotoAppearance(originalUrl, revision);
+    if (current.revision !== revision) throw Error("تغيّر مظهر إحدى الصور؛ أعد إنشاء اللوحة.");
+  }));
+}
+
 export async function savePhotoAppearance(originalUrl:string,expectedRevision:number,state:PhotoEditorState|null) {
   const response=await fetch(endpoint(originalUrl),{method:"PUT",headers:{"Content-Type":"application/json"},
     body:JSON.stringify({expectedRevision,state})});
