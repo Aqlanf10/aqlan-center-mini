@@ -19,6 +19,13 @@ import type {
 } from "./types";
 import { getProviderAdapter, hasAdapterOwnedHeader, validateOpenAiEndpointConfiguration } from "./adapters";
 import type { AiChatMessage, AiChatOptions, AiTestOutcome } from "../ai";
+import { AI_PROTOCOL_LABELS } from "./types";
+
+// Persisted rows can predate request validation; never reinterpret an unknown
+// protocol as OpenAI-compatible and dispatch its saved credential.
+function hasKnownProviderProtocol(protocol: unknown): boolean {
+  return typeof protocol === "string" && Object.prototype.hasOwnProperty.call(AI_PROTOCOL_LABELS, protocol);
+}
 
 // ─── 1. استرجاع المزودين وتكوين المزود الأساسي ───────────────────────────────
 
@@ -587,6 +594,10 @@ export async function testAiProviderConnection(
     return { ok: false, message: "المزود غير موجود.", latencyMs: 0 };
   }
 
+  if (!hasKnownProviderProtocol(provider.protocolType)) {
+    return { ok: false, message: "نوع بروتوكول المزود غير مدعوم.", latencyMs: 0 };
+  }
+
   const usesUnsavedKey = Boolean(unsavedApiKey?.trim());
   const testConfig: AiProviderConfig = {
     ...provider,
@@ -675,6 +686,10 @@ export async function executeAiChatWithFallback(
   });
 
   for (const provider of sorted) {
+    if (!hasKnownProviderProtocol(provider.protocolType)) {
+      console.error("[ai-providers] unsupported stored protocol");
+      continue;
+    }
     fallbackChainUsed.push(provider.name);
     const adapter = getProviderAdapter(provider.protocolType);
 
