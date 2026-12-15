@@ -19,7 +19,8 @@ afterEach(() => { vi.restoreAllMocks(); query.mockReset(); });
 
 describe("TD-06: provider registry failures are reported, not swallowed", () => {
   it("provider list unreadable ⇒ its own error (not «all providers failed»), and it is logged", async () => {
-    query.mockRejectedValue(new Error("connection reset"));
+    const marker = "synthetic-sensitive-database-detail";
+    query.mockRejectedValue(new Error(marker));
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
     const neverCalled = vi.fn() as unknown as typeof fetch;
 
@@ -28,7 +29,8 @@ describe("TD-06: provider registry failures are reported, not swallowed", () => 
     expect(result).toMatchObject({ ok: false, content: "", providerName: "none", error: AI_PROVIDERS_UNREADABLE });
     expect(neverCalled).not.toHaveBeenCalled();
     expect(logged.mock.calls.some((call) => String(call[0]).startsWith("[ai-providers]"))).toBe(true);
-    // الرسالة المسجَّلة نص الخطأ وحده — لا كائن قد يحمل اتصالًا أو مفاتيح.
-    expect(logged.mock.calls.every((call) => call.slice(1).every((part) => typeof part === "string"))).toBe(true);
+    // A driver message is not a safe log payload even when it is a string.
+    expect(logged.mock.calls).toContainEqual(["[ai-providers] list providers failed"]);
+    expect(JSON.stringify(logged.mock.calls)).not.toContain(marker);
   });
 });

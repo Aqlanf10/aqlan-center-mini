@@ -18,6 +18,7 @@ const row = {
   model: "synthetic-model", api_key_enc: "synthetic-saved-ciphertext",
   organization_id: null, custom_headers: {}, timeout_ms: 30000, max_tokens: 2048,
   temperature: 0.2, enabled: true, is_default: false, priority: 10, last_test_ok: null,
+  connection_revision: "2026-12-15 04:00:00.123456+00",
 };
 const outcome = { ok: true, message: "synthetic READY", latencyMs: 20 };
 
@@ -31,7 +32,9 @@ describe("provider connection evidence belongs to saved configuration", () => {
   });
 
   it("returns temporary-key result without writing saved connection status", async () => {
-    expect(await testAiProviderConnection(row.id, "synthetic-unsaved-key")).toEqual(outcome);
+    const result = await testAiProviderConnection(row.id, "synthetic-unsaved-key");
+    expect(result).toEqual({ ...outcome, message: outcome.message + " — اختبار مفتاح مؤقت فقط؛ لم يُعتمد المفتاح المحفوظ." });
+    expect(outcome.message).toBe("synthetic READY");
     expect(testConnection.mock.calls[0][0].apiKeyEnc).toBe("synthetic-temporary-ciphertext");
     expect(query).toHaveBeenCalledTimes(1);
     expect(audit.mock.calls[0][0].details).toMatchObject({ usesUnsavedKey: true, ok: true });
@@ -46,8 +49,10 @@ describe("provider connection evidence belongs to saved configuration", () => {
     expect(sql).toContain("protocol_type = $6 AND base_url = $7 AND model = $8");
     expect(sql).toContain("api_endpoint IS NOT DISTINCT FROM $9");
     expect(sql).toContain("custom_headers::jsonb");
+    expect(sql).toContain("enabled = $15::boolean");
+    expect(sql).toContain("updated_at IS NOT DISTINCT FROM $16");
     expect(params).toEqual([true, outcome.message, 20, row.id, row.api_key_enc,
-      row.protocol_type, row.base_url, row.model, null, null, "{}", 30000, 2048, 0.2]);
+      row.protocol_type, row.base_url, row.model, null, null, "{}", 30000, 2048, 0.2, row.enabled, row.connection_revision]);
     expect(audit.mock.calls[0][0].details).toMatchObject({ usesUnsavedKey: false });
   });
 
@@ -72,7 +77,7 @@ describe("provider connection evidence belongs to saved configuration", () => {
     expect(sql).toContain("COALESCE(timeout_ms, 30000) = $12");
     expect(sql).toContain("COALESCE(max_tokens, 2048) = $13");
     expect(sql).toContain("COALESCE(temperature, 0.2) = $14");
-    expect(params.slice(11)).toEqual([30000, 2048, 0.2]);
+    expect(params.slice(11)).toEqual([30000, 2048, 0.2, row.enabled, row.connection_revision]);
   });
 
   it("invalidates prior connection evidence when saving configuration", async () => {
