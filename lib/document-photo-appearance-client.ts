@@ -26,6 +26,14 @@ export async function readPhotoAppearance(originalUrl: string, signal?: AbortSig
   if (!state || value.revision === 0) throw Error("تعذّر التحقق من مظهر الصورة المحفوظ.");
   return { revision: value.revision, state };
 }
+/** Read the authoritative presentation recipe, even for revision-zero list entries. */
+export async function readVerifiedPhotoAppearance(originalUrl: string, expectedRevision: number, signal?: AbortSignal): Promise<DocumentPhotoAppearance> {
+  if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0) throw Error("Saved appearance revision unavailable");
+  const appearance = await readPhotoAppearance(originalUrl, signal);
+  if (appearance.revision < expectedRevision) throw Error("Saved appearance revision unavailable");
+  return appearance;
+}
+
 export async function savePhotoAppearance(originalUrl:string,expectedRevision:number,state:PhotoEditorState|null) {
   const response=await fetch(endpoint(originalUrl),{method:"PUT",headers:{"Content-Type":"application/json"},
     body:JSON.stringify({expectedRevision,state})});
