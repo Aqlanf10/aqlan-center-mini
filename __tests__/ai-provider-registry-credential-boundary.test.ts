@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
 
-const mocks = vi.hoisted(() => ({ query: vi.fn(), recordAudit: vi.fn() }));
+const mocks = vi.hoisted(() => ({ query: vi.fn(), recordAudit: vi.fn(), testConnection: vi.fn() }));
 vi.mock("../lib/db", () => ({
   getPool: () => ({ query: mocks.query }),
   recordAudit: mocks.recordAudit,
@@ -13,7 +13,12 @@ vi.mock("../lib/secretbox", () => ({
   maskKey: () => "masked",
 }));
 
-import { saveAiProvider, seedGeminiProviderIfMissing } from "../lib/ai-providers/registry";
+vi.mock("../lib/ai-providers/adapters", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../lib/ai-providers/adapters")>(),
+  getProviderAdapter: () => ({ testConnection: mocks.testConnection }),
+}));
+
+import { saveAiProvider, seedGeminiProviderIfMissing, testAiProviderConnection } from "../lib/ai-providers/registry";
 import type { AiProviderInput } from "../lib/ai-providers/types";
 
 describe("registry credentials cannot cross outbound endpoints (isolated PGlite)", () => {
@@ -66,6 +71,27 @@ describe("registry credentials cannot cross outbound endpoints (isolated PGlite)
   it("accepts an explicit replacement credential for a changed boundary", async () => {
     const saved = await saveAiProvider({ ...base, baseUrl: "https://example.com/v1", apiKey: "synthetic-new-key" }, "synthetic-admin");
     expect(saved.apiKeyEnc).toBe("synthetic-encrypted:synthetic-new-key");
+  });
+
+  it("does not certify a connection after the provider was disabled during the test", async () => {
+    await saveAiProvider({ ...base, enabled: true }, "synthetic-admin");
+    mocks.testConnection.mockImplementationOnce(async () => {
+      await saveAiProvider({ ...base, enabled: false }, "synthetic-admin");
+      return { ok: true, message: "synthetic success", latencyMs: 10 };
+    });
+    const result = await testAiProviderConnection(base.id, undefined, "synthetic-admin");
+    expect(result.ok).toBe(false);
+    expect((await db.query("SELECT enabled, last_test_ok FROM ai_providers WHERE id = $1", [base.id])).rows)
+      .toEqual([{ enabled: false, last_test_ok: null }]);
+  });
+
+  it("records the test when the enabled state and other settings remain unchanged", async () => {
+    await saveAiProvider({ ...base, enabled: true }, "synthetic-admin");
+    mocks.testConnection.mockResolvedValueOnce({ ok: true, message: "synthetic success", latencyMs: 10 });
+    const result = await testAiProviderConnection(base.id, undefined, "synthetic-admin");
+    expect(result.ok).toBe(true);
+    expect((await db.query("SELECT enabled, last_test_ok FROM ai_providers WHERE id = $1", [base.id])).rows)
+      .toEqual([{ enabled: true, last_test_ok: true }]);
   });
 
   it.each([
