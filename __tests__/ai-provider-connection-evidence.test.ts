@@ -1,12 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { saveAiProvider, testAiProviderConnection } from "../lib/ai-providers/registry";
 
-const { query, audit, testConnection, encryptSecret } = vi.hoisted(() => ({
-  query: vi.fn(), audit: vi.fn(), testConnection: vi.fn(), encryptSecret: vi.fn(),
+const { query, audit, testConnection, encryptSecret, decryptSecret } = vi.hoisted(() => ({
+  query: vi.fn(), audit: vi.fn(), testConnection: vi.fn(), encryptSecret: vi.fn(), decryptSecret: vi.fn(),
 }));
 vi.mock("../lib/db", () => ({ getPool: () => ({ query }), recordAudit: audit }));
 vi.mock("../lib/secretbox", () => ({
-  encryptSecret, decryptSecret: vi.fn(), maskKey: vi.fn(),
+  encryptSecret, decryptSecret, maskKey: vi.fn(),
 }));
 vi.mock("../lib/ai-providers/adapters", () => ({
   getProviderAdapter: () => ({ testConnection }),
@@ -29,6 +29,7 @@ describe("provider connection evidence belongs to saved configuration", () => {
     audit.mockResolvedValue(undefined);
     testConnection.mockResolvedValue(outcome);
     encryptSecret.mockReturnValue("synthetic-temporary-ciphertext");
+    decryptSecret.mockReturnValue("synthetic-saved-credential");
   });
 
   it("returns temporary-key result without writing saved connection status", async () => {
@@ -59,6 +60,25 @@ describe("provider connection evidence belongs to saved configuration", () => {
     expect(audit).toHaveBeenCalledTimes(1);
     expect(audit.mock.calls[0][0].details).toMatchObject({ usesUnsavedKey: true, ok: false });
     expect(JSON.stringify(audit.mock.calls)).not.toContain(key);
+  });
+
+  it.each([true, false])("suppresses saved-credential echoes before persistence and audit (ok=%s)", async (ok) => {
+    const key = "synthetic-saved-credential";
+    testConnection.mockResolvedValue({ ok, message: "Provider echoed " + key, latencyMs: 20 });
+    const result = await testAiProviderConnection(row.id);
+    expect(result).toEqual({ ok: false, message: "تعذّر اعتماد نتيجة الاختبار بأمان.", latencyMs: 20 });
+    expect(decryptSecret).toHaveBeenCalledWith(row.api_key_enc);
+    expect(query.mock.calls[1][1].slice(0, 3)).toEqual([false, result.message, 20]);
+    expect(audit.mock.calls[0][0].details).toMatchObject({ usesUnsavedKey: false, ok: false, message: result.message });
+    expect(JSON.stringify([query.mock.calls, audit.mock.calls])).not.toContain(key);
+  });
+
+  it("does not persist a successful probe when the saved credential cannot be checked", async () => {
+    decryptSecret.mockImplementation(() => { throw new Error("synthetic-sensitive-error"); });
+    const result = await testAiProviderConnection(row.id);
+    expect(result.ok).toBe(false);
+    expect(query.mock.calls[1][1][0]).toBe(false);
+    expect(JSON.stringify([result, query.mock.calls, audit.mock.calls])).not.toContain("synthetic-sensitive-error");
   });
 
   it("persists saved-key evidence only under matching transport configuration", async () => {

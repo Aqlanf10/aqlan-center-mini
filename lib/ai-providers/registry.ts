@@ -633,9 +633,19 @@ export async function testAiProviderConnection(
 
   const adapter = getProviderAdapter(testConfig.protocolType);
   let outcome = await adapter.testConnection(testConfig, fetchImpl);
-  // Custom-compatible providers may echo arbitrary credentials that do not
-  // match known secret formats. Never return or audit the temporary key.
-  if (usesUnsavedKey && outcome.message.includes(unsavedApiKey!.trim())) {
+  // A provider can echo arbitrary credentials not covered by format-based
+  // redaction. Check the actual credential used before returning or persisting
+  // diagnostic evidence; never log a decryption failure.
+  let testedKey = usesUnsavedKey ? unsavedApiKey!.trim() : undefined;
+  let credentialCheckFailed = false;
+  if (!usesUnsavedKey && provider.apiKeyEnc) {
+    try {
+      testedKey = decryptSecret(provider.apiKeyEnc);
+    } catch {
+      credentialCheckFailed = true;
+    }
+  }
+  if (credentialCheckFailed || (testedKey && outcome.message.includes(testedKey))) {
     outcome = { ok: false, message: "تعذّر اعتماد نتيجة الاختبار بأمان.", latencyMs: outcome.latencyMs };
   }
 
