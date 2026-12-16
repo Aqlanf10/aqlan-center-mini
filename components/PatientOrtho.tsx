@@ -26,10 +26,12 @@ import {
 import { clinicDateString } from "@/lib/schedule";
 import { ORTHO_RETURN_REVIEW_CODE, ORTHO_RETURN_REVIEW_MESSAGE } from "@/lib/ortho-adjustment-booking-contract";
 import { useClinicName, useSetting } from "./SettingsProvider";
+import { PatientCeph } from "./PatientCeph";
 import { PatientDiagnosis } from "./PatientDiagnosis";
 import { OrthoCaseAssessmentV2, type AssessmentLifetimeV2 } from "./OrthoCaseAssessmentV2";
 import { OrthoTreatmentStrategy, type StrategyLifetime } from "./OrthoTreatmentStrategy";
 import { makeAssessmentOwnerV2, type AssessmentOwnerV2 } from "@/lib/ortho-assessment-owner-v2";
+import { WebCephRecordsGrid } from "./WebCephRecordsGrid";
 import { TighteningCompareModal } from "./ortho/TighteningCompareModal";
 import {
   ARCHWIRE_CATALOG,
@@ -118,7 +120,7 @@ type OrthoPillar = "wires" | "diagnostics" | "prescription" | "retention";
 
 const PILLAR_TABS: { key: OrthoPillar; label: string; icon: string }[] = [
   { key: "wires", label: "مسار الأسلاك والشدّات", icon: "⚡" },
-  { key: "diagnostics", label: "المقارنة والتقييم السريري", icon: "📸" },
+  { key: "diagnostics", label: "السجلات والسيفالومتري", icon: "📐" },
   { key: "prescription", label: "خطة العلاج والميكانيكا", icon: "⚙️" },
   { key: "retention", label: "التثبيت والاستبقاء", icon: "🛡️" },
 ];
@@ -1159,9 +1161,28 @@ function PatientOrthoWorkspace({ patientId, pendingAssessments, context, onConte
                     </div>
                   )}
 
-                  {/* ────────────────── الركن الثاني: المقارنة الفوتوغرافية والتقييم السريري ────────────────── */}
+                  {/* ────────────────── الركن الثاني: السجلات التشخيصية والأرشيف والتقييم السريري ────────────────── */}
                   {currentPillar === "diagnostics" && (
                     <div className="space-y-4">
+                      {/* معرض سجلات الحالة القياسي (12 موضعاً — بدون مسار إنشاء سيفالو قديم) */}
+                      <WebCephRecordsGrid
+                        patientId={patientId}
+                        orthoCaseId={row.id}
+                        currentPhase={row.phase}
+                        startDate={row.startDate}
+                      />
+
+                      {/* أرشيف دراسات السيفالومتري السابقة (للقراءة والطباعة فقط — الرسم الجديد من القياسات والتحليلات) */}
+                      <section className="rounded-2xl border border-slate-200 bg-white p-3.5">
+                        <PatientCeph
+                          patientId={patientId}
+                          orthoCaseId={row.id}
+                          currentPhase={row.phase}
+                          embedded={true}
+                          readOnlyArchive={true}
+                        />
+                      </section>
+
                       {/* التوثيق الفوتوغرافي ومقارنة المراحل (Before / Progress / After) */}
                       <section className="rounded-2xl border border-slate-200 bg-white p-3.5">
                         <OrthoComparison patientId={patientId} orthoCaseId={row.id} photosVisible={row.photosVisible} />
@@ -2131,41 +2152,45 @@ export function AdjustmentForm({ caseRow, today, wires, patientId, onSaved, onEr
           className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs" />
       </label>
 
-      {/* Classic Chairside Quick-Procedure, Auxiliaries & Cooperation Chips */}
-      <div className="space-y-1.5 rounded-xl border border-slate-200 bg-white/90 p-2.5">
-        <p className="text-[10px] font-bold text-slate-500">إجراءات ومساعدات سريعة (انقر للإضافة إلى «ما نُفّذ»):</p>
-        <div className="flex flex-wrap gap-1">
-          {TIGHTENING_AUX_CHIPS.map((chip) => {
-            const active = done.includes(chip.label);
-            return (
+      {/* Classic Chairside Quick-Procedure, Auxiliaries & Cooperation Chips (collapsible to preserve compact mobile viewport) */}
+      <details className="mb-1.5 rounded-xl border border-slate-200 bg-white/90 px-2.5 py-1.5">
+        <summary className="cursor-pointer text-[10px] font-bold text-slate-600">
+          إجراءات ومساعدات وتعاون سريعة (انقر للفتح والإضافة إلى «ما نُفّذ»)
+        </summary>
+        <div className="mt-1.5 space-y-1.5">
+          <div className="flex flex-wrap gap-1">
+            {TIGHTENING_AUX_CHIPS.map((chip) => {
+              const active = done.includes(chip.label);
+              return (
+                <button
+                  key={chip.id}
+                  type="button"
+                  onClick={() => appendProcedureChip(chip.label)}
+                  className={`rounded-md border px-2 py-0.5 text-[10px] font-semibold transition-colors ${
+                    active
+                      ? "border-navy-800 bg-navy-900 text-white"
+                      : "border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
+                  }`}
+                >
+                  + {chip.label}
+                </button>
+              );
+            })}
+          </div>
+          <div className="flex flex-wrap gap-1 pt-1 border-t border-slate-100">
+            {TIGHTENING_COOPERATION_CHIPS.map((chip) => (
               <button
                 key={chip.id}
                 type="button"
                 onClick={() => appendProcedureChip(chip.label)}
-                className={`rounded-md border px-2 py-0.5 text-[10px] font-semibold transition-colors ${
-                  active
-                    ? "border-navy-800 bg-navy-900 text-white"
-                    : "border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
-                }`}
+                className={`rounded-md border px-2 py-0.5 text-[10px] font-semibold ${chip.tone}`}
               >
                 + {chip.label}
               </button>
-            );
-          })}
+            ))}
+          </div>
         </div>
-        <div className="flex flex-wrap gap-1 pt-1 border-t border-slate-100">
-          {TIGHTENING_COOPERATION_CHIPS.map((chip) => (
-            <button
-              key={chip.id}
-              type="button"
-              onClick={() => appendProcedureChip(chip.label)}
-              className={`rounded-md border px-2 py-0.5 text-[10px] font-semibold ${chip.tone}`}
-            >
-              + {chip.label}
-            </button>
-          ))}
-        </div>
-      </div>
+      </details>
 
       {/* صور الجلسة */}
       <div className="mb-2 rounded-xl border border-slate-200 bg-white p-3">
@@ -2202,9 +2227,9 @@ export function AdjustmentForm({ caseRow, today, wires, patientId, onSaved, onEr
           </button>
         </div>
 
-        {/* Classic Chairside Guided Photo View Capture Slots */}
-        <div className="mt-2 flex flex-wrap items-center gap-1">
-          <span className="text-[10px] font-bold text-slate-500">التقاط موجّه حسب المنظر:</span>
+        {/* Classic Chairside Guided Photo View Capture Slots (single-line scroll on mobile) */}
+        <div className="mt-1.5 flex items-center gap-1 overflow-x-auto pb-0.5">
+          <span className="shrink-0 text-[10px] font-bold text-slate-500">التقاط موجّه:</span>
           {TIGHTENING_GUIDED_PHOTO_SLOTS.map((slotItem) => {
             const captured = queue.some((q) => q.view === slotItem.view);
             return (
@@ -2218,7 +2243,7 @@ export function AdjustmentForm({ caseRow, today, wires, patientId, onSaved, onEr
                     cameraInput.current?.click();
                   }
                 }}
-                className={`rounded-md border px-2 py-0.5 text-[10px] font-semibold transition-colors disabled:opacity-40 ${
+                className={`shrink-0 rounded-md border px-2 py-0.5 text-[10px] font-semibold transition-colors disabled:opacity-40 ${
                   captured
                     ? "border-emerald-300 bg-emerald-50 text-emerald-800"
                     : "border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"

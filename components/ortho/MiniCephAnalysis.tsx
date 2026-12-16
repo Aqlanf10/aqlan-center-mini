@@ -756,7 +756,7 @@ function TracePanel({
     try {
       await onSave({ documentId: doc.documentId, stage: doc.stage, system, landmarks: reviewedLandmarks, calibration });
       setDirty(false);
-      setNotice("تم حفظ مسودة السيفالو والتحقق من إعادة فتحها على نفس الصورة والمرحلة.");
+      setNotice("حُفظت مسودة الرسم والقياسات في هذه الحالة.");
     } catch (e) {
       setError(e instanceof Error ? e.message : "تعذّر حفظ مسودة السيفالو.");
     } finally {
@@ -1106,6 +1106,7 @@ function TracePanel({
             <span className="text-slate-400">mm</span>
             <button
               type="button"
+              aria-label="معايرة نقطتين"
               disabled={!canAct}
               onClick={() => {
                 setPanMode(false);
@@ -1113,7 +1114,7 @@ function TracePanel({
               }}
               className={`rounded px-2 py-0.5 font-semibold ${tool === "cal1" ? "bg-amber-500 text-slate-950" : "bg-slate-700 hover:bg-slate-600"}`}
             >
-              نقطة 1
+              معايرة نقطتين
             </button>
             <button
               type="button"
@@ -1402,13 +1403,14 @@ function TracePanel({
               </button>
               <button
                 type="button"
+                aria-label="تراجع عن تعديل المعلم"
                 disabled={!canAct || past.length === 0}
                 onClick={handleUndo}
                 className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-2.5 py-1.5 font-medium hover:bg-slate-50 disabled:opacity-40"
                 title="تراجع (Ctrl+Z)"
               >
                 <Undo2 className="w-3.5 h-3.5" />
-                <span>تراجع</span>
+                <span>تراجع عن تعديل المعلم</span>
               </button>
               <button
                 type="button"
@@ -1422,11 +1424,12 @@ function TracePanel({
               </button>
               <button
                 type="button"
+                aria-label="إزالة المعلم المحدد"
                 disabled={!canAct || tool === "cal1" || tool === "cal2" || !landmarks[tool]}
                 onClick={removePoint}
                 className="rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 font-medium text-rose-800 hover:bg-rose-100 disabled:opacity-40"
               >
-                حذف النقطة ({tool})
+                إزالة المعلم المحدد ({tool})
               </button>
             </>
           )}
@@ -1445,7 +1448,7 @@ function TracePanel({
               className="inline-flex items-center gap-1.5 rounded-lg bg-navy-900 hover:bg-navy-800 px-3.5 py-1.5 font-semibold text-white disabled:opacity-40"
             >
               <Save className="w-3.5 h-3.5" />
-              <span>{saving ? "جارٍ الحفظ…" : "حفظ المسودة"}</span>
+              <span>{saving ? "جارٍ الحفظ…" : "حفظ مسودة السيفالو"}</span>
             </button>
           )}
         </div>
@@ -1702,8 +1705,8 @@ function TracePanel({
                       <dt className="font-semibold text-slate-800">{metric.labelAr}</dt>
                       <dd className="font-mono font-bold text-slate-950" dir="ltr">
                         {metric.value === null
-                          ? "يلزم معايرة"
-                          : `${metric.value}${metric.unit === "deg" ? "°" : ` ${metric.unit}`}`}
+                          ? `غير متاح — ${metric.interpretation || "يلزم معايرة"}`
+                          : `${metric.value} ${metric.unit}`}
                       </dd>
                     </div>
                     {metric.normRange && (
@@ -1747,20 +1750,21 @@ function TracePanel({
           </button>
         )}
         {saved.map((trace) => (
-          <button
-            key={trace.id}
-            type="button"
-            aria-pressed={openedId === trace.id && !dirty}
-            disabled={saving}
-            onClick={() => openSaved(trace)}
-            className={`rounded-lg border px-2.5 py-1 transition-colors ${
-              openedId === trace.id && !dirty
-                ? "border-navy-900 bg-navy-900 text-white font-semibold"
-                : "border-slate-300 bg-slate-50 text-slate-800 hover:bg-slate-100"
-            }`}
-          >
-            فتح مسودة v{trace.version} ({schools[trace.system]})
-          </button>
+            <button
+              key={trace.id}
+              type="button"
+              aria-label={`فتح مسودة ${trace.version}`}
+              aria-pressed={openedId === trace.id && !dirty}
+              disabled={saving}
+              onClick={() => openSaved(trace)}
+              className={`rounded-lg border px-2.5 py-1 transition-colors ${
+                openedId === trace.id && !dirty
+                  ? "border-navy-900 bg-navy-900 text-white font-semibold"
+                  : "border-slate-300 bg-slate-50 text-slate-800 hover:bg-slate-100"
+              }`}
+            >
+              فتح مسودة {trace.version}
+            </button>
         ))}
       </div>
 

@@ -442,12 +442,15 @@ it("resumes a permanent cast draft without overwriting its historical measuremen
     }));
     expect(seed.status, await seed.clone().text()).toBe(200);
     await page.goto(patientUrl(patient, "analysis"));
-    const pane = page.getByRole("region", { name: "قياسات القوالب" });
+    const openCastTab = async () => {
+      await page.getByRole("navigation", { name: "أقسام القياسات والتحليلات" }).getByRole("button", { name: /القياسات اليدوية والنماذج/ }).click();
+    };
+    await openCastTab();
+    const pane = page.getByTestId("mini-cast-workstation");
     await pane.waitFor();
     expect(await pane.innerText()).toContain("الأسنان الدائمة");
     await pane.getByLabel(/البروز الأفقي/).fill("٠");
     await pane.getByLabel(/التراكب العمودي/).fill("-١٫٥");
-    await pane.getByText("عرض الأسنان والمسافة بالقوس (Bolton)", { exact: true }).click();
     for (const q of [1, 2, 3, 4]) {
       for (const tooth of [1, 2, 3, 4, 5, 6]) {
         if (q === 4 && tooth === 6) continue;
@@ -462,6 +465,7 @@ it("resumes a permanent cast draft without overwriting its historical measuremen
     const [original] = await readDrafts();
     expect(Object.keys(original.input.toothWidths)).toHaveLength(23);
     await page.reload();
+    await openCastTab();
     const history = pane.getByRole("list", { name: "مسودات القوالب المحفوظة" });
     const resume = history.getByRole("button", { name: "متابعة من هذه المسودة" });
     await resume.waitFor();
@@ -475,21 +479,20 @@ it("resumes a permanent cast draft without overwriting its historical measuremen
     expect(await pane.getByLabel(/التراكب العمودي/).inputValue()).toBe("-1.5");
     const button = pane.getByRole("button", { name: "حفظ مسودة القالب", exact: true });
     expect(await button.isEnabled()).toBe(false);
-    await pane.getByText("عرض الأسنان والمسافة بالقوس (Bolton)", { exact: true }).click();
     expect(await pane.getByLabel("عرض السن 11 (مم)", { exact: true }).inputValue()).toBe("8");
     expect(await pane.getByLabel("عرض السن 46 (مم)", { exact: true }).inputValue()).toBe("");
     await pane.getByLabel("عرض السن 46 (مم)", { exact: true }).fill("7");
     const secondReceipt = page.waitForResponse(r => r.request().method() === "POST" && r.url() === baseUrl + path);
     await button.click();
     expect((await secondReceipt).status()).toBe(201);
-    await history.getByText("بولتون الكلي", { exact: true }).waitFor();
-    expect(await history.getByRole("listitem").first().getByText("87.5", { exact: true }).count()).toBe(2);
+    await history.getByText("نسبة بولتون الكلية (12)", { exact: true }).waitFor();
+    expect(await history.getByRole("listitem").first().getByText("87.5%", { exact: true }).count()).toBe(2);
     const [completed, historical] = await readDrafts();
     expect(Object.keys(completed.input.toothWidths)).toHaveLength(24);
     expect(historical).toEqual(original);
     expect(completed.id).not.toBe(original.id);
     await switcher(page).selectOption(String(a));
-    await pane.getByText("سجّل مرحلة الأسنان في الفحص داخل الحالة قبل إدخال القياسات.").waitFor();
+    await pane.getByTestId("cast-stage-mismatch-notice").waitFor();
     expect(await history.getByRole("listitem").count()).toBe(0);
   } finally { await page.context().close(); }
 }, 90_000);
@@ -505,35 +508,39 @@ it("requires the mixed-stage inputs explicitly and reopens Tanaka–Johnston fro
     }));
     expect(seed.status, await seed.clone().text()).toBe(200);
     await page.goto(patientUrl(patient, "analysis"));
-    const pane = page.getByRole("region", { name: "قياسات القوالب" });
+    const openCastTab = async () => {
+      await page.getByRole("navigation", { name: "أقسام القياسات والتحليلات" }).getByRole("button", { name: /القياسات اليدوية والنماذج/ }).click();
+    };
+    await openCastTab();
+    const pane = page.getByTestId("mini-cast-workstation");
     await pane.waitFor();
     expect(await pane.innerText()).toContain("الأسنان المختلطة");
-    await pane.getByText("القواطع ومحيط القوس", { exact: true }).click();
     for (const tooth of [42, 41, 31, 32]) {
       await pane.getByLabel(`عرض السن ${tooth} (مم)`, { exact: true }).fill("5.5");
     }
     const button = pane.getByRole("button", { name: "حفظ مسودة القالب", exact: true });
     expect(await button.isEnabled()).toBe(false);
-    await pane.getByLabel("الجنس لجدول Moyers").selectOption("female");
-    await pane.getByLabel("النسبة في Moyers").selectOption("85");
-    await pane.getByLabel("طريقة المسافة").selectOption("arch_perimeter");
-    await pane.getByLabel("مصدر قياس الناب").selectOption("radiographic");
+    await pane.getByTestId("mixed-sex-select").selectOption("female");
+    await pane.getByTestId("mixed-confidence-select").selectOption("85");
+    await pane.getByTestId("mixed-space-mode-select").selectOption("arch_perimeter");
+    await pane.getByTestId("mixed-canine-source-select").selectOption("radiographic");
     await pane.getByLabel("محيط القوس العلوي (مم)", { exact: true }).fill("72.5");
     const receipt = page.waitForResponse(r => r.request().method() === "POST" && r.url() === baseUrl + path);
     await button.click();
     const response = await receipt;
     expect(response.status(), await response.text()).toBe(201);
-    const upper = pane.locator("dt").filter({ hasText: "Tanaka–Johnston · تقدير الربع العلوي" }).locator("..");
-    const lower = pane.locator("dt").filter({ hasText: "Tanaka–Johnston · تقدير الربع السفلي" }).locator("..");
-    await upper.getByText("22", { exact: true }).waitFor();
+    const history = pane.getByRole("list", { name: "مسودات القوالب المحفوظة" });
+    const upper = history.locator('[data-cast-metric="TJ_PRED_U"]');
+    const lower = history.locator('[data-cast-metric="TJ_PRED_L"]');
+    await upper.getByText("22 mm", { exact: true }).waitFor();
     await page.reload();
-    await lower.getByText("21.5", { exact: true }).waitFor();
+    await openCastTab();
+    await lower.getByText("21.5 mm", { exact: true }).waitFor();
     await pane.getByRole("button", { name: "متابعة من هذه المسودة" }).click();
-    expect(await pane.getByLabel("الجنس لجدول Moyers").inputValue()).toBe("female");
-    expect(await pane.getByLabel("النسبة في Moyers").inputValue()).toBe("85");
-    expect(await pane.getByLabel("طريقة المسافة").inputValue()).toBe("arch_perimeter");
-    expect(await pane.getByLabel("مصدر قياس الناب").inputValue()).toBe("radiographic");
-    await pane.getByText("القواطع ومحيط القوس", { exact: true }).click();
+    expect(await pane.getByTestId("mixed-sex-select").inputValue()).toBe("female");
+    expect(await pane.getByTestId("mixed-confidence-select").inputValue()).toBe("85");
+    expect(await pane.getByTestId("mixed-space-mode-select").inputValue()).toBe("arch_perimeter");
+    expect(await pane.getByTestId("mixed-canine-source-select").inputValue()).toBe("radiographic");
     expect(await pane.getByLabel("محيط القوس العلوي (مم)", { exact: true }).inputValue()).toBe("72.5");
     const { revision } = await response.json();
     const newStage = await authedMutation(path, h.sessions.doctorA, "PUT", JSON.stringify({
@@ -543,8 +550,9 @@ it("requires the mixed-stage inputs explicitly and reopens Tanaka–Johnston fro
     }));
     expect(newStage.status, await newStage.clone().text()).toBe(200);
     await page.reload();
-    await pane.getByText("الأسنان الدائمة", { exact: true }).waitFor();
-    await lower.getByText("21.5", { exact: true }).waitFor(); // Historical draft is still readable.
+    await openCastTab();
+    await pane.getByText("الأسنان الدائمة").first().waitFor();
+    await lower.getByText("21.5 mm", { exact: true }).waitFor(); // Historical draft is still readable.
     expect(await pane.getByRole("button", { name: "متابعة من هذه المسودة" }).count()).toBe(0);
     expect((await authedGet(path, h.sessions.reception)).status).toBe(403);
   } finally { await page.context().close(); }

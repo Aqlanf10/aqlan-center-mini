@@ -87,6 +87,7 @@ export interface PatientCephProps {
   orthoCaseId?: number | null;
   currentPhase?: OrthoPhase | null;
   embedded?: boolean;
+  readOnlyArchive?: boolean;
   onAnalysisCreated?: (analysisId: number) => void;
 }
 
@@ -158,6 +159,7 @@ export function PatientCeph({
   orthoCaseId: propOrthoCaseId,
   currentPhase,
   embedded = false,
+  readOnlyArchive = false,
   onAnalysisCreated,
 }: PatientCephProps) {
   const session = useSession();
@@ -343,7 +345,9 @@ export function PatientCeph({
           <div>
             <div className="flex items-center gap-2">
               <h3 className="text-sm font-extrabold text-navy-900">
-                التحليل السيفالومتري ومخطط ويب سيف (WebCeph)
+                {readOnlyArchive
+                  ? "أرشيف دراسات السيفالومتري السابقة (للقراءة والطباعة فقط)"
+                  : "التحليل السيفالومتري (الأرشيف التشخيصي)"}
               </h3>
               {analyses && (
                 <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-black text-slate-700">
@@ -372,14 +376,20 @@ export function PatientCeph({
             </button>
           )}
 
-          <button
-            type="button"
-            onClick={showNewStudy ? closeStudyForm : openStudyForm}
-            disabled={!mayCreate}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-brand-orange px-3.5 py-1.5 text-xs font-black text-white shadow-xs hover:bg-amber-600 transition-colors"
-          >
-            <span>{showNewStudy ? "✕ إغلاق النموذج" : "+ دراسة سيفالومترية جديدة"}</span>
-          </button>
+          {readOnlyArchive ? (
+            <span className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-[11px] font-bold text-slate-600">
+              أرشيف للقراءة فقط — الرسم الجديد من «القياسات والتحليلات ← السيفالو»
+            </span>
+          ) : (
+            <button
+              type="button"
+              onClick={showNewStudy ? closeStudyForm : openStudyForm}
+              disabled={!mayCreate}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-brand-orange px-3.5 py-1.5 text-xs font-black text-white shadow-xs hover:bg-amber-600 transition-colors"
+            >
+              <span>{showNewStudy ? "✕ إغلاق النموذج" : "+ دراسة سيفالومترية جديدة"}</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -447,8 +457,8 @@ export function PatientCeph({
         </div>
       )}
 
-      {/* استمارة فتح دراسة سيفالومترية جديدة */}
-      {showNewStudy && (
+      {/* استمارة فتح دراسة سيفالومترية جديدة (معطّلة في وضع الأرشيف للقراءة فقط) */}
+      {!readOnlyArchive && showNewStudy && (
         <div className="rounded-2xl border border-brand-orange/40 bg-orange-50/40 p-4 transition-all">
           <div className="mb-3 flex items-center justify-between border-b border-orange-200/60 pb-2">
             <div>
