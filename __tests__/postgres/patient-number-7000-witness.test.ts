@@ -4,6 +4,7 @@ import { beforeEach, afterEach, describe, expect, it } from 'vitest';
 import { stubPostgresEnv } from './_setup';
 import { validatePostgresTestTarget } from './_safe-target';
 import { PATIENT_NUMBER_SQL } from '../../lib/document-numbers';
+import { patientNumberBackupSql } from '../../lib/patient-number-backup-sql';
 import { RESET_SEQUENCES } from '../../lib/clinic-reset';
 import { parseCsv } from '../../lib/patient-import';
 
@@ -149,5 +150,33 @@ describe('new-only patient numbering: numeric 7000 is displayed P-07000', () => 
     console.log('SYNTHETIC SEQUENCE STATES',JSON.stringify({before,first,second}));
     expect(second).toEqual(first); // a second startup itself must not further advance
     expect((await db.createPatient(input('UNCALLED TARGET'))).patientNumber).toBe('P-07000');
+  });
+
+  it('replaying an older backup cursor never reissues a later consumed archive number', async () => {
+    const first = await db.createPatient(input('BEFORE BACKUP'));
+    expect(first.patientNumber).toBe('P-07000');
+    const { rows: [snapshot] } = await q('SELECT last_value::text, is_called FROM patient_number_seq');
+    const oldCursorSql = patientNumberBackupSql(snapshot.last_value, snapshot.is_called);
+    const second = await db.createPatient(input('AFTER BACKUP'));
+    expect(second.patientNumber).toBe('P-07001');
+    expect((await q("SELECT nextval('patient_number_seq')::text AS n")).rows[0].n).toBe('7002');
+    // Replay only the archive cursor statement, not the backup's patient rows.
+    // The target's newer high-water includes a consumed number with no row.
+    await q(oldCursorSql);
+    expect((await q('SELECT last_value::text, is_called FROM patient_number_seq')).rows[0])
+      .toEqual({ last_value: '7002', is_called: true });
+    await restart();
+    expect((await db.createPatient(input('AFTER OLD CURSOR'))).patientNumber).toBe('P-07003');
+    expect((await db.getPatient(first.id))?.patientNumber).toBe('P-07000');
+    expect((await db.getPatient(second.id))?.patientNumber).toBe('P-07001');
+    expect((await db.searchPatients('P-00042')).some(p => p.patientNumber === 'P-00042')).toBe(true);
+  });
+  it('replaying a consumed equal cursor marks it called without issuing it again', async () => {
+    expect((await q('SELECT last_value::text, is_called FROM patient_number_seq')).rows[0])
+      .toEqual({ last_value: '7000', is_called: false });
+    await q(patientNumberBackupSql('7000', true));
+    expect((await q('SELECT last_value::text, is_called FROM patient_number_seq')).rows[0])
+      .toEqual({ last_value: '7000', is_called: true });
+    expect((await db.createPatient(input('AFTER EQUAL CURSOR'))).patientNumber).toBe('P-07001');
   });
 });
