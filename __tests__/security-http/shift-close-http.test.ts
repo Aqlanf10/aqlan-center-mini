@@ -52,6 +52,17 @@ describe("إقفال الوردية — جردٌ أعمى وفرقٌ لا يُق
     expect((await admin.json()).drawer?.expected).toBeTruthy();
   });
 
+  it.each(["POST", "PATCH"] as const)("يرفض JSON غير صالح في %s بلا تخزين مؤقت أو تغيير الوردية", async (method) => {
+    const response = await authedMutation("/api/shifts", h.sessions.reception, method, "{");
+    expect(response.status).toBe(400);
+    expect(response.headers.get("cache-control")).toBe("private, no-store");
+    expect(await response.json()).toEqual({ message: "طلب غير صالح." });
+    const { rows: [row] } = await db.query<{ status: string }>(
+      `SELECT status FROM cashier_shifts WHERE id = $1`, [shiftId],
+    );
+    expect(row.status).toBe("open");
+  });
+
   it("معدودٌ مخالف بلا سبب ⇒ 409 برسالة تطلب سبب الفرق، والوردية تبقى مفتوحة", async () => {
     // المتوقَّع = الافتتاحي ١٠٠٠ (لا حركة في وردية الاختبار)؛ المعدود ١٧٧٧ ⇒ زيادة ٧٧٧.
     const response = await close({ id: shiftId, counted: { YER: "1777", SAR: "0", USD: "0" } });
