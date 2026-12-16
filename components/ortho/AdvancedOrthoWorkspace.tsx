@@ -744,6 +744,42 @@ function PatientWorkspace({
     [orthoCoreDraft, scannerToothWidths, actorName, handleOrthoCoreUpdate],
   );
 
+  const handleSelectDentitionStage = useCallback(
+    async (nextStage: "permanent" | "mixed") => {
+      if (loadingWorkspace || workspaceReadError || !workspaceMatchesCase || loadedTicket !== loadTicket.current || saveInFlight.current) {
+        throw new Error("انتظر اكتمال تحميل أو حفظ الحالة قبل تبديل مرحلة الأسنان.");
+      }
+      if (!perms.can("records.edit") && !perms.can("records.create") && !perms.can("cast_drafts.edit")) {
+        throw new Error("لا تملك صلاحية تعديل مرحلة الأسنان.");
+      }
+      const valueAr =
+        nextStage === "permanent"
+          ? "أسنان دائمة مكتملة (Permanent Dentition)"
+          : "أسنان مختلطة متأخرة (Late Mixed Dentition)";
+      const nextStatus = nextStage === "permanent" ? "normal" : "finding";
+      const nextCase: PatientCase = {
+        ...orthoCoreDraft,
+        clinicalExam: {
+          ...orthoCoreDraft.clinicalExam,
+          intraoral: {
+            ...orthoCoreDraft.clinicalExam.intraoral,
+            dentitionStage: { status: nextStatus, value: valueAr },
+          },
+        },
+      };
+      const previous = latestRecordRef.current;
+      const updatedRecord = applyOrthoCoreCaseToWorkspace(previous, nextCase, orthoCoreDraft);
+      if (autosaveTimer.current) {
+        clearTimeout(autosaveTimer.current);
+        autosaveTimer.current = null;
+      }
+      setRecord(updatedRecord);
+      latestRecordRef.current = updatedRecord;
+      await persistWorkspace(updatedRecord);
+    },
+    [loadingWorkspace, workspaceReadError, workspaceMatchesCase, loadedTicket, perms, orthoCoreDraft, persistWorkspace],
+  );
+
   const visibleTabs = useMemo(() => {
     if (perms.loading) {
       return clinicalTabs.filter((t) => t.id === "sessions");
@@ -1029,9 +1065,9 @@ function PatientWorkspace({
                 {(
                   [
                     ["all", "الكل", "All Studios"],
-                    ["ceph", "السيفالومتري والقيم اليدوية", "Cephalometric & Manual Lab"],
+                    ["cast", "القياسات اليدوية والنماذج (دائم / مختلط)", "Manual Model, Bolton & Casts"],
+                    ["ceph", "رسم السيفالومتري", "Ceph Tracing Studio"],
                     ["facial", "تحليل الصور (8 مناظر)", "Photo Analysis (8 Views)"],
-                    ["cast", "المسافة وبولتون والقوالب", "Space, Bolton & Casts"],
                     ["models3d", "النماذج 3D (STL/OBJ)", "3D Models (STL/OBJ)"],
                     ["cbct", "الأشعة المقطعية CBCT", "CBCT / DICOM"],
                     ["compare", "مقارنة المراحل والسجل", "Compare & Studies Log"],
@@ -1060,29 +1096,6 @@ function PatientWorkspace({
                 <MiniCephAnalysis key={`ceph-editor:${patientId}:${liveCase?.id ?? "intake"}`} documents={cephDocuments} traces={cephDrafts}
                   canDraw={perms.can("measurements.perform") && perms.can("records.edit")}
                   onSave={saveCephDraft} registerGuard={registerAnalysisPaneGuard} />
-                <MiniManualCephPanel
-                  key={`manual-ceph:${patientId}:${liveCase?.id ?? "intake"}`}
-                  lang={lang}
-                  canEdit={perms.can("measurements.perform") && perms.can("records.edit")}
-                  initialMetrics={
-                    Array.isArray(record.orthoCoreCase?.analyses)
-                      ? (record.orthoCoreCase.analyses.find((a) => a?.analysisType === "cephalometric")?.metrics ?? [])
-                      : []
-                  }
-                  onSaveSummary={(summaryBlock) => {
-                    const prev = orthoCoreDraft.diagnosis.objectiveFindingsSummary?.trim() || "";
-                    handleOrthoCoreUpdate(
-                      {
-                        ...orthoCoreDraft,
-                        diagnosis: {
-                          ...orthoCoreDraft.diagnosis,
-                          objectiveFindingsSummary: prev ? `${prev}\n\n${summaryBlock}` : summaryBlock,
-                        },
-                      },
-                      { ar: "حفظ قيم السيفالومتري اليدوية ضمن الموجودات السريرية", en: "Saved manual cephalometric lab values to clinical findings" },
-                    );
-                  }}
-                />
               </div>
             )}
 
@@ -1236,10 +1249,52 @@ function PatientWorkspace({
             )}
 
             {activeTab === "analysis" && (analysisSection === "all" || analysisSection === "cast") && liveCase && perms.can("records.read") && perms.canSection("cast_drafts") && (
-              <div className="mb-4">
+              <div className="mb-4 space-y-4">
                 <MiniCastAnalysis key={`cast-measurements:${patientId}:${liveCase.id}:${castStage ?? "unset"}`} stage={castStage}
                   drafts={castDrafts} canEdit={perms.can("cast_drafts.edit")} onSave={saveCastDraft}
-                  registerGuard={registerCastPaneGuard} scannerToothWidths={scannerToothWidths} />
+                  registerGuard={registerCastPaneGuard} scannerToothWidths={scannerToothWidths}
+                  onSelectStage={handleSelectDentitionStage} />
+                <MiniManualCephPanel
+                  key={`manual-ceph:${patientId}:${liveCase.id}`}
+                  lang={lang}
+                  canEdit={perms.can("measurements.perform") && perms.can("records.edit")}
+                  initialMetrics={
+                    Array.isArray(record.orthoCoreCase?.analyses)
+                      ? (record.orthoCoreCase.analyses.find((a) => a?.analysisType === "cephalometric")?.metrics ?? [])
+                      : []
+                  }
+                  onSaveSummary={(summaryBlock, structuredMetrics) => {
+                    const prev = orthoCoreDraft.diagnosis.objectiveFindingsSummary?.trim() || "";
+                    const nowIso = new Date().toISOString();
+                    const manualCount = orthoCoreDraft.analyses.filter((a) => a.analysisType === "cephalometric" && a.analysisSystem === "manual").length;
+                    const manualAnalysis = {
+                      id: `manual-ceph-${Date.now()}`,
+                      version: manualCount + 1,
+                      stage: "T0" as const,
+                      analysisType: "cephalometric" as const,
+                      analysisSystem: "manual",
+                      templateName: "مختبر قيم السيفالومتري اليدوية (16 معيارًا)",
+                      normSource: "Steiner / Tweed / Ricketts Manual Norms",
+                      calibrationValid: true,
+                      calibrationSource: "إدخال يدوي مباشر",
+                      landmarks: {},
+                      metrics: structuredMetrics,
+                      examiner: actorName,
+                      createdAt: nowIso,
+                    };
+                    handleOrthoCoreUpdate(
+                      {
+                        ...orthoCoreDraft,
+                        analyses: [manualAnalysis, ...orthoCoreDraft.analyses],
+                        diagnosis: {
+                          ...orthoCoreDraft.diagnosis,
+                          objectiveFindingsSummary: prev ? `${prev}\n\n${summaryBlock}` : summaryBlock,
+                        },
+                      },
+                      { ar: "حفظ قيم السيفالومتري اليدوية في سجل التحليلات والتشخيص", en: "Saved manual cephalometric lab analysis to studies & findings" },
+                    );
+                  }}
+                />
               </div>
             )}
 

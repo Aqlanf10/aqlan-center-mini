@@ -2,7 +2,7 @@
 
 import React, { useMemo, useState } from "react";
 import { ClipboardEdit, Save, Sparkles } from "lucide-react";
-import type { Language } from "./orthocore/types/ortho";
+import type { AnalysisMetric, Language } from "./orthocore/types/ortho";
 import { tr } from "./orthocore/i18n/translations";
 
 type ManualCephDomain = "sagittal" | "vertical" | "dental_u" | "dental_l" | "soft";
@@ -71,7 +71,7 @@ export function MiniManualCephPanel({
   lang: Language;
   canEdit: boolean;
   initialMetrics?: ReadonlyArray<{ key: string; value: number | null }>;
-  onSaveSummary: (summaryBlock: string) => void;
+  onSaveSummary: (summaryBlock: string, structuredMetrics: AnalysisMetric[]) => void;
 }) {
   const [values, setValues] = useState<Record<string, string>>(() => {
     const map: Record<string, string> = {};
@@ -121,9 +121,20 @@ export function MiniManualCephPanel({
       ({ field, val, interp }) =>
         `- ${field.key} (${lang === "ar" ? field.labelAr : field.labelEn}): ${val}${field.unit === "deg" ? "°" : " mm"} [${interp}]`,
     );
+    const structuredMetrics: AnalysisMetric[] = filledEntries.map(({ field, val, interp }) => ({
+      key: field.key,
+      labelAr: field.labelAr,
+      labelEn: field.labelEn,
+      value: val,
+      unit: field.unit,
+      normRange: field.normRange,
+      interpretation: interp,
+      formulaDesc: "Manual cephalometric entry",
+      requiresCalibration: false,
+    }));
     const block = `[${tr(lang, "قيم السيفالومتري اليدوية", "Manual Cephalometric Lab")}]\n${lines.join("\n")}`;
-    onSaveSummary(block);
-    setSavedNotice(tr(lang, "تم حفظ ملخص القيم السيفالومترية اليدوية ضمن الموجودات الموضوعية للتشخيص.", "Saved manual cephalometric summary to case objective findings."));
+    onSaveSummary(block, structuredMetrics);
+    setSavedNotice(tr(lang, "تم حفظ القيم السيفالومترية اليدوية في سجل التحليلات والتقارير والتشخيص.", "Saved manual cephalometric analysis to studies, reports & diagnosis."));
   }
 
   return (

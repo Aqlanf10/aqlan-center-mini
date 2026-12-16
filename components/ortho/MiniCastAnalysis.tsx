@@ -3,8 +3,16 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import type { SavedMiniCastDraft } from "@/lib/mini-ortho-cast-draft";
 import { calculateMiniCastDraft } from "@/lib/mini-ortho-cast-input";
+import {
+  EDUCATIONAL_EXAMPLE_MIXED_INPUTS,
+  EDUCATIONAL_EXAMPLE_PERMANENT_CAST,
+  EDUCATIONAL_EXAMPLE_SPACE_AVAILABLE,
+  EDUCATIONAL_EXAMPLE_TOOTH_WIDTHS,
+} from "@/lib/orthocore/orthoMath";
 
 type Stage = "permanent" | "mixed" | "primary" | null;
+const upperArchTeeth = ["16", "15", "14", "13", "12", "11", "21", "22", "23", "24", "25", "26"] as const;
+const lowerArchTeeth = ["46", "45", "44", "43", "42", "41", "31", "32", "33", "34", "35", "36"] as const;
 const dimensions = [
   ["overjet", "البروز الأفقي (Overjet)"], ["overbite", "التراكب العمودي (Overbite)"],
   ["intercanineU", "المسافة بين النابين العلويين"], ["intercanineL", "المسافة بين النابين السفليين"],
@@ -173,13 +181,14 @@ function readNumber(text: string): number | null {
   return Number(raw);
 }
 
-export function MiniCastAnalysis({ stage, drafts, canEdit, onSave, registerGuard, scannerToothWidths }: {
+export function MiniCastAnalysis({ stage, drafts, canEdit, onSave, registerGuard, scannerToothWidths, onSelectStage }: {
   stage: Stage;
   drafts: readonly SavedMiniCastDraft[];
   canEdit: boolean;
   onSave: (value: unknown) => Promise<void>;
   registerGuard: (guard: () => boolean) => () => void;
   scannerToothWidths?: Readonly<Record<string, number>>;
+  onSelectStage?: (nextStage: "permanent" | "mixed") => Promise<void> | void;
 }) {
   const [values, setValues] = useState<Record<string, string>>({});
   const [sex, setSex] = useState("");
@@ -187,6 +196,8 @@ export function MiniCastAnalysis({ stage, drafts, canEdit, onSave, registerGuard
   const [spaceMode, setSpaceMode] = useState("quadrant");
   const [canineSource, setCanineSource] = useState("predicted");
   const [dirty, setDirty] = useState(false);
+  const [isExamplePreview, setIsExamplePreview] = useState(false);
+  const [switchingStage, setSwitchingStage] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [resumed, setResumed] = useState(false);
@@ -241,12 +252,78 @@ export function MiniCastAnalysis({ stage, drafts, canEdit, onSave, registerGuard
     }
   }, [dirty, stage, values, sex, confidence, spaceMode, canineSource]);
   const field = (key: string, label: string, unit = "مم") => (
-    <label key={key} className="block min-w-0 text-sm">{label} ({unit})
-      <input value={values[key] ?? ""} onChange={e => { setDirty(true); setValues(prev => ({ ...prev, [key]: e.target.value })); }}
-        inputMode="decimal" dir="ltr" className="mt-1 block w-full rounded border border-slate-300 px-2 py-1.5" />
+    <label key={key} className="block min-w-0 text-xs font-medium text-slate-700">{label} ({unit})
+      <input value={values[key] ?? ""} onChange={e => { setIsExamplePreview(false); setDirty(true); setValues(prev => ({ ...prev, [key]: e.target.value })); }}
+        inputMode="decimal" dir="ltr" className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-sm font-mono text-slate-900" />
     </label>
   );
-  const grid = (children: React.ReactNode) => <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">{children}</div>;
+  const grid = (children: React.ReactNode) => <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">{children}</div>;
+
+  async function handleSwitchStage(nextStage: "permanent" | "mixed") {
+    if (!onSelectStage || switchingStage || nextStage === stage) return;
+    const hasUnsavedValues = Object.values(values).some((v) => v.trim().length > 0);
+    if (dirty && hasUnsavedValues && !isExamplePreview && !window.confirm("تبديل مرحلة الأسنان سيستبدل القيم غير المحفوظة هنا. هل تريد المتابعة؟")) return;
+    setSwitchingStage(true);
+    setError("");
+    try {
+      await onSelectStage(nextStage);
+      setValues({});
+      setDirty(false);
+      setIsExamplePreview(false);
+      setResumed(false);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "تعذّر تحديث مرحلة الأسنان في الحالة.");
+    } finally {
+      setSwitchingStage(false);
+    }
+  }
+
+  function loadEducationalExample() {
+    if (stage !== "permanent" && stage !== "mixed") return;
+    const next: Record<string, string> = {};
+    if (stage === "permanent") {
+      for (const [k, v] of Object.entries(EDUCATIONAL_EXAMPLE_TOOTH_WIDTHS)) next[`tooth${k}`] = String(v);
+      next.spaceU = String(EDUCATIONAL_EXAMPLE_SPACE_AVAILABLE.upper);
+      next.spaceL = String(EDUCATIONAL_EXAMPLE_SPACE_AVAILABLE.lower);
+      for (const [k] of [...dimensions, ...permanentDimensions]) {
+        const val = EDUCATIONAL_EXAMPLE_PERMANENT_CAST[k as keyof typeof EDUCATIONAL_EXAMPLE_PERMANENT_CAST];
+        if (typeof val === "number") next[k] = String(val);
+      }
+      for (const k of flCodes) {
+        const val = EDUCATIONAL_EXAMPLE_PERMANENT_CAST.flWidths?.[k];
+        if (typeof val === "number") next[`fl${k}`] = String(val);
+      }
+      (EDUCATIONAL_EXAMPLE_PERMANENT_CAST.littleContacts ?? []).forEach((v, idx) => {
+        if (typeof v === "number") next[`little${idx}`] = String(v);
+      });
+    } else {
+      for (const [k] of dimensions) {
+        const val = EDUCATIONAL_EXAMPLE_MIXED_INPUTS[k as keyof typeof EDUCATIONAL_EXAMPLE_MIXED_INPUTS];
+        if (typeof val === "number") next[k] = String(val);
+      }
+      for (const k of mixedDetail) {
+        const val = EDUCATIONAL_EXAMPLE_MIXED_INPUTS[k as keyof typeof EDUCATIONAL_EXAMPLE_MIXED_INPUTS];
+        if (typeof val === "number") next[k] = String(val);
+      }
+      setSex(EDUCATIONAL_EXAMPLE_MIXED_INPUTS.sex ?? "male");
+      setConfidence(String(EDUCATIONAL_EXAMPLE_MIXED_INPUTS.moyersConfidence ?? 75));
+      setSpaceMode(EDUCATIONAL_EXAMPLE_MIXED_INPUTS.spaceMode ?? "quadrant");
+      setCanineSource(EDUCATIONAL_EXAMPLE_MIXED_INPUTS.canineSource ?? "predicted");
+    }
+    setValues(next);
+    setDirty(true);
+    setIsExamplePreview(true);
+    setResumed(false);
+    setError("");
+  }
+
+  function clearForm() {
+    setValues({});
+    setDirty(false);
+    setIsExamplePreview(false);
+    setResumed(false);
+    setError("");
+  }
   function resume(draftId: string) {
     const draft = drafts.find(entry => entry.id === draftId);
     if (!canEdit || startLock.current || !draft || draft.input.stage !== stage) return;
@@ -258,12 +335,17 @@ export function MiniCastAnalysis({ stage, drafts, canEdit, onSave, registerGuard
     setSpaceMode(previous.spaceMode);
     setCanineSource(previous.canineSource);
     setDirty(false);
+    setIsExamplePreview(false);
     setError("");
     setResumed(true);
   }
 
   async function save(e: FormEvent) {
     e.preventDefault();
+    if (isExamplePreview) {
+      setError("هذا مثال تعليمي للمعاينة فقط ولا يُحفظ في ملف المريض. عدّل القيم بقياسات المريض الفعلية أو امسح المثال.");
+      return;
+    }
     if (!dirty || !canEdit || startLock.current || (stage !== "permanent" && stage !== "mixed")) return;
     startLock.current = true;
     setBusy(true);
@@ -314,11 +396,77 @@ export function MiniCastAnalysis({ stage, drafts, canEdit, onSave, registerGuard
     setError("");
   };
 
-  return <section aria-labelledby="mini-cast-title" className="rounded-xl border border-slate-200 bg-white p-4">
-    <h3 id="mini-cast-title" className="font-bold">قياسات القوالب</h3>
-    <p className="my-2 text-sm text-slate-600">مسودات حسابية يراجعها الطبيب. لا تغيّر التشخيص أو خطة العلاج.</p>
-    {(stage === "permanent" || stage === "mixed") ? <form onSubmit={save} className="space-y-3">
-      <p className="text-sm">المرحلة المسجلة: <strong>{stage === "permanent" ? "الأسنان الدائمة" : "الأسنان المختلطة"}</strong></p>
+  return <section aria-labelledby="mini-cast-title" data-testid="mini-cast-workstation" className="rounded-2xl border border-slate-200 bg-white overflow-hidden shadow-sm">
+    {/* Classic Unified Model Analysis Control Ribbon */}
+    <div className="bg-navy-900 text-white px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+      <div>
+        <h3 id="mini-cast-title" className="text-sm font-bold text-white">
+          مختبر تحليل قياسات النماذج والقوالب اليدوية (الأسنان الدائمة والمختلطة)
+        </h3>
+        <p className="text-[11px] text-navy-200 mt-0.5">
+          Bolton (6/12) · المسافة · Pont · Linder–Harth · Korkhaus · Ashley–Howe · Little · Carey · Peck · Moyers · Tanaka–Johnston · Nance · Huckaba · Leeway
+        </p>
+      </div>
+      <div className="flex flex-wrap items-center gap-1.5">
+        {onSelectStage && canEdit && (
+          <div className="flex flex-wrap items-center gap-1 rounded-lg border border-navy-700 bg-navy-950/80 p-1 text-xs">
+            <button
+              type="button"
+              data-testid="cast-stage-btn-permanent"
+              disabled={switchingStage || busy}
+              onClick={() => void handleSwitchStage("permanent")}
+              className={`rounded-md px-2.5 py-1 font-semibold transition-colors ${
+                stage === "permanent" ? "bg-brand-orange text-navy-950 font-bold" : "text-navy-200 hover:bg-navy-800"
+              }`}
+            >
+              01 · الأسنان الدائمة (8 تحاليل)
+            </button>
+            <button
+              type="button"
+              data-testid="cast-stage-btn-mixed"
+              disabled={switchingStage || busy}
+              onClick={() => void handleSwitchStage("mixed")}
+              className={`rounded-md px-2.5 py-1 font-semibold transition-colors ${
+                stage === "mixed" ? "bg-brand-orange text-navy-950 font-bold" : "text-navy-200 hover:bg-navy-800"
+              }`}
+            >
+              02 · الأسنان المختلطة (7 تحاليل)
+            </button>
+          </div>
+        )}
+        {(stage === "permanent" || stage === "mixed") && canEdit && (
+          <>
+            <button
+              type="button"
+              data-testid="cast-load-example-btn"
+              onClick={loadEducationalExample}
+              className="rounded-lg border border-sky-400/50 bg-sky-900/50 px-2.5 py-1.5 text-[11px] font-semibold text-sky-100 hover:bg-sky-800"
+            >
+              مثال تعليمي للتجربة
+            </button>
+            {dirty && (
+              <button
+                type="button"
+                onClick={clearForm}
+                className="rounded-lg border border-navy-600 bg-navy-800 px-2.5 py-1.5 text-[11px] font-semibold text-navy-200 hover:bg-navy-700"
+              >
+                مسح القيم
+              </button>
+            )}
+          </>
+        )}
+      </div>
+    </div>
+
+    <div className="p-4 space-y-4">
+    <p className="text-xs text-slate-600">مسودات حسابية يراجعها الطبيب. لا تغيّر التشخيص أو خطة العلاج.</p>
+    {isExamplePreview && (
+      <p role="status" className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-950">
+        معاينة مثال تعليمي فقط (لا يمكن حفظه كما هو). عدّل أي حقل بقياسات المريض الحقيقية أو اضغط «مسح القيم».
+      </p>
+    )}
+    {(stage === "permanent" || stage === "mixed") ? <form onSubmit={save} className="space-y-4">
+      <p className="text-xs text-slate-700">المرحلة النشطة المسجلة بالحالة: <strong>{stage === "permanent" ? "الأسنان الدائمة (8 تحاليل قياس نماذج)" : "الأسنان المختلطة (7 تحاليل تنبؤ مسافة)"}</strong></p>
       {stage === "permanent" && scannerWidthEntries.length > 0 && canEdit && (
         <div data-testid="mini-cast-scanner-sync-banner" className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-teal-200 bg-teal-50 px-3 py-2 text-xs text-teal-950">
           <span>
@@ -336,31 +484,112 @@ export function MiniCastAnalysis({ stage, drafts, canEdit, onSave, registerGuard
         </div>
       )}
       {resumed && <p role="status" className="text-sm text-slate-700">عُبّئت القياسات من المسودة المحفوظة. أي حفظ بعد التعديل ينشئ مسودة جديدة ويترك الأصل كما هو.</p>}
-      <fieldset disabled={!canEdit || busy} className="space-y-3">
-        {grid(dimensions.map(([key, label]) => field(key, label)))}
+      <fieldset disabled={!canEdit || busy} className="space-y-4">
+        {/* Common Arch & Occlusal Dimensions */}
+        <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3 space-y-2">
+          <h4 className="text-xs font-bold text-navy-900">1) القياسات الإطباقية والعرضية الأساسية (Overjet / Overbite / Intercanine / Intermolar)</h4>
+          {grid(dimensions.map(([key, label]) => field(key, label)))}
+        </div>
+
         {stage === "permanent" ? <>
-          <details open><summary className="cursor-pointer py-2 font-semibold">عرض الأسنان والمسافة بالقوس (Bolton)</summary>
-            {grid([...toothCodes.map(t => field(`tooth${t}`, `عرض السن ${t}`)), field("spaceU", "المسافة العلوية المتاحة"), field("spaceL", "المسافة السفلية المتاحة")])}
-          </details>
-          <details><summary className="cursor-pointer py-2 font-semibold">القياسات العرضية وعدم انتظام القواطع</summary>
-            {grid([...permanentDimensions.map(([key, label]) => field(key, label)),
-              ...["42", "41", "31", "32"].map(t => field(`fl${t}`, `العرض الشفوي اللساني للسن ${t}`)),
-              ...["43–42", "42–41", "41–31", "31–32", "32–33"].map((pair, i) => field(`little${i}`, `انزياح نقطة التماس ${pair}`))])}
-          </details>
-        </> : <>
-          <div className="flex flex-wrap gap-4">
-            <label>الجنس لجدول Moyers <select required value={sex} onChange={e => { setDirty(true); setSex(e.target.value); }}><option value="">اختر</option><option value="female">أنثى</option><option value="male">ذكر</option></select></label>
-            <label>النسبة في Moyers <select value={confidence} onChange={e => { setDirty(true); setConfidence(e.target.value); }}>{[50, 75, 85, 95].map(n => <option key={n} value={n}>{n}%</option>)}</select></label>
-            <label>طريقة المسافة <select value={spaceMode} onChange={e => { setDirty(true); setSpaceMode(e.target.value); }}><option value="quadrant">كل ربع</option><option value="arch_perimeter">محيط القوس</option></select></label>
-            <label>مصدر قياس الناب <select value={canineSource} onChange={e => { setDirty(true); setCanineSource(e.target.value); }}><option value="predicted">تقديري</option><option value="radiographic">قياس الأشعة</option></select></label>
+          {/* Permanent Section A: Tooth Widths & Bolton / Arch Space */}
+          <div className="rounded-xl border border-slate-200 bg-white p-3 space-y-3">
+            <h4 className="text-xs font-bold text-navy-900 border-b border-slate-100 pb-1.5">
+              2) عروض الأسنان الفردية (FDI) وتحليل بولتون والمسافة (Bolton 6/12 & Arch Length Discrepancy)
+            </h4>
+            <div className="space-y-2">
+              <p className="text-[11px] font-bold text-sky-900">القوس العلوي (Upper Arch: 16–11 | 21–26)</p>
+              <div className="grid grid-cols-3 gap-2 sm:grid-cols-6 lg:grid-cols-12" dir="ltr">
+                {upperArchTeeth.map((t) => field(`tooth${t}`, `عرض السن ${t}`))}
+              </div>
+            </div>
+            <div className="space-y-2">
+              <p className="text-[11px] font-bold text-teal-900">القوس السفلي (Lower Arch: 46–41 | 31–36)</p>
+              <div className="grid grid-cols-3 gap-2 sm:grid-cols-6 lg:grid-cols-12" dir="ltr">
+                {lowerArchTeeth.map((t) => field(`tooth${t}`, `عرض السن ${t}`))}
+              </div>
+            </div>
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 pt-1">
+              {field("spaceU", "المسافة العلوية المتاحة")}
+              {field("spaceL", "المسافة السفلية المتاحة")}
+            </div>
           </div>
-          <details><summary className="cursor-pointer py-2 font-semibold">القواطع ومحيط القوس</summary>
+
+          {/* Permanent Section B: Transverse, Sagittal, Curve of Spee, Little & Peck */}
+          <div className="rounded-xl border border-slate-200 bg-slate-50/50 p-3 space-y-3">
+            <h4 className="text-xs font-bold text-navy-900 border-b border-slate-200 pb-1.5">
+              3) مؤشرات عرض وطول القوس وعدم الانتظام (Pont · Linder–Harth · Korkhaus · Ashley–Howe · Carey · Little · Peck & Peck)
+            </h4>
+            {grid(permanentDimensions.map(([key, label]) => field(key, label)))}
+            <div className="space-y-1.5">
+              <p className="text-[11px] font-bold text-slate-700">العرض الشفوي اللساني للقواطع السفلية (Peck & Peck Index)</p>
+              {grid(["42", "41", "31", "32"].map(t => field(`fl${t}`, `العرض الشفوي اللساني للسن ${t}`)))}
+            </div>
+            <div className="space-y-1.5">
+              <p className="text-[11px] font-bold text-slate-700">انزياح نقاط التماس الأمامية السفلية (Little&apos;s Irregularity Index)</p>
+              <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-5">
+                {["43–42", "42–41", "41–31", "31–32", "32–33"].map((pair, i) => field(`little${i}`, `انزياح نقطة التماس ${pair}`))}
+              </div>
+            </div>
+          </div>
+        </> : <>
+          {/* Mixed Dentition Section A: Moyers & Protocol Controls */}
+          <div className="rounded-xl border border-slate-200 bg-sky-50/40 p-3 space-y-3">
+            <h4 className="text-xs font-bold text-navy-900 border-b border-sky-200 pb-1.5">
+              2) إعدادات تحليل الأسنان المختلطة (Moyers · Tanaka–Johnston · Nance · Huckaba · Leeway · Hixon · Staley)
+            </h4>
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 text-xs">
+              <label className="font-medium text-slate-700">الجنس لجدول Moyers
+                <select required value={sex} onChange={e => { setIsExamplePreview(false); setDirty(true); setSex(e.target.value); }} className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5">
+                  <option value="">اختر</option><option value="female">أنثى</option><option value="male">ذكر</option>
+                </select>
+              </label>
+              <label className="font-medium text-slate-700">النسبة في Moyers
+                <select value={confidence} onChange={e => { setIsExamplePreview(false); setDirty(true); setConfidence(e.target.value); }} className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5">
+                  {[50, 75, 85, 95].map(n => <option key={n} value={n}>{n}%</option>)}
+                </select>
+              </label>
+              <label className="font-medium text-slate-700">طريقة المسافة
+                <select value={spaceMode} onChange={e => { setIsExamplePreview(false); setDirty(true); setSpaceMode(e.target.value); }} className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5">
+                  <option value="quadrant">كل ربع</option><option value="arch_perimeter">محيط القوس</option>
+                </select>
+              </label>
+              <label className="font-medium text-slate-700">مصدر قياس الناب
+                <select value={canineSource} onChange={e => { setIsExamplePreview(false); setDirty(true); setCanineSource(e.target.value); }} className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5">
+                  <option value="predicted">تقديري</option><option value="radiographic">قياس الأشعة</option>
+                </select>
+              </label>
+            </div>
+          </div>
+
+          {/* Mixed Dentition Section B: Incisors & Arch Perimeter */}
+          <div className="rounded-xl border border-slate-200 bg-white p-3 space-y-2.5">
+            <h4 className="text-xs font-bold text-navy-900 border-b border-slate-100 pb-1.5">
+              3) عروض القواطع الدائمة (12–22 و42–32) والقواطع اللبنية ومحيط القوس
+            </h4>
             {grid([...incisors.map(t => field(`w${t}`, `عرض السن ${t}`)), field("archPerimeterU", "محيط القوس العلوي"), field("archPerimeterL", "محيط القوس السفلي"),
               field("primaryUpperIncisorsSum", "مجموع عرض القواطع اللبنية العلوية"), field("primaryLowerIncisorsSum", "مجموع عرض القواطع اللبنية السفلية")])}
-          </details>
-          <details><summary className="cursor-pointer py-2 font-semibold">قياسات الأرباع والقياسات المستخرجة من الأشعة</summary>
-            {grid([...quads.flatMap(([q, name]) => quadrants.map(([key, label]) => field(`${key}${q}`, `${label} · ${name}`))), field("xrayMagFactor", "معامل التكبير", "بلا وحدة")])}
-          </details>
+          </div>
+
+          {/* Mixed Dentition Section C: Quadrants & Radiographic Nance/Huckaba */}
+          <div className="rounded-xl border border-slate-200 bg-slate-50/50 p-3 space-y-3">
+            <h4 className="text-xs font-bold text-navy-900 border-b border-slate-200 pb-1.5">
+              4) قياسات الأرباع الأربعة والأشعة (Nance · Huckaba · Leeway · Hixon–Oldfather · Staley–Kerber)
+            </h4>
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+              {quads.map(([q, name]) => (
+                <div key={q} className="rounded-lg border border-slate-200 bg-white p-2.5 space-y-2">
+                  <p className="text-xs font-bold text-teal-900">{name} ({q})</p>
+                  <div className="grid grid-cols-2 gap-2">
+                    {quadrants.map(([key, label]) => field(`${key}${q}`, `${label} · ${name}`))}
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div className="max-w-xs">
+              {field("xrayMagFactor", "معامل التكبير", "بلا وحدة")}
+            </div>
+          </div>
         </>}
         {livePreview && (
           <div className="rounded-xl border border-teal-200 bg-teal-50/50 p-3 space-y-1" aria-label="معاينة حسابية فورية لقياسات القوالب">
@@ -368,10 +597,38 @@ export function MiniCastAnalysis({ stage, drafts, canEdit, onSave, registerGuard
             <DraftResults draft={livePreview} />
           </div>
         )}
-        {canEdit && <button type="submit" disabled={!dirty || (stage === "mixed" && !sex)} className="rounded-lg bg-slate-800 px-3 py-2 text-white disabled:opacity-50">{busy ? "جارٍ التحقق من الحفظ…" : "حفظ مسودة القالب"}</button>}
+        {canEdit && <button type="submit" disabled={!dirty || isExamplePreview || (stage === "mixed" && !sex)} className="rounded-lg bg-navy-900 hover:bg-navy-800 px-4 py-2 text-xs font-bold text-white disabled:opacity-40">{busy ? "جارٍ التحقق من الحفظ…" : "حفظ مسودة القالب"}</button>}
       </fieldset>
       {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
-    </form> : <p className="text-sm">{stage === "primary" ? "هذا النموذج لا يحسب مؤشرات الدائم أو المختلط على الأسنان اللبنية." : "سجّل مرحلة الأسنان في الفحص داخل الحالة قبل إدخال القياسات."}</p>}
+    </form> : (
+      <div className="rounded-xl border border-amber-200 bg-amber-50/80 p-4 space-y-3">
+        <p className="text-sm font-semibold text-amber-950">
+          {stage === "primary"
+            ? "الحالة مسجلة كأسنان لبنية؛ هذا المختبر يحسب مؤشرات الأسنان الدائمة أو المختلطة."
+            : "لم تُحدّد مرحلة الأسنان بعد لهذه الحالة. اختر مرحلة الأسنان هنا مباشرة لفتح مختبر قياسات النماذج الكامل (دائم أو مختلط):"}
+        </p>
+        {onSelectStage && canEdit && (
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              disabled={switchingStage}
+              onClick={() => void handleSwitchStage("permanent")}
+              className="rounded-lg bg-navy-900 px-3.5 py-2 text-xs font-bold text-white hover:bg-navy-800 disabled:opacity-50"
+            >
+              تفعيل الأسنان الدائمة (8 تحاليل: بولتون، Pont، Korkhaus، Little، Carey...)
+            </button>
+            <button
+              type="button"
+              disabled={switchingStage}
+              onClick={() => void handleSwitchStage("mixed")}
+              className="rounded-lg bg-teal-700 px-3.5 py-2 text-xs font-bold text-white hover:bg-teal-800 disabled:opacity-50"
+            >
+              تفعيل الأسنان المختلطة (7 تحاليل: Moyers، Tanaka–Johnston، Nance، Huckaba، Leeway...)
+            </button>
+          </div>
+        )}
+      </div>
+    )}
     <ul aria-label="مسودات القوالب المحفوظة" className="mt-4 space-y-3">
       {drafts.map((draft, i) => <li key={draft.id} className="rounded border border-slate-200 p-3">
         <details open={i === 0}>
@@ -391,5 +648,6 @@ export function MiniCastAnalysis({ stage, drafts, canEdit, onSave, registerGuard
         </details>
       </li>)}
     </ul>
+    </div>
   </section>;
 }
