@@ -1167,7 +1167,10 @@ function TracePanel({
           <div className="flex items-center rounded-lg bg-slate-800 border border-slate-700 overflow-hidden">
             <button
               type="button"
-              onClick={() => setLoupeEnabled((v) => !v)}
+              onClick={() => {
+                setCursorLoupe(null);
+                setLoupeEnabled((v) => !v);
+              }}
               aria-pressed={loupeEnabled}
               className={`inline-flex items-center gap-1 px-2 py-1 font-semibold ${loupeEnabled ? "bg-amber-500 text-slate-950" : "text-slate-300 hover:bg-slate-700"}`}
               title="العدسة الموضعية لتكبير موضع المؤشر أو اللمس"

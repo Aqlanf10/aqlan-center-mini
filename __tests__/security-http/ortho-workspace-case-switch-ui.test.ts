@@ -355,6 +355,7 @@ it("saves and reloads tracing from unified analysis with the matching lateral ra
     await move("mouse", 0.4);
     expect(await loupe.count()).toBe(0);
     await byName("العدسة").click();
+    expect(await loupe.count()).toBe(0); // Re-enabling must not resurrect the previous mouse position.
     await move("touch", 0.72);
     await loupe.waitFor();
     expect(Number(await loupe.getAttribute("data-loupe-nx"))).toBeCloseTo(0.72, 2);
