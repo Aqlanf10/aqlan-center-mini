@@ -43,6 +43,17 @@ describe("adapter diagnostics never truncate a credential echo into a visible fr
     expect(result.message).not.toContain("x".repeat(20));
   });
 
+  it.each(protocols)("drops whitespace-split HTTP credential echoes before truncation: %s", async (protocol, baseUrl) => {
+    const split = key.slice(0, 12) + "\n" + key.slice(12);
+    const raw = "x".repeat(145) + " " + split;
+    const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ error: { message: raw } }), { status: 401 }));
+    const result = await getProviderAdapter(protocol).testConnection(config(protocol, baseUrl), fetchImpl);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(result.ok).toBe(false);
+    expect(result.message).not.toContain("synthetic un");
+    expect(result.message).not.toContain("x".repeat(20));
+  });
+
   it("preserves safe provider diagnostics", async () => {
     const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ error: { message: "synthetic quota exhausted" } }), { status: 429 }));
     const result = await getProviderAdapter("openai-responses").testConnection(config("openai-responses", "https://api.openai.com/v1"), fetchImpl);
