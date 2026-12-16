@@ -74,6 +74,32 @@ describe("provider connection evidence belongs to saved configuration", () => {
     expect(JSON.stringify([query.mock.calls, audit.mock.calls])).not.toContain(key);
   });
 
+  it.each(["DATABASE_URL was unavailable", "Provider echoed sk-syntheticPreviousCredential123", " \t\n "])("rejects unsafe fresh diagnostics before persistence and audit: %j", async (message) => {
+    testConnection.mockResolvedValue({ ok: true, message, latencyMs: 20 });
+    const result = await testAiProviderConnection(row.id);
+    expect(result).toEqual({ ok: false, message: "تعذّر اعتماد نتيجة الاختبار بأمان.", latencyMs: 20 });
+    expect(query.mock.calls[1][1].slice(0, 3)).toEqual([false, result.message, 20]);
+    expect(audit.mock.calls[0][0].details).toMatchObject({ ok: false, message: result.message });
+  });
+
+  it("normalizes and bounds fresh diagnostics before persistence and audit", async () => {
+    const message = "  synthetic\nREADY\t " + "x".repeat(200);
+    const expected = ("synthetic READY " + "x".repeat(200)).slice(0, 159) + "…";
+    testConnection.mockResolvedValue({ ok: true, message, latencyMs: 20 });
+    const result = await testAiProviderConnection(row.id);
+    expect(result).toEqual({ ok: true, message: expected, latencyMs: 20 });
+    expect(query.mock.calls[1][1].slice(0, 3)).toEqual([true, expected, 20]);
+    expect(audit.mock.calls[0][0].details).toMatchObject({ ok: true, message: expected });
+  });
+
+  it("rejects unsafe temporary diagnostics without persisting saved evidence", async () => {
+    testConnection.mockResolvedValue({ ok: true, message: "DATABASE_URL was unavailable", latencyMs: 20 });
+    const result = await testAiProviderConnection(row.id, "synthetic-unsaved-key");
+    expect(result).toEqual({ ok: false, message: "تعذّر اعتماد نتيجة الاختبار بأمان.", latencyMs: 20 });
+    expect(query).toHaveBeenCalledTimes(1);
+    expect(audit.mock.calls[0][0].details).toMatchObject({ usesUnsavedKey: true, ok: false, message: result.message });
+  });
+
   it("does not persist a successful probe when the saved credential cannot be checked", async () => {
     decryptSecret.mockImplementation(() => { throw new Error("synthetic-sensitive-error"); });
     const result = await testAiProviderConnection(row.id);
