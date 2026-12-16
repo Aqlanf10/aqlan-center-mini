@@ -44,16 +44,43 @@ describe("إقفال الوردية — جردٌ أعمى وفرقٌ لا يُق
   it("تظهر الوردية للاستقبال وتفاصيل الدرج للإدارة", async () => {
     const response = await fetch(`${baseUrl}/api/shifts`, { headers: { cookie: h.sessions.reception.cookie } });
     expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe("private, no-store");
     const payload = await response.json();
     expect(payload).toEqual({ open: { id: shiftId } });
     const admin = await fetch(`${baseUrl}/api/shifts`, { headers: { cookie: h.sessions.admin.cookie } });
+    expect(admin.headers.get("cache-control")).toBe("private, no-store");
     expect((await admin.json()).drawer?.expected).toBeTruthy();
+  });
+
+  it.each(["POST", "PATCH"] as const)("يرفض JSON غير صالح في %s بلا تخزين مؤقت أو تغيير الوردية", async (method) => {
+    const response = await authedMutation("/api/shifts", h.sessions.reception, method, "{");
+    expect(response.status).toBe(400);
+    expect(response.headers.get("cache-control")).toBe("private, no-store");
+    expect(await response.json()).toEqual({ message: "طلب غير صالح." });
+    const { rows: [row] } = await db.query<{ status: string }>(
+      `SELECT status FROM cashier_shifts WHERE id = $1`, [shiftId],
+    );
+    expect(row.status).toBe("open");
+  });
+
+  it.each(["POST", "PATCH"] as const)("يرفض الجسم الزائد في %s بلا تخزين مؤقت أو تغيير الوردية", async (method) => {
+    // Above the default route limit (256 KiB), below the proxy limit (2 MiB).
+    const oversized = JSON.stringify({ padding: "x".repeat(300 * 1024) });
+    const response = await authedMutation("/api/shifts", h.sessions.reception, method, oversized);
+    expect(response.status).toBe(413);
+    expect(response.headers.get("cache-control")).toBe("private, no-store");
+    expect(await response.json()).toEqual({ message: "حجم الطلب يتجاوز الحد المسموح (256 كيلوبايت)." });
+    const { rows: [row] } = await db.query<{ status: string }>(
+      `SELECT status FROM cashier_shifts WHERE id = $1`, [shiftId],
+    );
+    expect(row.status).toBe("open");
   });
 
   it("معدودٌ مخالف بلا سبب ⇒ 409 برسالة تطلب سبب الفرق، والوردية تبقى مفتوحة", async () => {
     // المتوقَّع = الافتتاحي ١٠٠٠ (لا حركة في وردية الاختبار)؛ المعدود ١٧٧٧ ⇒ زيادة ٧٧٧.
     const response = await close({ id: shiftId, counted: { YER: "1777", SAR: "0", USD: "0" } });
     expect(response.status).toBe(409);
+    expect(response.headers.get("cache-control")).toBe("private, no-store");
     const payload = await response.json();
     expect(payload.code).toBe("difference_reason_required");
     expect(payload.message).toContain("سبب الفرق");
@@ -68,6 +95,7 @@ describe("إقفال الوردية — جردٌ أعمى وفرقٌ لا يُق
       differenceReason: "مبلغ زائد تركه مريض للتسوية غدًا",
     });
     expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe("private, no-store");
     const closed = await response.json();
     expect(closed).toEqual({ id: shiftId });
     const { rows: [audit] } = await db.query<{ details: Record<string, unknown> }>(

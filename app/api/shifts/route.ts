@@ -10,8 +10,15 @@ import { readReceiptProvenance } from "@/lib/receipt-provenance-db";
 
 export const dynamic = "force-dynamic";
 
+// Shift projections and blind-count outcomes must never be cached across roles.
+function privateJson(body: unknown, init?: ResponseInit) {
+  const headers = new Headers(init?.headers);
+  headers.set("Cache-Control", "private, no-store");
+  return NextResponse.json(body, { ...init, headers });
+}
+
 const denied = () =>
-  NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
+  privateJson({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
 
 /** يقرأ ثلاثة مبالغ — واحدًا لكل عملة — ويرفض ما لا يُقرأ رقمًا. */
 function readAmounts(source: Record<string, unknown>, key: string): Record<Currency, number> | null {
@@ -35,24 +42,24 @@ export async function GET() {
   if (session.role === "doctor") {
     const user = await findUserByUsername(session.username).catch(() => null);
     if (!user?.permissions?.canViewCashDrawer) {
-      return NextResponse.json(
+      return privateJson(
         { message: "الصندوق والورديات مخفية بحسب صلاحيات الطبيب." },
         { status: 403 },
       );
     }
   } else if (!canViewMoney(session.role)) {
-    return NextResponse.json({ message: "الصندوق والفواتير للإدارة والاستقبال." }, { status: 403 });
+    return privateJson({ message: "الصندوق والفواتير للإدارة والاستقبال." }, { status: 403 });
   }
   try {
     const open = await getOpenShift();
     if (session.role === "reception") {
-      return NextResponse.json({ open: open ? { id: open.id } : null }, { headers: { "Cache-Control": "private, no-store" } });
+      return privateJson({ open: open ? { id: open.id } : null });
     }
     const [payments, expenses, drawer] = open
       ? await Promise.all([listShiftPayments(open.id), listShiftExpenses(open.id), shiftDrawerBreakdown(open)])
       : [[], [], null];
     const receiptProvenance = await readReceiptProvenance(payments.map((payment) => payment.id));
-    return NextResponse.json({
+    return privateJson({
       clinicTimeZone: CLINIC_TIME_ZONE,
       open,
       /* (P1-3) الدرج بالقاعدة الواحدة (lib/shift-close.ts): النقد وحده — التحويل
@@ -68,7 +75,7 @@ export async function GET() {
       recent: await listShifts(15),
     });
   } catch {
-    return NextResponse.json({ message: "تعذّر تحميل الوردية." }, { status: 500 });
+    return privateJson({ message: "تعذّر تحميل الوردية." }, { status: 500 });
   }
 }
 
@@ -76,21 +83,21 @@ export async function POST(request: Request) {
   const session = await requireSession();
   if (!session) return denied();
   if (!canHandleMoney(session.role) || (session.role === "cashier" && !session.financeAccess?.operateShift)) {
-    return NextResponse.json({ message: "الصندوق والفواتير للإدارة والاستقبال." }, { status: 403 });
+    return privateJson({ message: "الصندوق والفواتير للإدارة والاستقبال." }, { status: 403 });
   }
 
   let body: unknown;
-  try { body = await readJsonBody(request, JSON_BODY_LIMIT_BYTES); } catch (error) { const bounded = bodyErrorResponse(error); if (bounded) return bounded;
-    return NextResponse.json({ message: "طلب غير صالح." }, { status: 400 });
+  try { body = await readJsonBody(request, JSON_BODY_LIMIT_BYTES); } catch (error) { const bounded = bodyErrorResponse(error); if (bounded) { bounded.headers.set("Cache-Control", "private, no-store"); return bounded; }
+    return privateJson({ message: "طلب غير صالح." }, { status: 400 });
   }
   const source = (body ?? {}) as Record<string, unknown>;
   const opening = readAmounts(source, "opening");
-  if (!opening) return NextResponse.json({ message: "مبلغ افتتاحي غير صحيح." }, { status: 400 });
+  if (!opening) return privateJson({ message: "مبلغ افتتاحي غير صحيح." }, { status: 400 });
 
   try {
     const shift = await openShift({ openedBy: session.username, opening });
     if (!shift) {
-      return NextResponse.json(
+      return privateJson(
         { message: "هناك وردية مفتوحة بالفعل. أغلقها أولًا." },
         { status: 409 },
       );
@@ -100,9 +107,9 @@ export async function POST(request: Request) {
       details: { الافتتاحي: shift.opening },
       actor: session.username, actorRole: session.role,
     });
-    return NextResponse.json(session.role === "reception" ? { id: shift.id } : shift, { status: 201 });
+    return privateJson(session.role === "reception" ? { id: shift.id } : shift, { status: 201 });
   } catch {
-    return NextResponse.json({ message: "تعذّر فتح الوردية." }, { status: 500 });
+    return privateJson({ message: "تعذّر فتح الوردية." }, { status: 500 });
   }
 }
 
@@ -110,20 +117,20 @@ export async function PATCH(request: Request) {
   const session = await requireSession();
   if (!session) return denied();
   if (!canHandleMoney(session.role) || (session.role === "cashier" && !session.financeAccess?.operateShift)) {
-    return NextResponse.json({ message: "الصندوق والفواتير للإدارة والاستقبال." }, { status: 403 });
+    return privateJson({ message: "الصندوق والفواتير للإدارة والاستقبال." }, { status: 403 });
   }
 
   let body: unknown;
-  try { body = await readJsonBody(request, JSON_BODY_LIMIT_BYTES); } catch (error) { const bounded = bodyErrorResponse(error); if (bounded) return bounded;
-    return NextResponse.json({ message: "طلب غير صالح." }, { status: 400 });
+  try { body = await readJsonBody(request, JSON_BODY_LIMIT_BYTES); } catch (error) { const bounded = bodyErrorResponse(error); if (bounded) { bounded.headers.set("Cache-Control", "private, no-store"); return bounded; }
+    return privateJson({ message: "طلب غير صالح." }, { status: 400 });
   }
   const source = (body ?? {}) as Record<string, unknown>;
   const id = Number(source.id);
   if (!Number.isInteger(id) || id <= 0) {
-    return NextResponse.json({ message: "رقم الوردية غير صالح." }, { status: 400 });
+    return privateJson({ message: "رقم الوردية غير صالح." }, { status: 400 });
   }
   const counted = readAmounts(source, "counted");
-  if (!counted) return NextResponse.json({ message: "مبلغ الجرد غير صحيح." }, { status: 400 });
+  if (!counted) return privateJson({ message: "مبلغ الجرد غير صحيح." }, { status: 400 });
 
   const note = typeof source.note === "string" && source.note.trim()
     ? source.note.trim().slice(0, 300) : null;
@@ -133,11 +140,11 @@ export async function PATCH(request: Request) {
   try {
     const result = await closeShift({ id, closedBy: session.username, counted, note, differenceReason });
     if (result.reason === "not_open") {
-      return NextResponse.json({ message: "الوردية مغلقة بالفعل أو غير موجودة." }, { status: 409 });
+      return privateJson({ message: "الوردية مغلقة بالفعل أو غير موجودة." }, { status: 409 });
     }
     if (result.reason === "difference_reason_required" && result.difference) {
       /* (P1-3) الجرد أعمى: الفرق يُكشف بعد إدخال المعدود لا قبله، ولا يُقفَل بلا سبب. */
-      if (session.role === "reception") return NextResponse.json({
+      if (session.role === "reception") return privateJson({
         code: "difference_reason_required", message: "راجع العدّ وأدخل سبب الفرق لإقفال الوردية.",
       }, { status: 409 });
       const parts = CURRENCIES
@@ -146,7 +153,7 @@ export async function PATCH(request: Request) {
           const value = result.difference![currency];
           return `${value < 0 ? "عجز" : "زيادة"} ${formatMoney(Math.abs(value), currency)}`;
         });
-      return NextResponse.json(
+      return privateJson(
         {
           message: `الجرد لا يطابق المتوقَّع (${parts.join("، ")}). راجع العدّ، وإن صحّ فاكتب سبب الفرق لإقفال الوردية.`,
           code: "difference_reason_required",
@@ -167,9 +174,9 @@ export async function PATCH(request: Request) {
       },
       actor: session.username, actorRole: session.role,
     });
-    return NextResponse.json(session.role === "reception" ? { id } : result.shift);
+    return privateJson(session.role === "reception" ? { id } : result.shift);
   } catch {
-    return NextResponse.json({ message: "تعذّر إغلاق الوردية." }, { status: 500 });
+    return privateJson({ message: "تعذّر إغلاق الوردية." }, { status: 500 });
   }
 }
 
