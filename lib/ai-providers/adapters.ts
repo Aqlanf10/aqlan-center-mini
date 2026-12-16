@@ -23,7 +23,13 @@ function safeAdapterDetail(raw: string | null | undefined, apiKey: string): stri
 
 // Successful provider payloads are untrusted too; never return an echoed credential.
 function containsCredentialEcho(apiKey: string, ...values: string[]): boolean {
-  return Boolean(apiKey && values.some((value) => value.includes(apiKey)));
+  if (!apiKey) return false;
+  const compactKey = apiKey.replace(/\s+/gu, "");
+  // A provider may wrap an echoed token across lines (Responses also joins
+  // text parts with newlines). Only use compact matching for long credentials
+  // to avoid rejecting ordinary text merely containing a short token.
+  return values.some((value) => value.includes(apiKey)
+    || (compactKey.length >= 16 && value.replace(/\s+/gu, "").includes(compactKey)));
 }
 
 function joinUrl(baseUrl: string, path: string): string {

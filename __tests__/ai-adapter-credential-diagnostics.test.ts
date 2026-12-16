@@ -71,6 +71,29 @@ describe("successful provider payloads cannot echo a credential", () => {
     expect(JSON.stringify(result)).not.toContain(key);
   });
 
+  it.each(protocols)("rejects a credential split by whitespace in successful text: %s", async (protocol, baseUrl) => {
+    const split = key.slice(0, 12) + "\n" + key.slice(12);
+    const fetchImpl = vi.fn(async () => new Response(JSON.stringify(payload(protocol, "echo " + split, "synthetic-model")), { status: 200 }));
+    const result = await getProviderAdapter(protocol).chat({ messages: [{ role: "user", content: "synthetic" }], fetchImpl }, config(protocol, baseUrl));
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(result.ok).toBe(false);
+    expect(result.content).toBe("");
+  });
+
+  it("rejects an echoed credential split across Responses output parts", async () => {
+    const fetchImpl = vi.fn(async () => new Response(JSON.stringify({
+      status: "completed", model: "synthetic-model",
+      output: [{ type: "message", role: "assistant", status: "completed", content: [
+        { type: "output_text", text: key.slice(0, 12) },
+        { type: "output_text", text: key.slice(12) },
+      ] }],
+    }), { status: 200 }));
+    const result = await getProviderAdapter("openai-responses").chat({ messages: [{ role: "user", content: "synthetic" }], fetchImpl }, config("openai-responses", "https://api.openai.com/v1"));
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(result.ok).toBe(false);
+    expect(result.content).toBe("");
+  });
+
   it.each(protocols.slice(0, 2))("rejects an echoed credential as OpenAI response model: %s", async (protocol, baseUrl) => {
     const fetchImpl = vi.fn(async () => new Response(JSON.stringify(payload(protocol, "READY", key)), { status: 200 }));
     const result = await getProviderAdapter(protocol).testConnection(config(protocol, baseUrl), fetchImpl);
