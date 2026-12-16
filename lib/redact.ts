@@ -112,20 +112,19 @@ const PROVIDER_DETAIL_FORBIDDEN: RegExp[] = [
   /BEGIN (RSA )?PRIVATE KEY/,
 ];
 
-/** Detect encoded credential parameter names before diagnostic truncation. */
-function hasEncodedCredentialQuery(detail: string): boolean {
+/** Match credential query names consistently, before and after percent decoding. */
+const PROVIDER_CREDENTIAL_QUERY_NAME = /^(?:key|(?:x[_-]?)?api[_-]?key|(?:access|refresh|id|auth)[_-]?token|token|client[_-]?secret|password|authorization|(?:ocp[_-]apim[_-])?subscription[_-]?key|credential|signature|sig|x[_-]amz[_-](?:credential|signature|security[_-]token))$/i;
+
+function hasCredentialQuery(detail: string): boolean {
   for (const match of detail.matchAll(/[?&]([^=?\s&#]+)\s*=/g)) {
     const name = match[1];
-    if (!name.includes("%")) continue;
     const decoded = name.replace(/%([0-9a-f]{2})/gi, (_, hex: string) =>
       String.fromCharCode(Number.parseInt(hex, 16)),
     );
     // Nested or malformed escapes in a parameter name are ambiguous. Suppress
     // the entire diagnostic rather than guessing how a downstream parser decodes it.
     if (decoded.includes("%")) return true;
-    if (/^(?:key|api[_-]?key|access[_-]?token|token|client[_-]?secret|password)$/i.test(decoded)) {
-      return true;
-    }
+    if (PROVIDER_CREDENTIAL_QUERY_NAME.test(decoded)) return true;
   }
   return false;
 }
@@ -145,7 +144,7 @@ export function sanitizeProviderDetail(
   const detail = raw.replace(/[\r\n\t]+/g, " ").replace(/\s{2,}/g, " ").trim();
   if (!detail || detail.length === 0) return null;
   if (detail.length > 1000) return null; // لمة تشخيصية ضخمة — لا مجمل لها
-  if (hasEncodedCredentialQuery(detail)) return null;
+  if (hasCredentialQuery(detail)) return null;
   for (const pattern of PROVIDER_DETAIL_FORBIDDEN) {
     if (pattern.test(detail)) return null;
   }
