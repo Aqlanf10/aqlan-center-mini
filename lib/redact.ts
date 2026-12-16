@@ -104,11 +104,30 @@ const PROVIDER_DETAIL_FORBIDDEN: RegExp[] = [
   /\bAIza[A-Za-z0-9_-]{8,}/,                // مفاتيح Google
   /\bgsk_[A-Za-z0-9_-]{8,}/,                // مفاتيح Groq
   /api[_-]?key\s*[:=]/i,
+  /[?&](?:key|api[_-]?key|access[_-]?token|token|client[_-]?secret|password)\s*=/i, // credential-bearing URL query
+  /https?:\/\/[^/\s?#@]+@/i, // userinfo (including legacy or percent-encoded credentials)
   /(\/home\/|\/var\/|\/app\/|\/root\/|[A-Za-z]:\\)/, // مسارات ملفات
   /at\s+[\w$.<>]+\s+\(?.+:\d+:\d+\)?/,      // أسطر stack trace
   /node_modules/i,
   /BEGIN (RSA )?PRIVATE KEY/,
 ];
+
+/** Match credential query names consistently, before and after percent decoding. */
+const PROVIDER_CREDENTIAL_QUERY_NAME = /^(?:key|(?:x[_-]?)?api[_-]?key|(?:access|refresh|id|auth)[_-]?token|token|client[_-]?secret|password|authorization|(?:ocp[_-]apim[_-])?subscription[_-]?key|credential|signature|sig|x[_-]amz[_-](?:credential|signature|security[_-]token))$/i;
+
+function hasCredentialQuery(detail: string): boolean {
+  for (const match of detail.matchAll(/[?&]([^=?\s&#]+)\s*=/g)) {
+    const name = match[1];
+    const decoded = name.replace(/%([0-9a-f]{2})/gi, (_, hex: string) =>
+      String.fromCharCode(Number.parseInt(hex, 16)),
+    );
+    // Nested or malformed escapes in a parameter name are ambiguous. Suppress
+    // the entire diagnostic rather than guessing how a downstream parser decodes it.
+    if (decoded.includes("%")) return true;
+    if (PROVIDER_CREDENTIAL_QUERY_NAME.test(decoded)) return true;
+  }
+  return false;
+}
 
 /** الحد الأقصى لطول الملخص الآمن — تلخيص مُقيَّد لا نصٍّ مفتوح. */
 const PROVIDER_DETAIL_MAX_LENGTH = 160;
@@ -125,6 +144,7 @@ export function sanitizeProviderDetail(
   const detail = raw.replace(/[\r\n\t]+/g, " ").replace(/\s{2,}/g, " ").trim();
   if (!detail || detail.length === 0) return null;
   if (detail.length > 1000) return null; // لمة تشخيصية ضخمة — لا مجمل لها
+  if (hasCredentialQuery(detail)) return null;
   for (const pattern of PROVIDER_DETAIL_FORBIDDEN) {
     if (pattern.test(detail)) return null;
   }
