@@ -224,7 +224,11 @@ function mapRowToConfig(row: any): AiProviderConfig {
 // credential in half. The shared sanitizer rejects oversized/unsafe input.
 function diagnosticEchoesCredential(message: string | null | undefined, key: string | undefined): boolean {
   if (!message || !key) return false;
-  return message.includes(key) || Boolean(sanitizeProviderDetail(message, 1000)?.includes(key));
+  const normalized = sanitizeProviderDetail(message, 1000);
+  const compactKey = key.replace(/\s+/gu, "");
+  // Match long credentials wrapped across lines, as at the adapter boundary.
+  return message.includes(key) || Boolean(normalized?.includes(key))
+    || (compactKey.length >= 16 && message.replace(/\s+/gu, "").includes(compactKey));
 }
 
 export function toAiProviderView(config: AiProviderConfig): AiProviderView {
