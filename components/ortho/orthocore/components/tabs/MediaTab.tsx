@@ -691,136 +691,18 @@ export const MediaTab: React.FC<MediaTabProps> = ({
         initialUrl={model3DOpen.url}
         title={model3DOpen.title}
         onClose={() => setModel3DOpen({ open: false })}
-        onToothWidthMeasured={(fdi, widthMm) => {
-          const existingIdx = patient.analyses.findIndex((a) => a.analysisType === 'model3d_mesh');
-          const nowIso = new Date().toISOString();
-          const metric = {
-            key: `TOOTH_${fdi}`,
-            labelAr: `عرض السن #${fdi} (ماسح 3D)`,
-            labelEn: `Tooth #${fdi} Width (3D Scanner)`,
-            value: Number(widthMm.toFixed(2)),
-            unit: 'mm' as const,
-            normRange: '',
-            interpretation: '',
-            formulaDesc: '3D STL/OBJ calibrated mesiodistal width',
-            requiresCalibration: true,
-          };
-          const nextAnalyses = [...patient.analyses];
-          if (existingIdx >= 0) {
-            const cur = nextAnalyses[existingIdx];
-            nextAnalyses[existingIdx] = {
-              ...cur,
-              calibrationValid: true,
-              toothWidths: { ...(cur.toothWidths ?? {}), [fdi]: Number(widthMm.toFixed(2)) },
-              metrics: [...cur.metrics.filter((m) => m.key !== metric.key), metric],
-              createdAt: nowIso,
-            };
-          } else {
-            nextAnalyses.unshift({
-              id: `model3d-${Date.now()}`,
-              version: 1,
-              stage: 'T0',
-              analysisType: 'model3d_mesh',
-              analysisSystem: 'stl_calibrated',
-              templateName: 'قياسات الماسح ثلاثي الأبعاد (STL / OBJ)',
-              normSource: 'Calibrated 3D Model Scanner',
-              calibrationValid: true,
-              calibrationSource: 'معايرة ثنائية النقطة على النموذج 3D',
-              landmarks: {},
-              toothWidths: { [fdi]: Number(widthMm.toFixed(2)) },
-              metrics: [metric],
-              examiner: '',
-              createdAt: nowIso,
-            });
-          }
-          onChange(
-            { ...patient, analyses: nextAnalyses },
-            { ar: `ربط عرض السن #${fdi} (${widthMm} مم) بالقوالب من الماسح 3D`, en: `Synced tooth #${fdi} width (${widthMm} mm) from 3D scanner` },
-          );
-        }}
-        onSaveSuite={(items, label) => {
-          if (items.length === 0) return;
-          const nowIso = new Date().toISOString();
-          const toothWidths: Record<string, number> = {};
-          const metrics = items.map((item, idx) => {
-            if (item.kind === 'tooth_width' && item.fdi) toothWidths[item.fdi] = Number(item.valueMm.toFixed(2));
-            return {
-              key: item.fdi ? `TOOTH_${item.fdi}` : `${item.kind.toUpperCase()}_${idx + 1}`,
-              labelAr: item.labelAr,
-              labelEn: item.labelEn,
-              value: Number(item.valueMm.toFixed(2)),
-              unit: 'mm' as const,
-              normRange: '',
-              interpretation: '',
-              formulaDesc: '3D STL/OBJ calibrated measurement suite',
-              requiresCalibration: true,
-            };
-          });
-          const count = patient.analyses.filter((a) => a.analysisType === 'model3d_mesh').length;
-          onChange(
-            {
-              ...patient,
-              analyses: [
-                {
-                  id: `model3d-suite-${Date.now()}`,
-                  version: count + 1,
-                  stage: 'T0',
-                  analysisType: 'model3d_mesh',
-                  analysisSystem: 'stl_calibrated',
-                  templateName: `مجموعة قياسات الماسح 3D — ${label}`,
-                  normSource: 'Calibrated 3D Model Scanner',
-                  calibrationValid: true,
-                  calibrationSource: 'معايرة ثنائية النقطة على النموذج 3D',
-                  landmarks: {},
-                  toothWidths: Object.keys(toothWidths).length > 0 ? toothWidths : undefined,
-                  metrics,
-                  examiner: '',
-                  createdAt: nowIso,
-                },
-                ...patient.analyses,
-              ],
-            },
-            { ar: `حفظ مجموعة قياسات الماسح 3D (${items.length} قياسات)`, en: `Saved 3D scanner suite (${items.length} measurements)` },
-          );
-        }}
         onSaveMeasurement={(distMm, label) => {
-          const nowIso = new Date().toISOString();
-          const count = patient.analyses.filter((a) => a.analysisType === 'model3d_mesh').length;
+          const line = `[3D STL Calibrated] ${label}: ${distMm} mm`;
+          const prev = patient.diagnosis.objectiveFindingsSummary?.trim() || '';
           onChange(
             {
               ...patient,
-              analyses: [
-                {
-                  id: `model3d-${Date.now()}`,
-                  version: count + 1,
-                  stage: 'T0',
-                  analysisType: 'model3d_mesh',
-                  analysisSystem: 'stl_calibrated',
-                  templateName: `قياس ماسح 3D — ${label}`,
-                  normSource: 'Calibrated 3D Model Scanner',
-                  calibrationValid: true,
-                  calibrationSource: 'معايرة ثنائية النقطة على النموذج 3D',
-                  landmarks: {},
-                  metrics: [
-                    {
-                      key: 'CALIPER_1',
-                      labelAr: label,
-                      labelEn: label,
-                      value: Number(distMm.toFixed(2)),
-                      unit: 'mm',
-                      normRange: '',
-                      interpretation: '',
-                      formulaDesc: '3D STL/OBJ calibrated distance',
-                      requiresCalibration: true,
-                    },
-                  ],
-                  examiner: '',
-                  createdAt: nowIso,
-                },
-                ...patient.analyses,
-              ],
+              diagnosis: {
+                ...patient.diagnosis,
+                objectiveFindingsSummary: prev ? `${prev}\n${line}` : line,
+              },
             },
-            { ar: `حفظ قياس نموذج 3D (${label}: ${distMm} مم)`, en: `Saved 3D measurement (${label}: ${distMm} mm)` },
+            { ar: `تسجيل قياس نموذج 3D معاير (${label}: ${distMm} مم)`, en: `Recorded calibrated 3D measurement (${label}: ${distMm} mm)` },
           );
         }}
       />

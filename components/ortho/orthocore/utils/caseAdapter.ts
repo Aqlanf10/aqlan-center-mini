@@ -6,8 +6,9 @@ import type { OrthoWorkspaceRecord } from "@/lib/ortho-workspace-types";
 import type { SavedMiniCastDraft } from "@/lib/mini-ortho-cast-draft";
 import type { SavedMiniFrontalDraft } from "@/lib/mini-ortho-frontal-draft";
 import type { SavedMiniFacialDraft } from "@/lib/mini-ortho-facial-draft";
+import { describeMiniCastDraftTitle, extractUnifiedMiniCastMetrics } from "@/lib/mini-ortho-cast-results";
 import type { PhotoModeId } from "@/lib/orthocore/orthoMath";
-import type { AnalysisMetric, MeasurementAnalysis, MediaRecord, PatientCase, TreatmentSession } from "../types/ortho";
+import type { MeasurementAnalysis, MediaRecord, PatientCase, TreatmentSession } from "../types/ortho";
 
 const MINI_PROJECTED_PREFIX = "mini-proj-";
 const MINI_CAST_KEY = "miniCastDrafts";
@@ -18,73 +19,24 @@ function projectMiniDraftsToAnalyses(orthoCoreCase: Record<string, unknown> | nu
   if (!orthoCoreCase || typeof orthoCoreCase !== "object") return [];
   const out: MeasurementAnalysis[] = [];
 
-  const castLabelMap: Array<[string, string, string, AnalysisMetric["unit"]]> = [
-    ["pontPremolarIdeal", "عرض الضواحك المرجعي (Pont)", "Pont Premolar Ideal", "mm"],
-    ["pontMolarIdeal", "عرض الأرحاء المرجعي (Pont)", "Pont Molar Ideal", "mm"],
-    ["pontPremolarDiff", "فرق عرض الضواحك (Pont)", "Pont Premolar Diff", "mm"],
-    ["pontMolarDiff", "فرق عرض الأرحاء (Pont)", "Pont Molar Diff", "mm"],
-    ["korkhausDiff", "فرق طول القوس الأمامي (Korkhaus)", "Korkhaus Diff", "mm"],
-    ["ashleyHowePct", "مؤشر قاعدة القوس (Ashley–Howe)", "Ashley–Howe %", "%"],
-    ["littleSum", "مؤشر عدم الانتظام (Little)", "Little Irregularity", "mm"],
-    ["careyNetLower", "فرق المسافة السفلي (Carey)", "Carey Lower Discrepancy", "mm"],
-    ["moyersUpperQuad", "تقدير الربع العلوي (Moyers)", "Moyers Upper Quad", "mm"],
-    ["moyersLowerQuad", "تقدير الربع السفلي (Moyers)", "Moyers Lower Quad", "mm"],
-    ["tjUpperQuad", "تقدير الربع العلوي (Tanaka–Johnston)", "Tanaka–Johnston Upper", "mm"],
-    ["tjLowerQuad", "تقدير الربع السفلي (Tanaka–Johnston)", "Tanaka–Johnston Lower", "mm"],
-    ["nanceRadTotalUpperDisc", "فرق المسافة العلوي (Nance)", "Nance Upper Discrepancy", "mm"],
-    ["nanceRadTotalLowerDisc", "فرق المسافة السفلي (Nance)", "Nance Lower Discrepancy", "mm"],
-    ["huckabaTotalUpperDisc", "فرق المسافة العلوي (Huckaba)", "Huckaba Upper Discrepancy", "mm"],
-    ["huckabaTotalLowerDisc", "فرق المسافة السفلي (Huckaba)", "Huckaba Lower Discrepancy", "mm"],
-    ["totalUpperLeeway", "مساحة Leeway العلوية", "Upper Leeway Space", "mm"],
-    ["totalLowerLeeway", "مساحة Leeway السفلية", "Lower Leeway Space", "mm"],
-  ];
-
   const rawCast = orthoCoreCase[MINI_CAST_KEY];
   const castDrafts = Array.isArray(rawCast) ? (rawCast as SavedMiniCastDraft[]) : [];
   castDrafts.forEach((d, idx) => {
     if (!d || typeof d !== "object" || !d.input || !d.computed) return;
-    const comp = d.computed as Record<string, unknown>;
-    const metrics: AnalysisMetric[] = [];
-    if (d.input.stage === "permanent" && comp.bolton && typeof comp.bolton === "object") {
-      const b = comp.bolton as Record<string, unknown>;
-      const pushBolton = (key: string, labelAr: string, labelEn: string, val: unknown, unit: AnalysisMetric["unit"], normRange = "") => {
-        if (typeof val === "number" && Number.isFinite(val)) {
-          metrics.push({ key, labelAr, labelEn, value: val, unit, normRange, interpretation: "", formulaDesc: "", requiresCalibration: false });
-        }
-      };
-      pushBolton("BOLTON_ANT", "بولتون الأمامي (6)", "Bolton Anterior Ratio", b.anteriorRatio, "%", "77.2 ± 1.65%");
-      pushBolton("BOLTON_ALL", "بولتون الكلي (12)", "Bolton Overall Ratio", b.overallRatio, "%", "91.3 ± 1.91%");
-      pushBolton(
-        "BOLTON_ANT_EXCESS",
-        b.anteriorExcessArch === "lower" ? "فائض بولتون الأمامي (سفلي)" : "فائض بولتون الأمامي (علوي)",
-        "Bolton Anterior Excess",
-        b.anteriorExcess,
-        "mm",
-      );
-      pushBolton(
-        "BOLTON_ALL_EXCESS",
-        b.overallExcessArch === "lower" ? "فائض بولتون الكلي (سفلي)" : "فائض بولتون الكلي (علوي)",
-        "Bolton Overall Excess",
-        b.overallExcess,
-        "mm",
-      );
-      pushBolton("SPACE_U", "فرق المسافة العلوي", "Upper Arch Space Discrepancy", b.upperDiscrepancy, "mm");
-      pushBolton("SPACE_L", "فرق المسافة السفلي", "Lower Arch Space Discrepancy", b.lowerDiscrepancy, "mm");
-    }
-    for (const [k, ar, en, unit] of castLabelMap) {
-      const val = comp[k];
-      if (typeof val === "number" && Number.isFinite(val)) {
-        metrics.push({ key: k, labelAr: ar, labelEn: en, value: val, unit, normRange: "", interpretation: "", formulaDesc: "", requiresCalibration: false });
-      }
-    }
+    const metrics = extractUnifiedMiniCastMetrics(d);
     out.push({
       id: `${MINI_PROJECTED_PREFIX}cast:${d.id}`,
       version: castDrafts.length - idx,
-      stage: "T0",
+      dentitionType: d.input.stage,
       analysisType: d.input.stage === "mixed" ? "mixed_dentition" : "cast_bolton",
-      analysisSystem: d.input.stage,
-      templateName: d.input.stage === "mixed" ? "تحليل القوالب للأسنان المختلطة (Moyers / Tanaka–Johnston)" : "تحليل القوالب وبولتون والمسافة",
-      normSource: "Bolton / Pont / Korkhaus / Moyers",
+      analysisSystem:
+        d.input.stage === "mixed"
+          ? `mixed · Moyers ${d.input.measurements.moyersConfidence}% (${d.input.measurements.sex === "male" ? "ذكر" : "أنثى"})`
+          : "permanent",
+      templateName: describeMiniCastDraftTitle(d, "ar"),
+      normSource: d.input.stage === "mixed"
+        ? "Moyers (1988) / Tanaka-Johnston (1974) / Nance (1947) / Huckaba (1964) / Hixon-Oldfather (1958) / Staley-Kerber (1980)"
+        : "Bolton / Carey / Pont / Linder-Harth / Korkhaus / Ashley-Howe / Little / Peck & Peck",
       calibrationValid: true,
       calibrationSource: "قياسات القوالب بالمليمتر",
       landmarks: {},

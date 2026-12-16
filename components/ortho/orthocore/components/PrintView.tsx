@@ -313,11 +313,14 @@ export function PrintView({
                   </h3>
                   {group.items.map((analysis) => {
                     const validMetrics = analysis.metrics.filter((m) => m.value !== null && Number.isFinite(m.value));
+                    const isCastDraft = analysis.analysisType === "cast_bolton" || analysis.analysisType === "mixed_dentition";
+                    const stageDescriptor = isCastDraft
+                      ? `${analysis.analysisType === "mixed_dentition" ? tr(lang, "الأسنان المختلطة", "Mixed Dentition") : tr(lang, "الأسنان الدائمة", "Permanent Dentition")}${analysis.createdAt ? ` · ${analysis.createdAt.slice(0, 10)}` : ""}`
+                      : `${analysis.stage || ""}${analysis.stage && analysis.analysisSystem ? " · " : ""}${analysis.analysisSystem || ""}`;
                     return (
                       <div key={analysis.id} className="space-y-1">
                         <p className="text-xs font-semibold text-slate-700">
-                          {analysis.templateName || analysis.analysisType} · {analysis.stage} · v{analysis.version}
-                          {analysis.analysisSystem ? ` · ${analysis.analysisSystem}` : ""}
+                          {analysis.templateName || analysis.analysisType} · {stageDescriptor} · v{analysis.version}
                           {analysis.calibrationValid === false ? ` · ${tr(lang, "بدون معايرة خطية", "Uncalibrated")}` : ""}
                         </p>
                         {validMetrics.length > 0 ? (
@@ -331,16 +334,21 @@ export function PrintView({
                               </tr>
                             </thead>
                             <tbody>
-                              {validMetrics.map((m) => (
-                                <tr key={m.key}>
-                                  <td className="border border-slate-200 p-1.5 font-medium">{lang === "ar" ? m.labelAr : m.labelEn}</td>
-                                  <td className="border border-slate-200 p-1.5 text-center font-mono font-bold" dir="ltr">
-                                    {m.value}{m.unit === "deg" ? "°" : ` ${m.unit}`}
-                                  </td>
-                                  <td className="border border-slate-200 p-1.5 text-center font-mono text-slate-600" dir="ltr">{m.normRange || "—"}</td>
-                                  <td className="border border-slate-200 p-1.5 text-slate-700">{m.interpretation || "—"}</td>
-                                </tr>
-                              ))}
+                              {validMetrics.map((m) => {
+                                const signedMetric = (m as { signed?: boolean }).signed === true;
+                                const formattedNum =
+                                  signedMetric && m.value !== null && m.value > 0 ? `+${m.value}` : String(m.value);
+                                return (
+                                  <tr key={m.key} data-print-metric={m.key}>
+                                    <td className="border border-slate-200 p-1.5 font-medium">{lang === "ar" ? m.labelAr : m.labelEn}</td>
+                                    <td className="border border-slate-200 p-1.5 text-center font-mono font-bold" dir="ltr">
+                                      {formattedNum}{m.unit === "deg" ? "°" : m.unit === "%" ? "%" : ` ${m.unit}`}
+                                    </td>
+                                    <td className="border border-slate-200 p-1.5 text-center font-mono text-slate-600" dir="ltr">{m.normRange || "—"}</td>
+                                    <td className="border border-slate-200 p-1.5 text-slate-700">{m.interpretation || "—"}</td>
+                                  </tr>
+                                );
+                              })}
                             </tbody>
                           </table>
                         ) : (

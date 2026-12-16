@@ -1,4 +1,4 @@
-﻿export type Language = 'ar' | 'en';
+export type Language = 'ar' | 'en';
 
 export type UserRole = 'doctor' | 'assistant' | 'reception' | 'admin';
 
@@ -209,7 +209,7 @@ export interface AnalysisMetric {
 export interface MeasurementAnalysis {
   id: string;
   version: number;
-  stage: RecordStage;
+  stage?: RecordStage;
   analysisType: 'cephalometric' | 'photo_analysis' | 'cast_bolton' | 'mixed_dentition' | 'model3d_mesh' | 'cbct_3d';
   dentitionType?: 'permanent' | 'mixed';
   analysisSystem?: string;

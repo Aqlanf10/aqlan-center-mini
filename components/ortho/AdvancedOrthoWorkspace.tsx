@@ -106,6 +106,7 @@ function PatientWorkspace({
   const [analysisSection, setAnalysisSection] = useState<"all" | "ceph" | "facial" | "cast" | "models3d" | "cbct" | "compare" | "archive">("all");
   const [selected3DUrl, setSelected3DUrl] = useState<string | undefined>(undefined);
   const [selectedDicomUrl, setSelectedDicomUrl] = useState<string | undefined>(undefined);
+  const [sessionScannerToothWidths, setSessionScannerToothWidths] = useState<Record<string, number>>({});
   const nativePaneGuard = useRef<(() => boolean) | null>(null);
   const analysisPaneGuard = useRef<(() => boolean) | null>(null);
   const castPaneGuard = useRef<(() => boolean) | null>(null);
@@ -215,8 +216,10 @@ function PatientWorkspace({
     return () => controller.abort();
   }, [patientId, canReadWorkspace, canViewPhotos, loadedTicket, needsExtendedWorkspace, documentsVersion]);
 
-  const persistWorkspace = useCallback(async (next: OrthoWorkspaceRecord) => {
-    if (saveInFlight.current || next.patientId !== patientId) return;
+  const persistWorkspace = useCallback(async (next: OrthoWorkspaceRecord): Promise<{ ok: true } | { ok: false; message: string }> => {
+    if (saveInFlight.current || next.patientId !== patientId) {
+      return { ok: false, message: "يوجد حفظ قيد التنفيذ حاليًا؛ انتظر لحظة ثم أعد المحاولة." };
+    }
     if (autosaveTimer.current) { clearTimeout(autosaveTimer.current); autosaveTimer.current = null; }
     saveInFlight.current = true;
     setSendingWorkspace(true);
@@ -235,13 +238,18 @@ function PatientWorkspace({
       if (!data?.workspace || data.workspace.patientId !== patientId || data.workspace.orthoCaseId !== scope) {
         throw new Error("لا تتطابق نتيجة الحفظ مع الحالة المختارة.");
       }
-      if (latestRecordRef.current.patientId !== patientId || latestRecordRef.current.orthoCaseId !== scope) return;
+      if (latestRecordRef.current.patientId !== patientId || latestRecordRef.current.orthoCaseId !== scope) {
+        return { ok: false, message: "تغيّرت الحالة المفتوحة أثناء الحفظ." };
+      }
       setRecord(data.workspace);
       latestRecordRef.current = data.workspace;
       setSavingState("saved");
+      return { ok: true };
     } catch (error) {
+      const msg = error instanceof Error ? error.message : "تعذّر الاتصال بالخادم لحفظ ملف التقويم.";
       setSavingState("error");
-      setSaveError(error instanceof Error ? error.message : "تعذّر الاتصال بالخادم لحفظ ملف التقويم.");
+      setSaveError(msg);
+      return { ok: false, message: msg };
     } finally {
       saveInFlight.current = false;
       setSendingWorkspace(false);
@@ -573,8 +581,8 @@ function PatientWorkspace({
         }
       }
     }
-    return widths;
-  }, [orthoCoreDraft.analyses]);
+    return { ...widths, ...sessionScannerToothWidths };
+  }, [orthoCoreDraft.analyses, sessionScannerToothWidths]);
 
   const previousCasesMedia = useMemo(
     () =>
@@ -643,139 +651,75 @@ function PatientWorkspace({
     [perms, actorName, orthoRole, activeTab, persistWorkspace, loadingWorkspace, workspaceReadError, workspaceMatchesCase, loadedTicket, orthoCoreDraft],
   );
 
+  // Calibrated 3D Scanner measurements stay in session state for direct import into MiniCastAnalysis
+  // (saved via server-verified POST append-cast-draft) and never overwrite server-protected analyses via generic PUT.
   const handleSaveScannerToothWidth = useCallback(
     (fdi: string, widthMm: number) => {
-      const existingIdx = orthoCoreDraft.analyses.findIndex((a) => a.analysisType === "model3d_mesh");
-      const nowIso = new Date().toISOString();
-      const metric = {
-        key: `TOOTH_${fdi}`,
-        labelAr: `عرض السن #${fdi} (ماسح 3D)`,
-        labelEn: `Tooth #${fdi} Width (3D Scanner)`,
-        value: Number(widthMm.toFixed(2)),
-        unit: "mm" as const,
-        normRange: "",
-        interpretation: "",
-        formulaDesc: "3D STL/OBJ calibrated mesiodistal width",
-        requiresCalibration: true,
-      };
-      let nextAnalyses = [...orthoCoreDraft.analyses];
-      if (existingIdx >= 0) {
-        const cur = nextAnalyses[existingIdx];
-        const nextMetrics = [...cur.metrics.filter((m) => m.key !== metric.key), metric];
-        nextAnalyses[existingIdx] = {
-          ...cur,
-          calibrationValid: true,
-          toothWidths: { ...(cur.toothWidths ?? {}), [fdi]: Number(widthMm.toFixed(2)) },
-          metrics: nextMetrics,
-          createdAt: nowIso,
-        };
-      } else {
-        nextAnalyses = [
-          {
-            id: `model3d-${Date.now()}`,
-            version: 1,
-            stage: "T0",
-            analysisType: "model3d_mesh",
-            analysisSystem: "stl_calibrated",
-            templateName: "قياسات الماسح ثلاثي الأبعاد (STL / OBJ)",
-            normSource: "Calibrated 3D Model Scanner",
-            calibrationValid: true,
-            calibrationSource: "معايرة ثنائية النقطة على النموذج 3D",
-            landmarks: {},
-            toothWidths: { [fdi]: Number(widthMm.toFixed(2)) },
-            metrics: [metric],
-            examiner: actorName,
-            createdAt: nowIso,
-          },
-          ...nextAnalyses,
-        ];
-      }
-      handleOrthoCoreUpdate(
-        { ...orthoCoreDraft, analyses: nextAnalyses },
-        { ar: `ربط عرض السن #${fdi} (${widthMm} مم) بالقوالب من الماسح 3D`, en: `Synced tooth #${fdi} width (${widthMm} mm) from 3D scanner` },
-      );
+      if (!Number.isFinite(widthMm) || widthMm <= 0) return;
+      setSessionScannerToothWidths((prev) => ({ ...prev, [fdi]: Number(widthMm.toFixed(2)) }));
     },
-    [orthoCoreDraft, actorName, handleOrthoCoreUpdate],
+    [],
   );
 
   const handleSaveScannerSuite = useCallback(
     (items: ScannerMeasurementItem[], label: string) => {
       if (items.length === 0) return;
-      const nowIso = new Date().toISOString();
-      const toothWidths: Record<string, number> = { ...scannerToothWidths };
-      const metrics = items.map((item, idx) => {
+      const toothUpdates: Record<string, number> = {};
+      const lines: string[] = [];
+      for (const item of items) {
+        if (!Number.isFinite(item.valueMm) || item.valueMm <= 0) continue;
+        const rounded = Number(item.valueMm.toFixed(2));
         if (item.kind === "tooth_width" && item.fdi) {
-          toothWidths[item.fdi] = Number(item.valueMm.toFixed(2));
+          toothUpdates[item.fdi] = rounded;
         }
-        return {
-          key: item.fdi ? `TOOTH_${item.fdi}` : `${item.kind.toUpperCase()}_${idx + 1}`,
-          labelAr: item.labelAr,
-          labelEn: item.labelEn,
-          value: Number(item.valueMm.toFixed(2)),
-          unit: "mm" as const,
-          normRange: "",
-          interpretation: "",
-          formulaDesc: "3D STL/OBJ calibrated measurement suite",
-          requiresCalibration: true,
-        };
-      });
-      const existingCount = orthoCoreDraft.analyses.filter((a) => a.analysisType === "model3d_mesh").length;
-      const suiteRecord = {
-        id: `model3d-suite-${Date.now()}`,
-        version: existingCount + 1,
-        stage: "T0" as const,
-        analysisType: "model3d_mesh" as const,
-        analysisSystem: "stl_calibrated",
-        templateName: `مجموعة قياسات الماسح 3D — ${label}`,
-        normSource: "Calibrated 3D Model Scanner",
-        calibrationValid: true,
-        calibrationSource: "معايرة ثنائية النقطة على النموذج 3D",
-        landmarks: {},
-        toothWidths: Object.keys(toothWidths).length > 0 ? toothWidths : undefined,
-        metrics,
-        examiner: actorName,
-        createdAt: nowIso,
-      };
-      handleOrthoCoreUpdate(
-        { ...orthoCoreDraft, analyses: [suiteRecord, ...orthoCoreDraft.analyses] },
-        { ar: `حفظ مجموعة قياسات الماسح 3D (${items.length} قياسات)`, en: `Saved 3D scanner suite (${items.length} measurements)` },
-      );
+        lines.push(`- ${item.labelAr}: ${rounded} mm`);
+      }
+      if (Object.keys(toothUpdates).length > 0) {
+        setSessionScannerToothWidths((prev) => ({ ...prev, ...toothUpdates }));
+      }
+      if (lines.length > 0) {
+        const block = `[3D STL Calibrated — ${label}]\n${lines.join("\n")}`;
+        const prev = orthoCoreDraft.diagnosis.objectiveFindingsSummary?.trim() || "";
+        handleOrthoCoreUpdate(
+          {
+            ...orthoCoreDraft,
+            diagnosis: {
+              ...orthoCoreDraft.diagnosis,
+              objectiveFindingsSummary: prev ? `${prev}\n\n${block}` : block,
+            },
+          },
+          { ar: `تسجيل قياسات الماسح 3D المعايرة (${lines.length} قياسات)`, en: `Recorded calibrated 3D scanner measurements (${lines.length})` },
+        );
+      }
     },
-    [orthoCoreDraft, scannerToothWidths, actorName, handleOrthoCoreUpdate],
+    [orthoCoreDraft, handleOrthoCoreUpdate],
   );
 
   const handleSelectDentitionStage = useCallback(
-    async (nextStage: "permanent" | "mixed") => {
+    async (option: { valueAr: string; status: "normal" | "finding" }) => {
       if (loadingWorkspace || workspaceReadError || !workspaceMatchesCase || loadedTicket !== loadTicket.current || saveInFlight.current) {
-        throw new Error("انتظر اكتمال تحميل أو حفظ الحالة قبل تبديل مرحلة الأسنان.");
+        throw new Error("انتظر اكتمال تحميل أو حفظ الحالة قبل تحديث مرحلة الأسنان.");
       }
       if (!perms.can("records.edit") && !perms.can("records.create") && !perms.can("cast_drafts.edit")) {
-        throw new Error("لا تملك صلاحية تعديل مرحلة الأسنان.");
+        throw new Error("لا تملك صلاحية تعديل مرحلة الأسنان في الفحص.");
       }
-      const valueAr =
-        nextStage === "permanent"
-          ? "أسنان دائمة مكتملة (Permanent Dentition)"
-          : "أسنان مختلطة متأخرة (Late Mixed Dentition)";
-      const nextStatus = nextStage === "permanent" ? "normal" : "finding";
       const nextCase: PatientCase = {
         ...orthoCoreDraft,
         clinicalExam: {
           ...orthoCoreDraft.clinicalExam,
           intraoral: {
             ...orthoCoreDraft.clinicalExam.intraoral,
-            dentitionStage: { status: nextStatus, value: valueAr },
+            dentitionStage: { status: option.status, value: option.valueAr },
           },
         },
       };
       const previous = latestRecordRef.current;
       const updatedRecord = applyOrthoCoreCaseToWorkspace(previous, nextCase, orthoCoreDraft);
-      if (autosaveTimer.current) {
-        clearTimeout(autosaveTimer.current);
-        autosaveTimer.current = null;
+      // Do NOT mutate local record optimistically; wait for authoritative server PUT confirmation.
+      const res = await persistWorkspace(updatedRecord);
+      if (!res.ok) {
+        throw new Error(res.message);
       }
-      setRecord(updatedRecord);
-      latestRecordRef.current = updatedRecord;
-      await persistWorkspace(updatedRecord);
     },
     [loadingWorkspace, workspaceReadError, workspaceMatchesCase, loadedTicket, perms, orthoCoreDraft, persistWorkspace],
   );
@@ -1250,7 +1194,8 @@ function PatientWorkspace({
 
             {activeTab === "analysis" && (analysisSection === "all" || analysisSection === "cast") && liveCase && perms.can("records.read") && perms.canSection("cast_drafts") && (
               <div className="mb-4 space-y-4">
-                <MiniCastAnalysis key={`cast-measurements:${patientId}:${liveCase.id}:${castStage ?? "unset"}`} stage={castStage}
+                <MiniCastAnalysis key={`cast-measurements:${patientId}:${liveCase.id}`} stage={castStage}
+                  recordedStageLabel={orthoCoreDraft.clinicalExam.intraoral.dentitionStage.value}
                   drafts={castDrafts} canEdit={perms.can("cast_drafts.edit")} onSave={saveCastDraft}
                   registerGuard={registerCastPaneGuard} scannerToothWidths={scannerToothWidths}
                   onSelectStage={handleSelectDentitionStage} />
@@ -1263,35 +1208,17 @@ function PatientWorkspace({
                       ? (record.orthoCoreCase.analyses.find((a) => a?.analysisType === "cephalometric")?.metrics ?? [])
                       : []
                   }
-                  onSaveSummary={(summaryBlock, structuredMetrics) => {
+                  onSaveSummary={(summaryBlock) => {
                     const prev = orthoCoreDraft.diagnosis.objectiveFindingsSummary?.trim() || "";
-                    const nowIso = new Date().toISOString();
-                    const manualCount = orthoCoreDraft.analyses.filter((a) => a.analysisType === "cephalometric" && a.analysisSystem === "manual").length;
-                    const manualAnalysis = {
-                      id: `manual-ceph-${Date.now()}`,
-                      version: manualCount + 1,
-                      stage: "T0" as const,
-                      analysisType: "cephalometric" as const,
-                      analysisSystem: "manual",
-                      templateName: "مختبر قيم السيفالومتري اليدوية (16 معيارًا)",
-                      normSource: "Steiner / Tweed / Ricketts Manual Norms",
-                      calibrationValid: true,
-                      calibrationSource: "إدخال يدوي مباشر",
-                      landmarks: {},
-                      metrics: structuredMetrics,
-                      examiner: actorName,
-                      createdAt: nowIso,
-                    };
                     handleOrthoCoreUpdate(
                       {
                         ...orthoCoreDraft,
-                        analyses: [manualAnalysis, ...orthoCoreDraft.analyses],
                         diagnosis: {
                           ...orthoCoreDraft.diagnosis,
                           objectiveFindingsSummary: prev ? `${prev}\n\n${summaryBlock}` : summaryBlock,
                         },
                       },
-                      { ar: "حفظ قيم السيفالومتري اليدوية في سجل التحليلات والتشخيص", en: "Saved manual cephalometric lab analysis to studies & findings" },
+                      { ar: "حفظ قيم السيفالومتري اليدوية ضمن الموجودات الموضوعية للتشخيص", en: "Saved manual cephalometric summary to objective findings" },
                     );
                   }}
                 />

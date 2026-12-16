@@ -237,7 +237,7 @@ export interface MeasurementAnalysis {
   id: string;
   title?: string;
   version: number;
-  stage: RecordStage;
+  stage?: RecordStage;
   analysisType: 'cephalometric' | 'photo_analysis' | 'cast_bolton' | 'mixed_dentition' | 'model3d_mesh' | 'cbct_3d';
   dentitionType?: DentitionStage;
   analysisSystem?: string;
