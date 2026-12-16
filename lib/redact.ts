@@ -112,6 +112,22 @@ const PROVIDER_DETAIL_FORBIDDEN: RegExp[] = [
   /BEGIN (RSA )?PRIVATE KEY/,
 ];
 
+/** Detect percent-encoded credential parameter names before diagnostic truncation. */
+function hasEncodedCredentialQuery(detail: string): boolean {
+  for (const match of detail.matchAll(/[?&]([^=\s&#]+)\s*=/g)) {
+    const name = match[1];
+    if (!name.includes("%")) continue;
+    // Decode ASCII percent escapes in the name only, never the credential value.
+    const decoded = name.replace(/%([0-9a-f]{2})/gi, (_, hex: string) =>
+      String.fromCharCode(Number.parseInt(hex, 16)),
+    );
+    if (/^(?:key|api[_-]?key|access[_-]?token|token|client[_-]?secret|password)$/i.test(decoded)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /** الحد الأقصى لطول الملخص الآمن — تلخيص مُقيَّد لا نصٍّ مفتوح. */
 const PROVIDER_DETAIL_MAX_LENGTH = 160;
 
@@ -127,6 +143,7 @@ export function sanitizeProviderDetail(
   const detail = raw.replace(/[\r\n\t]+/g, " ").replace(/\s{2,}/g, " ").trim();
   if (!detail || detail.length === 0) return null;
   if (detail.length > 1000) return null; // لمة تشخيصية ضخمة — لا مجمل لها
+  if (hasEncodedCredentialQuery(detail)) return null;
   for (const pattern of PROVIDER_DETAIL_FORBIDDEN) {
     if (pattern.test(detail)) return null;
   }
