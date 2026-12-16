@@ -220,6 +220,13 @@ function mapRowToConfig(row: any): AiProviderConfig {
   };
 }
 
+// Check the full normalized diagnostic before the display limit can cut a
+// credential in half. The shared sanitizer rejects oversized/unsafe input.
+function diagnosticEchoesCredential(message: string | null | undefined, key: string | undefined): boolean {
+  if (!message || !key) return false;
+  return message.includes(key) || Boolean(sanitizeProviderDetail(message, 1000)?.includes(key));
+}
+
 export function toAiProviderView(config: AiProviderConfig): AiProviderView {
   // Previous environment seeding fabricated this exact success message without a network call.
   const unverifiedLegacySeed = config.id === "google-gemini"
@@ -237,7 +244,7 @@ export function toAiProviderView(config: AiProviderConfig): AiProviderView {
     try {
       const key = decryptSecret(config.apiKeyEnc);
       keyMasked = maskKey(key);
-      unsafeStoredEvidence = unsafeStoredEvidence || Boolean(config.lastTestMessage && key && config.lastTestMessage.includes(key));
+      unsafeStoredEvidence = unsafeStoredEvidence || diagnosticEchoesCredential(config.lastTestMessage, key);
     } catch {
       keyMasked = "•••••••• (محفوظ)";
       unsafeStoredEvidence = unsafeStoredEvidence || Boolean(config.lastTestMessage || config.lastTestAt || config.lastTestOk != null);
@@ -659,7 +666,7 @@ export async function testAiProviderConnection(
   }
   const safeMessage = sanitizeProviderDetail(outcome.message);
   if (credentialCheckFailed || safeMessage === null ||
-      (testedKey && (outcome.message.includes(testedKey) || safeMessage.includes(testedKey)))) {
+      diagnosticEchoesCredential(outcome.message, testedKey)) {
     outcome = { ok: false, message: "تعذّر اعتماد نتيجة الاختبار بأمان.", latencyMs: outcome.latencyMs };
   } else {
     // Apply the same diagnostic boundary to fresh evidence before the response,
