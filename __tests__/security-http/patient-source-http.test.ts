@@ -43,10 +43,25 @@ describe("P3-8ب — مصدر المريض", () => {
 
   it("تعديل حقلٍ آخر لا يمحو المصدر", async () => {
     const response = await authedMutation(`/api/patients/${patientId}`, h.sessions.reception, "PATCH",
-      JSON.stringify({ note: "ملاحظة" }));
+      JSON.stringify({ address: "عنوان إداري اصطناعي" }));
+    expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ id: patientId });
     const file = await (await authedGet(`/api/patients/${patientId}`, h.sessions.admin)).json();
     expect(file.patient).toMatchObject({ referralSource: "توصية مريض" });
+  });
+
+  it("reception cannot overwrite or clear clinical notes or alerts", async () => {
+    const original = { note: "SYNTHETIC CLINICAL NOTE", medicalAlert: "SYNTHETIC ALERT" };
+    const seeded = await authedMutation(`/api/patients/${patientId}`, h.sessions.admin, "PATCH", JSON.stringify(original));
+    expect(seeded.status).toBe(200);
+    for (const body of [{ note: "changed" }, { medicalAlert: "changed" }, { note: "" }, { medicalAlert: null }]) {
+      const response = await authedMutation(`/api/patients/${patientId}`, h.sessions.reception, "PATCH", JSON.stringify(body));
+      expect(response.status).toBe(403);
+      expect(response.headers.get("Cache-Control")).toContain("no-store");
+      expect(await response.json()).toEqual({ message: expect.any(String) });
+    }
+    const file = await (await authedGet(`/api/patients/${patientId}`, h.sessions.admin)).json();
+    expect(file.patient).toMatchObject(original);
   });
 
   it("تقرير المرضى الجدد يعرض المصدر ويعدّ المرضى بحسبه", async () => {
