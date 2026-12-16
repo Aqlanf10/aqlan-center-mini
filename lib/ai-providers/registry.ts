@@ -229,8 +229,9 @@ export function toAiProviderView(config: AiProviderConfig): AiProviderView {
   // Check them at the read boundary without rewriting historical records.
   // Historical messages can contain a previously rotated key or internal details.
   // Use the shared provider diagnostic filter even if no saved key remains.
+  const safeStoredMessage = sanitizeProviderDetail(config.lastTestMessage);
   let unsafeStoredEvidence = Boolean(config.lastTestMessage?.trim() &&
-    sanitizeProviderDetail(config.lastTestMessage) === null);
+    safeStoredMessage === null);
   let keyMasked = "";
   if (config.apiKeyEnc) {
     try {
@@ -267,7 +268,7 @@ export function toAiProviderView(config: AiProviderConfig): AiProviderView {
     lastTestOk: unverifiedTest ? null : (config.lastTestOk ?? null),
     lastTestMessage: unsupportedProtocol ? "نوع بروتوكول المزود غير مدعوم." :
       unverifiedLegacySeed ? "لم يُثبت الاتصال بعد — أعد اختبار المزود." :
-      unsafeStoredEvidence ? "تعذّر اعتماد نتيجة الاختبار بأمان." : (config.lastTestMessage ?? null),
+      unsafeStoredEvidence ? "تعذّر اعتماد نتيجة الاختبار بأمان." : safeStoredMessage,
     lastTestLatency: unverifiedTest ? null : (config.lastTestLatency ?? null),
     createdAt: config.createdAt ? config.createdAt.toISOString() : null,
     updatedAt: config.updatedAt ? config.updatedAt.toISOString() : null,
