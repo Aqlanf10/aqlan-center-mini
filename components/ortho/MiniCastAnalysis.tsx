@@ -116,10 +116,33 @@ function DraftResults({ draft }: { draft: SavedMiniCastDraft }) {
     : mixedResults.map(([key, label]) => [key, label, result[key], "مم"]);
   if (draft.input.stage === "permanent" && result.bolton && typeof result.bolton === "object") {
     const bolton = result.bolton as Record<string, unknown>;
-    values.unshift(["boltonAnterior", "بولتون الأمامي", bolton.anteriorRatio, "%"],
+    const antArchLabel = bolton.anteriorExcessArch === "lower" ? "سفلي" : bolton.anteriorExcessArch === "upper" ? "علوي" : "";
+    const ovArchLabel = bolton.overallExcessArch === "lower" ? "سفلي" : bolton.overallExcessArch === "upper" ? "علوي" : "";
+    const boltonExtra: [string, string, unknown, string][] = [
+      ["boltonAnterior", "بولتون الأمامي", bolton.anteriorRatio, "%"],
       ["boltonOverall", "بولتون الكلي", bolton.overallRatio, "%"],
+    ];
+    if (typeof bolton.anteriorExcess === "number" && Number.isFinite(bolton.anteriorExcess)) {
+      boltonExtra.push([
+        "boltonAnteriorExcess",
+        antArchLabel ? `فائض بولتون الأمامي (${antArchLabel})` : "فائض بولتون الأمامي",
+        bolton.anteriorExcess,
+        "مم",
+      ]);
+    }
+    if (typeof bolton.overallExcess === "number" && Number.isFinite(bolton.overallExcess)) {
+      boltonExtra.push([
+        "boltonOverallExcess",
+        ovArchLabel ? `فائض بولتون الكلي (${ovArchLabel})` : "فائض بولتون الكلي",
+        bolton.overallExcess,
+        "مم",
+      ]);
+    }
+    boltonExtra.push(
       ["upperSpace", "فرق المسافة في القوس العلوي", bolton.upperDiscrepancy, "مم"],
-      ["lowerSpace", "فرق المسافة في القوس السفلي", bolton.lowerDiscrepancy, "مم"]);
+      ["lowerSpace", "فرق المسافة في القوس السفلي", bolton.lowerDiscrepancy, "مم"],
+    );
+    values.unshift(...boltonExtra);
   }
   const available = values.filter(([, , value]) => typeof value === "number" && Number.isFinite(value));
   return <>
@@ -150,12 +173,13 @@ function readNumber(text: string): number | null {
   return Number(raw);
 }
 
-export function MiniCastAnalysis({ stage, drafts, canEdit, onSave, registerGuard }: {
+export function MiniCastAnalysis({ stage, drafts, canEdit, onSave, registerGuard, scannerToothWidths }: {
   stage: Stage;
   drafts: readonly SavedMiniCastDraft[];
   canEdit: boolean;
   onSave: (value: unknown) => Promise<void>;
   registerGuard: (guard: () => boolean) => () => void;
+  scannerToothWidths?: Readonly<Record<string, number>>;
 }) {
   const [values, setValues] = useState<Record<string, string>>({});
   const [sex, setSex] = useState("");
@@ -270,16 +294,52 @@ export function MiniCastAnalysis({ stage, drafts, canEdit, onSave, registerGuard
     }
   }
 
+  const scannerWidthEntries = useMemo(() => {
+    if (!scannerToothWidths) return [] as Array<[string, number]>;
+    return Object.entries(scannerToothWidths).filter(
+      ([fdi, mmVal]) => toothCodes.includes(fdi) && typeof mmVal === "number" && Number.isFinite(mmVal) && mmVal > 0,
+    );
+  }, [scannerToothWidths]);
+
+  const applyScannerToothWidths = () => {
+    if (!canEdit || stage !== "permanent" || scannerWidthEntries.length === 0) return;
+    setValues((prev) => {
+      const next = { ...prev };
+      for (const [fdi, mmVal] of scannerWidthEntries) {
+        next[`tooth${fdi}`] = decimal.format(Number(mmVal.toFixed(2)));
+      }
+      return next;
+    });
+    setDirty(true);
+    setError("");
+  };
+
   return <section aria-labelledby="mini-cast-title" className="rounded-xl border border-slate-200 bg-white p-4">
     <h3 id="mini-cast-title" className="font-bold">قياسات القوالب</h3>
     <p className="my-2 text-sm text-slate-600">مسودات حسابية يراجعها الطبيب. لا تغيّر التشخيص أو خطة العلاج.</p>
     {(stage === "permanent" || stage === "mixed") ? <form onSubmit={save} className="space-y-3">
       <p className="text-sm">المرحلة المسجلة: <strong>{stage === "permanent" ? "الأسنان الدائمة" : "الأسنان المختلطة"}</strong></p>
+      {stage === "permanent" && scannerWidthEntries.length > 0 && canEdit && (
+        <div data-testid="mini-cast-scanner-sync-banner" className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-teal-200 bg-teal-50 px-3 py-2 text-xs text-teal-950">
+          <span>
+            تتوفر <strong>{scannerWidthEntries.length}</strong> قياسات معايرة لعرض الأسنان من الماسح ثلاثي الأبعاد (
+            <span dir="ltr" className="font-mono">{scannerWidthEntries.map(([fdi, mmVal]) => `#${fdi}: ${mmVal}mm`).join(" · ")}</span>).
+          </span>
+          <button
+            type="button"
+            data-testid="mini-cast-import-scanner-btn"
+            onClick={applyScannerToothWidths}
+            className="rounded-md bg-teal-700 px-2.5 py-1 font-semibold text-white hover:bg-teal-800"
+          >
+            تعبئة عروض الأسنان من الماسح 3D
+          </button>
+        </div>
+      )}
       {resumed && <p role="status" className="text-sm text-slate-700">عُبّئت القياسات من المسودة المحفوظة. أي حفظ بعد التعديل ينشئ مسودة جديدة ويترك الأصل كما هو.</p>}
       <fieldset disabled={!canEdit || busy} className="space-y-3">
         {grid(dimensions.map(([key, label]) => field(key, label)))}
         {stage === "permanent" ? <>
-          <details><summary className="cursor-pointer py-2 font-semibold">عرض الأسنان والمسافة بالقوس (Bolton)</summary>
+          <details open><summary className="cursor-pointer py-2 font-semibold">عرض الأسنان والمسافة بالقوس (Bolton)</summary>
             {grid([...toothCodes.map(t => field(`tooth${t}`, `عرض السن ${t}`)), field("spaceU", "المسافة العلوية المتاحة"), field("spaceL", "المسافة السفلية المتاحة")])}
           </details>
           <details><summary className="cursor-pointer py-2 font-semibold">القياسات العرضية وعدم انتظام القواطع</summary>

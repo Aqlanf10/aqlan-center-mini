@@ -290,6 +290,16 @@ export function parseDicomSliceBuffer(buffer: ArrayBuffer): ParsedDicomSlice {
   };
 }
 
+export function isValidOrientationCosines(
+  cosines: [number, number, number, number, number, number] | null,
+): cosines is [number, number, number, number, number, number] {
+  if (!cosines || cosines.length !== 6 || !cosines.every(Number.isFinite)) return false;
+  const rLen = Math.hypot(cosines[0], cosines[1], cosines[2]);
+  const cLen = Math.hypot(cosines[3], cosines[4], cosines[5]);
+  const dot = cosines[0] * cosines[3] + cosines[1] * cosines[4] + cosines[2] * cosines[5];
+  return Math.abs(rLen - 1) <= 0.05 && Math.abs(cLen - 1) <= 0.05 && Math.abs(dot) <= 0.05;
+}
+
 export function slicesToCbctVolume(slices: ParsedDicomSlice[], sourceLabel: string): CbctVolume {
   if (slices.length === 1 && slices[0].frames > 1) {
     const s = slices[0];
@@ -300,9 +310,14 @@ export function slicesToCbctVolume(slices: ParsedDicomSlice[], sourceLabel: stri
       throw new Error(`حجم CBCT يتجاوز الحد الأقصى (${MAX_CBCT_VOXELS.toLocaleString()} فوكسل).`);
     }
     const dzVal = s.spacingBetweenSlicesMm ?? s.sliceThicknessMm;
-    const isCalibrated = Boolean(s.pixelSpacingMm && dzVal && dzVal > 0);
+    const orientationOk = isValidOrientationCosines(s.imageOrientationCosines);
+    const missingReasons: string[] = [];
+    if (!s.pixelSpacingMm) missingReasons.push("وسم PixelSpacing (0028,0030) مفقود");
+    if (!(dzVal && dzVal > 0)) missingReasons.push("وسم المسافة بين الشرائح (SpacingBetweenSlices / SliceThickness) مفقود");
+    if (!orientationOk) missingReasons.push("وسم اتجاه الشريحة ImageOrientationPatient (0020,0037) مفقود أو غير متعامد");
+    const isCalibrated = missingReasons.length === 0;
     const calibrationWarning = !isCalibrated
-      ? "تعذّر تفعيل القياسات بالمليمتر: وسم PixelSpacing أو المسافة بين الشرائح (SpacingBetweenSlices / SliceThickness) مفقود."
+      ? `تعذّر تفعيل القياسات بالمليمتر (العرض فقط): ${missingReasons.join(" · ")}.`
       : undefined;
     const dx = s.pixelSpacingMm ? s.pixelSpacingMm[0] : 1;
     const dy = s.pixelSpacingMm ? s.pixelSpacingMm[1] : 1;
@@ -333,12 +348,26 @@ export function slicesToCbctVolume(slices: ParsedDicomSlice[], sourceLabel: stri
     };
   }
 
-  // Verify series consistency across multi-slice DICOM files before constructing volume
+  // Strict fail-closed verification across ALL slices (never silently skip slices with missing UID/orientation/position/spacing!)
   const ref = slices[0];
+  const metadataIssues: string[] = [];
+
   if (slices.length > 1) {
+    let missingSeriesUid = false;
+    let missingOrientation = false;
+    let missingPosition = false;
+    let missingOrMismatchSpacing = false;
+
+    if (!ref.seriesInstanceUid) missingSeriesUid = true;
+    if (!isValidOrientationCosines(ref.imageOrientationCosines)) missingOrientation = true;
+    if (!ref.imagePositionPatient) missingPosition = true;
+    if (!ref.pixelSpacingMm) missingOrMismatchSpacing = true;
+
     for (let i = 1; i < slices.length; i++) {
       const sl = slices[i];
-      if (ref.seriesInstanceUid && sl.seriesInstanceUid && sl.seriesInstanceUid !== ref.seriesInstanceUid) {
+      if (!sl.seriesInstanceUid) {
+        missingSeriesUid = true;
+      } else if (ref.seriesInstanceUid && sl.seriesInstanceUid !== ref.seriesInstanceUid) {
         throw new Error(
           "تضارب في سلسلة DICOM (SeriesInstanceUID مختلف بين الشرائح). يرجى تحميل شرائح من سلسلة واحدة متسقة فقط.",
         );
@@ -348,7 +377,9 @@ export function slicesToCbctVolume(slices: ParsedDicomSlice[], sourceLabel: stri
           `تضارب أبعاد الشرائح في السلسلة (${ref.cols}×${ref.rows} مقابل ${sl.cols}×${sl.rows}). لا يمكن بناء حجم 3D متسق.`,
         );
       }
-      if (ref.imageOrientationCosines && sl.imageOrientationCosines) {
+      if (!isValidOrientationCosines(sl.imageOrientationCosines)) {
+        missingOrientation = true;
+      } else if (isValidOrientationCosines(ref.imageOrientationCosines)) {
         const mismatch = ref.imageOrientationCosines.some(
           (val, idx) => Math.abs(val - sl.imageOrientationCosines![idx]) > 1e-3,
         );
@@ -358,12 +389,45 @@ export function slicesToCbctVolume(slices: ParsedDicomSlice[], sourceLabel: stri
           );
         }
       }
+      if (!sl.imagePositionPatient) {
+        missingPosition = true;
+      }
+      if (!sl.pixelSpacingMm) {
+        missingOrMismatchSpacing = true;
+      } else if (
+        ref.pixelSpacingMm &&
+        (Math.abs(sl.pixelSpacingMm[0] - ref.pixelSpacingMm[0]) > 1e-3 ||
+          Math.abs(sl.pixelSpacingMm[1] - ref.pixelSpacingMm[1]) > 1e-3)
+      ) {
+        missingOrMismatchSpacing = true;
+      }
+    }
+
+    if (missingSeriesUid) {
+      metadataIssues.push("وسم هوية السلسلة SeriesInstanceUID (0020,000E) مفقود في إحدى الشرائح");
+    }
+    if (missingOrientation) {
+      metadataIssues.push("وسم اتجاه الشرائح ImageOrientationPatient (0020,0037) مفقود أو غير متعامد في إحدى الشرائح");
+    }
+    if (missingPosition) {
+      metadataIssues.push("وسم موضع الشرائح ImagePositionPatient (0020,0032) مفقود في إحدى الشرائح");
+    }
+    if (missingOrMismatchSpacing) {
+      metadataIssues.push("وسم PixelSpacing (0028,0030) مفقود أو غير متطابق بين الشرائح");
+    }
+  } else {
+    // Single-slice DICOM still requires verified PixelSpacing and valid ImageOrientationPatient before enabling clinical measurements
+    if (!ref.pixelSpacingMm) {
+      metadataIssues.push("وسم PixelSpacing (0028,0030) مفقود في ملف DICOM");
+    }
+    if (!isValidOrientationCosines(ref.imageOrientationCosines)) {
+      metadataIssues.push("وسم اتجاه الشريحة ImageOrientationPatient (0020,0037) مفقود أو غير متعامد");
     }
   }
 
   const sliceNormal = (() => {
     const o = ref.imageOrientationCosines;
-    if (!o) return null;
+    if (!isValidOrientationCosines(o)) return null;
     const nxv = o[1] * o[5] - o[2] * o[4];
     const nyv = o[2] * o[3] - o[0] * o[5];
     const nzv = o[0] * o[4] - o[1] * o[3];
@@ -379,7 +443,6 @@ export function slicesToCbctVolume(slices: ParsedDicomSlice[], sourceLabel: stri
         s.imagePositionPatient[2] * sliceNormal[2]
       );
     }
-    if (s.imagePositionPatient) return s.imagePositionPatient[2];
     return null;
   };
 
@@ -410,36 +473,39 @@ export function slicesToCbctVolume(slices: ParsedDicomSlice[], sourceLabel: stri
   }
 
   let dzMeasured: number | null = first.spacingBetweenSlicesMm ?? first.sliceThicknessMm;
-  let spacingIssue: string | undefined;
 
   if (sorted.length > 1) {
     const diffs: number[] = [];
+    let allProjected = true;
     for (let i = 1; i < sorted.length; i++) {
       const p0 = projectedPos(sorted[i - 1]);
       const p1 = projectedPos(sorted[i]);
-      const d = p0 !== null && p1 !== null ? Math.abs(p1 - p0) : Math.abs(sorted[i].sliceLocation - sorted[i - 1].sliceLocation);
-      diffs.push(d);
-    }
-    const positiveDiffs = diffs.filter((d) => d > 0.01);
-    if (positiveDiffs.length === sorted.length - 1) {
-      const mean = positiveDiffs.reduce((a, b) => a + b, 0) / positiveDiffs.length;
-      const irregular = positiveDiffs.some((d) => Math.abs(d - mean) / mean > 0.15);
-      if (irregular) {
-        spacingIssue = "المسافة بين شرائح DICOM غير منتظمة (تباين > 15%) — تم تعطيل القياسات الخطية لمنع نتائج مضللة.";
-      } else {
-        dzMeasured = Number(mean.toFixed(4));
+      if (p0 === null || p1 === null) {
+        allProjected = false;
+        break;
       }
-    } else if (!dzMeasured) {
-      spacingIssue = "مواقع الشرائح متكررة أو غير معرفة (ImagePositionPatient / SliceLocation) — تم تعطيل القياسات بالمليمتر.";
+      diffs.push(Math.abs(p1 - p0));
+    }
+    if (allProjected) {
+      const positiveDiffs = diffs.filter((d) => d > 0.01);
+      if (positiveDiffs.length !== sorted.length - 1) {
+        metadataIssues.push("مواقع شرائح مكررة أو صفرية المسافة على طول المحور العمودي (ImagePositionPatient)");
+      } else {
+        const mean = positiveDiffs.reduce((a, b) => a + b, 0) / positiveDiffs.length;
+        const irregular = positiveDiffs.some((d) => Math.abs(d - mean) / mean > 0.15);
+        if (irregular) {
+          metadataIssues.push("المسافة بين شرائح DICOM غير منتظمة (تباين > 15%)");
+        } else {
+          dzMeasured = Number(mean.toFixed(4));
+        }
+      }
     }
   }
 
-  let calibrationWarning = spacingIssue;
-  if (!calibrationWarning && !first.pixelSpacingMm) {
-    calibrationWarning = "وسم PixelSpacing (0028,0030) مفقود في ملف DICOM — تم تعطيل القياسات بالمليمتر.";
-  } else if (!calibrationWarning && nz > 1 && !(dzMeasured && dzMeasured > 0)) {
-    calibrationWarning = "المسافة بين الشرائح غير محددة في السلسلة — تم تعطيل القياسات بالمليمتر.";
-  }
+  const calibrationWarning =
+    metadataIssues.length > 0
+      ? `تم تعطيل القياسات (العرض فقط) لعدم كفاية بيانات DICOM الهندسية: ${metadataIssues.join(" · ")}.`
+      : undefined;
 
   const isCalibrated = Boolean(!calibrationWarning && first.pixelSpacingMm && (nz === 1 || (dzMeasured && dzMeasured > 0)));
   const dx = first.pixelSpacingMm ? first.pixelSpacingMm[0] : 1;

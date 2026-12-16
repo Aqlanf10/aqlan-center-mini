@@ -68,6 +68,20 @@ export function PrintView({
   const cephAnalyses = patient
     ? patient.analyses.filter((a) => a.analysisType === "cephalometric")
     : [];
+  const castAnalyses = patient
+    ? patient.analyses.filter((a) => a.analysisType === "cast_bolton" || a.analysisType === "mixed_dentition")
+    : [];
+  const photoAnalyses = patient
+    ? patient.analyses.filter((a) => a.analysisType === "photo_analysis")
+    : [];
+  const scannerAnalyses = patient
+    ? patient.analyses.filter((a) => a.analysisType === "model3d_mesh")
+    : [];
+  const cbctAnalyses = patient
+    ? patient.analyses.filter((a) => a.analysisType === "cbct_3d")
+    : [];
+  const totalDiagnosticAnalyses =
+    cephAnalyses.length + castAnalyses.length + photoAnalyses.length + scannerAnalyses.length + cbctAnalyses.length;
 
   const stageLabel = patient
     ? lang === "ar"
@@ -121,7 +135,7 @@ export function PrintView({
                   ["presentationSlides", "ملخص العرض", "Presentation Summary"],
                   ["demographicsAndAlerts", "البيانات والتاريخ الطبي", "Demographics & History"],
                   ["clinicalExamAndFdi", "الفحص ومخطط FDI", "Clinical Exam & FDI"],
-                  ["diagnosticAnalyses", "التحليلات السيفالومترية", "Ceph & Lab Analyses"],
+                  ["diagnosticAnalyses", "التحليلات والقياسات الكاملة", "All Diagnostic Analyses"],
                   ["diagnosisAndProblems", "المشكلات والتشخيص", "Problems & Diagnosis"],
                   ["treatmentPlanAndMechanics", "خطة العلاج والميكانيكا", "Plan & Mechanics"],
                   ["sessionsSummary", "سجل الجلسات", "Sessions Table"],
@@ -250,44 +264,93 @@ export function PrintView({
           </section>
         )}
 
-        {/* 5. Saved Cephalometric & Diagnostic Analyses */}
-        {sections.diagnosticAnalyses && cephAnalyses.length > 0 && (
-          <section className="border-t border-slate-200 pt-3 space-y-2">
+        {/* 5. All Saved Diagnostic Analyses (Ceph, Bolton/Cast/Mixed, Photos, 3D Scanner, CBCT) */}
+        {sections.diagnosticAnalyses && totalDiagnosticAnalyses > 0 && (
+          <section className="border-t border-slate-200 pt-3 space-y-4" data-testid="print-all-diagnostic-analyses">
             <h2 className="text-base font-bold text-slate-950">
-              {tr(lang, "قياسات التحليل السيفالومتري المسجلة", "Recorded Cephalometric Measurements")}
+              {tr(lang, `التحليلات والقياسات التشخيصية المسجلة (${totalDiagnosticAnalyses})`, `Recorded Diagnostic Analyses (${totalDiagnosticAnalyses})`)}
             </h2>
-            {cephAnalyses.slice(0, 2).map((analysis) => (
-              <div key={analysis.id} className="space-y-1">
-                <p className="text-xs font-semibold text-slate-700">
-                  {analysis.stage} · v{analysis.version} · {analysis.analysisSystem || "all"}
-                </p>
-                <table className="w-full text-xs border-collapse border border-slate-200">
-                  <thead>
-                    <tr className="bg-slate-100">
-                      <th className="border border-slate-200 p-1.5 text-start">{tr(lang, "المعيار", "Metric")}</th>
-                      <th className="border border-slate-200 p-1.5 text-center">{tr(lang, "القيمة", "Value")}</th>
-                      <th className="border border-slate-200 p-1.5 text-center">{tr(lang, "المرجع", "Norm")}</th>
-                      <th className="border border-slate-200 p-1.5 text-start">{tr(lang, "التفسير", "Interpretation")}</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {analysis.metrics
-                      .filter((m) => m.value !== null)
-                      .slice(0, 14)
-                      .map((m) => (
-                        <tr key={m.key}>
-                          <td className="border border-slate-200 p-1.5 font-medium">{lang === "ar" ? m.labelAr : m.labelEn}</td>
-                          <td className="border border-slate-200 p-1.5 text-center font-mono font-bold" dir="ltr">
-                            {m.value}{m.unit === "deg" ? "°" : ` ${m.unit}`}
-                          </td>
-                          <td className="border border-slate-200 p-1.5 text-center font-mono text-slate-600" dir="ltr">{m.normRange || "—"}</td>
-                          <td className="border border-slate-200 p-1.5 text-slate-700">{m.interpretation || "—"}</td>
-                        </tr>
-                      ))}
-                  </tbody>
-                </table>
-              </div>
-            ))}
+
+            {(
+              [
+                {
+                  id: "ceph",
+                  titleAr: "التحليلات السيفالومترية (Cephalometrics)",
+                  titleEn: "Cephalometric Analyses",
+                  items: cephAnalyses,
+                },
+                {
+                  id: "cast",
+                  titleAr: "تحليل القوالب وبولتون والمسافة والأسنان المختلطة (Bolton / Cast / Mixed)",
+                  titleEn: "Cast, Bolton, Space & Mixed Dentition Analyses",
+                  items: castAnalyses,
+                },
+                {
+                  id: "photo",
+                  titleAr: "تحليل الصور الوجهية والابتسامة والصور الفموية (Photo Analysis)",
+                  titleEn: "Facial, Smile & Intraoral Photo Analyses",
+                  items: photoAnalyses,
+                },
+                {
+                  id: "scanner",
+                  titleAr: "قياسات الماسح والنماذج ثلاثية الأبعاد المعايرة (3D STL / OBJ Scanner)",
+                  titleEn: "Calibrated 3D Model Scanner Suites",
+                  items: scannerAnalyses,
+                },
+                {
+                  id: "cbct",
+                  titleAr: "قياسات الأشعة المقطعية ثلاثية الأبعاد (CBCT / DICOM)",
+                  titleEn: "CBCT / DICOM Measurement Suites",
+                  items: cbctAnalyses,
+                },
+              ] as const
+            )
+              .filter((group) => group.items.length > 0)
+              .map((group) => (
+                <div key={group.id} className="space-y-2" data-testid={`print-analyses-group-${group.id}`}>
+                  <h3 className="text-sm font-bold text-slate-900 border-b border-slate-200 pb-1">
+                    {lang === "ar" ? group.titleAr : group.titleEn} ({group.items.length})
+                  </h3>
+                  {group.items.map((analysis) => {
+                    const validMetrics = analysis.metrics.filter((m) => m.value !== null && Number.isFinite(m.value));
+                    return (
+                      <div key={analysis.id} className="space-y-1">
+                        <p className="text-xs font-semibold text-slate-700">
+                          {analysis.templateName || analysis.analysisType} · {analysis.stage} · v{analysis.version}
+                          {analysis.analysisSystem ? ` · ${analysis.analysisSystem}` : ""}
+                          {analysis.calibrationValid === false ? ` · ${tr(lang, "بدون معايرة خطية", "Uncalibrated")}` : ""}
+                        </p>
+                        {validMetrics.length > 0 ? (
+                          <table className="w-full text-xs border-collapse border border-slate-200">
+                            <thead>
+                              <tr className="bg-slate-100">
+                                <th className="border border-slate-200 p-1.5 text-start">{tr(lang, "المعيار", "Metric")}</th>
+                                <th className="border border-slate-200 p-1.5 text-center">{tr(lang, "القيمة", "Value")}</th>
+                                <th className="border border-slate-200 p-1.5 text-center">{tr(lang, "المرجع", "Norm")}</th>
+                                <th className="border border-slate-200 p-1.5 text-start">{tr(lang, "التفسير", "Interpretation")}</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {validMetrics.map((m) => (
+                                <tr key={m.key}>
+                                  <td className="border border-slate-200 p-1.5 font-medium">{lang === "ar" ? m.labelAr : m.labelEn}</td>
+                                  <td className="border border-slate-200 p-1.5 text-center font-mono font-bold" dir="ltr">
+                                    {m.value}{m.unit === "deg" ? "°" : ` ${m.unit}`}
+                                  </td>
+                                  <td className="border border-slate-200 p-1.5 text-center font-mono text-slate-600" dir="ltr">{m.normRange || "—"}</td>
+                                  <td className="border border-slate-200 p-1.5 text-slate-700">{m.interpretation || "—"}</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        ) : (
+                          <p className="text-[11px] text-slate-500">{tr(lang, "لا توجد قياسات رقمية قابلة للتقرير في هذه المسودة.", "No numeric metrics recorded in this draft.")}</p>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              ))}
           </section>
         )}
 

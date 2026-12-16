@@ -3,7 +3,181 @@ import { clinicDateString } from "@/lib/schedule";
 import { CLINIC_ZONE_FALLBACK } from "@/lib/clinicZone";
 
 import type { OrthoWorkspaceRecord } from "@/lib/ortho-workspace-types";
-import type { MediaRecord, PatientCase, TreatmentSession } from "../types/ortho";
+import type { SavedMiniCastDraft } from "@/lib/mini-ortho-cast-draft";
+import type { SavedMiniFrontalDraft } from "@/lib/mini-ortho-frontal-draft";
+import type { SavedMiniFacialDraft } from "@/lib/mini-ortho-facial-draft";
+import type { PhotoModeId } from "@/lib/orthocore/orthoMath";
+import type { AnalysisMetric, MeasurementAnalysis, MediaRecord, PatientCase, TreatmentSession } from "../types/ortho";
+
+const MINI_PROJECTED_PREFIX = "mini-proj-";
+const MINI_CAST_KEY = "miniCastDrafts";
+const MINI_FRONTAL_KEY = "miniFrontalDrafts";
+const MINI_FACIAL_KEY = "miniFacialDrafts";
+
+function projectMiniDraftsToAnalyses(orthoCoreCase: Record<string, unknown> | null | undefined): MeasurementAnalysis[] {
+  if (!orthoCoreCase || typeof orthoCoreCase !== "object") return [];
+  const out: MeasurementAnalysis[] = [];
+
+  const castLabelMap: Array<[string, string, string, AnalysisMetric["unit"]]> = [
+    ["pontPremolarIdeal", "عرض الضواحك المرجعي (Pont)", "Pont Premolar Ideal", "mm"],
+    ["pontMolarIdeal", "عرض الأرحاء المرجعي (Pont)", "Pont Molar Ideal", "mm"],
+    ["pontPremolarDiff", "فرق عرض الضواحك (Pont)", "Pont Premolar Diff", "mm"],
+    ["pontMolarDiff", "فرق عرض الأرحاء (Pont)", "Pont Molar Diff", "mm"],
+    ["korkhausDiff", "فرق طول القوس الأمامي (Korkhaus)", "Korkhaus Diff", "mm"],
+    ["ashleyHowePct", "مؤشر قاعدة القوس (Ashley–Howe)", "Ashley–Howe %", "%"],
+    ["littleSum", "مؤشر عدم الانتظام (Little)", "Little Irregularity", "mm"],
+    ["careyNetLower", "فرق المسافة السفلي (Carey)", "Carey Lower Discrepancy", "mm"],
+    ["moyersUpperQuad", "تقدير الربع العلوي (Moyers)", "Moyers Upper Quad", "mm"],
+    ["moyersLowerQuad", "تقدير الربع السفلي (Moyers)", "Moyers Lower Quad", "mm"],
+    ["tjUpperQuad", "تقدير الربع العلوي (Tanaka–Johnston)", "Tanaka–Johnston Upper", "mm"],
+    ["tjLowerQuad", "تقدير الربع السفلي (Tanaka–Johnston)", "Tanaka–Johnston Lower", "mm"],
+    ["nanceRadTotalUpperDisc", "فرق المسافة العلوي (Nance)", "Nance Upper Discrepancy", "mm"],
+    ["nanceRadTotalLowerDisc", "فرق المسافة السفلي (Nance)", "Nance Lower Discrepancy", "mm"],
+    ["huckabaTotalUpperDisc", "فرق المسافة العلوي (Huckaba)", "Huckaba Upper Discrepancy", "mm"],
+    ["huckabaTotalLowerDisc", "فرق المسافة السفلي (Huckaba)", "Huckaba Lower Discrepancy", "mm"],
+    ["totalUpperLeeway", "مساحة Leeway العلوية", "Upper Leeway Space", "mm"],
+    ["totalLowerLeeway", "مساحة Leeway السفلية", "Lower Leeway Space", "mm"],
+  ];
+
+  const rawCast = orthoCoreCase[MINI_CAST_KEY];
+  const castDrafts = Array.isArray(rawCast) ? (rawCast as SavedMiniCastDraft[]) : [];
+  castDrafts.forEach((d, idx) => {
+    if (!d || typeof d !== "object" || !d.input || !d.computed) return;
+    const comp = d.computed as Record<string, unknown>;
+    const metrics: AnalysisMetric[] = [];
+    if (d.input.stage === "permanent" && comp.bolton && typeof comp.bolton === "object") {
+      const b = comp.bolton as Record<string, unknown>;
+      const pushBolton = (key: string, labelAr: string, labelEn: string, val: unknown, unit: AnalysisMetric["unit"], normRange = "") => {
+        if (typeof val === "number" && Number.isFinite(val)) {
+          metrics.push({ key, labelAr, labelEn, value: val, unit, normRange, interpretation: "", formulaDesc: "", requiresCalibration: false });
+        }
+      };
+      pushBolton("BOLTON_ANT", "بولتون الأمامي (6)", "Bolton Anterior Ratio", b.anteriorRatio, "%", "77.2 ± 1.65%");
+      pushBolton("BOLTON_ALL", "بولتون الكلي (12)", "Bolton Overall Ratio", b.overallRatio, "%", "91.3 ± 1.91%");
+      pushBolton(
+        "BOLTON_ANT_EXCESS",
+        b.anteriorExcessArch === "lower" ? "فائض بولتون الأمامي (سفلي)" : "فائض بولتون الأمامي (علوي)",
+        "Bolton Anterior Excess",
+        b.anteriorExcess,
+        "mm",
+      );
+      pushBolton(
+        "BOLTON_ALL_EXCESS",
+        b.overallExcessArch === "lower" ? "فائض بولتون الكلي (سفلي)" : "فائض بولتون الكلي (علوي)",
+        "Bolton Overall Excess",
+        b.overallExcess,
+        "mm",
+      );
+      pushBolton("SPACE_U", "فرق المسافة العلوي", "Upper Arch Space Discrepancy", b.upperDiscrepancy, "mm");
+      pushBolton("SPACE_L", "فرق المسافة السفلي", "Lower Arch Space Discrepancy", b.lowerDiscrepancy, "mm");
+    }
+    for (const [k, ar, en, unit] of castLabelMap) {
+      const val = comp[k];
+      if (typeof val === "number" && Number.isFinite(val)) {
+        metrics.push({ key: k, labelAr: ar, labelEn: en, value: val, unit, normRange: "", interpretation: "", formulaDesc: "", requiresCalibration: false });
+      }
+    }
+    out.push({
+      id: `${MINI_PROJECTED_PREFIX}cast:${d.id}`,
+      version: castDrafts.length - idx,
+      stage: "T0",
+      analysisType: d.input.stage === "mixed" ? "mixed_dentition" : "cast_bolton",
+      analysisSystem: d.input.stage,
+      templateName: d.input.stage === "mixed" ? "تحليل القوالب للأسنان المختلطة (Moyers / Tanaka–Johnston)" : "تحليل القوالب وبولتون والمسافة",
+      normSource: "Bolton / Pont / Korkhaus / Moyers",
+      calibrationValid: true,
+      calibrationSource: "قياسات القوالب بالمليمتر",
+      landmarks: {},
+      metrics,
+      toothWidths:
+        d.input.stage === "permanent"
+          ? Object.fromEntries(
+              Object.entries(d.input.toothWidths).filter((entry): entry is [string, number] => typeof entry[1] === "number" && Number.isFinite(entry[1])),
+            )
+          : undefined,
+      examiner: "",
+      createdAt: d.createdAt,
+    });
+  });
+
+  const rawFrontal = orthoCoreCase[MINI_FRONTAL_KEY];
+  const frontalDrafts = Array.isArray(rawFrontal) ? (rawFrontal as SavedMiniFrontalDraft[]) : [];
+  frontalDrafts.forEach((d, idx) => {
+    if (!d || typeof d !== "object" || !Array.isArray(d.metrics)) return;
+    out.push({
+      id: `${MINI_PROJECTED_PREFIX}frontal:${d.id}`,
+      version: frontalDrafts.length - idx,
+      stage: d.stage,
+      analysisType: "photo_analysis",
+      analysisSystem: "frontal",
+      photoViewMode: "frontal",
+      templateName: "تحليل صورة الوجه الأمامية",
+      normSource: d.formulaVersion,
+      linkedMediaId: `doc-${d.documentId}`,
+      calibrationValid: Boolean(d.calibration),
+      calibrationSource: d.calibration?.reference ?? "بدون معايرة",
+      landmarks: d.landmarks,
+      metrics: d.metrics.map((m) => ({
+        key: m.key,
+        labelAr: m.labelAr,
+        labelEn: m.labelAr,
+        value: m.value,
+        unit: m.unit === "deg" || m.unit === "%" ? m.unit : "mm",
+        normRange: "",
+        interpretation: "",
+        formulaDesc: "",
+        requiresCalibration: m.unavailable === "calibration",
+      })),
+      examiner: "",
+      createdAt: d.createdAt,
+    });
+  });
+
+  const rawFacial = orthoCoreCase[MINI_FACIAL_KEY];
+  const facialDrafts = Array.isArray(rawFacial) ? (rawFacial as SavedMiniFacialDraft[]) : [];
+  for (const d of facialDrafts) {
+    if (!d || typeof d !== "object" || !Array.isArray(d.metrics)) continue;
+    const modeMap: Record<string, PhotoModeId> = {
+      extraoral_profile: "profile",
+      extraoral_smile: "smile",
+      intraoral_frontal: "intraoral_frontal",
+      intraoral_right: "intraoral_right",
+      intraoral_left: "intraoral_left",
+      intraoral_upper: "intraoral_upper",
+      intraoral_lower: "intraoral_lower",
+    };
+    const mode = modeMap[d.view] ?? "profile";
+    out.push({
+      id: `${MINI_PROJECTED_PREFIX}facial:${d.id}`,
+      version: d.version,
+      stage: d.stage,
+      analysisType: "photo_analysis",
+      analysisSystem: mode,
+      photoViewMode: mode,
+      templateName: `تحليل الصور (${d.view})`,
+      normSource: d.formulaVersion,
+      linkedMediaId: `doc-${d.documentId}`,
+      calibrationValid: Boolean(d.calibration),
+      calibrationSource: d.calibration?.reference ?? "بدون معايرة",
+      landmarks: d.landmarks,
+      metrics: d.metrics.map((m) => ({
+        key: m.key,
+        labelAr: m.labelAr,
+        labelEn: m.labelEn,
+        value: m.value,
+        unit: m.unit === "deg" || m.unit === "%" ? m.unit : "mm",
+        normRange: m.normRange ?? "",
+        interpretation: m.interpretation ?? "",
+        formulaDesc: "",
+        requiresCalibration: m.unavailable === "calibration",
+      })),
+      examiner: "",
+      createdAt: d.createdAt,
+    });
+  }
+
+  return out;
+}
 
 export interface LivePatientDocument {
   id: number;
@@ -381,7 +555,10 @@ export function buildOrthoCorePatientCase(input: {
         treatmentPlan: saved.treatmentPlan ?? baseCase.treatmentPlan,
         retention: saved.retention ?? baseCase.retention,
         consents: saved.consents ?? baseCase.consents,
-        analyses: Array.isArray(saved.analyses) ? saved.analyses : baseCase.analyses,
+        analyses: [
+          ...(Array.isArray(saved.analyses) ? saved.analyses.filter((a) => !a.id.startsWith(MINI_PROJECTED_PREFIX)) : baseCase.analyses),
+          ...projectMiniDraftsToAnalyses(record.orthoCoreCase),
+        ],
         problems: Array.isArray(saved.problems) ? saved.problems : baseCase.problems,
         timeline: Array.isArray(saved.timeline) ? saved.timeline : [],
         customReports: Array.isArray(saved.customReports) ? saved.customReports : [],
@@ -498,7 +675,12 @@ export function applyOrthoCoreCaseToWorkspace(
   // belong in the stored case, including when optional documents have yet to load.
   const snapshot = { ...baseRecord.orthoCoreCase };
   for (const key of Object.keys(nextCase) as (keyof PatientCase)[]) {
-    if (nextCase[key] !== displayedCase[key]) snapshot[key] = nextCase[key];
+    if (nextCase[key] !== displayedCase[key]) {
+      snapshot[key] =
+        key === "analyses"
+          ? nextCase.analyses.filter((a) => !a.id.startsWith(MINI_PROJECTED_PREFIX))
+          : nextCase[key];
+    }
   }
 
   const approvedAnalyses = nextCase.analyses

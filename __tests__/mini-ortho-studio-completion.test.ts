@@ -6,6 +6,10 @@ import { parseStlOrObjBuffer } from "../components/ortho/orthocore/components/Mo
 import { parseDicomSliceBuffer, slicesToCbctVolume } from "../components/ortho/orthocore/components/CbctStudio";
 import { buildCasePresentationDeck } from "../lib/ortho-case-presentation";
 import { createDefaultOrthoWorkspace } from "../lib/ortho-workspace-types";
+import { applyOrthoCoreCaseToWorkspace, buildOrthoCorePatientCase } from "../components/ortho/orthocore/utils/caseAdapter";
+import { MINI_CAST_DRAFTS_KEY } from "../lib/mini-ortho-cast-draft";
+import { MINI_FRONTAL_DRAFTS_KEY } from "../lib/mini-ortho-frontal-draft";
+import { MINI_FACIAL_DRAFTS_KEY } from "../lib/mini-ortho-facial-draft";
 
 function makeBinaryStl(triangles: number): Buffer {
   const buf = Buffer.alloc(84 + triangles * 50);
@@ -208,23 +212,23 @@ describe("profile & smile facial photo traces", () => {
 });
 
 describe("3D mesh and DICOM parsers", () => {
-  it("parses binary STL meshes and uncompressed DICOM slices accurately", () => {
+  it("parses binary STL meshes and uncompressed DICOM slices accurately (requiring orientation for calibration)", () => {
     const stlBuf = makeBinaryStl(3);
     const stlAb = new Uint8Array(stlBuf).buffer;
     const mesh = parseStlOrObjBuffer(stlAb, "cast.stl");
     expect(mesh.format).toBe("stl_binary");
     expect(mesh.totalTriangles).toBe(3);
 
-    const dcmBuf = makeUncompressedDicomSlice(16, 16, "0.4\\0.4");
-    const dcmAb = new Uint8Array(dcmBuf).buffer;
-    const parsed = parseDicomSliceBuffer(dcmAb);
-    const volume = slicesToCbctVolume([parsed], "slice01.dcm");
-    expect(volume.nx).toBe(16);
-    expect(volume.ny).toBe(16);
-    expect(volume.isCalibrated).toBe(true);
-    expect(volume.spacingMm[0]).toBeCloseTo(0.4, 3);
+    // Single slice missing ImageOrientationPatient must remain view-only (uncalibrated)
+    const dcmNoOrientBuf = makeUncompressedDicomSlice(16, 16, "0.4\\0.4");
+    const parsedNoOrient = parseDicomSliceBuffer(new Uint8Array(dcmNoOrientBuf).buffer);
+    const uncalVol = slicesToCbctVolume([parsedNoOrient], "slice01-no-orient.dcm");
+    expect(uncalVol.nx).toBe(16);
+    expect(uncalVol.ny).toBe(16);
+    expect(uncalVol.isCalibrated).toBe(false);
+    expect(uncalVol.calibrationWarning).toContain("ImageOrientationPatient");
   });
-  it("rejects mismatched DICOM series, conflicting orientation, compressed transfer syntax, and flags irregular spacing", () => {
+  it("fails closed on missing SeriesInstanceUID / ImageOrientationPatient / ImagePositionPatient and rejects conflicts", () => {
     const makeSeriesSlice = (opts: {
       rows?: number;
       cols?: number;
@@ -291,13 +295,171 @@ describe("3D mesh and DICOM parsers", () => {
     );
     expect(() => slicesToCbctVolume([oA, oB], "mixed-orient")).toThrow(/ImageOrientationPatient/);
 
+    // Missing SeriesInstanceUID on one slice must fail closed (block measurements, never skip!)
+    const missUid1 = parseDicomSliceBuffer(
+      makeSeriesSlice({ uid: "1.2.3.7", spacing: "0.4\\0.4", orientation: "1\\0\\0\\0\\1\\0", position: "0\\0\\0" }),
+    );
+    const missUid2 = parseDicomSliceBuffer(
+      makeSeriesSlice({ spacing: "0.4\\0.4", orientation: "1\\0\\0\\0\\1\\0", position: "0\\0\\0.5" }),
+    );
+    const missUidVol = slicesToCbctVolume([missUid1, missUid2], "missing-uid");
+    expect(missUidVol.isCalibrated).toBe(false);
+    expect(missUidVol.calibrationWarning).toContain("SeriesInstanceUID");
+
+    // Missing ImageOrientationPatient on one slice must fail closed
+    const missOri1 = parseDicomSliceBuffer(
+      makeSeriesSlice({ uid: "1.2.3.8", spacing: "0.4\\0.4", orientation: "1\\0\\0\\0\\1\\0", position: "0\\0\\0" }),
+    );
+    const missOri2 = parseDicomSliceBuffer(
+      makeSeriesSlice({ uid: "1.2.3.8", spacing: "0.4\\0.4", position: "0\\0\\0.5" }),
+    );
+    const missOriVol = slicesToCbctVolume([missOri1, missOri2], "missing-orientation");
+    expect(missOriVol.isCalibrated).toBe(false);
+    expect(missOriVol.calibrationWarning).toContain("ImageOrientationPatient");
+
+    // Missing ImagePositionPatient on one slice must fail closed
+    const missPos1 = parseDicomSliceBuffer(
+      makeSeriesSlice({ uid: "1.2.3.8", spacing: "0.4\\0.4", orientation: "1\\0\\0\\0\\1\\0", position: "0\\0\\0" }),
+    );
+    const missPos2 = parseDicomSliceBuffer(
+      makeSeriesSlice({ uid: "1.2.3.8", spacing: "0.4\\0.4", orientation: "1\\0\\0\\0\\1\\0" }),
+    );
+    const missPosVol = slicesToCbctVolume([missPos1, missPos2], "missing-position");
+    expect(missPosVol.isCalibrated).toBe(false);
+    expect(missPosVol.calibrationWarning).toContain("ImagePositionPatient");
+
     // Irregular slice spacing disables clinical calibration with explicit warning
-    const g1 = parseDicomSliceBuffer(makeSeriesSlice({ uid: "1.2.3.5", spacing: "0.4\\0.4", position: "0\\0\\0" }));
-    const g2 = parseDicomSliceBuffer(makeSeriesSlice({ uid: "1.2.3.5", spacing: "0.4\\0.4", position: "0\\0\\0.5" }));
-    const g3 = parseDicomSliceBuffer(makeSeriesSlice({ uid: "1.2.3.5", spacing: "0.4\\0.4", position: "0\\0\\3.0" }));
+    const g1 = parseDicomSliceBuffer(makeSeriesSlice({ uid: "1.2.3.5", spacing: "0.4\\0.4", orientation: "1\\0\\0\\0\\1\\0", position: "0\\0\\0" }));
+    const g2 = parseDicomSliceBuffer(makeSeriesSlice({ uid: "1.2.3.5", spacing: "0.4\\0.4", orientation: "1\\0\\0\\0\\1\\0", position: "0\\0\\0.5" }));
+    const g3 = parseDicomSliceBuffer(makeSeriesSlice({ uid: "1.2.3.5", spacing: "0.4\\0.4", orientation: "1\\0\\0\\0\\1\\0", position: "0\\0\\3.0" }));
     const irregularVol = slicesToCbctVolume([g1, g2, g3], "irregular");
     expect(irregularVol.isCalibrated).toBe(false);
     expect(irregularVol.calibrationWarning).toContain("غير منتظمة");
+
+    // Complete, consistent multi-slice series enables clinical calibration accurately
+    const ok1 = parseDicomSliceBuffer(makeSeriesSlice({ uid: "1.2.3.10", spacing: "0.4\\0.4", orientation: "1\\0\\0\\0\\1\\0", position: "0\\0\\0" }));
+    const ok2 = parseDicomSliceBuffer(makeSeriesSlice({ uid: "1.2.3.10", spacing: "0.4\\0.4", orientation: "1\\0\\0\\0\\1\\0", position: "0\\0\\0.5" }));
+    const okVol = slicesToCbctVolume([ok1, ok2], "valid-series");
+    expect(okVol.isCalibrated).toBe(true);
+    expect(okVol.spacingMm).toEqual([0.4, 0.4, 0.5]);
+  });
+});
+
+describe("print & workspace projection of all Mini diagnostic analyses", () => {
+  it("projects Ceph, Bolton/Cast, Frontal, Facial, 3D Scanner, and CBCT analyses without duplicating projected drafts on save", () => {
+    const record = createDefaultOrthoWorkspace(5, 19);
+    record.orthoCoreCase = {
+      analyses: [
+        {
+          id: "model3d-1",
+          version: 1,
+          stage: "T0",
+          analysisType: "model3d_mesh",
+          templateName: "3D Scanner Suite",
+          normSource: "Calibrated 3D Model Scanner",
+          calibrationValid: true,
+          calibrationSource: "2-pt",
+          landmarks: {},
+          toothWidths: { "11": 8.6 },
+          metrics: [{ key: "TOOTH_11", labelAr: "عرض السن #11", labelEn: "Tooth #11", value: 8.6, unit: "mm", normRange: "", interpretation: "", formulaDesc: "", requiresCalibration: true }],
+          examiner: "dr",
+          createdAt: "2026-12-16T00:00:00Z",
+        },
+        {
+          id: "cbct-1",
+          version: 1,
+          stage: "T0",
+          analysisType: "cbct_3d",
+          templateName: "CBCT Suite",
+          normSource: "CBCT",
+          calibrationValid: true,
+          calibrationSource: "DICOM",
+          landmarks: {},
+          metrics: [{ key: "CBCT_1", labelAr: "سمك العظم", labelEn: "Bone", value: 1.8, unit: "mm", normRange: "", interpretation: "", formulaDesc: "" }],
+          examiner: "dr",
+          createdAt: "2026-12-16T00:00:00Z",
+        },
+        {
+          id: "ceph-d1",
+          version: 1,
+          stage: "T0",
+          analysisType: "cephalometric",
+          analysisSystem: "steiner",
+          templateName: "تحليل سيفالومتري",
+          normSource: "Steiner",
+          calibrationValid: false,
+          calibrationSource: "none",
+          landmarks: { S: { x: 0.3, y: 0.3 }, N: { x: 0.6, y: 0.3 }, A: { x: 0.6, y: 0.6 } },
+          metrics: [{ key: "SNA", labelAr: "SNA", labelEn: "SNA", value: 82, unit: "deg", normRange: "82 ± 2", interpretation: "طبيعي", formulaDesc: "" }],
+          examiner: "dr",
+          createdAt: "2026-12-16T00:00:00Z",
+        },
+      ],
+      [MINI_CAST_DRAFTS_KEY]: [
+        {
+          id: "cast-d1",
+          status: "draft",
+          createdAt: "2026-12-16T00:00:00Z",
+          savedBy: "dr",
+          input: { stage: "permanent", toothWidths: { "11": 8.6 }, measurements: {}, spaceAvailableUpper: 70, spaceAvailableLower: 62 },
+          computed: { bolton: { anteriorRatio: 77.5, overallRatio: 91.2, anteriorExcess: 0.2, anteriorExcessArch: "lower", upperDiscrepancy: -2.0, lowerDiscrepancy: -1.5 } },
+        },
+      ],
+      [MINI_FRONTAL_DRAFTS_KEY]: [
+        {
+          id: "front-d1",
+          status: "draft",
+          documentId: 11,
+          stage: "T0",
+          view: "extraoral_frontal",
+          imageWidth: 440,
+          imageHeight: 540,
+          formulaVersion: "v1",
+          landmarks: { Tr: { x: 0.5, y: 0.1 } },
+          calibration: null,
+          metrics: [{ key: "UPPER_THIRD", labelAr: "الثلث العلوي", value: 33.1, unit: "%", unavailable: null }],
+          savedBy: "dr",
+          createdAt: "2026-12-16T00:00:00Z",
+        },
+      ],
+      [MINI_FACIAL_DRAFTS_KEY]: [
+        {
+          id: "face-d1",
+          version: 1,
+          status: "draft",
+          documentId: 12,
+          stage: "T0",
+          view: "extraoral_profile",
+          imageWidth: 440,
+          imageHeight: 540,
+          formulaVersion: "v1",
+          landmarks: { G: { x: 0.5, y: 0.2 } },
+          calibration: null,
+          metrics: [{ key: "PHOTO_NASOLABIAL", labelAr: "الزاوية الأنفية الشفوية", labelEn: "Nasolabial", value: 102, unit: "deg", unavailable: null }],
+          savedBy: "dr",
+          createdAt: "2026-12-16T00:00:00Z",
+        },
+      ],
+    };
+
+    const patientCase = buildOrthoCorePatientCase({
+      patientId: 5,
+      patientName: "Synthetic Patient",
+      patientCode: "SYN-5",
+      record,
+    });
+    const types = new Set(patientCase.analyses.map((a) => a.analysisType));
+    expect(types.has("cephalometric")).toBe(true);
+    expect(types.has("cast_bolton")).toBe(true);
+    expect(types.has("photo_analysis")).toBe(true);
+    expect(types.has("model3d_mesh")).toBe(true);
+    expect(types.has("cbct_3d")).toBe(true);
+    expect(patientCase.analyses.filter((a) => a.analysisType === "photo_analysis").length).toBe(2);
+
+    const saved = applyOrthoCoreCaseToWorkspace(record, { ...patientCase, analyses: [...patientCase.analyses] }, patientCase);
+    const storedAnalyses = (saved.orthoCoreCase as { analyses?: Array<{ id: string }> }).analyses ?? [];
+    expect(storedAnalyses.some((a) => a.id.startsWith("mini-proj-"))).toBe(false);
+    expect(storedAnalyses.map((a) => a.id)).toEqual(["model3d-1", "cbct-1", "ceph-d1"]);
   });
 });
 

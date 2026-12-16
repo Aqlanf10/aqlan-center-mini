@@ -1,4 +1,4 @@
-﻿"use client";
+"use client";
 import React, { useState } from 'react';
 import { Language, ToothChartEntry, ToothStatus } from '../types/ortho';
 import { tr } from '../i18n/translations';
@@ -39,7 +39,11 @@ export const FdiToothChart: React.FC<FdiToothChartProps> = ({ chart, lang, readO
   };
 
   const renderRow = (fdis: string[], isUpper: boolean) => (
-    <div className="grid grid-cols-16 gap-1 min-w-[680px]" dir="ltr">
+    <div
+      data-testid={isUpper ? 'fdi-upper-arch' : 'fdi-lower-arch'}
+      className="grid grid-cols-[repeat(16,minmax(36px,1fr))] gap-1 min-w-[680px]"
+      dir="ltr"
+    >
       {fdis.map((fdi, idx) => {
         const entry = chart[fdi] || { fdi, status: 'present' as ToothStatus, note: '' };
         const meta = STATUS_META[entry.status];
@@ -50,15 +54,25 @@ export const FdiToothChart: React.FC<FdiToothChartProps> = ({ chart, lang, readO
             key={fdi}
             type="button"
             onClick={() => setSelectedFdi(fdi)}
-            className={`group flex flex-col items-center p-1 rounded-md border transition-colors ${
-              isMidline ? 'me-1.5' : ''
-            } ${isSelected ? 'border-teal-700 bg-teal-50/70' : 'border-transparent hover:border-slate-200 hover:bg-slate-50'}`}
+            title={`FDI #${fdi} — ${lang === 'ar' ? meta.ar : meta.en}${entry.note ? ` (${entry.note})` : ''}`}
+            className={`group relative flex flex-col items-center justify-center p-1 rounded-md border transition-colors ${
+              isMidline ? 'me-2 after:content-[""] after:absolute after:-right-1.5 after:top-1 after:bottom-1 after:w-px after:bg-slate-300' : ''
+            } ${isSelected ? 'border-teal-700 bg-teal-50/90 ring-1 ring-teal-600/40' : 'border-transparent hover:border-slate-200 hover:bg-white'}`}
           >
-            {isUpper && <span className="text-[11px] font-mono tabular-nums text-slate-600 mb-1">{fdi}</span>}
-            <svg width="26" height="32" viewBox="0 0 26 32" className="shrink-0">
+            {isUpper && <span className="text-[11px] font-mono font-semibold tabular-nums text-slate-700 mb-0.5">{fdi}</span>}
+            <svg width="28" height="36" viewBox="0 0 28 36" className="shrink-0">
+              {/* Anatomical root hint */}
+              <path
+                d={isUpper ? 'M10 12 L12 3 L16 3 L18 12 Z' : 'M10 24 L12 33 L16 33 L18 24 Z'}
+                fill={entry.status === 'missing' ? 'transparent' : '#e2e8f0'}
+                stroke={isSelected ? '#0f766e' : meta.stroke}
+                strokeWidth="1"
+                strokeDasharray={entry.status === 'unerupted' || entry.status === 'impacted' ? '2 2' : undefined}
+              />
+              {/* Crown silhouette */}
               <rect
-                x="3"
-                y={isUpper ? 8 : 3}
+                x="4"
+                y={isUpper ? 11 : 5}
                 width="20"
                 height="20"
                 rx="6"
@@ -68,14 +82,26 @@ export const FdiToothChart: React.FC<FdiToothChartProps> = ({ chart, lang, readO
                 strokeDasharray={entry.status === 'unerupted' ? '3 2' : undefined}
               />
               {entry.status === 'missing' && (
-                <path d="M6 6 L20 26 M20 6 L6 26" stroke="#94a3b8" strokeWidth="1.5" />
+                <path d="M7 8 L21 28 M21 8 L7 28" stroke="#94a3b8" strokeWidth="1.6" />
+              )}
+              {entry.status === 'extract_planned' && (
+                <path d="M8 14 L20 26 M20 14 L8 26" stroke="#dc2626" strokeWidth="1.8" />
               )}
               {entry.status === 'bracketed' && (
-                <rect x="9" y={isUpper ? 14 : 9} width="8" height="7" rx="1" fill="#0f766e" />
+                <>
+                  <line x1="2" y1={isUpper ? 21 : 15} x2="26" y2={isUpper ? 21 : 15} stroke="#0f766e" strokeWidth="1.3" />
+                  <rect x="10" y={isUpper ? 17.5 : 11.5} width="8" height="7" rx="1.2" fill="#0f766e" />
+                </>
               )}
-              {entry.note && <circle cx="20" cy="6" r="3" fill="#0284c7" />}
+              {entry.status === 'caries' && (
+                <circle cx="14" cy={isUpper ? 21 : 15} r="3.5" fill="#d97706" />
+              )}
+              {entry.status === 'restored' && (
+                <rect x="10" y={isUpper ? 17 : 11} width="8" height="6" rx="2" fill="#0284c7" opacity="0.75" />
+              )}
+              {entry.note && <circle cx="22" cy="7" r="3.2" fill="#0284c7" stroke="#ffffff" strokeWidth="1" />}
             </svg>
-            {!isUpper && <span className="text-[11px] font-mono tabular-nums text-slate-600 mt-1">{fdi}</span>}
+            {!isUpper && <span className="text-[11px] font-mono font-semibold tabular-nums text-slate-700 mt-0.5">{fdi}</span>}
           </button>
         );
       })}
@@ -108,11 +134,21 @@ export const FdiToothChart: React.FC<FdiToothChartProps> = ({ chart, lang, readO
         </div>
       </div>
 
-      <div className="overflow-x-auto pb-2">
-        <div className="space-y-2 border border-slate-100 rounded-lg p-3 bg-slate-50/40">
+      <div className="overflow-x-auto pb-2" data-testid="fdi-tooth-chart">
+        <div className="space-y-2 border border-slate-200 rounded-lg p-3 bg-slate-50/60 min-w-[708px]">
+          <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500 px-1" dir="ltr">
+            <span>{tr(lang, 'الربع الأول · علوي أيمن (18–11)', 'Q1 · Upper Right (18–11)')}</span>
+            <span className="text-teal-700 font-bold">{tr(lang, 'خط الوسط', 'Midline')}</span>
+            <span>{tr(lang, 'الربع الثاني · علوي أيسر (21–28)', 'Q2 · Upper Left (21–28)')}</span>
+          </div>
           {renderRow(UPPER_QUAD, true)}
-          <div className="border-t border-slate-200 my-1" />
+          <div className="border-t-2 border-dashed border-slate-300 my-1" />
           {renderRow(LOWER_QUAD, false)}
+          <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500 px-1" dir="ltr">
+            <span>{tr(lang, 'الربع الرابع · سفلي أيمن (48–41)', 'Q4 · Lower Right (48–41)')}</span>
+            <span className="text-teal-700 font-bold">{tr(lang, 'خط الوسط', 'Midline')}</span>
+            <span>{tr(lang, 'الربع الثالث · سفلي أيسر (31–38)', 'Q3 · Lower Left (31–38)')}</span>
+          </div>
         </div>
       </div>
 

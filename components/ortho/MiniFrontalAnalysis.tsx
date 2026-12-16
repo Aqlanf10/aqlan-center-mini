@@ -1,7 +1,10 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { Contrast, Download, Redo2, RotateCcw, Search, Sun, Undo2, ZoomIn, ZoomOut } from "lucide-react";
 import { PHOTO_LANDMARKS_CATALOG, type Point2D } from "@/lib/orthocore/orthoMath";
+import { renderPhotoAnalysisImage, type FrontalOverlayVariant } from "@/lib/orthocore/canvasTracingRenderer";
+import type { MeasurementAnalysis, MediaRecord } from "@/lib/orthocore/types";
 import { compileMiniFrontalTrace, type VerifiedMiniFrontalRaster } from "@/lib/mini-ortho-frontal-trace";
 import type { SavedMiniFrontalDraft } from "@/lib/mini-ortho-frontal-draft";
 
@@ -50,6 +53,8 @@ function FrontalCanvas({ photo, drafts, canEdit, onSave, register }: {
   canEdit: boolean; onSave: (input: FrontalInput) => Promise<void>; register: GuardRegistrar;
 }) {
   const [landmarks, setLandmarks] = useState<Record<string, Point2D>>(() => drafts[0]?.landmarks ?? {});
+  const [past, setPast] = useState<Record<string, Point2D>[]>([]);
+  const [future, setFuture] = useState<Record<string, Point2D>[]>([]);
   const [first, setFirst] = useState<Point2D | null>(() => drafts[0]?.calibration?.first ?? null);
   const [second, setSecond] = useState<Point2D | null>(() => drafts[0]?.calibration?.second ?? null);
   const [mm, setMm] = useState(() => String(drafts[0]?.calibration?.measuredMm ?? ""));
@@ -57,11 +62,24 @@ function FrontalCanvas({ photo, drafts, canEdit, onSave, register }: {
   const [active, setActive] = useState<FrontalChoice>("Tr");
   const [image, setImage] = useState<"loading" | "ready" | "invalid">("loading");
   const [overlayMode, setOverlayMode] = useState<"all" | "fifths" | "thirds" | "off">("all");
+  const [zoom, setZoom] = useState(1);
+  const [brightness, setBrightness] = useState(100);
+  const [contrast, setContrast] = useState(100);
+  const [loupeEnabled, setLoupeEnabled] = useState(true);
+  const [loupePower, setLoupePower] = useState<2 | 3 | 4>(3);
+  const [draggingKey, setDraggingKey] = useState<string | null>(null);
+  const [cursorLoupe, setCursorLoupe] = useState<{
+    nx: number; ny: number; vx: number; vy: number; stageW: number; stageH: number; pointerType: string;
+  } | null>(null);
+  const [exportingPng, setExportingPng] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const locked = useRef(false);
+  const viewportRef = useRef<HTMLDivElement | null>(null);
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const dragOriginRef = useRef<Record<string, Point2D> | null>(null);
   const canPlace = canEdit && !busy && image === "ready";
   useEffect(() => register(() => !locked.current && (!dirty ||
     window.confirm("لم تُحفظ التعديلات على هذه الصورة. هل تريد مغادرتها؟"))), [dirty, register]);
@@ -72,20 +90,78 @@ function FrontalCanvas({ photo, drafts, canEdit, onSave, register }: {
     return () => window.removeEventListener("beforeunload", unload);
   }, [busy, dirty]);
 
+  const commitLandmarks = useCallback((next: Record<string, Point2D>, snapshot: Record<string, Point2D>) => {
+    setPast((s) => [...s.slice(-39), snapshot]);
+    setFuture([]);
+    setLandmarks(next);
+    setDirty(true);
+    setMessage("");
+    setError("");
+  }, []);
+
+  const handleUndo = useCallback(() => {
+    if (past.length === 0) return;
+    const prev = past[past.length - 1];
+    setPast((s) => s.slice(0, -1));
+    setFuture((s) => [landmarks, ...s.slice(0, 39)]);
+    setLandmarks(prev);
+    setDirty(true);
+    setMessage("");
+  }, [past, landmarks]);
+
+  const handleRedo = useCallback(() => {
+    if (future.length === 0) return;
+    const next = future[0];
+    setFuture((s) => s.slice(1));
+    setPast((s) => [...s.slice(-39), landmarks]);
+    setLandmarks(next);
+    setDirty(true);
+    setMessage("");
+  }, [future, landmarks]);
+
   function mark(point: Point2D) {
     if (!canPlace) return;
-    if (active === "reference-start") { setFirst(point); setActive("reference-end"); }
-    else if (active === "reference-end") { setSecond(point); setActive("Tr"); }
-    else setLandmarks(prior => ({ ...prior, [active]: point }));
-    setDirty(true); setMessage(""); setError("");
+    if (active === "reference-start") { setFirst(point); setActive("reference-end"); setDirty(true); setMessage(""); setError(""); }
+    else if (active === "reference-end") { setSecond(point); setActive("Tr"); setDirty(true); setMessage(""); setError(""); }
+    else commitLandmarks({ ...landmarks, [active]: point }, landmarks);
   }
   const clamp = (value: number) => Math.max(0, Math.min(1, value));
+  const updateLoupe = (clientX: number, clientY: number, pointerType: string) => {
+    if (!loupeEnabled || !stageRef.current || !viewportRef.current) return;
+    const sBox = stageRef.current.getBoundingClientRect();
+    const vBox = viewportRef.current.getBoundingClientRect();
+    if (sBox.width <= 0 || sBox.height <= 0) return;
+    const nx = clamp((clientX - sBox.left) / sBox.width);
+    const ny = clamp((clientY - sBox.top) / sBox.height);
+    setCursorLoupe({ nx, ny, vx: clientX - vBox.left, vy: clientY - vBox.top, stageW: sBox.width, stageH: sBox.height, pointerType });
+  };
   function place(event: PointerEvent<HTMLDivElement>) {
-    if (!canPlace || event.button !== 0) return;
+    if (!canPlace || event.button !== 0 || draggingKey) return;
     const box = event.currentTarget.getBoundingClientRect();
     if (box.width <= 0 || box.height <= 0) return;
     event.currentTarget.focus();
+    updateLoupe(event.clientX, event.clientY, event.pointerType);
     mark({ x: clamp((event.clientX - box.left) / box.width), y: clamp((event.clientY - box.top) / box.height) });
+  }
+  function onStageMove(event: PointerEvent<HTMLDivElement>) {
+    if (image === "ready") updateLoupe(event.clientX, event.clientY, event.pointerType);
+    if (!draggingKey || !canPlace) return;
+    const box = event.currentTarget.getBoundingClientRect();
+    if (box.width <= 0 || box.height <= 0) return;
+    const pt = { x: clamp((event.clientX - box.left) / box.width), y: clamp((event.clientY - box.top) / box.height) };
+    setLandmarks((prev) => ({ ...prev, [draggingKey]: pt }));
+    setDirty(true);
+    setMessage("");
+  }
+  function onStageUp() {
+    if (draggingKey) {
+      if (dragOriginRef.current) {
+        setPast((s) => [...s.slice(-39), dragOriginRef.current!]);
+        setFuture([]);
+        dragOriginRef.current = null;
+      }
+      setDraggingKey(null);
+    }
   }
   function nudge(event: KeyboardEvent<HTMLDivElement>) {
     if (!canPlace || !["ArrowLeft","ArrowRight","ArrowUp","ArrowDown","Enter"].includes(event.key)) return;
@@ -133,6 +209,81 @@ function FrontalCanvas({ photo, drafts, canEdit, onSave, register }: {
     catch (err) { setError(err instanceof Error ? err.message : "تعذّر حفظ مسودة الصورة."); }
     finally { locked.current = false; setBusy(false); }
   }
+
+  async function exportTracedPng() {
+    if (exportingPng || Object.keys(landmarks).length === 0) return;
+    setExportingPng(true);
+    setError("");
+    try {
+      const pxPerMm =
+        calibration
+          ? Math.hypot((calibration.second.x - calibration.first.x) * photo.width, (calibration.second.y - calibration.first.y) * photo.height) /
+            calibration.measuredMm
+          : null;
+      const mediaStub: MediaRecord = {
+        id: `doc-${photo.documentId}`,
+        stage: photo.stage,
+        mediaKind: "photo",
+        viewType: "extraoral_frontal",
+        title: photo.title,
+        captureDate: "",
+        uploadDate: "",
+        source: "clinic",
+        notes: "",
+        originalUrl: `/api/documents/${photo.documentId}`,
+        calibration: calibration
+          ? { isCalibrated: true, pixelsPerMm: pxPerMm, source: calibration.reference, unit: "mm", knownMm: calibration.measuredMm, p1: calibration.first, p2: calibration.second }
+          : { isCalibrated: false, pixelsPerMm: null, source: "none", unit: "mm" },
+        editorState: {
+          rotationDeg: 0,
+          tiltDeg: 0,
+          brightness,
+          contrast,
+          anonymizeBar: { enabled: false, yPct: 28, hPct: 11 },
+          annotations: [],
+        },
+      };
+      const analysisStub: MeasurementAnalysis = {
+        id: latest?.id ?? "live-frontal",
+        version: drafts.length || 1,
+        stage: photo.stage,
+        analysisType: "photo_analysis",
+        analysisSystem: "frontal",
+        photoViewMode: "frontal",
+        templateName: "تحليل الوجه الأمامي",
+        normSource: "Arnett / Sarver Facial Proportions",
+        linkedMediaId: mediaStub.id,
+        calibrationValid: Boolean(calibration),
+        calibrationSource: calibration?.reference ?? "none",
+        landmarks,
+        metrics: metrics.map((m) => ({
+          key: m.key,
+          labelAr: m.labelAr,
+          labelEn: m.labelAr,
+          value: m.value,
+          unit: m.unit === "deg" || m.unit === "%" ? m.unit : "mm",
+          normRange: "",
+          interpretation: "",
+          formulaDesc: "",
+          requiresCalibration: m.unavailable === "calibration",
+        })),
+        examiner: "",
+        createdAt: new Date().toISOString(),
+      };
+      const variant: FrontalOverlayVariant =
+        overlayMode === "fifths" ? "fifths" : overlayMode === "thirds" ? "thirds" : "overview";
+      const dataUrl = await renderPhotoAnalysisImage(mediaStub, "frontal", analysisStub, new Map(), { frontalVariant: variant });
+      if (!dataUrl) throw new Error("تعذّر توليد صورة التحليل الأمامي.");
+      const a = document.createElement("a");
+      a.href = dataUrl;
+      a.download = `frontal-analysis-doc-${photo.documentId}.jpg`;
+      a.click();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "تعذّر تصدير صورة التحليل.");
+    } finally {
+      setExportingPng(false);
+    }
+  }
   return <div className="grid min-w-0 gap-3 xl:grid-cols-[minmax(10rem,1fr)_minmax(0,2fr)_minmax(12rem,1fr)]">
     <fieldset disabled={!canPlace} className="space-y-3 text-sm">
       <legend className="font-semibold">المعالم</legend>
@@ -158,9 +309,80 @@ function FrontalCanvas({ photo, drafts, canEdit, onSave, register }: {
           value={reference} onChange={e => { setReference(e.target.value); setDirty(true); setMessage(""); }} /></label>
       </div>
     </fieldset>
-    <div className="min-w-0">
-      <div className="mb-1.5 flex flex-wrap items-center justify-between gap-1.5 text-xs">
-        {canEdit && <p className="text-slate-600">اختر معلمًا ثم اضغط الصورة. بلوحة المفاتيح: Enter يضع نقطة أولية والأسهم تحرّكها.</p>}
+    <div className="min-w-0 space-y-2">
+      {/* Frontal Studio Toolbar: Loupe, Zoom, Brightness/Contrast, Undo/Redo, Overlays, Export */}
+      <div className="flex flex-wrap items-center justify-between gap-1.5 rounded-xl bg-slate-900 px-2.5 py-2 text-xs text-white">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex items-center overflow-hidden rounded-lg border border-slate-700 bg-slate-800">
+            <button
+              type="button"
+              onClick={() => setLoupeEnabled((v) => !v)}
+              aria-pressed={loupeEnabled}
+              className={`inline-flex items-center gap-1 px-2 py-1 font-semibold ${loupeEnabled ? "bg-amber-500 text-slate-950" : "text-slate-300 hover:bg-slate-700"}`}
+              title="العدسة الموضعية لتكبير موضع المؤشر"
+            >
+              <Search className="size-3.5" />
+              <span>العدسة</span>
+            </button>
+            {loupeEnabled &&
+              ([2, 3, 4] as const).map((p) => (
+                <button
+                  key={p}
+                  type="button"
+                  onClick={() => setLoupePower(p)}
+                  className={`px-1.5 py-1 font-mono ${loupePower === p ? "bg-slate-700 text-amber-300 font-bold" : "text-slate-300 hover:bg-slate-700"}`}
+                >
+                  {p}×
+                </button>
+              ))}
+          </div>
+
+          <div className="flex items-center overflow-hidden rounded-lg border border-slate-700 bg-slate-800">
+            <button type="button" onClick={() => setZoom((z) => Math.max(0.5, Number((z - 0.25).toFixed(2))))} className="px-1.5 py-1 hover:bg-slate-700" title="تصغير">
+              <ZoomOut className="size-3.5" />
+            </button>
+            <span className="px-1.5 font-mono text-[11px]">{Math.round(zoom * 100)}%</span>
+            <button type="button" onClick={() => setZoom((z) => Math.min(3, Number((z + 0.25).toFixed(2))))} className="px-1.5 py-1 hover:bg-slate-700" title="تكبير">
+              <ZoomIn className="size-3.5" />
+            </button>
+          </div>
+
+          <div className="flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2 py-1">
+            <Sun className="size-3 text-amber-300" />
+            <input aria-label="سطوع الصورة الأمامية" type="range" min="60" max="160" value={brightness} onChange={(e) => setBrightness(Number(e.target.value))} className="w-11 accent-amber-400" />
+            <Contrast className="size-3 text-sky-300" />
+            <input aria-label="تباين الصورة الأمامية" type="range" min="60" max="180" value={contrast} onChange={(e) => setContrast(Number(e.target.value))} className="w-11 accent-sky-400" />
+            <button type="button" onClick={() => { setZoom(1); setBrightness(100); setContrast(100); }} className="rounded px-1 py-0.5 hover:bg-slate-700" title="إعادة ضبط العرض">
+              <RotateCcw className="size-3" />
+            </button>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1">
+          {canEdit && (
+            <>
+              <button type="button" disabled={!canPlace || past.length === 0} onClick={handleUndo} className="rounded border border-slate-700 bg-slate-800 px-1.5 py-1 hover:bg-slate-700 disabled:opacity-40" title="تراجع">
+                <Undo2 className="size-3.5" />
+              </button>
+              <button type="button" disabled={!canPlace || future.length === 0} onClick={handleRedo} className="rounded border border-slate-700 bg-slate-800 px-1.5 py-1 hover:bg-slate-700 disabled:opacity-40" title="إعادة">
+                <Redo2 className="size-3.5" />
+              </button>
+            </>
+          )}
+          <button
+            type="button"
+            disabled={exportingPng || Object.keys(landmarks).length === 0}
+            onClick={() => void exportTracedPng()}
+            className="inline-flex items-center gap-1 rounded-lg bg-emerald-700 px-2 py-1 font-semibold text-white hover:bg-emerald-600 disabled:opacity-40"
+          >
+            <Download className="size-3.5" />
+            <span>{exportingPng ? "تصدير…" : "تصدير PNG"}</span>
+          </button>
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-1.5 text-xs">
+        {canEdit && <p className="text-slate-600">اختر معلمًا ثم اضغط أو اسحب النقطة مباشرة. بلوحة المفاتيح: Enter يضع نقطة أولية والأسهم تحرّكها.</p>}
         <div className="flex flex-wrap items-center gap-1" role="group" aria-label="طبقات تخطيط الوجه الأمامي">
           {(
             [
@@ -184,14 +406,21 @@ function FrontalCanvas({ photo, drafts, canEdit, onSave, register }: {
           ))}
         </div>
       </div>
-      <div dir="ltr" data-testid="mini-frontal-raster" aria-label="صورة تحديد معالم الوجه"
-        tabIndex={canPlace ? 0 : undefined} onPointerDown={place} onKeyDown={nudge}
-        className="relative w-full select-none rounded bg-slate-900 focus-visible:outline" style={{ aspectRatio: `${photo.width} / ${photo.height}`, cursor: canPlace ? "crosshair" : "default" }}>
+      <div
+        ref={viewportRef}
+        onPointerLeave={() => { if (!draggingKey) setCursorLoupe(null); }}
+        className="relative overflow-auto rounded-xl border border-slate-800 bg-slate-950"
+      >
+      <div ref={stageRef} dir="ltr" data-testid="mini-frontal-raster" aria-label="صورة تحديد معالم الوجه"
+        tabIndex={canPlace ? 0 : undefined} onPointerDown={place} onPointerMove={onStageMove} onPointerUp={onStageUp} onPointerCancel={onStageUp} onKeyDown={nudge}
+        className="relative select-none rounded bg-slate-900 focus-visible:outline origin-top-left"
+        style={{ width: `${zoom * 100}%`, aspectRatio: `${photo.width} / ${photo.height}`, touchAction: "none", cursor: draggingKey ? "grabbing" : canPlace ? "crosshair" : "default" }}>
         {/* Exact natural raster is checked before input; optimizing could rescale it. */}
         <img src={`/api/documents/${photo.documentId}`} alt={photo.title} draggable={false} className="pointer-events-none absolute inset-0 size-full rounded"
+          style={{ filter: `brightness(${brightness}%) contrast(${contrast}%)` }}
           onError={() => setImage("invalid")} onLoad={e => setImage(e.currentTarget.naturalWidth === photo.width &&
             e.currentTarget.naturalHeight === photo.height ? "ready" : "invalid")} />
-        <svg className="pointer-events-none absolute inset-0 size-full" viewBox={`0 0 ${photo.width} ${photo.height}`} aria-hidden="true">
+        <svg className="absolute inset-0 size-full" viewBox={`0 0 ${photo.width} ${photo.height}`} aria-hidden="true">
           {/* Classic Rule of Fifths & Vertical Facial Thirds Overlays */}
           {(overlayMode === "all" || overlayMode === "thirds") && (() => {
             const leftX = photo.width * 0.08;
@@ -249,11 +478,91 @@ function FrontalCanvas({ photo, drafts, canEdit, onSave, register }: {
             }
             return <g>{lines}</g>;
           })()}
-          {Object.entries(landmarks).map(([key,p]) => <circle key={key} data-landmark={key} cx={p.x * photo.width} cy={p.y * photo.height}
-            r={Math.max(2, photo.width / 170)} fill={active === key ? "#67e8f9" : "#fb923c"} stroke="#111827" />)}
+          {Object.entries(landmarks).map(([key, p]) => {
+            const r = Math.max(3, photo.width / 155);
+            const cx = p.x * photo.width;
+            const cy = p.y * photo.height;
+            return (
+              <g key={key}>
+                <circle
+                  data-landmark={key}
+                  cx={cx}
+                  cy={cy}
+                  r={r}
+                  fill={active === key ? "#67e8f9" : "#fb923c"}
+                  stroke="#111827"
+                  strokeWidth={Math.max(1, r * 0.35)}
+                  style={{ cursor: canPlace ? "grab" : "default" }}
+                  onPointerDown={(ev) => {
+                    if (!canPlace) return;
+                    ev.stopPropagation();
+                    setActive(key);
+                    dragOriginRef.current = landmarks;
+                    setDraggingKey(key);
+                  }}
+                />
+                <text
+                  x={cx + r * 1.4}
+                  y={cy + r * 0.4}
+                  fill="#f8fafc"
+                  stroke="#020617"
+                  strokeWidth={Math.max(0.8, r * 0.4)}
+                  paintOrder="stroke"
+                  fontSize={Math.max(10, photo.width / 55)}
+                  fontWeight="bold"
+                  className="pointer-events-none select-none"
+                >
+                  {key}
+                </text>
+              </g>
+            );
+          })}
           {first && second && <line x1={first.x * photo.width} y1={first.y * photo.height} x2={second.x * photo.width}
-            y2={second.y * photo.height} stroke="#4ade80" strokeWidth="2" vectorEffect="non-scaling-stroke" />}
+            y2={second.y * photo.height} stroke="#4ade80" strokeWidth="2" vectorEffect="non-scaling-stroke" className="pointer-events-none" />}
         </svg>
+      </div>
+      {loupeEnabled && cursorLoupe && image === "ready" && (() => {
+        const loupeSize = 156;
+        const half = loupeSize / 2;
+        const lensW = cursorLoupe.stageW * loupePower;
+        const lensH = cursorLoupe.stageH * loupePower;
+        const isTouch = cursorLoupe.pointerType === "touch";
+        const vpW = viewportRef.current?.clientWidth ?? 500;
+        const vpH = viewportRef.current?.clientHeight ?? 400;
+        const left = Math.max(4, Math.min(vpW - loupeSize - 4, cursorLoupe.vx - half));
+        const top = Math.max(4, Math.min(vpH - loupeSize - 4, isTouch ? cursorLoupe.vy - half - 68 : cursorLoupe.vy - half));
+        return (
+          <div
+            data-testid="mini-frontal-loupe"
+            dir="ltr"
+            className="pointer-events-none absolute z-30 rounded-full overflow-hidden border-2 border-amber-400 shadow-2xl bg-black"
+            style={{ width: `${loupeSize}px`, height: `${loupeSize}px`, left: `${left}px`, top: `${top}px` }}
+          >
+            <div
+              className="absolute"
+              style={{
+                width: `${lensW}px`,
+                height: `${lensH}px`,
+                left: `${half - cursorLoupe.nx * lensW}px`,
+                top: `${half - cursorLoupe.ny * lensH}px`,
+              }}
+            >
+              <img
+                src={`/api/documents/${photo.documentId}`}
+                alt=""
+                draggable={false}
+                className="size-full block"
+                style={{ filter: `brightness(${brightness}%) contrast(${contrast}%)` }}
+              />
+            </div>
+            <div className="absolute inset-0 flex items-center justify-center"><div className="w-full h-px bg-amber-400/75" /></div>
+            <div className="absolute inset-0 flex items-center justify-center"><div className="h-full w-px bg-amber-400/75" /></div>
+            <div className="absolute bottom-1 left-1/2 -translate-x-1/2 rounded bg-slate-950/90 px-1.5 py-0.5 font-mono text-[10px] font-bold text-amber-300">
+              {draggingKey ?? active} · {loupePower}×
+            </div>
+          </div>
+        );
+      })()}
       </div>
       {image === "invalid" && <p role="alert" className="mt-2 text-sm text-rose-800">تعذّر عرض الصورة بأبعادها المسجلة. القياس والحفظ متوقفان.</p>}
     </div>

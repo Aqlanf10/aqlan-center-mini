@@ -81,7 +81,8 @@ function guideLinesForView(view: MiniFacialView): Array<{ a: string; b: string; 
         { a: "UMid", b: "LMid", color: "#f59e0b" },
         { a: "U1Edge", b: "L1Edge", color: "#fb7185" },
         { a: "Zen11", b: "Zen21", color: "#22c55e", dashed: true },
-        { a: "W11R", b: "W11L", color: "#c084fc" },
+        { a: "W11R", b: "W11L", color: "#facc15" },
+        { a: "W12R", b: "W12L", color: "#c084fc" },
       ];
     case "intraoral_right":
     case "intraoral_left":
@@ -527,8 +528,8 @@ function FacialCanvas({
         editorState: {
           rotationDeg: 0,
           tiltDeg: 0,
-          brightness: 100,
-          contrast: 100,
+          brightness,
+          contrast,
           anonymizeBar: { enabled: false, yPct: 28, hPct: 11 },
           annotations: [],
         },
@@ -854,6 +855,92 @@ function FacialCanvas({
                       />
                     ) : null;
                   })}
+                {/* Classic Extended View Guides: Smile Arc & FaceMid */}
+                {showGuides && activeView === "extraoral_smile" && (
+                  <g className="pointer-events-none">
+                    {landmarks.FaceMid && (
+                      <line
+                        x1={landmarks.FaceMid.x * photo.width}
+                        y1={photo.height * 0.14}
+                        x2={landmarks.FaceMid.x * photo.width}
+                        y2={photo.height * 0.86}
+                        stroke="#f59e0b"
+                        strokeWidth="1.8"
+                        strokeDasharray="5 4"
+                        vectorEffect="non-scaling-stroke"
+                      />
+                    )}
+                    {landmarks.ChR && landmarks.U1Edge && landmarks.ChL && (
+                      <path
+                        d={`M ${landmarks.ChR.x * photo.width} ${landmarks.ChR.y * photo.height} Q ${landmarks.U1Edge.x * photo.width} ${landmarks.U1Edge.y * photo.height + photo.height * 0.03} ${landmarks.ChL.x * photo.width} ${landmarks.ChL.y * photo.height}`}
+                        fill="none"
+                        stroke="#facc15"
+                        strokeWidth="2.2"
+                        vectorEffect="non-scaling-stroke"
+                      />
+                    )}
+                  </g>
+                )}
+                {/* Classic Extended Midlines: Intraoral Frontal */}
+                {showGuides && activeView === "intraoral_frontal" && (
+                  <g className="pointer-events-none">
+                    {landmarks.UMid && (
+                      <line
+                        x1={landmarks.UMid.x * photo.width}
+                        y1={photo.height * 0.14}
+                        x2={landmarks.UMid.x * photo.width}
+                        y2={photo.height * 0.86}
+                        stroke="#f59e0b"
+                        strokeWidth="1.8"
+                        strokeDasharray="5 4"
+                        vectorEffect="non-scaling-stroke"
+                      />
+                    )}
+                    {landmarks.LMid && (
+                      <line
+                        x1={landmarks.LMid.x * photo.width}
+                        y1={photo.height * 0.45}
+                        x2={landmarks.LMid.x * photo.width}
+                        y2={photo.height * 0.86}
+                        stroke="#22c55e"
+                        strokeWidth="1.8"
+                        strokeDasharray="4 4"
+                        vectorEffect="non-scaling-stroke"
+                      />
+                    )}
+                  </g>
+                )}
+                {/* Classic Occlusal Reference Line: Intraoral Buccal Right/Left */}
+                {showGuides && (activeView === "intraoral_right" || activeView === "intraoral_left") && landmarks.U6MB && (landmarks.U3Tip || landmarks.U1Lab) && (
+                  <line
+                    x1={landmarks.U6MB.x * photo.width}
+                    y1={landmarks.U6MB.y * photo.height}
+                    x2={(landmarks.U3Tip ?? landmarks.U1Lab)!.x * photo.width}
+                    y2={(landmarks.U3Tip ?? landmarks.U1Lab)!.y * photo.height}
+                    stroke="#38bdf8"
+                    strokeWidth="2"
+                    strokeDasharray="6 4"
+                    vectorEffect="non-scaling-stroke"
+                    className="pointer-events-none"
+                  />
+                )}
+                {/* Classic Full Dental Arch Form Polyline: Intraoral Upper/Lower Occlusal */}
+                {showGuides && (activeView === "intraoral_upper" || activeView === "intraoral_lower") && (() => {
+                  const archPts = [landmarks.M6R, landmarks.P4R, landmarks.C3R, landmarks.IncEdge, landmarks.C3L, landmarks.P4L, landmarks.M6L]
+                    .filter((pt): pt is Point2D => Boolean(pt));
+                  if (archPts.length < 4) return null;
+                  return (
+                    <polyline
+                      points={archPts.map((pt) => `${pt.x * photo.width},${pt.y * photo.height}`).join(" ")}
+                      fill="none"
+                      stroke="#facc15"
+                      strokeWidth="2.2"
+                      strokeDasharray="4 3"
+                      vectorEffect="non-scaling-stroke"
+                      className="pointer-events-none"
+                    />
+                  );
+                })()}
                 {first && second && (
                   <line
                     x1={first.x * photo.width}

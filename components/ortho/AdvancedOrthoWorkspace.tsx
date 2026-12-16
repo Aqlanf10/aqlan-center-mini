@@ -26,7 +26,7 @@ import { MiniManualCephPanel } from "./MiniManualCephPanel";
 import { recordedMiniCastStage } from "@/lib/mini-ortho-cast-input";
 import type { SavedMiniCastDraft } from "@/lib/mini-ortho-cast-draft";
 import type { MiniCephDraft } from "@/lib/mini-ortho-ceph-draft";
-import { Model3DViewer } from "./orthocore/components/Model3DViewer";
+import { Model3DViewer, type ScannerMeasurementItem } from "./orthocore/components/Model3DViewer";
 import { CbctStudio } from "./orthocore/components/CbctStudio";
 
 // Exact OrthoCore UI & Clinical Studios (ported cleanly over AQLAN PostgreSQL & Auth)
@@ -561,6 +561,21 @@ function PatientWorkspace({
     [patientId, patientName, patientGender, patientCode, record, liveDocs, liveCase, canViewPhotos],
   );
 
+  const scannerToothWidths = useMemo(() => {
+    const widths: Record<string, number> = {};
+    const scannerEntries = [...orthoCoreDraft.analyses]
+      .filter((a) => a.analysisType === "model3d_mesh" && a.toothWidths)
+      .reverse();
+    for (const entry of scannerEntries) {
+      for (const [fdi, val] of Object.entries(entry.toothWidths ?? {})) {
+        if (typeof val === "number" && Number.isFinite(val) && val > 0) {
+          widths[fdi] = val;
+        }
+      }
+    }
+    return widths;
+  }, [orthoCoreDraft.analyses]);
+
   const previousCasesMedia = useMemo(
     () =>
       buildPreviousCasesMedia({
@@ -626,6 +641,107 @@ function PatientWorkspace({
       }, 750);
     },
     [perms, actorName, orthoRole, activeTab, persistWorkspace, loadingWorkspace, workspaceReadError, workspaceMatchesCase, loadedTicket, orthoCoreDraft],
+  );
+
+  const handleSaveScannerToothWidth = useCallback(
+    (fdi: string, widthMm: number) => {
+      const existingIdx = orthoCoreDraft.analyses.findIndex((a) => a.analysisType === "model3d_mesh");
+      const nowIso = new Date().toISOString();
+      const metric = {
+        key: `TOOTH_${fdi}`,
+        labelAr: `عرض السن #${fdi} (ماسح 3D)`,
+        labelEn: `Tooth #${fdi} Width (3D Scanner)`,
+        value: Number(widthMm.toFixed(2)),
+        unit: "mm" as const,
+        normRange: "",
+        interpretation: "",
+        formulaDesc: "3D STL/OBJ calibrated mesiodistal width",
+        requiresCalibration: true,
+      };
+      let nextAnalyses = [...orthoCoreDraft.analyses];
+      if (existingIdx >= 0) {
+        const cur = nextAnalyses[existingIdx];
+        const nextMetrics = [...cur.metrics.filter((m) => m.key !== metric.key), metric];
+        nextAnalyses[existingIdx] = {
+          ...cur,
+          calibrationValid: true,
+          toothWidths: { ...(cur.toothWidths ?? {}), [fdi]: Number(widthMm.toFixed(2)) },
+          metrics: nextMetrics,
+          createdAt: nowIso,
+        };
+      } else {
+        nextAnalyses = [
+          {
+            id: `model3d-${Date.now()}`,
+            version: 1,
+            stage: "T0",
+            analysisType: "model3d_mesh",
+            analysisSystem: "stl_calibrated",
+            templateName: "قياسات الماسح ثلاثي الأبعاد (STL / OBJ)",
+            normSource: "Calibrated 3D Model Scanner",
+            calibrationValid: true,
+            calibrationSource: "معايرة ثنائية النقطة على النموذج 3D",
+            landmarks: {},
+            toothWidths: { [fdi]: Number(widthMm.toFixed(2)) },
+            metrics: [metric],
+            examiner: actorName,
+            createdAt: nowIso,
+          },
+          ...nextAnalyses,
+        ];
+      }
+      handleOrthoCoreUpdate(
+        { ...orthoCoreDraft, analyses: nextAnalyses },
+        { ar: `ربط عرض السن #${fdi} (${widthMm} مم) بالقوالب من الماسح 3D`, en: `Synced tooth #${fdi} width (${widthMm} mm) from 3D scanner` },
+      );
+    },
+    [orthoCoreDraft, actorName, handleOrthoCoreUpdate],
+  );
+
+  const handleSaveScannerSuite = useCallback(
+    (items: ScannerMeasurementItem[], label: string) => {
+      if (items.length === 0) return;
+      const nowIso = new Date().toISOString();
+      const toothWidths: Record<string, number> = { ...scannerToothWidths };
+      const metrics = items.map((item, idx) => {
+        if (item.kind === "tooth_width" && item.fdi) {
+          toothWidths[item.fdi] = Number(item.valueMm.toFixed(2));
+        }
+        return {
+          key: item.fdi ? `TOOTH_${item.fdi}` : `${item.kind.toUpperCase()}_${idx + 1}`,
+          labelAr: item.labelAr,
+          labelEn: item.labelEn,
+          value: Number(item.valueMm.toFixed(2)),
+          unit: "mm" as const,
+          normRange: "",
+          interpretation: "",
+          formulaDesc: "3D STL/OBJ calibrated measurement suite",
+          requiresCalibration: true,
+        };
+      });
+      const existingCount = orthoCoreDraft.analyses.filter((a) => a.analysisType === "model3d_mesh").length;
+      const suiteRecord = {
+        id: `model3d-suite-${Date.now()}`,
+        version: existingCount + 1,
+        stage: "T0" as const,
+        analysisType: "model3d_mesh" as const,
+        analysisSystem: "stl_calibrated",
+        templateName: `مجموعة قياسات الماسح 3D — ${label}`,
+        normSource: "Calibrated 3D Model Scanner",
+        calibrationValid: true,
+        calibrationSource: "معايرة ثنائية النقطة على النموذج 3D",
+        landmarks: {},
+        toothWidths: Object.keys(toothWidths).length > 0 ? toothWidths : undefined,
+        metrics,
+        examiner: actorName,
+        createdAt: nowIso,
+      };
+      handleOrthoCoreUpdate(
+        { ...orthoCoreDraft, analyses: [suiteRecord, ...orthoCoreDraft.analyses] },
+        { ar: `حفظ مجموعة قياسات الماسح 3D (${items.length} قياسات)`, en: `Saved 3D scanner suite (${items.length} measurements)` },
+      );
+    },
+    [orthoCoreDraft, scannerToothWidths, actorName, handleOrthoCoreUpdate],
   );
 
   const visibleTabs = useMemo(() => {
@@ -1123,7 +1239,7 @@ function PatientWorkspace({
               <div className="mb-4">
                 <MiniCastAnalysis key={`cast-measurements:${patientId}:${liveCase.id}:${castStage ?? "unset"}`} stage={castStage}
                   drafts={castDrafts} canEdit={perms.can("cast_drafts.edit")} onSave={saveCastDraft}
-                  registerGuard={registerCastPaneGuard} />
+                  registerGuard={registerCastPaneGuard} scannerToothWidths={scannerToothWidths} />
               </div>
             )}
 
@@ -1169,18 +1285,20 @@ function PatientWorkspace({
                         lang={lang}
                         initialUrl={selected3DUrl ?? stlDocs[0]?.originalUrl}
                         title={stlDocs.find((d) => d.originalUrl === (selected3DUrl ?? stlDocs[0]?.originalUrl))?.title}
+                        onToothWidthMeasured={handleSaveScannerToothWidth}
+                        onSaveSuite={handleSaveScannerSuite}
                         onSaveMeasurement={(distMm, label) => {
-                          const line = `[3D STL] ${label}: ${distMm} mm`;
-                          const prev = orthoCoreDraft.diagnosis.objectiveFindingsSummary?.trim() || "";
-                          handleOrthoCoreUpdate(
-                            {
-                              ...orthoCoreDraft,
-                              diagnosis: {
-                                ...orthoCoreDraft.diagnosis,
-                                objectiveFindingsSummary: prev ? `${prev}\n${line}` : line,
+                          handleSaveScannerSuite(
+                            [
+                              {
+                                id: `single-${Date.now()}`,
+                                kind: "caliper",
+                                labelAr: label,
+                                labelEn: label,
+                                valueMm: distMm,
                               },
-                            },
-                            { ar: `تسجيل قياس نموذج 3D (${label}: ${distMm} مم)`, en: `Recorded 3D model measurement (${label}: ${distMm} mm)` },
+                            ],
+                            label,
                           );
                         }}
                       />

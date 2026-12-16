@@ -373,7 +373,7 @@ function TracePanel({
   // Floating Local Magnifier Loupe (tracks mouse & touch over radiograph)
   const [loupeEnabled, setLoupeEnabled] = useState(true);
   const [loupePower, setLoupePower] = useState<2 | 3 | 4>(3);
-  const [loupeSize, setLoupeSize] = useState<140 | 184 | 240>(184);
+  const [loupeSize, setLoupeSize] = useState<140 | 184 | 240 | 300>(184);
   const [cursorLoupe, setCursorLoupe] = useState<LoupeState | null>(null);
 
   // S-N Registered Superimposition Layer
@@ -401,14 +401,24 @@ function TracePanel({
     return first && second && Number.isFinite(distance) && distance > 0 ? { first, second, mm: distance } : null;
   }, [first, second, mm]);
 
+  // Exclude unreviewed geometric suggestions from all computed clinical metrics until explicitly reviewed/adjusted by the clinician.
+  const reviewedLandmarks = useMemo(() => {
+    if (suggestedKeys.size === 0) return landmarks;
+    const filtered: Record<string, Point2D> = {};
+    for (const [key, pt] of Object.entries(landmarks)) {
+      if (!suggestedKeys.has(key)) filtered[key] = pt;
+    }
+    return filtered;
+  }, [landmarks, suggestedKeys]);
+
   const computed = useMemo(
     () =>
       compileMiniCephTrace(
         { patientId: doc.patientId, caseId: doc.caseId },
         doc,
-        { documentId: doc.documentId, stage: doc.stage, system, landmarks, calibration },
+        { documentId: doc.documentId, stage: doc.stage, system, landmarks: reviewedLandmarks, calibration },
       ),
-    [doc, system, landmarks, calibration],
+    [doc, system, reviewedLandmarks, calibration],
   );
 
   // Candidate reference studies for S-N superimposition (preferring another stage, then another version)
@@ -710,14 +720,41 @@ function TracePanel({
     setError("");
   };
 
+  const confirmSuggestedLandmark = (key: string) => {
+    if (!suggestedKeys.has(key)) return;
+    setSuggestedKeys((prev) => {
+      const next = new Set(prev);
+      next.delete(key);
+      return next;
+    });
+    setDirty(true);
+    setNotice(`تم تأكيد مراجعة النقطة (${key}) وإدراجها في الحسابات.`);
+    setError("");
+  };
+
+  const discardUnreviewedSuggestions = () => {
+    if (suggestedKeys.size === 0) return;
+    const cleaned: Record<string, Point2D> = {};
+    for (const [key, pt] of Object.entries(landmarks)) {
+      if (!suggestedKeys.has(key)) cleaned[key] = pt;
+    }
+    setSuggestedKeys(new Set());
+    commitLandmarks(cleaned, landmarks);
+    setNotice("تم حذف جميع النقاط المقترحة غير المراجَعة.");
+  };
+
   const save = async () => {
+    if (suggestedKeys.size > 0) {
+      setError("يمنع حفظ المسودة قبل مراجعة جميع النقاط المقترحة هندسيًا أو حذف غير المراجَع منها.");
+      return;
+    }
     if (!canAct || !dirty || !computed.ok || inFlight.current) return;
     inFlight.current = true;
     setSaving(true);
     setError("");
     setNotice("");
     try {
-      await onSave({ documentId: doc.documentId, stage: doc.stage, system, landmarks, calibration });
+      await onSave({ documentId: doc.documentId, stage: doc.stage, system, landmarks: reviewedLandmarks, calibration });
       setDirty(false);
       setNotice("تم حفظ مسودة السيفالو والتحقق من إعادة فتحها على نفس الصورة والمرحلة.");
     } catch (e) {
@@ -846,9 +883,13 @@ function TracePanel({
               ["PNS", "ANS", "#2dd4bf", false],
               ["N", "A", "#34d399", false],
               ["N", "B", "#fb923c", false],
+              ["N", "Pog", "#4ade80", true],
+              ["A", "Pog", "#fb7185", true],
+              ["S", "Gn", "#22d3ee", true],
               ["Go", "Me", "#f472b6", false],
               ["Go", "Gn", "#f472b6", true],
               ["Ar", "Go", "#f472b6", false],
+              ["OcclP", "OcclA", "#facc15", true],
               ["U1Apex", "U1Tip", "#fb7185", false],
               ["L1Apex", "L1Tip", "#60a5fa", false],
               ["Pn", "PogS", "#22c55e", true],
@@ -868,6 +909,48 @@ function TracePanel({
               />
             ) : null,
           )}
+        {/* Fallback Anatomical Occlusal Plane (U6–U1Tip) when OcclP–OcclA is not yet placed */}
+        {showTracing && !(landmarks.OcclP && landmarks.OcclA) && landmarks.U6 && landmarks.U1Tip && (
+          <line
+            x1={landmarks.U6.x * doc.width}
+            y1={landmarks.U6.y * doc.height}
+            x2={landmarks.U1Tip.x * doc.width}
+            y2={landmarks.U1Tip.y * doc.height}
+            stroke="#facc15"
+            strokeWidth={scaleStroke}
+            strokeDasharray="4 4"
+            vectorEffect="non-scaling-stroke"
+          />
+        )}
+        {/* McNamara N-Perpendicular dropped from N orthogonal to Frankfort (Po–Or) */}
+        {showTracing && landmarks.Po && landmarks.Or && landmarks.N && (() => {
+          const fhDx = (landmarks.Or.x - landmarks.Po.x) * doc.width;
+          const fhDy = (landmarks.Or.y - landmarks.Po.y) * doc.height;
+          const fhLen = Math.hypot(fhDx, fhDy);
+          if (fhLen < 4) return null;
+          // Downward unit perpendicular to Po-Or
+          let px = -fhDy / fhLen;
+          let py = fhDx / fhLen;
+          if (py < 0) {
+            px = -px;
+            py = -py;
+          }
+          const nx = landmarks.N.x * doc.width;
+          const ny = landmarks.N.y * doc.height;
+          const span = Math.max(doc.height * 0.42, landmarks.Me ? (landmarks.Me.y - landmarks.N.y) * doc.height + 24 : doc.height * 0.48);
+          return (
+            <line
+              x1={nx}
+              y1={ny}
+              x2={nx + px * span}
+              y2={ny + py * span}
+              stroke="#c084fc"
+              strokeWidth={1.4}
+              strokeDasharray="3 4"
+              vectorEffect="non-scaling-stroke"
+            />
+          );
+        })()}
 
         {/* Tooth Silhouettes & Soft Tissue Contour */}
         {showTracing && showTeethAndSoft && landmarks.U1Apex && landmarks.U1Tip && (
@@ -1094,11 +1177,11 @@ function TracePanel({
                 ))}
                 <button
                   type="button"
-                  onClick={() => setLoupeSize((s) => (s === 140 ? 184 : s === 184 ? 240 : 140))}
+                  onClick={() => setLoupeSize((s) => (s === 140 ? 184 : s === 184 ? 240 : s === 240 ? 300 : 140))}
                   className="px-1.5 py-1 text-[10px] text-slate-300 hover:bg-slate-700 border-r border-slate-700"
                   title="حجم العدسة"
                 >
-                  {loupeSize === 140 ? "ص" : loupeSize === 184 ? "م" : "ك"}
+                  {loupeSize === 140 ? "ص" : loupeSize === 184 ? "م" : loupeSize === 240 ? "ك" : "ك+"}
                 </button>
               </>
             )}
@@ -1273,8 +1356,32 @@ function TracePanel({
 
       {/* Geometric Suggestion & Calibration Notices */}
       {suggestedKeys.size > 0 && (
-        <div role="status" className="rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-950">
-          <strong>تنبيه سريري:</strong> توجد {suggestedKeys.size} نقطة مقترحة هندسيًا (باللون الأصفر) — هذه مواضع هندسية أولية وليست تحليلًا آليًا للصورة. راجع كل نقطة وعدّلها يدويًا قبل الحفظ.
+        <div role="status" data-testid="mini-ceph-unreviewed-guard" className="rounded-xl border border-amber-300 bg-amber-50 px-3 py-2.5 text-xs text-amber-950 space-y-2">
+          <p>
+            <strong>حاجز أمان سريري:</strong> توجد {suggestedKeys.size} نقطة مقترحة هندسيًا غير مراجَعة (باللون الأصفر) — هذه مواضع هندسية أولية وليست تحليلًا آليًا للصورة. <strong>تُستبعد تلقائيًا من جميع الحسابات ويُمنع الحفظ</strong> حتى تحرّك/تؤكد كل نقطة أو تحذف النقاط غير المراجَعة.
+          </p>
+          {canDraw && (
+            <div className="flex flex-wrap items-center gap-2">
+              {suggestedKeys.has(tool) && (
+                <button
+                  type="button"
+                  data-testid="mini-ceph-confirm-suggested-point"
+                  onClick={() => confirmSuggestedLandmark(tool)}
+                  className="rounded-lg bg-emerald-700 px-2.5 py-1 font-semibold text-white hover:bg-emerald-800"
+                >
+                  تأكيد مراجعة النقطة المحددة ({tool})
+                </button>
+              )}
+              <button
+                type="button"
+                data-testid="mini-ceph-discard-suggested-btn"
+                onClick={discardUnreviewedSuggestions}
+                className="rounded-lg border border-rose-300 bg-white px-2.5 py-1 font-semibold text-rose-800 hover:bg-rose-50"
+              >
+                حذف جميع النقاط غير المراجَعة ({suggestedKeys.size})
+              </button>
+            </div>
+          )}
         </div>
       )}
 
@@ -1332,8 +1439,9 @@ function TracePanel({
           {canDraw && (
             <button
               type="button"
-              disabled={!canAct || !dirty || !computed.ok}
+              disabled={!canAct || !dirty || !computed.ok || suggestedKeys.size > 0}
               onClick={() => void save()}
+              title={suggestedKeys.size > 0 ? "راجع أو احذف النقاط المقترحة هندسيًا قبل الحفظ" : undefined}
               className="inline-flex items-center gap-1.5 rounded-lg bg-navy-900 hover:bg-navy-800 px-3.5 py-1.5 font-semibold text-white disabled:opacity-40"
             >
               <Save className="w-3.5 h-3.5" />
@@ -1539,6 +1647,50 @@ function TracePanel({
               القياسات الخطية (mm) مثل Wits وE-Line معطّلة حتى تتم معايرة مسطرة الصورة بنقطتين.
             </p>
           )}
+
+          {computed.ok && (() => {
+            const anb = computed.metrics.find((m) => m.key === "ANB")?.value ?? null;
+            const snMp = computed.metrics.find((m) => m.key === "SN_MP")?.value ?? null;
+            const fma = computed.metrics.find((m) => m.key === "FMA")?.value ?? null;
+            if (anb === null && snMp === null && fma === null) return null;
+            const skeletalClass =
+              anb === null
+                ? null
+                : anb > 4
+                  ? { label: "الصنف الهيكلي الثاني (Class II)", tone: "bg-amber-50 border-amber-200 text-amber-900" }
+                  : anb < 0
+                    ? { label: "الصنف الهيكلي الثالث (Class III)", tone: "bg-rose-50 border-rose-200 text-rose-900" }
+                    : { label: "الصنف الهيكلي الأول (Class I)", tone: "bg-emerald-50 border-emerald-200 text-emerald-900" };
+            const growthPattern =
+              snMp !== null
+                ? snMp > 36
+                  ? { label: "نمو عمودي زائد (Hyperdivergent)", tone: "bg-rose-50 border-rose-200 text-rose-900" }
+                  : snMp < 28
+                    ? { label: "نمو أفقي / عضة عميقة (Hypodivergent)", tone: "bg-sky-50 border-sky-200 text-sky-900" }
+                    : { label: "نمو عمودي متوازن (Normodivergent)", tone: "bg-emerald-50 border-emerald-200 text-emerald-900" }
+                : fma !== null
+                  ? fma > 30
+                    ? { label: "نمو عمودي زائد (FMA مرتفع)", tone: "bg-rose-50 border-rose-200 text-rose-900" }
+                    : fma < 20
+                      ? { label: "نمو أفقي (FMA منخفض)", tone: "bg-sky-50 border-sky-200 text-sky-900" }
+                      : { label: "نمو عمودي متوازن (FMA طبيعي)", tone: "bg-emerald-50 border-emerald-200 text-emerald-900" }
+                  : null;
+            return (
+              <div className="space-y-1" data-testid="mini-ceph-clinical-summary">
+                {skeletalClass && (
+                  <div className={`rounded-lg border px-2 py-1 text-[11px] font-bold ${skeletalClass.tone}`}>
+                    {skeletalClass.label} <span className="font-mono" dir="ltr">(ANB {anb}°)</span>
+                  </div>
+                )}
+                {growthPattern && (
+                  <div className={`rounded-lg border px-2 py-1 text-[11px] font-bold ${growthPattern.tone}`}>
+                    {growthPattern.label}
+                    {snMp !== null ? <span className="font-mono" dir="ltr"> (SN-MP {snMp}°)</span> : fma !== null ? <span className="font-mono" dir="ltr"> (FMA {fma}°)</span> : null}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
           {computed.ok ? (
             <dl className="space-y-1.5 text-xs">
