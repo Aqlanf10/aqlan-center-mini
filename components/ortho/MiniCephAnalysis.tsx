@@ -174,7 +174,15 @@ const leaveWarning = "عندك تعديلات رسم غير محفوظة. تخر
 
 export function MiniCephAnalysis({ documents, traces, canDraw, onSave, registerGuard }: Props) {
   const [choice, setChoice] = useState<number | null>(null);
-  const active = documents.find((document) => document.documentId === choice) ?? documents[0];
+  // A verified archive link must never fall through to the first radiograph in the case.
+  const [archiveTarget] = useState(() => {
+    const params = new URLSearchParams(typeof window === "undefined" ? "" : window.location.search);
+    if (!params.has("cephDoc") || params.get("orthoTab") !== "analysis") return null;
+    return { caseId: Number(params.get("orthoCaseId")), id: Number(params.get("cephDoc")), stage: params.get("cephStage") };
+  });
+  const target = archiveTarget && archiveTarget.caseId === documents[0]?.caseId ? archiveTarget : null;
+  const active = choice !== null ? documents.find(d => d.documentId === choice)
+    : target ? documents.find(d => d.documentId === target.id && d.stage === target.stage) : documents[0];
   const guard = useRef<() => boolean>(() => true);
   useEffect(() => registerGuard(() => guard.current()), [registerGuard]);
 
@@ -185,9 +193,12 @@ export function MiniCephAnalysis({ documents, traces, canDraw, onSave, registerG
       const doc = documents.find((d) => d.documentId === trace.documentId && d.stage === trace.stage);
       if (doc) byStage.set(trace.stage, { trace, doc });
     }
-    return Array.from(byStage.entries());
+    return Array.from(byStage.entries()).sort(([a], [b]) => a.localeCompare(b));
   }, [traces, documents]);
 
+  if (!active && target) {
+    return <p role="status">لم تعد أشعة هذه الدراسة متاحة في المرحلة المرتبطة بها. تبقى الدراسة في الأرشيف للقراءة والطباعة.</p>;
+  }
   if (!active) {
     return (
       <div className="rounded-xl border border-slate-200 bg-white p-5 text-sm text-slate-600">
@@ -1529,7 +1540,7 @@ function TracePanel({
               if (!draggingKey) setCursorLoupe(null);
             }}
             className="relative mx-auto w-full overflow-hidden rounded-lg bg-black select-none"
-            style={{ aspectRatio: `${doc.width} / ${doc.height}`, maxHeight: "620px" }}
+            style={{ aspectRatio: `${doc.width} / ${doc.height}`, maxWidth: 620 * doc.width / doc.height }}
           >
             <div
               ref={stageRef}

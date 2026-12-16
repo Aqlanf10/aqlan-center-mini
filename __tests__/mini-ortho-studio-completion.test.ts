@@ -342,6 +342,15 @@ describe("3D mesh and DICOM parsers", () => {
     const okVol = slicesToCbctVolume([ok1, ok2], "valid-series");
     expect(okVol.isCalibrated).toBe(true);
     expect(okVol.spacingMm).toEqual([0.4, 0.4, 0.5]);
+
+    // The displayed orthogonal grid cannot represent a stack sheared by a whole pixel.
+    const shifted = parseDicomSliceBuffer(makeSeriesSlice({ uid: "1.2.3.10", spacing: "0.4\\0.4",
+      orientation: "1\\0\\0\\0\\1\\0", position: "0.4\\0\\0.5" }));
+    expect(slicesToCbctVolume([ok1, shifted], "tilted-stack").isCalibrated).toBe(false);
+    const sagittal = ["0.5", "0"].map(x => parseDicomSliceBuffer(makeSeriesSlice({
+      uid: "1.2.3.11", spacing: "0.4\\0.2", orientation: "0\\1\\0\\0\\0\\1", position: x + "\\0\\0",
+    })));
+    expect(slicesToCbctVolume(sagittal, "sagittal")).toMatchObject({ isCalibrated: true, spacingMm: [0.2, 0.4, 0.5] });
   });
 });
 

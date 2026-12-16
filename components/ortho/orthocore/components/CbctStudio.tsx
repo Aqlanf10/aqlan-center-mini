@@ -446,6 +446,18 @@ export function slicesToCbctVolume(slices: ParsedDicomSlice[], sourceLabel: stri
     return null;
   };
 
+  // This viewer stacks equal pixel indices without resampling. A tilted stack
+  // can have perfectly regular projected spacing but displaced in-plane origins.
+  const origin = ref.imagePositionPatient;
+  if (sliceNormal && origin && slices.some(({ imagePositionPatient: pos }) => {
+    if (!pos) return false; // Missing positions are handled above.
+    const delta = pos.map((v, axis) => v - origin[axis]);
+    const axial = delta.reduce((sum, v, axis) => sum + v * sliceNormal[axis], 0);
+    return Math.hypot(...delta.map((v, axis) => v - axial * sliceNormal[axis])) > 1e-3;
+  })) {
+    metadataIssues.push("إزاحة جانبية بين أصول الشرائح تستلزم إعادة أخذ العينات قبل القياس");
+  }
+
   const sorted = [...slices].sort((a, b) => {
     const pa = projectedPos(a);
     const pb = projectedPos(b);
@@ -598,12 +610,13 @@ function classifyHU(hu: number, lang: Language): string {
 
 export const CbctStudio: React.FC<CbctStudioProps> = ({
   patient,
-  stage = "T0",
+  stage,
   lang,
   initialUrl,
   onChange,
   onCalibrateFromDicom,
 }) => {
+  const [localSeries, setLocalSeries] = useState(false);
   const [volume, setVolume] = useState<CbctVolume>(() => generateReferencePhantomVolume());
   const [sliceX, setSliceX] = useState(48);
   const [sliceY, setSliceY] = useState(28);
@@ -628,7 +641,7 @@ export const CbctStudio: React.FC<CbctStudioProps> = ({
   const mipRef = useRef<HTMLCanvasElement | null>(null);
 
   useEffect(() => {
-    if (!initialUrl) return;
+    if (!initialUrl || localSeries) return;
     let cancelled = false;
     void (async () => {
       try {
@@ -640,6 +653,9 @@ export const CbctStudio: React.FC<CbctStudioProps> = ({
         const vol = slicesToCbctVolume([parsed], initialUrl.split("/").pop() || "DICOM");
         setError("");
         setVolume(vol);
+        setMeasurements([]);
+        setMeasurePts([]);
+        setCbctNotes("");
         setSliceX(Math.floor(vol.nx / 2));
         setSliceY(Math.floor(vol.ny / 2));
         setSliceZ(Math.floor(vol.nz / 2));
@@ -650,7 +666,7 @@ export const CbctStudio: React.FC<CbctStudioProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [initialUrl]);
+  }, [initialUrl, localSeries]);
 
   const applyPreset = (p: "bone" | "teeth" | "airway") => {
     setPreset(p);
@@ -786,11 +802,14 @@ export const CbctStudio: React.FC<CbctStudioProps> = ({
         parsed.push(parseDicomSliceBuffer(buf));
       }
       const vol = slicesToCbctVolume(parsed, files.length > 1 ? `${files.length} DICOM slices` : files[0].name);
+      setLocalSeries(true);
       setVolume(vol);
       setSliceX(Math.floor(vol.nx / 2));
       setSliceY(Math.floor(vol.ny / 2));
       setSliceZ(Math.floor(vol.nz / 2));
       setMeasurements([]);
+      setMeasurePts([]);
+      setCbctNotes("");
     } catch (err) {
       setError(err instanceof Error ? err.message : "تعذّر تحميل ملفات DICOM.");
     }
@@ -896,12 +915,15 @@ export const CbctStudio: React.FC<CbctStudioProps> = ({
 
   const handleSaveCbctNotes = () => {
     if (!patient || !onChange) return;
-    if (volume.isReferencePhantom && measurements.length > 0 && !cbctNotes.trim()) {
+    if (volume.isReferencePhantom) {
       setError(tr(lang, "حمّل ملف DICOM خاصًا بالمريض قبل حفظ قياسات CBCT.", "Load a patient DICOM file before saving CBCT measurements."));
       return;
     }
+    const source = localSeries || !initialUrl
+      ? tr(lang, "ملفات محلية غير مرتبطة", "Unlinked local files")
+      : `doc-${initialUrl.split("/").pop()} · ${stage ?? "—"}`;
     const summaryParts = [
-      `[CBCT ${stage} · ${regionLabel}]`,
+      `[CBCT ${source} · ${regionLabel}]`,
       ...measurements.map((m) => `${m.label}: ${m.value}${m.unit}`),
       cbctNotes.trim(),
     ].filter(Boolean);
@@ -916,7 +938,7 @@ export const CbctStudio: React.FC<CbctStudioProps> = ({
           objectiveFindingsSummary: nextSummary,
         },
       },
-      { ar: `تسجيل ملاحظات وقياسات CBCT (${stage})`, en: `Recorded CBCT clinical findings (${stage})` },
+      { ar: `تسجيل ملاحظات وقياسات CBCT (${source})`, en: `Recorded CBCT clinical findings (${source})` },
     );
     setStatusMessage(tr(lang, "تم حفظ ملاحظات وقياسات CBCT ضمن النتائج الموضوعية للحالة.", "Saved CBCT findings to the case objective summary."));
   };
@@ -1188,7 +1210,7 @@ export const CbctStudio: React.FC<CbctStudioProps> = ({
                 <span className="font-semibold text-navy-700 block mb-1">{tr(lang, "ملاحظات CBCT", "CBCT Clinical Notes")}</span>
                 <textarea rows={2} value={cbctNotes} onChange={(e) => setCbctNotes(e.target.value)} className="w-full px-2.5 py-1.5 border border-navy-200 rounded-lg text-xs" />
               </label>
-              <button type="button" onClick={handleSaveCbctNotes}
+              <button type="button" disabled={volume.isReferencePhantom || (!measurements.length && !cbctNotes.trim())} onClick={handleSaveCbctNotes}
                 className="w-full inline-flex items-center justify-center gap-1.5 py-2.5 px-4 bg-navy-900 hover:bg-navy-800 text-white text-xs font-semibold rounded-lg">
                 <Save className="w-4 h-4 text-brand-orange" />
                 <span>{tr(lang, "حفظ ملاحظات CBCT بالحالة", "Save CBCT Findings to Case")}</span>

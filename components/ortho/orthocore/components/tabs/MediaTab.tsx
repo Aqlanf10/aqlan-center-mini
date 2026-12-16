@@ -34,6 +34,7 @@ interface MediaTabProps {
   canUploadPhotos: boolean;
   previousCasesMedia?: PreviousCaseMediaGroup[];
   onChange: (next: PatientCase, timelineMsg?: { ar: string; en: string }) => void;
+  onModelMeasurement?: (url: string, valueMm: number, label: string, scale: number) => void;
   onAppearanceSaved: () => void;
 }
 
@@ -47,6 +48,7 @@ export const MediaTab: React.FC<MediaTabProps> = ({
   canUploadPhotos,
   previousCasesMedia = [],
   onChange,
+  onModelMeasurement,
   onAppearanceSaved,
 }) => {
   const [stageFilter, setStageFilter] = useState<'ALL' | RecordStage>('ALL');
@@ -686,25 +688,15 @@ export const MediaTab: React.FC<MediaTabProps> = ({
       />
 
       <Model3DViewer
+        key={model3DOpen.url ?? "local"}
         open={model3DOpen.open}
         lang={lang}
         initialUrl={model3DOpen.url}
         title={model3DOpen.title}
         onClose={() => setModel3DOpen({ open: false })}
-        onSaveMeasurement={(distMm, label) => {
-          const line = `[3D STL Calibrated] ${label}: ${distMm} mm`;
-          const prev = patient.diagnosis.objectiveFindingsSummary?.trim() || '';
-          onChange(
-            {
-              ...patient,
-              diagnosis: {
-                ...patient.diagnosis,
-                objectiveFindingsSummary: prev ? `${prev}\n${line}` : line,
-              },
-            },
-            { ar: `تسجيل قياس نموذج 3D معاير (${label}: ${distMm} مم)`, en: `Recorded calibrated 3D measurement (${label}: ${distMm} mm)` },
-          );
-        }}
+        onSaveMeasurement={model3DOpen.url && onModelMeasurement ? (value, label, scale) => {
+          if (model3DOpen.url) onModelMeasurement(model3DOpen.url, value, label, scale);
+        } : undefined}
       />
 
     </div>

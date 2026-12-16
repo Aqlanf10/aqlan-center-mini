@@ -64,7 +64,7 @@ export default async function CephWorkspacePage({ params }: { params: Promise<{ 
           },
         );
         if (verifiedRaster) {
-          verifiedUnifiedHref = `/patients/${patientId}?tab=ortho&orthoCaseId=${study.analysis.orthoCaseId}`;
+          verifiedUnifiedHref = `/patients/${patientId}?tab=treatment&sub=ortho&orthoTab=analysis&orthoCaseId=${verifiedRaster.caseId}&cephDoc=${verifiedRaster.documentId}&cephStage=${verifiedRaster.stage}`;
         }
       }
     } catch {

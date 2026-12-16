@@ -27,9 +27,9 @@ interface Model3DViewerProps {
   initialUrl?: string;
   title?: string;
   onClose?: () => void;
-  onSaveMeasurement?: (distMm: number, label: string) => void;
+  onSaveMeasurement?: (distMm: number, label: string, mmPerUnit: number) => void;
   onToothWidthMeasured?: (fdi: string, widthMm: number) => void;
-  onSaveSuite?: (items: ScannerMeasurementItem[], label: string) => void;
+  onSaveSuite?: (items: ScannerMeasurementItem[], label: string, mmPerUnit: number) => void;
 }
 
 export interface Vec3 {
@@ -177,12 +177,13 @@ export const Model3DViewer: React.FC<Model3DViewerProps> = ({
   const [manualLabel, setManualLabel] = useState(tr(lang, "العرض بين الأنياب", "Intercanine Width"));
   const [fdiInput, setFdiInput] = useState("11");
   const [suiteLog, setSuiteLog] = useState<ScannerMeasurementItem[]>([]);
+  const [localOnly, setLocalOnly] = useState(false);
   const [savedBanner, setSavedBanner] = useState("");
   const dragRef = useRef<{ active: boolean; x: number; y: number }>({ active: false, x: 0, y: 0 });
   const projectedVerticesRef = useRef<Array<{ sx: number; sy: number; v: Vec3 }>>([]);
 
   useEffect(() => {
-    if (!open || !initialUrl) return;
+    if (!open || !initialUrl || localOnly) return;
     let cancelled = false;
     void (async () => {
       try {
@@ -209,7 +210,7 @@ export const Model3DViewer: React.FC<Model3DViewerProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [open, initialUrl, title]);
+  }, [open, initialUrl, title, localOnly]);
 
   const bounds = useMemo(() => {
     if (!mesh || mesh.triangles.length === 0) return null;
@@ -229,13 +230,20 @@ export const Model3DViewer: React.FC<Model3DViewerProps> = ({
     const cx = (minX + maxX) / 2;
     const cy = (minY + maxY) / 2;
     const cz = (minZ + maxZ) / 2;
-    const span = Math.max(maxX - minX, maxY - minY, maxZ - minZ, 1);
+    const span = Math.max(maxX - minX, maxY - minY, maxZ - minZ) || 1;
     return { cx, cy, cz, span };
   }, [mesh]);
 
   const handleLocalFile = async (files: FileList | null) => {
     const file = files?.[0];
     if (!file) return;
+    setLocalOnly(true);
+    setSavedBanner("");
+    setSuiteLog([]);
+    setMesh(null);
+    setMmPerUnit(null);
+    setManualMm("");
+    setRawUnits(null);
     setStatus("loading");
     setErrorMsg("");
     try {
@@ -314,7 +322,7 @@ export const Model3DViewer: React.FC<Model3DViewerProps> = ({
         p1,
         p2,
         p3,
-        v1,
+        v1, v2, v3,
         depth: (p1.depth + p2.depth + p3.depth) / 3,
         light,
       };
@@ -341,7 +349,11 @@ export const Model3DViewer: React.FC<Model3DViewerProps> = ({
         ctx.fill();
       }
       if (i % sampleStride === 0) {
-        sampled.push({ sx: item.p1.sx, sy: item.p1.sy, v: item.v1 });
+        sampled.push(
+          { sx: item.p1.sx, sy: item.p1.sy, v: item.v1 },
+          { sx: item.p2.sx, sy: item.p2.sy, v: item.v2 },
+          { sx: item.p3.sx, sy: item.p3.sy, v: item.v3 },
+        );
       }
     }
     projectedVerticesRef.current = sampled;
@@ -369,10 +381,18 @@ export const Model3DViewer: React.FC<Model3DViewerProps> = ({
 
   if (!open) return null;
 
-  const selectScannerTool = (nextMode: ScannerToolMode) => {
-    setToolMode(nextMode);
+  const validFdi = /^[1-4][1-6]$/.test(fdiInput.trim());
+  const canRecord = mmPerUnit !== null && Number.isFinite(Number(manualMm)) && Number(manualMm) > 0
+    && (toolMode !== "tooth_width" || validFdi);
+  const resetPendingMeasurement = () => {
     setCaliperPts([]);
     setRawUnits(null);
+    setManualMm("");
+    setSavedBanner("");
+  };
+  const selectScannerTool = (nextMode: ScannerToolMode) => {
+    setToolMode(nextMode);
+    resetPendingMeasurement();
     if (nextMode === "intercanine") setManualLabel(tr(lang, "العرض بين الأنياب (3–3)", "Intercanine Width (3–3)"));
     else if (nextMode === "intermolar") setManualLabel(tr(lang, "العرض بين الأرحاء (6–6)", "Intermolar Width (6–6)"));
     else if (nextMode === "perimeter") setManualLabel(tr(lang, "محيط القوس السني", "Arch Perimeter"));
@@ -403,7 +423,7 @@ export const Model3DViewer: React.FC<Model3DViewerProps> = ({
       for (let i = 1; i < next.length; i++) {
         totalRaw += Math.hypot(next[i].x - next[i - 1].x, next[i].y - next[i - 1].y, next[i].z - next[i - 1].z);
       }
-      const distRaw = Number(totalRaw.toFixed(3));
+      const distRaw = totalRaw;
       setRawUnits(distRaw);
       if (mmPerUnit !== null && Number.isFinite(mmPerUnit) && mmPerUnit > 0) {
         setManualMm(String(Number((distRaw * mmPerUnit).toFixed(2))));
@@ -411,6 +431,7 @@ export const Model3DViewer: React.FC<Model3DViewerProps> = ({
         setManualMm("");
       }
     } else {
+      setManualMm("");
       setRawUnits(null);
     }
   };
@@ -566,7 +587,7 @@ export const Model3DViewer: React.FC<Model3DViewerProps> = ({
           <div className="flex flex-wrap items-center gap-1.5">
             {rawUnits !== null && (
               <span className="font-mono rounded bg-slate-900 px-2 py-0.5 text-amber-200" dir="ltr">
-                {rawUnits} units (raw)
+                {Number(rawUnits.toPrecision(7))} units (raw)
               </span>
             )}
             {mmPerUnit === null ? (
@@ -590,7 +611,7 @@ export const Model3DViewer: React.FC<Model3DViewerProps> = ({
                     if (rawUnits && rawUnits > 0 && Number.isFinite(known) && known > 0) {
                       const ratio = known / rawUnits;
                       setMmPerUnit(ratio);
-                      setManualMm(String(Number(known.toFixed(2))));
+                      resetPendingMeasurement();
                       setSavedBanner(tr(lang, `تمت معايرة النموذج (${ratio.toFixed(4)} مم/وحدة).`, `Calibrated 3D model (${ratio.toFixed(4)} mm/unit).`));
                     }
                   }}
@@ -604,7 +625,7 @@ export const Model3DViewer: React.FC<Model3DViewerProps> = ({
                 type="button"
                 onClick={() => {
                   setMmPerUnit(null);
-                  setManualMm("");
+                  resetPendingMeasurement();
                 }}
                 className="rounded border border-emerald-500/50 px-2 py-0.5 text-emerald-200 hover:bg-emerald-900"
               >
@@ -672,7 +693,10 @@ export const Model3DViewer: React.FC<Model3DViewerProps> = ({
         </div>
       ) : null}
 
-      {(onSaveMeasurement || onToothWidthMeasured || onSaveSuite) ? (
+      {localOnly && <p role="status" className="p-2 text-sm text-amber-200">
+        {tr(lang, "ملف محلي للمعاينة فقط. أرفقه بالحالة من الصور والأشعة قبل تسجيل القياس.", "Local preview only. Attach the model to this case before recording measurements.")}
+      </p>}
+      {!localOnly && (onSaveMeasurement || onToothWidthMeasured || onSaveSuite) ? (
         <div className="flex flex-wrap items-center gap-2 bg-navy-900/95 px-3 py-2.5 text-xs text-white border-t border-navy-800">
           <Ruler className="h-3.5 w-3.5 text-brand-orange shrink-0" />
           <input
@@ -696,12 +720,12 @@ export const Model3DViewer: React.FC<Model3DViewerProps> = ({
           {onSaveMeasurement ? (
             <button
               type="button"
-              disabled={mmPerUnit === null || !(Number(manualMm) > 0)}
+              disabled={!canRecord}
               onClick={() => {
                 if (mmPerUnit === null) return;
                 const v = Number(manualMm);
                 if (Number.isFinite(v) && v > 0) {
-                  onSaveMeasurement(v, manualLabel);
+                  onSaveMeasurement(v, manualLabel, mmPerUnit);
                   setSuiteLog((prev) => [
                     {
                       id: `m3d-${Date.now()}`,
@@ -713,7 +737,7 @@ export const Model3DViewer: React.FC<Model3DViewerProps> = ({
                     },
                     ...prev,
                   ]);
-                  setSavedBanner(tr(lang, `تم تسجيل القياس ثلاثي الأبعاد المعاير (${manualLabel}: ${v} مم)`, `Recorded calibrated 3D measurement (${manualLabel}: ${v} mm)`));
+                  setSavedBanner(tr(lang, `أُضيف القياس إلى الملخص بانتظار تأكيد الحفظ (${manualLabel}: ${v} مم)`, `Added to summary, pending save (${manualLabel}: ${v} mm)`));
                 }
               }}
               className="inline-flex items-center gap-1 rounded-lg bg-brand-orange px-2.5 py-1 font-bold text-white disabled:opacity-40"
@@ -727,7 +751,14 @@ export const Model3DViewer: React.FC<Model3DViewerProps> = ({
               <input
                 type="text"
                 value={fdiInput}
-                onChange={(e) => setFdiInput(e.target.value)}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setFdiInput(next);
+                  if (toolMode === "tooth_width") {
+                    resetPendingMeasurement();
+                    setManualLabel(tr(lang, `عرض السن #${next.trim()}`, `Tooth #${next.trim()} Width`));
+                  }
+                }}
                 disabled={mmPerUnit === null}
                 className="rounded-lg bg-navy-800 border border-navy-700 px-1.5 py-1 text-xs text-white w-12 font-mono disabled:opacity-40"
                 placeholder="FDI"
@@ -735,11 +766,11 @@ export const Model3DViewer: React.FC<Model3DViewerProps> = ({
               />
               <button
                 type="button"
-                disabled={mmPerUnit === null || !(Number(manualMm) > 0) || !fdiInput.trim()}
+                disabled={!canRecord || !validFdi}
                 onClick={() => {
                   if (mmPerUnit === null) return;
                   const v = Number(manualMm);
-                  if (Number.isFinite(v) && v > 0 && fdiInput.trim()) {
+                  if (canRecord && validFdi) {
                     onToothWidthMeasured(fdiInput.trim(), v);
                     setSavedBanner(tr(lang, `تم تسجيل عرض السن #${fdiInput.trim()} (${v} مم)`, `Recorded tooth #${fdiInput.trim()} width (${v} mm)`));
                   }
@@ -753,7 +784,7 @@ export const Model3DViewer: React.FC<Model3DViewerProps> = ({
           {onSaveSuite ? (
             <button
               type="button"
-              disabled={mmPerUnit === null || !(Number(manualMm) > 0)}
+              disabled={!canRecord}
               onClick={() => {
                 if (mmPerUnit === null) return;
                 const v = Number(manualMm);
@@ -768,9 +799,9 @@ export const Model3DViewer: React.FC<Model3DViewerProps> = ({
                         valueMm: v,
                       },
                     ],
-                    manualLabel,
+                    manualLabel, mmPerUnit,
                   );
-                  setSavedBanner(tr(lang, `تم حفظ قياس النموذج ثلاثي الأبعاد المعاير (${v} مم)`, `Saved calibrated 3D model measurement (${v} mm)`));
+                  setSavedBanner(tr(lang, `أُضيف القياس إلى الملخص بانتظار تأكيد الحفظ (${v} مم)`, `Added to summary, pending save (${v} mm)`));
                 }
               }}
               className="rounded-lg bg-sky-600 px-2.5 py-1 font-bold text-white disabled:opacity-40"

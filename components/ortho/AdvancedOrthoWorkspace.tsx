@@ -106,7 +106,7 @@ function PatientWorkspace({
   const [analysisSection, setAnalysisSection] = useState<"all" | "ceph" | "facial" | "cast" | "models3d" | "cbct" | "compare" | "archive">("all");
   const [selected3DUrl, setSelected3DUrl] = useState<string | undefined>(undefined);
   const [selectedDicomUrl, setSelectedDicomUrl] = useState<string | undefined>(undefined);
-  const [sessionScannerToothWidths, setSessionScannerToothWidths] = useState<Record<string, number>>({});
+  const [sessionScannerToothWidths, setSessionScannerToothWidths] = useState<Record<string, Record<string, number>>>({});
   const nativePaneGuard = useRef<(() => boolean) | null>(null);
   const analysisPaneGuard = useRef<(() => boolean) | null>(null);
   const castPaneGuard = useRef<(() => boolean) | null>(null);
@@ -569,10 +569,15 @@ function PatientWorkspace({
     [patientId, patientName, patientGender, patientCode, record, liveDocs, liveCase, canViewPhotos],
   );
 
+  const models = orthoCoreDraft.media.filter(m => m.mediaKind === "model3d" && !m.isHiddenDocument && !m.isDerivedCopy);
+  const activeModel = models.find(m => m.originalUrl === selected3DUrl) ?? models[0];
+  const dicoms = orthoCoreDraft.media.filter(m => m.mediaKind === "dicom" && !m.isHiddenDocument);
+  const activeDicom = dicoms.find(m => m.originalUrl === selectedDicomUrl) ?? dicoms[0];
   const scannerToothWidths = useMemo(() => {
     const widths: Record<string, number> = {};
     const scannerEntries = [...orthoCoreDraft.analyses]
-      .filter((a) => a.analysisType === "model3d_mesh" && a.toothWidths)
+      .filter((a) => activeModel && a.linkedMediaId === activeModel.id && a.analysisType === "model3d_mesh" && a.calibrationValid
+        && !("isExamplePreview" in a && a.isExamplePreview) && a.toothWidths)
       .reverse();
     for (const entry of scannerEntries) {
       for (const [fdi, val] of Object.entries(entry.toothWidths ?? {})) {
@@ -581,8 +586,8 @@ function PatientWorkspace({
         }
       }
     }
-    return { ...widths, ...sessionScannerToothWidths };
-  }, [orthoCoreDraft.analyses, sessionScannerToothWidths]);
+    return { ...widths, ...sessionScannerToothWidths[activeModel?.id ?? ""] };
+  }, [orthoCoreDraft.analyses, sessionScannerToothWidths, activeModel]);
 
   const previousCasesMedia = useMemo(
     () =>
@@ -655,44 +660,29 @@ function PatientWorkspace({
   // (saved via server-verified POST append-cast-draft) and never overwrite server-protected analyses via generic PUT.
   const handleSaveScannerToothWidth = useCallback(
     (fdi: string, widthMm: number) => {
-      if (!Number.isFinite(widthMm) || widthMm <= 0) return;
-      setSessionScannerToothWidths((prev) => ({ ...prev, [fdi]: Number(widthMm.toFixed(2)) }));
+      if (!activeModel || !/^[1-4][1-6]$/.test(fdi) || !Number.isFinite(widthMm) || widthMm <= 0) return;
+      const id = activeModel.id;
+      setSessionScannerToothWidths(prev => ({ ...prev, [id]: { ...prev[id], [fdi]: Number(widthMm.toFixed(2)) } }));
     },
-    [],
+    [activeModel],
   );
 
   const handleSaveScannerSuite = useCallback(
-    (items: ScannerMeasurementItem[], label: string) => {
-      if (items.length === 0) return;
-      const toothUpdates: Record<string, number> = {};
-      const lines: string[] = [];
-      for (const item of items) {
-        if (!Number.isFinite(item.valueMm) || item.valueMm <= 0) continue;
-        const rounded = Number(item.valueMm.toFixed(2));
-        if (item.kind === "tooth_width" && item.fdi) {
-          toothUpdates[item.fdi] = rounded;
-        }
-        lines.push(`- ${item.labelAr}: ${rounded} mm`);
-      }
-      if (Object.keys(toothUpdates).length > 0) {
-        setSessionScannerToothWidths((prev) => ({ ...prev, ...toothUpdates }));
-      }
-      if (lines.length > 0) {
-        const block = `[3D STL Calibrated — ${label}]\n${lines.join("\n")}`;
-        const prev = orthoCoreDraft.diagnosis.objectiveFindingsSummary?.trim() || "";
-        handleOrthoCoreUpdate(
-          {
-            ...orthoCoreDraft,
-            diagnosis: {
-              ...orthoCoreDraft.diagnosis,
-              objectiveFindingsSummary: prev ? `${prev}\n\n${block}` : block,
-            },
-          },
-          { ar: `تسجيل قياسات الماسح 3D المعايرة (${lines.length} قياسات)`, en: `Recorded calibrated 3D scanner measurements (${lines.length})` },
-        );
-      }
+    (items: ScannerMeasurementItem[], label: string, scale: number, model = activeModel) => {
+      const doc = liveDocs.find(d => model?.id === `doc-${d.id}` && d.orthoCaseId === liveCase?.id);
+      if (!doc || !model || !liveCase || !workspaceMatchesCase || !Number.isFinite(scale) || scale <= 0) return;
+      const lines = items.filter(item => Number.isFinite(item.valueMm) && item.valueMm > 0)
+        .map(item => item.labelAr + ": " + item.valueMm + " mm");
+      if (!lines.length) return;
+      const source = `[3D ${model.id} · ${doc.photoStage ? model.stage : "—"} · rev ${latestRecordRef.current.revision + 1}]`;
+      const prev = orthoCoreDraft.diagnosis.objectiveFindingsSummary?.trim();
+      const note = [source, Number(scale.toPrecision(8)) + " mm/unit", ...lines].join(" · ");
+      handleOrthoCoreUpdate({
+        ...orthoCoreDraft,
+        diagnosis: { ...orthoCoreDraft.diagnosis, objectiveFindingsSummary: [prev, note].filter(Boolean).join("\n") },
+      }, { ar: "تسجيل قياس نموذج معاير " + label, en: "Calibrated model measurement " + label });
     },
-    [orthoCoreDraft, handleOrthoCoreUpdate],
+    [activeModel, liveDocs, liveCase, workspaceMatchesCase, orthoCoreDraft, handleOrthoCoreUpdate],
   );
 
   const handleSelectDentitionStage = useCallback(
@@ -846,6 +836,9 @@ function PatientWorkspace({
                       if (Number.isInteger(v) && v >= 0 && canLeavePane()) {
                         invalidateWorkspaceRead();
                         setLoadingWorkspace(true);
+                        setSelected3DUrl(undefined);
+                        setSelectedDicomUrl(undefined);
+                        setSessionScannerToothWidths({});
                         setSelectedCaseId(v);
                       }
                     }}
@@ -999,6 +992,10 @@ function PatientWorkspace({
                 role={orthoRole}
                 activeCaseId={liveCase?.id ?? null}
                 previousCasesMedia={previousCasesMedia}
+                onModelMeasurement={(url, valueMm, label, scale) => {
+                  const model = models.find(m => m.originalUrl === url);
+                  if (model) handleSaveScannerSuite([{ id: model.id, kind: "caliper", labelAr: label, labelEn: label, valueMm }], label, scale, model);
+                }}
                 onChange={handleOrthoCoreUpdate}
                 onAppearanceSaved={() => setDocumentsVersion(version => version + 1)}
               />
@@ -1022,7 +1019,7 @@ function PatientWorkspace({
                     key={secId}
                     type="button"
                     aria-pressed={analysisSection === secId}
-                    onClick={() => setAnalysisSection(secId)}
+                    onClick={() => { if (secId !== analysisSection && canLeavePane()) setAnalysisSection(secId); }}
                     className={`rounded-lg px-2.5 py-1.5 font-semibold transition-colors ${
                       analysisSection === secId
                         ? "bg-navy-900 text-white shadow-sm"
@@ -1240,7 +1237,7 @@ function PatientWorkspace({
             {activeTab === "analysis" && (analysisSection === "all" || analysisSection === "models3d") && perms.canSection("media") && canViewPhotos && (
               <div className="mb-4 rounded-2xl border border-slate-200 bg-white p-4 space-y-3 shadow-sm">
                 {(() => {
-                  const stlDocs = orthoCoreDraft.media.filter((m) => m.mediaKind === "model3d" && !m.isHiddenDocument);
+                  const stlDocs = models;
                   return (
                     <>
                       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -1250,7 +1247,7 @@ function PatientWorkspace({
                         </span>
                         {stlDocs.length > 0 && (
                           <select
-                            value={selected3DUrl ?? stlDocs[0].originalUrl}
+                            value={activeModel?.originalUrl}
                             onChange={(e) => setSelected3DUrl(e.target.value)}
                             className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs"
                           >
@@ -1260,16 +1257,19 @@ function PatientWorkspace({
                           </select>
                         )}
                       </div>
+                      {activeModel && orthoCoreDraft.diagnosis.objectiveFindingsSummary?.split("\n")
+                        .filter(line => line.startsWith("[3D " + activeModel.id + " · "))
+                        .map((line, i) => <p key={i} dir="auto" className="text-xs" data-testid="scanner-summary">{line}</p>)}
                       <Model3DViewer
-                        key={`embedded-3d:${liveCase?.id ?? "intake"}:${selected3DUrl ?? stlDocs[0]?.originalUrl ?? "local"}`}
+                        key={`embedded-3d:${liveCase?.id ?? "intake"}:${activeModel?.originalUrl ?? "local"}`}
                         open
                         embedded
                         lang={lang}
-                        initialUrl={selected3DUrl ?? stlDocs[0]?.originalUrl}
-                        title={stlDocs.find((d) => d.originalUrl === (selected3DUrl ?? stlDocs[0]?.originalUrl))?.title}
+                        initialUrl={activeModel?.originalUrl}
+                        title={activeModel?.title}
                         onToothWidthMeasured={handleSaveScannerToothWidth}
                         onSaveSuite={handleSaveScannerSuite}
-                        onSaveMeasurement={(distMm, label) => {
+                        onSaveMeasurement={(distMm, label, scale) => {
                           handleSaveScannerSuite(
                             [
                               {
@@ -1280,7 +1280,7 @@ function PatientWorkspace({
                                 valueMm: distMm,
                               },
                             ],
-                            label,
+                            label, scale,
                           );
                         }}
                       />
@@ -1293,7 +1293,7 @@ function PatientWorkspace({
             {activeTab === "analysis" && (analysisSection === "all" || analysisSection === "cbct") && perms.canSection("media") && canViewPhotos && (
               <div className="mb-4 rounded-2xl border border-slate-200 bg-white p-4 space-y-3 shadow-sm">
                 {(() => {
-                  const dcmDocs = orthoCoreDraft.media.filter((m) => m.mediaKind === "dicom" && !m.isHiddenDocument);
+                  const dcmDocs = dicoms;
                   return (
                     <>
                       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -1303,7 +1303,7 @@ function PatientWorkspace({
                         </span>
                         {dcmDocs.length > 0 && (
                           <select
-                            value={selectedDicomUrl ?? dcmDocs[0].originalUrl}
+                            value={activeDicom?.originalUrl}
                             onChange={(e) => setSelectedDicomUrl(e.target.value)}
                             className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs"
                           >
@@ -1314,12 +1314,13 @@ function PatientWorkspace({
                         )}
                       </div>
                       <CbctStudio
-                        key={`embedded-cbct:${liveCase?.id ?? "intake"}:${selectedDicomUrl ?? dcmDocs[0]?.originalUrl ?? "local"}`}
+                        key={`embedded-cbct:${liveCase?.id ?? "intake"}:${activeDicom?.originalUrl ?? "local"}`}
                         patient={orthoCoreDraft}
                         lang={lang}
                         role={orthoRole}
                         actorName={actorName}
-                        initialUrl={selectedDicomUrl ?? dcmDocs[0]?.originalUrl}
+                        stage={liveDocs.some(d => activeDicom?.id === `doc-${d.id}` && d.photoStage) ? activeDicom?.stage : undefined}
+                        initialUrl={activeDicom?.originalUrl}
                         onChange={handleOrthoCoreUpdate}
                       />
                     </>

@@ -84,7 +84,7 @@ const mixedDetail = [
 ];
 
 const decimal = new Intl.NumberFormat("en-US", { useGrouping: false, maximumSignificantDigits: 21 });
-const permanentOptions = { sex: "", confidence: "75", spaceMode: "quadrant", canineSource: "predicted" };
+const permanentOptions = { sex: "", confidence: "", spaceMode: "", canineSource: "" };
 
 function fmtNum(v: unknown, fallback = "—"): string {
   return typeof v === "number" && Number.isFinite(v) ? String(v) : fallback;
@@ -731,9 +731,10 @@ export function MiniCastAnalysis({
 
   const [values, setValues] = useState<Record<string, string>>({});
   const [sex, setSex] = useState("");
-  const [confidence, setConfidence] = useState("75");
-  const [spaceMode, setSpaceMode] = useState("quadrant");
-  const [canineSource, setCanineSource] = useState("predicted");
+  const [confidence, setConfidence] = useState("");
+  const [spaceMode, setSpaceMode] = useState("");
+  const [canineSource, setCanineSource] = useState("");
+  const protocolReady = (sex === "male" || sex === "female") && !!confidence && !!spaceMode && !!canineSource;
   const [dirty, setDirty] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -795,7 +796,7 @@ export function MiniCastAnalysis({
         return { ...checked, id: "live-preview-permanent", createdAt: "", status: "draft" as const } as SavedMiniCastDraft;
       }
       // Mixed Dentition: NEVER default sex to "male" in preview!
-      if (sex !== "male" && sex !== "female") return null;
+      if (!protocolReady) return null;
       const raw = {
         stage: "mixed" as const,
         measurements: {
@@ -813,7 +814,7 @@ export function MiniCastAnalysis({
     } catch {
       return null;
     }
-  }, [viewMode, values, sex, confidence, spaceMode, canineSource]);
+  }, [viewMode, values, sex, confidence, spaceMode, canineSource, protocolReady]);
 
   const isolatedExampleDraft = useMemo(
     () => (examplePreviewMode ? buildEducationalExampleDraft(examplePreviewMode) : null),
@@ -877,8 +878,8 @@ export function MiniCastAnalysis({
   async function save(e: FormEvent) {
     e.preventDefault();
     if (!dirty || !canEdit || startLock.current || stage !== viewMode) return;
-    if (stage === "mixed" && sex !== "male" && sex !== "female") {
-      setError("اختر الجنس (ذكر / أنثى) قبل حفظ مسودة الأسنان المختلطة.");
+    if (stage === "mixed" && !protocolReady) {
+      setError("أكمل خيارات تحليل الأسنان المختلطة قبل الحفظ.");
       return;
     }
     startLock.current = true;
@@ -1387,6 +1388,7 @@ export function MiniCastAnalysis({
                       }}
                       className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono"
                     >
+                      <option value="">— اختر المئين —</option>
                       {[50, 75, 85, 95].map((n) => (
                         <option key={n} value={n}>{n}%</option>
                       ))}
@@ -1403,6 +1405,7 @@ export function MiniCastAnalysis({
                       }}
                       className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5"
                     >
+                      <option value="">— اختر طريقة قياس المساحة —</option>
                       <option value="quadrant">مباشر للأرباع (UR / UL / LR / LL)</option>
                       <option value="arch_perimeter">محيط القوس الكلي (6–6)</option>
                     </select>
@@ -1418,15 +1421,16 @@ export function MiniCastAnalysis({
                       }}
                       className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5"
                     >
+                      <option value="">— اختر مصدر عرض الناب —</option>
                       <option value="predicted">التقدير الحسابي للناب</option>
                       <option value="radiographic">قياس الأشعة المصحّح (هوكابا)</option>
                     </select>
                   </label>
                 </div>
 
-                {sex !== "male" && sex !== "female" && (
+                {!protocolReady && (
                   <p role="status" data-testid="mixed-sex-required-notice" className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-950">
-                    اختر الجنس (ذكر / أنثى) أعلاه لتحديد جدول Moyers الصحيح وتفعيل المعاينة الحسابية والحفظ — لا يُفترض الذكر تلقائيًا.
+                    اختر الجنس والمئين وطريقة قياس المساحة ومصدر الناب لتفعيل المعاينة والحفظ.
                   </p>
                 )}
 
@@ -1766,6 +1770,10 @@ export function MiniCastAnalysis({
                       type="button"
                       onClick={() => {
                         setValues({});
+                        setSex("");
+                        setConfidence("");
+                        setSpaceMode("");
+                        setCanineSource("");
                         setDirty(false);
                         setResumed(false);
                         setError("");
@@ -1777,7 +1785,7 @@ export function MiniCastAnalysis({
                   )}
                   <button
                     type="submit"
-                    disabled={!dirty || !stageMatchesView || (viewMode === "mixed" && sex !== "male" && sex !== "female")}
+                    disabled={!dirty || !stageMatchesView || (viewMode === "mixed" && !protocolReady)}
                     className="rounded-lg bg-navy-900 hover:bg-navy-800 px-4 py-2 text-xs font-bold text-white disabled:opacity-40"
                   >
                     {busy ? "جارٍ التحقق من الحفظ…" : "حفظ مسودة القالب"}

@@ -341,6 +341,28 @@ it("saves and reloads tracing from unified analysis with the matching lateral ra
       element.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0,
         clientX: bounds.left + bounds.width * x, clientY: bounds.top + bounds.height * y }));
     }, { x, y });
+    const loupe = page.getByTestId("mini-ceph-loupe");
+    const move = (pointerType: string, x: number) => area.evaluate((element, { pointerType, x }) => {
+      const r = element.getBoundingClientRect();
+      element.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerType,
+        clientX: r.left + x * r.width, clientY: r.top + 0.6 * r.height }));
+      return r.width / r.height;
+    }, { pointerType, x });
+    expect(await move("mouse", 0.25)).toBeCloseTo(2, 1);
+    await loupe.waitFor();
+    expect(Number(await loupe.getAttribute("data-loupe-nx"))).toBeCloseTo(0.25, 2);
+    await byName("العدسة").click();
+    await move("mouse", 0.4);
+    expect(await loupe.count()).toBe(0);
+    await byName("العدسة").click();
+    await move("touch", 0.72);
+    await loupe.waitFor();
+    expect(Number(await loupe.getAttribute("data-loupe-nx"))).toBeCloseTo(0.72, 2);
+    expect(Number(await loupe.getAttribute("data-loupe-ny"))).toBeCloseTo(0.6, 2);
+    await page.getByTestId("mini-ceph-suggest-btn").click();
+    await page.getByTestId("mini-ceph-unreviewed-guard").waitFor();
+    expect(await byName("حفظ مسودة السيفالو").isEnabled()).toBe(false);
+    await page.getByTestId("mini-ceph-discard-suggested-btn").click();
     await byName("معايرة نقطتين").click();
     await place(0.1, 0.7);
     await place(0.2, 0.7);
@@ -364,6 +386,30 @@ it("saves and reloads tracing from unified analysis with the matching lateral ra
     await page.reload();
     await byName("فتح مسودة 1").waitFor();
     expect(await page.getByText("45 deg", { exact: true }).count()).toBeGreaterThan(0);
+    const lines = area.locator("svg line");
+    const count = await lines.count();
+    await byName("الخطوط").click();
+    expect(await lines.count()).toBeLessThan(count);
+    await byName("الخطوط").click();
+    expect(await lines.count()).toBe(count);
+    await page.getByTestId("mini-ceph-print-btn").click();
+    const dialog = page.getByRole("dialog", { name: "معاينة طباعة التحليل السيفالومتري" });
+    await dialog.waitFor();
+    expect(await dialog.innerText()).toContain("45°");
+    expect((await page.pdf()).subarray(0, 5).toString()).toBe("%PDF-");
+    await dialog.getByRole("button", { name: "إغلاق" }).click();
+    const later = await page.request.post(`${baseUrl}/api/patients/${patient}/documents`, {
+      headers: { Origin: baseUrl },
+      multipart: { file: { name: "follow-up.png", mimeType: "image/png", buffer: Buffer.from(b64, "base64") },
+        kind: "xray", title: "Synthetic follow-up", orthoCaseId: String(b), photoStage: "progress", photoView: "lateral_ceph" },
+    });
+    expect(later.status(), await later.text()).toBe(201);
+    await page.reload();
+    const image = page.getByLabel("صورة السيفالو", { exact: true });
+    await image.selectOption(String((await later.json()).id));
+    expect(await byName("فتح مسودة 1").count()).toBe(0);
+    await image.selectOption(String(doc));
+    await byName("فتح مسودة 1").waitFor();
     await switcher(page).selectOption(String(a));
     await page.getByText("لا توجد أشعة سيفالومترية جانبية صالحة لهذه الحالة.", { exact: false }).waitFor();
     expect(await byName("فتح مسودة 1").count()).toBe(0);
@@ -431,6 +477,17 @@ it("nudges, removes, and restores a selected ceph landmark without touching othe
   } finally { await page.context().close(); }
 }, 90_000);
 
+async function checkCastPrint(page: Page, metrics: Record<string, string>) {
+  await page.getByRole("button", { name: "التقارير والطباعة", exact: true }).first().click();
+  await page.getByRole("button", { name: "معاينة الطباعة / PDF" }).click();
+  for (const [metric, value] of Object.entries(metrics)) {
+    const row = page.locator(`[data-print-metric="${metric}"]`).first();
+    await row.waitFor({ state: "attached", timeout: 6000 });
+    expect(await row.locator("td").nth(1).textContent(), metric).toContain(value);
+  }
+  expect((await page.pdf()).subarray(0, 5).toString()).toBe("%PDF-");
+}
+
 it("resumes a permanent cast draft without overwriting its historical measurements", async () => {
   const { patient, a, b } = await patientCases(), page = await doctorPage();
   try {
@@ -482,15 +539,31 @@ it("resumes a permanent cast draft without overwriting its historical measuremen
     expect(await pane.getByLabel("عرض السن 11 (مم)", { exact: true }).inputValue()).toBe("8");
     expect(await pane.getByLabel("عرض السن 46 (مم)", { exact: true }).inputValue()).toBe("");
     await pane.getByLabel("عرض السن 46 (مم)", { exact: true }).fill("7");
+    await pane.getByLabel(/المسافة العلوية المتاحة/).fill("80");
+    await pane.getByLabel(/المسافة السفلية المتاحة/).fill("68");
+    await pane.getByLabel(/عمق منحنى سبي/).fill("2");
+    await pane.getByLabel(/العرض القاعدي عند الضواحك/).fill("40");
+    await pane.getByLabel(/العرض الشفوي اللساني للسن 41/).fill("8");
+    const contacts = pane.getByLabel(/انزياح نقطة التماس/);
+    for (const [index, mm] of [0, 0, 1, 2, 3].entries()) await contacts.nth(index).fill(String(mm));
     const secondReceipt = page.waitForResponse(r => r.request().method() === "POST" && r.url() === baseUrl + path);
     await button.click();
     expect((await secondReceipt).status()).toBe(201);
     await history.getByText("نسبة بولتون الكلية (12)", { exact: true }).waitFor();
-    expect(await history.getByRole("listitem").first().getByText("87.5%", { exact: true }).count()).toBe(2);
+    for (const metric of ["BOLTON_ANT_RATIO", "BOLTON_ALL_RATIO"]) {
+      expect(await history.getByRole("listitem").first().locator(`[data-cast-metric="${metric}"]`).innerText()).toContain("87.5%");
+    }
     const [completed, historical] = await readDrafts();
     expect(Object.keys(completed.input.toothWidths)).toHaveLength(24);
     expect(historical).toEqual(original);
     expect(completed.id).not.toBe(original.id);
+    await checkCastPrint(page, {
+      BOLTON_ALL_RATIO: "87.5", BOLTON_ANT_EXCESS: "4.9", BOLTON_ALL_EXCESS: "4", CAREY_NET_LOWER: "-3",
+      PONT_MOLAR_IDEAL: "50", LINDER_PREMOLAR_IDEAL: "37.6", KORKHAUS_IDEAL_LU: "20",
+      ASHLEY_HOWE_PCT: "41.7", LITTLE_SUM: "6", PECK_41: "87.5",
+    });
+    await page.goto(patientUrl(patient, "analysis"));
+    await openCastTab();
     await switcher(page).selectOption(String(a));
     await pane.getByTestId("cast-stage-mismatch-notice").waitFor();
     expect(await history.getByRole("listitem").count()).toBe(0);
@@ -515,16 +588,34 @@ it("requires the mixed-stage inputs explicitly and reopens Tanaka–Johnston fro
     const pane = page.getByTestId("mini-cast-workstation");
     await pane.waitFor();
     expect(await pane.innerText()).toContain("الأسنان المختلطة");
+    for (const key of ["sex", "confidence", "space-mode", "canine-source"]) {
+      expect(await pane.getByTestId(`mixed-${key}-select`).inputValue()).toBe("");
+    }
+    await pane.getByTestId("cast-toggle-example-btn").click();
+    await pane.getByTestId("cast-isolated-example-panel").waitFor();
+    await pane.getByTestId("cast-toggle-example-btn").click();
+    expect(await pane.getByLabel("عرض السن 42 (مم)", { exact: true }).inputValue()).toBe("");
     for (const tooth of [42, 41, 31, 32]) {
       await pane.getByLabel(`عرض السن ${tooth} (مم)`, { exact: true }).fill("5.5");
     }
     const button = pane.getByRole("button", { name: "حفظ مسودة القالب", exact: true });
     expect(await button.isEnabled()).toBe(false);
     await pane.getByTestId("mixed-sex-select").selectOption("female");
+    expect(await button.isEnabled()).toBe(false);
     await pane.getByTestId("mixed-confidence-select").selectOption("85");
     await pane.getByTestId("mixed-space-mode-select").selectOption("arch_perimeter");
     await pane.getByTestId("mixed-canine-source-select").selectOption("radiographic");
     await pane.getByLabel("محيط القوس العلوي (مم)", { exact: true }).fill("72.5");
+    await pane.getByLabel("محيط القوس السفلي (مم)", { exact: true }).fill("64");
+    await pane.getByLabel(/مجموع عرض القواطع اللبنية السفلية/).fill("19");
+    for (const [side, premolar, actual, cde] of [["أيمن", "14", "8", "20"], ["أيسر", "15", "9", "21"]]) {
+      const fill = (name: string, value: string) => pane.getByLabel(`${name} · سفلي ${side} (مم)`, { exact: true }).fill(value);
+      await fill("عرض السن المرجعي على القالب", actual);
+      await fill("عرض السن المرجعي على الأشعة", "10");
+      await fill("عرض الناب على الأشعة", "8");
+      await fill("مجموع عرض الضاحكين على الأشعة", premolar);
+      await fill("مجموع عرض الأسنان اللبنية CDE", cde);
+    }
     const receipt = page.waitForResponse(r => r.request().method() === "POST" && r.url() === baseUrl + path);
     await button.click();
     const response = await receipt;
@@ -542,6 +633,10 @@ it("requires the mixed-stage inputs explicitly and reopens Tanaka–Johnston fro
     expect(await pane.getByTestId("mixed-space-mode-select").inputValue()).toBe("arch_perimeter");
     expect(await pane.getByTestId("mixed-canine-source-select").inputValue()).toBe("radiographic");
     expect(await pane.getByLabel("محيط القوس العلوي (مم)", { exact: true }).inputValue()).toBe("72.5");
+    await checkCastPrint(page, {
+      TJ_PRED_U: "22", HIXON_PRED_LR: "19.7", HIXON_PRED_LL: "20.3", STALEY_PRED_LR: "20",
+      STALEY_PRED_LL: "20.7", LEEWAY_TOTAL_L: "2.7", INCISOR_LIAB_L: "3",
+    });
     const { revision } = await response.json();
     const newStage = await authedMutation(path, h.sessions.doctorA, "PUT", JSON.stringify({
       expectedRevision: revision, workspace: { orthoCoreCase: { clinicalExam: { intraoral: {
@@ -569,6 +664,7 @@ it("opens unlinked legacy reports from either case without moving the study or i
       canvas.height = 60;
       return canvas.toDataURL("image/png").split(",")[1];
     });
+    const studyDocs = new Map<number, number>();
     async function seedStudy(owner: number, caseId: number | null, fileCase: number) {
       const upload = await page.request.post(`${baseUrl}/api/patients/${owner}/documents`, {
         headers: { Origin: baseUrl },
@@ -584,6 +680,7 @@ it("opens unlinked legacy reports from either case without moving the study or i
       // End the fixture's draft so each case can have its own historical study.
       await db.query("UPDATE ceph_analyses SET status='completed', completed_by=$2, completed_at=now() WHERE id=$1",
         [result.rows[0].id, TEST_USERS.doctorA.username]);
+      studyDocs.set(Number(result.rows[0].id), doc);
       return Number(result.rows[0].id);
     }
     const old = await seedStudy(patient, null, a);
@@ -617,6 +714,16 @@ it("opens unlinked legacy reports from either case without moving the study or i
     await matched.locator(link(studyA)).waitFor();
     expect(await unlinked.locator(link(old)).count()).toBe(1);
     expect(await page.locator(link(studyB)).count()).toBe(0);
+    await page.goto(`${baseUrl}/ceph/${old}`);
+    const edit = page.getByRole("link", { name: "فتح في محرر السيفالو الموحّد" });
+    expect(await edit.count()).toBe(0);
+    await page.goto(`${baseUrl}/ceph/${studyA}`);
+    await edit.click();
+    const image = page.getByLabel("صورة السيفالو", { exact: true });
+    await image.waitFor();
+    expect(await image.inputValue()).toBe(String(studyDocs.get(studyA)));
+    expect(await switcher(page).inputValue()).toBe(String(a));
+    expect(await page.getByTestId("mini-ceph-raster").count()).toBe(1);
     expect(await rows()).toEqual(before);
     const denied = await authedGet(`/api/patients/${patient}/ceph`, h.sessions.reception);
     expect(denied.status).toBe(403);
@@ -721,3 +828,125 @@ it("saves a presentation copy from patient files without changing or replacing t
     throw new Error(`Synthetic presentation copy step: ${step}`, {cause:error});
   } finally { await page.context().close(); }
 }, 90_000);
+
+
+it("retains unsaved cast inputs when the stage save fails", async () => {
+  const { patient, b } = await patientCases(), page = await doctorPage();
+  try {
+    await page.goto(patientUrl(patient, "analysis"));
+    await page.getByRole("navigation", { name: "أقسام القياسات والتحليلات" }).getByRole("button", { name: /القياسات اليدوية والنماذج/ }).click();
+    const pane = page.getByTestId("mini-cast-workstation");
+    const stage = pane.getByTestId("cast-stage-select");
+    await stage.selectOption({ label: "أسنان دائمة مكتملة (Permanent Dentition)" });
+    const saved = page.waitForResponse(r => r.request().method() === "PUT" && r.url() === baseUrl + workspacePath(patient, b));
+    await pane.getByTestId("cast-save-stage-btn").click();
+    expect((await saved).status()).toBe(200);
+    const tooth = pane.getByLabel("عرض السن 11 (مم)", { exact: true });
+    await tooth.fill("8.25");
+    await page.route(baseUrl + workspacePath(patient, b), route => route.request().method() === "PUT"
+      ? route.fulfill({ status: 503, json: { error: "Synthetic temporary failure" } }) : route.continue());
+    await stage.selectOption({ label: "أسنان مختلطة مبكرة (Early Mixed Dentition)" });
+    await pane.getByTestId("cast-save-stage-btn").click();
+    await pane.getByTestId("cast-stage-error").waitFor({ timeout: 6000 });
+    expect(await tooth.inputValue()).toBe("8.25");
+    expect(await pane.getByTestId("cast-recorded-stage-badge").innerText()).toContain("دائمة");
+  } finally { await page.context().close(); }
+}, 90_000);
+
+it("reopens a calibrated OBJ measurement only with its source document and case", async () => {
+  const { patient, b, a } = await patientCases(), page = await doctorPage();
+  try {
+    const upload = await page.request.post(`${baseUrl}/api/patients/${patient}/documents`, {
+      headers: { Origin: baseUrl },
+      multipart: { file: { name: "triangle.obj", mimeType: "model/obj", buffer: Buffer.from("v 0 0 0\nv 3 0 0\nv 0 4 0\nf 1 2 3\n") },
+        kind: "other", title: "triangle.obj", orthoCaseId: String(b), photoStage: "initial" },
+    });
+    expect(upload.status(), await upload.text()).toBe(201);
+    const doc = (await upload.json()).id;
+    const openViewer = async () => {
+      await page.goto(`${baseUrl}/patients/${patient}?tab=treatment&sub=ortho`);
+      const sessions = page.getByRole("button", { name: /الشدّات والجلسات/ });
+      await sessions.waitFor();
+      expect(await sessions.getAttribute("aria-pressed")).toBe("true");
+      await page.getByRole("button", { name: "القياسات والتحليلات", exact: true }).click({ timeout: 5000 });
+      await page.getByRole("navigation", { name: "أقسام القياسات والتحليلات" }).getByRole("button", { name: /النماذج 3D/ }).click();
+    };
+    await openViewer();
+    const viewer = page.getByTestId("model3d-viewer");
+    const btn = (name: string) => viewer.getByRole("button", { name, exact: true });
+    await viewer.getByTestId("model3d-calibration-status").waitFor({ timeout: 6000 });
+    await btn("أمامي").click();
+    await btn("أدوات القياس 3D").click();
+    const vertex = (x: number, y: number) => viewer.locator("canvas").evaluate((el, { x, y }) => {
+      const r = el.getBoundingClientRect();
+      el.dispatchEvent(new MouseEvent("click", { bubbles: true,
+        clientX: r.left + r.width * (0.5 + (x - 1.5) * 55.8 / 760),
+        clientY: r.top + r.height * (0.5 - (y - 2) * 55.8 / 360) }));
+    }, { x, y });
+    await vertex(0, 0);
+    await vertex(3, 0);
+    expect(await btn("حفظ ضمن الحالة").isEnabled()).toBe(false);
+    await viewer.getByLabel(/الطول المعلوم/).fill("6");
+    await btn("اعتماد المعايرة").click({ timeout: 4000 });
+    expect(await btn("حفظ ضمن الحالة").isEnabled()).toBe(false); // Calibration is not a measurement.
+    await vertex(0, 0);
+    expect(await btn("حفظ ضمن الحالة").isEnabled()).toBe(false);
+    await vertex(0, 4);
+    expect(await viewer.getByPlaceholder("mm", { exact: true }).inputValue()).toBe("8");
+    const saved = page.waitForResponse(r => r.request().method() === "PUT" && r.url() === baseUrl + workspacePath(patient, b), { timeout: 8000 });
+    await btn("حفظ ضمن الحالة").click();
+    expect((await saved).status()).toBe(200);
+    await openViewer();
+    const summary = page.getByTestId("scanner-summary");
+    await summary.waitFor({ timeout: 6000 });
+    expect(await summary.innerText()).toContain(`[3D doc-${doc} · T0 · rev 1] · 2 mm/unit`);
+    expect(await summary.innerText()).toContain("8 mm");
+    const second = await page.request.post(`${baseUrl}/api/patients/${patient}/documents`, {
+      headers: { Origin: baseUrl },
+      multipart: { file: { name: "small.stl", mimeType: "model/stl", buffer: Buffer.from(
+        "solid small\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 0.003 0 0\nvertex 0 0.004 0\nendloop\nendfacet\nendsolid small\n") },
+        kind: "other", title: "small.stl", orthoCaseId: String(b), photoStage: "progress" },
+    });
+    expect(second.status(), await second.text()).toBe(201);
+    await openViewer();
+    const select = page.locator("select").filter({ has: page.locator("option", { hasText: "small.stl" }) });
+    await select.selectOption({ label: "small.stl" });
+    await viewer.getByTestId("model3d-calibration-status").waitFor();
+    expect(await summary.count()).toBe(0);
+    await btn("أمامي").click();
+    await btn("أدوات القياس 3D").click();
+    await vertex(0, 0);
+    await vertex(3, 0);
+    await viewer.getByLabel(/الطول المعلوم/).fill("6");
+    await btn("اعتماد المعايرة").click();
+    await vertex(0, 0);
+    await vertex(0, 4);
+    expect(await viewer.getByPlaceholder("mm", { exact: true }).inputValue()).toBe("8");
+    // Switching the tool must not relabel the previous caliper distance as a tooth width.
+    const measurement = viewer.getByPlaceholder("mm", { exact: true });
+    const fdi = viewer.getByPlaceholder("FDI", { exact: true });
+    await btn("عرض سن FDI").click();
+    expect(await measurement.inputValue()).toBe("");
+    expect(await btn("حفظ ضمن الحالة").isEnabled()).toBe(false);
+    await fdi.fill("21");
+    await vertex(0, 0);
+    await vertex(0, 4);
+    expect(await measurement.inputValue()).toBe("8");
+    expect(await viewer.locator('input[type="text"]').first().inputValue()).toContain("#21");
+    expect(await btn("تسجيل عرض السن").isEnabled()).toBe(true);
+    await fdi.fill("22");
+    expect(await measurement.inputValue()).toBe("");
+    await fdi.fill("2");
+    await measurement.fill("7");
+    expect(await btn("تسجيل عرض السن").isEnabled()).toBe(false);
+    expect(await btn("حفظ القياس").isEnabled()).toBe(false);
+    expect(await btn("حفظ ضمن الحالة").isEnabled()).toBe(false);
+    await btn("مسافة نقطتين").click();
+    expect(await measurement.inputValue()).toBe("");
+    await select.selectOption({ label: "triangle.obj" });
+    await summary.waitFor();
+    expect(await summary.innerText()).toContain("8 mm");
+    await switcher(page).selectOption(String(a));
+    await summary.waitFor({ state: "detached", timeout: 6000 });
+  } finally { await page.context().close(); }
+}, 120_000);
