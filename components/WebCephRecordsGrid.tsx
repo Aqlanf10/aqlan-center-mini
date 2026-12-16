@@ -437,7 +437,7 @@ export function WebCephRecordsGrid({
                                   : isLaunching
                                   ? "جارٍ الفتح…"
                                   : studyForDoc
-                                  ? `عرض الأرشيف (#${studyForDoc.id}) ←`
+                                  ? `فتح التحليل (#${studyForDoc.id}) ←`
                                   : "الرسم من «القياسات والتحليلات ← السيفالو»"}
                               </span>
                             </button>
