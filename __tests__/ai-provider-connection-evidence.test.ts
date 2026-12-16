@@ -132,6 +132,25 @@ describe("provider connection evidence belongs to saved configuration", () => {
     });
   });
 
+  it("returns the normalized single-line historical diagnostic instead of its raw text", () => {
+    const config = { ...historical, lastTestMessage: "  synthetic\nREADY\t  verified  " };
+    expect(toAiProviderView(config)).toMatchObject({
+      lastTestOk: true, lastTestMessage: "synthetic READY verified",
+    });
+    expect(config.lastTestMessage).toContain("\n");
+  });
+
+  it("bounds the returned historical diagnostic to the sanitizer limit", () => {
+    const message = "synthetic " + "x".repeat(200);
+    const view = toAiProviderView({ ...historical, lastTestMessage: message });
+    expect(view.lastTestMessage).toBe(message.slice(0, 159) + "…");
+    expect(view.lastTestOk).toBe(true);
+  });
+
+  it("does not expose whitespace-only historical diagnostics", () => {
+    expect(toAiProviderView({ ...historical, lastTestMessage: " \n\t " }).lastTestMessage).toBeNull();
+  });
+
   it("persists saved-key evidence only under matching transport configuration", async () => {
     expect(await testAiProviderConnection(row.id)).toEqual(outcome);
     expect(testConnection.mock.calls[0][0].apiKeyEnc).toBe(row.api_key_enc);
