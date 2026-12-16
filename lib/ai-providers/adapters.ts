@@ -17,7 +17,7 @@ import type { AIProviderAdapter, AiProviderConfig, AiProtocolType } from "./type
 function safeAdapterDetail(raw: string | null | undefined, apiKey: string): string | null {
   const full = sanitizeProviderDetail(raw, 1000);
   if (full === null) return null;
-  if (apiKey && (raw?.includes(apiKey) || full.includes(apiKey))) return null;
+  if (containsCredentialEcho(apiKey, raw ?? "", full)) return null;
   return sanitizeProviderDetail(full);
 }
 
