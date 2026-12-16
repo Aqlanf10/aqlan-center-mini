@@ -657,8 +657,14 @@ export async function testAiProviderConnection(
       credentialCheckFailed = true;
     }
   }
-  if (credentialCheckFailed || (testedKey && outcome.message.includes(testedKey))) {
+  const safeMessage = sanitizeProviderDetail(outcome.message);
+  if (credentialCheckFailed || safeMessage === null ||
+      (testedKey && (outcome.message.includes(testedKey) || safeMessage.includes(testedKey)))) {
     outcome = { ok: false, message: "تعذّر اعتماد نتيجة الاختبار بأمان.", latencyMs: outcome.latencyMs };
+  } else {
+    // Apply the same diagnostic boundary to fresh evidence before the response,
+    // stored result, or audit can consume it, not only when reading history.
+    outcome = { ...outcome, message: safeMessage };
   }
 
   // A temporary key can be tested, but its result is not evidence about the saved credential.
