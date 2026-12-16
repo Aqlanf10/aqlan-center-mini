@@ -44,9 +44,11 @@ describe("إقفال الوردية — جردٌ أعمى وفرقٌ لا يُق
   it("تظهر الوردية للاستقبال وتفاصيل الدرج للإدارة", async () => {
     const response = await fetch(`${baseUrl}/api/shifts`, { headers: { cookie: h.sessions.reception.cookie } });
     expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe("private, no-store");
     const payload = await response.json();
     expect(payload).toEqual({ open: { id: shiftId } });
     const admin = await fetch(`${baseUrl}/api/shifts`, { headers: { cookie: h.sessions.admin.cookie } });
+    expect(admin.headers.get("cache-control")).toBe("private, no-store");
     expect((await admin.json()).drawer?.expected).toBeTruthy();
   });
 
@@ -54,6 +56,7 @@ describe("إقفال الوردية — جردٌ أعمى وفرقٌ لا يُق
     // المتوقَّع = الافتتاحي ١٠٠٠ (لا حركة في وردية الاختبار)؛ المعدود ١٧٧٧ ⇒ زيادة ٧٧٧.
     const response = await close({ id: shiftId, counted: { YER: "1777", SAR: "0", USD: "0" } });
     expect(response.status).toBe(409);
+    expect(response.headers.get("cache-control")).toBe("private, no-store");
     const payload = await response.json();
     expect(payload.code).toBe("difference_reason_required");
     expect(payload.message).toContain("سبب الفرق");
@@ -68,6 +71,7 @@ describe("إقفال الوردية — جردٌ أعمى وفرقٌ لا يُق
       differenceReason: "مبلغ زائد تركه مريض للتسوية غدًا",
     });
     expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe("private, no-store");
     const closed = await response.json();
     expect(closed).toEqual({ id: shiftId });
     const { rows: [audit] } = await db.query<{ details: Record<string, unknown> }>(
