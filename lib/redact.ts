@@ -112,15 +112,17 @@ const PROVIDER_DETAIL_FORBIDDEN: RegExp[] = [
   /BEGIN (RSA )?PRIVATE KEY/,
 ];
 
-/** Detect percent-encoded credential parameter names before diagnostic truncation. */
+/** Detect encoded credential parameter names before diagnostic truncation. */
 function hasEncodedCredentialQuery(detail: string): boolean {
-  for (const match of detail.matchAll(/[?&]([^=\s&#]+)\s*=/g)) {
+  for (const match of detail.matchAll(/[?&]([^=?\s&#]+)\s*=/g)) {
     const name = match[1];
     if (!name.includes("%")) continue;
-    // Decode ASCII percent escapes in the name only, never the credential value.
     const decoded = name.replace(/%([0-9a-f]{2})/gi, (_, hex: string) =>
       String.fromCharCode(Number.parseInt(hex, 16)),
     );
+    // Nested or malformed escapes in a parameter name are ambiguous. Suppress
+    // the entire diagnostic rather than guessing how a downstream parser decodes it.
+    if (decoded.includes("%")) return true;
     if (/^(?:key|api[_-]?key|access[_-]?token|token|client[_-]?secret|password)$/i.test(decoded)) {
       return true;
     }
