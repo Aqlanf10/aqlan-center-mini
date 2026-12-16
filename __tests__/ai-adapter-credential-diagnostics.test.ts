@@ -51,3 +51,39 @@ describe("adapter diagnostics never truncate a credential echo into a visible fr
     expect(result.message).toContain("synthetic quota exhausted");
   });
 });
+
+describe("successful provider payloads cannot echo a credential", () => {
+  function payload(protocol: AiProtocolType, content: string, model: string) {
+    if (protocol === "openai-responses") return {
+      status: "completed", model, output: [{ type: "message", role: "assistant", status: "completed", content: [{ type: "output_text", text: content }] }],
+    };
+    if (protocol === "anthropic-compatible") return { content: [{ text: content }] };
+    if (protocol === "google-gemini") return { candidates: [{ content: { parts: [{ text: content }] } }] };
+    return { model, choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content } }] };
+  }
+
+  it.each(protocols)("rejects a credential echoed in successful chat text: %s", async (protocol, baseUrl) => {
+    const fetchImpl = vi.fn(async () => new Response(JSON.stringify(payload(protocol, "echo " + key, "synthetic-model")), { status: 200 }));
+    const result = await getProviderAdapter(protocol).chat({ messages: [{ role: "user", content: "synthetic" }], fetchImpl }, config(protocol, baseUrl));
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(result.ok).toBe(false);
+    expect(result.content).toBe("");
+    expect(JSON.stringify(result)).not.toContain(key);
+  });
+
+  it.each(protocols.slice(0, 2))("rejects an echoed credential as OpenAI response model: %s", async (protocol, baseUrl) => {
+    const fetchImpl = vi.fn(async () => new Response(JSON.stringify(payload(protocol, "READY", key)), { status: 200 }));
+    const result = await getProviderAdapter(protocol).testConnection(config(protocol, baseUrl), fetchImpl);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(result.ok).toBe(false);
+    expect(result.message).not.toContain(key);
+  });
+
+  it.each(protocols)("preserves normal successful responses: %s", async (protocol, baseUrl) => {
+    const fetchImpl = vi.fn(async () => new Response(JSON.stringify(payload(protocol, "READY", "synthetic-model")), { status: 200 }));
+    const result = await getProviderAdapter(protocol).chat({ messages: [{ role: "user", content: "synthetic" }], fetchImpl }, config(protocol, baseUrl));
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(result.ok).toBe(true);
+    expect(result.content).toBe("READY");
+  });
+});

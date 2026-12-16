@@ -21,6 +21,11 @@ function safeAdapterDetail(raw: string | null | undefined, apiKey: string): stri
   return sanitizeProviderDetail(full);
 }
 
+// Successful provider payloads are untrusted too; never return an echoed credential.
+function containsCredentialEcho(apiKey: string, ...values: string[]): boolean {
+  return Boolean(apiKey && values.some((value) => value.includes(apiKey)));
+}
+
 function joinUrl(baseUrl: string, path: string): string {
   return `${baseUrl.replace(/\/+$/, "")}${path.startsWith("/") ? path : `/${path}`}`;
 }
@@ -221,6 +226,9 @@ export class OpenAiCompatibleAdapter implements AIProviderAdapter {
       if (requireCompleteResponse && !responseModel) {
         return { ok: false, content: "", model: config.model, latencyMs: Date.now() - started, error: "لم يحدد رد OpenAI النموذج الذي نفذ الطلب." };
       }
+      if (containsCredentialEcho(apiKey, content, responseModel)) {
+        return { ok: false, content: "", model: config.model, latencyMs: Date.now() - started, error: "أعاد المزود بيانات اعتماد غير متوقعة." };
+      }
       return { ok: true, content, model: responseModel || config.model, latencyMs: Date.now() - started };
     } catch (err) {
       const isTimeout = err instanceof Error
@@ -370,6 +378,9 @@ export class AnthropicCompatibleAdapter implements AIProviderAdapter {
         return { ok: false, content: "", model: config.model, latencyMs: Date.now() - started, error: "أعاد Anthropic ناتجاً فارغاً." };
       }
 
+      if (containsCredentialEcho(apiKey, content)) {
+        return { ok: false, content: "", model: config.model, latencyMs: Date.now() - started, error: "أعاد المزود بيانات اعتماد غير متوقعة." };
+      }
       return { ok: true, content, model: config.model, latencyMs: Date.now() - started };
     } catch (err) {
       const isTimeout = err instanceof Error
@@ -494,6 +505,9 @@ export class GoogleGeminiAdapter implements AIProviderAdapter {
         return { ok: false, content: "", model: config.model, latencyMs: Date.now() - started, error: "أعاد Gemini ناتجاً فارغاً." };
       }
 
+      if (containsCredentialEcho(apiKey, content)) {
+        return { ok: false, content: "", model: config.model, latencyMs: Date.now() - started, error: "أعاد المزود بيانات اعتماد غير متوقعة." };
+      }
       return { ok: true, content, model: config.model, latencyMs: Date.now() - started };
     } catch (err) {
       const isTimeout = err instanceof Error
@@ -609,6 +623,7 @@ export class OpenAiResponsesAdapter implements AIProviderAdapter {
       if (typeof payload.model !== "string" || !payload.model.trim()) {
         return fail("لم يحدد رد OpenAI النموذج الذي نفذ الطلب.");
       }
+      if (containsCredentialEcho(apiKey, content, payload.model)) return fail("أعاد المزود بيانات اعتماد غير متوقعة.");
       return { ok: true, content, model: payload.model, latencyMs: Date.now() - started };
     } catch {
       return fail("تعذر الاتصال بـ OpenAI أو انتهت المهلة.");
