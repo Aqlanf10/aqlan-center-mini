@@ -72,7 +72,7 @@ export type AuditAction =
   /* (CHAIR-1) إقرار الجاهزية للكرسي، وتجاوز الطوارئ بسببٍ مكتوب، وتأجيل الدفع عند الشبّاك. */
   | "visit.clear" | "visit.clearance_bypass" | "visit.payment_deferred"
   | "visit.reception_handoff_completed"
-  | "document.upload" | "document.remove"
+  | "document.upload" | "document.remove" | "document.appearance.save"
   /* (P3-6) مرفق سند صرف — صورة إيصال أو فاتورة مورّد. */
   | "expense.attachment"
   | "document.upload.rejected_signature"
@@ -282,6 +282,7 @@ export const AUDIT_LABEL: Record<AuditAction, string> = {
   "visit.payment_deferred": "تأجيل الدفع عند الشبّاك",
   "visit.reception_handoff_completed": "إنهاء متابعة الاستقبال للزيارة — دون إثبات سداد",
   "document.upload": "رفع مستند",
+  "document.appearance.save": "حفظ مظهر صورة على المستند نفسه",
   "expense.attachment": "إرفاق إيصال بسند صرف",
   "document.upload.rejected_signature": "رفع مرفوض — بصمة المحتوى لا تطابق النوع",
   "document.remove": "إخفاء مستند",

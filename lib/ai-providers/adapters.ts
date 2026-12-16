@@ -12,6 +12,26 @@ import { decryptSecret } from "../secretbox";
 import { assertSafeOutboundUrl, sanitizeCustomHeaders } from "../safe-outbound-url";
 import type { AIProviderAdapter, AiProviderConfig, AiProtocolType } from "./types";
 
+// Check the actual credential against the full diagnostic before the shared
+// sanitizer truncates it. The registry cannot recover a truncated key echo.
+function safeAdapterDetail(raw: string | null | undefined, apiKey: string): string | null {
+  const full = sanitizeProviderDetail(raw, 1000);
+  if (full === null) return null;
+  if (containsCredentialEcho(apiKey, raw ?? "", full)) return null;
+  return sanitizeProviderDetail(full);
+}
+
+// Successful provider payloads are untrusted too; never return an echoed credential.
+function containsCredentialEcho(apiKey: string, ...values: string[]): boolean {
+  if (!apiKey) return false;
+  const compactKey = apiKey.replace(/\s+/gu, "");
+  // A provider may wrap an echoed token across lines (Responses also joins
+  // text parts with newlines). Only use compact matching for long credentials
+  // to avoid rejecting ordinary text merely containing a short token.
+  return values.some((value) => value.includes(apiKey)
+    || (compactKey.length >= 16 && value.replace(/\s+/gu, "").includes(compactKey)));
+}
+
 function joinUrl(baseUrl: string, path: string): string {
   return `${baseUrl.replace(/\/+$/, "")}${path.startsWith("/") ? path : `/${path}`}`;
 }
@@ -185,7 +205,7 @@ export class OpenAiCompatibleAdapter implements AIProviderAdapter {
       if (!response.ok) {
         /* (P2-FIX-4) تفصيلة المزود الخام تُعقَّم: بريئة ⇒ ملخص مُقيَّد،
            حاملة سرّ/مسار/رابط ⇒ التصنيف الآمن العام — لا رسالة خام. */
-        const detail = sanitizeProviderDetail(payload?.error?.message ?? payload?.message);
+        const detail = safeAdapterDetail(payload?.error?.message ?? payload?.message, apiKey);
         return { ok: false, content: "", model: config.model, latencyMs: Date.now() - started, error: `رفض المزوّد (${config.name}): ${providerFailureCategory(response.status)}${detail ? ` — ${detail}` : ""}` };
       }
 
@@ -212,11 +232,14 @@ export class OpenAiCompatibleAdapter implements AIProviderAdapter {
       if (requireCompleteResponse && !responseModel) {
         return { ok: false, content: "", model: config.model, latencyMs: Date.now() - started, error: "لم يحدد رد OpenAI النموذج الذي نفذ الطلب." };
       }
+      if (containsCredentialEcho(apiKey, content, responseModel)) {
+        return { ok: false, content: "", model: config.model, latencyMs: Date.now() - started, error: "أعاد المزود بيانات اعتماد غير متوقعة." };
+      }
       return { ok: true, content, model: responseModel || config.model, latencyMs: Date.now() - started };
     } catch (err) {
       const isTimeout = err instanceof Error
         && (err.name === "TimeoutError" || err.name === "AbortError" || /timeout|aborted/i.test(err.message));
-      const detail = isTimeout ? null : sanitizeProviderDetail(err instanceof Error ? err.message : undefined);
+      const detail = isTimeout ? null : safeAdapterDetail(err instanceof Error ? err.message : undefined, apiKey);
       return { ok: false, content: "", model: config.model, latencyMs: Date.now() - started, error: isTimeout
         ? `انتهت مهلة الاتصال بـ (${config.name}).${detail ? ` — ${detail}` : ""}`
         : directOpenAi
@@ -352,7 +375,7 @@ export class AnthropicCompatibleAdapter implements AIProviderAdapter {
 
       if (!response.ok) {
         /* (P2-FIX-4) تعقيم تفصيلة المزود الخام قبل أي خروج أو تخزين. */
-        const detail = sanitizeProviderDetail(payload?.error?.message);
+        const detail = safeAdapterDetail(payload?.error?.message, apiKey);
         return { ok: false, content: "", model: config.model, latencyMs: Date.now() - started, error: `رفض Anthropic: ${providerFailureCategory(response.status)}${detail ? ` — ${detail}` : ""}` };
       }
 
@@ -361,11 +384,14 @@ export class AnthropicCompatibleAdapter implements AIProviderAdapter {
         return { ok: false, content: "", model: config.model, latencyMs: Date.now() - started, error: "أعاد Anthropic ناتجاً فارغاً." };
       }
 
+      if (containsCredentialEcho(apiKey, content)) {
+        return { ok: false, content: "", model: config.model, latencyMs: Date.now() - started, error: "أعاد المزود بيانات اعتماد غير متوقعة." };
+      }
       return { ok: true, content, model: config.model, latencyMs: Date.now() - started };
     } catch (err) {
       const isTimeout = err instanceof Error
         && (err.name === "TimeoutError" || err.name === "AbortError" || /timeout|aborted/i.test(err.message));
-      const detail = isTimeout ? null : sanitizeProviderDetail(err instanceof Error ? err.message : undefined);
+      const detail = isTimeout ? null : safeAdapterDetail(err instanceof Error ? err.message : undefined, apiKey);
       return { ok: false, content: "", model: config.model, latencyMs: Date.now() - started, error: isTimeout
         ? `انتهت مهلة الاتصال بـ Anthropic.${detail ? ` — ${detail}` : ""}`
         : `تعذر الاتصال بـ Anthropic.${detail ? ` — ${detail}` : ""}` };
@@ -476,7 +502,7 @@ export class GoogleGeminiAdapter implements AIProviderAdapter {
 
       if (!response.ok) {
         /* (P2-FIX-4) تعقيم تفصيلة المزود الخام قبل أي خروج أو تخزين. */
-        const detail = sanitizeProviderDetail(payload?.error?.message);
+        const detail = safeAdapterDetail(payload?.error?.message, apiKey);
         return { ok: false, content: "", model: config.model, latencyMs: Date.now() - started, error: `رفض Gemini: ${providerFailureCategory(response.status)}${detail ? ` — ${detail}` : ""}` };
       }
 
@@ -485,11 +511,14 @@ export class GoogleGeminiAdapter implements AIProviderAdapter {
         return { ok: false, content: "", model: config.model, latencyMs: Date.now() - started, error: "أعاد Gemini ناتجاً فارغاً." };
       }
 
+      if (containsCredentialEcho(apiKey, content)) {
+        return { ok: false, content: "", model: config.model, latencyMs: Date.now() - started, error: "أعاد المزود بيانات اعتماد غير متوقعة." };
+      }
       return { ok: true, content, model: config.model, latencyMs: Date.now() - started };
     } catch (err) {
       const isTimeout = err instanceof Error
         && (err.name === "TimeoutError" || err.name === "AbortError" || /timeout|aborted/i.test(err.message));
-      const detail = isTimeout ? null : sanitizeProviderDetail(err instanceof Error ? err.message : undefined);
+      const detail = isTimeout ? null : safeAdapterDetail(err instanceof Error ? err.message : undefined, apiKey);
       return { ok: false, content: "", model: config.model, latencyMs: Date.now() - started, error: isTimeout
         ? `انتهت مهلة الاتصال بـ Gemini.${detail ? ` — ${detail}` : ""}`
         : `تعذر الاتصال بـ Gemini.${detail ? ` — ${detail}` : ""}` };
@@ -567,7 +596,7 @@ export class OpenAiResponsesAdapter implements AIProviderAdapter {
         output?: Array<{ type?: string; role?: string; status?: string; content?: Array<{ type?: string; text?: string }> }>;
       } | null;
       if (!response.ok) {
-        const detail = sanitizeProviderDetail(payload?.error?.message);
+        const detail = safeAdapterDetail(payload?.error?.message, apiKey);
         return fail(`رفض OpenAI: ${providerFailureCategory(response.status)}${detail ? ` — ${detail}` : ""}`);
       }
       if (payload?.status !== "completed" || payload.error != null || payload.incomplete_details != null) return fail("لم يكتمل رد OpenAI.");
@@ -600,6 +629,7 @@ export class OpenAiResponsesAdapter implements AIProviderAdapter {
       if (typeof payload.model !== "string" || !payload.model.trim()) {
         return fail("لم يحدد رد OpenAI النموذج الذي نفذ الطلب.");
       }
+      if (containsCredentialEcho(apiKey, content, payload.model)) return fail("أعاد المزود بيانات اعتماد غير متوقعة.");
       return { ok: true, content, model: payload.model, latencyMs: Date.now() - started };
     } catch {
       return fail("تعذر الاتصال بـ OpenAI أو انتهت المهلة.");

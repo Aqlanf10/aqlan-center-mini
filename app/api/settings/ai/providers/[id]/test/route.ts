@@ -83,8 +83,11 @@ export async function POST(
       session.username,
       session.role,
     );
-    return privateJson(apiKey !== undefined && outcome.ok
-      ? { ...outcome, message: outcome.message + " — اختبار مفتاح مؤقت فقط؛ لم يُعتمد المفتاح المحفوظ." }
+    // The registry already annotates real temporary-key successes. Retain
+    // the route's defensive annotation without duplicating that warning.
+    const temporaryKeyWarning = " — اختبار مفتاح مؤقت فقط؛ لم يُعتمد المفتاح المحفوظ.";
+    return privateJson(apiKey !== undefined && outcome.ok && !outcome.message.endsWith(temporaryKeyWarning)
+      ? { ...outcome, message: outcome.message + temporaryKeyWarning }
       : outcome);
   } catch {
     // Unexpected errors can contain arbitrary secrets. Return a generic failure.

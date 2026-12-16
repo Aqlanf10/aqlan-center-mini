@@ -146,7 +146,7 @@ it("edits photos in both cases and reopens each original with its own crop and a
       { caseId: a, photo: older, otherTitle: current.title, ratio: "1:1", size: [64, 64], annotation: { type: "point" } },
       { caseId: b, photo: current, otherTitle: older.title, ratio: "4:3", size: [85, 64], annotation: { type: "text", text: "Only B" } },
     ] as const;
-    const canvas = page.locator("canvas:visible");
+    const canvas = page.getByTestId("photo-editor-canvas");
     const dimensions = () => canvas.evaluate(el => [(el as HTMLCanvasElement).width, (el as HTMLCanvasElement).height]);
     const pixels = () => canvas.evaluate(el => (el as HTMLCanvasElement).toDataURL());
     const editedPixels = new Map<number, string>();
@@ -157,14 +157,16 @@ it("edits photos in both cases and reopens each original with its own crop and a
       await originalEditor(page, photo.title).click();
       expect(await originalEditor(page, otherTitle).count()).toBe(0);
       await expect.poll(dimensions).toEqual([96, 64]);
+      await page.getByRole("button", { name: "القص والتدوير", exact: true }).click();
       await page.getByRole("button", { name: ratio, exact: true }).click();
+      await page.getByRole("button", { name: "الرسم والتعليق", exact: true }).click();
       await expect.poll(dimensions).toEqual(size);
       const cropped = await pixels();
       if (annotation.type === "point") {
         await page.getByRole("button", { name: "نقطة", exact: true }).click();
       } else {
         await page.getByRole("button", { name: "نص", exact: true }).click();
-        await page.getByPlaceholder("نص التعليق...").fill(annotation.text);
+        await page.getByPlaceholder("اكتب نص التعليق ثم انقر على الصورة...").fill(annotation.text);
       }
       await canvas.click();
       await page.getByRole("button", { name: /مسح جميع التعليقات \(1\)/ }).waitFor();
@@ -188,6 +190,7 @@ it("edits photos in both cases and reopens each original with its own crop and a
       await switcher(page).selectOption(String(caseId));
       await originalEditor(page, photo.title).click();
       expect(await originalEditor(page, otherTitle).count()).toBe(0);
+      await page.getByRole("button", { name: "الرسم والتعليق", exact: true }).click();
       await expect.poll(dimensions).toEqual(size);
       await page.getByRole("button", { name: /مسح جميع التعليقات \(1\)/ }).waitFor();
       await expect.poll(pixels).toBe(editedPixels.get(caseId));
@@ -199,7 +202,7 @@ it("edits photos in both cases and reopens each original with its own crop and a
       expect(media).toHaveLength(2);
       expect(media.every(item => item.orthoCaseId === caseId)).toBe(true);
       expect(media.find(item => item.id === `doc-${photo.id}`)).toMatchObject({
-        editorState: { cropRatio: ratio, annotations: [expect.objectContaining(annotation)] },
+        editorState: { advanced: { aspectPreset: ratio }, annotations: [expect.objectContaining(annotation)] },
       });
       expect(media.find(item => item.parentMediaId === `doc-${photo.id}`)).toBeDefined();
     }
@@ -611,5 +614,102 @@ it("opens unlinked legacy reports from either case without moving the study or i
     expect(denied.status).toBe(403);
     const deniedPrint = await authedGet(`/print/ceph/${old}`, h.sessions.reception);
     expect(await deniedPrint.text()).not.toContain("Digital Cephalometric Report");
+  } finally { await page.context().close(); }
+}, 90_000);
+
+it("saves a presentation copy from patient files without changing or replacing the original raster", async () => {
+  const { patient, b } = await patientCases(), page = await doctorPage();
+  let step = "open patient files";
+  page.setDefaultTimeout(8_000);
+  const title = "Synthetic ceph raster for document editor";
+  try {
+    await page.goto(`${baseUrl}/patients/${patient}?tab=files`,{waitUntil:"domcontentloaded"});
+    step = "generate synthetic raster";
+    const encoded = await page.evaluate(() => {
+      const canvas = document.createElement("canvas");
+      canvas.width = 120; canvas.height = 80;
+      const ctx = canvas.getContext("2d")!;
+      ctx.fillStyle = "#38bdf8"; ctx.fillRect(0, 0, 120, 80);
+      return canvas.toDataURL("image/png").split(",")[1];
+    });
+    const originalBytes = Buffer.from(encoded, "base64");
+    const collection = `${baseUrl}/api/patients/${patient}/documents`;
+    step = "upload original";
+    const uploaded = await page.request.post(collection, {
+      headers: { Origin: baseUrl }, timeout:8_000,
+      multipart: { file: {name:"source.png", mimeType:"image/png", buffer:originalBytes},
+        kind:"xray", title, orthoCaseId:String(b), photoStage:"initial", photoView:"lateral_ceph", takenOn:"2025-01-15" },
+    });
+    expect(uploaded.status(), await uploaded.text()).toBe(201);
+    const original = await uploaded.json();
+    step = "read original bytes";
+    const read = async (id: number) => (await page.request.get(`${baseUrl}/api/documents/${id}`,{timeout:8_000})).body();
+    expect(await read(original.id)).toEqual(originalBytes);
+    step = "reload and find editor";
+    await page.reload();
+    const edit = page.getByRole("button",{name:`تحرير نسخة من ${title}`,exact:true});
+    step = "open editor";
+    await edit.click();
+    const editor = page.getByRole("dialog",{name:/محرر الصور والأشعة/});
+    const save = editor.getByRole("button",{name:"حفظ كنسخة مشتقة",exact:true});
+    step = "wait for a raster-ready canvas";
+    await expect.poll(() => save.isEnabled()).toBe(true);
+    step = "mask eyes";
+    await editor.getByRole("button",{name:"المسح والتمويه",exact:true}).click();
+    await editor.getByRole("button",{name:"شريط حجب منطقة العينين",exact:true}).click();
+    await editor.getByText(/حجب العينين لا يجعل الصورة مجهولة الهوية/).waitFor();
+    step = "save presentation copy";
+    const [res] = await Promise.all([page.waitForResponse(r=>r.url()===collection && r.request().method()==="POST",
+      {timeout:8_000}),save.click()]);
+    expect(res.status()).toBe(201);
+    step = "verify presentation badge and derivative and original files";
+    await page.getByText("نسخة عرض، ليست للقياس",{exact:true}).waitFor();
+    expect(await editor.count()).toBe(0);
+    const list = await page.request.get(collection,{timeout:8_000});
+    expect(list.status()).toBe(200);
+    const { documents } = await list.json();
+    const copies = documents.filter((doc: {parentDocumentId: number | null}) => doc.parentDocumentId === original.id);
+    expect(copies).toHaveLength(1);
+    const derivative = copies[0];
+    expect(derivative.id).not.toBe(original.id);
+    expect(derivative).toMatchObject({parentDocumentId:original.id,orthoCaseId:b,photoStage:null,photoView:"edited_copy",
+      visitId:null,adjustmentId:null,kind:"photo",takenOn:"2025-01-15",title:"نسخة عرض مع حجب العينين"});
+    expect(await read(original.id)).toEqual(originalBytes);
+    expect(await read(derivative.id)).not.toEqual(originalBytes);
+    step = "save appearance on the same source without another document";
+    await edit.click();
+    await editor.getByRole("button",{name:"المسح والتمويه",exact:true}).click();
+    await editor.getByRole("button",{name:"شريط حجب منطقة العينين",exact:true}).click();
+    const appearanceUrl = `${baseUrl}/api/documents/${original.id}/appearance`;
+    const [same] = await Promise.all([page.waitForResponse(r=>r.url()===appearanceUrl && r.request().method()==="PUT",
+      {timeout:8_000}), editor.getByRole("button",{name:"حفظ على نفس الصورة",exact:true}).click()]);
+    expect(same.status()).toBe(200);
+    await page.getByRole("img",{name:`مظهر محفوظ: ${title}`,exact:true}).waitFor();
+    const published = await page.request.get(appearanceUrl,{timeout:8_000});
+    expect(await published.json()).toMatchObject({revision:1,state:{anonymizeBar:{enabled:true}}});
+    const stale = await page.request.put(appearanceUrl, { headers:{Origin:baseUrl},
+      data:{expectedRevision:0,state:null}, timeout:8_000 });
+    expect(stale.status()).toBe(409);
+    const afterState = await page.request.get(collection,{timeout:8_000});
+    expect((await afterState.json()).documents).toHaveLength(documents.length);
+    expect(await read(original.id)).toEqual(originalBytes);
+    const deniedAppearance = await authedGet(`/api/documents/${original.id}/appearance`,h.sessions.reception);
+    expect(deniedAppearance.status).toBe(403);
+    await edit.click();
+    const [restored] = await Promise.all([page.waitForResponse(r=>r.url()===appearanceUrl && r.request().method()==="PUT",
+      {timeout:8_000}), editor.getByRole("button",{name:"استعد عرض الصورة الأصلية",exact:true}).click()]);
+    expect(restored.status()).toBe(200);
+    const current = await page.request.get(appearanceUrl,{timeout:8_000});
+    expect(await current.json()).toEqual({revision:2,state:null});
+    expect(await read(original.id)).toEqual(originalBytes);
+    step = "verify diagnostic selector excludes copy";
+    await page.goto(patientUrl(patient,"analysis"));
+    await page.getByRole("option",{name:new RegExp(title)}).waitFor({state:"attached"});
+    expect(await page.getByRole("option",{name:/نسخة عرض مع حجب العينين/}).count()).toBe(0);
+    // Reception continues to lack media-read permission; no live account or patient used.
+    expect((await authedGet(`/api/patients/${patient}/documents`,h.sessions.reception)).status).toBe(403);
+  } catch (error) {
+    console.error(`Synthetic presentation copy step: ${step}`, error);
+    throw new Error(`Synthetic presentation copy step: ${step}`, {cause:error});
   } finally { await page.context().close(); }
 }, 90_000);

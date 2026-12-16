@@ -112,6 +112,29 @@ beforeEach(() => {
 
 describe("حماية عزل المرضى ومكافحة ثغرات IDOR في السيفالو والتقويم والمواد", () => {
   describe("وحدة السيفالومتري (Ceph Security)", () => {
+    it("denies reception all direct clinical cephalometry requests before reading a study", async () => {
+      mocks.staff.mockResolvedValue({ userId: 8, username: "synthetic_reception", role: "reception" });
+      const study = { params: Promise.resolve({ id: "101" }) };
+      const patient = { params: Promise.resolve({ id: "99" }) };
+      const req = (url: string, method: string) => new Request("http://localhost" + url, { method });
+      const responses = [
+        await cephGet(req("/api/ceph/101", "GET"), study),
+        await cephPatch(req("/api/ceph/101", "PATCH"), study),
+        await cephDelete(req("/api/ceph/101", "DELETE"), study),
+        await cephComplete(req("/api/ceph/101/complete", "POST"), study),
+        await cephDuplicate(req("/api/ceph/101/duplicate", "POST"), study),
+        await cephAiAnalyze(req("/api/ceph/101/ai-analyze", "POST"), study),
+        await cephPatientGet(req("/api/patients/99/ceph", "GET"), patient),
+        await cephPatientPost(req("/api/patients/99/ceph", "POST"), patient),
+      ];
+      for (const response of responses) {
+        expect(response.status).toBe(403);
+        expect(response.headers.get("cache-control")).toBe("private, no-store");
+      }
+      expect(mocks.cephStudy).not.toHaveBeenCalled();
+      expect(mocks.poolQuery).not.toHaveBeenCalled();
+    });
+
     it("يحجب قراءة دراسة سيفالو تخص مريض طبيب آخر", async () => {
       const res = await cephGet(new Request("http://localhost/api/ceph/101"), {
         params: Promise.resolve({ id: "101" }),

@@ -32,6 +32,7 @@ vi.mock("@/lib/ai-providers/registry", async (importOriginal) => {
     deleteAiProvider: mocks.deleteProvider,
     reorderAiProviders: mocks.reorderProviders,
     testAiProviderConnection: mocks.testProviderConnection,
+    getAiProvider: mocks.getProviderById,
     getAiProviderById: mocks.getProviderById,
   };
 });
@@ -196,6 +197,79 @@ describe("عمليات المدير المشروعة وعدم تسريب الم�
     expect(body.provider.hasKey).toBe(true);
   });
 
+  it("returns generic, non-cacheable provider settings errors without exception details", async () => {
+    const marker = "synthetic-sensitive-detail";
+    mocks.listProviders.mockRejectedValue(new Error(marker));
+    mocks.saveProvider.mockRejectedValue(new Error(marker));
+    mocks.getProviderById.mockResolvedValue({ id: "openai" });
+    const valid = {
+      id: "openai", name: "OpenAI", protocolType: "openai-compatible",
+      baseUrl: "https://api.openai.com/v1", model: "gpt-4o-mini",
+    };
+    const request = (method: string) => new Request("http://localhost/api/settings/ai/providers/openai", {
+      method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(valid),
+    });
+    const responses = [
+      await getProviders(),
+      await createProvider(request("POST")),
+      await updateProvider(request("PUT"), { params: Promise.resolve({ id: "openai" }) }),
+    ];
+    for (const response of responses) {
+      expect(response.status).toBe(500);
+      expect(response.headers.get("cache-control")).toBe("no-store");
+      expect(await response.text()).not.toContain(marker);
+    }
+    expect(mocks.saveProvider).toHaveBeenCalledTimes(2);
+  });
+
+  it("returns generic no-store errors when provider lookup or deletion fails", async () => {
+    const marker = "synthetic-sensitive-detail";
+    mocks.getProviderById.mockRejectedValue(new Error(marker));
+    mocks.deleteProvider.mockRejectedValue(new Error(marker));
+    const params = { params: Promise.resolve({ id: "openai" }) };
+    const url = "http://localhost/api/settings/ai/providers/openai";
+    const responses = [
+      await updateProvider(new Request(url, { method: "PUT", body: "{}" }), params),
+      await removeProvider(new Request(url, { method: "DELETE" }), params),
+    ];
+    for (const response of responses) {
+      expect(response.status).toBe(500);
+      expect(response.headers.get("cache-control")).toBe("no-store");
+      expect(await response.text()).not.toContain(marker);
+    }
+    expect(mocks.saveProvider).not.toHaveBeenCalled();
+    expect(mocks.deleteProvider).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects malformed provider settings before saving on both create and update", async () => {
+    mocks.getProviderById.mockResolvedValue({ id: "openai" });
+    const valid = {
+      id: "openai", name: "OpenAI", protocolType: "openai-compatible",
+      baseUrl: "https://api.openai.com/v1", model: "gpt-4o-mini",
+    };
+    for (const body of [null, [], "invalid", 123,
+      { ...valid, name: 123 }, { ...valid, baseUrl: {} },
+      { ...valid, model: [] }, { ...valid, apiKey: null },
+      { ...valid, apiEndpoint: 42 }, { ...valid, organizationId: {} },
+      { ...valid, models: "gpt-4o-mini" }, { ...valid, models: [null] },
+      { ...valid, enabled: "false" }, { ...valid, isDefault: 1 },
+      { ...valid, isDefault: true, priority: "1" },
+      { ...valid, isDefault: true, priority: 1.5 },
+      { ...valid, isDefault: true, priority: 2147483648 },
+      { ...valid, isDefault: true, priority: -2147483649 },
+      { ...valid, isDefault: true, priority: null },
+      { ...valid, taskModels: [] }, { ...valid, taskModels: "gpt-4o-mini" },
+      { ...valid, taskModels: { chat: 123 } }, { ...valid, taskModels: { clinical: {} } },
+    ]) {
+      const request = (method: string) => new Request("http://localhost/api/settings/ai/providers/openai", {
+        method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+      });
+      expect((await createProvider(request("POST"))).status).toBe(400);
+      expect((await updateProvider(request("PUT"), { params: Promise.resolve({ id: "openai" }) })).status).toBe(400);
+    }
+    expect(mocks.saveProvider).not.toHaveBeenCalled();
+  });
+
   it("يسمح للمدير بحذف مزود بنجاح", async () => {
     mocks.deleteProvider.mockResolvedValue({ ok: true });
 
@@ -225,6 +299,37 @@ describe("عمليات المدير المشروعة وعدم تسريب الم�
 
     const body = await res.json();
     expect(body.ok).toBe(true);
+    expect(mocks.reorderProviders).toHaveBeenCalledWith(["openai", "zai"], "admin");
+  });
+
+  it("rejects invalid reorder IDs before any registry write", async () => {
+    for (const orderedIds of [[], ["openai", null], ["openai", 7],
+      ["openai", {}], ["openai", ""], ["openai", " "],
+      ["openai", " zai"], ["openai", "openai"]]) {
+      const request = new Request("http://localhost/api/settings/ai/providers/reorder", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ orderedIds }),
+      });
+      const response = await reorderProviders(request);
+      expect(response.status).toBe(400);
+      expect(response.headers.get("cache-control")).toBe("no-store");
+    }
+    expect(mocks.reorderProviders).not.toHaveBeenCalled();
+  });
+
+  it("returns a generic non-cacheable reorder error", async () => {
+    const marker = "synthetic-sensitive-detail";
+    mocks.reorderProviders.mockRejectedValue(new Error(marker));
+    const request = new Request("http://localhost/api/settings/ai/providers/reorder", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ orderedIds: ["openai", "zai"] }),
+    });
+    const response = await reorderProviders(request);
+    expect(response.status).toBe(500);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(await response.text()).not.toContain(marker);
     expect(mocks.reorderProviders).toHaveBeenCalledWith(["openai", "zai"], "admin");
   });
 
@@ -284,6 +389,19 @@ describe("عمليات المدير المشروعة وعدم تسريب الم�
     expect(await response.json()).toEqual({
       ok: false, message: "تعذّر فحص الاتصال بالمزوّد.", latencyMs: 0,
     });
+  });
+
+  it("does not duplicate the saved-key warning already emitted by the real registry", async () => {
+    const message = "Synthetic READY — اختبار مفتاح مؤقت فقط؛ لم يُعتمد المفتاح المحفوظ.";
+    mocks.testProviderConnection.mockResolvedValue({ ok: true, message, latencyMs: 20 });
+    const request = new Request("http://localhost/api/settings/ai/providers/openai/test", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ apiKey: "synthetic-temporary-key" }),
+    });
+    const response = await testProvider(request, { params: Promise.resolve({ id: "openai" }) });
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(await response.json()).toEqual({ ok: true, message, latencyMs: 20 });
   });
 
   it("يسمح للمدير بإجراء اختبار اتصال للمزود", async () => {

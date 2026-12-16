@@ -800,6 +800,7 @@ function PatientWorkspace({
             )}
             {activeTab === "media" && perms.canSection("media") && (
               <MediaTab
+                key={liveCase?.id ?? "intake"}
                 patientId={patientId}
                 canUploadPhotos={perms.can("photos.upload")}
                 canEditPhotos={perms.can("photos.edit")}
@@ -809,6 +810,7 @@ function PatientWorkspace({
                 activeCaseId={liveCase?.id ?? null}
                 previousCasesMedia={previousCasesMedia}
                 onChange={handleOrthoCoreUpdate}
+                onAppearanceSaved={() => setDocumentsVersion(version => version + 1)}
               />
             )}
 

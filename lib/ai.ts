@@ -79,7 +79,7 @@ const DEFAULTS = {
 };
 
 /** يقرأ الصف الوحيد — بلا صفٍّ يعيد الافتراضي: الخدمة معطّلة حتى يضبطها المالك. */
-export async function getAiSettings(): Promise<AiSettingsRow> {
+async function readAiSettings(): Promise<AiSettingsRow & { connectionRevision: string | null }> {
   const { rows } = await getPool().query<{
     enabled: boolean;
     provider: string;
@@ -91,8 +91,10 @@ export async function getAiSettings(): Promise<AiSettingsRow> {
     last_test_message: string | null;
     updated_by: string | null;
     updated_at: Date | null;
+    connection_revision: string | null;
   }>(`SELECT enabled, provider, base_url, model, api_key_enc,
-             last_test_at, last_test_ok, last_test_message, updated_by, updated_at
+             last_test_at, last_test_ok, last_test_message, updated_by, updated_at,
+             updated_at::text AS connection_revision
       FROM ai_settings WHERE id = 1`);
 
   if (rows.length === 0) {
@@ -108,6 +110,7 @@ export async function getAiSettings(): Promise<AiSettingsRow> {
       lastTestMessage: null,
       updatedBy: null,
       updatedAt: null,
+      connectionRevision: null,
     };
   }
 
@@ -136,7 +139,13 @@ export async function getAiSettings(): Promise<AiSettingsRow> {
     lastTestMessage: row.last_test_message,
     updatedBy: row.updated_by,
     updatedAt: row.updated_at,
+    connectionRevision: row.connection_revision ?? null,
   };
+}
+
+export async function getAiSettings(): Promise<AiSettingsRow> {
+  const { connectionRevision: _connectionRevision, ...settings } = await readAiSettings();
+  return settings;
 }
 
 /**
@@ -205,27 +214,42 @@ export async function saveAiSettings(
   const base = input.baseUrl.trim();
   const model = input.model.trim();
   // المفتاح الجديد يُشفَّر هنا وحده: النص الصريح لا يمرّ بمتغير آخر ولا يُطبع.
-  // وإذا لم يُرسل مفتاح جديد فحقل المفتاح NULL فيُبقى على المحفوظ بـ COALESCE.
+  // لا يُعاد استخدام المفتاح المحفوظ إلا للمزوّد وعنوان الخدمة نفسيهما.
   const newKeyEnc = input.apiKey && input.apiKey.trim().length > 0
     ? encryptSecret(input.apiKey.trim())
     : null;
 
-  await getPool().query(
+  const saved = await getPool().query(
     `INSERT INTO ai_settings (id, enabled, provider, base_url, model, api_key_enc, updated_by, updated_at)
-     VALUES (1, $1, $2, $3, $4, $5, $6, NOW())
+     SELECT 1, $1::boolean, $2::text, $3::text, $4::text, $5::text, $6::text, NOW()
+     WHERE NOT $1::boolean OR $5::text IS NOT NULL OR EXISTS (
+       SELECT 1 FROM ai_settings
+       WHERE id = 1 AND provider = $2 AND base_url = $3
+         AND NULLIF(BTRIM(api_key_enc), '') IS NOT NULL
+     )
      ON CONFLICT (id) DO UPDATE SET
        enabled = EXCLUDED.enabled,
        provider = EXCLUDED.provider,
        base_url = EXCLUDED.base_url,
        model = EXCLUDED.model,
-       api_key_enc = COALESCE(EXCLUDED.api_key_enc, ai_settings.api_key_enc),
+       api_key_enc = COALESCE(EXCLUDED.api_key_enc,
+         CASE WHEN ai_settings.provider = EXCLUDED.provider
+               AND ai_settings.base_url = EXCLUDED.base_url
+              THEN ai_settings.api_key_enc ELSE NULL END),
        updated_by = EXCLUDED.updated_by,
        updated_at = EXCLUDED.updated_at,
        last_test_at = NULL,
        last_test_ok = NULL,
-       last_test_message = NULL`,
+       last_test_message = NULL
+     WHERE NOT EXCLUDED.enabled OR EXCLUDED.api_key_enc IS NOT NULL OR (
+       ai_settings.provider = EXCLUDED.provider
+       AND ai_settings.base_url = EXCLUDED.base_url
+       AND NULLIF(BTRIM(ai_settings.api_key_enc), '') IS NOT NULL
+     )`,
     [input.enabled, input.provider, base, model, newKeyEnc, actor],
   );
+  // Recheck at the write boundary even if another settings request raced the HTTP precheck.
+  if (saved.rowCount === 0) throw new Error("AI settings require a credential for the selected endpoint");
 
   // تفاصيل التدقيق: المفاتيح لا القيم — يكفي للسؤال «من غيّر إعدادات الخدمة؟»
   // بلا نقل أي سرّ إلى سجل لا يُحذف منه.
@@ -437,7 +461,7 @@ export async function testAiConnection(
   actorRole?: string | null,
   fetchImpl?: typeof fetch,
 ): Promise<AiTestOutcome> {
-  const settings = await getAiSettings();
+  const settings = await readAiSettings();
   const candidate = input.apiKey?.trim()
     ? { ...settings, apiKeyEnc: encryptSecret(input.apiKey.trim()) }
     : settings;
@@ -484,9 +508,10 @@ export async function testAiConnection(
       `UPDATE ai_settings
        SET last_test_at = NOW(), last_test_ok = $1, last_test_message = $2
        WHERE id = 1 AND api_key_enc IS NOT DISTINCT FROM $3
-         AND enabled = $4 AND provider = $5 AND base_url = $6 AND model = $7`,
+         AND enabled = $4 AND provider = $5 AND base_url = $6 AND model = $7
+         AND updated_at IS NOT DISTINCT FROM $8::timestamptz`,
       [outcome.ok, outcome.message, settings.apiKeyEnc, settings.enabled,
-        settings.provider, settings.baseUrl, settings.model],
+        settings.provider, settings.baseUrl, settings.model, settings.connectionRevision],
     );
     if (persisted.rowCount !== 1) {
       outcome = { ok: false, message: "تغيّرت إعدادات المزود أثناء الاختبار؛ أعد الاختبار بالإعدادات الحالية.", latencyMs: outcome.latencyMs };

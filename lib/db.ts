@@ -3,6 +3,8 @@ import { doctorPermissionRevision, isDoctorPermissionRevision, type DoctorPermis
 import { requireReceptionCollection } from "./reception-collection-scope";
 import { labClinicalEditProblem, sameLabClinicalSnapshot, type LabClinicalSnapshot } from "./lab-clinical-edit";
 import { parseLabTeeth } from "./lab";
+import { readStoredDocumentPhotoAppearance, type DocumentPhotoAppearance } from "./document-photo-appearance";
+import { DOCUMENT_PHOTO_APPEARANCE_SQL } from "./document-photo-appearance-schema";
 import { INVOICED_SERVICE_CATEGORY_GUARD_SQL } from "./invoiced-service-category-guard";
 import { ORTHO_WORKSPACE_SQL } from "./ortho-workspace-schema";
 import { LAB_SHADE_SPECIFICATION_SQL } from "./lab-shade-schema";
@@ -209,6 +211,8 @@ export interface DbClient {
 export interface DbPool {
   query<T = any>(sql: string, values?: any[]): Promise<QueryResult<T>>;
   connect(): Promise<DbClient>;
+  // Only the shared local adapter supplies this exclusive transaction boundary.
+  exclusiveLocalTransaction?<T>(work: (client: DbClient) => Promise<T>): Promise<T>;
   end?(): Promise<void>;
 }
 
@@ -276,27 +280,57 @@ export function normalizePgliteResult<T>(res: { rows: unknown[]; affectedRows?: 
 
 function createPglitePool(): DbPool {
   const pglite = getPgliteInstance();
-  const executeQuery = async <T = any>(sql: string, values?: any[]): Promise<QueryResult<T>> => {
+  // Serialize entry to the native transaction and every ordinary adapter query.
+  // This also makes the legacy-transaction check atomic with opening our own.
+  let tail: Promise<void> = Promise.resolve();
+  function exclusive<T>(work: () => Promise<T>): Promise<T> {
+    const result = tail.then(work);
+    tail = result.then(() => undefined, () => undefined);
+    return result;
+  }
+  const executeQuery = async <T = any>(executor: Pick<PGlite, "query" | "exec">, sql: string, values?: any[]): Promise<QueryResult<T>> => {
     const adapted = adaptSqlForPglite(sql, values);
     if ((!adapted.values || adapted.values.length === 0) && (adapted.sql.includes(";\n") || adapted.sql.includes(";\r\n") || (adapted.sql.match(/;/g) || []).length > 1)) {
-      const execRes = await pglite.exec(adapted.sql);
+      const execRes = await executor.exec(adapted.sql);
       const lastRes = execRes[execRes.length - 1];
       return {
         rows: (lastRes?.rows ?? []) as T[],
         rowCount: lastRes?.affectedRows ?? 0,
       };
     }
-    return normalizePgliteResult<T>(await pglite.query(adapted.sql, adapted.values));
+    return normalizePgliteResult<T>(await executor.query(adapted.sql, adapted.values));
   };
 
+  const query = <T = any>(sql: string, values?: any[]): Promise<QueryResult<T>> =>
+    exclusive(() => executeQuery<T>(pglite, sql, values));
+
   return {
-    query: executeQuery,
-    connect: async (): Promise<DbClient> => {
-      return {
-        query: executeQuery,
+    query,
+    connect: async (): Promise<DbClient> => ({ query, release: () => {} }),
+    exclusiveLocalTransaction: <T>(work: (client: DbClient) => Promise<T>) => exclusive(async () => {
+      await pglite.waitReady;
+      // PGlite 0.5.8 has no public transaction-state accessor. A SAVEPOINT
+      // is legal only inside an explicit transaction (25P01 means idle).
+      // Probe under the same exclusive gate; never COMMIT/ROLLBACK a legacy
+      // transaction. If it is aborted (25P02), also refuse the operation.
+      let idle = false;
+      try {
+        await pglite.exec("SAVEPOINT aqlan_local_transaction_probe");
+      } catch (error) {
+        const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
+        if (code === "25P01") idle = true;
+        else if (code === "25P02") throw new Error("Local database transaction already active");
+        else throw error;
+      }
+      if (!idle) {
+        await pglite.exec("RELEASE SAVEPOINT aqlan_local_transaction_probe");
+        throw new Error("Local database transaction already active");
+      }
+      return pglite.transaction(tx => work({
+        query: <R = any>(sql: string, values?: any[]) => executeQuery<R>(tx, sql, values),
         release: () => {},
-      };
-    },
+      }));
+    }),
   };
 }
 
@@ -2129,6 +2163,7 @@ export function ensureSchema(): Promise<void> {
     await applyRuntimeMigrationFiles(getPool(), [{ version: "0089", name: "lab_shade_specification", filename: "0089_lab_shade_specification.sql", sql: LAB_SHADE_SPECIFICATION_SQL, checksum: checksumOf(LAB_SHADE_SPECIFICATION_SQL) }]);
     await applyRuntimeMigrationFiles(getPool(), [{ version: "0140", name: "ortho_clinical_workspaces", filename: "0140_ortho_clinical_workspaces.sql", sql: ORTHO_WORKSPACE_SQL, checksum: checksumOf(ORTHO_WORKSPACE_SQL) }]);
     await applyRuntimeMigrationFiles(getPool(), [{ version: "0145", name: "invoiced_service_category_guard", filename: "0145_invoiced_service_category_guard.sql", sql: INVOICED_SERVICE_CATEGORY_GUARD_SQL, checksum: checksumOf(INVOICED_SERVICE_CATEGORY_GUARD_SQL) }]);
+    await applyRuntimeMigrationFiles(getPool(), [{ version: "0146", name: "document_photo_appearance", filename: "0146_document_photo_appearance.sql", sql: DOCUMENT_PHOTO_APPEARANCE_SQL, checksum: checksumOf(DOCUMENT_PHOTO_APPEARANCE_SQL) }]);
     await getPool().query(HR_STAFF_SQL);
     await getPool().query(HR_TASKS_SQL);
     await getPool().query(HR_CONTRACTS_ATTENDANCE_LEAVES_SQL);
@@ -22844,6 +22879,7 @@ export interface PatientDocument {
   /** أبعاد الصورة بالبكسل من ترويسة الملف — أو `null` لما لا يُقرأ (PDF وغيره). */
   width: number | null;
   height: number | null;
+  appearanceRevision?: number;
 }
 
 interface DocumentRow {
@@ -22855,6 +22891,7 @@ interface DocumentRow {
   ortho_case_id: number | null; adjustment_id: number | null;
   photo_stage: string | null; photo_view: string | null;
   width: number | null; height: number | null;
+  appearance_revision?: string | null;
 }
 
 const toDocument = (row: DocumentRow): PatientDocument => ({
@@ -22880,11 +22917,12 @@ const toDocument = (row: DocumentRow): PatientDocument => ({
   photoView: row.photo_view,
   width: row.width ?? null,
   height: row.height ?? null,
+  appearanceRevision: Number(row.appearance_revision) || undefined,
 });
 
 const DOCUMENT_COLUMNS = `id, patient_id, visit_id, kind, title, mime_type, size_bytes,
        note, taken_on, uploaded_by, uploaded_at, removed_at, removed_by, removed_note,
-       ortho_case_id, adjustment_id, photo_stage, photo_view, width, height, parent_document_id`;
+       ortho_case_id, adjustment_id, photo_stage, photo_view, width, height, parent_document_id, CASE WHEN presentation_state->'state' <> 'null'::jsonb THEN presentation_state->>'revision' END AS appearance_revision`;
 
 /**
  * ملفّات المريض.
@@ -22917,6 +22955,50 @@ export async function getDocumentForDownload(id: number): Promise<
   );
   if (!rows[0]) return null;
   return { document: toDocument(rows[0]), storageKey: rows[0].storage_key };
+}
+
+export async function getDocumentAppearance(documentId: number, patientId: number): Promise<DocumentPhotoAppearance | null> {
+  await ensureSchema();
+  const { rows } = await getPool().query<{presentation_state: unknown}>(
+    `SELECT presentation_state FROM patient_documents WHERE id=$1 AND patient_id=$2
+      AND removed_at IS NULL AND parent_document_id IS NULL AND mime_type IN ('image/png','image/jpeg','image/webp')`,
+    [documentId, patientId]);
+  return rows[0] ? readStoredDocumentPhotoAppearance(rows[0].presentation_state) : null;
+}
+
+export async function saveDocumentAppearance(input: {
+  documentId: number; patientId: number; expectedRevision: number;
+  state: DocumentPhotoAppearance["state"]; session: import("./auth").SessionPayload;
+}): Promise<{status:"saved";result:DocumentPhotoAppearance}|{status:"denied"|"conflict"}> {
+  await ensureSchema();
+  const pool = getPool();
+  const save = async (client: DbClient): Promise<{status:"saved";result:DocumentPhotoAppearance}|{status:"denied"|"conflict"}> => {
+    const session=input.session;
+    const access=(await import("./patient-access")).canAccessPatient;
+    if (!["admin","doctor"].includes(session.role) ||
+        !await access(session,input.patientId,"canViewXrays",client,"nowait") ||
+        !await access(session,input.patientId,"canUploadXrays",client,"nowait")) return {status:"denied"};
+    const {rows:[doc]} = await client.query<{presentation_state:unknown}>(
+      `SELECT presentation_state FROM patient_documents WHERE id=$1 AND patient_id=$2
+        AND removed_at IS NULL AND parent_document_id IS NULL AND mime_type IN ('image/png','image/jpeg','image/webp')
+        AND photo_view IS DISTINCT FROM 'edited_copy' FOR UPDATE`,
+      [input.documentId,input.patientId]);
+    if (!doc || session.expiresAt < Date.now()) return {status:"denied"};
+    const previous=readStoredDocumentPhotoAppearance(doc.presentation_state);
+    if (previous.revision !== input.expectedRevision) return {status:"conflict"};
+    const result={revision:previous.revision+1,state:input.state};
+    await client.query("UPDATE patient_documents SET presentation_state=$2::jsonb WHERE id=$1",
+      [input.documentId,JSON.stringify(result)]);
+    await insertAuditRow(client, {action:"document.appearance.save",entity:"patient_documents",entityId:input.documentId,
+      actor:session.username,actorRole:session.role,details:{revision:result.revision,reset:input.state===null}});
+    return {status:"saved",result};
+  };
+  // PGlite shares one physical session. Hold its exclusive transaction gate
+  // through permission checks, revision comparison, write and audit insertion.
+  // PostgreSQL retains its independent checked-out client and row locks.
+  return pool.exclusiveLocalTransaction
+    ? pool.exclusiveLocalTransaction(save)
+    : withTransaction(pool, save);
 }
 
 /** One opaque refusal for nonexistent, unlinked, foreign, or inconsistent references. */
