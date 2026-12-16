@@ -54,6 +54,24 @@ describe("adapter diagnostics never truncate a credential echo into a visible fr
     expect(result.message).not.toContain("x".repeat(20));
   });
 
+  it.each(protocols)("drops diagnostic URLs carrying a retired credential: %s", async (protocol, baseUrl) => {
+    const raw = "request failed at https://example.test/v1?mode=probe&key=retired-synthetic-value";
+    const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ error: { message: raw } }), { status: 401 }));
+    const result = await getProviderAdapter(protocol).testConnection(config(protocol, baseUrl), fetchImpl);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(result.ok).toBe(false);
+    expect(result.message).not.toContain("retired-synthetic-value");
+    expect(result.message).not.toContain("example.test");
+  });
+
+  it("keeps a noncredential query in a bounded diagnostic", async () => {
+    const raw = "request failed at https://example.test/v1?mode=probe";
+    const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ error: { message: raw } }), { status: 429 }));
+    const result = await getProviderAdapter("openai-responses").testConnection(config("openai-responses", "https://api.openai.com/v1"), fetchImpl);
+    expect(result.ok).toBe(false);
+    expect(result.message).toContain("mode=probe");
+  });
+
   it("preserves safe provider diagnostics", async () => {
     const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ error: { message: "synthetic quota exhausted" } }), { status: 429 }));
     const result = await getProviderAdapter("openai-responses").testConnection(config("openai-responses", "https://api.openai.com/v1"), fetchImpl);
