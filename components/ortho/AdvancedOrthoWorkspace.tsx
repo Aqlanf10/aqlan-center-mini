@@ -26,7 +26,8 @@ import { MiniManualCephPanel } from "./MiniManualCephPanel";
 import { recordedMiniCastStage } from "@/lib/mini-ortho-cast-input";
 import type { SavedMiniCastDraft } from "@/lib/mini-ortho-cast-draft";
 import type { MiniCephDraft } from "@/lib/mini-ortho-ceph-draft";
-import { Model3DViewer, type ScannerMeasurementItem } from "./orthocore/components/Model3DViewer";
+import { isScannerDraft, scannerStage, scannerWidths, type ScannerDraft } from "@/lib/mini-ortho-scanner";
+import { Model3DViewer, type ScannerBinding } from "./orthocore/components/Model3DViewer";
 import { CbctStudio } from "./orthocore/components/CbctStudio";
 
 // Exact OrthoCore UI & Clinical Studios (ported cleanly over AQLAN PostgreSQL & Auth)
@@ -106,7 +107,6 @@ function PatientWorkspace({
   const [analysisSection, setAnalysisSection] = useState<"all" | "ceph" | "facial" | "cast" | "models3d" | "cbct" | "compare" | "archive">("all");
   const [selected3DUrl, setSelected3DUrl] = useState<string | undefined>(undefined);
   const [selectedDicomUrl, setSelectedDicomUrl] = useState<string | undefined>(undefined);
-  const [sessionScannerToothWidths, setSessionScannerToothWidths] = useState<Record<string, Record<string, number>>>({});
   const nativePaneGuard = useRef<(() => boolean) | null>(null);
   const analysisPaneGuard = useRef<(() => boolean) | null>(null);
   const castPaneGuard = useRef<(() => boolean) | null>(null);
@@ -228,10 +228,16 @@ function PatientWorkspace({
     const scope = next.orthoCaseId;
     const search = scope === null ? "" : `?orthoCaseId=${scope}`;
     try {
+      // Scanner versions are owned by the append operation. Echoing a growing
+      // history on every routine edit would consume the whole-form body limit.
+      const analyses = next.orthoCoreCase?.analyses;
+      const workspace = Array.isArray(analyses) && analyses.some(isScannerDraft)
+        ? { ...next, orthoCoreCase: { ...next.orthoCoreCase, analyses: analyses.filter(a => !isScannerDraft(a)) } }
+        : next;
       const res = await fetch(`/api/ortho/workspace/${patientId}${search}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ workspace: next, expectedRevision: next.revision }),
+        body: JSON.stringify({ workspace, expectedRevision: next.revision }),
       });
       const data = await res.json().catch(() => null) as { workspace?: OrthoWorkspaceRecord; message?: string } | null;
       if (!res.ok) throw new Error(data?.message ?? "تعذّر حفظ بيانات وحدة التقويم.");
@@ -573,21 +579,59 @@ function PatientWorkspace({
   const activeModel = models.find(m => m.originalUrl === selected3DUrl) ?? models[0];
   const dicoms = orthoCoreDraft.media.filter(m => m.mediaKind === "dicom" && !m.isHiddenDocument);
   const activeDicom = dicoms.find(m => m.originalUrl === selectedDicomUrl) ?? dicoms[0];
-  const scannerToothWidths = useMemo(() => {
-    const widths: Record<string, number> = {};
-    const scannerEntries = [...orthoCoreDraft.analyses]
-      .filter((a) => activeModel && a.linkedMediaId === activeModel.id && a.analysisType === "model3d_mesh" && a.calibrationValid
-        && !("isExamplePreview" in a && a.isExamplePreview) && a.toothWidths)
-      .reverse();
-    for (const entry of scannerEntries) {
-      for (const [fdi, val] of Object.entries(entry.toothWidths ?? {})) {
-        if (typeof val === "number" && Number.isFinite(val) && val > 0) {
-          widths[fdi] = val;
-        }
+  function scannerFor(url?: string): ScannerBinding | undefined {
+    if (!url || !liveCase || !workspaceMatchesCase || !canViewPhotos || !perms.can("measurements.perform") ||
+      !perms.canSection("media") || !perms.can("records.read")) return;
+    const model = models.find(m => m.originalUrl === url);
+    const doc = liveDocs.find(d => model?.id === `doc-${d.id}` && d.orthoCaseId === liveCase.id && !d.removedAt &&
+      !d.parentDocumentId && (d.mimeType === "model/obj" || d.mimeType === "model/stl"));
+    const stage = scannerStage(doc?.photoStage);
+    if (!model || !doc || !stage) return;
+    const matches = (row: unknown): row is ScannerDraft => isScannerDraft(row) &&
+      row.linkedMediaId === model.id && row.stage === stage;
+    const drafts = (orthoCoreDraft.analyses as unknown[]).filter(matches).sort((a, b) => b.version - a.version);
+    if (!perms.can("records.edit")) return { drafts };
+    return { drafts, save: async entry => {
+      const current = latestRecordRef.current;
+      if (loadTicket.current !== loadedTicket || current.patientId !== patientId || current.orthoCaseId !== doc.orthoCaseId ||
+        unresolvedMeasurementSave.current || saveInFlight.current || autosaveTimer.current || savingState === "error") {
+        throw new Error("تحقق من الحالة واكتمال الحفظ السابق قبل إضافة إصدار.");
       }
-    }
-    return { ...widths, ...sessionScannerToothWidths[activeModel?.id ?? ""] };
-  }, [orthoCoreDraft.analyses, sessionScannerToothWidths, activeModel]);
+      saveInFlight.current = true;
+      const endpoint = `/api/ortho/workspace/${patientId}?orthoCaseId=${current.orthoCaseId}`;
+      try {
+        unresolvedMeasurementSave.current = true;
+        const response = await fetch(endpoint, {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ operation: "append-scanner-draft", expectedRevision: current.revision,
+            scanner: { documentId: doc.id, stage, entry } }),
+        });
+        const receipt = await response.json().catch(() => null);
+        if (!response.ok) {
+          if (response.status < 500 && response.status !== 409) unresolvedMeasurementSave.current = false;
+          throw new Error(receipt?.message ?? "تعذّر حفظ قياس النموذج.");
+        }
+        const read = await fetch(endpoint, { cache: "no-store" });
+        const data = await read.json() as { workspace?: OrthoWorkspaceRecord };
+        const saved = data.workspace;
+        const analyses = saved?.orthoCoreCase?.analyses;
+        const draft = Array.isArray(analyses) && analyses.find(d => d.id === receipt?.draftId);
+        if (!read.ok || loadTicket.current !== loadedTicket || !saved || saved.patientId !== patientId ||
+          saved.orthoCaseId !== current.orthoCaseId || receipt?.revision !== current.revision + 1 ||
+          saved.revision < receipt.revision || !matches(draft)) throw new Error("تعذّر التحقق من إصدار النموذج.");
+        latestRecordRef.current = saved;
+        setRecord(saved);
+        unresolvedMeasurementSave.current = false;
+        return draft;
+      } catch (err) {
+        if (unresolvedMeasurementSave.current) throw new Error("نتيجة الحفظ غير مؤكدة أو تغيّرت الحالة. أعد فتح السجل قبل محاولة جديدة.");
+        throw err;
+      } finally { saveInFlight.current = false; }
+    } };
+  }
+
+  const activeScanner = scannerFor(activeModel?.originalUrl);
+  const scannerToothWidths = scannerWidths(activeScanner?.drafts[0]);
 
   const previousCasesMedia = useMemo(
     () =>
@@ -654,35 +698,6 @@ function PatientWorkspace({
       }, 750);
     },
     [perms, actorName, orthoRole, activeTab, persistWorkspace, loadingWorkspace, workspaceReadError, workspaceMatchesCase, loadedTicket, orthoCoreDraft],
-  );
-
-  // Calibrated 3D Scanner measurements stay in session state for direct import into MiniCastAnalysis
-  // (saved via server-verified POST append-cast-draft) and never overwrite server-protected analyses via generic PUT.
-  const handleSaveScannerToothWidth = useCallback(
-    (fdi: string, widthMm: number) => {
-      if (!activeModel || !/^[1-4][1-6]$/.test(fdi) || !Number.isFinite(widthMm) || widthMm <= 0) return;
-      const id = activeModel.id;
-      setSessionScannerToothWidths(prev => ({ ...prev, [id]: { ...prev[id], [fdi]: Number(widthMm.toFixed(2)) } }));
-    },
-    [activeModel],
-  );
-
-  const handleSaveScannerSuite = useCallback(
-    (items: ScannerMeasurementItem[], label: string, scale: number, model = activeModel) => {
-      const doc = liveDocs.find(d => model?.id === `doc-${d.id}` && d.orthoCaseId === liveCase?.id);
-      if (!doc || !model || !liveCase || !workspaceMatchesCase || !Number.isFinite(scale) || scale <= 0) return;
-      const lines = items.filter(item => Number.isFinite(item.valueMm) && item.valueMm > 0)
-        .map(item => item.labelAr + ": " + item.valueMm + " mm");
-      if (!lines.length) return;
-      const source = `[3D ${model.id} · ${doc.photoStage ? model.stage : "—"} · rev ${latestRecordRef.current.revision + 1}]`;
-      const prev = orthoCoreDraft.diagnosis.objectiveFindingsSummary?.trim();
-      const note = [source, Number(scale.toPrecision(8)) + " mm/unit", ...lines].join(" · ");
-      handleOrthoCoreUpdate({
-        ...orthoCoreDraft,
-        diagnosis: { ...orthoCoreDraft.diagnosis, objectiveFindingsSummary: [prev, note].filter(Boolean).join("\n") },
-      }, { ar: "تسجيل قياس نموذج معاير " + label, en: "Calibrated model measurement " + label });
-    },
-    [activeModel, liveDocs, liveCase, workspaceMatchesCase, orthoCoreDraft, handleOrthoCoreUpdate],
   );
 
   const handleSelectDentitionStage = useCallback(
@@ -838,7 +853,6 @@ function PatientWorkspace({
                         setLoadingWorkspace(true);
                         setSelected3DUrl(undefined);
                         setSelectedDicomUrl(undefined);
-                        setSessionScannerToothWidths({});
                         setSelectedCaseId(v);
                       }
                     }}
@@ -992,10 +1006,7 @@ function PatientWorkspace({
                 role={orthoRole}
                 activeCaseId={liveCase?.id ?? null}
                 previousCasesMedia={previousCasesMedia}
-                onModelMeasurement={(url, valueMm, label, scale) => {
-                  const model = models.find(m => m.originalUrl === url);
-                  if (model) handleSaveScannerSuite([{ id: model.id, kind: "caliper", labelAr: label, labelEn: label, valueMm }], label, scale, model);
-                }}
+                scannerFor={scannerFor}
                 onChange={handleOrthoCoreUpdate}
                 onAppearanceSaved={() => setDocumentsVersion(version => version + 1)}
               />
@@ -1195,6 +1206,9 @@ function PatientWorkspace({
                   recordedStageLabel={orthoCoreDraft.clinicalExam.intraoral.dentitionStage.value}
                   drafts={castDrafts} canEdit={perms.can("cast_drafts.edit")} onSave={saveCastDraft}
                   registerGuard={registerCastPaneGuard} scannerToothWidths={scannerToothWidths}
+                  scannerSource={activeModel && activeScanner?.drafts[0]
+                    ? `${activeModel.title} · ${activeModel.id} · ${activeScanner.drafts[0].stage} · v${activeScanner.drafts[0].version}`
+                    : undefined}
                   onSelectStage={handleSelectDentitionStage} />
                 <MiniManualCephPanel
                   key={`manual-ceph:${patientId}:${liveCase.id}`}
@@ -1257,7 +1271,7 @@ function PatientWorkspace({
                           </select>
                         )}
                       </div>
-                      {activeModel && orthoCoreDraft.diagnosis.objectiveFindingsSummary?.split("\n")
+                      {activeScanner && activeModel && orthoCoreDraft.diagnosis.objectiveFindingsSummary?.split("\n")
                         .filter(line => line.startsWith("[3D " + activeModel.id + " · "))
                         .map((line, i) => <p key={i} dir="auto" className="text-xs" data-testid="scanner-summary">{line}</p>)}
                       <Model3DViewer
@@ -1267,22 +1281,7 @@ function PatientWorkspace({
                         lang={lang}
                         initialUrl={activeModel?.originalUrl}
                         title={activeModel?.title}
-                        onToothWidthMeasured={handleSaveScannerToothWidth}
-                        onSaveSuite={handleSaveScannerSuite}
-                        onSaveMeasurement={(distMm, label, scale) => {
-                          handleSaveScannerSuite(
-                            [
-                              {
-                                id: `single-${Date.now()}`,
-                                kind: "caliper",
-                                labelAr: label,
-                                labelEn: label,
-                                valueMm: distMm,
-                              },
-                            ],
-                            label, scale,
-                          );
-                        }}
+                        scanner={activeScanner}
                       />
                     </>
                   );

@@ -14,7 +14,10 @@ import {
   saveOrthoWorkspaceRecord,
 } from "@/lib/ortho-workspace-store";
 import type { OrthoWorkspaceRecord } from "@/lib/ortho-workspace-types";
-import { recordAudit } from "@/lib/db";
+import { canReadScanner, isScannerDraft } from "@/lib/mini-ortho-scanner";
+import { scannerSources } from "@/lib/mini-ortho-scanner-draft";
+import type { ResolvedOrthoAccess } from "@/lib/ortho-privacy";
+import { getPool, recordAudit } from "@/lib/db";
 import { canAccessPatient } from "@/lib/patient-access";
 import { MINI_CAST_DRAFTS_KEY } from "@/lib/mini-ortho-cast-draft";
 import { MINI_FRONTAL_DRAFTS_KEY } from "@/lib/mini-ortho-frontal-draft";
@@ -87,6 +90,15 @@ function admitApprovalList(before: unknown, after: unknown, allowed: boolean, ac
   return true;
 }
 
+async function visibleWorkspace(record: OrthoWorkspaceRecord, access: ResolvedOrthoAccess,
+  session: NonNullable<Awaited<ReturnType<typeof requireSession>>>) {
+  const analyses = record.orthoCoreCase?.analyses;
+  const sources = record.orthoCaseId !== null && Array.isArray(analyses) && analyses.some(isScannerDraft) &&
+    canReadScanner(access) && await canAccessPatient(session, record.patientId, "canViewXrays")
+    ? await scannerSources(getPool(), { patientId: record.patientId, caseId: record.orthoCaseId }) : undefined;
+  return filterWorkspaceByPrivacy(record, access, sources);
+}
+
 export async function GET(
   req: NextRequest,
   context: { params: Promise<{ patientId: string }> },
@@ -129,7 +141,7 @@ export async function GET(
 
   if (orthoCaseId !== null && !await orthoWorkspaceCaseBelongsToPatient(patientId, orthoCaseId)) return missingCase();
   const record = await loadOrthoWorkspaceRecord(patientId, orthoCaseId);
-  const { filtered, hiddenSections } = filterWorkspaceByPrivacy(record, evalRes.access);
+  const { filtered, hiddenSections } = await visibleWorkspace(record, evalRes.access, session);
 
   return NextResponse.json(
     {
@@ -298,7 +310,7 @@ export async function PUT(
     );
   }
 
-  const { filtered } = filterWorkspaceByPrivacy(saved.record, evalRes.access);
+  const { filtered } = await visibleWorkspace(saved.record, evalRes.access, session);
   return NextResponse.json(
     { ok: true, workspace: filtered },
     { status: 200, headers: NO_STORE_HEADERS },
@@ -325,26 +337,28 @@ export async function POST(
     return bodyErrorResponse(err) ?? NextResponse.json({ message: "تعذّر قراءة الرسم." }, { status: 400, headers: NO_STORE_HEADERS });
   }
   const command = clinicalObject(input);
+  const isScanner = command?.operation === "append-scanner-draft";
   const isCast = command?.operation === "append-cast-draft";
   const isFrontal = command?.operation === "append-frontal-draft";
   const isFacial = command?.operation === "append-facial-draft";
-  if (!command || (!isCast && !isFrontal && !isFacial && command.operation !== "append-ceph-draft") ||
+  if (!command || (!isScanner && !isCast && !isFrontal && !isFacial && command.operation !== "append-ceph-draft") ||
     typeof command.expectedRevision !== "number" ||
     !Number.isSafeInteger(command.expectedRevision) || command.expectedRevision < 0 ||
-    !clinicalObject(isCast ? command.cast : isFrontal ? command.frontal : isFacial ? command.facial : command.trace)) {
+    !clinicalObject(isScanner ? command.scanner : isCast ? command.cast : isFrontal ? command.frontal : isFacial ? command.facial : command.trace)) {
     return NextResponse.json({ message: "طلب حفظ مسودة القياس غير صالح." }, { status: 422, headers: NO_STORE_HEADERS });
   }
   const requirement = isCast
     ? { permission: "cast_drafts.edit", section: "cast_drafts" } as const
-    : { permission: "measurements.perform", section: (isFrontal || isFacial) ? "frontal_drafts" : "ceph", field: "previousPhotos" } as const;
+    : { permission: "measurements.perform", section: isScanner ? "media" : (isFrontal || isFacial) ? "frontal_drafts" : "ceph", field: "previousPhotos" } as const;
   const access = await evaluateOrthoPermission(session, requirement, scope);
   if (!access.allowed || !access.access?.permissions["records.edit"] ||
+    (isScanner && (!canReadScanner(access.access) || !await canAccessPatient(session, patientId, "canViewXrays"))) ||
     (isCast ? !access.access.permissions["records.read"] || !access.access.sections.exam : !access.access.permissions["photos.view"])) {
     return orthoForbiddenResponse();
   }
   const saved = await saveOrthoWorkspaceRecord(patientId, {}, session.username, command.expectedRevision, {
     orthoCaseId, actorRole: session.role,
-    ...(isCast
+    ...(isScanner ? { scannerDraft: { input: command.scanner } } : isCast
       ? { castDraft: { input: command.cast } }
       : isFrontal
         ? { frontalDraft: { input: command.frontal } }
@@ -353,7 +367,8 @@ export async function POST(
           : { cephDraft: { input: command.trace } }),
     authorize: async client => {
       const fresh = await evaluateOrthoPermission(session, requirement, scope, client);
-      return fresh.allowed && isDeepStrictEqual(fresh.access, access.access);
+      return fresh.allowed && isDeepStrictEqual(fresh.access, access.access) &&
+        (!isScanner || await canAccessPatient(session, patientId, "canViewXrays", client));
     },
   });
   if (!saved.ok) return NextResponse.json({ message: saved.message, code: saved.code, currentRevision: saved.currentRevision },

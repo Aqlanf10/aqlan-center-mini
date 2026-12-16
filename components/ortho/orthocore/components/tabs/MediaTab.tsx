@@ -22,7 +22,7 @@ import { api } from '../../services/api';
 import { PhotoEditorModal } from '../PhotoEditorModal';
 import { SavedPhotoAppearance } from '../SavedPhotoAppearance';
 import { DicomViewerModal } from '../DicomViewerModal';
-import { Model3DViewer } from '../Model3DViewer';
+import { Model3DViewer, type ScannerBinding } from '../Model3DViewer';
 
 interface MediaTabProps {
   patient: PatientCase;
@@ -34,7 +34,7 @@ interface MediaTabProps {
   canUploadPhotos: boolean;
   previousCasesMedia?: PreviousCaseMediaGroup[];
   onChange: (next: PatientCase, timelineMsg?: { ar: string; en: string }) => void;
-  onModelMeasurement?: (url: string, valueMm: number, label: string, scale: number) => void;
+  scannerFor?: (url?: string) => ScannerBinding | undefined;
   onAppearanceSaved: () => void;
 }
 
@@ -48,7 +48,7 @@ export const MediaTab: React.FC<MediaTabProps> = ({
   canUploadPhotos,
   previousCasesMedia = [],
   onChange,
-  onModelMeasurement,
+  scannerFor,
   onAppearanceSaved,
 }) => {
   const [stageFilter, setStageFilter] = useState<'ALL' | RecordStage>('ALL');
@@ -694,9 +694,7 @@ export const MediaTab: React.FC<MediaTabProps> = ({
         initialUrl={model3DOpen.url}
         title={model3DOpen.title}
         onClose={() => setModel3DOpen({ open: false })}
-        onSaveMeasurement={model3DOpen.url && onModelMeasurement ? (value, label, scale) => {
-          if (model3DOpen.url) onModelMeasurement(model3DOpen.url, value, label, scale);
-        } : undefined}
+        scanner={scannerFor?.(model3DOpen.url)}
       />
 
     </div>

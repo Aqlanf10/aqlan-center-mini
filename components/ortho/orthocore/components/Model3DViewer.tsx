@@ -1,23 +1,20 @@
 "use client";
 
+import type { ScannerDraft, ScannerEntry } from "@/lib/mini-ortho-scanner";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { RotateCcw, ZoomIn, ZoomOut, Box, Layers, Ruler, Save, Upload, X } from "lucide-react";
 import type { Language } from "../types/ortho";
 import { tr } from "../i18n/translations";
 
-export const MAX_MODEL3D_TRIANGLES = 1_000_000;
-const RENDER_TRIANGLE_BUDGET = 9000;
+import { parseStlOrObjBuffer, type Vec3, type ParsedMesh3D } from "@/lib/mini-ortho-mesh";
+export { parseStlOrObjBuffer, MAX_MODEL3D_TRIANGLES, type Vec3, type ParsedMesh3D } from "@/lib/mini-ortho-mesh";
 
 export type ScannerToolMode = "orbit" | "caliper" | "intercanine" | "intermolar" | "perimeter" | "tooth_width";
 export type ScannerViewPreset = "isometric" | "occlusal_u" | "occlusal_l" | "frontal" | "right" | "left";
 
-export interface ScannerMeasurementItem {
-  id: string;
-  kind: Exclude<ScannerToolMode, "orbit">;
-  fdi?: string;
-  labelAr: string;
-  labelEn: string;
-  valueMm: number;
+export interface ScannerBinding {
+  drafts: ScannerDraft[];
+  save?: (entry: ScannerEntry) => Promise<ScannerDraft>;
 }
 
 interface Model3DViewerProps {
@@ -27,117 +24,7 @@ interface Model3DViewerProps {
   initialUrl?: string;
   title?: string;
   onClose?: () => void;
-  onSaveMeasurement?: (distMm: number, label: string, mmPerUnit: number) => void;
-  onToothWidthMeasured?: (fdi: string, widthMm: number) => void;
-  onSaveSuite?: (items: ScannerMeasurementItem[], label: string, mmPerUnit: number) => void;
-}
-
-export interface Vec3 {
-  x: number;
-  y: number;
-  z: number;
-}
-
-export interface ParsedMesh3D {
-  triangles: Array<[Vec3, Vec3, Vec3]>;
-  totalTriangles: number;
-  format: "stl_binary" | "stl_ascii" | "obj";
-}
-
-export function parseStlOrObjBuffer(buffer: ArrayBuffer, fileName = ""): ParsedMesh3D {
-  if (buffer.byteLength < 16) {
-    throw new Error("ملف النموذج الثلاثي الأبعاد فارغ أو تالف.");
-  }
-  const lower = fileName.toLowerCase();
-  const dv = new DataView(buffer);
-  const isBinaryStl =
-    buffer.byteLength >= 84 &&
-    (() => {
-      const count = dv.getUint32(80, true);
-      return count > 0 && count <= MAX_MODEL3D_TRIANGLES && 84 + count * 50 === buffer.byteLength;
-    })();
-
-  if (isBinaryStl && !lower.endsWith(".obj")) {
-    const totalTriangles = dv.getUint32(80, true);
-    const step = Math.max(1, Math.floor(totalTriangles / RENDER_TRIANGLE_BUDGET));
-    const triangles: Array<[Vec3, Vec3, Vec3]> = [];
-    for (let i = 0; i < totalTriangles; i += step) {
-      const base = 84 + i * 50 + 12;
-      const v1 = { x: dv.getFloat32(base, true), y: dv.getFloat32(base + 4, true), z: dv.getFloat32(base + 8, true) };
-      const v2 = { x: dv.getFloat32(base + 12, true), y: dv.getFloat32(base + 16, true), z: dv.getFloat32(base + 20, true) };
-      const v3 = { x: dv.getFloat32(base + 24, true), y: dv.getFloat32(base + 28, true), z: dv.getFloat32(base + 32, true) };
-      if (
-        Number.isFinite(v1.x) && Number.isFinite(v1.y) && Number.isFinite(v1.z) &&
-        Number.isFinite(v2.x) && Number.isFinite(v2.y) && Number.isFinite(v2.z) &&
-        Number.isFinite(v3.x) && Number.isFinite(v3.y) && Number.isFinite(v3.z)
-      ) {
-        triangles.push([v1, v2, v3]);
-      }
-    }
-    if (triangles.length === 0) throw new Error("لم يتم العثور على مثلثات صالحة داخل ملف STL.");
-    return { triangles, totalTriangles, format: "stl_binary" };
-  }
-
-  const text = new TextDecoder("utf-8").decode(buffer);
-  if (/\bfacet\s+normal\b/i.test(text)) {
-    const vRe = /vertex\s+([-\d.eE+]+)\s+([-\d.eE+]+)\s+([-\d.eE+]+)/g;
-    const all: Array<[Vec3, Vec3, Vec3]> = [];
-    const verts: Vec3[] = [];
-    let m: RegExpExecArray | null;
-    while ((m = vRe.exec(text)) !== null) {
-      verts.push({ x: Number(m[1]), y: Number(m[2]), z: Number(m[3]) });
-      if (verts.length === 3) {
-        if (all.length >= MAX_MODEL3D_TRIANGLES) {
-          throw new Error(`يتجاوز النموذج الحد الأقصى المسموح (${MAX_MODEL3D_TRIANGLES.toLocaleString()} مثلث).`);
-        }
-        all.push([verts[0], verts[1], verts[2]]);
-        verts.length = 0;
-      }
-    }
-    if (all.length === 0) throw new Error("ملف ASCII STL لا يحتوي على أوجه صالحة.");
-    const step = Math.max(1, Math.floor(all.length / RENDER_TRIANGLE_BUDGET));
-    const triangles = step === 1 ? all : all.filter((_, idx) => idx % step === 0);
-    return { triangles, totalTriangles: all.length, format: "stl_ascii" };
-  }
-
-  const verts: Vec3[] = [];
-  const allObj: Array<[Vec3, Vec3, Vec3]> = [];
-  for (const rawLine of text.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (line.startsWith("v ")) {
-      const parts = line.split(/\s+/);
-      if (parts.length >= 4) {
-        const x = Number(parts[1]);
-        const y = Number(parts[2]);
-        const z = Number(parts[3]);
-        if (Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z)) {
-          verts.push({ x, y, z });
-        }
-      }
-    } else if (line.startsWith("f ")) {
-      const indices = line
-        .split(/\s+/)
-        .slice(1)
-        .map((p) => Number(p.split("/")[0]) - 1);
-      for (let k = 1; k + 1 < indices.length; k++) {
-        const a = verts[indices[0]];
-        const b = verts[indices[k]];
-        const c = verts[indices[k + 1]];
-        if (a && b && c) {
-          if (allObj.length >= MAX_MODEL3D_TRIANGLES) {
-            throw new Error(`يتجاوز نموذج OBJ الحد الأقصى المسموح (${MAX_MODEL3D_TRIANGLES.toLocaleString()} مثلث).`);
-          }
-          allObj.push([a, b, c]);
-        }
-      }
-    }
-  }
-  if (allObj.length === 0) {
-    throw new Error("ملف النموذج غير صالح: يجب أن يكون STL (ثنائي أو نصي) أو OBJ سليم.");
-  }
-  const step = Math.max(1, Math.floor(allObj.length / RENDER_TRIANGLE_BUDGET));
-  const triangles = step === 1 ? allObj : allObj.filter((_, idx) => idx % step === 0);
-  return { triangles, totalTriangles: allObj.length, format: "obj" };
+  scanner?: ScannerBinding;
 }
 
 const PRESET_ROTATIONS: Record<ScannerViewPreset, { x: number; y: number }> = {
@@ -156,9 +43,7 @@ export const Model3DViewer: React.FC<Model3DViewerProps> = ({
   initialUrl,
   title,
   onClose,
-  onSaveMeasurement,
-  onToothWidthMeasured,
-  onSaveSuite,
+  scanner,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [mesh, setMesh] = useState<ParsedMesh3D | null>(null);
@@ -176,7 +61,9 @@ export const Model3DViewer: React.FC<Model3DViewerProps> = ({
   const [manualMm, setManualMm] = useState("");
   const [manualLabel, setManualLabel] = useState(tr(lang, "العرض بين الأنياب", "Intercanine Width"));
   const [fdiInput, setFdiInput] = useState("11");
-  const [suiteLog, setSuiteLog] = useState<ScannerMeasurementItem[]>([]);
+  const [calibration, setCalibration] = useState<ScannerEntry["calibration"]>();
+  const [editing, setEditing] = useState<{ id: string; index: number }>();
+  const [saving, setSaving] = useState(false);
   const [localOnly, setLocalOnly] = useState(false);
   const [savedBanner, setSavedBanner] = useState("");
   const dragRef = useRef<{ active: boolean; x: number; y: number }>({ active: false, x: 0, y: 0 });
@@ -239,7 +126,8 @@ export const Model3DViewer: React.FC<Model3DViewerProps> = ({
     if (!file) return;
     setLocalOnly(true);
     setSavedBanner("");
-    setSuiteLog([]);
+    setCalibration(undefined);
+    setEditing(undefined);
     setMesh(null);
     setMmPerUnit(null);
     setManualMm("");
@@ -382,7 +270,11 @@ export const Model3DViewer: React.FC<Model3DViewerProps> = ({
   if (!open) return null;
 
   const validFdi = /^[1-4][1-6]$/.test(fdiInput.trim());
-  const canRecord = mmPerUnit !== null && Number.isFinite(Number(manualMm)) && Number(manualMm) > 0
+  const measured = caliperPts.length >= 2 && rawUnits !== null;
+  const current = scanner?.drafts[0];
+  const reopened = editing && scanner?.drafts.find(d => d.id === editing.id)?.scannerValues[editing.index];
+  const unchanged = !!reopened && !measured && Number(manualMm) === reopened.valueMm;
+  const canRecord = !unchanged && !!scanner?.save && !saving && !!calibration && !!manualLabel.trim() && toolMode !== "orbit" && mmPerUnit !== null && Number.isFinite(Number(manualMm)) && Number(manualMm) > 0
     && (toolMode !== "tooth_width" || validFdi);
   const resetPendingMeasurement = () => {
     setCaliperPts([]);
@@ -392,6 +284,7 @@ export const Model3DViewer: React.FC<Model3DViewerProps> = ({
   };
   const selectScannerTool = (nextMode: ScannerToolMode) => {
     setToolMode(nextMode);
+    setEditing(undefined);
     resetPendingMeasurement();
     if (nextMode === "intercanine") setManualLabel(tr(lang, "العرض بين الأنياب (3–3)", "Intercanine Width (3–3)"));
     else if (nextMode === "intermolar") setManualLabel(tr(lang, "العرض بين الأرحاء (6–6)", "Intermolar Width (6–6)"));
@@ -401,7 +294,7 @@ export const Model3DViewer: React.FC<Model3DViewerProps> = ({
   };
 
   const handleCanvasClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    if (toolMode === "orbit" || !canvasRef.current || projectedVerticesRef.current.length === 0) return;
+    if (saving || toolMode === "orbit" || !canvasRef.current || projectedVerticesRef.current.length === 0) return;
     const rect = canvasRef.current.getBoundingClientRect();
     const cx = ((e.clientX - rect.left) / rect.width) * canvasRef.current.width;
     const cy = ((e.clientY - rect.top) / rect.height) * canvasRef.current.height;
@@ -435,6 +328,41 @@ export const Model3DViewer: React.FC<Model3DViewerProps> = ({
       setRawUnits(null);
     }
   };
+
+  function reopen(draft: ScannerDraft, index: number) {
+    const item = draft.scannerValues[index];
+    selectScannerTool(item.kind);
+    setCalibration({ draftId: draft.id, index });
+    setMmPerUnit(item.calibration.mmPerUnit);
+    setManualLabel(item.label);
+    setManualMm(String(item.valueMm));
+    setFdiInput(item.fdi ?? "11");
+    setEditing({ id: draft.id, index });
+    setErrorMsg("");
+  }
+
+  async function saveValue(asTooth = false) {
+    if (!scanner?.save || !calibration || !canRecord) return;
+    const kind = asTooth ? "tooth_width" : toolMode;
+    const fdi = kind === "tooth_width" ? fdiInput.trim() : undefined;
+    setSaving(true);
+    setSavedBanner("");
+    setErrorMsg("");
+    try {
+      const receipt = await scanner.save({
+        kind, fdi, calibration,
+        label: asTooth ? tr(lang, `عرض السن #${fdi}`, `Tooth #${fdi} Width`) : manualLabel.trim(),
+        previousId: editing?.id ?? current?.id,
+        replaceIndex: editing?.index,
+        ...(measured ? { points: caliperPts } : { manualMm: Number(manualMm) }),
+      });
+      resetPendingMeasurement();
+      setEditing(undefined);
+      setSavedBanner(tr(lang, `حُفظت مسودة القياسات رقم ${receipt.version}`, `Saved measurement draft v${receipt.version}`));
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : tr(lang, "تعذّر حفظ القياس.", "Save failed."));
+    } finally { setSaving(false); }
+  }
 
   const content = (
     <div className="rounded-xl border border-slate-200 bg-slate-950 overflow-hidden shadow-lg" data-testid="model3d-viewer">
@@ -498,7 +426,7 @@ export const Model3DViewer: React.FC<Model3DViewerProps> = ({
             onClick={() => {
               setRot({ x: 0.45, y: 0.6 });
               setZoom(1);
-              setCaliperPts([]);
+              resetPendingMeasurement();
             }}
             className="rounded-lg bg-white/10 p-1.5 hover:bg-white/20"
             title={tr(lang, "إعادة ضبط", "Reset")}
@@ -549,7 +477,7 @@ export const Model3DViewer: React.FC<Model3DViewerProps> = ({
             key={modeId}
             type="button"
             aria-pressed={toolMode === modeId}
-            onClick={() => selectScannerTool(modeId)}
+            disabled={saving} onClick={() => selectScannerTool(modeId)}
             className={`rounded px-2 py-0.5 font-semibold transition-colors ${
               toolMode === modeId
                 ? "bg-amber-500 text-slate-950"
@@ -605,11 +533,12 @@ export const Model3DViewer: React.FC<Model3DViewerProps> = ({
                 <span className="text-amber-200">mm</span>
                 <button
                   type="button"
-                  disabled={rawUnits === null || rawUnits <= 0 || !(Number(calKnownMm) > 0)}
+                  disabled={saving || caliperPts.length !== 2 || rawUnits === null || rawUnits <= 0 || !(Number(calKnownMm) > 0)}
                   onClick={() => {
                     const known = Number(calKnownMm);
                     if (rawUnits && rawUnits > 0 && Number.isFinite(known) && known > 0) {
                       const ratio = known / rawUnits;
+                      setCalibration({ knownMm: known, points: caliperPts });
                       setMmPerUnit(ratio);
                       resetPendingMeasurement();
                       setSavedBanner(tr(lang, `تمت معايرة النموذج (${ratio.toFixed(4)} مم/وحدة).`, `Calibrated 3D model (${ratio.toFixed(4)} mm/unit).`));
@@ -624,6 +553,8 @@ export const Model3DViewer: React.FC<Model3DViewerProps> = ({
               <button
                 type="button"
                 onClick={() => {
+                  setCalibration(undefined);
+                  setEditing(undefined);
                   setMmPerUnit(null);
                   resetPendingMeasurement();
                 }}
@@ -639,16 +570,7 @@ export const Model3DViewer: React.FC<Model3DViewerProps> = ({
       {errorMsg ? (
         <div role="alert" className="bg-rose-950/90 text-rose-100 px-3 py-2 text-xs border-b border-rose-800">
           {errorMsg}
-          {suiteLog.length > 0 && (
-            <div className="w-full flex flex-wrap items-center gap-1.5 border-t border-navy-800 pt-2 text-[11px] text-slate-200">
-              <span className="font-semibold text-amber-300">{tr(lang, "سجل قياسات النموذج:", "3D Measurements Log:")}</span>
-              {suiteLog.map((item) => (
-                <span key={item.id} className="rounded bg-navy-800 border border-navy-700 px-2 py-0.5 font-mono">
-                  {item.labelAr}: {item.valueMm} mm
-                </span>
-              ))}
-            </div>
-          )}
+
         </div>
       ) : null}
 
@@ -680,147 +602,96 @@ export const Model3DViewer: React.FC<Model3DViewerProps> = ({
       {savedBanner ? (
         <div role="status" className="bg-emerald-950 text-emerald-100 px-3 py-1.5 text-xs border-t border-emerald-800">
           {savedBanner}
-          {suiteLog.length > 0 && (
-            <div className="w-full flex flex-wrap items-center gap-1.5 border-t border-navy-800 pt-2 text-[11px] text-slate-200">
-              <span className="font-semibold text-amber-300">{tr(lang, "سجل قياسات النموذج:", "3D Measurements Log:")}</span>
-              {suiteLog.map((item) => (
-                <span key={item.id} className="rounded bg-navy-800 border border-navy-700 px-2 py-0.5 font-mono">
-                  {item.labelAr}: {item.valueMm} mm
-                </span>
-              ))}
-            </div>
-          )}
+
         </div>
       ) : null}
 
       {localOnly && <p role="status" className="p-2 text-sm text-amber-200">
         {tr(lang, "ملف محلي للمعاينة فقط. أرفقه بالحالة من الصور والأشعة قبل تسجيل القياس.", "Local preview only. Attach the model to this case before recording measurements.")}
       </p>}
-      {!localOnly && (onSaveMeasurement || onToothWidthMeasured || onSaveSuite) ? (
+      {!localOnly && mesh && !scanner && <p className="p-2 text-xs text-amber-200">
+        {tr(lang, "المعاينة فقط. يتطلب السجل نموذجًا أصليًا مرتبطًا بالحالة والمرحلة وصلاحية القياس.", "Preview only. History requires a staged original case model and measurement access.")}
+      </p>}
+      {!localOnly && scanner?.save ? (
         <div className="flex flex-wrap items-center gap-2 bg-navy-900/95 px-3 py-2.5 text-xs text-white border-t border-navy-800">
           <Ruler className="h-3.5 w-3.5 text-brand-orange shrink-0" />
           <input
             type="text"
-            value={manualLabel}
+            value={manualLabel} maxLength={120}
             onChange={(e) => setManualLabel(e.target.value)}
-            disabled={mmPerUnit === null}
+            disabled={saving || mmPerUnit === null}
             className="rounded-lg bg-navy-800 border border-navy-700 px-2 py-1 text-xs text-white w-40 disabled:opacity-40"
           />
           <input
             type="number"
             step="0.1"
             value={mmPerUnit !== null ? manualMm : ""}
-            onChange={(e) => setManualMm(e.target.value)}
-            disabled={mmPerUnit === null}
+            onChange={(e) => {
+              setManualMm(e.target.value);
+              setCaliperPts([]);
+              setRawUnits(null);
+            }}
+            disabled={saving || mmPerUnit === null}
             placeholder={mmPerUnit !== null ? "mm" : tr(lang, "يلزم معايرة", "Calibrate first")}
             dir="ltr"
             className="rounded-lg bg-navy-800 border border-navy-700 px-2 py-1 text-xs text-white w-24 font-mono disabled:opacity-40"
           />
           <span className="text-slate-300">{mmPerUnit !== null ? "mm" : tr(lang, "(غير معاير)", "(uncalibrated)")}</span>
-          {onSaveMeasurement ? (
-            <button
-              type="button"
-              disabled={!canRecord}
-              onClick={() => {
-                if (mmPerUnit === null) return;
-                const v = Number(manualMm);
-                if (Number.isFinite(v) && v > 0) {
-                  onSaveMeasurement(v, manualLabel, mmPerUnit);
-                  setSuiteLog((prev) => [
-                    {
-                      id: `m3d-${Date.now()}`,
-                      kind: toolMode === "orbit" ? "caliper" : toolMode,
-                      labelAr: manualLabel,
-                      labelEn: manualLabel,
-                      valueMm: v,
-                      fdi: toolMode === "tooth_width" ? fdiInput : undefined,
-                    },
-                    ...prev,
-                  ]);
-                  setSavedBanner(tr(lang, `أُضيف القياس إلى الملخص بانتظار تأكيد الحفظ (${manualLabel}: ${v} مم)`, `Added to summary, pending save (${manualLabel}: ${v} mm)`));
-                }
-              }}
-              className="inline-flex items-center gap-1 rounded-lg bg-brand-orange px-2.5 py-1 font-bold text-white disabled:opacity-40"
-            >
-              <Save className="h-3 w-3" />
-              {tr(lang, "حفظ القياس", "Save Measurement")}
-            </button>
-          ) : null}
-          {onToothWidthMeasured ? (
-            <div className="flex items-center gap-1">
+          <button type="button" disabled={!canRecord} onClick={() => void saveValue()}
+            className="rounded-lg bg-brand-orange px-2.5 py-1 font-bold text-white disabled:opacity-40">
+            <Save className="inline h-3 w-3" /> {tr(lang, "حفظ القياس", "Save Measurement")}
+          </button>
+          <div className="flex items-center gap-1">
               <input
                 type="text"
                 value={fdiInput}
                 onChange={(e) => {
                   const next = e.target.value;
                   setFdiInput(next);
+                  setEditing(undefined);
                   if (toolMode === "tooth_width") {
                     resetPendingMeasurement();
                     setManualLabel(tr(lang, `عرض السن #${next.trim()}`, `Tooth #${next.trim()} Width`));
                   }
                 }}
-                disabled={mmPerUnit === null}
+                disabled={saving || mmPerUnit === null}
                 className="rounded-lg bg-navy-800 border border-navy-700 px-1.5 py-1 text-xs text-white w-12 font-mono disabled:opacity-40"
                 placeholder="FDI"
                 dir="ltr"
               />
               <button
                 type="button"
-                disabled={!canRecord || !validFdi}
-                onClick={() => {
-                  if (mmPerUnit === null) return;
-                  const v = Number(manualMm);
-                  if (canRecord && validFdi) {
-                    onToothWidthMeasured(fdiInput.trim(), v);
-                    setSavedBanner(tr(lang, `تم تسجيل عرض السن #${fdiInput.trim()} (${v} مم)`, `Recorded tooth #${fdiInput.trim()} width (${v} mm)`));
-                  }
-                }}
+                disabled={!canRecord || !validFdi || !measured}
+                onClick={() => void saveValue(true)}
                 className="rounded-lg bg-emerald-600 px-2 py-1 font-bold text-white disabled:opacity-40"
               >
                 {tr(lang, "تسجيل عرض السن", "Save FDI Width")}
               </button>
-            </div>
-          ) : null}
-          {onSaveSuite ? (
-            <button
-              type="button"
-              disabled={!canRecord}
-              onClick={() => {
-                if (mmPerUnit === null) return;
-                const v = Number(manualMm);
-                if (Number.isFinite(v) && v > 0) {
-                  onSaveSuite(
-                    [
-                      {
-                        id: `m3d-${Date.now()}`,
-                        kind: "caliper",
-                        labelAr: manualLabel,
-                        labelEn: manualLabel,
-                        valueMm: v,
-                      },
-                    ],
-                    manualLabel, mmPerUnit,
-                  );
-                  setSavedBanner(tr(lang, `أُضيف القياس إلى الملخص بانتظار تأكيد الحفظ (${v} مم)`, `Added to summary, pending save (${v} mm)`));
-                }
-              }}
-              className="rounded-lg bg-sky-600 px-2.5 py-1 font-bold text-white disabled:opacity-40"
-            >
-              {tr(lang, "حفظ ضمن الحالة", "Save to Case")}
-            </button>
-          ) : null}
-          {suiteLog.length > 0 && (
-            <div className="w-full flex flex-wrap items-center gap-1.5 border-t border-navy-800 pt-2 text-[11px] text-slate-200">
-              <span className="font-semibold text-amber-300">{tr(lang, "سجل قياسات النموذج:", "3D Measurements Log:")}</span>
-              {suiteLog.map((item) => (
-                <span key={item.id} className="rounded bg-navy-800 border border-navy-700 px-2 py-0.5 font-mono">
-                  {item.labelAr}: {item.valueMm} mm
-                </span>
-              ))}
-            </div>
-          )}
+          </div>
+          <button type="button" disabled={!canRecord} onClick={() => void saveValue()}
+            className="rounded-lg bg-teal-600 px-2 py-1 font-bold text-white disabled:opacity-40">
+            {tr(lang, "حفظ ضمن الحالة", "Save to Case")}
+          </button>
+          {manualMm && <span data-testid="scanner-source">{unchanged ? tr(lang, "قيمة مستعادة", "Reopened value") : measured ? tr(lang, "من النموذج المعاير", "Calibrated mesh")
+            : tr(lang, "إدخال يدوي · لا يُنقل تلقائيًا للقالب", "Manual entry · excluded from scanner transfer")}</span>}
+          {editing && <span>{tr(lang, "التعديل يُحفظ كإصدار جديد", "Edits create a new version")}</span>}
         </div>
       ) : null}
+      {!localOnly && scanner?.drafts.map(draft => (
+        <details key={draft.id} open={draft.id === current?.id} data-testid="scanner-history"
+          className="border-t border-slate-600 p-2 text-xs text-white">
+          <summary className="cursor-pointer">{tr(lang, "مسودة", "Draft")} v{draft.version} · {draft.stage} · {draft.linkedMediaId} · {draft.examiner} · {draft.createdAt.slice(0, 10)}</summary>
+          {draft.scannerValues.map((item, index) => (
+            <div className="flex flex-wrap items-center gap-3 py-1" key={index}>
+              <span>{item.label}</span><span dir="ltr">{item.valueMm} mm</span>
+              <span>{item.source === "mesh" ? tr(lang, "من النموذج المعاير", "Calibrated mesh") : tr(lang, "يدوي", "Manual")}</span>
+              <span dir="ltr">{Number(item.calibration.mmPerUnit.toPrecision(8))} mm/unit</span>
+              {scanner.save && <button type="button" className="rounded bg-slate-700 px-2 py-1" disabled={!mesh || saving}
+                onClick={() => reopen(draft, index)}>{tr(lang, "فتح القيم", "Reopen values")}</button>}
+            </div>
+          ))}
+        </details>
+      ))}
     </div>
   );
 

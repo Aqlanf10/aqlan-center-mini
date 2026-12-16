@@ -321,6 +321,9 @@ export function PrintView({
                       <div key={analysis.id} className="space-y-1">
                         <p className="text-xs font-semibold text-slate-700">
                           {analysis.templateName || analysis.analysisType} · {stageDescriptor} · v{analysis.version}
+                          {analysis.analysisType === "model3d_mesh" && (
+                            <span> · {analysis.linkedMediaId} · {analysis.examiner} · {analysis.createdAt?.slice(0, 10)} · {tr(lang, "مسودة", "Draft")}</span>
+                          )}
                           {analysis.calibrationValid === false ? ` · ${tr(lang, "بدون معايرة خطية", "Uncalibrated")}` : ""}
                         </p>
                         {validMetrics.length > 0 ? (

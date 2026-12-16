@@ -708,6 +708,7 @@ export function MiniCastAnalysis({
   onSave,
   registerGuard,
   scannerToothWidths,
+  scannerSource,
   onSelectStage,
 }: {
   stage: RecordedStage;
@@ -716,6 +717,7 @@ export function MiniCastAnalysis({
   canEdit: boolean;
   onSave: (value: unknown) => Promise<void>;
   registerGuard: (guard: () => boolean) => () => void;
+  scannerSource?: string;
   scannerToothWidths?: Readonly<Record<string, number>>;
   onSelectStage?: (option: { valueAr: string; status: "normal" | "finding" }) => Promise<void>;
 }) {
@@ -1109,6 +1111,7 @@ export function MiniCastAnalysis({
               className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-teal-200 bg-teal-50 px-3 py-2 text-xs text-teal-950"
             >
               <span>
+                {scannerSource && <strong className="block" dir="auto">{scannerSource}</strong>}
                 تتوفر <strong>{scannerWidthEntries.length}</strong> قياسات معايرة لعرض الأسنان من الماسح ثلاثي الأبعاد (
                 <span dir="ltr" className="font-mono">
                   {scannerWidthEntries.map(([fdi, mmVal]) => `#${fdi}: ${mmVal}mm`).join(" · ")}
