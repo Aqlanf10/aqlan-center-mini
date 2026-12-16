@@ -104,6 +104,7 @@ const PROVIDER_DETAIL_FORBIDDEN: RegExp[] = [
   /\bAIza[A-Za-z0-9_-]{8,}/,                // مفاتيح Google
   /\bgsk_[A-Za-z0-9_-]{8,}/,                // مفاتيح Groq
   /api[_-]?key\s*[:=]/i,
+  /[?&](?:key|api[_-]?key|access[_-]?token|token|client[_-]?secret|password)\s*=/i, // credential-bearing URL query
   /(\/home\/|\/var\/|\/app\/|\/root\/|[A-Za-z]:\\)/, // مسارات ملفات
   /at\s+[\w$.<>]+\s+\(?.+:\d+:\d+\)?/,      // أسطر stack trace
   /node_modules/i,
