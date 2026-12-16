@@ -179,4 +179,16 @@ describe('new-only patient numbering: numeric 7000 is displayed P-07000', () => 
       .toEqual({ last_value: '7000', is_called: true });
     expect((await db.createPatient(input('AFTER EQUAL CURSOR'))).patientNumber).toBe('P-07001');
   });
+
+  it('fresh target advances beyond an older archive only when a later trusted cursor is supplied', async () => {
+    // The fixture is a newly created isolated database, not a full archive restore.
+    // The later cursor models independent evidence; this test does not establish its storage.
+    await q(patientNumberBackupSql('7000', true));
+    expect((await q('SELECT last_value::text, is_called FROM patient_number_seq')).rows[0])
+      .toEqual({ last_value: '7000', is_called: true });
+    await q(patientNumberBackupSql('7002', true));
+    await restart();
+    expect((await db.createPatient(input('AFTER INDEPENDENT CURSOR'))).patientNumber).toBe('P-07003');
+    expect((await db.searchPatients('P-00042')).some(p => p.patientNumber === 'P-00042')).toBe(true);
+  });
 });
