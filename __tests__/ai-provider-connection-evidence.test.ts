@@ -94,6 +94,17 @@ describe("provider connection evidence belongs to saved configuration", () => {
     expect(audit.mock.calls[0][0].details).toMatchObject({ ok: false, message: result.message });
   });
 
+  it.each([false, true])("rejects whitespace-split credential evidence before truncation (temporary=%s)", async (temporary) => {
+    const key = "synthetic-saved-credential";
+    const message = "x".repeat(145) + " " + key.slice(0, 12) + "\n" + key.slice(12);
+    testConnection.mockResolvedValue({ ok: true, message, latencyMs: 20 });
+    const result = await testAiProviderConnection(row.id, temporary ? key : undefined);
+    expect(result).toEqual({ ok: false, message: "تعذّر اعتماد نتيجة الاختبار بأمان.", latencyMs: 20 });
+    if (temporary) expect(query).toHaveBeenCalledTimes(1);
+    else expect(query.mock.calls[1][1].slice(0, 3)).toEqual([false, result.message, 20]);
+    expect(audit.mock.calls[0][0].details).toMatchObject({ ok: false, message: result.message });
+  });
+
   it("normalizes and bounds fresh diagnostics before persistence and audit", async () => {
     const message = "  synthetic\nREADY\t " + "x".repeat(200);
     const expected = ("synthetic READY " + "x".repeat(200)).slice(0, 159) + "…";
@@ -146,6 +157,15 @@ describe("provider connection evidence belongs to saved configuration", () => {
     });
     expect(view).toMatchObject({ lastTestOk: null, lastTestAt: null, lastTestLatency: null,
       lastTestMessage: "تعذّر اعتماد نتيجة الاختبار بأمان." });
+  });
+
+  it("hides whitespace-split historical credential evidence without rewriting it", () => {
+    const key = "synthetic-saved-credential";
+    const message = "x".repeat(145) + " " + key.slice(0, 12) + "\n" + key.slice(12);
+    const config = { ...historical, lastTestMessage: message };
+    expect(toAiProviderView(config)).toMatchObject({ lastTestOk: null, lastTestAt: null, lastTestLatency: null,
+      lastTestMessage: "تعذّر اعتماد نتيجة الاختبار بأمان." });
+    expect(config.lastTestMessage).toBe(message);
   });
 
   it("hides unverifiable historical evidence if decryption fails", () => {
