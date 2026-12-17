@@ -13,17 +13,23 @@ else:
 from guide import Guide, Ranker
 
 start = time.perf_counter()
-model = Ranker(os.environ["MINI_GGUF"])
+if "--retrieval-only" in sys.argv and "--initial" in sys.argv:
+    raise SystemExit("Choose one comparison mode")
+model = None if "--retrieval-only" in sys.argv else Ranker(os.environ["MINI_GGUF"])
+
+def count():
+    return 0 if model is None else model.calls
+
 guide = Guide(model, enhanced="--initial" not in sys.argv)
 print("load_s", round(time.perf_counter()-start, 3))
 totals, passed, durations, calls = Counter(), Counter(), [], []
 for module, scenario, profile, q, expected, steps in CASES:
     start = time.perf_counter()
-    before = model.calls
+    before = count()
     out = guide.ask(q, profile, case_context="synthetic" if scenario == "scope" else None)
     ms = (time.perf_counter()-start)*1000
     durations.append(ms)
-    if model.calls != before:
+    if count() != before:
         calls.append(ms)
     sources = out["sources"]
     actual = "+".join(k for k, _ in sources) or out["status"]
@@ -33,7 +39,7 @@ for module, scenario, profile, q, expected, steps in CASES:
     if out["status"] == "clarify":
         assert out["answer"].count("؟") == 1
     if not steps:
-        assert not sources and model.calls == before, (module, scenario)
+        assert not sources and count() == before, (module, scenario)
     ok = actual == expected and steps == [n for _, n in sources]
     for category in [module, "all", "answerable" if steps else expected]:
         totals[category] += 1
@@ -51,4 +57,4 @@ for name, values in [("all", durations), ("inference", calls)]:
         continue
     print(name, "p50/p95 ms", round(statistics.median(values), 3),
           round(sorted(values)[math.ceil(.95*len(values))-1], 3))
-print("calls", model.calls, "maxRSS KiB (Linux)", resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
+print("calls", count(), "maxRSS KiB (Linux)", resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)

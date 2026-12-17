@@ -34,10 +34,16 @@ class GuardTest(unittest.TestCase):
     def test_output_is_closed(self):
         for value in (999, True, "إجراء غير معتمد", None, {}):
             self.ranker.choose.return_value = value
-            out = self.guide.ask("كيف اطلع فاتورة؟", "owner")
+            out = self.guide.ask("كيف افتح فاتورة؟", "owner")
             self.assertEqual(out["status"], "unknown")
             self.assertFalse(out["sources"])
         self.assertEqual(self.ranker.choose.call_count, 5)
+
+    def test_ordered_invoice(self):
+        response = self.guide.ask("كيف اطلع فاتورة ثم اسجل سند قبض؟", "owner")
+        self.assertEqual(response["sources"], [("billing_invoices", 2), ("billing_invoices", 4)])
+        self.assertLess(response["answer"].index("فاتورة جديدة"), response["answer"].index("إصدار الفاتورة"))
+        self.ranker.choose.assert_not_called()
 
     def test_no_actions(self):
         for q in ("سجل سند قبض", "احذف ملف", "أضف مريض", "نفّذ طلب معمل"):

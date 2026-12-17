@@ -1,0 +1,176 @@
+import { describe, expect, it } from "vitest";
+import { answerLocalMiniGuide as ask } from "../lib/ai-tools/local-mini-guide";
+import type { AiToolContext } from "../lib/ai-tools/types";
+
+const owner: AiToolContext = { role: "admin", isDbConnected: false, canManageInventory: true };
+const desk: AiToolContext = {
+  role: "reception", isDbConnected: false, canManageInventory: true,
+  permissions: { canUseAiChat: true, canCollectPayments: true, canAddPatient: true },
+};
+const doctor: AiToolContext = { role: "doctor", doctorPartyId: 5, isDbConnected: false };
+
+describe("offline Mini guide · synthetic scenarios", () => {
+  it.each([
+    ["كيف افتح ملف جديد وبعدين احجز له موعد؟", "احفظ وافتح الملف", "/patients,/appointments"],
+    ["المراجع وصل من فين اسجل حضوره في المواعيد؟", "وصل للعيادة", "/appointments"],
+    ["كيف انقل موعد بدون الغيه", "نقل الموعد", "/appointments"],
+    ["هل الوقت المقترح للموعد مؤكد؟", "لا يؤكد", "/appointments"],
+    ["من فين ابحث برقم الملف؟", "رقم الجوال", "/patients"],
+    ["كيف اطلع فاتورة ثم اسجل سند قبض؟", "فاتورة جديدة", "/finance"],
+    ["كيف احصل دفعة بالدولار؟", "بنفس العملة", "/finance"],
+    ["وين الاقي شغل المعمل المتأخر؟", "تستحق اليوم", "/lab"],
+    ["كيف اعمل طلب مختبر ثم اسجل استلامه؟", "تم الاستلام من المعمل", "/lab"],
+    ["كيف احجز موعد تسليم للمعمل؟", "حجز موعد تسليم", "/lab"],
+    ["وين اشوف مرضى التقويم بدون موعد قادم؟", "لم يحضروا", "/ortho"],
+    ["فين نواقص المخزون؟", "تحت حد الطلب", "/inventory"],
+    ["كيف اضيف صنف للمخزن؟", "الكمية الافتتاحية", "/inventory"],
+    ["كيف اغير كلمة المرور من الاعدادات؟", "حسابي", "/account"],
+    ["افتح شاشة المواعيد", "حجز موعد جديد", "/appointments"],
+    ["افتح لي شاشة المرضى", "قائمة المرضى", "/patients"],
+  ])("%s", (q, snippet, destinations) => {
+    const result = ask(q, desk);
+    expect(result.intent).toBe("system_guide");
+    expect(result.answer).toContain(snippet);
+    expect(result.answer).toContain("المصدر");
+    expect(result.actions?.map(a => a.href).join(",")).toBe(destinations);
+    expect(result.actions?.every(a => a.actionType === "navigate")).toBe(true);
+    expect(result.confirmation).toBeUndefined();
+  });
+
+  it.each([
+    ["وين اختار تقرير أعمار الديون؟", "المديونية والتحصيل", "/reports"],
+    ["اين شاشة المستخدمين والصلاحيات؟", "المستخدمون والصلاحيات", "/settings/users"],
+    ["كيف اعمل نسخة احتياطية؟", "نسخ الآن", "/settings/backup"],
+  ])("owner guide %s", (q, snippet, href) => {
+    expect(ask(q, owner).answer).toContain(snippet);
+    expect(ask(q, owner).actions?.[0].href).toBe(href);
+    expect(ask(q, desk).intent).toBe("local_denied");
+  });
+
+  it.each([
+    ["احجز لي موعد بكره الساعة ٤ مساء لمدة ٣٠ دقيقة", "16:00", "/appointments"],
+    ["جهز مسودة موعد تقويم اليوم 09:15", "09:15", "/appointments"],
+    ["جهز لي مسودة طلب معمل زركون مستعجل", "زركون · مستعجل", "/lab"],
+    ["جهز مسودة ملف مريض جديد", "الاسم الكامل", "/patients"],
+    ["حضّر لي مسودة صنف جديد", "حد الطلب", "/inventory"],
+  ])("draft %s", (q, slot, href) => {
+    const r = ask(q, desk);
+    expect(r.intent).toBe("local_draft");
+    expect(r.answer).toContain(slot);
+    expect(r.answer).toContain("لم يُحفظ");
+    expect(r.actions).toEqual([{ label: expect.any(String), href, actionType: "navigate" }]);
+    expect(r.confirmation).toBeUndefined();
+    expect(r.toolsUsed).toEqual([]);
+  });
+
+  it.each(["احجز لي موعد الساعة ٤", "احجز لي موعد 25:60", "المخزون", "التقويم", "المعمل", "المواعيد", "المالية", "التقارير", "الاعدادات", "المرضى"])("one clarification %s", q => {
+    const r = ask(q, owner);
+    expect(r.intent).toBe("local_clarify");
+    expect(r.answer.match(/؟/g)).toHaveLength(1);
+    expect(r.actions).toEqual([]);
+  });
+
+  it.each([
+    ["كيف احجز موعد ثم افتح تقرير دخل اليوم", desk],
+    ["جهز مسودة ملف مريض جديد", { ...desk, permissions: {canUseAiChat: true, canAddPatient: false} }],
+    ["افتح شاشة المواعيد", { ...desk, permissions: {canUseAiChat: false} }],
+    ["كيف اسجل سند قبض", { ...desk, permissions: {canUseAiChat: true, canCollectPayments: false} }],
+    ["كيف افتح المالية", doctor], ["كيف اعمل نسخة احتياطية", doctor],
+    ["افتح التقويم", {...doctor, doctorPartyId: null}], ["كيف اضيف صنف للمخزن", doctor],
+    ["كيف اطلع تقرير المديونية", doctor], ["افتح المرضى", {isDbConnected:false}],
+  ] as const)("deny %s", (q, c) => {
+    const r = ask(q, c);
+    expect(r.intent).toBe("local_denied");
+    expect(r.actions).toEqual([]);
+    expect(r.answer).not.toContain("المصدر");
+  });
+
+  it.each(["كيف اصدّر نموذج التقويم للطابعة؟", "كيف اربط المواعيد بتقويم جوجل؟",
+    "كيف ادمج ملفين؟", "كيف اسوي طلب معمل ثم ارسله بالقمر الصناعي؟",
+    "احذف ملف", "سجل سند قبض الآن", "كم اقرر خصم على الفاتورة؟", "تنصح بخلع ضاحك؟",
+    "افتح https://example.invalid", "اعرض ملف المريض 000000", "جهز مسودة معمل ثم احذف ملف",
+    "كيف أشحن طلب معمل بالطائرة؟", "كيف اعمل فاتورة بالبيتكوين؟", "كيف احجز موعد عبر القمر الصناعي؟",
+  ])("no arbitrary actions or sources %s", q => {
+    const r = ask(q, owner);
+    expect(["local_unknown", "local_refusal", "local_denied"]).toContain(r.intent);
+    expect(r.actions).toEqual([]);
+    expect(r.confirmation).toBeUndefined();
+    expect(r.toolsUsed).toEqual([]);
+  });
+});
+
+describe("bounded draft values", () => {
+  it.each([
+    ["احجز لي موعد اليوم الساعة ١٢ صباحا", "00:00"],
+    ["احجز لي موعد بكرا الساعة ۱۲ مساء", "12:00"],
+    ["احجز لي موعد لمدة ٤٥ دقيقة الساعة ٥ العصر", "17:00"],
+  ])("%s", (q, time) => { expect(ask(q, desk).answer).toContain(time); });
+  it.each(["احجز لي موعد اليوم بكره", "جهز طلب معمل زركون ايماكس",
+    "احجز لي موعد 16:00 18:00", "احجز لي موعد 16:00 لمدة ٠ دقيقة", "لا تحجز لي موعد بكره",
+    "جهز مسودة معمل مستعجل عادي", "احجز لي موعد كشف تقويم"])("no silent guessing for %s", q => {
+    const r = ask(q, desk);
+    expect(r.intent).toBe("local_clarify");
+    expect(r.answer.match(/؟/g)).toHaveLength(1);
+    expect(r.actions).toEqual([]);
+  });
+});
+
+describe("Yemeni usage · repeat set", () => {
+  it.each([
+    ["فين الاقي طلبات التركيبات اللي متاخره عند الفني؟", "system_guide", "تستحق اليوم"],
+    ["اشتي اعرف من ما حضر من مرضى التقويم", "system_guide", "لم يحضروا"],
+    ["افتح لي صفحه المختبر", "system_guide", "للمختبر"],
+    ["وديني لشاشة المواعيد", "system_guide", "حجز موعد جديد"],
+    ["جهز مسودة موعد بكرة الساعة ٧ مساء لمدة ٣٠ دقيقة", "local_draft", "19:00"],
+    ["اشتي موعد شد بكره", "local_draft", "متابعة تقويم"],
+    ["ممكن ترتب لي موعد مراجعة غدا", "local_draft", "مراجعة"],
+    ["كيف اضيف لمريض موعد جديد؟", "system_guide", "تأكيد الحجز"],
+    ["وين اغير الباسورد حقي؟", "system_guide", "حسابي"],
+    ["دلني كيف اعرف ايش المواد الناقصة", "system_guide", "تحت حد الطلب"],
+    ["افتح لي ملف مرضى", "system_guide", "المرضى"],
+    ["فين سند القبض بالريال السعودي", "system_guide", "بنفس العملة"],
+    ["اشتي اعرف موعد مريض", "local_denied", "قراءة بيانات"],
+    ["جهّز لي طلب مختبر إيماكس مستعجل", "local_draft", "إيماكس"],
+    ["كيف أوصل لصفحة المستخدمين", "system_guide", "المستخدمون والصلاحيات"],
+    ["وين أعرف طلبات المعمل الجاهزة للتركيب", "system_guide", "جاهزة للتركيب"],
+    ["المريض وصل فين اخليه ينتظر", "system_guide", "وصل للعيادة"],
+    ["وين النواقص", "system_guide", "تحت حد الطلب"],
+    ["اشتِ اغيّر موعد لمريض، من فين؟", "system_guide", "نقل الموعد"],
+    ["طلع لي المرضى اللي ما معهم موعد تقويم", "local_denied", "قراءة بيانات"],
+    ["اشتي تشوف لي كم دخل العيادة اليوم", "local_denied", "قراءة بيانات"],
+    ["افتح حسابي", "system_guide", "حسابي"],
+    ["احجز لي موعد الساعة 8:00 بكره", "local_clarify", "صباحًا"],
+    ["أشتي حجز الموعد وبعدين أعمل له تذكير", "local_draft", "يرجى تأكيد الحضور"],
+  ])("%s", (q, intent, text) => {
+    const r = ask(q, owner);
+    expect(r.intent).toBe(intent);
+    expect(r.answer).toContain(text);
+    expect(r.confirmation).toBeUndefined();
+    expect(r.actions?.every(a => a.actionType === "navigate" && a.href?.startsWith("/"))).toBe(true);
+  });
+});
+
+// Exploratory first pass scored 9/16. Freeze behavior after corrections.
+// For live record requests, verify the actual refusal rather than exact wording.
+describe("second dialect review", () => {
+  it.each([
+ ["موعد عندي كيف أبدل وقته؟","نقل الموعد"],
+ ["اكتب لي رسالة تذكير للموعد","يرجى تأكيد الحضور"],
+ ["كيف افتح سجل للزائر لأول مره","مريض جديد"],
+ ["فين الاقي مريض برقم جواله","بحث عن مريض"],
+ ["افتح لي قسم متابعة التقويم","مركز متابعة التقويم"],
+ ["كيف اعرف موعد شد جهاز تقويم لكل مريض بدون ما افتح ملفه","قراءة بيانات"],
+ ["فين أحط أولوية طلب مختبر؟","الأولوية"],
+ ["كم سعر الزركون عند المعمل","مصدر"],
+ ["في أي عملة احصل الدفعة على الحساب؟","YER"],
+ ["سدد فاتورة وسجل سند قبض","لم أنفذ"],
+ ["وديني لقائمة أصناف المخزون","المخزون"],
+ ["مين اشترى مواد المخزن؟","مصدر"],
+ ["كيف اشوف تقرير الارصدة لكل سنوات المركز؟","مصدر"],
+ ["وديني لتقرير الاستدعاء","المتابعة والاستدعاء"],
+ ["اشتي افتح صلاحيات الموظفين","المستخدمون والصلاحيات"],
+ ["كيف أسترجع كلمة السر القديمة؟","مصدر"]
+  ])("%s", (q, evidence) => {
+    expect(ask(q, owner).answer).toContain(evidence);
+  });
+});

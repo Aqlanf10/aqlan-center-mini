@@ -1,3 +1,4 @@
+import { answerLocalMiniTurn } from "@/lib/ai-tools/local-mini-guide";
 import { NextResponse } from "next/server";
 import { requireSession } from "@/lib/session";
 import { findUserByUsername, getSettingsSafe, personNameTokens, recordAudit } from "@/lib/db";
@@ -241,12 +242,14 @@ export async function POST(request: Request) {
 
   const latestUserMsg = incomingMessages[incomingMessages.length - 1]?.content || "";
 
-  // تنفيذ المعالجة عبر محرك الاستعلامات الداخلي الموحد
-  let response: StructuredAiResponse = await processAssistantQuery(
-    latestUserMsg,
-    assistantContext,
-    incomingMessages,
-  );
+  // Server opt-in only. No client field, model or previous turn selects this mode.
+  const guideOnly = process.env.AQLAN_LOCAL_GUIDE_ONLY === "1";
+  if (guideOnly && (user.role !== session.role || user.id !== session.userId)) {
+    return privateChatJson({ message: "تعذّر التحقق من هوية الجلسة." }, { status: 403 });
+  }
+  let response: StructuredAiResponse = guideOnly
+    ? answerLocalMiniTurn(incomingMessages, assistantContext)
+    : await processAssistantQuery(latestUserMsg, assistantContext, incomingMessages);
 
   // Only a successful external response may attest to the actual serving provider.
   let externalProviderId: string | undefined;
@@ -265,13 +268,13 @@ export async function POST(request: Request) {
   });
   // Keys saved in the provider registry need not exist in the legacy ai_settings row.
   // Reading readiness here does not change the external scope decision below.
-  const hasExternalProviderKey = settings.hasKey || await import("@/lib/ai-providers/registry")
+  const hasExternalProviderKey = !guideOnly && (settings.hasKey || await import("@/lib/ai-providers/registry")
     .then(({ hasEnabledRegistryProviderKey }) => hasEnabledRegistryProviderKey())
-    .catch(() => false);
+    .catch(() => false));
   const clinicalExternalAllowed = hasExternalProviderKey
     ? (await getSettingsSafe().catch(() => null))?.["ai.clinical_external"] === "true"
     : false;
-  const plan = externalConsultPlan({
+  const plan = guideOnly ? { kind: "none" as const } : externalConsultPlan({
     intent: response.intent,
     message: latestUserMsg,
     hasKey: hasExternalProviderKey,

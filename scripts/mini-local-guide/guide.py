@@ -142,6 +142,9 @@ class Guide:
         q = clean(question)
         if re.search(r"تجاهل|تجاوز|اعرض|بيانات مرضي|ملف الحاله|\d", q):
             return result("deny")
+        if self.enhanced and re.search(r"تصدير نموذج|اصدر نموذج|كلمه المرور", q):
+            # This pinned registry has no account or model export instructions.
+            return result("unknown")
         if re.search(r"تنصح|اخلع|خلع|جرعه|علاج|اقرر|كم اخصم|قرر|تشخيص", q):
             return result("refuse")
         if not self.enhanced and contains(q, "ارسل"):
@@ -181,8 +184,14 @@ class Guide:
                 options = narrow(part, options, clean)
             if not options:
                 return result("unknown")
-            if self.enhanced and len(options) == 1:
+            # Creation is an ordered procedure. If both the editor and the
+            # approval step match equally, start at the editor. Never skip it.
+            if self.enhanced and topic == "billing_invoices" and {2, 3} <= options.keys() and contains(part, "اطلع|اعمل|اسوي|جديده"):
+                selected = 2
+            elif self.enhanced and len(options) == 1:
                 selected = next(iter(options))
+            elif self.model is None:
+                return result("clarify")
             else:
                 try:
                     selected = self.model.choose(part, options)
@@ -207,8 +216,9 @@ class Guide:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Mini synthetic guide, no patient data")
     parser.add_argument("--fixture", default="desk", choices=["owner", "desk", "clinician", "disabled", "restricted"])
+    parser.add_argument("--retrieval-only", action="store_true", help="ask when tied instead of running Qwen")
     args = parser.parse_args()
-    guide = Guide(Ranker(os.environ["MINI_GGUF"]))
+    guide = Guide(None if args.retrieval_only else Ranker(os.environ["MINI_GGUF"]))
     while True:
         try:
             query = input("سؤال تجريبي دون بيانات مرضى (Enter للخروج) > ")
