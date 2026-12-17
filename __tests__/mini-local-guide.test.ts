@@ -256,3 +256,28 @@ describe("relative appointment time window safety", () => {
     expect(r.toolsUsed).toEqual([]);
   });
 });
+
+describe("dialectal negated desire safety", () => {
+  it.each([
+    "ما اشتي موعد اليوم الساعة ٤ العصر",
+    "ما اريد احجز لي موعد اليوم الساعة ٤ العصر",
+    "ما ابغي جهز مسودة طلب معمل زركون مستعجل",
+    "ماعايز جهز مسودة ملف مريض جديد",
+    "جهز مسودة ملف مريض جديد وبعدين ما اشتي موعد بكره"
+  ])("does not offer a draft for negated desire: %s", q => {
+    const r = ask(q, desk);
+    expect(r.intent).toBe("local_clarify");
+    expect(r.answer.match(/؟/g)).toHaveLength(1);
+    expect(r.actions).toEqual([]);
+    expect(r.confirmation).toBeUndefined();
+    expect(r.toolsUsed).toEqual([]);
+  });
+  it.each([
+    ["احجز لي موعد اليوم الساعة ٤ العصر", "local_draft"],
+    ["اشتي موعد شد بكره", "local_draft"],
+    ["اشتي اعرف من ما حضر من مرضى التقويم", "system_guide"],
+    ["جهز لي مسودة طلب معمل زركون مستعجل", "local_draft"],
+  ])("preserves affirmative requests and absence guides: %s", (q, intent) => {
+    expect(ask(q, desk).intent).toBe(intent);
+  });
+});

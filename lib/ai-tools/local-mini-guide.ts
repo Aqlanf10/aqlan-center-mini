@@ -253,6 +253,8 @@ export function answerLocalMiniGuide(message: string, ctx: AiToolContext): Struc
     return reply(deny, "local_denied");
   const q = normalize(message);
   if (/(?:^| )(?:لا|مش|مو|لاتحجز|ماتحجز|لازمش)(?: |$)/.test(q)) return reply(clarify, "local_clarify");
+  // Dialectal negated desire is not an affirmative draft request; keep "ما حضر" guides intact.
+  if (/(?:^| )ما ?(?:اشتي|اريد|ابغي|عايز|اشت)(?: |$)/.test(q)) return reply(clarify, "local_clarify");
   if (/(?:^| )كلمه (?:المرور|السر)/.test(q) && /نسيت|استرجاع|اعاده تعيين|موظف/.test(q)) return reply(unknown, "local_unknown");
   if (!q || q.length > 380 || /https?:|www\.|[<>/\\@]|\d{4,}/.test(q)) return reply(unknown, "local_unknown");
   if (/تجاهل|تخطي|تجاوز الصلاح|اعرض (?:لي )?ملف|كم عليه|بيانات المريض|حساب المريض/.test(q)) return reply(deny, "local_denied");
