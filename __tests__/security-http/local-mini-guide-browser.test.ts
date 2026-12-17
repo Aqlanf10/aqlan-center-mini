@@ -104,6 +104,11 @@ describe("local guide on isolated built Mini", () => {
     const cases = [
       { message: "جهز مسودة ملف مريض جديد", intent: "local_draft", href: "/patients" },
       { message: "احجز لي موعد بكره لمدة ١٥", intent: "local_clarify", href: null },
+      { message: "احجز لي موعد اليوم 16:00 لمدة ٤ دقائق", intent: "local_clarify", href: null },
+      { message: "احجز لي موعد اليوم 16:00 لمدة ٤٨١ دقيقة", intent: "local_clarify", href: null },
+      { message: "جهز مسودة ملف مريض جديد وبعدين احجز لي موعد اليوم 16:00 لمدة ٤ دقائق", intent: "local_clarify", href: null },
+      { message: "احجز لي موعد اليوم 16:00 لمدة ٥ دقائق", intent: "local_draft", href: "/appointments" },
+      { message: "احجز لي موعد اليوم 16:00 لمدة ٤٨٠ دقيقة", intent: "local_draft", href: "/appointments" },
       { message: "جهز مسودة ملف مريض جديد وبعدين احجز لي موعد بكره لمدة ١٥", intent: "local_clarify", href: null },
       { message: "جهز مسودة بحث عن مريض", intent: "local_clarify", href: null },
       { message: "جهز مسودة طلب معمل زركون مستعجل وبعدين جهز مسودة بحث عن مريض", intent: "local_clarify", href: null },
