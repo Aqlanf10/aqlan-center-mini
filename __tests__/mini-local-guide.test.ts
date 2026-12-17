@@ -240,3 +240,19 @@ describe("malformed numeric appointment time safety", () => {
     expect(r.toolsUsed).toEqual([]);
   });
 });
+
+describe("relative appointment time window safety", () => {
+  it.each([
+    "احجز لي موعد اليوم قبل الساعة ٤ العصر",
+    "احجز لي موعد بكره بعد الساعة ٩ صباحا",
+    "احجز لي موعد اليوم بعد 16:00",
+    "احجز لي موعد اليوم قبل 16:00",
+  ])("does not convert a time constraint into an exact time: %s", q => {
+    const r = ask(q, desk);
+    expect(r.intent).toBe("local_clarify");
+    expect(r.answer).toBe("ما الوقت المحدد للموعد؟");
+    expect(r.actions).toEqual([]);
+    expect(r.confirmation).toBeUndefined();
+    expect(r.toolsUsed).toEqual([]);
+  });
+});
