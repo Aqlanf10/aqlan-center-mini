@@ -170,7 +170,9 @@ export const DiagnosisTab: React.FC<DiagnosisTabProps> = ({ patient, lang, role,
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200 rounded-lg"
           >
             <RefreshCw className="w-3.5 h-3.5" />
-            <span>{tr(lang, 'مزامنة المشكلات من الفحص والقياسات', 'Sync Problems from Exam & Measurements')}</span>
+            <span>{patient.dismissedAutoProblemIds?.length
+              ? tr(lang, `مزامنة واستعادة المستبعد (${patient.dismissedAutoProblemIds.length})`, `Sync and restore dismissed (${patient.dismissedAutoProblemIds.length})`)
+              : tr(lang, 'مزامنة المشكلات من الفحص والقياسات', 'Sync Problems from Exam & Measurements')}</span>
           </button>
         </div>
 
@@ -225,8 +227,8 @@ export const DiagnosisTab: React.FC<DiagnosisTabProps> = ({ patient, lang, role,
             <div className="p-6 text-center text-xs text-slate-500 border border-dashed border-slate-300 rounded-lg">
               {tr(
                 lang,
-                'لا توجد مشكلات مرصودة بعد — أي نتيجة تسجل في الفحص أو التشخيص أو تحليل الصور ستُدرج هنا تلقائياً.',
-                'No problems detected yet — findings from Exam, Diagnosis, or Photo Analysis will populate here automatically.',
+                'تظهر هنا ملاحظات الفحص والتشخيص. لمراجعة نتائج القياسات استخدم زر المزامنة.',
+                'Exam and diagnosis findings appear here. Use Sync to include measurement findings.',
               )}
             </div>
           ) : (

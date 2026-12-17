@@ -48,8 +48,13 @@ it('runs canonical staged restore on a fresh target with the pinned historical s
     const result=await stagedRestore({archivePath,targetUrl:url.toString(),stagingDir,stageLegacyProfile:true});
     expect(result.errors).toEqual([]);
     expect(result).toMatchObject({ok:true,readyForCutover:false,documentsRestored:1,documentsVerified:1});
-    expect(result.migrationsApplied).toHaveLength(102);
-    expect(result.skippedMigrationRecordLines).toBe(102);
+    // 70 current migrations plus the same 33 pinned historical migrations.
+    expect(result.migrationsApplied).toHaveLength(103);
+    expect(result.migrationsApplied).toEqual(files.map(file => file.version));
+    expect(result.migrationsApplied.at(-1)).toBe('0147');
+    expect(result.skippedMigrationRecordLines).toBe(103);
+    expect((await fixture.archiveTarget.query("SELECT checksum, adopted FROM schema_migrations WHERE version='0147'")).rows)
+      .toEqual([{checksum:'6dabb357f2944c83626f717f4c4a8c601add730914be38a022285672315b3bfb', adopted:false}]);
     expect(await readFile(join(stagingDir,storageKey))).toEqual(bytes);
     expect((await fixture.archiveTarget.query('SELECT patient_number FROM patients WHERE id=840')).rows).toEqual([{patient_number:'P-07004'}]);
     expect((await fixture.archiveTarget.query('SELECT patient_number FROM retired_patient_numbers WHERE patient_id=840')).rows).toEqual([{patient_number:'P-07429'}]);

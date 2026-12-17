@@ -1850,7 +1850,7 @@ export function AdjustmentForm({ caseRow, today, wires, patientId, onSaved, onEr
     try {
       const response = await fetch(`/api/ortho/${caseRow.id}`, {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ doneOn, upperWire, lowerWire, elastics, elasticNote, done,
+        body: JSON.stringify({ doneOn, phase: doneOn === today ? caseRow.phase : null, upperWire, lowerWire, elastics, elasticNote, done,
           nextWeeks: Number(nextWeeks) || 4 }),
       });
       if (!form.checkHeaders(response, operation)) return;

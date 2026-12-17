@@ -107,6 +107,7 @@ export function compileMiniFrontalTrace(scope: { patientId: number; caseId: numb
     const unavailable = geometry(key) ?? (value === null || !Number.isFinite(value) ? "geometry" : null);
     return { key, labelAr, labelEn, unit, value: unavailable ? null : value, unavailable };
   });
-  if (!metrics.some(m => m.value !== null)) return { ok: false, reason: "no_metrics" };
+  // A first point or calibration is resumable before any metric is available.
+  if (!calibration && Object.keys(landmarks).length === 0) return { ok: false, reason: "no_metrics" };
   return { ok: true, documentId: raster.documentId, stage: raster.stage, formulaVersion: MINI_FRONTAL_FORMULA, landmarks, calibration, metrics };
 }

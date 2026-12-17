@@ -213,7 +213,7 @@ it("downloads and inspects zero-photo and one-old-photo presentations for the ch
   const { patient, a, b } = await patientCases(), page = await doctorPage();
   try {
     const selected = await uploadPhoto(page, patient, a, "Old photo to include", "#922921");
-    await uploadPhoto(page, patient, a, "Old photo to exclude", "#777922");
+    const second = await uploadPhoto(page, patient, a, "Old photo to exclude", "#777922");
     const foreign = await uploadPhoto(page, patient, b, "Other case photo", "#14346b");
     await page.goto(patientUrl(patient, "reports"), { waitUntil: "domcontentloaded" });
     await switcher(page).selectOption(String(a));
@@ -221,7 +221,7 @@ it("downloads and inspects zero-photo and one-old-photo presentations for the ch
     await picture.waitFor();
     expect(await page.getByRole("img", { name: foreign.title, exact: true }).count()).toBe(0);
     const selectAll = page.getByRole("button", { name: "تحديد الكل", exact: true });
-    await selectAll.click();
+    expect(await picture.getAttribute("aria-pressed")).toBe("true");
     await page.getByRole("button", { name: "تحديد/إلغاء الكل", exact: true }).click();
     await selectAll.waitFor();
     const exportFile = async (ids: string[]) => {
@@ -244,11 +244,24 @@ it("downloads and inspects zero-photo and one-old-photo presentations for the ch
       expect([...new Set(targets)].sort()).toEqual(media.slice().sort());
       expect(slidesXml.includes("<p:pic>")).toBe(ids.length > 0);
       expect(media).toHaveLength(ids.length);
-      if (ids.length) expect(execFileSync("unzip", ["-p", file, media[0]])).toEqual(selected.bytes);
+      if (ids.length === 1) expect(execFileSync("unzip", ["-p", file, media[0]])).toEqual(selected.bytes);
+      expect(slidesXml.includes("مجمع الصور الأولية المختارة (T0)")).toBe(ids.length === 2);
+      if (ids.length === 2) {
+        expect(slidesXml.match(/<p:pic>/g)).toHaveLength(4);
+        const embedded = media.map(name => execFileSync("unzip", ["-p", file, name]));
+        expect(embedded).toContainEqual(selected.bytes);
+        expect(embedded).toContainEqual(second.bytes);
+      }
     };
     await exportFile([]);
     await picture.click();
     await exportFile([`doc-${selected.id}`]);
+    await page.getByRole("button").filter({ has: page.getByRole("img", { name: second.title, exact: true }) }).click();
+    // Document order is set by the patient file.
+    const ordered = await page.getByRole("button", { pressed: true }).locator("img").evaluateAll(images =>
+      images.map(image => image.getAttribute("alt")));
+    await exportFile(ordered.filter(name => name === selected.title || name === second.title)
+      .map(name => `doc-${name === selected.title ? selected.id : second.id}`));
   } finally { await page.context().close(); }
 }, 90_000);
 
@@ -367,7 +380,7 @@ it("saves and reloads tracing from unified analysis with the matching lateral ra
     await byName("معايرة نقطتين").click();
     await place(0.1, 0.7);
     await place(0.2, 0.7);
-    for (const [point, x, y] of [["S", 0.3, 0.3], ["N", 0.5, 0.3], ["A", 0.4, 0.5], ["B", 0.4, 0.7]] as const) {
+    for (const [point, x, y] of [["S", 0.3, 0.3], ["N", 0.5, 0.3], ["A", 0.4, 0.5], ["B", 0.4, 0.7], ["Gn", 0.55, 0.8]] as const) {
       await page.getByRole("button").filter({ hasText: new RegExp(`^${point}( ✓)?$`) }).click();
       await place(x, y);
     }
@@ -384,6 +397,8 @@ it("saves and reloads tracing from unified analysis with the matching lateral ra
     expect(row).toMatchObject({ id: receipt.draftId, linkedMediaId: `doc-${doc}`, stage: "T0", approvalStatus: "draft",
       rasterWidth: 240, rasterHeight: 120, calibrationValid: true });
     expect(row.metrics.find((metric: { key: string }) => metric.key === "SNA").value).toBeCloseTo(45, 0);
+    // 60px horizontally and vertically from S to Gn, and horizontal SN.
+    expect(row.metrics.find((metric: { key: string }) => metric.key === "YAXIS").value).toBeCloseTo(45, 0);
     await page.reload();
     await byName("فتح مسودة 1").waitFor();
     expect(await page.getByText("45 deg", { exact: true }).count()).toBeGreaterThan(0);
@@ -397,6 +412,7 @@ it("saves and reloads tracing from unified analysis with the matching lateral ra
     const dialog = page.getByRole("dialog", { name: "معاينة طباعة التحليل السيفالومتري" });
     await dialog.waitFor();
     expect(await dialog.innerText()).toContain("45°");
+    expect(await dialog.innerText()).toContain("محور Y");
     expect((await page.pdf()).subarray(0, 5).toString()).toBe("%PDF-");
     await dialog.getByRole("button", { name: "إغلاق" }).click();
     const later = await page.request.post(`${baseUrl}/api/patients/${patient}/documents`, {
@@ -411,7 +427,45 @@ it("saves and reloads tracing from unified analysis with the matching lateral ra
     expect(await byName("فتح مسودة 1").count()).toBe(0);
     await image.selectOption(String(doc));
     await byName("فتح مسودة 1").waitFor();
+    const sections = page.getByRole("navigation", { name: "أقسام وحدة تقويم الأسنان" });
+    await sections.getByRole("button", { name: "التقارير والطباعة", exact: true }).click();
+    const downloadXml = async () => {
+      const [file] = await Promise.all([page.waitForEvent("download"), byName("تصدير عرض حالة (.pptx)").click()]);
+      return execFileSync("unzip", ["-p", (await file.path())!, "ppt/slides/slide*.xml"], { encoding: "utf8" });
+    };
+    const standard = await downloadXml();
+    expect(standard).not.toContain("Landmark-Gn");
+    expect(standard).not.toContain("محور Y");
+    await page.getByRole("checkbox", { name: "نسخة مراجعة تشمل المسودات المحفوظة" }).check();
+    const review = await downloadXml();
+    expect(review).toContain("Landmark-Gn");
+    expect(review).toContain("محور Y");
+    expect(review).toContain("الفك العلوي لقاعدة الجمجمة");
+    expect(review).toContain("مسودة للمراجعة");
+    expect(review.match(/name="Point-Gn"/g)).toHaveLength(1);
+    await byName("معاينة الشرائح / PDF").click();
+    const preview = page.getByRole("dialog", { name: "معاينة الطباعة", exact: true });
+    const annotated = preview.locator(`[data-presentation-slide="photo-${doc}"]`);
+    const marks = annotated.getByTestId("presentation-trace");
+    await marks.waitFor();
+    expect(await marks.locator("circle").count()).toBe(5);
+    expect(await preview.getByTestId("presentation-trace").count()).toBe(1);
+    expect(await annotated.innerText()).toContain("T0");
+    await preview.getByText("محور Y — SGn مع SN", { exact: true }).waitFor();
+    const printed = execFileSync("pdftotext", ["-", "-"], { input: await page.pdf({ format: "A4" }), encoding: "utf8" });
+    expect(printed).toContain("SGn");
+    await preview.getByRole("button", { name: "إغلاق", exact: true }).click();
+    await page.getByRole("button").filter({has: page.getByRole("img", {name:"Synthetic lateral radiograph",exact:true})}).click();
+    const deselected = await downloadXml();
+    expect(deselected).not.toContain("Landmark-Gn");
+    expect(deselected).not.toContain("محور Y");
+    await byName("معاينة الطباعة / PDF").click();
+    await preview.waitFor();
+    expect(await preview.getByTestId("print-analyses-group-ceph").count()).toBe(0);
+    expect(await preview.getByTestId("presentation-trace").count()).toBe(0);
+    await preview.getByRole("button", { name: "إغلاق", exact: true }).click();
     await switcher(page).selectOption(String(a));
+    await sections.getByRole("button", { name: "القياسات والتحليلات", exact: true }).click();
     await page.getByText("لا توجد أشعة سيفالومترية جانبية صالحة لهذه الحالة.", { exact: false }).waitFor();
     expect(await byName("فتح مسودة 1").count()).toBe(0);
     expect((await authedGet(workspacePath(patient, b), h.sessions.reception)).status).toBe(403);
@@ -487,6 +541,15 @@ async function checkCastPrint(page: Page, metrics: Record<string, string>) {
     expect(await row.locator("td").nth(1).textContent(), metric).toContain(value);
   }
   expect((await page.pdf()).subarray(0, 5).toString()).toBe("%PDF-");
+  await page.getByRole("dialog", { name: "معاينة الطباعة", exact: true }).getByRole("button", { name: "إغلاق", exact: true }).click();
+  await page.getByRole("checkbox", {name:"نسخة مراجعة تشمل المسودات المحفوظة"}).check();
+  await page.getByRole("button", { name: "إلغاء الكل", exact: true }).click();
+  await page.getByRole("checkbox", {name:"قياسات النماذج", exact:true}).check();
+  const [file] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", {name:"تصدير عرض حالة (.pptx)"}).click()]);
+  const xml = execFileSync("unzip", ["-p", (await file.path())!, "ppt/slides/slide*.xml"], {encoding:"utf8"});
+  expect(xml).toContain("مسودة للمراجعة");
+  expect(xml).toContain("<a:tbl>");
+  for (const number of Object.values(metrics)) expect(xml).toContain(`<a:t>${number}</a:t>`);
 }
 
 it("resumes a permanent cast draft without overwriting its historical measurements", async () => {
@@ -1089,3 +1152,332 @@ it("transfers 24 calibrated mesh widths through the patient chart and saves the 
     await checkCastPrint(page, expected);
   } finally { await page.context().close(); }
 }, 180_000);
+
+it("saves incomplete ceph drafts through the patient file without mixing images or stages", async () => {
+  const { patient, a, b } = await patientCases(), page = await doctorPage();
+  try {
+    const encoded = await page.evaluate(() => {
+      const canvas = document.createElement("canvas");
+      canvas.width = 240; canvas.height = 120;
+      canvas.getContext("2d")!.fillRect(0, 0, 240, 120);
+      return canvas.toDataURL("image/png").split(",")[1];
+    });
+    const ids: number[] = [];
+    for (const [index, stage] of ["initial", "initial", "progress"].entries()) {
+      const upload = await page.request.post(`${baseUrl}/api/patients/${patient}/documents`, {
+        headers: { Origin: baseUrl },
+        multipart: { file: { name: `synthetic-${index}.png`, mimeType: "image/png", buffer: Buffer.from(encoded, "base64") },
+          kind: "xray", title: `Synthetic partial ${index}`, orthoCaseId: String(b), photoStage: stage, photoView: "lateral_ceph" },
+      });
+      expect(upload.status(), await upload.text()).toBe(201);
+      ids.push((await upload.json()).id);
+    }
+    await page.goto(`${baseUrl}/patients/${patient}?tab=treatment&sub=ortho`);
+    // The doctor's ordinary entry still starts on adjustments.
+    await page.getByRole("button", { name: /سجّل شدّة وجلسة جديدة الآن/ }).waitFor();
+    expect(await page.getByRole("button", { name: "الشدّات والجلسات", exact: true }).getAttribute("aria-pressed")).toBe("true");
+    await page.getByRole("button", { name: "القياسات والتحليلات", exact: true }).click();
+    const area = page.getByTestId("mini-ceph-raster");
+    const image = page.getByRole("region", { name: "مساحة رسم السيفالو", exact: true }).getByRole("combobox").first();
+    const save = page.getByRole("button", { name: "حفظ مسودة السيفالو", exact: true });
+    const place = async (x: number, y: number) => {
+      const bounds = await area.boundingBox();
+      if (!bounds) throw Error("Missing tracing canvas");
+      await area.click({ position: { x: bounds.width * x, y: bounds.height * y } });
+    };
+    const saveAndRead = async () => {
+      await expect.poll(() => save.isEnabled()).toBe(true);
+      const response = page.waitForResponse(r => r.request().method() === "POST" && r.url() === baseUrl + workspacePath(patient, b));
+      await save.click();
+      const saved = await response;
+      expect(saved.status(), await saved.text()).toBe(201);
+      await page.getByText("حُفظت مسودة الرسم والقياسات في هذه الحالة.", { exact: true }).waitFor();
+      return (await (await authedGet(workspacePath(patient, b), h.sessions.doctorA)).json()).workspace;
+    };
+    for (const [index, id] of ids.entries()) {
+      await image.selectOption(String(id));
+      await expect.poll(() => area.getAttribute("tabindex")).toBe("0");
+      expect(await area.locator("circle[data-landmark]").count()).toBe(0);
+      expect(await page.getByRole("button", { name: "فتح مسودة 1", exact: true }).count()).toBe(0);
+      const bounds = await area.boundingBox();
+      expect(bounds!.width / bounds!.height).toBeCloseTo(2, 2);
+      await place(0.2 + index * 0.1, 0.3);
+      const workspace = await saveAndRead();
+      const latest = workspace.orthoCoreCase.analyses[0];
+      expect(latest).toMatchObject({ linkedMediaId: `doc-${id}`, stage: index === 2 ? "T1" : "T0",
+        version: 1, approvalStatus: "draft", calibrationPoints: null });
+      expect(latest.landmarks.S.x).toBeCloseTo(0.2 + index * 0.1, 2);
+      expect(latest.metrics.every((metric: { value: number | null }) => metric.value === null)).toBe(true);
+    }
+    await page.reload();
+    await page.getByRole("button", { name: "القياسات والتحليلات", exact: true }).click();
+    for (const [index, id] of ids.entries()) {
+      await image.selectOption(String(id));
+      await page.getByRole("button", { name: "فتح مسودة 1", exact: true }).waitFor();
+      await expect.poll(async () => Number(await area.locator('[data-landmark="S"]').getAttribute("cx"))).toBeCloseTo((0.2 + index * 0.1) * 240, 0);
+    }
+    await image.selectOption(String(ids[0]));
+    await page.getByRole("button", { name: "معايرة نقطتين", exact: true }).click();
+    await page.getByLabel("طول المسطرة بالملم").fill("10");
+    await place(0.1, 0.7); await place(0.2, 0.7);
+    await page.getByRole("button", { name: "إزالة المعلم المحدد", exact: true }).click();
+    const calibrated = (await saveAndRead()).orthoCoreCase.analyses[0];
+    expect(calibrated).toMatchObject({ version: 2, landmarks: {}, calibrationValid: true });
+    expect(calibrated.pixelsPerMm).toBeCloseTo(2.4, 1);
+    await page.reload();
+    await page.getByRole("button", { name: "القياسات والتحليلات", exact: true }).click();
+    await image.selectOption(String(ids[0]));
+    await page.getByRole("button", { name: "فتح مسودة 2", exact: true }).waitFor();
+    expect(await area.locator("circle[data-landmark]").count()).toBe(0);
+    await page.getByText("2.40 px/mm", { exact: true }).waitFor();
+    await switcher(page).selectOption(String(a));
+    await page.getByText("لا توجد أشعة سيفالومترية جانبية صالحة لهذه الحالة.", { exact: false }).waitFor();
+  } finally { await page.context().close(); }
+}, 120_000);
+
+it("reopens a recorded adjustment and preserves its recorded phase in print preview and PowerPoint", async () => {
+  const { patient, a, b } = await patientCases(), page = await doctorPage();
+  try {
+    await page.goto(`${baseUrl}/patients/${patient}?tab=treatment&sub=ortho`);
+    const sessions=page.getByRole("button",{name:"الشدّات والجلسات",exact:true});
+    await page.getByRole("button",{name:/سجّل شدّة وجلسة جديدة الآن/}).waitFor();
+    expect(await sessions.getAttribute("aria-pressed")).toBe("true");
+    const phaseChange=page.waitForResponse(r=>r.request().method()==="PATCH"&&r.url()===`${baseUrl}/api/ortho/${b}`);
+    await page.getByRole("button",{name:"المرحلة العاملة",exact:true}).click();
+    expect((await phaseChange).status()).toBe(200);
+    await page.getByRole("button",{name:/سجّل شدّة وجلسة جديدة الآن/}).click();
+    await page.getByLabel("السلك العلوي",{exact:true}).selectOption("014 NiTi");
+    await page.getByLabel("السلك السفلي",{exact:true}).selectOption("016 NiTi");
+    await page.getByRole("textbox",{name:"ما نُفّذ في الشدّة",exact:true}).fill("Synthetic session report check");
+    const saved=page.waitForResponse(r=>r.request().method()==="POST"&&r.url()===`${baseUrl}/api/ortho/${b}`);
+    await page.getByRole("button",{name:"احفظ الشدّة والصور",exact:true}).click();
+    const receipt=await saved; expect(receipt.status(),await receipt.text()).toBe(201);
+    const {id}=await receipt.json();
+    const record=async ()=>(await db.query("SELECT case_id,phase,upper_wire,lower_wire,done,recorded_by FROM ortho_adjustments WHERE id=$1",[id])).rows[0];
+    const original=await record();
+    expect(original).toMatchObject({case_id:b,phase:"working",upper_wire:"014 NiTi",lower_wire:"016 NiTi",done:"Synthetic session report check"});
+    await page.reload();
+    await page.getByText("Synthetic session report check",{exact:true}).first().waitFor();
+    // A later change to the case phase must not rewrite the recorded session snapshot.
+    const laterPhase=page.waitForResponse(r=>r.request().method()==="PATCH"&&r.url()===`${baseUrl}/api/ortho/${b}`);
+    await page.getByRole("button",{name:"الإنهاء",exact:true}).click();
+    expect((await laterPhase).status()).toBe(200);
+    expect(await record()).toEqual(original);
+    // Synthetic historical session: no known phase, despite the case now being finishing.
+    const unknownId=(await db.query("INSERT INTO ortho_adjustments(case_id,done_on,phase,done,next_weeks,recorded_by) VALUES ($1,'2024-01-02',NULL,'Synthetic unknown phase',4,$2) RETURNING id",[b,TEST_USERS.doctorA.username])).rows[0].id;
+    await page.reload();
+    await page.getByRole("navigation", { name: "أقسام وحدة تقويم الأسنان" }).getByRole("button",{name:"التقارير والطباعة",exact:true}).click();
+    await page.getByRole("button",{name:"تقرير تقدم العلاج",exact:true}).click();
+    const progress = await page.getByLabel("نص التقرير السريري").inputValue();
+    expect(progress.split("\n").find(line => line.includes("Synthetic session report check"))).toContain("المرحلة العاملة");
+    expect(progress.split("\n").find(line => line.includes("Synthetic unknown phase"))).not.toContain("الإنهاء");
+    await page.getByRole("button",{name:"معاينة الطباعة / PDF",exact:true}).click();
+    const preview=page.getByRole("dialog",{name:"معاينة الطباعة",exact:true});
+    await preview.getByText("المرحلة · المرحلة العاملة",{exact:true}).waitFor();
+    for(const text of ["السلك العلوي · 014 NiTi","السلك السفلي · 016 NiTi","الإجراء · Synthetic session report check"])
+      await preview.getByText(text,{exact:true}).waitFor();
+    // The preview is the print document; verify the same phase remains under print media.
+    await page.emulateMedia({media:"print"});
+    expect(await preview.getByText("المرحلة · المرحلة العاملة",{exact:true}).isVisible()).toBe(true);
+    expect(await preview.getByText("المرحلة · working",{exact:true}).count()).toBe(0);
+    const unknown=preview.locator("section").filter({hasText:"الإجراء · Synthetic unknown phase"});
+    expect(await unknown.count()).toBe(1);
+    expect(await unknown.getByText(/^المرحلة ·/).count()).toBe(0);
+    await page.evaluate(async () => { await document.fonts.ready; });
+    const pdf=await page.pdf({format:"A4",printBackground:true});
+    expect(pdf.subarray(0,5).toString()).toBe("%PDF-");
+    const pdfText=execFileSync("pdftotext",["-","-"],{input:pdf,encoding:"utf8"});
+    expect(pdfText).toContain("المرحلة");
+    expect(pdfText).toContain("العاملة");
+    expect(pdfText).not.toContain("working");
+    expect(pdfText).toContain("Synthetic unknown phase");
+    await page.emulateMedia({media:"screen"});
+    await preview.getByRole("button",{name:"إغلاق",exact:true}).click();
+    const [download]=await Promise.all([page.waitForEvent("download"),page.getByRole("button",{name:/تصدير عرض حالة \(\.pptx\)/}).click()]);
+    const xml=execFileSync("unzip",["-p",(await download.path())!,"ppt/slides/slide*.xml"],{encoding:"utf8"});
+    expect(xml).toContain("المرحلة · المرحلة العاملة");
+    expect(xml).toContain("014 NiTi"); expect(xml).toContain("016 NiTi");
+    expect(xml).toContain("Synthetic session report check");
+    expect(xml).not.toContain("المرحلة · working");
+    const unknownSlide=xml.split("<?xml").find(part=>part.includes("Synthetic unknown phase"));
+    expect(unknownSlide).toBeDefined();
+    expect(unknownSlide).not.toContain("المرحلة ·");
+    expect((await db.query("SELECT phase FROM ortho_adjustments WHERE id=$1",[unknownId])).rows[0].phase).toBeNull();
+    expect(await record()).toEqual(original);
+    await switcher(page).selectOption(String(a));
+    await page.getByRole("button",{name:"معاينة الطباعة / PDF",exact:true}).click();
+    await preview.waitFor();
+    expect(await preview.getByText("الإجراء · Synthetic session report check",{exact:true}).count()).toBe(0);
+  } finally { await page.context().close(); }
+},90_000);
+
+it("carries an exam finding into diagnosis, report history, isolated print and the editable deck", async () => {
+  const { patient, a, b } = await patientCases(), page = await doctorPage();
+  page.setDefaultTimeout(12_000);
+  const nav = page.getByRole("navigation", { name: "أقسام وحدة تقويم الأسنان" });
+  const tab = (name: string) => nav.getByRole("button", { name, exact: true });
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  const report = page.getByLabel("نص التقرير السريري");
+  const marker = "SYN-OVJ-7";
+  try {
+    await page.goto(`${baseUrl}/patients/${patient}?tab=treatment&sub=ortho`);
+    await tab("الفحص").click();
+    const field = page.getByText("البروز الأفقي (Overjet)", { exact: true }).locator("../..");
+    await savedEdit(page, patient, b, async () => {
+      await field.getByRole("button", { name: "نتيجة / ملاحظة", exact: true }).click();
+      await field.getByRole("textbox").fill(marker);
+    });
+    await tab("المشكلات والتشخيص").click();
+    const finding = page.getByText(/خلل البروز الأفقي.*SYN-OVJ-7/);
+    await finding.waitFor();
+    await page.reload();
+    await tab("المشكلات والتشخيص").click();
+    await finding.waitFor();
+    await tab("التقارير والطباعة").click();
+    expect(await report.inputValue()).toContain(marker);
+    expect(await report.inputValue()).not.toContain("خطة العلاج المعتمدة");
+    const lang = page.getByLabel("لغة العرض");
+    await lang.selectOption("en");
+    expect(await report.inputValue()).toContain("Diagnosis & Treatment Plan");
+    await report.fill("SYN-EDITED-NARRATIVE");
+    await lang.selectOption("ar");
+    expect(await report.inputValue()).toBe("SYN-EDITED-NARRATIVE");
+    const saved = await savedEdit(page, patient, b, () => button("حفظ نسخة التقرير بالسجل").click());
+    expect(saved.orthoCoreCase.customReports[0].body).toBe("SYN-EDITED-NARRATIVE");
+    await page.reload();
+    await tab("التقارير والطباعة").click();
+    await page.getByRole("button", { name: /التشخيص وخطة العلاج ·/ }).click();
+    expect(await report.inputValue()).toBe("SYN-EDITED-NARRATIVE");
+    await button("معاينة التقرير فقط").click();
+    const preview = page.getByRole("dialog", { name: "معاينة الطباعة", exact: true });
+    await preview.getByText("SYN-EDITED-NARRATIVE", { exact: true }).waitFor();
+    const pdf = await page.pdf({ format: "A4" });
+    const printed = execFileSync("pdftotext", ["-", "-"], { input: pdf, encoding: "utf8" });
+    expect(printed).toContain("SYN-EDITED-NARRATIVE");
+    expect(printed).not.toContain(marker);
+    await preview.getByRole("button", { name: "إغلاق", exact: true }).click();
+    await button("إلغاء الكل").click();
+    await page.getByRole("checkbox", { name: "الفحص السريري", exact: true }).check();
+    const [file] = await Promise.all([page.waitForEvent("download"), button("تصدير عرض حالة (.pptx)").click()]);
+    const xml = execFileSync("unzip", ["-p", (await file.path())!, "ppt/slides/slide*.xml"], { encoding: "utf8" });
+    expect(xml).toContain(marker);
+    expect(xml).not.toContain("SYN-EDITED-NARRATIVE");
+    expect(xml).not.toContain("عرض حالة تقويم الأسنان");
+    await button("الترتيب القياسي").click();
+    await switcher(page).selectOption(String(a));
+    await expect.poll(() => report.inputValue()).not.toContain(marker);
+    expect(await page.getByRole("button", { name: /التشخيص وخطة العلاج ·/ }).count()).toBe(0);
+  } finally { await page.context().close(); }
+}, 90_000);
+
+it("reopens a plan and retention protocol and exports only the selected retention details", async () => {
+  const { patient, b } = await patientCases(), page = await doctorPage();
+  page.setDefaultTimeout(12_000);
+  const nav = page.getByRole("navigation", { name: "أقسام وحدة تقويم الأسنان" });
+  const tab = (name: string) => nav.getByRole("button", { name, exact: true });
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  const duration = page.getByText("المدة التقديرية (بالأشهر)", { exact: true }).locator("../input");
+  const upper = page.getByText("المثبت العلوي (Upper Arch)", { exact: true }).locator("../input");
+  const wear = page.getByText("تعليمات الارتداء والعناية", { exact: true }).locator("../textarea");
+  const report = page.getByLabel("نص التقرير السريري");
+  try {
+    await page.goto(`${baseUrl}/patients/${patient}?tab=treatment&sub=ortho`);
+    await tab("خطة العلاج والأجهزة").click();
+    await savedEdit(page, patient, b, () => duration.fill("19"));
+    await page.getByPlaceholder("الهدف العلاجي الجديد...").fill("SYN-OBJECTIVE");
+    await page.getByPlaceholder("الإجراء المخطط...").fill("SYN-PROCEDURE");
+    await savedEdit(page, patient, b, () => button("ربط هدف جديد").click());
+    await tab("التثبيت").click();
+    await savedEdit(page, patient, b, () => upper.fill("SYN-UPPER-RET"));
+    await savedEdit(page, patient, b, () => wear.fill("SYN-WEAR-NIGHT"));
+    await page.reload();
+    await tab("خطة العلاج والأجهزة").click();
+    expect(await duration.inputValue()).toBe("19");
+    await tab("التثبيت").click();
+    expect(await wear.inputValue()).toBe("SYN-WEAR-NIGHT");
+    await tab("التقارير والطباعة").click();
+    expect(await report.inputValue()).toContain("19");
+    expect(await report.inputValue()).toContain("مسودة للمراجعة");
+    expect(await report.inputValue()).toContain("SYN-OBJECTIVE · SYN-PROCEDURE");
+    await button("معاينة الطباعة / PDF").click();
+    const preview = page.getByRole("dialog", { name: "معاينة الطباعة", exact: true });
+    await preview.locator("ol li").filter({ hasText: "SYN-OBJECTIVE · SYN-PROCEDURE" }).waitFor();
+    const printed = execFileSync("pdftotext", ["-", "-"], { input: await page.pdf({ format: "A4" }), encoding: "utf8" });
+    expect(printed).toContain("SYN-PROCEDURE");
+    await preview.getByRole("button", { name: "إغلاق", exact: true }).click();
+    await button("إنهاء العلاج والتثبيت").click();
+    expect(await report.inputValue()).toContain("SYN-WEAR-NIGHT");
+    expect(await report.inputValue()).toContain("SYN-UPPER-RET");
+    await button("إلغاء الكل").click();
+    await page.getByRole("checkbox", { name: "التثبيت", exact: true }).check();
+    const [file] = await Promise.all([page.waitForEvent("download"), button("تصدير عرض حالة (.pptx)").click()]);
+    const xml = execFileSync("unzip", ["-p", (await file.path())!, "ppt/slides/slide*.xml"], { encoding: "utf8" });
+    expect(xml).toContain("SYN-WEAR-NIGHT");
+    expect(xml).toContain("SYN-UPPER-RET");
+    expect(xml).not.toContain("خطة العلاج المعتمدة");
+    expect(xml).not.toContain("SYN-PROCEDURE");
+    await tab("خطة العلاج والأجهزة").click();
+    const signed = await savedEdit(page, patient, b, () => button("اعتماد وحفظ نسخة الخطة").click());
+    expect(signed.treatmentPlan.approvedAt).toBeTruthy();
+    await page.reload();
+    await tab("التقارير والطباعة").click();
+    const [approved] = await Promise.all([page.waitForEvent("download"), button("تصدير عرض حالة (.pptx)").click()]);
+    const signedXml = execFileSync("unzip", ["-p", (await approved.path())!, "ppt/slides/slide*.xml"], { encoding: "utf8" });
+    expect(signedXml).toContain("SYN-OBJECTIVE");
+    expect(signedXml).toContain("SYN-PROCEDURE");
+    expect(signedXml).toContain("خطة العلاج المعتمدة");
+  } finally { await page.context().close(); }
+}, 90_000);
+
+it("binds the saved FDI chart to the chosen panorama and keeps the masked export gate closed", async () => {
+  const { patient, a, b } = await patientCases(), page = await doctorPage();
+  page.setDefaultTimeout(12000);
+  const sections = page.getByRole("navigation", { name: "أقسام وحدة تقويم الأسنان" });
+  const tab = (name: string) => sections.getByRole("button", { name, exact:true });
+  const exportButton = page.getByRole("button", {name:"تصدير عرض حالة (.pptx)"});
+  const printButton = page.getByRole("button", {name:"معاينة الشرائح / PDF"});
+  try {
+    const png = await page.evaluate(() => {
+      const c = document.createElement("canvas");
+      c.width = 300; c.height = 120;
+      c.getContext("2d")!.fillRect(0,0,300,120);
+      return c.toDataURL().split(",")[1];
+    });
+    for (const id of [a,b]) {
+      const response = await page.request.post(`${baseUrl}/api/patients/${patient}/documents`, {
+        headers: { Origin: baseUrl }, multipart: {
+          file: { name: "synthetic-opg.png", mimeType: "image/png", buffer: Buffer.from(png, "base64") },
+          title: id === b ? "SYN-OPG" : "SYN-OTHER", kind: "xray", photoStage: "initial",
+          photoView: "panoramic", orthoCaseId: String(id),
+        },
+      });
+      expect(response.status(), await response.text()).toBe(201);
+    }
+    await page.goto(`${baseUrl}/patients/${patient}?tab=treatment&sub=ortho`);
+    await tab("الفحص").click();
+    await page.getByTitle(/^FDI #16 /).click();
+    await savedEdit(page,patient,b,() => page.getByRole("button", {name:"ترميم / حشوة",exact:true}).click());
+    await page.reload();
+    await tab("التقارير والطباعة").click();
+    await page.getByRole("img", {name:"SYN-OPG"}).waitFor();
+    const mask = page.getByRole("checkbox", { name:/إخفاء اسم المريض/ });
+    await mask.check();
+    expect(await exportButton.isDisabled()).toBe(true);
+    expect(await printButton.isDisabled()).toBe(true);
+    await mask.uncheck();
+    const [file] = await Promise.all([page.waitForEvent("download"), exportButton.click()]);
+    const xml = execFileSync("unzip", ["-p", (await file.path())!, "ppt/slides/slide*.xml"], {encoding:"utf8"});
+    expect(xml).toContain("SYN-OPG");
+    expect(xml).not.toContain("SYN-OTHER");
+    expect(xml).toContain("16 · ترميم");
+    expect(xml).not.toContain("17 · موجود");
+    await printButton.click();
+    const dialog = page.getByRole("dialog", {name:"معاينة الطباعة"});
+    await dialog.getByText("16 · ترميم", {exact:true}).waitFor();
+    await dialog.getByRole("img", {name:"SYN-OPG"}).waitFor();
+    const pdf = execFileSync("pdftotext", ["-", "-"], { input: await page.pdf({format:"A4"}), encoding:"utf8" });
+    expect(pdf).toContain("FDI");
+    expect(pdf).toContain("SYN-OPG");
+    expect(pdf).not.toContain("SYN-OTHER");
+  } finally { await page.context().close(); }
+}, 90_000);

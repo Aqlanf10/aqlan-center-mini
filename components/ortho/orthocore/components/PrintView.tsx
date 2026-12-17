@@ -1,5 +1,7 @@
 "use client";
 
+import { PHASE_LABEL } from "@/lib/ortho";
+
 import React, { useState } from "react";
 import { createPortal } from "react-dom";
 import type { PresentationDeck } from "@/lib/ortho-case-presentation";
@@ -32,6 +34,8 @@ export function PrintView({
   lang,
   patient,
   anonymize = false,
+  narrativeOnly = false,
+  slidesOnly = false,
   customNarrativeTitle,
   customNarrativeBody,
   onClose,
@@ -41,13 +45,15 @@ export function PrintView({
   lang: Language;
   patient?: PatientCase;
   anonymize?: boolean;
+  narrativeOnly?: boolean;
+  slidesOnly?: boolean;
   customNarrativeTitle?: string;
   customNarrativeBody?: string;
   onClose: () => void;
 }) {
   const [sections, setSections] = useState<PrintDossierSections>({
     editableNarrative: Boolean(customNarrativeBody?.trim()),
-    presentationSlides: true,
+    presentationSlides: !narrativeOnly,
     demographicsAndAlerts: Boolean(patient),
     clinicalExamAndFdi: Boolean(patient),
     diagnosticAnalyses: Boolean(patient),
@@ -55,7 +61,7 @@ export function PrintView({
     treatmentPlanAndMechanics: Boolean(patient),
     sessionsSummary: Boolean(patient && patient.sessions.length > 0),
     retentionProtocol: Boolean(patient),
-    diagnosticMedia: photos.length > 0,
+    diagnosticMedia: !slidesOnly && photos.length > 0,
   });
 
   const toggle = (k: keyof PrintDossierSections) =>
@@ -65,20 +71,27 @@ export function PrintView({
     ? Object.values(patient.clinicalExam.fdiChart ?? {}).filter((entry) => entry.status !== "present" || entry.note)
     : [];
 
+  const eligibleAnalyses = (patient?.analyses ?? []).filter(a => {
+    if (("archivedAt" in a && a.archivedAt) || ("archived" in a && a.archived) ||
+        ("status" in a && a.status === "archived") || ("approvalStatus" in a && a.approvalStatus === "archived")) return false;
+    if (a.analysisType !== "cephalometric" && a.analysisType !== "photo_analysis") return true;
+    return photos.some(p => p.id === a.linkedMediaId && p.stage === a.stage &&
+      p.url === "/api/documents/" + p.id.slice(4));
+  });
   const cephAnalyses = patient
-    ? patient.analyses.filter((a) => a.analysisType === "cephalometric")
+    ? eligibleAnalyses.filter((a) => a.analysisType === "cephalometric")
     : [];
   const castAnalyses = patient
-    ? patient.analyses.filter((a) => a.analysisType === "cast_bolton" || a.analysisType === "mixed_dentition")
+    ? eligibleAnalyses.filter((a) => a.analysisType === "cast_bolton" || a.analysisType === "mixed_dentition")
     : [];
   const photoAnalyses = patient
-    ? patient.analyses.filter((a) => a.analysisType === "photo_analysis")
+    ? eligibleAnalyses.filter((a) => a.analysisType === "photo_analysis")
     : [];
   const scannerAnalyses = patient
-    ? patient.analyses.filter((a) => a.analysisType === "model3d_mesh")
+    ? eligibleAnalyses.filter((a) => a.analysisType === "model3d_mesh")
     : [];
   const cbctAnalyses = patient
-    ? patient.analyses.filter((a) => a.analysisType === "cbct_3d")
+    ? eligibleAnalyses.filter((a) => a.analysisType === "cbct_3d")
     : [];
   const totalDiagnosticAnalyses =
     cephAnalyses.length + castAnalyses.length + photoAnalyses.length + scannerAnalyses.length + cbctAnalyses.length;
@@ -88,6 +101,9 @@ export function PrintView({
       ? STAGE_LABELS[patient.stage]?.ar ?? patient.stage
       : STAGE_LABELS[patient.stage]?.en ?? patient.stage
     : "";
+
+  const remainingPhotos = photos.filter(photo => !sections.presentationSlides ||
+    !deck.slides.some(slide => slide.photoIds?.length === 1 && photo.id === `doc-${slide.photoIds[0]}`));
 
   return createPortal(
     <div
@@ -192,14 +208,51 @@ export function PrintView({
         {/* 2. Server-Verified Presentation Slides */}
         {sections.presentationSlides &&
           deck.slides.map((slide) => (
-            <section key={slide.id} className="border-t border-slate-200 pt-3">
+            <section key={slide.id} data-presentation-slide={slide.id}
+              className={`border-t border-slate-200 pt-3 ${slidesOnly ? "print:break-before-page first-of-type:print:break-before-auto" : ""}`}>
               <h2 className="text-base font-bold text-slate-950">{slide.titleAr}</h2>
               {slide.subtitleAr && <p className="text-xs text-slate-600 mt-0.5">{slide.subtitleAr}</p>}
-              <ul className="mt-2 list-inside list-disc space-y-1 text-sm text-slate-800">
+              {slide.approvalBadgeAr && <p className="text-xs font-semibold text-amber-900">{slide.approvalBadgeAr}</p>}
+              {slide.photoIds && (slidesOnly || sections.diagnosticMedia) && (
+                <div className={slide.photoIds.length > 1 ? "grid grid-cols-3 gap-2" : ""}>
+                  {slide.photoIds.map(id => {
+                    const photo = photos.find(p => p.id === `doc-${id}`);
+                    if (!photo) return null;
+                    return (
+                      <figure key={id} className="relative mx-auto max-w-full" dir="ltr"
+                        style={{ width: slide.photoAspect ? `${55 * slide.photoAspect}vh` : "fit-content" }}>
+                        <img src={photo.url} alt={photo.title} className={slide.photoAspect ? "block w-full h-auto" : "block max-h-[24vh] max-w-full"} />
+                        {slide.drawing && (
+                          <svg data-testid="presentation-trace" className="absolute inset-0 h-full w-full" aria-hidden="true">
+                            {slide.drawing.segments.map(([a,b],i) => (
+                              <line key={i} x1={a.x*100+"%"} y1={a.y*100+"%"} x2={b.x*100+"%"} y2={b.y*100+"%"} stroke="#00cec0" strokeWidth={1.5} />
+                            ))}
+                            {slide.drawing.marks.map(mark => (
+                              <g key={mark.label}>
+                                <circle cx={mark.x*100+"%"} cy={mark.y*100+"%"} r={3} fill="#ffca41" stroke="#102c40" />
+                                <text x={mark.x*100+"%"} y={mark.y*100+"%"} dx={mark.x > .85 ? -5 : 5}
+                                  textAnchor={mark.x > .85 ? "end" : "start"} dy={3} fontSize={10} fill="white" paintOrder="stroke" stroke="#102c40" strokeWidth={2}>{mark.label}</text>
+                              </g>
+                            ))}
+                          </svg>
+                        )}
+                      </figure>
+                    );
+                  })}
+                </div>
+              )}
+              {slide.tables?.map((table,index) => (
+                <table key={index} className="mt-2 w-full border-collapse text-xs">
+                  <thead><tr>{table.headers.map((title,i) => <th key={i} className="border p-2">{title}</th>)}</tr></thead>
+                  <tbody>{table.rows.map((row,i) => <tr key={i}>{row.map((cell,j) =>
+                    <td key={j} className="border p-2">{cell}</td>)}</tr>)}</tbody>
+                </table>
+              ))}
+              {!slide.tables?.length && <ul className="mt-2 list-inside list-disc space-y-1 text-sm text-slate-800">
                 {slide.bulletsAr.map((line, i) => (
                   <li key={i}>{line}</li>
                 ))}
-              </ul>
+              </ul>}
             </section>
           ))}
 
@@ -322,8 +375,9 @@ export function PrintView({
                         <p className="text-xs font-semibold text-slate-700">
                           {analysis.templateName || analysis.analysisType} · {stageDescriptor} · v{analysis.version}
                           {analysis.analysisType === "model3d_mesh" && (
-                            <span> · {analysis.linkedMediaId} · {analysis.examiner} · {analysis.createdAt?.slice(0, 10)} · {tr(lang, "مسودة", "Draft")}</span>
+                            <span> · {analysis.linkedMediaId} · {analysis.examiner} · {analysis.createdAt?.slice(0, 10)}</span>
                           )}
+                          {(!analysis.approvedAt || !analysis.approvedBy) && <span> · {tr(lang, "مسودة", "Draft")}</span>}
                           {analysis.calibrationValid === false ? ` · ${tr(lang, "بدون معايرة خطية", "Uncalibrated")}` : ""}
                         </p>
                         {validMetrics.length > 0 ? (
@@ -370,6 +424,7 @@ export function PrintView({
           <section className="border-t border-slate-200 pt-3 space-y-2">
             <h2 className="text-base font-bold text-slate-950">
               {tr(lang, "المشكلات والتشخيص السريري", "Problem List & Clinical Diagnosis")}
+              {(!patient.diagnosis.approvedAt || !patient.diagnosis.approvedBy) && <span> · {tr(lang, "مسودة", "Draft")}</span>}
             </h2>
             {patient.problems.length > 0 && (
               <ol className="list-inside list-decimal text-xs space-y-0.5 text-slate-800">
@@ -386,7 +441,7 @@ export function PrintView({
                 <p className="mt-0.5 whitespace-pre-wrap text-slate-800">{patient.diagnosis.objectiveFindingsSummary || "—"}</p>
               </div>
               <div className="rounded border border-slate-200 p-2.5">
-                <p className="font-bold text-slate-700">{tr(lang, "التشخيص النهائي", "Clinical Interpretation")}</p>
+                <p className="font-bold text-slate-700">{tr(lang, "التفسير السريري", "Clinical Interpretation")}</p>
                 <p className="mt-0.5 whitespace-pre-wrap text-slate-800">{patient.diagnosis.clinicalInterpretation || "—"}</p>
               </div>
             </div>
@@ -398,6 +453,7 @@ export function PrintView({
           <section className="border-t border-slate-200 pt-3 space-y-2 text-xs">
             <h2 className="text-base font-bold text-slate-950">
               {tr(lang, "خطة العلاج والميكانيكا", "Treatment Plan & Mechanotherapy")}
+              {(!patient.treatmentPlan.approvedAt || !patient.treatmentPlan.approvedBy) && <span> · {tr(lang, "مسودة", "Draft")}</span>}
             </h2>
             <p>
               <strong>{tr(lang, "المدة التقديرية:", "Est. Duration:")}</strong>{" "}
@@ -407,6 +463,16 @@ export function PrintView({
               <strong>{tr(lang, "خطة الإرساء:", "Anchorage:")}</strong>{" "}
               {patient.treatmentPlan.mechanotherapy.anchoragePlan || "—"}
             </p>
+            {patient.treatmentPlan.goals.length > 0 && (
+              <div>
+                <h3 className="font-bold">{tr(lang, "الأهداف والإجراءات", "Objectives and procedures")}</h3>
+                <ol className="list-inside list-decimal">
+                  {patient.treatmentPlan.goals.map(goal => (
+                    <li key={goal.id}>{[goal.title, goal.plannedProcedure, goal.executionStage].filter(Boolean).join(" · ")}</li>
+                  ))}
+                </ol>
+              </div>
+            )}
             {patient.treatmentPlan.phases.length > 0 && (
               <ul className="list-inside list-disc space-y-0.5 text-slate-800">
                 {patient.treatmentPlan.phases.map((st, idx) => (
@@ -430,16 +496,18 @@ export function PrintView({
                 <tr className="bg-slate-100">
                   <th className="border border-slate-200 p-1.5 text-center">#</th>
                   <th className="border border-slate-200 p-1.5 text-center">{tr(lang, "التاريخ", "Date")}</th>
+                  <th className="border border-slate-200 p-1.5 text-start">{tr(lang, "المرحلة", "Phase")}</th>
                   <th className="border border-slate-200 p-1.5 text-start">{tr(lang, "الإجراء", "Procedure")}</th>
                   <th className="border border-slate-200 p-1.5 text-center">{tr(lang, "الأسلاك U/L", "Wires U/L")}</th>
                   <th className="border border-slate-200 p-1.5 text-start">{tr(lang, "المطاطات / ملاحظات", "Elastics / Notes")}</th>
                 </tr>
               </thead>
               <tbody>
-                {patient.sessions.slice(0, 15).map((s) => (
+                {patient.sessions.map((s) => (
                   <tr key={s.id}>
                     <td className="border border-slate-200 p-1.5 text-center font-mono">{s.visitNumber}</td>
                     <td className="border border-slate-200 p-1.5 text-center font-mono">{s.date}</td>
+                    <td className="border border-slate-200 p-1.5">{s.orthoPhase ? (lang === "ar" ? PHASE_LABEL[s.orthoPhase] : s.orthoPhase) : "—"}</td>
                     <td className="border border-slate-200 p-1.5">{s.proceduresDone || "—"}</td>
                     <td className="border border-slate-200 p-1.5 text-center font-mono" dir="ltr">
                       {s.archwireUpper || "—"} / {s.archwireLower || "—"}
@@ -470,13 +538,13 @@ export function PrintView({
         )}
 
         {/* 10. Verified Clinical Photos Grid */}
-        {sections.diagnosticMedia && photos.length > 0 && (
+        {sections.diagnosticMedia && remainingPhotos.length > 0 && (
           <section className="border-t border-slate-200 pt-4">
             <h2 className="text-base font-bold text-slate-950 mb-3">
               {tr(lang, "الصور والأشعة السريرية الموثّقة", "Verified Clinical Photos & Radiographs")}
             </h2>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              {photos.map((photo) => (
+              {remainingPhotos.map((photo) => (
                 <figure key={photo.id} className="rounded-lg border border-slate-200 p-2 space-y-1.5">
                   <img src={photo.url} alt={photo.title} className="max-h-72 w-full rounded object-contain bg-slate-950" />
                   <figcaption className="text-xs font-semibold text-slate-700">

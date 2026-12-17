@@ -4,8 +4,8 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowDown, ArrowUp, Download, FileJson, FileText, Presentation, Printer, RotateCcw, Save } from "lucide-react";
 import type { PresentationDeck } from "@/lib/ortho-case-presentation";
 import { STAGE_LABELS, tr } from "../../i18n/translations";
+import { PHASE_LABEL } from "@/lib/ortho";
 import { caseReportSections, downloadCaseReport, requestCaseReport } from "../../services/pptxExport";
-import { syncAutoProblems } from "@/lib/orthocore/problemExtractor";
 import type { Language, MediaRecord, PatientCase, RecordStage } from "../../types/ortho";
 import { PrintView, type ReportPhoto } from "../PrintView";
 
@@ -45,17 +45,21 @@ function buildReportText(patient: PatientCase, type: ReportType, lang: Language,
     );
   }
   if (type === "diagnosis_plan") {
-    const syncedProblems = syncAutoProblems(patient as unknown as Parameters<typeof syncAutoProblems>[0], lang).nextProblems;
+    const goals = patient.treatmentPlan.goals.map((g, i) => `${i + 1}. ${[g.title, g.plannedProcedure, g.executionStage].filter(Boolean).join(" · ")}`);
+    const approved = patient.diagnosis.approvedAt && patient.diagnosis.approvedBy &&
+      patient.treatmentPlan.approvedAt && patient.treatmentPlan.approvedBy;
     const problemLines =
-      syncedProblems.length > 0
-        ? syncedProblems.map((p, i) => `${i + 1}. ${p.title} (${p.priority})`).join("\n")
+      patient.problems.length > 0
+        ? patient.problems.map((p, i) => `${i + 1}. ${p.title} (${p.priority})`).join("\n")
         : tr(lang, "لا توجد مشكلات مسجلة بعد.", "No problems recorded yet.");
     return (
-      `${clinic}\n${tr(lang, "تقرير التشخيص وخطة العلاج المعتمدة", "Diagnosis & Treatment Plan Report")}\n` +
+      `${clinic}\n${tr(lang, "تقرير التشخيص وخطة العلاج", "Diagnosis & Treatment Plan Report")}\n` +
+      `${approved ? tr(lang, "التشخيص والخطة معتمدان", "Diagnosis and plan approved") : tr(lang, "مسودة للمراجعة", "Draft for review")}\n` +
       `${tr(lang, "المريض:", "Patient:")} ${pName} · ${tr(lang, "المرحلة:", "Stage:")} ${stage}\n\n` +
       `${tr(lang, "الموجودات الموضوعية:", "Objective Findings:")}\n${patient.diagnosis.objectiveFindingsSummary || "—"}\n\n` +
       `${tr(lang, "التشخيص السريري:", "Clinical Interpretation:")}\n${patient.diagnosis.clinicalInterpretation || "—"}\n\n` +
       `${tr(lang, "قائمة المشكلات:", "Problem List:")}\n${problemLines}\n\n` +
+      (goals.length ? `${tr(lang, "الأهداف والإجراءات", "Objectives and procedures")}\n${goals.join("\n")}\n\n` : "") +
       `${tr(lang, "المدة التقديرية للعلاج:", "Estimated Duration:")} ${patient.treatmentPlan.estimatedDurationMonths ?? "—"} ${tr(lang, "شهرًا", "months")}\n` +
       `${tr(lang, "الميكانيكا العلاجية:", "Mechanotherapy:")} ${patient.treatmentPlan.mechanotherapy.bracketSlot || "—"}`
     );
@@ -64,8 +68,10 @@ function buildReportText(patient: PatientCase, type: ReportType, lang: Language,
     const sessionLines =
       patient.sessions.length > 0
         ? patient.sessions
-            .slice(0, 8)
-            .map((s) => `#${s.visitNumber} (${s.date}): ${s.proceduresDone || "—"} | U:${s.archwireUpper || "—"} L:${s.archwireLower || "—"}`)
+            .map((s) => {
+              const phase = s.orthoPhase && (lang === "ar" ? PHASE_LABEL[s.orthoPhase] : s.orthoPhase);
+              return [`#${s.visitNumber} (${s.date})`, phase, s.proceduresDone, `U:${s.archwireUpper || "—"} L:${s.archwireLower || "—"}`].filter(Boolean).join(" · ");
+            })
             .join("\n")
         : tr(lang, "لا توجد جلسات شدّ مسجلة بعد.", "No tightening sessions recorded yet.");
     return (
@@ -106,6 +112,8 @@ export function ReportsTab({
   patient,
   actorName,
   canEdit = false,
+  saveConfirmed,
+  revision,
   onChange,
 }: {
   patientId: number;
@@ -117,6 +125,8 @@ export function ReportsTab({
   patient?: PatientCase;
   actorName?: string;
   canEdit?: boolean;
+  saveConfirmed?: boolean;
+  revision?: number;
   onChange?: (next: PatientCase, timelineMsg?: { ar: string; en: string }) => void;
 }) {
   const [reportType, setReportType] = useState<ReportType>("diagnosis_plan");
@@ -125,9 +135,11 @@ export function ReportsTab({
   const [reportText, setReportText] = useState(() =>
     patient ? buildReportText(patient, "diagnosis_plan", lang, false) : "",
   );
+  const [reportEdited, setReportEdited] = useState(false);
   const [reportSavedMsg, setReportSavedMsg] = useState("");
 
-  const [selection, setSelection] = useState<string[]>([]);
+  const [explicitSelection, setSelection] = useState<string[] | null>(null);
+  const [reviewDrafts, setReviewDrafts] = useState(false);
   const [slideConfig, setSlideConfig] = useState<SlideOption[]>(() =>
     caseReportSections.map((section) => ({ ...section, enabled: true })),
   );
@@ -135,6 +147,8 @@ export function ReportsTab({
   const [preview, setPreview] = useState<{
     deck: PresentationDeck;
     photos: ReportPhoto[];
+    narrativeOnly: boolean;
+    slidesOnly: boolean;
     narrativeTitle?: string;
     narrativeBody?: string;
   } | null>(null);
@@ -147,18 +161,23 @@ export function ReportsTab({
     () =>
       media.flatMap((item): Array<ReportPhoto & { stage: RecordStage }> => {
         const match = /^\/api\/documents\/([1-9]\d*)$/.exec(item.originalUrl);
-        return match && item.orthoCaseId === orthoCaseId && (item.mediaKind === "photo" || item.mediaKind === "radiograph")
+        return match && !item.isHiddenDocument && item.orthoCaseId === orthoCaseId && (item.mediaKind === "photo" || item.mediaKind === "radiograph")
           ? [{ id: `doc-${match[1]}`, title: item.title, url: item.originalUrl, stage: item.stage }]
           : [];
       }),
     [media, orthoCaseId],
   );
 
+  // Never choose edited sources, standalone copies or hidden material implicitly.
+  const selection = explicitSelection ?? media.filter(item => !item.appearanceRevision && !item.derivedUrl &&
+    !item.parentMediaId && !item.isDerivedCopy && !item.isHiddenDocument &&
+    item.orthoCaseId === orthoCaseId).map(item => item.id);
   const selected = photos.filter((photo) => selection.includes(photo.id));
   const enabledSlideIds = slideConfig.filter((s) => s.enabled).map((s) => s.id);
 
   function regenerateTemplate(nextType: ReportType, nextAnonymize: boolean) {
     if (!patient) return;
+    setReportEdited(false);
     setReportText(buildReportText(patient, nextType, reportLanguage, nextAnonymize));
     setReportSavedMsg("");
   }
@@ -224,7 +243,7 @@ export function ReportsTab({
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
-  async function generate(format: "pptx" | "pdf") {
+  async function generate(format: "pptx" | "pdf", narrativeOnly = false, slidesOnly = false) {
     if (orthoCaseId === null || active.current) return;
     const controller = new AbortController();
     active.current = controller;
@@ -236,8 +255,10 @@ export function ReportsTab({
           patientId,
           orthoCaseId,
           lang: reportLanguage,
-          selectedMediaIds: selected.map((photo) => photo.id),
-          selectedSlideIds: [...enabledSlideIds, ...(selected.length ? ["selected_photos"] : [])],
+          expectedRevision: revision,
+          reviewDrafts: !narrativeOnly && reviewDrafts,
+          selectedMediaIds: narrativeOnly ? [] : selected.map((photo) => photo.id),
+          selectedSlideIds: narrativeOnly ? ["cover"] : [...enabledSlideIds, ...(selected.length ? ["selected_photos"] : [])],
           anonymize,
         },
         format,
@@ -270,20 +291,27 @@ export function ReportsTab({
           const displayDocumentId = mappings.get(photo.id);
           return displayDocumentId ? [{ ...photo, url: `/api/documents/${displayDocumentId}` }] : [];
         });
+        if (slidesOnly && printable.some(p => !data.deck.slides.some(slide =>
+          slide.photoIds?.some(id => p.id === `doc-${id}`)))) {
+          throw new Error(tr(lang, "تعذّر تضمين كل الصور. اختر صور PNG أو JPEG للشرائح أو اطبع الملف الشامل.",
+            "Some images could not be included. Select PNG or JPEG for slides or print the full dossier."));
+        }
         const templateMeta = REPORT_TEMPLATES.find((t) => t.id === reportType);
         if (!controller.signal.aborted) {
           setPreview({
             deck: data.deck,
-            photos: printable,
+            narrativeOnly,
+            slidesOnly,
+            photos: narrativeOnly ? [] : printable,
             narrativeTitle:
-              includeNarrativeInPrint && reportText.trim()
+              (narrativeOnly || (!slidesOnly && includeNarrativeInPrint)) && reportText.trim()
                 ? templateMeta
                   ? reportLanguage === "ar"
                     ? templateMeta.ar
                     : templateMeta.en
                   : undefined
                 : undefined,
-            narrativeBody: includeNarrativeInPrint && reportText.trim() ? reportText.trim() : undefined,
+            narrativeBody: (narrativeOnly || (!slidesOnly && includeNarrativeInPrint)) && reportText.trim() ? reportText.trim() : undefined,
           });
         }
       }
@@ -366,6 +394,7 @@ export function ReportsTab({
             rows={8}
             value={reportText}
             onChange={(e) => {
+              setReportEdited(true);
               setReportText(e.target.value);
               setReportSavedMsg("");
             }}
@@ -383,6 +412,17 @@ export function ReportsTab({
                 <RotateCcw className="size-3.5" />
                 <span>{tr(lang, "إعادة توليد من بيانات الحالة", "Regenerate from Case Data")}</span>
               </button>
+              {canPrint && (
+                <button
+                  type="button"
+                  disabled={busy || anonymize || !reportText.trim()}
+                  onClick={() => void generate("pdf", true)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold disabled:opacity-40"
+                >
+                  <Printer className="size-3.5" />
+                  {tr(lang, "معاينة التقرير فقط", "Preview report only")}
+                </button>
+              )}
               {canEdit && onChange && (
                 <button
                   type="button"
@@ -405,7 +445,7 @@ export function ReportsTab({
             </label>
           </div>
 
-          {reportSavedMsg && (
+          {saveConfirmed && reportSavedMsg && (
             <p role="status" className="text-xs font-semibold text-emerald-800">
               {reportSavedMsg}
             </p>
@@ -422,6 +462,7 @@ export function ReportsTab({
                     key={rep.id}
                     type="button"
                     onClick={() => {
+                      setReportEdited(true);
                       setReportType(rep.reportType);
                       setReportText(rep.body);
                       setReportSavedMsg("");
@@ -450,7 +491,12 @@ export function ReportsTab({
             {tr(lang, "لغة العرض", "Presentation language")}
             <select
               value={reportLanguage}
-              onChange={(e) => setReportLanguage(e.target.value as Language)}
+              disabled={busy}
+              onChange={(e) => {
+                const next = e.target.value as Language;
+                setReportLanguage(next);
+                if (patient && !reportEdited) setReportText(buildReportText(patient, reportType, next, anonymize));
+              }}
               className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs"
             >
               <option value="ar">العربية</option>
@@ -459,11 +505,32 @@ export function ReportsTab({
           </label>
         </div>
 
+        {anonymize && (
+          <p className="text-xs text-amber-900">{tr(lang, "إخفاء الاسم يخص نص القالب فقط. ألغِ الخيار للطباعة أو تصدير العرض.", "Name masking applies to template text only. Turn it off to print or export slides.")}</p>
+        )}
         <fieldset disabled={busy} className="space-y-4">
           <fieldset className="space-y-2 text-sm">
             <legend className="mb-1.5 text-xs font-bold text-slate-800">
               {tr(lang, "شرائح العرض وترتيبها", "Presentation Slides & Ordering")}
             </legend>
+            <p className="text-xs text-slate-600">
+              {tr(lang, "حدّد الصور قبل التصدير. ترتبط الرسومات بالأصل المختار ومرحلته فقط. تُستبعد مسودات القياسات والخطة والتشخيص من الشرائح افتراضيًا.", "Check selected images. Tracings require the original and matching stage. Slides exclude draft measurements, plans and diagnoses by default.")}
+            </p>
+            <label className="flex gap-2 text-sm font-semibold text-amber-900">
+              <input type="checkbox" checked={reviewDrafts} onChange={e => setReviewDrafts(e.target.checked)} />
+              {tr(lang, "نسخة مراجعة تشمل المسودات المحفوظة", "Review copy including saved drafts")}
+            </label>
+            <div className="flex gap-3 text-xs font-semibold text-teal-800">
+              <button type="button" aria-label={slideConfig.every(row => row.enabled) ? undefined : tr(lang, "تحديد كل الشرائح", "Select all slides")} onClick={() => setSlideConfig(prev => {
+                const enable = prev.some(row => !row.enabled);
+                return prev.map(row => ({ ...row, enabled: enable }));
+              })}>
+                {slideConfig.every(row => row.enabled) ? tr(lang, "إلغاء الكل", "Deselect all") : tr(lang, "تحديد الكل", "Select all")}
+              </button>
+              <button type="button" onClick={() => setSlideConfig(caseReportSections.map(section => ({ ...section, enabled: true })))}>
+                {tr(lang, "الترتيب القياسي", "Restore defaults")}
+              </button>
+            </div>
             <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
               {slideConfig.map((section, idx) => (
                 <div
@@ -473,6 +540,7 @@ export function ReportsTab({
                   <label className="flex items-center gap-2 font-medium text-slate-800 cursor-pointer">
                     <input
                       type="checkbox"
+                      aria-label={section[lang]}
                       checked={section.enabled}
                       onChange={(e) =>
                         setSlideConfig((prev) =>
@@ -567,7 +635,7 @@ export function ReportsTab({
             {canPrint && (
               <button
                 type="button"
-                disabled={!enabledSlideIds.length && !selected.length}
+                disabled={anonymize || (!enabledSlideIds.length && !selected.length)}
                 className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-900 hover:bg-slate-50 disabled:opacity-40"
                 onClick={() => void generate("pdf")}
               >
@@ -575,10 +643,17 @@ export function ReportsTab({
                 <span>{tr(lang, "معاينة الطباعة / PDF", "Print preview / PDF")}</span>
               </button>
             )}
+            {canPrint && (
+              <button type="button" disabled={anonymize || (!enabledSlideIds.length && !selected.length)}
+                className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold disabled:opacity-40"
+                onClick={() => void generate("pdf", false, true)}>
+                {tr(lang, "معاينة الشرائح / PDF", "Preview slides / PDF")}
+              </button>
+            )}
             {canExport && (
               <button
                 type="button"
-                disabled={!enabledSlideIds.length && !selected.length}
+                disabled={anonymize || (!enabledSlideIds.length && !selected.length)}
                 className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-40"
                 onClick={() => void generate("pptx")}
               >
@@ -606,7 +681,9 @@ export function ReportsTab({
             deck={preview.deck}
             photos={preview.photos}
             lang={reportLanguage}
-            patient={patient}
+            narrativeOnly={preview.narrativeOnly}
+            slidesOnly={preview.slidesOnly}
+            patient={preview.narrativeOnly || preview.slidesOnly ? undefined : patient}
             anonymize={anonymize}
             customNarrativeTitle={preview.narrativeTitle}
             customNarrativeBody={preview.narrativeBody}

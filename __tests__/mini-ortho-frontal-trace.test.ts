@@ -58,8 +58,21 @@ describe("case-scoped frontal draft geometry", () => {
       .toMatchObject({value:null,unavailable:"geometry"});
     expect(r.metrics[0].value).toBe(33.3);
   });
-  it("rejects invalid points and drafts without any valid metric", () => {
+  it("rejects invalid points", () => {
     expect(compileMiniFrontalTrace(scope,raster,{...raw,landmarks:{Tr:p(-1,.5)}})).toMatchObject({ok:false,reason:"points"});
-    expect(compileMiniFrontalTrace(scope,raster,{...raw,landmarks:{Tr:p(.5,.5)}})).toMatchObject({ok:false,reason:"no_metrics"});
+
+  });
+  it("keeps an empty drawing without calibration unsavable", () => {
+    expect(compileMiniFrontalTrace(scope, raster, { ...raw, landmarks: {}, calibration: null })).toMatchObject({ ok: false, reason: "no_metrics" });
+  });
+  it.each([
+    { landmarks: { Tr: p(.5, .1) }, calibration: null },
+    { landmarks: {}, calibration },
+  ])("preserves incomplete progress as a draft without invented metrics: %j", partial => {
+    const result = read({ ...raw, ...partial });
+    expect(result.landmarks).toEqual(partial.landmarks);
+    expect(result.calibration).toEqual(partial.calibration);
+    expect(result.metrics.length).toBeGreaterThan(0);
+    expect(result.metrics.every(metric => metric.value === null && metric.unavailable === "points")).toBe(true);
   });
 });

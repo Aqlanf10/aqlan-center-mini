@@ -163,6 +163,7 @@ export interface LiveOrthoCaseSummary {
   adjustments?: Array<{
     id: number;
     doneOn: string;
+    phase?: TreatmentSession["orthoPhase"] | null;
     upperWire: string | null;
     lowerWire: string | null;
     elastics?: string | null;
@@ -524,6 +525,7 @@ export function buildOrthoCorePatientCase(input: {
       visitNumber: liveCase.adjustments!.length - idx,
       date: a.doneOn,
       clinician: a.recordedBy,
+      orthoPhase: a.phase ?? undefined,
       progressNotes: a.note || "",
       proceduresDone: a.done || "",
       archwireUpper: a.upperWire || "",

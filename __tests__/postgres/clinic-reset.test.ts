@@ -167,6 +167,23 @@ describe("clinic reset", () => {
       fullName: "في النسخة", phone: null, altPhone: null, gender: "unknown", birthYear: null,
       address: null, medicalAlert: null, note: null,
     });
+    // A completed delivery and a pending event must both survive the snapshot and reset.
+    const { deliverDoctorRevocations } = await import("../../lib/doctor-revocation-delivery");
+    const history = async () => q(
+      `SELECT e.*, r.audit_id, r.delivered_at, a.details FROM doctor_revocation_evidence e
+       LEFT JOIN doctor_revocation_receipts r ON r.evidence_id=e.id
+       LEFT JOIN audit_log a ON a.id=r.audit_id ORDER BY e.id`,
+    );
+    await q(`INSERT INTO doctor_revocation_evidence(target_id,actor_id,actor_role,revoked)
+             VALUES (2,1,'admin',ARRAY['canAddPatient'])`);
+    expect(await deliverDoctorRevocations(getPool(), 2)).toBe(1);
+    await q(`INSERT INTO doctor_revocation_evidence(target_id,actor_id,actor_role,revoked)
+             VALUES (2,1,'admin',ARRAY['canOverrideCapacity'])`);
+    const revocations = await history();
+    expect(revocations).toMatchObject([
+      { details: { revoked: ["canAddPatient"] } },
+      { audit_id: null, delivered_at: null },
+    ]);
     const documentsDir = await mkdtemp(path.join(tmpdir(), "aqlan-reset-docs-"));
     let sql = "";
     try {
@@ -178,6 +195,11 @@ describe("clinic reset", () => {
       });
       expect(result.ok).toBe(true);
       expect(sql).toContain("في النسخة");
+      expect(sql).toContain("INSERT INTO doctor_revocation_evidence ");
+      expect(sql).toContain("INSERT INTO doctor_revocation_receipts ");
+      expect(await history()).toEqual(revocations);
+      expect(await deliverDoctorRevocations(getPool(), 2)).toBe(1);
+      expect(await deliverDoctorRevocations(getPool(), 2)).toBe(0);
       expect(await count("patients")).toBe(0);
     } finally {
       await rm(documentsDir, { recursive: true, force: true });

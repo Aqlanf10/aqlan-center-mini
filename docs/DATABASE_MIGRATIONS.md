@@ -632,3 +632,19 @@ Exact-head CI and Staging verification remain required before Production rollout
 ### 0146 — Reversible presentation on the original photo record
 
 `0146_document_photo_appearance.sql` adds nullable `patient_documents.presentation_state` JSONB. The numbered and runtime runners use the same SQL bytes. It makes no changes to existing rows, file contents, storage keys, dimensions, diagnostic input, or numbering. Older application versions can still read original files; an application rollback must preserve the column and migration registry. Resetting the display keeps the original bytes and records the change separately in audit.
+
+### 0147 — Durable doctor permission revocation evidence
+
+`0147_doctor_revocation_evidence.sql` adds the append-only tables
+`doctor_revocation_evidence` and `doctor_revocation_receipts`. The numbered
+runner and runtime register identical SQL. Existing accounts and grants are
+unchanged. Clinic reset preserves both tables along with the audit log.
+
+Stop admission and drain old readers, writers and workers before cutover.
+Review unlinked doctor accounts before startup. Freeze permission changes
+during migration and verify the registered checksum, both immutable triggers
+and outstanding receipts before reopening. Recovery delivers audit events in
+account order without repeating the permission changes. During rollback keep
+0147, its registry entry, grants, evidence and receipts intact. Keep incompatible
+writers offline. After an orthodontic restriction has been used, only a release
+that enforces those restrictions may serve reads, even after recovery.
