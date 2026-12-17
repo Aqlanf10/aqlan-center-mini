@@ -57,10 +57,10 @@ import {
 import { walkoutLineClass } from "./checkout-summary";
 import { commissionTimeKey, commissionTimestampIso } from "./commission-time";
 import { resolveAutomaticLabPrice } from "./lab-order-pricing";
-import { Pool, type PoolClient } from "pg";
+import { getRuntimePool, resetRuntimePoolForTesting } from "./runtime-pool";
 import { PGlite } from "@electric-sql/pglite";
 import { resolveClinicZone } from "./clinicZone";
-import { RUNTIME_DATABASE_URL_ENV_NAMES } from "./env-contract";
+export { rawConnectionStringFromEnv, connectionStringFromEnv } from "./runtime-pool";
 import { settingDefinition } from "./settings-definitions";
 import {
   SETTINGS_AUDIT_ENTITY, SETTINGS_AUDIT_RESET, SETTINGS_AUDIT_UPDATE, settingAuditDetails,
@@ -141,11 +141,7 @@ import {
   type PartyBucket, type RateMap, type SettlementQuote, type SupplierPaymentRefusal,
 } from "./supplier-payments";
 import { sslForConnection } from "./db-tls";
-import {
-  assertCorrectDatabaseProject,
-  allowLocalDemoData,
-  databaseUrlForProject,
-} from "./database-scope";
+import { allowLocalDemoData } from "./database-scope";
 import {
   computeAll, isCephLandmarkCode, isCephMeasurementCode, MEASUREMENTS, REQUIRED_LANDMARKS,
   summarize, type LandmarkCode, type LandmarkMap,
@@ -219,7 +215,6 @@ export interface DbPool {
   end?(): Promise<void>;
 }
 
-let pool: DbPool | null = null;
 let pgliteInstance: PGlite | null = null;
 export function usesSharedLocalDatabaseConnection():boolean{return pgliteInstance!==null;}
 
@@ -307,76 +302,8 @@ function createPglitePool(): DbPool {
   };
 }
 
-/**
- * أسماء رابط الاتصال التي قد يضبطها المزوّد.
- *
- * تكامل Neon مع Vercel يضبط `DATABASE_URL`، وتكاملات أخرى تضبط `POSTGRES_URL` أو
- * `POSTGRES_PRISMA_URL`. القراءة من اسم واحد كانت تعني أن يربط المالك القاعدة بنجاح
- * ثم تبقى اللوحة معطّلة بلا سبب ظاهر — فتُقرأ الأسماء المعروفة كلها بالترتيب.
- *
- * (تصحيح مراجعة المالك لـTD-02) القائمة المرجعية انتقلت إلى
- * `RUNTIME_DATABASE_URL_ENV_NAMES` في lib/env-contract.ts — مصدرٌ واحد مُصدَّر
- * يقرؤه التطبيق هنا وتقرؤه بوابة عقد البيئة أيضًا، فلا تنشأ نسختان منجرفتان
- * (كانت البوابة ترى اسمين بينما التطبيق يقرأ أربعة).
- */
-const CONNECTION_ENV_NAMES: readonly string[] = RUNTIME_DATABASE_URL_ENV_NAMES;
-
-/** الرابط الخام من البيئة كما هو — تستخدمه أدوات التهيئة قبل توجيه اسم القاعدة. */
-export function rawConnectionStringFromEnv(): string | null {
-  for (const name of CONNECTION_ENV_NAMES) {
-    const value = process.env[name];
-    if (value && value.trim()) return value.trim();
-  }
-  return null;
-}
-
-export function connectionStringFromEnv(): string | null {
-  const raw = rawConnectionStringFromEnv();
-  if (!raw) return null;
-  // حاجزُ عزل إلزامي: داخل Railway يُوجَّه الرابط إلى القاعدة المخصّصة
-  // aqlan_center_mini_v2 في مشروع المركز حصراً، ويرفض الاتصال بمشروعٍ آخر —
-  // وقاعدة `railway` القديمة تبقى دون لمس. محليًّا وCI يمرّ الرابط كما هو.
-  return databaseUrlForProject(raw);
-}
-
 export function getPool(): DbPool {
-  if (pool) return pool;
-
-  assertCorrectDatabaseProject();
-  if (process.env.USE_LOCAL_DB === "true") {
-    if (process.env.NODE_ENV === "production" || process.env.RAILWAY_PROJECT_ID) {
-      throw new Error("قاعدة التجربة المحلية غير مسموحة في الإنتاج.");
-    }
-    pool = createPglitePool();
-    return pool;
-  }
-  const connectionString = connectionStringFromEnv();
-  if (!connectionString) {
-    throw new Error("DATABASE_URL غير مضبوط. للتجارب فقط استخدم USE_LOCAL_DB=true صراحةً.");
-  }
-  /* (P1.20) حدود الـpool: السقف من البيئة بقيمة معقولة، والمهلات صريحة —
-     اتصالٌ معلّق لا ينتظر إلى الأبد، واستعلامٌ تائه لا يحبس معاملة. لا إعادة
-     محاولة تلقائية للكتابات المالية عمدًا (idempotency مسؤولية الطبقة الأعلى
-     بمفاتيح صريحة — انظر recordPayment). */
-  const poolMax = clampPoolMax(process.env.DB_POOL_MAX);
-  pool = new Pool({
-    connectionString,
-    ssl: sslForConnection(connectionString),
-    max: poolMax,
-    idleTimeoutMillis: 30_000,
-    connectionTimeoutMillis: 10_000,
-    statement_timeout: 60_000,
-    idle_in_transaction_session_timeout: 60_000,
-    application_name: "aqlan-center-mini",
-  }) as unknown as DbPool;
-  return pool;
-}
-
-/** سقف الاتصالات: رقم صحيح بين ١ و٢٠ — وكل ما عداه يعود إلى ٣ الافتراضية. */
-function clampPoolMax(raw: string | undefined): number {
-  const value = Number(raw);
-  if (!Number.isInteger(value) || value < 1 || value > 20) return 3;
-  return value;
+  return getRuntimePool(createPglitePool);
 }
 
 let schemaReady: Promise<void> | null = null;
@@ -400,12 +327,7 @@ export async function resetPoolForTesting(): Promise<void> {
     } catch {}
     pgliteInstance = null;
   }
-  if (pool) {
-    try {
-      if (pool.end) await pool.end();
-    } catch {}
-    pool = null;
-  }
+  await resetRuntimePoolForTesting();
 }
 
 /**

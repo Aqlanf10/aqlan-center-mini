@@ -527,10 +527,19 @@ describe("تصحيح ٢ — كل مسارات الاتصال الحية داخل
     expect(readRepoFile("scripts/verify-environment.mjs")).toContain("GATE_DATABASE_URL_ENV_NAMES");
   });
 
-  it("lib/db.ts يستهلك القائمة المرجعية المشتركة لا نسخةً خاصة", () => {
+  it("يتشارك التطبيق وعامل التدقيق قائمة متغيرات اتصال واحدة من عقد البيئة", () => {
     const dbSource = readRepoFile("lib/db.ts");
-    expect(dbSource).toContain("RUNTIME_DATABASE_URL_ENV_NAMES");
-    expect(dbSource).not.toMatch(/const CONNECTION_ENV_NAMES = \[/);
+    const worker = readRepoFile("lib/doctor-revocation-worker.ts");
+    const pool = readRepoFile("lib/runtime-pool.ts");
+    expect(pool).toContain('import { RUNTIME_DATABASE_URL_ENV_NAMES } from "./env-contract"');
+    expect(pool).toContain("const CONNECTION_ENV_NAMES: readonly string[] = RUNTIME_DATABASE_URL_ENV_NAMES;");
+    expect(dbSource).toContain('export { rawConnectionStringFromEnv, connectionStringFromEnv } from "./runtime-pool"');
+    expect(dbSource).toContain("return getRuntimePool(createPglitePool);");
+    expect(worker).toContain('import { getRuntimePool, rawConnectionStringFromEnv } from "./runtime-pool"');
+    expect(worker).not.toContain('from "./db"');
+    for (const source of [dbSource, worker, pool]) {
+      expect(source).not.toMatch(/const CONNECTION_ENV_NAMES[^=]*=\s*\[/);
+    }
   });
 });
 
