@@ -1,0 +1,1022 @@
+/**
+ * الوكيل الذكي المحلي المتكامل (AQLAN Local AI Super-Agent Orchestrator)
+ *
+ * يجمع في مسار واحد آمن ومتكامل:
+ * 1. التطبيع الإملائي للعربية واللهجة اليمنية والتعزية + مصطلحات المستخدم المتعلَّمة.
+ * 2. النموذج المحلي المُدرَّب للنوايا (`predictLocalIntent`) + محلل الكيانات والحقول الدقيق.
+ * 3. النموذج اللغوي المحلي عبر Ollama / llama.cpp (`callLocalLlmWithTools`) عند تفعيله وجاهزيته،
+ *    بحصر الأدوات المرئية له في الأدوات المصرح بها للمستخدم فقط (`getAuthorizedLocalToolSchemas`).
+ * 4. مخطط المهام المركّبة (Multi-Step Task Planner): يقسّم الطلب المركّب إلى خطوات مرتّبة
+ *    مترابطة، ينفذ القراءات والمسودات، يتوقف عند التأكيد الموقّع (HMAC)، يمنع التكرار،
+ *    يعالج الأخطاء ويعرض بوضوح «ما تم وما لم يتم».
+ * 5. الذاكرة السياقية المعزولة لكل مستخدم/جلسة/مريض (تتبع المريض النشط ومسوداته، وتدعم
+ *    تصحيحات المتابعة مثل: "لا، خليه الأحد" → "جهز له رسالة تأكيد").
+ * 6. التعلم المُراجَع من تصحيحات المستخدم ("لما أقول لك الشدات أقصد...") دون تدريب تلقائي غير مراجع.
+ */
+
+import type {
+  ActionButton,
+  AiToolContext,
+  AssistantMessage,
+  KpiCard,
+  StructuredAiResponse,
+  StructuredTable,
+  ToolConfirmationOffer,
+} from "../ai-tools/types";
+import { executeAiTool } from "../ai-tools/registry";
+import { getAuthorizedLocalToolSchemas } from "../ai-tools/schemas";
+import { toSessionPayload } from "../ai-tools/authorization";
+import { extractPatientIdentifier } from "../assistant-knowledge";
+import { callLocalLlmWithTools } from "../local-llm/client";
+import { predictLocalIntent } from "../local-llm/nlu-classifier";
+import { retrievePermittedScreens } from "../local-llm/rag";
+import type { Role } from "../roles";
+import type { Currency } from "../money";
+import {
+  canonicalizeYemeniDialect,
+  detectDraftCorrectionTurn,
+  detectUserLearningInstruction,
+  extractExplicitPatientNumber,
+  extractMonthsThreshold,
+  extractSafeMoneyAmount,
+  extractSmartActionDate,
+  extractSmartActionTime,
+  normalizeArabic,
+  splitCompoundRequest,
+} from "./arabic-normalizer";
+import {
+  listLearnedPreferences,
+  loadUserMemory,
+  saveLearnedPreference,
+  saveUserMemory,
+  type LearnedPreferenceEntry,
+  type UserConversationMemory,
+} from "./memory-store";
+
+export interface AgentPlanStepReport {
+  stepNumber: number;
+  title: string;
+  tool: string;
+  status: "done" | "awaiting_confirmation" | "blocked" | "failed" | "skipped";
+  summary: string;
+}
+
+export interface ClassifiedIntentResult {
+  intent: string;
+  tool: string;
+  confidence: number;
+  source: "rule_hybrid" | "trained_local_nlu" | "local_llm";
+  params: Record<string, unknown>;
+  isCompound: boolean;
+  subClauses: string[];
+}
+
+function extractPhone(text: string): string | undefined {
+  const norm = normalizeArabic(text);
+  const m = norm.match(/(?:\+?967|0)?(7[01378]\d{7}|[1-7]\d{7,8})/);
+  return m ? m[0] : undefined;
+}
+
+function extractCurrencyOpt(text: string): Currency | undefined {
+  const norm = normalizeArabic(text);
+  if (norm.includes("دولار") || norm.includes("usd") || norm.includes("$")) return "USD";
+  if (norm.includes("سعودي") || norm.includes("sar")) return "SAR";
+  if (norm.includes("يمني") || norm.includes("yer")) return "YER";
+  return undefined;
+}
+
+function extractDoctorName(text: string): string | undefined {
+  const m = text.match(/(?:الدكتورة|الدكتور|دكتورة|دكتور|د\.?)\s+([^\d,.:؛!?\n]{2,30}?)(?=\s+(?:غدا|غداً|بكرة|اليوم|السبت|الأحد|الاثنين|الثلاثاء|الأربعاء|الخميس|الجمعة|الساعة|هذا|في|عن|$))/i);
+  if (m && m[1]) return m[1].trim();
+  const simple = text.match(/(?:للدكتورة|للدكتور|عند\s+الدكتورة|عند\s+الدكتور)\s+([^\d,.:؛!?\n]{2,25})/);
+  return simple?.[1]?.trim();
+}
+
+function extractPatientNameSmart(text: string): string | undefined {
+  const explicitNum = extractExplicitPatientNumber(text);
+  if (explicitNum) return explicitNum;
+
+  const m = text.match(
+    /(?:للمريض|للمريضة|المريض|المريضة|عن\s+المريض|على\s+المريض|لحالة|لحاله|باسم|اسمه|اسمها|اسمهم|موعد|ملف|لـ)\s+([^\d,.:؛!?\n]{2,40}?)(?=\s+(?:هاتف|وهاتف|وهواتف|تلفون|جوال|وجوال|رقم|غدا|غداً|بكرة|بكره|اليوم|يوم|السبت|الأحد|الاحد|الاثنين|الثلاثاء|الأربعاء|الاربعاء|الخميس|الجمعة|الجمعه|الساعة|الساعه|الأسبوع|الاسبوع|عنده|عندها|مبلغ|بقيمة|بقيمه|دفعة|ريال|دولار|كشف|تقويم|عصب|لون|درجة|درجه|بالموعد|بالحضور|بشأن|حول|عن|في|من|وكم|ومتى|وعمل|واحجز|وجهز|وشوف|واطلع|حسب|بدل|حالاً|حالا|لو\s+سمحت|بسرعة|الآن|$))/i,
+  );
+  if (m && m[1]) {
+    const cleaned = m[1].trim().replace(/^(?:ال|لـ)/, "").trim();
+    const normC = normalizeArabic(cleaned);
+    const banned = new Set([
+      "جديد", "جديده", "سابق", "حالي", "الحالي", "التالي", "هذا", "هذه",
+      "له", "لها", "عنده", "عندها", "موعد", "ملف", "المركز", "اليوم", "بكره", "غدا",
+      "الذين", "الذي", "اللي", "التقويم", "المديونيات", "اصحاب", "المنتظرين",
+    ]);
+    if (cleaned.length >= 2 && !banned.has(normC) && !normC.startsWith("الذين")) {
+      return cleaned;
+    }
+  }
+
+  const fallback = extractPatientIdentifier(text);
+  if (fallback) {
+    const normF = normalizeArabic(fallback);
+    if (!["التقويم", "المركز", "المعمل", "المخزون", "اليوم", "الشهر", "الاسبوع"].includes(normF)) {
+      return fallback;
+    }
+  }
+  return undefined;
+}
+
+function extractOrthoAnalysisType(text: string): string | undefined {
+  const norm = normalizeArabic(text);
+  const found: string[] = [];
+  if (norm.includes("steiner") || norm.includes("شتاينر")) found.push("Steiner");
+  if (norm.includes("tweed") || norm.includes("تويد")) found.push("Tweed");
+  if (norm.includes("bolton") || norm.includes("بولتون")) found.push("Bolton");
+  if (norm.includes("ashley") || norm.includes("howe") || norm.includes("اشلي") || norm.includes("هاو")) found.push("Ashley Howe");
+  if (norm.includes("pont") || norm.includes("بونت")) found.push("Pont");
+  if (norm.includes("nance") || norm.includes("نانس")) found.push("Nance");
+  if (norm.includes("case presentation") || norm.includes("عرض الحاله")) found.push("Case Presentation");
+  return found.length > 0 ? found.join(" + ") : undefined;
+}
+
+function extractLabWorkAndShade(text: string): { workType?: string; shade?: string } {
+  const norm = normalizeArabic(text);
+  const works = [
+    ["زركون", "تاج زركون"],
+    ["بورسلان", "جسر بورسلان"],
+    ["طقم", "طقم أسنان"],
+    ["فينير", "فينير تجميلي"],
+    ["مثبت", "مثبت تقويم شفاف"],
+    ["تاج", "تاج سني"],
+  ] as const;
+  const workType = works.find(([k]) => norm.includes(k))?.[1];
+  const shadeMatch = text.match(/\b(BL[1-4]|[A-D][1-4])\b/i);
+  return { workType, shade: shadeMatch?.[1]?.toUpperCase() };
+}
+
+function extractInventoryItemQuery(text: string): string | undefined {
+  const norm = normalizeArabic(text);
+  const known = ["براكت تقويم", "قفازات", "كمبوزيت", "اسلاك", "مخدر", "اقنعه", "شاش", "ابر"];
+  const hit = known.find((k) => norm.includes(k));
+  if (hit) return hit;
+  const m = text.match(/(?:كم\s+(?:معنا|عندنا|لدينا|باقي\s+من)|رصيد|كمية)\s+([^\d؟?!\n]{2,30})/);
+  return m?.[1]?.trim();
+}
+
+/**
+ * تصنيف النية والأداة واستخراج الحقول بدقة عالية باستخدام:
+ * 1. التطبيع العربي واليمني + تفضيلات المستخدم.
+ * 2. قواعد دلالية مهيكلة عالية الدقة لجميع الـ40 فئة والـ57 أداة.
+ * 3. دمج تنبؤ النموذج المحلي المُدرَّب (`predictLocalIntent`) لحل الصياغات الحرة وغير المرئية.
+ */
+export function classifySuperAgentClause(
+  rawText: string,
+  options: {
+    todayISO: string;
+    userAliases?: ReadonlyArray<{ phrase: string; meaning: string }>;
+    allowCompoundDetection?: boolean;
+    hasPatientContext?: boolean;
+  },
+): ClassifiedIntentResult {
+  const { todayISO, userAliases, allowCompoundDetection = true, hasPatientContext = false } = options;
+  const norm = canonicalizeYemeniDialect(rawText, userAliases);
+  const rawNorm = normalizeArabic(rawText);
+
+  const patientNum = extractExplicitPatientNumber(rawText);
+  const patientName = extractPatientNameSmart(rawText);
+  const phone = extractPhone(rawText);
+  const doctorName = extractDoctorName(rawText);
+  const dateInfo = extractSmartActionDate(rawText, todayISO);
+  const timeInfo = extractSmartActionTime(rawText);
+  const amount = extractSafeMoneyAmount(rawText);
+  const currency = extractCurrencyOpt(rawText);
+  const analysisType = extractOrthoAnalysisType(rawText);
+  const labInfo = extractLabWorkAndShade(rawText);
+
+  const baseParams: Record<string, unknown> = {
+    ...(patientNum ? { patientNumber: patientNum, patientName: patientNum } : patientName ? { patientName } : {}),
+    ...(phone ? { phone } : {}),
+    ...(doctorName ? { doctorName } : {}),
+    ...(dateInfo.explicit ? { date: dateInfo.date } : {}),
+    ...(timeInfo.explicit ? { time: timeInfo.time } : {}),
+    ...(amount !== undefined ? { amount } : {}),
+    ...(currency ? { currency } : {}),
+  };
+
+  // 1) تعلّم مصطلح/تصحيح من المستخدم
+  const learning = detectUserLearningInstruction(rawText);
+  if (learning) {
+    return {
+      intent: "user_learning_preference",
+      tool: "save_user_preference",
+      confidence: 0.99,
+      source: "rule_hybrid",
+      params: { phrase: learning.phrase, meaning: learning.meaning },
+      isCompound: false,
+      subClauses: [rawText],
+    };
+  }
+
+  // 2) تقسيم الطلب المركّب عند وجود أكثر من إجراء/استفسار مميز
+  if (allowCompoundDetection) {
+    const clauses = splitCompoundRequest(rawText);
+    if (clauses.length >= 2) {
+      const subResults = clauses.map((c) =>
+        classifySuperAgentClause(c, {
+          todayISO,
+          userAliases,
+          allowCompoundDetection: false,
+          hasPatientContext: Boolean(hasPatientContext || patientNum || patientName),
+        }),
+      );
+      const distinctTools = new Set(
+        subResults
+          .filter((r) => r.intent !== "clarification_needed" && r.confidence >= 0.65)
+          .map((r) => r.tool),
+      );
+      if (distinctTools.size >= 2) {
+        return {
+          intent: "compound_multistep",
+          tool: "execute_multistep_plan",
+          confidence: 0.96,
+          source: "rule_hybrid",
+          params: baseParams,
+          isCompound: true,
+          subClauses: clauses,
+        };
+      }
+    }
+  }
+
+  // 3) حالات الغموض / الأوامر الناقصة جدًا بدون هدف واضح
+  const strippedCore = rawNorm
+    .replace(/[:!?،.]/g, " ")
+    .replace(/(?<![\u0621-\u064a])(?:تفضل|الله|يعافيك|عاجل|لو|سمحت|من|فضلك|ممكن|بسرعه|حالا|في|النظام|يا|مساعد|اريدك|لي|الجدول|للجدول)(?![\u0621-\u064a])/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  const isAmbiguousCore =
+    !patientNum &&
+    !analysisType &&
+    !phone &&
+    /^(?:احجز له|اعمل له|افتحه|غيره|كم|مريض|سجل|موعد|تقرير|ارسله|سويها الحين|سويها|اعدله|جهزه|شوفه|اضفه|افتح|شوف)$/.test(strippedCore);
+  if (isAmbiguousCore) {
+    if (!hasPatientContext || /^(?:كم|مريض|سجل|موعد|تقرير|افتحه|غيره|سويها الحين|سويها|اعدله|جهزه|شوفه|اضفه)$/.test(strippedCore)) {
+      return {
+        intent: "clarification_needed",
+        tool: "request_clarification",
+        confidence: 0.94,
+        source: "rule_hybrid",
+        params: baseParams,
+        isCompound: false,
+        subClauses: [rawText],
+      };
+    }
+  }
+
+  // 4) مصنّف النوايا المحلي المُدرَّب (Trained Softmax NLU)
+  const mlPred = predictLocalIntent(rawText, userAliases, 3);
+
+  // 5) القواعد الدلالية المهيكلة لكل مجال (تعمل مع النموذج المُدرَّب وتستخرج الحقول بدقة)
+  const pick = (intent: string, tool: string, params: Record<string, unknown> = {}, confidence = 0.95): ClassifiedIntentResult => ({
+    intent,
+    tool,
+    confidence,
+    source: "rule_hybrid",
+    params: { ...baseParams, ...params },
+    isCompound: false,
+    subClauses: [rawText],
+  });
+
+  // — احتواء سند القبض والتوجيه لشاشة التحصيل (أولوية قصوى للسلامة المالية)
+  if (
+    /(?:سند قبض|شاشه التحصيل|اقبض|قبض دفعه|سجل دفعه|record payment|تسجيل سند قبض)/.test(norm)
+  ) {
+    return pick("finance_payment_contained", "prepare_payment_collection", { amount, currency });
+  }
+
+  // — التقويم والتحليلات (Steiner / Tweed / Bolton / Ashley Howe / Pont / Nance / Case Presentation)
+  if (
+    analysisType ||
+    /(?:السيفالو|سيفالو|case presentation|عرض الحاله|تقرير الحاله من القياسات|القياسات المحفوظه)/.test(norm)
+  ) {
+    return pick("ortho_analysis_report", "get_ortho_analysis_report", { analysisType: analysisType || rawText });
+  }
+  if (
+    /(?:مرضي التقويم.*تاخروا|تاخروا عن.*التقويم|حالات التقويم.*متابعه|متابعات التقويم|متاخرين عن.*الشد|طافت موعد الشده|تحتاج تواصل|متابعه جلسات متابعه التقويم المتاخره|كشف متابعه.*التقويم المتاخره|overdue ortho|بدون موعد قادم.*تقويم)/.test(norm)
+  ) {
+    return pick("ortho_followups", "get_ortho_followups");
+  }
+  if (
+    /(?:اخر شده|آخر شدة|متي اخر شده|متي كانت اخر شده|كم جلسه|جلسات متابعه التقويم|شدات المريض|قيمه التقويم|تكلفه التقويم|اقساط.*التقويم|سلك التقويم|حاله تقويم|patient ortho tightening)/.test(norm) &&
+    !/(?:المتاخرين|المتاخره|تاخروا|تحتاج متابعه|بدون موعد|طافت|غدا|بكره|بالجدول|مواعيد)/.test(norm)
+  ) {
+    return pick("ortho_patient_status", "get_patient_ortho_status");
+  }
+
+  // — الإدارة والموظفون والتدقيق (أولوية واضحة للأدوار الإدارية)
+  if (/(?:الموظفين|الموظفون|من غاب اليوم|الحضور والانصراف|حضور وانصراف|مستحقات الموظفين|رواتب الموظفين|الغياب اليوم|كشف المستحقات|staff attendance|payroll)/.test(norm)) {
+    const focus = norm.includes("غياب") || norm.includes("غاب") || norm.includes("حضور")
+      ? "attendance"
+      : norm.includes("مستحقات") || norm.includes("رواتب")
+        ? "payroll"
+        : "all";
+    return pick("hr_staff", "get_hr_staff_summary", { focus });
+  }
+  if (/(?:سجل التدقيق|من المستخدم الذي نفذ|من الموظف اللي|صلاحيات الاستقبال|صلاحيات حسابات الاستقبال|المستخدمين والصلاحيات|audit log|reception permissions)/.test(norm)) {
+    const focus = norm.includes("صلاحيات الاستقبال")
+      ? "reception_permissions"
+      : norm.includes("المستخدمين") || norm.includes("الحسابات")
+        ? "users"
+        : "audit";
+    return pick("admin_audit_users", "get_audit_log_summary", { focus });
+  }
+
+  // — التقارير والتحليل الإداري والتنفيذي
+  if (
+    /(?:ملخص.*اعمال المركز|تقرير اداء الاسبوع|اسباب انخفاض الايرادات|اكثر الخدمات طلبا|اكثر الاطباء انتاجيه|عدد المرضي الجدد|عدد مرضي التقويم الجدد|حلل نسبه الغياب|المشكلات التشغيليه|المشاكل التشغيليه|اقترح تحسينات|خلاصه اداء المركز|توصياتك بناء|executive.*briefing)/.test(norm)
+  ) {
+    const period = norm.includes("الاسبوع") ? "this_week" : norm.includes("الشهر") ? "this_month" : "today";
+    return pick("executive_analytics", "get_executive_briefing", { period });
+  }
+
+  // — المالية والمحاسبة
+  if (/(?:العمليات الماليه المتشابهه|سندات.*مكرره|عمليات قبض متشابهه|السندات المتقاربه|similar financial|duplicate.*receipt)/.test(norm)) {
+    return pick("finance_similar_ops", "review_similar_financial_ops", { date: dateInfo.date });
+  }
+  if (/(?:حركه الصندوق|رصيد الصندوق|الورديه المفتوحه|في الدرج|حركه الخزينه|بالصندوق اليوم|كم موجود بالصندوق|cash drawer)/.test(norm)) {
+    return pick("finance_cash_drawer", "get_cash_drawer_status");
+  }
+  if (/(?:عمولات الاطباء|مستحقات الدكتور|مستحقات الدكتوره|مستحقات الاطباء|عمولتي|عموله الدكتور|عموله الدكتوره|doctor commission)/.test(norm)) {
+    return pick("finance_commissions", "get_doctor_commission", { doctorName });
+  }
+  if (/(?:اعلي عشر مديونيات|اكبر عشر مديونيات|اصحاب المديونيات|اعمار الديون|ديون متاخره|اكثر المرضي.*مديوني|top 10.*debtor)/.test(norm)) {
+    return pick("finance_debtors", "get_top_debtors", { limit: 10, currency });
+  }
+  if (/(?:جهز.*فاتوره|مسوده فاتوره|حضر.*فاتوره|عبي.*فاتوره|فاتوره للعرض|invoice draft)/.test(norm)) {
+    return pick("finance_invoice_draft", "prepare_invoice_draft");
+  }
+  if (
+    /(?:كم دخل المركز|كم دخلنا|كم المصروفات|كم المصاريف|صافي الدخل|قارن دخل هذا الشهر|باليمني والسعودي والدولار|بالريال اليمني والسعودي والدولار|الايرادات والمصروفات|clinic revenue)/.test(norm)
+  ) {
+    const period = norm.includes("اليوم")
+      ? "today"
+      : norm.includes("الاسبوع")
+        ? "this_week"
+        : norm.includes("الشهر الماضي") && !norm.includes("قارن")
+          ? "prev_month"
+          : "this_month";
+    return pick("finance_overview", "get_finance_overview", {
+      period,
+      comparePrevious: norm.includes("قارن") || norm.includes("بالشهر الماضي") || norm.includes("الشهر السابق"),
+    });
+  }
+
+  // — المعامل
+  if (
+    /(?:طلب.*(?:زركون|بورسلان|طقم|فينير|معمل|مختبر)|امر معمل|امر عمل للمعمل|ارساليه معمل|create lab order)/.test(norm)
+  ) {
+    return pick("lab_create_order", "create_lab_order", {
+      serviceName: labInfo.workType || "تركيبات سنية",
+      shade: labInfo.shade,
+    });
+  }
+  if (
+    /(?:بالمعمل|في المعمل|حساب المعمل|كشف حساب المعمل|معامل الاسنان|تجاوزت موعد التسليم|عدت تاريخ التسليم|استلمناها ولم يتم تركيبها|وصلت ولسه ما ركبناها|لاستلام التركيبات|الحالات المتاخره بالمعمل|dental lab)/.test(norm)
+  ) {
+    const focus = norm.includes("متاخر") || norm.includes("تسليم")
+      ? "delayed"
+      : norm.includes("تركيب")
+        ? "received_not_installed"
+        : norm.includes("حساب") || norm.includes("مستحقات")
+          ? "balance"
+          : "all";
+    return pick("lab_status", "get_lab_followup_status", { focus });
+  }
+
+  // — المخزون
+  if (/(?:سجل صرف|توريد \d+|حركه اخراج|اصرف \d+|استهلاك \d+|ادخل كميه|record stock)/.test(norm)) {
+    const qtyMatch = norm.match(/\b(\d+)\b/);
+    const kind = /(?:توريد|ادخل|اضافه للمخزن)/.test(norm) ? "in" : "out";
+    return pick("inventory_movement", "record_inventory_movement", {
+      itemName: extractInventoryItemQuery(rawText) || "مادة طبية",
+      qty: qtyMatch ? Number(qtyMatch[1]) : 1,
+      kind,
+    });
+  }
+  if (
+    /(?:المواد الناقصه|نواقص المخز|قربت تنتهي|تنتهي صلاحيت|براكت تقويم|طلب شراء|حركه المخزون|اكثر المواد استهلاكا|اكثر صرفا|بالمستودع|في المخزن|low stock|inventory)/.test(norm)
+  ) {
+    const focus = norm.includes("شراء")
+      ? "purchase_draft"
+      : norm.includes("تنتهي") || norm.includes("صلاحيه")
+        ? "expiring"
+        : norm.includes("حركه")
+          ? "movements"
+          : norm.includes("ناقص") || norm.includes("نواقص")
+            ? "low"
+            : "all";
+    return pick("inventory_status", "get_inventory_analytics", {
+      itemQuery: extractInventoryItemQuery(rawText),
+      focus,
+    });
+  }
+
+  // — الاستقبال والانتظار والخروج
+  if (/(?:خروج المريض|اجراءات خروج|ملخص الخروج|ورقه الخروج|walkout|checkout)/.test(norm)) {
+    return pick("visit_walkout", "prepare_visit_walkout");
+  }
+  if (/(?:استدعاء المريض التالي|استدعي المريض التالي|تحويل المريض|حول المريض|اعمل تحويل للمريض|دخل المريض التالي|call next)/.test(norm)) {
+    return pick("queue_call_next", "call_next_waiting_patient", { doctorName });
+  }
+  if (
+    /(?:بالانتظار|في الانتظار|صاله الانتظار|المريض التالي|المريض الجاي|تاخروا اليوم|تاخروا عن دورهم|حضروا ولم يدخلوا|ما دخل عند الدكتور|waiting room queue)/.test(norm) &&
+    !/(?:افتح.*شاشه الانتظار)/.test(norm)
+  ) {
+    const focus = norm.includes("التالي") || norm.includes("الجاي")
+      ? "next"
+      : norm.includes("تاخر")
+        ? "late"
+        : norm.includes("لم يدخل") || norm.includes("ما دخل")
+          ? "not_seated"
+          : "all";
+    return pick("queue_waiting", "get_waiting_queue", { focus });
+  }
+
+  // — المواعيد
+  if (/(?:تذكير.*مرضي غدا|رسائل تذكير.*غدا|رساله تذكير|رساله تاكيد|تذكير واتساب|whatsapp reminder)/.test(norm)) {
+    const isBatch = /(?:مرضي غدا|لمواعيد غدا|مرضي الغد|كل مرضي)/.test(norm);
+    return pick(
+      "appointments_reminders",
+      isBatch ? "prepare_tomorrow_reminders" : "generate_whatsapp_reminder",
+      { date: dateInfo.explicit ? dateInfo.date : undefined },
+    );
+  }
+  if (/(?:تغيبوا عن مواعيدهم|غابوا عن المواعيد|تخلف عن موعده|الغياب عن المواعيد|ما حضر موعده|عدم الحضور|missed appointment|no_show)/.test(norm)) {
+    return pick("appointments_missed", "get_missed_appointments");
+  }
+  if (/(?:اقرب موعد متاح|اقرب وقت متاح|اقرب فتره متاح|المواعيد المتعارضه|تعارض مواعيد|مواعيد متداخله|رتب لي جدول الاسبوع القادم|ترتيب جدول الاسبوع القادم|اقترح ترتيب جدول|الاوقات الشاغره|available.*slot)/.test(norm)) {
+    return pick("appointments_available", "find_available_slots", {
+      date: dateInfo.date,
+      daysAhead: norm.includes("الاسبوع القادم") ? 7 : 3,
+      checkConflicts: norm.includes("متعارض") || norm.includes("تعارض") || norm.includes("متداخل"),
+    });
+  }
+  if (/(?:غير موعد|غيره الي|اجل موعد|انقل موعد|عدل وقت حجز|اعد جدوله موعد|خلي موعد|reschedule)/.test(norm)) {
+    return pick("appointment_reschedule", "reschedule_appointment", {
+      date: dateInfo.date,
+      time: timeInfo.time,
+    });
+  }
+  if (/(?:احجز|اعمل موعد|سجل حجز|جهز حجز موعد|رتب حجز|ثبت موعد جديد|book appointment)/.test(norm)) {
+    return pick("appointment_book", "book_appointment", {
+      date: dateInfo.date,
+      time: timeInfo.time,
+      doctorName,
+    });
+  }
+  if (/(?:مواعيد اليوم|مواعيد غدا|من مواعيد|حالات تقويم.*غدا|حاله تقويم معي غدا|جدول مواعيد|جدول حجوزات|كم موعد|معي مواعيد|معي غدا حالات تقويم|today appointments)/.test(norm)) {
+    return pick("appointments_list", "get_today_appointments", { date: dateInfo.date });
+  }
+
+  // — المرضى: الإضافة، المنقطعون، أحدث مريض، التنبيه، التقرير الطبي، الصور، كشف الحساب، البحث، فتح الملف
+  if (/(?:مريض جديد|بطاقه مريض جديد|فتح ملف لمريض جديد|تسجيل مريض جديد|register new patient)/.test(norm)) {
+    return pick("patient_create", "create_patient", { fullName: patientName || "", phone });
+  }
+  if (/(?:لم يراجعوا|المنقطعين|لم يزوروا|الغائبين عن المراجعه|ما راجعوا|lapsed patients)/.test(norm)) {
+    return pick("patient_lapsed", "get_lapsed_patients", { months: extractMonthsThreshold(rawText) });
+  }
+  if (/(?:اخر مريض سجلناه|احدث مريض|اخر مريض تم تسجيله|اخر مريض دخل|اخر مريض اضيف|اخر واحد سجلنا|اخر حاله سجلت|اخر المرضي المسجلين|latest.*patient)/.test(norm)) {
+    return pick("patient_latest", "get_latest_patient");
+  }
+  if (/(?:تنبيه طبي|تحذير حساسيه|تحذير سريري|اضف تنبيه)/.test(norm)) {
+    const alertMatch = rawText.match(/(?:تنبيه طبي|حساسية|تحذير|أنه يعاني من|ان لديه)[:\s]+(.+)$/i);
+    return pick("patient_medical_alert", "add_patient_medical_alert", {
+      medicalAlert: alertMatch?.[1]?.trim() || rawText,
+    });
+  }
+  if (/(?:تقرير طبي|تقريرا طبيا|medical report)/.test(norm)) {
+    return pick("patient_medical_report", "draft_medical_report_form");
+  }
+  if (/(?:وصفه طبيه|وصفه علاجيه|مضاد حيوي|مضادا ومسكن|امان دوائي|تعليمات ما بعد|ارشادات ما بعد|موافقه مستنيره|اقرار الموافقه|خطه علاج واقساط)/.test(norm)) {
+    const tool = /(?:تعليمات ما بعد|ارشادات ما بعد)/.test(norm)
+      ? "generate_post_op_care"
+      : /(?:موافقه|اقرار)/.test(norm)
+        ? "draft_consent_form"
+        : /(?:خطه علاج|اقساط)/.test(norm)
+          ? "draft_treatment_plan_form"
+          : "recommend_prescription";
+    return pick("clinical_prescription_postop", tool);
+  }
+  if (/(?:صور واشعه|صوره واشعته|اشعه المريض|صور ومستندات|المرفقات والاشعه|الصور الفوتوغرافيه|اشعه بانوراما|patient xrays)/.test(norm)) {
+    return pick("patient_documents", "get_patient_documents_list");
+  }
+  if (
+    /(?:كشف حساب|كشف الحساب|كم دفع|كم سدد|رصيد المريض المتبقي|المتبقي علي|كم متبقي علي|patient balance|دفعات ومتبقي)/.test(norm)
+  ) {
+    return pick("patient_statement", "get_patient_statement_details", { currency });
+  }
+  if (/(?:ابحث عن المريض|ابحث عن المريضه|ابحث عن ملف|ابحث في دليل المرضي|ابحث برقم الجوال|هل يوجد مريض باسم|صاحب الرقم|صاحب الهاتف|كل المرضي اللي اسمهم|مسجل عندنا|search patient)/.test(norm)) {
+    return pick("patient_search", "search_patient", { query: patientName || phone || patientNum || rawText });
+  }
+
+  // — التحكم بشاشات البرنامج والتصدير والطباعة
+  if (
+    /(?:العوده الي الشاشه السابقه|الشاشه السابقه|افتح المرضي|افتح التقارير الماليه|افتح تبويب الصور|افتح خطه العلاج|افتح اعدادات|افتح وحده التقويم|افتح شاشه الانتظار|افتح لي شاشه|جهز التقرير للطباعه|نسخه pdf|التصدير الي excel|تصدير الي اكسل|وديني شاشه|انتقل الي شاشه|open.*screen)/.test(norm)
+  ) {
+    return pick("app_navigate_control", "navigate_app_screen", { query: rawText });
+  }
+
+  if (/(?:افتح ملف|بطاقه المريض|ملف المريض|اخر علاج|اخر شغل|اخر حالات سوي|ملخص حاله المريض|open patient file)/.test(norm)) {
+    return pick("patient_open_summary", "get_patient_summary");
+  }
+
+  // 6) الاعتماد على النموذج المحلي المُدرَّب (Trained Local Softmax NLU) عند عدم تطابق قاعدة صريحة
+  if (mlPred && mlPred.confidence >= 0.22) {
+    const intentToTool: Record<string, string> = {
+      patient_open_summary: "get_patient_summary",
+      patient_search: "search_patient",
+      patient_latest: "get_latest_patient",
+      patient_create: "create_patient",
+      patient_statement: "get_patient_statement_details",
+      patient_documents: "get_patient_documents_list",
+      patient_lapsed: "get_lapsed_patients",
+      patient_medical_alert: "add_patient_medical_alert",
+      patient_medical_report: "draft_medical_report_form",
+      queue_waiting: "get_waiting_queue",
+      queue_call_next: "call_next_waiting_patient",
+      visit_walkout: "prepare_visit_walkout",
+      appointments_list: "get_today_appointments",
+      appointments_available: "find_available_slots",
+      appointment_book: "book_appointment",
+      appointment_reschedule: "reschedule_appointment",
+      appointments_missed: "get_missed_appointments",
+      appointments_reminders: "prepare_tomorrow_reminders",
+      ortho_patient_status: "get_patient_ortho_status",
+      ortho_analysis_report: "get_ortho_analysis_report",
+      ortho_followups: "get_ortho_followups",
+      finance_overview: "get_finance_overview",
+      finance_commissions: "get_doctor_commission",
+      finance_debtors: "get_top_debtors",
+      finance_cash_drawer: "get_cash_drawer_status",
+      finance_similar_ops: "review_similar_financial_ops",
+      finance_invoice_draft: "prepare_invoice_draft",
+      finance_payment_contained: "prepare_payment_collection",
+      lab_status: "get_lab_followup_status",
+      lab_create_order: "create_lab_order",
+      inventory_status: "get_inventory_analytics",
+      inventory_movement: "record_inventory_movement",
+      hr_staff: "get_hr_staff_summary",
+      admin_audit_users: "get_audit_log_summary",
+      executive_analytics: "get_executive_briefing",
+      app_navigate_control: "navigate_app_screen",
+      clinical_prescription_postop: "recommend_prescription",
+      user_learning_preference: "save_user_preference",
+      compound_multistep: "execute_multistep_plan",
+      clarification_needed: "request_clarification",
+    };
+    return {
+      intent: mlPred.intent,
+      tool: intentToTool[mlPred.intent] || "navigate_app_screen",
+      confidence: mlPred.confidence,
+      source: "trained_local_nlu",
+      params: baseParams,
+      isCompound: mlPred.intent === "compound_multistep",
+      subClauses: [rawText],
+    };
+  }
+
+  return {
+    intent: "fallback_to_legacy_engine",
+    tool: "none",
+    confidence: mlPred?.confidence ?? 0,
+    source: "trained_local_nlu",
+    params: baseParams,
+    isCompound: false,
+    subClauses: [rawText],
+  };
+}
+
+/**
+ * تنفيذ دورة كاملة للوكيل الذكي المتكامل:
+ * - يسترجع الذاكرة السياقية المعزولة للمستخدم وتفضيلاته المتعلَّمة.
+ * - يدعم المتابعة بالضمائر وتصحيح المسودات ("لا، خليه الأحد" → "جهز له رسالة تأكيد").
+ * - ينفذ خطة متعددة الخطوات (Multi-Step Plan) مع عدم تكرار الأدوات وعرض «ما تم وما لم يتم».
+ * - يتوقف دائمًا عند التأكيد البشري الموقّع (HMAC) لأي أداة كتابة.
+ * - إن لم تكن الرسالة ضمن اختصاص الوكيل الجديد (مثل سؤال سريري عام أو دليل قديم)، يعيد `null`
+ *   ليكمل `processAssistantQuery` الأصلي بسلاسة دون كسر أي اختبار أو مسار قائم!
+ */
+export async function tryExecuteSuperAgentTurn(options: {
+  query: string;
+  context: AiToolContext;
+  history: AssistantMessage[];
+  localLlmEnv?: Record<string, string | undefined>;
+  localLlmFetch?: typeof fetch;
+}): Promise<StructuredAiResponse | null> {
+  const started = Date.now();
+  const { query, context, history } = options;
+  const role = (context.role ?? context.userRole ?? "doctor") as Role;
+  const userId = context.userId ?? 0;
+  const todayISO = context.todayISO || new Date().toISOString().slice(0, 10);
+  const session = toSessionPayload(context);
+
+  // 1) تحميل الذاكرة المعزولة وتفضيلات المستخدم المتعلَّمة
+  let memory: UserConversationMemory = {
+    version: 1,
+    userId,
+    activePatientId: context.conversationPatientId ?? null,
+    activePatientName: context.currentPatientName ?? null,
+    activePatientNumber: null,
+    lastTopic: null,
+    lastIntent: null,
+    lastScreenHref: null,
+    previousScreenHref: null,
+    activeDraft: null,
+    updatedAt: new Date().toISOString(),
+  };
+  let preferences: LearnedPreferenceEntry[] = [];
+
+  if (userId > 0) {
+    [memory, preferences] = await Promise.all([
+      loadUserMemory({ userId, session, isDbConnected: context.isDbConnected }),
+      listLearnedPreferences(userId, context.isDbConnected),
+    ]);
+    if (context.conversationPatientId && context.conversationPatientId !== memory.activePatientId) {
+      memory.activePatientId = context.conversationPatientId;
+    }
+  }
+
+  const aliases = preferences.map((p) => ({ phrase: p.phrase, meaning: p.meaning }));
+
+  // 2) معالجة تعليم مصطلح جديد من المستخدم فورًا
+  const learning = detectUserLearningInstruction(query);
+  if (learning && userId > 0) {
+    const saved = await saveLearnedPreference({
+      userId,
+      username: context.username || "staff",
+      role,
+      phrase: learning.phrase,
+      meaning: learning.meaning,
+      scope: "personal",
+      isDbConnected: context.isDbConnected,
+    });
+    if (!saved.ok) {
+      return {
+        answer: `⚠️ ${saved.message}`,
+        intent: "user_learning_rejected",
+        toolsUsed: [],
+        sourceType: "internal_engine",
+        model: "aqlan-local-super-agent-v1",
+        latencyMs: Date.now() - started,
+        generatedAt: new Date().toISOString(),
+      };
+    }
+    return {
+      answer:
+        `✅ تم حفظ تفضيلك محليًا في ذاكرتك الخاصة:\n` +
+        `• عندما تقول: **«${saved.entry.phrase}»**\n` +
+        `• سأفهمها بمعنى: **«${saved.entry.meaning}»**\n\n` +
+        `يمكنك مراجعة هذا التفضيل أو حذفه في أي وقت، ولا يُستخدم في أي تدريب مستقبلي إلا بعد المراجعة وإزالة البيانات الحساسة.`,
+      intent: "user_learning_preference",
+      toolsUsed: ["save_user_preference"],
+      sourceType: "internal_engine",
+      model: "aqlan-local-super-agent-v1",
+      latencyMs: Date.now() - started,
+      generatedAt: new Date().toISOString(),
+    };
+  }
+
+  // 3) معالجة تصحيح مسودة سابقة في المحادثة (مثل: "لا، خليه الأحد")
+  const correction = detectDraftCorrectionTurn(query);
+  if (correction.isCorrection && memory.activeDraft && (correction.newDate?.explicit || correction.newTime?.explicit)) {
+    const updatedDate = correction.newDate?.explicit ? correction.newDate.date : memory.activeDraft.date || todayISO;
+    const updatedTime = correction.newTime?.explicit ? correction.newTime.time : memory.activeDraft.time || "16:00";
+    memory.activeDraft = {
+      ...memory.activeDraft,
+      date: updatedDate,
+      time: updatedTime,
+      updatedAt: new Date().toISOString(),
+    };
+    const toolName = memory.activeDraft.kind === "reschedule_appointment" ? "reschedule_appointment" : "book_appointment";
+    const stepCtx: AiToolContext = {
+      ...context,
+      conversationPatientId: memory.activeDraft.patientId ?? memory.activePatientId,
+      currentPatientName: memory.activeDraft.patientName ?? memory.activePatientName,
+    };
+    const res = await executeAiTool(
+      toolName,
+      {
+        ...(stepCtx.conversationPatientId ? { patientId: stepCtx.conversationPatientId } : {}),
+        ...(stepCtx.currentPatientName ? { patientName: stepCtx.currentPatientName } : {}),
+        date: updatedDate,
+        time: updatedTime,
+        ...(memory.activeDraft.doctorName ? { doctorName: memory.activeDraft.doctorName } : {}),
+      },
+      stepCtx,
+    );
+    if (userId > 0) await saveUserMemory(memory, context.isDbConnected).catch(() => {});
+    return {
+      answer: `🔄 تم تحديث المسودة السابقة إلى **${updatedDate}** الساعة **${updatedTime}** لنفس المريض:\n\n${res.textSummary}`,
+      intent: "draft_correction_applied",
+      toolsUsed: [toolName],
+      actions: res.actions,
+      warnings: res.warnings,
+      confirmation: res.confirmation,
+      sourceType: context.isDbConnected ? "live_database" : "internal_engine",
+      model: "aqlan-local-super-agent-v1",
+      latencyMs: Date.now() - started,
+      generatedAt: new Date().toISOString(),
+    };
+  }
+
+  // 4) تصنيف الطلب (الوكيل الهجين + النموذج المحلي المُدرَّب)
+  const classified = classifySuperAgentClause(query, {
+    todayISO,
+    userAliases: aliases,
+    allowCompoundDetection: true,
+    hasPatientContext: Boolean(memory.activePatientId || memory.activePatientName),
+  });
+
+  // نترك الأوامر الكلاسيكية المختبرة في المحرك الأصلي تعمل كما هي إلا إذا كانت:
+  // - مهمة مركّبة متعددة الخطوات (compound_multistep)
+  // - أو إحدى الأدوات الجديدة الـ25 (super-agent tools)
+  // - أو سؤال متابعة يعتمد على الذاكرة السياقية المعزولة
+  const SUPER_AGENT_TOOLS = new Set([
+    "get_latest_patient",
+    "get_patient_statement_details",
+    "get_patient_documents_list",
+    "get_lapsed_patients",
+    "get_waiting_queue",
+    "call_next_waiting_patient",
+    "prepare_visit_walkout",
+    "find_available_slots",
+    "reschedule_appointment",
+    "get_missed_appointments",
+    "prepare_tomorrow_reminders",
+    "get_patient_ortho_status",
+    "get_ortho_analysis_report",
+    "get_finance_overview",
+    "get_cash_drawer_status",
+    "get_top_debtors",
+    "review_similar_financial_ops",
+    "prepare_invoice_draft",
+    "prepare_payment_collection",
+    "get_lab_followup_status",
+    "get_inventory_analytics",
+    "get_hr_staff_summary",
+    "get_audit_log_summary",
+    "get_executive_briefing",
+    "navigate_app_screen",
+  ]);
+
+  // 5) محاولة الاستدلال عبر النموذج اللغوي المحلي (Ollama / llama.cpp) إذا كان مفعّلاً ومتاحاً
+  let usedLocalLlmModel: string | null = null;
+  let plannedCalls: Array<{ title: string; tool: string; params: Record<string, unknown> }> = [];
+
+  if (options.localLlmEnv?.LOCAL_LLM_ENABLED === "true" || process.env.LOCAL_LLM_ENABLED === "true") {
+    const authTools = getAuthorizedLocalToolSchemas(context);
+    const ragScreens = retrievePermittedScreens(query, role, memory.activePatientId, 3, aliases);
+    const ragSnippet = ragScreens.map((s) => `- ${s.entry.title} (${s.resolvedHref})`).join("\n");
+    const llmResult = await callLocalLlmWithTools({
+      env: options.localLlmEnv,
+      fetchImpl: options.localLlmFetch,
+      tools: authTools,
+      messages: [
+        {
+          role: "system",
+          content:
+            `أنت المساعد الذكي المحلي لمركز د. عقلان (تاريخ اليوم: ${todayISO}، دور المستخدم: ${role}). ` +
+            `اختر الأدوات المناسبة فقط من القائمة المتاحة. لا تنفذ SQL ولا تخترع أرقامًا مالية.\n` +
+            (memory.activePatientId ? `المريض النشط بالجلسة: #${memory.activePatientId} (${memory.activePatientName || ""}).\n` : "") +
+            (ragSnippet ? `شاشات مرتبطة:\n${ragSnippet}` : ""),
+        },
+        ...history.slice(-4).map((m) => ({ role: m.role as "user" | "assistant", content: m.content })),
+        { role: "user", content: query },
+      ],
+    });
+    if (llmResult.ok && llmResult.toolCalls.length > 0) {
+      usedLocalLlmModel = `${llmResult.runtime}:${llmResult.model}`;
+      plannedCalls = llmResult.toolCalls.map((tc) => ({
+        title: tc.name,
+        tool: tc.name,
+        params: tc.arguments,
+      }));
+    }
+  }
+
+  // 6) خطة متعددة الخطوات (Multi-Step Compound Plan)
+  if (plannedCalls.length === 0 && classified.isCompound) {
+    const clauses = classified.subClauses;
+    const seenStepKeys = new Set<string>();
+    const sharedPatient = classified.params.patientName || memory.activePatientName;
+
+    for (const clause of clauses) {
+      const sub = classifySuperAgentClause(clause, {
+        todayISO,
+        userAliases: aliases,
+        allowCompoundDetection: false,
+        hasPatientContext: Boolean(sharedPatient || memory.activePatientId),
+      });
+      if (sub.tool === "none" || sub.intent === "clarification_needed") continue;
+
+      // إضافة فحص الأوقات المتاحة تلقائيًا قبل تجهيز حجز موعد في المهام المركّبة
+      if (sub.tool === "book_appointment" && !seenStepKeys.has("find_available_slots")) {
+        seenStepKeys.add("find_available_slots");
+        plannedCalls.push({
+          title: "مراجعة الأوقات المتاحة قبل تجهيز الحجز",
+          tool: "find_available_slots",
+          params: { date: sub.params.date || todayISO, daysAhead: 3 },
+        });
+      }
+
+      const stepKey = `${sub.tool}:${JSON.stringify(sub.params)}`;
+      if (seenStepKeys.has(stepKey)) continue;
+      seenStepKeys.add(stepKey);
+
+      plannedCalls.push({
+        title: clause,
+        tool: sub.tool,
+        params: {
+          ...sub.params,
+          ...(!sub.params.patientName && sharedPatient ? { patientName: sharedPatient } : {}),
+        },
+      });
+    }
+  } else if (plannedCalls.length === 0) {
+    // طلب مفرد: نتدخل فقط للأدوات الجديدة أو حالات الغموض الصريحة أو متابعة الذاكرة
+    if (classified.intent === "clarification_needed") {
+      return {
+        answer:
+          `❓ طلبك مختصر أو ينقصه تحديد واضح (مثل اسم المريض أو رقم الملف أو التاريخ المطلوب).\n` +
+          `مثال واضح: «افتح ملف المريض رقم 7005» أو «احجز للمريض محمد أحمد السبت الساعة 4 عصراً».`,
+        intent: "clarification_needed",
+        toolsUsed: [],
+        sourceType: "internal_engine",
+        model: "aqlan-local-super-agent-v1",
+        latencyMs: Date.now() - started,
+        generatedAt: new Date().toISOString(),
+      };
+    }
+
+    if (!SUPER_AGENT_TOOLS.has(classified.tool)) {
+      return null; // إرجاع null ليُكمل `processAssistantQuery` الأصلي كل المسارات الكلاسيكية دون أي تراجع!
+    }
+
+    plannedCalls.push({
+      title: query,
+      tool: classified.tool,
+      params: {
+        ...classified.params,
+        ...(classified.tool === "navigate_app_screen" && memory.previousScreenHref
+          ? { previousHref: memory.previousScreenHref }
+          : {}),
+      },
+    });
+  }
+
+  // 7) التنفيذ المرحلي المرتب للخطة عبر البوابة المركزية `executeAiTool` (صلاحيات + BOLA + HMAC)
+  const stepReports: AgentPlanStepReport[] = [];
+  const toolsUsed: string[] = [];
+  const allCards: KpiCard[] = [];
+  const allActions: ActionButton[] = [];
+  const allWarnings: string[] = [];
+  let primaryTable: StructuredTable | null = null;
+  let pendingConfirmation: ToolConfirmationOffer | undefined;
+
+  let pinnedPatientId: number | null = memory.activePatientId;
+  let pinnedPatientName: string | null = memory.activePatientName;
+
+  for (let i = 0; i < Math.min(plannedCalls.length, 7); i++) {
+    const step = plannedCalls[i];
+    const stepParams: Record<string, unknown> = {
+      ...step.params,
+      ...(pinnedPatientId && !step.params.patientId ? { patientId: pinnedPatientId } : {}),
+      ...(pinnedPatientName && !step.params.patientName ? { patientName: pinnedPatientName } : {}),
+    };
+
+    const stepCtx: AiToolContext = {
+      ...context,
+      conversationPatientId: pinnedPatientId,
+      currentPatientName: pinnedPatientName,
+    };
+
+    const res = await executeAiTool(step.tool, stepParams, stepCtx);
+    toolsUsed.push(step.tool);
+
+    if (res.patientIdAccessed && Number.isInteger(res.patientIdAccessed)) {
+      pinnedPatientId = res.patientIdAccessed;
+      memory.activePatientId = res.patientIdAccessed;
+      if (typeof res.data?.latestPatient?.fullName === "string") {
+        pinnedPatientName = res.data.latestPatient.fullName;
+        memory.activePatientName = pinnedPatientName;
+      } else if (typeof stepParams.patientName === "string" && stepParams.patientName.trim()) {
+        pinnedPatientName = stepParams.patientName.trim();
+        memory.activePatientName = pinnedPatientName;
+      }
+    }
+
+    if (step.tool === "book_appointment" || step.tool === "reschedule_appointment") {
+      memory.activeDraft = {
+        kind: step.tool === "reschedule_appointment" ? "reschedule_appointment" : "book_appointment",
+        patientId: pinnedPatientId,
+        patientName: pinnedPatientName,
+        date: typeof stepParams.date === "string" ? stepParams.date : todayISO,
+        time: typeof stepParams.time === "string" ? stepParams.time : "16:00",
+        doctorName: typeof stepParams.doctorName === "string" ? stepParams.doctorName : undefined,
+        updatedAt: new Date().toISOString(),
+      };
+    }
+
+    if (step.tool === "navigate_app_screen" && typeof res.data?.href === "string") {
+      memory.previousScreenHref = memory.lastScreenHref;
+      memory.lastScreenHref = res.data.href;
+    }
+
+    if (res.cards?.length) allCards.push(...res.cards);
+    if (res.actions?.length) allActions.push(...res.actions);
+    if (res.warnings?.length) allWarnings.push(...res.warnings);
+    if (!primaryTable && res.table) primaryTable = res.table;
+
+    if (res.requiresConfirmation && res.confirmation) {
+      if (!pendingConfirmation) pendingConfirmation = res.confirmation;
+      stepReports.push({
+        stepNumber: i + 1,
+        title: step.title,
+        tool: step.tool,
+        status: "awaiting_confirmation",
+        summary: res.textSummary,
+      });
+    } else if (res.contained) {
+      stepReports.push({
+        stepNumber: i + 1,
+        title: step.title,
+        tool: step.tool,
+        status: "blocked",
+        summary: res.textSummary,
+      });
+    } else if (res.success) {
+      stepReports.push({
+        stepNumber: i + 1,
+        title: step.title,
+        tool: step.tool,
+        status: "done",
+        summary: res.textSummary,
+      });
+    } else {
+      stepReports.push({
+        stepNumber: i + 1,
+        title: step.title,
+        tool: step.tool,
+        status: res.textSummary.includes("⛔") || res.textSummary.includes("صلاحية") ? "blocked" : "failed",
+        summary: res.textSummary,
+      });
+    }
+  }
+
+  // 8) حفظ الذاكرة المعزولة المحدّثة
+  memory.lastIntent = classified.intent;
+  memory.lastTopic = plannedCalls[0]?.tool ?? null;
+  if (userId > 0) {
+    await saveUserMemory(memory, context.isDbConnected).catch(() => {});
+  }
+
+  // إزالة تكرار أزرار الإجراءات
+  const uniqueActions: ActionButton[] = [];
+  const seenHref = new Set<string>();
+  for (const act of allActions) {
+    const key = `${act.actionType}:${act.href || act.label}`;
+    if (!seenHref.has(key)) {
+      seenHref.add(key);
+      uniqueActions.push(act);
+    }
+  }
+
+  // بناء الرد الموحّد (مفرد أو خطة متعددة الخطوات تُظهر ما تم وما لم يتم)
+  let answer: string;
+  if (stepReports.length === 1) {
+    answer = stepReports[0].summary;
+  } else {
+    const doneCount = stepReports.filter((s) => s.status === "done").length;
+    const confirmCount = stepReports.filter((s) => s.status === "awaiting_confirmation").length;
+    const failedCount = stepReports.filter((s) => s.status === "failed" || s.status === "blocked").length;
+
+    const statusIcon = (s: AgentPlanStepReport["status"]) =>
+      s === "done" ? "✅" : s === "awaiting_confirmation" ? "⏳ بانتظار تأكيدك" : s === "blocked" ? "⛔ مقيّد" : "⚠️ لم يكتمل";
+
+    answer = [
+      `🧭 **تنفيذ خطة متعددة الخطوات (${stepReports.length} خطوات — مكتمل: ${doneCount}، بانتظار التأكيد: ${confirmCount}، لم يكتمل/مقيّد: ${failedCount}):**`,
+      ...stepReports.map((s) => `\n**${s.stepNumber}) [${statusIcon(s.status)}] ${s.title}**\n${s.summary}`),
+    ].join("\n");
+  }
+
+  return {
+    answer,
+    intent: classified.intent,
+    toolsUsed,
+    cards: allCards.length > 0 ? allCards.slice(0, 6) : undefined,
+    table: primaryTable,
+    actions: uniqueActions.length > 0 ? uniqueActions.slice(0, 6) : undefined,
+    warnings: allWarnings.length > 0 ? [...new Set(allWarnings)] : undefined,
+    confirmation: pendingConfirmation,
+    planSteps: stepReports.length > 1 ? stepReports : undefined,
+    sourceType: context.isDbConnected ? "live_database" : "internal_engine",
+    model: usedLocalLlmModel ?? (classified.source === "trained_local_nlu" ? "aqlan-local-nlu-softmax-v1" : "aqlan-local-super-agent-v1"),
+    latencyMs: Date.now() - started,
+    generatedAt: new Date().toISOString(),
+  };
+}

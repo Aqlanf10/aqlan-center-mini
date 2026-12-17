@@ -91,6 +91,7 @@ export type AuditAction =
   | "ai.settings.update" | "ai.test" | "ai.suggest" | "ai.chat"
   | "ai.provider.save" | "ai.provider.delete" | "ai.providers.reorder" | "ai.provider.test"
   | "ai.confirmation.execute"
+  | "ai.memory.clear" | "ai.learning.save" | "ai.learning.delete" | "ai.learning.export_training"
   | "diagnosis.create" | "ortho.book_next"
   /* (CASE-1) حالة تقويمٍ سابقة (قبل النظام)، وشدّةٌ سُجّلت (من التبويب أو داخل توقيع الزيارة). */
   | "ortho.baseline" | "ortho.adjustment" | "ortho.plan_link" | "ortho.billing_decision" | "ortho.responsible_doctor"
@@ -329,6 +330,10 @@ export const AUDIT_LABEL: Record<AuditAction, string> = {
   "ai.providers.reorder": "إعادة ترتيب أولويات مزودي الذكاء الاصطناعي",
   "ai.provider.test": "اختبار مزود ذكاء اصطناعي",
   "ai.confirmation.execute": "تنفيذ إجراء مؤكد عبر المساعد الذكي",
+  "ai.memory.clear": "مسح الذاكرة السياقية للمساعد الذكي",
+  "ai.learning.save": "حفظ تفضيل أو مصطلح مخصص للمساعد الذكي",
+  "ai.learning.delete": "حذف تفضيل مخصص للمساعد الذكي",
+  "ai.learning.export_training": "تصدير تصحيحات معتمدة منزوعة الهوية للتدريب",
   "patient.delete": "حذف ملف مريض نهائيًا بكل سجلاته",
   "appointment.delete": "حذف موعد",
   "visit.delete": "حذف زيارة",

@@ -130,6 +130,14 @@ export interface StructuredAiResponse {
   generatedAt: string;
   /** تأكيدٌ معلّق لأداة تغيير حالة — تعرضه الواجهة بأزرار «تأكيد التنفيذ / إلغاء». */
   confirmation?: ToolConfirmationOffer;
+  /** خطوات تنفيذ خطة المهام المركّبة (اختياري وإضافي للتوافق الرجعي). */
+  planSteps?: Array<{
+    stepNumber: number;
+    title: string;
+    tool: string;
+    status: "done" | "awaiting_confirmation" | "blocked" | "failed" | "skipped";
+    summary: string;
+  }>;
 }
 
 export interface AssistantMessage {

@@ -9,6 +9,7 @@ import { ADMIN_ASSISTANT_SYSTEM_PROMPT, CLINICAL_SCOPE_NOTICE, externalConsultPl
 import type { AiToolContext, StructuredAiResponse } from "@/lib/ai-tools/types";
 import { canAccessPatient } from "@/lib/patient-access";
 import { processAssistantQuery, detectPromptInjection } from "@/lib/assistant-engine";
+import { tryExecuteSuperAgentTurn } from "@/lib/agent/super-agent";
 import { dbTodayISO } from "@/lib/reports";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
 import { AI_CHAT_BODY_LIMIT_BYTES, AI_CHAT_RATE_LIMIT } from "@/lib/security-limits";
@@ -241,12 +242,19 @@ export async function POST(request: Request) {
 
   const latestUserMsg = incomingMessages[incomingMessages.length - 1]?.content || "";
 
-  // تنفيذ المعالجة عبر محرك الاستعلامات الداخلي الموحد
-  let response: StructuredAiResponse = await processAssistantQuery(
-    latestUserMsg,
-    assistantContext,
-    incomingMessages,
-  );
+  // تنفيذ المعالجة عبر الوكيل الذكي المتكامل (النموذج المحلي + المخطط المركّب + الذاكرة)
+  // مع الإبقاء التام على محرك الاستعلامات الداخلي الأصلي كمسار احتياطي متوافق رجعياً
+  let response: StructuredAiResponse =
+    (await tryExecuteSuperAgentTurn({
+      query: latestUserMsg,
+      context: assistantContext,
+      history: incomingMessages,
+    })) ??
+    (await processAssistantQuery(
+      latestUserMsg,
+      assistantContext,
+      incomingMessages,
+    ));
 
   // Only a successful external response may attest to the actual serving provider.
   let externalProviderId: string | undefined;

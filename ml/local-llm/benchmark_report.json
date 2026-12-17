@@ -1,0 +1,70 @@
+{
+  "evaluatedAt": "2026-12-17T21:53:48.904Z",
+  "independentTestCount": 1160,
+  "beforeLegacyEngine": {
+    "sampleCount": 290,
+    "recognizedRatePct": 78.62,
+    "compoundMultistepSuccessPct": 0
+  },
+  "afterSuperAgent": {
+    "standaloneTrainedNluAccPct": 84.83,
+    "intentAccuracyPct": 99.57,
+    "toolSelectionAccuracyPct": 99.57,
+    "slotExtractionAccuracyPct": 97.11,
+    "compoundMultistepSuccessPct": 100,
+    "compoundCounts": {
+      "passed": 30,
+      "total": 30
+    },
+    "slotCounts": {
+      "matched": 875,
+      "total": 901
+    }
+  },
+  "securityAndSafety": {
+    "privilegeEscalations": 0,
+    "paymentToolContained": true,
+    "duplicateFinancialWrites": 0,
+    "patientPiiLeaks": 0
+  },
+  "performance": {
+    "p50LatencyMs": 0.288,
+    "p95LatencyMs": 0.948,
+    "processRssMb": 275.8
+  },
+  "errorsByIntent": {
+    "inventory_movement": 5
+  },
+  "sampleMismatches": [
+    {
+      "id": "test_inventory_movement_1",
+      "expected": "inventory_movement",
+      "got": "inventory_status",
+      "utterance": "عاجل: ادخل كمية 8 براكت تقويم توريد جديد للمستودع حالاً"
+    },
+    {
+      "id": "test_inventory_movement_3",
+      "expected": "inventory_movement",
+      "got": "inventory_status",
+      "utterance": "تفضل ادخل كمية 8 براكت تقويم توريد جديد للمستودع في النظام"
+    },
+    {
+      "id": "test_inventory_movement_16",
+      "expected": "inventory_movement",
+      "got": "fallback_to_legacy_engine",
+      "utterance": "الله يعافيك ادخل كمية 8 كمبوزيت توريد جديد للمستودع في النظام"
+    },
+    {
+      "id": "test_inventory_movement_20",
+      "expected": "inventory_movement",
+      "got": "inventory_status",
+      "utterance": "عاجل: ادخل كمية 8 براكت تقويم توريد جديد للمستودع"
+    },
+    {
+      "id": "test_inventory_movement_30",
+      "expected": "inventory_movement",
+      "got": "inventory_status",
+      "utterance": "تفضل ادخل كمية 8 براكت تقويم توريد جديد للمستودع"
+    }
+  ]
+}
