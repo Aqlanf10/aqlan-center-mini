@@ -281,3 +281,54 @@ describe("dialectal negated desire safety", () => {
     expect(ask(q, desk).intent).toBe(intent);
   });
 });
+
+
+describe("existing appointment draft boundaries", () => {
+  it.each([
+    "جهز مسودة نقل موعد بكره الساعة ٤ العصر",
+    "جهز مسودة تسجيل حضور موعد اليوم",
+    "جهز مسودة تاجيل موعد اليوم الساعة ٤ العصر",
+    "جهز مسودة اغير موعد بكره الساعة ٤ العصر",
+    "جهز مسودة ملف مريض جديد وبعدين جهز مسودة نقل موعد بكره الساعة ٤ العصر"
+])("does not replace existing appointment work with a new booking: %s", q => {
+    const result = ask(q, desk);
+    expect(result.intent).toBe("local_clarify");
+    expect(result.answer.match(/؟/g)).toHaveLength(1);
+    expect(result.actions).toEqual([]);
+    expect(result.toolsUsed).toEqual([]);
+    expect(result.confirmation).toBeUndefined();
+  });
+  it.each([
+    [
+        "جهز مسودة موعد جديد بكره الساعة ٤ العصر",
+        "local_draft",
+        "16:00"
+    ],
+    [
+        "احجز لي موعد بكره الساعة ٤ العصر",
+        "local_draft",
+        "16:00"
+    ],
+    [
+        "كيف انقل موعد بدون الغيه",
+        "system_guide",
+        "نقل الموعد"
+    ],
+    [
+        "كيف اسجل حضور موعد اليوم",
+        "system_guide",
+        "وصل للعيادة"
+    ],
+    [
+        "اكتب لي رسالة تذكير للموعد",
+        "local_draft",
+        "يرجى تأكيد الحضور"
+    ]
+])("preserves supported appointment guidance or draft: %s", (q, intent, snippet) => {
+    const result = ask(q, desk);
+    expect(result.intent).toBe(intent);
+    expect(result.answer).toContain(snippet);
+    expect(result.toolsUsed).toEqual([]);
+    expect(result.confirmation).toBeUndefined();
+  });
+});
