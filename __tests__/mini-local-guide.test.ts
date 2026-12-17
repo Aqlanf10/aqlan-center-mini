@@ -332,3 +332,36 @@ describe("existing appointment draft boundaries", () => {
     expect(result.confirmation).toBeUndefined();
   });
 });
+
+
+describe("existing laboratory order draft boundaries", () => {
+  it.each([
+    "جهز مسودة استلام عمل معمل زركون",
+    "جهز مسودة تسليم تركيبة زركون",
+    "جهز مسودة رجع عمل معمل",
+    "احجز لي موعد تسليم معمل",
+    "جهز مسودة ملف مريض جديد وبعدين جهز مسودة استلام عمل معمل",
+  ])("does not turn an existing laboratory workflow into a new order: %s", q => {
+    const result = ask(q, desk);
+    expect(result.intent).toBe("local_clarify");
+    expect(result.answer.match(/؟/g)).toHaveLength(1);
+    expect(result.actions).toEqual([]);
+    expect(result.toolsUsed).toEqual([]);
+    expect(result.confirmation).toBeUndefined();
+  });
+
+  it.each([
+    ["جهز مسودة طلب معمل زركون مستعجل", "local_draft", "زركون · مستعجل"],
+    ["جهز مسودة طلب معمل ايماكس عادي", "local_draft", "إيماكس · عادي"],
+    ["كيف استلم عمل معمل", "system_guide", "تم الاستلام من المعمل"],
+    ["كيف احجز موعد تسليم معمل", "system_guide", "حجز موعد تسليم"],
+  ])("preserves documented laboratory workflows: %s", (q, intent, snippet) => {
+    const result = ask(q, desk);
+    expect(result.intent).toBe(intent);
+    expect(result.answer).toContain(snippet);
+    expect(result.answer).toContain("المصدر");
+    expect(result.actions?.map(a => a.href)).toEqual(["/lab"]);
+    expect(result.toolsUsed).toEqual([]);
+    expect(result.confirmation).toBeUndefined();
+  });
+});

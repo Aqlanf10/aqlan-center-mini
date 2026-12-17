@@ -211,6 +211,9 @@ function resolvePart(q: string, ctx: AiToolContext, previous?: Screen): Entry | 
       if (!open && !/متابع|بلا موعد|بدون موعد|ما عندهم موعد|ما معهم موعد|ما حضر|غاب|تجاوزوا|شدات|لم يحضر|تثبيت|شاشه|قسم/.test(q)) return unknown;
       return entry("افتح «مركز متابعة التقويم». اختر «بدون موعد قادم» لمن يحتاج ترتيب موعد أو «لم يحضروا» للغياب. تاريخ الاستحقاق وحده لا يؤكد الحجز.", "مركز متابعة التقويم · قوائم المتابعة");
     case "lab":
+      // An existing laboratory workflow must not become a new laboratory order.
+      if (draft && /(?:^| )(?:استلام|استلامه|استلم|رجع|تسليم)(?: |$)/.test(q))
+        return "مسودة استلام أو تسليم عمل مخبري قائم غير متاحة؛ هل تريد شرح الخطوات فقط؟";
       if (draft) {
         if (!canUse("create_lab_order", ctx)) return deny;
         const text = labDraft(q);
