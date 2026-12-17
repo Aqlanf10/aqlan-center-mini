@@ -367,6 +367,12 @@ jobs:
           HR_EVIDENCE_DIR: /tmp/hr-evidence
         run: npm run test:security-http
 
+      - name: Isolated local guide browser acceptance (synthetic review only)
+        if: github.ref == 'refs/heads/feat/review-mini-local-guide-browser-20261217'
+        env:
+          AQLAN_LOCAL_GUIDE_ONLY: "1"
+        run: npm run test:security-http
+
       - name: Isolated inventory proposal HTTP tests (explicit opt-in)
         env:
           INVENTORY_SCHEMA_TEST: "1"

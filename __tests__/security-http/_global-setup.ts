@@ -253,6 +253,14 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
   cpSync(join(process.cwd(), "public"), join(standalone, "public"), { recursive: true });
   cpSync(join(process.cwd(), ".next", "static"), join(standalone, ".next", "static"), { recursive: true });
 
+  // The opt-in guide suite must never use a shared or remotely hosted database.
+  if (process.env.AQLAN_LOCAL_GUIDE_ONLY === "1") {
+    const url = new URL(testDatabaseUrl());
+    if (url.hostname !== "127.0.0.1" || url.pathname !== "/aqlan_p1_test" ||
+        url.username !== "ci" || url.password !== "ci" || process.env.INVENTORY_SCHEMA_TEST === "1") {
+      throw new Error("Local guide browser test requires the dedicated synthetic loopback CI database.");
+    }
+  }
   const dbUrl = await recreateIsolatedDatabase();
   await runSchemaInit(dbUrl);
   const seeded = await seed(dbUrl);
