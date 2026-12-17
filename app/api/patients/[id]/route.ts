@@ -139,6 +139,13 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
   }
   const source = (body ?? {}) as Record<string, unknown>;
 
+  // Reception may maintain administrative data, but must not alter clinical
+  // alerts or notes, including attempts to erase them with null/empty values.
+  if (session.role === "reception" && (Object.hasOwn(source, "medicalAlert") || Object.hasOwn(source, "note"))) {
+    return NextResponse.json({ message: "التنبيهات والملاحظات السريرية للطبيب المخوّل والإدارة فقط." },
+      { status: 403, headers: { "Cache-Control": "private, no-store" } });
+  }
+
   // التعديل يمرّ من نفس تحقّق الإنشاء: قاعدتان مختلفتان للاسم أو سنة الميلاد تعنيان
   // أن ما يُرفض عند الإنشاء يدخل من باب التعديل.
   const today = clinicDateString(new Date(), CLINIC_TIME_ZONE);
