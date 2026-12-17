@@ -219,6 +219,9 @@ function resolvePart(q: string, ctx: AiToolContext, previous?: Screen): Entry | 
       // An existing laboratory workflow must not become a new laboratory order.
       if (draft && /(?:^| )(?:و|ال|لل|بال|وال|ب|ل)?(?:استلام|استلامه|استلم|رجع|تسليم)(?: |$)/.test(q))
         return "مسودة استلام أو تسليم عمل مخبري قائم غير متاحة؛ هل تريد شرح الخطوات فقط؟";
+      // Status or edit requests for an existing order are not new orders.
+      if (draft && /(?:^| )(?:اغير|متاخر|متاخره|تستحق|جاهز|جاهزه)(?: |$)/.test(q))
+        return "هل تقصد مراجعة أو تعديل عمل مخبري قائم أم إنشاء طلب جديد؟";
       if (draft) {
         if (!canUse("create_lab_order", ctx)) return deny;
         const text = labDraft(q);

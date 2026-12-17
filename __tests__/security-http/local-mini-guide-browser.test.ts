@@ -106,6 +106,8 @@ describe("local guide on isolated built Mini", () => {
       { message: "جهز مسودة بحث عن مريض", intent: "local_clarify", href: null },
       { message: "جهز مسودة طلب معمل زركون مستعجل وبعدين جهز مسودة بحث عن مريض", intent: "local_clarify", href: null },
       { message: "جهز لي مسودة طلب معمل زركون مستعجل", intent: "local_draft", href: "/lab" },
+      { message: "جهز مسودة طلب معمل اغير لون", intent: "local_clarify", href: null },
+      { message: "جهز مسودة طلب معمل زركون مستعجل وبعدين جهز مسودة شغل معمل متاخر", intent: "local_clarify", href: null },
       { message: "حضّر لي مسودة صنف جديد", intent: "local_draft", href: "/inventory" },
       { message: "جهز مسودة اغير حد الطلب لصنف", intent: "local_clarify", href: null },
       { message: "جهز مسودة طلب معمل زركون مستعجل وبعدين جهز مسودة صنف", intent: "local_clarify", href: null },

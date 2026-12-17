@@ -497,3 +497,50 @@ describe("inventory drafts require explicit new item creation", () => {
     expect(r.confirmation).toBeUndefined();
   });
 });
+
+
+describe("existing lab status and edit draft safety", () => {
+  it.each([
+    "جهز مسودة طلب معمل اغير لون",
+    "جهز مسودة شغل معمل متاخر",
+    "جهز مسودة عمل معمل جاهز",
+    "جهز مسودة طلب معمل جديد اغير لون",
+    "جهز مسودة طلب معمل زركون مستعجل وبعدين جهز مسودة شغل معمل متاخر"
+])("does not create a new order for %s", q => {
+    const r = ask(q, desk);
+    expect(r.intent).toBe("local_clarify");
+    expect(r.answer.match(/؟/g)).toHaveLength(1);
+    expect(r.actions).toEqual([]);
+    expect(r.confirmation).toBeUndefined();
+    expect(r.toolsUsed).toEqual([]);
+  });
+  it.each([
+    [
+        "جهز مسودة طلب معمل زركون مستعجل",
+        "local_draft"
+    ],
+    [
+        "جهز لي طلب مختبر ايماكس عادي",
+        "local_draft"
+    ],
+    [
+        "كيف استلم عمل معمل",
+        "system_guide"
+    ],
+    [
+        "وين الاقي شغل المعمل المتأخر",
+        "system_guide"
+    ],
+    [
+        "كيف احجز موعد تسليم معمل",
+        "system_guide"
+    ]
+])("preserves documented lab behavior for %s", (q, intent) => {
+    const r = ask(q, desk);
+    expect(r.intent).toBe(intent);
+    expect(r.answer).toContain("المصدر");
+    expect(r.actions?.map(a => a.href)).toEqual(["/lab"]);
+    expect(r.confirmation).toBeUndefined();
+    expect(r.toolsUsed).toEqual([]);
+  });
+});
