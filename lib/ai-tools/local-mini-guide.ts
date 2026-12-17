@@ -105,6 +105,8 @@ function permitted(screen: Screen, ctx: AiToolContext) {
 
 // No arbitrary strings, file numbers, phone numbers, names or links in a draft.
 function appointmentDraft(q: string): string {
+  // Do not silently reduce relative dates to today or tomorrow.
+  if (/(?:^| )(?:بعد|قبل) (?:بكره|بكرا|غدا|اليوم)(?: |$)/.test(q)) return "أي تاريخ تقصد للموعد بالضبط؟";
   const durations = [...q.matchAll(/(?:مده|لمده|مدته) (\d{1,3}) (?:دقيقه|دقائق)/g)];
   if (durations.length > 1 || (durations.length && Number(durations[0][1]) === 0))
     return "كم دقيقة تريد للموعد؟";

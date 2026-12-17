@@ -188,3 +188,31 @@ describe("verified account navigation", () => {
     expect(ask("كيف اغير عمله الفاتوره؟", desk).intent).toBe("local_unknown");
   });
 });
+
+
+describe("relative appointment date safety", () => {
+  it.each([
+    "احجز لي موعد بعد بكره الساعة ٤ العصر",
+    "احجز لي موعد بعد بكرا الساعة ٩ صباحا",
+    "احجز لي موعد قبل غدا الساعة ١٠ صباحا",
+    "احجز لي موعد بعد اليوم الساعة ٤ العصر",
+  ])("clarifies rather than guessing: %s", q => {
+    const result = ask(q, desk);
+    expect(result.intent).toBe("local_clarify");
+    expect(result.answer).toBe("أي تاريخ تقصد للموعد بالضبط؟");
+    expect(result.actions).toEqual([]);
+    expect(result.confirmation).toBeUndefined();
+    expect(result.toolsUsed).toEqual([]);
+  });
+  it.each([
+    ["احجز لي موعد بكره الساعة ٤ العصر", "غدًا · 16:00"],
+    ["احجز لي موعد اليوم 09:15", "اليوم · 09:15"],
+    ["احجز لي موعد غدا الساعة ١٢ صباحا", "غدًا · 00:00"],
+  ])("retains supported date and time: %s", (q, expected) => {
+    const result = ask(q, desk);
+    expect(result.intent).toBe("local_draft");
+    expect(result.answer).toContain(expected);
+    expect(result.actions?.map(a => a.href)).toEqual(["/appointments"]);
+    expect(result.confirmation).toBeUndefined();
+  });
+});
