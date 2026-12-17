@@ -5,9 +5,15 @@ import type { Language } from "../types/ortho";
 export const caseReportSections = [
   { id: "cover", ar: "بيانات الحالة", en: "Case details" },
   { id: "case_history", ar: "التاريخ الطبي", en: "Case history" },
+  { id: "initial_montage", ar: "مجمع الصور الأولية المختارة (T0)", en: "Selected initial photos (T0)" },
   { id: "clinical_exam", ar: "الفحص السريري", en: "Clinical exam" },
+  { id: "photo_results", ar: "قياسات الوجه المعتمدة", en: "Approved facial measurements" },
+  { id: "ceph_results", ar: "جداول السيفالو المعتمدة", en: "Approved cephalometric tables" },
+  { id: "model_results", ar: "قياسات النماذج المعتمدة", en: "Approved model measurements" },
   { id: "problem_diagnosis", ar: "المشكلات والتشخيص", en: "Problems and diagnosis" },
   { id: "treatment_plan", ar: "خطة العلاج", en: "Treatment plan" },
+  { id: "objectives", ar: "الأهداف والإجراءات المعتمدة", en: "Approved objectives and procedures" },
+  { id: "mechanics", ar: "الميكانيكا والمراحل المعتمدة", en: "Approved mechanics and phases" },
   { id: "sessions_timeline", ar: "سجل الجلسات", en: "Session history" },
   { id: "retention_plan", ar: "التثبيت", en: "Retention" },
 ] as const;

@@ -1,5 +1,6 @@
 "use client";
 
+import { syncAutoProblems } from "@/lib/orthocore/problemExtractor";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, FileBox, Printer, Save, Scan, ShieldAlert, Table } from "lucide-react";
 import type { AssessmentCase } from "@/lib/patient-workflow-cases";
@@ -649,6 +650,18 @@ function PatientWorkspace({
       if (loadingWorkspace || workspaceReadError || !workspaceMatchesCase || loadedTicket !== loadTicket.current || saveInFlight.current) return;
       if (!perms.can("records.edit") && !perms.can("records.create")) return;
 
+      // Synchronize only the clinical sources the doctor has just edited. A
+      // draft measurement or a hidden analysis must not change other problems.
+      if (perms.can("records.read") && perms.canSection("diagnosis") && perms.canSection("exam") &&
+          (nextCase.clinicalExam !== orthoCoreDraft.clinicalExam || nextCase.diagnosis !== orthoCoreDraft.diagnosis)) {
+        const clinical = (id: string) => /^auto-(exam|fdi|diag)-/.test(id);
+        const source: PatientCase = { ...nextCase, analyses: [], problems: nextCase.problems.filter(p => !p.id.startsWith("auto-") || clinical(p.id)) };
+        const result = syncAutoProblems(source as Parameters<typeof syncAutoProblems>[0], lang);
+        if (result.changed) {
+          const other = nextCase.problems.filter(p => p.id.startsWith("auto-") && !clinical(p.id));
+          nextCase = { ...nextCase, problems: [...result.nextProblems, ...other] as PatientCase["problems"] };
+        }
+      }
       const enriched: PatientCase = timelineMsg
         ? {
             ...nextCase,
@@ -673,7 +686,9 @@ function PatientWorkspace({
                               ? "session"
                               : activeTab === "retention"
                                 ? "retention"
-                                : "exam",
+                                : activeTab === "reports"
+                                  ? "report"
+                                  : "exam",
                 summaryAr: timelineMsg.ar,
                 summaryEn: timelineMsg.en,
               },
@@ -697,7 +712,7 @@ function PatientWorkspace({
         void persistWorkspace(updatedRecord);
       }, 750);
     },
-    [perms, actorName, orthoRole, activeTab, persistWorkspace, loadingWorkspace, workspaceReadError, workspaceMatchesCase, loadedTicket, orthoCoreDraft],
+    [perms, actorName, orthoRole, lang, activeTab, persistWorkspace, loadingWorkspace, workspaceReadError, workspaceMatchesCase, loadedTicket, orthoCoreDraft],
   );
 
   const handleSelectDentitionStage = useCallback(
@@ -1375,6 +1390,7 @@ function PatientWorkspace({
 
             {activeTab === "reports" && perms.canSection("reports") && (
               <ReportsTab
+                saveConfirmed={savingState === "saved"}
                 key={liveCase?.id ?? "intake"}
                 patientId={patientId}
                 orthoCaseId={liveCase?.id ?? null}

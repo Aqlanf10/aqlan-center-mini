@@ -1709,6 +1709,8 @@ function TracePanel({
             );
           })()}
 
+          {computed.ok && !computed.metrics.some(m => m.value !== null) &&
+            <p className="text-xs text-slate-600">مسودة غير مكتملة. أكمل المعالم المطلوبة لإظهار القياسات.</p>}
           {computed.ok ? (
             <dl className="space-y-1.5 text-xs">
               {computed.metrics

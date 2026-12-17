@@ -1,6 +1,7 @@
 import { deflateRawSync } from "node:zlib";
 import { createHash } from "node:crypto";
 import { imageSize } from "./imageSize";
+import { PHASE_LABEL, type OrthoPhase } from "./ortho";
 import type { OrthoWorkspaceRecord } from "./ortho-workspace-types";
 
 export interface EmbeddedSlideImage {
@@ -62,6 +63,7 @@ export interface PresentationDeck {
 }
 
 export interface PresentationMediaAsset {
+  initialPhoto?: boolean;
   docId: number;
   title: string;
   bytes: Uint8Array;
@@ -130,18 +132,60 @@ export function buildCasePresentationDeck(input: {
     value("علاج تقويمي سابق", "Prior orthodontic treatment", history.priorOrthoDetails),
   ]);
   const exam = record.clinicalExam;
+  // A cleared studio finding supersedes any legacy value. Only absent fields fall back.
+  type ExamSection = Record<string, { status?: string; value?: unknown }>;
+  const studio = record.orthoCoreCase?.clinicalExam as { intraoral?: ExamSection; extraoral?: ExamSection } | undefined;
+  const finding = (field: ExamSection[string] | undefined, ar: string, en: string, legacy: string) =>
+    field === undefined ? legacy : field?.status === "normal" || field?.status === "finding" ? value(ar, en, field.value) : "";
   const numLine = (ar: string, en: string, num: unknown, unit = "mm") =>
     typeof num === "number" && Number.isFinite(num) ? `${tr(ar, en)} · ${num} ${unit}` : "";
   add("clinical_exam", tr("ملخص الفحص السريري", "Clinical examination"), [
     value("شكل الوجه", "Facial form", exam.extraoral.facialForm),
-    value("البروفايل", "Profile", exam.extraoral.profileType),
-    value("التناظر الوجهي", "Facial symmetry", exam.extraoral.facialSymmetry),
-    value("العلاقة الرحوية يمين", "Right molar", exam.intraoral.molarRight),
-    value("العلاقة الرحوية يسار", "Left molar", exam.intraoral.molarLeft),
-    numLine("البروز الأفقي (Overjet)", "Overjet", exam.intraoral.overjetMm),
-    numLine("التراكب العمودي (Overbite)", "Overbite", exam.intraoral.overbiteMm),
+    finding(studio?.extraoral?.profile, "البروفايل", "Profile", value("البروفايل", "Profile", exam.extraoral.profileType)),
+    finding(studio?.extraoral?.symmetry, "التناظر الوجهي", "Facial symmetry", value("التناظر الوجهي", "Facial symmetry", exam.extraoral.facialSymmetry)),
+    finding(studio?.intraoral?.molarRelRight, "العلاقة الرحوية يمين", "Right molar", value("العلاقة الرحوية يمين", "Right molar", exam.intraoral.molarRight)),
+    finding(studio?.intraoral?.molarRelLeft, "العلاقة الرحوية يسار", "Left molar", value("العلاقة الرحوية يسار", "Left molar", exam.intraoral.molarLeft)),
+    finding(studio?.intraoral?.overjetMm, "البروز الأفقي (Overjet)", "Overjet", numLine("البروز الأفقي (Overjet)", "Overjet", exam.intraoral.overjetMm)),
+    finding(studio?.intraoral?.overbiteMm, "التراكب العمودي (Overbite)", "Overbite", numLine("التراكب العمودي (Overbite)", "Overbite", exam.intraoral.overbiteMm)),
     value("ملاحظات الفحص", "Exam notes", exam.intraoral.notes || exam.extraoral.notes),
   ]);
+  // Read only signed analyses from the case snapshot filtered by the export route.
+  // Never infer approval from calculated values or convert a draft to a final result.
+  const analyses = record.orthoCoreCase?.analyses;
+  if (Array.isArray(analyses)) {
+    const sections = new Map([
+      ["cephalometric", "ceph_results"], ["photo_analysis", "photo_results"],
+      ["cast_bolton", "model_results"], ["mixed_dentition", "model_results"], ["model3d_mesh", "model_results"],
+    ]);
+    for (const [index, analysis] of analyses.entries()) {
+      const section = sections.get(analysis?.analysisType);
+      if (!section || !analysis.approvedAt || !analysis.approvedBy ||
+          (analysis.approvalStatus && analysis.approvalStatus !== "approved") || !Array.isArray(analysis.metrics)) continue;
+      const rows: string[][] = [];
+      for (const metric of analysis.metrics) {
+        if (!Number.isFinite(metric?.value) || ((metric.requiresCalibration || metric.unit === "mm") && analysis.calibrationValid !== true)) continue;
+        const label = (rtl ? metric.labelAr : metric.labelEn) || metric.key;
+        if (typeof label !== "string" || typeof metric.unit !== "string") continue;
+        rows.push([label, String(metric.value), metric.unit]);
+      }
+      const title = [analysis.templateName || analysis.analysisType, analysis.stage, analysis.version && `v${analysis.version}`].filter(Boolean).join(" · ");
+      const slides = grouped.get(section) ?? [];
+      for (let start = 0; start < rows.length; start += 8) {
+        const page = rows.slice(start, start + 8);
+        slides.push({
+          id: `${section}-${index}-${start}`, titleAr: title, subtitleAr: caseLabel,
+          approvalBadgeAr: tr("معتمد", "Approved"), footerAr: input.clinicName, rtl,
+          bulletsAr: page.map(row => row.join(" · ")),
+          tables: [{
+            x: inEmu(0.7), y: inEmu(1.6), cx: inEmu(12), cy: inEmu(4.6),
+            colWidths: [inEmu(8), inEmu(2), inEmu(2)], fontSizePt: 14, rtl,
+            headers: [tr("القياس", "Measurement"), tr("القيمة", "Value"), tr("الوحدة", "Unit")], rows: page,
+          }],
+        });
+      }
+      if (slides.length) grouped.set(section, slides);
+    }
+  }
   const diagnosis = record.diagnosisSummary;
   if (diagnosis.approvedAt && diagnosis.approvedBy) {
     add("problem_diagnosis", tr("التشخيص المعتمد", "Approved diagnosis"), [
@@ -160,7 +204,42 @@ export function buildCasePresentationDeck(input: {
       value("خطة العلاج", "Treatment mechanics", plan.mechanicsSummary),
     ]);
   }
-  const retention = record.retention;
+  const signedPlan = record.orthoCoreCase?.treatmentPlan as {
+    approvedBy?: string; approvedAt?: string;
+    goals?: Array<{ title: string; plannedProcedure: string; executionStage: string }>;
+    phases?: Array<{ name: string; objectives: string }>;
+    mechanotherapy?: { bracketSlot: string; anchoragePlan: string; elasticsProtocol: string; wireSequence: string[] };
+  } | undefined;
+  if (plan.approvedAt && plan.approvedBy && signedPlan?.approvedAt && signedPlan.approvedBy) {
+    const objectives: string[] = [];
+    if (Array.isArray(signedPlan.goals)) {
+      for (const goal of signedPlan.goals) {
+        if (!goal?.title) continue;
+        objectives.push(`${objectives.length + 1}. ${[goal.title, goal.plannedProcedure, goal.executionStage].filter(Boolean).join(" · ")}`);
+      }
+    }
+    const spec = signedPlan.mechanotherapy;
+    const mechanics = [
+      value("مقاس الحاصرات", "Bracket slot", spec?.bracketSlot),
+      value("الارتكاز", "Anchorage", spec?.anchoragePlan),
+      value("المطاطات", "Elastics", spec?.elasticsProtocol),
+      value("تسلسل الأسلاك", "Wire sequence", Array.isArray(spec?.wireSequence) && spec.wireSequence.join(" → ")),
+    ].filter(Boolean);
+    if (Array.isArray(signedPlan.phases)) {
+      for (const phase of signedPlan.phases) {
+        if (phase?.name && phase.objectives) mechanics.push(`${phase.name} · ${phase.objectives}`);
+      }
+    }
+    for (let i = 0; i < objectives.length; i += 4) {
+      add("objectives", tr("الأهداف والإجراءات المعتمدة", "Approved objectives and procedures"), objectives.slice(i, i + 4), `-${i}`);
+    }
+    for (let i = 0; i < mechanics.length; i += 4) {
+      add("mechanics", tr("الميكانيكا والمراحل المعتمدة", "Approved mechanics and phases"), mechanics.slice(i, i + 4), `-${i}`);
+    }
+  }
+  // Retainers in the studio are free text. Legacy columns hold only fixed codes.
+  const savedRetention = record.orthoCoreCase?.retention as Record<string, unknown> | undefined;
+  const retention = { ...record.retention, ...savedRetention };
   add("retention_plan", tr("التثبيت والاستبقاء", "Retention & stability"), [
     value("تاريخ فك التقويم", "Debond date", retention.debondDate),
     value("المثبت العلوي", "Upper retainer", retention.upperRetainerType),
@@ -170,7 +249,8 @@ export function buildCasePresentationDeck(input: {
   for (const session of input.sessionSummaries ?? []) {
     add("sessions_timeline", tr("جلسة الشدّ", "Adjustment visit"), [
       value("التاريخ", "Date", session.date),
-      value("المرحلة", "Phase", session.phase),
+      value("المرحلة", "Phase", rtl && session.phase && Object.hasOwn(PHASE_LABEL, session.phase)
+        ? PHASE_LABEL[session.phase as OrthoPhase] : session.phase),
       value("الإجراء", "Procedure", session.done),
       value("السلك العلوي", "Upper wire", session.upperWire),
       value("السلك السفلي", "Lower wire", session.lowerWire),
@@ -181,6 +261,7 @@ export function buildCasePresentationDeck(input: {
 
   // Photo admission and source/crop ownership are checked by the export route.
   // Preserve each selected document's actual pixels, aspect ratio and ID.
+  const initial: EmbeddedSlideImage[] = [];
   const photos: PresentationSlideContent[] = [];
   const seen = new Set<number>();
   for (const asset of input.mediaAssets ?? []) {
@@ -188,6 +269,17 @@ export function buildCasePresentationDeck(input: {
     seen.add(asset.docId);
     const size = imageSize(Buffer.from(asset.bytes.buffer, asset.bytes.byteOffset, asset.bytes.byteLength));
     if (!size) throw new Error("Unreadable dimensions for selected clinical photograph");
+    if (asset.initialPhoto) {
+      const cell = initial.length % 6;
+      const scale = Math.min(inEmu(3.95) / size.width, inEmu(2.25) / size.height);
+      const cx = Math.round(size.width * scale), cy = Math.round(size.height * scale);
+      const column = rtl ? 2 - cell % 3 : cell % 3;
+      initial.push({
+        bytes: asset.bytes, ext: asset.ext, cx, cy,
+        x: inEmu(0.5 + column * 4.12) + Math.round((inEmu(3.95) - cx) / 2),
+        y: inEmu(1.6 + Math.floor(cell / 3) * 2.42) + Math.round((inEmu(2.25) - cy) / 2),
+      });
+    }
     const scale = Math.min(inEmu(11.5) / size.width, inEmu(4.65) / size.height);
     const cx = Math.round(size.width * scale), cy = Math.round(size.height * scale);
     const label = `${tr("مستند", "Document")} #${asset.docId}`;
@@ -197,6 +289,17 @@ export function buildCasePresentationDeck(input: {
       images: [{ bytes: asset.bytes, ext: asset.ext, x: Math.round((12192000 - cx) / 2),
         y: inEmu(1.6) + Math.round((inEmu(4.65) - cy) / 2), cx, cy }],
     });
+  }
+  if (initial.length > 1) {
+    const montage: PresentationSlideContent[] = [];
+    for (let i = 0; i < initial.length; i += 6) {
+      montage.push({
+        id: `initial_montage-${i}`, titleAr: tr("مجمع الصور الأولية المختارة (T0)", "Selected initial photos (T0)"),
+        subtitleAr: caseLabel, approvalBadgeAr: "", footerAr: input.clinicName, rtl,
+        images: initial.slice(i, i + 6), bulletsAr: [],
+      });
+    }
+    grouped.set("initial_montage", montage);
   }
   grouped.set("selected_photos", photos);
   const ordered = new Set(input.selectedSlideIds ?? grouped.keys());

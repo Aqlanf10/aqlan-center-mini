@@ -122,3 +122,107 @@ it("preserves separate frontal drafts per image across general saves and rejects
     } finally { await browser.close(); }
   } finally { await db.end(); }
 }, 150_000);
+
+it("saves partial facial work from the patient file and reopens only the matching frontal photo and stage", async () => {
+  const h = await harness(), url = new URL(h.seeded.dbUrl);
+  expect(["127.0.0.1", "localhost", "[::1]"]).toContain(url.hostname);
+  expect(url.pathname).toBe("/aqlan_sec_http");
+  const db = new Client({ connectionString: h.seeded.dbUrl, ssl: false });
+  await db.connect();
+  const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE || undefined });
+  try {
+    const doctor = (await db.query("SELECT party_id FROM users WHERE username=$1", [TEST_USERS.doctorA.username])).rows[0].party_id;
+    const patient = (await db.query("INSERT INTO patients(patient_number,full_name,primary_doctor_id) VALUES($1,'Synthetic partial facial work',$2) RETURNING id",
+      [`QA-FACE-${randomUUID()}`, doctor])).rows[0].id;
+    const caseId = (await db.query(`INSERT INTO ortho_cases(patient_id,status,start_date,created_by,responsible_doctor_id)
+      VALUES($1,'active','2025-01-01',$2,$3) RETURNING id`, [patient, TEST_USERS.doctorA.username, doctor])).rows[0].id;
+    const otherCase = (await db.query(`INSERT INTO ortho_cases(patient_id,status,start_date,created_by,responsible_doctor_id)
+      VALUES($1,'completed','2024-01-01',$2,$3) RETURNING id`, [patient, TEST_USERS.doctorA.username, doctor])).rows[0].id;
+    const context = await browser.newContext({ serviceWorkers: "block", viewport: { width: 1280, height: 900 } });
+    const [name, ...value] = h.sessions.doctorA.cookie.split("=");
+    await context.addCookies([{ name, value: value.join("="), url: baseUrl }]);
+    await context.route("**/*", route => new URL(route.request().url()).origin === baseUrl ? route.continue() : route.abort());
+    const page = await context.newPage();
+    const ids: number[] = [];
+    for (const [index, stage, view] of [[0,"initial","extraoral_frontal"], [1,"initial","extraoral_frontal"],
+      [2,"progress","extraoral_frontal"], [3,"initial","smile"], [4,"initial","profile"]] as const) {
+      const upload = await page.request.post(`${baseUrl}/api/patients/${patient}/documents`, {
+        headers: { Origin: baseUrl }, multipart: {
+          file: { name: `synthetic-face-${index}.png`, mimeType: "image/png", buffer: Buffer.from(syntheticRaster, "base64") },
+          kind: "photo", title: `Synthetic face ${index}`, orthoCaseId: String(caseId), photoStage: stage, photoView: view,
+        },
+      });
+      expect(upload.status(), await upload.text()).toBe(201);
+      ids.push((await upload.json()).id);
+    }
+    await page.goto(`${baseUrl}/patients/${patient}?tab=treatment&sub=ortho`);
+    const analysisTab = page.getByRole("button", { name: "القياسات والتحليلات", exact: true });
+    await page.getByRole("button", { name: /سجّل شدّة وجلسة جديدة الآن/ }).waitFor();
+    expect(await page.getByRole("button", { name: "الشدّات والجلسات", exact: true }).getAttribute("aria-pressed")).toBe("true");
+    await analysisTab.click();
+    const panel = page.getByRole("region", { name: "تحليل صورة الوجه الأمامية", exact: true });
+    const select = panel.getByRole("combobox");
+    await select.waitFor();
+    expect((await select.locator("option").evaluateAll(options => options.map(option => Number((option as HTMLOptionElement).value)))).sort((a,b)=>a-b)).toEqual(ids.slice(0,3).sort((a,b)=>a-b));
+    const area = panel.getByTestId("mini-frontal-raster");
+    const save = panel.getByRole("button", { name: "حفظ مسودة صورة الوجه", exact: true });
+    const place = async (x: number, y: number) => {
+      const box = await area.boundingBox();
+      if (!box) throw Error("Missing facial raster");
+      await area.click({ position: { x: box.width*x, y: box.height*y } });
+    };
+    const path = `/api/ortho/workspace/${patient}?orthoCaseId=${caseId}`;
+    const read = async () => (await (await authedGet(path,h.sessions.doctorA)).json()).workspace;
+    const persist = async () => {
+      await expect.poll(() => save.isEnabled()).toBe(true);
+      await save.click();
+      await panel.getByRole("status").filter({ hasText: "حُفظت المسودة" }).waitFor();
+      const state = await read();
+      expect(state.approvedAnalyses).toEqual([]);
+      expect(state.orthoCoreCase.miniFrontalDrafts[0].status).toBe("draft");
+      return state.orthoCoreCase.miniFrontalDrafts[0];
+    };
+    for (const [index,id] of ids.slice(0,3).entries()) {
+      await select.selectOption(String(id));
+      await expect.poll(() => area.getAttribute("tabindex")).toBe("0");
+      expect(await area.locator("circle[data-landmark]").count()).toBe(0);
+      const box = await area.boundingBox();
+      expect(box!.width/box!.height).toBeCloseTo(2,2);
+      await place(.3+index*.1,.1);
+      const draft = await persist();
+      expect(draft).toMatchObject({ documentId:id, stage:index===2?"T1":"T0", calibration:null });
+      expect(draft.metrics.every((m:{value:number|null})=>m.value===null)).toBe(true);
+    }
+    const before = (await read()).orthoCoreCase.miniFrontalDrafts;
+    await page.reload(); await analysisTab.click();
+    for (const [index,id] of ids.slice(0,3).entries()) {
+      await select.selectOption(String(id));
+      await expect.poll(async () => Number(await area.locator('[data-landmark="Tr"]').getAttribute("cx"))).toBeCloseTo((.3+index*.1)*240,0);
+      await panel.getByText("آخر مسودة محفوظة لهذه الصورة", {exact:true}).waitFor();
+    }
+    // A separate image retains a calibration-only draft, never copied from an earlier photo.
+    const upload = await page.request.post(`${baseUrl}/api/patients/${patient}/documents`, {
+      headers:{Origin:baseUrl},multipart:{file:{name:"synthetic-scale.png",mimeType:"image/png",buffer:Buffer.from(syntheticRaster,"base64")},
+        kind:"photo",title:"Synthetic calibration only",orthoCaseId:String(caseId),photoStage:"progress",photoView:"extraoral_frontal"},
+    });
+    expect(upload.status(),await upload.text()).toBe(201);
+    const scaleId=(await upload.json()).id;
+    await page.reload(); await analysisTab.click(); await select.selectOption(String(scaleId));
+    await panel.getByRole("button",{name:"بداية المرجع",exact:true}).click(); await place(.1,.8); await place(.3,.8);
+    expect(await save.isEnabled()).toBe(false);
+    await panel.getByLabel("المسافة المعلومة (مم)").fill("24");
+    expect(await save.isEnabled()).toBe(false);
+    await panel.getByLabel("وصف المرجع على الصورة").fill("Synthetic 24 mm reference");
+    const scale = await persist();
+    expect(scale).toMatchObject({documentId:scaleId,stage:"T1",landmarks:{},calibration:{measuredMm:24,reference:"Synthetic 24 mm reference"}});
+    expect(scale.metrics.every((m:{value:number|null})=>m.value===null)).toBe(true);
+    expect((await read()).orthoCoreCase.miniFrontalDrafts.slice(1)).toEqual(before);
+    await page.reload(); await analysisTab.click(); await select.selectOption(String(scaleId));
+    await panel.getByText("آخر مسودة محفوظة لهذه الصورة",{exact:true}).waitFor();
+    expect(await panel.getByLabel("المسافة المعلومة (مم)").inputValue()).toBe("24");
+    expect(await panel.getByLabel("وصف المرجع على الصورة").inputValue()).toBe("Synthetic 24 mm reference");
+    expect(await area.locator("circle[data-landmark]").count()).toBe(0);
+    await page.getByTestId("ortho-case-switcher").selectOption(String(otherCase));
+    await panel.getByText(/لا توجد صورة أمامية مسجلة لهذه الحالة/).waitFor();
+  } finally { await browser.close(); await db.end(); }
+}, 120_000);

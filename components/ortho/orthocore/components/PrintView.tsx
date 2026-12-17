@@ -1,5 +1,7 @@
 "use client";
 
+import { PHASE_LABEL } from "@/lib/ortho";
+
 import React, { useState } from "react";
 import { createPortal } from "react-dom";
 import type { PresentationDeck } from "@/lib/ortho-case-presentation";
@@ -32,6 +34,7 @@ export function PrintView({
   lang,
   patient,
   anonymize = false,
+  narrativeOnly = false,
   customNarrativeTitle,
   customNarrativeBody,
   onClose,
@@ -41,13 +44,14 @@ export function PrintView({
   lang: Language;
   patient?: PatientCase;
   anonymize?: boolean;
+  narrativeOnly?: boolean;
   customNarrativeTitle?: string;
   customNarrativeBody?: string;
   onClose: () => void;
 }) {
   const [sections, setSections] = useState<PrintDossierSections>({
     editableNarrative: Boolean(customNarrativeBody?.trim()),
-    presentationSlides: true,
+    presentationSlides: !narrativeOnly,
     demographicsAndAlerts: Boolean(patient),
     clinicalExamAndFdi: Boolean(patient),
     diagnosticAnalyses: Boolean(patient),
@@ -322,8 +326,9 @@ export function PrintView({
                         <p className="text-xs font-semibold text-slate-700">
                           {analysis.templateName || analysis.analysisType} · {stageDescriptor} · v{analysis.version}
                           {analysis.analysisType === "model3d_mesh" && (
-                            <span> · {analysis.linkedMediaId} · {analysis.examiner} · {analysis.createdAt?.slice(0, 10)} · {tr(lang, "مسودة", "Draft")}</span>
+                            <span> · {analysis.linkedMediaId} · {analysis.examiner} · {analysis.createdAt?.slice(0, 10)}</span>
                           )}
+                          {(!analysis.approvedAt || !analysis.approvedBy) && <span> · {tr(lang, "مسودة", "Draft")}</span>}
                           {analysis.calibrationValid === false ? ` · ${tr(lang, "بدون معايرة خطية", "Uncalibrated")}` : ""}
                         </p>
                         {validMetrics.length > 0 ? (
@@ -370,6 +375,7 @@ export function PrintView({
           <section className="border-t border-slate-200 pt-3 space-y-2">
             <h2 className="text-base font-bold text-slate-950">
               {tr(lang, "المشكلات والتشخيص السريري", "Problem List & Clinical Diagnosis")}
+              {(!patient.diagnosis.approvedAt || !patient.diagnosis.approvedBy) && <span> · {tr(lang, "مسودة", "Draft")}</span>}
             </h2>
             {patient.problems.length > 0 && (
               <ol className="list-inside list-decimal text-xs space-y-0.5 text-slate-800">
@@ -386,7 +392,7 @@ export function PrintView({
                 <p className="mt-0.5 whitespace-pre-wrap text-slate-800">{patient.diagnosis.objectiveFindingsSummary || "—"}</p>
               </div>
               <div className="rounded border border-slate-200 p-2.5">
-                <p className="font-bold text-slate-700">{tr(lang, "التشخيص النهائي", "Clinical Interpretation")}</p>
+                <p className="font-bold text-slate-700">{tr(lang, "التفسير السريري", "Clinical Interpretation")}</p>
                 <p className="mt-0.5 whitespace-pre-wrap text-slate-800">{patient.diagnosis.clinicalInterpretation || "—"}</p>
               </div>
             </div>
@@ -398,6 +404,7 @@ export function PrintView({
           <section className="border-t border-slate-200 pt-3 space-y-2 text-xs">
             <h2 className="text-base font-bold text-slate-950">
               {tr(lang, "خطة العلاج والميكانيكا", "Treatment Plan & Mechanotherapy")}
+              {(!patient.treatmentPlan.approvedAt || !patient.treatmentPlan.approvedBy) && <span> · {tr(lang, "مسودة", "Draft")}</span>}
             </h2>
             <p>
               <strong>{tr(lang, "المدة التقديرية:", "Est. Duration:")}</strong>{" "}
@@ -407,6 +414,16 @@ export function PrintView({
               <strong>{tr(lang, "خطة الإرساء:", "Anchorage:")}</strong>{" "}
               {patient.treatmentPlan.mechanotherapy.anchoragePlan || "—"}
             </p>
+            {patient.treatmentPlan.goals.length > 0 && (
+              <div>
+                <h3 className="font-bold">{tr(lang, "الأهداف والإجراءات", "Objectives and procedures")}</h3>
+                <ol className="list-inside list-decimal">
+                  {patient.treatmentPlan.goals.map(goal => (
+                    <li key={goal.id}>{[goal.title, goal.plannedProcedure, goal.executionStage].filter(Boolean).join(" · ")}</li>
+                  ))}
+                </ol>
+              </div>
+            )}
             {patient.treatmentPlan.phases.length > 0 && (
               <ul className="list-inside list-disc space-y-0.5 text-slate-800">
                 {patient.treatmentPlan.phases.map((st, idx) => (
@@ -430,16 +447,18 @@ export function PrintView({
                 <tr className="bg-slate-100">
                   <th className="border border-slate-200 p-1.5 text-center">#</th>
                   <th className="border border-slate-200 p-1.5 text-center">{tr(lang, "التاريخ", "Date")}</th>
+                  <th className="border border-slate-200 p-1.5 text-start">{tr(lang, "المرحلة", "Phase")}</th>
                   <th className="border border-slate-200 p-1.5 text-start">{tr(lang, "الإجراء", "Procedure")}</th>
                   <th className="border border-slate-200 p-1.5 text-center">{tr(lang, "الأسلاك U/L", "Wires U/L")}</th>
                   <th className="border border-slate-200 p-1.5 text-start">{tr(lang, "المطاطات / ملاحظات", "Elastics / Notes")}</th>
                 </tr>
               </thead>
               <tbody>
-                {patient.sessions.slice(0, 15).map((s) => (
+                {patient.sessions.map((s) => (
                   <tr key={s.id}>
                     <td className="border border-slate-200 p-1.5 text-center font-mono">{s.visitNumber}</td>
                     <td className="border border-slate-200 p-1.5 text-center font-mono">{s.date}</td>
+                    <td className="border border-slate-200 p-1.5">{s.orthoPhase ? (lang === "ar" ? PHASE_LABEL[s.orthoPhase] : s.orthoPhase) : "—"}</td>
                     <td className="border border-slate-200 p-1.5">{s.proceduresDone || "—"}</td>
                     <td className="border border-slate-200 p-1.5 text-center font-mono" dir="ltr">
                       {s.archwireUpper || "—"} / {s.archwireLower || "—"}

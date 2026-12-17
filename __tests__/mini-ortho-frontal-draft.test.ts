@@ -27,6 +27,21 @@ describe("Mini frontal append command", () => {
     expect(drafts[0]).not.toHaveProperty("approvalStatus");
     expect(saved.orthoCoreCase).toMatchObject({ analyses: current.analyses });
   });
+  it.each([
+    { landmarks: { Tr: { x: .5, y: .1 } }, calibration: null },
+    { landmarks: {}, calibration: { first: { x: .1, y: .8 }, second: { x: .2, y: .8 }, measuredMm: 10, reference: "Synthetic ruler" } },
+  ])("appends partial progress without approving it or changing history: %j", async partial => {
+    const { client } = fixture([row]);
+    const history = { [MINI_FRONTAL_DRAFTS_KEY]: [{ id: "existing" }], analyses: [{ id: "ceph" }] };
+    const result = await prepareMiniFrontalDraft(client, scope, history, { ...input, ...partial });
+    if (!result.ok) throw Error(result.code);
+    const drafts = result.orthoCoreCase[MINI_FRONTAL_DRAFTS_KEY];
+    expect(drafts[0]).toMatchObject({ status: "draft", documentId: 5, stage: "T0", landmarks: partial.landmarks, calibration: partial.calibration });
+    expect(drafts[0].metrics.every((metric: { value: number | null }) => metric.value === null)).toBe(true);
+    expect(drafts.slice(1)).toEqual(history[MINI_FRONTAL_DRAFTS_KEY]);
+    expect(result.orthoCoreCase).toMatchObject({ analyses: history.analyses });
+  });
+
   it("won't append to another case or reinterpret a removed source", async () => {
     for (const rejected of [[], [{...row,orthoCaseId:10}], [{...row,removedAt:"synthetic"}]]) {
       const { client } = fixture(rejected);

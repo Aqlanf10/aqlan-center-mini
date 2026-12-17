@@ -217,7 +217,10 @@ export async function POST(
       if (!buf || buf.byteLength > MAX_PHOTO_BYTES) return unavailable();
       const ext = detectPngOrJpeg(buf);
       if (!ext || !imageSize(buf)) return unavailable();
-      mediaAssets.push({ docId: id, title: doc.title, bytes: buf, ext });
+      mediaAssets.push({
+        docId: id, title: doc.title, bytes: buf, ext,
+        initialPhoto: doc.kind === "photo" && ["initial", "start", "T0"].includes(doc.photoStage ?? ""),
+      });
     }
   }
 

@@ -144,7 +144,8 @@ export function compileMiniCephTrace(
       interpretation: request || (value === null ? "راجع اتجاه الصورة والنقاط المحددة." : ""),
     };
   });
-  if (!metrics.some(metric => metric.value !== null)) return { ok: false, reason: "no_metrics" };
+  // A first point or calibration is resumable before any metric is available.
+  if (!calibration && Object.keys(landmarks).length === 0) return { ok: false, reason: "no_metrics" };
 
   // This is readiness only. Approval identity, independent sign-off and versioning belong to the transactional writer.
   return { ok: true, documentId: raster.documentId, stage: raster.stage, system,

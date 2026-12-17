@@ -568,6 +568,8 @@ function FrontalCanvas({ photo, drafts, canEdit, onSave, register }: {
     </div>
     <div className="space-y-2 text-sm">
       <p className="font-semibold">{dirty ? "معاينة قبل الحفظ" : latest ? "آخر مسودة محفوظة لهذه الصورة" : "القياسات"}</p>
+      {preview?.ok && !metrics.some(m => m.value !== null) &&
+        <p className="text-xs text-slate-600">مسودة غير مكتملة. أكمل المعالم المطلوبة لإظهار القياسات.</p>}
       {metrics.length > 0 ? <dl className="space-y-1">{metrics.map(m => <div key={m.key} data-metric={m.key}>
         <dt>{m.labelAr}</dt><dd className="font-medium">{m.value === null ? reasons[m.unavailable ?? "geometry"] : <><bdi>{m.value}</bdi> {m.unit}</>}</dd>
       </div>)}</dl> : <p className="text-slate-600">{hasReference && !calibration ? "حدد نقطتي المرجع وأدخل المسافة والوصف، أو أزل المعايرة." : "حدد المعالم المطلوبة ليظهر القياس."}</p>}
