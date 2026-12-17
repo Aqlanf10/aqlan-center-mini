@@ -187,6 +187,7 @@ function resolvePart(q: string, ctx: AiToolContext, previous?: Screen): Entry | 
     case "appointment": {
       // A draft for an existing appointment must never become a new booking.
       if (draft && (/نقل|انقل|اجل|تاجيل|اغير وقت|ابدل وقته|اغير (?:ال)?موعد/.test(q)
+          || /(?:^| )(?:الغيه|(?:اغير|غير) (?:ال)?(?:طبيب|طبيبه|كرسي|تاريخ|وقت|مده|موعد))(?: |$)/.test(q)
           || /(?:تسجيل|اسجل) (?:حضور|وصول)|وصل للعياده/.test(q))) {
         return "مسودة تعديل موعد قائم أو تسجيل وصوله غير متاحة؛ هل تريد شرح الخطوات فقط؟";
       }

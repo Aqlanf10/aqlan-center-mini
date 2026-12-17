@@ -384,3 +384,33 @@ describe("laboratory workflow Arabic prefixes", () => {
     expect(result.confirmation).toBeUndefined();
   });
 });
+
+describe("existing appointment edit and cancellation draft boundaries", () => {
+  it.each([
+    "جهز مسودة موعد الغيه اليوم",
+    "جهز مسودة موعد اغير الطبيب",
+    "جهز مسودة موعد اغير كرسي",
+    "جهز مسودة موعد غير الطبيب",
+    "جهز مسودة موعد اغير تاريخ",
+    "جهز مسودة ملف مريض جديد وبعدين جهز مسودة موعد اغير الطبيب",
+  ])("does not reinterpret an existing appointment edit as a new booking: %s", q => {
+    const result = ask(q, desk);
+    expect(result.intent).toBe("local_clarify");
+    expect(result.answer.match(/؟/g)).toHaveLength(1);
+    expect(result.actions).toEqual([]);
+    expect(result.toolsUsed).toEqual([]);
+    expect(result.confirmation).toBeUndefined();
+  });
+  it.each([
+    ["جهز مسودة حجز موعد جديد غير مؤكد", "local_draft"],
+    ["احجز لي موعد بكره الساعة ٤ العصر", "local_draft"],
+    ["كيف انقل موعد بدون الغيه", "system_guide"],
+    ["جهز مسودة حجز موعد اليوم", "local_draft"],
+  ])("preserves documented requests: %s", (q, intent) => {
+    const result = ask(q, desk);
+    expect(result.intent).toBe(intent);
+    expect(result.actions?.map(a => a.href)).toEqual(["/appointments"]);
+    expect(result.toolsUsed).toEqual([]);
+    expect(result.confirmation).toBeUndefined();
+  });
+});
