@@ -7,6 +7,7 @@ import unicodedata
 from pathlib import Path
 from baseline import registry
 from retrieval import narrow
+from billing_review import billing_focus, verified_billing
 
 DIGEST = "74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db"
 MESSAGES = {
@@ -125,10 +126,18 @@ def result(code):
     return {"status": code, "answer": MESSAGES[code], "sources": []}
 
 class Guide:
-    def __init__(self, model, *, enhanced=True):
+    def __init__(self, model, *, enhanced=True, review_no_model=False):
         self.enhanced = enhanced
+        self.review_no_model = review_no_model
         data = registry()
         self.docs = dict(data["features"])
+        if review_no_model:
+            # Never fall back to the legacy billing guide if its replacement
+            # cannot be verified at the exact local source version.
+            self.docs.pop("billing_invoices", None)
+            verified = verified_billing()
+            if verified is not None:
+                self.docs["billing_invoices"] = verified
         self.profiles = data["profiles"]
         self.model = model
 
@@ -177,12 +186,17 @@ class Guide:
             if not doc or len(doc["steps"]) < max(SECTIONS[topic]):
                 return result("unknown")
             options = {n: doc["steps"][n-1] for n in SECTIONS[topic]}
-            if self.enhanced:
+            if self.review_no_model and topic == "billing_invoices":
+                focus = billing_focus(part)
+                options = {focus: options[focus]} if focus in options else {}
+            elif self.enhanced:
                 options = narrow(part, options, clean)
             if not options:
                 return result("unknown")
-            if self.enhanced and len(options) == 1:
+            if (self.enhanced or self.review_no_model) and len(options) == 1:
                 selected = next(iter(options))
+            elif self.review_no_model:
+                return result("unknown")
             else:
                 try:
                     selected = self.model.choose(part, options)
@@ -198,6 +212,8 @@ class Guide:
                 ("lab", 1): [2, 3],
             }.get((topic, selected), [])
             numbers = [selected, *follow]
+            if self.review_no_model and topic == "billing_invoices" and selected == 2:
+                numbers = [1, *numbers]
             lines = [doc["steps"][n-1] for n in numbers]
             ref = "، ".join(map(str, numbers))
             answers.append("\n".join(lines) + f"\nالمصدر — دليل Mini، {doc['name']}، خطوة {ref}")
@@ -207,8 +223,11 @@ class Guide:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Mini synthetic guide, no patient data")
     parser.add_argument("--fixture", default="desk", choices=["owner", "desk", "clinician", "disabled", "restricted"])
+    parser.add_argument("--review-no-model", action="store_true",
+                        help="Isolated source-pinned billing review; abstain on ambiguous ranking")
     args = parser.parse_args()
-    guide = Guide(Ranker(os.environ["MINI_GGUF"]))
+    guide = Guide(None if args.review_no_model else Ranker(os.environ["MINI_GGUF"]),
+                  review_no_model=args.review_no_model)
     while True:
         try:
             query = input("سؤال تجريبي دون بيانات مرضى (Enter للخروج) > ")
