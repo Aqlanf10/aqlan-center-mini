@@ -602,3 +602,36 @@ describe("canonical appointment duration limits", () => {
     expect(r.confirmation).toBeUndefined();
   });
 });
+
+
+describe("booking and reminder ambiguity in a single clause", () => {
+  it.each([
+    "احجز لي موعد اليوم 16:00 واكتب لي رسالة تذكير",
+    "جهز مسودة موعد بكره الساعة ٤ العصر وتذكير",
+    "اشتي حجز الموعد وتذكير",
+    "جهز مسودة ملف مريض جديد وبعدين احجز لي موعد اليوم 16:00 واكتب لي رسالة تذكير",
+  ])("clarifies without dropping the booking or returning partial links: %s", q => {
+    const r = ask(q, desk);
+    expect(r.intent).toBe("local_clarify");
+    expect(r.answer.match(/؟/g)).toHaveLength(1);
+    expect(r.actions).toEqual([]);
+    expect(r.toolsUsed).toEqual([]);
+    expect(r.confirmation).toBeUndefined();
+  });
+  it("keeps a standalone reminder draft", () => {
+    const r = ask("اكتب لي رسالة تذكير للموعد", desk);
+    expect(r.intent).toBe("local_draft");
+    expect(r.answer).toContain("يرجى تأكيد الحضور");
+    expect(r.actions?.map(a => a.href)).toEqual(["/appointments"]);
+    expect(r.toolsUsed).toEqual([]);
+    expect(r.confirmation).toBeUndefined();
+  });
+  it("keeps explicit two-step drafts", () => {
+    const r = ask("أشتي حجز الموعد وبعدين أعمل له تذكير", desk);
+    expect(r.intent).toBe("local_draft");
+    expect(r.answer).toContain("المواعيد · حجز موعد جديد");
+    expect(r.answer).toContain("يرجى تأكيد الحضور");
+    expect(r.toolsUsed).toEqual([]);
+    expect(r.confirmation).toBeUndefined();
+  });
+});
