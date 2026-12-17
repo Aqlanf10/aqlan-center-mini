@@ -216,3 +216,27 @@ describe("relative appointment date safety", () => {
     expect(result.confirmation).toBeUndefined();
   });
 });
+
+describe("malformed numeric appointment time safety", () => {
+  it.each([
+    "احجز لي موعد بكره ١٢٣",
+    "احجز لي موعد اليوم 16:00 ٩٩٩",
+    "احجز لي موعد اليوم 999:00",
+  ])("does not discard an invalid numeric token: %s", q => {
+    const r = ask(q, desk);
+    expect(r.intent).toBe("local_clarify");
+    expect(r.answer).toBe("ما الوقت الصحيح للموعد؟");
+    expect(r.actions).toEqual([]);
+    expect(r.confirmation).toBeUndefined();
+    expect(r.toolsUsed).toEqual([]);
+  });
+  it("preserves a valid three-digit duration, not interpreted as a clock time", () => {
+    const r = ask("احجز لي موعد اليوم 16:00 لمدة ١٢٠ دقيقة", desk);
+    expect(r.intent).toBe("local_draft");
+    expect(r.answer).toContain("16:00");
+    expect(r.answer).toContain("120 دقيقة");
+    expect(r.actions?.map(a => a.href)).toEqual(["/appointments"]);
+    expect(r.confirmation).toBeUndefined();
+    expect(r.toolsUsed).toEqual([]);
+  });
+});

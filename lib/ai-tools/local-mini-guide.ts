@@ -111,6 +111,8 @@ function appointmentDraft(q: string): string {
   if (durations.length > 1 || (durations.length && Number(durations[0][1]) === 0))
     return "كم دقيقة تريد للموعد؟";
   const withoutDuration = q.replace(/(?:مده|لمده|مدته) \d{1,3} (?:دقيقه|دقائق)/g, "");
+  // A three-digit token is not a clock time; do not silently discard it.
+  if (/(?:^| )\d{3}(?::\d{2})?(?= |$)/.test(withoutDuration)) return "ما الوقت الصحيح للموعد؟";
   const times = [...withoutDuration.matchAll(/(?:^| )(\d{1,2})(?::(\d{2}))?(?= |$)/g)];
   const meridiems = [...q.matchAll(/(?:^| )(صباحا|صباح|مساء|الصباح|المساء|العصر|عصرا|ص|م)(?= |$)/g)];
   if (/بكره|بكرا|غدا/.test(q) && q.includes("اليوم")) return "أي يوم تقصد للموعد؟";
