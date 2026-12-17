@@ -1,3 +1,8 @@
+import { DOCTOR_REVOCATION_SQL } from "./doctor-revocation-schema";
+import { auditDoctorWrite, DoctorAuditUnavailable } from "./doctor-revocation-delivery";
+import { hasWorkspaceLimits, isolatedWorkspaceLimits } from "./ortho-workspace-limits";
+import { provenDoctorRevocations } from "./doctor-revocation";
+import { isIsolatedDoctorPermissionChange, doctorPermissionAuditChanges } from "./doctor-permission-audit";
 import { receptionPermissionRevision, type ReceptionAuthorityRow } from "./reception-permissions-revision";
 import { doctorPermissionRevision, isDoctorPermissionRevision, type DoctorPermissionsAuthorityRow, type DoctorPermissionsPrecondition } from "./doctor-permissions-revision";
 import { requireReceptionCollection } from "./reception-collection-scope";
@@ -2132,6 +2137,7 @@ export function ensureSchema(): Promise<void> {
     await applyRuntimeMigrationFiles(getPool(), [{ version: "0140", name: "ortho_clinical_workspaces", filename: "0140_ortho_clinical_workspaces.sql", sql: ORTHO_WORKSPACE_SQL, checksum: checksumOf(ORTHO_WORKSPACE_SQL) }]);
     await applyRuntimeMigrationFiles(getPool(), [{ version: "0145", name: "invoiced_service_category_guard", filename: "0145_invoiced_service_category_guard.sql", sql: INVOICED_SERVICE_CATEGORY_GUARD_SQL, checksum: checksumOf(INVOICED_SERVICE_CATEGORY_GUARD_SQL) }]);
     await applyRuntimeMigrationFiles(getPool(), [{ version: "0146", name: "document_photo_appearance", filename: "0146_document_photo_appearance.sql", sql: DOCUMENT_PHOTO_APPEARANCE_SQL, checksum: checksumOf(DOCUMENT_PHOTO_APPEARANCE_SQL) }]);
+    await applyRuntimeMigrationFiles(getPool(), [{ version: "0147", name: "doctor_revocation_evidence", filename: "0147_doctor_revocation_evidence.sql", sql: DOCTOR_REVOCATION_SQL, checksum: checksumOf(DOCTOR_REVOCATION_SQL) }]);
     await getPool().query(HR_STAFF_SQL);
     await getPool().query(HR_TASKS_SQL);
     await getPool().query(HR_CONTRACTS_ATTENDANCE_LEAVES_SQL);
@@ -15813,12 +15819,29 @@ export async function updateUser(id: number, input: {
   clearCommissionConfig?: boolean;
   receptionPermissionsPrecondition?: Pick<ReceptionAuthorityRow, "permissions" | "is_active">;
   doctorPermissionsPrecondition?: DoctorPermissionsPrecondition;
+  /** Internal route selection only; not a public request field. */
+  atomicDoctorPermissionAudit?: boolean;
+  verifyOrthoOwner?: (client: DbClient) => Promise<boolean>;
+  emergencyReview?: { verify: (client: DbClient) => Promise<boolean>; pending: () => void };
   /** Same-role doctor's effective delta from the exact precondition row. */
   doctorPermissionDelta?: Partial<DoctorPermissions>;
   permissionWriteRole?: string;
+  /** Server-authenticated account actor; profile metadata only, never field values. */
+  profileAuditActorId?: number;
 }, ctx: CommissionChangeContext = SYSTEM_COMMISSION_CONTEXT): Promise<StaffAccount | null> {
   if (input.doctorPermissionDelta && (!input.doctorPermissionsPrecondition || input.permissions || (input.role !== undefined && input.role !== "doctor"))) {
     return null;
+  }
+  const orthoLimits = hasWorkspaceLimits(input.doctorPermissionDelta);
+  if (orthoLimits && (!isolatedWorkspaceLimits(input.doctorPermissionDelta) || !input.verifyOrthoOwner ||
+      !input.atomicDoctorPermissionAudit || input.emergencyReview || !input.doctorPermissionsPrecondition?.is_active ||
+      !input.profileAuditActorId || input.profileAuditActorId === id)) return null;
+  if (input.atomicDoctorPermissionAudit) {
+    const { atomicDoctorPermissionAudit: _audit, emergencyReview: _review, verifyOrthoOwner: _verify, doctorPermissionsPrecondition: _precondition,
+      doctorPermissionDelta: delta, profileAuditActorId: _actor, ...other } = input;
+    if (!input.doctorPermissionsPrecondition || !isIsolatedDoctorPermissionChange(other, delta)) {
+      throw new Error("Atomic doctor audit requires an isolated permission change");
+    }
   }
   await ensureSchema();
   const touchesCommission = input.commissionConfig !== undefined || input.clearCommissionConfig === true;
@@ -15831,7 +15854,20 @@ export async function updateUser(id: number, input: {
       );
       return [owner[0]?.party_id ?? null];
     },
-    async (client) => (await client.query<{
+    async (client) => {
+      // Acquire actor and target locks in ID order before the existing CAS.
+      // An owner check is repeated on this same connection on the outage path.
+      if ((orthoLimits || input.emergencyReview) && input.doctorPermissionDelta) {
+        await client.query("SELECT id FROM users WHERE id=ANY($1::int[]) ORDER BY id FOR UPDATE",
+          [[id, input.profileAuditActorId]]);
+      }
+      if (orthoLimits && !await input.verifyOrthoOwner?.(client)) return [];
+      const auditProfile = Number.isSafeInteger(input.profileAuditActorId) && input.profileAuditActorId! > 0
+        && (input.displayName !== undefined || input.specialty !== undefined || input.branch !== undefined);
+      const before = auditProfile ? (await client.query<{
+        display_name: string; specialty: string | null; branch: string | null;
+      }>("SELECT display_name, specialty, branch FROM users WHERE id = $1 FOR UPDATE", [id])).rows[0] : undefined;
+      const rows = (await client.query<{
     id: number; username: string; display_name: string;
     role: string; is_active: boolean; created_at: Date;
     party_id: number | null; party_name: string | null;
@@ -15876,7 +15912,45 @@ export async function updateUser(id: number, input: {
       input.doctorPermissionsPrecondition && input.doctorPermissionDelta && Object.keys(input.doctorPermissionDelta).length
         ? JSON.stringify(input.doctorPermissionDelta) : null,
     ],
-    )).rows,
+    )).rows;
+      const delta = input.doctorPermissionDelta, prior = input.doctorPermissionsPrecondition;
+      if (rows[0] && delta && prior && Object.keys(delta).length) {
+        const changed = doctorPermissionAuditChanges(prior.permissions, delta);
+        const detailed = input.atomicDoctorPermissionAudit === true;
+        if (detailed && !Object.keys(changed).length) return rows;
+        const state = await auditDoctorWrite(client, id, async () => {
+          await insertAuditRow(client, {
+            action: "doctor.permissions.update", entity: "user", entityId: id,
+            actor: ctx.actor, actorRole: ctx.actorRole ?? null,
+            ...(detailed ? { details: { changes: changed } } : {
+              entityLabel: rows[0].username,
+              details: { الطبيب: rows[0].display_name, الصلاحيات: "تعديل تفصيلي" },
+            }),
+          }, detailed ? { requestMetadata: false } : undefined);
+        }, async () => {
+          const actorId = input.profileAuditActorId;
+          if (!input.emergencyReview || !actorId || actorId === id || !ctx.actorRole ||
+              !prior.is_active || rows[0].role !== "doctor" || !rows[0].is_active ||
+              rows[0].party_id !== prior.party_id || usesSharedLocalDatabaseConnection() ||
+              Object.keys(input).some(key => !["emergencyReview", "doctorPermissionDelta",
+                "doctorPermissionsPrecondition", "atomicDoctorPermissionAudit", "profileAuditActorId"].includes(key))) return null;
+          const keys = provenDoctorRevocations(prior.permissions, rows[0].permissions, delta, prior.party_id !== null);
+          if (!keys || !await input.emergencyReview.verify(client)) return null;
+          return { actorId, role: ctx.actorRole, keys };
+        });
+        if (state === "pending") input.emergencyReview!.pending();
+      }
+      if (before && rows[0]) {
+        const fields = (["display_name", "specialty", "branch"] as const)
+          .filter(field => before[field] !== rows[0][field]);
+        if (fields.length) await insertAuditRow(client, {
+          action: "user.update", entity: "user", entityId: id,
+          details: { fields }, actor: `user:${input.profileAuditActorId}`,
+          actorRole: ctx.actorRole ?? null,
+        }, { requestMetadata: false });
+      }
+      return rows;
+    },
   );
   if (!rows[0]) return null;
   let partyName: string | null = null;
@@ -17209,9 +17283,10 @@ export interface AuditInput {
 export async function insertAuditRow(
   executor: { query: (text: string, values?: unknown[]) => Promise<unknown> },
   input: AuditInput,
+  options?: { requestMetadata: false },
 ): Promise<void> {
-  const source = await currentAuditSource();
-  await executor.query(
+  const source = options?.requestMetadata === false ? { ip: null, userAgent: null } : await currentAuditSource();
+  const result = await executor.query(
     `INSERT INTO audit_log (action, entity, entity_id, summary, details, actor, actor_role, source_ip, user_agent)
      VALUES ($1, $2::text, $3::text, $4, $5::jsonb, $6, $7::text, $8::text, $9::text)`,
     [
@@ -17226,6 +17301,9 @@ export async function insertAuditRow(
       source.userAgent,
     ],
   );
+  if (input.action === "doctor.permissions.update" && (result as QueryResult)?.rowCount !== 1) {
+    throw new DoctorAuditUnavailable();
+  }
 }
 
 export async function recordAudit(input: AuditInput): Promise<void> {

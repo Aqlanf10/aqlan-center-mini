@@ -2,6 +2,8 @@
 
 import { useMemo, useState } from "react";
 import Link from "next/link";
+import { useSession } from "@/components/SessionProvider";
+import { pageVisibleToRole } from "@/lib/role-routes";
 import {
   CURRENCIES,
   CURRENCY_LABEL,
@@ -153,6 +155,8 @@ export function CashShiftTab({
   closing,
   setClosing,
 }: CashShiftTabProps) {
+  const session = useSession();
+  const showReconciliationLink = pageVisibleToRole(session?.role, "/finance/reconciliation", session?.permissions?.financeAccess);
   // نماذج الإدخال
   const [opening, setOpening] = useState(emptyAmounts);
   const [counted, setCounted] = useState(emptyAmounts);
@@ -681,12 +685,12 @@ export function CashShiftTab({
             <h3 className="text-xs font-black text-navy-900">
               سجل الورديات السابقة المغلقة
             </h3>
-            <Link
+            {showReconciliationLink && <Link
               href="/finance/reconciliation"
               className="text-xs font-bold text-brand-blue hover:underline"
             >
               سجل المطابقة الكامل والتسويات ↗
-            </Link>
+            </Link>}
           </div>
 
           <div className="grid gap-2 sm:grid-cols-2">

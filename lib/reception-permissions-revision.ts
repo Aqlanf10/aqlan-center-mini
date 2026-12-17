@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { parseDoctorPermissions } from "./doctor-permissions";
 import { classifyStaffPermissionEnvelope, isPlainCapabilityRecord } from "./staff-permission-envelope";
 
-export const RECEPTION_EDITOR_KEYS = ["canCollectPayments", "canPrintOwnReceipts", "canCancelMistakenInvoices"] as const;
+export const RECEPTION_EDITOR_KEYS = ["canEditPatientName", "canCollectPayments", "canPrintOwnReceipts", "canCancelMistakenInvoices"] as const;
 export type ReceptionEditorKey = typeof RECEPTION_EDITOR_KEYS[number];
 export type ReceptionGrantPatch = Partial<Record<ReceptionEditorKey, boolean>>;
 
@@ -28,6 +28,7 @@ export function receptionPermissionsView(row: ReceptionAuthorityRow) {
   return {
     revision,
     grants: {
+      canEditPatientName: parsed.canEditPatientName === true,
       canCollectPayments: parsed.canCollectPayments === true,
       canPrintOwnReceipts: parsed.canPrintOwnReceipts === true,
       canCancelMistakenInvoices: parsed.canCancelMistakenInvoices === true,

@@ -3,6 +3,7 @@ import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
 import { createStaffUser, findUserByUsername, listUsers, recordAudit } from "@/lib/db";
 import { hashPassword } from "@/lib/auth";
+import { hasWorkspaceLimits } from "@/lib/ortho-workspace-limits";
 import { isAdmin, isRole } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
 import {
@@ -63,6 +64,9 @@ export async function POST(request: Request) {
     source.permissions && typeof source.permissions === "object"
       ? (source.permissions as Record<string, unknown>)
       : null;
+  if (hasWorkspaceLimits(rawPermissions)) {
+    return NextResponse.json({ message: "تُضبط قيود التقويم بعد إنشاء حساب الطبيب من لوحة المالك." }, { status: 409 });
+  }
   const requestsMistakenInvoiceGrant = rawPermissions?.canCancelMistakenInvoices === true;
   if (rawPermissions && Object.hasOwn(rawPermissions, "financeAccess")) {
     return NextResponse.json(
@@ -138,6 +142,10 @@ export async function POST(request: Request) {
 
   const specialty = typeof source.specialty === "string" ? source.specialty.trim() : undefined;
   const branch = typeof source.branch === "string" ? source.branch.trim() : undefined;
+  // A new account never receives this grant during account creation.
+  if (rawPermissions?.canEditPatientName === true) return NextResponse.json(
+    { message: "أنشئ الحساب أولًا ثم امنح إذن اسم المريض من لوحة المالك." }, { status: 400 });
+  if (rawPermissions) delete rawPermissions.canEditPatientName;
   const permissions = rawPermissions ? (rawPermissions as unknown as DoctorPermissions) : undefined;
 
   let commissionConfig: DoctorCommissionConfig | undefined;

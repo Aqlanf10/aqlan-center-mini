@@ -12,8 +12,8 @@ const registry=async()=>Object.entries(JSON.parse(await readFile(path.join(dir,'
 it('composes the numbered migrations with exactly the pinned archive profile', async()=>{
   const base=await loadMigrationFiles(dir);
   const all=await loadStageRecoveryMigrations(await registry(),dir);
-  expect(base).toHaveLength(69);
-  expect(all).toHaveLength(102);
+  expect(base).toHaveLength(70);
+  expect(all).toHaveLength(103);
   expect(all.map(f=>f.version)).toEqual(all.map(f=>f.version).sort());
   expect(all.filter(f=>!base.some(x=>x.version===f.version))).toContainEqual(expect.objectContaining({version:'0080',name:'patient_numbering'}));
 });

@@ -776,6 +776,8 @@ function PatientWorkspace({
   const livePhase = ORTHO_PHASES.find((p) => p.id === (liveCase?.phase || inferOrthoPhase(orthoCoreDraft)));
   const isBlindOnly = !perms.can("records.read") && perms.can("records.blind_create");
   const canEdit = perms.can("records.edit") || perms.can("records.create");
+  const readOnlyForm = activeTab === "plan" ? !perms.can("plan.approve")
+    : !canEdit && ["overview", "questionnaire", "exam", "diagnosis", "retention"].includes(activeTab);
 
   return (
     <div className="space-y-5">
@@ -901,7 +903,7 @@ function PatientWorkspace({
                 </button>
               ) : null}
 
-              {needsExtendedWorkspace && activeTab !== "analysis" && !isBlindOnly && canEdit ? (
+              {needsExtendedWorkspace && activeTab !== "analysis" && !isBlindOnly && canEdit && !readOnlyForm ? (
                 <button
                   type="button"
                   disabled={loadingWorkspace || Boolean(workspaceReadError) || !workspaceMatchesCase}
@@ -956,7 +958,7 @@ function PatientWorkspace({
             جارٍ تحميل مساحة عمل التقويم…
           </div>
         ) : (
-          <fieldset key={activeTab === "sessions" ? "sessions" : liveCase?.id ?? "intake"} disabled={sendingWorkspace && activeTab !== "sessions"} className="min-w-0">
+          <fieldset key={activeTab === "sessions" ? "sessions" : liveCase?.id ?? "intake"} disabled={readOnlyForm || (sendingWorkspace && activeTab !== "sessions")} className="min-w-0">
             {activeTab === "overview" && perms.canSection("overview") && (
               <OverviewTab
                 nativeCase={Boolean(liveCase)}
@@ -1330,6 +1332,7 @@ function PatientWorkspace({
 
             {activeTab === "diagnosis" && perms.canSection("diagnosis") && (
               <DiagnosisTab
+                approvalAllowed={perms.can("diagnosis.approve")}
                 patient={orthoCoreDraft}
                 lang={lang}
                 role={orthoRole}
@@ -1340,6 +1343,7 @@ function PatientWorkspace({
 
             {activeTab === "plan" && perms.canSection("plan") && (
               <PlanTab
+                approvalAllowed={perms.can("plan.approve")}
                 patient={orthoCoreDraft}
                 lang={lang}
                 role={orthoRole}

@@ -43,6 +43,21 @@ describe("bounded staff permissions endpoint", () => {
     expect(await reply.json()).toEqual({ staff: { id: 2, ...receptionPermissionsView(target) } });
   });
 
+  it("reads saved reception reasons without inventing reasons for older events", async () => {
+    f.query.mockImplementation(async (sql: string) => ({ rows: sql.includes("FROM audit_log") ? [
+      { id: "12", actor: "synthetic-owner", created_at: "2026-01-02T10:00:00Z", changes: { canPrintOwnReceipts: true }, reason: "سبب محفوظ" },
+      { id: "11", actor: "synthetic-owner", created_at: "2026-01-01T10:00:00Z", changes: { canCollectPayments: false } },
+    ] : [target] }));
+    const response = await GET(new Request("http://localhost/api/staff-access/2?view=audit"), context);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe("private, no-store");
+    expect(await response.json()).toEqual({ staffId: 2, audit: [
+      { id: "12", actor: "synthetic-owner", createdAt: "2026-01-02T10:00:00Z", changes: { canPrintOwnReceipts: true }, reason: "سبب محفوظ" },
+      { id: "11", actor: "synthetic-owner", createdAt: "2026-01-01T10:00:00Z", changes: { canCollectPayments: false }, reason: null },
+    ] });
+    expect(f.audit).not.toHaveBeenCalled();
+  });
+
   it("denies an ordinary role without exposing the target or writing a row", async () => {
     f.owner.mockResolvedValue({ ...owner, isVerifiedOwner: false });
     expect((await PATCH(request(), context)).status).toBe(403);

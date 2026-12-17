@@ -11,6 +11,7 @@ interface DiagnosisTabProps {
   lang: Language;
   role: UserRole;
   actorName: string;
+  approvalAllowed: boolean;
   onChange: (next: PatientCase, timelineMsg?: { ar: string; en: string }) => void;
 }
 
@@ -63,14 +64,14 @@ function getProblemSourceLabel(id: string, lang: Language): { label: string; isA
   return { label: tr(lang, 'يدوي', 'Manual'), isAuto: false };
 }
 
-export const DiagnosisTab: React.FC<DiagnosisTabProps> = ({ patient, lang, role, actorName, onChange }) => {
+export const DiagnosisTab: React.FC<DiagnosisTabProps> = ({ patient, lang, role, actorName, approvalAllowed, onChange }) => {
   const [title, setTitle] = useState('');
   const [category, setCategory] = useState<ProblemCategory>('dental');
   const [priority, setPriority] = useState<'high' | 'medium' | 'low'>('high');
   const [description, setDescription] = useState('');
   const [evidenceLabel, setEvidenceLabel] = useState('');
 
-  const canApprove = role === 'doctor';
+  const canApprove = approvalAllowed && role === 'doctor';
   const completeness = getCaseCompleteness(patient);
   const autoCount = patient.problems.filter((p) => p.id.startsWith('auto-')).length;
 

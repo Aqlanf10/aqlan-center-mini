@@ -1,8 +1,10 @@
+import { DoctorAuditUnavailable } from "@/lib/doctor-revocation-delivery";
 import { NextResponse } from "next/server";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
 import { countActiveAdmins, linkUserDoctor, listUsers, readDoctorPermissionsPrecondition, readReceptionPermissionsPrecondition, recordAudit, updateUser } from "@/lib/db";
 import { hashPassword } from "@/lib/auth";
+import { hasWorkspaceLimits, isolatedWorkspaceLimits } from "@/lib/ortho-workspace-limits";
 import { isAdmin, isRole } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
 import {
@@ -11,6 +13,7 @@ import {
 } from "@/lib/owner-proof-runtime";
 import type { DoctorPermissions, DoctorCommissionConfig } from "@/lib/doctor-permissions";
 import { validateDoctorCommissionConfigInput } from "@/lib/doctor-permissions";
+import { isIsolatedDoctorPermissionChange } from "@/lib/doctor-permission-audit";
 import { doctorPermissionDraftDelta } from "@/lib/doctor-permissions-draft";
 
 export const dynamic = "force-dynamic";
@@ -315,6 +318,10 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
       { message: "تغيّرت أذونات موظف الاستقبال أو لم تُحمّل. حدّث المستخدمين وراجع الأذونات قبل الحفظ." },
       { status: 409, headers: { "Cache-Control": "private, no-store" } },
     );
+    if (patch.permissions && target.role !== "reception") {
+      if (rawPermissions?.canEditPatientName === true) return NextResponse.json({ message: "إذن اسم المريض لحساب استقبال ومن لوحة المالك فقط." }, { status: 403 });
+      delete patch.permissions.canEditPatientName;
+    }
     const needsReceptionPrecondition = Boolean(patch.permissions && target.role === "reception");
     if (needsReceptionPrecondition && target.receptionPermissionRevision !== source.receptionPermissionRevision) {
       return permissionConflict();
@@ -323,6 +330,16 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
       ? await readReceptionPermissionsPrecondition(id, source.receptionPermissionRevision)
       : null;
     if (needsReceptionPrecondition && !receptionPermissionsPrecondition) return permissionConflict();
+    if (patch.permissions && receptionPermissionsPrecondition) {
+      const previous = receptionPermissionsPrecondition.permissions ? JSON.parse(receptionPermissionsPrecondition.permissions) : {};
+      const incoming = rawPermissions?.canEditPatientName;
+      if (incoming !== undefined && incoming !== (previous?.canEditPatientName === true)) {
+        return NextResponse.json({ message: "إذن اسم المريض يُدار من لوحة المالك فقط." }, { status: 403 });
+      }
+      delete patch.permissions.canEditPatientName;
+      if (previous && Object.hasOwn(previous, "canEditPatientName")) patch.permissions.canEditPatientName = previous.canEditPatientName;
+    }
+
 
     const doctorPermissionConflict = () => NextResponse.json(
       { message: "تغيّرت أذونات الطبيب أو لم تُحمّل. أغلق نافذة التعديل وحدّث المستخدمين، ثم راجع الأذونات قبل الحفظ." },
@@ -338,6 +355,9 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
         { status: 409, headers: { "Cache-Control": "private, no-store" } },
       );
     }
+    const forbidden = () => NextResponse.json(
+      { message: "تُعدّل قيود التقويم وحدها من لوحة المالك لحساب طبيب نشط." }, { status: 403 });
+    if (target.role !== "doctor" && hasWorkspaceLimits(rawPermissions)) return forbidden();
     const needsDoctorPrecondition = Boolean(patch.permissions && target.role === "doctor");
     if (needsDoctorPrecondition && (!target.doctorPermissionsRevision || target.doctorPermissionsRevision !== source.doctorPermissionsRevision)) {
       return doctorPermissionConflict();
@@ -355,14 +375,43 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
       delete patch.permissions;
       if (Object.keys(delta).length) doctorPermissionDelta = delta;
     }
+    const editingOrtho = hasWorkspaceLimits(doctorPermissionDelta);
+    if (editingOrtho && (!ownerAuth.isVerifiedOwner || ownerAuth.boundOwnerUserId !== session.userId ||
+      !ownerAuth.authorizationFingerprint || !ownerAuth.bindingVersionHash || session.userId === id ||
+      !target.isActive || !isolatedWorkspaceLimits(rawPermissions ?? undefined) ||
+      Object.keys(source).length !== 2 || Object.keys(patch).length)) return forbidden();
     const permissionsChanged = Boolean(patch.permissions || doctorPermissionDelta);
     if (!Object.keys(patch).length && !doctorPermissionDelta) {
-      return NextResponse.json(target, { headers: { "Cache-Control": "private, no-store" } });
+      return NextResponse.json(target, { headers: { "Cache-Control": "private, no-store",
+        ...(doctorPermissionsPrecondition ? { "X-Doctor-Permission-Audit": "unchanged" } : {}) } });
     }
 
+    const atomicDoctorPermissionAudit = Boolean(doctorPermissionsPrecondition) &&
+      isIsolatedDoctorPermissionChange(patch, doctorPermissionDelta);
     const previous = patch.commissionConfig || patch.clearCommissionConfig ? target : null;
+    let pending = false;
+    // Only exact panel deltas are eligible. Full legacy forms, extra fields,
+    // grants, unchanged flags and mixed updates cannot select this path.
+    const candidate = !editingOrtho && ownerAuth.isVerifiedOwner && ownerAuth.boundOwnerUserId === session.userId &&
+      ownerAuth.authorizationFingerprint && ownerAuth.bindingVersionHash && session.userId !== id && doctorPermissionDelta &&
+      !Object.keys(patch).length && Object.keys(source).length === 2 && rawPermissions &&
+      Object.keys(rawPermissions).length === Object.keys(doctorPermissionDelta).length &&
+      Object.values(rawPermissions).every(value => value === false);
+    const verifyOwner = async (client: import("@/lib/db").DbClient) => {
+      const fresh = await evaluateOwnerAuthorityForSession(session, client);
+      return fresh.isVerifiedOwner && fresh.boundOwnerUserId === session.userId &&
+        fresh.authorizationFingerprint === ownerAuth.authorizationFingerprint &&
+        fresh.bindingVersionHash === ownerAuth.bindingVersionHash;
+    };
     const updated = await updateUser(id, {
+      ...(editingOrtho ? { verifyOrthoOwner: verifyOwner } : {}),
+      ...(candidate ? { emergencyReview: {
+        verify: verifyOwner,
+        pending: () => { pending = true; },
+      } } : {}),
       ...patch,
+      ...(atomicDoctorPermissionAudit ? { atomicDoctorPermissionAudit: true } : {}),
+      profileAuditActorId: session.userId,
       ...(patch.permissions ? { permissionWriteRole: target.role } : {}),
       ...(receptionPermissionsPrecondition ? { receptionPermissionsPrecondition } : {}),
       ...(doctorPermissionsPrecondition ? { doctorPermissionsPrecondition } : {}),
@@ -380,7 +429,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
         )
       : NextResponse.json({ message: "المستخدم غير موجود." }, { status: 404 });
 
-    if (permissionsChanged) {
+    if (permissionsChanged && !doctorPermissionDelta) {
       const prevCanCancel = target.permissions?.canCancelMistakenInvoices === true;
       const nextCanCancel = updated.permissions?.canCancelMistakenInvoices === true;
       await recordAudit({
@@ -435,8 +484,13 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
         actorRole: session.role,
       }).catch(() => {});
     }
-    return NextResponse.json(updated, { headers: { "Cache-Control": "private, no-store" } });
-  } catch {
+    return NextResponse.json(updated, { headers: { "Cache-Control": "private, no-store",
+      ...(pending ? { "X-Doctor-Permission-Audit": "pending" } : {}) } });
+  } catch (error) {
+    if (error instanceof DoctorAuditUnavailable) {
+      return NextResponse.json({ message: "تعذّر تسجيل التدقيق. لم يُحفظ التعديل." },
+        { status: 503, headers: { "Cache-Control": "private, no-store" } });
+    }
     return NextResponse.json({ message: "تعذّر حفظ التعديل." }, { status: 500 });
   }
 }

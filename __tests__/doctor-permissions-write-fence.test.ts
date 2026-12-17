@@ -57,11 +57,12 @@ describe("legacy doctor permission writer preconditions", () => {
     expect(await response.json()).toEqual([card]);
   });
 
-  it("preserves profile-only updates without permission revision or audit", async () => {
+  it("attributes profile-only updates to the authenticated actor without a permission revision or permission audit", async () => {
     const response = await edit({ displayName: "Synthetic fresh name" });
     expect(response.status).toBe(200);
     expect((await response.json()).doctorPermissionsRevision).toBe(revision);
-    expect(witness.update).toHaveBeenCalledWith(row.id, { displayName: "Synthetic fresh name" }, expect.any(Object));
+    expect(witness.update).toHaveBeenCalledOnce();
+    expect(witness.update).toHaveBeenCalledWith(row.id, { displayName: "Synthetic fresh name", profileAuditActorId: 83 }, { actor: "fixture-admin", actorRole: "admin", reason: null });
     expect(witness.precondition).not.toHaveBeenCalled(); expect(witness.audit).not.toHaveBeenCalled();
   });
 
@@ -80,11 +81,13 @@ describe("legacy doctor permission writer preconditions", () => {
     const response = await edit({ doctorPermissionsRevision: revision, permissions: draft });
     expect(response.status).toBe(200);
     expect(witness.precondition).toHaveBeenCalledWith(row.id, revision);
+    expect(witness.update).toHaveBeenCalledOnce();
     expect(witness.update).toHaveBeenCalledWith(row.id, {
       doctorPermissionsPrecondition: { permissions: row.permissions, is_active: true, party_id: 17 },
       doctorPermissionDelta: { canViewAllAppointments: true, canViewPlans: false },
-    }, expect.any(Object));
-    expect(witness.audit).toHaveBeenCalledOnce();
+      profileAuditActorId: 83,
+    }, { actor: "fixture-admin", actorRole: "admin", reason: null });
+    expect(witness.audit).not.toHaveBeenCalled(); // inside updateUser only
     expect(doctorPermissionDraftDelta(row.permissions, { canViewXrays: true, canUploadXrays: true })).toEqual({ canViewXrays: true });
   });
 
@@ -130,6 +133,7 @@ describe("legacy doctor permission writer preconditions", () => {
     expect((await edit({ role: "doctor", permissions: card.permissions })).status).toBe(409);
     expect(witness.update).not.toHaveBeenCalled();
     expect((await edit({ role: "doctor" })).status).toBe(200);
-    expect(witness.update).toHaveBeenCalledWith(row.id, { role: "doctor" }, expect.any(Object));
+    expect(witness.update).toHaveBeenCalledOnce();
+    expect(witness.update).toHaveBeenCalledWith(row.id, { role: "doctor", profileAuditActorId: 83 }, { actor: "fixture-admin", actorRole: "admin", reason: null });
   });
 });

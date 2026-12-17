@@ -754,3 +754,35 @@ it("clears stale documentary verification after sign until the exact response in
   expect(onSigned).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ patientId: 92001, invoiceId: 98002,
     invoiceCurrency: "YER", duesMinor: 10000 }));
 });
+
+it.each([403, 503])("describes a retained same-entry catalog truthfully after a mocked %s refresh without changing options", async (status) => {
+  // Capture the existing read-only retry callback, then use it as an internal
+  // same-entry refresh driver. No clinical save or browser request is performed.
+  reads.set(91001, async () => response(503, {})); await mount();
+  const retry = button("أعد تحميل الزيارة"); reads.delete(91001);
+  const catalog = [{ id: 97001, name: "Synthetic catalogue", category: "filling", priceMinor: 12000 }];
+  extraReads.set("/api/services", async () => response(200, catalog));
+  await invoke(retry); await flush();
+  const selector = () => find(node => node.props.ariaLabel === "أضف إجراءً");
+  const initial = selector().props;
+  const before = structuredClone(stored);
+  const pending = deferred<Response>();
+  extraReads.set("/api/services", () => pending.promise);
+  const refreshing = invoke(retry); await flush();
+  expect(contents(render())).toContain("جارٍ تحديث دليل الخدمات؛ الخيارات المعروضة من قراءة سابقة.");
+  expect(selector().props.services).toEqual(catalog);
+  pending.resolve(response(status, {})); await refreshing; await flush();
+  expect(contents(render())).toContain(status === 403 ? "لم يُسمح بقراءة نسخة محدثة" : "تعذّر تحديث دليل الخدمات");
+  expect(contents(render())).toContain("الخيارات المعروضة من قراءة سابقة ولم تُؤكّد مجددًا.");
+  expect(selector().props.services).toEqual(catalog);
+  expect(selector().props.disabled).toBe(initial.disabled);
+  expect(selector().props.emptyMessage).toBeNull();
+  expect(writes()).toHaveLength(0); expect(stored).toEqual(before);
+  // A different visit must not inherit the previous entry's cached notice/data.
+  extraReads.set("/api/services", async () => response(status, {}));
+  currentVisitId = 91002; await flush();
+  expect(selector().props.services).toEqual([]);
+  expect(contents(render())).not.toContain("الخيارات المعروضة من قراءة سابقة");
+  expect(contents(render())).toContain(status === 403 ? "دليل الخدمات غير متاح لصلاحيات حسابك" : "تعذّر تحميل دليل الخدمات.");
+  expect(writes()).toHaveLength(0); expect(stored).toEqual(before);
+});

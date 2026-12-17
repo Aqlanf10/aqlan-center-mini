@@ -44,8 +44,9 @@ export async function GET(request: Request, context: Params) {
         actor: string;
         created_at: Date;
         changes: unknown;
+        reason: unknown;
       }>(
-        `SELECT id::text, actor, created_at, details->'changes' AS changes
+        `SELECT id::text, actor, created_at, details->'changes' AS changes, details->'reason' AS reason
            FROM audit_log
           WHERE action = 'user.finance-permissions.update' AND entity = 'user'
             AND entity_id = $1 AND jsonb_typeof(details->'changes') = 'object'
@@ -56,7 +57,9 @@ export async function GET(request: Request, context: Params) {
         staffId: id,
         audit: history.flatMap((entry) => {
           const changes = parseReceptionGrantPatch(entry.changes);
-          return changes ? [{ id: entry.id, actor: entry.actor, createdAt: entry.created_at, changes }] : [];
+          const reason = typeof entry.reason === "string" && entry.reason.trim().length <= 240
+            ? entry.reason.trim() || null : null;
+          return changes ? [{ id: entry.id, actor: entry.actor, createdAt: entry.created_at, changes, reason }] : [];
         }),
       });
     }

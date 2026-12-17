@@ -65,7 +65,8 @@ describe("central reception grants on a disposable SQL database", () => {
     const history = await GET(new Request(`${endpoint}/2?view=audit`), context(2));
     const { audit } = await history.json();
     expect(audit).toHaveLength(1);
-    expect(Object.keys(audit[0]).sort()).toEqual(["actor", "changes", "createdAt", "id"]);
+    expect(Object.keys(audit[0]).sort()).toEqual(["actor", "changes", "createdAt", "id", "reason"]);
+    expect(audit[0].reason).toBe("حالة اصطناعية");
     expect(audit[0].changes).toEqual({ canCollectPayments: false });
   });
 });

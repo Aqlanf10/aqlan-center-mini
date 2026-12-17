@@ -32,13 +32,14 @@ interface PlanTabProps {
   lang: Language;
   role: UserRole;
   actorName: string;
+  approvalAllowed: boolean;
   onChange: (next: PatientCase, timelineMsg?: { ar: string; en: string }) => void;
 }
 
-export const PlanTab: React.FC<PlanTabProps> = ({ patient, lang, role, actorName, onChange }) => {
+export const PlanTab: React.FC<PlanTabProps> = ({ patient, lang, role, actorName, approvalAllowed, onChange }) => {
   const plan = patient.treatmentPlan;
   const mech = plan.mechanotherapy;
-  const canApprove = role === 'doctor';
+  const canApprove = approvalAllowed && role === 'doctor';
 
   const [newGoalTitle, setNewGoalTitle] = useState('');
   const [newGoalProbId, setNewGoalProbId] = useState(patient.problems[0]?.id || '');

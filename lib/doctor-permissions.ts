@@ -1,3 +1,4 @@
+import { isWorkspaceLimit, type WorkspaceLimits } from "./ortho-workspace-limits";
 import { clinicDateString } from "@/lib/schedule";
 import { CLINIC_ZONE_FALLBACK } from "@/lib/clinicZone";
 import { financeAccessFor, type FinanceAccess } from "@/lib/finance-permissions";
@@ -12,10 +13,12 @@ import { financeAccessFor, type FinanceAccess } from "@/lib/finance-permissions"
  * من قبل المدير العام، وكل تعديل يُسجّل في سجل التدقيق (Audit Log).
  */
 
-export interface DoctorPermissions {
+export interface DoctorPermissions extends WorkspaceLimits {
   financeAccess?: FinanceAccess;
   /** Explicit per-employee grants within the reception role. */
   canCollectPayments?: boolean;
+  /** Explicit owner grant for the separate reception name-only command only. */
+  canEditPatientName?: boolean;
   canPrintOwnReceipts?: boolean;
   /** إذن مستقل يمنحه المالك المرتبط لموظف محدد ويسحبه من الإعدادات: إلغاء فاتورة صادرة بالخطأ */
   canCancelMistakenInvoices?: boolean;
@@ -145,6 +148,7 @@ export const ADMIN_PERMISSIONS: DoctorPermissions = {
 };
 
 export const RECEPTION_PERMISSIONS: DoctorPermissions = {
+  canEditPatientName: false,
   canCollectPayments: false,
   canPrintOwnReceipts: false,
   canCancelMistakenInvoices: false,
@@ -339,6 +343,10 @@ export function parseDoctorPermissions(raw: unknown, role = "doctor"): DoctorPer
   }
 
   for (const [key, value] of Object.entries(parsed)) {
+    if (isWorkspaceLimit(key)) {
+      if (role === "doctor") base[key] = value !== false;
+      continue;
+    }
     if (key === "financialScope") continue;
     if (typeof value === "boolean" && key in base) {
       (base as unknown as Record<string, unknown>)[key] = value;

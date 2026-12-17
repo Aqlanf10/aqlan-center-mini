@@ -14,6 +14,8 @@ import { TodayVisitTab } from "@/components/patient/TodayVisitTab";
 import type { CheckoutVisitRequest } from "@/lib/checkout-visit-request";
 import { CLINIC_BASE_CURRENCY, CURRENCY_LABEL, formatMoney, type Currency } from "@/lib/money";
 
+import { ReceptionNameEditor } from "@/components/patient/ReceptionNameEditor";
+
 type Card = { id: number; fullName: string; phone: string | null; patientNumber: string };
 type Money = Awaited<ReturnType<typeof readReceptionPatientAccount>> & { openVisitId: number | null };
 const action = "rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-bold";
@@ -213,6 +215,7 @@ export function ReceptionWorkspace({ id, checkout, accountTab, todayTab }: { tod
       <h1 className="text-xl font-bold">{patient.fullName}</h1>
       <p>رقم الملف <bdi>{patient.patientNumber}</bdi></p>
       {patient.phone && <p>الهاتف <bdi>{patient.phone}</bdi></p>}
+      <ReceptionNameEditor patient={patient} onSaved={()=>setVersion(value=>value+1)} />
       <button className={action} onClick={() => setBooking(true)}>حجز موعد</button>
     </header>
     {checkout === null && <a className={action} data-testid="patient-tab-today" href={`/patients/${id}?tab=today`}

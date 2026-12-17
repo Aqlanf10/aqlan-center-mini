@@ -1,37 +1,44 @@
+import type { WorkspaceLimits } from "./ortho-workspace-limits";
 import type { DoctorPermissions } from "./doctor-permissions";
 
-type ClinicalPermissions = Pick<DoctorPermissions,
+type ClinicalPermissions = WorkspaceLimits & Pick<DoctorPermissions,
   "canViewXrays" | "canUploadXrays" | "canViewPlans" | "canEditPlans" | "canEditPatient">;
 
 /** The case editor uses the same patient, plan and image grants as the clinical chart. */
 export function clinicalWorkspaceAccess(role: "admin" | "doctor", central: ClinicalPermissions) {
-  const viewImages = central.canViewXrays === true;
-  const editRecord = central.canEditPatient === true;
+  const limits: WorkspaceLimits = role === "doctor" ? central : {};
+  // The native tightening workflow is separate from the advanced record.
+  const read = !limits.blockOrthoWorkspaceRead;
+  const print = read && !limits.blockOrthoPrint;
+  const exportReport = read && !limits.blockOrthoExport;
+  const viewImages = read && central.canViewXrays === true;
+  const editRecord = read && !limits.blockOrthoWorkspaceEdit && central.canEditPatient === true;
   const editImages = viewImages && central.canUploadXrays === true && editRecord;
-  const viewPlan = central.canViewPlans === true;
+  const viewPlan = read && central.canViewPlans === true;
   return {
     isOwner: false,
     moduleVisible: true,
     permissions: {
-      "module.visible": true, "records.read": true, "records.create": editRecord, "records.edit": editRecord,
+      "module.visible": true, "records.read": read, "records.create": editRecord, "records.edit": editRecord,
       "records.blind_create": false, "records.delete": false, "records.reopen": false,
       "photos.view": viewImages, "photos.edit": editImages, "photos.upload": editImages,
       "photos.download": viewImages, "photos.capture": editImages,
-      "reports.export": true, "reports.print": true, "presentation.create": true,
-      "diagnosis.approve": editRecord, "plan.approve": editRecord && viewPlan && central.canEditPlans,
+      "reports.export": exportReport, "reports.print": print, "presentation.create": print || exportReport,
+      "diagnosis.approve": editRecord && !limits.blockOrthoDiagnosisApproval,
+      "plan.approve": editRecord && viewPlan && central.canEditPlans && !limits.blockOrthoPlan,
       "sessions.record": editRecord, "sessions.approve": editRecord,
-      "cast_drafts.edit": editRecord,
-      "measurements.perform": viewImages && editRecord, "measurements.edit": false, "measurements.approve": false,
+      "cast_drafts.edit": editRecord && !limits.blockOrthoCastDrafts,
+      "measurements.perform": viewImages && editRecord && !limits.blockOrthoMeasurements, "measurements.edit": false, "measurements.approve": false,
       "finance.view": role === "admin",
     },
     sections: {
-      followup: true, overview: true, medical_history: true, exam: true, media: viewImages,
-      photo_analysis: false, ceph: viewImages, model3d: false, measurements: false, cast_drafts: true, frontal_drafts: viewImages, diagnosis: true,
-      plan: viewPlan, appliances: viewPlan, sessions: true, retention: true, reports: true,
+      followup: true, overview: read, medical_history: read, exam: read, media: viewImages,
+      photo_analysis: false, ceph: viewImages, model3d: false, measurements: false, cast_drafts: read, frontal_drafts: viewImages, diagnosis: read,
+      plan: viewPlan, appliances: viewPlan, sessions: true, retention: read, reports: read,
     },
     fields: {
-      medicalHistory: true, clinicalNotes: true, previousPhotos: viewImages,
-      financialBalances: role === "admin", internalNotes: true, identityFields: true,
+      medicalHistory: read, clinicalNotes: read, previousPhotos: viewImages,
+      financialBalances: role === "admin", internalNotes: read, identityFields: read,
     },
   };
 }

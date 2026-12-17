@@ -1,3 +1,4 @@
+import { isWorkspaceLimit } from "./ortho-workspace-limits";
 import { DEFAULT_DOCTOR_PERMISSIONS, parseDoctorPermissions, type DoctorPermissions } from "./doctor-permissions";
 import { classifyStaffPermissionEnvelope, isPlainCapabilityRecord } from "./staff-permission-envelope";
 
@@ -16,6 +17,11 @@ export function doctorPermissionDraftDelta(persisted: string | null, draft: unkn
   const current = parseDoctorPermissions(persisted, "doctor");
   const entries: [string, unknown][] = [];
   for (const [key, value] of Object.entries(draft)) {
+    if (isWorkspaceLimit(key)) {
+      if (typeof value !== "boolean") return null;
+      if (value !== (current[key] === true)) entries.push([key, value]);
+      continue;
+    }
     if (!knownKeys.some((known) => known === key) || (key === "financialScope"
       ? value !== "own_commissions_only" && value !== "clinic_and_own"
       : typeof value !== "boolean")) return null;
