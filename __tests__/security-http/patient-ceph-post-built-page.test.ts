@@ -141,15 +141,20 @@ async function fixture(width: number) {
     await nav.getByRole("button", { name: "القياسات والتحليلات", exact: true }).click();
     const area = page.getByTestId("mini-ceph-raster");
     await area.waitFor();
-    const place = (x: number, y: number) => area.evaluate((element, coords) => {
+    const place = (x: number, y: number, isPrimary = true) => area.evaluate((element, coords) => {
       const bounds = element.getBoundingClientRect();
       element.dispatchEvent(new PointerEvent("pointerdown", {
         bubbles: true,
         button: 0,
+        pointerType: "mouse",
+        isPrimary: coords.isPrimary,
         clientX: bounds.left + bounds.width * coords.x,
         clientY: bounds.top + bounds.height * coords.y,
       }));
-    }, { x, y });
+    }, { x, y, isPrimary });
+    await page.getByRole("button").filter({ hasText: /^S$/ }).click();
+    await place(0.14, 0.15, false);
+    await expect.poll(() => area.locator('[data-landmark="S"]').count()).toBe(0);
     for (const [point, x, y] of [["S", 0.3, 0.3], ["N", 0.5, 0.3], ["A", 0.4, 0.5], ["B", 0.4, 0.7]] as const) {
       await page.getByRole("button").filter({ hasText: new RegExp(`^${point}( ✓)?$`) }).click();
       await place(x, y);

@@ -351,7 +351,7 @@ export async function renderCephalometricTracingImage(
   const img = await loadImageElement(baseB64);
   if (!img) return baseB64;
 
-  // CephTracingStudio uses a 1:1 square stage with object-contain
+  // Fit the source raster into a square export without changing its aspect ratio.
   const S = 1200;
   const canvas = document.createElement('canvas');
   canvas.width = S;
@@ -376,7 +376,9 @@ export async function renderCephalometricTracingImage(
   ctx.drawImage(img, drawX, drawY, drawW, drawH);
   ctx.restore();
 
-  const pt = (k: string) => (lm[k] ? { x: lm[k].x * S, y: lm[k].y * S } : null);
+  // Mini normalizes both the landmarks and the ruler to the image, excluding the matte.
+  const project = (p: Point2D) => ({ x: drawX + p.x * drawW, y: drawY + p.y * drawH });
+  const pt = (k: string) => lm[k] ? project(lm[k]) : null;
 
   // 1. Cranial Base S-N & Ba-S & Jarabak N-S-Ar-Go-Me
   const pS = pt('S');
@@ -494,8 +496,8 @@ export async function renderCephalometricTracingImage(
 
   // Calibration Ruler if present
   if (media.calibration?.p1 && media.calibration?.p2) {
-    const c1 = { x: media.calibration.p1.x * S, y: media.calibration.p1.y * S };
-    const c2 = { x: media.calibration.p2.x * S, y: media.calibration.p2.y * S };
+    const c1 = project(media.calibration.p1);
+    const c2 = project(media.calibration.p2);
     drawDoubleArrow(ctx, c1.x, c1.y, c2.x, c2.y, '#f5922e', 2.4);
     if (media.calibration.knownMm) {
       drawPillBadge(ctx, `${media.calibration.knownMm} mm`, (c1.x + c2.x) / 2 + 8, (c1.y + c2.y) / 2 - 12, {
@@ -509,8 +511,7 @@ export async function renderCephalometricTracingImage(
 
   // Landmark Pins
   for (const [k, rawPt] of Object.entries(lm)) {
-    const px = rawPt.x * S;
-    const py = rawPt.y * S;
+    const { x: px, y: py } = project(rawPt);
     const isSoft = ['Pn', 'Col', 'Sn', 'Ls', 'Li', 'PogS'].includes(k);
     const isDent = ['U1Tip', 'U1Apex', 'L1Tip', 'L1Apex', 'U6', 'L6'].includes(k);
     const col = isSoft ? '#22c55e' : isDent ? '#fb7185' : '#38bdf8';

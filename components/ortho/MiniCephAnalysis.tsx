@@ -30,6 +30,7 @@ import {
 } from "@/lib/orthocore/orthoMath";
 import { renderCephalometricTracingImage } from "@/lib/orthocore/canvasTracingRenderer";
 import { editMiniCephLandmark, nudgeMiniCephLandmark, MINI_CEPH_EDIT_LIMIT } from "@/lib/mini-ceph-landmark-edit";
+import { sampleCephImage } from "@/lib/mini-ceph-profile";
 import { suggestMiniCephLandmarks } from "@/lib/mini-ceph-landmark-suggest";
 import { compileMiniCephTrace, type VerifiedMiniCephRaster } from "@/lib/mini-ortho-ceph-trace";
 
@@ -241,7 +242,7 @@ export function MiniCephAnalysis({ documents, traces, canDraw, onSave, registerG
       </div>
 
       <TracePanel
-        key={`${active.documentId}:${active.stage}:${active.width}x${active.height}`}
+        key={`${active.patientId}:${active.caseId}:${active.documentId}:${active.stage}:${active.width}x${active.height}`}
         doc={active}
         allDocuments={documents}
         saved={saved}
@@ -342,6 +343,16 @@ function NormMeter({ metricKey, value }: { metricKey: string; value: number }) {
   );
 }
 
+type TraceSnapshot = {
+  landmarks: Record<string, Point2D>;
+  suggestedKeys: Set<string>;
+  adjusted: Set<string>;
+};
+
+function snapshot(landmarks: Record<string, Point2D>): TraceSnapshot {
+  return { landmarks, suggestedKeys: new Set(), adjusted: new Set() };
+}
+
 function TracePanel({
   doc,
   allDocuments,
@@ -361,10 +372,12 @@ function TracePanel({
 }) {
   const latest = saved[0];
   const [system, setSystem] = useState<CephSystemId>(latest?.system ?? "all");
-  const [landmarks, setLandmarks] = useState<Record<string, Point2D>>(latest?.landmarks ?? {});
-  const [suggestedKeys, setSuggestedKeys] = useState<Set<string>>(() => new Set());
-  const [past, setPast] = useState<Record<string, Point2D>[]>([]);
-  const [future, setFuture] = useState<Record<string, Point2D>[]>([]);
+  const [current, setCurrent] = useState(() => snapshot(latest?.landmarks ?? {}));
+  const { landmarks, suggestedKeys, adjusted } = current;
+  const [past, setPast] = useState<TraceSnapshot[]>([]);
+  const [future, setFuture] = useState<TraceSnapshot[]>([]);
+  const [facingLeft, setFacingLeft] = useState(false);
+  const imageRef = useRef<HTMLImageElement | null>(null);
   const [tool, setTool] = useState<string>("S");
   const [first, setFirst] = useState<Point2D | null>(latest?.calibration?.first ?? null);
   const [second, setSecond] = useState<Point2D | null>(latest?.calibration?.second ?? null);
@@ -393,7 +406,7 @@ function TracePanel({
 
   const [draggingKey, setDraggingKey] = useState<string | null>(null);
   const panStartRef = useRef<{ clientX: number; clientY: number; origX: number; origY: number } | null>(null);
-  const dragOriginRef = useRef<Record<string, Point2D> | null>(null);
+  const dragOriginRef = useRef<TraceSnapshot | null>(null);
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
 
@@ -412,7 +425,7 @@ function TracePanel({
     return first && second && Number.isFinite(distance) && distance > 0 ? { first, second, mm: distance } : null;
   }, [first, second, mm]);
 
-  // Exclude unreviewed geometric suggestions from all computed clinical metrics until explicitly reviewed/adjusted by the clinician.
+  // Exclude unreviewed geometric suggestions from all computed clinical metrics until explicitly confirmed by the clinician.
   const reviewedLandmarks = useMemo(() => {
     if (suggestedKeys.size === 0) return landmarks;
     const filtered: Record<string, Point2D> = {};
@@ -459,11 +472,11 @@ function TracePanel({
       selectedSuper.trace.landmarks,
       selectedSuper.doc.width,
       selectedSuper.doc.height,
-      landmarks,
+      reviewedLandmarks,
       doc.width,
       doc.height,
     );
-  }, [selectedSuper, landmarks, doc.width, doc.height]);
+  }, [selectedSuper, reviewedLandmarks, doc.width, doc.height]);
 
   useEffect(() => {
     guard.current = () => !saving && (!dirty || window.confirm(leaveWarning));
@@ -479,34 +492,46 @@ function TracePanel({
     return () => window.removeEventListener("beforeunload", beforeUnload);
   }, [dirty, saving]);
 
-  const commitLandmarks = useCallback((next: Record<string, Point2D>, prevSnapshot: Record<string, Point2D>) => {
-    setPast((stack) => [...stack.slice(-MINI_CEPH_EDIT_LIMIT + 1), prevSnapshot]);
+  // Coordinates and review state must travel together through undo, redo and drag.
+  const commit = (next: TraceSnapshot) => {
+    setPast(stack => [...stack.slice(-MINI_CEPH_EDIT_LIMIT + 1), current]);
     setFuture([]);
-    setLandmarks(next);
+    setCurrent(next);
     setDirty(true);
     setNotice("");
     setError("");
-  }, []);
+  };
+
+  const edited = (next: Record<string, Point2D>, key: string): TraceSnapshot => {
+    const state = { landmarks: next, suggestedKeys: new Set(suggestedKeys), adjusted: new Set(adjusted) };
+    if (!next[key]) {
+      state.suggestedKeys.delete(key);
+      state.adjusted.delete(key);
+    } else if (suggestedKeys.has(key)) {
+      state.adjusted.add(key);
+    }
+    return state;
+  };
 
   const handleUndo = useCallback(() => {
-    if (past.length === 0) return;
-    const previous = past[past.length - 1];
-    setPast((stack) => stack.slice(0, -1));
-    setFuture((stack) => [landmarks, ...stack.slice(0, MINI_CEPH_EDIT_LIMIT - 1)]);
-    setLandmarks(previous);
+    if (past.length === 0 || draggingKey) return;
+    setPast(stack => stack.slice(0, -1));
+    setFuture(stack => [current, ...stack.slice(0, MINI_CEPH_EDIT_LIMIT - 1)]);
+    setCurrent(past[past.length - 1]);
     setDirty(true);
     setNotice("");
-  }, [past, landmarks]);
+    setError("");
+  }, [past, current, draggingKey]);
 
   const handleRedo = useCallback(() => {
-    if (future.length === 0) return;
-    const next = future[0];
-    setFuture((stack) => stack.slice(1));
-    setPast((stack) => [...stack.slice(-MINI_CEPH_EDIT_LIMIT + 1), landmarks]);
-    setLandmarks(next);
+    if (future.length === 0 || draggingKey) return;
+    setFuture(stack => stack.slice(1));
+    setPast(stack => [...stack.slice(-MINI_CEPH_EDIT_LIMIT + 1), current]);
+    setCurrent(future[0]);
     setDirty(true);
     setNotice("");
-  }, [future, landmarks]);
+    setError("");
+  }, [future, current, draggingKey]);
 
   const toNormalized = (clientX: number, clientY: number): Point2D | null => {
     const rect = stageRef.current?.getBoundingClientRect();
@@ -552,14 +577,8 @@ function TracePanel({
       return;
     }
     const next = editMiniCephLandmark(landmarks, tool, pt);
-    if (!next) return;
-    commitLandmarks(next, landmarks);
-    setSuggestedKeys((prev) => {
-      if (!prev.has(tool)) return prev;
-      const copy = new Set(prev);
-      copy.delete(tool);
-      return copy;
-    });
+    if (next === landmarks) return;
+    commit(edited(next, tool));
     const currentIdx = CEPH_LANDMARKS_CATALOG.findIndex((item) => item.key === tool);
     const nextUnplaced = CEPH_LANDMARKS_CATALOG.slice(currentIdx + 1).find((item) => !next[item.key]);
     if (!landmarks[tool] && nextUnplaced) setTool(nextUnplaced.key);
@@ -575,6 +594,7 @@ function TracePanel({
   };
 
   const handleStagePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (draggingKey || e.isPrimary === false) return;
     if (panMode || e.button === 1) {
       e.preventDefault();
       panStartRef.current = { clientX: e.clientX, clientY: e.clientY, origX: pan.x, origY: pan.y };
@@ -582,7 +602,7 @@ function TracePanel({
       safeCapture(e.currentTarget, e.pointerId);
       return;
     }
-    if (!canAct || e.button !== 0 || draggingKey) return;
+    if (!canAct || e.button !== 0) return;
     updateLoupeFromPointer(e.clientX, e.clientY, e.pointerType);
     const pt = toNormalized(e.clientX, e.clientY);
     if (!pt) return;
@@ -592,7 +612,8 @@ function TracePanel({
       // Allow sliding finger immediately after touch placement to fine-tune the landmark with the loupe!
       const placedKey = tool !== "cal1" && tool !== "cal2" ? tool : null;
       if (placedKey) {
-        dragOriginRef.current = landmarks;
+        // placeAt already recorded this touch gesture.
+        dragOriginRef.current = null;
         setDraggingKey(placedKey);
         safeCapture(e.currentTarget, e.pointerId);
       }
@@ -608,29 +629,24 @@ function TracePanel({
       return;
     }
     updateLoupeFromPointer(e.clientX, e.clientY, e.pointerType);
-    if (!draggingKey || !canAct) return;
+    if (!draggingKey || !canAct || e.isPrimary === false) return;
     const pt = toNormalized(e.clientX, e.clientY);
     if (!pt) return;
-    setLandmarks((prev) => ({ ...prev, [draggingKey]: pt }));
-    setSuggestedKeys((prev) => {
-      if (!prev.has(draggingKey)) return prev;
-      const copy = new Set(prev);
-      copy.delete(draggingKey);
-      return copy;
-    });
+    setCurrent(edited({ ...landmarks, [draggingKey]: pt }, draggingKey));
     setDirty(true);
     setNotice("");
   };
 
   const handleStagePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.isPrimary === false) return;
     panStartRef.current = null;
     if (draggingKey) {
-      if (dragOriginRef.current) {
+      if (dragOriginRef.current && dragOriginRef.current !== current) {
         const origin = dragOriginRef.current;
         setPast((stack) => [...stack.slice(-MINI_CEPH_EDIT_LIMIT + 1), origin]);
         setFuture([]);
-        dragOriginRef.current = null;
       }
+      dragOriginRef.current = null;
       setDraggingKey(null);
       if (e.pointerType === "touch") {
         setCursorLoupe(null);
@@ -640,7 +656,7 @@ function TracePanel({
   };
 
   const handleKey = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    if (!canAct) return;
+    if (!canAct || draggingKey) return;
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
       e.preventDefault();
       if (e.shiftKey) handleRedo();
@@ -666,46 +682,43 @@ function TracePanel({
     const nudged = nudgeMiniCephLandmark(landmarks[tool], delta[0], delta[1], doc.width, doc.height);
     const next = editMiniCephLandmark(landmarks, tool, nudged);
     if (next === landmarks) return;
-    commitLandmarks(next, landmarks);
+    commit(edited(next, tool));
   };
 
   const removePoint = () => {
-    if (!canAct || tool === "cal1" || tool === "cal2" || !landmarks[tool]) return;
+    if (!canAct || draggingKey || tool === "cal1" || tool === "cal2" || !landmarks[tool]) return;
     const next = editMiniCephLandmark(landmarks, tool, null);
-    if (!next) return;
-    commitLandmarks(next, landmarks);
-    setSuggestedKeys((prev) => {
-      const copy = new Set(prev);
-      copy.delete(tool);
-      return copy;
-    });
+    if (next !== landmarks) commit(edited(next, tool));
   };
 
   const handleSuggestGeometricLandmarks = () => {
-    if (!canAct) return;
-    const result = suggestMiniCephLandmarks(doc.width, doc.height, landmarks);
-    if (result.suggestedKeys.length === 0) {
+    if (!canAct || draggingKey) return;
+    const result = suggestMiniCephLandmarks(doc.width, doc.height, reviewedLandmarks, {
+      raster: sampleCephImage(imageRef.current), facingLeft,
+    });
+    if (!result.suggestedKeys.length) {
       setNotice("جميع المعالم محددة بالفعل على هذه الأشعة.");
       return;
     }
-    commitLandmarks(result.landmarks, landmarks);
-    setSuggestedKeys((prev) => {
-      const next = new Set(prev);
-      for (const k of result.suggestedKeys) next.add(k);
-      return next;
-    });
-    setNotice(
-      result.usedAnchorFrame
-        ? `تم وضع ${result.suggestedKeys.length} موضعًا هندسيًا أوليًا بالاعتماد على S و N. هذه مواضع استرشادية غير معتمدة — يرجى مراجعتها وتعديلها يدويًا قبل الحفظ.`
-        : `تم وضع ${result.suggestedKeys.length} موضعًا هندسيًا أوليًا (يمكنك ضبط S و N أولًا لتحسين المحاذاة). يرجى مراجعة كل نقطة يدويًا قبل الحفظ.`,
-    );
+    // Preserve adjustments still awaiting confirmation without treating them as anchors.
+    for (const key of adjusted) result.landmarks[key] = landmarks[key];
+    commit({ landmarks: result.landmarks, suggestedKeys: new Set(result.suggestedKeys), adjusted });
+    setPanMode(false);
+    setTool(result.suggestedKeys[0]);
+    const method = {
+      SN: "محاذاة النقطتين S وN",
+      NMe: "محاذاة النقطتين N وMe",
+      profile: "تقدير حدود الأنف والذقن من الصورة محليًا",
+      template: "قالب هندسي تقريبي لتعذّر تحديد حدود الوجه. راجع اتجاه الوجه وثبّت S وN لتحسين المحاذاة",
+    }[result.registration];
+    const clipped = result.clipped.filter(key => !adjusted.has(key));
+    setNotice(method + (clipped.length ? " · راجع مواضع الحافة " + clipped.join("، ") : ""));
   };
 
   const openSaved = (trace: MiniCephSavedTrace) => {
     if (dirty && !window.confirm(leaveWarning)) return;
     setSystem(trace.system);
-    setLandmarks(trace.landmarks);
-    setSuggestedKeys(new Set());
+    setCurrent(snapshot(trace.landmarks));
     setPast([]);
     setFuture([]);
     setFirst(trace.calibration?.first ?? null);
@@ -719,8 +732,7 @@ function TracePanel({
 
   const startFresh = () => {
     if (dirty && !window.confirm(leaveWarning)) return;
-    setLandmarks({});
-    setSuggestedKeys(new Set());
+    setCurrent(snapshot({}));
     setPast([]);
     setFuture([]);
     setFirst(null);
@@ -731,35 +743,34 @@ function TracePanel({
     setError("");
   };
 
+  const selectNext = (pending: Set<string>) => {
+    const keys = [...pending];
+    if (keys.length) setTool(keys[(keys.indexOf(tool) + 1) % keys.length]);
+  };
+
   const confirmSuggestedLandmark = (key: string) => {
-    if (!suggestedKeys.has(key)) return;
-    setSuggestedKeys((prev) => {
-      const next = new Set(prev);
-      next.delete(key);
-      return next;
-    });
-    setDirty(true);
-    setNotice(`تم تأكيد مراجعة النقطة (${key}) وإدراجها في الحسابات.`);
-    setError("");
+    if (!canAct || draggingKey || !suggestedKeys.has(key)) return;
+    const pending = new Set(suggestedKeys);
+    pending.delete(key);
+    const edits = new Set(adjusted);
+    edits.delete(key);
+    commit({ landmarks, suggestedKeys: pending, adjusted: edits });
+    if (pending.size) selectNext(suggestedKeys);
+    setNotice(`تم تأكيد النقطة (${key}) وإدراجها في الحسابات.`);
   };
 
   const discardUnreviewedSuggestions = () => {
-    if (suggestedKeys.size === 0) return;
-    const cleaned: Record<string, Point2D> = {};
-    for (const [key, pt] of Object.entries(landmarks)) {
-      if (!suggestedKeys.has(key)) cleaned[key] = pt;
-    }
-    setSuggestedKeys(new Set());
-    commitLandmarks(cleaned, landmarks);
+    if (!canAct || draggingKey || !suggestedKeys.size) return;
+    commit(snapshot(reviewedLandmarks));
     setNotice("تم حذف جميع النقاط المقترحة غير المراجَعة.");
   };
 
   const save = async () => {
     if (suggestedKeys.size > 0) {
-      setError("يمنع حفظ المسودة قبل مراجعة جميع النقاط المقترحة هندسيًا أو حذف غير المراجَع منها.");
+      setError("يمنع حفظ المسودة قبل مراجعة جميع النقاط المقترحة أو حذف غير المراجَع منها.");
       return;
     }
-    if (!canAct || !dirty || !computed.ok || inFlight.current) return;
+    if (!canAct || draggingKey || !dirty || !computed.ok || inFlight.current) return;
     inFlight.current = true;
     setSaving(true);
     setError("");
@@ -777,7 +788,7 @@ function TracePanel({
   };
 
   const handleExportTracedPng = async () => {
-    if (exportingPng || Object.keys(landmarks).length === 0) return;
+    if (exportingPng || suggestedKeys.size || Object.keys(landmarks).length === 0) return;
     setExportingPng(true);
     try {
       const dataUrl = await renderCephalometricTracingImage(
@@ -822,7 +833,7 @@ function TracePanel({
           normSource: schoolRef.citation,
           calibrationValid: Boolean(calibration),
           calibrationSource: calibration ? "ruler" : "none",
-          landmarks,
+          landmarks: reviewedLandmarks,
           metrics: computed.ok ? computed.metrics : [],
           examiner: "",
           createdAt: new Date().toISOString(),
@@ -1023,7 +1034,8 @@ function TracePanel({
         )}
 
         {/* Placed Landmarks */}
-        {Object.entries(landmarks).map(([key, p]) => {
+        {/* Draw the active handle last so adjacent contacts remain editable via the list. */}
+        {Object.entries(landmarks).sort(([a], [b]) => Number(a === tool) - Number(b === tool)).map(([key, p]) => {
           const isSelected = key === tool;
           const isSuggested = suggestedKeys.has(key);
           const cx = p.x * doc.width;
@@ -1044,10 +1056,11 @@ function TracePanel({
                   isLoupeCopy
                     ? undefined
                     : (ev) => {
-                        if (!canAct || panMode) return;
+                        if (!canAct || panMode || ev.button !== 0 || ev.isPrimary === false || draggingKey) return;
                         ev.stopPropagation();
                         setTool(key);
-                        dragOriginRef.current = landmarks;
+                        stageRef.current?.focus({ preventScroll: true });
+                        dragOriginRef.current = current;
                         setDraggingKey(key);
                         updateLoupeFromPointer(ev.clientX, ev.clientY, ev.pointerType);
                         safeCapture(stageRef.current, ev.pointerId);
@@ -1076,6 +1089,7 @@ function TracePanel({
   };
 
   const placedCount = Object.keys(landmarks).length;
+  const suggestionLabel = suggestedKeys.size ? "تحديث الاقتراحات غير المعدّلة" : "اقتراح كل النقاط المتبقية";
   const activeMeta = CEPH_LANDMARKS_CATALOG.find((item) => item.key === tool);
   const schoolRef = schoolCitations[system] ?? schoolCitations.all;
 
@@ -1324,7 +1338,7 @@ function TracePanel({
           {/* Export & Print */}
           <button
             type="button"
-            disabled={exportingPng || placedCount === 0}
+            disabled={exportingPng || placedCount === 0 || suggestedKeys.size > 0}
             onClick={() => void handleExportTracedPng()}
             className="inline-flex items-center gap-1 rounded-lg bg-teal-700 hover:bg-teal-600 px-2.5 py-1 font-semibold text-white disabled:opacity-40"
           >
@@ -1334,7 +1348,7 @@ function TracePanel({
           <button
             type="button"
             data-testid="mini-ceph-print-btn"
-            disabled={placedCount === 0}
+            disabled={placedCount === 0 || suggestedKeys.size > 0}
             onClick={() => setShowPrintModal(true)}
             className="inline-flex items-center gap-1 rounded-lg bg-slate-700 hover:bg-slate-600 px-2.5 py-1 font-semibold text-white disabled:opacity-40"
           >
@@ -1373,13 +1387,15 @@ function TracePanel({
       {suggestedKeys.size > 0 && (
         <div role="status" data-testid="mini-ceph-unreviewed-guard" className="rounded-xl border border-amber-300 bg-amber-50 px-3 py-2.5 text-xs text-amber-950 space-y-2">
           <p>
-            <strong>حاجز أمان سريري:</strong> توجد {suggestedKeys.size} نقطة مقترحة هندسيًا غير مراجَعة (باللون الأصفر) — هذه مواضع هندسية أولية وليست تحليلًا آليًا للصورة. <strong>تُستبعد تلقائيًا من جميع الحسابات ويُمنع الحفظ</strong> حتى تحرّك/تؤكد كل نقطة أو تحذف النقاط غير المراجَعة.
+            <strong>باقي {suggestedKeys.size} نقطة للمراجعة.</strong> الأصفر موضع تقريبي. اسحب النقطة أو عدّلها بالأسهم ثم أكّدها.
+            لا تدخل النقاط الصفراء في القياسات. يتاح الحفظ والتصدير والطباعة بعد تأكيدها أو حذفها.
           </p>
           {canDraw && (
             <div className="flex flex-wrap items-center gap-2">
               {suggestedKeys.has(tool) && (
                 <button
                   type="button"
+                  disabled={!canAct || Boolean(draggingKey)}
                   data-testid="mini-ceph-confirm-suggested-point"
                   onClick={() => confirmSuggestedLandmark(tool)}
                   className="rounded-lg bg-emerald-700 px-2.5 py-1 font-semibold text-white hover:bg-emerald-800"
@@ -1389,6 +1405,16 @@ function TracePanel({
               )}
               <button
                 type="button"
+                data-testid="mini-ceph-next-suggestion"
+                disabled={!canAct}
+                onClick={() => selectNext(suggestedKeys)}
+                className="rounded-lg border border-amber-500 bg-white px-2.5 py-1"
+              >
+                التالية دون تأكيد
+              </button>
+              <button
+                type="button"
+                disabled={!canAct || Boolean(draggingKey)}
                 data-testid="mini-ceph-discard-suggested-btn"
                 onClick={discardUnreviewedSuggestions}
                 className="rounded-lg border border-rose-300 bg-white px-2.5 py-1 font-semibold text-rose-800 hover:bg-rose-50"
@@ -1405,6 +1431,11 @@ function TracePanel({
         <div className="flex flex-wrap items-center gap-2 text-xs">
           {canDraw && (
             <>
+              <label className="inline-flex items-center gap-1">
+                <input type="checkbox" checked={facingLeft} disabled={!canAct}
+                  onChange={e => setFacingLeft(e.target.checked)} />
+                الوجه لليسار
+              </label>
               <button
                 type="button"
                 data-testid="mini-ceph-suggest-btn"
@@ -1413,7 +1444,7 @@ function TracePanel({
                 className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 font-semibold text-amber-950 hover:bg-amber-100 disabled:opacity-50"
               >
                 <Sparkles className="w-3.5 h-3.5 text-amber-700" />
-                <span>اقتراح مواضع هندسية أولية</span>
+                <span>{suggestionLabel}</span>
               </button>
               <button
                 type="button"
@@ -1451,14 +1482,14 @@ function TracePanel({
 
         <div className="flex flex-wrap items-center gap-2 text-xs">
           <span className="rounded-md bg-slate-100 px-2 py-1 font-mono text-slate-700">
-            {placedCount}/{CEPH_LANDMARKS_CATALOG.length} معلم
+            {Object.keys(reviewedLandmarks).length}/{CEPH_LANDMARKS_CATALOG.length} معلم مُراجَع
           </span>
           {canDraw && (
             <button
               type="button"
               disabled={!canAct || !dirty || !computed.ok || suggestedKeys.size > 0}
               onClick={() => void save()}
-              title={suggestedKeys.size > 0 ? "راجع أو احذف النقاط المقترحة هندسيًا قبل الحفظ" : undefined}
+              title={suggestedKeys.size > 0 ? "راجع أو احذف النقاط المقترحة قبل الحفظ" : undefined}
               className="inline-flex items-center gap-1.5 rounded-lg bg-navy-900 hover:bg-navy-800 px-3.5 py-1.5 font-semibold text-white disabled:opacity-40"
             >
               <Save className="w-3.5 h-3.5" />
@@ -1535,7 +1566,7 @@ function TracePanel({
         </div>
 
         {/* Column 2: Interactive Dark Radiology Viewport + Local Magnifier Loupe */}
-        <div className="min-w-0 rounded-xl bg-slate-950 p-2 border border-slate-800">
+        <div className="min-w-0 rounded-xl bg-slate-950 p-2 border border-slate-800 print:hidden">
           <div
             ref={viewportRef}
             dir="ltr"
@@ -1565,6 +1596,7 @@ function TracePanel({
               }}
             >
               <img
+                ref={imageRef}
                 src={`/api/documents/${doc.documentId}`}
                 alt={doc.title}
                 draggable={false}
@@ -1737,7 +1769,7 @@ function TracePanel({
             </dl>
           ) : (
             <p className="text-xs text-slate-600">
-              ضع المعالم على الأشعة (أو استخدم «اقتراح مواضع هندسية أولية» ثم راجعها يدويًا) لإظهار القياسات السيفالومترية.
+              ضع المعالم على الأشعة (أو استخدم «{suggestionLabel}» ثم راجعها يدويًا) لإظهار القياسات السيفالومترية.
             </p>
           )}
 
@@ -1783,7 +1815,7 @@ function TracePanel({
       </div>
 
       {/* Print Cephalometric Sheet Portal */}
-      {showPrintModal &&
+      {showPrintModal && suggestedKeys.size === 0 &&
         typeof document !== "undefined" &&
         createPortal(
           <div

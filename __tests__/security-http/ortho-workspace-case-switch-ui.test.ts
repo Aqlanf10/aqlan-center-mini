@@ -338,7 +338,7 @@ it("saves and reloads tracing from unified analysis with the matching lateral ra
     await expect.poll(() => byName("معايرة نقطتين").isEnabled()).toBe(true);
     const place = (x: number, y: number) => area.evaluate((element, { x, y }) => {
       const bounds = element.getBoundingClientRect();
-      element.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0,
+      element.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerType: "mouse", isPrimary: true,
         clientX: bounds.left + bounds.width * x, clientY: bounds.top + bounds.height * y }));
     }, { x, y });
     const loupe = page.getByTestId("mini-ceph-loupe");
