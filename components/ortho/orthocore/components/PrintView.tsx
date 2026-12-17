@@ -35,6 +35,7 @@ export function PrintView({
   patient,
   anonymize = false,
   narrativeOnly = false,
+  slidesOnly = false,
   customNarrativeTitle,
   customNarrativeBody,
   onClose,
@@ -45,6 +46,7 @@ export function PrintView({
   patient?: PatientCase;
   anonymize?: boolean;
   narrativeOnly?: boolean;
+  slidesOnly?: boolean;
   customNarrativeTitle?: string;
   customNarrativeBody?: string;
   onClose: () => void;
@@ -59,7 +61,7 @@ export function PrintView({
     treatmentPlanAndMechanics: Boolean(patient),
     sessionsSummary: Boolean(patient && patient.sessions.length > 0),
     retentionProtocol: Boolean(patient),
-    diagnosticMedia: photos.length > 0,
+    diagnosticMedia: !slidesOnly && photos.length > 0,
   });
 
   const toggle = (k: keyof PrintDossierSections) =>
@@ -69,20 +71,27 @@ export function PrintView({
     ? Object.values(patient.clinicalExam.fdiChart ?? {}).filter((entry) => entry.status !== "present" || entry.note)
     : [];
 
+  const eligibleAnalyses = (patient?.analyses ?? []).filter(a => {
+    if (("archivedAt" in a && a.archivedAt) || ("archived" in a && a.archived) ||
+        ("status" in a && a.status === "archived") || ("approvalStatus" in a && a.approvalStatus === "archived")) return false;
+    if (a.analysisType !== "cephalometric" && a.analysisType !== "photo_analysis") return true;
+    return photos.some(p => p.id === a.linkedMediaId && p.stage === a.stage &&
+      p.url === "/api/documents/" + p.id.slice(4));
+  });
   const cephAnalyses = patient
-    ? patient.analyses.filter((a) => a.analysisType === "cephalometric")
+    ? eligibleAnalyses.filter((a) => a.analysisType === "cephalometric")
     : [];
   const castAnalyses = patient
-    ? patient.analyses.filter((a) => a.analysisType === "cast_bolton" || a.analysisType === "mixed_dentition")
+    ? eligibleAnalyses.filter((a) => a.analysisType === "cast_bolton" || a.analysisType === "mixed_dentition")
     : [];
   const photoAnalyses = patient
-    ? patient.analyses.filter((a) => a.analysisType === "photo_analysis")
+    ? eligibleAnalyses.filter((a) => a.analysisType === "photo_analysis")
     : [];
   const scannerAnalyses = patient
-    ? patient.analyses.filter((a) => a.analysisType === "model3d_mesh")
+    ? eligibleAnalyses.filter((a) => a.analysisType === "model3d_mesh")
     : [];
   const cbctAnalyses = patient
-    ? patient.analyses.filter((a) => a.analysisType === "cbct_3d")
+    ? eligibleAnalyses.filter((a) => a.analysisType === "cbct_3d")
     : [];
   const totalDiagnosticAnalyses =
     cephAnalyses.length + castAnalyses.length + photoAnalyses.length + scannerAnalyses.length + cbctAnalyses.length;
@@ -92,6 +101,9 @@ export function PrintView({
       ? STAGE_LABELS[patient.stage]?.ar ?? patient.stage
       : STAGE_LABELS[patient.stage]?.en ?? patient.stage
     : "";
+
+  const remainingPhotos = photos.filter(photo => !sections.presentationSlides ||
+    !deck.slides.some(slide => slide.photoIds?.length === 1 && photo.id === `doc-${slide.photoIds[0]}`));
 
   return createPortal(
     <div
@@ -196,14 +208,51 @@ export function PrintView({
         {/* 2. Server-Verified Presentation Slides */}
         {sections.presentationSlides &&
           deck.slides.map((slide) => (
-            <section key={slide.id} className="border-t border-slate-200 pt-3">
+            <section key={slide.id} data-presentation-slide={slide.id}
+              className={`border-t border-slate-200 pt-3 ${slidesOnly ? "print:break-before-page first-of-type:print:break-before-auto" : ""}`}>
               <h2 className="text-base font-bold text-slate-950">{slide.titleAr}</h2>
               {slide.subtitleAr && <p className="text-xs text-slate-600 mt-0.5">{slide.subtitleAr}</p>}
-              <ul className="mt-2 list-inside list-disc space-y-1 text-sm text-slate-800">
+              {slide.approvalBadgeAr && <p className="text-xs font-semibold text-amber-900">{slide.approvalBadgeAr}</p>}
+              {slide.photoIds && (slidesOnly || sections.diagnosticMedia) && (
+                <div className={slide.photoIds.length > 1 ? "grid grid-cols-3 gap-2" : ""}>
+                  {slide.photoIds.map(id => {
+                    const photo = photos.find(p => p.id === `doc-${id}`);
+                    if (!photo) return null;
+                    return (
+                      <figure key={id} className="relative mx-auto max-w-full" dir="ltr"
+                        style={{ width: slide.photoAspect ? `${55 * slide.photoAspect}vh` : "fit-content" }}>
+                        <img src={photo.url} alt={photo.title} className={slide.photoAspect ? "block w-full h-auto" : "block max-h-[24vh] max-w-full"} />
+                        {slide.drawing && (
+                          <svg data-testid="presentation-trace" className="absolute inset-0 h-full w-full" aria-hidden="true">
+                            {slide.drawing.segments.map(([a,b],i) => (
+                              <line key={i} x1={a.x*100+"%"} y1={a.y*100+"%"} x2={b.x*100+"%"} y2={b.y*100+"%"} stroke="#00cec0" strokeWidth={1.5} />
+                            ))}
+                            {slide.drawing.marks.map(mark => (
+                              <g key={mark.label}>
+                                <circle cx={mark.x*100+"%"} cy={mark.y*100+"%"} r={3} fill="#ffca41" stroke="#102c40" />
+                                <text x={mark.x*100+"%"} y={mark.y*100+"%"} dx={mark.x > .85 ? -5 : 5}
+                                  textAnchor={mark.x > .85 ? "end" : "start"} dy={3} fontSize={10} fill="white" paintOrder="stroke" stroke="#102c40" strokeWidth={2}>{mark.label}</text>
+                              </g>
+                            ))}
+                          </svg>
+                        )}
+                      </figure>
+                    );
+                  })}
+                </div>
+              )}
+              {slide.tables?.map((table,index) => (
+                <table key={index} className="mt-2 w-full border-collapse text-xs">
+                  <thead><tr>{table.headers.map((title,i) => <th key={i} className="border p-2">{title}</th>)}</tr></thead>
+                  <tbody>{table.rows.map((row,i) => <tr key={i}>{row.map((cell,j) =>
+                    <td key={j} className="border p-2">{cell}</td>)}</tr>)}</tbody>
+                </table>
+              ))}
+              {!slide.tables?.length && <ul className="mt-2 list-inside list-disc space-y-1 text-sm text-slate-800">
                 {slide.bulletsAr.map((line, i) => (
                   <li key={i}>{line}</li>
                 ))}
-              </ul>
+              </ul>}
             </section>
           ))}
 
@@ -489,13 +538,13 @@ export function PrintView({
         )}
 
         {/* 10. Verified Clinical Photos Grid */}
-        {sections.diagnosticMedia && photos.length > 0 && (
+        {sections.diagnosticMedia && remainingPhotos.length > 0 && (
           <section className="border-t border-slate-200 pt-4">
             <h2 className="text-base font-bold text-slate-950 mb-3">
               {tr(lang, "الصور والأشعة السريرية الموثّقة", "Verified Clinical Photos & Radiographs")}
             </h2>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              {photos.map((photo) => (
+              {remainingPhotos.map((photo) => (
                 <figure key={photo.id} className="rounded-lg border border-slate-200 p-2 space-y-1.5">
                   <img src={photo.url} alt={photo.title} className="max-h-72 w-full rounded object-contain bg-slate-950" />
                   <figcaption className="text-xs font-semibold text-slate-700">

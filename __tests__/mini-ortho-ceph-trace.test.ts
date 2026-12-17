@@ -109,3 +109,29 @@ describe("Wits on the documented line", () => {
     }
   });
 });
+
+describe("additional traced ceph measurements on a rectangular raster", () => {
+  // Reference geometry in pixels, 10 px/mm. Horizontal FH and occlusal plane, vertical N-Me.
+  const coordinates = {
+    S: [100,100], N: [400,100], Go: [100,340], Me: [400,500], Gn: [400,400],
+    A: [420,200], B: [420,300], Pog: [420,500], ANS: [400,260], PNS: [200,260],
+    Po: [100,160], Or: [300,160], OcclP: [240,320], OcclA: [540,320],
+    L1Tip: [440,310], U1Tip: [470,330],
+  };
+  const landmarks = Object.fromEntries(Object.entries(coordinates).map(([key,[x,y]]) => [key, { x: x/1200, y: y/600 }]));
+  const calibration = { first: { x: .1, y: .1 }, second: { x: .2, y: .1 }, mm: 12 };
+  function read(points = landmarks, scale: typeof calibration | null = calibration) {
+    const result = compileMiniCephTrace(scope, raster, { ...trace, system: "all", landmarks: points, calibration: scale });
+    if (!result.ok) throw Error(result.reason);
+    return Object.fromEntries(result.metrics.map(m => [m.key, m.value]));
+  }
+  it("separates ratios from lengths, and manual projections from inferred planes", () => {
+    // Signed distances in mm: 6000 / hypot(20,400) / 10 and -4000 / hypot(20,200) / 10.
+    expect(read()).toMatchObject({ CONV: 1.5, FH_AB: 90, JARABAK: 60, AB_MAND: 61.9, PP_FH: 0,
+      SN_OCCL: 0, YAXIS: 45, LAFH_RATIO: 60, LAFH: 24, OVERJET: 3, OVERBITE: 2, POG_NB_D: -2, U1_APOG: 5 });
+    expect(read(landmarks, null)).toMatchObject({ LAFH_RATIO: 60, JARABAK: 60, LAFH: null, OVERJET: null, OVERBITE: null });
+    expect(read({ ...landmarks, OcclP: landmarks.OcclA })).toMatchObject({ SN_OCCL: null, OVERJET: null, OVERBITE: null });
+    const mirrored = Object.fromEntries(Object.entries(landmarks).map(([key,p]) => [key, { ...p, x: 1 - p.x }]));
+    expect(read(mirrored)).toMatchObject({ OVERJET: 3, OVERBITE: 2 });
+  });
+});

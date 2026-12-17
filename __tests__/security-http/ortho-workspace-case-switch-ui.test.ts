@@ -221,7 +221,7 @@ it("downloads and inspects zero-photo and one-old-photo presentations for the ch
     await picture.waitFor();
     expect(await page.getByRole("img", { name: foreign.title, exact: true }).count()).toBe(0);
     const selectAll = page.getByRole("button", { name: "تحديد الكل", exact: true });
-    await selectAll.click();
+    expect(await picture.getAttribute("aria-pressed")).toBe("true");
     await page.getByRole("button", { name: "تحديد/إلغاء الكل", exact: true }).click();
     await selectAll.waitFor();
     const exportFile = async (ids: string[]) => {
@@ -380,7 +380,7 @@ it("saves and reloads tracing from unified analysis with the matching lateral ra
     await byName("معايرة نقطتين").click();
     await place(0.1, 0.7);
     await place(0.2, 0.7);
-    for (const [point, x, y] of [["S", 0.3, 0.3], ["N", 0.5, 0.3], ["A", 0.4, 0.5], ["B", 0.4, 0.7]] as const) {
+    for (const [point, x, y] of [["S", 0.3, 0.3], ["N", 0.5, 0.3], ["A", 0.4, 0.5], ["B", 0.4, 0.7], ["Gn", 0.55, 0.8]] as const) {
       await page.getByRole("button").filter({ hasText: new RegExp(`^${point}( ✓)?$`) }).click();
       await place(x, y);
     }
@@ -397,6 +397,8 @@ it("saves and reloads tracing from unified analysis with the matching lateral ra
     expect(row).toMatchObject({ id: receipt.draftId, linkedMediaId: `doc-${doc}`, stage: "T0", approvalStatus: "draft",
       rasterWidth: 240, rasterHeight: 120, calibrationValid: true });
     expect(row.metrics.find((metric: { key: string }) => metric.key === "SNA").value).toBeCloseTo(45, 0);
+    // 60px horizontally and vertically from S to Gn, and horizontal SN.
+    expect(row.metrics.find((metric: { key: string }) => metric.key === "YAXIS").value).toBeCloseTo(45, 0);
     await page.reload();
     await byName("فتح مسودة 1").waitFor();
     expect(await page.getByText("45 deg", { exact: true }).count()).toBeGreaterThan(0);
@@ -410,6 +412,7 @@ it("saves and reloads tracing from unified analysis with the matching lateral ra
     const dialog = page.getByRole("dialog", { name: "معاينة طباعة التحليل السيفالومتري" });
     await dialog.waitFor();
     expect(await dialog.innerText()).toContain("45°");
+    expect(await dialog.innerText()).toContain("محور Y");
     expect((await page.pdf()).subarray(0, 5).toString()).toBe("%PDF-");
     await dialog.getByRole("button", { name: "إغلاق" }).click();
     const later = await page.request.post(`${baseUrl}/api/patients/${patient}/documents`, {
@@ -424,7 +427,45 @@ it("saves and reloads tracing from unified analysis with the matching lateral ra
     expect(await byName("فتح مسودة 1").count()).toBe(0);
     await image.selectOption(String(doc));
     await byName("فتح مسودة 1").waitFor();
+    const sections = page.getByRole("navigation", { name: "أقسام وحدة تقويم الأسنان" });
+    await sections.getByRole("button", { name: "التقارير والطباعة", exact: true }).click();
+    const downloadXml = async () => {
+      const [file] = await Promise.all([page.waitForEvent("download"), byName("تصدير عرض حالة (.pptx)").click()]);
+      return execFileSync("unzip", ["-p", (await file.path())!, "ppt/slides/slide*.xml"], { encoding: "utf8" });
+    };
+    const standard = await downloadXml();
+    expect(standard).not.toContain("Landmark-Gn");
+    expect(standard).not.toContain("محور Y");
+    await page.getByRole("checkbox", { name: "نسخة مراجعة تشمل المسودات المحفوظة" }).check();
+    const review = await downloadXml();
+    expect(review).toContain("Landmark-Gn");
+    expect(review).toContain("محور Y");
+    expect(review).toContain("الفك العلوي لقاعدة الجمجمة");
+    expect(review).toContain("مسودة للمراجعة");
+    expect(review.match(/name="Point-Gn"/g)).toHaveLength(1);
+    await byName("معاينة الشرائح / PDF").click();
+    const preview = page.getByRole("dialog", { name: "معاينة الطباعة", exact: true });
+    const annotated = preview.locator(`[data-presentation-slide="photo-${doc}"]`);
+    const marks = annotated.getByTestId("presentation-trace");
+    await marks.waitFor();
+    expect(await marks.locator("circle").count()).toBe(5);
+    expect(await preview.getByTestId("presentation-trace").count()).toBe(1);
+    expect(await annotated.innerText()).toContain("T0");
+    await preview.getByText("محور Y — SGn مع SN", { exact: true }).waitFor();
+    const printed = execFileSync("pdftotext", ["-", "-"], { input: await page.pdf({ format: "A4" }), encoding: "utf8" });
+    expect(printed).toContain("SGn");
+    await preview.getByRole("button", { name: "إغلاق", exact: true }).click();
+    await page.getByRole("button").filter({has: page.getByRole("img", {name:"Synthetic lateral radiograph",exact:true})}).click();
+    const deselected = await downloadXml();
+    expect(deselected).not.toContain("Landmark-Gn");
+    expect(deselected).not.toContain("محور Y");
+    await byName("معاينة الطباعة / PDF").click();
+    await preview.waitFor();
+    expect(await preview.getByTestId("print-analyses-group-ceph").count()).toBe(0);
+    expect(await preview.getByTestId("presentation-trace").count()).toBe(0);
+    await preview.getByRole("button", { name: "إغلاق", exact: true }).click();
     await switcher(page).selectOption(String(a));
+    await sections.getByRole("button", { name: "القياسات والتحليلات", exact: true }).click();
     await page.getByText("لا توجد أشعة سيفالومترية جانبية صالحة لهذه الحالة.", { exact: false }).waitFor();
     expect(await byName("فتح مسودة 1").count()).toBe(0);
     expect((await authedGet(workspacePath(patient, b), h.sessions.reception)).status).toBe(403);
@@ -500,6 +541,15 @@ async function checkCastPrint(page: Page, metrics: Record<string, string>) {
     expect(await row.locator("td").nth(1).textContent(), metric).toContain(value);
   }
   expect((await page.pdf()).subarray(0, 5).toString()).toBe("%PDF-");
+  await page.getByRole("dialog", { name: "معاينة الطباعة", exact: true }).getByRole("button", { name: "إغلاق", exact: true }).click();
+  await page.getByRole("checkbox", {name:"نسخة مراجعة تشمل المسودات المحفوظة"}).check();
+  await page.getByRole("button", { name: "إلغاء الكل", exact: true }).click();
+  await page.getByRole("checkbox", {name:"قياسات النماذج", exact:true}).check();
+  const [file] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", {name:"تصدير عرض حالة (.pptx)"}).click()]);
+  const xml = execFileSync("unzip", ["-p", (await file.path())!, "ppt/slides/slide*.xml"], {encoding:"utf8"});
+  expect(xml).toContain("مسودة للمراجعة");
+  expect(xml).toContain("<a:tbl>");
+  for (const number of Object.values(metrics)) expect(xml).toContain(`<a:t>${number}</a:t>`);
 }
 
 it("resumes a permanent cast draft without overwriting its historical measurements", async () => {
@@ -1366,5 +1416,68 @@ it("reopens a plan and retention protocol and exports only the selected retentio
     expect(xml).toContain("SYN-UPPER-RET");
     expect(xml).not.toContain("خطة العلاج المعتمدة");
     expect(xml).not.toContain("SYN-PROCEDURE");
+    await tab("خطة العلاج والأجهزة").click();
+    const signed = await savedEdit(page, patient, b, () => button("اعتماد وحفظ نسخة الخطة").click());
+    expect(signed.treatmentPlan.approvedAt).toBeTruthy();
+    await page.reload();
+    await tab("التقارير والطباعة").click();
+    const [approved] = await Promise.all([page.waitForEvent("download"), button("تصدير عرض حالة (.pptx)").click()]);
+    const signedXml = execFileSync("unzip", ["-p", (await approved.path())!, "ppt/slides/slide*.xml"], { encoding: "utf8" });
+    expect(signedXml).toContain("SYN-OBJECTIVE");
+    expect(signedXml).toContain("SYN-PROCEDURE");
+    expect(signedXml).toContain("خطة العلاج المعتمدة");
+  } finally { await page.context().close(); }
+}, 90_000);
+
+it("binds the saved FDI chart to the chosen panorama and keeps the masked export gate closed", async () => {
+  const { patient, a, b } = await patientCases(), page = await doctorPage();
+  page.setDefaultTimeout(12000);
+  const sections = page.getByRole("navigation", { name: "أقسام وحدة تقويم الأسنان" });
+  const tab = (name: string) => sections.getByRole("button", { name, exact:true });
+  const exportButton = page.getByRole("button", {name:"تصدير عرض حالة (.pptx)"});
+  const printButton = page.getByRole("button", {name:"معاينة الشرائح / PDF"});
+  try {
+    const png = await page.evaluate(() => {
+      const c = document.createElement("canvas");
+      c.width = 300; c.height = 120;
+      c.getContext("2d")!.fillRect(0,0,300,120);
+      return c.toDataURL().split(",")[1];
+    });
+    for (const id of [a,b]) {
+      const response = await page.request.post(`${baseUrl}/api/patients/${patient}/documents`, {
+        headers: { Origin: baseUrl }, multipart: {
+          file: { name: "synthetic-opg.png", mimeType: "image/png", buffer: Buffer.from(png, "base64") },
+          title: id === b ? "SYN-OPG" : "SYN-OTHER", kind: "xray", photoStage: "initial",
+          photoView: "panoramic", orthoCaseId: String(id),
+        },
+      });
+      expect(response.status(), await response.text()).toBe(201);
+    }
+    await page.goto(`${baseUrl}/patients/${patient}?tab=treatment&sub=ortho`);
+    await tab("الفحص").click();
+    await page.getByTitle(/^FDI #16 /).click();
+    await savedEdit(page,patient,b,() => page.getByRole("button", {name:"ترميم / حشوة",exact:true}).click());
+    await page.reload();
+    await tab("التقارير والطباعة").click();
+    await page.getByRole("img", {name:"SYN-OPG"}).waitFor();
+    const mask = page.getByRole("checkbox", { name:/إخفاء اسم المريض/ });
+    await mask.check();
+    expect(await exportButton.isDisabled()).toBe(true);
+    expect(await printButton.isDisabled()).toBe(true);
+    await mask.uncheck();
+    const [file] = await Promise.all([page.waitForEvent("download"), exportButton.click()]);
+    const xml = execFileSync("unzip", ["-p", (await file.path())!, "ppt/slides/slide*.xml"], {encoding:"utf8"});
+    expect(xml).toContain("SYN-OPG");
+    expect(xml).not.toContain("SYN-OTHER");
+    expect(xml).toContain("16 · ترميم");
+    expect(xml).not.toContain("17 · موجود");
+    await printButton.click();
+    const dialog = page.getByRole("dialog", {name:"معاينة الطباعة"});
+    await dialog.getByText("16 · ترميم", {exact:true}).waitFor();
+    await dialog.getByRole("img", {name:"SYN-OPG"}).waitFor();
+    const pdf = execFileSync("pdftotext", ["-", "-"], { input: await page.pdf({format:"A4"}), encoding:"utf8" });
+    expect(pdf).toContain("FDI");
+    expect(pdf).toContain("SYN-OPG");
+    expect(pdf).not.toContain("SYN-OTHER");
   } finally { await page.context().close(); }
 }, 90_000);

@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { Client } from "pg";
 import { chromium } from "playwright";
@@ -222,6 +223,23 @@ it("saves partial facial work from the patient file and reopens only the matchin
     expect(await panel.getByLabel("المسافة المعلومة (مم)").inputValue()).toBe("24");
     expect(await panel.getByLabel("وصف المرجع على الصورة").inputValue()).toBe("Synthetic 24 mm reference");
     expect(await area.locator("circle[data-landmark]").count()).toBe(0);
+    const nav = page.getByRole("navigation",{name:"أقسام وحدة تقويم الأسنان"});
+    await nav.getByRole("button",{name:"التقارير والطباعة",exact:true}).click();
+    await page.getByRole("checkbox",{name:"نسخة مراجعة تشمل المسودات المحفوظة"}).check();
+    const [slides] = await Promise.all([page.waitForEvent("download"),page.getByRole("button",{name:"تصدير عرض حالة (.pptx)"}).click()]);
+    const xml = execFileSync("unzip",["-p",(await slides.path())!,"ppt/slides/slide*.xml"],{encoding:"utf8"});
+    expect(xml.match(/name="Point-Tr"/g)).toHaveLength(3);
+    await page.getByRole("button",{name:"معاينة الشرائح / PDF"}).click();
+    const dialog = page.getByRole("dialog",{name:"معاينة الطباعة"});
+    await dialog.getByTestId("presentation-trace").first().waitFor();
+    expect(await dialog.getByTestId("presentation-trace").count()).toBe(3);
+    for (const [index,id] of ids.entries()) {
+      const circles = dialog.locator(`[data-presentation-slide="photo-${id}"] circle`);
+      if (index >= 3) expect(await circles.count()).toBe(0);
+      else expect(parseFloat((await circles.getAttribute("cx"))!)).toBeCloseTo(30 + index * 10, 0);
+    }
+    await dialog.getByRole("button",{name:"إغلاق",exact:true}).click();
+    await analysisTab.click();
     await page.getByTestId("ortho-case-switcher").selectOption(String(otherCase));
     await panel.getByText(/لا توجد صورة أمامية مسجلة لهذه الحالة/).waitFor();
   } finally { await browser.close(); await db.end(); }

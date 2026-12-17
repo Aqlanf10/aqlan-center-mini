@@ -1390,6 +1390,7 @@ function PatientWorkspace({
 
             {activeTab === "reports" && perms.canSection("reports") && (
               <ReportsTab
+                revision={record.revision}
                 saveConfirmed={savingState === "saved"}
                 key={liveCase?.id ?? "intake"}
                 patientId={patientId}

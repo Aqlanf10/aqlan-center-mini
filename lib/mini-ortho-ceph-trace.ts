@@ -1,3 +1,4 @@
+import { supplementalCephMetrics } from "./mini-ceph-supplement";
 import {
   CEPH_LANDMARKS_CATALOG,
   ORTHO_FORMULA_VERSION,
@@ -8,7 +9,7 @@ import {
 import type { AnalysisMetric, RecordStage } from "./orthocore/types";
 
 const landmarkKeys = new Set(CEPH_LANDMARKS_CATALOG.map(landmark => landmark.key));
-const miniFormulaVersion = `${ORTHO_FORMULA_VERSION}+mini-explicit-wits-v1`;
+const miniFormulaVersion = `${ORTHO_FORMULA_VERSION}+mini-explicit-wits-v1+geometry-v2`;
 const systems = new Set<string>(["all", "steiner", "tweed", "downs", "mcnamara", "ricketts", "jarabak", "kim"]);
 
 // Populated by the document resolver, never by the trace submitted by the browser.
@@ -147,6 +148,7 @@ export function compileMiniCephTrace(
   // A first point or calibration is resumable before any metric is available.
   if (!calibration && Object.keys(landmarks).length === 0) return { ok: false, reason: "no_metrics" };
 
+  metrics.push(...supplementalCephMetrics(system, landmarks, raster.width, raster.height, pixelsPerMm));
   // This is readiness only. Approval identity, independent sign-off and versioning belong to the transactional writer.
   return { ok: true, documentId: raster.documentId, stage: raster.stage, system,
     calibration, pixelsPerMm, landmarks, metrics, formulaVersion: miniFormulaVersion,
