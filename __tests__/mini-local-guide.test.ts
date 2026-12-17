@@ -16,7 +16,7 @@ describe("offline Mini guide · synthetic scenarios", () => {
     ["كيف انقل موعد بدون الغيه", "نقل الموعد", "/appointments"],
     ["هل الوقت المقترح للموعد مؤكد؟", "لا يؤكد", "/appointments"],
     ["من فين ابحث برقم الملف؟", "رقم الجوال", "/patients"],
-    ["كيف اطلع فاتورة ثم اسجل سند قبض؟", "فاتورة جديدة", "/finance"],
+    ["كيف اطلع فاتورة ثم اسجل سند قبض؟", "فاتورة / اتفاق علاج", "/patients,/finance"],
     ["كيف احصل دفعة بالدولار؟", "بنفس العملة", "/finance"],
     ["وين الاقي شغل المعمل المتأخر؟", "تستحق اليوم", "/lab"],
     ["كيف اعمل طلب مختبر ثم اسجل استلامه؟", "تم الاستلام من المعمل", "/lab"],
@@ -172,5 +172,19 @@ describe("second dialect review", () => {
  ["كيف أسترجع كلمة السر القديمة؟","مصدر"]
   ])("%s", (q, evidence) => {
     expect(ask(q, owner).answer).toContain(evidence);
+  });
+});
+
+describe("verified account navigation", () => {
+  it("separates new treatment, invoice save and collection in the correct order", () => {
+    const result = ask("كيف اطلع فاتورة ثم اسجل سند قبض؟", desk);
+    const labels = ["«الحساب»", "«فاتورة / اتفاق علاج»", "«العلاج الجديد»", "«احفظ الفاتورة»", "«سند قبض سريع»"];
+    const positions = labels.map(label => result.answer.indexOf(label));
+    expect(positions.every(i => i >= 0)).toBe(true);
+    expect(positions).toEqual([...positions].sort((a,b) => a-b));
+    expect(result.actions?.map(a => a.href)).toEqual(["/patients", "/finance"]);
+  });
+  it("does not turn a currency change into invoice creation", () => {
+    expect(ask("كيف اغير عمله الفاتوره؟", desk).intent).toBe("local_unknown");
   });
 });

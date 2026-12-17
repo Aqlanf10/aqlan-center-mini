@@ -1,6 +1,6 @@
 """Synthetic fail-closed regression checks, no model required."""
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from guide import Guide
 
 class GuardTest(unittest.TestCase):
@@ -31,10 +31,11 @@ class GuardTest(unittest.TestCase):
         self.assertEqual(self.guide.ask("كيف اعمل طلب معمل؟", "owner")["status"], "unknown")
         self.ranker.choose.assert_not_called()
 
+    @patch("guide.narrow", lambda _q, options, _normalize: options)
     def test_output_is_closed(self):
         for value in (999, True, "إجراء غير معتمد", None, {}):
             self.ranker.choose.return_value = value
-            out = self.guide.ask("كيف افتح فاتورة؟", "owner")
+            out = self.guide.ask("كيف افتح موعد؟", "owner")
             self.assertEqual(out["status"], "unknown")
             self.assertFalse(out["sources"])
         self.assertEqual(self.ranker.choose.call_count, 5)
@@ -42,7 +43,7 @@ class GuardTest(unittest.TestCase):
     def test_ordered_invoice(self):
         response = self.guide.ask("كيف اطلع فاتورة ثم اسجل سند قبض؟", "owner")
         self.assertEqual(response["sources"], [("billing_invoices", 2), ("billing_invoices", 4)])
-        self.assertLess(response["answer"].index("فاتورة جديدة"), response["answer"].index("إصدار الفاتورة"))
+        self.assertLess(response["answer"].index("العلاج الجديد"), response["answer"].index("احفظ الفاتورة"))
         self.ranker.choose.assert_not_called()
 
     def test_no_actions(self):

@@ -7,6 +7,7 @@ import unicodedata
 from pathlib import Path
 from baseline import registry
 from retrieval import narrow
+from billing_review import billing_focus, verified_billing
 
 DIGEST = "74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db"
 MESSAGES = {
@@ -52,7 +53,7 @@ WORDS = """
 ممكن لو سمحت اشرح لي طريقه خطوات استخدام دليل مساعده ساعدني ب في علي عند عن
 تسجيل اسجل اضيف اضافه اكتب انزل تنزيل احدد اختار ارفع رفع اطلع قبل بعد حفظ
 له لها حق حقي قسم شاشه خيار زر جديد جديده مطلوب مطلوبه بيانات اسم رقم تلفونه
-هاتف تلفون هاتفه فتح وصل حضر حضوره حضور صاله حاله حضر وصول تاكيد وقت مده طبيب
+هاتف تلفون هاتفه فتح وصل حضر حضوره حضور صاله حاله حضر وصول تاكيد وقت مده طبيب معالج
 دوريه صور صوره شغل رجع طلب استلام استلامه استلم استلمت لون تسليم نوع سن عمل
 مواد نقص حد طلب وحده عمله فتره طبع طباعه تصدير تصديره دخل يوم اعمار
 المستخدمين اعدادات نسخه صرف دفعه ورديه حركه خدمات ضغط اغير اسعار احط اقدر
@@ -129,6 +130,11 @@ class Guide:
         self.enhanced = enhanced
         data = registry()
         self.docs = dict(data["features"])
+        if enhanced:
+            self.docs.pop("billing_invoices", None)
+            verified = verified_billing()
+            if verified:
+                self.docs["billing_invoices"] = verified
         self.profiles = data["profiles"]
         self.model = model
 
@@ -180,15 +186,14 @@ class Guide:
             if not doc or len(doc["steps"]) < max(SECTIONS[topic]):
                 return result("unknown")
             options = {n: doc["steps"][n-1] for n in SECTIONS[topic]}
-            if self.enhanced:
+            if self.enhanced and topic == "billing_invoices":
+                focus = billing_focus(part)
+                options = {focus: options[focus]} if focus in options else {}
+            elif self.enhanced:
                 options = narrow(part, options, clean)
             if not options:
                 return result("unknown")
-            # Creation is an ordered procedure. If both the editor and the
-            # approval step match equally, start at the editor. Never skip it.
-            if self.enhanced and topic == "billing_invoices" and {2, 3} <= options.keys() and contains(part, "اطلع|اعمل|اسوي|جديده"):
-                selected = 2
-            elif self.enhanced and len(options) == 1:
+            if self.enhanced and len(options) == 1:
                 selected = next(iter(options))
             elif self.model is None:
                 return result("clarify")
@@ -207,6 +212,8 @@ class Guide:
                 ("lab", 1): [2, 3],
             }.get((topic, selected), [])
             numbers = [selected, *follow]
+            if self.enhanced and topic == "billing_invoices" and selected == 2:
+                numbers.insert(0, 1)
             lines = [doc["steps"][n-1] for n in numbers]
             ref = "، ".join(map(str, numbers))
             answers.append("\n".join(lines) + f"\nالمصدر — دليل Mini، {doc['name']}، خطوة {ref}")
