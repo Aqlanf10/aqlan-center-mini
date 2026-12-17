@@ -37,6 +37,7 @@ export interface ActiveDraftContext {
 export interface UserConversationMemory {
   version: 1;
   userId: number;
+  sessionId: string;
   activePatientId: number | null;
   activePatientName: string | null;
   activePatientNumber: string | null;
@@ -61,13 +62,52 @@ export interface LearnedPreferenceEntry {
 const MAX_PAYLOAD_BYTES = 12_000;
 const MAX_PREFERENCES_PER_USER = 40;
 const MAX_CLINIC_PREFERENCES = 60;
+const ACTIVE_DRAFT_TTL_MS = 30 * 60 * 1000;
 
 // مخزن احتياطي في الذاكرة عند العمل بدون قاعدة بيانات (الاختبارات المعزولة)
 const inMemoryFallback = new Map<string, string>();
 
-const MEMORY_KEY = (userId: number) => `ai.memory.u.${userId}.v1`;
+export function sanitizeMemorySessionId(raw?: string | null): string {
+  const cleaned = (raw ?? "").trim().replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 40);
+  return cleaned || "default";
+}
+
+const MEMORY_KEY = (userId: number, sessionId?: string | null) =>
+  `ai.memory.u.${userId}.s.${sanitizeMemorySessionId(sessionId)}.v1`;
 const USER_PREFS_KEY = (userId: number) => `ai.learning.u.${userId}.v1`;
 const CLINIC_PREFS_KEY = "ai.learning.clinic.v1";
+
+/**
+ * تبديل المريض النشط بأمان تام: يمسح فوراً اسم المريض السابق ورقمه وأي مسودة مرتبطة به
+ * حتى لا تتسرب أي بيانات من المريض السابق إلى المريض الجديد.
+ */
+export function switchMemoryPatient(
+  memory: UserConversationMemory,
+  nextPatientId: number | null,
+  nextPatientName?: string | null,
+  nextPatientNumber?: string | null,
+): UserConversationMemory {
+  const samePatient =
+    nextPatientId !== null &&
+    memory.activePatientId !== null &&
+    nextPatientId === memory.activePatientId;
+  if (samePatient) {
+    return {
+      ...memory,
+      activePatientName: nextPatientName !== undefined ? nextPatientName : memory.activePatientName,
+      activePatientNumber: nextPatientNumber !== undefined ? nextPatientNumber : memory.activePatientNumber,
+    };
+  }
+  return {
+    ...memory,
+    activePatientId: nextPatientId,
+    activePatientName: nextPatientId !== null ? (nextPatientName ?? null) : null,
+    activePatientNumber: nextPatientId !== null ? (nextPatientNumber ?? null) : null,
+    activeDraft: null,
+    lastTopic: null,
+    lastIntent: null,
+  };
+}
 
 function looksLikePromptInjection(text: string): boolean {
   const norm = normalizeArabic(text);
@@ -102,7 +142,7 @@ async function readSettingBlob(key: string, isDbConnected: boolean): Promise<str
     );
     return rows[0]?.value ?? null;
   } catch {
-    return inMemoryFallback.get(key) ?? null;
+    return null;
   }
 }
 
@@ -110,8 +150,10 @@ async function writeSettingBlob(key: string, value: string, isDbConnected: boole
   if (Buffer.byteLength(value, "utf8") > MAX_PAYLOAD_BYTES) {
     throw new Error("حجم بيانات الذاكرة يتجاوز الحد المسموح.");
   }
-  inMemoryFallback.set(key, value);
-  if (!isDbConnected) return;
+  if (!isDbConnected) {
+    inMemoryFallback.set(key, value);
+    return;
+  }
   try {
     await getPool().query(
       `INSERT INTO settings (key, value, updated_at)
@@ -120,7 +162,7 @@ async function writeSettingBlob(key: string, value: string, isDbConnected: boole
       [key, value],
     );
   } catch {
-    // في الاختبارات بدون جدول settings نكتفي بالمخزن المعزول
+    // في الاختبارات بدون جدول settings نكتفي بعدم الكتابة بدل التلويث عبر الجلسات
   }
 }
 
@@ -128,15 +170,18 @@ export function clearInMemoryAiStoresForTesting(): void {
   inMemoryFallback.clear();
 }
 
-/** قراءة الذاكرة السياقية المعزولة لمستخدم واحد مع إعادة التحقق من صلاحية المريض النشط. */
+/** قراءة الذاكرة السياقية المعزولة لمستخدم وجلسة واحدة مع إعادة التحقق من صلاحية المريض النشط. */
 export async function loadUserMemory(options: {
   userId: number;
+  sessionId?: string | null;
   session: SessionPayload;
   isDbConnected: boolean;
 }): Promise<UserConversationMemory> {
+  const safeSession = sanitizeMemorySessionId(options.sessionId);
   const empty: UserConversationMemory = {
     version: 1,
     userId: options.userId,
+    sessionId: safeSession,
     activePatientId: null,
     activePatientName: null,
     activePatientNumber: null,
@@ -148,19 +193,20 @@ export async function loadUserMemory(options: {
     updatedAt: new Date().toISOString(),
   };
 
-  const raw = await readSettingBlob(MEMORY_KEY(options.userId), options.isDbConnected);
+  const raw = await readSettingBlob(MEMORY_KEY(options.userId, safeSession), options.isDbConnected);
   if (!raw) return empty;
 
   try {
     const parsed = JSON.parse(raw) as Partial<UserConversationMemory>;
     if (parsed.userId !== options.userId) return empty;
+    if (parsed.sessionId && sanitizeMemorySessionId(parsed.sessionId) !== safeSession) return empty;
 
     let activePatientId =
       typeof parsed.activePatientId === "number" && Number.isSafeInteger(parsed.activePatientId) && parsed.activePatientId > 0
         ? parsed.activePatientId
         : null;
-    let activePatientName = typeof parsed.activePatientName === "string" ? parsed.activePatientName.slice(0, 120) : null;
-    let activePatientNumber = typeof parsed.activePatientNumber === "string" ? parsed.activePatientNumber.slice(0, 40) : null;
+    let activePatientName = activePatientId !== null && typeof parsed.activePatientName === "string" ? parsed.activePatientName.slice(0, 120) : null;
+    let activePatientNumber = activePatientId !== null && typeof parsed.activePatientNumber === "string" ? parsed.activePatientNumber.slice(0, 40) : null;
 
     // إعادة فحص BOLA عند الاسترجاع: الطبيب لا يسترجع مريضًا سُحبت صلاحيته منه
     if (activePatientId !== null && options.isDbConnected) {
@@ -173,14 +219,27 @@ export async function loadUserMemory(options: {
     }
 
     let activeDraft = parsed.activeDraft ?? null;
-    if (activeDraft && activeDraft.patientId && activeDraft.patientId !== activePatientId && options.isDbConnected) {
-      const allowed = await canAccessPatient(options.session, activeDraft.patientId).catch(() => false);
-      if (!allowed) activeDraft = null;
+    if (activeDraft) {
+      const draftAgeMs = Date.now() - Date.parse(activeDraft.updatedAt || "");
+      const expired = !Number.isFinite(draftAgeMs) || draftAgeMs > ACTIVE_DRAFT_TTL_MS;
+      const mismatchedPatient =
+        activeDraft.patientId !== undefined &&
+        activeDraft.patientId !== null &&
+        activePatientId !== null &&
+        activeDraft.patientId !== activePatientId;
+      const orphanDraftAfterRevoke = activeDraft.patientId && activePatientId === null;
+      if (expired || mismatchedPatient || orphanDraftAfterRevoke) {
+        activeDraft = null;
+      } else if (activeDraft.patientId && options.isDbConnected) {
+        const allowed = await canAccessPatient(options.session, activeDraft.patientId).catch(() => false);
+        if (!allowed) activeDraft = null;
+      }
     }
 
     return {
       version: 1,
       userId: options.userId,
+      sessionId: safeSession,
       activePatientId,
       activePatientName,
       activePatientNumber,
@@ -196,28 +255,41 @@ export async function loadUserMemory(options: {
   }
 }
 
-/** تحديث الذاكرة السياقية المعزولة للمستخدم الحالي فقط. */
+/** تحديث الذاكرة السياقية المعزولة للمستخدم والجلسة الحالية فقط. */
 export async function saveUserMemory(
   memory: UserConversationMemory,
   isDbConnected: boolean,
 ): Promise<void> {
+  const safeSession = sanitizeMemorySessionId(memory.sessionId);
   const safe: UserConversationMemory = {
     ...memory,
     version: 1,
-    activePatientName: memory.activePatientName?.slice(0, 120) ?? null,
-    activePatientNumber: memory.activePatientNumber?.slice(0, 40) ?? null,
+    sessionId: safeSession,
+    activePatientName: memory.activePatientId !== null ? (memory.activePatientName?.slice(0, 120) ?? null) : null,
+    activePatientNumber: memory.activePatientId !== null ? (memory.activePatientNumber?.slice(0, 40) ?? null) : null,
+    activeDraft:
+      memory.activeDraft &&
+      (memory.activeDraft.patientId == null || memory.activeDraft.patientId === memory.activePatientId)
+        ? memory.activeDraft
+        : null,
     lastTopic: memory.lastTopic?.slice(0, 80) ?? null,
     lastIntent: memory.lastIntent?.slice(0, 80) ?? null,
     updatedAt: new Date().toISOString(),
   };
-  await writeSettingBlob(MEMORY_KEY(memory.userId), JSON.stringify(safe), isDbConnected);
+  await writeSettingBlob(MEMORY_KEY(memory.userId, safeSession), JSON.stringify(safe), isDbConnected);
 }
 
-/** مسح الذاكرة السياقية للمستخدم (عزل الجلسات/المرضى). */
-export async function clearUserMemory(userId: number, isDbConnected: boolean): Promise<void> {
+/** مسح الذاكرة السياقية للمستخدم والجلسة (عزل الجلسات/المرضى). */
+export async function clearUserMemory(
+  userId: number,
+  isDbConnected: boolean,
+  sessionId?: string | null,
+): Promise<void> {
+  const safeSession = sanitizeMemorySessionId(sessionId);
   const empty: UserConversationMemory = {
     version: 1,
     userId,
+    sessionId: safeSession,
     activePatientId: null,
     activePatientName: null,
     activePatientNumber: null,
@@ -228,7 +300,7 @@ export async function clearUserMemory(userId: number, isDbConnected: boolean): P
     activeDraft: null,
     updatedAt: new Date().toISOString(),
   };
-  await writeSettingBlob(MEMORY_KEY(userId), JSON.stringify(empty), isDbConnected);
+  await writeSettingBlob(MEMORY_KEY(userId, safeSession), JSON.stringify(empty), isDbConnected);
 }
 
 function parsePreferencesList(raw: string | null): LearnedPreferenceEntry[] {

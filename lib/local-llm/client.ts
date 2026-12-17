@@ -141,10 +141,11 @@ export async function probeLocalLlm(options?: {
   }
   const config = resolved.config;
   const doFetch = options?.fetchImpl ?? fetch;
+  const rootBase = config.baseUrl.replace(/\/v1\/?$/, "");
   const healthUrl =
     config.runtime === "ollama"
-      ? `${config.baseUrl}/api/tags`
-      : `${config.baseUrl}/v1/models`;
+      ? `${rootBase}/api/tags`
+      : `${rootBase}/v1/models`;
 
   try {
     const res = await doFetch(healthUrl, {
@@ -292,7 +293,8 @@ export async function callLocalLlmWithTools(options: {
     }
 
     // llama.cpp server / OpenAI-compatible local runtime
-    const response = await doFetch(`${config.baseUrl}/v1/chat/completions`, {
+    const rootBase = config.baseUrl.replace(/\/v1\/?$/, "");
+    const response = await doFetch(`${rootBase}/v1/chat/completions`, {
       method: "POST",
       headers: buildHeaders(config),
       body: JSON.stringify({

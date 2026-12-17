@@ -24,8 +24,20 @@ function privateJson(body: unknown, status = 200) {
 }
 
 function isDbOnline(): boolean {
-  const url = (process.env.DATABASE_URL || process.env.POSTGRES_URL || "").toLowerCase();
-  if (url.includes("127.0.0.1:5432/aqlan_center_ci") || url.includes("ci:ci@") || url.includes("ci-placeholder")) {
+  if (process.env.CI === "true") return false;
+  const url = (
+    process.env.DATABASE_URL ||
+    process.env.POSTGRES_URL ||
+    process.env.POSTGRES_PRISMA_URL ||
+    process.env.POSTGRES_URL_NON_POOLING ||
+    ""
+  ).toLowerCase();
+  if (
+    url.includes("127.0.0.1:5432/aqlan_center_ci") ||
+    url.includes("ci:ci@") ||
+    url.includes("ci-placeholder") ||
+    url.includes("ep-ci-placeholder")
+  ) {
     return false;
   }
   return Boolean(url || process.env.USE_LOCAL_DB === "true");
@@ -44,12 +56,14 @@ async function authorizeStaffChat() {
   return { session, user };
 }
 
-export async function GET() {
+export async function GET(request: Request) {
   const auth = await authorizeStaffChat();
   if ("error" in auth) return auth.error;
   const isDbConnected = isDbOnline();
+  const sessionId =
+    new URL(request.url).searchParams.get("sessionId")?.trim() || `s_${auth.session.expiresAt}`;
   const [memory, preferences] = await Promise.all([
-    loadUserMemory({ userId: auth.user.id, session: auth.session, isDbConnected }),
+    loadUserMemory({ userId: auth.user.id, sessionId, session: auth.session, isDbConnected }),
     listLearnedPreferences(auth.user.id, isDbConnected),
   ]);
   return privateJson({ ok: true, memory, preferences });
@@ -87,17 +101,21 @@ export async function POST(request: Request) {
   const isDbConnected = isDbOnline();
 
   if (action === "clear_memory") {
-    await clearUserMemory(auth.user.id, isDbConnected);
+    const sessionId =
+      typeof src.sessionId === "string" && src.sessionId.trim()
+        ? src.sessionId.trim()
+        : `s_${auth.session.expiresAt}`;
+    await clearUserMemory(auth.user.id, isDbConnected, sessionId);
     await recordAudit({
       action: "ai.memory.clear",
       entity: "ai_memory",
       entityId: String(auth.user.id),
       entityLabel: `مسح ذاكرة المساعد للمستخدم ${auth.session.username}`,
-      details: {},
+      details: { sessionId },
       actor: auth.session.username,
       actorRole: auth.session.role,
     }).catch(() => {});
-    return privateJson({ ok: true, cleared: true });
+    return privateJson({ ok: true, cleared: true, sessionId });
   }
 
   if (action === "export_training") {
@@ -150,14 +168,5 @@ export async function DELETE(request: Request) {
   if (!removed) {
     return privateJson({ message: "التفضيل غير موجود أو ليس ضمن صلاحيتك." }, 404);
   }
-  await recordAudit({
-    action: "ai.learning.delete",
-    entity: "ai_learning",
-    entityId: id,
-    entityLabel: `حذف تفضيل مساعد ${id}`,
-    details: { id },
-    actor: auth.session.username,
-    actorRole: auth.session.role,
-  }).catch(() => {});
   return privateJson({ ok: true, deletedId: id });
 }

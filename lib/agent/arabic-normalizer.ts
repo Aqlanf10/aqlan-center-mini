@@ -11,7 +11,27 @@
  * 4. تقسيم الأوامر المركّبة إلى خطوات فرعية مترابطة مع الحفاظ على سياق المريض.
  */
 
-import { addDays } from "../schedule";
+import { addDays, clinicDateString } from "../schedule";
+import { resolveClinicZone } from "../clinicZone";
+
+/**
+ * تاريخ اليوم بتوقيت المركز المعتمد (Asia/Aden أو CLINIC_TIME_ZONE) لا بتوقيت UTC.
+ */
+export function clinicTodayFallbackISO(now: Date = new Date()): string {
+  return clinicDateString(now, resolveClinicZone(process.env.CLINIC_TIME_ZONE));
+}
+
+/**
+ * الوقت الحالي HH:MM بتوقيت المركز المعتمد (Asia/Aden أو CLINIC_TIME_ZONE).
+ */
+export function clinicNowHHMM(now: Date = new Date()): string {
+  return new Intl.DateTimeFormat("en-GB", {
+    timeZone: resolveClinicZone(process.env.CLINIC_TIME_ZONE),
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).format(now);
+}
 
 const ARABIC_INDIC_MAP: Record<string, string> = {
   "٠": "0", "١": "1", "٢": "2", "٣": "3", "٤": "4",
@@ -53,9 +73,9 @@ export const YEMENI_TAIZZI_SYNONYMS: ReadonlyArray<readonly [RegExp, string]> = 
   [arWord("معنا|معانا|عندنا"), "لدينا"],
   [arWord("شوف لي|شوفلي|وريني|طلع لي|طلعلي|هات لي|هاتلي"), "اعرض"],
   [arWord("دور لي|دورلي|تدور لي|تدورلي|فتش لي|ابحث لي|جد لي"), "ابحث عن"],
-  [arWord("بكره|بكرة"), "غدا"],
-  [arWord("بعد بكره|بعد بكرة"), "بعد غد"],
-  [arWord("الشدات|شده تقويم|شدة تقويم|شده التقويم|شدة التقويم"), "جلسات متابعه التقويم"],
+  [arWord("بعد بكره"), "بعد غد"],
+  [arWord("بكره"), "غدا"],
+  [arWord("الشدات|شده تقويم|شده التقويم"), "جلسات متابعه التقويم"],
   [arWord("خليه|خليها|اجله|اجلها|حوله|حولها"), "غيره الي"],
   [arWord("كم عليه|كم باقي عليه|كم متبقي عليه|كم له|كم عليها|كم باقي عليها"), "رصيد المريض المتبقي"],
   [arWord("بيزه|فلوس|قروش|زلط"), "مبلغ"],
@@ -65,11 +85,11 @@ export const YEMENI_TAIZZI_SYNONYMS: ReadonlyArray<readonly [RegExp, string]> = 
   [arWord("الشهر الجاي|الشهر القادم"), "الشهر القادم"],
   [arWord("الشهر اللي فات|الشهر الي فات|الشهر الفائت"), "الشهر الماضي"],
   [arWord("حق التقويم|حقه التقويم"), "التقويم"],
-  [arWord("عبي|عبئ"), "تعبئه"],
-  [arWord("ناد|نادي|ادخل"), "استدعاء"],
+  [arWord("عبي"), "تعبئه"],
+  [arWord("ادخل المريض|دخل المريض"), "استدعاء المريض"],
+  [arWord("ناد|نادي"), "استدعاء"],
   [arWord("رجعني|ارجع"), "العوده الي الشاشه السابقه"],
-  [arWord("براكت|براكيت|حاصرات"), "براكت تقويم"],
-  [arWord("دكتوره"), "دكتورة"],
+  [new RegExp(`${AR_PRE}(?:براكت|براكيت|حاصرات)${AR_POST}(?!\\s+تقويم)`, "g"), "براكت تقويم"],
   [arWord("سيفالوا|سيفالو|سيفالومتري|سيفالوميتري"), "سيفالو"],
 ];
 
@@ -329,7 +349,10 @@ export function detectUserLearningInstruction(text: string): {
 /**
  * كشف تصحيح أمر سابق في المحادثة (مثل: "لا، خليه الأحد" / "غيره للساعة 5").
  */
-export function detectDraftCorrectionTurn(text: string): {
+export function detectDraftCorrectionTurn(
+  text: string,
+  todayISO: string = clinicTodayFallbackISO(),
+): {
   isCorrection: boolean;
   newDate?: { date: string; explicit: boolean; label: string };
   newTime?: { time: string; explicit: boolean };
@@ -341,7 +364,7 @@ export function detectDraftCorrectionTurn(text: string): {
   if (!startsCorrection) return { isCorrection: false };
   return {
     isCorrection: true,
-    newDate: extractSmartActionDate(text, new Date().toISOString().slice(0, 10)),
+    newDate: extractSmartActionDate(text, todayISO),
     newTime: extractSmartActionTime(text),
   };
 }

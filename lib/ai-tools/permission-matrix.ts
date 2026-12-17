@@ -361,8 +361,8 @@ export const AI_TOOL_API_MATRIX: Record<string, AiToolApiMatrixEntry> = {
   },
   reschedule_appointment: {
     canonicalName: "reschedule_appointment",
-    apiEquivalents: ["/api/appointments/[id] (PATCH)"],
-    apiPermissionModel: "تعديل موعد عبر محرك السعة الرسمي + تأكيد موقّع HMAC + عزل المريض.",
+    apiEquivalents: ["/api/appointments (GET)", "/api/appointments/[id] (PATCH عبر الواجهة المعتمدة)"],
+    apiPermissionModel: "تجهيز مسودة تعديل موعد وفحص التوافر دون كتابة مباشرة؛ الحفظ الفعلي محصور بمسار PATCH /api/appointments/[id] تحت حارس السعة الرسمي.",
     aiRequiredPermissions: [], aiAllowedRoles: ["admin", "reception", "doctor"],
     requiresClinicalIdentity: false,
   },

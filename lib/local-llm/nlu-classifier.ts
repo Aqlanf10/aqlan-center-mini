@@ -87,8 +87,8 @@ export function extractNluFeatures(
       counts.set(k, (counts.get(k) ?? 0) + 1);
     }
   }
-  if (/\b(?:[pa]-\d{3,7}|\d{4})\b/.test(norm)) counts.set("s:HAS_PAT_NUM", (counts.get("s:HAS_PAT_NUM") ?? 0) + 2);
-  if (/\b7\d{8}\b/.test(norm)) counts.set("s:HAS_PHONE", (counts.get("s:HAS_PHONE") ?? 0) + 2);
+  if (/(?<![a-z0-9_])(?:[pa]-\d{3,7}|\d{4})(?![a-z0-9_])/.test(norm)) counts.set("s:HAS_PAT_NUM", (counts.get("s:HAS_PAT_NUM") ?? 0) + 2);
+  if (/(?<![a-z0-9_])7\d{8}(?![a-z0-9_])/.test(norm)) counts.set("s:HAS_PHONE", (counts.get("s:HAS_PHONE") ?? 0) + 2);
   if (/(?:الساعه|\d{1,2}:\d{2}|عصرا|مساء|صباحا)/.test(norm)) counts.set("s:HAS_TIME", (counts.get("s:HAS_TIME") ?? 0) + 2);
   if (/(?:السبت|الاحد|الاثنين|الثلاثاء|الاربعاء|الخميس|الجمعه|غدا|الاسبوع القادم)/.test(norm)) counts.set("s:HAS_DATE", (counts.get("s:HAS_DATE") ?? 0) + 2);
   if (/(?:steiner|tweed|bolton|ashley|howe|pont|nance|شتاينر|تويد|بولتون|سيفالو)/.test(norm)) counts.set("s:HAS_ORTHO_ANALYSIS", (counts.get("s:HAS_ORTHO_ANALYSIS") ?? 0) + 3);
@@ -153,9 +153,13 @@ export function predictLocalIntent(
   const ranked = model.labels
     .map((intent, idx) => ({
       intent,
-      confidence: Number((probs[idx] / (expSum || 1)).toFixed(4)),
+      rawProb: probs[idx] / (expSum || 1),
     }))
-    .sort((a, b) => b.confidence - a.confidence);
+    .sort((a, b) => b.rawProb - a.rawProb)
+    .map(({ intent, rawProb }) => ({
+      intent,
+      confidence: Number(rawProb.toFixed(4)),
+    }));
 
   return {
     intent: ranked[0]?.intent ?? "general_help",

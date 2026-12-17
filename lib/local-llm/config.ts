@@ -84,9 +84,9 @@ export function resolveLocalLlmConfig(env: Record<string, string | undefined> = 
 
   const rawRuntime = (env.LOCAL_LLM_RUNTIME || "ollama").trim().toLowerCase();
   const runtime: LocalLlmRuntimeKind =
-    rawRuntime === "llamacpp" || rawRuntime === "llama.cpp"
+    rawRuntime === "llamacpp" || rawRuntime === "llama.cpp" || rawRuntime === "llama_cpp"
       ? "llamacpp"
-      : rawRuntime === "openai-compatible"
+      : rawRuntime === "openai-compatible" || rawRuntime === "openai_compatible"
         ? "openai-compatible"
         : "ollama";
 

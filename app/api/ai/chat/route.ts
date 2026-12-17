@@ -225,6 +225,13 @@ export async function POST(request: Request) {
     }
   }
 
+  const rawSessionId =
+    typeof source.conversationId === "string" && source.conversationId.trim()
+      ? source.conversationId.trim()
+      : typeof source.sessionId === "string" && source.sessionId.trim()
+        ? source.sessionId.trim()
+        : `s_${session.expiresAt}`;
+
   const assistantContext: AiToolContext = {
     userId: user.id,
     username: session.username,
@@ -237,6 +244,7 @@ export async function POST(request: Request) {
     canManageInventory: session.role === "admin" || session.role === "reception",
     todayISO,
     isDbConnected,
+    sessionId: rawSessionId,
     conversationPatientId,
   };
 

@@ -34,6 +34,7 @@ import type { Role } from "../roles";
 import type { Currency } from "../money";
 import {
   canonicalizeYemeniDialect,
+  clinicTodayFallbackISO,
   detectDraftCorrectionTurn,
   detectUserLearningInstruction,
   extractExplicitPatientNumber,
@@ -47,8 +48,10 @@ import {
 import {
   listLearnedPreferences,
   loadUserMemory,
+  sanitizeMemorySessionId,
   saveLearnedPreference,
   saveUserMemory,
+  switchMemoryPatient,
   type LearnedPreferenceEntry,
   type UserConversationMemory,
 } from "./memory-store";
@@ -86,9 +89,11 @@ function extractCurrencyOpt(text: string): Currency | undefined {
 }
 
 function extractDoctorName(text: string): string | undefined {
-  const m = text.match(/(?:الدكتورة|الدكتور|دكتورة|دكتور|د\.?)\s+([^\d,.:؛!?\n]{2,30}?)(?=\s+(?:غدا|غداً|بكرة|اليوم|السبت|الأحد|الاثنين|الثلاثاء|الأربعاء|الخميس|الجمعة|الساعة|هذا|في|عن|$))/i);
+  const m = text.match(
+    /(?<![\u0621-\u064a])(?:للدكتورة|للدكتور|الدكتورة|الدكتور|دكتورة|دكتور|د\.)\s+([^\d,.:؛!?\n]{2,28}?)(?=\s+(?:غدا|غداً|بكرة|بكره|اليوم|السبت|الأحد|الاحد|الاثنين|الثلاثاء|الأربعاء|الاربعاء|الخميس|الجمعة|الجمعه|الساعة|الساعه|هذا|في|عن|المسجلة|المسجله|حسب|حالاً|حالا|بسرعة|الآن|لو\s+سمحت)(?=\s|$)|$)/i,
+  );
   if (m && m[1]) return m[1].trim();
-  const simple = text.match(/(?:للدكتورة|للدكتور|عند\s+الدكتورة|عند\s+الدكتور)\s+([^\d,.:؛!?\n]{2,25})/);
+  const simple = text.match(/(?<![\u0621-\u064a])(?:للدكتورة|للدكتور|عند\s+الدكتورة|عند\s+الدكتور)\s+([^\d,.:؛!?\n]{2,25}?)(?=\s+(?:حالاً|حالا|في\s+النظام|$))/i);
   return simple?.[1]?.trim();
 }
 
@@ -97,10 +102,14 @@ function extractPatientNameSmart(text: string): string | undefined {
   if (explicitNum) return explicitNum;
 
   const m = text.match(
-    /(?:للمريض|للمريضة|المريض|المريضة|عن\s+المريض|على\s+المريض|لحالة|لحاله|باسم|اسمه|اسمها|اسمهم|موعد|ملف|لـ)\s+([^\d,.:؛!?\n]{2,40}?)(?=\s+(?:هاتف|وهاتف|وهواتف|تلفون|جوال|وجوال|رقم|غدا|غداً|بكرة|بكره|اليوم|يوم|السبت|الأحد|الاحد|الاثنين|الثلاثاء|الأربعاء|الاربعاء|الخميس|الجمعة|الجمعه|الساعة|الساعه|الأسبوع|الاسبوع|عنده|عندها|مبلغ|بقيمة|بقيمه|دفعة|ريال|دولار|كشف|تقويم|عصب|لون|درجة|درجه|بالموعد|بالحضور|بشأن|حول|عن|في|من|وكم|ومتى|وعمل|واحجز|وجهز|وشوف|واطلع|حسب|بدل|حالاً|حالا|لو\s+سمحت|بسرعة|الآن|$))/i,
+    /(?:للمريض|للمريضة|بملف\s+المريض|بملف\s+المريضة|المريض|المريضة|عن\s+المريض|على\s+المريض|لحالة|لحاله|باسم|اسمه|اسمها|اسمهم|موعد|ملف|لـ)\s+([^\d,.:؛!?\n]{2,40}?)(?=\s+(?:هاتف[هها]?|وهاتف[هها]?|وهواتف|تلفون[هها]?|جوال[هها]?|وجوال[هها]?|رقم|غدا|غداً|بكرة|بكره|اليوم|يوم|السبت|الأحد|الاحد|الاثنين|الثلاثاء|الأربعاء|الاربعاء|الخميس|الجمعة|الجمعه|الساعة|الساعه|الأسبوع|الاسبوع|عنده|عندها|مبلغ|بقيمة|بقيمه|دفعة|ريال|دولار|كشف|تقويم|عصب|لون|درجة|درجه|بالموعد|بالحضور|بشأن|حول|عن|في|من|وكم|ومتى|وعمل|واحجز|وجهز|وشوف|واطلع|حسب|بدل|حالاً|حالا|لو\s+سمحت|بسرعة|الآن)(?=\s|$)|$)/i,
   );
   if (m && m[1]) {
-    const cleaned = m[1].trim().replace(/^(?:ال|لـ)/, "").trim();
+    const cleaned = m[1]
+      .trim()
+      .replace(/^(?:المريض|المريضة|مريض|مريضة|حالة|حاله)\s+/, "")
+      .replace(/^(?:ال|لـ)/, "")
+      .trim();
     const normC = normalizeArabic(cleaned);
     const banned = new Set([
       "جديد", "جديده", "سابق", "حالي", "الحالي", "التالي", "هذا", "هذه",
@@ -390,7 +399,7 @@ export function classifySuperAgentClause(
   }
 
   // — المخزون
-  if (/(?:سجل صرف|توريد \d+|حركه اخراج|اصرف \d+|استهلاك \d+|ادخل كميه|record stock)/.test(norm)) {
+  if (/(?:سجل صرف|توريد \d+|توريد جديد|توريد للمستودع|حركه اخراج|اصرف \d+|استهلاك \d+|ادخل كميه|record stock)/.test(norm)) {
     const qtyMatch = norm.match(/\b(\d+)\b/);
     const kind = /(?:توريد|ادخل|اضافه للمخزن)/.test(norm) ? "in" : "out";
     return pick("inventory_movement", "record_inventory_movement", {
@@ -463,7 +472,7 @@ export function classifySuperAgentClause(
       time: timeInfo.time,
     });
   }
-  if (/(?:احجز|اعمل موعد|سجل حجز|جهز حجز موعد|رتب حجز|ثبت موعد جديد|book appointment)/.test(norm)) {
+  if (/(?:احجز|اعمل\s+(?:له\s+|لها\s+)?(?:حجز|موعد)|عمل\s+(?:له\s+|لها\s+)?(?:حجز|موعد)|سجل\s+(?:له\s+|لها\s+)?(?:حجز|موعد)|جهز\s+(?:له\s+|لها\s+)?(?:حجز|موعد)|حضر\s+(?:له\s+|لها\s+)?(?:حجز|موعد)|رتب\s+(?:له\s+|لها\s+)?(?:حجز|موعد)|ثبت\s+(?:له\s+|لها\s+)?(?:حجز|موعد)|book appointment)/.test(norm)) {
     return pick("appointment_book", "book_appointment", {
       date: dateInfo.date,
       time: timeInfo.time,
@@ -485,7 +494,9 @@ export function classifySuperAgentClause(
     return pick("patient_latest", "get_latest_patient");
   }
   if (/(?:تنبيه طبي|تحذير حساسيه|تحذير سريري|اضف تنبيه)/.test(norm)) {
-    const alertMatch = rawText.match(/(?:تنبيه طبي|حساسية|تحذير|أنه يعاني من|ان لديه)[:\s]+(.+)$/i);
+    const alertMatch = rawText.match(
+      /(?:تنبيه(?:\s+طبي)?|تحذير(?:\s+سريري)?|أنه\s+يعاني\s+من|أن\s+لديه|ان\s+لديه)\s*[:-]?\s*(.+?)(?=\s+(?:بملف|في\s+ملف|للمريض|للمريضة|على\s+ملف|حالاً|حالا|في\s+النظام|لو\s+سمحت)(?=\s|$)|$)/i,
+    );
     return pick("patient_medical_alert", "add_patient_medical_alert", {
       medicalAlert: alertMatch?.[1]?.trim() || rawText,
     });
@@ -507,7 +518,7 @@ export function classifySuperAgentClause(
     return pick("patient_documents", "get_patient_documents_list");
   }
   if (
-    /(?:كشف حساب|كشف الحساب|كم دفع|كم سدد|رصيد المريض المتبقي|المتبقي علي|كم متبقي علي|patient balance|دفعات ومتبقي)/.test(norm)
+    /(?:كشف حساب|كشف الحساب|كم دفع|كم سدد|رصيد المريض المتبقي|المتبقي علي|كم متبقي علي|اطلع علي حساب|حسابه|حسابها|patient balance|دفعات ومتبقي)/.test(norm)
   ) {
     return pick("patient_statement", "get_patient_statement_details", { currency });
   }
@@ -612,13 +623,16 @@ export async function tryExecuteSuperAgentTurn(options: {
   const { query, context, history } = options;
   const role = (context.role ?? context.userRole ?? "doctor") as Role;
   const userId = context.userId ?? 0;
-  const todayISO = context.todayISO || new Date().toISOString().slice(0, 10);
+  const todayISO = context.todayISO || clinicTodayFallbackISO();
   const session = toSessionPayload(context);
 
-  // 1) تحميل الذاكرة المعزولة وتفضيلات المستخدم المتعلَّمة
+  const sessionId = sanitizeMemorySessionId(context.sessionId);
+
+  // 1) تحميل الذاكرة المعزولة بالمستخدم + الجلسة وتفضيلات المستخدم المتعلَّمة
   let memory: UserConversationMemory = {
     version: 1,
     userId,
+    sessionId,
     activePatientId: context.conversationPatientId ?? null,
     activePatientName: context.currentPatientName ?? null,
     activePatientNumber: null,
@@ -633,11 +647,11 @@ export async function tryExecuteSuperAgentTurn(options: {
 
   if (userId > 0) {
     [memory, preferences] = await Promise.all([
-      loadUserMemory({ userId, session, isDbConnected: context.isDbConnected }),
+      loadUserMemory({ userId, sessionId, session, isDbConnected: context.isDbConnected }),
       listLearnedPreferences(userId, context.isDbConnected),
     ]);
     if (context.conversationPatientId && context.conversationPatientId !== memory.activePatientId) {
-      memory.activePatientId = context.conversationPatientId;
+      memory = switchMemoryPatient(memory, context.conversationPatientId, context.currentPatientName ?? null, null);
     }
   }
 
@@ -682,7 +696,7 @@ export async function tryExecuteSuperAgentTurn(options: {
   }
 
   // 3) معالجة تصحيح مسودة سابقة في المحادثة (مثل: "لا، خليه الأحد")
-  const correction = detectDraftCorrectionTurn(query);
+  const correction = detectDraftCorrectionTurn(query, todayISO);
   if (correction.isCorrection && memory.activeDraft && (correction.newDate?.explicit || correction.newTime?.explicit)) {
     const updatedDate = correction.newDate?.explicit ? correction.newDate.date : memory.activeDraft.date || todayISO;
     const updatedTime = correction.newTime?.explicit ? correction.newTime.time : memory.activeDraft.time || "16:00";
@@ -870,6 +884,7 @@ export async function tryExecuteSuperAgentTurn(options: {
   }
 
   // 7) التنفيذ المرحلي المرتب للخطة عبر البوابة المركزية `executeAiTool` (صلاحيات + BOLA + HMAC)
+  // مع إيقاف الخطوات التابعة تلقائياً عند فشل خطوة أساسية (تحديد المريض) أو توقفها لانتظار التأكيد.
   const stepReports: AgentPlanStepReport[] = [];
   const toolsUsed: string[] = [];
   const allCards: KpiCard[] = [];
@@ -878,39 +893,103 @@ export async function tryExecuteSuperAgentTurn(options: {
   let primaryTable: StructuredTable | null = null;
   let pendingConfirmation: ToolConfirmationOffer | undefined;
 
-  let pinnedPatientId: number | null = memory.activePatientId;
-  let pinnedPatientName: string | null = memory.activePatientName;
+  const explicitTargetInQuery = Boolean(
+    classified.params.patientName || classified.params.patientId || extractExplicitPatientNumber(query),
+  );
+  // إذا ذكر المستخدم مريضًا جديدًا بالاسم أو رقم الملف، لا نورّث معرّف المريض السابق من الذاكرة حتى لا تتسرب بياناته!
+  let pinnedPatientId: number | null = explicitTargetInQuery ? null : memory.activePatientId;
+  let pinnedPatientName: string | null = explicitTargetInQuery ? null : memory.activePatientName;
+  let haltReason: string | null = null;
+  let patientResolutionFailed = false;
 
-  for (let i = 0; i < Math.min(plannedCalls.length, 7); i++) {
+  const PATIENT_RESOLUTION_TOOLS = new Set(["get_patient_summary", "search_patient", "create_patient"]);
+  const PATIENT_DEPENDENT_TOOLS = new Set([
+    "get_patient_summary",
+    "get_patient_statement_details",
+    "get_patient_documents_list",
+    "get_patient_ortho_status",
+    "get_ortho_analysis_report",
+    "get_cephalometric_summary",
+    "book_appointment",
+    "reschedule_appointment",
+    "update_appointment_status",
+    "generate_whatsapp_reminder",
+    "prepare_payment_collection",
+    "prepare_invoice_draft",
+    "prepare_visit_walkout",
+    "create_lab_order",
+    "add_patient_medical_alert",
+    "draft_consent_form",
+    "draft_treatment_plan_form",
+    "draft_lab_order_form",
+    "draft_medical_report_form",
+    "record_patient_payment",
+  ]);
+
+  const maxSteps = Math.min(plannedCalls.length, 7);
+  for (let i = 0; i < maxSteps; i++) {
     const step = plannedCalls[i];
+
+    // إيقاف الخطوات التابعة إذا توقفت خطوة سابقة لانتظار التأكيد أو الحجب أو فشل تحديد المريض
+    if (haltReason || (patientResolutionFailed && PATIENT_DEPENDENT_TOOLS.has(step.tool))) {
+      stepReports.push({
+        stepNumber: i + 1,
+        title: step.title,
+        tool: step.tool,
+        status: "skipped",
+        summary: `تم إيقاف هذه الخطوة تلقائياً: ${haltReason || "تعذّر تثبيت هوية المريض في الخطوة السابقة فلا يجوز تنفيذ إجراءات تابعة على مريض غير مؤكّد."}`,
+      });
+      continue;
+    }
+
+    const stepHasExplicitTarget = Boolean(
+      step.params.patientId ||
+        (typeof step.params.patientName === "string" && step.params.patientName.trim()) ||
+        (typeof step.params.query === "string" && step.params.query.trim()),
+    );
+    const shouldInheritPinned = pinnedPatientId !== null && (!stepHasExplicitTarget || !explicitTargetInQuery || i > 0);
     const stepParams: Record<string, unknown> = {
       ...step.params,
-      ...(pinnedPatientId && !step.params.patientId ? { patientId: pinnedPatientId } : {}),
-      ...(pinnedPatientName && !step.params.patientName ? { patientName: pinnedPatientName } : {}),
+      ...(shouldInheritPinned && !step.params.patientId ? { patientId: pinnedPatientId } : {}),
+      ...(pinnedPatientName && !step.params.patientName && !stepHasExplicitTarget ? { patientName: pinnedPatientName } : {}),
     };
 
     const stepCtx: AiToolContext = {
       ...context,
-      conversationPatientId: pinnedPatientId,
-      currentPatientName: pinnedPatientName,
+      sessionId,
+      conversationPatientId: shouldInheritPinned ? pinnedPatientId : null,
+      currentPatientName: shouldInheritPinned ? pinnedPatientName : null,
     };
 
     const res = await executeAiTool(step.tool, stepParams, stepCtx);
     toolsUsed.push(step.tool);
 
+    const extractedName =
+      typeof res.data?.latestPatient?.fullName === "string"
+        ? res.data.latestPatient.fullName
+        : typeof res.data?.patient?.fullName === "string"
+          ? res.data.patient.fullName
+          : typeof res.data?.patientName === "string"
+            ? res.data.patientName
+            : typeof stepParams.patientName === "string" && stepParams.patientName.trim()
+              ? stepParams.patientName.trim()
+              : null;
+
     if (res.patientIdAccessed && Number.isInteger(res.patientIdAccessed)) {
-      pinnedPatientId = res.patientIdAccessed;
-      memory.activePatientId = res.patientIdAccessed;
-      if (typeof res.data?.latestPatient?.fullName === "string") {
-        pinnedPatientName = res.data.latestPatient.fullName;
-        memory.activePatientName = pinnedPatientName;
-      } else if (typeof stepParams.patientName === "string" && stepParams.patientName.trim()) {
-        pinnedPatientName = stepParams.patientName.trim();
-        memory.activePatientName = pinnedPatientName;
+      if (memory.activePatientId !== res.patientIdAccessed) {
+        memory = switchMemoryPatient(memory, res.patientIdAccessed, extractedName, null);
+      } else if (extractedName) {
+        memory.activePatientName = extractedName;
       }
+      pinnedPatientId = res.patientIdAccessed;
+      pinnedPatientName = memory.activePatientName ?? extractedName;
     }
 
-    if (step.tool === "book_appointment" || step.tool === "reschedule_appointment") {
+    // تحديث مسودة الحجز/التعديل فقط إذا نجحت الخطوة أو أصدرت عرض تأكيد صالح
+    if (
+      (step.tool === "book_appointment" || step.tool === "reschedule_appointment") &&
+      (res.success || res.requiresConfirmation)
+    ) {
       memory.activeDraft = {
         kind: step.tool === "reschedule_appointment" ? "reschedule_appointment" : "book_appointment",
         patientId: pinnedPatientId,
@@ -932,6 +1011,13 @@ export async function tryExecuteSuperAgentTurn(options: {
     if (res.warnings?.length) allWarnings.push(...res.warnings);
     if (!primaryTable && res.table) primaryTable = res.table;
 
+    const isAmbiguousSearch =
+      step.tool === "search_patient" &&
+      res.success &&
+      !res.patientIdAccessed &&
+      Array.isArray(res.data) &&
+      res.data.length > 1;
+
     if (res.requiresConfirmation && res.confirmation) {
       if (!pendingConfirmation) pendingConfirmation = res.confirmation;
       stepReports.push({
@@ -941,6 +1027,8 @@ export async function tryExecuteSuperAgentTurn(options: {
         status: "awaiting_confirmation",
         summary: res.textSummary,
       });
+      // إيقاف الخطوات التابعة حتى يؤكد المستخدم هذه الخطوة فعلياً
+      haltReason = `تنتظر هذه الخطة تأكيدك الصريح على الخطوة #${i + 1} (${step.title}) قبل المتابعة.`;
     } else if (res.contained) {
       stepReports.push({
         stepNumber: i + 1,
@@ -949,6 +1037,16 @@ export async function tryExecuteSuperAgentTurn(options: {
         status: "blocked",
         summary: res.textSummary,
       });
+      haltReason = `الخطوة #${i + 1} (${step.title}) موقوفة ضمن حواجز الأمان ولا يمكن بناء خطوات تابعة عليها.`;
+    } else if (isAmbiguousSearch) {
+      stepReports.push({
+        stepNumber: i + 1,
+        title: step.title,
+        tool: step.tool,
+        status: "failed",
+        summary: `${res.textSummary}\n⚠️ وُجد أكثر من مريض مطابق؛ يرجى تحديد المريض المطلوب بدقة قبل إكمال الخطوات التالية.`,
+      });
+      patientResolutionFailed = true;
     } else if (res.success) {
       stepReports.push({
         stepNumber: i + 1,
@@ -958,13 +1056,17 @@ export async function tryExecuteSuperAgentTurn(options: {
         summary: res.textSummary,
       });
     } else {
+      const isDenied = res.textSummary.includes("⛔") || res.textSummary.includes("🔒") || res.textSummary.includes("صلاحية");
       stepReports.push({
         stepNumber: i + 1,
         title: step.title,
         tool: step.tool,
-        status: res.textSummary.includes("⛔") || res.textSummary.includes("صلاحية") ? "blocked" : "failed",
+        status: isDenied ? "blocked" : "failed",
         summary: res.textSummary,
       });
+      if (PATIENT_RESOLUTION_TOOLS.has(step.tool) || (i === 0 && explicitTargetInQuery)) {
+        patientResolutionFailed = true;
+      }
     }
   }
 
@@ -986,20 +1088,29 @@ export async function tryExecuteSuperAgentTurn(options: {
     }
   }
 
-  // بناء الرد الموحّد (مفرد أو خطة متعددة الخطوات تُظهر ما تم وما لم يتم)
+  // بناء الرد الموحّد (مفرد أو خطة متعددة الخطوات تُظهر ما تم وما لم يتم وما أُوقف)
   let answer: string;
   if (stepReports.length === 1) {
     answer = stepReports[0].summary;
   } else {
     const doneCount = stepReports.filter((s) => s.status === "done").length;
     const confirmCount = stepReports.filter((s) => s.status === "awaiting_confirmation").length;
+    const skippedCount = stepReports.filter((s) => s.status === "skipped").length;
     const failedCount = stepReports.filter((s) => s.status === "failed" || s.status === "blocked").length;
 
     const statusIcon = (s: AgentPlanStepReport["status"]) =>
-      s === "done" ? "✅" : s === "awaiting_confirmation" ? "⏳ بانتظار تأكيدك" : s === "blocked" ? "⛔ مقيّد" : "⚠️ لم يكتمل";
+      s === "done"
+        ? "✅"
+        : s === "awaiting_confirmation"
+          ? "⏳ بانتظار تأكيدك"
+          : s === "skipped"
+            ? "⏭️ متوقفة"
+            : s === "blocked"
+              ? "⛔ مقيّد"
+              : "⚠️ لم يكتمل";
 
     answer = [
-      `🧭 **تنفيذ خطة متعددة الخطوات (${stepReports.length} خطوات — مكتمل: ${doneCount}، بانتظار التأكيد: ${confirmCount}، لم يكتمل/مقيّد: ${failedCount}):**`,
+      `🧭 **تنفيذ خطة متعددة الخطوات (${stepReports.length} خطوات — مكتمل: ${doneCount}، بانتظار التأكيد: ${confirmCount}، متوقفة: ${skippedCount}، لم يكتمل/مقيّد: ${failedCount}):**`,
       ...stepReports.map((s) => `\n**${s.stepNumber}) [${statusIcon(s.status)}] ${s.title}**\n${s.summary}`),
     ].join("\n");
   }

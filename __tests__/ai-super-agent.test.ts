@@ -22,6 +22,7 @@ import {
   loadUserMemory,
   saveLearnedPreference,
   saveUserMemory,
+  switchMemoryPatient,
 } from "@/lib/agent/memory-store";
 import { classifySuperAgentClause, tryExecuteSuperAgentTurn } from "@/lib/agent/super-agent";
 import { getAuthorizedLocalToolSchemas } from "@/lib/ai-tools/schemas";
@@ -220,6 +221,7 @@ describe("AQLAN Local AI Super-Agent — NLU, Local LLM, Memory, Multi-Step & Se
         {
           version: 1,
           userId: 101,
+          sessionId: "sess_alpha",
           activePatientId: 7005,
           activePatientName: "مريض تجريبي",
           activePatientNumber: "7005",
@@ -227,7 +229,14 @@ describe("AQLAN Local AI Super-Agent — NLU, Local LLM, Memory, Multi-Step & Se
           lastIntent: "patient_open_summary",
           lastScreenHref: "/patients/7005",
           previousScreenHref: "/patients",
-          activeDraft: null,
+          activeDraft: {
+            kind: "book_appointment",
+            patientId: 7005,
+            patientName: "مريض تجريبي",
+            date: "2026-12-20",
+            time: "16:00",
+            updatedAt: new Date().toISOString(),
+          },
           updatedAt: new Date().toISOString(),
         },
         false,
@@ -235,16 +244,31 @@ describe("AQLAN Local AI Super-Agent — NLU, Local LLM, Memory, Multi-Step & Se
 
       const memUser1 = await loadUserMemory({
         userId: 101,
+        sessionId: "sess_alpha",
+        session: { userId: 101, username: "owner_admin", role: "admin", expiresAt: Date.now() + 10000 },
+        isDbConnected: false,
+      });
+      const memUser1OtherSession = await loadUserMemory({
+        userId: 101,
+        sessionId: "sess_beta",
         session: { userId: 101, username: "owner_admin", role: "admin", expiresAt: Date.now() + 10000 },
         isDbConnected: false,
       });
       const memUser2 = await loadUserMemory({
         userId: 202,
+        sessionId: "sess_alpha",
         session: { userId: 202, username: "front_reception", role: "reception", expiresAt: Date.now() + 10000 },
         isDbConnected: false,
       });
       expect(memUser1.activePatientId).toBe(7005);
+      expect(memUser1OtherSession.activePatientId).toBeNull();
       expect(memUser2.activePatientId).toBeNull();
+
+      // تبديل المريض يمسح فوراً اسم المريض السابق ومسودته
+      const switched = switchMemoryPatient(memUser1, 7099, "مريض آخر", "7099");
+      expect(switched.activePatientId).toBe(7099);
+      expect(switched.activePatientName).toBe("مريض آخر");
+      expect(switched.activeDraft).toBeNull();
 
       const learned = detectUserLearningInstruction("لما أقول لك الشدات أقصد جلسات متابعة التقويم");
       expect(learned).toEqual({ phrase: "الشدات", meaning: "جلسات متابعة التقويم" });
@@ -371,6 +395,31 @@ describe("AQLAN Local AI Super-Agent — NLU, Local LLM, Memory, Multi-Step & Se
       expect(turn).not.toBeNull();
       expect(turn!.toolsUsed).toContain("prepare_payment_collection");
       expect(turn!.actions?.some((a) => a.href?.startsWith("/finance"))).toBe(true);
+    });
+
+    it("routes inventory supply commands accurately without corrupting 'ادخل' to queue call", () => {
+      const supply = classifySuperAgentClause("ادخل كمية 8 براكت تقويم توريد جديد للمستودع", { todayISO: TODAY });
+      expect(supply.intent).toBe("inventory_movement");
+      expect(supply.tool).toBe("record_inventory_movement");
+      expect(supply.params.kind).toBe("in");
+      expect(supply.params.qty).toBe(8);
+
+      const callNext = classifySuperAgentClause("ادخل المريض التالي للطبيب", { todayISO: TODAY });
+      expect(callNext.intent).toBe("queue_call_next");
+      expect(callNext.tool).toBe("call_next_waiting_patient");
+    });
+
+    it("halts dependent steps when prerequisite patient lookup fails in multi-step plan", async () => {
+      const turn = await tryExecuteSuperAgentTurn({
+        query: "افتح ملف المريض رقم 999999 وشوف كم باقي عليه واحجز له موعد بكرة الساعة أربعة",
+        context: { ...adminCtx, sessionId: "halt_test_session" },
+        history: [],
+      });
+      expect(turn).not.toBeNull();
+      const steps = turn!.planSteps ?? [];
+      expect(steps.length).toBeGreaterThanOrEqual(2);
+      expect(steps[0].status).toBe("failed");
+      expect(steps.some((s) => s.status === "skipped")).toBe(true);
     });
   });
 });

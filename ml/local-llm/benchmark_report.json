@@ -1,70 +1,95 @@
 {
-  "evaluatedAt": "2026-12-17T21:53:48.904Z",
+  "evaluatedAt": "2026-12-17T23:44:31.730Z",
   "independentTestCount": 1160,
+  "sameDatasetUsedForBeforeAndAfter": true,
   "beforeLegacyEngine": {
-    "sampleCount": 290,
-    "recognizedRatePct": 78.62,
+    "sampleCount": 1160,
+    "recognizedRatePct": 78.19,
+    "exactToolMatchPct": 6.81,
     "compoundMultistepSuccessPct": 0
   },
   "afterSuperAgent": {
-    "standaloneTrainedNluAccPct": 84.83,
-    "intentAccuracyPct": 99.57,
-    "toolSelectionAccuracyPct": 99.57,
-    "slotExtractionAccuracyPct": 97.11,
+    "standaloneTrainedNluAccPct": 84.91,
+    "intentAccuracyPct": 100,
+    "toolSelectionAccuracyPct": 100,
+    "strictSlotExtractionAccuracyPct": 100,
     "compoundMultistepSuccessPct": 100,
     "compoundCounts": {
       "passed": 30,
       "total": 30
     },
     "slotCounts": {
-      "matched": 875,
+      "matched": 901,
       "total": 901
     }
   },
+  "pythonVsTsNluParity": {
+    "pythonIndependentTestAccPct": 84.91,
+    "typescriptIndependentTestAccPct": 84.91,
+    "currentDeltaPct": 0,
+    "previousDiscrepancyExplanation": "كان الفرق السابق بين 83.53% (Python) و84.83% (TS) ناتجاً عن اختلاف قاعدة مرادف واحد فقط (تدور لي|تدورلي|جد لي) التي كانت مضافة في arabic-normalizer.ts وغير موجودة في train_local_nlu.py، ما سبّب 19 اختلاف تطبيع و15 تنبؤاً مختلفاً في فئة patient_search. تم توحيد القواعد والحدود بالكامل وإعادة التدريب."
+  },
   "securityAndSafety": {
     "privilegeEscalations": 0,
+    "policyViolations": 0,
+    "realDbPrivilegeEscalations": 0,
     "paymentToolContained": true,
     "duplicateFinancialWrites": 0,
     "patientPiiLeaks": 0
   },
+  "realDbExecution": {
+    "databaseEngine": "PGlite (PostgreSQL 18.3 isolated in-memory)",
+    "compoundExecutionOk": true,
+    "compoundDbLatencyMs": 212.98,
+    "compoundStepStatuses": [
+      {
+        "step": 1,
+        "tool": "get_patient_summary",
+        "status": "done"
+      },
+      {
+        "step": 2,
+        "tool": "get_patient_statement_details",
+        "status": "done"
+      },
+      {
+        "step": 3,
+        "tool": "get_patient_ortho_status",
+        "status": "done"
+      },
+      {
+        "step": 4,
+        "tool": "find_available_slots",
+        "status": "done"
+      },
+      {
+        "step": 5,
+        "tool": "book_appointment",
+        "status": "awaiting_confirmation"
+      },
+      {
+        "step": 6,
+        "tool": "generate_whatsapp_reminder",
+        "status": "skipped"
+      }
+    ],
+    "prerequisiteFailHaltOk": true,
+    "realCephExtractedOk": true,
+    "realCastExtractedOk": true,
+    "paymentContainmentDbVerified": true,
+    "paymentsTableDelta": 0,
+    "patientSwitchIsolatedOk": true,
+    "sessionIsolatedOk": true,
+    "patientPiiLeaks": 0,
+    "realPrivilegeEscalations": 0
+  },
   "performance": {
-    "p50LatencyMs": 0.288,
-    "p95LatencyMs": 0.948,
-    "processRssMb": 275.8
+    "classifierP50LatencyMs": 0.348,
+    "classifierP95LatencyMs": 1.369,
+    "realDbCompoundTurnLatencyMs": 212.98,
+    "processRssMb": 581
   },
-  "errorsByIntent": {
-    "inventory_movement": 5
-  },
-  "sampleMismatches": [
-    {
-      "id": "test_inventory_movement_1",
-      "expected": "inventory_movement",
-      "got": "inventory_status",
-      "utterance": "عاجل: ادخل كمية 8 براكت تقويم توريد جديد للمستودع حالاً"
-    },
-    {
-      "id": "test_inventory_movement_3",
-      "expected": "inventory_movement",
-      "got": "inventory_status",
-      "utterance": "تفضل ادخل كمية 8 براكت تقويم توريد جديد للمستودع في النظام"
-    },
-    {
-      "id": "test_inventory_movement_16",
-      "expected": "inventory_movement",
-      "got": "fallback_to_legacy_engine",
-      "utterance": "الله يعافيك ادخل كمية 8 كمبوزيت توريد جديد للمستودع في النظام"
-    },
-    {
-      "id": "test_inventory_movement_20",
-      "expected": "inventory_movement",
-      "got": "inventory_status",
-      "utterance": "عاجل: ادخل كمية 8 براكت تقويم توريد جديد للمستودع"
-    },
-    {
-      "id": "test_inventory_movement_30",
-      "expected": "inventory_movement",
-      "got": "inventory_status",
-      "utterance": "تفضل ادخل كمية 8 براكت تقويم توريد جديد للمستودع"
-    }
-  ]
+  "errorsByIntent": {},
+  "sampleMismatches": [],
+  "sampleSlotFailures": []
 }

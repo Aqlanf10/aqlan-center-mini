@@ -402,10 +402,10 @@ export const AI_TOOL_POLICIES: Record<string, AiToolPolicy> = {
   },
   reschedule_appointment: {
     canonicalName: "reschedule_appointment", aliases: ["move_appointment", "change_appointment_date"], category: "appointment",
-    access: "stateChanging", allowedRoles: READ_ALL_ROLES, requiredPermissions: [],
+    access: "readOnly", allowedRoles: READ_ALL_ROLES, requiredPermissions: [],
     patientScoped: true, resourceKinds: ["appointment"],
     financeScope: "none", inventoryScope: "none", clinicalScope: "none",
-    requiresConfirmation: true, requiresClinicalIdentity: false,
+    requiresConfirmation: false, requiresClinicalIdentity: false,
   },
   get_missed_appointments: {
     canonicalName: "get_missed_appointments", aliases: ["missed_appointments", "no_show_patients"], category: "appointment",

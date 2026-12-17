@@ -169,9 +169,9 @@ export const AI_TOOL_SCHEMAS: Record<string, ToolMetadataSpec> = {
   },
   reschedule_appointment: {
     name: "reschedule_appointment",
-    description: "تغيير موعد قائم إلى تاريخ ووقت جديدين (يتطلب تأكيداً بشرياً موقّعاً).",
-    level: 3,
-    riskLabel: "confirmation_required",
+    description: "تجهيز مسودة تعديل موعد قائم وفحص التوافر دون كتابة مباشرة (الحفظ عبر المسار الرسمي للجدولة).",
+    level: 2,
+    riskLabel: "draft_only",
     parameters: {
       type: "object",
       properties: {

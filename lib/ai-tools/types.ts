@@ -21,6 +21,8 @@ export interface AiToolContext {
   canManageInventory?: boolean;
   todayISO?: string;
   isDbConnected: boolean;
+  /** معرّف الجلسة/المحادثة لعزل الذاكرة بين الجلسات المختلفة لنفس المستخدم. */
+  sessionId?: string;
   conversationPatientId?: number | null;
   currentPatientId?: number | string | null;
   currentPatientName?: string | null;

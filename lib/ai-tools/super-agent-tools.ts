@@ -13,7 +13,9 @@
 import {
   browsePatients,
   callVisit,
+  doctorOwnedPatientIds,
   financeSummary,
+  getCephStudy,
   getOpenShift,
   getPatient,
   inventoryAlerts,
@@ -38,20 +40,32 @@ import {
   patientDebtReport,
   patientDuesByCurrency,
   patientLedger,
+  previewVisitBilling,
   shiftDrawerBreakdown,
   visitWalkout,
 } from "../db";
 import { resolvePeriod } from "../reports";
 import { dayReport } from "../report";
 import { formatMoney, type Currency } from "../money";
-import { addDays } from "../schedule";
+import { addDays, toMinutes } from "../schedule";
 import { whatsAppLink } from "../reminders";
-import { rescheduleAppointment } from "../book-appointment";
-import { loadOrthoWorkspaceRecord } from "../ortho-workspace-store";
+import { filterWorkspaceByPrivacy, loadOrthoWorkspaceRecord } from "../ortho-workspace-store";
+import { evaluateOrthoPermission } from "../ortho-privacy-server";
+import { canAccessPatient } from "../patient-access";
+import { toSessionPayload } from "./authorization";
+import { computeAll, MEASUREMENTS, summarize, type CephSchool, type LandmarkMap } from "../ceph";
+import { MINI_CAST_DRAFTS_KEY, type SavedMiniCastDraft } from "../mini-ortho-cast-draft";
+import { describeMiniCastDraftTitle, extractUnifiedMiniCastMetrics, formatCastValue } from "../mini-ortho-cast-results";
+import { doctorAvailabilitySlots } from "../appointment-availability";
+import { loadCapacityContext, loadProviderBlockWindows } from "../capacity-context";
 import { listStaff } from "../hr";
 import { listAttendanceRecords } from "../hr-contracts-attendance";
 import { ORTHO_ANALYSIS_REFERENCES, retrievePermittedScreens } from "../local-llm/rag";
-import { normalizeArabic } from "../agent/arabic-normalizer";
+import {
+  clinicNowHHMM,
+  clinicTodayFallbackISO,
+  normalizeArabic,
+} from "../agent/arabic-normalizer";
 import type { Role } from "../roles";
 import type { ActionButton, AiToolContext, KpiCard, ToolExecutionResult } from "./types";
 
@@ -87,7 +101,7 @@ export async function getLatestPatientTool(
   if (!context.isDbConnected) {
     return { success: false, textSummary: "قاعدة البيانات غير متصلة حالياً لجلب آخر المرضى المسجلين." };
   }
-  const todayISO = context.todayISO || new Date().toISOString().slice(0, 10);
+  const todayISO = context.todayISO || clinicTodayFallbackISO();
   const limit = Math.min(10, Math.max(1, Number(params.limit) || 5));
   const scopeId = doctorScopeId(context);
   const res = await browsePatients({
@@ -250,7 +264,12 @@ export async function getLapsedPatientsTool(
   }
   const months = Math.min(36, Math.max(1, Number(params.months) || 6));
   const weeks = Math.round(months * 4.33);
-  const lapsed = await listLapsedPatients(weeks).catch(() => []);
+  let lapsed = await listLapsedPatients(weeks).catch(() => []);
+  const scopeId = doctorScopeId(context);
+  if (scopeId && lapsed.length > 0) {
+    const owned = await doctorOwnedPatientIds(scopeId, lapsed.map((p) => p.patientId)).catch(() => new Set<number>());
+    lapsed = lapsed.filter((p) => owned.has(p.patientId));
+  }
 
   const rows = lapsed.slice(0, 20).map((p) => [
     p.patientName,
@@ -276,13 +295,13 @@ export async function getLapsedPatientsTool(
 // ─── 2. الاستقبال والانتظار والخروج ──────────────────────────────────────────────
 
 export async function getWaitingQueueTool(
-  _params: { focus?: "all" | "next" | "late" | "not_seated" },
+  params: { focus?: "all" | "next" | "late" | "not_seated" },
   context: AiToolContext,
 ): Promise<ToolExecutionResult> {
   if (!context.isDbConnected) {
     return { success: false, textSummary: "قاعدة البيانات غير متصلة." };
   }
-  const todayISO = context.todayISO || new Date().toISOString().slice(0, 10);
+  const todayISO = context.todayISO || clinicTodayFallbackISO();
   const [visits, appointments] = await Promise.all([
     listTodayVisits().catch(() => []),
     listAppointmentsByDate(todayISO).catch(() => []),
@@ -293,18 +312,35 @@ export async function getWaitingQueueTool(
   const waiting = scopedVisits.filter((v) => v.status === "waiting" || v.status === "called");
   const inChair = scopedVisits.filter((v) => v.status === "in_chair");
   const done = scopedVisits.filter((v) => v.status === "done");
-  const nowHHMM = new Date().toTimeString().slice(0, 5);
+  const nowHHMM = clinicNowHHMM();
   const lateAppts = appointments.filter(
     (a) => a.status === "booked" && a.scheduledTime < nowHHMM && (!scopeId || a.doctorId === scopeId),
   );
 
   const nextPatient = waiting[0] ?? null;
-  const rows = waiting.slice(0, 15).map((v, idx) => [
+  let tableHeaders = ["#", "المريض", "الحالة", "الكرسي"];
+  let rows: (string | number | null)[][] = waiting.slice(0, 15).map((v, idx) => [
     String(idx + 1),
     v.patientName,
     v.status === "called" ? "تم النداء" : "بالانتظار",
     v.chair ? `كرسي ${v.chair}` : "غير معيّن",
   ]);
+  if (params.focus === "late") {
+    tableHeaders = ["#", "المريض", "وقت الموعد", "الطبيب"];
+    rows = lateAppts.slice(0, 15).map((a, idx) => [
+      String(idx + 1),
+      a.patientName,
+      a.scheduledTime,
+      a.doctorName || "—",
+    ]);
+  } else if (params.focus === "next") {
+    rows = waiting.slice(0, 3).map((v, idx) => [
+      String(idx + 1),
+      v.patientName,
+      v.status === "called" ? "تم النداء" : "التالي في الدور",
+      v.chair ? `كرسي ${v.chair}` : "غير معيّن",
+    ]);
+  }
 
   const lines = [
     `📊 **حالة الاستقبال وصالة الانتظار اليوم (${todayISO}):**`,
@@ -324,12 +360,12 @@ export async function getWaitingQueueTool(
       { title: "المريض التالي", value: nextPatient ? nextPatient.patientName : "لا يوجد", tone: "good" },
       { title: "متأخرون عن الموعد", value: String(lateAppts.length), tone: lateAppts.length > 0 ? "warn" : "good" },
     ],
-    table: rows.length > 0 ? { headers: ["#", "المريض", "الحالة", "الكرسي"], rows } : null,
+    table: rows.length > 0 ? { headers: tableHeaders, rows } : null,
     actions: [
       { label: "فتح شاشة الانتظار", href: "/", actionType: "navigate" },
       { label: "شاشة العرض التلفزيونية", href: "/display", actionType: "navigate" },
     ],
-    data: { waitingCount: waiting.length, nextVisitId: nextPatient?.id ?? null, lateCount: lateAppts.length },
+    data: { waitingCount: waiting.length, nextVisitId: nextPatient?.id ?? null, lateCount: lateAppts.length, focus: params.focus || "all" },
   };
 }
 
@@ -340,7 +376,9 @@ export async function callNextWaitingPatientTool(
   if (!context.isDbConnected) {
     return { success: false, textSummary: "قاعدة البيانات غير متصلة." };
   }
-  const visits = await listTodayVisits().catch(() => []);
+  const scopeId = doctorScopeId(context);
+  const allVisits = await listTodayVisits().catch(() => []);
+  const visits = scopeId ? allVisits.filter((v) => !v.doctorId || v.doctorId === scopeId) : allVisits;
   const waiting = visits.filter((v) => v.status === "waiting");
   const target = params.visitId
     ? visits.find((v) => v.id === Number(params.visitId))
@@ -349,7 +387,7 @@ export async function callNextWaitingPatientTool(
       : waiting[0];
 
   if (!target) {
-    return { success: false, textSummary: "لا يوجد مريض في قائمة الانتظار حالياً لاستدعائه." };
+    return { success: false, textSummary: "لا يوجد مريض في قائمة الانتظار حالياً ضمن نطاق صلاحيتك لاستدعائه." };
   }
 
   const chair = Math.min(8, Math.max(1, Number(params.chair) || 1));
@@ -380,7 +418,9 @@ export async function prepareVisitWalkoutTool(
   if (!context.isDbConnected) {
     return { success: false, textSummary: "قاعدة البيانات غير متصلة." };
   }
-  const visits = await listTodayVisits().catch(() => []);
+  const scopeId = doctorScopeId(context);
+  const allVisits = await listTodayVisits().catch(() => []);
+  const visits = scopeId ? allVisits.filter((v) => v.doctorId === scopeId) : allVisits;
   const targetVisit = params.visitId
     ? visits.find((v) => v.id === Number(params.visitId))
     : params.patientId
@@ -390,28 +430,77 @@ export async function prepareVisitWalkoutTool(
   if (!targetVisit) {
     return {
       success: false,
-      textSummary: "لم أجد زيارة نشطة اليوم لهذا المريض لتجهيز إجراءات الخروج.",
+      textSummary: "لم أجد زيارة نشطة اليوم لهذا المريض ضمن نطاق صلاحيتك لتجهيز إجراءات الخروج.",
       actions: [{ label: "فتح لوحة اليوم", href: "/", actionType: "navigate" }],
     };
   }
 
+  if (targetVisit.patientId) {
+    const allowed = await canAccessPatient(toSessionPayload(context), targetVisit.patientId).catch(() => true);
+    if (!allowed) {
+      return { success: false, textSummary: "🔒 ليس لديك صلاحية الوصول إلى بيانات خروج هذا المريض." };
+    }
+  }
+
   const walkout = await visitWalkout(targetVisit.id).catch(() => null);
+  const showMoney = canSeePatientMoney(context);
+  const lines = [
+    `✅ **ملخص إجراءات خروج المريض ${targetVisit.patientName}** (زيارة #${targetVisit.id}):`,
+    `• **الحالة:** ${targetVisit.status}${walkout?.doctorName ? ` | **الطبيب:** ${walkout.doctorName}` : ""}`,
+  ];
+  if (walkout?.treatmentDone) lines.push(`• **العلاج المنفّذ:** ${walkout.treatmentDone}`);
+  if (walkout?.nextPlan) lines.push(`• **خطة الزيارة القادمة:** ${walkout.nextPlan}`);
+  if (walkout?.lines?.length) {
+    lines.push(`• **الإجراءات المسجّلة (${walkout.lines.length}):** ${walkout.lines.slice(0, 4).map((l) => l.description).join("، ")}`);
+  }
+  if (walkout?.nextAppointment) {
+    lines.push(`• **الموعد القادم المحجوز:** ${walkout.nextAppointment.date} الساعة ${walkout.nextAppointment.time}`);
+  } else {
+    lines.push(`• **الموعد القادم:** غير محجوز بعد.`);
+  }
+  if (showMoney && walkout) {
+    if (walkout.invoice) {
+      lines.push(`• **فاتورة الزيارة:** #${walkout.invoice.number} — الصافي ${formatMoney(walkout.invoice.netMinor, walkout.invoice.currency)}`);
+    }
+    if (walkout.balances.length > 0) {
+      const dues = walkout.balances.map((b) => ({ currency: b.currency, dueMinor: b.balanceMinor }));
+      lines.push(`• **الأرصدة المتبقية:** ${formatDuesByCurrency(dues)}`);
+    }
+  }
+
+  const tableRows = walkout?.lines?.map((l) => [
+    l.description,
+    String(l.quantity),
+    showMoney ? formatMoney(l.unitPriceMinor * l.quantity, l.currency) : "—",
+  ]) ?? [];
+
   return {
     success: true,
     patientIdAccessed: targetVisit.patientId ?? undefined,
-    textSummary: `✅ تم تجهيز ملخص إجراءات خروج المريض **${targetVisit.patientName}** (زيارة #${targetVisit.id}).\n• الحالة: ${targetVisit.status}\n• يمكنك مراجعة الفاتورة والموعد القادم وطباعة ورقة الخروج من الرابط أدناه.`,
+    textSummary: lines.join("\n"),
+    cards: [
+      { title: "رقم الزيارة", value: `#${targetVisit.id}`, tone: "info" },
+      { title: "الإجراءات", value: String(walkout?.lines?.length ?? 0), tone: "calm" },
+      { title: "الموعد القادم", value: walkout?.nextAppointment?.date || "غير محجوز", tone: walkout?.nextAppointment ? "good" : "warn" },
+    ],
+    table: tableRows.length > 0 ? { headers: ["الإجراء", "الكمية", showMoney ? "الإجمالي" : "ملاحظة"], rows: tableRows } : null,
     actions: [
       { label: "طباعة ملخص الخروج", href: `/print/walkout/${targetVisit.id}`, actionType: "print" },
       { label: "فتح شاشة الزيارة", href: `/visits/${targetVisit.id}`, actionType: "navigate" },
-      ...(targetVisit.patientId ? [{ label: "شاشة التحصيل", href: `/finance?patientId=${targetVisit.patientId}`, actionType: "navigate" as const }] : []),
+      ...(showMoney && targetVisit.patientId ? [{ label: "شاشة التحصيل", href: `/finance?patientId=${targetVisit.patientId}`, actionType: "navigate" as const }] : []),
     ],
-    data: { visitId: targetVisit.id, hasWalkout: Boolean(walkout) },
+    data: {
+      visitId: targetVisit.id,
+      hasWalkout: Boolean(walkout),
+      procedureCount: walkout?.lines?.length ?? 0,
+      nextAppointment: walkout?.nextAppointment ?? null,
+    },
   };
 }
 
 // ─── 3. المواعيد: الأوقات المتاحة، التعارضات، إعادة الجدولة، الغياب، التذكيرات ────
 
-const CANDIDATE_SLOTS = ["09:00", "09:30", "10:00", "10:30", "11:00", "16:00", "16:30", "17:00", "17:30", "18:00", "18:30", "19:00"];
+const FALLBACK_CANDIDATE_SLOTS = ["09:00", "09:30", "10:00", "10:30", "11:00", "16:00", "16:30", "17:00", "17:30", "18:00", "18:30", "19:00"];
 
 export async function findAvailableSlotsTool(
   params: { date?: string; doctorName?: string; checkConflicts?: boolean; daysAhead?: number },
@@ -420,11 +509,15 @@ export async function findAvailableSlotsTool(
   if (!context.isDbConnected) {
     return { success: false, textSummary: "قاعدة البيانات غير متصلة." };
   }
-  const todayISO = context.todayISO || new Date().toISOString().slice(0, 10);
+  const todayISO = context.todayISO || clinicTodayFallbackISO();
   const startDate = params.date || todayISO;
   const days = Math.min(7, Math.max(1, Number(params.daysAhead) || 3));
+  const nowMinutes = toMinutes(clinicNowHHMM()) ?? 0;
 
-  const parties = await listParties("doctor").catch(() => []);
+  const [parties, capacityCtx] = await Promise.all([
+    listParties("doctor").catch(() => []),
+    loadCapacityContext().catch(() => null),
+  ]);
   const targetDoc = params.doctorName
     ? parties.find((d) => normalizeArabic(d.name).includes(normalizeArabic(params.doctorName || ""))) ?? parties[0]
     : context.doctorPartyId
@@ -453,7 +546,24 @@ export async function findAvailableSlotsTool(
       }
     }
 
-    const freeTimes = CANDIDATE_SLOTS.filter((t) => !occupiedForDoctor.has(t)).slice(0, 4);
+    let freeTimes: string[] = [];
+    if (capacityCtx && targetDoc) {
+      const blocks = await loadProviderBlockWindows(targetDoc.id, d).catch(() => []);
+      const computed = doctorAvailabilitySlots({
+        date: d,
+        doctorId: targetDoc.id,
+        durationMinutes: 30,
+        service: null,
+        context: capacityCtx,
+        appointments: dayAppts,
+        blocks,
+        today: todayISO,
+        nowMinutes,
+      });
+      freeTimes = computed.filter((s) => s.status === "available").map((s) => s.time).slice(0, 6);
+    } else {
+      freeTimes = FALLBACK_CANDIDATE_SLOTS.filter((t) => !occupiedForDoctor.has(t)).slice(0, 4);
+    }
     slotRows.push([d, targetDoc?.name || "العيادة", freeTimes.length > 0 ? freeTimes.join("، ") : "ممتلئ", String(dayAppts.length)]);
   }
 
@@ -486,49 +596,96 @@ export async function rescheduleAppointmentTool(
   if (!context.isDbConnected) {
     return { success: false, textSummary: "قاعدة البيانات غير متصلة." };
   }
-  const todayISO = context.todayISO || new Date().toISOString().slice(0, 10);
+  const todayISO = context.todayISO || clinicTodayFallbackISO();
   const newDate = params.date || addDays(todayISO, 7);
   const newTime = params.time || "16:00";
+  const scopeId = doctorScopeId(context);
 
+  let matchedAppt: Awaited<ReturnType<typeof listAppointmentsByDate>>[number] | null = null;
   let appointmentId = Number(params.appointmentId);
-  if (!Number.isInteger(appointmentId) || appointmentId <= 0) {
-    const pid = Number(params.patientId || context.conversationPatientId);
-    if (Number.isInteger(pid) && pid > 0) {
-      for (let i = 0; i < 14; i++) {
-        const day = addDays(todayISO, i);
-        const list = await listAppointmentsByDate(day).catch(() => []);
-        const match = list.find((a) => a.patientId === pid && a.status === "booked");
-        if (match) {
-          appointmentId = match.id;
-          break;
-        }
-      }
+  const pid = Number(params.patientId || context.conversationPatientId);
+
+  for (let i = 0; i < 21; i++) {
+    const day = addDays(todayISO, i);
+    const list = await listAppointmentsByDate(day).catch(() => []);
+    const found = list.find((a) => {
+      if (scopeId && a.doctorId && a.doctorId !== scopeId) return false;
+      if (Number.isInteger(appointmentId) && appointmentId > 0) return a.id === appointmentId;
+      if (Number.isInteger(pid) && pid > 0) return a.patientId === pid && a.status === "booked";
+      return false;
+    });
+    if (found) {
+      matchedAppt = found;
+      appointmentId = found.id;
+      break;
     }
   }
 
-  if (!Number.isInteger(appointmentId) || appointmentId <= 0) {
-    return { success: false, textSummary: "لم أجد موعدًا محجوزًا قابلًا للتعديل لهذا المريض. حدّد رقم الموعد أو المريض." };
-  }
-
-  const res = await rescheduleAppointment(
-    { appointmentId, date: newDate, time: newTime, reason: "تعديل الموعد عبر المساعد الذكي بعد التأكيد" },
-    { username: context.username || "assistant", role: effectiveRole(context), doctorPartyId: context.doctorPartyId ?? null, channel: "ai" },
-  );
-
-  if (!res.ok) {
+  if (!matchedAppt || !Number.isInteger(appointmentId) || appointmentId <= 0) {
     return {
       success: false,
-      textSummary: `تعذّر تغيير الموعد: ${res.message || "تعارض أو قيد سعة في الجدول."}`,
-      warnings: [res.message || "فشل التحقق من سعة المواعيد"],
+      textSummary: "لم أجد موعدًا محجوزًا قابلًا للتعديل لهذا المريض ضمن نطاق صلاحيتك. حدّد رقم الموعد أو المريض أولاً.",
+      actions: [{ label: "فتح جدول المواعيد", href: `/appointments?date=${newDate}`, actionType: "navigate" }],
     };
   }
 
+  // فحص التعارضات والسعة المبدئية في اليوم المقترح دون الكتابة المباشرة (الحفظ يتم عبر المسار الرسمي PATCH /api/appointments/[id])
+  const targetDayAppts = await listAppointmentsByDate(newDate).catch(() => []);
+  const conflictsAtTime = targetDayAppts.filter(
+    (a) =>
+      a.id !== matchedAppt!.id &&
+      (a.status === "booked" || a.status === "arrived") &&
+      a.scheduledTime === newTime &&
+      (!matchedAppt!.doctorId || a.doctorId === matchedAppt!.doctorId),
+  );
+  const busyTimes = new Set(
+    targetDayAppts
+      .filter((a) => (a.status === "booked" || a.status === "arrived") && (!matchedAppt!.doctorId || a.doctorId === matchedAppt!.doctorId))
+      .map((a) => a.scheduledTime),
+  );
+  const suggestedFreeTimes = ["09:00", "10:00", "11:00", "16:00", "17:00", "18:00", "19:00"].filter(
+    (t) => !busyTimes.has(t),
+  );
+
+  const lines = [
+    `📝 **مسودة تعديل موعد جاهزة للتأكيد عبر شاشة المواعيد المعتمدة (بدون كتابة مباشرة):**`,
+    `• المريض: **${matchedAppt.patientName}** (موعد #${matchedAppt.id})`,
+    `• الموعد الحالي: **${matchedAppt.scheduledDate}** الساعة **${matchedAppt.scheduledTime}**`,
+    `• الموعد المقترح: **${newDate}** الساعة **${newTime}**`,
+    conflictsAtTime.length > 0
+      ? `• ⚠️ يوجد تعارض في الساعة **${newTime}** يوم ${newDate}. أوقات شاغرة مقترحة: ${suggestedFreeTimes.slice(0, 4).join("، ") || "لا توجد أوقات فارغة في الفترات الأساسية"}.`
+      : `• ✅ الساعة **${newTime}** يوم **${newDate}** تبدو متاحة مبدئياً.`,
+    `• لإتمام النقل الفعلي تحت حارس السعة الرسمي (\`PATCH /api/appointments/${matchedAppt.id}\`)، افتح الموعد أدناه وأكّد التعديل.`,
+  ];
+
+  const draftHref = `/appointments?date=${encodeURIComponent(newDate)}&reschedule=${matchedAppt.id}&time=${encodeURIComponent(newTime)}`;
+
   return {
     success: true,
-    patientIdAccessed: res.appointment.patientId ?? undefined,
-    textSummary: `✅ تم تعديل موعد **${res.appointment.patientName}** بنجاح إلى **${newDate}** الساعة **${newTime}**.`,
-    actions: [{ label: "عرض الموعد في الجدول", href: `/appointments?date=${newDate}`, actionType: "navigate" }],
-    data: { appointmentId: res.appointment.id, scheduledDate: newDate, scheduledTime: newTime },
+    patientIdAccessed: matchedAppt.patientId ?? undefined,
+    textSummary: lines.join("\n"),
+    cards: [
+      { title: "الموعد الحالي", value: `${matchedAppt.scheduledDate} ${matchedAppt.scheduledTime}`, tone: "calm" },
+      { title: "الموعد المقترح", value: `${newDate} ${newTime}`, tone: conflictsAtTime.length > 0 ? "warn" : "good" },
+    ],
+    actions: [
+      { label: "فتح مسودة تعديل الموعد للتأكيد", href: draftHref, actionType: "navigate" },
+      { label: `جدول يوم ${newDate}`, href: `/appointments?date=${encodeURIComponent(newDate)}`, actionType: "navigate" },
+    ],
+    warnings: conflictsAtTime.length > 0 ? [`تعارض محتمل عند ${newTime} في ${newDate}`] : undefined,
+    data: {
+      draftOnly: true,
+      singleDoorPath: `/api/appointments/${matchedAppt.id}`,
+      appointmentId: matchedAppt.id,
+      patientId: matchedAppt.patientId,
+      patientName: matchedAppt.patientName,
+      previousDate: matchedAppt.scheduledDate,
+      previousTime: matchedAppt.scheduledTime,
+      proposedDate: newDate,
+      proposedTime: newTime,
+      hasConflict: conflictsAtTime.length > 0,
+      suggestedFreeTimes,
+    },
   };
 }
 
@@ -539,7 +696,12 @@ export async function getMissedAppointmentsTool(
   if (!context.isDbConnected) {
     return { success: false, textSummary: "قاعدة البيانات غير متصلة." };
   }
-  const missed = await listMissedAppointments().catch(() => []);
+  let missed = await listMissedAppointments().catch(() => []);
+  const scopeId = doctorScopeId(context);
+  if (scopeId && missed.length > 0) {
+    const owned = await doctorOwnedPatientIds(scopeId, missed.map((m) => m.patientId)).catch(() => new Set<number>());
+    missed = missed.filter((m) => owned.has(m.patientId));
+  }
 
   const rows = missed.slice(0, 20).map((m) => [
     m.patientName,
@@ -567,7 +729,7 @@ export async function prepareTomorrowRemindersTool(
   if (!context.isDbConnected) {
     return { success: false, textSummary: "قاعدة البيانات غير متصلة." };
   }
-  const todayISO = context.todayISO || new Date().toISOString().slice(0, 10);
+  const todayISO = context.todayISO || clinicTodayFallbackISO();
   const targetDate = params.date || addDays(todayISO, 1);
   const appts = await listAppointmentsByDate(targetDate).catch(() => []);
   const scopeId = doctorScopeId(context);
@@ -617,7 +779,7 @@ export async function getPatientOrthoStatusTool(
     return { success: false, textSummary: "يرجى تحديد المريض لعرض حالة التقويم والشدّات." };
   }
 
-  const todayISO = context.todayISO || new Date().toISOString().slice(0, 10);
+  const todayISO = context.todayISO || clinicTodayFallbackISO();
   const [patient, cases, duesMap] = await Promise.all([
     getPatient(patientId),
     listPatientOrthoCases(patientId, todayISO).catch(() => []),
@@ -673,6 +835,20 @@ export async function getPatientOrthoStatusTool(
   };
 }
 
+const CEPH_SCHOOL_ALIASES: ReadonlyArray<readonly [CephSchool, RegExp]> = [
+  ["steiner", /steiner|ستاينر/i],
+  ["tweed", /tweed|تويد/i],
+  ["downs", /downs|داونز/i],
+  ["mcnamara", /mcnamara|ماكنمارا/i],
+  ["ricketts", /ricketts|ريكيتس/i],
+  ["jarabak", /jarabak|جاراباك/i],
+  ["kim", /\bkim\b|كيم/i],
+  ["wits", /wits|ويتس/i],
+  ["softTissue", /soft\s*tissue|الانسجه الرخوه|الشفه|الوجه/i],
+];
+
+const EXCLUDED_CEPH_CODES = new Set(["EXT_INDEX", "KIM_EI"]);
+
 export async function getOrthoAnalysisReportTool(
   params: { patientId?: number; analysisType?: string },
   context: AiToolContext,
@@ -687,46 +863,247 @@ export async function getOrthoAnalysisReportTool(
       normType.includes(normalizeArabic(ref.arName))
     );
   });
+  const requestedSchool: CephSchool | null =
+    CEPH_SCHOOL_ALIASES.find(([, re]) => re.test(normType))?.[0] ?? null;
 
   const patientId = Number(params.patientId || context.conversationPatientId);
+  const todayISO = context.todayISO || clinicTodayFallbackISO();
   const actions: ActionButton[] = [];
   const lines: string[] = [];
+  const tableRows: (string | number | null)[][] = [];
+  const extractedData: Record<string, unknown> = {
+    requestedAnalysisType: params.analysisType || null,
+    requestedSchool,
+    cephMeasurementsCount: 0,
+    castMetricsCount: 0,
+  };
 
   if (matchedKeys.length > 0) {
     for (const k of matchedKeys) {
       const ref = ORTHO_ANALYSIS_REFERENCES[k];
       lines.push(`📐 **${ref.arName}** (${ref.domain === "ceph" ? "سيفالومتري" : "قوالب ونماذج سنية"}):`);
       lines.push(`• ${ref.summary}`);
-      lines.push(`• القياسات الأساسية: ${ref.keyMetrics.join("، ")}`);
+      lines.push(`• القياسات المرجعية: ${ref.keyMetrics.join("، ")}`);
     }
   }
 
   if (context.isDbConnected && Number.isInteger(patientId) && patientId > 0) {
-    const [patient, cephList, workspace] = await Promise.all([
+    const session = toSessionPayload(context);
+    const canViewPatient = await canAccessPatient(session, patientId).catch(() => false);
+    if (!canViewPatient) {
+      return {
+        success: false,
+        textSummary: "🔒 ليس لديك صلاحية الوصول إلى تحليلات التقويم الخاصة بهذا المريض.",
+        warnings: ["مقيّد بعزل الطبيب وصلاحية الوصول للمريض"],
+      };
+    }
+
+    const canViewXrays = await canAccessPatient(session, patientId, "canViewXrays").catch(() => false);
+    const [patient, orthoCases, cephList] = await Promise.all([
       getPatient(patientId).catch(() => null),
-      listPatientCephAnalyses(patientId).catch(() => []),
-      loadOrthoWorkspaceRecord(patientId).catch(() => null),
+      listPatientOrthoCases(patientId, todayISO).catch(() => []),
+      canViewXrays ? listPatientCephAnalyses(patientId).catch(() => []) : Promise.resolve([]),
     ]);
+
     if (patient) {
-      lines.unshift(`📊 **تحليلات التقويم المحفوظة للمريض ${patient.fullName} (\`${patient.patientNumber}\`):**`);
-      lines.push(`• **دراسات السيفالومتري المحفوظة:** ${cephList.length}`);
-      if (cephList[0]) {
-        lines.push(`• **أحدث دراسة سيفالو:** مرحلة ${cephList[0].phase} (#${cephList[0].id}) (${cephList[0].xrayDate || "بدون تاريخ"}) — الحالة: ${cephList[0].status}`);
+      lines.unshift(`📊 **تحليلات التقويم والقياسات المحفوظة للمريض ${patient.fullName} (\`${patient.patientNumber}\`):**`);
+
+      // 1) استخراج القياسات السيفالومترية المحفوظة فعلياً عبر getCephStudy دون تعديل المحرر أو النقاط
+      if (!canViewXrays) {
+        lines.push("• **السيفالومتري والأشعة:** مخفي وفق صلاحية الأشعة (canViewXrays).");
+      } else if (cephList.length === 0) {
+        lines.push("• **دراسات السيفالومتري المحفوظة:** لا توجد دراسة سيفالو محفوظة في ملف المريض بعد.");
+      } else {
+        const latestCeph = cephList[0];
+        const study = await getCephStudy(latestCeph.id).catch(() => null);
+        const statusLabel = latestCeph.status === "completed" ? "معتمدة ومختومة" : "مسودة غير معتمدة";
+        lines.push(
+          `• **أحدث دراسة سيفالو (#${latestCeph.id}):** مرحلة ${latestCeph.phase} (${latestCeph.xrayDate || "بدون تاريخ"}) — **${statusLabel}** (إجمالي الدراسات: ${cephList.length})`,
+        );
+
+        const defByCode = new Map(MEASUREMENTS.map((m) => [m.code, m]));
+        type ResolvedCephRow = { code: string; ar: string; value: number; unit: string; norm: string; schools: CephSchool[]; status: string };
+        const resolvedRows: ResolvedCephRow[] = [];
+
+        if (study) {
+          if (study.analysis.status === "completed" && study.measurements.length > 0) {
+            for (const m of study.measurements) {
+              if (EXCLUDED_CEPH_CODES.has(m.code)) continue;
+              const def = defByCode.get(m.code);
+              resolvedRows.push({
+                code: m.code,
+                ar: def?.ar || m.code,
+                value: Number(m.value),
+                unit: def?.unit || "",
+                norm: def ? `${def.mean} ± ${def.tol}` : "—",
+                schools: def?.schools ?? [],
+                status: "مختوم",
+              });
+            }
+          } else if (study.landmarks.length > 0) {
+            const pts: LandmarkMap = {};
+            for (const lm of study.landmarks) {
+              pts[lm.code as keyof LandmarkMap] = { x: lm.x, y: lm.y };
+            }
+            const computed = computeAll(pts, study.analysis.mmPerPixel ?? Number.NaN);
+            const sum = summarize(computed);
+            if (sum.skeletal || sum.vertical) {
+              lines.push(`  - قراءة أولية (مسودة غير معتمدة): ${[sum.skeletal, sum.vertical].filter(Boolean).join(" | ")}`);
+            }
+            for (const r of computed) {
+              if (r.value === null || EXCLUDED_CEPH_CODES.has(r.code)) continue;
+              const def = defByCode.get(r.code);
+              resolvedRows.push({
+                code: r.code,
+                ar: r.ar,
+                value: r.value,
+                unit: r.unit,
+                norm: def ? `${def.mean} ± ${def.tol}` : "—",
+                schools: def?.schools ?? [],
+                status: "مسودة",
+              });
+            }
+          }
+          if (study.diagnosis) {
+            const dxParts = [
+              study.diagnosis.skeletal ? `الهيكلي: ${study.diagnosis.skeletal}` : "",
+              study.diagnosis.dental ? `السني: ${study.diagnosis.dental}` : "",
+              study.diagnosis.softTissue ? `الأنسجة الرخوة: ${study.diagnosis.softTissue}` : "",
+              study.diagnosis.finalDx ? `التشخيص النهائي: ${study.diagnosis.finalDx}` : "",
+            ].filter(Boolean);
+            if (dxParts.length > 0) lines.push(`• **تشخيص السيفالو المحفوظ:** ${dxParts.join(" | ")}`);
+          }
+        }
+
+        const filteredCeph = requestedSchool
+          ? resolvedRows.filter((r) => r.schools.includes(requestedSchool))
+          : resolvedRows;
+        const displayCeph = (filteredCeph.length > 0 ? filteredCeph : resolvedRows).slice(0, 14);
+        extractedData.cephMeasurementsCount = displayCeph.length;
+        extractedData.cephStudyId = latestCeph.id;
+        extractedData.cephStatus = latestCeph.status;
+        extractedData.cephMeasurements = displayCeph.map((r) => ({ code: r.code, value: r.value, unit: r.unit }));
+
+        for (const r of displayCeph) {
+          tableRows.push([`${r.code} (${r.ar})`, `${r.value} ${r.unit}`.trim(), r.norm, r.status]);
+        }
+        if (displayCeph.length > 0) {
+          lines.push(
+            `• **القياسات المستخرجة (${displayCeph.length}):** ${displayCeph.slice(0, 6).map((r) => `${r.code}=${r.value}${r.unit}`).join(" | ")}`,
+          );
+        }
+        actions.push({ label: "عرض أرشيف السيفالو للطباعة", href: `/print/ceph/${latestCeph.id}`, actionType: "print" });
       }
-      lines.push(`• **بيانات استوديو التقويم/القوالب وعرض الحالة:** ${workspace ? "متوفرة ومحفوظة بالملف" : "لم تُنشأ مسودة استوديو بعد"}`);
-      actions.push(
-        { label: "فتح وحدة التقويم والسيفالو", href: `/patients/${patient.id}?tab=treatment&sub=ortho`, actionType: "navigate" },
-      );
-      if (cephList[0]) {
-        actions.push({ label: "عرض أرشيف السيفالو للطباعة", href: `/print/ceph/${cephList[0].id}`, actionType: "print" });
+
+      // 2) استخراج قياسات القوالب والنماذج السنية وعرض الحالة من ortho_clinical_workspaces الفعلية (بمعرّف الحالة أو intake)
+      const activeCase = orthoCases.find((c) => c.status === "active") ?? orthoCases[0] ?? null;
+      const scopeIds: Array<number | null> = activeCase ? [activeCase.id, null] : [null];
+      let savedWorkspace = null as Awaited<ReturnType<typeof loadOrthoWorkspaceRecord>> | null;
+
+      for (const orthoCaseId of scopeIds) {
+        const perm = await evaluateOrthoPermission(
+          session,
+          { permission: "records.read" },
+          { patientId, orthoCaseId },
+        ).catch(() => null);
+        if (perm && !perm.allowed) continue;
+        const rawWs = await loadOrthoWorkspaceRecord(patientId, orthoCaseId).catch(() => null);
+        if (rawWs && rawWs.revision > 0) {
+          savedWorkspace = perm?.access ? filterWorkspaceByPrivacy(rawWs, perm.access).filtered : rawWs;
+          break;
+        }
       }
+
+      if (savedWorkspace) {
+        const approvedCount = savedWorkspace.approvedAnalyses?.length ?? 0;
+        const orthoCore = savedWorkspace.orthoCoreCase as Record<string, unknown> | undefined;
+        const rawDrafts = Array.isArray(orthoCore?.[MINI_CAST_DRAFTS_KEY])
+          ? (orthoCore[MINI_CAST_DRAFTS_KEY] as SavedMiniCastDraft[])
+          : [];
+        const rawStudioAnalyses = Array.isArray(orthoCore?.analyses)
+          ? (orthoCore.analyses as Array<{
+              analysisType?: string;
+              approvalStatus?: string;
+              calibrationValid?: boolean;
+              metrics?: Array<{ key?: string; labelAr?: string; value?: number | string | null; unit?: string; normRange?: string; requiresCalibration?: boolean }>;
+            }>)
+          : [];
+
+        lines.push(
+          `• **استوديو التقويم والقوالب المحفوظ (إصدار #${savedWorkspace.revision}):** تحليلات معتمدة: ${approvedCount} | مسودات قوالب: ${rawDrafts.length} | تحليلات استوديو: ${rawStudioAnalyses.length}`,
+        );
+
+        let castAdded = 0;
+        for (const snap of (savedWorkspace.approvedAnalyses ?? []).slice(0, 4)) {
+          const valPairs = Object.entries(snap.values || {})
+            .filter(([, v]) => v !== null && v !== undefined && v !== "")
+            .slice(0, 6);
+          for (const [k, v] of valPairs) {
+            tableRows.push([`${snap.titleAr} — ${k}`, String(v), snap.referenceCitation || "—", "تحليل معتمد"]);
+            castAdded++;
+          }
+        }
+
+        if (rawDrafts[0]) {
+          const latestDraft = rawDrafts[0];
+          const draftTitle = describeMiniCastDraftTitle(latestDraft, "ar");
+          const metrics = extractUnifiedMiniCastMetrics(latestDraft).filter(
+            (m) => m.value !== null && m.value !== undefined,
+          );
+          const wantedGroups =
+            normType.includes("bolton") || normType.includes("بولتون")
+              ? new Set(["bolton"])
+              : normType.includes("ashley") || normType.includes("اشلي")
+                ? new Set(["ashley"])
+                : normType.includes("pont") || normType.includes("بونت")
+                  ? new Set(["pont", "linder", "korkhaus"])
+                  : normType.includes("nance") || normType.includes("نانس") || normType.includes("moyers") || normType.includes("مويرز")
+                    ? new Set(["nance_rad", "moyers", "tanaka", "leeway", "huckaba"])
+                    : null;
+          const filteredCast = wantedGroups ? metrics.filter((m) => wantedGroups.has(m.groupId)) : metrics;
+          const pickCast = (filteredCast.length > 0 ? filteredCast : metrics).slice(0, 10);
+          if (pickCast.length > 0) {
+            lines.push(`• **أحدث مسودة قياسات قوالب (${draftTitle}):**`);
+            for (const m of pickCast) {
+              tableRows.push([
+                `${m.groupAr ? `${m.groupAr} — ` : ""}${m.labelAr || m.key}`,
+                formatCastValue(m.value, m.unit, m.signed),
+                m.normRange || "—",
+                "مسودة قياسات قوالب",
+              ]);
+              castAdded++;
+            }
+          }
+        }
+
+        for (const st of rawStudioAnalyses.slice(0, 3)) {
+          for (const m of (st.metrics ?? []).slice(0, 6)) {
+            if (!m || m.value === null || m.value === undefined) continue;
+            if (m.key && EXCLUDED_CEPH_CODES.has(m.key)) continue;
+            if ((m.requiresCalibration || m.unit === "mm") && st.calibrationValid !== true) continue;
+            tableRows.push([
+              m.labelAr || m.key || "قياس",
+              `${m.value} ${m.unit || ""}`.trim(),
+              m.normRange || "—",
+              st.approvalStatus === "approved" ? "معتمد" : "مسودة استوديو",
+            ]);
+            castAdded++;
+          }
+        }
+        extractedData.castMetricsCount = castAdded;
+        extractedData.workspaceRevision = savedWorkspace.revision;
+      } else {
+        lines.push("• **استوديو التقويم والقوالب:** لم تُحفظ مسودة قوالب أو تحليلات استوديو لهذا المريض بعد.");
+      }
+
+      actions.unshift({ label: "فتح وحدة التقويم والسيفالو", href: `/patients/${patient.id}?tab=treatment&sub=ortho`, actionType: "navigate" });
     }
   } else if (lines.length === 0) {
     lines.push("📐 **تحليلات التقويم المدعومة في وحدة التقويم (من القياسات المحفوظة فقط):**");
     for (const ref of Object.values(ORTHO_ANALYSIS_REFERENCES)) {
       lines.push(`• **${ref.arName}:** ${ref.keyMetrics.join("، ")}`);
     }
-    lines.push("\nحدّد المريض (مثل: «اعرض تحليل Steiner للمريض 7005») لاستعراض قياساته المحفوظة وتجهيز عرض الحالة Case Presentation.");
+    lines.push("\nحدّد المريض (مثل: «اعرض تحليل Steiner للمريض 7005») لاستخراج قياساته المحفوظة وتجهيز عرض الحالة Case Presentation.");
   }
 
   if (actions.length === 0) {
@@ -737,8 +1114,10 @@ export async function getOrthoAnalysisReportTool(
     success: true,
     patientIdAccessed: Number.isInteger(patientId) && patientId > 0 ? patientId : undefined,
     textSummary: lines.join("\n"),
+    table: tableRows.length > 0 ? { headers: ["القياس", "القيمة المحفوظة", "المرجع/الطبيعي", "الحالة"], rows: tableRows.slice(0, 24) } : null,
     actions,
-    warnings: ["يُعرض هذا التقرير من القياسات المحفوظة فقط ولا يُعدّل محرر السيفالو أو النقاط المعتمدة."],
+    warnings: ["يُعرض هذا التقرير من القياسات المحفوظة فقط دون تعديل محرر السيفالو أو نموذج النقاط أو اعتماد تلقائي."],
+    data: extractedData,
   };
 }
 
@@ -751,7 +1130,7 @@ export async function getFinanceOverviewTool(
   if (!context.isDbConnected) {
     return { success: false, textSummary: "قاعدة البيانات غير متصلة." };
   }
-  const todayISO = context.todayISO || new Date().toISOString().slice(0, 10);
+  const todayISO = context.todayISO || clinicTodayFallbackISO();
   const preset = (params.period as "today" | "this_month" | "prev_month" | "this_week" | "this_year") || "this_month";
   const range = resolvePeriod(preset, null, null, todayISO);
   const [summary, expenses] = await Promise.all([
@@ -883,7 +1262,7 @@ export async function reviewSimilarFinancialOpsTool(
   if (!context.isDbConnected) {
     return { success: false, textSummary: "قاعدة البيانات غير متصلة." };
   }
-  const todayISO = context.todayISO || new Date().toISOString().slice(0, 10);
+  const todayISO = context.todayISO || clinicTodayFallbackISO();
   const date = params.date || todayISO;
   const payments = await listPaymentsByDate(date).catch(() => []);
 
@@ -924,16 +1303,54 @@ export async function prepareInvoiceDraftTool(
     return { success: false, textSummary: "قاعدة البيانات غير متصلة." };
   }
   const patientId = Number(params.patientId || context.conversationPatientId);
-  const [patient, services] = await Promise.all([
+  if (Number.isInteger(patientId) && patientId > 0) {
+    const allowed = await canAccessPatient(toSessionPayload(context), patientId).catch(() => false);
+    if (!allowed) {
+      return { success: false, textSummary: "🔒 ليس لديك صلاحية الوصول إلى ملف وفوترة هذا المريض." };
+    }
+  }
+
+  const [patient, services, todayVisits] = await Promise.all([
     Number.isInteger(patientId) && patientId > 0 ? getPatient(patientId) : Promise.resolve(null),
     listServices().catch(() => []),
+    Number.isInteger(patientId) && patientId > 0 ? listTodayVisits().catch(() => []) : Promise.resolve([]),
   ]);
+
+  // استخراج بنود الفوترة الفعلية من زيارة المريض غير المفوترة اليوم إن وُجدت
+  const patientVisit = patient ? todayVisits.find((v) => v.patientId === patient.id) : null;
+  const billingPreview = patientVisit ? await previewVisitBilling(patientVisit.id).catch(() => null) : null;
+
+  if (billingPreview && billingPreview.lines.length > 0 && !params.serviceQuery) {
+    const rows = billingPreview.lines.map((l) => [
+      l.serviceName,
+      l.toothCode ? `سن ${l.toothCode}` : "—",
+      formatMoney(l.amountMinor, l.currency),
+    ]);
+    const totalsText = (Object.entries(billingPreview.duesByCurrency) as Array<[Currency, number | undefined]>)
+      .filter(([, amt]) => typeof amt === "number" && amt > 0)
+      .map(([cur, amt]) => formatMoney(amt!, cur))
+      .join(" | ");
+    return {
+      success: true,
+      patientIdAccessed: patient?.id,
+      textSummary:
+        `🧾 **مسودة فاتورة فعلية من إجراءات زيارة المريض اليوم (بدون حفظ نهائي):**\n` +
+        `• **المريض:** ${patient ? `${patient.fullName} (\`${patient.patientNumber}\`)` : "—"}\n` +
+        `• **رقم الزيارة:** #${patientVisit!.id} | **عدد البنود:** ${billingPreview.lines.length}\n` +
+        `• **الإجمالي المحتسب حسب العملة:** ${totalsText || "0"}`,
+      table: { headers: ["الإجراء المنفّذ", "السن", "المبلغ"], rows },
+      actions: [
+        { label: `اعتماد الفاتورة في ملف ${patient!.fullName}`, href: `/patients/${patient!.id}?tab=finance`, actionType: "navigate" },
+      ],
+      data: { draftOnly: true, visitId: patientVisit!.id, linesCount: billingPreview.lines.length },
+    };
+  }
 
   const activeServices = services.filter((s) => s.isActive);
   const q = normalizeArabic(params.serviceQuery || "");
   const matched = q
-    ? activeServices.filter((s) => normalizeArabic(s.name).includes(q)).slice(0, 6)
-    : activeServices.slice(0, 6);
+    ? activeServices.filter((s) => normalizeArabic(s.name).includes(q)).slice(0, 8)
+    : activeServices.slice(0, 8);
 
   const rows = matched.map((s) => [
     s.name,
@@ -944,11 +1361,12 @@ export async function prepareInvoiceDraftTool(
   return {
     success: true,
     patientIdAccessed: patient?.id,
-    textSummary: `🧾 **مسودة فاتورة جاهزة للمراجعة (المستوى الثاني — بدون حفظ نهائي):**\n• **المريض:** ${patient ? `${patient.fullName} (\`${patient.patientNumber}\`)` : "اختر المريض في شاشة الفوترة"}\n• تم تجهيز قائمة الخدمات المسجلة وأسعارها المعتمدة للاعتماد من شاشة الفواتير الرسمية.`,
+    textSummary: `🧾 **مسودة فاتورة جاهزة للمراجعة (المستوى الثاني — بدون حفظ نهائي):**\n• **المريض:** ${patient ? `${patient.fullName} (\`${patient.patientNumber}\`)` : "اختر المريض في شاشة الفوترة"}\n• ${patientVisit ? "لا توجد إجراءات غير مفوترة في زيارة اليوم؛" : ""} تم تجهيز قائمة الخدمات المسجلة وأسعارها المعتمدة للاعتماد من شاشة الفواتير الرسمية.`,
     table: rows.length > 0 ? { headers: ["الخدمة", "التصنيف", "السعر المعتمد"], rows } : null,
     actions: [
       { label: patient ? `فتح الفواتير في ملف ${patient.fullName}` : "فتح شاشة التحصيل والفواتير", href: patient ? `/patients/${patient.id}?tab=finance` : "/finance", actionType: "navigate" },
     ],
+    data: { draftOnly: true, servicesCount: matched.length },
   };
 }
 
@@ -999,25 +1417,26 @@ export async function getLabFollowupStatusTool(
   if (!context.isDbConnected) {
     return { success: false, textSummary: "قاعدة البيانات غير متصلة." };
   }
-  const todayISO = context.todayISO || new Date().toISOString().slice(0, 10);
+  const todayISO = context.todayISO || clinicTodayFallbackISO();
   const scopeId = doctorScopeId(context);
   const orders = await listLabOrders(scopeId ? { scopeDoctorPartyId: scopeId } : undefined).catch(() => []);
 
   const delayed = orders.filter((o) => o.dueDate && o.dueDate < todayISO && o.status !== "delivered" && o.status !== "cancelled");
-  const receivedNotInstalled = orders.filter((o) => o.status === "delivered");
+  const receivedNotInstalled = orders.filter((o) => o.status === "received");
   const inProgress = orders.filter((o) => o.status === "sent" || o.status === "in_progress" || o.status === "remake");
 
   const lines = [
     `🔬 **تقرير معامل الأسنان والتركيبات:**`,
     `• **إجمالي الحالات النشطة بالمعمل:** ${inProgress.length}`,
     `• **حالات تجاوزت موعد التسليم (متأخرة):** ${delayed.length}`,
-    `• **تركيبات مستلمة/مُسلّمة بالعيادة (للمراجعة والتواصل):** ${receivedNotInstalled.length}`,
+    `• **تركيبات مستلمة بالعيادة ولم تُركّب بعد (للمراجعة والتواصل):** ${receivedNotInstalled.length}`,
   ];
 
+  let labBalances: Awaited<ReturnType<typeof partyBalances>> = [];
   if (context.canViewClinicFinance || effectiveRole(context) === "admin") {
-    const balances = (await partyBalances().catch(() => [])).filter((b) => b.kind === "lab");
-    if (balances.length > 0) {
-      const labBalSummary = balances
+    labBalances = (await partyBalances().catch(() => [])).filter((b) => b.kind === "lab");
+    if (labBalances.length > 0) {
+      const labBalSummary = labBalances
         .slice(0, 5)
         .map((b) => `${b.partyName}: ${formatMoney(b.dueMinor || 0, "YER")}`)
         .join(" | ");
@@ -1025,20 +1444,32 @@ export async function getLabFollowupStatusTool(
     }
   }
 
-  const targetList =
-    params.focus === "delayed"
-      ? delayed
-      : params.focus === "received_not_installed"
-        ? receivedNotInstalled
-        : [...delayed, ...inProgress, ...receivedNotInstalled];
+  let tableHeaders = ["المريض", "المعمل", "العمل", "موعد التسليم", "الحالة"];
+  let rows: (string | number | null)[][] = [];
+  if (params.focus === "balance" && labBalances.length > 0) {
+    tableHeaders = ["المعمل", "المستحق", "المدفوع", "الرصيد المتبقي"];
+    rows = labBalances.slice(0, 15).map((b) => [
+      b.partyName,
+      formatMoney(b.owedMinor || 0, "YER"),
+      formatMoney(b.paidMinor || 0, "YER"),
+      formatMoney(b.dueMinor || 0, "YER"),
+    ]);
+  } else {
+    const targetList =
+      params.focus === "delayed"
+        ? delayed
+        : params.focus === "received_not_installed"
+          ? receivedNotInstalled
+          : [...delayed, ...inProgress, ...receivedNotInstalled];
 
-  const rows = targetList.slice(0, 15).map((o) => [
-    o.patientName || `#${o.patientId}`,
-    o.labName || "—",
-    o.workType || "—",
-    o.dueDate || "—",
-    o.status,
-  ]);
+    rows = targetList.slice(0, 15).map((o) => [
+      o.patientName || `#${o.patientId}`,
+      o.labName || "—",
+      o.workType || "—",
+      o.dueDate || "—",
+      o.status,
+    ]);
+  }
 
   return {
     success: true,
@@ -1046,9 +1477,9 @@ export async function getLabFollowupStatusTool(
     cards: [
       { title: "قيد التصنيع", value: String(inProgress.length), tone: "info" },
       { title: "تجاوزت موعد التسليم", value: String(delayed.length), tone: delayed.length > 0 ? "bad" : "good" },
-      { title: "مستلمة بالعيادة", value: String(receivedNotInstalled.length), tone: receivedNotInstalled.length > 0 ? "warn" : "calm" },
+      { title: "مستلمة ولم تُركّب", value: String(receivedNotInstalled.length), tone: receivedNotInstalled.length > 0 ? "warn" : "calm" },
     ],
-    table: rows.length > 0 ? { headers: ["المريض", "المعمل", "العمل", "موعد التسليم", "الحالة"], rows } : null,
+    table: rows.length > 0 ? { headers: tableHeaders, rows } : null,
     actions: [
       { label: "لوحة معمل الأسنان", href: "/lab", actionType: "navigate" },
       ...(effectiveRole(context) === "admin" ? [{ label: "حسابات وتسوية المعامل", href: "/finance/lab-accounting", actionType: "navigate" as const }] : []),
@@ -1066,7 +1497,7 @@ export async function getInventoryAnalyticsTool(
   if (!context.isDbConnected) {
     return { success: false, textSummary: "قاعدة البيانات غير متصلة." };
   }
-  const todayISO = context.todayISO || new Date().toISOString().slice(0, 10);
+  const todayISO = context.todayISO || clinicTodayFallbackISO();
   const [items, alerts] = await Promise.all([
     listInventoryItems().catch(() => []),
     inventoryAlerts(todayISO).catch(() => ({ lowItems: [], expired: [], soon: [] })),
@@ -1091,23 +1522,38 @@ export async function getInventoryAnalyticsTool(
     );
   }
 
-  let movementRows: (string | number | null)[][] = [];
+  let tableHeaders = ["الصنف", "الرصيد", "حد الطلب", "الحالة"];
+  let rows: (string | number | null)[][] = [];
+
   if (params.focus === "movements" && active[0]) {
     const movs = await listInventoryMovements(matchedItems[0]?.id ?? active[0].id, 10).catch(() => []);
-    movementRows = movs.map((m) => [String(m.createdAt || "").slice(0, 10), m.kind, String(m.qty), m.reason || "—"]);
+    tableHeaders = ["التاريخ", "الحركة", "الكمية", "السبب"];
+    rows = movs.map((m) => [String(m.createdAt || "").slice(0, 10), m.kind, String(m.qty), m.reason || "—"]);
+  } else if (params.focus === "expiring") {
+    const batches = [...alerts.expired.map((b) => ({ ...b, tag: "منتهية" })), ...alerts.soon.map((b) => ({ ...b, tag: "قربت تنتهي" }))];
+    tableHeaders = ["الصنف", "رقم الدفعة", "تاريخ الانتهاء", "المتبقي", "الحالة"];
+    rows = batches.slice(0, 15).map((b) => [b.itemName, `#${b.batchId}`, b.expiryDate, String(b.remaining), b.tag]);
+  } else if (params.focus === "purchase_draft") {
+    const activeById = new Map(active.map((i) => [i.id, i]));
+    tableHeaders = ["الصنف", "الرصيد الحالي", "حد الطلب", "الكمية المقترحة للشراء"];
+    rows = alerts.lowItems.slice(0, 15).map((low) => {
+      const full = activeById.get(low.id);
+      const suggestedQty = Math.max(1, low.minLevel * 2 - low.balance);
+      return [low.name, `${low.balance} ${full?.unit || ""}`.trim(), String(low.minLevel), `${suggestedQty} ${full?.unit || ""}`.trim()];
+    });
+    if (rows.length > 0) {
+      lines.push(`• **مسودة طلب شراء جاهزة للمراجعة:** ${rows.length} أصناف ناقصة مقترح توريدها عبر شاشة المشتريات (بدون اعتماد تلقائي).`);
+    }
+  } else {
+    rows = (matchedItems.length > 0 ? matchedItems : alerts.lowItems.length > 0 ? alerts.lowItems : active)
+      .slice(0, 15)
+      .map((item) => [
+        item.name,
+        String(item.balance),
+        String(item.minLevel),
+        item.balance <= item.minLevel ? "تحتاج شراء" : "متوفر",
+      ]);
   }
-
-  const rows =
-    movementRows.length > 0
-      ? movementRows
-      : (matchedItems.length > 0 ? matchedItems : alerts.lowItems.length > 0 ? alerts.lowItems : active)
-          .slice(0, 15)
-          .map((item) => [
-            item.name,
-            String(item.balance),
-            String(item.minLevel),
-            item.balance <= item.minLevel ? "تحتاج شراء" : "متوفر",
-          ]);
 
   return {
     success: true,
@@ -1117,12 +1563,7 @@ export async function getInventoryAnalyticsTool(
       { title: "قربت تنتهي", value: String(alerts.soon.length), tone: alerts.soon.length > 0 ? "warn" : "good" },
       { title: "إجمالي الأصناف", value: String(active.length), tone: "info" },
     ],
-    table: rows.length > 0
-      ? {
-          headers: movementRows.length > 0 ? ["التاريخ", "الحركة", "الكمية", "السبب"] : ["الصنف", "الرصيد", "حد الطلب", "الحالة"],
-          rows,
-        }
-      : null,
+    table: rows.length > 0 ? { headers: tableHeaders, rows } : null,
     actions: [
       { label: "فتح شاشة المخزون", href: "/inventory", actionType: "navigate" },
       { label: "تجهيز طلب شراء للمواد الناقصة", href: "/inventory/procurement", actionType: "navigate" },
@@ -1134,13 +1575,13 @@ export async function getInventoryAnalyticsTool(
 // ─── 8. الإدارة والموظفون والتدقيق (للمدير فقط) ──────────────────────────────────
 
 export async function getHrStaffSummaryTool(
-  _params: { focus?: "staff" | "attendance" | "payroll" | "all" },
+  params: { focus?: "staff" | "attendance" | "payroll" | "all" },
   context: AiToolContext,
 ): Promise<ToolExecutionResult> {
   if (!context.isDbConnected) {
     return { success: false, textSummary: "قاعدة البيانات غير متصلة." };
   }
-  const todayISO = context.todayISO || new Date().toISOString().slice(0, 10);
+  const todayISO = context.todayISO || clinicTodayFallbackISO();
   const [staff, attendance, hrReport] = await Promise.all([
     listStaff({ includePayTerms: false }).catch(() => []),
     listAttendanceRecords({ date: todayISO }).catch(() => []),
@@ -1155,15 +1596,44 @@ export async function getHrStaffSummaryTool(
     `👥 **ملخص الموظفين والحضور والمستحقات (${todayISO}):**`,
     `• **إجمالي الموظفين النشطين:** ${activeStaff.length} (من أصل ${staff.length})`,
     `• **المسجل حضورهم اليوم:** ${presentIds.size} | **غير مسجل حضورهم اليوم:** ${absentToday.length}`,
-    hrReport ? `• **ملخص الرواتب والالتزامات:** راجع شاشة الموارد البشرية لاعتماد المسير والصرف.` : "",
-  ].filter(Boolean);
+  ];
 
-  const rows = activeStaff.slice(0, 15).map((s) => [
+  const payrollSummaries = hrReport?.payrollSummaryByCurrency ?? [];
+  if (payrollSummaries.length > 0) {
+    const payLine = payrollSummaries
+      .map(
+        (p) =>
+          `${p.currency}: الصافي المستحق **${formatMoney(p.totalNetDue, p.currency as Currency)}** | المصروف **${formatMoney(p.totalDisbursed, p.currency as Currency)}** | المتبقي **${formatMoney(p.totalRemainingPayable, p.currency as Currency)}**`,
+      )
+      .join(" ؛ ");
+    lines.push(`• **ملخص الرواتب والالتزامات (حسب العملة):** ${payLine}`);
+  }
+  if (hrReport?.attendanceExceptions) {
+    const ex = hrReport.attendanceExceptions;
+    lines.push(
+      `• **مؤشرات الانضباط:** تأخّر (${ex.latePunchesCount}) | بصمات ناقصة (${ex.incompletePunchesCount}) | ساعات إضافية (${ex.totalOvertimeHours})`,
+    );
+  }
+  if (hrReport?.expiringContracts?.length) {
+    lines.push(`• **عقود قريبة الانتهاء:** ${hrReport.expiringContracts.length}`);
+  }
+
+  let tableHeaders = ["الموظف", "المسمى/القسم", "حضور اليوم", "الحالة"];
+  let rows: (string | number | null)[][] = activeStaff.slice(0, 15).map((s) => [
     s.fullName,
     s.jobTitle || s.department || "—",
     presentIds.has(s.id) ? "حاضر" : "لم يسجّل حضور",
     s.workStatus,
   ]);
+  if (params.focus === "payroll" && payrollSummaries.length > 0) {
+    tableHeaders = ["العملة", "الصافي المستحق", "المصروف", "المتبقي للصرف"];
+    rows = payrollSummaries.map((p) => [
+      p.currency,
+      formatMoney(p.totalNetDue, p.currency as Currency),
+      formatMoney(p.totalDisbursed, p.currency as Currency),
+      formatMoney(p.totalRemainingPayable, p.currency as Currency),
+    ]);
+  }
 
   return {
     success: true,
@@ -1173,12 +1643,17 @@ export async function getHrStaffSummaryTool(
       { title: "حضور اليوم", value: String(presentIds.size), tone: "good" },
       { title: "غياب/لم يسجّل", value: String(absentToday.length), tone: absentToday.length > 0 ? "warn" : "good" },
     ],
-    table: rows.length > 0 ? { headers: ["الموظف", "المسمى/القسم", "حضور اليوم", "الحالة"], rows } : null,
+    table: rows.length > 0 ? { headers: tableHeaders, rows } : null,
     actions: [
       { label: "فتح شاشة الموظفين والحضور والرواتب", href: "/hr", actionType: "navigate" },
       { label: "طباعة كشف الموظفين", href: "/print/hr/staff", actionType: "print" },
     ],
-    data: { totalStaff: staff.length, activeStaff: activeStaff.length, absentCount: absentToday.length },
+    data: {
+      totalStaff: staff.length,
+      activeStaff: activeStaff.length,
+      absentCount: absentToday.length,
+      payrollCurrencies: payrollSummaries.length,
+    },
   };
 }
 
@@ -1199,22 +1674,32 @@ export async function getAuditLogSummaryTool(
     const targetUsers = params.focus === "reception_permissions"
       ? users.filter((u) => u.role === "reception")
       : users;
-    const rows = targetUsers.slice(0, 20).map((u) => [
-      u.displayName || u.username,
-      u.username,
-      u.role,
-      u.isActive ? "نشط" : "معطّل",
-    ]);
+    const rows = targetUsers.slice(0, 20).map((u) => {
+      const perms = (u.permissions ?? {}) as Record<string, unknown>;
+      const permFlags = Object.entries(perms)
+        .filter(([, v]) => v === true)
+        .map(([k]) => k)
+        .slice(0, 4)
+        .join("، ");
+      return [
+        u.displayName || u.username,
+        u.username,
+        u.role,
+        u.isActive ? "نشط" : "معطّل",
+        permFlags || (u.role === "admin" ? "كامل الصلاحيات" : "صلاحيات الدور الافتراضية"),
+      ];
+    });
     return {
       success: true,
       textSummary: params.focus === "reception_permissions"
-        ? `🔐 **صلاحيات حسابات الاستقبال (${targetUsers.length} حساب):**\n• الاستقبال يدير المرضى والمواعيد والانتظار وتحصيل المريض المصرّح به فقط، وممنوع خادمياً من رؤية أرباح/دخل المركز أو تعديل الملاحظات والتنبيهات السريرية أو صور الأشعة.`
-        : `🔐 **المستخدمون والصلاحيات (${users.length} حساب):**`,
-      table: rows.length > 0 ? { headers: ["الاسم", "اسم المستخدم", "الدور", "الحالة"], rows } : null,
+        ? `🔐 **صلاحيات حسابات الاستقبال المسجّلة فعلياً (${targetUsers.length} حساب):**\n• تم قراءة الحسابات وصلاحياتها الفعلية من قاعدة البيانات (يُمنع الاستقبال خادمياً من أرباح المركز وتعديل الملاحظات والتنبيهات السريرية).`
+        : `🔐 **المستخدمون والصلاحيات الفعلية (${users.length} حساب):**`,
+      table: rows.length > 0 ? { headers: ["الاسم", "اسم المستخدم", "الدور", "الحالة", "الصلاحيات الفعلية"], rows } : null,
       actions: [
         { label: "المستخدمون والصلاحيات", href: "/settings/users", actionType: "navigate" },
         { label: "محرر صلاحيات الموظفين", href: "/settings/staff-access", actionType: "navigate" },
       ],
+      data: { usersCount: targetUsers.length },
     };
   }
 
@@ -1246,7 +1731,7 @@ export async function getExecutiveBriefingTool(
   if (!context.isDbConnected) {
     return { success: false, textSummary: "قاعدة البيانات غير متصلة." };
   }
-  const todayISO = context.todayISO || new Date().toISOString().slice(0, 10);
+  const todayISO = context.todayISO || clinicTodayFallbackISO();
   const preset = params.period || "today";
   const range = resolvePeriod(preset, null, null, todayISO);
 
