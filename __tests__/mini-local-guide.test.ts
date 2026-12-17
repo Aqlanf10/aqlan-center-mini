@@ -365,3 +365,22 @@ describe("existing laboratory order draft boundaries", () => {
     expect(result.confirmation).toBeUndefined();
   });
 });
+
+
+describe("laboratory workflow Arabic prefixes", () => {
+  it.each([
+    "جهز مسودة عمل معمل زركون للاستلام",
+    "جهز مسودة عمل معمل زركون والتسليم",
+    "جهز مسودة عمل معمل زركون بالاستلام",
+    "جهز مسودة عمل معمل زركون الاستلام",
+    "جهز مسودة عمل معمل زركون بتسليم",
+    "جهز مسودة ملف مريض جديد وبعدين جهز مسودة عمل معمل زركون للاستلام",
+  ])("does not reinterpret a prefixed existing workflow as a new order: %s", q => {
+    const result = ask(q, desk);
+    expect(result.intent).toBe("local_clarify");
+    expect(result.answer.match(/؟/g)).toHaveLength(1);
+    expect(result.actions).toEqual([]);
+    expect(result.toolsUsed).toEqual([]);
+    expect(result.confirmation).toBeUndefined();
+  });
+});
