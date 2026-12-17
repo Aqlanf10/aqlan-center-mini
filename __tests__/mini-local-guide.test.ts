@@ -465,3 +465,35 @@ describe("new synthetic undocumented feature families", () => {
     expect(result.confirmation).toBeUndefined();
   });
 });
+
+
+describe("inventory drafts require explicit new item creation", () => {
+  it.each([
+    "جهز مسودة اغير حد الطلب لصنف",
+    "جهز مسودة نواقص المخزون",
+    "جهز مسودة صنف",
+    "جهز مسودة صنف جديد اغير حد الطلب",
+    "جهز مسودة طلب معمل زركون مستعجل وبعدين جهز مسودة صنف",
+  ])("clarifies existing or ambiguous stock requests: %s", q => {
+    const r = ask(q, owner);
+    expect(r.intent).toBe("local_clarify");
+    expect(r.answer.match(/؟/g)).toHaveLength(1);
+    expect(r.actions).toEqual([]);
+    expect(r.toolsUsed).toEqual([]);
+    expect(r.confirmation).toBeUndefined();
+  });
+  it.each([
+    ["حضّر لي مسودة صنف جديد", "local_draft"],
+    ["جهز مسودة مادة جديدة للمخزن", "local_draft"],
+    ["كيف اضيف ماده جديده", "system_guide"],
+    ["كيف اشوف نواقص المخزون", "system_guide"],
+    ["كيف اسجل حركه صرف مخزون", "system_guide"],
+  ])("preserves documented stock requests: %s", (q, intent) => {
+    const r = ask(q, owner);
+    expect(r.intent).toBe(intent);
+    expect(r.answer).toContain("المصدر");
+    expect(r.actions?.map(a => a.href)).toEqual(["/inventory"]);
+    expect(r.toolsUsed).toEqual([]);
+    expect(r.confirmation).toBeUndefined();
+  });
+});
