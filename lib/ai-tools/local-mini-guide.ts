@@ -113,6 +113,9 @@ function appointmentDraft(q: string): string {
   if (durations.length > 1 || (durations.length && Number(durations[0][1]) === 0))
     return "كم دقيقة تريد للموعد؟";
   const withoutDuration = q.replace(/(?:مده|لمده|مدته) \d{1,3} (?:دقيقه|دقائق)/g, "");
+  // An incomplete duration must not become an appointment clock time.
+  if (/(?:^| )(?:و|ال|لل|بال|وال|ب|ل)?(?:مده|لمده|مدته|دقيقه|دقائق)(?: |$)/.test(withoutDuration))
+    return "كم دقيقة تريد للموعد؟";
   // A three-digit token is not a clock time; do not silently discard it.
   if (/(?:^| )\d{3}(?::\d{2})?(?= |$)/.test(withoutDuration)) return "ما الوقت الصحيح للموعد؟";
   const times = [...withoutDuration.matchAll(/(?:^| )(\d{1,2})(?::(\d{2}))?(?= |$)/g)];

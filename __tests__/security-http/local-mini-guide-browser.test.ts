@@ -103,6 +103,8 @@ describe("local guide on isolated built Mini", () => {
     const before = await snapshot();
     const cases = [
       { message: "جهز مسودة ملف مريض جديد", intent: "local_draft", href: "/patients" },
+      { message: "احجز لي موعد بكره لمدة ١٥", intent: "local_clarify", href: null },
+      { message: "جهز مسودة ملف مريض جديد وبعدين احجز لي موعد بكره لمدة ١٥", intent: "local_clarify", href: null },
       { message: "جهز مسودة بحث عن مريض", intent: "local_clarify", href: null },
       { message: "جهز مسودة طلب معمل زركون مستعجل وبعدين جهز مسودة بحث عن مريض", intent: "local_clarify", href: null },
       { message: "جهز لي مسودة طلب معمل زركون مستعجل", intent: "local_draft", href: "/lab" },

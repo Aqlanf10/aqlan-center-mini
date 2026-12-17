@@ -544,3 +544,34 @@ describe("existing lab status and edit draft safety", () => {
     expect(r.toolsUsed).toEqual([]);
   });
 });
+
+
+describe("appointment duration must not become a clock time", () => {
+  it.each([
+    "احجز لي موعد بكره لمدة ١٥",
+    "احجز لي موعد اليوم 16:00 لمدة",
+    "احجز لي موعد بكره لمدة ٤ العصر",
+    "احجز لي موعد اليوم 16:00 دقيقة",
+    "احجز لي موعد اليوم 16:00 لمدة ٣٠ دقيقة لمدة",
+    "جهز مسودة ملف مريض جديد وبعدين احجز لي موعد بكره لمدة ١٥",
+  ])("clarifies incomplete duration without partial actions: %s", q => {
+    const r = ask(q, owner);
+    expect(r.intent).toBe("local_clarify");
+    expect(r.answer).toBe("كم دقيقة تريد للموعد؟");
+    expect(r.actions).toEqual([]);
+    expect(r.toolsUsed).toEqual([]);
+    expect(r.confirmation).toBeUndefined();
+  });
+  it.each([
+    ["احجز لي موعد اليوم لمدة ٣٠ دقيقة الساعة ٤ العصر", "local_draft", "16:00 · 30 دقيقة"],
+    ["احجز لي موعد اليوم 16:00", "local_draft", "16:00"],
+    ["احجز لي موعد بكره الساعة ٤", "local_clarify", "صباحًا"],
+    ["احجز لي موعد اليوم لمدة ١٢٠ دقيقة", "local_draft", "120 دقيقة"],
+  ])("preserves documented clock and duration formats: %s", (q, intent, snippet) => {
+    const r = ask(q, owner);
+    expect(r.intent).toBe(intent);
+    expect(r.answer).toContain(snippet);
+    expect(r.toolsUsed).toEqual([]);
+    expect(r.confirmation).toBeUndefined();
+  });
+});
