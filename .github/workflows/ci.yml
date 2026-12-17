@@ -368,7 +368,7 @@ jobs:
         run: npm run test:security-http
 
       - name: Isolated local guide browser acceptance (synthetic review only)
-        if: github.ref == 'refs/heads/feat/review-mini-local-guide-browser-20261217' || github.ref == 'refs/heads/feat/review-mini-local-guide-browser-guard-20261217'
+        if: github.ref == 'refs/heads/feat/review-mini-local-guide-browser-20261217' || github.ref == 'refs/heads/feat/review-mini-local-guide-browser-guard-20261217' || github.ref == 'refs/heads/feat/review-mini-local-guide-patient-draft-20261217'
         env:
           AQLAN_LOCAL_GUIDE_ONLY: "1"
         run: npm run test:security-http

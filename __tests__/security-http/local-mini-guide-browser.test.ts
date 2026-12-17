@@ -103,6 +103,8 @@ describe("local guide on isolated built Mini", () => {
     const before = await snapshot();
     const cases = [
       { message: "جهز مسودة ملف مريض جديد", intent: "local_draft", href: "/patients" },
+      { message: "جهز مسودة بحث عن مريض", intent: "local_clarify", href: null },
+      { message: "جهز مسودة طلب معمل زركون مستعجل وبعدين جهز مسودة بحث عن مريض", intent: "local_clarify", href: null },
       { message: "جهز لي مسودة طلب معمل زركون مستعجل", intent: "local_draft", href: "/lab" },
       { message: "حضّر لي مسودة صنف جديد", intent: "local_draft", href: "/inventory" },
       { message: "كيف اطلع فاتورة ثم اسجل سند قبض؟", intent: "system_guide", href: "/finance" },

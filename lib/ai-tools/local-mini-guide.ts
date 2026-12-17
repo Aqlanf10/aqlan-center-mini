@@ -182,6 +182,10 @@ function resolvePart(q: string, ctx: AiToolContext, previous?: Screen): Entry | 
         return entry("اكتب الاسم أو رقم الجوال أو رقم الملف في «بحث عن مريض».", "المرضى · بحث عن مريض");
       if (!/جديد|اضيف|اضافه|اسجل|افتح ملف|افتح سجل|مسوده/.test(q)) return open ? entry("انتقل إلى قائمة المرضى.", "المرضى") : clarify;
       if (!canUse("create_patient", ctx)) return deny;
+      // A search or edit of an existing file is not a new patient draft.
+      if (draft && (!/(?:^| )(?:جديد|جديده|جديدا|اضيف|اضافه|انشئ)(?: |$)/.test(q)
+          || /(?:^| )(?:بحث|ابحث|ادور|اغير)(?: |$)/.test(q)))
+        return "هل تقصد إنشاء ملف مريض جديد أم البحث أو تعديل ملف قائم؟";
       return draft ? entry("ملف جديد · الاسم الكامل [في الشاشة] · الجوال [اختياري] · سنة الميلاد [إن عُرفت]. راجع تنبيه التكرار قبل الحفظ.", "المرضى · مريض جديد", true)
         : entry("اضغط «مريض جديد». يكفي الاسم الكامل لفتح الملف. راجع تنبيه التكرار ثم اختر «احفظ وافتح الملف».", "المرضى · مريض جديد");
     case "appointment": {

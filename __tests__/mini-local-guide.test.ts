@@ -414,3 +414,54 @@ describe("existing appointment edit and cancellation draft boundaries", () => {
     expect(result.confirmation).toBeUndefined();
   });
 });
+
+
+describe("patient draft must specify new record creation", () => {
+  it.each([
+    "جهز مسودة بحث عن مريض",
+    "جهز مسودة اغير رقم جوال مريض",
+    "جهز مسودة ملف مريض",
+    "جهز مسودة طلب معمل زركون مستعجل وبعدين جهز مسودة بحث عن مريض",
+    "جهز مسودة ملف مريض جديد اغير رقم",
+  ])("clarifies without a new file or partial links: %s", q => {
+    const result = ask(q, owner);
+    expect(result.intent).toBe("local_clarify");
+    expect(result.answer.match(/؟/g)).toHaveLength(1);
+    expect(result.actions).toEqual([]);
+    expect(result.toolsUsed).toEqual([]);
+    expect(result.confirmation).toBeUndefined();
+  });
+  it.each([
+    ["جهز مسودة ملف مريض جديد", "local_draft", "/patients"],
+    ["كيف ابحث عن مريض", "system_guide", "/patients"],
+    ["افتح المرضى", "system_guide", "/patients"],
+    ["جهز مسودة ملف مريض جديد وبعدين احجز لي موعد بكره الساعة ٤ العصر", "local_draft", "/patients,/appointments"],
+  ])("keeps documented creation, navigation and search: %s", (q, intent, links) => {
+    const result = ask(q, owner);
+    expect(result.intent).toBe(intent);
+    expect(result.answer).toContain("المصدر");
+    expect(result.actions?.map(a => a.href).join(",")).toBe(links);
+    expect(result.toolsUsed).toEqual([]);
+    expect(result.confirmation).toBeUndefined();
+  });
+});
+
+describe("new synthetic undocumented feature families", () => {
+  it.each([
+    "كيف اقيس الضغط من شاشة التقويم",
+    "كيف احسب ضريبة الفاتورة",
+    "كيف اضيف رقم جواز للمريض",
+    "كيف افتح موعد من الباركود",
+    "كيف اغير المخزون بالصوت",
+    "كيف اغير لون ايقونة المعمل",
+    "كيف افتح تقرير بصيغة صوتية",
+    "كيف اغير خلفية حسابي",
+  ])("does not invent a procedure: %s", q => {
+    const result = ask(q, owner);
+    expect(result.intent).toBe("local_unknown");
+    expect(result.answer).not.toContain("المصدر —");
+    expect(result.actions).toEqual([]);
+    expect(result.toolsUsed).toEqual([]);
+    expect(result.confirmation).toBeUndefined();
+  });
+});
