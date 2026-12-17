@@ -575,3 +575,30 @@ describe("appointment duration must not become a clock time", () => {
     expect(r.confirmation).toBeUndefined();
   });
 });
+
+describe("canonical appointment duration limits", () => {
+  it.each([
+    "احجز لي موعد اليوم 16:00 لمدة ١ دقيقة",
+    "احجز لي موعد اليوم 16:00 لمدة ٤ دقائق",
+    "احجز لي موعد اليوم 16:00 لمدة ٤٨١ دقيقة",
+    "احجز لي موعد اليوم 16:00 لمدة ٩٩٩ دقيقة",
+    "جهز مسودة ملف مريض جديد وبعدين احجز لي موعد اليوم 16:00 لمدة ٤ دقائق",
+  ])("clarifies an out-of-range duration without any partial navigation: %s", q => {
+    const r = ask(q, owner);
+    expect(r.intent).toBe("local_clarify");
+    expect(r.answer).toBe("كم دقيقة تريد للموعد (بين 5 و480 دقيقة)؟");
+    expect(r.actions).toEqual([]);
+    expect(r.toolsUsed).toEqual([]);
+    expect(r.confirmation).toBeUndefined();
+  });
+
+  it.each([5, 30, 120, 480])("retains a valid unsaved duration of %s minutes", minutes => {
+    const r = ask(`احجز لي موعد اليوم 16:00 لمدة ${minutes} دقيقة`, owner);
+    expect(r.intent).toBe("local_draft");
+    expect(r.answer).toContain(`16:00 · ${minutes} دقيقة`);
+    expect(r.answer).toContain("المصدر");
+    expect(r.actions?.map(a => a.href)).toEqual(["/appointments"]);
+    expect(r.toolsUsed).toEqual([]);
+    expect(r.confirmation).toBeUndefined();
+  });
+});

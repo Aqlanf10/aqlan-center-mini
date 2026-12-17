@@ -3,6 +3,7 @@
  * may reach the UI. The caller supplies the authenticated context, never the client.
  */
 import { canHandleMoney, canManageInventory, canUseAiChat, canViewFinancialReports } from "../roles";
+import { MIN_DURATION, MAX_DURATION } from "../appointment-services";
 import { authorizeToolPolicy, resolveToolPolicy } from "./policy";
 import type { AiToolContext, StructuredAiResponse } from "./types";
 
@@ -116,6 +117,9 @@ function appointmentDraft(q: string): string {
   // An incomplete duration must not become an appointment clock time.
   if (/(?:^| )(?:و|ال|لل|بال|وال|ب|ل)?(?:مده|لمده|مدته|دقيقه|دقائق)(?: |$)/.test(withoutDuration))
     return "كم دقيقة تريد للموعد؟";
+  // Use the same limits as the booking and availability contracts.
+  if (durations.length && (Number(durations[0][1]) < MIN_DURATION || Number(durations[0][1]) > MAX_DURATION))
+    return `كم دقيقة تريد للموعد (بين ${MIN_DURATION} و${MAX_DURATION} دقيقة)؟`;
   // A three-digit token is not a clock time; do not silently discard it.
   if (/(?:^| )\d{3}(?::\d{2})?(?= |$)/.test(withoutDuration)) return "ما الوقت الصحيح للموعد؟";
   const times = [...withoutDuration.matchAll(/(?:^| )(\d{1,2})(?::(\d{2}))?(?= |$)/g)];
