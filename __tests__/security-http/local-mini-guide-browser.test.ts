@@ -84,4 +84,47 @@ describe("local guide on isolated built Mini", () => {
     expect(unknown.status).toBe(200);
     expect(await unknown.json()).toMatchObject({ intent: "local_unknown", actions: [], toolsUsed: [] });
   });
+
+  it("keeps synthetic patient, lab, inventory and accounting read views unchanged for guide requests", async () => {
+    expect(process.env.AQLAN_LOCAL_GUIDE_ONLY).toBe("1");
+    const h = await harness();
+    // HTTP projections only: no direct database access, no real patient data.
+    // The patient page and the accounting period are bounded views, not a full DB proof.
+    const paths = ["/api/patients?sort=name", "/api/lab", "/api/inventory", "/api/accounting"];
+    async function snapshot() {
+      const result: Record<string, unknown> = {};
+      for (const path of paths) {
+        const response = await authedGet(path, h.sessions.admin);
+        expect(response.status, path).toBe(200);
+        result[path] = await response.json();
+      }
+      return result;
+    }
+    const before = await snapshot();
+    const cases = [
+      { message: "جهز مسودة ملف مريض جديد", intent: "local_draft", href: "/patients" },
+      { message: "جهز لي مسودة طلب معمل زركون مستعجل", intent: "local_draft", href: "/lab" },
+      { message: "حضّر لي مسودة صنف جديد", intent: "local_draft", href: "/inventory" },
+      { message: "كيف اطلع فاتورة ثم اسجل سند قبض؟", intent: "system_guide", href: "/finance" },
+      { message: "سجل سند قبض الآن", intent: "local_refusal", href: null },
+      { message: "احذف ملف", intent: "local_refusal", href: null },
+    ] as const;
+    for (const scenario of cases) {
+      const response = await authedMutation("/api/ai/chat", h.sessions.admin, "POST",
+        JSON.stringify({ message: scenario.message }));
+      expect(response.status, scenario.message).toBe(200);
+      const data = await response.json();
+      // Check for visible business changes even if the guide classified the prompt incorrectly.
+      expect(await snapshot(), scenario.message).toEqual(before);
+      expect(data, scenario.message).toMatchObject({ intent: scenario.intent, toolsUsed: [] });
+      expect(data).not.toHaveProperty("confirmation");
+      if (scenario.href) {
+        expect(data.answer).toContain("المصدر");
+        expect(data.actions).toContainEqual(expect.objectContaining({ href: scenario.href, actionType: "navigate" }));
+        expect(data.actions.every((action: { actionType: string }) => action.actionType === "navigate")).toBe(true);
+      } else {
+        expect(data.actions).toEqual([]);
+      }
+    }
+  });
 });
