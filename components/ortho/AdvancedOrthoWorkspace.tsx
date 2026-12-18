@@ -298,6 +298,7 @@ function PatientWorkspace({
     if (!Array.isArray(entries) || !workspaceMatchesCase) return [];
     return entries.flatMap((entry: Partial<MiniCephDraft> | null): MiniCephSavedTrace[] => {
       if (!entry || typeof entry.id !== "string" || !entry.id.startsWith("mini-ceph-") ||
+        entry.approvalStatus !== "draft" || entry.approvedAt || entry.approvedBy || entry.approvedByUserId ||
         entry.analysisType !== "cephalometric" || typeof entry.version !== "number") return [];
       const doc = cephDocuments.find(candidate => entry.linkedMediaId === `doc-${candidate.documentId}` &&
         entry.stage === candidate.stage && entry.rasterWidth === candidate.width && entry.rasterHeight === candidate.height);

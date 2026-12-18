@@ -11,10 +11,17 @@ const activeSource = `patient_id=$1 AND ortho_case_id=$2 AND removed_at IS NULL
 
 // The ordinary model3d section stays closed. Only these new drafts can be projected,
 // using the current document rows instead of the editable media snapshot.
+export async function scannerDocuments(db: Pick<DbClient, "query">, scope: Scope) {
+  const { rows } = await db.query<Pick<Source, "id" | "photo_stage" | "mime_type">>(
+    `SELECT id, photo_stage, mime_type FROM patient_documents WHERE ${activeSource}`, [scope.patientId, scope.caseId]);
+  return {
+    stages: new Map(rows.map(row => [`doc-${row.id}`, scannerStage(row.photo_stage)])),
+    formats: new Map(rows.map(row => [`doc-${row.id}`, row.mime_type === "model/stl" ? "STL" as const : "OBJ" as const])),
+  };
+}
+
 export async function scannerSources(db: Pick<DbClient, "query">, scope: Scope) {
-  const { rows } = await db.query<Pick<Source, "id" | "photo_stage">>(
-    `SELECT id, photo_stage FROM patient_documents WHERE ${activeSource}`, [scope.patientId, scope.caseId]);
-  return new Map(rows.map(row => [`doc-${row.id}`, scannerStage(row.photo_stage)]));
+  return (await scannerDocuments(db, scope)).stages;
 }
 
 export async function prepareScannerDraft(client: DbClient, scope: Scope, current: Record<string, unknown> | null | undefined,

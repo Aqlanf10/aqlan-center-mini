@@ -135,3 +135,30 @@ describe("additional traced ceph measurements on a rectangular raster", () => {
     expect(read(mirrored)).toMatchObject({ OVERJET: 3, OVERBITE: 2 });
   });
 });
+
+describe("nasolabial construction in original raster pixels", () => {
+  const at = (x: number, y: number) => ({ x: (100 + x * 10) / raster.width, y: (90 + y * 10) / raster.height });
+  const lip = { Sn: at(0, 0), Ls: at(1, 4), Pn: at(3, -8) };
+  function angle(landmarks: typeof lip & { Col?: typeof lip.Sn }) {
+    const result = compileMiniCephTrace(scope, raster, { ...trace, system: "ricketts", landmarks, calibration: null });
+    if (!result.ok) throw Error(result.reason);
+    return result.metrics.filter(m => m.key.startsWith("NASOLABIAL"));
+  }
+
+  it("does not transfer the Col reference or clinical interpretation to the Pn angle", () => {
+    // dot( (3,-8), (1,4) ) = -29, dot( (4,-3), (1,4) ) = -8
+    expect(angle(lip)).toEqual([expect.objectContaining({
+      key: "NASOLABIAL_PN", value: 145.4, normRange: "", labelAr: expect.stringContaining("Pn–Sn–Ls"),
+      interpretation: "قياس وصفي دون نطاق مرجعي",
+    })]);
+    expect(angle({ ...lip, Col: at(4, -3) })).toEqual([expect.objectContaining({
+      key: "NASOLABIAL", value: 112.8, normRange: "95° – 110°", labelEn: expect.stringContaining("Col–Sn–Ls"),
+      interpretation: "منفرجة (تراجع شفوي)",
+    })]);
+  });
+
+  it("does not substitute Pn for a degenerate Col or report a spurious zero", () => {
+    expect(angle({ ...lip, Col: lip.Sn })[0]).toMatchObject({ key: "NASOLABIAL", value: null });
+    expect(angle({ ...lip, Ls: lip.Sn })[0].value).toBeNull();
+  });
+});
