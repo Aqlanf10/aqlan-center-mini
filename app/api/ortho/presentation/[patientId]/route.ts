@@ -1,6 +1,7 @@
+import { teachingPresentation } from "@/lib/ortho-teaching-presentation";
 import { canAccessPatient } from "@/lib/patient-access";
 import { scannerSources } from "@/lib/mini-ortho-scanner-draft";
-import { canReadScanner, isScannerDraft } from "@/lib/mini-ortho-scanner";
+import { canReadScanner, isScannerDraft, scannerStage } from "@/lib/mini-ortho-scanner";
 import { verifyMiniCephRaster } from "@/lib/mini-ortho-ceph-trace";
 import { verifyMiniFrontalRaster } from "@/lib/mini-ortho-frontal-trace";
 import { verifyMiniFacialRaster, facialViewToPhotoMode } from "@/lib/mini-ortho-facial-trace";
@@ -82,6 +83,7 @@ export async function POST(
     format?: "pptx" | "pdf";
     orthoCaseId?: number | null;
     anonymize?: boolean;
+    educationalOnly?: boolean;
     expectedRevision?: number;
     reviewDrafts?: boolean;
     lang?: "ar" | "en";
@@ -129,7 +131,8 @@ export async function POST(
     return NextResponse.json({ message: "يتجاوز عدد الصور المحددة الحد المتاح للعرض." }, { status: 422, headers: NO_STORE_HEADERS });
   }
   const format = body.format === "pdf" ? "pdf" : "pptx";
-  if (body.anonymize === true) {
+  const teaching = body.educationalOnly === true && body.anonymize === true && body.format === "pptx";
+  if (!teaching && (body.anonymize === true || body.educationalOnly !== undefined)) {
     return NextResponse.json({ code: "DEIDENTIFIED_EXPORT_UNAVAILABLE", message: "إخفاء الهوية للعرض التعليمي غير متاح." },
       { status: 422, headers: NO_STORE_HEADERS });
   }
@@ -199,6 +202,7 @@ export async function POST(
     elastics: a.elastics && a.elastics !== "none" ? (a.elasticNote ? `${a.elastics} (${a.elasticNote})` : a.elastics) : null,
     done: a.done,
     clinician: a.recordedBy,
+    nextWeeks: a.nextWeeks,
   }));
 
   const derivatives = new Map<number, number>();
@@ -247,7 +251,7 @@ export async function POST(
       const original = displayDocumentId === id && source?.width === size.width && source.height === size.height;
       mediaAssets.push({
         docId: id, title: doc.title, bytes: buf, ext, width: size.width, height: size.height,
-        stage: source?.stage, adjustmentId: doc.adjustmentId,
+        stage: source?.stage ?? scannerStage(doc.photoStage), adjustmentId: doc.adjustmentId,
         panoramic: doc.kind === "xray" && ["opg", "panoramic", "panoramic_opg"].includes(doc.photoView ?? ""),
         mode: !original ? undefined : ceph ? "ceph" : frontal ? "frontal" : facial ? facialViewToPhotoMode(facial.view) : undefined,
         initialPhoto: doc.kind === "photo" && ["initial", "start", "T0"].includes(doc.photoStage ?? ""),
@@ -262,19 +266,25 @@ export async function POST(
   if (typeof ageNum === "number" && ageNum > 0) ageGenderParts.push(`${ageNum}y`);
   if (patient.gender && patient.gender !== "unknown") ageGenderParts.push(patient.gender);
 
-  const deck = buildCasePresentationDeck({
+  const projected = presentationRecord(filtered, mediaAssets, reviewDrafts);
+  const deck = teaching ? teachingPresentation(projected, lang, reviewDrafts, body.selectedSlideIds) : buildCasePresentationDeck({
     clinicName,
     patientName: patient.fullName,
     patientCode: patient.patientNumber ?? `#${patientId}`,
     patientAgeGender: ageGenderParts.join(" / ") || undefined,
     doctorName,
-    record: presentationRecord(filtered, mediaAssets, reviewDrafts),
+    record: projected,
+    includeCephOriginal: true,
     reviewDrafts,
     selectedSlideIds: Array.isArray(body.selectedSlideIds) ? body.selectedSlideIds : undefined,
     lang,
     sessionSummaries,
     mediaAssets,
   });
+
+  if (!deck) return NextResponse.json({ message: lang === "ar"
+    ? "لا توجد قياسات رقمية مؤهلة ضمن الاختيار. راجع تحديد الصور والشرائح وخيار المسودات."
+    : "No eligible measurements. Check image, slide and draft selections." }, { status: 422, headers: NO_STORE_HEADERS });
 
   // A failed audit aborts the export before any patient data is returned.
   await insertAuditRow(getPool(), {
@@ -284,7 +294,7 @@ export async function POST(
     entityLabel: `عرض حالة تقويم #${patientId}`,
     details: {
       الصيغة: format,
-      إخفاء_الهوية: false,
+      إخفاء_الهوية: deck.anonymized,
       نسخة_مراجعة: reviewDrafts,
       إصدار_السجل: filtered.revision,
       عدد_الشرائح: deck.slides.length,
@@ -305,7 +315,7 @@ export async function POST(
 
   const pptxBytes = generateEditablePptxBytes(deck);
   const safeCode = (patient.patientNumber ?? String(patientId)).replace(/[^A-Za-z0-9_-]/g, "");
-  const fileName = `AQLAN-Ortho-Case-${safeCode}.pptx`;
+  const fileName = deck.anonymized ? "Ortho-Teaching.pptx" : `AQLAN-Ortho-Case-${safeCode}.pptx`;
 
   return new NextResponse(Buffer.from(pptxBytes), {
     status: 200,

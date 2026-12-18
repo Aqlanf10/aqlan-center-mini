@@ -243,7 +243,7 @@ export function ReportsTab({
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
-  async function generate(format: "pptx" | "pdf", narrativeOnly = false, slidesOnly = false) {
+  async function generate(format: "pptx" | "pdf", narrativeOnly = false, slidesOnly = false, teaching = false) {
     if (orthoCaseId === null || active.current) return;
     const controller = new AbortController();
     active.current = controller;
@@ -259,14 +259,15 @@ export function ReportsTab({
           reviewDrafts: !narrativeOnly && reviewDrafts,
           selectedMediaIds: narrativeOnly ? [] : selected.map((photo) => photo.id),
           selectedSlideIds: narrativeOnly ? ["cover"] : [...enabledSlideIds, ...(selected.length ? ["selected_photos"] : [])],
-          anonymize,
+          anonymize: teaching || anonymize,
+          ...(teaching ? { educationalOnly: true as const } : {}),
         },
         format,
         controller.signal,
       );
       if (format === "pptx") {
         const blob = await response.blob();
-        if (!controller.signal.aborted) downloadCaseReport(blob, orthoCaseId);
+        if (!controller.signal.aborted) downloadCaseReport(blob, orthoCaseId, teaching);
       } else {
         const data = (await response.json()) as {
           deck: PresentationDeck;
@@ -660,6 +661,18 @@ export function ReportsTab({
                 <Download className="size-3.5" />
                 <span>{tr(lang, "تصدير عرض حالة (.pptx)", "Export PowerPoint (.pptx)")}</span>
               </button>
+            )}
+            {canExport && (
+              <div className="max-w-sm space-y-1">
+                <button type="button" disabled={!enabledSlideIds.length}
+                  onClick={() => void generate("pptx", false, false, true)}
+                  className="rounded-lg border border-teal-700 px-3 py-2 text-xs font-semibold text-teal-900 disabled:opacity-40">
+                  {tr(lang, "عرض تعليمي بلا هوية (.pptx)", "De-identified teaching slides (.pptx)")}
+                </button>
+                <p className="text-xs text-slate-600">{tr(lang,
+                  "القياسات الرقمية المدعومة فقط من الأقسام المختارة، دون أسماء أو صور أو نصوص حرة. يسري خيار المسودات.",
+                  "Supported numeric measurements from selected sections only. No names, images or free text. Draft selection applies.")}</p>
+              </div>
             )}
             {canExport && patient && (
               <button

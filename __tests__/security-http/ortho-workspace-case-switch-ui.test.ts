@@ -443,6 +443,15 @@ it("saves and reloads tracing from unified analysis with the matching lateral ra
     expect(review).toContain("الفك العلوي لقاعدة الجمجمة");
     expect(review).toContain("مسودة للمراجعة");
     expect(review.match(/name="Point-Gn"/g)).toHaveLength(1);
+    const [teaching] = await Promise.all([page.waitForEvent("download"), byName("عرض تعليمي بلا هوية (.pptx)").click()]);
+    expect(teaching.suggestedFilename()).toBe("Ortho-Teaching.pptx");
+    const teachPath = (await teaching.path())!;
+    expect(execFileSync("unzip", ["-Z1", teachPath], { encoding: "utf8" })).not.toContain("ppt/media/");
+    const teachXml = execFileSync("unzip", ["-p", teachPath, "*.xml", "*.rels"], { encoding: "utf8" });
+    expect(teachXml).toContain("<a:t>SNA</a:t>");
+    expect(teachXml).toContain("مسودة للمراجعة");
+    expect(teachXml).not.toMatch(/Synthetic lateral|Synthetic follow|doc-\d|Landmark-|<p:pic>/);
+
     await byName("معاينة الشرائح / PDF").click();
     const preview = page.getByRole("dialog", { name: "معاينة الطباعة", exact: true });
     const annotated = preview.locator(`[data-presentation-slide="photo-${doc}"]`);
@@ -549,6 +558,15 @@ async function checkCastPrint(page: Page, metrics: Record<string, string>) {
   const xml = execFileSync("unzip", ["-p", (await file.path())!, "ppt/slides/slide*.xml"], {encoding:"utf8"});
   expect(xml).toContain("مسودة للمراجعة");
   expect(xml).toContain("<a:tbl>");
+  if ("CAREY_NET_LOWER" in metrics) {
+    expect(xml).toContain("عروض الأسنان");
+    expect(xml).toContain("16 · 8");
+    expect(xml).toContain("46 · 7");
+  }
+  if ("HIXON_PRED_LL" in metrics) {
+    expect(xml).toContain("مويرز");
+    expect(xml).toContain("أشعة هوكابا");
+  }
   for (const number of Object.values(metrics)) expect(xml).toContain(`<a:t>${number}</a:t>`);
 }
 

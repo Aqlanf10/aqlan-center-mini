@@ -1,3 +1,4 @@
+import type { PatientCase } from "../components/ortho/orthocore/types/ortho";
 import { type Drawing, type TracingMode, buildDrawing, drawingXml } from "./ortho-presentation-drawing";
 import { deflateRawSync } from "node:zlib";
 import { createHash } from "node:crypto";
@@ -90,6 +91,7 @@ export interface PresentationSessionInput {
   elastics?: string | null;
   done?: string | null;
   clinician?: string | null;
+  nextWeeks?: number | null;
 }
 
 const EMU_INCH = 914400;
@@ -103,7 +105,7 @@ const cephGroups = [
   ["العلاقة بين الفكين", "Jaw relationship", "ANB WITS_MM"],
   ["الارتفاع العمودي ونمط النمو", "Vertical height and growth", "FMA SN_GOGN LAFH JARABAK_SUM FACIAL_AXIS"],
   ["موضع القواطع", "Incisors", "U1_SN U1_NA_DEG U1_NA_MM IMPA FMIA L1_NB_DEG L1_NB_MM INTERINCISAL"],
-  ["الأنسجة الرخوة والبروفايل", "Soft tissue profile", "NASOLABIAL LS_ELINE LI_ELINE"],
+  ["الأنسجة الرخوة والبروفايل", "Soft tissue profile", "NASOLABIAL NASOLABIAL_PN LS_ELINE LI_ELINE"],
 ];
 const cephGroupIndex = new Map(cephGroups.flatMap(([, , keys], i) =>
   keys.split(" ").map(key => [key, i] as const)));
@@ -119,6 +121,7 @@ export function buildCasePresentationDeck(input: {
   lang?: "ar" | "en";
   sessionSummaries?: PresentationSessionInput[];
   mediaAssets?: PresentationMediaAsset[];
+  includeCephOriginal?: boolean;
   reviewDrafts?: boolean;
 }): PresentationDeck {
   const { record } = input;
@@ -133,34 +136,45 @@ export function buildCasePresentationDeck(input: {
     return `${tr(ar, en)} · ${data.trim()}`;
   };
   const add = (section: string, title: string, fields: string[], suffix = "") => {
-    const lines = fields.filter(Boolean);
+    const lines = fields.filter(Boolean).flatMap(field => field.match(/[\s\S]{1,165}/gu) ?? []);
     if (lines.length === 0) return;
     const slides = grouped.get(section) ?? [];
-    slides.push({
-      id: section + suffix, titleAr: title, subtitleAr: caseLabel, bulletsAr: lines,
-      approvalBadgeAr: "", footerAr: input.clinicName, rtl,
-    });
+    for (let start = 0; start < lines.length; start += 5) {
+      slides.push({
+        id: section + suffix + (start ? "-more-" + start : ""), titleAr: title, subtitleAr: caseLabel,
+        bulletsAr: lines.slice(start, start + 5), approvalBadgeAr: "", footerAr: input.clinicName, rtl,
+      });
+    }
     grouped.set(section, slides);
   };
 
   add("cover", tr("عرض حالة تقويم الأسنان", "Orthodontic case presentation"), [
     patientLabel, value("الطبيب المسؤول", "Responsible doctor", input.doctorName), input.patientAgeGender ?? "",
   ]);
+  const core = record.orthoCoreCase as Partial<PatientCase> | undefined;
   const history = record.questionnaire;
+  const q = core?.questionnaire;
+  const answer = (field?: PatientCase["questionnaire"]["medicalHistory"], legacy = "") => {
+    if (!field) return legacy;
+    if (field.status === "none") return tr("لا يوجد", "None");
+    if (field.status === "unknown") return tr("غير معروف", "Unknown");
+    return field.status === "recorded" ? field.value : "";
+  };
   add("case_history", tr("تاريخ الحالة", "Case history"), [
     value("الشكوى الرئيسية", "Chief complaint", history.chiefComplaint),
     value("توقعات المريض", "Patient expectations", history.patientExpectations),
-    value("التاريخ الطبي", "Medical history", history.medicalAlertsSummary),
-    value("الحساسية", "Allergies", history.allergies),
-    value("الأدوية", "Medications", history.medications),
-    value("علاج تقويمي سابق", "Prior orthodontic treatment", history.priorOrthoDetails),
+    value("التاريخ الطبي", "Medical history", answer(q?.medicalHistory, history.medicalAlertsSummary)),
+    value("الحساسية", "Allergies", answer(q?.allergies, history.allergies)),
+    value("الأدوية", "Medications", answer(q?.medications, history.medications)),
+    value("علاج تقويمي سابق", "Prior orthodontic treatment", answer(q?.previousOrtho, history.priorOrthoDetails)),
   ]);
   const exam = record.clinicalExam;
   // A cleared studio finding supersedes any legacy value. Only absent fields fall back.
   type ExamSection = Record<string, { status?: string; value?: unknown }>;
   const studio = record.orthoCoreCase?.clinicalExam as { intraoral?: ExamSection; extraoral?: ExamSection } | undefined;
   const finding = (field: ExamSection[string] | undefined, ar: string, en: string, legacy: string) =>
-    field === undefined ? legacy : field?.status === "normal" || field?.status === "finding" ? value(ar, en, field.value) : "";
+    field === undefined ? legacy : field?.status === "normal" ? value(ar, en, field.value) || value(ar, en, tr("طبيعي", "Normal"))
+      : field?.status === "finding" ? value(ar, en, field.value) : "";
   const numLine = (ar: string, en: string, num: unknown, unit = "mm") =>
     typeof num === "number" && Number.isFinite(num) ? `${tr(ar, en)} · ${num} ${unit}` : "";
   add("clinical_exam", tr("ملخص الفحص السريري", "Clinical examination"), [
@@ -187,11 +201,47 @@ export function buildCasePresentationDeck(input: {
     }
     if (pages.length) grouped.set(section, pages);
   }
+  const interview = [
+    [tr("التاريخ السني", "Dental history"), answer(q?.dentalHistory)],
+    [tr("العادات الفموية", "Oral habits"), answer(q?.oralHabits)],
+    [tr("الوظيفة والمفصل", "Function and TMJ"), answer(q?.functionalComplaints)],
+  ];
+  if (Array.isArray(q?.customFields)) {
+    for (const item of q.customFields) {
+      const label = rtl ? item?.labelAr : item?.labelEn;
+      if (typeof label === "string" && label.trim()) interview.push([label, answer(item.field)]);
+    }
+  }
+  table("case_history", "interview", tr("الاستبيان", "Questionnaire"),
+    [tr("البند", "Domain"), tr("الإجابة", "Response")], interview.filter(row => typeof row[1] === "string" && row[1].trim()), [4, 8]);
+  const examTable = (section: "intraoral" | "extraoral", title: string, fields: string[][]) => {
+    const rows = fields.flatMap(([key, ar, en]) => {
+      const field = studio?.[section]?.[key];
+      if (!field || !["finding", "normal"].includes(field.status ?? "")) return [];
+      const result = typeof field.value === "string" ? field.value.trim() : "";
+      return result || field.status === "normal" ? [[tr(ar, en), result || tr("طبيعي", "Normal")]] : [];
+    });
+    table("clinical_exam", section, title, [tr("الفحص", "Exam"), tr("النتيجة", "Finding")], rows, [4, 8]);
+  };
+  examTable("extraoral", tr("فحص خارج الفم", "Extraoral examination"), [
+    ["facialProportions", "نسب الوجه", "Facial proportions"], ["lipCompetence", "انطباق الشفتين", "Lip competence"],
+    ["smileArc", "قوس الابتسامة", "Smile arc"], ["gingivalDisplay", "ظهور اللثة", "Gingival display"],
+    ["tmjFunction", "وظيفة المفصل", "TMJ function"],
+  ]);
+  examTable("intraoral", tr("فحص داخل الفم", "Intraoral examination"), [
+    ["dentitionStage", "مرحلة التسنين", "Dentition"], ["gingivalHealth", "صحة اللثة", "Gingival health"],
+    ["canineRelRight", "الأنياب يمينًا", "Right canine"], ["canineRelLeft", "الأنياب يسارًا", "Left canine"],
+    ["midlineUpper", "الخط المتوسط العلوي", "Upper midline"], ["midlineLower", "الخط المتوسط السفلي", "Lower midline"],
+    ["crowdingUpper", "التزاحم العلوي", "Upper crowding"], ["crowdingLower", "التزاحم السفلي", "Lower crowding"],
+    ["crossbite", "العضة المعكوسة", "Crossbite"], ["openBite", "العضة المفتوحة", "Open bite"],
+    ["deepBite", "العضة العميقة", "Deep bite"], ["archFormUpper", "شكل القوس العلوي", "Upper arch form"],
+    ["archFormLower", "شكل القوس السفلي", "Lower arch form"],
+  ]);
   const chart = (record.orthoCoreCase?.clinicalExam as { fdiChart?: Record<string, {status: string}> } | undefined)?.fdiChart
     ?? record.clinicalExam.teeth;
   if (chart) {
     const statuses = new Map([
-      ["present", tr("موجود", "Present")], ["restored", tr("ترميم", "Restored")],
+      ["extract_planned", tr("خلع مخطط", "Planned extraction")], ["present", tr("موجود", "Present")], ["restored", tr("ترميم", "Restored")],
       ["bracketed", tr("حاصرة", "Bracketed")], ["missing", tr("مفقود", "Missing")],
       ["unerupted", tr("غير بازغ", "Unerupted")], ["caries", tr("تسوس", "Caries")], ["impacted", tr("منطمر", "Impacted")],
     ]);
@@ -234,6 +284,8 @@ export function buildCasePresentationDeck(input: {
       const classified = section === "ceph_results" && analysis.metrics.some(
         (metric: {key?: string} | null) => metric?.key && cephGroupIndex.has(metric.key));
       const groupFor = (key: string) => cephGroupIndex.get(key) ?? cephGroups.length;
+      const annotated = analysis.metrics.some((m: {normRange?: string; interpretation?: string}) =>
+        m && (m.normRange || m.interpretation)) && analysis.analysisType !== "model3d_mesh";
       const metrics = classified
         ? [...analysis.metrics].sort((a, b) => groupFor(a?.key) - groupFor(b?.key))
         : analysis.metrics;
@@ -244,24 +296,49 @@ export function buildCasePresentationDeck(input: {
         if (typeof label !== "string" || typeof metric.unit !== "string") continue;
         const origin = analysis.analysisType === "model3d_mesh" && metric.formulaDesc
           ? ` (${rtl ? metric.interpretation : metric.formulaDesc})` : "";
-        const row = [label + origin, String(metric.value), metric.unit];
+        const modelFormula = (analysis.analysisType === "cast_bolton" || analysis.analysisType === "mixed_dentition") &&
+          typeof metric.formulaDesc === "string" && metric.formulaDesc.trim() ? " · " + metric.formulaDesc : "";
+        const row = [label + origin + modelFormula, String(metric.value), metric.unit];
         if (classified) row.unshift(cephGroups[groupFor(metric.key)]?.[rtl ? 0 : 1] ?? tr("قياسات إضافية", "Additional measurements"));
+        if (annotated) row.push(...[metric.normRange, metric.interpretation].map(text =>
+          typeof text === "string" && text.trim() ? text : "—"));
         rows.push(row);
       }
       const fallback = analysis.analysisType === "cast_bolton" ? tr("قياسات الأسنان الدائمة", "Permanent dentition")
         : analysis.analysisType === "mixed_dentition" ? tr("قياسات الأسنان المختلطة", "Mixed dentition") : analysis.analysisType;
-      const title = [analysis.templateName || fallback, analysis.stage, analysis.version && `v${analysis.version}`].filter(Boolean).join(" · ");
+      const caption = rtl ? analysis.castTitleAr : analysis.castTitleEn;
+      const title = [caption || analysis.templateName || fallback, analysis.stage, analysis.version && `v${analysis.version}`].filter(Boolean).join(" · ");
+      // Keep the original FDI measurements alongside their own version. Do
+      // not derive sums, estimates or a new Bolton result from historical data.
+      if (analysis.analysisType === "cast_bolton" && analysis.calibrationValid === true) {
+        const widths = analysis.toothWidths;
+        const quadrants = [[16,15,14,13,12,11], [21,22,23,24,25,26], [46,45,44,43,42,41], [31,32,33,34,35,36]];
+        const labels = [tr("علوي أيمن", "Upper R"), tr("علوي أيسر", "Upper L"),
+          tr("سفلي أيمن", "Lower R"), tr("سفلي أيسر", "Lower L")];
+        const entries = quadrants.flatMap((codes, i) => codes.some(code => Number.isFinite(widths?.[code]))
+          ? [[labels[i], ...codes.map(code => Number.isFinite(widths[code]) ? `${code} · ${widths[code]}` : "—")]] : []);
+        table(section, `widths-${index}`, [tr("عروض الأسنان", "Tooth widths"), title, badge].join(" · "),
+          [tr("الجهة", "Quadrant"), ...Array(6).fill("FDI · mm")], entries, [1.8,1.7,1.7,1.7,1.7,1.7,1.7]);
+        const available = [analysis.spaceAvailableUpper, analysis.spaceAvailableLower].flatMap((space, i) =>
+          Number.isFinite(space) ? [[i ? tr("السفلي", "Lower") : tr("العلوي", "Upper"), String(space)]] : []);
+        table(section, `space-${index}`, [title, badge].join(" · "),
+          [tr("الفك", "Arch"), tr("المسافة المتاحة بالملليمتر", "Available space (mm)")], available, [4,8]);
+      }
       const slides = grouped.get(section) ?? [];
-      for (let start = 0; start < rows.length; start += 8) {
-        const page = rows.slice(start, start + 8);
+      const perPage = annotated ? 5 : 8;
+      for (let start = 0; start < rows.length; start += perPage) {
+        const page = rows.slice(start, start + perPage);
         slides.push({
           id: `${section}-${index}-${start}`, titleAr: title, subtitleAr: caseLabel,
           approvalBadgeAr: [badge, analysis.linkedMediaId, analysis.createdAt?.slice(0,10)].filter(Boolean).join(" · "), footerAr: input.clinicName, rtl,
-          bulletsAr: page.map(row => row.slice(-3).join(" · ")),
+          bulletsAr: page.map(row => row.slice(classified ? 1 : 0).join(" · ")),
           tables: [{
             x: inEmu(0.7), y: inEmu(1.6), cx: inEmu(12), cy: inEmu(4.6),
-            colWidths: (classified ? [3.7, 5.3, 1.5, 1.5] : [8, 2, 2]).map(inEmu), fontSizePt: 14, rtl,
-            headers: [...(classified ? [tr("المجال", "Area")] : []), tr("القياس", "Measurement"), tr("القيمة", "Value"), tr("الوحدة", "Unit")], rows: page,
+            colWidths: (annotated
+              ? (classified ? [1.75, 3.2, 1, .8, 1.85, 3.4] : [4, 1.2, 1, 2, 3.8])
+              : (classified ? [3.7, 5.3, 1.5, 1.5] : [8, 2, 2])).map(inEmu), fontSizePt: annotated ? 11 : 14, rtl,
+            headers: [...(classified ? [tr("المجال", "Area")] : []), tr("القياس", "Measurement"), tr("القيمة", "Value"), tr("الوحدة", "Unit"),
+              ...(annotated ? [tr("المرجع", "Reference"), tr("التفسير", "Interpretation")] : [])], rows: page,
           }],
         });
       }
@@ -286,6 +363,13 @@ export function buildCasePresentationDeck(input: {
       value("النمط العرضي", "Transverse pattern", diagnosis.transversePattern),
       value("الأنسجة الرخوة", "Soft tissue", diagnosis.softTissueSummary),
     ]);
+  }
+  const details = core?.diagnosis;
+  if (review || (diagnosisSigned && details?.approvedAt && details.approvedBy)) {
+    add("problem_diagnosis", tr("ملخص الموجودات", "Findings summary"), [
+      value("الموجودات الموضوعية", "Objective findings", details?.objectiveFindingsSummary),
+      value("البيانات الناقصة", "Missing records", details?.missingDataNotes),
+    ], "-findings");
   }
   const plan = record.treatmentPlan;
   const planSigned = plan.approvedAt && plan.approvedBy;
@@ -333,8 +417,16 @@ export function buildCasePresentationDeck(input: {
     table("treatment_plan", "matrix", tr("ربط المشكلات بالأهداف والإجراءات", "Problem and objective matrix"),
       [tr("المشكلة", "Problem"), tr("الهدف", "Objective"), tr("الإجراء", "Procedure"),
         tr("المرحلة", "Phase"), tr("المتابعة", "Outcome")], matrix, [3,3,2.5,1.75,1.75]);
+    add("treatment_plan", tr("متطلبات الخطة", "Plan requirements"), [
+      value("التعاون المطلوب", "Cooperation", signedPlan.cooperationRequirements),
+      ...(Array.isArray(signedPlan.referrals) ? signedPlan.referrals.map(r => value("الإحالة", "Referral", r)) : []),
+    ], "-requirements");
     const spec = signedPlan.mechanotherapy;
     const mechanics = [
+      value("نوع الجهاز", "Appliance", spec?.applianceType),
+      value("وصفة الحاصرات", "Bracket prescription", spec?.bracketPrescription),
+      value("الأقواس", "Arches", spec?.arches),
+      value("الأجهزة المساعدة", "Auxiliaries", Array.isArray(spec?.auxiliaries) && spec.auxiliaries.join(" · ")),
       value("مقاس الحاصرات", "Bracket slot", spec?.bracketSlot),
       value("الارتكاز", "Anchorage", spec?.anchoragePlan),
       value("المطاطات", "Elastics", spec?.elasticsProtocol),
@@ -350,7 +442,8 @@ export function buildCasePresentationDeck(input: {
     }
     if (Array.isArray(signedPlan.phases)) {
       for (const phase of signedPlan.phases) {
-        if (phase?.name && phase.objectives) mechanics.push(`${phase.name} · ${phase.objectives}`);
+        if (phase?.name) mechanics.push([phase.name, phase.objectives,
+          numLine("المدة", "Duration", phase.durationMonths, tr("شهر", "months"))].filter(Boolean).join(" · "));
       }
     }
     for (let i = 0; i < objectives.length; i += 4) {
@@ -369,16 +462,39 @@ export function buildCasePresentationDeck(input: {
     value("المثبت السفلي", "Lower retainer", retention.lowerRetainerType),
     value("بروتوكول الارتداء", "Wear protocol", retention.wearProtocol),
   ]);
-  for (const session of input.sessionSummaries ?? []) {
+  const follow = core?.retention;
+  add("retention_plan", tr("نتيجة العلاج والمتابعة", "Treatment outcome and follow-up"), [
+    value("المحصلة مقابل الأهداف", "Outcome vs goals", follow?.finalOutcomeVsGoals),
+    value("تاريخ التسليم", "Delivery", follow?.deliveryDate),
+    value("التعاون", "Cooperation", follow?.cooperation),
+    value("تغيرات بعد العلاج", "Post-treatment changes", follow?.postTreatmentChanges),
+  ], "-outcome");
+  if (Array.isArray(follow?.followUpSchedule)) {
+    table("retention_plan", "schedule", tr("جدول المتابعة", "Follow-up schedule"),
+      [tr("الفترة", "Interval"), tr("الموعد", "Due"), tr("الإنجاز", "Completed"), tr("الحالة", "Status")],
+      follow.followUpSchedule.filter(item => item && (item.intervalLabel || item.dueDate || item.completedDate))
+        .map(item => [item.intervalLabel || "—", item.dueDate || "—", item.completedDate || "—", item.status || "—"]), [4,3,3,2]);
+  }
+  const displayPhase = (phase: PresentationSessionInput["phase"]) =>
+    rtl && phase && Object.hasOwn(PHASE_LABEL, phase) ? PHASE_LABEL[phase as OrthoPhase] : phase;
+  const visits = input.sessionSummaries ?? [];
+  if (visits.length > 1 && visits.every(visit => visit.visitNumber && visit.date)) {
+    table("sessions_timeline", "overview", tr("سجل الشدات", "Adjustment history"),
+      [tr("الجلسة", "Visit"), tr("التاريخ", "Date"), tr("المرحلة", "Phase"), tr("العلوي", "Upper wire"),
+        tr("السفلي", "Lower wire"), tr("المطاطات", "Elastics")],
+      visits.map(v => [String(v.visitNumber), v.date, displayPhase(v.phase) || "—", v.upperWire || "—",
+        v.lowerWire || "—", v.elastics || "—"]), [1,2,2,2.25,2.25,2.5]);
+  }
+  for (const session of visits) {
     add("sessions_timeline", tr("جلسة الشدّ", "Adjustment visit"), [
       value("التاريخ", "Date", session.date),
-      value("المرحلة", "Phase", rtl && session.phase && Object.hasOwn(PHASE_LABEL, session.phase)
-        ? PHASE_LABEL[session.phase as OrthoPhase] : session.phase),
+      value("المرحلة", "Phase", displayPhase(session.phase)),
       value("الإجراء", "Procedure", session.done),
       value("السلك العلوي", "Upper wire", session.upperWire),
       value("السلك السفلي", "Lower wire", session.lowerWire),
       value("المطاطات", "Elastics", session.elastics),
       value("دوّنها", "Recorded by", session.clinician),
+      numLine("العودة بعد", "Return in", session.nextWeeks, tr("أسابيع", "weeks")),
     ], `-${session.id}`);
   }
 
@@ -423,11 +539,15 @@ export function buildCasePresentationDeck(input: {
     const visit = asset.adjustmentId ? target.findIndex(slide => slide.id === `sessions_timeline-${asset.adjustmentId}`) : -1;
     if (visit >= 0) {
       let after = visit + 1;
-      while (target[after]?.photoIds) after++;
+      while (target[after]?.id.startsWith(`sessions_timeline-${asset.adjustmentId}-more-`) || target[after]?.photoIds) after++;
       target.splice(after, 0, photo);
     } else {
       const firstTable = target.findIndex(slide => !slide.photoIds);
-      target.splice(firstTable < 0 ? target.length : firstTable, 0, photo);
+      const original = input.includeCephOriginal && trace && asset.mode === "ceph"
+        ? [{ ...photo, id: `original-${asset.docId}`, drawing: undefined, approvalBadgeAr: label,
+            titleAr: tr("الأشعة الجانبية الأصلية", "Original lateral radiograph") }]
+        : [];
+      target.splice(firstTable < 0 ? target.length : firstTable, 0, ...original, photo);
     }
     grouped.set(section, target);
     if (input.selectedSlideIds && !input.selectedSlideIds.includes(section)) {

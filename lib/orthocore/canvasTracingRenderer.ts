@@ -351,7 +351,7 @@ export async function renderCephalometricTracingImage(
   const img = await loadImageElement(baseB64);
   if (!img) return baseB64;
 
-  // CephTracingStudio uses a 1:1 square stage with object-contain
+  // Fit the source raster first. Mini points are fractions of that raster.
   const S = 1200;
   const canvas = document.createElement('canvas');
   canvas.width = S;
@@ -376,7 +376,8 @@ export async function renderCephalometricTracingImage(
   ctx.drawImage(img, drawX, drawY, drawW, drawH);
   ctx.restore();
 
-  const pt = (k: string) => (lm[k] ? { x: lm[k].x * S, y: lm[k].y * S } : null);
+  const project = (p: Point2D) => ({ x: drawX + p.x * drawW, y: drawY + p.y * drawH });
+  const pt = (k: string) => lm[k] ? project(lm[k]) : null;
 
   // 1. Cranial Base S-N & Ba-S & Jarabak N-S-Ar-Go-Me
   const pS = pt('S');
@@ -398,8 +399,6 @@ export async function renderCephalometricTracingImage(
   const pU1Apex = pt('U1Apex');
   const pL1Tip = pt('L1Tip');
   const pL1Apex = pt('L1Apex');
-  const pU6 = pt('U6');
-  const pL6 = pt('L6');
   const pPn = pt('Pn');
   const pCol = pt('Col');
   const pSn = pt('Sn');
@@ -425,9 +424,9 @@ export async function renderCephalometricTracingImage(
   }
   if (pAr && pGo) drawLine(ctx, pAr.x, pAr.y, pGo.x, pGo.y, '#f472b6', 2.5);
 
-  // Functional Occlusal Plane
-  const occRear = pU6 && pL6 ? { x: (pU6.x + pL6.x) / 2, y: (pU6.y + pL6.y) / 2 } : pU6 || pL6;
-  const occFront = pU1Tip && pL1Tip ? { x: (pU1Tip.x + pL1Tip.x) / 2, y: (pU1Tip.y + pL1Tip.y) / 2 } : pU1Tip || pL1Tip;
+  // Use the same explicitly traced plane as Mini Wits and the editable deck.
+  const occRear = pt('OcclP');
+  const occFront = pt('OcclA');
   if (occRear && occFront) {
     drawLine(ctx, occRear.x, occRear.y, occFront.x, occFront.y, '#facc15', 2.3, [6, 5]);
   }
@@ -458,7 +457,7 @@ export async function renderCephalometricTracingImage(
 
   // Stylized Tooth Silhouettes (U1 & L1)
   if (lm.U1Apex && lm.U1Tip) {
-    const poly = computeToothPolygonPts(lm.U1Apex, lm.U1Tip, S);
+    const poly = computeToothPolygonPts(project(lm.U1Apex), project(lm.U1Tip), 1);
     if (poly) {
       ctx.save();
       ctx.fillStyle = 'rgba(251, 113, 133, 0.32)';
@@ -475,7 +474,7 @@ export async function renderCephalometricTracingImage(
     drawLine(ctx, pU1Apex!.x, pU1Apex!.y, pU1Tip!.x, pU1Tip!.y, '#fb7185', 2.0, [4, 3]);
   }
   if (lm.L1Apex && lm.L1Tip) {
-    const poly = computeToothPolygonPts(lm.L1Apex, lm.L1Tip, S);
+    const poly = computeToothPolygonPts(project(lm.L1Apex), project(lm.L1Tip), 1);
     if (poly) {
       ctx.save();
       ctx.fillStyle = 'rgba(96, 165, 250, 0.32)';
@@ -494,8 +493,8 @@ export async function renderCephalometricTracingImage(
 
   // Calibration Ruler if present
   if (media.calibration?.p1 && media.calibration?.p2) {
-    const c1 = { x: media.calibration.p1.x * S, y: media.calibration.p1.y * S };
-    const c2 = { x: media.calibration.p2.x * S, y: media.calibration.p2.y * S };
+    const c1 = project(media.calibration.p1);
+    const c2 = project(media.calibration.p2);
     drawDoubleArrow(ctx, c1.x, c1.y, c2.x, c2.y, '#f5922e', 2.4);
     if (media.calibration.knownMm) {
       drawPillBadge(ctx, `${media.calibration.knownMm} mm`, (c1.x + c2.x) / 2 + 8, (c1.y + c2.y) / 2 - 12, {
@@ -509,8 +508,7 @@ export async function renderCephalometricTracingImage(
 
   // Landmark Pins
   for (const [k, rawPt] of Object.entries(lm)) {
-    const px = rawPt.x * S;
-    const py = rawPt.y * S;
+    const { x: px, y: py } = project(rawPt);
     const isSoft = ['Pn', 'Col', 'Sn', 'Ls', 'Li', 'PogS'].includes(k);
     const isDent = ['U1Tip', 'U1Apex', 'L1Tip', 'L1Apex', 'U6', 'L6'].includes(k);
     const col = isSoft ? '#22c55e' : isDent ? '#fb7185' : '#38bdf8';

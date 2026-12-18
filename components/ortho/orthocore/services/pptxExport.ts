@@ -28,6 +28,7 @@ interface ReportRequest {
   selectedMediaIds: string[];
   selectedSlideIds: string[];
   anonymize?: boolean;
+  educationalOnly?: true;
   reviewDrafts?: boolean;
   expectedRevision?: number;
 }
@@ -48,11 +49,11 @@ export async function requestCaseReport(options: ReportRequest, format: "pptx" |
   return response;
 }
 
-export function downloadCaseReport(blob: Blob, caseId: number) {
+export function downloadCaseReport(blob: Blob, caseId: number, teaching = false) {
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;
-  link.download = `AQLAN-Ortho-Case-${caseId}.pptx`;
+  link.download = teaching ? "Ortho-Teaching.pptx" : `AQLAN-Ortho-Case-${caseId}.pptx`;
   document.body.appendChild(link);
   link.click();
   link.remove();
