@@ -15,6 +15,7 @@ import { InvoiceTemplateAuthorityError, InvoiceTemplateBusyError, InvoiceTemplat
 import { canHandleMoney, canViewMoney } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
 import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import { DebtRepaymentError, invoiceDebtRepaymentReceipt } from "@/lib/debt-installments-db";
 
 export const dynamic = "force-dynamic";
@@ -30,6 +31,9 @@ export async function GET(request: Request) {
   }
   if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canViewInvoices"))) {
     return receptionPermissionDenied("canViewInvoices");
+  }
+  if ((session.role === "cashier" || session.role === "accountant" || session.role === "admin") && !(await hasLiveStaffRolePermission(session, "canViewInvoices"))) {
+    return staffRolePermissionDenied(session.role, "canViewInvoices");
   }
   const patientId = Number(new URL(request.url).searchParams.get("patientId"));
   if (!Number.isInteger(patientId) || patientId <= 0) {
@@ -55,6 +59,9 @@ export async function POST(request: Request) {
   }
   if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canCreateInvoices"))) {
     return receptionPermissionDenied("canCreateInvoices");
+  }
+  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canCreateInvoices"))) {
+    return staffRolePermissionDenied(session.role, "canCreateInvoices");
   }
 
   let body: unknown;

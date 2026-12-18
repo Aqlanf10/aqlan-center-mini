@@ -296,3 +296,76 @@ it("blocks grants during audit outage with rollback while allowing urgent pure r
     canCollectPayments: false,
   });
 });
+
+it("upgrades a 0147 schema to 0148 with zero drift and supports durable pure revocation across all 6 roles", async () => {
+  const { loadMigrationFiles } = await import("../../lib/migration-files");
+  const { migrate } = await import("../../lib/migrations");
+  const { applyStaffRoleGrantPatch, staffRolePermissionsView } = await import(
+    "../../lib/staff-role-permissions-revision"
+  );
+  const { hasLiveStaffRolePermission } = await import("../../lib/staff-role-permissions-server");
+
+  const upgradeName = `aqlan_upgrade_0147_${randomUUID().replaceAll("-", "")}`;
+  await client.query(`CREATE DATABASE "${upgradeName}" TEMPLATE template0`);
+  const target = validatePostgresTestTarget(process.env);
+  const upgradeUrl = new URL(target.testUrl);
+  upgradeUrl.pathname = `/${upgradeName}`;
+  const upgradeClient = new Client({ connectionString: upgradeUrl.toString(), ssl: false });
+  await upgradeClient.connect();
+  try {
+    const allFiles = await loadMigrationFiles();
+    const upto147 = allFiles.filter((f) => f.version !== "0148");
+    const upgradePool = {
+      query: (sql: string, values?: unknown[]) => upgradeClient.query(sql, values),
+      connect: async () => ({
+        query: (sql: string, values?: unknown[]) => upgradeClient.query(sql, values),
+        release: () => {},
+      }),
+    } as never;
+    await migrate(upgradePool, { apply: true, files: upto147 });
+    await upgradeClient.query(
+      `INSERT INTO users(id,username,display_name,password_hash,role,is_active,permissions) VALUES
+        (901,'legacy_revoked','Legacy Revoked','synthetic','reception',true,'{"canCollectPayments":false,"canViewInventory":false}'),
+        (902,'legacy_null','Legacy Null','synthetic','reception',true,NULL),
+        (903,'multi_admin','Multi Admin','synthetic','admin',true,NULL),
+        (904,'multi_doc','Multi Doc','synthetic','doctor',true,NULL),
+        (905,'multi_asst','Multi Asst','synthetic','assistant',true,NULL),
+        (906,'multi_cash','Multi Cash','synthetic','cashier',true,NULL),
+        (907,'multi_acc','Multi Acc','synthetic','accountant',true,NULL)`,
+    );
+    // Apply 0148 upgrade
+    const applied = await migrate(upgradePool, { apply: true, files: allFiles });
+    expect(applied.appliedVersions).toEqual(["0148"]);
+
+    // Verify ZERO drift: explicit revocations stayed false, legacy NULL gained zero opt-in flags
+    const revRow = (await upgradeClient.query<{ permissions: string }>("SELECT permissions FROM users WHERE id=901")).rows[0];
+    expect(JSON.parse(revRow.permissions)).toEqual({ canCollectPayments: false, canViewInventory: false });
+    const nullRow = (await upgradeClient.query<{ permissions: string | null }>("SELECT permissions FROM users WHERE id=902")).rows[0];
+    expect(nullRow.permissions).toBeNull();
+
+    // Verify multi-role durable pure revocation across doctor, assistant, cashier, accountant, admin
+    for (const [id, role, key] of [
+      [903, "admin", "canViewAudit"],
+      [904, "doctor", "canWritePrescriptions"],
+      [905, "assistant", "canDocumentClinicalVisit"],
+      [906, "cashier", "canViewExpenses"],
+      [907, "accountant", "canViewClinicFinance"],
+    ] as const) {
+      const row = (await upgradeClient.query<ReceptionAuthorityRow>("SELECT id, role, is_active, permissions FROM users WHERE id=$1", [id])).rows[0];
+      const view = staffRolePermissionsView(row)!;
+      const patched = applyStaffRoleGrantPatch(row, view.revision, { [key]: false });
+      expect(patched.kind).toBe("changed");
+      if (patched.kind !== "changed") continue;
+      await upgradeClient.query(
+        "INSERT INTO staff_revocation_evidence(target_id,target_role,actor_id,actor_role,revoked,reason) VALUES($1,$2,900,'admin',$3::text[],'اختبار سحب متعدد الأدوار')",
+        [id, role, patched.revoked],
+      );
+      await upgradeClient.query("UPDATE users SET permissions=$2 WHERE id=$1", [id, patched.saved]);
+      expect(await hasLiveStaffRolePermission({ userId: id, username: `u${id}`, role }, key)).toBe(false);
+    }
+    expect((await upgradeClient.query("SELECT count(*)::int AS n FROM staff_revocation_evidence")).rows[0].n).toBe(5);
+  } finally {
+    await upgradeClient.end();
+    await client.query(`DROP DATABASE "${upgradeName}" WITH (FORCE)`);
+  }
+});

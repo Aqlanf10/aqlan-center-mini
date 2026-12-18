@@ -5,6 +5,7 @@ import { createStaff, isHrContractKind, isHrDepartment, isHrWorkStatus, listStaf
 import { canManageStaff } from "@/lib/hr";
 import { cleanDate, cleanOptionalText } from "@/lib/hr";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -18,6 +19,9 @@ export async function GET(request: Request) {
   const session = await requireSession();
   if (!session) return denied();
   if (!canManageStaff(session.role)) return forbidden();
+  if (!(await hasLiveStaffRolePermission(session, "canManageHrStaff"))) {
+    return staffRolePermissionDenied(session.role, "canManageHrStaff");
+  }
   const url = new URL(request.url);
   const department = url.searchParams.get("department");
   const status = url.searchParams.get("status");
@@ -40,6 +44,9 @@ export async function POST(request: Request) {
   const session = await requireSession();
   if (!session) return denied();
   if (!canManageStaff(session.role)) return forbidden();
+  if (!(await hasLiveStaffRolePermission(session, "canManageHrStaff"))) {
+    return staffRolePermissionDenied(session.role, "canManageHrStaff");
+  }
 
   let body: unknown;
   try { body = await readJsonBody(request, JSON_BODY_LIMIT_BYTES); } catch (error) { const bounded = bodyErrorResponse(error); if (bounded) return bounded;

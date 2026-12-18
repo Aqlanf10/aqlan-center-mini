@@ -10,6 +10,7 @@ import { validatePatient } from "@/lib/patient";
 import { clinicDateString } from "@/lib/schedule";
 import { requireSession } from "@/lib/session";
 import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import { duplicateWarning } from "@/lib/duplicates";
 import { isRestrictedRole } from "@/lib/role-routes";
 
@@ -30,6 +31,9 @@ export async function GET(request: Request) {
   if (!session) return denied();
   if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canViewPatients"))) {
     return receptionPermissionDenied("canViewPatients");
+  }
+  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canViewPatients"))) {
+    return staffRolePermissionDenied(session.role, "canViewPatients");
   }
   const params = new URL(request.url).searchParams;
   const term = params.get("q") ?? "";
@@ -88,6 +92,9 @@ export async function POST(request: Request) {
   if (!session) return denied();
   if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canAddPatient"))) {
     return receptionPermissionDenied("canAddPatient");
+  }
+  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canAddPatient"))) {
+    return staffRolePermissionDenied(session.role, "canAddPatient");
   }
   /* صلاحيات الوكيل المساعد: الطبيب الذي أغلق المدير عليه «إضافة مريض» لا ينشئ
      ملفات — الاستقبال والإدارة يبقى لهم الحق دائمًا. */

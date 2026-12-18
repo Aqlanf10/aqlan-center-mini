@@ -43,6 +43,29 @@ export interface DoctorPermissions extends WorkspaceLimits {
   canViewHrDirectory?: boolean;
   canManageHrAttendance?: boolean;
   canViewSettings?: boolean;
+  /** صلاحيات إضافية قابلة للتفويض عبر جميع الأدوار الستة (تحفظ الافتراضي القائم). */
+  canExportData?: boolean;
+  canCancelAppointments?: boolean;
+  canDeleteVisits?: boolean;
+  canViewClinicalRecord?: boolean;
+  canDocumentClinicalVisit?: boolean;
+  canViewPrescriptions?: boolean;
+  canWritePrescriptions?: boolean;
+  canViewVisitFinancialContext?: boolean;
+  canCancelLabOrders?: boolean;
+  canManageLabPricing?: boolean;
+  canRefundPayments?: boolean;
+  canPrintAllReceipts?: boolean;
+  canCreateExpenses?: boolean;
+  canViewCommissions?: boolean;
+  canViewFinancialReports?: boolean;
+  canExportReports?: boolean;
+  canViewInventoryValue?: boolean;
+  canManageHrStaff?: boolean;
+  canManageHrPayroll?: boolean;
+  canEditOperationalSettings?: boolean;
+  canEditFinanceSettings?: boolean;
+  canViewAudit?: boolean;
   /** عرض جميع المرضى (افتراضياً: خطأ ❌ — يرى مرضاه وحالاته فقط) */
   canViewAllPatients: boolean;
   /** إضافة مريض جديد */

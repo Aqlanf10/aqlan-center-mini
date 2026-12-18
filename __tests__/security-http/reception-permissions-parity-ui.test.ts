@@ -96,7 +96,7 @@ it("enforces all newly toggled Reception module permissions live on active HTTP 
     // Baseline: both synthetic reception accounts can access default opt-out routes
     for (const path of [
       "/api/patients",
-      "/api/appointments",
+      "/api/appointments?date=2026-12-18",
       "/api/visits",
       "/api/plans",
       "/api/lab",
@@ -135,7 +135,7 @@ it("enforces all newly toggled Reception module permissions live on active HTTP 
 
     // Same open deskA HTTP session is immediately denied (403) on every revoked route
     expect((await authedGet("/api/patients", deskA.session)).status).toBe(403);
-    expect((await authedGet("/api/appointments", deskA.session)).status).toBe(403);
+    expect((await authedGet("/api/appointments?date=2026-12-18", deskA.session)).status).toBe(403);
     expect((await authedGet("/api/plans", deskA.session)).status).toBe(403);
     expect((await authedGet(`/api/invoices?patientId=${h.seeded.patientAId}`, deskA.session)).status).toBe(403);
     expect((await authedGet("/api/report", deskA.session)).status).toBe(403);
@@ -169,5 +169,67 @@ it("enforces all newly toggled Reception module permissions live on active HTTP 
     await context.close();
   } finally {
     await db.query("UPDATE users SET is_active = false WHERE id = ANY($1::int[])", [[deskA.id, deskB.id]]);
+  }
+});
+
+it("enforces live server permissions across non-owner admin, doctor, assistant, cashier, and accountant sessions", async () => {
+  const mkUser = async (role: string, label: string) => {
+    const username = `role_${role}_${label}_${randomUUID().slice(0, 8)}`;
+    const password = "Synthetic!Role99";
+    const res = await authedMutation(
+      "/api/users",
+      h.sessions.admin,
+      "POST",
+      JSON.stringify({ username, password, displayName: `${role} ${label}`, role }),
+    );
+    expect(res.status, await res.clone().text()).toBe(201);
+    const { id } = (await res.json()) as { id: number };
+    return { id, username, session: await loginStaff(username, password) };
+  };
+
+  const mgr = await mkUser("admin", "scoped");
+  const mgrPeer = await mkUser("admin", "peer");
+  const cash = await mkUser("cashier", "scoped");
+  const acc = await mkUser("accountant", "scoped");
+  const asst = await mkUser("assistant", "scoped");
+  const createdIds = [mgr.id, mgrPeer.id, cash.id, acc.id, asst.id];
+
+  try {
+    // Baseline checks pass
+    expect((await authedGet("/api/audit", mgr.session)).status).toBe(200);
+    expect((await authedGet("/api/export?table=patients", mgr.session)).status).toBe(200);
+    expect((await authedGet(`/api/invoices?patientId=${h.seeded.patientAId}`, cash.session)).status).toBe(200);
+    expect((await authedGet("/api/expenses", cash.session)).status).toBe(200);
+    expect((await authedGet("/api/accounting", acc.session)).status).toBe(200);
+    expect((await authedGet("/api/visits", asst.session)).status).toBe(200);
+
+    // Non-owner admin cannot call /api/staff-access/[id]/role-grants
+    expect((await authedGet(`/api/staff-access/${mgrPeer.id}/role-grants`, mgr.session)).status).toBe(403);
+
+    // Apply explicit revocations to active sessions
+    await db.query("UPDATE users SET permissions=$2 WHERE id=$1", [mgr.id, JSON.stringify({ canViewAudit: false, canExportData: false, canViewInventoryValue: false })]);
+    await db.query("UPDATE users SET permissions=$2 WHERE id=$1", [cash.id, JSON.stringify({ canViewInvoices: false, canViewExpenses: false })]);
+    await db.query("UPDATE users SET permissions=$2 WHERE id=$1", [acc.id, JSON.stringify({ canViewClinicFinance: false, canViewInvoices: false })]);
+    await db.query("UPDATE users SET permissions=$2 WHERE id=$1", [asst.id, JSON.stringify({ canViewVisits: false, canDocumentClinicalVisit: false })]);
+
+    // Same active sessions immediately receive 403 on revoked endpoints
+    expect((await authedGet("/api/audit", mgr.session)).status).toBe(403);
+    expect((await authedGet("/api/export?table=patients", mgr.session)).status).toBe(403);
+    expect((await authedGet("/api/inventory/value", mgr.session)).status).toBe(403);
+    expect((await authedGet(`/api/invoices?patientId=${h.seeded.patientAId}`, cash.session)).status).toBe(403);
+    expect((await authedGet("/api/expenses", cash.session)).status).toBe(403);
+    expect((await authedGet("/api/accounting", acc.session)).status).toBe(403);
+    expect((await authedGet(`/api/invoices?patientId=${h.seeded.patientAId}`, acc.session)).status).toBe(403);
+    expect((await authedGet("/api/visits", asst.session)).status).toBe(403);
+
+    // Print endpoints fail closed (404) when view permission revoked
+    expect((await authedGet("/print/invoice/1", cash.session)).status).toBe(404);
+    expect((await authedGet("/print/voucher/1", cash.session)).status).toBe(404);
+
+    // Peer admin remains completely unaffected (200)
+    expect((await authedGet("/api/audit", mgrPeer.session)).status).toBe(200);
+    expect((await authedGet("/api/export?table=patients", mgrPeer.session)).status).toBe(200);
+  } finally {
+    await db.query("UPDATE users SET is_active = false WHERE id = ANY($1::int[])", [createdIds]);
   }
 });

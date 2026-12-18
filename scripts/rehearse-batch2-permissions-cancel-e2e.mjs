@@ -1098,6 +1098,47 @@ async function main() {
         "Same peer session immediately denied /api/inventory while peer receptionist and patients route keep working");
         console.log("✓ Central reception 30-key parity: search, prerequisite guard, multi-module revoke, reload persistence, live enforcement");
 
+        // Verified-Owner UI parity proof for non-owner admin via RolePermissionsEditor
+        const scopedAdminUser = `b2.admin.${suffix}`;
+        const scopedAdminPass = `B2Admin!${randomBytes(8).toString("hex")}`;
+        const scopedAdminName = "مدير التحقق المفوّض";
+        const createdAdmin = await api(aqlanCookie, "/api/users", "POST", {
+          username: scopedAdminUser, displayName: scopedAdminName, role: "admin", password: scopedAdminPass,
+        });
+        assert(createdAdmin.status === 201 && Number.isInteger(createdAdmin.json.id), "Synthetic non-owner admin created");
+        const scopedAdminId = createdAdmin.json.id;
+        const scopedAdminCtx = await browser.newContext({ locale: "ar-YE", serviceWorkers: "block" });
+        try {
+          const scopedAdminPage = await scopedAdminCtx.newPage();
+          const scopedAdminCookie = await loginViaUi(scopedAdminCtx, scopedAdminPage, scopedAdminUser, scopedAdminPass);
+          await scopedAdminPage.close();
+          assert((await api(scopedAdminCookie, "/api/audit")).status === 200, "New non-owner admin inherits audit read");
+          await aqlanPage.reload();
+          await aqlanPage.getByLabel("اختر الموظف").fill(scopedAdminUser);
+          await aqlanPage.getByRole("button", { name: new RegExp(scopedAdminName) }).click();
+          const auditBox = aqlanPage.getByRole("checkbox", { name: "عرض سجل التدقيق والرقابة", exact: true });
+          await auditBox.waitFor({ state: "visible" });
+          assert(await auditBox.isChecked(), "Non-owner admin starts with inherited audit read");
+          await auditBox.uncheck();
+          await aqlanPage.getByLabel("سبب تغيير صلاحيات مدير", { exact: true }).fill("سحب قراءة سجل التدقيق للمدير المفوّض");
+          const [admSaved] = await Promise.all([
+            aqlanPage.waitForResponse((r) => new URL(r.url()).pathname === `/api/staff-access/${scopedAdminId}/role-grants` && r.request().method() === "PATCH"),
+            aqlanPage.getByRole("button", { name: "حفظ صلاحيات مدير", exact: true }).click(),
+          ]);
+          assert(admSaved.status() === 200, "Verified owner saved non-owner admin revocation");
+          await aqlanPage.getByText("حُفظت الصلاحيات وسُجّل التغيير.", { exact: true }).waitFor();
+          assert((await api(scopedAdminCookie, "/api/audit")).status === 403, "Active non-owner admin session immediately denied /api/audit");
+          assert((await api(aqlanCookie, "/api/audit")).status === 200, "Verified owner keeps full audit read");
+          await aqlanPage.reload();
+          await aqlanPage.getByLabel("اختر الموظف").fill(scopedAdminUser);
+          await aqlanPage.getByRole("button", { name: new RegExp(scopedAdminName) }).click();
+          assert(!(await aqlanPage.getByRole("checkbox", { name: "عرض سجل التدقيق والرقابة", exact: true }).isChecked()),
+            "Non-owner admin revocation persists across reload");
+          console.log("✓ Central non-owner admin parity: origin badges, audited revoke, reload persistence, live enforcement, owner immune");
+        } finally {
+          await scopedAdminCtx.close();
+        }
+
         await aqlanPage.getByLabel("اختر الموظف").fill("desk.staff");
         await aqlanPage.getByRole("button", { name: /^موظف الاستقبال/ }).click();
         await staffPanel.getByRole("heading", { name: "موظف الاستقبال", exact: true }).waitFor();

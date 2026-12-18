@@ -9,6 +9,7 @@ import { PrintHeader, PrintFooter } from "@/components/PrintHeader";
 import { PrintButton, ReprintMark } from "@/components/PrintButton";
 import { VoucherAttachments } from "@/components/VoucherAttachments";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission } from "@/lib/staff-role-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -18,6 +19,7 @@ export default async function VoucherPage({ params }: { params: Promise<{ id: st
   // مفتوحة لكل من يملك جلسة.
   const session = await requireSession();
   if (!session || !canReadExpenseVoucher(session)) notFound();
+  if ((session.role === "cashier" || session.role === "accountant" || session.role === "admin") && !(await hasLiveStaffRolePermission(session, "canViewExpenses"))) notFound();
 
   const { id: rawId } = await params;
   const id = Number(rawId);

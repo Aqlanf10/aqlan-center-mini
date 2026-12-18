@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { auditActors, listAudit } from "@/lib/db";
 import { isAdmin } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -24,6 +25,9 @@ export async function GET(request: Request) {
   }
   if (!isAdmin(session.role)) {
     return NextResponse.json({ message: "سجل التدقيق للمدير وحده." }, { status: 403 });
+  }
+  if (!(await hasLiveStaffRolePermission(session, "canViewAudit"))) {
+    return staffRolePermissionDenied(session.role, "canViewAudit");
   }
 
   const params = new URL(request.url).searchParams;

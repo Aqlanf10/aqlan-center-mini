@@ -53,7 +53,13 @@ async function drainLocked(client: DbClient, id: number, skipIfAbsent = false) {
       ${pending} AND e.target_id=$1 ORDER BY e.id`, [id]);
   if (rows.length) await requireEvidenceStorage(client);
   for (const row of rows) {
-    const action = "user.finance-permissions.update";
+    const isFinanceKeySet =
+      row.target_role === "reception" ||
+      ((row.target_role === "cashier" || row.target_role === "accountant") &&
+        row.revoked.every((k) =>
+          ["operateShift", "collectPayments", "createExpenses", "viewPatientLedger", "viewReports", "viewSuppliers", "viewCommissions", "viewReconciliation"].includes(k),
+        ));
+    const action = isFinanceKeySet ? "user.finance-permissions.update" : "user.role-permissions.update";
     const changes = Object.fromEntries(row.revoked.map((key) => [key, false]));
     const inserted = await auditInsert(() => client.query<{ id: string }>(
       `INSERT INTO audit_log(action,entity,entity_id,summary,details,actor,actor_role,created_at)

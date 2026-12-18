@@ -9,6 +9,7 @@ import { clinicDateString } from "@/lib/schedule";
 import { canHandleMoney, canViewMoney, isAdmin } from "@/lib/roles";
 import { canDoctorViewExpenses } from "@/lib/doctor-permissions";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -34,6 +35,9 @@ export async function GET(request: Request) {
     }
   } else if (!canViewMoney(session.role)) {
     return NextResponse.json({ message: "الصندوق والفواتير للإدارة والاستقبال." }, { status: 403 });
+  }
+  if ((session.role === "cashier" || session.role === "accountant" || session.role === "admin") && !(await hasLiveStaffRolePermission(session, "canViewExpenses"))) {
+    return staffRolePermissionDenied(session.role, "canViewExpenses");
   }
   const params = new URL(request.url).searchParams;
   const today = clinicDateString(new Date(), CLINIC_TIME_ZONE);
@@ -68,6 +72,9 @@ export async function POST(request: Request) {
   const parsed = parseExpenseRequest(source, settingsRates, isAdmin(session.role));
   if (!parsed.ok) return NextResponse.json({ message: parsed.message }, { status: parsed.status });
   const request_ = parsed.value;
+  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canCreateExpenses"))) {
+    return staffRolePermissionDenied(session.role, "canCreateExpenses");
+  }
 
   try {
     const { expense, reason, quote } = await recordExpense({

@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { canAccessUnifiedReport, projectReportForRole, isDisbursementReport, isKnownUnifiedReport } from "@/lib/report-access";
 import { requireSession } from "@/lib/session";
 import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import { CLINIC_TIME_ZONE } from "@/lib/db";
 import { ReportInputError, buildReport, dbTodayISO, parseFilters, reportOptions, validateCustomReportRange } from "@/lib/reports";
 
@@ -42,6 +43,9 @@ export async function GET(request: Request) {
           : "مركز التقارير غير متاح لهذا الدور." },
       { status: 403, headers: responseHeaders },
     );
+  }
+  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canViewFinancialReports"))) {
+    return staffRolePermissionDenied(session.role, "canViewFinancialReports");
   }
   if (session.role === "reception") {
     if (report === "patient-statement") {

@@ -652,12 +652,32 @@ that enforces those restrictions may serve reads, even after recovery.
 ### 0148 — Durable staff permission revocation evidence
 
 `0148_staff_revocation_evidence.sql` adds the append-only tables
-`staff_revocation_evidence` and `staff_revocation_receipts`. The numbered
-runner and runtime register identical SQL. Existing accounts and grants are
-unchanged. Clinic reset preserves both tables along with the audit log.
+`staff_revocation_evidence` and `staff_revocation_receipts` covering every
+delegable permission across all six roles (`reception`, `doctor`, `assistant`,
+`cashier`, `accountant`, `admin`). The numbered runner and runtime register
+identical SQL. Existing accounts and grants are unchanged. Clinic reset
+preserves both tables along with `audit_log`.
 
 During an audit-sink outage (`55P03` / `42P01` / `PDA01`), pure revocations
 from the verified owner panel persist durable append-only evidence and deliver
 audit entries on recovery without re-applying permission writes, while any grant
-or mixed grant/revocation fails closed with HTTP 503. During rollback keep
-0148, its registry entry, grants, evidence and receipts intact.
+or mixed grant/revocation fails closed with HTTP 503.
+
+#### Restore, Upgrade & Rollback Path
+
+- **Restore contract:** Both `scripts/restore.mjs` (SQL) and `stagedRestore`
+  (full archive) strip historical `schema_migrations` lines via
+  `prepareBackupSql()` so schema ownership stays on the target database's
+  runtime-owned registry (`0148`). Application data — including
+  `users.permissions`, `staff_revocation_evidence`, `staff_revocation_receipts`,
+  and the append-only triggers — is restored intact. Pending evidence rows
+  drain idempotently once on recovery without replaying already-receipted rows.
+- **Upgrade from `0147` → `0148`:** Purely additive. Never alters existing
+  `users.permissions` rows, never re-grants previously revoked flags, and never
+  auto-grants opt-in flags to legacy `NULL` accounts.
+- **Rollback:** Rolling application code back to `2d130fefe` leaves
+  `users.permissions`, `0148`'s registry entry, evidence, and receipts intact;
+  dropping `staff_revocation_evidence` or `staff_revocation_receipts` is
+  **forbidden** whenever any rows exist. Pre-use teardown is permitted only on
+  an unused isolated database with zero rows after verifying no undelivered
+  revocations remain.

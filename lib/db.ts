@@ -17229,7 +17229,10 @@ export async function insertAuditRow(
   if (input.action === "doctor.permissions.update" && (result as QueryResult)?.rowCount !== 1) {
     throw new DoctorAuditUnavailable();
   }
-  if (input.action === "user.finance-permissions.update" && (result as QueryResult)?.rowCount !== 1) {
+  if (
+    (input.action === "user.finance-permissions.update" || input.action === "user.role-permissions.update") &&
+    (result as QueryResult)?.rowCount !== 1
+  ) {
     throw new StaffAuditUnavailable();
   }
 }

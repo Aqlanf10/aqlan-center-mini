@@ -6,6 +6,7 @@ import { ActiveVisitExists, addVisit, listTodayVisits, recordAudit, startVisitFr
 import { listReceptionHandoffs } from "@/lib/reception-handoff-db";
 import { canReadReceptionHandoff, isHandoffDate } from "@/lib/reception-handoff";
 import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -21,6 +22,9 @@ export async function GET(request: Request) {
   }
   if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canViewVisits"))) {
     return receptionPermissionDenied("canViewVisits");
+  }
+  if ((session.role === "doctor" || session.role === "assistant" || session.role === "admin") && !(await hasLiveStaffRolePermission(session, "canViewVisits"))) {
+    return staffRolePermissionDenied(session.role, "canViewVisits");
   }
   const params = new URL(request.url).searchParams;
   if (params.has("view")) {
@@ -50,6 +54,9 @@ export async function POST(request: Request) {
   }
   if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canCreateVisits"))) {
     return receptionPermissionDenied("canCreateVisits");
+  }
+  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canCreateVisits"))) {
+    return staffRolePermissionDenied(session.role, "canCreateVisits");
   }
   let body: unknown;
   try {

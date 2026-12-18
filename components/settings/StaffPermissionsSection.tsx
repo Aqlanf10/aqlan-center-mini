@@ -11,6 +11,7 @@ import DoctorLabCostPermissions from "@/components/settings/DoctorLabCostPermiss
 import { useDoctorEditors } from "./DoctorPermissionEditor";
 import DoctorSchedulingPermissions from "@/components/settings/DoctorSchedulingPermissions";
 import { StaffFinanceEditor } from "@/components/settings/staff-finance-editor";
+import RolePermissionsEditor from "@/components/settings/RolePermissionsEditor";
 import {
   RECEPTION_DEFERRED_OR_BLOCKED_NOTES,
   RECEPTION_EDITOR_KEYS,
@@ -22,6 +23,15 @@ import {
   type ReceptionEditorKey,
   type ReceptionGrants,
 } from "@/lib/reception-permissions-catalog";
+import {
+  ACTION_KIND_LABEL_AR,
+  CLASSIC_TO_MINI_GAP_NOTES,
+  ORIGIN_STATE_LABEL_AR,
+  OWNER_RESERVED_OPERATIONS,
+  RECEPTION_ACTION_KINDS,
+  permissionOriginState,
+  type ManagedStaffRole,
+} from "@/lib/staff-role-permissions-catalog";
 
 type Key = ReceptionEditorKey;
 type GrantView = { id: number; revision: string; grants: ReceptionGrants };
@@ -54,6 +64,7 @@ export default function StaffPermissionsSection({ onClose, onEditReception, init
   const [doctorFinanceBlocked, setDoctorFinanceBlocked] = useState(false);
   const [labNavigationBlocked, setLabNavigationBlocked] = useState(false);
   const [financeNavigationBlocked, setFinanceNavigationBlocked] = useState(false);
+  const [roleGrantsBlocked, setRoleGrantsBlocked] = useState(false);
   const [reload, setReload] = useState(0);
   const [openingProfile, setOpeningProfile] = useState(false);
 
@@ -94,7 +105,7 @@ export default function StaffPermissionsSection({ onClose, onEditReception, init
   const hasDefaultDiff = draft && view?.id === activeReceptionId ? keys.some((key) => draft[key] !== RECEPTION_PERMISSION_DEFAULTS[key]) : false;
   const normalizedCapQuery = capabilityQuery.trim().toLowerCase();
   function select(id: number | null) {
-    if (id === selectedId || openingProfile || busy || auditLoading || changes.length || financeNavigationBlocked || labNavigationBlocked || doctorFinanceBlocked || orthoBlocked || documentNavigationBlocked || patientNavigationBlocked) return;
+    if (id === selectedId || openingProfile || busy || auditLoading || changes.length || roleGrantsBlocked || financeNavigationBlocked || labNavigationBlocked || doctorFinanceBlocked || orthoBlocked || documentNavigationBlocked || patientNavigationBlocked) return;
     setSelectedId(id);
     setView(null);
     setAudit(null);
@@ -209,7 +220,7 @@ export default function StaffPermissionsSection({ onClose, onEditReception, init
             <ul className="max-h-[26rem] space-y-1 overflow-y-auto">
               {staff.filter((person) => `${person.displayName} ${person.username}`.toLowerCase().includes(query.trim().toLowerCase())).map((person) => (
                 <li key={person.id}>
-                  <button type="button" aria-pressed={person.id === selectedId} disabled={openingProfile || busy || auditLoading || changes.length > 0 || financeNavigationBlocked || labNavigationBlocked || doctorFinanceBlocked || orthoBlocked || documentNavigationBlocked || patientNavigationBlocked} onClick={() => select(person.id)} className="w-full rounded-lg border border-slate-200 p-2 text-start text-sm aria-pressed:border-brand-blue aria-pressed:bg-blue-50 disabled:opacity-70">
+                  <button type="button" aria-pressed={person.id === selectedId} disabled={openingProfile || busy || auditLoading || changes.length > 0 || roleGrantsBlocked || financeNavigationBlocked || labNavigationBlocked || doctorFinanceBlocked || orthoBlocked || documentNavigationBlocked || patientNavigationBlocked} onClick={() => select(person.id)} className="w-full rounded-lg border border-slate-200 p-2 text-start text-sm aria-pressed:border-brand-blue aria-pressed:bg-blue-50 disabled:opacity-70">
                     <span className="block font-bold">{person.displayName}</span><span className="text-xs text-slate-600">{ROLE_LABEL[person.role]}</span>
                   </button>
                 </li>
@@ -239,7 +250,6 @@ export default function StaffPermissionsSection({ onClose, onEditReception, init
               <p className="text-xs text-slate-500">يفتح محرر الحساب الحالي. احفظ مسودة الأذونات أو تجاهلها أولًا. تعديل الملف لا يظهر في سجل أذونات الاستقبال.</p>
             </div>}
             <div id="staff-permissions-panel" role="tabpanel" aria-labelledby="staff-permissions-tab" hidden={tab !== "permissions"} className="space-y-4">
-            {selected && activeReceptionId === null && !activeFinance && selected.role !== "doctor" && <p className="text-sm text-slate-600">أذونات هذا الدور ما زالت في محرر المستخدمين إلى أن تكتمل مطابقتها هنا.</p>}
             {selected?.role === "doctor" && <DoctorSchedulingPermissions key={selected.id} staffId={selected.id} editors={doctorEditors} onNavigationBlockedChange={setFinanceNavigationBlocked} />}
             {selected?.role === "doctor" && <DoctorLabCostPermissions key={`lab-${selected.id}`} staffId={selected.id} editors={doctorEditors} onNavigationBlockedChange={setLabNavigationBlocked} />}
             {selected?.role === "doctor" && <DoctorFinancePermissions key={`finance-${selected.id}`} staffId={selected.id} editors={doctorEditors} onNavigationBlockedChange={setDoctorFinanceBlocked} />}
@@ -247,6 +257,15 @@ export default function StaffPermissionsSection({ onClose, onEditReception, init
             {selected?.role === "doctor" && <DoctorDocumentPermissions key={`documents-${selected.id}`} staffId={selected.id} editors={doctorEditors} onNavigationBlockedChange={setDocumentNavigationBlocked} />}
             {selected?.role === "doctor" && <DoctorOrthoPermissions key={`ortho-${selected.id}`} staffId={selected.id} editors={doctorEditors} onNavigationBlockedChange={setOrthoBlocked} />}
             {activeFinance && <StaffFinanceEditor key={activeFinance.id} staffId={activeFinance.id} role={activeFinance.role} displayName={activeFinance.displayName} onNavigationBlockedChange={setFinanceNavigationBlocked} />}
+            {selected && activeReceptionId === null && (
+              <RolePermissionsEditor
+                key={`role-grants-${selected.id}`}
+                staffId={selected.id}
+                role={selected.role as ManagedStaffRole}
+                tab="permissions"
+                onNavigationBlockedChange={setRoleGrantsBlocked}
+              />
+            )}
             {activeReceptionId !== null && !draft && !error && <p role="status" className="text-sm">جارٍ تحميل الأذونات…</p>}
             {view && draft && view.id === activeReceptionId && (
               <>
@@ -312,7 +331,13 @@ export default function StaffPermissionsSection({ onClose, onEditReception, init
                           <div className="mt-3 space-y-2">
                             {visibleSpecs.map((spec) => {
                               const checked = draft[spec.key];
-                              const customized = checked !== spec.defaultGranted;
+                              const origin = permissionOriginState(checked, spec.defaultGranted);
+                              const originClass =
+                                origin === "inherited"
+                                  ? "bg-slate-200 text-slate-800"
+                                  : origin === "explicit_grant"
+                                    ? "bg-emerald-100 text-emerald-900 font-bold"
+                                    : "bg-rose-100 text-rose-900 font-bold";
                               const inputId = `reception-perm-${spec.key}`;
                               return (
                                 <div key={spec.key} className="rounded-lg border border-slate-100 bg-slate-50 px-3 py-2.5 text-sm">
@@ -322,11 +347,14 @@ export default function StaffPermissionsSection({ onClose, onEditReception, init
                                         <label htmlFor={inputId} className="cursor-pointer font-bold text-navy-900">
                                           {spec.labelAr}
                                         </label>
+                                        <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-[11px] font-medium text-indigo-900">
+                                          {ACTION_KIND_LABEL_AR[RECEPTION_ACTION_KINDS[spec.key]]}
+                                        </span>
+                                        <span className={`rounded-full px-2 py-0.5 text-[11px] ${originClass}`}>
+                                          {ORIGIN_STATE_LABEL_AR[origin]}
+                                        </span>
                                         {spec.sensitive && (
                                           <span className="rounded-full bg-rose-100 px-2 py-0.5 text-[11px] font-bold text-rose-900">حساس</span>
-                                        )}
-                                        {customized && (
-                                          <span className="rounded-full bg-blue-100 px-2 py-0.5 text-[11px] font-bold text-blue-900">معدّل فرديًا</span>
                                         )}
                                       </div>
                                       <p className="text-xs text-slate-600">{spec.descriptionAr}</p>
@@ -384,12 +412,50 @@ export default function StaffPermissionsSection({ onClose, onEditReception, init
                 </details>
               </>
             )}
+            <details className="rounded-xl border border-amber-200 bg-amber-50/70 p-3 text-sm">
+              <summary className="cursor-pointer font-bold text-amber-950">عمليات محجوزة للمالك الموثّق — خاص بالمالك ({OWNER_RESERVED_OPERATIONS.length})</summary>
+              <p className="mt-1 text-xs text-amber-900">هذه العمليات لا تُفوّض عبر اللوحة لأي موظف أو مدير، ولا تُعرض كمفاتيح تعديل.</p>
+              <ul className="mt-2 space-y-2 text-xs">
+                {OWNER_RESERVED_OPERATIONS.map((item) => (
+                  <li key={item.key} className="rounded-lg border border-amber-200 bg-white p-2.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-bold text-navy-900">{item.titleAr}</span>
+                      <span className="rounded-full bg-amber-200 px-2 py-0.5 text-[11px] font-bold text-amber-950">خاص بالمالك</span>
+                    </div>
+                    <p className="mt-0.5 text-slate-600">{item.descriptionAr}</p>
+                  </li>
+                ))}
+              </ul>
+            </details>
+            <details className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-sm">
+              <summary className="cursor-pointer font-bold text-slate-800">فروقات Classic ↔ Mini والحقوق غير المضافة ({CLASSIC_TO_MINI_GAP_NOTES.length})</summary>
+              <ul className="mt-2 space-y-2 text-xs text-slate-700">
+                {CLASSIC_TO_MINI_GAP_NOTES.map((note) => (
+                  <li key={note.classicKey} className="rounded-lg border border-slate-200 bg-white p-2.5">
+                    <p className="font-bold text-navy-900">{note.titleAr} <span className="font-normal text-slate-500">({note.roleScopeAr} · {note.statusAr})</span></p>
+                    <p className="mt-0.5 text-slate-600">{note.reasonAr}</p>
+                  </li>
+                ))}
+              </ul>
+            </details>
             </div>
             <div id="staff-history-panel" role="tabpanel" aria-labelledby="staff-history-tab" hidden={tab !== "history"} className="space-y-3">
-              <h3 className="text-sm font-bold">سجل أذونات الاستقبال فقط</h3>
-              <p className="text-sm text-slate-600">يعرض تغييرات أذونات الاستقبال المحفوظة من هذه اللوحة للموظف المختار. ليس سجلًا شاملًا للحسابات أو الأدوار الأخرى، ولا يعرض التعديلات غير المحفوظة.</p>
-              <p className="text-xs text-slate-500">يعرض آخر 20 حدثًا مرشحًا من هذا المسار، وقد يقل العدد بعد استبعاد السجلات غير المتوافقة. تعديلات محرر الحساب القديم ليست ضمن هذا السجل.</p>
-              {activeReceptionId === null && <p className="text-sm text-slate-600">{selected ? "لا يتوفر لهذا الدور سجل أذونات تفصيلي في هذه اللوحة. تبقى سجلات Mini الأخرى في أماكنها الحالية." : "اختر موظف استقبال لقراءة سجله."}</p>}
+              {selected && activeReceptionId === null && (
+                <RolePermissionsEditor
+                  key={`role-history-${selected.id}`}
+                  staffId={selected.id}
+                  role={selected.role as ManagedStaffRole}
+                  tab="history"
+                />
+              )}
+              {activeReceptionId !== null && (
+                <>
+                  <h3 className="text-sm font-bold">سجل أذونات الاستقبال فقط</h3>
+                  <p className="text-sm text-slate-600">يعرض تغييرات أذونات الاستقبال المحفوظة من هذه اللوحة للموظف المختار. ليس سجلًا شاملًا للحسابات أو الأدوار الأخرى، ولا يعرض التعديلات غير المحفوظة.</p>
+                  <p className="text-xs text-slate-500">يعرض آخر 20 حدثًا مرشحًا من هذا المسار، وقد يقل العدد بعد استبعاد السجلات غير المتوافقة. تعديلات محرر الحساب القديم ليست ضمن هذا السجل.</p>
+                </>
+              )}
+              {!selected && <p className="text-sm text-slate-600">اختر موظفًا لقراءة سجل صلاحياته.</p>}
               {view && draft && view.id === activeReceptionId && <>
                 <div className="space-y-2 border-t border-slate-200 pt-3">
                   <button type="button" disabled={openingProfile || busy || auditLoading} onClick={() => void loadAudit()} className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-bold">

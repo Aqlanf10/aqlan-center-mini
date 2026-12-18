@@ -6,19 +6,25 @@ CREATE TABLE staff_revocation_evidence (
   actor_id integer NOT NULL CHECK (actor_id > 0 AND actor_id <> target_id),
   actor_role text NOT NULL CHECK (actor_role <> ''),
   revoked text[] NOT NULL CHECK (
-    cardinality(revoked) BETWEEN 1 AND 30 AND array_position(revoked, NULL) IS NULL
+    cardinality(revoked) BETWEEN 1 AND 80 AND array_position(revoked, NULL) IS NULL
     AND revoked <@ ARRAY[
       'canViewPatients','canAddPatient','canEditPatientName','canUploadXrays',
-      'canViewAppointments','canCreateAppointments','canEditAppointments','canOverrideCapacity',
-      'canViewVisits','canCreateVisits','canEditVisits',
-      'canViewPlans',
-      'canViewLabOrders','canCreateLabOrders','canEditLabOrders',
+      'canViewAllPatients','canEditPatient','canDeletePatient','canExportData',
+      'canViewAppointments','canCreateAppointments','canEditAppointments','canCancelAppointments','canOverrideCapacity',
+      'canViewVisits','canCreateVisits','canEditVisits','canDeleteVisits',
+      'canViewClinicalRecord','canDocumentClinicalVisit','canViewPlans','canEditPlans',
+      'canViewPrescriptions','canWritePrescriptions','canViewVisitFinancialContext',
+      'canViewLabOrders','canCreateLabOrders','canEditLabOrders','canCancelLabOrders','canManageLabPricing',
       'canViewPatientPayments','canViewInvoices','canCreateInvoices','canCancelMistakenInvoices',
-      'canCollectPayments','canPrintOwnReceipts','canOperateShift',
-      'canViewOperationalReports',
-      'canViewInventory','canManageInventory','canRecordInventoryMovements',
-      'canViewHrDirectory','canManageHrAttendance',
-      'canViewSettings','canUseAiChat'
+      'canCollectPayments','canRefundPayments','canPrintOwnReceipts','canPrintAllReceipts','canOperateShift',
+      'canViewExpenses','canCreateExpenses','canViewClinicFinance','canViewCommissions',
+      'operateShift','collectPayments','createExpenses','viewPatientLedger',
+      'viewReports','viewSuppliers','viewCommissions','viewReconciliation',
+      'canViewOperationalReports','canViewFinancialReports','canExportReports',
+      'canViewInventory','canManageInventory','canRecordInventoryMovements','canViewInventoryValue',
+      'canViewHrDirectory','canManageHrAttendance','canManageHrStaff','canManageHrPayroll',
+      'canViewSettings','canEditOperationalSettings','canEditFinanceSettings',
+      'canManageUsers','canViewAudit','canUseAiChat'
     ]::text[]
   ),
   reason text NOT NULL CHECK (length(btrim(reason)) BETWEEN 1 AND 240),

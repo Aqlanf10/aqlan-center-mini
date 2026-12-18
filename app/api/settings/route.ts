@@ -8,6 +8,7 @@ import { canManageCategory, denialMessage, roleCan } from "@/lib/settings-permis
 import { validateSettingSet, validateTypedSetting } from "@/lib/settings-validate";
 import { requireSession } from "@/lib/session";
 import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import { canPerformOwnerOperation } from "@/lib/staff-capabilities";
 import { loadPatientNumberingOwnerAccess } from "@/lib/patient-numbering-owner-provider";
 import { inspectPatientNumberingReadiness } from "@/lib/patient-numbering";
@@ -57,6 +58,9 @@ export async function GET() {
   if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canViewSettings"))) {
     return receptionPermissionDenied("canViewSettings");
   }
+  if ((session.role === "doctor" || session.role === "admin") && !(await hasLiveStaffRolePermission(session, "canViewSettings"))) {
+    return staffRolePermissionDenied(session.role, "canViewSettings");
+  }
   try {
     const ownerAccess = await loadPatientNumberingOwnerAccess(session);
     const readiness =
@@ -103,6 +107,12 @@ export async function PATCH(request: Request) {
     if (!definition) return NextResponse.json({ message: "مفتاح غير معروف.", key }, { status: 400 });
     if (!canManageCategory(session.role, definition.category)) {
       return NextResponse.json({ message: denialMessage(definition.category), key }, { status: 403 });
+    }
+    if (session.role === "admin") {
+      const editKey = definition.category === "finance" ? "canEditFinanceSettings" : "canEditOperationalSettings";
+      if (!(await hasLiveStaffRolePermission(session, editKey))) {
+        return staffRolePermissionDenied(session.role, editKey);
+      }
     }
     const problem = validateTypedSetting(key, raw);
     if (problem) return NextResponse.json({ message: problem, key }, { status: 400 });
@@ -182,6 +192,12 @@ export async function POST(request: Request) {
     if (!definition) return NextResponse.json({ message: "مفتاح غير معروف.", key }, { status: 400 });
     if (!canManageCategory(session.role, definition.category)) {
       return NextResponse.json({ message: denialMessage(definition.category), key }, { status: 403 });
+    }
+    if (session.role === "admin") {
+      const editKey = definition.category === "finance" ? "canEditFinanceSettings" : "canEditOperationalSettings";
+      if (!(await hasLiveStaffRolePermission(session, editKey))) {
+        return staffRolePermissionDenied(session.role, editKey);
+      }
     }
     if (definition.systemLocked) {
       return NextResponse.json({ message: `${definition.label}: ثابتُ نظام.`, key }, { status: 403 });

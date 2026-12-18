@@ -10,6 +10,7 @@ import { isRestrictedRole } from "@/lib/role-routes";
 import { canViewPatientMoney } from "@/lib/patient-access";
 import { withoutPlanPayments } from "@/lib/plan-payment-projection";
 import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -22,6 +23,9 @@ export async function GET(request: Request) {
   const today = clinicDateString(new Date(), CLINIC_TIME_ZONE);
   const patientId = Number(new URL(request.url).searchParams.get("patientId"));
 
+  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canViewPlans"))) {
+    return staffRolePermissionDenied(session.role, "canViewPlans");
+  }
   if (session.role === "reception") {
     if (!(await hasLiveReceptionPermission(session, "canViewPlans"))) {
       return receptionPermissionDenied("canViewPlans");

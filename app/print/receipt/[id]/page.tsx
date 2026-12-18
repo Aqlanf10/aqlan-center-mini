@@ -7,6 +7,7 @@ import { PrintHeader, PrintFooter } from "@/components/PrintHeader";
 import { PrintButton, ReprintMark } from "@/components/PrintButton";
 import { canViewMoney } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission } from "@/lib/staff-role-permissions-server";
 import { readReceiptProvenance } from "@/lib/receipt-provenance-db";
 import { receiptDocumentTitle } from "@/lib/receipt-provenance";
 import { ReceiptProvenance } from "@/components/ReceiptProvenance";
@@ -37,6 +38,8 @@ export default async function ReceiptPage({ params, searchParams }: { params: Pr
   const expected = (await searchParams)?.patientId;
   if (!payment || (expected !== undefined && expected !== String(payment.patientId))) notFound();
   if (session.role === "reception" && !(await readReceptionMoneyPermissions(getPool(), session.username)).canPrintOwnReceipts) notFound();
+  if (session.role === "cashier" && !(await hasLiveStaffRolePermission(session, "canPrintOwnReceipts"))) notFound();
+  if (session.role === "accountant" && !(await hasLiveStaffRolePermission(session, "canPrintAllReceipts"))) notFound();
   const [settings, printed] = await Promise.all([getSettingsSafe(), printCount("receipt", id)]);
   const provenance = (await readReceiptProvenance([payment.id]))[payment.id];
 

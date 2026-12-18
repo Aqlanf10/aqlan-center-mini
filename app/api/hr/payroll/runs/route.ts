@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import { canManageStaff } from "@/lib/hr";
 import { hrPayrollWriteAuthorizer } from "@/lib/hr-payroll-authority";
 import {
@@ -25,6 +26,9 @@ export async function GET(request: Request) {
   const session = await requireSession();
   if (!session) return denied();
   if (!canManageStaff(session.role)) return forbidden();
+  if (!(await hasLiveStaffRolePermission(session, "canManageHrPayroll"))) {
+    return staffRolePermissionDenied(session.role, "canManageHrPayroll");
+  }
 
   const url = new URL(request.url);
   const id = url.searchParams.get("id");
@@ -55,6 +59,9 @@ export async function POST(request: Request) {
   const session = await requireSession();
   if (!session) return denied();
   if (!canManageStaff(session.role)) return forbidden();
+  if (!(await hasLiveStaffRolePermission(session, "canManageHrPayroll"))) {
+    return staffRolePermissionDenied(session.role, "canManageHrPayroll");
+  }
 
   let body: unknown;
   try {

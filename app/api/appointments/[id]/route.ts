@@ -10,6 +10,7 @@ import { findUserByUsername } from "@/lib/db";
 import { isAdmin } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
 import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -55,6 +56,9 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
   }
   if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canEditAppointments"))) {
     return receptionPermissionDenied("canEditAppointments");
+  }
+  if ((session.role === "doctor" || session.role === "admin") && !(await hasLiveStaffRolePermission(session, "canEditAppointments"))) {
+    return staffRolePermissionDenied(session.role, "canEditAppointments");
   }
   const { id: rawId } = await context.params;
   const id = Number(rawId);
@@ -185,6 +189,9 @@ export async function DELETE(request: Request, context: { params: Promise<{ id: 
   }
   if (!isAdmin(session.role)) {
     return NextResponse.json({ message: "حذف المواعيد للمدير وحده." }, { status: 403 });
+  }
+  if (!(await hasLiveStaffRolePermission(session, "canCancelAppointments"))) {
+    return staffRolePermissionDenied(session.role, "canCancelAppointments");
   }
   const { id: rawId } = await context.params;
   const id = Number(rawId);

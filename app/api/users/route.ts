@@ -12,6 +12,7 @@ import {
 } from "@/lib/owner-proof-runtime";
 import type { DoctorPermissions, DoctorCommissionConfig } from "@/lib/doctor-permissions";
 import { validateDoctorCommissionConfigInput } from "@/lib/doctor-permissions";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -25,6 +26,9 @@ export async function GET() {
   if (!session) return denied();
   const ownerAuth = await evaluateOwnerAuthorityForSession(session);
   if (!isAdmin(session.role) && !ownerAuth.isVerifiedOwner) return forbidden();
+  if (session.role === "admin" && !ownerAuth.isVerifiedOwner && !(await hasLiveStaffRolePermission(session, "canManageUsers"))) {
+    return staffRolePermissionDenied(session.role, "canManageUsers");
+  }
   try {
     const users = await listUsers();
     const headers = { "Cache-Control": "private, no-store" };
@@ -49,6 +53,9 @@ export async function POST(request: Request) {
   if (!session) return denied();
   const ownerAuth = await evaluateOwnerAuthorityForSession(session);
   if (!isAdmin(session.role) && !ownerAuth.isVerifiedOwner) return forbidden();
+  if (session.role === "admin" && !ownerAuth.isVerifiedOwner && !(await hasLiveStaffRolePermission(session, "canManageUsers"))) {
+    return staffRolePermissionDenied(session.role, "canManageUsers");
+  }
 
   let body: unknown;
   try {
