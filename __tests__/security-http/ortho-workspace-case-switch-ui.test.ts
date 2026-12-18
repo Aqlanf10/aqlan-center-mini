@@ -1481,3 +1481,71 @@ it("binds the saved FDI chart to the chosen panorama and keeps the masked export
     expect(pdf).not.toContain("SYN-OTHER");
   } finally { await page.context().close(); }
 }, 90_000);
+
+it("prints the reviewed nasolabial method and excludes pending Col from PDF and JPEG", async () => {
+  const { patient, b } = await patientCases(), page = await doctorPage();
+  try {
+    await page.goto(patientUrl(patient, "media"));
+    const png = await page.evaluate(() => {
+      const canvas = document.createElement("canvas");
+      canvas.width = 240;
+      canvas.height = 160;
+      canvas.getContext("2d")!.fillRect(0, 0, 240, 160);
+      return canvas.toDataURL().split(",")[1];
+    });
+    const response = await page.request.post(`${baseUrl}/api/patients/${patient}/documents`, {
+      headers: { Origin: baseUrl },
+      multipart: { file: { name: "synthetic-nasal.png", mimeType: "image/png", buffer: Buffer.from(png, "base64") },
+        kind: "xray", title: "Synthetic profile", orthoCaseId: String(b), photoStage: "initial", photoView: "lateral_ceph" },
+    });
+    expect(response.status(), await response.text()).toBe(201);
+    await page.goto(patientUrl(patient, "analysis"));
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    const raster = page.getByTestId("mini-ceph-raster");
+    await expect.poll(() => button("معايرة نقطتين").isEnabled()).toBe(true);
+    const mark = async (key: string, x: number, y: number) => {
+      await button(key).click();
+      await raster.evaluate((el, [x, y]) => {
+        const r = el.getBoundingClientRect();
+        el.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0,
+          clientX: r.left + r.width * x / 240, clientY: r.top + r.height * y / 160 }));
+      }, [x, y]);
+    };
+    const jpeg = async () => {
+      const [file] = await Promise.all([page.waitForEvent("download"), button("تصدير صورة").click()]);
+      return (await import("node:fs")).readFileSync((await file.path())!);
+    };
+    const checkPrint = async (col: boolean) => {
+      const method = col ? "Col–Sn–Ls" : "Pn–Sn–Ls";
+      await page.locator("dt").filter({ hasText: method }).waitFor();
+      await page.getByTestId("mini-ceph-print-btn").click();
+      const dialog = page.locator("#ortho-ceph-print");
+      await dialog.locator("img").evaluate(img => (img as HTMLImageElement).decode());
+      const row = dialog.locator("tbody tr").filter({ hasText: method });
+      expect(await row.locator("td").nth(1).innerText()).toBe(col ? "112.8°" : "145.4°");
+      expect(await row.locator("td").nth(2).innerText()).toBe(col ? "95° – 110°" : "—");
+      expect(await dialog.locator("svg text").filter({ hasText: /^Col$/ }).count()).toBe(col ? 1 : 0);
+      const pdfText = execFileSync("pdftotext", ["-layout", "-", "-"], { input: await page.pdf(), encoding: "utf8" });
+      expect(pdfText).toContain(method);
+      expect(pdfText).toContain(col ? "112.8°" : "145.4°");
+      await dialog.getByRole("button", { name: "إغلاق" }).click();
+    };
+    await mark("Sn", 100, 90);
+    await mark("Ls", 110, 130);
+    await mark("Pn", 130, 10);
+    const original = await jpeg();
+    await page.getByTestId("mini-ceph-suggest-btn").click();
+    await raster.locator('[data-landmark="Col"]').waitFor();
+    expect(await button("حفظ مسودة السيفالو").isDisabled()).toBe(true);
+    expect((await jpeg()).equals(original)).toBe(true);
+    await checkPrint(false);
+    await page.getByTestId("mini-ceph-discard-suggested-btn").click();
+    await mark("Col", 140, 60);
+    await button("حفظ مسودة السيفالو").click();
+    await page.getByText("حُفظت مسودة الرسم والقياسات في هذه الحالة.").waitFor();
+    await page.reload();
+    await button("فتح مسودة 1").waitFor();
+    await checkPrint(true);
+    expect((await jpeg()).equals(original)).toBe(false);
+  } finally { await page.context().close(); }
+}, 90_000);

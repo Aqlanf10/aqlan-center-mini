@@ -777,7 +777,7 @@ function TracePanel({
   };
 
   const handleExportTracedPng = async () => {
-    if (exportingPng || Object.keys(landmarks).length === 0) return;
+    if (exportingPng || !canExportTrace) return;
     setExportingPng(true);
     try {
       const dataUrl = await renderCephalometricTracingImage(
@@ -822,7 +822,7 @@ function TracePanel({
           normSource: schoolRef.citation,
           calibrationValid: Boolean(calibration),
           calibrationSource: calibration ? "ruler" : "none",
-          landmarks,
+          landmarks: reviewedLandmarks,
           metrics: computed.ok ? computed.metrics : [],
           examiner: "",
           createdAt: new Date().toISOString(),
@@ -843,7 +843,7 @@ function TracePanel({
     }
   };
 
-  const renderTracingSvg = (isLoupeCopy = false) => {
+  const renderTracingSvg = (landmarks: Record<string, Point2D>, isLoupeCopy: boolean) => {
     const scaleStroke = isLoupeCopy ? 1.5 : 1.9;
     const baseR = Math.max(3, doc.width / 170);
     return (
@@ -853,7 +853,7 @@ function TracePanel({
         aria-hidden="true"
       >
         {/* S-N Registered Superimposition Layer (Reference Stage) */}
-        {showSuperimpose && alignedSuper && (
+        {showSuperimpose && alignedSuper && landmarks.S && landmarks.N && (
           <g opacity="0.82" pointerEvents="none">
             {(
               [
@@ -1076,6 +1076,7 @@ function TracePanel({
   };
 
   const placedCount = Object.keys(landmarks).length;
+  const canExportTrace = computed.ok && Object.keys(reviewedLandmarks).length > 0;
   const activeMeta = CEPH_LANDMARKS_CATALOG.find((item) => item.key === tool);
   const schoolRef = schoolCitations[system] ?? schoolCitations.all;
 
@@ -1324,7 +1325,7 @@ function TracePanel({
           {/* Export & Print */}
           <button
             type="button"
-            disabled={exportingPng || placedCount === 0}
+            disabled={exportingPng || !canExportTrace}
             onClick={() => void handleExportTracedPng()}
             className="inline-flex items-center gap-1 rounded-lg bg-teal-700 hover:bg-teal-600 px-2.5 py-1 font-semibold text-white disabled:opacity-40"
           >
@@ -1334,7 +1335,7 @@ function TracePanel({
           <button
             type="button"
             data-testid="mini-ceph-print-btn"
-            disabled={placedCount === 0}
+            disabled={!canExportTrace}
             onClick={() => setShowPrintModal(true)}
             className="inline-flex items-center gap-1 rounded-lg bg-slate-700 hover:bg-slate-600 px-2.5 py-1 font-semibold text-white disabled:opacity-40"
           >
@@ -1581,7 +1582,7 @@ function TracePanel({
                 }
                 onError={() => setLoaded("bad")}
               />
-              {renderTracingSvg(false)}
+              {renderTracingSvg(landmarks, false)}
             </div>
 
             {/* Floating Local Magnifier Loupe (tracks mouse & touch accurately even under zoom/pan & non-square aspect ratios) */}
@@ -1629,7 +1630,7 @@ function TracePanel({
                         filter: `brightness(${brightness}%) contrast(${contrast}%) ${invertGray ? "invert(1)" : ""}`,
                       }}
                     />
-                    {renderTracingSvg(true)}
+                    {renderTracingSvg(landmarks, true)}
                   </div>
                   {/* Precision Crosshair inside Loupe */}
                   <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
@@ -1725,6 +1726,9 @@ function TracePanel({
                           : `${metric.value} ${metric.unit}`}
                       </dd>
                     </div>
+                    {metric.key === "NASOLABIAL_PN" && metric.value !== null && (
+                      <p className="text-xs text-slate-600">{metric.interpretation}</p>
+                    )}
                     {metric.normRange && (
                       <div className="flex items-center justify-between gap-1 text-[10px] text-slate-500">
                         <span dir="ltr">Norm: {metric.normRange}</span>
@@ -1843,7 +1847,7 @@ function TracePanel({
                     className="size-full block"
                     style={{ filter: `brightness(${brightness}%) contrast(${contrast}%) ${invertGray ? "invert(1)" : ""}` }}
                   />
-                  {renderTracingSvg(true)}
+                  {renderTracingSvg(reviewedLandmarks, true)}
                 </div>
 
                 <div>
@@ -1864,7 +1868,7 @@ function TracePanel({
                             {m.value === null ? "—" : `${m.value}${m.unit === "deg" ? "°" : ` ${m.unit}`}`}
                           </td>
                           <td className="border border-slate-200 p-1.5 text-center font-mono text-slate-600" dir="ltr">
-                            {m.normRange ?? "—"}
+                            {m.normRange || "—"}
                           </td>
                           <td className="border border-slate-200 p-1.5 text-slate-700">{m.interpretation ?? "—"}</td>
                         </tr>

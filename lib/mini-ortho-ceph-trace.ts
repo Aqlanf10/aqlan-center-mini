@@ -9,7 +9,7 @@ import {
 import type { AnalysisMetric, RecordStage } from "./orthocore/types";
 
 const landmarkKeys = new Set(CEPH_LANDMARKS_CATALOG.map(landmark => landmark.key));
-const miniFormulaVersion = `${ORTHO_FORMULA_VERSION}+mini-explicit-wits-v1+geometry-v2`;
+const miniFormulaVersion = `${ORTHO_FORMULA_VERSION}+mini-explicit-wits-v1+geometry-v2+nasolabial-method-v1`;
 const systems = new Set<string>(["all", "steiner", "tweed", "downs", "mcnamara", "ricketts", "jarabak", "kim"]);
 
 // Populated by the document resolver, never by the trace submitted by the browser.
