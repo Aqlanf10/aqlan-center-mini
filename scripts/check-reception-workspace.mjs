@@ -21,7 +21,7 @@ const fakeDb = {
     : { ok:false, duplicates:[{patient:{...identity, photoDocumentId:marker}, reason:"same_name", score:100}] },
   searchPatients: async () => [{...identity, photoDocumentId:marker}],
   CLINIC_TIME_ZONE: "Asia/Aden",
-  findUserByUsername: async () => ({ partyId: 7, permissions: {} }),
+  findUserByUsername: async () => ({ isActive: true, partyId: 7, permissions: {} }),
   doctorOwnsPatient: async () => scope,
   getPatientFile: async id => { dataCalls.push("clinical"); return { patient: { id, medicalAlert: marker } }; },
   listPatientPlannedVisits: async id => { assert.equal(id, deskId); return []; },

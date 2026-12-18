@@ -188,7 +188,7 @@ function ReceptionPlannedVisits({ patient, todayTab, version, refresh }: { patie
   </>;
 }
 
-export function ReceptionWorkspace({ id, checkout, accountTab, todayTab }: { todayTab: boolean; id: number; checkout: CheckoutVisitRequest; accountTab: boolean }) {
+export function ReceptionWorkspace({ id, checkout, accountTab, todayTab, namePermission }: { namePermission: boolean; todayTab: boolean; id: number; checkout: CheckoutVisitRequest; accountTab: boolean }) {
   const [version, setVersion] = useState(0);
   const [booking, setBooking] = useState(false);
   const accountGuard = useRef<(() => boolean) | null>(null);
@@ -215,7 +215,8 @@ export function ReceptionWorkspace({ id, checkout, accountTab, todayTab }: { tod
       <h1 className="text-xl font-bold">{patient.fullName}</h1>
       <p>رقم الملف <bdi>{patient.patientNumber}</bdi></p>
       {patient.phone && <p>الهاتف <bdi>{patient.phone}</bdi></p>}
-      <ReceptionNameEditor patient={patient} onSaved={()=>setVersion(value=>value+1)} />
+      {/* The editor checks the live patient-specific permission again before display. */}
+      {namePermission && <ReceptionNameEditor patient={patient} onSaved={()=>setVersion(value=>value+1)} />}
       <button className={action} onClick={() => setBooking(true)}>حجز موعد</button>
     </header>
     {checkout === null && <a className={action} data-testid="patient-tab-today" href={`/patients/${id}?tab=today`}

@@ -85,7 +85,7 @@ it("applies the two settings independently to an employee's existing session whi
     await manager.goto(baseUrl + "/settings/users");
     await manager.getByPlaceholder("بحث بالاسم أو التخصص...").fill(collector.username);
     await manager.getByText("@" + collector.username, { exact: true }).waitFor();
-    await manager.getByRole("button", { name: "🔐 الصلاحيات", exact: true }).click();
+    await manager.getByRole("button", { name: "الأذونات التفصيلية", exact: true }).click();
     await manager.getByRole("checkbox", { name: "تحصيل مدفوعات المرضى" }).setChecked(canCollect);
     await manager.getByRole("checkbox", { name: "طباعة سندات القبض التي أصدرها" }).setChecked(canPrint);
     const [saved] = await Promise.all([

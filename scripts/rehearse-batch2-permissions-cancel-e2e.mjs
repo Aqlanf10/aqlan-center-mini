@@ -686,20 +686,26 @@ async function main() {
     })).status === 409, "Stale legacy editor cannot reverse newer withdrawal");
     await saveCentral(true);
     assert((await api(deskCookie, "/api/payments", "POST", {})).status === 400, "Same session regains collection admission");
-    await aqlanPage.getByRole("button", { name: "عرض سجل تغييرات الأذونات" }).click();
-    const centralAudit = aqlanPage.getByRole("list", { name: "سجل تغييرات الأذونات" });
+    const openReceptionHistory = async () => {
+      await aqlanPage.getByRole("tab", { name: "سجل التغييرات", exact: true }).click();
+      await aqlanPage.getByRole("button", { name: "تحميل سجل أذونات الاستقبال", exact: true }).click();
+    };
+    await openReceptionHistory();
+    const centralAudit = aqlanPage.getByRole("list", { name: "سجل أذونات الاستقبال", exact: true });
     await centralAudit.getByText("سحب: تحصيل مدفوعات المرضى", { exact: true }).waitFor({ state: "visible" });
     await centralAudit.getByText("منح: تحصيل مدفوعات المرضى", { exact: true }).waitFor({ state: "visible" });
-    assert(!(await centralAudit.innerText()).includes("تحقق اصطناعي من فصل الأذونات"), "History shows grant changes without the reason text");
+    const targetReason = "تحقق اصطناعي من فصل الأذونات";
+    assert(await centralAudit.getByText(`سبب التغيير: ${targetReason}`, { exact: true }).count() === 2,
+      "Verified owner sees the exact recorded reason for both changes");
     const deskAudit = await api(deskCookie, "/api/staff-access/3?view=audit");
-    assert(deskAudit.status === 403, "Reception cannot read the central change history");
+    assert(deskAudit.status === 403 && !JSON.stringify(deskAudit.json).includes(targetReason), "Reception cannot read central change history or reasons");
     console.log("✓ Central reception grant: preview, audited save, same-session revoke, stale editor refused, restore and scoped history");
 
     // Step 6: Owner grants «إلغاء فاتورة صادرة بالخطأ» to desk.staff from /settings/users UI
     await aqlanPage.goto(`${baseUrl}/settings/users`);
     const deskCard = aqlanPage.locator("div.rounded-2xl", { hasText: "@desk.staff" }).first();
     await deskCard.waitFor({ state: "visible" });
-    await deskCard.getByRole("button", { name: /الصلاحيات/ }).click();
+    await deskCard.getByRole("button", { name: "الأذونات التفصيلية", exact: true }).click();
     const permCheckbox = aqlanPage.getByTestId("perm-cancel-mistaken-invoices");
     await permCheckbox.waitFor({ state: "visible" });
     assert(!(await permCheckbox.isChecked()), "canCancelMistakenInvoices initially unchecked");
@@ -801,7 +807,7 @@ async function main() {
     console.log("✓ 8/10 Mistaken open invoice cancelled in SAME Receptionist session; due 90,000 -> 65,000 YER; records preserved + audited");
 
     // Step 9: Owner revokes «إلغاء فاتورة صادرة بالخطأ» -> immediate refusal in SAME open Receptionist session!
-    await deskCard.getByRole("button", { name: /الصلاحيات/ }).click();
+    await deskCard.getByRole("button", { name: "الأذونات التفصيلية", exact: true }).click();
     const revokeCheckbox = aqlanPage.getByTestId("perm-cancel-mistaken-invoices");
     await revokeCheckbox.waitFor({ state: "visible" });
     assert(await revokeCheckbox.isChecked(), "Checkbox is checked before revoke");
@@ -1014,7 +1020,8 @@ async function main() {
         await aqlanPage.reload();
         await aqlanPage.getByLabel("اختر الموظف").fill(peerUsername);
         await aqlanPage.getByRole("button", { name: new RegExp(peerName) }).click();
-        await aqlanPage.getByRole("heading", { name: peerName, exact: true }).waitFor();
+        const staffPanel = aqlanPage.getByRole("region", { name: "صلاحيات الطاقم حسب الوحدات", exact: true });
+        await staffPanel.getByRole("heading", { name: peerName, exact: true }).waitFor();
         const peerPrint = aqlanPage.getByRole("checkbox", { name: printLabel, exact: true });
         await peerPrint.waitFor({ state: "visible" });
         assert(!(await peerPrint.isChecked()), "Selected peer starts without print authority");
@@ -1027,11 +1034,12 @@ async function main() {
         ]);
         assert(peerSaved.status() === 200, "Verified owner saved only peer's receipt-print grant");
         await aqlanPage.getByText("حُفظت الأذونات وسُجّل التغيير.", { exact: true }).waitFor();
-        await aqlanPage.getByRole("button", { name: "عرض سجل تغييرات الأذونات" }).click();
-        const history = aqlanPage.getByRole("list", { name: "سجل تغييرات الأذونات" });
+        await openReceptionHistory();
+        const history = aqlanPage.getByRole("list", { name: "سجل أذونات الاستقبال", exact: true });
         await history.getByText(`منح: ${printLabel}`, { exact: true }).waitFor();
-        assert(!(await history.innerText()).includes(collectLabel) && !(await history.innerText()).includes(reason),
-          "Selected peer shows its own print history without target's collection changes or stored reason");
+        assert(!(await history.innerText()).includes(collectLabel) && !(await history.innerText()).includes(targetReason) &&
+          await history.getByText(`سبب التغيير: ${reason}`, { exact: true }).count() === 1,
+          "Verified owner sees only the selected peer's print change and its own reason");
 
         const [targetAfter, peerAfter, deskView, peerAccountAfter] = await Promise.all([
           api(aqlanCookie, `${targetPath}?view=audit`),
@@ -1044,9 +1052,10 @@ async function main() {
         const [peerEvent] = peerAfter.json.audit ?? [];
         assert(peerAfter.status === 200 && peerAfter.json.staffId === peerId && peerAfter.json.audit.length === 1 &&
           peerEvent.actor === "dr.aqlan" && Object.keys(peerEvent.changes).length === 1 &&
-          peerEvent.changes.canPrintOwnReceipts === true && !Object.hasOwn(peerEvent, "reason") &&
+          peerEvent.changes.canPrintOwnReceipts === true && peerEvent.reason === reason &&
+          Object.keys(peerEvent).sort().join(",") === "actor,changes,createdAt,id,reason" &&
           !targetAfter.json.audit.some((entry) => entry.id === peerEvent.id),
-        "Per-account owner JSON contains exact actor and one changed gate, no reason or cross-account event");
+        "Per-account owner JSON contains exact actor, reason and one changed gate, no extra fields or cross-account event");
         assert(deskView.status === 200 && deskView.json.staff.grants.canCollectPayments === true &&
           deskView.json.staff.grants.canPrintOwnReceipts === true && peerAccountAfter.status === 200 &&
           peerAccountAfter.json.canCollect === false && peerAccountAfter.json.canPrintOwnReceipts === true,
@@ -1057,10 +1066,11 @@ async function main() {
 
         await aqlanPage.getByLabel("اختر الموظف").fill("desk.staff");
         await aqlanPage.getByRole("button", { name: /^موظف الاستقبال/ }).click();
-        await aqlanPage.getByRole("heading", { name: "موظف الاستقبال", exact: true }).waitFor();
-        await aqlanPage.getByRole("button", { name: "عرض سجل تغييرات الأذونات" }).click();
+        await staffPanel.getByRole("heading", { name: "موظف الاستقبال", exact: true }).waitFor();
+        await openReceptionHistory();
         await history.getByText(`منح: ${collectLabel}`, { exact: true }).waitFor();
-        assert(!(await history.innerText()).includes(printLabel), "Switching back does not retain the previous employee's history");
+        assert(!(await history.innerText()).includes(printLabel) && !(await history.innerText()).includes(reason) &&
+          (await history.innerText()).includes(targetReason), "Switching back isolates both events and reasons");
 
         await deskPage.goto(`${baseUrl}/patients/${seeded.patientId}?tab=account`);
         await deskPage.getByRole("heading", { name: "حساب المريض" }).waitFor();
@@ -1172,7 +1182,7 @@ async function main() {
         const open = async (tab, name, permissions = false) => {
           await tab.goto(`${baseUrl}/settings/users`);
           await tab.getByPlaceholder("بحث بالاسم أو التخصص...").fill(name);
-          await tab.getByRole("button", { name: permissions ? "🔐 الصلاحيات" : "تعديل الملف", exact: true }).click();
+          await tab.getByRole("button", { name: permissions ? "الأذونات التفصيلية" : "تعديل الملف", exact: true }).click();
         };
         const save = async (tab, expected) => {
           const [response] = await Promise.all([
