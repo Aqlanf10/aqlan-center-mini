@@ -1,0 +1,8 @@
+*
+!.gitignore
+!README.md
+!Teach.cs
+!Personal.cs
+!Test-Offline.ps1
+!inference.py
+!test_offline.py
