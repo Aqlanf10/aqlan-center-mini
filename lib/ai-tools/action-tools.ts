@@ -30,12 +30,14 @@ import {
   listParties,
   createInventoryMovement,
   listInventoryItems,
+  patientAppointmentsFrom,
+  patientDuesByCurrency,
   recordAudit,
   CLINIC_TIME_ZONE,
 } from "../db";
 import { bookAppointment } from "../book-appointment";
 import { findWaitingCandidatesForSlot } from "../waiting-list-match";
-import { type Currency, CLINIC_BASE_CURRENCY } from "../money";
+import { formatMoney, type Currency, CLINIC_BASE_CURRENCY } from "../money";
 import { rateFromSettings } from "../settings";
 import { addDays, clinicDateString } from "../schedule";
 import { toWhatsAppNumber } from "../reminders";
@@ -832,7 +834,9 @@ export async function generateWhatsAppReminderAction(
 
   let patientPhone = "";
   let patientName = params.patientName || "المريض الكريم";
-  const balanceMinor = 0;
+  let resolvedPatientId: number | null = params.patientId ? Number(params.patientId) : null;
+  let nextApptLine = "";
+  let balanceLine = "";
 
   if (context.isDbConnected && (params.patientId || params.patientName)) {
     let p = null;
@@ -843,23 +847,44 @@ export async function generateWhatsAppReminderAction(
       if (matches[0]) p = await getPatient(matches[0].id);
     }
     if (p) {
+      resolvedPatientId = p.id;
       patientName = p.fullName;
       patientPhone = p.phone || "";
     }
   }
 
-  let text = "";
   const type = params.type || "appointment";
+  if (context.isDbConnected && resolvedPatientId) {
+    if (type === "appointment") {
+      const upcoming = await patientAppointmentsFrom(resolvedPatientId, today).catch(() => []);
+      const next = upcoming.find((a) => a.status === "booked" || a.status === "arrived");
+      if (next) {
+        nextApptLine = `\nموعدكم القادم يوم ${next.scheduledDate} الساعة ${next.scheduledTime}.`;
+      }
+    } else if (type === "balance_due") {
+      const role = context.role || context.userRole || "doctor";
+      const canSeeMoney = role === "admin" || role === "reception" || Boolean(context.permissions?.canViewPatientPayments || context.canViewClinicFinance);
+      if (canSeeMoney) {
+        const duesMap = await patientDuesByCurrency([resolvedPatientId]).catch(() => new Map());
+        const dues = (duesMap.get(resolvedPatientId) ?? []).filter((d: { dueMinor: number }) => d.dueMinor > 0);
+        if (dues.length > 0) {
+          balanceLine = `\nالمبلغ المتبقي المسجّل: ${dues.map((d: { dueMinor: number; currency: Currency }) => formatMoney(d.dueMinor, d.currency)).join(" | ")}.`;
+        }
+      }
+    }
+  }
+
+  let text = "";
 
   if (type === "appointment") {
     text = `السلام عليكم ورحمة الله وبركاته يا ${patientName}،
-نود تذكيركم بموعدكم القادم في «مركز الدكتور عقلان الكامل لطب وجراحة وتقويم الأسنان».
+نود تذكيركم بموعدكم القادم في «مركز الدكتور عقلان الكامل لطب وجراحة وتقويم الأسنان».${nextApptLine}
 نرجو التكرم بالحضور قبل الموعد بـ 10 دقائق لضمان راحتكم وسرعة خدمتكم.
 نتمنى لكم دوام الصحة والعافية. 🦷✨`;
   } else if (type === "balance_due") {
     text = `السلام عليكم ورحمة الله وبركاته أخي/أختي ${patientName}،
-تحية طيبة من «مركز الدكتور عقلan لطب وتقويم الأسنان».
-نود إحاطتكم بضرورة مراجعة قسم الحسابات بالمركز لاستكمال المتبقي من خطتكم العلاجية.
+تحية طيبة من «مركز الدكتور عقلان لطب وتقويم الأسنان».
+نود إحاطتكم بضرورة مراجعة قسم الحسابات بالمركز لاستكمال المتبقي من خطتكم العلاجية.${balanceLine}
 شاكرين لكم حسن تعاونكم الدائم معنا. 🌸`;
   } else if (type === "postop") {
     text = `السلام عليكم ${patientName}،

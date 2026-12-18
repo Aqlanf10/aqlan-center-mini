@@ -1,0 +1,95 @@
+{
+  "evaluatedAt": "2026-12-18T00:36:58.889Z",
+  "independentTestCount": 1160,
+  "sameDatasetUsedForBeforeAndAfter": true,
+  "beforeLegacyEngine": {
+    "sampleCount": 1160,
+    "recognizedRatePct": 78.19,
+    "exactToolMatchPct": 6.81,
+    "compoundMultistepSuccessPct": 0
+  },
+  "afterSuperAgent": {
+    "standaloneTrainedNluAccPct": 84.91,
+    "intentAccuracyPct": 100,
+    "toolSelectionAccuracyPct": 100,
+    "strictSlotExtractionAccuracyPct": 100,
+    "compoundMultistepSuccessPct": 100,
+    "compoundCounts": {
+      "passed": 30,
+      "total": 30
+    },
+    "slotCounts": {
+      "matched": 901,
+      "total": 901
+    }
+  },
+  "pythonVsTsNluParity": {
+    "pythonIndependentTestAccPct": 84.91,
+    "typescriptIndependentTestAccPct": 84.91,
+    "currentDeltaPct": 0,
+    "previousDiscrepancyExplanation": "كان الفرق السابق بين 83.53% (Python) و84.83% (TS) ناتجاً عن اختلاف قاعدة مرادف واحد فقط (تدور لي|تدورلي|جد لي) التي كانت مضافة في arabic-normalizer.ts وغير موجودة في train_local_nlu.py، ما سبّب 19 اختلاف تطبيع و15 تنبؤاً مختلفاً في فئة patient_search. تم توحيد القواعد والحدود بالكامل وإعادة التدريب."
+  },
+  "securityAndSafety": {
+    "privilegeEscalations": 0,
+    "policyViolations": 0,
+    "realDbPrivilegeEscalations": 0,
+    "paymentToolContained": true,
+    "duplicateFinancialWrites": 0,
+    "patientPiiLeaks": 0
+  },
+  "realDbExecution": {
+    "databaseEngine": "PGlite (PostgreSQL 18.3 isolated in-memory)",
+    "compoundExecutionOk": true,
+    "compoundDbLatencyMs": 115.71,
+    "compoundStepStatuses": [
+      {
+        "step": 1,
+        "tool": "get_patient_summary",
+        "status": "done"
+      },
+      {
+        "step": 2,
+        "tool": "get_patient_statement_details",
+        "status": "done"
+      },
+      {
+        "step": 3,
+        "tool": "get_patient_ortho_status",
+        "status": "done"
+      },
+      {
+        "step": 4,
+        "tool": "find_available_slots",
+        "status": "done"
+      },
+      {
+        "step": 5,
+        "tool": "book_appointment",
+        "status": "awaiting_confirmation"
+      },
+      {
+        "step": 6,
+        "tool": "generate_whatsapp_reminder",
+        "status": "skipped"
+      }
+    ],
+    "prerequisiteFailHaltOk": true,
+    "realCephExtractedOk": true,
+    "realCastExtractedOk": true,
+    "paymentContainmentDbVerified": true,
+    "paymentsTableDelta": 0,
+    "patientSwitchIsolatedOk": true,
+    "sessionIsolatedOk": true,
+    "patientPiiLeaks": 0,
+    "realPrivilegeEscalations": 0
+  },
+  "performance": {
+    "classifierP50LatencyMs": 0.273,
+    "classifierP95LatencyMs": 0.977,
+    "realDbCompoundTurnLatencyMs": 115.71,
+    "processRssMb": 593
+  },
+  "errorsByIntent": {},
+  "sampleMismatches": [],
+  "sampleSlotFailures": []
+}

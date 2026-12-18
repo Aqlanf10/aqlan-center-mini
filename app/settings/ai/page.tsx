@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { PageHeader } from "@/components/PageHeader";
+import { ServerAiControlPanel } from "@/components/ServerAiControlPanel";
 import type { AiProviderView, AiProtocolType, AiTaskModels } from "@/lib/ai-providers/types";
 import type { AiProviderPreset } from "@/lib/ai-providers/presets";
 import { AI_PROTOCOL_LABELS } from "@/lib/ai-providers/types";
@@ -316,6 +317,9 @@ export default function AiSettingsPage() {
             <button onClick={() => setSuccess(null)} className="text-emerald-500 hover:text-emerald-700">✕</button>
           </div>
         )}
+
+        {/* لوحة تحكم المساعد الذكي المدمج من جهة الخادم (AQLAN AI Server-Side 24/7) */}
+        <ServerAiControlPanel />
 
         {/* (P2-11 — قرار المالك) نطاق المزوّد الخارجي */}
         <section className="rounded-2xl border border-sky-200 bg-sky-50/70 p-4 text-xs font-bold leading-6 text-sky-900" aria-label="نطاق المساعد الخارجي">

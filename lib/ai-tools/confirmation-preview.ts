@@ -31,6 +31,8 @@ export const TOOL_ACTION_LABEL: Record<string, string> = {
   add_patient_medical_alert: "تسجيل تنبيه طبي",
   create_lab_order: "إنشاء أمر معمل",
   record_inventory_movement: "تسجيل حركة مخزون",
+  call_next_waiting_patient: "استدعاء المريض التالي للكرسي",
+  reschedule_appointment: "تعديل موعد قائم",
 };
 
 export function toolActionLabel(tool: string): string {
@@ -125,6 +127,18 @@ export function buildConfirmationPreview(
       fields.push({ label: "نوع الحركة", value: kindLabel[str(params.kind)] || str(params.kind), sensitive: true });
       fields.push({ label: "الكمية", value: str(params.qty), sensitive: true });
       if (params.reason) fields.push({ label: "السبب", value: str(params.reason) });
+      break;
+    }
+    case "call_next_waiting_patient": {
+      if (params.visitId) fields.push({ label: "رقم الزيارة", value: `#${str(params.visitId)}` });
+      fields.push({ label: "الكرسي", value: `كرسي ${str(params.chair) || "1"}`, sensitive: true });
+      if (params.doctorName) fields.push({ label: "الطبيب", value: str(params.doctorName) });
+      break;
+    }
+    case "reschedule_appointment": {
+      if (params.appointmentId) fields.push({ label: "رقم الموعد", value: `#${str(params.appointmentId)}` });
+      fields.push({ label: "التاريخ الجديد", value: str(params.date) || "الأسبوع القادم", sensitive: true });
+      fields.push({ label: "الوقت الجديد", value: str(params.time) || "16:00", sensitive: true });
       break;
     }
     default:

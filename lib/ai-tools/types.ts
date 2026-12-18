@@ -21,6 +21,8 @@ export interface AiToolContext {
   canManageInventory?: boolean;
   todayISO?: string;
   isDbConnected: boolean;
+  /** معرّف الجلسة/المحادثة لعزل الذاكرة بين الجلسات المختلفة لنفس المستخدم. */
+  sessionId?: string;
   conversationPatientId?: number | null;
   currentPatientId?: number | string | null;
   currentPatientName?: string | null;
@@ -130,6 +132,14 @@ export interface StructuredAiResponse {
   generatedAt: string;
   /** تأكيدٌ معلّق لأداة تغيير حالة — تعرضه الواجهة بأزرار «تأكيد التنفيذ / إلغاء». */
   confirmation?: ToolConfirmationOffer;
+  /** خطوات تنفيذ خطة المهام المركّبة (اختياري وإضافي للتوافق الرجعي). */
+  planSteps?: Array<{
+    stepNumber: number;
+    title: string;
+    tool: string;
+    status: "done" | "awaiting_confirmation" | "blocked" | "failed" | "skipped";
+    summary: string;
+  }>;
 }
 
 export interface AssistantMessage {

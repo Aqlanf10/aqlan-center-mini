@@ -2,7 +2,8 @@
  * أدوات التقويم والمتابعات والتحليل السيفالومتري (Orthodontics AI Tools)
  */
 
-import { orthoFollowupBoard, listPatientCephAnalyses, doctorOwnedPatientIds } from "../db";
+import { orthoFollowupBoard, listPatientCephAnalyses, getCephStudy, doctorOwnedPatientIds } from "../db";
+import { computeAll, MEASUREMENTS, summarize, type LandmarkMap } from "../ceph";
 import { classifyFollowups, BUCKET_LABEL, type FollowupBucket } from "../ortho-followup";
 import { canAccessPatient } from "../patient-access";
 import type { SessionPayload } from "../auth";
@@ -119,11 +120,11 @@ export async function getCephalometricSummary(
     partyId: context.doctorPartyId ?? undefined,
   };
 
-  const allowed = await canAccessPatient(session, patientId);
+  const allowed = await canAccessPatient(session, patientId, "canViewXrays");
   if (!allowed) {
     return {
       success: false,
-      textSummary: "🔒 **تنبيه أمني:** ليس لديك صلاحية للوصول إلى تحليلات هذا المريض.",
+      textSummary: "🔒 **تنبيه أمني:** ليس لديك صلاحية للوصول إلى تحليلات الأشعة والسيفالومتري لهذا المريض.",
     };
   }
 
@@ -147,27 +148,69 @@ export async function getCephalometricSummary(
     }
 
     const latest = analyses[0];
+    const study = await getCephStudy(latest.id).catch(() => null);
     const cards: KpiCard[] = [
       { title: "حالة التحليل", value: latest.status === "completed" ? "معتمد" : "مسودة", tone: latest.status === "completed" ? "good" : "info" },
       { title: "المرحلة السريرية", value: latest.phase || "تشخيص أولي", tone: "calm" },
     ];
 
-    const findings = latest.findings ?? { anb: null, fma: null, wits: null };
-    const textSummary = `📐 **آخر تحليل سيفالومتري مسجل للمريض #${patientId}:**
-• **الحالة:** ${latest.status === "completed" ? "معتمد ومختوم" : "مسودة عمل"} (المرحلة: ${latest.phase || "تشخيص أولي"})
-${findings.anb != null ? `• **زاوية ANB:** ${findings.anb}° (العلاقة الهيكلية بين الفكين)` : ""}
-${findings.fma != null ? `• **زاوية FMA:** ${findings.fma}° (النمط العمودي)` : ""}
-${findings.wits != null ? `• **قياس WITS:** ${findings.wits} مم` : ""}`;
+    const excluded = new Set(["EXT_INDEX", "KIM_EI"]);
+    const defByCode = new Map(MEASUREMENTS.map((m) => [m.code, m]));
+    const rows: (string | number | null)[][] = [];
+    const highlights: string[] = [];
+
+    if (study && study.analysis.status === "completed" && study.measurements.length > 0) {
+      for (const m of study.measurements) {
+        if (excluded.has(m.code)) continue;
+        const def = defByCode.get(m.code);
+        rows.push([`${m.code} (${def?.ar || m.code})`, `${m.value} ${def?.unit || ""}`.trim(), def ? `${def.mean} ± ${def.tol}` : "—"]);
+        if (["SNA", "SNB", "ANB", "FMA", "FMIA", "IMPA", "WITS"].includes(m.code)) {
+          highlights.push(`• **${m.code} (${def?.ar || m.code}):** ${m.value}${def?.unit || ""}`);
+        }
+      }
+    } else if (study && study.landmarks.length > 0) {
+      const pts: LandmarkMap = {};
+      for (const lm of study.landmarks) {
+        pts[lm.code as keyof LandmarkMap] = { x: lm.x, y: lm.y };
+      }
+      const computed = computeAll(pts, study.analysis.mmPerPixel ?? Number.NaN);
+      const sum = summarize(computed);
+      if (sum.skeletal || sum.vertical) {
+        highlights.push(`• **قراءة أولية (مسودة غير معتمدة):** ${[sum.skeletal, sum.vertical].filter(Boolean).join(" | ")}`);
+      }
+      for (const r of computed) {
+        if (r.value === null || excluded.has(r.code)) continue;
+        const def = defByCode.get(r.code);
+        rows.push([`${r.code} (${r.ar})`, `${r.value} ${r.unit}`.trim(), def ? `${def.mean} ± ${def.tol}` : "—"]);
+        if (["SNA", "SNB", "ANB", "FMA", "FMIA", "IMPA", "WITS"].includes(r.code)) {
+          highlights.push(`• **${r.code} (${r.ar}):** ${r.value}${r.unit}`);
+        }
+      }
+    } else {
+      const findings = latest.findings ?? { anb: null, fma: null, wits: null };
+      if (findings.anb != null) highlights.push(`• **زاوية ANB:** ${findings.anb}° (العلاقة الهيكلية بين الفكين)`);
+      if (findings.fma != null) highlights.push(`• **زاوية FMA:** ${findings.fma}° (النمط العمودي)`);
+      if (findings.wits != null) highlights.push(`• **قياس WITS:** ${findings.wits} مم`);
+    }
+
+    const dxText = study?.diagnosis?.finalDx ? `\n• **التشخيص المسجّل:** ${study.diagnosis.finalDx}` : "";
+    const textSummary = [
+      `📐 **آخر تحليل سيفالومتري مسجل للمريض #${patientId}:**`,
+      `• **الحالة:** ${latest.status === "completed" ? "معتمد ومختوم" : "مسودة عمل غير معتمدة"} (المرحلة: ${latest.phase || "تشخيص أولي"})`,
+      ...highlights,
+    ].join("\n") + dxText;
 
     return {
       success: true,
       textSummary,
       cards,
+      table: rows.length > 0 ? { headers: ["القياس", "القيمة", "المعدل الطبيعي"], rows: rows.slice(0, 18) } : null,
       actions: [
-        { label: "عرض التحليل السيفالومتري الكامل", href: `/patients/${patientId}/ceph`, actionType: "navigate" },
+        { label: "فتح وحدة التقويم والسيفالو", href: `/patients/${patientId}?tab=treatment&sub=ortho`, actionType: "navigate" },
+        { label: "أرشيف السيفالو للطباعة", href: `/print/ceph/${latest.id}`, actionType: "print" },
       ],
       patientIdAccessed: patientId,
-      data: latest,
+      data: { latest, measurementsCount: rows.length },
     };
   } catch (err) {
     return {
