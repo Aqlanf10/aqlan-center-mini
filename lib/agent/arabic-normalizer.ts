@@ -15,14 +15,14 @@ import { addDays, clinicDateString } from "../schedule";
 import { resolveClinicZone } from "../clinicZone";
 
 /**
- * تاريخ اليوم بتوقيت المركز المعتمد (Asia/Aden أو CLINIC_TIME_ZONE) لا بتوقيت UTC.
+ * تاريخ اليوم بتوقيت المركز المعتمد (عبر resolveClinicZone وCLINIC_TIME_ZONE) لا بتوقيت UTC.
  */
 export function clinicTodayFallbackISO(now: Date = new Date()): string {
   return clinicDateString(now, resolveClinicZone(process.env.CLINIC_TIME_ZONE));
 }
 
 /**
- * الوقت الحالي HH:MM بتوقيت المركز المعتمد (Asia/Aden أو CLINIC_TIME_ZONE).
+ * الوقت الحالي HH:MM بتوقيت المركز المعتمد (عبر resolveClinicZone وCLINIC_TIME_ZONE).
  */
 export function clinicNowHHMM(now: Date = new Date()): string {
   return new Intl.DateTimeFormat("en-GB", {
