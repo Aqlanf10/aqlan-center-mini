@@ -127,8 +127,14 @@ describe("manual displayed snapshot on PostgreSQL 18", () => {
 
   it("does not bypass real patient authorization for a foreign doctor or financial-only role", async () => {
     const f = await fixture();
-    for (const role of ["doctor", "accountant", "cashier"]) {
-      auth.requireSession.mockResolvedValue({ userId: 1, username: "synthetic-unlinked", role, expiresAt: Date.now() + 60_000 });
+    for (const [offset, role] of (["doctor", "accountant", "cashier"] as const).entries()) {
+      const id = 101 + offset;
+      const username = `synthetic-unlinked-${role}`;
+      await getPool().query(
+        "INSERT INTO users (id, username, display_name, password_hash, role, is_active, permissions) VALUES ($1, $2, $3, 'synthetic-hash', $4, true, '{}') ON CONFLICT (username) DO UPDATE SET role = EXCLUDED.role, is_active = true",
+        [id, username, `Synthetic ${role}`, role],
+      );
+      auth.requireSession.mockResolvedValue({ userId: id, username, role, expiresAt: Date.now() + 60_000 });
       expect((await patch(f.id, f.snapshot)).status).toBe(404);
       expect(await stamp(f.id)).toBeNull();
     }

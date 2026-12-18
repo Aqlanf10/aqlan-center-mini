@@ -26,6 +26,7 @@ vi.mock("@/components/PrintButton", () => ({ PrintButton: () => null, ReprintMar
 vi.mock("@/lib/receipt-provenance-db", () => ({ readReceiptProvenance: async () => ({}) }));
 vi.mock("@/lib/db", async original => ({ ...await original<typeof import("../../lib/db")>(),
   CLINIC_TIME_ZONE: "Asia/Aden", getSettingsSafe: async () => SETTING_DEFAULTS, printCount: async () => 0,
+  findUserByUsername: async () => ({ id: 1, username: "SYN-OWNER", role: "admin", isActive: true, permissions: {} }),
   getPatient: async () => ({ id: 17, fullName: "مريض اصطناعي", patientNumber: "SYN-17" }),
   getPayment: async () => fixture.payment, getInvoice: async () => fixture.invoice,
   patientStatementSnapshot: async () => ({ ledger: { invoices: [fixture.invoice], payments: [fixture.payment], openings: [] },

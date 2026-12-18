@@ -8,11 +8,15 @@ const harness = vi.hoisted(() => ({
   listParties: vi.fn(async () => []),
   getSettingsSafe: vi.fn(async () => ({})),
 }));
+vi.mock("../lib/owner-proof-runtime", () => ({
+  evaluateOwnerAuthorityForSession: async () => ({ isVerifiedOwner: false, boundOwnerUserId: null }),
+}));
 vi.mock("../lib/db", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../lib/db")>();
   return {
     ...actual,
     ensureSchema: harness.ensureSchema,
+    findUserByUsername: vi.fn(async () => ({ id: 1, username: "synthetic-report-admin", role: "admin", isActive: true, permissions: {} })),
     listParties: harness.listParties,
     getSettingsSafe: harness.getSettingsSafe,
     getPool: () => ({ query: harness.query,connect:async()=>({query:harness.query,release:vi.fn()}) }),

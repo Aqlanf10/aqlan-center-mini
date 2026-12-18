@@ -17,6 +17,9 @@ beforeAll(async () => {
   await dropPublicSchema(process.env.DATABASE_URL!);
   await ensureSchema();
   const pool = getPool();
+  await pool.query(
+    "INSERT INTO users(id, username, display_name, password_hash, role, is_active, permissions) VALUES (1, 'ci', 'Synthetic journal admin', 'synthetic-no-login', 'admin', true, '{}') ON CONFLICT (username) DO NOTHING",
+  );
   const { rows: [shift] } = await pool.query("INSERT INTO cashier_shifts(opened_by,opening_yer,opening_sar,opening_usd) VALUES('ci',0,0,0) RETURNING id");
   await pool.query(`INSERT INTO expense_categories(key,name,account_code,auto_post_journal) VALUES
     ('ci-ambiguous','Synthetic category one','5901',TRUE),('ci-other','ci-ambiguous','5901',TRUE),

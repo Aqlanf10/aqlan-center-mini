@@ -272,6 +272,7 @@ it("carries the real recorded-name and party selectors through applied screen, o
     await db.ensureSchema();
     const q = (sql: string, values: unknown[] = []) => db.getPool().query(sql, values);
     await q("SET TIME ZONE 'Asia/Aden'");
+    await q("INSERT INTO users(username,display_name,password_hash,role,is_active,permissions) VALUES ('synthetic-report','Synthetic report admin','synthetic-no-login','admin',true,'{}') ON CONFLICT (username) DO NOTHING");
     const shift = (await q("INSERT INTO cashier_shifts(opened_by) VALUES('synthetic composed report') RETURNING id")).rows[0].id;
     const account = (await q("INSERT INTO parties(kind,name) VALUES('supplier','جهة اصطناعية باسم محدث') RETURNING id")).rows[0].id;
     const recorded = "اسم مؤجر مسجّل اصطناعي";
