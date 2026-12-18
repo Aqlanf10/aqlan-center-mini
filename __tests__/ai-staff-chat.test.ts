@@ -645,12 +645,20 @@ describe("\u062d\u0627\u0631\u0633 \u0627\u0644\u0642\u0635\u062f \u0627\u0644\u
   });
 });
 
-describe("(P2-11) Claude للمهام الإدارية فقط — الافتراضي", () => {
+describe("(P2-11) Claude للمهام الإدارية فقط — عند تفعيل المزود الخارجي", () => {
   beforeEach(() => {
     vi.resetAllMocks();
     mocks.consumeSecurityLimit.mockResolvedValue({ allowed: true, retryAfterSeconds: 0 });
-    // الافتراضي: الإرسال السريري معطَّل.
-    mocks.getSettingsSafe.mockResolvedValue({ "ai.clinical_external": "false" });
+    // عند تفعيل المزود الخارجي من لوحة المالك مع بقاء الإرسال السريري معطَّلًا:
+    mocks.getSettingsSafe.mockResolvedValue({
+      "ai.clinical_external": "false",
+      "ai.private_ai.config.v1": JSON.stringify({
+        aiAssistantEnabled: true,
+        privateAiEnabled: true,
+        externalAiEnabled: true,
+        externalAiFallback: true,
+      }),
+    });
     mocks.personNameTokens.mockResolvedValue(new Set(["احمد", "علي"]));
     mocks.getAiSettings.mockResolvedValue({ enabled: true, hasKey: true, model: "claude-haiku-4-5-20251001" });
     mocks.aiChat.mockResolvedValue({ ok: true, content: "إعلانٌ مهذب عن إغلاق يوم العيد.", model: "claude-haiku-4-5-20251001", latencyMs: 50 });
@@ -722,5 +730,16 @@ describe("(P2-11) Claude للمهام الإدارية فقط — الافترا
     expect(sent).not.toContain("أحمد");
     expect(sent).not.toContain("علي");
     expect(sent).toContain("المركز مغلق");
+  });
+
+  it("(AQLAN PRIVATE AI) الوضع الافتراضي PRIVATE MODE يمنع أي اتصال خارجي حتى مع وجود مفتاح API محفوظ", async () => {
+    mocks.getSettingsSafe.mockResolvedValue({ "ai.clinical_external": "false" });
+    asLinkedDoctor();
+    const res = await post({ message: "اكتب إعلانًا للمرضى أن المركز مغلق يوم العيد" });
+    expect(res.status).toBe(200);
+    expect(mocks.aiChat).not.toHaveBeenCalled();
+    const data = await res.json();
+    expect(data.privateMode).toBe(true);
+    expect(data.sourceType).not.toBe("external_ai");
   });
 });
