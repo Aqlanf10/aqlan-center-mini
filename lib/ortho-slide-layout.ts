@@ -114,12 +114,16 @@ export function layoutSlides(input: Slide[]): Slide[] {
       pages=tablePages(slide.tables[0]).map(t=>({...slide,tables:[t]}));
     } else if (!slide.tables?.length && !slide.images?.length && !slide.cards?.length && slide.bulletsAr.length) {
       const limit = slide.id==="cover" ? 38 : 78;
+      // A detailed visit often has seven short entries including the recorder.
+      // Keep those together. Wrapped notes still use the normal page budget.
+      const shortVisit = slide.id.startsWith("sessions_timeline-") && slide.bulletsAr.every(item=>item.length<=limit);
+      const budget = slide.id==="cover" ? 6 : shortVisit ? 10.5 : 10;
       pages=[];
       let lines=0;
       for(const item of slide.bulletsAr) {
         for (const part of split(item.replace(/\s+/g," "),limit*3)) {
           const needed=Math.ceil(part.length/limit)+.5;
-          if (!pages.length || lines+needed>(slide.id==="cover"?6:10)) {
+          if (!pages.length || lines+needed>budget) {
             pages.push({...slide,bulletsAr:[],isCover:slide.id==="cover" && !pages.length});
             lines=0;
           }

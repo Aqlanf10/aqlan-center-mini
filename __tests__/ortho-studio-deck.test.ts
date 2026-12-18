@@ -167,3 +167,14 @@ it("keeps the brief in clinical order and exports the complete selection on requ
   expect(only).toContain("Little");
   expect(only).not.toMatch(/SYN-CHIEF|SYN-VISIT/);
 });
+
+it("keeps a seven-line visit including its recorder and return interval on one detail slide",()=>{
+  const record=createDefaultOrthoWorkspace(7,5);
+  const xml=parts(buildCasePresentationDeck({...context,record,brief:false,clinicalNotes:true,
+    selectedSlideIds:["sessions_timeline"],
+    sessionSummaries:[{id:1,date:"2026-02-01",visitNumber:1,done:"SYN-ACTIVATION",phase:"aligning",
+      upperWire:"014 NiTi",lowerWire:"016 NiTi",progressNotes:"SYN-PROGRESS",clinician:"SYN-RECORDER",nextWeeks:4}]})).slides;
+  const pages=xml.split("</p:sld>").filter(page=>page.includes("Adjustment visit"));
+  expect(pages).toHaveLength(1);
+  for(const field of ["SYN-ACTIVATION","SYN-RECORDER","SYN-PROGRESS","Return in · 4 weeks"]) expect(pages[0]).toContain(field);
+});
