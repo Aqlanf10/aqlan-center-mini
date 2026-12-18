@@ -21,18 +21,32 @@ import { GET, PATCH } from "../app/api/staff-access/[id]/route";
 const target = { id: 2, role: "reception", is_active: true, permissions: '{"canCollectPayments":true,"canUseAiChat":false}' };
 const context = { params: Promise.resolve({ id: "2" }) };
 const owner = { isVerifiedOwner: true, boundOwnerUserId: 1, authorizationFingerprint: "verified-for-test" };
-const request = (revision = receptionPermissionsView(target)!.revision) =>
+const request = (
+  revision = receptionPermissionsView(target)!.revision,
+  grants: Record<string, boolean> = { canCollectPayments: false },
+) =>
   new Request("http://localhost/api/staff-access/2", {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ revision, grants: { canCollectPayments: false }, reason: "تسوية نموذج اختبار" }),
+    body: JSON.stringify({ revision, grants, reason: "تسوية نموذج اختبار" }),
   });
 
 beforeEach(() => {
   vi.resetAllMocks();
   f.session.mockResolvedValue({ userId: 1, username: "synthetic-owner", role: "admin" });
   f.owner.mockResolvedValue(owner);
-  f.query.mockImplementation(async (sql: string) => ({ rows: sql.startsWith("SELECT") ? [target] : sql.startsWith("UPDATE") ? [{ id: 2 }] : [] }));
+  f.query.mockImplementation(async (sql: string) => ({
+    rows: sql.includes("ANY($1::int[])")
+      ? [
+          { id: 1, role: "admin", is_active: true, permissions: null },
+          target,
+        ]
+      : sql.startsWith("SELECT id, role")
+        ? [target]
+        : sql.startsWith("UPDATE") || sql.startsWith("INSERT INTO staff_revocation_evidence")
+          ? [{ id: 2 }]
+          : [],
+  }));
   f.audit.mockResolvedValue(undefined);
 });
 
@@ -69,17 +83,47 @@ describe("bounded staff permissions endpoint", () => {
     expect(reply.status).toBe(200);
     expect((await reply.json()).staff.grants.canCollectPayments).toBe(false);
     const statements = f.query.mock.calls.map(([sql]) => sql);
-    expect(statements).toEqual(["BEGIN", expect.stringContaining("FOR UPDATE"), expect.stringContaining("UPDATE users"), "COMMIT"]);
+    expect(statements[0]).toBe("BEGIN");
+    expect(statements).toContainEqual(expect.stringContaining("FOR UPDATE"));
+    expect(statements).toContainEqual(expect.stringContaining("UPDATE users"));
+    expect(statements).toContainEqual(expect.stringContaining("LOCK TABLE audit_log"));
+    expect(statements.at(-1)).toBe("COMMIT");
+    const updateIdx = statements.findIndex((s) => s.includes("UPDATE users"));
+    const commitIdx = statements.lastIndexOf("COMMIT");
     expect(f.audit).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ entityId: 2, details: expect.objectContaining({ changes: { canCollectPayments: false } }) }));
-    expect(f.audit.mock.invocationCallOrder[0]).toBeLessThan(f.query.mock.invocationCallOrder[3]!);
+    expect(f.query.mock.invocationCallOrder[updateIdx]!).toBeLessThan(f.audit.mock.invocationCallOrder[0]!);
+    expect(f.audit.mock.invocationCallOrder[0]!).toBeLessThan(f.query.mock.invocationCallOrder[commitIdx]!);
   });
 
-  it("refuses stale state without changing existing grants and rolls back if audit fails", async () => {
+  it("refuses stale state and missing prerequisites without writing, rolls back grants when audit fails, and allows durable pure revocation", async () => {
     expect((await PATCH(request("0".repeat(64)), context)).status).toBe(409);
+    const prereqRes = await PATCH(request(undefined, { canViewInvoices: false }), context);
+    expect(prereqRes.status).toBe(400);
     expect(f.query.mock.calls.some(([sql]) => sql.startsWith("UPDATE"))).toBe(false);
     expect(f.audit).not.toHaveBeenCalled();
-    f.audit.mockRejectedValue(new Error("test audit unavailable"));
-    expect((await PATCH(request(), context)).status).toBe(503);
+
+    // Grant under audit outage must roll back with 503
+    f.audit.mockRejectedValue(Object.assign(new Error("audit sink offline"), { code: "PDA01" }));
+    const grantFail = await PATCH(request(undefined, { canPrintOwnReceipts: true }), context);
+    expect(grantFail.status).toBe(503);
     expect(f.query.mock.calls.at(-1)?.[0]).toBe("ROLLBACK");
+
+    // Pure revocation under audit outage falls back to durable evidence when ready
+    f.query.mockImplementation(async (sql: string) => ({
+      rows: sql.startsWith("SELECT id, role")
+        ? [
+            { id: 1, role: "admin", is_active: true, permissions: null },
+            target,
+          ]
+        : sql.includes("staff_revocation_append_only")
+          ? [{ ready: true }]
+          : sql.startsWith("UPDATE") || sql.startsWith("INSERT INTO staff_revocation_evidence")
+            ? [{ id: 2 }]
+            : [],
+    }));
+    const revokeRes = await PATCH(request(undefined, { canCollectPayments: false }), context);
+    expect(revokeRes.status).toBe(200);
+    expect(revokeRes.headers.get("X-Staff-Permission-Audit")).toBe("pending");
+    expect((await revokeRes.json()).auditPending).toBe(true);
   });
 });

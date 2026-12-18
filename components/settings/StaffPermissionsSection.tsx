@@ -11,18 +11,23 @@ import DoctorLabCostPermissions from "@/components/settings/DoctorLabCostPermiss
 import { useDoctorEditors } from "./DoctorPermissionEditor";
 import DoctorSchedulingPermissions from "@/components/settings/DoctorSchedulingPermissions";
 import { StaffFinanceEditor } from "@/components/settings/staff-finance-editor";
+import {
+  RECEPTION_DEFERRED_OR_BLOCKED_NOTES,
+  RECEPTION_EDITOR_KEYS,
+  RECEPTION_MODULES,
+  RECEPTION_PERMISSION_DEFAULTS,
+  RECEPTION_PERMISSION_SPECS,
+  RECEPTION_SPEC_MAP,
+  findMissingReceptionPrerequisites,
+  type ReceptionEditorKey,
+  type ReceptionGrants,
+} from "@/lib/reception-permissions-catalog";
 
-const permissionLabels = {
-  canEditPatientName: "تعديل اسم المريض فقط (دون السجل الطبي)",
-  canCollectPayments: "تحصيل مدفوعات المرضى",
-  canPrintOwnReceipts: "طباعة سندات القبض التي أصدرها الموظف",
-  canCancelMistakenInvoices: "إلغاء فاتورة صادرة بالخطأ",
-};
-type Key = keyof typeof permissionLabels;
-type GrantView = { id: number; revision: string; grants: Record<Key, boolean> };
+type Key = ReceptionEditorKey;
+type GrantView = { id: number; revision: string; grants: ReceptionGrants };
 type Employee = { id: number; username: string; displayName: string; role: Role };
 type Audit = { id: string; actor: string; createdAt: string; reason?: string | null; changes: Partial<Record<Key, boolean>> };
-const keys = Object.keys(permissionLabels) as Key[];
+const keys = RECEPTION_EDITOR_KEYS;
 
 export default function StaffPermissionsSection({ onClose, onEditReception, initialSelectedId = null }: {
   onClose: () => void;
@@ -36,10 +41,12 @@ export default function StaffPermissionsSection({ onClose, onEditReception, init
   const [view, setView] = useState<GrantView | null>(null);
   const [audit, setAudit] = useState<Audit[] | null>(null);
   const [auditLoading, setAuditLoading] = useState(false);
-  const [draft, setDraft] = useState<Record<Key, boolean> | null>(null);
+  const [draft, setDraft] = useState<ReceptionGrants | null>(null);
+  const [capabilityQuery, setCapabilityQuery] = useState("");
   const [reason, setReason] = useState("");
   const [error, setError] = useState("");
   const [status, setStatus] = useState("");
+  const [auditPendingNotice, setAuditPendingNotice] = useState(false);
   const [busy, setBusy] = useState(false);
   const [patientNavigationBlocked, setPatientNavigationBlocked] = useState(false);
   const [orthoBlocked, setOrthoBlocked] = useState(false);
@@ -83,20 +90,26 @@ export default function StaffPermissionsSection({ onClose, onEditReception, init
   }, [activeReceptionId, reload]);
 
   const changes = view && draft && view.id === activeReceptionId ? keys.filter((key) => view.grants[key] !== draft[key]) : [];
+  const missingPrerequisites = draft && view?.id === activeReceptionId ? findMissingReceptionPrerequisites(draft) : [];
+  const hasDefaultDiff = draft && view?.id === activeReceptionId ? keys.some((key) => draft[key] !== RECEPTION_PERMISSION_DEFAULTS[key]) : false;
+  const normalizedCapQuery = capabilityQuery.trim().toLowerCase();
   function select(id: number | null) {
     if (id === selectedId || openingProfile || busy || auditLoading || changes.length || financeNavigationBlocked || labNavigationBlocked || doctorFinanceBlocked || orthoBlocked || documentNavigationBlocked || patientNavigationBlocked) return;
     setSelectedId(id);
     setView(null);
     setAudit(null);
     setDraft(null);
+    setCapabilityQuery("");
     setReason("");
     setError("");
     setStatus("");
+    setAuditPendingNotice(false);
   }
   function discardDraft() {
     setDraft(view?.grants ?? null);
     setReason("");
     setStatus("");
+    setAuditPendingNotice(false);
     setError("");
   }
   async function loadAudit() {
@@ -117,10 +130,11 @@ export default function StaffPermissionsSection({ onClose, onEditReception, init
     }
   }
   async function save() {
-    if (busy || auditLoading || !view || !draft || view.id !== activeReceptionId || !changes.length || !reason.trim()) return;
+    if (busy || auditLoading || !view || !draft || view.id !== activeReceptionId || !changes.length || !reason.trim() || missingPrerequisites.length > 0) return;
     setBusy(true);
     setError("");
     setStatus("");
+    setAuditPendingNotice(false);
     try {
       const res = await fetch(`/api/staff-access/${view.id}`, {
         method: "PATCH",
@@ -139,7 +153,13 @@ export default function StaffPermissionsSection({ onClose, onEditReception, init
       setDraft(js.staff.grants);
       setReason("");
       setAudit(null);
-      setStatus("حُفظت الأذونات وسُجّل التغيير.");
+      if (js.auditPending === true) {
+        setAuditPendingNotice(true);
+        setStatus("حُفظ السحب العاجل للأذونات؛ سيكتمل إثبات السجل تلقائيًا عند توفر التدقيق.");
+      } else {
+        setAuditPendingNotice(false);
+        setStatus("حُفظت الأذونات وسُجّل التغيير.");
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : "تعذّر التحقق من الحفظ.");
     } finally {
@@ -169,7 +189,18 @@ export default function StaffPermissionsSection({ onClose, onEditReception, init
         </button>)}
       </div>
       {error && <p role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-900">{error}</p>}
-      {status && <p role="status" className="rounded-xl bg-emerald-50 p-3 text-sm text-emerald-900">{status}</p>}
+      {status && (
+        <p
+          role="status"
+          className={
+            auditPendingNotice
+              ? "rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950"
+              : "rounded-xl bg-emerald-50 p-3 text-sm text-emerald-900"
+          }
+        >
+          {status}
+        </p>
+      )}
       {staff !== null && (
         <div className="grid gap-4 lg:grid-cols-[16rem_minmax(0,1fr)]">
           <aside className="space-y-3 rounded-2xl border border-slate-200 bg-white p-4">
@@ -219,29 +250,138 @@ export default function StaffPermissionsSection({ onClose, onEditReception, init
             {activeReceptionId !== null && !draft && !error && <p role="status" className="text-sm">جارٍ تحميل الأذونات…</p>}
             {view && draft && view.id === activeReceptionId && (
               <>
-                <fieldset className="space-y-2 rounded-xl border border-slate-200 p-4" disabled={openingProfile || busy}>
-                  <legend className="px-1 text-sm font-bold">أذونات الاستقبال</legend>
-                  {keys.map((key) => (
-                    <label key={key} className="flex items-center justify-between gap-3 rounded-lg bg-slate-50 px-3 py-2 text-sm">
-                      <span>{permissionLabels[key]}</span>
-                      <input type="checkbox" checked={draft[key]} onChange={(e) => setDraft({ ...draft, [key]: e.currentTarget.checked })} />
-                    </label>
-                  ))}
+                <fieldset className="space-y-4 rounded-xl border border-slate-200 p-4" disabled={openingProfile || busy}>
+                  <legend className="px-1 text-sm font-bold">أذونات الاستقبال ({RECEPTION_EDITOR_KEYS.length} صلاحية حسب الوحدات)</legend>
+                  <div className="flex flex-wrap items-end justify-between gap-3">
+                    <div className="min-w-[14rem] flex-1 space-y-1">
+                      <label htmlFor="permission-capability-search" className="block text-xs font-bold text-slate-700">بحث في صلاحيات الاستقبال</label>
+                      <input
+                        id="permission-capability-search"
+                        type="search"
+                        value={capabilityQuery}
+                        onChange={(e) => setCapabilityQuery(e.currentTarget.value)}
+                        placeholder="ابحث بالصلاحية أو الوحدة أو المعرّف"
+                        className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      disabled={openingProfile || busy || !hasDefaultDiff}
+                      onClick={() => setDraft({ ...RECEPTION_PERMISSION_DEFAULTS })}
+                      className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-slate-800 hover:bg-slate-50 disabled:opacity-50"
+                    >
+                      استعادة افتراضي الدور
+                    </button>
+                  </div>
+                  {missingPrerequisites.length > 0 && (
+                    <div role="alert" className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950">
+                      <p className="font-bold">توجد صلاحيات تتطلب متطلبًا مسبقًا قبل الحفظ (لا يتم المنح تلقائيًا):</p>
+                      <ul className="mt-1 list-disc space-y-0.5 ps-5 text-xs">
+                        {missingPrerequisites.map((issue) => (
+                          <li key={issue.key}>
+                            «{issue.labelAr}» تتطلب تفعيل: {issue.missing.map((m) => `«${m.labelAr}»`).join("، ")}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                  <div className="space-y-3">
+                    {RECEPTION_MODULES.map((mod) => {
+                      const moduleSpecs = RECEPTION_PERMISSION_SPECS.filter((spec) => spec.moduleId === mod.id);
+                      const visibleSpecs = normalizedCapQuery
+                        ? moduleSpecs.filter((spec) => {
+                            const hay = `${mod.titleAr} ${mod.subtitleAr} ${spec.labelAr} ${spec.descriptionAr} ${spec.scopeNoteAr ?? ""} ${spec.classicCapability} ${spec.key}`.toLowerCase();
+                            return hay.includes(normalizedCapQuery);
+                          })
+                        : moduleSpecs;
+                      if (!visibleSpecs.length) return null;
+                      const grantedCount = moduleSpecs.filter((spec) => draft[spec.key]).length;
+                      const customCount = moduleSpecs.filter((spec) => draft[spec.key] !== spec.defaultGranted).length;
+                      return (
+                        <details key={mod.id} open className="rounded-xl border border-slate-200 bg-white p-3">
+                          <summary className="flex cursor-pointer flex-wrap items-center justify-between gap-2 text-sm font-bold text-navy-900">
+                            <span>{mod.titleAr}</span>
+                            <span className="flex flex-wrap items-center gap-1.5 text-xs font-normal">
+                              <span className="rounded-full bg-slate-100 px-2 py-0.5 text-slate-700">{grantedCount} / {moduleSpecs.length} مفعّل</span>
+                              {customCount > 0 && (
+                                <span className="rounded-full bg-blue-100 px-2 py-0.5 font-bold text-blue-900">{customCount} معدّل</span>
+                              )}
+                            </span>
+                          </summary>
+                          <p className="mt-1 text-xs text-slate-600">{mod.subtitleAr}</p>
+                          <div className="mt-3 space-y-2">
+                            {visibleSpecs.map((spec) => {
+                              const checked = draft[spec.key];
+                              const customized = checked !== spec.defaultGranted;
+                              const inputId = `reception-perm-${spec.key}`;
+                              return (
+                                <div key={spec.key} className="rounded-lg border border-slate-100 bg-slate-50 px-3 py-2.5 text-sm">
+                                  <div className="flex items-start justify-between gap-3">
+                                    <div className="space-y-1">
+                                      <div className="flex flex-wrap items-center gap-1.5">
+                                        <label htmlFor={inputId} className="cursor-pointer font-bold text-navy-900">
+                                          {spec.labelAr}
+                                        </label>
+                                        {spec.sensitive && (
+                                          <span className="rounded-full bg-rose-100 px-2 py-0.5 text-[11px] font-bold text-rose-900">حساس</span>
+                                        )}
+                                        {customized && (
+                                          <span className="rounded-full bg-blue-100 px-2 py-0.5 text-[11px] font-bold text-blue-900">معدّل فرديًا</span>
+                                        )}
+                                      </div>
+                                      <p className="text-xs text-slate-600">{spec.descriptionAr}</p>
+                                      {spec.scopeNoteAr && (
+                                        <p className="text-[11px] font-medium text-slate-700">النطاق: {spec.scopeNoteAr}</p>
+                                      )}
+                                      {spec.prerequisites && spec.prerequisites.length > 0 && (
+                                        <p className="text-[11px] text-amber-800">
+                                          يتطلب مسبقًا: {spec.prerequisites.map((req) => RECEPTION_SPEC_MAP[req].labelAr).join("، ")}
+                                        </p>
+                                      )}
+                                    </div>
+                                    <input
+                                      id={inputId}
+                                      type="checkbox"
+                                      aria-label={spec.labelAr}
+                                      checked={checked}
+                                      onChange={(e) => setDraft({ ...draft, [spec.key]: e.currentTarget.checked })}
+                                      className="mt-1 h-4 w-4 shrink-0"
+                                    />
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </details>
+                      );
+                    })}
+                  </div>
                 </fieldset>
                 {changes.length > 0 && (
                   <section className="space-y-2 rounded-xl border border-blue-200 bg-blue-50 p-4">
                     <h3 className="text-sm font-bold">مراجعة قبل الحفظ</h3>
                     <ul className="space-y-1 text-sm">
-                      {changes.map((key) => <li key={key}>{draft[key] ? "منح" : "سحب"}: {permissionLabels[key]}</li>)}
+                      {changes.map((key) => <li key={key}>{draft[key] ? "منح" : "سحب"}: {RECEPTION_SPEC_MAP[key].labelAr}</li>)}
                     </ul>
                     <label htmlFor="permission-change-reason" className="block text-sm font-bold">سبب التغيير</label>
                     <textarea id="permission-change-reason" disabled={openingProfile || busy} value={reason} maxLength={240} onChange={(e) => setReason(e.target.value)} className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm" />
                     <div className="flex flex-wrap gap-2">
-                      <button type="button" disabled={openingProfile || busy || auditLoading || !reason.trim()} onClick={() => void save()} className="rounded-lg bg-brand-blue px-4 py-2 text-sm font-bold text-white disabled:opacity-50">حفظ الأذونات</button>
+                      <button type="button" disabled={openingProfile || busy || auditLoading || !reason.trim() || missingPrerequisites.length > 0} onClick={() => void save()} className="rounded-lg bg-brand-blue px-4 py-2 text-sm font-bold text-white disabled:opacity-50">حفظ الأذونات</button>
                       <button type="button" disabled={openingProfile || busy} onClick={discardDraft} className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm">تجاهل التعديلات</button>
                     </div>
                   </section>
                 )}
+                <details className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-sm">
+                  <summary className="cursor-pointer font-bold text-slate-800">صلاحيات من Classic تبقى محجوبة أو مؤجّلة في الاستقبال ({RECEPTION_DEFERRED_OR_BLOCKED_NOTES.length})</summary>
+                  <ul className="mt-2 space-y-2 text-xs text-slate-700">
+                    {RECEPTION_DEFERRED_OR_BLOCKED_NOTES.map((note) => (
+                      <li key={note.classicKey} className="rounded-lg border border-slate-200 bg-white p-2.5">
+                        <p className="font-bold text-navy-900">{note.titleAr} <span className="font-normal text-slate-500">({note.statusAr})</span></p>
+                        <p className="mt-0.5 text-slate-600">{note.reasonAr}</p>
+                      </li>
+                    ))}
+                  </ul>
+                </details>
               </>
             )}
             </div>
@@ -263,7 +403,7 @@ export default function StaffPermissionsSection({ onClose, onEditReception, init
                           <p className="font-bold">{entry.actor} · <time dateTime={entry.createdAt}>{new Date(entry.createdAt).toLocaleString("ar-YE", { timeZone: CLINIC_ZONE_FALLBACK })}</time></p>
                           <p className="mt-1 whitespace-pre-wrap break-words text-slate-600">سبب التغيير: {entry.reason || "غير مسجّل في هذا الحدث"}</p>
                           <ul className="mt-1 text-slate-700">
-                            {keys.filter((key) => typeof entry.changes[key] === "boolean").map((key) => <li key={key}>{entry.changes[key] ? "منح" : "سحب"}: {permissionLabels[key]}</li>)}
+                            {keys.filter((key) => typeof entry.changes[key] === "boolean").map((key) => <li key={key}>{entry.changes[key] ? "منح" : "سحب"}: {RECEPTION_SPEC_MAP[key].labelAr}</li>)}
                           </ul>
                         </li>
                       ))}

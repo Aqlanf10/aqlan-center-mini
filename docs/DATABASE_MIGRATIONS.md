@@ -648,3 +648,16 @@ account order without repeating the permission changes. During rollback keep
 0147, its registry entry, grants, evidence and receipts intact. Keep incompatible
 writers offline. After an orthodontic restriction has been used, only a release
 that enforces those restrictions may serve reads, even after recovery.
+
+### 0148 — Durable staff permission revocation evidence
+
+`0148_staff_revocation_evidence.sql` adds the append-only tables
+`staff_revocation_evidence` and `staff_revocation_receipts`. The numbered
+runner and runtime register identical SQL. Existing accounts and grants are
+unchanged. Clinic reset preserves both tables along with the audit log.
+
+During an audit-sink outage (`55P03` / `42P01` / `PDA01`), pure revocations
+from the verified owner panel persist durable append-only evidence and deliver
+audit entries on recovery without re-applying permission writes, while any grant
+or mixed grant/revocation fails closed with HTTP 503. During rollback keep
+0148, its registry entry, grants, evidence and receipts intact.

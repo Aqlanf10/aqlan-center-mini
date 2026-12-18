@@ -7,6 +7,7 @@ import { settingDefinition } from "@/lib/settings-definitions";
 import { canManageCategory, denialMessage, roleCan } from "@/lib/settings-permissions";
 import { validateSettingSet, validateTypedSetting } from "@/lib/settings-validate";
 import { requireSession } from "@/lib/session";
+import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
 import { canPerformOwnerOperation } from "@/lib/staff-capabilities";
 import { loadPatientNumberingOwnerAccess } from "@/lib/patient-numbering-owner-provider";
 import { inspectPatientNumberingReadiness } from "@/lib/patient-numbering";
@@ -52,6 +53,9 @@ export async function GET() {
   if (!session) return denied();
   if (!roleCan(session.role, "settings.view")) {
     return NextResponse.json({ message: "عرض الإعدادات غير مسموح لهذا الدور." }, { status: 403 });
+  }
+  if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canViewSettings"))) {
+    return receptionPermissionDenied("canViewSettings");
   }
   try {
     const ownerAccess = await loadPatientNumberingOwnerAccess(session);

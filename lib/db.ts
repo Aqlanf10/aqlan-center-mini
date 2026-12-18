@@ -1,5 +1,7 @@
 import { DOCTOR_REVOCATION_SQL } from "./doctor-revocation-schema";
 import { auditDoctorWrite, DoctorAuditUnavailable } from "./doctor-revocation-delivery";
+import { STAFF_REVOCATION_SQL } from "./staff-revocation-schema";
+import { StaffAuditUnavailable } from "./staff-revocation-delivery";
 import { hasWorkspaceLimits, isolatedWorkspaceLimits } from "./ortho-workspace-limits";
 import { provenDoctorRevocations } from "./doctor-revocation";
 import { isIsolatedDoctorPermissionChange, doctorPermissionAuditChanges } from "./doctor-permission-audit";
@@ -2060,6 +2062,7 @@ export function ensureSchema(): Promise<void> {
     await applyRuntimeMigrationFiles(getPool(), [{ version: "0145", name: "invoiced_service_category_guard", filename: "0145_invoiced_service_category_guard.sql", sql: INVOICED_SERVICE_CATEGORY_GUARD_SQL, checksum: checksumOf(INVOICED_SERVICE_CATEGORY_GUARD_SQL) }]);
     await applyRuntimeMigrationFiles(getPool(), [{ version: "0146", name: "document_photo_appearance", filename: "0146_document_photo_appearance.sql", sql: DOCUMENT_PHOTO_APPEARANCE_SQL, checksum: checksumOf(DOCUMENT_PHOTO_APPEARANCE_SQL) }]);
     await applyRuntimeMigrationFiles(getPool(), [{ version: "0147", name: "doctor_revocation_evidence", filename: "0147_doctor_revocation_evidence.sql", sql: DOCTOR_REVOCATION_SQL, checksum: checksumOf(DOCTOR_REVOCATION_SQL) }]);
+    await applyRuntimeMigrationFiles(getPool(), [{ version: "0148", name: "staff_revocation_evidence", filename: "0148_staff_revocation_evidence.sql", sql: STAFF_REVOCATION_SQL, checksum: checksumOf(STAFF_REVOCATION_SQL) }]);
     await getPool().query(HR_STAFF_SQL);
     await getPool().query(HR_TASKS_SQL);
     await getPool().query(HR_CONTRACTS_ATTENDANCE_LEAVES_SQL);
@@ -17225,6 +17228,9 @@ export async function insertAuditRow(
   );
   if (input.action === "doctor.permissions.update" && (result as QueryResult)?.rowCount !== 1) {
     throw new DoctorAuditUnavailable();
+  }
+  if (input.action === "user.finance-permissions.update" && (result as QueryResult)?.rowCount !== 1) {
+    throw new StaffAuditUnavailable();
   }
 }
 

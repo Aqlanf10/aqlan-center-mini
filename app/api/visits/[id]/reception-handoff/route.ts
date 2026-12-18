@@ -6,6 +6,7 @@ import { canReadReceptionHandoff } from "@/lib/reception-handoff";
 import { completeReceptionHandoff, isHandoffSignature } from "@/lib/reception-handoff-db";
 import { readJsonBody, bodyErrorResponse } from "@/lib/http-body";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
+import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
 
 export const dynamic = "force-dynamic";
 const headers = { "Cache-Control": "private, no-store" };
@@ -16,6 +17,9 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   const session = await requireSession();
   if (!session) return reply({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, 401);
   if (!canReadReceptionHandoff(session.role)) return reply({ message: "إنهاء متابعة الاستقبال للاستقبال والمدير فقط." }, 403);
+  if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canEditVisits"))) {
+    return receptionPermissionDenied("canEditVisits");
+  }
   const rawId = (await context.params).id;
   const visitId = Number(rawId);
   if (!/^[1-9]\d*$/.test(rawId) || !Number.isSafeInteger(visitId)) return reply({ message: "رقم الزيارة غير صالح." }, 400);

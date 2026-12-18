@@ -19,6 +19,7 @@ import {
 } from "@/lib/db";
 import { canHandleMoney, isAdmin } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
+import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
 import { isCurrency, parseAmount, type Currency, CLINIC_BASE_CURRENCY } from "@/lib/money";
 import { rateFromSettings } from "@/lib/settings";
 import { clinicalLabOrder, type LabOrder, type LabOrderStatus } from "@/lib/lab";
@@ -37,6 +38,9 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
   const session = await requireSession();
   if (!session) {
     return NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
+  }
+  if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canEditLabOrders"))) {
+    return receptionPermissionDenied("canEditLabOrders");
   }
   const { id: rawId } = await context.params;
   const id = Number(rawId);

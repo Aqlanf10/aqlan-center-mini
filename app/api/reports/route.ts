@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { canAccessUnifiedReport, projectReportForRole, isDisbursementReport, isKnownUnifiedReport } from "@/lib/report-access";
 import { requireSession } from "@/lib/session";
+import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
 import { CLINIC_TIME_ZONE } from "@/lib/db";
 import { ReportInputError, buildReport, dbTodayISO, parseFilters, reportOptions, validateCustomReportRange } from "@/lib/reports";
 
@@ -41,6 +42,19 @@ export async function GET(request: Request) {
           : "مركز التقارير غير متاح لهذا الدور." },
       { status: 403, headers: responseHeaders },
     );
+  }
+  if (session.role === "reception") {
+    if (report === "patient-statement") {
+      if (!(await hasLiveReceptionPermission(session, "canViewPatientPayments"))) {
+        return receptionPermissionDenied("canViewPatientPayments");
+      }
+    } else if (report === "options") {
+      const canOps = await hasLiveReceptionPermission(session, "canViewOperationalReports");
+      const canBal = await hasLiveReceptionPermission(session, "canViewPatientPayments");
+      if (!canOps && !canBal) return receptionPermissionDenied("canViewOperationalReports");
+    } else if (!(await hasLiveReceptionPermission(session, "canViewOperationalReports"))) {
+      return receptionPermissionDenied("canViewOperationalReports");
+    }
   }
 
   if (report === "options") {

@@ -1064,6 +1064,40 @@ async function main() {
           (await api(peerCookie, `${targetPath}?view=audit`)).status === 403,
         "Reception cannot see either central audit list");
 
+        // Verified-Owner UI parity proof for newly added multi-module Reception keys & prerequisites
+        await aqlanPage.getByRole("tab", { name: "الصلاحيات", exact: true }).click();
+        const searchBox = aqlanPage.getByLabel("بحث في صلاحيات الاستقبال", { exact: true });
+        await searchBox.fill("المخزون");
+        const invView = aqlanPage.getByRole("checkbox", { name: "عرض أصناف المخزون والتنبيهات", exact: true });
+        const invManage = aqlanPage.getByRole("checkbox", { name: "إضافة وتعديل أصناف المخزون", exact: true });
+        const invMove = aqlanPage.getByRole("checkbox", { name: "تسجيل حركات المخزون واستهلاك المواد", exact: true });
+        await invView.waitFor({ state: "visible" });
+        assert(await invView.isChecked(), "Peer starts with opt-out inventory view");
+        await invView.uncheck();
+        await aqlanPage.getByText(/توجد صلاحيات تتطلب متطلبًا مسبقًا قبل الحفظ/).waitFor({ state: "visible" });
+        await aqlanPage.getByLabel("سبب التغيير").fill("سحب صلاحيات المخزون بعد استيفاء المتطلبات");
+        assert(await aqlanPage.getByRole("button", { name: "حفظ الأذونات", exact: true }).isDisabled(),
+          "Save button stays disabled while dependent permissions lack prerequisite");
+        await invManage.uncheck();
+        await invMove.uncheck();
+        const [invSaved] = await Promise.all([
+          aqlanPage.waitForResponse((response) => new URL(response.url()).pathname === peerPath &&
+            response.request().method() === "PATCH"),
+          aqlanPage.getByRole("button", { name: "حفظ الأذونات", exact: true }).click(),
+        ]);
+        assert(invSaved.status() === 200, "Verified owner saved multi-module Reception revocation");
+        await aqlanPage.getByText("حُفظت الأذونات وسُجّل التغيير.", { exact: true }).waitFor();
+        await aqlanPage.reload();
+        await aqlanPage.getByLabel("اختر الموظف").fill(peerUsername);
+        await aqlanPage.getByRole("button", { name: new RegExp(peerName) }).click();
+        assert(!(await aqlanPage.getByRole("checkbox", { name: "عرض أصناف المخزون والتنبيهات", exact: true }).isChecked()),
+          "Revoked inventory view persists across full reload");
+        assert((await api(peerCookie, "/api/inventory")).status === 403 &&
+          (await api(deskCookie, "/api/inventory")).status === 200 &&
+          (await api(peerCookie, "/api/patients")).status === 200,
+        "Same peer session immediately denied /api/inventory while peer receptionist and patients route keep working");
+        console.log("✓ Central reception 30-key parity: search, prerequisite guard, multi-module revoke, reload persistence, live enforcement");
+
         await aqlanPage.getByLabel("اختر الموظف").fill("desk.staff");
         await aqlanPage.getByRole("button", { name: /^موظف الاستقبال/ }).click();
         await staffPanel.getByRole("heading", { name: "موظف الاستقبال", exact: true }).waitFor();

@@ -12,7 +12,8 @@ import {
   resolveOwnerProofConfig,
 } from "@/lib/owner-proof-runtime";
 import type { DoctorPermissions, DoctorCommissionConfig } from "@/lib/doctor-permissions";
-import { validateDoctorCommissionConfigInput } from "@/lib/doctor-permissions";
+import { parseDoctorPermissions, validateDoctorCommissionConfigInput } from "@/lib/doctor-permissions";
+import { RECEPTION_CENTRAL_ONLY_KEYS } from "@/lib/reception-permissions-catalog";
 import { isIsolatedDoctorPermissionChange } from "@/lib/doctor-permission-audit";
 import { doctorPermissionDraftDelta } from "@/lib/doctor-permissions-draft";
 
@@ -332,12 +333,25 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
     if (needsReceptionPrecondition && !receptionPermissionsPrecondition) return permissionConflict();
     if (patch.permissions && receptionPermissionsPrecondition) {
       const previous = receptionPermissionsPrecondition.permissions ? JSON.parse(receptionPermissionsPrecondition.permissions) : {};
-      const incoming = rawPermissions?.canEditPatientName;
-      if (incoming !== undefined && incoming !== (previous?.canEditPatientName === true)) {
-        return NextResponse.json({ message: "إذن اسم المريض يُدار من لوحة المالك فقط." }, { status: 403 });
+      const parsedPrevious = parseDoctorPermissions(receptionPermissionsPrecondition.permissions, "reception");
+      for (const centralKey of RECEPTION_CENTRAL_ONLY_KEYS) {
+        const incoming = rawPermissions?.[centralKey];
+        if (incoming !== undefined && incoming !== (parsedPrevious[centralKey] === true)) {
+          return NextResponse.json(
+            {
+              message:
+                centralKey === "canEditPatientName"
+                  ? "إذن اسم المريض يُدار من لوحة المالك فقط."
+                  : "تُدار صلاحيات الاستقبال التفصيلية من لوحة صلاحيات الموظفين للمالك فقط.",
+            },
+            { status: 403 },
+          );
+        }
+        delete (patch.permissions as unknown as Record<string, unknown>)[centralKey];
+        if (previous && Object.hasOwn(previous, centralKey)) {
+          (patch.permissions as unknown as Record<string, unknown>)[centralKey] = previous[centralKey];
+        }
       }
-      delete patch.permissions.canEditPatientName;
-      if (previous && Object.hasOwn(previous, "canEditPatientName")) patch.permissions.canEditPatientName = previous.canEditPatientName;
     }
 
 

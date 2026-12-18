@@ -6,6 +6,7 @@ import { inventoryDetailWithLinks } from "@/lib/inventory-domain/read";
 import { inventoryMovementForRead } from "@/lib/inventory-domain/presentation";
 import { canManageInventory, isAdmin } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
+import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -21,6 +22,9 @@ const readId = (raw: string): number | null => {
 export async function GET(_request: Request, context: { params: Promise<{ id: string }> }) {
   const session = await requireSession();
   if (!session) return denied();
+  if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canViewInventory"))) {
+    return receptionPermissionDenied("canViewInventory");
+  }
   const { id: rawId } = await context.params;
   const id = readId(rawId);
   if (!id) return NextResponse.json({ message: "رقم البند غير صالح." }, { status: 400 });
@@ -42,6 +46,9 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
   if (!session) return denied();
   if (!canManageInventory(session.role)) {
     return NextResponse.json({ message: "تعديل البنود للمدير والاستقبال." }, { status: 403 });
+  }
+  if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canManageInventory"))) {
+    return receptionPermissionDenied("canManageInventory");
   }
   const { id: rawId } = await context.params;
   const id = readId(rawId);

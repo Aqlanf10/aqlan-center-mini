@@ -6,6 +6,7 @@ import { expenseTotals } from "@/lib/expenses";
 import { CURRENCIES, formatMoney, parseAmount, shiftTotals, type Currency } from "@/lib/money";
 import { canHandleMoney, canViewMoney } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
+import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
 import { readReceiptProvenance } from "@/lib/receipt-provenance-db";
 
 export const dynamic = "force-dynamic";
@@ -78,6 +79,9 @@ export async function POST(request: Request) {
   if (!canHandleMoney(session.role) || (session.role === "cashier" && !session.financeAccess?.operateShift)) {
     return NextResponse.json({ message: "الصندوق والفواتير للإدارة والاستقبال." }, { status: 403 });
   }
+  if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canOperateShift"))) {
+    return receptionPermissionDenied("canOperateShift");
+  }
 
   let body: unknown;
   try { body = await readJsonBody(request, JSON_BODY_LIMIT_BYTES); } catch (error) { const bounded = bodyErrorResponse(error); if (bounded) return bounded;
@@ -111,6 +115,9 @@ export async function PATCH(request: Request) {
   if (!session) return denied();
   if (!canHandleMoney(session.role) || (session.role === "cashier" && !session.financeAccess?.operateShift)) {
     return NextResponse.json({ message: "الصندوق والفواتير للإدارة والاستقبال." }, { status: 403 });
+  }
+  if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canOperateShift"))) {
+    return receptionPermissionDenied("canOperateShift");
   }
 
   let body: unknown;

@@ -4,6 +4,7 @@ import { NextResponse } from "next/server";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
 import { requireSession } from "@/lib/session";
+import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
 import { canManageStaff } from "@/lib/hr";
 import {
   getWorkScheduleById,
@@ -24,6 +25,9 @@ export async function GET(
   if (!session) return denied();
   if (session.role !== "admin" && session.role !== "reception") {
     return NextResponse.json({ message: "عرض الدوام والحضور وإدارته للمدير والاستقبال فقط." }, { status: 403 });
+  }
+  if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canViewHrDirectory"))) {
+    return receptionPermissionDenied("canViewHrDirectory");
   }
 
   const { id } = await params;

@@ -9,6 +9,7 @@ import { rescheduleAppointment } from "@/lib/book-appointment";
 import { findUserByUsername } from "@/lib/db";
 import { isAdmin } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
+import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -51,6 +52,9 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
   const session = await requireSession();
   if (!session) {
     return NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
+  }
+  if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canEditAppointments"))) {
+    return receptionPermissionDenied("canEditAppointments");
   }
   const { id: rawId } = await context.params;
   const id = Number(rawId);

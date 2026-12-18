@@ -6,6 +6,7 @@ import { CLINIC_TIME_ZONE, getPool, listPatientPlannedVisits } from "@/lib/db";
 import { canAccessPatient, canViewPatientMoney } from "@/lib/patient-access";
 import { readReceptionPatientAccount } from "@/lib/reception-patient-account";
 import { patientAppointmentId } from "@/lib/patient-appointments-contract";
+import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
 
 interface DeskPatient { id: number; fullName: string; patientNumber: string; phone: string | null }
 
@@ -33,6 +34,7 @@ export async function receptionRead(request: Request, session: SessionPayload, r
     if (!await canAccessPatient(session, id)) return missing();
     const pool = getPool();
     if (mode === "reception") {
+      if (!(await hasLiveReceptionPermission(session, "canViewPatients"))) return receptionPermissionDenied("canViewPatients");
       const { rows: [row] } = await pool.query<DeskPatient>(
         'SELECT id, full_name AS "fullName", patient_number AS "patientNumber", phone FROM patients WHERE id = $1', [id]);
       if (!row || row.id !== id) return missing();
@@ -40,6 +42,8 @@ export async function receptionRead(request: Request, session: SessionPayload, r
       return json({ id, fullName, patientNumber, phone });
     }
     if (mode === "reception-booking") {
+      if (!(await hasLiveReceptionPermission(session, "canViewPatients"))) return receptionPermissionDenied("canViewPatients");
+      if (!(await hasLiveReceptionPermission(session, "canViewAppointments"))) return receptionPermissionDenied("canViewAppointments");
       const today = clinicDateString(new Date(), CLINIC_TIME_ZONE);
       const patient = await activeVisit(id, today);
       if (!patient) return missing();

@@ -9,6 +9,7 @@ import { requireSession } from "@/lib/session";
 import { isRestrictedRole } from "@/lib/role-routes";
 import { canViewPatientMoney } from "@/lib/patient-access";
 import { withoutPlanPayments } from "@/lib/plan-payment-projection";
+import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -21,8 +22,13 @@ export async function GET(request: Request) {
   const today = clinicDateString(new Date(), CLINIC_TIME_ZONE);
   const patientId = Number(new URL(request.url).searchParams.get("patientId"));
 
-  if (session.role === "reception" && (!Number.isSafeInteger(patientId) || patientId <= 0)) {
-    return NextResponse.json({ message: "حدّد المريض لعرض اتفاقاته." }, { status: 403 });
+  if (session.role === "reception") {
+    if (!(await hasLiveReceptionPermission(session, "canViewPlans"))) {
+      return receptionPermissionDenied("canViewPlans");
+    }
+    if (!Number.isSafeInteger(patientId) || patientId <= 0) {
+      return NextResponse.json({ message: "حدّد المريض لعرض اتفاقاته." }, { status: 403 });
+    }
   }
 
   /* صلاحيات الوكيل المساعد: الطبيب بلا صلاحية الخطط ممنوع، ومن يملكها لا يقرأ

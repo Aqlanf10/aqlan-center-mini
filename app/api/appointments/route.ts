@@ -8,6 +8,7 @@ import { labReadinessFor, type LabReadinessItem } from "@/lib/lab-readiness";
 import { clinicDateString, type Appointment } from "@/lib/schedule";
 import { bookAppointment } from "@/lib/book-appointment";
 import { requireSession } from "@/lib/session";
+import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
 import { ORTHO_RETURN_REVIEW_CODE, ORTHO_RETURN_REVIEW_MESSAGE, readOrthoReturnBooking } from "@/lib/ortho-adjustment-booking-contract";
 import { canBookOrthoAdjustmentReturn } from "@/lib/ortho-adjustment-booking-authority";
 
@@ -43,6 +44,9 @@ async function withLabReadiness(list: Appointment[], date: string): Promise<(App
 export async function GET(request: Request) {
   const session = await requireSession();
   if (!session) return denied();
+  if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canViewAppointments"))) {
+    return receptionPermissionDenied("canViewAppointments");
+  }
   const date = new URL(request.url).searchParams.get("date") ?? "";
   if (!DATE_PATTERN.test(date)) {
     return NextResponse.json({ message: "تاريخ غير صالح." }, { status: 400 });
@@ -76,6 +80,9 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   const session = await requireSession();
   if (!session) return denied();
+  if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canCreateAppointments"))) {
+    return receptionPermissionDenied("canCreateAppointments");
+  }
   let body: unknown;
   try { body = await readJsonBody(request, JSON_BODY_LIMIT_BYTES); } catch (error) { const bounded = bodyErrorResponse(error); if (bounded) return bounded; return NextResponse.json({ message: "طلب غير صالح." }, { status: 400 }); }
 

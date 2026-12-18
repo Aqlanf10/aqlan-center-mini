@@ -8,6 +8,7 @@ import { PrintHeader, PrintFooter } from "@/components/PrintHeader";
 import { PrintButton, ReprintMark } from "@/components/PrintButton";
 import { canViewMoney } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
+import { hasLiveReceptionPermission } from "@/lib/reception-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -17,6 +18,7 @@ export default async function InvoicePage({ params }: { params: Promise<{ id: st
   // مفتوحة لكل من يملك جلسة.
   const session = await requireSession();
   if (!session || !canViewMoney(session.role)) notFound();
+  if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canViewInvoices"))) notFound();
 
   const { id: rawId } = await params;
   const id = Number(rawId);

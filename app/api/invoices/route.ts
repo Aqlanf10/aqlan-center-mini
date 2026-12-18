@@ -14,6 +14,7 @@ import { parseInvoiceCommand, invoiceCommandFingerprint, invoiceTemplateRequestF
 import { InvoiceTemplateAuthorityError, InvoiceTemplateBusyError, InvoiceTemplateAuthorizationError } from "@/lib/invoice-template-db";
 import { canHandleMoney, canViewMoney } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
+import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
 import { DebtRepaymentError, invoiceDebtRepaymentReceipt } from "@/lib/debt-installments-db";
 
 export const dynamic = "force-dynamic";
@@ -26,6 +27,9 @@ export async function GET(request: Request) {
   if (!session) return denied();
   if (!canViewMoney(session.role)) {
     return NextResponse.json({ message: "الصندوق والفواتير للإدارة والاستقبال." }, { status: 403 });
+  }
+  if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canViewInvoices"))) {
+    return receptionPermissionDenied("canViewInvoices");
   }
   const patientId = Number(new URL(request.url).searchParams.get("patientId"));
   if (!Number.isInteger(patientId) || patientId <= 0) {
@@ -48,6 +52,9 @@ export async function POST(request: Request) {
   if (!session) return denied();
   if (!canHandleMoney(session.role)) {
     return NextResponse.json({ message: "الصندوق والفواتير للإدارة والاستقبال." }, { status: 403 });
+  }
+  if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canCreateInvoices"))) {
+    return receptionPermissionDenied("canCreateInvoices");
   }
 
   let body: unknown;

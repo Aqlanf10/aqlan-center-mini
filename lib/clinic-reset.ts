@@ -192,6 +192,8 @@ export const RESET_KEEP_TABLES = [
   // Permission history must survive reset, including undelivered revocations.
   "doctor_revocation_evidence",
   "doctor_revocation_receipts",
+  "staff_revocation_evidence",
+  "staff_revocation_receipts",
   "schema_migrations",
 ] as const;
 
