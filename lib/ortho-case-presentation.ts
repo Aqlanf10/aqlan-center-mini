@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { layoutSlides, photoBoards, photoLabel } from "./ortho-slide-layout";
 import type { PatientCase } from "../components/ortho/orthocore/types/ortho";
 import { type Drawing, type TracingMode, buildDrawing, drawingXml } from "./ortho-presentation-drawing";
 import { deflateRawSync } from "node:zlib";
@@ -15,6 +18,7 @@ export interface EmbeddedSlideImage {
   cx: number;
   cy: number;
   caption?: string;
+  captionBox?: { x: number; y: number; cx: number };
 }
 
 export interface EmbeddedSlideTable {
@@ -23,6 +27,7 @@ export interface EmbeddedSlideTable {
   cx: number;
   cy: number;
   colWidths: number[];
+  heights?: number[];
   headers: string[];
   rows: string[][];
   rtl?: boolean;
@@ -69,6 +74,8 @@ export interface PresentationDeck {
 
 export interface PresentationMediaAsset {
   initialPhoto?: boolean;
+  takenOn?: string;
+  derived?: boolean;
   width?: number;
   height?: number;
   stage?: string;
@@ -92,6 +99,7 @@ export interface PresentationSessionInput {
   done?: string | null;
   clinician?: string | null;
   nextWeeks?: number | null;
+  progressNotes?: string | null;
 }
 
 const EMU_INCH = 914400;
@@ -122,13 +130,15 @@ export function buildCasePresentationDeck(input: {
   sessionSummaries?: PresentationSessionInput[];
   mediaAssets?: PresentationMediaAsset[];
   includeCephOriginal?: boolean;
+  studio?: boolean;
+  clinicalNotes?: boolean;
   reviewDrafts?: boolean;
 }): PresentationDeck {
   const { record } = input;
   const rtl = input.lang !== "en";
   const tr = (ar: string, en: string) => rtl ? ar : en;
   const patientLabel = [input.patientName, input.patientCode].filter(Boolean).join(" · ");
-  const caseLabel = record.orthoCaseId == null ? tr("الاستقبال السريري", "Clinical intake")
+  const caseLabel = input.studio ? tr("تقويم الأسنان", "Orthodontics") : record.orthoCaseId == null ? tr("الاستقبال السريري", "Clinical intake")
     : `${tr("حالة تقويم", "Orthodontic case")} #${record.orthoCaseId}`;
   const grouped = new Map<string, PresentationSlideContent[]>();
   const value = (ar: string, en: string, data: unknown) => {
@@ -136,7 +146,7 @@ export function buildCasePresentationDeck(input: {
     return `${tr(ar, en)} · ${data.trim()}`;
   };
   const add = (section: string, title: string, fields: string[], suffix = "") => {
-    const lines = fields.filter(Boolean).flatMap(field => field.match(/[\s\S]{1,165}/gu) ?? []);
+    const lines = input.studio ? fields.filter(Boolean) : fields.filter(Boolean).flatMap(field => field.match(/[\s\S]{1,165}/gu) ?? []);
     if (lines.length === 0) return;
     const slides = grouped.get(section) ?? [];
     for (let start = 0; start < lines.length; start += 5) {
@@ -185,7 +195,7 @@ export function buildCasePresentationDeck(input: {
     finding(studio?.intraoral?.molarRelLeft, "العلاقة الرحوية يسار", "Left molar", value("العلاقة الرحوية يسار", "Left molar", exam.intraoral.molarLeft)),
     finding(studio?.intraoral?.overjetMm, "البروز الأفقي (Overjet)", "Overjet", numLine("البروز الأفقي (Overjet)", "Overjet", exam.intraoral.overjetMm)),
     finding(studio?.intraoral?.overbiteMm, "التراكب العمودي (Overbite)", "Overbite", numLine("التراكب العمودي (Overbite)", "Overbite", exam.intraoral.overbiteMm)),
-    value("ملاحظات الفحص", "Exam notes", exam.intraoral.notes || exam.extraoral.notes),
+    !input.studio ? value("ملاحظات الفحص", "Exam notes", exam.intraoral.notes || exam.extraoral.notes) : "",
   ]);
   const review = input.reviewDrafts === true;
   function table(section: string, suffix: string, title: string, headers: string[], rows: string[][], widths: number[]) {
@@ -237,6 +247,43 @@ export function buildCasePresentationDeck(input: {
     ["deepBite", "العضة العميقة", "Deep bite"], ["archFormUpper", "شكل القوس العلوي", "Upper arch form"],
     ["archFormLower", "شكل القوس السفلي", "Lower arch form"],
   ]);
+  if (input.studio) {
+    const h = history.habits, t = history.tmjSymptoms;
+    add("case_history",tr("السيرة الوظيفية والنمو","Function and growth"),[
+      value("النمو","Growth",history.growthStatus),
+      value("العادات","Habits",[h.thumbSucking && tr("مص الإصبع","Thumb sucking"),h.mouthBreathing && tr("التنفس الفموي","Mouth breathing"),
+        h.tongueThrust && tr("دفع اللسان","Tongue thrust"),h.bruxism && tr("الصرير","Bruxism"),
+        h.nailBiting && tr("قضم الأظافر","Nail biting"),h.other].filter(Boolean).join(" · ")),
+      value("المفصل","TMJ",[t.clicking && tr("طقطقة","Clicking"),t.pain && tr("ألم","Pain"),
+        t.limitedOpening && tr("فتح محدود","Limited opening"),t.deviation && tr("انحراف","Deviation"),input.clinicalNotes && t.notes].filter(Boolean).join(" · ")),
+    ],"-function");
+    const e=exam.extraoral, i=exam.intraoral, active=core?.clinicalExam;
+    add("clinical_exam",tr("تفاصيل الفحص","Examination details"),[
+      value("تاريخ الفحص","Exam date",active?.examDate),
+      value("خارج الفم","Extraoral",input.clinicalNotes && (active?.extraoral?.notes ?? e.notes)),
+      value("داخل الفم","Intraoral",input.clinicalNotes && (active?.intraoral?.notes ?? i.notes)),
+      value("الزاوية الأنفية الشفوية","Nasolabial angle",e.nasolabialAngle),
+      value("الممر الشدقي","Buccal corridor",e.buccalCorridor),
+      !studio?.extraoral?.lipCompetence ? value("انطباق الشفتين","Lip competence",e.lipCompetence) : "",
+      !studio?.extraoral?.smileArc ? value("قوس الابتسامة","Smile arc",e.smileArc) : "",
+      !studio?.extraoral?.gingivalDisplay ? numLine("ظهور اللثة","Gingival display",e.gingivalDisplayMm) : "",
+      !studio?.intraoral?.gingivalHealth ? value("صحة اللثة","Gingival health",i.gingivalHealth) : "",
+      !studio?.intraoral?.canineRelRight ? value("الأنياب يمينًا","Right canine",i.canineRight) : "",
+      !studio?.intraoral?.canineRelLeft ? value("الأنياب يسارًا","Left canine",i.canineLeft) : "",
+      !studio?.intraoral?.crossbite && i.crossbiteAnterior ? tr("عضة معكوسة أمامية","Anterior crossbite") : "",
+      !studio?.intraoral?.crossbite && i.crossbitePosterior!=="none" ? value("عضة معكوسة خلفية","Posterior crossbite",i.crossbitePosterior) : "",
+      !studio?.intraoral?.archFormUpper ? value("القوس العلوي","Upper arch",i.archFormUpper) : "",
+      !studio?.intraoral?.archFormLower ? value("القوس السفلي","Lower arch",i.archFormLower) : "",
+      value("العناية الفموية","Oral hygiene",i.oralHygiene),
+      numLine("التراكب","Overbite",i.overbitePercent,"%"), numLine("عمق منحنى سبي","Curve of Spee",i.curveOfSpeeMm),
+      numLine("المسافة المتاحة علوي","Upper available space",i.upperAvailableSpaceMm),
+      numLine("المسافة المتاحة سفلي","Lower available space",i.lowerAvailableSpaceMm),
+      !studio?.intraoral?.openBite ? numLine("عضة مفتوحة أمامية","Anterior open bite",i.openBiteAnteriorMm) : "",
+      !studio?.intraoral?.midlineUpper ? numLine("انحراف علوي","Upper midline shift",i.upperMidlineShiftMm) : "",
+      !studio?.intraoral?.midlineLower ? numLine("انحراف سفلي","Lower midline shift",i.lowerMidlineShiftMm) : "",
+      ...Object.entries(active?.fdiChart ?? exam.teeth).map(([f,entry])=>/^[1-8][1-8]$/.test(f)?value("سن "+f,"FDI "+f,input.clinicalNotes && entry?.note):""),
+    ],"-details");
+  }
   const chart = (record.orthoCoreCase?.clinicalExam as { fdiChart?: Record<string, {status: string}> } | undefined)?.fdiChart
     ?? record.clinicalExam.teeth;
   if (chart) {
@@ -292,7 +339,7 @@ export function buildCasePresentationDeck(input: {
       for (const metric of metrics) {
         if (metric?.key === "KIM_EI" || metric?.key === "EXT_INDEX") continue;
         if (!Number.isFinite(metric?.value) || ((metric.requiresCalibration || metric.unit === "mm") && analysis.calibrationValid !== true)) continue;
-        const label = (rtl ? metric.labelAr : metric.labelEn) || metric.key;
+        const label = (rtl ? metric.labelAr : metric.labelEn) || (input.studio ? metric.labelEn || metric.labelAr : "") || metric.key;
         if (typeof label !== "string" || typeof metric.unit !== "string") continue;
         const origin = analysis.analysisType === "model3d_mesh" && metric.formulaDesc
           ? ` (${rtl ? metric.interpretation : metric.formulaDesc})` : "";
@@ -305,7 +352,7 @@ export function buildCasePresentationDeck(input: {
         rows.push(row);
       }
       const fallback = analysis.analysisType === "cast_bolton" ? tr("قياسات الأسنان الدائمة", "Permanent dentition")
-        : analysis.analysisType === "mixed_dentition" ? tr("قياسات الأسنان المختلطة", "Mixed dentition") : analysis.analysisType;
+        : analysis.analysisType === "mixed_dentition" ? tr("قياسات الأسنان المختلطة", "Mixed dentition") : analysis.analysisType === "cephalometric" ? tr("السيفالو","Cephalometry") : analysis.analysisType === "model3d_mesh" ? tr("النموذج ثلاثي الأبعاد","3D model") : tr("تحليل الصور","Photo analysis");
       const caption = rtl ? analysis.castTitleAr : analysis.castTitleEn;
       const title = [caption || analysis.templateName || fallback, analysis.stage, analysis.version && `v${analysis.version}`].filter(Boolean).join(" · ");
       // Keep the original FDI measurements alongside their own version. Do
@@ -324,13 +371,43 @@ export function buildCasePresentationDeck(input: {
         table(section, `space-${index}`, [title, badge].join(" · "),
           [tr("الفك", "Arch"), tr("المسافة المتاحة بالملليمتر", "Available space (mm)")], available, [4,8]);
       }
+      if (input.studio && rows.length) {
+        // Methods belong to the saved revision. Never rebuild a signed row
+        // from today's catalogue, calibration or reference ranges.
+        const reference = analysis.normSource || analysis.scientificSource;
+        const methodRows: string[][] = [];
+        for (const metric of metrics) {
+          if (!Number.isFinite(metric?.value) || ["KIM_EI","EXT_INDEX"].includes(metric.key) ||
+              ((metric.requiresCalibration || metric.unit==="mm") && analysis.calibrationValid!==true)) continue;
+          const method = analysis.analysisType==="cephalometric" || analysis.analysisType==="photo_analysis" ? metric.formulaDesc : "";
+          const citation = metric.referenceCitation !== reference ? metric.referenceCitation : "";
+          const detail = [method,citation].filter(v=>typeof v==="string" && v.trim()).join(" · ");
+          if (detail) methodRows.push([(rtl ? metric.labelAr : metric.labelEn) || metric.key, detail]);
+        }
+        const notes = [value("مصدر المرجع","Reference source",reference),
+          analysis.calibrationValid ? value("المعايرة","Calibration",analysis.calibrationSource || analysis.calibration?.reference) : "",
+          analysis.calibrationValid ? numLine("طول المسطرة","Ruler",analysis.calibrationPoints?.mm ?? analysis.calibration?.measuredMm) : "",
+          analysis.calibrationValid && typeof analysis.pixelsPerMm === "number"
+            ? numLine("المقياس","Scale",Number(analysis.pixelsPerMm.toPrecision(12)),"px/mm") : "",
+          value("طريقة القياس","Method",analysis.measurementMethod),
+          value("نظام التحليل","Analysis system",analysis.analysisSystem),
+          value("حدود المرجع","Reference limitations",rtl && metrics.find((item:{limitationsAr?:string})=>item?.limitationsAr)?.limitationsAr),
+          value("تاريخ القياس","Measured",analysis.createdAt?.slice(0,10)),
+          value("تاريخ الاعتماد","Approved",signed && analysis.approvedAt?.slice(0,10)),
+        ].filter(Boolean);
+        if (notes.length || methodRows.length) {
+          add(section,title+" · "+badge,notes,`-source-${index}`);
+          table(section,`methods-${index}`,title+" · "+badge,
+            [tr("القياس","Measure"),tr("الطريقة والمرجع المسجلان","Recorded method and reference")],methodRows,[4,8]);
+        }
+      }
       const slides = grouped.get(section) ?? [];
       const perPage = annotated ? 5 : 8;
       for (let start = 0; start < rows.length; start += perPage) {
         const page = rows.slice(start, start + perPage);
         slides.push({
           id: `${section}-${index}-${start}`, titleAr: title, subtitleAr: caseLabel,
-          approvalBadgeAr: [badge, analysis.linkedMediaId, analysis.createdAt?.slice(0,10)].filter(Boolean).join(" · "), footerAr: input.clinicName, rtl,
+          approvalBadgeAr: [badge, input.studio ? source && photoLabel(source,rtl) : analysis.linkedMediaId, (!input.studio || source?.takenOn !== analysis.createdAt?.slice(0,10)) && analysis.createdAt?.slice(0,10)].filter(Boolean).join(" · "), footerAr: input.clinicName, rtl,
           bulletsAr: page.map(row => row.slice(classified ? 1 : 0).join(" · ")),
           tables: [{
             x: inEmu(0.7), y: inEmu(1.6), cx: inEmu(12), cy: inEmu(4.6),
@@ -355,6 +432,23 @@ export function buildCasePresentationDeck(input: {
         [tr("المشكلة", "Problem"), tr("الأولوية", "Priority"), tr("الحالة", "Status")],
         problems.map(p => [p.title, p.priority || "—", p.status || "—"]), [8,2,2]);
     }
+    if (input.studio) {
+      const descriptions = problems.filter(p => typeof p.description==="string" && p.description.trim() && p.description!==p.title);
+      table("problem_diagnosis","detail",tr("وصف المشكلات","Problem details"),
+        [tr("المشكلة","Problem"),tr("الوصف","Description")],descriptions.map(p=>[p.title,p.description]),[4,8]);
+      const evidence: string[][] = [];
+      for (const problem of problems) {
+        if (!Array.isArray(problem.evidenceLinks)) continue;
+        for (const link of problem.evidenceLinks) {
+          if (link?.type==="exam" && link.refId==="manual" && typeof link.label==="string" && link.label.trim())
+            evidence.push([problem.title,link.label]);
+        }
+      }
+      table("problem_diagnosis","evidence",tr("القرائن المسجلة","Recorded evidence"),
+        [tr("المشكلة","Problem"),tr("الدليل","Evidence")],evidence,[4,8]);
+      if (!Array.isArray(core?.problems)) add("problem_diagnosis",tr("المشكلات المسجلة","Recorded problems"),
+        record.problems.filter(p=>p.approved || review).map(p=>[p.titleAr,p.detailsAr,p.severity].filter(Boolean).join(" · ")),"-record");
+    }
     add("problem_diagnosis", !diagnosisSigned ? tr("التشخيص للمراجعة", "Diagnosis for review") : tr("التشخيص المعتمد", "Approved diagnosis"), [
       value("التشخيص", "Diagnosis", diagnosis.finalDiagnosisAr),
       value("التصنيف الهيكلي", "Skeletal class", diagnosis.skeletalClass),
@@ -376,9 +470,21 @@ export function buildCasePresentationDeck(input: {
   if (review || planSigned) {
     add("treatment_plan", !planSigned ? tr("خطة العلاج للمراجعة", "Plan for review") : tr("خطة العلاج المعتمدة", "Approved treatment plan"), [
       ...plan.primaryGoals.map(goal => value("الهدف", "Goal", goal)),
-      value("خطة العلاج", "Treatment mechanics", plan.mechanicsSummary),
+      !input.studio || !core?.treatmentPlan?.mechanotherapy ? value("خطة العلاج", "Treatment mechanics", plan.mechanicsSummary) : "",
+      ...(input.studio ? [
+        value("أسلوب العلاج","Modality",plan.treatmentModality),
+        value("القلع","Extraction",plan.extractionPlan),
+        value("أسنان القلع","Extraction FDI",plan.extractionTeethFdi.join(" · ")),
+        value("المخاطر التي نوقشت","Discussed risks",plan.risksDiscussed),
+        !core?.treatmentPlan?.mechanotherapy?.anchoragePlan ? value("الارتكاز","Anchorage",plan.anchoragePlan) : "",
+        !core?.treatmentPlan?.mechanotherapy?.bracketPrescription ? value("نظام الحاصرات","Bracket system",plan.bracketSystem) : "",
+      ] : []),
       numLine("المدة المتوقعة", "Duration", plan.estimatedDurationMonths, tr("شهر", "months")),
     ]);
+  }
+  if (input.studio && (review || planSigned) && !core?.treatmentPlan?.phases?.length && Array.isArray(plan.phaseBreakdown)) {
+    add("mechanics",tr("مراحل الخطة","Plan phases"),plan.phaseBreakdown.map(p =>
+      [p?.phase,p?.objective,p?.wiresOrAppliance,numLine("المدة","Duration",p?.estimatedMonths,tr("شهر","months"))].filter(Boolean).join(" · ")),"-legacy");
   }
   const signedPlan = record.orthoCoreCase?.treatmentPlan as import("../components/ortho/orthocore/types/ortho").TreatmentPlan | undefined;
   if (signedPlan && (review || (planSigned && signedPlan.approvedAt && signedPlan.approvedBy))) {
@@ -423,7 +529,10 @@ export function buildCasePresentationDeck(input: {
     ], "-requirements");
     const spec = signedPlan.mechanotherapy;
     const mechanics = [
-      value("نوع الجهاز", "Appliance", spec?.applianceType),
+      value("نوع الجهاز", "Appliance",input.studio ? spec?.applianceType?.replaceAll("_"," ") : spec?.applianceType),
+      input.studio ? value("مقاس الفتحة","Slot size",spec?.slotSize) : "",
+      input.studio && spec?.orthoPhase ? value("مرحلة الخطة","Plan phase",rtl ? PHASE_LABEL[spec.orthoPhase] : spec.orthoPhase) : "",
+      input.studio && input.clinicalNotes ? value("ملاحظات الميكانيكا","Mechanics notes",spec?.notes) : "",
       value("وصفة الحاصرات", "Bracket prescription", spec?.bracketPrescription),
       value("الأقواس", "Arches", spec?.arches),
       value("الأجهزة المساعدة", "Auxiliaries", Array.isArray(spec?.auxiliaries) && spec.auxiliaries.join(" · ")),
@@ -438,7 +547,7 @@ export function buildCasePresentationDeck(input: {
       ...(Array.isArray(spec?.auxiliaryItems) ? spec.auxiliaryItems : [])]) {
       if (!device) continue;
       const info = "activationProtocol" in device ? device.activationProtocol : [device.site, device.spec].filter(Boolean).join(" · ");
-      mechanics.push([rtl ? device.nameAr : device.nameEn, device.arch, info, device.status].filter(Boolean).join(" · "));
+      mechanics.push([rtl ? device.nameAr : device.nameEn, device.arch, info, input.studio && device.placedDate, device.status].filter(Boolean).join(" · "));
     }
     if (Array.isArray(signedPlan.phases)) {
       for (const phase of signedPlan.phases) {
@@ -475,6 +584,20 @@ export function buildCasePresentationDeck(input: {
       follow.followUpSchedule.filter(item => item && (item.intervalLabel || item.dueDate || item.completedDate))
         .map(item => [item.intervalLabel || "—", item.dueDate || "—", item.completedDate || "—", item.status || "—"]), [4,3,3,2]);
   }
+  if (input.studio) {
+    if (input.clinicalNotes && Array.isArray(follow?.followUpSchedule)) {
+      add("retention_plan",tr("متابعة التثبيت","Follow-up observations"),
+        follow.followUpSchedule.map(v=>value(v?.intervalLabel,v?.intervalLabel,v?.notes)),"-observations");
+    }
+    const repairs = Array.isArray(follow?.repairsAndReplacements) ? follow.repairsAndReplacements : [];
+    table("retention_plan","repair",tr("الإصلاحات والاستبدال","Repairs and replacements"),
+      [tr("التاريخ","Date"),tr("الفك","Arch"),tr("المشكلة","Issue"),tr("الإجراء","Action")],
+      repairs.filter(v=>v?.date || v?.issue || v?.actionTaken).map(v=>[v.date,v.jaw,v.issue,v.actionTaken].map(x=>x||"—")),[2,2,4,4]);
+    table("retention_plan","recalls",tr("زيارات التثبيت","Retention reviews"),
+      [tr("التاريخ","Date"),tr("الفترة","Interval"),tr("التعاون","Compliance"),tr("المثبت","Integrity"),tr("ملاحظات","Observations")],
+      record.retention.followups.filter(v=>v?.date).map(v=>[v.date,v.intervalLabel,v.compliance,v.retainerIntegrity,
+        [v.relapseObserved && tr("انتكاس مسجل","Recorded relapse"),input.clinicalNotes && v.notes].filter(Boolean).join(" · ")].map(x=>x||"—")),[2,2,2,2,4]);
+  }
   const displayPhase = (phase: PresentationSessionInput["phase"]) =>
     rtl && phase && Object.hasOwn(PHASE_LABEL, phase) ? PHASE_LABEL[phase as OrthoPhase] : phase;
   const visits = input.sessionSummaries ?? [];
@@ -490,6 +613,7 @@ export function buildCasePresentationDeck(input: {
       value("التاريخ", "Date", session.date),
       value("المرحلة", "Phase", displayPhase(session.phase)),
       value("الإجراء", "Procedure", session.done),
+      input.studio && input.clinicalNotes ? value("تطور الجلسة","Visit progress",session.progressNotes) : "",
       value("السلك العلوي", "Upper wire", session.upperWire),
       value("السلك السفلي", "Lower wire", session.lowerWire),
       value("المطاطات", "Elastics", session.elastics),
@@ -504,7 +628,9 @@ export function buildCasePresentationDeck(input: {
   const initialIds: number[] = [];
   const photos: PresentationSlideContent[] = [];
   const seen = new Set<number>();
-  for (const asset of input.mediaAssets ?? []) {
+  const selectedAssets = input.studio ? [...input.mediaAssets ?? []].sort((a,b) =>
+    (a.stage ?? "Z").localeCompare(b.stage ?? "Z") || (a.takenOn ?? "").localeCompare(b.takenOn ?? "")) : input.mediaAssets ?? [];
+  for (const asset of selectedAssets) {
     if (seen.has(asset.docId)) continue;
     seen.add(asset.docId);
     const size = imageSize(Buffer.from(asset.bytes.buffer, asset.bytes.byteOffset, asset.bytes.byteLength));
@@ -523,14 +649,14 @@ export function buildCasePresentationDeck(input: {
     }
     const scale = Math.min(inEmu(11.5) / size.width, inEmu(4.65) / size.height);
     const cx = Math.round(size.width * scale), cy = Math.round(size.height * scale);
-    const label = `${tr("مستند", "Document")} #${asset.docId}`;
+    const label = input.studio ? photoLabel(asset,rtl) : `${tr("مستند", "Document")} #${asset.docId}`;
     const section = asset.adjustmentId ? "sessions_timeline" : asset.panoramic ? "opg" : asset.mode === "ceph" ? "ceph_trace"
       : asset.mode === "frontal" ? "proportions" : asset.mode?.startsWith("intraoral_") ? "clinical_exam" : "photo_results";
     const target = grouped.get(section) ?? [];
     const trace = traces.get(asset.docId);
     const photo: PresentationSlideContent = {
       id: `photo-${asset.docId}`, titleAr: asset.title || tr("صورة الحالة", "Case photograph"),
-      subtitleAr: [caseLabel, asset.stage, asset.panoramic && "OPG", asset.adjustmentId && `#${asset.adjustmentId}`].filter(Boolean).join(" · "),
+      subtitleAr: input.studio ? "" : [caseLabel, asset.stage, asset.panoramic && "OPG", asset.adjustmentId && `#${asset.adjustmentId}`].filter(Boolean).join(" · "),
       approvalBadgeAr: [label, trace?.tag].filter(Boolean).join(" · "), bulletsAr: [], footerAr: input.clinicName, rtl,
       photoIds: [asset.docId], photoAspect: size.width / size.height, drawing: trace?.drawing,
       images: [{ bytes: asset.bytes, ext: asset.ext, x: Math.round((12192000 - cx) / 2),
@@ -566,11 +692,64 @@ export function buildCasePresentationDeck(input: {
     }
     grouped.set("initial_montage", montage);
   }
+  if (input.studio) {
+    const boards=photoBoards([...new Map((input.mediaAssets ?? []).map(a=>[a.docId,a])).values()],rtl,input.clinicName);
+    grouped.set("initial_montage",boards.filter(b=>b.id.startsWith("montage-T0")));
+    const progress=boards.filter(b=>!b.id.startsWith("montage-T0"));
+    if (!input.selectedSlideIds || input.selectedSlideIds.includes("sessions_timeline")) {
+      const later = new Map(selectedAssets.filter(a=>a.stage && ["T1","T2","T3"].includes(a.stage) && !a.adjustmentId)
+        .map(a=>[a.docId,a.stage!]));
+      const byStage = new Map<string,PresentationSlideContent[]>();
+      for (const section of ["photo_results","proportions","clinical_exam","opg","ceph_trace"]) {
+        if (input.selectedSlideIds && !input.selectedSlideIds.includes(section)) continue;
+        const remaining=(grouped.get(section) ?? []).filter(s=>{
+          const stage=s.photoIds?.length===1 && later.get(s.photoIds[0]);
+          if (!stage) return true;
+          const existing=byStage.get(stage) ?? [];
+          existing.push(s);
+          byStage.set(stage,existing);
+          return false;
+        });
+        grouped.set(section,remaining);
+      }
+      const visits=grouped.get("sessions_timeline") ?? [];
+      for (const stage of ["T1","T2","T3"]) {
+        visits.push(...progress.filter(b=>b.id.startsWith("montage-"+stage)),...byStage.get(stage) ?? []);
+      }
+      grouped.set("sessions_timeline",visits);
+    }
+    if (progress.length) grouped.set("sessions_timeline",[...grouped.get("sessions_timeline") ?? [],...progress.filter(b=>b.id.startsWith("comparison-"))]);
+  }
   grouped.set("selected_photos", photos);
   const ordered = new Set(input.selectedSlideIds ?? grouped.keys());
   // A positive, explicit photo selection always gets one slide per document.
   ordered.add("selected_photos");
-  const slides = [...ordered].flatMap(id => grouped.get(id) ?? []);
+  let slides = [...ordered].flatMap(id => grouped.get(id) ?? []);
+  if (input.studio) {
+    // Keep the clinical narrative uninterrupted. Move supporting material,
+    // not numerical results, to a labelled appendix in the same selection.
+    const appendix = slides.filter(s=>/-(?:methods|source)-[0-9]/.test(s.id));
+    if (appendix.length) {
+      const details = new Set(appendix);
+      slides = slides.filter(s=>!details.has(s));
+      slides.push(...appendix.map(s=>({...s,subtitleAr:tr("ملحق الطرق والمراجع","Methods and references")})));
+    }
+  }
+  if (input.studio && slides[0]?.id==="cover") {
+    // Pull the opening brief exclusively from selected, already gated sections.
+    const summary: string[]=[];
+    for (const id of ["case_history","problem_diagnosis-findings","problem_diagnosis","treatment_plan"]) {
+      const pos=slides.findIndex(s=>s.id===id);
+      if(pos<0) continue;
+      const line=slides[pos].bulletsAr[0];
+      if (!line || line.length>170) continue;
+      summary.push(line);
+      if (slides[pos].bulletsAr.length===1) slides.splice(pos,1);
+      else slides[pos]={...slides[pos],bulletsAr:slides[pos].bulletsAr.slice(1)};
+    }
+    if (summary.length) slides.splice(1,0,{id:"summary", titleAr:tr("الملخص السريري","Clinical summary"),
+      subtitleAr:caseLabel,approvalBadgeAr:"",footerAr:input.clinicName,bulletsAr:summary,rtl});
+  }
   if (!slides.length) {
     slides.push({
       id: "case", titleAr: caseLabel, subtitleAr: patientLabel, bulletsAr: [tr("لا توجد بيانات محددة للعرض.", "No recorded content was selected.")],
@@ -734,10 +913,13 @@ function buildTableGraphicFrameXml(tbl: EmbeddedSlideTable, shapeId: number): st
       const cells = tbl.headers
         .map((_, cIdx) => {
           const val = row[cIdx] ?? "—";
+          const rtl = /[\u0621-\u064A]/.test(val);
+          const algn = rtl ? "r" : "l";
+          const rtlAttr = rtl ? ' rtl="1"' : ' rtl="0"';
           return `<a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p><a:pPr algn="${algn}"${rtlAttr}/><a:r><a:rPr lang="ar-SA" sz="${sz}" dirty="0"><a:solidFill><a:srgbClr val="0F172A"/></a:solidFill><a:latin typeface="Arial"/><a:ea typeface="Arial"/><a:cs typeface="Arial"/></a:rPr><a:t>${xmlEscape(val)}</a:t></a:r></a:p></a:txBody><a:tcPr marL="70000" marR="70000" marT="40000" marB="40000" anchor="ctr">${cellBorder}<a:solidFill><a:srgbClr val="${fill}"/></a:solidFill></a:tcPr></a:tc>`;
         })
         .join("");
-      return `<a:tr h="${rowH}">${cells}</a:tr>`;
+      return `<a:tr h="${tbl.heights?.[rIdx+1] ?? rowH}">${cells}</a:tr>`;
     })
     .join("");
 
@@ -746,9 +928,9 @@ function buildTableGraphicFrameXml(tbl: EmbeddedSlideTable, shapeId: number): st
     <p:xfrm><a:off x="${tbl.x}" y="${tbl.y}"/><a:ext cx="${totalGridW}" cy="${tbl.cy}"/></p:xfrm>
     <a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table">
       <a:tbl>
-        <a:tblPr firstRow="1" bandRow="1"><a:tableStyleId>{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}</a:tableStyleId></a:tblPr>
+        <a:tblPr firstRow="1" bandRow="1" rtl="${tbl.rtl ? 1 : 0}"><a:tableStyleId>{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}</a:tableStyleId></a:tblPr>
         <a:tblGrid>${gridCols}</a:tblGrid>
-        <a:tr h="${Math.max(340000, rowH)}">${headerCells}</a:tr>
+        <a:tr h="${tbl.heights?.[0] ?? Math.max(340000, rowH)}">${headerCells}</a:tr>
         ${bodyRows}
       </a:tbl>
     </a:graphicData></a:graphic>
@@ -791,7 +973,7 @@ function buildPicShapeXml(img: EmbeddedSlideImage, rId: string, shapeId: number)
     ? `<p:sp>
         <p:nvSpPr><p:cNvPr id="${shapeId + 1}" name="Cap${shapeId}"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>
         <p:spPr>
-          <a:xfrm><a:off x="${img.x}" y="${img.y + img.cy - 240000}"/><a:ext cx="${img.cx}" cy="240000"/></a:xfrm>
+          <a:xfrm><a:off x="${img.captionBox?.x ?? img.x}" y="${img.captionBox?.y ?? img.y+img.cy-240000}"/><a:ext cx="${img.captionBox?.cx ?? img.cx}" cy="${img.captionBox ? 354000 : 240000}"/></a:xfrm>
           <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
           <a:solidFill><a:srgbClr val="0D2137"/></a:solidFill>
           <a:ln><a:noFill/></a:ln>
@@ -835,9 +1017,9 @@ function buildSlideXmlAndRels(
   totalSlides: number,
   mediaCollector: Array<{ fileName: string; bytes: Uint8Array }>,
   mediaByDigest: Map<string, string>,
+  branded: boolean,
 ): { slideXml: string; relsXml: string } {
   const rtl = slide.rtl !== false;
-  const rtlAttr = rtl ? ' algn="r" rtl="1"' : ' algn="l" rtl="0"';
   let shapeId = 10;
   const relEntries: string[] = [
     `<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>`,
@@ -888,73 +1070,82 @@ function buildSlideXmlAndRels(
     }
   }
 
-  // Fallback standard content card if slide has neither images nor tables nor cards
-  if (extraShapes.length === 0) {
-    extraShapes.push(
-      buildCardShapeXml(
-        {
-          x: inEmu(0.6),
-          y: inEmu(1.55),
-          cx: inEmu(12.1),
-          cy: inEmu(4.85),
-          title: slide.isCover ? slide.subtitleAr : undefined,
-          bullets: slide.bulletsAr,
-          accentHex: slide.isCover ? "F5922E" : "1A3A5C",
-          rtl,
-          fontSizePt: slide.isCover ? 17 : 15,
-        },
-        shapeId++,
-      ),
-    );
+  // A dedicated brand relationship keeps the logo independent of clinical
+  // pictures, their dimensions, tracing and the teaching export.
+  const cover = slide.isCover;
+  const brand = "0D2137", accent = "F5922E";
+  if (branded) relEntries.push('<Relationship Id="rBrand" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../branding/center.png"/>');
+  const shape = (x:number,y:number,w:number,h:number,fill:string,text="",size=14,color=brand,
+    bold=false,align=rtl?"r":"l",name="Panel") => {
+    const id=shapeId++;
+    const direction=/[\u0621-\u064A]/.test(text);
+    const bg=fill==="logo" ? '<a:blipFill><a:blip r:embed="rBrand"/><a:stretch><a:fillRect/></a:stretch></a:blipFill>'
+      : fill ? `<a:solidFill><a:srgbClr val="${fill}"/></a:solidFill>` : "<a:noFill/>";
+    return `<p:sp><p:nvSpPr><p:cNvPr id="${id}" name="${name}-${id}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+      <p:spPr><a:xfrm><a:off x="${inEmu(x)}" y="${inEmu(y)}"/><a:ext cx="${inEmu(w)}" cy="${inEmu(h)}"/></a:xfrm>
+      <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>${bg}<a:ln><a:noFill/></a:ln></p:spPr>
+      ${text ? `<p:txBody><a:bodyPr anchor="ctr" wrap="square" lIns="0" rIns="0" tIns="0" bIns="0"><a:normAutofit/></a:bodyPr><a:lstStyle/>
+      <a:p><a:pPr algn="${align}" rtl="${direction ? 1 : 0}"/><a:r><a:rPr lang="${direction?"ar-SA":"en-US"}" b="${bold?1:0}" sz="${Math.round(size*100)}">
+      <a:solidFill><a:srgbClr val="${color}"/></a:solidFill><a:latin typeface="Arial"/><a:cs typeface="Arial"/></a:rPr>
+      <a:t>${xmlEscape(text)}</a:t></a:r></a:p></p:txBody>` : ""}</p:sp>`;
+  };
+  const art:string[]=[];
+  const align=rtl?"r":"l";
+  if (cover) {
+    const x=rtl?4.85:.74;
+    const side=rtl?0:9.11;
+    art.push(shape(side,0,4.22,7.5,"1A3A5C"),shape(rtl?4.17:9.11,0,.055,7.5,accent),
+      shape(x,.63,7.72,.65,"",slide.footerAr,16,"FFFFFF",true),
+      shape(rtl?11.55:x,1.78,1.04,.055,accent),
+      shape(x,2.12,7.72,1.12,"",slide.titleAr,33,"FFFFFF",true),
+      shape(x,6.5,7.72,.55,"",slide.approvalBadgeAr,14,accent,true));
+    if (branded) art.push(shape(side+.55,2.36,3.11,2.631,"logo"));
+    let y=3.56;
+    for(const [i,line] of slide.bulletsAr.entries()) {
+      const h=.47*Math.max(1,Math.ceil(line.length/38));
+      art.push(shape(x,y,7.72,h,"",line,i?15:19,i?"CBD5E1":"FFFFFF",!i));
+      y+=h+.08;
+    }
+  } else {
+    const x=rtl?.55:1.89;
+    art.push(shape(0,0,13.334,1.24,brand),shape(0,1.24,13.334,.042,accent));
+    if (branded) art.push(shape(rtl?.45:11.94,.18,1.02,.863,"logo"));
+    const title=slide.titleAr;
+    art.push(shape(x,.10,10.9,.66,"",title,title.length>77?14:title.length>55?18:23,"FFFFFF",true),
+      shape(x,.79,10.9,.31,"",[slide.subtitleAr,slide.approvalBadgeAr].filter(Boolean).join("   ·   "),11.5,"F8B56D"),
+      shape(.55,6.85,12.23,.015,"CBD5E1"),
+      shape(rtl?1.75:.55,6.97,11,.3,"",slide.footerAr,10,"475569",false,align),
+      shape(rtl?.52:11.55,6.96,1.24,.32,"",slideNum+" / "+totalSlides,11,brand,true,"ctr"),
+      shape(.55,6.833,12.23*slideNum/totalSlides,.043,accent));
+    if (!extraShapes.length) {
+      const costs=slide.bulletsAr.map(t=>Math.ceil(t.length/78)+.5);
+      const available=4.97/(costs.reduce((a,b)=>a+b,0)||1);
+      const heights=costs.map(c=>Math.min(available*c,Math.max(1.04,c*.47)));
+      let y=1.5+(5.03-heights.reduce((a,b)=>a+b,0))/2;
+      slide.bulletsAr.forEach((line,i)=>{
+        const h=heights[i]-.08;
+        const sep=line.indexOf(" · ");
+        const labelled=slide.id==="summary" && sep>0 && sep<=30 && line.length<76;
+        art.push(shape(.65,y,12.03,h,"FFFFFF"),shape(rtl?12.62:.65,y,.06,h,i===0?accent:"3D7AB5"));
+        if(labelled){
+          art.push(shape(rtl?9.48:.95,y,2.9,h,"",line.slice(0,sep),13,"1A3A5C",true),
+            shape(rtl?9.29:4,y+h*.18,.015,h*.64,"CBD5E1"),
+            shape(rtl?.95:4.25,y,8.13,h,"",line.slice(sep+3),15,brand));
+        } else art.push(shape(.95,y,11.44,h,"",line,15,brand));
+        y+=heights[i];
+      });
+    }
   }
 
-  const headerBg = slide.isCover ? "0D2137" : "0D2137";
   const slideXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">
   <p:cSld name="Slide ${slideNum}">
-    <p:bg><p:bgPr><a:solidFill><a:srgbClr val="F2F6FB"/></a:solidFill><a:effectLst/></p:bgPr></p:bg>
+    <p:bg><p:bgPr><a:solidFill><a:srgbClr val="${cover?brand:"F2F6FB"}"/></a:solidFill><a:effectLst/></p:bgPr></p:bg>
     <p:spTree>
       <p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>
       <p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>
-      <p:sp>
-        <p:nvSpPr><p:cNvPr id="2" name="HeaderBar"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
-        <p:spPr>
-          <a:xfrm><a:off x="0" y="0"/><a:ext cx="12192000" cy="1160000"/></a:xfrm>
-          <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
-          <a:solidFill><a:srgbClr val="${headerBg}"/></a:solidFill>
-          <a:ln><a:noFill/></a:ln>
-        </p:spPr>
-        <p:txBody>
-          <a:bodyPr wrap="square" lIns="340000" rIns="340000" tIns="140000" bIns="100000"/>
-          <a:lstStyle/>
-          <a:p><a:pPr${rtlAttr}/><a:r><a:rPr lang="ar-SA" sz="2400" b="1" dirty="0"><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill><a:latin typeface="Arial"/><a:ea typeface="Arial"/><a:cs typeface="Arial"/></a:rPr><a:t>${xmlEscape(slide.titleAr)}</a:t></a:r></a:p>
-          <a:p><a:pPr${rtlAttr}/><a:r><a:rPr lang="ar-SA" sz="1250" dirty="0"><a:solidFill><a:srgbClr val="F5922E"/></a:solidFill><a:latin typeface="Arial"/><a:ea typeface="Arial"/><a:cs typeface="Arial"/></a:rPr><a:t>${xmlEscape(slide.subtitleAr)}  ·  ${xmlEscape(slide.approvalBadgeAr)}</a:t></a:r></a:p>
-        </p:txBody>
-      </p:sp>
-      <p:sp>
-        <p:nvSpPr><p:cNvPr id="3" name="AccentRule"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
-        <p:spPr>
-          <a:xfrm><a:off x="0" y="1160000"/><a:ext cx="12192000" cy="52000"/></a:xfrm>
-          <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
-          <a:solidFill><a:srgbClr val="F5922E"/></a:solidFill>
-          <a:ln><a:noFill/></a:ln>
-        </p:spPr>
-      </p:sp>
-      ${extraShapes.join("\n      ")}
-      <p:sp>
-        <p:nvSpPr><p:cNvPr id="5" name="Footer"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>
-        <p:spPr>
-          <a:xfrm><a:off x="457200" y="6420000"/><a:ext cx="11277600" cy="340000"/></a:xfrm>
-          <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
-          <a:noFill/>
-          <a:ln><a:noFill/></a:ln>
-        </p:spPr>
-        <p:txBody>
-          <a:bodyPr wrap="square"/>
-          <a:lstStyle/>
-          <a:p><a:pPr${rtlAttr}/><a:r><a:rPr lang="ar-SA" sz="1000" dirty="0"><a:solidFill><a:srgbClr val="64748B"/></a:solidFill><a:latin typeface="Arial"/><a:ea typeface="Arial"/><a:cs typeface="Arial"/></a:rPr><a:t>${xmlEscape(slide.footerAr)}  (${slideNum}/${totalSlides})</a:t></a:r></a:p>
-        </p:txBody>
-      </p:sp>
+      ${art.join("")}
+      ${extraShapes.join("")}
     </p:spTree>
   </p:cSld>
   <p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>
@@ -1017,7 +1208,7 @@ const THEME1_XML = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 </a:theme>`;
 
 export function generateEditablePptxBytes(deck: PresentationDeck): Uint8Array {
-  const slides =
+  const slides = layoutSlides(
     deck.slides.length > 0
       ? deck.slides
       : [
@@ -1029,12 +1220,12 @@ export function generateEditablePptxBytes(deck: PresentationDeck): Uint8Array {
             approvalBadgeAr: "سجل تقويم",
             footerAr: deck.clinicName,
           },
-        ];
+        ]);
 
   const mediaCollector: Array<{ fileName: string; bytes: Uint8Array }> = [];
   const mediaByDigest = new Map<string, string>();
   const builtSlides = slides.map((slide, i) =>
-    buildSlideXmlAndRels(slide, i + 1, slides.length, mediaCollector, mediaByDigest),
+    buildSlideXmlAndRels(slide, i + 1, slides.length, mediaCollector, mediaByDigest, !deck.anonymized),
   );
 
   const slideOverrides = slides
@@ -1060,8 +1251,8 @@ export function generateEditablePptxBytes(deck: PresentationDeck): Uint8Array {
     .join("");
 
   const isoNow = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
-  const safeTitle = xmlEscape(`عرض حالة تقويم — ${deck.displayPatientLabel}`);
-  const safeCreator = xmlEscape(deck.clinicName);
+  const safeTitle = deck.anonymized ? "Orthodontics" : "عرض حالة تقويم الأسنان";
+  const safeCreator = deck.anonymized ? "" : xmlEscape(deck.clinicName);
   const defaultRtl = slides[0]?.rtl !== false;
 
   const files: ZipEntryInput[] = [
@@ -1103,8 +1294,8 @@ export function generateEditablePptxBytes(deck: PresentationDeck): Uint8Array {
   <dc:creator>${safeCreator}</dc:creator>
   <cp:lastModifiedBy>${safeCreator}</cp:lastModifiedBy>
   <cp:revision>1</cp:revision>
-  <dcterms:created xsi:type="dcterms:W3CDTF">${isoNow}</dcterms:created>
-  <dcterms:modified xsi:type="dcterms:W3CDTF">${isoNow}</dcterms:modified>
+  ${deck.anonymized ? "" : `<dcterms:created xsi:type="dcterms:W3CDTF">${isoNow}</dcterms:created>
+  <dcterms:modified xsi:type="dcterms:W3CDTF">${isoNow}</dcterms:modified>`}
 </cp:coreProperties>`,
     },
     {
@@ -1237,6 +1428,8 @@ export function generateEditablePptxBytes(deck: PresentationDeck): Uint8Array {
     },
   ];
 
+  if (!deck.anonymized) files.push({name:"ppt/branding/center.png",
+    content:readFileSync(join(process.cwd(),"public","logo-white.png"))});
   // Add binary image parts inside ppt/media/
   for (const m of mediaCollector) {
     files.push({

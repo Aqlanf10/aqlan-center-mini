@@ -3,7 +3,10 @@ import type { OrthoWorkspaceRecord } from "./ortho-workspace-types";
 
 // Separate output model: no patient object, media, user-supplied captions,
 // filenames, dates, clinical narrative, identifiers or drawing coordinates.
-const codes = new Set(`SNA SNB ANB WITS_MM FMA SN_GOGN IMPA FMIA INTERINCISAL U1_SN U1_NA_DEG U1_NA_MM
+const codes = new Set(`SNA SNB ANB SND CONV FH_AB JARABAK AB_MAND PP_FH SN_OCCL POG_NB_D U1_APOG YAXIS Y_AXIS_FH AB_PLANE A_NPERP CANT_OCCLUSAL CONVEXITY_DEG FACIAL_ANGLE KIM_CF L1_OP_DOWNS MM_DIFF POG_NPERP
+  INTRA_BUCCAL_OJ_MM INTRA_CANINE_SAGITTAL_MM INTRA_GOLDEN_RATIO INTRA_MOLAR_SAGITTAL_MM INTRA_OCCLUSAL_CANT INTRA_OVERBITE_MM
+  INTRA_OVERBITE_PCT INTRA_U1_INCLINATION INTRA_ZENITH_CANT OCC_ARCH_DEPTH OCC_ARCH_RATIO OCC_INTERCANINE_W OCC_INTERMOLAR_W
+  OCC_INTERPREMOLAR_W OCC_TRANSVERSE_SYMMETRY BOLTON_ANT WITS_MM FMA SN_GOGN IMPA FMIA INTERINCISAL U1_SN U1_NA_DEG U1_NA_MM
   L1_NB_DEG L1_NB_MM LAFH LAFH_RATIO JARABAK_SUM ARTICULAR_ANGLE GONIAL_ANGLE SADDLE_ANGLE FACIAL_AXIS
   NASOLABIAL NASOLABIAL_PN LS_ELINE LI_ELINE ODI APDI CO_A CO_GN OVERJET OVERBITE
   FACIAL_UPPER_THIRD FACIAL_MID_THIRD FACIAL_LOWER_THIRD COMMISSURE_CANT MIDLINE_SHIFT_PHOTO NOSE_MOUTH_RATIO
@@ -26,6 +29,12 @@ export function teachingPresentation(record: OrthoWorkspaceRecord, lang: "ar" | 
     ["cast_bolton", ["model_results", tr("الأسنان الدائمة", "Permanent dentition")]],
     ["mixed_dentition", ["model_results", tr("الأسنان المختلطة", "Mixed dentition")]],
   ]);
+  const views = new Map([
+    ["intraoral_left",tr("يسار","Left")],["intraoral_right",tr("يمين","Right")],
+    ["intraoral_upper",tr("علوي","Upper")],["intraoral_lower",tr("سفلي","Lower")],
+    ["intraoral_frontal",tr("أمامي","Frontal occlusion")],["frontal",tr("الوجه الأمامي","Frontal")],
+    ["profile",tr("الجانب","Profile")],["smile",tr("الابتسامة","Smile")],
+  ]);
   const slides: PresentationSlideContent[] = [];
   const analyses = record.orthoCoreCase?.analyses;
   if (!Array.isArray(analyses)) return null;
@@ -47,7 +56,7 @@ export function teachingPresentation(record: OrthoWorkspaceRecord, lang: "ar" | 
     for (let i = 0; i < rows.length; i += 7) {
       const page = rows.slice(i, i + 7);
       slides.push({
-        id: `teaching-${slides.length + 1}`, titleAr: [group[1], stage].filter(Boolean).join(" · "),
+        id: `teaching-${slides.length + 1}`, titleAr: [group[1], views.get(a.photoViewMode), stage].filter(Boolean).join(" · "),
         subtitleAr: title, footerAr: title, rtl, bulletsAr: [],
         approvalBadgeAr: draft ? tr("مسودة للمراجعة", "Draft for review") : tr("معتمد", "Approved"),
         tables: [{ x: 610000, y: 1450000, cx: 10972800, cy: 4200000, colWidths: [6400800, 2286000, 2286000],
