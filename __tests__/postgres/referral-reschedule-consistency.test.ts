@@ -64,6 +64,9 @@ beforeAll(async () => {
   appointmentRoute = await import("../../app/api/appointments/[id]/route");
   await db.resetPoolForTesting();
   await db.ensureSchema();
+  await q(
+    "INSERT INTO users (id, username, display_name, password_hash, role, is_active) VALUES (1, 'synthetic-reception', 'Synthetic Reception', 'synthetic-hash', 'reception', true) ON CONFLICT DO NOTHING",
+  );
   await db.saveSettings({ "clinic.chairs": "4", "clinic.day_start": "08:00", "clinic.day_end": "20:00" });
   db.invalidateSettingsCache();
   const doctor = async (name: string) => (await q<{ id: number }>(

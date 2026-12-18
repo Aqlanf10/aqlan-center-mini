@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({ session: vi.fn(), references: vi.fn() }));
 vi.mock("@/lib/session", () => ({ requireSession: mocks.session }));
+vi.mock("@/lib/db", () => ({ findUserByUsername: async () => ({ role: "reception", isActive: true, permissions: {} }) }));
 vi.mock("@/lib/treatment-financial-context-db", () => ({ listTreatmentFinancialReferences: mocks.references }));
 import { GET } from "@/app/api/patients/[id]/treatment-financial-context/route";
 

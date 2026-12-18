@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({ session: vi.fn(), buildReport: vi.fn(), getPat
 vi.mock("@/lib/session", () => ({ requireSession: mocks.session }));
 vi.mock("@/lib/reports", async (importOriginal) => ({ ...await importOriginal<typeof import("../lib/reports")>(), buildReport: mocks.buildReport }));
 vi.mock("@/lib/db", async (importOriginal) => ({ ...await importOriginal<typeof import("../lib/db")>(),
+  findUserByUsername: vi.fn(async () => ({ id: 1, username: "synthetic", role: "reception", isActive: true, permissions: {} })),
   getPatient: mocks.getPatient, patientLedger: mocks.patientLedger, getSettingsSafe: mocks.getSettingsSafe,
   patientPlanCurrencies: mocks.patientPlanCurrencies, listPatientPlans: mocks.listPatientPlans,
   // The current print reads the same sources in one snapshot; here it composes the same mocks.

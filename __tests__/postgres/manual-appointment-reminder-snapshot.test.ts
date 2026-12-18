@@ -12,7 +12,13 @@ const { ensureSchema, getAppointment, getPool, resetPoolForTesting } = await imp
 const { recordManualAppointmentReminder, STALE_MANUAL_REMINDER_MESSAGE } = await import("../../lib/manual-appointment-reminder");
 const { PATCH } = await import("../../app/api/appointments/[id]/route");
 
-beforeAll(async () => { await dropPublicSchema(process.env.DATABASE_URL!); await ensureSchema(); });
+beforeAll(async () => {
+  await dropPublicSchema(process.env.DATABASE_URL!);
+  await ensureSchema();
+  await getPool().query(
+    "INSERT INTO users (id, username, display_name, password_hash, role, is_active) VALUES (1, 'synthetic-reception', 'Synthetic Reception', 'synthetic-hash', 'reception', true) ON CONFLICT DO NOTHING",
+  );
+});
 beforeEach(() => auth.requireSession.mockResolvedValue({
   userId: 1, username: "synthetic-reception", role: "reception", expiresAt: Date.now() + 60_000,
 }));

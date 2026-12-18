@@ -274,7 +274,7 @@ it("blocks grants during audit outage with rollback while allowing urgent pure r
   // Pending evidence exists, receipts empty until drain runs
   const beforeDrain = await getPool().query("SELECT target_id, revoked, reason FROM staff_revocation_evidence WHERE target_id=$1", [desk.id]);
   expect(beforeDrain.rows).toHaveLength(1);
-  expect(beforeDrain.rows[0].revoked).toEqual(["canViewOperationalReports", "canCollectPayments"]);
+  expect(beforeDrain.rows[0].revoked).toEqual(["canCollectPayments", "canViewOperationalReports"]);
 
   // Recovery drains exactly once into audit_log and seals staff_revocation_receipts without replay
   await recoverStaffAudits(getPool());
