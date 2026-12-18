@@ -80,6 +80,8 @@ export const HTTP_PERMISSIONS: Readonly<Record<string, Readonly<Partial<Record<H
   "/api/ai/confirmation": { POST: CLINIC },
   "/api/ai/memory": { GET: CLINIC, POST: CLINIC, DELETE: CLINIC },
   "/api/ai/local-llm/status": { GET: ADMIN },
+  "/api/ai/operations": { GET: ADMIN, PUT: ADMIN, POST: ADMIN },
+  "/api/ai/knowledge": { GET: CLINIC, POST: ADMIN, DELETE: ADMIN },
   "/api/appointments": { GET: CLINIC, POST: CLINIC },
   "/api/appointments/[id]": { PATCH: CLINIC, DELETE: ADMIN },
   "/api/appointments/mine": { GET: CLINICAL },

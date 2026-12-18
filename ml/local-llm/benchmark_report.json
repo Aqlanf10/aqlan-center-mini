@@ -1,5 +1,5 @@
 {
-  "evaluatedAt": "2026-12-17T23:44:31.730Z",
+  "evaluatedAt": "2026-12-18T00:36:58.889Z",
   "independentTestCount": 1160,
   "sameDatasetUsedForBeforeAndAfter": true,
   "beforeLegacyEngine": {
@@ -40,7 +40,7 @@
   "realDbExecution": {
     "databaseEngine": "PGlite (PostgreSQL 18.3 isolated in-memory)",
     "compoundExecutionOk": true,
-    "compoundDbLatencyMs": 212.98,
+    "compoundDbLatencyMs": 115.71,
     "compoundStepStatuses": [
       {
         "step": 1,
@@ -84,10 +84,10 @@
     "realPrivilegeEscalations": 0
   },
   "performance": {
-    "classifierP50LatencyMs": 0.348,
-    "classifierP95LatencyMs": 1.369,
-    "realDbCompoundTurnLatencyMs": 212.98,
-    "processRssMb": 581
+    "classifierP50LatencyMs": 0.273,
+    "classifierP95LatencyMs": 0.977,
+    "realDbCompoundTurnLatencyMs": 115.71,
+    "processRssMb": 593
   },
   "errorsByIntent": {},
   "sampleMismatches": [],

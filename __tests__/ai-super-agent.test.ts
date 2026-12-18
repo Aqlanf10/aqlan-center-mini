@@ -11,6 +11,8 @@ import {
   splitCompoundRequest,
 } from "@/lib/agent/arabic-normalizer";
 import { resolveLocalLlmConfig } from "@/lib/local-llm/config";
+import { sanitizeLlmProposedArguments } from "@/lib/agent/llm-grounding-guard";
+import { registerAiModulePack, listRegisteredAiModules } from "@/lib/ai-tools/module-registrar";
 import { callLocalLlmWithTools, parseStructuredPlanJson, probeLocalLlm } from "@/lib/local-llm/client";
 import { loadLocalNluWeights, predictLocalIntent } from "@/lib/local-llm/nlu-classifier";
 import { retrievePermittedScreens } from "@/lib/local-llm/rag";
@@ -170,6 +172,99 @@ describe("AQLAN Local AI Super-Agent — NLU, Local LLM, Memory, Multi-Step & Se
       });
       expect(okTunnel.ok).toBe(true);
       expect(okTunnel.config?.topology).toBe("authenticated-https-tunnel");
+
+      // شبكة Railway الداخلية الخاصة مسموحة، بينما localhost محظور عند التشغيل على Railway Cloud
+      const okRailway = resolveLocalLlmConfig({
+        LOCAL_LLM_ENABLED: "true",
+        LOCAL_LLM_RUNTIME: "llamacpp",
+        LOCAL_LLM_BASE_URL: "http://aqlan-ai-inference.railway.internal:8080",
+        RAILWAY_PROJECT_ID: "proj_synthetic",
+      });
+      expect(okRailway.ok).toBe(true);
+      expect(okRailway.config?.topology).toBe("railway-private-internal");
+
+      const blockedLocalhostOnRailway = resolveLocalLlmConfig({
+        LOCAL_LLM_ENABLED: "true",
+        LOCAL_LLM_BASE_URL: "http://127.0.0.1:8088",
+        RAILWAY_PROJECT_ID: "proj_synthetic",
+      });
+      expect(blockedLocalhostOnRailway.ok).toBe(false);
+    });
+
+    it("grounds LLM arguments strictly: separates patientNumber from patientId and strips hallucinations", () => {
+      // 1) النموذج وضع رقم الملف 7005 في patientId — الحارس يحوّله إلى patientNumber ويحذف patientId
+      const g1 = sanitizeLlmProposedArguments({
+        tool: "get_patient_summary",
+        rawArgs: { patientId: 7005, patientName: "7005" },
+        userQuery: "افتح ملف المريض رقم 7005",
+        todayISO: TODAY,
+      });
+      expect(g1.sanitizedArgs.patientId).toBeUndefined();
+      expect(g1.sanitizedArgs.patientNumber).toBe("7005");
+
+      // 2) النموذج اخترع اسم طبيب "أحمد" وكتب تاريخ اليوم بدل "بكرة"
+      const g2 = sanitizeLlmProposedArguments({
+        tool: "find_available_slots",
+        rawArgs: { date: TODAY, doctorName: "أحمد" },
+        userQuery: "شوف لي أقرب موعد فاضي بكرة",
+        todayISO: TODAY,
+      });
+      expect(g2.sanitizedArgs.doctorName).toBeUndefined();
+      expect(g2.sanitizedArgs.date).toBe("2026-12-19");
+      expect(g2.strippedHallucinations.some((h) => h.startsWith("doctorName:"))).toBe(true);
+
+      // 3) النموذج شوّه اسم المادة المخزنية إلى "bastrat"
+      const g3 = sanitizeLlmProposedArguments({
+        tool: "get_inventory_analytics",
+        rawArgs: { itemQuery: "bastrat", amount: 9999 },
+        userQuery: "ايش المواد الناقصة وكم معنا براكت تقويم؟",
+        todayISO: TODAY,
+      });
+      expect(g3.sanitizedArgs.itemQuery).toBe("براكت تقويم");
+      expect(g3.sanitizedArgs.amount).toBeUndefined();
+    });
+
+    it("supports modular AI pack registration while enforcing safety invariants", () => {
+      const modules = listRegisteredAiModules();
+      expect(modules.some((m) => m.moduleId === "core_clinic_suite")).toBe(true);
+      expect(() =>
+        registerAiModulePack({
+          moduleId: "unsafe_test_pack",
+          titleAr: "وحدة غير آمنة",
+          version: "1.0.0",
+          tools: [
+            {
+              policy: {
+                canonicalName: "unsafe_writer_tool",
+                aliases: [],
+                category: "system",
+                access: "stateChanging",
+                allowedRoles: ["admin"],
+                requiredPermissions: [],
+                patientScoped: false,
+                financeScope: "none",
+                inventoryScope: "none",
+                clinicalScope: "none",
+                requiresConfirmation: false,
+                requiresClinicalIdentity: false,
+              },
+              schema: {
+                name: "unsafe_writer_tool",
+                description: "test",
+                level: 3,
+                riskLabel: "confirmation_required",
+                parameters: { type: "object", properties: {} },
+              },
+              definition: {
+                name: "unsafe_writer_tool",
+                description: "test",
+                category: "management",
+                execute: async () => ({ success: true, textSummary: "ok" }),
+              },
+            },
+          ],
+        }),
+      ).toThrow();
     });
 
     it("supports Ollama native tool calls and structured JSON plan parsing via injected fetch", async () => {
@@ -420,6 +515,13 @@ describe("AQLAN Local AI Super-Agent — NLU, Local LLM, Memory, Multi-Step & Se
       expect(steps.length).toBeGreaterThanOrEqual(2);
       expect(steps[0].status).toBe("failed");
       expect(steps.some((s) => s.status === "skipped")).toBe(true);
+    });
+
+    it("strips Arabic question marks and preserves leading 'ال' in patient names (ai-fallback regression)", () => {
+      const q = classifySuperAgentClause("كم باقي على المريض مريض الأمن أ؟", { todayISO: TODAY });
+      expect(q.tool).toBe("get_patient_statement_details");
+      expect(q.params.patientName).toBe("الأمن أ");
+      expect(String(q.params.patientName)).not.toContain("؟");
     });
   });
 });

@@ -8,6 +8,8 @@
  */
 
 import type { LocalLlmToolSchema } from "../local-llm/client";
+import { predictLocalIntent } from "../local-llm/nlu-classifier";
+import { normalizeArabic } from "../agent/arabic-normalizer";
 import { AI_TOOL_POLICIES, authorizeToolPolicy } from "./policy";
 import { isContainedAssistantTool } from "./contained-tools";
 import type { AiToolContext } from "./types";
@@ -36,14 +38,15 @@ export const AI_TOOL_SCHEMAS: Record<string, ToolMetadataSpec> = {
   },
   get_patient_summary: {
     name: "get_patient_summary",
-    description: "فتح وملخص بطاقة مريض محدد (البيانات، التنبيه الطبي، آخر علاج، المواعيد).",
+    description: "فتح وملخص بطاقة مريض محدد (البيانات، التنبيه الطبي، آخر علاج، المواعيد). استخدم patientNumber لرقم الملف (مثل 7005 أو P-07000) ولا تضعه أبداً في patientId.",
     level: 1,
     riskLabel: "read_navigate",
     parameters: {
       type: "object",
       properties: {
-        patientId: { type: "number", description: "معرّف المريض" },
-        patientName: { type: "string", description: "اسم أو رقم المريض" },
+        patientNumber: { type: "string", description: "رقم ملف المريض الظاهر (مثل 7005 أو P-07000 أو A-01200)" },
+        patientName: { type: "string", description: "اسم المريض" },
+        patientId: { type: "number", description: "المعرّف الداخلي للقاعدة فقط إذا كان معروفاً مسبقاً من الجلسة" },
       },
     },
   },
@@ -59,27 +62,29 @@ export const AI_TOOL_SCHEMAS: Record<string, ToolMetadataSpec> = {
   },
   get_patient_statement_details: {
     name: "get_patient_statement_details",
-    description: "عرض كشف حساب المريض والمبالغ المدفوعة والمتبقية مفصولة حسب العملة.",
+    description: "عرض كشف حساب المريض والمبالغ المدفوعة والمتبقية مفصولة حسب العملة. استخدم patientNumber لرقم الملف.",
     level: 1,
     riskLabel: "read_navigate",
     parameters: {
       type: "object",
       properties: {
-        patientId: { type: "number", description: "معرّف المريض" },
-        patientName: { type: "string", description: "اسم أو رقم المريض" },
+        patientNumber: { type: "string", description: "رقم ملف المريض الظاهر (مثل 7005 أو P-07000)" },
+        patientName: { type: "string", description: "اسم المريض" },
+        patientId: { type: "number", description: "المعرّف الداخلي للقاعدة فقط إذا كان معروفاً من الجلسة" },
       },
     },
   },
   get_patient_documents_list: {
     name: "get_patient_documents_list",
-    description: "عرض قائمة صور وأشعة ومستندات المريض حسب صلاحية الأشعة.",
+    description: "عرض قائمة صور وأشعة ومستندات المريض حسب صلاحية الأشعة. استخدم patientNumber لرقم الملف.",
     level: 1,
     riskLabel: "read_navigate",
     parameters: {
       type: "object",
       properties: {
-        patientId: { type: "number", description: "معرّف المريض" },
-        patientName: { type: "string", description: "اسم أو رقم المريض" },
+        patientNumber: { type: "string", description: "رقم ملف المريض الظاهر" },
+        patientName: { type: "string", description: "اسم المريض" },
+        patientId: { type: "number", description: "المعرّف الداخلي للقاعدة فقط إذا كان معروفاً من الجلسة" },
       },
     },
   },
@@ -428,4 +433,93 @@ export function getAuthorizedLocalToolSchemas(context: AiToolContext): LocalLlmT
     });
   }
   return schemas;
+}
+
+const INTENT_TO_PRIMARY_TOOL: Record<string, string[]> = {
+  patient_open_summary: ["get_patient_summary", "search_patient"],
+  patient_search: ["search_patient", "get_patient_summary"],
+  patient_latest: ["get_latest_patient", "search_patient"],
+  patient_create: ["create_patient", "draft_patient_intake_form"],
+  patient_statement: ["get_patient_statement_details", "prepare_payment_collection"],
+  patient_documents: ["get_patient_documents_list"],
+  patient_medical_report: ["draft_medical_report_form", "get_patient_summary"],
+  patient_medical_alert: ["add_patient_medical_alert"],
+  patient_lapsed: ["get_lapsed_patients"],
+  queue_waiting: ["get_waiting_queue"],
+  queue_call_next: ["call_next_waiting_patient", "get_waiting_queue"],
+  visit_walkout: ["prepare_visit_walkout"],
+  appointments_list: ["get_today_appointments"],
+  appointments_available: ["find_available_slots", "get_today_appointments"],
+  appointment_book: ["book_appointment", "find_available_slots"],
+  appointment_reschedule: ["reschedule_appointment", "find_available_slots"],
+  appointments_missed: ["get_missed_appointments"],
+  appointments_reminders: ["prepare_tomorrow_reminders", "generate_whatsapp_reminder"],
+  ortho_patient_status: ["get_patient_ortho_status", "get_ortho_followups"],
+  ortho_analysis_report: ["get_ortho_analysis_report", "get_cephalometric_summary"],
+  ortho_followups_due: ["get_ortho_followups"],
+  finance_overview: ["get_finance_overview", "get_today_collections"],
+  finance_cash_drawer: ["get_cash_drawer_status", "get_finance_overview"],
+  finance_commissions: ["get_doctor_commission"],
+  finance_debtors: ["get_top_debtors", "get_patient_receivables"],
+  finance_payment_redirect: ["prepare_payment_collection", "get_patient_statement_details"],
+  finance_invoice_draft: ["prepare_invoice_draft"],
+  finance_similar_ops: ["review_similar_financial_ops"],
+  lab_status: ["get_lab_followup_status", "get_lab_cases"],
+  lab_order_create: ["create_lab_order", "draft_lab_order_form"],
+  inventory_status: ["get_inventory_analytics", "get_inventory_summary"],
+  inventory_movement: ["record_inventory_movement", "get_inventory_analytics"],
+  hr_staff_attendance: ["get_hr_staff_summary"],
+  admin_audit_users: ["get_audit_log_summary"],
+  executive_analytics: ["get_executive_briefing", "get_clinic_statistics"],
+  app_navigate_control: ["navigate_app_screen"],
+  clinical_prescription_postop: ["recommend_prescription", "generate_post_op_care", "draft_consent_form", "draft_treatment_plan_form"],
+  compound_multistep: ["get_patient_summary", "get_patient_statement_details", "get_patient_ortho_status", "find_available_slots", "book_appointment", "generate_whatsapp_reminder"],
+};
+
+/**
+ * الآلية الإنتاجية الموحدة لاختيار أفضل مخططات الأدوات المصرح بها للطلب الفعلي (دون أي قوائم يدوية مسبقة لكل سؤال).
+ * تُستخدم بشكل متطابق في `tryExecuteSuperAgentTurn` وفي معيار تقييم النموذج التوليدي `benchmark_qwen_live.ts`.
+ */
+export function selectRuntimeToolsForQuery(
+  userQuery: string,
+  context: AiToolContext,
+  maxTools = 10,
+): LocalLlmToolSchema[] {
+  const authorized = getAuthorizedLocalToolSchemas(context);
+  if (authorized.length <= maxTools) return authorized;
+
+  const byName = new Map(authorized.map((t) => [t.function.name, t]));
+  const scores = new Map<string, number>();
+  const bump = (toolName: string, delta: number) => {
+    if (!byName.has(toolName)) return;
+    scores.set(toolName, (scores.get(toolName) ?? 0) + delta);
+  };
+
+  // 1) تصنيف النموذج المحلي المدمج top-5 لتغطية الطلبات المفردة والمركبة
+  const nlu = predictLocalIntent(userQuery, undefined, 5);
+  if (nlu) {
+    nlu.topK.forEach((cand, idx) => {
+      const weight = Math.max(2, 12 - idx * 2) * (0.5 + cand.confidence);
+      for (const toolName of INTENT_TO_PRIMARY_TOOL[cand.intent] ?? []) {
+        bump(toolName, weight);
+      }
+    });
+  }
+
+  // 2) مطابقة دلالية خفيفة على وصف وأسماء الأدوات (لتغطية الجمل المركّبة متعددة المجالات)
+  const normQ = normalizeArabic(userQuery);
+  const queryWords = normQ.split(/\s+/).filter((w) => w.length >= 3);
+  for (const schema of authorized) {
+    const hay = normalizeArabic(`${schema.function.name.replace(/_/g, " ")} ${schema.function.description}`);
+    let hits = 0;
+    for (const w of queryWords) {
+      if (hay.includes(w)) hits++;
+    }
+    if (hits > 0) bump(schema.function.name, hits * 1.5);
+  }
+
+  // 3) ترتيب تنازلي وإرجاع أعلى `maxTools` أداة مصرح بها فقط
+  return [...authorized]
+    .sort((a, b) => (scores.get(b.function.name) ?? 0) - (scores.get(a.function.name) ?? 0))
+    .slice(0, maxTools);
 }

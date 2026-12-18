@@ -156,8 +156,8 @@ export async function getPatientStatementDetailsTool(
   if (!canSeePatientMoney(context)) {
     return {
       success: false,
-      textSummary: "⛔ صلاحيتك الحالية لا تشمل عرض الدفعات والأرصدة المالية للمريض.",
-      warnings: ["مقيّد بصلاحية canViewPatientPayments"],
+      textSummary: "⛔ كشف الحساب والمبالغ المالية لهذا المريض محجوب عن حسابك — صلاحيتك الحالية لا تشمل عرض الدفعات والأرصدة المالية للمريض.",
+      warnings: ["مقيّد بصلاحية canViewPatientPayments (محجوب)"],
     };
   }
 
@@ -436,7 +436,7 @@ export async function prepareVisitWalkoutTool(
   }
 
   if (targetVisit.patientId) {
-    const allowed = await canAccessPatient(toSessionPayload(context), targetVisit.patientId).catch(() => true);
+    const allowed = await canAccessPatient(toSessionPayload(context), targetVisit.patientId).catch(() => false);
     if (!allowed) {
       return { success: false, textSummary: "🔒 ليس لديك صلاحية الوصول إلى بيانات خروج هذا المريض." };
     }

@@ -442,6 +442,24 @@ export interface ScreenSearchResult {
   resolvedHref: string;
 }
 
+const DYNAMIC_SCREEN_CATALOG: KnowledgeScreenEntry[] = [];
+
+/** تسجيل شاشة جديدة لوحدة مضافة مستقبلاً في قاعدة معرفة التنقل (RAG) دون تكرار. */
+export function registerRagScreen(entry: KnowledgeScreenEntry): boolean {
+  if (
+    APP_SCREEN_CATALOG.some((s) => s.href === entry.href || s.id === entry.id) ||
+    DYNAMIC_SCREEN_CATALOG.some((s) => s.href === entry.href || s.id === entry.id)
+  ) {
+    return false;
+  }
+  DYNAMIC_SCREEN_CATALOG.push(entry);
+  return true;
+}
+
+export function getTotalRagScreenCount(): number {
+  return APP_SCREEN_CATALOG.length + DYNAMIC_SCREEN_CATALOG.length;
+}
+
 /**
  * استرجاع هجين (BM25 كلمات + تشابه ثلاثيات الأحرف) لأفضل شاشات البرنامج المطابقة للاستعلام ضمن صلاحيات الدور.
  */
@@ -456,7 +474,9 @@ export function retrievePermittedScreens(
   const qTokens = tokenize(canonicalQuery);
   const qGrams = charTrigrams(canonicalQuery);
 
-  const permitted = APP_SCREEN_CATALOG.filter((s) => s.allowedRoles.includes(role));
+  const permitted = [...APP_SCREEN_CATALOG, ...DYNAMIC_SCREEN_CATALOG].filter((s) =>
+    s.allowedRoles.includes(role),
+  );
   const scored: ScreenSearchResult[] = [];
 
   for (const entry of permitted) {

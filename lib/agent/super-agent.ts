@@ -14,6 +14,7 @@
  * 6. التعلم المُراجَع من تصحيحات المستخدم ("لما أقول لك الشدات أقصد...") دون تدريب تلقائي غير مراجع.
  */
 
+import type { PrivateAiConfig } from "../ai-private-config";
 import type {
   ActionButton,
   AiToolContext,
@@ -24,8 +25,9 @@ import type {
   ToolConfirmationOffer,
 } from "../ai-tools/types";
 import { executeAiTool } from "../ai-tools/registry";
-import { getAuthorizedLocalToolSchemas } from "../ai-tools/schemas";
+import { selectRuntimeToolsForQuery } from "../ai-tools/schemas";
 import { toSessionPayload } from "../ai-tools/authorization";
+import { sanitizeLlmProposedArguments } from "./llm-grounding-guard";
 import { extractPatientIdentifier } from "../assistant-knowledge";
 import { callLocalLlmWithTools } from "../local-llm/client";
 import { predictLocalIntent } from "../local-llm/nlu-classifier";
@@ -102,13 +104,14 @@ function extractPatientNameSmart(text: string): string | undefined {
   if (explicitNum) return explicitNum;
 
   const m = text.match(
-    /(?:للمريض|للمريضة|بملف\s+المريض|بملف\s+المريضة|المريض|المريضة|عن\s+المريض|على\s+المريض|لحالة|لحاله|باسم|اسمه|اسمها|اسمهم|موعد|ملف|لـ)\s+([^\d,.:؛!?\n]{2,40}?)(?=\s+(?:هاتف[هها]?|وهاتف[هها]?|وهواتف|تلفون[هها]?|جوال[هها]?|وجوال[هها]?|رقم|غدا|غداً|بكرة|بكره|اليوم|يوم|السبت|الأحد|الاحد|الاثنين|الثلاثاء|الأربعاء|الاربعاء|الخميس|الجمعة|الجمعه|الساعة|الساعه|الأسبوع|الاسبوع|عنده|عندها|مبلغ|بقيمة|بقيمه|دفعة|ريال|دولار|كشف|تقويم|عصب|لون|درجة|درجه|بالموعد|بالحضور|بشأن|حول|عن|في|من|وكم|ومتى|وعمل|واحجز|وجهز|وشوف|واطلع|حسب|بدل|حالاً|حالا|لو\s+سمحت|بسرعة|الآن)(?=\s|$)|$)/i,
+    /(?:للمريض|للمريضة|بملف\s+المريض|بملف\s+المريضة|المريض|المريضة|عن\s+المريض|على\s+المريض|لحالة|لحاله|باسم|اسمه|اسمها|اسمهم|موعد|ملف|لـ)\s+([^\d,.:؛،!؟?\n]{2,40}?)(?=\s+(?:هاتف[هها]?|وهاتف[هها]?|وهواتف|تلفون[هها]?|جوال[هها]?|وجوال[هها]?|رقم|غدا|غداً|بكرة|بكره|اليوم|يوم|السبت|الأحد|الاحد|الاثنين|الثلاثاء|الأربعاء|الاربعاء|الخميس|الجمعة|الجمعه|الساعة|الساعه|الأسبوع|الاسبوع|عنده|عندها|مبلغ|بقيمة|بقيمه|دفعة|ريال|دولار|كشف|تقويم|عصب|لون|درجة|درجه|بالموعد|بالحضور|بشأن|حول|عن|في|من|وكم|ومتى|وعمل|واحجز|وجهز|وشوف|واطلع|حسب|بدل|حالاً|حالا|لو\s+سمحت|بسرعة|الآن)(?=\s|$)|[؟?!.،,:;؛]|$)/i,
   );
   if (m && m[1]) {
     const cleaned = m[1]
       .trim()
+      .replace(/[؟?!.،,:;؛]+$/g, "")
       .replace(/^(?:المريض|المريضة|مريض|مريضة|حالة|حاله)\s+/, "")
-      .replace(/^(?:ال|لـ)/, "")
+      .replace(/^لـ/, "")
       .trim();
     const normC = normalizeArabic(cleaned);
     const banned = new Set([
@@ -199,7 +202,7 @@ export function classifySuperAgentClause(
   const labInfo = extractLabWorkAndShade(rawText);
 
   const baseParams: Record<string, unknown> = {
-    ...(patientNum ? { patientNumber: patientNum, patientName: patientNum } : patientName ? { patientName } : {}),
+    ...(patientNum ? { patientNumber: patientNum } : patientName ? { patientName } : {}),
     ...(phone ? { phone } : {}),
     ...(doctorName ? { doctorName } : {}),
     ...(dateInfo.explicit ? { date: dateInfo.date } : {}),
@@ -616,19 +619,24 @@ export async function tryExecuteSuperAgentTurn(options: {
   query: string;
   context: AiToolContext;
   history: AssistantMessage[];
+  privateConfig?: PrivateAiConfig;
   localLlmEnv?: Record<string, string | undefined>;
   localLlmFetch?: typeof fetch;
 }): Promise<StructuredAiResponse | null> {
   const started = Date.now();
-  const { query, context, history } = options;
+  const { query, context, history, privateConfig } = options;
   const role = (context.role ?? context.userRole ?? "doctor") as Role;
   const userId = context.userId ?? 0;
   const todayISO = context.todayISO || clinicTodayFallbackISO();
   const session = toSessionPayload(context);
+  const memoryAllowed = privateConfig ? privateConfig.localMemoryEnabled : true;
+  const learningAllowed = privateConfig ? privateConfig.supervisedLearningEnabled : true;
+  const actionsAllowed = privateConfig ? privateConfig.aiActionsEnabled : true;
+  const privateLlmAllowed = privateConfig ? privateConfig.privateAiEnabled : true;
 
   const sessionId = sanitizeMemorySessionId(context.sessionId);
 
-  // 1) تحميل الذاكرة المعزولة بالمستخدم + الجلسة وتفضيلات المستخدم المتعلَّمة
+  // 1) تحميل الذاكرة المعزولة بالمستخدم + الجلسة وتفضيلات المستخدم المتعلَّمة (حسب إعدادات الخادم)
   let memory: UserConversationMemory = {
     version: 1,
     userId,
@@ -646,10 +654,16 @@ export async function tryExecuteSuperAgentTurn(options: {
   let preferences: LearnedPreferenceEntry[] = [];
 
   if (userId > 0) {
-    [memory, preferences] = await Promise.all([
-      loadUserMemory({ userId, sessionId, session, isDbConnected: context.isDbConnected }),
-      listLearnedPreferences(userId, context.isDbConnected),
+    const [loadedMem, loadedPrefs] = await Promise.all([
+      memoryAllowed
+        ? loadUserMemory({ userId, sessionId, session, isDbConnected: context.isDbConnected })
+        : Promise.resolve(memory),
+      learningAllowed
+        ? listLearnedPreferences(userId, context.isDbConnected)
+        : Promise.resolve([] as LearnedPreferenceEntry[]),
     ]);
+    memory = loadedMem;
+    preferences = loadedPrefs;
     if (context.conversationPatientId && context.conversationPatientId !== memory.activePatientId) {
       memory = switchMemoryPatient(memory, context.conversationPatientId, context.currentPatientName ?? null, null);
     }
@@ -657,9 +671,20 @@ export async function tryExecuteSuperAgentTurn(options: {
 
   const aliases = preferences.map((p) => ({ phrase: p.phrase, meaning: p.meaning }));
 
-  // 2) معالجة تعليم مصطلح جديد من المستخدم فورًا
+  // 2) معالجة تعليم مصطلح جديد من المستخدم فورًا (تخضع لمفتاح SUPERVISED_LEARNING_ENABLED)
   const learning = detectUserLearningInstruction(query);
   if (learning && userId > 0) {
+    if (!learningAllowed) {
+      return {
+        answer: "🔒 **التعلم من التصحيحات المعتمدة معطّل حاليًا** من لوحة تحكم المالك (`SUPERVISED_LEARNING_ENABLED=false`). يمكنك تفعيله من الإعدادات ← الذكاء الاصطناعي.",
+        intent: "user_learning_disabled",
+        toolsUsed: [],
+        sourceType: "internal_engine",
+        model: "aqlan-local-super-agent-v1",
+        latencyMs: Date.now() - started,
+        generatedAt: new Date().toISOString(),
+      };
+    }
     const saved = await saveLearnedPreference({
       userId,
       username: context.username || "staff",
@@ -778,12 +803,29 @@ export async function tryExecuteSuperAgentTurn(options: {
     "navigate_app_screen",
   ]);
 
-  // 5) محاولة الاستدلال عبر النموذج اللغوي المحلي (Ollama / llama.cpp) إذا كان مفعّلاً ومتاحاً
+  // 5) محاولة الاستدلال عبر النموذج اللغوي التوليدي (خدمة Railway الداخلية الخاصة أو llama.cpp/Ollama)
+  //    مع حارس التحقق الأرضي الصارم (`sanitizeLlmProposedArguments`) ومنع إسقاط خطوات الأوامر المركبة
   let usedLocalLlmModel: string | null = null;
   let plannedCalls: Array<{ title: string; tool: string; params: Record<string, unknown> }> = [];
 
-  if (options.localLlmEnv?.LOCAL_LLM_ENABLED === "true" || process.env.LOCAL_LLM_ENABLED === "true") {
-    const authTools = getAuthorizedLocalToolSchemas(context);
+  if (!actionsAllowed) {
+    if (classified.isCompound || SUPER_AGENT_TOOLS.has(classified.tool)) {
+      return {
+        answer:
+          "🔒 **تنفيذ أوامر وإجراءات البرنامج عبر المساعد معطّل حاليًا** بقرار المالك (`AI_ACTIONS_ENABLED=false`). يمكنك الاستمرار في المحادثة الحرة والأسئلة العامة والطبية، أو إعادة تفعيل AI Actions من الإعدادات ← الذكاء الاصطناعي.",
+        intent: "ai_actions_disabled",
+        toolsUsed: [],
+        sourceType: "internal_engine",
+        model: "aqlan-local-super-agent-v1",
+        latencyMs: Date.now() - started,
+        generatedAt: new Date().toISOString(),
+      };
+    }
+    return null;
+  }
+
+  if (privateLlmAllowed && (options.localLlmEnv?.LOCAL_LLM_ENABLED === "true" || process.env.LOCAL_LLM_ENABLED === "true")) {
+    const authTools = selectRuntimeToolsForQuery(query, context, 10);
     const ragScreens = retrievePermittedScreens(query, role, memory.activePatientId, 3, aliases);
     const ragSnippet = ragScreens.map((s) => `- ${s.entry.title} (${s.resolvedHref})`).join("\n");
     const llmResult = await callLocalLlmWithTools({
@@ -794,22 +836,39 @@ export async function tryExecuteSuperAgentTurn(options: {
         {
           role: "system",
           content:
-            `أنت المساعد الذكي المحلي لمركز د. عقلان (تاريخ اليوم: ${todayISO}، دور المستخدم: ${role}). ` +
-            `اختر الأدوات المناسبة فقط من القائمة المتاحة. لا تنفذ SQL ولا تخترع أرقامًا مالية.\n` +
-            (memory.activePatientId ? `المريض النشط بالجلسة: #${memory.activePatientId} (${memory.activePatientName || ""}).\n` : "") +
+            `أنت المساعد الذكي لمركز د. عقلان (تاريخ اليوم بتوقيت المركز: ${todayISO}، دور المستخدم: ${role}). ` +
+            `قواعد صارمة:\n` +
+            `1. اختر الأدوات المناسبة فقط من القائمة المتاحة.\n` +
+            `2. لا تخترع أبداً أسماء أطباء أو تواريخ أو مبالغ أو أسماء مواد غير موجودة في كلام المستخدم.\n` +
+            `3. ضع رقم ملف المريض (مثل 7005 أو P-07000) في patientNumber وليس في patientId.\n` +
+            `4. لا تنفذ SQL ولا تخلط بين العملات.\n` +
+            (memory.activePatientId ? `المريض النشط بالجلسة: patientId=${memory.activePatientId} (${memory.activePatientName || ""}).\n` : "") +
             (ragSnippet ? `شاشات مرتبطة:\n${ragSnippet}` : ""),
         },
         ...history.slice(-4).map((m) => ({ role: m.role as "user" | "assistant", content: m.content })),
         { role: "user", content: query },
       ],
     });
-    if (llmResult.ok && llmResult.toolCalls.length > 0) {
+    const llmCoveredCompound =
+      !classified.isCompound || llmResult.toolCalls.length >= Math.min(classified.subClauses.length, 2);
+    if (llmResult.ok && llmResult.toolCalls.length > 0 && llmCoveredCompound) {
       usedLocalLlmModel = `${llmResult.runtime}:${llmResult.model}`;
-      plannedCalls = llmResult.toolCalls.map((tc) => ({
-        title: tc.name,
-        tool: tc.name,
-        params: tc.arguments,
-      }));
+      plannedCalls = llmResult.toolCalls.map((tc) => {
+        const guarded = sanitizeLlmProposedArguments({
+          tool: tc.name,
+          rawArgs: tc.arguments,
+          userQuery: query,
+          todayISO,
+          pinnedPatientId: memory.activePatientId,
+          pinnedPatientName: memory.activePatientName,
+          pinnedPatientNumber: memory.activePatientNumber,
+        });
+        return {
+          title: tc.name,
+          tool: tc.name,
+          params: guarded.sanitizedArgs,
+        };
+      });
     }
   }
 
@@ -817,14 +876,21 @@ export async function tryExecuteSuperAgentTurn(options: {
   if (plannedCalls.length === 0 && classified.isCompound) {
     const clauses = classified.subClauses;
     const seenStepKeys = new Set<string>();
-    const sharedPatient = classified.params.patientName || memory.activePatientName;
+    const sharedPatientNum =
+      typeof classified.params.patientNumber === "string"
+        ? classified.params.patientNumber
+        : undefined;
+    const sharedPatientName =
+      !sharedPatientNum
+        ? (typeof classified.params.patientName === "string" ? classified.params.patientName : memory.activePatientName)
+        : undefined;
 
     for (const clause of clauses) {
       const sub = classifySuperAgentClause(clause, {
         todayISO,
         userAliases: aliases,
         allowCompoundDetection: false,
-        hasPatientContext: Boolean(sharedPatient || memory.activePatientId),
+        hasPatientContext: Boolean(sharedPatientNum || sharedPatientName || memory.activePatientId),
       });
       if (sub.tool === "none" || sub.intent === "clarification_needed") continue;
 
@@ -847,7 +913,10 @@ export async function tryExecuteSuperAgentTurn(options: {
         tool: sub.tool,
         params: {
           ...sub.params,
-          ...(!sub.params.patientName && sharedPatient ? { patientName: sharedPatient } : {}),
+          ...(!sub.params.patientNumber && sharedPatientNum ? { patientNumber: sharedPatientNum } : {}),
+          ...(!sub.params.patientName && !sub.params.patientNumber && !sharedPatientNum && sharedPatientName
+            ? { patientName: sharedPatientName }
+            : {}),
         },
       });
     }
@@ -944,15 +1013,22 @@ export async function tryExecuteSuperAgentTurn(options: {
 
     const stepHasExplicitTarget = Boolean(
       step.params.patientId ||
+        (typeof step.params.patientNumber === "string" && step.params.patientNumber.trim()) ||
         (typeof step.params.patientName === "string" && step.params.patientName.trim()) ||
         (typeof step.params.query === "string" && step.params.query.trim()),
     );
-    const shouldInheritPinned = pinnedPatientId !== null && (!stepHasExplicitTarget || !explicitTargetInQuery || i > 0);
+    const shouldInheritPinned = pinnedPatientId !== null && (!stepHasExplicitTarget || i > 0);
     const stepParams: Record<string, unknown> = {
       ...step.params,
-      ...(shouldInheritPinned && !step.params.patientId ? { patientId: pinnedPatientId } : {}),
+      ...(shouldInheritPinned && !step.params.patientId && !(i === 0 && step.params.patientNumber)
+        ? { patientId: pinnedPatientId }
+        : {}),
       ...(pinnedPatientName && !step.params.patientName && !stepHasExplicitTarget ? { patientName: pinnedPatientName } : {}),
     };
+    // إذا ثُبّت معرّف المريض من الخطوة الأولى بنجاح نُزيل patientNumber المكرر في الخطوات التالية
+    if (i > 0 && pinnedPatientId !== null && stepParams.patientId === pinnedPatientId) {
+      delete stepParams.patientNumber;
+    }
 
     const stepCtx: AiToolContext = {
       ...context,
@@ -1070,10 +1146,10 @@ export async function tryExecuteSuperAgentTurn(options: {
     }
   }
 
-  // 8) حفظ الذاكرة المعزولة المحدّثة
+  // 8) حفظ الذاكرة المعزولة المحدّثة (فقط إذا كانت الذاكرة المحلية مفعّلة على الخادم)
   memory.lastIntent = classified.intent;
   memory.lastTopic = plannedCalls[0]?.tool ?? null;
-  if (userId > 0) {
+  if (userId > 0 && memoryAllowed) {
     await saveUserMemory(memory, context.isDbConnected).catch(() => {});
   }
 

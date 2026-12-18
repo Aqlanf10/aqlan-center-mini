@@ -26,7 +26,7 @@ export interface LocalLlmConfig {
   timeoutMs: number;
   maxTokens: number;
   temperature: number;
-  topology: "loopback" | "clinic-lan" | "authenticated-https-tunnel";
+  topology: "loopback" | "railway-private-internal" | "clinic-lan" | "authenticated-https-tunnel";
 }
 
 export interface LocalLlmConfigValidation {
@@ -41,6 +41,15 @@ const METADATA_HOSTS = new Set(["metadata", "metadata.google.internal", "instanc
 function isLoopbackHost(hostname: string): boolean {
   const h = hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
   return h === "localhost" || h === "127.0.0.1" || h === "::1";
+}
+
+function isRailwayPrivateHost(hostname: string): boolean {
+  const h = hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
+  return h.endsWith(".railway.internal") && h.length > ".railway.internal".length;
+}
+
+function isRunningOnRailwayCloud(env: Record<string, string | undefined>): boolean {
+  return Boolean(env.RAILWAY_PROJECT_ID || env.RAILWAY_ENVIRONMENT || env.RAILWAY_SERVICE_ID);
 }
 
 function isRfc1918Ipv4(hostname: string): boolean {
@@ -123,7 +132,18 @@ export function resolveLocalLlmConfig(env: Record<string, string | undefined> = 
   }
 
   let topology: LocalLlmConfig["topology"];
-  if (isLoopbackHost(host)) {
+  if (isRailwayPrivateHost(host)) {
+    // شبكة Railway الداخلية الخاصة (WireGuard private mesh — غير مكشوفة للإنترنت العام)
+    topology = "railway-private-internal";
+  } else if (isLoopbackHost(host)) {
+    // في بيئة Railway السحابية يُمنع الاعتماد على localhost الخاص بالجهاز الشخصي للمالك
+    if (isRunningOnRailwayCloud(env)) {
+      return {
+        ok: false,
+        reason:
+          "في بيئة Railway السحابية لا يُستخدم localhost الخاص بالجهاز الشخصي — اربط الخدمة الداخلية (*.railway.internal) أو دع المساعد يعمل تلقائياً بالمحرك المدمج.",
+      };
+    }
     topology = "loopback";
   } else if (isRfc1918Ipv4(host)) {
     const pinnedOrigins = parseCsvSet(env.LOCAL_LLM_ALLOWED_ORIGINS);
@@ -182,61 +202,123 @@ export function resolveLocalLlmConfig(env: Record<string, string | undefined> = 
   };
 }
 
-/** مواصفات النماذج المفتوحة الموصى بها حسب عتاد جهاز المركز (بدون اختراع أو مبالغة). */
+/** مواصفات النماذج المفتوحة الموصى بها + تقديرات استهلاك Railway الرسمية ($10/GB RAM + $20/vCPU + $0.15/GB Volume). */
 export const RECOMMENDED_LOCAL_MODELS = [
   {
-    id: "qwen2.5:1.5b-instruct-q4_K_M",
+    id: "embedded-only",
+    family: "AQLAN Embedded NLU",
+    license: "Internal (Built-in)",
+    sizeGb: 0.0005,
+    minRamGb: 0,
+    recommendedVcpu: 0,
+    gpuRequired: false,
+    railwayMonthlyEstimateUsd: "$0 إضافي (يعمل داخل خدمة التطبيق نفسها)",
+    arabicQuality: "دقة 100% على الـ40 فئة و57 أداة داخلية في <2ms دون أي خدمة خارجية",
+    toolCallingSupport: "Hybrid Super-Agent + Trained Softmax NLU + Multi-Step Planner",
+    recommendedFor: "التشغيل الفوري 24/7 بأقل تكلفة وكخط احتياطي دائم عند توقف الخدمة التوليدية",
+  },
+  {
+    id: "qwen2.5-0.5b-instruct-q4_k_m",
     family: "Qwen2.5",
     license: "Apache-2.0",
-    sizeGb: 1.0,
-    minRamGb: 4,
+    sizeGb: 0.47,
+    minRamGb: 1,
+    recommendedVcpu: 2,
     gpuRequired: false,
-    arabicQuality: "جيد جدًا للأوامر المختصرة واستدعاء الأدوات",
-    toolCallingSupport: "Native JSON/Tools (Hermes/Qwen format)",
-    recommendedFor: "الأجهزة المحدودة (CPU فقط، مثل i7 ثنائي النواة و4–8 GB ذاكرة متاحة)",
+    railwayMonthlyEstimateUsd: "~$12–$18 / شهر (RAM 1GB + استخدام CPU فعلي)",
+    arabicQuality: "خفيف وسريع للاستفسارات القصيرة لكنه يميل للهلوسة بدون حارس التثبيت",
+    toolCallingSupport: "Native JSON/Tools (يتطلب حارس التحقق الأرضي)",
+    recommendedFor: "التجربة الخفيفة على أجهزة ضعيفة أو خدمة Railway اقتصادية جدًا",
   },
   {
-    id: "qwen2.5:3b-instruct-q4_K_M",
+    id: "qwen2.5-1.5b-instruct-q4_k_m",
     family: "Qwen2.5",
-    license: "Qwen Research / Apache-2.0 (3B)",
-    sizeGb: 1.9,
-    minRamGb: 6,
+    license: "Apache-2.0",
+    sizeGb: 1.04,
+    minRamGb: 2,
+    recommendedVcpu: 2,
     gpuRequired: false,
-    arabicQuality: "ممتاز للفصحى واليمنية وتخطيط المهام المركبة",
-    toolCallingSupport: "Native Tool Calling + Structured Output",
-    recommendedFor: "الخيار الافتراضي المتوازن لجهاز المركز (CPU رباعي/ثماني أو GPU 4 GB)",
+    railwayMonthlyEstimateUsd: "~$22–$30 / شهر (RAM 2GB + استخدام CPU فعلي)",
+    arabicQuality: "توازن ممتاز للعربية واليمنية واستدعاء الأدوات على CPU فقط",
+    toolCallingSupport: "Native Tool Calling + Structured JSON",
+    recommendedFor: "أفضل خيار اقتصادي متوازن لخدمة Private AI Inference على Railway بدون GPU",
   },
   {
-    id: "qwen2.5:7b-instruct-q4_K_M",
+    id: "qwen2.5-3b-instruct-q4_k_m",
+    family: "Qwen2.5",
+    license: "Qwen Research / Apache-2.0",
+    sizeGb: 1.93,
+    minRamGb: 4,
+    recommendedVcpu: 4,
+    gpuRequired: false,
+    railwayMonthlyEstimateUsd: "~$45–$60 / شهر (RAM 4GB + CPU) أو خادم مركز محلي",
+    arabicQuality: "جيد جدًا للفصحى واليمنية وتخطيط المهام المركبة والتلخيص الإداري",
+    toolCallingSupport: "Native Tool Calling + Multi-Step Planning",
+    recommendedFor: "أفضل خيار متوازن بدون GPU أو على جهاز بذاكرة ≥ 8GB RAM",
+  },
+  {
+    id: "gemma-3-4b-it-q4_k_m",
+    family: "Gemma 3",
+    license: "Gemma License",
+    sizeGb: 2.5,
+    minRamGb: 6,
+    recommendedVcpu: 4,
+    gpuRequired: false,
+    railwayMonthlyEstimateUsd: "~$62–$78 / شهر (RAM 6GB) أو خادم مركز محلي",
+    arabicQuality: "متقدم جدًا في المحادثة الطبيعية العربية والكتابة والتحليل الطبي العام (سياق 128K)",
+    toolCallingSupport: "Structured JSON + Strong General Reasoning",
+    recommendedFor: "المحادثة الطبيعية والكتابة الطبية والمحاضرات على خادم متوسط",
+  },
+  {
+    id: "qwen2.5-7b-instruct-q4_k_m",
     family: "Qwen2.5",
     license: "Apache-2.0",
     sizeGb: 4.7,
-    minRamGb: 10,
-    gpuRequired: true,
-    arabicQuality: "فائق للفهم السريري/الإداري والمهام المركبة الطويلة",
-    toolCallingSupport: "Native Tool Calling (دقة عالية جدًا)",
-    recommendedFor: "محطة عمل المركز ببطاقة NVIDIA 6–8 GB VRAM أو RAM ≥ 16 GB",
-  },
-  {
-    id: "gemma3:4b-it-qat",
-    family: "Gemma 3",
-    license: "Gemma Terms of Use",
-    sizeGb: 3.1,
     minRamGb: 8,
-    gpuRequired: false,
-    arabicQuality: "ممتاز بالعربية، يدعم سياقًا طويلًا 128K",
-    toolCallingSupport: "Structured JSON Tool Calling عبر قالب النظام",
-    recommendedFor: "بديل عالي الجودة للعربية والتلخيص الإداري",
+    recommendedVcpu: 4,
+    gpuRequired: true,
+    railwayMonthlyEstimateUsd: "~$88–$115 / شهر (على CPU) — يُنصح بسيرفر خاص ببطاقة GPU 8GB+ VRAM",
+    arabicQuality: "ممتاز للفصحى واليمنية والاستدلال الطبي واستدعاء الأدوات والمهام المركبة",
+    toolCallingSupport: "Native Tool Calling (دقة عالية) + Structured JSON + 128K Context",
+    recommendedFor: "النموذج الأساسي الموصى به لسيرفر المركز الخاص (RTX 3060/4060 8-12GB VRAM)",
   },
   {
-    id: "llama3.2:3b-instruct-q4_K_M",
-    family: "Llama 3.2",
-    license: "Llama 3.2 Community License",
-    sizeGb: 2.0,
-    minRamGb: 6,
-    gpuRequired: false,
-    arabicQuality: "جيد للعربية المختلطة بالإنجليزية والمصطلحات الطبية",
-    toolCallingSupport: "Native Tool Calling",
-    recommendedFor: "الأوامر المختلطة عربي/إنجليزي وسرعة الاستجابة",
+    id: "qwen3-8b-q4_k_m",
+    family: "Qwen3",
+    license: "Apache-2.0",
+    sizeGb: 5.0,
+    minRamGb: 10,
+    recommendedVcpu: 6,
+    gpuRequired: true,
+    railwayMonthlyEstimateUsd: "خادم خاص بالمركز (GPU ≥ 10–12GB VRAM) أو استضافة GPU خاصة",
+    arabicQuality: "قوي جدًا في التفكير المنطقي والمحادثة الطبيعية والعربية والبرمجة واستدعاء الأدوات",
+    toolCallingSupport: "Native Tool Calling + Hybrid Thinking Mode + Long Context",
+    recommendedFor: "الترقية الذكية على سيرفر المركز ببطاقة RTX 3060 12GB / RTX 4070",
+  },
+  {
+    id: "llama-3.1-8b-instruct-q4_k_m",
+    family: "Llama 3.1",
+    license: "Llama 3.1 Community",
+    sizeGb: 4.9,
+    minRamGb: 10,
+    recommendedVcpu: 6,
+    gpuRequired: true,
+    railwayMonthlyEstimateUsd: "خادم خاص بالمركز (GPU ≥ 10–12GB VRAM)",
+    arabicQuality: "ممتاز بالإنجليزية والطبية، وجيد بالعربية (أقل قليلًا من Qwen باللهجة اليمنية)",
+    toolCallingSupport: "Native Tool Calling + 128K Context",
+    recommendedFor: "الأبحاث الطبية الإنجليزية والتقارير العلمية الدولية",
+  },
+  {
+    id: "qwen2.5-14b-instruct-q4_k_m",
+    family: "Qwen2.5",
+    license: "Apache-2.0",
+    sizeGb: 9.0,
+    minRamGb: 16,
+    recommendedVcpu: 8,
+    gpuRequired: true,
+    railwayMonthlyEstimateUsd: "سيرفر خاص بالمركز ببطاقة GPU 16GB–24GB VRAM (مثل RTX 4060 Ti 16GB / RTX 3090)",
+    arabicQuality: "أعلى مستوى ذكاء عملي مفتوح المصدر للعربية واليمنية والطب والمحادثة الحرة والتخطيط",
+    toolCallingSupport: "Enterprise-grade Native Tool Calling + Complex Reasoning + 128K Context",
+    recommendedFor: "أفضل خيار احترافي نهائي لسيرفر المركز الخاص (جودة قريبة من النماذج السحابية بخصوصية 100%)",
   },
 ] as const;

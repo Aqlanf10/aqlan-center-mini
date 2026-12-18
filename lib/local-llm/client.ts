@@ -367,6 +367,135 @@ export async function callLocalLlmWithTools(options: {
 }
 
 /**
+ * محادثة توليدية حرة (General Conversational AI) مع النموذج المحلي الخاص دون إجبار استدعاء أدوات.
+ * يحترم نفس قواعد العزل الشبكي (loopback / *.railway.internal / LAN المثبّت فقط) وبلا Telemetry.
+ */
+export async function callLocalLlmConversation(params: {
+  messages: LocalLlmMessage[];
+  modelOverride?: string | null;
+  temperature?: number;
+  maxTokens?: number;
+  env?: Record<string, string | undefined>;
+  fetchImpl?: typeof fetch;
+}): Promise<{
+  ok: boolean;
+  model: string;
+  runtime: string;
+  latencyMs: number;
+  content: string;
+  error?: string;
+}> {
+  const started = Date.now();
+  const resolved = resolveLocalLlmConfig(params.env);
+  if (!resolved.ok || !resolved.config) {
+    return {
+      ok: false,
+      model: params.modelOverride || "none",
+      runtime: "disabled",
+      latencyMs: Date.now() - started,
+      content: "",
+      error: resolved.reason,
+    };
+  }
+  const config = resolved.config;
+  const doFetch = params.fetchImpl ?? fetch;
+  const targetModel =
+    params.modelOverride && params.modelOverride !== "embedded-only"
+      ? params.modelOverride
+      : config.model;
+  const temperature = params.temperature ?? 0.35;
+  const maxTokens = Math.min(2048, Math.max(128, params.maxTokens ?? config.maxTokens));
+
+  try {
+    if (config.runtime === "ollama") {
+      const rootBase = config.baseUrl.replace(/\/v1\/?$/, "");
+      const res = await doFetch(`${rootBase}/api/chat`, {
+        method: "POST",
+        headers: buildHeaders(config),
+        body: JSON.stringify({
+          model: targetModel,
+          messages: params.messages,
+          stream: false,
+          options: { temperature, num_predict: maxTokens },
+        }),
+        redirect: "error",
+        signal: AbortSignal.timeout(config.timeoutMs),
+      });
+      if (!res.ok) {
+        return {
+          ok: false,
+          model: targetModel,
+          runtime: config.runtime,
+          latencyMs: Date.now() - started,
+          content: "",
+          error: `HTTP ${res.status}`,
+        };
+      }
+      const data = (await res.json().catch(() => null)) as {
+        model?: string;
+        message?: { content?: string };
+      } | null;
+      const content = data?.message?.content?.trim() ?? "";
+      return {
+        ok: content.length > 0,
+        model: data?.model || targetModel,
+        runtime: config.runtime,
+        latencyMs: Date.now() - started,
+        content,
+        ...(content ? {} : { error: "رد فارغ من النموذج المحلي." }),
+      };
+    }
+
+    const rootBase = config.baseUrl.replace(/\/v1\/?$/, "");
+    const res = await doFetch(`${rootBase}/v1/chat/completions`, {
+      method: "POST",
+      headers: buildHeaders(config),
+      body: JSON.stringify({
+        model: targetModel,
+        messages: params.messages,
+        temperature,
+        max_tokens: maxTokens,
+        stream: false,
+      }),
+      redirect: "error",
+      signal: AbortSignal.timeout(config.timeoutMs),
+    });
+    if (!res.ok) {
+      return {
+        ok: false,
+        model: targetModel,
+        runtime: config.runtime,
+        latencyMs: Date.now() - started,
+        content: "",
+        error: `HTTP ${res.status}`,
+      };
+    }
+    const payload = (await res.json().catch(() => null)) as {
+      model?: string;
+      choices?: Array<{ message?: { content?: string } }>;
+    } | null;
+    const content = payload?.choices?.[0]?.message?.content?.trim() ?? "";
+    return {
+      ok: content.length > 0,
+      model: payload?.model || targetModel,
+      runtime: config.runtime,
+      latencyMs: Date.now() - started,
+      content,
+      ...(content ? {} : { error: "رد فارغ من النموذج المحلي." }),
+    };
+  } catch {
+    return {
+      ok: false,
+      model: targetModel,
+      runtime: config.runtime,
+      latencyMs: Date.now() - started,
+      content: "",
+      error: "تعذّر الاتصال بخادم النموذج المحلي الخاص.",
+    };
+  }
+}
+
+/**
  * استخراج متجه التضمين الدلالي (Embedding Vector) من خادم النموذج المحلي عند تفعيله.
  */
 export async function embedLocalText(
