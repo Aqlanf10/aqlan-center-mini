@@ -23,13 +23,14 @@ function parts(deck: PresentationDeck) {
   } finally { rmSync(folder,{recursive:true,force:true}); }
 }
 const context = {clinicName:"SYN-CLINIC",patientName:"SYN-PATIENT",patientCode:"SYN-CODE",studio:true,lang:"en" as const};
+const syntheticImage=Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAPAAAACgCAMAAAAFBRFXAAAAA1BMVEUUNFRreVBsAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAPElEQVR4nO3BMQEAAADCoPVPbQwfoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADoYJagAAF81AWkAAAAAElFTkSuQmCC","base64");
 const raster = {documentId:77,patientId:7,caseId:5,stage:"T0" as const,width:240,height:160};
 const point = (x:number,y:number)=>({x:x/240,y:y/160});
 const landmarks = { S:point(30,10),N:point(100,10),A:point(146,80),B:point(140,120),OcclP:point(70,100),OcclA:point(170,100) };
 
 it("reads each calibrated revision from exported XML alongside its actual method, independent of the current ruler",()=>{
   const record=createDefaultOrthoWorkspace(7,5);
-  const bytes=Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAPAAAACgCAMAAAAFBRFXAAAAA1BMVEUUNFRreVBsAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAPElEQVR4nO3BMQEAAADCoPVPbQwfoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADoYJagAAF81AWkAAAAAElFTkSuQmCC","base64");
+  const bytes=syntheticImage;
   const image={docId:77,stage:"T0",mode:"ceph" as const,ext:"png" as const,width:240,height:160,bytes,title:"SYN-RADIOGRAPH"};
   const snapshot=(mm:number|null,version:number)=>{
     const data=compileMiniCephTrace(raster,raster,{documentId:77,stage:"T0",system:"all",landmarks,
@@ -177,4 +178,20 @@ it("keeps a seven-line visit including its recorder and return interval on one d
   const pages=xml.split("</p:sld>").filter(page=>page.includes("Adjustment visit"));
   expect(pages).toHaveLength(1);
   for(const field of ["SYN-ACTIVATION","SYN-RECORDER","SYN-PROGRESS","Return in · 4 weeks"]) expect(pages[0]).toContain(field);
+});
+
+it("keeps an editable partial trace separate from a plain contact sheet only in the chosen review scope",()=>{
+  const record=createDefaultOrthoWorkspace(7,5);
+  const mediaAssets=[1,2].map(docId=>({docId,stage:"T0",mode:"frontal" as const,initialPhoto:true,
+    width:240,height:160,bytes:syntheticImage,ext:"png" as const,title:"SYN-PHOTO-"+docId}));
+  record.orthoCoreCase={analyses:[{analysisType:"photo_analysis",photoViewMode:"frontal",stage:"T0",
+    linkedMediaId:"doc-1",landmarks:{Tr:point(60,32)},approvalStatus:"draft",metrics:[]}]};
+  const input={...context,record,mediaAssets,brief:true,reviewDrafts:true};
+  const xml=parts(buildCasePresentationDeck(input)).slides;
+  expect(xml.match(/name="Point-Tr"/g)).toHaveLength(1);
+  expect(xml.match(/<p:pic>/g)).toHaveLength(3);
+  expect(xml).toContain("SYN-PHOTO-1");
+  expect(xml).not.toContain("SYN-PHOTO-2");
+  expect(parts(buildCasePresentationDeck({...input,reviewDrafts:false})).slides).not.toContain("Point-Tr");
+  expect(parts(buildCasePresentationDeck({...input,selectedSlideIds:["initial_montage","case_history","selected_photos"]})).slides).not.toContain("Point-Tr");
 });

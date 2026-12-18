@@ -13,8 +13,9 @@ export function briefRows(rows: string[][], keys: string[]) {
 }
 
 // Operate on the already selected and permission-filtered slides only.
-// Keep standalone documents if no board contains them. Never collapse a
-// lateral tracing into a thumbnail or drop its original image.
+// Boards only contain the source pixels. A traced photo carries additional
+// editable geometry and its review status, even for a single saved point.
+// Keep that slide and retain the separate lateral original when requested.
 export function caseBrief(slides: Slide[], cephIds: Set<number>): Slide[] {
   const comparisons = new Set(slides.filter(s=>s.id.startsWith("comparison-")).flatMap(s=>s.photoIds ?? []));
   const boards = slides.filter(s=>s.id.startsWith("montage-"));
@@ -25,7 +26,7 @@ export function caseBrief(slides: Slide[], cephIds: Set<number>): Slide[] {
   const output: Slide[] = [];
   for (const slide of slides) {
     const id=slide.id;
-    if (id.startsWith("photo-") && slide.photoIds?.length===1 &&
+    if (id.startsWith("photo-") && !slide.drawing && slide.photoIds?.length===1 &&
         grouped.has(slide.photoIds[0]) && !cephIds.has(slide.photoIds[0])) continue;
     if (/^montage-T[123]-/.test(id) && slide.photoIds?.every(n=>comparisons.has(n))) continue;
     if (/-(methods|source)-\d/.test(id)) continue;
