@@ -1,7 +1,7 @@
 import { SETTING_DEFAULTS } from "@/lib/settings";
 import { teachingPresentation } from "@/lib/ortho-teaching-presentation";
 import { canAccessPatient } from "@/lib/patient-access";
-import { scannerSources } from "@/lib/mini-ortho-scanner-draft";
+import { scannerDocuments } from "@/lib/mini-ortho-scanner-draft";
 import { canReadScanner, isScannerDraft, scannerStage } from "@/lib/mini-ortho-scanner";
 import { verifyMiniCephRaster } from "@/lib/mini-ortho-ceph-trace";
 import { verifyMiniFrontalRaster } from "@/lib/mini-ortho-frontal-trace";
@@ -87,6 +87,7 @@ export async function POST(
     educationalOnly?: boolean;
     expectedRevision?: number;
     reviewDrafts?: boolean;
+    detailedPptx?: boolean;
     lang?: "ar" | "en";
     selectedSlideIds?: string[];
     selectedMediaIds?: string[];
@@ -102,7 +103,8 @@ export async function POST(
   if (!body || typeof body !== "object" || Array.isArray(body)) {
     return NextResponse.json({ message: "بيانات الطلب غير صالحة." }, { status: 400, headers: NO_STORE_HEADERS });
   }
-  if ((body.reviewDrafts !== undefined && typeof body.reviewDrafts !== "boolean") ||
+  if ((body.detailedPptx !== undefined && typeof body.detailedPptx !== "boolean") ||
+    (body.reviewDrafts !== undefined && typeof body.reviewDrafts !== "boolean") ||
     (body.expectedRevision !== undefined && !Number.isSafeInteger(body.expectedRevision)) ||
     (body.anonymize !== undefined && typeof body.anonymize !== "boolean") ||
     (body.format !== undefined && body.format !== "pdf" && body.format !== "pptx") ||
@@ -183,8 +185,8 @@ export async function POST(
   const saved = rawRecord.orthoCoreCase?.analyses;
   const sources = activeCase && reviewDrafts && Array.isArray(saved) && saved.some(isScannerDraft) &&
     canReadScanner(evalCreate.access) && await canAccessPatient(session, patientId, "canViewXrays")
-    ? await scannerSources(getPool(), { patientId, caseId: activeCase.id }) : undefined;
-  const { filtered } = filterWorkspaceByPrivacy(rawRecord, evalCreate.access, sources);
+    ? await scannerDocuments(getPool(), { patientId, caseId: activeCase.id }) : undefined;
+  const { filtered } = filterWorkspaceByPrivacy(rawRecord, evalCreate.access, sources?.stages);
 
   const oc = filtered.orthoCoreCase;
   const doctorName = activeCase?.responsibleDoctorName ?? undefined;
@@ -279,11 +281,12 @@ export async function POST(
     doctorName,
     record: projected,
     includeCephOriginal: true, studio: format === "pptx",
+    brief: format === "pptx" && body.detailedPptx !== true,
     clinicalNotes: evalCreate.access.fields.clinicalNotes,
     reviewDrafts,
     selectedSlideIds: Array.isArray(body.selectedSlideIds) ? body.selectedSlideIds : undefined,
     lang,
-    sessionSummaries,
+    sessionSummaries, scannerFormats: sources?.formats,
     mediaAssets,
   });
 

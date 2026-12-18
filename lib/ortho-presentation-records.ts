@@ -65,7 +65,7 @@ export function presentationRecord(record: OrthoWorkspaceRecord, assets: Present
         ...(cast.input.stage === "permanent"
           ? { toothWidths: cast.input.toothWidths, spaceAvailableUpper: cast.input.spaceAvailableUpper,
               spaceAvailableLower: cast.input.spaceAvailableLower }
-          : { castTitleAr: describeMiniCastDraftTitle(cast, "ar"), castTitleEn: describeMiniCastDraftTitle(cast, "en") }),
+          : { mixedInputs: cast.input.measurements, castTitleAr: describeMiniCastDraftTitle(cast, "ar"), castTitleEn: describeMiniCastDraftTitle(cast, "en") }),
         createdAt: cast.createdAt,
       });
     }

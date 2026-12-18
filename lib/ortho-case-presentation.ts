@@ -1,5 +1,8 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { caseBrief, briefRows } from "./ortho-case-brief";
+import { mixedTables, scannerTable } from "./ortho-model-slides";
+import { isScannerDraft } from "./mini-ortho-scanner";
 import { layoutSlides, photoBoards, photoLabel } from "./ortho-slide-layout";
 import type { PatientCase } from "../components/ortho/orthocore/types/ortho";
 import { type Drawing, type TracingMode, buildDrawing, drawingXml } from "./ortho-presentation-drawing";
@@ -128,13 +131,17 @@ export function buildCasePresentationDeck(input: {
   selectedSlideIds?: string[];
   lang?: "ar" | "en";
   sessionSummaries?: PresentationSessionInput[];
+  scannerFormats?: ReadonlyMap<string, "STL" | "OBJ">;
   mediaAssets?: PresentationMediaAsset[];
   includeCephOriginal?: boolean;
   studio?: boolean;
+  brief?: boolean;
   clinicalNotes?: boolean;
   reviewDrafts?: boolean;
 }): PresentationDeck {
   const { record } = input;
+  const brief = input.studio && input.brief && (!input.selectedSlideIds ||
+    new Set(input.selectedSlideIds.filter(id=>id!=="cover" && id!=="selected_photos")).size>1);
   const rtl = input.lang !== "en";
   const tr = (ar: string, en: string) => rtl ? ar : en;
   const patientLabel = [input.patientName, input.patientCode].filter(Boolean).join(" · ");
@@ -149,10 +156,13 @@ export function buildCasePresentationDeck(input: {
     const lines = input.studio ? fields.filter(Boolean) : fields.filter(Boolean).flatMap(field => field.match(/[\s\S]{1,165}/gu) ?? []);
     if (lines.length === 0) return;
     const slides = grouped.get(section) ?? [];
-    for (let start = 0; start < lines.length; start += 5) {
+    // Paginate a visit by its actual rendered line count; a fixed five-item
+    // batch can leave the return interval alone on a new slide.
+    const batch = input.studio && section==="sessions_timeline" ? lines.length : 5;
+    for (let start = 0; start < lines.length; start += batch) {
       slides.push({
         id: section + suffix + (start ? "-more-" + start : ""), titleAr: title, subtitleAr: caseLabel,
-        bulletsAr: lines.slice(start, start + 5), approvalBadgeAr: "", footerAr: input.clinicName, rtl,
+        bulletsAr: lines.slice(start, start + batch), approvalBadgeAr: "", footerAr: input.clinicName, rtl,
       });
     }
     grouped.set(section, slides);
@@ -310,6 +320,7 @@ export function buildCasePresentationDeck(input: {
   const traces = new Map<number, { drawing: Drawing; tag: string }>();
   // The route admits only the matching original, recorded stage and raster dimensions.
   // Never infer approval from calculated values or convert a draft to a final result.
+  let scannerNumber = 0;
   const analyses = record.orthoCoreCase?.analyses;
   if (Array.isArray(analyses)) {
     const sections = new Map([
@@ -327,7 +338,27 @@ export function buildCasePresentationDeck(input: {
         const drawing = buildDrawing(source.mode, analysis.landmarks);
         if (drawing) traces.set(source.docId, { drawing, tag: [badge, analysis.version && `v${analysis.version}`].filter(Boolean).join(" · ") });
       }
-      const rows: string[][] = [];
+      if (input.studio && isScannerDraft(analysis)) {
+        const t = scannerTable(analysis, rtl);
+        const format = input.scannerFormats?.get(analysis.linkedMediaId);
+        const heading = [t.heading + " " + (++scannerNumber),format,analysis.stage,"v"+analysis.version,badge].filter(Boolean).join(" · ");
+        table(section,`scanner-${index}`,heading,t.headers,t.rows,t.widths);
+        if (t.rows.length) add(section,heading,[
+          value("تاريخ القياس","Measured",analysis.createdAt?.slice(0,10)),
+          value("الفاحص","Examiner",analysis.examiner),
+        ],`-source-${index}`);
+        continue;
+      }
+      if (input.studio && (!brief || !analysis.metrics.length) && analysis.analysisType === "mixed_dentition" && analysis.mixedInputs) {
+        mixedTables(analysis.mixedInputs,rtl).forEach((t,i) => {
+          table(section,`mixed-${index}-${i}`,[t.heading,badge,analysis.createdAt?.slice(0,10)].filter(Boolean).join(" · "),t.headers,t.rows,t.widths);
+        });
+      }
+      if (brief && analysis.analysisType==="photo_analysis" && source && source.initialPhoto &&
+          (!input.selectedSlideIds || input.selectedSlideIds.includes("initial_montage")) &&
+          (input.mediaAssets ?? []).filter(a=>a.initialPhoto && a.stage==="T0").length>1) continue;
+      const keys: string[]=[];
+      let rows: string[][] = [];
       const classified = section === "ceph_results" && analysis.metrics.some(
         (metric: {key?: string} | null) => metric?.key && cephGroupIndex.has(metric.key));
       const groupFor = (key: string) => cephGroupIndex.get(key) ?? cephGroups.length;
@@ -345,19 +376,23 @@ export function buildCasePresentationDeck(input: {
           ? ` (${rtl ? metric.interpretation : metric.formulaDesc})` : "";
         const modelFormula = (analysis.analysisType === "cast_bolton" || analysis.analysisType === "mixed_dentition") &&
           typeof metric.formulaDesc === "string" && metric.formulaDesc.trim() ? " · " + metric.formulaDesc : "";
+        const group = input.studio && analysis.mixedInputs && (rtl ? metric.groupAr : metric.groupEn);
         const row = [label + origin + modelFormula, String(metric.value), metric.unit];
+        if (group) row[0] = group + " · " + row[0];
         if (classified) row.unshift(cephGroups[groupFor(metric.key)]?.[rtl ? 0 : 1] ?? tr("قياسات إضافية", "Additional measurements"));
         if (annotated) row.push(...[metric.normRange, metric.interpretation].map(text =>
           typeof text === "string" && text.trim() ? text : "—"));
         rows.push(row);
+        keys.push(metric.key);
       }
+      if (brief) rows=briefRows(rows,keys);
       const fallback = analysis.analysisType === "cast_bolton" ? tr("قياسات الأسنان الدائمة", "Permanent dentition")
         : analysis.analysisType === "mixed_dentition" ? tr("قياسات الأسنان المختلطة", "Mixed dentition") : analysis.analysisType === "cephalometric" ? tr("السيفالو","Cephalometry") : analysis.analysisType === "model3d_mesh" ? tr("النموذج ثلاثي الأبعاد","3D model") : tr("تحليل الصور","Photo analysis");
       const caption = rtl ? analysis.castTitleAr : analysis.castTitleEn;
       const title = [caption || analysis.templateName || fallback, analysis.stage, analysis.version && `v${analysis.version}`].filter(Boolean).join(" · ");
       // Keep the original FDI measurements alongside their own version. Do
       // not derive sums, estimates or a new Bolton result from historical data.
-      if (analysis.analysisType === "cast_bolton" && analysis.calibrationValid === true) {
+      if ((!brief || !rows.length) && analysis.analysisType === "cast_bolton" && analysis.calibrationValid === true) {
         const widths = analysis.toothWidths;
         const quadrants = [[16,15,14,13,12,11], [21,22,23,24,25,26], [46,45,44,43,42,41], [31,32,33,34,35,36]];
         const labels = [tr("علوي أيمن", "Upper R"), tr("علوي أيسر", "Upper L"),
@@ -371,7 +406,7 @@ export function buildCasePresentationDeck(input: {
         table(section, `space-${index}`, [title, badge].join(" · "),
           [tr("الفك", "Arch"), tr("المسافة المتاحة بالملليمتر", "Available space (mm)")], available, [4,8]);
       }
-      if (input.studio && rows.length) {
+      if (input.studio && !brief && rows.length) {
         // Methods belong to the saved revision. Never rebuild a signed row
         // from today's catalogue, calibration or reference ranges.
         const reference = analysis.normSource || analysis.scientificSource;
@@ -402,7 +437,7 @@ export function buildCasePresentationDeck(input: {
         }
       }
       const slides = grouped.get(section) ?? [];
-      const perPage = annotated ? 5 : 8;
+      const perPage = annotated ? (brief && rows.length===6 ? 6 : 5) : 8;
       for (let start = 0; start < rows.length; start += perPage) {
         const page = rows.slice(start, start + perPage);
         slides.push({
@@ -550,6 +585,7 @@ export function buildCasePresentationDeck(input: {
       mechanics.push([rtl ? device.nameAr : device.nameEn, device.arch, info, input.studio && device.placedDate, device.status].filter(Boolean).join(" · "));
     }
     if (Array.isArray(signedPlan.phases)) {
+      if (brief && signedPlan.phases.some(phase=>phase?.name)) mechanics.length=0;
       for (const phase of signedPlan.phases) {
         if (phase?.name) mechanics.push([phase.name, phase.objectives,
           numLine("المدة", "Duration", phase.durationMonths, tr("شهر", "months"))].filter(Boolean).join(" · "));
@@ -601,23 +637,32 @@ export function buildCasePresentationDeck(input: {
   const displayPhase = (phase: PresentationSessionInput["phase"]) =>
     rtl && phase && Object.hasOwn(PHASE_LABEL, phase) ? PHASE_LABEL[phase as OrthoPhase] : phase;
   const visits = input.sessionSummaries ?? [];
-  if (visits.length > 1 && visits.every(visit => visit.visitNumber && visit.date)) {
+  const timelineOnly = brief && visits.length > 2;
+  if (timelineOnly) {
+    table("sessions_timeline","timeline",tr("سير العلاج","Treatment course"),
+      [tr("التاريخ","Date"),tr("المرحلة","Phase"),tr("الإجراء","Procedure"),tr("العلوي","Upper wire"),tr("السفلي","Lower wire")],
+      visits.map(v=>[v.date,displayPhase(v.phase)||"—",v.done||"—",v.upperWire||"—",v.lowerWire||"—"]),[1.7,2.2,4.5,1.8,1.8]);
+  } else if (!brief && visits.length > 1 && visits.every(visit => visit.visitNumber && visit.date)) {
     table("sessions_timeline", "overview", tr("سجل الشدات", "Adjustment history"),
       [tr("الجلسة", "Visit"), tr("التاريخ", "Date"), tr("المرحلة", "Phase"), tr("العلوي", "Upper wire"),
         tr("السفلي", "Lower wire"), tr("المطاطات", "Elastics")],
       visits.map(v => [String(v.visitNumber), v.date, displayPhase(v.phase) || "—", v.upperWire || "—",
         v.lowerWire || "—", v.elastics || "—"]), [1,2,2,2.25,2.25,2.5]);
   }
-  for (const session of visits) {
-    add("sessions_timeline", tr("جلسة الشدّ", "Adjustment visit"), [
-      value("التاريخ", "Date", session.date),
+  for (const session of timelineOnly ? [] : visits) {
+    const heading = [tr("جلسة الشدّ", "Adjustment visit"),input.studio && session.visitNumber,
+      input.studio && session.date].filter(Boolean).join(" · ");
+    add("sessions_timeline", heading, [
+      input.studio ? "" : value("التاريخ", "Date", session.date),
       value("المرحلة", "Phase", displayPhase(session.phase)),
       value("الإجراء", "Procedure", session.done),
-      input.studio && input.clinicalNotes ? value("تطور الجلسة","Visit progress",session.progressNotes) : "",
+      ...(input.studio && input.clinicalNotes && session.progressNotes
+        ? session.progressNotes.split(/\r?\n/).filter(line => line.trim()).map((line,i) =>
+          i ? line : value("تفاصيل المتابعة","Visit details",line)) : []),
       value("السلك العلوي", "Upper wire", session.upperWire),
       value("السلك السفلي", "Lower wire", session.lowerWire),
       value("المطاطات", "Elastics", session.elastics),
-      value("دوّنها", "Recorded by", session.clinician),
+      brief ? "" : value("دوّنها", "Recorded by", session.clinician),
       numLine("العودة بعد", "Return in", session.nextWeeks, tr("أسابيع", "weeks")),
     ], `-${session.id}`);
   }
@@ -750,6 +795,7 @@ export function buildCasePresentationDeck(input: {
     if (summary.length) slides.splice(1,0,{id:"summary", titleAr:tr("الملخص السريري","Clinical summary"),
       subtitleAr:caseLabel,approvalBadgeAr:"",footerAr:input.clinicName,bulletsAr:summary,rtl});
   }
+  if (brief) slides = caseBrief(slides,new Set(selectedAssets.filter(a=>a.mode==="ceph").map(a=>a.docId)));
   if (!slides.length) {
     slides.push({
       id: "case", titleAr: caseLabel, subtitleAr: patientLabel, bulletsAr: [tr("لا توجد بيانات محددة للعرض.", "No recorded content was selected.")],
@@ -1125,7 +1171,10 @@ function buildSlideXmlAndRels(
       slide.bulletsAr.forEach((line,i)=>{
         const h=heights[i]-.08;
         const sep=line.indexOf(" · ");
-        const labelled=slide.id==="summary" && sep>0 && sep<=30 && line.length<76;
+        // Separate Latin wire codes from the RTL label; some readers otherwise
+        // display the alloy ahead of its gauge (NiTi 016 rather than 016 NiTi).
+        const wire = slide.id.startsWith("sessions_timeline-") && /^(السلك العلوي|السلك السفلي) · /.test(line);
+        const labelled=(slide.id==="summary" || wire) && sep>0 && sep<=30 && line.length<76;
         art.push(shape(.65,y,12.03,h,"FFFFFF"),shape(rtl?12.62:.65,y,.06,h,i===0?accent:"3D7AB5"));
         if(labelled){
           art.push(shape(rtl?9.48:.95,y,2.9,h,"",line.slice(0,sep),13,"1A3A5C",true),

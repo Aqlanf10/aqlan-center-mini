@@ -98,3 +98,72 @@ it("keeps long table text across slides, excludes private and unselected content
   expect(teaching.slides).toContain("<a:t>0</a:t>");
   expect(JSON.stringify(teaching)).not.toMatch(/SYN-|BOLTON_ALL_RATIO|2025-08-09|dcterms:created|ppt\/branding|ppt\/media|TargetMode="External"/);
 });
+
+it("exports selected mixed inputs with their quadrant and method, without substituting inactive values",async()=>{
+  const { calculateMiniCastDraft } = await import("../lib/mini-ortho-cast-input");
+  const draft = calculateMiniCastDraft({stage:"mixed",measurements:{
+    sex:"female",moyersConfidence:85,spaceMode:"quadrant",canineSource:"radiographic",
+    w42:5.4,w41:5.6,w31:5.1,w32:5.9,spaceLR:19.2,spaceLL:22.3,archPerimeterL:87.65,
+    castRefToothLR:7.3,xrayRefToothLR:8,overbite:0,overjet:-1.75,
+  }},"mixed");
+  expect(draft.ok).toBe(true);
+  const record=createDefaultOrthoWorkspace(7,5);
+  record.orthoCoreCase={miniCastDrafts:[{...draft,status:"draft",createdAt:"2026-01-10"}]};
+  const exportXml=(review:boolean)=>parts(buildCasePresentationDeck({...context,reviewDrafts:review,
+    selectedSlideIds:["model_results"],record:presentationRecord(record,[],review)})).slides;
+  expect(exportXml(false)).not.toContain("19.2");
+  const xml=exportXml(true);
+  const rows=xml.match(/<a:tr [\s\S]*?<\/a:tr>/g) ?? [];
+  const cells=rows.map(row=>[...row.matchAll(/<a:t>(.*?)<\/a:t>/g)].map(v=>v[1]));
+  expect(cells).toContainEqual(["Lower right","42 · 5.4","41 · 5.6"]);
+  expect(cells).toContainEqual(["Lower left","31 · 5.1","32 · 5.9"]);
+  expect(cells).toContainEqual(["Lower right","19.2","—","7.3","8","—","—"]);
+  expect(cells).toContainEqual(["Lower left","22.3","—","—","—","—","—"]);
+  expect(xml).not.toContain("87.65");
+  for(const v of ["Moyers 85%","Female Table","Huckaba X-ray","<a:t>-1.75</a:t>","<a:t>0</a:t>","<a:t>21.5</a:t>"]) expect(xml).toContain(v);
+});
+
+it("prints per-reading mesh scales, signed-in examiner, and manual rows without fabricated calibration",()=>{
+  const record=createDefaultOrthoWorkspace(7,5);
+  const base={analysisType:"model3d_mesh",approvalStatus:"draft",scannerSchema:1,stage:"T1",
+    linkedMediaId:"doc-539",examiner:"SYN-EXAMINER",createdAt:"2026-02-01",calibrationValid:true,metrics:[]};
+  const calibration={knownMm:25.4,rawLength:1,mmPerUnit:25.4};
+  const mesh={kind:"tooth_width",label:"Gauge",fdi:"11",rawLength:1,valueMm:25.4,calibration,source:"mesh"};
+  const manual={kind:"tooth_width",label:"Width",fdi:"12",valueMm:7.15,calibration,source:"manual"};
+  record.orthoCoreCase={analyses:[
+    {...base,version:2,scannerValues:[mesh,manual]},
+    {...base,version:1,scannerValues:[{...mesh,label:"SYN-OLD"}]},
+  ]};
+  const projected=presentationRecord(record,[],true);
+  const xml=parts(buildCasePresentationDeck({...context,record:projected,reviewDrafts:true,
+    scannerFormats:new Map([["doc-539","STL"]])})).slides;
+  for (const str of ["STL · T1 · v2","SYN-EXAMINER","2026-02-01"]) expect(xml).toContain(str);
+  const rows=xml.match(/<a:tr [\s\S]*?<\/a:tr>/g) ?? [];
+  const cells=rows.map(row=>[...row.matchAll(/<a:t>(.*?)<\/a:t>/g)].map(v=>v[1]));
+  expect(cells).toContainEqual(["Gauge","11","Calibrated mesh","1","25.4","25.4","1","25.4"]);
+  expect(cells).toContainEqual(["Width","12","Manual entry","—","—","—","—","7.15"]);
+  expect(xml).not.toMatch(/SYN-OLD|doc-539/);
+  expect(teachingPresentation(projected,"en",true)).toBeNull();
+});
+
+it("keeps the brief in clinical order and exports the complete selection on request",()=>{
+  const record=createDefaultOrthoWorkspace(7,5);
+  record.questionnaire.chiefComplaint="SYN-CHIEF";
+  record.orthoCoreCase={analyses:[{analysisType:"cast_bolton",approvalStatus:"approved",approvedBy:"SYN",
+    approvedAt:"2026-01-01",calibrationValid:true,toothWidths:{16:10.2},metrics:[
+      {key:"BOLTON_ALL_RATIO",labelEn:"Bolton",value:91.3,unit:"%"},
+      {key:"LITTLE_SUM",labelEn:"Little",value:0,unit:"mm"}]}]};
+  const input={...context,record,clinicalNotes:true,
+    selectedSlideIds:["cover","case_history","model_results","sessions_timeline"],
+    sessionSummaries:[1,2,3,4].map(n=>({id:n,visitNumber:n,date:"2026-02-0"+n,done:"SYN-VISIT-"+n,progressNotes:"SYN-FULL-"+n}))};
+  const brief=parts(buildCasePresentationDeck({...input,brief:true})).slides;
+  const full=parts(buildCasePresentationDeck({...input,brief:false})).slides;
+  expect(brief.indexOf("SYN-CHIEF")).toBeGreaterThan(-1);
+  expect(brief.indexOf("Bolton")).toBeGreaterThan(brief.indexOf("SYN-CHIEF"));
+  expect(brief.indexOf("SYN-VISIT-4")).toBeGreaterThan(brief.indexOf("Bolton"));
+  expect(brief).not.toMatch(/16 · 10.2|SYN-FULL|Little/);
+  for (const term of ["16 · 10.2","SYN-FULL-4","Little","<a:t>0</a:t>"]) expect(full).toContain(term);
+  const only=parts(buildCasePresentationDeck({...input,brief:true,selectedSlideIds:["model_results"]})).slides;
+  expect(only).toContain("Little");
+  expect(only).not.toMatch(/SYN-CHIEF|SYN-VISIT/);
+});

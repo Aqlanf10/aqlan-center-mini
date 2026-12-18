@@ -30,6 +30,7 @@ interface ReportRequest {
   anonymize?: boolean;
   educationalOnly?: true;
   reviewDrafts?: boolean;
+  detailedPptx?: boolean;
   expectedRevision?: number;
 }
 
@@ -49,11 +50,11 @@ export async function requestCaseReport(options: ReportRequest, format: "pptx" |
   return response;
 }
 
-export function downloadCaseReport(blob: Blob, caseId: number, teaching = false) {
+export function downloadCaseReport(blob: Blob, caseId: number, teaching = false, detailed = false) {
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;
-  link.download = teaching ? "Ortho-Teaching.pptx" : `AQLAN-Ortho-Case-${caseId}.pptx`;
+  link.download = teaching ? "Ortho-Teaching.pptx" : `AQLAN-Ortho-Case-${caseId}${detailed ? "-Full" : ""}.pptx`;
   document.body.appendChild(link);
   link.click();
   link.remove();

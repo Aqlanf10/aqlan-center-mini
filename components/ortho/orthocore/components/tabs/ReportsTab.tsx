@@ -140,6 +140,7 @@ export function ReportsTab({
 
   const [explicitSelection, setSelection] = useState<string[] | null>(null);
   const [reviewDrafts, setReviewDrafts] = useState(false);
+  const [detailedPptx, setDetailedPptx] = useState(false);
   const [slideConfig, setSlideConfig] = useState<SlideOption[]>(() =>
     caseReportSections.map((section) => ({ ...section, enabled: true })),
   );
@@ -261,13 +262,14 @@ export function ReportsTab({
           selectedSlideIds: narrativeOnly ? ["cover"] : [...enabledSlideIds, ...(selected.length ? ["selected_photos"] : [])],
           anonymize: teaching || anonymize,
           ...(teaching ? { educationalOnly: true as const } : {}),
+          ...(format === "pptx" && !teaching ? { detailedPptx } : {}),
         },
         format,
         controller.signal,
       );
       if (format === "pptx") {
         const blob = await response.blob();
-        if (!controller.signal.aborted) downloadCaseReport(blob, orthoCaseId, teaching);
+        if (!controller.signal.aborted) downloadCaseReport(blob, orthoCaseId, teaching, detailedPptx);
       } else {
         const data = (await response.json()) as {
           deck: PresentationDeck;
@@ -517,6 +519,15 @@ export function ReportsTab({
             <p className="text-xs text-slate-600">
               {tr(lang, "حدّد الصور قبل التصدير. ترتبط الرسومات بالأصل المختار ومرحلته فقط. تُستبعد مسودات القياسات والخطة والتشخيص من الشرائح افتراضيًا.", "Check selected images. Tracings require the original and matching stage. Slides exclude draft measurements, plans and diagnoses by default.")}
             </p>
+            {canExport && <div className="rounded-lg border border-slate-200 p-3">
+              <label className="flex gap-2 text-sm font-semibold text-slate-900">
+                <input type="checkbox" checked={detailedPptx} onChange={event=>setDetailedPptx(event.target.checked)} />
+                {tr(lang,"عرض PowerPoint تفصيلي مع الملاحق","Detailed PowerPoint with appendices")}
+              </label>
+              <p className="mt-1 text-xs text-slate-600">
+                {tr(lang,"العرض الموجز يجمع الصور ويعرض أهم القياسات ومسار العلاج. اختر التفصيلي لجميع الجداول والتفاصيل المخوّلة ضمن الأقسام المختارة. يبقى القسم المنفرد كاملًا.","The brief groups photos and summarizes measurements and treatment. Select detailed for all authorized tables in the chosen sections. A single selected section stays complete.")}
+              </p>
+            </div>}
             <label className="flex gap-2 text-sm font-semibold text-amber-900">
               <input type="checkbox" checked={reviewDrafts} onChange={e => setReviewDrafts(e.target.checked)} />
               {tr(lang, "نسخة مراجعة تشمل المسودات المحفوظة", "Review copy including saved drafts")}
