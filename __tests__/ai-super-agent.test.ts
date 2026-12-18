@@ -470,6 +470,22 @@ describe("AQLAN Local AI Super-Agent — NLU, Local LLM, Memory, Multi-Step & Se
       expect(turn!.answer).toContain("تنفيذ خطة متعددة الخطوات");
     });
 
+    it("routes Yemeni patient directory navigation and asks for the file number before drafting an appointment", async () => {
+      const directory = await tryExecuteSuperAgentTurn({
+        query: "وديني لملفات المرضى", context: adminCtx, history: [],
+      });
+      expect(directory?.intent).toBe("app_navigate_control");
+      expect(directory?.actions?.[0]?.href).toBe("/patients");
+
+      const draft = await tryExecuteSuperAgentTurn({
+        query: "جهز مسودة موعد لبكرة الساعة أربع العصر", context: adminCtx, history: [],
+      });
+      expect(draft?.intent).toBe("clarification_needed");
+      expect(draft?.answer).toContain("رقم ملف المريض");
+      expect(draft?.toolsUsed).toEqual([]);
+      expect(draft?.confirmation).toBeUndefined();
+    });
+
     it("handles learning turn directly inside tryExecuteSuperAgentTurn", async () => {
       const turn = await tryExecuteSuperAgentTurn({
         query: "لما أقول لك الشدات أقصد جلسات متابعة التقويم",

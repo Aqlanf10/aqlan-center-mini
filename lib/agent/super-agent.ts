@@ -475,7 +475,7 @@ export function classifySuperAgentClause(
       time: timeInfo.time,
     });
   }
-  if (/(?:احجز|اعمل\s+(?:له\s+|لها\s+)?(?:حجز|موعد)|عمل\s+(?:له\s+|لها\s+)?(?:حجز|موعد)|سجل\s+(?:له\s+|لها\s+)?(?:حجز|موعد)|جهز\s+(?:له\s+|لها\s+)?(?:حجز|موعد)|حضر\s+(?:له\s+|لها\s+)?(?:حجز|موعد)|رتب\s+(?:له\s+|لها\s+)?(?:حجز|موعد)|ثبت\s+(?:له\s+|لها\s+)?(?:حجز|موعد)|book appointment)/.test(norm)) {
+  if (/(?:احجز|اعمل\s+(?:له\s+|لها\s+)?(?:حجز|موعد)|عمل\s+(?:له\s+|لها\s+)?(?:حجز|موعد)|سجل\s+(?:له\s+|لها\s+)?(?:حجز|موعد)|جهز\s+(?:له\s+|لها\s+)?(?:حجز|موعد)|(?:جهز|حضر|اعمل)\s+(?:لي\s+)?مسوده\s+موعد|حضر\s+(?:له\s+|لها\s+)?(?:حجز|موعد)|رتب\s+(?:له\s+|لها\s+)?(?:حجز|موعد)|ثبت\s+(?:له\s+|لها\s+)?(?:حجز|موعد)|book appointment)/.test(norm)) {
     return pick("appointment_book", "book_appointment", {
       date: dateInfo.date,
       time: timeInfo.time,
@@ -531,7 +531,7 @@ export function classifySuperAgentClause(
 
   // — التحكم بشاشات البرنامج والتصدير والطباعة
   if (
-    /(?:العوده الي الشاشه السابقه|الشاشه السابقه|افتح المرضي|افتح التقارير الماليه|افتح تبويب الصور|افتح خطه العلاج|افتح اعدادات|افتح وحده التقويم|افتح شاشه الانتظار|افتح لي شاشه|جهز التقرير للطباعه|نسخه pdf|التصدير الي excel|تصدير الي اكسل|وديني شاشه|انتقل الي شاشه|open.*screen)/.test(norm)
+    /(?:العوده الي الشاشه السابقه|الشاشه السابقه|افتح المرضي|افتح التقارير الماليه|افتح تبويب الصور|افتح خطه العلاج|افتح اعدادات|افتح وحده التقويم|افتح شاشه الانتظار|افتح لي شاشه|جهز التقرير للطباعه|نسخه pdf|التصدير الي excel|تصدير الي اكسل|وديني شاشه|وديني (?:ل|الي )?ملفات المرضي|انتقل الي شاشه|open.*screen)/.test(norm)
   ) {
     return pick("app_navigate_control", "navigate_app_screen", { query: rawText });
   }
@@ -958,6 +958,19 @@ export async function tryExecuteSuperAgentTurn(options: {
       (classified.tool === "book_appointment" || classified.tool === "get_patient_summary") &&
       typeof classified.params.patientNumber === "string" &&
       classified.params.patientNumber.trim().length > 0;
+
+    const explicitAppointmentDraft = /^(?:جهز|حضر|اعمل)\s+(?:لي\s+)?مسوده\s+موعد(?:\s|$)/.test(normalizeArabic(query));
+    if (explicitAppointmentDraft && classified.tool === "book_appointment" && !explicitPatientNumberTargeted) {
+      return {
+        answer: "لمن الموعد؟ اكتب رقم ملف المريض عشان أجهز المسودة. ما حُفظ أي موعد.",
+        intent: "clarification_needed",
+        toolsUsed: [],
+        sourceType: "internal_engine",
+        model: "aqlan-local-super-agent-v1",
+        latencyMs: Date.now() - started,
+        generatedAt: new Date().toISOString(),
+      };
+    }
 
     if (!SUPER_AGENT_TOOLS.has(classified.tool) && !explicitPatientNumberTargeted) {
       return null; // إرجاع null ليُكمل `processAssistantQuery` الأصلي كل المسارات الكلاسيكية دون أي تراجع!
