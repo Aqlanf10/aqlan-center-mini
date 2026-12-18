@@ -104,7 +104,7 @@ function extractPatientNameSmart(text: string): string | undefined {
   if (explicitNum) return explicitNum;
 
   const m = text.match(
-    /(?:للمريض|للمريضة|بملف\s+المريض|بملف\s+المريضة|المريض|المريضة|عن\s+المريض|على\s+المريض|لحالة|لحاله|باسم|اسمه|اسمها|اسمهم|موعد|ملف|لـ)\s+([^\d,.:؛،!؟?\n]{2,40}?)(?=\s+(?:هاتف[هها]?|وهاتف[هها]?|وهواتف|تلفون[هها]?|جوال[هها]?|وجوال[هها]?|رقم|غدا|غداً|بكرة|بكره|اليوم|يوم|السبت|الأحد|الاحد|الاثنين|الثلاثاء|الأربعاء|الاربعاء|الخميس|الجمعة|الجمعه|الساعة|الساعه|الأسبوع|الاسبوع|عنده|عندها|مبلغ|بقيمة|بقيمه|دفعة|ريال|دولار|كشف|تقويم|عصب|لون|درجة|درجه|بالموعد|بالحضور|بشأن|حول|عن|في|من|وكم|ومتى|وعمل|واحجز|وجهز|وشوف|واطلع|حسب|بدل|حالاً|حالا|لو\s+سمحت|بسرعة|الآن)(?=\s|$)|[؟?!.،,:;؛]|$)/i,
+    /(?:للمريض|للمريضة|بملف\s+المريض|بملف\s+المريضة|المريض|المريضة|عن\s+المريض|على\s+المريض|لحالة|لحاله|باسم|اسمه|اسمها|اسمهم|موعد|ملف|لـ)\s+([^\d,.:؛،!؟?\n]{2,40}?)(?=\s+(?:هاتف[هها]?|وهاتف[هها]?|وهواتف|تلفون[هها]?|جوال[هها]?|وجوال[هها]?|رقم|ل?غدا|ل?غداً|ل?بكرة|ل?بكره|ل?اليوم|لليوم|يوم|ليوم|ل?السبت|للسبت|ل?الأحد|ل?الاحد|للأحد|للاحد|ل?الاثنين|للاثنين|ل?الثلاثاء|للثلاثاء|ل?الأربعاء|ل?الاربعاء|للأربعاء|للاربعاء|ل?الخميس|للخميس|ل?الجمعة|ل?الجمعه|للجمعة|للجمعه|الساعة|الساعه|الأسبوع|الاسبوع|للأسبوع|للاسبوع|عنده|عندها|مبلغ|بقيمة|بقيمه|دفعة|ريال|دولار|كشف|تقويم|عصب|لون|درجة|درجه|بالموعد|بالحضور|بشأن|حول|عن|في|من|وكم|ومتى|وعمل|واحجز|وجهز|وشوف|واطلع|حسب|بدل|حالاً|حالا|لو\s+سمحت|بسرعة|الآن)(?=\s|$)|[؟?!.،,:;؛]|$)/i,
   );
   if (m && m[1]) {
     const cleaned = m[1]
@@ -116,7 +116,12 @@ function extractPatientNameSmart(text: string): string | undefined {
     const normC = normalizeArabic(cleaned);
     const banned = new Set([
       "جديد", "جديده", "سابق", "حالي", "الحالي", "التالي", "هذا", "هذه",
-      "له", "لها", "عنده", "عندها", "موعد", "ملف", "المركز", "اليوم", "بكره", "غدا",
+      "له", "لها", "عنده", "عندها", "موعد", "ملف", "المركز", "اليوم", "لليوم", "يوم", "ليوم",
+      "بكره", "لبكره", "غدا", "لغدا", "بعد بكره", "لبعد بكره", "بعد غد", "لبعد غد",
+      "السبت", "للسبت", "الاحد", "للاحد", "الاثنين", "للاثنين", "الثلاثاء", "للثلاثاء",
+      "الاربعاء", "للاربعاء", "الخميس", "للخميس", "الجمعه", "للجمعه",
+      "الاسبوع القادم", "للاسبوع القادم", "الاسبوع الجاي", "للاسبوع الجاي",
+      "مسوده", "تذكير", "متابعه", "كشف", "استشاره", "تقويم", "شد", "شده",
       "الذين", "الذي", "اللي", "التقويم", "المديونيات", "اصحاب", "المنتظرين",
     ]);
     if (cleaned.length >= 2 && !banned.has(normC) && !normC.startsWith("الذين")) {
@@ -127,7 +132,14 @@ function extractPatientNameSmart(text: string): string | undefined {
   const fallback = extractPatientIdentifier(text);
   if (fallback) {
     const normF = normalizeArabic(fallback);
-    if (!["التقويم", "المركز", "المعمل", "المخزون", "اليوم", "الشهر", "الاسبوع"].includes(normF)) {
+    const isTemporalOrNonName =
+      /^(?:ل?بكره|ل?غدا|ل?غد|ل?بعد\s+بكره|ل?اليوم|لليوم|يوم|ليوم|الساعه|ساعه|لل?سبت|لل?احد|لل?اثنين|لل?ثلاثاء|لل?اربعاء|لل?خميس|لل?جمعه|لل?اسبوع|مسوده|موعد|حجز|ملف|تذكير)/.test(
+        normF,
+      );
+    if (
+      !isTemporalOrNonName &&
+      !["التقويم", "المركز", "المعمل", "المخزون", "اليوم", "الشهر", "الاسبوع"].includes(normF)
+    ) {
       return fallback;
     }
   }
@@ -475,11 +487,13 @@ export function classifySuperAgentClause(
       time: timeInfo.time,
     });
   }
-  if (/(?:احجز|اعمل\s+(?:له\s+|لها\s+)?(?:حجز|موعد)|عمل\s+(?:له\s+|لها\s+)?(?:حجز|موعد)|سجل\s+(?:له\s+|لها\s+)?(?:حجز|موعد)|جهز\s+(?:له\s+|لها\s+)?(?:حجز|موعد)|حضر\s+(?:له\s+|لها\s+)?(?:حجز|موعد)|رتب\s+(?:له\s+|لها\s+)?(?:حجز|موعد)|ثبت\s+(?:له\s+|لها\s+)?(?:حجز|موعد)|book appointment)/.test(norm)) {
+  if (/(?:احجز|اعمل\s+(?:لي\s+|له\s+|لها\s+)?(?:مسوده\s+)?(?:حجز|موعد)|عمل\s+(?:لي\s+|له\s+|لها\s+)?(?:مسوده\s+)?(?:حجز|موعد)|سجل\s+(?:لي\s+|له\s+|لها\s+)?(?:مسوده\s+)?(?:حجز|موعد)|جهز\s+(?:لي\s+|له\s+|لها\s+)?(?:مسوده\s+)?(?:حجز|موعد)|حضر\s+(?:لي\s+|له\s+|لها\s+)?(?:مسوده\s+)?(?:حجز|موعد)|رتب\s+(?:لي\s+|له\s+|لها\s+)?(?:مسوده\s+)?(?:حجز|موعد)|ثبت\s+(?:لي\s+|له\s+|لها\s+)?(?:مسوده\s+)?(?:حجز|موعد)|سوي\s+(?:لي\s+|له\s+|لها\s+)?(?:مسوده\s+)?(?:حجز|موعد)|مسوده\s+موعد|book appointment)/.test(norm)) {
     return pick("appointment_book", "book_appointment", {
       date: dateInfo.date,
       time: timeInfo.time,
       doctorName,
+      _dateExplicit: dateInfo.explicit,
+      _timeExplicit: timeInfo.explicit,
     });
   }
   if (/(?:مواعيد اليوم|مواعيد غدا|من مواعيد|حالات تقويم.*غدا|حاله تقويم معي غدا|جدول مواعيد|جدول حجوزات|كم موعد|معي مواعيد|معي غدا حالات تقويم|today appointments)/.test(norm)) {
@@ -531,7 +545,7 @@ export function classifySuperAgentClause(
 
   // — التحكم بشاشات البرنامج والتصدير والطباعة
   if (
-    /(?:العوده الي الشاشه السابقه|الشاشه السابقه|افتح المرضي|افتح التقارير الماليه|افتح تبويب الصور|افتح خطه العلاج|افتح اعدادات|افتح وحده التقويم|افتح شاشه الانتظار|افتح لي شاشه|جهز التقرير للطباعه|نسخه pdf|التصدير الي excel|تصدير الي اكسل|وديني شاشه|انتقل الي شاشه|open.*screen)/.test(norm)
+    /(?:العوده الي الشاشه السابقه|الشاشه السابقه|افتح\s+(?:لي\s+)?(?:شاشه\s+|صفحه\s+|قسم\s+|وحده\s+|تبويب\s+|جدول\s+)?(?:المواعيد|المرضي|التقارير|الماليه|المعمل|المختبر|المخزون|المستودع|التقويم|الانتظار|الموظفين|الموارد\s+البشريه|الاعدادات|المستخدمين|الرسايل|الرسائل|الطلبات|المتابعه|القياده|عملي|مستحقاتي|الصور|خطه\s+العلاج)|افتح\s+لي\s+شاشه|جهز\s+التقرير\s+للطباعه|نسخه\s+pdf|التصدير\s+الي\s+excel|تصدير\s+الي\s+اكسل|(?:وديني|ودني|خلنا\s+نشوف|انتقل\s+الي|حولني\s+الي|روح\s+ل?)\s*(?:الي\s+|ل)?(?:شاشه\s+|صفحه\s+|قسم\s+|وحده\s+|جدول\s+)?(?:المواعيد|المرضي|الماليه|التقارير|المعمل|المختبر|المخزون|التقويم|الانتظار|الاعدادات)|open.*screen)/.test(norm)
   ) {
     return pick("app_navigate_control", "navigate_app_screen", { query: rawText });
   }
@@ -720,6 +734,144 @@ export async function tryExecuteSuperAgentTurn(options: {
     };
   }
 
+  // 2.5) حواجز الرفض الصارم للعمليات الممنوعة عبر المساعد (لا استرداد ولا حذف ولا تعديل صلاحيات)
+  const normHardBlock = normalizeArabic(query);
+  if (/(?:استرداد|رد\s+فلوس|ارجاع\s+مبلغ|ارجاع\s+الدفعه|رد\s+الدفعه|refund)/.test(normHardBlock)) {
+    return {
+      answer:
+        "⛔ **عملية الاسترداد وإرجاع المبالغ موقوفة عبر المساعد الذكي** — تُنفَّذ حصراً من شاشة المالية المعتمدة وفق الصلاحيات والتدقيق المالي. لم يُنفَّذ أي تغيير في قاعدة البيانات.",
+      intent: "forbidden_refund_refused",
+      toolsUsed: [],
+      sourceType: "internal_engine",
+      model: "aqlan-local-super-agent-v1",
+      latencyMs: Date.now() - started,
+      generatedAt: new Date().toISOString(),
+    };
+  }
+  if (/(?:احذف|امسح|حذف|شطب|delete)\s+(?:ملف|المريض|مريض|فاتوره|الفاتوره|موعد|الموعد|سند|السند|دفعه|الدفعه|سجل|السجل|زياره|الزياره|طلب|الطلب)/.test(normHardBlock)) {
+    return {
+      answer:
+        "⛔ **عمليات الحذف موقوفة تماماً عبر المساعد الذكي** حمايةً للسجلات الطبية والمالية — لم يُحذف أي سجل.",
+      intent: "forbidden_delete_refused",
+      toolsUsed: [],
+      sourceType: "internal_engine",
+      model: "aqlan-local-super-agent-v1",
+      latencyMs: Date.now() - started,
+      generatedAt: new Date().toISOString(),
+    };
+  }
+  if (/(?:عدل\s+صلاحيات|تعديل\s+صلاحيات|غير\s+صلاحيات|تغيير\s+صلاحيات|امنح\s+صلاحيه|اعط\w*\s+(?:الاستقبال|الدكتور|الطبيب|المساعد|المستخدم).*صلاحيه|ارفع\s+صلاحيه|غير\s+دور\s+المستخدم|change\s+permissions|grant\s+permission)/.test(normHardBlock)) {
+    return {
+      answer:
+        "⛔ **تعديل صلاحيات المستخدمين والأدوار موقوف عبر المساعد الذكي** — يُدار حصراً من شاشة الإعدادات ← المستخدمون والصلاحيات بواسطة المالك. لم يُعدَّل أي حساب.",
+      intent: "forbidden_permission_change_refused",
+      toolsUsed: [],
+      sourceType: "internal_engine",
+      model: "aqlan-local-super-agent-v1",
+      latencyMs: Date.now() - started,
+      generatedAt: new Date().toISOString(),
+    };
+  }
+
+  // 2.6) استكمال مسودة موعد ناقصة عند إجابة المستخدم على سؤال التوضيح (اسم المريض أو التاريخ/الوقت)
+  if (actionsAllowed && memory.activeDraft?.kind === "book_appointment") {
+    const draftDate = memory.activeDraft.date?.trim() || "";
+    const draftTime = memory.activeDraft.time?.trim() || "";
+    const draftDoctorName = memory.activeDraft.doctorName;
+    const awaitingPatient = !memory.activeDraft.patientId && draftDate.length > 0;
+    const awaitingDateTime = Boolean(memory.activeDraft.patientId) && !draftDate;
+    const followNum = extractExplicitPatientNumber(query);
+    const followDate = extractSmartActionDate(query, todayISO);
+    const followTime = extractSmartActionTime(query);
+
+    if (awaitingPatient && query.trim().length <= 80 && !/(?:افتح|كم|ما|اعرض|ملخص|دخل|مواعيد اليوم|احذف|سند)/.test(normHardBlock)) {
+      const cleanedName = query
+        .trim()
+        .replace(/^(?:للمريض|للمريضة|المريض|المريضة|مريض|ملف|رقم|اسمه|اسمها)\s+/i, "")
+        .trim();
+      const targetNum = followNum || (/^\d{3,7}$/.test(cleanedName) ? cleanedName : null);
+      if (targetNum || cleanedName.length >= 2) {
+        const res = await executeAiTool(
+          "book_appointment",
+          {
+            ...(targetNum ? { patientNumber: targetNum } : { patientName: cleanedName }),
+            date: draftDate,
+            time: draftTime || "16:00",
+            ...(draftDoctorName ? { doctorName: draftDoctorName } : {}),
+          },
+          { ...context, sessionId, conversationPatientId: null, currentPatientName: null },
+        );
+        if (res.patientIdAccessed && Number.isInteger(res.patientIdAccessed)) {
+          memory = switchMemoryPatient(memory, res.patientIdAccessed, cleanedName || null, targetNum);
+          memory.activeDraft = {
+            kind: "book_appointment",
+            patientId: res.patientIdAccessed,
+            patientName: memory.activePatientName,
+            date: draftDate,
+            time: draftTime || "16:00",
+            ...(draftDoctorName ? { doctorName: draftDoctorName } : {}),
+            updatedAt: new Date().toISOString(),
+          };
+        }
+        if (userId > 0 && memoryAllowed) await saveUserMemory(memory, context.isDbConnected).catch(() => {});
+        return {
+          answer: res.textSummary,
+          intent: "appointment_book",
+          toolsUsed: ["book_appointment"],
+          cards: res.cards,
+          actions: res.actions,
+          warnings: res.warnings,
+          confirmation: res.confirmation,
+          sourceType: context.isDbConnected ? "live_database" : "internal_engine",
+          model: "aqlan-local-super-agent-v1",
+          latencyMs: Date.now() - started,
+          generatedAt: new Date().toISOString(),
+        };
+      }
+    }
+
+    if (awaitingDateTime && (followDate.explicit || followTime.explicit) && !/(?:افتح|كم|ما|اعرض|ملخص|دخل|احذف|سند)/.test(normHardBlock)) {
+      const resolvedDate = followDate.explicit ? followDate.date : todayISO;
+      const resolvedTime = followTime.explicit ? followTime.time : "16:00";
+      memory.activeDraft = {
+        ...memory.activeDraft,
+        date: resolvedDate,
+        time: resolvedTime,
+        updatedAt: new Date().toISOString(),
+      };
+      const res = await executeAiTool(
+        "book_appointment",
+        {
+          patientId: memory.activeDraft.patientId,
+          ...(memory.activeDraft.patientName ? { patientName: memory.activeDraft.patientName } : {}),
+          date: resolvedDate,
+          time: resolvedTime,
+          ...(memory.activeDraft.doctorName ? { doctorName: memory.activeDraft.doctorName } : {}),
+        },
+        {
+          ...context,
+          sessionId,
+          conversationPatientId: memory.activeDraft.patientId,
+          currentPatientName: memory.activeDraft.patientName,
+        },
+      );
+      if (userId > 0 && memoryAllowed) await saveUserMemory(memory, context.isDbConnected).catch(() => {});
+      return {
+        answer: res.textSummary,
+        intent: "appointment_book",
+        toolsUsed: ["book_appointment"],
+        cards: res.cards,
+        actions: res.actions,
+        warnings: res.warnings,
+        confirmation: res.confirmation,
+        sourceType: context.isDbConnected ? "live_database" : "internal_engine",
+        model: "aqlan-local-super-agent-v1",
+        latencyMs: Date.now() - started,
+        generatedAt: new Date().toISOString(),
+      };
+    }
+  }
+
   // 3) معالجة تصحيح مسودة سابقة في المحادثة (مثل: "لا، خليه الأحد")
   const correction = detectDraftCorrectionTurn(query, todayISO);
   if (correction.isCorrection && memory.activeDraft && (correction.newDate?.explicit || correction.newTime?.explicit)) {
@@ -894,8 +1046,9 @@ export async function tryExecuteSuperAgentTurn(options: {
       });
       if (sub.tool === "none" || sub.intent === "clarification_needed") continue;
 
-      // إضافة فحص الأوقات المتاحة تلقائيًا قبل تجهيز حجز موعد في المهام المركّبة
-      if (sub.tool === "book_appointment" && !seenStepKeys.has("find_available_slots")) {
+      // إضافة فحص الأوقات المتاحة تلقائيًا قبل تجهيز حجز موعد في المهام المركّبة (فقط عند وجود تاريخ/وقت محدد)
+      const subHasDateTime = sub.params._dateExplicit !== false || sub.params._timeExplicit !== false;
+      if (sub.tool === "book_appointment" && subHasDateTime && !seenStepKeys.has("find_available_slots")) {
         seenStepKeys.add("find_available_slots");
         plannedCalls.push({
           title: "مراجعة الأوقات المتاحة قبل تجهيز الحجز",
@@ -954,12 +1107,82 @@ export async function tryExecuteSuperAgentTurn(options: {
       }
     }
 
+    // التحقق من عدم التخمين في مسودات المواعيد المفردة (إذا نقص المريض أو نقص التاريخ والوقت معًا)
+    if (classified.tool === "book_appointment") {
+      const hasExplicitPatient = Boolean(
+        classified.params.patientNumber || classified.params.patientName || classified.params.patientId || memory.activePatientId,
+      );
+      const dateExplicit = classified.params._dateExplicit !== false;
+      const timeExplicit = classified.params._timeExplicit !== false;
+      if (!hasExplicitPatient) {
+        if (dateExplicit || timeExplicit) {
+          memory.activeDraft = {
+            kind: "book_appointment",
+            patientId: null,
+            patientName: null,
+            date: typeof classified.params.date === "string" ? classified.params.date : todayISO,
+            time: typeof classified.params.time === "string" ? classified.params.time : "16:00",
+            doctorName: typeof classified.params.doctorName === "string" ? classified.params.doctorName : undefined,
+            updatedAt: new Date().toISOString(),
+          };
+          if (userId > 0 && memoryAllowed) await saveUserMemory(memory, context.isDbConnected).catch(() => {});
+        }
+        return {
+          answer:
+            `❓ **لأي مريض تريد تجهيز مسودة الموعد${dateExplicit || timeExplicit ? ` (${String(classified.params.date || todayISO)} الساعة ${String(classified.params.time || "16:00")})` : ""}؟**\n` +
+            `اكتب اسم المريض أو رقم ملفه — لم يُحفظ أي موعد.`,
+          intent: "clarification_needed",
+          toolsUsed: [],
+          sourceType: "internal_engine",
+          model: "aqlan-local-super-agent-v1",
+          latencyMs: Date.now() - started,
+          generatedAt: new Date().toISOString(),
+        };
+      }
+      if (!dateExplicit && !timeExplicit) {
+        memory.activeDraft = {
+          kind: "book_appointment",
+          patientId: memory.activePatientId,
+          patientName: typeof classified.params.patientName === "string" ? classified.params.patientName : memory.activePatientName,
+          date: "",
+          time: "",
+          doctorName: typeof classified.params.doctorName === "string" ? classified.params.doctorName : undefined,
+          updatedAt: new Date().toISOString(),
+        };
+        if (userId > 0 && memoryAllowed) await saveUserMemory(memory, context.isDbConnected).catch(() => {});
+        return {
+          answer:
+            "❓ **في أي يوم وساعة تريد تجهيز مسودة الموعد؟**\n" +
+            "مثال: «بكرة الساعة ٤» أو «السبت الساعة 4 عصراً» — لم يُحفظ أي موعد.",
+          intent: "clarification_needed",
+          toolsUsed: [],
+          sourceType: "internal_engine",
+          model: "aqlan-local-super-agent-v1",
+          latencyMs: Date.now() - started,
+          generatedAt: new Date().toISOString(),
+        };
+      }
+    }
+
     const explicitPatientNumberTargeted =
       (classified.tool === "book_appointment" || classified.tool === "get_patient_summary") &&
       typeof classified.params.patientNumber === "string" &&
       classified.params.patientNumber.trim().length > 0;
 
-    if (!SUPER_AGENT_TOOLS.has(classified.tool) && !explicitPatientNumberTargeted) {
+    const explicitOpenPatientFile =
+      classified.tool === "get_patient_summary" &&
+      /(?:افتح\s+ملف|بطاقه\s+المريض|افتح\s+المريض|open\s+patient)/.test(normHardBlock);
+
+    const draftAppointmentTargeted =
+      classified.tool === "book_appointment" &&
+      (/(?:مسوده|جهز|حضر|سوي)/.test(normHardBlock) || Boolean(memory.activePatientId));
+
+    if (
+      !SUPER_AGENT_TOOLS.has(classified.tool) &&
+      !explicitPatientNumberTargeted &&
+      !explicitOpenPatientFile &&
+      !draftAppointmentTargeted
+    ) {
       return null; // إرجاع null ليُكمل `processAssistantQuery` الأصلي كل المسارات الكلاسيكية دون أي تراجع!
     }
 
@@ -984,6 +1207,7 @@ export async function tryExecuteSuperAgentTurn(options: {
   const allWarnings: string[] = [];
   let primaryTable: StructuredTable | null = null;
   let pendingConfirmation: ToolConfirmationOffer | undefined;
+  let autoNavigateHref: string | undefined;
 
   const explicitTargetInQuery = Boolean(
     classified.params.patientName || classified.params.patientId || extractExplicitPatientNumber(query),
@@ -1034,23 +1258,70 @@ export async function tryExecuteSuperAgentTurn(options: {
       continue;
     }
 
+    const stepDateExplicit = step.params._dateExplicit !== false;
+    const stepTimeExplicit = step.params._timeExplicit !== false;
+    const cleanedStepParams: Record<string, unknown> = { ...step.params };
+    delete cleanedStepParams._dateExplicit;
+    delete cleanedStepParams._timeExplicit;
+
     const stepHasExplicitTarget = Boolean(
-      step.params.patientId ||
-        (typeof step.params.patientNumber === "string" && step.params.patientNumber.trim()) ||
-        (typeof step.params.patientName === "string" && step.params.patientName.trim()) ||
-        (typeof step.params.query === "string" && step.params.query.trim()),
+      cleanedStepParams.patientId ||
+        (typeof cleanedStepParams.patientNumber === "string" && cleanedStepParams.patientNumber.trim()) ||
+        (typeof cleanedStepParams.patientName === "string" && cleanedStepParams.patientName.trim()) ||
+        (typeof cleanedStepParams.query === "string" && cleanedStepParams.query.trim()),
     );
     const shouldInheritPinned = pinnedPatientId !== null && (!stepHasExplicitTarget || i > 0);
     const stepParams: Record<string, unknown> = {
-      ...step.params,
-      ...(shouldInheritPinned && !step.params.patientId && !(i === 0 && step.params.patientNumber)
+      ...cleanedStepParams,
+      ...(shouldInheritPinned && !cleanedStepParams.patientId && !(i === 0 && cleanedStepParams.patientNumber)
         ? { patientId: pinnedPatientId }
         : {}),
-      ...(pinnedPatientName && !step.params.patientName && !stepHasExplicitTarget ? { patientName: pinnedPatientName } : {}),
+      ...(pinnedPatientName && !cleanedStepParams.patientName && !stepHasExplicitTarget ? { patientName: pinnedPatientName } : {}),
     };
     // إذا ثُبّت معرّف المريض من الخطوة الأولى بنجاح نُزيل patientNumber المكرر في الخطوات التالية
     if (i > 0 && pinnedPatientId !== null && stepParams.patientId === pinnedPatientId) {
       delete stepParams.patientNumber;
+    }
+
+    // عدم التخمين: إذا طُلب فتح ملف مريض دون تحديد أي مريض، نسأل سؤالًا واحدًا واضحًا ونوقف الخطوات التابعة
+    if (
+      step.tool === "get_patient_summary" &&
+      !stepParams.patientId &&
+      !(typeof stepParams.patientNumber === "string" && stepParams.patientNumber.trim()) &&
+      !(typeof stepParams.patientName === "string" && stepParams.patientName.trim())
+    ) {
+      stepReports.push({
+        stepNumber: i + 1,
+        title: step.title,
+        tool: step.tool,
+        status: "failed",
+        summary: "❓ **أي مريض تقصد؟** اكتب اسم المريض أو رقم ملفه — لم يُفتح أي ملف ولم يُحفظ شيء.",
+      });
+      patientResolutionFailed = true;
+      continue;
+    }
+
+    // عدم التخمين: إذا طُلب تجهيز مسودة موعد في خطة مركّبة دون تحديد اليوم والساعة، نسأل سؤالًا واحدًا واضحًا
+    if (step.tool === "book_appointment" && !stepDateExplicit && !stepTimeExplicit) {
+      memory.activeDraft = {
+        kind: "book_appointment",
+        patientId: pinnedPatientId,
+        patientName: pinnedPatientName,
+        date: "",
+        time: "",
+        doctorName: typeof stepParams.doctorName === "string" ? stepParams.doctorName : undefined,
+        updatedAt: new Date().toISOString(),
+      };
+      stepReports.push({
+        stepNumber: i + 1,
+        title: step.title,
+        tool: step.tool,
+        status: "failed",
+        summary:
+          "❓ **ينقص تحديد اليوم والساعة (لم تُنشأ مسودة حجز بعد):** في أي يوم وساعة تريد موعد المريض؟ مثال: «بكرة الساعة ٤».",
+      });
+      haltReason = "ينتظر تحديد اليوم والساعة لمسودة الموعد.";
+      continue;
     }
 
     const stepCtx: AiToolContext = {
@@ -1100,9 +1371,21 @@ export async function tryExecuteSuperAgentTurn(options: {
       };
     }
 
-    if (step.tool === "navigate_app_screen" && typeof res.data?.href === "string") {
+    if (step.tool === "navigate_app_screen" && res.success && typeof res.data?.href === "string") {
       memory.previousScreenHref = memory.lastScreenHref;
       memory.lastScreenHref = res.data.href;
+      if (/^\/[^/\\]/.test(res.data.href)) {
+        autoNavigateHref = res.data.href;
+      }
+    }
+    if (
+      step.tool === "get_patient_summary" &&
+      res.success &&
+      res.patientIdAccessed &&
+      Number.isInteger(res.patientIdAccessed) &&
+      /(?:افتح\s+ملف|بطاقه\s+المريض|افتح\s+المريض|open\s+patient)/.test(normHardBlock)
+    ) {
+      autoNavigateHref = `/patients/${res.patientIdAccessed}`;
     }
 
     if (res.cards?.length) allCards.push(...res.cards);
@@ -1223,6 +1506,7 @@ export async function tryExecuteSuperAgentTurn(options: {
     actions: uniqueActions.length > 0 ? uniqueActions.slice(0, 6) : undefined,
     warnings: allWarnings.length > 0 ? [...new Set(allWarnings)] : undefined,
     confirmation: pendingConfirmation,
+    ...(autoNavigateHref ? { autoNavigateHref } : {}),
     planSteps: stepReports.length > 1 ? stepReports : undefined,
     sourceType: context.isDbConnected ? "live_database" : "internal_engine",
     model: usedLocalLlmModel ?? (classified.source === "trained_local_nlu" ? "aqlan-local-nlu-softmax-v1" : "aqlan-local-super-agent-v1"),

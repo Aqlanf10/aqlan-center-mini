@@ -518,6 +518,45 @@ export function retrievePermittedScreens(
   return scored.sort((a, b) => b.score - a.score).slice(0, topK);
 }
 
+/**
+ * يبحث عن أقرب شاشة مطابقة في الفهرس الكامل (بغض النظر عن الدور) لاكتشاف محاولة فتح شاشة غير مصرح بها
+ * ورفضها صراحةً بدل توجيه المستخدم خطأً إلى شاشة أخرى.
+ */
+export function findTopCatalogScreen(
+  query: string,
+  userAliases?: ReadonlyArray<{ phrase: string; meaning: string }>,
+): { entry: KnowledgeScreenEntry; score: number } | null {
+  const canonicalQuery = canonicalizeYemeniDialect(query, userAliases);
+  const qTokens = tokenize(canonicalQuery);
+  const qGrams = charTrigrams(canonicalQuery);
+  let best: { entry: KnowledgeScreenEntry; score: number } | null = null;
+
+  for (const entry of [...APP_SCREEN_CATALOG, ...DYNAMIC_SCREEN_CATALOG]) {
+    const docText = `${entry.title} ${entry.keywords.join(" ")} ${entry.description}`;
+    const docNorm = canonicalizeYemeniDialect(docText);
+    const dTokens = new Set(tokenize(docText));
+    let overlap = 0;
+    for (const qt of qTokens) {
+      if (dTokens.has(qt)) overlap += 1;
+      else if (qt.length >= 4 && docNorm.includes(qt)) overlap += 0.65;
+    }
+    let phraseBoost = 0;
+    for (const kw of entry.keywords) {
+      const kNorm = canonicalizeYemeniDialect(kw);
+      if (kNorm.length >= 3 && canonicalQuery.includes(kNorm)) {
+        phraseBoost += Math.min(2.5, kNorm.split(" ").length * 0.9);
+      }
+    }
+    const trigramSim = cosineMap(qGrams, charTrigrams(docText));
+    const lexicalScore = qTokens.length > 0 ? overlap / Math.sqrt(qTokens.length) : 0;
+    const score = lexicalScore * 0.55 + phraseBoost * 0.45 + trigramSim * 0.5;
+    if (score >= 0.55 && (!best || score > best.score)) {
+      best = { entry, score };
+    }
+  }
+  return best;
+}
+
 /** دليل مرجعي لتحليلات التقويم القياسية (للسؤال المباشر عنها أو عند عرض قياسات المريض). */
 export const ORTHO_ANALYSIS_REFERENCES: Record<
   string,

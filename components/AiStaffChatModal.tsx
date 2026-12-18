@@ -239,6 +239,8 @@ const QUICK_PROMPTS: PromptItem[] = [
 interface AiStaffChatModalProps {
   isOpen: boolean;
   onClose: () => void;
+  onNavigate?: (href: string, options?: { keepOpen?: boolean }) => void;
+  onRefresh?: () => void;
   currentUserRole?: string;
   currentUserName?: string;
 }
@@ -246,6 +248,8 @@ interface AiStaffChatModalProps {
 export default function AiStaffChatModal({
   isOpen,
   onClose,
+  onNavigate,
+  onRefresh,
   currentUserRole,
   currentUserName,
 }: AiStaffChatModalProps) {
@@ -322,6 +326,8 @@ export default function AiStaffChatModal({
         message?: string;
         patientIdAccessed?: number;
         confirmation?: ToolConfirmationOffer;
+        autoNavigateHref?: string;
+        planSteps?: Array<{ status: string }>;
       } | null;
 
       if (!response.ok || !payload?.ok) {
@@ -352,6 +358,18 @@ export default function AiStaffChatModal({
       };
 
       setMessages((prev) => [...prev, botMsg]);
+
+      // تنفيذ التنقّل الفعلي للشاشة أو ملف المريض حين يأذن به الخادم بمسار داخلي آمن
+      if (
+        typeof payload.autoNavigateHref === "string" &&
+        /^\/[^/\\]/.test(payload.autoNavigateHref) &&
+        onNavigate
+      ) {
+        const hasPendingFollowUp =
+          Boolean(payload.confirmation) ||
+          Boolean(payload.planSteps?.some((step) => step.status !== "done"));
+        onNavigate(payload.autoNavigateHref, { keepOpen: hasPendingFollowUp });
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : "حدث خطأ غير متوقع.";
       setError(msg);
@@ -380,6 +398,9 @@ export default function AiStaffChatModal({
         responseOk: response.ok, payload, id: `a_conf_${Date.now()}`,
         timestamp: new Date().toLocaleTimeString("ar-YE", { hour: "2-digit", minute: "2-digit" }),
       }));
+      if (response.ok && payload?.ok && onRefresh) {
+        onRefresh();
+      }
     } catch {
       setMessages((prev) => prev.map((msg) =>
         msg.id === messageId ? { ...msg, confirmationState: "pending" } : msg));
@@ -731,6 +752,17 @@ export default function AiStaffChatModal({
                             href={act.href}
                             target={act.actionType === "whatsapp" || act.actionType === "print" ? "_blank" : undefined}
                             rel="noreferrer"
+                            onClick={(e) => {
+                              if (
+                                act.actionType === "navigate" &&
+                                typeof act.href === "string" &&
+                                /^\/[^/\\]/.test(act.href) &&
+                                onNavigate
+                              ) {
+                                e.preventDefault();
+                                onNavigate(act.href, { keepOpen: false });
+                              }
+                            }}
                             className="inline-flex items-center gap-1.5 rounded-lg border border-brand-blue/30 bg-blue-50/60 px-2.5 py-1 text-[11px] font-bold text-brand-blue hover:bg-brand-blue hover:text-white transition-all shadow-2xs"
                           >
                             <span>⚡</span>

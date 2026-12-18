@@ -73,8 +73,8 @@ export const YEMENI_TAIZZI_SYNONYMS: ReadonlyArray<readonly [RegExp, string]> = 
   [arWord("معنا|معانا|عندنا"), "لدينا"],
   [arWord("شوف لي|شوفلي|وريني|طلع لي|طلعلي|هات لي|هاتلي"), "اعرض"],
   [arWord("دور لي|دورلي|تدور لي|تدورلي|فتش لي|ابحث لي|جد لي"), "ابحث عن"],
-  [arWord("بعد بكره"), "بعد غد"],
-  [arWord("بكره"), "غدا"],
+  [arWord("لبعد بكره|بعد بكره"), "بعد غد"],
+  [arWord("لبكره|بكره"), "غدا"],
   [arWord("الشدات|شده تقويم|شده التقويم"), "جلسات متابعه التقويم"],
   [arWord("خليه|خليها|اجله|اجلها|حوله|حولها"), "غيره الي"],
   [arWord("كم عليه|كم باقي عليه|كم متبقي عليه|كم له|كم عليها|كم باقي عليها"), "رصيد المريض المتبقي"],
@@ -175,10 +175,10 @@ export function extractSmartActionDate(text: string, todayISO: string): {
     return { date: iso, explicit: true, label: iso };
   }
 
-  if (/(?<![\u0621-\u064a])(?:بعد بكره|بعد غد)(?![\u0621-\u064a])/.test(norm)) {
+  if (/(?<![\u0621-\u064a])(?:ل?بعد بكره|ل?بعد غد)(?![\u0621-\u064a])/.test(norm)) {
     return { date: addDays(todayISO, 2), explicit: true, label: "بعد غد" };
   }
-  if (/(?<![\u0621-\u064a])(?:بكره|غدا|غد|tomorrow)(?![\u0621-\u064a])/.test(norm)) {
+  if (/(?<![\u0621-\u064a])(?:ل?بكره|ل?غدا|ل?غد|tomorrow)(?![\u0621-\u064a])/.test(norm)) {
     return { date: addDays(todayISO, 1), explicit: true, label: "غداً" };
   }
   if (/(?<![\u0621-\u064a])(?:امس|البارحه|yesterday)(?![\u0621-\u064a])/.test(norm)) {
@@ -193,26 +193,27 @@ export function extractSmartActionDate(text: string, todayISO: string): {
     }
   }
 
-  // أيام الأسبوع
+  // أيام الأسبوع (مع دعم حرف الجر «لـ» مثل: للسبت، للأحد، للثلاثاء)
   for (const [dayWord, targetDow] of Object.entries(WEEKDAY_INDEX)) {
-    const re = new RegExp(`(?:^|\\s)${dayWord}(?:\\s|$)`);
+    const strippedAl = dayWord.startsWith("ال") ? dayWord.slice(2) : dayWord;
+    const re = new RegExp(`(?:^|\\s)(?:${dayWord}|لل${strippedAl}|ل${dayWord})(?:\\s|$)`);
     if (re.test(norm)) {
       const base = new Date(`${todayISO}T12:00:00Z`);
       const currentDow = base.getUTCDay();
       let delta = (targetDow - currentDow + 7) % 7;
       if (delta === 0) delta = 7; // الأسبوع القادم بنفس اليوم
-      if (norm.includes("الاسبوع القادم") || norm.includes("الاسبوع الجاي")) {
+      if (norm.includes("الاسبوع القادم") || norm.includes("الاسبوع الجاي") || norm.includes("للاسبوع القادم")) {
         if (delta < 7) delta += 7;
       }
       return { date: addDays(todayISO, delta), explicit: true, label: dayWord };
     }
   }
 
-  if (norm.includes("الاسبوع القادم") || norm.includes("الاسبوع الجاي") || norm.includes("next week")) {
+  if (norm.includes("الاسبوع القادم") || norm.includes("للاسبوع القادم") || norm.includes("الاسبوع الجاي") || norm.includes("للاسبوع الجاي") || norm.includes("next week")) {
     return { date: addDays(todayISO, 7), explicit: true, label: "الأسبوع القادم" };
   }
 
-  if (norm.includes("اليوم") || norm.includes("today")) {
+  if (/(?<![\u0621-\u064a])(?:ل?اليوم|لليوم|today)(?![\u0621-\u064a])/.test(norm)) {
     return { date: todayISO, explicit: true, label: "اليوم" };
   }
 

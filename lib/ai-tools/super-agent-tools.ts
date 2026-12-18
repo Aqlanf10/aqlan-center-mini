@@ -60,7 +60,7 @@ import { doctorAvailabilitySlots } from "../appointment-availability";
 import { loadCapacityContext, loadProviderBlockWindows } from "../capacity-context";
 import { listStaff } from "../hr";
 import { listAttendanceRecords } from "../hr-contracts-attendance";
-import { ORTHO_ANALYSIS_REFERENCES, retrievePermittedScreens } from "../local-llm/rag";
+import { findTopCatalogScreen, ORTHO_ANALYSIS_REFERENCES, retrievePermittedScreens } from "../local-llm/rag";
 import {
   clinicNowHHMM,
   clinicTodayFallbackISO,
@@ -1831,12 +1831,19 @@ export async function navigateAppScreenTool(
   }
 
   const patientId = Number(params.patientId || context.conversationPatientId) || null;
+  const topAny = findTopCatalogScreen(query);
+  if (topAny && !topAny.entry.allowedRoles.includes(role)) {
+    return {
+      success: false,
+      textSummary: `⛔ **ليس لديك صلاحية فتح شاشة «${topAny.entry.title}» بحسابك الحالي — لم يُفتح شيء.**`,
+    };
+  }
   const matches = retrievePermittedScreens(query, role, patientId, 3);
 
   if (matches.length === 0) {
     return {
       success: false,
-      textSummary: "لم أجد شاشة مطابقة مسموحة لصلاحيات حسابك الحالي. يمكنك طلب شاشات مثل: المرضى، المواعيد، الانتظار، التقويم، التقارير المالية، المخزون، المعمل، أو الإعدادات.",
+      textSummary: "لم أجد شاشة مطابقة مسموحة لصلاحيات حسابك الحالي — لم يُفتح شيء. يمكنك طلب شاشات مثل: المرضى، المواعيد، الانتظار، التقويم، المخزون، أو المعمل.",
     };
   }
 

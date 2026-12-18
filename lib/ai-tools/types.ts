@@ -132,6 +132,8 @@ export interface StructuredAiResponse {
   generatedAt: string;
   /** تأكيدٌ معلّق لأداة تغيير حالة — تعرضه الواجهة بأزرار «تأكيد التنفيذ / إلغاء». */
   confirmation?: ToolConfirmationOffer;
+  /** مسار داخلي آمن (يبدأ بـ /) أذن به الخادم لتفتح الواجهة الشاشة أو ملف المريض فعليًا. */
+  autoNavigateHref?: string;
   /** خطوات تنفيذ خطة المهام المركّبة (اختياري وإضافي للتوافق الرجعي). */
   planSteps?: Array<{
     stepNumber: number;
