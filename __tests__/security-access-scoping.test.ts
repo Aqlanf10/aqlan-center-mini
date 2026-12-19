@@ -127,6 +127,24 @@ describe("حماية عزل المرضى ومكافحة ثغرات IDOR في ا�
       expect(res.status).toBe(200);
     });
 
+    it.each([
+      ["blockOrthoWorkspaceRead", 403],
+      ["blockOrthoWorkspaceEdit", 200],
+      ["blockOrthoMeasurements", 200],
+    ] as const)("honors %s in the standalone Ceph routes without lifting patient scope", async (flag, readStatus) => {
+      mocks.owns.mockResolvedValue(true);
+      mocks.user.mockResolvedValue({
+        id: 7, isActive: true, partyId: 7,
+        permissions: { canViewXrays: true, canUploadXrays: true, [flag]: true },
+      });
+      const study = { params: Promise.resolve({ id: "101" }) };
+      const patient = { params: Promise.resolve({ id: "99" }) };
+      expect((await cephGet(new Request("http://localhost/api/ceph/101"), study)).status).toBe(readStatus);
+      expect((await cephPatientGet(new Request("http://localhost/api/patients/99/ceph"), patient)).status).toBe(readStatus);
+      expect((await cephComplete(new Request("http://localhost/api/ceph/101/complete"), study)).status).toBe(403);
+      expect((await cephPatientPost(new Request("http://localhost/api/patients/99/ceph", { method: "POST", body: '{"documentId":1}' }), patient)).status).toBe(403);
+    });
+
     it("يحجب تعديل أو حذف أو اعتماد أو نسخ دراسة سيفالو تخص مريض طبيب آخر", async () => {
       const ctx = { params: Promise.resolve({ id: "101" }) };
       const patchRes = await cephPatch(

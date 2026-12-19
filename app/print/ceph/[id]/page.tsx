@@ -91,7 +91,7 @@ export default async function CephPrintReportPage({
   if (!study) notFound();
   /* حرس الباب (P0.12): صفحة الطباعة تتحقق بنفسها من ملكية المريض — لا
    * تعتمد على الوكيل العام الذي يمرر /print/*. */
-  if (!(await canAccessPatient(session, study.analysis.patientId, "canViewXrays").catch(() => false))) notFound();
+  if (!(await canAccessPatient(session, study.analysis.patientId, "canViewXrays", undefined, undefined, "print").catch(() => false))) notFound();
 
 
   const patient = await getPatient(study.analysis.patientId);

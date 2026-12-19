@@ -1,9 +1,11 @@
 // Doctor-only restrictions. Absence leaves Mini's existing clinical gates intact.
 // Clearing a restriction can never supply a missing patient, image or plan grant.
 export const workspaceLimitLabels = {
-  blockOrthoWorkspaceRead: "حجب مساحة التقويم المتقدمة وتقاريرها",
-  blockOrthoWorkspaceEdit: "منع حفظ تعديلات المساحة ومسوداتها واعتماداتها",
+  blockOrthoWorkspaceRead: "حجب مساحة التقويم المتقدمة وأرشيف السيفالو وتقاريرهما",
+  blockOrthoWorkspaceEdit: "منع حفظ تعديلات المساحة ومسوداتها واعتماداتها ودراسات السيفالو",
   blockOrthoMeasurements: "منع حفظ قياسات الصور والسيفالومتري وحجب قياسات الماسح",
+  blockOrthoCaseMaintenance: "منع تغيير مرحلة الحالة أو تسجيل المثبّت أو إغلاقها من محرر الحالة",
+  blockOrthoDailyAdjustment: "منع توثيق شدّة يومية جديدة من الاستديو أو ضمن توقيع الزيارة",
   blockOrthoCastDrafts: "منع حفظ مسودات قياسات القوالب",
   blockOrthoDiagnosisApproval: "منع اعتماد التشخيص",
   blockOrthoPlan: "منع حفظ خطة المساحة واعتمادها",

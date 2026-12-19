@@ -3,12 +3,13 @@ import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
 import {
   CLINIC_TIME_ZONE, closeOrthoCase, findUserByUsername, getOrthoCase, linkOrthoCasePlan, recordAdjustment,
-  getPool, insertAuditRow, setOrthoPhase, setRetainer,
+  getPool, insertAuditRow, setOrthoPhase, setRetainer, type DbClient,
 } from "@/lib/db";
 import { isElasticClass, PHASE_LABEL, RETAINER_LABEL } from "@/lib/ortho";
 import { clinicDateString } from "@/lib/schedule";
 import { requireSession, revalidateSessionInTransaction } from "@/lib/session";
 import { canAccessPatient } from "@/lib/patient-access";
+import type { SessionPayload } from "@/lib/auth";
 
 export const dynamic = "force-dynamic";
 
@@ -25,6 +26,44 @@ const denied = () =>
 
 const forbidden = (msg = "غير مصرّح لك بالوصول لهذه الحالة.") =>
   NextResponse.json({ message: msg }, { status: 403 });
+
+async function maintainOrthoCase<T>(session: SessionPayload, patientId: number,
+  write: (client?: DbClient) => Promise<T>, lockPatientForClosure = false): Promise<{ allowed: true; result: T } | { allowed: false }> {
+  // Preserve other roles’ existing gates. A doctor’s current account row is
+  // held through the matching case mutation so a completed revoke is honored.
+  if (session.role !== "doctor") return { allowed: true, result: await write() };
+  const client = await getPool().connect();
+  try {
+    await client.query("BEGIN");
+    const current = await revalidateSessionInTransaction(session, client);
+    const actor = current?.role === "doctor" ? await findUserByUsername(current.username, client) : null;
+    if (!current || !actor?.permissions || actor.id !== current.userId ||
+        actor.permissions.blockOrthoCaseMaintenance === true) {
+      await client.query("ROLLBACK");
+      return { allowed: false };
+    }
+    // Closure already takes this lock. Do not upgrade a shared ownership-witness
+    // lock on the patient row later: simultaneous closures could deadlock.
+    if (lockPatientForClosure) {
+      await client.query("SELECT id FROM patients WHERE id = $1 FOR NO KEY UPDATE NOWAIT", [patientId]);
+    }
+    if (!await canAccessPatient(current, patientId, undefined, client, "nowait")) {
+      await client.query("ROLLBACK");
+      return { allowed: false };
+    }
+    const result = await write(client);
+    await client.query("COMMIT");
+    return { allowed: true, result };
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => {});
+    if ((error as { code?: string }).code === "55P03") return { allowed: false };
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+const maintenanceDenied = () => forbidden("غير مصرّح لك بتعديل مرحلة الحالة أو المثبّت أو إغلاقها.");
 
 /** تسجيل شدّة. */
 export async function POST(request: Request, context: { params: Promise<{ id: string }> }) {
@@ -74,8 +113,9 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
       note: text(source.note, 300),
       recordedBy: session.username,
       actorRole: session.role,
+      actorUserId: session.userId,
     });
-    if (!result.ok) return NextResponse.json({ message: result.message }, { status: 409 });
+    if (!result.ok) return NextResponse.json({ message: result.message }, { status: result.forbidden ? 403 : 409 });
     // (CASE-1) شدّةٌ لهذه الزيارة موجودة سلفًا (نقرة مزدوجة/إعادة محاولة): تُعاد هي ولا يُدرج صفٌّ ثانٍ.
     // (VISIT-FLOW-1) visitId: زيارة اليوم التي رُبطت بها الشدّة (أو null) — لتقول الشاشة ذلك.
     return result.created
@@ -174,8 +214,9 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
       if (!Object.prototype.hasOwnProperty.call(PHASE_LABEL, source.phase)) {
         return NextResponse.json({ message: "مرحلة غير معروفة." }, { status: 400 });
       }
-      const changed = await setOrthoPhase(caseId, source.phase as keyof typeof PHASE_LABEL);
-      if (!changed) return NextResponse.json({ message: "الحالة مغلقة أو غير موجودة." }, { status: 409 });
+      const change = await maintainOrthoCase(session, found.patientId, client => setOrthoPhase(caseId, source.phase as keyof typeof PHASE_LABEL, client));
+      if (!change.allowed) return maintenanceDenied();
+      if (!change.result) return NextResponse.json({ message: "الحالة مغلقة أو غير موجودة." }, { status: 409 });
       return NextResponse.json({ ok: true });
     }
 
@@ -185,24 +226,27 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
       }
       const explicitOn = typeof source.retainerOn === "string" && DATE_PATTERN.test(source.retainerOn)
         ? source.retainerOn : null;
-      const saved = await setRetainer({
+      const save = await maintainOrthoCase(session, found.patientId, client => setRetainer({
         id: caseId,
         retainer: source.retainer as keyof typeof RETAINER_LABEL,
         deliveredOn: source.retainer === "none" ? null : explicitOn ?? today,
         preserveExistingDeliveryDate: explicitOn === null,
-      });
-      if (!saved) return NextResponse.json({ message: "الحالة مغلقة أو غير موجودة." }, { status: 409 });
+      }, client));
+      if (!save.allowed) return maintenanceDenied();
+      if (!save.result) return NextResponse.json({ message: "الحالة مغلقة أو غير موجودة." }, { status: 409 });
       return NextResponse.json({ ok: true });
     }
 
     if (source.status === "completed" || source.status === "discontinued") {
-      const closed = await closeOrthoCase({
+      const status = source.status;
+      const close = await maintainOrthoCase(session, found.patientId, client => closeOrthoCase({
         id: caseId,
-        status: source.status,
+        status,
         actor: session.username,
         note: typeof source.note === "string" ? source.note.slice(0, 300) : null,
-      });
-      if (!closed.ok) return NextResponse.json({ message: closed.message }, { status: 409 });
+      }, client), true);
+      if (!close.allowed) return maintenanceDenied();
+      if (!close.result.ok) return NextResponse.json({ message: close.result.message }, { status: 409 });
       return NextResponse.json({ ok: true });
     }
 

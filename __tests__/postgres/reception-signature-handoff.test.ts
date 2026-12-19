@@ -14,12 +14,19 @@ async function fixture(done = true) {
   return { patientId, visitId: visit.id };
 }
 const sign = (visitId: number) => db.signClinicalVisit({ visitId, baseCurrency: "YER", signedBy: "synthetic-doctor", signerDoctorPartyId: doctorId });
+let adjustmentActorUserId: number;
+
 beforeAll(async () => {
   const url = new URL(process.env.DATABASE_URL!);
   expect(["127.0.0.1", "localhost"]).toContain(url.hostname);
   expect(url.pathname).toBe("/aqlan_p1_test");
   await dropPublicSchema(url.toString());
   await db.ensureSchema();
+  const seededActor = await db.getPool().query<{ id: number }>(
+    "INSERT INTO users (username, display_name, password_hash, role) VALUES ($1, 'Synthetic doctor', 'synthetic-unused', 'doctor') RETURNING id",
+    ["synthetic-doctor"],
+  );
+  adjustmentActorUserId = seededActor.rows[0].id;
   doctorId = (await q(`INSERT INTO parties (kind, name) VALUES ('doctor', 'طبيب التسليم الاصطناعي') RETURNING id`)).rows[0].id;
 }, 180_000);
 afterAll(async () => { await db.resetPoolForTesting(); });
@@ -56,7 +63,7 @@ describe("signature discovery from committed canonical visits", () => {
     const { clinicDateString } = await import("../../lib/schedule");
     expect(await db.recordAdjustment({ caseId, visitId, doneOn: clinicDateString(new Date(), db.CLINIC_TIME_ZONE), phase: null,
       upperWire: "017x025 NiTi", lowerWire: null, elastics: "none", elasticNote: null, done: "شدّة دورية", nextWeeks: 4, note: null,
-      recordedBy: "synthetic-doctor", actorRole: "doctor" })).toMatchObject({ ok: true });
+      recordedBy: "synthetic-doctor", actorRole: "doctor", actorUserId: adjustmentActorUserId })).toMatchObject({ ok: true });
     await q(`UPDATE visits SET status = 'done' WHERE id = $1`, [visitId]);
     expect(await sign(visitId)).toMatchObject({ reason: null, invoiceId: null, orthoBillingClass: "LEGACY_INCLUDED" });
     expect((await listReceptionHandoffs()).items.filter(row => row.visitId === visitId)).toHaveLength(1);

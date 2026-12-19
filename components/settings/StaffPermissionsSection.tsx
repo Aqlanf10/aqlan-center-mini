@@ -301,10 +301,22 @@ export default function StaffPermissionsSection({ onClose, onEditReception, onNa
             {selected && <div className="flex flex-wrap gap-2">
               {([["توسيع الوحدات", true], ["طيّ الوحدات", false]] as const).map(([label, open]) => (
                 <button key={label} type="button" onClick={() => {
-                  permissionPanel.current?.querySelectorAll<HTMLDetailsElement>("details[data-permission-module]").forEach(details => { details.open = open; });
+                  permissionPanel.current?.querySelectorAll<HTMLDetailsElement>("details[data-permission-module], #staff-ortho-permissions").forEach(details => { details.open = open; });
                 }} className="min-h-11 rounded-lg border border-slate-200 px-3 text-xs font-bold text-slate-700">{label}</button>
               ))}
             </div>}
+            {selected && (
+              <details open id="staff-ortho-permissions" className="scroll-mt-4 rounded-xl border border-blue-200 bg-white p-4">
+                <summary className="cursor-pointer font-bold text-navy-900">صلاحيات وحدة تقويم الأسنان</summary>
+                <div className="mt-3">
+                  {selected.role === "doctor" ? (
+                    <DoctorOrthoPermissions key={selected.id} staffId={selected.id} editors={doctorEditors} onNavigationBlockedChange={setOrthoBlocked} />
+                  ) : (
+                    <p className="text-sm text-slate-600">التحكم الفردي بقيود استديو التقويم متاح لحساب الطبيب فقط. لا يغيّر هذا القسم صلاحيات هذا الدور. اختر حساب طبيب من قائمة الموظفين لعرض القيود.</p>
+                  )}
+                </div>
+              </details>
+            )}
             {selected && activeReceptionId === null && (
               <RolePermissionsEditor
                 key={`role-grants-${selected.id}`}
@@ -319,7 +331,6 @@ export default function StaffPermissionsSection({ onClose, onEditReception, onNa
                     <DoctorDocumentPermissions staffId={selected.id} editors={doctorEditors} onNavigationBlockedChange={setDocumentNavigationBlocked} />
                   </>,
                   appointments: <DoctorSchedulingPermissions staffId={selected.id} editors={doctorEditors} onNavigationBlockedChange={setFinanceNavigationBlocked} />,
-                  clinical: <DoctorOrthoPermissions staffId={selected.id} editors={doctorEditors} onNavigationBlockedChange={setOrthoBlocked} />,
                   lab: <DoctorLabCostPermissions staffId={selected.id} editors={doctorEditors} onNavigationBlockedChange={setLabNavigationBlocked} />,
                   finance: <DoctorFinancePermissions staffId={selected.id} editors={doctorEditors} onNavigationBlockedChange={setDoctorFinanceBlocked} />,
                 } : activeFinance ? {
