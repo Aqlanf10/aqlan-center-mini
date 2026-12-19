@@ -33,6 +33,15 @@ function failure(error: unknown) {
   const bounded = bodyErrorResponse(error);
   if (bounded) return bounded;
   if (error instanceof InventoryDomainError) {
+    if (error.code === "financial_field_forbidden") {
+      return NextResponse.json(
+        {
+          code: "financial_field_forbidden",
+          message: "لا يجوز للأدوار التشغيلية إرسال أي حقول تسعير أو تكلفة أو اعتماد مالي.",
+        },
+        { status: 403, headers: NO_STORE },
+      );
+    }
     const publicCode = publicInventoryErrorCode(error.code);
     const status =
       publicCode === "schema_not_ready"
