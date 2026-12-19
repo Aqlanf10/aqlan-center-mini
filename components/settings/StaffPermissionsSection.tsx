@@ -1,6 +1,8 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { ArrowRight, Clock, Search, Shield, Users } from "lucide-react";
+import { classicPermissionSections } from "@/lib/staff-permissions-workspace";
 import { ROLE_LABEL, type Role } from "@/lib/roles";
 import { CLINIC_ZONE_FALLBACK } from "@/lib/clinicZone";
 import DoctorPatientCreationPermission from "@/components/settings/DoctorPatientCreationPermission";
@@ -15,7 +17,6 @@ import RolePermissionsEditor from "@/components/settings/RolePermissionsEditor";
 import {
   RECEPTION_DEFERRED_OR_BLOCKED_NOTES,
   RECEPTION_EDITOR_KEYS,
-  RECEPTION_MODULES,
   RECEPTION_PERMISSION_DEFAULTS,
   RECEPTION_PERMISSION_SPECS,
   RECEPTION_SPEC_MAP,
@@ -39,14 +40,16 @@ type Employee = { id: number; username: string; displayName: string; role: Role 
 type Audit = { id: string; actor: string; createdAt: string; reason?: string | null; changes: Partial<Record<Key, boolean>> };
 const keys = RECEPTION_EDITOR_KEYS;
 
-export default function StaffPermissionsSection({ onClose, onEditReception, initialSelectedId = null }: {
+export default function StaffPermissionsSection({ onClose, onEditReception, onNavigationBlockedChange, initialSelectedId = null }: {
   onClose: () => void;
+  onNavigationBlockedChange?: (blocked: boolean) => void;
   onEditReception: (id: number, intent: "profile" | "password") => Promise<void>;
   initialSelectedId?: number | null;
 }) {
   const [staff, setStaff] = useState<Employee[] | null>(null);
   const [selectedId, setSelectedId] = useState<number | null>(initialSelectedId);
   const [query, setQuery] = useState("");
+  const permissionPanel = useRef<HTMLDivElement>(null);
   const [tab, setTab] = useState<"permissions" | "history">("permissions");
   const [view, setView] = useState<GrantView | null>(null);
   const [audit, setAudit] = useState<Audit[] | null>(null);
@@ -65,6 +68,7 @@ export default function StaffPermissionsSection({ onClose, onEditReception, init
   const [labNavigationBlocked, setLabNavigationBlocked] = useState(false);
   const [financeNavigationBlocked, setFinanceNavigationBlocked] = useState(false);
   const [roleGrantsBlocked, setRoleGrantsBlocked] = useState(false);
+  const [roleAuditRevision, setRoleAuditRevision] = useState(0);
   const [reload, setReload] = useState(0);
   const [openingProfile, setOpeningProfile] = useState(false);
 
@@ -104,9 +108,20 @@ export default function StaffPermissionsSection({ onClose, onEditReception, init
   const missingPrerequisites = draft && view?.id === activeReceptionId ? findMissingReceptionPrerequisites(draft) : [];
   const hasDefaultDiff = draft && view?.id === activeReceptionId ? keys.some((key) => draft[key] !== RECEPTION_PERMISSION_DEFAULTS[key]) : false;
   const normalizedCapQuery = capabilityQuery.trim().toLowerCase();
+  const navigationBlocked = openingProfile || busy || auditLoading || changes.length > 0 ||
+    roleGrantsBlocked || financeNavigationBlocked || labNavigationBlocked || doctorFinanceBlocked ||
+    orthoBlocked || documentNavigationBlocked || patientNavigationBlocked;
+  useLayoutEffect(() => {
+    onNavigationBlockedChange?.(navigationBlocked);
+    return () => onNavigationBlockedChange?.(false);
+  }, [navigationBlocked, onNavigationBlockedChange]);
+  const normalizedStaffQuery = query.trim().toLowerCase();
+  const filteredStaff = staff?.filter((person) =>
+    `${person.displayName} ${person.username} ${ROLE_LABEL[person.role]}`.toLowerCase().includes(normalizedStaffQuery));
   function select(id: number | null) {
-    if (id === selectedId || openingProfile || busy || auditLoading || changes.length || roleGrantsBlocked || financeNavigationBlocked || labNavigationBlocked || doctorFinanceBlocked || orthoBlocked || documentNavigationBlocked || patientNavigationBlocked) return;
+    if (id === selectedId || navigationBlocked) return;
     setSelectedId(id);
+    setRoleAuditRevision(0);
     setView(null);
     setAudit(null);
     setDraft(null);
@@ -179,13 +194,18 @@ export default function StaffPermissionsSection({ onClose, onEditReception, init
   }
 
   return (
-    <section id="staff-permissions" aria-label="صلاحيات الطاقم حسب الوحدات" dir="rtl" className="mt-8 space-y-5 border-t border-slate-200 pt-6">
-      <button type="button" onClick={onClose} disabled={openingProfile} className="text-sm font-bold text-brand-blue">قائمة الحسابات</button>
-      <header className="rounded-2xl border border-slate-200 bg-white p-5">
-        <h2 className="text-xl font-black text-navy-900">صلاحيات الطاقم حسب الوحدات</h2>
-        <p className="mt-2 text-sm text-slate-600">اختر الموظف وراجع الأذونات المربوطة بالخادم قبل الحفظ. صلاحيات غير مكتملة الربط لا تُعرض كمفاتيح قابلة للتعديل.</p>
-      </header>
-      <div role="tablist" aria-label="عرض أذونات الموظف" className="flex flex-wrap gap-2 text-sm font-bold">
+    <section id="staff-permissions" aria-label="صلاحيات الطاقم حسب الوحدات" dir="rtl" className="mb-6 scroll-mt-4 overflow-hidden rounded-2xl border border-slate-200 bg-white">
+      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-4 py-4 sm:px-5">
+        <div className="flex flex-wrap items-center gap-3">
+          <button type="button" onClick={onClose} disabled={navigationBlocked} className="inline-flex min-h-11 items-center gap-1.5 rounded-lg border border-slate-200 px-3 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50">
+            <ArrowRight aria-hidden="true" className="h-4 w-4" />قائمة الحسابات
+          </button>
+          <div>
+            <h2 className="text-base font-black text-navy-900">صلاحيات الطاقم حسب الوحدات</h2>
+            <p className="text-xs text-slate-500">الدور قالب بداية. راجع الأذونات المطبّقة على الموظف قبل الحفظ.</p>
+          </div>
+        </div>
+      <div role="tablist" aria-label="عرض أذونات الموظف" className="inline-flex flex-wrap rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-xs font-bold">
         {(["permissions", "history"] as const).map(value => <button key={value} type="button" role="tab"
           id={`staff-${value}-tab`} aria-controls={`staff-${value}-panel`} aria-selected={tab === value} tabIndex={tab === value ? 0 : -1}
           onClick={() => setTab(value)} onKeyDown={event => {
@@ -195,10 +215,12 @@ export default function StaffPermissionsSection({ onClose, onEditReception, init
             setTab(next);
             document.getElementById(`staff-${next}-tab`)?.focus();
           }}
-          className="min-h-11 rounded-xl border border-slate-300 px-4 py-2 aria-selected:bg-navy-900 aria-selected:text-white">
-          {value === "permissions" ? "الصلاحيات" : "سجل التغييرات"}
+          className="inline-flex min-h-11 items-center gap-1.5 rounded-md px-3 py-2 text-slate-600 aria-selected:bg-white aria-selected:text-navy-900 aria-selected:shadow-sm">
+          {value === "permissions" ? <><Shield aria-hidden="true" className="h-4 w-4" />الصلاحيات</> : <><Clock aria-hidden="true" className="h-4 w-4" />سجل التغييرات</>}
         </button>)}
       </div>
+      </header>
+      {navigationBlocked && <p role="status" className="px-4 py-2 text-xs text-amber-900">أكمل العملية الحالية أو احفظ المسودة أو تجاهلها قبل تغيير الموظف أو إغلاق اللوحة.</p>}
       {error && <p role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-900">{error}</p>}
       {status && (
         <p
@@ -213,22 +235,48 @@ export default function StaffPermissionsSection({ onClose, onEditReception, init
         </p>
       )}
       {staff !== null && (
-        <div className="grid gap-4 lg:grid-cols-[16rem_minmax(0,1fr)]">
-          <aside className="space-y-3 rounded-2xl border border-slate-200 bg-white p-4">
-            <label htmlFor="permission-staff-search" className="block text-sm font-bold">اختر الموظف</label>
-            <input id="permission-staff-search" type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="ابحث بالاسم أو اسم الدخول" className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
-            <ul className="max-h-[26rem] space-y-1 overflow-y-auto">
-              {staff.filter((person) => `${person.displayName} ${person.username}`.toLowerCase().includes(query.trim().toLowerCase())).map((person) => (
-                <li key={person.id}>
-                  <button type="button" aria-pressed={person.id === selectedId} disabled={openingProfile || busy || auditLoading || changes.length > 0 || roleGrantsBlocked || financeNavigationBlocked || labNavigationBlocked || doctorFinanceBlocked || orthoBlocked || documentNavigationBlocked || patientNavigationBlocked} onClick={() => select(person.id)} className="w-full rounded-lg border border-slate-200 p-2 text-start text-sm aria-pressed:border-brand-blue aria-pressed:bg-blue-50 disabled:opacity-70">
-                    <span className="block font-bold">{person.displayName}</span><span className="text-xs text-slate-600">{ROLE_LABEL[person.role]}</span>
+        <div className="grid grid-cols-1 lg:grid-cols-[270px_minmax(0,1fr)]">
+          <aside className="space-y-3 border-b border-slate-200 bg-slate-50/50 p-4 lg:border-b-0 lg:border-l">
+            <div className="flex items-center justify-between text-xs font-bold text-slate-700">
+              <span className="inline-flex items-center gap-1.5"><Users aria-hidden="true" className="h-4 w-4" />اختر الموظف</span>
+              <span className="tabular-nums text-slate-500">{staff.length}</span>
+            </div>
+            <select aria-label="اختيار الموظف" value={selectedId ?? ""} disabled={navigationBlocked}
+              onChange={(event) => select(event.target.value ? Number(event.target.value) : null)}
+              className="min-h-11 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm font-bold text-navy-900 lg:hidden">
+              <option value="">اختر موظفًا</option>
+              {staff.map(person => <option key={person.id} value={person.id}>{person.displayName} — {ROLE_LABEL[person.role]}</option>)}
+            </select>
+            <div className="hidden space-y-2 lg:block">
+              <label htmlFor="permission-staff-search" className="sr-only">اختر الموظف</label>
+              <div className="relative">
+                <Search aria-hidden="true" className="pointer-events-none absolute start-3 top-3.5 h-4 w-4 text-slate-400" />
+                <input id="permission-staff-search" type="search" value={query} onChange={event => setQuery(event.target.value)}
+                  placeholder="بحث عن موظف…" className="min-h-11 w-full rounded-lg border border-slate-200 bg-white pe-3 ps-9 text-sm" />
+              </div>
+              <ul className="max-h-[34rem] space-y-1 overflow-y-auto">
+                {filteredStaff?.map(person => <li key={person.id}>
+                  <button type="button" aria-pressed={person.id === selectedId} disabled={navigationBlocked}
+                    onClick={() => select(person.id)}
+                    className="w-full rounded-lg border border-transparent px-3 py-2 text-start text-sm hover:bg-white aria-pressed:border-brand-blue aria-pressed:bg-brand-blue/5 disabled:opacity-70">
+                    <span className="block break-words font-bold text-navy-900">{person.displayName}</span>
+                    <span className="flex flex-wrap justify-between gap-1 text-xs text-slate-600"><span>{ROLE_LABEL[person.role]}</span><span dir="ltr">@{person.username}</span></span>
                   </button>
-                </li>
-              ))}
-            </ul>
+                </li>)}
+              </ul>
+              {filteredStaff?.length === 0 && <p className="text-xs text-slate-600">لا يوجد موظف مطابق للبحث.</p>}
+            </div>
           </aside>
-          <section className="space-y-4 rounded-2xl border border-slate-200 bg-white p-4">
-            <h2 className="text-lg font-black text-navy-900">{selected?.displayName ?? "اختر موظفًا لمراجعة أذوناته"}</h2>
+          <section className="min-w-0 space-y-4 p-3 sm:p-5">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+              <div>
+                <h3 className="text-base font-black text-navy-900">{selected?.displayName ?? "اختر موظفًا لمراجعة أذوناته"}</h3>
+                {selected && <p className="text-xs text-slate-600">قالب البداية: {ROLE_LABEL[selected.role]} · <span dir="ltr">@{selected.username}</span></p>}
+              </div>
+              {activeReceptionId !== null && <button type="button" disabled={navigationBlocked} onClick={() => {
+                setView(null); setDraft(null); setAudit(null); setStatus(""); setError(""); setReload(n => n + 1);
+              }} className="min-h-11 rounded-lg border border-slate-200 px-3 text-xs font-bold disabled:opacity-50">تحديث الأذونات</button>}
+            </div>
             {activeReceptionId !== null && <div className="space-y-1">
               <button type="button" disabled={openingProfile || busy || auditLoading || changes.length > 0}
                 onClick={async () => {
@@ -249,14 +297,14 @@ export default function StaffPermissionsSection({ onClose, onEditReception, init
               <p className="text-xs text-slate-500">إعادة التعيين للمالك فقط؛ يفتح الأمر حقل كلمة المرور في محرر الحساب ولا يحفظ قبل تأكيدك هناك. لا يعرض سجل الأذونات تغييرات كلمة المرور.</p>
               <p className="text-xs text-slate-500">يفتح محرر الحساب الحالي. احفظ مسودة الأذونات أو تجاهلها أولًا. تعديل الملف لا يظهر في سجل أذونات الاستقبال.</p>
             </div>}
-            <div id="staff-permissions-panel" role="tabpanel" aria-labelledby="staff-permissions-tab" hidden={tab !== "permissions"} className="space-y-4">
-            {selected?.role === "doctor" && <DoctorSchedulingPermissions key={selected.id} staffId={selected.id} editors={doctorEditors} onNavigationBlockedChange={setFinanceNavigationBlocked} />}
-            {selected?.role === "doctor" && <DoctorLabCostPermissions key={`lab-${selected.id}`} staffId={selected.id} editors={doctorEditors} onNavigationBlockedChange={setLabNavigationBlocked} />}
-            {selected?.role === "doctor" && <DoctorFinancePermissions key={`finance-${selected.id}`} staffId={selected.id} editors={doctorEditors} onNavigationBlockedChange={setDoctorFinanceBlocked} />}
-            {selected?.role === "doctor" && <DoctorPatientCreationPermission key={`patients-${selected.id}`} staffId={selected.id} editors={doctorEditors} onNavigationBlockedChange={setPatientNavigationBlocked} />}
-            {selected?.role === "doctor" && <DoctorDocumentPermissions key={`documents-${selected.id}`} staffId={selected.id} editors={doctorEditors} onNavigationBlockedChange={setDocumentNavigationBlocked} />}
-            {selected?.role === "doctor" && <DoctorOrthoPermissions key={`ortho-${selected.id}`} staffId={selected.id} editors={doctorEditors} onNavigationBlockedChange={setOrthoBlocked} />}
-            {activeFinance && <StaffFinanceEditor key={activeFinance.id} staffId={activeFinance.id} role={activeFinance.role} displayName={activeFinance.displayName} onNavigationBlockedChange={setFinanceNavigationBlocked} />}
+            <div ref={permissionPanel} id="staff-permissions-panel" role="tabpanel" aria-labelledby="staff-permissions-tab" hidden={tab !== "permissions"} className="space-y-4">
+            {selected && <div className="flex flex-wrap gap-2">
+              {([["توسيع الوحدات", true], ["طيّ الوحدات", false]] as const).map(([label, open]) => (
+                <button key={label} type="button" onClick={() => {
+                  permissionPanel.current?.querySelectorAll<HTMLDetailsElement>("details[data-permission-module]").forEach(details => { details.open = open; });
+                }} className="min-h-11 rounded-lg border border-slate-200 px-3 text-xs font-bold text-slate-700">{label}</button>
+              ))}
+            </div>}
             {selected && activeReceptionId === null && (
               <RolePermissionsEditor
                 key={`role-grants-${selected.id}`}
@@ -264,6 +312,19 @@ export default function StaffPermissionsSection({ onClose, onEditReception, init
                 role={selected.role as ManagedStaffRole}
                 tab="permissions"
                 onNavigationBlockedChange={setRoleGrantsBlocked}
+                onSaved={() => setRoleAuditRevision((n) => n + 1)}
+                moduleExtras={selected.role === "doctor" ? {
+                  patients: <>
+                    <DoctorPatientCreationPermission staffId={selected.id} editors={doctorEditors} onNavigationBlockedChange={setPatientNavigationBlocked} />
+                    <DoctorDocumentPermissions staffId={selected.id} editors={doctorEditors} onNavigationBlockedChange={setDocumentNavigationBlocked} />
+                  </>,
+                  appointments: <DoctorSchedulingPermissions staffId={selected.id} editors={doctorEditors} onNavigationBlockedChange={setFinanceNavigationBlocked} />,
+                  clinical: <DoctorOrthoPermissions staffId={selected.id} editors={doctorEditors} onNavigationBlockedChange={setOrthoBlocked} />,
+                  lab: <DoctorLabCostPermissions staffId={selected.id} editors={doctorEditors} onNavigationBlockedChange={setLabNavigationBlocked} />,
+                  finance: <DoctorFinancePermissions staffId={selected.id} editors={doctorEditors} onNavigationBlockedChange={setDoctorFinanceBlocked} />,
+                } : activeFinance ? {
+                  finance: <StaffFinanceEditor staffId={activeFinance.id} role={activeFinance.role} displayName={activeFinance.displayName} onNavigationBlockedChange={setFinanceNavigationBlocked} />,
+                } : undefined}
               />
             )}
             {activeReceptionId !== null && !draft && !error && <p role="status" className="text-sm">جارٍ تحميل الأذونات…</p>}
@@ -272,7 +333,7 @@ export default function StaffPermissionsSection({ onClose, onEditReception, init
                 <fieldset className="space-y-4 rounded-xl border border-slate-200 p-4" disabled={openingProfile || busy}>
                   <legend className="px-1 text-sm font-bold">أذونات الاستقبال ({RECEPTION_EDITOR_KEYS.length} صلاحية حسب الوحدات)</legend>
                   <div className="flex flex-wrap items-end justify-between gap-3">
-                    <div className="min-w-[14rem] flex-1 space-y-1">
+                    <div className="min-w-0 flex-[1_1_14rem] space-y-1">
                       <label htmlFor="permission-capability-search" className="block text-xs font-bold text-slate-700">بحث في صلاحيات الاستقبال</label>
                       <input
                         id="permission-capability-search"
@@ -305,19 +366,19 @@ export default function StaffPermissionsSection({ onClose, onEditReception, init
                     </div>
                   )}
                   <div className="space-y-3">
-                    {RECEPTION_MODULES.map((mod) => {
-                      const moduleSpecs = RECEPTION_PERMISSION_SPECS.filter((spec) => spec.moduleId === mod.id);
+                    {classicPermissionSections(RECEPTION_PERMISSION_SPECS).map((mod) => {
+                      const moduleSpecs = mod.entries;
                       const visibleSpecs = normalizedCapQuery
                         ? moduleSpecs.filter((spec) => {
-                            const hay = `${mod.titleAr} ${mod.subtitleAr} ${spec.labelAr} ${spec.descriptionAr} ${spec.scopeNoteAr ?? ""} ${spec.classicCapability} ${spec.key}`.toLowerCase();
+                            const hay = `${mod.titleAr} ${spec.labelAr} ${spec.descriptionAr} ${spec.scopeNoteAr ?? ""} ${spec.classicCapability} ${spec.key}`.toLowerCase();
                             return hay.includes(normalizedCapQuery);
                           })
                         : moduleSpecs;
-                      if (!visibleSpecs.length) return null;
+                      if (normalizedCapQuery && !visibleSpecs.length && !mod.titleAr.toLowerCase().includes(normalizedCapQuery)) return null;
                       const grantedCount = moduleSpecs.filter((spec) => draft[spec.key]).length;
                       const customCount = moduleSpecs.filter((spec) => draft[spec.key] !== spec.defaultGranted).length;
                       return (
-                        <details key={mod.id} open className="rounded-xl border border-slate-200 bg-white p-3">
+                        <details key={mod.id} data-permission-module={mod.id} open className="rounded-xl border border-slate-200 bg-white p-3">
                           <summary className="flex cursor-pointer flex-wrap items-center justify-between gap-2 text-sm font-bold text-navy-900">
                             <span>{mod.titleAr}</span>
                             <span className="flex flex-wrap items-center gap-1.5 text-xs font-normal">
@@ -327,8 +388,8 @@ export default function StaffPermissionsSection({ onClose, onEditReception, init
                               )}
                             </span>
                           </summary>
-                          <p className="mt-1 text-xs text-slate-600">{mod.subtitleAr}</p>
                           <div className="mt-3 space-y-2">
+                            {!moduleSpecs.length && <p className="text-xs text-slate-600">لا توجد أذونات فردية قابلة للتعديل للاستقبال في هذه الوحدة.</p>}
                             {visibleSpecs.map((spec) => {
                               const checked = draft[spec.key];
                               const origin = permissionOriginState(checked, spec.defaultGranted);
@@ -442,10 +503,12 @@ export default function StaffPermissionsSection({ onClose, onEditReception, init
             <div id="staff-history-panel" role="tabpanel" aria-labelledby="staff-history-tab" hidden={tab !== "history"} className="space-y-3">
               {selected && activeReceptionId === null && (
                 <RolePermissionsEditor
-                  key={`role-history-${selected.id}`}
+                  key={`role-history-${selected.id}-${roleAuditRevision}`}
                   staffId={selected.id}
                   role={selected.role as ManagedStaffRole}
                   tab="history"
+                  historyActive={tab === "history"}
+                  refreshHistory={roleAuditRevision > 0}
                 />
               )}
               {activeReceptionId !== null && (
