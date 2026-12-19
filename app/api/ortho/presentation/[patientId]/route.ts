@@ -81,9 +81,11 @@ export async function POST(
   }
 
   let body: {
-    format?: "pptx" | "pdf";
+    format?: "pptx" | "pdf" | "classic_pptx_authorize";
     orthoCaseId?: number | null;
     anonymize?: boolean;
+    approvedOnly?: boolean;
+    excludeInternalNotes?: boolean;
     educationalOnly?: boolean;
     expectedRevision?: number;
     reviewDrafts?: boolean;
@@ -105,9 +107,11 @@ export async function POST(
   }
   if ((body.detailedPptx !== undefined && typeof body.detailedPptx !== "boolean") ||
     (body.reviewDrafts !== undefined && typeof body.reviewDrafts !== "boolean") ||
+    (body.approvedOnly !== undefined && typeof body.approvedOnly !== "boolean") ||
+    (body.excludeInternalNotes !== undefined && typeof body.excludeInternalNotes !== "boolean") ||
     (body.expectedRevision !== undefined && !Number.isSafeInteger(body.expectedRevision)) ||
     (body.anonymize !== undefined && typeof body.anonymize !== "boolean") ||
-    (body.format !== undefined && body.format !== "pdf" && body.format !== "pptx") ||
+    (body.format !== undefined && body.format !== "pdf" && body.format !== "pptx" && body.format !== "classic_pptx_authorize") ||
     (body.selectedSlideIds !== undefined && (!Array.isArray(body.selectedSlideIds) || body.selectedSlideIds.length > 100 ||
       body.selectedSlideIds.some(id => typeof id !== "string" || !id || id.length > 100)))) {
     return NextResponse.json({ message: "خيارات العرض غير صالحة." }, { status: 400, headers: NO_STORE_HEADERS });
@@ -133,9 +137,10 @@ export async function POST(
   if (selectedIds.size > MAX_EMBEDDED_PHOTOS) {
     return NextResponse.json({ message: "يتجاوز عدد الصور المحددة الحد المتاح للعرض." }, { status: 422, headers: NO_STORE_HEADERS });
   }
+  const classicAuthorize = body.format === "classic_pptx_authorize";
   const format = body.format === "pdf" ? "pdf" : "pptx";
   const teaching = body.educationalOnly === true && body.anonymize === true && body.format === "pptx";
-  if (!teaching && (body.anonymize === true || body.educationalOnly !== undefined)) {
+  if (!classicAuthorize && !teaching && (body.anonymize === true || body.educationalOnly !== undefined)) {
     return NextResponse.json({ code: "DEIDENTIFIED_EXPORT_UNAVAILABLE", message: "إخفاء الهوية للعرض التعليمي غير متاح." },
       { status: 422, headers: NO_STORE_HEADERS });
   }
@@ -190,6 +195,59 @@ export async function POST(
 
   const oc = filtered.orthoCoreCase;
   const doctorName = activeCase?.responsibleDoctorName ?? undefined;
+
+  if (classicAuthorize) {
+    const anonymized = body.anonymize === true;
+    const approvedOnly = body.approvedOnly === true;
+    const excludeInternalNotes = anonymized || body.excludeInternalNotes === true;
+    let allowedMediaIds: string[] = [];
+    if (!anonymized && selectedIds.size > 0) {
+      if (!evalCreate.access.sections.media || !evalCreate.access.permissions["photos.view"] || !evalCreate.access.fields.previousPhotos) {
+        return orthoForbiddenResponse();
+      }
+      if (!activeCase) {
+        return NextResponse.json({ message: "حالة التقويم غير موجودة." }, { status: 404, headers: NO_STORE_HEADERS });
+      }
+      const docs = await listPatientDocuments(patientId);
+      const caseImageIds = new Set(
+        docs.filter(doc => doc.isImage && !doc.removedAt && doc.orthoCaseId === activeCase.id).map(doc => doc.id),
+      );
+      allowedMediaIds = [...selectedIds].filter(id => caseImageIds.has(id)).map(id => `doc-${id}`);
+    }
+    await insertAuditRow(getPool(), {
+      action: "ortho.presentation_export",
+      entity: "patient",
+      entityId: String(patientId),
+      entityLabel: `عرض المؤتمر الشامل كلاسيك #${patientId}`,
+      details: {
+        الصيغة: "classic_conference_pptx",
+        إخفاء_الهوية: anonymized,
+        المعتمد_فقط: approvedOnly,
+        استبعاد_الملاحظات_الداخلية: excludeInternalNotes,
+        إصدار_السجل: filtered.revision,
+        حالة_التقويم: orthoCaseId,
+        عدد_الشرائح_المحددة: body.selectedSlideIds?.length ?? 0,
+        عدد_الصور_المصرحة: allowedMediaIds.length,
+      },
+      actor: session.username,
+      actorRole: session.role,
+    });
+    const clinicNameEn = settings?.["clinic.name"]?.trim() || "Aqlan Orthodontic Center";
+    return NextResponse.json(
+      {
+        authorized: true,
+        allowedMediaIds,
+        clinicSettings: {
+          clinicNameAr: clinicName,
+          clinicNameEn,
+          allowExternalAi: false,
+          requiredViewsT0: [],
+          sessionTemplates: [],
+        },
+      },
+      { status: 200, headers: NO_STORE_HEADERS },
+    );
+  }
 
   const rawAdjustments = (evalCreate.access.sections.sessions ? cases : [])
     .flatMap((c) => c.adjustments ?? [])

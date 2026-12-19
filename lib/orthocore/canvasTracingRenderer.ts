@@ -16,7 +16,7 @@ async function urlToDataUrl(url: string, rawCache: Map<string, string | null>): 
       rawCache.set(url, url);
       return url;
     }
-    const res = await fetch(url);
+    const res = await fetch(url, { credentials: 'same-origin' });
     if (!res.ok) {
       rawCache.set(url, null);
       return null;

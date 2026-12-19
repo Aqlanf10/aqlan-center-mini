@@ -5,8 +5,22 @@ import { PHASE_LABEL } from "@/lib/ortho";
 import React, { useState } from "react";
 import { createPortal } from "react-dom";
 import type { PresentationDeck } from "@/lib/ortho-case-presentation";
+import { computeBoltonAndSpace } from "@/lib/orthocore/orthoMath";
 import { STAGE_LABELS, tr } from "../i18n/translations";
-import type { Language, PatientCase } from "../types/ortho";
+import type { Language, PatientCase, ToothStatus } from "../types/ortho";
+
+const FDI_UPPER_ROW = ["18", "17", "16", "15", "14", "13", "12", "11", "21", "22", "23", "24", "25", "26", "27", "28"];
+const FDI_LOWER_ROW = ["48", "47", "46", "45", "44", "43", "42", "41", "31", "32", "33", "34", "35", "36", "37", "38"];
+const TOOTH_BADGE_STYLE: Record<ToothStatus, string> = {
+  present: "bg-white border-slate-300 text-slate-900",
+  missing: "bg-rose-100 border-rose-300 text-rose-900 line-through",
+  unerupted: "bg-slate-100 border-slate-300 text-slate-600",
+  impacted: "bg-amber-100 border-amber-400 text-amber-900",
+  restored: "bg-sky-100 border-sky-300 text-sky-900",
+  caries: "bg-rose-50 border-rose-400 text-rose-800",
+  extract_planned: "bg-orange-100 border-orange-400 text-orange-900",
+  bracketed: "bg-teal-50 border-teal-400 text-teal-900",
+};
 
 export interface ReportPhoto {
   id: string;
@@ -303,8 +317,25 @@ export function PrintView({
               ))}
             </div>
             {fdiFindings.length > 0 && (
-              <div className="rounded-lg border border-slate-200 p-2.5 text-xs">
-                <p className="font-bold text-slate-800 mb-1">{tr(lang, "موجودات مخطط الأسنان FDI:", "FDI Chart Findings:")}</p>
+              <div className="rounded-lg border border-slate-200 p-2.5 text-xs space-y-1.5">
+                <p className="font-bold text-slate-800">{tr(lang, "مخطط الأسنان (Palmer / FDI):", "Palmer / FDI Dental Chart:")}</p>
+                <div className="overflow-x-auto" dir="ltr">
+                  <div className="grid gap-0.5 text-[10px] font-mono min-w-[540px]" style={{ gridTemplateColumns: "repeat(16, minmax(0, 1fr))" }}>
+                    {[...FDI_UPPER_ROW, ...FDI_LOWER_ROW].map((fdi) => {
+                      const entry = patient.clinicalExam.fdiChart[fdi];
+                      const status: ToothStatus = entry?.status ?? "present";
+                      return (
+                        <div
+                          key={fdi}
+                          title={entry?.note || status}
+                          className={`border rounded px-0.5 py-1 text-center ${TOOTH_BADGE_STYLE[status] ?? TOOTH_BADGE_STYLE.present}`}
+                        >
+                          <div className="font-bold">{fdi}</div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
                 <div className="flex flex-wrap gap-1.5">
                   {fdiFindings.map((entry) => (
                     <span key={entry.fdi} className="rounded bg-slate-100 px-2 py-0.5 font-mono">
@@ -370,6 +401,14 @@ export function PrintView({
                     const stageDescriptor = isCastDraft
                       ? `${analysis.analysisType === "mixed_dentition" ? tr(lang, "الأسنان المختلطة", "Mixed Dentition") : tr(lang, "الأسنان الدائمة", "Permanent Dentition")}${analysis.createdAt ? ` · ${analysis.createdAt.slice(0, 10)}` : ""}`
                       : `${analysis.stage || ""}${analysis.stage && analysis.analysisSystem ? " · " : ""}${analysis.analysisSystem || ""}`;
+                    const bolton =
+                      analysis.analysisType === "cast_bolton" && analysis.toothWidths && Object.keys(analysis.toothWidths).length >= 12
+                        ? computeBoltonAndSpace(
+                            analysis.toothWidths,
+                            analysis.spaceAvailableUpper ?? null,
+                            analysis.spaceAvailableLower ?? null,
+                          )
+                        : null;
                     return (
                       <div key={analysis.id} className="space-y-1">
                         <p className="text-xs font-semibold text-slate-700">
@@ -380,6 +419,24 @@ export function PrintView({
                           {(!analysis.approvedAt || !analysis.approvedBy) && <span> · {tr(lang, "مسودة", "Draft")}</span>}
                           {analysis.calibrationValid === false ? ` · ${tr(lang, "بدون معايرة خطية", "Uncalibrated")}` : ""}
                         </p>
+                        {bolton && (bolton.anteriorRatio !== null || bolton.overallRatio !== null) && (
+                          <div className="rounded border border-teal-200 bg-teal-50/50 px-2.5 py-1.5 text-[11px] flex flex-wrap gap-4" data-testid="print-bolton-summary">
+                            {bolton.anteriorRatio !== null && (
+                              <span>
+                                <strong>{tr(lang, "بولتون الأمامي (6):", "Anterior Bolton (6):")}</strong>{" "}
+                                <span dir="ltr" className="font-mono">{bolton.anteriorRatio.toFixed(1)}%</span>
+                                {bolton.anteriorExcess !== null && bolton.anteriorExcess !== 0 ? ` (${bolton.anteriorExcessArch === "lower" ? tr(lang, "زيادة سفلية", "Mand. excess") : tr(lang, "زيادة علوية", "Max. excess")} ${Math.abs(bolton.anteriorExcess).toFixed(1)} mm)` : ""}
+                              </span>
+                            )}
+                            {bolton.overallRatio !== null && (
+                              <span>
+                                <strong>{tr(lang, "بولتون الكلي (12):", "Overall Bolton (12):")}</strong>{" "}
+                                <span dir="ltr" className="font-mono">{bolton.overallRatio.toFixed(1)}%</span>
+                                {bolton.overallExcess !== null && bolton.overallExcess !== 0 ? ` (${bolton.overallExcessArch === "lower" ? tr(lang, "زيادة سفلية", "Mand. excess") : tr(lang, "زيادة علوية", "Max. excess")} ${Math.abs(bolton.overallExcess).toFixed(1)} mm)` : ""}
+                              </span>
+                            )}
+                          </div>
+                        )}
                         {validMetrics.length > 0 ? (
                           <table className="w-full text-xs border-collapse border border-slate-200">
                             <thead>
