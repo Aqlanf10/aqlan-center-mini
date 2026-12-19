@@ -1,13 +1,13 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useState, type ReactNode } from "react";
+import { classicPermissionSections, type ClassicPermissionSectionId } from "@/lib/staff-permissions-workspace";
 import { CLINIC_ZONE_FALLBACK } from "@/lib/clinicZone";
 import { ROLE_LABEL } from "@/lib/roles";
 import {
   ACTION_KIND_LABEL_AR,
   ORIGIN_STATE_LABEL_AR,
   ROLE_PERMISSION_SPECS,
-  STAFF_ROLE_MODULES,
   findMissingRolePrerequisites,
   permissionOriginState,
   rolePermissionDefaults,
@@ -35,11 +35,13 @@ export default function RolePermissionsEditor({
   role,
   tab,
   onNavigationBlockedChange,
+  moduleExtras,
 }: {
   staffId: number;
   role: ManagedStaffRole;
   tab: "permissions" | "history";
   onNavigationBlockedChange?: (blocked: boolean) => void;
+  moduleExtras?: Partial<Record<ClassicPermissionSectionId, ReactNode>>;
 }) {
   const [view, setView] = useState<RoleGrantView | null>(null);
   const [draft, setDraft] = useState<Record<string, boolean> | null>(null);
@@ -242,7 +244,7 @@ export default function RolePermissionsEditor({
               صلاحيات {ROLE_LABEL[role]} القابلة للتفويض ({specs.length} صلاحية حسب الوحدات)
             </legend>
             <div className="flex flex-wrap items-end justify-between gap-3">
-              <div className="min-w-[14rem] flex-1 space-y-1">
+              <div className="min-w-0 flex-[1_1_14rem] space-y-1">
                 <label htmlFor={`role-permission-search-${staffId}`} className="block text-xs font-bold text-slate-700">
                   بحث في صلاحيات {ROLE_LABEL[role]}
                 </label>
@@ -277,20 +279,20 @@ export default function RolePermissionsEditor({
               </div>
             )}
             <div className="space-y-3">
-              {STAFF_ROLE_MODULES.map((mod) => {
-                const modSpecs = specs.filter((spec) => spec.moduleId === mod.id);
-                if (!modSpecs.length) return null;
+              {classicPermissionSections(specs).map((mod) => {
+                const modSpecs = mod.entries;
+                const extra = moduleExtras?.[mod.id];
                 const visibleSpecs = normalizedQuery
                   ? modSpecs.filter((spec) => {
-                      const hay = `${mod.titleAr} ${mod.subtitleAr} ${spec.labelAr} ${spec.descriptionAr} ${spec.scopeNoteAr ?? ""} ${spec.classicCapability} ${spec.key}`.toLowerCase();
+                      const hay = `${mod.titleAr} ${spec.labelAr} ${spec.descriptionAr} ${spec.scopeNoteAr ?? ""} ${spec.classicCapability} ${spec.key}`.toLowerCase();
                       return hay.includes(normalizedQuery);
                     })
                   : modSpecs;
-                if (!visibleSpecs.length) return null;
+                if (normalizedQuery && !visibleSpecs.length && !extra && !mod.titleAr.toLowerCase().includes(normalizedQuery)) return null;
                 const grantedCount = modSpecs.filter((s) => draft[s.key]).length;
                 const customCount = modSpecs.filter((s) => draft[s.key] !== s.defaultGranted).length;
                 return (
-                  <details key={mod.id} open className="rounded-xl border border-slate-200 bg-white p-3">
+                  <details key={mod.id} data-permission-module={mod.id} open className="rounded-xl border border-slate-200 bg-white p-3">
                     <summary className="flex cursor-pointer flex-wrap items-center justify-between gap-2 text-sm font-bold text-navy-900">
                       <span>{mod.titleAr}</span>
                       <span className="flex flex-wrap items-center gap-1.5 text-xs font-normal">
@@ -304,8 +306,9 @@ export default function RolePermissionsEditor({
                         )}
                       </span>
                     </summary>
-                    <p className="mt-1 text-xs text-slate-600">{mod.subtitleAr}</p>
                     <div className="mt-3 space-y-2">
+                      {extra && <div className="space-y-3">{extra}</div>}
+                      {!modSpecs.length && !extra && <p className="text-xs text-slate-600">لا توجد أذونات فردية قابلة للتعديل لهذا الدور في هذه الوحدة.</p>}
                       {visibleSpecs.map((spec) => {
                         const checked = draft[spec.key];
                         const origin = permissionOriginState(checked, spec.defaultGranted);

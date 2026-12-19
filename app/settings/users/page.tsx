@@ -1,6 +1,8 @@
 "use client";
 import { filterStaffRows, staffListPage, type StaffStatusFilter } from "@/lib/staff-list-view";
 
+import { Shield } from "lucide-react";
+import { canOpenStaffPermissionsWorkspace } from "@/lib/staff-permissions-workspace";
 import StaffPermissionsSection from "@/components/settings/StaffPermissionsSection";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ROLES, ROLE_HINT, ROLE_LABEL, type Role } from "@/lib/roles";
@@ -73,6 +75,7 @@ export default function UsersAndDoctorsPage() {
   const [users, setUsers] = useState<StaffAccount[]>([]);
   const [viewerIsOwner, setViewerIsOwner] = useState(false);
   const [permissionsPanelOpen, setPermissionsPanelOpen] = useState(false);
+  const [permissionsNavigationBlocked, setPermissionsNavigationBlocked] = useState(false);
   const [permissionsPanelContext, setPermissionsPanelContext] = useState({ revision: 0, selectedId: null as number | null });
   const permissionsProfileTarget = useRef<number | null>(null);
   useEffect(() => {
@@ -335,6 +338,16 @@ export default function UsersAndDoctorsPage() {
     setNewSpecialRate({ ...EMPTY_SPECIAL_RATE });
   };
 
+  function openPermissionsWorkspace(user?: StaffAccount) {
+    if (!viewerIsOwner || permissionsNavigationBlocked) return;
+    if (user && !canOpenStaffPermissionsWorkspace(viewerIsOwner, viewerUserId, user)) return;
+    setAdding(false);
+    closeEditor();
+    setPermissionsPanelContext(current => ({ revision: current.revision + 1, selectedId: user?.id ?? null }));
+    setPermissionsPanelOpen(true);
+    requestAnimationFrame(() => document.getElementById("staff-permissions")?.scrollIntoView({ block: "start" }));
+  }
+
   const openEditor = (user: StaffAccount, initialTab: "basic" | "permissions" | "commission" = "basic", focusPasswordField = false) => {
     setFocusPassword(focusPasswordField);
     // The GET projection may contain a legacy map plus a synthesized empty rule
@@ -526,7 +539,7 @@ export default function UsersAndDoctorsPage() {
   const accountView = staffListPage(filteredUsers, accountPage, accountPageSize);
 
   return (
-    <main className="mx-auto max-w-5xl p-4 pb-24 text-slate-800" dir="rtl">
+    <main className={`mx-auto p-4 pb-24 text-slate-800 ${viewerIsOwner && permissionsPanelOpen ? "max-w-7xl" : "max-w-5xl"}`} dir="rtl">
       {/* Header */}
       <header className="mb-6 flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-4">
         <div>
@@ -542,18 +555,23 @@ export default function UsersAndDoctorsPage() {
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {viewerIsOwner && (
-            <button type="button" onClick={() => { setPermissionsPanelOpen(open => !open); setAdding(false); closeEditor(); }} className="rounded-xl border border-blue-200 bg-blue-50 px-3.5 py-2 text-xs font-bold text-blue-900">
+            <button type="button" disabled={permissionsNavigationBlocked || !!editingUser} onClick={() => permissionsPanelOpen ? setPermissionsPanelOpen(false) : openPermissionsWorkspace()} className="inline-flex items-center gap-2 rounded-xl border border-blue-200 bg-blue-50 px-3.5 py-2 text-xs font-bold text-blue-900 disabled:opacity-50">
+              <Shield aria-hidden="true" className="h-4 w-4" />
               {permissionsPanelOpen ? "العودة لقائمة الحسابات" : "لوحة صلاحيات الوحدات"}
             </button>
           )}
           <a
             href="/settings"
+            aria-disabled={permissionsNavigationBlocked}
+            onClick={(event) => { if (permissionsNavigationBlocked) event.preventDefault(); }}
             className="rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold text-navy-800 transition-colors hover:bg-slate-50"
           >
             ‹ رجوع للإعدادات
           </a>
           <button
+            disabled={permissionsNavigationBlocked || !!editingUser}
             onClick={() => {
+              setPermissionsPanelOpen(false);
               setAdding(true);
               closeEditor();
             }}
@@ -576,8 +594,9 @@ export default function UsersAndDoctorsPage() {
         </div>
       )}
 
-      {viewerIsOwner && <div hidden={!permissionsPanelOpen}>
+      {viewerIsOwner && permissionsPanelOpen && <div hidden={!!editingUser}>
         <StaffPermissionsSection key={permissionsPanelContext.revision} initialSelectedId={permissionsPanelContext.selectedId}
+          onNavigationBlockedChange={setPermissionsNavigationBlocked}
           onClose={() => setPermissionsPanelOpen(false)} onEditReception={async (id, intent) => {
             if (!viewerIsOwner || busy) return;
             const refreshed = await load();
@@ -587,6 +606,7 @@ export default function UsersAndDoctorsPage() {
             openEditor(target, "basic", intent === "password");
           }} />
       </div>}
+      <div hidden={viewerIsOwner && permissionsPanelOpen}>
       <h2 id="user-accounts" className="mb-3 mt-6 text-base font-black text-navy-900">إدارة حسابات المستخدمين والأطباء</h2>
       {/* Filter Tabs & Search */}
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
@@ -1004,13 +1024,15 @@ export default function UsersAndDoctorsPage() {
                     ) : (
                       <>
                         {isDoctor ||
-                        user.role === "assistant" ||
+                        (user.role === "assistant" && canOpenStaffPermissionsWorkspace(viewerIsOwner, viewerUserId, user)) ||
                         user.role === "reception" ||
                         user.role === "cashier" ||
                         user.role === "accountant" ||
                         (user.role === "admin" && viewerIsOwner) ? (
                           <button
-                            onClick={() => openEditor(user, "permissions")}
+                            onClick={() => canOpenStaffPermissionsWorkspace(viewerIsOwner, viewerUserId, user)
+                              ? openPermissionsWorkspace(user)
+                              : openEditor(user, "permissions")}
                             className="rounded-xl border border-brand-blue/30 bg-brand-blue/5 px-3 py-1.5 text-xs font-bold text-brand-blue transition-colors hover:bg-brand-blue/10"
                           >
                             الأذونات التفصيلية
@@ -1048,6 +1070,8 @@ export default function UsersAndDoctorsPage() {
         <span>الصفحة {accountView.page} من {accountView.pages}</span>
         <button type="button" className="rounded-lg border px-3 py-2 disabled:opacity-50" disabled={accountView.page === accountView.pages} onClick={() => setAccountPage(accountView.page + 1)}>الصفحة التالية</button>
       </nav>}
+
+      </div>
 
       {/* Doctor / User Dedicated Modal Drawer */}
       {editingUser && (
@@ -1287,7 +1311,7 @@ export default function UsersAndDoctorsPage() {
               {activeEditorTab === "permissions" && !separateRoleTransition && isFinanceStaff(editForm.role) && (
                 <div className="space-y-3 rounded-xl border border-blue-200 bg-blue-50 p-4 text-blue-900">
                   <p>تُحفظ بيانات الحساب من هنا، ويضبط المالك الموثّق أذونات أمين الصندوق والمحاسب من لوحة الصلاحيات. دور المحاسب للقراءة فقط.</p>
-                  {viewerIsOwner && <a href="#staff-permissions" onClick={() => { closeEditor(); setPermissionsPanelOpen(true); }} className="font-bold underline">انتقل إلى قسم صلاحيات الموظفين</a>}
+                  {viewerIsOwner && <a href="#staff-permissions" onClick={(event) => { event.preventDefault(); openPermissionsWorkspace(editingUser); }} className="font-bold underline">انتقل إلى قسم صلاحيات الموظفين</a>}
                 </div>
               )}
               {activeEditorTab === "permissions" && !separateRoleTransition && editForm.role === "reception" && (

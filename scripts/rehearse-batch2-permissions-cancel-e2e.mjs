@@ -533,6 +533,73 @@ async function main() {
     );
 
     await aqlanPage.goto(`${baseUrl}/settings/users`);
+    if (process.env.MINI_CLASSIC_PERMISSIONS_WORKSPACE_ONLY === "1") {
+      const modules = ["patients", "appointments", "visits", "clinical", "lab", "finance", "reports", "inventory", "hr", "settings"];
+      const panel = aqlanPage.locator("#staff-permissions");
+      const browserErrors = [];
+      aqlanPage.on("pageerror", error => browserErrors.push(error.message));
+      const deskSelector = () => aqlanPage.locator("div.rounded-2xl", { hasText: "@desk.staff" }).first().getByRole("button", { name: "الأذونات التفصيلية", exact: true });
+      for (const width of [1280, 390]) {
+        await aqlanPage.setViewportSize({ width, height: 900 });
+        await aqlanPage.goto(`${baseUrl}/settings/users`);
+        await aqlanPage.getByRole("button", { name: "لوحة صلاحيات الوحدات" }).waitFor();
+        await deskSelector().click();
+        await panel.getByRole("heading", { name: "موظف الاستقبال", exact: true }).waitFor();
+        const grants = panel.locator("#staff-permissions-panel details[data-permission-module]");
+        await grants.last().waitFor();
+        assert(JSON.stringify(await grants.evaluateAll(elements => elements.map(element => element.getAttribute("data-permission-module")))) === JSON.stringify(modules), "All ten Classic modules rendered in order");
+        const focus = panel.locator("#reception-perm-canViewInventory");
+        await focus.waitFor();
+        assert(await aqlanPage.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), "No horizontal page overflow");
+        assert(!(await aqlanPage.getByRole("heading", { name: "إدارة حسابات المستخدمين والأطباء" }).isVisible()), "No duplicate account list in permission workspace");
+        if (width === 390) assert(await panel.getByRole("combobox", { name: "اختيار الموظف" }).isVisible(), "Compact mobile employee selector");
+        else assert(await panel.getByRole("searchbox", { name: "اختر الموظف" }).isVisible(), "Searchable desktop employee selector");
+        const initial = await focus.isChecked();
+        await focus.setChecked(!initial);
+        assert(!(await panel.getByRole("button", { name: "قائمة الحسابات", exact: true }).isEnabled()), "Draft protects workspace navigation");
+        await panel.getByRole("button", { name: "تجاهل التعديلات", exact: true }).click();
+        assert(await focus.isChecked() === initial, "Discard restores original setting");
+        if (width === 390) {
+          await focus.setChecked(!initial);
+          await panel.getByLabel("سبب التغيير", { exact: true }).fill("تحقق اصطناعي من لوحة الصلاحيات");
+          const [saved] = await Promise.all([
+            aqlanPage.waitForResponse(res => new URL(res.url()).pathname === "/api/staff-access/3" && res.request().method() === "PATCH"),
+            panel.getByRole("button", { name: "حفظ الأذونات", exact: true }).click(),
+          ]);
+          assert(saved.status() === 200, "Owner saves through the unchanged central writer");
+          await panel.getByRole("tab", { name: "سجل التغييرات" }).click();
+          await panel.getByRole("button", { name: "تحميل سجل أذونات الاستقبال" }).click();
+          await panel.getByText("سبب التغيير: تحقق اصطناعي من لوحة الصلاحيات").waitFor();
+          await aqlanPage.goto(`${baseUrl}/settings/users`);
+          await aqlanPage.getByRole("button", { name: "لوحة صلاحيات الوحدات" }).waitFor();
+          await deskSelector().click();
+          await focus.waitFor();
+          assert(await focus.isChecked() === !initial, "Saved choice survives reload");
+        }
+      }
+      for (const role of ["doctor", "assistant"]) {
+        const added = await api(aqlanCookie, "/api/users", "POST", {
+          username: `workspace.${role}`, password: "Synthetic.Workspace.159!", displayName: `موظف اختبار ${role}`, role,
+        });
+        assert(added.status === 201, `Synthetic ${role} account created`);
+      }
+      await aqlanPage.setViewportSize({ width: 1280, height: 900 });
+      for (const username of ["workspace.doctor", "workspace.assistant", "b2.cashier.target", "b2.accountant.target", "other.admin"]) {
+        await aqlanPage.goto(`${baseUrl}/settings/users`);
+        await aqlanPage.getByRole("button", { name: "لوحة صلاحيات الوحدات" }).waitFor();
+        const card = aqlanPage.locator("div.rounded-2xl", { hasText: `@${username}` }).first();
+        await card.getByRole("button", { name: "الأذونات التفصيلية", exact: true }).click();
+        const permissions = panel.locator("#staff-permissions-panel details[data-permission-module]");
+        await permissions.last().waitFor();
+        assert(await permissions.count() === 10, `All modules rendered on direct entry for ${username}`);
+      }
+      await otherPage.goto(`${baseUrl}/settings/staff-access`);
+      await otherPage.getByRole("heading", { name: "الطاقم والصلاحيات" }).waitFor();
+      assert(await otherPage.locator("#staff-permissions").count() === 0, "Non-owner admin cannot see central editor");
+      assert(browserErrors.length === 0, "No browser errors");
+      console.log("✓ Classic permissions workspace: owner desktop and mobile, ten modules, drafts, save, history, reload and non-owner isolation");
+      return;
+    }
     const aqlanUserCard = aqlanPage.locator("div.rounded-2xl", { hasText: "@dr.aqlan" }).first();
     await aqlanUserCard.waitFor({ state: "visible" });
     await aqlanUserCard.getByRole("button", { name: /^تعديل/ }).click();
@@ -705,7 +772,8 @@ async function main() {
     await aqlanPage.goto(`${baseUrl}/settings/users`);
     const deskCard = aqlanPage.locator("div.rounded-2xl", { hasText: "@desk.staff" }).first();
     await deskCard.waitFor({ state: "visible" });
-    await deskCard.getByRole("button", { name: "الأذونات التفصيلية", exact: true }).click();
+    await deskCard.getByRole("button", { name: "تعديل الملف", exact: true }).click();
+    await aqlanPage.getByRole("button", { name: /الصلاحيات والخصوصية/ }).click();
     const permCheckbox = aqlanPage.getByTestId("perm-cancel-mistaken-invoices");
     await permCheckbox.waitFor({ state: "visible" });
     assert(!(await permCheckbox.isChecked()), "canCancelMistakenInvoices initially unchecked");
@@ -807,7 +875,8 @@ async function main() {
     console.log("✓ 8/10 Mistaken open invoice cancelled in SAME Receptionist session; due 90,000 -> 65,000 YER; records preserved + audited");
 
     // Step 9: Owner revokes «إلغاء فاتورة صادرة بالخطأ» -> immediate refusal in SAME open Receptionist session!
-    await deskCard.getByRole("button", { name: "الأذونات التفصيلية", exact: true }).click();
+    await deskCard.getByRole("button", { name: "تعديل الملف", exact: true }).click();
+    await aqlanPage.getByRole("button", { name: /الصلاحيات والخصوصية/ }).click();
     const revokeCheckbox = aqlanPage.getByTestId("perm-cancel-mistaken-invoices");
     await revokeCheckbox.waitFor({ state: "visible" });
     assert(await revokeCheckbox.isChecked(), "Checkbox is checked before revoke");
@@ -1257,7 +1326,8 @@ async function main() {
         const open = async (tab, name, permissions = false) => {
           await tab.goto(`${baseUrl}/settings/users`);
           await tab.getByPlaceholder("بحث بالاسم أو التخصص...").fill(name);
-          await tab.getByRole("button", { name: permissions ? "الأذونات التفصيلية" : "تعديل الملف", exact: true }).click();
+          await tab.getByRole("button", { name: "تعديل الملف", exact: true }).click();
+          if (permissions) await tab.getByRole("button", { name: /الصلاحيات والخصوصية/ }).click();
         };
         const save = async (tab, expected) => {
           const [response] = await Promise.all([
