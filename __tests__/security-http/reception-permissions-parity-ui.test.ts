@@ -162,7 +162,8 @@ it("enforces all newly toggled Reception module permissions live on active HTTP 
     page.on("pageerror", (err) => pageErrors.push(err.message));
 
     await page.goto(`${baseUrl}/settings/users`, { waitUntil: "networkidle" });
-    await page.getByRole("button", { name: "صلاحيات الطاقم" }).first().waitFor({ state: "visible" });
+    await page.getByRole("heading", { name: "الطاقم والصلاحيات" }).waitFor({ state: "visible" });
+    await page.getByRole("button", { name: "الأذونات التفصيلية" }).first().waitFor({ state: "visible" });
 
     // Direct navigation to /settings/staff-access renders cleanly without owner-proof crash
     await page.goto(`${baseUrl}/settings/staff-access`, { waitUntil: "networkidle" });
