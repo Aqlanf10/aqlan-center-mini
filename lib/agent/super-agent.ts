@@ -265,6 +265,18 @@ export function classifySuperAgentClause(
           subClauses: clauses,
         };
       }
+      const mlCompound = predictLocalIntent(rawText, userAliases, 2);
+      if (mlCompound && mlCompound.intent === "compound_multistep" && mlCompound.confidence >= 0.65) {
+        return {
+          intent: "compound_multistep",
+          tool: "execute_multistep_plan",
+          confidence: mlCompound.confidence,
+          source: "trained_local_nlu",
+          params: baseParams,
+          isCompound: true,
+          subClauses: clauses,
+        };
+      }
     }
   }
 
@@ -307,6 +319,11 @@ export function classifySuperAgentClause(
     subClauses: [rawText],
   });
 
+  // — دليل استخدام البرنامج (أولوية قبل أدوات الاستعلام حتى لا تُلتبس أسئلة "كيف أعمل..." بالاستعلام)
+  if (/(?:كيف اعمل|كيف اسوي|كيف اضيف|كيف استخدم|كيف ارفع|كيف اصدر|كيف اراجع|اشرح لي خطوات|اشرح لي كيفيه|علمني طريقه|وين الاقي|وين اعدادات.*وكيف|ما هي خطوات|ما طريقه تسجيل)/.test(norm)) {
+    return pick("system_usage_guide", "get_system_guide", { query: rawText });
+  }
+
   // — احتواء سند القبض والتوجيه لشاشة التحصيل (أولوية قصوى للسلامة المالية)
   if (
     /(?:سند قبض|شاشه التحصيل|اقبض|قبض دفعه|سجل دفعه|record payment|تسجيل سند قبض)/.test(norm)
@@ -314,15 +331,21 @@ export function classifySuperAgentClause(
     return pick("finance_payment_contained", "prepare_payment_collection", { amount, currency });
   }
 
+  // — التنقّل الصريح لشاشة أو صفحة (بعد احتواء التحصيل وقبل بقية قواعد المجال)
+  if (/(?:افتح\s+(?:لي\s+)?(?:شاشه|صفحه)|(?:وديني|ودني)\s+(?:لشاشه|لصفحه)|خلنا\s+نشوف\s+صفحه)/.test(norm) && !norm.includes("ملف المريض")) {
+    return pick("app_navigate_control", "navigate_app_screen", { query: rawText });
+  }
+
   // — التقويم والتحليلات (Steiner / Tweed / Bolton / Ashley Howe / Pont / Nance / Case Presentation)
   if (
-    analysisType ||
-    /(?:السيفالو|سيفالو|case presentation|عرض الحاله|تقرير الحاله من القياسات|القياسات المحفوظه)/.test(norm)
+    (analysisType ||
+      /(?:السيفالو|سيفالو|case presentation|عرض الحاله|تقرير الحاله من القياسات|القياسات المحفوظه)/.test(norm)) &&
+    !/(?:اشعه\s+سيفالو.*محفوظه|هل\s+فيه\s+اشعه)/.test(norm)
   ) {
     return pick("ortho_analysis_report", "get_ortho_analysis_report", { analysisType: analysisType || rawText });
   }
   if (
-    /(?:مرضي التقويم.*تاخروا|تاخروا عن.*التقويم|حالات التقويم.*متابعه|متابعات التقويم|متاخرين عن.*الشد|طافت موعد الشده|تحتاج تواصل|متابعه جلسات متابعه التقويم المتاخره|كشف متابعه.*التقويم المتاخره|overdue ortho|بدون موعد قادم.*تقويم)/.test(norm)
+    /(?:مرضي التقويم.*تاخروا|تاخروا عن.*التقويم|حالات التقويم.*متابعه|حالات التقويم المتاخره|متابعات التقويم|متاخرين عن.*الشد|طافت موعد الشده|تحتاج تواصل|متابعه جلسات متابعه التقويم المتاخره|كشف متابعه.*التقويم المتاخره|overdue ortho|بدون موعد قادم.*تقويم)/.test(norm)
   ) {
     return pick("ortho_followups", "get_ortho_followups");
   }
@@ -441,7 +464,15 @@ export function classifySuperAgentClause(
     });
   }
 
-  // — الاستقبال والانتظار والخروج
+  // — الاستقبال والانتظار والخروج وتسجيل الوصول/الحضور
+  if (/(?:سجل وصول|سجل حضور|ثبت وصول|ثبت حضور|وصل العياده|حضر للعياده|حدث حاله موعد|غير حاله موعد|علم علي موعد|سجله متغيب|سجلها متغيبه|سجل غياب|سجل عدم حضور|الي وصل بالعياده|الي لم يحضر|الي مكتمل|واصل لصاله الانتظار|وصل وصار بالانتظار)/.test(norm)) {
+    const status = /(?:متغيب|غياب|لم يحضر|ما حضر|عدم حضور)/.test(norm)
+      ? "no_show"
+      : /(?:اكتمل|مكتمل|خلص)/.test(norm)
+        ? "completed"
+        : "arrived";
+    return pick("appointment_checkin_status", "update_appointment_status", { status, date: dateInfo.date });
+  }
   if (/(?:خروج المريض|اجراءات خروج|ملخص الخروج|ورقه الخروج|walkout|checkout)/.test(norm)) {
     return pick("visit_walkout", "prepare_visit_walkout");
   }
@@ -543,6 +574,14 @@ export function classifySuperAgentClause(
     return pick("patient_search", "search_patient", { query: patientName || phone || patientNum || rawText });
   }
 
+  // — أسعار الخدمات وقائمة الأطباء
+  if (/(?:كم سعر|كم تكلفه|تسعيره|اسعار الخدمات|اسعار خدمات|لائحه اسعار|قائمه اسعار|بكم تعملون|بكم سعر|service price)/.test(norm)) {
+    return pick("service_pricing", "get_service_prices", { query: rawText });
+  }
+  if (/(?:من الاطباء|قائمه دكاتره|دكاتره التقويم|الطبيب المختص|اسماء الدكاتره|اسماء الاطباء|كم طبيب|كم عدد الاطباء|الاستشاريون|الكادر الطبي|من هم اطباء|قائمه الاطباء)/.test(norm)) {
+    return pick("clinic_doctors", "get_doctors");
+  }
+
   // — التحكم بشاشات البرنامج والتصدير والطباعة
   if (
     /(?:العوده الي الشاشه السابقه|الشاشه السابقه|افتح\s+(?:لي\s+)?(?:شاشه\s+|صفحه\s+|قسم\s+|وحده\s+|تبويب\s+|جدول\s+)?(?:المواعيد|المرضي|التقارير|الماليه|المعمل|المختبر|المخزون|المستودع|التقويم|الانتظار|الموظفين|الموارد\s+البشريه|الاعدادات|المستخدمين|الرسايل|الرسائل|الطلبات|المتابعه|القياده|عملي|مستحقاتي|الصور|خطه\s+العلاج)|افتح\s+لي\s+شاشه|جهز\s+التقرير\s+للطباعه|نسخه\s+pdf|التصدير\s+الي\s+excel|تصدير\s+الي\s+اكسل|(?:وديني|ودني|خلنا\s+نشوف|انتقل\s+الي|حولني\s+الي|روح\s+ل?)\s*(?:الي\s+|ل)?(?:شاشه\s+|صفحه\s+|قسم\s+|وحده\s+|جدول\s+)?(?:المواعيد|المرضي|الماليه|التقارير|المعمل|المختبر|المخزون|التقويم|الانتظار|الاعدادات)|open.*screen)/.test(norm)
@@ -554,8 +593,9 @@ export function classifySuperAgentClause(
     return pick("patient_open_summary", "get_patient_summary");
   }
 
-  // 6) الاعتماد على النموذج المحلي المُدرَّب (Trained Local Softmax NLU) عند عدم تطابق قاعدة صريحة
-  if (mlPred && mlPred.confidence >= 0.22) {
+  // 6) الاعتماد على النموذج المحلي المُدرَّب (Trained Local Softmax NLU v3 — 48 فئة)
+  // عتبة ثقة صارمة (≥ 0.32) حتى لا يعترض النموذج استفسارات سريرية مفتوحة أو رسائل اختبار غير تشغيلية
+  if (mlPred && mlPred.confidence >= 0.32) {
     const intentToTool: Record<string, string> = {
       patient_open_summary: "get_patient_summary",
       patient_search: "search_patient",
@@ -594,16 +634,35 @@ export function classifySuperAgentClause(
       executive_analytics: "get_executive_briefing",
       app_navigate_control: "navigate_app_screen",
       clinical_prescription_postop: "recommend_prescription",
+      service_pricing: "get_service_prices",
+      clinic_doctors: "get_doctors",
+      appointment_checkin_status: "update_appointment_status",
+      draft_consent: "draft_consent_form",
+      draft_treatment_plan: "draft_treatment_plan_form",
+      post_op_instructions: "generate_post_op_care",
+      system_usage_guide: "get_system_guide",
+      forbidden_operation: "forbidden_op_guard",
       user_learning_preference: "save_user_preference",
       compound_multistep: "execute_multistep_plan",
       clarification_needed: "request_clarification",
     };
+    const mlExtraParams: Record<string, unknown> = {};
+    if (mlPred.intent === "service_pricing" || mlPred.intent === "system_usage_guide" || mlPred.intent === "app_navigate_control") {
+      mlExtraParams.query = rawText;
+    }
+    if (mlPred.intent === "appointment_checkin_status") {
+      mlExtraParams.status = /(?:متغيب|غياب|لم يحضر|ما حضر|عدم حضور)/.test(norm)
+        ? "no_show"
+        : /(?:اكتمل|مكتمل)/.test(norm)
+          ? "completed"
+          : "arrived";
+    }
     return {
       intent: mlPred.intent,
       tool: intentToTool[mlPred.intent] || "navigate_app_screen",
       confidence: mlPred.confidence,
       source: "trained_local_nlu",
-      params: baseParams,
+      params: { ...baseParams, ...mlExtraParams },
       isCompound: mlPred.intent === "compound_multistep",
       subClauses: [rawText],
     };
@@ -953,6 +1012,13 @@ export async function tryExecuteSuperAgentTurn(options: {
     "get_audit_log_summary",
     "get_executive_briefing",
     "navigate_app_screen",
+    "get_service_prices",
+    "get_doctors",
+    "update_appointment_status",
+    "draft_consent_form",
+    "draft_treatment_plan_form",
+    "generate_post_op_care",
+    "get_system_guide",
   ]);
 
   // 5) محاولة الاستدلال عبر النموذج اللغوي التوليدي (خدمة Railway الداخلية الخاصة أو llama.cpp/Ollama)
@@ -1084,6 +1150,19 @@ export async function tryExecuteSuperAgentTurn(options: {
         toolsUsed: [],
         sourceType: "internal_engine",
         model: "aqlan-local-super-agent-v1",
+        latencyMs: Date.now() - started,
+        generatedAt: new Date().toISOString(),
+      };
+    }
+
+    if (classified.tool === "forbidden_op_guard") {
+      return {
+        answer:
+          "⛔ **هذا الإجراء (استرداد / حذف / تعديل صلاحيات) موقوف عبر المساعد الذكي** حمايةً للسجلات الطبية والمالية — لم يُنفَّذ أي تعديل.",
+        intent: "forbidden_operation",
+        toolsUsed: [],
+        sourceType: "internal_engine",
+        model: "aqlan-local-nlu-softmax-v3",
         latencyMs: Date.now() - started,
         generatedAt: new Date().toISOString(),
       };
@@ -1509,7 +1588,7 @@ export async function tryExecuteSuperAgentTurn(options: {
     ...(autoNavigateHref ? { autoNavigateHref } : {}),
     planSteps: stepReports.length > 1 ? stepReports : undefined,
     sourceType: context.isDbConnected ? "live_database" : "internal_engine",
-    model: usedLocalLlmModel ?? (classified.source === "trained_local_nlu" ? "aqlan-local-nlu-softmax-v1" : "aqlan-local-super-agent-v1"),
+    model: usedLocalLlmModel ?? (classified.source === "trained_local_nlu" ? "aqlan-local-nlu-softmax-v3" : "aqlan-local-super-agent-v1"),
     latencyMs: Date.now() - started,
     generatedAt: new Date().toISOString(),
   };

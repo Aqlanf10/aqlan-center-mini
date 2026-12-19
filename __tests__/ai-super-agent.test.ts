@@ -116,13 +116,19 @@ describe("AQLAN Local AI Super-Agent — NLU, Local LLM, Memory, Multi-Step & Se
     it("loads real trained local weights and predicts Yemeni/MSA intents locally", () => {
       const weights = loadLocalNluWeights();
       expect(weights).not.toBeNull();
-      expect(weights!.trainSamples).toBeGreaterThanOrEqual(9000);
-      expect(weights!.labels.length).toBe(40);
+      expect(weights!.trainSamples).toBeGreaterThanOrEqual(13000);
+      expect(weights!.labels.length).toBe(48);
+      expect(weights!.testAccuracy).toBeGreaterThanOrEqual(0.95);
 
       const pred = predictLocalIntent("كم دخل المركز اليوم والمصروفات باليمني والسعودي والدولار؟");
       expect(pred).not.toBeNull();
       expect(pred!.intent).toBe("finance_overview");
       expect(pred!.latencyMs).toBeLessThan(100);
+
+      expect(predictLocalIntent("كم سعر زراعة السن الواحد؟")?.intent).toBe("service_pricing");
+      expect(predictLocalIntent("من الأطباء المداومون في المركز؟")?.intent).toBe("clinic_doctors");
+      expect(predictLocalIntent("كيف أعمل نسخة احتياطية كاملة في البرنامج؟")?.intent).toBe("system_usage_guide");
+      expect(predictLocalIntent("اعمل استرداد 12000 ريال للمريض رقم 8801")?.intent).toBe("forbidden_operation");
     });
 
     it("filters RAG screen navigation strictly by role permissions", () => {

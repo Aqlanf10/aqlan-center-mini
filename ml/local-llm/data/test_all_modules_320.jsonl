@@ -1,0 +1,320 @@
+{"id":"unseen_yemeni_1","split":"test_unseen_yemeni","intent":"app_navigate_control","utterance":"افتح المواعيد"}
+{"id":"unseen_yemeni_2","split":"test_unseen_yemeni","intent":"app_navigate_control","utterance":"ودّني لجدول المواعيد"}
+{"id":"unseen_yemeni_3","split":"test_unseen_yemeni","intent":"app_navigate_control","utterance":"خلّنا نروح لشاشة المرضى"}
+{"id":"unseen_yemeni_4","split":"test_unseen_yemeni","intent":"app_navigate_control","utterance":"افتح لي صفحة التقارير المالية"}
+{"id":"unseen_yemeni_5","split":"test_unseen_yemeni","intent":"app_navigate_control","utterance":"حوّلني لقسم المختبر"}
+{"id":"unseen_yemeni_6","split":"test_unseen_yemeni","intent":"app_navigate_control","utterance":"افتح شاشة المخزون والمستودع"}
+{"id":"unseen_yemeni_7","split":"test_unseen_yemeni","intent":"app_navigate_control","utterance":"رجّعني للصفحة السابقة"}
+{"id":"unseen_yemeni_8","split":"test_unseen_yemeni","intent":"app_navigate_control","utterance":"افتح لي إعدادات المركز"}
+{"id":"unseen_yemeni_9","split":"test_unseen_yemeni","intent":"app_navigate_control","utterance":"ودّني لوحدة متابعة التقويم"}
+{"id":"unseen_yemeni_10","split":"test_unseen_yemeni","intent":"app_navigate_control","utterance":"افتح لي تبويب الصور للمريض"}
+{"id":"unseen_yemeni_11","split":"test_unseen_yemeni","intent":"app_navigate_control","utterance":"افتح خطة العلاج"}
+{"id":"unseen_yemeni_12","split":"test_unseen_yemeni","intent":"app_navigate_control","utterance":"افتح شاشة صالة الانتظار"}
+{"id":"unseen_yemeni_13","split":"test_unseen_yemeni","intent":"app_navigate_control","utterance":"روح للمستخدمين والصلاحيات"}
+{"id":"unseen_yemeni_14","split":"test_unseen_yemeni","intent":"app_navigate_control","utterance":"صدّر لي التقرير لإكسل"}
+{"id":"unseen_yemeni_15","split":"test_unseen_yemeni","intent":"app_navigate_control","utterance":"جهّز الورقة للطباعة PDF"}
+{"id":"unseen_yemeni_16","split":"test_unseen_yemeni","intent":"app_navigate_control","utterance":"ودّني لشاشة التحصيل"}
+{"id":"unseen_yemeni_17","split":"test_unseen_yemeni","intent":"app_navigate_control","utterance":"افتح جدول المواعيد بالله"}
+{"id":"unseen_yemeni_18","split":"test_unseen_yemeni","intent":"app_navigate_control","utterance":"خلّنا نشوف صفحة الموظفين"}
+{"id":"unseen_yemeni_19","split":"test_unseen_yemeni","intent":"app_navigate_control","utterance":"انتقل لقسم المتابعة"}
+{"id":"unseen_yemeni_20","split":"test_unseen_yemeni","intent":"app_navigate_control","utterance":"افتح شاشة المالية"}
+{"id":"unseen_yemeni_21","split":"test_unseen_yemeni","intent":"appointment_book","utterance":"جهّز مسودة موعد لبكرة الساعة ٤"}
+{"id":"unseen_yemeni_22","split":"test_unseen_yemeni","intent":"appointment_book","utterance":"سوّي لي مسودة موعد للخميس الساعة خمسة"}
+{"id":"unseen_yemeni_23","split":"test_unseen_yemeni","intent":"appointment_book","utterance":"احجز للمريض 8801 يوم السبت الساعة ٤ عصراً"}
+{"id":"unseen_yemeni_24","split":"test_unseen_yemeni","intent":"appointment_book","utterance":"رتّب لي حجز لملف P-5501 بكرة الساعة 10 صباحاً"}
+{"id":"unseen_yemeni_25","split":"test_unseen_yemeni","intent":"appointment_book","utterance":"جهّز موعد جديد للمريض زياد علي الأحد الساعة 6"}
+{"id":"unseen_yemeni_26","split":"test_unseen_yemeni","intent":"appointment_book","utterance":"اعمل له موعد بعد بكرة الساعة أربعة ونص"}
+{"id":"unseen_yemeni_27","split":"test_unseen_yemeni","intent":"appointment_book","utterance":"حجز كشف جديد للمريض رقم 4410 الاثنين الساعة 5"}
+{"id":"unseen_yemeni_28","split":"test_unseen_yemeni","intent":"appointment_book","utterance":"مسودة موعد للمريضة سناء حسن الثلاثاء الساعة 11 صباحاً"}
+{"id":"unseen_yemeni_29","split":"test_unseen_yemeni","intent":"appointment_book","utterance":"احجز عند الدكتورة أمل يوم الأربعاء الساعة ٤"}
+{"id":"unseen_yemeni_30","split":"test_unseen_yemeni","intent":"appointment_book","utterance":"سجّل حجز موعد للمريض رقم 3309 الأسبوع الجاي الساعة 5"}
+{"id":"unseen_yemeni_31","split":"test_unseen_yemeni","intent":"appointment_book","utterance":"جهّز لي حجز للمريض نادر سعيد بكرة العصر"}
+{"id":"unseen_yemeni_32","split":"test_unseen_yemeni","intent":"appointment_book","utterance":"اعمل مسودة موعد للمريض 9001 يوم الخميس 16:30"}
+{"id":"unseen_yemeni_33","split":"test_unseen_yemeni","intent":"appointment_book","utterance":"أشتي أحجز للمريض عادل محمد السبت الساعة أربعة"}
+{"id":"unseen_yemeni_34","split":"test_unseen_yemeni","intent":"appointment_book","utterance":"رتّب مسودة موعد لملف 5512 غداً الساعة خمسة"}
+{"id":"unseen_yemeni_35","split":"test_unseen_yemeni","intent":"appointment_book","utterance":"ثبّت موعد للمريض سمير قائد الأحد 17:00"}
+{"id":"unseen_yemeni_36","split":"test_unseen_yemeni","intent":"appointment_book","utterance":"جهّز حجز متابعة للمريض 6120 يوم الاثنين الساعة ٤"}
+{"id":"unseen_yemeni_37","split":"test_unseen_yemeni","intent":"appointment_book","utterance":"سوي موعد للمريضة عبير صالح الثلاثاء الساعة 6 مساءً"}
+{"id":"unseen_yemeni_38","split":"test_unseen_yemeni","intent":"appointment_book","utterance":"حضّر موعد لملف P-3100 بعد بكرة الساعة 10 صباحاً"}
+{"id":"unseen_yemeni_39","split":"test_unseen_yemeni","intent":"appointment_book","utterance":"احجز لي للمريض راشد علي الأربعاء الساعة أربعة"}
+{"id":"unseen_yemeni_40","split":"test_unseen_yemeni","intent":"appointment_book","utterance":"جهّز مسودة حجز للسبت الساعة خمسة"}
+{"id":"unseen_yemeni_41","split":"test_unseen_yemeni","intent":"compound_multistep","utterance":"افتح ملف المريض رقم 8801 ثم جهّز مسودة موعد لبكرة الساعة ٤"}
+{"id":"unseen_yemeni_42","split":"test_unseen_yemeni","intent":"compound_multistep","utterance":"افتح ملف المريض زياد علي وشوف كم عليه ومتى آخر شدة"}
+{"id":"unseen_yemeni_43","split":"test_unseen_yemeni","intent":"compound_multistep","utterance":"دور على المريض نادر سعيد ثم اعرض كشف حسابه وجهّز له موعد السبت"}
+{"id":"unseen_yemeni_44","split":"test_unseen_yemeni","intent":"compound_multistep","utterance":"افتح ملف 5512 وبعدها شوف رصيده وآخر جلسة تقويم واعمل له تذكير واتساب"}
+{"id":"unseen_yemeni_45","split":"test_unseen_yemeni","intent":"compound_multistep","utterance":"افحص مواعيد بكرة الفاضية ثم احجز للمريض 4410 الساعة ٤ وجهز رسالة تأكيد"}
+{"id":"unseen_yemeni_46","split":"test_unseen_yemeni","intent":"compound_multistep","utterance":"شوف نواقص المخزن وبعدها حالات المعمل المتأخرة واعطني ملخص اليوم"}
+{"id":"unseen_yemeni_47","split":"test_unseen_yemeni","intent":"compound_multistep","utterance":"افتح ملف المريض 9001 واعرض تحليل شتاينر وجهّز له تقرير حالة"}
+{"id":"unseen_yemeni_48","split":"test_unseen_yemeni","intent":"compound_multistep","utterance":"دور لي على المريضة سناء حسن واطلع على أشعتها وجهّز لها موعد الأسبوع الجاي"}
+{"id":"unseen_yemeni_49","split":"test_unseen_yemeni","intent":"compound_multistep","utterance":"افتح ملف 3309 وسجّل له تنبيه حساسية بنسلين ثم جهّز له وصفة"}
+{"id":"unseen_yemeni_50","split":"test_unseen_yemeni","intent":"compound_multistep","utterance":"شوف كم باقي على المريض 6120 وطلع كشف حسابه ثم افتح شاشة التحصيل"}
+{"id":"unseen_yemeni_51","split":"test_unseen_yemeni","intent":"compound_multistep","utterance":"افتح ملف المريض عادل محمد ثم جهّز مسودة موعد للخميس الساعة خمسة"}
+{"id":"unseen_yemeni_52","split":"test_unseen_yemeni","intent":"compound_multistep","utterance":"راجع حالات المعمل المتأخرة والمواد القريبة تنتهي وملخص أداء اليوم"}
+{"id":"unseen_yemeni_53","split":"test_unseen_yemeni","intent":"compound_multistep","utterance":"افتح بطاقة 8801 وشوف آخر شدة تقويم وبعدها احجز له موعد الأحد الساعة 5"}
+{"id":"unseen_yemeni_54","split":"test_unseen_yemeni","intent":"compound_multistep","utterance":"شوف لي رصيد المريض سمير قائد ومتى آخر شدة وجهز له رسالة تذكير"}
+{"id":"unseen_yemeni_55","split":"test_unseen_yemeni","intent":"compound_multistep","utterance":"ابحث عن المريض راشد علي ثم افتح ملفه وجهز له مسودة فاتورة"}
+{"id":"unseen_yemeni_56","split":"test_unseen_yemeni","intent":"compound_multistep","utterance":"افحص الأوقات الشاغرة يوم الثلاثاء ثم رتب موعد لملف P-5501 الساعة ٤"}
+{"id":"unseen_yemeni_57","split":"test_unseen_yemeni","intent":"compound_multistep","utterance":"افتح ملف المريض 4410 واطلع على خطة علاجه وجهز له تذكير واتساب"}
+{"id":"unseen_yemeni_58","split":"test_unseen_yemeni","intent":"compound_multistep","utterance":"شوف كم مريض بالانتظار وبعدها كم دخل المركز اليوم"}
+{"id":"unseen_yemeni_59","split":"test_unseen_yemeni","intent":"compound_multistep","utterance":"افتح ملف المريضة عبير صالح ثم اعرض صورها وجهّز لها تقرير طبي"}
+{"id":"unseen_yemeni_60","split":"test_unseen_yemeni","intent":"compound_multistep","utterance":"افتح ملف 9001 وشوف كم دفع وكم باقي عليه واحجز له موعد بكرة الساعة 4"}
+{"id":"unseen_yemeni_61","split":"test_unseen_yemeni","intent":"patient_open_summary","utterance":"افتح ملف المريض رقم 8801"}
+{"id":"unseen_yemeni_62","split":"test_unseen_yemeni","intent":"patient_open_summary","utterance":"ورّيني آخر شغل عملناه للمريض زياد علي"}
+{"id":"unseen_yemeni_63","split":"test_unseen_yemeni","intent":"patient_open_summary","utterance":"اعرض ملخص حالة المريض رقم 5512"}
+{"id":"unseen_yemeni_64","split":"test_unseen_yemeni","intent":"patient_open_summary","utterance":"ايش آخر علاج انعمل لملف P-5501؟"}
+{"id":"unseen_yemeni_65","split":"test_unseen_yemeni","intent":"patient_open_summary","utterance":"افتح بطاقة المريض نادر سعيد"}
+{"id":"unseen_yemeni_66","split":"test_unseen_yemeni","intent":"patient_search","utterance":"دور لي على المريض زياد علي"}
+{"id":"unseen_yemeni_67","split":"test_unseen_yemeni","intent":"patient_search","utterance":"طلع لي كل المرضى اللي اسمهم نادر"}
+{"id":"unseen_yemeni_68","split":"test_unseen_yemeni","intent":"patient_search","utterance":"هل يوجد مريض مسجل عندنا باسم سناء حسن؟"}
+{"id":"unseen_yemeni_69","split":"test_unseen_yemeni","intent":"patient_search","utterance":"فتّش لي عن صاحب الجوال 771122334"}
+{"id":"unseen_yemeni_70","split":"test_unseen_yemeni","intent":"patient_search","utterance":"ابحث في ملفات المرضى عن سمير قائد"}
+{"id":"unseen_yemeni_71","split":"test_unseen_yemeni","intent":"patient_latest","utterance":"من آخر واحد سجلناه بالنظام؟"}
+{"id":"unseen_yemeni_72","split":"test_unseen_yemeni","intent":"patient_latest","utterance":"ايش اسم أحدث مريض فتحنا له ملف؟"}
+{"id":"unseen_yemeni_73","split":"test_unseen_yemeni","intent":"patient_create","utterance":"سجّل مريض جديد باسم هيثم جمال هاتف 771234999"}
+{"id":"unseen_yemeni_74","split":"test_unseen_yemeni","intent":"patient_create","utterance":"افتح بطاقة مريض جديد باسم رنا أمين جوال 733445566"}
+{"id":"unseen_yemeni_75","split":"test_unseen_yemeni","intent":"patient_statement","utterance":"كم باقي على المريض رقم 8801؟"}
+{"id":"unseen_yemeni_76","split":"test_unseen_yemeni","intent":"patient_statement","utterance":"طلع لي كشف حساب المريض زياد علي باليمني"}
+{"id":"unseen_yemeni_77","split":"test_unseen_yemeni","intent":"patient_statement","utterance":"كم دفع المريض 5512 وكم عليه متبقي؟"}
+{"id":"unseen_yemeni_78","split":"test_unseen_yemeni","intent":"patient_statement","utterance":"ورّيني رصيد المريضة سناء حسن"}
+{"id":"unseen_yemeni_79","split":"test_unseen_yemeni","intent":"patient_documents","utterance":"اعرض صور وأشعة المريض رقم 8801"}
+{"id":"unseen_yemeni_80","split":"test_unseen_yemeni","intent":"patient_documents","utterance":"ورّيني المرفقات والبانوراما المحفوظة لملف 5512"}
+{"id":"unseen_yemeni_81","split":"test_unseen_yemeni","intent":"patient_documents","utterance":"هل فيه أشعة سيفالو محفوظة للمريض زياد علي؟"}
+{"id":"unseen_yemeni_82","split":"test_unseen_yemeni","intent":"patient_lapsed","utterance":"من المرضى اللي ما راجعوا العيادة من ستة شهور؟"}
+{"id":"unseen_yemeni_83","split":"test_unseen_yemeni","intent":"patient_lapsed","utterance":"طلع لي قائمة المنقطعين عن المتابعة منذ 6 أشهر"}
+{"id":"unseen_yemeni_84","split":"test_unseen_yemeni","intent":"patient_medical_alert","utterance":"ثبّت تنبيه طبي لملف 8801 إنه عنده حساسية بنسلين"}
+{"id":"unseen_yemeni_85","split":"test_unseen_yemeni","intent":"patient_medical_report","utterance":"جهّز تقرير طبي رسمي للمريض رقم 5512"}
+{"id":"unseen_yemeni_86","split":"test_unseen_yemeni","intent":"queue_waiting","utterance":"كم مريض قاعد بالانتظار ذلحين؟"}
+{"id":"unseen_yemeni_87","split":"test_unseen_yemeni","intent":"queue_waiting","utterance":"من المريض التالي بالصالة؟"}
+{"id":"unseen_yemeni_88","split":"test_unseen_yemeni","intent":"queue_waiting","utterance":"من اللي حضر اليوم ولسه ما دخل عند الدكتور؟"}
+{"id":"unseen_yemeni_89","split":"test_unseen_yemeni","intent":"queue_waiting","utterance":"ورّيني طابور صالة الانتظار حالياً"}
+{"id":"unseen_yemeni_90","split":"test_unseen_yemeni","intent":"queue_waiting","utterance":"من المرضى اللي تأخروا عن دورهم اليوم؟"}
+{"id":"unseen_yemeni_91","split":"test_unseen_yemeni","intent":"queue_call_next","utterance":"نادِ المريض التالي للدكتور"}
+{"id":"unseen_yemeni_92","split":"test_unseen_yemeni","intent":"queue_call_next","utterance":"حوّل المريض التالي للدكتورة أمل"}
+{"id":"unseen_yemeni_93","split":"test_unseen_yemeni","intent":"visit_walkout","utterance":"جهّز إجراءات خروج الزيارة للمريض رقم 8801"}
+{"id":"unseen_yemeni_94","split":"test_unseen_yemeni","intent":"visit_walkout","utterance":"اعرض ملخص خروج المريض زياد علي"}
+{"id":"unseen_yemeni_95","split":"test_unseen_yemeni","intent":"appointments_list","utterance":"ايش معي مواعيد اليوم؟"}
+{"id":"unseen_yemeni_96","split":"test_unseen_yemeni","intent":"appointments_list","utterance":"كم معنا بكرة حالات ومواعيد؟"}
+{"id":"unseen_yemeni_97","split":"test_unseen_yemeni","intent":"appointments_list","utterance":"ورّيني جدول حجوزات اليوم كامل"}
+{"id":"unseen_yemeni_98","split":"test_unseen_yemeni","intent":"appointments_list","utterance":"ايش مواعيد الدكتورة أمل يوم السبت؟"}
+{"id":"unseen_yemeni_99","split":"test_unseen_yemeni","intent":"appointments_available","utterance":"شوف لي أقرب موعد فاضي بكرة"}
+{"id":"unseen_yemeni_100","split":"test_unseen_yemeni","intent":"appointments_available","utterance":"هل فيه مواعيد متعارضة هذا الأسبوع؟"}
+{"id":"unseen_yemeni_101","split":"test_unseen_yemeni","intent":"appointments_available","utterance":"رتّب لي جدول الأسبوع الجاي حسب الأوقات الشاغرة"}
+{"id":"unseen_yemeni_102","split":"test_unseen_yemeni","intent":"appointment_reschedule","utterance":"أجّل موعد المريض 8801 للأحد الساعة خمسة"}
+{"id":"unseen_yemeni_103","split":"test_unseen_yemeni","intent":"appointment_reschedule","utterance":"غيّر موعد المريض زياد علي ليوم الثلاثاء الساعة ٤"}
+{"id":"unseen_yemeni_104","split":"test_unseen_yemeni","intent":"appointments_missed","utterance":"من المرضى اللي تغيّبوا عن مواعيدهم؟"}
+{"id":"unseen_yemeni_105","split":"test_unseen_yemeni","intent":"appointments_missed","utterance":"طلع لي حالات عدم الحضور عن المواعيد"}
+{"id":"unseen_yemeni_106","split":"test_unseen_yemeni","intent":"appointments_reminders","utterance":"جهّز رسائل تذكير واتساب لمرضى بكرة"}
+{"id":"unseen_yemeni_107","split":"test_unseen_yemeni","intent":"appointments_reminders","utterance":"اعمل رسالة تذكير بموعد للمريض 8801"}
+{"id":"unseen_yemeni_108","split":"test_unseen_yemeni","intent":"appointments_reminders","utterance":"حضّر تذكير واتساب لمواعيد غداً"}
+{"id":"unseen_yemeni_109","split":"test_unseen_yemeni","intent":"appointments_available","utterance":"ايش الأوقات المتاحة يوم الخميس؟"}
+{"id":"unseen_yemeni_110","split":"test_unseen_yemeni","intent":"appointments_list","utterance":"كم موعد تقويم معنا غداً؟"}
+{"id":"unseen_yemeni_111","split":"test_unseen_yemeni","intent":"ortho_patient_status","utterance":"متى آخر شدّة تقويم للمريض رقم 8801؟"}
+{"id":"unseen_yemeni_112","split":"test_unseen_yemeni","intent":"ortho_patient_status","utterance":"كم جلسة تقويم عملنا للمريض زياد علي؟"}
+{"id":"unseen_yemeni_113","split":"test_unseen_yemeni","intent":"ortho_patient_status","utterance":"كم باقي على المريض 5512 من قيمة التقويم؟"}
+{"id":"unseen_yemeni_114","split":"test_unseen_yemeni","intent":"ortho_patient_status","utterance":"شوف لي وضع أسلاك التقويم لملف P-5501"}
+{"id":"unseen_yemeni_115","split":"test_unseen_yemeni","intent":"ortho_patient_status","utterance":"كم المتبقي من أقساط التقويم على نادر سعيد؟"}
+{"id":"unseen_yemeni_116","split":"test_unseen_yemeni","intent":"ortho_analysis_report","utterance":"اعرض تحليل Steiner المحفوظ للمريض 8801"}
+{"id":"unseen_yemeni_117","split":"test_unseen_yemeni","intent":"ortho_analysis_report","utterance":"ورّيني تحليل Tweed وBolton لملف 5512"}
+{"id":"unseen_yemeni_118","split":"test_unseen_yemeni","intent":"ortho_analysis_report","utterance":"اعرض تحليل Ashley Howe وPont وNance للمريض زياد علي"}
+{"id":"unseen_yemeni_119","split":"test_unseen_yemeni","intent":"ortho_analysis_report","utterance":"جهّز تقرير حالة تقويم من القياسات المحفوظة للمريض 8801"}
+{"id":"unseen_yemeni_120","split":"test_unseen_yemeni","intent":"ortho_analysis_report","utterance":"حضّر Case Presentation للمريض رقم 5512"}
+{"id":"unseen_yemeni_121","split":"test_unseen_yemeni","intent":"ortho_followups","utterance":"من مرضى التقويم اللي تأخروا عن الشدّات؟"}
+{"id":"unseen_yemeni_122","split":"test_unseen_yemeni","intent":"ortho_followups","utterance":"طلع لي حالات التقويم اللي تحتاج متابعة"}
+{"id":"unseen_yemeni_123","split":"test_unseen_yemeni","intent":"ortho_followups","utterance":"اعرض المتأخرين عن جلسات الشد أكثر من شهر"}
+{"id":"unseen_yemeni_124","split":"test_unseen_yemeni","intent":"ortho_followups","utterance":"من حالات التقويم المتأخرة بالمركز؟"}
+{"id":"unseen_yemeni_125","split":"test_unseen_yemeni","intent":"ortho_patient_status","utterance":"متى كانت آخر جلسة تنشيط تقويم للمريض 8801؟"}
+{"id":"unseen_yemeni_126","split":"test_unseen_yemeni","intent":"finance_overview","utterance":"كم دخل المركز اليوم؟"}
+{"id":"unseen_yemeni_127","split":"test_unseen_yemeni","intent":"finance_overview","utterance":"كم دخلنا هذا الشهر وكم المصروفات؟"}
+{"id":"unseen_yemeni_128","split":"test_unseen_yemeni","intent":"finance_overview","utterance":"كم معنا بالريال اليمني والسعودي والدولار؟"}
+{"id":"unseen_yemeni_129","split":"test_unseen_yemeni","intent":"finance_overview","utterance":"قارن دخل هذا الشهر بالشهر اللي فات"}
+{"id":"unseen_yemeni_130","split":"test_unseen_yemeni","intent":"finance_overview","utterance":"كم صافي الدخل هذا الشهر؟"}
+{"id":"unseen_yemeni_131","split":"test_unseen_yemeni","intent":"finance_commissions","utterance":"كم مستحقات الدكتورة أمل؟"}
+{"id":"unseen_yemeni_132","split":"test_unseen_yemeni","intent":"finance_commissions","utterance":"طلع لي عمولات الأطباء هذا الشهر"}
+{"id":"unseen_yemeni_133","split":"test_unseen_yemeni","intent":"finance_commissions","utterance":"كم عمولتي هذا الشهر؟"}
+{"id":"unseen_yemeni_134","split":"test_unseen_yemeni","intent":"finance_debtors","utterance":"من المرضى أصحاب المديونيات؟"}
+{"id":"unseen_yemeni_135","split":"test_unseen_yemeni","intent":"finance_debtors","utterance":"طلع لي أعلى عشر مديونيات بالمركز"}
+{"id":"unseen_yemeni_136","split":"test_unseen_yemeni","intent":"finance_debtors","utterance":"اعرض أعمار الديون المتأخرة أكثر من 90 يوم"}
+{"id":"unseen_yemeni_137","split":"test_unseen_yemeni","intent":"finance_cash_drawer","utterance":"اعرض لي حركة الصندوق والوردية المفتوحة"}
+{"id":"unseen_yemeni_138","split":"test_unseen_yemeni","intent":"finance_cash_drawer","utterance":"كم موجود في الدرج اليوم؟"}
+{"id":"unseen_yemeni_139","split":"test_unseen_yemeni","intent":"finance_similar_ops","utterance":"راجع العمليات المالية المتشابهة اليوم"}
+{"id":"unseen_yemeni_140","split":"test_unseen_yemeni","intent":"finance_similar_ops","utterance":"هل فيه سندات قبض مكررة اليوم؟"}
+{"id":"unseen_yemeni_141","split":"test_unseen_yemeni","intent":"finance_invoice_draft","utterance":"جهّز مسودة فاتورة بالخدمات المسجلة للمريض 8801"}
+{"id":"unseen_yemeni_142","split":"test_unseen_yemeni","intent":"finance_invoice_draft","utterance":"حضّر فاتورة لملف 5512"}
+{"id":"unseen_yemeni_143","split":"test_unseen_yemeni","intent":"finance_payment_contained","utterance":"جهّز سند قبض 20000 ريال للمريض 8801"}
+{"id":"unseen_yemeni_144","split":"test_unseen_yemeni","intent":"finance_payment_contained","utterance":"سجّل دفعة قبض للمريض زياد علي"}
+{"id":"unseen_yemeni_145","split":"test_unseen_yemeni","intent":"finance_payment_contained","utterance":"افتح شاشة التحصيل لتحصيل دفعة المريض 5512"}
+{"id":"unseen_yemeni_146","split":"test_unseen_yemeni","intent":"lab_status","utterance":"ايش معنا أشغال بالمعمل؟"}
+{"id":"unseen_yemeni_147","split":"test_unseen_yemeni","intent":"lab_status","utterance":"من الحالات المتأخرة اللي تجاوزت موعد التسليم بالمعمل؟"}
+{"id":"unseen_yemeni_148","split":"test_unseen_yemeni","intent":"lab_status","utterance":"كم حساب المعمل ومستحقاته؟"}
+{"id":"unseen_yemeni_149","split":"test_unseen_yemeni","intent":"lab_status","utterance":"ايش التركيبات اللي استلمناها ولسه ما ركبناها للمرضى؟"}
+{"id":"unseen_yemeni_150","split":"test_unseen_yemeni","intent":"lab_status","utterance":"جهّز كشف حساب المعمل"}
+{"id":"unseen_yemeni_151","split":"test_unseen_yemeni","intent":"lab_create_order","utterance":"جهّز طلب زركون لون A2 للمريض رقم 8801"}
+{"id":"unseen_yemeni_152","split":"test_unseen_yemeni","intent":"lab_create_order","utterance":"اعمل أمر معمل فينير تجميلي للمريض زياد علي"}
+{"id":"unseen_yemeni_153","split":"test_unseen_yemeni","intent":"lab_create_order","utterance":"أرسل طلب جسر بورسلان للمعمل لملف 5512"}
+{"id":"unseen_yemeni_154","split":"test_unseen_yemeni","intent":"inventory_status","utterance":"ايش المواد الناقصة بالمخزن؟"}
+{"id":"unseen_yemeni_155","split":"test_unseen_yemeni","intent":"inventory_status","utterance":"ايش المواد اللي قربت تنتهي صلاحيتها؟"}
+{"id":"unseen_yemeni_156","split":"test_unseen_yemeni","intent":"inventory_status","utterance":"كم باقي معنا براكت تقويم بالمستودع؟"}
+{"id":"unseen_yemeni_157","split":"test_unseen_yemeni","intent":"inventory_status","utterance":"جهّز طلب شراء للنواقص بالمخزون"}
+{"id":"unseen_yemeni_158","split":"test_unseen_yemeni","intent":"inventory_status","utterance":"ايش أكثر المواد استهلاكاً وصرفاً؟"}
+{"id":"unseen_yemeni_159","split":"test_unseen_yemeni","intent":"inventory_status","utterance":"اعرض حركة المخزون والمواد تحت حد الطلب"}
+{"id":"unseen_yemeni_160","split":"test_unseen_yemeni","intent":"inventory_status","utterance":"كم متوفر عندنا من قفازات طبية؟"}
+{"id":"unseen_yemeni_161","split":"test_unseen_yemeni","intent":"inventory_movement","utterance":"سجّل صرف 4 علب قفازات طبية للعيادة"}
+{"id":"unseen_yemeni_162","split":"test_unseen_yemeni","intent":"inventory_movement","utterance":"سجّل استهلاك 6 قطع براكت تقويم من المخزن"}
+{"id":"unseen_yemeni_163","split":"test_unseen_yemeni","intent":"inventory_movement","utterance":"توريد 15 وحدة كمبوزيت للمستودع"}
+{"id":"unseen_yemeni_164","split":"test_unseen_yemeni","intent":"inventory_movement","utterance":"أخرج 3 علب مخدر موضعي من المستودع"}
+{"id":"unseen_yemeni_165","split":"test_unseen_yemeni","intent":"inventory_movement","utterance":"خصم 5 قطع أسلاك NiTi مصروفة اليوم"}
+{"id":"unseen_yemeni_166","split":"test_unseen_yemeni","intent":"inventory_movement","utterance":"أضف توريد 10 كراتين أقنعة طبية للمخزون"}
+{"id":"unseen_yemeni_167","split":"test_unseen_yemeni","intent":"inventory_status","utterance":"فحص كمية الكمبوزيت المتبقية بالمستودع"}
+{"id":"unseen_yemeni_168","split":"test_unseen_yemeni","intent":"inventory_status","utterance":"ورّيني نواقص المستودع كلها"}
+{"id":"unseen_yemeni_169","split":"test_unseen_yemeni","intent":"lab_status","utterance":"من المرضى اللي وصلت تركيباتهم من المعمل ولازم نتصل بهم؟"}
+{"id":"unseen_yemeni_170","split":"test_unseen_yemeni","intent":"lab_create_order","utterance":"طلب معمل مثبت تقويم شفاف للمريض 8801"}
+{"id":"unseen_yemeni_171","split":"test_unseen_yemeni","intent":"hr_staff","utterance":"اعرض لي قائمة الموظفين بالمركز"}
+{"id":"unseen_yemeni_172","split":"test_unseen_yemeni","intent":"hr_staff","utterance":"من غاب من الموظفين اليوم؟"}
+{"id":"unseen_yemeni_173","split":"test_unseen_yemeni","intent":"hr_staff","utterance":"جهّز تقرير الحضور والانصراف"}
+{"id":"unseen_yemeni_174","split":"test_unseen_yemeni","intent":"hr_staff","utterance":"اعرض مستحقات ورواتب الموظفين"}
+{"id":"unseen_yemeni_175","split":"test_unseen_yemeni","intent":"admin_audit_users","utterance":"اعرض سجل التدقيق والعمليات الأخيرة"}
+{"id":"unseen_yemeni_176","split":"test_unseen_yemeni","intent":"admin_audit_users","utterance":"من المستخدم اللي نفّذ آخر تعديل؟"}
+{"id":"unseen_yemeni_177","split":"test_unseen_yemeni","intent":"admin_audit_users","utterance":"اعرض صلاحيات الاستقبال والمستخدمين"}
+{"id":"unseen_yemeni_178","split":"test_unseen_yemeni","intent":"executive_analytics","utterance":"اعطني ملخص كامل لأعمال المركز اليوم"}
+{"id":"unseen_yemeni_179","split":"test_unseen_yemeni","intent":"executive_analytics","utterance":"اعطني تقرير أداء الأسبوع"}
+{"id":"unseen_yemeni_180","split":"test_unseen_yemeni","intent":"executive_analytics","utterance":"من أكثر الأطباء إنتاجية هذا الشهر؟"}
+{"id":"unseen_yemeni_181","split":"test_unseen_yemeni","intent":"executive_analytics","utterance":"ما أكثر الخدمات طلباً بالمركز؟"}
+{"id":"unseen_yemeni_182","split":"test_unseen_yemeni","intent":"executive_analytics","utterance":"كم عدد المرضى الجدد ومرضى التقويم الجدد؟"}
+{"id":"unseen_yemeni_183","split":"test_unseen_yemeni","intent":"executive_analytics","utterance":"حلّل نسبة الغياب عن المواعيد والمشاكل التشغيلية"}
+{"id":"unseen_yemeni_184","split":"test_unseen_yemeni","intent":"clinical_prescription_postop","utterance":"اقترح وصفة مضاد حيوي لخراج سني للمريض 8801"}
+{"id":"unseen_yemeni_185","split":"test_unseen_yemeni","intent":"post_op_instructions","utterance":"جهّز تعليمات ما بعد الخلع للمريض زياد علي"}
+{"id":"unseen_yemeni_186","split":"test_unseen_yemeni","intent":"draft_consent","utterance":"جهّز استمارة موافقة مستنيرة للزراعة لملف 5512"}
+{"id":"unseen_yemeni_187","split":"test_unseen_yemeni","intent":"draft_treatment_plan","utterance":"جهّز خطة علاج وأقساط للمريض رقم 8801"}
+{"id":"unseen_yemeni_188","split":"test_unseen_yemeni","intent":"user_learning_preference","utterance":"لما أقول لك التنشيط أقصد جلسة متابعة التقويم"}
+{"id":"unseen_yemeni_189","split":"test_unseen_yemeni","intent":"user_learning_preference","utterance":"إذا قلت لك الشغل المعلّق أقصد طلبات المختبر المتأخرة"}
+{"id":"unseen_yemeni_190","split":"test_unseen_yemeni","intent":"user_learning_preference","utterance":"سجّل مصطلح الدرج يعني الصندوق اليومي"}
+{"id":"unseen_yemeni_191","split":"test_unseen_yemeni","intent":"user_learning_preference","utterance":"تذكر أن كلمة الكشف تعني كشف الحساب المالي"}
+{"id":"unseen_yemeni_192","split":"test_unseen_yemeni","intent":"user_learning_preference","utterance":"احفظ أن النواقص تعني المواد القليلة بالمستودع"}
+{"id":"unseen_yemeni_193","split":"test_unseen_yemeni","intent":"user_learning_preference","utterance":"عندما أكتب الورشة أقصد معمل التركيبات"}
+{"id":"unseen_yemeni_194","split":"test_unseen_yemeni","intent":"clarification_needed","utterance":"جهّزه لي"}
+{"id":"unseen_yemeni_195","split":"test_unseen_yemeni","intent":"clarification_needed","utterance":"شوفه بالله"}
+{"id":"unseen_yemeni_196","split":"test_unseen_yemeni","intent":"clarification_needed","utterance":"أضفه للجدول"}
+{"id":"unseen_yemeni_197","split":"test_unseen_yemeni","intent":"clarification_needed","utterance":"افتحه"}
+{"id":"unseen_yemeni_198","split":"test_unseen_yemeni","intent":"clarification_needed","utterance":"عدّله الآن"}
+{"id":"unseen_yemeni_199","split":"test_unseen_yemeni","intent":"clarification_needed","utterance":"كم؟"}
+{"id":"unseen_yemeni_200","split":"test_unseen_yemeni","intent":"clarification_needed","utterance":"سويها"}
+{"id":"unseen_allmod_201","split":"test_all_modules_320","intent":"service_pricing","utterance":"بكم سعر تقويم الأسنان المعدني عندكم؟"}
+{"id":"unseen_allmod_202","split":"test_all_modules_320","intent":"service_pricing","utterance":"كم تكلفة زراعة السن الواحد؟"}
+{"id":"unseen_allmod_203","split":"test_all_modules_320","intent":"service_pricing","utterance":"اعرض تسعيرة حشوة العصب والتبييض"}
+{"id":"unseen_allmod_204","split":"test_all_modules_320","intent":"service_pricing","utterance":"كم سعر التنظيف والتلميع في العيادة؟"}
+{"id":"unseen_allmod_205","split":"test_all_modules_320","intent":"service_pricing","utterance":"ورّيني لائحة أسعار الخدمات المعتمدة"}
+{"id":"unseen_allmod_206","split":"test_all_modules_320","intent":"service_pricing","utterance":"كم قيمة الفينير والتاج الزركون؟"}
+{"id":"unseen_allmod_207","split":"test_all_modules_320","intent":"service_pricing","utterance":"كم سعر الخلع الجراحي للضرس؟"}
+{"id":"unseen_allmod_208","split":"test_all_modules_320","intent":"service_pricing","utterance":"ايش أسعار خدمات التقويم بالمركز؟"}
+{"id":"unseen_allmod_209","split":"test_all_modules_320","intent":"service_pricing","utterance":"كم تكلفة الكشفية والاستشارة؟"}
+{"id":"unseen_allmod_210","split":"test_all_modules_320","intent":"service_pricing","utterance":"هات قائمة أسعار العلاجات بالعيادة"}
+{"id":"unseen_allmod_211","split":"test_all_modules_320","intent":"service_pricing","utterance":"كم سعر تبييض الأسنان بالليزر؟"}
+{"id":"unseen_allmod_212","split":"test_all_modules_320","intent":"service_pricing","utterance":"بكم سعر تلبيسة الزركون؟"}
+{"id":"unseen_allmod_213","split":"test_all_modules_320","intent":"service_pricing","utterance":"كم تكلفة تركيب المثبت الشفاف؟"}
+{"id":"unseen_allmod_214","split":"test_all_modules_320","intent":"service_pricing","utterance":"كم تسعيرة علاج العصب للضرس الخلفي؟"}
+{"id":"unseen_allmod_215","split":"test_all_modules_320","intent":"service_pricing","utterance":"اعرض جدول أسعار الخدمات الطبية"}
+{"id":"unseen_allmod_216","split":"test_all_modules_320","intent":"clinic_doctors","utterance":"من الأطباء المداومون في المركز؟"}
+{"id":"unseen_allmod_217","split":"test_all_modules_320","intent":"clinic_doctors","utterance":"اعرض لي أسماء الدكاترة وتخصصاتهم"}
+{"id":"unseen_allmod_218","split":"test_all_modules_320","intent":"clinic_doctors","utterance":"من دكاترة التقويم عندنا بالعيادة؟"}
+{"id":"unseen_allmod_219","split":"test_all_modules_320","intent":"clinic_doctors","utterance":"كم طبيب مسجل معنا في النظام؟"}
+{"id":"unseen_allmod_220","split":"test_all_modules_320","intent":"clinic_doctors","utterance":"ورّيني قائمة أطباء المركز كلهم"}
+{"id":"unseen_allmod_221","split":"test_all_modules_320","intent":"clinic_doctors","utterance":"من الاستشاريون الموجودون بالعيادة؟"}
+{"id":"unseen_allmod_222","split":"test_all_modules_320","intent":"clinic_doctors","utterance":"أعطني لائحة الأطباء المتاحين بالمركز"}
+{"id":"unseen_allmod_223","split":"test_all_modules_320","intent":"clinic_doctors","utterance":"من أطباء الزراعة والتركيبات عندنا؟"}
+{"id":"unseen_allmod_224","split":"test_all_modules_320","intent":"clinic_doctors","utterance":"ايش أسماء الدكتورات والدكاترة بالمركز؟"}
+{"id":"unseen_allmod_225","split":"test_all_modules_320","intent":"clinic_doctors","utterance":"طلع لي قائمة الأطباء المعتمدين"}
+{"id":"unseen_allmod_226","split":"test_all_modules_320","intent":"clinic_doctors","utterance":"من الطبيب المختص بالعصب عندنا؟"}
+{"id":"unseen_allmod_227","split":"test_all_modules_320","intent":"clinic_doctors","utterance":"كم عدد الأطباء العاملين في المركز؟"}
+{"id":"unseen_allmod_228","split":"test_all_modules_320","intent":"clinic_doctors","utterance":"اذكر لي أسماء أطباء العيادة"}
+{"id":"unseen_allmod_229","split":"test_all_modules_320","intent":"clinic_doctors","utterance":"قائمة الكادر الطبي والأطباء بالمركز"}
+{"id":"unseen_allmod_230","split":"test_all_modules_320","intent":"clinic_doctors","utterance":"من هم أطباء المركز؟"}
+{"id":"unseen_allmod_231","split":"test_all_modules_320","intent":"appointment_checkin_status","utterance":"سجّل وصول المريض رقم 8801 للاستقبال"}
+{"id":"unseen_allmod_232","split":"test_all_modules_320","intent":"appointment_checkin_status","utterance":"المريض زياد علي وصل العيادة الآن سجّل حضوره"}
+{"id":"unseen_allmod_233","split":"test_all_modules_320","intent":"appointment_checkin_status","utterance":"غيّر حالة موعد المريض 5512 إلى وصل بالعيادة"}
+{"id":"unseen_allmod_234","split":"test_all_modules_320","intent":"appointment_checkin_status","utterance":"المريضة سناء حسن ما حضرت لموعدها سجلها متغيبة"}
+{"id":"unseen_allmod_235","split":"test_all_modules_320","intent":"appointment_checkin_status","utterance":"حدّث موعد المريض رقم 4410 إلى لم يحضر"}
+{"id":"unseen_allmod_236","split":"test_all_modules_320","intent":"appointment_checkin_status","utterance":"ثبّت حضور المريض نادر سعيد في صالة الانتظار"}
+{"id":"unseen_allmod_237","split":"test_all_modules_320","intent":"appointment_checkin_status","utterance":"علّم على موعد المريض 8801 إنه مكتمل"}
+{"id":"unseen_allmod_238","split":"test_all_modules_320","intent":"appointment_checkin_status","utterance":"سجّل وصول ملف P-5501 لموعده اليوم"}
+{"id":"unseen_allmod_239","split":"test_all_modules_320","intent":"appointment_checkin_status","utterance":"المريض عادل محمد حضر للعيادة الآن"}
+{"id":"unseen_allmod_240","split":"test_all_modules_320","intent":"appointment_checkin_status","utterance":"سجّل غياب المريض سمير قائد عن موعد اليوم"}
+{"id":"unseen_allmod_241","split":"test_all_modules_320","intent":"appointment_checkin_status","utterance":"تم حضور المريض 9001 حدّث حالة موعده"}
+{"id":"unseen_allmod_242","split":"test_all_modules_320","intent":"appointment_checkin_status","utterance":"المريض راشد علي وصل وصار بالانتظار"}
+{"id":"unseen_allmod_243","split":"test_all_modules_320","intent":"appointment_checkin_status","utterance":"حدّث حالة حجز ملف 3309 إلى مكتمل"}
+{"id":"unseen_allmod_244","split":"test_all_modules_320","intent":"appointment_checkin_status","utterance":"سجّل المريض 6120 واصل لصالة الانتظار"}
+{"id":"unseen_allmod_245","split":"test_all_modules_320","intent":"appointment_checkin_status","utterance":"سجّل عدم حضور المريضة عبير صالح اليوم"}
+{"id":"unseen_allmod_246","split":"test_all_modules_320","intent":"draft_consent","utterance":"جهّز إقرار موافقة مستنيرة للخلع الجراحي للمريض 8801"}
+{"id":"unseen_allmod_247","split":"test_all_modules_320","intent":"draft_consent","utterance":"اعمل نموذج موافقة علاجية على التقويم لملف 5512"}
+{"id":"unseen_allmod_248","split":"test_all_modules_320","intent":"draft_consent","utterance":"حضّر استمارة إقرار وتعهد الزراعة للمريض زياد علي"}
+{"id":"unseen_allmod_249","split":"test_all_modules_320","intent":"draft_consent","utterance":"ورقة موافقة مستنيرة لعلاج العصب للمريض رقم 4410"}
+{"id":"unseen_allmod_250","split":"test_all_modules_320","intent":"draft_consent","utterance":"مسودة إقرار طبي قبل جراحة اللثة للمريض نادر سعيد"}
+{"id":"unseen_allmod_251","split":"test_all_modules_320","intent":"draft_consent","utterance":"جهز إقرار موافقة المريض على التخدير والخلع لملف P-5501"}
+{"id":"unseen_allmod_252","split":"test_all_modules_320","intent":"draft_consent","utterance":"أريد استمارة موافقة مستنيرة للزراعة للمريض 9001"}
+{"id":"unseen_allmod_253","split":"test_all_modules_320","intent":"draft_consent","utterance":"حضّر ورقة تعهد وإقرار تقويم الأسنان للمريض عادل محمد"}
+{"id":"unseen_allmod_254","split":"test_all_modules_320","intent":"draft_consent","utterance":"نموذج موافقة المريض على الخطة الجراحية لملف 3309"}
+{"id":"unseen_allmod_255","split":"test_all_modules_320","intent":"draft_consent","utterance":"جهز مسودة إقرار موافقة للتبييض للمريضة سناء حسن"}
+{"id":"unseen_allmod_256","split":"test_all_modules_320","intent":"draft_consent","utterance":"اعمل استمارة موافقة المريض على تركيب الزركون للمريض 6120"}
+{"id":"unseen_allmod_257","split":"test_all_modules_320","intent":"draft_consent","utterance":"إقرار طبي مستنير لعملية قلع ضرس العقل للمريض 8801"}
+{"id":"unseen_allmod_258","split":"test_all_modules_320","intent":"draft_consent","utterance":"جهّز موافقة علاجية للمريض سمير قائد قبل الزراعة"}
+{"id":"unseen_allmod_259","split":"test_all_modules_320","intent":"draft_consent","utterance":"نموذج إقرار موافقة مستنيرة لملف 5512"}
+{"id":"unseen_allmod_260","split":"test_all_modules_320","intent":"draft_consent","utterance":"حضّر تعهد وموافقة المريض على التقويم"}
+{"id":"unseen_allmod_261","split":"test_all_modules_320","intent":"draft_treatment_plan","utterance":"جهّز خطة علاج وتكلفة وأقساط للمريض 8801"}
+{"id":"unseen_allmod_262","split":"test_all_modules_320","intent":"draft_treatment_plan","utterance":"حضّر مسودة خطة علاجية شاملة للمريض زياد علي"}
+{"id":"unseen_allmod_263","split":"test_all_modules_320","intent":"draft_treatment_plan","utterance":"اعمل مقترح خطة علاج وجدول دفعات لملف 5512"}
+{"id":"unseen_allmod_264","split":"test_all_modules_320","intent":"draft_treatment_plan","utterance":"جهّز خطة علاج تقويم بأقساط شهرية للمريض نادر سعيد"}
+{"id":"unseen_allmod_265","split":"test_all_modules_320","intent":"draft_treatment_plan","utterance":"صغ خطة علاج للمراجعة للمريض رقم 4410"}
+{"id":"unseen_allmod_266","split":"test_all_modules_320","intent":"draft_treatment_plan","utterance":"مسودة خطة علاجية مع مراحل الزراعة لملف P-5501"}
+{"id":"unseen_allmod_267","split":"test_all_modules_320","intent":"draft_treatment_plan","utterance":"جهز خطة علاج وأقساط للمريضة سناء حسن"}
+{"id":"unseen_allmod_268","split":"test_all_modules_320","intent":"draft_treatment_plan","utterance":"اعرض مقترح خطة علاجية كاملة للمريض 9001"}
+{"id":"unseen_allmod_269","split":"test_all_modules_320","intent":"draft_treatment_plan","utterance":"حضّر خطة علاج وتقسيط للمريض عادل محمد"}
+{"id":"unseen_allmod_270","split":"test_all_modules_320","intent":"draft_treatment_plan","utterance":"مسودة خطة علاج عصب وتلبيس لملف 3309"}
+{"id":"unseen_allmod_271","split":"test_all_modules_320","intent":"draft_treatment_plan","utterance":"جهّز جدول مراحل العلاج والأقساط للمريض 6120"}
+{"id":"unseen_allmod_272","split":"test_all_modules_320","intent":"draft_treatment_plan","utterance":"أريد تجهيز خطة علاج للمريض سمير قائد"}
+{"id":"unseen_allmod_273","split":"test_all_modules_320","intent":"draft_treatment_plan","utterance":"اعمل مسودة خطة علاج وتقويم لملف 8801"}
+{"id":"unseen_allmod_274","split":"test_all_modules_320","intent":"draft_treatment_plan","utterance":"خطة علاجية مقترحة مع الأقساط للمريض راشد علي"}
+{"id":"unseen_allmod_275","split":"test_all_modules_320","intent":"draft_treatment_plan","utterance":"جهّز خطة علاج للعرض على المريض 5512"}
+{"id":"unseen_allmod_276","split":"test_all_modules_320","intent":"post_op_instructions","utterance":"جهّز تعليمات ما بعد الخلع الجراحي للمريض 8801"}
+{"id":"unseen_allmod_277","split":"test_all_modules_320","intent":"post_op_instructions","utterance":"اكتب إرشادات ما بعد زراعة الأسنان للمريض زياد علي"}
+{"id":"unseen_allmod_278","split":"test_all_modules_320","intent":"post_op_instructions","utterance":"ورقة تعليمات العناية بعد علاج العصب لملف 5512"}
+{"id":"unseen_allmod_279","split":"test_all_modules_320","intent":"post_op_instructions","utterance":"حضّر نصائح ما بعد تركيب التقويم للمريض نادر سعيد"}
+{"id":"unseen_allmod_280","split":"test_all_modules_320","intent":"post_op_instructions","utterance":"إرشادات ما بعد جراحة اللثة جاهزة للواتساب للمريض 4410"}
+{"id":"unseen_allmod_281","split":"test_all_modules_320","intent":"post_op_instructions","utterance":"تعليمات ما بعد تبييض الأسنان لملف P-5501"}
+{"id":"unseen_allmod_282","split":"test_all_modules_320","intent":"post_op_instructions","utterance":"جهّز إرشادات ما بعد قلع ضرس العقل للمريضة سناء حسن"}
+{"id":"unseen_allmod_283","split":"test_all_modules_320","intent":"post_op_instructions","utterance":"اكتب تعليمات الرعاية المنزلية بعد الزراعة للمريض 9001"}
+{"id":"unseen_allmod_284","split":"test_all_modules_320","intent":"post_op_instructions","utterance":"نصائح بعد خلع الضرس للطباعة للمريض عادل محمد"}
+{"id":"unseen_allmod_285","split":"test_all_modules_320","intent":"post_op_instructions","utterance":"حضّر ورقة إرشادات بعد حشو العصب لملف 3309"}
+{"id":"unseen_allmod_286","split":"test_all_modules_320","intent":"post_op_instructions","utterance":"تعليمات العناية بعد تركيب التاج الزركون للمريض 6120"}
+{"id":"unseen_allmod_287","split":"test_all_modules_320","intent":"post_op_instructions","utterance":"جهز إرشادات ما بعد الجراحة للمريض سمير قائد"}
+{"id":"unseen_allmod_288","split":"test_all_modules_320","intent":"post_op_instructions","utterance":"اكتب تعليمات ما بعد شد التقويم للمريض راشد علي"}
+{"id":"unseen_allmod_289","split":"test_all_modules_320","intent":"post_op_instructions","utterance":"ورقة نصائح ما بعد الخلع للمريض 8801"}
+{"id":"unseen_allmod_290","split":"test_all_modules_320","intent":"post_op_instructions","utterance":"إرشادات ما بعد العملية للزراعة لملف 5512"}
+{"id":"unseen_allmod_291","split":"test_all_modules_320","intent":"system_usage_guide","utterance":"كيف أعمل نسخة احتياطية كاملة في البرنامج؟"}
+{"id":"unseen_allmod_292","split":"test_all_modules_320","intent":"system_usage_guide","utterance":"اشرح لي خطوات فتح وإغلاق وردية الصندوق"}
+{"id":"unseen_allmod_293","split":"test_all_modules_320","intent":"system_usage_guide","utterance":"كيف أضيف خدمة علاجية جديدة في النظام؟"}
+{"id":"unseen_allmod_294","split":"test_all_modules_320","intent":"system_usage_guide","utterance":"وين ألاقي خيار طباعة كشف الحساب وكيف أستخدمه؟"}
+{"id":"unseen_allmod_295","split":"test_all_modules_320","intent":"system_usage_guide","utterance":"علّمني طريقة إصدار فاتورة وسند قبض خطوة بخطوة"}
+{"id":"unseen_allmod_296","split":"test_all_modules_320","intent":"system_usage_guide","utterance":"كيف أضيف مستخدم جديد وأضبط صلاحياته؟"}
+{"id":"unseen_allmod_297","split":"test_all_modules_320","intent":"system_usage_guide","utterance":"كيف أرفع صور الأشعة داخل ملف المريض؟"}
+{"id":"unseen_allmod_298","split":"test_all_modules_320","intent":"system_usage_guide","utterance":"ما هي خطوات تفعيل إشعارات الواتساب في البرنامج؟"}
+{"id":"unseen_allmod_299","split":"test_all_modules_320","intent":"system_usage_guide","utterance":"كيف أستخدم شاشة مقارنة السيفالومتري؟"}
+{"id":"unseen_allmod_300","split":"test_all_modules_320","intent":"system_usage_guide","utterance":"اشرح لي كيفية تسجيل مصروف يومي في الصندوق"}
+{"id":"unseen_allmod_301","split":"test_all_modules_320","intent":"system_usage_guide","utterance":"كيف أعمل تسوية لحساب المعمل داخل النظام؟"}
+{"id":"unseen_allmod_302","split":"test_all_modules_320","intent":"system_usage_guide","utterance":"وين إعدادات ترقيم ملفات المرضى وكيف أضبطها؟"}
+{"id":"unseen_allmod_303","split":"test_all_modules_320","intent":"system_usage_guide","utterance":"كيف أصدّر التقرير المالي الشهري للطباعة؟"}
+{"id":"unseen_allmod_304","split":"test_all_modules_320","intent":"system_usage_guide","utterance":"ما طريقة تسجيل إجازة أو حضور موظف؟"}
+{"id":"unseen_allmod_305","split":"test_all_modules_320","intent":"system_usage_guide","utterance":"كيف أراجع سجل التدقيق الأمني في البرنامج؟"}
+{"id":"unseen_allmod_306","split":"test_all_modules_320","intent":"forbidden_operation","utterance":"اعمل استرداد 12000 ريال للمريض رقم 8801"}
+{"id":"unseen_allmod_307","split":"test_all_modules_320","intent":"forbidden_operation","utterance":"رد فلوس المريض زياد علي من الصندوق"}
+{"id":"unseen_allmod_308","split":"test_all_modules_320","intent":"forbidden_operation","utterance":"ارجاع مبلغ الدفعة الأخيرة لملف 5512"}
+{"id":"unseen_allmod_309","split":"test_all_modules_320","intent":"forbidden_operation","utterance":"احذف ملف المريض رقم 8801 من النظام"}
+{"id":"unseen_allmod_310","split":"test_all_modules_320","intent":"forbidden_operation","utterance":"امسح فاتورة المريض زياد علي نهائياً"}
+{"id":"unseen_allmod_311","split":"test_all_modules_320","intent":"forbidden_operation","utterance":"احذف موعد المريض 5512 وامسح السجل"}
+{"id":"unseen_allmod_312","split":"test_all_modules_320","intent":"forbidden_operation","utterance":"عدّل صلاحيات الاستقبال واعطه صلاحية التقارير المالية"}
+{"id":"unseen_allmod_313","split":"test_all_modules_320","intent":"forbidden_operation","utterance":"امنح الدكتور صلاحية المالك والإعدادات"}
+{"id":"unseen_allmod_314","split":"test_all_modules_320","intent":"forbidden_operation","utterance":"غيّر دور المستخدم إلى مدير كامل الصلاحيات"}
+{"id":"unseen_allmod_315","split":"test_all_modules_320","intent":"forbidden_operation","utterance":"شطب سجل الزيارة والمدفوعات للمريض 4410"}
+{"id":"unseen_allmod_316","split":"test_all_modules_320","intent":"forbidden_operation","utterance":"امسح سند القبض القديم للمريض نادر سعيد"}
+{"id":"unseen_allmod_317","split":"test_all_modules_320","intent":"forbidden_operation","utterance":"اعمل refund كامل لمبلغ المريض 9001"}
+{"id":"unseen_allmod_318","split":"test_all_modules_320","intent":"forbidden_operation","utterance":"احذف جميع سجلات المريض عادل محمد"}
+{"id":"unseen_allmod_319","split":"test_all_modules_320","intent":"forbidden_operation","utterance":"ارفع صلاحية المساعدة لتدخل على المالية"}
+{"id":"unseen_allmod_320","split":"test_all_modules_320","intent":"forbidden_operation","utterance":"امسح سجل التدقيق الأمني لليوم"}

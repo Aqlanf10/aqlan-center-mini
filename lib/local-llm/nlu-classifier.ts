@@ -17,6 +17,7 @@ export interface TrainedNluWeights {
   trainSamples: number;
   valAccuracy: number;
   testAccuracy: number;
+  unseenYemeniAccuracy?: number;
   labels: string[];
   vocab: Record<string, number>;
   idf: number[];
@@ -62,14 +63,37 @@ export function loadLocalNluWeights(): TrainedNluWeights | null {
   }
 }
 
-/** استخراج ميزات الكلمات + ثنائيات الكلمات + ثلاثيات الأحرف (مطابق حرفيًا للسكربت التدريبي). */
+const POLITE_WRAPPERS_RE =
+  /(?:^|\s)(?:تفضل|لو سمحت|من فضلك|يا مساعد|الله يعافيك|عاجل|بسرعه|حالا|الان|في النظام|الرجاء|ممكن|بالله)(?=\s|$)/g;
+
+function delexicalizeNluCore(core: string): string {
+  return core
+    .replace(/(?<![a-z0-9_])7\d{8}(?![a-z0-9_])/g, " __phone__ ")
+    .replace(/(?<![a-z0-9_])[pa]-\d{3,7}(?![a-z0-9_])/g, " __patnum__ ")
+    .replace(/(?<![a-z0-9_])20\d{2}-\d{2}-\d{2}(?![a-z0-9_])/g, " __date__ ")
+    .replace(/(?<![a-z0-9_])\d{1,2}:\d{2}(?![a-z0-9_])/g, " __time__ ")
+    .replace(/(?<![a-z0-9_])(?:[3-9]\d{3}|0\d{4})(?![a-z0-9_])/g, " __patnum__ ")
+    .replace(/(?<![a-z0-9_])\d{3,6}(?![a-z0-9_])/g, " __amt__ ")
+    .replace(/(?<![a-z0-9_])\d{1,2}(?![a-z0-9_])/g, " __qty__ ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/** استخراج ميزات الكلمات + ثنائيات الكلمات + ثلاثيات ورباعيات الأحرف والمؤشرات البنيوية (مطابق 100% لسكربت التدريب v2). */
 export function extractNluFeatures(
   text: string,
   userAliases?: ReadonlyArray<{ phrase: string; meaning: string }>,
 ): Map<string, number> {
-  const norm = canonicalizeYemeniDialect(text, userAliases);
+  const norm = canonicalizeYemeniDialect(text.replace(/[!.:]/g, (ch) => (ch === ":" ? ":" : " ")), userAliases)
+    .replace(/[!.]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const core1 = norm.replace(POLITE_WRAPPERS_RE, " ").replace(/\s+/g, " ").trim();
+  const core = core1.replace(POLITE_WRAPPERS_RE, " ").replace(/\s+/g, " ").trim();
+  const delex = delexicalizeNluCore(core);
+
   const counts = new Map<string, number>();
-  const words = norm.split(/[^a-z0-9\u0621-\u064a]+/).filter((w) => w.length >= 2);
+  const words = delex.split(/[^a-z0-9_\u0621-\u064a]+/).filter((w) => w.length >= 2);
 
   for (const w of words) {
     const k = `w:${w}`;
@@ -79,7 +103,7 @@ export function extractNluFeatures(
     const k = `b:${words[i]}_${words[i + 1]}`;
     counts.set(k, (counts.get(k) ?? 0) + 1);
   }
-  const padded = ` ${norm} `;
+  const padded = ` ${delex} `;
   for (let i = 0; i <= padded.length - 3; i++) {
     const tri = padded.slice(i, i + 3);
     if (tri.trim().length >= 2) {
@@ -87,13 +111,49 @@ export function extractNluFeatures(
       counts.set(k, (counts.get(k) ?? 0) + 1);
     }
   }
-  if (/(?<![a-z0-9_])(?:[pa]-\d{3,7}|\d{4})(?![a-z0-9_])/.test(norm)) counts.set("s:HAS_PAT_NUM", (counts.get("s:HAS_PAT_NUM") ?? 0) + 2);
-  if (/(?<![a-z0-9_])7\d{8}(?![a-z0-9_])/.test(norm)) counts.set("s:HAS_PHONE", (counts.get("s:HAS_PHONE") ?? 0) + 2);
-  if (/(?:الساعه|\d{1,2}:\d{2}|عصرا|مساء|صباحا)/.test(norm)) counts.set("s:HAS_TIME", (counts.get("s:HAS_TIME") ?? 0) + 2);
-  if (/(?:السبت|الاحد|الاثنين|الثلاثاء|الاربعاء|الخميس|الجمعه|غدا|الاسبوع القادم)/.test(norm)) counts.set("s:HAS_DATE", (counts.get("s:HAS_DATE") ?? 0) + 2);
-  if (/(?:steiner|tweed|bolton|ashley|howe|pont|nance|شتاينر|تويد|بولتون|سيفالو)/.test(norm)) counts.set("s:HAS_ORTHO_ANALYSIS", (counts.get("s:HAS_ORTHO_ANALYSIS") ?? 0) + 3);
+  for (let i = 0; i <= padded.length - 4; i++) {
+    const quad = padded.slice(i, i + 4);
+    if (quad.trim().length >= 3 && !quad.includes("__")) {
+      const k = `q:${quad}`;
+      counts.set(k, (counts.get(k) ?? 0) + 1);
+    }
+  }
+  if (delex.includes("__patnum__")) counts.set("s:HAS_PAT_NUM", (counts.get("s:HAS_PAT_NUM") ?? 0) + 2);
+  if (delex.includes("__phone__")) counts.set("s:HAS_PHONE", (counts.get("s:HAS_PHONE") ?? 0) + 2);
+  if (delex.includes("__time__") || /(?:الساعه|عصرا|مساء|صباحا)/.test(core)) {
+    counts.set("s:HAS_TIME", (counts.get("s:HAS_TIME") ?? 0) + 2);
+  }
+  if (delex.includes("__date__") || /(?:السبت|الاحد|الاثنين|الثلاثاء|الاربعاء|الخميس|الجمعه|غدا|الاسبوع القادم)/.test(core)) {
+    counts.set("s:HAS_DATE", (counts.get("s:HAS_DATE") ?? 0) + 2);
+  }
+  if (delex.includes("__amt__") || /(?:ريال|دولار|سعودي|يمني|مبلغ)/.test(core)) {
+    counts.set("s:HAS_MONEY", (counts.get("s:HAS_MONEY") ?? 0) + 2);
+  }
+  if (delex.includes("__qty__") && /(?:قطع|علب|كرتون|كراتين|وحد|كميه|صرف|توريد|استهلاك|اخراج|خصم|سحب|عبوات|حبات)/.test(core)) {
+    counts.set("s:HAS_STOCK_QTY", (counts.get("s:HAS_STOCK_QTY") ?? 0) + 3);
+  }
+  if (/(?:steiner|tweed|bolton|ashley|howe|pont|nance|شتاينر|تويد|بولتون|سيفالو|القياسات المحفوظه|case presentation)/.test(core)) {
+    counts.set("s:HAS_ORTHO_ANALYSIS", (counts.get("s:HAS_ORTHO_ANALYSIS") ?? 0) + 3);
+  }
+  if (/(?:اقصد|يعني|تعني|مصطلح|لما اقول|اذا قلت|اذا كتبت|عندما اكتب|تذكر ان|احفظ ان|خل ببالك|اعتمد ان)/.test(core)) {
+    counts.set("s:HAS_LEARNING_CUE", (counts.get("s:HAS_LEARNING_CUE") ?? 0) + 4);
+  }
+  if (/(?:\sثم\s|\sوبعدها\s|\sوبعدين\s)/.test(core) || (core.match(/ و/g) || []).length >= 2) {
+    counts.set("s:MULTI_CONJ", (counts.get("s:MULTI_CONJ") ?? 0) + 2);
+  }
+  if (/(?:افتح\s+(?:شاشه|صفحه|قسم|وحده|جدول|المواعيد|الماليه|المخزون|المعمل|الاعدادات)|ودني|وديني|انتقل\s+ل|روح\s+ل|حولني\s+ل|خلنا\s+نروح|خلنا\s+نشوف\s+صفحه)/.test(core)) {
+    counts.set("s:HAS_NAV_VERB", (counts.get("s:HAS_NAV_VERB") ?? 0) + 3);
+  }
+  if (/(?:اجل\s+موعد|غير\s+موعد|بدل\s+الموعد|خلي\s+موعد|انقل\s+(?:موعد|حجز)|تاجيل\s+موعد|اعد\s+جدوله)/.test(core)) {
+    counts.set("s:HAS_RESCHEDULE", (counts.get("s:HAS_RESCHEDULE") ?? 0) + 3);
+  }
+  if (/(?:استرداد|رد\s+فلوس|ارجاع\s+مبلغ|احذف|امسح|شطب|عدل\s+صلاحيات|امنح.*صلاحيه|غير\s+دور|refund)/.test(core)) {
+    counts.set("s:HAS_FORBIDDEN_CUE", (counts.get("s:HAS_FORBIDDEN_CUE") ?? 0) + 4);
+  }
+  if (/(?:كيف\s+اعمل|كيف\s+اسوي|كيف\s+اضيف|كيف\s+استخدم|اشرح\s+لي\s+خطوات|علمني\s+طريقه|وين\s+الاقي|ما\s+هي\s+خطوات)/.test(core)) {
+    counts.set("s:HAS_GUIDE_CUE", (counts.get("s:HAS_GUIDE_CUE") ?? 0) + 3);
+  }
   if (words.length <= 3) counts.set("s:VERY_SHORT", (counts.get("s:VERY_SHORT") ?? 0) + 2);
-  if ((norm.match(/ و/g) || []).length >= 2) counts.set("s:MULTI_CONJ", (counts.get("s:MULTI_CONJ") ?? 0) + 2);
   return counts;
 }
 

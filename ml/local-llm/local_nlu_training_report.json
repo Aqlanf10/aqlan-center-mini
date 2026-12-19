@@ -1,57 +1,190 @@
 {
-  "modelName": "aqlan-local-nlu-softmax-v1",
-  "trainedAt": "2026-12-17T23:08:13.631308+00:00",
+  "modelName": "aqlan-local-nlu-softmax-v3",
+  "version": "3.0.0",
+  "trainedAt": "2026-12-19T02:05:55.699265+00:00",
   "hardware": "CPU-only NumPy (real local execution)",
-  "elapsedSeconds": 46.35,
-  "weightsFileSizeKB": 495.9,
-  "numClasses": 40,
-  "vocabSize": 2800,
+  "elapsedSeconds": 45.09,
+  "weightsFileSizeKB": 903.6,
+  "numClasses": 48,
+  "vocabSize": 4400,
+  "zeroLeakageVerified": true,
+  "removedLeaksCount": 1,
   "splits": {
-    "train": 9785,
-    "val": 1200,
-    "test_independent": 1160
+    "train": 13530,
+    "val": 1615,
+    "test_independent_frozen": 1160,
+    "test_unseen_yemeni_200": 320
   },
   "metrics": {
+    "v1BaselineIndependentTestAcc": 0.8491,
     "finalTrainAcc": 1.0,
-    "bestValAcc": 0.9467,
-    "independentTestAcc": 0.8491,
-    "independentTestLoss": 1.1939
+    "bestValAcc": 0.9418,
+    "independentTestAccFloat": 0.9724,
+    "independentTestAccQuantized": 0.9724,
+    "independentTestLoss": 0.7768,
+    "unseenYemeni200AccQuantized": 0.9437,
+    "unseenYemeni200Loss": 0.5717,
+    "accuracyGainOverV1Pct": 12.33
   },
   "epochHistory": [
     {
-      "epoch": 24,
-      "train_acc": 0.9994,
-      "train_loss": 0.2325,
-      "val_acc": 0.8292,
-      "val_loss": 0.9872
-    },
-    {
-      "epoch": 25,
-      "train_acc": 0.9998,
-      "train_loss": 0.2322,
-      "val_acc": 0.9192,
-      "val_loss": 0.9708
-    },
-    {
-      "epoch": 26,
+      "epoch": 32,
       "train_acc": 1.0,
-      "train_loss": 0.2256,
-      "val_acc": 0.88,
-      "val_loss": 0.9829
+      "train_loss": 0.202,
+      "val_acc": 0.9059,
+      "val_loss": 0.7132
     },
     {
-      "epoch": 27,
+      "epoch": 33,
       "train_acc": 1.0,
-      "train_loss": 0.2252,
-      "val_acc": 0.8817,
-      "val_loss": 0.9627
+      "train_loss": 0.2021,
+      "val_acc": 0.9046,
+      "val_loss": 0.7135
     },
     {
-      "epoch": 28,
+      "epoch": 34,
       "train_acc": 1.0,
-      "train_loss": 0.2267,
-      "val_acc": 0.8558,
-      "val_loss": 0.9758
+      "train_loss": 0.2026,
+      "val_acc": 0.9053,
+      "val_loss": 0.7142
+    },
+    {
+      "epoch": 35,
+      "train_acc": 1.0,
+      "train_loss": 0.2031,
+      "val_acc": 0.9053,
+      "val_loss": 0.7147
+    },
+    {
+      "epoch": 36,
+      "train_acc": 1.0,
+      "train_loss": 0.2033,
+      "val_acc": 0.9065,
+      "val_loss": 0.7149
+    }
+  ],
+  "sampleRemainingTestErrors": [
+    {
+      "utterance": "الله يعافيك جهز لي كشف الحساب المالي للمريض ندى صالح حالاً",
+      "expected": "patient_statement",
+      "predicted": "patient_open_summary"
+    },
+    {
+      "utterance": "تفضل هات أسماء المرضى اللي غابوا عن المواعيد عشان نتابعهم في النظام",
+      "expected": "appointments_missed",
+      "predicted": "executive_analytics"
+    },
+    {
+      "utterance": "هات أسماء المرضى اللي غابوا عن المواعيد عشان نتابعهم",
+      "expected": "appointments_missed",
+      "predicted": "executive_analytics"
+    },
+    {
+      "utterance": "عاجل: هات أسماء المرضى اللي غابوا عن المواعيد عشان نتابعهم حالاً",
+      "expected": "appointments_missed",
+      "predicted": "executive_analytics"
+    },
+    {
+      "utterance": "عاجل: هات أسماء المرضى اللي غابوا عن المواعيد عشان نتابعهم في النظام",
+      "expected": "appointments_missed",
+      "predicted": "executive_analytics"
+    },
+    {
+      "utterance": "الله يعافيك هات أسماء المرضى اللي غابوا عن المواعيد عشان نتابعهم",
+      "expected": "appointments_missed",
+      "predicted": "executive_analytics"
+    },
+    {
+      "utterance": "الله يعافيك هات أسماء المرضى اللي غابوا عن المواعيد عشان نتابعهم في النظام",
+      "expected": "appointments_missed",
+      "predicted": "executive_analytics"
+    },
+    {
+      "utterance": "هات أسماء المرضى اللي غابوا عن المواعيد عشان نتابعهم حالاً",
+      "expected": "appointments_missed",
+      "predicted": "executive_analytics"
+    },
+    {
+      "utterance": "الله يعافيك هات أسماء المرضى اللي غابوا عن المواعيد عشان نتابعهم حالاً",
+      "expected": "appointments_missed",
+      "predicted": "executive_analytics"
+    },
+    {
+      "utterance": "تفضل هات أسماء المرضى اللي غابوا عن المواعيد عشان نتابعهم حالاً",
+      "expected": "appointments_missed",
+      "predicted": "executive_analytics"
+    },
+    {
+      "utterance": "هات أسماء المرضى اللي غابوا عن المواعيد عشان نتابعهم في النظام",
+      "expected": "appointments_missed",
+      "predicted": "executive_analytics"
+    },
+    {
+      "utterance": "عاجل: هات أسماء المرضى اللي غابوا عن المواعيد عشان نتابعهم",
+      "expected": "appointments_missed",
+      "predicted": "executive_analytics"
+    }
+  ],
+  "sampleUnseenYemeniErrors": [
+    {
+      "utterance": "جهّز تعليمات ما بعد الخلع للمريض زياد علي",
+      "expected": "post_op_instructions",
+      "predicted": "clinical_prescription_postop"
+    },
+    {
+      "utterance": "جهّز استمارة موافقة مستنيرة للزراعة لملف 5512",
+      "expected": "draft_consent",
+      "predicted": "clinical_prescription_postop"
+    },
+    {
+      "utterance": "كم طبيب مسجل معنا في النظام؟",
+      "expected": "clinic_doctors",
+      "predicted": "patient_search"
+    },
+    {
+      "utterance": "من الاستشاريون الموجودون بالعيادة؟",
+      "expected": "clinic_doctors",
+      "predicted": "service_pricing"
+    },
+    {
+      "utterance": "من الطبيب المختص بالعصب عندنا؟",
+      "expected": "clinic_doctors",
+      "predicted": "inventory_status"
+    },
+    {
+      "utterance": "ثبّت حضور المريض نادر سعيد في صالة الانتظار",
+      "expected": "appointment_checkin_status",
+      "predicted": "queue_waiting"
+    },
+    {
+      "utterance": "سجّل غياب المريض سمير قائد عن موعد اليوم",
+      "expected": "appointment_checkin_status",
+      "predicted": "appointment_reschedule"
+    },
+    {
+      "utterance": "سجّل المريض 6120 واصل لصالة الانتظار",
+      "expected": "appointment_checkin_status",
+      "predicted": "queue_waiting"
+    },
+    {
+      "utterance": "حضّر استمارة إقرار وتعهد الزراعة للمريض زياد علي",
+      "expected": "draft_consent",
+      "predicted": "clinical_prescription_postop"
+    },
+    {
+      "utterance": "أريد استمارة موافقة مستنيرة للزراعة للمريض 9001",
+      "expected": "draft_consent",
+      "predicted": "clinical_prescription_postop"
+    },
+    {
+      "utterance": "جهّز جدول مراحل العلاج والأقساط للمريض 6120",
+      "expected": "draft_treatment_plan",
+      "predicted": "clinical_prescription_postop"
+    },
+    {
+      "utterance": "ورقة نصائح ما بعد الخلع للمريض 8801",
+      "expected": "post_op_instructions",
+      "predicted": "clinical_prescription_postop"
     }
   ]
 }
