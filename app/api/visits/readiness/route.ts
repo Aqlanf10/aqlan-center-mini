@@ -9,6 +9,7 @@ import { canAccessPatient } from "@/lib/patient-access";
 import { isAdmin } from "@/lib/roles";
 import { clinicDateString } from "@/lib/schedule";
 import { requireSession } from "@/lib/session";
+import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -32,6 +33,9 @@ export async function GET(request: Request) {
   const assistant = session.role === "assistant";
   if (!staffWide && session.role !== "doctor" && !assistant) {
     return NextResponse.json({ message: "جاهزية الكرسي للطاقم السريري والاستقبال." }, { status: 403 });
+  }
+  if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canViewVisits"))) {
+    return receptionPermissionDenied("canViewVisits");
   }
 
   const rawPatientId = new URL(request.url).searchParams.get("patientId");

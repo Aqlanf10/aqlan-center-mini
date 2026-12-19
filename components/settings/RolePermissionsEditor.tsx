@@ -1,0 +1,406 @@
+"use client";
+
+import { useEffect, useLayoutEffect, useState } from "react";
+import { CLINIC_ZONE_FALLBACK } from "@/lib/clinicZone";
+import { ROLE_LABEL } from "@/lib/roles";
+import {
+  ACTION_KIND_LABEL_AR,
+  ORIGIN_STATE_LABEL_AR,
+  ROLE_PERMISSION_SPECS,
+  STAFF_ROLE_MODULES,
+  findMissingRolePrerequisites,
+  permissionOriginState,
+  rolePermissionDefaults,
+  rolePermissionSpecMap,
+  type ManagedStaffRole,
+} from "@/lib/staff-role-permissions-catalog";
+
+type RoleGrantView = { id: number; role: ManagedStaffRole; revision: string; grants: Record<string, boolean> };
+type RoleAuditEntry = {
+  id: string;
+  actor: string;
+  createdAt: string;
+  reason?: string | null;
+  changes: Record<string, boolean>;
+};
+
+const ORIGIN_BADGE_CLASS = {
+  inherited: "bg-slate-200 text-slate-800",
+  explicit_grant: "bg-emerald-100 text-emerald-900 font-bold",
+  explicit_deny: "bg-rose-100 text-rose-900 font-bold",
+} as const;
+
+export default function RolePermissionsEditor({
+  staffId,
+  role,
+  tab,
+  onNavigationBlockedChange,
+}: {
+  staffId: number;
+  role: ManagedStaffRole;
+  tab: "permissions" | "history";
+  onNavigationBlockedChange?: (blocked: boolean) => void;
+}) {
+  const [view, setView] = useState<RoleGrantView | null>(null);
+  const [draft, setDraft] = useState<Record<string, boolean> | null>(null);
+  const [search, setSearch] = useState("");
+  const [reason, setReason] = useState("");
+  const [error, setError] = useState("");
+  const [status, setStatus] = useState("");
+  const [auditPendingNotice, setAuditPendingNotice] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [reload, setReload] = useState(0);
+  const [audit, setAudit] = useState<RoleAuditEntry[] | null>(null);
+  const [auditLoading, setAuditLoading] = useState(false);
+
+  const specs = ROLE_PERMISSION_SPECS[role];
+  const specMap = rolePermissionSpecMap(role);
+  const defaults = rolePermissionDefaults(role);
+  const url = `/api/staff-access/${staffId}/role-grants`;
+
+  useEffect(() => {
+    const cancel = new AbortController();
+    setView(null);
+    setDraft(null);
+    setAudit(null);
+    setError("");
+    setStatus("");
+    setAuditPendingNotice(false);
+    setReason("");
+    void fetch(url, { cache: "no-store", signal: cancel.signal })
+      .then(async (res) => {
+        const js = await res.json();
+        if (!res.ok || js.staff?.id !== staffId || js.staff?.role !== role) {
+          throw new Error(js.message ?? "تعذّر تحميل صلاحيات الدور.");
+        }
+        if (!cancel.signal.aborted) {
+          setView(js.staff);
+          setDraft({ ...js.staff.grants });
+        }
+      })
+      .catch((e) => {
+        if (!cancel.signal.aborted) {
+          setError(e instanceof Error ? e.message : "تعذّر تحميل صلاحيات الدور.");
+        }
+      });
+    return () => cancel.abort();
+  }, [staffId, role, url, reload]);
+
+  const changes =
+    view && draft && view.id === staffId
+      ? specs.map((s) => s.key).filter((key) => view.grants[key] !== draft[key])
+      : [];
+  const missingPrerequisites = draft ? findMissingRolePrerequisites(role, draft) : [];
+  const hasDefaultDiff = draft ? specs.some((s) => draft[s.key] !== s.defaultGranted) : false;
+  const normalizedQuery = search.trim().toLowerCase();
+
+  useLayoutEffect(() => {
+    onNavigationBlockedChange?.(busy || auditLoading || changes.length > 0);
+    return () => onNavigationBlockedChange?.(false);
+  }, [busy, auditLoading, changes.length, onNavigationBlockedChange]);
+
+  function discardDraft() {
+    setDraft(view ? { ...view.grants } : null);
+    setReason("");
+    setError("");
+    setStatus("");
+    setAuditPendingNotice(false);
+  }
+
+  async function loadAudit() {
+    if (busy || auditLoading) return;
+    setAuditLoading(true);
+    setError("");
+    try {
+      const res = await fetch(`${url}?view=audit`, { cache: "no-store" });
+      const js = await res.json();
+      if (!res.ok || js.staffId !== staffId || !Array.isArray(js.audit)) {
+        throw new Error(js.message ?? "تعذّر تحميل سجل تغييرات الصلاحيات.");
+      }
+      setAudit(js.audit);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "تعذّر تحميل سجل تغييرات الصلاحيات.");
+    } finally {
+      setAuditLoading(false);
+    }
+  }
+
+  async function save() {
+    if (busy || auditLoading || !view || !draft || !changes.length || !reason.trim() || missingPrerequisites.length > 0) {
+      return;
+    }
+    setBusy(true);
+    setError("");
+    setStatus("");
+    setAuditPendingNotice(false);
+    try {
+      const res = await fetch(url, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          revision: view.revision,
+          grants: Object.fromEntries(changes.map((key) => [key, draft[key]])),
+          reason,
+        }),
+      });
+      const js = await res.json();
+      if (res.status === 409) {
+        setView(null);
+        setDraft(null);
+        setReason("");
+        setReload((n) => n + 1);
+      }
+      if (!res.ok || js.staff?.id !== staffId) {
+        throw new Error(js.message ?? "تعذّر حفظ الصلاحيات.");
+      }
+      setView(js.staff);
+      setDraft({ ...js.staff.grants });
+      setReason("");
+      setAudit(null);
+      if (js.auditPending === true) {
+        setAuditPendingNotice(true);
+        setStatus("حُفظ السحب العاجل للصلاحيات؛ سيكتمل إثبات السجل تلقائيًا عند توفر التدقيق.");
+      } else {
+        setStatus("حُفظت الصلاحيات وسُجّل التغيير.");
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "تعذّر حفظ الصلاحيات.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (tab === "history") {
+    return (
+      <section aria-label={`سجل صلاحيات ${ROLE_LABEL[role]}`} className="space-y-3 border-t border-slate-200 pt-3">
+        <h3 className="text-sm font-bold">سجل صلاحيات {ROLE_LABEL[role]} التفصيلية</h3>
+        <p className="text-xs text-slate-600">
+          يعرض آخر 20 تغييرًا مسجّلًا من اللوحة المركزية لهذا الموظف فقط (الفاعل والوقت والسبب والتعديلات).
+        </p>
+        {error && <p role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-900">{error}</p>}
+        <button
+          type="button"
+          disabled={busy || auditLoading}
+          onClick={() => void loadAudit()}
+          className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-bold"
+        >
+          {auditLoading ? "جارٍ التحميل…" : "تحميل سجل صلاحيات الدور"}
+        </button>
+        {audit?.length === 0 && (
+          <p className="text-sm text-slate-600">لا توجد تغييرات صلاحيات تفصيلية مسجّلة لهذا الموظف بعد.</p>
+        )}
+        {audit && audit.length > 0 && (
+          <ul aria-label="سجل صلاحيات الموظف التفصيلية" className="space-y-2">
+            {audit.map((entry) => (
+              <li key={entry.id} className="rounded-lg border border-slate-200 p-2.5 text-sm">
+                <p className="font-bold">
+                  {entry.actor} ·{" "}
+                  <time dateTime={entry.createdAt}>
+                    {new Date(entry.createdAt).toLocaleString("ar-YE", { timeZone: CLINIC_ZONE_FALLBACK })}
+                  </time>
+                </p>
+                <p className="mt-1 whitespace-pre-wrap break-words text-slate-600">
+                  سبب التغيير: {entry.reason || "غير مسجّل في هذا الحدث"}
+                </p>
+                <ul className="mt-1 space-y-0.5 text-xs text-slate-700">
+                  {Object.entries(entry.changes)
+                    .filter(([, val]) => typeof val === "boolean")
+                    .map(([key, val]) => (
+                      <li key={key}>
+                        {val ? "منح" : "سحب"}: {specMap[key]?.labelAr ?? key}
+                      </li>
+                    ))}
+                </ul>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+    );
+  }
+
+  return (
+    <section aria-label={`صلاحيات الوحدات لدور ${ROLE_LABEL[role]}`} className="space-y-4">
+      {error && <p role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-900">{error}</p>}
+      {status && (
+        <p
+          role="status"
+          className={
+            auditPendingNotice
+              ? "rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950"
+              : "rounded-xl bg-emerald-50 p-3 text-sm text-emerald-900"
+          }
+        >
+          {status}
+        </p>
+      )}
+      {!draft && !error && <p role="status" className="text-sm">جارٍ تحميل صلاحيات {ROLE_LABEL[role]}…</p>}
+      {view && draft && (
+        <>
+          <fieldset className="space-y-4 rounded-xl border border-slate-200 p-4" disabled={busy}>
+            <legend className="px-1 text-sm font-bold">
+              صلاحيات {ROLE_LABEL[role]} القابلة للتفويض ({specs.length} صلاحية حسب الوحدات)
+            </legend>
+            <div className="flex flex-wrap items-end justify-between gap-3">
+              <div className="min-w-[14rem] flex-1 space-y-1">
+                <label htmlFor={`role-permission-search-${staffId}`} className="block text-xs font-bold text-slate-700">
+                  بحث في صلاحيات {ROLE_LABEL[role]}
+                </label>
+                <input
+                  id={`role-permission-search-${staffId}`}
+                  type="search"
+                  value={search}
+                  onChange={(e) => setSearch(e.currentTarget.value)}
+                  placeholder="ابحث بالصلاحية أو الوحدة أو المعرّف"
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+                />
+              </div>
+              <button
+                type="button"
+                disabled={busy || !hasDefaultDiff}
+                onClick={() => setDraft({ ...defaults })}
+                className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-slate-800 hover:bg-slate-50 disabled:opacity-50"
+              >
+                استعادة افتراضي الدور
+              </button>
+            </div>
+            {missingPrerequisites.length > 0 && (
+              <div role="alert" className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950">
+                <p className="font-bold">توجد صلاحيات تتطلب متطلبًا مسبقًا قبل الحفظ (لا يتم المنح تلقائيًا):</p>
+                <ul className="mt-1 list-disc space-y-0.5 ps-5 text-xs">
+                  {missingPrerequisites.map((issue) => (
+                    <li key={issue.key}>
+                      «{issue.labelAr}» تتطلب تفعيل: {issue.missing.map((m) => `«${m.labelAr}»`).join("، ")}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            <div className="space-y-3">
+              {STAFF_ROLE_MODULES.map((mod) => {
+                const modSpecs = specs.filter((spec) => spec.moduleId === mod.id);
+                if (!modSpecs.length) return null;
+                const visibleSpecs = normalizedQuery
+                  ? modSpecs.filter((spec) => {
+                      const hay = `${mod.titleAr} ${mod.subtitleAr} ${spec.labelAr} ${spec.descriptionAr} ${spec.scopeNoteAr ?? ""} ${spec.classicCapability} ${spec.key}`.toLowerCase();
+                      return hay.includes(normalizedQuery);
+                    })
+                  : modSpecs;
+                if (!visibleSpecs.length) return null;
+                const grantedCount = modSpecs.filter((s) => draft[s.key]).length;
+                const customCount = modSpecs.filter((s) => draft[s.key] !== s.defaultGranted).length;
+                return (
+                  <details key={mod.id} open className="rounded-xl border border-slate-200 bg-white p-3">
+                    <summary className="flex cursor-pointer flex-wrap items-center justify-between gap-2 text-sm font-bold text-navy-900">
+                      <span>{mod.titleAr}</span>
+                      <span className="flex flex-wrap items-center gap-1.5 text-xs font-normal">
+                        <span className="rounded-full bg-slate-100 px-2 py-0.5 text-slate-700">
+                          {grantedCount} / {modSpecs.length} مفعّل
+                        </span>
+                        {customCount > 0 && (
+                          <span className="rounded-full bg-blue-100 px-2 py-0.5 font-bold text-blue-900">
+                            {customCount} معدّل
+                          </span>
+                        )}
+                      </span>
+                    </summary>
+                    <p className="mt-1 text-xs text-slate-600">{mod.subtitleAr}</p>
+                    <div className="mt-3 space-y-2">
+                      {visibleSpecs.map((spec) => {
+                        const checked = draft[spec.key];
+                        const origin = permissionOriginState(checked, spec.defaultGranted);
+                        const inputId = `role-perm-${role}-${spec.key}`;
+                        return (
+                          <div key={spec.key} className="rounded-lg border border-slate-100 bg-slate-50 px-3 py-2.5 text-sm">
+                            <div className="flex items-start justify-between gap-3">
+                              <div className="space-y-1">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <label htmlFor={inputId} className="cursor-pointer font-bold text-navy-900">
+                                    {spec.labelAr}
+                                  </label>
+                                  <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-[11px] font-medium text-indigo-900">
+                                    {ACTION_KIND_LABEL_AR[spec.actionKind]}
+                                  </span>
+                                  <span className={`rounded-full px-2 py-0.5 text-[11px] ${ORIGIN_BADGE_CLASS[origin]}`}>
+                                    {ORIGIN_STATE_LABEL_AR[origin]}
+                                  </span>
+                                  {spec.sensitive && (
+                                    <span className="rounded-full bg-rose-100 px-2 py-0.5 text-[11px] font-bold text-rose-900">
+                                      حساس
+                                    </span>
+                                  )}
+                                </div>
+                                <p className="text-xs text-slate-600">{spec.descriptionAr}</p>
+                                {spec.scopeNoteAr && (
+                                  <p className="text-[11px] font-medium text-slate-700">النطاق: {spec.scopeNoteAr}</p>
+                                )}
+                                {spec.prerequisites && spec.prerequisites.length > 0 && (
+                                  <p className="text-[11px] text-amber-800">
+                                    يتطلب مسبقًا: {spec.prerequisites.map((req) => specMap[req]?.labelAr ?? req).join("، ")}
+                                  </p>
+                                )}
+                              </div>
+                              <input
+                                id={inputId}
+                                type="checkbox"
+                                aria-label={spec.labelAr}
+                                checked={checked}
+                                onChange={(e) => setDraft({ ...draft, [spec.key]: e.currentTarget.checked })}
+                                className="mt-1 h-4 w-4 shrink-0"
+                              />
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </details>
+                );
+              })}
+            </div>
+          </fieldset>
+          {changes.length > 0 && (
+            <section className="space-y-2 rounded-xl border border-blue-200 bg-blue-50 p-4">
+              <h3 className="text-sm font-bold">مراجعة قبل الحفظ ({ROLE_LABEL[role]})</h3>
+              <ul className="space-y-1 text-sm">
+                {changes.map((key) => (
+                  <li key={key}>
+                    {draft[key] ? "منح" : "سحب"}: {specMap[key]?.labelAr ?? key}
+                  </li>
+                ))}
+              </ul>
+              <label htmlFor={`role-change-reason-${staffId}`} className="block text-sm font-bold">
+                سبب تغيير صلاحيات {ROLE_LABEL[role]}
+              </label>
+              <textarea
+                id={`role-change-reason-${staffId}`}
+                disabled={busy}
+                value={reason}
+                maxLength={240}
+                onChange={(e) => setReason(e.currentTarget.value)}
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+              />
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  disabled={busy || auditLoading || !reason.trim() || missingPrerequisites.length > 0}
+                  onClick={() => void save()}
+                  className="rounded-lg bg-brand-blue px-4 py-2 text-sm font-bold text-white disabled:opacity-50"
+                >
+                  حفظ صلاحيات {ROLE_LABEL[role]}
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={discardDraft}
+                  className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm"
+                >
+                  تجاهل التعديلات
+                </button>
+              </div>
+            </section>
+          )}
+        </>
+      )}
+    </section>
+  );
+}

@@ -505,7 +505,11 @@ export function computeCephalometricMetrics(
     Ba && N && S && (Gn || Pog || Me)
       ? Number((angleBetweenLines(Ba, N, S, (Gn || Pog || Me)!)).toFixed(1))
       : null;
-  const nasolabial = (Col || Pn) && Sn && Ls ? angleThreePoints((Col || Pn)!, Sn, Ls) : null;
+  // Pronasale is a different construction. Never reuse the Col norm band for it.
+  const nasalPoint = Col ?? Pn;
+  const nasalMethod = Col ? 'Col–Sn–Ls' : Pn ? 'Pn–Sn–Ls' : '';
+  const nasalAngle = nasalPoint && Sn && Ls ? rawAngleThreePoints(nasalPoint, Sn, Ls) : null;
+  const nasolabial = nasalAngle === null ? null : Number(nasalAngle.toFixed(1));
   const lowerLipELine =
     landmarks.Li && landmarks.Pn && landmarks.PogS
       ? pointToLineDistanceMm(landmarks.Li, landmarks.Pn, landmarks.PogS, imgW, imgH, pixelsPerMm, anteriorSign)
@@ -1016,15 +1020,17 @@ export function computeCephalometricMetrics(
       requiresCalibration: false,
     },
     {
-      key: 'NASOLABIAL',
+      key: !Col && Pn ? 'NASOLABIAL_PN' : 'NASOLABIAL',
       systems: ['all', 'ricketts'],
-      labelAr: 'الزاوية الأنفية الشفوية (Nasolabial)',
-      labelEn: 'Nasolabial Angle (Col/Pn-Sn-Ls)',
+      labelAr: 'الزاوية الأنفية الشفوية' + (nasalMethod ? ' (' + nasalMethod + ')' : ''),
+      labelEn: 'Nasolabial Angle' + (nasalMethod ? ' (' + nasalMethod + ')' : ''),
       value: nasolabial,
       unit: 'deg',
-      normRange: '95° – 110°',
-      formulaDesc: 'الزاوية عند Sn بين عميد/ذروة الأنف والشفة العليا Ls',
-      interpretation: nasolabial === null ? 'يتطلب Col/Pn, Sn, Ls' : nasolabial < 90 ? 'حادة (بروز شفوي علوي)' : nasolabial > 112 ? 'منفرجة (تراجع شفوي)' : 'متناسقة',
+      normRange: Col ? '95° – 110°' : '',
+      formulaDesc: nasalMethod ? 'الزاوية عند Sn وفق ' + nasalMethod : 'يتطلب Col أو Pn مع Sn وLs',
+      interpretation: nasolabial === null ? 'يلزم تحديد Col أو Pn مع Sn وLs دون تطابق طرف مع الرأس'
+        : !Col ? 'قياس وصفي دون نطاق مرجعي'
+        : nasolabial < 90 ? 'حادة (بروز شفوي علوي)' : nasolabial > 112 ? 'منفرجة (تراجع شفوي)' : 'متناسقة',
       requiresCalibration: false,
     },
     {

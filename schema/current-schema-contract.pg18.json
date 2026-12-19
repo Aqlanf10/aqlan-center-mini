@@ -4,11 +4,11 @@
   "generatedBy": "ensureSchema()",
   "generatedOnServerVersion": "18.6",
   "counts": {
-    "tables": 137,
-    "columns": 1737,
-    "constraints": 2012,
-    "indexes": 423,
-    "triggers": 104
+    "tables": 139,
+    "columns": 1748,
+    "constraints": 2033,
+    "indexes": 427,
+    "triggers": 106
   },
   "tables": {
     "agreement_delta_amendments": {
@@ -14640,6 +14640,140 @@
         }
       },
       "triggers": {}
+    },
+    "staff_revocation_evidence": {
+      "columns": {
+        "actor_id": {
+          "type": "int4",
+          "nullable": false
+        },
+        "actor_role": {
+          "type": "text",
+          "nullable": false
+        },
+        "id": {
+          "type": "int8",
+          "nullable": false
+        },
+        "occurred_at": {
+          "type": "timestamptz",
+          "nullable": false
+        },
+        "reason": {
+          "type": "text",
+          "nullable": false
+        },
+        "revoked": {
+          "type": "_text",
+          "nullable": false
+        },
+        "target_id": {
+          "type": "int4",
+          "nullable": false
+        },
+        "target_role": {
+          "type": "text",
+          "nullable": false
+        }
+      },
+      "primaryKey": [
+        "id"
+      ],
+      "unique": [],
+      "checks": [
+        "staff_revocation_evidence_actor_role_check",
+        "staff_revocation_evidence_check",
+        "staff_revocation_evidence_reason_check",
+        "staff_revocation_evidence_revoked_check",
+        "staff_revocation_evidence_target_id_check",
+        "staff_revocation_evidence_target_role_check"
+      ],
+      "foreignKeys": [],
+      "indexes": {
+        "staff_revocation_evidence_pkey": {
+          "columns": [
+            "id"
+          ],
+          "unique": true
+        },
+        "staff_revocation_order": {
+          "columns": [
+            "target_id",
+            "id"
+          ],
+          "unique": false
+        }
+      },
+      "triggers": {
+        "staff_revocation_evidence_immutable": {
+          "timing": "BEFORE",
+          "events": [
+            "DELETE",
+            "UPDATE",
+            "TRUNCATE"
+          ]
+        }
+      }
+    },
+    "staff_revocation_receipts": {
+      "columns": {
+        "audit_id": {
+          "type": "int8",
+          "nullable": false
+        },
+        "delivered_at": {
+          "type": "timestamptz",
+          "nullable": false
+        },
+        "evidence_id": {
+          "type": "int8",
+          "nullable": false
+        }
+      },
+      "primaryKey": [
+        "evidence_id"
+      ],
+      "unique": [
+        [
+          "audit_id"
+        ]
+      ],
+      "checks": [],
+      "foreignKeys": [
+        {
+          "columns": [
+            "evidence_id"
+          ],
+          "refTable": "staff_revocation_evidence",
+          "refColumns": [
+            "id"
+          ]
+        }
+      ],
+      "indexes": {
+        "staff_revocation_receipts_audit_id_key": {
+          "columns": [
+            "audit_id"
+          ],
+          "unique": true
+        },
+        "staff_revocation_receipts_pkey": {
+          "columns": [
+            "evidence_id"
+          ],
+          "unique": true
+        }
+      },
+      "triggers": {
+        "staff_revocation_receipts_immutable": {
+          "timing": "BEFORE",
+          "events": [
+            "DELETE",
+            "UPDATE",
+            "TRUNCATE"
+          ]
+        }
+      }
     },
     "tooth_conditions": {
       "columns": {

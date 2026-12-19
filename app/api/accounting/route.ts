@@ -15,6 +15,7 @@ import { FinancialCurrencyIntegrityError, isCurrency, parseAmount, CLINIC_BASE_C
 import { clinicDateString } from "@/lib/schedule";
 import { canViewFinancialReports, isAdmin } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import { ManualCashEntryConflictError } from "@/lib/manual-cash-entry";
 
 export const dynamic = "force-dynamic";
@@ -30,6 +31,9 @@ export async function GET(request: Request) {
   const session = await requireSession();
   if (!session) return denied();
   if (!canViewFinancialReports(session.role)) return forbidden();
+  if ((session.role === "accountant" || session.role === "admin") && !(await hasLiveStaffRolePermission(session, "canViewClinicFinance"))) {
+    return staffRolePermissionDenied(session.role, "canViewClinicFinance");
+  }
 
   const params = new URL(request.url).searchParams;
   const today = clinicDateString(new Date(), CLINIC_TIME_ZONE);

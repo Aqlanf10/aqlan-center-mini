@@ -17,6 +17,7 @@ const harness = vi.hoisted(() => ({ db: null as PGlite | null }));
 vi.mock("../lib/db", async (original) => ({
   ...await original<typeof import("../lib/db")>(),
   ensureSchema: async () => {}, listParties: async () => [],
+  findUserByUsername: async () => ({ id: 1, username: "synthetic", role: "admin", isActive: true, permissions: {} }),
   getPool: () => { if (!harness.db) throw new Error("Fixture not ready"); return harness.db; },
 }));
 vi.mock("../lib/financial-read-snapshot", () => ({ withFinancialReadSnapshot:

@@ -8,6 +8,8 @@ import { itemCategoryLabel } from "@/lib/inventory";
 import { clinicDateString } from "@/lib/schedule";
 import { canManageInventory } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
+import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import { CLINIC_ZONE_FALLBACK } from "@/lib/clinicZone";
 
 export const dynamic = "force-dynamic";
@@ -19,6 +21,12 @@ const denied = () =>
 export async function GET() {
   const session = await requireSession();
   if (!session) return denied();
+  if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canViewInventory"))) {
+    return receptionPermissionDenied("canViewInventory");
+  }
+  if ((session.role === "doctor" || session.role === "admin") && !(await hasLiveStaffRolePermission(session, "canViewInventory"))) {
+    return staffRolePermissionDenied(session.role, "canViewInventory");
+  }
   try {
     const [items, alerts] = await Promise.all([
       listInventoryItems(),
@@ -39,6 +47,12 @@ export async function POST(request: Request) {
       { message: "بنود المخزون للمدير والاستقبال — الطبيب يسجّل الاستهلاك على البنود القائمة." },
       { status: 403 },
     );
+  }
+  if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canManageInventory"))) {
+    return receptionPermissionDenied("canManageInventory");
+  }
+  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canManageInventory"))) {
+    return staffRolePermissionDenied(session.role, "canManageInventory");
   }
 
   let body: unknown;

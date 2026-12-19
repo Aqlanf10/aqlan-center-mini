@@ -17,6 +17,7 @@ import {
   type ReportSectionId,
 } from "@/lib/saved-reports";
 import { requireSession } from "@/lib/session";
+import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -30,6 +31,9 @@ function positiveId(value: unknown): number | null {
 export async function GET() {
   const session = await requireSession();
   if (!session) return bad("انتهت الجلسة. سجّل الدخول من جديد.", 401);
+  if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canViewOperationalReports"))) {
+    return receptionPermissionDenied("canViewOperationalReports");
+  }
   try {
     const saved = await listSavedReports(session.username);
     return NextResponse.json({

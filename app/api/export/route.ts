@@ -5,6 +5,7 @@ import { csvFile, exportFileName } from "@/lib/csv";
 import { clinicDateString } from "@/lib/schedule";
 import { isAdmin } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -161,6 +162,10 @@ export async function GET(request: Request) {
 
   const params = new URL(request.url).searchParams;
   const table = params.get("table") ?? "";
+  const exportKey = ["patients", "appointments", "visits"].includes(table) ? "canExportData" : "canExportReports";
+  if (!(await hasLiveStaffRolePermission(session, exportKey))) {
+    return staffRolePermissionDenied(session.role, exportKey);
+  }
   const today = clinicDateString(new Date(), CLINIC_TIME_ZONE);
 
   if (table === "journal") {

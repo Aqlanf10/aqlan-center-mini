@@ -6,6 +6,7 @@ import { resolveClinicZone } from "@/lib/clinicZone";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
 import { requireSession } from "@/lib/session";
+import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
 import { canManageStaff } from "@/lib/hr";
 import {
   listLeaveBalances,
@@ -21,6 +22,9 @@ const denied = () =>
 export async function GET(request: Request) {
   const session = await requireSession();
   if (!session) return denied();
+  if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canManageHrAttendance"))) {
+    return receptionPermissionDenied("canManageHrAttendance");
+  }
 
   const url = new URL(request.url);
   const staffId = url.searchParams.get("staffId");

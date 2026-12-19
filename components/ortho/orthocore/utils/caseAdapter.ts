@@ -6,6 +6,7 @@ import type { OrthoWorkspaceRecord } from "@/lib/ortho-workspace-types";
 import type { SavedMiniCastDraft } from "@/lib/mini-ortho-cast-draft";
 import type { SavedMiniFrontalDraft } from "@/lib/mini-ortho-frontal-draft";
 import type { SavedMiniFacialDraft } from "@/lib/mini-ortho-facial-draft";
+import { isScannerDraft } from "@/lib/mini-ortho-scanner";
 import { describeMiniCastDraftTitle, extractUnifiedMiniCastMetrics } from "@/lib/mini-ortho-cast-results";
 import type { PhotoModeId } from "@/lib/orthocore/orthoMath";
 import type { MeasurementAnalysis, MediaRecord, PatientCase, TreatmentSession } from "../types/ortho";
@@ -46,6 +47,14 @@ function projectMiniDraftsToAnalyses(orthoCoreCase: Record<string, unknown> | nu
           ? Object.fromEntries(
               Object.entries(d.input.toothWidths).filter((entry): entry is [string, number] => typeof entry[1] === "number" && Number.isFinite(entry[1])),
             )
+          : undefined,
+      spaceAvailableUpper:
+        d.input.stage === "permanent" && typeof d.input.spaceAvailableUpper === "number" && Number.isFinite(d.input.spaceAvailableUpper)
+          ? d.input.spaceAvailableUpper
+          : undefined,
+      spaceAvailableLower:
+        d.input.stage === "permanent" && typeof d.input.spaceAvailableLower === "number" && Number.isFinite(d.input.spaceAvailableLower)
+          ? d.input.spaceAvailableLower
           : undefined,
       examiner: "",
       createdAt: d.createdAt,
@@ -209,9 +218,25 @@ function mapDocToMediaRecord(doc: LivePatientDocument): MediaRecord {
     frontal_rest: "extraoral_frontal",
     extraoral_frontal_smile: "extraoral_smile",
     extraoral_frontal_rest: "extraoral_frontal",
+    extraoral_frontal: "extraoral_frontal",
+    extraoral_smile: "extraoral_smile",
+    extraoral_profile: "extraoral_profile",
+    profile_right: "extraoral_profile",
+    ceph: "lateral_ceph",
+    lateral_ceph: "lateral_ceph",
+    ceph_lateral: "lateral_ceph",
     opg: "panoramic_opg",
+    panoramic: "panoramic_opg",
+    panoramic_opg: "panoramic_opg",
   };
-  const viewType = (doc.photoView && viewMap[doc.photoView]) || doc.photoView || "intraoral_frontal";
+  const viewType =
+    (doc.photoView && viewMap[doc.photoView]) ||
+    doc.photoView ||
+    (doc.kind === "ceph" || lower.includes("ceph") || lower.includes("سيفالو")
+      ? "lateral_ceph"
+      : lower.includes("opg") || lower.includes("بانوراما")
+        ? "panoramic_opg"
+        : "intraoral_frontal");
   const today = doc.takenOn || doc.uploadedAt?.slice(0, 10) || clinicDateString(new Date(), CLINIC_ZONE_FALLBACK);
 
   return {
@@ -509,7 +534,25 @@ export function buildOrthoCorePatientCase(input: {
         retention: saved.retention ?? baseCase.retention,
         consents: saved.consents ?? baseCase.consents,
         analyses: [
-          ...(Array.isArray(saved.analyses) ? saved.analyses.filter((a) => !a.id.startsWith(MINI_PROJECTED_PREFIX)) : baseCase.analyses),
+          ...(Array.isArray(saved.analyses)
+            ? saved.analyses
+                .filter((a) => !a.id.startsWith(MINI_PROJECTED_PREFIX))
+                .map((a) => {
+                  if (a.analysisType === "model3d_mesh" && isScannerDraft(a)) {
+                    return {
+                      ...a,
+                      scannerMetrics: a.scannerValues.map((v) => ({
+                        key: `${v.kind}:${v.fdi ?? v.label}`,
+                        labelAr: v.label,
+                        labelEn: v.label,
+                        value: v.valueMm,
+                        unit: "mm",
+                      })),
+                    };
+                  }
+                  return a;
+                })
+            : baseCase.analyses),
           ...projectMiniDraftsToAnalyses(record.orthoCoreCase),
         ],
         problems: Array.isArray(saved.problems) ? saved.problems : baseCase.problems,

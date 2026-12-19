@@ -24,6 +24,7 @@ describe("patient appointment history index provenance", () => {
       "0145_invoiced_service_category_guard.sql",
       "0146_document_photo_appearance.sql",
       "0147_doctor_revocation_evidence.sql",
+      "0148_staff_revocation_evidence.sql",
     ]);
   });
 

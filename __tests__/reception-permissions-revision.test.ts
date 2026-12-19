@@ -26,4 +26,36 @@ describe("reception grant revision contract", () => {
     expect(receptionPermissionsView({ ...row, role: "admin" })).toBeNull();
     expect(receptionPermissionsView({ ...row, permissions: "{broken" })).toBeNull();
   });
+
+  it("exposes all 30 server-backed keys with zero-drift defaults and refuses missing prerequisites without auto-granting", () => {
+    const viewNull = receptionPermissionsView({ id: 5, role: "reception", is_active: true, permissions: null })!;
+    expect(Object.keys(viewNull.grants)).toHaveLength(30);
+    // Opt-out defaults stay true, opt-in sensitive/legacy keys stay false
+    expect(viewNull.grants.canViewPatients).toBe(true);
+    expect(viewNull.grants.canViewInventory).toBe(true);
+    expect(viewNull.grants.canEditPatientName).toBe(false);
+    expect(viewNull.grants.canCollectPayments).toBe(false);
+    expect(viewNull.grants.canPrintOwnReceipts).toBe(false);
+    expect(viewNull.grants.canCancelMistakenInvoices).toBe(false);
+    expect(viewNull.grants.canOverrideCapacity).toBe(false);
+    expect(viewNull.grants.canUseAiChat).toBe(false);
+
+    // Revoking canViewInvoices while canCreateInvoices remains true is rejected explicitly
+    const depCheck = applyReceptionGrantPatch(row, receptionPermissionsView(row)!.revision, { canViewInvoices: false });
+    expect(depCheck.kind).toBe("missing_prerequisites");
+    if (depCheck.kind === "missing_prerequisites") {
+      expect(depCheck.missingPrerequisites.some((item) => item.key === "canCreateInvoices")).toBe(true);
+    }
+
+    // Revoking both prerequisite and dependent succeeds with revoked array
+    const validRevoke = applyReceptionGrantPatch(row, receptionPermissionsView(row)!.revision, {
+      canViewInvoices: false,
+      canCreateInvoices: false,
+    });
+    expect(validRevoke.kind).toBe("changed");
+    if (validRevoke.kind === "changed") {
+      expect(validRevoke.revoked).toEqual(["canViewInvoices", "canCreateInvoices"]);
+      expect(validRevoke.granted).toEqual([]);
+    }
+  });
 });

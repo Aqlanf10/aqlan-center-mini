@@ -192,9 +192,9 @@ describe.each(listingModes)("GET patient %s doctor scope", (mode) => {
   it("preserves the admin listing response", async () => {
     const role = "admin";
     mocks.session.mockResolvedValue({ ...session, role });
+    mocks.user.mockResolvedValue({ id: session.userId, username: session.username, role: "admin", isActive: true, permissions: {} });
     const response = await GET(request(mode));
     expect(response.status).toBe(200);
-    expect(mocks.user).not.toHaveBeenCalled();
     expectScope(mode, null);
     expect(await response.json()).toEqual(mode === "search" ? rows : {
       rows, total: 42, page: 0, pageSize: 25, filter: "all", sort: "recent", flag: null,
@@ -203,9 +203,12 @@ describe.each(listingModes)("GET patient %s doctor scope", (mode) => {
 
   it.each(["cashier", "accountant", "reception"])("preserves the %s identity-only financial projection", async (role) => {
     mocks.session.mockResolvedValue({ ...session, role });
+    if (role === "reception") {
+      mocks.user.mockResolvedValue({ id: session.userId, username: session.username, role: "reception", isActive: true, permissions: {} });
+    }
     const response = await GET(request(mode));
     expect(response.status).toBe(200);
-    expect(mocks.user).not.toHaveBeenCalled();
+    if (role !== "reception") expect(mocks.user).not.toHaveBeenCalled();
     expectScope(mode, null);
     expect(await response.json()).toEqual(mode === "search" ? financeRows : {
       rows: financeRows, total: 42, page: 0, pageSize: 25, filter: "all", sort: "recent", flag: null,

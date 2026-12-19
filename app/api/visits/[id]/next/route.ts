@@ -9,6 +9,7 @@ import { toWhatsAppNumber } from "@/lib/reminders";
 import { requireSession } from "@/lib/session";
 import { canAccessPatient } from "@/lib/patient-access";
 import { readOrthoAdjustmentBookingContext } from "@/lib/ortho-adjustment-booking-context";
+import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -25,6 +26,9 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   const session = await requireSession();
   if (!session) {
     return NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
+  }
+  if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canEditVisits"))) {
+    return receptionPermissionDenied("canEditVisits");
   }
   const { id: rawId } = await context.params;
   const visitId = Number(rawId);

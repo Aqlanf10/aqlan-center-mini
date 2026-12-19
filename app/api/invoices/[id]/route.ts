@@ -10,6 +10,7 @@ import {
 } from "@/lib/invoice-cancellation";
 import { canHandleMoney, canViewMoney, isAdmin } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
+import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -38,6 +39,9 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
   }
   if (!canViewMoney(session.role)) {
     return NextResponse.json({ message: "الصندوق والفواتير للإدارة والاستقبال." }, { status: 403 });
+  }
+  if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canViewInvoices"))) {
+    return receptionPermissionDenied("canViewInvoices");
   }
   try {
     const invoice = await getInvoice(id);

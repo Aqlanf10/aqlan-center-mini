@@ -1004,6 +1004,7 @@ export default function UsersAndDoctorsPage() {
                     ) : (
                       <>
                         {isDoctor ||
+                        user.role === "assistant" ||
                         user.role === "reception" ||
                         user.role === "cashier" ||
                         user.role === "accountant" ||

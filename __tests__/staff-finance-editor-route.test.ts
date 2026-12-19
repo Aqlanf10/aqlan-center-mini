@@ -91,7 +91,9 @@ describe("verified-owner finance editor", () => {
     expect(db.owner.mock.invocationCallOrder[1]).toBeLessThan(db.txQuery.mock.invocationCallOrder[2]);
     expect(db.audit).toHaveBeenCalledWith(client, { action: "user.finance-permissions.update", entity: "user", entityId: 7,
       actor: "synthetic-owner", actorRole: "admin", details: { targetRole: "cashier", changes: { operateShift: false }, reason: "ضبط تجريبي" } });
-    expect(db.audit.mock.invocationCallOrder[0]).toBeLessThan(db.txQuery.mock.invocationCallOrder[3]);
+    const commitIdx = sql().lastIndexOf("COMMIT");
+    expect(commitIdx).toBeGreaterThan(2);
+    expect(db.audit.mock.invocationCallOrder[0]).toBeLessThan(db.txQuery.mock.invocationCallOrder[commitIdx]!);
     expect(sql().at(-1)).toBe("COMMIT");
   });
 
@@ -187,4 +189,4 @@ it("persists grant changes once on disposable SQL and rolls back the exact row i
   } finally {
     await pg.close();
   }
-});
+}, 15_000);

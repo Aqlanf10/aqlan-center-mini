@@ -1,0 +1,57 @@
+{
+  "modelName": "aqlan-local-nlu-softmax-v1",
+  "trainedAt": "2026-12-17T23:08:13.631308+00:00",
+  "hardware": "CPU-only NumPy (real local execution)",
+  "elapsedSeconds": 46.35,
+  "weightsFileSizeKB": 495.9,
+  "numClasses": 40,
+  "vocabSize": 2800,
+  "splits": {
+    "train": 9785,
+    "val": 1200,
+    "test_independent": 1160
+  },
+  "metrics": {
+    "finalTrainAcc": 1.0,
+    "bestValAcc": 0.9467,
+    "independentTestAcc": 0.8491,
+    "independentTestLoss": 1.1939
+  },
+  "epochHistory": [
+    {
+      "epoch": 24,
+      "train_acc": 0.9994,
+      "train_loss": 0.2325,
+      "val_acc": 0.8292,
+      "val_loss": 0.9872
+    },
+    {
+      "epoch": 25,
+      "train_acc": 0.9998,
+      "train_loss": 0.2322,
+      "val_acc": 0.9192,
+      "val_loss": 0.9708
+    },
+    {
+      "epoch": 26,
+      "train_acc": 1.0,
+      "train_loss": 0.2256,
+      "val_acc": 0.88,
+      "val_loss": 0.9829
+    },
+    {
+      "epoch": 27,
+      "train_acc": 1.0,
+      "train_loss": 0.2252,
+      "val_acc": 0.8817,
+      "val_loss": 0.9627
+    },
+    {
+      "epoch": 28,
+      "train_acc": 1.0,
+      "train_loss": 0.2267,
+      "val_acc": 0.8558,
+      "val_loss": 0.9758
+    }
+  ]
+}

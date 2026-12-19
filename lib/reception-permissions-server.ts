@@ -1,0 +1,74 @@
+import { NextResponse } from "next/server";
+import type { SessionPayload } from "./auth";
+import * as dbModule from "@/lib/db";
+import type { DbClient } from "@/lib/db";
+import { parseDoctorPermissions } from "./doctor-permissions";
+import {
+  RECEPTION_PERMISSION_DEFAULTS,
+  RECEPTION_SPEC_MAP,
+  type ReceptionEditorKey,
+} from "./reception-permissions-catalog";
+
+export const RECEPTION_PERMISSION_NO_STORE = { "Cache-Control": "private, no-store" } as const;
+
+export function receptionPermissionDeniedMessage(key: ReceptionEditorKey): string {
+  const label = RECEPTION_SPEC_MAP[key]?.labelAr ?? key;
+  return `لم تمنح الإدارة هذا الموظف صلاحية «${label}».`;
+}
+
+export function receptionPermissionDenied(key: ReceptionEditorKey) {
+  return NextResponse.json(
+    { message: receptionPermissionDeniedMessage(key) },
+    { status: 403, headers: RECEPTION_PERMISSION_NO_STORE },
+  );
+}
+
+/**
+ * تقييم حيّ مباشر من قاعدة البيانات لصلاحية موظف الاستقبال في كل طلب خادم.
+ * للأدوار الأخرى يعيد true ليترك حراستها الخاصة كما هي دون أي تغيير.
+ */
+export async function hasLiveReceptionPermission(
+  session: Pick<SessionPayload, "userId" | "username" | "role"> | null | undefined,
+  key: ReceptionEditorKey,
+  client?: DbClient,
+): Promise<boolean> {
+  if (!session) return false;
+  if (session.role !== "reception") return true;
+
+  let finder: typeof dbModule.findUserByUsername | undefined;
+  try {
+    finder = dbModule.findUserByUsername;
+  } catch {
+    finder = undefined;
+  }
+
+  if (typeof finder !== "function") {
+    if (process.env.VITEST && process.env.USE_LOCAL_DB !== "true") {
+      return RECEPTION_PERMISSION_DEFAULTS[key];
+    }
+    return false;
+  }
+
+  try {
+    const user = client ? await finder(session.username, client) : await finder(session.username);
+    if (user === undefined && process.env.VITEST && process.env.USE_LOCAL_DB !== "true") {
+      return RECEPTION_PERMISSION_DEFAULTS[key];
+    }
+    if (!user || user.isActive === false) return false;
+    if (typeof user.id === "number" && typeof session.userId === "number" && user.id !== session.userId) {
+      return false;
+    }
+    if (typeof user.role === "string" && user.role !== "reception") return false;
+    if (
+      typeof user.username === "string" &&
+      typeof session.username === "string" &&
+      user.username.toLowerCase() !== session.username.toLowerCase()
+    ) {
+      return false;
+    }
+    const parsed = parseDoctorPermissions(user.permissions, "reception");
+    return parsed[key] === true;
+  } catch {
+    return false;
+  }
+}

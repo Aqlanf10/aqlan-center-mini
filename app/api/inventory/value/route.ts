@@ -3,6 +3,7 @@ import { readInventoryValuation } from "@/lib/inventory-domain/read";
 import { CLINIC_BASE_CURRENCY } from "@/lib/money";
 import { isAdmin } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -19,6 +20,9 @@ export async function GET() {
   }
   if (!isAdmin(session.role)) {
     return NextResponse.json({ message: "قيمة المخزون للمدير وحده." }, { status: 403 });
+  }
+  if (!(await hasLiveStaffRolePermission(session, "canViewInventoryValue"))) {
+    return staffRolePermissionDenied(session.role, "canViewInventoryValue");
   }
   try {
     // (TD-05) الأساس دستوري من الكود — والعملة تخرج مع الأرقام كما هي:

@@ -30,7 +30,14 @@ export const CLINICAL_EXTERNAL_INTENTS: ReadonlySet<string> = new Set([
  * الصنف الجامع في المحرك المحلي: ما لم يطابق صنفًا بعينه ينتهي إليه — ومنه أسئلةٌ إدارية
  * بحتة («اكتب إعلانًا عن إجازة العيد»). فيُفرز بنصّه: بلا دلالةٍ سريرية ⇒ إداري.
  */
-const CATCH_ALL_INTENTS: ReadonlySet<string> = new Set(["general_clinical", "clinical_general"]);
+const CATCH_ALL_INTENTS: ReadonlySet<string> = new Set([
+  "general_clinical",
+  "clinical_general",
+  "general_writing_and_translation",
+  "general_education_and_research",
+  "general_management_and_strategy",
+  "general_open_general_knowledge",
+]);
 
 /**
  * دلالات سريرية في النص — فرزٌ محافظ: كلمةٌ واحدة منها تُبقي النص داخل المركز.

@@ -69,4 +69,33 @@ describe("central reception grants on a disposable SQL database", () => {
     expect(audit[0].reason).toBe("حالة اصطناعية");
     expect(audit[0].changes).toEqual({ canCollectPayments: false });
   });
+
+  it("persists newly added opt-out revocations and leaves peer accounts at zero-drift defaults", async () => {
+    const before = await GET(new Request(`${endpoint}/2`), context(2));
+    const { staff } = await before.json();
+    const res = await PATCH(
+      new Request(`${endpoint}/2`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          revision: staff.revision,
+          grants: {
+            canCreateAppointments: false,
+            canViewInventory: false,
+            canManageInventory: false,
+            canRecordInventoryMovements: false,
+          },
+          reason: "تعطيل الحجز والمخزون مؤقتًا",
+        }),
+      }),
+      context(2),
+    );
+    expect(res.status).toBe(200);
+    const afterOne = await (await GET(new Request(`${endpoint}/2`), context(2))).json();
+    const peerTwo = await (await GET(new Request(`${endpoint}/3`), context(3))).json();
+    expect(afterOne.staff.grants.canCreateAppointments).toBe(false);
+    expect(afterOne.staff.grants.canViewInventory).toBe(false);
+    expect(peerTwo.staff.grants.canCreateAppointments).toBe(true);
+    expect(peerTwo.staff.grants.canViewInventory).toBe(true);
+  });
 });

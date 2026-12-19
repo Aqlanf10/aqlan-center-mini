@@ -82,6 +82,7 @@ describe("حدود بيانات المرضى", () => {
   });
   it("keeps reception upload and administrative access while denying clinical media reads", async () => {
     mocks.staff.mockResolvedValue({ userId: 8, username: "reception", role: "reception" });
+    mocks.user.mockResolvedValue({ id: 8, username: "reception", role: "reception", isActive: true, permissions: {} });
     const session = await mocks.staff();
     expect(await canAccessPatient(session, 42)).toBe(true);
     expect(await canAccessPatient(session, 42, "canUploadXrays")).toBe(true);

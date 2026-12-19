@@ -7,10 +7,14 @@ import { requireSession } from "@/lib/session";
 import { withTransaction } from "@/lib/transactions";
 import { applyFinanceEditorPatch, financeEditorView, type FinanceEditorRow } from "@/lib/finance-permissions-revision";
 import { isPlainCapabilityRecord } from "@/lib/staff-permission-envelope";
+import { auditStaffPermissionWrite } from "@/lib/staff-revocation-delivery";
 
 export const dynamic = "force-dynamic";
-const reply = (body: object, status = 200) =>
-  NextResponse.json(body, { status, headers: { "Cache-Control": "private, no-store" } });
+const reply = (body: object, status = 200, extraHeaders?: Record<string, string>) =>
+  NextResponse.json(body, {
+    status,
+    headers: extraHeaders ? { "Cache-Control": "private, no-store", ...extraHeaders } : { "Cache-Control": "private, no-store" },
+  });
 const expired = () => reply({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, 401);
 const denied = () => reply({ message: "إدارة الأذونات المالية للمالك الموثّق فقط." }, 403);
 const invalid = () => reply({ message: "تحقّق من الحساب والأذونات وسبب التغيير." }, 400);
@@ -87,11 +91,44 @@ export async function PATCH(request: Request, context: Context) {
            AND permissions IS NOT DISTINCT FROM $4 RETURNING id`, [id, result.saved, target.role, target.permissions],
       );
       if (written.rows.length !== 1 || written.rows[0].id !== id) throw new Error("Finance permission write was not applied");
-      await insertAuditRow(client, {
-        action: "user.finance-permissions.update", entity: "user", entityId: id,
-        actor: session.username, actorRole: session.role,
-        details: { targetRole: target.role, changes: result.changes, reason: reason.trim() },
-      });
+      const changeEntries = Object.entries(result.changes).filter(([, value]) => typeof value === "boolean") as [string, boolean][];
+      const grantedKeys = changeEntries.filter(([, value]) => value === true).map(([key]) => key);
+      const revokedKeys = changeEntries.filter(([, value]) => value === false).map(([key]) => key);
+      const pureRevocation = grantedKeys.length === 0 && revokedKeys.length > 0;
+      const auditOutcome = await auditStaffPermissionWrite(
+        client,
+        id,
+        async () => {
+          await insertAuditRow(client, {
+            action: "user.finance-permissions.update", entity: "user", entityId: id,
+            actor: session.username, actorRole: session.role,
+            details: { targetRole: target.role, changes: result.changes, reason: reason.trim() },
+          });
+        },
+        pureRevocation && (target.role === "cashier" || target.role === "accountant")
+          ? async () => {
+              const verifiedNow = await evaluateOwnerAuthorityForSession(session, client);
+              if (
+                !verifiedNow.isVerifiedOwner ||
+                verifiedNow.boundOwnerUserId !== session.userId ||
+                verifiedNow.authorizationFingerprint !== owner.authorizationFingerprint ||
+                !rows.some(row => row.id === session.userId && row.is_active === true)
+              ) {
+                return null;
+              }
+              return {
+                targetRole: target.role as "cashier" | "accountant",
+                actorId: session.userId,
+                role: session.role,
+                keys: revokedKeys,
+                reason: reason.trim(),
+              };
+            }
+          : undefined,
+      );
+      if (auditOutcome === "pending") {
+        return reply({ staff: { id, ...result.view }, auditPending: true }, 200, { "X-Staff-Permission-Audit": "pending" });
+      }
       return reply({ staff: { id, ...result.view } });
     });
   } catch {

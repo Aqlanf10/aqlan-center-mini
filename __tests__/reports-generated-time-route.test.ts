@@ -8,8 +8,12 @@ const boundary = vi.hoisted(() => ({
 vi.mock("../lib/session", () => ({ requireSession: boundary.requireSession }));
 // Retain the real report validator/error class while keeping every business
 // read inert. Do not import the real DB module or replace the validator itself.
+vi.mock("../lib/owner-proof-runtime", () => ({
+  evaluateOwnerAuthorityForSession: async () => ({ isVerifiedOwner: false, boundOwnerUserId: null }),
+}));
 vi.mock("../lib/db", () => ({
   CLINIC_TIME_ZONE: "America/New_York", PLAN_FUNDED_BY_AGREEMENT_SQL: "synthetic unused SQL",
+  findUserByUsername: async (username: string) => ({ id: 1, username, role: "admin", isActive: true, permissions: {} }),
   getPool: boundary.unexpectedDataRead, ensureSchema: boundary.unexpectedDataRead,
   getSettings: boundary.unexpectedDataRead, listParties: boundary.unexpectedDataRead,
   listServices: boundary.unexpectedDataRead, commissionReport: boundary.unexpectedDataRead,

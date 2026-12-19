@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { listStaffDirectory } from "@/lib/hr";
 import { canAssignTasks } from "@/lib/hr";
 import { requireSession } from "@/lib/session";
+import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -19,6 +20,9 @@ export async function GET() {
   const session = await requireSession();
   if (!session) return denied();
   if (!canAssignTasks(session.role)) return forbidden();
+  if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canViewHrDirectory"))) {
+    return receptionPermissionDenied("canViewHrDirectory");
+  }
   try {
     return NextResponse.json(await listStaffDirectory());
   } catch {

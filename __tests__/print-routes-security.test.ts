@@ -23,6 +23,7 @@ vi.mock("@/lib/db", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../lib/db")>();
   return {
     ...actual,
+    findUserByUsername: vi.fn(async () => ({ id: 3, username: "reception1", role: "reception", isActive: true, permissions: {} })),
     getPatient: mocks.getPatient,
     getSettingsSafe: mocks.getSettingsSafe,
     getAppointment: mocks.getAppointment,

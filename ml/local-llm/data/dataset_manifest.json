@@ -1,0 +1,232 @@
+{
+  "generatedAt": "2026-12-17T21:37:40.542Z",
+  "syntheticOnly": true,
+  "zeroRealPatientData": true,
+  "zeroTrainTestLeakage": true,
+  "numClasses": 40,
+  "counts": {
+    "train": 9785,
+    "val": 1200,
+    "test_independent": 1160,
+    "total": 12145
+  },
+  "domains": [
+    "patients",
+    "reception",
+    "appointments",
+    "ortho",
+    "finance",
+    "lab",
+    "inventory",
+    "hr",
+    "admin",
+    "reports",
+    "navigation",
+    "clinical",
+    "learning",
+    "compound",
+    "ambiguity"
+  ],
+  "intents": [
+    {
+      "intent": "patient_open_summary",
+      "tool": "get_patient_summary",
+      "domain": "patients"
+    },
+    {
+      "intent": "patient_search",
+      "tool": "search_patient",
+      "domain": "patients"
+    },
+    {
+      "intent": "patient_latest",
+      "tool": "get_latest_patient",
+      "domain": "patients"
+    },
+    {
+      "intent": "patient_create",
+      "tool": "create_patient",
+      "domain": "patients"
+    },
+    {
+      "intent": "patient_statement",
+      "tool": "get_patient_statement_details",
+      "domain": "patients"
+    },
+    {
+      "intent": "patient_documents",
+      "tool": "get_patient_documents_list",
+      "domain": "patients"
+    },
+    {
+      "intent": "patient_lapsed",
+      "tool": "get_lapsed_patients",
+      "domain": "patients"
+    },
+    {
+      "intent": "patient_medical_alert",
+      "tool": "add_patient_medical_alert",
+      "domain": "patients"
+    },
+    {
+      "intent": "patient_medical_report",
+      "tool": "draft_medical_report_form",
+      "domain": "patients"
+    },
+    {
+      "intent": "queue_waiting",
+      "tool": "get_waiting_queue",
+      "domain": "reception"
+    },
+    {
+      "intent": "queue_call_next",
+      "tool": "call_next_waiting_patient",
+      "domain": "reception"
+    },
+    {
+      "intent": "visit_walkout",
+      "tool": "prepare_visit_walkout",
+      "domain": "reception"
+    },
+    {
+      "intent": "appointments_list",
+      "tool": "get_today_appointments",
+      "domain": "appointments"
+    },
+    {
+      "intent": "appointments_available",
+      "tool": "find_available_slots",
+      "domain": "appointments"
+    },
+    {
+      "intent": "appointment_book",
+      "tool": "book_appointment",
+      "domain": "appointments"
+    },
+    {
+      "intent": "appointment_reschedule",
+      "tool": "reschedule_appointment",
+      "domain": "appointments"
+    },
+    {
+      "intent": "appointments_missed",
+      "tool": "get_missed_appointments",
+      "domain": "appointments"
+    },
+    {
+      "intent": "appointments_reminders",
+      "tool": "prepare_tomorrow_reminders",
+      "domain": "appointments"
+    },
+    {
+      "intent": "ortho_patient_status",
+      "tool": "get_patient_ortho_status",
+      "domain": "ortho"
+    },
+    {
+      "intent": "ortho_analysis_report",
+      "tool": "get_ortho_analysis_report",
+      "domain": "ortho"
+    },
+    {
+      "intent": "ortho_followups",
+      "tool": "get_ortho_followups",
+      "domain": "ortho"
+    },
+    {
+      "intent": "finance_overview",
+      "tool": "get_finance_overview",
+      "domain": "finance"
+    },
+    {
+      "intent": "finance_commissions",
+      "tool": "get_doctor_commission",
+      "domain": "finance"
+    },
+    {
+      "intent": "finance_debtors",
+      "tool": "get_top_debtors",
+      "domain": "finance"
+    },
+    {
+      "intent": "finance_cash_drawer",
+      "tool": "get_cash_drawer_status",
+      "domain": "finance"
+    },
+    {
+      "intent": "finance_similar_ops",
+      "tool": "review_similar_financial_ops",
+      "domain": "finance"
+    },
+    {
+      "intent": "finance_invoice_draft",
+      "tool": "prepare_invoice_draft",
+      "domain": "finance"
+    },
+    {
+      "intent": "finance_payment_contained",
+      "tool": "prepare_payment_collection",
+      "domain": "finance"
+    },
+    {
+      "intent": "lab_status",
+      "tool": "get_lab_followup_status",
+      "domain": "lab"
+    },
+    {
+      "intent": "lab_create_order",
+      "tool": "create_lab_order",
+      "domain": "lab"
+    },
+    {
+      "intent": "inventory_status",
+      "tool": "get_inventory_analytics",
+      "domain": "inventory"
+    },
+    {
+      "intent": "inventory_movement",
+      "tool": "record_inventory_movement",
+      "domain": "inventory"
+    },
+    {
+      "intent": "hr_staff",
+      "tool": "get_hr_staff_summary",
+      "domain": "hr"
+    },
+    {
+      "intent": "admin_audit_users",
+      "tool": "get_audit_log_summary",
+      "domain": "admin"
+    },
+    {
+      "intent": "executive_analytics",
+      "tool": "get_executive_briefing",
+      "domain": "reports"
+    },
+    {
+      "intent": "app_navigate_control",
+      "tool": "navigate_app_screen",
+      "domain": "navigation"
+    },
+    {
+      "intent": "clinical_prescription_postop",
+      "tool": "recommend_prescription",
+      "domain": "clinical"
+    },
+    {
+      "intent": "user_learning_preference",
+      "tool": "save_user_preference",
+      "domain": "learning"
+    },
+    {
+      "intent": "compound_multistep",
+      "tool": "execute_multistep_plan",
+      "domain": "compound"
+    },
+    {
+      "intent": "clarification_needed",
+      "tool": "request_clarification",
+      "domain": "ambiguity"
+    }
+  ]
+}

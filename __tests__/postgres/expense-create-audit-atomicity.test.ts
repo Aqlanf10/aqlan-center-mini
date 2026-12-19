@@ -10,6 +10,9 @@ let sequence = 0;
 beforeAll(async () => {
   await dropPublicSchema(process.env.DATABASE_URL!);
   await db.ensureSchema();
+  await db.getPool().query(
+    "INSERT INTO users(username, display_name, password_hash, role, is_active, permissions) VALUES ('expense-audit-ci', 'Synthetic expense audit admin', 'synthetic-no-login', 'admin', true, '{}') ON CONFLICT (username) DO NOTHING",
+  );
   await db.openShift({ openedBy: "expense-audit-ci", opening: { YER: 10000, SAR: 10000, USD: 10000 } });
 }, 180000);
 afterAll(async () => { await db.resetPoolForTesting(); });

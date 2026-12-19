@@ -19,6 +19,8 @@ import {
 } from "@/lib/db";
 import { canHandleMoney, isAdmin } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
+import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import { isCurrency, parseAmount, type Currency, CLINIC_BASE_CURRENCY } from "@/lib/money";
 import { rateFromSettings } from "@/lib/settings";
 import { clinicalLabOrder, type LabOrder, type LabOrderStatus } from "@/lib/lab";
@@ -37,6 +39,12 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
   const session = await requireSession();
   if (!session) {
     return NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
+  }
+  if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canEditLabOrders"))) {
+    return receptionPermissionDenied("canEditLabOrders");
+  }
+  if ((session.role === "doctor" || session.role === "admin") && !(await hasLiveStaffRolePermission(session, "canEditLabOrders"))) {
+    return staffRolePermissionDenied(session.role, "canEditLabOrders");
   }
   const { id: rawId } = await context.params;
   const id = Number(rawId);
@@ -270,6 +278,9 @@ export async function DELETE(request: Request, context: { params: Promise<{ id: 
   }
   if (!isAdmin(session.role)) {
     return NextResponse.json({ message: "حذف أوامر المختبر للمدير وحده." }, { status: 403 });
+  }
+  if (!(await hasLiveStaffRolePermission(session, "canCancelLabOrders"))) {
+    return staffRolePermissionDenied(session.role, "canCancelLabOrders");
   }
   const { id: rawId } = await context.params;
   const id = Number(rawId);

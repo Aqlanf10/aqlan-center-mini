@@ -15,6 +15,8 @@ export interface ChatMessage {
   latencyMs?: number;
   isLocalEngine?: boolean;
   sourceType?: "live_database" | "internal_engine" | "external_ai";
+  sourceOrigin?: "private_local_llm" | "clinic_tools_local" | "embedded_fallback" | "external_provider_isolated";
+  sourceLabelAr?: string;
   cards?: KpiCard[];
   table?: StructuredTable | null;
   actions?: ActionButton[];
@@ -237,6 +239,8 @@ const QUICK_PROMPTS: PromptItem[] = [
 interface AiStaffChatModalProps {
   isOpen: boolean;
   onClose: () => void;
+  onNavigate?: (href: string, options?: { keepOpen?: boolean }) => void;
+  onRefresh?: () => void;
   currentUserRole?: string;
   currentUserName?: string;
 }
@@ -244,6 +248,8 @@ interface AiStaffChatModalProps {
 export default function AiStaffChatModal({
   isOpen,
   onClose,
+  onNavigate,
+  onRefresh,
   currentUserRole,
   currentUserName,
 }: AiStaffChatModalProps) {
@@ -312,12 +318,16 @@ export default function AiStaffChatModal({
         actions?: ActionButton[];
         warnings?: string[];
         sourceType?: "live_database" | "internal_engine" | "external_ai";
+        sourceOrigin?: "private_local_llm" | "clinic_tools_local" | "embedded_fallback" | "external_provider_isolated";
+        sourceLabelAr?: string;
         model?: string;
         latencyMs?: number;
         isLocalEngine?: boolean;
         message?: string;
         patientIdAccessed?: number;
         confirmation?: ToolConfirmationOffer;
+        autoNavigateHref?: string;
+        planSteps?: Array<{ status: string }>;
       } | null;
 
       if (!response.ok || !payload?.ok) {
@@ -339,6 +349,8 @@ export default function AiStaffChatModal({
         actions: payload.actions,
         warnings: payload.warnings,
         sourceType: payload.sourceType || "internal_engine",
+        sourceOrigin: payload.sourceOrigin,
+        sourceLabelAr: payload.sourceLabelAr,
         model: payload.model,
         latencyMs: payload.latencyMs,
         isLocalEngine: payload.isLocalEngine,
@@ -346,6 +358,18 @@ export default function AiStaffChatModal({
       };
 
       setMessages((prev) => [...prev, botMsg]);
+
+      // تنفيذ التنقّل الفعلي للشاشة أو ملف المريض حين يأذن به الخادم بمسار داخلي آمن
+      if (
+        typeof payload.autoNavigateHref === "string" &&
+        /^\/[^/\\]/.test(payload.autoNavigateHref) &&
+        onNavigate
+      ) {
+        const hasPendingFollowUp =
+          Boolean(payload.confirmation) ||
+          Boolean(payload.planSteps?.some((step) => step.status !== "done"));
+        onNavigate(payload.autoNavigateHref, { keepOpen: hasPendingFollowUp });
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : "حدث خطأ غير متوقع.";
       setError(msg);
@@ -374,6 +398,9 @@ export default function AiStaffChatModal({
         responseOk: response.ok, payload, id: `a_conf_${Date.now()}`,
         timestamp: new Date().toLocaleTimeString("ar-YE", { hour: "2-digit", minute: "2-digit" }),
       }));
+      if (response.ok && payload?.ok && onRefresh) {
+        onRefresh();
+      }
     } catch {
       setMessages((prev) => prev.map((msg) =>
         msg.id === messageId ? { ...msg, confirmationState: "pending" } : msg));
@@ -402,16 +429,33 @@ export default function AiStaffChatModal({
     setError(null);
   };
 
-  const getSourceBadge = (source?: "live_database" | "internal_engine" | "external_ai") => {
-    switch (source) {
-      case "live_database":
-        return { label: "🟢 من بيانات المركز المباشرة", color: "bg-emerald-50 text-emerald-800 border-emerald-200" };
-      case "external_ai":
-        return { label: "☁️ مزود ذكاء سحابي مؤمّن", color: "bg-blue-50 text-blue-800 border-blue-200" };
-      case "internal_engine":
-      default:
-        return { label: "📘 إجابة سريرية ومعرفية داخلية", color: "bg-purple-50 text-purple-800 border-purple-200" };
+  const getSourceBadge = (
+    source?: "live_database" | "internal_engine" | "external_ai",
+    sourceOrigin?: ChatMessage["sourceOrigin"],
+    sourceLabelAr?: string,
+  ) => {
+    if (sourceOrigin === "private_local_llm") {
+      return {
+        label: sourceLabelAr || "🔒 محلي خاص (Private Local AI)",
+        color: "bg-indigo-50 text-indigo-800 border-indigo-200",
+      };
     }
+    if (sourceOrigin === "external_provider_isolated" || source === "external_ai") {
+      return {
+        label: sourceLabelAr || "🌐 مزود خارجي معزول (بلا بيانات مرضى)",
+        color: "bg-blue-50 text-blue-800 border-blue-200",
+      };
+    }
+    if (sourceOrigin === "clinic_tools_local" || source === "live_database") {
+      return {
+        label: sourceLabelAr || "🏥 بيانات وأدوات المركز المحلية",
+        color: "bg-emerald-50 text-emerald-800 border-emerald-200",
+      };
+    }
+    return {
+      label: sourceLabelAr || "🛡️ محرك محلي احتياطي (PRIVATE MODE)",
+      color: "bg-purple-50 text-purple-800 border-purple-200",
+    };
   };
 
   return (
@@ -530,7 +574,10 @@ export default function AiStaffChatModal({
           ) : (
             messages.map((m) => {
               const hasWhatsAppMsg = m.content.includes("```text") || m.content.includes("واتساب");
-              const sourceBadge = m.role === "assistant" ? getSourceBadge(m.sourceType) : null;
+              const sourceBadge =
+                m.role === "assistant"
+                  ? getSourceBadge(m.sourceType, m.sourceOrigin, m.sourceLabelAr)
+                  : null;
 
               return (
                 <div
@@ -705,6 +752,17 @@ export default function AiStaffChatModal({
                             href={act.href}
                             target={act.actionType === "whatsapp" || act.actionType === "print" ? "_blank" : undefined}
                             rel="noreferrer"
+                            onClick={(e) => {
+                              if (
+                                act.actionType === "navigate" &&
+                                typeof act.href === "string" &&
+                                /^\/[^/\\]/.test(act.href) &&
+                                onNavigate
+                              ) {
+                                e.preventDefault();
+                                onNavigate(act.href, { keepOpen: false });
+                              }
+                            }}
                             className="inline-flex items-center gap-1.5 rounded-lg border border-brand-blue/30 bg-blue-50/60 px-2.5 py-1 text-[11px] font-bold text-brand-blue hover:bg-brand-blue hover:text-white transition-all shadow-2xs"
                           >
                             <span>⚡</span>

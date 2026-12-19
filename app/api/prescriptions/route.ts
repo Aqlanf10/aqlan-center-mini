@@ -11,6 +11,7 @@ import {
   buildSafetyAcknowledgementToken,
   verifySafetyAcknowledgementToken,
 } from "@/lib/prescription-safety-ack";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -53,6 +54,9 @@ export async function POST(request: Request) {
   const user = await findUserByUsername(session.username).catch(() => null);
   if (!user || !user.isActive) {
     return NextResponse.json({ message: "الحساب غير نشط." }, { status: 403 });
+  }
+  if ((session.role === "doctor" || session.role === "admin") && !(await hasLiveStaffRolePermission(session, "canWritePrescriptions"))) {
+    return staffRolePermissionDenied(session.role, "canWritePrescriptions");
   }
   /* الفحص المركزي الموحّد للقدرة السريرية (lib/clinical-identity.ts) —
      نفس الفحص الذي تحرس به أدوات AI السريرية وإبطال الوصفات. */

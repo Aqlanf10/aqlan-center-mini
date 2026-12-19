@@ -20,6 +20,7 @@ import { isPreferredChannel, normalizePatientEmail, normalizePatientFlags, parse
 import { isAdmin } from "@/lib/roles";
 import { clinicDateString } from "@/lib/schedule";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -72,6 +73,9 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
   // never receives the full record. This reader proves today's scope itself.
   const projectionRequested = query.has("projection");
   if (!projectionRequested && session.role === "assistant") {
+    if (!(await hasLiveStaffRolePermission(session, "canViewPatients"))) {
+      return staffRolePermissionDenied(session.role, "canViewPatients");
+    }
     try {
       const shell = await getAssistantPatientFile(id);
       return NextResponse.json(shell ?? { message: "المساعد السريري يرى مرضى زيارات اليوم وحدهم." },
@@ -88,6 +92,9 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
     );
   }
 
+  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canViewPatients"))) {
+    return staffRolePermissionDenied(session.role, "canViewPatients");
+  }
   const blocked = await doctorBlocked(id);
   if (blocked) {
     return NextResponse.json({ message: blocked }, { status: blocked.includes("جلسة") ? 401 : 403, headers: privateHeaders });
@@ -128,6 +135,9 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
     }
   }
 
+  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canEditPatient"))) {
+    return staffRolePermissionDenied(session.role, "canEditPatient");
+  }
   const blocked = await doctorBlocked(id, true);
   if (blocked) {
     return NextResponse.json({ message: blocked }, { status: blocked.includes("جلسة") ? 401 : 403 });
@@ -232,6 +242,9 @@ export async function DELETE(request: Request, context: { params: Promise<{ id: 
       { message: "حذف ملفات المرضى للمدير وحده." },
       { status: 403 },
     );
+  }
+  if (!(await hasLiveStaffRolePermission(session, "canDeletePatient"))) {
+    return staffRolePermissionDenied(session.role, "canDeletePatient");
   }
   const { id: rawId } = await context.params;
   const id = readId(rawId);

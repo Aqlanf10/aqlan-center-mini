@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { listBookingRequests } from "@/lib/db";
 import { requireSession } from "@/lib/session";
+import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -11,6 +12,9 @@ export async function GET(request: Request) {
   }
   if (session.role !== "admin" && session.role !== "reception") {
     return NextResponse.json({ message: "عرض طلبات الحجز للاستقبال والإدارة." }, { status: 403 });
+  }
+  if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canViewAppointments"))) {
+    return receptionPermissionDenied("canViewAppointments");
   }
   const status = new URL(request.url).searchParams.get("status") ?? "new";
   if (status !== "new" && status !== "confirmed" && status !== "rejected") {

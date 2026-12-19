@@ -10,6 +10,8 @@ import { toWhatsAppNumber } from "@/lib/reminders";
 import { rateFromSettings } from "@/lib/settings";
 import { addDays, clinicDateString } from "@/lib/schedule";
 import { requireSession } from "@/lib/session";
+import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import { CLINIC_ZONE_FALLBACK } from "@/lib/clinicZone";
 
 import { parseLabShadeSpecification } from "@/lib/lab-shades";
@@ -40,6 +42,12 @@ export async function GET(request: Request) {
   if (!["admin", "doctor", "reception"].includes(session.role)) {
     return NextResponse.json({ message: "غير مصرّح بقراءة أعمال المختبر." }, { status: 403 });
   }
+  if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canViewLabOrders"))) {
+    return receptionPermissionDenied("canViewLabOrders");
+  }
+  if ((session.role === "doctor" || session.role === "admin") && !(await hasLiveStaffRolePermission(session, "canViewLabOrders"))) {
+    return staffRolePermissionDenied(session.role, "canViewLabOrders");
+  }
   const doctor = session.role === "doctor" ? await findUserByUsername(session.username).catch(() => null) : null;
   const ownScope = session.role === "doctor" && doctor?.permissions?.canViewAllPatients !== true;
   if (session.role === "doctor" && (!doctor || (ownScope && !doctor.partyId))) {
@@ -69,6 +77,12 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   const session = await requireSession();
   if (!session) return denied();
+  if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canCreateLabOrders"))) {
+    return receptionPermissionDenied("canCreateLabOrders");
+  }
+  if ((session.role === "doctor" || session.role === "admin") && !(await hasLiveStaffRolePermission(session, "canCreateLabOrders"))) {
+    return staffRolePermissionDenied(session.role, "canCreateLabOrders");
+  }
   let body: unknown;
   try { body = await readJsonBody(request, JSON_BODY_LIMIT_BYTES); } catch (error) { const bounded = bodyErrorResponse(error); if (bounded) return bounded;
     return NextResponse.json({ message: "طلب غير صالح." }, { status: 400 });

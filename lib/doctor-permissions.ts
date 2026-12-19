@@ -22,6 +22,50 @@ export interface DoctorPermissions extends WorkspaceLimits {
   canPrintOwnReceipts?: boolean;
   /** إذن مستقل يمنحه المالك المرتبط لموظف محدد ويسحبه من الإعدادات: إلغاء فاتورة صادرة بالخطأ */
   canCancelMistakenInvoices?: boolean;
+  /** صلاحيات دور الاستقبال التفصيلية المربوطة بالخادم (تحفظ الافتراضي القائم). */
+  canViewPatients?: boolean;
+  canViewAppointments?: boolean;
+  canCreateAppointments?: boolean;
+  canEditAppointments?: boolean;
+  canViewVisits?: boolean;
+  canCreateVisits?: boolean;
+  canEditVisits?: boolean;
+  canViewLabOrders?: boolean;
+  canCreateLabOrders?: boolean;
+  canEditLabOrders?: boolean;
+  canViewInvoices?: boolean;
+  canCreateInvoices?: boolean;
+  canOperateShift?: boolean;
+  canViewOperationalReports?: boolean;
+  canViewInventory?: boolean;
+  canManageInventory?: boolean;
+  canRecordInventoryMovements?: boolean;
+  canViewHrDirectory?: boolean;
+  canManageHrAttendance?: boolean;
+  canViewSettings?: boolean;
+  /** صلاحيات إضافية قابلة للتفويض عبر جميع الأدوار الستة (تحفظ الافتراضي القائم). */
+  canExportData?: boolean;
+  canCancelAppointments?: boolean;
+  canDeleteVisits?: boolean;
+  canViewClinicalRecord?: boolean;
+  canDocumentClinicalVisit?: boolean;
+  canViewPrescriptions?: boolean;
+  canWritePrescriptions?: boolean;
+  canViewVisitFinancialContext?: boolean;
+  canCancelLabOrders?: boolean;
+  canManageLabPricing?: boolean;
+  canRefundPayments?: boolean;
+  canPrintAllReceipts?: boolean;
+  canCreateExpenses?: boolean;
+  canViewCommissions?: boolean;
+  canViewFinancialReports?: boolean;
+  canExportReports?: boolean;
+  canViewInventoryValue?: boolean;
+  canManageHrStaff?: boolean;
+  canManageHrPayroll?: boolean;
+  canEditOperationalSettings?: boolean;
+  canEditFinanceSettings?: boolean;
+  canViewAudit?: boolean;
   /** عرض جميع المرضى (افتراضياً: خطأ ❌ — يرى مرضاه وحالاته فقط) */
   canViewAllPatients: boolean;
   /** إضافة مريض جديد */
@@ -152,6 +196,26 @@ export const RECEPTION_PERMISSIONS: DoctorPermissions = {
   canCollectPayments: false,
   canPrintOwnReceipts: false,
   canCancelMistakenInvoices: false,
+  canViewPatients: true,
+  canViewAppointments: true,
+  canCreateAppointments: true,
+  canEditAppointments: true,
+  canViewVisits: true,
+  canCreateVisits: true,
+  canEditVisits: true,
+  canViewLabOrders: true,
+  canCreateLabOrders: true,
+  canEditLabOrders: true,
+  canViewInvoices: true,
+  canCreateInvoices: true,
+  canOperateShift: true,
+  canViewOperationalReports: true,
+  canViewInventory: true,
+  canManageInventory: true,
+  canRecordInventoryMovements: true,
+  canViewHrDirectory: true,
+  canManageHrAttendance: true,
+  canViewSettings: true,
   canViewAllPatients: true,
   canAddPatient: true,
   canEditPatient: true,

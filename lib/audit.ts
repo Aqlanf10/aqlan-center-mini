@@ -61,7 +61,7 @@ export type AuditAction =
   | "clinic_settings.update" | "clinic_settings.reset"
   | "clinic_settings.secret.replace" | "clinic_settings.secret.remove"
   | "user.create" | "user.update" | "user.disable"
-  | "doctor.permissions.update" | "user.finance-permissions.update" | "doctor.commission.update"
+  | "doctor.permissions.update" | "user.finance-permissions.update" | "user.role-permissions.update" | "doctor.commission.update"
   /* (COMM-DETAIL-1) نسبة خاصة بحالة/خطة لطبيب — تعيين أو إلغاء بصفٍّ جديد مسبَّب. */
   | "commission.case_override.set" | "commission.case_override.void"
   | "backup.download" | "export.download"
@@ -91,6 +91,7 @@ export type AuditAction =
   | "ai.settings.update" | "ai.test" | "ai.suggest" | "ai.chat"
   | "ai.provider.save" | "ai.provider.delete" | "ai.providers.reorder" | "ai.provider.test"
   | "ai.confirmation.execute"
+  | "ai.memory.clear" | "ai.learning.save" | "ai.learning.delete" | "ai.learning.export_training" | "ai.server_agent.settings_update" | "ai.knowledge.add" | "ai.knowledge.delete" | "ai.owner_profile.update"
   | "diagnosis.create" | "ortho.book_next"
   /* (CASE-1) حالة تقويمٍ سابقة (قبل النظام)، وشدّةٌ سُجّلت (من التبويب أو داخل توقيع الزيارة). */
   | "ortho.baseline" | "ortho.adjustment" | "ortho.plan_link" | "ortho.billing_decision" | "ortho.responsible_doctor"
@@ -262,6 +263,7 @@ export const AUDIT_LABEL: Record<AuditAction, string> = {
   "user.disable": "تعطيل مستخدم",
   "doctor.permissions.update": "تعديل صلاحيات الطبيب",
   "user.finance-permissions.update": "تعديل صلاحيات مالية لمستخدم",
+  "user.role-permissions.update": "تعديل صلاحيات دور لمستخدم",
   "doctor.commission.update": "تعديل نسبة/طريقة احتساب الطبيب",
   "commission.case_override.set": "تعيين نسبة عمولة خاصة بحالة",
   "commission.case_override.void": "إلغاء نسبة عمولة خاصة بحالة",
@@ -329,6 +331,14 @@ export const AUDIT_LABEL: Record<AuditAction, string> = {
   "ai.providers.reorder": "إعادة ترتيب أولويات مزودي الذكاء الاصطناعي",
   "ai.provider.test": "اختبار مزود ذكاء اصطناعي",
   "ai.confirmation.execute": "تنفيذ إجراء مؤكد عبر المساعد الذكي",
+  "ai.memory.clear": "مسح الذاكرة السياقية للمساعد الذكي",
+  "ai.learning.save": "حفظ تفضيل أو مصطلح مخصص للمساعد الذكي",
+  "ai.learning.delete": "حذف تفضيل مخصص للمساعد الذكي",
+  "ai.learning.export_training": "تصدير تصحيحات معتمدة منزوعة الهوية للتدريب",
+  "ai.server_agent.settings_update": "تحديث إعدادات المساعد الذكي المدمج AQLAN AI",
+  "ai.knowledge.add": "إضافة مرجع علمي إلى مكتبة RAG المحلية",
+  "ai.knowledge.delete": "حذف مرجع علمي من مكتبة RAG المحلية",
+  "ai.owner_profile.update": "تحديث أسلوب وتفضيلات المالك للمساعد الذكي",
   "patient.delete": "حذف ملف مريض نهائيًا بكل سجلاته",
   "appointment.delete": "حذف موعد",
   "visit.delete": "حذف زيارة",
@@ -434,7 +444,7 @@ export const SENSITIVE_ACTIONS: AuditAction[] = [
   "journal.manual", "fx.revalue", "settings.update", "user.create", "user.update",
   "clinic_settings.update", "clinic_settings.reset",
   "clinic_settings.secret.replace", "clinic_settings.secret.remove",
-  "user.disable", "doctor.permissions.update", "user.finance-permissions.update", "doctor.commission.update",
+  "user.disable", "doctor.permissions.update", "user.finance-permissions.update", "user.role-permissions.update", "doctor.commission.update",
   "commission.case_override.set", "commission.case_override.void",
   "backup.download", "export.download", "document.reprint",
   "visit.addendum", "visit.clearance_bypass", "ai.settings.update", "ai.provider.save", "ai.provider.delete",

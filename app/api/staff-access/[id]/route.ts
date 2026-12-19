@@ -9,10 +9,12 @@ import {
   applyReceptionGrantPatch, parseReceptionGrantPatch, receptionPermissionsView, type ReceptionAuthorityRow,
 } from "@/lib/reception-permissions-revision";
 import { isPlainCapabilityRecord } from "@/lib/staff-permission-envelope";
+import { auditStaffPermissionWrite } from "@/lib/staff-revocation-delivery";
 
 export const dynamic = "force-dynamic";
 const headers = { "Cache-Control": "private, no-store" };
-const reply = (body: object, status = 200) => NextResponse.json(body, { status, headers });
+const reply = (body: object, status = 200, extraHeaders?: Record<string, string>) =>
+  NextResponse.json(body, { status, headers: extraHeaders ? { ...headers, ...extraHeaders } : headers });
 const denied = () => reply({ message: "إدارة هذه الأذونات للمالك الموثّق فقط." }, 403);
 const unauthenticated = () => reply({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, 401);
 const unsupported = () => reply({ message: "هذا الحساب ليس حساب استقبال نشطًا بإعدادات صالحة." }, 409);
@@ -108,6 +110,12 @@ export async function PATCH(request: Request, context: Params) {
       const result = applyReceptionGrantPatch(target, revision, changes);
       if (result.kind === "unsupported") return unsupported();
       if (result.kind === "invalid") return invalid();
+      if (result.kind === "missing_prerequisites") {
+        return reply({
+          message: "توجد صلاحيات مطلوبة غير مفعّلة. فعّل المتطلب المسبق صراحةً قبل الحفظ.",
+          missingPrerequisites: result.missingPrerequisites,
+        }, 400);
+      }
       if (result.kind === "conflict") {
         return reply({ message: "تغيّرت الأذونات بعد فتحها. حمّلها من جديد قبل الحفظ." }, 409);
       }
@@ -117,14 +125,47 @@ export async function PATCH(request: Request, context: Params) {
         [id, result.saved],
       );
       if (written.rows.length !== 1) throw new Error("Reception permission write was not applied");
-      await insertAuditRow(client, {
-        action: "user.finance-permissions.update",
-        entity: "user",
-        entityId: id,
-        actor: session.username,
-        actorRole: session.role,
-        details: { reason: reason.trim(), changes: Object.fromEntries(result.modified.map((key) => [key, result.view.grants[key]])) },
-      });
+
+      const pureRevocation = result.granted.length === 0 && result.revoked.length > 0;
+      const auditOutcome = await auditStaffPermissionWrite(
+        client,
+        id,
+        async () => {
+          await insertAuditRow(client, {
+            action: "user.finance-permissions.update",
+            entity: "user",
+            entityId: id,
+            actor: session.username,
+            actorRole: session.role,
+            details: { reason: reason.trim(), changes: Object.fromEntries(result.modified.map((key) => [key, result.view.grants[key]])) },
+          });
+        },
+        pureRevocation
+          ? async () => {
+              const verifiedNow = await evaluateOwnerAuthorityForSession(session, client);
+              if (!verifiedNow.isVerifiedOwner || verifiedNow.boundOwnerUserId !== session.userId ||
+                verifiedNow.authorizationFingerprint !== owner.authorizationFingerprint ||
+                !rows.some((row) => row.id === session.userId && row.is_active === true)) {
+                return null;
+              }
+              return {
+                targetRole: "reception",
+                actorId: session.userId,
+                role: session.role,
+                keys: result.revoked,
+                reason: reason.trim(),
+              };
+            }
+          : undefined,
+      );
+
+      if (auditOutcome === "pending") {
+        return reply(
+          { staff: { id, ...result.view }, auditPending: true },
+          200,
+          { "X-Staff-Permission-Audit": "pending" },
+        );
+      }
       return reply({ staff: { id, ...result.view } });
     });
   } catch {

@@ -1,10 +1,22 @@
 import { createHash } from "node:crypto";
 import { parseDoctorPermissions } from "./doctor-permissions";
 import { classifyStaffPermissionEnvelope, isPlainCapabilityRecord } from "./staff-permission-envelope";
+import {
+  RECEPTION_EDITOR_KEYS,
+  findMissingReceptionPrerequisites,
+  type ReceptionEditorKey,
+  type ReceptionGrantPatch,
+  type ReceptionGrants,
+  type ReceptionMissingPrerequisiteIssue,
+} from "./reception-permissions-catalog";
 
-export const RECEPTION_EDITOR_KEYS = ["canEditPatientName", "canCollectPayments", "canPrintOwnReceipts", "canCancelMistakenInvoices"] as const;
-export type ReceptionEditorKey = typeof RECEPTION_EDITOR_KEYS[number];
-export type ReceptionGrantPatch = Partial<Record<ReceptionEditorKey, boolean>>;
+export {
+  RECEPTION_EDITOR_KEYS,
+  type ReceptionEditorKey,
+  type ReceptionGrantPatch,
+  type ReceptionGrants,
+  type ReceptionMissingPrerequisiteIssue,
+};
 
 export interface ReceptionAuthorityRow {
   id: number;
@@ -20,6 +32,14 @@ export function receptionPermissionRevision(row: ReceptionAuthorityRow): string 
   return createHash("sha256").update(JSON.stringify([1, row.id, row.role, row.is_active, row.permissions])).digest("hex");
 }
 
+function grantsFromParsed(parsed: ReturnType<typeof parseDoctorPermissions>): ReceptionGrants {
+  const out = {} as ReceptionGrants;
+  for (const key of RECEPTION_EDITOR_KEYS) {
+    out[key] = parsed[key] === true;
+  }
+  return out;
+}
+
 /** Legacy permissions are read from this same column on the employee's next normal request. */
 export function receptionPermissionsView(row: ReceptionAuthorityRow) {
   const revision = receptionPermissionRevision(row);
@@ -27,12 +47,7 @@ export function receptionPermissionsView(row: ReceptionAuthorityRow) {
   const parsed = parseDoctorPermissions(row.permissions, "reception");
   return {
     revision,
-    grants: {
-      canEditPatientName: parsed.canEditPatientName === true,
-      canCollectPayments: parsed.canCollectPayments === true,
-      canPrintOwnReceipts: parsed.canPrintOwnReceipts === true,
-      canCancelMistakenInvoices: parsed.canCancelMistakenInvoices === true,
-    },
+    grants: grantsFromParsed(parsed),
   };
 }
 
@@ -54,10 +69,18 @@ export function applyReceptionGrantPatch(row: ReceptionAuthorityRow, expectedRev
   if (!validated) return { kind: "invalid" } as const;
   const modified = RECEPTION_EDITOR_KEYS.filter((key) => typeof validated[key] === "boolean" && validated[key] !== view.grants[key]);
   if (!modified.length) return { kind: "unchanged", view } as const;
+  const nextGrants: ReceptionGrants = { ...view.grants };
+  for (const key of modified) nextGrants[key] = validated[key]!;
+  const missingPrerequisites = findMissingReceptionPrerequisites(nextGrants);
+  if (missingPrerequisites.length > 0) {
+    return { kind: "missing_prerequisites", missingPrerequisites } as const;
+  }
   const rest = { ...(envelope.value ?? {}) };
   for (const key of modified) rest[key] = validated[key]!;
   const saved = JSON.stringify(rest);
   const after = receptionPermissionsView({ ...row, permissions: saved });
   if (!after) return { kind: "invalid" } as const;
-  return { kind: "changed", saved, view: after, modified } as const;
+  const granted = modified.filter((key) => after.grants[key] === true);
+  const revoked = modified.filter((key) => after.grants[key] === false);
+  return { kind: "changed", saved, view: after, modified, granted, revoked } as const;
 }

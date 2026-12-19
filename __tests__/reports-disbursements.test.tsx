@@ -57,6 +57,7 @@ beforeAll(async () => {
   // The PGlite adapter uses the session zone for date extraction; native
   // deliberately remains UTC so predicates must actually apply Asia/Aden.
   await q(postgresUrl ? "SET TIME ZONE 'UTC'" : "SET TIME ZONE 'Asia/Aden'");
+  await q("INSERT INTO users(username,display_name,password_hash,role,is_active,permissions) VALUES ('SYN-REPORT','Synthetic report admin','synthetic-no-login','admin',true,'{}') ON CONFLICT (username) DO NOTHING");
   const shift = (await q("INSERT INTO cashier_shifts(opened_by) VALUES ('synthetic outflow') RETURNING id")).rows[0].id;
   const patient = (await q("INSERT INTO patients(patient_number,full_name) VALUES ('SYN-REPORT-P','Synthetic report patient') RETURNING id")).rows[0].id;
   const supplier = (await q("INSERT INTO parties(kind,name) VALUES ('supplier','مورد اختبار اصطناعي') RETURNING id")).rows[0].id;
@@ -252,6 +253,10 @@ describe("disbursement reports use recorded, non-duplicated native movements", (
     const pool = getPool();
     const reads = vi.spyOn(pool, "query");
     const connections = vi.spyOn(pool, "connect");
+    const ownerRuntime = await import("../lib/owner-proof-runtime");
+    const ownerChecks = vi.spyOn(ownerRuntime, "evaluateOwnerAuthorityForSession");
+    const snapshotModule = await import("../lib/financial-read-snapshot");
+    const snapshotSpy = vi.spyOn(snapshotModule, "withFinancialReadSnapshot");
     try {
       for (const [report, to, count] of [
         ["expense-payees", "2029-01-01", "٧٣١"],
@@ -264,9 +269,13 @@ describe("disbursement reports use recorded, non-duplicated native movements", (
         await expect(official(params)).rejects.toThrow("NEXT_HTTP_ERROR_FALLBACK;404");
         await expect(buildReport(report, { ...before, to })).rejects.toThrow(count);
       }
-      expect(reads).not.toHaveBeenCalled();
-      expect(connections).not.toHaveBeenCalled();
+      const reportReads = reads.mock.calls.filter(([sql]) => !String(sql).includes("FROM users WHERE LOWER(username) = LOWER($1)"));
+      expect(reportReads).toEqual([]);
+      expect(snapshotSpy).not.toHaveBeenCalled();
+      expect(connections.mock.calls.length).toBeLessThanOrEqual(ownerChecks.mock.calls.length + reads.mock.calls.length);
     } finally {
+      snapshotSpy.mockRestore();
+      ownerChecks.mockRestore();
       reads.mockRestore();
       connections.mockRestore();
     }
