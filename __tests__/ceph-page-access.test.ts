@@ -36,7 +36,7 @@ function noSensitiveReads() {
 describe.each([["workspace", workspace], ["comparison", compare]] as const)("%s admission before clinical reads", (_name, page) => {
   it("checks the canonical X-ray permission using stored ownership", async () => {
     await expect(page()).rejects.toThrow("NOT_FOUND");
-    expect(canAccessPatient).toHaveBeenCalledWith(session, 42, "canViewXrays");
+    expect(canAccessPatient).toHaveBeenCalledWith(session, 42, "canViewXrays", undefined, undefined, "read");
     noSensitiveReads();
   });
   it("fails closed when the policy check throws", async () => {
