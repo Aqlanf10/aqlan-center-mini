@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { requireBackupAdminReadOnly } from "@/lib/backupReadOnly";
 import { evaluateOwnerAuthorityForSession } from "@/lib/owner-proof-runtime";
 import { requireSession } from "@/lib/session";
+import { recordAudit } from "@/lib/db";
 import { BodyTooLargeError, readBoundedBody, readJsonBody } from "@/lib/http-body";
 import { DEVICE_RESTORE_CHUNK_BYTES, DEVICE_RESTORE_MAX_BYTES, deviceRestoreConfig } from "@/lib/restore/device-policy";
 import {
@@ -16,7 +17,7 @@ export const runtime = "nodejs";
 const respond = (body: unknown, status = 200) =>
   NextResponse.json(body, { status, headers: { "Cache-Control": "no-store" } });
 
-async function ownerId() {
+async function ownerSession() {
   const auth = await requireBackupAdminReadOnly();
   if (!auth.ok) throw new DeviceRestoreError(auth.reason === "users-unreadable" ? 503 : 401, "لا يمكن التحقق من جلسة المالك.");
   const session = await requireSession();
@@ -27,7 +28,7 @@ async function ownerId() {
   if (!evaluated.isVerifiedOwner) {
     throw new DeviceRestoreError(403, "استعادة ملف من الجهاز متاحة للمالك فقط.");
   }
-  return session.userId;
+  return session;
 }
 
 function failure(error: unknown) {
@@ -39,10 +40,10 @@ function failure(error: unknown) {
 
 export async function GET() {
   try {
-    const actorId = await ownerId();
+    const actor = await ownerSession();
     const config = deviceRestoreConfig();
     if (!config) return respond({ available: false });
-    const status = await deviceRestoreStatus(config, actorId).catch(() => null);
+    const status = await deviceRestoreStatus(config, actor.userId).catch(() => null);
     return status
       ? respond({
           available: true,
@@ -62,7 +63,8 @@ export async function POST(request: Request) {
     if (request.headers.get("sec-fetch-site") !== "same-origin" || !request.headers.get("origin")) {
       return respond({ message: "افتح صفحة الاستعادة من نفس موقع البرنامج." }, 403);
     }
-    const actorId = await ownerId();
+    const actor = await ownerSession();
+    const actorId = actor.userId;
     const config = deviceRestoreConfig();
     if (!config) return respond({ message: "وجهة استعادة معزولة أو نسخة معتمدة غير مهيأة." }, 503);
     const action = request.headers.get("x-aqlan-restore-action");
@@ -81,15 +83,42 @@ export async function POST(request: Request) {
     });
     if (!body || typeof body !== "object") return respond({ message: "طلب غير صالح." }, 400);
     if (action === "start" && typeof body.bytes === "number") {
-      return respond(await startDeviceRestore(config, actorId, body.bytes, body.proof));
+      const result = await startDeviceRestore(config, actorId, body.bytes, body.proof);
+      await recordAudit({
+        action: "backup.device_restore",
+        entity: "backup",
+        entityId: result.phase === "idle" ? "device" : String(result.id ?? "device"),
+        details: { الإجراء: "start", الحجم_بايت: body.bytes },
+        actor: actor.username,
+        actorRole: actor.role,
+      });
+      return respond(result);
     }
     if (typeof body.id === "string" && action === "cancel") {
-      return respond(await cancelDeviceRestoreUpload(config, actorId, body.id));
+      const result = await cancelDeviceRestoreUpload(config, actorId, body.id);
+      await recordAudit({
+        action: "backup.device_restore",
+        entity: "backup",
+        entityId: body.id,
+        details: { الإجراء: "cancel" },
+        actor: actor.username,
+        actorRole: actor.role,
+      });
+      return respond(result);
     }
     if (typeof body.id === "string" && action === "apply" && body.confirm === "isolated-restore") {
-      return respond(await runDeviceRestore(config, actorId, body.id, async () => {
-        if (await ownerId() !== actorId) throw new DeviceRestoreError(403, "لا يمكن التحقق من جلسة المالك.");
-      }));
+      const result = await runDeviceRestore(config, actorId, body.id, async () => {
+        if ((await ownerSession()).userId !== actorId) throw new DeviceRestoreError(403, "لا يمكن التحقق من جلسة المالك.");
+      });
+      await recordAudit({
+        action: "backup.device_restore",
+        entity: "backup",
+        entityId: body.id,
+        details: { الإجراء: "apply", النتيجة: result.phase },
+        actor: actor.username,
+        actorRole: actor.role,
+      });
+      return respond(result);
     }
     return respond({ message: "إجراء الاستعادة غير صالح أو يحتاج تأكيدًا." }, 400);
   } catch (error) { return failure(error); }

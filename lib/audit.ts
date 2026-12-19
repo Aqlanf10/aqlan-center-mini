@@ -132,7 +132,7 @@ export type AuditAction =
   /* (ENDO-2) علاج العصب: فتح النوبة، حفظ سجل زيارة، ملحق، تغيير الحالة، قرار التاج. */
   | "endo.open" | "endo.visit_save" | "endo.addendum" | "endo.status" | "endo.crown"
   | "family.create" | "family.link" | "family.unlink" | "family.guarantor" | "family.rename"
-  | "backup.full_download" | "backup.complete"
+  | "backup.full_download" | "backup.complete" | "backup.device_restore"
   /* إعادة الضبط: مسح البيانات التجريبية كلها — فعلٌ لا يتكرر إلا بقرار المالك. */
   | "system.reset"
   | "hr.staff.create" | "hr.staff.update" | "hr.staff.link_user" | "hr.staff.unlink_user"
@@ -388,6 +388,7 @@ export const AUDIT_LABEL: Record<AuditAction, string> = {
   "family.rename": "تعديل اسم العائلة أو ملاحظتها",
   "backup.full_download": "تنزيل نسخة كاملة (بيانات وأشعّة)",
   "backup.complete": "اكتمال بثّ نسخة كاملة",
+  "backup.device_restore": "استعادة نسخة من الجهاز إلى هدف معزول",
   "diagnosis.create": "فتح نسخة تشخيص",
   "ortho.book_next": "حجز جلسة التقويم القادمة",
   "ortho.baseline": "تسجيل حالة تقويم سابقة (قبل النظام)",
