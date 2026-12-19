@@ -1,6 +1,8 @@
+import { SETTING_DEFAULTS } from "@/lib/settings";
+import { teachingPresentation } from "@/lib/ortho-teaching-presentation";
 import { canAccessPatient } from "@/lib/patient-access";
-import { scannerSources } from "@/lib/mini-ortho-scanner-draft";
-import { canReadScanner, isScannerDraft } from "@/lib/mini-ortho-scanner";
+import { scannerDocuments } from "@/lib/mini-ortho-scanner-draft";
+import { canReadScanner, isScannerDraft, scannerStage } from "@/lib/mini-ortho-scanner";
 import { verifyMiniCephRaster } from "@/lib/mini-ortho-ceph-trace";
 import { verifyMiniFrontalRaster } from "@/lib/mini-ortho-frontal-trace";
 import { verifyMiniFacialRaster, facialViewToPhotoMode } from "@/lib/mini-ortho-facial-trace";
@@ -82,8 +84,10 @@ export async function POST(
     format?: "pptx" | "pdf";
     orthoCaseId?: number | null;
     anonymize?: boolean;
+    educationalOnly?: boolean;
     expectedRevision?: number;
     reviewDrafts?: boolean;
+    detailedPptx?: boolean;
     lang?: "ar" | "en";
     selectedSlideIds?: string[];
     selectedMediaIds?: string[];
@@ -99,7 +103,8 @@ export async function POST(
   if (!body || typeof body !== "object" || Array.isArray(body)) {
     return NextResponse.json({ message: "بيانات الطلب غير صالحة." }, { status: 400, headers: NO_STORE_HEADERS });
   }
-  if ((body.reviewDrafts !== undefined && typeof body.reviewDrafts !== "boolean") ||
+  if ((body.detailedPptx !== undefined && typeof body.detailedPptx !== "boolean") ||
+    (body.reviewDrafts !== undefined && typeof body.reviewDrafts !== "boolean") ||
     (body.expectedRevision !== undefined && !Number.isSafeInteger(body.expectedRevision)) ||
     (body.anonymize !== undefined && typeof body.anonymize !== "boolean") ||
     (body.format !== undefined && body.format !== "pdf" && body.format !== "pptx") ||
@@ -129,7 +134,8 @@ export async function POST(
     return NextResponse.json({ message: "يتجاوز عدد الصور المحددة الحد المتاح للعرض." }, { status: 422, headers: NO_STORE_HEADERS });
   }
   const format = body.format === "pdf" ? "pdf" : "pptx";
-  if (body.anonymize === true) {
+  const teaching = body.educationalOnly === true && body.anonymize === true && body.format === "pptx";
+  if (!teaching && (body.anonymize === true || body.educationalOnly !== undefined)) {
     return NextResponse.json({ code: "DEIDENTIFIED_EXPORT_UNAVAILABLE", message: "إخفاء الهوية للعرض التعليمي غير متاح." },
       { status: 422, headers: NO_STORE_HEADERS });
   }
@@ -162,7 +168,7 @@ export async function POST(
   }
 
   const settings = await getSettingsSafe().catch(() => null);
-  const clinicName = settings?.["clinic.name"]?.trim() ?? "";
+  const clinicName = settings?.["clinic.name"]?.trim() || SETTING_DEFAULTS["clinic.name"];
   const today = clinicDateString(new Date(), CLINIC_TIME_ZONE);
   const activeCase = orthoCaseId === null ? null
     : (await listPatientOrthoCases(patientId, today)).find(c => c.id === orthoCaseId);
@@ -179,8 +185,8 @@ export async function POST(
   const saved = rawRecord.orthoCoreCase?.analyses;
   const sources = activeCase && reviewDrafts && Array.isArray(saved) && saved.some(isScannerDraft) &&
     canReadScanner(evalCreate.access) && await canAccessPatient(session, patientId, "canViewXrays")
-    ? await scannerSources(getPool(), { patientId, caseId: activeCase.id }) : undefined;
-  const { filtered } = filterWorkspaceByPrivacy(rawRecord, evalCreate.access, sources);
+    ? await scannerDocuments(getPool(), { patientId, caseId: activeCase.id }) : undefined;
+  const { filtered } = filterWorkspaceByPrivacy(rawRecord, evalCreate.access, sources?.stages);
 
   const oc = filtered.orthoCoreCase;
   const doctorName = activeCase?.responsibleDoctorName ?? undefined;
@@ -199,6 +205,9 @@ export async function POST(
     elastics: a.elastics && a.elastics !== "none" ? (a.elasticNote ? `${a.elastics} (${a.elasticNote})` : a.elastics) : null,
     done: a.done,
     clinician: a.recordedBy,
+    nextWeeks: a.nextWeeks,
+    progressNotes: format === "pptx" && evalCreate.access?.fields.clinicalNotes && evalCreate.access.fields.internalNotes
+      ? a.note : undefined,
   }));
 
   const derivatives = new Map<number, number>();
@@ -247,7 +256,8 @@ export async function POST(
       const original = displayDocumentId === id && source?.width === size.width && source.height === size.height;
       mediaAssets.push({
         docId: id, title: doc.title, bytes: buf, ext, width: size.width, height: size.height,
-        stage: source?.stage, adjustmentId: doc.adjustmentId,
+        stage: source?.stage ?? scannerStage(doc.photoStage), adjustmentId: doc.adjustmentId,
+        takenOn: doc.takenOn ?? undefined, derived: displayDocumentId !== id || !!doc.parentDocumentId,
         panoramic: doc.kind === "xray" && ["opg", "panoramic", "panoramic_opg"].includes(doc.photoView ?? ""),
         mode: !original ? undefined : ceph ? "ceph" : frontal ? "frontal" : facial ? facialViewToPhotoMode(facial.view) : undefined,
         initialPhoto: doc.kind === "photo" && ["initial", "start", "T0"].includes(doc.photoStage ?? ""),
@@ -262,19 +272,27 @@ export async function POST(
   if (typeof ageNum === "number" && ageNum > 0) ageGenderParts.push(`${ageNum}y`);
   if (patient.gender && patient.gender !== "unknown") ageGenderParts.push(patient.gender);
 
-  const deck = buildCasePresentationDeck({
+  const projected = presentationRecord(filtered, mediaAssets, reviewDrafts);
+  const deck = teaching ? teachingPresentation(projected, lang, reviewDrafts, body.selectedSlideIds) : buildCasePresentationDeck({
     clinicName,
-    patientName: patient.fullName,
-    patientCode: patient.patientNumber ?? `#${patientId}`,
-    patientAgeGender: ageGenderParts.join(" / ") || undefined,
+    patientName: evalCreate.access.fields.identityFields ? patient.fullName : "",
+    patientCode: evalCreate.access.fields.identityFields ? patient.patientNumber ?? "" : "",
+    patientAgeGender: evalCreate.access.fields.identityFields ? ageGenderParts.join(" / ") || undefined : undefined,
     doctorName,
-    record: presentationRecord(filtered, mediaAssets, reviewDrafts),
+    record: projected,
+    includeCephOriginal: true, studio: format === "pptx",
+    brief: format === "pptx" && body.detailedPptx !== true,
+    clinicalNotes: evalCreate.access.fields.clinicalNotes,
     reviewDrafts,
     selectedSlideIds: Array.isArray(body.selectedSlideIds) ? body.selectedSlideIds : undefined,
     lang,
-    sessionSummaries,
+    sessionSummaries, scannerFormats: sources?.formats,
     mediaAssets,
   });
+
+  if (!deck) return NextResponse.json({ message: lang === "ar"
+    ? "لا توجد قياسات رقمية مؤهلة ضمن الاختيار. راجع تحديد الصور والشرائح وخيار المسودات."
+    : "No eligible measurements. Check image, slide and draft selections." }, { status: 422, headers: NO_STORE_HEADERS });
 
   // A failed audit aborts the export before any patient data is returned.
   await insertAuditRow(getPool(), {
@@ -284,7 +302,7 @@ export async function POST(
     entityLabel: `عرض حالة تقويم #${patientId}`,
     details: {
       الصيغة: format,
-      إخفاء_الهوية: false,
+      إخفاء_الهوية: deck.anonymized,
       نسخة_مراجعة: reviewDrafts,
       إصدار_السجل: filtered.revision,
       عدد_الشرائح: deck.slides.length,
@@ -304,8 +322,8 @@ export async function POST(
   }
 
   const pptxBytes = generateEditablePptxBytes(deck);
-  const safeCode = (patient.patientNumber ?? String(patientId)).replace(/[^A-Za-z0-9_-]/g, "");
-  const fileName = `AQLAN-Ortho-Case-${safeCode}.pptx`;
+  const safeCode = (evalCreate.access.fields.identityFields ? patient.patientNumber ?? "Case" : "Case").replace(/[^A-Za-z0-9_-]/g, "");
+  const fileName = deck.anonymized ? "Ortho-Teaching.pptx" : `AQLAN-Ortho-Case-${safeCode}.pptx`;
 
   return new NextResponse(Buffer.from(pptxBytes), {
     status: 200,

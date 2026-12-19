@@ -3,7 +3,7 @@ import type { PresentationMediaAsset } from "./ortho-case-presentation";
 import type { SavedMiniCastDraft } from "./mini-ortho-cast-draft";
 import type { SavedMiniFacialDraft } from "./mini-ortho-facial-draft";
 import type { SavedMiniFrontalDraft } from "./mini-ortho-frontal-draft";
-import { extractUnifiedMiniCastMetrics } from "./mini-ortho-cast-results";
+import { describeMiniCastDraftTitle, extractUnifiedMiniCastMetrics } from "./mini-ortho-cast-results";
 import { facialViewToPhotoMode } from "./mini-ortho-facial-trace";
 import { isScannerDraft } from "./mini-ortho-scanner";
 
@@ -21,6 +21,9 @@ export function presentationRecord(record: OrthoWorkspaceRecord, assets: Present
   const rows = Array.isArray(oc.analyses) ? oc.analyses : [];
   for (const row of rows) {
     if (!row || !active(row) || row.approvalStatus === "archived") continue;
+    // A saved trace never needs pending geometry. Do not export a partial
+    // set of measurements with a different set of points.
+    if (row.suggestedKeys?.length || row.unreviewedKeys?.length) continue;
     const signed = row.status !== "draft" && row.approvedBy && row.approvedAt && (!row.approvalStatus || row.approvalStatus === "approved");
     if (!signed && !(review && row.approvalStatus === "draft")) continue;
     if (row.analysisType === "cephalometric" || row.analysisType === "photo_analysis") {
@@ -59,6 +62,10 @@ export function presentationRecord(record: OrthoWorkspaceRecord, assets: Present
       analyses.push({
         analysisType: cast.input.stage === "mixed" ? "mixed_dentition" : "cast_bolton",
         approvalStatus: "draft", calibrationValid: true, metrics: extractUnifiedMiniCastMetrics(cast),
+        ...(cast.input.stage === "permanent"
+          ? { toothWidths: cast.input.toothWidths, spaceAvailableUpper: cast.input.spaceAvailableUpper,
+              spaceAvailableLower: cast.input.spaceAvailableLower }
+          : { mixedInputs: cast.input.measurements, castTitleAr: describeMiniCastDraftTitle(cast, "ar"), castTitleEn: describeMiniCastDraftTitle(cast, "en") }),
         createdAt: cast.createdAt,
       });
     }

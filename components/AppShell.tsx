@@ -548,6 +548,11 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
       <AiStaffChatModal
         isOpen={aiChatOpen}
         onClose={() => setAiChatOpen(false)}
+        onNavigate={(href, opts) => {
+          router.push(href);
+          if (!opts?.keepOpen) setAiChatOpen(false);
+        }}
+        onRefresh={() => router.refresh()}
       />
 
       {/* شريط سفلي على الهاتف */}

@@ -9,6 +9,9 @@ import { ADMIN_ASSISTANT_SYSTEM_PROMPT, CLINICAL_SCOPE_NOTICE, externalConsultPl
 import type { AiToolContext, StructuredAiResponse } from "@/lib/ai-tools/types";
 import { canAccessPatient } from "@/lib/patient-access";
 import { processAssistantQuery, detectPromptInjection } from "@/lib/assistant-engine";
+import { tryExecuteSuperAgentTurn } from "@/lib/agent/super-agent";
+import { tryHandleGeneralConversation } from "@/lib/agent/general-conversational-ai";
+import { loadPrivateAiConfig, type AiAnswerSourceOrigin } from "@/lib/ai-private-config";
 import { dbTodayISO } from "@/lib/reports";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
 import { AI_CHAT_BODY_LIMIT_BYTES, AI_CHAT_RATE_LIMIT } from "@/lib/security-limits";
@@ -178,7 +181,7 @@ export async function POST(request: Request) {
   if (!settings.enabled) {
     return privateChatJson(
       {
-        message: "خدمة الذكاء الاصطناعي غير مفعّلة في المركز حالياً. يمكن للمدير تفعيلها من شاشة الإعدادات > الذكاء الاصطناعي.",
+        message: "خدمة الذكاء الاصطناعي غير مفعّلة في المركز حالياً. يمكن للمالك تفعيلها من شاشة الإعدادات > الذكاء الاصطناعي.",
       },
       { status: 503 },
     );
@@ -224,6 +227,13 @@ export async function POST(request: Request) {
     }
   }
 
+  const rawSessionId =
+    typeof source.conversationId === "string" && source.conversationId.trim()
+      ? source.conversationId.trim()
+      : typeof source.sessionId === "string" && source.sessionId.trim()
+        ? source.sessionId.trim()
+        : `s_${session.expiresAt}`;
+
   const assistantContext: AiToolContext = {
     userId: user.id,
     username: session.username,
@@ -236,48 +246,100 @@ export async function POST(request: Request) {
     canManageInventory: session.role === "admin" || session.role === "reception",
     todayISO,
     isDbConnected,
+    sessionId: rawSessionId,
     conversationPatientId,
   };
 
   const latestUserMsg = incomingMessages[incomingMessages.length - 1]?.content || "";
 
-  // تنفيذ المعالجة عبر محرك الاستعلامات الداخلي الموحد
-  let response: StructuredAiResponse = await processAssistantQuery(
-    latestUserMsg,
-    assistantContext,
-    incomingMessages,
-  );
+  // تحميل وإنفاذ مفاتيح AQLAN PRIVATE AI الخادمية بعد التحقق من صحة الجلسة وسياق المريض
+  const privateConfig = await loadPrivateAiConfig(isDbConnected);
+  if (!privateConfig.aiAssistantEnabled) {
+    return privateChatJson(
+      {
+        message: "خدمة الذكاء الاصطناعي غير مفعّلة في المركز حالياً. يمكن للمالك تفعيلها من شاشة الإعدادات > الذكاء الاصطناعي.",
+      },
+      { status: 503 },
+    );
+  }
+
+  // 1) مسار المحادثة التوليدية الحرة (General Conversational AI) للأسئلة العامة والمفتوحة والهوية
+  //    بدون إجبار السؤال على المرور بأداة إدارية جامدة!
+  let sourceOrigin: AiAnswerSourceOrigin = "embedded_fallback";
+  const generalTurn = await tryHandleGeneralConversation({
+    query: latestUserMsg,
+    context: assistantContext,
+    history: incomingMessages,
+    privateConfig,
+  });
+
+  // 2) إذا كان الطلب تشغيليًا للبرنامج أو سريريًا من محرك البروتوكولات المدمج عندما يكون النموذج الخاص غير متصل:
+  let response: StructuredAiResponse;
+  if (generalTurn && (generalTurn.sourceOrigin === "private_local_llm" || generalTurn.intent === "general_runtime_truth" || generalTurn.intent !== "clinical_general")) {
+    response = generalTurn;
+    sourceOrigin = generalTurn.sourceOrigin;
+  } else {
+    const superTurn = await tryExecuteSuperAgentTurn({
+      query: latestUserMsg,
+      context: assistantContext,
+      history: incomingMessages,
+      privateConfig,
+    });
+    if (superTurn) {
+      response = superTurn;
+      sourceOrigin = superTurn.toolsUsed && superTurn.toolsUsed.length > 0
+        ? (superTurn.model?.includes(":") ? "private_local_llm" : "clinic_tools_local")
+        : "embedded_fallback";
+    } else {
+      const legacyResp = await processAssistantQuery(
+        latestUserMsg,
+        assistantContext,
+        incomingMessages,
+      );
+      // إرفاق الاستشهادات المرجعية المحلية إن وجدت للسؤال السريري
+      if (generalTurn?.ragCitations && generalTurn.ragCitations.length > 0 && !legacyResp.answer.includes("مراجع مكتبة المركز")) {
+        const citeBlock = `\n\n---\n📚 **مراجع مكتبة المركز المحلية (RAG):**\n${generalTurn.ragCitations.map((h) => `• ${h.citationLabel}`).join("\n")}`;
+        response = { ...legacyResp, answer: `${legacyResp.answer}${citeBlock}` };
+      } else {
+        response = legacyResp;
+      }
+      sourceOrigin = response.toolsUsed && response.toolsUsed.length > 0 ? "clinic_tools_local" : "embedded_fallback";
+    }
+  }
 
   // Only a successful external response may attest to the actual serving provider.
   let externalProviderId: string | undefined;
 
-  /* (P2-11 — قرار المالك) المزوّد الخارجي: Claude للمهام الإدارية فقط.
-     القرار كله في externalConsultPlan (lib/ai-scope):
-     - إداري (تشغيل العيادة): رسالة المستخدم الأخيرة وحدها بعد إزالة الهوية — لا سجلّ قد
-       يحمل نصًّا سريريًّا سابقًا، ولا بيانات من قاعدة المركز.
-     - سريري: لا يخرج إلا بتفعيل `ai.clinical_external` صراحةً، ولحامل هويةٍ سريرية
-       ثابتة (مراجعة P0) — وإلا فالرد من المحرك المحلي مع تنبيهٍ لا يمر صامتًا.
-     وحدّ الثقة الخارجي (P0.4) كما هو: ردّ المزوّد مشورةٌ نصية فقط؛ لا يُستخرج منه JSON
-     ولا تُنفّذ منه أداة. */
+  /* (AQLAN PRIVATE AI — الحاجز الخادمي الصارم للخصوصية)
+     عندما يكون EXTERNAL_AI_ENABLED=false (الوضع الافتراضي PRIVATE MODE):
+     يُمنع منعًا باتًا إجراء أي اتصال خارجي حتى لو وُجدت مفاتيح API محفوظة!
+     وعند تفعيله صراحةً من المالك مستقبلًا:
+     - تظل مشاركة بيانات المرضى (EXTERNAL_PATIENT_DATA_SHARING=false) محظورة دائمًا.
+     - يُفصل تمامًا عن سياق المرضى وأدوات البرنامج وقاعدة البيانات وتاريخ المحادثات المحلية. */
   const clinicalCapability = clinicalCapabilityOf({
     role: session.role,
     doctorPartyId,
   });
-  // Keys saved in the provider registry need not exist in the legacy ai_settings row.
-  // Reading readiness here does not change the external scope decision below.
-  const hasExternalProviderKey = settings.hasKey || await import("@/lib/ai-providers/registry")
-    .then(({ hasEnabledRegistryProviderKey }) => hasEnabledRegistryProviderKey())
-    .catch(() => false);
-  const clinicalExternalAllowed = hasExternalProviderKey
+  const externalAllowedByPrivatePolicy =
+    privateConfig.externalAiEnabled &&
+    (privateConfig.externalAiFallback || !privateConfig.explicitlyConfigured);
+  const hasExternalProviderKey = externalAllowedByPrivatePolicy
+    ? (settings.hasKey || await import("@/lib/ai-providers/registry")
+        .then(({ hasEnabledRegistryProviderKey }) => hasEnabledRegistryProviderKey())
+        .catch(() => false))
+    : false;
+  const clinicalExternalAllowed = hasExternalProviderKey && !privateConfig.explicitlyConfigured
     ? (await getSettingsSafe().catch(() => null))?.["ai.clinical_external"] === "true"
     : false;
-  const plan = externalConsultPlan({
-    intent: response.intent,
-    message: latestUserMsg,
-    hasKey: hasExternalProviderKey,
-    clinicalExternalAllowed,
-    clinicalIdentity: clinicalCapability.ok,
-  });
+  const plan = externalAllowedByPrivatePolicy
+    ? externalConsultPlan({
+        intent: response.intent,
+        message: latestUserMsg,
+        hasKey: hasExternalProviderKey,
+        clinicalExternalAllowed,
+        clinicalIdentity: clinicalCapability.ok,
+      })
+    : { kind: "none" as const };
   if (plan.kind === "clinical_blocked") {
     response = {
       ...response,
@@ -293,25 +355,20 @@ export async function POST(request: Request) {
       // Both external paths require the registered-name dictionary. On lookup failure,
       // the outer catch preserves the local response and sends nothing externally.
       const names = await personNameTokens();
-      // Name matching needs both joined forms and the original fragments around
-      // formatting controls. Strip the controls afterwards, before structured
-      // identifiers (patient numbers, email and phone) are redacted.
       const sanitize = (content: string) => deIdentifyClinicalContext(
         stripPrivacyFormattingControls(redactPersonNames(content, names)),
       );
-      const outboundMessages: AiChatMessage[] = plan.kind === "clinical"
-        ? [
-          { role: "system", content: DENTAL_ASSISTANT_SYSTEM_PROMPT },
-          // تعقيم كامل سجل المحادثة قبل إرساله — ورسائل system من العميل أُسقطت أصلًا (P0.5).
-          ...incomingMessages.map((m) => ({ role: m.role, content: sanitize(m.content) })),
-        ]
-        : [
-          { role: "system", content: ADMIN_ASSISTANT_SYSTEM_PROMPT },
-          // أسماء المسجّلين في المركز تُقنَّع أولًا، ثم الهواتف والأرقام والبريد.
-          // Fail closed: an unavailable name dictionary must never be treated as empty.
-          // The outer catch retains the local response without calling the external provider.
-          { role: "user", content: sanitize(latestUserMsg) },
-        ];
+      // في وضع AQLAN PRIVATE AI الصريح: لا يُرسل سجل المحادثات المحلية للمزود الخارجي أبدًا
+      const outboundMessages: AiChatMessage[] =
+        plan.kind === "clinical" && !privateConfig.explicitlyConfigured
+          ? [
+              { role: "system", content: DENTAL_ASSISTANT_SYSTEM_PROMPT },
+              ...incomingMessages.map((m) => ({ role: m.role, content: sanitize(m.content) })),
+            ]
+          : [
+              { role: "system", content: ADMIN_ASSISTANT_SYSTEM_PROMPT },
+              { role: "user", content: sanitize(latestUserMsg) },
+            ];
 
       const cloudResult = await aiChat({
         messages: outboundMessages,
@@ -320,11 +377,11 @@ export async function POST(request: Request) {
       });
 
       if (cloudResult.ok && cloudResult.content.trim()) {
-        // aiChat delegates to the registry here; do not infer provider from model or settings.
         if ("providerId" in cloudResult && typeof cloudResult.providerId === "string"
           && /^[a-z0-9_-]{2,50}$/i.test(cloudResult.providerId) && cloudResult.providerId !== "none") {
           externalProviderId = cloudResult.providerId;
         }
+        sourceOrigin = "external_provider_isolated";
         response = {
           ...response,
           answer: cloudResult.content.trim(),
@@ -361,10 +418,22 @@ export async function POST(request: Request) {
     // فشل التدقيق لا يعطل خدمة المساعد
   }
 
+  const sourceLabelAr =
+    sourceOrigin === "private_local_llm"
+      ? `🔒 محلي خاص (${response.model || privateConfig.activeLocalModel})`
+      : sourceOrigin === "clinic_tools_local"
+        ? "🏥 بيانات وأدوات المركز المحلية"
+        : sourceOrigin === "external_provider_isolated"
+          ? `🌐 مزود خارجي معزول (بلا بيانات مرضى)`
+          : "🛡️ المحرك المحلي الاحتياطي (PRIVATE MODE)";
+
   return privateChatJson({
     ok: true,
     reply: response.answer, // للحفاظ على التوافق الرجعي
     ...response,
+    sourceOrigin,
+    sourceLabelAr,
+    privateMode: !privateConfig.externalAiEnabled,
     ...(externalProviderId ? { providerId: externalProviderId } : {}),
     latencyMs: Date.now() - started,
   });

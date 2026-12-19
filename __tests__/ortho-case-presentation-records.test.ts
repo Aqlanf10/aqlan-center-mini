@@ -1,3 +1,4 @@
+import { teachingPresentation } from "../lib/ortho-teaching-presentation";
 import { clinicalWorkspaceAccess } from "../lib/ortho-privacy";
 import { filterWorkspaceByPrivacy } from "../lib/ortho-workspace-store";
 import { presentationRecord } from "../lib/ortho-presentation-records";
@@ -238,4 +239,95 @@ it("respects the chart image and plan permissions even in a clinical review copy
   const record = presentationRecord(filtered, [], true);
   const deck = buildCasePresentationDeck({...data,record,reviewDrafts:true,selectedSlideIds:caseReportSections.map(s=>s.id)});
   expect(deck.slides.map(s=>s.id)).toEqual(["cover"]);
+});
+
+function readPresentation(deck: ReturnType<typeof buildCasePresentationDeck>) {
+  const dir = mkdtempSync(join(tmpdir(), "ortho-slides-"));
+  try {
+    const file = join(dir, "test.pptx");
+    writeFileSync(file, generateEditablePptxBytes(deck));
+    return {
+      files: execFileSync("unzip", ["-Z1", file], { encoding: "utf8" }),
+      xml: execFileSync("unzip", ["-p", file, "*.xml", "*.rels"], { encoding: "utf8" }),
+    };
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+
+it("exports the selected original and a single matching reviewed plane with the saved Wits row", () => {
+  const data = fixture();
+  const asset = { docId: 81, title: "SYN-XR", mode: "ceph" as const, stage: "T1", width: 2, height: 1,
+    ext: "png" as const, bytes: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAAD0lEQVR4nGMUsalgYGAAAAOSAMrfzQRPAAAAAElFTkSuQmCC", "base64") };
+  const row = { linkedMediaId: "doc-81", stage: "T1", rasterWidth: 2, rasterHeight: 1, calibrationValid: true,
+    analysisType: "cephalometric", approvalStatus: "approved", approvedAt: "2026-01-01", approvedBy: "Synthetic",
+    landmarks: { OcclP: { x: .25, y: .75 }, OcclA: { x: .75, y: .25 }, U6: {x:.1, y:.9}, U1Tip: {x:.9, y:.9} },
+    metrics: [{ key: "WITS_MM", value: 0, unit: "mm", normRange: "SYN-NORM", interpretation: "SYN-INTERP" },
+      {key:"SYN-MISSING", value:null, unit:"mm"}] };
+  const other = { ...row, landmarks: { B: { x: .11, y: .5 } }, metrics: [{ key: "SYN-OTHER", value: 42, unit: "deg" }] };
+  data.record.orthoCoreCase = { analyses: [{...other, suggestedKeys:["B"]}, {...other, unreviewedKeys:["B"]},
+    {...other, linkedMediaId:"doc-82"}, {...other, stage:"T2"}, row] };
+  const record = presentationRecord(data.record, [asset], true);
+  const {xml} = readPresentation(buildCasePresentationDeck({ ...data, record, mediaAssets:[asset],
+    includeCephOriginal:true, reviewDrafts:true }));
+  expect(xml.match(/<p:pic>/g)).toHaveLength(2);
+  expect(xml.match(/name="Trace"/g)).toHaveLength(1);
+  expect(xml).not.toMatch(/Point-B|SYN-OTHER|SYN-MISSING/);
+  for (const t of ["WITS_MM", "0", "mm", "SYN-NORM", "SYN-INTERP"]) expect(xml).toContain(`<a:t>${t}</a:t>`);
+  const [x,y,w,h] = xml.match(/<p:pic>[\s\S]*?<a:off x="(\d+)" y="(\d+)"\/><a:ext cx="(\d+)" cy="(\d+)"\/>/)!.slice(1).map(Number);
+  expect(w).toBe(h * 2);
+  const dx = Math.round(w / 4), dy = Math.round(h / 4);
+  expect(xml).toContain(`<a:xfrm flipV="1"><a:off x="${x+dx}" y="${y+dy}"/><a:ext cx="${Math.round(w*.75)-dx}" cy="${Math.round(h*.75)-dy}"/>`);
+});
+
+it("limits teaching XML to known numeric measures in the requested sections with no media or free text", () => {
+  const {record} = fixture();
+  const source = { analysisType:"cephalometric", approvalStatus:"draft", approvedBy:null, stage:"SYN-PRIVATE",
+    linkedMediaId:"doc-73", templateName:"SYN-TITLE", calibrationValid:false, metrics:[
+      {key:"SNA", labelEn:"SYN-NAME", interpretation:"SYN-NOTE", value:0, unit:"deg"},
+      {key:"WITS_MM", value:1, unit:"mm"}, {key:"SYN-OTHER", value:3, unit:"deg"},
+      {key:"ANB", value:null, unit:"deg"}, {key:"SNB", value:2, unit:"SYN-UNIT"},
+    ] };
+  record.orthoCoreCase = {analyses:[source]};
+  expect(teachingPresentation(record,"en",false)).toBeNull();
+  expect(teachingPresentation(record,"en",true,["model_results"])).toBeNull();
+  const {xml, files} = readPresentation(teachingPresentation(record,"en",true,["ceph_results"])!);
+  expect(xml).toContain("<a:t>SNA</a:t>");
+  expect(xml).toContain("<a:t>0</a:t>");
+  expect(xml).toContain("Draft for review");
+  expect(xml).not.toMatch(/SYN-|doc-73|WITS_MM|<a:t>ANB|<a:t>SNB|<p:pic>/);
+  expect(files).not.toContain("ppt/media/");
+});
+
+it("carries documented interview, exam, findings, plan and follow-up into editable slides", () => {
+  const data = fixture();
+  data.record.orthoCoreCase = {
+    questionnaire:{ dentalHistory:{status:"recorded",value:"SYN-DENTAL"}, medicalHistory:{status:"empty",value:""} },
+    clinicalExam:{intraoral:{midlineUpper:{status:"finding",value:"SYN-MIDLINE"}},extraoral:{smileArc:{status:"normal"}}},
+    diagnosis:{objectiveFindingsSummary:"SYN-FINDINGS"}, treatmentPlan:{referrals:["SYN-REFER"]},
+    retention:{finalOutcomeVsGoals:"SYN-OUTCOME", followUpSchedule:[{intervalLabel:"SYN-RECALL",dueDate:"2027-03-23"}]},
+  };
+  data.record.questionnaire.medicalAlertsSummary = "SYN-STALE";
+  const xml = readPresentation(buildCasePresentationDeck({...data,reviewDrafts:true})).xml;
+  for (const t of ["SYN-DENTAL","SYN-MIDLINE","Normal","SYN-FINDINGS","SYN-REFER","SYN-OUTCOME","SYN-RECALL","2027-03-23"])
+    expect(xml).toContain(t);
+  expect(xml).not.toContain("SYN-STALE");
+  expect(readPresentation(buildCasePresentationDeck(data)).xml).not.toMatch(/SYN-FINDINGS|SYN-REFER/);
+});
+
+it("keeps incomplete saved Bolton inputs incomplete and includes only recorded visit phases in the log", () => {
+  const data = fixture();
+  data.record.orthoCoreCase = {analyses:[{
+    analysisType:"cast_bolton", approvalStatus:"approved", approvedAt:"2026-02-22", approvedBy:"Synthetic",
+    toothWidths:{11:8.4,21:8.1,46:null}, spaceAvailableUpper:0, spaceAvailableLower:null,
+    calibrationValid:true, metrics:[], stage:"T1",
+  }]};
+  const deck = buildCasePresentationDeck({...data, selectedSlideIds:["model_results","sessions_timeline"],
+    sessionSummaries:[{id:1,visitNumber:1,date:"2026-02-01",phase:"aligning"},
+      {id:2,visitNumber:2,date:"2026-02-22",upperWire:"SYN-WIRE"}]});
+  const {xml} = readPresentation(deck);
+  expect(xml).toContain("11 · 8.4");
+  expect(xml).toContain("21 · 8.1");
+  expect(xml).not.toContain("46 ·");
+  expect(xml).not.toContain("Bolton Anterior Ratio");
+  expect(deck.slides[1].tables?.[0].rows).toEqual([["Upper","0"]]);
+  expect(deck.slides[2].tables?.[0].rows[1]).toEqual(["2","2026-02-22","—","SYN-WIRE","—","—"]);
 });

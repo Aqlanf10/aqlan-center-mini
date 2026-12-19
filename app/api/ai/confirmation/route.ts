@@ -8,6 +8,7 @@ import { verifyToolConfirmation } from "@/lib/ai-confirmation";
 import { executeAiTool } from "@/lib/ai-tools/registry";
 import { resolveToolPolicy } from "@/lib/ai-tools/policy";
 import type { AiToolContext } from "@/lib/ai-tools/types";
+import { loadPrivateAiConfig } from "@/lib/ai-private-config";
 import { dbTodayISO } from "@/lib/reports";
 
 export const dynamic = "force-dynamic";
@@ -72,6 +73,15 @@ export async function POST(request: Request) {
     return NextResponse.json(
       { message: "ليس لديك صلاحية تنفيذ إجراءات المساعد الذكي." },
       { status: 403 },
+    );
+  }
+
+  // إنفاذ مفاتيح المالك على الخادم: إيقاف المساعد أو إيقاف AI Actions يمنع تنفيذ أي تأكيد معلق
+  const privateConfig = await loadPrivateAiConfig();
+  if (!privateConfig.aiAssistantEnabled || !privateConfig.aiActionsEnabled) {
+    return NextResponse.json(
+      { message: "تنفيذ إجراءات المساعد الذكي موقوف حاليًا من إعدادات المالك." },
+      { status: 503 },
     );
   }
 

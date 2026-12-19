@@ -1118,6 +1118,7 @@ function PatientOrthoWorkspace({ patientId, pendingAssessments, context, onConte
                                   {" · "}{entry.recordedBy}
                                 </p>
 
+                                {entry.note && <p className="mt-1 whitespace-pre-line break-words text-xs text-slate-700">{entry.note}</p>}
                                 {/* صور الجلسة */}
                                 {row.photosVisible !== false && entry.photos.length > 0 ? (
                                   <div className="mt-2.5 grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 gap-2">
@@ -1793,6 +1794,12 @@ export function AdjustmentForm({ caseRow, today, wires, patientId, onSaved, onEr
   );
   const [elasticNote, setElasticNote] = form.field("elasticNote", previousAdjustment ? previousAdjustment.elasticNote ?? "" : baselineElasticNote);
   const [done, setDone] = form.field("done", "");
+  // Keep the existing clinical note contract. Never copy these details from a previous visit.
+  const detailLabels = ["نوع الزيارة", "مرحلة المصففات", "تفاصيل التفعيل", "الأجهزة المساعدة", "تعليمات المطاطات",
+    "التعاون", "الأعراض أو الأعطال", "التغير منذ الجلسة السابقة", "خطة الزيارة القادمة", "تاريخ العودة المقترح", "ملاحظات التطور"];
+  const [details, setDetails] = form.field<Record<string,string>>("visitDetails", {});
+  const note = detailLabels.filter(label => details[label]?.trim())
+    .map(label => label + " · " + details[label].trim()).join("\n");
   const [nextWeeks, setNextWeeks] = form.field("nextWeeks", String(previousAdjustment?.nextWeeks ?? 4));
   const saving = form.draft.busy;
 
@@ -1843,6 +1850,10 @@ export function AdjustmentForm({ caseRow, today, wires, patientId, onSaved, onEr
       if (form.editable()) onError("اختر صنف المطاطات لهذه الجلسة؛ وصف خط الأساس لا يحدّد الصنف تلقائيًا.");
       return;
     }
+    if (note.length > 300 || done.trim().length > 400) {
+      if (form.editable()) onError("اختصر تفاصيل الجلسة إلى 300 حرف وما نُفّذ إلى 400 حرف لحفظ النص كاملاً.");
+      return;
+    }
     const operation = form.begin(caseRow.status === "active" || caseRow.status === "retention");
     if (!operation) return;
     const submittedPhotos = [...queue];
@@ -1851,7 +1862,7 @@ export function AdjustmentForm({ caseRow, today, wires, patientId, onSaved, onEr
       const response = await fetch(`/api/ortho/${caseRow.id}`, {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ doneOn, phase: doneOn === today ? caseRow.phase : null, upperWire, lowerWire, elastics, elasticNote, done,
-          nextWeeks: Number(nextWeeks) || 4 }),
+          ...(note ? { note } : {}), nextWeeks: Number(nextWeeks) || 4 }),
       });
       if (!form.checkHeaders(response, operation)) return;
       const payload = await response.json().catch(() => null);
@@ -2152,6 +2163,22 @@ export function AdjustmentForm({ caseRow, today, wires, patientId, onSaved, onEr
           className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs" />
       </label>
 
+      <details className="mb-2 rounded-xl border border-slate-200 bg-white px-3 py-2">
+        <summary className="cursor-pointer text-xs font-bold text-navy-900">تفاصيل الجلسة والمتابعة</summary>
+        <p className="my-2 text-xs text-slate-600">تُحفظ البنود المعبأة في ملاحظة الشدّة. تاريخ العودة المقترح لا يحجز موعدًا.</p>
+        <div className="grid gap-2 sm:grid-cols-2">
+          {detailLabels.map(label => <label key={label} className="text-xs text-slate-700">
+            {label}
+            <input type={label === "تاريخ العودة المقترح" ? "date" : "text"} aria-label={label}
+              value={details[label] ?? ""} maxLength={300}
+              onChange={event => setDetails({ ...details, [label]: event.target.value })}
+              className="mt-1 w-full rounded-lg border border-slate-200 px-2 py-1.5" />
+          </label>)}
+        </div>
+        <p aria-live="polite" className={note.length > 300 ? "text-xs text-red-700" : "text-xs text-slate-600"}>
+          {note.length} من 300 حرف مع العناوين
+        </p>
+      </details>
       {/* Classic Chairside Quick-Procedure, Auxiliaries & Cooperation Chips (collapsible to preserve compact mobile viewport) */}
       <details className="mb-1.5 rounded-xl border border-slate-200 bg-white/90 px-2.5 py-1.5">
         <summary className="cursor-pointer text-[10px] font-bold text-slate-600">

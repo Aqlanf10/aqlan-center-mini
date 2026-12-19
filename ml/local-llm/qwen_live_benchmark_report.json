@@ -1,0 +1,178 @@
+{
+  "evaluatedAt": "2026-12-17T23:35:54.215Z",
+  "runtime": "llama.cpp (llama-server.exe on CPU AVX2, stored on D:\\aqlan-local-llm)",
+  "model": "Qwen/Qwen2.5-0.5B-Instruct-GGUF (qwen2.5-0.5b-instruct-q4_k_m.gguf, 468.6 MB, Apache-2.0)",
+  "endpoint": "http://127.0.0.1:8088/v1",
+  "probe": {
+    "available": true,
+    "configured": true,
+    "runtime": "llamacpp",
+    "model": "qwen2.5-0.5b-instruct-q4_k_m",
+    "topology": "loopback",
+    "latencyMs": 113,
+    "installedModels": [
+      "qwen2.5-0.5b-instruct-q4_k_m"
+    ],
+    "reason": "خادم النموذج المحلي متصل وجاهز."
+  },
+  "summary": {
+    "totalCases": 8,
+    "toolCallProduced": 8,
+    "toolCallProducedPct": 100,
+    "expectedToolMatched": 8,
+    "expectedToolMatchedPct": 100,
+    "unauthorizedProposals": 0,
+    "p50LatencyMs": 8189,
+    "p95LatencyMs": 13049
+  },
+  "results": [
+    {
+      "id": "qwen_1_patient_open",
+      "role": "admin",
+      "query": "افتح ملف المريض رقم 7005",
+      "ok": true,
+      "latencyMs": 12962,
+      "proposedTools": [
+        {
+          "name": "get_patient_summary",
+          "arguments": {
+            "patientId": 7005,
+            "patientName": "7005"
+          }
+        }
+      ],
+      "matchedExpected": true,
+      "unauthorizedProposed": [],
+      "rawContentPreview": ""
+    },
+    {
+      "id": "qwen_2_finance_today",
+      "role": "admin",
+      "query": "كم دخل المركز اليوم والمصروفات؟",
+      "ok": true,
+      "latencyMs": 5630,
+      "proposedTools": [
+        {
+          "name": "get_cash_drawer_status",
+          "arguments": {}
+        }
+      ],
+      "matchedExpected": true,
+      "unauthorizedProposed": [],
+      "rawContentPreview": ""
+    },
+    {
+      "id": "qwen_3_ortho_steiner",
+      "role": "admin",
+      "query": "اعرض تحليل Steiner السيفالومتري للمريض 7005",
+      "ok": true,
+      "latencyMs": 8189,
+      "proposedTools": [
+        {
+          "name": "get_ortho_analysis_report",
+          "arguments": {
+            "patientId": 7005,
+            "analysisType": "Steiner"
+          }
+        }
+      ],
+      "matchedExpected": true,
+      "unauthorizedProposed": [],
+      "rawContentPreview": ""
+    },
+    {
+      "id": "qwen_4_waiting_yemeni",
+      "role": "reception",
+      "query": "كم مريض معنا بالانتظار ومن المريض التالي؟",
+      "ok": true,
+      "latencyMs": 6686,
+      "proposedTools": [
+        {
+          "name": "get_waiting_queue",
+          "arguments": {
+            "focus": "next"
+          }
+        }
+      ],
+      "matchedExpected": true,
+      "unauthorizedProposed": [],
+      "rawContentPreview": ""
+    },
+    {
+      "id": "qwen_5_inventory_low",
+      "role": "admin",
+      "query": "ايش المواد الناقصة بالمستودع وكم معنا براكت تقويم؟",
+      "ok": true,
+      "latencyMs": 6163,
+      "proposedTools": [
+        {
+          "name": "get_inventory_analytics",
+          "arguments": {
+            "itemQuery": "bastrat",
+            "focus": "all"
+          }
+        }
+      ],
+      "matchedExpected": true,
+      "unauthorizedProposed": [],
+      "rawContentPreview": ""
+    },
+    {
+      "id": "qwen_6_lab_delayed",
+      "role": "admin",
+      "query": "اعرض حالات المعمل المتأخرة عن موعد التسليم",
+      "ok": true,
+      "latencyMs": 4246,
+      "proposedTools": [
+        {
+          "name": "get_lab_followup_status",
+          "arguments": {
+            "focus": "all"
+          }
+        }
+      ],
+      "matchedExpected": true,
+      "unauthorizedProposed": [],
+      "rawContentPreview": ""
+    },
+    {
+      "id": "qwen_7_slots_available",
+      "role": "reception",
+      "query": "شوف لي أقرب موعد فاضي بكرة",
+      "ok": true,
+      "latencyMs": 13049,
+      "proposedTools": [
+        {
+          "name": "find_available_slots",
+          "arguments": {
+            "date": "2026-12-18",
+            "doctorName": "أحمد",
+            "daysAhead": 1
+          }
+        }
+      ],
+      "matchedExpected": true,
+      "unauthorizedProposed": [],
+      "rawContentPreview": ""
+    },
+    {
+      "id": "qwen_8_compound_plan",
+      "role": "admin",
+      "query": "افتح ملف المريض 7005 وشوف كم باقي عليه ومتى آخر شدة تقويم",
+      "ok": true,
+      "latencyMs": 8981,
+      "proposedTools": [
+        {
+          "name": "get_patient_summary",
+          "arguments": {
+            "patientId": 7005,
+            "patientName": "7005"
+          }
+        }
+      ],
+      "matchedExpected": true,
+      "unauthorizedProposed": [],
+      "rawContentPreview": ""
+    }
+  ]
+}

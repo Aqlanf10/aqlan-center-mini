@@ -21,3 +21,18 @@ backups/
 
 # Generated, allowlisted dependency security evidence
 .dependency-audit/
+
+# أوزان النماذج اللغوية المحلية الكبيرة ومخرجات التدريب — لا تُرفع إلى GitHub أبدًا
+*.gguf
+*.safetensors
+*.pt
+*.pth
+*.onnx
+ml/local-llm/models/
+ml/local-llm/checkpoints/
+ml/local-llm/outputs/
+ml/local-llm/data/train.jsonl
+ml/local-llm/data/val.jsonl
+ml/local-llm/data/test_independent.jsonl
+ml/local-llm/data/sft_chatml_train.jsonl
+ml/local-llm/data/sft_chatml_val.jsonl
