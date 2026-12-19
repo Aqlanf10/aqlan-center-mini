@@ -68,6 +68,7 @@ export default function StaffPermissionsSection({ onClose, onEditReception, onNa
   const [labNavigationBlocked, setLabNavigationBlocked] = useState(false);
   const [financeNavigationBlocked, setFinanceNavigationBlocked] = useState(false);
   const [roleGrantsBlocked, setRoleGrantsBlocked] = useState(false);
+  const [roleAuditRevision, setRoleAuditRevision] = useState(0);
   const [reload, setReload] = useState(0);
   const [openingProfile, setOpeningProfile] = useState(false);
 
@@ -120,6 +121,7 @@ export default function StaffPermissionsSection({ onClose, onEditReception, onNa
   function select(id: number | null) {
     if (id === selectedId || navigationBlocked) return;
     setSelectedId(id);
+    setRoleAuditRevision(0);
     setView(null);
     setAudit(null);
     setDraft(null);
@@ -310,6 +312,7 @@ export default function StaffPermissionsSection({ onClose, onEditReception, onNa
                 role={selected.role as ManagedStaffRole}
                 tab="permissions"
                 onNavigationBlockedChange={setRoleGrantsBlocked}
+                onSaved={() => setRoleAuditRevision((n) => n + 1)}
                 moduleExtras={selected.role === "doctor" ? {
                   patients: <>
                     <DoctorPatientCreationPermission staffId={selected.id} editors={doctorEditors} onNavigationBlockedChange={setPatientNavigationBlocked} />
@@ -500,10 +503,12 @@ export default function StaffPermissionsSection({ onClose, onEditReception, onNa
             <div id="staff-history-panel" role="tabpanel" aria-labelledby="staff-history-tab" hidden={tab !== "history"} className="space-y-3">
               {selected && activeReceptionId === null && (
                 <RolePermissionsEditor
-                  key={`role-history-${selected.id}`}
+                  key={`role-history-${selected.id}-${roleAuditRevision}`}
                   staffId={selected.id}
                   role={selected.role as ManagedStaffRole}
                   tab="history"
+                  historyActive={tab === "history"}
+                  refreshHistory={roleAuditRevision > 0}
                 />
               )}
               {activeReceptionId !== null && (

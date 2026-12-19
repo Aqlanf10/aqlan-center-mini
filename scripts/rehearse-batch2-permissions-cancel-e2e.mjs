@@ -597,6 +597,25 @@ async function main() {
         await permissions.last().waitFor();
         assert(await permissions.count() === 10, `All modules rendered on direct entry for ${username}`);
       }
+      // The previous loop leaves the synthetic, non-owner admin selected.
+      const history = panel.locator("#staff-history-panel");
+      await panel.getByRole("tab", { name: "سجل التغييرات" }).click();
+      await history.getByRole("button", { name: "تحميل سجل صلاحيات الدور" }).click();
+      await history.getByText("لا توجد تغييرات صلاحيات تفصيلية مسجّلة لهذا الموظف بعد.").waitFor();
+      await panel.getByRole("tab", { name: "الصلاحيات", exact: true }).click();
+      const auditToggle = panel.getByRole("checkbox", { name: "عرض سجل التدقيق والرقابة", exact: true });
+      assert(await auditToggle.isChecked(), "Synthetic admin starts with inherited audit read");
+      await auditToggle.uncheck();
+      const auditReason = "اختبار ظهور سجل المدير فور الحفظ";
+      await panel.getByLabel("سبب تغيير صلاحيات مدير", { exact: true }).fill(auditReason);
+      const [savedRole] = await Promise.all([
+        aqlanPage.waitForResponse(res => new URL(res.url()).pathname === "/api/staff-access/1/role-grants" && res.request().method() === "PATCH"),
+        panel.getByRole("button", { name: "حفظ صلاحيات مدير", exact: true }).click(),
+      ]);
+      assert(savedRole.status() === 200, "Role permission saved with reason");
+      await panel.getByRole("tab", { name: "سجل التغييرات" }).click();
+      await history.getByText(`سبب التغيير: ${auditReason}`, { exact: true }).waitFor();
+      console.log("✓ Previously loaded non-owner admin history refreshes after the owner's saved role change");
       await otherPage.goto(`${baseUrl}/settings/staff-access`);
       await otherPage.getByRole("heading", { name: "الطاقم والصلاحيات" }).waitFor();
       assert(await otherPage.locator("#staff-permissions").count() === 0, "Non-owner admin cannot see central editor");

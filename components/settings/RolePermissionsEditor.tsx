@@ -36,12 +36,18 @@ export default function RolePermissionsEditor({
   tab,
   onNavigationBlockedChange,
   moduleExtras,
+  onSaved,
+  historyActive = false,
+  refreshHistory = false,
 }: {
   staffId: number;
   role: ManagedStaffRole;
   tab: "permissions" | "history";
   onNavigationBlockedChange?: (blocked: boolean) => void;
   moduleExtras?: Partial<Record<ClassicPermissionSectionId, ReactNode>>;
+  onSaved?: () => void;
+  historyActive?: boolean;
+  refreshHistory?: boolean;
 }) {
   const [view, setView] = useState<RoleGrantView | null>(null);
   const [draft, setDraft] = useState<Record<string, boolean> | null>(null);
@@ -54,6 +60,7 @@ export default function RolePermissionsEditor({
   const [reload, setReload] = useState(0);
   const [audit, setAudit] = useState<RoleAuditEntry[] | null>(null);
   const [auditLoading, setAuditLoading] = useState(false);
+  const [auditRequest, setAuditRequest] = useState(0);
 
   const specs = ROLE_PERMISSION_SPECS[role];
   const specMap = rolePermissionSpecMap(role);
@@ -61,6 +68,7 @@ export default function RolePermissionsEditor({
   const url = `/api/staff-access/${staffId}/role-grants`;
 
   useEffect(() => {
+    if (tab !== "permissions") return;
     const cancel = new AbortController();
     setView(null);
     setDraft(null);
@@ -86,7 +94,7 @@ export default function RolePermissionsEditor({
         }
       });
     return () => cancel.abort();
-  }, [staffId, role, url, reload]);
+  }, [staffId, role, url, reload, tab]);
 
   const changes =
     view && draft && view.id === staffId
@@ -109,23 +117,33 @@ export default function RolePermissionsEditor({
     setAuditPendingNotice(false);
   }
 
-  async function loadAudit() {
-    if (busy || auditLoading) return;
+  useEffect(() => {
+    if (tab !== "history" || !historyActive || (!refreshHistory && auditRequest === 0)) {
+      setAuditLoading(false);
+      return;
+    }
+    const request = new AbortController();
     setAuditLoading(true);
     setError("");
-    try {
-      const res = await fetch(`${url}?view=audit`, { cache: "no-store" });
-      const js = await res.json();
-      if (!res.ok || js.staffId !== staffId || !Array.isArray(js.audit)) {
-        throw new Error(js.message ?? "تعذّر تحميل سجل تغييرات الصلاحيات.");
-      }
-      setAudit(js.audit);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "تعذّر تحميل سجل تغييرات الصلاحيات.");
-    } finally {
-      setAuditLoading(false);
-    }
-  }
+    void fetch(`${url}?view=audit`, { cache: "no-store", signal: request.signal })
+      .then(async (res) => {
+        const js = await res.json();
+        if (!res.ok || js.staffId !== staffId || !Array.isArray(js.audit)) {
+          throw new Error(js.message ?? "تعذّر تحميل سجل تغييرات الصلاحيات.");
+        }
+        if (!request.signal.aborted) setAudit(js.audit);
+      })
+      .catch((e) => {
+        if (!request.signal.aborted) {
+          setAudit(null);
+          setError(e instanceof Error ? e.message : "تعذّر تحميل سجل تغييرات الصلاحيات.");
+        }
+      })
+      .finally(() => {
+        if (!request.signal.aborted) setAuditLoading(false);
+      });
+    return () => request.abort();
+  }, [auditRequest, historyActive, refreshHistory, staffId, tab, url]);
 
   async function save() {
     if (busy || auditLoading || !view || !draft || !changes.length || !reason.trim() || missingPrerequisites.length > 0) {
@@ -158,7 +176,7 @@ export default function RolePermissionsEditor({
       setView(js.staff);
       setDraft({ ...js.staff.grants });
       setReason("");
-      setAudit(null);
+      onSaved?.();
       if (js.auditPending === true) {
         setAuditPendingNotice(true);
         setStatus("حُفظ السحب العاجل للصلاحيات؛ سيكتمل إثبات السجل تلقائيًا عند توفر التدقيق.");
@@ -183,7 +201,7 @@ export default function RolePermissionsEditor({
         <button
           type="button"
           disabled={busy || auditLoading}
-          onClick={() => void loadAudit()}
+          onClick={() => setAuditRequest((n) => n + 1)}
           className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-bold"
         >
           {auditLoading ? "جارٍ التحميل…" : "تحميل سجل صلاحيات الدور"}
