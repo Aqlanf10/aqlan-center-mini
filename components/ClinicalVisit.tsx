@@ -26,7 +26,7 @@ import { canViewMoney, isAdmin } from "@/lib/roles";
 import { Icon } from "./Icon";
 import { ELASTIC_LABEL, PHASE_LABEL, type ElasticClass, type OrthoPhase } from "@/lib/ortho";
 import { VisitPhraseField as Field } from "./VisitPhraseField";
-import { VisitPlanRequirements } from "./VisitPlanRequirements";
+import { VisitPlanRequirements, VisitPlanRequirementsNote } from "./VisitPlanRequirements";
 import { VisitMaterials } from "./VisitMaterials";
 import { ServiceSelect } from "./ServiceSelect";
 import { hasUnresolvedClinicalFinance, hasVerifiedClinicalCoverage, visitSignatureBlock } from "./invoice-clinical-readiness";
@@ -289,6 +289,19 @@ export function ClinicalVisit({ visitId, onSigned, autoReview = false, expectedP
    * وaddPlannedItem() أدناه. زيارةٌ بأسطرٍ من خططٍ بعملاتٍ مختلفة تعرض
    * كل سطرٍ بعملته، والتوقيع المختلط يظل مرفوضًا من الخادم كما هو. */
   const [services, setServices] = useState<Service[]>([]);
+  // Presentation only: keep catalogue outcomes scoped to the existing read owner.
+  const [catalogRead, setCatalogRead] = useState<{
+    owner: typeof owner; status: "loading" | "ready" | "denied" | "failed";
+  } | null>(null);
+  const catalogStatus = catalogRead?.owner === owner ? catalogRead.status : "loading";
+  const retainedCatalog = loadedOwner === owner && services.length > 0;
+  const catalogNotice = catalogStatus === "denied"
+    ? retainedCatalog ? "لم يُسمح بقراءة نسخة محدثة من دليل الخدمات. الخيارات المعروضة من قراءة سابقة ولم تُؤكّد مجددًا." : "دليل الخدمات غير متاح لصلاحيات حسابك"
+    : catalogStatus === "failed"
+      ? retainedCatalog ? "تعذّر تحديث دليل الخدمات. الخيارات المعروضة من قراءة سابقة ولم تُؤكّد مجددًا." : "تعذّر تحميل دليل الخدمات. أعد تحميل الزيارة للمحاولة مجددًا."
+      : catalogStatus === "loading"
+        ? retainedCatalog ? "جارٍ تحديث دليل الخدمات؛ الخيارات المعروضة من قراءة سابقة." : "جارٍ تحميل دليل الخدمات…"
+        : null;
   const [doctors, setDoctors] = useState<Doctor[]>([]);
   const [drafts, setDrafts] = useState<Draft[]>([]);
   /** (DAY1) عملة الزيارة — الإجراءات الحرّة تُسعَّر وتُفوتر بها. */
@@ -446,6 +459,7 @@ export function ClinicalVisit({ visitId, onSigned, autoReview = false, expectedP
     submitted?: { body: Record<string, unknown>; snapshot: typeof draftSnapshot.current }) => {
     if (!currentOwner()) return false;
     acceptedReadOwner.current = null;
+    setCatalogRead({ owner, status: "loading" });
     const sequence = ++loadSequence.current;
     const stillCurrent = () => currentOwner() && sequence === loadSequence.current;
     // Only locally authored, owner-safe text may be published by a failed read.
@@ -563,6 +577,7 @@ export function ClinicalVisit({ visitId, onSigned, autoReview = false, expectedP
         setDoctorId(nextDoctorId); setAutoFilled(filled); setVisitCurrency(loadedCurrency); setDirty(false);
       }
       if (serviceResponse.ok || newOwner) setServices(catalog ?? []);
+      setCatalogRead({ owner, status: serviceResponse.ok ? "ready" : serviceResponse.status === 403 ? "denied" : "failed" });
       if (partyResponse.ok || newOwner) setDoctors(nextDoctors);
       if (submitted && keepLocalDraft && savedDraftMatches) {
         setErrorOwner(owner); setError("احتُفظ بتعديلات أحدث من الطلب المحفوظ. احفظها قبل مراجعة التوقيع.");
@@ -1419,7 +1434,9 @@ export function ClinicalVisit({ visitId, onSigned, autoReview = false, expectedP
         {!signed && canWrite ? (
           <div className="mb-3 rounded-xl border border-slate-200 bg-slate-50 p-3">
             <span className="mb-2 block text-xs font-extrabold text-navy-900">إجراء إضافي من دليل المركز</span>
+            {catalogNotice ? <p role="status" className="mb-2 text-xs text-slate-500">{catalogNotice}</p> : null}
             <ServiceSelect
+              emptyMessage={catalogStatus === "ready" ? undefined : null}
               services={services}
               value={null}
               onChange={(_id, service) => { if (service) addFreeProcedure(service as Service); }}
@@ -1437,6 +1454,8 @@ export function ClinicalVisit({ visitId, onSigned, autoReview = false, expectedP
             لا إجراءات مسجلة اليوم. يمكن توثيق الفحص والملاحظات؛ الاستحقاق والتوقيع يخضعان للتحقق في المراجعة.
           </p>
         ) : null}
+        {!signed && (plannedToday.length > 0 || drafts.some((draft) => draft.planItemId !== null))
+          ? <VisitPlanRequirementsNote /> : null}
         <ul className="space-y-2" aria-label="بنود عمل الزيارة">
             {drafts.map((draft, index) => {
               const service = services.find((row) => row.id === draft.serviceId);

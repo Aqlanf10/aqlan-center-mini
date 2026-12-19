@@ -39,7 +39,7 @@ beforeEach(() => {
   });
   vi.mocked(insertAppointmentOnClient).mockResolvedValue({ id: 101 } as never);
   vi.mocked(requireSession).mockResolvedValue({ username: "synthetic", role: "reception", userId: 1, expiresAt: Date.now() + 60_000 });
-  vi.mocked(findUserByUsername).mockResolvedValue(null);
+  vi.mocked(findUserByUsername).mockResolvedValue({ id: 1, username: "synthetic", role: "reception", isActive: true, permissions: {} } as never);
 });
 
 describe("untouched board intent validates the exact resolved scheduling service", () => {

@@ -1,11 +1,13 @@
 import { notFound } from "next/navigation";
-import { CLINIC_TIME_ZONE, getPayment, getSettingsSafe, printCount } from "@/lib/db";
+import { readReceptionMoneyPermissions } from "@/lib/reception-collection-scope";
+import { CLINIC_TIME_ZONE, getPool, getPayment, getSettingsSafe, printCount } from "@/lib/db";
 import { CURRENCY_LABEL, formatMoney, CLINIC_BASE_CURRENCY } from "@/lib/money";
 import { formatClinicTimestamp } from "@/lib/clinic-clock";
 import { PrintHeader, PrintFooter } from "@/components/PrintHeader";
 import { PrintButton, ReprintMark } from "@/components/PrintButton";
 import { canViewMoney } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission } from "@/lib/staff-role-permissions-server";
 import { readReceiptProvenance } from "@/lib/receipt-provenance-db";
 import { receiptDocumentTitle } from "@/lib/receipt-provenance";
 import { ReceiptProvenance } from "@/components/ReceiptProvenance";
@@ -22,7 +24,7 @@ export const dynamic = "force-dynamic";
  * والسند يحمل **العملة المدفوعة وسعر الصرف ومكافئها**: مريضٌ دفع مئة دولار يجب أن
  * يرى في ورقته أنه دفع مئة دولار، لا رقمًا بالريال لا يعرف من أين جاء.
  */
-export default async function ReceiptPage({ params }: { params: Promise<{ id: string }> }) {
+export default async function ReceiptPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams?: Promise<{patientId?:string|string[]}> }) {
   // الطبيب لا يرى السندات والفواتير: صفحة الطباعة بابٌ خلفي إلى المال لو تُركت
   // مفتوحة لكل من يملك جلسة.
   const session = await requireSession();
@@ -32,9 +34,13 @@ export default async function ReceiptPage({ params }: { params: Promise<{ id: st
   const id = Number(rawId);
   if (!Number.isInteger(id) || id <= 0) notFound();
 
-  const [payment, settings] = await Promise.all([getPayment(id), getSettingsSafe()]);
-  const printed = await printCount("receipt", id);
-  if (!payment) notFound();
+  const payment = session.role === "reception" ? await getPayment(id, { username: session.username }) : await getPayment(id);
+  const expected = (await searchParams)?.patientId;
+  if (!payment || (expected !== undefined && expected !== String(payment.patientId))) notFound();
+  if (session.role === "reception" && !(await readReceptionMoneyPermissions(getPool(), session.username)).canPrintOwnReceipts) notFound();
+  if (session.role === "cashier" && !(await hasLiveStaffRolePermission(session, "canPrintOwnReceipts"))) notFound();
+  if (session.role === "accountant" && !(await hasLiveStaffRolePermission(session, "canPrintAllReceipts"))) notFound();
+  const [settings, printed] = await Promise.all([getSettingsSafe(), printCount("receipt", id)]);
   const provenance = (await readReceiptProvenance([payment.id]))[payment.id];
 
   // (TD-05) الأساس دستوري من الكود.
@@ -47,7 +53,8 @@ export default async function ReceiptPage({ params }: { params: Promise<{ id: st
     <>
       <PrintButton docType="receipt" docId={id} />
       <ReprintMark printed={printed > 0} />
-      <div className="sheet sheet-a6">
+      <p className="receipt-print-instruction">استخدم زر «اطبع» في صفحة السند لتسجيل الطباعة.</p>
+      <div className="sheet sheet-a6 receipt-print-sheet">
         <PrintHeader settings={settings} title={receiptDocumentTitle(payment.kind, provenance)} compact />
 
         {/* Native A6 keeps its compact identity flow; the shared boxed grid

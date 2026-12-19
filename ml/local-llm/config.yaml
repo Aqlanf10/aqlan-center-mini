@@ -1,0 +1,35 @@
+# إعدادات التدريب الدقيق بـ QLoRA لمساعد مركز الدكتور عقلان الكامل
+model:
+  # الخيار الافتراضي المتوازن للعربية واستدعاء الأدوات (Apache-2.0 / Qwen)
+  base_model: "Qwen/Qwen2.5-3B-Instruct"
+  # بدائل مدعومة بالكامل:
+  # - "Qwen/Qwen2.5-7B-Instruct"   (يتطلب VRAM 10-12GB)
+  # - "google/gemma-3-4b-it"       (ممتاز للعربية والتلخيص)
+  # - "meta-llama/Llama-3.2-3B-Instruct"
+
+dataset:
+  train_file: "ml/local-llm/data/sft_chatml_train.jsonl"
+  val_file: "ml/local-llm/data/sft_chatml_val.jsonl"
+  synthetic_only: true
+  allow_real_patient_data: false
+
+lora:
+  r: 16
+  alpha: 32
+  dropout: 0.05
+  target_modules:
+    - "q_proj"
+    - "k_proj"
+    - "v_proj"
+    - "o_proj"
+    - "gate_proj"
+    - "up_proj"
+    - "down_proj"
+
+training:
+  output_dir: "ml/local-llm/outputs/aqlan-qwen2.5-3b-qlora"
+  epochs: 3
+  batch_size: 4
+  grad_accum: 4
+  learning_rate: 2.0e-4
+  max_seq_len: 1024

@@ -15,7 +15,17 @@
  */
 export function csvCell(value: unknown): string {
   if (value === null || value === undefined) return "";
-  const text = String(value);
+  const raw = String(value);
+  // Spreadsheet programs can interpret a quoted CSV cell as a formula.
+  // Preserve canonical negative numbers (including PostgreSQL numeric strings),
+  // but force formula-like text into a literal cell before CSV escaping.
+  const negativeNumber = /^-\d+(?:\.\d+)?$(?![\s\S])/.test(raw)
+    || (typeof value === "number" && Number.isFinite(value)) || typeof value === "bigint";
+  // Reuse the normalized inspection from #721 without altering exported text.
+  const probe = raw.normalize("NFKC");
+  const dangerousText = /^[\p{White_Space}\p{Cf}\p{Cc}]*[=+\-@]/u.test(probe)
+    || /^[\p{White_Space}\p{Cf}]*[\t\r\n]/u.test(probe);
+  const text = dangerousText && !negativeNumber ? "'" + raw : raw;
   if (!/[",\n\r]/.test(text)) return text;
   return `"${text.replace(/"/g, '""')}"`;
 }

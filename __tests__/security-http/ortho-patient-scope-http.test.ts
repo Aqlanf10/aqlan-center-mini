@@ -11,6 +11,7 @@ let db: Client;
 let patientA = 0; let patientB = 0; let caseA = 0; let caseB = 0; let photoA = 0; let photoB = 0;
 let noImages: { cookie: string }; let allPatients: { cookie: string };
 let allWithoutImages: { cookie: string }; let assistant: { cookie: string };
+let unlinkedAllPatients: { cookie: string };
 const stamp = Date.now();
 const privateB = `ORTHO_SCOPE_PRIVATE_B_${stamp}`;
 type VisibleCase = OrthoCase & { photosVisible: boolean };
@@ -70,8 +71,9 @@ beforeAll(async () => {
   }
   // Separate users prevent rights mutations from affecting the suite's shared doctors.
   noImages = await addUser("noimg", "doctor", partyA, { ...DEFAULT_DOCTOR_PERMISSIONS, canViewXrays: false });
-  allPatients = await addUser("all", "doctor", null, { ...DEFAULT_DOCTOR_PERMISSIONS, canViewAllPatients: true });
-  allWithoutImages = await addUser("allnoimg", "doctor", null, {
+  allPatients = await addUser("all", "doctor", partyA, { ...DEFAULT_DOCTOR_PERMISSIONS, canViewAllPatients: true });
+  unlinkedAllPatients = await addUser("unlinkedall", "doctor", null, { ...DEFAULT_DOCTOR_PERMISSIONS, canViewAllPatients: true, canViewXrays: true });
+  allWithoutImages = await addUser("allnoimg", "doctor", partyA, {
     ...DEFAULT_DOCTOR_PERMISSIONS, canViewAllPatients: true, canViewXrays: false,
   });
   assistant = await addUser("assist", "assistant", null, {});
@@ -113,7 +115,28 @@ describe("ortho list patient and image isolation over real HTTP", () => {
     expect(response.status).toBe(400);
   });
 
-  it.each(["admin", "reception"] as const)("preserves %s list and direct metadata access", async (who) => {
+  it("denies the receptionist clinical case lists, detail and photo data", async () => {
+    for (const path of ["/api/ortho", `/api/ortho?patientId=${patientA}`, `/api/ortho/${caseB}`, `/api/documents/${photoB}`]) {
+      expect((await authedGet(path, h.sessions.reception)).status, path).toBe(403);
+    }
+  });
+
+  it("never caches a clinical document list across staff sessions", async () => {
+    const path = `/api/patients/${patientA}/documents`;
+    const visible = await authedGet(path, h.sessions.admin);
+    expect(visible.status).toBe(200);
+    expect(visible.headers.get("cache-control")).toContain("no-store");
+    expect(JSON.stringify(await visible.json())).toContain("Synthetic image A");
+    for (const session of [h.sessions.reception, noImages, h.sessions.doctorB]) {
+      const hidden = await authedGet(path, session);
+      expect(hidden.status).toBe(403);
+      expect(hidden.headers.get("cache-control")).toContain("no-store");
+      expect(JSON.stringify(await hidden.json())).not.toContain("Synthetic image A");
+    }
+  });
+
+  it("preserves admin list and direct metadata access", async () => {
+    const who = "admin";
     const body = await listAs(h.sessions[who]);
     expect(body.cases.map((row) => row.id)).toEqual(expect.arrayContaining([caseA, caseB]));
     const response = await authedGet(`/api/ortho/${caseB}`, h.sessions[who]);
@@ -123,11 +146,22 @@ describe("ortho list patient and image isolation over real HTTP", () => {
     });
   });
 
-  it("preserves the explicit all-patient grant even without a linked doctor party", async () => {
+  it("preserves the explicit all-patient grant for a linked doctor", async () => {
     const body = await listAs(allPatients);
     expect(body.cases.map((row) => row.id)).toEqual(expect.arrayContaining([caseA, caseB]));
     expect(body.cases.find((row) => row.id === caseB)?.photosVisible).toBe(true);
     expect((await authedGet(`/api/ortho/${caseB}`, allPatients)).status).toBe(200);
+  });
+
+  it("denies an unlinked doctor even with explicit all-patient and image grants", async () => {
+    const body = await listAs(unlinkedAllPatients);
+    expect(body.cases).toEqual([]);
+    expect(JSON.stringify(body)).not.toContain(privateB);
+    for (const path of [`/api/ortho?patientId=${patientA}`, `/api/ortho/${caseB}`, `/api/patients/${patientA}/documents`, `/api/documents/${photoB}`]) {
+      const response = await authedGet(path, unlinkedAllPatients);
+      expect(response.status, path).toBe(403);
+      expect(JSON.stringify(await response.json())).not.toContain(privateB);
+    }
   });
 
   it("withholds photos with an explicit marker, preserving clinical data on all three read forms", async () => {

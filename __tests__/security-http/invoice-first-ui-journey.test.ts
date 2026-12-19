@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
-import { Client } from "pg";
+import { Pool } from "pg";
+import { restoreHistoricalCancelledInvoice } from "../postgres/_historical-invoice-cancellation";
 import { authedGet, authedMutation, baseUrl, harness } from "./_server";
 
 /**
@@ -11,7 +12,7 @@ import { authedGet, authedMutation, baseUrl, harness } from "./_server";
 
 let browser: Browser;
 let h: Awaited<ReturnType<typeof harness>>;
-let db: Client;
+let db: Pool;
 let patientId = 0;
 let serviceId = 0;
 let doctorId = 0;
@@ -19,8 +20,7 @@ const stamp = Date.now();
 
 beforeAll(async () => {
   h = await harness();
-  db = new Client({ connectionString: h.seeded.dbUrl, ssl: false });
-  await db.connect();
+  db = new Pool({ connectionString: h.seeded.dbUrl, ssl: false });
   browser = await chromium.launch({ headless: true, executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE || undefined });
   const { rows: [doctor] } = await db.query<{ party_id: number }>(`SELECT party_id FROM users WHERE username = 'secdoctora'`);
   doctorId = doctor.party_id;
@@ -33,14 +33,49 @@ beforeAll(async () => {
 }, 240_000);
 afterAll(async () => { await browser?.close(); await db?.end(); });
 
-async function open(who: "reception" | "doctorA", path: string): Promise<{ context: BrowserContext; page: Page }> {
-  const context = await browser.newContext({ viewport: { width: 1280, height: 1100 }, locale: "ar-YE" });
+async function open(who: "reception" | "doctorA", path: string, width = 1280): Promise<{ context: BrowserContext; page: Page }> {
+  const context = await browser.newContext({ viewport: { width, height: 1100 }, locale: "ar-YE" });
   const [name, ...value] = h.sessions[who].cookie.split("=");
   await context.addCookies([{ name, value: value.join("="), url: baseUrl }]);
   const page = await context.newPage();
   await page.goto(`${baseUrl}${path}`, { waitUntil: "domcontentloaded" });
   return { context, page };
 }
+
+describe("invoice-linked endodontic assessment", () => {
+  it.each([390, 1280])("keeps exactly one case and invoice through the shortcut at %i px", async (width) => {
+    const { rows: [{ id: pid }] } = await db.query<{ id: number }>(
+      "INSERT INTO patients (patient_number, full_name, primary_doctor_id) VALUES ($1, 'Synthetic exact tooth', $2) RETURNING id",
+      [`IFJ-ENDO-${stamp}-${width}`, doctorId]);
+    const { rows: [{ id: rct }] } = await db.query<{ id: number }>(
+      "INSERT INTO services (name, price_minor, is_active, price_configured, category) VALUES ($1, 110000, TRUE, TRUE, 'rct') RETURNING id",
+      [`Synthetic exact RCT ${stamp}-${width}`]);
+    const invoiced = await authedMutation("/api/invoices", h.sessions.reception, "POST", JSON.stringify({
+      patientId: pid, currency: "YER", items: [{ serviceId: rct, doctorId, toothCode: 15 }],
+    }));
+    expect(invoiced.status, await invoiced.clone().text()).toBe(201);
+    const data = await invoiced.json() as { clinical: { links: { caseId: number }[] } };
+    const id = data.clinical.links[0].caseId;
+    const counts = async () => (await db.query(
+      `SELECT (SELECT count(*)::int FROM clinical_cases WHERE patient_id=$1) AS cases,
+       (SELECT count(*)::int FROM invoices WHERE patient_id=$1) AS invoices,
+       (SELECT count(*)::int FROM endo_treatments WHERE patient_id=$1) AS episodes`, [pid],
+    )).rows[0];
+    const { context, page } = await open("doctorA", `/patients/${pid}`, width);
+    try {
+      await page.getByRole("button", { name: /بدء التقييم السريري/ }).click();
+      await page.getByTestId(`endo-existing-assessment-${id}`).click();
+      expect(await page.getByTestId("endo-case").inputValue()).toBe(String(id));
+      expect(await page.getByTestId("endo-tooth").inputValue()).toBe("15");
+      expect(await counts()).toEqual({ cases: 1, invoices: 1, episodes: 0 });
+      await page.getByTestId("endo-open-save").click();
+      await page.getByTestId("endo-tooth-15").waitFor();
+      expect(await counts()).toEqual({ cases: 1, invoices: 1, episodes: 1 });
+      const { rows } = await db.query("SELECT case_id, tooth_code FROM endo_treatments WHERE patient_id=$1", [pid]);
+      expect(rows).toEqual([{ case_id: id, tooth_code: 15 }]);
+    } finally { await context.close(); }
+  }, 120_000);
+});
 
 describe("INV-LINK D — invoice-first journey", () => {
   it("reception: preview says a new intake case will be created; a double click saves one invoice", async () => {
@@ -49,7 +84,7 @@ describe("INV-LINK D — invoice-first journey", () => {
     await page.getByRole("button", { name: "علاج جديد", exact: true }).click();
     await page.getByLabel("الخدمة", { exact: true }).selectOption(String(serviceId));
     await page.getByTestId("invoice-provider-0").selectOption(String(doctorId));
-    await page.getByTestId("invoice-row-0").getByLabel("نطاق العلاج",{exact:true}).selectOption("both");
+    await page.getByTestId("invoice-row-0").getByLabel("نطاق العلاج",{exact:true}).selectOption("lower");
     const preview = page.getByTestId("invoice-clinical-preview-0");
     await preview.filter({ hasText: "سيتم إنشاء حالة أولية تحتاج تقييم الطبيب" }).waitFor({state:"attached"});
     if(!await preview.isVisible())await preview.locator("..").locator("summary").click();
@@ -65,6 +100,27 @@ describe("INV-LINK D — invoice-first journey", () => {
     expect(cases).toEqual([{ specialty: "orthodontics", origin: "invoice" }]);
     await context.close();
   });
+
+  it("doctor on a phone: preselects the invoice jaw and refuses the wrong jaw without writing", async () => {
+    const { context, page } = await open("doctorA", `/patients/${patientId}`, 390);
+    try {
+      await page.getByRole("button", { name: /بدء التقييم السريري — تقويم/ }).click();
+      await page.locator('[data-testid="patient-ortho-workspace"][data-read-state="ready"]').waitFor();
+      await page.getByRole("button", { name: "+ فتح حالة تقويم جديدة", exact: true }).click();
+      const linkedScope = page.getByTestId("ortho-invoice-arches");
+      await linkedScope.waitFor();
+      expect(await linkedScope.innerText()).toContain("الفك السفلي");
+      const select = page.getByLabel("الفكّان المعالَجان", { exact: true });
+      expect(await select.inputValue()).toBe("lower");
+      await select.selectOption("both");
+      await page.getByRole("alert").filter({ hasText: "النطاق المختار لا يطابق الحالة الأولية" }).waitFor();
+      expect(await page.getByRole("button", { name: "افتح الحالة", exact: true }).isDisabled()).toBe(true);
+      expect((await db.query("SELECT id FROM ortho_cases WHERE patient_id = $1", [patientId])).rows).toEqual([]);
+      expect((await db.query("SELECT id FROM invoices WHERE patient_id = $1", [patientId])).rows).toHaveLength(1);
+    } finally {
+      await context.close();
+    }
+  }, 120_000);
 
   it("doctor: the next action is the clinical assessment and the ortho tab shows the pending case", async () => {
     const { context, page } = await open("doctorA", `/patients/${patientId}`);
@@ -91,7 +147,16 @@ describe("INV-LINK D — invoice-first journey", () => {
       window.addEventListener("focus", () => { state.count++; });
     });
     await page.getByRole("button", { name: "+ فتح حالة تقويم جديدة", exact: true }).click();
-    await page.getByLabel("الفكّان المعالَجان", { exact: true }).selectOption("both");
+    const linkedScope = page.getByTestId("ortho-invoice-arches");
+    await linkedScope.waitFor();
+    expect(await linkedScope.innerText()).toContain("الفك السفلي");
+    const scopeSelect = page.getByLabel("الفكّان المعالَجان", { exact: true });
+    expect(await scopeSelect.inputValue()).toBe("lower");
+    await scopeSelect.selectOption("both");
+    expect(await page.getByRole("button", { name: "افتح الحالة", exact: true }).isDisabled()).toBe(true);
+    await scopeSelect.selectOption("lower");
+    const [previous] = (await db.query<{ id: number }>(`SELECT id FROM clinical_cases WHERE patient_id = $1`, [patientId])).rows;
+    expect((await db.query(`SELECT id FROM ortho_cases WHERE patient_id = $1`, [patientId])).rows).toEqual([]);
     const refreshedWorkflow = page.waitForResponse((response) => new URL(response.url()).pathname === `/api/patients/${patientId}/workflow`
       && response.request().method() === "GET");
     await page.getByRole("button", { name: "افتح الحالة", exact: true }).click();
@@ -101,9 +166,11 @@ describe("INV-LINK D — invoice-first journey", () => {
     expect(workflow.patient.id).toBe(patientId);
     expect(workflow.assessmentCases).toEqual([]);
     // Canonical persistence is checked independently of the banner's read path.
-    const bridged = await db.query<{ ortho_case_id: number }>(
-      `SELECT ortho_case_id FROM clinical_cases WHERE patient_id = $1 AND origin = 'invoice' AND specialty = 'orthodontics'`, [patientId]);
-    expect(bridged.rows).toHaveLength(1); expect(bridged.rows[0].ortho_case_id).toBeGreaterThan(0);
+    const bridged = await db.query<{ id: number; ortho_case_id: number }>(
+      `SELECT id, ortho_case_id FROM clinical_cases WHERE patient_id = $1 AND origin = 'invoice' AND specialty = 'orthodontics'`, [patientId]);
+    expect(bridged.rows).toEqual([{ id: previous.id, ortho_case_id: expect.any(Number) }]);
+    expect((await db.query(`SELECT arches FROM ortho_cases WHERE id = $1`, [bridged.rows[0].ortho_case_id])).rows)
+      .toEqual([{ arches: "lower" }]);
     await banner.waitFor({ state: "detached" });
     expect(await workspace!.evaluate((element) => element.isConnected)).toBe(true);
     expect(navigations).toBe(0);
@@ -126,10 +193,9 @@ describe("INV-LINK D — invoice-first journey", () => {
     };
     expect(created.clinical.links).toHaveLength(1);
     const { caseId, planItemId } = created.clinical.links[0];
-    const cancelledResponse = await authedMutation(`/api/invoices/${created.id}`, h.sessions.admin, "PATCH", JSON.stringify({
-      status: "cancelled", reason: "إلغاء الفاتورة قبل التقييم السريري للاختبار",
-    }));
-    expect(cancelledResponse.status).toBe(200);
+    // Existing releases could cancel this linked invoice. Restore that precise historical
+    // state to exercise the clinical reader without admitting a new cancellation today.
+    await restoreHistoricalCancelledInvoice(created.id, { actor: "historical-clinic", actorRole: "admin" }, db);
     const financialState = async () => ({
       invoices: (await db.query(`SELECT id, status FROM invoices WHERE patient_id = $1 ORDER BY id`, [cancelledPatientId])).rows,
       plans: (await db.query(`SELECT id, consent_at FROM treatment_plans WHERE patient_id = $1 ORDER BY id`, [cancelledPatientId])).rows,

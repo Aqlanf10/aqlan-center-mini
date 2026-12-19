@@ -26,6 +26,10 @@ const today = () => clinicDateString(new Date(), db.CLINIC_TIME_ZONE);
 beforeAll(async () => {
   await dropPublicSchema(target.testUrl.toString());
   await db.ensureSchema();
+  await db.getPool().query(
+    "INSERT INTO users(id, username, display_name, password_hash, role, is_active, permissions) VALUES (1, $1, 'Synthetic zero-base admin', 'synthetic-no-login', 'admin', true, '{}') ON CONFLICT (username) DO NOTHING",
+    [actor],
+  );
   const shift = await db.openShift({ openedBy: actor, opening: { YER: 0, SAR: 0, USD: 0 } });
   shiftId = shift!.id;
 }, 180_000);

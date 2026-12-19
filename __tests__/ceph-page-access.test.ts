@@ -55,6 +55,14 @@ describe.each([["workspace", workspace], ["comparison", compare]] as const)("%s 
     expect(canAccessPatient).not.toHaveBeenCalled();
     noSensitiveReads();
   });
+  it.each(["reception", "assistant"] as const)("denies %s before any study lookup even with a permissive patient guard", async (role) => {
+    vi.mocked(requireSession).mockResolvedValue({ ...session, role });
+    vi.mocked(canAccessPatient).mockResolvedValue(true);
+    await expect(page()).rejects.toThrow("NOT_FOUND");
+    expect(query).not.toHaveBeenCalled();
+    expect(canAccessPatient).not.toHaveBeenCalled();
+    noSensitiveReads();
+  });
   it("requires a session before any study lookup", async () => {
     vi.mocked(requireSession).mockResolvedValue(null);
     await expect(page()).rejects.toThrow("LOGIN");

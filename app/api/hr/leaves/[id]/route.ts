@@ -4,6 +4,7 @@ import { NextResponse } from "next/server";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
 import { requireSession } from "@/lib/session";
+import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
 import {
   decideLeaveRequest,
   listLeaveRequests,
@@ -20,6 +21,9 @@ export async function GET(
 ) {
   const session = await requireSession();
   if (!session) return denied();
+  if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canManageHrAttendance"))) {
+    return receptionPermissionDenied("canManageHrAttendance");
+  }
 
   const { id } = await params;
   try {
@@ -41,6 +45,9 @@ export async function PATCH(
 ) {
   const session = await requireSession();
   if (!session) return denied();
+  if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canManageHrAttendance"))) {
+    return receptionPermissionDenied("canManageHrAttendance");
+  }
 
   if (session.role !== "admin") return NextResponse.json({message:"قرار الإجازة للمدير وحده."},{status:403});
   const { id } = await params;

@@ -23,7 +23,7 @@ describe.each(["", "scripts/dependency-review/consumer-fixture/"])("official dep
     expect(lock.packages["node_modules/postcss-nested"].version).toBe("6.2.0");
     expect(manifest.overrides).toEqual(prefix ? overrides : {
       ...overrides,
-      "@typescript-eslint/typescript-estree@8.70.0": { minimatch: "11.0.3" },
+      "@typescript-eslint/typescript-estree@8.70.0": { minimatch: "11.0.10" },
     });
   });
   it("contains only the two exact official patched parser copies", () => {

@@ -11,6 +11,7 @@ import {
 import { dayReport, tomorrowLoad } from "@/lib/report";
 import { addDays, clinicDateString } from "@/lib/schedule";
 import { requireSession } from "@/lib/session";
+import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -20,6 +21,9 @@ export async function GET(request: Request) {
   const session = await requireSession();
   if (!session) {
     return NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
+  }
+  if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canViewOperationalReports"))) {
+    return receptionPermissionDenied("canViewOperationalReports");
   }
   const today = clinicDateString(new Date(), CLINIC_TIME_ZONE);
   const requested = new URL(request.url).searchParams.get("date") ?? today;

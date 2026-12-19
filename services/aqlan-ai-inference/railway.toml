@@ -1,0 +1,14 @@
+# إعدادات خدمة الاستدلال الذكي الخاصة على Railway (Private AI Inference Service)
+# مهم: لا تُنشئ Public Domain لهذه الخدمة — اربطها فقط عبر الشبكة الداخلية الخاصة
+#   http://aqlan-ai-inference.railway.internal:8080
+# واربط Railway Volume على المسار /models لحفظ ملف GGUF دون إعادة تنزيله عند إعادة التشغيل.
+
+[build]
+builder = "DOCKERFILE"
+dockerfilePath = "Dockerfile"
+
+[deploy]
+healthcheckPath = "/health"
+healthcheckTimeout = 120
+restartPolicyType = "ON_FAILURE"
+restartPolicyMaxRetries = 5

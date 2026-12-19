@@ -20,6 +20,13 @@ describe("patient appointment history index provenance", () => {
       "0078_agreement_reconciliation.sql",
       "0087_agreement_reminder_metadata.sql",
       "0089_lab_shade_specification.sql",
+      "0140_ortho_clinical_workspaces.sql",
+      "0145_invoiced_service_category_guard.sql",
+      "0146_document_photo_appearance.sql",
+      "0147_doctor_revocation_evidence.sql",
+      "0148_staff_revocation_evidence.sql",
+      "0149_prescription_doctor_snapshot.sql",
+      "0150_radiology_requests.sql",
     ]);
   });
 

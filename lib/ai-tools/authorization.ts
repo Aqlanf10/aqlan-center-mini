@@ -68,19 +68,61 @@ export async function resolvePatientForTool(
   context: AiToolContext,
 ): Promise<PatientResolution> {
   const session = toSessionPayload(context);
+  const scopeId = scopeIdFor(context);
 
+  // 1) التفريق الصارم بين رقم ملف المريض (`patientNumber` مثل 7005 أو P-07000 أو A-01200)
+  //    والمعرّف الداخلي للقاعدة (`patientId`): عند وجود `patientNumber` يُحلّ دائماً عبر
+  //    رقم الملف حصراً ولا يُفتح أبداً صفٌ داخلي مختلف بمجرد تشابه الرقم!
+  const rawNumber = typeof params.patientNumber === "string" ? params.patientNumber.trim() : "";
+  if (rawNumber) {
+    const normNum = rawNumber.toUpperCase();
+    const matches = await searchPatients(rawNumber, 8, scopeId).catch(() => []);
+    const exact = matches.filter((m) => {
+      const pn = (m.patientNumber || "").toUpperCase();
+      if (pn === normNum) return true;
+      // مطابقة الرقم الصافي مثل "7005" أو "002" مع "P-7005" أو "A-01200" أو "SECB-002"
+      if (/^\d{1,7}$/.test(normNum)) {
+        const stripped = pn.replace(/^[A-Z]{1,8}-0*/, "").replace(/^0+/, "");
+        return stripped.length > 0 && stripped === normNum.replace(/^0+/, "");
+      }
+      return false;
+    });
+    if (exact.length === 1) {
+      return { kind: "pinned", patientId: exact[0].id, patientName: exact[0].fullName };
+    }
+    if (exact.length > 1) {
+      const list = exact.map((m) => `• **${m.fullName}** (ملف: \`${m.patientNumber}\`)`).join("\n");
+      return {
+        kind: "disambiguation",
+        message: `يوجد أكثر من ملف يطابق الرقم «${rawNumber}»:\n${list}\n\nيرجى كتابة رقم الملف الكامل مع البادئة (مثل P- أو A-).`,
+      };
+    }
+    // لطبيب مقيد بنطاقه: عدم إرجاع صدى للرقم أو تأكيد وجوده (منع تسريب الوجود عبر الرفض المركزي)
+    if (scopeId !== null) {
+      return { kind: "denied" };
+    }
+    return {
+      kind: "notFound",
+      message: `لم أجد مريضًا برقم الملف «${rawNumber}».`,
+    };
+  }
+
+  // 2) المعرّف الداخلي للقاعدة (`patientId`) — يُقبل فقط بعد فحص الملكية ووجود السجل
   const rawId = Number(params.patientId);
   if (Number.isInteger(rawId) && rawId > 0) {
     const allowed = await canAccessPatient(session, rawId).catch(() => false);
     if (!allowed) return { kind: "denied" };
     const patient = await getPatient(rawId).catch(() => null);
-    return { kind: "pinned", patientId: rawId, patientName: patient?.fullName ?? `#${rawId}` };
+    if (!patient) {
+      return { kind: "notFound", message: `لم أجد ملف مريض بالمعرّف الداخلي #${rawId}.` };
+    }
+    return { kind: "pinned", patientId: rawId, patientName: patient.fullName };
   }
 
+  // 3) البحث بالاسم أو الهاتف ضمن نطاق الطبيب
   const name = typeof params.patientName === "string" ? params.patientName.trim() : "";
   if (!name) return { kind: "notFound", message: "يرجى تحديد المريض بالاسم أو رقم الملف." };
 
-  const scopeId = scopeIdFor(context);
   const matches = await searchPatients(name, 5, scopeId).catch(() => []);
   if (matches.length === 0) {
     return {

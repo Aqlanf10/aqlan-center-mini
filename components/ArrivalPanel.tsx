@@ -176,10 +176,11 @@ export function ArrivalPanel({ patientId, onClose }: { patientId: number; onClos
         ) : null}
       </section>
 
-      {collect && panel ? (
+      {collect && panel?.canCollect ? (
         <CollectPaymentModal
           patientId={patientId}
           patientName={panel.patientName}
+          canPrintOwnReceipts={panel.canPrintOwnReceipts}
           isOpen
           onClose={() => setCollect(null)}
           onSuccess={() => {

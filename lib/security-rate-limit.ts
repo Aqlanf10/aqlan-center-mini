@@ -32,18 +32,19 @@ export interface SecurityLimitSpec {
   windowMinutes: number;
   /** ترويسات الطلب — لاستخراج المصدر خلف وسيط موثوق. */
   headers: Headers;
+  /** Paid external calls must not proceed when quota storage is unavailable. */
+  failClosed?: boolean;
 }
 
 /**
- * يستهلك محاولة من حدّ أمني عام. فشل قاعدة البيانات في الحدّ = فشل
- * مفتوح هنا؟ لا: نعيد allowed=true (استمرار الخدمة) — نفس قرار حدود
- * الدخول القائمة: الحدّ طبقة حماية ضد الإساءة، وعطل القاعدة لا يوقف
- * العيادة. المسارات الحرجة (الدخول) لديها حدودها الخاصة المتشددة.
+ * يستهلك محاولة من حدّ أمني عام. المسارات الحالية تستمر عند عطل التخزين
+ * افتراضيًا؛ المسارات المدفوعة التي تطلب failClosed تتوقف دون نداء خارجي.
  */
 export async function consumeSecurityLimit(spec: SecurityLimitSpec): Promise<SecurityLimitResult> {
   const secret = process.env.SESSION_SECRET;
   if (!secret || secret.length < 32) {
     // بلا سرّ لا بصمة HMAC — لا نخزن هوية خام بأي حال.
+    if (spec.failClosed) throw new Error("Security quota unavailable");
     return { allowed: true, retryAfterSeconds: 0 };
   }
   const hmac = (value: string) => createHmac("sha256", secret).update(value).digest("hex");
@@ -61,6 +62,7 @@ export async function consumeSecurityLimit(spec: SecurityLimitSpec): Promise<Sec
   try {
     return await consumeLoginAttempt(limits, spec.windowMinutes);
   } catch {
+    if (spec.failClosed) throw new Error("Security quota unavailable");
     return { allowed: true, retryAfterSeconds: 0 };
   }
 }

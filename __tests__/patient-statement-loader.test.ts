@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({ query: vi.fn(), session: vi.fn() }));
 vi.mock("../lib/db", async (importOriginal) => ({ ...await importOriginal<typeof import("../lib/db")>(),
-  ensureSchema: vi.fn(), listParties: vi.fn().mockResolvedValue([]), getPool: () => ({ query: mocks.query,connect:async()=>({query:mocks.query,release:vi.fn()}) }) }));
+  ensureSchema: vi.fn(), findUserByUsername: vi.fn(async () => ({ id: 1, username: "synthetic", role: "reception", isActive: true, permissions: {} })), listParties: vi.fn().mockResolvedValue([]), getPool: () => ({ query: mocks.query,connect:async()=>({query:mocks.query,release:vi.fn()}) }) }));
 vi.mock("@/lib/session", () => ({ requireSession: mocks.session }));
 import { buildReport, parseFilters } from "../lib/reports";
 import { GET } from "../app/api/reports/route";

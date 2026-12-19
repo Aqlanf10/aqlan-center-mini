@@ -45,6 +45,7 @@ beforeAll(async () => {
   await ensureSchema();
   // Native server stays UTC to exercise the real clinic-zone predicate.
   await q(postgresUrl ? "SET TIME ZONE 'UTC'" : "SET TIME ZONE 'Asia/Aden'");
+  await q("INSERT INTO users(username,display_name,password_hash,role,is_active,permissions) VALUES ('SYN-EXPENSE-REPORT','Synthetic expense admin','synthetic-no-login','admin',true,'{}') ON CONFLICT (username) DO NOTHING");
   const shift = Number((await q("INSERT INTO cashier_shifts(opened_by) VALUES ('synthetic legacy fixture') RETURNING id")).rows[0].id);
   partyId = Number((await q("INSERT INTO parties(kind,name) VALUES ('supplier','مؤجر اصطناعي بعد تحديث الاسم') RETURNING id")).rows[0].id);
   const unrelatedParty = Number((await q("INSERT INTO parties(kind,name) VALUES ('supplier',$1) RETURNING id", [recordedName])).rows[0].id);

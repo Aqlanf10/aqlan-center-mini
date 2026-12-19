@@ -129,6 +129,24 @@ describe("standalone orthodontic adjustment wire defaults", () => {
     expect(body()).toMatchObject({ upperWire: "014 NiTi", lowerWire: "012 NiTi", done: "Notes only, no wire change" });
   });
 
+  it.each(["aligning", "working", "finishing", "retention"] as const)(
+    "records the current %s phase without reusing the previous session phase", async (phase) => {
+      caseRow = { ...caseRow, phase };
+      render();
+      edit("ما نُفّذ في الشدّة", "Synthetic phase snapshot");
+      await submit();
+      expect(body()).toMatchObject({ phase, done: "Synthetic phase snapshot" });
+      expect(caseRow.adjustments[0].phase).toBe("aligning");
+    },
+  );
+
+  it("does not infer a past session phase from the current case phase", async () => {
+    caseRow = { ...caseRow, phase: "finishing" };
+    edit("تاريخ الشدّة", "2026-09-01");
+    await submit();
+    expect(body()).toMatchObject({ doneOn: "2026-09-01", phase: null });
+  });
+
   it.each([
     { label: "ordinary 022 sequence", slot: "022", upperWire: "014 NiTi", lowerWire: "012 NiTi" },
     { label: "ordinary 018 sequence", slot: "018", upperWire: "016 NiTi", lowerWire: "014 NiTi" },
@@ -154,7 +172,7 @@ describe("standalone orthodontic adjustment wire defaults", () => {
       expect(fetchMock).toHaveBeenCalledOnce();
       expect(fetchMock.mock.calls[0][0]).toBe("/api/ortho/95001");
       expect(fetchMock.mock.calls[0][1].method).toBe("POST");
-      expect(body()).toEqual({ doneOn: today, upperWire: upperWire ?? "", lowerWire: lowerWire ?? "",
+      expect(body()).toEqual({ doneOn: today, phase: caseRow.phase, upperWire: upperWire ?? "", lowerWire: lowerWire ?? "",
         elastics: "none", elasticNote: "", done: "Reviewed current appliances today", nextWeeks: 4 });
       expect(caseRow).toEqual(before);
       expect(onSaved).toHaveBeenCalledExactlyOnceWith({ adjustmentId: 96001, caseId: 95001,
@@ -256,7 +274,7 @@ describe("standalone orthodontic ongoing regimen defaults", () => {
       await submit();
       // Assert the actual posted regimen first: the original-product negative must
       // witness its incorrect payload, not stop at a cosmetic initial-value check.
-      expect(body()).toEqual({ doneOn: today, upperWire: "014 NiTi", lowerWire: "012 NiTi",
+      expect(body()).toEqual({ doneOn: today, phase: caseRow.phase, upperWire: "014 NiTi", lowerWire: "012 NiTi",
         elastics, elasticNote: "3/16 light, night wear", done: "Reviewed ongoing regimen today", nextWeeks: 6 });
       expect(input("صنف المطاطات").props.value).toBe(elastics);
       expect(input("وصف المطاطات").props.value).toBe("3/16 light, night wear");

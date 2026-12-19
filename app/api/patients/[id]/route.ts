@@ -1,3 +1,5 @@
+import { getAssistantPatientFile } from "@/lib/assistant-patient-file";
+import { receptionRead } from "./reception-read";
 import { NextResponse } from "next/server";
 import { patientAppointmentsResponse } from "@/lib/patient-appointments-response";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
@@ -18,6 +20,7 @@ import { isPreferredChannel, normalizePatientEmail, normalizePatientFlags, parse
 import { isAdmin } from "@/lib/roles";
 import { clinicDateString } from "@/lib/schedule";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -40,11 +43,15 @@ async function doctorBlocked(patientId: number, skipAllGrant = false): Promise<s
   }
   if (session.role === "doctor") {
     const user = await findUserByUsername(session.username).catch(() => null);
-    if (!skipAllGrant && user?.permissions?.canViewAllPatients) return null;
-    const doctorPartyId = user?.partyId ?? (typeof session.partyId === "number" ? session.partyId : null);
+    // A second lookup must fail closed; never fall back to a stale signed party
+    // association if the current account is missing, inactive or no longer linked.
+    if (!user || !user.isActive) return "انتهت الجلسة. سجّل الدخول من جديد.";
+    const doctorPartyId = user.partyId;
     if (!doctorPartyId) {
       return "حساب الطبيب غير مرتبط بجهة سريرية معتمدة. تواصل مع إدارة المركز.";
     }
+    // An all-patients grant changes scope, not the requirement for a current clinician association.
+    if (!skipAllGrant && user.permissions?.canViewAllPatients) return null;
     const owns = await doctorOwnsPatient(doctorPartyId, patientId).catch(() => false);
     if (!owns) return "هذا الملف ليس من مرضاك.";
   }
@@ -52,29 +59,59 @@ async function doctorBlocked(patientId: number, skipAllGrant = false): Promise<s
 }
 
 export async function GET(_request: Request, context: { params: Promise<{ id: string }> }) {
+  const privateHeaders = { "Cache-Control": "private, no-store" };
   const session = await requireSession();
-  if (!session) return denied();
+  if (!session) return NextResponse.json({ message: "انتهت الجلسة." }, { status: 401, headers: privateHeaders });
   const { id: rawId } = await context.params;
+  const query = new URL(_request.url).searchParams;
+  const mode = query.get("projection");
+  if (mode === "reception" || mode === "reception-money" || mode === "reception-booking") return receptionRead(_request, session, rawId);
   const id = readId(rawId);
-  if (id === null) return NextResponse.json({ message: "رقم المريض غير صالح." }, { status: 400 });
+  if (id === null) return NextResponse.json({ message: "رقم المريض غير صالح." }, { status: 400, headers: privateHeaders });
 
+  // The clinical assistant uses this same URL for the chairside shell, but
+  // never receives the full record. This reader proves today's scope itself.
+  const projectionRequested = query.has("projection");
+  if (!projectionRequested && session.role === "assistant") {
+    if (!(await hasLiveStaffRolePermission(session, "canViewPatients"))) {
+      return staffRolePermissionDenied(session.role, "canViewPatients");
+    }
+    try {
+      const shell = await getAssistantPatientFile(id);
+      return NextResponse.json(shell ?? { message: "المساعد السريري يرى مرضى زيارات اليوم وحدهم." },
+        { status: shell ? 200 : 403, headers: privateHeaders });
+    } catch {
+      return NextResponse.json({ message: "تعذّر التحقق من ملف زيارة اليوم." }, { status: 500, headers: privateHeaders });
+    }
+  }
+  // Other roles must use an explicit scope-limited projection.
+  if (!projectionRequested && session.role !== "admin" && session.role !== "doctor") {
+    return NextResponse.json(
+      { message: "الملف السريري الكامل متاح فقط للطبيب المخوّل والإدارة؛ استخدم واجهات المواعيد أو التحصيل المصرّح بها." },
+      { status: 403, headers: privateHeaders },
+    );
+  }
+
+  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canViewPatients"))) {
+    return staffRolePermissionDenied(session.role, "canViewPatients");
+  }
   const blocked = await doctorBlocked(id);
   if (blocked) {
-    return NextResponse.json({ message: blocked }, { status: blocked.includes("جلسة") ? 401 : 403 });
+    return NextResponse.json({ message: blocked }, { status: blocked.includes("جلسة") ? 401 : 403, headers: privateHeaders });
   }
 
   // The existing patient authorization runs first. This explicit, bounded read mode
   // never invokes the full patient/financial file and does not change ordinary GET.
-  if (new URL(_request.url).searchParams.has("projection")) {
+  if (projectionRequested) {
     return patientAppointmentsResponse(_request, session, rawId);
   }
 
   try {
     const file = await getPatientFile(id);
-    if (!file) return NextResponse.json({ message: "لا يوجد مريض بهذا الرقم." }, { status: 404 });
-    return NextResponse.json(file);
+    if (!file) return NextResponse.json({ message: "لا يوجد مريض بهذا الرقم." }, { status: 404, headers: privateHeaders });
+    return NextResponse.json(file, { headers: privateHeaders });
   } catch {
-    return NextResponse.json({ message: "تعذّر تحميل ملف المريض." }, { status: 500 });
+    return NextResponse.json({ message: "تعذّر تحميل ملف المريض." }, { status: 500, headers: privateHeaders });
   }
 }
 
@@ -98,6 +135,9 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
     }
   }
 
+  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canEditPatient"))) {
+    return staffRolePermissionDenied(session.role, "canEditPatient");
+  }
   const blocked = await doctorBlocked(id, true);
   if (blocked) {
     return NextResponse.json({ message: blocked }, { status: blocked.includes("جلسة") ? 401 : 403 });
@@ -181,6 +221,10 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
         actor: session.username, actorRole: session.role,
       });
     }
+    if (session.role === "reception") {
+      const { id, fullName, patientNumber, phone } = updated;
+      return NextResponse.json({ id, fullName, patientNumber, phone }, { headers: { "Cache-Control": "private, no-store" } });
+    }
     return NextResponse.json(updated);
   } catch {
     return NextResponse.json({ message: "تعذّر حفظ التعديل. أعد المحاولة." }, { status: 500 });
@@ -198,6 +242,9 @@ export async function DELETE(request: Request, context: { params: Promise<{ id: 
       { message: "حذف ملفات المرضى للمدير وحده." },
       { status: 403 },
     );
+  }
+  if (!(await hasLiveStaffRolePermission(session, "canDeletePatient"))) {
+    return staffRolePermissionDenied(session.role, "canDeletePatient");
   }
   const { id: rawId } = await context.params;
   const id = readId(rawId);

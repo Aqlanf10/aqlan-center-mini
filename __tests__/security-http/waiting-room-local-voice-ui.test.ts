@@ -157,7 +157,7 @@ it("alerts once on the first fresh call after an empty successful feed", async (
     // One actual chime comprises two oscillator starts.
     await expect.poll(() => counts(page)).toEqual([2, 1]);
     expect((await audio(page)).utterances).toEqual([{
-      text: `${fresh.speechName}، يرجى التوجه إلى غرفة العلاج رقم ${fresh.chair}`,
+      text: fresh.speechName,
       voiceURI: localArabic.voiceURI, lang: localArabic.lang,
     }]);
     await publish(fresh);

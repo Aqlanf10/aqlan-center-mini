@@ -54,6 +54,7 @@ vi.mock("react", async (original) => {
       if (previous && same(previous.deps, deps)) return previous.value;
       hooks.memos.set(index, { deps, value: callback }); return callback;
     },
+    useId: () => "test-id",
     useEffect: effect,
     useLayoutEffect: effect,
   };

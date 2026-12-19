@@ -16,14 +16,14 @@ const runtime = vi.hoisted(() => ({
 // Stub leaf workspaces so this suite exercises the real page owner without
 // mounting unrelated clinical readers. The assessment banner remains real.
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }) }));
-vi.mock("@/components/SessionProvider", () => ({ useSession: () => runtime.session }));
+vi.mock("@/components/SessionProvider", () => ({ useSession: () => runtime.session, useSessionActions: () => ({ session: runtime.session, ready: true }) }));
 vi.mock("@/components/SettingsProvider", () => ({ useSetting: () => "" }));
 vi.mock("@/components/PatientLedger", () => ({ PatientLedger: "mock-ledger" }));
 vi.mock("@/components/LegacyHistory", () => ({ LegacyHistory: "mock-history" }));
 vi.mock("@/components/PatientPlans", () => ({ PatientPlans: "mock-plans" }));
 vi.mock("@/components/DentalChart", () => ({ DentalChart: "mock-chart" }));
 vi.mock("@/components/PatientDocuments", () => ({ PatientDocuments: "mock-documents" }));
-vi.mock("@/components/PatientOrtho", () => ({ PatientOrtho: "mock-ortho" }));
+vi.mock("next/dynamic", () => ({ default: () => "mock-ortho" }));
 vi.mock("@/components/PatientEndo", () => ({ PatientEndo: "mock-endo" }));
 vi.mock("@/components/PatientLabOrders", () => ({ PatientLabOrders: "mock-lab" }));
 vi.mock("@/components/PatientReferrals", () => ({ PatientReferrals: "mock-referrals" }));
@@ -302,6 +302,58 @@ describe("real patient page workflow owner", () => {
     expect(hasFile(view.render())).toBe(true);
     expect(urls(fetcher)).toEqual(["/api/patients/7", "/api/patients/7/workflow", "/api/patients/7/workflow"]);
     expect(urls(fetcher).some((url) => url.endsWith("/cases"))).toBe(false);
+  });
+
+  it("uses one sessions-first orthodontic workspace without exposing an alternate editor switch", async () => {
+    seedFetch();
+    const view = mountPage(7, "?tab=treatment&sub=ortho");
+    await flush();
+    const tree = view.render();
+    const workspace = child(tree, "mock-ortho");
+    expect(workspace.props).toMatchObject({
+      patientId: 7, patientName: "Synthetic patient 7", initialTab: "sessions",
+      onNavigationGuardChange: expect.any(Function),
+    });
+    expect(elements(tree).filter(item => item.type === "mock-ortho")).toHaveLength(1);
+    expect(words(tree)).not.toContain("فتح ملف التقويم المتقدم");
+    expect(elements(tree).find(item => item.props["aria-label"] === "وحدة التقويم")?.props.className).toMatch(/\bw-full\b/);
+    expect(elements(tree).find(item => item.props["data-testid"] === "patient-workspace")?.props.className).toContain("max-w-[96rem]");
+  });
+
+  it("keeps the standard patient layout outside orthodontics and points Files to the same unit", async () => {
+    seedFetch();
+    const files = mountPage(7, "?tab=files");
+    await flush();
+    const tree = files.render();
+    expect(elements(tree).find(item => item.props["data-testid"] === "patient-workspace")?.props.className).toMatch(/\bmax-w-5xl\b/);
+    expect(elements(tree).some(item => item.type === "mock-ortho")).toBe(false);
+    expect(words(tree)).toContain("فتح وحدة التقويم");
+    expect(words(tree)).not.toContain("فتح كابينة التقويم والسيفالو");
+  });
+
+  it("keeps tightening first and sends explicit cephalometry links to unified analysis", async () => {
+    seedFetch();
+    const primary = mountPage(7, "?tab=ortho");
+    await flush();
+    expect(child(primary.render(), "mock-ortho").props.initialTab).toBe("sessions");
+    seedFetch();
+    const overview = mountPage(7, "?tab=ortho&orthoTab=overview");
+    await flush();
+    expect(child(overview.render(), "mock-ortho").props.initialTab).toBe("overview");
+    seedFetch();
+    const ceph = mountPage(7, "?tab=treatment&sub=ceph&orthoTab=overview");
+    await flush();
+    expect(child(ceph.render(), "mock-ortho").props).toMatchObject({
+      initialTab: "analysis", context: { patientId: 7, pillar: "diagnostics" },
+    });
+  });
+
+  it("does not mount the unified workspace with a malformed explicit case context", async () => {
+    seedFetch();
+    const view = mountPage(7, "?tab=treatment&sub=ortho&orthoCaseId=invalid");
+    await flush();
+    expect(elements(view.render()).some(item => item.type === "mock-ortho")).toBe(false);
+    expect(words(view.render())).toContain("مرجع العلاج في الرابط غير صالح");
   });
 
   it("retires a nonempty legacy banner on malformed refresh and rejects an older success", async () => {

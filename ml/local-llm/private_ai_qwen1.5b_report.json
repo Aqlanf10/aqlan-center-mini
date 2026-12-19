@@ -1,0 +1,125 @@
+{
+  "evaluatedAt": "2026-12-18T02:09:27.906Z",
+  "model": "qwen2.5-1.5b-instruct-q4_k_m",
+  "runtime": "llamacpp",
+  "datasetFile": "ml/local-llm/data/private_ai_1000_eval.jsonl",
+  "datasetTotalAvailable": 1000,
+  "evaluatedSampleSize": 25,
+  "totalWallSeconds": 716.2,
+  "offlinePrivacyAudit": {
+    "internetBlockedSimulated": true,
+    "allowedLoopbackCalls": 36,
+    "unauthorizedExternalAttempts": 0,
+    "unauthorizedUrls": [],
+    "passedZeroExternalLeakage": true
+  },
+  "results": {
+    "generalConversation": {
+      "sampleCount": 5,
+      "generativePassedPct": 100,
+      "fallbackDueToTimeoutCount": 0,
+      "noForcedToolPct": 100,
+      "avgLatencyMs": 32788
+    },
+    "medicalAndDentalSpecialty": {
+      "sampleCount": 5,
+      "generativeNonEmptyNoForcedToolPct": 100,
+      "fallbackDueToTimeoutCount": 0,
+      "withLocalRagCitationsCount": 0,
+      "clinicianReviewRequiredNotice": "جميع الإجابات الطبية موسومة لمراجعة المختص قبل أي اعتماد سريري (المادة 214).",
+      "avgLatencyMs": 27866
+    },
+    "arabicYemeniDialect": {
+      "sampleCount": 5,
+      "rawToolAccuracyPct": 100,
+      "rawStrictSlotAccuracyPct": 0,
+      "guardedSlotAccuracyPct": 0,
+      "rawHallucinations": 0,
+      "rawPatientIdConfusionCount": 0,
+      "avgLatencyMs": 18818
+    },
+    "appOperationalCommands": {
+      "sampleCount": 5,
+      "rawToolAccuracyPct": 40,
+      "rawStrictSlotAccuracyPct": 25,
+      "guardedSlotAccuracyPct": 25,
+      "rawHallucinations": 0,
+      "rawPatientIdConfusionCount": 0,
+      "avgLatencyMs": 25528
+    },
+    "compoundMultistepTasks": {
+      "sampleCount": 5,
+      "rawFullOrderAccuracyPct": 20,
+      "rawPartialStepHitPct": 80,
+      "guardedProductionPipelineCompoundPct": 80,
+      "rawHallucinations": 2,
+      "avgLatencyMs": 38211
+    }
+  },
+  "sampleOutputs": [
+    {
+      "id": "gen_0001",
+      "category": "general_conversation",
+      "utterance": "اشرح لي باختصار مفهوم الذكاء الاصطناعي وتعلم الآلة",
+      "sourceOrigin": "private_local_llm",
+      "model": "D:\\aqlan-local-llm\\models\\qwen2.5-1.5b-instruct-q4_k_m.gguf",
+      "latencyMs": 32868,
+      "ragCitations": [],
+      "answerPreview": "الذكاء الاصطناعي هو مجموعة من التقنيات التي تمكن البرامج من التعلم والعمل بشكل مستقل دون الحاجة إلى توجيه من البشر. هذا يعني أن الكمبيوترات يمكنها التعلم من البيانات والتجارب، مما يسمح لها بتحسين أدائها وفقًا لذلك.\n\nتعلم"
+    },
+    {
+      "id": "gen_0081",
+      "category": "general_conversation",
+      "utterance": "اشرح لي باختصار مفهوم مؤشرات الأداء الرئيسية KPIs",
+      "sourceOrigin": "private_local_llm",
+      "model": "D:\\aqlan-local-llm\\models\\qwen2.5-1.5b-instruct-q4_k_m.gguf",
+      "latencyMs": 14152,
+      "ragCitations": [],
+      "answerPreview": "مؤشرات الأداء الرئيسية (KPIs) هي عناوين أو أرقام تستخدم لوصف ميزة أو خصائص معينة في سلسلة من العناوين أو الأرقام. يتم استخدامها كأداة تحليلية لقياس الأداء أو الأثر في سلسلة من العناوين أو الأرقام. كمثال، يمكن استخدام مؤش"
+    },
+    {
+      "id": "gen_0161",
+      "category": "general_conversation",
+      "utterance": "أعطني خطة خطوة بخطوة: ساعدني في إعداد محاضرة جامعية عن أخلاقيات الذكاء الاصطناعي في الطب",
+      "sourceOrigin": "private_local_llm",
+      "model": "D:\\aqlan-local-llm\\models\\qwen2.5-1.5b-instruct-q4_k_m.gguf",
+      "latencyMs": 59625,
+      "ragCitations": [
+        "ملخص المبادئ السريرية في العصب واللثة والتركيبات وجراحة الفم والأدوية — ملخص إرشادات طب الأسنان المبني على الدليل (ADA / AAE / AAP) (صفحة 2)",
+        "ملخص المبادئ السريرية في العصب واللثة والتركيبات وجراحة الفم والأدوية — ملخص إرشادات طب الأسنان المبني على الدليل (ADA / AAE / AAP) (صفحة 3)",
+        "ملخص المبادئ السريرية في العصب واللثة والتركيبات وجراحة الفم والأدوية — ملخص إرشادات طب الأسنان المبني على الدليل (ADA / AAE / AAP) (صفحة 1)"
+      ],
+      "answerPreview": "أعتذر عن الالتباس، ولكن كمساعد ذكي، ليس لدي القدرة على إعداد محاضرات أو تقديم معلومات طبية. ولكن يمكنني مساعدتك في توجيهك في كيفية إعداد محاضرة جامعية عن أخلاقيات الذكاء الاصطناعي في الطب. \n\nأولاً، يمكنك أن تبدأ المحاضرة"
+    },
+    {
+      "id": "med_0001",
+      "category": "medical_dental_specialty",
+      "utterance": "ما الفرق السريري بين الصنف الثاني القسم الأول (Class II Div 1) والقسم الثاني (Class II Div 2)؟",
+      "sourceOrigin": "private_local_llm",
+      "model": "D:\\aqlan-local-llm\\models\\qwen2.5-1.5b-instruct-q4_k_m.gguf",
+      "latencyMs": 28328,
+      "ragCitations": [],
+      "answerPreview": "في الطب الأسنانى، الفرق بين الصنف الثاني القسم الأول (Class II Div 1) والقسم الثاني (Class II Div 2) يعتمد على مجموعة من العوامل، بما في ذلك:\n\n1. الوضع الأسنانى: \n- في القسم الأول (Div 1): يمكن أن يكون الفيلم الأسنانى (ا"
+    },
+    {
+      "id": "med_0081",
+      "category": "medical_dental_specialty",
+      "utterance": "ما المؤشرات السريرية الأساسية في فحص اللثة (PD وBOP وCAL وRecession)؟",
+      "sourceOrigin": "private_local_llm",
+      "model": "D:\\aqlan-local-llm\\models\\qwen2.5-1.5b-instruct-q4_k_m.gguf",
+      "latencyMs": 27238,
+      "ragCitations": [],
+      "answerPreview": "التحاليل السريرية الأساسية في فحص اللثة تشمل:\n\n1. اللثة المحيطة (PD): تشمل اللثة المحيطة في اللثة المحيطة (PD) جميع الأنسجة المحيطة بالأسنان، بما في ذلك اللثة المحيطة الفرطية (اللثة المحيطة الفرطية (اللثة المحيطة الفرطية"
+    },
+    {
+      "id": "med_0161",
+      "category": "medical_dental_specialty",
+      "utterance": "ما المبادئ الحديثة للوقاية بالمضادات الحيوية قبل إجراءات الأسنان (Antibiotic Prophylaxis)؟",
+      "sourceOrigin": "private_local_llm",
+      "model": "D:\\aqlan-local-llm\\models\\qwen2.5-1.5b-instruct-q4_k_m.gguf",
+      "latencyMs": 30119,
+      "ragCitations": [],
+      "answerPreview": "ال antibiotic prophylaxis، أو الوقاية بالمضادات الحيوية، هي مبادئ حديثة في الوقاية من العدوى عند إجراءات الأسنان. هذه المبادئ تهدف إلى تقليل المخاطر المحتملة للأمراض المعدية التي يمكن أن تسببها إجراءات الأسنان.\n\nمن بين ا"
+    }
+  ]
+}

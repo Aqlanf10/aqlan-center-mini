@@ -7,6 +7,8 @@ import { parseAmount, CLINIC_BASE_CURRENCY, type Currency } from "@/lib/money";
 import { inventoryMovementForRead } from "@/lib/inventory-domain/presentation";
 import { canHandleMoney, canManageInventory, isAdmin } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
+import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import { canAccessPatient } from "@/lib/patient-access";
 import { createInventoryPurchase } from "@/lib/inventory-purchase-db";
 import { normalizePurchaseReason, canonicalPurchaseRequest, INVENTORY_PURCHASE_KEY_HEADER, isPurchaseKey, isPurchaseRecord, purchaseEnvelope, isUnwrappedFinancialPurchase } from "@/lib/inventory-purchase-protocol";
@@ -29,6 +31,12 @@ const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 export async function POST(request: Request, context: { params: Promise<{ id: string }> }) {
   const session = await requireSession();
   if (!session) return denied();
+  if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canRecordInventoryMovements"))) {
+    return receptionPermissionDenied("canRecordInventoryMovements");
+  }
+  if ((session.role === "doctor" || session.role === "admin") && !(await hasLiveStaffRolePermission(session, "canRecordInventoryMovements"))) {
+    return staffRolePermissionDenied(session.role, "canRecordInventoryMovements");
+  }
   const { id: rawId } = await context.params;
   const itemId = Number(rawId);
   if (!Number.isInteger(itemId) || itemId <= 0 || itemId > 2_147_483_647) {

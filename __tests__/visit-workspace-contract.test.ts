@@ -9,15 +9,15 @@ import { describe, expect, it } from "vitest";
 // unknown-outcome handling, callback and dependencies are unchanged. Navigation
 // is outside this slice. The extra equivalence assertion below pins that claim.
 // The original sign SHA is retained there; the full current slice stays pinned too.
-// The load boundary differs only by
-// removing the retired catalogue modal reset after the inline ServiceSelect switch.
+// The load boundary previously removed the retired catalogue modal reset.
+// Mini43 adds two presentation-only notifications, pinned and checked below.
 // CI1768 caught that obsolete setter; all owner/read/draft guards remain unchanged.
 const baseline = [
   {
     "label": "load",
     "start": "  const load = useCallback(",
     "end": "  useEffect(() => { void load(); }",
-    "sha": "4e6e0ebbf2630871c822df5a72ef321dde0ee540bdb55bff87098cddc96ff982"
+    "sha": "51e41fabb87357800254996ac774418e2fbf3491d4061c8923bc4fd5fab2184d"
   },
   {
     "label": "send",
@@ -50,6 +50,20 @@ describe("actual visit workspace retains its authoritative contracts", () => {
     const from = source.indexOf(start); expect(from).toBeGreaterThan(-1);
     const to = source.indexOf(end, from); expect(to).toBeGreaterThan(from);
     expect(createHash("sha256").update(source.slice(from, to)).digest("hex")).toBe(sha);
+  });
+  it("preserves the previous load authority apart from two catalogue status notifications", () => {
+    const from = source.indexOf("  const load = useCallback(");
+    const to = source.indexOf("  useEffect(() => { void load(); }", from);
+    let load = source.slice(from, to);
+    for (const notification of [
+      '    setCatalogRead({ owner, status: "loading" });\n',
+      '      setCatalogRead({ owner, status: serviceResponse.ok ? "ready" : serviceResponse.status === 403 ? "denied" : "failed" });\n',
+    ]) {
+      expect(load.split(notification)).toHaveLength(2);
+      load = load.replace(notification, "");
+    }
+    expect(createHash("sha256").update(load).digest("hex"))
+      .toBe("4e6e0ebbf2630871c822df5a72ef321dde0ee540bdb55bff87098cddc96ff982");
   });
   it("changes only optimistic documentary verification within the original sign authority", () => {
     const from = source.indexOf("  const sign = useCallback(");

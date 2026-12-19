@@ -13,6 +13,9 @@ import { isAdmin } from "@/lib/roles";
 import { ConsentModal } from "./ConsentModal";
 import { BeforeAfterSlider } from "./BeforeAfterSlider";
 import { CLINIC_ZONE_FALLBACK } from "@/lib/clinicZone";
+import { canEditDocumentRaster, DOCUMENT_PRESENTATION_COPY_VIEW, presentationCopyForm } from "@/lib/document-presentation-copy";
+import { SavedPhotoAppearance } from "./ortho/orthocore/components/SavedPhotoAppearance";
+import { PhotoEditorModal } from "./ortho/orthocore/components/PhotoEditorModal";
 
 /**
  * الأشعة والمستندات.
@@ -38,6 +41,8 @@ interface PatientDocument {
   removedBy: string | null;
   removedNote: string | null;
   orthoCaseId: number | null;
+  parentDocumentId?: number | null;
+  appearanceRevision?: number;
   adjustmentId: number | null;
   photoStage: string | null;
   photoView: string | null;
@@ -68,6 +73,8 @@ function PatientDocumentsForPatient({
 }: PatientDocumentsProps) {
   const session = useSession();
   const admin = isAdmin(session?.role);
+  const mayEditImage = admin || (session?.role === "doctor" &&
+    session.permissions?.canViewXrays === true && session.permissions?.canUploadXrays === true);
   const today = clinicDateString(new Date(), CLINIC_ZONE_FALLBACK);
 
   const [documents, setDocuments] = useState<PatientDocument[]>([]);
@@ -88,6 +95,8 @@ function PatientDocumentsForPatient({
   };
   const [busy, setBusy] = useState(false);
   const [viewing, setViewing] = useState<PatientDocument | null>(null);
+  const [showOriginalAppearance, setShowOriginalAppearance] = useState(false);
+  const [editingImage, setEditingImage] = useState<PatientDocument | null>(null);
 
   const [showConsentModal, setShowConsentModal] = useState(false);
   const [showSliderModal, setShowSliderModal] = useState(false);
@@ -364,9 +373,10 @@ function PatientDocumentsForPatient({
               className={`overflow-hidden rounded-2xl border bg-white ${
                 document.removedAt ? "border-slate-200 opacity-60" : "border-slate-200"
               }`}>
-              <button type="button" onClick={() => setViewing(document)}
+              <button type="button" onClick={() => { setViewing(document); setShowOriginalAppearance(false); }}
                 className="block w-full text-right">
-                {document.isImage ? (
+                {document.isImage ? (document.appearanceRevision ?
+                  <div className="h-36 w-full bg-slate-900"><SavedPhotoAppearance key={document.appearanceRevision} originalUrl={`/api/documents/${document.id}`} title={document.title} language="ar" /></div> :
                   <img src={`/api/documents/${document.id}`} alt={document.title}
                     loading="lazy"
                     className="h-36 w-full bg-slate-900 object-contain" />
@@ -386,7 +396,17 @@ function PatientDocumentsForPatient({
                   className="text-[11px] font-bold text-navy-800 underline decoration-slate-300 underline-offset-4">
                   نزّل
                 </a>
-                {onPhotoChange && document.isImage && !document.removedAt ? (
+                {document.photoView === DOCUMENT_PRESENTATION_COPY_VIEW && (
+                  <span className="text-[11px] text-slate-600">نسخة عرض، ليست للقياس</span>
+                )}
+                {mayEditImage && ready && canEditDocumentRaster(document) && (
+                  <button type="button" onClick={() => setEditingImage(document)}
+                    aria-label={`تحرير نسخة من ${document.title}`}
+                    className="text-[11px] font-bold text-sky-800 hover:underline">
+                    تحرير نسخة
+                  </button>
+                )}
+                {onPhotoChange && document.isImage && !document.removedAt && document.photoView !== DOCUMENT_PRESENTATION_COPY_VIEW ? (
                   photoDocumentId === document.id ? (
                     <span className="text-[11px] font-bold text-emerald-700">✓ صورة المريض</span>
                   ) : (
@@ -456,7 +476,18 @@ function PatientDocumentsForPatient({
                 إغلاق
               </button>
             </div>
-            {viewing.isImage ? (
+            {viewing.isImage && viewing.appearanceRevision ? <div className="mb-2 flex items-center gap-3 text-xs">
+              <button type="button" onClick={() => setShowOriginalAppearance(value => !value)}
+                className="rounded-lg border border-slate-300 px-3 py-1.5 font-bold text-navy-800">
+                {showOriginalAppearance ? "اعرض المظهر المحفوظ" : "اعرض الصورة الأصلية"}
+              </button>
+              {!showOriginalAppearance && <span className="text-slate-600">مظهر للعرض فقط، وليس للقياس.</span>}
+            </div> : null}
+            {viewing.isImage ? (viewing.appearanceRevision && !showOriginalAppearance ?
+              <div className="flex h-[68vh] items-center justify-center bg-slate-900">
+                <SavedPhotoAppearance key={viewing.appearanceRevision} originalUrl={`/api/documents/${viewing.id}`}
+                  title={viewing.title} language="ar" maxDimension={1100} />
+              </div> :
               <img src={`/api/documents/${viewing.id}`} alt={viewing.title}
                 className="max-h-[70vh] w-full bg-slate-900 object-contain" />
             ) : (
@@ -474,6 +505,43 @@ function PatientDocumentsForPatient({
         patientName={patientName}
         onSigned={() => void load()}
       />
+
+      {mayEditImage && editingImage && (
+        <PhotoEditorModal
+          key={editingImage.id}
+          open
+          allMedia={[]}
+          allowCollage={false}
+          lang="ar"
+          media={{
+            id: `doc-${editingImage.id}`, title: editingImage.title, stage: "T0",
+            mediaKind: editingImage.kind === "xray" ? "radiograph" : "photo",
+            viewType: editingImage.photoView ?? "document", captureDate: editingImage.takenOn ?? "",
+            uploadDate: editingImage.uploadedAt, originalUrl: `/api/documents/${editingImage.id}`,
+            source: "patient-documents", notes: "",
+            calibration: { isCalibrated: false, pixelsPerMm: null, source: "", unit: "mm" },
+            editorState: { rotationDeg: 0, tiltDeg: 0, brightness: 100, contrast: 100,
+              anonymizeBar: { enabled: false, yPct: 24, hPct: 10 }, annotations: [] },
+          }}
+          onClose={() => setEditingImage(null)}
+          onSaveDerived={() => {}}
+          onAppearanceSaved={() => void load()}
+          onCustomSave={async ({ blob, eyeAreaMasked }) => {
+            const form = presentationCopyForm(blob, editingImage, eyeAreaMasked);
+            const response = await fetch(`/api/patients/${patientId}/documents`, { method: "POST", body: form });
+            const payload = await response.json().catch(() => null);
+            if (!response.ok) {
+              throw new Error(payload?.message ?? "تعذّر حفظ نسخة العرض.");
+            }
+            if (!Number.isSafeInteger(payload?.id) || payload.id <= 0 ||
+                payload.parentDocumentId !== editingImage.id || payload.photoView !== DOCUMENT_PRESENTATION_COPY_VIEW) {
+              await load();
+              throw new Error("تعذّر تأكيد حفظ النسخة. راجع قائمة الملفات قبل إعادة المحاولة.");
+            }
+            await load();
+          }}
+        />
+      )}
 
       {sliderBeforeUrl && sliderAfterUrl && (
         <BeforeAfterSlider

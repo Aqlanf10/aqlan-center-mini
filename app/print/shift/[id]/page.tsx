@@ -6,8 +6,9 @@ import { friendlyDateLong, friendlyTime } from "@/lib/reminders";
 import { clinicDateString } from "@/lib/schedule";
 import { PrintHeader, PrintFooter } from "@/components/PrintHeader";
 import { PrintButton } from "@/components/PrintButton";
-import { canViewMoney } from "@/lib/roles";
+import { canPrintShiftReport } from "@/lib/shift-print-permissions";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission } from "@/lib/staff-role-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -30,7 +31,8 @@ function clockOf(iso: string): { date: string; time: string } {
 
 export default async function ShiftCloseReportPage({ params }: { params: Promise<{ id: string }> }) {
   const session = await requireSession();
-  if (!session || !canViewMoney(session.role)) notFound();
+  if (!canPrintShiftReport(session?.role)) notFound();
+  if (session?.role === "accountant" && !(await hasLiveStaffRolePermission(session, "canPrintAllReceipts"))) notFound();
 
   const { id: rawId } = await params;
   const id = Number(rawId);

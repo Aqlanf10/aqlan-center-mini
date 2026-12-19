@@ -1,6 +1,8 @@
 "use client";
 
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { caseSiteScope } from "@/lib/invoice-clinical-linkage";
+import type { AssessmentCase } from "@/lib/patient-workflow-cases";
 import { isClinicalSignResult } from "@/lib/clinical-sign-result";
 import { LegacyOnboardingChecklist } from "./LegacyOnboardingChecklist";
 import { OrthoPackageLink } from "./OrthoPackageLink";
@@ -22,6 +24,7 @@ import {
   friendlyDateLong, friendlyTime, orthoSessionBookedText, toWhatsAppNumber,
 } from "@/lib/reminders";
 import { clinicDateString } from "@/lib/schedule";
+import { ORTHO_RETURN_REVIEW_CODE, ORTHO_RETURN_REVIEW_MESSAGE } from "@/lib/ortho-adjustment-booking-contract";
 import { useClinicName, useSetting } from "./SettingsProvider";
 import { PatientCeph } from "./PatientCeph";
 import { PatientDiagnosis } from "./PatientDiagnosis";
@@ -29,6 +32,20 @@ import { OrthoCaseAssessmentV2, type AssessmentLifetimeV2 } from "./OrthoCaseAss
 import { OrthoTreatmentStrategy, type StrategyLifetime } from "./OrthoTreatmentStrategy";
 import { makeAssessmentOwnerV2, type AssessmentOwnerV2 } from "@/lib/ortho-assessment-owner-v2";
 import { WebCephRecordsGrid } from "./WebCephRecordsGrid";
+import { TighteningCompareModal } from "./ortho/TighteningCompareModal";
+import {
+  ARCHWIRE_CATALOG,
+  WIRE_ALLOY_LABELS,
+  type WireAlloyGroup,
+} from "./ortho/orthocore/data/orthoCatalog";
+import {
+  daysSinceDateIso,
+  suggestNextArchwire,
+  TIGHTENING_AUX_CHIPS,
+  TIGHTENING_COOPERATION_CHIPS,
+  TIGHTENING_GUIDED_PHOTO_SLOTS,
+  TIGHTENING_SESSION_TEMPLATES,
+} from "@/lib/ortho-tightening-studio";
 import { CLINIC_ZONE_FALLBACK } from "@/lib/clinicZone";
 import {
   LEGACY_FINANCIAL_HINT, LEGACY_FINANCIAL_LABEL, LEGACY_FINANCIAL_MODES, monthsBefore,
@@ -87,7 +104,7 @@ interface OrthoCase {
   retainer: RetainerType | null; retainerOn: string | null; note: string | null;
   closedAt: string | null; closedBy: string | null; closedNote: string | null;
   baselineKind: "legacy" | null; baselineRecordedAt: string | null; elastics: string | null;
-  responsibleDoctorName: string | null; legacyFinancialMode: LegacyFinancialMode | null;
+  responsibleDoctorId?: number | null; responsibleDoctorName: string | null; legacyFinancialMode: LegacyFinancialMode | null;
   remainingObjectives: string | null;
   /** Absent on older payloads; explicit false means withheld, not an empty album. */
   photosVisible?: boolean;
@@ -103,7 +120,7 @@ type OrthoPillar = "wires" | "diagnostics" | "prescription" | "retention";
 
 const PILLAR_TABS: { key: OrthoPillar; label: string; icon: string }[] = [
   { key: "wires", label: "مسار الأسلاك والشدّات", icon: "⚡" },
-  { key: "diagnostics", label: "السجلات والسيفالومتري (WebCeph)", icon: "📐" },
+  { key: "diagnostics", label: "السجلات والسيفالومتري", icon: "📐" },
   { key: "prescription", label: "خطة العلاج والميكانيكا", icon: "⚙️" },
   { key: "retention", label: "التثبيت والاستبقاء", icon: "🛡️" },
 ];
@@ -379,8 +396,9 @@ function readCases(payload: unknown, patientId: number): OrthoCase[] {
   return list as OrthoCase[];
 }
 
-export function PatientOrtho({ patientId, context, onContextChange, onOpenTreatmentEntry, onOpenAccount, onClinicalChange, onNavigationGuardChange }: {
+export function PatientOrtho({ patientId, pendingAssessments, context, onContextChange, onOpenTreatmentEntry, onOpenAccount, onClinicalChange, onNavigationGuardChange }: {
   patientId: number;
+  pendingAssessments?: readonly AssessmentCase[];
   context?: ClinicalNavigationContext;
   onContextChange?: (context: ClinicalNavigationContext) => unknown;
   onOpenTreatmentEntry?: () => unknown;
@@ -411,11 +429,11 @@ export function PatientOrtho({ patientId, context, onContextChange, onOpenTreatm
   }, [owner]);
   useLayoutEffect(() => onNavigationGuardChange?.(canLeave), [canLeave, onNavigationGuardChange]);
   return <OrthoOwnerContext.Provider value={owner}>
-    <PatientOrthoWorkspace key={`${patientId}:${authority}`} patientId={patientId} context={context} onContextChange={onContextChange} onOpenTreatmentEntry={onOpenTreatmentEntry} onOpenAccount={onOpenAccount} onClinicalChange={onClinicalChange} />
+    <PatientOrthoWorkspace key={`${patientId}:${authority}`} patientId={patientId} pendingAssessments={pendingAssessments} context={context} onContextChange={onContextChange} onOpenTreatmentEntry={onOpenTreatmentEntry} onOpenAccount={onOpenAccount} onClinicalChange={onClinicalChange} />
   </OrthoOwnerContext.Provider>;
 }
 
-function PatientOrthoWorkspace({ patientId, context, onContextChange, onOpenTreatmentEntry, onOpenAccount, onClinicalChange }: { patientId: number; context?: ClinicalNavigationContext; onContextChange?: (context: ClinicalNavigationContext) => unknown; onOpenTreatmentEntry?: () => unknown; onOpenAccount?: () => unknown; onClinicalChange?: () => void }) {
+function PatientOrthoWorkspace({ patientId, pendingAssessments, context, onContextChange, onOpenTreatmentEntry, onOpenAccount, onClinicalChange }: { patientId: number; pendingAssessments?: readonly AssessmentCase[]; context?: ClinicalNavigationContext; onContextChange?: (context: ClinicalNavigationContext) => unknown; onOpenTreatmentEntry?: () => unknown; onOpenAccount?: () => unknown; onClinicalChange?: () => void }) {
   const owner = useContext(OrthoOwnerContext)!;
   const today = clinicDateString(new Date(), CLINIC_ZONE_FALLBACK);
   const [cases, setCases] = useState<OrthoCase[]>([]);
@@ -423,10 +441,16 @@ function PatientOrthoWorkspace({ patientId, context, onContextChange, onOpenTrea
   const [readState, setReadState] = useState<OrthoReadState>("loading");
   const [error, setError] = useState<string | null>(null);
   const [opening, setOpening] = useState(false);
+  const [openingAssessment, setOpeningAssessment] = useState<number | null>(null);
   const [recordingLegacy, setRecordingLegacy] = useState(false);
   const session = useSession();
   const canRecordBaseline = session?.role === "doctor" || session?.role === "admin";
+  const pendingOrtho = canRecordBaseline ? (pendingAssessments ?? []).filter((row) =>
+    row.patientId === patientId && row.specialty === "orthodontics") : [];
+  const assessmentId = pendingOrtho.length === 1 ? pendingOrtho[0].id : null;
   const [adjusting, setAdjusting] = useState<number | null>(null);
+  const [comparingCaseId, setComparingCaseId] = useState<number | null>(null);
+  const [historyFilter, setHistoryFilter] = useState<"all" | "photos" | "wire_change">("all");
   const [saved, setSaved] = useState<SavedAdjustment | null>(null);
   const [confirmedSignVisitId, setConfirmedSignVisitId] = useState<number | null>(null);
   const [onboardingRevision, setOnboardingRevision] = useState(0);
@@ -603,7 +627,7 @@ function PatientOrthoWorkspace({ patientId, context, onContextChange, onOpenTrea
           patientId={patientId}
           patientName={patient?.name ?? ""}
           patientPhone={patient?.phone ?? null}
-          draftKey={`next:${saved.adjustmentId}`} contactReady={owner.contact}
+          draftKey={`next:${saved.adjustmentId}`} adjustmentId={saved.adjustmentId} contactReady={owner.contact}
           caseId={saved.caseId}
           doneOn={saved.doneOn}
           nextWeeks={saved.nextWeeks}
@@ -627,7 +651,7 @@ function PatientOrthoWorkspace({ patientId, context, onContextChange, onOpenTrea
             </div>
             <div className="flex flex-wrap gap-2">
               <button
-                onClick={() => { if (!currentView() || !mayDiscard("new") || !mayDiscard("baseline")) return; if (opening) disposeDraft(owner, "new"); disposeDraft(owner, "baseline"); setOpening((value) => !value); setRecordingLegacy(false); }}
+                onClick={() => { if (!currentView() || !mayDiscard("new") || !mayDiscard("baseline")) return; if (opening) disposeDraft(owner, "new"); disposeDraft(owner, "baseline"); setOpeningAssessment(opening ? null : assessmentId); setOpening((value) => !value); setRecordingLegacy(false); }}
                 className="rounded-xl bg-navy-800 px-4 py-2 text-xs font-black text-white hover:bg-navy-900 transition-colors shadow-xs"
               >
                 {opening ? "✕ إغلاق النموذج" : "+ فتح حالة تقويم جديدة"}
@@ -654,8 +678,10 @@ function PatientOrthoWorkspace({ patientId, context, onContextChange, onOpenTrea
           ) : null}
           {opening ? (
             <div className="mt-3">
-              <NewCase
+              <NewCaseIntake
                 patientId={patientId}
+                assessmentId={openingAssessment}
+                assessmentChanged={pendingOrtho.length > 1 || openingAssessment !== assessmentId}
                 today={today}
                 onSaved={() => { if (!owner.active || owner.denied) return; disposeDraft(owner, "new"); setOpening(false); refreshAfterConfirmedChange(); }}
                 onError={safeError}
@@ -665,20 +691,10 @@ function PatientOrthoWorkspace({ patientId, context, onContextChange, onOpenTrea
         </div>
       ) : null}
 
-      {/* إذا لم تكن هناك حالات مسجلة للمريض: نوفر مساحة التشخيص والسيفالومتري التمهيدي */}
+      {/* عند عدم وجود حالة تقويم مفتوحة بعد: توجيه إلى التبويبات الموحدة بدون مسار سيفالو قديم */}
       {cases.length === 0 && (
-        <div className="space-y-4">
-          <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
-            <div className="mb-2">
-              <h4 className="text-sm font-extrabold text-navy-900">
-                📐 السجلات التشخيصية والسيفالومتري التمهيدي (T1 Pre-treatment)
-              </h4>
-              <p className="text-xs text-slate-500">
-                يمكنك إجراء وتوثيق التتبع السيفالومتري لدراسة الحالة قبل تركيب الحاصرات وفتح ملف التقويم
-              </p>
-            </div>
-            <PatientCeph patientId={patientId} embedded={true} />
-          </div>
+        <div className="rounded-2xl border border-slate-200 bg-white p-4 text-xs text-slate-600 shadow-xs">
+          لا توجد حالة تقويم مفتوحة لهذا المريض بعد. افتح حالة تقويم جديدة أعلاه أو استخدم تبويبات «الصور والأشعة» و«القياسات والتحليلات» في استديو التقويم الموحد.
         </div>
       )}
 
@@ -836,33 +852,106 @@ function PatientOrthoWorkspace({ patientId, context, onContextChange, onOpenTrea
                   {/* ────────────────── الركن الأول: مسار الأسلاك والشدّات ────────────────── */}
                   {currentPillar === "wires" && (
                     <div className="space-y-4">
-                      {/* لوحة الأسلاك المباشرة على الكرسي (Chairside High-Contrast Wire Board) */}
-                      {usesArchwires(row.appliance) ? (
-                        <div className="rounded-2xl border-2 border-navy-800 bg-gradient-to-r from-navy-900 to-slate-900 p-4 text-white shadow-xs">
-                          <div className="flex items-center justify-between border-b border-white/20 pb-2 mb-3">
-                            <span className="text-xs font-bold text-navy-200">
-                              الأسلاك الحالية على الكرسي
-                            </span>
-                            <span className="text-[11px] font-bold text-amber-300">
-                              {SLOT_LABEL[row.slot]}
-                            </span>
-                          </div>
-                          <div className="grid grid-cols-2 gap-3 text-center">
-                            <div className="rounded-xl bg-white/10 p-3 backdrop-blur-xs">
-                              <p className="text-xl font-black tracking-wider text-amber-400" dir="ltr">
-                                {row.upperWire ?? "—"}
-                              </p>
-                              <p className="mt-1 text-xs font-bold text-navy-200">السلك العلوي (Upper)</p>
-                            </div>
-                            <div className="rounded-xl bg-white/10 p-3 backdrop-blur-xs">
-                              <p className="text-xl font-black tracking-wider text-amber-400" dir="ltr">
-                                {row.lowerWire ?? "—"}
-                              </p>
-                              <p className="mt-1 text-xs font-bold text-navy-200">السلك السفلي (Lower)</p>
-                            </div>
-                          </div>
-                        </div>
+                      {live ? (
+                        <CaseResponsibleDoctor
+                          key={`${row.id}:${row.responsibleDoctorId ?? "none"}:${row.responsibleDoctorName ?? ""}`}
+                          name={row.responsibleDoctorName}
+                          canAssign={live && session?.role === "admin" && Object.hasOwn(row, "responsibleDoctorId")}
+                          disabled={Boolean(owner.drafts.get("case-patch")?.busy || owner.drafts.get("case-patch")?.uncertain)}
+                          onAssign={(doctorId) => patch(row.id, {
+                            responsibleDoctorId: doctorId, expectedResponsibleDoctorId: row.responsibleDoctorId ?? null,
+                          })}
+                        />
                       ) : null}
+                      {/* لوحة الأسلاك والكرسي المباشرة (Classic Chairside 4-KPI Board + Wire Progression Ribbon) */}
+                      {usesArchwires(row.appliance) ? (() => {
+                        const wireCodes = wires.map((w) => w.code);
+                        const nextU = suggestNextArchwire(row.slot, row.upperWire, wireCodes);
+                        const nextL = suggestNextArchwire(row.slot, row.lowerWire, wireCodes);
+                        const lastAdj = row.adjustments[0] ?? null;
+                        const daysGap = daysSinceDateIso(lastAdj?.doneOn, today);
+                        const dueDays = (lastAdj?.nextWeeks ?? 4) * 7;
+                        const isOverdue = daysGap !== null && daysGap > dueDays;
+                        return (
+                          <div className="rounded-2xl border-2 border-navy-800 bg-gradient-to-r from-navy-900 to-slate-900 p-4 text-white shadow-xs space-y-3" data-testid="chairside-wire-dashboard">
+                            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/20 pb-2">
+                              <span className="text-xs font-bold text-navy-200">
+                                لوحة الكرسي المباشرة — مسار الأسلاك والشدّات
+                              </span>
+                              <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                                <span className="rounded bg-white/10 px-2 py-0.5 font-semibold text-amber-300">
+                                  {SLOT_LABEL[row.slot]}
+                                </span>
+                                <span className="rounded bg-white/10 px-2 py-0.5 font-semibold text-sky-200">
+                                  {PHASE_LABEL[row.phase]}
+                                </span>
+                                <span className="rounded bg-white/10 px-2 py-0.5 font-mono text-slate-200">
+                                  {row.adjustments.length} جلسة
+                                </span>
+                              </div>
+                            </div>
+
+                            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 text-center">
+                              <div className="rounded-xl bg-white/10 p-3 backdrop-blur-xs">
+                                <p className="text-lg sm:text-xl font-black tracking-wider text-amber-400" dir="ltr">
+                                  {row.upperWire ?? "—"}
+                                </p>
+                                <p className="mt-1 text-xs font-bold text-navy-200">السلك العلوي (Upper)</p>
+                                {nextU && (
+                                  <p className="mt-1 text-[10px] text-sky-200 font-mono" dir="ltr">
+                                    التالي المقترح: {nextU}
+                                  </p>
+                                )}
+                              </div>
+                              <div className="rounded-xl bg-white/10 p-3 backdrop-blur-xs">
+                                <p className="text-lg sm:text-xl font-black tracking-wider text-amber-400" dir="ltr">
+                                  {row.lowerWire ?? "—"}
+                                </p>
+                                <p className="mt-1 text-xs font-bold text-navy-200">السلك السفلي (Lower)</p>
+                                {nextL && (
+                                  <p className="mt-1 text-[10px] text-sky-200 font-mono" dir="ltr">
+                                    التالي المقترح: {nextL}
+                                  </p>
+                                )}
+                              </div>
+                              <div className="rounded-xl bg-white/10 p-3 backdrop-blur-xs">
+                                <p className="text-sm font-black text-emerald-300">
+                                  {lastAdj ? ELASTIC_LABEL[lastAdj.elastics] : row.elastics || "بلا مطاطات"}
+                                </p>
+                                <p className="mt-1 text-xs font-bold text-navy-200">المطاطات الحالية</p>
+                                {lastAdj?.elasticNote && (
+                                  <p className="mt-1 text-[10px] text-slate-200 truncate">{lastAdj.elasticNote}</p>
+                                )}
+                              </div>
+                              <div className={`rounded-xl p-3 backdrop-blur-xs ${isOverdue ? "bg-rose-900/60 border border-rose-400/50" : "bg-white/10"}`}>
+                                <p className={`text-sm font-black ${isOverdue ? "text-rose-200" : "text-cyan-300"}`}>
+                                  {daysGap === null ? "لم تُسجّل شدّة" : daysGap === 0 ? "اليوم" : `قبل ${daysGap} يومًا`}
+                                </p>
+                                <p className="mt-1 text-xs font-bold text-navy-200">منذ آخر شدّة</p>
+                                {lastAdj && (
+                                  <p className="mt-1 text-[10px] text-slate-200">
+                                    القادم: {friendlyDateLong(nextAdjustmentDate(lastAdj.doneOn, lastAdj.nextWeeks))}
+                                  </p>
+                                )}
+                              </div>
+                            </div>
+
+                            {row.adjustments.length > 0 && (
+                              <div className="border-t border-white/15 pt-2.5 flex flex-wrap items-center gap-1.5 text-[11px]">
+                                <span className="font-bold text-slate-300">مسار تطور الأسلاك:</span>
+                                {[...row.adjustments].reverse().slice(-6).map((adj, idx, arr) => (
+                                  <span key={adj.id} className="inline-flex items-center gap-1">
+                                    <span className="rounded-md bg-white/10 px-2 py-0.5 font-mono text-[10px] text-amber-200" dir="ltr">
+                                      #{row.adjustments.length - arr.length + idx + 1}: U:{adj.upperWire || "—"} / L:{adj.lowerWire || "—"}
+                                    </span>
+                                    {idx < arr.length - 1 && <span className="text-slate-400">←</span>}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })() : null}
 
                       {/* محدد المرحلة السريرية */}
                       {live ? (
@@ -929,16 +1018,89 @@ function PatientOrthoWorkspace({ patientId, context, onContextChange, onOpenTrea
                       ) : null}
                       {row.adjustments.length > 0 ? (
                         <div className="rounded-2xl border border-slate-200 bg-white p-4">
-                          <h4 className="mb-3 text-xs font-extrabold text-navy-900">
-                            سجل الشدّات السابقة وألبومات الجلسات ({row.adjustments.length})
-                          </h4>
+                          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                            <h4 className="text-xs font-extrabold text-navy-900">
+                              سجل الشدّات السابقة وألبومات الجلسات ({row.adjustments.length})
+                            </h4>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-[11px]">
+                                {(
+                                  [
+                                    ["all", "الكل"],
+                                    ["wire_change", "تغيير أسلاك"],
+                                    ["photos", "مع صور"],
+                                  ] as const
+                                ).map(([fid, label]) => (
+                                  <button
+                                    key={fid}
+                                    type="button"
+                                    onClick={() => setHistoryFilter(fid)}
+                                    className={`rounded-md px-2 py-0.5 font-bold transition-colors ${
+                                      historyFilter === fid ? "bg-navy-900 text-white" : "text-slate-600 hover:bg-slate-200"
+                                    }`}
+                                  >
+                                    {label}
+                                  </button>
+                                ))}
+                              </div>
+                              {row.photosVisible !== false && row.adjustments.some((a) => a.photos.some((p) => p.isImage)) ? (
+                                <button
+                                  type="button"
+                                  onClick={() => setComparingCaseId(row.id)}
+                                  className="rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1 text-[11px] font-bold text-navy-900 hover:bg-slate-100"
+                                >
+                                  مقارنة جلستين جنبًا إلى جنب
+                                </button>
+                              ) : null}
+                            </div>
+                          </div>
+                          {comparingCaseId === row.id && row.photosVisible !== false ? (
+                            <TighteningCompareModal
+                              open
+                              initialCurrentId={row.adjustments[0]?.id ?? null}
+                              sessions={row.adjustments.map((entry, idx) => ({
+                                id: entry.id,
+                                sessionNumber: row.adjustments.length - idx,
+                                doneOn: entry.doneOn,
+                                recordedBy: entry.recordedBy,
+                                upperWire: entry.upperWire,
+                                lowerWire: entry.lowerWire,
+                                photos: entry.photos.filter((p) => p.isImage),
+                              }))}
+                              onClose={() => setComparingCaseId(null)}
+                            />
+                          ) : null}
                           <ul className="space-y-2">
-                            {row.adjustments.map((entry, index) => (
+                            {row.adjustments
+                              .map((entry, index) => ({ entry, index, prev: row.adjustments[index + 1] ?? null }))
+                              .filter(({ entry, prev }) => {
+                                if (historyFilter === "photos") return row.photosVisible !== false && entry.photos.length > 0;
+                                if (historyFilter === "wire_change") {
+                                  return !prev || entry.upperWire !== prev.upperWire || entry.lowerWire !== prev.lowerWire;
+                                }
+                                return true;
+                              })
+                              .map(({ entry, index, prev }) => {
+                                const gap = prev ? daysSinceDateIso(prev.doneOn, entry.doneOn) : null;
+                                const wireChanged = Boolean(prev && (entry.upperWire !== prev.upperWire || entry.lowerWire !== prev.lowerWire));
+                                return (
                               <li key={entry.id} className="rounded-xl border border-slate-100 bg-slate-50/70 p-3">
                                 <div className="flex flex-wrap items-center justify-between gap-2">
-                                  <span className="text-xs font-extrabold text-navy-900">
-                                    جلسة {row.adjustments.length - index} · {friendlyDateLong(entry.doneOn)}
-                                  </span>
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className="text-xs font-extrabold text-navy-900">
+                                      جلسة {row.adjustments.length - index} · {friendlyDateLong(entry.doneOn)}
+                                    </span>
+                                    {gap !== null && gap >= 0 && (
+                                      <span className="rounded bg-slate-200 px-1.5 py-0.5 font-mono text-[10px] text-slate-700">
+                                        +{gap} يوم
+                                      </span>
+                                    )}
+                                    {wireChanged && (
+                                      <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">
+                                        ترقية سلك
+                                      </span>
+                                    )}
+                                  </div>
                                   <span className="text-xs font-bold text-slate-600">
                                     {entry.upperWire || entry.lowerWire ? (
                                       <>
@@ -956,6 +1118,7 @@ function PatientOrthoWorkspace({ patientId, context, onContextChange, onOpenTrea
                                   {" · "}{entry.recordedBy}
                                 </p>
 
+                                {entry.note && <p className="mt-1 whitespace-pre-line break-words text-xs text-slate-700">{entry.note}</p>}
                                 {/* صور الجلسة */}
                                 {row.photosVisible !== false && entry.photos.length > 0 ? (
                                   <div className="mt-2.5 grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 gap-2">
@@ -987,7 +1150,8 @@ function PatientOrthoWorkspace({ patientId, context, onContextChange, onOpenTrea
                                   </div>
                                 ) : null}
                               </li>
-                            ))}
+                                );
+                              })}
                           </ul>
                         </div>
                       ) : (
@@ -998,26 +1162,25 @@ function PatientOrthoWorkspace({ patientId, context, onContextChange, onOpenTrea
                     </div>
                   )}
 
-                  {/* ────────────────── الركن الثاني: السجلات والتشخيص السيفالومتري ────────────────── */}
+                  {/* ────────────────── الركن الثاني: السجلات التشخيصية والأرشيف والتقييم السريري ────────────────── */}
                   {currentPillar === "diagnostics" && (
                     <div className="space-y-4">
-                      {/* معرض سجلات الحالة والأشعة المعياري الـ 12 كمنصة WebCeph */}
-                      <section>
-                        <WebCephRecordsGrid
-                          patientId={patientId}
-                          orthoCaseId={row.id}
-                          currentPhase={row.phase}
-                          startDate={row.startDate}
-                        />
-                      </section>
+                      {/* معرض سجلات الحالة القياسي (12 موضعاً — بدون مسار إنشاء سيفالو قديم) */}
+                      <WebCephRecordsGrid
+                        patientId={patientId}
+                        orthoCaseId={row.id}
+                        currentPhase={row.phase}
+                        startDate={row.startDate}
+                      />
 
-                      {/* السيفالومتري ومخطط ويب سيف (WebCeph Station) */}
-                      <section className="rounded-2xl border border-navy-100 bg-slate-50/50 p-3.5">
+                      {/* أرشيف دراسات السيفالومتري السابقة (للقراءة والطباعة فقط — الرسم الجديد من القياسات والتحليلات) */}
+                      <section className="rounded-2xl border border-slate-200 bg-white p-3.5">
                         <PatientCeph
                           patientId={patientId}
                           orthoCaseId={row.id}
                           currentPhase={row.phase}
                           embedded={true}
+                          readOnlyArchive={true}
                         />
                       </section>
 
@@ -1231,11 +1394,11 @@ function SignTodayVisitCard({ visitId, patientId, onError, onUncertain, onSigned
 }
 
 function NextAppointmentCard({
-  patientId, patientName, patientPhone, caseId, doneOn, nextWeeks,
+  patientId, patientName, patientPhone, caseId, adjustmentId, doneOn, nextWeeks,
   photosUploaded, onDismiss, onError, draftKey, contactReady,
 }: {
   patientId: number; patientName: string; patientPhone: string | null;
-  caseId: number; doneOn: string; nextWeeks: number; photosUploaded: number;
+  caseId: number; adjustmentId: number; doneOn: string; nextWeeks: number; photosUploaded: number;
   draftKey: string; contactReady: boolean;
   onDismiss: () => void; onError: (message: string | null) => void;
 }) {
@@ -1247,7 +1410,7 @@ function NextAppointmentCard({
   const [date, setDate] = form.field("date", suggested);
   const [time, setTime] = form.field("time", "16:00");
   const busy = form.draft.busy;
-  const [booked] = form.field<{ date: string; time: string } | null>("booked", null);
+  const [booked] = form.field<{ date: string; time: string; doctorName: string } | null>("booked", null);
   // The card survives Back/success, but a captured form command must not.
   // Retained draft values alone cannot distinguish two separate form openings.
   const bookingView = useMemo(() => makeViewLease(), [booking, form.draft]);
@@ -1257,6 +1420,34 @@ function NextAppointmentCard({
   }, [bookingView, booking]);
   const currentBookingView = () => bookingView.active && form.draft.values.get("booking") === true
     && !form.draft.values.get("booked");
+
+  const [previewAttempt, setPreviewAttempt] = useState(0);
+  const [previewState, setPreviewState] = useState<{
+    owner: typeof bookingView; attempt: number; clinician: { id: number; name: string; fingerprint: string } | null;
+  } | null>(null);
+  const currentPreview = previewState?.owner === bookingView && previewState.attempt === previewAttempt ? previewState : null;
+  const clinician = booking && contactReady ? currentPreview?.clinician ?? null : null;
+  useEffect(() => {
+    if (!booking || !contactReady || booked) return;
+    const controller = new AbortController();
+    const query = new URLSearchParams({ patientId: String(patientId), adjustmentId: String(adjustmentId) });
+    const writePreview = (next: NonNullable<typeof previewState>["clinician"]) => {
+      if (!controller.signal.aborted && bookingView.active) setPreviewState({ owner: bookingView, attempt: previewAttempt, clinician: next });
+    };
+    void (async () => {
+      try {
+        const response = await fetch(`/api/ortho/${caseId}/return-booking?${query}`, { cache: "no-store", signal: controller.signal });
+        const p = response.ok ? await response.json() : null;
+        writePreview(p?.ok === true && p.patientId === patientId && p.caseId === caseId && p.adjustmentId === adjustmentId
+          && Number.isSafeInteger(p.doctorId) && p.doctorId > 0 && typeof p.doctorName === "string" && p.doctorName.trim()
+          && typeof p.fingerprint === "string" && /^[a-f0-9]{64}$/.test(p.fingerprint)
+          ? { id: p.doctorId, name: p.doctorName, fingerprint: p.fingerprint } : null);
+      } catch {
+        writePreview(null);
+      }
+    })();
+    return () => controller.abort();
+  }, [booking, contactReady, booked, bookingView, previewAttempt, caseId, adjustmentId, patientId]);
 
   const message = booked
     ? orthoSessionBookedText({
@@ -1276,6 +1467,7 @@ function NextAppointmentCard({
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
+    if (!clinician) return;
     const operation = form.begin(currentBookingView() && contactReady && form.owner.contact);
     if (!operation) return;
     onError(null);
@@ -1285,6 +1477,7 @@ function NextAppointmentCard({
         body: JSON.stringify({
           patientId, date, time, durationMinutes: 15,
           appointmentType: "follow_up",
+          orthoReturn: { caseId, adjustmentId, fingerprint: clinician.fingerprint },
           note: "جلسة شدّ تقويم — من كابينة التقويم",
         }),
       });
@@ -1293,10 +1486,18 @@ function NextAppointmentCard({
       if (!form.current(operation)) return;
       if (!response.ok) {
         if (response.status >= 500) form.uncertain();
+        if (payload?.code === ORTHO_RETURN_REVIEW_CODE) setPreviewAttempt((n) => n + 1);
         onError(payload?.suggestionMessage || payload?.message || "تعذّر الحجز.");
         return;
       }
-      form.commit("booked", { date, time });
+      if (!Number.isSafeInteger(payload?.id) || payload.id <= 0 || payload.patientId !== patientId
+        || payload.doctorId !== clinician.id || payload.scheduledDate !== date || payload.scheduledTime !== time
+        || typeof payload.doctorName !== "string" || !payload.doctorName.trim()) {
+        form.uncertain();
+        onError("تعذّر التحقق من الموعد المحفوظ. راجع المواعيد قبل تكرار الحجز.");
+        return;
+      }
+      form.commit("booked", { date: payload.scheduledDate, time: payload.scheduledTime, doctorName: payload.doctorName });
       bookingView.retire();
       form.commit("booking", false);
     } catch {
@@ -1322,6 +1523,7 @@ function NextAppointmentCard({
         {friendlyDateLong(booked?.date ?? suggested)} — متابعة تقويم وشد · 15 دقيقة
         {booked ? ` · الساعة ${friendlyTime(booked.time)}` : ""}
       </p>
+      {booked?.doctorName ? <p className="mb-2 text-xs text-emerald-900">الموعد مع: {booked.doctorName}</p> : null}
 
       {booked ? (
         <>
@@ -1358,6 +1560,11 @@ function NextAppointmentCard({
         </div>
       ) : (
         <form onSubmit={submit} className="rounded-xl border border-emerald-200 bg-white p-3">
+          {clinician ? <p className="mb-2 text-xs font-bold">الطبيب المسؤول: {clinician.name}</p>
+            : currentPreview ? <div role="status" className="mb-2 text-xs">
+              {ORTHO_RETURN_REVIEW_MESSAGE}
+              {" "}<button type="button" className="underline" onClick={() => setPreviewAttempt((n) => n + 1)}>أعد التحقق من الطبيب</button>
+            </div> : <p role="status" className="mb-2 text-xs">جارٍ التحقق من الطبيب المسؤول…</p>}
           <div className="mb-2 flex flex-wrap gap-2">
             <label className="min-w-[9rem] flex-1">
               <span className="mb-1 block text-[10px] font-bold text-slate-500">التاريخ المقترح</span>
@@ -1373,7 +1580,7 @@ function NextAppointmentCard({
             </label>
           </div>
           <div className="flex gap-2">
-            <button type="submit" disabled={busy || form.draft.uncertain || !contactReady || !date || !time}
+            <button type="submit" disabled={busy || form.draft.uncertain || !contactReady || !clinician || !date || !time}
               className="flex-1 rounded-xl bg-emerald-600 py-2 text-xs font-black text-white disabled:opacity-50">
               {busy ? "جارٍ الحجز…" : "أكّد الحجز"}
             </button>
@@ -1393,21 +1600,78 @@ function NextAppointmentCard({
 
 /* ═══════════════ نماذج الحالة والشدّة ═══════════════ */
 
-function NewCase({ patientId, today, onSaved, onError }: {
+type NewCaseProps = {
   patientId: number; today: string; onSaved: () => void; onError: (message: string | null) => void;
+};
+
+function NewCaseIntake({ assessmentId, assessmentChanged, ...props }: NewCaseProps & {
+  assessmentId: number | null; assessmentChanged: boolean;
+}) {
+  const { patientId } = props;
+  const [attempt, retry] = useState(0);
+  const [read, setRead] = useState<{ id: number; attempt: number; arches: Arches | null } | null>(null);
+  useEffect(() => {
+    if (assessmentId === null || assessmentChanged) return;
+    const controller = new AbortController();
+    let current = true;
+    const timer = setTimeout(() => {
+      controller.abort();
+      if (current) setRead({ id: assessmentId, attempt, arches: null });
+    }, ORTHO_PARENT_READ_TIMEOUT_MS);
+    void (async () => {
+      try {
+        const response = await fetch(`/api/patients/${patientId}/cases`, { cache: "no-store", signal: controller.signal });
+        const payload: unknown = response.ok ? await response.json() : null;
+        if (current && !controller.signal.aborted) {
+          setRead({ id: assessmentId, attempt, arches: verifiedInvoiceOrthoArches(payload, patientId, assessmentId) });
+        }
+      } catch {
+        if (current && !controller.signal.aborted) setRead({ id: assessmentId, attempt, arches: null });
+      } finally { clearTimeout(timer); }
+    })();
+    return () => { current = false; clearTimeout(timer); controller.abort(); };
+  }, [patientId, assessmentId, assessmentChanged, attempt]);
+
+  if (assessmentChanged) return <p role="alert">تغيّرت الحالة الأولية أو توجد أكثر من حالة. راجع الحالات ثم أعد فتح النموذج؛ لم يُختَر نطاق بديل.</p>;
+  if (assessmentId === null) return <NewCase {...props} />;
+  if (read?.id !== assessmentId || read.attempt !== attempt) return <p role="status">جارٍ التحقق من نطاق حالة التقويم الأولية…</p>;
+  if (!read.arches) return <div>
+    <p role="alert">تعذّر التحقق من نطاق حالة التقويم المرتبطة بالفاتورة. لم يُفترض أي فك.</p>
+    <button type="button" onClick={() => retry((value) => value + 1)} className="min-h-11 rounded-lg border border-slate-300 px-3">إعادة التحقق</button>
+  </div>;
+  return <NewCase {...props} invoiceAssessment={{ id: assessmentId, arches: read.arches }} />;
+}
+
+export function verifiedInvoiceOrthoArches(payload: unknown, patientId: number, id: number): Arches | null {
+  if (!payload || typeof payload !== "object") return null;
+  const rows = (payload as { cases?: unknown }).cases;
+  if (!Array.isArray(rows)) return null;
+  const matches = rows.filter((row) => row && typeof row === "object" && row.kind === "specialty" && row.id === id);
+  if (matches.length !== 1) return null;
+  const row = matches[0];
+  if (row.patientId !== patientId || row.specialty !== "orthodontics" || row.orthoCaseId !== null
+    || row.origin !== "invoice" || row.needsAssessment !== true
+    || !["active", "waiting"].includes(row.status) || typeof row.site !== "string") return null;
+  const scope = caseSiteScope(row.site);
+  return scope === "upper" || scope === "lower" || scope === "both" ? scope : null;
+}
+
+function NewCase({ patientId, today, onSaved, onError, invoiceAssessment }: NewCaseProps & {
+  invoiceAssessment?: { id: number; arches: Arches };
 }) {
   const form = useOrthoDraft("new", patientId);
   const [appliance, setAppliance] = form.field<Appliance>("appliance", "fixed_metal");
-  const [arches, setArches] = form.field<Arches>("arches", "both");
+  const [arches, setArches] = form.field<Arches>("arches", invoiceAssessment?.arches ?? "both");
   const [slot, setSlot] = form.field<SlotSize>("slot", "022");
   const [bracketSystem, setBracketSystem] = form.field("bracketSystem", "MBT");
   const [startDate, setStartDate] = form.field("startDate", today);
   const [plannedMonths, setPlannedMonths] = form.field("plannedMonths", "18");
   const saving = form.draft.busy;
+  const scopeMismatch = invoiceAssessment !== undefined && arches !== invoiceAssessment.arches;
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (saving || form.draft.uncertain) return;
+    if (saving || form.draft.uncertain || scopeMismatch) return;
     const operation = form.begin(!form.owner.cases.some((row) => row.status === "active" || row.status === "retention"));
     if (!operation) return;
     onError(null);
@@ -1416,6 +1680,7 @@ function NewCase({ patientId, today, onSaved, onError }: {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           patientId, appliance, arches, slot, bracketSystem, startDate,
+          ...(invoiceAssessment ? { expectedAssessmentCaseId: invoiceAssessment.id } : {}),
           plannedMonths: Number(plannedMonths) || 18,
         }),
       });
@@ -1435,6 +1700,10 @@ function NewCase({ patientId, today, onSaved, onError }: {
     <form onSubmit={submit} className="rounded-2xl border border-navy-800 bg-white p-4 shadow-xs">
       <UncertainWrite draft={form.draft} />
       <h3 className="mb-3 text-sm font-black text-navy-900">فتح حالة تقويم جديدة</h3>
+      {invoiceAssessment ? <p data-testid="ortho-invoice-arches" className="mb-2 text-xs text-slate-700">
+        نطاق الحالة المرتبطة بالفاتورة: <strong>{ARCHES_LABEL[invoiceAssessment.arches]}</strong>. الربط لا يؤكد السداد أو الجاهزية السريرية.
+      </p> : null}
+      {scopeMismatch ? <p role="alert" className="mb-2 text-xs font-bold text-amber-900">النطاق المختار لا يطابق الحالة الأولية. راجع النطاق قبل الحفظ.</p> : null}
       <div className="mb-2 flex flex-wrap gap-2">
         <label className="min-w-[9rem] flex-1">
           <span className="mb-1 block text-[10px] font-bold text-slate-500">الجهاز</span>
@@ -1494,7 +1763,7 @@ function NewCase({ patientId, today, onSaved, onError }: {
         </label>
       </div>
 
-      <button type="submit" disabled={saving || form.draft.uncertain}
+      <button type="submit" disabled={saving || form.draft.uncertain || scopeMismatch}
         className="w-full rounded-xl bg-navy-800 py-2.5 text-xs font-black text-white disabled:opacity-50">
         افتح الحالة
       </button>
@@ -1515,6 +1784,8 @@ export function AdjustmentForm({ caseRow, today, wires, patientId, onSaved, onEr
   // Recording a session must not advance either arch without an explicit selection.
   const [upperWire, setUpperWire] = form.field("upperWire", caseRow.upperWire ?? "");
   const [lowerWire, setLowerWire] = form.field("lowerWire", caseRow.lowerWire ?? "");
+  const [manualUpperMode, setManualUpperMode] = useState(false);
+  const [manualLowerMode, setManualLowerMode] = useState(false);
   const previousAdjustment = caseRow.adjustments[0] ?? null;
   // The baseline stores a description, not an elastic class. Never infer one from its text.
   const baselineElasticNote = previousAdjustment ? "" : caseRow.elastics?.trim() ?? "";
@@ -1523,6 +1794,12 @@ export function AdjustmentForm({ caseRow, today, wires, patientId, onSaved, onEr
   );
   const [elasticNote, setElasticNote] = form.field("elasticNote", previousAdjustment ? previousAdjustment.elasticNote ?? "" : baselineElasticNote);
   const [done, setDone] = form.field("done", "");
+  // Keep the existing clinical note contract. Never copy these details from a previous visit.
+  const detailLabels = ["نوع الزيارة", "مرحلة المصففات", "تفاصيل التفعيل", "الأجهزة المساعدة", "تعليمات المطاطات",
+    "التعاون", "الأعراض أو الأعطال", "التغير منذ الجلسة السابقة", "خطة الزيارة القادمة", "تاريخ العودة المقترح", "ملاحظات التطور"];
+  const [details, setDetails] = form.field<Record<string,string>>("visitDetails", {});
+  const note = detailLabels.filter(label => details[label]?.trim())
+    .map(label => label + " · " + details[label].trim()).join("\n");
   const [nextWeeks, setNextWeeks] = form.field("nextWeeks", String(previousAdjustment?.nextWeeks ?? 4));
   const saving = form.draft.busy;
 
@@ -1535,22 +1812,46 @@ export function AdjustmentForm({ caseRow, today, wires, patientId, onSaved, onEr
   );
   const cameraInput = useRef<HTMLInputElement>(null);
   const galleryInput = useRef<HTMLInputElement>(null);
+  const pendingPhotoViewRef = useRef<PhotoView | "">("");
 
   const addFiles = (files: FileList | null) => {
     if (!files || !form.editable() || !mayUpload(form.session)) return;
+    const preselectedView = pendingPhotoViewRef.current;
+    pendingPhotoViewRef.current = "";
     const added: QueuedPhoto[] = [];
     for (const file of Array.from(files)) {
       if (!file.type.startsWith("image/")) continue;
       const preview = URL.createObjectURL(file); form.draft.urls.add(preview);
-      added.push({ file, preview, view: "" });
+      added.push({ file, preview, view: preselectedView });
     }
     if (added.length > 0) setQueue((current) => [...current, ...added]);
+  };
+
+  const appendProcedureChip = (label: string) => {
+    const trimmed = done.trim();
+    if (trimmed.includes(label)) return;
+    setDone(trimmed ? `${trimmed} · ${label}` : label);
+  };
+
+  const applySessionTemplate = (tplId: string) => {
+    const tpl = TIGHTENING_SESSION_TEMPLATES.find((t) => t.id === tplId);
+    if (!tpl) return;
+    setDone(tpl.proceduresAr);
+    if (tpl.upperWire) setUpperWire(tpl.upperWire);
+    if (tpl.lowerWire) setLowerWire(tpl.lowerWire);
+    if (tpl.elastics) setElastics(tpl.elastics);
+    if (tpl.elasticNote !== undefined) setElasticNote(tpl.elasticNote);
+    setNextWeeks(String(tpl.nextWeeks));
   };
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
     if (!elastics) {
       if (form.editable()) onError("اختر صنف المطاطات لهذه الجلسة؛ وصف خط الأساس لا يحدّد الصنف تلقائيًا.");
+      return;
+    }
+    if (note.length > 300 || done.trim().length > 400) {
+      if (form.editable()) onError("اختصر تفاصيل الجلسة إلى 300 حرف وما نُفّذ إلى 400 حرف لحفظ النص كاملاً.");
       return;
     }
     const operation = form.begin(caseRow.status === "active" || caseRow.status === "retention");
@@ -1560,8 +1861,8 @@ export function AdjustmentForm({ caseRow, today, wires, patientId, onSaved, onEr
     try {
       const response = await fetch(`/api/ortho/${caseRow.id}`, {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ doneOn, upperWire, lowerWire, elastics, elasticNote, done,
-          nextWeeks: Number(nextWeeks) || 4 }),
+        body: JSON.stringify({ doneOn, phase: doneOn === today ? caseRow.phase : null, upperWire, lowerWire, elastics, elasticNote, done,
+          ...(note ? { note } : {}), nextWeeks: Number(nextWeeks) || 4 }),
       });
       if (!form.checkHeaders(response, operation)) return;
       const payload = await response.json().catch(() => null);
@@ -1611,8 +1912,24 @@ export function AdjustmentForm({ caseRow, today, wires, patientId, onSaved, onEr
     } finally { form.finish(operation); }
   };
 
-  const options = [...new Set([...wires.map((wire) => wire.code),
+  const baseOptions = [...new Set([...wires.map((wire) => wire.code),
     upperWire, lowerWire, caseRow.upperWire, caseRow.lowerWire].filter(Boolean) as string[])];
+  const baseOptionSet = new Set(baseOptions);
+  const groupedCatalogWires = (Object.keys(WIRE_ALLOY_LABELS) as WireAlloyGroup[])
+    .map((groupKey) => ({
+      groupKey,
+      label: WIRE_ALLOY_LABELS[groupKey].ar,
+      items: ARCHWIRE_CATALOG.filter(
+        (item) =>
+          (caseRow.slot === "018" ? item.slots.includes("018") : item.slots.includes("022")) &&
+          item.alloyGroup === groupKey &&
+          !baseOptionSet.has(item.code),
+      ),
+    }))
+    .filter((g) => g.items.length > 0);
+  const options = [...baseOptions, ...groupedCatalogWires.flatMap((g) => g.items.map((i) => i.code))];
+  const suggestedNextUpper = usesArchwires(caseRow.appliance) ? suggestNextArchwire(caseRow.slot, upperWire || caseRow.upperWire, options) : null;
+  const suggestedNextLower = usesArchwires(caseRow.appliance) ? suggestNextArchwire(caseRow.slot, lowerWire || caseRow.lowerWire, options) : null;
 
   const savedPhotoHistory = savedFullPhotoSetHistory({
     patientId, orthoCaseId: caseRow.id, adjustments: caseRow.adjustments, today, asOfDate: doneOn,
@@ -1629,34 +1946,180 @@ export function AdjustmentForm({ caseRow, today, wires, patientId, onSaved, onEr
   }) : null;
 
   return (
-    <form onSubmit={submit} className="rounded-2xl border border-brand-orange bg-orange-50/50 p-4 shadow-xs">
-      <p className="mb-2 text-xs font-black text-slate-800">تسجيل شدّة وتعديل جديد</p>
+    <form onSubmit={submit} className="rounded-2xl border border-brand-orange bg-orange-50/50 p-4 shadow-xs space-y-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-xs font-black text-slate-800">تسجيل شدّة وتعديل جديد</p>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <select
+            aria-label="تطبيق قالب جلسة سريع"
+            defaultValue=""
+            onChange={(e) => {
+              if (e.target.value) applySessionTemplate(e.target.value);
+              e.target.value = "";
+            }}
+            className="rounded-lg border border-amber-300 bg-white px-2 py-1 text-[11px] font-semibold text-navy-900"
+          >
+            <option value="">⚡ تطبيق قالب جلسة سريع…</option>
+            {TIGHTENING_SESSION_TEMPLATES.map((tpl) => (
+              <option key={tpl.id} value={tpl.id}>{tpl.nameAr}</option>
+            ))}
+          </select>
+          {previousAdjustment ? (
+            <button
+              type="button"
+              onClick={() => {
+                if (previousAdjustment.done) setDone(previousAdjustment.done);
+                if (previousAdjustment.elasticNote) setElasticNote(previousAdjustment.elasticNote);
+              }}
+              className="rounded-lg border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              نسخ الجلسة السابقة
+            </button>
+          ) : null}
+        </div>
+      </div>
       <UncertainWrite draft={form.draft} />
 
       {usesArchwires(caseRow.appliance) ? (
         <div className="mb-2 flex flex-wrap gap-2">
-          <label className="min-w-[9rem] flex-1">
-            <span className="mb-1 block text-[10px] font-bold text-slate-500">
-              السلك العلوي {caseRow.upperWire ? `(الحالي ${caseRow.upperWire})` : ""}
-            </span>
-            <select value={upperWire} onChange={(event) => setUpperWire(event.target.value)}
-              aria-label="السلك العلوي" dir="ltr"
-              className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs font-mono">
-              <option value="">— بلا تغيير —</option>
-              {options.map((code) => <option key={code} value={code}>{code}</option>)}
-            </select>
-          </label>
-          <label className="min-w-[9rem] flex-1">
-            <span className="mb-1 block text-[10px] font-bold text-slate-500">
-              السلك السفلي {caseRow.lowerWire ? `(الحالي ${caseRow.lowerWire})` : ""}
-            </span>
-            <select value={lowerWire} onChange={(event) => setLowerWire(event.target.value)}
-              aria-label="السلك السفلي" dir="ltr"
-              className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs font-mono">
-              <option value="">— بلا تغيير —</option>
-              {options.map((code) => <option key={code} value={code}>{code}</option>)}
-            </select>
-          </label>
+          <div className="min-w-[11rem] flex-1 space-y-1">
+            <div className="flex items-center justify-between gap-1">
+              <span className="block text-[10px] font-bold text-slate-500">
+                السلك العلوي {caseRow.upperWire ? `(الحالي ${caseRow.upperWire})` : ""}
+              </span>
+              <button
+                type="button"
+                onClick={() => setManualUpperMode((v) => !v)}
+                className={`rounded px-1.5 py-0.5 text-[10px] font-bold border transition-colors ${
+                  manualUpperMode
+                    ? "border-navy-800 bg-navy-900 text-white"
+                    : "border-slate-300 bg-white text-slate-700 hover:bg-slate-100"
+                }`}
+              >
+                {manualUpperMode ? "📋 القائمة" : "✏️ يدوي"}
+              </button>
+            </div>
+            {manualUpperMode ? (
+              <input
+                type="text"
+                value={upperWire}
+                maxLength={64}
+                onChange={(event) => setUpperWire(event.target.value)}
+                aria-label="إدخال السلك العلوي يدويًا"
+                placeholder="اكتب السلك يدويًا (مثال: 0.016×0.022 BioForce)"
+                dir="ltr"
+                className="w-full rounded-lg border border-navy-400 bg-white px-2 py-1.5 text-xs font-mono"
+              />
+            ) : (
+              <select
+                value={upperWire}
+                onChange={(event) => {
+                  if (event.target.value === "__manual__") {
+                    setManualUpperMode(true);
+                    return;
+                  }
+                  setUpperWire(event.target.value);
+                }}
+                aria-label="السلك العلوي"
+                dir="ltr"
+                className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs font-mono"
+              >
+                <option value="">— بلا تغيير —</option>
+                {baseOptions.map((code) => <option key={code} value={code}>{code}</option>)}
+                {groupedCatalogWires.map((group) => (
+                  <optgroup key={group.groupKey} label={group.label}>
+                    {group.items.map((item) => (
+                      <option key={item.code} value={item.code} title={item.indicationAr}>
+                        {item.code}
+                      </option>
+                    ))}
+                  </optgroup>
+                ))}
+                <option value="__manual__">✏️ إدخال سلك مخصّص يدويًا…</option>
+              </select>
+            )}
+            {suggestedNextUpper && suggestedNextUpper !== upperWire && (
+              <button
+                type="button"
+                onClick={() => {
+                  setUpperWire(suggestedNextUpper);
+                  setManualUpperMode(false);
+                }}
+                className="rounded-md border border-sky-200 bg-sky-50 px-2 py-0.5 text-[10px] font-bold text-sky-900 hover:bg-sky-100"
+              >
+                ترقية مقترحة: <span dir="ltr" className="font-mono">{suggestedNextUpper}</span>
+              </button>
+            )}
+          </div>
+          <div className="min-w-[11rem] flex-1 space-y-1">
+            <div className="flex items-center justify-between gap-1">
+              <span className="block text-[10px] font-bold text-slate-500">
+                السلك السفلي {caseRow.lowerWire ? `(الحالي ${caseRow.lowerWire})` : ""}
+              </span>
+              <button
+                type="button"
+                onClick={() => setManualLowerMode((v) => !v)}
+                className={`rounded px-1.5 py-0.5 text-[10px] font-bold border transition-colors ${
+                  manualLowerMode
+                    ? "border-navy-800 bg-navy-900 text-white"
+                    : "border-slate-300 bg-white text-slate-700 hover:bg-slate-100"
+                }`}
+              >
+                {manualLowerMode ? "📋 القائمة" : "✏️ يدوي"}
+              </button>
+            </div>
+            {manualLowerMode ? (
+              <input
+                type="text"
+                value={lowerWire}
+                maxLength={64}
+                onChange={(event) => setLowerWire(event.target.value)}
+                aria-label="إدخال السلك السفلي يدويًا"
+                placeholder="اكتب السلك يدويًا (مثال: 0.017×0.025 Gummetal)"
+                dir="ltr"
+                className="w-full rounded-lg border border-navy-400 bg-white px-2 py-1.5 text-xs font-mono"
+              />
+            ) : (
+              <select
+                value={lowerWire}
+                onChange={(event) => {
+                  if (event.target.value === "__manual__") {
+                    setManualLowerMode(true);
+                    return;
+                  }
+                  setLowerWire(event.target.value);
+                }}
+                aria-label="السلك السفلي"
+                dir="ltr"
+                className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs font-mono"
+              >
+                <option value="">— بلا تغيير —</option>
+                {baseOptions.map((code) => <option key={code} value={code}>{code}</option>)}
+                {groupedCatalogWires.map((group) => (
+                  <optgroup key={group.groupKey} label={group.label}>
+                    {group.items.map((item) => (
+                      <option key={item.code} value={item.code} title={item.indicationAr}>
+                        {item.code}
+                      </option>
+                    ))}
+                  </optgroup>
+                ))}
+                <option value="__manual__">✏️ إدخال سلك مخصّص يدويًا…</option>
+              </select>
+            )}
+            {suggestedNextLower && suggestedNextLower !== lowerWire && (
+              <button
+                type="button"
+                onClick={() => {
+                  setLowerWire(suggestedNextLower);
+                  setManualLowerMode(false);
+                }}
+                className="rounded-md border border-sky-200 bg-sky-50 px-2 py-0.5 text-[10px] font-bold text-sky-900 hover:bg-sky-100"
+              >
+                ترقية مقترحة: <span dir="ltr" className="font-mono">{suggestedNextLower}</span>
+              </button>
+            )}
+          </div>
         </div>
       ) : null}
 
@@ -1693,12 +2156,68 @@ export function AdjustmentForm({ caseRow, today, wires, patientId, onSaved, onEr
         ) : null}
       </div>
 
-      <label className="mb-2 block">
+      <label className="mb-1 block">
         <span className="mb-1 block text-[10px] font-bold text-slate-500">ما نُفّذ</span>
         <input value={done} onChange={(event) => setDone(event.target.value)}
           aria-label="ما نُفّذ في الشدّة" placeholder="تبديل السلك وربط الأربطة وتثبيت المطاطات"
-          className="w-full rounded-lg border border-slate-200 px-2 py-1.5 text-xs" />
+          className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs" />
       </label>
+
+      <details className="mb-2 rounded-xl border border-slate-200 bg-white px-3 py-2">
+        <summary className="cursor-pointer text-xs font-bold text-navy-900">تفاصيل الجلسة والمتابعة</summary>
+        <p className="my-2 text-xs text-slate-600">تُحفظ البنود المعبأة في ملاحظة الشدّة. تاريخ العودة المقترح لا يحجز موعدًا.</p>
+        <div className="grid gap-2 sm:grid-cols-2">
+          {detailLabels.map(label => <label key={label} className="text-xs text-slate-700">
+            {label}
+            <input type={label === "تاريخ العودة المقترح" ? "date" : "text"} aria-label={label}
+              value={details[label] ?? ""} maxLength={300}
+              onChange={event => setDetails({ ...details, [label]: event.target.value })}
+              className="mt-1 w-full rounded-lg border border-slate-200 px-2 py-1.5" />
+          </label>)}
+        </div>
+        <p aria-live="polite" className={note.length > 300 ? "text-xs text-red-700" : "text-xs text-slate-600"}>
+          {note.length} من 300 حرف مع العناوين
+        </p>
+      </details>
+      {/* Classic Chairside Quick-Procedure, Auxiliaries & Cooperation Chips (collapsible to preserve compact mobile viewport) */}
+      <details className="mb-1.5 rounded-xl border border-slate-200 bg-white/90 px-2.5 py-1.5">
+        <summary className="cursor-pointer text-[10px] font-bold text-slate-600">
+          إجراءات ومساعدات وتعاون سريعة (انقر للفتح والإضافة إلى «ما نُفّذ»)
+        </summary>
+        <div className="mt-1.5 space-y-1.5">
+          <div className="flex flex-wrap gap-1">
+            {TIGHTENING_AUX_CHIPS.map((chip) => {
+              const active = done.includes(chip.label);
+              return (
+                <button
+                  key={chip.id}
+                  type="button"
+                  onClick={() => appendProcedureChip(chip.label)}
+                  className={`rounded-md border px-2 py-0.5 text-[10px] font-semibold transition-colors ${
+                    active
+                      ? "border-navy-800 bg-navy-900 text-white"
+                      : "border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
+                  }`}
+                >
+                  + {chip.label}
+                </button>
+              );
+            })}
+          </div>
+          <div className="flex flex-wrap gap-1 pt-1 border-t border-slate-100">
+            {TIGHTENING_COOPERATION_CHIPS.map((chip) => (
+              <button
+                key={chip.id}
+                type="button"
+                onClick={() => appendProcedureChip(chip.label)}
+                className={`rounded-md border px-2 py-0.5 text-[10px] font-semibold ${chip.tone}`}
+              >
+                + {chip.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      </details>
 
       {/* صور الجلسة */}
       <div className="mb-2 rounded-xl border border-slate-200 bg-white p-3">
@@ -1725,14 +2244,43 @@ export function AdjustmentForm({ caseRow, today, wires, patientId, onSaved, onEr
           </p>
         ) : null}
         <div className="flex flex-wrap gap-2">
-          <button type="button" disabled={saving || form.draft.uncertain || !mayUpload(form.session)} onClick={() => { if (form.editable() && mayUpload(form.session)) cameraInput.current?.click(); }}
+          <button type="button" disabled={saving || form.draft.uncertain || !mayUpload(form.session)} onClick={() => { if (form.editable() && mayUpload(form.session)) { pendingPhotoViewRef.current = ""; cameraInput.current?.click(); } }}
             className="min-w-[10rem] flex-1 rounded-xl bg-navy-800 py-2.5 text-xs font-black text-white hover:bg-navy-900">
             📷 التقط بالكاميرا الآن
           </button>
-          <button type="button" disabled={saving || form.draft.uncertain || !mayUpload(form.session)} onClick={() => { if (form.editable() && mayUpload(form.session)) galleryInput.current?.click(); }}
+          <button type="button" disabled={saving || form.draft.uncertain || !mayUpload(form.session)} onClick={() => { if (form.editable() && mayUpload(form.session)) { pendingPhotoViewRef.current = ""; galleryInput.current?.click(); } }}
             className="rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-xs font-bold text-slate-700 hover:bg-slate-50">
             اختيار من المعرض
           </button>
+        </div>
+
+        {/* Classic Chairside Guided Photo View Capture Slots (single-line scroll on mobile) */}
+        <div className="mt-1.5 flex items-center gap-1 overflow-x-auto pb-0.5">
+          <span className="shrink-0 text-[10px] font-bold text-slate-500">التقاط موجّه:</span>
+          {TIGHTENING_GUIDED_PHOTO_SLOTS.map((slotItem) => {
+            const captured = queue.some((q) => q.view === slotItem.view);
+            return (
+              <button
+                key={slotItem.view}
+                type="button"
+                disabled={saving || form.draft.uncertain || !mayUpload(form.session)}
+                onClick={() => {
+                  if (form.editable() && mayUpload(form.session)) {
+                    pendingPhotoViewRef.current = slotItem.view;
+                    cameraInput.current?.click();
+                  }
+                }}
+                className={`shrink-0 rounded-md border px-2 py-0.5 text-[10px] font-semibold transition-colors disabled:opacity-40 ${
+                  captured
+                    ? "border-emerald-300 bg-emerald-50 text-emerald-800"
+                    : "border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
+                }`}
+              >
+                {captured ? "✓ " : "📷 "}
+                {slotItem.label}
+              </button>
+            );
+          })}
         </div>
 
         <input ref={cameraInput} type="file" accept="image/*" capture="environment"
@@ -1795,8 +2343,24 @@ export function AdjustmentForm({ caseRow, today, wires, patientId, onSaved, onEr
           <span className="mb-1 block text-[10px] font-bold text-slate-500">القادمة بعد (أسابيع)</span>
           <input value={nextWeeks} onChange={(event) => setNextWeeks(event.target.value)}
             aria-label="أسابيع حتى الشدّة القادمة" inputMode="numeric" dir="ltr"
-            className="w-full rounded-lg border border-slate-200 px-2 py-1.5 text-xs font-mono" />
+            className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs font-mono" />
         </label>
+        <div className="flex flex-wrap items-end gap-1 pb-0.5">
+          {([2, 3, 4, 6, 8] as const).map((w) => (
+            <button
+              key={w}
+              type="button"
+              onClick={() => setNextWeeks(String(w))}
+              className={`rounded-lg border px-2 py-1 text-[11px] font-bold ${
+                nextWeeks === String(w)
+                  ? "border-navy-800 bg-navy-900 text-white"
+                  : "border-slate-200 bg-white text-slate-700 hover:bg-slate-100"
+              }`}
+            >
+              {w} أ
+            </button>
+          ))}
+        </div>
       </div>
 
       <p className="mb-2 text-[10px] text-slate-500">
@@ -1925,6 +2489,54 @@ function LegacyBaselineSummary({ row }: { row: OrthoCase }) {
       {row.remainingObjectives ? (
         <p className="mt-1 whitespace-pre-line"><b>الأهداف المتبقية:</b> {row.remainingObjectives}</p>
       ) : null}
+    </div>
+  );
+}
+
+function CaseResponsibleDoctor({ name, canAssign, disabled, onAssign }: {
+  name: string | null; canAssign: boolean; disabled: boolean; onAssign: (doctorId: number) => Promise<boolean>;
+}) {
+  const [open, setOpen] = useState(false);
+  const [doctors, setDoctors] = useState<{ id: number; name: string }[] | null>(null);
+  const [selected, select] = useState("");
+  const [failed, fail] = useState(false);
+  useEffect(() => {
+    if (!open || !canAssign) return;
+    const controller = new AbortController();
+    void fetch("/api/parties?kind=doctor", { cache: "no-store", signal: controller.signal }).then(async (response) => {
+      if (!response.ok) throw new Error("Unavailable");
+      const payload = await response.json();
+      const rows: unknown = Array.isArray(payload) ? payload : payload.balances;
+      if (!Array.isArray(rows)) throw new Error("Unavailable");
+      if (!controller.signal.aborted) setDoctors(rows.filter(row =>
+        typeof row?.id === "number" && row.id > 0 && typeof row?.name === "string" &&
+        row.name.trim() && row.isActive !== false,
+      ));
+    }).catch(() => { if (!controller.signal.aborted) fail(true); });
+    return () => controller.abort();
+  }, [open, canAssign]);
+  const close = () => { setOpen(false); setDoctors(null); select(""); fail(false); };
+  return (
+    <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-slate-700">
+      <span>الطبيب المسؤول: <strong>{name || "غير معيّن"}</strong></span>
+      {canAssign && !open ? <button type="button" disabled={disabled} onClick={() => setOpen(true)}
+        className="min-h-11 rounded-lg border border-navy-200 bg-white px-3 font-bold text-navy-900 disabled:opacity-50">
+        {name ? "تغيير الطبيب المسؤول" : "تعيين الطبيب المسؤول"}
+      </button> : null}
+      {canAssign && open ? <form className="flex flex-wrap items-center gap-2" onSubmit={async (event) => {
+        event.preventDefault();
+        const doctorId = Number(selected);
+        if (!disabled && doctors?.some(doctor => doctor.id === doctorId) && await onAssign(doctorId)) close();
+      }}>
+        {failed ? <span role="alert">تعذّر تحميل قائمة الأطباء. أغلقها وحاول مجددًا.</span> : null}
+        <select aria-label="اختيار الطبيب المسؤول" value={selected} onChange={(event) => select(event.target.value)}
+          disabled={disabled || !doctors?.length} className="min-h-11 max-w-full rounded-lg border bg-white px-2">
+          <option value="">{doctors === null ? "جارٍ تحميل الأطباء…" : doctors.length ? "اختر طبيبًا" : "لا أطباء متاحون"}</option>
+          {doctors?.map(doctor => <option key={doctor.id} value={doctor.id}>{doctor.name}</option>)}
+        </select>
+        <button type="submit" disabled={disabled || !selected} className="min-h-11 rounded-lg bg-navy-900 px-3 font-bold text-white disabled:opacity-50">حفظ الطبيب</button>
+        <button type="button" disabled={disabled} onClick={close} className="min-h-11 rounded-lg border px-3">إلغاء</button>
+      </form> : null}
     </div>
   );
 }

@@ -80,10 +80,11 @@ export function QuickPatientModal({
     setError(null);
 
     try {
+      const requestId = warningGuard.current.registrationKey.forBody(JSON.stringify(fields));
       const res = await fetch("/api/patients", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...fields, confirmDuplicate }),
+        headers: { "Content-Type": "application/json", "Idempotency-Key": requestId },
+        body: JSON.stringify({ ...fields, confirmDuplicate, requestId }),
       });
       const payload = await res.json().catch(() => null);
       if (res.status === 409 && Array.isArray(payload?.duplicates) && payload.duplicates.length > 0) {
@@ -104,6 +105,7 @@ export function QuickPatientModal({
         return;
       }
 
+      warningGuard.current.registrationKey.acknowledged();
       const familyWarning = await linkNewPatientToFamily(payload.id, family);
       setFamilyChoice(null);
       if (familyWarning) window.alert(familyWarning);

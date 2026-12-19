@@ -14,6 +14,7 @@ import {
   type ContactEvent, type PreferredPeriod, type PreferredShift, type WaitingUrgency,
 } from "@/lib/waiting-list";
 import { requireSession } from "@/lib/session";
+import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -35,6 +36,9 @@ export async function GET(request: Request) {
   const session = await requireSession();
   if (!session) {
     return NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
+  }
+  if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canViewVisits"))) {
+    return receptionPermissionDenied("canViewVisits");
   }
   const params = new URL(request.url).searchParams;
   try {
@@ -111,6 +115,9 @@ export async function POST(request: Request) {
   const session = await requireSession();
   if (!session) {
     return NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
+  }
+  if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canCreateVisits"))) {
+    return receptionPermissionDenied("canCreateVisits");
   }
 
   let body: Record<string, unknown>;

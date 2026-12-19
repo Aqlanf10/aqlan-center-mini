@@ -163,6 +163,7 @@ export async function POST(request: Request) {
           username: user.username,
           displayName: user.displayName,
           role: user.role,
+          doctorPartyId: user.partyId ?? null,
           permissions: user.permissions ?? null,
         });
 

@@ -6,6 +6,8 @@ import { expenseTotals } from "@/lib/expenses";
 import { CURRENCIES, formatMoney, parseAmount, shiftTotals, type Currency } from "@/lib/money";
 import { canHandleMoney, canViewMoney } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
+import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import { readReceiptProvenance } from "@/lib/receipt-provenance-db";
 
 export const dynamic = "force-dynamic";
@@ -43,8 +45,14 @@ export async function GET() {
   } else if (!canViewMoney(session.role)) {
     return NextResponse.json({ message: "الصندوق والفواتير للإدارة والاستقبال." }, { status: 403 });
   }
+  if (session.role === "accountant" && !(await hasLiveStaffRolePermission(session, "canViewClinicFinance"))) {
+    return staffRolePermissionDenied(session.role, "canViewClinicFinance");
+  }
   try {
     const open = await getOpenShift();
+    if (session.role === "reception") {
+      return NextResponse.json({ open: open ? { id: open.id } : null }, { headers: { "Cache-Control": "private, no-store" } });
+    }
     const [payments, expenses, drawer] = open
       ? await Promise.all([listShiftPayments(open.id), listShiftExpenses(open.id), shiftDrawerBreakdown(open)])
       : [[], [], null];
@@ -75,6 +83,12 @@ export async function POST(request: Request) {
   if (!canHandleMoney(session.role) || (session.role === "cashier" && !session.financeAccess?.operateShift)) {
     return NextResponse.json({ message: "الصندوق والفواتير للإدارة والاستقبال." }, { status: 403 });
   }
+  if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canOperateShift"))) {
+    return receptionPermissionDenied("canOperateShift");
+  }
+  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canOperateShift"))) {
+    return staffRolePermissionDenied(session.role, "canOperateShift");
+  }
 
   let body: unknown;
   try { body = await readJsonBody(request, JSON_BODY_LIMIT_BYTES); } catch (error) { const bounded = bodyErrorResponse(error); if (bounded) return bounded;
@@ -97,7 +111,7 @@ export async function POST(request: Request) {
       details: { الافتتاحي: shift.opening },
       actor: session.username, actorRole: session.role,
     });
-    return NextResponse.json(shift, { status: 201 });
+    return NextResponse.json(session.role === "reception" ? { id: shift.id } : shift, { status: 201 });
   } catch {
     return NextResponse.json({ message: "تعذّر فتح الوردية." }, { status: 500 });
   }
@@ -108,6 +122,12 @@ export async function PATCH(request: Request) {
   if (!session) return denied();
   if (!canHandleMoney(session.role) || (session.role === "cashier" && !session.financeAccess?.operateShift)) {
     return NextResponse.json({ message: "الصندوق والفواتير للإدارة والاستقبال." }, { status: 403 });
+  }
+  if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canOperateShift"))) {
+    return receptionPermissionDenied("canOperateShift");
+  }
+  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canOperateShift"))) {
+    return staffRolePermissionDenied(session.role, "canOperateShift");
   }
 
   let body: unknown;
@@ -134,6 +154,9 @@ export async function PATCH(request: Request) {
     }
     if (result.reason === "difference_reason_required" && result.difference) {
       /* (P1-3) الجرد أعمى: الفرق يُكشف بعد إدخال المعدود لا قبله، ولا يُقفَل بلا سبب. */
+      if (session.role === "reception") return NextResponse.json({
+        code: "difference_reason_required", message: "راجع العدّ وأدخل سبب الفرق لإقفال الوردية.",
+      }, { status: 409 });
       const parts = CURRENCIES
         .filter((currency) => result.difference![currency] !== 0)
         .map((currency) => {
@@ -161,7 +184,7 @@ export async function PATCH(request: Request) {
       },
       actor: session.username, actorRole: session.role,
     });
-    return NextResponse.json(result.shift);
+    return NextResponse.json(session.role === "reception" ? { id } : result.shift);
   } catch {
     return NextResponse.json({ message: "تعذّر إغلاق الوردية." }, { status: 500 });
   }

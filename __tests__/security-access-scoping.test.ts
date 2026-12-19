@@ -278,6 +278,7 @@ describe("حماية عزل المرضى ومكافحة ثغرات IDOR في ا�
 
     it("يسمح للاستقبال بعرض وإدارة طلبات الحجز", async () => {
       mocks.staff.mockResolvedValue({ userId: 3, username: "receptionist", role: "reception" });
+      mocks.user.mockResolvedValue({ id: 3, username: "receptionist", role: "reception", isActive: true, permissions: {} });
       const getRes = await bookingGet(new Request("http://localhost/api/booking-requests"));
       expect(getRes.status).toBe(200);
     });

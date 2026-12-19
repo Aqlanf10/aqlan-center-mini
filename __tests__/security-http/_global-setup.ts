@@ -124,7 +124,9 @@ async function seed(dbUrl: string): Promise<{ patientAId: number; patientBId: nu
       canViewPlans: true, canEditPlans: true, canViewXrays: true, canUploadXrays: true,
       canViewAllAppointments: false, canUseAiChat: true,
     });
-    const receptionId = await insertUser(TEST_USERS.reception.username, TEST_USERS.reception.displayName, recHash, "reception", null, null);
+    const receptionId = await insertUser(TEST_USERS.reception.username, TEST_USERS.reception.displayName, recHash, "reception", null, {
+      canCollectPayments: true, canPrintOwnReceipts: true,
+    });
     const accountantId = await insertUser(TEST_USERS.accountant.username, TEST_USERS.accountant.displayName, accHash, "accountant", null, {
     // (P2-1) المحاسب دورٌ حقيقي الآن؛ يبقى AI مطفأً صراحةً كما كان.
     canUseAiChat: false,

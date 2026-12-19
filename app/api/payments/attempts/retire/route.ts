@@ -1,3 +1,4 @@
+import { CollectionScopeDenied, COLLECTION_SCOPE_MESSAGE } from "@/lib/reception-collection-scope";
 import { NextResponse } from "next/server";
 import { requireSession } from "@/lib/session";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
@@ -11,6 +12,9 @@ export const dynamic = "force-dynamic";
 export async function POST(request: Request) {
   const session = await requireSession();
   if (!session) return NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
+  if (session.role === "reception" && session.canCollectPayments !== true) {
+    return NextResponse.json({ message: COLLECTION_SCOPE_MESSAGE }, { status: 403 });
+  }
   if (!canHandleMoney(session.role)) return NextResponse.json({ message: "التحقق من محاولة التحصيل للإدارة والاستقبال والصندوق." }, { status: 403 });
   try {
     const body = await readJsonBody(request, JSON_BODY_LIMIT_BYTES);
@@ -20,6 +24,7 @@ export async function POST(request: Request) {
     return NextResponse.json({ state }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     const bounded = bodyErrorResponse(error); if (bounded) return bounded;
+    if (error instanceof CollectionScopeDenied) return NextResponse.json({ message: error.message }, { status: error.status });
     if (error instanceof CollectionAttemptError) return NextResponse.json({ message: error.message }, { status: error.status });
     return NextResponse.json({ message: "تعذّر التحقق من المحاولة الآن؛ بقيت محفوظة. أعد المحاولة." }, { status: 500 });
   }

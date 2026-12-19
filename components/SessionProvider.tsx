@@ -21,6 +21,8 @@ export interface SessionInfo {
   username: string;
   role: Role | string;
   displayName?: string;
+  isOwner?: boolean;
+  doctorPartyId?: number | null;
   permissions?: DoctorPermissions | null;
 }
 
@@ -45,6 +47,7 @@ export const PRESET_USERS: Record<string, SessionInfo> = {
 interface SessionContextType {
   session: SessionInfo | null;
   setSession: (s: SessionInfo | null) => void;
+  refreshSession: () => Promise<void>;
   /** (P2-FIX-1) تبديل الأدوار للمعاينة/التطوير فقط — محذوف من بناء الإنتاج. */
   switchRole: ((role: "admin" | "doctor" | "reception") => void) | null;
   logout: () => Promise<void>;
@@ -54,6 +57,7 @@ interface SessionContextType {
 const SessionContext = createContext<SessionContextType>({
   session: null,
   setSession: () => {},
+  refreshSession: async () => {},
   switchRole: null,
   logout: async () => {},
   ready: true,
@@ -70,6 +74,46 @@ export function SessionProvider({ value, children }: {
     /* الحالة في الذاكرة فقط — لا كتابة توكن ولا جلسة في localStorage.
        (وفيها يُنظَّف أي أثر قديم من نسخ سابقة — انظر التطبيع في التركيب.) */
     setSessionState(newSession);
+  }, []);
+
+  const refreshSession = useCallback(async () => {
+    try {
+      const response = await fetch("/api/auth/me", {
+        cache: "no-store",
+        headers: { Accept: "application/json" },
+      });
+      if (!response.ok) {
+        if (response.status === 401) setSessionState(null);
+        return;
+      }
+      const me = (await response.json()) as {
+        username?: string;
+        displayName?: string;
+        role?: string;
+        isOwner?: boolean;
+        doctorPartyId?: number | null;
+        permissions?: DoctorPermissions | null;
+      };
+      if (me?.username && me?.role) {
+        setSessionState((current) => {
+          const next: SessionInfo = {
+            username: me.username!,
+            displayName: me.displayName ?? current?.displayName,
+            role: me.role!,
+            isOwner: me.isOwner !== undefined ? me.isOwner === true : current?.isOwner,
+            doctorPartyId:
+              me.doctorPartyId !== undefined ? me.doctorPartyId : current?.doctorPartyId,
+            permissions: me.permissions !== undefined ? me.permissions : current?.permissions,
+          };
+          if (current && JSON.stringify(current) === JSON.stringify(next)) {
+            return current;
+          }
+          return next;
+        });
+      }
+    } catch {
+      // Ignore transient network errors during explicit session refresh.
+    }
   }, []);
 
   /* (P2-FIX-1) تبديل الأدوار بلا جلسة خادم أصلًا — بقاؤه في الإنتاج يعني
@@ -122,6 +166,8 @@ export function SessionProvider({ value, children }: {
             username?: string;
             displayName?: string;
             role?: string;
+            isOwner?: boolean;
+            doctorPartyId?: number | null;
             permissions?: DoctorPermissions | null;
           };
           if (me?.username && me?.role) {
@@ -129,6 +175,8 @@ export function SessionProvider({ value, children }: {
               username: me.username,
               displayName: me.displayName,
               role: me.role,
+              ...(me.isOwner !== undefined ? { isOwner: me.isOwner === true } : {}),
+              ...(me.doctorPartyId !== undefined ? { doctorPartyId: me.doctorPartyId } : {}),
               permissions: me.permissions ?? null,
             });
           } else {
@@ -150,7 +198,7 @@ export function SessionProvider({ value, children }: {
   }, [value]);
 
   return (
-    <SessionContext.Provider value={{ session, setSession, switchRole, logout, ready }}>
+    <SessionContext.Provider value={{ session, setSession, refreshSession, switchRole, logout, ready }}>
       {children}
     </SessionContext.Provider>
   );
@@ -166,6 +214,7 @@ export function useSessionActions() {
   return {
     session: context.session,
     setSession: context.setSession,
+    refreshSession: context.refreshSession,
     switchRole: context.switchRole,
     logout: context.logout,
     ready: context.ready,

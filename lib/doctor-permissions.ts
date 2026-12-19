@@ -1,3 +1,4 @@
+import { isWorkspaceLimit, type WorkspaceLimits } from "./ortho-workspace-limits";
 import { clinicDateString } from "@/lib/schedule";
 import { CLINIC_ZONE_FALLBACK } from "@/lib/clinicZone";
 import { financeAccessFor, type FinanceAccess } from "@/lib/finance-permissions";
@@ -12,8 +13,59 @@ import { financeAccessFor, type FinanceAccess } from "@/lib/finance-permissions"
  * من قبل المدير العام، وكل تعديل يُسجّل في سجل التدقيق (Audit Log).
  */
 
-export interface DoctorPermissions {
+export interface DoctorPermissions extends WorkspaceLimits {
   financeAccess?: FinanceAccess;
+  /** Explicit per-employee grants within the reception role. */
+  canCollectPayments?: boolean;
+  /** Explicit owner grant for the separate reception name-only command only. */
+  canEditPatientName?: boolean;
+  canPrintOwnReceipts?: boolean;
+  /** إذن مستقل يمنحه المالك المرتبط لموظف محدد ويسحبه من الإعدادات: إلغاء فاتورة صادرة بالخطأ */
+  canCancelMistakenInvoices?: boolean;
+  /** صلاحيات دور الاستقبال التفصيلية المربوطة بالخادم (تحفظ الافتراضي القائم). */
+  canViewPatients?: boolean;
+  canViewAppointments?: boolean;
+  canCreateAppointments?: boolean;
+  canEditAppointments?: boolean;
+  canViewVisits?: boolean;
+  canCreateVisits?: boolean;
+  canEditVisits?: boolean;
+  canViewLabOrders?: boolean;
+  canCreateLabOrders?: boolean;
+  canEditLabOrders?: boolean;
+  canViewInvoices?: boolean;
+  canCreateInvoices?: boolean;
+  canOperateShift?: boolean;
+  canViewOperationalReports?: boolean;
+  canViewInventory?: boolean;
+  canManageInventory?: boolean;
+  canRecordInventoryMovements?: boolean;
+  canViewHrDirectory?: boolean;
+  canManageHrAttendance?: boolean;
+  canViewSettings?: boolean;
+  /** صلاحيات إضافية قابلة للتفويض عبر جميع الأدوار الستة (تحفظ الافتراضي القائم). */
+  canExportData?: boolean;
+  canCancelAppointments?: boolean;
+  canDeleteVisits?: boolean;
+  canViewClinicalRecord?: boolean;
+  canDocumentClinicalVisit?: boolean;
+  canViewPrescriptions?: boolean;
+  canWritePrescriptions?: boolean;
+  canViewVisitFinancialContext?: boolean;
+  canCancelLabOrders?: boolean;
+  canManageLabPricing?: boolean;
+  canRefundPayments?: boolean;
+  canPrintAllReceipts?: boolean;
+  canCreateExpenses?: boolean;
+  canViewCommissions?: boolean;
+  canViewFinancialReports?: boolean;
+  canExportReports?: boolean;
+  canViewInventoryValue?: boolean;
+  canManageHrStaff?: boolean;
+  canManageHrPayroll?: boolean;
+  canEditOperationalSettings?: boolean;
+  canEditFinanceSettings?: boolean;
+  canViewAudit?: boolean;
   /** عرض جميع المرضى (افتراضياً: خطأ ❌ — يرى مرضاه وحالاته فقط) */
   canViewAllPatients: boolean;
   /** إضافة مريض جديد */
@@ -79,6 +131,7 @@ export interface DoctorPermissions {
 }
 
 export const DEFAULT_DOCTOR_PERMISSIONS: DoctorPermissions = {
+  canCancelMistakenInvoices: false,
   canViewAllPatients: false,
   canAddPatient: true,
   canEditPatient: true,
@@ -109,6 +162,7 @@ export const DEFAULT_DOCTOR_PERMISSIONS: DoctorPermissions = {
 };
 
 export const ADMIN_PERMISSIONS: DoctorPermissions = {
+  canCancelMistakenInvoices: false,
   canViewAllPatients: true,
   canAddPatient: true,
   canEditPatient: true,
@@ -138,6 +192,30 @@ export const ADMIN_PERMISSIONS: DoctorPermissions = {
 };
 
 export const RECEPTION_PERMISSIONS: DoctorPermissions = {
+  canEditPatientName: false,
+  canCollectPayments: false,
+  canPrintOwnReceipts: false,
+  canCancelMistakenInvoices: false,
+  canViewPatients: true,
+  canViewAppointments: true,
+  canCreateAppointments: true,
+  canEditAppointments: true,
+  canViewVisits: true,
+  canCreateVisits: true,
+  canEditVisits: true,
+  canViewLabOrders: true,
+  canCreateLabOrders: true,
+  canEditLabOrders: true,
+  canViewInvoices: true,
+  canCreateInvoices: true,
+  canOperateShift: true,
+  canViewOperationalReports: true,
+  canViewInventory: true,
+  canManageInventory: true,
+  canRecordInventoryMovements: true,
+  canViewHrDirectory: true,
+  canManageHrAttendance: true,
+  canViewSettings: true,
   canViewAllPatients: true,
   canAddPatient: true,
   canEditPatient: true,
@@ -278,7 +356,24 @@ export const DEFAULT_DOCTOR_COMMISSION_CONFIG: DoctorCommissionConfig = {
  * يقرأ الصلاحيات ويدمجها بأمان مع القيم الافتراضية.
  */
 export function parseDoctorPermissions(raw: unknown, role = "doctor"): DoctorPermissions {
-  if (role === "admin") return { ...ADMIN_PERMISSIONS };
+  if (role === "admin") {
+    const adminBase: DoctorPermissions = { ...ADMIN_PERMISSIONS, canCancelMistakenInvoices: false };
+    if (!raw) return adminBase;
+    let parsedAdmin: Record<string, unknown> | null = null;
+    if (typeof raw === "string") {
+      try {
+        parsedAdmin = JSON.parse(raw) as Record<string, unknown>;
+      } catch {
+        return adminBase;
+      }
+    } else if (typeof raw === "object") {
+      parsedAdmin = raw as Record<string, unknown>;
+    }
+    if (parsedAdmin && typeof parsedAdmin === "object" && typeof parsedAdmin.canCancelMistakenInvoices === "boolean") {
+      adminBase.canCancelMistakenInvoices = parsedAdmin.canCancelMistakenInvoices;
+    }
+    return adminBase;
+  }
 
   const base: DoctorPermissions = role === "reception"
     ? { ...RECEPTION_PERMISSIONS }
@@ -312,6 +407,10 @@ export function parseDoctorPermissions(raw: unknown, role = "doctor"): DoctorPer
   }
 
   for (const [key, value] of Object.entries(parsed)) {
+    if (isWorkspaceLimit(key)) {
+      if (role === "doctor") base[key] = value !== false;
+      continue;
+    }
     if (key === "financialScope") continue;
     if (typeof value === "boolean" && key in base) {
       (base as unknown as Record<string, unknown>)[key] = value;

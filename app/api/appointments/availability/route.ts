@@ -6,6 +6,7 @@ import { loadCapacityContext, loadProviderBlockWindows, resolveService } from "@
 import { CLINIC_TIME_ZONE, findUserByUsername, getParty, listAppointmentsByDate } from "@/lib/db";
 import { clinicDateString, toMinutes } from "@/lib/schedule";
 import { requireSession } from "@/lib/session";
+import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -21,6 +22,9 @@ export async function GET(request: Request) {
   if (!session) return NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
   if (session.role !== "admin" && session.role !== "reception" && session.role !== "doctor") {
     return NextResponse.json({ message: "عرض مواعيد الأطباء ليس من صلاحيتك." }, { status: 403 });
+  }
+  if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canViewAppointments"))) {
+    return receptionPermissionDenied("canViewAppointments");
   }
   const params = new URL(request.url).searchParams;
   const date = params.get("date") ?? "";

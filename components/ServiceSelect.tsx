@@ -117,6 +117,8 @@ type ServiceSelectProps = ManualLineOption & {
   ariaLabel?: string;
   /** Opt-in visit catalogue: native grouped options, with a separate search field. */
   searchable?: boolean;
+  /** Parent read state may suppress the search-empty message without changing options. */
+  emptyMessage?: string | null;
   /** Display only: use the server-projected catalogue price in this currency. */
   catalogCurrency?: Currency;
   disabled?: boolean;
@@ -143,6 +145,7 @@ export function ServiceSelect({
   showCategoryTabs = false,
   ariaLabel = "اختيار الخدمة",
   searchable = false,
+  emptyMessage = "لا خدمة تطابق البحث.",
   catalogCurrency,
   disabled = false,
   compact = false,
@@ -259,7 +262,7 @@ export function ServiceSelect({
         </select>
       </div>
 
-      {searchable && filteredServices.length === 0 ? <p role="status" className="text-xs text-slate-500">لا خدمة تطابق البحث.</p> : null}
+      {searchable && filteredServices.length === 0 && emptyMessage ? <p role="status" className="text-xs text-slate-500">{emptyMessage}</p> : null}
 
       {selectedService ? (
         <div className="flex items-center justify-between gap-2 rounded-lg bg-slate-50 px-2.5 py-1 text-xs text-slate-600">

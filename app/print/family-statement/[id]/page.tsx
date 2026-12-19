@@ -8,6 +8,7 @@ import { buildFamilyView } from "@/lib/family-view";
 import { PrintHeader, PrintFooter } from "@/components/PrintHeader";
 import { PrintButton } from "@/components/PrintButton";
 import { requireSession } from "@/lib/session";
+import { hasLiveReceptionPermission } from "@/lib/reception-permissions-server";
 import { statementAgreements, statementAgreementsRequireReview } from "@/lib/statement-lines";
 
 export const dynamic = "force-dynamic";
@@ -27,6 +28,7 @@ function balanceCell(minor: number | undefined, currency: Currency): string {
 export default async function FamilyStatementPage({ params }: { params: Promise<{ id: string }> }) {
   const session = await requireSession();
   if (!session) notFound();
+  if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canViewPatientPayments"))) notFound();
   const { id: rawId } = await params;
   const id = Number(rawId);
   if (!Number.isInteger(id) || id <= 0) notFound();

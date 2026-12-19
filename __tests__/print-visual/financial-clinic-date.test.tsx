@@ -26,6 +26,7 @@ vi.mock("@/components/PrintButton", () => ({ PrintButton: () => null, ReprintMar
 vi.mock("@/lib/receipt-provenance-db", () => ({ readReceiptProvenance: async () => ({}) }));
 vi.mock("@/lib/db", async original => ({ ...await original<typeof import("../../lib/db")>(),
   CLINIC_TIME_ZONE: "Asia/Aden", getSettingsSafe: async () => SETTING_DEFAULTS, printCount: async () => 0,
+  findUserByUsername: async () => ({ id: 1, username: "SYN-OWNER", role: "admin", isActive: true, permissions: {} }),
   getPatient: async () => ({ id: 17, fullName: "مريض اصطناعي", patientNumber: "SYN-17" }),
   getPayment: async () => fixture.payment, getInvoice: async () => fixture.invoice,
   patientStatementSnapshot: async () => ({ ledger: { invoices: [fixture.invoice], payments: [fixture.payment], openings: [] },
@@ -54,6 +55,10 @@ it("prints the same clinic day on invoice, statement and native A6 receipt witho
       await page.setContent(`<html dir="rtl" lang="ar"><style>${css}</style><body><div class="print-root">${body.replaceAll('src="/logo.png"', `src="${logo}"`)}</div></body></html>`);
       await page.evaluate(async () => { await document.fonts.ready; await Promise.all([...document.images].map(image => image.decode().catch(() => undefined))); });
       await page.emulateMedia({ media: "print" });
+      // Static PDF geometry starts after the audited button has armed printing.
+      if (kind === "receipt") {
+        await page.evaluate(() => { document.documentElement.dataset.registeredReceipt = "true"; });
+      }
       expect(await page.getByText("الجمعة 30/10/2026", { exact: false }).count()).toBe(kind === "statement" ? 2 : 1);
       await page.screenshot({ path: resolve(output, `financial-date-${kind}.png`), fullPage: true });
       const pdf = await page.pdf({ path: resolve(output, `financial-date-${kind}.pdf`), format: kind === "receipt" ? "A6" : "A4", printBackground: true });

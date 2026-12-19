@@ -5,12 +5,13 @@ import { execFileSync } from "node:child_process";
 import { mkdir } from "node:fs/promises";
 import type { ReceiptProvenance } from "../../lib/receipt-provenance";
 import { guardBrowserRoutes } from "../helpers/guarded-browser-routes";
+import { isFixtureReceiptPrint, registerFixtureReceiptPrint } from "../helpers/registered-receipt-print-browser";
 import { assertPrintPdfHeader, assertReceiptPrintPdfSignature, matchesPrintPdfWord, type PrintPdfPage } from "../helpers/print-pdf-glyphs";
 import { authedGet, authedMutation, baseUrl, harness } from "./_server";
 import { emitReceiptProvenanceEvidence, emitReceiptProvenanceFailedPdf, type ReceiptProvenanceEvidenceMember } from "./_receipt-provenance-evidence";
 
 // SOURCE-ONLY CANDIDATE. All fixtures belong to the isolated HTTP database.
-// The browser journey permits GET/HEAD only; it never clicks Print or a financial action.
+// The only writes in this browser journey are the explicit fixture print registrations.
 type Payment = { id: number; receiptNumber: string; patientId: number; amountMinor: number;
   currency: string; baseAmountMinor: number; kind: "payment" | "refund"; createdAt: string; reversalOfId: number | null };
 type Feed = { payments: Payment[]; receiptProvenance: Record<string, ReceiptProvenance>; receiptRemaining?: unknown };
@@ -119,14 +120,15 @@ describe("receipt provenance through existing authorized read routes", () => {
   it("adds separate privacy-minimal provenance while retaining permissions, face values and stored origin links", async () => {
     const before = await snapshot();
     for (const role of ["admin", "reception", "cashier", "accountant"] as const) {
-      const ledger = await authedGet(`/api/patients/${patientId}/ledger`, h.sessions[role]);
+      const ledger = await authedGet(`/api/patients/${patientId}/ledger?view=account`, h.sessions[role]);
       expect(ledger.status).toBe(200);
       const body = await ledger.json() as Feed;
       assertProjection(body);
       if (role !== "admin") expect(body.receiptRemaining).toBeUndefined();
       const shift = await authedGet("/api/shifts", h.sessions[role]);
       expect(shift.status).toBe(200);
-      assertProjection(await shift.json() as Feed);
+      if (role === "reception") expect(Object.keys(await shift.json())).toEqual(["open"]);
+      else assertProjection(await shift.json() as Feed);
     }
     for (const role of ["doctorA", "doctorB", "portalA", "portalB"] as const) {
       for (const path of [`/api/patients/${patientId}/ledger`, "/api/shifts", `/print/receipt/${original.id}`]) {
@@ -184,7 +186,9 @@ describe("receipt provenance on real built pages and native A6 paper", () => {
     const unexpected: string[] = [], errors: string[] = [];
     const guard = await guardBrowserRoutes(context, baseUrl, unexpected, async route => {
       const request = route.request(), url = new URL(request.url());
-      if (url.origin !== baseUrl || !["GET", "HEAD"].includes(request.method())) {
+      if (isFixtureReceiptPrint(request, baseUrl, [original.id, reversal.id, replacement.id, voidReversal.id])) {
+        await route.continue();
+      } else if (url.origin !== baseUrl || !["GET", "HEAD"].includes(request.method())) {
         unexpected.push(`${request.method()} ${url.origin}${url.pathname}`); await route.abort(); return;
       }
       if (url.pathname !== `/api/patients/${patientId}/ledger` || mode === "pass") {
@@ -240,7 +244,9 @@ describe("receipt provenance on real built pages and native A6 paper", () => {
     const unexpected: string[] = [], errors: string[] = [];
     const guard = await guardBrowserRoutes(context, baseUrl, unexpected, async route => {
       const request = route.request(), url = new URL(request.url());
-      if (url.origin !== baseUrl || !["GET", "HEAD"].includes(request.method())) {
+      if (isFixtureReceiptPrint(request, baseUrl, [original.id, reversal.id, replacement.id, voidReversal.id])) {
+        await route.continue();
+      } else if (url.origin !== baseUrl || !["GET", "HEAD"].includes(request.method())) {
         unexpected.push(`${request.method()} ${url.origin}${url.pathname}`); await route.abort();
       } else await route.continue();
     });
@@ -320,6 +326,7 @@ describe("receipt provenance on real built pages and native A6 paper", () => {
           evidence.push({ filename: `receipt-provenance-${spec.scene}-screen.png`, mime: "image/png",
             bytes: await page.screenshot({ path: `${artifacts}/receipt-provenance-${spec.scene}-screen.png`, fullPage: true }) });
         }
+        await registerFixtureReceiptPrint(page, baseUrl, spec.payment.id);
         await page.emulateMedia({ media: "print" });
         await settled(page);
         expect(await sheet.innerText()).toBe(content);
@@ -341,6 +348,9 @@ describe("receipt provenance on real built pages and native A6 paper", () => {
           const saved = await provenance.getAttribute("style");
           try {
             await provenance.evaluate(element => (element as HTMLElement).style.setProperty("visibility", "hidden", "important"));
+            await page.emulateMedia({ media: "screen" });
+            await registerFixtureReceiptPrint(page, baseUrl, spec.payment.id, 1);
+            await page.emulateMedia({ media: "print" });
             const negative = `${artifacts}/receipt-provenance-hidden-control.pdf`;
             await page.pdf({ path: negative, format: "A6", displayHeaderFooter: false, printBackground: true });
             const [negativePage] = await pdfPages(page, negative);
@@ -367,7 +377,15 @@ describe("receipt provenance on real built pages and native A6 paper", () => {
       if (generated.current) emitReceiptProvenanceFailedPdf(generated.current.scene, generated.current.bytes);
       throw error;
     });
-    expect(await snapshot()).toEqual(before);
+    const { prints, ...after } = await snapshot();
+    const { prints: beforePrints, ...financialBefore } = before;
+    expect(after).toEqual(financialBefore);
+    expect(prints.slice(0, (beforePrints ?? []).length)).toEqual(beforePrints ?? []);
+    expect(prints.slice((beforePrints ?? []).length).map(({ doc_id, printed_by }: Record<string, string>) =>
+      ({ doc_id, printed_by }))).toEqual(
+      [original, original, reversal, replacement, voidReversal].map(payment =>
+        ({ doc_id: String(payment.id), printed_by: "secadmin" }))
+    );
     emitReceiptProvenanceEvidence(evidence);
   }, 240_000);
 });

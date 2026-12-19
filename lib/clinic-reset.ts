@@ -37,6 +37,8 @@ export const RESET_WIPE_TABLES = [
   "endo_canal_records",
   "endo_visits",
   "endo_treatments",
+  "ortho_clinical_workspace_revisions",
+  "ortho_clinical_workspaces",
   "ortho_adjustments",
   "ortho_strategy_revisions",
   "ortho_assessment_revisions",
@@ -187,6 +189,11 @@ export const RESET_KEEP_TABLES = [
   "login_limits",
   "staff_login_limits",
   "audit_log",
+  // Permission history must survive reset, including undelivered revocations.
+  "doctor_revocation_evidence",
+  "doctor_revocation_receipts",
+  "staff_revocation_evidence",
+  "staff_revocation_receipts",
   "schema_migrations",
 ] as const;
 

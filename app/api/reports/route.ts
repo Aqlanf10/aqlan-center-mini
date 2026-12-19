@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
-import { canAccessUnifiedReport, isDisbursementReport, isKnownUnifiedReport } from "@/lib/report-access";
+import { canAccessUnifiedReport, projectReportForRole, isDisbursementReport, isKnownUnifiedReport } from "@/lib/report-access";
 import { requireSession } from "@/lib/session";
+import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import { CLINIC_TIME_ZONE } from "@/lib/db";
 import { ReportInputError, buildReport, dbTodayISO, parseFilters, reportOptions, validateCustomReportRange } from "@/lib/reports";
 
@@ -42,6 +44,22 @@ export async function GET(request: Request) {
       { status: 403, headers: responseHeaders },
     );
   }
+  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canViewFinancialReports"))) {
+    return staffRolePermissionDenied(session.role, "canViewFinancialReports");
+  }
+  if (session.role === "reception") {
+    if (report === "patient-statement") {
+      if (!(await hasLiveReceptionPermission(session, "canViewPatientPayments"))) {
+        return receptionPermissionDenied("canViewPatientPayments");
+      }
+    } else if (report === "options") {
+      const canOps = await hasLiveReceptionPermission(session, "canViewOperationalReports");
+      const canBal = await hasLiveReceptionPermission(session, "canViewPatientPayments");
+      if (!canOps && !canBal) return receptionPermissionDenied("canViewOperationalReports");
+    } else if (!(await hasLiveReceptionPermission(session, "canViewOperationalReports"))) {
+      return receptionPermissionDenied("canViewOperationalReports");
+    }
+  }
 
   if (report === "options") {
     try {
@@ -56,7 +74,7 @@ export async function GET(request: Request) {
     validateCustomReportRange(params);
     // «اليوم» من القاعدة نفسها — مطابقةً للطريقة التي حُسبت بها تواريخ كل حركة.
     const filters = parseFilters(params, await dbTodayISO());
-    const result = await buildReport(report, filters);
+    const result = projectReportForRole(await buildReport(report, filters), session.role);
     /* (P1-2) العقد الذي تقرؤه الصفحة (`LoadedReport`): التقرير داخل `result`. كان
        يُعاد مسطّحًا ({...result}) فتقرأ الصفحة `data.result` غير معرَّف وتنهار لكل
        مستخدم — والمسار نفسه يعيد 200. */

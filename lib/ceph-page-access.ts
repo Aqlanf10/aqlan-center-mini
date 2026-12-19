@@ -4,6 +4,8 @@ import { canAccessPatient } from "./patient-access";
 
 /** Resolve only ownership before loading clinical data for a Ceph page. */
 export async function getAccessibleCephPatientId(session: SessionPayload, id: number): Promise<number | null> {
+  // Reception has broad administrative patient access, not clinical image access.
+  if (session.role !== "admin" && session.role !== "doctor") return null;
   await ensureSchema();
   const { rows } = await getPool().query<{ patient_id: number }>(
     `SELECT patient_id FROM ceph_analyses WHERE id = $1 AND status <> 'discarded'`,

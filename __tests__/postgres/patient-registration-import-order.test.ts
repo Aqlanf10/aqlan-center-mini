@@ -43,6 +43,9 @@ function csvRequest(fullName: string, phone: string, openingMinor?: number, incl
 beforeAll(async () => {
   await dropPublicSchema(fixtureUrl);
   await ensureSchema();
+  await getPool().query(
+    "INSERT INTO users(id, username, display_name, password_hash, role, is_active, permissions) VALUES (1, 'synthetic-registration-admin', 'Synthetic registration admin', 'synthetic-no-login', 'admin', true, '{}') ON CONFLICT (username) DO NOTHING",
+  );
   // Pauses only the two synthetic INSERTs after each owning transaction takes
   // its real patient-import lock. Waits below observe actual blocked backends.
   await getPool().query(`

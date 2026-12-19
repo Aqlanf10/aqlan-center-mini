@@ -10,6 +10,7 @@ import { PrintHeader, PrintFooter } from "@/components/PrintHeader";
 import { PrintButton } from "@/components/PrintButton";
 import { requireSession } from "@/lib/session";
 import { LEGACY_RX_DRAFT_KEYS } from "@/lib/prescription-print-query";
+import { hasLiveStaffRolePermission } from "@/lib/staff-role-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -43,6 +44,7 @@ export default async function PrescriptionPrintPage({
   /* Saved prescriptions are clinical documents: existing doctor/admin access
      and the patient's own scope still apply. */
   if (!isAdmin(session.role) && session.role !== "doctor") notFound();
+  if (!(await hasLiveStaffRolePermission(session, "canViewPrescriptions"))) notFound();
 
   const patientId = savedId((await params).id);
   const query = await searchParams;

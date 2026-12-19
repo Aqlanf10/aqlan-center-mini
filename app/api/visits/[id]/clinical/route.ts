@@ -12,6 +12,7 @@ import { checkOrthoSessionDraft } from "@/lib/ortho-baseline";
 import { CLINIC_TIME_ZONE } from "@/lib/db";
 import { clinicDateString } from "@/lib/schedule";
 import { assistantProcedureChange } from "@/lib/clinical-finalizer";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -34,6 +35,9 @@ const idFrom = async (context: { params: Promise<{ id: string }> }) => {
 export async function GET(_request: Request, context: { params: Promise<{ id: string }> }) {
   const session = await requireSession();
   if (!session) return denied();
+  if (session.role === "assistant" && !(await hasLiveStaffRolePermission(session, "canViewClinicalRecord"))) {
+    return staffRolePermissionDenied(session.role, "canViewClinicalRecord");
+  }
   const visitId = await idFrom(context);
   if (!visitId) return NextResponse.json({ message: "رقم الزيارة غير صالح." }, { status: 400 });
 
@@ -67,6 +71,9 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   const session = await requireSession();
   if (!session) return denied();
   if (session.role !== "doctor" && session.role !== "admin" && session.role !== "assistant") return clinicalOnly();
+  if ((session.role === "doctor" || session.role === "assistant") && !(await hasLiveStaffRolePermission(session, "canDocumentClinicalVisit"))) {
+    return staffRolePermissionDenied(session.role, "canDocumentClinicalVisit");
+  }
   const assistant = session.role === "assistant";
 
   const visitId = await idFrom(context);

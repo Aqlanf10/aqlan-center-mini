@@ -12,6 +12,7 @@ import { canAccessPatient } from "@/lib/patient-access";
 import { bodyErrorResponse, readBoundedFormData } from "@/lib/http-body";
 import { UPLOAD_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { contentMatchesMimeType, SIGNATURE_MISMATCH_MESSAGE } from "@/lib/magic-bytes";
+import { isClinicalOrthoBinaryExtension, validateClinicalOrthoBinaryUpload } from "@/lib/ortho-clinical-media-upload";
 import { CONSENT_RECORD_NOTE_LIMIT, DOCUMENT_NOTE_LIMIT, parseStoredConsent } from "@/lib/consent-record";
 
 const CONSENT_NOTE_INVALID_MESSAGE = "بيانات الإقرار ناقصة أو أطول من الحد المسموح، فلم يُحفظ شيء. أعد فتح نموذج الإقرار وحاول مجددًا.";
@@ -37,16 +38,24 @@ const patientIdFrom = async (context: { params: Promise<{ id: string }> }) => {
   return Number.isInteger(value) && value > 0 ? value : null;
 };
 
+// Clinical metadata is session-scoped; never allow shared or browser cache reuse.
+const DOCUMENT_LIST_NO_STORE = { "Cache-Control": "private, no-store" };
+
 export async function GET(_request: Request, context: { params: Promise<{ id: string }> }) {
   const session = await requireSession();
-  if (!session) return denied();
+  if (!session) return NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401, headers: DOCUMENT_LIST_NO_STORE });
+  if (session.role === "reception") return NextResponse.json(
+    { message: "يمكن للاستقبال رفع المستندات الخارجية فقط." },
+    { status: 403, headers: DOCUMENT_LIST_NO_STORE },
+  );
+
   const patientId = await patientIdFrom(context);
-  if (!patientId) return NextResponse.json({ message: "رقم الملف غير صالح." }, { status: 400 });
+  if (!patientId) return NextResponse.json({ message: "رقم الملف غير صالح." }, { status: 400, headers: DOCUMENT_LIST_NO_STORE });
 
   /* صلاحيات الوكيل المساعد + عزل V2: الطبيب بلا صلاحية الأشعة ممنوع، ومن يملكها
      لا يرى إلا أشعة مرضاه — الفحص في الخادم لا في الشاشة. */
   if (!(await canAccessPatient(session, patientId, "canViewXrays"))) {
-    return NextResponse.json({ message: "غير مصرّح لك بالوصول إلى مستندات هذا المريض." }, { status: 403 });
+    return NextResponse.json({ message: "غير مصرّح لك بالوصول إلى مستندات هذا المريض." }, { status: 403, headers: DOCUMENT_LIST_NO_STORE });
   }
 
   try {
@@ -56,9 +65,9 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
       // الشاشة تحتاج أن تعرف قبل أن يختار المستخدم ملفًّا — لا بعد أن يرفعه فيفشل.
       storageReady: storage.ready,
       storageMessage: storage.ready ? null : storage.message,
-    });
+    }, { headers: DOCUMENT_LIST_NO_STORE });
   } catch {
-    return NextResponse.json({ message: "تعذّر تحميل المستندات." }, { status: 500 });
+    return NextResponse.json({ message: "تعذّر تحميل المستندات." }, { status: 500, headers: DOCUMENT_LIST_NO_STORE });
   }
 }
 
@@ -91,6 +100,13 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     return NextResponse.json({ message: "طلب غير صالح." }, { status: 400 });
   }
 
+  if (session.role === "reception") {
+    const allowed = new Set(["file", "kind", "title", "takenOn"]);
+    if (Array.from(form.keys()).some(key => !allowed.has(key) || form.getAll(key).length !== 1)
+      || !["xray", "report", "other"].includes(String(form.get("kind")))) {
+      return NextResponse.json({ message: "اختر أشعة أو مستندًا خارجيًا." }, { status: 400 });
+    }
+  }
   const file = form.get("file");
   if (!(file instanceof File)) {
     return NextResponse.json({ message: "اختر ملفًّا." }, { status: 400 });
@@ -102,10 +118,11 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     ? Math.round(configured * 1024 * 1024) : DEFAULT_MAX_BYTES;
 
   const check = validateUpload({ mimeType: file.type, sizeBytes: file.size, maxBytes });
-  if (!check.ok) return NextResponse.json({ message: check.message }, { status: 400 });
+  const isClinicalBinaryCandidate = !check.ok && session.role !== "reception" && isClinicalOrthoBinaryExtension(file.name);
+  if (!check.ok && !isClinicalBinaryCandidate) return NextResponse.json({ message: check.message }, { status: 400 });
 
   const rawKind = form.get("kind");
-  const kind = isDocumentKind(rawKind) ? rawKind : "other";
+  let kind = isDocumentKind(rawKind) ? rawKind : "other";
   const rawTitle = typeof form.get("title") === "string" ? String(form.get("title")).trim() : "";
   const title = (rawTitle || file.name || "مستند").slice(0, 120);
   const rawNote = typeof form.get("note") === "string" ? String(form.get("note")).trim() : "";
@@ -132,8 +149,13 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   const visitId = optionalId(form.get("visitId"));
   const orthoCaseId = optionalId(form.get("orthoCaseId"));
   const adjustmentId = optionalId(form.get("adjustmentId"));
-  if (visitId === undefined || orthoCaseId === undefined || adjustmentId === undefined) {
+  const parentDocumentId = optionalId(form.get("parentDocumentId"));
+  if (visitId === undefined || orthoCaseId === undefined || adjustmentId === undefined || parentDocumentId === undefined) {
     return NextResponse.json({ message: new DocumentAssociationError().message }, { status: 400 });
+  }
+  if (parentDocumentId != null && (session.role !== "admin" && session.role !== "doctor"
+    || !(await canAccessPatient(session, patientId, "canViewXrays")))) {
+    return NextResponse.json({ message: "لا تملك صلاحية تحرير هذه الصورة." }, { status: 403 });
   }
   const rawStage = form.get("photoStage");
   const photoStage = typeof rawStage === "string"
@@ -143,30 +165,53 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     ? rawView.slice(0, 30) : null;
 
   try {
-    await validateDocumentAssociations({ patientId, visitId, orthoCaseId, adjustmentId });
+    await validateDocumentAssociations({ patientId, visitId, orthoCaseId, adjustmentId, parentDocumentId });
     const bytes = Buffer.from(await file.arrayBuffer());
-    /* (P2/S9) بصمة المحتوى الفعلية (magic bytes): المُمَوّه يكتبه العميل —
-       البايتات لا تكذب. ملف يقول image/png ومحتواه تنفيذي/نص ⇒ رفض قبل
-       أي كتابة على القرص، والتخزين يبقى content-addressed كما هو. */
-    if (!contentMatchesMimeType(bytes, file.type)) {
-      await recordAudit({
-        action: "document.upload.rejected_signature",
-        entity: "patient_documents",
-        entityId: String(patientId),
-        details: { declared_mime: file.type, size: bytes.length },
-        actor: session.username,
-        actorRole: session.role,
-      });
-      return NextResponse.json({ message: SIGNATURE_MISMATCH_MESSAGE }, { status: 400 });
+    let effectiveExtension: string;
+    let effectiveMimeType: string;
+    let dimensions: { width: number; height: number } | null = null;
+    if (isClinicalBinaryCandidate) {
+      const binaryCheck = validateClinicalOrthoBinaryUpload({ fileName: file.name, bytes, maxBytes });
+      if (!binaryCheck.ok) {
+        await recordAudit({
+          action: "document.upload.rejected_signature",
+          entity: "patient_documents",
+          entityId: String(patientId),
+          details: { declared_mime: file.type, file_name: file.name.slice(0, 80), size: bytes.length },
+          actor: session.username,
+          actorRole: session.role,
+        });
+        return NextResponse.json({ message: binaryCheck.message }, { status: 400 });
+      }
+      effectiveExtension = binaryCheck.extension;
+      effectiveMimeType = binaryCheck.canonicalMime;
+      kind = binaryCheck.kind;
+    } else {
+      /* (P2/S9) بصمة المحتوى الفعلية (magic bytes): المُمَوّه يكتبه العميل —
+         البايتات لا تكذب. ملف يقول image/png ومحتواه تنفيذي/نص ⇒ رفض قبل
+         أي كتابة على القرص، والتخزين يبقى content-addressed كما هو. */
+      if (!contentMatchesMimeType(bytes, file.type)) {
+        await recordAudit({
+          action: "document.upload.rejected_signature",
+          entity: "patient_documents",
+          entityId: String(patientId),
+          details: { declared_mime: file.type, size: bytes.length },
+          actor: session.username,
+          actorRole: session.role,
+        });
+        return NextResponse.json({ message: SIGNATURE_MISMATCH_MESSAGE }, { status: 400 });
+      }
+      /* أبعاد الصورة من ترويسة الملف (من مستودع الوكيل الآخر) — بلا مكتبة:
+         التراكب والمقارنة يرسمان فوق الشععة فيحتاجان مقاسها، و`null` ليست عطلًا
+         فالمستندُ PDF لا أبعاد صورة له. */
+      dimensions = imageSize(bytes);
+      effectiveExtension = check.ok ? check.extension : "bin";
+      effectiveMimeType = file.type;
     }
-    /* أبعاد الصورة من ترويسة الملف (من مستودع الوكيل الآخر) — بلا مكتبة:
-       التراكب والمقارنة يرسمان فوق الشععة فيحتاجان مقاسها، و`null` ليست عطلًا
-       فالمستندُ PDF لا أبعاد صورة له. */
-    const dimensions = imageSize(bytes);
-    const stored = await putFile(bytes, check.extension);
+    const stored = await putFile(bytes, effectiveExtension);
     const document = await recordDocument({
       patientId, visitId, kind, title,
-      mimeType: file.type,
+      mimeType: effectiveMimeType,
       sizeBytes: stored.sizeBytes,
       sha256: stored.sha256,
       storageKey: stored.key,
@@ -175,6 +220,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
       uploadedBy: session.username,
       orthoCaseId,
       adjustmentId,
+      parentDocumentId,
       photoStage,
       photoView,
       width: dimensions?.width ?? null,
@@ -189,7 +235,8 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
       actor: session.username,
       actorRole: session.role,
     });
-    return NextResponse.json(document, { status: 201 });
+    return NextResponse.json(session.role === "reception" ? { uploaded: true } : document,
+      { status: 201, headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {
     if (error instanceof DocumentAssociationError) {
       return NextResponse.json({ message: error.message }, { status: 400 });

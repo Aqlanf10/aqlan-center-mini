@@ -96,6 +96,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
                     username: session.username,
                     role: session.role,
                     displayName: user?.displayName || session.username,
+                    doctorPartyId: user?.partyId ?? session.partyId ?? null,
                     permissions: user?.permissions || null,
                   }
                 : null

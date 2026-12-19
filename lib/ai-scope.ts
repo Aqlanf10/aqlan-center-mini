@@ -30,7 +30,14 @@ export const CLINICAL_EXTERNAL_INTENTS: ReadonlySet<string> = new Set([
  * الصنف الجامع في المحرك المحلي: ما لم يطابق صنفًا بعينه ينتهي إليه — ومنه أسئلةٌ إدارية
  * بحتة («اكتب إعلانًا عن إجازة العيد»). فيُفرز بنصّه: بلا دلالةٍ سريرية ⇒ إداري.
  */
-const CATCH_ALL_INTENTS: ReadonlySet<string> = new Set(["general_clinical", "clinical_general"]);
+const CATCH_ALL_INTENTS: ReadonlySet<string> = new Set([
+  "general_clinical",
+  "clinical_general",
+  "general_writing_and_translation",
+  "general_education_and_research",
+  "general_management_and_strategy",
+  "general_open_general_knowledge",
+]);
 
 /**
  * دلالات سريرية في النص — فرزٌ محافظ: كلمةٌ واحدة منها تُبقي النص داخل المركز.
@@ -50,9 +57,38 @@ const CLINICAL_SIGNALS = [
   "amoxicillin", "ibuprofen", "paracetamol", "antibiotic", "dose", "infection",
 ];
 
+// Normalize before classifying so compatibility forms, invisible formatting,
+// Arabic vowel marks and elongation cannot hide a clinical term from the gate.
+function normalizeClinicalSignalText(text: string, foldLatinDiacritics: boolean): string {
+  const cleaned = text.replace(/\p{Cf}/gu, "")
+    .replace(/\u0640/g, "")
+    .normalize("NFKC")
+    .toLowerCase();
+  // Folding Arabic hamza changes the meaning of ordinary staff copy. Only
+  // deaccent Latin letters in the fallback, then recompose the other scripts.
+  const folded = foldLatinDiacritics
+    ? cleaned.normalize("NFD").replace(/(\p{Script=Latin})\p{M}+/gu, "$1").normalize("NFC")
+    : cleaned;
+  return folded.replace(/\p{M}/gu, "")
+    .replace(/\s+/g, " ");
+}
+
+const CLINICAL_SIGNAL_FORMS = ([false, true] as const).map((foldLatinDiacritics) => ({
+  foldLatinDiacritics,
+  signals: [...new Set(CLINICAL_SIGNALS.map((text) => normalizeClinicalSignalText(text, foldLatinDiacritics)))],
+}));
+
 export function hasClinicalSignal(text: string): boolean {
-  const normalized = ` ${text.toLowerCase().replace(/\s+/g, " ")} `;
-  return CLINICAL_SIGNALS.some((signal) => normalized.includes(signal.toLowerCase()));
+  // Keep the composed matcher and also recognize base letters after removing
+  // marks. Any positive form is enough to keep text in clinical scope.
+  return CLINICAL_SIGNAL_FORMS.some(({ foldLatinDiacritics, signals }) => {
+    const normalized = ` ${normalizeClinicalSignalText(text, foldLatinDiacritics)} `;
+    // A formatting control can stand in for the space in a multiword signal.
+    const compact = normalized.replace(/\s+/g, "");
+    return signals.some((signal) =>
+      normalized.includes(signal) ||
+      (signal.includes(" ") && compact.includes(signal.replace(/\s+/g, ""))));
+  });
 }
 
 /**
@@ -80,16 +116,47 @@ export function isAdministrativeRequest(text: string): boolean {
  * كلمةً من أسمائهم — ولو بحرف جرٍّ أو عطفٍ ملتصق (لأحمد، وعلي، بسعيد) — تصير «[اسم]».
  * والمقارنة بعد التطبيع (الهمزات، التاء المربوطة، الألف المقصورة).
  */
+function normalizeRedactionNameToken(word: string): string {
+  return normalizeName(word.replace(/\p{Cf}/gu, "").normalize("NFKC")).replace(/\p{M}/gu, "");
+}
+
 export function redactPersonNames(text: string, nameTokens: ReadonlySet<string>): string {
   if (nameTokens.size === 0) return text;
-  return text.replace(/[\p{L}\p{M}]+/gu, (word) => {
-    const normalized = normalizeName(word);
-    if (normalized.length > 1 && nameTokens.has(normalized)) return "[اسم]";
-    // سوابق ملتصقة قد تتراكب: «ولسعيد»، «فبأحمد»، «وللطبيب».
-    const stripped = normalized.replace(/^(?:و|ف)?(?:ل|ب|ك)?(?:ال)?/, "");
-    if (stripped.length > 1 && nameTokens.has(stripped)) return "[اسم]";
-    return word;
-  });
+  // The cached dictionary uses legacy nameTokens normalization. Canonicalize
+  // both sides at this privacy boundary; do not change duplicate-patient matching.
+  const canonicalTokens = new Set(Array.from(nameTokens, normalizeRedactionNameToken));
+  // Keep separators intact while looking ahead for the compound عبد + name
+  // form that the legacy nameTokens() dictionary stores as one token.
+  // A typed comma, period or dash between its parts must not expose the name.
+  const stripPrefix = (word: string) => word.replace(/^(?:و|ف)?(?:ل|ب|ك)?(?:ال)?/, "");
+  const matches = (word: string) =>
+    (word.length > 1 && canonicalTokens.has(word)) ||
+    (stripPrefix(word).length > 1 && canonicalTokens.has(stripPrefix(word)));
+  const parts = text.split(/([\p{L}\p{M}\p{Cf}]+)/gu);
+  for (let i = 1; i < parts.length; i += 2) {
+    const normalized = normalizeRedactionNameToken(parts[i]);
+    if (stripPrefix(normalized) === "عبد" && i + 2 < parts.length &&
+        /^(?:\s|\p{Pd}|[،,.])+$/u.test(parts[i + 1])) {
+      const next = normalizeRedactionNameToken(parts[i + 2]);
+      if (next && matches(normalized + next)) {
+        parts[i] = "[اسم]";
+        parts[i + 1] = "";
+        parts[i + 2] = "";
+        i += 2;
+        continue;
+      }
+    }
+    // A format control may join two otherwise independent name words.
+    // Check the joined form AND the original fragments; mask the entire
+    // ambiguous run when any fragment is a registered name.
+    const controlFragments = parts[i].split(/\p{Cf}+/u);
+    if (matches(normalized) ||
+        (controlFragments.length > 1 &&
+         controlFragments.some((fragment) => matches(normalizeRedactionNameToken(fragment))))) {
+      parts[i] = "[اسم]";
+    }
+  }
+  return parts.join("");
 }
 
 export type ExternalConsultPlan =

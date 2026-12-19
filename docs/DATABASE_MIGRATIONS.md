@@ -620,3 +620,73 @@ Application shade edits commit their audit record in the same transaction and
 use the previously observed specification to reject stale writes. Rollback of
 application code must not delete the new column or migration registry history.
 Exact-head CI and Staging verification remain required before Production rollout.
+
+### 0140 — Orthodontic clinical workspaces
+
+`0140_ortho_clinical_workspaces.sql` adds case-scoped orthodontic workspaces, their immutable revision history, and the optional parent-document reference. The numbered runner and runtime register the same SQL bytes. The previous staging application can run against the additive schema while the new tables and revision records remain available for recovery.
+
+### 0145 — Preserve the category of invoiced services
+
+`0145_invoiced_service_category_guard.sql` prevents changing a service's category after an invoice item references it. The database enforces the restriction for both the candidate and the previous staging application. Services without invoice items can still change category. To use a different category for future work, create a separate catalog service. The numbered runner and runtime register the same SQL bytes.
+
+### 0146 — Reversible presentation on the original photo record
+
+`0146_document_photo_appearance.sql` adds nullable `patient_documents.presentation_state` JSONB. The numbered and runtime runners use the same SQL bytes. It makes no changes to existing rows, file contents, storage keys, dimensions, diagnostic input, or numbering. Older application versions can still read original files; an application rollback must preserve the column and migration registry. Resetting the display keeps the original bytes and records the change separately in audit.
+
+### 0147 — Durable doctor permission revocation evidence
+
+`0147_doctor_revocation_evidence.sql` adds the append-only tables
+`doctor_revocation_evidence` and `doctor_revocation_receipts`. The numbered
+runner and runtime register identical SQL. Existing accounts and grants are
+unchanged. Clinic reset preserves both tables along with the audit log.
+
+Stop admission and drain old readers, writers and workers before cutover.
+Review unlinked doctor accounts before startup. Freeze permission changes
+during migration and verify the registered checksum, both immutable triggers
+and outstanding receipts before reopening. Recovery delivers audit events in
+account order without repeating the permission changes. During rollback keep
+0147, its registry entry, grants, evidence and receipts intact. Keep incompatible
+writers offline. After an orthodontic restriction has been used, only a release
+that enforces those restrictions may serve reads, even after recovery.
+
+### 0148 — Durable staff permission revocation evidence
+
+`0148_staff_revocation_evidence.sql` adds the append-only tables
+`staff_revocation_evidence` and `staff_revocation_receipts` covering every
+delegable permission across all six roles (`reception`, `doctor`, `assistant`,
+`cashier`, `accountant`, `admin`). The numbered runner and runtime register
+identical SQL. Existing accounts and grants are unchanged. Clinic reset
+preserves both tables along with `audit_log`.
+
+During an audit-sink outage (`55P03` / `42P01` / `PDA01`), pure revocations
+from the verified owner panel persist durable append-only evidence and deliver
+audit entries on recovery without re-applying permission writes, while any grant
+or mixed grant/revocation fails closed with HTTP 503.
+
+#### Restore, Upgrade & Rollback Path
+
+- **Restore contract:** Both `scripts/restore.mjs` (SQL) and `stagedRestore`
+  (full archive) strip historical `schema_migrations` lines via
+  `prepareBackupSql()` so schema ownership stays on the target database's
+  runtime-owned registry (`0148`). Application data — including
+  `users.permissions`, `staff_revocation_evidence`, `staff_revocation_receipts`,
+  and the append-only triggers — is restored intact. Pending evidence rows
+  drain idempotently once on recovery without replaying already-receipted rows.
+- **Upgrade from `0147` → `0148`:** Purely additive. Never alters existing
+  `users.permissions` rows, never re-grants previously revoked flags, and never
+  auto-grants opt-in flags to legacy `NULL` accounts.
+- **Rollback:** Rolling application code back to `2d130fefe` leaves
+  `users.permissions`, `0148`'s registry entry, evidence, and receipts intact;
+  dropping `staff_revocation_evidence` or `staff_revocation_receipts` is
+  **forbidden** whenever any rows exist. Pre-use teardown is permitted only on
+  an unused isolated database with zero rows after verifying no undelivered
+  revocations remain.
+
+### `0149_prescription_doctor_snapshot.sql` — Prescription prescribing doctor snapshot (`prescribing_doctor_name`)
+
+Purely additive column on `prescriptions` (`ALTER TABLE prescriptions ADD COLUMN IF NOT EXISTS prescribing_doctor_name TEXT;`). Captures the immutable active doctor name snapshot at issuance time without altering existing rows.
+
+### `0150_radiology_requests.sql` — Radiology requests (`radiology_requests`)
+
+Purely additive table storing patient radiology orders (`patient_id`, `doctor_party_id`, `doctor_name`, `center_name`, `requested_study`, `created_by`, `created_at`, `request_key` with idempotent uniqueness per `(patient_id, created_by, request_key)`).
+
