@@ -15,7 +15,7 @@
 
 /** الأفعال المسجَّلة. قائمة مغلقة عمدًا: نصٌّ حرّ يجعل السجل غير قابل للتصفية. */
 export type AuditAction =
-  | "invoice.create" | "invoice.cancel" | "invoice.correct" | "invoice.status"
+  | "invoice.create" | "invoice.cancel" | "invoice.correct" | "invoice.status" | "invoice.advance_allocate"
   | "payment.create" | "payment.refund" | "payment.idempotent_replay"
   | "payment.recover_installment" | "payment.attempt_retire"
   | "debt_repayment.create" | "debt_repayment.revise" | "debt_repayment.cancel" | "debt_repayment.collect"
@@ -189,6 +189,7 @@ export const AUDIT_LABEL: Record<AuditAction, string> = {
   "hr.payroll.close": "إقفال فترة مسير رواتب",
   "hr.settings.update": "تحديث سياسات الموارد البشرية",
   "invoice.create": "إنشاء فاتورة",
+  "invoice.advance_allocate": "تخصيص مقدم لفاتورة",
   "invoice.cancel": "إلغاء فاتورة",
   "invoice.correct": "تصحيح فاتورة",
   "invoice.status": "تغيير حالة فاتورة يدويًّا",

@@ -26,6 +26,7 @@ import type { BillingRule } from "./workflow";
 import { assertInvoiceTemplateSession, validateInvoiceTemplateInTransaction, type InvoiceTemplateAuthority } from "./invoice-template-db";
 import type { SessionPayload } from "./auth";
 import { writeDebtRepaymentInTransaction } from "./debt-installments-db";
+import { allocateAdvancesToInvoiceInTransaction } from "./invoice-advance-allocation";
 import { lockDebtAccountForSchedule } from "./debt-account-position";
 import {InvoiceVisitContextError,lockInvoiceVisitContext,readInvoiceVisitContext} from "./invoice-visit-context";
 import {
@@ -353,6 +354,15 @@ async function writeLinkedInvoice(input: Parameters<typeof createLinkedInvoice>[
       }
     }
 
+    // Canonical lock order: patients -> candidate advance payments -> cashier_shifts.
+    // Locking unassigned advance rows before cashier_shifts avoids deadlocks with recordPayment/refund.
+    await client.query(
+      `SELECT id FROM payments
+        WHERE patient_id = $1 AND invoice_id IS NULL AND opening_currency IS NULL
+        ORDER BY id FOR UPDATE`,
+      [input.patientId],
+    );
+
     if(input.visitId!==undefined||authority&&Object.hasOwn(authority.source,"repaymentTerms")){
       await client.query("SELECT id FROM cashier_shifts WHERE status='open' ORDER BY id FOR UPDATE");
     }
@@ -613,11 +623,24 @@ async function writeLinkedInvoice(input: Parameters<typeof createLinkedInvoice>[
       },
       actor: input.createdBy, actorRole: input.actorRole,
     });
+    const invoiceNet = Math.max(0, total - discount);
+    const allocated = await allocateAdvancesToInvoiceInTransaction(client, {
+      patientId: input.patientId,
+      invoiceId,
+      invoiceNumber: created.invoice_number,
+      currency: input.baseCurrency,
+      invoiceNetMinor: invoiceNet,
+      actor: input.createdBy,
+      actorRole: input.actorRole,
+    });
+    if (allocated.totalAllocatedMinor > 0 && allocated.totalAllocatedMinor === invoiceNet) {
+      await client.query(`UPDATE invoices SET status = 'paid' WHERE id = $1 AND status = 'open'`, [invoiceId]);
+    }
     if (authority && Object.hasOwn(authority.source,"repaymentTerms")) {
       await writeDebtRepaymentInTransaction(client,{
         target:{patientId:input.patientId,currency:input.baseCurrency,invoiceId,openingCurrency:null},
         terms:authority.source.repaymentTerms,expectedVersion:0,
-        expectedRemainingMinor:input.items.reduce((sum,item)=>sum+item.quantity*item.unitPriceMinor,0)-input.discountMinor,
+        expectedRemainingMinor:Math.max(0,invoiceNet-allocated.totalAllocatedMinor),
         reason:"طريقة السداد عند إنشاء الاتفاق",idempotencyKey:`invoice:${invoiceId}:repayment`,session:authority.session,
       });
     }

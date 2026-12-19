@@ -42,7 +42,25 @@ function withRepayment(source: Record<string,unknown>, parsed: Success): Success
   if (!Object.hasOwn(source,"repaymentTerms")) return parsed;
   if (!parsed.idempotencyKey) return invalid("مفتاح الطلب إلزامي لحفظ الاتفاق وطريقة سداده معًا.");
   const remaining = parsed.items.reduce((sum,item)=>sum+item.quantity*item.unitPriceMinor,0)-parsed.discountMinor;
-  const terms=validateDebtRepaymentTerms(source.repaymentTerms,remaining);
+  const raw = source.repaymentTerms;
+  let targetRemaining = remaining;
+  // Partial advance allocations reduce invoice remaining debt inside the DB transaction.
+  // Allow valid installment shapes whose sum lies in (0, invoiceNet] to reach transactional verification.
+  if (raw && typeof raw === "object" && !Array.isArray(raw)
+    && (raw as Record<string, unknown>).mode === "installments"
+    && Array.isArray((raw as Record<string, unknown>).installments)) {
+    const rows = (raw as Record<string, unknown>).installments as unknown[];
+    let sum = 0;
+    let validRows = rows.length >= 1 && rows.length <= 60;
+    for (const row of rows) {
+      const amount = row && typeof row === "object" && !Array.isArray(row) ? (row as Record<string, unknown>).amountMinor : null;
+      if (typeof amount !== "number" || !Number.isSafeInteger(amount) || amount <= 0) { validRows = false; break; }
+      sum += amount;
+      if (!Number.isSafeInteger(sum)) { validRows = false; break; }
+    }
+    if (validRows && sum > 0 && sum <= remaining) targetRemaining = sum;
+  }
+  const terms=validateDebtRepaymentTerms(raw,targetRemaining);
   return terms.ok ? {...parsed,repaymentTerms:terms.value} : invalid(terms.message);
 }
 

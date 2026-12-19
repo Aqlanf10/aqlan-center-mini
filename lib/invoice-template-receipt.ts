@@ -186,7 +186,10 @@ function readReceipt(payload:unknown,expected:InvoiceTemplateReceiptExpectation,
   if (payload.totalMinor !== totalMinor || payload.discountMinor !== Math.min(expected.discountMinor, totalMinor)) return null;
   if(expected.repaymentTerms){
     if(!object(payload.repayment)||!id(payload.repayment.arrangementId)||!id(payload.repayment.revisionId)||payload.repayment.version!==1)return null;
-    const terms=validateDebtRepaymentTerms(payload.repayment.terms,totalMinor-payload.discountMinor);
+    const netMinor=totalMinor-payload.discountMinor;
+    const principalMinor=payload.repayment.principalMinor===undefined?netMinor:payload.repayment.principalMinor;
+    if(!minor(principalMinor)||principalMinor>netMinor)return null;
+    const terms=validateDebtRepaymentTerms(payload.repayment.terms,principalMinor);
     if(!terms.ok||JSON.stringify(terms.value)!==JSON.stringify(expected.repaymentTerms))return null;
   }
   return {

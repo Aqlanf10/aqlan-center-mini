@@ -1,4 +1,5 @@
 import { DOCTOR_REVOCATION_SQL } from "./doctor-revocation-schema";
+import { INVOICE_ADVANCE_ALLOCATIONS_SQL } from "./invoice-advance-allocation-schema";
 import { auditDoctorWrite, DoctorAuditUnavailable } from "./doctor-revocation-delivery";
 import { STAFF_REVOCATION_SQL } from "./staff-revocation-schema";
 import { StaffAuditUnavailable } from "./staff-revocation-delivery";
@@ -2066,6 +2067,7 @@ export function ensureSchema(): Promise<void> {
     await applyRuntimeMigrationFiles(getPool(), [{ version: "0148", name: "staff_revocation_evidence", filename: "0148_staff_revocation_evidence.sql", sql: STAFF_REVOCATION_SQL, checksum: checksumOf(STAFF_REVOCATION_SQL) }]);
     await applyRuntimeMigrationFiles(getPool(), [{ version: "0149", name: "prescription_doctor_snapshot", filename: "0149_prescription_doctor_snapshot.sql", sql: PRESCRIPTION_DOCTOR_SNAPSHOT_SQL, checksum: checksumOf(PRESCRIPTION_DOCTOR_SNAPSHOT_SQL) }]);
     await applyRuntimeMigrationFiles(getPool(), [{ version: "0150", name: "radiology_requests", filename: "0150_radiology_requests.sql", sql: RADIOLOGY_REQUESTS_SQL, checksum: checksumOf(RADIOLOGY_REQUESTS_SQL) }]);
+    await applyRuntimeMigrationFiles(getPool(), [{ version: "0151", name: "invoice_advance_allocations", filename: "0151_invoice_advance_allocations.sql", sql: INVOICE_ADVANCE_ALLOCATIONS_SQL, checksum: checksumOf(INVOICE_ADVANCE_ALLOCATIONS_SQL) }]);
     await getPool().query(HR_STAFF_SQL);
     await getPool().query(HR_TASKS_SQL);
     await getPool().query(HR_CONTRACTS_ATTENDANCE_LEAVES_SQL);

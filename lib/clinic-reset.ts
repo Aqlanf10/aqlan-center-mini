@@ -98,6 +98,7 @@ export const RESET_WIPE_TABLES = [
   "payables",
   "invoice_settlement_reclassification_events",
   "invoice_settlement_reclassifications",
+  "invoice_advance_allocations",
   "payments",
   "invoice_correction_lines",
   "invoice_correction_receipts",

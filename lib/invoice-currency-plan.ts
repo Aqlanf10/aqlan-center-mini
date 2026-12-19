@@ -34,6 +34,8 @@ export async function prepareInvoiceCurrencyChange(client:DbClient,invoice:Invoi
     EXISTS(SELECT 1 FROM invoice_settlement_reclassifications WHERE source_invoice_ids && $1::int[]) AS already_reclassified`,[ids]);
   const reasonCodes = invoiceCurrencyScopeReasons(scope);
   if(reasonCodes.length)throw new InvoiceCurrencyScopeError(reasonCodes);
+  if(Array.isArray(position.sourceSnapshot?.advanceAllocations)&&position.sourceSnapshot.advanceAllocations.length>0)
+    reject("توجد مبالغ مقدم مخصّصة على الفاتورة؛ لا يمكن تغيير عملتها مباشرة.");
   if(!receiptBacked){
     const {rows:[paid]}=await client.query<{any:boolean}>("SELECT EXISTS(SELECT 1 FROM payments WHERE invoice_id=ANY($1::int[])) AS any",[ids]);
     if(paid.any)reject("تصحيح العملة في هذا الاتجاه متاح فقط لفاتورة لم يُسجَّل عليها أي سند قبض أو استرداد. صحّح السندات أولًا.");

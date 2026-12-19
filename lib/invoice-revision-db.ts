@@ -55,7 +55,8 @@ async function contextInTx(client: DbClient, invoiceId: number) {
   const accountDueMinor = (await debtAccountDue(client,invoice.patientId,invoice.baseCurrency)).due;
   const identityCatalog=await invoiceIdentityCatalog(client);
   const {rows:[bound]}=await client.query<{bound:boolean}>("SELECT EXISTS(SELECT 1 FROM invoice_items WHERE invoice_id=$1 AND (source_type IS NOT NULL OR source_id IS NOT NULL) AND source_type IS DISTINCT FROM 'plan_item') AS bound",[invoiceId]);
-  const identityAmendmentAvailable=Array.isArray(position.sourceSnapshot.payments)&&position.sourceSnapshot.payments.length===0&&!bound.bound;
+  const identityAmendmentAvailable=Array.isArray(position.sourceSnapshot.payments)&&position.sourceSnapshot.payments.length===0
+    &&(!Array.isArray(position.sourceSnapshot.advanceAllocations)||position.sourceSnapshot.advanceAllocations.length===0)&&!bound.bound;
   // Every distinct target is checked independently. YER -> SAR may carry recorded SAR
   // receipts; any other direction is offered only for a lineage with no receipt at all.
   const options:{currency:Currency;settledMinor:number;accountDueMinor:number}[]=[];

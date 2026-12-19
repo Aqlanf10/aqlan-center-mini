@@ -147,7 +147,8 @@ async function readReview(client: DbClient, id: number, session: SessionPayload,
     rows: [links],
   } = await client.query<CancellationLinks>(
     `
-    SELECT EXISTS (SELECT 1 FROM payments WHERE invoice_id=i.id) AS payment,
+    SELECT (EXISTS (SELECT 1 FROM payments WHERE invoice_id=i.id)
+        OR EXISTS (SELECT 1 FROM invoice_advance_allocations WHERE invoice_id=i.id)) AS payment,
       (i.plan_id IS NOT NULL OR EXISTS (SELECT 1 FROM approved_agreement_principals WHERE invoice_id=i.id)
         OR EXISTS (SELECT 1 FROM agreement_reconciliation_sources WHERE invoice_id=i.id)
         OR EXISTS (SELECT 1 FROM agreement_reconciliations WHERE delta_invoice_id=i.id)
