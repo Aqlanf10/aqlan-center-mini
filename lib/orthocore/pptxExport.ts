@@ -1,4 +1,4 @@
-import PptxGenJS from 'pptxgenjs';
+import PptxGenJS from './ooxmlPptxWriter';
 import { clinicDateString } from "../schedule";
 import { CLINIC_ZONE_FALLBACK } from "../clinicZone";
 const clinicTodayYmd = () => clinicDateString(new Date(), CLINIC_ZONE_FALLBACK);
@@ -1735,7 +1735,7 @@ export async function buildCasePresentationPptx(
         `${t('المرحلة:', 'Stage:')} ${cephMedia?.stage || 'T0'}`,
         `${t('تاريخ التصوير:', 'Capture Date:')} ${cephMedia?.captureDate || '—'}`,
         `${t('المصدر / الجهاز:', 'Imaging Unit:')} ${cephMedia?.source || '—'}`,
-        `${t('المعايرة الخطية:', 'Calibration:')} ${cephMedia?.calibration.isCalibrated ? `${cephMedia.calibration.pixelsPerMm} px/mm` : t('غير معايرة', 'Uncalibrated')}`,
+        `${t('المعايرة الخطية:', 'Calibration:')} ${cephMedia?.calibration?.isCalibrated ? `${cephMedia.calibration.pixelsPerMm} px/mm` : t('غير معايرة', 'Uncalibrated')}`,
         `${t('عدد المعالم المرسومة:', 'Placed Landmarks:')} ${Object.keys(cephAna?.landmarks || {}).length}`,
         !excludeInternalNotes && cephMedia?.notes ? `\n${t('ملاحظات الأشعة:', 'Radiograph Notes:')}\n${cephMedia.notes}` : '',
       ]

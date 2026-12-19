@@ -229,8 +229,47 @@ function syntheticPatient(overrides: Partial<PatientCase> = {}): PatientCase {
   };
 }
 
+// Pure-JS PKZIP (STORE method 0) reader so tests work without external `unzip`.
+function readZipEntries(bytes: Uint8Array): Map<string, Uint8Array> {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let eocdOffset = -1;
+  for (let i = bytes.length - 22; i >= Math.max(0, bytes.length - 65557); i--) {
+    if (view.getUint32(i, true) === 0x06054b50) {
+      eocdOffset = i;
+      break;
+    }
+  }
+  expect(eocdOffset).toBeGreaterThanOrEqual(0);
+  const entryCount = view.getUint16(eocdOffset + 10, true);
+  const cdOffset = view.getUint32(eocdOffset + 16, true);
+  const decoder = new TextDecoder();
+  const entries = new Map<string, Uint8Array>();
+  let pos = cdOffset;
+  for (let i = 0; i < entryCount; i++) {
+    expect(view.getUint32(pos, true)).toBe(0x02014b50);
+    const method = view.getUint16(pos + 10, true);
+    const compSize = view.getUint32(pos + 20, true);
+    const nameLen = view.getUint16(pos + 28, true);
+    const extraLen = view.getUint16(pos + 30, true);
+    const commentLen = view.getUint16(pos + 32, true);
+    const localOffset = view.getUint32(pos + 42, true);
+    const name = decoder.decode(bytes.subarray(pos + 46, pos + 46 + nameLen));
+    expect(method).toBe(0);
+    expect(view.getUint32(localOffset, true)).toBe(0x04034b50);
+    const localNameLen = view.getUint16(localOffset + 26, true);
+    const localExtraLen = view.getUint16(localOffset + 28, true);
+    const dataStart = localOffset + 30 + localNameLen + localExtraLen;
+    entries.set(name, bytes.subarray(dataStart, dataStart + compSize));
+    pos += 46 + nameLen + extraLen + commentLen;
+  }
+  return entries;
+}
+
+const TINY_PNG_DATA_URL =
+  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
 describe("Classic Conference PowerPoint parity in Mini", () => {
-  it("exports all 16 Classic academic slide sections into a valid PPTX buffer with drafts included", async () => {
+  it("exports all 16 Classic academic slide sections into a valid OOXML PPTX with full case data", async () => {
     const patient = syntheticPatient();
     const { pptx, filename, finality } = await buildCasePresentationPptx({
       patient,
@@ -253,10 +292,88 @@ describe("Classic Conference PowerPoint parity in Mini", () => {
     expect(buffer[1]).toBe(0x4b);
     expect(buffer[2]).toBe(0x03);
     expect(buffer[3]).toBe(0x04);
+
+    const entries = readZipEntries(new Uint8Array(buffer));
+    expect(entries.has("[Content_Types].xml")).toBe(true);
+    expect(entries.has("_rels/.rels")).toBe(true);
+    expect(entries.has("ppt/presentation.xml")).toBe(true);
+
+    const decoder = new TextDecoder();
+    const slideNames = [...entries.keys()].filter((k) => /^ppt\/slides\/slide\d+\.xml$/.test(k));
+    expect(slideNames.length).toBeGreaterThanOrEqual(16);
+
+    const allSlideXml = slideNames.map((n) => decoder.decode(entries.get(n)!)).join("\n");
+    expect(allSlideXml).toContain("تزاحم الأسنان الأمامية");
+    expect(allSlideXml).toContain("SNA");
+    expect(allSlideXml).toContain("14");
+    expect(allSlideXml).toContain("0.022 MBT");
+    expect(allSlideXml).toContain("Bonding U/L");
+    expect(allSlideXml).toContain("Essix");
   });
 
-  it("scrubs PII completely for anonymized Classic exports", async () => {
-    const patient = syntheticPatient();
+  it("embeds PNG clinical media inside ppt/media/ and references it from slide .rels XML", async () => {
+    const patient = syntheticPatient({
+      media: [
+        {
+          id: "doc-501",
+          title: "Lateral Ceph T0",
+          mediaKind: "radiograph",
+          stage: "T0",
+          viewType: "lateral_ceph",
+          captureDate: "2026-10-01",
+          uploadDate: "2026-10-01",
+          originalUrl: TINY_PNG_DATA_URL,
+          quality: "good",
+          editorState: { brightness: 100, contrast: 100, rotation: 0, flipH: false, flipV: false, annotations: [] },
+          tags: [],
+          patientId: "9001",
+          uploader: "د. اختبار",
+          notes: "",
+        } as unknown as PatientCase["media"][number],
+      ],
+    });
+    const { pptx } = await buildCasePresentationPptx({
+      patient,
+      settings: SYNTHETIC_SETTINGS,
+      lang: "en",
+      slides: DEFAULT_SLIDES.filter((s) => s.id === "cover" || s.id === "ceph_xray"),
+      selectedMediaIds: ["doc-501"],
+      anonymize: false,
+      excludeInternalNotes: true,
+      approvedOnly: false,
+    });
+    const buffer = (await pptx.write({ outputType: "nodebuffer" })) as Buffer;
+    const entries = readZipEntries(new Uint8Array(buffer));
+    expect(entries.has("ppt/media/image1.png")).toBe(true);
+    const decoder = new TextDecoder();
+    const allRels = [...entries.keys()]
+      .filter((k) => /^ppt\/slides\/_rels\/slide\d+\.xml\.rels$/.test(k))
+      .map((k) => decoder.decode(entries.get(k)!))
+      .join("\n");
+    expect(allRels).toContain("../media/image1.png");
+  });
+
+  it("scrubs PII completely and excludes all media for anonymized Classic exports", async () => {
+    const patient = syntheticPatient({
+      media: [
+        {
+          id: "doc-501",
+          title: "Extraoral Photo",
+          mediaKind: "photo",
+          stage: "T0",
+          viewType: "extraoral_frontal_rest",
+          captureDate: "2026-10-01",
+          uploadDate: "2026-10-01",
+          originalUrl: TINY_PNG_DATA_URL,
+          quality: "good",
+          editorState: { brightness: 100, contrast: 100, rotation: 0, flipH: false, flipV: false, annotations: [] },
+          tags: [],
+          patientId: "9001",
+          uploader: "د. اختبار",
+          notes: "",
+        } as unknown as PatientCase["media"][number],
+      ],
+    });
     const { scrubbedPatient, anonymizedCaseCode } = scrubCaseForAnonymizedExport(patient);
     expect(anonymizedCaseCode).toMatch(/^EDU-\d{4}$/);
     expect(scrubbedPatient.fullName).not.toContain(patient.fullName);
@@ -265,18 +382,30 @@ describe("Classic Conference PowerPoint parity in Mini", () => {
     expect(scrubbedPatient.internalStaffNotes).toBe("");
     expect(scrubbedPatient.intakeToken).toBe("");
 
-    const { filename } = await buildCasePresentationPptx({
+    const { pptx, filename } = await buildCasePresentationPptx({
       patient,
       settings: SYNTHETIC_SETTINGS,
       lang: "en",
       slides: DEFAULT_SLIDES,
-      selectedMediaIds: [],
+      selectedMediaIds: ["doc-501"],
       anonymize: true,
       excludeInternalNotes: true,
       approvedOnly: false,
     });
     expect(filename).toContain("anonymized");
     expect(filename).not.toContain(patient.caseNumber);
+
+    const buffer = (await pptx.write({ outputType: "nodebuffer" })) as Buffer;
+    const entries = readZipEntries(new Uint8Array(buffer));
+    expect([...entries.keys()].filter((k) => k.startsWith("ppt/media/"))).toEqual([]);
+    const decoder = new TextDecoder();
+    const allSlideXml = [...entries.keys()]
+      .filter((k) => /^ppt\/slides\/slide\d+\.xml$/.test(k))
+      .map((n) => decoder.decode(entries.get(n)!))
+      .join("\n");
+    expect(allSlideXml).not.toContain("مريض اصطناعي كامل الاسم");
+    expect(allSlideXml).not.toContain("777000111");
+    expect(allSlideXml).not.toContain("ID-99887766");
   });
 
   it("projects Mini ceph, panoramic, cast space available, and 3D scanner measurements into Classic PatientCase", () => {

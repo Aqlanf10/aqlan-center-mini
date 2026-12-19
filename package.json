@@ -76,7 +76,6 @@
     "lucide-react": "^1.37.0",
     "next": "^16.4.5",
     "pg": "^8.13.1",
-    "pptxgenjs": "^4.0.1",
     "qrcode": "^1.5.4",
     "react": "^19.2.8",
     "react-dom": "^19.2.8"
@@ -112,7 +111,6 @@
     },
     "@typescript-eslint/typescript-estree@8.70.0": {
       "minimatch": "11.0.10"
-    },
-    "image-size": "2.4.0"
+    }
   }
 }
