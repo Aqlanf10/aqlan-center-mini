@@ -303,7 +303,7 @@ describe("PG18 schema ownership characterization", () => {
       '0045', '0046', '0048', '0049', '0050', '0051', '0052', '0056', '0057', '0058', '0059', '0060', '0061', '0063', '0064', '0065', '0066', '0067', '0068', '0069', '0078', '0087', '0089', '0140', '0145', '0146', '0147', '0148', '0149', '0150',
     ]);
     expect(report.migrationRegistry.present).toBe(true);
-    expect(report.migrationRegistry.rows).toHaveLength(71);
+    expect(report.migrationRegistry.rows).toHaveLength(73);
     expect(report.migrationRegistry.rows.every((row) => row.adopted === false)).toBe(true);
 
     const migrationApplicationTables = report.migrationCatalog.tables
@@ -311,8 +311,8 @@ describe("PG18 schema ownership characterization", () => {
     const runtimeApplicationTables = report.runtimeCatalog.tables
       .filter((entry) => entry.table !== "schema_migrations");
 
-    expect(migrationApplicationTables).toHaveLength(138);
-    expect(runtimeApplicationTables).toHaveLength(138);
+    expect(migrationApplicationTables).toHaveLength(139);
+    expect(runtimeApplicationTables).toHaveLength(139);
     for (const catalog of [migrationApplicationTables, runtimeApplicationTables]) {
       expect(catalog.some(entry => entry.table === "doctor_revocation_evidence")).toBe(true);
       expect(catalog.some(entry => entry.table === "doctor_revocation_receipts")).toBe(true);
