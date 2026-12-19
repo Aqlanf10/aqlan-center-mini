@@ -548,7 +548,9 @@ async function main() {
         const grants = panel.locator("#staff-permissions-panel details[data-permission-module]");
         await grants.last().waitFor();
         assert(JSON.stringify(await grants.evaluateAll(elements => elements.map(element => element.getAttribute("data-permission-module")))) === JSON.stringify(modules), "All ten Classic modules rendered in order");
-        const focus = panel.locator("#reception-perm-canViewInventory");
+        // Exercise an independent permission: revoking inventory visibility would
+        // correctly block saving while inventory-dependent defaults remain on.
+        const focus = panel.locator("#reception-perm-canEditPatientName");
         await focus.waitFor();
         assert(await aqlanPage.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), "No horizontal page overflow");
         assert(!(await aqlanPage.getByRole("heading", { name: "إدارة حسابات المستخدمين والأطباء" }).isVisible()), "No duplicate account list in permission workspace");
@@ -562,9 +564,11 @@ async function main() {
         if (width === 390) {
           await focus.setChecked(!initial);
           await panel.getByLabel("سبب التغيير", { exact: true }).fill("تحقق اصطناعي من لوحة الصلاحيات");
+          const saveButton = panel.getByRole("button", { name: "حفظ الأذونات", exact: true });
+          assert(await saveButton.isEnabled(), "Independent name permission can be saved");
           const [saved] = await Promise.all([
             aqlanPage.waitForResponse(res => new URL(res.url()).pathname === "/api/staff-access/3" && res.request().method() === "PATCH"),
-            panel.getByRole("button", { name: "حفظ الأذونات", exact: true }).click(),
+            saveButton.click(),
           ]);
           assert(saved.status() === 200, "Owner saves through the unchanged central writer");
           await panel.getByRole("tab", { name: "سجل التغييرات" }).click();
