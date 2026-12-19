@@ -12,7 +12,7 @@ import { useEffect, useRef, useState } from "react";
  * ينتظر زر السند تأكيد تسجيل محاولة الطباعة قبل فتح حوار المتصفح.
  */
 export function PrintButton({ docType, docId }: {
-  docType?: "receipt" | "invoice" | "voucher" | "statement" | "prescription";
+  docType?: "receipt" | "invoice" | "voucher" | "statement" | "prescription" | "radiology";
   docId?: string | number;
 } = {}) {
   const [busy, setBusy] = useState(false);

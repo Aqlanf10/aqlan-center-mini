@@ -118,14 +118,14 @@ export type AuditAction =
   // ── من مستودع الوكيل الآخر: بوابة التسعير، نسب الإهلاك، الوصفات، النسخة الكاملة ──
   | "services.price_batch" | "services.provisional"
   | "material_rate.set" | "material_rate.clear"
-  | "prescription.create" | "prescription.void"
+  | "prescription.create" | "prescription.void" | "radiology.create"
   | "referral.create" | "referral.complete" | "referral.cancel"
   /* (REF-1) خطوات الإحالة الداخلية. */
   | "referral.accept" | "referral.decline" | "referral.schedule" | "referral.return"
   /* (REF-2) خطوات النظام: الوصول، والتقدّم بالتوقيع، وعودة الإحالة لانتظار الحجز. */
   | "referral.arrive" | "referral.progress" | "referral.unschedule"
   /* (CASE-MODEL-1) الحالات التخصصية وقائمة المشاكل وترتيب بنود الخطة واعتمادياتها. */
-  | "case.create" | "case.status" | "problem.create" | "problem.status"
+  | "case.create" | "case.status" | "case.responsibility_change" | "problem.create" | "problem.status"
   | "plan.item_case" | "plan.dependency_add" | "plan.dependency_remove" | "plan.dependency_override"
   | "plan.item_add" | "plan.item_update" | "plan.item_remove"
   /* (PAT-4) العائلات والضامن — معلومةٌ لا مال. */
@@ -353,6 +353,7 @@ export const AUDIT_LABEL: Record<AuditAction, string> = {
   "material_rate.clear": "محو نسبة إهلاك مواد",
   "prescription.create": "إصدار وصفة موثّقة",
   "prescription.void": "إبطال وصفة بسببها",
+  "radiology.create": "إصدار طلب أشعة موثّق",
   "referral.create": "إحالة مريض إلى أخصائي",
   "referral.complete": "إغلاق إحالة بنتيجتها",
   "referral.cancel": "إلغاء إحالة بسببها",
@@ -365,6 +366,7 @@ export const AUDIT_LABEL: Record<AuditAction, string> = {
   "referral.unschedule": "عودة الإحالة لانتظار الحجز (أُلغي موعدها أو لم يحضر)",
   "case.create": "فتح حالة تخصصية",
   "case.status": "تغيير حالة تخصصية",
+  "case.responsibility_change": "تغيير الطبيب المسؤول عن الحالة",
   "problem.create": "تسجيل مشكلة في قائمة المشاكل",
   "problem.status": "تغيير حالة مشكلة",
   "endo.open": "فتح نوبة علاج جذور",

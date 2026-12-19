@@ -681,3 +681,12 @@ or mixed grant/revocation fails closed with HTTP 503.
   **forbidden** whenever any rows exist. Pre-use teardown is permitted only on
   an unused isolated database with zero rows after verifying no undelivered
   revocations remain.
+
+### `0149` — Prescription prescribing doctor snapshot (`prescribing_doctor_name`)
+
+Purely additive column on `prescriptions` (`ALTER TABLE prescriptions ADD COLUMN IF NOT EXISTS prescribing_doctor_name TEXT;`). Captures the immutable active doctor name snapshot at issuance time without altering existing rows.
+
+### `0150` — Radiology requests (`radiology_requests`)
+
+Purely additive table storing patient radiology orders (`patient_id`, `doctor_party_id`, `doctor_name`, `center_name`, `requested_study`, `created_by`, `created_at`, `request_key` with idempotent uniqueness per `(patient_id, created_by, request_key)`).
+

@@ -4,6 +4,7 @@ import { NUMBERING_CUTOVER_MESSAGE } from "@/lib/restore/numbering-hold";
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { PageHeader } from "@/components/PageHeader";
+import { DeviceBackupRestorePanel } from "@/components/settings/DeviceBackupRestorePanel";
 
 interface BackupRecord {
   backupId: string;
@@ -324,6 +325,8 @@ export default function BackupRecoveryPage() {
       <section className="mt-5 rounded-2xl border border-slate-200 bg-slate-50 p-4 text-xs leading-relaxed text-slate-600">
         <strong>حماية المساحة والرجوع:</strong> أحدث نسخة Verified والنسخة الوحيدة لا يمكن حذفها. الحذف اليدوي لا يغيّر قاعدة البيانات، والاستعادة النهائية إلى Production لا تتم تلقائيًا من هذه الصفحة.
       </section>
+
+      <DeviceBackupRestorePanel />
 
       <div className="mt-4">
         <Link href="/settings" className="text-xs font-bold text-brand-blue">العودة إلى الإعدادات المركزية</Link>

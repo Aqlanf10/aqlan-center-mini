@@ -2,6 +2,7 @@ import { DOCTOR_REVOCATION_SQL } from "./doctor-revocation-schema";
 import { auditDoctorWrite, DoctorAuditUnavailable } from "./doctor-revocation-delivery";
 import { STAFF_REVOCATION_SQL } from "./staff-revocation-schema";
 import { StaffAuditUnavailable } from "./staff-revocation-delivery";
+import { PRESCRIPTION_DOCTOR_SNAPSHOT_SQL, RADIOLOGY_REQUESTS_SQL } from "./clinical-issuance-schema";
 import { hasWorkspaceLimits, isolatedWorkspaceLimits } from "./ortho-workspace-limits";
 import { provenDoctorRevocations } from "./doctor-revocation";
 import { isIsolatedDoctorPermissionChange, doctorPermissionAuditChanges } from "./doctor-permission-audit";
@@ -2063,6 +2064,8 @@ export function ensureSchema(): Promise<void> {
     await applyRuntimeMigrationFiles(getPool(), [{ version: "0146", name: "document_photo_appearance", filename: "0146_document_photo_appearance.sql", sql: DOCUMENT_PHOTO_APPEARANCE_SQL, checksum: checksumOf(DOCUMENT_PHOTO_APPEARANCE_SQL) }]);
     await applyRuntimeMigrationFiles(getPool(), [{ version: "0147", name: "doctor_revocation_evidence", filename: "0147_doctor_revocation_evidence.sql", sql: DOCTOR_REVOCATION_SQL, checksum: checksumOf(DOCTOR_REVOCATION_SQL) }]);
     await applyRuntimeMigrationFiles(getPool(), [{ version: "0148", name: "staff_revocation_evidence", filename: "0148_staff_revocation_evidence.sql", sql: STAFF_REVOCATION_SQL, checksum: checksumOf(STAFF_REVOCATION_SQL) }]);
+    await applyRuntimeMigrationFiles(getPool(), [{ version: "0149", name: "prescription_doctor_snapshot", filename: "0149_prescription_doctor_snapshot.sql", sql: PRESCRIPTION_DOCTOR_SNAPSHOT_SQL, checksum: checksumOf(PRESCRIPTION_DOCTOR_SNAPSHOT_SQL) }]);
+    await applyRuntimeMigrationFiles(getPool(), [{ version: "0150", name: "radiology_requests", filename: "0150_radiology_requests.sql", sql: RADIOLOGY_REQUESTS_SQL, checksum: checksumOf(RADIOLOGY_REQUESTS_SQL) }]);
     await getPool().query(HR_STAFF_SQL);
     await getPool().query(HR_TASKS_SQL);
     await getPool().query(HR_CONTRACTS_ATTENDANCE_LEAVES_SQL);
@@ -24505,8 +24508,9 @@ export async function savePrescription(
   await ensureSchema();
   const { rows } = await getPool().query<PrescriptionRow>(
     `INSERT INTO prescriptions
-       (patient_id, visit_id, diagnosis, notes, instructions_lang, items, created_by, doctor_party_id)
-     VALUES ($1, $2::int, $3, $4, $5, $6::jsonb, $7, $8::int)
+       (patient_id, visit_id, diagnosis, notes, instructions_lang, items, created_by, doctor_party_id, prescribing_doctor_name)
+     VALUES ($1, $2::int, $3, $4, $5, $6::jsonb, $7, $8::int,
+       (SELECT NULLIF(btrim(name), '') FROM parties WHERE id = $8::int AND kind = 'doctor'))
      RETURNING ${PRESCRIPTION_COLUMNS}`,
     [draft.patientId, draft.visitId, draft.diagnosis, draft.notes,
       draft.instructionsLang, JSON.stringify(draft.items), actor,

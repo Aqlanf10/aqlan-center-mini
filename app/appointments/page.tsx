@@ -23,6 +23,7 @@ import { isAdmin } from "@/lib/roles";
 import { PageHeader } from "@/components/PageHeader";
 import { hasPendingLabWork } from "@/lib/lab-readiness";
 import { QuickAppointmentModal } from "@/components/QuickAppointmentModal";
+import { ProviderBlocksPanel } from "@/components/appointments/ProviderBlocksPanel";
 
 /**
  * المواعيد — إدارة الجدولة، تدفق الحجوزات، والتكامل الفوري مع كراسي العيادة.
@@ -166,6 +167,7 @@ export default function AppointmentsPage() {
 
   // Modal State
   const [showAddModal, setShowAddModal] = useState(false);
+  const [showProviderBlocks, setShowProviderBlocks] = useState(false);
 
   /* مكانٌ شغر للتوّ ومن يصلح له.
      إلغاءُ موعدٍ يترك كرسيًّا فارغًا؛ وقائمةُ الانتظار تعرف من رُدّ من أجل هذا
@@ -525,6 +527,14 @@ export default function AppointmentsPage() {
 
           <button
             type="button"
+            onClick={() => setShowProviderBlocks((open) => !open)}
+            className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-navy-800 hover:bg-slate-50"
+          >
+            {showProviderBlocks ? "إخفاء حجب الأوقات" : "حجب أوقات الأطباء"}
+          </button>
+
+          <button
+            type="button"
             onClick={() => setShowAddModal(true)}
             className="rounded-xl bg-brand-orange px-4 py-2 text-xs font-extrabold text-white shadow-xs transition-opacity hover:opacity-90"
           >
@@ -532,6 +542,12 @@ export default function AppointmentsPage() {
           </button>
         </div>
       </PageHeader>
+
+      {showProviderBlocks ? (
+        <section className="mb-4">
+          <ProviderBlocksPanel date={date} onChanged={() => void load(date)} />
+        </section>
+      ) : null}
 
       {/* شريط اختيار التاريخ والتنقل السريع */}
       <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-white p-3 shadow-xs">

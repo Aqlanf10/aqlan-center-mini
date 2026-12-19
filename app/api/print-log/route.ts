@@ -4,13 +4,14 @@ import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
 import { recordReceptionReceiptPrint } from "@/lib/reception-receipt-print";
 import { CollectionScopeDenied } from "@/lib/reception-collection-scope";
 import { getPayment, getPrescription, recordAudit, recordPrint } from "@/lib/db";
+import { getRadiologyRequest, registerRadiologyPrint } from "@/lib/radiology-requests";
 import { canAccessPatient } from "@/lib/patient-access";
 import { canHandleMoney, canViewMoney, isAdmin } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
 
-const DOC_TYPES = ["receipt", "invoice", "voucher", "statement", "prescription"] as const;
+const DOC_TYPES = ["receipt", "invoice", "voucher", "statement", "prescription", "radiology"] as const;
 
 /**
  * يسجّل طبعة مستند ويقول إن كانت إعادة.
@@ -54,6 +55,20 @@ export async function POST(request: Request) {
     } catch (error) {
       if (error instanceof CollectionScopeDenied) return NextResponse.json({ message: error.message }, { status: error.status });
       return NextResponse.json({ message: "تعذّر تسجيل طباعة السند. أعد المحاولة." }, { status: 503 });
+    }
+  }
+  if (docType === "radiology") {
+    if (!["doctor", "admin"].includes(session.role) || !/^[1-9]\d*$/.test(docId) || !Number.isSafeInteger(Number(docId))) {
+      return NextResponse.json({ message: "الطلب غير متاح." }, { status: 403, headers: { "Cache-Control": "private, no-store" } });
+    }
+    const order = await getRadiologyRequest(Number(docId)).catch(() => null);
+    if (!order || !await canAccessPatient(session, order.patientId).catch(() => false)) {
+      return NextResponse.json({ message: "الطلب غير متاح." }, { status: 404, headers: { "Cache-Control": "private, no-store" } });
+    }
+    try {
+      return NextResponse.json(await registerRadiologyPrint(order.id, session.username, session.role), { headers: { "Cache-Control": "private, no-store" } });
+    } catch {
+      return NextResponse.json({ message: "تعذّر تسجيل الطباعة." }, { status: 500, headers: { "Cache-Control": "private, no-store" } });
     }
   }
   if (docType === "prescription") {

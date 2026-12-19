@@ -30,6 +30,7 @@ import { ClinicalVisit } from "@/components/ClinicalVisit";
 import { PatientPlans } from "@/components/PatientPlans";
 import { DentalChart } from "@/components/DentalChart";
 import { PatientDocuments } from "@/components/PatientDocuments";
+import { RadiologyRequests } from "@/components/RadiologyRequests";
 import { initialMiniOrthoWorkspaceTab } from "@/lib/mini-unified-ortho-navigation";
 import { SPECIALTY_LABEL } from "@/lib/appointment-services";
 import { PatientEndo } from "@/components/PatientEndo";
@@ -1103,6 +1104,7 @@ function PatientFileWorkspace({ id, checkoutVisitRequest }: { id: string; checko
       <PrescriptionModal
         isOpen={showRxModal}
         onClose={() => setShowRxModal(false)}
+        onSaved={prescriptionHistory.refresh}
         patientId={patient.id}
         patientName={patient.fullName}
         patientPhone={patient.phone}
@@ -1451,6 +1453,7 @@ function PatientFileWorkspace({ id, checkoutVisitRequest }: { id: string; checko
                 </span>
               ) : null}
             </div>
+            {canViewPrescriptionHistory ? <RadiologyRequests key={patient.id} patientId={patient.id} /> : null}
             <PatientDocuments
               patientId={patient.id}
               patientName={patient.fullName}
