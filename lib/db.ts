@@ -3003,7 +3003,7 @@ interface UserRow {
 }
 
 function toUser(row: UserRow): StaffUser {
-  return {
+  const user: StaffUser = {
     id: row.id,
     username: row.username,
     displayName: row.display_name,
@@ -3016,6 +3016,16 @@ function toUser(row: UserRow): StaffUser {
     permissions: parseDoctorPermissions(row.permissions, row.role),
     commissionConfig: parseDoctorCommissionConfig(row.commission_config),
   };
+  // Retain raw DB JSONB so live role-grant checks see explicit overrides without
+  // unrelated doctor defaults (e.g. canViewClinicFinance:false for accountant)
+  // or admin stripping (parseDoctorPermissions keeps only canCancelMistakenInvoices).
+  Object.defineProperty(user, Symbol.for("aqlan.rawUserPermissions"), {
+    value: row.permissions,
+    enumerable: false,
+    configurable: false,
+    writable: false,
+  });
+  return user;
 }
 
 /**

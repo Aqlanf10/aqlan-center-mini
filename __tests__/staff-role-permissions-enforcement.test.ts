@@ -67,4 +67,27 @@ describe("hasLiveStaffRolePermission across all roles", () => {
     s.findUser.mockRejectedValueOnce(new Error("db offline"));
     expect(await hasLiveStaffRolePermission({ userId: 6, username: "acc", role: "accountant" }, "canViewClinicFinance")).toBe(false);
   });
+
+  it("prefers raw DB permissions symbol over synthesized parseDoctorPermissions defaults", async () => {
+    const rawSymbol = Symbol.for("aqlan.rawUserPermissions");
+
+    const accountantUser = {
+      id: 7, username: "acc_raw", role: "accountant", isActive: true,
+      permissions: { canViewClinicFinance: false, canViewExpenses: false },
+    };
+    Object.defineProperty(accountantUser, rawSymbol, { value: {}, enumerable: false });
+    s.findUser.mockResolvedValue(accountantUser);
+    expect(await hasLiveStaffRolePermission({ userId: 7, username: "acc_raw", role: "accountant" }, "canViewClinicFinance")).toBe(true);
+    expect(await hasLiveStaffRolePermission({ userId: 7, username: "acc_raw", role: "accountant" }, "canViewExpenses")).toBe(true);
+
+    const adminUser = {
+      id: 8, username: "mgr_raw", role: "admin", isActive: true,
+      permissions: { canCancelMistakenInvoices: false },
+    };
+    Object.defineProperty(adminUser, rawSymbol, { value: { canViewAudit: false, canExportData: false }, enumerable: false });
+    s.findUser.mockResolvedValue(adminUser);
+    expect(await hasLiveStaffRolePermission({ userId: 8, username: "mgr_raw", role: "admin" }, "canViewAudit")).toBe(false);
+    expect(await hasLiveStaffRolePermission({ userId: 8, username: "mgr_raw", role: "admin" }, "canExportData")).toBe(false);
+    expect(await hasLiveStaffRolePermission({ userId: 8, username: "mgr_raw", role: "admin" }, "canViewPatients")).toBe(true);
+  });
 });

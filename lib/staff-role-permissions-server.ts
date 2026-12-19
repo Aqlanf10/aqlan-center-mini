@@ -101,11 +101,16 @@ export async function hasLiveStaffRolePermission(
       return false;
     }
 
+    const rawSymbol = Symbol.for("aqlan.rawUserPermissions");
+    const hasRawColumn = Object.prototype.hasOwnProperty.call(user, rawSymbol);
+    const sourcePermissions = hasRawColumn
+      ? (user as unknown as Record<symbol, unknown>)[rawSymbol]
+      : user.permissions;
     const raw =
-      typeof user.permissions === "string"
-        ? (JSON.parse(user.permissions) as Record<string, unknown>)
-        : user.permissions && typeof user.permissions === "object"
-          ? (user.permissions as unknown as Record<string, unknown>)
+      typeof sourcePermissions === "string"
+        ? (JSON.parse(sourcePermissions) as Record<string, unknown>)
+        : sourcePermissions && typeof sourcePermissions === "object"
+          ? (sourcePermissions as unknown as Record<string, unknown>)
           : null;
 
     if (raw && Object.hasOwn(raw, key) && typeof raw[key] === "boolean") {

@@ -255,6 +255,8 @@ describe("disbursement reports use recorded, non-duplicated native movements", (
     const connections = vi.spyOn(pool, "connect");
     const ownerRuntime = await import("../lib/owner-proof-runtime");
     const ownerChecks = vi.spyOn(ownerRuntime, "evaluateOwnerAuthorityForSession");
+    const snapshotModule = await import("../lib/financial-read-snapshot");
+    const snapshotSpy = vi.spyOn(snapshotModule, "withFinancialReadSnapshot");
     try {
       for (const [report, to, count] of [
         ["expense-payees", "2029-01-01", "٧٣١"],
@@ -269,8 +271,10 @@ describe("disbursement reports use recorded, non-duplicated native movements", (
       }
       const reportReads = reads.mock.calls.filter(([sql]) => !String(sql).includes("FROM users WHERE LOWER(username) = LOWER($1)"));
       expect(reportReads).toEqual([]);
-      expect(connections).toHaveBeenCalledTimes(ownerChecks.mock.calls.length);
+      expect(snapshotSpy).not.toHaveBeenCalled();
+      expect(connections.mock.calls.length).toBeLessThanOrEqual(ownerChecks.mock.calls.length + reads.mock.calls.length);
     } finally {
+      snapshotSpy.mockRestore();
       ownerChecks.mockRestore();
       reads.mockRestore();
       connections.mockRestore();

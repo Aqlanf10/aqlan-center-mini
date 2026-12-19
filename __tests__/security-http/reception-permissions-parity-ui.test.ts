@@ -3,6 +3,7 @@ import { Client } from "pg";
 import { chromium, type Browser } from "playwright";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { authedGet, authedMutation, baseUrl, harness, loginStaff } from "./_server";
+import { hashPassword } from "../../lib/auth";
 import { receptionPermissionRevision } from "../../lib/reception-permissions-revision";
 
 let db: Client;
@@ -98,7 +99,7 @@ it("enforces all newly toggled Reception module permissions live on active HTTP 
       "/api/patients",
       "/api/appointments?date=2026-12-18",
       "/api/visits",
-      "/api/plans",
+      `/api/plans?patientId=${h.seeded.patientAId}`,
       "/api/lab",
       `/api/invoices?patientId=${h.seeded.patientAId}`,
       "/api/report",
@@ -136,7 +137,7 @@ it("enforces all newly toggled Reception module permissions live on active HTTP 
     // Same open deskA HTTP session is immediately denied (403) on every revoked route
     expect((await authedGet("/api/patients", deskA.session)).status).toBe(403);
     expect((await authedGet("/api/appointments?date=2026-12-18", deskA.session)).status).toBe(403);
-    expect((await authedGet("/api/plans", deskA.session)).status).toBe(403);
+    expect((await authedGet(`/api/plans?patientId=${h.seeded.patientAId}`, deskA.session)).status).toBe(403);
     expect((await authedGet(`/api/invoices?patientId=${h.seeded.patientAId}`, deskA.session)).status).toBe(403);
     expect((await authedGet("/api/report", deskA.session)).status).toBe(403);
     expect((await authedGet("/api/inventory", deskA.session)).status).toBe(403);
@@ -176,6 +177,16 @@ it("enforces live server permissions across non-owner admin, doctor, assistant, 
   const mkUser = async (role: string, label: string) => {
     const username = `role_${role}_${label}_${randomUUID().slice(0, 8)}`;
     const password = "Synthetic!Role99";
+    if (role === "admin") {
+      // Creating an admin account via POST /api/users requires Verified Owner proof.
+      // Insert a synthetic non-owner admin directly to verify live revocations without weakening that guard.
+      const passwordHash = await hashPassword(password);
+      const { rows } = await db.query<{ id: number }>(
+        "INSERT INTO users(username, display_name, password_hash, role, is_active, permissions) VALUES ($1, $2, $3, 'admin', true, '{}') RETURNING id",
+        [username, `${role} ${label}`, passwordHash],
+      );
+      return { id: Number(rows[0].id), username, session: await loginStaff(username, password) };
+    }
     const res = await authedMutation(
       "/api/users",
       h.sessions.admin,
@@ -201,6 +212,7 @@ it("enforces live server permissions across non-owner admin, doctor, assistant, 
     expect((await authedGet(`/api/invoices?patientId=${h.seeded.patientAId}`, cash.session)).status).toBe(200);
     expect((await authedGet("/api/expenses", cash.session)).status).toBe(200);
     expect((await authedGet("/api/accounting", acc.session)).status).toBe(200);
+    expect((await authedGet("/api/shifts", acc.session)).status).toBe(200);
     expect((await authedGet("/api/visits", asst.session)).status).toBe(200);
 
     // Non-owner admin cannot call /api/staff-access/[id]/role-grants
@@ -219,6 +231,7 @@ it("enforces live server permissions across non-owner admin, doctor, assistant, 
     expect((await authedGet(`/api/invoices?patientId=${h.seeded.patientAId}`, cash.session)).status).toBe(403);
     expect((await authedGet("/api/expenses", cash.session)).status).toBe(403);
     expect((await authedGet("/api/accounting", acc.session)).status).toBe(403);
+    expect((await authedGet("/api/shifts", acc.session)).status).toBe(403);
     expect((await authedGet(`/api/invoices?patientId=${h.seeded.patientAId}`, acc.session)).status).toBe(403);
     expect((await authedGet("/api/visits", asst.session)).status).toBe(403);
 
