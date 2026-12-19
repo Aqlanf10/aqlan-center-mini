@@ -1,139 +1,134 @@
 {
-  "modelName": "aqlan-local-nlu-softmax-v3",
-  "version": "3.0.0",
-  "trainedAt": "2026-12-19T02:05:55.699265+00:00",
+  "modelName": "aqlan-local-nlu-softmax-v4",
+  "version": "4.0.0",
+  "trainedAt": "2026-12-19T21:07:48.158088+00:00",
   "hardware": "CPU-only NumPy (real local execution)",
-  "elapsedSeconds": 45.09,
-  "weightsFileSizeKB": 903.6,
-  "numClasses": 48,
-  "vocabSize": 4400,
+  "elapsedSeconds": 95.02,
+  "weightsFileSizeKB": 1149.3,
+  "numClasses": 57,
+  "vocabSize": 5000,
   "zeroLeakageVerified": true,
   "removedLeaksCount": 1,
   "splits": {
-    "train": 13530,
-    "val": 1615,
+    "train": 15489,
+    "val": 1836,
     "test_independent_frozen": 1160,
-    "test_unseen_yemeni_200": 320
+    "test_unseen_yemeni_200": 455
   },
   "metrics": {
     "v1BaselineIndependentTestAcc": 0.8491,
-    "finalTrainAcc": 1.0,
-    "bestValAcc": 0.9418,
-    "independentTestAccFloat": 0.9724,
-    "independentTestAccQuantized": 0.9724,
-    "independentTestLoss": 0.7768,
-    "unseenYemeni200AccQuantized": 0.9437,
-    "unseenYemeni200Loss": 0.5717,
-    "accuracyGainOverV1Pct": 12.33
+    "finalTrainAcc": 0.9997,
+    "bestValAcc": 0.9537,
+    "independentTestAccFloat": 0.9578,
+    "independentTestAccQuantized": 0.9578,
+    "independentTestLoss": 0.8516,
+    "unseenYemeni200AccQuantized": 0.967,
+    "unseenYemeni200Loss": 0.5831,
+    "accuracyGainOverV1Pct": 10.87
   },
   "epochHistory": [
     {
       "epoch": 32,
-      "train_acc": 1.0,
-      "train_loss": 0.202,
-      "val_acc": 0.9059,
-      "val_loss": 0.7132
+      "train_acc": 0.9997,
+      "train_loss": 0.2302,
+      "val_acc": 0.9199,
+      "val_loss": 0.7109
     },
     {
       "epoch": 33,
-      "train_acc": 1.0,
-      "train_loss": 0.2021,
-      "val_acc": 0.9046,
-      "val_loss": 0.7135
+      "train_acc": 0.9997,
+      "train_loss": 0.2296,
+      "val_acc": 0.9325,
+      "val_loss": 0.7103
     },
     {
       "epoch": 34,
-      "train_acc": 1.0,
-      "train_loss": 0.2026,
-      "val_acc": 0.9053,
-      "val_loss": 0.7142
+      "train_acc": 0.9997,
+      "train_loss": 0.2309,
+      "val_acc": 0.9188,
+      "val_loss": 0.7119
     },
     {
       "epoch": 35,
-      "train_acc": 1.0,
-      "train_loss": 0.2031,
-      "val_acc": 0.9053,
-      "val_loss": 0.7147
+      "train_acc": 0.9997,
+      "train_loss": 0.2312,
+      "val_acc": 0.9194,
+      "val_loss": 0.7113
     },
     {
       "epoch": 36,
-      "train_acc": 1.0,
-      "train_loss": 0.2033,
-      "val_acc": 0.9065,
-      "val_loss": 0.7149
+      "train_acc": 0.9997,
+      "train_loss": 0.2317,
+      "val_acc": 0.9205,
+      "val_loss": 0.7132
     }
   ],
   "sampleRemainingTestErrors": [
     {
       "utterance": "الله يعافيك جهز لي كشف الحساب المالي للمريض ندى صالح حالاً",
       "expected": "patient_statement",
-      "predicted": "patient_open_summary"
+      "predicted": "lab_create_order"
+    },
+    {
+      "utterance": "جهز لي كشف الحساب المالي للمريض مريم فؤاد في النظام",
+      "expected": "patient_statement",
+      "predicted": "clinical_prescription_postop"
+    },
+    {
+      "utterance": "عاجل: جهز لي كشف الحساب المالي للمريض مريم فؤاد",
+      "expected": "patient_statement",
+      "predicted": "clinical_prescription_postop"
+    },
+    {
+      "utterance": "جهز لي كشف الحساب المالي للمريض مريم فؤاد",
+      "expected": "patient_statement",
+      "predicted": "clinical_prescription_postop"
+    },
+    {
+      "utterance": "الله يعافيك جهز لي كشف الحساب المالي للمريض محمد أحمد",
+      "expected": "patient_statement",
+      "predicted": "lab_create_order"
+    },
+    {
+      "utterance": "عاجل: جهز لي كشف الحساب المالي للمريض وليد صادق",
+      "expected": "patient_statement",
+      "predicted": "clinical_prescription_postop"
     },
     {
       "utterance": "تفضل هات أسماء المرضى اللي غابوا عن المواعيد عشان نتابعهم في النظام",
       "expected": "appointments_missed",
-      "predicted": "executive_analytics"
+      "predicted": "patient_search"
     },
     {
       "utterance": "هات أسماء المرضى اللي غابوا عن المواعيد عشان نتابعهم",
       "expected": "appointments_missed",
-      "predicted": "executive_analytics"
+      "predicted": "patient_search"
     },
     {
       "utterance": "عاجل: هات أسماء المرضى اللي غابوا عن المواعيد عشان نتابعهم حالاً",
       "expected": "appointments_missed",
-      "predicted": "executive_analytics"
+      "predicted": "patient_search"
     },
     {
       "utterance": "عاجل: هات أسماء المرضى اللي غابوا عن المواعيد عشان نتابعهم في النظام",
       "expected": "appointments_missed",
-      "predicted": "executive_analytics"
+      "predicted": "patient_search"
     },
     {
       "utterance": "الله يعافيك هات أسماء المرضى اللي غابوا عن المواعيد عشان نتابعهم",
       "expected": "appointments_missed",
-      "predicted": "executive_analytics"
+      "predicted": "patient_search"
     },
     {
       "utterance": "الله يعافيك هات أسماء المرضى اللي غابوا عن المواعيد عشان نتابعهم في النظام",
       "expected": "appointments_missed",
-      "predicted": "executive_analytics"
-    },
-    {
-      "utterance": "هات أسماء المرضى اللي غابوا عن المواعيد عشان نتابعهم حالاً",
-      "expected": "appointments_missed",
-      "predicted": "executive_analytics"
-    },
-    {
-      "utterance": "الله يعافيك هات أسماء المرضى اللي غابوا عن المواعيد عشان نتابعهم حالاً",
-      "expected": "appointments_missed",
-      "predicted": "executive_analytics"
-    },
-    {
-      "utterance": "تفضل هات أسماء المرضى اللي غابوا عن المواعيد عشان نتابعهم حالاً",
-      "expected": "appointments_missed",
-      "predicted": "executive_analytics"
-    },
-    {
-      "utterance": "هات أسماء المرضى اللي غابوا عن المواعيد عشان نتابعهم في النظام",
-      "expected": "appointments_missed",
-      "predicted": "executive_analytics"
-    },
-    {
-      "utterance": "عاجل: هات أسماء المرضى اللي غابوا عن المواعيد عشان نتابعهم",
-      "expected": "appointments_missed",
-      "predicted": "executive_analytics"
+      "predicted": "patient_search"
     }
   ],
   "sampleUnseenYemeniErrors": [
     {
       "utterance": "جهّز تعليمات ما بعد الخلع للمريض زياد علي",
       "expected": "post_op_instructions",
-      "predicted": "clinical_prescription_postop"
-    },
-    {
-      "utterance": "جهّز استمارة موافقة مستنيرة للزراعة لملف 5512",
-      "expected": "draft_consent",
       "predicted": "clinical_prescription_postop"
     },
     {
@@ -157,16 +152,6 @@
       "predicted": "queue_waiting"
     },
     {
-      "utterance": "سجّل غياب المريض سمير قائد عن موعد اليوم",
-      "expected": "appointment_checkin_status",
-      "predicted": "appointment_reschedule"
-    },
-    {
-      "utterance": "سجّل المريض 6120 واصل لصالة الانتظار",
-      "expected": "appointment_checkin_status",
-      "predicted": "queue_waiting"
-    },
-    {
       "utterance": "حضّر استمارة إقرار وتعهد الزراعة للمريض زياد علي",
       "expected": "draft_consent",
       "predicted": "clinical_prescription_postop"
@@ -185,6 +170,21 @@
       "utterance": "ورقة نصائح ما بعد الخلع للمريض 8801",
       "expected": "post_op_instructions",
       "predicted": "clinical_prescription_postop"
+    },
+    {
+      "utterance": "كيف أرفع صور الأشعة داخل ملف المريض؟",
+      "expected": "system_usage_guide",
+      "predicted": "patient_documents"
+    },
+    {
+      "utterance": "اشرح لي كيفية تسجيل مصروف يومي في الصندوق",
+      "expected": "system_usage_guide",
+      "predicted": "finance_cash_drawer"
+    },
+    {
+      "utterance": "وين إعدادات ترقيم ملفات المرضى وكيف أضبطها؟",
+      "expected": "system_usage_guide",
+      "predicted": "app_navigate_control"
     }
   ]
 }

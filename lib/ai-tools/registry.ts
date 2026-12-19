@@ -68,6 +68,17 @@ import {
   getExecutiveBriefingTool,
   navigateAppScreenTool,
 } from "./super-agent-tools";
+import {
+  getInternalMessagesSummaryTool,
+  getStaffTasksSummaryTool,
+  createStaffTaskTool,
+  getBookingRequestsSummaryTool,
+  getAppointmentWaitingListTool,
+  getFamilyAccountSummaryTool,
+  getClinicalReferralsSummaryTool,
+  getExpensesBreakdownTool,
+  getSystemBackupReadinessTool,
+} from "./extended-module-tools";
 
 /**
  * (TD-07 / TD-REG-015) محوّل المعاملات الوحيد: معاملات الأدوات تصل JSON غير مُنمَّط من النموذج، وكل
@@ -461,6 +472,61 @@ export const AI_TOOL_DEFINITIONS: Record<string, AiToolDefinition> = {
     description: "التحكم بالبرنامج وفتح أي شاشة أو تبويب أو طباعة PDF أو تصدير Excel مصرح بها.",
     category: "system",
     execute: withParams(navigateAppScreenTool),
+  },
+  // ─── أدوات الوحدات التكميلية (9 أدوات حقيقية — تغطية 17/17 وحدة) ──────────
+  get_internal_messages_summary: {
+    name: "get_internal_messages_summary",
+    description: "ملخص الرسائل الواردة غير المقروءة والرسائل العاجلة من المرضى ومحادثات الطاقم.",
+    category: "management",
+    execute: withParams(getInternalMessagesSummaryTool),
+  },
+  get_staff_tasks_summary: {
+    name: "get_staff_tasks_summary",
+    description: "قائمة مهام الطاقم المفتوحة والمتأخرة والجارية ضمن صلاحية المستخدم وخصوصية المهام.",
+    category: "management",
+    execute: withParams(getStaffTasksSummaryTool),
+  },
+  create_staff_task: {
+    name: "create_staff_task",
+    description: "إنشاء مهمة جديدة للطاقم أو مهمة خاصة (يتطلب تأكيدًا بشريًا موقّعًا قبل الحفظ).",
+    category: "management",
+    execute: withParams(createStaffTaskTool),
+  },
+  get_booking_requests_summary: {
+    name: "get_booking_requests_summary",
+    description: "استعراض طلبات الحجز الإلكتروني الواردة (جديدة، مؤكدة، مرفوضة) للإدارة والاستقبال.",
+    category: "appointment",
+    execute: withParams(getBookingRequestsSummaryTool),
+  },
+  get_appointment_waiting_list: {
+    name: "get_appointment_waiting_list",
+    description: "قائمة انتظار المواعيد الشاغرة والحالات العاجلة والقريبة مع عزل الطبيب.",
+    category: "appointment",
+    execute: withParams(getAppointmentWaitingListTool),
+  },
+  get_family_account_summary: {
+    name: "get_family_account_summary",
+    description: "سجل العائلة والأفراد والضامن ومجموع الأرصدة مفصولاً حسب العملة ضمن الصلاحيات.",
+    category: "patient",
+    execute: withParams(getFamilyAccountSummaryTool),
+  },
+  get_clinical_referrals_summary: {
+    name: "get_clinical_referrals_summary",
+    description: "الإحالات السريرية الواردة والمرسلة والعائدة ومواعيد اليوم السريرية للطبيب والمدير.",
+    category: "patient",
+    execute: withParams(getClinicalReferralsSummaryTool),
+  },
+  get_expenses_breakdown: {
+    name: "get_expenses_breakdown",
+    description: "تحليل مصروفات المركز وسندات الصرف حسب التصنيف والعملة (YER/SAR/USD) لأصحاب صلاحية المالية.",
+    category: "finance",
+    execute: withParams(getExpensesBreakdownTool),
+  },
+  get_system_backup_readiness: {
+    name: "get_system_backup_readiness",
+    description: "فحص جاهزية النظام والتخزين الدائم وآخر عمليات النسخ الاحتياطي (للمدير فقط).",
+    category: "system",
+    execute: withParams(getSystemBackupReadinessTool),
   },
 };
 

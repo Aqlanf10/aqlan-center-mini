@@ -33,6 +33,7 @@ export const TOOL_ACTION_LABEL: Record<string, string> = {
   record_inventory_movement: "تسجيل حركة مخزون",
   call_next_waiting_patient: "استدعاء المريض التالي للكرسي",
   reschedule_appointment: "تعديل موعد قائم",
+  create_staff_task: "إنشاء مهمة للطاقم",
 };
 
 export function toolActionLabel(tool: string): string {
@@ -139,6 +140,16 @@ export function buildConfirmationPreview(
       if (params.appointmentId) fields.push({ label: "رقم الموعد", value: `#${str(params.appointmentId)}` });
       fields.push({ label: "التاريخ الجديد", value: str(params.date) || "الأسبوع القادم", sensitive: true });
       fields.push({ label: "الوقت الجديد", value: str(params.time) || "16:00", sensitive: true });
+      break;
+    }
+    case "create_staff_task": {
+      fields.push({ label: "عنوان المهمة", value: str(params.title) || "مهمة جديدة", sensitive: true });
+      const prioLabel: Record<string, string> = { low: "منخفضة", normal: "عادية", high: "عالية", urgent: "عاجلة" };
+      fields.push({ label: "الأولوية", value: prioLabel[str(params.priority)] || "عادية" });
+      fields.push({ label: "النطاق", value: params.isPrivate ? "خاصة (لك فقط)" : "مشتركة للفريق" });
+      if (params.assigneeName) fields.push({ label: "المكلّف", value: str(params.assigneeName), sensitive: true });
+      if (params.plannedFor) fields.push({ label: "تاريخ التخطيط", value: str(params.plannedFor) });
+      if (params.dueAt) fields.push({ label: "تاريخ الاستحقاق", value: str(params.dueAt).slice(0, 10) });
       break;
     }
     default:

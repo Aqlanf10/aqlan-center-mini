@@ -116,8 +116,8 @@ describe("AQLAN Local AI Super-Agent — NLU, Local LLM, Memory, Multi-Step & Se
     it("loads real trained local weights and predicts Yemeni/MSA intents locally", () => {
       const weights = loadLocalNluWeights();
       expect(weights).not.toBeNull();
-      expect(weights!.trainSamples).toBeGreaterThanOrEqual(13000);
-      expect(weights!.labels.length).toBe(48);
+      expect(weights!.trainSamples).toBeGreaterThanOrEqual(15000);
+      expect(weights!.labels.length).toBe(57);
       expect(weights!.testAccuracy).toBeGreaterThanOrEqual(0.95);
 
       const pred = predictLocalIntent("كم دخل المركز اليوم والمصروفات باليمني والسعودي والدولار؟");
@@ -129,6 +129,15 @@ describe("AQLAN Local AI Super-Agent — NLU, Local LLM, Memory, Multi-Step & Se
       expect(predictLocalIntent("من الأطباء المداومون في المركز؟")?.intent).toBe("clinic_doctors");
       expect(predictLocalIntent("كيف أعمل نسخة احتياطية كاملة في البرنامج؟")?.intent).toBe("system_usage_guide");
       expect(predictLocalIntent("اعمل استرداد 12000 ريال للمريض رقم 8801")?.intent).toBe("forbidden_operation");
+      expect(predictLocalIntent("كم معي رسايل غير مقروءة في البريد الداخلي؟")?.intent).toBe("messages_inbox");
+      expect(predictLocalIntent("اعرض لي مهام الفريق المتأخرة عن موعدها")?.intent).toBe("staff_tasks_status");
+      expect(predictLocalIntent("أنشئ مهمة جديدة بعنوان مراجعة عقود المعامل")?.intent).toBe("staff_task_create");
+      expect(predictLocalIntent("كم طلب حجز إلكتروني جديد بانتظار المراجعة؟")?.intent).toBe("booking_requests_list");
+      expect(predictLocalIntent("من هم المرضى في قائمة انتظار المواعيد الشاغرة؟")?.intent).toBe("waiting_list_status");
+      expect(predictLocalIntent("اعرض لي سجل عائلة المقطري وأفرادها والضامن")?.intent).toBe("family_account_summary");
+      expect(predictLocalIntent("اعرض لي الإحالات السريرية الواردة إليّ من الأطباء")?.intent).toBe("clinical_referrals_list");
+      expect(predictLocalIntent("اعرض لي تفصيل مصروفات المركز هذا الشهر حسب التصنيف والعملة")?.intent).toBe("expenses_breakdown");
+      expect(predictLocalIntent("افحص جاهزية النظام والتخزين الدائم للأشعة")?.intent).toBe("system_backup_readiness");
     });
 
     it("filters RAG screen navigation strictly by role permissions", () => {
@@ -590,6 +599,51 @@ describe("AQLAN Local AI Super-Agent — NLU, Local LLM, Memory, Multi-Step & Se
         expect(res!.confirmation).toBeUndefined();
         expect(res!.answer).toContain("⛔");
       }
+    });
+
+    it("routes all 9 extended module tools, enforces strict RBAC boundaries, and requires HMAC confirmation for create_staff_task", async () => {
+      // 1) تصنيف واستخراج حقول المهام والعائلات والمصروفات
+      const taskCmd = classifySuperAgentClause("أنشئ مهمة عاجلة بعنوان مراجعة عقود المعامل", { todayISO: TODAY });
+      expect(taskCmd.tool).toBe("create_staff_task");
+      expect(taskCmd.params.priority).toBe("urgent");
+      expect(String(taskCmd.params.title)).toContain("مراجعة عقود المعامل");
+
+      const famCmd = classifySuperAgentClause("اعرض سجل عائلة الحكيمي والضامن", { todayISO: TODAY });
+      expect(famCmd.tool).toBe("get_family_account_summary");
+      expect(famCmd.params.familyName).toBe("الحكيمي");
+
+      const expCmd = classifySuperAgentClause("اعرض تفصيل مصروفات المركز هذا الأسبوع حسب العملة", { todayISO: TODAY });
+      expect(expCmd.tool).toBe("get_expenses_breakdown");
+      expect(expCmd.params.period).toBe("week");
+
+      // 2) حدود الصلاحيات الصارمة عبر المنفذ المركزي executeAiTool
+      expect((await executeAiTool("get_expenses_breakdown", {}, receptionCtx)).success).toBe(false);
+      expect((await executeAiTool("get_expenses_breakdown", {}, doctorCtx)).success).toBe(false);
+      expect((await executeAiTool("get_clinical_referrals_summary", {}, receptionCtx)).success).toBe(false);
+      expect((await executeAiTool("get_booking_requests_summary", {}, doctorCtx)).success).toBe(false);
+      expect((await executeAiTool("get_system_backup_readiness", {}, receptionCtx)).success).toBe(false);
+      expect((await executeAiTool("get_system_backup_readiness", {}, doctorCtx)).success).toBe(false);
+
+      // 3) إنشاء مهمة بدون عنوان يسأل سؤالًا واحدًا واضحًا ولا يُصدر عرض تأكيد فارغًا
+      const missingTitle = await tryExecuteSuperAgentTurn({
+        query: "أنشئ مهمة جديدة",
+        context: { ...adminCtx, userId: 94, sessionId: "task_no_title_1" },
+        history: [],
+      });
+      expect(missingTitle).not.toBeNull();
+      expect(missingTitle!.confirmation).toBeUndefined();
+      expect(missingTitle!.answer).toContain("عنوان المهمة");
+
+      // 4) إنشاء مهمة بعنوان واضح يُصدر عرض تأكيد HMAC موقّع دون حفظ تلقائي
+      const validTask = await tryExecuteSuperAgentTurn({
+        query: "أنشئ مهمة عاجلة بعنوان جرد براكت التقويم",
+        context: { ...adminCtx, userId: 95, sessionId: "task_with_title_1" },
+        history: [],
+      });
+      expect(validTask).not.toBeNull();
+      expect(validTask!.confirmation).toBeDefined();
+      expect(validTask!.confirmation!.tool).toBe("create_staff_task");
+      expect(validTask!.confirmation!.fields.some((f) => f.value.includes("جرد براكت التقويم"))).toBe(true);
     });
   });
 });

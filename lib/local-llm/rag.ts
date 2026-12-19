@@ -349,6 +349,15 @@ export const APP_SCREEN_CATALOG: readonly KnowledgeScreenEntry[] = [
     keywords: ["النسخ الاحتياطي", "الاستعادة", "backup", "restore"],
     description: "إعداد وتشغيل النسخ الاحتياطي والتحقق من الأرشيف.",
   },
+  {
+    id: "settings_readiness",
+    title: "جاهزية الإطلاق والتخزين الدائم",
+    href: "/settings/readiness",
+    category: "settings",
+    allowedRoles: ["admin"],
+    keywords: ["جاهزية النظام", "جاهزية الإطلاق", "جاهزية التخزين", "التخزين الدائم", "readiness"],
+    description: "فحص جاهزية الخادم والتخزين الدائم وإعدادات الإطلاق للمالك.",
+  },
   // التقارير والتصدير والطباعة
   {
     id: "executive_dashboard",
@@ -401,8 +410,17 @@ export const APP_SCREEN_CATALOG: readonly KnowledgeScreenEntry[] = [
     href: "/messages",
     category: "reception",
     allowedRoles: ["admin", "reception", "doctor"],
-    keywords: ["الرسائل", "المراسلات", "رسائل التذكير", "messages"],
+    keywords: ["الرسائل", "المراسلات", "صندوق الرسائل", "messages"],
     description: "الرسائل الداخلية للفريق ومراسلات بوابة المرضى.",
+  },
+  {
+    id: "patient_families",
+    title: "العائلات والضامن",
+    href: "/families",
+    category: "patients",
+    allowedRoles: ["admin", "reception", "doctor"],
+    keywords: ["العائلات", "عائلات المرضى", "الضامن", "سجل العائلات", "families"],
+    description: "إدارة سجلات العائلات والأفراد والضامنين وكشف الأرصدة لكل عملة.",
   },
 ];
 

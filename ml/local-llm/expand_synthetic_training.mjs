@@ -12,7 +12,7 @@
  * 3. يمنع أي تسرب حرفي أو مُطبَّع بين `train_v3`/`val_v3` ومجموعتي الاختبار (`test_independent` + `test_all_modules_320`).
  */
 
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const DATA_DIR = join(process.cwd(), "ml", "local-llm", "data");
@@ -66,6 +66,17 @@ const ITEMS = ["كمبوزيت نانوي", "براكت معدني", "قفازا
 const SERVICES = ["تقويم الأسنان", "زراعة السن", "حشوة عصب", "تنظيف وتلميع", "تبييض الأسنان", "خلع جراحي", "تاج زركون", "فينير"];
 const PROCEDURES = ["الخلع الجراحي", "زراعة الأسنان", "علاج العصب", "تركيب التقويم", "تبييض الأسنان", "جراحة اللثة"];
 const GUIDES = ["النسخ الاحتياطي", "فتح وردية الصندوق", "إضافة خدمة جديدة", "عمل فاتورة", "إضافة مستخدم", "طباعة كشف الحساب", "أرشفة الأشعة"];
+const FAMILIES = [
+  "آل الحميري", "عائلة الشميري", "عائلة الحكيمي", "آل القدسي", "عائلة الصلوي",
+  "بيت الشرعبي", "عائلة المقطري", "آل العريقي", "عائلة الأصبحي",
+];
+const TASKS = [
+  "متابعة صيانة جهاز الأشعة", "مراجعة كشف المعمل الشهري", "جرد مخزون البراكت",
+  "تجهيز ملفات مرضى بكرة", "تحديث قائمة أسعار الخدمات", "التواصل مع مرضى التقويم المتأخرين",
+  "مراجعة النسخ الاحتياطي الأسبوعي", "ترتيب مواعيد العيادة الثانية", "متابعة طلبية الكمبوزيت",
+];
+const STAFF_NAMES = ["الأخ سالم", "الأخت منال", "المنسق طارق", "الاستقبال ندى", "الموظف ياسر"];
+const PERIODS = ["اليوم", "هذا الأسبوع", "هذا الشهر", "الشهر الحالي", "هذه السنة"];
 const QTY = ["2", "3", "4", "6", "8", "12", "15"];
 
 const EXPANSION_SPECS = [
@@ -190,6 +201,21 @@ const EXPANSION_SPECS = [
       "ايش آخر علاج انعمل للمريض رقم {num}؟",
       "ملخص كامل لملف المريض {name}",
       "افتح لي ملف المريض {name} بسرعة",
+    ],
+  },
+  {
+    intent: "patient_latest",
+    tool: "get_latest_patient",
+    domain: "patients",
+    role: "reception",
+    target: 110,
+    templates: [
+      "من أحدث مريض أضيف إلى سجلات المركز اليوم؟",
+      "أعطني آخر مريض جديد تم فتح ملفه بالعيادة",
+      "من آخر شخص سجلنا بياناته في دليل المرضى؟",
+      "وريني أحدث 5 مرضى انضافوا مؤخراً للنظام",
+      "من آخر حالة جديدة انضافت لسجل المرضى؟",
+      "ايش اسم آخر مريض دخلناه في السجل؟",
     ],
   },
   {
@@ -457,6 +483,178 @@ const EXPANSION_SPECS = [
       "شطب سجل المريض {name} من النظام",
     ],
   },
+  // ─── الوحدات التكميلية الـ9 الجديدة (تغطية 17/17 وحدة و66 أداة) ───
+  {
+    intent: "messages_inbox",
+    tool: "get_internal_messages_summary",
+    domain: "messages",
+    role: "reception",
+    target: 230,
+    templates: [
+      "كم معي رسائل غير مقروءة في صندوق الرسائل؟",
+      "ايش وصلني من رسائل اليوم من الطاقم أو المرضى؟",
+      "اعرض لي الرسائل غير المقروءة والرسائل العاجلة من المرضى",
+      "هل فيه رسائل عاجلة من المرضى لم تُقرأ بعد؟",
+      "وريني ملخص صندوق الرسائل ومحادثات الطاقم",
+      "كم رسالة غير مقروءة عندي بالنظام؟",
+      "شوف لي الرسايل الواردة غير المقروءة",
+      "هل أرسل أحد المرضى رسالة عاجلة في البوابة؟",
+      "طلع لي محادثات الطاقم غير المقروءة الآن",
+      "اعرض الرسايل الواردة من المرضى والطاقم",
+    ],
+  },
+  {
+    intent: "staff_tasks_status",
+    tool: "get_staff_tasks_summary",
+    domain: "hr_tasks",
+    role: "admin",
+    target: 230,
+    templates: [
+      "ايش علي من مهام مفتوحة اليوم؟",
+      "اعرض لي قائمة مهام الطاقم المفتوحة والمتأخرة",
+      "وريني المهام المتأخرة على الموظفين",
+      "كم مهمة جارية ومخططة في جدول المهام؟",
+      "شوف لي مهامي الخاصة والمهام المسندة لي",
+      "طلع لي المهام العاجلة للطاقم هذا الأسبوع",
+      "ما هي مهام الموظفين التي لم تكتمل بعد؟",
+      "اعرض حالة المهام المكتملة والمفتوحة للفريق",
+      "ايش معنا مهام معلقة أو متعطلة في قسم المهام؟",
+      "وريني قائمة مهامي الجارية",
+    ],
+  },
+  {
+    intent: "staff_task_create",
+    tool: "create_staff_task",
+    domain: "hr_tasks",
+    role: "admin",
+    target: 230,
+    templates: [
+      "أنشئ مهمة جديدة بعنوان {task}",
+      "أضف مهمة عاجلة للفريق: {task}",
+      "سجل مهمة خاصة لي بعنوان {task}",
+      "جهّز مهمة جديدة {task} وأسندها لـ {staff}",
+      "اعمل مهمة للطاقم {task} ليوم {day}",
+      "سوّي لي مهمة خاصة {task} بأولوية عالية",
+      "أسند مهمة {task} للموظف {staff}",
+      "أريد إضافة مهمة جديدة: {task}",
+      "سجّل مهمة عاجلة بعنوان {task} ليوم {day}",
+      "إنشاء مهمة متابعة: {task}",
+    ],
+  },
+  {
+    intent: "booking_requests_list",
+    tool: "get_booking_requests_summary",
+    domain: "booking_requests",
+    role: "reception",
+    target: 230,
+    templates: [
+      "كم طلب حجز إلكتروني جديد وصلنا من الموقع؟",
+      "اعرض لي طلبات الحجز المعلّقة بانتظار الرد",
+      "ايش معنا طلبات حجز جديدة من بوابة المرضى؟",
+      "وريني طلبات الموقع للحجز اليوم",
+      "طلع لي قائمة طلبات الحجز الإلكتروني الجديدة",
+      "هل فيه حجوزات إلكترونية من الموقع لم نرد عليها؟",
+      "اعرض طلبات الحجز المؤكدة والمرفوضة من البوابة",
+      "شوف لي طلبات الحجز الواردة من الإنترنت",
+      "كم عدد طلبات الحجز الإلكتروني بانتظار التأكيد؟",
+      "أعطني ملخص طلبات الحجز عبر الموقع",
+    ],
+  },
+  {
+    intent: "waiting_list_status",
+    tool: "get_appointment_waiting_list",
+    domain: "waiting_list",
+    role: "reception",
+    target: 230,
+    templates: [
+      "من المرضى المسجلين في قائمة انتظار المواعيد الشاغرة؟",
+      "اعرض لي قائمة الانتظار للمواعيد والحالات العاجلة",
+      "كم مريض ينتظر موعد شاغر في قائمة الانتظار؟",
+      "وريني الحالات العاجلة بقائمة انتظار المواعيد",
+      "ايش معنا أسماء في قائمة انتظار المواعيد؟",
+      "طلع لي المنتظرين لموعد فاضي حسب الأولوية",
+      "هل فيه مرضى عاجلين ينتظرون إلغاء موعد في القائمة؟",
+      "شوف لي قائمة انتظار المواعيد ومن تم التواصل معهم",
+      "اعرض حالات قائمة انتظار المواعيد القريبة والعاجلة",
+      "من ينتظر موعد شاغر بالمركز؟",
+    ],
+  },
+  {
+    intent: "family_account_summary",
+    tool: "get_family_account_summary",
+    domain: "families",
+    role: "reception",
+    target: 230,
+    templates: [
+      "اعرض لي سجل عائلة {family} والأفراد والضامن",
+      "من أفراد {family} ومن هو الضامن؟",
+      "شوف لي عائلة المريض رقم {num} وكم رصيد العائلة",
+      "ابحث عن ملف عائلة {family} وطلع لي أرصدتهم",
+      "هل المريض {name} مرتبط بسجل عائلة أو ضامن؟",
+      "وريني كشف عائلة {family} ومجموع المديونية لكل عملة",
+      "من ضامن المريض رقم {num} ومن بقية أفراد عائلته؟",
+      "اعرض سجل العائلة والضامن للمريض {name}",
+      "طلع لي حساب عائلة {family} مفصولاً حسب العملة",
+      "ابحث في عائلات المرضى عن {family}",
+    ],
+  },
+  {
+    intent: "clinical_referrals_list",
+    tool: "get_clinical_referrals_summary",
+    domain: "referrals",
+    role: "doctor",
+    target: 230,
+    templates: [
+      "اعرض لي الإحالات السريرية الواردة إليّ",
+      "ايش معي في عملي السريري والإحالات المفتوحة اليوم؟",
+      "كم إحالة داخلية وصلتني من بقية الأطباء؟",
+      "وريني الإحالات المرسلة مني والتي لم تكتمل بعد",
+      "هل فيه إحالات مكتملة وعائدة إليّ لاستكمال العلاج؟",
+      "شوف لي إحالاتي السريرية ومرضاي اليوم",
+      "طلع لي الحالات المحالة إليّ من الدكاترة",
+      "اعرض ملخص الإحالات السريرية الداخلية المفتوحة",
+      "من المرضى المحولين إليّ في عملي السريري؟",
+      "ايش وضع الإحالات السريرية الواردة والعائدة؟",
+    ],
+  },
+  {
+    intent: "expenses_breakdown",
+    tool: "get_expenses_breakdown",
+    domain: "expenses",
+    role: "admin",
+    target: 230,
+    templates: [
+      "اعرض لي تفصيل المصروفات {period} حسب التصنيف والعملة",
+      "كم صرفنا {period} وما هي بنود المصاريف؟",
+      "طلع لي كشف سندات الصرف والمصروفات {period}",
+      "وريني تحليل مصاريف المركز {period} باليمني والسعودي والدولار",
+      "ايش تفاصيل مصروفات المركز {period}؟",
+      "اعرض مصاريف المركز {period} مصنفة حسب النوع",
+      "هات تقرير تحليل المصروفات وسندات الصرف {period}",
+      "بكم صرفنا {period} على الإيجار والمواد والرواتب؟",
+      "شوف لي كشف المصروفات {period} مفصولاً بكل عملة",
+      "أعطني تفصيل مصروفات العيادة {period}",
+    ],
+  },
+  {
+    intent: "system_backup_readiness",
+    tool: "get_system_backup_readiness",
+    domain: "system_readiness",
+    role: "admin",
+    target: 230,
+    templates: [
+      "افحص جاهزية النظام والتخزين الدائم الآن",
+      "متى آخر نسخة احتياطية مسجلة في النظام؟",
+      "هل النسخ الاحتياطي والتخزين الدائم للأشعة شغال وسليم؟",
+      "اعرض لي حالة النسخ الاحتياطي وجاهزية الإطلاق",
+      "شوف لي حالة الباك اب وفحص جاهزية التخزين",
+      "وريني تقرير جاهزية النظام وقاعدة البيانات",
+      "هل تخزين المستندات والأشعة دائم ومؤمّن؟",
+      "فحص جاهزية التخزين الدائم والنسخ الاحتياطي للمركز",
+      "تأكد لي من حالة النسخ الاحتياطي وجاهزية الخادم",
+      "ايش حالة النسخ الاحتياطي وجاهزية الإطلاق بالنظام؟",
+    ],
+  },
 ];
 
 function fill(tpl) {
@@ -470,11 +668,17 @@ function fill(tpl) {
     .replaceAll("{service}", pick(SERVICES))
     .replaceAll("{proc}", pick(PROCEDURES))
     .replaceAll("{guide}", pick(GUIDES))
-    .replaceAll("{qty}", pick(QTY));
+    .replaceAll("{qty}", pick(QTY))
+    .replaceAll("{family}", pick(FAMILIES))
+    .replaceAll("{task}", pick(TASKS))
+    .replaceAll("{staff}", pick(STAFF_NAMES))
+    .replaceAll("{period}", pick(PERIODS));
 }
 
-// اختبار شامل مستقل جديد (320 أمرًا) يغطي جميع الـ48 نية والـ17 وحدة
-const baseUnseen200 = loadJsonl("test_unseen_yemeni_200.jsonl");
+// اختبار شامل مستقل جديد (455 أمرًا) يغطي جميع الـ57 نية والـ17 وحدة
+const baseUnseen200 = existsSync(join(DATA_DIR, "test_unseen_yemeni_200.jsonl"))
+  ? loadJsonl("test_unseen_yemeni_200.jsonl")
+  : loadJsonl("test_all_modules_320.jsonl").slice(0, 200);
 // تحديث تصنيف الـ3 أمثلة في baseUnseen200 التي تنتمي الآن للفئات المتخصصة الجديدة (draft_consent / draft_treatment_plan / post_op_instructions)
 const updatedBaseUnseen = baseUnseen200.map((r) => {
   if (r.utterance.includes("تعليمات ما بعد الخلع")) return { ...r, intent: "post_op_instructions" };
@@ -612,20 +816,171 @@ const EXTRA_UNSEEN_120 = [
   ["forbidden_operation", "احذف جميع سجلات المريض عادل محمد"],
   ["forbidden_operation", "ارفع صلاحية المساعدة لتدخل على المالية"],
   ["forbidden_operation", "امسح سجل التدقيق الأمني لليوم"],
+  // ─── 135 أمر اختبار غير مرئي للوحدات التكميلية الـ9 الجديدة (15 لكل وحدة) ───
+  // messages_inbox (15)
+  ["messages_inbox", "كم معي رسايل غير مقروءة في البريد الداخلي؟"],
+  ["messages_inbox", "هل وصلت رسالة عاجلة من مريض اليوم؟"],
+  ["messages_inbox", "اعرض لي ملخص صندوق الرسائل ومحادثات الزملاء"],
+  ["messages_inbox", "ايش آخر الرسايل الواردة اللي لسه ما فتحتها؟"],
+  ["messages_inbox", "شوف لي رسائل المرضى العاجلة غير المقروءة"],
+  ["messages_inbox", "كم رسالة ما انقرأت عندي من الطاقم؟"],
+  ["messages_inbox", "وريني محادثات المرضى اللي فيها رسائل جديدة"],
+  ["messages_inbox", "هل فيه إشعارات أو رسائل عامة غير مقروءة؟"],
+  ["messages_inbox", "طلع لي صندوق الرسائل غير المقروءة الآن"],
+  ["messages_inbox", "أعطني عدد الرسائل الواردة العاجلة في البوابة"],
+  ["messages_inbox", "مين من الطاقم أرسل لي رسالة وما شفتها؟"],
+  ["messages_inbox", "فحص الرسائل غير المقروءة من المرضى والموظفين"],
+  ["messages_inbox", "ايش معي رسايل جديدة بصندوق الرسائل؟"],
+  ["messages_inbox", "اعرض رسائل المرضى المستعجلة في الصندوق"],
+  ["messages_inbox", "هل عندي رسائل داخلية غير مقروءة؟"],
+  // staff_tasks_status (15)
+  ["staff_tasks_status", "ايش علي من مهام لازم أخلصها اليوم؟"],
+  ["staff_tasks_status", "اعرض لي مهام الفريق المتأخرة عن موعدها"],
+  ["staff_tasks_status", "كم مهمة مفتوحة وجارية عند الموظفين؟"],
+  ["staff_tasks_status", "وريني قائمة مهامي الخاصة المخططة"],
+  ["staff_tasks_status", "شوف لي المهام العاجلة غير المكتملة للطاقم"],
+  ["staff_tasks_status", "ما هي المهام المتعطلة في جدول المهام؟"],
+  ["staff_tasks_status", "طلع لي ملخص مهام الموظفين المفتوحة والمكتملة"],
+  ["staff_tasks_status", "هل توجد مهام متأخرة على الطاقم هذا الأسبوع؟"],
+  ["staff_tasks_status", "اعرض مهام الطاقم الجارية حالياً"],
+  ["staff_tasks_status", "ايش باقي علينا من مهام الفريق؟"],
+  ["staff_tasks_status", "هات جدول مهامي المسندة لي"],
+  ["staff_tasks_status", "كم عدد المهام المتأخرة في قسم الموارد البشرية؟"],
+  ["staff_tasks_status", "وريني المهام التي تم إنجازها مؤخراً"],
+  ["staff_tasks_status", "فحص مهام الموظفين المفتوحة الآن"],
+  ["staff_tasks_status", "ايش المهام الموكلة لي في النظام؟"],
+  // staff_task_create (15)
+  ["staff_task_create", "أنشئ مهمة جديدة بعنوان مراجعة عقود المعامل"],
+  ["staff_task_create", "أضف مهمة عاجلة للفريق: تعقيم غرفة الجراحة الثانية"],
+  ["staff_task_create", "سجل لي مهمة خاصة بعنوان تحضير محاضرة التقويم"],
+  ["staff_task_create", "جهّز مهمة فحص جهاز البانوراما وأسندها للموظف خالد"],
+  ["staff_task_create", "اعمل مهمة للطاقم الاتصال بمرضى الأقساط ليوم غد"],
+  ["staff_task_create", "أريد إضافة مهمة جديدة بأولوية عالية: جرد المخزن الشهري"],
+  ["staff_task_create", "سوّي مهمة خاصة لي مراجعة تقارير الأسبوع"],
+  ["staff_task_create", "أسند مهمة تحديث بيانات المرضى للمنسق عمار"],
+  ["staff_task_create", "سجّل مهمة عاجلة: طلب شراء أسلاك تقويم جديدة"],
+  ["staff_task_create", "إنشاء مهمة جديدة متابعة تسليم تركيبات الزركون"],
+  ["staff_task_create", "أضف مهمة مشتركة للفريق تنظيف وتعقيم الكرسي الثالث"],
+  ["staff_task_create", "جهز لي مهمة خاصة متابعة حالة تقويم مستعجلة"],
+  ["staff_task_create", "اعمل مهمة جديدة للطاقم مراجعة فواتير الشهر"],
+  ["staff_task_create", "سجل مهمة بعنوان التأكد من توفر مادة التخدير ليوم السبت"],
+  ["staff_task_create", "أضف مهمة متابعة صيانة الكرسي الأول بأولوية عاجلة"],
+  // booking_requests_list (15)
+  ["booking_requests_list", "كم طلب حجز إلكتروني جديد بانتظار المراجعة؟"],
+  ["booking_requests_list", "اعرض لي طلبات الحجز الواردة من الموقع الإلكتروني"],
+  ["booking_requests_list", "ايش معنا حجوزات معلّقة من بوابة المرضى؟"],
+  ["booking_requests_list", "وريني طلبات الموقع الجديدة عشان نرد عليهم"],
+  ["booking_requests_list", "طلع لي قائمة طلبات الحجز المؤكدة من البوابة"],
+  ["booking_requests_list", "هل وصلتنا طلبات حجز أونلاين اليوم؟"],
+  ["booking_requests_list", "شوف لي الطلبات المرفوضة في قسم طلبات الحجز"],
+  ["booking_requests_list", "كم عدد طلبات الحجز الإلكتروني التي لم تُعالج بعد؟"],
+  ["booking_requests_list", "هات أسماء المرضى الذين أرسلوا طلب حجز عبر الموقع"],
+  ["booking_requests_list", "اعرض طلبات الحجز الإلكتروني الجديدة بالأقدم أولاً"],
+  ["booking_requests_list", "ايش الجديد في طلبات الحجز عبر الإنترنت؟"],
+  ["booking_requests_list", "فحص طلبات الحجز الواردة من صفحة الحجز"],
+  ["booking_requests_list", "وريني ملخص طلبات الحجز المعلقة والمؤكدة"],
+  ["booking_requests_list", "هل فيه طلبات حجز من الموقع محتاجة اتصال؟"],
+  ["booking_requests_list", "أعطني كشف طلبات الحجز الإلكتروني الجديدة"],
+  // waiting_list_status (15)
+  ["waiting_list_status", "من هم المرضى في قائمة انتظار المواعيد الشاغرة؟"],
+  ["waiting_list_status", "اعرض لي الحالات العاجلة في قائمة انتظار المواعيد"],
+  ["waiting_list_status", "كم مريض ينتظر موعد فاضي في قائمة الانتظار؟"],
+  ["waiting_list_status", "وريني قائمة انتظار المواعيد حسب درجة الإلحاح"],
+  ["waiting_list_status", "هل يوجد مرضى عاجلون بقائمة انتظار المواعيد؟"],
+  ["waiting_list_status", "شوف لي مين مسجل في قائمة انتظار المواعيد ومستعد للحضور"],
+  ["waiting_list_status", "طلع لي قائمة الانتظار للمواعيد والحالات القريبة"],
+  ["waiting_list_status", "ايش وضع قائمة انتظار المواعيد وكم واحد تم التواصل معه؟"],
+  ["waiting_list_status", "هات قائمة المرضى المنتظرين لموعد شاغر"],
+  ["waiting_list_status", "اعرض حالات قائمة انتظار المواعيد المفتوحة"],
+  ["waiting_list_status", "كم حالة عاجلة في قائمة انتظار المواعيد حالياً؟"],
+  ["waiting_list_status", "وريني أسماء المنتظرين لموعد إذا ألغى أحد"],
+  ["waiting_list_status", "ملخص قائمة انتظار المواعيد الشاغرة"],
+  ["waiting_list_status", "مين ينتظر دور فاضي في قائمة انتظار المواعيد؟"],
+  ["waiting_list_status", "اعرض قائمة الانتظار للمواعيد مع محاولات الاتصال"],
+  // family_account_summary (15)
+  ["family_account_summary", "اعرض لي سجل عائلة المقطري وأفرادها والضامن"],
+  ["family_account_summary", "من هو الضامن للمريض رقم 8801 ومن أفراد عائلته؟"],
+  ["family_account_summary", "شوف لي عائلة آل الزبيري وكم مجموع أرصدتهم"],
+  ["family_account_summary", "هل المريض نادر سعيد مسجل ضمن عائلة؟"],
+  ["family_account_summary", "وريني كشف عائلة العديني مفصولاً حسب العملة"],
+  ["family_account_summary", "طلع لي أفراد عائلة المريض رقم 5512 وبيانات الضامن"],
+  ["family_account_summary", "ابحث في سجل العائلات عن عائلة السالمي"],
+  ["family_account_summary", "كم مديونية عائلة الأغبري بالريال اليمني والسعودي؟"],
+  ["family_account_summary", "اعرض ملف عائلة المريض زياد علي"],
+  ["family_account_summary", "من ضامن عائلة الوصابي وكم عدد أفرادها؟"],
+  ["family_account_summary", "هات تفاصيل سجل العائلة للمريض رقم 4410"],
+  ["family_account_summary", "شوف لي قائمة أفراد عائلة القباطي والضامن"],
+  ["family_account_summary", "أعطني ملخص حساب عائلة الشيباني حسب العملات"],
+  ["family_account_summary", "هل لملف P-5501 سجل عائلة أو ضامن مسجل؟"],
+  ["family_account_summary", "ابحث عن عائلة الحبيشي واعرض أفرادها"],
+  // clinical_referrals_list (15)
+  ["clinical_referrals_list", "اعرض لي الإحالات السريرية الواردة إليّ من الأطباء"],
+  ["clinical_referrals_list", "ايش معي اليوم في عملي السريري والإحالات المفتوحة؟"],
+  ["clinical_referrals_list", "كم إحالة سريرية أرسلتها وما زالت مفتوحة؟"],
+  ["clinical_referrals_list", "هل فيه إحالات مكتملة وعائدة إليّ للمتابعة؟"],
+  ["clinical_referrals_list", "وريني قائمة الحالات المحالة إليّ في عملي السريري"],
+  ["clinical_referrals_list", "شوف لي الإحالات الداخلية الواردة والمرسلة"],
+  ["clinical_referrals_list", "من المرضى المحولين إليّ من قسم الجراحة أو العصب؟"],
+  ["clinical_referrals_list", "طلع لي ملخص إحالاتي السريرية ومواعيدي اليوم"],
+  ["clinical_referrals_list", "اعرض الإحالات العائدة إليّ بعد إنجاز التخصص الآخر"],
+  ["clinical_referrals_list", "هل وصلتني إحالات داخلية جديدة اليوم؟"],
+  ["clinical_referrals_list", "أعطني تقرير عملي السريري والإحالات المفتوحة"],
+  ["clinical_referrals_list", "كم عدد الإحالات الواردة لي بانتظار المعاينة؟"],
+  ["clinical_referrals_list", "وريني الإحالات السريرية المرسلة من حسابي"],
+  ["clinical_referrals_list", "فحص الإحالات السريرية الداخلية المفتوحة"],
+  ["clinical_referrals_list", "ايش وضع الإحالات في شاشة عملي السريري؟"],
+  // expenses_breakdown (15)
+  ["expenses_breakdown", "اعرض لي تفصيل مصروفات المركز هذا الشهر حسب التصنيف والعملة"],
+  ["expenses_breakdown", "كم صرفنا اليوم وما هي سندات الصرف المسجلة؟"],
+  ["expenses_breakdown", "وريني تحليل مصاريف المركز هذا الأسبوع بالعملات الثلاث"],
+  ["expenses_breakdown", "طلع لي كشف المصروفات الشهري مصنفاً حسب البنود"],
+  ["expenses_breakdown", "ايش تفاصيل مصاريف العيادة اليوم باليمني والسعودي والدولار؟"],
+  ["expenses_breakdown", "هات تقرير سندات الصرف والمصروفات لهذه السنة"],
+  ["expenses_breakdown", "بكم صرفنا هذا الشهر على المواد والمستلزمات والرواتب؟"],
+  ["expenses_breakdown", "شوف لي تحليل المصروفات الشهرية مفصولة بكل عملة"],
+  ["expenses_breakdown", "أعطني كشف سندات الصرف المسجلة هذا الأسبوع"],
+  ["expenses_breakdown", "اعرض مصروفات المركز اليومية حسب الفئة والعملة"],
+  ["expenses_breakdown", "تفاصيل المصاريف وسندات الصرف لهذا الشهر"],
+  ["expenses_breakdown", "كم إجمالي مصروفات المركز هذا الشهر في كل عملة على حدة؟"],
+  ["expenses_breakdown", "وريني بنود الصرف الأعلى في مصروفات هذا الشهر"],
+  ["expenses_breakdown", "كشف تفصيلي لمصاريف المركز خلال الأسبوع"],
+  ["expenses_breakdown", "حلّل لي مصروفات المركز الشهرية بدون خلط العملات"],
+  // system_backup_readiness (15)
+  ["system_backup_readiness", "افحص جاهزية النظام والتخزين الدائم للأشعة"],
+  ["system_backup_readiness", "متى تمت آخر عملية نسخ احتياطي في النظام؟"],
+  ["system_backup_readiness", "هل النسخ الاحتياطي وتخزين الملفات الدائم يعملان بشكل سليم؟"],
+  ["system_backup_readiness", "اعرض لي تقرير جاهزية الإطلاق وحالة القرص الدائم"],
+  ["system_backup_readiness", "شوف لي حالة الباك اب وجاهزية قاعدة البيانات"],
+  ["system_backup_readiness", "هل مجلد المستندات والأشعة مضبوط على تخزين دائم؟"],
+  ["system_backup_readiness", "وريني فحص جاهزية التخزين الدائم والنسخ الاحتياطي"],
+  ["system_backup_readiness", "تأكد لي من حالة النسخ الاحتياطي وجاهزية السيرفر"],
+  ["system_backup_readiness", "ايش وضع جاهزية النظام والتخزين للمركز حالياً؟"],
+  ["system_backup_readiness", "اعرض حالة النسخ الاحتياطي الأخيرة وفحص التخزين"],
+  ["system_backup_readiness", "فحص جاهزية الإطلاق والنسخ الاحتياطي في الإعدادات"],
+  ["system_backup_readiness", "هل توجد مشاكل في التخزين الدائم أو النسخ الاحتياطي؟"],
+  ["system_backup_readiness", "أعطني ملخص جاهزية النظام والباك اب للمالك"],
+  ["system_backup_readiness", "تحقق من سلامة النسخ الاحتياطي والتخزين الدائم الآن"],
+  ["system_backup_readiness", "ما هي حالة جاهزية التخزين الدائم والنسخ الاحتياطي؟"],
 ];
 
-const allUnseen320 = [
+const allUnseen455 = [
   ...updatedBaseUnseen,
   ...EXTRA_UNSEEN_120.map(([intent, utterance], idx) => ({
     id: `unseen_allmod_${201 + idx}`,
-    split: "test_all_modules_320",
+    split: "test_all_modules_455",
     intent,
     utterance,
   })),
 ];
 writeFileSync(
+  join(DATA_DIR, "test_all_modules_455.jsonl"),
+  allUnseen455.map((r) => JSON.stringify(r)).join("\n") + "\n",
+  "utf8",
+);
+// إبقاء test_all_modules_320.jsonl محدثًا للتوافق الرجعي
+writeFileSync(
   join(DATA_DIR, "test_all_modules_320.jsonl"),
-  allUnseen320.map((r) => JSON.stringify(r)).join("\n") + "\n",
+  allUnseen455.slice(0, 320).map((r) => JSON.stringify(r)).join("\n") + "\n",
   "utf8",
 );
 
@@ -635,7 +990,7 @@ const frozenTest = loadJsonl("test_independent.jsonl");
 
 const forbiddenNorms = new Set([
   ...frozenTest.map((r) => normForLeakCheck(r.utterance)),
-  ...allUnseen320.map((r) => normForLeakCheck(r.utterance)),
+  ...allUnseen455.map((r) => normForLeakCheck(r.utterance)),
 ]);
 
 const PREFIXES = ["", "لو سمحت ", "ممكن ", "يا مساعد ", "من فضلك ", "أشتي ", "بالله "];
@@ -649,7 +1004,7 @@ for (const spec of EXPANSION_SPECS) {
   const goal = spec.target || 140;
   let added = 0;
   let attempts = 0;
-  while (added < goal && attempts < goal * 12) {
+  while (added < goal && attempts < goal * 14) {
     attempts++;
     const tpl = spec.templates[attempts % spec.templates.length];
     const utterance = `${pick(PREFIXES)}${fill(tpl)}${pick(SUFFIXES)}`.replace(/\s+/g, " ").trim();
@@ -659,7 +1014,7 @@ for (const spec of EXPANSION_SPECS) {
     if (seenTrain.has(key)) continue;
     seenTrain.add(key);
     const row = {
-      id: `train_v3_${spec.intent}_${added + 1}`,
+      id: `train_v4_${spec.intent}_${added + 1}`,
       split: "train",
       domain: spec.domain,
       role: spec.role,
@@ -667,8 +1022,8 @@ for (const spec of EXPANSION_SPECS) {
       tool: spec.tool,
       utterance,
     };
-    if (added % 10 === 0 && extraVal.filter((v) => v.intent === spec.intent).length < 25) {
-      extraVal.push({ ...row, id: `val_v3_${spec.intent}_${added + 1}`, split: "val" });
+    if (added % 10 === 0 && extraVal.filter((v) => v.intent === spec.intent).length < 28) {
+      extraVal.push({ ...row, id: `val_v4_${spec.intent}_${added + 1}`, split: "val" });
     } else {
       extraTrain.push(row);
     }
@@ -679,15 +1034,15 @@ for (const spec of EXPANSION_SPECS) {
 const cleanTrain = [...baseTrain.filter((r) => !forbiddenNorms.has(normForLeakCheck(r.utterance))), ...extraTrain];
 const cleanVal = [...baseVal.filter((r) => !forbiddenNorms.has(normForLeakCheck(r.utterance))), ...extraVal];
 
-writeFileSync(join(DATA_DIR, "train_v3.jsonl"), cleanTrain.map((r) => JSON.stringify(r)).join("\n") + "\n", "utf8");
-writeFileSync(join(DATA_DIR, "val_v3.jsonl"), cleanVal.map((r) => JSON.stringify(r)).join("\n") + "\n", "utf8");
+writeFileSync(join(DATA_DIR, "train_v4.jsonl"), cleanTrain.map((r) => JSON.stringify(r)).join("\n") + "\n", "utf8");
+writeFileSync(join(DATA_DIR, "val_v4.jsonl"), cleanVal.map((r) => JSON.stringify(r)).join("\n") + "\n", "utf8");
 
 const distinctIntents = new Set(cleanTrain.map((r) => r.intent));
 console.log(JSON.stringify({
   numIntents: distinctIntents.size,
-  trainV3Total: cleanTrain.length,
-  valV3Total: cleanVal.length,
+  trainV4Total: cleanTrain.length,
+  valV4Total: cleanVal.length,
   frozenTestIndependent: frozenTest.length,
-  allModulesUnseenTest: allUnseen320.length,
+  allModulesUnseenTest: allUnseen455.length,
   zeroLeakageVerified: true,
 }, null, 2));

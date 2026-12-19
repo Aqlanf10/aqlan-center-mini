@@ -192,20 +192,32 @@ def evaluate(W: np.ndarray, b: np.ndarray, X: np.ndarray, y: np.ndarray) -> tupl
 def main() -> None:
     t0 = time.perf_counter()
     train_path = (
-        DATA_DIR / "train_v3.jsonl"
-        if (DATA_DIR / "train_v3.jsonl").exists()
-        else (DATA_DIR / "train_v2.jsonl" if (DATA_DIR / "train_v2.jsonl").exists() else DATA_DIR / "train.jsonl")
+        DATA_DIR / "train_v4.jsonl"
+        if (DATA_DIR / "train_v4.jsonl").exists()
+        else (
+            DATA_DIR / "train_v3.jsonl"
+            if (DATA_DIR / "train_v3.jsonl").exists()
+            else (DATA_DIR / "train_v2.jsonl" if (DATA_DIR / "train_v2.jsonl").exists() else DATA_DIR / "train.jsonl")
+        )
     )
     val_path = (
-        DATA_DIR / "val_v3.jsonl"
-        if (DATA_DIR / "val_v3.jsonl").exists()
-        else (DATA_DIR / "val_v2.jsonl" if (DATA_DIR / "val_v2.jsonl").exists() else DATA_DIR / "val.jsonl")
+        DATA_DIR / "val_v4.jsonl"
+        if (DATA_DIR / "val_v4.jsonl").exists()
+        else (
+            DATA_DIR / "val_v3.jsonl"
+            if (DATA_DIR / "val_v3.jsonl").exists()
+            else (DATA_DIR / "val_v2.jsonl" if (DATA_DIR / "val_v2.jsonl").exists() else DATA_DIR / "val.jsonl")
+        )
     )
     test_path = DATA_DIR / "test_independent.jsonl"
     unseen_path = (
-        DATA_DIR / "test_all_modules_320.jsonl"
-        if (DATA_DIR / "test_all_modules_320.jsonl").exists()
-        else DATA_DIR / "test_unseen_yemeni_200.jsonl"
+        DATA_DIR / "test_all_modules_455.jsonl"
+        if (DATA_DIR / "test_all_modules_455.jsonl").exists()
+        else (
+            DATA_DIR / "test_all_modules_320.jsonl"
+            if (DATA_DIR / "test_all_modules_320.jsonl").exists()
+            else DATA_DIR / "test_unseen_yemeni_200.jsonl"
+        )
     )
 
     train_rows = load_jsonl(train_path)
@@ -231,7 +243,7 @@ def main() -> None:
         for tok in extract_features(r["utterance"]).keys():
             df[tok] += 1
 
-    max_features = 4400
+    max_features = 5000
     kept = [tok for tok, cnt in df.most_common(max_features) if cnt >= 2]
     vocab = {tok: idx for idx, tok in enumerate(kept)}
     n_train = len(train_rows)
@@ -335,9 +347,9 @@ def main() -> None:
     unseen_acc_q, _, _ = evaluate(W_quant, best_b, X_unseen, y_unseen) if len(unseen_rows) > 0 else (0.0, 0.0, np.array([]))
 
     payload = {
-        "version": "3.0.0",
+        "version": "4.0.0",
         "trainedAt": datetime.now(timezone.utc).isoformat(),
-        "modelName": "aqlan-local-nlu-softmax-v3",
+        "modelName": "aqlan-local-nlu-softmax-v4",
         "trainSamples": n_train,
         "valAccuracy": round(best_val_acc, 4),
         "testAccuracy": round(test_acc_q, 4),
@@ -399,7 +411,7 @@ def main() -> None:
         "sampleUnseenYemeniErrors": unseen_errors,
     }
     OUT_REPORT.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    print("LOCAL_NLU_V2_TRAINED_OK:", json.dumps(report["metrics"], ensure_ascii=False), f"elapsed={elapsed}s size={size_kb}KB")
+    print("LOCAL_NLU_V4_TRAINED_OK:", json.dumps(report["metrics"], ensure_ascii=False), f"elapsed={elapsed}s size={size_kb}KB")
 
 
 if __name__ == "__main__":

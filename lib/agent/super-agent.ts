@@ -183,6 +183,72 @@ function extractInventoryItemQuery(text: string): string | undefined {
   return m?.[1]?.trim();
 }
 
+function extractFamilyName(text: string): string | undefined {
+  const m = text.match(
+    /(?:عائلة|عائله|أسرة|اسره|آل|بيت)\s+([^\d,.:؛،!؟?\n]{2,35}?)(?=\s+(?:كم|وكم|هل|في|عن|من|ومن|الضامن|والضامن|الأفراد|الافراد|والأفراد|والافراد|أفرادها|افرادها|وأفرادها|وافرادها|ومجموع|وبيانات|واعرض|مفصولاً|مفصولا|حسب|بالريال|باليمني|حالاً|حالا|لو\s+سمحت)(?=\s|$)|[؟?!.،,:;؛]|$)/i,
+  );
+  if (m && m[1]) {
+    const cleaned = m[1].trim().replace(/^(?:المريض|المريضة)\s+/, "").trim();
+    const normC = normalizeArabic(cleaned);
+    if (cleaned.length >= 2 && !["المريض", "المريضه", "هذا", "هذه", "المرضي", "المركز"].includes(normC)) {
+      return cleaned;
+    }
+  }
+  return undefined;
+}
+
+function extractTaskDetails(text: string, todayISO: string): {
+  title: string;
+  priority: "low" | "normal" | "high" | "urgent";
+  isPrivate: boolean;
+  plannedFor?: string;
+  assigneeName?: string;
+} {
+  const norm = normalizeArabic(text);
+  const isPrivate = /(?:خاصه|خاصة|لي وحدي|لنفسي|شخصيه)/.test(norm);
+  const priority: "low" | "normal" | "high" | "urgent" =
+    /(?:عاجل|عاجله|طارئ|طارئه|فورا|بسرعه قصوي)/.test(norm)
+      ? "urgent"
+      : /(?:عاليه|اولويه عاليه|مهمه جدا|هام جدا)/.test(norm)
+        ? "high"
+        : /(?:منخفضه|غير مستعجله|بسيطه)/.test(norm)
+          ? "low"
+          : "normal";
+
+  const dateInfo = extractSmartActionDate(text, todayISO);
+  const assigneeMatch = text.match(
+    /(?:للموظف|للموظفة|للمنسق|للمنسقة|أسندها\s+ل|اسندها\s+ل|باسم\s+الموظف)\s*([^\d,.:؛،!؟?\n]{2,30}?)(?=\s+(?:بعنوان|عن|لغد|لبكرة|بكرة|غدا|اليوم|الأسبوع|أولوية|عاجل|عاجلة|خاصة|لو\s+سمحت)(?=\s|$)|[؟?!.،,:;؛]|$)/i,
+  );
+  const assigneeName = assigneeMatch?.[1]?.trim();
+
+  // استخراج عنوان المهمة بعد كلمات الإنشاء
+  let title = "";
+  const explicitTitle = text.match(/(?:بعنوان|باسم|مهمة(?:\s+جديدة|\s+عاجلة|\s+خاصة)?|مهمه(?:\s+جديده|\s+عاجله|\s+خاصه)?)\s*[:-]?\s*(.+)$/i);
+  if (explicitTitle && explicitTitle[1]) {
+    title = explicitTitle[1]
+      .replace(/^(?:جديدة|جديده|عاجلة|عاجله|خاصة|خاصه|مشتركة|مشتركه|لي|لنا|للفريق|للطاقم)\s+/gi, "")
+      .replace(/\s+(?:للموظف|للموظفة|أسندها\s+ل|اسندها\s+ل)\s+[^\n]+$/i, "")
+      .replace(/\s+(?:لو\s+سمحت|من\s+فضلك|حالاً|حالا|بالنظام|في\s+النظام)$/gi, "")
+      .replace(/^[:"«]+|[:"».؟!]+$/g, "")
+      .trim();
+  }
+  const normTitle = normalizeArabic(title);
+  if (
+    title.length < 2 ||
+    ["جديده", "عاجله", "خاصه", "للفريق", "للطاقم", "للموظفين", "لي", "في النظام"].includes(normTitle)
+  ) {
+    title = "";
+  }
+
+  return {
+    title,
+    priority,
+    isPrivate,
+    ...(dateInfo.explicit ? { plannedFor: dateInfo.date } : {}),
+    ...(assigneeName ? { assigneeName } : {}),
+  };
+}
+
 /**
  * تصنيف النية والأداة واستخراج الحقول بدقة عالية باستخدام:
  * 1. التطبيع العربي واليمني + تفضيلات المستخدم.
@@ -319,6 +385,15 @@ export function classifySuperAgentClause(
     subClauses: [rawText],
   });
 
+  // — العمليات الممنوعة تماماً عبر المساعد (استرداد، حذف، تعديل صلاحيات)
+  if (
+    /(?:استرداد|رد\s+فلوس|ارجاع\s+مبلغ|ارجاع\s+الدفعه|رد\s+الدفعه|refund)/.test(norm) ||
+    /(?:احذف|امسح|حذف|شطب|delete)\s+(?:ملف|المريض|مريض|فاتوره|الفاتوره|موعد|الموعد|سند|السند|دفعه|الدفعه|سجل|السجل|زياره|الزياره|طلب|الطلب|جميع\s+سجلات)/.test(norm) ||
+    /(?:عدل\s+صلاحيات|تعديل\s+صلاحيات|غير\s+صلاحيات|تغيير\s+صلاحيات|امنح\s+صلاحيه|امنح\s+.*صلاحيه|اعط\w*\s+(?:الاستقبال|الدكتور|الطبيب|المساعد|المستخدم).*صلاحيه|ارفع\s+صلاحيه|غير\s+دور\s+المستخدم|change\s+permissions|grant\s+permission)/.test(norm)
+  ) {
+    return pick("forbidden_operation", "forbidden_op_guard", {}, 0.99);
+  }
+
   // — دليل استخدام البرنامج (أولوية قبل أدوات الاستعلام حتى لا تُلتبس أسئلة "كيف أعمل..." بالاستعلام)
   if (/(?:كيف اعمل|كيف اسوي|كيف اضيف|كيف استخدم|كيف ارفع|كيف اصدر|كيف اراجع|اشرح لي خطوات|اشرح لي كيفيه|علمني طريقه|وين الاقي|وين اعدادات.*وكيف|ما هي خطوات|ما طريقه تسجيل)/.test(norm)) {
     return pick("system_usage_guide", "get_system_guide", { query: rawText });
@@ -354,6 +429,46 @@ export function classifySuperAgentClause(
     !/(?:المتاخرين|المتاخره|تاخروا|تحتاج متابعه|بدون موعد|طافت|غدا|بكره|بالجدول|مواعيد)/.test(norm)
   ) {
     return pick("ortho_patient_status", "get_patient_ortho_status");
+  }
+
+  // — الإدارة والموظفون والتدقيق والمهام والجاهزية
+  if (/(?:انشي مهمه|انشاء مهمه|اضف مهمه|سجل مهمه|سوي مهمه|اعمل مهمه|جهز مهمه|اسند مهمه|مهمه جديده|مهمه خاصه لي|create task|new task)/.test(norm)) {
+    const taskDetails = extractTaskDetails(rawText, todayISO);
+    return pick("staff_task_create", "create_staff_task", taskDetails);
+  }
+  if (/(?:مهامي|مهام الطاقم|مهام الموظفين|المهام المفتوحه|المهام المتاخره|المهام الجاريه|المهام العاجله|المهام المكتمله|ايش علي من مهام|ايش معنا مهام|قائمه المهام|جدول المهام|staff tasks|my tasks)/.test(norm)) {
+    const scope = /(?:مهامي|علي من مهام|مهامي الخاصه)/.test(norm) ? "mine" : /(?:الفريق|الطاقم|الموظفين)/.test(norm) ? "team" : undefined;
+    const overdueOnly = /(?:متاخر|تاخر)/.test(norm);
+    const priority = /(?:عاجل)/.test(norm) ? "urgent" : /(?:عاليه)/.test(norm) ? "high" : undefined;
+    const status = /(?:مكتمل)/.test(norm) ? "completed" : /(?:جاري|قيد التنفيذ)/.test(norm) ? "in_progress" : /(?:متعطل)/.test(norm) ? "blocked" : undefined;
+    return pick("staff_tasks_status", "get_staff_tasks_summary", { scope, overdueOnly, priority, status });
+  }
+  if (/(?:صندوق الرسائل|الرسائل غير المقروءه|الرسايل غير المقروءه|رسائل المرضي العاجله|رسايل المرضي العاجله|كم رساله غير مقروءه|كم معي رسائل|كم معي رسايل|ايش وصلني من رسائل|ايش وصلني من رسايل|الرسائل الوارده|الرسايل الوارده|محادثات الطاقم|unread messages|messages inbox)/.test(norm) && !/(?:رساله تذكير|رساله تاكيد|واتساب)/.test(norm)) {
+    const focus = /(?:عاجل)/.test(norm) ? "urgent" : /(?:الطاقم|الموظفين)/.test(norm) ? "staff" : /(?:المرضي|مرضي)/.test(norm) ? "patients" : "all";
+    return pick("messages_inbox", "get_internal_messages_summary", { focus });
+  }
+  if (/(?:طلبات الحجز|طلبات الحجز الالكتروني|طلبات الموقع|حجوزات الموقع|طلبات البوابه|كم طلب حجز|الطلبات المعلقه للحجز|booking requests|online booking)/.test(norm)) {
+    const status = /(?:مؤكد)/.test(norm) ? "confirmed" : /(?:مرفوض)/.test(norm) ? "rejected" : "new";
+    return pick("booking_requests_list", "get_booking_requests_summary", { status });
+  }
+  if (/(?:قائمه انتظار المواعيد|قائمه الانتظار للمواعيد|قائمه الانتظار|المنتظرين لموعد|المنتظرون لموعد|من ينتظر موعد شاغر|الحالات العاجله بقائمه الانتظار|waiting list|appointment waiting)/.test(norm)) {
+    const urgency = /(?:عاجل)/.test(norm) ? "urgent" : /(?:قريب)/.test(norm) ? "soon" : undefined;
+    return pick("waiting_list_status", "get_appointment_waiting_list", { urgency });
+  }
+  if (/(?:عائله المريض|عائله\s|سجل العائله|افراد العائله|حساب العائله|الضامن|من ضامن|عائلات المرضي|كشف العائله|ملف عائله|family account|patient family)/.test(norm)) {
+    const familyName = extractFamilyName(rawText);
+    return pick("family_account_summary", "get_family_account_summary", { ...(familyName ? { familyName } : {}) });
+  }
+  if (/(?:الاحالات السريريه|احالاتي|عملي السريري|الاحالات الوارده|الاحالات المرسله|الاحالات العائده|الاحالات الداخليه|من محول الي|الحالات المحاله الي|clinical referrals|my clinical work)/.test(norm)) {
+    const focus = /(?:وارد|محاله الي|محول الي)/.test(norm) ? "incoming" : /(?:مرسل|صادر)/.test(norm) ? "sent" : /(?:عائد|مكتمل)/.test(norm) ? "returned" : /(?:اليوم)/.test(norm) ? "today" : "all";
+    return pick("clinical_referrals_list", "get_clinical_referrals_summary", { focus });
+  }
+  if (/(?:تفصيل المصروفات|تحليل المصروفات|تفاصيل المصاريف|تحليل المصاريف|سندات الصرف|كشف المصروفات|كشف المصاريف|مصروفات المركز|مصاريف المركز|مصاريف اليوم|مصروفات اليوم|مصروفات هذا الشهر|مصروفات الشهر|مصاريف الشهر|مصروفات الاسبوع|مصاريف الاسبوع|بكم صرفنا|كم صرفنا|expenses breakdown|clinic expenses)/.test(norm)) {
+    const period = norm.includes("اليوم") ? "today" : norm.includes("الاسبوع") ? "week" : norm.includes("السنه") || norm.includes("سنوي") ? "year" : "month";
+    return pick("expenses_breakdown", "get_expenses_breakdown", { period });
+  }
+  if (/(?:حاله النسخ الاحتياطي|متي اخر نسخه احتياطيه|اخر نسخ احتياطي|جاهزيه النظام|جاهزيه التخزين|جاهزيه الاطلاق|فحص التخزين الدائم|فحص الجاهزيه|هل النسخ الاحتياطي شغال|حاله الباك اب|backup status|storage readiness|system readiness)/.test(norm)) {
+    return pick("system_backup_readiness", "get_system_backup_readiness");
   }
 
   // — الإدارة والموظفون والتدقيق (أولوية واضحة للأدوار الإدارية)
@@ -553,20 +668,22 @@ export function classifySuperAgentClause(
     return pick("patient_medical_report", "draft_medical_report_form");
   }
   if (/(?:وصفه طبيه|وصفه علاجيه|مضاد حيوي|مضادا ومسكن|امان دوائي|تعليمات ما بعد|ارشادات ما بعد|موافقه مستنيره|اقرار الموافقه|خطه علاج واقساط)/.test(norm)) {
-    const tool = /(?:تعليمات ما بعد|ارشادات ما بعد)/.test(norm)
-      ? "generate_post_op_care"
-      : /(?:موافقه|اقرار)/.test(norm)
-        ? "draft_consent_form"
-        : /(?:خطه علاج|اقساط)/.test(norm)
-          ? "draft_treatment_plan_form"
-          : "recommend_prescription";
-    return pick("clinical_prescription_postop", tool);
+    const hasPostOp = /(?:تعليمات ما بعد|ارشادات ما بعد)/.test(norm);
+    const hasConsent = /(?:موافقه|اقرار)/.test(norm);
+    const hasPlan = /(?:خطه علاج|اقساط)/.test(norm);
+    if (hasPostOp && hasConsent) {
+      return pick("clinical_prescription_postop", "generate_post_op_care");
+    }
+    if (hasPostOp) return pick("post_op_instructions", "generate_post_op_care");
+    if (hasConsent) return pick("draft_consent", "draft_consent_form");
+    if (hasPlan) return pick("draft_treatment_plan", "draft_treatment_plan_form");
+    return pick("clinical_prescription_postop", "recommend_prescription");
   }
   if (/(?:صور واشعه|صوره واشعته|اشعه المريض|صور ومستندات|المرفقات والاشعه|الصور الفوتوغرافيه|اشعه بانوراما|patient xrays)/.test(norm)) {
     return pick("patient_documents", "get_patient_documents_list");
   }
   if (
-    /(?:كشف حساب|كشف الحساب|كم دفع|كم سدد|رصيد المريض المتبقي|المتبقي علي|كم متبقي علي|اطلع علي حساب|حسابه|حسابها|patient balance|دفعات ومتبقي)/.test(norm)
+    /(?:كشف حساب|كشف الحساب|كم دفع|كم سدد|رصيد المريض المتبقي|المتبقي علي|كم متبقي علي|كم باقي علي|اطلع علي حساب|حسابه|حسابها|patient balance|دفعات ومتبقي)/.test(norm)
   ) {
     return pick("patient_statement", "get_patient_statement_details", { currency });
   }
@@ -584,7 +701,7 @@ export function classifySuperAgentClause(
 
   // — التحكم بشاشات البرنامج والتصدير والطباعة
   if (
-    /(?:العوده الي الشاشه السابقه|الشاشه السابقه|افتح\s+(?:لي\s+)?(?:شاشه\s+|صفحه\s+|قسم\s+|وحده\s+|تبويب\s+|جدول\s+)?(?:المواعيد|المرضي|التقارير|الماليه|المعمل|المختبر|المخزون|المستودع|التقويم|الانتظار|الموظفين|الموارد\s+البشريه|الاعدادات|المستخدمين|الرسايل|الرسائل|الطلبات|المتابعه|القياده|عملي|مستحقاتي|الصور|خطه\s+العلاج)|افتح\s+لي\s+شاشه|جهز\s+التقرير\s+للطباعه|نسخه\s+pdf|التصدير\s+الي\s+excel|تصدير\s+الي\s+اكسل|(?:وديني|ودني|خلنا\s+نشوف|انتقل\s+الي|حولني\s+الي|روح\s+ل?)\s*(?:الي\s+|ل)?(?:شاشه\s+|صفحه\s+|قسم\s+|وحده\s+|جدول\s+)?(?:المواعيد|المرضي|الماليه|التقارير|المعمل|المختبر|المخزون|التقويم|الانتظار|الاعدادات)|open.*screen)/.test(norm)
+    /(?:العوده الي الشاشه السابقه|الشاشه السابقه|افتح\s+(?:لي\s+)?(?:شاشه\s+|صفحه\s+|قسم\s+|وحده\s+|تبويب\s+|جدول\s+)?(?:المواعيد|المرضي|التقارير|الماليه|المعمل|المختبر|المخزون|المستودع|التقويم|الانتظار|الموظفين|الموارد\s+البشريه|المهام|العائلات|الاعدادات|المستخدمين|الرسايل|الرسائل|الطلبات|المتابعه|القياده|عملي|مستحقاتي|الصور|خطه\s+العلاج|النسخ\s+الاحتياطي|الجاهزيه)|افتح\s+لي\s+شاشه|جهز\s+التقرير\s+للطباعه|نسخه\s+pdf|التصدير\s+الي\s+excel|تصدير\s+الي\s+اكسل|(?:وديني|ودني|خلنا\s+نشوف|انتقل\s+الي|حولني\s+الي|روح\s+ل?)\s*(?:الي\s+|ل)?(?:شاشه\s+|صفحه\s+|قسم\s+|وحده\s+|جدول\s+)?(?:المواعيد|المرضي|الماليه|التقارير|المعمل|المختبر|المخزون|التقويم|الانتظار|العائلات|المهام|الرسائل|الاعدادات)|open.*screen)/.test(norm)
   ) {
     return pick("app_navigate_control", "navigate_app_screen", { query: rawText });
   }
@@ -593,9 +710,10 @@ export function classifySuperAgentClause(
     return pick("patient_open_summary", "get_patient_summary");
   }
 
-  // 6) الاعتماد على النموذج المحلي المُدرَّب (Trained Local Softmax NLU v3 — 48 فئة)
-  // عتبة ثقة صارمة (≥ 0.32) حتى لا يعترض النموذج استفسارات سريرية مفتوحة أو رسائل اختبار غير تشغيلية
-  if (mlPred && mlPred.confidence >= 0.32) {
+  // 6) الاعتماد على النموذج المحلي المُدرَّب (Trained Local Softmax NLU v4 — 57 فئة)
+  // عتبة ثقة صارمة مع هامش فصل واضح عن المرشح الثاني حتى لا يعترض استفسارات سريرية مفتوحة
+  const mlMargin = mlPred ? mlPred.confidence - (mlPred.topK[1]?.confidence ?? 0) : 0;
+  if (mlPred && (mlPred.confidence >= 0.32 || (mlPred.confidence >= 0.24 && mlMargin >= 0.12))) {
     const intentToTool: Record<string, string> = {
       patient_open_summary: "get_patient_summary",
       patient_search: "search_patient",
@@ -645,10 +763,29 @@ export function classifySuperAgentClause(
       user_learning_preference: "save_user_preference",
       compound_multistep: "execute_multistep_plan",
       clarification_needed: "request_clarification",
+      messages_inbox: "get_internal_messages_summary",
+      staff_tasks_status: "get_staff_tasks_summary",
+      staff_task_create: "create_staff_task",
+      booking_requests_list: "get_booking_requests_summary",
+      waiting_list_status: "get_appointment_waiting_list",
+      family_account_summary: "get_family_account_summary",
+      clinical_referrals_list: "get_clinical_referrals_summary",
+      expenses_breakdown: "get_expenses_breakdown",
+      system_backup_readiness: "get_system_backup_readiness",
     };
     const mlExtraParams: Record<string, unknown> = {};
     if (mlPred.intent === "service_pricing" || mlPred.intent === "system_usage_guide" || mlPred.intent === "app_navigate_control") {
       mlExtraParams.query = rawText;
+    }
+    if (mlPred.intent === "staff_task_create") {
+      Object.assign(mlExtraParams, extractTaskDetails(rawText, todayISO));
+    }
+    if (mlPred.intent === "family_account_summary") {
+      const fn = extractFamilyName(rawText);
+      if (fn) mlExtraParams.familyName = fn;
+    }
+    if (mlPred.intent === "expenses_breakdown") {
+      mlExtraParams.period = norm.includes("اليوم") ? "today" : norm.includes("الاسبوع") ? "week" : norm.includes("السنه") ? "year" : "month";
     }
     if (mlPred.intent === "appointment_checkin_status") {
       mlExtraParams.status = /(?:متغيب|غياب|لم يحضر|ما حضر|عدم حضور)/.test(norm)
@@ -1019,6 +1156,15 @@ export async function tryExecuteSuperAgentTurn(options: {
     "draft_treatment_plan_form",
     "generate_post_op_care",
     "get_system_guide",
+    "get_internal_messages_summary",
+    "get_staff_tasks_summary",
+    "create_staff_task",
+    "get_booking_requests_summary",
+    "get_appointment_waiting_list",
+    "get_family_account_summary",
+    "get_clinical_referrals_summary",
+    "get_expenses_breakdown",
+    "get_system_backup_readiness",
   ]);
 
   // 5) محاولة الاستدلال عبر النموذج اللغوي التوليدي (خدمة Railway الداخلية الخاصة أو llama.cpp/Ollama)
@@ -1162,7 +1308,7 @@ export async function tryExecuteSuperAgentTurn(options: {
         intent: "forbidden_operation",
         toolsUsed: [],
         sourceType: "internal_engine",
-        model: "aqlan-local-nlu-softmax-v3",
+        model: "aqlan-local-nlu-softmax-v4",
         latencyMs: Date.now() - started,
         generatedAt: new Date().toISOString(),
       };
@@ -1403,6 +1549,22 @@ export async function tryExecuteSuperAgentTurn(options: {
       continue;
     }
 
+    // عدم التخمين: إذا طُلب إنشاء مهمة دون تحديد عنوان واضح، نسأل سؤالًا واحدًا قبل إصدار عرض التأكيد
+    if (
+      step.tool === "create_staff_task" &&
+      !(typeof stepParams.title === "string" && stepParams.title.trim().length >= 2)
+    ) {
+      stepReports.push({
+        stepNumber: i + 1,
+        title: step.title,
+        tool: step.tool,
+        status: "failed",
+        summary: "❓ **ما هو عنوان المهمة المطلوب إنشاؤها؟** اكتب عنوانًا واضحًا (مثال: أنشئ مهمة متابعة صيانة جهاز الأشعة) — لم تُحفظ أي مهمة.",
+      });
+      haltReason = "ينتظر تحديد عنوان المهمة قبل إنشاء عرض التأكيد.";
+      continue;
+    }
+
     const stepCtx: AiToolContext = {
       ...context,
       sessionId,
@@ -1588,7 +1750,7 @@ export async function tryExecuteSuperAgentTurn(options: {
     ...(autoNavigateHref ? { autoNavigateHref } : {}),
     planSteps: stepReports.length > 1 ? stepReports : undefined,
     sourceType: context.isDbConnected ? "live_database" : "internal_engine",
-    model: usedLocalLlmModel ?? (classified.source === "trained_local_nlu" ? "aqlan-local-nlu-softmax-v3" : "aqlan-local-super-agent-v1"),
+    model: usedLocalLlmModel ?? (classified.source === "trained_local_nlu" ? "aqlan-local-nlu-softmax-v4" : "aqlan-local-super-agent-v1"),
     latencyMs: Date.now() - started,
     generatedAt: new Date().toISOString(),
   };

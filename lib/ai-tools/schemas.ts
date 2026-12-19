@@ -409,6 +409,123 @@ export const AI_TOOL_SCHEMAS: Record<string, ToolMetadataSpec> = {
       },
     },
   },
+  get_internal_messages_summary: {
+    name: "get_internal_messages_summary",
+    description: "عرض الرسائل الواردة غير المقروءة والرسائل العاجلة من المرضى ومحادثات الطاقم.",
+    level: 1,
+    riskLabel: "read_navigate",
+    parameters: {
+      type: "object",
+      properties: {
+        focus: { type: "string", enum: ["all", "urgent", "staff", "patients"], description: "نوع الرسائل المطلوب" },
+      },
+    },
+  },
+  get_staff_tasks_summary: {
+    name: "get_staff_tasks_summary",
+    description: "عرض مهام الموظفين والطاقم المفتوحة أو المتأخرة أو الخاصة بالمستخدم.",
+    level: 1,
+    riskLabel: "read_navigate",
+    parameters: {
+      type: "object",
+      properties: {
+        status: { type: "string", enum: ["planned", "in_progress", "blocked", "completed", "cancelled"], description: "حالة المهمة" },
+        priority: { type: "string", enum: ["low", "normal", "high", "urgent"], description: "أولوية المهمة" },
+        overdueOnly: { type: "boolean", description: "المهام المتأخرة فقط" },
+        scope: { type: "string", enum: ["mine", "team"], description: "مهامي أو مهام الفريق" },
+      },
+    },
+  },
+  create_staff_task: {
+    name: "create_staff_task",
+    description: "إنشاء مهمة جديدة للطاقم أو مهمة خاصة (يتطلب تأكيداً بشرياً موقّعاً).",
+    level: 3,
+    riskLabel: "confirmation_required",
+    parameters: {
+      type: "object",
+      properties: {
+        title: { type: "string", description: "عنوان المهمة" },
+        description: { type: "string", description: "وصف وتفاصيل المهمة" },
+        priority: { type: "string", enum: ["low", "normal", "high", "urgent"], description: "أولوية المهمة" },
+        isPrivate: { type: "boolean", description: "هل المهمة خاصة بصاحبها فقط" },
+        assigneeName: { type: "string", description: "اسم الموظف المكلّف (للمدير والاستقبال فقط)" },
+        plannedFor: { type: "string", description: "تاريخ التخطيط YYYY-MM-DD" },
+      },
+      required: ["title"],
+    },
+  },
+  get_booking_requests_summary: {
+    name: "get_booking_requests_summary",
+    description: "عرض طلبات الحجز الإلكتروني الواردة من الموقع أو البوابة (للإدارة والاستقبال).",
+    level: 1,
+    riskLabel: "read_navigate",
+    parameters: {
+      type: "object",
+      properties: {
+        status: { type: "string", enum: ["new", "confirmed", "rejected"], description: "حالة الطلبات" },
+      },
+    },
+  },
+  get_appointment_waiting_list: {
+    name: "get_appointment_waiting_list",
+    description: "عرض قائمة انتظار المواعيد الشاغرة والحالات العاجلة التي تنتظر دوراً.",
+    level: 1,
+    riskLabel: "read_navigate",
+    parameters: {
+      type: "object",
+      properties: {
+        urgency: { type: "string", enum: ["urgent", "soon", "normal"], description: "درجة الإلحاح" },
+      },
+    },
+  },
+  get_family_account_summary: {
+    name: "get_family_account_summary",
+    description: "عرض سجل عائلة مريض أو البحث عن عائلة والأفراد والضامن والأرصدة لكل عملة.",
+    level: 1,
+    riskLabel: "read_navigate",
+    parameters: {
+      type: "object",
+      properties: {
+        familyName: { type: "string", description: "اسم العائلة" },
+        patientNumber: { type: "string", description: "رقم ملف المريض" },
+        patientName: { type: "string", description: "اسم المريض" },
+      },
+    },
+  },
+  get_clinical_referrals_summary: {
+    name: "get_clinical_referrals_summary",
+    description: "عرض الإحالات السريرية الواردة والمرسلة والعائدة ومواعيد اليوم في عملي السريري.",
+    level: 1,
+    riskLabel: "read_navigate",
+    parameters: {
+      type: "object",
+      properties: {
+        focus: { type: "string", enum: ["all", "incoming", "sent", "returned", "today"], description: "نطاق عرض الإحالات السريرية" },
+      },
+    },
+  },
+  get_expenses_breakdown: {
+    name: "get_expenses_breakdown",
+    description: "تحليل مصروفات المركز وسندات الصرف مفصولة حسب العملة والتصنيف (لصلاحية المالية).",
+    level: 1,
+    riskLabel: "read_navigate",
+    parameters: {
+      type: "object",
+      properties: {
+        period: { type: "string", enum: ["today", "week", "month", "year"], description: "الفترة الزمنية" },
+      },
+    },
+  },
+  get_system_backup_readiness: {
+    name: "get_system_backup_readiness",
+    description: "فحص حالة النسخ الاحتياطي وجاهزية التخزين الدائم والنظام (للمدير فقط).",
+    level: 1,
+    riskLabel: "read_navigate",
+    parameters: {
+      type: "object",
+      properties: {},
+    },
+  },
 };
 
 /**
@@ -474,6 +591,15 @@ const INTENT_TO_PRIMARY_TOOL: Record<string, string[]> = {
   app_navigate_control: ["navigate_app_screen"],
   clinical_prescription_postop: ["recommend_prescription", "generate_post_op_care", "draft_consent_form", "draft_treatment_plan_form"],
   compound_multistep: ["get_patient_summary", "get_patient_statement_details", "get_patient_ortho_status", "find_available_slots", "book_appointment", "generate_whatsapp_reminder"],
+  messages_inbox: ["get_internal_messages_summary"],
+  staff_tasks_status: ["get_staff_tasks_summary"],
+  staff_task_create: ["create_staff_task"],
+  booking_requests_list: ["get_booking_requests_summary"],
+  waiting_list_status: ["get_appointment_waiting_list"],
+  family_account_summary: ["get_family_account_summary"],
+  clinical_referrals_list: ["get_clinical_referrals_summary"],
+  expenses_breakdown: ["get_expenses_breakdown"],
+  system_backup_readiness: ["get_system_backup_readiness"],
 };
 
 /**

@@ -503,6 +503,63 @@ export const AI_TOOL_POLICIES: Record<string, AiToolPolicy> = {
     patientScoped: false, financeScope: "none", inventoryScope: "none",
     clinicalScope: "none", requiresConfirmation: false, requiresClinicalIdentity: false,
   },
+
+  /* أدوات الوحدات التكميلية الـ9 (الرسائل، المهام، طلبات الحجز، قائمة الانتظار، العائلات، الإحالات، المصروفات، الجاهزية) */
+  get_internal_messages_summary: {
+    canonicalName: "get_internal_messages_summary", aliases: ["get_messages_inbox", "unread_messages_summary"], category: "communication",
+    access: "readOnly", allowedRoles: READ_ALL_ROLES, requiredPermissions: [],
+    patientScoped: false, financeScope: "none", inventoryScope: "none",
+    clinicalScope: "none", requiresConfirmation: false, requiresClinicalIdentity: false,
+  },
+  get_staff_tasks_summary: {
+    canonicalName: "get_staff_tasks_summary", aliases: ["list_staff_tasks", "my_tasks_summary"], category: "management",
+    access: "readOnly", allowedRoles: READ_ALL_ROLES, requiredPermissions: [],
+    patientScoped: false, financeScope: "none", inventoryScope: "none",
+    clinicalScope: "none", requiresConfirmation: false, requiresClinicalIdentity: false,
+  },
+  create_staff_task: {
+    canonicalName: "create_staff_task", aliases: ["add_staff_task", "new_task"], category: "management",
+    access: "stateChanging", allowedRoles: READ_ALL_ROLES, requiredPermissions: [],
+    patientScoped: false, financeScope: "none", inventoryScope: "none",
+    clinicalScope: "none", requiresConfirmation: true, requiresClinicalIdentity: false,
+  },
+  get_booking_requests_summary: {
+    canonicalName: "get_booking_requests_summary", aliases: ["list_booking_requests", "online_booking_requests"], category: "appointment",
+    access: "readOnly", allowedRoles: ["admin", "reception"], requiredPermissions: [],
+    patientScoped: false, financeScope: "none", inventoryScope: "none",
+    clinicalScope: "none", requiresConfirmation: false, requiresClinicalIdentity: false,
+  },
+  get_appointment_waiting_list: {
+    canonicalName: "get_appointment_waiting_list", aliases: ["waiting_list_summary", "list_waiting_entries"], category: "appointment",
+    access: "readOnly", allowedRoles: READ_ALL_ROLES, requiredPermissions: [],
+    patientScoped: false, financeScope: "none", inventoryScope: "none",
+    clinicalScope: "view", requiresConfirmation: false, requiresClinicalIdentity: false,
+  },
+  get_family_account_summary: {
+    canonicalName: "get_family_account_summary", aliases: ["get_patient_family", "search_families"], category: "patient",
+    access: "readOnly", allowedRoles: READ_ALL_ROLES, requiredPermissions: [],
+    patientScoped: false, financeScope: "none", inventoryScope: "none",
+    clinicalScope: "view", requiresConfirmation: false, requiresClinicalIdentity: false,
+  },
+  get_clinical_referrals_summary: {
+    canonicalName: "get_clinical_referrals_summary", aliases: ["get_my_clinical_work", "list_my_referrals"], category: "clinical",
+    access: "readOnly", allowedRoles: ["admin", "doctor"], requiredPermissions: [],
+    patientScoped: false, financeScope: "none", inventoryScope: "none",
+    clinicalScope: "view", requiresConfirmation: false, requiresClinicalIdentity: false,
+  },
+  get_expenses_breakdown: {
+    canonicalName: "get_expenses_breakdown", aliases: ["clinic_expenses_report", "list_clinic_expenses"], category: "finance",
+    access: "readOnly", allowedRoles: ["admin", "doctor"],
+    requiredPermissions: ["canViewClinicFinance"], patientScoped: false,
+    financeScope: "view_clinic_finance", inventoryScope: "none", clinicalScope: "none",
+    requiresConfirmation: false, requiresClinicalIdentity: false,
+  },
+  get_system_backup_readiness: {
+    canonicalName: "get_system_backup_readiness", aliases: ["backup_status", "storage_readiness_status"], category: "system",
+    access: "readOnly", allowedRoles: ["admin"], requiredPermissions: [],
+    patientScoped: false, financeScope: "none", inventoryScope: "none",
+    clinicalScope: "none", requiresConfirmation: false, requiresClinicalIdentity: false,
+  },
 };
 
 /** خريطة الاسم البديل → الاسم الكانوني (تُشتق من السياسات لا تُكتب يدويًا كي لا تنحرف). */

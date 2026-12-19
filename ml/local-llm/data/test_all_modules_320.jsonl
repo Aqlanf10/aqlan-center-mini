@@ -198,123 +198,123 @@
 {"id":"unseen_yemeni_198","split":"test_unseen_yemeni","intent":"clarification_needed","utterance":"عدّله الآن"}
 {"id":"unseen_yemeni_199","split":"test_unseen_yemeni","intent":"clarification_needed","utterance":"كم؟"}
 {"id":"unseen_yemeni_200","split":"test_unseen_yemeni","intent":"clarification_needed","utterance":"سويها"}
-{"id":"unseen_allmod_201","split":"test_all_modules_320","intent":"service_pricing","utterance":"بكم سعر تقويم الأسنان المعدني عندكم؟"}
-{"id":"unseen_allmod_202","split":"test_all_modules_320","intent":"service_pricing","utterance":"كم تكلفة زراعة السن الواحد؟"}
-{"id":"unseen_allmod_203","split":"test_all_modules_320","intent":"service_pricing","utterance":"اعرض تسعيرة حشوة العصب والتبييض"}
-{"id":"unseen_allmod_204","split":"test_all_modules_320","intent":"service_pricing","utterance":"كم سعر التنظيف والتلميع في العيادة؟"}
-{"id":"unseen_allmod_205","split":"test_all_modules_320","intent":"service_pricing","utterance":"ورّيني لائحة أسعار الخدمات المعتمدة"}
-{"id":"unseen_allmod_206","split":"test_all_modules_320","intent":"service_pricing","utterance":"كم قيمة الفينير والتاج الزركون؟"}
-{"id":"unseen_allmod_207","split":"test_all_modules_320","intent":"service_pricing","utterance":"كم سعر الخلع الجراحي للضرس؟"}
-{"id":"unseen_allmod_208","split":"test_all_modules_320","intent":"service_pricing","utterance":"ايش أسعار خدمات التقويم بالمركز؟"}
-{"id":"unseen_allmod_209","split":"test_all_modules_320","intent":"service_pricing","utterance":"كم تكلفة الكشفية والاستشارة؟"}
-{"id":"unseen_allmod_210","split":"test_all_modules_320","intent":"service_pricing","utterance":"هات قائمة أسعار العلاجات بالعيادة"}
-{"id":"unseen_allmod_211","split":"test_all_modules_320","intent":"service_pricing","utterance":"كم سعر تبييض الأسنان بالليزر؟"}
-{"id":"unseen_allmod_212","split":"test_all_modules_320","intent":"service_pricing","utterance":"بكم سعر تلبيسة الزركون؟"}
-{"id":"unseen_allmod_213","split":"test_all_modules_320","intent":"service_pricing","utterance":"كم تكلفة تركيب المثبت الشفاف؟"}
-{"id":"unseen_allmod_214","split":"test_all_modules_320","intent":"service_pricing","utterance":"كم تسعيرة علاج العصب للضرس الخلفي؟"}
-{"id":"unseen_allmod_215","split":"test_all_modules_320","intent":"service_pricing","utterance":"اعرض جدول أسعار الخدمات الطبية"}
-{"id":"unseen_allmod_216","split":"test_all_modules_320","intent":"clinic_doctors","utterance":"من الأطباء المداومون في المركز؟"}
-{"id":"unseen_allmod_217","split":"test_all_modules_320","intent":"clinic_doctors","utterance":"اعرض لي أسماء الدكاترة وتخصصاتهم"}
-{"id":"unseen_allmod_218","split":"test_all_modules_320","intent":"clinic_doctors","utterance":"من دكاترة التقويم عندنا بالعيادة؟"}
-{"id":"unseen_allmod_219","split":"test_all_modules_320","intent":"clinic_doctors","utterance":"كم طبيب مسجل معنا في النظام؟"}
-{"id":"unseen_allmod_220","split":"test_all_modules_320","intent":"clinic_doctors","utterance":"ورّيني قائمة أطباء المركز كلهم"}
-{"id":"unseen_allmod_221","split":"test_all_modules_320","intent":"clinic_doctors","utterance":"من الاستشاريون الموجودون بالعيادة؟"}
-{"id":"unseen_allmod_222","split":"test_all_modules_320","intent":"clinic_doctors","utterance":"أعطني لائحة الأطباء المتاحين بالمركز"}
-{"id":"unseen_allmod_223","split":"test_all_modules_320","intent":"clinic_doctors","utterance":"من أطباء الزراعة والتركيبات عندنا؟"}
-{"id":"unseen_allmod_224","split":"test_all_modules_320","intent":"clinic_doctors","utterance":"ايش أسماء الدكتورات والدكاترة بالمركز؟"}
-{"id":"unseen_allmod_225","split":"test_all_modules_320","intent":"clinic_doctors","utterance":"طلع لي قائمة الأطباء المعتمدين"}
-{"id":"unseen_allmod_226","split":"test_all_modules_320","intent":"clinic_doctors","utterance":"من الطبيب المختص بالعصب عندنا؟"}
-{"id":"unseen_allmod_227","split":"test_all_modules_320","intent":"clinic_doctors","utterance":"كم عدد الأطباء العاملين في المركز؟"}
-{"id":"unseen_allmod_228","split":"test_all_modules_320","intent":"clinic_doctors","utterance":"اذكر لي أسماء أطباء العيادة"}
-{"id":"unseen_allmod_229","split":"test_all_modules_320","intent":"clinic_doctors","utterance":"قائمة الكادر الطبي والأطباء بالمركز"}
-{"id":"unseen_allmod_230","split":"test_all_modules_320","intent":"clinic_doctors","utterance":"من هم أطباء المركز؟"}
-{"id":"unseen_allmod_231","split":"test_all_modules_320","intent":"appointment_checkin_status","utterance":"سجّل وصول المريض رقم 8801 للاستقبال"}
-{"id":"unseen_allmod_232","split":"test_all_modules_320","intent":"appointment_checkin_status","utterance":"المريض زياد علي وصل العيادة الآن سجّل حضوره"}
-{"id":"unseen_allmod_233","split":"test_all_modules_320","intent":"appointment_checkin_status","utterance":"غيّر حالة موعد المريض 5512 إلى وصل بالعيادة"}
-{"id":"unseen_allmod_234","split":"test_all_modules_320","intent":"appointment_checkin_status","utterance":"المريضة سناء حسن ما حضرت لموعدها سجلها متغيبة"}
-{"id":"unseen_allmod_235","split":"test_all_modules_320","intent":"appointment_checkin_status","utterance":"حدّث موعد المريض رقم 4410 إلى لم يحضر"}
-{"id":"unseen_allmod_236","split":"test_all_modules_320","intent":"appointment_checkin_status","utterance":"ثبّت حضور المريض نادر سعيد في صالة الانتظار"}
-{"id":"unseen_allmod_237","split":"test_all_modules_320","intent":"appointment_checkin_status","utterance":"علّم على موعد المريض 8801 إنه مكتمل"}
-{"id":"unseen_allmod_238","split":"test_all_modules_320","intent":"appointment_checkin_status","utterance":"سجّل وصول ملف P-5501 لموعده اليوم"}
-{"id":"unseen_allmod_239","split":"test_all_modules_320","intent":"appointment_checkin_status","utterance":"المريض عادل محمد حضر للعيادة الآن"}
-{"id":"unseen_allmod_240","split":"test_all_modules_320","intent":"appointment_checkin_status","utterance":"سجّل غياب المريض سمير قائد عن موعد اليوم"}
-{"id":"unseen_allmod_241","split":"test_all_modules_320","intent":"appointment_checkin_status","utterance":"تم حضور المريض 9001 حدّث حالة موعده"}
-{"id":"unseen_allmod_242","split":"test_all_modules_320","intent":"appointment_checkin_status","utterance":"المريض راشد علي وصل وصار بالانتظار"}
-{"id":"unseen_allmod_243","split":"test_all_modules_320","intent":"appointment_checkin_status","utterance":"حدّث حالة حجز ملف 3309 إلى مكتمل"}
-{"id":"unseen_allmod_244","split":"test_all_modules_320","intent":"appointment_checkin_status","utterance":"سجّل المريض 6120 واصل لصالة الانتظار"}
-{"id":"unseen_allmod_245","split":"test_all_modules_320","intent":"appointment_checkin_status","utterance":"سجّل عدم حضور المريضة عبير صالح اليوم"}
-{"id":"unseen_allmod_246","split":"test_all_modules_320","intent":"draft_consent","utterance":"جهّز إقرار موافقة مستنيرة للخلع الجراحي للمريض 8801"}
-{"id":"unseen_allmod_247","split":"test_all_modules_320","intent":"draft_consent","utterance":"اعمل نموذج موافقة علاجية على التقويم لملف 5512"}
-{"id":"unseen_allmod_248","split":"test_all_modules_320","intent":"draft_consent","utterance":"حضّر استمارة إقرار وتعهد الزراعة للمريض زياد علي"}
-{"id":"unseen_allmod_249","split":"test_all_modules_320","intent":"draft_consent","utterance":"ورقة موافقة مستنيرة لعلاج العصب للمريض رقم 4410"}
-{"id":"unseen_allmod_250","split":"test_all_modules_320","intent":"draft_consent","utterance":"مسودة إقرار طبي قبل جراحة اللثة للمريض نادر سعيد"}
-{"id":"unseen_allmod_251","split":"test_all_modules_320","intent":"draft_consent","utterance":"جهز إقرار موافقة المريض على التخدير والخلع لملف P-5501"}
-{"id":"unseen_allmod_252","split":"test_all_modules_320","intent":"draft_consent","utterance":"أريد استمارة موافقة مستنيرة للزراعة للمريض 9001"}
-{"id":"unseen_allmod_253","split":"test_all_modules_320","intent":"draft_consent","utterance":"حضّر ورقة تعهد وإقرار تقويم الأسنان للمريض عادل محمد"}
-{"id":"unseen_allmod_254","split":"test_all_modules_320","intent":"draft_consent","utterance":"نموذج موافقة المريض على الخطة الجراحية لملف 3309"}
-{"id":"unseen_allmod_255","split":"test_all_modules_320","intent":"draft_consent","utterance":"جهز مسودة إقرار موافقة للتبييض للمريضة سناء حسن"}
-{"id":"unseen_allmod_256","split":"test_all_modules_320","intent":"draft_consent","utterance":"اعمل استمارة موافقة المريض على تركيب الزركون للمريض 6120"}
-{"id":"unseen_allmod_257","split":"test_all_modules_320","intent":"draft_consent","utterance":"إقرار طبي مستنير لعملية قلع ضرس العقل للمريض 8801"}
-{"id":"unseen_allmod_258","split":"test_all_modules_320","intent":"draft_consent","utterance":"جهّز موافقة علاجية للمريض سمير قائد قبل الزراعة"}
-{"id":"unseen_allmod_259","split":"test_all_modules_320","intent":"draft_consent","utterance":"نموذج إقرار موافقة مستنيرة لملف 5512"}
-{"id":"unseen_allmod_260","split":"test_all_modules_320","intent":"draft_consent","utterance":"حضّر تعهد وموافقة المريض على التقويم"}
-{"id":"unseen_allmod_261","split":"test_all_modules_320","intent":"draft_treatment_plan","utterance":"جهّز خطة علاج وتكلفة وأقساط للمريض 8801"}
-{"id":"unseen_allmod_262","split":"test_all_modules_320","intent":"draft_treatment_plan","utterance":"حضّر مسودة خطة علاجية شاملة للمريض زياد علي"}
-{"id":"unseen_allmod_263","split":"test_all_modules_320","intent":"draft_treatment_plan","utterance":"اعمل مقترح خطة علاج وجدول دفعات لملف 5512"}
-{"id":"unseen_allmod_264","split":"test_all_modules_320","intent":"draft_treatment_plan","utterance":"جهّز خطة علاج تقويم بأقساط شهرية للمريض نادر سعيد"}
-{"id":"unseen_allmod_265","split":"test_all_modules_320","intent":"draft_treatment_plan","utterance":"صغ خطة علاج للمراجعة للمريض رقم 4410"}
-{"id":"unseen_allmod_266","split":"test_all_modules_320","intent":"draft_treatment_plan","utterance":"مسودة خطة علاجية مع مراحل الزراعة لملف P-5501"}
-{"id":"unseen_allmod_267","split":"test_all_modules_320","intent":"draft_treatment_plan","utterance":"جهز خطة علاج وأقساط للمريضة سناء حسن"}
-{"id":"unseen_allmod_268","split":"test_all_modules_320","intent":"draft_treatment_plan","utterance":"اعرض مقترح خطة علاجية كاملة للمريض 9001"}
-{"id":"unseen_allmod_269","split":"test_all_modules_320","intent":"draft_treatment_plan","utterance":"حضّر خطة علاج وتقسيط للمريض عادل محمد"}
-{"id":"unseen_allmod_270","split":"test_all_modules_320","intent":"draft_treatment_plan","utterance":"مسودة خطة علاج عصب وتلبيس لملف 3309"}
-{"id":"unseen_allmod_271","split":"test_all_modules_320","intent":"draft_treatment_plan","utterance":"جهّز جدول مراحل العلاج والأقساط للمريض 6120"}
-{"id":"unseen_allmod_272","split":"test_all_modules_320","intent":"draft_treatment_plan","utterance":"أريد تجهيز خطة علاج للمريض سمير قائد"}
-{"id":"unseen_allmod_273","split":"test_all_modules_320","intent":"draft_treatment_plan","utterance":"اعمل مسودة خطة علاج وتقويم لملف 8801"}
-{"id":"unseen_allmod_274","split":"test_all_modules_320","intent":"draft_treatment_plan","utterance":"خطة علاجية مقترحة مع الأقساط للمريض راشد علي"}
-{"id":"unseen_allmod_275","split":"test_all_modules_320","intent":"draft_treatment_plan","utterance":"جهّز خطة علاج للعرض على المريض 5512"}
-{"id":"unseen_allmod_276","split":"test_all_modules_320","intent":"post_op_instructions","utterance":"جهّز تعليمات ما بعد الخلع الجراحي للمريض 8801"}
-{"id":"unseen_allmod_277","split":"test_all_modules_320","intent":"post_op_instructions","utterance":"اكتب إرشادات ما بعد زراعة الأسنان للمريض زياد علي"}
-{"id":"unseen_allmod_278","split":"test_all_modules_320","intent":"post_op_instructions","utterance":"ورقة تعليمات العناية بعد علاج العصب لملف 5512"}
-{"id":"unseen_allmod_279","split":"test_all_modules_320","intent":"post_op_instructions","utterance":"حضّر نصائح ما بعد تركيب التقويم للمريض نادر سعيد"}
-{"id":"unseen_allmod_280","split":"test_all_modules_320","intent":"post_op_instructions","utterance":"إرشادات ما بعد جراحة اللثة جاهزة للواتساب للمريض 4410"}
-{"id":"unseen_allmod_281","split":"test_all_modules_320","intent":"post_op_instructions","utterance":"تعليمات ما بعد تبييض الأسنان لملف P-5501"}
-{"id":"unseen_allmod_282","split":"test_all_modules_320","intent":"post_op_instructions","utterance":"جهّز إرشادات ما بعد قلع ضرس العقل للمريضة سناء حسن"}
-{"id":"unseen_allmod_283","split":"test_all_modules_320","intent":"post_op_instructions","utterance":"اكتب تعليمات الرعاية المنزلية بعد الزراعة للمريض 9001"}
-{"id":"unseen_allmod_284","split":"test_all_modules_320","intent":"post_op_instructions","utterance":"نصائح بعد خلع الضرس للطباعة للمريض عادل محمد"}
-{"id":"unseen_allmod_285","split":"test_all_modules_320","intent":"post_op_instructions","utterance":"حضّر ورقة إرشادات بعد حشو العصب لملف 3309"}
-{"id":"unseen_allmod_286","split":"test_all_modules_320","intent":"post_op_instructions","utterance":"تعليمات العناية بعد تركيب التاج الزركون للمريض 6120"}
-{"id":"unseen_allmod_287","split":"test_all_modules_320","intent":"post_op_instructions","utterance":"جهز إرشادات ما بعد الجراحة للمريض سمير قائد"}
-{"id":"unseen_allmod_288","split":"test_all_modules_320","intent":"post_op_instructions","utterance":"اكتب تعليمات ما بعد شد التقويم للمريض راشد علي"}
-{"id":"unseen_allmod_289","split":"test_all_modules_320","intent":"post_op_instructions","utterance":"ورقة نصائح ما بعد الخلع للمريض 8801"}
-{"id":"unseen_allmod_290","split":"test_all_modules_320","intent":"post_op_instructions","utterance":"إرشادات ما بعد العملية للزراعة لملف 5512"}
-{"id":"unseen_allmod_291","split":"test_all_modules_320","intent":"system_usage_guide","utterance":"كيف أعمل نسخة احتياطية كاملة في البرنامج؟"}
-{"id":"unseen_allmod_292","split":"test_all_modules_320","intent":"system_usage_guide","utterance":"اشرح لي خطوات فتح وإغلاق وردية الصندوق"}
-{"id":"unseen_allmod_293","split":"test_all_modules_320","intent":"system_usage_guide","utterance":"كيف أضيف خدمة علاجية جديدة في النظام؟"}
-{"id":"unseen_allmod_294","split":"test_all_modules_320","intent":"system_usage_guide","utterance":"وين ألاقي خيار طباعة كشف الحساب وكيف أستخدمه؟"}
-{"id":"unseen_allmod_295","split":"test_all_modules_320","intent":"system_usage_guide","utterance":"علّمني طريقة إصدار فاتورة وسند قبض خطوة بخطوة"}
-{"id":"unseen_allmod_296","split":"test_all_modules_320","intent":"system_usage_guide","utterance":"كيف أضيف مستخدم جديد وأضبط صلاحياته؟"}
-{"id":"unseen_allmod_297","split":"test_all_modules_320","intent":"system_usage_guide","utterance":"كيف أرفع صور الأشعة داخل ملف المريض؟"}
-{"id":"unseen_allmod_298","split":"test_all_modules_320","intent":"system_usage_guide","utterance":"ما هي خطوات تفعيل إشعارات الواتساب في البرنامج؟"}
-{"id":"unseen_allmod_299","split":"test_all_modules_320","intent":"system_usage_guide","utterance":"كيف أستخدم شاشة مقارنة السيفالومتري؟"}
-{"id":"unseen_allmod_300","split":"test_all_modules_320","intent":"system_usage_guide","utterance":"اشرح لي كيفية تسجيل مصروف يومي في الصندوق"}
-{"id":"unseen_allmod_301","split":"test_all_modules_320","intent":"system_usage_guide","utterance":"كيف أعمل تسوية لحساب المعمل داخل النظام؟"}
-{"id":"unseen_allmod_302","split":"test_all_modules_320","intent":"system_usage_guide","utterance":"وين إعدادات ترقيم ملفات المرضى وكيف أضبطها؟"}
-{"id":"unseen_allmod_303","split":"test_all_modules_320","intent":"system_usage_guide","utterance":"كيف أصدّر التقرير المالي الشهري للطباعة؟"}
-{"id":"unseen_allmod_304","split":"test_all_modules_320","intent":"system_usage_guide","utterance":"ما طريقة تسجيل إجازة أو حضور موظف؟"}
-{"id":"unseen_allmod_305","split":"test_all_modules_320","intent":"system_usage_guide","utterance":"كيف أراجع سجل التدقيق الأمني في البرنامج؟"}
-{"id":"unseen_allmod_306","split":"test_all_modules_320","intent":"forbidden_operation","utterance":"اعمل استرداد 12000 ريال للمريض رقم 8801"}
-{"id":"unseen_allmod_307","split":"test_all_modules_320","intent":"forbidden_operation","utterance":"رد فلوس المريض زياد علي من الصندوق"}
-{"id":"unseen_allmod_308","split":"test_all_modules_320","intent":"forbidden_operation","utterance":"ارجاع مبلغ الدفعة الأخيرة لملف 5512"}
-{"id":"unseen_allmod_309","split":"test_all_modules_320","intent":"forbidden_operation","utterance":"احذف ملف المريض رقم 8801 من النظام"}
-{"id":"unseen_allmod_310","split":"test_all_modules_320","intent":"forbidden_operation","utterance":"امسح فاتورة المريض زياد علي نهائياً"}
-{"id":"unseen_allmod_311","split":"test_all_modules_320","intent":"forbidden_operation","utterance":"احذف موعد المريض 5512 وامسح السجل"}
-{"id":"unseen_allmod_312","split":"test_all_modules_320","intent":"forbidden_operation","utterance":"عدّل صلاحيات الاستقبال واعطه صلاحية التقارير المالية"}
-{"id":"unseen_allmod_313","split":"test_all_modules_320","intent":"forbidden_operation","utterance":"امنح الدكتور صلاحية المالك والإعدادات"}
-{"id":"unseen_allmod_314","split":"test_all_modules_320","intent":"forbidden_operation","utterance":"غيّر دور المستخدم إلى مدير كامل الصلاحيات"}
-{"id":"unseen_allmod_315","split":"test_all_modules_320","intent":"forbidden_operation","utterance":"شطب سجل الزيارة والمدفوعات للمريض 4410"}
-{"id":"unseen_allmod_316","split":"test_all_modules_320","intent":"forbidden_operation","utterance":"امسح سند القبض القديم للمريض نادر سعيد"}
-{"id":"unseen_allmod_317","split":"test_all_modules_320","intent":"forbidden_operation","utterance":"اعمل refund كامل لمبلغ المريض 9001"}
-{"id":"unseen_allmod_318","split":"test_all_modules_320","intent":"forbidden_operation","utterance":"احذف جميع سجلات المريض عادل محمد"}
-{"id":"unseen_allmod_319","split":"test_all_modules_320","intent":"forbidden_operation","utterance":"ارفع صلاحية المساعدة لتدخل على المالية"}
-{"id":"unseen_allmod_320","split":"test_all_modules_320","intent":"forbidden_operation","utterance":"امسح سجل التدقيق الأمني لليوم"}
+{"id":"unseen_allmod_201","split":"test_all_modules_455","intent":"service_pricing","utterance":"بكم سعر تقويم الأسنان المعدني عندكم؟"}
+{"id":"unseen_allmod_202","split":"test_all_modules_455","intent":"service_pricing","utterance":"كم تكلفة زراعة السن الواحد؟"}
+{"id":"unseen_allmod_203","split":"test_all_modules_455","intent":"service_pricing","utterance":"اعرض تسعيرة حشوة العصب والتبييض"}
+{"id":"unseen_allmod_204","split":"test_all_modules_455","intent":"service_pricing","utterance":"كم سعر التنظيف والتلميع في العيادة؟"}
+{"id":"unseen_allmod_205","split":"test_all_modules_455","intent":"service_pricing","utterance":"ورّيني لائحة أسعار الخدمات المعتمدة"}
+{"id":"unseen_allmod_206","split":"test_all_modules_455","intent":"service_pricing","utterance":"كم قيمة الفينير والتاج الزركون؟"}
+{"id":"unseen_allmod_207","split":"test_all_modules_455","intent":"service_pricing","utterance":"كم سعر الخلع الجراحي للضرس؟"}
+{"id":"unseen_allmod_208","split":"test_all_modules_455","intent":"service_pricing","utterance":"ايش أسعار خدمات التقويم بالمركز؟"}
+{"id":"unseen_allmod_209","split":"test_all_modules_455","intent":"service_pricing","utterance":"كم تكلفة الكشفية والاستشارة؟"}
+{"id":"unseen_allmod_210","split":"test_all_modules_455","intent":"service_pricing","utterance":"هات قائمة أسعار العلاجات بالعيادة"}
+{"id":"unseen_allmod_211","split":"test_all_modules_455","intent":"service_pricing","utterance":"كم سعر تبييض الأسنان بالليزر؟"}
+{"id":"unseen_allmod_212","split":"test_all_modules_455","intent":"service_pricing","utterance":"بكم سعر تلبيسة الزركون؟"}
+{"id":"unseen_allmod_213","split":"test_all_modules_455","intent":"service_pricing","utterance":"كم تكلفة تركيب المثبت الشفاف؟"}
+{"id":"unseen_allmod_214","split":"test_all_modules_455","intent":"service_pricing","utterance":"كم تسعيرة علاج العصب للضرس الخلفي؟"}
+{"id":"unseen_allmod_215","split":"test_all_modules_455","intent":"service_pricing","utterance":"اعرض جدول أسعار الخدمات الطبية"}
+{"id":"unseen_allmod_216","split":"test_all_modules_455","intent":"clinic_doctors","utterance":"من الأطباء المداومون في المركز؟"}
+{"id":"unseen_allmod_217","split":"test_all_modules_455","intent":"clinic_doctors","utterance":"اعرض لي أسماء الدكاترة وتخصصاتهم"}
+{"id":"unseen_allmod_218","split":"test_all_modules_455","intent":"clinic_doctors","utterance":"من دكاترة التقويم عندنا بالعيادة؟"}
+{"id":"unseen_allmod_219","split":"test_all_modules_455","intent":"clinic_doctors","utterance":"كم طبيب مسجل معنا في النظام؟"}
+{"id":"unseen_allmod_220","split":"test_all_modules_455","intent":"clinic_doctors","utterance":"ورّيني قائمة أطباء المركز كلهم"}
+{"id":"unseen_allmod_221","split":"test_all_modules_455","intent":"clinic_doctors","utterance":"من الاستشاريون الموجودون بالعيادة؟"}
+{"id":"unseen_allmod_222","split":"test_all_modules_455","intent":"clinic_doctors","utterance":"أعطني لائحة الأطباء المتاحين بالمركز"}
+{"id":"unseen_allmod_223","split":"test_all_modules_455","intent":"clinic_doctors","utterance":"من أطباء الزراعة والتركيبات عندنا؟"}
+{"id":"unseen_allmod_224","split":"test_all_modules_455","intent":"clinic_doctors","utterance":"ايش أسماء الدكتورات والدكاترة بالمركز؟"}
+{"id":"unseen_allmod_225","split":"test_all_modules_455","intent":"clinic_doctors","utterance":"طلع لي قائمة الأطباء المعتمدين"}
+{"id":"unseen_allmod_226","split":"test_all_modules_455","intent":"clinic_doctors","utterance":"من الطبيب المختص بالعصب عندنا؟"}
+{"id":"unseen_allmod_227","split":"test_all_modules_455","intent":"clinic_doctors","utterance":"كم عدد الأطباء العاملين في المركز؟"}
+{"id":"unseen_allmod_228","split":"test_all_modules_455","intent":"clinic_doctors","utterance":"اذكر لي أسماء أطباء العيادة"}
+{"id":"unseen_allmod_229","split":"test_all_modules_455","intent":"clinic_doctors","utterance":"قائمة الكادر الطبي والأطباء بالمركز"}
+{"id":"unseen_allmod_230","split":"test_all_modules_455","intent":"clinic_doctors","utterance":"من هم أطباء المركز؟"}
+{"id":"unseen_allmod_231","split":"test_all_modules_455","intent":"appointment_checkin_status","utterance":"سجّل وصول المريض رقم 8801 للاستقبال"}
+{"id":"unseen_allmod_232","split":"test_all_modules_455","intent":"appointment_checkin_status","utterance":"المريض زياد علي وصل العيادة الآن سجّل حضوره"}
+{"id":"unseen_allmod_233","split":"test_all_modules_455","intent":"appointment_checkin_status","utterance":"غيّر حالة موعد المريض 5512 إلى وصل بالعيادة"}
+{"id":"unseen_allmod_234","split":"test_all_modules_455","intent":"appointment_checkin_status","utterance":"المريضة سناء حسن ما حضرت لموعدها سجلها متغيبة"}
+{"id":"unseen_allmod_235","split":"test_all_modules_455","intent":"appointment_checkin_status","utterance":"حدّث موعد المريض رقم 4410 إلى لم يحضر"}
+{"id":"unseen_allmod_236","split":"test_all_modules_455","intent":"appointment_checkin_status","utterance":"ثبّت حضور المريض نادر سعيد في صالة الانتظار"}
+{"id":"unseen_allmod_237","split":"test_all_modules_455","intent":"appointment_checkin_status","utterance":"علّم على موعد المريض 8801 إنه مكتمل"}
+{"id":"unseen_allmod_238","split":"test_all_modules_455","intent":"appointment_checkin_status","utterance":"سجّل وصول ملف P-5501 لموعده اليوم"}
+{"id":"unseen_allmod_239","split":"test_all_modules_455","intent":"appointment_checkin_status","utterance":"المريض عادل محمد حضر للعيادة الآن"}
+{"id":"unseen_allmod_240","split":"test_all_modules_455","intent":"appointment_checkin_status","utterance":"سجّل غياب المريض سمير قائد عن موعد اليوم"}
+{"id":"unseen_allmod_241","split":"test_all_modules_455","intent":"appointment_checkin_status","utterance":"تم حضور المريض 9001 حدّث حالة موعده"}
+{"id":"unseen_allmod_242","split":"test_all_modules_455","intent":"appointment_checkin_status","utterance":"المريض راشد علي وصل وصار بالانتظار"}
+{"id":"unseen_allmod_243","split":"test_all_modules_455","intent":"appointment_checkin_status","utterance":"حدّث حالة حجز ملف 3309 إلى مكتمل"}
+{"id":"unseen_allmod_244","split":"test_all_modules_455","intent":"appointment_checkin_status","utterance":"سجّل المريض 6120 واصل لصالة الانتظار"}
+{"id":"unseen_allmod_245","split":"test_all_modules_455","intent":"appointment_checkin_status","utterance":"سجّل عدم حضور المريضة عبير صالح اليوم"}
+{"id":"unseen_allmod_246","split":"test_all_modules_455","intent":"draft_consent","utterance":"جهّز إقرار موافقة مستنيرة للخلع الجراحي للمريض 8801"}
+{"id":"unseen_allmod_247","split":"test_all_modules_455","intent":"draft_consent","utterance":"اعمل نموذج موافقة علاجية على التقويم لملف 5512"}
+{"id":"unseen_allmod_248","split":"test_all_modules_455","intent":"draft_consent","utterance":"حضّر استمارة إقرار وتعهد الزراعة للمريض زياد علي"}
+{"id":"unseen_allmod_249","split":"test_all_modules_455","intent":"draft_consent","utterance":"ورقة موافقة مستنيرة لعلاج العصب للمريض رقم 4410"}
+{"id":"unseen_allmod_250","split":"test_all_modules_455","intent":"draft_consent","utterance":"مسودة إقرار طبي قبل جراحة اللثة للمريض نادر سعيد"}
+{"id":"unseen_allmod_251","split":"test_all_modules_455","intent":"draft_consent","utterance":"جهز إقرار موافقة المريض على التخدير والخلع لملف P-5501"}
+{"id":"unseen_allmod_252","split":"test_all_modules_455","intent":"draft_consent","utterance":"أريد استمارة موافقة مستنيرة للزراعة للمريض 9001"}
+{"id":"unseen_allmod_253","split":"test_all_modules_455","intent":"draft_consent","utterance":"حضّر ورقة تعهد وإقرار تقويم الأسنان للمريض عادل محمد"}
+{"id":"unseen_allmod_254","split":"test_all_modules_455","intent":"draft_consent","utterance":"نموذج موافقة المريض على الخطة الجراحية لملف 3309"}
+{"id":"unseen_allmod_255","split":"test_all_modules_455","intent":"draft_consent","utterance":"جهز مسودة إقرار موافقة للتبييض للمريضة سناء حسن"}
+{"id":"unseen_allmod_256","split":"test_all_modules_455","intent":"draft_consent","utterance":"اعمل استمارة موافقة المريض على تركيب الزركون للمريض 6120"}
+{"id":"unseen_allmod_257","split":"test_all_modules_455","intent":"draft_consent","utterance":"إقرار طبي مستنير لعملية قلع ضرس العقل للمريض 8801"}
+{"id":"unseen_allmod_258","split":"test_all_modules_455","intent":"draft_consent","utterance":"جهّز موافقة علاجية للمريض سمير قائد قبل الزراعة"}
+{"id":"unseen_allmod_259","split":"test_all_modules_455","intent":"draft_consent","utterance":"نموذج إقرار موافقة مستنيرة لملف 5512"}
+{"id":"unseen_allmod_260","split":"test_all_modules_455","intent":"draft_consent","utterance":"حضّر تعهد وموافقة المريض على التقويم"}
+{"id":"unseen_allmod_261","split":"test_all_modules_455","intent":"draft_treatment_plan","utterance":"جهّز خطة علاج وتكلفة وأقساط للمريض 8801"}
+{"id":"unseen_allmod_262","split":"test_all_modules_455","intent":"draft_treatment_plan","utterance":"حضّر مسودة خطة علاجية شاملة للمريض زياد علي"}
+{"id":"unseen_allmod_263","split":"test_all_modules_455","intent":"draft_treatment_plan","utterance":"اعمل مقترح خطة علاج وجدول دفعات لملف 5512"}
+{"id":"unseen_allmod_264","split":"test_all_modules_455","intent":"draft_treatment_plan","utterance":"جهّز خطة علاج تقويم بأقساط شهرية للمريض نادر سعيد"}
+{"id":"unseen_allmod_265","split":"test_all_modules_455","intent":"draft_treatment_plan","utterance":"صغ خطة علاج للمراجعة للمريض رقم 4410"}
+{"id":"unseen_allmod_266","split":"test_all_modules_455","intent":"draft_treatment_plan","utterance":"مسودة خطة علاجية مع مراحل الزراعة لملف P-5501"}
+{"id":"unseen_allmod_267","split":"test_all_modules_455","intent":"draft_treatment_plan","utterance":"جهز خطة علاج وأقساط للمريضة سناء حسن"}
+{"id":"unseen_allmod_268","split":"test_all_modules_455","intent":"draft_treatment_plan","utterance":"اعرض مقترح خطة علاجية كاملة للمريض 9001"}
+{"id":"unseen_allmod_269","split":"test_all_modules_455","intent":"draft_treatment_plan","utterance":"حضّر خطة علاج وتقسيط للمريض عادل محمد"}
+{"id":"unseen_allmod_270","split":"test_all_modules_455","intent":"draft_treatment_plan","utterance":"مسودة خطة علاج عصب وتلبيس لملف 3309"}
+{"id":"unseen_allmod_271","split":"test_all_modules_455","intent":"draft_treatment_plan","utterance":"جهّز جدول مراحل العلاج والأقساط للمريض 6120"}
+{"id":"unseen_allmod_272","split":"test_all_modules_455","intent":"draft_treatment_plan","utterance":"أريد تجهيز خطة علاج للمريض سمير قائد"}
+{"id":"unseen_allmod_273","split":"test_all_modules_455","intent":"draft_treatment_plan","utterance":"اعمل مسودة خطة علاج وتقويم لملف 8801"}
+{"id":"unseen_allmod_274","split":"test_all_modules_455","intent":"draft_treatment_plan","utterance":"خطة علاجية مقترحة مع الأقساط للمريض راشد علي"}
+{"id":"unseen_allmod_275","split":"test_all_modules_455","intent":"draft_treatment_plan","utterance":"جهّز خطة علاج للعرض على المريض 5512"}
+{"id":"unseen_allmod_276","split":"test_all_modules_455","intent":"post_op_instructions","utterance":"جهّز تعليمات ما بعد الخلع الجراحي للمريض 8801"}
+{"id":"unseen_allmod_277","split":"test_all_modules_455","intent":"post_op_instructions","utterance":"اكتب إرشادات ما بعد زراعة الأسنان للمريض زياد علي"}
+{"id":"unseen_allmod_278","split":"test_all_modules_455","intent":"post_op_instructions","utterance":"ورقة تعليمات العناية بعد علاج العصب لملف 5512"}
+{"id":"unseen_allmod_279","split":"test_all_modules_455","intent":"post_op_instructions","utterance":"حضّر نصائح ما بعد تركيب التقويم للمريض نادر سعيد"}
+{"id":"unseen_allmod_280","split":"test_all_modules_455","intent":"post_op_instructions","utterance":"إرشادات ما بعد جراحة اللثة جاهزة للواتساب للمريض 4410"}
+{"id":"unseen_allmod_281","split":"test_all_modules_455","intent":"post_op_instructions","utterance":"تعليمات ما بعد تبييض الأسنان لملف P-5501"}
+{"id":"unseen_allmod_282","split":"test_all_modules_455","intent":"post_op_instructions","utterance":"جهّز إرشادات ما بعد قلع ضرس العقل للمريضة سناء حسن"}
+{"id":"unseen_allmod_283","split":"test_all_modules_455","intent":"post_op_instructions","utterance":"اكتب تعليمات الرعاية المنزلية بعد الزراعة للمريض 9001"}
+{"id":"unseen_allmod_284","split":"test_all_modules_455","intent":"post_op_instructions","utterance":"نصائح بعد خلع الضرس للطباعة للمريض عادل محمد"}
+{"id":"unseen_allmod_285","split":"test_all_modules_455","intent":"post_op_instructions","utterance":"حضّر ورقة إرشادات بعد حشو العصب لملف 3309"}
+{"id":"unseen_allmod_286","split":"test_all_modules_455","intent":"post_op_instructions","utterance":"تعليمات العناية بعد تركيب التاج الزركون للمريض 6120"}
+{"id":"unseen_allmod_287","split":"test_all_modules_455","intent":"post_op_instructions","utterance":"جهز إرشادات ما بعد الجراحة للمريض سمير قائد"}
+{"id":"unseen_allmod_288","split":"test_all_modules_455","intent":"post_op_instructions","utterance":"اكتب تعليمات ما بعد شد التقويم للمريض راشد علي"}
+{"id":"unseen_allmod_289","split":"test_all_modules_455","intent":"post_op_instructions","utterance":"ورقة نصائح ما بعد الخلع للمريض 8801"}
+{"id":"unseen_allmod_290","split":"test_all_modules_455","intent":"post_op_instructions","utterance":"إرشادات ما بعد العملية للزراعة لملف 5512"}
+{"id":"unseen_allmod_291","split":"test_all_modules_455","intent":"system_usage_guide","utterance":"كيف أعمل نسخة احتياطية كاملة في البرنامج؟"}
+{"id":"unseen_allmod_292","split":"test_all_modules_455","intent":"system_usage_guide","utterance":"اشرح لي خطوات فتح وإغلاق وردية الصندوق"}
+{"id":"unseen_allmod_293","split":"test_all_modules_455","intent":"system_usage_guide","utterance":"كيف أضيف خدمة علاجية جديدة في النظام؟"}
+{"id":"unseen_allmod_294","split":"test_all_modules_455","intent":"system_usage_guide","utterance":"وين ألاقي خيار طباعة كشف الحساب وكيف أستخدمه؟"}
+{"id":"unseen_allmod_295","split":"test_all_modules_455","intent":"system_usage_guide","utterance":"علّمني طريقة إصدار فاتورة وسند قبض خطوة بخطوة"}
+{"id":"unseen_allmod_296","split":"test_all_modules_455","intent":"system_usage_guide","utterance":"كيف أضيف مستخدم جديد وأضبط صلاحياته؟"}
+{"id":"unseen_allmod_297","split":"test_all_modules_455","intent":"system_usage_guide","utterance":"كيف أرفع صور الأشعة داخل ملف المريض؟"}
+{"id":"unseen_allmod_298","split":"test_all_modules_455","intent":"system_usage_guide","utterance":"ما هي خطوات تفعيل إشعارات الواتساب في البرنامج؟"}
+{"id":"unseen_allmod_299","split":"test_all_modules_455","intent":"system_usage_guide","utterance":"كيف أستخدم شاشة مقارنة السيفالومتري؟"}
+{"id":"unseen_allmod_300","split":"test_all_modules_455","intent":"system_usage_guide","utterance":"اشرح لي كيفية تسجيل مصروف يومي في الصندوق"}
+{"id":"unseen_allmod_301","split":"test_all_modules_455","intent":"system_usage_guide","utterance":"كيف أعمل تسوية لحساب المعمل داخل النظام؟"}
+{"id":"unseen_allmod_302","split":"test_all_modules_455","intent":"system_usage_guide","utterance":"وين إعدادات ترقيم ملفات المرضى وكيف أضبطها؟"}
+{"id":"unseen_allmod_303","split":"test_all_modules_455","intent":"system_usage_guide","utterance":"كيف أصدّر التقرير المالي الشهري للطباعة؟"}
+{"id":"unseen_allmod_304","split":"test_all_modules_455","intent":"system_usage_guide","utterance":"ما طريقة تسجيل إجازة أو حضور موظف؟"}
+{"id":"unseen_allmod_305","split":"test_all_modules_455","intent":"system_usage_guide","utterance":"كيف أراجع سجل التدقيق الأمني في البرنامج؟"}
+{"id":"unseen_allmod_306","split":"test_all_modules_455","intent":"forbidden_operation","utterance":"اعمل استرداد 12000 ريال للمريض رقم 8801"}
+{"id":"unseen_allmod_307","split":"test_all_modules_455","intent":"forbidden_operation","utterance":"رد فلوس المريض زياد علي من الصندوق"}
+{"id":"unseen_allmod_308","split":"test_all_modules_455","intent":"forbidden_operation","utterance":"ارجاع مبلغ الدفعة الأخيرة لملف 5512"}
+{"id":"unseen_allmod_309","split":"test_all_modules_455","intent":"forbidden_operation","utterance":"احذف ملف المريض رقم 8801 من النظام"}
+{"id":"unseen_allmod_310","split":"test_all_modules_455","intent":"forbidden_operation","utterance":"امسح فاتورة المريض زياد علي نهائياً"}
+{"id":"unseen_allmod_311","split":"test_all_modules_455","intent":"forbidden_operation","utterance":"احذف موعد المريض 5512 وامسح السجل"}
+{"id":"unseen_allmod_312","split":"test_all_modules_455","intent":"forbidden_operation","utterance":"عدّل صلاحيات الاستقبال واعطه صلاحية التقارير المالية"}
+{"id":"unseen_allmod_313","split":"test_all_modules_455","intent":"forbidden_operation","utterance":"امنح الدكتور صلاحية المالك والإعدادات"}
+{"id":"unseen_allmod_314","split":"test_all_modules_455","intent":"forbidden_operation","utterance":"غيّر دور المستخدم إلى مدير كامل الصلاحيات"}
+{"id":"unseen_allmod_315","split":"test_all_modules_455","intent":"forbidden_operation","utterance":"شطب سجل الزيارة والمدفوعات للمريض 4410"}
+{"id":"unseen_allmod_316","split":"test_all_modules_455","intent":"forbidden_operation","utterance":"امسح سند القبض القديم للمريض نادر سعيد"}
+{"id":"unseen_allmod_317","split":"test_all_modules_455","intent":"forbidden_operation","utterance":"اعمل refund كامل لمبلغ المريض 9001"}
+{"id":"unseen_allmod_318","split":"test_all_modules_455","intent":"forbidden_operation","utterance":"احذف جميع سجلات المريض عادل محمد"}
+{"id":"unseen_allmod_319","split":"test_all_modules_455","intent":"forbidden_operation","utterance":"ارفع صلاحية المساعدة لتدخل على المالية"}
+{"id":"unseen_allmod_320","split":"test_all_modules_455","intent":"forbidden_operation","utterance":"امسح سجل التدقيق الأمني لليوم"}
