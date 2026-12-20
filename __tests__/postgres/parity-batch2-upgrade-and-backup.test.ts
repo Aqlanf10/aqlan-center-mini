@@ -38,7 +38,7 @@ afterAll(async () => {
   }
 });
 
-it("upgrades 0148 to seeded Staging 0150 then 0161 idempotently and round-trips new tables through SQL backup/restore", async () => {
+it("upgrades 0148 to seeded Staging 0150 then 0166 idempotently and round-trips new tables through SQL backup/restore", async () => {
   const pool = new Pool({ connectionString: tempUrl, ssl: false });
   const restoreDbName = `aqlan_parity_b2_restore_${randomUUID().replaceAll("-", "")}`;
   let restorePool: Pool | undefined;
@@ -73,7 +73,7 @@ it("upgrades 0148 to seeded Staging 0150 then 0161 idempotently and round-trips 
     );
     const upgraded = await migrate(pool, { apply: true, files });
     expect(upgraded.appliedVersions).toEqual([
-      "0151", "0152", "0153", "0154", "0155", "0156", "0157", "0158", "0159", "0160", "0161",
+      "0151", "0152", "0153", "0154", "0155", "0156", "0157", "0158", "0159", "0160", "0161", "0162", "0163", "0164", "0165", "0166",
     ]);
 
     // Idempotent re-run applies nothing

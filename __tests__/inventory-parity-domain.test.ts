@@ -25,6 +25,8 @@ import {
   classifyOpeningImportRow,
   normalizeOpeningImportFingerprint,
 } from "@/lib/inventory-domain/historical-balance-import";
+import { publicInventoryErrorCode, safeInventoryErrorMessage } from "@/lib/inventory-domain/presentation";
+import { InventoryDomainError } from "@/lib/inventory-domain/quantities";
 import type { IssuedPurchaseOrder, InspectedReceiptLine } from "@/lib/inventory-domain/procurement";
 
 const ORDER_ID = "11111111-1111-4111-8111-111111111111";
@@ -391,5 +393,34 @@ describe("Supplier returns, PO advances & opening balance import pure logic", ()
       rows: [{ itemId: 7, quantity: "5", unitCostMinor: null }],
     });
     expect(f1).toBe(f2);
+  });
+
+  it("exposes allowlisted Arabic messages for supplier finance and return error codes", () => {
+    const codes = [
+      "financial_field_forbidden",
+      "return_exceeds_receipt",
+      "advance_exceeds_order",
+      "duplicate_import_key",
+      "credit_exceeds_outstanding",
+      "credit_mismatch",
+      "invoice_payment_reversal_required",
+      "invoice_already_posted",
+      "invoice_not_posted",
+      "invoice_not_matched",
+      "invoice_identity_mismatch",
+      "stale_version",
+      "invoice_source_mismatch",
+      "invoice_cancelled",
+      "missing_valuation",
+      "valuation_mismatch",
+      "rate_precision_unsupported",
+      "principal_realm_mismatch",
+    ];
+    for (const code of codes) {
+      expect(publicInventoryErrorCode(code)).toBe(code);
+      const message = safeInventoryErrorMessage(new InventoryDomainError(code, "internal raw leak"));
+      expect(message).not.toContain("internal raw leak");
+      expect(message.length).toBeGreaterThan(5);
+    }
   });
 });

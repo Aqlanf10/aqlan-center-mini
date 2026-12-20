@@ -12,7 +12,7 @@ describe("unregistered periodontal SQL source contract (SQL never executed)", ()
   it("does not register schema, a numbered migration, a route or an editor", () => {
     expect(readFileSync("lib/db.ts", "utf8")).not.toContain("PERIODONTAL_SQL");
     const files = readdirSync("migrations").filter((name) => /^\d{4}_.*\.sql$/.test(name));
-    expect(files).toHaveLength(84);
+    expect(files).toHaveLength(89);
     expect(files).toContain("0066_agreement_delta_amendments.sql");
     expect(files).toContain("0067_patient_appointment_history_index.sql");
     expect(files).toContain("0068_collection_attempt_retirements.sql");
@@ -35,6 +35,11 @@ describe("unregistered periodontal SQL source contract (SQL never executed)", ()
     expect(files).toContain("0159_ortho_followup_coverage.sql");
     expect(files).toContain("0160_ortho_adjustment_photos.sql");
     expect(files).toContain("0161_hr_staff_lifecycle_and_suspension.sql");
+    expect(files).toContain("0162_inventory_procurement.sql");
+    expect(files).toContain("0163_inventory_custody.sql");
+    expect(files).toContain("0164_inventory_supplier_finance.sql");
+    expect(files).toContain("0165_supplier_partial_returns.sql");
+    expect(files).toContain("0166_supplier_advances_and_opening_import.sql");
     expect(files).toContain("0146_document_photo_appearance.sql");
     expect(files.filter(name => /^005[12]_/.test(name)).sort()).toEqual(["0051_ortho_treatment_strategy.sql", "0052_ortho_assessment.sql"]);
     expect(readdirSync("migrations")).toContain("0061_invoice_correction_lineage.sql");

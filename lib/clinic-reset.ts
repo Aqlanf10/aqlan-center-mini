@@ -183,8 +183,15 @@ export class ProtectedParityHistoryError extends Error {
   }
 }
 
+import { INVENTORY_PROTECTED_HISTORY_TABLES, ProtectedInventoryHistoryError } from "./inventory-domain/reset-protection";
+export { INVENTORY_PROTECTED_HISTORY_TABLES, ProtectedInventoryHistoryError };
+
 export const RESET_KEEP_TABLES = [
   "inventory_purchase_receipts",
+  ...INVENTORY_PROTECTED_HISTORY_TABLES,
+  "inventory_locations",
+  "inventory_item_unit_versions",
+  "inventory_approval_policies",
   ...PARITY_IMMUTABLE_HISTORY_TABLES,
   "insurance_companies",
   "lab_work_intent_schema",

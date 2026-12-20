@@ -710,3 +710,17 @@ All migrations below are additive, idempotent (safe after `stage-recovery` `0074
 
 - **Rollback plan:** Before upgrading Staging/Production, take a full verified backup. Rolling back application code leaves additive tables and `schema_migrations` entries intact; **never** drop history tables or delete rows from append-only tables (`invoice_advance_allocations`, `invoice_archive_events`, `invoice_service_additions`, `lab_custody_handoffs`, `ortho_followup_coverage_revisions`). Full schema rollback is performed only by restoring the pre-upgrade backup onto an isolated database.
 
+### Inventory & Suppliers Parity Pack (`0162`–`0166`)
+
+All migrations below are additive, idempotent, pure LF, and registered byte-for-byte in `ensureSchema()` via `lib/inventory-parity-schemas.ts`. Migrations `0148`–`0161` remain unmodified. Classic's `0086_inventory_command_lifecycle.sql` (`Canonical*` command lifecycle tables) is intentionally **not** ported because Mini keeps its own session and `inventory_operations` idempotency boundary. Runtime access remains gated behind `INVENTORY_INTEGRATION_ENABLED=true`.
+
+| Version | File | Feature | Dependency | SHA-256 |
+| --- | --- | --- | --- | --- |
+| `0162` | `0162_inventory_procurement.sql` | Inventory locations, unit versions, approval policies, purchase requests/orders, receipts, lots, quarantine, allocations, supplier invoices, operations (19 tables, I0–I1) | `0001`, `0017` | `a9b419bdec9f3d70c3967c205cebb3bb8cd2d3d3f4c372708794a2898561d2b2` |
+| `0163` | `0163_inventory_custody.sql` | Custody transfers, acknowledgements, waste approvals, usage events, stocktakes, package closures, annual settlements & objections (10 tables, I1) | `0162` | `967ee4ae1e6d1cdaaa7227336c34f3a4e21c98c06326461a762b7f4fb698fce9` |
+| `0164` | `0164_inventory_supplier_finance.sql` | Supplier invoice finance roots, revisions, postings, cancellations, number claims, views & source guards (5 tables, I2) | `0162` | `ead98592f19e90f55a542419958722a26815fce24e8a4627d5ca4dd029553471` |
+| `0165` | `0165_supplier_partial_returns.sql` | Append-only supplier partial returns / credit notes & updated adjustment source guard (1 table, I2) | `0162`, `0164` | `22d096fc426c0ed98af9333fd7ed2e1df27a41cda06f62a272863d910df03298` |
+| `0166` | `0166_supplier_advances_and_opening_import.sql` | Supplier PO advances/settlements & historical opening balance import batches/rows (4 tables, I3) | `0162`, `0164` | `3c84d587cf01fdbe87980f728668d4e9a985f92db0c534cc2c4ac7de074bbec7` |
+
+- **Rollback plan:** Take a full verified backup before upgrading. Rolling back application code leaves additive inventory tables and `schema_migrations` intact; **never** drop or truncate non-empty append-only history tables (`ProtectedInventoryHistoryError` enforces this during reset). Full schema rollback is performed only by restoring the pre-upgrade backup onto an isolated database.
+

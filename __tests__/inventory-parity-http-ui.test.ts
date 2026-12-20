@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   session: vi.fn(),
   livePerm: vi.fn(),
   useSession: vi.fn(),
+  flagEnabled: vi.fn(() => true),
   readSetup: vi.fn(),
   readReadiness: vi.fn(),
   execSetup: vi.fn(),
@@ -16,7 +17,12 @@ const mocks = vi.hoisted(() => ({
   resolveQuarantine: vi.fn(),
   submitReturnRequest: vi.fn(),
   readSupplierFinance: vi.fn(),
+  reviseInvoice: vi.fn(),
+  postInvoice: vi.fn(),
+  cancelInvoice: vi.fn(),
+  returnInvoice: vi.fn(),
   recordAdvance: vi.fn(),
+  settleAdvance: vi.fn(),
 }));
 
 vi.mock("@/lib/session", () => ({ requireSession: mocks.session }));
@@ -32,7 +38,7 @@ vi.mock("@/components/SessionProvider", () => ({
   useSession: mocks.useSession,
 }));
 vi.mock("@/lib/inventory-domain/rollout", () => ({
-  inventoryIntegrationEnabled: () => true,
+  inventoryIntegrationEnabled: () => mocks.flagEnabled(),
   INVENTORY_DISABLED_MESSAGE: "disabled",
 }));
 vi.mock("@/lib/inventory-domain/reference-setup-store", () => ({
@@ -48,23 +54,37 @@ vi.mock("@/lib/inventory-domain/receiving-operations-store", () => ({
 }));
 vi.mock("@/lib/inventory-domain/supplier-finance", async (orig) => {
   const actual = await orig<typeof import("@/lib/inventory-domain/supplier-finance")>();
-  return { ...actual, readSupplierFinanceView: mocks.readSupplierFinance };
+  return {
+    ...actual,
+    readSupplierFinanceView: mocks.readSupplierFinance,
+    reviseSupplierInvoice: mocks.reviseInvoice,
+    postSupplierInvoice: mocks.postInvoice,
+    cancelSupplierInvoice: mocks.cancelInvoice,
+    returnSupplierInvoiceLine: mocks.returnInvoice,
+  };
 });
 vi.mock("@/lib/inventory-domain/supplier-advances", async (orig) => {
   const actual = await orig<typeof import("@/lib/inventory-domain/supplier-advances")>();
-  return { ...actual, recordSupplierOrderAdvance: mocks.recordAdvance };
+  return {
+    ...actual,
+    recordSupplierOrderAdvance: mocks.recordAdvance,
+    settleSupplierOrderAdvance: mocks.settleAdvance,
+  };
 });
 
 import { GET as getSetup, POST as postSetup } from "@/app/api/inventory/procurement/setup/route";
 import { GET as getReceiving, POST as postReceiving } from "@/app/api/inventory/procurement/receiving/route";
 import { GET as getSupplierFinance, POST as postSupplierFinance } from "@/app/api/inventory/suppliers/finance/route";
+import { InventoryDomainError } from "@/lib/inventory-domain/quantities";
 import { InventoryReferenceSetup } from "@/components/inventory/InventoryReferenceSetup";
 import { OperationalReceivingPanel } from "@/components/inventory/OperationalReceivingPanel";
 import { SupplierFinancePanel } from "@/components/inventory/SupplierFinancePanel";
+import InventoryOverview from "@/components/inventory/InventoryOverview";
 
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.livePerm.mockResolvedValue(true);
+  mocks.flagEnabled.mockReturnValue(true);
 });
 
 describe("Missing-permission 403 refusals across parity API routes", () => {
@@ -205,22 +225,226 @@ describe("Missing-permission 403 refusals across parity API routes", () => {
         )
       ).status,
     ).toBe(200);
-    expect(
-      (
-        await postSupplierFinance(
-          new Request("http://localhost/api/inventory/suppliers/finance", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              command: "supplier.advance.record",
-              operationKey: "adv-op-0001",
-              advance: {},
+    for (const command of ["supplier.advance.record", "invoice.revise", "invoice.post", "invoice.cancel", "invoice.return"]) {
+      expect(
+        (
+          await postSupplierFinance(
+            new Request("http://localhost/api/inventory/suppliers/finance", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                command,
+                operationKey: "adv-op-0001",
+                advance: {},
+                document: {},
+                returnLine: {},
+              }),
             }),
-          }),
-        )
-      ).status,
-    ).toBe(403);
+          )
+        ).status,
+      ).toBe(403);
+    }
     expect(mocks.recordAdvance).not.toHaveBeenCalled();
+    expect(mocks.reviseInvoice).not.toHaveBeenCalled();
+    expect(mocks.postInvoice).not.toHaveBeenCalled();
+    expect(mocks.cancelInvoice).not.toHaveBeenCalled();
+    expect(mocks.returnInvoice).not.toHaveBeenCalled();
+  });
+
+  it("returns 503 when INVENTORY_INTEGRATION_ENABLED is disabled", async () => {
+    mocks.flagEnabled.mockReturnValue(false);
+    mocks.session.mockResolvedValue({ userId: 1, username: "admin1", role: "admin" });
+    const getRes = await getSupplierFinance(
+      new Request("http://localhost/api/inventory/suppliers/finance?orderId=11111111-1111-4111-8111-111111111111"),
+    );
+    expect(getRes.status).toBe(503);
+    expect((await getRes.json()).code).toBe("inventory_integration_disabled");
+
+    const postRes = await postSupplierFinance(
+      new Request("http://localhost/api/inventory/suppliers/finance", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ command: "invoice.post", operationKey: "op-disabled-1" }),
+      }),
+    );
+    expect(postRes.status).toBe(503);
+    expect((await postRes.json()).code).toBe("inventory_integration_disabled");
+    expect(mocks.postInvoice).not.toHaveBeenCalled();
+  });
+
+  it("dispatches invoice.revise, invoice.post, invoice.cancel, and invoice.return for admin", async () => {
+    const invoiceId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const digest = "b".repeat(64);
+    const actor = { userId: 1, username: "admin1", role: "admin" };
+    mocks.session.mockResolvedValue(actor);
+
+    mocks.reviseInvoice.mockResolvedValueOnce({ invoiceId, version: 2, digest, status: "matched", replayed: false });
+    const reviseRes = await postSupplierFinance(
+      new Request("http://localhost/api/inventory/suppliers/finance", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          command: "invoice.revise",
+          operationKey: "inv-rev-0001",
+          invoice: {
+            invoiceId,
+            expectedVersion: 1,
+            expectedDigest: digest,
+            reason: "Fix invoice line",
+            document: { id: invoiceId, version: 2 },
+          },
+        }),
+      }),
+    );
+    expect(reviseRes.status).toBe(200);
+    expect(mocks.reviseInvoice).toHaveBeenCalledWith(actor, "inv-rev-0001", {
+      invoiceId,
+      expectedVersion: 1,
+      expectedDigest: digest,
+      reason: "Fix invoice line",
+      document: { id: invoiceId, version: 2 },
+    });
+
+    mocks.postInvoice.mockResolvedValueOnce({ invoiceId, payableId: 55, status: "posted", replayed: false });
+    const postRes = await postSupplierFinance(
+      new Request("http://localhost/api/inventory/suppliers/finance", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          command: "invoice.post",
+          operationKey: "inv-post-0001",
+          invoice: {
+            invoiceId,
+            expectedVersion: 2,
+            expectedDigest: digest,
+            reason: "Approve matched invoice",
+          },
+        }),
+      }),
+    );
+    expect(postRes.status).toBe(200);
+    expect(mocks.postInvoice).toHaveBeenCalledWith(actor, "inv-post-0001", {
+      invoiceId,
+      expectedVersion: 2,
+      expectedDigest: digest,
+      reason: "Approve matched invoice",
+    });
+
+    mocks.cancelInvoice.mockResolvedValueOnce({ invoiceId, payableId: 55, adjustmentId: 9, status: "cancelled", replayed: false });
+    const cancelRes = await postSupplierFinance(
+      new Request("http://localhost/api/inventory/suppliers/finance", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          command: "invoice.cancel",
+          operationKey: "inv-cancel-0001",
+          invoice: {
+            invoiceId,
+            expectedVersion: 2,
+            expectedDigest: digest,
+            reason: "Supplier rescinded invoice",
+          },
+        }),
+      }),
+    );
+    expect(cancelRes.status).toBe(200);
+    expect(mocks.cancelInvoice).toHaveBeenCalledWith(actor, "inv-cancel-0001", {
+      invoiceId,
+      expectedVersion: 2,
+      expectedDigest: digest,
+      reason: "Supplier rescinded invoice",
+    });
+
+    const returnLine = {
+      invoiceLineId: "line-1",
+      receiptLineId: "33333333-3333-4333-8333-333333333333",
+      quantity: "2",
+      creditNote: "CN-01",
+      creditMinor: 2000,
+    };
+    mocks.returnInvoice.mockResolvedValueOnce({ invoiceId, payableId: 55, status: "returned", replayed: false });
+    const retRes = await postSupplierFinance(
+      new Request("http://localhost/api/inventory/suppliers/finance", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          command: "invoice.return",
+          operationKey: "inv-ret-0001",
+          invoice: {
+            invoiceId,
+            expectedVersion: 2,
+            expectedDigest: digest,
+            reason: "Damaged goods returned",
+            returnLine,
+          },
+        }),
+      }),
+    );
+    expect(retRes.status).toBe(201);
+    expect(mocks.returnInvoice).toHaveBeenCalledWith(actor, "inv-ret-0001", {
+      invoiceId,
+      expectedVersion: 2,
+      expectedDigest: digest,
+      reason: "Damaged goods returned",
+      returnLine,
+    });
+  });
+
+  it("maps supplier finance conflict codes to 409 and schema_not_ready to 503", async () => {
+    mocks.session.mockResolvedValue({ userId: 1, username: "admin1", role: "admin" });
+    const conflictCodes = [
+      "stale_version",
+      "invoice_already_posted",
+      "invoice_payment_reversal_required",
+      "invoice_source_mismatch",
+      "invoice_identity_mismatch",
+      "credit_exceeds_outstanding",
+      "credit_mismatch",
+      "return_exceeds_receipt",
+    ];
+    for (const code of conflictCodes) {
+      mocks.postInvoice.mockRejectedValueOnce(new InventoryDomainError(code, "raw conflict detail"));
+      const res = await postSupplierFinance(
+        new Request("http://localhost/api/inventory/suppliers/finance", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            command: "invoice.post",
+            operationKey: `op-${code}`,
+            invoice: {
+              invoiceId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+              expectedVersion: 1,
+              expectedDigest: "c".repeat(64),
+              reason: "Testing conflict map",
+            },
+          }),
+        }),
+      );
+      expect(res.status).toBe(409);
+      const body = await res.json();
+      expect(body.code).toBe(code);
+      expect(body.message).not.toContain("raw conflict detail");
+    }
+
+    mocks.postInvoice.mockRejectedValueOnce(new InventoryDomainError("schema_not_ready", "missing table"));
+    const readyRes = await postSupplierFinance(
+      new Request("http://localhost/api/inventory/suppliers/finance", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          command: "invoice.post",
+          operationKey: "op-schema-miss",
+          invoice: {
+            invoiceId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            expectedVersion: 1,
+            expectedDigest: "c".repeat(64),
+            reason: "Testing schema guard",
+          },
+        }),
+      }),
+    );
+    expect(readyRes.status).toBe(503);
+    expect((await readyRes.json()).code).toBe("schema_not_ready");
   });
 });
 
@@ -375,7 +599,7 @@ describe("Employee UI rendering & strict pricing/approval isolation", () => {
     expect(recHtml).not.toContain("INV-SYN-100");
     expect(recHtml).not.toContain("450");
 
-    // Accountant: sees invoices read-only, NO mutation form
+    // Accountant: sees invoices read-only, NO mutation forms or buttons
     mocks.useSession.mockReturnValue({ username: "acc1", role: "accountant" });
     const accHtml = renderToStaticMarkup(
       React.createElement(SupplierFinancePanel, { initialView: financeView }),
@@ -384,15 +608,60 @@ describe("Employee UI rendering & strict pricing/approval isolation", () => {
     expect(accHtml).toContain("INV-SYN-100");
     expect(accHtml).toContain("supplier-finance-readonly");
     expect(accHtml).not.toContain("supplier-advance-form");
+    expect(accHtml).not.toContain("supplier-advance-settle-form");
+    expect(accHtml).not.toContain("supplier-return-form");
+    expect(accHtml).not.toContain("supplier-invoice-actions");
 
-    // Admin: sees invoices AND advance form
+    // Admin: sees invoices AND all admin-only finance forms & actions
     mocks.useSession.mockReturnValue({ username: "admin1", role: "admin" });
     const adminHtml = renderToStaticMarkup(
       React.createElement(SupplierFinancePanel, {
-        initialView: { ...financeView, role: "admin", canMutate: true },
+        initialView: {
+          ...financeView,
+          role: "admin",
+          canMutate: true,
+          invoices: [
+            { ...financeView.invoices[0], canCancel: true, canReturn: true },
+          ],
+        },
       }),
     );
     expect(adminHtml).toContain("INV-SYN-100");
     expect(adminHtml).toContain("supplier-advance-form");
+    expect(adminHtml).toContain("supplier-advance-settle-form");
+    expect(adminHtml).toContain("supplier-return-form");
+    expect(adminHtml).toContain("supplier-invoice-cancel-btn");
+  });
+
+  it("hides procurement and supplier finance links in InventoryOverview when disabled and shows them when enabled", () => {
+    mocks.useSession.mockReturnValue({ username: "admin1", role: "admin" });
+    const dormantHtml = renderToStaticMarkup(
+      React.createElement(InventoryOverview, { integrationEnabled: false }),
+    );
+    expect(dormantHtml).not.toContain("/inventory/procurement");
+    expect(dormantHtml).not.toContain("/inventory/suppliers");
+
+    const enabledAdminHtml = renderToStaticMarkup(
+      React.createElement(InventoryOverview, { integrationEnabled: true }),
+    );
+    expect(enabledAdminHtml).toContain("/inventory/procurement/setup");
+    expect(enabledAdminHtml).toContain("/inventory/procurement/receiving");
+    expect(enabledAdminHtml).toContain("/inventory/suppliers");
+
+    mocks.useSession.mockReturnValue({ username: "acc1", role: "accountant" });
+    const enabledAccountantHtml = renderToStaticMarkup(
+      React.createElement(InventoryOverview, { integrationEnabled: true }),
+    );
+    expect(enabledAccountantHtml).toContain("/inventory/suppliers");
+    expect(enabledAccountantHtml).not.toContain("/inventory/procurement/setup");
+    expect(enabledAccountantHtml).not.toContain("/inventory/procurement/receiving");
+
+    mocks.useSession.mockReturnValue({ username: "rec1", role: "reception" });
+    const enabledReceptionHtml = renderToStaticMarkup(
+      React.createElement(InventoryOverview, { integrationEnabled: true }),
+    );
+    expect(enabledReceptionHtml).toContain("/inventory/procurement/receiving");
+    expect(enabledReceptionHtml).not.toContain("/inventory/procurement/setup");
+    expect(enabledReceptionHtml).not.toContain("/inventory/suppliers");
   });
 });

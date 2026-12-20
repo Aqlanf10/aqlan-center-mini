@@ -38,6 +38,11 @@ describe("patient appointment history index provenance", () => {
       "0159_ortho_followup_coverage.sql",
       "0160_ortho_adjustment_photos.sql",
       "0161_hr_staff_lifecycle_and_suspension.sql",
+      "0162_inventory_procurement.sql",
+      "0163_inventory_custody.sql",
+      "0164_inventory_supplier_finance.sql",
+      "0165_supplier_partial_returns.sql",
+      "0166_supplier_advances_and_opening_import.sql",
     ]);
   });
 

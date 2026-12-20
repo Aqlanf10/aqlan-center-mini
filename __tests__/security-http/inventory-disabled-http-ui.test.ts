@@ -1,8 +1,7 @@
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { chromium, type Browser } from "playwright";
 import { Client } from "pg";
-import { INVENTORY_PROCUREMENT_SQL } from "../../lib/inventory-domain/schema-proposal";
-import { INVENTORY_CUSTODY_SQL } from "../../lib/inventory-domain/custody-schema-proposal";
+import { INVENTORY_PARITY_RUNTIME_MIGRATIONS } from "../../lib/inventory-parity-schemas";
 import { authedGet, authedMutation, baseUrl, harness } from "./_server";
 let h: Awaited<ReturnType<typeof harness>>, db: Client, browser: Browser;
 beforeAll(async () => {
@@ -15,16 +14,23 @@ beforeAll(async () => {
   browser = await chromium.launch({ headless: true, ...(process.env.INVENTORY_CHROMIUM_EXECUTABLE ? { executablePath: process.env.INVENTORY_CHROMIUM_EXECUTABLE } : {}) });
 });
 afterAll(async () => { await browser?.close(); await db?.end(); });
-it("built main-schema application hides dormant links and rejects every new API command without proposal SQL", async () => {
+it("built application with registered 0162–0166 schema hides dormant links and rejects every new API command", async () => {
   const schema = async () => (await db.query("SELECT tablename FROM pg_tables WHERE schemaname='public' ORDER BY tablename")).rows;
   const before = await schema();
-  // Read proposal names only: never execute either SQL string in this suite.
-  const proposedTables = [...`${INVENTORY_PROCUREMENT_SQL}
-${INVENTORY_CUSTODY_SQL}`.matchAll(/CREATE TABLE IF NOT EXISTS (\w+)/g)].map(match => match[1]);
-  expect(proposedTables).toHaveLength(29);
-  for (const table of proposedTables) expect(before.map(row => row.tablename)).not.toContain(table);
+  const registeredTables = INVENTORY_PARITY_RUNTIME_MIGRATIONS.flatMap(migration =>
+    [...migration.sql.matchAll(/CREATE TABLE IF NOT EXISTS (\w+)/g)].map(match => match[1]),
+  );
+  expect(registeredTables).toHaveLength(39);
+  const existingTableNames = before.map(row => row.tablename);
+  for (const table of registeredTables) expect(existingTableNames).toContain(table);
   const count = async () => (await db.query("SELECT (SELECT count(*) FROM inventory_movements)::int AS movements, (SELECT count(*) FROM audit_log)::int AS audit")).rows[0];
   const beforeCounts = await count();
+  const watchedApiPaths = new Set([
+    "/api/inventory/procurement",
+    "/api/inventory/procurement/setup",
+    "/api/inventory/procurement/receiving",
+    "/api/inventory/suppliers/finance",
+  ]);
   for (const actor of [h.sessions.admin, h.sessions.doctorA, h.sessions.reception]) {
     for (const view of ["", "?view=catalog", "?view=workbench", "?view=custody"]) {
       const response = await authedGet(`/api/inventory/procurement${view}`, actor);
@@ -41,7 +47,7 @@ ${INVENTORY_CUSTODY_SQL}`.matchAll(/CREATE TABLE IF NOT EXISTS (\w+)/g)].map(mat
       const [name, ...value] = actor.cookie.split("=");
       await context.addCookies([{ name, value: value.join("="), url: baseUrl }]);
       const newRequests: string[] = [];
-      context.on("request", request => { if (new URL(request.url()).pathname === "/api/inventory/procurement") newRequests.push(request.url()); });
+      context.on("request", request => { if (watchedApiPaths.has(new URL(request.url()).pathname)) newRequests.push(request.url()); });
       try {
         const page = await context.newPage();
         const inventoryResponse = page.waitForResponse(response => new URL(response.url()).pathname === "/api/inventory" && response.request().method() === "GET");
@@ -54,7 +60,7 @@ ${INVENTORY_CUSTODY_SQL}`.matchAll(/CREATE TABLE IF NOT EXISTS (\w+)/g)].map(mat
         if (inventory.items.length) await page.getByRole("columnheader", { name: "المادة / البند", exact: true }).waitFor();
         else await page.getByText("لا توجد مواد مسجلة بالمخزن بعد.", { exact: true }).waitFor();
         expect(await page.getByText("جارٍ التحميل…", { exact: true }).count()).toBe(0);
-        expect(await page.locator('a[href^="/inventory/procurement"], a[href="/inventory/custody"]').count()).toBe(0);
+        expect(await page.locator('a[href^="/inventory/procurement"], a[href="/inventory/custody"], a[href="/inventory/suppliers"]').count()).toBe(0);
         for (const path of ["procurement", "procurement/review", "procurement/operations", "custody"]) {
           await page.goto(`${baseUrl}/inventory/${path}`);
           await page.getByTestId("inventory-integration-disabled").waitFor();
@@ -69,6 +75,37 @@ ${INVENTORY_CUSTODY_SQL}`.matchAll(/CREATE TABLE IF NOT EXISTS (\w+)/g)].map(mat
         }
         expect(newRequests).toEqual([]);
       } finally { await context.close(); }
+    }
+  }
+  // New separated I0–I3 routes also fail closed with 503 inventory_integration_disabled for authorized actors.
+  for (const response of [
+    await authedGet("/api/inventory/procurement/setup", h.sessions.admin),
+    await authedMutation("/api/inventory/procurement/setup", h.sessions.admin, "POST", JSON.stringify({ operationKey: "disabled-setup-check", input: { action: "policy.revise" } })),
+    await authedGet("/api/inventory/procurement/receiving", h.sessions.admin),
+    await authedGet("/api/inventory/procurement/receiving", h.sessions.reception),
+    await authedGet("/api/inventory/procurement/receiving", h.sessions.doctorA),
+    await authedMutation("/api/inventory/procurement/receiving", h.sessions.admin, "POST", JSON.stringify({ command: "receipt.post" })),
+    await authedMutation("/api/inventory/procurement/receiving", h.sessions.reception, "POST", JSON.stringify({ command: "receipt.post" })),
+    await authedGet("/api/inventory/suppliers/finance?orderId=00000000-0000-4000-8000-000000000001", h.sessions.admin),
+    await authedGet("/api/inventory/suppliers/finance?orderId=00000000-0000-4000-8000-000000000001", h.sessions.accountant),
+  ]) {
+    expect(response.status).toBe(503);
+    expect((await response.json()).code).toBe("inventory_integration_disabled");
+  }
+  for (const command of ["supplier.advance.record", "supplier.advance.settle", "opening.import", "invoice.post", "invoice.cancel", "invoice.return"]) {
+    const response = await authedMutation("/api/inventory/suppliers/finance", h.sessions.admin, "POST", JSON.stringify({ command, operationKey: "disabled-finance-check" }));
+    expect(response.status).toBe(503);
+    expect((await response.json()).code).toBe("inventory_integration_disabled");
+  }
+  // Unauthorized roles stay denied ahead of the dormant integration gate.
+  for (const [path, actors] of [
+    ["/api/inventory/procurement/setup", [h.sessions.doctorA, h.sessions.reception, h.sessions.accountant]],
+    ["/api/inventory/suppliers/finance", [h.sessions.doctorA, h.sessions.reception, h.sessions.accountant]],
+  ] as const) {
+    for (const actor of actors) {
+      const response = await authedMutation(path, actor, "POST", "{}");
+      expect(response.status).toBe(403);
+      expect((await response.json()).code).not.toBe("inventory_integration_disabled");
     }
   }
   expect((await authedGet("/api/inventory", h.sessions.admin)).status).toBe(200);

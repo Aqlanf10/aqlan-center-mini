@@ -1,6 +1,8 @@
 import { DOCTOR_REVOCATION_SQL } from "./doctor-revocation-schema";
 import { INVOICE_ADVANCE_ALLOCATIONS_SQL } from "./invoice-advance-allocation-schema";
 import { PARITY_BATCH2_RUNTIME_MIGRATIONS } from "./parity-batch2-schemas";
+import { INVENTORY_PARITY_RUNTIME_MIGRATIONS } from "./inventory-parity-schemas";
+import { protectInventoryHistoryForReset } from "./inventory-domain/reset-protection";
 import { readInsuranceJournalEntries } from "./insurance-db";
 import { auditDoctorWrite, DoctorAuditUnavailable } from "./doctor-revocation-delivery";
 import { STAFF_REVOCATION_SQL } from "./staff-revocation-schema";
@@ -2078,6 +2080,7 @@ export function ensureSchema(): Promise<void> {
     await applyRuntimeMigrationFiles(getPool(), HR_TEMPORAL_RUNTIME_MIGRATIONS);
     await applyOrthoAssessmentRuntime(getPool());
     await applyRuntimeMigrationFiles(getPool(), [...PARITY_BATCH2_RUNTIME_MIGRATIONS]);
+    await applyRuntimeMigrationFiles(getPool(), [...INVENTORY_PARITY_RUNTIME_MIGRATIONS]);
     await applyRuntimeMigrationFiles(getPool(), [{ version: "0067", name: "patient_appointment_history_index", filename: "0067_patient_appointment_history_index.sql", sql: PATIENT_APPOINTMENT_HISTORY_SQL, checksum: checksumOf(PATIENT_APPOINTMENT_HISTORY_SQL) }]);
 
 
@@ -14782,6 +14785,40 @@ const PAYABLE_SELECT = `
          b.source_type, b.as_of_date, b.reference, b.opening_reason
     FROM payables b JOIN parties t ON t.id = b.party_id`;
 
+export async function createPayableInTransaction(
+  client: DbClient,
+  input: {
+    partyId: number;
+    category: string;
+    description: string;
+    amountMinor: number;
+    currency: Currency;
+    baseCurrency: Currency;
+    exchangeRate: number;
+    labOrderId: number | null;
+    dueDate: string | null;
+    createdBy: string;
+  },
+): Promise<Payable | null> {
+  const baseAmount = toBaseAmount(
+    input.amountMinor, input.currency, input.baseCurrency, input.exchangeRate,
+  );
+  const { rows } = await client.query<{ id: number }>(
+    `INSERT INTO payables (party_id, category, description, amount_minor, currency,
+                           exchange_rate, base_amount_minor, base_currency, lab_order_id, due_date, created_by)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::int, $10::date, $11)
+     ON CONFLICT (lab_order_id) WHERE lab_order_id IS NOT NULL DO NOTHING
+     RETURNING id`,
+    [
+      input.partyId, input.category, input.description, input.amountMinor, input.currency,
+      input.exchangeRate, baseAmount, input.baseCurrency, input.labOrderId, input.dueDate, input.createdBy,
+    ],
+  );
+  if (!rows[0]) return null;
+  const { rows: full } = await client.query<PayableRow>(`${PAYABLE_SELECT} WHERE b.id = $1`, [rows[0].id]);
+  return full[0] ? toPayable(full[0]) : null;
+}
+
 export async function createPayable(input: {
   partyId: number;
   category: string;
@@ -16671,6 +16708,26 @@ export async function* backupSnapshotSqlLines(pool: Queryable): AsyncGenerator<s
     throw new Error("Managed patient numbering policy must be exportable");
   }
 
+  // Supplier number claims are reconstructed, not copied. Reject a snapshot
+  // before emitting any SQL if reconstruction would change the claim history.
+  if (tables.includes("supplier_invoice_number_claims")) {
+    const { rows } = await pool.query(`
+      WITH claims AS (
+        SELECT duplicate_key, invoice_id, first_version, document, created_by, created_at
+        FROM supplier_invoice_number_claims
+      ), sources AS (
+        SELECT duplicate_key, invoice_id, first_version, document, created_by, created_at
+        FROM inventory_supplier_number_sources
+      )
+      SELECT EXISTS (
+        (SELECT * FROM claims EXCEPT ALL SELECT * FROM sources)
+        UNION ALL
+        (SELECT * FROM sources EXCEPT ALL SELECT * FROM claims)
+      ) AS drift
+    `);
+    if (rows[0]?.drift !== false) throw new Error("supplier_number_reconstruction_drift");
+  }
+
   // الترتيب من مفاتيح القاعدة نفسها لا من قائمة مكتوبة بيد: قائمةٌ يدوية تنسى جدولًا
   // يُضاف غدًا، فتفشل الاستعادة بخطأ مفتاح أجنبي في أسوأ لحظة.
   const { rows: fkRows } = (await pool.query(
@@ -16712,6 +16769,10 @@ export async function* backupSnapshotSqlLines(pool: Queryable): AsyncGenerator<s
   // Reconciliation guards freeze these sources after the event header is restored.
   for (const dependency of ["plan_items", "plan_installments", "invoice_items"])
     dependsOn.get("agreement_reconciliations")?.add(dependency);
+  // Immutable supplier invoices must replay all accepted revisions before the
+  // payable link seals them; deferred posting guards validate both together.
+  if (dependsOn.has("supplier_invoice_revisions"))
+    dependsOn.get("supplier_invoice_payable_links")?.add("supplier_invoice_revisions");
   const ordered = insertionOrder(
     tables.map((table) => ({ table, dependsOn: [...(dependsOn.get(table) ?? [])] })),
   );
@@ -16736,6 +16797,10 @@ export async function* backupSnapshotSqlLines(pool: Queryable): AsyncGenerator<s
   const planVisitLinks: { itemId: number; visitId: number }[] = [];
 
   for (const table of ordered) {
+    if (table === "supplier_invoice_number_claims") {
+      yield `\n-- supplier_invoice_number_claims: verified exact reconstruction from immutable invoice sources\n`;
+      continue;
+    }
     const { rows: columnRows } = (await pool.query(
       `SELECT column_name, data_type, column_default, is_identity FROM information_schema.columns
         WHERE table_schema = 'public' AND table_name = $1
@@ -16760,6 +16825,9 @@ export async function* backupSnapshotSqlLines(pool: Queryable): AsyncGenerator<s
     // Immutable revisions must restore in stream order, never physical heap order.
     const restoreOrder = table === "debt_repayment_revisions" ? " ORDER BY arrangement_id, version"
       : table === "legacy_treatment_document_revisions" ? " ORDER BY document_id, version"
+      : table === "ortho_followup_coverage_revisions" ? " ORDER BY ortho_case_id, version"
+      : table === "invoice_archive_events" ? " ORDER BY invoice_id, version"
+      : table === "supplier_invoice_revisions" ? " ORDER BY invoice_id, version"
       : table === "hr_effective_revisions" ? " ORDER BY stream_id, revision" : "";
     const { rows } = await pool.query(`SELECT ${backupSelectColumns(columnRows)} FROM "${table}"${restoreOrder}`);
     yield `\n-- ${table} (${rows.length})\n`;
@@ -27918,6 +27986,7 @@ export async function resetClinicData<F>(
       const { rows: [parityHistory] } = await client.query<{ exists: boolean }>(
         `SELECT ${PARITY_IMMUTABLE_HISTORY_TABLES.map((table) => `EXISTS (SELECT 1 FROM ${table})`).join(" OR ")} AS exists`);
       if (parityHistory.exists) throw new ProtectedParityHistoryError();
+      const emptyInventoryTables = await protectInventoryHistoryForReset(client);
       await client.query(`SELECT pg_advisory_xact_lock(hashtext('patient_import'))`);
       await client.query(`LOCK TABLE ${RESET_WIPE_TABLES.join(", ")} IN EXCLUSIVE MODE`);
 
@@ -27935,7 +28004,8 @@ export async function resetClinicData<F>(
       // The receipt table is KEEP, never an unconditional wipe target. It is
       // provably empty under the held lock; including it satisfies the movement
       // FK. The table trigger rechecks emptiness under TRUNCATE's stronger lock.
-      await client.query(`TRUNCATE TABLE ${RESET_WIPE_TABLES.join(", ")}, inventory_purchase_receipts, ${AGREEMENT_HISTORY_TABLES.join(", ")}, ${COLLECTION_ATTEMPT_HISTORY_TABLES.join(", ")}, ${PARITY_IMMUTABLE_HISTORY_TABLES.join(", ")} RESTART IDENTITY`);
+      const extraEmptyTruncate = emptyInventoryTables.length ? `, ${emptyInventoryTables.join(", ")}` : "";
+      await client.query(`TRUNCATE TABLE ${RESET_WIPE_TABLES.join(", ")}, inventory_purchase_receipts, ${AGREEMENT_HISTORY_TABLES.join(", ")}, ${COLLECTION_ATTEMPT_HISTORY_TABLES.join(", ")}, ${PARITY_IMMUTABLE_HISTORY_TABLES.join(", ")}${extraEmptyTruncate} RESTART IDENTITY`);
       for (const sequence of RESET_SEQUENCES) {
         await client.query(`ALTER SEQUENCE ${sequence} RESTART WITH 1`);
       }

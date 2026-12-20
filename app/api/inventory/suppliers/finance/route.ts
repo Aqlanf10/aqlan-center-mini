@@ -11,7 +11,12 @@ import {
 import {
   SUPPLIER_FINANCE_READ_ROLES,
   SUPPLIER_FINANCE_WRITE_ROLES,
+  cancelSupplierInvoice,
+  postSupplierInvoice,
   readSupplierFinanceView,
+  returnSupplierInvoiceLine,
+  reviseSupplierInvoice,
+  type InvoiceVersionExpectation,
 } from "@/lib/inventory-domain/supplier-finance";
 import {
   recordSupplierOrderAdvance,
@@ -23,6 +28,8 @@ import {
   importHistoricalInventoryBalances,
   type HistoricalBalanceImportInput,
 } from "@/lib/inventory-domain/historical-balance-import";
+import type { SupplierInvoiceRevision } from "@/lib/inventory-domain/procurement";
+import type { SupplierReturnInput } from "@/lib/inventory-domain/supplier-return";
 import { InventoryDomainError, invariant } from "@/lib/inventory-domain/quantities";
 
 export const dynamic = "force-dynamic";
@@ -39,6 +46,14 @@ const CONFLICT_CODES = new Set([
   "idempotency_conflict",
   "invoice_not_posted",
   "invoice_cancelled",
+  "stale_version",
+  "invoice_already_posted",
+  "invoice_payment_reversal_required",
+  "invoice_source_mismatch",
+  "invoice_identity_mismatch",
+  "credit_exceeds_outstanding",
+  "credit_mismatch",
+  "return_exceeds_receipt",
 ]);
 
 function failure(error: unknown) {
@@ -148,13 +163,36 @@ export async function POST(request: Request) {
         { status: 201, headers: NO_STORE },
       );
     }
-    if (command === "invoice.post" || command === "invoice.cancel" || command === "invoice.return") {
+    if (command === "invoice.revise") {
+      const input = (source.invoice ?? source.document) as (InvoiceVersionExpectation & { document: SupplierInvoiceRevision }) | undefined;
+      invariant(input && typeof input === "object", "invalid_document", "Invoice revision object is required");
       return NextResponse.json(
-        {
-          code: "schema_not_ready",
-          message: "ترحيل/إلغاء/إشعار دائن فواتير الموردين بانتظار اعتماد الترحيل المقترح وتصدير createPayableInTransaction.",
-        },
-        { status: 503, headers: NO_STORE },
+        await reviseSupplierInvoice(actor, source.operationKey, input),
+        { status: 200, headers: NO_STORE },
+      );
+    }
+    if (command === "invoice.post") {
+      const input = (source.invoice ?? source.document) as InvoiceVersionExpectation | undefined;
+      invariant(input && typeof input === "object", "invalid_document", "Invoice posting object is required");
+      return NextResponse.json(
+        await postSupplierInvoice(actor, source.operationKey, input),
+        { status: 200, headers: NO_STORE },
+      );
+    }
+    if (command === "invoice.cancel") {
+      const input = (source.invoice ?? source.document) as InvoiceVersionExpectation | undefined;
+      invariant(input && typeof input === "object", "invalid_document", "Invoice cancellation object is required");
+      return NextResponse.json(
+        await cancelSupplierInvoice(actor, source.operationKey, input),
+        { status: 200, headers: NO_STORE },
+      );
+    }
+    if (command === "invoice.return") {
+      const input = (source.invoice ?? source.document) as (InvoiceVersionExpectation & { returnLine?: SupplierReturnInput }) | undefined;
+      invariant(input && typeof input === "object", "invalid_document", "Invoice return object is required");
+      return NextResponse.json(
+        await returnSupplierInvoiceLine(actor, source.operationKey, input),
+        { status: 201, headers: NO_STORE },
       );
     }
     throw new InventoryDomainError("invalid_command", "Unsupported supplier finance command");
