@@ -1,7 +1,11 @@
 import { DOCTOR_REVOCATION_SQL } from "./doctor-revocation-schema";
+import { INVOICE_ADVANCE_ALLOCATIONS_SQL } from "./invoice-advance-allocation-schema";
+import { PARITY_BATCH2_RUNTIME_MIGRATIONS } from "./parity-batch2-schemas";
+import { readInsuranceJournalEntries } from "./insurance-db";
 import { auditDoctorWrite, DoctorAuditUnavailable } from "./doctor-revocation-delivery";
 import { STAFF_REVOCATION_SQL } from "./staff-revocation-schema";
 import { StaffAuditUnavailable } from "./staff-revocation-delivery";
+import { PRESCRIPTION_DOCTOR_SNAPSHOT_SQL, RADIOLOGY_REQUESTS_SQL } from "./clinical-issuance-schema";
 import { hasWorkspaceLimits, isolatedWorkspaceLimits } from "./ortho-workspace-limits";
 import { provenDoctorRevocations } from "./doctor-revocation";
 import { isIsolatedDoctorPermissionChange, doctorPermissionAuditChanges } from "./doctor-permission-audit";
@@ -123,7 +127,7 @@ import { CHANNELS, SECRET_FIELDS, mergeSecrets, primarySecret, withDefaults as c
 import { decryptSecret, encryptSecret } from "./secretbox";
 import type { Referral, ReferralDraft } from "./referrals";
 import { LAB_READINESS_STATUSES, type PatientLabWork } from "./lab-readiness";
-import { AGREEMENT_HISTORY_TABLES, COLLECTION_ATTEMPT_HISTORY_TABLES, PURCHASE_RESET_FENCE, ProtectedAgreementHistoryError, ProtectedCollectionAttemptHistoryError, ProtectedPurchaseHistoryError, RESET_SEQUENCES, RESET_WIPE_TABLES } from "./clinic-reset";
+import { AGREEMENT_HISTORY_TABLES, COLLECTION_ATTEMPT_HISTORY_TABLES, PARITY_IMMUTABLE_HISTORY_TABLES, PURCHASE_RESET_FENCE, ProtectedAgreementHistoryError, ProtectedCollectionAttemptHistoryError, ProtectedParityHistoryError, ProtectedPurchaseHistoryError, RESET_SEQUENCES, RESET_WIPE_TABLES } from "./clinic-reset";
 import { classifyImportRows, importSummary, type ImportRow } from "./patient-import";
 import {
   planFromRows, planLegacyImport,
@@ -2063,6 +2067,9 @@ export function ensureSchema(): Promise<void> {
     await applyRuntimeMigrationFiles(getPool(), [{ version: "0146", name: "document_photo_appearance", filename: "0146_document_photo_appearance.sql", sql: DOCUMENT_PHOTO_APPEARANCE_SQL, checksum: checksumOf(DOCUMENT_PHOTO_APPEARANCE_SQL) }]);
     await applyRuntimeMigrationFiles(getPool(), [{ version: "0147", name: "doctor_revocation_evidence", filename: "0147_doctor_revocation_evidence.sql", sql: DOCTOR_REVOCATION_SQL, checksum: checksumOf(DOCTOR_REVOCATION_SQL) }]);
     await applyRuntimeMigrationFiles(getPool(), [{ version: "0148", name: "staff_revocation_evidence", filename: "0148_staff_revocation_evidence.sql", sql: STAFF_REVOCATION_SQL, checksum: checksumOf(STAFF_REVOCATION_SQL) }]);
+    await applyRuntimeMigrationFiles(getPool(), [{ version: "0149", name: "prescription_doctor_snapshot", filename: "0149_prescription_doctor_snapshot.sql", sql: PRESCRIPTION_DOCTOR_SNAPSHOT_SQL, checksum: checksumOf(PRESCRIPTION_DOCTOR_SNAPSHOT_SQL) }]);
+    await applyRuntimeMigrationFiles(getPool(), [{ version: "0150", name: "radiology_requests", filename: "0150_radiology_requests.sql", sql: RADIOLOGY_REQUESTS_SQL, checksum: checksumOf(RADIOLOGY_REQUESTS_SQL) }]);
+    await applyRuntimeMigrationFiles(getPool(), [{ version: "0151", name: "invoice_advance_allocations", filename: "0151_invoice_advance_allocations.sql", sql: INVOICE_ADVANCE_ALLOCATIONS_SQL, checksum: checksumOf(INVOICE_ADVANCE_ALLOCATIONS_SQL) }]);
     await getPool().query(HR_STAFF_SQL);
     await getPool().query(HR_TASKS_SQL);
     await getPool().query(HR_CONTRACTS_ATTENDANCE_LEAVES_SQL);
@@ -2070,6 +2077,7 @@ export function ensureSchema(): Promise<void> {
     await getPool().query(HR_PAYROLL_INTEGRITY_SQL);
     await applyRuntimeMigrationFiles(getPool(), HR_TEMPORAL_RUNTIME_MIGRATIONS);
     await applyOrthoAssessmentRuntime(getPool());
+    await applyRuntimeMigrationFiles(getPool(), [...PARITY_BATCH2_RUNTIME_MIGRATIONS]);
     await applyRuntimeMigrationFiles(getPool(), [{ version: "0067", name: "patient_appointment_history_index", filename: "0067_patient_appointment_history_index.sql", sql: PATIENT_APPOINTMENT_HISTORY_SQL, checksum: checksumOf(PATIENT_APPOINTMENT_HISTORY_SQL) }]);
 
 
@@ -7452,30 +7460,8 @@ export async function setLabOrderStatus(
        context?.actor ?? "system", context?.actorRole ?? null],
     );
 
-    /* الإلغاء يعيد الاعتراف المالي: إرساليةٌ أُلغيت قبل سدادها لا تبقى دَينًا على
-     * العيادة — الالتزام غير المسدد (لا سند صرف يشير إليه) يُمحى معها ويصير العمل
-     * «معفى»، والمسدَّد يبقى أثرًا للتدقيق فالمال خرج فعلًا ولا يُمحو الإلغاءُ السريري
-     * سجلَه المحاسبي. */
-    if (status === "cancelled" && current.payable_id) {
-      const { rows: paidRows } = await client.query<{ count: string }>(
-        `SELECT ((SELECT COUNT(*) FROM expenses WHERE payable_id = $1)
-               + (SELECT COUNT(*) FROM expense_payable_allocations WHERE payable_id = $1))::text AS count`,
-        [current.payable_id],
-      );
-      const paidCount = Number(paidRows[0]?.count ?? 0);
-      if (paidCount === 0) {
-        await client.query(`DELETE FROM payables WHERE id = $1`, [current.payable_id]);
-        await client.query(
-          `UPDATE lab_orders SET payable_id = NULL, financial_status = 'exempt' WHERE id = $1`,
-          [id],
-        );
-      } else {
-        await client.query(
-          `UPDATE lab_orders SET financial_status = 'paid' WHERE id = $1 AND financial_status <> 'paid'`,
-          [id],
-        );
-      }
-    }
+    // Operational cancellation preserves payable linkage and financial status.
+    // Any waiver or settlement is a separate financial command.
 
     // الاعتراف بالالتزام عند الاستلام أو التركيب — إن لم يكن قد وُلد عند الإنشاء.
     if (
@@ -7681,18 +7667,11 @@ export async function setLabOrderDueDate(
   });
 }
 
-/**
- * حذف أمر مختبر نهائيًا — سلطة المدير وحده (الطلب الخاطئ المكرر مثلًا).
- *
- * قاعدة الدستور: ما دخل الدفاتر لا يُمحى بصمت. الالتزام المسدَّد (له سند صرف
- * يشير إليه) يمنع الحذف — الصحيح هناك الإلغاء السريري (setLabOrderStatus بـ
- * cancelled) ويبقى الأثر المالي. أما غير المسدَّد فيُحذف التزامُه مع الطلب داخل
- * معاملة واحدة، وسجل التدقيق يحمل صورة الطلب المحذوف كي يبقى للأثر شهادة.
- */
+/** Permanently remove only an erroneous, never-sent draft without accounting history. */
 export async function deleteLabOrder(
   id: number,
   context: { actor: string; actorRole?: string | null; reason?: string | null },
-): Promise<{ ok: boolean; reason?: "not_found" | "settled" | "reason_required" }> {
+): Promise<{ ok: boolean; reason?: "not_found" | "settled" | "protected_history" | "reason_required" }> {
   await ensureSchema();
   const client = await getPool().connect();
   let snapshot: Record<string, unknown> | null = null;
@@ -7702,9 +7681,10 @@ export async function deleteLabOrder(
       id: number; patient_id: number; lab_name: string; work_type: string;
       status: string; cost_minor: string | null; cost_currency: string | null;
       payable_id: number | null; tooth_numbers: string | null; sent_date: Date;
+      financial_status: string; is_posted: boolean;
     }>(
       `SELECT id, patient_id, lab_name, work_type, status, cost_minor, cost_currency,
-              payable_id, tooth_numbers, sent_date
+              payable_id, tooth_numbers, sent_date, financial_status, is_posted
          FROM lab_orders WHERE id = $1 FOR UPDATE`,
       [id],
     );
@@ -7725,30 +7705,32 @@ export async function deleteLabOrder(
       reason: context.reason ?? null,
     };
 
-    if (current.payable_id) {
-      const { rows: paidRows } = await client.query<{ count: string }>(
-        `SELECT ((SELECT COUNT(*) FROM expenses WHERE payable_id = $1)
-               + (SELECT COUNT(*) FROM expense_payable_allocations WHERE payable_id = $1))::text AS count`,
-        [current.payable_id],
-      );
-      if (Number(paidRows[0]?.count ?? 0) > 0) {
-        await client.query("ROLLBACK");
-        return { ok: false, reason: "settled" };
-      }
+    const { rows: [history] } = await client.query<{ has_payable: boolean; has_settlement: boolean; was_not_draft: boolean }>(
+      `WITH linked_payables AS (
+         SELECT id FROM payables WHERE id = $2 OR lab_order_id = $1
+       )
+       SELECT EXISTS (SELECT 1 FROM linked_payables) OR $2::int IS NOT NULL AS has_payable,
+              (EXISTS (SELECT 1 FROM expenses WHERE payable_id = $2 OR payable_id IN (SELECT id FROM linked_payables))
+               OR EXISTS (SELECT 1 FROM expense_payable_allocations WHERE payable_id = $2 OR payable_id IN (SELECT id FROM linked_payables))) AS has_settlement,
+              EXISTS (SELECT 1 FROM lab_order_tracking WHERE lab_order_id = $1
+                AND (from_status <> 'needed' OR to_status <> 'needed')) AS was_not_draft`,
+      [id, current.payable_id],
+    );
+    if (history.has_settlement) {
+      await client.query("ROLLBACK");
+      return { ok: false, reason: "settled" };
     }
-    /* (FIA-3) الحذف النهائي يمحو أمرًا وأثره المالي غير المسدَّد — سببه إلزاميٌّ في الخادم نفسه لا
-       في الشاشة وحدها (الإلغاء الطبيعي ليس حذفًا وله مساره). بعد فحص الوجود والتسوية: رسالتهما أدق. */
+    if (
+      current.status !== "needed" || history.was_not_draft || history.has_payable ||
+      !["pending_post", "pending_delivery"].includes(current.financial_status) ||
+      (current.is_posted && Number(current.cost_minor ?? 0) > 0)
+    ) {
+      await client.query("ROLLBACK");
+      return { ok: false, reason: "protected_history" };
+    }
     if ((context.reason?.trim().length ?? 0) < 3) {
       await client.query("ROLLBACK");
       return { ok: false, reason: "reason_required" };
-    }
-    if (current.payable_id) {
-      /* سندات الصرف تشير إلى الالتزام بلا مفتاح أجنبي (تاريخٌ يُقرأ لا يُدار) —
-         نُفرغ الإشارة أولًا ثم يُحذف الالتزام نفسه. */
-      await client.query(`UPDATE expenses SET payable_id = NULL WHERE payable_id = $1`, [
-        current.payable_id,
-      ]);
-      await client.query(`DELETE FROM payables WHERE id = $1`, [current.payable_id]);
     }
     // أحداث التتبع والطلب نفسه (التتالي يشيل الأول لكن الصريح أوضح للقارئ).
     await client.query(`DELETE FROM lab_order_tracking WHERE lab_order_id = $1`, [id]);
@@ -16324,6 +16306,8 @@ export async function journalEntries(from: string, to: string, queryRunner?:DbCl
     manualById.set(row.id, entry);
   }
   entries.push(...manualById.values());
+  const insuranceEntries = await readInsuranceJournalEntries(pool, from, to);
+  entries.push(...insuranceEntries);
 
   // قيدٌ لا يتوازن (داخل كل عملة) لا يدخل الدفاتر: وجوده يُفسد ميزان المراجعة كله ويجعل تتبّع
   // الخلل مستحيلًا بعد شهور. وهو مستحيل من قواعد الترحيل، لكنه ممكن من قيد يدوي قديم.
@@ -24517,8 +24501,9 @@ export async function savePrescription(
   await ensureSchema();
   const { rows } = await getPool().query<PrescriptionRow>(
     `INSERT INTO prescriptions
-       (patient_id, visit_id, diagnosis, notes, instructions_lang, items, created_by, doctor_party_id)
-     VALUES ($1, $2::int, $3, $4, $5, $6::jsonb, $7, $8::int)
+       (patient_id, visit_id, diagnosis, notes, instructions_lang, items, created_by, doctor_party_id, prescribing_doctor_name)
+     VALUES ($1, $2::int, $3, $4, $5, $6::jsonb, $7, $8::int,
+       (SELECT NULLIF(btrim(name), '') FROM parties WHERE id = $8::int AND kind = 'doctor'))
      RETURNING ${PRESCRIPTION_COLUMNS}`,
     [draft.patientId, draft.visitId, draft.diagnosis, draft.notes,
       draft.instructionsLang, JSON.stringify(draft.items), actor,
@@ -27937,6 +27922,10 @@ export async function resetClinicData<F>(
       const { rows: [attemptHistory] } = await client.query<{ exists: boolean }>(
         `SELECT ${COLLECTION_ATTEMPT_HISTORY_TABLES.map((table) => `EXISTS (SELECT 1 FROM ${table})`).join(" OR ")} AS exists`);
       if (attemptHistory.exists) throw new ProtectedCollectionAttemptHistoryError();
+      await client.query(`LOCK TABLE ${PARITY_IMMUTABLE_HISTORY_TABLES.join(", ")} IN EXCLUSIVE MODE`);
+      const { rows: [parityHistory] } = await client.query<{ exists: boolean }>(
+        `SELECT ${PARITY_IMMUTABLE_HISTORY_TABLES.map((table) => `EXISTS (SELECT 1 FROM ${table})`).join(" OR ")} AS exists`);
+      if (parityHistory.exists) throw new ProtectedParityHistoryError();
       await client.query(`SELECT pg_advisory_xact_lock(hashtext('patient_import'))`);
       await client.query(`LOCK TABLE ${RESET_WIPE_TABLES.join(", ")} IN EXCLUSIVE MODE`);
 
@@ -27954,7 +27943,7 @@ export async function resetClinicData<F>(
       // The receipt table is KEEP, never an unconditional wipe target. It is
       // provably empty under the held lock; including it satisfies the movement
       // FK. The table trigger rechecks emptiness under TRUNCATE's stronger lock.
-      await client.query(`TRUNCATE TABLE ${RESET_WIPE_TABLES.join(", ")}, inventory_purchase_receipts, ${AGREEMENT_HISTORY_TABLES.join(", ")}, ${COLLECTION_ATTEMPT_HISTORY_TABLES.join(", ")} RESTART IDENTITY`);
+      await client.query(`TRUNCATE TABLE ${RESET_WIPE_TABLES.join(", ")}, inventory_purchase_receipts, ${AGREEMENT_HISTORY_TABLES.join(", ")}, ${COLLECTION_ATTEMPT_HISTORY_TABLES.join(", ")}, ${PARITY_IMMUTABLE_HISTORY_TABLES.join(", ")} RESTART IDENTITY`);
       for (const sequence of RESET_SEQUENCES) {
         await client.query(`ALTER SEQUENCE ${sequence} RESTART WITH 1`);
       }

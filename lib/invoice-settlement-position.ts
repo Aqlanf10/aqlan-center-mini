@@ -1,4 +1,5 @@
 import {readCurrencyReclassificationEvidence} from "./invoice-currency-evidence";
+import {readInvoiceAdvanceAllocations,InvoiceAdvanceAllocationError} from "./invoice-advance-allocation";
 import {createHash} from "node:crypto";
 import type {DbClient} from "./db";
 import {CLINIC_BASE_CURRENCY,isCurrency,requireCurrency,settlePaymentMinor,type Currency} from "./money";
@@ -62,14 +63,20 @@ export async function readInvoiceSettlementPosition(client:DbClient,target:{pati
     const value=settlePaymentMinor({id:payment.id,currency,amountMinor:safe(payment.amount_minor),baseAmountMinor:safe(payment.base_amount_minor)},target.currency);
     settledMinor=safe(settledMinor+(payment.kind==="refund"?-value:value));
   }
+  let advance;
+  try{advance=await readInvoiceAdvanceAllocations(client,{patientId:target.patientId,currency:target.currency,lineageInvoiceIds});}
+  catch(error){if(error instanceof InvoiceAdvanceAllocationError)throw new InvoiceSettlementError();throw error;}
+  settledMinor=safe(settledMinor+advance.effectiveSettledMinor);
+  const paymentIds=advance.paymentIds.length?[...new Set([...payments.map(row=>row.id),...advance.paymentIds])].sort((a,b)=>a-b):payments.map(row=>row.id);
   const totalMinor=safe(current.total_minor),discountMinor=safe(current.discount_minor);
   if(totalMinor<0||discountMinor<0||discountMinor>totalMinor)throw new InvoiceSettlementError();
   const available=current.status!=="cancelled",principalMinor=available?totalMinor-discountMinor:0;
   const sourceSnapshot={invoiceId:current.id,patientId:current.patient_id,currency:current.base_currency,totalMinor,discountMinor,cancelled:!available,
     lineage:invoices.map(row=>({id:row.id,patientId:row.patient_id,currency:row.base_currency,totalMinor:safe(row.total_minor),discountMinor:safe(row.discount_minor),status:row.status})),
     corrections:edges.map(({original_currency,...edge})=>original_currency?{...edge,original_currency}:edge),payments,
-    ...(reclassifications.length?{reclassifications}:{} )};
+    ...(reclassifications.length?{reclassifications}:{} ),
+    ...(advance.allocations.length?{advanceAllocations:advance.allocations,...(advance.refunds.length?{advanceRefunds:advance.refunds}:{})}:{})};
   const proofHash=createHash("sha256").update(JSON.stringify(sourceSnapshot)).digest("hex");
   return {...target,principalMinor,settledMinor,remainingMinor:Math.max(0,principalMinor-settledMinor),creditMinor:Math.max(0,settledMinor-principalMinor),available,
-    lineageInvoiceIds,paymentIds:payments.map(row=>row.id),proofHash,sourceSnapshot};
+    lineageInvoiceIds,paymentIds,proofHash,sourceSnapshot};
 }

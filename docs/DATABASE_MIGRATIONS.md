@@ -681,3 +681,32 @@ or mixed grant/revocation fails closed with HTTP 503.
   **forbidden** whenever any rows exist. Pre-use teardown is permitted only on
   an unused isolated database with zero rows after verifying no undelivered
   revocations remain.
+
+### `0149_prescription_doctor_snapshot.sql` — Prescription prescribing doctor snapshot (`prescribing_doctor_name`)
+
+Purely additive column on `prescriptions` (`ALTER TABLE prescriptions ADD COLUMN IF NOT EXISTS prescribing_doctor_name TEXT;`). Captures the immutable active doctor name snapshot at issuance time without altering existing rows.
+
+### `0150_radiology_requests.sql` — Radiology requests (`radiology_requests`)
+
+Purely additive table storing patient radiology orders (`patient_id`, `doctor_party_id`, `doctor_name`, `center_name`, `requested_study`, `created_by`, `created_at`, `request_key` with idempotent uniqueness per `(patient_id, created_by, request_key)`).
+
+### Coordinated Review Pack (`0151`–`0161`)
+
+All migrations below are additive, idempotent (safe after `stage-recovery` `0074`/`0079`/`0081`/`0082`), and registered byte-for-byte in `ensureSchema()`. `0148`, `0149`, and `0150` remain unmodified. Inventory supplier-finance/returns/advances DDL proposals remain isolated under `docs/proposals/parity-migrations/` until base procurement (`0083`/`0084`) numbering is approved.
+
+| Version | File | Feature | Dependency | SHA-256 |
+| --- | --- | --- | --- | --- |
+| `0151` | `0151_invoice_advance_allocations.sql` | Transactional advance allocation (non-cash append-only link) | `0005`, `0061` | `38ab1e8a2b01b38ce2bad375aa833932f287fd060bfb3aa5d28f93389b1b8966` |
+| `0152` | `0152_invoice_archive.sql` | Invoice archive/restore immutable events & rejections (F2) | `0001` (idempotent over `stage-recovery/0081`) | `3b21ba95cbf250c5ad4e98b43f26f8db2b743332eb0a63cf73a85716f64de369` |
+| `0153` | `0153_invoice_service_additions.sql` | Separate-document invoice add-service evidence & rejections (F3) | `0001` (idempotent over `stage-recovery/0082`) | `27b35fe9d6780e181e55429e8510d97e5d4109de14a60cf035fb9aa0e265b352` |
+| `0154` | `0154_insurance_billing.sql` | Insurance companies, approvals, append-only payments (F4a) | `0001` | `c79563bbe026cd54284f368445d5dacb7bee8908af8bb8a180bf9df33c779bf9` |
+| `0155` | `0155_insurance_company_settings.sql` | Insurance coverage rules & GL mapping (F4b) | `0154` | `dccfc3a80ad19e4545f4795157067073c1075a91006cb5436d011a2cd2a1126d` |
+| `0156` | `0156_lab_work_intents.sql` | Explicit lab work identities & deferred graph (L1a) | `0061` (idempotent over `stage-recovery/0074`) | `84c3f438a9099927129f10fd110e450059f28ba555ea6195da0039d022cf909d` |
+| `0157` | `0157_lab_dispatch_and_units.sql` | `multi_crown` & revocable dispatch task grants (L1b) | `0156`, `0046` | `b15da758cbaa5fd0a98f47a3b54c94f31ba8d653b50d3680e86c3518fd408980` |
+| `0158` | `0158_lab_operations_custody_and_agreements.sql` | 8-step custody + 9th doctor close, exceptions, drawer audits, agreements (L2–L6) | `0001` | `39d6b2a8d61ac7701504322f86310800bb60d9b8566009de243191bc02076227` |
+| `0159` | `0159_ortho_followup_coverage.sql` | Routine ortho follow-up coverage revisions & signed proof (O1) | `0051` (idempotent over `stage-recovery/0079`) | `a394b876938d272b2410c608f4169a9b156affeaa735c6928d0a8652f161622a` |
+| `0160` | `0160_ortho_adjustment_photos.sql` | Adjustment multi-photo album & lock/reopen governance (O2–O3) | `0051` | `c2998ee23867f9dc174f602a92cb1ec9123e43eb320abd9fb07f6b1a78d56be9` |
+| `0161` | `0161_hr_staff_lifecycle_and_suspension.sql` | Security login suspensions & HR service terminations tables (H2) | `0045` | `50c2e72a6056336db538015cc8d110bb81fad57ca0b48f0dd28bdc8e60a9e4d3` |
+
+- **Rollback plan:** Before upgrading Staging/Production, take a full verified backup. Rolling back application code leaves additive tables and `schema_migrations` entries intact; **never** drop history tables or delete rows from append-only tables (`invoice_advance_allocations`, `invoice_archive_events`, `invoice_service_additions`, `lab_custody_handoffs`, `ortho_followup_coverage_revisions`). Full schema rollback is performed only by restoring the pre-upgrade backup onto an isolated database.
+

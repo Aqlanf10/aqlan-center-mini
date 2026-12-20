@@ -164,6 +164,7 @@ async function fixture(width: number) {
       if (target === prefix + "/historical-documents") { await json(route, { documents: [] }); return; }
       if (target === prefix + "/debt-repayments") { await json(route, { patientId: id, arrangements: [], targets: [] }); return; }
       if (target === prefix + "/documents") { await json(route, { documents: [], storageReady: false, storageMessage: null }); return; }
+      if (target === prefix + "/radiology") { await json(route, { canIssue: false, requestScope: null, orders: [] }); return; }
       if (target === `/api/visits/readiness?patientId=${id}`) { await json(route, { visit: null }); return; }
     }
     if (["/api/services", "/api/visits", "/api/booking-requests?status=new"].includes(target)) { await json(route, []); return; }

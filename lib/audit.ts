@@ -15,7 +15,12 @@
 
 /** الأفعال المسجَّلة. قائمة مغلقة عمدًا: نصٌّ حرّ يجعل السجل غير قابل للتصفية. */
 export type AuditAction =
-  | "invoice.create" | "invoice.cancel" | "invoice.correct" | "invoice.status"
+  | "invoice.create" | "invoice.cancel" | "invoice.correct" | "invoice.status" | "invoice.advance_allocate"
+  | "invoice.archive" | "invoice.restore" | "invoice.service_add"
+  | "accounting.trial_balance.check" | "accounting.trial_balance.imbalance"
+  | "insurance.company.create" | "insurance.company.update"
+  | "insurance.approval.create" | "insurance.approval.void"
+  | "insurance.payment.create" | "insurance.payment.refund"
   | "payment.create" | "payment.refund" | "payment.idempotent_replay"
   | "payment.recover_installment" | "payment.attempt_retire"
   | "debt_repayment.create" | "debt_repayment.revise" | "debt_repayment.cancel" | "debt_repayment.collect"
@@ -118,21 +123,21 @@ export type AuditAction =
   // ── من مستودع الوكيل الآخر: بوابة التسعير، نسب الإهلاك، الوصفات، النسخة الكاملة ──
   | "services.price_batch" | "services.provisional"
   | "material_rate.set" | "material_rate.clear"
-  | "prescription.create" | "prescription.void"
+  | "prescription.create" | "prescription.void" | "radiology.create"
   | "referral.create" | "referral.complete" | "referral.cancel"
   /* (REF-1) خطوات الإحالة الداخلية. */
   | "referral.accept" | "referral.decline" | "referral.schedule" | "referral.return"
   /* (REF-2) خطوات النظام: الوصول، والتقدّم بالتوقيع، وعودة الإحالة لانتظار الحجز. */
   | "referral.arrive" | "referral.progress" | "referral.unschedule"
   /* (CASE-MODEL-1) الحالات التخصصية وقائمة المشاكل وترتيب بنود الخطة واعتمادياتها. */
-  | "case.create" | "case.status" | "problem.create" | "problem.status"
+  | "case.create" | "case.status" | "case.responsibility_change" | "problem.create" | "problem.status"
   | "plan.item_case" | "plan.dependency_add" | "plan.dependency_remove" | "plan.dependency_override"
   | "plan.item_add" | "plan.item_update" | "plan.item_remove"
   /* (PAT-4) العائلات والضامن — معلومةٌ لا مال. */
   /* (ENDO-2) علاج العصب: فتح النوبة، حفظ سجل زيارة، ملحق، تغيير الحالة، قرار التاج. */
   | "endo.open" | "endo.visit_save" | "endo.addendum" | "endo.status" | "endo.crown"
   | "family.create" | "family.link" | "family.unlink" | "family.guarantor" | "family.rename"
-  | "backup.full_download" | "backup.complete"
+  | "backup.full_download" | "backup.complete" | "backup.device_restore"
   /* إعادة الضبط: مسح البيانات التجريبية كلها — فعلٌ لا يتكرر إلا بقرار المالك. */
   | "system.reset"
   | "hr.staff.create" | "hr.staff.update" | "hr.staff.link_user" | "hr.staff.unlink_user"
@@ -189,6 +194,18 @@ export const AUDIT_LABEL: Record<AuditAction, string> = {
   "hr.payroll.close": "إقفال فترة مسير رواتب",
   "hr.settings.update": "تحديث سياسات الموارد البشرية",
   "invoice.create": "إنشاء فاتورة",
+  "invoice.advance_allocate": "تخصيص مقدم لفاتورة",
+  "invoice.archive": "أرشفة فاتورة مسدّدة",
+  "invoice.restore": "استرجاع فاتورة من الأرشيف",
+  "invoice.service_add": "إضافة خدمة بفاتورة مستقلة",
+  "accounting.trial_balance.check": "فحص توازن ميزان المراجعة",
+  "accounting.trial_balance.imbalance": "رصد اختلال في ميزان المراجعة",
+  "insurance.company.create": "إضافة شركة تأمين",
+  "insurance.company.update": "تعديل إعدادات شركة تأمين",
+  "insurance.approval.create": "تسجيل موافقة تأمين",
+  "insurance.approval.void": "إبطال موافقة تأمين",
+  "insurance.payment.create": "تحصيل مطالبة شركة تأمين",
+  "insurance.payment.refund": "رد تحصيل شركة تأمين",
   "invoice.cancel": "إلغاء فاتورة",
   "invoice.correct": "تصحيح فاتورة",
   "invoice.status": "تغيير حالة فاتورة يدويًّا",
@@ -353,6 +370,7 @@ export const AUDIT_LABEL: Record<AuditAction, string> = {
   "material_rate.clear": "محو نسبة إهلاك مواد",
   "prescription.create": "إصدار وصفة موثّقة",
   "prescription.void": "إبطال وصفة بسببها",
+  "radiology.create": "إصدار طلب أشعة موثّق",
   "referral.create": "إحالة مريض إلى أخصائي",
   "referral.complete": "إغلاق إحالة بنتيجتها",
   "referral.cancel": "إلغاء إحالة بسببها",
@@ -365,6 +383,7 @@ export const AUDIT_LABEL: Record<AuditAction, string> = {
   "referral.unschedule": "عودة الإحالة لانتظار الحجز (أُلغي موعدها أو لم يحضر)",
   "case.create": "فتح حالة تخصصية",
   "case.status": "تغيير حالة تخصصية",
+  "case.responsibility_change": "تغيير الطبيب المسؤول عن الحالة",
   "problem.create": "تسجيل مشكلة في قائمة المشاكل",
   "problem.status": "تغيير حالة مشكلة",
   "endo.open": "فتح نوبة علاج جذور",
@@ -386,6 +405,7 @@ export const AUDIT_LABEL: Record<AuditAction, string> = {
   "family.rename": "تعديل اسم العائلة أو ملاحظتها",
   "backup.full_download": "تنزيل نسخة كاملة (بيانات وأشعّة)",
   "backup.complete": "اكتمال بثّ نسخة كاملة",
+  "backup.device_restore": "استعادة نسخة من الجهاز إلى هدف معزول",
   "diagnosis.create": "فتح نسخة تشخيص",
   "ortho.book_next": "حجز جلسة التقويم القادمة",
   "ortho.baseline": "تسجيل حالة تقويم سابقة (قبل النظام)",

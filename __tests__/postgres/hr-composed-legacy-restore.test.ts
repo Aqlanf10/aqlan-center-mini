@@ -18,7 +18,8 @@ let fixture: Awaited<ReturnType<typeof openBackupTimestampFixture>>;
 let directory: string, archive: Buffer;
 
 async function applicationRows(pool: Pool) {
-  const tables = (await pool.query("SELECT tablename FROM pg_tables WHERE schemaname='public' AND tablename<>'schema_migrations' ORDER BY tablename")).rows;
+  // Exclude schema_migrations and 0156's singleton lab_work_intent_schema capability marker (see lib/restore/sql.mjs:101).
+  const tables = (await pool.query("SELECT tablename FROM pg_tables WHERE schemaname='public' AND tablename NOT IN ('schema_migrations','lab_work_intent_schema') ORDER BY tablename")).rows;
   const result: Record<string, unknown[]> = {};
   for (const { tablename } of tables) result[tablename] = (await pool.query(`SELECT to_jsonb(t)::text AS value FROM "${tablename}" t ORDER BY to_jsonb(t)::text`)).rows;
   return result;

@@ -17,7 +17,11 @@ const definition = "CREATE INDEX appointments_patient_history_idx ON public.appo
 const rows = async (pool: Pool) => {
   const out: Record<string, unknown[]> = {};
   for (const table of ["patients", "appointments", "invoices", "invoice_items", "payments", "cashier_shifts"]) {
-    out[table] = (await pool.query(`SELECT to_jsonb(t)::text AS row FROM ${table} t ORDER BY id`)).rows;
+    // Exclude 0158's two additive nullable appointment columns so pre-0158 row snapshots stay comparable; asserted NULL separately below.
+    const expr = table === "appointments"
+      ? "(to_jsonb(t) - 'lab_order_id' - 'lab_appointment_purpose')::text"
+      : "to_jsonb(t)::text";
+    out[table] = (await pool.query(`SELECT ${expr} AS row FROM ${table} t ORDER BY id`)).rows;
   }
   return out;
 };
@@ -92,19 +96,21 @@ it("serializes numbered/runtime racers and retries idempotently on a populated 0
   const competitor = new Pool({ connectionString: pool.options.connectionString!, ssl: false });
   try {
     const [runtime, numbered] = await Promise.all([applyRuntimeMigrationFiles(pool, [index]), migrate(competitor, { apply: true, files })]);
-    expect([...runtime, ...numbered.appliedVersions].sort()).toEqual(["0066", "0067", "0068", "0069", "0078", "0087", "0089", "0140", "0145", "0146", "0147", "0148"]);
+    expect([...runtime, ...numbered.appliedVersions].sort()).toEqual(["0066", "0067", "0068", "0069", "0078", "0087", "0089", "0140", "0145", "0146", "0147", "0148", "0149", "0150", "0151", "0152", "0153", "0154", "0155", "0156", "0157", "0158", "0159", "0160", "0161"]);
   } finally { await competitor.end(); }
   const oid = (await pool.query("SELECT 'appointments_patient_history_idx'::regclass::oid AS oid")).rows;
   expect(await applyRuntimeMigrationFiles(pool, [index])).toEqual([]);
   expect((await migrate(pool, { apply: true, files })).appliedVersions).toEqual([]);
   expect((await pool.query("SELECT 'appointments_patient_history_idx'::regclass::oid AS oid")).rows).toEqual(oid);
   expect(await registry(pool)).toEqual(expectedRegistry()); expect(await rows(pool)).toEqual(before);
+  expect((await pool.query("SELECT COUNT(*)::int AS n FROM appointments WHERE lab_order_id IS NOT NULL OR lab_appointment_purpose IS NOT NULL")).rows[0].n).toBe(0);
 });
 
 it("upgrades through actual runtime and fresh runtime with the exact index, no financial or patient row changes", async () => {
   const before = await rows(fixture.sqlTarget);
   await runtimeAt(fixture.sqlTarget); await runtimeAt(fixture.sqlTarget);
   expect(await rows(fixture.sqlTarget)).toEqual(before);
+  expect((await fixture.sqlTarget.query("SELECT COUNT(*)::int AS n FROM appointments WHERE lab_order_id IS NOT NULL OR lab_appointment_purpose IS NOT NULL")).rows[0].n).toBe(0);
   await runtimeAt(fixture.archiveTarget);
   for (const pool of [fixture.source, fixture.sqlTarget, fixture.archiveTarget]) {
     expect(await registry(pool)).toEqual(expectedRegistry());

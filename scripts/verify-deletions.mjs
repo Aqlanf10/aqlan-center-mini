@@ -7,8 +7,8 @@
  * القاعدة نفسها التي تستعملها المسارات، وتُطابق النتائج يدويًا:
  *
  *   ١ — التسعير بالكمية: قاعدة ٢٠ دولارًا × ٣ أسنان = ٦٠ (الواجهة والخادم بقاعدة واحدة).
- *   ٢ — إلغاء إرسالية مرسلة: الالتزام غير المسدَّد يُمحى، والمسدَّد يبقى أثره.
- *   ٣ — حذف أمر مختبر خاطئ: يذهب بلا بقايا، والمسدَّد يُمنع.
+ *   ٢ — الإلغاء التشغيلي يحفظ الالتزام والمسار المالي، مسدَّدًا كان أو غير مسدَّد.
+ *   ٣ — حذف مسودة خاطئة لم تُرسل ولم تُرحّل، ورفض حذف السجل المحمي.
  *   ٤ — حذف الموعد: نظيف، والواصل يُمنع.
  *   ٥ — حذف الزيارة: التشغيلية تُمحى، والموقّعة والمفوترة تُمنعان.
  *   ٦ — إبطال سند الصرف: قيدٌ معاكس يبقي الأصل، والحذف ممنوع على مستوى القاعدة.
@@ -42,6 +42,7 @@ const {
   recordToothCondition,
   recordPayment,
   setLabOrderStatus,
+  settleLabOrdersBatch,
 } = db;
 
 const pool = getPool();
@@ -148,113 +149,92 @@ async function journeyPricingQuantity() {
 
   /* وبقاعدةٍ واحدة من الواجهة: labPricingQuantity — تُختبر في وحدة vitest،
      وهنا نتأكد أن الخادم يوافقها على الحالة نفسها. */
-  await deleteLabOrder(order.id, { actor: "فحص", actorRole: "admin", reason: "تنظيف" });
+  // Keep the posted fixture; the disposable journey database ends with the run.
   return patient;
 }
 
-/* ═══════════ ٢ — إلغاء إرسالية مرسلة: عكس الالتزام ═══════════ */
+/* ═══════════ ٢ — الإلغاء التشغيلي لا يغيّر الالتزام ═══════════ */
+
+async function labCancellationSnapshot(orderId, payableId) {
+  const [order, payables, payouts, allocations, tracking] = await Promise.all([
+    pool.query("SELECT * FROM lab_orders WHERE id = $1", [orderId]),
+    pool.query("SELECT * FROM payables WHERE id = $1", [payableId]),
+    pool.query(
+      `SELECT e.* FROM expenses e WHERE e.payable_id = $1
+         OR EXISTS (SELECT 1 FROM expense_payable_allocations a WHERE a.expense_id = e.id AND a.payable_id = $1)
+       ORDER BY e.id`, [payableId],
+    ),
+    pool.query("SELECT * FROM expense_payable_allocations WHERE payable_id = $1 ORDER BY id", [payableId]),
+    pool.query("SELECT * FROM lab_order_tracking WHERE lab_order_id = $1 ORDER BY id", [orderId]),
+  ]);
+  return { order: order.rows[0], payables: payables.rows, payouts: payouts.rows,
+    allocations: allocations.rows, tracking: tracking.rows };
+}
+
+const sameSnapshot = (left, right) => JSON.stringify(left) === JSON.stringify(right);
 
 async function journeyCancelSubmission() {
-  console.log("\n── ٢: إلغاء الإرسالية المرسلة — عكس الالتزام غير المسدَّد ──");
+  console.log("\n── ٢: الإلغاء التشغيلي يحفظ الالتزام وسجل السداد ──");
+  for (const paid of [false, true]) {
+    const label = paid ? "المسدَّد" : "غير المسدَّد";
+    const amount = paid ? 7000 : 5000;
+    const state = paid ? "paid" : "payable_created";
+    const lab = await createLaboratory({ name: "مختبر الإلغاء " + number(), currency: BASE });
+    const patient = await createPatient({
+      fullName: "مريض الإلغاء " + number(), phone: "77" + number(),
+      altPhone: null, gender: "female", birthYear: 1992,
+      address: null, medicalAlert: null, note: null,
+    });
+    const order = await createLabOrder({
+      patientId: patient.id, labName: lab.name, labPhone: null, workType: "تاج",
+      details: null, sentDate: TODAY, dueDate: TODAY, note: null, partyId: lab.id,
+      status: "sent", isPosted: true, costMinor: amount, costCurrency: BASE,
+      baseCurrency: BASE, exchangeRate: 1, createdBy: "فحص", actorRole: "admin",
+    });
+    check(`الالتزام ${label} وُلد مع الإرسالية`, Boolean(order?.payableId));
+    if (!order?.payableId) continue;
+    const payableId = order.payableId;
+    let settledExpenseId = null;
+    if (paid) {
+      const settlement = await settleLabOrdersBatch({
+        partyId: lab.id, orderIds: [order.id], amountMinor: amount, currency: BASE,
+        baseCurrency: BASE, exchangeRate: 1, note: "سداد اختباري", createdBy: "فحص", actorRole: "admin",
+      });
+      check("أُنشئ السداد بأمر التسوية الفعلي", settlement.ok, settlement.reason ?? "");
+      if (!settlement.ok) continue;
+      settledExpenseId = settlement.expense.id;
+    }
+    const before = await labCancellationSnapshot(order.id, payableId);
+    check(`الحالة المالية ${label} مثبتة قبل الإلغاء`, before.order?.financial_status === state);
+    check(`التزام ${label} مرتبط ويحمل المبلغ والعملة`, before.order?.payable_id === payableId &&
+      before.payables.length === 1 && before.payables[0].id === payableId &&
+      Number(before.payables[0].amount_minor) === amount && before.payables[0].currency === BASE);
+    check(`أثر صرف ${label} مطابق قبل الإلغاء`, paid
+      ? before.payouts.length === 1 && before.payouts[0].id === settledExpenseId &&
+        before.allocations.length === 1 && before.allocations[0].expense_id === settledExpenseId &&
+        Number(before.allocations[0].settled_minor) === amount
+      : before.payouts.length === 0 && before.allocations.length === 0);
 
-  const patient = await createPatient({
-    fullName: "مريض الإلغاء " + number(), phone: "77" + number(),
-    altPhone: null, gender: "female", birthYear: 1992,
-    address: null, medicalAlert: null, note: null,
-  });
-  const order = await createLabOrder({
-    patientId: patient.id,
-    labName: "مختبر الإلغاء " + number(),
-    labPhone: null,
-    workType: "تاج",
-    details: null,
-    sentDate: TODAY,
-    dueDate: TODAY,
-    note: null,
-    partyId: null,
-    costMinor: 5000,
-    costCurrency: "YER",
-    baseCurrency: BASE,
-    exchangeRate: 1,
-    createdBy: "فحص",
-    actorRole: "admin",
-  });
-  const payableId = await pool.query(
-    `SELECT payable_id FROM lab_orders WHERE id = $1`, [order.id],
-  );
-  check("الالتزام وُلد مع الإرسالية", Boolean(payableId.rows[0]?.payable_id));
+    const notes = "إلغاء تشغيلي اختباري " + label;
+    const cancelled = await setLabOrderStatus(order.id, "cancelled", {
+      actor: "المدير", actorRole: "admin", notes,
+    });
+    check(`الحالة صارت ملغاة: ${label}`, cancelled?.status === "cancelled");
+    const after = await labCancellationSnapshot(order.id, payableId);
+    check(`بقي الالتزام والحالة المالية وأثر الصرف ${label} كما كان`,
+      sameSnapshot(after.order, { ...before.order, status: "cancelled" }) &&
+      sameSnapshot(after.payables, before.payables) && sameSnapshot(after.payouts, before.payouts) &&
+      sameSnapshot(after.allocations, before.allocations));
+    const event = after.tracking.at(-1);
+    check(`بقي التتبع وسُجّل سبب الإلغاء ${label}`,
+      after.tracking.length === before.tracking.length + 1 &&
+      sameSnapshot(after.tracking.slice(0, -1), before.tracking) && event?.to_status === "cancelled" && event.notes === notes);
 
-  const cancelled = await setLabOrderStatus(order.id, "cancelled", {
-    actor: "المدير", actorRole: "admin", notes: "إلغاء اختباري",
-  });
-  check("الحالة صارت ملغاة", cancelled?.status === "cancelled");
-  const after = await pool.query(
-    `SELECT payable_id, financial_status FROM lab_orders WHERE id = $1`, [order.id],
-  );
-  check(
-    "الالتزام غير المسدَّد محي مع الإلغاء",
-    after.rows[0]?.payable_id === null,
-    `payable_id=${after.rows[0]?.payable_id}`,
-  );
-  check("الحالة المالية «معفاة»", after.rows[0]?.financial_status === "exempt");
-
-  const payableGone = await countRows(
-    `SELECT COUNT(*)::text AS count FROM payables WHERE id = $1`,
-    [payableId.rows[0]?.payable_id ?? 0],
-  );
-  check("صف الالتزام نفسه اختفى من الجدول", payableGone === 0);
-
-  /* المسدَّد لا يُمحى: سند صرف يشير إلى الالتزام يحميه. */
-  const paidPatient = await createPatient({
-    fullName: "مريض المسدد " + number(), phone: "77" + number(),
-    altPhone: null, gender: "male", birthYear: 1975,
-    address: null, medicalAlert: null, note: null,
-  });
-  const paidOrder = await createLabOrder({
-    patientId: paidPatient.id,
-    labName: "مختبر المسدد " + number(),
-    labPhone: null,
-    workType: "جسر",
-    details: null,
-    sentDate: TODAY,
-    dueDate: TODAY,
-    note: null,
-    partyId: null,
-    costMinor: 7000,
-    costCurrency: "YER",
-    baseCurrency: BASE,
-    exchangeRate: 1,
-    createdBy: "فحص",
-    actorRole: "admin",
-  });
-  const paidPayable = await pool.query(
-    `SELECT payable_id FROM lab_orders WHERE id = $1`, [paidOrder.id],
-  );
-  await pool.query(
-    `INSERT INTO expenses (voucher_number, category, payee_text, shift_id, amount_minor, currency,
-                           exchange_rate, base_amount_minor, base_currency, payable_id, note, created_by)
-     SELECT 'V-' || LPAD(nextval('voucher_number_seq')::text, 5, '0'), 'lab', 'المختبر', s.id, 7000, 'YER',
-            1, 7000, 'YER', $1, 'سداد اختباري', 'فحص'
-       FROM cashier_shifts s WHERE s.status = 'open' LIMIT 1`,
-    [paidPayable.rows[0]?.payable_id],
-  );
-  const paidCancelled = await setLabOrderStatus(paidOrder.id, "cancelled", {
-    actor: "المدير", actorRole: "admin", notes: "إلغاء بعد السداد",
-  });
-  check("المسدَّد يُلغى سريريًا كذلك", paidCancelled?.status === "cancelled");
-  const paidAfter = await pool.query(
-    `SELECT payable_id, financial_status FROM lab_orders WHERE id = $1`, [paidOrder.id],
-  );
-  check(
-    "التزام المسدَّد بقي بعد الإلغاء",
-    Boolean(paidAfter.rows[0]?.payable_id),
-    `payable_id=${paidAfter.rows[0]?.payable_id}`,
-  );
-  check("حالته المالية «مسدَّد» — المال خرج فعلًا", paidAfter.rows[0]?.financial_status === "paid");
-
-  /* الحذف على المسدَّد يُمنع: باب الحذف للخاطئ لا للمدفوع. */
-  const deleteBlocked = await deleteLabOrder(paidOrder.id, { actor: "المدير", actorRole: "admin" });
-  check("حذف المسدَّد مرفوض", deleteBlocked.ok === false && deleteBlocked.reason === "settled");
+    const blocked = await deleteLabOrder(order.id, { actor: "المدير", actorRole: "admin", reason: "محاولة حذف اختباري" });
+    check(`رُفض الحذف الدائم ${label} دون تغيير أي أثر`,
+      blocked.ok === false && blocked.reason === (paid ? "settled" : "protected_history") &&
+      sameSnapshot(await labCancellationSnapshot(order.id, payableId), after));
+  }
 }
 
 /* ═══════════ ٣ — حذف أمر مختبر خاطئ نهائيًا ═══════════ */
@@ -277,13 +257,16 @@ async function journeyDeleteLabOrder() {
     dueDate: TODAY,
     note: null,
     partyId: null,
-    costMinor: 9000,
-    costCurrency: "YER",
+    status: "needed",
+    isPosted: false,
+    costMinor: null,
+    costCurrency: null,
     baseCurrency: BASE,
     exchangeRate: 1,
     createdBy: "فحص",
     actorRole: "admin",
   });
+  check("مسودة لم تُرسل ولم تُرحّل", order?.status === "needed" && order?.payableId === null && order?.isPosted === false);
   /* (FIA-3) بلا سبب: الحذف النهائي مرفوض من الخادم نفسه، والأمر باقٍ. */
   const noReason = await deleteLabOrder(order.id, { actor: "المدير", actorRole: "admin" });
   check("الحذف بلا سبب مرفوض", noReason.ok === false && noReason.reason === "reason_required");

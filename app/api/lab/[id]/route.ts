@@ -80,6 +80,25 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
       return NextResponse.json({ ok: true });
     }
 
+    if (source.action === "complete_prescription") {
+      const { completeLabPrescription, LabPrescriptionError } = await import("@/lib/lab-prescription-write");
+      try {
+        const result = await completeLabPrescription(
+          id,
+          source.prescription,
+          typeof source.expected === "string" ? source.expected : "",
+          source.dispatch === true,
+          session,
+        );
+        return NextResponse.json(result);
+      } catch (error) {
+        if (error instanceof LabPrescriptionError) {
+          return NextResponse.json({ message: error.message }, { status: error.status });
+        }
+        throw error;
+      }
+    }
+
     if (source.action === "update_shade") {
       if (!["admin", "doctor", "reception"].includes(session.role)) return NextResponse.json({ message: "غير مصرح بتعديل ألوان المعمل." }, { status: 403 });
       const next = parseLabShadeSpecification(source.shadeSpecification);
@@ -211,9 +230,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
     if (!STATUSES.includes(status as LabOrderStatus)) {
       return NextResponse.json({ message: "حالة غير معروفة." }, { status: 400 });
     }
-    /* إلغاء الإرسالية قرار إداري لا تشغيلي: يمسّ المال (يعكس الالتزام غير
-     * المسدَّد) ويوقف عملًا قائمًا عند المختبر — للمدير وحده. طلب «لم يُرسل بعد»
-     * استثناء: لم يغادر العيادة ولم يدخل الدفاتر، فإلغاؤه حقٌّ تشغيلي للجميع. */
+    // Sent work still requires an administrator to cancel; cancellation does not waive debt.
     if (status === "cancelled") {
       const existing = await getLabOrderById(id);
       if (existing && existing.status !== "needed" && !isAdmin(session.role)) {
@@ -269,8 +286,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
   }
 }
 
-/* حذف أمر مختبر نهائيًا — المدير وحده، والالتزام المسدَّد يمنعه (يُلغى سريريًا
- * بدله). الإلغاء للموقف الطبيعي، والحذف للسجل الخاطئ الذي لا مكان له أصلًا. */
+/* الحذف الدائم لمسودة لم تُرسل ولم تدخل الحسابات؛ الإلغاء التشغيلي مسار منفصل. */
 export async function DELETE(request: Request, context: { params: Promise<{ id: string }> }) {
   const session = await requireSession();
   if (!session) {
@@ -312,6 +328,12 @@ export async function DELETE(request: Request, context: { params: Promise<{ id: 
     if (!result.ok) {
       if (result.reason === "reason_required") {
         return NextResponse.json({ message: "اكتب سبب الحذف النهائي — يُسجَّل في التدقيق." }, { status: 400 });
+      }
+      if (result.reason === "protected_history") {
+        return NextResponse.json(
+          { message: "الحذف النهائي لمسودة لم تُرسل ولم تدخل الحسابات فقط. يبقى سجل العمل والتزامه محفوظين." },
+          { status: 409 },
+        );
       }
       if (result.reason === "settled") {
         return NextResponse.json(

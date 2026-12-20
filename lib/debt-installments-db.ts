@@ -175,9 +175,9 @@ export async function listDebtRepayments(patientId: number, today: string) {
 
 /** Original immutable terms, even if a later revision/cancellation exists. */
 export async function invoiceDebtRepaymentReceipt(patientId:number,invoiceId:number) {
-  const {rows:[row]}=await getPool().query<{id:number;arrangement_id:number;version:number;terms:DebtRepaymentTerms}>(
-    `SELECT r.id,r.arrangement_id,r.version,r.terms FROM debt_repayment_revisions r
+  const {rows:[row]}=await getPool().query<{id:number;arrangement_id:number;version:number;principal_minor:string;terms:DebtRepaymentTerms}>(
+    `SELECT r.id,r.arrangement_id,r.version,r.principal_minor::text,r.terms FROM debt_repayment_revisions r
      JOIN debt_repayment_arrangements a ON a.id=r.arrangement_id
      WHERE a.patient_id=$1 AND a.invoice_id=$2 AND r.idempotency_key=$3`,[patientId,invoiceId,`invoice:${invoiceId}:repayment`]);
-  return row ? {arrangementId:row.arrangement_id,revisionId:row.id,version:row.version,terms:row.terms} : null;
+  return row ? {arrangementId:row.arrangement_id,revisionId:row.id,version:row.version,principalMinor:Number(row.principal_minor),terms:row.terms} : null;
 }

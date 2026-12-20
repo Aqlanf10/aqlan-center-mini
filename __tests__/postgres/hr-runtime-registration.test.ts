@@ -1,5 +1,8 @@
 import { DOCTOR_REVOCATION_SQL } from "../../lib/doctor-revocation-schema";
 import { STAFF_REVOCATION_SQL } from "../../lib/staff-revocation-schema";
+import { PRESCRIPTION_DOCTOR_SNAPSHOT_SQL, RADIOLOGY_REQUESTS_SQL } from "../../lib/clinical-issuance-schema";
+import { INVOICE_ADVANCE_ALLOCATIONS_SQL } from "../../lib/invoice-advance-allocation-schema";
+import { PARITY_BATCH2_RUNTIME_MIGRATIONS } from "../../lib/parity-batch2-schemas";
 import { INVOICED_SERVICE_CATEGORY_GUARD_SQL } from "../../lib/invoiced-service-category-guard";
 import { DOCUMENT_PHOTO_APPEARANCE_SQL } from "../../lib/document-photo-appearance-schema";
 import { LAB_SHADE_SPECIFICATION_SQL } from "../../lib/lab-shade-schema";
@@ -48,6 +51,12 @@ it('runtime registers exact additive contracts without fabricating facts, receip
   expect(categoryGuard.sql).toBe(INVOICED_SERVICE_CATEGORY_GUARD_SQL);
   expect(files.find(file => file.version === "0147")?.sql).toBe(DOCTOR_REVOCATION_SQL);
   expect(files.find(file => file.version === "0148")?.sql).toBe(STAFF_REVOCATION_SQL);
+  expect(files.find(file => file.version === "0149")?.sql).toBe(PRESCRIPTION_DOCTOR_SNAPSHOT_SQL);
+  expect(files.find(file => file.version === "0150")?.sql).toBe(RADIOLOGY_REQUESTS_SQL);
+  expect(files.find(file => file.version === "0151")?.sql).toBe(INVOICE_ADVANCE_ALLOCATIONS_SQL);
+  for (const entry of PARITY_BATCH2_RUNTIME_MIGRATIONS) {
+    expect(files.find(file => file.version === entry.version)?.sql).toBe(entry.sql);
+  }
   const appearance = files.find(file => file.version === "0146")!;
   expect(appearance.sql).toBe(DOCUMENT_PHOTO_APPEARANCE_SQL);
   expect(approved).toMatchObject({name:"approved_agreement_principal",filename:"0064_approved_agreement_principal.sql",checksum:"aefc040a29c8b887a8eeca073103ce4268a8851b89e0025b406941e48f247655"});
@@ -67,8 +76,12 @@ it('runtime registers exact additive contracts without fabricating facts, receip
     { version: "0146", name: "document_photo_appearance", checksum: createHash("sha256").update(DOCUMENT_PHOTO_APPEARANCE_SQL).digest("hex") },
     { version: "0147", name: "doctor_revocation_evidence", checksum: createHash("sha256").update(DOCTOR_REVOCATION_SQL).digest("hex") },
     { version: "0148", name: "staff_revocation_evidence", checksum: createHash("sha256").update(STAFF_REVOCATION_SQL).digest("hex") },
+    { version: "0149", name: "prescription_doctor_snapshot", checksum: createHash("sha256").update(PRESCRIPTION_DOCTOR_SNAPSHOT_SQL).digest("hex") },
+    { version: "0150", name: "radiology_requests", checksum: createHash("sha256").update(RADIOLOGY_REQUESTS_SQL).digest("hex") },
+    { version: "0151", name: "invoice_advance_allocations", checksum: createHash("sha256").update(INVOICE_ADVANCE_ALLOCATIONS_SQL).digest("hex") },
+    ...PARITY_BATCH2_RUNTIME_MIGRATIONS.map(({ version, name, checksum }) => ({ version, name, checksum })),
   ].map(file => ({ version: file.version, name: file.name, checksum: file.checksum, adopted: false })));
-  for (const table of ['doctor_revocation_evidence', 'doctor_revocation_receipts', 'staff_revocation_evidence', 'staff_revocation_receipts', 'hr_effective_streams', 'hr_effective_revisions', 'hr_temporal_write_receipts', 'hr_staff', 'hr_settings', 'inventory_purchase_receipts', 'ortho_clinical_workspaces', 'ortho_clinical_workspace_revisions']) {
+  for (const table of ['doctor_revocation_evidence', 'doctor_revocation_receipts', 'staff_revocation_evidence', 'staff_revocation_receipts', 'radiology_requests', 'hr_effective_streams', 'hr_effective_revisions', 'hr_temporal_write_receipts', 'hr_staff', 'hr_settings', 'inventory_purchase_receipts', 'ortho_clinical_workspaces', 'ortho_clinical_workspace_revisions']) {
     expect((await fixture.source.query(`SELECT count(*)::int AS n FROM ${table}`)).rows[0].n, table).toBe(0);
   }
   expect(await applyRuntimeMigrationFiles(fixture.source, bundled)).toEqual([]);

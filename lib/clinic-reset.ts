@@ -39,12 +39,15 @@ export const RESET_WIPE_TABLES = [
   "endo_treatments",
   "ortho_clinical_workspace_revisions",
   "ortho_clinical_workspaces",
+  "ortho_adjustment_photos",
+  "ortho_adjustment_locks",
   "ortho_adjustments",
   "ortho_strategy_revisions",
   "ortho_assessment_revisions",
   "ortho_cases",
   "tooth_conditions",
   "prescriptions",
+  "radiology_requests",
   // (CASE-MODEL-1) قائمة المشاكل والحالات التخصصية واعتماديات البنود — تُمسح مع مرضاها
   "patient_problems",
   "plan_item_dependencies",
@@ -66,6 +69,13 @@ export const RESET_WIPE_TABLES = [
   "visit_procedures",
   "planned_visits",
   // المختبر والمخزون
+  "lab_dispatch_task_grants",
+  "lab_custody_handoffs",
+  "lab_responsibility_handovers",
+  "lab_contact_attempts",
+  "lab_daily_piece_audit_items",
+  "lab_daily_piece_audits",
+  "lab_exceptions",
   "lab_order_tracking",
   "lab_orders",
   "inventory_movements",
@@ -95,8 +105,11 @@ export const RESET_WIPE_TABLES = [
   "payable_adjustments",
   "party_opening_advances",
   "payables",
+  "insurance_payments",
+  "insurance_approvals",
   "invoice_settlement_reclassification_events",
   "invoice_settlement_reclassifications",
+  "invoice_advance_allocations",
   "payments",
   "invoice_correction_lines",
   "invoice_correction_receipts",
@@ -150,8 +163,34 @@ export class ProtectedCollectionAttemptHistoryError extends Error {
   constructor() { super("لا يمكن إعادة الضبط بعد إثبات إلغاء محاولات تحصيل؛ يجب الاحتفاظ بمفاتيحها حتى لا تُسجَّل محاولة متأخرة بعد إعادة الضبط. لم يُمسح شيء."); this.name = "ProtectedCollectionAttemptHistoryError"; }
 }
 
+/** Empty-only immutable history tables added in coordinated migrations 0152..0159. */
+export const PARITY_IMMUTABLE_HISTORY_TABLES = [
+  "invoice_archive_events",
+  "invoice_archive_rejections",
+  "invoice_service_additions",
+  "invoice_service_addition_rejections",
+  "lab_work_intents",
+  "lab_work_members",
+  "lab_prescription_source_memberships",
+  "lab_work_commands",
+  "ortho_followup_coverage_revisions",
+  "ortho_followup_coverage_rejections",
+] as const;
+export class ProtectedParityHistoryError extends Error {
+  constructor() {
+    super("لا يمكن إعادة الضبط بعد تسجيل سجل أرشفة أو إضافة خدمة أو هويات معمل أو تغطية متابعات تقويم. لم يُمسح شيء.");
+    this.name = "ProtectedParityHistoryError";
+  }
+}
+
 export const RESET_KEEP_TABLES = [
   "inventory_purchase_receipts",
+  ...PARITY_IMMUTABLE_HISTORY_TABLES,
+  "insurance_companies",
+  "lab_work_intent_schema",
+  "lab_agreements",
+  "user_access_suspensions",
+  "hr_service_terminations",
   // (#390) Kept like purchase receipts: a reset refuses while any row exists, and truncates them only when empty.
   ...AGREEMENT_HISTORY_TABLES,
   ...COLLECTION_ATTEMPT_HISTORY_TABLES,
