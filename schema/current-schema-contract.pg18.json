@@ -2,7 +2,7 @@
   "format": "aqlan-current-schema-contract",
   "formatVersion": 1,
   "generatedBy": "ensureSchema()",
-  "generatedOnServerVersion": "18.3",
+  "generatedOnServerVersion": "18.7",
   "counts": {
     "tables": 167,
     "columns": 2106,
