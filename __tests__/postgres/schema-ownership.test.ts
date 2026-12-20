@@ -296,6 +296,11 @@ describe("PG18 schema ownership characterization", () => {
         reviewedDefinitionSha256: "273166a6d2034278cad975e5bde554dd4e2bb2075f544ab8df1a11fc03f328d0",
         source: "migrations/0063_invoice_currency_reclassification.sql",
       });
+      const claim = catalog.functions.find(entry => entry.key === "inventory_supplier_number_claim()");
+      expect(JSON.parse(claim!.value)).toEqual({
+        reviewedDefinitionSha256: "9ff213bcdd20d77a0d81da7d729f1ae60df615da2c24828788f4efc5f3559b87",
+        source: "migrations/0164_inventory_supplier_finance.sql",
+      });
     }
     expect(report.migrationProvenance.map((item) => item.version)).toEqual([
       "0001", "0002", "0003", "0004", "0005", "0006",

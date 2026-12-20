@@ -169,13 +169,15 @@ describe.sequential("inventory I0–I3 full lifecycle on real PostgreSQL 18", ()
     }
   });
 
-  it("upgrades staging 0148 -> 0166 while preserving existing items, movements, parties, and payables verbatim", async () => {
+  it("upgrades staging 0148 -> 0161 -> 0166 while preserving existing items, movements, parties, and payables verbatim", async () => {
     createdStagingUrl = await createIsolatedDatabase("aqlan_inventory_i0_i3_staging");
     const stagingPool = new Pool({ connectionString: createdStagingUrl, ssl: false, max: 2 });
     try {
       const allFiles = await loadMigrationFiles();
       const stagingFiles = allFiles.filter(file => Number(file.version) <= 148);
+      const batch2Files = allFiles.filter(file => Number(file.version) <= 161);
       expect(stagingFiles.at(-1)?.version).toBe("0148");
+      expect(batch2Files.at(-1)?.version).toBe("0161");
       await migrate(stagingPool, { apply: true, files: stagingFiles });
 
       const party = (await stagingPool.query<{ id: number }>(
@@ -194,16 +196,30 @@ describe.sequential("inventory I0–I3 full lifecycle on real PostgreSQL 18", ()
         [party.id],
       )).rows[0];
 
+      const upgradedTo161 = await migrate(stagingPool, { apply: true, files: batch2Files });
+      expect(upgradedTo161.appliedVersions).toEqual(expect.arrayContaining(["0149", "0150", "0151", "0161"]));
+      const movementAt161 = (await stagingPool.query<{ id: number }>(
+        "INSERT INTO inventory_movements (item_id, kind, qty, reason, created_by, unit_cost_minor, is_return) VALUES ($1, 'in', 8, 'Pre-0162 stock', 'legacy_admin', 500, FALSE) RETURNING id",
+        [item.id],
+      )).rows[0];
+      const payableAt161 = (await stagingPool.query<{ id: number }>(
+        `INSERT INTO payables (party_id, category, description, amount_minor, currency, exchange_rate, base_amount_minor, base_currency, created_by)
+         VALUES ($1, 'supplier', 'Pre-0162 payable', 4000, 'YER', 1, 4000, 'YER', 'legacy_admin') RETURNING id`,
+        [party.id],
+      )).rows[0];
+
       const snapshot = async () => ({
         parties: (await stagingPool.query("SELECT * FROM parties WHERE id = $1", [party.id])).rows,
         items: (await stagingPool.query("SELECT * FROM inventory_items WHERE id = $1", [item.id])).rows,
-        movements: (await stagingPool.query("SELECT * FROM inventory_movements WHERE id = $1", [movement.id])).rows,
-        payables: (await stagingPool.query("SELECT * FROM payables WHERE id = $1", [payable.id])).rows,
+        movements: (await stagingPool.query("SELECT * FROM inventory_movements WHERE id = ANY($1::int[]) ORDER BY id", [[movement.id, movementAt161.id]])).rows,
+        payables: (await stagingPool.query("SELECT * FROM payables WHERE id = ANY($1::int[]) ORDER BY id", [[payable.id, payableAt161.id]])).rows,
+        stockBalance: await stockBalance(stagingPool, item.id),
       });
       const before = await snapshot();
+      expect(before.stockBalance).toBe("20.000");
 
       const upgraded = await migrate(stagingPool, { apply: true, files: allFiles });
-      expect(upgraded.appliedVersions).toEqual(expect.arrayContaining(["0162", "0163", "0164", "0165", "0166"]));
+      expect(upgraded.appliedVersions).toEqual(["0162", "0163", "0164", "0165", "0166"]);
       const rerun = await migrate(stagingPool, { apply: true, files: allFiles });
       expect(rerun.appliedVersions).toEqual([]);
 
@@ -536,13 +552,75 @@ describe.sequential("inventory I0–I3 full lifecycle on real PostgreSQL 18", ()
     expect(Number((await postReplayRes.json()).payableId)).toBe(payable1Id);
     expect((await pool.query<{ count: number }>("SELECT COUNT(*)::int AS count FROM payables")).rows[0].count).toBe(1);
 
+    const postingSnapshot = async () => ({
+      payablesCount: (await pool.query<{ count: number }>("SELECT COUNT(*)::int AS count FROM payables")).rows[0].count,
+      payableNet: await payableNetBalance(pool, payable1Id),
+      adjustmentsCount: (await pool.query<{ count: number }>("SELECT COUNT(*)::int AS count FROM payable_adjustments")).rows[0].count,
+      expensesCount: (await pool.query<{ count: number }>("SELECT COUNT(*)::int AS count FROM expenses")).rows[0].count,
+      movementsCount: (await pool.query<{ count: number }>("SELECT COUNT(*)::int AS count FROM inventory_movements")).rows[0].count,
+      stockItem1: await stockBalance(pool, itemId),
+      payableLinksCount: (await pool.query<{ count: number }>("SELECT COUNT(*)::int AS count FROM supplier_invoice_payable_links")).rows[0].count,
+      postingsCount: (await pool.query<{ count: number }>("SELECT COUNT(*)::int AS count FROM supplier_invoice_postings")).rows[0].count,
+    });
+    const beforeRepost = await postingSnapshot();
+
+    // Re-posting the exact same approved version and digest with a NEW operationKey
+    // is idempotent: returns the same payableId with zero extra payable/stock/cash effects.
     const dupPostRes = await financePost(jsonPost("http://test.invalid/api/inventory/suppliers/finance", {
       command: "invoice.post",
       operationKey: key(),
-      invoice: { invoiceId: invoice1Id, expectedVersion: rev1.version, expectedDigest: rev1.digest, reason: "Duplicate post with new key" },
+      invoice: { invoiceId: invoice1Id, expectedVersion: rev1.version, expectedDigest: rev1.digest, reason: "Idempotent re-post with new key" },
     }));
-    expect(dupPostRes.status).toBe(409);
-    expect((await dupPostRes.json()).code).toBe("invoice_already_posted");
+    expect(dupPostRes.status).toBe(200);
+    expect(await dupPostRes.json()).toMatchObject({
+      invoiceId: invoice1Id,
+      payableId: payable1Id,
+      status: "posted",
+      payableEffects: 0,
+      stockEffects: 0,
+      cashEffects: 0,
+    });
+    expect(await postingSnapshot()).toEqual(beforeRepost);
+
+    // Separate 409 refusals: stale version, mismatched digest, and revising a posted invoice.
+    const stalePostRes = await financePost(jsonPost("http://test.invalid/api/inventory/suppliers/finance", {
+      command: "invoice.post",
+      operationKey: key(),
+      invoice: { invoiceId: invoice1Id, expectedVersion: rev1.version - 1, expectedDigest: rev1.digest, reason: "Stale version post attempt" },
+    }));
+    expect(stalePostRes.status).toBe(409);
+    expect((await stalePostRes.json()).code).toBe("stale_version");
+    expect(await postingSnapshot()).toEqual(beforeRepost);
+
+    const mismatchedDigestRes = await financePost(jsonPost("http://test.invalid/api/inventory/suppliers/finance", {
+      command: "invoice.post",
+      operationKey: key(),
+      invoice: { invoiceId: invoice1Id, expectedVersion: rev1.version, expectedDigest: "0".repeat(64), reason: "Mismatched digest post attempt" },
+    }));
+    expect(mismatchedDigestRes.status).toBe(409);
+    expect((await mismatchedDigestRes.json()).code).toBe("stale_version");
+    expect(await postingSnapshot()).toEqual(beforeRepost);
+
+    const revisePostedRes = await financePost(jsonPost("http://test.invalid/api/inventory/suppliers/finance", {
+      command: "invoice.revise",
+      operationKey: key(),
+      invoice: {
+        invoiceId: invoice1Id,
+        expectedVersion: rev1.version,
+        expectedDigest: rev1.digest,
+        reason: "Cannot revise posted invoice",
+        document: {
+          ...invoice1Base,
+          version: rev1.version + 1,
+          invoiceNumber: "INV-2026-001",
+          missingNumberReason: null,
+          valuation: invoice1Valuation,
+        },
+      },
+    }));
+    expect(revisePostedRes.status).toBe(409);
+    expect((await revisePostedRes.json()).code).toBe("invoice_already_posted");
+    expect(await postingSnapshot()).toEqual(beforeRepost);
 
     // 5. Partial return (5 pieces out of 20 => creditMinor = 5000)
     const viewAfterPost1 = await (await financeGet(new Request(`http://test.invalid/api/inventory/suppliers/finance?orderId=${order1.id}`))).json();

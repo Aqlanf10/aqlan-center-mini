@@ -1076,18 +1076,34 @@ export function compareDetailedSchemaCatalogs(
  */
 export function schemaOwnershipArtifactCatalog(catalog: DetailedSchemaCatalog): DetailedSchemaCatalog {
   const artifact = JSON.parse(JSON.stringify(catalog)) as DetailedSchemaCatalog;
-  // Reviewed PostgreSQL18 canonical function DTO from migration0063. Its schema
-  // code contains an INSERT statement, which the artifact data-leak guard rejects.
-  // Fingerprint only this exact definition (including all semantic properties);
-  // a changed/unknown definition stays visible to the strict scanner.
+  // Reviewed PostgreSQL 18 canonical function DTOs whose schema code contains
+  // an INSERT statement, which the artifact data-leak guard rejects.
+  // Fingerprint only these exact definitions (including all semantic properties);
+  // any changed or unknown definition stays visible to the strict scanner.
   // Schema comparison uses the original catalogs before this artifact projection.
-  const reviewedDigest = "273166a6d2034278cad975e5bde554dd4e2bb2075f544ab8df1a11fc03f328d0";
+  const REVIEWED_FUNCTION_ARTIFACTS = [
+    {
+      key: "aqlan_reclassification_follow_refund()",
+      name: "aqlan_reclassification_follow_refund",
+      reviewedDefinitionSha256: "273166a6d2034278cad975e5bde554dd4e2bb2075f544ab8df1a11fc03f328d0",
+      source: "migrations/0063_invoice_currency_reclassification.sql",
+    },
+    {
+      key: "inventory_supplier_number_claim()",
+      name: "inventory_supplier_number_claim",
+      reviewedDefinitionSha256: "9ff213bcdd20d77a0d81da7d729f1ae60df615da2c24828788f4efc5f3559b87",
+      source: "migrations/0164_inventory_supplier_finance.sql",
+    },
+  ] as const;
   for (const entry of artifact.functions) {
-    if (entry.key === "aqlan_reclassification_follow_refund()"
-      && entry.name === "aqlan_reclassification_follow_refund"
-      && createHash("sha256").update(entry.value).digest("hex") === reviewedDigest) {
-      entry.value = stableValue({ reviewedDefinitionSha256: reviewedDigest,
-        source: "migrations/0063_invoice_currency_reclassification.sql" });
+    const spec = REVIEWED_FUNCTION_ARTIFACTS.find(
+      candidate => candidate.key === entry.key && candidate.name === entry.name,
+    );
+    if (spec && createHash("sha256").update(entry.value).digest("hex") === spec.reviewedDefinitionSha256) {
+      entry.value = stableValue({
+        reviewedDefinitionSha256: spec.reviewedDefinitionSha256,
+        source: spec.source,
+      });
     }
   }
   return artifact;
