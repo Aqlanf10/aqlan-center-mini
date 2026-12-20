@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
 import { callVisitAgain, callVisitGated, clearVisit, deferVisitPayment, deleteVisit, finishVisit, linkVisitToPatient, openVisitPatientFile, recordAudit, returnVisitToWaiting, seatVisitGated, type GatedMoveResult } from "@/lib/db";
 import { normalizeEmergencyReason } from "@/lib/chair-readiness";
@@ -54,6 +55,11 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
 
   const source = (body ?? {}) as Record<string, unknown>;
   const action = typeof source.action === "string" ? source.action : "";
+  if ((session.role === "admin" || session.role === "doctor")
+    && ["call", "call_again", "seat", "return", "finish"].includes(action)
+    && !(await hasLiveStaffRolePermission(session, "canEditVisits"))) {
+    return staffRolePermissionDenied(session.role, "canEditVisits");
+  }
   /* (LIVE-3) الفاعل يصل إلى القاعدة: كل حركة طابور تُسجَّل في التدقيق باسمه ودوره. */
   const actor = { actor: session.username, actorRole: session.role };
   /* (CHAIR-1) دخول طوارئ قبل إقرار الجاهزية: لا يُستعمل إلا حين يمنع الإعدادُ النداء، وسببه يُدقَّق. */
@@ -202,6 +208,9 @@ export async function DELETE(request: Request, context: { params: Promise<{ id: 
   }
   if (!isAdmin(session.role)) {
     return NextResponse.json({ message: "حذف الزيارات للمدير وحده." }, { status: 403 });
+  }
+  if (!(await hasLiveStaffRolePermission(session, "canDeleteVisits"))) {
+    return staffRolePermissionDenied(session.role, "canDeleteVisits");
   }
   const { id: rawId } = await context.params;
   const id = Number(rawId);

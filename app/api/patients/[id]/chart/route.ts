@@ -1,3 +1,4 @@
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import { NextResponse } from "next/server";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
@@ -45,6 +46,9 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   if (!session) return denied();
   if (session.role !== "doctor" && session.role !== "admin") {
     return NextResponse.json({ message: "المخطط السني للطبيب والمدير." }, { status: 403 });
+  }
+  if (session.role === "doctor" && !(await hasLiveStaffRolePermission(session, "canDocumentClinicalVisit"))) {
+    return staffRolePermissionDenied(session.role, "canDocumentClinicalVisit");
   }
   const patientId = await patientIdFrom(context);
   if (!patientId) return NextResponse.json({ message: "رقم المريض غير صالح." }, { status: 400 });

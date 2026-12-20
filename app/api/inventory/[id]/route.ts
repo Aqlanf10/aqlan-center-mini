@@ -7,6 +7,7 @@ import { inventoryMovementForRead } from "@/lib/inventory-domain/presentation";
 import { canManageInventory, isAdmin } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
 import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -24,6 +25,9 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
   if (!session) return denied();
   if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canViewInventory"))) {
     return receptionPermissionDenied("canViewInventory");
+  }
+  if ((session.role === "doctor" || session.role === "admin") && !(await hasLiveStaffRolePermission(session, "canViewInventory"))) {
+    return staffRolePermissionDenied(session.role, "canViewInventory");
   }
   const { id: rawId } = await context.params;
   const id = readId(rawId);
@@ -49,6 +53,9 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
   }
   if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canManageInventory"))) {
     return receptionPermissionDenied("canManageInventory");
+  }
+  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canManageInventory"))) {
+    return staffRolePermissionDenied(session.role, "canManageInventory");
   }
   const { id: rawId } = await context.params;
   const id = readId(rawId);

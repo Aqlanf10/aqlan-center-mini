@@ -55,7 +55,7 @@ describe("PATCH retainer delivery-date intent", () => {
     // Never pass FOUND.retainerOn as the date: that unlocked snapshot may be stale.
     expect(setRetainer).toHaveBeenCalledExactlyOnceWith({
       id: 41, retainer: "essix", deliveredOn: today, preserveExistingDeliveryDate: true,
-    });
+    }, undefined);
     for (const writer of [setOrthoPhase, recordAdjustment, closeOrthoCase, linkOrthoCasePlan]) {
       expect(writer).not.toHaveBeenCalled();
     }
@@ -66,7 +66,7 @@ describe("PATCH retainer delivery-date intent", () => {
       expect((await patch({ retainer: "essix", retainerOn })).status).toBe(200);
       expect(setRetainer).toHaveBeenCalledExactlyOnceWith({
         id: 41, retainer: "essix", deliveredOn: "2026-10-06", preserveExistingDeliveryDate: true,
-      });
+      }, undefined);
     },
   );
 
@@ -77,7 +77,7 @@ describe("PATCH retainer delivery-date intent", () => {
       expect((await patch({ retainer: "essix", retainerOn })).status).toBe(200);
       expect(setRetainer).toHaveBeenCalledExactlyOnceWith({
         id: 41, retainer: "essix", deliveredOn: retainerOn, preserveExistingDeliveryDate: false,
-      });
+      }, undefined);
     },
   );
 
@@ -86,7 +86,7 @@ describe("PATCH retainer delivery-date intent", () => {
       expect((await patch({ retainer })).status).toBe(200);
       expect(setRetainer).toHaveBeenCalledExactlyOnceWith({
         id: 41, retainer, deliveredOn: "2026-10-06", preserveExistingDeliveryDate: true,
-      });
+      }, undefined);
     },
   );
 
@@ -99,7 +99,7 @@ describe("PATCH retainer delivery-date intent", () => {
     expect((await patch({ retainer: "none", retainerOn })).status).toBe(200);
     expect(setRetainer).toHaveBeenCalledExactlyOnceWith({
       id: 41, retainer: "none", deliveredOn: null, preserveExistingDeliveryDate: preserve,
-    });
+    }, undefined);
   });
 
   it("does not decide preservation from the earlier case snapshot", async () => {
@@ -107,7 +107,7 @@ describe("PATCH retainer delivery-date intent", () => {
     expect((await patch({ retainer: "essix" })).status).toBe(200);
     expect(setRetainer).toHaveBeenCalledExactlyOnceWith({
       id: 41, retainer: "essix", deliveredOn: "2026-10-06", preserveExistingDeliveryDate: true,
-    });
+    }, undefined);
   });
 
   it("retains conflict and error responses from the real writer contract", async () => {

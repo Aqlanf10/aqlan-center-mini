@@ -26,7 +26,7 @@ it("keeps absent flags absent, and never supplies missing image, patient, plan o
       .map((key,i) => [key, Boolean(mask & 1 << i)]));
     const original = resolve(base);
     expect(resolve({...base,...empty})).toEqual(original);
-    for (let i = 0; i < 256; i++) {
+    for (let i = 0; i < 2 ** workspaceLimitKeys.length; i++) {
       const limits = Object.fromEntries(workspaceLimitKeys.map((key,j) => [key, Boolean(i & 1 << j)]));
       const actual = resolve({...base,...limits});
       for (const area of ["permissions","sections","fields"] as const) {
@@ -44,6 +44,7 @@ it("gates reading, saving, approvals, image measurement and cast independently w
   const read = resolve({blockOrthoWorkspaceEdit:true});
   expect(read.permissions).toMatchObject({"records.read":true,"records.edit":false,"reports.print":true,"reports.export":true,
     "photos.view":true,"plan.approve":false,"diagnosis.approve":false,"measurements.perform":false,"cast_drafts.edit":false});
+  expect(resolve({blockOrthoDailyAdjustment:true}).permissions).toMatchObject({"sessions.record":false,"records.edit":true});
   expect(resolve({blockOrthoDiagnosisApproval:true}).permissions).toMatchObject({"records.edit":true,"plan.approve":true,"diagnosis.approve":false});
   expect(resolve({blockOrthoPlan:true}).permissions).toMatchObject({"records.edit":true,"plan.approve":false,"diagnosis.approve":true});
   expect(canReadScanner(resolve({}))).toBe(true);

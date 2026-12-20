@@ -1,21 +1,22 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { OrthoCase } from "@/lib/db";
+import { parseDoctorPermissions } from "@/lib/doctor-permissions";
 import { PHASE_LABEL, RETAINER_LABEL } from "@/lib/ortho";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 
-vi.mock("@/lib/session", () => ({ requireSession: vi.fn() }));
+vi.mock("@/lib/session", () => ({ requireSession: vi.fn(), revalidateSessionInTransaction: vi.fn() }));
 vi.mock("@/lib/patient-access", () => ({ canAccessPatient: vi.fn() }));
 vi.mock("@/lib/db", () => ({
-  CLINIC_TIME_ZONE: "Asia/Aden", getOrthoCase: vi.fn(), findUserByUsername: vi.fn(),
+  CLINIC_TIME_ZONE: "Asia/Aden", getOrthoCase: vi.fn(), findUserByUsername: vi.fn(), getPool: vi.fn(),
   setOrthoPhase: vi.fn(), setRetainer: vi.fn(), recordAdjustment: vi.fn(),
   closeOrthoCase: vi.fn(), linkOrthoCasePlan: vi.fn(),
 }));
 
 import { PATCH, POST } from "@/app/api/ortho/[id]/route";
-import { requireSession } from "@/lib/session";
+import { requireSession, revalidateSessionInTransaction } from "@/lib/session";
 import { canAccessPatient } from "@/lib/patient-access";
 import {
-  getOrthoCase, setOrthoPhase, setRetainer, recordAdjustment, closeOrthoCase, linkOrthoCasePlan,
+  findUserByUsername, getPool, getOrthoCase, setOrthoPhase, setRetainer, recordAdjustment, closeOrthoCase, linkOrthoCasePlan,
 } from "@/lib/db";
 
 const handlers = { PATCH, POST };
@@ -60,7 +61,7 @@ describe("actual PATCH retainer own-key admission", () => {
     expect(setRetainer).toHaveBeenCalledWith({
       id: 41, retainer, deliveredOn: retainer === "none" ? null : "2026-09-21",
       preserveExistingDeliveryDate: false,
-    });
+    }, undefined);
     onlyWriter(setRetainer);
   });
 
@@ -82,20 +83,20 @@ describe("actual PATCH retainer own-key admission", () => {
     expect((await call("PATCH", { retainer, status: "completed" })).status).toBe(200);
     expect(closeOrthoCase).toHaveBeenCalledWith({
       id: 41, status: "completed", actor: "synthetic-admin", note: null,
-    });
+    }, undefined);
     onlyWriter(closeOrthoCase);
   });
 
   it("keeps explicit none without a delivery date", async () => {
     expect((await call("PATCH", { retainer: "none" })).status).toBe(200);
-    expect(setRetainer).toHaveBeenCalledWith({ id: 41, retainer: "none", deliveredOn: null, preserveExistingDeliveryDate: true });
+    expect(setRetainer).toHaveBeenCalledWith({ id: 41, retainer: "none", deliveredOn: null, preserveExistingDeliveryDate: true }, undefined);
   });
 });
 
 describe("actual PATCH phase own-key admission", () => {
   it.each(Object.keys(PHASE_LABEL))("accepts canonical phase %s", async (phase) => {
     expect((await call("PATCH", { phase })).status).toBe(200);
-    expect(setOrthoPhase).toHaveBeenCalledWith(41, phase);
+    expect(setOrthoPhase).toHaveBeenCalledWith(41, phase, undefined);
     onlyWriter(setOrthoPhase);
   });
 
@@ -115,7 +116,7 @@ describe("actual PATCH phase own-key admission", () => {
 
   it.each(nonstrings.map((value) => [value] as const))("keeps retainer fallthrough for non-string phase %j", async (phase) => {
     expect((await call("PATCH", { phase, retainer: "none" })).status).toBe(200);
-    expect(setRetainer).toHaveBeenCalledWith({ id: 41, retainer: "none", deliveredOn: null, preserveExistingDeliveryDate: true });
+    expect(setRetainer).toHaveBeenCalledWith({ id: 41, retainer: "none", deliveredOn: null, preserveExistingDeliveryDate: true }, undefined);
     onlyWriter(setRetainer);
   });
 });
@@ -126,7 +127,7 @@ describe("actual POST phase own-key normalization", () => {
     expect((await call("POST", { phase, nextWeeks: 5, done: "Synthetic adjustment" })).status).toBe(201);
     expect(recordAdjustment).toHaveBeenCalledWith(expect.objectContaining({
       caseId: 41, phase, nextWeeks: 5, done: "Synthetic adjustment",
-      recordedBy: "synthetic-admin", actorRole: "admin",
+      recordedBy: "synthetic-admin", actorRole: "admin", actorUserId: 7,
     }));
     onlyWriter(recordAdjustment);
   });
@@ -141,7 +142,7 @@ describe("actual POST phase own-key normalization", () => {
       caseId: 41, visitId: null, doneOn: "2026-09-21", phase: null,
       upperWire: "014 NiTi", lowerWire: "012 NiTi", elastics: "class_ii", elasticNote: null,
       done: "Synthetic adjustment", nextWeeks: 5, note: "Synthetic note",
-      recordedBy: "synthetic-admin", actorRole: "admin",
+      recordedBy: "synthetic-admin", actorRole: "admin", actorUserId: 7,
     });
     onlyWriter(recordAdjustment);
   });
@@ -237,5 +238,49 @@ describe("writer outcomes stay unchanged", () => {
   it("retains POST exception handling after normalization", async () => {
     vi.mocked(recordAdjustment).mockRejectedValue(new Error("Synthetic failure"));
     expect((await call("POST", { phase: "toString" })).status).toBe(500);
+  });
+});
+
+describe("doctor lifecycle transaction wiring", () => {
+  function doctorFixture(blockOrthoCaseMaintenance: boolean) {
+    const session = { userId: 17, username: "synthetic-doctor", role: "doctor" as const, expiresAt: 4_102_444_800_000 };
+    const client = { query: vi.fn().mockResolvedValue({ rows: [] }), release: vi.fn() };
+    vi.mocked(getPool).mockReturnValue({ connect: vi.fn().mockResolvedValue(client) } as unknown as ReturnType<typeof getPool>);
+    vi.mocked(requireSession).mockResolvedValue(session);
+    vi.mocked(revalidateSessionInTransaction).mockResolvedValue(session);
+    vi.mocked(findUserByUsername).mockResolvedValue({
+      id: session.userId, username: session.username, displayName: "Synthetic Doctor", passwordHash: "not-used",
+      isActive: true, role: "doctor", partyId: 17, permissions: parseDoctorPermissions({ blockOrthoCaseMaintenance }, "doctor"),
+    });
+    return { session, client };
+  }
+
+  it("passes the same transaction to scope checks and the writer", async () => {
+    const { session, client } = doctorFixture(false);
+    expect((await call("PATCH", { phase: "working" })).status).toBe(200);
+    expect(revalidateSessionInTransaction).toHaveBeenCalledExactlyOnceWith(session, client);
+    expect(findUserByUsername).toHaveBeenCalledExactlyOnceWith(session.username, client);
+    expect(canAccessPatient).toHaveBeenNthCalledWith(1, session, 101);
+    expect(canAccessPatient).toHaveBeenNthCalledWith(2, session, 101, undefined, client, "nowait");
+    expect(setOrthoPhase).toHaveBeenCalledExactlyOnceWith(41, "working", client);
+    expect(client.query.mock.calls).toEqual([["BEGIN"], ["COMMIT"]]);
+    expect(client.release).toHaveBeenCalledTimes(1);
+  });
+
+  it("rolls back without a writer when the live doctor restriction is active", async () => {
+    const { client } = doctorFixture(true);
+    expect((await call("PATCH", { retainer: "essix" })).status).toBe(403);
+    noWriters();
+    expect(client.query.mock.calls).toEqual([["BEGIN"], ["ROLLBACK"]]);
+    expect(client.release).toHaveBeenCalledTimes(1);
+  });
+
+  it("rolls back without a writer when patient scope is lost after initial admission", async () => {
+    const { client } = doctorFixture(false);
+    vi.mocked(canAccessPatient).mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    expect((await call("PATCH", { phase: "working" })).status).toBe(403);
+    noWriters();
+    expect(client.query.mock.calls).toEqual([["BEGIN"], ["ROLLBACK"]]);
+    expect(client.release).toHaveBeenCalledTimes(1);
   });
 });

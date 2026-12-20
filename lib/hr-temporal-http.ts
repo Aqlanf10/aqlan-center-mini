@@ -8,6 +8,7 @@ import { readHrRecordedHistory } from './hr-temporal-read';
 import { recordHrHistory } from './hr-temporal-write';
 import { JSON_BODY_LIMIT_BYTES } from './security-limits';
 import { bodyErrorResponse, readJsonBody } from './http-body';
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from './staff-role-permissions-server';
 
 export function hrHistoryErrorResponse(error: unknown) {
   if (error instanceof HrHistoryError) return NextResponse.json({ code: error.code, message: error.message,
@@ -24,7 +25,9 @@ export function admittedHrHistoryAuthority(request: Request, session: SessionPay
 }
 export async function hrStaffHistoryGet(request: Request, context: { params: Promise<{ id: string }> }, kind: HrHistoryKind, session: SessionPayload | null) {
   try {
-    const authority = admittedHrHistoryAuthority(request, session), { id } = await context.params, url = new URL(request.url);
+    const authority = admittedHrHistoryAuthority(request, session);
+    if (!(await hasLiveStaffRolePermission(session, 'canManageHrStaff'))) return staffRolePermissionDenied(session?.role, 'canManageHrStaff');
+    const { id } = await context.params, url = new URL(request.url);
     if (!/^[1-9]\d*$/.test(id) || [...url.searchParams.keys()].some(key => !['revision', 'day'].includes(key))) throw new HrHistoryError('invalid_request', 'معلمات قراءة السجل غير صالحة.', 400);
     const revision = url.searchParams.get('revision');
     if (revision !== null && !/^(0|[1-9]\d*)$/.test(revision)) throw new HrHistoryError('invalid_revision', 'رقم المراجعة غير صالح.', 400);
@@ -33,7 +36,9 @@ export async function hrStaffHistoryGet(request: Request, context: { params: Pro
 }
 export async function hrStaffHistoryPost(request: Request, context: { params: Promise<{ id: string }> }, kind: HrHistoryKind, session: SessionPayload | null) {
   try {
-    const authority = admittedHrHistoryAuthority(request, session), { id } = await context.params;
+    const authority = admittedHrHistoryAuthority(request, session);
+    if (!(await hasLiveStaffRolePermission(session, 'canManageHrStaff'))) return staffRolePermissionDenied(session?.role, 'canManageHrStaff');
+    const { id } = await context.params;
     if (!/^[1-9]\d*$/.test(id)) throw new HrHistoryError('invalid_subject', 'رقم الموظف غير صالح.', 400);
     const command = parseHrHistoryCommand(await readJsonBody(request, JSON_BODY_LIMIT_BYTES), kind, Number(id));
     return NextResponse.json(await recordHrHistory(getPool(), authority, command));

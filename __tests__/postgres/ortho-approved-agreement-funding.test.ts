@@ -25,8 +25,15 @@ let session: SessionPayload;
 let doctorId = 0;
 let serial = 0;
 
+let adjustmentActorUserId: number;
+
 beforeAll(async () => {
   await db.ensureSchema();
+  const seededActor = await db.getPool().query<{ id: number }>(
+    "INSERT INTO users (username, display_name, password_hash, role) VALUES ($1, 'Synthetic doctor', 'synthetic-unused', 'doctor') RETURNING id",
+    ["synthetic-adjustment-ortho-approved-agreement-funding"],
+  );
+  adjustmentActorUserId = seededActor.rows[0].id;
   const hash = await auth.hashPassword("synthetic-ortho-agreement");
   const [user] = await q<{ id: number }>(`INSERT INTO users(username, display_name, password_hash, role, is_active)
     VALUES ('ortho-agreement-admin', 'Synthetic approval', $1, 'admin', TRUE) RETURNING id`, [hash]);
@@ -66,7 +73,7 @@ async function adjust(caseId: number) {
   const saved = await db.recordAdjustment({
     caseId, visitId: null, doneOn: today, phase: null, upperWire: "016 NiTi", lowerWire: null,
     elastics: "none", elasticNote: null, done: "Synthetic periodic adjustment", nextWeeks: 4, note: null,
-    recordedBy: "doctor", actorRole: "doctor",
+    recordedBy: "synthetic-adjustment-ortho-approved-agreement-funding", actorRole: "doctor", actorUserId: adjustmentActorUserId,
   });
   if (!saved.ok) throw new Error(saved.message);
   return saved;

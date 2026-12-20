@@ -10,6 +10,7 @@ import {
 import { isCurrency, parseAmount, type Currency } from "@/lib/money";
 import { isAdmin } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -26,6 +27,9 @@ export async function PUT(
   if (!session) return denied();
   if (!isAdmin(session.role)) {
     return NextResponse.json({ message: "تعديل أسعار المختبرات للمدير وحده." }, { status: 403 });
+  }
+  if (!(await hasLiveStaffRolePermission(session, "canManageLabPricing"))) {
+    return staffRolePermissionDenied(session.role, "canManageLabPricing");
   }
 
   const { id: rawId } = await params;
@@ -121,6 +125,9 @@ export async function DELETE(
   if (!session) return denied();
   if (!isAdmin(session.role)) {
     return NextResponse.json({ message: "حذف أسعار المختبرات للمدير وحده." }, { status: 403 });
+  }
+  if (!(await hasLiveStaffRolePermission(session, "canManageLabPricing"))) {
+    return staffRolePermissionDenied(session.role, "canManageLabPricing");
   }
 
   const { id: rawId } = await params;

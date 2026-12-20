@@ -51,7 +51,7 @@ export default async function CephComparePrintPage({
   if (!one || !two || one.patientId !== two.patientId) notFound();
   /* حرس الباب (P0.12): صفحة الطباعة تتحقق بنفسها من ملكية المريض — لا
    * تعتمد على الوكيل العام الذي يمرر /print/*. */
-  if (!(await canAccessPatient(session, one.patientId, "canViewXrays").catch(() => false))) notFound();
+  if (!(await canAccessPatient(session, one.patientId, "canViewXrays", undefined, undefined, "print").catch(() => false))) notFound();
 
 
   const [before, after] = chronologicalOrder(one, two);

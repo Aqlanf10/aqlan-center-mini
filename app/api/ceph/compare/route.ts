@@ -43,7 +43,7 @@ export async function GET(request: Request) {
       return NextResponse.json({ message: "التحليلان لمريضين مختلفين." }, { status: 400 });
     }
     // عزل بيانات الأطباء: المقارنة سريرية على ملفٍ يملكه الطبيب أو يُسمح له به.
-    if (!(await canAccessPatient(session, one.patientId, "canViewXrays"))) {
+    if (!(await canAccessPatient(session, one.patientId, "canViewXrays", undefined, undefined, "read"))) {
       return NextResponse.json({ message: "غير مصرّح لك بمقارنة تحليلات هذا المريض." }, { status: 403 });
     }
 

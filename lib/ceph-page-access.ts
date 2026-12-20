@@ -12,6 +12,6 @@ export async function getAccessibleCephPatientId(session: SessionPayload, id: nu
     [id],
   );
   const patientId = rows[0]?.patient_id;
-  if (!patientId || !(await canAccessPatient(session, patientId, "canViewXrays").catch(() => false))) return null;
+  if (!patientId || !(await canAccessPatient(session, patientId, "canViewXrays", undefined, undefined, "read").catch(() => false))) return null;
   return patientId;
 }

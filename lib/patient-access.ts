@@ -11,6 +11,7 @@ export async function canAccessPatient(
   permission?: keyof DoctorPermissions,
   client?: DbClient,
   ownershipLockMode?: "nowait",
+  cephAction?: "read" | "write" | "print",
 ): Promise<boolean> {
   if (client && session.expiresAt < Date.now()) return false;
   if (session.role === "admin") return true;
@@ -35,6 +36,11 @@ export async function canAccessPatient(
     const user = client ? await findUserByUsername(session.username, client) : await findUserByUsername(session.username);
     if (!user || !user.isActive || (client && session.expiresAt < Date.now())) return false;
     if (permission && user.permissions?.[permission] !== true) return false;
+    if (cephAction && (
+      user.permissions?.blockOrthoWorkspaceRead === true ||
+      (cephAction === "write" && (user.permissions?.blockOrthoWorkspaceEdit === true || user.permissions?.blockOrthoMeasurements === true)) ||
+      (cephAction === "print" && user.permissions?.blockOrthoPrint === true)
+    )) return false;
     // An all-patient grant never substitutes for a current clinician linkage.
     if (!user.partyId) return false;
     if (user.permissions?.canViewAllPatients === true) return true;

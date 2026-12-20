@@ -9,6 +9,7 @@ import { canAccessPatient } from "@/lib/patient-access";
 import { isAdmin } from "@/lib/roles";
 import { clinicDateString } from "@/lib/schedule";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
 
 export const dynamic = "force-dynamic";
@@ -36,6 +37,9 @@ export async function GET(request: Request) {
   }
   if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canViewVisits"))) {
     return receptionPermissionDenied("canViewVisits");
+  }
+  if ((session.role === "admin" || session.role === "doctor" || session.role === "assistant") && !(await hasLiveStaffRolePermission(session, "canViewVisits"))) {
+    return staffRolePermissionDenied(session.role, "canViewVisits");
   }
 
   const rawPatientId = new URL(request.url).searchParams.get("patientId");

@@ -3,6 +3,11 @@ import { financeAccessFor } from "../lib/finance-permissions";
 import { dailyClinicReportFixture } from "./fixtures/daily-clinic-report";
 import { apiRouteVerdict } from "../lib/http-permissions";
 
+vi.mock("@/lib/staff-role-permissions-server", () => ({
+  hasLiveStaffRolePermission: vi.fn(),
+  staffRolePermissionDeniedMessage: () => "غير مخوّل بعرض التقارير المالية.",
+}));
+import { hasLiveStaffRolePermission } from "../lib/staff-role-permissions-server";
 vi.mock("@/lib/session", () => ({ requireSession: vi.fn() }));
 vi.mock("@/lib/daily-clinic-report", () => ({ loadDailyClinicReport: vi.fn(), getDailyClinicReportToday: vi.fn() }));
 import { GET } from "../app/api/reports/daily-clinic/route";
@@ -15,6 +20,7 @@ import { FinancialCurrencyIntegrityError } from "../lib/money";
 import { ReclassificationProofError } from "../lib/invoice-currency-reclassification";
 
 const session = vi.mocked(requireSession);
+const hasPermission = vi.mocked(hasLiveStaffRolePermission);
 const load = vi.mocked(loadDailyClinicReport);
 const today = vi.mocked(getDailyClinicReportToday);
 const request = (query = "?date=2026-09-30") => new Request(`https://synthetic.invalid/api/reports/daily-clinic${query}`);
@@ -26,6 +32,7 @@ const role = (value: "admin" | "accountant" | "doctor" | "cashier" | "reception"
 
 beforeEach(() => {
   vi.resetAllMocks(); role("admin");
+  hasPermission.mockResolvedValue(true);
   vi.spyOn(console, "error").mockImplementation(() => {});
   today.mockReturnValue("2026-09-30");
   load.mockResolvedValue(dailyClinicReportFixture("2026-09-30"));
@@ -51,6 +58,19 @@ describe("daily clinic close: actual GET authorization and error boundary", () =
     expect(response.status).toBe(403);
     expect(load).not.toHaveBeenCalled(); expect(today).not.toHaveBeenCalled();
     expect(await response.text()).not.toContain("attendees");
+    expect(hasPermission).not.toHaveBeenCalled();
+  });
+  it("rechecks the existing financial report permission after revocation in the same admin session", async () => {
+    expect((await GET(request())).status).toBe(200);
+    hasPermission.mockResolvedValue(false);
+    const response = await GET(request(""));
+    expect(response.status).toBe(403);
+    expect(response.headers.get("Cache-Control")).toContain("no-store");
+    expect(response.headers.get("Vary")).toBe("Cookie, Authorization");
+    expect(await response.text()).not.toContain("attendees");
+    expect(hasPermission).toHaveBeenLastCalledWith(expect.objectContaining({ role: "admin" }), "canViewFinancialReports");
+    expect(load).toHaveBeenCalledOnce();
+    expect(today).not.toHaveBeenCalled();
   });
   it("returns the complete admin result without caching or a detail slice", async () => {
     const report = dailyClinicReportFixture("2026-09-30", 1101);

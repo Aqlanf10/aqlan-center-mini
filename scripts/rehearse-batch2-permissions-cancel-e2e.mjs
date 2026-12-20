@@ -596,6 +596,34 @@ async function main() {
         const permissions = panel.locator("#staff-permissions-panel details[data-permission-module]");
         await permissions.last().waitFor();
         assert(await permissions.count() === 10, `All modules rendered on direct entry for ${username}`);
+        const ortho = panel.locator("#staff-ortho-permissions");
+        await ortho.getByText("صلاحيات وحدة تقويم الأسنان", { exact: true }).waitFor();
+        if (username === "workspace.doctor") {
+          const print = ortho.getByRole("checkbox", { name: "منع طباعة العرض من التقارير (PDF)", exact: true });
+          const pptx = ortho.getByRole("checkbox", { name: /منع تصدير العرض/ });
+          await pptx.waitFor();
+          const daily = ortho.getByRole("checkbox", { name: /منع توثيق شدّة يومية جديدة/ });
+          const lifecycle = ortho.getByRole("checkbox", { name: /منع تغيير مرحلة الحالة/ });
+          assert(await daily.isVisible() && await lifecycle.isVisible(), "Two independent Ortho controls render");
+          assert(!(await daily.isChecked()) && !(await lifecycle.isChecked()), "Neither new restriction changes baseline");
+          assert(await ortho.getByRole("checkbox").count() === 10, "All ten scoped doctor restrictions are visible");
+          assert(!(await print.isChecked()) && !(await pptx.isChecked()), "No restrictions assigned automatically");
+          await pptx.check();
+          assert(!(await print.isChecked()), "PPTX and PDF are independent controls");
+          await ortho.getByRole("button", { name: "تجاهل مسودة التقويم" }).click();
+          assert(!(await pptx.isChecked()), "Discard does not apply the restriction");
+          await pptx.check();
+          await ortho.getByRole("button", { name: "حفظ قيود التقويم", exact: true }).click();
+          await ortho.getByText("حُفظت قيود مساحة التقويم.", { exact: true }).waitFor();
+          await aqlanPage.reload();
+          const doctorCard = aqlanPage.locator("div.rounded-2xl", { hasText: "@workspace.doctor" }).first();
+          await doctorCard.getByRole("button", { name: "الأذونات التفصيلية", exact: true }).click();
+          await pptx.waitFor();
+          assert(await pptx.isChecked() && !(await print.isChecked()), "PPTX-only restriction persisted without changing PDF");
+
+        } else {
+          assert(await ortho.getByRole("checkbox").count() === 0, "Non-doctor editor never offers doctor grants");
+        }
       }
       // The previous loop leaves the synthetic, non-owner admin selected.
       const history = panel.locator("#staff-history-panel");
@@ -1117,7 +1145,11 @@ async function main() {
         const peerPrint = aqlanPage.getByRole("checkbox", { name: printLabel, exact: true });
         await peerPrint.waitFor({ state: "visible" });
         assert(!(await peerPrint.isChecked()), "Selected peer starts without print authority");
+        const peerPrintRow = staffPanel.locator('[data-permission-key="canPrintOwnReceipts"]');
+        await peerPrintRow.getByText(/^محفوظ: غير مفعّل/u).waitFor();
         await peerPrint.check();
+        await peerPrintRow.getByText("مسودة: منح", { exact: true }).waitFor();
+        await peerPrintRow.getByText(/^محفوظ: غير مفعّل/u).waitFor();
         await aqlanPage.getByLabel("سبب التغيير").fill(reason);
         const [peerSaved] = await Promise.all([
           aqlanPage.waitForResponse((response) => new URL(response.url()).pathname === peerPath &&
@@ -1126,6 +1158,8 @@ async function main() {
         ]);
         assert(peerSaved.status() === 200, "Verified owner saved only peer's receipt-print grant");
         await aqlanPage.getByText("حُفظت الأذونات وسُجّل التغيير.", { exact: true }).waitFor();
+        await peerPrintRow.getByText(/^محفوظ: مفعّل/u).waitFor();
+        assert(await peerPrintRow.getByText("مسودة: منح", { exact: true }).count() === 0, "Saved permission has no draft badge");
         await openReceptionHistory();
         const history = aqlanPage.getByRole("list", { name: "سجل أذونات الاستقبال", exact: true });
         await history.getByText(`منح: ${printLabel}`, { exact: true }).waitFor();

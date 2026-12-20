@@ -6,11 +6,21 @@ vi.stubEnv("USE_LOCAL_DB", "true");
 vi.stubEnv("NODE_ENV", "test");
 vi.stubEnv("RAILWAY_PROJECT_ID", "");
 vi.mock("../lib/session", () => ({
-  requireSession: vi.fn(async () => ({ username: "timezone-test", role: "admin" })),
+  requireSession: vi.fn(async () => ({ userId: 17, username: "timezone-test", role: "admin", expiresAt: 4102444800000 })),
+}));
+vi.mock("../lib/owner-proof-runtime", () => ({
+  evaluateOwnerAuthorityForSession: vi.fn(async () => ({ isVerifiedOwner: false })),
 }));
 vi.mock("../lib/db", async (importOriginal) => {
   const db = await importOriginal<typeof import("../lib/db")>();
-  return { ...db, getOpenShift: vi.fn(async () => null), listShifts: vi.fn(async () => []) };
+  return {
+    ...db,
+    findUserByUsername: vi.fn(async () => ({
+      id: 17, username: "timezone-test", role: "admin", isActive: true, permissions: {},
+    })),
+    getOpenShift: vi.fn(async () => null),
+    listShifts: vi.fn(async () => []),
+  };
 });
 
 const { CLINIC_TIME_ZONE, getOpenShift } = await import("../lib/db");

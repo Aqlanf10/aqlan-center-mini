@@ -28,9 +28,16 @@ let adjustService = 0;
 let retainerService = 0;
 let sequence = 0;
 
+let adjustmentActorUserId: number;
+
 beforeAll(async () => {
   await dropPublicSchema(process.env.DATABASE_URL!);
   await ensureSchema();
+  const seededActor = await db.getPool().query<{ id: number }>(
+    "INSERT INTO users (username, display_name, password_hash, role) VALUES ($1, 'Synthetic doctor', 'synthetic-unused', 'doctor') RETURNING id",
+    ["synthetic-adjustment-outside-contract-decision"],
+  );
+  adjustmentActorUserId = seededActor.rows[0].id;
   await openShift({ openedBy: "cashier", opening: { YER: 0, SAR: 0, USD: 0 } });
   doctorId = (await q<{ id: number }>(`INSERT INTO parties (kind, name) VALUES ('doctor', 'د. التقويم') RETURNING id`))[0].id;
   adjustService = (await q<{ id: number }>(
@@ -54,7 +61,7 @@ async function orthoVisit(options: { legacy?: boolean } = {}) {
   const visit = await addVisit({ patientName: name, patientPhone: null, note: null, patientId, doctorId });
   const saved = await recordAdjustment({
     caseId, visitId: null, doneOn: today, phase: null, upperWire: "016 NiTi", lowerWire: null,
-    elastics: "none", elasticNote: null, done: "شدّة", nextWeeks: 4, note: null, recordedBy: "doctor", actorRole: "doctor",
+    elastics: "none", elasticNote: null, done: "شدّة", nextWeeks: 4, note: null, recordedBy: "synthetic-adjustment-outside-contract-decision", actorRole: "doctor", actorUserId: adjustmentActorUserId,
   });
   if (!saved.ok) throw new Error(saved.message);
   return { patientId, visitId: visit.id, adjustmentId: saved.id };

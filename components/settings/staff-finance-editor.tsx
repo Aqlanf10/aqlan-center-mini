@@ -2,11 +2,12 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { FinanceAccess } from "@/lib/finance-permissions";
+import { PERMISSION_ORIGIN_LABEL_AR, type PermissionOriginState } from "@/lib/permission-origin-state";
 
 type Key = keyof FinanceAccess;
 type Role = "cashier" | "accountant";
 type Grants = Partial<Record<Key, boolean>>;
-type Staff = { id: number; role: Role; grants: Grants; revision: string };
+type Staff = { id: number; role: Role; grants: Grants; revision: string; origins?: Partial<Record<Key, PermissionOriginState>> };
 type Props = { staffId: number; role: string; displayName: string; onNavigationBlockedChange?: (blocked: boolean) => void };
 
 const controls = {
@@ -33,7 +34,14 @@ export function readStaffFinanceView(body: unknown, id: number, role: Role): Sta
   const grants = row.grants, keys = controls[role];
   if (Object.keys(grants).length !== keys.length ||
       !keys.every(key => Object.hasOwn(grants, key) && typeof grants[key] === "boolean")) return null;
-  return { id, role, revision: row.revision, grants: Object.fromEntries(keys.map(key => [key, grants[key]])) };
+  const safe = { id, role, revision: row.revision, grants: Object.fromEntries(keys.map(key => [key, grants[key]])) };
+  const origins = row.origins;
+  if (origins === undefined) return safe; // An older server cannot prove the saved origin.
+  if (!record(origins) || Object.keys(origins).length !== keys.length ||
+      !keys.every(key => Object.hasOwn(origins, key) && (origins[key] === "inherited" ||
+        (origins[key] === "explicit_grant" && grants[key] === true) ||
+        (origins[key] === "explicit_deny" && grants[key] === false)))) return null;
+  return { ...safe, origins: Object.fromEntries(keys.map(key => [key, origins[key]])) } as Staff;
 }
 
 export function changedFinanceGrants(view: Staff, draft: Grants): Grants {
@@ -43,7 +51,7 @@ export function changedFinanceGrants(view: Staff, draft: Grants): Grants {
 }
 
 type State = { kind: "loading" } | { kind: "blocked"; message: string } |
-  { kind: "ready" | "saving"; view: Staff; draft: Grants; reason: string; saved: boolean };
+  { kind: "ready" | "saving"; view: Staff; draft: Grants; reason: string; saved: boolean; auditPending?: boolean };
 
 const focus = " min-h-11 rounded-lg px-3 py-2 text-sm font-bold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-blue disabled:opacity-50";
 
@@ -103,13 +111,14 @@ function FinanceAccountEditor({ staffId, role, displayName, onNavigationBlockedC
         setState({ kind: "blocked", message });
         return;
       }
-      const next = readStaffFinanceView(await response.json(), staffId, role);
+      const result: unknown = await response.json();
+      const next = readStaffFinanceView(result, staffId, role);
       if (controller.signal.aborted) return;
       if (!next || next.revision === view.revision || controls[role].some(key => next.grants[key] !== draft[key])) {
         setState({ kind: "blocked", message: "لم يؤكّد الخادم التغييرات المطلوبة لهذا الحساب. أعد تحميل الأذونات للتحقّق." });
         return;
       }
-      setState({ kind: "ready", view: next, draft: next.grants, reason: "", saved: true });
+      setState({ kind: "ready", view: next, draft: next.grants, reason: "", saved: true, auditPending: record(result) && result.auditPending === true });
     } catch {
       if (!controller.signal.aborted) setState({ kind: "blocked", message: "انقطع الاتصال أثناء الحفظ. أعد تحميل الأذونات لمعرفة ما حُفظ." });
     } finally {
@@ -135,11 +144,23 @@ function FinanceAccountEditor({ staffId, role, displayName, onNavigationBlockedC
     {ready && <>
       <fieldset disabled={ready.kind === "saving"} className="grid gap-2 sm:grid-cols-2">
         <legend className="mb-2 text-sm font-bold">الأذونات المتاحة لهذا الدور</legend>
-        {controls[role].map(key => <label key={key} className="flex min-h-11 items-center gap-2 rounded-lg border border-slate-200 p-2 text-sm">
-          <input type="checkbox" checked={ready.draft[key] === true} onChange={event =>
-            setState({ ...ready, draft: { ...ready.draft, [key]: event.target.checked }, saved: false })}/>
-          {label[key]}
-        </label>)}
+        {controls[role].map(key => {
+          const effective = ready.view.grants[key] === true;
+          const draft = ready.draft[key] === true;
+          const origin = ready.view.origins?.[key];
+          const inputId = `finance-permission-${staffId}-${key}`;
+          return <div key={key} data-finance-permission-key={key} className="rounded-lg border border-slate-200 p-2 text-sm">
+            <label htmlFor={inputId} className="flex min-h-11 items-center gap-2">
+              <input id={inputId} type="checkbox" checked={draft} aria-describedby={`${inputId}-status`} onChange={event =>
+                setState({ ...ready, draft: { ...ready.draft, [key]: event.target.checked }, saved: false })}/>
+              {label[key]}
+            </label>
+            <p id={`${inputId}-status`} className="text-xs text-slate-600">
+              {effective ? "محفوظ: مفعّل" : "محفوظ: غير مفعّل"}{origin && ` · ${PERMISSION_ORIGIN_LABEL_AR[origin]}`}
+            </p>
+            {effective !== draft && <p className="text-xs font-bold text-amber-900">مسودة: {draft ? "منح" : "سحب"}</p>}
+          </div>;
+        })}
       </fieldset>
       <label className="block text-sm font-bold">سبب التغيير
         <textarea rows={2} maxLength={240} value={ready.reason} disabled={ready.kind === "saving"} onChange={event =>
@@ -150,7 +171,7 @@ function FinanceAccountEditor({ staffId, role, displayName, onNavigationBlockedC
           className={focus + " bg-navy-900 text-white"}>حفظ الأذونات المالية</button>
         {(changes > 0 || ready.reason !== "") && <button type="button" disabled={ready.kind === "saving"} className={focus + " border border-slate-300"}
           onClick={() => setState({ ...ready, draft: ready.view.grants, reason: "", saved: false })}>تجاهل المسودة</button>}
-        <span role="status" className="text-sm text-slate-600">{ready.kind === "saving" ? "جارٍ الحفظ…" : ready.saved ? "حُفظت الأذونات المالية."
+        <span role="status" className="text-sm text-slate-600">{ready.kind === "saving" ? "جارٍ الحفظ…" : ready.saved ? (ready.auditPending ? "حُفظ السحب العاجل للأذونات المالية؛ إثبات التدقيق قيد الاستكمال." : "حُفظت الأذونات المالية.")
           : changes ? `تغييرات لم تُحفظ: ${changes}` : ""}</span>
       </div>
     </>}

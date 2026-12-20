@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import { authorizeVisit } from "@/lib/operational-access";
 import { canSeeWalkout } from "@/lib/walkout-access";
 import { canReadReceptionHandoff } from "@/lib/reception-handoff";
@@ -19,6 +20,9 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   if (!canReadReceptionHandoff(session.role)) return reply({ message: "إنهاء متابعة الاستقبال للاستقبال والمدير فقط." }, 403);
   if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canEditVisits"))) {
     return receptionPermissionDenied("canEditVisits");
+  }
+  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canEditVisits"))) {
+    return staffRolePermissionDenied(session.role, "canEditVisits");
   }
   const rawId = (await context.params).id;
   const visitId = Number(rawId);
