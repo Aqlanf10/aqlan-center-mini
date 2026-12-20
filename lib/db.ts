@@ -7460,30 +7460,8 @@ export async function setLabOrderStatus(
        context?.actor ?? "system", context?.actorRole ?? null],
     );
 
-    /* الإلغاء يعيد الاعتراف المالي: إرساليةٌ أُلغيت قبل سدادها لا تبقى دَينًا على
-     * العيادة — الالتزام غير المسدد (لا سند صرف يشير إليه) يُمحى معها ويصير العمل
-     * «معفى»، والمسدَّد يبقى أثرًا للتدقيق فالمال خرج فعلًا ولا يُمحو الإلغاءُ السريري
-     * سجلَه المحاسبي. */
-    if (status === "cancelled" && current.payable_id) {
-      const { rows: paidRows } = await client.query<{ count: string }>(
-        `SELECT ((SELECT COUNT(*) FROM expenses WHERE payable_id = $1)
-               + (SELECT COUNT(*) FROM expense_payable_allocations WHERE payable_id = $1))::text AS count`,
-        [current.payable_id],
-      );
-      const paidCount = Number(paidRows[0]?.count ?? 0);
-      if (paidCount === 0) {
-        await client.query(`DELETE FROM payables WHERE id = $1`, [current.payable_id]);
-        await client.query(
-          `UPDATE lab_orders SET payable_id = NULL, financial_status = 'exempt' WHERE id = $1`,
-          [id],
-        );
-      } else {
-        await client.query(
-          `UPDATE lab_orders SET financial_status = 'paid' WHERE id = $1 AND financial_status <> 'paid'`,
-          [id],
-        );
-      }
-    }
+    // Operational cancellation preserves payable linkage and financial status.
+    // Any waiver or settlement is a separate financial command.
 
     // الاعتراف بالالتزام عند الاستلام أو التركيب — إن لم يكن قد وُلد عند الإنشاء.
     if (

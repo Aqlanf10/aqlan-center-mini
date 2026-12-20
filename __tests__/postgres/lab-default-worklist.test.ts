@@ -91,6 +91,34 @@ describe("recent and actionable laboratory worklist", () => {
     expect((await db.listLabOrders({patientId:f.patientId})).map((row)=>row.id)).toEqual(selectedIds.map((row)=>row.id));
   });
 
+  it.each(["sent", "in_progress"] as const)("cancels %s orders without waiving a posted unpaid lab payable", async (state) => {
+    const f = await seedCrowdedWorklist(`cancel-${state}`);
+    const order = await db.createLabOrder({
+      patientId:f.patientId, partyId:f.partyId, labName:LAB, labPhone:null, workType:"Synthetic crown",
+      details:null, note:null, sentDate:"2001-01-01", dueDate:"2002-01-01", toothNumbers:"14",
+      status:"sent", source:"manual", expenseCategoryId:f.categoryId, isPosted:true,
+      costMinor:400, costCurrency:"YER", baseCurrency:"YER", exchangeRate:1, createdBy:ACTOR, actorRole:"admin",
+    });
+    if (!order?.payableId) throw new Error("Cancellation fixture must start with a posted payable");
+    const context = {actor:ACTOR,actorRole:"admin",notes:"Synthetic operational closure"};
+    if (state === "in_progress") {
+      expect(await db.setLabOrderStatus(order.id,state,context)).toMatchObject({status:state});
+    }
+    const before = await financialSnapshot(f.partyId,order.id);
+    expect(before.payables).toHaveLength(1);
+    expect(before.canonical).toEqual([expect.objectContaining({partyId:f.partyId,currency:"YER",dueMinor:400})]);
+
+    expect(await db.setLabOrderStatus(order.id,"cancelled",context)).toMatchObject({
+      status:"cancelled",payableId:order.payableId,
+    });
+    expect(await db.setLabOrderStatus(order.id,"cancelled",context)).toBeNull();
+    expect(await financialSnapshot(f.partyId,order.id)).toEqual(before);
+    expect(await q(`SELECT notes,actor,from_status FROM lab_order_tracking
+      WHERE lab_order_id=$1 AND to_status='cancelled'`,[order.id])).toEqual([
+      {notes:context.notes,actor:ACTOR,from_status:state},
+    ]);
+  });
+
   it("keeps the single still-active remake visible and does not create or modify its original payable", async () => {
     const f = await seedCrowdedWorklist("remake");
     const order = await db.createLabOrder({

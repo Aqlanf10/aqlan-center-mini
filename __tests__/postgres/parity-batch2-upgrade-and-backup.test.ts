@@ -38,7 +38,7 @@ afterAll(async () => {
   }
 });
 
-it("upgrades Staging 0148 to 0161 idempotently and round-trips new tables through SQL backup/restore", async () => {
+it("upgrades 0148 to seeded Staging 0150 then 0161 idempotently and round-trips new tables through SQL backup/restore", async () => {
   const pool = new Pool({ connectionString: tempUrl, ssl: false });
   const restoreDbName = `aqlan_parity_b2_restore_${randomUUID().replaceAll("-", "")}`;
   let restorePool: Pool | undefined;
@@ -48,15 +48,10 @@ it("upgrades Staging 0148 to 0161 idempotently and round-trips new tables throug
     expect(stagingFiles.at(-1)?.version).toBe("0148");
 
     await migrate(pool, { apply: true, files: stagingFiles });
-    const upgraded = await migrate(pool, { apply: true, files });
-    expect(upgraded.appliedVersions).toEqual([
-      "0149", "0150", "0151", "0152", "0153", "0154", "0155", "0156", "0157", "0158", "0159", "0160", "0161",
-    ]);
+    const deployedFiles = files.filter((file) => Number(file.version) <= 150);
+    expect((await migrate(pool, { apply: true, files: deployedFiles })).appliedVersions).toEqual(["0149", "0150"]);
 
-    // Idempotent re-run applies nothing
-    expect((await migrate(pool, { apply: true, files })).appliedVersions).toEqual([]);
-
-    // Seed synthetic rows across new domains
+    // Seed representative pre-upgrade data on the exact current Staging migration boundary.
     const { rows: [user] } = await pool.query<{ id: number }>(
       "INSERT INTO users(username, display_name, password_hash, role, is_active) VALUES('pb2-admin', 'PB2 Admin', 'hash', 'admin', TRUE) RETURNING id",
     );
@@ -76,6 +71,21 @@ it("upgrades Staging 0148 to 0161 idempotently and round-trips new tables throug
        VALUES('PB2-INV1', $1, 5000, 0, 'YER', 'paid', 'pb2-admin') RETURNING id`,
       [patient.id],
     );
+    const upgraded = await migrate(pool, { apply: true, files });
+    expect(upgraded.appliedVersions).toEqual([
+      "0151", "0152", "0153", "0154", "0155", "0156", "0157", "0158", "0159", "0160", "0161",
+    ]);
+
+    // Idempotent re-run applies nothing
+    expect((await migrate(pool, { apply: true, files })).appliedVersions).toEqual([]);
+
+    expect((await pool.query("SELECT patient_number, full_name FROM patients WHERE id = $1", [patient.id])).rows)
+      .toEqual([{ patient_number: "PB2-001", full_name: "Synthetic Parity Patient" }]);
+    expect((await pool.query("SELECT receipt_number, currency FROM payments WHERE id = $1", [pay.id])).rows)
+      .toEqual([{ receipt_number: "PB2-R1", currency: "YER" }]);
+    expect((await pool.query("SELECT invoice_number, status FROM invoices WHERE id = $1", [inv.id])).rows)
+      .toEqual([{ invoice_number: "PB2-INV1", status: "paid" }]);
+
     await pool.query(
       `INSERT INTO invoice_advance_allocations(patient_id, invoice_id, payment_id, currency, allocated_minor, created_by)
        VALUES($1, $2, $3, 'YER', 5000, 'pb2-admin')`,

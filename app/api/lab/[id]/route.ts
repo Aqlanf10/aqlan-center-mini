@@ -230,9 +230,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
     if (!STATUSES.includes(status as LabOrderStatus)) {
       return NextResponse.json({ message: "حالة غير معروفة." }, { status: 400 });
     }
-    /* إلغاء الإرسالية قرار إداري لا تشغيلي: يمسّ المال (يعكس الالتزام غير
-     * المسدَّد) ويوقف عملًا قائمًا عند المختبر — للمدير وحده. طلب «لم يُرسل بعد»
-     * استثناء: لم يغادر العيادة ولم يدخل الدفاتر، فإلغاؤه حقٌّ تشغيلي للجميع. */
+    // Sent work still requires an administrator to cancel; cancellation does not waive debt.
     if (status === "cancelled") {
       const existing = await getLabOrderById(id);
       if (existing && existing.status !== "needed" && !isAdmin(session.role)) {

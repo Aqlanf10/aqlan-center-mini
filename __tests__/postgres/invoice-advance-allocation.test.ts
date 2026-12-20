@@ -107,6 +107,11 @@ describe("PostgreSQL 18 concurrent advance allocation", () => {
   it("serializes two real concurrent invoice creations against one advance with zero double allocation", async () => {
     const patientId = await createPatient();
     await createAdvance(patientId, 5000);
+    const cashBefore = await q(
+      "SELECT id, shift_id, amount_minor, kind, currency FROM payments WHERE patient_id = $1 AND method = 'cash' ORDER BY id",
+      [patientId],
+    );
+    expect(cashBefore).toHaveLength(1);
 
     const [r1, r2] = await Promise.all([
       buildAndCreateInvoice(patientId, 5000),
@@ -115,6 +120,11 @@ describe("PostgreSQL 18 concurrent advance allocation", () => {
     expect(r1.ok).toBe(true);
     expect(r2.ok).toBe(true);
     if (!r1.ok || !r2.ok) return;
+    expect(await q(
+      "SELECT id, shift_id, amount_minor, kind, currency FROM payments WHERE patient_id = $1 AND method = 'cash' ORDER BY id",
+      [patientId],
+    )).toEqual(cashBefore);
+
 
     const allocs = await q<{ invoice_id: number; allocated_minor: string }>(
       `SELECT invoice_id, allocated_minor::text FROM invoice_advance_allocations WHERE patient_id = $1 ORDER BY id`,

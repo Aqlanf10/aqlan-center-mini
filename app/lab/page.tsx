@@ -448,13 +448,9 @@ export default function LabPage() {
     }
   };
 
-  /* إلغاء إرسالية قائمة عند المختبر — سلطة المدير: العمل يعود ملغى والالتزام
-   * غير المسدَّد يُمحى من الخادم داخل معاملة واحدة. */
+  // Administrative authority does not turn operational cancellation into a waiver.
   const cancelSubmission = async (order: LabOrder) => {
-    const hasCost = Number(order.costMinor) > 0;
-    const message = hasCost
-      ? `إلغاء إرسالية «${order.workType}» إلى «${order.labName}»؟\nالتزامها غير المسدَّد يُمحى معها. إن كان مسدَّدًا بسند صرف يبقى أثره المالي للتدقيق.`
-      : `إلغاء إرسالية «${order.workType}» إلى «${order.labName}»؟`;
+    const message = `إلغاء إرسالية «${order.workType}» إلى «${order.labName}»؟\nالإلغاء يوقف العمل ولا يسقط أي التزام مالي.`;
     if (!window.confirm(message)) return;
     await act(() =>
       fetch(`/api/lab/${order.id}`, {
@@ -1305,7 +1301,7 @@ export default function LabPage() {
                             onClick={() => void cancelSubmission(order)}
                             disabled={busy}
                             className="rounded-xl border border-red-300 bg-red-50 px-2.5 py-1.5 text-xs font-bold text-red-700 hover:bg-red-100 disabled:opacity-40"
-                            title="إلغاء الإرسالية: يوقف العمل عند المختبر ويمحو الالتزام غير المسدَّد"
+                            title="إلغاء الإرسالية: يوقف العمل دون إسقاط الالتزام المالي"
                           >
                             ✕ إلغاء الإرسالية
                           </button>
@@ -1329,7 +1325,7 @@ export default function LabPage() {
                             onClick={() => void cancelSubmission(order)}
                             disabled={busy}
                             className="rounded-xl border border-red-300 bg-red-50 px-2.5 py-1.5 text-xs font-bold text-red-700 hover:bg-red-100 disabled:opacity-40"
-                            title="إلغاء الإرسالية: يوقف العمل عند المختبر ويمحو الالتزام غير المسدَّد"
+                            title="إلغاء الإرسالية: يوقف العمل دون إسقاط الالتزام المالي"
                           >
                             ✕ إلغاء الإرسالية
                           </button>
