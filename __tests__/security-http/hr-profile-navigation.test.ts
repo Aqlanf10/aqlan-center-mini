@@ -92,7 +92,10 @@ for (const width of [390, 1280]) it(`native employee links, wage source, metadat
     await expect.poll(() => details.textContent()).toContain('عقد اصطناعي YER');
     expect(await details.getByRole('button', { name: '+ إضافة ملحق', exact: true }).isVisible()).toBe(true);
     await details.getByRole('button', { name: 'إغلاق', exact: true }).click();
-    expect(await page.getByLabel('عقود الموظف', { exact: true }).inputValue()).toBe(String(employee.id));
+    // Closing the dialog and loading the staff options are asynchronous.
+    await expect.poll(() => new URL(page.url()).searchParams.has('contractId')).toBe(false);
+    expect(new URL(page.url()).searchParams.get('staffId')).toBe(String(employee.id));
+    await expect.poll(() => page.getByLabel('عقود الموظف', { exact: true }).inputValue()).toBe(String(employee.id));
     await page.getByRole('tab', { name: /الطاقم/ }).click();
     await profile.getByRole('link', { name: 'أرصدة الإجازة', exact: true }).click();
     await expect.poll(() => profile.textContent()).toContain('لا أرصدة إجازة مسجلة');
