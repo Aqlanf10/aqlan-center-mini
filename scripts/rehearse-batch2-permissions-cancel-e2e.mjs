@@ -1145,7 +1145,11 @@ async function main() {
         const peerPrint = aqlanPage.getByRole("checkbox", { name: printLabel, exact: true });
         await peerPrint.waitFor({ state: "visible" });
         assert(!(await peerPrint.isChecked()), "Selected peer starts without print authority");
+        const peerPrintRow = staffPanel.locator('[data-permission-key="canPrintOwnReceipts"]');
+        await peerPrintRow.getByText(/^محفوظ: غير مفعّل/u).waitFor();
         await peerPrint.check();
+        await peerPrintRow.getByText("مسودة: منح", { exact: true }).waitFor();
+        await peerPrintRow.getByText(/^محفوظ: غير مفعّل/u).waitFor();
         await aqlanPage.getByLabel("سبب التغيير").fill(reason);
         const [peerSaved] = await Promise.all([
           aqlanPage.waitForResponse((response) => new URL(response.url()).pathname === peerPath &&
@@ -1154,6 +1158,8 @@ async function main() {
         ]);
         assert(peerSaved.status() === 200, "Verified owner saved only peer's receipt-print grant");
         await aqlanPage.getByText("حُفظت الأذونات وسُجّل التغيير.", { exact: true }).waitFor();
+        await peerPrintRow.getByText(/^محفوظ: مفعّل/u).waitFor();
+        assert(await peerPrintRow.getByText("مسودة: منح", { exact: true }).count() === 0, "Saved permission has no draft badge");
         await openReceptionHistory();
         const history = aqlanPage.getByRole("list", { name: "سجل أذونات الاستقبال", exact: true });
         await history.getByText(`منح: ${printLabel}`, { exact: true }).waitFor();

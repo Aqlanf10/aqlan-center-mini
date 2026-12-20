@@ -6,16 +6,15 @@ import { CLINIC_ZONE_FALLBACK } from "@/lib/clinicZone";
 import { ROLE_LABEL } from "@/lib/roles";
 import {
   ACTION_KIND_LABEL_AR,
-  ORIGIN_STATE_LABEL_AR,
   ROLE_PERMISSION_SPECS,
   findMissingRolePrerequisites,
-  permissionOriginState,
   rolePermissionDefaults,
   rolePermissionSpecMap,
   type ManagedStaffRole,
 } from "@/lib/staff-role-permissions-catalog";
+import { PERMISSION_ORIGIN_LABEL_AR, type PermissionOriginState } from "@/lib/permission-origin-state";
 
-type RoleGrantView = { id: number; role: ManagedStaffRole; revision: string; grants: Record<string, boolean> };
+type RoleGrantView = { id: number; role: ManagedStaffRole; revision: string; grants: Record<string, boolean>; origins?: Partial<Record<string, PermissionOriginState>> };
 type RoleAuditEntry = {
   id: string;
   actor: string;
@@ -261,6 +260,7 @@ export default function RolePermissionsEditor({
             <legend className="px-1 text-sm font-bold">
               صلاحيات {ROLE_LABEL[role]} القابلة للتفويض ({specs.length} صلاحية حسب الوحدات)
             </legend>
+            <p className="text-xs text-slate-600">القيمة المحفوظة لا تتغير قبل الحفظ. يظل الوصول الفعلي خاضعًا لنطاق الموظف وضوابط العملية.</p>
             <div className="flex flex-wrap items-end justify-between gap-3">
               <div className="min-w-0 flex-[1_1_14rem] space-y-1">
                 <label htmlFor={`role-permission-search-${staffId}`} className="block text-xs font-bold text-slate-700">
@@ -307,29 +307,31 @@ export default function RolePermissionsEditor({
                     })
                   : modSpecs;
                 if (normalizedQuery && !visibleSpecs.length && !extra && !mod.titleAr.toLowerCase().includes(normalizedQuery)) return null;
-                const grantedCount = modSpecs.filter((s) => draft[s.key]).length;
-                const customCount = modSpecs.filter((s) => draft[s.key] !== s.defaultGranted).length;
+                const grantedCount = modSpecs.filter((s) => view.grants[s.key] === true).length;
+                const draftCount = modSpecs.filter((s) => draft[s.key] !== view.grants[s.key]).length;
                 return (
                   <details key={mod.id} data-permission-module={mod.id} open className="rounded-xl border border-slate-200 bg-white p-3">
                     <summary className="flex cursor-pointer flex-wrap items-center justify-between gap-2 text-sm font-bold text-navy-900">
                       <span>{mod.titleAr}</span>
                       <span className="flex flex-wrap items-center gap-1.5 text-xs font-normal">
                         <span className="rounded-full bg-slate-100 px-2 py-0.5 text-slate-700">
-                          {grantedCount} / {modSpecs.length} مفعّل
+                          {grantedCount} / {modSpecs.length} مفعّل محفوظ
                         </span>
-                        {customCount > 0 && (
+                        {draftCount > 0 && (
                           <span className="rounded-full bg-blue-100 px-2 py-0.5 font-bold text-blue-900">
-                            {customCount} معدّل
+                            {draftCount} في المسودة
                           </span>
                         )}
                       </span>
                     </summary>
                     <div className="mt-3 space-y-2">
                       {extra && <div className="space-y-3">{extra}</div>}
-                      {!modSpecs.length && !extra && <p className="text-xs text-slate-600">لا توجد أذونات فردية قابلة للتعديل لهذا الدور في هذه الوحدة.</p>}
+                      {!modSpecs.length && !extra && <p className="text-xs text-slate-600">لا يوجد تحكم فردي في هذه الوحدة من هنا؛ تبقى ضوابط النظام والدور سارية.</p>}
                       {visibleSpecs.map((spec) => {
                         const checked = draft[spec.key];
-                        const origin = permissionOriginState(checked, spec.defaultGranted);
+                        const saved = view.grants[spec.key] === true;
+                        const origin = view.origins?.[spec.key];
+                        const isDraftChange = checked !== saved;
                         const inputId = `role-perm-${role}-${spec.key}`;
                         return (
                           <div key={spec.key} className="rounded-lg border border-slate-100 bg-slate-50 px-3 py-2.5 text-sm">
@@ -342,9 +344,13 @@ export default function RolePermissionsEditor({
                                   <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-[11px] font-medium text-indigo-900">
                                     {ACTION_KIND_LABEL_AR[spec.actionKind]}
                                   </span>
-                                  <span className={`rounded-full px-2 py-0.5 text-[11px] ${ORIGIN_BADGE_CLASS[origin]}`}>
-                                    {ORIGIN_STATE_LABEL_AR[origin]}
+                                  <span className={`rounded-full px-2 py-0.5 text-[11px] ${ORIGIN_BADGE_CLASS[origin ?? "inherited"]}`}>
+                                    {saved ? "محفوظ: مفعّل" : "محفوظ: غير مفعّل"}
+                                    {origin ? ` · ${PERMISSION_ORIGIN_LABEL_AR[origin]}` : ""}
                                   </span>
+                                  {isDraftChange && <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-950">
+                                    مسودة: {checked ? "منح" : "سحب"}
+                                  </span>}
                                   {spec.sensitive && (
                                     <span className="rounded-full bg-rose-100 px-2 py-0.5 text-[11px] font-bold text-rose-900">
                                       حساس

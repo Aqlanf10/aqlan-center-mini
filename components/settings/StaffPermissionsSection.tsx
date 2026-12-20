@@ -27,15 +27,14 @@ import {
 import {
   ACTION_KIND_LABEL_AR,
   CLASSIC_TO_MINI_GAP_NOTES,
-  ORIGIN_STATE_LABEL_AR,
   OWNER_RESERVED_OPERATIONS,
   RECEPTION_ACTION_KINDS,
-  permissionOriginState,
   type ManagedStaffRole,
 } from "@/lib/staff-role-permissions-catalog";
+import { PERMISSION_ORIGIN_LABEL_AR, type PermissionOriginState } from "@/lib/permission-origin-state";
 
 type Key = ReceptionEditorKey;
-type GrantView = { id: number; revision: string; grants: ReceptionGrants };
+type GrantView = { id: number; revision: string; grants: ReceptionGrants; origins?: Partial<Record<Key, PermissionOriginState>> };
 type Employee = { id: number; username: string; displayName: string; role: Role };
 type Audit = { id: string; actor: string; createdAt: string; reason?: string | null; changes: Partial<Record<Key, boolean>> };
 const keys = RECEPTION_EDITOR_KEYS;
@@ -202,7 +201,7 @@ export default function StaffPermissionsSection({ onClose, onEditReception, onNa
           </button>
           <div>
             <h2 className="text-base font-black text-navy-900">صلاحيات الطاقم حسب الوحدات</h2>
-            <p className="text-xs text-slate-500">الدور قالب بداية. راجع الأذونات المطبّقة على الموظف قبل الحفظ.</p>
+            <p className="text-xs text-slate-500">اختر الموظف بالاسم. ما تعدّله يبقى مسودة حتى الحفظ، والوصول الفعلي يخضع لنطاق الموظف وضوابط العملية.</p>
           </div>
         </div>
       <div role="tablist" aria-label="عرض أذونات الموظف" className="inline-flex flex-wrap rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-xs font-bold">
@@ -271,7 +270,7 @@ export default function StaffPermissionsSection({ onClose, onEditReception, onNa
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
               <div>
                 <h3 className="text-base font-black text-navy-900">{selected?.displayName ?? "اختر موظفًا لمراجعة أذوناته"}</h3>
-                {selected && <p className="text-xs text-slate-600">قالب البداية: {ROLE_LABEL[selected.role]} · <span dir="ltr">@{selected.username}</span></p>}
+                {selected && <p className="text-xs text-slate-600">الدور الحالي: {ROLE_LABEL[selected.role]} · <span dir="ltr">@{selected.username}</span></p>}
               </div>
               {activeReceptionId !== null && <button type="button" disabled={navigationBlocked} onClick={() => {
                 setView(null); setDraft(null); setAudit(null); setStatus(""); setError(""); setReload(n => n + 1);
@@ -386,33 +385,35 @@ export default function StaffPermissionsSection({ onClose, onEditReception, onNa
                           })
                         : moduleSpecs;
                       if (normalizedCapQuery && !visibleSpecs.length && !mod.titleAr.toLowerCase().includes(normalizedCapQuery)) return null;
-                      const grantedCount = moduleSpecs.filter((spec) => draft[spec.key]).length;
-                      const customCount = moduleSpecs.filter((spec) => draft[spec.key] !== spec.defaultGranted).length;
+                      const grantedCount = moduleSpecs.filter((spec) => view.grants[spec.key] === true).length;
+                      const draftCount = moduleSpecs.filter((spec) => draft[spec.key] !== view.grants[spec.key]).length;
                       return (
                         <details key={mod.id} data-permission-module={mod.id} open className="rounded-xl border border-slate-200 bg-white p-3">
                           <summary className="flex cursor-pointer flex-wrap items-center justify-between gap-2 text-sm font-bold text-navy-900">
                             <span>{mod.titleAr}</span>
                             <span className="flex flex-wrap items-center gap-1.5 text-xs font-normal">
-                              <span className="rounded-full bg-slate-100 px-2 py-0.5 text-slate-700">{grantedCount} / {moduleSpecs.length} مفعّل</span>
-                              {customCount > 0 && (
-                                <span className="rounded-full bg-blue-100 px-2 py-0.5 font-bold text-blue-900">{customCount} معدّل</span>
+                              <span className="rounded-full bg-slate-100 px-2 py-0.5 text-slate-700">{grantedCount} / {moduleSpecs.length} مفعّل محفوظ</span>
+                              {draftCount > 0 && (
+                                <span className="rounded-full bg-blue-100 px-2 py-0.5 font-bold text-blue-900">{draftCount} في المسودة</span>
                               )}
                             </span>
                           </summary>
                           <div className="mt-3 space-y-2">
-                            {!moduleSpecs.length && <p className="text-xs text-slate-600">لا توجد أذونات فردية قابلة للتعديل للاستقبال في هذه الوحدة.</p>}
+                            {!moduleSpecs.length && <p className="text-xs text-slate-600">لا يوجد تحكم فردي للاستقبال في هذه الوحدة من هنا؛ تبقى ضوابط النظام والدور سارية.</p>}
                             {visibleSpecs.map((spec) => {
                               const checked = draft[spec.key];
-                              const origin = permissionOriginState(checked, spec.defaultGranted);
+                              const saved = view.grants[spec.key] === true;
+                              const origin = view.origins?.[spec.key];
+                              const isDraftChange = checked !== saved;
                               const originClass =
-                                origin === "inherited"
+                                !origin || origin === "inherited"
                                   ? "bg-slate-200 text-slate-800"
                                   : origin === "explicit_grant"
                                     ? "bg-emerald-100 text-emerald-900 font-bold"
                                     : "bg-rose-100 text-rose-900 font-bold";
                               const inputId = `reception-perm-${spec.key}`;
                               return (
-                                <div key={spec.key} className="rounded-lg border border-slate-100 bg-slate-50 px-3 py-2.5 text-sm">
+                                <div key={spec.key} data-permission-key={spec.key} className="rounded-lg border border-slate-100 bg-slate-50 px-3 py-2.5 text-sm">
                                   <div className="flex items-start justify-between gap-3">
                                     <div className="space-y-1">
                                       <div className="flex flex-wrap items-center gap-1.5">
@@ -423,8 +424,12 @@ export default function StaffPermissionsSection({ onClose, onEditReception, onNa
                                           {ACTION_KIND_LABEL_AR[RECEPTION_ACTION_KINDS[spec.key]]}
                                         </span>
                                         <span className={`rounded-full px-2 py-0.5 text-[11px] ${originClass}`}>
-                                          {ORIGIN_STATE_LABEL_AR[origin]}
+                                          {saved ? "محفوظ: مفعّل" : "محفوظ: غير مفعّل"}
+                                          {origin ? ` · ${PERMISSION_ORIGIN_LABEL_AR[origin]}` : ""}
                                         </span>
+                                        {isDraftChange && <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-950">
+                                          مسودة: {checked ? "منح" : "سحب"}
+                                        </span>}
                                         {spec.sensitive && (
                                           <span className="rounded-full bg-rose-100 px-2 py-0.5 text-[11px] font-bold text-rose-900">حساس</span>
                                         )}

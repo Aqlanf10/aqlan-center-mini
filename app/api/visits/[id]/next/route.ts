@@ -7,6 +7,7 @@ import type { CapacityVerdict } from "@/lib/capacity";
 import { actorCanOverride, judgeBookingInDay, recordCapacityOverride } from "@/lib/book-appointment";
 import { toWhatsAppNumber } from "@/lib/reminders";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import { canAccessPatient } from "@/lib/patient-access";
 import { readOrthoAdjustmentBookingContext } from "@/lib/ortho-adjustment-booking-context";
 import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
@@ -29,6 +30,9 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   }
   if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canEditVisits"))) {
     return receptionPermissionDenied("canEditVisits");
+  }
+  if ((session.role === "admin" || session.role === "doctor") && !(await hasLiveStaffRolePermission(session, "canEditVisits"))) {
+    return staffRolePermissionDenied(session.role, "canEditVisits");
   }
   const { id: rawId } = await context.params;
   const visitId = Number(rawId);

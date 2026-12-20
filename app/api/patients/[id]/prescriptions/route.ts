@@ -3,6 +3,7 @@ import { listPatientPrescriptions, prescribedBefore } from "@/lib/db";
 import { canAccessPatient } from "@/lib/patient-access";
 import { isAdmin } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -19,6 +20,10 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
   }
   if (!isAdmin(session.role) && session.role !== "doctor") {
     return NextResponse.json({ message: "الوصفات للطبيب والمدير." }, { status: 403 });
+  }
+
+  if (!(await hasLiveStaffRolePermission(session, "canViewPrescriptions"))) {
+    return staffRolePermissionDenied(session.role, "canViewPrescriptions");
   }
 
   const { id: rawId } = await context.params;
