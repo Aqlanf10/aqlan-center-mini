@@ -12,6 +12,7 @@ import { loadCapacityContext, resolveService } from "@/lib/capacity-context";
 import type { CapacityVerdict } from "@/lib/capacity";
 import { actorCanOverride, judgeBookingInDay, recordCapacityOverride } from "@/lib/book-appointment";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
 
 export const dynamic = "force-dynamic";
@@ -25,6 +26,9 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
   }
   if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canEditAppointments"))) {
     return receptionPermissionDenied("canEditAppointments");
+  }
+  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canEditAppointments"))) {
+    return staffRolePermissionDenied(session.role, "canEditAppointments");
   }
   if (session.role !== "admin" && session.role !== "reception") {
     return NextResponse.json({ message: "إدارة طلبات الحجز للاستقبال والإدارة." }, { status: 403 });

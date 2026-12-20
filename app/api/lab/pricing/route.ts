@@ -16,6 +16,7 @@ import { isCurrency, parseAmount, type Currency } from "@/lib/money";
 import { isAdmin } from "@/lib/roles";
 import { clinicDateString } from "@/lib/schedule";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -62,6 +63,9 @@ export async function POST(request: Request) {
   if (!session) return denied();
   if (!isAdmin(session.role)) {
     return NextResponse.json({ message: "إدارة تسعير خدمات المختبرات للمدير وحده." }, { status: 403 });
+  }
+  if (!(await hasLiveStaffRolePermission(session, "canManageLabPricing"))) {
+    return staffRolePermissionDenied(session.role, "canManageLabPricing");
   }
 
   let body: unknown;

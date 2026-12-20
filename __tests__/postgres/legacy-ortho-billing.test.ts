@@ -21,9 +21,16 @@ let doctorId = 0;
 let fillingId = 0;
 let sequence = 0;
 
+let adjustmentActorUserId: number;
+
 beforeAll(async () => {
   await dropPublicSchema(process.env.DATABASE_URL!);
   await ensureSchema();
+  const seededActor = await db.getPool().query<{ id: number }>(
+    "INSERT INTO users (username, display_name, password_hash, role) VALUES ($1, 'Synthetic doctor', 'synthetic-unused', 'doctor') RETURNING id",
+    ["synthetic-adjustment-legacy-ortho-billing"],
+  );
+  adjustmentActorUserId = seededActor.rows[0].id;
   await openShift({ openedBy: "cashier", opening: { YER: 0, SAR: 0, USD: 0 } });
   doctorId = (await q<{ id: number }>(
     `INSERT INTO parties (kind, name) VALUES ('doctor', 'د. التقويم') RETURNING id`))[0].id;
@@ -58,7 +65,7 @@ async function adjustment(caseId: number) {
   const saved = await recordAdjustment({
     caseId, visitId: null, doneOn: today, phase: null, upperWire: "017×025 NiTi", lowerWire: null,
     elastics: "none", elasticNote: null, done: "شدّة دورية", nextWeeks: 4, note: null,
-    recordedBy: "doctor", actorRole: "doctor",
+    recordedBy: "synthetic-adjustment-legacy-ortho-billing", actorRole: "doctor", actorUserId: adjustmentActorUserId,
   });
   if (!saved.ok) throw new Error(saved.message);
   return saved;

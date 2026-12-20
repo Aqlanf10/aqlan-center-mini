@@ -61,7 +61,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   if (!study) {
     return NextResponse.json({ message: "التحليل غير موجود أو مرفوض." }, { status: 404 });
   }
-  if (!(await canAccessPatient(session, study.analysis.patientId, "canViewXrays"))) {
+  if (!(await canAccessPatient(session, study.analysis.patientId, "canViewXrays", undefined, undefined, "read"))) {
     return forbidden();
   }
 

@@ -9,9 +9,9 @@ import { assertPostgresMajorOrThrow, postgresMajorFromVersionNum } from "../../l
 
 // Only authentication/access are mocked. PATCH, getOrthoCase, setRetainer,
 // closeOrthoCase and all their SQL execute against a fresh owned PostgreSQL DB.
-vi.mock("../../lib/session", () => ({ requireSession: vi.fn() }));
+vi.mock("../../lib/session", () => ({ requireSession: vi.fn(), revalidateSessionInTransaction: vi.fn() }));
 vi.mock("../../lib/patient-access", () => ({ canAccessPatient: vi.fn() }));
-import { requireSession } from "../../lib/session";
+import { requireSession, revalidateSessionInTransaction } from "../../lib/session";
 import { canAccessPatient } from "../../lib/patient-access";
 
 const database = `aqlan_retainer_date_${randomUUID().replace(/-/g, "")}`;
@@ -386,5 +386,37 @@ describe("observed PostgreSQL lock-current decisions", () => {
       () => setRetainerForProbe({ id, retainer: "essix", deliveredOn: D2, preserveExistingDeliveryDate: true }), SETTER))
       .toEqual([true, true]);
     expect(await state(id)).toMatchObject({ retainer: "essix", retainer_on: D1, phase: "working", status: "retention" });
+  });
+});
+
+describe("owner-controlled clinician lifecycle restriction", () => {
+  it("blocks only explicit case maintenance and leaves archived read, state, and closure guards intact", async () => {
+    const id = await fixture();
+    const [user] = (await db!.getPool().query<{ id: number }>(`
+      INSERT INTO users (username, display_name, password_hash, role, permissions)
+      VALUES ('lifecycle-doctor', 'طبيب اختبار تعديل الحالة', 'synthetic-unused', 'doctor', $1)
+      RETURNING id`, [JSON.stringify({ blockOrthoCaseMaintenance: true })])).rows;
+    const session = { userId: user.id, username: "lifecycle-doctor", role: "doctor" as const, expiresAt: 4_102_444_800_000 };
+    vi.mocked(requireSession).mockResolvedValue(session);
+    vi.mocked(revalidateSessionInTransaction).mockResolvedValue(session);
+    const before = await state(id);
+    for (const body of [{ phase: "aligning" }, { retainer: "essix" }, { status: "completed" }, { status: "discontinued" }]) {
+      expect((await patch(id, body)).status).toBe(403);
+    }
+    expect(await state(id)).toEqual(before);
+    expect((await route.GET(new Request(`http://localhost/api/ortho/${id}`), {
+      params: Promise.resolve({ id: String(id) }),
+    })).status).toBe(200);
+
+    await db!.getPool().query("UPDATE users SET permissions = $2 WHERE id = $1",
+      [user.id, JSON.stringify({ blockOrthoCaseMaintenance: false })]);
+    expect((await patch(id, { status: "completed" })).status).toBe(409);
+    expect((await patch(id, { phase: "aligning" })).status).toBe(200);
+    expect((await patch(id, { retainer: "essix" })).status).toBe(200);
+    expect((await patch(id, { status: "completed" })).status).toBe(200);
+    expect((await patch(id, { status: "completed" })).status).toBe(409);
+    expect((await route.GET(new Request(`http://localhost/api/ortho/${id}`), {
+      params: Promise.resolve({ id: String(id) }),
+    })).status).toBe(200);
   });
 });

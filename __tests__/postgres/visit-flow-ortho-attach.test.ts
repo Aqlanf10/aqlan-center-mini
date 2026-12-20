@@ -54,12 +54,19 @@ async function openVisit(patientId: number, name: string, status: "waiting" | "i
 const fromOrthoTab = (caseId: number, doneOn: string) => ({
   caseId, visitId: null, doneOn, phase: null, upperWire: "017×025 NiTi", lowerWire: null,
   elastics: "class_ii" as const, elasticNote: null, done: "تبديل السلك العلوي", nextWeeks: 4, note: null,
-  recordedBy: "dr-aqlan", actorRole: "doctor",
+  recordedBy: "dr-aqlan", actorRole: "doctor", actorUserId: adjustmentActorUserId,
 });
+
+let adjustmentActorUserId: number;
 
 beforeAll(async () => {
   await dropPublicSchema(process.env.DATABASE_URL!);
   await ensureSchema();
+  const seededActor = await getPool().query<{ id: number }>(
+    "INSERT INTO users (username, display_name, password_hash, role) VALUES ($1, 'Synthetic doctor', 'synthetic-unused', 'doctor') RETURNING id",
+    ["dr-aqlan"],
+  );
+  adjustmentActorUserId = seededActor.rows[0].id;
   orthodontist = (await q<{ id: number }>(`INSERT INTO parties (kind, name) VALUES ('doctor', 'د. عقلان') RETURNING id`))[0].id;
 }, 180_000);
 afterAll(async () => { await resetPoolForTesting(); });
@@ -156,5 +163,34 @@ describe("(VISIT-FLOW-1) a visit whose only content is the adjustment can be sig
     const result = await signClinicalVisit({ visitId, baseCurrency: "YER", signedBy: "dr-aqlan" });
     expect(result.reason).toBe("empty");
     expect(await q(`SELECT signed_at FROM visits WHERE id = $1`, [visitId])).toEqual([{ signed_at: null }]);
+  });
+});
+
+describe("owner's individual restriction on new tightening documentation", () => {
+  it("blocks both entry points and rolls back the sign; removing the restriction restores existing access", async () => {
+    const { patientId, caseId } = await patientWithCase("P-VF-LIMIT", "مريض اختبار منع الشدة");
+    const visitId = await openVisit(patientId, "مريض اختبار منع الشدة");
+    const [actor] = await q<{ id: number }>(`
+      INSERT INTO users (username, display_name, password_hash, role, party_id, permissions)
+      VALUES ('tightening-doctor', 'طبيب اختبار الشدّة', 'synthetic-unused', 'doctor', $1, $2)
+      RETURNING id`, [orthodontist, JSON.stringify({ blockOrthoDailyAdjustment: true })]);
+    const direct = { ...fromOrthoTab(caseId, today), visitId, recordedBy: "tightening-doctor", actorUserId: actor.id };
+    const sign = { visitId, baseCurrency: "YER" as const, signedBy: direct.recordedBy,
+      signerRole: "doctor", signerUserId: actor.id, signerDoctorPartyId: orthodontist,
+      orthoSession: { caseId, phase: null, upperWire: direct.upperWire, lowerWire: null,
+        elastics: direct.elastics, elasticNote: null, done: direct.done, nextWeeks: 4, note: null },
+    };
+    expect(await recordAdjustment(direct)).toMatchObject({ ok: false, forbidden: true });
+    expect(await signClinicalVisit(sign)).toMatchObject({ reason: "ortho_adjustment_forbidden", invoiceId: null });
+    expect(await count(`SELECT COUNT(*)::int AS n FROM ortho_adjustments WHERE visit_id = $1`, [visitId])).toBe(0);
+    expect(await q(`SELECT signed_at FROM visits WHERE id = $1`, [visitId])).toEqual([{ signed_at: null }]);
+
+    await q("UPDATE users SET permissions = $2 WHERE id = $1", [actor.id, JSON.stringify({ blockOrthoDailyAdjustment: false })]);
+    expect(await recordAdjustment({ ...direct, actorUserId: undefined })).toMatchObject({ ok: false, forbidden: true });
+    expect(await recordAdjustment({ ...direct, actorUserId: actor.id + 999 })).toMatchObject({ ok: false, forbidden: true });
+    expect(await signClinicalVisit({ ...sign, signerUserId: undefined })).toMatchObject({ reason: "ortho_adjustment_forbidden" });
+    expect(await recordAdjustment(direct)).toMatchObject({ ok: true, created: true });
+    expect(await signClinicalVisit(sign)).toMatchObject({ reason: null, invoiceId: null });
+    expect(await count(`SELECT COUNT(*)::int AS n FROM ortho_adjustments WHERE visit_id = $1`, [visitId])).toBe(1);
   });
 });

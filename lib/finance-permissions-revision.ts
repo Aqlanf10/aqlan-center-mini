@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { financeAccessFor, type FinanceAccess } from "./finance-permissions";
+import { storedPermissionOrigins } from "./permission-origin-state";
 import { classifyStaffPermissionEnvelope, isPlainCapabilityRecord } from "./staff-permission-envelope";
 
 const editorKeys = {
@@ -37,7 +38,9 @@ function editorState(row: FinanceEditorRow) {
   const revision = createHash("sha256")
     .update(JSON.stringify(["finance-editor-v1", row.id, row.role, row.is_active, row.permissions]))
     .digest("hex");
-  return { record, rawFinance, keys, effective, view: { role: row.role, revision, grants } };
+  return { record, rawFinance, keys, effective, view: {
+    role: row.role, revision, grants, origins: storedPermissionOrigins(keys, rawFinance),
+  } };
 }
 
 export function financeEditorView(row: FinanceEditorRow) {

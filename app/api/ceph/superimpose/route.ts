@@ -42,7 +42,7 @@ export async function GET(request: Request) {
     if (one.patientId !== two.patientId) {
       return NextResponse.json({ message: "التحليلان لمريضين مختلفين." }, { status: 400 });
     }
-    if (!(await canAccessPatient(session, one.patientId, "canViewXrays"))) {
+    if (!(await canAccessPatient(session, one.patientId, "canViewXrays", undefined, undefined, "read"))) {
       return NextResponse.json({ message: "غير مصرّح لك بتراكب تحليلات هذا المريض." }, { status: 403 });
     }
 

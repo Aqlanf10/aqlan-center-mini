@@ -6,6 +6,7 @@ import { loadCapacityContext, loadProviderBlockWindows, resolveService } from "@
 import { CLINIC_TIME_ZONE, findUserByUsername, getParty, listAppointmentsByDate } from "@/lib/db";
 import { clinicDateString, toMinutes } from "@/lib/schedule";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
 
 export const dynamic = "force-dynamic";
@@ -25,6 +26,9 @@ export async function GET(request: Request) {
   }
   if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canViewAppointments"))) {
     return receptionPermissionDenied("canViewAppointments");
+  }
+  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canViewAppointments"))) {
+    return staffRolePermissionDenied(session.role, "canViewAppointments");
   }
   const params = new URL(request.url).searchParams;
   const date = params.get("date") ?? "";

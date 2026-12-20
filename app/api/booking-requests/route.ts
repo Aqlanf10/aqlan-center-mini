@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { listBookingRequests } from "@/lib/db";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
 
 export const dynamic = "force-dynamic";
@@ -15,6 +16,9 @@ export async function GET(request: Request) {
   }
   if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canViewAppointments"))) {
     return receptionPermissionDenied("canViewAppointments");
+  }
+  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canViewAppointments"))) {
+    return staffRolePermissionDenied(session.role, "canViewAppointments");
   }
   const status = new URL(request.url).searchParams.get("status") ?? "new";
   if (status !== "new" && status !== "confirmed" && status !== "rejected") {

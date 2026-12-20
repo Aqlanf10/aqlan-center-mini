@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission, staffRolePermissionDeniedMessage } from "@/lib/staff-role-permissions-server";
 import { getDailyClinicReportToday, loadDailyClinicReport } from "@/lib/daily-clinic-report";
 import { DailyClinicReportIntegrityError, isDailyClinicReportDate } from "@/lib/daily-clinic-report-model";
 
@@ -45,6 +46,9 @@ export async function GET(request: Request) {
     }
     if (session.role !== "admin") {
       return NextResponse.json({ message: "كشف إقفال اليوم متاح للمدير فقط." }, { status: 403, headers });
+    }
+    if (!(await hasLiveStaffRolePermission(session, "canViewFinancialReports"))) {
+      return NextResponse.json({ message: staffRolePermissionDeniedMessage(session.role, "canViewFinancialReports") }, { status: 403, headers });
     }
     const dates = new URL(request.url).searchParams.getAll("date");
     const date = dates.length === 0 ? getDailyClinicReportToday() : dates[0];

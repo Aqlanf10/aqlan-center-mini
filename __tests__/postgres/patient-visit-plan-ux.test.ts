@@ -28,9 +28,16 @@ let orthoServiceId = 0;
 let fillingId = 0;
 let seq = 0;
 
+let adjustmentActorUserId: number;
+
 beforeAll(async () => {
   await dropPublicSchema(process.env.DATABASE_URL!);
   await ensureSchema();
+  const seededActor = await db.getPool().query<{ id: number }>(
+    "INSERT INTO users (username, display_name, password_hash, role) VALUES ($1, 'Synthetic doctor', 'synthetic-unused', 'doctor') RETURNING id",
+    ["synthetic-adjustment-patient-visit-plan-ux"],
+  );
+  adjustmentActorUserId = seededActor.rows[0].id;
   await openShift({ openedBy: "cashier", opening: { YER: 0, SAR: 0, USD: 0 } });
   doctorId = (await q<{ id: number }>(
     `INSERT INTO parties (kind, name, commission_percent) VALUES ('doctor', 'د. الرحلة', 30) RETURNING id`))[0].id;
@@ -163,7 +170,7 @@ describe("(P6) billing preview = the sign decision", () => {
     const saved = await recordAdjustment({
       caseId, visitId: null, doneOn: today, phase: null, upperWire: "017×025 NiTi", lowerWire: null,
       elastics: "none", elasticNote: null, done: "شدّة دورية", nextWeeks: 4, note: null,
-      recordedBy: "doctor", actorRole: "doctor",
+      recordedBy: "synthetic-adjustment-patient-visit-plan-ux", actorRole: "doctor", actorUserId: adjustmentActorUserId,
     });
     if (!saved.ok) throw new Error(saved.message);
     const preview = await previewVisitBilling(visitId);

@@ -47,9 +47,16 @@ const session = (caseId: number) => ({
   elasticNote: null, done: "تبديل السلك العلوي", nextWeeks: 5, note: null,
 });
 
+let adjustmentActorUserId: number;
+
 beforeAll(async () => {
   await dropPublicSchema(process.env.DATABASE_URL!);
   await ensureSchema();
+  const seededActor = await db.getPool().query<{ id: number }>(
+    "INSERT INTO users (username, display_name, password_hash, role) VALUES ($1, 'Synthetic doctor', 'synthetic-unused', 'doctor') RETURNING id",
+    ["dr-aqlan"],
+  );
+  adjustmentActorUserId = seededActor.rows[0].id;
   orthodontist = (await q<{ id: number }>(`INSERT INTO parties (kind, name) VALUES ('doctor', 'د. عقلان') RETURNING id`))[0].id;
   legacyPatient = (await q<{ id: number }>(`INSERT INTO patients (patient_number, full_name) VALUES ('P-ORTHO-1', 'سارة علي') RETURNING id`))[0].id;
   otherPatient = (await q<{ id: number }>(`INSERT INTO patients (patient_number, full_name) VALUES ('P-ORTHO-2', 'مريض آخر') RETURNING id`))[0].id;
@@ -134,7 +141,7 @@ describe("(CASE-1) one orthodontic session per visit", () => {
   it("the sign writes the adjustment inside its transaction; the visit shows it; a retry adds nothing", async () => {
     const visitId = await openVisit(legacyPatient, "سارة علي");
     const invoicesBefore = await count(`SELECT COUNT(*)::int AS n FROM invoices`);
-    const signed = await signClinicalVisit({ visitId, baseCurrency: "YER", signedBy: "dr-aqlan", orthoSession: session(legacyCase), signerRole: "doctor" });
+    const signed = await signClinicalVisit({ visitId, baseCurrency: "YER", signedBy: "dr-aqlan", orthoSession: session(legacyCase), signerRole: "doctor", signerUserId: adjustmentActorUserId });
     expect(signed.reason).toBeNull();
     expect(signed.orthoAdjustmentId).not.toBeNull();
     const rows = await q<{ id: number; upper_wire: string; lower_wire: string; elastics: string; next_weeks: number; recorded_by: string }>(

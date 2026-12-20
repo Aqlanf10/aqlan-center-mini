@@ -32,7 +32,7 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
   if (!session) return denied();
   const patientId = await patientIdFrom(context);
   if (!patientId) return NextResponse.json({ message: "رقم الملف غير صالح." }, { status: 400 });
-  if (!(await canAccessPatient(session, patientId, "canViewXrays"))) {
+  if (!(await canAccessPatient(session, patientId, "canViewXrays", undefined, undefined, "read"))) {
     return NextResponse.json({ message: "غير مصرّح لك بالوصول لتحليلات هذا المريض." }, { status: 403 });
   }
 
@@ -63,7 +63,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   if (!session) return denied();
   const patientId = await patientIdFrom(context);
   if (!patientId) return NextResponse.json({ message: "رقم الملف غير صالح." }, { status: 400 });
-  if (!(await canAccessPatient(session, patientId, "canUploadXrays"))) {
+  if (!(await canAccessPatient(session, patientId, "canUploadXrays", undefined, undefined, "write"))) {
     return NextResponse.json({ message: "غير مصرّح لك بفتح تحليل سيفالو لهذا المريض." }, { status: 403 });
   }
 

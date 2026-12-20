@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { parseDoctorPermissions } from "./doctor-permissions";
+import { storedPermissionOrigins } from "./permission-origin-state";
 import { classifyStaffPermissionEnvelope, isPlainCapabilityRecord } from "./staff-permission-envelope";
 import {
   RECEPTION_EDITOR_KEYS,
@@ -44,10 +45,13 @@ function grantsFromParsed(parsed: ReturnType<typeof parseDoctorPermissions>): Re
 export function receptionPermissionsView(row: ReceptionAuthorityRow) {
   const revision = receptionPermissionRevision(row);
   if (!revision || row.is_active !== true) return null;
+  const envelope = classifyStaffPermissionEnvelope(row.permissions);
+  if (envelope.kind !== "legacy") return null;
   const parsed = parseDoctorPermissions(row.permissions, "reception");
   return {
     revision,
     grants: grantsFromParsed(parsed),
+    origins: storedPermissionOrigins(RECEPTION_EDITOR_KEYS, envelope.value),
   };
 }
 

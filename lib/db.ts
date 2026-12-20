@@ -18777,6 +18777,8 @@ export async function signClinicalVisit(input: {
   /** (CASE-1) شدّة التقويم في هذه الزيارة — تُكتب داخل معاملة التوقيع، مرةً واحدة لكل (حالة، زيارة). */
   orthoSession?: OrthoSessionDraft | null;
   signerRole?: string | null;
+  /** Authenticated actor from the clinical HTTP route, never request JSON. */
+  signerUserId?: number;
   /** (P1-C) قرار الشدّة خارج العقد عند التوقيع: «بلا رسوم» بسببٍ مكتوب. والفوترة تكون بسطر خدمة تقويم. */
   outsideContractDecision?: { decision: "no_charge"; reason: string } | null;
 }): Promise<{
@@ -18810,7 +18812,7 @@ export async function signClinicalVisit(input: {
   reason:
     | "not_found" | "already_signed" | "empty" | "no_patient"
     | "mixed_plan_currencies" | "no_treating_doctor" | "unmet_dependency" | "invalid_override_reason"
-    | "ortho_case_invalid" | "plan_session_unlinked" | "amended_plan_session_unlinked" | "invalid_decision_reason" | null;
+    | "ortho_case_invalid" | "ortho_adjustment_forbidden" | "plan_session_unlinked" | "amended_plan_session_unlinked" | "invalid_decision_reason" | null;
   /** (P1-D) إجراءاتٌ حرّة تطابق بنود خطةٍ متعددة الجلسات — مع جلستها المنتظرة. */
   sessionConflicts?: string[];
 }> {
@@ -18819,7 +18821,7 @@ export async function signClinicalVisit(input: {
     reason:
       | "not_found" | "already_signed" | "empty" | "no_patient"
       | "mixed_plan_currencies" | "no_treating_doctor" | "unmet_dependency" | "invalid_override_reason"
-      | "ortho_case_invalid" | "plan_session_unlinked" | "amended_plan_session_unlinked" | "invalid_decision_reason" | null,
+      | "ortho_case_invalid" | "ortho_adjustment_forbidden" | "plan_session_unlinked" | "amended_plan_session_unlinked" | "invalid_decision_reason" | null,
     extra?: { visit?: ClinicalVisit; invoiceId?: number | null; unmetRequirements?: string[]; sessionConflicts?: string[] },
   ) => ({
     visit: extra?.visit ?? null, invoiceId: extra?.invoiceId ?? null,
@@ -18980,12 +18982,13 @@ export async function signClinicalVisit(input: {
         doneOn: clinicDateString(new Date(existing.arrivedAt), CLINIC_TIME_ZONE),
         recordedBy: input.signedBy,
         actorRole: input.signerRole ?? null,
+        actorUserId: input.signerUserId,
         expectPatientId: patientId,
         source: "visit_sign",
       });
       if (!written.ok) {
         await client.query("ROLLBACK");
-        return emptyResult("ortho_case_invalid", { visit: existing });
+        return emptyResult(written.reason === "adjustment_forbidden" ? "ortho_adjustment_forbidden" : "ortho_case_invalid", { visit: existing });
       }
       orthoAdjustmentId = written.id;
     }
@@ -23674,9 +23677,10 @@ export async function recordAdjustment(input: {
   note: string | null;
   recordedBy: string;
   actorRole?: string | null;
+  actorUserId?: number;
 }): Promise<
   | { ok: true; id: number; created: boolean; visitId: number | null; attachedToToday: boolean }
-  | { ok: false; message: string }
+  | { ok: false; message: string; forbidden?: boolean }
 > {
   await ensureSchema();
   const client = await getPool().connect();
@@ -23717,7 +23721,7 @@ export async function recordAdjustment(input: {
     const result = await writeOrthoSessionInTx(client, { ...input, visitId, source: "ortho_tab" });
     if (!result.ok) {
       await client.query("ROLLBACK");
-      return { ok: false, message: ORTHO_SESSION_REFUSAL[result.reason] };
+      return { ok: false, message: ORTHO_SESSION_REFUSAL[result.reason], ...(result.reason === "adjustment_forbidden" ? { forbidden: true } : {}) };
     }
     await client.query("COMMIT");
     return { ok: true, id: result.id, created: result.created, visitId, attachedToToday };
@@ -23729,9 +23733,9 @@ export async function recordAdjustment(input: {
   }
 }
 
-export async function setOrthoPhase(id: number, phase: OrthoPhase): Promise<boolean> {
-  await ensureSchema();
-  const { rowCount } = await getPool().query(
+export async function setOrthoPhase(id: number, phase: OrthoPhase, client?: DbClient): Promise<boolean> {
+  if (!client) await ensureSchema();
+  const { rowCount } = await (client ?? getPool()).query(
     `UPDATE ortho_cases SET phase = $2 WHERE id = $1 AND status IN ('active','retention')`,
     [id, phase],
   );
@@ -23743,9 +23747,9 @@ export async function setRetainer(input: {
   id: number; retainer: RetainerType; deliveredOn: string | null;
   /** Type-only saves preserve a known date only when the current stored type matches. */
   preserveExistingDeliveryDate?: boolean;
-}): Promise<boolean> {
-  await ensureSchema();
-  const { rowCount } = await getPool().query(
+}, client?: DbClient): Promise<boolean> {
+  if (!client) await ensureSchema();
+  const { rowCount } = await (client ?? getPool()).query(
     `UPDATE ortho_cases SET retainer = $2,
             retainer_on = CASE
               WHEN $4::boolean AND $2::text <> 'none'
@@ -23766,41 +23770,49 @@ export async function setRetainer(input: {
  * ويشترط المثبّت: حالةٌ تُغلق بلا مثبّت هي أكثر ما يُفسد نتيجة سنتين — الأسنان
  * ترتدّ، ويعود المريض بعد عامٍ فيجد النتيجة ضاعت فيلوم المركز بحق.
  */
-export async function closeOrthoCase(input: {
+type CloseOrthoCaseInput = {
   id: number; status: "completed" | "discontinued"; actor: string; note: string | null;
-}): Promise<{ ok: true } | { ok: false; message: string }> {
+};
+type CloseOrthoCaseResult = { ok: true } | { ok: false; message: string };
+
+async function closeOrthoCaseInTransaction(input: CloseOrthoCaseInput, client: DbClient): Promise<CloseOrthoCaseResult> {
+  const { rows: [owner] } = await client.query<{ patient_id: number }>(`SELECT patient_id FROM ortho_cases WHERE id = $1`, [input.id]);
+  if (!owner) { return { ok: false, message: "الحالة غير موجودة." }; }
+  await client.query(`SELECT id FROM patients WHERE id = $1 FOR NO KEY UPDATE`, [owner.patient_id]);
+  const { rows } = await client.query<{ status: string; retainer: string | null }>(
+    `SELECT status, retainer FROM ortho_cases WHERE id = $1 FOR UPDATE`, [input.id],
+  );
+  if (!rows[0]) { return { ok: false, message: "الحالة غير موجودة." }; }
+
+  // التوقّف غير الإكمال: مريضٌ سافر أو انقطع تُغلق حالته بلا مثبّت — والشرط
+  // على الإكمال وحده، لأنه الادّعاء بأن العلاج انتهى كما يجب.
+  if (input.status === "completed") {
+    const guard = canComplete({
+      status: rows[0].status as CaseStatus,
+      retainer: (rows[0].retainer as RetainerType) ?? null,
+    });
+    if (!guard.ok) return guard;
+  } else if (rows[0].status === "completed" || rows[0].status === "discontinued") {
+    return { ok: false, message: "الحالة مغلقة سلفًا." };
+  }
+
+  await client.query(
+    `UPDATE ortho_cases SET status = $2, closed_at = NOW(), closed_by = $3, closed_note = $4::text
+      WHERE id = $1`,
+    [input.id, input.status, input.actor, input.note?.trim() || null],
+  );
+  return { ok: true };
+}
+
+export async function closeOrthoCase(input: CloseOrthoCaseInput, currentClient?: DbClient): Promise<CloseOrthoCaseResult> {
+  if (currentClient) return closeOrthoCaseInTransaction(input, currentClient);
   await ensureSchema();
   const client = await getPool().connect();
   try {
     await client.query("BEGIN");
-    const { rows: [owner] } = await client.query<{ patient_id: number }>(`SELECT patient_id FROM ortho_cases WHERE id = $1`, [input.id]);
-    if (!owner) { await client.query("ROLLBACK"); return { ok: false, message: "الحالة غير موجودة." }; }
-    await client.query(`SELECT id FROM patients WHERE id = $1 FOR NO KEY UPDATE`, [owner.patient_id]);
-    const { rows } = await client.query<{ status: string; retainer: string | null }>(
-      `SELECT status, retainer FROM ortho_cases WHERE id = $1 FOR UPDATE`, [input.id],
-    );
-    if (!rows[0]) { await client.query("ROLLBACK"); return { ok: false, message: "الحالة غير موجودة." }; }
-
-    // التوقّف غير الإكمال: مريضٌ سافر أو انقطع تُغلق حالته بلا مثبّت — والشرط
-    // على الإكمال وحده، لأنه الادّعاء بأن العلاج انتهى كما يجب.
-    if (input.status === "completed") {
-      const guard = canComplete({
-        status: rows[0].status as CaseStatus,
-        retainer: (rows[0].retainer as RetainerType) ?? null,
-      });
-      if (!guard.ok) { await client.query("ROLLBACK"); return guard; }
-    } else if (rows[0].status === "completed" || rows[0].status === "discontinued") {
-      await client.query("ROLLBACK");
-      return { ok: false, message: "الحالة مغلقة سلفًا." };
-    }
-
-    await client.query(
-      `UPDATE ortho_cases SET status = $2, closed_at = NOW(), closed_by = $3, closed_note = $4::text
-        WHERE id = $1`,
-      [input.id, input.status, input.actor, input.note?.trim() || null],
-    );
-    await client.query("COMMIT");
-    return { ok: true };
+    const closed = await closeOrthoCaseInTransaction(input, client);
+    await client.query(closed.ok ? "COMMIT" : "ROLLBACK");
+    return closed;
   } catch (error) {
     await client.query("ROLLBACK").catch(() => {});
     throw error;
@@ -29397,13 +29409,14 @@ export async function listMyReferrals(partyId: number): Promise<{
  *    بعد: القاعدة قد تحمل أزواجًا مكررة قديمة (تقرير ortho-duplicate-adjustments) تُسوّى بقرار المالك أولًا.
  */
 
-type OrthoSessionRefusal = "not_found" | "closed" | "wrong_patient" | "visit_not_found";
+type OrthoSessionRefusal = "not_found" | "closed" | "wrong_patient" | "visit_not_found" | "adjustment_forbidden";
 
 const ORTHO_SESSION_REFUSAL: Record<OrthoSessionRefusal, string> = {
   not_found: "الحالة غير موجودة.",
   closed: "الحالة مغلقة — لا تُسجَّل عليها شدّات.",
   wrong_patient: "الزيارة وحالة التقويم لمريضين مختلفين.",
   visit_not_found: "الزيارة غير موجودة.",
+  adjustment_forbidden: "غير مصرّح لك بتوثيق شدّة تقويم جديدة.",
 };
 
 /**
@@ -29420,6 +29433,7 @@ async function writeOrthoSessionInTx(
     doneOn: string;
     recordedBy: string;
     actorRole?: string | null;
+    actorUserId?: number;
     /** مريض الزيارة المعروف للمستدعي (التوقيع) — حالةٌ لمريضٍ آخر مرفوضة. */
     expectPatientId?: number | null;
     source: "ortho_tab" | "visit_sign";
@@ -29453,6 +29467,20 @@ async function writeOrthoSessionInTx(
   }
 
   if (found.status === "completed" || found.status === "discontinued") return { ok: false, reason: "closed" };
+
+  // Both authenticated entry points supply the session user ID. Check the
+  // current account under the same transaction as the insert; a revoked right
+  // is not cached in the signed session. Retries of existing rows do not write.
+  if (input.actorRole === "doctor") {
+    if (!Number.isSafeInteger(input.actorUserId) || input.actorUserId! <= 0) {
+      return { ok: false, reason: "adjustment_forbidden" };
+    }
+    const actor = await findUserByUsername(input.recordedBy, client);
+    if (!actor?.isActive || actor.id !== input.actorUserId || actor.role !== "doctor" ||
+        !actor.permissions || actor.permissions.blockOrthoDailyAdjustment === true) {
+      return { ok: false, reason: "adjustment_forbidden" };
+    }
+  }
 
   // سلكٌ لم يُغيَّر يبقى كما هو: الفراغ يعني «بلا تغيير» لا «أُزيل السلك».
   const upper = input.upperWire?.trim() || found.upper_wire;

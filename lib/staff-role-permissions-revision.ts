@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { isRole } from "./roles";
+import { storedPermissionOrigins } from "./permission-origin-state";
 import { classifyStaffPermissionEnvelope, isPlainCapabilityRecord } from "./staff-permission-envelope";
 import {
   ROLE_PERMISSION_SPECS,
@@ -50,6 +51,7 @@ export function staffRolePermissionsView(row: StaffRoleAuthorityRow) {
     role: row.role,
     revision,
     grants,
+    origins: storedPermissionOrigins(ROLE_PERMISSION_SPECS[row.role].map((spec) => spec.key), envelope.value),
   };
 }
 

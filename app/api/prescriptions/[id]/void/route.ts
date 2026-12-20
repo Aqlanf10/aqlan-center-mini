@@ -5,6 +5,7 @@ import { findUserByUsername, getPrescription, voidPrescription } from "@/lib/db"
 import { canAccessPatient } from "@/lib/patient-access";
 import { isAdmin } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import { checkVoidReason } from "@/lib/prescription";
 import { clinicalCapabilityOf, isIssuingClinician } from "@/lib/clinical-identity";
 
@@ -37,6 +38,10 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   }
   if (!isAdmin(session.role) && session.role !== "doctor") {
     return NextResponse.json({ message: "إبطال الوصفات للطبيب والمدير." }, { status: 403 });
+  }
+
+  if (!(await hasLiveStaffRolePermission(session, "canWritePrescriptions"))) {
+    return staffRolePermissionDenied(session.role, "canWritePrescriptions");
   }
 
   const { id: rawId } = await context.params;
