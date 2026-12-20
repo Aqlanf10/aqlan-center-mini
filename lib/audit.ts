@@ -16,6 +16,11 @@
 /** الأفعال المسجَّلة. قائمة مغلقة عمدًا: نصٌّ حرّ يجعل السجل غير قابل للتصفية. */
 export type AuditAction =
   | "invoice.create" | "invoice.cancel" | "invoice.correct" | "invoice.status" | "invoice.advance_allocate"
+  | "invoice.archive" | "invoice.restore" | "invoice.service_add"
+  | "accounting.trial_balance.check" | "accounting.trial_balance.imbalance"
+  | "insurance.company.create" | "insurance.company.update"
+  | "insurance.approval.create" | "insurance.approval.void"
+  | "insurance.payment.create" | "insurance.payment.refund"
   | "payment.create" | "payment.refund" | "payment.idempotent_replay"
   | "payment.recover_installment" | "payment.attempt_retire"
   | "debt_repayment.create" | "debt_repayment.revise" | "debt_repayment.cancel" | "debt_repayment.collect"
@@ -190,6 +195,17 @@ export const AUDIT_LABEL: Record<AuditAction, string> = {
   "hr.settings.update": "تحديث سياسات الموارد البشرية",
   "invoice.create": "إنشاء فاتورة",
   "invoice.advance_allocate": "تخصيص مقدم لفاتورة",
+  "invoice.archive": "أرشفة فاتورة مسدّدة",
+  "invoice.restore": "استرجاع فاتورة من الأرشيف",
+  "invoice.service_add": "إضافة خدمة بفاتورة مستقلة",
+  "accounting.trial_balance.check": "فحص توازن ميزان المراجعة",
+  "accounting.trial_balance.imbalance": "رصد اختلال في ميزان المراجعة",
+  "insurance.company.create": "إضافة شركة تأمين",
+  "insurance.company.update": "تعديل إعدادات شركة تأمين",
+  "insurance.approval.create": "تسجيل موافقة تأمين",
+  "insurance.approval.void": "إبطال موافقة تأمين",
+  "insurance.payment.create": "تحصيل مطالبة شركة تأمين",
+  "insurance.payment.refund": "رد تحصيل شركة تأمين",
   "invoice.cancel": "إلغاء فاتورة",
   "invoice.correct": "تصحيح فاتورة",
   "invoice.status": "تغيير حالة فاتورة يدويًّا",

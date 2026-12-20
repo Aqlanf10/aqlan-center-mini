@@ -59,7 +59,6 @@ const sampleContext: InvoiceAddServiceContext = {
       priceSarMinor: 50,
       priceUsdMinor: 15,
       priceConfigured: true,
-      priceProvisional: false,
     },
   ],
   doctors: [{ id: 10, name: "د. أحمد" }],

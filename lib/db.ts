@@ -1,5 +1,7 @@
 import { DOCTOR_REVOCATION_SQL } from "./doctor-revocation-schema";
 import { INVOICE_ADVANCE_ALLOCATIONS_SQL } from "./invoice-advance-allocation-schema";
+import { PARITY_BATCH2_RUNTIME_MIGRATIONS } from "./parity-batch2-schemas";
+import { readInsuranceJournalEntries } from "./insurance-db";
 import { auditDoctorWrite, DoctorAuditUnavailable } from "./doctor-revocation-delivery";
 import { STAFF_REVOCATION_SQL } from "./staff-revocation-schema";
 import { StaffAuditUnavailable } from "./staff-revocation-delivery";
@@ -125,7 +127,7 @@ import { CHANNELS, SECRET_FIELDS, mergeSecrets, primarySecret, withDefaults as c
 import { decryptSecret, encryptSecret } from "./secretbox";
 import type { Referral, ReferralDraft } from "./referrals";
 import { LAB_READINESS_STATUSES, type PatientLabWork } from "./lab-readiness";
-import { AGREEMENT_HISTORY_TABLES, COLLECTION_ATTEMPT_HISTORY_TABLES, PURCHASE_RESET_FENCE, ProtectedAgreementHistoryError, ProtectedCollectionAttemptHistoryError, ProtectedPurchaseHistoryError, RESET_SEQUENCES, RESET_WIPE_TABLES } from "./clinic-reset";
+import { AGREEMENT_HISTORY_TABLES, COLLECTION_ATTEMPT_HISTORY_TABLES, PARITY_IMMUTABLE_HISTORY_TABLES, PURCHASE_RESET_FENCE, ProtectedAgreementHistoryError, ProtectedCollectionAttemptHistoryError, ProtectedParityHistoryError, ProtectedPurchaseHistoryError, RESET_SEQUENCES, RESET_WIPE_TABLES } from "./clinic-reset";
 import { classifyImportRows, importSummary, type ImportRow } from "./patient-import";
 import {
   planFromRows, planLegacyImport,
@@ -2075,6 +2077,7 @@ export function ensureSchema(): Promise<void> {
     await getPool().query(HR_PAYROLL_INTEGRITY_SQL);
     await applyRuntimeMigrationFiles(getPool(), HR_TEMPORAL_RUNTIME_MIGRATIONS);
     await applyOrthoAssessmentRuntime(getPool());
+    await applyRuntimeMigrationFiles(getPool(), [...PARITY_BATCH2_RUNTIME_MIGRATIONS]);
     await applyRuntimeMigrationFiles(getPool(), [{ version: "0067", name: "patient_appointment_history_index", filename: "0067_patient_appointment_history_index.sql", sql: PATIENT_APPOINTMENT_HISTORY_SQL, checksum: checksumOf(PATIENT_APPOINTMENT_HISTORY_SQL) }]);
 
 
@@ -16329,6 +16332,8 @@ export async function journalEntries(from: string, to: string, queryRunner?:DbCl
     manualById.set(row.id, entry);
   }
   entries.push(...manualById.values());
+  const insuranceEntries = await readInsuranceJournalEntries(pool, from, to);
+  entries.push(...insuranceEntries);
 
   // قيدٌ لا يتوازن (داخل كل عملة) لا يدخل الدفاتر: وجوده يُفسد ميزان المراجعة كله ويجعل تتبّع
   // الخلل مستحيلًا بعد شهور. وهو مستحيل من قواعد الترحيل، لكنه ممكن من قيد يدوي قديم.
@@ -27931,6 +27936,10 @@ export async function resetClinicData<F>(
       const { rows: [attemptHistory] } = await client.query<{ exists: boolean }>(
         `SELECT ${COLLECTION_ATTEMPT_HISTORY_TABLES.map((table) => `EXISTS (SELECT 1 FROM ${table})`).join(" OR ")} AS exists`);
       if (attemptHistory.exists) throw new ProtectedCollectionAttemptHistoryError();
+      await client.query(`LOCK TABLE ${PARITY_IMMUTABLE_HISTORY_TABLES.join(", ")} IN EXCLUSIVE MODE`);
+      const { rows: [parityHistory] } = await client.query<{ exists: boolean }>(
+        `SELECT ${PARITY_IMMUTABLE_HISTORY_TABLES.map((table) => `EXISTS (SELECT 1 FROM ${table})`).join(" OR ")} AS exists`);
+      if (parityHistory.exists) throw new ProtectedParityHistoryError();
       await client.query(`SELECT pg_advisory_xact_lock(hashtext('patient_import'))`);
       await client.query(`LOCK TABLE ${RESET_WIPE_TABLES.join(", ")} IN EXCLUSIVE MODE`);
 
@@ -27948,7 +27957,7 @@ export async function resetClinicData<F>(
       // The receipt table is KEEP, never an unconditional wipe target. It is
       // provably empty under the held lock; including it satisfies the movement
       // FK. The table trigger rechecks emptiness under TRUNCATE's stronger lock.
-      await client.query(`TRUNCATE TABLE ${RESET_WIPE_TABLES.join(", ")}, inventory_purchase_receipts, ${AGREEMENT_HISTORY_TABLES.join(", ")}, ${COLLECTION_ATTEMPT_HISTORY_TABLES.join(", ")} RESTART IDENTITY`);
+      await client.query(`TRUNCATE TABLE ${RESET_WIPE_TABLES.join(", ")}, inventory_purchase_receipts, ${AGREEMENT_HISTORY_TABLES.join(", ")}, ${COLLECTION_ATTEMPT_HISTORY_TABLES.join(", ")}, ${PARITY_IMMUTABLE_HISTORY_TABLES.join(", ")} RESTART IDENTITY`);
       for (const sequence of RESET_SEQUENCES) {
         await client.query(`ALTER SEQUENCE ${sequence} RESTART WITH 1`);
       }

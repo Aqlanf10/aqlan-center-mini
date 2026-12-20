@@ -1,8 +1,9 @@
 import { readReceptionPatientAccount } from "@/lib/reception-patient-account";
 import { NextResponse } from "next/server";
 import {
-  findUserByUsername, getSettings, listPatientPlans, patientLedger, patientReceiptRemainders, patientReversedInstallmentRecoveries,
+  findUserByUsername, getPool, getSettings, listPatientPlans, patientLedger, patientReceiptRemainders, patientReversedInstallmentRecoveries,
 } from "@/lib/db";
+import { readAvailableAdvancesForPatient } from "@/lib/invoice-advance-allocation";
 import { openingBalanceAccess } from "@/lib/opening-access";
 import { planLedgerSummary } from "@/lib/plans";
 import {
@@ -68,8 +69,15 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
       };
       if (expanded && account.invoiceWorkspace) {
         const ledger = account.invoiceWorkspace;
-        const receiptProvenance = await readReceiptProvenance(ledger.payments.map(payment => payment.id));
-        return NextResponse.json({ ...ledger, receiptProvenance, ...legacy, openingAccess, clinicTimeZone: CLINIC_TIME_ZONE, installmentRecovery,
+        const [receiptProvenance, availableAdvances] = await Promise.all([
+          readReceiptProvenance(ledger.payments.map(payment => payment.id)),
+          (async () => {
+            const client = await getPool().connect();
+            try { return await readAvailableAdvancesForPatient(client, id); }
+            finally { client.release(); }
+          })(),
+        ]);
+        return NextResponse.json({ ...ledger, receiptProvenance, availableAdvances, ...legacy, openingAccess, clinicTimeZone: CLINIC_TIME_ZONE, installmentRecovery,
           opening: ledger.openings.find(row => row.currency === CLINIC_BASE_CURRENCY) ?? null,
         }, { headers: { "Cache-Control": "private, no-store" } });
       }
@@ -134,11 +142,19 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
     // النظرة المفردة القديمة (دلو الأساس) بقيت للتوافق مع من يقرأ حقلًا واحدًا.
     const balance = balances[CLINIC_BASE_CURRENCY];
     // Display metadata only, after patient authorization and the canonical read.
-    const receiptProvenance = await readReceiptProvenance(payments.map((payment) => payment.id));
+    const [receiptProvenance, availableAdvances] = await Promise.all([
+      readReceiptProvenance(payments.map((payment) => payment.id)),
+      (async () => {
+        const client = await getPool().connect();
+        try { return await readAvailableAdvancesForPatient(client, id); }
+        finally { client.release(); }
+      })(),
+    ]);
     return NextResponse.json({
       clinicTimeZone: CLINIC_TIME_ZONE,
       // (P1-5ب) opening: الرصيد اليمني للتوافق مع القرّاء القدامى؛ openings: كل العملات.
       invoices, payments, opening: openings.find((row) => row.currency === CLINIC_BASE_CURRENCY) ?? null, openings, balance, balances, baseCurrency: CLINIC_BASE_CURRENCY,
+      availableAdvances,
       // قصص الخطط: الخطة اتفاق لا دَين، لكن الحساب الذي يصمت عن اتفاقٍ قائم
       // يبدو ملفًّا مفكّكًا — وهذا هو الجسر.
       plans: plans.map(planLedgerSummary),

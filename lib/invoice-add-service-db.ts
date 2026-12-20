@@ -440,15 +440,12 @@ export async function previewInvoiceAddService(
       fail("stale", "تغيّرت الفاتورة أو السندات أو الخدمات؛ حدّث السياق قبل المعاينة.");
     }
     const { parsed, net } = prepare(view, body, session);
-    const clinical = await previewInvoiceLinkage(
-      {
-        patientId: parsed.patientId,
-        baseCurrency: parsed.baseCurrency,
-        existingPlanId: parsed.existingPlanId,
-        items: parsed.items,
-      },
-      client,
-    );
+    const clinical = await previewInvoiceLinkage({
+      patientId: parsed.patientId,
+      baseCurrency: parsed.baseCurrency,
+      existingPlanId: parsed.existingPlanId,
+      items: parsed.items,
+    });
     return {
       original: view.original,
       sourceHash: view.sourceHash,
@@ -663,15 +660,12 @@ export async function addInvoiceServiceOn(
   const linkage = lineLinkage({ serviceId: item.serviceId, category: item.category });
 
   // Preview and verify clinical linkage rules strictly before inserting.
-  const previewLines = await previewInvoiceLinkage(
-    {
-      patientId: parsed.patientId,
-      baseCurrency: parsed.baseCurrency,
-      existingPlanId: parsed.existingPlanId,
-      items: parsed.items,
-    },
-    client,
-  );
+  const previewLines = await previewInvoiceLinkage({
+    patientId: parsed.patientId,
+    baseCurrency: parsed.baseCurrency,
+    existingPlanId: parsed.existingPlanId,
+    items: parsed.items,
+  });
   const firstPreview = previewLines[0];
   if (firstPreview?.refusal) {
     fail(firstPreview.refusal, INVOICE_LINKAGE_MESSAGE[firstPreview.refusal]);

@@ -33,6 +33,7 @@ import { OrthoTreatmentStrategy, type StrategyLifetime } from "./OrthoTreatmentS
 import { makeAssessmentOwnerV2, type AssessmentOwnerV2 } from "@/lib/ortho-assessment-owner-v2";
 import { WebCephRecordsGrid } from "./WebCephRecordsGrid";
 import { TighteningCompareModal } from "./ortho/TighteningCompareModal";
+import { OrthoFollowupCoveragePanel } from "./OrthoFollowupCoveragePanel";
 import {
   ARCHWIRE_CATALOG,
   WIRE_ALLOY_LABELS,
@@ -1070,6 +1071,7 @@ function PatientOrthoWorkspace({ patientId, pendingAssessments, context, onConte
                               onClose={() => setComparingCaseId(null)}
                             />
                           ) : null}
+                          <OrthoFollowupCoveragePanel patientId={patientId} orthoCaseId={row.id} onSaved={load} />
                           <ul className="space-y-2">
                             {row.adjustments
                               .map((entry, index) => ({ entry, index, prev: row.adjustments[index + 1] ?? null }))

@@ -288,7 +288,6 @@ const sampleOrder: LabOrder = {
   createdAt: "2026-12-20T08:00:00Z",
   costMinor: null,
   costCurrency: null,
-  baseCurrency: "YER",
   exchangeRate: 1,
   baseAmountMinor: null,
   payableId: null,

@@ -34,6 +34,12 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("@/lib/session", () => ({ requireSession: vi.fn(async () => mocks.session) }));
+vi.mock("@/lib/owner-proof-runtime", () => ({
+  evaluateOwnerAuthorityForSession: vi.fn(async () => ({
+    isVerifiedOwner: Boolean(mocks.staff?.isOwner),
+    boundOwnerUserId: mocks.staff?.isOwner ? (mocks.session?.userId ?? null) : null,
+  })),
+}));
 vi.mock("@/lib/patient-access", () => ({ canAccessPatient: vi.fn(async () => mocks.canAccess) }));
 vi.mock("@/lib/ortho-privacy-server", async (orig) => {
   const actual = await orig<typeof import("@/lib/ortho-privacy-server")>();

@@ -11,7 +11,7 @@ vi.stubEnv("SESSION_SECRET", "synthetic-invoice-advance-secret-0123456789abcdef"
 const db = await import("../lib/db");
 const auth = await import("../lib/auth");
 const { INVOICE_ADVANCE_ALLOCATIONS_SQL } = await import("../lib/invoice-advance-allocation-schema");
-const { computeAdvanceEffectiveAllocations, planAdvanceAllocationsForInvoice } = await import("../lib/invoice-advance-allocation");
+const { computeAdvanceEffectiveAllocations, planAdvanceAllocationsForInvoice, readAvailableAdvancesForPatient } = await import("../lib/invoice-advance-allocation");
 const { createLinkedInvoice } = await import("../lib/invoice-linkage-db");
 const { readInvoiceSettlementPosition } = await import("../lib/invoice-settlement-position");
 const { debtAccountDue } = await import("../lib/debt-account-position");
@@ -751,5 +751,47 @@ describe("invoice advance allocation — PGlite transactional journeys", () => {
     expect(totalAllocated).toBe(5000);
     expect(allocRows).toHaveLength(1);
     expect(await readAccountDue(patientId)).toBe(5000);
+  });
+
+  it("readAvailableAdvancesForPatient mirrors server unallocated balances across partial, excess, plan-scoped, and refund states", async () => {
+    const patientId = await createPatient("ملخص المقدم المتاح للواجهة");
+    const sarPlan = await createPlan(patientId, "SAR", "خطة سعودي للملخص");
+    const advYer = await recordAdvance({ patientId, amountMinor: 8000, currency: "YER" });
+    await recordAdvance({ patientId, amountMinor: 50000, currency: "SAR", planId: sarPlan });
+
+    const client = await db.getPool().connect();
+    try {
+      expect(await readAvailableAdvancesForPatient(client, patientId)).toEqual({
+        generalYerMinor: 8000,
+        byPlanId: { [String(sarPlan)]: { currency: "SAR", availableMinor: 50000 } },
+      });
+    } finally {
+      client.release();
+    }
+
+    // Consume 5000 YER on an invoice -> UI summary shows exactly 3000 YER remaining.
+    const inv1 = await buildAndCreateInvoice({ patientId, amountMinor: 5000, repaymentTerms: { mode: "full", installments: [] } });
+    expect(inv1.result.ok).toBe(true);
+    const client2 = await db.getPool().connect();
+    try {
+      expect(await readAvailableAdvancesForPatient(client2, patientId)).toEqual({
+        generalYerMinor: 3000,
+        byPlanId: { [String(sarPlan)]: { currency: "SAR", availableMinor: 50000 } },
+      });
+    } finally {
+      client2.release();
+    }
+
+    // Refund 1000 YER of the advance -> UI summary drops to 2000 YER.
+    await recordAdvance({ patientId, amountMinor: 1000, reversalOfId: advYer.id });
+    const client3 = await db.getPool().connect();
+    try {
+      expect(await readAvailableAdvancesForPatient(client3, patientId)).toEqual({
+        generalYerMinor: 2000,
+        byPlanId: { [String(sarPlan)]: { currency: "SAR", availableMinor: 50000 } },
+      });
+    } finally {
+      client3.release();
+    }
   });
 });

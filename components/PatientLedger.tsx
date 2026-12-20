@@ -134,6 +134,11 @@ interface Ledger {
   legacyArrangementAccess?: { manage: boolean };
   /** Server-owned, canonical evidence. Absence says nothing about settlement. */
   installmentRecovery?: unknown;
+  /** Read-only summary of unallocated advance balances for matching invoice repayment schedules. */
+  availableAdvances?: {
+    generalYerMinor: number;
+    byPlanId: Record<string, { currency: Currency; availableMinor: number }>;
+  };
 }
 
 const STATUS_LABEL: Record<Invoice["status"], string> = {
@@ -238,6 +243,12 @@ function isLedgerRead(value: unknown): value is Ledger {
   if (value.legacyOpeningPositions !== undefined && (!Array.isArray(value.legacyOpeningPositions)
     || !value.legacyOpeningPositions.every(isLegacyOpening))) return false;
   if (value.canCancelMistakenInvoices !== undefined && typeof value.canCancelMistakenInvoices !== "boolean") return false;
+  if (value.availableAdvances !== undefined) {
+    if (!record(value.availableAdvances) || !signedMinor(value.availableAdvances.generalYerMinor)
+      || !record(value.availableAdvances.byPlanId)
+      || !Object.values(value.availableAdvances.byPlanId).every((entry) =>
+        record(entry) && isCurrency(entry.currency) && signedMinor(entry.availableMinor))) return false;
+  }
   return value.legacyArrangementAccess === undefined || (record(value.legacyArrangementAccess)
     && typeof value.legacyArrangementAccess.manage === "boolean");
 }
@@ -727,6 +738,7 @@ function PatientLedgerContent({ reconciliationRecovery, bookingVersion, patientI
         <InvoiceForm key={patientId}
           originControl={<TreatmentEntryChoice canAddLegacy={canAddLegacy} activeMode="invoice" disabled={!canStartTreatment || busy || !!recovery} onSelect={changeMode}/>}
           patientId={patientId} visitId={visitId} base={base} services={services} onReloadCatalogue={()=>void load()} busy={busy} selectionContextKey={selectionContextKey}
+          availableAdvances={ledger?.availableAdvances}
           financialRecovery={financialRecovery}
           canChangeDraft={() => financialRecovery.ready && !debtRecovery && readRef.current.active && readRef.current.authorized && !writePending.current}
           onRecoveryHold={value => { invoiceUnresolved.current = value; }}
@@ -1195,7 +1207,7 @@ const blankInvoiceRow = (key: string): InvoiceRow => ({
   key, doctorId: "", serviceId: "", description: "", price: "", quantity: "1", priceReason: "", caseId: "", ...emptyToothFields("none"),
 });
 
-function InvoiceForm({ patientId, visitId, base, services, onReloadCatalogue, busy, historical = false, selectionContextKey = "", canChangeDraft, onRecoveryHold, recovery, onRecoveryChange, onSubmit, financialRecovery, originControl }: {
+function InvoiceForm({ patientId, visitId, base, services, onReloadCatalogue, busy, historical = false, selectionContextKey = "", availableAdvances, canChangeDraft, onRecoveryHold, recovery, onRecoveryChange, onSubmit, financialRecovery, originControl }: {
   patientId: number;visitId?:number;
   base: Currency;
   services: Service[];
@@ -1204,6 +1216,7 @@ function InvoiceForm({ patientId, visitId, base, services, onReloadCatalogue, bu
   historical?: boolean;
   originControl?: ReactNode;
   selectionContextKey?: string;
+  availableAdvances?: Ledger["availableAdvances"];
   canChangeDraft: () => boolean;
   onRecoveryHold: (hold: boolean) => void;
   recovery: InvoiceCommandState | null;
@@ -1478,7 +1491,27 @@ function InvoiceForm({ patientId, visitId, base, services, onReloadCatalogue, bu
   // eslint-disable-next-line react-hooks/exhaustive-deps
   },[historical,historicalKey,previewOwner,canSubmit,commandLocked,previewRetry,doctorCatalog]);
   const historicalEvidence=currentHistorical?.status==="ready"?currentHistorical.preview:null;
-  const debtRemaining = historical ? historicalEvidence?.remainingMinor??historicalRemaining??0 : net;
+  const applicableAdvanceMinor = (() => {
+    if (historical || !availableAdvances) return 0;
+    let totalAdvance = currency === "YER" ? Math.max(0, availableAdvances.generalYerMinor) : 0;
+    const planIds = new Set<number>();
+    if (selected.existingPlanId !== null) planIds.add(selected.existingPlanId);
+    if (currentPreview?.selections?.itemChoices) {
+      for (const [rowKey, chosenItemId] of selected.itemIds) {
+        const match = currentPreview.selections.itemChoices.get(rowKey)?.find((choice) => choice.id === chosenItemId);
+        if (match) planIds.add(match.planId);
+      }
+    }
+    for (const pid of planIds) {
+      const entry = availableAdvances.byPlanId[String(pid)];
+      if (entry && entry.currency === currency && entry.availableMinor > 0) {
+        totalAdvance += entry.availableMinor;
+      }
+    }
+    return totalAdvance;
+  })();
+  const appliedAdvanceMinor = historical ? 0 : Math.min(net, applicableAdvanceMinor);
+  const debtRemaining = historical ? historicalEvidence?.remainingMinor??historicalRemaining??0 : Math.max(0, net - appliedAdvanceMinor);
   const repayment = readDebtRepaymentDraft(repaymentDraft,currency,debtRemaining);
   const clinicalPreviewBlocked = historical ? !historicalEvidence || historicalEvidence.requiresAllocationReview || historicalEvidence.lines.some(line=>line.case.mode==="choose") : (rows.some(row=>row.serviceId||row.description.trim()) && currentPreview?.status!=="ready") || rows.some((row) => isClinical(row.serviceId)
     && previewForRow(currentPreview, previewKey, row.key).status !== "ready");
@@ -2017,6 +2050,12 @@ function InvoiceForm({ patientId, visitId, base, services, onReloadCatalogue, bu
         <p>المستحق الفعلي للحساب: <strong>{formatMoney(historicalEvidence.accountDueMinor,currency)}</strong></p>
         <p>جدول السداد يغطي كامل الرصيد السابق بهذه العملة.</p>
       </section>:null}
+      {!historical && appliedAdvanceMinor > 0 ? (
+        <p role="status" data-testid="invoice-advance-summary"
+          className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-900">
+          سيُخصَّص من المقدم المتاح تلقائيًا: {formatMoney(appliedAdvanceMinor, currency)} — المتبقي للسداد/الأقساط: {formatMoney(debtRemaining, currency)}
+        </p>
+      ) : null}
       <DebtRepaymentEditor compact value={repaymentDraft} onChange={value=>{if(editorEnabled())setRepaymentDraft(value);}}
         currency={currency} remainingMinor={debtRemaining} today={clinicDateString(new Date(),CLINIC_ZONE_FALLBACK)} disabled={busy||commandLocked||!canSubmit} />
 

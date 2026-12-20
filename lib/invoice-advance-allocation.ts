@@ -587,3 +587,139 @@ export async function allocateAdvancesToInvoiceInTransaction(
 
   return { allocations: inserted, totalAllocatedMinor: planned.totalAllocatedMinor };
 }
+
+export interface AvailableAdvancesSummary {
+  generalYerMinor: number;
+  byPlanId: Record<string, { currency: Currency; availableMinor: number }>;
+}
+
+/**
+ * Read-only summary of unallocated advance balances for a patient, using the exact
+ * same refund and live-lineage clawback calculation as transactional allocation.
+ */
+export async function readAvailableAdvancesForPatient(
+  client: DbClient,
+  patientId: number,
+): Promise<AvailableAdvancesSummary> {
+  if (!Number.isSafeInteger(patientId) || patientId <= 0) {
+    return { generalYerMinor: 0, byPlanId: {} };
+  }
+
+  const { rows: candidateRows } = await client.query<{
+    id: number;
+    plan_id: number | null;
+    plan_currency: string | null;
+    currency: string;
+    amount_minor: string;
+    base_amount_minor: string;
+  }>(
+    `SELECT p.id, p.plan_id, tp.base_currency AS plan_currency,
+            p.currency, p.amount_minor::text, p.base_amount_minor::text
+       FROM payments p
+       LEFT JOIN treatment_plans tp ON tp.id = p.plan_id
+      WHERE p.patient_id = $1
+        AND p.invoice_id IS NULL
+        AND p.opening_currency IS NULL
+        AND p.kind = 'payment'
+        AND p.reversal_of_id IS NULL
+      ORDER BY p.id`,
+    [patientId],
+  );
+
+  if (candidateRows.length === 0) {
+    return { generalYerMinor: 0, byPlanId: {} };
+  }
+
+  const candidateIds = candidateRows.map((row) => row.id);
+  const { rows: refundRows } = await client.query<{
+    id: number;
+    reversal_of_id: number;
+    currency: string;
+    amount_minor: string;
+    base_amount_minor: string;
+  }>(
+    `SELECT id, reversal_of_id, currency, amount_minor::text, base_amount_minor::text
+       FROM payments
+      WHERE reversal_of_id = ANY($1::int[])
+        AND patient_id = $2
+        AND kind = 'refund'
+      ORDER BY id`,
+    [candidateIds, patientId],
+  );
+
+  const { rows: liveRows } = await client.query<{
+    id: string;
+    invoice_id: number;
+    payment_id: number;
+    allocated_minor: string;
+  }>(LIVE_ALLOCATIONS_BY_PAYMENTS_SQL, [patientId, candidateIds]);
+
+  const liveByPayment = new Map<number, AdvanceLiveAllocationRef[]>();
+  for (const live of liveRows) {
+    const bucket = liveByPayment.get(live.payment_id) ?? [];
+    bucket.push({
+      id: safeMinor(live.id),
+      invoiceId: live.invoice_id,
+      allocatedMinor: safeMinor(live.allocated_minor),
+    });
+    liveByPayment.set(live.payment_id, bucket);
+  }
+
+  let generalYerMinor = 0;
+  const byPlanId: Record<string, { currency: Currency; availableMinor: number }> = {};
+
+  for (const row of candidateRows) {
+    const targetCurrency: Currency = row.plan_id === null
+      ? CLINIC_BASE_CURRENCY
+      : requireCurrency(row.plan_currency ?? "", "عملة خطة المقدم", row.plan_id);
+    const payCurrency = requireCurrency(row.currency, "سند مقدم", row.id);
+    const grossSettledMinor = settlePaymentMinor(
+      {
+        id: row.id,
+        currency: payCurrency,
+        amountMinor: safeMinor(row.amount_minor),
+        baseAmountMinor: safeMinor(row.base_amount_minor),
+      },
+      targetCurrency,
+    );
+
+    let refundedMinor = 0;
+    for (const refund of refundRows) {
+      if (refund.reversal_of_id !== row.id) continue;
+      const refundCurrency = requireCurrency(refund.currency, "رد سند مقدم", refund.id);
+      refundedMinor = safeMinor(
+        refundedMinor + settlePaymentMinor(
+          {
+            id: refund.id,
+            currency: refundCurrency,
+            amountMinor: safeMinor(refund.amount_minor),
+            baseAmountMinor: safeMinor(refund.base_amount_minor),
+          },
+          targetCurrency,
+        ),
+      );
+    }
+
+    const computed = computeAdvanceEffectiveAllocations({
+      paymentId: row.id,
+      currency: targetCurrency,
+      grossSettledMinor,
+      refundedMinor,
+      liveAllocations: liveByPayment.get(row.id) ?? [],
+    });
+
+    if (computed.unallocatedMinor <= 0) continue;
+    if (row.plan_id === null) {
+      generalYerMinor = safeMinor(generalYerMinor + computed.unallocatedMinor);
+    } else {
+      const key = String(row.plan_id);
+      const prev = byPlanId[key];
+      byPlanId[key] = {
+        currency: targetCurrency,
+        availableMinor: safeMinor((prev?.availableMinor ?? 0) + computed.unallocatedMinor),
+      };
+    }
+  }
+
+  return { generalYerMinor, byPlanId };
+}

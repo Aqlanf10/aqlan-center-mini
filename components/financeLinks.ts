@@ -45,6 +45,8 @@ export const FINANCE_PILLARS: FinancePillar[] = [
       { href: "/finance/debts", label: "أعمار الديون والمطالبات", description: "أرصدة المرضى والتحصيل بحسب فترات الاستحقاق" },
       { href: "/finance/plans", label: "خطط الأقساط العلاجية", description: "متابعة دفعات التقويم والزراعة المجدولة" },
       { href: "/finance/services", label: "تسعيرة الخدمات الطبية", description: "التعريفات الطبية وتكاليف الإجراءات والتأمينات" },
+      { href: "/finance/insurance", label: "ذمم شركات التأمين", description: "مطابقة موافقات التأمين وتحصيلات الشركات حسب العملة" },
+      { href: "/finance/insurance/settings", label: "إعدادات شركات التأمين", description: "نسب التغطية المرجعية وربط حسابات الذمم والأصول" },
     ],
   },
   {
@@ -82,6 +84,8 @@ const ORDERED_LINKS: { href: string; label: string; group: string; pillarId: "ca
   { href: "/finance/debts", label: "أعمار الديون", group: "إيرادات المرضى", pillarId: "ar" },
   { href: "/finance/plans", label: "أقساط العلاج", group: "إيرادات المرضى", pillarId: "ar" },
   { href: "/finance/services", label: "تسعير الخدمات", group: "إيرادات المرضى", pillarId: "ar" },
+  { href: "/finance/insurance", label: "ذمم التأمين", group: "إيرادات المرضى", pillarId: "ar" },
+  { href: "/finance/insurance/settings", label: "إعدادات التأمين", group: "إيرادات المرضى", pillarId: "ar" },
 
   // ٣. التكاليف والمختبرات والمصروفات
   { href: "/finance/lab-accounting", label: "حسابات المختبرات", group: "التكاليف والمصروفات", pillarId: "ap" },

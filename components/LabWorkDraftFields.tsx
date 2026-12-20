@@ -9,6 +9,7 @@ import { CLINIC_ZONE_FALLBACK } from "@/lib/clinicZone";
 import { LabPrescriptionEditor } from "./LabPrescriptionEditor";
 import { LabPrescriptionModal } from "./LabPrescriptionModal";
 import { LabDentalChart } from "./LabDentalChart";
+import { useSession } from "./SessionProvider";
 
 /** Missing migration, permission, or network evidence never enables new writes. */
 export function useLabWorkCapability(principal: string, eligible: boolean): boolean {
@@ -266,6 +267,7 @@ export function LabWorkOrderLink({
   readOnly?: boolean;
 }) {
   const [order, setOrder] = useState<LabOrder | null>(null);
+  const viewerRole = useSession()?.role ?? null;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const lifetime = useRef(false);
@@ -338,7 +340,7 @@ export function LabWorkOrderLink({
         </section>
       )}
       {order && !readOnly && order.status !== "needed" && (
-        <LabPrescriptionModal order={order} onClose={() => setOrder(null)} />
+        <LabPrescriptionModal order={order} viewerRole={viewerRole} onClose={() => setOrder(null)} />
       )}
     </div>
   );

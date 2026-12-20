@@ -39,7 +39,7 @@ async function requireVerifiedOwner() {
 
 export async function GET(): Promise<NextResponse> {
   const auth = await requireVerifiedOwner();
-  if ("error" in auth) return auth.error;
+  if (auth.error) return auth.error;
 
   try {
     return await withTransaction(getPool(), async (client) => {
@@ -62,7 +62,7 @@ export async function GET(): Promise<NextResponse> {
 
 export async function POST(request: Request): Promise<NextResponse> {
   const auth = await requireVerifiedOwner();
-  if ("error" in auth) return auth.error;
+  if (auth.error) return auth.error;
 
   let raw: unknown;
   try {

@@ -8,8 +8,8 @@ const mocks = vi.hoisted(() => ({
   doctorPerms: {} as Record<string, unknown>,
   queryHandler: vi.fn(),
   release: vi.fn(),
-  insertAuditRow: vi.fn(async () => {}),
-  insertAppointmentOnClient: vi.fn(async () => ({ id: 901 })),
+  insertAuditRow: vi.fn(async (..._args: unknown[]) => {}),
+  insertAppointmentOnClient: vi.fn(async (..._args: unknown[]) => ({ id: 901 })),
 }));
 
 vi.mock("server-only", () => ({}));

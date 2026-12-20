@@ -80,6 +80,25 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
       return NextResponse.json({ ok: true });
     }
 
+    if (source.action === "complete_prescription") {
+      const { completeLabPrescription, LabPrescriptionError } = await import("@/lib/lab-prescription-write");
+      try {
+        const result = await completeLabPrescription(
+          id,
+          source.prescription,
+          typeof source.expected === "string" ? source.expected : "",
+          source.dispatch === true,
+          session,
+        );
+        return NextResponse.json(result);
+      } catch (error) {
+        if (error instanceof LabPrescriptionError) {
+          return NextResponse.json({ message: error.message }, { status: error.status });
+        }
+        throw error;
+      }
+    }
+
     if (source.action === "update_shade") {
       if (!["admin", "doctor", "reception"].includes(session.role)) return NextResponse.json({ message: "غير مصرح بتعديل ألوان المعمل." }, { status: 403 });
       const next = parseLabShadeSpecification(source.shadeSpecification);

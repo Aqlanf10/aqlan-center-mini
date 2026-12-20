@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { findUserByUsername, recordAudit } from "@/lib/db";
+import { evaluateOwnerAuthorityForSession } from "@/lib/owner-proof-runtime";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
 import {
   getAdjustmentContext,
@@ -110,7 +111,13 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
       { permission: "records.reopen" },
       { patientId: Number(adj.patient_id), orthoCaseId: Number(adj.case_id) },
     );
-    const isOwner = Boolean(staff?.isActive && staff.role === "admin" && staff.isOwner);
+    const ownerAuth = await evaluateOwnerAuthorityForSession(session);
+    const isOwner = Boolean(
+      staff?.isActive
+      && staff.role === "admin"
+      && ownerAuth.isVerifiedOwner
+      && ownerAuth.boundOwnerUserId === session.userId,
+    );
     if (!isOwner && !check.allowed) {
       await recordAudit({
         action: "ortho.access_denied",
