@@ -91,7 +91,8 @@ it('full archive preserves the same literal bytes and only skips actual source r
   expect(result.ok).toBe(true);
   await assertPreserved(fixture.archiveTarget);
   expect(result.skippedMigrationRecordLines).toBe(registry.length);
-  expect(result.sqlRowsStatementLines).toBe(payloads.length);
+  // +1 accounts for 0156's singleton lab_work_intent_schema capability marker row (handled idempotently by prepareBackupSql).
+  expect(result.sqlRowsStatementLines).toBe(payloads.length + 1);
 });
 
 it('skips whole multiline historical registry rows and pins standard string escaping in both restore paths', async () => {

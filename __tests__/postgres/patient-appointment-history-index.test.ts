@@ -17,7 +17,11 @@ const definition = "CREATE INDEX appointments_patient_history_idx ON public.appo
 const rows = async (pool: Pool) => {
   const out: Record<string, unknown[]> = {};
   for (const table of ["patients", "appointments", "invoices", "invoice_items", "payments", "cashier_shifts"]) {
-    out[table] = (await pool.query(`SELECT to_jsonb(t)::text AS row FROM ${table} t ORDER BY id`)).rows;
+    // Exclude 0158's two additive nullable appointment columns so pre-0158 row snapshots stay comparable; asserted NULL separately below.
+    const expr = table === "appointments"
+      ? "(to_jsonb(t) - 'lab_order_id' - 'lab_appointment_purpose')::text"
+      : "to_jsonb(t)::text";
+    out[table] = (await pool.query(`SELECT ${expr} AS row FROM ${table} t ORDER BY id`)).rows;
   }
   return out;
 };
@@ -99,12 +103,14 @@ it("serializes numbered/runtime racers and retries idempotently on a populated 0
   expect((await migrate(pool, { apply: true, files })).appliedVersions).toEqual([]);
   expect((await pool.query("SELECT 'appointments_patient_history_idx'::regclass::oid AS oid")).rows).toEqual(oid);
   expect(await registry(pool)).toEqual(expectedRegistry()); expect(await rows(pool)).toEqual(before);
+  expect((await pool.query("SELECT COUNT(*)::int AS n FROM appointments WHERE lab_order_id IS NOT NULL OR lab_appointment_purpose IS NOT NULL")).rows[0].n).toBe(0);
 });
 
 it("upgrades through actual runtime and fresh runtime with the exact index, no financial or patient row changes", async () => {
   const before = await rows(fixture.sqlTarget);
   await runtimeAt(fixture.sqlTarget); await runtimeAt(fixture.sqlTarget);
   expect(await rows(fixture.sqlTarget)).toEqual(before);
+  expect((await fixture.sqlTarget.query("SELECT COUNT(*)::int AS n FROM appointments WHERE lab_order_id IS NOT NULL OR lab_appointment_purpose IS NOT NULL")).rows[0].n).toBe(0);
   await runtimeAt(fixture.archiveTarget);
   for (const pool of [fixture.source, fixture.sqlTarget, fixture.archiveTarget]) {
     expect(await registry(pool)).toEqual(expectedRegistry());

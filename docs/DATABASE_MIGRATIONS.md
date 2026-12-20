@@ -704,7 +704,7 @@ All migrations below are additive, idempotent (safe after `stage-recovery` `0074
 | `0156` | `0156_lab_work_intents.sql` | Explicit lab work identities & deferred graph (L1a) | `0061` (idempotent over `stage-recovery/0074`) | `84c3f438a9099927129f10fd110e450059f28ba555ea6195da0039d022cf909d` |
 | `0157` | `0157_lab_dispatch_and_units.sql` | `multi_crown` & revocable dispatch task grants (L1b) | `0156`, `0046` | `b15da758cbaa5fd0a98f47a3b54c94f31ba8d653b50d3680e86c3518fd408980` |
 | `0158` | `0158_lab_operations_custody_and_agreements.sql` | 8-step custody + 9th doctor close, exceptions, drawer audits, agreements (L2–L6) | `0001` | `39d6b2a8d61ac7701504322f86310800bb60d9b8566009de243191bc02076227` |
-| `0159` | `0159_ortho_followup_coverage.sql` | Routine ortho follow-up coverage revisions & signed proof (O1) | `0051` (idempotent over `stage-recovery/0079`) | `37cbf463ac93854728dd5ad5d2ddde9f7b7b143110ac5fccf58308c5d90e3065` |
+| `0159` | `0159_ortho_followup_coverage.sql` | Routine ortho follow-up coverage revisions & signed proof (O1) | `0051` (idempotent over `stage-recovery/0079`) | `a394b876938d272b2410c608f4169a9b156affeaa735c6928d0a8652f161622a` |
 | `0160` | `0160_ortho_adjustment_photos.sql` | Adjustment multi-photo album & lock/reopen governance (O2–O3) | `0051` | `c2998ee23867f9dc174f602a92cb1ec9123e43eb320abd9fb07f6b1a78d56be9` |
 | `0161` | `0161_hr_staff_lifecycle_and_suspension.sql` | Security login suspensions & HR service terminations tables (H2) | `0045` | `50c2e72a6056336db538015cc8d110bb81fad57ca0b48f0dd28bdc8e60a9e4d3` |
 

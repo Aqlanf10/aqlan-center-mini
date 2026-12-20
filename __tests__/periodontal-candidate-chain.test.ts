@@ -13,7 +13,18 @@ const coverage = { version: "0043", filename: "0043_legacy_treatment_coverage.sq
 describe("inactive periodontal candidate uses a reviewed collision-free test-only version", () => {
   it("accepts the exact composed 0066–0069 chain and reviewed branch variants, retaining sentinel 9000", async () => {
     const files = await loadMigrationFiles();
-    expect(files).toHaveLength(73);
+    expect(files).toHaveLength(84);
+    expect(files[83]).toMatchObject({ version: "0161", filename: "0161_hr_staff_lifecycle_and_suspension.sql" });
+    expect(files[82]).toMatchObject({ version: "0160", filename: "0160_ortho_adjustment_photos.sql" });
+    expect(files[81]).toMatchObject({ version: "0159", filename: "0159_ortho_followup_coverage.sql" });
+    expect(files[80]).toMatchObject({ version: "0158", filename: "0158_lab_operations_custody_and_agreements.sql" });
+    expect(files[79]).toMatchObject({ version: "0157", filename: "0157_lab_dispatch_and_units.sql" });
+    expect(files[78]).toMatchObject({ version: "0156", filename: "0156_lab_work_intents.sql" });
+    expect(files[77]).toMatchObject({ version: "0155", filename: "0155_insurance_company_settings.sql" });
+    expect(files[76]).toMatchObject({ version: "0154", filename: "0154_insurance_billing.sql" });
+    expect(files[75]).toMatchObject({ version: "0153", filename: "0153_invoice_service_additions.sql" });
+    expect(files[74]).toMatchObject({ version: "0152", filename: "0152_invoice_archive.sql" });
+    expect(files[73]).toMatchObject({ version: "0151", filename: "0151_invoice_advance_allocations.sql" });
     expect(files[70]).toMatchObject({ version: "0148", filename: "0148_staff_revocation_evidence.sql" });
     expect(files[71]).toMatchObject({ version: "0149", filename: "0149_prescription_doctor_snapshot.sql" });
     expect(files[72]).toMatchObject({ version: "0150", filename: "0150_radiology_requests.sql" });
@@ -35,7 +46,7 @@ describe("inactive periodontal candidate uses a reviewed collision-free test-onl
     expect(periodontalCandidateMigrationVersion(files.slice(0,61))).toBe("9000");
     expect(periodontalCandidateMigrationVersion(files.slice(0,60))).toBe("9000");
     expect(periodontalCandidateMigrationVersion(files.filter(file => file.version !== "0067"))).toBe("9000");
-    expect(periodontalCandidateMigrationVersion(files.filter(file => !["0066", "0068", "0069", "0078", "0087", "0089", "0140", "0145", "0146", "0147", "0148", "0149", "0150"].includes(file.version)))).toBe("9000");
+    expect(periodontalCandidateMigrationVersion(files.filter(file => !["0066", "0068", "0069", "0078", "0087", "0089", "0140", "0145", "0146", "0147", "0148", "0149", "0150", "0151", "0152", "0153", "0154", "0155", "0156", "0157", "0158", "0159", "0160", "0161"].includes(file.version)))).toBe("9000");
     expect(periodontalCandidateMigrationVersion(files.slice(0,59))).toBe("9000");
     expect(periodontalCandidateMigrationVersion(files.slice(0,58))).toBe("9000");
     expect(periodontalCandidateMigrationVersion(files.slice(0,57))).toBe("9000");

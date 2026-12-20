@@ -1051,6 +1051,7 @@ BEGIN
     RETURN OLD;
   END IF;
   IF TG_OP = 'UPDATE' AND OLD.signed_at IS NOT NULL AND
+      (OLD.ortho_followup_coverage_proof IS NOT NULL OR NEW.ortho_followup_coverage_proof IS NOT NULL) AND
       (NEW.signed_at IS DISTINCT FROM OLD.signed_at OR NEW.signed_by IS DISTINCT FROM OLD.signed_by
        OR NEW.id IS DISTINCT FROM OLD.id
        OR NEW.ortho_followup_coverage_proof IS DISTINCT FROM OLD.ortho_followup_coverage_proof) THEN
@@ -1395,7 +1396,7 @@ export const PARITY_BATCH2_RUNTIME_MIGRATIONS = [
   { version: "0156", name: "lab_work_intents", filename: "0156_lab_work_intents.sql", sql: LAB_WORK_INTENTS_SQL, checksum: "84c3f438a9099927129f10fd110e450059f28ba555ea6195da0039d022cf909d" },
   { version: "0157", name: "lab_dispatch_and_units", filename: "0157_lab_dispatch_and_units.sql", sql: LAB_DISPATCH_AND_UNITS_SQL, checksum: "b15da758cbaa5fd0a98f47a3b54c94f31ba8d653b50d3680e86c3518fd408980" },
   { version: "0158", name: "lab_operations_custody_and_agreements", filename: "0158_lab_operations_custody_and_agreements.sql", sql: LAB_OPERATIONS_CUSTODY_AND_AGREEMENTS_SQL, checksum: "39d6b2a8d61ac7701504322f86310800bb60d9b8566009de243191bc02076227" },
-  { version: "0159", name: "ortho_followup_coverage", filename: "0159_ortho_followup_coverage.sql", sql: ORTHO_FOLLOWUP_COVERAGE_SQL, checksum: "37cbf463ac93854728dd5ad5d2ddde9f7b7b143110ac5fccf58308c5d90e3065" },
+  { version: "0159", name: "ortho_followup_coverage", filename: "0159_ortho_followup_coverage.sql", sql: ORTHO_FOLLOWUP_COVERAGE_SQL, checksum: "a394b876938d272b2410c608f4169a9b156affeaa735c6928d0a8652f161622a" },
   { version: "0160", name: "ortho_adjustment_photos", filename: "0160_ortho_adjustment_photos.sql", sql: ORTHO_ADJUSTMENT_PHOTOS_SQL, checksum: "c2998ee23867f9dc174f602a92cb1ec9123e43eb320abd9fb07f6b1a78d56be9" },
   { version: "0161", name: "hr_staff_lifecycle_and_suspension", filename: "0161_hr_staff_lifecycle_and_suspension.sql", sql: HR_STAFF_LIFECYCLE_AND_SUSPENSION_SQL, checksum: "50c2e72a6056336db538015cc8d110bb81fad57ca0b48f0dd28bdc8e60a9e4d3" },
 ] as const;

@@ -292,6 +292,13 @@ const BASELINE_EVOLUTIONS: { migration: string; replaced: string; replacement: s
     replaced: "CREATE UNIQUE INDEX patient_opening_balances_pkey ON patient_opening_balances USING btree (patient_id)",
     replacement: "CREATE UNIQUE INDEX patient_opening_balances_pkey ON patient_opening_balances USING btree (patient_id, currency)",
   },
+  {
+    // (0156) استبدال فهرس أوامر المعمل بالصيغة المقيدة للطلبات القديمة دون lab_work_intent_id.
+    migration: "0156",
+    kind: "index",
+    replaced: "CREATE UNIQUE INDEX lab_orders_visit_tooth_uniq ON lab_orders USING btree (visit_id, tooth_code) WHERE ((visit_id IS NOT NULL) AND (status <> 'cancelled'::text))",
+    replacement: "CREATE UNIQUE INDEX lab_orders_visit_tooth_uniq ON lab_orders USING btree (visit_id, tooth_code) WHERE ((visit_id IS NOT NULL) AND (status <> 'cancelled'::text) AND (lab_work_intent_id IS NULL))",
+  },
 ];
 
 function evolvedAway(entry: string, kind: "constraint" | "index", actual: Set<string>): boolean {

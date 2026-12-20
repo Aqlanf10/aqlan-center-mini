@@ -27,6 +27,17 @@ describe("patient appointment history index provenance", () => {
       "0148_staff_revocation_evidence.sql",
       "0149_prescription_doctor_snapshot.sql",
       "0150_radiology_requests.sql",
+      "0151_invoice_advance_allocations.sql",
+      "0152_invoice_archive.sql",
+      "0153_invoice_service_additions.sql",
+      "0154_insurance_billing.sql",
+      "0155_insurance_company_settings.sql",
+      "0156_lab_work_intents.sql",
+      "0157_lab_dispatch_and_units.sql",
+      "0158_lab_operations_custody_and_agreements.sql",
+      "0159_ortho_followup_coverage.sql",
+      "0160_ortho_adjustment_photos.sql",
+      "0161_hr_staff_lifecycle_and_suspension.sql",
     ]);
   });
 

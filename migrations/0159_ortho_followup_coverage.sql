@@ -52,6 +52,7 @@ BEGIN
     RETURN OLD;
   END IF;
   IF TG_OP = 'UPDATE' AND OLD.signed_at IS NOT NULL AND
+      (OLD.ortho_followup_coverage_proof IS NOT NULL OR NEW.ortho_followup_coverage_proof IS NOT NULL) AND
       (NEW.signed_at IS DISTINCT FROM OLD.signed_at OR NEW.signed_by IS DISTINCT FROM OLD.signed_by
        OR NEW.id IS DISTINCT FROM OLD.id
        OR NEW.ortho_followup_coverage_proof IS DISTINCT FROM OLD.ortho_followup_coverage_proof) THEN
