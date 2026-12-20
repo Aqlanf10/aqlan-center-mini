@@ -735,14 +735,17 @@ describe.sequential("inventory I0–I3 full lifecycle on real PostgreSQL 18", ()
     expect(await settleRes.json()).toMatchObject({ cashEffects: 0, payableEffects: 1, advanceRemainingAfterMinor: 0, payableRemainingAfterMinor: 9000 });
     expect(await payableSettled(pool, payable1Id)).toBe("6000");
 
-    // 7. Invoice cancel blocked on settled invoice (409 invoice_payment_reversal_required), succeeds on unsettled invoice
+    // 7. Invoice cancel guards:
+    //    - returned invoice1Id (effective 15000 !== original 20000) returns 409 invoice_source_mismatch
+    //    - unreturned, advance-settled invoice3Id returns 409 invoice_payment_reversal_required
+    //    - unreturned, unsettled invoice2Id cancels cleanly via full offsetting adjustment
     const blockedCancelRes = await financePost(jsonPost("http://test.invalid/api/inventory/suppliers/finance", {
       command: "invoice.cancel",
       operationKey: key(),
-      invoice: { invoiceId: invoice1Id, expectedVersion: inv1Posted.version, expectedDigest: inv1Posted.digest, reason: "Must fail while advance is settled" },
+      invoice: { invoiceId: invoice1Id, expectedVersion: inv1Posted.version, expectedDigest: inv1Posted.digest, reason: "Must fail after partial return adjustment" },
     }));
     expect(blockedCancelRes.status).toBe(409);
-    expect((await blockedCancelRes.json()).code).toBe("invoice_payment_reversal_required");
+    expect((await blockedCancelRes.json()).code).toBe("invoice_source_mismatch");
 
     const req2 = {
       id: key(),
@@ -849,6 +852,129 @@ describe.sequential("inventory I0–I3 full lifecycle on real PostgreSQL 18", ()
     expect([200, 201]).toContain(cancel2Res.status);
     expect((await pool.query<{ amount_minor: string }>("SELECT amount_minor::text FROM payables WHERE id = $1", [payable2Id])).rows[0].amount_minor).toBe("5000");
     expect(await payableNetBalance(pool, payable2Id)).toBe("0");
+
+    // 7b. Clean unreturned, posted, advance-settled invoice3 -> 409 invoice_payment_reversal_required
+    const req3 = {
+      id: key(),
+      version: 1,
+      branchId: "clinic",
+      requestedBy: doctorActor.userId,
+      reason: "Third order for payment-reversal cancel guard check",
+      proposedSupplierPartyId: supplierPartyId,
+      value: { currency: "YER" as const, amountMinor: 4000 },
+      lines: [{ id: key(), itemId, quantity: "1", conversion }],
+    };
+    await procurement.submitPurchaseRequest(doctorActor, key(), req3);
+    await procurement.approvePurchaseRequest(adminActor, key(), {
+      requestId: req3.id,
+      version: 1,
+      decisions: [{ lineId: req3.lines[0].id, quantity: "1", reason: "Approved request 3" }],
+      valuation: valuationSnapshot({ purpose: "approval_estimate", currency: "YER", amountMinor: 4000, rateToBase: "1", capturedAt: "2026-10-17T00:00:00Z", sourceRef: "req-3" }),
+    });
+    const order3 = {
+      id: key(),
+      version: 1,
+      branchId: "clinic",
+      supplierPartyId,
+      currency: "YER" as const,
+      shippingMinor: 0,
+      discountMinor: 0,
+      lines: [{
+        id: key(),
+        itemId,
+        kind: "stock" as const,
+        quantity: "1",
+        conversion,
+        price: { state: "known" as const, currency: "YER" as const, unitPriceMinor: 4000, reason: "Agreed quote 3" },
+        trackLot: true,
+        requiresExpiry: true,
+        minimumShelfLifeDays: 30,
+        sources: [{ id: key(), requestId: req3.id, requestLineId: req3.lines[0].id, baseQuantity: "10" }],
+      }],
+    };
+    await procurement.issuePurchaseOrder(adminActor, key(), order3);
+    const portion3 = key();
+    const rec3Res = await receivingPost(jsonPost("http://test.invalid/api/inventory/procurement/receiving", {
+      command: "receipt.post",
+      operationKey: key(),
+      document: {
+        id: key(),
+        version: 1,
+        orderId: order3.id,
+        orderVersion: 1,
+        branchId: "clinic",
+        supplierPartyId,
+        actualArrivalDate: today(),
+        lines: [{
+          orderLineId: order3.lines[0].id,
+          arrivedQuantity: "1",
+          portions: [{ id: portion3, quantity: "1", disposition: "accepted", lotCode: "LOT-I0I3-03", expiryDate: "2099-12-31", locationId: storeId, damaged: false, reason: "Delivery 3" }],
+        }],
+      },
+    }));
+    expect(rec3Res.status).toBe(201);
+    const invoice3Id = key();
+    const invoice3LineId = key();
+    const invoice3Valuation = valuationSnapshot({ purpose: "invoice_valuation", currency: "YER", amountMinor: 4000, rateToBase: "1", capturedAt: "2026-10-17T00:00:00Z", sourceRef: "INV-2026-003" });
+    await procurement.recordSupplierInvoiceMatch(adminActor, key(), {
+      id: invoice3Id,
+      version: 1,
+      orderId: order3.id,
+      orderVersion: 1,
+      branchId: "clinic",
+      supplierPartyId,
+      currency: "YER",
+      invoiceNumber: "INV-2026-003",
+      invoiceDate: "2026-10-17",
+      missingNumberReason: null,
+      shippingMinor: 0,
+      discountMinor: 0,
+      valuation: invoice3Valuation,
+      lines: [{
+        id: invoice3LineId,
+        orderLineId: order3.lines[0].id,
+        quantity: "1",
+        price: { state: "known", currency: "YER", unitPriceMinor: 4000, reason: "Matched quote 3" },
+        receiptAllocations: [{ id: key(), invoiceLineId: invoice3LineId, receiptLineId: portion3, baseQuantity: "10" }],
+      }],
+    });
+    const inv3View = (await (await financeGet(new Request(`http://test.invalid/api/inventory/suppliers/finance?orderId=${order3.id}`))).json()).invoices[0];
+    const post3Res = await financePost(jsonPost("http://test.invalid/api/inventory/suppliers/finance", {
+      command: "invoice.post",
+      operationKey: key(),
+      invoice: { invoiceId: invoice3Id, expectedVersion: inv3View.version, expectedDigest: inv3View.digest, reason: "Post invoice 3" },
+    }));
+    expect([200, 201]).toContain(post3Res.status);
+    const payable3Id = Number((await post3Res.json()).payableId);
+    const adv3Id = key();
+    expect((await financePost(jsonPost("http://test.invalid/api/inventory/suppliers/finance", {
+      command: "supplier.advance.record",
+      operationKey: key(),
+      advance: { id: adv3Id, orderId: order3.id, amountMinor: 2000, currency: "YER", reason: "Deposit for order 3" },
+    }))).status).toBe(201);
+    expect((await financePost(jsonPost("http://test.invalid/api/inventory/suppliers/finance", {
+      command: "supplier.advance.settle",
+      operationKey: key(),
+      settlement: { id: key(), advanceId: adv3Id, invoiceId: invoice3Id, amountMinor: 2000, reason: "Settle advance on invoice 3" },
+    }))).status).toBe(201);
+    const inv3Posted = (await (await financeGet(new Request(`http://test.invalid/api/inventory/suppliers/finance?orderId=${order3.id}`))).json()).invoices[0];
+    const beforeCancel3 = {
+      payablesCount: (await pool.query<{ count: number }>("SELECT COUNT(*)::int AS count FROM payables")).rows[0].count,
+      payable3Net: await payableNetBalance(pool, payable3Id),
+      adjustmentsCount: (await pool.query<{ count: number }>("SELECT COUNT(*)::int AS count FROM payable_adjustments")).rows[0].count,
+    };
+    const cancel3Res = await financePost(jsonPost("http://test.invalid/api/inventory/suppliers/finance", {
+      command: "invoice.cancel",
+      operationKey: key(),
+      invoice: { invoiceId: invoice3Id, expectedVersion: inv3Posted.version, expectedDigest: inv3Posted.digest, reason: "Must fail while advance is settled on unreturned invoice" },
+    }));
+    expect(cancel3Res.status).toBe(409);
+    expect((await cancel3Res.json()).code).toBe("invoice_payment_reversal_required");
+    expect({
+      payablesCount: (await pool.query<{ count: number }>("SELECT COUNT(*)::int AS count FROM payables")).rows[0].count,
+      payable3Net: await payableNetBalance(pool, payable3Id),
+      adjustmentsCount: (await pool.query<{ count: number }>("SELECT COUNT(*)::int AS count FROM payable_adjustments")).rows[0].count,
+    }).toEqual(beforeCancel3);
 
     // 8. Historical opening balance import (known + unknown cost, expired rejected, idempotent + conflict 409)
     const importKey = `open-import-${key().slice(0, 8)}`;
