@@ -93,6 +93,8 @@ const ALLOWLISTED_DOMAIN_ERROR_MESSAGES: Record<string, string> = {
   duplicate_import_key: "مفتاح استيراد الأرصدة الافتتاحية مستخدم مسبقًا.",
   credit_exceeds_outstanding: "قيمة الإشعار الدائن تتجاوز الرصيد المستحق المفتوح على الفاتورة.",
   credit_mismatch: "قيمة الإشعار الدائن لا تطابق الكمية والسعر الصافي المطابق للبند.",
+  duplicate_credit_note: "رقم إشعار الدائن مسجّل مسبقًا لهذا المورد.",
+  insufficient_stock: "رصيد الدفعة المصدر لا يكفي للكمية المطلوبة للإرجاع.",
   invoice_payment_reversal_required: "لا يمكن إلغاء فاتورة مسدّدة؛ يجب عكس الدفعات أولًا عبر مسار إلغاء السداد.",
   invoice_already_posted: "تم ترحيل هذه الفاتورة مسبقًا بمستحق مالي ولا يمكن تعديلها أو إعادة ترحيلها.",
   invoice_not_posted: "يجب أن تكون الفاتورة مرحّلة بالنسخة المحددة لتنفيذ العملية.",

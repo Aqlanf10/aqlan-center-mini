@@ -671,6 +671,7 @@ describe.sequential("inventory I0–I3 full lifecycle on real PostgreSQL 18", ()
       },
     }));
     expect(dupNoteRes.status).toBe(409);
+    expect((await dupNoteRes.json()).code).toBe("duplicate_credit_note");
 
     // Excess quantity rejected 409
     const excessRetRes = await financePost(jsonPost("http://test.invalid/api/inventory/suppliers/finance", {

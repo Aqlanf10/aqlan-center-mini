@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { payableAmountSql, payableSettledTotalSql, type DbClient } from "../db";
 import type { InvoiceMatchPlan, SupplierInvoiceRevision } from "./procurement";
 import { writeInventoryAudit, type InventoryActor } from "./procurement-store";
-import { decimalRatio, invariant, quantityAtoms } from "./quantities";
+import { decimalRatio, InventoryDomainError, invariant, quantityAtoms } from "./quantities";
 
 // Mirrored verbatim from custody-store.ts (which does not export these helpers in this worktree).
 const LOT_LOCATION_BALANCES_SQL = `SELECT lot_id,location_id,SUM(delta)::text AS qty FROM (
@@ -154,6 +154,15 @@ export async function recordSupplierReturn(
     .reduce((sum, a) => sum + quantityAtoms(a.baseQuantity), 0n);
 
   await client.query("SELECT id FROM parties WHERE id=$1 FOR UPDATE", [document.supplierPartyId]);
+  const existingNote = await client.query<{ id: string }>(
+    "SELECT id FROM supplier_invoice_returns WHERE supplier_id=$1 AND upper(btrim(credit_note))=upper(btrim($2)) LIMIT 1",
+    [document.supplierPartyId, input.creditNote],
+  );
+  invariant(
+    existingNote.rows.length === 0,
+    "duplicate_credit_note",
+    "This supplier credit note number was already recorded",
+  );
   const {
     rows: [debt],
   } = await client.query<{ id: number; open: string }>(
@@ -239,24 +248,41 @@ export async function recordSupplierReturn(
     "INSERT INTO payable_adjustments(payable_id,delta_minor,reason,created_by) VALUES($1,-$2::bigint,$3,$4) RETURNING id",
     [payableId, input.creditMinor, reason, actor.username],
   );
-  await client.query(
-    `INSERT INTO supplier_invoice_returns(id,invoice_id,invoice_line_id,receipt_line_id,lot_id,supplier_id,credit_note,base_qty,movement_id,adjustment_id,credit_minor,created_by)
-     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
-    [
-      randomUUID(),
-      document.id,
-      line.id,
-      input.receiptLineId,
-      lot.id,
-      document.supplierPartyId,
-      input.creditNote.trim(),
-      input.quantity,
-      movement.id,
-      adjustment.id,
-      input.creditMinor,
-      actor.userId,
-    ],
-  );
+  try {
+    await client.query(
+      `INSERT INTO supplier_invoice_returns(id,invoice_id,invoice_line_id,receipt_line_id,lot_id,supplier_id,credit_note,base_qty,movement_id,adjustment_id,credit_minor,created_by)
+       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+      [
+        randomUUID(),
+        document.id,
+        line.id,
+        input.receiptLineId,
+        lot.id,
+        document.supplierPartyId,
+        input.creditNote.trim(),
+        input.quantity,
+        movement.id,
+        adjustment.id,
+        input.creditMinor,
+        actor.userId,
+      ],
+    );
+  } catch (error) {
+    if (
+      error &&
+      typeof error === "object" &&
+      "code" in error &&
+      error.code === "23505" &&
+      "constraint" in error &&
+      error.constraint === "supplier_return_note_unique"
+    ) {
+      throw new InventoryDomainError(
+        "duplicate_credit_note",
+        "This supplier credit note number was already recorded",
+      );
+    }
+    throw error;
+  }
   await writeInventoryAudit(client, actor, "supplier_invoice", document.id, "partial_return", {
     ...input,
     reason,

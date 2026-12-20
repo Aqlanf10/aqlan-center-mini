@@ -1,6 +1,7 @@
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { safeInventoryErrorMessage } from "@/lib/inventory-domain/presentation";
 
 vi.mock("server-only", () => ({}));
 
@@ -663,5 +664,39 @@ describe("Employee UI rendering & strict pricing/approval isolation", () => {
     expect(enabledReceptionHtml).toContain("/inventory/procurement/receiving");
     expect(enabledReceptionHtml).not.toContain("/inventory/procurement/setup");
     expect(enabledReceptionHtml).not.toContain("/inventory/suppliers");
+  });
+
+  it("maps duplicate_credit_note and insufficient_stock to HTTP 409 with allowlisted Arabic messages", async () => {
+    mocks.session.mockResolvedValue({ userId: 1, username: "admin1", role: "admin" });
+    for (const [code, expectedArabic] of [
+      ["duplicate_credit_note", "رقم إشعار الدائن مسجّل مسبقًا لهذا المورد."],
+      ["insufficient_stock", "رصيد الدفعة المصدر لا يكفي للكمية المطلوبة للإرجاع."],
+    ] as const) {
+      const domainError = new InventoryDomainError(
+        code,
+        "SELECT * FROM supplier_invoice_returns WHERE secret='leak'",
+      );
+      expect(safeInventoryErrorMessage(domainError, "fallback")).toBe(expectedArabic);
+      mocks.returnInvoice.mockRejectedValueOnce(domainError);
+      const res = await postSupplierFinance(
+        new Request("http://localhost/api/inventory/suppliers/finance", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            command: "invoice.return",
+            operationKey: "ret-op-conflict-01",
+            invoice: {
+              invoiceId: "22222222-2222-4222-8222-222222222222",
+              expectedVersion: 1,
+              expectedDigest: "a".repeat(64),
+              reason: "Conflict mapping check",
+            },
+          }),
+        }),
+      );
+      expect(res.status).toBe(409);
+      const body = await res.json();
+      expect(body).toEqual({ code, message: expectedArabic });
+    }
   });
 });

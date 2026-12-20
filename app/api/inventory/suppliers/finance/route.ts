@@ -53,6 +53,8 @@ const CONFLICT_CODES = new Set([
   "invoice_identity_mismatch",
   "credit_exceeds_outstanding",
   "credit_mismatch",
+  "duplicate_credit_note",
+  "insufficient_stock",
   "return_exceeds_receipt",
 ]);
 
