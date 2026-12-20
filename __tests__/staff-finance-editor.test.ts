@@ -23,6 +23,15 @@ describe("finance editor view contract with the actual account projection", () =
       { grants: { ...staff.grants, operateShift: undefined } }, { grants: { viewPatientLedger: true } },
     ]) expect(readStaffFinanceView({ staff: { ...staff, ...partial } }, 17, "cashier")).toBeNull();
   });
+  it("reports proven origins and never guesses them from matching defaults", () => {
+    const { staff } = example("cashier");
+    const verified = readStaffFinanceView({ staff }, 17, "cashier");
+    expect(verified?.origins).toMatchObject({ operateShift: "inherited", viewPatientLedger: "explicit_deny" });
+    expect(readStaffFinanceView({ staff: { ...staff, origins: undefined } }, 17, "cashier")?.origins).toBeUndefined();
+    for (const origins of [null, { ...staff.origins, viewPatientLedger: "explicit_grant" }, { ...staff.origins, viewReports: "inherited" }]) {
+      expect(readStaffFinanceView({ staff: { ...staff, origins } }, 17, "cashier")).toBeNull();
+    }
+  });
   it("never includes an out-of-role key in a change object", () => {
     const cash = readStaffFinanceView(example("cashier"), 17, "cashier")!;
     expect(changedFinanceGrants(cash, { ...cash.grants, viewReports: true })).toEqual({});
