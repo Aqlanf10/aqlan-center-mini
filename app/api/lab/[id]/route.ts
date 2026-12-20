@@ -286,8 +286,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
   }
 }
 
-/* حذف أمر مختبر نهائيًا — المدير وحده، والالتزام المسدَّد يمنعه (يُلغى سريريًا
- * بدله). الإلغاء للموقف الطبيعي، والحذف للسجل الخاطئ الذي لا مكان له أصلًا. */
+/* الحذف الدائم لمسودة لم تُرسل ولم تدخل الحسابات؛ الإلغاء التشغيلي مسار منفصل. */
 export async function DELETE(request: Request, context: { params: Promise<{ id: string }> }) {
   const session = await requireSession();
   if (!session) {
@@ -329,6 +328,12 @@ export async function DELETE(request: Request, context: { params: Promise<{ id: 
     if (!result.ok) {
       if (result.reason === "reason_required") {
         return NextResponse.json({ message: "اكتب سبب الحذف النهائي — يُسجَّل في التدقيق." }, { status: 400 });
+      }
+      if (result.reason === "protected_history") {
+        return NextResponse.json(
+          { message: "الحذف النهائي لمسودة لم تُرسل ولم تدخل الحسابات فقط. يبقى سجل العمل والتزامه محفوظين." },
+          { status: 409 },
+        );
       }
       if (result.reason === "settled") {
         return NextResponse.json(

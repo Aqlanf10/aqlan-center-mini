@@ -1386,9 +1386,8 @@ export default function LabPage() {
                       </a>
                     )}
 
-                    {/* حذف نهائي للسجل الخاطئ — المدير وحده، وللملغى وغير المُرسَل
-                        فقط: ما دخل التاريخ السريري (مستلم/مركّب) لا يُمحى. */}
-                    {admin && (order.status === "cancelled" || order.status === "needed") ? (
+                    {/* The server additionally verifies accounting and dispatch history. */}
+                    {admin && order.status === "needed" && order.payableId == null ? (
                       <button
                         type="button"
                         onClick={() => void removeOrder(order)}
