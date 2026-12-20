@@ -7667,18 +7667,11 @@ export async function setLabOrderDueDate(
   });
 }
 
-/**
- * حذف أمر مختبر نهائيًا — سلطة المدير وحده (الطلب الخاطئ المكرر مثلًا).
- *
- * قاعدة الدستور: ما دخل الدفاتر لا يُمحى بصمت. الالتزام المسدَّد (له سند صرف
- * يشير إليه) يمنع الحذف — الصحيح هناك الإلغاء السريري (setLabOrderStatus بـ
- * cancelled) ويبقى الأثر المالي. أما غير المسدَّد فيُحذف التزامُه مع الطلب داخل
- * معاملة واحدة، وسجل التدقيق يحمل صورة الطلب المحذوف كي يبقى للأثر شهادة.
- */
+/** Permanently remove only an erroneous, never-sent draft without accounting history. */
 export async function deleteLabOrder(
   id: number,
   context: { actor: string; actorRole?: string | null; reason?: string | null },
-): Promise<{ ok: boolean; reason?: "not_found" | "settled" | "reason_required" }> {
+): Promise<{ ok: boolean; reason?: "not_found" | "settled" | "protected_history" | "reason_required" }> {
   await ensureSchema();
   const client = await getPool().connect();
   let snapshot: Record<string, unknown> | null = null;
@@ -7688,9 +7681,10 @@ export async function deleteLabOrder(
       id: number; patient_id: number; lab_name: string; work_type: string;
       status: string; cost_minor: string | null; cost_currency: string | null;
       payable_id: number | null; tooth_numbers: string | null; sent_date: Date;
+      financial_status: string; is_posted: boolean;
     }>(
       `SELECT id, patient_id, lab_name, work_type, status, cost_minor, cost_currency,
-              payable_id, tooth_numbers, sent_date
+              payable_id, tooth_numbers, sent_date, financial_status, is_posted
          FROM lab_orders WHERE id = $1 FOR UPDATE`,
       [id],
     );
@@ -7711,30 +7705,32 @@ export async function deleteLabOrder(
       reason: context.reason ?? null,
     };
 
-    if (current.payable_id) {
-      const { rows: paidRows } = await client.query<{ count: string }>(
-        `SELECT ((SELECT COUNT(*) FROM expenses WHERE payable_id = $1)
-               + (SELECT COUNT(*) FROM expense_payable_allocations WHERE payable_id = $1))::text AS count`,
-        [current.payable_id],
-      );
-      if (Number(paidRows[0]?.count ?? 0) > 0) {
-        await client.query("ROLLBACK");
-        return { ok: false, reason: "settled" };
-      }
+    const { rows: [history] } = await client.query<{ has_payable: boolean; has_settlement: boolean; was_not_draft: boolean }>(
+      `WITH linked_payables AS (
+         SELECT id FROM payables WHERE id = $2 OR lab_order_id = $1
+       )
+       SELECT EXISTS (SELECT 1 FROM linked_payables) OR $2::int IS NOT NULL AS has_payable,
+              (EXISTS (SELECT 1 FROM expenses WHERE payable_id = $2 OR payable_id IN (SELECT id FROM linked_payables))
+               OR EXISTS (SELECT 1 FROM expense_payable_allocations WHERE payable_id = $2 OR payable_id IN (SELECT id FROM linked_payables))) AS has_settlement,
+              EXISTS (SELECT 1 FROM lab_order_tracking WHERE lab_order_id = $1
+                AND (from_status <> 'needed' OR to_status <> 'needed')) AS was_not_draft`,
+      [id, current.payable_id],
+    );
+    if (history.has_settlement) {
+      await client.query("ROLLBACK");
+      return { ok: false, reason: "settled" };
     }
-    /* (FIA-3) الحذف النهائي يمحو أمرًا وأثره المالي غير المسدَّد — سببه إلزاميٌّ في الخادم نفسه لا
-       في الشاشة وحدها (الإلغاء الطبيعي ليس حذفًا وله مساره). بعد فحص الوجود والتسوية: رسالتهما أدق. */
+    if (
+      current.status !== "needed" || history.was_not_draft || history.has_payable ||
+      !["pending_post", "pending_delivery"].includes(current.financial_status) ||
+      (current.is_posted && Number(current.cost_minor ?? 0) > 0)
+    ) {
+      await client.query("ROLLBACK");
+      return { ok: false, reason: "protected_history" };
+    }
     if ((context.reason?.trim().length ?? 0) < 3) {
       await client.query("ROLLBACK");
       return { ok: false, reason: "reason_required" };
-    }
-    if (current.payable_id) {
-      /* سندات الصرف تشير إلى الالتزام بلا مفتاح أجنبي (تاريخٌ يُقرأ لا يُدار) —
-         نُفرغ الإشارة أولًا ثم يُحذف الالتزام نفسه. */
-      await client.query(`UPDATE expenses SET payable_id = NULL WHERE payable_id = $1`, [
-        current.payable_id,
-      ]);
-      await client.query(`DELETE FROM payables WHERE id = $1`, [current.payable_id]);
     }
     // أحداث التتبع والطلب نفسه (التتالي يشيل الأول لكن الصريح أوضح للقارئ).
     await client.query(`DELETE FROM lab_order_tracking WHERE lab_order_id = $1`, [id]);
