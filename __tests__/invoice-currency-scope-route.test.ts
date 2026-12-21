@@ -1,6 +1,7 @@
 import { beforeEach, expect, it, vi } from "vitest";
 const mocks=vi.hoisted(()=>({session:vi.fn(),read:vi.fn(),write:vi.fn()}));
 vi.mock("@/lib/session",()=>({requireSession:mocks.session}));
+vi.mock("@/lib/staff-role-permissions-server",()=>({hasLiveStaffRolePermission:vi.fn(async()=>true),staffRolePermissionDeniedMessage:()=>"denied"}));
 vi.mock("@/lib/invoice-revision-db",()=>({readInvoiceRevision:mocks.read,reviseInvoice:mocks.write}));
 vi.mock("@/lib/debt-installments-db",()=>({DebtRepaymentError:class extends Error{constructor(public code:string,message:string){super(message);}}}));
 import { GET } from "../app/api/invoices/[id]/correct/route";

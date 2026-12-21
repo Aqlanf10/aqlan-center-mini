@@ -17,6 +17,7 @@ export function OwnerSelfClinicianBindingCard() {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [gatedNotice, setGatedNotice] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
 
   const [partyMode, setPartyMode] = useState<"link_existing" | "create_new">("link_existing");
@@ -34,11 +35,33 @@ export function OwnerSelfClinicianBindingCard() {
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
+    setGatedNotice(null);
     try {
       const res = await fetch("/api/owner/self-clinician-binding", { cache: "no-store" });
       const data = (await res.json().catch(() => null)) as
-        | (OwnerSelfClinicianBindingStatus & { message?: string })
+        | (OwnerSelfClinicianBindingStatus & { code?: string; message?: string })
         | null;
+      if (
+        res.status === 403 &&
+        (data?.code === "forbidden_not_protected_owner" || data?.code === "verified_owner_required")
+      ) {
+        setStatus(null);
+        setGatedNotice(
+          "هذا الإجراء متاح فقط بعد توثيق هوية المالك للحساب الحالي عبر البطاقة أعلاه. لا يُستنتج المالك من الدور الإداري وحده.",
+        );
+        return;
+      }
+      if (
+        res.status === 503 &&
+        (data?.code === "owner_proof_unconfigured" || data?.code === "owner_proof_unreachable")
+      ) {
+        setStatus(null);
+        setGatedNotice(
+          data?.message ??
+            "خدمة توثيق هوية المالك غير متاحة حاليًا في هذه البيئة. لا يمكن تفعيل ربط المالك كطبيب قبل توثيق الملكية.",
+        );
+        return;
+      }
       if (!res.ok || !data || typeof data.isVerifiedOwner !== "boolean") {
         setError(data?.message ?? "تعذّر تحميل حالة ربط المالك كطبيب.");
         return;
@@ -222,6 +245,10 @@ export function OwnerSelfClinicianBindingCard() {
 
       {loading ? (
         <p className="text-xs text-slate-500">جارٍ تحميل حالة ربط المالك كطبيب…</p>
+      ) : gatedNotice ? (
+        <div className="rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-xs leading-relaxed text-amber-900">
+          {gatedNotice}
+        </div>
       ) : !status ? null : !status.isVerifiedOwner ? (
         <div className="rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-xs leading-relaxed text-amber-900">
           هذا الإجراء متاح فقط بعد توثيق هوية المالك للحساب الحالي عبر البطاقة أعلاه. لا يُستنتج المالك من الدور الإداري وحده.

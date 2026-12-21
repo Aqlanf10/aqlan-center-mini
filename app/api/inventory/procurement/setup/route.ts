@@ -66,14 +66,14 @@ export async function GET(request: Request) {
     return NextResponse.json({ message: "سجّل الدخول." }, { status: 401, headers: NO_STORE });
   }
   if (session.role !== "admin") return forbidden();
-  if (!(await hasLiveStaffRolePermission(session, "canApproveProcurement"))) {
-    return staffRolePermissionDenied(session.role, "canApproveProcurement");
-  }
   if (!inventoryIntegrationEnabled()) {
     return NextResponse.json(
       { code: "inventory_integration_disabled", message: INVENTORY_DISABLED_MESSAGE },
       { status: 503, headers: NO_STORE },
     );
+  }
+  if (!(await hasLiveStaffRolePermission(session, "canApproveProcurement"))) {
+    return staffRolePermissionDenied(session.role, "canApproveProcurement");
   }
   try {
     const url = new URL(request.url);
@@ -98,14 +98,14 @@ export async function POST(request: Request) {
     return NextResponse.json({ message: "سجّل الدخول." }, { status: 401, headers: NO_STORE });
   }
   if (session.role !== "admin") return forbidden();
-  if (!(await hasLiveStaffRolePermission(session, "canApproveProcurement"))) {
-    return staffRolePermissionDenied(session.role, "canApproveProcurement");
-  }
   if (!inventoryIntegrationEnabled()) {
     return NextResponse.json(
       { code: "inventory_integration_disabled", message: INVENTORY_DISABLED_MESSAGE },
       { status: 503, headers: NO_STORE },
     );
+  }
+  if (!(await hasLiveStaffRolePermission(session, "canApproveProcurement"))) {
+    return staffRolePermissionDenied(session.role, "canApproveProcurement");
   }
   try {
     const body = (await readJsonBody(request, JSON_BODY_LIMIT_BYTES)) as Record<string, unknown>;

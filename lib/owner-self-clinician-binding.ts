@@ -1,8 +1,11 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { SessionPayload } from "./auth";
-import { ensureSchema, getPool, insertAuditRow, type DbClient } from "./db";
+import { ensureSchema, getPool, insertAuditRow, recordAudit, type DbClient } from "./db";
 import { HR_DEPARTMENTS, type HrDepartment } from "./hr-shared";
-import { evaluateOwnerAuthorityForSession } from "./owner-proof-runtime";
+import {
+  evaluateOwnerAuthorityForSession,
+  type EvaluatedOwnerAuthority,
+} from "./owner-proof-runtime";
 import { withTransaction } from "./transactions";
 
 export class OwnerSelfClinicianBindingError extends Error {
@@ -19,10 +22,16 @@ export class OwnerSelfClinicianBindingError extends Error {
 export interface OwnerSelfClinicianBindingStatus {
   readonly isVerifiedOwner: boolean;
   readonly ownerState: string;
+  readonly bound: boolean;
   readonly ownerUserId: number;
   readonly ownerUsername: string;
   readonly ownerDisplayName: string;
   readonly ownerRole: string;
+  readonly clinicianPartyId: number | null;
+  readonly clinicianPartyName: string | null;
+  readonly specialty: string | null;
+  readonly hrStaffId: number | null;
+  readonly hrStaffName: string | null;
   readonly currentRevision: string;
   readonly currentBinding: {
     readonly clinicianPartyId: number | null;
@@ -35,6 +44,13 @@ export interface OwnerSelfClinicianBindingStatus {
     readonly hrContractKind: string | null;
   };
   readonly availableDoctorParties: ReadonlyArray<{
+    readonly id: number;
+    readonly name: string;
+    readonly phone: string | null;
+    readonly claimedByUserId: number | null;
+    readonly selectableForOwner: boolean;
+  }>;
+  readonly eligibleDoctorParties: ReadonlyArray<{
     readonly id: number;
     readonly name: string;
     readonly phone: string | null;
@@ -55,7 +71,7 @@ export type ParsedOwnerSelfClinicianBindingInput =
   | {
       readonly action: "bind";
       readonly idempotencyKey: string;
-      readonly expectedRevision: string;
+      readonly expectedRevision: string | null;
       readonly reason: string;
       readonly party:
         | {
@@ -88,7 +104,7 @@ export type ParsedOwnerSelfClinicianBindingInput =
   | {
       readonly action: "unbind";
       readonly idempotencyKey: string;
-      readonly expectedRevision: string;
+      readonly expectedRevision: string | null;
       readonly reason: string;
       readonly unlinkHrStaff: boolean;
     };
@@ -96,15 +112,19 @@ export type ParsedOwnerSelfClinicianBindingInput =
 export interface OwnerSelfClinicianBindingResult {
   readonly ok: true;
   readonly action: "bind" | "unbind";
+  readonly bound: boolean;
   readonly replayed: boolean;
   readonly runId: string;
   readonly idempotencyKey: string;
   readonly ownerUserId: number;
   readonly clinicianPartyId: number | null;
   readonly clinicianPartyIdBefore: number | null;
+  readonly clinicianPartyIdAfter: number | null;
   readonly clinicianPartyName: string | null;
+  readonly specialty: string | null;
   readonly hrStaffId: number | null;
   readonly hrStaffIdBefore: number | null;
+  readonly hrStaffIdAfter: number | null;
   readonly nextExpectedRevision: string;
   readonly summaryAr: string;
 }
@@ -207,14 +227,22 @@ export function parseOwnerSelfClinicianBindingInput(
     );
   }
 
-  const expectedRevision =
-    typeof body.expectedRevision === "string" ? body.expectedRevision.trim().toLowerCase() : "";
-  if (!REVISION_RE.test(expectedRevision)) {
-    throw new OwnerSelfClinicianBindingError(
-      "invalid_expected_revision",
-      400,
-      "مرجع الحالة الحالية (expectedRevision) مطلوب لتجنّب التعارض المتزامن.",
-    );
+  let expectedRevision: string | null = null;
+  if (
+    body.expectedRevision !== undefined &&
+    body.expectedRevision !== null &&
+    body.expectedRevision !== ""
+  ) {
+    const normalizedRevision =
+      typeof body.expectedRevision === "string" ? body.expectedRevision.trim().toLowerCase() : "";
+    if (!REVISION_RE.test(normalizedRevision)) {
+      throw new OwnerSelfClinicianBindingError(
+        "invalid_expected_revision",
+        400,
+        "مرجع الحالة الحالية (expectedRevision) غير صالح.",
+      );
+    }
+    expectedRevision = normalizedRevision;
   }
 
   const reason = typeof body.reason === "string" ? body.reason.trim() : "";
@@ -236,46 +264,61 @@ export function parseOwnerSelfClinicianBindingInput(
     };
   }
 
-  const partyRaw = body.party;
-  if (!partyRaw || typeof partyRaw !== "object" || Array.isArray(partyRaw)) {
-    throw new OwnerSelfClinicianBindingError("invalid_party", 400, "بيانات جهة الطبيب مطلوبة.");
-  }
-  const p = partyRaw as Record<string, unknown>;
-  assertNoForbiddenFields(p);
-
-  const specialty =
-    typeof p.specialty === "string" && p.specialty.trim().length > 0
-      ? p.specialty.trim().slice(0, 80)
+  const topLevelSpecialty =
+    typeof body.specialty === "string" && body.specialty.trim().length > 0
+      ? body.specialty.trim().slice(0, 80)
       : null;
 
   let party: ParsedOwnerSelfClinicianBindingInput extends never
     ? never
     : Extract<ParsedOwnerSelfClinicianBindingInput, { action: "bind" }>["party"];
 
-  if (p.mode === "link_existing") {
-    const clinicianPartyId = posInt(p.clinicianPartyId);
+  const partyRaw = body.party;
+  if (partyRaw !== undefined && partyRaw !== null) {
+    if (typeof partyRaw !== "object" || Array.isArray(partyRaw)) {
+      throw new OwnerSelfClinicianBindingError("invalid_party", 400, "بيانات جهة الطبيب مطلوبة.");
+    }
+    const p = partyRaw as Record<string, unknown>;
+    assertNoForbiddenFields(p);
+
+    const specialty =
+      typeof p.specialty === "string" && p.specialty.trim().length > 0
+        ? p.specialty.trim().slice(0, 80)
+        : topLevelSpecialty;
+
+    if (p.mode === "link_existing") {
+      const clinicianPartyId = posInt(p.clinicianPartyId);
+      if (!clinicianPartyId) {
+        throw new OwnerSelfClinicianBindingError("invalid_party_id", 400, "معرّف جهة الطبيب غير صالح.");
+      }
+      party = { mode: "link_existing", clinicianPartyId, specialty };
+    } else if (p.mode === "create_new") {
+      const name = typeof p.name === "string" ? p.name.trim() : "";
+      if (name.length < 2 || name.length > 120) {
+        throw new OwnerSelfClinicianBindingError(
+          "invalid_party_name",
+          400,
+          "اسم جهة الطبيب الجديدة مطلوب (2 إلى 120 حرفًا).",
+        );
+      }
+      const phone =
+        typeof p.phone === "string" && p.phone.trim().length > 0 ? p.phone.trim().slice(0, 40) : null;
+      party = { mode: "create_new", name, specialty, phone };
+    } else {
+      throw new OwnerSelfClinicianBindingError(
+        "invalid_party_mode",
+        400,
+        "يجب تحديد وضع جهة الطبيب: link_existing أو create_new.",
+      );
+    }
+  } else if (body.clinicianPartyId !== undefined) {
+    const clinicianPartyId = posInt(body.clinicianPartyId);
     if (!clinicianPartyId) {
       throw new OwnerSelfClinicianBindingError("invalid_party_id", 400, "معرّف جهة الطبيب غير صالح.");
     }
-    party = { mode: "link_existing", clinicianPartyId, specialty };
-  } else if (p.mode === "create_new") {
-    const name = typeof p.name === "string" ? p.name.trim() : "";
-    if (name.length < 2 || name.length > 120) {
-      throw new OwnerSelfClinicianBindingError(
-        "invalid_party_name",
-        400,
-        "اسم جهة الطبيب الجديدة مطلوب (2 إلى 120 حرفًا).",
-      );
-    }
-    const phone =
-      typeof p.phone === "string" && p.phone.trim().length > 0 ? p.phone.trim().slice(0, 40) : null;
-    party = { mode: "create_new", name, specialty, phone };
+    party = { mode: "link_existing", clinicianPartyId, specialty: topLevelSpecialty };
   } else {
-    throw new OwnerSelfClinicianBindingError(
-      "invalid_party_mode",
-      400,
-      "يجب تحديد وضع جهة الطبيب: link_existing أو create_new.",
-    );
+    throw new OwnerSelfClinicianBindingError("invalid_party", 400, "بيانات جهة الطبيب مطلوبة.");
   }
 
   let staff: Extract<ParsedOwnerSelfClinicianBindingInput, { action: "bind" }>["staff"] = {
@@ -437,32 +480,44 @@ async function readOwnerBindingStateOnClient(
     hrJobTitle: linkedStaff?.job_title ?? null,
   });
 
+  const availableDoctorParties = doctorParties.map((row) => ({
+    id: Number(row.id),
+    name: row.name,
+    phone: row.phone,
+    claimedByUserId: row.claimed_by_user_id === null ? null : Number(row.claimed_by_user_id),
+    selectableForOwner:
+      row.claimed_by_user_id === null || Number(row.claimed_by_user_id) === ownerUserId,
+  }));
+
+  const normalizedPartyId = user.party_id === null ? null : Number(user.party_id);
+  const normalizedHrStaffId = linkedStaff ? Number(linkedStaff.id) : null;
+
   return {
     isVerifiedOwner,
     ownerState,
-    ownerUserId: user.id,
+    bound: normalizedPartyId !== null,
+    ownerUserId: Number(user.id),
     ownerUsername: user.username,
     ownerDisplayName: user.display_name?.trim() || user.username,
     ownerRole: user.role,
+    clinicianPartyId: normalizedPartyId,
+    clinicianPartyName,
+    specialty: user.specialty,
+    hrStaffId: normalizedHrStaffId,
+    hrStaffName: linkedStaff?.full_name ?? null,
     currentRevision,
     currentBinding: {
-      clinicianPartyId: user.party_id,
+      clinicianPartyId: normalizedPartyId,
       clinicianPartyName,
       specialty: user.specialty,
-      hrStaffId: linkedStaff?.id ?? null,
+      hrStaffId: normalizedHrStaffId,
       hrFullName: linkedStaff?.full_name ?? null,
       hrJobTitle: linkedStaff?.job_title ?? null,
       hrDepartment: linkedStaff?.department ?? null,
       hrContractKind: linkedStaff?.contract_kind ?? null,
     },
-    availableDoctorParties: doctorParties.map((row) => ({
-      id: Number(row.id),
-      name: row.name,
-      phone: row.phone,
-      claimedByUserId: row.claimed_by_user_id === null ? null : Number(row.claimed_by_user_id),
-      selectableForOwner:
-        row.claimed_by_user_id === null || Number(row.claimed_by_user_id) === ownerUserId,
-    })),
+    availableDoctorParties,
+    eligibleDoctorParties: availableDoctorParties.filter((p) => p.selectableForOwner),
     availableOwnerStaffCandidates: staffCandidates.map((row) => ({
       id: Number(row.id),
       fullName: row.full_name,
@@ -474,40 +529,43 @@ async function readOwnerBindingStateOnClient(
   };
 }
 
+function assertVerifiedOwnerAuthority(
+  authority: EvaluatedOwnerAuthority,
+  session: SessionPayload,
+): void {
+  if (!authority.account) {
+    throw new OwnerSelfClinicianBindingError("unauthorized", 401, "انتهت الجلسة. سجّل الدخول من جديد.");
+  }
+  if (authority.proofState === "unconfigured") {
+    throw new OwnerSelfClinicianBindingError(
+      "owner_proof_unconfigured",
+      503,
+      "خدمة توثيق هوية المالك غير مهيأة في هذه البيئة.",
+    );
+  }
+  if (authority.proofState === "unreachable") {
+    throw new OwnerSelfClinicianBindingError(
+      "owner_proof_unreachable",
+      503,
+      "تعذّر الوصول إلى سلطة توثيق هوية المالك. يرجى المحاولة لاحقًا.",
+    );
+  }
+  if (!authority.isVerifiedOwner || authority.boundOwnerUserId !== session.userId) {
+    throw new OwnerSelfClinicianBindingError(
+      "forbidden_not_protected_owner",
+      403,
+      "هذا المسار محصور بحساب المالك الموثّق في هذه البيئة فقط.",
+    );
+  }
+}
+
 export async function getOwnerSelfClinicianBindingStatus(
   session: SessionPayload,
 ): Promise<OwnerSelfClinicianBindingStatus> {
   await ensureSchema();
   return withTransaction(getPool(), async (client) => {
     const authority = await evaluateOwnerAuthorityForSession(session, client);
-    if (!authority.account) {
-      throw new OwnerSelfClinicianBindingError("unauthorized", 401, "انتهت الجلسة. سجّل الدخول من جديد.");
-    }
-    const isVerifiedSelf =
-      authority.isVerifiedOwner && authority.boundOwnerUserId === session.userId;
-    if (!isVerifiedSelf) {
-      return {
-        isVerifiedOwner: false,
-        ownerState: authority.state,
-        ownerUserId: authority.account.id,
-        ownerUsername: authority.account.username,
-        ownerDisplayName: authority.account.displayName,
-        ownerRole: authority.account.role,
-        currentRevision: "",
-        currentBinding: {
-          clinicianPartyId: authority.account.activeDoctorPartyId,
-          clinicianPartyName: null,
-          specialty: null,
-          hrStaffId: null,
-          hrFullName: null,
-          hrJobTitle: null,
-          hrDepartment: null,
-          hrContractKind: null,
-        },
-        availableDoctorParties: [],
-        availableOwnerStaffCandidates: [],
-      };
-    }
+    assertVerifiedOwnerAuthority(authority, session);
     return readOwnerBindingStateOnClient(client, session.userId, true, authority.state);
   });
 }
@@ -517,8 +575,48 @@ export async function executeOwnerSelfClinicianBinding(
   rawInput: unknown,
   defaultAction: "bind" | "unbind" = "bind",
 ): Promise<OwnerSelfClinicianBindingResult> {
-  const input = parseOwnerSelfClinicianBindingInput(rawInput, defaultAction);
   await ensureSchema();
+
+  const preflightAuthority = await evaluateOwnerAuthorityForSession(session);
+  if (!preflightAuthority.account) {
+    throw new OwnerSelfClinicianBindingError("unauthorized", 401, "انتهت الجلسة. سجّل الدخول من جديد.");
+  }
+  if (preflightAuthority.proofState === "unconfigured") {
+    throw new OwnerSelfClinicianBindingError(
+      "owner_proof_unconfigured",
+      503,
+      "خدمة توثيق هوية المالك غير مهيأة في هذه البيئة.",
+    );
+  }
+  if (preflightAuthority.proofState === "unreachable") {
+    throw new OwnerSelfClinicianBindingError(
+      "owner_proof_unreachable",
+      503,
+      "تعذّر الوصول إلى سلطة توثيق هوية المالك. يرجى المحاولة لاحقًا.",
+    );
+  }
+  if (!preflightAuthority.isVerifiedOwner || preflightAuthority.boundOwnerUserId !== session.userId) {
+    await recordAudit({
+      action: "user.protected_owner.denied",
+      entity: "user",
+      entityId: session.userId,
+      actor: session.username,
+      actorRole: session.role,
+      entityLabel: "رفض محاولة ربط هوية المالك كطبيب من جلسة غير موثّقة بالملكية",
+      details: {
+        reason: "forbidden_not_protected_owner",
+        ownerState: preflightAuthority.state,
+        requestedAction: defaultAction,
+      },
+    });
+    throw new OwnerSelfClinicianBindingError(
+      "forbidden_not_protected_owner",
+      403,
+      "هذا المسار محصور بحساب المالك الموثّق في هذه البيئة فقط.",
+    );
+  }
+
+  const input = parseOwnerSelfClinicianBindingInput(rawInput, defaultAction);
 
   const intentDigest = sha256Hex({
     ownerUserId: session.userId,
@@ -531,29 +629,7 @@ export async function executeOwnerSelfClinicianBinding(
 
   return withTransaction(getPool(), async (client) => {
     const authority = await evaluateOwnerAuthorityForSession(session, client);
-    if (!authority.account) {
-      throw new OwnerSelfClinicianBindingError("unauthorized", 401, "انتهت الجلسة. سجّل الدخول من جديد.");
-    }
-    if (!authority.isVerifiedOwner || authority.boundOwnerUserId !== session.userId) {
-      await insertAuditRow(client, {
-        action: "user.protected_owner.denied",
-        entity: "user",
-        entityId: session.userId,
-        actor: session.username,
-        actorRole: session.role,
-        entityLabel: "رفض محاولة ربط هوية المالك كطبيب من جلسة غير موثّقة بالملكية",
-        details: {
-          reason: "verified_owner_required",
-          ownerState: authority.state,
-          requestedAction: input.action,
-        },
-      });
-      throw new OwnerSelfClinicianBindingError(
-        "verified_owner_required",
-        403,
-        "هذا المسار محصور بحساب المالك الموثّق في هذه البيئة فقط.",
-      );
-    }
+    assertVerifiedOwnerAuthority(authority, session);
 
     // Serialize concurrent owner binding attempts cleanly on one advisory lock.
     await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
@@ -619,7 +695,7 @@ export async function executeOwnerSelfClinicianBinding(
       hrStaffId: priorStaff?.id ?? null,
       hrJobTitle: priorStaff?.job_title ?? null,
     });
-    if (currentRevision !== input.expectedRevision) {
+    if (input.expectedRevision !== null && currentRevision !== input.expectedRevision) {
       throw new OwnerSelfClinicianBindingError(
         "stale_revision",
         409,
@@ -668,15 +744,19 @@ export async function executeOwnerSelfClinicianBinding(
       const response: OwnerSelfClinicianBindingResult = {
         ok: true,
         action: "unbind",
+        bound: false,
         replayed: false,
         runId,
         idempotencyKey: input.idempotencyKey,
         ownerUserId: session.userId,
         clinicianPartyId: null,
         clinicianPartyIdBefore: partyIdBefore,
+        clinicianPartyIdAfter: null,
         clinicianPartyName: null,
+        specialty: ownerUser.specialty,
         hrStaffId: hrStaffIdAfter,
         hrStaffIdBefore,
+        hrStaffIdAfter,
         nextExpectedRevision,
         summaryAr:
           "تم فك ربط حساب المالك عن جهة الطبيب بنجاح مع حفظ جميع الزيارات والوصفات والأسماء التاريخية كما هي.",
@@ -711,9 +791,11 @@ export async function executeOwnerSelfClinicianBinding(
         details: {
           runId,
           clinicianPartyIdBefore: partyIdBefore,
+          clinicianPartyIdAfter: null,
           hrStaffIdBefore,
           hrStaffIdAfter,
           unlinkHrStaff: input.unlinkHrStaff,
+          historicalRecordsMutated: false,
           reason: input.reason,
         },
       });
@@ -739,9 +821,9 @@ export async function executeOwnerSelfClinicianBinding(
       const existingParty = partyRows[0];
       if (!existingParty || existingParty.kind !== "doctor" || !existingParty.is_active) {
         throw new OwnerSelfClinicianBindingError(
-          "doctor_party_unavailable",
-          404,
-          "جهة الطبيب المختارة غير موجودة أو غير نشطة.",
+          "clinician_party_invalid",
+          409,
+          "جهة الطبيب المختارة غير موجودة أو غير نشطة أو ليست جهة طبيب.",
         );
       }
 
@@ -751,15 +833,30 @@ export async function executeOwnerSelfClinicianBinding(
       );
       if (claimants.length > 0) {
         throw new OwnerSelfClinicianBindingError(
-          "party_already_claimed",
+          "duplicate_clinician_binding",
           409,
           "جهة الطبيب المختارة مرتبطة بالفعل بحساب مستخدم آخر ولا يمكن ربطها بحسابين.",
+        );
+      }
+
+      if (partyIdBefore !== null && partyIdBefore !== Number(existingParty.id)) {
+        throw new OwnerSelfClinicianBindingError(
+          "already_bound_to_other_clinician",
+          409,
+          "حساب المالك مرتبط بالفعل بجهة طبيب أخرى. فك الربط الحالي أولًا قبل التبديل.",
         );
       }
 
       targetPartyId = Number(existingParty.id);
       targetPartyName = existingParty.name;
     } else {
+      if (partyIdBefore !== null) {
+        throw new OwnerSelfClinicianBindingError(
+          "already_bound_to_other_clinician",
+          409,
+          "حساب المالك مرتبط بالفعل بجهة طبيب أخرى. فك الربط الحالي أولًا قبل إنشاء جهة جديدة.",
+        );
+      }
       const { rows: createdParties } = await client.query<{ id: number; name: string }>(
         `INSERT INTO parties (name, kind, phone, note, is_active)
          VALUES ($1, 'doctor', $2, $3, TRUE)
@@ -911,15 +1008,19 @@ export async function executeOwnerSelfClinicianBinding(
     const response: OwnerSelfClinicianBindingResult = {
       ok: true,
       action: "bind",
+      bound: true,
       replayed: false,
       runId,
       idempotencyKey: input.idempotencyKey,
       ownerUserId: session.userId,
       clinicianPartyId: targetPartyId,
       clinicianPartyIdBefore: partyIdBefore,
+      clinicianPartyIdAfter: targetPartyId,
       clinicianPartyName: targetPartyName,
+      specialty: targetSpecialty,
       hrStaffId: hrStaffIdAfter,
       hrStaffIdBefore,
+      hrStaffIdAfter,
       nextExpectedRevision,
       summaryAr: `تم ربط حساب المالك الموثّق بجهة الطبيب «${targetPartyName}» بنجاح دون تعديل الدور أو الصلاحيات أو السجلات التاريخية.`,
     };
@@ -960,6 +1061,7 @@ export async function executeOwnerSelfClinicianBinding(
         hrStaffIdAfter,
         partyMode: input.party.mode,
         staffMode: input.staff.mode,
+        historicalRecordsMutated: false,
         reason: input.reason,
       },
     });

@@ -79,17 +79,17 @@ export async function GET(request: Request) {
       { status: 403, headers: NO_STORE },
     );
   }
-  if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canViewInventory"))) {
-    return receptionPermissionDenied("canViewInventory");
-  }
-  if ((session.role === "admin" || session.role === "doctor") && !(await hasLiveStaffRolePermission(session, "canViewInventory"))) {
-    return staffRolePermissionDenied(session.role, "canViewInventory");
-  }
   if (!inventoryIntegrationEnabled()) {
     return NextResponse.json(
       { code: "inventory_integration_disabled", message: INVENTORY_DISABLED_MESSAGE },
       { status: 503, headers: NO_STORE },
     );
+  }
+  if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canViewInventory"))) {
+    return receptionPermissionDenied("canViewInventory");
+  }
+  if ((session.role === "admin" || session.role === "doctor") && !(await hasLiveStaffRolePermission(session, "canViewInventory"))) {
+    return staffRolePermissionDenied(session.role, "canViewInventory");
   }
   try {
     const url = new URL(request.url);
@@ -119,17 +119,17 @@ export async function POST(request: Request) {
       { status: 403, headers: NO_STORE },
     );
   }
-  if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canRecordInventoryMovements"))) {
-    return receptionPermissionDenied("canRecordInventoryMovements");
-  }
-  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canRecordInventoryMovements"))) {
-    return staffRolePermissionDenied(session.role, "canRecordInventoryMovements");
-  }
   if (!inventoryIntegrationEnabled()) {
     return NextResponse.json(
       { code: "inventory_integration_disabled", message: INVENTORY_DISABLED_MESSAGE },
       { status: 503, headers: NO_STORE },
     );
+  }
+  if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canRecordInventoryMovements"))) {
+    return receptionPermissionDenied("canRecordInventoryMovements");
+  }
+  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canRecordInventoryMovements"))) {
+    return staffRolePermissionDenied(session.role, "canRecordInventoryMovements");
   }
   try {
     const source = (await readJsonBody(request, JSON_BODY_LIMIT_BYTES)) as Record<string, unknown>;

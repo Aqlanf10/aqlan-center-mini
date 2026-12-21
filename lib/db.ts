@@ -2090,7 +2090,7 @@ export function ensureSchema(): Promise<void> {
       BEGIN
         IF to_regclass('public.insurance_receipt_number_seq') IS NOT NULL
            AND to_regclass('public.insurance_payments') IS NOT NULL THEN
-          SELECT COALESCE(MAX(NULLIF(regexp_replace(receipt_number, '[^0-9]', '', 'g'), '')::bigint), 0)
+          SELECT COALESCE(MAX(${counterIdentifierBigintSql("receipt_number")}), 0)
             INTO max_num FROM public.insurance_payments;
           SELECT last_value, is_called INTO cur_val, cur_called FROM public.insurance_receipt_number_seq;
           IF max_num > 0 AND (max_num > cur_val OR (max_num = cur_val AND NOT cur_called)) THEN

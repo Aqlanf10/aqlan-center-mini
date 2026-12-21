@@ -35,6 +35,14 @@ vi.mock("@/lib/reception-permissions-server", () => ({
       headers: { "Content-Type": "application/json" },
     }),
 }));
+vi.mock("@/lib/staff-role-permissions-server", () => ({
+  hasLiveStaffRolePermission: mocks.livePerm,
+  staffRolePermissionDenied: (_role: string, key: string) =>
+    new Response(JSON.stringify({ code: "permission_denied", key }), {
+      status: 403,
+      headers: { "Content-Type": "application/json" },
+    }),
+}));
 vi.mock("@/components/SessionProvider", () => ({
   useSession: mocks.useSession,
 }));

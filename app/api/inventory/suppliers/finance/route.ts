@@ -99,14 +99,14 @@ export async function GET(request: Request) {
       { status: 403, headers: NO_STORE },
     );
   }
-  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canManageSupplierFinance"))) {
-    return staffRolePermissionDenied(session.role, "canManageSupplierFinance");
-  }
   if (!inventoryIntegrationEnabled()) {
     return NextResponse.json(
       { code: "inventory_integration_disabled", message: INVENTORY_DISABLED_MESSAGE },
       { status: 503, headers: NO_STORE },
     );
+  }
+  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canManageSupplierFinance"))) {
+    return staffRolePermissionDenied(session.role, "canManageSupplierFinance");
   }
   try {
     const url = new URL(request.url);
@@ -132,14 +132,14 @@ export async function POST(request: Request) {
       { status: 403, headers: NO_STORE },
     );
   }
-  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canManageSupplierFinance"))) {
-    return staffRolePermissionDenied(session.role, "canManageSupplierFinance");
-  }
   if (!inventoryIntegrationEnabled()) {
     return NextResponse.json(
       { code: "inventory_integration_disabled", message: INVENTORY_DISABLED_MESSAGE },
       { status: 503, headers: NO_STORE },
     );
+  }
+  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canManageSupplierFinance"))) {
+    return staffRolePermissionDenied(session.role, "canManageSupplierFinance");
   }
   try {
     const source = (await readJsonBody(request, JSON_BODY_LIMIT_BYTES)) as Record<string, unknown>;
