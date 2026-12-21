@@ -223,7 +223,19 @@ afterAll(async () => {
   try {
     await resetPoolForTesting();
     if (adminClient && dbName) {
-      await adminClient.query(`DROP DATABASE IF EXISTS "${dbName}" WITH (FORCE)`);
+      for (let attempt = 0; attempt < 10; attempt += 1) {
+        try {
+          await adminClient.query(`DROP DATABASE IF EXISTS "${dbName}"`);
+          break;
+        } catch (err) {
+          const code = (err as { code?: string })?.code;
+          if (code === "55006" && attempt < 9) {
+            await new Promise((r) => setTimeout(r, 100));
+            continue;
+          }
+          throw err;
+        }
+      }
     }
     if (tempDocsDir) {
       rmSync(tempDocsDir, { recursive: true, force: true });

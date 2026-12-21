@@ -314,7 +314,8 @@ it("upgrades a 0147 schema to 0148 with zero drift and supports durable pure rev
   await upgradeClient.connect();
   try {
     const allFiles = await loadMigrationFiles();
-    const upto147 = allFiles.filter((f) => f.version !== "0148");
+    const upto147 = allFiles.filter((f) => Number(f.version) <= 147);
+    const upto148 = allFiles.filter((f) => Number(f.version) <= 148);
     const upgradePool = {
       query: (sql: string, values?: unknown[]) => upgradeClient.query(sql, values),
       connect: async () => ({
@@ -334,7 +335,7 @@ it("upgrades a 0147 schema to 0148 with zero drift and supports durable pure rev
         (907,'multi_acc','Multi Acc','synthetic','accountant',true,NULL)`,
     );
     // Apply 0148 upgrade
-    const applied = await migrate(upgradePool, { apply: true, files: allFiles });
+    const applied = await migrate(upgradePool, { apply: true, files: upto148 });
     expect(applied.appliedVersions).toEqual(["0148"]);
 
     // Verify ZERO drift: explicit revocations stayed false, legacy NULL gained zero opt-in flags
