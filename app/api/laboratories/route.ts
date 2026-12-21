@@ -5,6 +5,7 @@ import { createLaboratory, listLaboratories, recordAudit } from "@/lib/db";
 import { isCurrency, type Currency } from "@/lib/money";
 import { isAdmin } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import { toWhatsAppNumber } from "@/lib/reminders";
 
 export const dynamic = "force-dynamic";
@@ -29,6 +30,9 @@ export async function POST(request: Request) {
   if (!session) return denied();
   if (!isAdmin(session.role)) {
     return NextResponse.json({ message: "إدارة المختبرات للمدير وحده." }, { status: 403 });
+  }
+  if (!(await hasLiveStaffRolePermission(session, "canManageLabDirectory"))) {
+    return staffRolePermissionDenied(session.role, "canManageLabDirectory");
   }
 
   let body: unknown;

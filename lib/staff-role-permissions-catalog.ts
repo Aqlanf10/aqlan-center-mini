@@ -19,7 +19,7 @@ import {
 } from "./reception-permissions-catalog";
 
 export type ManagedStaffRole = Exclude<Role, "reception">;
-export type PermissionActionKind = "view" | "create" | "edit" | "cancel" | "print" | "export" | "manage";
+export type PermissionActionKind = "view" | "create" | "edit" | "approve" | "cancel" | "print" | "export" | "manage";
 export type PermissionOriginState = "inherited" | "explicit_grant" | "explicit_deny";
 
 export type StaffRoleModuleId =
@@ -31,6 +31,7 @@ export const ACTION_KIND_LABEL_AR: Readonly<Record<PermissionActionKind, string>
   view: "عرض",
   create: "إنشاء",
   edit: "تعديل",
+  approve: "اعتماد",
   cancel: "إلغاء / حذف",
   print: "طباعة",
   export: "تصدير",
@@ -239,6 +240,16 @@ export const DOCTOR_EXTRA_PERMISSION_SPECS: readonly RolePermissionSpec[] = Obje
     defaultGranted: true,
     prerequisites: ["canViewPrescriptions"],
     serverRoutes: ["POST /api/prescriptions", "POST /api/prescriptions/[id]/void"],
+  },
+  {
+    key: "canManageRadiologyRequests",
+    classicCapability: "clinical.radiology.create",
+    moduleId: "clinical",
+    actionKind: "create",
+    labelAr: "إصدار طلبات الأشعة التشخيصية",
+    descriptionAr: "إصدار طلب أشعة خارجي للمريض (يشترط ربط الحساب بجهة طبيب).",
+    defaultGranted: true,
+    serverRoutes: ["POST /api/patients/[id]/radiology"],
   },
   // 5. المختبر
   {
@@ -465,18 +476,21 @@ export const ADMIN_DELEGABLE_PERMISSION_SPECS: readonly RolePermissionSpec[] = O
   { key: "canCreateAppointments", classicCapability: "appointments.create", moduleId: "appointments", actionKind: "create", labelAr: "حجز موعد جديد", descriptionAr: "إنشاء موعد أو جدولة زيارة مخططة.", defaultGranted: true, serverRoutes: ["POST /api/appointments", "POST /api/planned-visits/[id]/schedule"] },
   { key: "canEditAppointments", classicCapability: "appointments.edit", moduleId: "appointments", actionKind: "edit", labelAr: "تعديل وإعادة جدولة المواعيد", descriptionAr: "تعديل المواعيد وطلبات الحجز.", defaultGranted: true, prerequisites: ["canViewAppointments"], serverRoutes: ["PATCH /api/appointments/[id]", "POST /api/planned-visits/[id]/rebook"] },
   { key: "canCancelAppointments", classicCapability: "appointments.cancel", moduleId: "appointments", actionKind: "cancel", labelAr: "حذف وإلغاء الموعد نهائيًا", descriptionAr: "حذف موعد من جدول العيادة.", sensitive: true, defaultGranted: true, prerequisites: ["canViewAppointments"], serverRoutes: ["DELETE /api/appointments/[id]"] },
+  { key: "canExportAppointments", classicCapability: "appointments.export", moduleId: "appointments", actionKind: "export", labelAr: "تصدير جدول المواعيد (CSV)", descriptionAr: "تنزيل ملف CSV مستقل لجدول المواعيد.", sensitive: true, defaultGranted: true, prerequisites: ["canViewAppointments"], serverRoutes: ["GET /api/export?table=appointments"] },
 
   // الزيارات
   { key: "canViewVisits", classicCapability: "visits.view", moduleId: "visits", actionKind: "view", labelAr: "عرض الزيارات والصالة", descriptionAr: "متابعة الزيارات وقائمة الانتظار.", defaultGranted: true, serverRoutes: ["GET /api/visits", "GET /api/visits/readiness", "GET /api/waiting-list"] },
   { key: "canCreateVisits", classicCapability: "visits.create", moduleId: "visits", actionKind: "create", labelAr: "تسجيل وصول وفتح زيارة", descriptionAr: "إضافة مريض إلى الصالة.", defaultGranted: true, serverRoutes: ["POST /api/visits", "POST /api/waiting-list"] },
   { key: "canEditVisits", classicCapability: "visits.edit", moduleId: "visits", actionKind: "edit", labelAr: "تحديث حالة الزيارة", descriptionAr: "تحديث حالة الزيارة والتسليم.", defaultGranted: true, prerequisites: ["canViewVisits"], serverRoutes: ["PATCH /api/visits/[id]", "POST /api/visits/[id]/next"] },
   { key: "canDeleteVisits", classicCapability: "visits.delete", moduleId: "visits", actionKind: "cancel", labelAr: "حذف سجل زيارة", descriptionAr: "حذف زيارة خاطئة أو ملغاة.", sensitive: true, defaultGranted: true, prerequisites: ["canViewVisits"], serverRoutes: ["DELETE /api/visits/[id]"] },
+  { key: "canExportVisits", classicCapability: "visits.export", moduleId: "visits", actionKind: "export", labelAr: "تصدير سجل الزيارات (CSV)", descriptionAr: "تنزيل ملف CSV مستقل لسجل الزيارات.", sensitive: true, defaultGranted: true, prerequisites: ["canViewVisits"], serverRoutes: ["GET /api/export?table=visits"] },
 
   // العيادة
   { key: "canViewPlans", classicCapability: "clinical.plans.view", moduleId: "clinical", actionKind: "view", labelAr: "عرض خطط العلاج", descriptionAr: "استعراض خطط العلاج وطباعتها.", defaultGranted: true, serverRoutes: ["GET /api/plans", "/print/plan/[id]"] },
   { key: "canEditPlans", classicCapability: "clinical.plans.edit", moduleId: "clinical", actionKind: "edit", labelAr: "تعديل خطط العلاج", descriptionAr: "إنشاء وتعديل خطط العلاج وبنودها.", defaultGranted: true, prerequisites: ["canViewPlans"], serverRoutes: ["POST /api/plans", "POST/PATCH/DELETE /api/plans/[id]/items"] },
   { key: "canViewPrescriptions", classicCapability: "clinical.prescriptions.view", moduleId: "clinical", actionKind: "print", labelAr: "عرض وطباعة الوصفات", descriptionAr: "قراءة وطباعة الوصفات الطبية.", defaultGranted: true, serverRoutes: ["GET /api/patients/[id]/prescriptions", "/print/prescription/[id]"] },
   { key: "canWritePrescriptions", classicCapability: "clinical.prescriptions.create", moduleId: "clinical", actionKind: "create", labelAr: "إصدار وإلغاء الوصفات", descriptionAr: "كتابة أو إبطال وصفة طبية.", defaultGranted: true, prerequisites: ["canViewPrescriptions"], serverRoutes: ["POST /api/prescriptions", "POST /api/prescriptions/[id]/void"] },
+  { key: "canManageRadiologyRequests", classicCapability: "clinical.radiology.create", moduleId: "clinical", actionKind: "create", labelAr: "إصدار طلبات الأشعة التشخيصية", descriptionAr: "إصدار طلب أشعة للمريض عند وجود هوية طبيب مرتبطة بالحساب.", defaultGranted: true, serverRoutes: ["POST /api/patients/[id]/radiology"] },
 
   // المختبر
   { key: "canViewLabOrders", classicCapability: "lab.orders.view", moduleId: "lab", actionKind: "view", labelAr: "عرض أوامر المختبر", descriptionAr: "متابعة أوامر المختبر وطباعتها.", defaultGranted: true, serverRoutes: ["GET /api/lab", "/print/lab/[id]"] },
@@ -484,11 +498,14 @@ export const ADMIN_DELEGABLE_PERMISSION_SPECS: readonly RolePermissionSpec[] = O
   { key: "canEditLabOrders", classicCapability: "lab.orders.edit", moduleId: "lab", actionKind: "edit", labelAr: "تعديل حالة أمر المختبر", descriptionAr: "تحديث مراحل التنفيذ والتسليم.", defaultGranted: true, prerequisites: ["canViewLabOrders"], serverRoutes: ["PATCH /api/lab/[id]"] },
   { key: "canCancelLabOrders", classicCapability: "lab.orders.cancel", moduleId: "lab", actionKind: "cancel", labelAr: "إلغاء وحذف أمر مختبر", descriptionAr: "حذف أو إلغاء أمر مختبر.", sensitive: true, defaultGranted: true, prerequisites: ["canViewLabOrders"], serverRoutes: ["DELETE /api/lab/[id]"] },
   { key: "canManageLabPricing", classicCapability: "lab.pricing.edit", moduleId: "lab", actionKind: "manage", labelAr: "إدارة قواعد أسعار المختبر", descriptionAr: "إضافة وتعديل وحذف قواعد الأسعار. لا يتحكم هذا الإذن بدليل المعامل أو الخدمات.", sensitive: true, defaultGranted: true, serverRoutes: ["POST /api/lab/pricing", "PUT/DELETE /api/lab/pricing/[id]"] },
+  { key: "canManageLabDirectory", classicCapability: "lab.directory.manage", moduleId: "lab", actionKind: "manage", labelAr: "إدارة دليل المعامل المتعاقدة", descriptionAr: "إنشاء وتعديل وتعطيل جهات المعامل الخارجية في دليل المختبرات والجهات.", sensitive: true, defaultGranted: true, serverRoutes: ["POST /api/laboratories", "PATCH/DELETE /api/laboratories/[id]", "POST /api/parties (kind=lab)", "PATCH /api/parties/[id] (kind=lab)"] },
+  { key: "canManageLabServices", classicCapability: "lab.services.manage", moduleId: "lab", actionKind: "manage", labelAr: "إدارة دليل خدمات المختبر", descriptionAr: "إضافة وتعديل وتعطيل خدمات المختبر وبذر الدليل القياسي.", sensitive: true, defaultGranted: true, serverRoutes: ["POST /api/lab/services", "PATCH/DELETE /api/lab/services/[id]"] },
 
   // المالية
   { key: "canViewPatientPayments", classicCapability: "finance.patient_balance.view", moduleId: "finance", actionKind: "view", labelAr: "عرض أرصدة وكشوف المرضى", descriptionAr: "عرض كشف حساب المريض والعائلة.", defaultGranted: true, serverRoutes: ["GET /api/patients/[id]/ledger", "/print/statement/[id]"] },
   { key: "canViewInvoices", classicCapability: "finance.invoices.view", moduleId: "finance", actionKind: "view", labelAr: "عرض الفواتير وطباعتها", descriptionAr: "استعراض وطباعة الفواتير.", defaultGranted: true, serverRoutes: ["GET /api/invoices", "GET /api/invoices/[id]", "/print/invoice/[id]"] },
   { key: "canCreateInvoices", classicCapability: "finance.invoices.create", moduleId: "finance", actionKind: "create", labelAr: "إصدار فواتير جديدة", descriptionAr: "إنشاء فاتورة جديدة.", defaultGranted: true, prerequisites: ["canViewInvoices"], serverRoutes: ["POST /api/invoices"] },
+  { key: "canCorrectInvoices", classicCapability: "finance.invoices.edit", moduleId: "finance", actionKind: "edit", labelAr: "تصحيح الفواتير الصادرة", descriptionAr: "فتح مسار تصحيح الفاتورة الصادرة وإصدار قيد التصحيح (منفصل عن إلغاء فاتورة خاطئة).", sensitive: true, defaultGranted: true, prerequisites: ["canViewInvoices"], serverRoutes: ["GET/POST /api/invoices/[id]/correct"] },
   { key: "canCollectPayments", classicCapability: "finance.payments.collect", moduleId: "finance", actionKind: "create", labelAr: "تحصيل مدفوعات المرضى", descriptionAr: "تسجيل قبض دفعات المرضى.", sensitive: true, defaultGranted: true, serverRoutes: ["POST /api/payments"] },
   { key: "canRefundPayments", classicCapability: "finance.payments.refund", moduleId: "finance", actionKind: "cancel", labelAr: "رد دفعة أو تصحيح سند قبض", descriptionAr: "إصدار سند رد مبلغ أو تصحيح سند قبض.", sensitive: true, defaultGranted: true, prerequisites: ["canCollectPayments"], serverRoutes: ["POST /api/payments/[id]/correct"] },
   { key: "canViewExpenses", classicCapability: "finance.expenses.view", moduleId: "finance", actionKind: "view", labelAr: "عرض سندات الصرف والمصروفات", descriptionAr: "الاطلاع على المصروفات وطباعة سند الصرف.", defaultGranted: true, serverRoutes: ["GET /api/expenses", "/print/voucher/[id]"] },
@@ -496,23 +513,29 @@ export const ADMIN_DELEGABLE_PERMISSION_SPECS: readonly RolePermissionSpec[] = O
   { key: "canOperateShift", classicCapability: "finance.shifts.operate", moduleId: "finance", actionKind: "manage", labelAr: "تشغيل ورديات الصندوق", descriptionAr: "فتح وإقفال وردية الصندوق.", defaultGranted: true, serverRoutes: ["POST /api/shifts", "PATCH /api/shifts"] },
   { key: "canViewClinicFinance", classicCapability: "finance.clinic_totals.view", moduleId: "finance", actionKind: "view", labelAr: "عرض إجماليات العيادة واليومية والمطابقة", descriptionAr: "الوصول إلى اليومية المحاسبية والتقرير المالي والمطابقة.", sensitive: true, defaultGranted: true, serverRoutes: ["GET /api/accounting", "GET /api/finance/report", "GET /api/finance/reconciliation"] },
   { key: "canViewCommissions", classicCapability: "finance.commissions.view_all", moduleId: "finance", actionKind: "view", labelAr: "عرض عمولات جميع الأطباء وكشوفها", descriptionAr: "الاطلاع على عمولات الأطباء وطباعة الكشوف.", sensitive: true, defaultGranted: true, serverRoutes: ["GET /api/finance/commissions", "/print/commission-statement/[id]"] },
+  { key: "canManageSupplierFinance", classicCapability: "finance.suppliers.manage", moduleId: "finance", actionKind: "manage", labelAr: "إدارة مالية الموردين والمرتجعات والمقدمات", descriptionAr: "ترحيل وإلغاء فواتير الموردين والمرتجعات الجزئية والدفعات المقدمة والأرصدة الافتتاحية.", sensitive: true, defaultGranted: true, serverRoutes: ["GET/POST /api/inventory/suppliers/finance"] },
 
   // التقارير
   { key: "canViewOperationalReports", classicCapability: "reports.operational.view", moduleId: "reports", actionKind: "view", labelAr: "عرض التقارير التشغيلية", descriptionAr: "تقارير المواعيد والزيارات والكراسي.", defaultGranted: true, serverRoutes: ["GET /api/report", "GET /api/reports/saved"] },
   { key: "canViewFinancialReports", classicCapability: "reports.financial.view", moduleId: "reports", actionKind: "view", labelAr: "عرض التقارير المالية وتقرير اليومية", descriptionAr: "تقارير الدخل والأرباح وتقرير العيادة اليومي.", sensitive: true, defaultGranted: true, serverRoutes: ["GET /api/reports", "GET /api/reports/daily-clinic", "/print/report"] },
   { key: "canExportReports", classicCapability: "reports.export", moduleId: "reports", actionKind: "export", labelAr: "تصدير التقارير والجداول الشاملة", descriptionAr: "تنزيل ملفات التصدير المجمّعة.", sensitive: true, defaultGranted: true, serverRoutes: ["GET /api/export"] },
+  { key: "canManageSharedReportTemplates", classicCapability: "reports.shared_templates.manage", moduleId: "reports", actionKind: "manage", labelAr: "مشاركة وإدارة قوالب التقارير المشتركة", descriptionAr: "إنشاء وتعديل وحذف القوالب المشتركة للطاقم دون توسيع صلاحية بيانات التقرير.", defaultGranted: true, prerequisites: ["canViewOperationalReports"], serverRoutes: ["POST/PATCH/DELETE /api/reports/saved (shared)"] },
 
   // المخزون
   { key: "canViewInventory", classicCapability: "inventory.view", moduleId: "inventory", actionKind: "view", labelAr: "عرض أصناف المخزون", descriptionAr: "الاطلاع على بنود المخزون والتنبيهات.", defaultGranted: true, serverRoutes: ["GET /api/inventory", "GET /api/inventory/[id]"] },
   { key: "canManageInventory", classicCapability: "inventory.manage", moduleId: "inventory", actionKind: "manage", labelAr: "إدارة بنود المخزون", descriptionAr: "إضافة وتعديل أصناف المخزون.", defaultGranted: true, prerequisites: ["canViewInventory"], serverRoutes: ["POST /api/inventory", "PATCH /api/inventory/[id]"] },
-  { key: "canRecordInventoryMovements", classicCapability: "inventory.movements", moduleId: "inventory", actionKind: "create", labelAr: "تسجيل حركات المخزون والمشتريات", descriptionAr: "تسجيل الإدخال والصرف والمشتريات.", defaultGranted: true, prerequisites: ["canViewInventory"], serverRoutes: ["POST /api/inventory/[id]/movements", "POST /api/inventory/procurement"] },
+  { key: "canRecordInventoryMovements", classicCapability: "inventory.movements", moduleId: "inventory", actionKind: "create", labelAr: "تسجيل حركات المخزون والمشتريات", descriptionAr: "تسجيل الإدخال والصرف وطلبات الشراء والاستلام.", defaultGranted: true, prerequisites: ["canViewInventory"], serverRoutes: ["POST /api/inventory/[id]/movements", "POST /api/inventory/procurement"] },
   { key: "canViewInventoryValue", classicCapability: "inventory.value.view", moduleId: "inventory", actionKind: "view", labelAr: "عرض القيمة المالية للمخزون", descriptionAr: "الاطلاع على تكلفة وقيمة المخزون الإجمالية.", sensitive: true, defaultGranted: true, prerequisites: ["canViewInventory"], serverRoutes: ["GET /api/inventory/value"] },
+  { key: "canApproveProcurement", classicCapability: "inventory.procurement.approve", moduleId: "inventory", actionKind: "approve", labelAr: "اعتماد المشتريات وأوامر الشراء وتهيئة السقوف", descriptionAr: "اعتماد طلبات الشراء وإصدار وتعديل أوامر الشراء وتهيئة حدود الاعتماد واعتماد الهالك.", sensitive: true, defaultGranted: true, prerequisites: ["canViewInventory"], serverRoutes: ["GET/POST /api/inventory/procurement/setup", "POST /api/inventory/procurement (approve/issue/amend/waste)"] },
 
   // الموارد البشرية
   { key: "canViewHrDirectory", classicCapability: "hr.directory.view", moduleId: "hr", actionKind: "view", labelAr: "عرض دليل الطاقم وجداول الدوام", descriptionAr: "قراءة دليل الإسناد وجداول الدوام.", defaultGranted: true, serverRoutes: ["GET /api/hr/directory", "GET /api/hr/schedules"] },
-  { key: "canManageHrAttendance", classicCapability: "hr.attendance.manage", moduleId: "hr", actionKind: "edit", labelAr: "إدارة الحضور والإجازات", descriptionAr: "تسجيل الحضور والانصراف والإجازات.", defaultGranted: true, serverRoutes: ["GET/POST /api/hr/attendance", "GET/POST /api/hr/leaves"] },
-  { key: "canManageHrStaff", classicCapability: "hr.staff.manage", moduleId: "hr", actionKind: "manage", labelAr: "إدارة ملفات الموظفين والعقود", descriptionAr: "عرض وتعديل ملفات الموارد البشرية والعقود وطباعتها.", sensitive: true, defaultGranted: true, serverRoutes: ["GET/POST /api/hr/staff", "GET/PATCH /api/hr/staff/[id]", "GET/POST /api/hr/staff/[id]/history", "GET/POST /api/hr/staff/[id]/schedule-history", "GET/POST /api/hr/contracts", "/print/hr/staff"] },
-  { key: "canManageHrPayroll", classicCapability: "hr.payroll.manage", moduleId: "hr", actionKind: "manage", labelAr: "إدارة مسيرات الرواتب وصرفها", descriptionAr: "فتح فترات الرواتب واحتساب وصرف المسيرات.", sensitive: true, defaultGranted: true, serverRoutes: ["GET/POST /api/hr/payroll/periods", "GET/POST /api/hr/payroll/runs", "POST /api/hr/payroll/disburse", "/print/hr/payroll/[id]"] },
+  { key: "canManageHrAttendance", classicCapability: "hr.attendance.manage", moduleId: "hr", actionKind: "edit", labelAr: "إدارة الحضور والإجازات", descriptionAr: "تسجيل الحضور والانصراف وطلبات الإجازات.", defaultGranted: true, serverRoutes: ["GET/POST /api/hr/attendance", "GET/POST /api/hr/leaves"] },
+  { key: "canManageHrStaff", classicCapability: "hr.staff.manage", moduleId: "hr", actionKind: "manage", labelAr: "إدارة ملفات الموظفين", descriptionAr: "عرض وتعديل ملفات الموارد البشرية وسجل التاريخ والدوام.", sensitive: true, defaultGranted: true, serverRoutes: ["GET/POST /api/hr/staff", "GET/PATCH /api/hr/staff/[id]", "GET/POST /api/hr/staff/[id]/history", "GET/POST /api/hr/staff/[id]/schedule-history", "/print/hr/staff"] },
+  { key: "canManageHrContracts", classicCapability: "hr.contracts.manage", moduleId: "hr", actionKind: "manage", labelAr: "إدارة عقود الموظفين وملاحقها", descriptionAr: "عرض وإنشاء وتعديل واعتماد عقود الموظفين وملاحقها.", sensitive: true, defaultGranted: true, serverRoutes: ["GET/POST /api/hr/contracts", "GET/PATCH/POST /api/hr/contracts/[id]"] },
+  { key: "canApproveHrLeaves", classicCapability: "hr.leaves.approve", moduleId: "hr", actionKind: "approve", labelAr: "اعتماد أو رفض طلبات الإجازات", descriptionAr: "اتخاذ القرار الإداري بقبول أو رفض أو إلغاء طلبات الإجازات.", sensitive: true, defaultGranted: true, serverRoutes: ["PATCH /api/hr/leaves/[id]"] },
+  { key: "canManageHrPayroll", classicCapability: "hr.payroll.manage", moduleId: "hr", actionKind: "manage", labelAr: "إدارة واحتساب مسيرات الرواتب", descriptionAr: "فتح فترات الرواتب واحتساب واعتماد المسيرات.", sensitive: true, defaultGranted: true, serverRoutes: ["GET/POST /api/hr/payroll/periods", "GET/POST /api/hr/payroll/runs", "/print/hr/payroll/[id]"] },
+  { key: "canDisburseHrPayroll", classicCapability: "hr.payroll.disburse", moduleId: "hr", actionKind: "approve", labelAr: "صرف وعكس مستحقات مسير الرواتب", descriptionAr: "تنفيذ الصرف الفعلي لمستحقات الرواتب أو عكس حركة صرف.", sensitive: true, defaultGranted: true, prerequisites: ["canManageHrPayroll"], serverRoutes: ["GET/POST /api/hr/payroll/disburse"] },
 
   // الإعدادات والطاقم والتدقيق
   { key: "canViewSettings", classicCapability: "settings.view", moduleId: "settings", actionKind: "view", labelAr: "عرض إعدادات العيادة", descriptionAr: "قراءة إعدادات المركز.", defaultGranted: true, serverRoutes: ["GET /api/settings"] },
@@ -629,17 +652,17 @@ export const CLASSIC_TO_MINI_GAP_NOTES: readonly {
   },
   {
     classicKey: "finance.insurance.*",
-    roleScopeAr: "جميع الأدوار",
+    roleScopeAr: "الإدارة والمالية",
     titleAr: "ذمم وإعدادات شركات التأمين",
-    statusAr: "غير موجود في Mini",
-    reasonAr: "وحدة التأمين موجودة في Classic وليست ضمن مسارات Mini الحالية؛ لم يُضف مفتاح شكلي.",
+    statusAr: "محكوم بدور الإدارة والمالية",
+    reasonAr: "مسارات التأمين المنقولة محكومة بصلاحيات الإدارة والمالية القائمة ولم تُمنح تلقائيًا لغير الإدارة.",
   },
   {
     classicKey: "inventory.custody.* / quarantine",
     roleScopeAr: "المخزون",
     titleAr: "صلاحيات الفحص والحجر التفصيلية للمخزن",
-    statusAr: "مجمّعة حاليًا في حركة المخزون",
-    reasonAr: "تُدار في Mini عبر `canViewInventory` و`canManageInventory` و`canRecordInventoryMovements` و`canViewInventoryValue`.",
+    statusAr: "مفصولة بين الحركة والاعتماد",
+    reasonAr: "تُدار في Mini عبر `canViewInventory` و`canManageInventory` و`canRecordInventoryMovements` و`canApproveProcurement` و`canViewInventoryValue`.",
   },
   {
     classicKey: "staff.permissions.edit (delegation)",

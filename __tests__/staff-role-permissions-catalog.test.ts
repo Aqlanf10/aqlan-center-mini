@@ -12,7 +12,7 @@ import {
   rolePermissionSpecMap,
   type ManagedStaffRole,
 } from "../lib/staff-role-permissions-catalog";
-import { STAFF_REVOCATION_SQL } from "../lib/staff-revocation-schema";
+import { STAFF_REVOCATION_KEYS_EXTENSION_SQL } from "../lib/staff-revocation-keys-extension-schema";
 import { CASHIER_FINANCE_ACCESS, ACCOUNTANT_FINANCE_ACCESS } from "../lib/finance-permissions";
 
 const MANAGED_ROLES: ManagedStaffRole[] = ["doctor", "assistant", "cashier", "accountant", "admin"];
@@ -44,9 +44,9 @@ describe("unified 6-role Classic↔Mini permissions catalog", () => {
       }
     }
 
-    // Every single delegable key across all 6 roles MUST be present in migration 0148's CHECK allowlist.
+    // Every single delegable key across all 6 roles MUST be present in migration 0170's CHECK allowlist.
     for (const key of allKeys) {
-      expect(STAFF_REVOCATION_SQL, `Key ${key} missing from 0148 STAFF_REVOCATION_SQL`).toContain(`'${key}'`);
+      expect(STAFF_REVOCATION_KEYS_EXTENSION_SQL, `Key ${key} missing from 0170 STAFF_REVOCATION_KEYS_EXTENSION_SQL`).toContain(`'${key}'`);
     }
   });
 
@@ -80,7 +80,7 @@ describe("unified 6-role Classic↔Mini permissions catalog", () => {
       findMissingRolePrerequisites("admin", { ...rolePermissionDefaults("admin"), canViewInventory: false }).map(
         (i) => i.key,
       ),
-    ).toEqual(["canManageInventory", "canRecordInventoryMovements", "canViewInventoryValue"]);
+    ).toEqual(["canManageInventory", "canRecordInventoryMovements", "canViewInventoryValue", "canApproveProcurement"]);
   });
 
   it("exposes owner-reserved operations and Classic↔Mini gaps outside toggles", () => {

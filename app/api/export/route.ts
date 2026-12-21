@@ -162,7 +162,14 @@ export async function GET(request: Request) {
 
   const params = new URL(request.url).searchParams;
   const table = params.get("table") ?? "";
-  const exportKey = ["patients", "appointments", "visits"].includes(table) ? "canExportData" : "canExportReports";
+  const exportKey =
+    table === "appointments"
+      ? "canExportAppointments"
+      : table === "visits"
+        ? "canExportVisits"
+        : table === "patients"
+          ? "canExportData"
+          : "canExportReports";
   if (!(await hasLiveStaffRolePermission(session, exportKey))) {
     return staffRolePermissionDenied(session.role, exportKey);
   }

@@ -334,7 +334,7 @@ export default function RolePermissionsEditor({
                         const isDraftChange = checked !== saved;
                         const inputId = `role-perm-${role}-${spec.key}`;
                         return (
-                          <div key={spec.key} className="rounded-lg border border-slate-100 bg-slate-50 px-3 py-2.5 text-sm">
+                          <div key={spec.key} data-permission-key={spec.key} className="rounded-lg border border-slate-100 bg-slate-50 px-3 py-2.5 text-sm">
                             <div className="flex items-start justify-between gap-3">
                               <div className="space-y-1">
                                 <div className="flex flex-wrap items-center gap-1.5">

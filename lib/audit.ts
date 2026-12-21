@@ -151,14 +151,24 @@ export type AuditAction =
   | "hr.payroll.disburse" | "hr.payroll.close" | "hr.settings.update"
   | "owner_identity.enroll" | "owner_identity.enroll_rejected"
   | "patient_numbering.activation_blocked"
-  | "owner_identity.clinician_link" | "user.protected_owner.denied";
+  | "owner_identity.clinician_link" | "owner_identity.clinician_unlink" | "user.protected_owner.denied"
+  | "ortho.adjustment.draft_create" | "ortho.diagnosis.approve" | "ortho.plan.approve"
+  | "ortho.ceph.approve" | "ortho.consent.update" | "ortho.privacy.update" | "ortho.ai.local_assist";
 
 export const AUDIT_LABEL: Record<AuditAction, string> = {
   "owner_identity.enroll": "ربط هوية المالك بالحساب الحالي",
   "owner_identity.enroll_rejected": "رفض محاولة ربط هوية المالك",
   "patient_numbering.activation_blocked": "إبقاء تفعيل ترقيم المرضى مقفلًا لعدم استيفاء الشروط",
   "owner_identity.clinician_link": "ربط حساب المالك المحمي بملفه كطبيب",
+  "owner_identity.clinician_unlink": "فك ربط حساب المالك المحمي عن ملفه كطبيب",
   "user.protected_owner.denied": "رفض محاولة غير مصرح بها على حساب المالك أو صلاحياته الحصرية",
+  "ortho.adjustment.draft_create": "إنشاء مسودة جلسة شدّة تقويم",
+  "ortho.diagnosis.approve": "اعتماد تشخيص تقويم الأسنان",
+  "ortho.plan.approve": "اعتماد خطة علاج تقويم الأسنان",
+  "ortho.ceph.approve": "اعتماد قياسات السيفالو السريرية",
+  "ortho.consent.update": "تحديث موافقة استخدام صور التقويم",
+  "ortho.privacy.update": "تحديث قواعد أو تفويضات خصوصية التقويم",
+  "ortho.ai.local_assist": "استخدام مساعد التقويم المحلي الحتمي",
   "hr.staff.create": "إنشاء ملف موظف",
   "hr.staff.update": "تعديل ملف موظف",
   "hr.staff.link_user": "ربط ملف موظف بحساب دخول",
@@ -469,7 +479,8 @@ export const SENSITIVE_ACTIONS: AuditAction[] = [
   "backup.download", "export.download", "document.reprint",
   "visit.addendum", "visit.clearance_bypass", "ai.settings.update", "ai.provider.save", "ai.provider.delete",
   "owner_identity.enroll", "owner_identity.enroll_rejected", "patient_numbering.activation_blocked",
-  "owner_identity.clinician_link", "user.protected_owner.denied",
+  "owner_identity.clinician_link", "owner_identity.clinician_unlink", "user.protected_owner.denied",
+  "ortho.privacy.update", "ortho.diagnosis.approve", "ortho.plan.approve", "ortho.ceph.approve", "ortho.consent.update",
 ];
 
 export function isSensitive(action: AuditAction): boolean {

@@ -2,6 +2,10 @@ import { DOCTOR_REVOCATION_SQL } from "./doctor-revocation-schema";
 import { INVOICE_ADVANCE_ALLOCATIONS_SQL } from "./invoice-advance-allocation-schema";
 import { PARITY_BATCH2_RUNTIME_MIGRATIONS } from "./parity-batch2-schemas";
 import { INVENTORY_PARITY_RUNTIME_MIGRATIONS } from "./inventory-parity-schemas";
+import { ORTHO_PRIVACY_PERMISSIONS_MIGRATION } from "./ortho-privacy-schema";
+import { ORTHO_ADVANCED_WORKSPACE_MIGRATION } from "./ortho-advanced-workspace-schema";
+import { OWNER_CLINICIAN_BINDING_MIGRATION } from "./owner-clinician-binding-schema";
+import { STAFF_REVOCATION_KEYS_EXTENSION_MIGRATION } from "./staff-revocation-keys-extension-schema";
 import { protectInventoryHistoryForReset } from "./inventory-domain/reset-protection";
 import { readInsuranceJournalEntries } from "./insurance-db";
 import { auditDoctorWrite, DoctorAuditUnavailable } from "./doctor-revocation-delivery";
@@ -2080,7 +2084,28 @@ export function ensureSchema(): Promise<void> {
     await applyRuntimeMigrationFiles(getPool(), HR_TEMPORAL_RUNTIME_MIGRATIONS);
     await applyOrthoAssessmentRuntime(getPool());
     await applyRuntimeMigrationFiles(getPool(), [...PARITY_BATCH2_RUNTIME_MIGRATIONS]);
+    await getPool().query(`
+      DO $$
+      DECLARE max_num BIGINT; cur_val BIGINT; cur_called BOOLEAN;
+      BEGIN
+        IF to_regclass('public.insurance_receipt_number_seq') IS NOT NULL
+           AND to_regclass('public.insurance_payments') IS NOT NULL THEN
+          SELECT COALESCE(MAX(NULLIF(regexp_replace(receipt_number, '[^0-9]', '', 'g'), '')::bigint), 0)
+            INTO max_num FROM public.insurance_payments;
+          SELECT last_value, is_called INTO cur_val, cur_called FROM public.insurance_receipt_number_seq;
+          IF max_num > 0 AND (max_num > cur_val OR (max_num = cur_val AND NOT cur_called)) THEN
+            PERFORM setval('public.insurance_receipt_number_seq', max_num, true);
+          END IF;
+        END IF;
+      END $$;
+    `);
     await applyRuntimeMigrationFiles(getPool(), [...INVENTORY_PARITY_RUNTIME_MIGRATIONS]);
+    await applyRuntimeMigrationFiles(getPool(), [
+      ORTHO_PRIVACY_PERMISSIONS_MIGRATION,
+      ORTHO_ADVANCED_WORKSPACE_MIGRATION,
+      OWNER_CLINICIAN_BINDING_MIGRATION,
+      STAFF_REVOCATION_KEYS_EXTENSION_MIGRATION,
+    ]);
     await applyRuntimeMigrationFiles(getPool(), [{ version: "0067", name: "patient_appointment_history_index", filename: "0067_patient_appointment_history_index.sql", sql: PATIENT_APPOINTMENT_HISTORY_SQL, checksum: checksumOf(PATIENT_APPOINTMENT_HISTORY_SQL) }]);
 
 
@@ -16867,6 +16892,31 @@ export async function* backupSnapshotSqlLines(pool: Queryable): AsyncGenerator<s
     );
     if (patientNumberState.length !== 1) throw new Error("Patient-number sequence snapshot unavailable");
     yield `${patientNumberBackupSql(patientNumberState[0].last_value, patientNumberState[0].is_called)}\n`;
+  }
+  const docSequences = [
+    ["invoices", "invoice_number_seq"],
+    ["payments", "receipt_number_seq"],
+    ["expenses", "voucher_number_seq"],
+    ["insurance_payments", "insurance_receipt_number_seq"],
+  ] as const;
+  for (const [tableName, seqName] of docSequences) {
+    if (!tables.includes(tableName)) continue;
+    const { rows: existsRows } = await pool.query(
+      "SELECT pg_catalog.to_regclass($1) IS NOT NULL AS present",
+      [`public.${seqName}`],
+    );
+    if (!existsRows[0]?.present) continue;
+    const { rows: seqState } = await pool.query(
+      `SELECT last_value::text, is_called FROM public.${seqName}`,
+    );
+    const state = seqState[0] as { last_value: string | null; is_called: boolean } | undefined;
+    if (state && state.last_value !== null && /^[1-9][0-9]*$/.test(String(state.last_value))) {
+      const val = String(state.last_value);
+      const called = state.is_called === true;
+      if (called || BigInt(val) > 1n) {
+        yield `SELECT setval('public.${seqName}', GREATEST((SELECT last_value FROM public.${seqName}), ${val}::bigint), ${called ? "TRUE" : "FALSE"});\n`;
+      }
+    }
   }
   yield `COMMIT;\n`;
 }

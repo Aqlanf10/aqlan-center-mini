@@ -6,6 +6,7 @@ import { PARTY_AUDIT_FIELDS, auditSnapshot } from "@/lib/audit-diff";
 import { isPartyKind } from "@/lib/expenses";
 import { isAdmin } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -57,6 +58,9 @@ export async function POST(request: Request) {
   }
   if (!isPartyKind(source.kind)) {
     return NextResponse.json({ message: "اختر نوع الجهة." }, { status: 400 });
+  }
+  if (source.kind === "lab" && !(await hasLiveStaffRolePermission(session, "canManageLabDirectory"))) {
+    return staffRolePermissionDenied(session.role, "canManageLabDirectory");
   }
 
   const percentRaw = Number(String(source.commissionPercent ?? 0).replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660)));

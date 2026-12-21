@@ -39,6 +39,7 @@ export const RESET_WIPE_TABLES = [
   "endo_treatments",
   "ortho_clinical_workspace_revisions",
   "ortho_clinical_workspaces",
+  "ortho_case_workspaces",
   "ortho_adjustment_photos",
   "ortho_adjustment_locks",
   "ortho_adjustments",
@@ -240,6 +241,11 @@ export const RESET_KEEP_TABLES = [
   "doctor_revocation_receipts",
   "staff_revocation_evidence",
   "staff_revocation_receipts",
+  "ortho_permission_rules",
+  "ortho_permission_delegations",
+  "ortho_permission_audit_logs",
+  "ortho_ai_usage_logs",
+  "owner_clinician_binding_runs",
   "schema_migrations",
 ] as const;
 

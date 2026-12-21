@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import type { OwnerIdentityStatusPayload } from "@/lib/owner-identity-contract";
 
@@ -217,15 +218,24 @@ export function OwnerIdentityCard({
           </p>
         </div>
 
-        <button
-          type="button"
-          data-testid="owner-identity-refresh"
-          disabled={loading || submitting}
-          onClick={() => void loadStatus(true, true)}
-          className="rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 transition hover:bg-slate-50 disabled:opacity-50"
-        >
-          {loading ? "جارٍ الفحص…" : "تحديث حالة الإثبات"}
-        </button>
+        <div className="flex shrink-0 flex-wrap items-center gap-2">
+          <Link
+            href="/settings/owner-setup"
+            data-testid="owner-setup-link"
+            className="rounded-xl border border-navy-200 bg-navy-50 px-3 py-1.5 text-xs font-bold text-navy-900 transition hover:bg-navy-100"
+          >
+            {status?.state === "bound_self" ? "ربط المالك كطبيب" : "إعداد حساب المالك"}
+          </Link>
+          <button
+            type="button"
+            data-testid="owner-identity-refresh"
+            disabled={loading || submitting}
+            onClick={() => void loadStatus(true, true)}
+            className="rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 transition hover:bg-slate-50 disabled:opacity-50"
+          >
+            {loading ? "جارٍ الفحص…" : "تحديث حالة الإثبات"}
+          </button>
+        </div>
       </div>
 
       {errorMessage ? (

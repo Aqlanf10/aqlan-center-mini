@@ -85,6 +85,7 @@ const SPECIALIZED_LINKS = [
   ["/settings/laboratories", "المختبرات"],
   ["/settings/lab-services", "دليل خدمات المختبر"],
   ["/settings/lab-pricing", "تسعير المختبر"],
+  ["/settings/ortho-privacy", "خصوصية وصلاحيات التقويم"],
   ["/settings/export", "النسخ والتصدير"],
   ["/settings/reset", "إعادة الضبط (مسح البيانات التجريبية)"],
   ["/settings/import", "استيراد مرضى المركز القديم"],

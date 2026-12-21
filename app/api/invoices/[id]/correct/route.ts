@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission, staffRolePermissionDeniedMessage } from "@/lib/staff-role-permissions-server";
 import { DebtRepaymentError } from "@/lib/debt-installments-db";
 import { readInvoiceRevision, reviseInvoice } from "@/lib/invoice-revision-db";
 
@@ -14,6 +15,7 @@ function failure(error:unknown){
 }
 async function owner(context:Context){
   const session=await requireSession();if(!session||session.role!=="admin")throw new DebtRepaymentError("unauthorized","تصحيح الفاتورة يحتاج جلسة مدير سارية.");
+  if(!(await hasLiveStaffRolePermission(session,"canCorrectInvoices")))throw new DebtRepaymentError("unauthorized",staffRolePermissionDeniedMessage(session.role,"canCorrectInvoices"));
   const id=Number((await context.params).id);if(!Number.isSafeInteger(id)||id<=0)throw new DebtRepaymentError("invalid","رقم الفاتورة غير صالح.");
   return {id,session};
 }

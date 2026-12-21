@@ -724,3 +724,17 @@ All migrations below are additive, idempotent, pure LF, and registered byte-for-
 
 - **Rollback plan:** Take a full verified backup before upgrading. Rolling back application code leaves additive inventory tables and `schema_migrations` intact; **never** drop or truncate non-empty append-only history tables (`ProtectedInventoryHistoryError` enforces this during reset). Full schema rollback is performed only by restoring the pre-upgrade backup onto an isolated database.
 
+### Final Classic Parity Pack (`0167`–`0170`)
+
+All migrations below are additive, idempotent, pure LF, and registered byte-for-byte in `ensureSchema()`. Migrations `0148`–`0166` remain untouched. Classic's `0107` full staff-cutover login replacement and `0086`/`0103`/`0104` Classic-specific tables are intentionally **not** ported; Mini uses its own verified owner-proof authority (`lib/owner-proof-runtime.ts`), native numbering authority (`patient_number_writer` + `0065`/`0066`), and `inventory_operations` idempotency table.
+
+| Version | File | Feature | Dependency | SHA-256 |
+| --- | --- | --- | --- | --- |
+| `0167` | `0167_ortho_privacy_permissions.sql` | Narrowing-only ortho privacy rules, bounded owner delegations, and append-only audit log (3 tables, Classic `0095`) | `0001` | `5ca85419ecc469aabaecf2eb2f29865ff76d9c85c6db4bf106e7665c50bb03da` |
+| `0168` | `0168_ortho_advanced_workspace.sql` | Optimistic-concurrency ortho workspace versions, diagnosis/plan approvals, dual-clinician ceph review, `educational_photo_consent` (default `false`), and strictly local deterministic AI usage log (2 tables, Classic `0097`) | `0001`, `0051` | `aab6be9ba6beb15acb4346ee20fa4bb676efc57a0ac828a7fa6b8644319cee42` |
+| `0169` | `0169_owner_clinician_binding.sql` | Append-only verified owner-as-clinician binding & unbind audit ledger (`owner_clinician_binding_runs`, 1 table) | `0001`, `0045` | `4b862c5ed48ad47a15e5f0ce94fc3e8c0f8db1277769158ad30d660622deb902` |
+| `0170` | `0170_staff_revocation_evidence_keys.sql` | Expands `staff_revocation_evidence_revoked_check` from 67 to 79 delegable staff permission keys without modifying `0148` | `0148` | `499cc13315bb914a5282621f30dc734ad412bef66b1cbe8f8e576379d5884561` |
+
+- **Rollback plan:** Take a full verified backup before upgrading. Rolling back application code leaves `0167`–`0170` additive tables/constraints and `schema_migrations` intact without breaking prior Mini routes or historical names/records (`0149` `prescribing_doctor_name` snapshots remain untouched). **Never** drop or truncate non-empty append-only audit tables (`ortho_permission_audit_logs`, `ortho_ai_usage_logs`, `owner_clinician_binding_runs`, `staff_revocation_evidence`, `staff_revocation_receipts`). Full schema rollback is performed only by restoring the pre-upgrade backup onto an isolated database.
+
+

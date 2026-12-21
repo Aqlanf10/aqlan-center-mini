@@ -5,6 +5,7 @@ import { deleteLaboratory, getLaboratory, recordAudit, updateLaboratory } from "
 import { isCurrency, type Currency } from "@/lib/money";
 import { isAdmin } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import { toWhatsAppNumber } from "@/lib/reminders";
 
 export const dynamic = "force-dynamic";
@@ -44,6 +45,9 @@ export async function PATCH(
   if (!session) return denied();
   if (!isAdmin(session.role)) {
     return NextResponse.json({ message: "إدارة المختبرات للمدير وحده." }, { status: 403 });
+  }
+  if (!(await hasLiveStaffRolePermission(session, "canManageLabDirectory"))) {
+    return staffRolePermissionDenied(session.role, "canManageLabDirectory");
   }
 
   const params = await props.params;
@@ -172,6 +176,9 @@ export async function DELETE(
   if (!session) return denied();
   if (!isAdmin(session.role)) {
     return NextResponse.json({ message: "إدارة المختبرات للمدير وحده." }, { status: 403 });
+  }
+  if (!(await hasLiveStaffRolePermission(session, "canManageLabDirectory"))) {
+    return staffRolePermissionDenied(session.role, "canManageLabDirectory");
   }
 
   const params = await props.params;

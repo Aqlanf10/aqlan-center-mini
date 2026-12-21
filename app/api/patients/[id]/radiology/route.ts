@@ -7,6 +7,7 @@ import { CLINIC_TIME_ZONE, findUserByUsername } from "@/lib/db";
 import { canAccessPatient } from "@/lib/patient-access";
 import { clinicalCapabilityOf } from "@/lib/clinical-identity";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import { issueRadiologyRequest, listRadiologyRequests, radiologyDraft } from "@/lib/radiology-requests";
 
 export const dynamic = "force-dynamic";
@@ -38,6 +39,9 @@ export async function GET(_: Request, params: Params) {
 export async function POST(request: Request, params: Params) {
   const scope = await access(params);
   if (!scope?.doctorId) return reply({ message: "يلزم حساب مرتبط بطبيب لإصدار الطلب." }, 403);
+  if (!(await hasLiveStaffRolePermission(scope.session, "canManageRadiologyRequests"))) {
+    return staffRolePermissionDenied(scope.session.role, "canManageRadiologyRequests");
+  }
   let body: unknown;
   try { body = await readJsonBody(request, JSON_BODY_LIMIT_BYTES); }
   catch (error) { return bodyErrorResponse(error) ?? reply({ message: "طلب غير صالح." }, 400); }

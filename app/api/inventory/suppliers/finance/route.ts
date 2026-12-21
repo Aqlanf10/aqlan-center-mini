@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import { readJsonBody, bodyErrorResponse } from "@/lib/http-body";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { inventoryIntegrationEnabled, INVENTORY_DISABLED_MESSAGE } from "@/lib/inventory-domain/rollout";
@@ -98,6 +99,9 @@ export async function GET(request: Request) {
       { status: 403, headers: NO_STORE },
     );
   }
+  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canManageSupplierFinance"))) {
+    return staffRolePermissionDenied(session.role, "canManageSupplierFinance");
+  }
   if (!inventoryIntegrationEnabled()) {
     return NextResponse.json(
       { code: "inventory_integration_disabled", message: INVENTORY_DISABLED_MESSAGE },
@@ -127,6 +131,9 @@ export async function POST(request: Request) {
       { code: "operation_forbidden", message: "الاعتماد المالي ودفعات الموردين مخصصة للإدارة فقط." },
       { status: 403, headers: NO_STORE },
     );
+  }
+  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canManageSupplierFinance"))) {
+    return staffRolePermissionDenied(session.role, "canManageSupplierFinance");
   }
   if (!inventoryIntegrationEnabled()) {
     return NextResponse.json(

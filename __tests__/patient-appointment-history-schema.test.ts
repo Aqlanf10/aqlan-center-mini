@@ -43,6 +43,10 @@ describe("patient appointment history index provenance", () => {
       "0164_inventory_supplier_finance.sql",
       "0165_supplier_partial_returns.sql",
       "0166_supplier_advances_and_opening_import.sql",
+      "0167_ortho_privacy_permissions.sql",
+      "0168_ortho_advanced_workspace.sql",
+      "0169_owner_clinician_binding.sql",
+      "0170_staff_revocation_evidence_keys.sql",
     ]);
   });
 

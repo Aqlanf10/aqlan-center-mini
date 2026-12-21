@@ -5,6 +5,7 @@ import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
 import { requireSession } from "@/lib/session";
 import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import {
   decideLeaveRequest,
   listLeaveRequests,
@@ -50,6 +51,9 @@ export async function PATCH(
   }
 
   if (session.role !== "admin") return NextResponse.json({message:"قرار الإجازة للمدير وحده."},{status:403});
+  if (!(await hasLiveStaffRolePermission(session, "canApproveHrLeaves"))) {
+    return staffRolePermissionDenied(session.role, "canApproveHrLeaves");
+  }
   const { id } = await params;
   let body: unknown;
   try {

@@ -2,6 +2,7 @@ import { inventoryIntegrationEnabled, INVENTORY_DISABLED_MESSAGE } from "@/lib/i
 import { NextResponse } from "next/server";
 import { requireSession } from "@/lib/session";
 import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import { readJsonBody, bodyErrorResponse } from "@/lib/http-body";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { InventoryDomainError, invariant } from "@/lib/inventory-domain/quantities";
@@ -132,11 +133,16 @@ function shape(document:unknown,command:string){const source=record(document);in
   if(command==="invoice.match"){record(line.price);list(line.receiptAllocations);}
 }return source;}
 const DOCTOR_OR_ADMIN_COMMANDS=new Set(["request.submit","custody.acknowledge","custody.consume","custody.return_to_store","custody.stocktake","custody.close_package","custody.object_settlement"]);
+const PROCUREMENT_APPROVAL_COMMANDS=new Set(["request.approve","request.revise","order.issue","order.amend","custody.approve_waste"]);
 export async function GET(request:Request){const session=await requireSession();if(!session)return NextResponse.json({message:"سجّل الدخول."},{status:401});if(session.role==="reception"&&!(await hasLiveReceptionPermission(session,"canRecordInventoryMovements")))return receptionPermissionDenied("canRecordInventoryMovements");if(!inventoryIntegrationEnabled())return disabled();try{const url=new URL(request.url);if(url.searchParams.get("view")==="workbench")return NextResponse.json(await readProcurementWorkbench(session,Number(url.searchParams.get("requestOffset")??"0"),Number(url.searchParams.get("orderOffset")??"0")));if(url.searchParams.get("view")==="custody")return NextResponse.json(await readDoctorCustody(session,Number(url.searchParams.get("offset")??"0")));if(url.searchParams.get("view")==="catalog")return NextResponse.json(await readProcurementCatalog(session));const offset=Number(url.searchParams.get("offset") ?? "0");invariant(Number.isSafeInteger(offset)&&offset>=0&&offset<=100000,"invalid_page","Invalid page offset");return NextResponse.json(await readProcurementRequests(session,offset));}catch(error){return failure(error);}}
 export async function POST(request:Request){const session=await requireSession();if(!session)return NextResponse.json({message:"سجّل الدخول."},{status:401});if(session.role==="reception"&&!(await hasLiveReceptionPermission(session,"canRecordInventoryMovements")))return receptionPermissionDenied("canRecordInventoryMovements");if(!inventoryIntegrationEnabled())return disabled();try{
   const source=record(await readJsonBody(request,JSON_BODY_LIMIT_BYTES));const command=String(source.command??"");
   invariant(typeof source.operationKey==="string","invalid_operation_key","Operation key is required");
   invariant(DOCTOR_OR_ADMIN_COMMANDS.has(command) || session.role==="admin","operation_forbidden","This management transition requires administrator authority");
+  if(session.role==="admin"){
+    const requiredKey=PROCUREMENT_APPROVAL_COMMANDS.has(command)?"canApproveProcurement":"canRecordInventoryMovements";
+    if(!(await hasLiveStaffRolePermission(session,requiredKey)))return staffRolePermissionDenied(session.role,requiredKey);
+  }
   const actor:InventoryActor={userId:session.userId,username:session.username,role:session.role};
   switch(command){
     case "request.revise":{const revision=record(source.revision);record(revision.value);return NextResponse.json(await revisePurchaseRequest(actor,source.operationKey,revision as unknown as Parameters<typeof revisePurchaseRequest>[2]),{status:201});}
