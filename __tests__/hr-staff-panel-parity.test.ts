@@ -205,7 +205,8 @@ describe("HR StaffPanel UI & CSV parity wiring", () => {
     expect(staffPanelSource).toContain("open-unified-onboarding");
     expect(staffPanelSource).toContain("توظيف موحّد");
     expect(staffPanelSource).toContain("ملف موظف جديد");
-    expect(staffPanelSource).toContain("staff-card-list");
+    expect(staffPanelSource).not.toContain("hidden overflow-x-auto");
+    expect(staffPanelSource).toContain("overflow-x-auto rounded-xl");
     expect(staffPanelSource).toContain("مرتبط");
     expect(staffPanelSource).toContain("بلا حساب");
   });

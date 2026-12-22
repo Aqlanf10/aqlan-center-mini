@@ -269,169 +269,84 @@ export function HrStaffPanel() {
       ) : filteredStaff.length === 0 ? (
         <p className="rounded-xl border border-navy-100 bg-white p-6 text-center text-sm text-navy-500 shadow-card">لا ملفات طاقم مطابقة للعرض الحالي.</p>
       ) : (
-        <>
-          {/* Desktop Table View */}
-          <div className="hidden overflow-x-auto rounded-xl border border-navy-100 bg-white shadow-card md:block">
-            <table className="w-full min-w-160 text-right text-sm">
-              <thead>
-                <tr className="border-b border-navy-100 bg-navy-50/50 text-xs text-navy-600">
-                  <th className="p-3 font-semibold">الاسم</th>
-                  <th className="p-3 font-semibold">المسمّى الوظيفي</th>
-                  <th className="p-3 font-semibold">القسم</th>
-                  <th className="p-3 font-semibold">حالة العمل</th>
-                  <th className="p-3 font-semibold">الالتحاق</th>
-                  <th className="p-3 font-semibold">نوع التعاقد</th>
-                  <th className="p-3 font-semibold">شروط الأجر</th>
-                  <th className="p-3 font-semibold">الحساب</th>
-                  <th className="p-3 font-semibold">الخدمة</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filteredStaff.map((member) => (
-                  <tr key={member.id} className="border-b border-navy-50 last:border-0 hover:bg-navy-50/50">
-                    <td className="p-3">
-                      <Link prefetch={false} scroll={false} href={navigation?.href({ staffId: String(member.id), profileTab: "overview", contractId: null }) ?? hrHref("", { tab: "staff", staffId: String(member.id) })} className="font-semibold text-brand-blue hover:underline">
-                        {member.fullName}
-                      </Link>
-                      <div className="mt-2"><HrHistoryLauncher staffId={member.id} label={member.fullName} kind="employment" onOpen={() => setHistory({ id: member.id, label: member.fullName })} /></div>
-                    </td>
-                    <td className="p-3">{member.jobTitle || "—"}</td>
-                    <td className="p-3">{HR_DEPARTMENT_LABEL[member.department]}</td>
-                    <td className="p-3">
-                      <span className={`rounded-md px-2 py-0.5 text-xs font-semibold ${
-                        operationalStatus(member) === "active" ? "bg-success-50 text-success-700"
-                          : operationalStatus(member) === "suspended" ? "bg-warning-50 text-warning-900"
-                          : "bg-navy-100 text-navy-700"}`}>
-                        {operationalStatusLabel(member)}
-                      </span>
-                    </td>
-                    <td className="p-3 text-xs tabular-nums">{fmtDate(member.hireDate)}</td>
-                    <td className="p-3 text-xs">{member.currentPay?.terms ? HR_CONTRACT_KIND_LABEL[member.currentPay.terms.kind] : "نوع التعاقد يحتاج مراجعة"}</td>
-                    <td className="p-3 text-xs tabular-nums">
-                      <CurrentPaySummary pay={member.currentPay} staffId={member.id} compact />
-                    </td>
-                    <td className="p-3 text-xs">
-                      <span
-                        data-testid={`staff-account-badge-${member.id}`}
-                        className={`rounded-md px-2 py-0.5 font-semibold ${
-                          member.userId !== null
-                            ? "bg-emerald-50 text-emerald-700"
-                            : "bg-navy-50 text-navy-600"
-                        }`}
-                      >
-                        {member.userId !== null ? "مرتبط" : "بلا حساب"}
-                      </span>
-                    </td>
-                    <td className="p-3 text-xs">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {canManageAdminActions && (
-                          <button
-                            type="button"
-                            data-testid={`staff-lifecycle-btn-${member.id}`}
-                            onClick={() => setLifecycleTarget({ id: member.id, fullName: member.fullName })}
-                            className="inline-flex items-center gap-1 rounded-lg border border-navy-200 bg-white px-2.5 py-1 text-xs font-semibold text-navy-800 hover:bg-navy-50"
-                          >
-                            <PowerOff className="h-3 w-3" />
-                            إنهاء / تفعيل الخدمة
-                          </button>
-                        )}
-                        <OwnerRecordActionMenu
-                          entityKind="hr_staff"
-                          entityId={member.id}
-                          entityLabel={member.fullName}
-                          onCompleted={() => void load()}
-                          onTriggerAlternative={() => setLifecycleTarget({ id: member.id, fullName: member.fullName })}
-                        />
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-
-          {/* Mobile Card View */}
-          <div className="grid gap-3 md:hidden" data-testid="staff-card-list">
-            {filteredStaff.map((member) => (
-              <article
-                key={member.id}
-                data-testid={`staff-card-${member.id}`}
-                className="min-w-0 space-y-2.5 rounded-xl border border-navy-100 bg-white p-3.5 text-xs shadow-card"
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <Link
-                      prefetch={false}
-                      scroll={false}
-                      href={navigation?.href({ staffId: String(member.id), profileTab: "overview", contractId: null }) ?? hrHref("", { tab: "staff", staffId: String(member.id) })}
-                      className="block truncate text-sm font-bold text-brand-blue hover:underline"
-                    >
+        <div className="overflow-x-auto rounded-xl border border-navy-100 bg-white shadow-card">
+          <table className="w-full min-w-160 text-right text-sm">
+            <thead>
+              <tr className="border-b border-navy-100 bg-navy-50/50 text-xs text-navy-600">
+                <th className="p-3 font-semibold">الاسم</th>
+                <th className="p-3 font-semibold">المسمّى الوظيفي</th>
+                <th className="p-3 font-semibold">القسم</th>
+                <th className="p-3 font-semibold">حالة العمل</th>
+                <th className="p-3 font-semibold">الالتحاق</th>
+                <th className="p-3 font-semibold">نوع التعاقد</th>
+                <th className="p-3 font-semibold">شروط الأجر</th>
+                <th className="p-3 font-semibold">الحساب</th>
+                <th className="p-3 font-semibold">الخدمة</th>
+              </tr>
+            </thead>
+            <tbody>
+              {filteredStaff.map((member) => (
+                <tr key={member.id} className="border-b border-navy-50 last:border-0 hover:bg-navy-50/50">
+                  <td className="p-3">
+                    <Link prefetch={false} scroll={false} href={navigation?.href({ staffId: String(member.id), profileTab: "overview", contractId: null }) ?? hrHref("", { tab: "staff", staffId: String(member.id) })} className="font-semibold text-brand-blue hover:underline">
                       {member.fullName}
                     </Link>
-                    <p className="text-navy-600">{member.jobTitle || "—"} · {HR_DEPARTMENT_LABEL[member.department]}</p>
-                  </div>
-                  <span className={`shrink-0 rounded-md px-2 py-0.5 text-[11px] font-semibold ${
-                    operationalStatus(member) === "active" ? "bg-success-50 text-success-700"
-                      : operationalStatus(member) === "suspended" ? "bg-warning-50 text-warning-900"
-                      : "bg-navy-100 text-navy-700"}`}>
-                    {operationalStatusLabel(member)}
-                  </span>
-                </div>
-
-                <dl className="grid grid-cols-2 gap-2 rounded-lg bg-navy-50/50 p-2.5">
-                  <div>
-                    <dt className="text-[11px] text-navy-500">الالتحاق</dt>
-                    <dd className="font-semibold text-navy-900 tabular-nums">{fmtDate(member.hireDate)}</dd>
-                  </div>
-                  <div>
-                    <dt className="text-[11px] text-navy-500">الحساب</dt>
-                    <dd className="font-semibold text-navy-900">
+                    <div className="mt-2"><HrHistoryLauncher staffId={member.id} label={member.fullName} kind="employment" onOpen={() => setHistory({ id: member.id, label: member.fullName })} /></div>
+                  </td>
+                  <td className="p-3">{member.jobTitle || "—"}</td>
+                  <td className="p-3">{HR_DEPARTMENT_LABEL[member.department]}</td>
+                  <td className="p-3">
+                    <span className={`rounded-md px-2 py-0.5 text-xs font-semibold ${
+                      operationalStatus(member) === "active" ? "bg-success-50 text-success-700"
+                        : operationalStatus(member) === "suspended" ? "bg-warning-50 text-warning-900"
+                        : "bg-navy-100 text-navy-700"}`}>
+                      {operationalStatusLabel(member)}
+                    </span>
+                  </td>
+                  <td className="p-3 text-xs tabular-nums">{fmtDate(member.hireDate)}</td>
+                  <td className="p-3 text-xs">{member.currentPay?.terms ? HR_CONTRACT_KIND_LABEL[member.currentPay.terms.kind] : "نوع التعاقد يحتاج مراجعة"}</td>
+                  <td className="p-3 text-xs tabular-nums">
+                    <CurrentPaySummary pay={member.currentPay} staffId={member.id} compact />
+                  </td>
+                  <td className="p-3 text-xs">
+                    <span
+                      data-testid={`staff-account-badge-${member.id}`}
+                      className={`rounded-md px-2 py-0.5 font-semibold ${
+                        member.userId !== null
+                          ? "bg-emerald-50 text-emerald-700"
+                          : "bg-navy-50 text-navy-600"
+                      }`}
+                    >
                       {member.userId !== null ? "مرتبط" : "بلا حساب"}
-                    </dd>
-                  </div>
-                  <div className="col-span-2">
-                    <dt className="text-[11px] text-navy-500">نوع التعاقد والأجر</dt>
-                    <dd className="mt-0.5 text-navy-900">
-                      <span>{member.currentPay?.terms ? HR_CONTRACT_KIND_LABEL[member.currentPay.terms.kind] : "نوع التعاقد يحتاج مراجعة"}</span>
-                      <div className="mt-1">
-                        <CurrentPaySummary pay={member.currentPay} staffId={member.id} compact />
-                      </div>
-                    </dd>
-                  </div>
-                </dl>
-
-                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                  <HrHistoryLauncher
-                    staffId={member.id}
-                    label={member.fullName}
-                    kind="employment"
-                    onOpen={() => setHistory({ id: member.id, label: member.fullName })}
-                  />
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {canManageAdminActions && (
-                      <button
-                        type="button"
-                        data-testid={`staff-card-lifecycle-btn-${member.id}`}
-                        onClick={() => setLifecycleTarget({ id: member.id, fullName: member.fullName })}
-                        className="inline-flex items-center gap-1 rounded-lg border border-navy-200 bg-white px-2.5 py-1 text-xs font-semibold text-navy-800 hover:bg-navy-50"
-                      >
-                        <PowerOff className="h-3 w-3" />
-                        إنهاء / تفعيل الخدمة
-                      </button>
-                    )}
-                    <OwnerRecordActionMenu
-                      entityKind="hr_staff"
-                      entityId={member.id}
-                      entityLabel={member.fullName}
-                      onCompleted={() => void load()}
-                      onTriggerAlternative={() => setLifecycleTarget({ id: member.id, fullName: member.fullName })}
-                    />
-                  </div>
-                </div>
-              </article>
-            ))}
-          </div>
-        </>
+                    </span>
+                  </td>
+                  <td className="p-3 text-xs">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {canManageAdminActions && (
+                        <button
+                          type="button"
+                          data-testid={`staff-lifecycle-btn-${member.id}`}
+                          onClick={() => setLifecycleTarget({ id: member.id, fullName: member.fullName })}
+                          className="inline-flex items-center gap-1 rounded-lg border border-navy-200 bg-white px-2.5 py-1 text-xs font-semibold text-navy-800 hover:bg-navy-50"
+                        >
+                          <PowerOff className="h-3 w-3" />
+                          إنهاء / تفعيل الخدمة
+                        </button>
+                      )}
+                      <OwnerRecordActionMenu
+                        entityKind="hr_staff"
+                        entityId={member.id}
+                        entityLabel={member.fullName}
+                        onCompleted={() => void load()}
+                        onTriggerAlternative={() => setLifecycleTarget({ id: member.id, fullName: member.fullName })}
+                      />
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       )}
 
       {history && <HistoryEditor key={history.id} staffId={history.id} kind="employment" label={history.label} onClose={() => setHistory(null)} />}
