@@ -24,6 +24,7 @@ import { PageHeader } from "@/components/PageHeader";
 import { hasPendingLabWork } from "@/lib/lab-readiness";
 import { QuickAppointmentModal } from "@/components/QuickAppointmentModal";
 import { ProviderBlocksPanel } from "@/components/appointments/ProviderBlocksPanel";
+import { OwnerRecordActionMenu } from "@/components/owner/OwnerRecordActionMenu";
 
 /**
  * المواعيد — إدارة الجدولة، تدفق الحجوزات، والتكامل الفوري مع كراسي العيادة.
@@ -1069,6 +1070,22 @@ export default function AppointmentsPage() {
                         🗑 حذف
                       </button>
                     ) : null}
+                    <OwnerRecordActionMenu
+                      entityKind="appointment"
+                      entityId={item.id}
+                      entityLabel={`${item.patientName} (${item.scheduledDate} ${item.scheduledTime.slice(0, 5)})`}
+                      onCompleted={() => void load(date)}
+                      onTriggerAlternative={() =>
+                        act(() =>
+                          fetch(`/api/appointments/${item.id}`, {
+                            method: "PATCH",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({ action: "cancel" }),
+                          }),
+                          ({ current }) => { if (current) void findCandidates(item); },
+                        )
+                      }
+                    />
                   </div>
                 </div>
 

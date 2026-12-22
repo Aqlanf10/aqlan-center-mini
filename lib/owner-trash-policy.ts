@@ -22,7 +22,14 @@ export const OWNER_TRASH_ELIGIBLE_KINDS = [
 export type OwnerSoftTrashableKind = (typeof OWNER_TRASH_ELIGIBLE_KINDS)[number];
 
 /** Kinds whose soft-trash + restore mutation path is currently live in Mini. */
-export const OWNER_TRASH_LIVE_MUTATION_KINDS = ["hr_contract"] as const;
+export const OWNER_TRASH_LIVE_MUTATION_KINDS = [
+  "hr_contract",
+  "hr_staff",
+  "patient",
+  "appointment",
+  "visit",
+  "lab_order",
+] as const;
 
 export type OwnerPolicyActionType =
   | "trash"
@@ -455,8 +462,9 @@ export function recommendedAlternativeForProtectedKind(kind: OwnerRecordEntityKi
       return "cancel_status";
     case "hr_staff":
     case "hr_contract":
-    case "user":
       return "archive_or_terminate";
+    case "user":
+      return "archive_deactivate";
     default:
       return "archive_deactivate";
   }

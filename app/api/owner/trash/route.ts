@@ -3,13 +3,17 @@ import type { SessionPayload } from "@/lib/auth";
 import { getPool, type DbClient } from "@/lib/db";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
 import { evaluateOwnerAuthorityForSession } from "@/lib/owner-proof-runtime";
-import { isOwnerRecordEntityKind } from "@/lib/owner-trash-policy";
+import {
+  isLiveSoftTrashEnabledInMini,
+  isOwnerRecordEntityKind,
+  OWNER_RECORD_POLICY_CATALOG,
+} from "@/lib/owner-trash-policy";
 import {
   loadOwnerTrashBinView,
-  moveDraftContractToOwnerTrash,
+  moveEntityToOwnerTrash,
   OwnerTrashError,
   previewOwnerTrashImpact,
-  restoreDraftContractFromOwnerTrash,
+  restoreEntityFromOwnerTrash,
 } from "@/lib/owner-trash-service";
 import { requireSession, revalidateSessionInTransaction } from "@/lib/session";
 import { withTransaction } from "@/lib/transactions";
@@ -118,7 +122,7 @@ export function POST(request: Request): Promise<NextResponse> {
       if (!entityId) {
         throw new OwnerTrashError("invalid_entity_id", 400, "أدخل معرّف سجل رقمي صالح (#ID).");
       }
-      return previewOwnerTrashImpact(client, body.entityKind, entityId);
+      return previewOwnerTrashImpact(client, body.entityKind, entityId, session.userId);
     }
 
     if (operation === "trash") {
@@ -129,11 +133,11 @@ export function POST(request: Request): Promise<NextResponse> {
       if (!entityId) {
         throw new OwnerTrashError("invalid_entity_id", 400, "أدخل معرّف سجل رقمي صالح (#ID).");
       }
-      if (body.entityKind !== "hr_contract") {
+      if (!isLiveSoftTrashEnabledInMini(body.entityKind)) {
         throw new OwnerTrashError(
           "soft_trash_not_enabled",
           409,
-          "الحذف الآمن القابل للاستعادة مفعّل حاليًا لمسودات العقود فقط. السجلات الأخرى محمية وتُدار بالإبطال أو الأرشفة.",
+          "هذا النوع من السجلات محمي بالسياسة ولا يُنقل إلى سلة المحذوفات؛ استخدم البديل النظامي الموضّح.",
         );
       }
       if (reason.length < 3 || reason.length > 240) {
@@ -148,17 +152,19 @@ export function POST(request: Request): Promise<NextResponse> {
         throw new OwnerTrashError(
           "preview_version_required",
           400,
-          "أعد معاينة أثر المسودة أولًا قبل تأكيد النقل إلى السلة.",
+          "أعد معاينة أثر السجل أولًا قبل تأكيد النقل إلى السلة.",
         );
       }
-      const item = await moveDraftContractToOwnerTrash(client, session, {
+      const item = await moveEntityToOwnerTrash(client, session, {
+        entityKind: body.entityKind,
         entityId,
         version,
         reason,
       });
+      const labelAr = OWNER_RECORD_POLICY_CATALOG[body.entityKind].entityLabelAr;
       return {
         ...item,
-        summaryAr: "نُقلت مسودة العقد إلى سلة المالك لمدة 30 يومًا دون حذف نهائي.",
+        summaryAr: `نُقل السجل (${labelAr}) إلى سلة المالك لمدة 30 يومًا دون حذف نهائي.`,
       };
     }
 
@@ -181,13 +187,14 @@ export function POST(request: Request): Promise<NextResponse> {
           "تجاوز مهلة 30 يومًا غير مفعّل في Mini؛ السجل محفوظ ولم يُحذف نهائيًا.",
         );
       }
-      const restored = await restoreDraftContractFromOwnerTrash(client, session, {
+      const restored = await restoreEntityFromOwnerTrash(client, session, {
         trashId,
         reason,
       });
+      const labelAr = OWNER_RECORD_POLICY_CATALOG[restored.entityKind].entityLabelAr;
       return {
         ...restored,
-        summaryAr: "استُعيدت مسودة العقد بمعرّفها ورقمها الأصليين.",
+        summaryAr: `استُعيد السجل (${labelAr}) بمعرّفه الأصلي بنجاح.`,
       };
     }
 

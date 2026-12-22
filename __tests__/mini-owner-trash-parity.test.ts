@@ -4,11 +4,23 @@ import type { SessionPayload } from "../lib/auth";
 import type { DbClient } from "../lib/db";
 import { HR_CONTRACTS_ATTENDANCE_LEAVES_SQL } from "../lib/hr-contracts-attendance-schema";
 import { HR_PAYROLL_SQL } from "../lib/hr-payroll-schema";
-import { sqlExcludeTrashedHrContract } from "../lib/owner-hr-trash-sql";
+import {
+  OWNER_HR_TRASH_SETTING_KEY,
+  sqlExcludeTrashedAppointment,
+  sqlExcludeTrashedEntity,
+  sqlExcludeTrashedHrContract,
+  sqlExcludeTrashedHrStaff,
+  sqlExcludeTrashedLabOrder,
+  sqlExcludeTrashedPatient,
+  sqlExcludeTrashedVisit,
+} from "../lib/owner-hr-trash-sql";
 import {
   isLiveSoftTrashEnabledInMini,
   OWNER_RECORD_POLICY_CATALOG,
+  OWNER_TRASH_ELIGIBLE_KINDS,
+  OWNER_TRASH_LIVE_MUTATION_KINDS,
   OWNER_TRASH_MODULES,
+  type OwnerRecordEntityKind,
 } from "../lib/owner-trash-policy";
 
 const mock = vi.hoisted(() => ({ owner: vi.fn(), session: vi.fn(), revalidate: vi.fn() }));
@@ -21,8 +33,14 @@ vi.mock("../lib/db", () => ({
       release: () => {},
     }),
   }),
-  insertAuditRow: async (client: DbClient, input: { action: string; entityId: number }) => {
-    await client.query("INSERT INTO qa_audit(action, entity_id) VALUES($1, $2)", [input.action, input.entityId]);
+  insertAuditRow: async (
+    client: DbClient,
+    input: { action: string; entity?: string | null; entityId: number; details?: Record<string, unknown> | null },
+  ) => {
+    await client.query(
+      "INSERT INTO qa_audit(action, entity, entity_id, details) VALUES($1, $2, $3, $4::jsonb)",
+      [input.action, input.entity ?? null, input.entityId, JSON.stringify(input.details ?? null)],
+    );
   },
 }));
 
@@ -30,7 +48,16 @@ import { GET, POST } from "../app/api/owner/trash/route";
 
 let db: PGlite;
 let draftContractId = 0;
-let patientId = 0;
+let linkedStaffId = 0;
+let cleanStaffId = 0;
+let cleanPatientId = 0;
+let blockedPatientId = 0;
+let cleanAppointmentId = 0;
+let blockedAppointmentId = 0;
+let cleanVisitId = 0;
+let signedVisitId = 0;
+let cleanLabOrderId = 0;
+let sentLabOrderId = 0;
 
 const ownerSession: SessionPayload = {
   userId: 11,
@@ -70,14 +97,90 @@ const postJson = (data: object) =>
 
 const activeContracts = (id: number) =>
   db.query(`SELECT c.id, c.status FROM hr_contracts c WHERE c.id = $1 AND ${sqlExcludeTrashedHrContract("c.id")}`, [id]);
+const activeStaff = (id: number) =>
+  db.query(`SELECT s.id FROM hr_staff s WHERE s.id = $1 AND ${sqlExcludeTrashedHrStaff("s.id")}`, [id]);
+const activePatients = (id: number) =>
+  db.query(`SELECT p.id, p.patient_number FROM patients p WHERE p.id = $1 AND ${sqlExcludeTrashedPatient("p.id")}`, [id]);
+const activeAppointments = (id: number) =>
+  db.query(`SELECT a.id FROM appointments a WHERE a.id = $1 AND ${sqlExcludeTrashedAppointment("a.id")}`, [id]);
+const activeVisits = (id: number) =>
+  db.query(`SELECT v.id FROM visits v WHERE v.id = $1 AND ${sqlExcludeTrashedVisit("v.id")}`, [id]);
+const activeLabOrders = (id: number) =>
+  db.query(`SELECT l.id FROM lab_orders l WHERE l.id = $1 AND ${sqlExcludeTrashedLabOrder("l.id")}`, [id]);
 
 beforeAll(async () => {
   db = new PGlite();
   await db.exec(`
-    CREATE TABLE hr_staff(id serial PRIMARY KEY, full_name text NOT NULL DEFAULT 'SYN موظف اختبار', user_id integer);
-    CREATE TABLE parties(id serial PRIMARY KEY);
-    CREATE TABLE patients(id serial PRIMARY KEY, patient_number text, full_name text NOT NULL);
-    CREATE TABLE qa_audit(action text NOT NULL, entity_id int NOT NULL);
+    CREATE TABLE users(
+      id integer PRIMARY KEY,
+      username text NOT NULL UNIQUE,
+      display_name text NOT NULL,
+      role text NOT NULL DEFAULT 'staff',
+      is_active boolean NOT NULL DEFAULT true
+    );
+    CREATE TABLE hr_staff(
+      id serial PRIMARY KEY,
+      full_name text NOT NULL DEFAULT 'SYN موظف اختبار',
+      job_title text,
+      work_status text NOT NULL DEFAULT 'active',
+      user_id integer,
+      updated_at timestamptz NOT NULL DEFAULT NOW()
+    );
+    CREATE TABLE parties(id serial PRIMARY KEY, name text NOT NULL DEFAULT 'SYN جهة');
+    CREATE TABLE patients(
+      id serial PRIMARY KEY,
+      patient_number text NOT NULL UNIQUE,
+      full_name text NOT NULL,
+      phone text
+    );
+    CREATE TABLE appointments(
+      id serial PRIMARY KEY,
+      patient_id integer NOT NULL REFERENCES patients(id),
+      doctor_id integer,
+      scheduled_date date NOT NULL,
+      scheduled_time time NOT NULL,
+      status text NOT NULL DEFAULT 'booked',
+      arrived_at timestamptz
+    );
+    CREATE TABLE visits(
+      id serial PRIMARY KEY,
+      patient_id integer REFERENCES patients(id),
+      appointment_id integer REFERENCES appointments(id),
+      patient_name text NOT NULL,
+      doctor_id integer,
+      status text NOT NULL DEFAULT 'waiting',
+      signed_at timestamptz,
+      invoice_id integer
+    );
+    CREATE TABLE invoices(
+      id serial PRIMARY KEY,
+      invoice_number text NOT NULL UNIQUE,
+      patient_id integer NOT NULL REFERENCES patients(id),
+      status text NOT NULL DEFAULT 'open'
+    );
+    CREATE TABLE payables(
+      id serial PRIMARY KEY,
+      lab_order_id integer
+    );
+    CREATE TABLE lab_orders(
+      id serial PRIMARY KEY,
+      patient_id integer NOT NULL REFERENCES patients(id),
+      doctor_id integer,
+      lab_name text NOT NULL DEFAULT 'SYN مختبر',
+      work_type text NOT NULL,
+      status text NOT NULL DEFAULT 'needed',
+      payable_id integer,
+      cost_minor bigint,
+      is_posted boolean NOT NULL DEFAULT true,
+      visit_id integer
+    );
+    CREATE TABLE qa_audit(
+      id serial PRIMARY KEY,
+      action text NOT NULL,
+      entity text,
+      entity_id int NOT NULL,
+      details jsonb
+    );
   `);
   const settingsSql = HR_PAYROLL_SQL.match(/CREATE TABLE IF NOT EXISTS hr_settings \([\s\S]+?\);/)?.[0];
   const contractsSql = HR_CONTRACTS_ATTENDANCE_LEAVES_SQL.match(/CREATE TABLE IF NOT EXISTS hr_contracts \([\s\S]+?\);/)?.[0];
@@ -85,17 +188,90 @@ beforeAll(async () => {
   await db.exec(settingsSql);
   await db.exec(contractsSql);
 
-  await db.exec("INSERT INTO hr_staff(full_name) VALUES ('SYN د. اختبار السلة')");
+  await db.exec(`
+    INSERT INTO users(id, username, display_name, role, is_active) VALUES
+      (11, 'syn-owner', 'SYN المالك', 'admin', true),
+      (12, 'syn-admin', 'SYN المدير', 'admin', true);
+  `);
+
+  linkedStaffId = (
+    await db.query<{ id: number }>(
+      `INSERT INTO hr_staff(full_name, job_title, user_id) VALUES ('SYN موظف مرتبط', 'طبيب', 12) RETURNING id`,
+    )
+  ).rows[0].id;
+  cleanStaffId = (
+    await db.query<{ id: number }>(
+      `INSERT INTO hr_staff(full_name, job_title, user_id) VALUES ('SYN موظف نظيف', 'منسق', NULL) RETURNING id`,
+    )
+  ).rows[0].id;
+
   draftContractId = (
     await db.query<{ id: number }>(
       `INSERT INTO hr_contracts(staff_id, contract_number, template_kind, title, start_date, compensation_kind, created_by)
-       VALUES (1, 'SYN-CON-1', 'support_staff', 'SYN مسودة عقد اختبار', '2026-12-01', 'salary', 'syn')
+       VALUES ($1, 'SYN-CON-1', 'support_staff', 'SYN مسودة عقد اختبار', '2026-12-01', 'salary', 'syn')
        RETURNING id`,
+      [linkedStaffId],
     )
   ).rows[0].id;
-  patientId = (
+
+  cleanPatientId = (
     await db.query<{ id: number }>(
-      `INSERT INTO patients(patient_number, full_name) VALUES ('SYN-P-100', 'SYN مريض اختبار') RETURNING id`,
+      `INSERT INTO patients(patient_number, full_name) VALUES ('SYN-P-100', 'SYN مريض فارغ نظيف') RETURNING id`,
+    )
+  ).rows[0].id;
+  blockedPatientId = (
+    await db.query<{ id: number }>(
+      `INSERT INTO patients(patient_number, full_name) VALUES ('SYN-P-200', 'SYN مريض بسجل مالي وسريري') RETURNING id`,
+    )
+  ).rows[0].id;
+
+  await db.query(
+    `INSERT INTO invoices(invoice_number, patient_id, status) VALUES ('SYN-INV-1', $1, 'open')`,
+    [blockedPatientId],
+  );
+
+  cleanAppointmentId = (
+    await db.query<{ id: number }>(
+      `INSERT INTO appointments(patient_id, scheduled_date, scheduled_time, status)
+       VALUES ($1, '2026-12-25', '10:00', 'booked') RETURNING id`,
+      [blockedPatientId],
+    )
+  ).rows[0].id;
+  blockedAppointmentId = (
+    await db.query<{ id: number }>(
+      `INSERT INTO appointments(patient_id, scheduled_date, scheduled_time, status, arrived_at)
+       VALUES ($1, '2026-12-25', '11:00', 'arrived', NOW()) RETURNING id`,
+      [blockedPatientId],
+    )
+  ).rows[0].id;
+
+  cleanVisitId = (
+    await db.query<{ id: number }>(
+      `INSERT INTO visits(patient_id, patient_name, status)
+       VALUES ($1, 'SYN مريض بسجل مالي وسريري', 'waiting') RETURNING id`,
+      [blockedPatientId],
+    )
+  ).rows[0].id;
+  signedVisitId = (
+    await db.query<{ id: number }>(
+      `INSERT INTO visits(patient_id, appointment_id, patient_name, status, signed_at)
+       VALUES ($1, $2, 'SYN مريض بسجل مالي وسريري', 'done', NOW()) RETURNING id`,
+      [blockedPatientId, blockedAppointmentId],
+    )
+  ).rows[0].id;
+
+  cleanLabOrderId = (
+    await db.query<{ id: number }>(
+      `INSERT INTO lab_orders(patient_id, lab_name, work_type, status)
+       VALUES ($1, 'SYN مختبر', 'SYN تاج زيركون', 'needed') RETURNING id`,
+      [blockedPatientId],
+    )
+  ).rows[0].id;
+  sentLabOrderId = (
+    await db.query<{ id: number }>(
+      `INSERT INTO lab_orders(patient_id, lab_name, work_type, status, cost_minor)
+       VALUES ($1, 'SYN مختبر', 'SYN جسر مرسل', 'sent', 50000) RETURNING id`,
+      [blockedPatientId],
     )
   ).rows[0].id;
 
@@ -108,15 +284,38 @@ afterAll(async () => {
   await db?.close();
 });
 
-describe("Owner Trash unified policy & API parity (synthetic)", () => {
-  it("exposes all 7 modules and 39 entity policies with honest Mini live mutation scope", () => {
+describe("Owner Trash 6-entity unified parity (synthetic)", () => {
+  it("exposes all 7 modules, 39 entity policies, 6 live soft-trashable kinds, and 33 protected kinds", () => {
     expect(OWNER_TRASH_MODULES).toHaveLength(7);
-    expect(Object.keys(OWNER_RECORD_POLICY_CATALOG)).toHaveLength(39);
-    expect(isLiveSoftTrashEnabledInMini("hr_contract")).toBe(true);
-    expect(isLiveSoftTrashEnabledInMini("hr_staff")).toBe(false);
-    expect(isLiveSoftTrashEnabledInMini("patient")).toBe(false);
+    const allKinds = Object.keys(OWNER_RECORD_POLICY_CATALOG) as OwnerRecordEntityKind[];
+    expect(allKinds).toHaveLength(39);
+    expect(OWNER_TRASH_LIVE_MUTATION_KINDS).toEqual([
+      "hr_contract",
+      "hr_staff",
+      "patient",
+      "appointment",
+      "visit",
+      "lab_order",
+    ]);
+
+    const liveKinds = allKinds.filter((k) => isLiveSoftTrashEnabledInMini(k));
+    const protectedKinds = allKinds.filter((k) => !isLiveSoftTrashEnabledInMini(k));
+    expect(liveKinds).toHaveLength(6);
+    expect(protectedKinds).toHaveLength(33);
+    for (const k of OWNER_TRASH_ELIGIBLE_KINDS) {
+      expect(isLiveSoftTrashEnabledInMini(k)).toBe(true);
+    }
+    expect(isLiveSoftTrashEnabledInMini("user")).toBe(false);
+    expect(isLiveSoftTrashEnabledInMini("invoice")).toBe(false);
     expect(isLiveSoftTrashEnabledInMini("payment")).toBe(false);
+    expect(isLiveSoftTrashEnabledInMini("expense")).toBe(false);
     expect(isLiveSoftTrashEnabledInMini("audit_log")).toBe(false);
+  });
+
+  it("validates SQL aliases strictly to prevent SQL injection", () => {
+    expect(() => sqlExcludeTrashedEntity("patient", "p.id; DROP TABLE patients;--")).toThrow();
+    expect(() => sqlExcludeTrashedPatient("patients.patient_id")).toThrow();
+    expect(sqlExcludeTrashedPatient("p.id")).toContain("item->>'entityId' = (p.id)::text");
   });
 
   it("refuses unauthenticated (401), non-owner admin (403), and doctor/staff (403) before reading body", async () => {
@@ -138,115 +337,337 @@ describe("Owner Trash unified policy & API parity (synthetic)", () => {
     expect(req.bodyUsed).toBe(false);
   });
 
-  it("returns full policy catalog and draft candidates on GET for verified owner", async () => {
+  it("returns full policy catalog, backward-compatible draftContracts, and 6-entity candidates on GET", async () => {
     const res = await GET();
     expect(res.status).toBe(200);
     const data = await res.json();
     expect(data.retentionDays).toBe(30);
     expect(data.autoPurge).toBe(false);
-    expect(data.liveMutationKinds).toEqual(["hr_contract"]);
+    expect(data.liveMutationKinds).toEqual([
+      "hr_contract",
+      "hr_staff",
+      "patient",
+      "appointment",
+      "visit",
+      "lab_order",
+    ]);
     expect(data.draftContracts).toEqual([
       expect.objectContaining({ id: draftContractId, contractNumber: "SYN-CON-1" }),
     ]);
+    expect(data.candidates.staffProfiles).toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: cleanStaffId, fullName: "SYN موظف نظيف" })]),
+    );
+    expect(data.candidates.patients).toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: cleanPatientId, patientNumber: "SYN-P-100" })]),
+    );
+    expect(data.candidates.appointments).toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: cleanAppointmentId, status: "booked" })]),
+    );
+    expect(data.candidates.visits).toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: cleanVisitId, status: "waiting" })]),
+    );
+    expect(data.candidates.labOrders).toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: cleanLabOrderId, status: "needed" })]),
+    );
   });
 
-  it("returns read-only policy preview for non-contract kinds and blocks direct soft-trash (409)", async () => {
-    const staffPrev = await postJson({ operation: "preview", entityKind: "hr_staff", entityId: 1 });
-    expect(staffPrev.status).toBe(200);
-    expect(await staffPrev.json()).toMatchObject({
-      entityKind: "hr_staff",
-      eligible: false,
-      readOnly: true,
-      liveMutationEnabled: false,
-      autoPurge: false,
-    });
+  it("soft-trashes, hides via sqlExcludeTrashed*, and restores all 6 live entity kinds with audit rows", async () => {
+    const cases = [
+      {
+        entityKind: "hr_contract" as const,
+        entityId: draftContractId,
+        checkActive: () => activeContracts(draftContractId),
+        checkRowPreserved: () => db.query("SELECT id FROM hr_contracts WHERE id = $1", [draftContractId]),
+        expectedTrashAction: "hr.contract.trash",
+        expectedRestoreAction: "hr.contract.restore",
+      },
+      {
+        entityKind: "hr_staff" as const,
+        entityId: cleanStaffId,
+        checkActive: () => activeStaff(cleanStaffId),
+        checkRowPreserved: () => db.query("SELECT id FROM hr_staff WHERE id = $1", [cleanStaffId]),
+        expectedTrashAction: "settings.update",
+        expectedRestoreAction: "settings.update",
+      },
+      {
+        entityKind: "patient" as const,
+        entityId: cleanPatientId,
+        checkActive: () => activePatients(cleanPatientId),
+        checkRowPreserved: () => db.query("SELECT id, patient_number FROM patients WHERE id = $1", [cleanPatientId]),
+        expectedTrashAction: "settings.update",
+        expectedRestoreAction: "settings.update",
+      },
+      {
+        entityKind: "appointment" as const,
+        entityId: cleanAppointmentId,
+        checkActive: () => activeAppointments(cleanAppointmentId),
+        checkRowPreserved: () => db.query("SELECT id FROM appointments WHERE id = $1", [cleanAppointmentId]),
+        expectedTrashAction: "settings.update",
+        expectedRestoreAction: "settings.update",
+      },
+      {
+        entityKind: "visit" as const,
+        entityId: cleanVisitId,
+        checkActive: () => activeVisits(cleanVisitId),
+        checkRowPreserved: () => db.query("SELECT id FROM visits WHERE id = $1", [cleanVisitId]),
+        expectedTrashAction: "settings.update",
+        expectedRestoreAction: "settings.update",
+      },
+      {
+        entityKind: "lab_order" as const,
+        entityId: cleanLabOrderId,
+        checkActive: () => activeLabOrders(cleanLabOrderId),
+        checkRowPreserved: () => db.query("SELECT id FROM lab_orders WHERE id = $1", [cleanLabOrderId]),
+        expectedTrashAction: "settings.update",
+        expectedRestoreAction: "settings.update",
+      },
+    ];
 
-    const patientPrev = await postJson({ operation: "preview", entityKind: "patient", entityId: patientId });
-    expect(patientPrev.status).toBe(200);
-    expect(await patientPrev.json()).toMatchObject({
-      entityKind: "patient",
+    for (const c of cases) {
+      const prevRes = await postJson({ operation: "preview", entityKind: c.entityKind, entityId: c.entityId });
+      expect(prevRes.status).toBe(200);
+      const prev = await prevRes.json();
+      expect(prev).toMatchObject({
+        entityKind: c.entityKind,
+        entityId: c.entityId,
+        eligible: true,
+        liveMutationEnabled: true,
+        readOnly: false,
+        retentionDays: 30,
+        autoPurge: false,
+      });
+      expect(prev.version).toBeTruthy();
+
+      // Stale version must be refused (409)
+      const staleRes = await postJson({
+        operation: "trash",
+        entityKind: c.entityKind,
+        entityId: c.entityId,
+        version: "stale-version-token",
+        reason: `SYN اختبار نسخة قديمة ${c.entityKind}`,
+      });
+      expect(staleRes.status).toBe(409);
+
+      // Trash succeeds
+      const moveRes = await postJson({
+        operation: "trash",
+        entityKind: c.entityKind,
+        entityId: c.entityId,
+        version: prev.version,
+        reason: `SYN نقل تجريبي ${c.entityKind}`,
+      });
+      expect(moveRes.status).toBe(200);
+      const moved = await moveRes.json();
+      expect(moved.entityKind).toBe(c.entityKind);
+      expect(moved.entityId).toBe(c.entityId);
+
+      // Hidden by sqlExcludeTrashed* while underlying DB row remains intact
+      expect((await c.checkActive()).rows).toEqual([]);
+      expect((await c.checkRowPreserved()).rows).toHaveLength(1);
+
+      // Visible in GET activeItems
+      const binDuring = await (await GET()).json();
+      expect(binDuring.activeItems).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            trashId: moved.trashId,
+            entityKind: c.entityKind,
+            entityId: c.entityId,
+            windowStatus: "active",
+          }),
+        ]),
+      );
+
+      // Duplicate trash refused (409)
+      const dupRes = await postJson({
+        operation: "trash",
+        entityKind: c.entityKind,
+        entityId: c.entityId,
+        version: prev.version,
+        reason: `SYN تكرار ${c.entityKind}`,
+      });
+      expect(dupRes.status).toBe(409);
+
+      // Expired override refused (409)
+      const overrideRes = await postJson({
+        operation: "restore",
+        trashId: moved.trashId,
+        reason: "SYN محاولة تجاوز المهلة",
+        allowExpiredOverride: true,
+      });
+      expect(overrideRes.status).toBe(409);
+
+      // Restore succeeds
+      const restoreRes = await postJson({
+        operation: "restore",
+        trashId: moved.trashId,
+        reason: `SYN استعادة ${c.entityKind}`,
+      });
+      expect(restoreRes.status).toBe(200);
+      expect((await c.checkActive()).rows).toHaveLength(1);
+
+      // Second restore of already-restored item refused (409)
+      const secondRestore = await postJson({
+        operation: "restore",
+        trashId: moved.trashId,
+        reason: "SYN استعادة مكررة",
+      });
+      expect(secondRestore.status).toBe(409);
+
+      // Audit rows verified
+      const auditRows = await db.query<{ action: string }>(
+        "SELECT action FROM qa_audit WHERE entity_id = $1 AND entity = $2 ORDER BY id ASC",
+        [c.entityId, c.entityKind],
+      );
+      expect(auditRows.rows.map((r) => r.action)).toEqual([
+        c.expectedTrashAction,
+        c.expectedRestoreAction,
+      ]);
+    }
+  });
+
+  it("blocks patient with visit/invoice, linked staff, arrived appointment, signed visit, and sent lab order (409)", async () => {
+    const blockedCases = [
+      { entityKind: "patient" as const, entityId: blockedPatientId, expectedBlocker: "patient_has_financial_history" },
+      { entityKind: "hr_staff" as const, entityId: linkedStaffId, expectedBlocker: "staff_has_linked_account" },
+      { entityKind: "appointment" as const, entityId: blockedAppointmentId, expectedBlocker: "appointment_already_arrived" },
+      { entityKind: "visit" as const, entityId: signedVisitId, expectedBlocker: "visit_signed" },
+      { entityKind: "lab_order" as const, entityId: sentLabOrderId, expectedBlocker: "lab_order_dispatched_or_closed" },
+    ];
+
+    for (const bc of blockedCases) {
+      const prevRes = await postJson({ operation: "preview", entityKind: bc.entityKind, entityId: bc.entityId });
+      expect(prevRes.status).toBe(200);
+      const prev = await prevRes.json();
+      expect(prev.eligible).toBe(false);
+      expect(prev.liveMutationEnabled).toBe(true);
+      expect(prev.blockers.map((b: { code: string }) => b.code)).toContain(bc.expectedBlocker);
+
+      const moveRes = await postJson({
+        operation: "trash",
+        entityKind: bc.entityKind,
+        entityId: bc.entityId,
+        version: prev.version ?? "v1",
+        reason: "SYN محاولة نقل سجل محمي بالروابط",
+      });
+      expect(moveRes.status).toBe(409);
+    }
+  });
+
+  it("refuses expired restore window (409, autoPurge: false) while keeping the row intact", async () => {
+    const prev = await (await postJson({ operation: "preview", entityKind: "patient", entityId: cleanPatientId })).json();
+    const moved = await (
+      await postJson({
+        operation: "trash",
+        entityKind: "patient",
+        entityId: cleanPatientId,
+        version: prev.version,
+        reason: "SYN اختبار انتهاء المهلة",
+      })
+    ).json();
+
+    // Backdate expiresAt in ledger to simulate > 30 days elapsed
+    const { rows: [setting] } = await db.query<{ value: { version: number; items: Array<Record<string, unknown>> } }>(
+      "SELECT value FROM hr_settings WHERE key = $1",
+      [OWNER_HR_TRASH_SETTING_KEY],
+    );
+    const updatedItems = setting.value.items.map((item) =>
+      item.trashId === moved.trashId
+        ? { ...item, expiresAt: new Date(Date.now() - 86_400_000).toISOString() }
+        : item,
+    );
+    await db.query("UPDATE hr_settings SET value = $2::jsonb WHERE key = $1", [
+      OWNER_HR_TRASH_SETTING_KEY,
+      JSON.stringify({ version: 1, items: updatedItems }),
+    ]);
+
+    const expiredRes = await postJson({
+      operation: "restore",
+      trashId: moved.trashId,
+      reason: "SYN استعادة بعد المهلة",
+    });
+    expect(expiredRes.status).toBe(409);
+    expect((await expiredRes.json()).code).toBe("restore_window_expired");
+    // Row is NEVER auto-purged!
+    expect((await db.query("SELECT id FROM patients WHERE id = $1", [cleanPatientId])).rows).toHaveLength(1);
+
+    // Clean up for subsequent tests by restoring valid window and restoring item
+    const fixedItems = updatedItems.map((item) =>
+      item.trashId === moved.trashId
+        ? { ...item, expiresAt: new Date(Date.now() + 86_400_000).toISOString() }
+        : item,
+    );
+    await db.query("UPDATE hr_settings SET value = $2::jsonb WHERE key = $1", [
+      OWNER_HR_TRASH_SETTING_KEY,
+      JSON.stringify({ version: 1, items: fixedItems }),
+    ]);
+    expect(
+      (await postJson({ operation: "restore", trashId: moved.trashId, reason: "SYN تنظيف بعد الاختبار" })).status,
+    ).toBe(200);
+  });
+
+  it("protects user accounts (flagging owner_account_protected for owner) and refuses payment/audit_log trash (409)", async () => {
+    // Owner's own account -> explicit owner_account_protected blocker
+    const ownerUserPrev = await postJson({ operation: "preview", entityKind: "user", entityId: ownerSession.userId });
+    expect(ownerUserPrev.status).toBe(200);
+    const ownerPreviewData = await ownerUserPrev.json();
+    expect(ownerPreviewData).toMatchObject({
+      entityKind: "user",
+      entityId: ownerSession.userId,
       eligible: false,
-      readOnly: true,
+      liveMutationEnabled: false,
       recommendedAlternative: "archive_deactivate",
     });
+    expect(ownerPreviewData.blockers).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          code: "owner_account_protected",
+          message: "حساب المالك المحمي مصون ولا يجوز حذفه أو تعطيله.",
+        }),
+      ]),
+    );
 
-    const paymentPrev = await postJson({ operation: "preview", entityKind: "payment", entityId: 99 });
-    expect(paymentPrev.status).toBe(200);
-    expect(await paymentPrev.json()).toMatchObject({
-      entityKind: "payment",
+    // Non-owner user account -> clean deactivate blocker pointing to /settings/users
+    const otherUserPrev = await postJson({ operation: "preview", entityKind: "user", entityId: adminOnlySession.userId });
+    expect(otherUserPrev.status).toBe(200);
+    const otherUserData = await otherUserPrev.json();
+    expect(otherUserData).toMatchObject({
+      entityKind: "user",
       eligible: false,
-      recommendedAlternative: "reverse_counter_entry",
+      liveMutationEnabled: false,
+      recommendedAlternative: "archive_deactivate",
     });
+    expect(otherUserData.blockers[0]?.message).toContain("/settings/users");
 
-    const auditPrev = await postJson({ operation: "preview", entityKind: "audit_log", entityId: 1 });
-    expect(auditPrev.status).toBe(200);
-    expect(await auditPrev.json()).toMatchObject({
-      entityKind: "audit_log",
-      eligible: false,
-      recommendedAlternative: "protected_immutable",
-    });
+    // Protected kinds preview & 409 on trash
+    for (const [kind, expectedAlt] of [
+      ["user", "archive_deactivate"],
+      ["payment", "reverse_counter_entry"],
+      ["audit_log", "protected_immutable"],
+    ] as const) {
+      const entityId = kind === "user" ? 12 : 1;
+      const prev = await postJson({ operation: "preview", entityKind: kind, entityId });
+      expect(prev.status).toBe(200);
+      expect(await prev.json()).toMatchObject({
+        entityKind: kind,
+        eligible: false,
+        liveMutationEnabled: false,
+        recommendedAlternative: expectedAlt,
+      });
 
-    const refused = await postJson({
-      operation: "trash",
-      entityKind: "patient",
-      entityId: patientId,
-      version: "v1",
-      reason: "SYN محاولة نقل مريض",
-    });
-    expect(refused.status).toBe(409);
-  });
-
-  it("soft-trashes and restores draft contract without hard-delete, writing audit rows and refusing expired override", async () => {
-    const prevRes = await postJson({ operation: "preview", entityKind: "hr_contract", entityId: draftContractId });
-    const prev = await prevRes.json();
-    expect(prev).toMatchObject({
-      entityKind: "hr_contract",
-      entityId: draftContractId,
-      eligible: true,
-      liveMutationEnabled: true,
-      retentionDays: 30,
-      autoPurge: false,
-    });
-
-    const moveRes = await postJson({
-      operation: "trash",
-      entityKind: "hr_contract",
-      entityId: draftContractId,
-      version: prev.version,
-      reason: "SYN مسودة تجريبية مكررة",
-    });
-    expect(moveRes.status).toBe(200);
-    const moved = await moveRes.json();
-
-    expect((await activeContracts(draftContractId)).rows).toEqual([]);
-    expect((await db.query("SELECT id, status FROM hr_contracts WHERE id = $1", [draftContractId])).rows).toEqual([
-      { id: draftContractId, status: "draft" },
-    ]);
-
-    const overrideRefused = await postJson({
-      operation: "restore",
-      trashId: moved.trashId,
-      reason: "SYN محاولة تجاوز المهلة",
-      allowExpiredOverride: true,
-    });
-    expect(overrideRefused.status).toBe(409);
-
-    const restoreRes = await postJson({
-      operation: "restore",
-      trashId: moved.trashId,
-      reason: "SYN استعادة المسودة",
-    });
-    expect(restoreRes.status).toBe(200);
-    expect((await activeContracts(draftContractId)).rows).toEqual([{ id: draftContractId, status: "draft" }]);
-
-    expect((await db.query("SELECT action FROM qa_audit ORDER BY action")).rows).toEqual([
-      { action: "hr.contract.restore" },
-      { action: "hr.contract.trash" },
-    ]);
+      const refused = await postJson({
+        operation: "trash",
+        entityKind: kind,
+        entityId,
+        version: "v1",
+        reason: `SYN محاولة نقل ${kind}`,
+      });
+      expect(refused.status).toBe(409);
+    }
   });
 
   it("rolls back if owner proof changes mid-transaction", async () => {
-    const prev = await (await postJson({ operation: "preview", entityKind: "hr_contract", entityId: draftContractId })).json();
+    const prev = await (await postJson({ operation: "preview", entityKind: "patient", entityId: cleanPatientId })).json();
     const auditBefore = await db.query("SELECT count(*)::int AS n FROM qa_audit");
     mock.owner
       .mockResolvedValueOnce(verifiedOwner)
@@ -255,13 +676,13 @@ describe("Owner Trash unified policy & API parity (synthetic)", () => {
 
     const res = await postJson({
       operation: "trash",
-      entityKind: "hr_contract",
-      entityId: draftContractId,
+      entityKind: "patient",
+      entityId: cleanPatientId,
       version: prev.version,
       reason: "SYN دوران إثبات الملكية",
     });
     expect(res.status).toBe(403);
-    expect((await activeContracts(draftContractId)).rows).toHaveLength(1);
+    expect((await activePatients(cleanPatientId)).rows).toHaveLength(1);
     expect((await db.query("SELECT count(*)::int AS n FROM qa_audit")).rows).toEqual(auditBefore.rows);
   });
 });

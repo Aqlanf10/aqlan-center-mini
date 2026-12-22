@@ -1,4 +1,10 @@
 import { DOCTOR_REVOCATION_SQL } from "./doctor-revocation-schema";
+import {
+  sqlExcludeTrashedAppointment,
+  sqlExcludeTrashedLabOrder,
+  sqlExcludeTrashedPatient,
+  sqlExcludeTrashedVisit,
+} from "./owner-hr-trash-sql";
 import { INVOICE_ADVANCE_ALLOCATIONS_SQL } from "./invoice-advance-allocation-schema";
 import { PARITY_BATCH2_RUNTIME_MIGRATIONS } from "./parity-batch2-schemas";
 import { INVENTORY_PARITY_RUNTIME_MIGRATIONS } from "./inventory-parity-schemas";
@@ -2455,6 +2461,7 @@ function toVisit(row: VisitRow): Visit {
  */
 export const TODAY_VISITS_SQL = `SELECT * FROM visits
       WHERE ${onClinicDaySql("arrived_at", "$1", clinicTodaySql("$1"))}
+        AND ${sqlExcludeTrashedVisit("visits.id")}
       ORDER BY arrived_at ASC`;
 
 export async function listTodayVisits(): Promise<Visit[]> {
@@ -2479,6 +2486,7 @@ export async function listVisitsByDate(date: string): Promise<Visit[]> {
   const { rows } = await getPool().query<VisitRow>(
     `SELECT * FROM visits
       WHERE ${onClinicDaySql("arrived_at", "$1", "$2::date")}
+        AND ${sqlExcludeTrashedVisit("visits.id")}
       ORDER BY arrived_at ASC`,
     [CLINIC_TIME_ZONE, date],
   );
@@ -2496,6 +2504,7 @@ export async function listVisitsBetween(from: string, to: string): Promise<Visit
   const { rows } = await getPool().query<VisitRow>(
     `SELECT * FROM visits
       WHERE ${onClinicDaysSql("arrived_at", "$1", "$2::date", "$3::date")}
+        AND ${sqlExcludeTrashedVisit("visits.id")}
       ORDER BY arrived_at ASC`,
     [CLINIC_TIME_ZONE, from, to],
   );
@@ -3337,6 +3346,7 @@ export async function searchPatients(
   const { rows } = await getPool().query<PatientRow>(
     `SELECT id, patient_number, full_name, phone, medical_alert FROM patients
       WHERE ${condition.sql}
+      AND ${sqlExcludeTrashedPatient("patients.id")}
       ${doctorFilter}
       ORDER BY CASE WHEN lower(patient_number) = lower($2) THEN 0
                     WHEN ${normalizedSql("full_name")} LIKE $3 ESCAPE '!' THEN 1
@@ -3400,7 +3410,7 @@ export async function browsePatients(input: {
   const debtors = input.filter === "debt" ? toBalances(await computeDebtRows(null)) : null;
 
   const params: unknown[] = [input.today];
-  const where: string[] = [];
+  const where: string[] = [sqlExcludeTrashedPatient("patients.id")];
   const scoped = typeof input.doctorPartyId === "number" && input.doctorPartyId > 0;
   if (scoped) {
     params.push(input.doctorPartyId);
@@ -3509,12 +3519,13 @@ export async function listPatients(
   await ensureSchema();
   const pool = getPool();
   const scoped = typeof doctorPartyId === "number" && doctorPartyId > 0;
+  const notTrashed = sqlExcludeTrashedPatient("patients.id");
   const doctorFilter = scoped
-    ? ` WHERE ${DOCTOR_PATIENT_CONDITION.replaceAll(":doc", "$3")}`
-    : "";
+    ? ` WHERE ${notTrashed} AND ${DOCTOR_PATIENT_CONDITION.replaceAll(":doc", "$3")}`
+    : ` WHERE ${notTrashed}`;
   const countFilter = scoped
-    ? ` WHERE ${DOCTOR_PATIENT_CONDITION.replaceAll(":doc", "$1")}`
-    : "";
+    ? ` WHERE ${notTrashed} AND ${DOCTOR_PATIENT_CONDITION.replaceAll(":doc", "$1")}`
+    : ` WHERE ${notTrashed}`;
   const [list, counted] = await Promise.all([
     pool.query<PatientRow>(
       `SELECT id, patient_number, full_name, phone, medical_alert FROM patients
@@ -4321,7 +4332,7 @@ const APPOINTMENT_SELECT = `
 export async function listAppointmentsByDate(date: string): Promise<Appointment[]> {
   await ensureSchema();
   const { rows } = await getPool().query<AppointmentRow>(
-    `${APPOINTMENT_SELECT} WHERE a.scheduled_date = $1 ORDER BY a.scheduled_time`,
+    `${APPOINTMENT_SELECT} WHERE a.scheduled_date = $1 AND ${sqlExcludeTrashedAppointment("a.id")} ORDER BY a.scheduled_time`,
     [date],
   );
   return rows.map(toAppointment);
@@ -6278,6 +6289,7 @@ export async function listLabOrders(filters?: {
   // النافذة اليومية (بلا فلاتر): المفتوح + ما رُكّب خلال شهر — أداة عمل لا أرشيف.
   if (!hasFilters) conditions.push(`(l.status IN ('needed', 'sent', 'in_progress', 'received', 'remake')
             OR l.delivered_at > NOW() - INTERVAL '30 days')`);
+  conditions.push(sqlExcludeTrashedLabOrder("l.id"));
   const whereClause = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
   const limitClause = `LIMIT ${filters?.limit ? Math.min(filters.limit, 500) : 300}`;
 

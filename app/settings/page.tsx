@@ -11,9 +11,11 @@ import { OwnerIdentityCard } from "@/components/settings/OwnerIdentityCard";
 import { PatientNumberingEditor } from "@/components/settings/PatientNumberingEditor";
 import type { PatientNumberingSnapshot } from "@/lib/patient-numbering";
 import { AnnouncementsManager } from "@/components/AnnouncementsManager";
+import { OwnerTrashModal } from "@/components/hr/OwnerTrashModal";
 import { InstallApp } from "@/components/InstallApp";
 import { PageHeader } from "@/components/PageHeader";
 import { Modal } from "@/components/Modal";
+import { useSession } from "@/components/SessionProvider";
 import {
   CATEGORY_LABEL,
   definitionsInCategory,
@@ -175,6 +177,7 @@ function SettingInput({ definition, value, onChange }: {
 
 export default function SettingsPage() {
   const router = useRouter();
+  const session = useSession();
   const categories = useMemo(() => visibleCategories(), []);
   const [selectedCategory, setSelectedCategory] = useState<SettingCategory>(categories[0] ?? "general");
   const [snapshot, setSnapshot] = useState<SettingsSnapshot>({ values: {}, versions: {}, secrets: {} });
@@ -189,6 +192,7 @@ export default function SettingsPage() {
   const [success, setSuccess] = useState<string | null>(null);
   const [editor, setEditor] = useState<EditorState | null>(null);
   const [numberingLockMessage, setNumberingLockMessage] = useState<string | null>(null);
+  const [ownerTrashOpen, setOwnerTrashOpen] = useState(false);
 
   const fetchSnapshot = useCallback(async (): Promise<SettingsSnapshot> => {
     const response = await fetch("/api/settings", { cache: "no-store" });
@@ -352,7 +356,17 @@ export default function SettingsPage() {
           <p className="text-sm font-black text-navy-950">{displayName ? `مرحبًا ${displayName}` : "إدارة إعدادات المركز"}</p>
           <p className="mt-1 text-xs text-slate-500">{role && canManageCategory(role, "general") ? "يمكنك تعديل الفئات المصرح بها. التغييرات الحساسة تُسجّل مع سببها." : "عرض للقراءة فقط حسب صلاحيات حسابك."}</p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {session?.isOwner === true ? (
+            <button
+              type="button"
+              onClick={() => setOwnerTrashOpen(true)}
+              data-testid="settings-open-owner-trash"
+              className="rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-extrabold text-amber-900 hover:bg-amber-100"
+            >
+              🗑️ سلة محذوفات المالك (30 يومًا)
+            </button>
+          ) : null}
           <Link href="/settings/plan-templates" className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50">قوالب الخطط</Link>
           {canViewHistory ? <Link href="/settings/history" className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50">سجل التغييرات</Link> : null}
           <button type="button" onClick={() => void load()} className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50">تحديث</button>
@@ -628,6 +642,7 @@ export default function SettingsPage() {
           </section>
         </Modal>
       ) : null}
+      <OwnerTrashModal open={ownerTrashOpen} onClose={() => setOwnerTrashOpen(false)} />
     </main>
   );
 }

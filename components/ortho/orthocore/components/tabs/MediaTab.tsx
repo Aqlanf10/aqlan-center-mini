@@ -11,7 +11,9 @@ import {
   Eye,
   FileBox,
   LayoutGrid,
+  RefreshCw,
   Scan,
+  Trash2,
   Upload,
   X,
 } from 'lucide-react';
@@ -36,6 +38,14 @@ interface MediaTabProps {
   onChange: (next: PatientCase, timelineMsg?: { ar: string; en: string }) => void;
   scannerFor?: (url?: string) => ScannerBinding | undefined;
   onAppearanceSaved: () => void;
+}
+
+function extractDocumentId(url?: string): number | null {
+  if (!url) return null;
+  const match = /^\/api\/documents\/([1-9]\d*)$/.exec(url);
+  if (!match) return null;
+  const parsed = Number(match[1]);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
 }
 
 export const MediaTab: React.FC<MediaTabProps> = ({
@@ -69,6 +79,235 @@ export const MediaTab: React.FC<MediaTabProps> = ({
   const [dicomOpen, setDicomOpen] = useState<{ open: boolean; url?: string; title?: string; mediaId?: string }>({ open: false });
   const [model3DOpen, setModel3DOpen] = useState<{ open: boolean; url?: string; title?: string }>({ open: false });
   const [uploadError, setUploadError] = useState('');
+
+  // Admin-only audited delete/hide & safe replace for /api/documents/{id} items
+  const isAdminRole = role === 'admin';
+  const [actionBusy, setActionBusy] = useState(false);
+  const [actionStatus, setActionStatus] = useState<string | null>(null);
+  const [actionWarning, setActionWarning] = useState<string | null>(null);
+
+  const [deletingMedia, setDeletingMedia] = useState<MediaRecord | null>(null);
+  const [deleteReason, setDeleteReason] = useState('');
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+
+  const [replacingMedia, setReplacingMedia] = useState<MediaRecord | null>(null);
+  const [replaceFile, setReplaceFile] = useState<File | null>(null);
+  const [replaceTitle, setReplaceTitle] = useState('');
+  const [replaceReason, setReplaceReason] = useState('');
+  const [replaceError, setReplaceError] = useState<string | null>(null);
+
+  const openDeleteModal = (media: MediaRecord) => {
+    setDeletingMedia(media);
+    setDeleteReason('');
+    setDeleteError(null);
+  };
+
+  const closeDeleteModal = () => {
+    if (actionBusy) return;
+    setDeletingMedia(null);
+    setDeleteReason('');
+    setDeleteError(null);
+  };
+
+  const confirmDeleteMedia = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!deletingMedia || actionBusy) return;
+    const docId = extractDocumentId(deletingMedia.originalUrl);
+    if (!docId) return;
+    const reason = deleteReason.trim();
+    if (reason.length < 3) {
+      setDeleteError(tr(lang, 'يرجى كتابة سبب الحذف / الإخفاء (٣ أحرف على الأقل).', 'Please enter a reason (at least 3 characters).'));
+      return;
+    }
+    const target = deletingMedia;
+    setActionBusy(true);
+    setDeleteError(null);
+    setActionStatus(null);
+    setActionWarning(null);
+    try {
+      const response = await fetch(`/api/documents/${docId}`, {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ note: reason }),
+      });
+      const payload = (await response.json().catch(() => null)) as { message?: string } | null;
+      if (!response.ok) {
+        setDeleteError(payload?.message ?? tr(lang, 'تعذّر إخفاء المستند.', 'Failed to hide document.'));
+        return;
+      }
+      const nextMedia = patient.media.map((item) =>
+        item.id === target.id ? { ...item, isHiddenDocument: true } : item,
+      );
+      onChange(
+        { ...patient, media: nextMedia },
+        {
+          ar: `إخفاء سجل وسائط: ${target.title}`,
+          en: `Hidden media record: ${target.title}`,
+        },
+      );
+      onAppearanceSaved();
+      setDeletingMedia(null);
+      setDeleteReason('');
+      setDeleteError(null);
+      if (lightboxMedia?.id === target.id) setLightboxMedia(null);
+      setActionStatus(
+        tr(
+          lang,
+          `تم إخفاء «${target.title}» وتوثيق السبب في سجل التدقيق.`,
+          `Hidden "${target.title}" and logged the reason in the audit trail.`,
+        ),
+      );
+    } catch {
+      setDeleteError(tr(lang, 'تعذّر الاتصال بالخادم.', 'Could not reach the server.'));
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const openReplaceModal = (media: MediaRecord) => {
+    setReplacingMedia(media);
+    setReplaceFile(null);
+    setReplaceTitle(media.title);
+    setReplaceReason(tr(lang, 'استبدال بصورة/مستند أحدث', 'Replaced with an updated image/document'));
+    setReplaceError(null);
+  };
+
+  const closeReplaceModal = () => {
+    if (actionBusy) return;
+    setReplacingMedia(null);
+    setReplaceFile(null);
+    setReplaceTitle('');
+    setReplaceReason('');
+    setReplaceError(null);
+  };
+
+  const confirmReplaceMedia = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!replacingMedia || actionBusy) return;
+    const oldDocId = extractDocumentId(replacingMedia.originalUrl);
+    if (!oldDocId) return;
+    if (!replaceFile) {
+      setReplaceError(tr(lang, 'يرجى اختيار الملف البديل أولًا.', 'Please choose a replacement file first.'));
+      return;
+    }
+    const reason = replaceReason.trim();
+    if (reason.length < 3) {
+      setReplaceError(tr(lang, 'يرجى كتابة سبب الاستبدال (٣ أحرف على الأقل).', 'Please enter a replacement reason (at least 3 characters).'));
+      return;
+    }
+    const oldMedia = replacingMedia;
+    const nextTitle = replaceTitle.trim() || oldMedia.title || replaceFile.name;
+    const uploadDocKind =
+      oldMedia.mediaKind === 'radiograph' || oldMedia.mediaKind === 'dicom'
+        ? 'xray'
+        : oldMedia.mediaKind === 'document' || oldMedia.mediaKind === 'model3d'
+          ? 'other'
+          : 'photo';
+
+    setActionBusy(true);
+    setReplaceError(null);
+    setActionStatus(null);
+    setActionWarning(null);
+    try {
+      // 1) Upload replacement FIRST — if upload fails, old document remains untouched.
+      const uploaded = await api.uploadFile(
+        { patientId, orthoCaseId: oldMedia.orthoCaseId ?? activeCaseId },
+        replaceFile,
+        {
+          title: nextTitle,
+          kind: uploadDocKind,
+          takenOn: oldMedia.captureDate,
+          photoStage: oldMedia.stage,
+          photoView: oldMedia.viewType,
+          note: oldMedia.source,
+        },
+      );
+      if (!uploaded.docId || !uploaded.url) {
+        setReplaceError(tr(lang, 'تعذّر تأكيد رقم المستند البديل. لم يُخفَ المستند القديم.', 'Could not confirm the new document ID. Old record untouched.'));
+        return;
+      }
+
+      const newRecord: MediaRecord = {
+        id: `doc-${uploaded.docId}`,
+        orthoCaseId: oldMedia.orthoCaseId ?? activeCaseId ?? null,
+        title: nextTitle,
+        mediaKind: oldMedia.mediaKind,
+        stage: oldMedia.stage,
+        viewType: oldMedia.viewType,
+        captureDate: oldMedia.captureDate,
+        uploadDate: clinicDateString(new Date(), CLINIC_ZONE_FALLBACK),
+        source: oldMedia.source,
+        notes: oldMedia.notes,
+        originalUrl: uploaded.url,
+        mimeType: uploaded.mimeType,
+        calibration: { isCalibrated: false, pixelsPerMm: null, source: tr(lang, 'غير معاير', 'Uncalibrated'), unit: 'mm' },
+        editorState: {
+          rotationDeg: 0,
+          tiltDeg: 0,
+          brightness: 100,
+          contrast: 100,
+          anonymizeBar: { enabled: false, yPct: 24, hPct: 10 },
+          annotations: [],
+        },
+      };
+
+      // 2) Hide old document with audited replacement note.
+      const hideResponse = await fetch(`/api/documents/${oldDocId}`, {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ note: `استبدال بمستند أحدث (#${uploaded.docId}): ${reason}` }),
+      });
+      const hidePayload = (await hideResponse.json().catch(() => null)) as { message?: string } | null;
+
+      const updatedExisting = hideResponse.ok
+        ? patient.media.map((item) => (item.id === oldMedia.id ? { ...item, isHiddenDocument: true } : item))
+        : patient.media;
+
+      onChange(
+        { ...patient, media: [newRecord, ...updatedExisting] },
+        {
+          ar: `استبدال سجل وسائط: ${oldMedia.title}`,
+          en: `Replaced media record: ${oldMedia.title}`,
+        },
+      );
+      onAppearanceSaved();
+
+      setReplacingMedia(null);
+      setReplaceFile(null);
+      setReplaceTitle('');
+      setReplaceReason('');
+      setReplaceError(null);
+      if (lightboxMedia?.id === oldMedia.id) setLightboxMedia(null);
+
+      if (!hideResponse.ok) {
+        const detail = hidePayload?.message ? ` (${hidePayload.message})` : '';
+        setActionWarning(
+          tr(
+            lang,
+            `تم رفع الملف البديل (#${uploaded.docId}) بنجاح، ولكن تعذّر إخفاء النسخة القديمة لأنها مقفلة${detail}.`,
+            `Replacement (#${uploaded.docId}) uploaded, but the previous record could not be hidden because it is locked${detail}.`,
+          ),
+        );
+        return;
+      }
+
+      setActionStatus(
+        tr(
+          lang,
+          `تم استبدال «${oldMedia.title}» بالملف الجديد (#${uploaded.docId}) وإخفاء النسخة القديمة في سجل التدقيق.`,
+          `Replaced "${oldMedia.title}" with #${uploaded.docId} and hid the previous copy in the audit log.`,
+        ),
+      );
+    } catch (err) {
+      setReplaceError(
+        err instanceof Error
+          ? err.message
+          : tr(lang, 'تعذّر رفع الملف البديل. بقي المستند القديم كما هو.', 'Replacement upload failed. Old record untouched.'),
+      );
+    } finally {
+      setActionBusy(false);
+    }
+  };
 
   const canUpload = canUploadPhotos && (role === 'doctor' || role === 'assistant' || role === 'admin');
   const handleFiles = async (files: FileList | null) => {
@@ -304,16 +543,40 @@ export const MediaTab: React.FC<MediaTabProps> = ({
           onClick={() => setLightboxMedia(null)}
         >
           <div className="relative max-w-5xl w-full space-y-2" onClick={(e) => e.stopPropagation()}>
-            <div className="flex items-center justify-between text-white text-sm">
-              <span className="font-bold">{lightboxMedia.title} ({lightboxMedia.stage})</span>
-              <button
-                type="button"
-                onClick={() => setLightboxMedia(null)}
-                className="rounded-lg bg-white/10 hover:bg-red-600 p-1.5 text-white"
-                aria-label="Close"
-              >
-                <X className="w-4 h-4" />
-              </button>
+            <div className="flex items-center justify-between gap-2 text-white text-sm">
+              <span className="font-bold truncate">{lightboxMedia.title} ({lightboxMedia.stage})</span>
+              <div className="flex items-center gap-2 shrink-0">
+                {isAdminRole && !lightboxMedia.isHiddenDocument && extractDocumentId(lightboxMedia.originalUrl) !== null && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={actionBusy}
+                      onClick={() => openReplaceModal(lightboxMedia)}
+                      className="inline-flex items-center gap-1 rounded-lg bg-indigo-600/90 hover:bg-indigo-600 px-2.5 py-1.5 text-xs font-semibold text-white disabled:opacity-40"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      <span>{tr(lang, 'استبدال', 'Replace')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={actionBusy}
+                      onClick={() => openDeleteModal(lightboxMedia)}
+                      className="inline-flex items-center gap-1 rounded-lg bg-rose-600/90 hover:bg-rose-600 px-2.5 py-1.5 text-xs font-semibold text-white disabled:opacity-40"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>{tr(lang, 'حذف / إخفاء', 'Delete / Hide')}</span>
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setLightboxMedia(null)}
+                  className="rounded-lg bg-white/10 hover:bg-red-600 p-1.5 text-white"
+                  aria-label="Close"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
             </div>
             <img
               src={lightboxMedia.derivedUrl || lightboxMedia.originalUrl}
@@ -481,6 +744,22 @@ export const MediaTab: React.FC<MediaTabProps> = ({
 
       {/* Gallery Filters & Cards */}
       <div className="space-y-4">
+        {actionWarning && (
+          <div role="status" className="flex items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 px-4 py-2 text-xs text-amber-900">
+            <span>{actionWarning}</span>
+            <button type="button" onClick={() => setActionWarning(null)} aria-label="Close" className="font-bold text-amber-800 hover:underline">
+              ×
+            </button>
+          </div>
+        )}
+        {actionStatus && (
+          <div role="status" className="flex items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2 text-xs text-emerald-800">
+            <span>{actionStatus}</span>
+            <button type="button" onClick={() => setActionStatus(null)} aria-label="Close" className="font-bold text-emerald-700 hover:underline">
+              ×
+            </button>
+          </div>
+        )}
         <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg w-fit">
           {(['ALL', 'T0', 'T1', 'T2', 'T3'] as const).map((st) => (
             <button
@@ -576,6 +855,34 @@ export const MediaTab: React.FC<MediaTabProps> = ({
                         <span>{tr(lang, 'فتح النموذج 3D', 'Open 3D Model')}</span>
                       </button>
                     )}
+                    {m.isHiddenDocument ? (
+                      <span className="inline-flex items-center px-2.5 py-1 text-[11px] font-medium rounded-md bg-slate-100 text-slate-500">
+                        {tr(lang, 'مخفيّ في سجل التدقيق', 'Hidden (Audited)')}
+                      </span>
+                    ) : isAdminRole && extractDocumentId(m.originalUrl) !== null ? (
+                      <>
+                        <button
+                          type="button"
+                          disabled={actionBusy}
+                          data-testid={`media-replace-btn-${extractDocumentId(m.originalUrl)}`}
+                          onClick={() => openReplaceModal(m)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium bg-indigo-50 hover:bg-indigo-100 text-indigo-800 rounded-lg disabled:opacity-40"
+                        >
+                          <RefreshCw className="w-3.5 h-3.5" />
+                          <span>{tr(lang, 'استبدال', 'Replace')}</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={actionBusy}
+                          data-testid={`media-delete-btn-${extractDocumentId(m.originalUrl)}`}
+                          onClick={() => openDeleteModal(m)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium bg-rose-50 hover:bg-rose-100 text-rose-700 rounded-lg disabled:opacity-40"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>{tr(lang, 'حذف / إخفاء', 'Delete / Hide')}</span>
+                        </button>
+                      </>
+                    ) : null}
                   </div>
                 </div>
               </div>
@@ -638,6 +945,185 @@ export const MediaTab: React.FC<MediaTabProps> = ({
             ))}
           </div>
         </details>
+      )}
+
+      {deletingMedia && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          dir={lang === 'ar' ? 'rtl' : 'ltr'}
+          data-testid="media-delete-modal"
+          aria-label={tr(lang, `حذف / إخفاء ${deletingMedia.title}`, `Delete / Hide ${deletingMedia.title}`)}
+          onClick={closeDeleteModal}
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/70 p-4"
+        >
+          <form
+            onSubmit={confirmDeleteMedia}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md space-y-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-xl"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <h3 className="text-sm font-bold text-slate-900">
+                  {tr(lang, 'حذف / إخفاء سجل الوسائط', 'Delete / Hide Media Record')}
+                </h3>
+                <p className="mt-0.5 truncate text-xs text-slate-600">{deletingMedia.title} ({deletingMedia.stage})</p>
+              </div>
+              <button type="button" onClick={closeDeleteModal} disabled={actionBusy} aria-label="Close" className="rounded-lg p-1 text-slate-500 hover:bg-slate-100">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs leading-5 text-slate-700">
+              {tr(
+                lang,
+                'سيتم إخفاء الصورة/المستند من القائمة النشطة مع حفظ النسخة الأصلية وسبب الإخفاء في سجل التدقيق.',
+                'This media file will be hidden from active views while preserving the original file and reason in the audit log.',
+              )}
+            </p>
+            <label className="block">
+              <span className="mb-1 block text-xs font-semibold text-slate-700">
+                {tr(lang, 'سبب الحذف / الإخفاء (إلزامي)', 'Reason (Required)')}
+              </span>
+              <input
+                type="text"
+                value={deleteReason}
+                onChange={(e) => setDeleteReason(e.target.value)}
+                required
+                minLength={3}
+                disabled={actionBusy}
+                placeholder={tr(lang, 'مثال: صورة مكررة أو غير واضحة', 'e.g. Duplicate or blurry capture')}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+              />
+            </label>
+            {deleteError && (
+              <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">
+                {deleteError}
+              </p>
+            )}
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button type="button" onClick={closeDeleteModal} disabled={actionBusy} className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700">
+                {tr(lang, 'إلغاء', 'Cancel')}
+              </button>
+              <button
+                type="submit"
+                disabled={actionBusy || deleteReason.trim().length < 3}
+                className="rounded-lg bg-rose-600 hover:bg-rose-700 px-3.5 py-1.5 text-xs font-semibold text-white disabled:opacity-40"
+              >
+                {actionBusy ? tr(lang, 'جارٍ الإخفاء...', 'Hiding...') : tr(lang, 'تأكيد الحذف / الإخفاء', 'Confirm Hide')}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {replacingMedia && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          dir={lang === 'ar' ? 'rtl' : 'ltr'}
+          data-testid="media-replace-modal"
+          aria-label={tr(lang, `استبدال ${replacingMedia.title}`, `Replace ${replacingMedia.title}`)}
+          onClick={closeReplaceModal}
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/70 p-4"
+        >
+          <form
+            onSubmit={confirmReplaceMedia}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md space-y-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-xl"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <h3 className="text-sm font-bold text-slate-900">
+                  {tr(lang, 'استبدال سجل وسائط', 'Replace Media Record')}
+                </h3>
+                <p className="mt-0.5 truncate text-xs text-slate-600">{replacingMedia.title} ({replacingMedia.stage})</p>
+              </div>
+              <button type="button" onClick={closeReplaceModal} disabled={actionBusy} aria-label="Close" className="rounded-lg p-1 text-slate-500 hover:bg-slate-100">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs leading-5 text-slate-700">
+              {tr(
+                lang,
+                'سيتم رفع الملف البديل أولًا مع الحفاظ على المرحلة والمنظر، ثم إخفاء النسخة القديمة في سجل التدقيق.',
+                'The replacement file is uploaded first preserving stage and view metadata, then the old record is safely hidden.',
+              )}
+            </p>
+            <div className="space-y-2 rounded-xl border border-dashed border-slate-300 bg-slate-50 p-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 cursor-pointer hover:bg-slate-100">
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>{tr(lang, 'اختيار ملف بديل', 'Choose File')}</span>
+                  <input
+                    type="file"
+                    accept="image/*,.dcm,.stl,.obj,.pdf"
+                    disabled={actionBusy}
+                    className="hidden"
+                    onChange={(e) => setReplaceFile(e.target.files?.[0] ?? null)}
+                  />
+                </label>
+                <label className="inline-flex items-center gap-1.5 rounded-lg bg-slate-200 hover:bg-slate-300 px-3 py-1.5 text-xs font-medium text-slate-800 cursor-pointer">
+                  <Camera className="w-3.5 h-3.5" />
+                  <span>{tr(lang, 'الكاميرا', 'Camera')}</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    capture="environment"
+                    disabled={actionBusy}
+                    className="hidden"
+                    onChange={(e) => setReplaceFile(e.target.files?.[0] ?? null)}
+                  />
+                </label>
+              </div>
+              <p className="truncate text-[11px] text-slate-600">
+                {replaceFile ? replaceFile.name : tr(lang, 'لم يُختَر ملف بديل بعد', 'No replacement file selected yet')}
+              </p>
+            </div>
+            <label className="block">
+              <span className="mb-1 block text-xs font-semibold text-slate-700">
+                {tr(lang, 'عنوان الملف البديل', 'Replacement Title')}
+              </span>
+              <input
+                type="text"
+                value={replaceTitle}
+                onChange={(e) => setReplaceTitle(e.target.value)}
+                disabled={actionBusy}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+              />
+            </label>
+            <label className="block">
+              <span className="mb-1 block text-xs font-semibold text-slate-700">
+                {tr(lang, 'سبب الاستبدال (إلزامي)', 'Replacement Reason (Required)')}
+              </span>
+              <input
+                type="text"
+                value={replaceReason}
+                onChange={(e) => setReplaceReason(e.target.value)}
+                required
+                minLength={3}
+                disabled={actionBusy}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+              />
+            </label>
+            {replaceError && (
+              <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">
+                {replaceError}
+              </p>
+            )}
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button type="button" onClick={closeReplaceModal} disabled={actionBusy} className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700">
+                {tr(lang, 'إلغاء', 'Cancel')}
+              </button>
+              <button
+                type="submit"
+                disabled={actionBusy || !replaceFile || replaceReason.trim().length < 3}
+                className="rounded-lg bg-indigo-700 hover:bg-indigo-800 px-3.5 py-1.5 text-xs font-semibold text-white disabled:opacity-40"
+              >
+                {actionBusy ? tr(lang, 'جارٍ الاستبدال...', 'Replacing...') : tr(lang, 'تأكيد الاستبدال', 'Confirm Replace')}
+              </button>
+            </div>
+          </form>
+        </div>
       )}
 
       {/* Specialized Modals */}

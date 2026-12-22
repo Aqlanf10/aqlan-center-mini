@@ -4,6 +4,8 @@ import { filterStaffRows, staffListPage, type StaffStatusFilter } from "@/lib/st
 import { Shield } from "lucide-react";
 import { canOpenStaffPermissionsWorkspace } from "@/lib/staff-permissions-workspace";
 import StaffPermissionsSection from "@/components/settings/StaffPermissionsSection";
+import { OwnerTrashModal } from "@/components/hr/OwnerTrashModal";
+import { OwnerRecordActionMenu } from "@/components/owner/OwnerRecordActionMenu";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ROLES, ROLE_HINT, ROLE_LABEL, type Role } from "@/lib/roles";
 import { friendlyDateLong } from "@/lib/reminders";
@@ -99,6 +101,7 @@ export default function UsersAndDoctorsPage() {
 
   // Dialogs
   const [adding, setAdding] = useState(false);
+  const [ownerTrashOpen, setOwnerTrashOpen] = useState(false);
   const [editingUser, setEditingUser] = useState<StaffAccount | null>(null);
   const [focusPassword, setFocusPassword] = useState(false);
   const [activeEditorTab, setActiveEditorTab] = useState<"basic" | "permissions" | "commission">("basic");
@@ -443,6 +446,24 @@ export default function UsersAndDoctorsPage() {
     }
   };
 
+  const toggleActive = async (target: StaffAccount) => {
+    if (target.isBoundOwner) return;
+    const ok = await send(() =>
+      fetch(`/api/users/${target.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ isActive: !target.isActive }),
+      }),
+    );
+    if (ok) {
+      setSuccess(
+        target.isActive
+          ? `تم تعطيل حساب ${target.displayName} بأمان دون مسح تاريخ التدقيق.`
+          : `تم تفعيل حساب ${target.displayName} بنجاح.`,
+      );
+    }
+  };
+
   const handleSaveEdit = async () => {
     const owner = editForm.owner;
     if (!editingUser || !owner || editorOwner.current !== owner) return;
@@ -555,10 +576,21 @@ export default function UsersAndDoctorsPage() {
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {viewerIsOwner && (
-            <button type="button" disabled={permissionsNavigationBlocked || !!editingUser} onClick={() => permissionsPanelOpen ? setPermissionsPanelOpen(false) : openPermissionsWorkspace()} className="inline-flex items-center gap-2 rounded-xl border border-blue-200 bg-blue-50 px-3.5 py-2 text-xs font-bold text-blue-900 disabled:opacity-50">
-              <Shield aria-hidden="true" className="h-4 w-4" />
-              {permissionsPanelOpen ? "العودة لقائمة الحسابات" : "لوحة صلاحيات الوحدات"}
-            </button>
+            <>
+              <button
+                type="button"
+                disabled={permissionsNavigationBlocked || !!editingUser}
+                onClick={() => setOwnerTrashOpen(true)}
+                data-testid="users-open-owner-trash"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2 text-xs font-extrabold text-amber-900 hover:bg-amber-100 disabled:opacity-50"
+              >
+                🗑️ سلة محذوفات المالك (30 يومًا)
+              </button>
+              <button type="button" disabled={permissionsNavigationBlocked || !!editingUser} onClick={() => permissionsPanelOpen ? setPermissionsPanelOpen(false) : openPermissionsWorkspace()} className="inline-flex items-center gap-2 rounded-xl border border-blue-200 bg-blue-50 px-3.5 py-2 text-xs font-bold text-blue-900 disabled:opacity-50">
+                <Shield aria-hidden="true" className="h-4 w-4" />
+                {permissionsPanelOpen ? "العودة لقائمة الحسابات" : "لوحة صلاحيات الوحدات"}
+              </button>
+            </>
           )}
           <a
             href="/settings"
@@ -1053,6 +1085,18 @@ export default function UsersAndDoctorsPage() {
                         >
                           تعديل الملف
                         </button>
+                        {viewerIsOwner && !user.isBoundOwner ? (
+                          <OwnerRecordActionMenu
+                            isOwner={viewerIsOwner}
+                            entityKind="user"
+                            entityId={user.id}
+                            entityLabel={`${user.displayName} (@${user.username})`}
+                            alternativeButtonLabel={user.isActive ? "تعطيل الحساب بأمان" : "تفعيل الحساب"}
+                            onTriggerAlternative={() => {
+                              void toggleActive(user);
+                            }}
+                          />
+                        ) : null}
                       </>
                     )}
                   </div>
@@ -3306,6 +3350,13 @@ export default function UsersAndDoctorsPage() {
           </div>
         </div>
       )}
+      {viewerIsOwner ? (
+        <OwnerTrashModal
+          open={ownerTrashOpen}
+          onClose={() => setOwnerTrashOpen(false)}
+          onChanged={() => void load()}
+        />
+      ) : null}
     </main>
   );
 }

@@ -64,6 +64,7 @@ import { useDismissibleDetails } from "@/components/useDismissibleDetails";
 import { CLINIC_BASE_CURRENCY, CURRENCY_LABEL, formatMoney, type Currency } from "@/lib/money";
 import { nextStep } from "@/lib/workflow";
 import { useSession, useSessionActions } from "@/components/SessionProvider";
+import { OwnerRecordActionMenu } from "@/components/owner/OwnerRecordActionMenu";
 import { useSetting } from "@/components/SettingsProvider";
 import { isAdmin, canViewMoney, canHandleMoney } from "@/lib/roles";
 import { readPatientAccountHeader } from "@/lib/patient-account-header";
@@ -914,6 +915,13 @@ function PatientFileWorkspace({ id, checkoutVisitRequest }: { id: string; checko
             </button>
 
             {/* القائمة المنسدلة: المزيد */}
+            <OwnerRecordActionMenu
+              entityKind="patient"
+              entityId={patient.id}
+              entityLabel={patient.fullName}
+              triggerLabel="سلة المالك"
+              onCompleted={() => router.push("/patients")}
+            />
             <details ref={moreMenu.ref} className="relative" open={moreOpen} onKeyDown={moreMenu.onKeyDown} data-testid="patient-more-actions">
               <summary onClick={moreMenu.onSummaryClick} aria-expanded={moreOpen} aria-controls="patient-more-actions-panel"
                 className="cursor-pointer list-none rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-navy-800 hover:bg-slate-50">

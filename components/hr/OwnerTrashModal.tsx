@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { RefreshCw, RotateCcw, Search, ShieldAlert, Trash2, X } from "lucide-react";
 import {
   OWNER_RECORD_POLICY_CATALOG,
+  OWNER_TRASH_ELIGIBLE_KINDS,
   OWNER_TRASH_MODULES,
   type OwnerRecordEntityKind,
   type OwnerTrashModuleKey,
@@ -12,6 +13,60 @@ import type {
   OwnerTrashBinView,
   OwnerTrashImpactPreview,
 } from "@/lib/owner-trash-service";
+
+interface OwnerTrashCandidatesView {
+  readonly draftContracts?: ReadonlyArray<{
+    readonly id: number;
+    readonly contractNumber: string;
+    readonly title: string;
+    readonly status: string;
+    readonly staffName?: string | null;
+  }>;
+  readonly staffProfiles?: ReadonlyArray<{
+    readonly id: number;
+    readonly fullName: string;
+    readonly jobTitle?: string | null;
+    readonly hasLinkedAccount?: boolean;
+  }>;
+  readonly patients?: ReadonlyArray<{
+    readonly id: number;
+    readonly patientNumber?: string | null;
+    readonly fullName: string;
+    readonly phone?: string | null;
+  }>;
+  readonly appointments?: ReadonlyArray<{
+    readonly id: number;
+    readonly scheduledDate: string;
+    readonly scheduledTime: string;
+    readonly patientName: string;
+    readonly status: string;
+  }>;
+  readonly visits?: ReadonlyArray<{
+    readonly id: number;
+    readonly visitDate: string;
+    readonly patientName: string;
+    readonly status: string;
+  }>;
+  readonly labOrders?: ReadonlyArray<{
+    readonly id: number;
+    readonly workType: string;
+    readonly labName?: string | null;
+    readonly patientName: string;
+    readonly status: string;
+  }>;
+}
+
+type OwnerTrashModalItem = Omit<OwnerTrashBinView["activeItems"][number], "entityKind"> & {
+  readonly entityKind: OwnerRecordEntityKind;
+  readonly trashedByUsername?: string | null;
+  readonly restoreReason?: string | null;
+};
+
+type OwnerTrashModalBinView = Omit<OwnerTrashBinView, "activeItems" | "restoredHistory"> & {
+  readonly activeItems: readonly OwnerTrashModalItem[];
+  readonly restoredHistory: readonly OwnerTrashModalItem[];
+  readonly candidates?: OwnerTrashCandidatesView;
+};
 
 function formatDateTime(iso: string | null): string {
   if (!iso) return "—";
@@ -43,7 +98,7 @@ export function OwnerTrashModal({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
-  const [bin, setBin] = useState<OwnerTrashBinView | null>(null);
+  const [bin, setBin] = useState<OwnerTrashModalBinView | null>(null);
 
   const [selectedModule, setSelectedModule] = useState<OwnerTrashModuleKey | "all">("hr");
   const [entityKind, setEntityKind] = useState<OwnerRecordEntityKind>("hr_contract");
@@ -52,6 +107,7 @@ export function OwnerTrashModal({
   const [moveReason, setMoveReason] = useState("");
 
   const [binModuleFilter, setBinModuleFilter] = useState<OwnerTrashModuleKey | "all">("all");
+  const [binEntityFilter, setBinEntityFilter] = useState<OwnerRecordEntityKind | "all">("all");
   const [binSearch, setBinSearch] = useState("");
 
   const [restoreTargetId, setRestoreTargetId] = useState<string | null>(null);
@@ -70,7 +126,7 @@ export function OwnerTrashModal({
         setError(data.message ?? "تعذّر تحميل سلة محذوفات المالك.");
         return;
       }
-      setBin(data as OwnerTrashBinView);
+      setBin(data as OwnerTrashModalBinView);
     } catch {
       setError("حدث خطأ في الاتصال أثناء تحميل سلة محذوفات المالك.");
     } finally {
@@ -93,7 +149,7 @@ export function OwnerTrashModal({
         setPreview(null);
         setRestoreTargetId(null);
         setMessage(null);
-        setBin(data as OwnerTrashBinView);
+        setBin(data as OwnerTrashModalBinView);
       })
       .catch(() => {
         if (!cancelled) {
@@ -114,19 +170,57 @@ export function OwnerTrashModal({
     ? entityKind
     : (kindsForSelectedModule[0]?.entityKind ?? "hr_contract");
 
+  const liveMutationKindsSet = useMemo(
+    () => new Set<string>(bin?.liveMutationKinds ?? OWNER_TRASH_ELIGIBLE_KINDS),
+    [bin],
+  );
+
   const candidateOptions = useMemo(() => {
-    if (!bin || activeEntityKind !== "hr_contract") {
-      return [] as Array<{ id: number; label: string }>;
+    if (!bin) return [] as Array<{ id: number; label: string }>;
+    if (activeEntityKind === "hr_contract") {
+      const contracts = bin.candidates?.draftContracts ?? bin.draftContracts ?? [];
+      return contracts.map((c) => ({
+        id: c.id,
+        label: `#${c.id} · ${c.contractNumber} — ${c.title}${"staffName" in c && c.staffName ? ` (${c.staffName})` : ""}`,
+      }));
     }
-    return bin.draftContracts.map((c) => ({
-      id: c.id,
-      label: `#${c.id} · ${c.contractNumber} — ${c.title}`,
-    }));
+    if (activeEntityKind === "hr_staff") {
+      return (bin.candidates?.staffProfiles ?? []).map((st) => ({
+        id: st.id,
+        label: `#${st.id} · ${st.fullName}${st.jobTitle ? ` — ${st.jobTitle}` : ""}${st.hasLinkedAccount ? " [مرتبط بحساب]" : ""}`,
+      }));
+    }
+    if (activeEntityKind === "patient") {
+      return (bin.candidates?.patients ?? []).map((p) => ({
+        id: p.id,
+        label: `#${p.id} · ${p.patientNumber ?? "بدون رقم"} — ${p.fullName}${p.phone ? ` (${p.phone})` : ""}`,
+      }));
+    }
+    if (activeEntityKind === "appointment") {
+      return (bin.candidates?.appointments ?? []).map((a) => ({
+        id: a.id,
+        label: `#${a.id} · ${a.scheduledDate} ${a.scheduledTime} — ${a.patientName} [${a.status}]`,
+      }));
+    }
+    if (activeEntityKind === "visit") {
+      return (bin.candidates?.visits ?? []).map((v) => ({
+        id: v.id,
+        label: `#${v.id} · ${v.visitDate} — ${v.patientName} [${v.status}]`,
+      }));
+    }
+    if (activeEntityKind === "lab_order") {
+      return (bin.candidates?.labOrders ?? []).map((l) => ({
+        id: l.id,
+        label: `#${l.id} · ${l.workType}${l.labName ? ` (${l.labName})` : ""} — ${l.patientName} [${l.status}]`,
+      }));
+    }
+    return [] as Array<{ id: number; label: string }>;
   }, [bin, activeEntityKind]);
 
   const matchesSearchAndModule = useCallback(
-    (item: OwnerTrashBinView["activeItems"][number]) => {
+    (item: OwnerTrashModalItem) => {
       if (binModuleFilter !== "all" && item.moduleKey !== binModuleFilter) return false;
+      if (binEntityFilter !== "all" && item.entityKind !== binEntityFilter) return false;
       const q = binSearch.trim().toLowerCase();
       if (!q) return true;
       return (
@@ -135,10 +229,11 @@ export function OwnerTrashModal({
         String(item.entityId).includes(q) ||
         `#${item.entityId}`.includes(q) ||
         item.trashId.toLowerCase().includes(q) ||
-        item.reason.toLowerCase().includes(q)
+        item.reason.toLowerCase().includes(q) ||
+        (item.restoreReason ?? "").toLowerCase().includes(q)
       );
     },
-    [binModuleFilter, binSearch],
+    [binModuleFilter, binEntityFilter, binSearch],
   );
 
   const filteredActiveItems = useMemo(
@@ -210,7 +305,7 @@ export function OwnerTrashModal({
         if (data.code === "stale_preview") setPreview(null);
         return;
       }
-      setMessage(data.summaryAr ?? "نُقلت المسودة إلى سلة المحذوفات دون حذف نهائي.");
+      setMessage(data.summaryAr ?? "نُقل السجل إلى سلة المحذوفات دون حذف نهائي.");
       setPreview(null);
       setMoveReason("");
       setSelectedEntityId("");
@@ -276,7 +371,7 @@ export function OwnerTrashModal({
               <span>سلة محذوفات واستعادة المالك (مهلة 30 يومًا دون مسح تلقائي)</span>
             </div>
             <p className="text-[11px] leading-5 text-slate-600 [overflow-wrap:anywhere]">
-              النقل والاستعادة مفعّلان حاليًا لمسودات العقود فقط، بينما بقية السجلات تعرض معاينة السياسة والبديل النظامي دون حذف صلب.
+              سلة واحدة وسياسة مختلفة حسب السجل: السجلات النظيفة غير المرتبطة (مسودات العقود، ملفات الطاقم، المرضى، المواعيد، الزيارات، وأوامر المختبر) تُنقل وتُستعاد بنفس معرّفها الأصلي، بينما الفواتير وسندات القبض والصرف والبيانات التاريخية محمية وتُدار بالإبطال العكسي أو الأرشفة فقط.
             </p>
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
@@ -359,7 +454,10 @@ export function OwnerTrashModal({
               >
                 {kindsForSelectedModule.map((k) => (
                   <option key={k.entityKind} value={k.entityKind}>
-                    {k.entityLabelAr} {k.entityKind === "hr_contract" ? "(قابل للسلة)" : "(معاينة سياسة)"}
+                    {k.entityLabelAr}{" "}
+                    {k.supportsSoftTrashWhenClean || liveMutationKindsSet.has(k.entityKind)
+                      ? "(قابل للسلة)"
+                      : "(محمي/أرشفة)"}
                   </option>
                 ))}
               </select>
@@ -382,7 +480,7 @@ export function OwnerTrashModal({
                     }}
                     className="min-h-10 min-w-0 w-full max-w-full flex-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-normal"
                   >
-                    <option value="">اختر من المسودات المتاحة...</option>
+                    <option value="">اختر من السجلات المتاحة...</option>
                     {candidateOptions.map((c) => (
                       <option key={c.id} value={String(c.id)}>
                         {c.label}
@@ -416,20 +514,45 @@ export function OwnerTrashModal({
                 </button>
               </div>
               {candidateOptions.length > 0 && (
-                <div className="flex min-w-0 w-full max-w-full flex-wrap items-center gap-2 pt-0.5 text-[11px] font-normal text-slate-600">
-                  <span className="[overflow-wrap:anywhere]">أو أدخل معرّفًا مباشرًا (#ID):</span>
-                  <input
-                    type="number"
-                    inputMode="numeric"
-                    min={1}
-                    value={selectedEntityId}
-                    onChange={(e) => {
-                      setSelectedEntityId(e.target.value);
-                      setPreview(null);
-                    }}
-                    placeholder="مثال: 42"
-                    className="min-h-8 min-w-0 w-full max-w-[8rem] rounded-lg border border-slate-300 bg-white px-2 py-1"
-                  />
+                <div className="space-y-1.5 pt-0.5">
+                  <div className="flex min-w-0 w-full max-w-full flex-wrap gap-1.5" data-testid="owner-trash-candidate-chips">
+                    {candidateOptions.slice(0, 6).map((c) => {
+                      const active = selectedEntityId === String(c.id);
+                      return (
+                        <button
+                          key={c.id}
+                          type="button"
+                          onClick={() => {
+                            setSelectedEntityId(String(c.id));
+                            setPreview(null);
+                            setError(null);
+                          }}
+                          className={`max-w-full truncate rounded-lg border px-2 py-1 text-[11px] font-bold transition ${
+                            active
+                              ? "border-amber-500 bg-amber-100 text-amber-950"
+                              : "border-slate-200 bg-white text-slate-700 hover:border-amber-300 hover:bg-amber-50"
+                          }`}
+                        >
+                          {c.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div className="flex min-w-0 w-full max-w-full flex-wrap items-center gap-2 text-[11px] font-normal text-slate-600">
+                    <span className="[overflow-wrap:anywhere]">أو أدخل معرّفًا مباشرًا (#ID):</span>
+                    <input
+                      type="number"
+                      inputMode="numeric"
+                      min={1}
+                      value={selectedEntityId}
+                      onChange={(e) => {
+                        setSelectedEntityId(e.target.value);
+                        setPreview(null);
+                      }}
+                      placeholder="مثال: 42"
+                      className="min-h-8 min-w-0 w-full max-w-[8rem] rounded-lg border border-slate-300 bg-white px-2 py-1"
+                    />
+                  </div>
                 </div>
               )}
             </div>
@@ -529,6 +652,20 @@ export function OwnerTrashModal({
                 {OWNER_TRASH_MODULES.map((m) => (
                   <option key={m.key} value={m.key}>
                     {m.labelAr}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={binEntityFilter}
+                onChange={(e) => setBinEntityFilter(e.target.value as OwnerRecordEntityKind | "all")}
+                aria-label="تصفية حسب نوع السجل"
+                data-testid="owner-trash-entity-filter"
+                className="min-h-8 min-w-0 w-full max-w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] sm:w-auto"
+              >
+                <option value="all">كل الأنواع (6)</option>
+                {OWNER_TRASH_ELIGIBLE_KINDS.map((kind) => (
+                  <option key={kind} value={kind}>
+                    {OWNER_RECORD_POLICY_CATALOG[kind].entityLabelAr}
                   </option>
                 ))}
               </select>

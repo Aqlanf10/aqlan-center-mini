@@ -11,6 +11,7 @@ import { useSetting } from "@/components/SettingsProvider";
 import { parseFlagList } from "@/lib/patient-identity";
 import { FamilyLinkSuggestion, linkNewPatientToFamily, type FamilyLinkChoice } from "@/components/FamilyLinkSuggestion";
 import { createPatientDuplicateWarningGuard, PATIENT_CREATE_RECHECK, PATIENT_CREATE_UNCERTAIN, type PatientCreateAttempt } from "@/lib/patient-create-warning";
+import { OwnerRecordActionMenu } from "@/components/owner/OwnerRecordActionMenu";
 
 /**
  * المرضى: بحث، وتصفّح، وإنشاء.
@@ -188,10 +189,10 @@ export default function PatientsPage() {
       ) : (
         <ul className="space-y-2">
           {filteredResults.map((patient) => (
-            <li key={patient.id}>
+            <li key={patient.id} className="flex items-center gap-2">
               <a
                 href={`/patients/${patient.id}`}
-                className="flex items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4 hover:border-slate-300 transition-colors shadow-2xs"
+                className="flex min-w-0 flex-1 items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4 hover:border-slate-300 transition-colors shadow-2xs"
               >
                 {patient.photoDocumentId ? (
                   <img src={`/api/documents/${patient.photoDocumentId}`} alt="" loading="lazy"
@@ -236,6 +237,12 @@ export default function PatientsPage() {
                   {patient.patientNumber}
                 </span>
               </a>
+              <OwnerRecordActionMenu
+                entityKind="patient"
+                entityId={patient.id}
+                entityLabel={`${patient.patientNumber} — ${patient.fullName}`}
+                onCompleted={() => void load(query, page)}
+              />
             </li>
           ))}
         </ul>
