@@ -53,6 +53,7 @@ import { RetentionTab } from "./orthocore/components/tabs/RetentionTab";
 import { ReportsTab } from "./orthocore/components/tabs/ReportsTab";
 
 import { canLeaveMiniOrthoPane, MINI_ORTHO_TABS } from "@/lib/mini-unified-ortho-navigation";
+import { Ortho0097GovernanceBar } from "./Ortho0097GovernanceBar";
 
 const clinicalTabs = MINI_ORTHO_TABS;
 
@@ -791,6 +792,7 @@ function PatientWorkspace({
   };
   const livePhase = ORTHO_PHASES.find((p) => p.id === (liveCase?.phase || inferOrthoPhase(orthoCoreDraft)));
   const isBlindOnly = !perms.can("records.read") && perms.can("records.blind_create");
+  const governanceCaseId = liveCase?.id ?? (requestedCaseId !== null && requestedCaseId > 0 ? requestedCaseId : null);
   const canEdit = perms.can("records.edit") || perms.can("records.create");
   const readOnlyForm = activeTab === "plan" ? !perms.can("plan.approve")
     : !canEdit && ["overview", "questionnaire", "exam", "diagnosis", "retention"].includes(activeTab);
@@ -962,6 +964,13 @@ function PatientWorkspace({
             ))}
           </nav>
         </div>
+
+        {governanceCaseId !== null && !isBlindOnly ? (
+          <Ortho0097GovernanceBar
+            key={`ortho-0097-${governanceCaseId}`}
+            caseId={governanceCaseId}
+          />
+        ) : null}
 
         {/* Active Tab Content */}
         {workspaceReadError && activeTab !== "sessions" ? (

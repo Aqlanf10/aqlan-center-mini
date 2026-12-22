@@ -10,6 +10,7 @@ import { canSeeWalkout } from "@/lib/walkout-access";
 import { canReadReceptionHandoff } from "@/lib/reception-handoff";
 import { readReceptionHandoff } from "@/lib/reception-handoff-db";
 import { InvoiceSettlementError } from "@/lib/invoice-settlement-position";
+import { readPatientInsuranceSummary } from "@/lib/insurance-db";
 
 export const dynamic = "force-dynamic";
 
@@ -50,6 +51,35 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
       && clinicDateString(new Date(walkout.signedAt), CLINIC_TIME_ZONE) === today;
     const handoff = canReadReceptionHandoff(session.role) && walkout.signedAt
       ? await readReceptionHandoff(id, walkout) : null;
+    const patientInsurance = walkout.patientId !== null ? await readPatientInsuranceSummary(walkout.patientId) : null;
+    const visitInvoiceInsurance = walkout.invoice && patientInsurance ? patientInsurance.byInvoice[walkout.invoice.id] ?? null : null;
+    const walkoutInsurance = patientInsurance && (visitInvoiceInsurance || patientInsurance.creditBalanceAlerts.length > 0 || patientInsurance.approvals.some((a) => a.status === "active"))
+      ? {
+          visitInvoice: visitInvoiceInsurance
+            ? {
+                invoiceId: visitInvoiceInsurance.invoiceId,
+                invoiceNumber: visitInvoiceInsurance.invoiceNumber,
+                currency: visitInvoiceInsurance.currency,
+                invoiceNetMinor: visitInvoiceInsurance.invoiceNetMinor,
+                insuranceApprovedMinor: visitInvoiceInsurance.insuranceApprovedMinor,
+                patientShareMinor: visitInvoiceInsurance.patientShareMinor,
+                patientSettledMinor: visitInvoiceInsurance.patientSettledMinor,
+                patientRemainingMinor: visitInvoiceInsurance.patientRemainingMinor,
+                patientCreditMinor: visitInvoiceInsurance.patientCreditMinor,
+                hasCreditBalanceAlert: visitInvoiceInsurance.hasCreditBalanceAlert,
+                approvals: visitInvoiceInsurance.approvals.map((a) => ({
+                  id: a.id,
+                  insurerName: a.insurerName,
+                  approvalNumber: a.approvalNumber,
+                  approvalDate: a.approvalDate,
+                  approvedMinor: a.approvedMinor,
+                  currency: a.currency,
+                })),
+              }
+            : null,
+          creditBalanceAlerts: patientInsurance.creditBalanceAlerts,
+        }
+      : null;
     if (session.role === "reception") {
       // The checkout UI also reads the review verdict: redact the underlying
       // clinical lines only after deriving the verdict from the real snapshot.
@@ -62,10 +92,12 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
         nextAppointment: nextAppointment && { date: nextAppointment.date, time: nextAppointment.time },
         checkout: { previous: walkout.checkout.previous, current: walkout.checkout.current, invoicePaidMinor: walkout.checkout.invoicePaidMinor },
         summary, dueRecommendation,
+        ...(walkoutInsurance ? { insurance: walkoutInsurance } : {}),
         ...(handoff ? { receptionHandoff: { status: handoff.status, handledReason: null } } : {}),
       }, { headers: { "Cache-Control": "private, no-store" } });
     }
     return NextResponse.json({ ...walkout, summary, dueRecommendation, signedToday,
+      ...(walkoutInsurance ? { insurance: walkoutInsurance } : {}),
       ...(handoff ? { receptionHandoff: { status: handoff.status, handledReason: handoff.handledReason } } : {}),
     }, { headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {

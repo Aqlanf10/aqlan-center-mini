@@ -17,6 +17,7 @@ import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/rec
 import { canAccessPatient } from "@/lib/patient-access";
 import { listLegacyBalanceArrangements, listLegacyOpeningPositions } from "@/lib/legacy-balance-arrangements-db";
 import { readReceiptProvenance } from "@/lib/receipt-provenance-db";
+import { readPatientInsuranceSummary } from "@/lib/insurance-db";
 
 export const dynamic = "force-dynamic";
 
@@ -53,9 +54,10 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
   try {
     if (session.role === "reception") {
       const expanded = new URL(_request.url).searchParams.get("view") === "account";
-      const [account, settings, installmentRecovery, arrangements] = await Promise.all([
+      const [account, settings, installmentRecovery, arrangements, insurance] = await Promise.all([
         readReceptionPatientAccount(id, session.username, expanded), getSettings(), patientReversedInstallmentRecoveries(id),
         listLegacyBalanceArrangements(id, clinicDateString(new Date(), CLINIC_TIME_ZONE)),
+        readPatientInsuranceSummary(id),
       ]);
       const openingAccess = openingBalanceAccess(session.role, settings["finance.reception_adds_opening_balance"] === "true");
       const legacy = {
@@ -69,6 +71,10 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
       };
       if (expanded && account.invoiceWorkspace) {
         const ledger = account.invoiceWorkspace;
+        const enrichedInvoices = ledger.invoices.map((invoice) => {
+          const approved = insurance.byInvoice[invoice.id]?.insuranceApprovedMinor ?? 0;
+          return approved > 0 ? { ...invoice, insuranceApprovedMinor: approved } : invoice;
+        });
         const [receiptProvenance, availableAdvances] = await Promise.all([
           readReceiptProvenance(ledger.payments.map(payment => payment.id)),
           (async () => {
@@ -77,17 +83,20 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
             finally { client.release(); }
           })(),
         ]);
-        return NextResponse.json({ ...ledger, receiptProvenance, availableAdvances, ...legacy, openingAccess, clinicTimeZone: CLINIC_TIME_ZONE, installmentRecovery,
+        return NextResponse.json({ ...ledger, invoices: enrichedInvoices, receiptProvenance, availableAdvances, ...legacy, insurance, openingAccess, clinicTimeZone: CLINIC_TIME_ZONE, installmentRecovery,
           opening: ledger.openings.find(row => row.currency === CLINIC_BASE_CURRENCY) ?? null,
         }, { headers: { "Cache-Control": "private, no-store" } });
       }
       const selectable = new Set(account.targets.invoices.map(item => item.id));
       return NextResponse.json({
-        ...legacy, clinicTimeZone: CLINIC_TIME_ZONE, installmentRecovery, openingAccess, openings: account.openings,
+        ...legacy, insurance, clinicTimeZone: CLINIC_TIME_ZONE, installmentRecovery, openingAccess, openings: account.openings,
         opening: account.openings.find(row => row.currency === CLINIC_BASE_CURRENCY) ?? null,
         invoices: account.invoices.filter(item => selectable.has(item.id)).map(item => ({
           id: item.id, invoiceNumber: item.number, totalMinor: item.netMinor, discountMinor: 0,
           baseCurrency: item.currency, status: item.status,
+          ...(insurance.byInvoice[item.id]?.insuranceApprovedMinor > 0
+            ? { insuranceApprovedMinor: insurance.byInvoice[item.id].insuranceApprovedMinor }
+            : {}),
         })),
         plans: account.targets.plans.map(item => ({
           id: item.id, title: "اتفاق #" + item.id, baseCurrency: item.currency, status: "active",
@@ -97,7 +106,7 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
     const today = clinicDateString(new Date(), CLINIC_TIME_ZONE);
     const [
       { invoices, payments, openings }, plans, settings, receiptRemaining,
-      legacyBalanceArrangements, legacyOpeningPositions, installmentRecovery, liveStaff,
+      legacyBalanceArrangements, legacyOpeningPositions, installmentRecovery, liveStaff, insurance,
     ] = await Promise.all([
       patientLedger(id),
       listPatientPlans(id, today),
@@ -108,6 +117,7 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
       listLegacyOpeningPositions(id),
       patientReversedInstallmentRecoveries(id),
       findUserByUsername(session.username).catch(() => null),
+      readPatientInsuranceSummary(id),
     ]);
     /* (TD-05) أرصدة بعملاتها المستقلة: كل عملة اتفاقٍ بدلوها، والدفعات تسوّي
        دلو فاتورتها إن رُبطت به، ودلو خطتها إن قُيّدت عليها (المقدَّمة قبل
@@ -150,10 +160,14 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
         finally { client.release(); }
       })(),
     ]);
+    const enrichedInvoices = invoices.map((invoice) => {
+      const approved = insurance.byInvoice[invoice.id]?.insuranceApprovedMinor ?? 0;
+      return approved > 0 ? { ...invoice, insuranceApprovedMinor: approved } : invoice;
+    });
     return NextResponse.json({
       clinicTimeZone: CLINIC_TIME_ZONE,
       // (P1-5ب) opening: الرصيد اليمني للتوافق مع القرّاء القدامى؛ openings: كل العملات.
-      invoices, payments, opening: openings.find((row) => row.currency === CLINIC_BASE_CURRENCY) ?? null, openings, balance, balances, baseCurrency: CLINIC_BASE_CURRENCY,
+      invoices: enrichedInvoices, payments, opening: openings.find((row) => row.currency === CLINIC_BASE_CURRENCY) ?? null, openings, balance, balances, baseCurrency: CLINIC_BASE_CURRENCY,
       availableAdvances,
       // قصص الخطط: الخطة اتفاق لا دَين، لكن الحساب الذي يصمت عن اتفاقٍ قائم
       // يبدو ملفًّا مفكّكًا — وهذا هو الجسر.
@@ -165,6 +179,7 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
       legacyBalanceArrangements,
       legacyOpeningPositions,
       installmentRecovery,
+      insurance,
       canCancelMistakenInvoices:
         (session.role === "admin" || session.role === "reception") &&
         liveStaff?.permissions?.canCancelMistakenInvoices === true,
