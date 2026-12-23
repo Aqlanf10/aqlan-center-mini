@@ -8,6 +8,7 @@ import { ORTHO_PRIVACY_PERMISSIONS_MIGRATION } from "../../lib/ortho-privacy-sch
 import { ORTHO_ADVANCED_WORKSPACE_MIGRATION } from "../../lib/ortho-advanced-workspace-schema";
 import { OWNER_CLINICIAN_BINDING_MIGRATION } from "../../lib/owner-clinician-binding-schema";
 import { ORTHO_CEPH_SINGLE_CLINICIAN_MIGRATION } from "../../lib/ortho-ceph-single-clinician-schema";
+import { PATIENT_PORTAL_POLICIES_SQL, PATIENT_PORTAL_SECURITY_SQL } from "../../lib/patient-portal-security-schema";
 import { STAFF_REVOCATION_KEYS_EXTENSION_MIGRATION } from "../../lib/staff-revocation-keys-extension-schema";
 import { INVOICED_SERVICE_CATEGORY_GUARD_SQL } from "../../lib/invoiced-service-category-guard";
 import { DOCUMENT_PHOTO_APPEARANCE_SQL } from "../../lib/document-photo-appearance-schema";
@@ -76,6 +77,8 @@ it('runtime registers exact additive contracts without fabricating facts, receip
   for (const entry of finalParityMigrations) {
     expect(files.find(file => file.version === entry.version)?.sql).toBe(entry.sql);
   }
+  expect(files.find(file => file.version === "0172")?.sql).toBe(PATIENT_PORTAL_SECURITY_SQL);
+  expect(files.find(file => file.version === "0173")?.sql).toBe(PATIENT_PORTAL_POLICIES_SQL);
   const appearance = files.find(file => file.version === "0146")!;
   expect(appearance.sql).toBe(DOCUMENT_PHOTO_APPEARANCE_SQL);
   expect(approved).toMatchObject({name:"approved_agreement_principal",filename:"0064_approved_agreement_principal.sql",checksum:"aefc040a29c8b887a8eeca073103ce4268a8851b89e0025b406941e48f247655"});
@@ -101,6 +104,8 @@ it('runtime registers exact additive contracts without fabricating facts, receip
     ...PARITY_BATCH2_RUNTIME_MIGRATIONS.map(({ version, name, checksum }) => ({ version, name, checksum })),
     ...INVENTORY_PARITY_RUNTIME_MIGRATIONS.map(({ version, name, checksum }) => ({ version, name, checksum })),
     ...finalParityMigrations.map(({ version, name, checksum }) => ({ version, name, checksum })),
+    { version: "0172", name: "patient_portal_security", checksum: createHash("sha256").update(PATIENT_PORTAL_SECURITY_SQL).digest("hex") },
+    { version: "0173", name: "patient_portal_policies_and_announcements", checksum: createHash("sha256").update(PATIENT_PORTAL_POLICIES_SQL).digest("hex") },
   ].map(file => ({ version: file.version, name: file.name, checksum: file.checksum, adopted: false })));
   for (const table of ['doctor_revocation_evidence', 'doctor_revocation_receipts', 'staff_revocation_evidence', 'staff_revocation_receipts', 'radiology_requests', 'hr_effective_streams', 'hr_effective_revisions', 'hr_temporal_write_receipts', 'hr_staff', 'hr_settings', 'inventory_purchase_receipts', 'ortho_clinical_workspaces', 'ortho_clinical_workspace_revisions', 'supplier_invoices', 'supplier_invoice_number_claims', 'supplier_po_advances', 'inventory_opening_import_batches']) {
     expect((await fixture.source.query(`SELECT count(*)::int AS n FROM ${table}`)).rows[0].n, table).toBe(0);

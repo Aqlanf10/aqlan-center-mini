@@ -93,8 +93,8 @@ describe("سياسة الكوكيز — SameSite=Lax بلا Partitioned (S4)", (
       method: "POST",
       headers: { "Content-Type": "application/json", Origin: baseUrl },
       body: JSON.stringify({
-        phone: TEST_PATIENTS.patientA.phone,
-        patientNumber: TEST_PATIENTS.patientA.patientNumber,
+        username: TEST_PATIENTS.patientA.loginName,
+        password: TEST_PATIENTS.patientA.password,
       }),
     });
     expect(response.status).toBe(200);
@@ -232,7 +232,7 @@ describe("المسارات العامة — سياسة أصل النافذة ا�
         "Content-Type": "application/json",
         "Sec-Fetch-Site": "cross-site",
       },
-      body: JSON.stringify({ phone: "700000000", patientNumber: "X" }),
+      body: JSON.stringify({ username: "nobody", password: "wrong-pass" }),
     });
     expect(response.status).toBe(403);
   });

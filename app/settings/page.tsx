@@ -93,6 +93,7 @@ const SPECIALIZED_LINKS = [
   ["/settings/import", "استيراد مرضى المركز القديم"],
   ["/settings/ai", "الذكاء الاصطناعي"],
   ["/settings/messaging", "قنوات الرسائل: واتساب، الرسائل النصية، البريد"],
+  ["/settings/patient-portal", "إعدادات بوابة المرضى"],
 ] as const;
 
 function parseSettingsPayload(payload: Record<string, unknown>): SettingsSnapshot {
