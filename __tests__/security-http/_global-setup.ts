@@ -191,6 +191,12 @@ async function seed(dbUrl: string): Promise<{ patientAId: number; patientBId: nu
       hashPassword(TEST_PATIENTS.patientB.password),
     ]);
     await client.query(
+      `INSERT INTO patient_portal_settings (singleton, operating_mode, allow_in_person_channel)
+       VALUES (TRUE, 'sandbox_test', TRUE)
+       ON CONFLICT (singleton) DO UPDATE
+         SET operating_mode = 'sandbox_test', allow_in_person_channel = TRUE`,
+    );
+    await client.query(
       `INSERT INTO patient_portal_accounts (
          patient_id, login_name, password_hash, status, phone_fingerprint, activated_by_user_id, activated_at, password_updated_at
        ) VALUES

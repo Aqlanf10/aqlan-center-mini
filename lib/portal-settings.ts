@@ -213,8 +213,7 @@ export async function readPortalSettings(options?: {
     ""
   ).trim().toLowerCase();
   const isCiPlaceholderUrl =
-    rawDbUrl.includes("127.0.0.1:5432/aqlan_center_ci") ||
-    rawDbUrl.includes("ci:ci@") ||
+    rawDbUrl.includes("/aqlan_center_ci") ||
     rawDbUrl.includes("ci-placeholder") ||
     rawDbUrl.includes("ep-ci-placeholder");
   const hasDbBackend = Boolean(
