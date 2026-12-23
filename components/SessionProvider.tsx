@@ -79,6 +79,32 @@ const SessionContext = createContext<SessionContextType>({
   ready: true,
 });
 
+function canonicalJson(value: unknown): string {
+  if (value === null || typeof value !== "object") {
+    return JSON.stringify(value ?? null);
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => canonicalJson(item)).join(",")}]`;
+  }
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter(([, v]) => v !== undefined)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalJson(v)}`).join(",")}}`;
+}
+
+function sameSessionInfo(a: SessionInfo, b: SessionInfo): boolean {
+  return (
+    a.username === b.username &&
+    a.role === b.role &&
+    (a.displayName ?? "") === (b.displayName ?? "") &&
+    Boolean(a.isOwner) === Boolean(b.isOwner) &&
+    (a.doctorPartyId ?? null) === (b.doctorPartyId ?? null) &&
+    canonicalJson(a.permissions ?? null) === canonicalJson(b.permissions ?? null) &&
+    canonicalJson(a.effectivePermissions ?? null) === canonicalJson(b.effectivePermissions ?? null) &&
+    canonicalJson(a.moduleVisibility ?? null) === canonicalJson(b.moduleVisibility ?? null)
+  );
+}
+
 export function SessionProvider({ value, children }: {
   value: SessionInfo | null;
   children: React.ReactNode;
@@ -109,8 +135,8 @@ export function SessionProvider({ value, children }: {
         if (!username || !role) return current;
         const next: SessionInfo = {
           username,
-          displayName: patch.displayName ?? current?.displayName,
           role,
+          displayName: patch.displayName ?? current?.displayName,
           isOwner: patch.isOwner !== undefined ? patch.isOwner === true : current?.isOwner,
           doctorPartyId:
             patch.doctorPartyId !== undefined ? patch.doctorPartyId : current?.doctorPartyId,
@@ -124,7 +150,7 @@ export function SessionProvider({ value, children }: {
               ? patch.moduleVisibility
               : current?.moduleVisibility,
         };
-        if (current && JSON.stringify(current) === JSON.stringify(next)) {
+        if (current && sameSessionInfo(current, next)) {
           return current;
         }
         return next;

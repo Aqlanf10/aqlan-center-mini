@@ -68,11 +68,11 @@ export async function GET(request: Request) {
               const liveAccess = resolveEffectiveStaffAccess(user, user.role, isOwner);
               return {
                 username: user.username,
-                displayName: user.displayName,
                 role: user.role,
+                displayName: user.displayName || user.username,
                 isOwner,
                 doctorPartyId: user.partyId ?? null,
-                permissions: user.permissions ?? null,
+                permissions: user.permissions || null,
                 effectivePermissions: liveAccess.effectivePermissions,
                 moduleVisibility: liveAccess.moduleVisibility,
               };
