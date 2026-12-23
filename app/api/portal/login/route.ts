@@ -107,6 +107,21 @@ export async function POST(request: Request) {
     }
 
     if (!outcome.ok) {
+      if (outcome.reason === "portal_disabled") {
+        await recordAudit({
+          action: "portal.login",
+          details: { ok: false, reason: "portal_disabled", login_fingerprint: userFingerprint },
+          actor: "بوابة المريض",
+        });
+        return NextResponse.json(
+          {
+            code: "portal_disabled",
+            message: "بوابة المريض معطّلة حاليًا من إعدادات إدارة المركز.",
+          },
+          { status: 503 },
+        );
+      }
+
       if (outcome.reason === "account_locked") {
         const retrySec = Math.max(1, outcome.retryAfterSeconds ?? 900);
         await recordAudit({

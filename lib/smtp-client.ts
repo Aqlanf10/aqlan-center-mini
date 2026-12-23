@@ -12,6 +12,7 @@ import net from "node:net";
 import tls from "node:tls";
 import type { Duplex } from "node:stream";
 import { randomUUID } from "node:crypto";
+import { assertSafeSmtpTarget } from "./safe-outbound-url";
 
 export interface SmtpOptions {
   host: string;
@@ -135,6 +136,12 @@ export async function sendMail(
   transport: SmtpTransport = nodeSmtpTransport,
   timeoutMs = 20_000,
 ): Promise<SmtpResult> {
+  if (transport === nodeSmtpTransport) {
+    const safety = await assertSafeSmtpTarget(options.host, options.port);
+    if (!safety.ok) {
+      return { ok: false, message: safety.reason ?? "خادم البريد أو المنفذ محجوب أمنيًا." };
+    }
+  }
   let socket: Duplex | null = null;
   try {
     socket = transport.connect(options);

@@ -34,8 +34,8 @@ export async function requirePortalSession(): Promise<PortalPayload | null> {
       if (
         staffSession &&
         staffSession.userId === preview.staffUserId &&
-        (!preview.staffCredentialVersion ||
-          preview.staffCredentialVersion === staffSession.credentialVersion)
+        Boolean(preview.staffCredentialVersion) &&
+        preview.staffCredentialVersion === staffSession.credentialVersion
       ) {
         const access = await getPortalStaffAccess(staffSession.userId, staffSession);
         if (access?.isActive && access.role === "admin" && access.canPreviewPortal) {

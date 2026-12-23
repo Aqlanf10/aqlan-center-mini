@@ -376,3 +376,108 @@ export async function assertSafeOutboundUrl(
  * تحويلات، فيجب إعادة التحقق الكامل لكل hop مع حد أدنى جدًّا (موثَّق).
  */
 export const SAFE_FETCH_INIT = Object.freeze({ redirect: "error" }) as RequestInit;
+
+/**
+ * التحقق البنيوي من عناوين بوابات الرسائل (SMS وWhatsApp BSP) — يمنع SSRF إلى
+ * العناوين الداخلية/المحلية ويشترط HTTPS دائمًا دون تقييد المضيف بقائمة مزودي الذكاء الاصطناعي.
+ */
+export function validateMessagingOutboundUrl(rawUrl: string): SafeUrlResult {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    return { ok: false, reason: "عنوان البوابة غير صالح." };
+  }
+  if (parsed.protocol !== "https:") {
+    return { ok: false, reason: "عنوان البوابة يجب أن يبدأ بـ https:// — لا يُرسل المفتاح بلا تشفير." };
+  }
+  if (parsed.username || parsed.password) {
+    return { ok: false, reason: "لا يُسمح بمعلومات مستخدم (userinfo) داخل العنوان." };
+  }
+  if (parsed.hash) {
+    return { ok: false, reason: "لا يُسمح بالجزء المُجزَّأ (fragment) في عنوان البوابة." };
+  }
+  const port = parsed.port;
+  if (port) {
+    const numeric = Number(port);
+    if (!Number.isInteger(numeric) || numeric < 1 || numeric > 65535) {
+      return { ok: false, reason: "منفذ غير صالح." };
+    }
+    if (numeric === 22 || numeric === 23 || numeric === 25 || numeric === 110 || numeric === 143) {
+      return { ok: false, reason: "منفذ خدمة غير مسموح." };
+    }
+  }
+  const hostname = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (
+    !hostname ||
+    hostname.length > 253 ||
+    /[^\x20-\x7e]/.test(hostname) ||
+    /[\s/\\@]/.test(hostname) ||
+    hostname.includes("..")
+  ) {
+    return { ok: false, reason: "اسم مضيف غير صالح." };
+  }
+  if (isBlockedHostname(hostname)) {
+    return { ok: false, reason: "أسماء المضيفات الداخلية والمحلية محجوبة." };
+  }
+  const family = isIP(hostname);
+  if (family === 0 && !hostname.replace(/\.$/, "").includes(".")) {
+    return { ok: false, reason: "اسم المضيف يجب أن يكون نطاقًا مؤهلًا كاملاً (FQDN)." };
+  }
+  if (family !== 0 && isPrivateOrSpecialIp(hostname)) {
+    return { ok: false, reason: "العناوين الداخلية/الخاصة محجوبة في قنوات المراسلة." };
+  }
+  return { ok: true, url: parsed.toString(), hostname };
+}
+
+export async function assertSafeMessagingOutboundUrl(
+  rawUrl: string,
+  policy: Pick<OutboundPolicy, "resolveDns"> = {},
+): Promise<SafeUrlResult> {
+  const structural = validateMessagingOutboundUrl(rawUrl);
+  if (!structural.ok || !structural.hostname) return structural;
+  const dnsCheck = await assertResolvablePublicHost(structural.hostname, policy);
+  if (!dnsCheck.ok) return dnsCheck;
+  return structural;
+}
+
+/** المنافذ القياسية المسموحة لخوادم SMTP الصادرة — تمنع فحص منافذ خدمات داخلية غير بريدية. */
+export const ALLOWED_SMTP_PORTS: ReadonlySet<number> = new Set([25, 465, 587, 2525]);
+
+export function validateSmtpOutboundTarget(host: string, port: number): SafeUrlResult {
+  const hostname = host.trim().toLowerCase().replace(/^\[|\]$/g, "");
+  if (
+    !hostname ||
+    hostname.length > 200 ||
+    !/^[a-z0-9.-]+$/.test(hostname) ||
+    hostname.includes("..")
+  ) {
+    return { ok: false, reason: "اسم خادم البريد غير صالح." };
+  }
+  if (!Number.isInteger(port) || !ALLOWED_SMTP_PORTS.has(port)) {
+    return { ok: false, reason: "منفذ البريد غير مسموح (المنافذ المعتمدة: 465، 587، 2525، 25)." };
+  }
+  if (isBlockedHostname(hostname)) {
+    return { ok: false, reason: "خوادم البريد الداخلية والمحلية محجوبة." };
+  }
+  const family = isIP(hostname);
+  if (family === 0 && !hostname.replace(/\.$/, "").includes(".")) {
+    return { ok: false, reason: "اسم خادم البريد يجب أن يكون نطاقًا مؤهلًا كاملاً (FQDN)." };
+  }
+  if (family !== 0 && isPrivateOrSpecialIp(hostname)) {
+    return { ok: false, reason: "العناوين الداخلية/الخاصة محجوبة لخادم البريد." };
+  }
+  return { ok: true, hostname };
+}
+
+export async function assertSafeSmtpTarget(
+  host: string,
+  port: number,
+  policy: Pick<OutboundPolicy, "resolveDns"> = {},
+): Promise<SafeUrlResult> {
+  const structural = validateSmtpOutboundTarget(host, port);
+  if (!structural.ok || !structural.hostname) return structural;
+  const dnsCheck = await assertResolvablePublicHost(structural.hostname, policy);
+  if (!dnsCheck.ok) return dnsCheck;
+  return structural;
+}

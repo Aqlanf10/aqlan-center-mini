@@ -3151,22 +3151,15 @@ export async function createStaffUser(input: {
   await ensureSchema();
   let assignedPartyId: number | null = input.partyId ?? null;
 
-  // إذا كان المستخدم طبيباً ولم يُحدد له partyId صراحة، ننشئ له جهة طبيب أو نربطه بجهته القائمة تلقائياً
+  // إذا كان المستخدم طبيباً ولم يُحدد له partyId صراحة، ننشئ له جهة طبيب جديدة مستقلة
+  // ولا نربطه صامتًا بجهة طبيب قائم بمجرد تطابق الاسم (الربط بجهة قائمة صلاحية حصرية للمالك عبر link_doctor).
   if (input.role === "doctor" && !assignedPartyId) {
     const pool = getPool();
-    const existing = await pool.query<{ id: number }>(
-      `SELECT id FROM parties WHERE kind = 'doctor' AND (LOWER(name) = LOWER($1) OR name = $2) LIMIT 1`,
-      [input.displayName, input.displayName],
+    const createdParty = await pool.query<{ id: number }>(
+      `INSERT INTO parties (name, kind, is_active) VALUES ($1, 'doctor', true) RETURNING id`,
+      [input.displayName],
     );
-    if (existing.rows[0]) {
-      assignedPartyId = existing.rows[0].id;
-    } else {
-      const createdParty = await pool.query<{ id: number }>(
-        `INSERT INTO parties (name, kind, is_active) VALUES ($1, 'doctor', true) RETURNING id`,
-        [input.displayName],
-      );
-      assignedPartyId = createdParty.rows[0]?.id ?? null;
-    }
+    assignedPartyId = createdParty.rows[0]?.id ?? null;
   }
 
   /* (P0-1) مستخدمٌ بإعدادٍ متقدّم يغيّر سياسة جهته **من الآن**: خط الأساس يُلتقط
@@ -26407,15 +26400,17 @@ const MESSAGE_COLUMNS = `
   LEFT JOIN patients rp ON rm.sender_type = 'patient' AND rp.id = rm.sender_patient_id`;
 
 function toMessageView(row: MessageRow): MessageView {
+  const isDeleted = Boolean(row.deleted_at);
+  const replyDeleted = Boolean(row.reply_deleted_at);
   const reply: MessageReplyView | null = row.reply_to_id && row.reply_kind
     ? {
         id: row.reply_to_id,
         senderName: row.reply_sender_name,
         kind: row.reply_kind,
-        body: row.reply_body,
-        voiceMs: row.reply_voice_ms,
-        fileName: row.reply_file_name,
-        deleted: Boolean(row.reply_deleted_at),
+        body: replyDeleted ? null : row.reply_body,
+        voiceMs: replyDeleted ? null : row.reply_voice_ms,
+        fileName: replyDeleted ? null : row.reply_file_name,
+        deleted: replyDeleted,
       }
     : null;
   return {
@@ -26427,13 +26422,13 @@ function toMessageView(row: MessageRow): MessageView {
     recipientType: row.recipient_type,
     recipientUserId: row.recipient_user_id,
     recipientPatientId: row.recipient_patient_id,
-    body: row.body,
+    body: isDeleted ? null : row.body,
     kind: row.kind,
-    voiceMime: row.voice_mime,
-    voiceMs: row.voice_ms,
-    fileName: row.file_name,
-    fileMime: row.file_mime,
-    fileSize: row.file_size,
+    voiceMime: isDeleted ? null : row.voice_mime,
+    voiceMs: isDeleted ? null : row.voice_ms,
+    fileName: isDeleted ? null : row.file_name,
+    fileMime: isDeleted ? null : row.file_mime,
+    fileSize: isDeleted ? null : row.file_size,
     createdAt: row.created_at.toISOString(),
     isUrgent: Boolean(row.is_urgent),
     editedAt: row.edited_at ? row.edited_at.toISOString() : null,
@@ -27032,6 +27027,7 @@ export async function staffConversationList(userId: number): Promise<{
 
   const staff: StaffConversationItem[] = usersRes.rows.map((user) => {
     const last = lastByOther.get(user.id);
+    const lastDeleted = Boolean(last?.deleted_at);
     return {
       userId: user.id,
       username: user.username,
@@ -27039,12 +27035,12 @@ export async function staffConversationList(userId: number): Promise<{
       role: user.role,
       lastMessageId: last?.id ?? null,
       lastKind: last?.kind ?? null,
-      lastBody: last?.body ?? null,
-      lastVoiceMs: last?.voice_ms ?? null,
-      lastFileName: last?.file_name ?? null,
+      lastBody: lastDeleted ? null : (last?.body ?? null),
+      lastVoiceMs: lastDeleted ? null : (last?.voice_ms ?? null),
+      lastFileName: lastDeleted ? null : (last?.file_name ?? null),
       lastAt: last ? last.created_at.toISOString() : null,
       lastFromMe: last ? last.sender_user_id === userId : false,
-      lastDeleted: Boolean(last?.deleted_at),
+      lastDeleted,
       lastUrgent: Boolean(last?.is_urgent),
       unread: unreadBySender.get(user.id) ?? 0,
     };
@@ -27052,23 +27048,26 @@ export async function staffConversationList(userId: number): Promise<{
 
   const unreadByPatient = new Map(patientUnreadRes.rows.map((row) => [row.patient_id, row.unread]));
   const urgentByPatient = new Map(patientUrgentRes.rows.map((row) => [row.patient_id, row.urgent]));
-  const patients: PatientConversationItem[] = patientLastRes.rows.map((row) => ({
-    patientId: row.patient_id,
-    patientName: row.patient_name,
-    patientNumber: row.patient_number,
-    phone: row.phone,
-    lastMessageId: row.id,
-    lastKind: row.kind,
-    lastBody: row.body,
-    lastVoiceMs: row.voice_ms,
-    lastFileName: row.file_name,
-    lastAt: row.created_at.toISOString(),
-    lastFromPatient: row.sender_type === "patient",
-    lastDeleted: Boolean(row.deleted_at),
-    lastUrgent: Boolean(row.is_urgent),
-    unread: unreadByPatient.get(row.patient_id) ?? 0,
-    urgentUnread: urgentByPatient.get(row.patient_id) ?? 0,
-  }));
+  const patients: PatientConversationItem[] = patientLastRes.rows.map((row) => {
+    const lastDeleted = Boolean(row.deleted_at);
+    return {
+      patientId: row.patient_id,
+      patientName: row.patient_name,
+      patientNumber: row.patient_number,
+      phone: row.phone,
+      lastMessageId: row.id,
+      lastKind: row.kind,
+      lastBody: lastDeleted ? null : row.body,
+      lastVoiceMs: lastDeleted ? null : row.voice_ms,
+      lastFileName: lastDeleted ? null : row.file_name,
+      lastAt: row.created_at.toISOString(),
+      lastFromPatient: row.sender_type === "patient",
+      lastDeleted,
+      lastUrgent: Boolean(row.is_urgent),
+      unread: unreadByPatient.get(row.patient_id) ?? 0,
+      urgentUnread: urgentByPatient.get(row.patient_id) ?? 0,
+    };
+  });
 
   patients.sort((a, b) => {
     if (a.urgentUnread !== b.urgentUnread) return b.urgentUnread - a.urgentUnread;
@@ -27077,15 +27076,16 @@ export async function staffConversationList(userId: number): Promise<{
   });
 
   const lastBroadcast = broadcastRes.rows[0];
+  const lastBroadcastDeleted = Boolean(lastBroadcast?.deleted_at);
   const broadcast: BroadcastSummary = {
     lastMessageId: lastBroadcast?.id ?? null,
     lastKind: lastBroadcast?.kind ?? null,
-    lastBody: lastBroadcast?.body ?? null,
-    lastVoiceMs: lastBroadcast?.voice_ms ?? null,
-    lastFileName: lastBroadcast?.file_name ?? null,
+    lastBody: lastBroadcastDeleted ? null : (lastBroadcast?.body ?? null),
+    lastVoiceMs: lastBroadcastDeleted ? null : (lastBroadcast?.voice_ms ?? null),
+    lastFileName: lastBroadcastDeleted ? null : (lastBroadcast?.file_name ?? null),
     lastAt: lastBroadcast ? lastBroadcast.created_at.toISOString() : null,
     lastFromMe: lastBroadcast ? lastBroadcast.sender_user_id === userId : false,
-    lastDeleted: Boolean(lastBroadcast?.deleted_at),
+    lastDeleted: lastBroadcastDeleted,
     lastUrgent: Boolean(lastBroadcast?.is_urgent),
     lastSenderName: lastBroadcast?.sender_name ?? null,
     unread: Number(broadcastUnreadRes.rows[0]?.unread ?? 0),
@@ -27190,6 +27190,7 @@ export async function getMessageAttachmentMeta(
 
 export interface RetainedDeletedMessageRecord {
   id: number;
+  patientId: number | null;
   kind: "text" | "voice" | "file";
   senderType: "user" | "patient";
   senderUserId: number | null;
@@ -27365,6 +27366,7 @@ export async function inspectRetainedDeletedMessage(input: {
       ok: true,
       record: {
         id: row.id,
+        patientId,
         kind: row.kind,
         senderType: row.sender_type,
         senderUserId: row.sender_user_id,
@@ -27416,7 +27418,7 @@ export async function voiceMessagePayload(id: number): Promise<{
   }>(
     `SELECT voice_mime, voice_data, sender_type, sender_user_id, sender_patient_id,
        recipient_type, recipient_user_id, recipient_patient_id
-     FROM messages WHERE id = $1 AND kind = 'voice' AND voice_data IS NOT NULL`,
+     FROM messages WHERE id = $1 AND kind = 'voice' AND voice_data IS NOT NULL AND deleted_at IS NULL`,
     [id],
   );
   const row = rows[0];
@@ -27481,7 +27483,7 @@ export async function fileMessagePayload(id: number): Promise<{
   }>(
     `SELECT file_mime, file_name, file_size, file_data, sender_type, sender_user_id, sender_patient_id,
        recipient_type, recipient_user_id, recipient_patient_id
-     FROM messages WHERE id = $1 AND kind = 'file' AND file_data IS NOT NULL`,
+     FROM messages WHERE id = $1 AND kind = 'file' AND file_data IS NOT NULL AND deleted_at IS NULL`,
     [id],
   );
   const row = rows[0];

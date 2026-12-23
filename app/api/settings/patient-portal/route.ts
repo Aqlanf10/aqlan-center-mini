@@ -36,7 +36,7 @@ export async function GET() {
   }
 
   const [grants, readiness, settings, announcements] = await Promise.all([
-    listPortalStaffGrants(),
+    listPortalStaffGrants(session),
     getPortalMigrationReadinessSummary(),
     readPortalSettings(),
     listPortalAnnouncementsForAdmin(),
@@ -148,6 +148,6 @@ export async function POST(request: Request) {
     return NextResponse.json({ message: result.message }, { status: result.status });
   }
 
-  const grants = await listPortalStaffGrants();
+  const grants = await listPortalStaffGrants(session);
   return NextResponse.json({ ok: true, grants });
 }

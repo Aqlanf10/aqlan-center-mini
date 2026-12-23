@@ -158,7 +158,7 @@ export function validateOutgoingMessage(
   const kind: "text" | "voice" | "file" =
     input.kind === "voice" ? "voice" : input.kind === "file" ? "file" : "text";
   const urgent = parseUrgentFlag(input.urgent);
-  const replyToId = parseReplyToId(input.replyTo);
+  const replyToId = parseReplyToId(input.replyTo ?? input.replyToId);
 
   if (kind === "text") {
     const body = typeof input.body === "string" ? input.body.trim() : "";
@@ -204,6 +204,9 @@ export function validateOutgoingMessage(
   }
   const voiceMs = Math.min(Math.round(voiceMsRaw), MAX_VOICE_MS);
   const body = typeof input.body === "string" && input.body.trim() ? input.body.trim() : null;
+  if (body && body.length > MAX_TEXT_LENGTH) {
+    return { ok: false, message: "الرسالة أطول من الحد المسموح (4000 حرف)." };
+  }
 
   return {
     ok: true,
@@ -211,7 +214,7 @@ export function validateOutgoingMessage(
       target, kind: "voice", body,
       voiceMime: normalizeVoiceMime(voiceMime), voiceData, voiceMs,
       fileName: null, fileMime: null, fileSize: null, fileData: null,
-      urgent: false, replyToId: null,
+      urgent, replyToId,
     },
   };
 }
@@ -258,6 +261,9 @@ function validateOutgoingFile(
   }
 
   const body = typeof input.body === "string" && input.body.trim() ? input.body.trim() : null;
+  if (body && body.length > MAX_TEXT_LENGTH) {
+    return { ok: false, message: "الرسالة أطول من الحد المسموح (4000 حرف)." };
+  }
 
   return {
     ok: true,

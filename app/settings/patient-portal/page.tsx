@@ -115,9 +115,9 @@ interface AnnouncementItem {
 
 interface RetainedMessageRecord {
   id: number;
-  patientId: number;
+  patientId: number | null;
   senderType: string;
-  senderName: string | null;
+  senderName?: string | null;
   kind: string;
   body: string | null;
   fileName: string | null;
@@ -126,7 +126,7 @@ interface RetainedMessageRecord {
   voiceMs: number | null;
   createdAt: string;
   deletedAt: string | null;
-  deletedByActor: string | null;
+  deletedByActor?: string | null;
 }
 
 const TONE_LABELS: Record<AnnouncementTone, string> = {
@@ -1211,12 +1211,14 @@ export default function PatientPortalSecuritySettingsPage() {
           {inspectedRecord && (
             <div className="rounded-xl border border-amber-200 bg-amber-50/60 p-3.5 text-xs space-y-1">
               <p className="font-black text-amber-950">
-                رسالة محذوفة محفوظة #{inspectedRecord.id} · ملف المريض #{inspectedRecord.patientId}
+                رسالة محذوفة محفوظة #{inspectedRecord.id}
+                {inspectedRecord.patientId !== null ? ` · ملف المريض #${inspectedRecord.patientId}` : ""}
               </p>
               <p className="text-slate-700">
-                <strong>النوع:</strong> {inspectedRecord.kind} · <strong>الحذف بواسطة:</strong>{" "}
-                {inspectedRecord.deletedByActor ?? "—"} · <strong>وقت الحذف:</strong>{" "}
-                {inspectedRecord.deletedAt ?? "—"}
+                <strong>النوع:</strong> {inspectedRecord.kind} · <strong>المرسِل/الحذف:</strong>{" "}
+                {inspectedRecord.deletedByActor ??
+                  (inspectedRecord.senderType === "patient" ? "المريض" : "الطاقم")}{" "}
+                · <strong>وقت الحذف:</strong> {inspectedRecord.deletedAt ?? "—"}
               </p>
               {inspectedRecord.body && (
                 <p className="rounded-lg bg-white p-2 text-slate-800">{inspectedRecord.body}</p>

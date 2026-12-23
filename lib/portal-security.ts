@@ -29,6 +29,10 @@ import {
 import { reviewLegacyStaffCapabilities } from "./staff-capabilities-legacy";
 import { inspectStaffPortalAuthority } from "./portal-staff-authority";
 import {
+  evaluateOwnerAuthorityForSession,
+  resolveOwnerProofConfig,
+} from "./owner-proof-runtime";
+import {
   readPortalSettings,
   type PortalOperatingMode,
   type PortalPostMergeTargetPolicy,
@@ -454,8 +458,28 @@ async function evaluatePortalStaffAuthorityRow(
   const canViewAllPatients = review.patientRead === "all";
   const canEditStaffPerms = review.observedCapabilities["staff.permissions.edit"] === true;
 
+  const parsedRawPermissions = (() => {
+    if (!row.permissions) return null;
+    if (typeof row.permissions === "object" && !Array.isArray(row.permissions)) {
+      return row.permissions as Record<string, unknown>;
+    }
+    if (typeof row.permissions === "string") {
+      try {
+        const parsed = JSON.parse(row.permissions) as unknown;
+        return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+          ? (parsed as Record<string, unknown>)
+          : null;
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  })();
+  const adminManageUsersRevoked =
+    row.role === "admin" && parsedRawPermissions?.canManageUsers === false;
+
   const canConfigurePortalSettings =
-    row.role === "admin" && rawCanConfigureSettingsGrant && canEditStaffPerms;
+    row.role === "admin" && rawCanConfigureSettingsGrant && canEditStaffPerms && !adminManageUsersRevoked;
   const canManagePortal =
     isPortalClinicRole(row.role) && canEditPatients && rawCanManageGrant;
   const canIssueActivation =
@@ -475,7 +499,8 @@ async function evaluatePortalStaffAuthorityRow(
   const canManagePortalAnnouncements =
     (row.role === "admin" || row.role === "reception") && rawCanManageAnnouncementsGrant;
   const canInspectRetainedMessages = row.role === "admin" && canViewAllPatients;
-  const canManageStaffGrants = row.role === "admin" && (canEditStaffPerms || canConfigurePortalSettings);
+  const canManageStaffGrants =
+    row.role === "admin" && !adminManageUsersRevoked && (canEditStaffPerms || canConfigurePortalSettings);
 
   return {
     access: {
@@ -584,6 +609,18 @@ export async function listPortalStaffGrants(
   actorSession?: SessionPayload,
 ): Promise<PortalStaffGrantRow[]> {
   await ensureSchema();
+  let boundOwnerUserId: number | null = null;
+  if (actorSession && resolveOwnerProofConfig().kind !== "unconfigured") {
+    try {
+      const ownerProof = await evaluateOwnerAuthorityForSession(actorSession);
+      if (ownerProof.proofState === "active") {
+        boundOwnerUserId = ownerProof.boundOwnerUserId;
+      }
+    } catch {
+      boundOwnerUserId = null;
+    }
+  }
+
   const { rows } = await getPool().query<StaffGrantQueryRow>(
     `${STAFF_GRANT_SELECT_SQL}
       ORDER BY u.is_active DESC, u.id ASC`,
@@ -596,24 +633,32 @@ export async function listPortalStaffGrants(
       ),
     ),
   );
-  return evaluated.map((item) => ({
-    userId: item.access.userId,
-    username: item.access.username,
-    displayName: item.access.displayName,
-    role: item.access.role,
-    isActive: item.access.isActive,
-    isOwner: item.access.isOwner,
-    canConfigurePortalSettings: item.access.canConfigurePortalSettings,
-    canManagePortal: item.access.canManagePortal,
-    canIssueActivation: item.access.canIssueActivation,
-    canIssueReset: item.access.canIssueReset,
-    canChangeRecoveryPhone: item.access.canChangeRecoveryPhone,
-    canPreviewPortal: item.access.canPreviewPortal,
-    canManagePortalAnnouncements: item.access.canManagePortalAnnouncements,
-    canInspectRetainedMessages: item.access.canInspectRetainedMessages,
-    note: item.note,
-    updatedAt: item.updatedAt,
-  }));
+  return evaluated.map((item) => {
+    const isBoundOwnerRow =
+      item.access.isOwner ||
+      (item.access.isActive &&
+        item.access.role === "admin" &&
+        boundOwnerUserId !== null &&
+        item.access.userId === boundOwnerUserId);
+    return {
+      userId: item.access.userId,
+      username: item.access.username,
+      displayName: item.access.displayName,
+      role: item.access.role,
+      isActive: item.access.isActive,
+      isOwner: isBoundOwnerRow,
+      canConfigurePortalSettings: isBoundOwnerRow ? true : item.access.canConfigurePortalSettings,
+      canManagePortal: isBoundOwnerRow ? true : item.access.canManagePortal,
+      canIssueActivation: isBoundOwnerRow ? true : item.access.canIssueActivation,
+      canIssueReset: isBoundOwnerRow ? true : item.access.canIssueReset,
+      canChangeRecoveryPhone: isBoundOwnerRow ? true : item.access.canChangeRecoveryPhone,
+      canPreviewPortal: isBoundOwnerRow ? true : item.access.canPreviewPortal,
+      canManagePortalAnnouncements: isBoundOwnerRow ? true : item.access.canManagePortalAnnouncements,
+      canInspectRetainedMessages: isBoundOwnerRow ? true : item.access.canInspectRetainedMessages,
+      note: item.note,
+      updatedAt: item.updatedAt,
+    };
+  });
 }
 
 export async function updatePortalStaffGrant(input: {
@@ -629,6 +674,19 @@ export async function updatePortalStaffGrant(input: {
   canManagePortalAnnouncements?: boolean;
   note?: string | null;
 }): Promise<{ ok: true } | { ok: false; status: number; message: string }> {
+  let boundOwnerUserId: number | null = null;
+  if (resolveOwnerProofConfig().kind !== "unconfigured") {
+    const ownerProof = await evaluateOwnerAuthorityForSession(input.actorSession);
+    if (ownerProof.proofState === "unreachable") {
+      return {
+        ok: false,
+        status: 503,
+        message: "خدمة إثبات هوية المالك غير متاحة حاليًا — تُحجب تعديلات صلاحيات البوابة لحين عودة الخدمة.",
+      };
+    }
+    boundOwnerUserId = ownerProof.boundOwnerUserId;
+  }
+
   const actorAuthority = await evaluatePortalStaffAuthority(
     input.actorSession.userId,
     input.actorSession,
@@ -637,7 +695,11 @@ export async function updatePortalStaffGrant(input: {
     return { ok: false, status: 401, message: "انتهت الجلسة." };
   }
   const actorAccess = actorAuthority.access;
-  if (actorAccess.role !== "admin" || !actorAuthority.canManageStaffGrants) {
+  if (
+    actorAccess.role !== "admin" ||
+    !actorAuthority.canManageStaffGrants ||
+    (boundOwnerUserId !== null && !actorAccess.isOwner && !actorAccess.canConfigurePortalSettings)
+  ) {
     return { ok: false, status: 403, message: "غير مصرّح لك بإدارة صلاحيات بوابة المريض." };
   }
 
@@ -650,6 +712,14 @@ export async function updatePortalStaffGrant(input: {
     };
   }
 
+  if (!actorAccess.isOwner && input.targetUserId === actorAccess.userId) {
+    return {
+      ok: false,
+      status: 403,
+      message: "لا يمكن لغير مالك العيادة المعتمد تعديل صلاحيات حسابه الشخصي على بوابة المريض.",
+    };
+  }
+
   const targetAuthority = await evaluatePortalStaffAuthority(
     input.targetUserId,
     input.targetUserId === input.actorSession.userId ? input.actorSession : undefined,
@@ -658,6 +728,9 @@ export async function updatePortalStaffGrant(input: {
     return { ok: false, status: 404, message: "الموظف المطلوب غير موجود." };
   }
   const targetAccess = targetAuthority.access;
+  const targetIsOwner =
+    targetAccess.isOwner ||
+    (boundOwnerUserId !== null && boundOwnerUserId === input.targetUserId);
 
   const requestedConfigureSettings =
     input.canConfigurePortalSettings !== undefined
@@ -667,7 +740,7 @@ export async function updatePortalStaffGrant(input: {
   // منح/سحب صلاحية «عرض بوابة المريض» أو «ضبط إعدادات البوابة» أو تعديل سجل المالك محصور بالمالك المعتمد وحده.
   if (!actorAccess.isOwner) {
     if (
-      targetAccess.isOwner ||
+      targetIsOwner ||
       Boolean(input.canPreviewPortal) !== targetAuthority.rawCanPreviewGrant ||
       Boolean(input.canPreviewPortal) !== targetAccess.canPreviewPortal
     ) {
@@ -735,25 +808,25 @@ export async function updatePortalStaffGrant(input: {
   }
 
   const cleanNote = typeof input.note === "string" ? input.note.trim().slice(0, 300) || null : null;
-  const finalConfigure = targetAccess.isOwner ? true : requestedConfigureSettings;
-  const finalManage = targetAccess.isOwner ? true : Boolean(input.canManagePortal);
-  const finalIssueActivation = targetAccess.isOwner
+  const finalConfigure = targetIsOwner ? true : requestedConfigureSettings;
+  const finalManage = targetIsOwner ? true : Boolean(input.canManagePortal);
+  const finalIssueActivation = targetIsOwner
     ? true
     : input.canIssueActivation === undefined
       ? targetAuthority.rawCanIssueActivationGrant
       : input.canIssueActivation;
-  const finalIssueReset = targetAccess.isOwner
+  const finalIssueReset = targetIsOwner
     ? true
     : input.canIssueReset === undefined
       ? targetAuthority.rawCanIssueResetGrant
       : input.canIssueReset;
-  const finalChangePhone = targetAccess.isOwner
+  const finalChangePhone = targetIsOwner
     ? true
     : input.canChangeRecoveryPhone === undefined
       ? targetAuthority.rawCanChangeRecoveryPhoneGrant
       : input.canChangeRecoveryPhone;
-  const finalPreview = targetAccess.isOwner ? true : Boolean(input.canPreviewPortal);
-  const finalAnnouncements = targetAccess.isOwner ? true : requestedManageAnnouncements;
+  const finalPreview = targetIsOwner ? true : Boolean(input.canPreviewPortal);
+  const finalAnnouncements = targetIsOwner ? true : requestedManageAnnouncements;
 
   await getPool().query(
     `INSERT INTO patient_portal_staff_grants (
@@ -2169,7 +2242,7 @@ export type PortalAuthenticationOutcome =
   | ({ ok: true } & PortalAuthenticatedAccount)
   | {
       ok: false;
-      reason: "invalid_credentials" | "account_locked";
+      reason: "invalid_credentials" | "account_locked" | "portal_disabled";
       lockedUntil?: string;
       retryAfterSeconds?: number;
     };
@@ -2179,6 +2252,9 @@ export async function authenticatePortalAccountWithPolicy(
   rawPassword: string,
 ): Promise<PortalAuthenticationOutcome> {
   const settings = await readPortalSettings();
+  if (settings.effectiveOperatingMode === "disabled") {
+    return { ok: false, reason: "portal_disabled" };
+  }
   const normalizedUsername = normalizePortalLoginName(rawUsername);
   if (!normalizedUsername) {
     const dummy = await getDummyPasswordHash();
@@ -2354,6 +2430,14 @@ export async function changePortalPasswordByPatient(input: {
     return { ok: false, status: 400, code: "invalid_patient", message: "طلب غير صالح." };
   }
   const settings = await readPortalSettings();
+  if (settings.effectiveOperatingMode === "disabled") {
+    return {
+      ok: false,
+      status: 503,
+      code: "portal_disabled",
+      message: "بوابة المريض معطّلة حاليًا من إعدادات إدارة المركز.",
+    };
+  }
   const pool = getPool();
   const { rows: [row] } = await pool.query<{
     patient_id: number;
@@ -2496,6 +2580,10 @@ export async function verifyLivePortalPatientSession(payload: {
     return null;
   }
   await ensureSchema();
+  const settings = await readPortalSettings();
+  if (settings.effectiveOperatingMode === "disabled") {
+    return null;
+  }
   const { rows: [row] } = await getPool().query<{
     patient_id: number;
     status: PortalAccountStatus;

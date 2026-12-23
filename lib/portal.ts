@@ -179,7 +179,7 @@ export function readPortalAdminPreviewToken(
 // ── تسجيل الدخول المعتمد لبوابة المريض (اسم مستخدم + كلمة مرور قوية) ──────
 
 export const PORTAL_LOGIN_NAME_PATTERN = /^[A-Za-z0-9._-]{3,64}$/;
-export const PORTAL_MIN_PASSWORD_LENGTH = 8;
+export const PORTAL_MIN_PASSWORD_LENGTH = 10;
 export const PORTAL_MAX_PASSWORD_LENGTH = 128;
 
 export function normalizePortalLoginName(raw: unknown): string {
