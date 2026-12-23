@@ -337,28 +337,30 @@ export async function POST(
     return bodyErrorResponse(err) ?? NextResponse.json({ message: "تعذّر قراءة الرسم." }, { status: 400, headers: NO_STORE_HEADERS });
   }
   const command = clinicalObject(input);
+  const isReview = command?.operation === "review-ceph-trace";
   const isScanner = command?.operation === "append-scanner-draft";
   const isCast = command?.operation === "append-cast-draft";
   const isFrontal = command?.operation === "append-frontal-draft";
   const isFacial = command?.operation === "append-facial-draft";
-  if (!command || (!isScanner && !isCast && !isFrontal && !isFacial && command.operation !== "append-ceph-draft") ||
+  if (!command || (!isReview && !isScanner && !isCast && !isFrontal && !isFacial && command.operation !== "append-ceph-draft") ||
     typeof command.expectedRevision !== "number" ||
     !Number.isSafeInteger(command.expectedRevision) || command.expectedRevision < 0 ||
-    !clinicalObject(isScanner ? command.scanner : isCast ? command.cast : isFrontal ? command.frontal : isFacial ? command.facial : command.trace)) {
+    !clinicalObject(isReview ? command.review : isScanner ? command.scanner : isCast ? command.cast : isFrontal ? command.frontal : isFacial ? command.facial : command.trace)) {
     return NextResponse.json({ message: "طلب حفظ مسودة القياس غير صالح." }, { status: 422, headers: NO_STORE_HEADERS });
   }
-  const requirement = isCast
+  const requirement = isReview ? { permission: "ceph.approve", section: "ceph", field: "previousPhotos" } as const : isCast
     ? { permission: "cast_drafts.edit", section: "cast_drafts" } as const
     : { permission: "measurements.perform", section: isScanner ? "media" : (isFrontal || isFacial) ? "frontal_drafts" : "ceph", field: "previousPhotos" } as const;
   const access = await evaluateOrthoPermission(session, requirement, scope);
   if (!access.allowed || !access.access?.permissions["records.edit"] ||
+    (isReview && ((session.role !== "doctor" && !access.access.isOwner) || !access.access.permissions["records.read"] || !await canAccessPatient(session, patientId, "canViewXrays"))) ||
     (isScanner && (!canReadScanner(access.access) || !await canAccessPatient(session, patientId, "canViewXrays"))) ||
     (isCast ? !access.access.permissions["records.read"] || !access.access.sections.exam : !access.access.permissions["photos.view"])) {
     return orthoForbiddenResponse();
   }
   const saved = await saveOrthoWorkspaceRecord(patientId, {}, session.username, command.expectedRevision, {
     orthoCaseId, actorRole: session.role,
-    ...(isScanner ? { scannerDraft: { input: command.scanner } } : isCast
+    ...(isReview ? { cephReview: { input: command.review, actorUserId: session.userId } } : isScanner ? { scannerDraft: { input: command.scanner } } : isCast
       ? { castDraft: { input: command.cast } }
       : isFrontal
         ? { frontalDraft: { input: command.frontal } }
@@ -368,7 +370,8 @@ export async function POST(
     authorize: async client => {
       const fresh = await evaluateOrthoPermission(session, requirement, scope, client);
       return fresh.allowed && isDeepStrictEqual(fresh.access, access.access) &&
-        (!isScanner || await canAccessPatient(session, patientId, "canViewXrays", client));
+        (!isReview || session.role === "doctor" || fresh.access?.isOwner === true) &&
+        ((!isScanner && !isReview) || await canAccessPatient(session, patientId, "canViewXrays", client));
     },
   });
   if (!saved.ok) return NextResponse.json({ message: saved.message, code: saved.code, currentRevision: saved.currentRevision },

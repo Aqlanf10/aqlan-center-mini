@@ -9,7 +9,7 @@ import {
 } from "./ortho-workspace-types";
 import type { OrthoSectionKey, ResolvedOrthoAccess } from "./ortho-privacy";
 import type { MeasurementAnalysis } from "./orthocore/types";
-import { prepareMiniCephDraft } from "./mini-ortho-ceph-draft";
+import { prepareMiniCephDraft, prepareMiniCephReview } from "./mini-ortho-ceph-draft";
 import { MINI_CAST_DRAFTS_KEY, prepareMiniCastDraft } from "./mini-ortho-cast-draft";
 import { MINI_FRONTAL_DRAFTS_KEY, prepareMiniFrontalDraft } from "./mini-ortho-frontal-draft";
 import { MINI_FACIAL_DRAFTS_KEY, prepareMiniFacialDraft } from "./mini-ortho-facial-draft";
@@ -359,6 +359,7 @@ export async function saveOrthoWorkspaceRecord(
     authorize: (client: DbClient) => Promise<boolean>;
     scannerDraft?: { input: unknown };
     cephDraft?: { input: unknown };
+    cephReview?: { input: unknown; actorUserId: number };
     castDraft?: { input: unknown };
     frontalDraft?: { input: unknown };
     facialDraft?: { input: unknown };
@@ -370,8 +371,8 @@ export async function saveOrthoWorkspaceRecord(
   await db.ensureSchema();
   const pool = db.getPool();
 
-  const { orthoCaseId, actorRole, scannerDraft, cephDraft, castDraft, frontalDraft, facialDraft } = options;
-  const draftCommands = Number(Boolean(scannerDraft)) + Number(Boolean(cephDraft)) + Number(Boolean(castDraft)) + Number(Boolean(frontalDraft)) + Number(Boolean(facialDraft));
+  const { orthoCaseId, actorRole, scannerDraft, cephDraft, cephReview, castDraft, frontalDraft, facialDraft } = options;
+  const draftCommands = Number(Boolean(scannerDraft)) + Number(Boolean(cephDraft)) + Number(Boolean(cephReview)) + Number(Boolean(castDraft)) + Number(Boolean(frontalDraft)) + Number(Boolean(facialDraft));
   if (draftCommands > 1 || (draftCommands === 1 && (orthoCaseId === null || Object.keys(incoming).length !== 0))) {
     return { ok: false, status: 400, message: "اختر حالة تقويم لإضافة مسودة مستقلة." };
   }
@@ -407,7 +408,9 @@ export async function saveOrthoWorkspaceRecord(
       };
     }
 
-    const draft = scannerDraft && orthoCaseId !== null
+    const draft = cephReview && orthoCaseId !== null
+      ? await prepareMiniCephReview(client, { patientId, caseId: orthoCaseId }, existing.orthoCoreCase, cephReview.input, actorUsername, cephReview.actorUserId)
+      : scannerDraft && orthoCaseId !== null
       ? await prepareScannerDraft(client, { patientId, caseId: orthoCaseId }, existing.orthoCoreCase, scannerDraft.input, actorUsername)
       : cephDraft && orthoCaseId !== null
       ? await prepareMiniCephDraft(client, { patientId, caseId: orthoCaseId }, existing.orthoCoreCase, cephDraft.input, actorUsername)
@@ -417,7 +420,7 @@ export async function saveOrthoWorkspaceRecord(
       : facialDraft && orthoCaseId !== null
         ? await prepareMiniFacialDraft(client, { patientId, caseId: orthoCaseId }, existing.orthoCoreCase, facialDraft.input) : null;
     if (draft && !draft.ok) return draft;
-    const commandType = scannerDraft ? "save_scanner_draft" : castDraft ? "save_cast_draft" : cephDraft ? "save_ceph_draft" : frontalDraft ? "save_frontal_draft" : facialDraft ? "save_facial_draft" : "save_workspace";
+    const commandType = cephReview ? "review_ceph_trace" : scannerDraft ? "save_scanner_draft" : castDraft ? "save_cast_draft" : cephDraft ? "save_ceph_draft" : frontalDraft ? "save_frontal_draft" : facialDraft ? "save_facial_draft" : "save_workspace";
     const patch = draft ? { orthoCoreCase: draft.orthoCoreCase } : incoming;
     const merged = mergeOrthoWorkspaceRecord(patientId, { ...existing, ...patch }, orthoCaseId);
     const next: OrthoWorkspaceRecord = {

@@ -77,3 +77,57 @@ export async function prepareMiniCephDraft(
   };
   return { ok: true, orthoCoreCase: { ...current, analyses: [draft, ...prior] }, draftId: draft.id };
 }
+
+/** Sign only the exact stored trace after the parent writer holds the revision lock.
+ * No geometry or signer identity supplied by the HTTP body is trusted. */
+export async function prepareMiniCephReview(
+  client: Pick<DbClient, "query">,
+  scope: { patientId: number; caseId: number },
+  current: Workspace,
+  input: unknown,
+  actor: string,
+  actorUserId: number,
+): Promise<Result> {
+  const req = input && typeof input === "object" && !Array.isArray(input) ? input as Record<string, unknown> : {};
+  const invalid = (code: string): Result => ({ ok: false, status: 422, code, message: "تعذّر اعتماد الرسم المحفوظ. راجع النسخة والمعايرة والنقاط." });
+  const rows = Array.isArray(current?.analyses) ? current.analyses : [];
+  if (typeof req.id !== "string" || !req.id.startsWith("mini-ceph-") ||
+      !Number.isSafeInteger(req.version) || !Number.isSafeInteger(actorUserId) || actorUserId <= 0 ||
+      !actor.trim() || !["first", "second"].includes(String(req.review))) return invalid("CEPH_REVIEW_INVALID");
+  const matches = rows.filter(row => row?.id === req.id && row.version === req.version);
+  if (matches.length !== 1) return invalid("CEPH_REVIEW_NOT_FOUND");
+  const trace = matches[0] as MiniCephDraft & { suggestedKeys?: unknown[]; unreviewedKeys?: unknown[]; archivedAt?: string; archived?: boolean };
+  if (trace.analysisType !== "cephalometric" || trace.isExamplePreview || trace.isManualEntry ||
+      trace.archived || trace.archivedAt || trace.suggestedKeys?.length || trace.unreviewedKeys?.length ||
+      !/^doc-[1-9][0-9]*$/.test(trace.linkedMediaId ?? "") ||
+      !trace.calibrationValid || !trace.calibrationPoints) return invalid("CEPH_REVIEW_INVALID_TRACE");
+  // Re-use the draft validator under the same case/photo lock, discarding the newly generated draft.
+  const documentId = Number(trace.linkedMediaId!.slice(4));
+  const checked = await prepareMiniCephDraft(client, scope, current, {
+    documentId, stage: trace.stage, system: trace.analysisSystem,
+    landmarks: trace.landmarks, calibration: trace.calibrationPoints,
+  }, actor);
+  if (!checked.ok) return checked;
+  const compiled = (checked.orthoCoreCase.analyses as MiniCephDraft[])[0];
+  if (compiled.rasterWidth !== trace.rasterWidth || compiled.rasterHeight !== trace.rasterHeight ||
+      compiled.pixelsPerMm !== trace.pixelsPerMm || compiled.formulaVersion !== trace.formulaVersion ||
+      !compiled.calibrationValid || (compiled.landmarkCount ?? 0) < 24) return invalid("CEPH_REVIEW_SOURCE_CHANGED");
+  const exact = compileMiniCephTrace(scope, { documentId, patientId: scope.patientId, caseId: scope.caseId,
+    stage: trace.stage!, width: trace.rasterWidth, height: trace.rasterHeight }, {
+    documentId, stage: trace.stage, system: trace.analysisSystem, landmarks: trace.landmarks, calibration: trace.calibrationPoints,
+  });
+  if (!exact.ok || !exact.readyForApproval) return invalid("CEPH_REVIEW_NOT_READY");
+  const first = req.review === "first";
+  if (first ? trace.approvalStatus !== "draft" || trace.approvedBy || trace.approvedAt || trace.secondaryApprovedBy :
+      trace.approvalStatus !== "approved" || !trace.approvedBy || !trace.approvedByUserId || !trace.approvedAt ||
+      trace.approvedVersion !== trace.version || trace.secondaryApprovedBy ||
+      trace.approvedByUserId === String(actorUserId) || trace.approvedBy.trim().toLowerCase() === actor.trim().toLowerCase()) {
+    return invalid("CEPH_REVIEW_ALREADY_SIGNED_OR_SAME_CLINICIAN");
+  }
+  const timestamp = new Date().toISOString();
+  const signed: MiniCephDraft = first
+    ? { ...trace, metrics: compiled.metrics, approvedBy: actor, approvedByUserId: String(actorUserId),
+        approvedAt: timestamp, approvedVersion: trace.version, approvalStatus: "approved" }
+    : { ...trace, secondaryApprovedBy: actor, secondaryApprovedByUserId: String(actorUserId), secondaryApprovedAt: timestamp };
+  return { ok: true, draftId: trace.id, orthoCoreCase: { ...current, analyses: rows.map(row => row === trace ? signed : row) } };
+}

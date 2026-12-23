@@ -29,6 +29,7 @@ export function clinicalWorkspaceAccess(role: "admin" | "doctor", central: Clini
       "sessions.record": editRecord && !limits.blockOrthoDailyAdjustment, "sessions.approve": editRecord,
       "cast_drafts.edit": editRecord && !limits.blockOrthoCastDrafts,
       "measurements.perform": viewImages && editRecord && !limits.blockOrthoMeasurements, "measurements.edit": false, "measurements.approve": false,
+      "ceph.approve": viewImages && editRecord && !limits.blockOrthoMeasurements,
       "finance.view": role === "admin",
     },
     sections: {

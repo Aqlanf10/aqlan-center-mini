@@ -738,3 +738,7 @@ All migrations below are additive, idempotent, pure LF, and registered byte-for-
 - **Rollback plan:** Take a full verified backup before upgrading. Rolling back application code leaves `0167`–`0170` additive tables/constraints and `schema_migrations` intact without breaking prior Mini routes or historical names/records (`0149` `prescribing_doctor_name` snapshots remain untouched). **Never** drop or truncate non-empty append-only audit tables (`ortho_permission_audit_logs`, `ortho_ai_usage_logs`, `owner_clinician_binding_runs`, `staff_revocation_evidence`, `staff_revocation_receipts`). Full schema rollback is performed only by restoring the pre-upgrade backup onto an isolated database.
 
 
+
+### 0171 — Single responsible clinician cephalometric approval
+
+`0171_ortho_ceph_single_clinician.sql` adds the first-clinician final approval check and removes only the obsolete mandatory-second-review constraint from 0168. The independent second reviewer constraints remain in force. Existing records are not rewritten, and the older application must not be rolled back after writes using the new rule. Use a forward fix or isolated pre-upgrade backup recovery. Runtime SQL matches numbered SQL. SHA256: `a85dc0090d5730ab6bd2eee492389cb598fb2e29733aea24911b3e58eaec910a`.

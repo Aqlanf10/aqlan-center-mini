@@ -166,6 +166,7 @@ export const LOCAL_AI_ACTION_OPTIONS: ReadonlyArray<{
 
 export interface Ortho0097GovernanceBarProps {
   caseId: number;
+  hideCephReview?: boolean;
 }
 
 const DEFAULT_GOVERNANCE: Ortho0097GovernanceState = {
@@ -201,7 +202,7 @@ function formatArabicError(status: number, code?: string, message?: string): str
   if (code === "self_second_review_forbidden" || code === "dual_approval_same_clinician") {
     return (
       message ||
-      "يتطلب الاعتماد النهائي للتحليل السيفالومتري توقيع طبيبين مستقلين مختلفين؛ لا يجوز لنفس الطبيب توقيع المراجعة الأولية والثانية."
+      "المراجعة الثانية اختيارية وتتطلب طبيبًا مستقلًا مختلفًا."
     );
   }
   if (status === 403) {
@@ -238,10 +239,8 @@ function deriveGovernanceAfterPut(
   const cephSecondApprovedBy = latestCeph ? (latestCeph.secondaryApprovedBy ?? null) : prev.cephSecondApprovedBy;
   const cephClinicianApproved = latestCeph
     ? Boolean(
-        latestCeph.approvedBy &&
-          latestCeph.secondaryApprovedBy &&
-          (latestCeph.approvalStatus === "approved" ||
-            latestCeph.approvedBy.trim().toLowerCase() !== latestCeph.secondaryApprovedBy.trim().toLowerCase()),
+        latestCeph.approvedBy && (latestCeph.approvalStatus === "approved" ||
+          (latestCeph.secondaryApprovedBy && latestCeph.approvedBy.trim().toLowerCase() !== latestCeph.secondaryApprovedBy.trim().toLowerCase())),
       )
     : prev.cephClinicianApproved;
 
@@ -279,7 +278,7 @@ function formatShortTimestamp(iso: string | null): string | null {
   return parsed.toISOString().slice(0, 16).replace("T", " ");
 }
 
-export function Ortho0097GovernanceBar({ caseId }: Ortho0097GovernanceBarProps) {
+export function Ortho0097GovernanceBar({ caseId, hideCephReview = false }: Ortho0097GovernanceBarProps) {
   const [expanded, setExpanded] = useState(false);
   const [loading, setLoading] = useState(false);
   const [loadedOnce, setLoadedOnce] = useState(false);
@@ -669,10 +668,10 @@ export function Ortho0097GovernanceBar({ caseId }: Ortho0097GovernanceBarProps) 
                   </button>
                 </div>
 
-                {/* 3. Dual-Clinician Ceph Review */}
-                <div className="rounded-lg border border-slate-200 bg-slate-50/60 p-3 space-y-2.5 min-w-0">
+                {/* 3. Responsible clinician Ceph review */}
+                {!hideCephReview && <div className="rounded-lg border border-slate-200 bg-slate-50/60 p-3 space-y-2.5 min-w-0">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-xs font-bold text-navy-900">مراجعة السيفالو المزدوجة</span>
+                    <span className="text-xs font-bold text-navy-900">اعتماد السيفالو ومراجعته الاختيارية</span>
                     <span
                       className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${
                         cephDualComplete
@@ -683,7 +682,7 @@ export function Ortho0097GovernanceBar({ caseId }: Ortho0097GovernanceBarProps) 
                       }`}
                     >
                       {cephDualComplete
-                        ? "معتمد بتوقيع طبيبين"
+                        ? "معتمد بتوقيع الطبيب المسؤول"
                         : cephHasFirst
                           ? "بانتظار المراجعة الثانية"
                           : "غير معتمد"}
@@ -698,7 +697,7 @@ export function Ortho0097GovernanceBar({ caseId }: Ortho0097GovernanceBarProps) 
                       <span className="font-semibold">المراجعة الثانية لطبيب مستقل:</span>{" "}
                       {cephHasSecond
                         ? `معتمدة (${governance.cephSecondApprovedBy})`
-                        : "بانتظار طبيب ثانٍ مستقل"}
+                        : "المراجعة الثانية اختيارية"}
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
@@ -710,7 +709,7 @@ export function Ortho0097GovernanceBar({ caseId }: Ortho0097GovernanceBarProps) 
                         void runGovernanceCommand("approve_ceph", {
                           actionKey: "approve_ceph_first",
                           successMessageAr:
-                            "تم تسجيل المراجعة الأولية لتحليل السيفالو؛ بانتظار توقيع طبيب ثانٍ مستقل.",
+                            "تم اعتماد السيفالو بواسطة الطبيب المسؤول.",
                         })
                       }
                       className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 hover:bg-teal-800 disabled:bg-slate-300 text-white px-2.5 py-1.5 text-xs font-semibold transition-colors"
@@ -719,7 +718,7 @@ export function Ortho0097GovernanceBar({ caseId }: Ortho0097GovernanceBarProps) 
                       <span>
                         {busyAction === "approve_ceph_first"
                           ? "جارٍ التسجيل…"
-                          : "تسجيل المراجعة الأولية"}
+                          : "اعتماد الطبيب المسؤول"}
                       </span>
                     </button>
                     <button
@@ -729,7 +728,7 @@ export function Ortho0097GovernanceBar({ caseId }: Ortho0097GovernanceBarProps) 
                       onClick={() =>
                         void runGovernanceCommand("approve_ceph", {
                           actionKey: "approve_ceph_second",
-                          successMessageAr: "تم تسجيل المراجعة الثانية المستقلة واعتماد السيفالو مزدوجًا.",
+                          successMessageAr: "تم تسجيل المراجعة الثانية المستقلة الاختيارية.",
                         })
                       }
                       className="inline-flex items-center gap-1.5 rounded-lg border border-teal-700 bg-white hover:bg-teal-50 disabled:border-slate-300 disabled:text-slate-400 text-teal-800 px-2.5 py-1.5 text-xs font-semibold transition-colors"
@@ -738,11 +737,11 @@ export function Ortho0097GovernanceBar({ caseId }: Ortho0097GovernanceBarProps) 
                       <span>
                         {busyAction === "approve_ceph_second"
                           ? "جارٍ التسجيل…"
-                          : "تسجيل المراجعة الثانية"}
+                          : "تسجيل المراجعة الثانية الاختيارية"}
                       </span>
                     </button>
                   </div>
-                </div>
+                </div>}
 
                 {/* 4. Educational Photo Consent */}
                 <div className="rounded-lg border border-slate-200 bg-slate-50/60 p-3 space-y-2.5 min-w-0">

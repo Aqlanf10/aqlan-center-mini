@@ -23,6 +23,7 @@ const { linkAdjustmentPhoto, setAdjustmentLock } = await import("@/lib/ortho-adj
 const { createOrthoPermissionRuleDb } = await import("@/lib/ortho-privacy-db");
 const { getHydratedOrthoWorkspace } = await import("@/lib/ortho-workspace-db");
 
+const nativeWorkspaceRoute = await import("@/app/api/ortho/workspace/[patientId]/route");
 const workspaceRoute = await import("@/app/api/ortho/[id]/workspace/route");
 const mediaRoute = await import("@/app/api/ortho/[id]/media/route");
 const derivedRoute = await import("@/app/api/ortho/[id]/media/derived/route");
@@ -422,7 +423,7 @@ describe("Advanced Ortho Workspace, Media & Local-Only AI (Classic 0097 parity i
     expect(actions).toContain("ortho.consent.update");
   });
 
-  it("enforces calibrated >= 24 landmarks and distinct dual-clinician cephalometric approval (approve_ceph)", async () => {
+  it("enforces calibrated >= 24 landmarks and one responsible clinician with optional distinct second cephalometric approval (approve_ceph)", async () => {
     mockedSession = doctor1.session;
     const base = (await getHydratedOrthoWorkspace(caseId))!.workspace;
 
@@ -500,7 +501,7 @@ describe("Advanced Ortho Workspace, Media & Local-Only AI (Classic 0097 parity i
     const firstCeph = firstBody.workspace.analyses.find((a) => a.id === "ceph-t0-1")!;
     expect(firstCeph.approvedBy).toBe(doctor1.username);
     expect(firstCeph.secondaryApprovedBy).toBeUndefined();
-    expect(firstCeph.approvalStatus).toBe("pending_second_approval");
+    expect(firstCeph.approvalStatus).toBe("approved");
 
     const { rows: [rowAfterFirst] } = await getPool().query<{
       ceph_calibrated: boolean;
@@ -512,7 +513,7 @@ describe("Advanced Ortho Workspace, Media & Local-Only AI (Classic 0097 parity i
     }>(`SELECT ceph_calibrated, ceph_landmark_count, ceph_clinician_approved, ceph_approved_by, ceph_approved_by_user_id, ceph_second_approved_by FROM ortho_case_workspaces WHERE case_id = $1`, [caseId]);
     expect(rowAfterFirst.ceph_calibrated).toBe(true);
     expect(rowAfterFirst.ceph_landmark_count).toBeGreaterThanOrEqual(24);
-    expect(rowAfterFirst.ceph_clinician_approved).toBe(false);
+    expect(rowAfterFirst.ceph_clinician_approved).toBe(true);
     expect(rowAfterFirst.ceph_approved_by).toBe(doctor1.username);
     expect(rowAfterFirst.ceph_approved_by_user_id).toBe(doctor1.id);
     expect(rowAfterFirst.ceph_second_approved_by).toBeNull();
@@ -846,5 +847,43 @@ describe("Advanced Ortho Workspace, Media & Local-Only AI (Classic 0097 parity i
       }),
     );
     expect(deniedAiRes.status).toBe(403);
+  });
+});
+
+describe("native Mini single-clinician trace review", () => {
+  it("signs the saved calibrated trace only, rejects other roles, stale revision and self-second review; records the revision", async () => {
+    const { rows: [raster] } = await getPool().query<{ id: number }>(`INSERT INTO patient_documents
+      (patient_id,ortho_case_id,kind,title,mime_type,size_bytes,sha256,storage_key,uploaded_by,photo_view,photo_stage,width,height)
+      VALUES ($1,$2,'xray','Synthetic trace source','image/png',67,$3,'synthetic-ceph.png','fixture','lateral_ceph','initial',1200,600) RETURNING id`,
+      [patientId, caseId, "a".repeat(64)]);
+    const { NextRequest } = await import("next/server");
+    const post = (body: unknown) => nativeWorkspaceRoute.POST(new NextRequest(
+      `http://localhost/api/ortho/workspace/${patientId}?orthoCaseId=${caseId}`,
+      { method:"POST", headers:{"content-type":"application/json"}, body:JSON.stringify(body) }),
+      { params:Promise.resolve({ patientId:String(patientId) }) });
+    mockedSession = doctor1.session;
+    const draft = await post({ operation:"append-ceph-draft", expectedRevision:0, trace:{
+      documentId:raster.id, stage:"T0", system:"steiner", landmarks:TWENTY_FIVE_CEPH_LANDMARKS,
+      calibration:{first:{x:.1,y:.1},second:{x:.25,y:.1},mm:30},
+    } });
+    expect(draft.status).toBe(201);
+    const saved = await draft.json();
+    const review = { operation:"review-ceph-trace", expectedRevision:1, review:{ id:saved.draftId, version:1, review:"first" } };
+    mockedSession = receptionUser.session;
+    expect((await post(review)).status).toBe(403);
+    mockedSession = doctor1.session;
+    expect((await post({...review,expectedRevision:0})).status).toBe(409);
+    expect((await post(review)).status).toBe(201);
+    const second = {...review,expectedRevision:2,review:{...review.review,review:"second"}};
+    expect((await post(second)).status).toBe(422);
+    mockedSession = doctor2.session;
+    expect((await post(second)).status).toBe(201);
+    const { loadOrthoWorkspaceRecord } = await import("@/lib/ortho-workspace-store");
+    const stored = await loadOrthoWorkspaceRecord(patientId, caseId);
+    expect(stored.revision).toBe(3);
+    expect(stored.orthoCoreCase?.analyses).toMatchObject([{ approvalStatus:"approved", approvedBy:doctor1.username,
+      approvedByUserId:String(doctor1.id), secondaryApprovedBy:doctor2.username, secondaryApprovedByUserId:String(doctor2.id), approvedVersion:1 }]);
+    const { rows } = await getPool().query("SELECT revision,command_type FROM ortho_clinical_workspace_revisions WHERE patient_id=$1 ORDER BY revision",[patientId]);
+    expect(rows).toEqual([{revision:1,command_type:"save_ceph_draft"},{revision:2,command_type:"review_ceph_trace"},{revision:3,command_type:"review_ceph_trace"}]);
   });
 });

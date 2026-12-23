@@ -186,6 +186,7 @@ describe("Approval Governance — Ceph Dual-Clinician Same-Version Sign-Off & Of
 
     expect(getAnalysisApprovalStatus(firstSigned)).toBe("pending_second_approval");
     expect(isAnalysisOfficiallyApproved(firstSigned)).toBe(false);
+    expect(isAnalysisOfficiallyApproved({ ...firstSigned, approvalStatus: "approved" })).toBe(true);
     expect(getAnalysisApprovalBadgeLabel(firstSigned, "ar")).toContain("بانتظار الموافقة الثانية");
 
     // Same doctor attempting 2nd sign-off (same userId) is NOT officially approved

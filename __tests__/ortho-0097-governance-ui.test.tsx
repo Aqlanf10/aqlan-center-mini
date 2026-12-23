@@ -229,8 +229,8 @@ describe("Ortho0097GovernanceBar UI", () => {
     expect(expandedText).toContain("الإصدار #v3");
     expect(expandedText).toContain("اعتماد التشخيص");
     expect(expandedText).toContain("اعتماد خطة العلاج");
-    expect(expandedText).toContain("مراجعة السيفالو المزدوجة");
-    expect(expandedText).toContain("تسجيل المراجعة الأولية");
+    expect(expandedText).toContain("اعتماد السيفالو ومراجعته الاختيارية");
+    expect(expandedText).toContain("اعتماد الطبيب المسؤول");
     expect(expandedText).toContain("تسجيل المراجعة الثانية");
     expect(expandedText).toContain("موافقة استخدام الصور التعليمية");
     expect(expandedText).toContain("مطفأة افتراضيًا");

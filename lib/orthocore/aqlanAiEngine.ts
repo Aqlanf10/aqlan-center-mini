@@ -8,6 +8,7 @@
  *    and NEVER writes clinical approvals (`diagnosis_approved`, `plan_approved`, `ceph_clinician_approved`).
  */
 import type { PatientCase } from "./types";
+import { isAnalysisOfficiallyApproved } from "./approvalGovernance";
 
 export interface ScientificReferenceItem {
   id: string;
@@ -270,7 +271,7 @@ export function buildLocalCompletenessAudit(
   }
 
   const approvedAnalyses = patient.analyses.filter((a) =>
-    a.analysisType === "cephalometric" ? Boolean(a.approvedBy && a.secondaryApprovedBy) : Boolean(a.approvedBy),
+    a.analysisType === "cephalometric" ? isAnalysisOfficiallyApproved(a) : Boolean(a.approvedBy),
   );
   const unapprovedAnalyses = patient.analyses.filter((a) => !approvedAnalyses.includes(a));
   if (approvedAnalyses.length > 0) {
@@ -601,7 +602,7 @@ export function buildReportPresentationDraftHelper(
     };
   }
   const approvedAnalyses = patient.analyses.filter((a) =>
-    a.analysisType === "cephalometric" ? Boolean(a.approvedBy && a.secondaryApprovedBy) : Boolean(a.approvedBy),
+    a.analysisType === "cephalometric" ? isAnalysisOfficiallyApproved(a) : Boolean(a.approvedBy),
   );
   const approvedSessions = patient.sessions.filter((s) => s.status === "approved");
   const diagTextAr = patient.diagnosis.approvedBy

@@ -66,6 +66,7 @@ const MINI_PERM_TO_CLASSIC_KEY: Record<OrthoPermissionKey, ClassicOrthoPermissio
   "measurements.perform": "ortho.measurement.perform",
   "measurements.edit": "ortho.measurement.edit",
   "measurements.approve": "ortho.measurement.approve",
+  "ceph.approve": "ortho.measurement.approve",
   "finance.view": "ortho.finance.view",
 };
 
