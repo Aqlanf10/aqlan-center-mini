@@ -7,6 +7,7 @@ import { INVENTORY_PARITY_RUNTIME_MIGRATIONS } from "../../lib/inventory-parity-
 import { ORTHO_PRIVACY_PERMISSIONS_MIGRATION } from "../../lib/ortho-privacy-schema";
 import { ORTHO_ADVANCED_WORKSPACE_MIGRATION } from "../../lib/ortho-advanced-workspace-schema";
 import { OWNER_CLINICIAN_BINDING_MIGRATION } from "../../lib/owner-clinician-binding-schema";
+import { ORTHO_CEPH_SINGLE_CLINICIAN_MIGRATION } from "../../lib/ortho-ceph-single-clinician-schema";
 import { STAFF_REVOCATION_KEYS_EXTENSION_MIGRATION } from "../../lib/staff-revocation-keys-extension-schema";
 import { INVOICED_SERVICE_CATEGORY_GUARD_SQL } from "../../lib/invoiced-service-category-guard";
 import { DOCUMENT_PHOTO_APPEARANCE_SQL } from "../../lib/document-photo-appearance-schema";
@@ -70,6 +71,7 @@ it('runtime registers exact additive contracts without fabricating facts, receip
     ORTHO_ADVANCED_WORKSPACE_MIGRATION,
     OWNER_CLINICIAN_BINDING_MIGRATION,
     STAFF_REVOCATION_KEYS_EXTENSION_MIGRATION,
+    ORTHO_CEPH_SINGLE_CLINICIAN_MIGRATION,
   ];
   for (const entry of finalParityMigrations) {
     expect(files.find(file => file.version === entry.version)?.sql).toBe(entry.sql);

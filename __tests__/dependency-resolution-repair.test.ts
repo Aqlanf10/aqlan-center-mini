@@ -2,15 +2,15 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 const read = (path: string) => JSON.parse(readFileSync(new URL("../" + path, import.meta.url), "utf8"));
-const parserIntegrity = "sha512-7qASPzhKF2l2KLboRZux8CCTRMdGiV08vWmyKzPz22qZ7ZjQBOeY7rNzNoCLSUiftJ7HUq0GERHmxw/t0dCdMw==";
+const parserIntegrity = "sha512-4CrD1SdKVx3bWOXG6Mh5YI9s/NTEgMq4T+O0T4wj2JqGhxbi8BAPc8BJYDVrVOqXBbWGX7YMO3f3ldOSscdCew==";
 const sourceMapIntegrity = "sha512-KGj/8Y43x35aZVDtt+J4mK1hoLGHULMYfSkODJNQjNDC3oW1PqPoxMwo0pLUsWM/UEGzON/NxeHywEfNXNP3Vw==";
 const parserPaths = [
   "node_modules/postcss-nested/node_modules/postcss-selector-parser",
   "node_modules/tailwindcss/node_modules/postcss-selector-parser",
 ];
 const overrides = {
-  "tailwindcss@3.4.19": { "postcss-selector-parser": "7.1.6" },
-  "postcss-nested@6.2.0": { "postcss-selector-parser": "7.1.6" },
+  "tailwindcss@3.4.19": { "postcss-selector-parser": "7.1.8" },
+  "postcss-nested@6.2.0": { "postcss-selector-parser": "7.1.8" },
 };
 
 describe.each(["", "scripts/dependency-review/consumer-fixture/"])("official dependency repair: %s", (prefix) => {
@@ -31,12 +31,12 @@ describe.each(["", "scripts/dependency-review/consumer-fixture/"])("official dep
     expect(copies.sort()).toEqual(parserPaths);
     for (const path of copies) {
       expect(lock.packages[path]).toEqual({
-        version: "7.1.6",
-        resolved: "https://registry.npmjs.org/postcss-selector-parser/-/postcss-selector-parser-7.1.6.tgz",
+        version: "7.1.8",
+        resolved: "https://registry.npmjs.org/postcss-selector-parser/-/postcss-selector-parser-7.1.8.tgz",
         integrity: parserIntegrity,
         dev: true,
         license: "MIT",
-        dependencies: { cssesc: "^3.0.0", "util-deprecate": "^1.0.2" },
+        dependencies: { "util-deprecate": "^1.0.2" },
         engines: { node: ">=4" },
       });
     }

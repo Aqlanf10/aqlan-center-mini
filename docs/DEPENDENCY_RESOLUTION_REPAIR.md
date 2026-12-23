@@ -103,3 +103,14 @@ installation, PostgreSQL behavior, production build, HTTP/browser safety or a
 Railway deployment. Full exact-head CI, both runtime builds and the unchanged
 runtime verifier, independent review and exact-commit Railway verification remain
 mandatory. No Production database or patient records are used by these fixtures.
+
+### 2026-12-23 follow-up: selector parser 7.1.8
+
+GHSA-67xj-gfww-g738 covers selector parser >=7.0.0 <7.1.8 and caused the
+dependency gate on #790 to fail. Pin the official 7.1.8 package for the same
+two exact Tailwind/postcss-nested development consumers; no global overrides,
+advisory exceptions, Tailwind upgrades or production dependency changes.
+The 7.1.8 package metadata removes the cssesc dependency. Both lockfiles use
+the official tarball and integrity. Maintain the exact-version fail-closed
+review contract. Independent security review and all CI gates are required
+before release.

@@ -40,7 +40,8 @@ describe("reviewed official development dependency resolution", () => {
     ["changed consumer version", (root) => { root.overrides["tailwindcss@3.4.20"] = root.overrides["tailwindcss@3.4.19"]; delete root.overrides["tailwindcss@3.4.19"]; }],
     ["parser range", (root) => { root.overrides["tailwindcss@3.4.19"]["postcss-selector-parser"] = "^7.1.6"; }],
     ["older parser", (root) => { root.overrides["tailwindcss@3.4.19"]["postcss-selector-parser"] = "6.1.4"; }],
-    ["newer unreviewed parser", (root) => { root.overrides["tailwindcss@3.4.19"]["postcss-selector-parser"] = "7.1.7"; }],
+    ["older vulnerable parser", (root) => { root.overrides["tailwindcss@3.4.19"]["postcss-selector-parser"] = "7.1.7"; }],
+    ["newer unreviewed parser", (root) => { root.overrides["tailwindcss@3.4.19"]["postcss-selector-parser"] = "7.1.9"; }],
     ["registry alias", (root) => { root.overrides["tailwindcss@3.4.19"]["postcss-selector-parser"] = "npm:postcss-selector-parser@7.1.6"; }],
     ["file substitution", (root) => { root.overrides["tailwindcss@3.4.19"]["postcss-selector-parser"] = "file:parser.tgz"; }],
   ])("fails closed for %s", (_name, change) => {
