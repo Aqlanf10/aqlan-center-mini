@@ -12,6 +12,7 @@ import { ORTHO_PRIVACY_PERMISSIONS_MIGRATION } from "./ortho-privacy-schema";
 import { ORTHO_ADVANCED_WORKSPACE_MIGRATION } from "./ortho-advanced-workspace-schema";
 import { OWNER_CLINICIAN_BINDING_MIGRATION } from "./owner-clinician-binding-schema";
 import { ORTHO_CEPH_SINGLE_CLINICIAN_MIGRATION } from "./ortho-ceph-single-clinician-schema";
+import { PATIENT_PORTAL_POLICIES_SQL, PATIENT_PORTAL_SECURITY_SQL } from "./patient-portal-security-schema";
 import { STAFF_REVOCATION_KEYS_EXTENSION_MIGRATION } from "./staff-revocation-keys-extension-schema";
 import { protectInventoryHistoryForReset } from "./inventory-domain/reset-protection";
 import { readInsuranceJournalEntries } from "./insurance-db";
@@ -174,7 +175,7 @@ import {
 import { costNow, issuedCostMinor, movementCostsAtIndexes, type CostedMovement } from "./inventoryCost";
 import { quantityAtoms, QUANTITY_SCALE } from "./inventory-domain/quantities";
 import { proportionalCostMinor } from "./inventory-domain/treatment-cost";
-import { hashPassword } from "./auth";
+import { hashPassword, type SessionPayload } from "./auth";
 import { seedDefaultServices } from "./services-seed";
 import { seedDefaultLabServices } from "./lab-services-seed";
 import {
@@ -2114,6 +2115,22 @@ export function ensureSchema(): Promise<void> {
       STAFF_REVOCATION_KEYS_EXTENSION_MIGRATION,
       ORTHO_CEPH_SINGLE_CLINICIAN_MIGRATION,
     ]);
+    await applyRuntimeMigrationFiles(getPool(), [
+      {
+        version: "0172",
+        name: "patient_portal_security",
+        filename: "0172_patient_portal_security.sql",
+        sql: PATIENT_PORTAL_SECURITY_SQL,
+        checksum: checksumOf(PATIENT_PORTAL_SECURITY_SQL),
+      },
+      {
+        version: "0173",
+        name: "patient_portal_policies_and_announcements",
+        filename: "0173_patient_portal_policies_and_announcements.sql",
+        sql: PATIENT_PORTAL_POLICIES_SQL,
+        checksum: checksumOf(PATIENT_PORTAL_POLICIES_SQL),
+      },
+    ]);
     await applyRuntimeMigrationFiles(getPool(), [{ version: "0067", name: "patient_appointment_history_index", filename: "0067_patient_appointment_history_index.sql", sql: PATIENT_APPOINTMENT_HISTORY_SQL, checksum: checksumOf(PATIENT_APPOINTMENT_HISTORY_SQL) }]);
 
 
@@ -3194,7 +3211,7 @@ import {
 } from "./appointment-lifecycle";
 
 import { ageFromBirthDate, ageFromBirthYear, type Gender, type Patient, type PatientInput } from "./patient";
-import { findDuplicates, nameTokens, type CandidatePatient, type DuplicateMatch } from "./duplicates";
+import { findDuplicates, nameTokens, samePhone, type CandidatePatient, type DuplicateMatch } from "./duplicates";
 
 /** ما يكفي لقائمة بحث: الحقول الثقيلة لا تُحمَّل لعشرين نتيجة لن تُقرأ. */
 export interface PatientSummary {
@@ -3281,7 +3298,7 @@ function normalizePatientPhone(raw: string | null | undefined): string | null {
  * السجلات التي أُنشئت قبل توحيد الصيغة تحمل الرقم المحلي، والبحث بالصيغة الدولية
  * وحدها كان سيعتبرها مرضى جددًا وينشئ لهم سجلات ثانية.
  */
-function phoneLookupForms(raw: string | null | undefined): string[] {
+export function phoneLookupForms(raw: string | null | undefined): string[] {
   const trimmed = (raw ?? "").trim();
   if (!trimmed) return [];
   const normalized = toWhatsAppNumber(trimmed);
@@ -5538,6 +5555,36 @@ export async function mergeDuplicatePatient(
       };
     }
 
+    const moved: Record<string, number> = {};
+
+    /* (0172_patient_portal_security) تأمين بوابة المريض عند دمج ملف مكرر:
+       إبطال رموز التفعيل/الاستعادة المفتوحة للملف المدموج وإلغاء حساب البوابة الخاص به
+       قبل نقل المفاتيح الأجنبية، فلا يصطدم المفتاح الأساسي لحساب الهدف ولا تبقى جلسات الملف المدموج صالحة. */
+    const { rows: [portalTablesPresent] } = await client.query<{ present: string | null }>(
+      `SELECT to_regclass('public.patient_portal_accounts')::text AS present`,
+    );
+    let sourcePortalLoginName: string | null = null;
+    if (portalTablesPresent?.present) {
+      const invalidatedSourceTokens = await client.query(
+        `UPDATE patient_portal_tokens
+            SET invalidated_at = COALESCE(invalidated_at, NOW()),
+                invalidation_reason = COALESCE(invalidation_reason, 'patient_merged')
+          WHERE patient_id = $1 AND used_at IS NULL AND invalidated_at IS NULL`,
+        [sourceId],
+      );
+      if (invalidatedSourceTokens.rowCount) {
+        moved["patient_portal_tokens.invalidated_source"] = invalidatedSourceTokens.rowCount;
+      }
+      const revokedPortalSource = await client.query<{ login_name: string }>(
+        `DELETE FROM patient_portal_accounts WHERE patient_id = $1 RETURNING login_name`,
+        [sourceId],
+      );
+      if (revokedPortalSource.rowCount) {
+        sourcePortalLoginName = revokedPortalSource.rows[0]?.login_name ?? null;
+        moved["patient_portal_accounts.revoked_source"] = revokedPortalSource.rowCount;
+      }
+    }
+
     /* كل عمودٍ يشير إلى patients(id) بمفتاحٍ أجنبي — من فهرس القاعدة نفسها. */
     const { rows: references } = await client.query<{ tbl: string; col: string }>(
       `SELECT c.conrelid::regclass::text AS tbl, a.attname AS col
@@ -5546,7 +5593,6 @@ export async function mergeDuplicatePatient(
         WHERE c.contype = 'f' AND c.confrelid = 'patients'::regclass
         ORDER BY 1, 2`,
     );
-    const moved: Record<string, number> = {};
     for (const { tbl, col } of references) {
       if (!/^[a-z_][a-z0-9_]*$/.test(tbl) || !/^[a-z_][a-z0-9_]*$/.test(col)) continue;
       const result = await client.query(
@@ -5613,8 +5659,107 @@ export async function mergeDuplicatePatient(
         sourceFamily?.family_id ?? null, sourceFamily?.family_id != null ? sourceFamily.family_role : null,
       ],
     );
+    let targetPortalRefreshed = false;
+    let targetPortalSuspended = false;
+    let resolvedPostMergePolicy: "suspend_target" | "suspend_on_conflict_or_dual" | "keep_target_revoke_sessions" = "suspend_target";
+    if (portalTablesPresent?.present) {
+      const invalidatedTargetTokens = await client.query(
+        `UPDATE patient_portal_tokens
+            SET invalidated_at = COALESCE(invalidated_at, NOW()),
+                invalidation_reason = COALESCE(invalidation_reason, 'patient_merged')
+          WHERE patient_id = $1 AND used_at IS NULL AND invalidated_at IS NULL`,
+        [targetId],
+      );
+      if (invalidatedTargetTokens.rowCount) {
+        moved["patient_portal_tokens.invalidated_target"] = invalidatedTargetTokens.rowCount;
+      }
+      const envMergePolicy = process.env.PORTAL_POST_MERGE_TARGET_POLICY?.trim();
+      if (
+        envMergePolicy === "keep_target_revoke_sessions" ||
+        envMergePolicy === "suspend_on_conflict_or_dual" ||
+        envMergePolicy === "suspend_target"
+      ) {
+        resolvedPostMergePolicy = envMergePolicy;
+      } else {
+        const { rows: [settingsTbl] } = await client.query<{ present: string | null }>(
+          `SELECT to_regclass('public.patient_portal_settings')::text AS present`,
+        );
+        if (settingsTbl?.present) {
+          const { rows: [settingsRow] } = await client.query<{ post_merge_target_policy: string }>(
+            `SELECT post_merge_target_policy FROM patient_portal_settings WHERE singleton = TRUE LIMIT 1`,
+          );
+          if (
+            settingsRow?.post_merge_target_policy === "keep_target_revoke_sessions" ||
+            settingsRow?.post_merge_target_policy === "suspend_on_conflict_or_dual" ||
+            settingsRow?.post_merge_target_policy === "suspend_target"
+          ) {
+            resolvedPostMergePolicy = settingsRow.post_merge_target_policy;
+          }
+        }
+      }
+      const sourcePhoneFp = portalPhoneFingerprint(source.phone);
+      const targetBeforePhoneFp = portalPhoneFingerprint(target.phone);
+      const targetAfterPhoneFp = portalPhoneFingerprint(updated[0].phone);
+      const hasPhoneConflictOrChange =
+        Boolean(sourcePhoneFp && targetBeforePhoneFp && sourcePhoneFp !== targetBeforePhoneFp) ||
+        targetBeforePhoneFp !== targetAfterPhoneFp;
+      const shouldSuspendTarget =
+        resolvedPostMergePolicy === "suspend_target" ||
+        (resolvedPostMergePolicy === "suspend_on_conflict_or_dual" &&
+          (sourcePortalLoginName !== null || hasPhoneConflictOrChange));
+
+      const refreshedTargetAccount = shouldSuspendTarget
+        ? await client.query(
+            `UPDATE patient_portal_accounts
+                SET status = 'disabled',
+                    disabled_at = COALESCE(disabled_at, NOW()),
+                    disabled_reason = COALESCE(disabled_reason, 'patient_merged_pending_identity_review'),
+                    credential_version = credential_version + 1,
+                    sessions_revoked_at = NOW(),
+                    phone_fingerprint = $2,
+                    updated_at = NOW()
+              WHERE patient_id = $1`,
+            [targetId, targetAfterPhoneFp],
+          )
+        : await client.query(
+            `UPDATE patient_portal_accounts
+                SET credential_version = credential_version + 1,
+                    sessions_revoked_at = NOW(),
+                    phone_fingerprint = $2,
+                    updated_at = NOW()
+              WHERE patient_id = $1`,
+            [targetId, targetAfterPhoneFp],
+          );
+      if (refreshedTargetAccount.rowCount) {
+        targetPortalRefreshed = true;
+        targetPortalSuspended = shouldSuspendTarget;
+        moved["patient_portal_accounts.refreshed_target"] = refreshedTargetAccount.rowCount;
+        if (shouldSuspendTarget) {
+          moved["patient_portal_accounts.suspended_target"] = refreshedTargetAccount.rowCount;
+        }
+      }
+    }
     await client.query(`DELETE FROM patients WHERE id = $1`, [sourceId]);
     await client.query("COMMIT");
+
+    if (sourcePortalLoginName !== null || targetPortalRefreshed) {
+      await recordAudit({
+        action: "portal.account.patient_merged",
+        entity: "patient",
+        entityId: targetId,
+        entityLabel: target.full_name,
+        details: {
+          sourcePatientId: sourceId,
+          sourcePortalRevoked: sourcePortalLoginName !== null,
+          ...(sourcePortalLoginName ? { sourcePortalLoginName } : {}),
+          targetSessionsRevoked: targetPortalRefreshed,
+          targetPortalSuspended,
+          postMergePolicyApplied: resolvedPostMergePolicy,
+        },
+        actor: ctx.actor,
+        actorRole: ctx.actorRole ?? null,
+      });
+    }
 
     /* مُنتظَر لا «أطلق وانسَ»: دمجٌ يحذف ملفًّا يجب أن يكون أثره مكتوبًا قبل الرد
        (recordAudit لا يرمي أبدًا). */
@@ -5648,6 +5793,15 @@ export async function updatePatient(
   // التحديث الجزئي بعلَم لكل حقل: `COALESCE` وحده لا يفرّق بين «لم يُرسَل» و«أُرسل
   // فارغًا عمدًا»، فمسحُ رقم بديل خاطئ كان مستحيلًا — يبقى إلى الأبد.
   const has = (key: keyof PatientInput) => input[key] !== undefined;
+  const checkPhoneChange = has("phone") || has("altPhone");
+  const priorPhones = checkPhoneChange
+    ? (
+        await getPool().query<{ phone: string | null; alt_phone: string | null }>(
+          `SELECT phone, alt_phone FROM patients WHERE id = $1`,
+          [id],
+        )
+      ).rows[0] ?? null
+    : null;
   const { rows } = await getPool().query<PatientRow>(
     `UPDATE patients SET
        full_name     = COALESCE($2::text, full_name),
@@ -5690,7 +5844,42 @@ export async function updatePatient(
       has("flags"), has("flags") ? input.flags : null,
     ],
   );
-  return rows[0] ? toPatient(rows[0]) : null;
+  const updatedPatient = rows[0] ? toPatient(rows[0]) : null;
+  if (updatedPatient && priorPhones) {
+    const primaryChanged =
+      Boolean(priorPhones.phone) !== Boolean(updatedPatient.phone) ||
+      (Boolean(priorPhones.phone || updatedPatient.phone) &&
+        !samePhone(priorPhones.phone, updatedPatient.phone));
+    const altChanged =
+      Boolean(priorPhones.alt_phone) !== Boolean(updatedPatient.altPhone) ||
+      (Boolean(priorPhones.alt_phone || updatedPatient.altPhone) &&
+        !samePhone(priorPhones.alt_phone, updatedPatient.altPhone));
+    if (primaryChanged || altChanged) {
+      const { rows: [portalTablesPresent] } = await getPool().query<{ present: string | null }>(
+        `SELECT to_regclass('public.patient_portal_accounts')::text AS present`,
+      );
+      if (portalTablesPresent?.present) {
+        const nextFingerprint = portalPhoneFingerprint(updatedPatient.phone);
+        await getPool().query(
+          `UPDATE patient_portal_accounts
+              SET credential_version = credential_version + 1,
+                  sessions_revoked_at = NOW(),
+                  phone_fingerprint = $2,
+                  updated_at = NOW()
+            WHERE patient_id = $1`,
+          [id, nextFingerprint],
+        );
+        await getPool().query(
+          `UPDATE patient_portal_tokens
+              SET invalidated_at = COALESCE(invalidated_at, NOW()),
+                  invalidation_reason = COALESCE(invalidation_reason, 'phone_changed')
+            WHERE patient_id = $1 AND used_at IS NULL AND invalidated_at IS NULL`,
+          [id],
+        );
+      }
+    }
+  }
+  return updatedPatient;
 }
 
 /* ─────────────────────── (PAT-3) الصورة وموافقات التواصل ─────────────────────── */
@@ -25887,37 +26076,24 @@ export async function issuedCostForPatient(patientId: number): Promise<PatientIs
 
 import {
   confirmVerdict,
-  portalCredentialsMatch,
+  portalPhoneFingerprint,
   toPortalAppointment,
   type IntakeAnswers,
   type PortalAppointmentView,
 } from "./portal";
 
 /**
- * تسجيل دخول مريض إلى البوابة.
- *
- * العاملان: هاتفٌ يطابق هاتف الملف بالمنطق نفسه الذي يُدر به تكرار المرضى
- * (`samePhone`)، ورقم ملفٍ يطابق حرفيًا. المطابقة هنا لا تُنشئ جلسة — الجلسة
- * يوقّع المسار بعد هذا النداء — فالقاعدة تُجيب «من أنت؟» لا «ادخل».
+ * (0172_patient_portal_security) أُلغي مسار الدخول القديم برقم الملف والهاتف نهائيًا بلا أي استثناء طوارئ؛
+ * يُعاد `null` دائمًا حتى لا يعبر أي نداء داخلي قديم من غير مصادقة اسم المستخدم وكلمة المرور في `lib/portal-security.ts`.
  */
 export async function portalLogin(
   phone: string,
   patientNumber: string,
 ): Promise<{ patient: { id: number; patientNumber: string; fullName: string } } | null> {
   await ensureSchema();
-  const { rows } = await getPool().query<{
-    id: number; patient_number: string; full_name: string; phone: string | null; alt_phone: string | null;
-  }>(
-    `SELECT id, patient_number, full_name, phone, alt_phone FROM patients
-      WHERE UPPER(TRIM(patient_number)) = UPPER(TRIM($1))
-      LIMIT 1`,
-    [patientNumber],
-  );
-  const row = rows[0];
-  if (!row) return null;
-  const patient = { patientNumber: row.patient_number, phone: row.phone, altPhone: row.alt_phone };
-  if (!portalCredentialsMatch(patient, phone, patientNumber)) return null;
-  return { patient: { id: row.id, patientNumber: row.patient_number, fullName: row.full_name } };
+  void phone;
+  void patientNumber;
+  return null;
 }
 
 /**
@@ -26526,7 +26702,7 @@ async function getMessageViewById(id: number): Promise<MessageView | null> {
 
 export type MessageMutationResult =
   | { ok: true; message: MessageView }
-  | { ok: false; reason: "not-found" | "not-allowed" };
+  | { ok: false; reason: "not-found" | "not-allowed" | "already-deleted" | "patient-out-of-scope" };
 
 /**
  * تعديل رسالة نصية أرسلها عضو طاقم — ملكية النصّ شرطٌ في نفس السطر.
@@ -26585,21 +26761,113 @@ export async function editPatientMessage(
   return { ok: true, message: view };
 }
 
-/** حذف لطيف لرسالة المريض من البوابة. */
+/** حذف لطيف لرسالة المريض من البوابة مع الاحتفاظ الآمن بالسجل في العهدة وتدقيق `portal.message.delete`. */
 export async function deletePatientMessage(
-  messageId: number, patientId: number,
+  messageId: number,
+  patientId: number,
+  actorCtx?: { fullName?: string | null },
 ): Promise<MessageMutationResult> {
   await ensureSchema();
-  const { rowCount } = await getPool().query(
-    `UPDATE messages SET deleted_at = NOW()
-     WHERE id = $1 AND sender_type = 'patient' AND sender_patient_id = $2
-       AND deleted_at IS NULL`,
-    [messageId, patientId],
-  );
-  if (!rowCount) return { ok: false, reason: "not-allowed" };
-  const view = await getMessageViewById(messageId);
-  if (!view) return { ok: false, reason: "not-found" };
-  return { ok: true, message: view };
+  const client = await getPool().connect();
+  try {
+    await client.query("BEGIN");
+    const { rows } = await client.query<{
+      id: number;
+      sender_type: "user" | "patient";
+      sender_patient_id: number | null;
+      recipient_type: "user" | "patient" | "staff_all";
+      kind: "text" | "voice" | "file";
+      deleted_at: Date | null;
+      has_body: boolean;
+      has_voice: boolean;
+      has_file: boolean;
+      file_mime: string | null;
+      file_size: number | null;
+      voice_ms: number | null;
+    }>(
+      `SELECT id, sender_type, sender_patient_id, recipient_type, kind, deleted_at,
+              (body IS NOT NULL) AS has_body,
+              (voice_data IS NOT NULL) AS has_voice,
+              (file_data IS NOT NULL) AS has_file,
+              file_mime, file_size, voice_ms
+         FROM messages
+        WHERE id = $1
+        FOR UPDATE`,
+      [messageId],
+    );
+    const target = rows[0];
+    if (!target) {
+      await client.query("ROLLBACK");
+      return { ok: false, reason: "not-found" };
+    }
+    if (target.sender_type !== "patient" || target.sender_patient_id !== patientId) {
+      await client.query("ROLLBACK");
+      return { ok: false, reason: "not-allowed" };
+    }
+    if (target.deleted_at !== null) {
+      await client.query("ROLLBACK");
+      return { ok: false, reason: "already-deleted" };
+    }
+
+    let fullName = actorCtx?.fullName ?? null;
+    if (!fullName) {
+      const pRes = await client.query<{ full_name: string }>(
+        `SELECT full_name FROM patients WHERE id = $1`,
+        [patientId],
+      );
+      fullName = pRes.rows[0]?.full_name ?? `#${patientId}`;
+    }
+
+    const { rowCount } = await client.query(
+      `UPDATE messages
+          SET deleted_at = NOW()
+        WHERE id = $1 AND sender_type = 'patient' AND sender_patient_id = $2
+          AND deleted_at IS NULL`,
+      [messageId, patientId],
+    );
+    if (!rowCount) {
+      await client.query("ROLLBACK");
+      return { ok: false, reason: "already-deleted" };
+    }
+
+    await insertAuditRow(client, {
+      action: "portal.message.delete",
+      entity: "message",
+      entityId: messageId,
+      details: {
+        patientId,
+        kind: target.kind,
+        recipientType: target.recipient_type,
+        hadBody: target.has_body,
+        hadVoice: target.has_voice,
+        hadFile: target.has_file,
+        fileMime: target.file_mime,
+        fileSize: target.file_size,
+        voiceMs: target.voice_ms,
+        storageRetained: true,
+        retentionPolicyPending: true,
+      },
+      actor: `بوابة المريض: ${fullName}`,
+      actorRole: "patient",
+    });
+
+    const viewRes = await client.query<MessageRow>(
+      `SELECT ${MESSAGE_COLUMNS} WHERE m.id = $1`,
+      [messageId],
+    );
+    const updatedRow = viewRes.rows[0];
+    if (!updatedRow) {
+      await client.query("ROLLBACK");
+      return { ok: false, reason: "not-found" };
+    }
+    await client.query("COMMIT");
+    return { ok: true, message: toMessageView(updatedRow) };
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw error;
+  } finally {
+    client.release();
+  }
 }
 
 /** جهة اتصال الطاقم: المستخدم النشط وحالة محادثته معي. */
@@ -26862,6 +27130,268 @@ export async function urgentUnreadMessageCount(userId: number): Promise<number> 
     [userId],
   );
   return Number(rows[0]?.c ?? 0);
+}
+
+export interface MessageAttachmentAccessMeta {
+  mime: string;
+  senderType: "user" | "patient";
+  senderUserId: number | null;
+  senderPatientId: number | null;
+  recipientType: "user" | "patient" | "staff_all";
+  recipientUserId: number | null;
+  recipientPatientId: number | null;
+  /** هل الرسالة محذوفة من واجهة المستخدم؟ يُفحص بعد التحقق من الصلاحية لمنع تسريب حالة الحذف لغير المخوّلين. */
+  isDeleted?: boolean;
+}
+
+/**
+ * بيانات التحقق من صلاحية مرفق رسالة (ملف أو صوت) دون قراءة بايتات Base64 من القاعدة (F-05):
+ * يضمن رفض الطلبات غير المصرحة (403) قبل تحميل ميغابايتات المرفق في ذاكرة الخادم،
+ * كما يعيد `isDeleted` ليُخفي المسارُ المرفقَ بـ 404 عن الأطراف المخوّلة بعد الحذف دون كشف حالة الحذف لغير المخوّلين.
+ */
+export async function getMessageAttachmentMeta(
+  id: number,
+  kind: "file" | "voice",
+): Promise<MessageAttachmentAccessMeta | null> {
+  await ensureSchema();
+  const dataExpr = kind === "file" ? "file_data IS NOT NULL" : "voice_data IS NOT NULL";
+  const mimeCol = kind === "file" ? "file_mime" : "voice_mime";
+  const fallbackMime = kind === "file" ? "application/octet-stream" : "audio/webm";
+  const { rows } = await getPool().query<{
+    mime: string | null;
+    sender_type: "user" | "patient";
+    sender_user_id: number | null;
+    sender_patient_id: number | null;
+    recipient_type: "user" | "patient" | "staff_all";
+    recipient_user_id: number | null;
+    recipient_patient_id: number | null;
+    is_deleted: boolean;
+  }>(
+    `SELECT ${mimeCol} AS mime, sender_type, sender_user_id, sender_patient_id,
+            recipient_type, recipient_user_id, recipient_patient_id,
+            (deleted_at IS NOT NULL) AS is_deleted
+       FROM messages
+      WHERE id = $1 AND kind = $2 AND ${dataExpr}`,
+    [id, kind],
+  );
+  const row = rows[0];
+  if (!row) return null;
+  return {
+    mime: row.mime ?? fallbackMime,
+    senderType: row.sender_type,
+    senderUserId: row.sender_user_id,
+    senderPatientId: row.sender_patient_id,
+    recipientType: row.recipient_type,
+    recipientUserId: row.recipient_user_id,
+    recipientPatientId: row.recipient_patient_id,
+    isDeleted: Boolean(row.is_deleted),
+  };
+}
+
+export interface RetainedDeletedMessageRecord {
+  id: number;
+  kind: "text" | "voice" | "file";
+  senderType: "user" | "patient";
+  senderUserId: number | null;
+  senderPatientId: number | null;
+  recipientType: "user" | "patient" | "staff_all";
+  recipientUserId: number | null;
+  recipientPatientId: number | null;
+  body: string | null;
+  voiceMime: string | null;
+  voiceMs: number | null;
+  hasVoiceData: boolean;
+  voiceDataBase64: string | null;
+  fileName: string | null;
+  fileMime: string | null;
+  fileSize: number | null;
+  hasFileData: boolean;
+  fileDataBase64: string | null;
+  createdAt: string;
+  deletedAt: string;
+}
+
+export type InspectRetainedMessageResult =
+  | { ok: true; record: RetainedDeletedMessageRecord }
+  | { ok: false; status: 400 | 403 | 404; code: string; message: string };
+
+/**
+ * معاينة سجل رسالة محذوفة محفوظة في العهدة الآمنة (للمراجعة الإدارية والتدقيق حصريًا):
+ * - لا يُنفَّذ أي إتلاف نهائي للسجلات قبل اعتماد سياسة الاحتفاظ الرسمية من المالك.
+ * - تقتصر المعاينة على حساب إدارة نشط غير مقيد النطاق،
+ *   ومع صلاحية الأشعة عند طلب صورة مرفقة، وبسبب مراجعة مكتوب إلزامي (8 أحرف فأكثر)،
+ *   مع تسجيل `message.retained.inspect` في `audit_log` داخل المعاملة نفسها.
+ */
+export async function inspectRetainedDeletedMessage(input: {
+  actorSession: SessionPayload;
+  messageId: number;
+  reason: string;
+  includeAttachmentBase64?: boolean;
+}): Promise<InspectRetainedMessageResult> {
+  await ensureSchema();
+  const cleanReason = typeof input.reason === "string" ? input.reason.trim().slice(0, 300) : "";
+  if (cleanReason.length < 8) {
+    return {
+      ok: false,
+      status: 400,
+      code: "custody_reason_required",
+      message: "سبب معاينة السجل المحذوف إلزامي للتدقيق (8 أحرف على الأقل).",
+    };
+  }
+  if (!Number.isInteger(input.messageId) || input.messageId <= 0) {
+    return {
+      ok: false,
+      status: 400,
+      code: "invalid_message_id",
+      message: "معرف الرسالة غير صالح.",
+    };
+  }
+  if (input.actorSession.role !== "admin") {
+    return {
+      ok: false,
+      status: 403,
+      code: "custody_admin_only",
+      message: "معاينة سجلات الرسائل المحذوفة المحتفظ بها محصورة بالإدارة المخوّلة.",
+    };
+  }
+
+  const client = await getPool().connect();
+  try {
+    await client.query("BEGIN");
+    const liveUserRes = await client.query<{
+      id: number;
+      username: string;
+      role: string;
+      is_active: boolean;
+    }>(
+      `SELECT id, username, role, is_active FROM users WHERE id = $1 FOR SHARE`,
+      [input.actorSession.userId],
+    );
+    const liveUser = liveUserRes.rows[0];
+    if (!liveUser || !liveUser.is_active || liveUser.role !== "admin") {
+      await client.query("ROLLBACK");
+      return {
+        ok: false,
+        status: 403,
+        code: "custody_admin_only",
+        message: "معاينة سجلات الرسائل المحذوفة المحتفظ بها محصورة بحساب إدارة نشط.",
+      };
+    }
+
+    const includePayload = input.includeAttachmentBase64 === true;
+    const msgRes = await client.query<{
+      id: number;
+      kind: "text" | "voice" | "file";
+      sender_type: "user" | "patient";
+      sender_user_id: number | null;
+      sender_patient_id: number | null;
+      recipient_type: "user" | "patient" | "staff_all";
+      recipient_user_id: number | null;
+      recipient_patient_id: number | null;
+      body: string | null;
+      voice_mime: string | null;
+      voice_ms: number | null;
+      has_voice: boolean;
+      voice_data: string | null;
+      file_name: string | null;
+      file_mime: string | null;
+      file_size: number | null;
+      has_file: boolean;
+      file_data: string | null;
+      created_at: Date;
+      deleted_at: Date | null;
+    }>(
+      `SELECT id, kind, sender_type, sender_user_id, sender_patient_id,
+              recipient_type, recipient_user_id, recipient_patient_id,
+              body, voice_mime, voice_ms,
+              (voice_data IS NOT NULL) AS has_voice,
+              CASE WHEN $2::boolean THEN voice_data ELSE NULL END AS voice_data,
+              file_name, file_mime, file_size,
+              (file_data IS NOT NULL) AS has_file,
+              CASE WHEN $2::boolean THEN file_data ELSE NULL END AS file_data,
+              created_at, deleted_at
+         FROM messages
+        WHERE id = $1`,
+      [input.messageId, includePayload],
+    );
+    const row = msgRes.rows[0];
+    if (!row || !row.deleted_at) {
+      await client.query("ROLLBACK");
+      return {
+        ok: false,
+        status: 404,
+        code: "retained_message_not_found",
+        message: "لا يوجد سجل رسالة محذوفة بهذا المعرف في العهدة.",
+      };
+    }
+
+    const patientId = row.recipient_patient_id ?? row.sender_patient_id;
+    const normalizedMime = (row.file_mime ?? "").trim().toLowerCase();
+    const needsXrayPerm = row.kind === "file" && normalizedMime.startsWith("image/");
+    if (patientId !== null) {
+      const allowed = await (await import("./patient-access")).canAccessPatient(
+        input.actorSession,
+        patientId,
+        needsXrayPerm ? "canViewXrays" : undefined,
+        client,
+      );
+      if (!allowed) {
+        await client.query("ROLLBACK");
+        return {
+          ok: false,
+          status: 403,
+          code: "custody_patient_permission_denied",
+          message: "غير مصرح لهذا الحساب بالوصول إلى بيانات هذا المريض أو صوره.",
+        };
+      }
+    }
+
+    await insertAuditRow(client, {
+      action: "message.retained.inspect",
+      entity: "message",
+      entityId: row.id,
+      details: {
+        reason: cleanReason,
+        kind: row.kind,
+        patientId,
+        includeAttachmentBase64: includePayload,
+      },
+      actor: liveUser.username,
+      actorRole: liveUser.role,
+    });
+
+    await client.query("COMMIT");
+    return {
+      ok: true,
+      record: {
+        id: row.id,
+        kind: row.kind,
+        senderType: row.sender_type,
+        senderUserId: row.sender_user_id,
+        senderPatientId: row.sender_patient_id,
+        recipientType: row.recipient_type,
+        recipientUserId: row.recipient_user_id,
+        recipientPatientId: row.recipient_patient_id,
+        body: row.body,
+        voiceMime: row.voice_mime,
+        voiceMs: row.voice_ms,
+        hasVoiceData: Boolean(row.has_voice),
+        voiceDataBase64: row.voice_data,
+        fileName: row.file_name,
+        fileMime: row.file_mime,
+        fileSize: row.file_size,
+        hasFileData: Boolean(row.has_file),
+        fileDataBase64: row.file_data,
+        createdAt: row.created_at.toISOString(),
+        deletedAt: row.deleted_at.toISOString(),
+      },
+    };
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw error;
+  } finally {
+    client.release();
+  }
 }
 
 /** جسم رسالة صوتية مع تحقق الوصول قبل الكشف عن بايت واحد. */

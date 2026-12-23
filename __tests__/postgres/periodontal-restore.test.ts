@@ -134,7 +134,7 @@ beforeAll(async () => {
   const candidateVersion = periodontalCandidateMigrationVersion(shipped);
   // The shared validator checks exact filenames and the reviewed branch gaps.
   shippedCount = shipped.length;
-  expect(candidateVersion).toBe(["0063","0064","0065","0066","0067","0068","0069","0078","0087","0089","0140","0145","0146", "0147", "0148", "0149", "0150", "0151", "0152", "0153", "0154", "0155", "0156", "0157", "0158", "0159", "0160", "0161", "0162", "0163", "0164", "0165", "0166", "0167", "0168", "0169", "0170", "0171"].includes(shipped.at(-1)!.version) ? "9000" : String(Number(shipped[shippedCount-1].version)+1).padStart(4,"0"));
+  expect(candidateVersion).toBe(["0063","0064","0065","0066","0067","0068","0069","0078","0087","0089","0140","0145","0146", "0147", "0148", "0149", "0150", "0151", "0152", "0153", "0154", "0155", "0156", "0157", "0158", "0159", "0160", "0161", "0162", "0163", "0164", "0165", "0166", "0167", "0168", "0169", "0170", "0171", "0172", "0173"].includes(shipped.at(-1)!.version) ? "9000" : String(Number(shipped[shippedCount-1].version)+1).padStart(4,"0"));
   for (const file of shipped) await copyFile(path.join(defaultMigrationsDir(), file.filename), path.join(selection.directory, file.filename));
   const candidatePath = path.resolve("__tests__/postgres/fixtures/0041_periodontal_candidate.sql");
   expect(await readFile(candidatePath, "utf8")).toBe(PERIODONTAL_SQL);
