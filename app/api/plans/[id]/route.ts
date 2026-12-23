@@ -13,6 +13,7 @@ import { IDEMPOTENCY_KEY_PATTERN } from "@/lib/idempotency-key";
 import { canHandleMoney } from "@/lib/roles";
 import { rateFromSettings } from "@/lib/settings";
 import { requireSession } from "@/lib/session";
+import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
 import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 
 export const dynamic = "force-dynamic";
@@ -155,10 +156,13 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
 export async function PATCH(request: Request, context: { params: Promise<{ id: string }> }) {
   const session = await requireSession();
   if (!session) return denied();
-  if (session.role !== "admin") {
-    return NextResponse.json({ message: "تعديل حالة خطة العلاج للإدارة المخوّلة فقط." }, { status: 403 });
+  if (session.role !== "admin" && session.role !== "reception") {
+    return NextResponse.json({ message: "تعديل حالة خطة العلاج للإدارة أو الاستقبال المخوّل فقط." }, { status: 403 });
   }
-  if (!(await hasLiveStaffRolePermission(session, "canEditPlans"))) {
+  if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canViewPlans"))) {
+    return receptionPermissionDenied("canViewPlans");
+  }
+  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canEditPlans"))) {
     return staffRolePermissionDenied(session.role, "canEditPlans");
   }
 

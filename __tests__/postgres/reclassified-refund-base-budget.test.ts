@@ -26,6 +26,11 @@ let otherPatientId: number;
 beforeAll(async () => {
   await dropPublicSchema(process.env.DATABASE_URL!);
   await db.ensureSchema();
+  const { rows: [adminUser] } = await db.getPool().query<{ id: number }>(
+    "INSERT INTO users(username,display_name,password_hash,role,is_active) VALUES($1,'Synthetic refund admin','unused','admin',TRUE) ON CONFLICT(username) DO UPDATE SET role='admin',is_active=TRUE RETURNING id",
+    [actor],
+  );
+  auth.session.userId = adminUser.id;
   await db.saveSettings({ "finance.rate.SAR": String(rate) });
   await openShift();
   const { rows: [other] } = await db.getPool().query<{ id: number }>(

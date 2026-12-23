@@ -15,7 +15,8 @@ assertRealPostgresUrl();
 stubPostgresEnv();
 process.env.DATABASE_URL = await createIsolatedDatabase("aqlan_print_statement_snapshot_test");
 
-vi.mock("@/lib/session", () => ({ requireSession: async () => ({ role: "admin", username: "synthetic-print", userId: 1 }) }));
+const authState = vi.hoisted(() => ({ printUserId: 1 }));
+vi.mock("@/lib/session", () => ({ requireSession: async () => ({ role: "admin", username: "synthetic-print", userId: authState.printUserId }) }));
 vi.mock("@/components/PrintHeader", () => ({ PrintHeader: ({ title }: { title: string }) => createElement("h1", null, title), PrintFooter: () => null }));
 vi.mock("@/components/PrintButton", () => ({ PrintButton: () => null }));
 
@@ -35,6 +36,11 @@ async function pay(input: { invoiceId?: number | null; planId?: number | null; a
 
 beforeAll(async () => {
   await db.ensureSchema();
+  [{ id: authState.printUserId }] = await q<{ id: number }>(
+    `INSERT INTO users (username, display_name, password_hash, role, is_active)
+     VALUES ('synthetic-print', 'Synthetic print admin', 'unused', 'admin', TRUE)
+     ON CONFLICT (username) DO UPDATE SET role = 'admin', is_active = TRUE RETURNING id`,
+  );
   await db.openShift({ openedBy: "synthetic-cashier", opening: { YER: 0, SAR: 0, USD: 0 } });
   [{ id: patientId }] = await q<{ id: number }>(`INSERT INTO patients (patient_number, full_name) VALUES ('PRINT-SNAP-1', 'Synthetic print patient') RETURNING id`);
   [{ id: otherPatientId }] = await q<{ id: number }>(`INSERT INTO patients (patient_number, full_name) VALUES ('PRINT-SNAP-2', 'Synthetic other patient') RETURNING id`);

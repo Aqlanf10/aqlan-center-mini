@@ -7,6 +7,7 @@ import { foreignRatesFromSettings } from "@/lib/service-pricing";
 import { canHandleMoney } from "@/lib/roles";
 import { CLINIC_BASE_CURRENCY, parseAmount } from "@/lib/money";
 import { requireSession } from "@/lib/session";
+import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
 import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import type { BillingRule } from "@/lib/plans";
 
@@ -83,7 +84,10 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
 
   const doctorBlocked = await doctorBlockedForPlan(session, planId);
   if (doctorBlocked) return NextResponse.json({ message: doctorBlocked }, { status: 403 });
-  if (session.role !== "doctor" && session.role !== "admin") return forbidden();
+  if (session.role !== "doctor" && session.role !== "admin" && session.role !== "reception") return forbidden();
+  if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canViewPlans"))) {
+    return receptionPermissionDenied("canViewPlans");
+  }
   if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canEditPlans"))) {
     return staffRolePermissionDenied(session.role, "canEditPlans");
   }
@@ -210,7 +214,10 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
 
   const doctorBlocked = await doctorBlockedForPlan(session, planId);
   if (doctorBlocked) return NextResponse.json({ message: doctorBlocked }, { status: 403 });
-  if (session.role !== "doctor" && session.role !== "admin") return forbidden();
+  if (session.role !== "doctor" && session.role !== "admin" && session.role !== "reception") return forbidden();
+  if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canViewPlans"))) {
+    return receptionPermissionDenied("canViewPlans");
+  }
   if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canEditPlans"))) {
     return staffRolePermissionDenied(session.role, "canEditPlans");
   }
@@ -257,7 +264,10 @@ export async function DELETE(request: Request, context: { params: Promise<{ id: 
 
   const doctorBlocked = await doctorBlockedForPlan(session, planId);
   if (doctorBlocked) return NextResponse.json({ message: doctorBlocked }, { status: 403 });
-  if (session.role !== "doctor" && session.role !== "admin") return forbidden();
+  if (session.role !== "doctor" && session.role !== "admin" && session.role !== "reception") return forbidden();
+  if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canViewPlans"))) {
+    return receptionPermissionDenied("canViewPlans");
+  }
   if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canEditPlans"))) {
     return staffRolePermissionDenied(session.role, "canEditPlans");
   }

@@ -161,11 +161,11 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
 
   if (session.role === "reception") {
     if (
-      (source.medicalAlert !== undefined && String(source.medicalAlert ?? "") !== String(current.patient.medicalAlert ?? "")) ||
-      (source.note !== undefined && String(source.note ?? "") !== String(current.patient.note ?? ""))
+      source.medicalAlert !== undefined &&
+      String(source.medicalAlert ?? "") !== String(current.patient.medicalAlert ?? "")
     ) {
       return NextResponse.json(
-        { message: "التنبيه الطبي والملاحظات السريرية خارج صلاحيات الاستقبال." },
+        { message: "التنبيه الطبي السريري خارج صلاحيات الاستقبال." },
         { status: 403 },
       );
     }

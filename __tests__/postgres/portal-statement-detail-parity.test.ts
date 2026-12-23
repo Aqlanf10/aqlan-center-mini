@@ -16,9 +16,9 @@ assertRealPostgresUrl();
 stubPostgresEnv();
 process.env.DATABASE_URL = await createIsolatedDatabase("aqlan_portal_statement_detail_test");
 
-const gates = vi.hoisted(() => ({ portalPatientId: 0 }));
+const gates = vi.hoisted(() => ({ portalPatientId: 0, printUserId: 1 }));
 vi.mock("@/lib/portal-server", () => ({ requirePortalSession: async () => (gates.portalPatientId ? { patientId: gates.portalPatientId } : null) }));
-vi.mock("@/lib/session", () => ({ requireSession: async () => ({ role: "admin", username: "synthetic-print", userId: 1 }) }));
+vi.mock("@/lib/session", () => ({ requireSession: async () => ({ role: "admin", username: "synthetic-print", userId: gates.printUserId }) }));
 vi.mock("@/components/PrintHeader", () => ({ PrintHeader: ({ title }: { title: string }) => createElement("h1", null, title), PrintFooter: () => null }));
 vi.mock("@/components/PrintButton", () => ({ PrintButton: () => null }));
 
@@ -42,6 +42,11 @@ async function pay(input: { invoiceId?: number | null; planId?: number | null; a
 
 beforeAll(async () => {
   await db.ensureSchema();
+  [{ id: gates.printUserId }] = await q<{ id: number }>(
+    `INSERT INTO users (username, display_name, password_hash, role, is_active)
+     VALUES ('synthetic-print', 'Synthetic print admin', 'unused', 'admin', TRUE)
+     ON CONFLICT (username) DO UPDATE SET role = 'admin', is_active = TRUE RETURNING id`,
+  );
   await db.openShift({ openedBy: "portal-detail-cashier", opening: { YER: 0, SAR: 0, USD: 0 } });
   [{ id: patientId }] = await q<{ id: number }>(`INSERT INTO patients (patient_number, full_name) VALUES ('PORTAL-DETAIL-1', 'Synthetic portal patient') RETURNING id`);
   [{ id: otherPatientId }] = await q<{ id: number }>(`INSERT INTO patients (patient_number, full_name) VALUES ('PORTAL-DETAIL-2', 'Synthetic other patient') RETURNING id`);

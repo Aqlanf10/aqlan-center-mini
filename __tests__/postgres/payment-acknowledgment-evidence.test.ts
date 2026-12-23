@@ -140,6 +140,13 @@ async function insertCorrectionAudit(f: Fixture, origin: Payment, reversal: Paym
 beforeAll(async () => {
   await prepareManualCashFixture(originalEnvironment);
   await db.ensureSchema();
+  const [adminUser] = await q<{ id: number }>(
+    `INSERT INTO users(username,display_name,password_hash,role,is_active)
+     VALUES($1,'Synthetic payment ack','unused','admin',TRUE)
+     ON CONFLICT(username) DO UPDATE SET role='admin',is_active=TRUE RETURNING id`,
+    [ACTOR],
+  );
+  auth.session.userId = adminUser.id;
   const [version] = await q<{ version: string }>("SELECT current_setting('server_version_num') AS version");
   expect(Number(version.version)).toBeGreaterThanOrEqual(180000);
   expect(Number(version.version)).toBeLessThan(190000);

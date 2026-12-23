@@ -17,11 +17,11 @@ assertRealPostgresUrl();
 stubPostgresEnv();
 process.env.DATABASE_URL = await createIsolatedDatabase("aqlan_statement_historical_test");
 
+const gates = vi.hoisted(() => ({ portalPatientId: 0, printUserId: 1 }));
 vi.mock("@/lib/session", async (importOriginal) => ({ ...(await importOriginal<object>()),
-  requireSession: async () => ({ role: "admin", username: "synthetic-print", userId: 1 }) }));
+  requireSession: async () => ({ role: "admin", username: "synthetic-print", userId: gates.printUserId }) }));
 vi.mock("@/components/PrintHeader", () => ({ PrintHeader: ({ title }: { title: string }) => createElement("h1", null, title), PrintFooter: () => null }));
 vi.mock("@/components/PrintButton", () => ({ PrintButton: () => null }));
-const gates = vi.hoisted(() => ({ portalPatientId: 0 }));
 vi.mock("@/lib/portal-server", () => ({ requirePortalSession: async () => (gates.portalPatientId ? { patientId: gates.portalPatientId } : null) }));
 
 const db = await import("../../lib/db");
@@ -47,6 +47,11 @@ beforeAll(async () => {
   const hash = await auth.hashPassword("synthetic-statement-history");
   const [{ id: userId }] = await q<{ id: number }>(`INSERT INTO users(username,display_name,password_hash,role,is_active)
     VALUES('statement-history-owner','Synthetic statement history',$1,'admin',TRUE) RETURNING id`, [hash]);
+  [{ id: gates.printUserId }] = await q<{ id: number }>(
+    `INSERT INTO users(username,display_name,password_hash,role,is_active)
+     VALUES('synthetic-print','Synthetic print admin','unused','admin',TRUE)
+     ON CONFLICT(username) DO UPDATE SET role='admin',is_active=TRUE RETURNING id`,
+  );
   session = { userId, username: "statement-history-owner", role: "admin", credentialVersion: auth.sessionCredentialVersion(hash), expiresAt: Date.now() + 3_600_000 };
   for (const [key, name, category, price, sar] of [["rct", "Synthetic historical root canal", "rct", 200000, 140000], ["crown", "Synthetic historical zirconia crown", "crown", 300000, 150050],
     ["ortho", "Synthetic historical orthodontics", "ortho", 400000, 280000], ["filling", "Synthetic historical filling", "filling", 50000, 30000]] as const) {

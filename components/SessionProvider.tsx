@@ -210,27 +210,6 @@ export function SessionProvider({ value, children }: {
     };
   }, [value]);
 
-  // مزامنة حيّة لتغييرات الصلاحيات أو إظهار الوحدات عند عودة التركيز أو إظهار التبويب
-  useEffect(() => {
-    if (!session) return;
-    let lastSync = 0;
-    const sync = () => {
-      const now = Date.now();
-      if (now - lastSync < 1500) return;
-      lastSync = now;
-      void refreshSession();
-    };
-    const onVisibility = () => {
-      if (document.visibilityState === "visible") sync();
-    };
-    window.addEventListener("focus", sync);
-    document.addEventListener("visibilitychange", onVisibility);
-    return () => {
-      window.removeEventListener("focus", sync);
-      document.removeEventListener("visibilitychange", onVisibility);
-    };
-  }, [session, refreshSession]);
-
   return (
     <SessionContext.Provider value={{ session, setSession, refreshSession, switchRole, logout, ready }}>
       {children}

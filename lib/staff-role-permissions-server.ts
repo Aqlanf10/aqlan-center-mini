@@ -58,16 +58,6 @@ export async function hasLiveStaffRolePermission(
     return true;
   }
 
-  // Verified Owner is immutable and can never be locked out by a delegated admin override.
-  if (role === "admin") {
-    try {
-      const owner = await evaluateOwnerAuthorityForSession(session as SessionPayload, client);
-      if (owner.isVerifiedOwner && owner.boundOwnerUserId === session.userId) return true;
-    } catch {
-      // Fall through to checking explicit user.permissions only; fail closed if DB check fails.
-    }
-  }
-
   let finder: typeof dbModule.findUserByUsername | undefined;
   try {
     finder = dbModule.findUserByUsername;
@@ -113,10 +103,22 @@ export async function hasLiveStaffRolePermission(
           ? (sourcePermissions as unknown as Record<string, unknown>)
           : null;
 
-    if (raw && Object.hasOwn(raw, key) && typeof raw[key] === "boolean") {
-      return raw[key] === true;
+    const allowed =
+      raw && Object.hasOwn(raw, key) && typeof raw[key] === "boolean"
+        ? raw[key] === true
+        : defaults[key] === true;
+    if (allowed) return true;
+
+    // Verified Owner is immutable and can never be locked out by a delegated admin override.
+    if (role === "admin") {
+      try {
+        const owner = await evaluateOwnerAuthorityForSession(session as SessionPayload, client);
+        if (owner.isVerifiedOwner && owner.boundOwnerUserId === session.userId) return true;
+      } catch {
+        return false;
+      }
     }
-    return defaults[key] === true;
+    return false;
   } catch {
     return false;
   }
