@@ -9,6 +9,7 @@ import { addDays, clinicDateString } from "@/lib/schedule";
 import type { Account, AccountBalance, BalanceSheet, IncomeStatement } from "@/lib/accounting";
 import type { AccountLedgerRow, AccountPeriodSummary } from "@/lib/accounting-reports";
 import { PageHeader } from "@/components/PageHeader";
+import { TrialBalanceMonitorCard } from "@/components/finance/TrialBalanceMonitorCard";
 import { financeLinks } from "@/components/financeLinks";
 import { useSession } from "@/components/SessionProvider";
 import { CLINIC_ZONE_FALLBACK } from "@/lib/clinicZone";
@@ -179,6 +180,10 @@ export default function AccountingPage() {
       {error ? (
         <p role="alert" className="mb-4 rounded-xl border border-red-200 bg-red-50 px-4 py-2 text-sm text-red-700">{error}</p>
       ) : null}
+
+      <div className="mb-4">
+        <TrialBalanceMonitorCard canRunManualCheck={!readOnly} />
+      </div>
 
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap gap-1.5">

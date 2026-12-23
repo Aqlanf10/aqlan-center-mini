@@ -17,6 +17,8 @@ import {
   type ReportSectionId,
 } from "@/lib/saved-reports";
 import { requireSession } from "@/lib/session";
+import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -30,13 +32,17 @@ function positiveId(value: unknown): number | null {
 export async function GET() {
   const session = await requireSession();
   if (!session) return bad("انتهت الجلسة. سجّل الدخول من جديد.", 401);
+  if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canViewOperationalReports"))) {
+    return receptionPermissionDenied("canViewOperationalReports");
+  }
   try {
     const saved = await listSavedReports(session.username);
+    const canShare = session.role === "admin" && (await hasLiveStaffRolePermission(session, "canManageSharedReportTemplates"));
     return NextResponse.json({
       // القالب المشترك لا يمنح صلاحية: يُعرض فقط ما يملك المستخدم صلاحية تقريره.
       saved: saved.filter((item) => canAccessUnifiedReport(session.role, item.reportId, session.financeAccess)),
       templates: templatesForRole(session.role, session.financeAccess),
-      canShare: session.role === "admin",
+      canShare,
     });
   } catch {
     return bad("تعذّر تحميل التقارير المحفوظة.", 500);
@@ -88,6 +94,9 @@ export async function POST(request: Request) {
     if (body.isShared === true && session.role !== "admin") {
       return bad("مشاركة التقارير مع الطاقم للمدير فقط.", 403);
     }
+    if (body.isShared === true && !(await hasLiveStaffRolePermission(session, "canManageSharedReportTemplates"))) {
+      return staffRolePermissionDenied(session.role, "canManageSharedReportTemplates");
+    }
     const saved = await createSavedReport({
       ownerUsername: session.username,
       name,
@@ -124,6 +133,14 @@ export async function PATCH(request: Request) {
     if (isShared !== undefined && session.role !== "admin") {
       return bad("مشاركة التقارير مع الطاقم للمدير فقط.", 403);
     }
+    const existing = session.role === "admin" ? await getVisibleSavedReport(session.username, id) : null;
+    if (
+      session.role === "admin" &&
+      (isShared !== undefined || existing?.isShared) &&
+      !(await hasLiveStaffRolePermission(session, "canManageSharedReportTemplates"))
+    ) {
+      return staffRolePermissionDenied(session.role, "canManageSharedReportTemplates");
+    }
     /* «حفظ العرض الحالي فوقه»: الرابط الجديد يُنقّى ويُفحص بصلاحية التقرير كالحفظ الأول. */
     let view: { reportId: UnifiedReportId; sectionId: ReportSectionId; queryString: string } | undefined;
     if (body.queryString !== undefined) {
@@ -154,6 +171,12 @@ export async function DELETE(request: Request) {
   const id = positiveId(new URL(request.url).searchParams.get("id"));
   if (!id) return bad("معرّف التقرير غير صالح.");
   try {
+    if (session.role === "admin") {
+      const existing = await getVisibleSavedReport(session.username, id);
+      if (existing?.isShared && !(await hasLiveStaffRolePermission(session, "canManageSharedReportTemplates"))) {
+        return staffRolePermissionDenied(session.role, "canManageSharedReportTemplates");
+      }
+    }
     const removed = await deleteSavedReport(session.username, id);
     return removed ? NextResponse.json({ ok: true }) : bad("التقرير المحفوظ غير موجود.", 404);
   } catch {

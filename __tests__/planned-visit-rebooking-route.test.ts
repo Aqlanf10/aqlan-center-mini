@@ -1,6 +1,7 @@
 import { beforeEach, expect, it, vi } from "vitest";
 const deps=vi.hoisted(()=>({session:vi.fn(),rebook:vi.fn()}));
 vi.mock("../lib/session",()=>({requireSession:deps.session}));
+vi.mock("@/lib/db",()=>({findUserByUsername:async()=>({username:"synthetic",role:"reception",isActive:true,permissions:{}})}));
 vi.mock("../lib/planned-visit-rebooking",()=>({rebookPlannedVisit:deps.rebook}));
 import { POST } from "../app/api/planned-visits/[id]/rebook/route";
 import { parsePlannedRebookIntent } from "../lib/planned-visit-rebooking-contract";

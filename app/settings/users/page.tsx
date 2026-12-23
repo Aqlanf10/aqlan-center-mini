@@ -1,5 +1,11 @@
 "use client";
+import { filterStaffRows, staffListPage, type StaffStatusFilter } from "@/lib/staff-list-view";
 
+import { Shield } from "lucide-react";
+import { canOpenStaffPermissionsWorkspace } from "@/lib/staff-permissions-workspace";
+import StaffPermissionsSection from "@/components/settings/StaffPermissionsSection";
+import { OwnerTrashModal } from "@/components/hr/OwnerTrashModal";
+import { OwnerRecordActionMenu } from "@/components/owner/OwnerRecordActionMenu";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ROLES, ROLE_HINT, ROLE_LABEL, type Role } from "@/lib/roles";
 import { friendlyDateLong } from "@/lib/reminders";
@@ -18,7 +24,12 @@ import {
 } from "@/lib/doctor-permissions";
 import { toInputAmount } from "@/lib/money";
 import { CommissionCategoryEditor } from "@/components/settings/CommissionCategoryEditor";
-import { financeAccessFor, type FinanceAccess } from "@/lib/finance-permissions";
+import { useSessionActions } from "@/components/SessionProvider";
+import { reviewStaffPermissionChanges } from "@/lib/staff-permission-review";
+import { linkedDoctorSpecialties } from "@/lib/clinician-specialty-display";
+import { doctorPermissionsDraftChanged } from "@/lib/doctor-permissions-draft";
+
+const isFinanceStaff = (role: string) => role === "cashier" || role === "accountant";
 
 interface ClinicServiceItem {
   id: number;
@@ -39,7 +50,10 @@ interface StaffAccount {
   partyId?: number | null;
   partyName?: string | null;
   permissions?: DoctorPermissions | null;
+  receptionPermissionRevision?: string | null;
+  doctorPermissionsRevision?: string | null;
   commissionConfig?: DoctorCommissionConfig | null;
+  isBoundOwner?: boolean;
   createdAt: string;
 }
 
@@ -59,7 +73,20 @@ const EMPTY_SPECIAL_RATE = {
 };
 
 export default function UsersAndDoctorsPage() {
+  const { refreshSession } = useSessionActions();
   const [users, setUsers] = useState<StaffAccount[]>([]);
+  const [viewerIsOwner, setViewerIsOwner] = useState(false);
+  const [permissionsPanelOpen, setPermissionsPanelOpen] = useState(false);
+  const [permissionsNavigationBlocked, setPermissionsNavigationBlocked] = useState(false);
+  const [permissionsPanelContext, setPermissionsPanelContext] = useState({ revision: 0, selectedId: null as number | null });
+  const permissionsProfileTarget = useRef<number | null>(null);
+  useEffect(() => {
+    if (viewerIsOwner && window.location.hash === "#staff-permissions") {
+      setPermissionsPanelOpen(true);
+      requestAnimationFrame(() => document.getElementById("staff-permissions")?.scrollIntoView());
+    }
+  }, [viewerIsOwner]);
+  const [viewerUserId, setViewerUserId] = useState<number | null>(null);
   const [clinicServices, setClinicServices] = useState<ClinicServiceItem[]>([]);
   const [doctorParties, setDoctorParties] = useState<DoctorParty[]>([]);
   const [loading, setLoading] = useState(true);
@@ -67,11 +94,16 @@ export default function UsersAndDoctorsPage() {
   const [success, setSuccess] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [tabFilter, setTabFilter] = useState<"all" | "doctor" | "reception" | "admin">("all");
+  const [statusFilter, setStatusFilter] = useState<StaffStatusFilter>("all");
+  const [accountPage, setAccountPage] = useState(1);
+  const [accountPageSize, setAccountPageSize] = useState<"all" | 20>("all");
   const [searchQuery, setSearchQuery] = useState("");
 
   // Dialogs
   const [adding, setAdding] = useState(false);
+  const [ownerTrashOpen, setOwnerTrashOpen] = useState(false);
   const [editingUser, setEditingUser] = useState<StaffAccount | null>(null);
+  const [focusPassword, setFocusPassword] = useState(false);
   const [activeEditorTab, setActiveEditorTab] = useState<"basic" | "permissions" | "commission">("basic");
 
   const editorOwner = useRef<object | null>(null);
@@ -94,6 +126,11 @@ export default function UsersAndDoctorsPage() {
   // Edit Form State
   const [editForm, setEditForm] = useState<{
     owner: object | null;
+    receptionPermissionRevision?: string | null;
+    doctorPermissionsRevision?: string | null;
+    permissionsBaseline: DoctorPermissions;
+    roleBaseline: Role;
+    activationBaseline: boolean;
     commissionBaseline: DoctorCommissionConfig;
     legacyServiceRatesReadOnly: boolean;
     displayName: string;
@@ -106,6 +143,9 @@ export default function UsersAndDoctorsPage() {
     commissionConfig: DoctorCommissionConfig;
   }>({
     owner: null,
+    permissionsBaseline: DEFAULT_DOCTOR_PERMISSIONS,
+    roleBaseline: "doctor",
+    activationBaseline: true,
     commissionBaseline: DEFAULT_DOCTOR_COMMISSION_CONFIG,
     legacyServiceRatesReadOnly: false,
     displayName: "",
@@ -121,14 +161,25 @@ export default function UsersAndDoctorsPage() {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [usersRes, servicesRes, partiesRes] = await Promise.all([
+      const [usersRes, meRes, servicesRes, partiesRes] = await Promise.all([
         fetch("/api/users", { cache: "no-store" }),
+        fetch("/api/auth/me", { cache: "no-store" }).catch(() => null),
         fetch("/api/services?all=1", { cache: "no-store" }).catch(() => null),
         fetch("/api/parties?kind=doctor", { cache: "no-store" }).catch(() => null),
       ]);
       const payload = await usersRes.json();
       if (!usersRes.ok) throw new Error(payload?.message ?? "تعذّر التحميل.");
-      setUsers(payload as StaffAccount[]);
+      const loadedUsers = payload as StaffAccount[];
+      setUsers(loadedUsers);
+      setEditingUser((current) =>
+        current ? loadedUsers.find((entry) => entry.id === current.id) ?? current : null,
+      );
+
+      if (meRes && meRes.ok) {
+        const me = (await meRes.json().catch(() => null)) as { isOwner?: boolean; id?: number } | null;
+        setViewerIsOwner(me?.isOwner === true);
+        setViewerUserId(typeof me?.id === "number" ? me.id : null);
+      }
 
       if (servicesRes && servicesRes.ok) {
         const servs = await servicesRes.json().catch(() => []);
@@ -146,6 +197,7 @@ export default function UsersAndDoctorsPage() {
         }
       }
       setError(null);
+      return loadedUsers;
     } catch (loadError) {
       setError(loadError instanceof Error ? loadError.message : "تعذّر التحميل.");
     } finally {
@@ -266,7 +318,7 @@ export default function UsersAndDoctorsPage() {
           setError(payload?.message ?? "تعذّر التنفيذ.");
           return false;
         }
-        await load();
+        await Promise.all([load(), refreshSession()]);
         return true;
       } catch {
         setError("تعذّر الاتصال بالخادم.");
@@ -275,28 +327,59 @@ export default function UsersAndDoctorsPage() {
         setBusy(false);
       }
     },
-    [busy, load],
+    [busy, load, refreshSession],
   );
 
   const closeEditor = () => {
+    if (permissionsProfileTarget.current !== null) {
+      const selectedId = permissionsProfileTarget.current;
+      permissionsProfileTarget.current = null;
+      setPermissionsPanelContext(current => ({ revision: current.revision + 1, selectedId }));
+    }
     editorOwner.current = null;
     setEditingUser(null);
     setNewSpecialRate({ ...EMPTY_SPECIAL_RATE });
   };
 
-  const openEditor = (user: StaffAccount, initialTab: "basic" | "permissions" | "commission" = "basic") => {
+  function openPermissionsWorkspace(user?: StaffAccount) {
+    if (!viewerIsOwner || permissionsNavigationBlocked) return;
+    if (user && !canOpenStaffPermissionsWorkspace(viewerIsOwner, viewerUserId, user)) return;
+    setAdding(false);
+    closeEditor();
+    setPermissionsPanelContext(current => ({ revision: current.revision + 1, selectedId: user?.id ?? null }));
+    setPermissionsPanelOpen(true);
+    requestAnimationFrame(() => document.getElementById("staff-permissions")?.scrollIntoView({ block: "start" }));
+  }
+
+  const openEditor = (user: StaffAccount, initialTab: "basic" | "permissions" | "commission" = "basic", focusPasswordField = false) => {
+    setFocusPassword(focusPasswordField);
     // The GET projection may contain a legacy map plus a synthesized empty rule
     // array. Re-parsing loses that map, so detect it before producing the draft.
     const legacyServiceRatesReadOnly = Object.keys(user.commissionConfig?.serviceRates ?? {}).length > 0
       && !user.commissionConfig?.customServiceRates?.length;
     const commissionBaseline = parseDoctorCommissionConfig(user.commissionConfig);
+    const permissionsBaseline = parseDoctorPermissions(user.permissions, user.role);
     const owner = {};
     editorOwner.current = owner;
+    setError(null);
     setNewSpecialRate({ ...EMPTY_SPECIAL_RATE });
     setEditingUser(user);
-    setActiveEditorTab(user.role === "doctor" || user.role === "reception" || user.role === "cashier" || user.role === "accountant" ? initialTab : "basic");
+    setActiveEditorTab(
+      user.role === "doctor" ||
+        user.role === "reception" ||
+        user.role === "cashier" ||
+        user.role === "accountant" ||
+        user.role === "admin"
+        ? initialTab
+        : "basic",
+    );
     setEditForm({
       owner,
+      receptionPermissionRevision: user.receptionPermissionRevision,
+      doctorPermissionsRevision: user.doctorPermissionsRevision,
+      permissionsBaseline,
+      roleBaseline: user.role,
+      activationBaseline: user.isActive,
       commissionBaseline,
       legacyServiceRatesReadOnly,
       displayName: user.displayName,
@@ -305,7 +388,7 @@ export default function UsersAndDoctorsPage() {
       specialty: user.specialty ?? (user.role === "doctor" ? PRESET_SPECIALTIES[0] : ""),
       branch: user.branch ?? PRESET_BRANCHES[0],
       newPassword: "",
-      permissions: parseDoctorPermissions(user.permissions, user.role),
+      permissions: permissionsBaseline,
       commissionConfig: commissionBaseline,
     });
   };
@@ -363,12 +446,30 @@ export default function UsersAndDoctorsPage() {
     }
   };
 
+  const toggleActive = async (target: StaffAccount) => {
+    if (target.isBoundOwner) return;
+    const ok = await send(() =>
+      fetch(`/api/users/${target.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ isActive: !target.isActive }),
+      }),
+    );
+    if (ok) {
+      setSuccess(
+        target.isActive
+          ? `تم تعطيل حساب ${target.displayName} بأمان دون مسح تاريخ التدقيق.`
+          : `تم تفعيل حساب ${target.displayName} بنجاح.`,
+      );
+    }
+  };
+
   const handleSaveEdit = async () => {
     const owner = editForm.owner;
     if (!editingUser || !owner || editorOwner.current !== owner) return;
     // Identity records explicit financial interaction, including entering the
     // same displayed number. Basic/permission changes retain the baseline.
-    const editsCommission = editForm.role === "doctor"
+    const editsCommission = !separateRoleTransition && editForm.role === "doctor"
       && editForm.commissionConfig !== editForm.commissionBaseline;
     if (editsCommission && editForm.legacyServiceRatesReadOnly) {
       setError("لا يمكن حفظ تعديل مالي لهذه القواعد القديمة بأمان. يمكنك حفظ البيانات الأساسية فقط.");
@@ -376,18 +477,41 @@ export default function UsersAndDoctorsPage() {
     }
     const patchBody: Record<string, unknown> = {
       displayName: editForm.displayName,
-      role: editForm.role,
-      isActive: editForm.isActive,
       specialty: editForm.specialty,
       branch: editForm.branch,
     };
+    const sameReceptionRole = editForm.roleBaseline === "reception" && editForm.role === "reception";
+    if (sameReceptionRole) {
+      if (editForm.specialty === (editingUser.specialty ?? "")) delete patchBody.specialty;
+      if (editForm.branch === (editingUser.branch ?? PRESET_BRANCHES[0])) delete patchBody.branch;
+    }
+    const doctorForm = editForm.roleBaseline === "doctor" || editForm.role === "doctor" || sameReceptionRole;
+    if (!doctorForm || editForm.roleBaseline !== editForm.role) patchBody.role = editForm.role;
+    if (!doctorForm || editForm.activationBaseline !== editForm.isActive) patchBody.isActive = editForm.isActive;
 
     if (editForm.newPassword.trim()) {
       patchBody.password = editForm.newPassword.trim();
     }
 
-    if (editForm.role === "doctor" || editForm.role === "reception" || editForm.role === "cashier" || editForm.role === "accountant") {
+    const sameDoctorRole = editForm.roleBaseline === "doctor" && editForm.role === "doctor";
+    const changedDoctorPermissions = sameDoctorRole && doctorPermissionsDraftChanged(editForm.permissionsBaseline, editForm.permissions);
+    const changedReceptionPermissions = sameReceptionRole && reviewStaffPermissionChanges(
+      "reception", editForm.permissionsBaseline, editForm.permissions, true,
+    ).length > 0;
+    if (!separateRoleTransition && (!sameReceptionRole || changedReceptionPermissions) && (!sameDoctorRole || changedDoctorPermissions) && !isFinanceStaff(editForm.roleBaseline) && !isFinanceStaff(editForm.role) && (
+      editForm.role === "doctor" ||
+      editForm.role === "reception" ||
+      (editForm.role === "admin" && viewerIsOwner)
+    )) {
+      if (editForm.roleBaseline === "doctor") {
+        if (!editForm.doctorPermissionsRevision) {
+          setError("تعذّر التحقق من نسخة أذونات الطبيب. حدّث المستخدمين قبل حفظ الأذونات.");
+          return;
+        }
+        patchBody.doctorPermissionsRevision = editForm.doctorPermissionsRevision;
+      }
       patchBody.permissions = editForm.permissions;
+      if (editingUser.role === "reception") patchBody.receptionPermissionRevision = editForm.receptionPermissionRevision;
     }
 
     if (editsCommission) {
@@ -403,32 +527,45 @@ export default function UsersAndDoctorsPage() {
     );
 
     if (ok && editorOwner.current === owner) {
-      setSuccess(`تم تحديث بيانات وصلاحيات ${editForm.displayName} بنجاح.`);
+      setSuccess(patchBody.permissions
+        ? `تم تحديث بيانات وصلاحيات ${editForm.displayName} بنجاح.`
+        : `تم تحديث بيانات حساب ${editForm.displayName} بنجاح.`);
       closeEditor();
     }
   };
 
-  const filteredUsers = useMemo(() => {
-    return users.filter((u) => {
-      if (tabFilter !== "all" && u.role !== tabFilter) return false;
-      if (searchQuery.trim()) {
-        const q = searchQuery.trim().toLowerCase();
-        const matchesName = u.displayName.toLowerCase().includes(q);
-        const matchesUser = u.username.toLowerCase().includes(q);
-        const matchesSpec = (u.specialty ?? "").toLowerCase().includes(q);
-        if (!matchesName && !matchesUser && !matchesSpec) return false;
-      }
-      return true;
-    });
-  }, [users, tabFilter, searchQuery]);
+  const specialtyByDoctor = useMemo(() => linkedDoctorSpecialties(users), [users]);
+  const canEditOwnerSpecialty = editingUser?.isBoundOwner === true &&
+    viewerIsOwner && viewerUserId === editingUser.id &&
+    editingUser.partyId != null;
+
+  const roleIsChanging = editingUser !== null && editForm.roleBaseline !== editForm.role;
+  const financeRoleTransition = roleIsChanging && editingUser !== null &&
+    (isFinanceStaff(editForm.roleBaseline) || isFinanceStaff(editForm.role));
+  const doctorRoleTransition = roleIsChanging && (editForm.roleBaseline === "doctor" || editForm.role === "doctor");
+  const separateRoleTransition = financeRoleTransition || doctorRoleTransition;
+  const permissionChanges = editingUser && !roleIsChanging
+    ? reviewStaffPermissionChanges(
+        editForm.role,
+        editForm.role === "doctor"
+          ? editForm.permissionsBaseline
+          : parseDoctorPermissions(editingUser.permissions, editingUser.role),
+        editForm.permissions,
+        viewerIsOwner,
+      )
+    : [];
+
+  const filteredUsers = useMemo(() => filterStaffRows(users, tabFilter, statusFilter, searchQuery),
+    [users, tabFilter, statusFilter, searchQuery]);
+  const accountView = staffListPage(filteredUsers, accountPage, accountPageSize);
 
   return (
-    <main className="mx-auto max-w-5xl p-4 pb-24 text-slate-800" dir="rtl">
+    <main className={`mx-auto p-4 pb-24 text-slate-800 ${viewerIsOwner && permissionsPanelOpen ? "max-w-7xl" : "max-w-5xl"}`} dir="rtl">
       {/* Header */}
       <header className="mb-6 flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-4">
         <div>
           <div className="flex items-center gap-2">
-            <h1 className="text-2xl font-black text-navy-900">المستخدمون والأطباء</h1>
+            <h1 className="text-2xl font-black text-navy-900">الطاقم والصلاحيات</h1>
             <span className="rounded-full bg-brand-blue/10 px-2.5 py-0.5 text-xs font-bold text-brand-blue">
               {users.length} مستخدم
             </span>
@@ -437,15 +574,36 @@ export default function UsersAndDoctorsPage() {
             إدارة حسابات الأطباء والموظفين، الصلاحيات الدقيقة، ونِسب وتصنيفات احتساب المستحقات
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {viewerIsOwner && (
+            <>
+              <button
+                type="button"
+                disabled={permissionsNavigationBlocked || !!editingUser}
+                onClick={() => setOwnerTrashOpen(true)}
+                data-testid="users-open-owner-trash"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2 text-xs font-extrabold text-amber-900 hover:bg-amber-100 disabled:opacity-50"
+              >
+                🗑️ سلة محذوفات المالك (30 يومًا)
+              </button>
+              <button type="button" disabled={permissionsNavigationBlocked || !!editingUser} onClick={() => permissionsPanelOpen ? setPermissionsPanelOpen(false) : openPermissionsWorkspace()} className="inline-flex items-center gap-2 rounded-xl border border-blue-200 bg-blue-50 px-3.5 py-2 text-xs font-bold text-blue-900 disabled:opacity-50">
+                <Shield aria-hidden="true" className="h-4 w-4" />
+                {permissionsPanelOpen ? "العودة لقائمة الحسابات" : "لوحة صلاحيات الوحدات"}
+              </button>
+            </>
+          )}
           <a
             href="/settings"
+            aria-disabled={permissionsNavigationBlocked}
+            onClick={(event) => { if (permissionsNavigationBlocked) event.preventDefault(); }}
             className="rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold text-navy-800 transition-colors hover:bg-slate-50"
           >
             ‹ رجوع للإعدادات
           </a>
           <button
+            disabled={permissionsNavigationBlocked || !!editingUser}
             onClick={() => {
+              setPermissionsPanelOpen(false);
               setAdding(true);
               closeEditor();
             }}
@@ -457,7 +615,7 @@ export default function UsersAndDoctorsPage() {
       </header>
 
       {/* Alerts */}
-      {error && (
+      {error && !editingUser && (
         <div role="alert" className="mb-4 rounded-xl border border-red-200 bg-red-50 p-3.5 text-xs font-bold text-red-700">
           ⚠️ {error}
         </div>
@@ -468,6 +626,20 @@ export default function UsersAndDoctorsPage() {
         </div>
       )}
 
+      {viewerIsOwner && permissionsPanelOpen && <div hidden={!!editingUser}>
+        <StaffPermissionsSection key={permissionsPanelContext.revision} initialSelectedId={permissionsPanelContext.selectedId}
+          onNavigationBlockedChange={setPermissionsNavigationBlocked}
+          onClose={() => setPermissionsPanelOpen(false)} onEditReception={async (id, intent) => {
+            if (!viewerIsOwner || busy) return;
+            const refreshed = await load();
+            const target = refreshed?.find(user => user.id === id && user.role === "reception" && user.isActive);
+            if (!target) { setError("تعذّر فتح حساب الاستقبال. أعد تحميل القائمة."); return; }
+            permissionsProfileTarget.current = id;
+            openEditor(target, "basic", intent === "password");
+          }} />
+      </div>}
+      <div hidden={viewerIsOwner && permissionsPanelOpen}>
+      <h2 id="user-accounts" className="mb-3 mt-6 text-base font-black text-navy-900">إدارة حسابات المستخدمين والأطباء</h2>
       {/* Filter Tabs & Search */}
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <div className="flex rounded-xl bg-slate-100 p-1">
@@ -481,7 +653,7 @@ export default function UsersAndDoctorsPage() {
           ).map((tab) => (
             <button
               key={tab.id}
-              onClick={() => setTabFilter(tab.id)}
+              onClick={() => { setTabFilter(tab.id); setAccountPage(1); }}
               className={`rounded-lg px-3.5 py-1.5 text-xs font-bold transition-all ${
                 tabFilter === tab.id
                   ? "bg-white text-navy-900 shadow-sm"
@@ -497,11 +669,25 @@ export default function UsersAndDoctorsPage() {
           <input
             type="text"
             value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
+            onChange={(e) => { setSearchQuery(e.target.value); setAccountPage(1); }}
             placeholder="بحث بالاسم أو التخصص..."
             className="w-full rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs outline-none focus:border-brand-blue"
           />
         </div>
+      </div>
+
+      <div className="mb-4 flex flex-wrap items-center gap-3 text-xs">
+        <label htmlFor="account-status-filter">حالة الحساب</label>
+        <select id="account-status-filter" className="rounded-lg border p-2" value={statusFilter}
+          onChange={e => { setStatusFilter(e.target.value as StaffStatusFilter); setAccountPage(1); }}>
+          <option value="all">كل الحالات</option><option value="active">حساب نشط</option><option value="inactive">موقوف</option>
+        </select>
+        <label htmlFor="account-page-size">الحسابات في الصفحة</label>
+        <select id="account-page-size" className="rounded-lg border p-2" value={accountPageSize}
+          onChange={e => { setAccountPageSize(e.target.value === "20" ? 20 : "all"); setAccountPage(1); }}>
+          <option value="all">كل الحسابات</option><option value="20">20 حسابًا</option>
+        </select>
+        {!loading && <p role="status" aria-label="نتائج حسابات المستخدمين">عرض {accountView.start}–{accountView.end} من {accountView.total} حساب مطابق (من {users.length} حساب محمّل)</p>}
       </div>
 
       {/* User Creation Form */}
@@ -714,14 +900,17 @@ export default function UsersAndDoctorsPage() {
         </div>
       ) : (
         <div className="space-y-3">
-          {filteredUsers.map((user) => {
+          {accountView.rows.map((user) => {
             const isDoctor = user.role === "doctor";
             const comm = parseDoctorCommissionConfig(user.commissionConfig);
             const perms = parseDoctorPermissions(user.permissions, user.role);
+            const linkedSpecialty = user.partyId == null ? undefined : specialtyByDoctor.get(user.partyId);
+            const ownOwnerSpecialty = user.isBoundOwner ? user.specialty?.trim() : undefined;
 
             return (
               <div
                 key={user.id}
+                data-user-account-id={user.id}
                 className={`rounded-2xl border p-4 transition-all ${
                   user.isActive
                     ? "border-slate-200 bg-white shadow-xs hover:border-slate-300"
@@ -744,7 +933,7 @@ export default function UsersAndDoctorsPage() {
                     </div>
 
                     <div>
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <h3 className="text-sm font-extrabold text-navy-900">{user.displayName}</h3>
                         <span
                           className={`rounded-md px-2 py-0.5 text-[10px] font-extrabold ${
@@ -758,13 +947,31 @@ export default function UsersAndDoctorsPage() {
                         <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-600">
                           {ROLE_LABEL[user.role]}
                         </span>
+                        {user.isBoundOwner ? (
+                          <span className="rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-extrabold text-emerald-800">
+                            المالك المرتبط
+                          </span>
+                        ) : null}
+                        {user.partyName ? (
+                          <span className="rounded-md border border-sky-200 bg-sky-50 px-2 py-0.5 text-[10px] font-bold text-sky-900">
+                            طبيب مرتبط: {user.partyName}
+                            {linkedSpecialty ? <span> · {linkedSpecialty}</span> :
+                              ownOwnerSpecialty ? <span> · تخصص المالك: {ownOwnerSpecialty}</span> :
+                              user.isBoundOwner ? <span> · التخصص غير مسجّل</span> : null}
+                          </span>
+                        ) : null}
+                        {perms.canCancelMistakenInvoices ? (
+                          <span className="rounded-md border border-rose-200 bg-rose-50 px-2 py-0.5 text-[10px] font-bold text-rose-800">
+                            🧾 إلغاء فاتورة بالخطأ
+                          </span>
+                        ) : null}
                       </div>
 
                       <p className="mt-0.5 text-xs text-slate-500">
                         <span dir="ltr" className="font-mono text-[11px] text-slate-600">
                           @{user.username}
                         </span>
-                        {user.specialty && (
+                        {user.specialty && !user.isBoundOwner && (
                           <span className="mr-2 font-medium text-emerald-800">
                             • {user.specialty}
                           </span>
@@ -839,29 +1046,59 @@ export default function UsersAndDoctorsPage() {
 
                   {/* Action Buttons */}
                   <div className="flex flex-wrap items-center gap-1.5">
-                    {isDoctor || user.role === "reception" || user.role === "cashier" || user.role === "accountant" ? (
-                      <button
-                        onClick={() => openEditor(user, "permissions")}
-                        className="rounded-xl border border-brand-blue/30 bg-brand-blue/5 px-3 py-1.5 text-xs font-bold text-brand-blue transition-colors hover:bg-brand-blue/10"
+                    {user.isBoundOwner && viewerUserId !== user.id ? (
+                      <span
+                        data-testid={`protected-owner-badge-${user.id}`}
+                        className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-bold text-amber-900"
                       >
-                        🔐 الصلاحيات
-                      </button>
-                    ) : null}
-                    {isDoctor ? (
-                      <button
-                        onClick={() => openEditor(user, "commission")}
-                        className="rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-800 transition-colors hover:bg-emerald-100"
-                      >
-                        💰 النِسب والأتعاب
-                      </button>
-                    ) : null}
+                        🔒 حساب المالك محمي
+                      </span>
+                    ) : (
+                      <>
+                        {isDoctor ||
+                        (user.role === "assistant" && canOpenStaffPermissionsWorkspace(viewerIsOwner, viewerUserId, user)) ||
+                        user.role === "reception" ||
+                        user.role === "cashier" ||
+                        user.role === "accountant" ||
+                        (user.role === "admin" && viewerIsOwner) ? (
+                          <button
+                            onClick={() => canOpenStaffPermissionsWorkspace(viewerIsOwner, viewerUserId, user)
+                              ? openPermissionsWorkspace(user)
+                              : openEditor(user, "permissions")}
+                            className="rounded-xl border border-brand-blue/30 bg-brand-blue/5 px-3 py-1.5 text-xs font-bold text-brand-blue transition-colors hover:bg-brand-blue/10"
+                          >
+                            الأذونات التفصيلية
+                          </button>
+                        ) : null}
+                        {isDoctor ? (
+                          <button
+                            onClick={() => openEditor(user, "commission")}
+                            className="rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-800 transition-colors hover:bg-emerald-100"
+                          >
+                            💰 النِسب والأتعاب
+                          </button>
+                        ) : null}
 
-                    <button
-                      onClick={() => openEditor(user, "basic")}
-                      className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 transition-colors hover:bg-slate-50"
-                    >
-                      تعديل الملف
-                    </button>
+                        <button
+                          onClick={() => openEditor(user, "basic")}
+                          className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 transition-colors hover:bg-slate-50"
+                        >
+                          تعديل الملف
+                        </button>
+                        {viewerIsOwner && !user.isBoundOwner ? (
+                          <OwnerRecordActionMenu
+                            isOwner={viewerIsOwner}
+                            entityKind="user"
+                            entityId={user.id}
+                            entityLabel={`${user.displayName} (@${user.username})`}
+                            alternativeButtonLabel={user.isActive ? "تعطيل الحساب بأمان" : "تفعيل الحساب"}
+                            onTriggerAlternative={() => {
+                              void toggleActive(user);
+                            }}
+                          />
+                        ) : null}
+                      </>
+                    )}
                   </div>
                 </div>
               </div>
@@ -869,6 +1106,16 @@ export default function UsersAndDoctorsPage() {
           })}
         </div>
       )}
+
+
+
+      {!loading && accountPageSize !== "all" && accountView.total > 0 && <nav aria-label="صفحات حسابات المستخدمين" className="my-4 flex flex-wrap items-center gap-3 text-sm">
+        <button type="button" className="rounded-lg border px-3 py-2 disabled:opacity-50" disabled={accountView.page === 1} onClick={() => setAccountPage(accountView.page - 1)}>الصفحة السابقة</button>
+        <span>الصفحة {accountView.page} من {accountView.pages}</span>
+        <button type="button" className="rounded-lg border px-3 py-2 disabled:opacity-50" disabled={accountView.page === accountView.pages} onClick={() => setAccountPage(accountView.page + 1)}>الصفحة التالية</button>
+      </nav>}
+
+      </div>
 
       {/* Doctor / User Dedicated Modal Drawer */}
       {editingUser && (
@@ -904,7 +1151,11 @@ export default function UsersAndDoctorsPage() {
               >
                 👤 البيانات الأساسية
               </button>
-              {(editForm.role === "doctor" || editForm.role === "reception" || editForm.role === "cashier" || editForm.role === "accountant") && (
+              {(editForm.role === "doctor" ||
+                editForm.role === "reception" ||
+                editForm.role === "cashier" ||
+                editForm.role === "accountant" ||
+                (editForm.role === "admin" && viewerIsOwner)) && (
                 <button
                   onClick={() => setActiveEditorTab("permissions")}
                   className={`border-b-2 px-4 py-2.5 text-xs font-bold transition-all ${
@@ -955,6 +1206,9 @@ export default function UsersAndDoctorsPage() {
                           setEditForm((current) => current.role === role ? current : ({
                             ...current,
                             role,
+                            permissions: role === "reception" || current.role === "reception"
+                              ? parseDoctorPermissions(role === editingUser.role ? editingUser.permissions : null, role)
+                              : current.permissions,
                             commissionConfig: current.commissionBaseline,
                           }));
                           setNewSpecialRate({ ...EMPTY_SPECIAL_RATE });
@@ -970,11 +1224,16 @@ export default function UsersAndDoctorsPage() {
                       </select>
                     </div>
 
-                    {editForm.role === "doctor" && (
+                    {(editForm.role === "doctor" || canEditOwnerSpecialty) && (
                       <div>
-                        <label className="mb-1 block font-bold text-slate-700">التخصص الطبي</label>
+                        <label htmlFor="edit-medical-specialty" className="mb-1 block font-bold text-slate-700">
+                          {canEditOwnerSpecialty ? "التخصص الطبي للمالك" : "التخصص الطبي"}
+                        </label>
                         <input
+                          id="edit-medical-specialty"
                           list="edit-specialties-list"
+                          maxLength={120}
+                          placeholder={canEditOwnerSpecialty ? "مثال: أخصائي تقويم الأسنان والفكين" : undefined}
                           value={editForm.specialty}
                           onChange={(e) => setEditForm((c) => ({ ...c, specialty: e.target.value }))}
                           className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
@@ -1019,10 +1278,12 @@ export default function UsersAndDoctorsPage() {
                     {/* ربط حساب الطبيب بجهته (V2 §٣٥/٣٧/٣٩) — أساس عزل الخادم.
                         من دون ربطٍ يرى الطبيب كل المرضى (السلوك القديم) حتى يربطه
                         المدير؛ وربطه يخصّص رؤيته لمرضاه في كل استعلام. */}
-                    {editForm.role === "doctor" && (
+                    {(editForm.role === "doctor" || (editingUser.isBoundOwner && viewerIsOwner)) && (
                       <div className="sm:col-span-2">
                         <label className="mb-1 block font-bold text-slate-700">
-                          جهة «طبيب» المرتبطة — أساس عزل مرضى الحساب في الخادم
+                          {editingUser.isBoundOwner
+                            ? "ملف الطبيب المرتبط بحساب المالك (نفس تسجيل الدخول — دون حساب ثانٍ)"
+                            : "جهة «طبيب» المرتبطة — أساس عزل مرضى الحساب في الخادم"}
                         </label>
                         <select
                           value={editingUser.partyId ?? ""}
@@ -1038,31 +1299,41 @@ export default function UsersAndDoctorsPage() {
                               }),
                             )
                           }
-                          disabled={busy}
+                          disabled={busy || !viewerIsOwner}
                           aria-label="ربط الطبيب"
                           className="w-full rounded-xl border border-sky-200 bg-sky-50/60 px-3 py-2 text-xs font-bold text-sky-900"
                         >
-                          <option value="">— بلا ربط (يرى كل المرضى) —</option>
+                          <option value="">
+                            {editingUser.isBoundOwner
+                              ? "— بلا ربط سريري —"
+                              : "— بلا ربط (يرى كل المرضى) —"}
+                          </option>
                           {doctorParties.map((doctor) => (
                             <option key={doctor.id} value={doctor.id}>
-                              {doctor.name}
+                              {doctor.name}{specialtyByDoctor.has(doctor.id) ? ` · ${specialtyByDoctor.get(doctor.id)}` : ""}
                             </option>
                           ))}
                         </select>
                         <p className="mt-1 text-[11px] text-slate-500">
                           {editingUser.partyName
-                            ? `مربوط حاليًا بـ${editingUser.partyName} — يرى مرضاه وحالاته فقط`
-                            : "غير مربوط — يرى كل المرضى حتى يُربط"}
+                            ? editingUser.isBoundOwner
+                              ? `مربوط حاليًا بـ${editingUser.partyName} — الهوية السريرية والإدارية معًا بنفس الدخول`
+                              : `مربوط حاليًا بـ${editingUser.partyName} — يرى مرضاه وحالاته فقط`
+                            : editingUser.isBoundOwner
+                              ? "غير مربوط بجهة طبيب بعد"
+                              : "غير مربوط — يرى كل المرضى حتى يُربط"}
                         </p>
                       </div>
                     )}
 
                     <div>
-                      <label className="mb-1 block font-bold text-slate-700">
+                      <label htmlFor="staff-new-password" className="mb-1 block font-bold text-slate-700">
                         تغيير كلمة المرور (اتركها فارغة إن لم ترغب بتغييرها)
                       </label>
                       <input
                         type="password"
+                        id="staff-new-password"
+                        autoFocus={focusPassword}
                         value={editForm.newPassword}
                         onChange={(e) => setEditForm((c) => ({ ...c, newPassword: e.target.value }))}
                         placeholder="كلمة مرور جديدة (8 أحرف فأكثر)"
@@ -1076,39 +1347,136 @@ export default function UsersAndDoctorsPage() {
               )}
 
               {/* Tab 2: Permissions Matrix */}
-              {activeEditorTab === "permissions" && (editForm.role === "cashier" || editForm.role === "accountant") && (
-                <div className="space-y-4">
-                  <div className="rounded-xl border border-blue-200 bg-blue-50 p-3 text-blue-900">
-                    صلاحيات مالية مستقلة لهذا المستخدم. تعديل السند أو حذفه أو عكس القبض يتطلب الرجوع إلى المدير. دور المحاسب للقراءة فقط.
-                  </div>
-                  {(editForm.role === "cashier" ? [
-                    ["operateShift", "فتح وإغلاق الوردية"],
-                    ["collectPayments", "القبض وإصدار السندات"],
-                    ["createExpenses", "تسجيل المصروفات المسموحة"],
-                    ["viewPatientLedger", "عرض رصيد المريض وكشفه"],
-                  ] : [
-                    ["viewPatientLedger", "عرض رصيد المريض وكشفه"],
-                    ["viewReports", "التقارير المالية"],
-                    ["viewSuppliers", "الموردون والمختبرات"],
-                    ["viewCommissions", "العمولات"],
-                    ["viewReconciliation", "المطابقة المالية"],
-                  ]).map(([rawKey, label]) => {
-                    const key = rawKey as keyof FinanceAccess;
-                    const access = financeAccessFor(editForm.role, editForm.permissions.financeAccess);
-                    return <label key={key} className="flex items-center justify-between rounded-xl border border-slate-200 p-3 font-bold">
-                      <span>{label}</span>
-                      <input type="checkbox" checked={access[key]} onChange={() => setEditForm((current) => ({
-                        ...current,
-                        permissions: { ...current.permissions, financeAccess: {
-                          ...financeAccessFor(current.role, current.permissions.financeAccess),
-                          [key]: !financeAccessFor(current.role, current.permissions.financeAccess)[key],
-                        } },
-                      }))} />
-                    </label>;
-                  })}
+              {separateRoleTransition && activeEditorTab !== "basic" && (
+                <p role="status" className="rounded-xl border border-blue-200 bg-blue-50 p-4 text-blue-900">
+                  احفظ الدور الجديد أولًا، ثم افتح الحساب من جديد لضبط الصلاحيات أو إعدادات العمولة.
+                </p>
+              )}
+              {activeEditorTab === "permissions" && !separateRoleTransition && isFinanceStaff(editForm.role) && (
+                <div className="space-y-3 rounded-xl border border-blue-200 bg-blue-50 p-4 text-blue-900">
+                  <p>تُحفظ بيانات الحساب من هنا، ويضبط المالك الموثّق أذونات أمين الصندوق والمحاسب من لوحة الصلاحيات. دور المحاسب للقراءة فقط.</p>
+                  {viewerIsOwner && <a href="#staff-permissions" onClick={(event) => { event.preventDefault(); openPermissionsWorkspace(editingUser); }} className="font-bold underline">انتقل إلى قسم صلاحيات الموظفين</a>}
                 </div>
               )}
-              {activeEditorTab === "permissions" && editForm.role !== "cashier" && editForm.role !== "accountant" && (
+              {activeEditorTab === "permissions" && !separateRoleTransition && editForm.role === "reception" && (
+                <div className="space-y-4">
+                  <fieldset className="space-y-3 rounded-xl border border-slate-200 p-4">
+                    <legend className="px-1 font-bold">صلاحيات موظف الاستقبال</legend>
+                    {(
+                      [
+                        ["canCollectPayments", "تحصيل مدفوعات المرضى"],
+                        ["canPrintOwnReceipts", "طباعة سندات القبض التي أصدرها"],
+                        ["canUseAiChat", "استخدام المساعد الذكي"],
+                      ] as const
+                    ).map(([key, label]) => (
+                      <label key={key} className="flex items-center gap-3">
+                        <input
+                          type="checkbox"
+                          checked={editForm.permissions[key] === true}
+                          onChange={(event) => {
+                            const checked = event.currentTarget.checked;
+                            setEditForm((current) => ({
+                              ...current,
+                              permissions: { ...current.permissions, [key]: checked },
+                            }));
+                          }}
+                        />
+                        {label}
+                      </label>
+                    ))}
+                  </fieldset>
+
+                  <fieldset className="space-y-2 rounded-xl border border-rose-200 bg-rose-50/40 p-4">
+                    <legend className="px-1 font-bold text-rose-900">
+                      إذن سيادي يمنحه المالك المرتبط ويسحبه من الإعدادات
+                    </legend>
+                    <label className="flex items-start justify-between gap-3">
+                      <span className="flex items-start gap-2.5">
+                        <input
+                          type="checkbox"
+                          data-testid="perm-cancel-mistaken-invoices"
+                          disabled={!viewerIsOwner}
+                          checked={editForm.permissions.canCancelMistakenInvoices === true}
+                          onChange={(event) => {
+                            const checked = event.currentTarget.checked;
+                            setEditForm((current) => ({
+                              ...current,
+                              permissions: {
+                                ...current.permissions,
+                                canCancelMistakenInvoices: checked,
+                              },
+                            }));
+                          }}
+                        />
+                        <span>
+                          <span className="block font-black text-navy-900">
+                            إلغاء فاتورة صادرة بالخطأ
+                          </span>
+                          <span className="mt-0.5 block text-[11px] leading-relaxed text-slate-600">
+                            يسري المنح والسحب فورًا في جلسة الموظف المفتوحة، مع سبب إلزامي وسجل تدقيق دون حذف أصل الفاتورة أو السندات أو القيود، وترفض الفواتير المدفوعة أو المرتبطة أو المقفلة.
+                          </span>
+                        </span>
+                      </span>
+                      <span
+                        className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                          viewerIsOwner
+                            ? "bg-emerald-100 text-emerald-800"
+                            : "bg-amber-100 text-amber-900"
+                        }`}
+                      >
+                        {viewerIsOwner ? "متاح للمالك" : "للمالك المرتبط فقط"}
+                      </span>
+                    </label>
+                  </fieldset>
+                </div>
+              )}
+              {activeEditorTab === "permissions" && !separateRoleTransition && editForm.role === "admin" && (
+                <div className="space-y-4">
+                  <fieldset className="space-y-2 rounded-xl border border-rose-200 bg-rose-50/40 p-4">
+                    <legend className="px-1 font-bold text-rose-900">
+                      إذن مستقل يمنحه المالك المرتبط ويسحبه من الإعدادات
+                    </legend>
+                    <label className="flex items-start justify-between gap-3">
+                      <span className="flex items-start gap-2.5">
+                        <input
+                          type="checkbox"
+                          data-testid="perm-cancel-mistaken-invoices"
+                          disabled={!viewerIsOwner}
+                          checked={editForm.permissions.canCancelMistakenInvoices === true}
+                          onChange={(event) => {
+                            const checked = event.currentTarget.checked;
+                            setEditForm((current) => ({
+                              ...current,
+                              permissions: {
+                                ...current.permissions,
+                                canCancelMistakenInvoices: checked,
+                              },
+                            }));
+                          }}
+                        />
+                        <span>
+                          <span className="block font-black text-navy-900">
+                            إلغاء فاتورة صادرة بالخطأ
+                          </span>
+                          <span className="mt-0.5 block text-[11px] leading-relaxed text-slate-600">
+                            لا يُمنح تلقائيًا لدور الإدارة؛ يفعّله المالك المرتبط صراحةً ويسحبه فورًا مع سبب إلزامي وسجل تدقيق ومنع كامل لإلغاء الفواتير المدفوعة أو المرتبطة أو المقفلة.
+                          </span>
+                        </span>
+                      </span>
+                      <span
+                        className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                          viewerIsOwner
+                            ? "bg-emerald-100 text-emerald-800"
+                            : "bg-amber-100 text-amber-900"
+                        }`}
+                      >
+                        {viewerIsOwner ? "متاح للمالك" : "للمالك المرتبط فقط"}
+                      </span>
+                    </label>
+                  </fieldset>
+                </div>
+              )}
+              {activeEditorTab === "permissions" && !separateRoleTransition && editForm.role === "doctor" && (
                 <div className="space-y-4">
                   {/* Security Notice */}
                   <div className="rounded-xl border border-blue-200 bg-blue-50/70 p-3.5 text-blue-900 shadow-xs">
@@ -2391,7 +2759,7 @@ export default function UsersAndDoctorsPage() {
               )}
 
               {/* Tab 3: Commission & Rates Configuration */}
-              {activeEditorTab === "commission" && editForm.role === "doctor" && (
+              {activeEditorTab === "commission" && !separateRoleTransition && editForm.role === "doctor" && (
                 <div className="space-y-4">
                   <p className="rounded-xl bg-slate-50 p-3 text-xs leading-relaxed text-slate-600">
                     هذه مسودة إعداد متقدم، وقد تختلف عن سياسة العمولة السارية حاليًا. فتح المسودة أو حفظ البيانات الأساسية لا يغيّر العمولة. يسري التعديل المالي الصريح عند حفظه من وقت الحفظ وفق أساس الاستحقاق.
@@ -2939,8 +3307,28 @@ export default function UsersAndDoctorsPage() {
                   </fieldset>
                 </div>
               )}
+              {permissionChanges.length > 0 && (
+                <section aria-label="مراجعة تغييرات الأذونات" className="mx-4 my-3 rounded-xl border border-blue-200 bg-blue-50 p-3">
+                  <h3 className="font-black text-navy-900">مراجعة تغييرات الأذونات قبل الحفظ</h3>
+                  <p className="mt-1 text-xs text-slate-700">هذه معاينة للأذونات المحددة في النموذج. لا تتغير الصلاحيات قبل الحفظ وقبول الخادم.</p>
+                  <ul className="mt-2 space-y-1 text-xs">
+                    {permissionChanges.map(({ key, label, group, next }) => (
+                      <li key={key} className="flex flex-wrap items-center justify-between gap-1 rounded-lg bg-white px-2.5 py-2 text-slate-800">
+                        <span>{group}: {label}</span>
+                        <span className={next ? "font-bold text-emerald-800" : "font-bold text-rose-800"}>{next ? "منح" : "سحب"}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              )}
+              {roleIsChanging && (
+                <p className="mx-4 my-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+                  تغيير الدور قد يبدّل الأذونات الافتراضية. قائمة المنح والسحب الفردي لا تقارن بين دورين مختلفين.
+                </p>
+              )}
             </div>
 
+            {error && <p role="alert" className="mx-4 mt-2 rounded-xl bg-rose-50 p-3 text-xs font-bold text-rose-900">{error}</p>}
             {/* Modal Footer */}
             <div className="flex items-center justify-between border-t border-slate-200 p-4">
               <button
@@ -2962,6 +3350,13 @@ export default function UsersAndDoctorsPage() {
           </div>
         </div>
       )}
+      {viewerIsOwner ? (
+        <OwnerTrashModal
+          open={ownerTrashOpen}
+          onClose={() => setOwnerTrashOpen(false)}
+          onChanged={() => void load()}
+        />
+      ) : null}
     </main>
   );
 }

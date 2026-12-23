@@ -9,7 +9,14 @@ const mocks = vi.hoisted(() => ({
   deleteProvider: vi.fn(),
   reorderProviders: vi.fn(),
   testProviderConnection: vi.fn(),
+  quota: vi.fn(),
   getProviderById: vi.fn(),
+}));
+
+// Route unit tests use an explicit successful synthetic quota; outage behavior is
+// covered by ai-provider-connection-rate-limit and ai-probe-strict-quota-storage.
+vi.mock("@/lib/security-rate-limit", () => ({
+  consumeSecurityLimit: mocks.quota,
 }));
 
 vi.mock("@/lib/session", () => ({
@@ -36,6 +43,7 @@ import { POST as testProvider } from "../app/api/settings/ai/providers/[id]/test
 
 beforeEach(() => {
   vi.resetAllMocks();
+  mocks.quota.mockResolvedValue({ allowed: true, retryAfterSeconds: 0 });
   // الوضع الافتراضي: جلسة مستخدم غير مدير (استقبال/طبيب)
   mocks.session.mockResolvedValue({
     userId: 10,
@@ -99,6 +107,7 @@ describe("حماية أمن المسارات (RBAC & Route Security)", () => {
     });
     const res = await testProvider(req, { params: Promise.resolve({ id: "openai" }) });
     expect(res.status).toBe(403);
+    expect(res.headers.get("cache-control")).toBe("no-store");
     expect(mocks.testProviderConnection).not.toHaveBeenCalled();
   });
 });
@@ -219,6 +228,64 @@ describe("عمليات المدير المشروعة وعدم تسريب الم�
     expect(mocks.reorderProviders).toHaveBeenCalledWith(["openai", "zai"], "admin");
   });
 
+  it("tests the saved OpenAI credential with an empty JSON object", async () => {
+    mocks.testProviderConnection.mockResolvedValue({ ok: true, message: "Synthetic", latencyMs: 1 });
+    const request = new Request("http://localhost/api/settings/ai/providers/openai/test", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    });
+    const result = await testProvider(request, { params: Promise.resolve({ id: "openai" }) });
+    expect(result.status).toBe(200);
+    expect(result.headers.get("cache-control")).toBe("no-store");
+    expect((await result.json()).message).toBe("Synthetic");
+    expect(mocks.testProviderConnection).toHaveBeenCalledWith("openai", undefined, "admin", "admin");
+    expect(mocks.testProviderConnection).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([null, [], "saved", 123, { apiKey: null }, { apiKey: 42 },
+    { apiKey: "" }, { apiKey: " \t\n" }, { apikey: "synthetic" },
+    { apiKey: "synthetic", unexpected: true }].map(body => [body]))(
+    "does not test saved credentials on invalid request body %j",
+    async (body) => {
+      const request = new Request("http://localhost/api/settings/ai/providers/openai/test", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const response = await testProvider(request, { params: Promise.resolve({ id: "openai" }) });
+      expect(response.status).toBe(400);
+      expect(response.headers.get("cache-control")).toBe("no-store");
+      expect(mocks.testProviderConnection).not.toHaveBeenCalled();
+    },
+  );
+
+  it("does not call the provider when the request body stream cannot be read", async () => {
+    const request = new Request("http://localhost/api/settings/ai/providers/openai/test", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: "{}",
+    });
+    const reader = request.body!.getReader();
+    try {
+      const response = await testProvider(request, { params: Promise.resolve({ id: "openai" }) });
+      expect(response.status).toBe(400);
+      expect(mocks.testProviderConnection).not.toHaveBeenCalled();
+    } finally {
+      reader.releaseLock();
+    }
+  });
+
+  it("does not expose unexpected exceptions from the connection registry", async () => {
+    mocks.testProviderConnection.mockRejectedValue(new Error("synthetic-sensitive-detail"));
+    const request = new Request("http://localhost/api/settings/ai/providers/openai/test", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: "{}",
+    });
+    const response = await testProvider(request, { params: Promise.resolve({ id: "openai" }) });
+    expect(response.status).toBe(500);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(await response.json()).toEqual({
+      ok: false, message: "تعذّر فحص الاتصال بالمزوّد.", latencyMs: 0,
+    });
+  });
+
   it("يسمح للمدير بإجراء اختبار اتصال للمزود", async () => {
     mocks.testProviderConnection.mockResolvedValue({
       ok: true,
@@ -239,5 +306,8 @@ describe("عمليات المدير المشروعة وعدم تسريب الم�
     expect(body.ok).toBe(true);
     expect(body.latencyMs).toBe(180);
     expect(body.message).toContain("الاتصال ناجح");
+    expect(body.message).toContain("اختبار مفتاح مؤقت فقط");
+    expect(JSON.stringify(body)).not.toContain("sk-optional-temp-key");
+    expect(res.headers.get("cache-control")).toBe("no-store");
   });
 });

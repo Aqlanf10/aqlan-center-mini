@@ -1,6 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("@/lib/session", () => ({ requireSession: vi.fn() }));
 vi.mock("@/lib/patient-access", () => ({ canAccessPatient: vi.fn() }));
+vi.mock("@/lib/db", () => ({
+  findUserByUsername: vi.fn(async () => ({
+    id: 1, username: "synthetic", role: "doctor", isActive: true, permissions: {},
+  })),
+}));
 vi.mock("@/lib/endodontics-db", () => ({
   listPatientEndo: vi.fn(), openEndoTreatment: vi.fn(), changeEndoStatus: vi.fn(),
   saveEndoVisit: vi.fn(), addEndoAddendum: vi.fn(), setEndoCrown: vi.fn(),

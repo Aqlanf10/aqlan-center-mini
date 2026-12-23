@@ -13,7 +13,35 @@ const coverage = { version: "0043", filename: "0043_legacy_treatment_coverage.sq
 describe("inactive periodontal candidate uses a reviewed collision-free test-only version", () => {
   it("accepts the exact composed 0066–0069 chain and reviewed branch variants, retaining sentinel 9000", async () => {
     const files = await loadMigrationFiles();
-    expect(files).toHaveLength(66);
+    expect(files).toHaveLength(94);
+    expect(files[92]).toMatchObject({ version: "0170", filename: "0170_staff_revocation_evidence_keys.sql" });
+    expect(files[93]).toMatchObject({ version: "0171", filename: "0171_ortho_ceph_single_clinician.sql" });
+    expect(files[91]).toMatchObject({ version: "0169", filename: "0169_owner_clinician_binding.sql" });
+    expect(files[90]).toMatchObject({ version: "0168", filename: "0168_ortho_advanced_workspace.sql" });
+    expect(files[89]).toMatchObject({ version: "0167", filename: "0167_ortho_privacy_permissions.sql" });
+    expect(files[88]).toMatchObject({ version: "0166", filename: "0166_supplier_advances_and_opening_import.sql" });
+    expect(files[87]).toMatchObject({ version: "0165", filename: "0165_supplier_partial_returns.sql" });
+    expect(files[86]).toMatchObject({ version: "0164", filename: "0164_inventory_supplier_finance.sql" });
+    expect(files[85]).toMatchObject({ version: "0163", filename: "0163_inventory_custody.sql" });
+    expect(files[84]).toMatchObject({ version: "0162", filename: "0162_inventory_procurement.sql" });
+    expect(files[83]).toMatchObject({ version: "0161", filename: "0161_hr_staff_lifecycle_and_suspension.sql" });
+    expect(files[82]).toMatchObject({ version: "0160", filename: "0160_ortho_adjustment_photos.sql" });
+    expect(files[81]).toMatchObject({ version: "0159", filename: "0159_ortho_followup_coverage.sql" });
+    expect(files[80]).toMatchObject({ version: "0158", filename: "0158_lab_operations_custody_and_agreements.sql" });
+    expect(files[79]).toMatchObject({ version: "0157", filename: "0157_lab_dispatch_and_units.sql" });
+    expect(files[78]).toMatchObject({ version: "0156", filename: "0156_lab_work_intents.sql" });
+    expect(files[77]).toMatchObject({ version: "0155", filename: "0155_insurance_company_settings.sql" });
+    expect(files[76]).toMatchObject({ version: "0154", filename: "0154_insurance_billing.sql" });
+    expect(files[75]).toMatchObject({ version: "0153", filename: "0153_invoice_service_additions.sql" });
+    expect(files[74]).toMatchObject({ version: "0152", filename: "0152_invoice_archive.sql" });
+    expect(files[73]).toMatchObject({ version: "0151", filename: "0151_invoice_advance_allocations.sql" });
+    expect(files[70]).toMatchObject({ version: "0148", filename: "0148_staff_revocation_evidence.sql" });
+    expect(files[71]).toMatchObject({ version: "0149", filename: "0149_prescription_doctor_snapshot.sql" });
+    expect(files[72]).toMatchObject({ version: "0150", filename: "0150_radiology_requests.sql" });
+    expect(files[69]).toMatchObject({ version: "0147", filename: "0147_doctor_revocation_evidence.sql" });
+    expect(files[68]).toMatchObject({ version: "0146", filename: "0146_document_photo_appearance.sql" });
+    expect(files[67]).toMatchObject({ version: "0145", filename: "0145_invoiced_service_category_guard.sql" });
+    expect(files[66]).toMatchObject({ version: "0140", filename: "0140_ortho_clinical_workspaces.sql" });
     expect(files[65]).toMatchObject({ version: "0089", filename: "0089_lab_shade_specification.sql" });
     expect(files[64]).toMatchObject({ version: "0087", filename: "0087_agreement_reminder_metadata.sql" });
     expect(files[63]).toMatchObject({ version: "0078", filename: "0078_agreement_reconciliation.sql" });
@@ -28,7 +56,7 @@ describe("inactive periodontal candidate uses a reviewed collision-free test-onl
     expect(periodontalCandidateMigrationVersion(files.slice(0,61))).toBe("9000");
     expect(periodontalCandidateMigrationVersion(files.slice(0,60))).toBe("9000");
     expect(periodontalCandidateMigrationVersion(files.filter(file => file.version !== "0067"))).toBe("9000");
-    expect(periodontalCandidateMigrationVersion(files.filter(file => !["0066", "0068", "0069", "0078", "0087", "0089"].includes(file.version)))).toBe("9000");
+    expect(periodontalCandidateMigrationVersion(files.filter(file => !["0066", "0068", "0069", "0078", "0087", "0089", "0140", "0145", "0146", "0147", "0148", "0149", "0150", "0151", "0152", "0153", "0154", "0155", "0156", "0157", "0158", "0159", "0160", "0161", "0162", "0163", "0164", "0165", "0166", "0167", "0168", "0169", "0170", "0171"].includes(file.version)))).toBe("9000");
     expect(periodontalCandidateMigrationVersion(files.slice(0,59))).toBe("9000");
     expect(periodontalCandidateMigrationVersion(files.slice(0,58))).toBe("9000");
     expect(periodontalCandidateMigrationVersion(files.slice(0,57))).toBe("9000");

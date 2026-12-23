@@ -3,6 +3,7 @@ import { patientDebtReport } from "@/lib/db";
 import { CLINIC_BASE_CURRENCY } from "@/lib/money";
 import { canViewMoney } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
+import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -13,6 +14,9 @@ export async function GET() {
   }
   if (!canViewMoney(session.role)) {
     return NextResponse.json({ message: "المديونية للإدارة والاستقبال." }, { status: 403 });
+  }
+  if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canViewPatientPayments"))) {
+    return receptionPermissionDenied("canViewPatientPayments");
   }
 
   try {

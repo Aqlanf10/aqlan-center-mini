@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import { CLINIC_TIME_ZONE } from "@/lib/db";
 import { canAccessPatient } from "@/lib/patient-access";
 import { addDays, clinicDateString } from "@/lib/schedule";
@@ -15,6 +16,9 @@ export async function GET(request: Request) {
   const session = await requireSession();
   if (!session) return json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, 401);
   if (session.role !== "doctor" && session.role !== "admin") return json({ message: "هذا الجدول لحساب الطبيب فقط." }, 403);
+  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canViewAppointments"))) {
+    return staffRolePermissionDenied(session.role, "canViewAppointments");
+  }
   const params = new URL(request.url).searchParams;
   if ([...params.keys()].some((key) => key !== "date") || params.getAll("date").length > 1) {
     return json({ message: "لا يمكن اختيار طبيب آخر من الجدول الشخصي." }, 400);

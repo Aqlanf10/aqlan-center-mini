@@ -4,6 +4,7 @@ import { NextResponse } from "next/server";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
 import { requireSession } from "@/lib/session";
+import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
 import {
   listLeaveRequests,
   createLeaveRequest,
@@ -20,6 +21,9 @@ const denied = () =>
 export async function GET(request: Request) {
   const session = await requireSession();
   if (!session) return denied();
+  if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canManageHrAttendance"))) {
+    return receptionPermissionDenied("canManageHrAttendance");
+  }
 
   const url = new URL(request.url);
   const includeTypes = url.searchParams.get("types") === "true";
@@ -45,6 +49,9 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   const session = await requireSession();
   if (!session) return denied();
+  if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canManageHrAttendance"))) {
+    return receptionPermissionDenied("canManageHrAttendance");
+  }
 
   let body: unknown;
   try {

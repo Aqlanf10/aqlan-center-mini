@@ -127,6 +127,13 @@ describe("سجل نسب المواد الفعّال (append-only بالسريا�
       `SELECT effective_from FROM material_rate_history WHERE category = 'ترميم' ORDER BY effective_from LIMIT 1`,
     );
     const midTimestamp = new Date(firstAt.rows[0].effective_from).toISOString();
+    // PGlite can timestamp both transactions in one millisecond. This case needs two distinct instants.
+    await expect.poll(async () => {
+      const { rows } = await pool.query<{ advanced: boolean }>(
+        "SELECT clock_timestamp() > $1::timestamptz AS advanced", [midTimestamp],
+      );
+      return rows[0].advanced;
+    }).toBe(true);
     await setMaterialRate({ category: "ترميم", rateBp: 2500, actor: "test" });
     // حلّ اللحظة بعد التغيير الأول وقبل الثاني مباشرة: 1500 لا 2500
     const atMid = await materialRatesMapAsOf(midTimestamp);

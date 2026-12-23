@@ -71,6 +71,16 @@ describe("native compact print regression witnesses", () => {
       await page.setContent(html);
       await page.evaluate(async () => { await document.fonts.ready; await Promise.all([...document.images].map(image => image.decode().catch(() => undefined))); });
       await page.emulateMedia({ media: "print" });
+      if (kind === "receipt") {
+        // Unregistered browser printing must remain blocked. The detached
+        // renderer cannot run the hydrated app's registration endpoint.
+        const unregistered = await page.pdf({ format: "A6", printBackground: true });
+        const unregisteredText = execFileSync("pdftotext", ["-layout", "-", "-"], { input: unregistered, encoding: "utf8" });
+        expect(unregisteredText).not.toContain("SYN-PROV-ORIGINAL-BHGFBCDEFABCD");
+        expect(unregisteredText).toContain("استخدم");
+        // Reproduce only the post-registration DOM state for the geometry witness.
+        await page.evaluate(() => { document.documentElement.dataset.registeredReceipt = "true"; });
+      }
       await page.screenshot({ path: resolve(output, `${kind}-compact.png`), fullPage: true });
       const pdf = await page.pdf({ path: resolve(output, `${kind}-compact.pdf`), format: ["receipt", "patient-card"].includes(kind) ? "A6" : prescription ? "A5" : "A4", printBackground: true, displayHeaderFooter: false });
       const xml = execFileSync("pdftotext", ["-bbox-layout", "-enc", "UTF-8", "-", "-"], { input: pdf, encoding: "utf8" });

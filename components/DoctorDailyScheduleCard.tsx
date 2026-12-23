@@ -13,7 +13,7 @@ const STATUS: Record<string, string> = {
 export function DoctorDailyScheduleCard() {
   const session = useSession();
   const owner = useMemo(() => Symbol(session?.username ?? "signed-out"), [session]);
-  const actor = session ? `${session.username}:${session.role}` : "";
+  const actor = session ? `${session.username}:${session.role}:${session.doctorPartyId ?? "none"}` : "";
   const [selection, setSelection] = useState({ date: "today", revision: 0 });
   const [result, setResult] = useState<{ owner: symbol; key: string; data?: DoctorDailySchedule; error?: string } | null>(null);
   const key = `${actor}:${selection.date}:${selection.revision}`;

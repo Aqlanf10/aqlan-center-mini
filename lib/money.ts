@@ -98,6 +98,8 @@ export function requireCurrency(
   return value;
 }
 
+export const INVALID_AMOUNT_FORMAT_AR = "اكتب 12.50 أو ١٢٫٥٠ للمبلغ العشري. فاصلة الآلاف تُكتب هكذا: 12,500.";
+
 /**
  * يحوّل ما كتبه الإنسان إلى عدد صحيح من الوحدات الصغرى.
  *
@@ -106,16 +108,28 @@ export function requireCurrency(
  * تخزين صفر بصمت.
  */
 export function parseAmount(input: string, currency: Currency): number | null {
-  const western = String(input)
+  const western = String(input).trim()
     .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
-    .replace(/[٫،]/g, ".")
-    .replace(/[,\s_]/g, "")
-    .trim();
-  if (!western || !/^\d*\.?\d*$/.test(western) || western === ".") return null;
-  const value = Number(western);
-  if (!Number.isFinite(value) || value < 0) return null;
-  const minor = Math.round(value * MINOR_UNITS[currency]);
-  return Number.isSafeInteger(minor) ? minor : null;
+    .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
+    .replace(/[٫،]/g, ".");
+  if (!western || western === ".") return null;
+  const pieces = western.split(".");
+  if (pieces.length > 2) return null;
+  const [integer, fraction = ""] = pieces;
+  // Validate groups before erasing separators. Do not guess whether a lone
+  // ASCII comma in malformed input was meant to mark a decimal.
+  if (!/^\d*$/.test(fraction) ||
+    (!/^\d*$/.test(integer) && !/^\d{1,3}([,٬])\d{3}(?:\1\d{3})*$/.test(integer))) return null;
+  // Round the decimal text directly: binary floating point can turn 1.005 USD
+  // into 100 cents instead of 101. Preserve the existing nonnegative half-up rule.
+  const units = MINOR_UNITS[currency];
+  if (units === undefined) return null;
+  const places = units === 1 ? 0 : 2;
+  const whole = integer.replace(/[,٬]/g, "");
+  const minor = Number((whole || "0") + fraction.slice(0, places).padEnd(places, "0"));
+  if (!Number.isSafeInteger(minor)) return null;
+  const rounded = minor + (fraction.charCodeAt(places) >= 53 ? 1 : 0);
+  return Number.isSafeInteger(rounded) ? rounded : null;
 }
 
 /** يعيد العدد الصحيح إلى صورته المقروءة. */

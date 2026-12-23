@@ -12,6 +12,7 @@ import { checkOrthoSessionDraft } from "@/lib/ortho-baseline";
 import { CLINIC_TIME_ZONE } from "@/lib/db";
 import { clinicDateString } from "@/lib/schedule";
 import { assistantProcedureChange } from "@/lib/clinical-finalizer";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -34,6 +35,9 @@ const idFrom = async (context: { params: Promise<{ id: string }> }) => {
 export async function GET(_request: Request, context: { params: Promise<{ id: string }> }) {
   const session = await requireSession();
   if (!session) return denied();
+  if (session.role === "assistant" && !(await hasLiveStaffRolePermission(session, "canViewClinicalRecord"))) {
+    return staffRolePermissionDenied(session.role, "canViewClinicalRecord");
+  }
   const visitId = await idFrom(context);
   if (!visitId) return NextResponse.json({ message: "رقم الزيارة غير صالح." }, { status: 400 });
 
@@ -67,6 +71,9 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   const session = await requireSession();
   if (!session) return denied();
   if (session.role !== "doctor" && session.role !== "admin" && session.role !== "assistant") return clinicalOnly();
+  if ((session.role === "doctor" || session.role === "assistant") && !(await hasLiveStaffRolePermission(session, "canDocumentClinicalVisit"))) {
+    return staffRolePermissionDenied(session.role, "canDocumentClinicalVisit");
+  }
   const assistant = session.role === "assistant";
 
   const visitId = await idFrom(context);
@@ -136,6 +143,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
         orthoSession: orthoSession.value,
         outsideContractDecision,
         signerRole: session.role,
+        signerUserId: session.userId,
       });
       const messages: Record<string, string> = {
         not_found: "الزيارة غير موجودة.",
@@ -146,6 +154,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
         no_treating_doctor: "حدّد الطبيب المعالج للزيارة (أو لكل إجراء) قبل التوقيع — لا يُفوتر إجراءٌ بلا طبيب، وإلا ضاعت عمولته.",
         unmet_dependency: "بنودٌ في هذه الزيارة تتطلب ما لم يكتمل بعد — اكتب سبب المتابعة لتُكمل التوقيع.",
         invalid_override_reason: "سبب المتابعة طويل جدًا — الحد الأقصى ٣٠٠ حرف.",
+        ortho_adjustment_forbidden: "غير مصرّح لك بتوثيق شدّة تقويم جديدة. لم تُوقّع الزيارة.",
         ortho_case_invalid: "حالة التقويم المرسلة مغلقة أو لا تخص مريض هذه الزيارة — حدّث الشاشة وأعد التوقيع.",
         plan_session_unlinked: "إجراءٌ حرّ يطابق بندًا له تمويل قائم أو جلسات في خطة المريض — اربطه ببنده الأصلي، أو ببند جديد صريح للعمل الإضافي، قبل التوقيع.",
         amended_plan_session_unlinked: "للخدمة تعديل مالي موثق؛ استقلال هذا العمل عن تغطيته غير متحقق. ربط الخدمة المعدلة سريريًا غير مدعوم حاليًا. تبقى الزيارة مسودة للمراجعة؛ لن تُنشأ فاتورة ثانية لهذا العمل.",
@@ -158,7 +167,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
             : result.reason === "plan_session_unlinked" || result.reason === "amended_plan_session_unlinked"
               ? { message: messages[result.reason], sessionConflicts: result.sessionConflicts ?? [] }
               : { message: messages[result.reason] },
-          { status: result.reason === "invalid_override_reason" || result.reason === "invalid_decision_reason" ? 400 : 409 },
+          { status: result.reason === "ortho_adjustment_forbidden" ? 403 : result.reason === "invalid_override_reason" || result.reason === "invalid_decision_reason" ? 400 : 409 },
         );
       }
       await recordAudit({

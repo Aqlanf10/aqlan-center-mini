@@ -13,6 +13,7 @@ import {
   type WaitingUrgency,
 } from "@/lib/waiting-list";
 import { requireSession } from "@/lib/session";
+import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -52,6 +53,9 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
   const guard = await authorize(context);
   if ("response" in guard) return guard.response;
   const { id, session } = guard;
+  if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canEditAppointments"))) {
+    return receptionPermissionDenied("canEditAppointments");
+  }
 
   let body: Record<string, unknown>;
   try {

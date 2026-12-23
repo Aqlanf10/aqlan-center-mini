@@ -91,6 +91,59 @@ describe("recent and actionable laboratory worklist", () => {
     expect((await db.listLabOrders({patientId:f.patientId})).map((row)=>row.id)).toEqual(selectedIds.map((row)=>row.id));
   });
 
+  it.each(["sent", "in_progress"] as const)("cancels %s orders without waiving a posted unpaid lab payable", async (state) => {
+    const f = await seedCrowdedWorklist(`cancel-${state}`);
+    const order = await db.createLabOrder({
+      patientId:f.patientId, partyId:f.partyId, labName:LAB, labPhone:null, workType:"Synthetic crown",
+      details:null, note:null, sentDate:"2001-01-01", dueDate:"2002-01-01", toothNumbers:"14",
+      status:"sent", source:"manual", expenseCategoryId:f.categoryId, isPosted:true,
+      costMinor:400, costCurrency:"YER", baseCurrency:"YER", exchangeRate:1, createdBy:ACTOR, actorRole:"admin",
+    });
+    if (!order?.payableId) throw new Error("Cancellation fixture must start with a posted payable");
+    const context = {actor:ACTOR,actorRole:"admin",notes:"Synthetic operational closure"};
+    if (state === "in_progress") {
+      expect(await db.setLabOrderStatus(order.id,state,context)).toMatchObject({status:state});
+    }
+    const before = await financialSnapshot(f.partyId,order.id);
+    expect(before.payables).toHaveLength(1);
+    expect(before.canonical).toEqual([expect.objectContaining({partyId:f.partyId,currency:"YER",dueMinor:400})]);
+
+    expect(await db.setLabOrderStatus(order.id,"cancelled",context)).toMatchObject({
+      status:"cancelled",payableId:order.payableId,
+    });
+    expect(await db.setLabOrderStatus(order.id,"cancelled",context)).toBeNull();
+    expect(await db.deleteLabOrder(order.id,{...context,reason:"Synthetic cleanup attempt"}))
+      .toEqual({ok:false,reason:"protected_history"});
+    expect(await financialSnapshot(f.partyId,order.id)).toEqual(before);
+    expect(await q(`SELECT notes,actor,from_status FROM lab_order_tracking
+      WHERE lab_order_id=$1 AND to_status='cancelled'`,[order.id])).toEqual([
+      {notes:context.notes,actor:ACTOR,from_status:state},
+    ]);
+  });
+
+  it("deletes and audits a never-sent draft without accounting footprint, but not after sending", async () => {
+    const f = await seedCrowdedWorklist("draft-delete");
+    const draft = () => db.createLabOrder({
+      patientId:f.patientId, partyId:f.partyId, labName:LAB, labPhone:null, workType:"Synthetic draft",
+      details:null, note:null, sentDate:"2001-01-01", dueDate:"2002-01-01", toothNumbers:null,
+      status:"needed", source:"manual", isPosted:false, costMinor:null, costCurrency:null,
+      baseCurrency:"YER", exchangeRate:1, createdBy:ACTOR, actorRole:"admin",
+    });
+    const context = {actor:ACTOR,actorRole:"admin",reason:"Synthetic erroneous draft"};
+    const fresh = await draft();
+    expect(fresh).toMatchObject({status:"needed",payableId:null});
+    expect(await db.deleteLabOrder(fresh!.id,context)).toEqual({ok:true});
+    expect(await q("SELECT id FROM lab_orders WHERE id=$1",[fresh!.id])).toEqual([]);
+    expect(await q("SELECT actor FROM audit_log WHERE action='lab_order.delete' AND entity_id=$1",[String(fresh!.id)]))
+      .toEqual([{actor:ACTOR}]);
+
+    const sent = await draft();
+    await db.setLabOrderStatus(sent!.id,"sent",context);
+    await db.setLabOrderStatus(sent!.id,"cancelled",context);
+    expect(await db.deleteLabOrder(sent!.id,context)).toEqual({ok:false,reason:"protected_history"});
+    expect(await q("SELECT status FROM lab_orders WHERE id=$1",[sent!.id])).toEqual([{status:"cancelled"}]);
+  });
+
   it("keeps the single still-active remake visible and does not create or modify its original payable", async () => {
     const f = await seedCrowdedWorklist("remake");
     const order = await db.createLabOrder({

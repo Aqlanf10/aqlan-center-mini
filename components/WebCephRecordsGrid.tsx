@@ -10,11 +10,11 @@ import {
   type PhotoStage,
   type PhotoView,
 } from "@/lib/ortho-photos";
-import { suggestCephPhase, type OrthoPhase } from "@/lib/ortho";
+import type { OrthoPhase } from "@/lib/ortho";
 import { useSession } from "./SessionProvider";
 import {
   caseRecordSlots, caseRecordStudy, decodeOrthoRecordDocuments, decodeOrthoRecordStudies,
-  ORTHO_RECORDS_READ_FAILURE, recordStudyId, type OrthoRecordDocument, type OrthoRecordStudy,
+  ORTHO_RECORDS_READ_FAILURE, type OrthoRecordDocument, type OrthoRecordStudy,
 } from "@/lib/ortho-records";
 
 type Owner = { scope: readonly unknown[]; active: boolean; ready: boolean; busy: boolean; sequence: number;
@@ -128,7 +128,7 @@ export function WebCephRecordsGrid({
     [documents, patientId, orthoCaseId, activeStage]);
   const referenceDocuments = documents.filter(doc => doc.orthoCaseId !== orthoCaseId);
 
-  // فتح أو إنشاء دراسة السيفالومتري فوراً
+  // فتح دراسة أرشيفية قائمة للقراءة فقط (تم إيقاف إنشاء مسار السيفالو القديم؛ الرسم الجديد من القياسات والتحليلات)
   const handleLaunchCeph = async (docId: number) => {
     if (!owner.active || !owner.ready || owner.busy || !canRead
       || !documents.some(doc => doc.id === docId && doc.orthoCaseId === orthoCaseId)) return;
@@ -138,39 +138,15 @@ export function WebCephRecordsGrid({
       setError("لهذه الصورة تحليل بسياق آخر. راجع رابط التحليل المرجعي؛ لا يُعدّ تحليلاً لهذه الحالة.");
       return;
     }
-    if (!existing && !canUpload) return;
+    if (!existing) {
+      setError("تم توحيد رسم السيفالو داخل تبويب «القياسات والتحليلات ← السيفالو»؛ هذا المعرض للأرشيف والصور فقط.");
+      return;
+    }
     owner.busy = true;
     setOperation({ owner, documentId: docId });
     setError(null);
     try {
-      // 1. فحص هل توجد دراسة سابقة لهذه الشععة
-      if (existing) {
-        window.location.href = `/ceph/${existing.id}`;
-        return;
-      }
-
-      // 2. إنشاء دراسة جديدة ونقل الطبيب إليها فوراً
-      const phase = suggestCephPhase(currentPhase);
-      const res = await fetch(`/api/patients/${patientId}/ceph`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          documentId: docId,
-          orthoCaseId,
-          phase,
-          refSet: "builtin_default",
-        }),
-      });
-      const data = await res.json();
-      if (!owner.active) return;
-      const analysisId = recordStudyId(data?.id);
-      if (res.ok && analysisId !== null) {
-        window.location.href = `/ceph/${analysisId}`;
-      } else {
-        setError(data.message ?? "تعذّر فتح جلسة الرسم والتحليل السيفالومتري.");
-      }
-    } catch {
-      setError("تعذّر الاتصال بخادم السيفالومتري.");
+      window.location.href = `/ceph/${existing.id}`;
     } finally {
       owner.busy = false;
       if (owner.active) setOperation(null);
@@ -248,7 +224,7 @@ export function WebCephRecordsGrid({
               🖼️
             </span>
             <h3 className="text-xs font-black text-navy-900">
-              معرض سجلات الحالة والصور والأشعة (WebCeph Records Gallery)
+              معرض سجلات الحالة والصور والأشعة (12 موضعاً قياسياً)
             </h3>
             <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-600">
               12 موضعاً معيارياً
@@ -346,7 +322,7 @@ export function WebCephRecordsGrid({
                     const referenceStudies = doc ? cephStudies.filter(study => study.documentId === doc.id && study.orthoCaseId !== orthoCaseId) : [];
                     const contextConflict = !studyForDoc && referenceStudies.length > 0;
                     const isLaunching = doc && launchingCeph === doc.id;
-                    const launchDisabled = Boolean(isLaunching || (!studyForDoc && !canUpload) || contextConflict);
+                    const launchDisabled = Boolean(isLaunching || !studyForDoc || contextConflict);
 
                     return (
                       <div
@@ -398,9 +374,13 @@ export function WebCephRecordsGrid({
                                     type="button"
                                     onClick={() => void handleLaunchCeph(doc.id)}
                                     disabled={launchDisabled}
-                                    className="w-full rounded-lg bg-purple-600 py-1.5 text-center text-xs font-black text-white shadow-md hover:bg-purple-700 transition-colors"
+                                    className="w-full rounded-lg bg-purple-600 py-1.5 text-center text-xs font-black text-white shadow-md hover:bg-purple-700 disabled:opacity-50 transition-colors"
                                   >
-                                    {isLaunching ? "جارٍ الفتح…" : "📐 طاولة الرسم والتحليل"}
+                                    {isLaunching
+                                      ? "جارٍ الفتح…"
+                                      : studyForDoc
+                                      ? `👁️ عرض الأرشيف (#${studyForDoc.id})`
+                                      : "📐 ارسم في القياسات والتحليلات"}
                                   </button>
                                 ) : (
                                   <a
@@ -458,7 +438,7 @@ export function WebCephRecordsGrid({
                                   ? "جارٍ الفتح…"
                                   : studyForDoc
                                   ? `فتح التحليل (#${studyForDoc.id}) ←`
-                                  : "بدء التتبع والتحليل ←"}
+                                  : "الرسم من «القياسات والتحليلات ← السيفالو»"}
                               </span>
                             </button>
                           </div>

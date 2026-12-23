@@ -1,6 +1,7 @@
 "use client";
 
 import { LabOrderClinicalEditor } from "@/components/LabOrderClinicalEditor";
+import { OwnerRecordActionMenu } from "@/components/owner/OwnerRecordActionMenu";
 import { LabOrderShadeEditor } from "@/components/LabOrderShadeEditor";
 import { LabShadeSelector } from "@/components/LabShadeSelector";
 import { parseLabShadeSpecification, type LabShadeSpecification } from "@/lib/lab-shades";
@@ -9,6 +10,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useClinicName, useSetting } from "@/components/SettingsProvider";
 import { useSession } from "@/components/SessionProvider";
 import { isAdmin } from "@/lib/roles";
+import { isLabDispatchPrintRole } from "@/lib/lab-dispatch-print-role";
 import { CLINIC_BASE_CURRENCY, CURRENCIES, CURRENCY_LABEL, CURRENCY_SHORT, formatAmount, isCurrency, toInputAmount, type Currency } from "@/lib/money";
 import { friendlyDateLong, toWhatsAppNumber } from "@/lib/reminders";
 import { addDays, clinicDateString } from "@/lib/schedule";
@@ -38,6 +40,10 @@ import { PageHeader, StatCard as Stat } from "@/components/PageHeader";
 import { LabDentalChart } from "@/components/LabDentalChart";
 import { LabPrescriptionModal } from "@/components/LabPrescriptionModal";
 import { LabDeliveryAppointmentModal } from "@/components/LabDeliveryAppointmentModal";
+import { LabOperationsQueuesPanel } from "@/components/lab/LabOperationsQueuesPanel";
+import { LabCustodyOperationsDrawer } from "@/components/lab/LabCustodyOperationsDrawer";
+import { LabAgreementModal } from "@/components/lab/LabAgreementModal";
+import type { LabOperationsDashboardSnapshot } from "@/lib/lab-operations-custody-types";
 import { LabOrderAccountingModal, type ExpenseCategoryOption } from "@/components/LabOrderAccountingModal";
 import { CLINIC_ZONE_FALLBACK } from "@/lib/clinicZone";
 
@@ -90,6 +96,10 @@ export default function LabPage() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [adding, setAdding] = useState(false);
+  const [custodyOrderId, setCustodyOrderId] = useState<number | null>(null);
+  const [custodyStaff, setCustodyStaff] = useState<LabOperationsDashboardSnapshot["staffDirectory"]>([]);
+  const [agreementLab, setAgreementLab] = useState<{ id: number; name: string } | null>(null);
+  const [opsRefreshTick, setOpsRefreshTick] = useState(0);
   const inFlight = useRef(false);
 
   // External Catalogs
@@ -439,13 +449,9 @@ export default function LabPage() {
     }
   };
 
-  /* إلغاء إرسالية قائمة عند المختبر — سلطة المدير: العمل يعود ملغى والالتزام
-   * غير المسدَّد يُمحى من الخادم داخل معاملة واحدة. */
+  // Administrative authority does not turn operational cancellation into a waiver.
   const cancelSubmission = async (order: LabOrder) => {
-    const hasCost = Number(order.costMinor) > 0;
-    const message = hasCost
-      ? `إلغاء إرسالية «${order.workType}» إلى «${order.labName}»؟\nالتزامها غير المسدَّد يُمحى معها. إن كان مسدَّدًا بسند صرف يبقى أثره المالي للتدقيق.`
-      : `إلغاء إرسالية «${order.workType}» إلى «${order.labName}»؟`;
+    const message = `إلغاء إرسالية «${order.workType}» إلى «${order.labName}»؟\nالإلغاء يوقف العمل ولا يسقط أي التزام مالي.`;
     if (!window.confirm(message)) return;
     await act(() =>
       fetch(`/api/lab/${order.id}`, {
@@ -1014,6 +1020,17 @@ export default function LabPage() {
         />
       </div>
 
+      {/* لوحة قوائم المتابعة اليومية للحيازة والمطابقة */}
+      <div className="mb-4">
+        <LabOperationsQueuesPanel
+          onOpenCustodyDrawer={(id, staff) => {
+            setCustodyStaff(staff);
+            setCustodyOrderId(id);
+          }}
+          refreshSignal={opsRefreshTick}
+        />
+      </div>
+
       {/* قائمة أعمال المختبر */}
       {loading ? (
         <p className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-xs text-slate-400">
@@ -1220,10 +1237,20 @@ export default function LabPage() {
                       type="button"
                       onClick={() => setPrescriptionOrder(order)}
                       className="flex items-center gap-1 rounded-xl border border-navy-200 bg-navy-50/70 px-2.5 py-1.5 text-xs font-bold text-navy-900 hover:bg-navy-100 shadow-2xs"
-                      title="عرض وطباعة استمارة طلب المختبر الرسمية بمخطط الأسنان السريري"
+                      title={isLabDispatchPrintRole(session?.role)
+                        ? "عرض وطباعة استمارة طلب المختبر الرسمية بمخطط الأسنان السريري"
+                        : "معاينة استمارة طلب المختبر الرسمية بمخطط الأسنان السريري"}
                     >
                       <span>📋</span>
                       <span>استمارة المختبر</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCustodyOrderId(order.id)}
+                      className="flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50 shadow-2xs"
+                    >
+                      <span>📦</span>
+                      <span>الحيازة</span>
                     </button>
 
                     {/* رحلة المريض V2 (§١٩): الطلب غير المُرسل يُرسل أو يُلغى من هنا. */}
@@ -1275,7 +1302,7 @@ export default function LabPage() {
                             onClick={() => void cancelSubmission(order)}
                             disabled={busy}
                             className="rounded-xl border border-red-300 bg-red-50 px-2.5 py-1.5 text-xs font-bold text-red-700 hover:bg-red-100 disabled:opacity-40"
-                            title="إلغاء الإرسالية: يوقف العمل عند المختبر ويمحو الالتزام غير المسدَّد"
+                            title="إلغاء الإرسالية: يوقف العمل دون إسقاط الالتزام المالي"
                           >
                             ✕ إلغاء الإرسالية
                           </button>
@@ -1299,7 +1326,7 @@ export default function LabPage() {
                             onClick={() => void cancelSubmission(order)}
                             disabled={busy}
                             className="rounded-xl border border-red-300 bg-red-50 px-2.5 py-1.5 text-xs font-bold text-red-700 hover:bg-red-100 disabled:opacity-40"
-                            title="إلغاء الإرسالية: يوقف العمل عند المختبر ويمحو الالتزام غير المسدَّد"
+                            title="إلغاء الإرسالية: يوقف العمل دون إسقاط الالتزام المالي"
                           >
                             ✕ إلغاء الإرسالية
                           </button>
@@ -1360,9 +1387,8 @@ export default function LabPage() {
                       </a>
                     )}
 
-                    {/* حذف نهائي للسجل الخاطئ — المدير وحده، وللملغى وغير المُرسَل
-                        فقط: ما دخل التاريخ السريري (مستلم/مركّب) لا يُمحى. */}
-                    {admin && (order.status === "cancelled" || order.status === "needed") ? (
+                    {/* The server additionally verifies accounting and dispatch history. */}
+                    {admin && order.status === "needed" && order.payableId == null ? (
                       <button
                         type="button"
                         onClick={() => void removeOrder(order)}
@@ -1373,6 +1399,13 @@ export default function LabPage() {
                         🗑 حذف السجل
                       </button>
                     ) : null}
+                    <OwnerRecordActionMenu
+                      entityKind="lab_order"
+                      entityId={order.id}
+                      entityLabel={`${order.workType} (${order.labName}) — ${order.patientName}`}
+                      onCompleted={() => void load(false)}
+                      onTriggerAlternative={() => void removeOrder(order)}
+                    />
                   </div>
                 </div>
               </li>
@@ -1393,9 +1426,28 @@ export default function LabPage() {
       {prescriptionOrder && (
         <LabPrescriptionModal
           order={prescriptionOrder}
+          viewerRole={session?.role ?? null}
           clinicName={clinicName}
           clinicPhone={clinicPhone}
           onClose={() => setPrescriptionOrder(null)}
+        />
+      )}
+
+      <LabCustodyOperationsDrawer
+        orderId={custodyOrderId}
+        staffDirectory={custodyStaff}
+        onClose={() => setCustodyOrderId(null)}
+        onMutated={() => {
+          setOpsRefreshTick((n) => n + 1);
+          void load(false);
+        }}
+      />
+
+      {agreementLab && (
+        <LabAgreementModal
+          partyId={agreementLab.id}
+          labName={agreementLab.name}
+          onClose={() => setAgreementLab(null)}
         />
       )}
 

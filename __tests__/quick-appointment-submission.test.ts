@@ -154,7 +154,15 @@ describe("quick booking owns the complete patient-create and appointment request
     patient.resolve(response(201, { id: 91001 }));
     await vi.waitFor(() => expect(writes("/api/appointments")).toHaveLength(1));
     expectControlGroup(render(), true); // Includes the newly rendered change-patient button.
-    expect(JSON.parse(writes("/api/patients")[0][1].body)).toEqual({ fullName: "مريض تجريبي جديد", phone: fields.phone });
+    const createdPatientBody = JSON.parse(writes("/api/patients")[0][1].body);
+    expect(createdPatientBody).toEqual({
+      fullName: "مريض تجريبي جديد",
+      phone: fields.phone,
+      requestId: expect.stringMatching(/^register:[0-9a-f-]{36}$/),
+    });
+    expect(writes("/api/patients")[0][1].headers).toMatchObject({
+      "Idempotency-Key": createdPatientBody.requestId,
+    });
     expect(JSON.parse(writes("/api/appointments")[0][1].body)).toMatchObject({
       patientId: 91001, date: fields.date, time: fields.time, note: fields.note, doctorId: 91002, isNewPatient: true,
     });
@@ -190,7 +198,7 @@ describe("quick booking owns the complete patient-create and appointment request
     expect(writes("/api/waiting-list")).toHaveLength(0);
   });
 
-  it.each(["response", "network", "json"])("releases the lock after patient-create %s failure and permits a retry", async (failure) => {
+  it.each(["response", "network", "json"])("releases the lock after patient-create %s failure, reuses requestId on unchanged retry, and permits edited retry", async (failure) => {
     if (failure === "response") fetchMock.mockResolvedValueOnce(response(400, {}));
     else if (failure === "network") fetchMock.mockRejectedValueOnce(new Error("offline"));
     else fetchMock.mockResolvedValueOnce({ ...response(201, {}), json: async () => { throw new Error("invalid JSON"); } });
@@ -199,11 +207,41 @@ describe("quick booking owns the complete patient-create and appointment request
     expectControlGroup(render(), false);
     expect(writes("/api/appointments")).toHaveLength(0);
     expect(onClose).not.toHaveBeenCalled();
+
+    const firstAttemptBody = JSON.parse(writes("/api/patients")[0][1].body);
+    expect(firstAttemptBody).toEqual({
+      fullName: "مريض تجريبي جديد",
+      phone: "",
+      requestId: expect.stringMatching(/^register:[0-9a-f-]{36}$/),
+    });
+    expect(writes("/api/patients")[0][1].headers).toMatchObject({
+      "Idempotency-Key": firstAttemptBody.requestId,
+    });
+
+    // Unchanged retry after lost/failed response MUST resend the exact same requestId.
+    fetchMock.mockRejectedValueOnce(new Error("lost response again"));
+    await render().submit();
+    expect(writes("/api/patients")).toHaveLength(2);
+    expect(JSON.parse(writes("/api/patients")[1][1].body)).toEqual({
+      fullName: "مريض تجريبي جديد",
+      phone: "",
+      requestId: firstAttemptBody.requestId,
+    });
+    expect(writes("/api/patients")[1][1].headers).toMatchObject({
+      "Idempotency-Key": firstAttemptBody.requestId,
+    });
+
     changeField("patient", "الاسم بعد التصحيح");
     fetchMock.mockResolvedValueOnce(response(201, { id: 91001 })).mockResolvedValueOnce(response(201, {}));
     await render().submit();
-    expect(JSON.parse(writes("/api/patients")[1][1].body).fullName).toBe("الاسم بعد التصحيح");
-    expect(writes("/api/patients")).toHaveLength(2);
+    const editedBody = JSON.parse(writes("/api/patients")[2][1].body);
+    expect(editedBody).toEqual({
+      fullName: "الاسم بعد التصحيح",
+      phone: "",
+      requestId: expect.stringMatching(/^register:[0-9a-f-]{36}$/),
+    });
+    expect(editedBody.requestId).not.toBe(firstAttemptBody.requestId);
+    expect(writes("/api/patients")).toHaveLength(3);
     expect(writes("/api/appointments")).toHaveLength(1);
     expect(onSuccess).toHaveBeenCalledTimes(1);
   });

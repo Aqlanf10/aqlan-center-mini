@@ -336,3 +336,18 @@ describe("legacy ServiceSelect callers", () => {
     expect(view.onChange).not.toHaveBeenCalled();
   });
 });
+
+it("keeps parent read notices distinct from a successful empty search without changing choices", () => {
+  const view = mount({ searchable: true });
+  const choices = view.optionIds();
+  view.update({ emptyMessage: null });
+  expect(view.optionIds()).toEqual(choices);
+  view.editSearch("synthetic-no-match");
+  expect(contents(view.render())).not.toContain("لا خدمة تطابق البحث.");
+  view.update({ emptyMessage: undefined });
+  expect(contents(view.render())).toContain("لا خدمة تطابق البحث.");
+  view.editSearch("");
+  expect(view.optionIds()).toEqual(choices);
+  expect(view.onChange).not.toHaveBeenCalled();
+  expect(fetchMock).not.toHaveBeenCalled();
+});

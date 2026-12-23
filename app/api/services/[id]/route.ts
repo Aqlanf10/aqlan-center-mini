@@ -87,7 +87,13 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
       });
     }
     return NextResponse.json(updated);
-  } catch {
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "23514" &&
+        "constraint" in error && error.constraint === "invoiced_service_category_locked") {
+      return NextResponse.json({
+        message: "استُخدمت هذه الخدمة في فاتورة. للحفاظ على الأجور المسجّلة، أضف خدمة بالفئة الجديدة لاستخدامها في الفواتير القادمة.",
+      }, { status: 409 });
+    }
     return NextResponse.json({ message: "تعذّر حفظ التعديل." }, { status: 500 });
   }
 }

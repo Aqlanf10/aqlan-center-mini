@@ -25,6 +25,85 @@ const { POST: clinicalPost } = await import("../../app/api/visits/[id]/clinical/
 let session: SessionPayload, doctorParty: number, supplier: number;
 const key = () => randomUUID();
 
+const PARITY_INVENTORY_VIEWS = [
+  "inventory_supplier_number_sources",
+  "inventory_effective_invoice_allocations",
+  "inventory_effective_supplier_invoices",
+] as const;
+
+const PARITY_INVENTORY_TABLES = [
+  // 0166
+  "inventory_opening_import_rows",
+  "inventory_opening_import_batches",
+  "supplier_po_advance_settlements",
+  "supplier_po_advances",
+  // 0165
+  "supplier_invoice_returns",
+  // 0164
+  "supplier_invoice_number_claims",
+  "supplier_invoice_cancellations",
+  "supplier_invoice_postings",
+  "supplier_invoice_revisions",
+  "supplier_invoice_finance_roots",
+  // 0163
+  "custody_settlement_objections",
+  "custody_annual_settlements",
+  "custody_package_closures",
+  "custody_stocktakes",
+  "custody_usage_events",
+  "custody_waste_approvals",
+  "inventory_transfer_ack_lines",
+  "inventory_transfer_acknowledgements",
+  "inventory_transfer_lines",
+  "inventory_transfers",
+  // 0162
+  "inventory_operations",
+  "supplier_invoice_receipt_allocations",
+  "supplier_invoice_payable_links",
+  "supplier_invoices",
+  "inventory_movement_allocations",
+  "quarantine_dispositions",
+  "stock_lots",
+  "goods_receipt_lines",
+  "goods_receipts",
+  "purchase_order_source_allocations",
+  "purchase_order_lines",
+  "purchase_orders",
+  "purchase_approval_events",
+  "purchase_request_lines",
+  "purchase_request_revisions",
+  "purchase_requests",
+  "inventory_approval_policies",
+  "inventory_item_unit_versions",
+  "inventory_locations",
+] as const;
+
+const PARITY_INVENTORY_FUNCTIONS = [
+  "inventory_supplier_number_claim_source_guard()",
+  "inventory_supplier_number_claim()",
+  "inventory_supplier_number_revision_guard()",
+  "inventory_invoice_adjustment_source_guard()",
+  "inventory_invoice_revision_guard()",
+  "inventory_invoice_posting_source_guard()",
+  "inventory_linked_payable_immutable()",
+  "inventory_procurement_append_only()",
+] as const;
+
+async function dropParityInventorySchema() {
+  const pool = db.getPool();
+  for (const view of PARITY_INVENTORY_VIEWS) {
+    await pool.query(`DROP VIEW IF EXISTS ${view}`);
+  }
+  await pool.query("DROP TRIGGER IF EXISTS inventory_linked_payable_immutable ON payables");
+  await pool.query("DROP TRIGGER IF EXISTS inventory_invoice_adjustment_source_guard ON payable_adjustments");
+  for (const table of PARITY_INVENTORY_TABLES) {
+    await pool.query(`DROP TABLE IF EXISTS ${table}`);
+  }
+  for (const fn of PARITY_INVENTORY_FUNCTIONS) {
+    await pool.query(`DROP FUNCTION IF EXISTS ${fn}`);
+  }
+}
+
 async function proposalSchemaAbsent() {
   const { rows: [schema] } = await db.getPool().query(
     "SELECT to_regclass('stock_lots')::text AS lots, to_regclass('inventory_locations')::text AS locations, to_regclass('purchase_orders')::text AS orders",
@@ -35,8 +114,11 @@ async function proposalSchemaAbsent() {
 beforeAll(async () => {
   vi.stubEnv("INVENTORY_INTEGRATION_ENABLED", "false");
   vi.stubEnv("SESSION_SECRET", process.env.SESSION_SECRET);
-  // The runtime baseline is deliberately installed without either proposal.
+  // ensureSchema() now installs registered inventory parity migrations (0162–0166);
+  // drop only those objects on this isolated test DB so missing-schema refusal &
+  // recovery remain strictly verified against the legacy baseline.
   await db.ensureSchema();
+  await dropParityInventorySchema();
   await proposalSchemaAbsent();
   session = await purchaseTestSession(`SYN-LEGACY-SCHEMA-${key()}`, "admin");
   doctorParty = (await db.getPool().query("INSERT INTO parties(name,kind) VALUES('Synthetic schema-boundary doctor','doctor') RETURNING id")).rows[0].id;

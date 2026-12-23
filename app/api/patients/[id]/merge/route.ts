@@ -4,6 +4,7 @@ import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
 import { findPatientIdByNumber, getPatient, mergeDuplicatePatient } from "@/lib/db";
 import { isAdmin } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -21,6 +22,9 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   }
   if (!isAdmin(session.role)) {
     return NextResponse.json({ message: "دمج الملفات للمدير وحده." }, { status: 403 });
+  }
+  if (!(await hasLiveStaffRolePermission(session, "canDeletePatient"))) {
+    return staffRolePermissionDenied(session.role, "canDeletePatient");
   }
   const { id: rawId } = await context.params;
   const targetId = Number(rawId);

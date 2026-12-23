@@ -5,6 +5,7 @@ import { getParty, recordAudit, updateParty } from "@/lib/db";
 import { PARTY_AUDIT_FIELDS, auditChanges } from "@/lib/audit-diff";
 import { isAdmin } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -62,6 +63,9 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
     const reason = typeof source.reason === "string" && source.reason.trim()
       ? source.reason.trim().slice(0, 300) : null;
     const before = await getParty(id);
+    if (before?.kind === "lab" && !(await hasLiveStaffRolePermission(session, "canManageLabDirectory"))) {
+      return staffRolePermissionDenied(session.role, "canManageLabDirectory");
+    }
     const updated = await updateParty(id, patch, {
       actor: session.username, actorRole: session.role, reason,
     });

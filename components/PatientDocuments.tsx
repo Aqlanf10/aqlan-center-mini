@@ -13,6 +13,9 @@ import { isAdmin } from "@/lib/roles";
 import { ConsentModal } from "./ConsentModal";
 import { BeforeAfterSlider } from "./BeforeAfterSlider";
 import { CLINIC_ZONE_FALLBACK } from "@/lib/clinicZone";
+import { canEditDocumentRaster, DOCUMENT_PRESENTATION_COPY_VIEW, presentationCopyForm } from "@/lib/document-presentation-copy";
+import { SavedPhotoAppearance } from "./ortho/orthocore/components/SavedPhotoAppearance";
+import { PhotoEditorModal } from "./ortho/orthocore/components/PhotoEditorModal";
 
 /**
  * الأشعة والمستندات.
@@ -38,6 +41,8 @@ interface PatientDocument {
   removedBy: string | null;
   removedNote: string | null;
   orthoCaseId: number | null;
+  parentDocumentId?: number | null;
+  appearanceRevision?: number;
   adjustmentId: number | null;
   photoStage: string | null;
   photoView: string | null;
@@ -68,6 +73,8 @@ function PatientDocumentsForPatient({
 }: PatientDocumentsProps) {
   const session = useSession();
   const admin = isAdmin(session?.role);
+  const mayEditImage = admin || (session?.role === "doctor" &&
+    session.permissions?.canViewXrays === true && session.permissions?.canUploadXrays === true);
   const today = clinicDateString(new Date(), CLINIC_ZONE_FALLBACK);
 
   const [documents, setDocuments] = useState<PatientDocument[]>([]);
@@ -75,9 +82,13 @@ function PatientDocumentsForPatient({
   const [storageMessage, setStorageMessage] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [warningMessage, setWarningMessage] = useState<string | null>(null);
 
   // (PAT-3) صورة المريض من مستنداته — تمييز المتشابهة أسماؤهم في الترويسة.
   const setAsPhoto = async (documentId: number) => {
+    setStatusMessage(null);
+    setWarningMessage(null);
     const response = await fetch(`/api/patients/${patientId}/photo`, {
       method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ documentId }),
     });
@@ -88,6 +99,22 @@ function PatientDocumentsForPatient({
   };
   const [busy, setBusy] = useState(false);
   const [viewing, setViewing] = useState<PatientDocument | null>(null);
+  const [showOriginalAppearance, setShowOriginalAppearance] = useState(false);
+  const [editingImage, setEditingImage] = useState<PatientDocument | null>(null);
+
+  // نافذة الحذف / الإخفاء الموثّق
+  const [deletingDoc, setDeletingDoc] = useState<PatientDocument | null>(null);
+  const [deleteReason, setDeleteReason] = useState("");
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+
+  // نافذة الاستبدال الآمن (رفع البديل أولًا ثم إخفاء القديم)
+  const [replacingDoc, setReplacingDoc] = useState<PatientDocument | null>(null);
+  const [replaceFile, setReplaceFile] = useState<File | null>(null);
+  const [replaceTitle, setReplaceTitle] = useState("");
+  const [replaceReason, setReplaceReason] = useState("");
+  const [replaceError, setReplaceError] = useState<string | null>(null);
+  const replaceFileInput = useRef<HTMLInputElement>(null);
+  const replaceCameraInput = useRef<HTMLInputElement>(null);
 
   const [showConsentModal, setShowConsentModal] = useState(false);
   const [showSliderModal, setShowSliderModal] = useState(false);
@@ -156,19 +183,231 @@ function PatientDocumentsForPatient({
     }
   };
 
-  const hide = async (document: PatientDocument) => {
-    const note = window.prompt(`سبب إخفاء «${document.title}»؟`);
-    if (!note?.trim()) return;
+  const openDeleteModal = (document: PatientDocument) => {
+    setDeletingDoc(document);
+    setDeleteReason("");
+    setDeleteError(null);
+  };
+
+  const closeDeleteModal = () => {
+    if (busy) return;
+    setDeletingDoc(null);
+    setDeleteReason("");
+    setDeleteError(null);
+  };
+
+  const confirmDelete = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!deletingDoc || busy) return;
+    const reason = deleteReason.trim();
+    if (reason.length < 3) {
+      setDeleteError("يرجى كتابة سبب الحذف / الإخفاء (٣ أحرف على الأقل).");
+      return;
+    }
+    const targetDoc = deletingDoc;
+    const wasProfilePhoto = photoDocumentId === targetDoc.id;
     setBusy(true);
+    setDeleteError(null);
+    setError(null);
+    setStatusMessage(null);
+    setWarningMessage(null);
     try {
-      const response = await fetch(`/api/documents/${document.id}`, {
+      const response = await fetch(`/api/documents/${targetDoc.id}`, {
         method: "DELETE",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ note }),
+        body: JSON.stringify({ note: reason }),
       });
       const payload = await response.json().catch(() => null);
-      if (!response.ok) { setError(payload?.message ?? "تعذّر الإخفاء."); return; }
+      if (!response.ok) {
+        setDeleteError(payload?.message ?? "تعذّر إخفاء المستند.");
+        return;
+      }
+
+      let photoWarning: string | null = null;
+      if (wasProfilePhoto) {
+        try {
+          const photoResponse = await fetch(`/api/patients/${patientId}/photo`, {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ documentId: null }),
+          });
+          const photoPayload = await photoResponse.json().catch(() => null);
+          if (photoResponse.ok && photoPayload) {
+            onPhotoChange?.(photoPayload as Patient);
+          } else {
+            photoWarning = photoPayload?.message ?? "تم إخفاء الصورة، لكن تعذّر إزالتها تلقائيًا من الترويسة.";
+          }
+        } catch {
+          photoWarning = "تم إخفاء الصورة، لكن تعذّر الاتصال لتحديث صورة الترويسة.";
+        }
+      }
+
+      setDeletingDoc(null);
+      setDeleteReason("");
+      setDeleteError(null);
+      if (viewing?.id === targetDoc.id) setViewing(null);
+      if (photoWarning) {
+        setWarningMessage(photoWarning);
+      } else {
+        setStatusMessage(`تم إخفاء «${targetDoc.title}» وتوثيق السبب في سجل التدقيق.`);
+      }
       await load();
+    } catch {
+      setDeleteError("تعذّر الاتصال بالخادم.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const openReplaceModal = (document: PatientDocument) => {
+    setReplacingDoc(document);
+    setReplaceFile(null);
+    setReplaceTitle(document.title);
+    setReplaceReason("استبدال بصورة/مستند أحدث");
+    setReplaceError(null);
+    if (replaceFileInput.current) replaceFileInput.current.value = "";
+    if (replaceCameraInput.current) replaceCameraInput.current.value = "";
+  };
+
+  const closeReplaceModal = () => {
+    if (busy) return;
+    setReplacingDoc(null);
+    setReplaceFile(null);
+    setReplaceTitle("");
+    setReplaceReason("");
+    setReplaceError(null);
+    if (replaceFileInput.current) replaceFileInput.current.value = "";
+    if (replaceCameraInput.current) replaceCameraInput.current.value = "";
+  };
+
+  const confirmReplace = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!replacingDoc || busy) return;
+    if (!replaceFile) {
+      setReplaceError("يرجى اختيار الملف البديل أولًا.");
+      return;
+    }
+    const reason = replaceReason.trim();
+    if (reason.length < 3) {
+      setReplaceError("يرجى كتابة سبب الاستبدال (٣ أحرف على الأقل).");
+      return;
+    }
+    const oldDoc = replacingDoc;
+    const wasProfilePhoto = photoDocumentId === oldDoc.id;
+    const nextTitle = replaceTitle.trim() || oldDoc.title || replaceFile.name;
+
+    setBusy(true);
+    setReplaceError(null);
+    setError(null);
+    setStatusMessage(null);
+    setWarningMessage(null);
+    try {
+      // ١) رفع الملف البديل أولًا — إن فشل الرفع يبقى المستند القديم سليمًا دون أي مساس.
+      const form = new FormData();
+      form.set("file", replaceFile);
+      form.set("kind", oldDoc.kind);
+      form.set("title", nextTitle);
+      form.set("takenOn", oldDoc.takenOn || today);
+      if (oldDoc.orthoCaseId !== null) {
+        form.set("orthoCaseId", String(oldDoc.orthoCaseId));
+      }
+      if (oldDoc.kind === "photo") {
+        if (oldDoc.photoStage && ["initial", "progress", "debond", "retention"].includes(oldDoc.photoStage)) {
+          form.set("photoStage", oldDoc.photoStage);
+        }
+        if (oldDoc.photoView && oldDoc.photoView !== DOCUMENT_PRESENTATION_COPY_VIEW) {
+          form.set("photoView", oldDoc.photoView);
+        }
+      }
+
+      const uploadResponse = await fetch(`/api/patients/${patientId}/documents`, {
+        method: "POST",
+        body: form,
+      });
+      const uploadPayload = await uploadResponse.json().catch(() => null);
+      if (!uploadResponse.ok) {
+        setReplaceError(uploadPayload?.message ?? "تعذّر رفع الملف البديل. بقي المستند القديم كما هو دون تغيير.");
+        return;
+      }
+
+      const newId = Number(uploadPayload?.id);
+      const newIsImage = Boolean(uploadPayload?.isImage);
+      if (!Number.isSafeInteger(newId) || newId <= 0) {
+        setReplaceError("تم الرفع لكن تعذّر تأكيد رقم المستند الجديد. لم يُخفَ المستند القديم.");
+        await load();
+        return;
+      }
+
+      // ٢) إن كان المستند القديم هو صورة الملف الشخصي والبديل صورة صالحة، نحدّث صورة المريض تلقائيًا.
+      let photoWarning: string | null = null;
+      if (wasProfilePhoto && newIsImage) {
+        try {
+          const photoResponse = await fetch(`/api/patients/${patientId}/photo`, {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ documentId: newId }),
+          });
+          const photoPayload = await photoResponse.json().catch(() => null);
+          if (photoResponse.ok && photoPayload) {
+            onPhotoChange?.(photoPayload as Patient);
+          } else {
+            photoWarning = photoPayload?.message ?? "تم رفع الصورة البديلة، لكن تعذّر تعيينها تلقائيًا في الترويسة.";
+          }
+        } catch {
+          photoWarning = "تم رفع الصورة البديلة، لكن تعذّر الاتصال لتحديث صورة الترويسة.";
+        }
+      }
+
+      // ٣) إخفاء المستند القديم مع توثيق رقم البديل وسبب الاستبدال في سجل التدقيق.
+      const hideResponse = await fetch(`/api/documents/${oldDoc.id}`, {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ note: `استبدال بمستند أحدث (#${newId}): ${reason}` }),
+      });
+      const hidePayload = await hideResponse.json().catch(() => null);
+
+      setReplacingDoc(null);
+      setReplaceFile(null);
+      setReplaceTitle("");
+      setReplaceReason("");
+      setReplaceError(null);
+      if (replaceFileInput.current) replaceFileInput.current.value = "";
+      if (replaceCameraInput.current) replaceCameraInput.current.value = "";
+      if (viewing?.id === oldDoc.id) setViewing(null);
+
+      if (!hideResponse.ok) {
+        const lockDetail = hidePayload?.message ? ` (${hidePayload.message})` : "";
+        setWarningMessage(
+          `تم رفع الملف البديل (#${newId}) بنجاح، ولكن تعذّر إخفاء المستند القديم لأنه مقفل أو مرتبط بسجل موقّع${lockDetail}.`,
+        );
+        await load();
+        return;
+      }
+
+      if (wasProfilePhoto && !newIsImage) {
+        try {
+          const clearPhotoRes = await fetch(`/api/patients/${patientId}/photo`, {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ documentId: null }),
+          });
+          const clearPhotoPayload = await clearPhotoRes.json().catch(() => null);
+          if (clearPhotoRes.ok && clearPhotoPayload) {
+            onPhotoChange?.(clearPhotoPayload as Patient);
+          }
+        } catch {
+          // Non-fatal: old photo is already hidden.
+        }
+      }
+
+      await load();
+      if (photoWarning) {
+        setWarningMessage(photoWarning);
+      } else {
+        setStatusMessage(`تم استبدال «${oldDoc.title}» بالملف الجديد (#${newId}) وإخفاء النسخة القديمة في سجل التدقيق.`);
+      }
+    } catch {
+      setReplaceError("تعذّر الاتصال بالخادم أثناء الاستبدال.");
     } finally {
       setBusy(false);
     }
@@ -206,6 +445,26 @@ function PatientDocumentsForPatient({
     <div>
       {error ? (
         <p role="alert" className="mb-3 rounded-xl border border-red-200 bg-red-50 px-4 py-2 text-sm text-red-700">{error}</p>
+      ) : null}
+
+      {warningMessage ? (
+        <div role="status" data-testid="doc-warning-banner" className="mb-3 flex items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 px-4 py-2 text-sm text-amber-900">
+          <span>{warningMessage}</span>
+          <button type="button" onClick={() => setWarningMessage(null)} aria-label="إغلاق التنبيه"
+            className="shrink-0 rounded-md px-1.5 py-0.5 text-xs font-bold text-amber-800 hover:bg-amber-100">
+            ×
+          </button>
+        </div>
+      ) : null}
+
+      {statusMessage ? (
+        <div role="status" data-testid="doc-status-banner" className="mb-3 flex items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2 text-sm text-emerald-800">
+          <span>{statusMessage}</span>
+          <button type="button" onClick={() => setStatusMessage(null)} aria-label="إغلاق الإشعار"
+            className="shrink-0 rounded-md px-1.5 py-0.5 text-xs font-bold text-emerald-700 hover:bg-emerald-100">
+            ×
+          </button>
+        </div>
       ) : null}
 
       {/*
@@ -364,9 +623,10 @@ function PatientDocumentsForPatient({
               className={`overflow-hidden rounded-2xl border bg-white ${
                 document.removedAt ? "border-slate-200 opacity-60" : "border-slate-200"
               }`}>
-              <button type="button" onClick={() => setViewing(document)}
+              <button type="button" onClick={() => { setViewing(document); setShowOriginalAppearance(false); }}
                 className="block w-full text-right">
-                {document.isImage ? (
+                {document.isImage ? (document.appearanceRevision ?
+                  <div className="h-36 w-full bg-slate-900"><SavedPhotoAppearance key={document.appearanceRevision} originalUrl={`/api/documents/${document.id}`} title={document.title} language="ar" /></div> :
                   <img src={`/api/documents/${document.id}`} alt={document.title}
                     loading="lazy"
                     className="h-36 w-full bg-slate-900 object-contain" />
@@ -386,7 +646,17 @@ function PatientDocumentsForPatient({
                   className="text-[11px] font-bold text-navy-800 underline decoration-slate-300 underline-offset-4">
                   نزّل
                 </a>
-                {onPhotoChange && document.isImage && !document.removedAt ? (
+                {document.photoView === DOCUMENT_PRESENTATION_COPY_VIEW && (
+                  <span className="text-[11px] text-slate-600">نسخة عرض، ليست للقياس</span>
+                )}
+                {mayEditImage && ready && canEditDocumentRaster(document) && (
+                  <button type="button" onClick={() => setEditingImage(document)}
+                    aria-label={`تحرير نسخة من ${document.title}`}
+                    className="text-[11px] font-bold text-sky-800 hover:underline">
+                    تحرير نسخة
+                  </button>
+                )}
+                {onPhotoChange && document.isImage && !document.removedAt && document.photoView !== DOCUMENT_PRESENTATION_COPY_VIEW ? (
                   photoDocumentId === document.id ? (
                     <span className="text-[11px] font-bold text-emerald-700">✓ صورة المريض</span>
                   ) : (
@@ -426,10 +696,18 @@ function PatientDocumentsForPatient({
                     {document.removedNote ? `: ${document.removedNote}` : ""}
                   </span>
                 ) : admin ? (
-                  <button type="button" onClick={() => void hide(document)} disabled={busy}
-                    className="mr-auto text-[11px] font-bold text-slate-400 hover:text-red-600 disabled:opacity-40">
-                    أخفِ
-                  </button>
+                  <div className="mr-auto flex items-center gap-2">
+                    <button type="button" onClick={() => openReplaceModal(document)} disabled={busy || !ready}
+                      data-testid={`doc-replace-btn-${document.id}`}
+                      className="text-[11px] font-bold text-indigo-700 hover:text-indigo-900 hover:underline disabled:opacity-40">
+                      استبدال
+                    </button>
+                    <button type="button" onClick={() => openDeleteModal(document)} disabled={busy}
+                      data-testid={`doc-delete-btn-${document.id}`}
+                      className="text-[11px] font-bold text-red-600 hover:text-red-800 hover:underline disabled:opacity-40">
+                      حذف / إخفاء
+                    </button>
+                  </div>
                 ) : null}
               </div>
             </li>
@@ -451,12 +729,39 @@ function PatientDocumentsForPatient({
                   {viewing.takenOn ? ` · صُوّر ${friendlyDateLong(viewing.takenOn)}` : ""}
                 </p>
               </div>
-              <button type="button" onClick={() => setViewing(null)}
-                className="shrink-0 rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-bold text-slate-600">
-                إغلاق
-              </button>
+              <div className="flex shrink-0 flex-wrap items-center gap-2">
+                {admin && !viewing.removedAt ? (
+                  <>
+                    <button type="button" onClick={() => openReplaceModal(viewing)} disabled={busy || !ready}
+                      data-testid={`doc-viewer-replace-btn-${viewing.id}`}
+                      className="rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-bold text-indigo-800 hover:bg-indigo-100 disabled:opacity-40">
+                      استبدال
+                    </button>
+                    <button type="button" onClick={() => openDeleteModal(viewing)} disabled={busy}
+                      data-testid={`doc-viewer-delete-btn-${viewing.id}`}
+                      className="rounded-lg border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-bold text-red-700 hover:bg-red-100 disabled:opacity-40">
+                      حذف / إخفاء
+                    </button>
+                  </>
+                ) : null}
+                <button type="button" onClick={() => setViewing(null)}
+                  className="shrink-0 rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-bold text-slate-600">
+                  إغلاق
+                </button>
+              </div>
             </div>
-            {viewing.isImage ? (
+            {viewing.isImage && viewing.appearanceRevision ? <div className="mb-2 flex items-center gap-3 text-xs">
+              <button type="button" onClick={() => setShowOriginalAppearance(value => !value)}
+                className="rounded-lg border border-slate-300 px-3 py-1.5 font-bold text-navy-800">
+                {showOriginalAppearance ? "اعرض المظهر المحفوظ" : "اعرض الصورة الأصلية"}
+              </button>
+              {!showOriginalAppearance && <span className="text-slate-600">مظهر للعرض فقط، وليس للقياس.</span>}
+            </div> : null}
+            {viewing.isImage ? (viewing.appearanceRevision && !showOriginalAppearance ?
+              <div className="flex h-[68vh] items-center justify-center bg-slate-900">
+                <SavedPhotoAppearance key={viewing.appearanceRevision} originalUrl={`/api/documents/${viewing.id}`}
+                  title={viewing.title} language="ar" maxDimension={1100} />
+              </div> :
               <img src={`/api/documents/${viewing.id}`} alt={viewing.title}
                 className="max-h-[70vh] w-full bg-slate-900 object-contain" />
             ) : (
@@ -467,6 +772,243 @@ function PatientDocumentsForPatient({
         </div>
       ) : null}
 
+      {deletingDoc ? (
+        <div
+          role="dialog"
+          aria-modal="true"
+          dir="rtl"
+          data-testid="doc-delete-modal"
+          aria-label={`حذف / إخفاء ${deletingDoc.title}`}
+          onClick={closeDeleteModal}
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/70 p-4"
+        >
+          <form
+            onSubmit={confirmDelete}
+            onClick={(event) => event.stopPropagation()}
+            className="w-full max-w-md space-y-3 rounded-2xl border border-slate-200 bg-white p-5 text-right shadow-xl"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <h3 className="text-base font-extrabold text-slate-900">حذف / إخفاء مستند</h3>
+                <p className="mt-0.5 truncate text-xs text-slate-600">
+                  <span className="font-bold text-slate-800">{deletingDoc.title}</span> · {KIND_LABEL[deletingDoc.kind]}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={closeDeleteModal}
+                disabled={busy}
+                aria-label="إغلاق"
+                className="rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-bold text-slate-500 hover:bg-slate-50 disabled:opacity-40"
+              >
+                ×
+              </button>
+            </div>
+
+            <p className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs leading-6 text-slate-700">
+              سيتم إخفاء الصورة/المستند من القائمة النشطة مع حفظ النسخة الأصلية وسبب الإخفاء في سجل التدقيق.
+            </p>
+
+            {photoDocumentId === deletingDoc.id ? (
+              <p role="note" data-testid="doc-delete-profile-warning" className="rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-bold leading-6 text-amber-900">
+                هذه هي صورة الملف الشخصي الحالية للمريض، وسيتم إزالتها من الترويسة تلقائيًا.
+              </p>
+            ) : null}
+
+            <label className="block">
+              <span className="mb-1 block text-xs font-bold text-slate-700">سبب الحذف / الإخفاء (إلزامي)</span>
+              <input
+                type="text"
+                value={deleteReason}
+                onChange={(event) => setDeleteReason(event.target.value)}
+                data-testid="doc-delete-reason"
+                aria-label="سبب الحذف / الإخفاء"
+                required
+                minLength={3}
+                disabled={busy}
+                placeholder="مثال: صورة مكررة أو غير واضحة أو رُفعت بالخطأ"
+                className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:border-red-400 focus:outline-none"
+              />
+            </label>
+
+            {deleteError ? (
+              <p role="alert" className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-700">
+                {deleteError}
+              </p>
+            ) : null}
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={closeDeleteModal}
+                disabled={busy}
+                className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+              >
+                إلغاء
+              </button>
+              <button
+                type="submit"
+                data-testid="doc-delete-confirm"
+                disabled={busy || deleteReason.trim().length < 3}
+                className="rounded-xl bg-red-600 px-4 py-2 text-xs font-extrabold text-white hover:bg-red-700 disabled:opacity-40"
+              >
+                {busy ? "جارٍ الإخفاء…" : "تأكيد الحذف / الإخفاء"}
+              </button>
+            </div>
+          </form>
+        </div>
+      ) : null}
+
+      {replacingDoc ? (
+        <div
+          role="dialog"
+          aria-modal="true"
+          dir="rtl"
+          data-testid="doc-replace-modal"
+          aria-label={`استبدال ${replacingDoc.title}`}
+          onClick={closeReplaceModal}
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/70 p-4"
+        >
+          <form
+            onSubmit={confirmReplace}
+            onClick={(event) => event.stopPropagation()}
+            className="w-full max-w-md space-y-3 rounded-2xl border border-slate-200 bg-white p-5 text-right shadow-xl"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <h3 className="text-base font-extrabold text-slate-900">استبدال مستند / صورة</h3>
+                <p className="mt-0.5 truncate text-xs text-slate-600">
+                  <span className="font-bold text-slate-800">{replacingDoc.title}</span> · {KIND_LABEL[replacingDoc.kind]}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={closeReplaceModal}
+                disabled={busy}
+                aria-label="إغلاق"
+                className="rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-bold text-slate-500 hover:bg-slate-50 disabled:opacity-40"
+              >
+                ×
+              </button>
+            </div>
+
+            <p className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs leading-6 text-slate-700">
+              سيتم رفع الملف البديل أولًا مع الحفاظ على التصنيف والتاريخ، ثم إخفاء النسخة القديمة مع حفظها في سجل التدقيق.
+            </p>
+
+            {photoDocumentId === replacingDoc.id ? (
+              <p role="note" data-testid="doc-replace-profile-note" className="rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-bold leading-6 text-indigo-900">
+                هذه هي صورة الملف الشخصي الحالية للمريض — سيتم تحديث صورة الترويسة تلقائيًا إلى الصورة الجديدة.
+              </p>
+            ) : null}
+
+            <div className="space-y-2 rounded-xl border border-dashed border-slate-300 bg-slate-50/70 p-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  ref={replaceFileInput}
+                  type="file"
+                  id="replace-document-file"
+                  data-testid="doc-replace-file-input"
+                  aria-label="اختيار الملف البديل"
+                  accept="image/jpeg,image/png,image/webp,application/pdf"
+                  disabled={busy}
+                  onChange={(event) => {
+                    setReplaceFile(event.target.files?.[0] ?? null);
+                    if (replaceCameraInput.current) replaceCameraInput.current.value = "";
+                  }}
+                  className="sr-only"
+                />
+                <label
+                  htmlFor="replace-document-file"
+                  className="cursor-pointer rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-bold text-navy-800 hover:bg-slate-100"
+                >
+                  اختر ملفًا بديلًا
+                </label>
+                <input
+                  ref={replaceCameraInput}
+                  type="file"
+                  id="replace-document-camera"
+                  data-testid="doc-replace-camera-input"
+                  aria-label="التقاط صورة بديلة بالكاميرا"
+                  accept="image/*"
+                  capture="environment"
+                  disabled={busy}
+                  onChange={(event) => {
+                    setReplaceFile(event.target.files?.[0] ?? null);
+                    if (replaceFileInput.current) replaceFileInput.current.value = "";
+                  }}
+                  className="sr-only"
+                />
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => replaceCameraInput.current?.click()}
+                  className="rounded-lg bg-navy-800 px-3 py-1.5 text-xs font-extrabold text-white disabled:opacity-40"
+                >
+                  📷 التقاط بالكاميرا
+                </button>
+              </div>
+              <p className="truncate text-[11px] text-slate-600">
+                {replaceFile ? `الملف المختار: ${replaceFile.name}` : "لم يُختَر ملف بديل بعد — صورة أو PDF"}
+              </p>
+            </div>
+
+            <label className="block">
+              <span className="mb-1 block text-xs font-bold text-slate-700">وصف / عنوان الملف البديل</span>
+              <input
+                type="text"
+                value={replaceTitle}
+                onChange={(event) => setReplaceTitle(event.target.value)}
+                data-testid="doc-replace-title"
+                aria-label="عنوان الملف البديل"
+                disabled={busy}
+                className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:border-indigo-400 focus:outline-none"
+              />
+            </label>
+
+            <label className="block">
+              <span className="mb-1 block text-xs font-bold text-slate-700">سبب الاستبدال (إلزامي)</span>
+              <input
+                type="text"
+                value={replaceReason}
+                onChange={(event) => setReplaceReason(event.target.value)}
+                data-testid="doc-replace-reason"
+                aria-label="سبب الاستبدال"
+                required
+                minLength={3}
+                disabled={busy}
+                className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:border-indigo-400 focus:outline-none"
+              />
+            </label>
+
+            {replaceError ? (
+              <p role="alert" className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-700">
+                {replaceError}
+              </p>
+            ) : null}
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={closeReplaceModal}
+                disabled={busy}
+                className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+              >
+                إلغاء
+              </button>
+              <button
+                type="submit"
+                data-testid="doc-replace-confirm"
+                disabled={busy || !ready || !replaceFile || replaceReason.trim().length < 3}
+                className="rounded-xl bg-indigo-700 px-4 py-2 text-xs font-extrabold text-white hover:bg-indigo-800 disabled:opacity-40"
+              >
+                {busy ? "جارٍ الاستبدال…" : "تأكيد الاستبدال"}
+              </button>
+            </div>
+          </form>
+        </div>
+      ) : null}
+
       <ConsentModal
         isOpen={showConsentModal}
         onClose={() => setShowConsentModal(false)}
@@ -474,6 +1016,43 @@ function PatientDocumentsForPatient({
         patientName={patientName}
         onSigned={() => void load()}
       />
+
+      {mayEditImage && editingImage && (
+        <PhotoEditorModal
+          key={editingImage.id}
+          open
+          allMedia={[]}
+          allowCollage={false}
+          lang="ar"
+          media={{
+            id: `doc-${editingImage.id}`, title: editingImage.title, stage: "T0",
+            mediaKind: editingImage.kind === "xray" ? "radiograph" : "photo",
+            viewType: editingImage.photoView ?? "document", captureDate: editingImage.takenOn ?? "",
+            uploadDate: editingImage.uploadedAt, originalUrl: `/api/documents/${editingImage.id}`,
+            source: "patient-documents", notes: "",
+            calibration: { isCalibrated: false, pixelsPerMm: null, source: "", unit: "mm" },
+            editorState: { rotationDeg: 0, tiltDeg: 0, brightness: 100, contrast: 100,
+              anonymizeBar: { enabled: false, yPct: 24, hPct: 10 }, annotations: [] },
+          }}
+          onClose={() => setEditingImage(null)}
+          onSaveDerived={() => {}}
+          onAppearanceSaved={() => void load()}
+          onCustomSave={async ({ blob, eyeAreaMasked }) => {
+            const form = presentationCopyForm(blob, editingImage, eyeAreaMasked);
+            const response = await fetch(`/api/patients/${patientId}/documents`, { method: "POST", body: form });
+            const payload = await response.json().catch(() => null);
+            if (!response.ok) {
+              throw new Error(payload?.message ?? "تعذّر حفظ نسخة العرض.");
+            }
+            if (!Number.isSafeInteger(payload?.id) || payload.id <= 0 ||
+                payload.parentDocumentId !== editingImage.id || payload.photoView !== DOCUMENT_PRESENTATION_COPY_VIEW) {
+              await load();
+              throw new Error("تعذّر تأكيد حفظ النسخة. راجع قائمة الملفات قبل إعادة المحاولة.");
+            }
+            await load();
+          }}
+        />
+      )}
 
       {sliderBeforeUrl && sliderAfterUrl && (
         <BeforeAfterSlider

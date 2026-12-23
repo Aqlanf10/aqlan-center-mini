@@ -24,3 +24,23 @@ it('does not swallow the wrong-project guard with a local fallback', async () =>
   vi.stubEnv('RAILWAY_PROJECT_ID','wrong-project'); vi.stubEnv('USE_LOCAL_DB','true');
   expect(await freshPool()).toThrow('مشروع');
 });
+
+it('shares the guarded PostgreSQL pool with the recovery worker and resets it together', async () => {
+  vi.stubEnv('RAILWAY_PROJECT_ID', '');
+  vi.stubEnv('USE_LOCAL_DB', '');
+  // Pool construction is lazy. No client or connection is requested.
+  vi.stubEnv('DATABASE_URL', 'postgresql://localhost:5432/fixture?sslmode=disable');
+  vi.resetModules();
+  const { getRuntimePool } = await import('../lib/runtime-pool');
+  const { getPool, resetPoolForTesting } = await import('../lib/db');
+  try {
+    const workerPool = getRuntimePool();
+    expect(getPool()).toBe(workerPool);
+    await resetPoolForTesting();
+    const appPool = getPool();
+    expect(appPool).not.toBe(workerPool);
+    expect(getRuntimePool()).toBe(appPool);
+  } finally {
+    await resetPoolForTesting();
+  }
+});

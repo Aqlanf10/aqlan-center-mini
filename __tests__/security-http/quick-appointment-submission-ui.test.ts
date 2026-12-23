@@ -159,7 +159,13 @@ describe("quick booking repeated and interrupted flows", () => {
         await panel.screenshot({ path: `.settings-ui-artifacts/quick-booking-frozen-${width === 390 ? "mobile" : "desktop"}.png` });
       }
       expect(f.patientRequests).toHaveLength(1);
-      expect(f.patientRequests[0].request().postDataJSON()).toEqual({ fullName: patientName, phone: fields.phone });
+      const submittedPatient = f.patientRequests[0].request().postDataJSON();
+      expect(submittedPatient).toEqual({
+        fullName: patientName,
+        phone: fields.phone,
+        requestId: expect.stringMatching(/^register:[0-9a-f-]{36}$/),
+      });
+      expect(f.patientRequests[0].request().headers()["idempotency-key"]).toBe(submittedPatient.requestId);
       expect(f.appointmentRequests[0].request().postDataJSON()).toMatchObject({
         patientId, isNewPatient: true, date: fields.date, time: fields.time, note: fields.note,
         durationMinutes: 45, doctorId: 91002, chairNo: 2, appointmentType: "consultation",

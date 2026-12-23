@@ -1,3 +1,4 @@
+import { CollectionScopeDenied, COLLECTION_SCOPE_MESSAGE } from "@/lib/reception-collection-scope";
 import { isRetiredCollectionKey, retiredCollectionRefusal } from "@/lib/collection-attempts";
 import { parseSimilarCollectionReviewHeader, similarCollectionRefusal, SimilarCollectionReviewRequired, SIMILAR_COLLECTION_REVIEW_HEADER } from "@/lib/similar-collection";
 import { collectApprovedAgreement } from "@/lib/approved-agreements";
@@ -7,7 +8,7 @@ import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
 import { getPayment, getPaymentByIdempotencyKey, getPlan, getSettings, isPlanFundedByAgreement, listPaymentsByDate, recordAudit, recordPayment, recordSettingsOwnedPayment, recordPlanInstallment, recordReversedInstallmentRecovery } from "@/lib/db";
 import { parseRecoveryIntent } from "@/lib/reversed-installment-recovery";
-import { isCurrency, parseAmount, CLINIC_BASE_CURRENCY } from "@/lib/money";
+import { isCurrency, INVALID_AMOUNT_FORMAT_AR, parseAmount, CLINIC_BASE_CURRENCY } from "@/lib/money";
 import { CLINIC_TIME_ZONE } from "@/lib/db";
 import { clinicDateString } from "@/lib/schedule";
 import { canHandleMoney, canViewMoney } from "@/lib/roles";
@@ -25,8 +26,8 @@ const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 export async function GET(request: Request) {
   const session = await requireSession();
   if (!session) return denied();
-  if (!canViewMoney(session.role)) {
-    return NextResponse.json({ message: "الصندوق والفواتير للإدارة والاستقبال." }, { status: 403 });
+  if (session.role === "reception" || !canViewMoney(session.role)) {
+    return NextResponse.json({ message: "قائمة المقبوضات اليومية غير متاحة لهذا الحساب." }, { status: 403 });
   }
   const requested = new URL(request.url).searchParams.get("date") ?? "";
   const date = DATE_PATTERN.test(requested)
@@ -41,6 +42,9 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   const session = await requireSession();
   if (!session) return denied();
+  if (session.role === "reception" && session.canCollectPayments !== true) {
+    return NextResponse.json({ message: COLLECTION_SCOPE_MESSAGE }, { status: 403 });
+  }
   if (!canHandleMoney(session.role) || (session.role === "cashier" && !session.financeAccess?.collectPayments)) {
     return NextResponse.json({ message: "الصندوق والفواتير للإدارة والاستقبال." }, { status: 403 });
   }
@@ -91,6 +95,7 @@ export async function POST(request: Request) {
       }
       return NextResponse.json({ ...result.payment, idempotencyKey:recovery.idempotencyKey }, { status: result.replayed ? 200 : 201 });
     } catch (error) {
+      if (error instanceof CollectionScopeDenied) return NextResponse.json({ message: error.message }, { status: error.status });
       if (error instanceof SimilarCollectionReviewRequired) return NextResponse.json(similarCollectionRefusal(error), { status: 409 });
       if (isRetiredCollectionKey(error)) return NextResponse.json(retiredCollectionRefusal(), { status: 409 });
       return NextResponse.json({ message: "تعذّر تسجيل الدفعة. أعد المحاولة بالمفتاح نفسه." }, { status: 500 });
@@ -108,7 +113,10 @@ export async function POST(request: Request) {
   }
 
   const amountMinor = parseAmount(String(source.amount ?? ""), currency);
-  if (amountMinor === null || amountMinor === 0) {
+  if (amountMinor === null) {
+    return NextResponse.json({ message: INVALID_AMOUNT_FORMAT_AR }, { status: 400 });
+  }
+  if (amountMinor === 0) {
     return NextResponse.json({ message: "اكتب مبلغًا أكبر من صفر." }, { status: 400 });
   }
 
@@ -239,6 +247,7 @@ export async function POST(request: Request) {
         }
       }
     } catch (error) {
+      if (error instanceof CollectionScopeDenied) return NextResponse.json({ message: error.message }, { status: error.status });
       if (error instanceof SimilarCollectionReviewRequired) return NextResponse.json(similarCollectionRefusal(error), { status: 409 });
       if (isRetiredCollectionKey(error)) return NextResponse.json(retiredCollectionRefusal(), { status: 409 });
       if(error instanceof DebtRepaymentError)return NextResponse.json({message:error.message,code:error.code},{status:error.code==="unauthorized"?403:error.code==="invalid"?400:409});
@@ -370,6 +379,7 @@ export async function POST(request: Request) {
     return NextResponse.json({ ...payment, idempotencyKey,
       ...(acknowledgmentEvidence ? { acknowledgmentEvidence } : {}) }, { status: replayed ? 200 : 201 });
   } catch (error) {
+    if (error instanceof CollectionScopeDenied) return NextResponse.json({ message: error.message }, { status: error.status });
     if (error instanceof SimilarCollectionReviewRequired) return NextResponse.json(similarCollectionRefusal(error), { status: 409 });
     if (isRetiredCollectionKey(error)) return NextResponse.json(retiredCollectionRefusal(), { status: 409 });
     if(error instanceof DebtRepaymentError)return NextResponse.json({message:error.message,code:error.code},{status:error.code==="unauthorized"?403:error.code==="invalid"?400:409});

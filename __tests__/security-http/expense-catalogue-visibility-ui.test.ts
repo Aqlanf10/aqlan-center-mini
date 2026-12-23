@@ -50,6 +50,21 @@ async function fixture(path = "/finance/expense-categories", width = 1280) {
         case "/api/auth/me": await json(route, { username: "secadmin", role: "admin" }); return;
         case "/api/laboratories": await json(route, { laboratories: [] }); return;
         case "/api/lab/services": await json(route, { services: [] }); return;
+        case "/api/lab/operations":
+          await json(route, {
+            today: "2026-12-20",
+            queues: { overdueAtLab: [], arrivedWithoutAppointment: [], urgentToday: [] },
+            exceptions: [],
+            shiftSummary: {
+              openOrdersTotal: 0, atLabCount: 0, inTransitCount: 0, inDrawerCount: 0,
+              unbookedArrivedCount: 0, openExceptionCount: 0, ownerEscalatedCount: 0,
+              doctorFollowUps: [], coordinatorFollowUps: [], latestDailyAudit: null,
+            },
+            drawerPieces: [],
+            handovers: [],
+            staffDirectory: [],
+          });
+          return;
         case "/api/parties":
           // The lab's explicit physician picker reads only the doctor catalogue.
           // Keep other party scopes and all writes blocked by the fixture guard.

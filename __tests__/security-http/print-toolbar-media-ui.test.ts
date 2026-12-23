@@ -4,12 +4,13 @@ import { Client } from "pg";
 import { execFileSync } from "node:child_process";
 import { mkdir } from "node:fs/promises";
 import { guardBrowserRoutes } from "../helpers/guarded-browser-routes";
+import { isFixtureReceiptPrint, registerFixtureReceiptPrint } from "../helpers/registered-receipt-print-browser";
 import { assertPrintPdfHeader, assertPrintPdfSignature, assertPrintPdfWatermark, matchesPrintPdfWord, type PrintPdfPage } from "../helpers/print-pdf-glyphs";
 import { authedGet, baseUrl, harness } from "./_server";
 import { emitPrintToolbarEvidence, emitPrintToolbarFailedPdf, type PrintToolbarEvidenceMember } from "./_print-toolbar-evidence";
 
 // Real built routes/CSS and Chromium PDFs, using only new isolated-harness
-// fixtures. Never open the WhatsApp link, call window.print, or post print-log.
+// fixtures. Only the receipt fixture may register a print; never open WhatsApp.
 // displayHeaderFooter:false isolates app content; CSS cannot change the user's
 // browser-owned Headers and Footers preference.
 let h: Awaited<ReturnType<typeof harness>>;
@@ -169,7 +170,9 @@ describe("print toolbar containment on real built financial documents", () => {
     const errors: string[] = [];
     const guard = await guardBrowserRoutes(context, baseUrl, unexpected, async route => {
       const request = route.request(), url = new URL(request.url());
-      if (url.origin !== baseUrl || !["GET", "HEAD"].includes(request.method())) {
+      if (isFixtureReceiptPrint(request, baseUrl, [receiptId])) {
+        await route.continue();
+      } else if (url.origin !== baseUrl || !["GET", "HEAD"].includes(request.method())) {
         unexpected.push(`${request.method()} ${url.origin}${url.pathname}`);
         await route.abort();
       } else {
@@ -229,6 +232,13 @@ describe("print toolbar containment on real built financial documents", () => {
           evidence.push({ filename: screenFilename, mime: "image/png",
             bytes: await page.screenshot({ path: `${artifacts}/${screenFilename}`, fullPage: true }) });
 
+          if (spec.kind === "receipt") {
+            await page.emulateMedia({ media: "print" });
+            expect(await sheet.isVisible()).toBe(false);
+            expect(await page.locator(".receipt-print-instruction").isVisible()).toBe(true);
+            await page.emulateMedia({ media: "screen" });
+            await registerFixtureReceiptPrint(page, baseUrl, receiptId);
+          }
           await page.emulateMedia({ media: "print" });
           await settlePaint(page);
           expect(await page.evaluate(() => matchMedia("print").matches)).toBe(true);
@@ -339,12 +349,19 @@ describe("print toolbar containment on real built financial documents", () => {
           if (spec.kind === "invoice") expect(await whatsApp.isVisible()).toBe(true);
         }
       }, () => {
-        expect(unexpected, "no external requests or app mutations, including print-log").toEqual([]);
+        expect(unexpected, "no external requests or non-fixture mutations").toEqual([]);
         expect(errors).toEqual([]);
       });
-      expect(await financialSnapshot()).toEqual(before);
+      const { prints, ...after } = await financialSnapshot();
+      const { prints: beforePrints, ...financialBefore } = before;
+      expect(after).toEqual(financialBefore);
+      expect(prints.slice(0, beforePrints.length)).toEqual(beforePrints);
+      expect(prints.slice(beforePrints.length).map(({ doc_type, doc_id, printed_by }: Record<string, string>) =>
+        ({ doc_type, doc_id, printed_by }))).toEqual([
+        { doc_type: "receipt", doc_id: String(receiptId), printed_by: "secadmin" },
+      ]);
       // Publish only the six positive in-memory outputs after every content,
-      // media, negative-control, no-write, teardown and exact-row assertion.
+      // media, negative-control, unchanged financial rows, teardown and exact-row assertion.
       emitPrintToolbarEvidence(evidence);
     } catch (error) {
       // The exact generated synthetic PDF is needed to distinguish missing

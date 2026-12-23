@@ -5,6 +5,7 @@ import { resolveCommissionViewer } from "@/lib/commission-access";
 import { isCurrency, CLINIC_BASE_CURRENCY } from "@/lib/money";
 import { clinicDateString } from "@/lib/schedule";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -27,6 +28,9 @@ export async function GET(request: Request) {
   const viewer = await resolveCommissionViewer(session);
   if (viewer.kind === "denied") {
     return NextResponse.json({ message: viewer.message }, { status: viewer.status });
+  }
+  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canViewCommissions"))) {
+    return staffRolePermissionDenied(session.role, "canViewCommissions");
   }
   const isPersonalOnly = viewer.kind === "own";
   const ownPartyId = viewer.kind === "own" ? viewer.partyId : null;

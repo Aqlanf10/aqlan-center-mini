@@ -9,6 +9,7 @@ import { clinicDateString } from "@/lib/schedule";
 import { canHandleMoney, canViewMoney, isAdmin } from "@/lib/roles";
 import { canDoctorViewExpenses } from "@/lib/doctor-permissions";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -20,8 +21,10 @@ const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 export async function GET(request: Request) {
   const session = await requireSession();
   if (!session) return denied();
-  /* صلاحيات الوكيل المساعد: المصروفات من «المالية المخفية» — تُفتح للطبيب
-     بتصريح المدير الصريح فقط، وللإدارة والاستقبال كما كانت. */
+  if (session.role === "reception") {
+    return NextResponse.json({ message: "المصروفات غير متاحة للاستقبال." }, { status: 403 });
+  }
+  /* المصروفات للطبيب بتصريح صريح فقط؛ الاستقبال للتحصيل من المرضى. */
   if (session.role === "doctor") {
     const user = await findUserByUsername(session.username).catch(() => null);
     if (!canDoctorViewExpenses(user?.permissions, session.role)) {
@@ -32,6 +35,9 @@ export async function GET(request: Request) {
     }
   } else if (!canViewMoney(session.role)) {
     return NextResponse.json({ message: "الصندوق والفواتير للإدارة والاستقبال." }, { status: 403 });
+  }
+  if ((session.role === "cashier" || session.role === "accountant" || session.role === "admin") && !(await hasLiveStaffRolePermission(session, "canViewExpenses"))) {
+    return staffRolePermissionDenied(session.role, "canViewExpenses");
   }
   const params = new URL(request.url).searchParams;
   const today = clinicDateString(new Date(), CLINIC_TIME_ZONE);
@@ -47,6 +53,9 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   const session = await requireSession();
   if (!session) return denied();
+  if (session.role === "reception") {
+    return NextResponse.json({ message: "المصروفات غير متاحة للاستقبال." }, { status: 403 });
+  }
   if (!canHandleMoney(session.role) || (session.role === "cashier" && !session.financeAccess?.createExpenses)) {
     return NextResponse.json({ message: "الصندوق والفواتير للإدارة والاستقبال." }, { status: 403 });
   }
@@ -63,6 +72,9 @@ export async function POST(request: Request) {
   const parsed = parseExpenseRequest(source, settingsRates, isAdmin(session.role));
   if (!parsed.ok) return NextResponse.json({ message: parsed.message }, { status: parsed.status });
   const request_ = parsed.value;
+  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canCreateExpenses"))) {
+    return staffRolePermissionDenied(session.role, "canCreateExpenses");
+  }
 
   try {
     const { expense, reason, quote } = await recordExpense({

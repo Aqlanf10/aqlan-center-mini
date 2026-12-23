@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import { canManageStaff } from "@/lib/hr";
 import { hrPayrollWriteAuthorizer } from "@/lib/hr-payroll-authority";
 import { disbursePayrollItem, disburseEntireRun, findDisbursementByRequestId, reversePayrollDisbursement, HrPayrollError, type DisburseInput } from "@/lib/hr-payroll";
@@ -11,6 +12,9 @@ export async function GET(request: Request) {
   const session = await requireSession();
   if (!session) return denied(401);
   if (!canManageStaff(session.role)) return denied(403);
+  if (!(await hasLiveStaffRolePermission(session, "canDisburseHrPayroll"))) {
+    return staffRolePermissionDenied(session.role, "canDisburseHrPayroll");
+  }
   const key = new URL(request.url).searchParams.get("clientRequestId");
   if (!key || key.length < 8 || key.length > 100) return NextResponse.json({ message: "مفتاح الطلب غير صالح." }, { status: 400 });
   try {
@@ -24,6 +28,9 @@ export async function POST(request: Request) {
   const session = await requireSession();
   if (!session) return denied(401);
   if (!canManageStaff(session.role)) return denied(403);
+  if (!(await hasLiveStaffRolePermission(session, "canDisburseHrPayroll"))) {
+    return staffRolePermissionDenied(session.role, "canDisburseHrPayroll");
+  }
   let body: unknown;
   try { body = await readJsonBody(request, JSON_BODY_LIMIT_BYTES); }
   catch (error) { return bodyErrorResponse(error) ?? NextResponse.json({ message: "طلب غير صالح." }, { status: 400 }); }

@@ -1,3 +1,4 @@
+import { sqlExcludeTrashedHrContract } from "./owner-hr-trash-sql";
 import { postgresDateOnly } from "./postgres-date-only";
 import { MAX_ATTENDANCE_GRACE_MINS, normalizeHrPolicy } from "./hr-settings-policy";
 /**
@@ -89,6 +90,8 @@ async function lockContractStaff(client:DbClient,contractId:number){
   if(!discovered)throw new HrContractMutationError("العقد غير موجود.",404);
   const staff=await client.query("SELECT id FROM hr_staff WHERE id=$1 FOR UPDATE",[discovered.staff_id]);
   if(!staff.rows[0])throw new HrContractMutationError("الموظف غير موجود.",404);
+  const visible = await client.query("SELECT c.id FROM hr_contracts c WHERE c.id=$1 AND " + sqlExcludeTrashedHrContract("c.id"), [contractId]);
+  if (!visible.rows.length) throw new HrContractMutationError("العقد غير موجود.",404);
   return discovered.staff_id;
 }
 function verifyContractStaff(row:Record<string,any>|undefined,staffId:number){
@@ -200,7 +203,7 @@ export async function listContracts(options?: {
   templateKind?: HrContractTemplateKind;
 }): Promise<HrContractView[]> {
   const pool = getPool();
-  const conditions: string[] = [];
+  const conditions: string[] = [sqlExcludeTrashedHrContract("c.id")];
   const params: unknown[] = [];
 
   if (options?.staffId) {
@@ -237,7 +240,7 @@ export async function getContract(id: number | string): Promise<HrContractView |
     `SELECT c.*, s.full_name as staff_name, s.department as staff_department
      FROM hr_contracts c
      JOIN hr_staff s ON s.id = c.staff_id
-     WHERE c.id = $1`,
+     WHERE c.id = $1 AND ${sqlExcludeTrashedHrContract("c.id")}`,
     [contractId],
   );
   if (!rows[0]) return null;
@@ -574,7 +577,7 @@ export async function listContractAddenda(
     `SELECT c.*, s.full_name as staff_name, s.department as staff_department
      FROM hr_contracts c
      JOIN hr_staff s ON s.id = c.staff_id
-     WHERE c.parent_contract_id = $1
+     WHERE c.parent_contract_id = $1 AND ${sqlExcludeTrashedHrContract("c.id")}
      ORDER BY c.version_number ASC`,
     [pId],
   );

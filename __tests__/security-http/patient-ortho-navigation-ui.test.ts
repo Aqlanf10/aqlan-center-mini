@@ -100,6 +100,11 @@ async function fixture(width: number) {
     }
     const patientId = Number(url.searchParams.get("patientId"));
     const knownPatient = patientId === h.seeded.patientAId || patientId === h.seeded.patientBId;
+    if (method === "GET" && /^\/api\/ortho\/\d+\/return-booking$/.test(url.pathname)
+      && knownPatient) {
+      await route.fulfill({ status: 404, contentType: "application/json", body: "{}" });
+      return;
+    }
     if (method === "GET" && url.pathname === "/api/ortho" && knownPatient) {
       expect([...url.searchParams.entries()]).toEqual([["patientId", String(patientId)]]);
       reads.set(patientId, (reads.get(patientId) ?? 0) + 1);
@@ -310,7 +315,7 @@ describe("Ortho leave guard on the real built RTL patient page", () => {
       f.arm(201); await view.getByRole("button", { name: "احفظ الشدّة والصور", exact: true }).click();
       await expect.poll(() => f.writes.length).toBe(1);
       expect(f.writes[0].path).toBe(`/api/ortho/${CASE_A}`);
-      expect(f.writes[0].body).toEqual({ doneOn, upperWire: "014 NiTi", lowerWire: "012 NiTi",
+      expect(f.writes[0].body).toEqual({ doneOn, phase: "aligning", upperWire: "014 NiTi", lowerWire: "012 NiTi",
         elastics: "none", elasticNote: "", done: DRAFT_A, nextWeeks: 4 });
       await f.release();
       const book = view.getByRole("button", { name: "📅 حجز الموعد المقترح الآن", exact: true });

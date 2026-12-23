@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSession } from "@/components/SessionProvider";
+import { OwnerRecordActionMenu } from "@/components/owner/OwnerRecordActionMenu";
 import { CLINIC_BASE_CURRENCY, formatMoney, type Currency } from "@/lib/money";
 import { PageHeader } from "@/components/PageHeader";
 import {
@@ -351,6 +352,28 @@ function InventoryOverviewContent({ integrationEnabled }: { integrationEnabled: 
     finally { movementInFlight.current = false; setBusy(false); }
   };
 
+  const toggleItemActive = async () => {
+    if (!detail || busy) return;
+    setBusy(true);
+    setMessage(null);
+    try {
+      const nextActive = !detail.item.isActive;
+      const response = await fetch(`/api/inventory/${detail.item.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ isActive: nextActive }),
+      });
+      const payload = await response.json().catch(() => null);
+      if (!response.ok) throw new Error(payload?.message ?? "تعذّر تغيير حالة البند.");
+      setMessage(nextActive ? "تمت إعادة تفعيل المادة للشراء والصرف." : "تم إيقاف المادة من التوريد الجديد.");
+      await Promise.all([load(), openDetail(detail.item.id)]);
+    } catch (toggleError) {
+      setMessage(toggleError instanceof Error ? toggleError.message : "تعذّر تغيير حالة البند.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const nearestExpiry = (id: number): string | null => {
     const expiries = alerts.expired
       .filter((a) => a.itemId === id)
@@ -382,7 +405,27 @@ function InventoryOverviewContent({ integrationEnabled }: { integrationEnabled: 
       <PageHeader
         title="إدارة المخزون والمستهلكات السنية"
         subtitle="تتبع دقيق للمواد، حركة الوارد والصرف، وتنبيهات الصلاحية وحد الطلب التلقائية"
-        links={[{ href: "/inventory", label: "المخزون", current: true }, ...(integrationEnabled ? [{ href: "/inventory/procurement", label: "طلبات شراء المواد" }, ...(["admin", "doctor"].includes(session?.role ?? "") ? [{ href: "/inventory/custody", label: "عهد المواد للأطباء" }] : [])] : []), ...(isAdmin ? [{ href: "/inventory/review", label: "التقييم والطباعة · English" }] : [])]}
+        links={[
+          { href: "/inventory", label: "المخزون", current: true },
+          ...(integrationEnabled
+            ? [
+                { href: "/inventory/procurement", label: "طلبات شراء المواد" },
+                ...(["admin", "reception", "doctor"].includes(session?.role ?? "")
+                  ? [{ href: "/inventory/procurement/receiving", label: "الاستلام التشغيلي" }]
+                  : []),
+                ...(["admin", "doctor"].includes(session?.role ?? "")
+                  ? [{ href: "/inventory/custody", label: "عهد المواد للأطباء" }]
+                  : []),
+                ...(isAdmin
+                  ? [{ href: "/inventory/procurement/setup", label: "تهيئة المشتريات" }]
+                  : []),
+                ...(["admin", "accountant"].includes(session?.role ?? "")
+                  ? [{ href: "/inventory/suppliers", label: "مالية الموردين" }]
+                  : []),
+              ]
+            : []),
+          ...(isAdmin ? [{ href: "/inventory/review", label: "التقييم والطباعة · English" }] : []),
+        ]}
       >
         <button
           onClick={() => setShowAdd((v) => !v)}
@@ -801,12 +844,19 @@ function InventoryOverviewContent({ integrationEnabled }: { integrationEnabled: 
                         {expiry ?? "—"}
                       </td>
                       <td className="px-4 py-3 text-center">
-                        <button
-                          type="button"
-                          className="rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-bold text-navy-800 hover:bg-white shadow-2xs"
-                        >
-                          سجل الحركات
-                        </button>
+                        <div className="flex items-center justify-center gap-1.5">
+                          <button
+                            type="button"
+                            className="rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-bold text-navy-800 hover:bg-white shadow-2xs"
+                          >
+                            سجل الحركات
+                          </button>
+                          <OwnerRecordActionMenu
+                            entityKind="inventory_item"
+                            entityId={item.id}
+                            entityLabel={item.name}
+                          />
+                        </div>
                       </td>
                     </tr>
                   );
@@ -833,12 +883,21 @@ function InventoryOverviewContent({ integrationEnabled }: { integrationEnabled: 
                 {detail.item.minLevel > 0 ? ` · حد الطلب: ${fmt(detail.item.minLevel)}` : ""}
               </p>
             </div>
-            <button
-              onClick={() => setDetail(null)}
-              className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100"
-            >
-              ✕ إغلاق
-            </button>
+            <div className="flex items-center gap-2">
+              <OwnerRecordActionMenu
+                entityKind="inventory_item"
+                entityId={detail.item.id}
+                entityLabel={detail.item.name}
+                triggerLabel="إجراء المالك"
+                onTriggerAlternative={detail.item.isActive ? () => void toggleItemActive() : undefined}
+              />
+              <button
+                onClick={() => setDetail(null)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100"
+              >
+                ✕ إغلاق
+              </button>
+            </div>
           </div>
 
           <div className="mt-4 grid gap-6 md:grid-cols-2">

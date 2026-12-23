@@ -82,7 +82,11 @@ const RULES: Record<RestrictedRole, Rule[]> = {
     { path: "/api/payments", methods: ["GET", "POST"] },
     { path: "/api/payments/attempts/retire", methods: ["POST"] },
     { path: "/api/invoices" },
+    { path: "/api/invoices/archive" },
     { path: "/api/invoices/[id]" },
+    { path: "/api/invoices/[id]/archive" },
+    { path: "/api/insurance/companies" },
+    { path: "/api/insurance/approvals" },
     { path: "/api/expenses", methods: ["GET", "POST"] },
     { path: "/api/expenses/quote", methods: ["POST"] },
     { path: "/api/expenses/[id]/attachments", methods: ["GET", "POST"] },
@@ -93,6 +97,7 @@ const RULES: Record<RestrictedRole, Rule[]> = {
     // البحث عن المريض لقبض دفعته، وكشف حسابه — لا ملفه.
     { path: "/api/patients" },
     { path: "/api/patients/[id]/ledger" },
+    { path: "/api/patients/[id]/statement", methods: ["GET"] },
     { path: "/api/patients/[id]/treatment-financial-context", methods: ["GET"] },
     // (P0-C) ترتيب تحصيل الرصيد السابق: يقرؤه ليقترح القسط عند القبض — والتفاوض للإدارة والاستقبال.
     { path: "/api/patients/[id]/legacy-balance-arrangement", methods: ["GET"] },
@@ -114,7 +119,15 @@ const RULES: Record<RestrictedRole, Rule[]> = {
     { path: "/api/shifts" },
     { path: "/api/payments" },
     { path: "/api/invoices" },
+    { path: "/api/invoices/archive" },
     { path: "/api/invoices/[id]" },
+    { path: "/api/invoices/[id]/archive" },
+    { path: "/api/insurance/companies" },
+    { path: "/api/insurance/approvals" },
+    { path: "/api/insurance/payments" },
+    { path: "/api/insurance/receivables" },
+    { path: "/inventory/suppliers" },
+    { path: "/api/inventory/suppliers/finance" },
     { path: "/api/expenses" },
     { path: "/api/expenses/[id]/attachments" },
     { path: "/api/expense-attachments/[id]" },
@@ -128,11 +141,13 @@ const RULES: Record<RestrictedRole, Rule[]> = {
     { path: "/api/finance/fx" },
     { path: "/api/finance/expense-categories" },
     { path: "/api/accounting" },
+    { path: "/api/accounting/trial-balance-check" },
     { path: "/api/opening-balances" },
     { path: "/api/parties" },
     { path: "/api/services" },
     { path: "/api/patients" },
     { path: "/api/patients/[id]/ledger" },
+    { path: "/api/patients/[id]/statement", methods: ["GET"] },
     { path: "/api/patients/[id]/treatment-financial-context", methods: ["GET"] },
     { path: "/api/patients/[id]/legacy-balance-arrangement", methods: ["GET"] },
     { path: "/api/plans" },
@@ -188,13 +203,13 @@ export function restrictedRouteAllowed(role: string | null | undefined, pathname
     if ((pathname === "/api/payments" || pathname === "/api/payments/attempts/retire") && verb === "POST" && !access.collectPayments) return false;
     if ((pathname === "/api/expenses" || pathname === "/api/expenses/quote"
       || /^\/api\/expenses\/\d+\/attachments$/.test(pathname)) && verb === "POST" && !access.createExpenses) return false;
-    if ((!access.viewPatientLedger) && (/^\/api\/patients\/\d+\/ledger$/.test(pathname)
+    if ((!access.viewPatientLedger) && (/^\/api\/patients\/\d+\/(ledger|statement)$/.test(pathname)
       || /^\/api\/patients\/\d+\/(arrival-panel|legacy-balance-arrangement)$/.test(pathname)
       // (OP-02) كشف الحساب المطبوع (وكشف العائلة) فيه أرصدة المريض واتفاقه — بصلاحية كشف الحساب نفسها.
       || /^\/print\/(statement|family-statement)\/\d+$/.test(pathname)
       || pathname === "/api/finance/debts" || pathname === "/api/plans")) return false;
   } else {
-    if (!access.viewPatientLedger && (/^\/api\/patients\/\d+\/ledger$/.test(pathname)
+    if (!access.viewPatientLedger && (/^\/api\/patients\/\d+\/(ledger|statement)$/.test(pathname)
       || /^\/api\/patients\/\d+\/legacy-balance-arrangement$/.test(pathname)
       || /^\/print\/(statement|family-statement)\/\d+$/.test(pathname)
       || pathname === "/api/finance/debts" || pathname === "/api/plans")) return false;

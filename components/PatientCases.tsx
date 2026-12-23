@@ -7,6 +7,7 @@ import {
 } from "@/lib/cases";
 import type { ClinicalNavigationContext } from "@/lib/patient-navigation";
 import { useSession } from "./SessionProvider";
+import PatientResponsibilitySettings from "./PatientResponsibilitySettings";
 import { SPECIALTIES, type ServiceSpecialty } from "@/lib/appointment-services";
 import type { CasePlanItem, PatientProblem, PlanItemDependency, SpecialtyCase } from "@/lib/db";
 
@@ -359,6 +360,13 @@ function PatientCasesWorkspace({ patientId, canWrite, canRead, context, onOpenOr
                     className="mt-2 rounded-lg border border-sky-200 px-2 py-0.5 text-[11px] font-bold text-sky-800">
                     ربطها بالمشاكل وبنود الخطة
                   </button>
+                ) : null}
+                {item.status !== "cancelled" ? (
+                  item.id !== null ? (
+                    <PatientResponsibilitySettings patientId={patientId} kind="clinical" sourceId={item.id} onSaved={() => void load()} />
+                  ) : item.orthoCaseId !== null ? (
+                    <PatientResponsibilitySettings patientId={patientId} kind="ortho" sourceId={item.orthoCaseId} onSaved={() => void load()} />
+                  ) : null
                 ) : null}
                 {canWrite && item.id !== null && item.orthoCaseId === null && !CASE_TERMINAL.includes(item.status) ? (
                   closing?.id === item.id ? (

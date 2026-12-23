@@ -200,24 +200,29 @@ describe("record reads fail closed and retire old owners", () => {
 });
 
 describe("record action ownership", () => {
-  it("opens existing and created canonical PostgreSQL string IDs", async () => {
+  it("opens existing canonical PostgreSQL string IDs read-only and blocks legacy creation when no archive study exists", async () => {
     read = url => response(url.endsWith("/documents") ? { documents: [document()] } : { analyses: [study({ id: "61" })] });
     await ready(); invoke(button("فتح التحليل (#61)")); expect(location.href).toBe("/ceph/61");
     props = { ...props, orthoCaseId: 22 }; read = url => response(url.endsWith("/documents") ? { documents: [document({ orthoCaseId: 22 })] } : { analyses: [] });
-    write = () => response({ id: "71" }, 201); await ready(); invoke(button("بدء التتبع والتحليل")); await ready();
-    expect(location.href).toBe("/ceph/71"); expect(writes()).toHaveLength(1);
+    await ready();
+    const retired = button("القياسات والتحليلات");
+    expect(retired.props.disabled).toBe(true);
+    invoke(retired); await ready();
+    expect(writes()).toHaveLength(0);
   });
   it("permits an existing exact-case analysis for a read-only doctor but not upload or creation", async () => {
     hooks.permissions.canUploadXrays = false; await ready();
     expect(picker().props.disabled).toBe(true); invoke(button("فتح التحليل (#61)")); expect(location.href).toBe("/ceph/61");
     invoke(button("استبدال")); await selectFile(); await settle(); expect(writes()).toHaveLength(0);
   });
-  it("creates only one analysis on repeated clicks, with the current case, and ignores late foreign-owner navigation", async () => {
-    const pending = deferred<unknown>(); read = url => response(url.endsWith("/documents") ? { documents: [document()] } : { analyses: [] });
-    write = () => pending.promise; await ready(); const launch = button("بدء التتبع والتحليل"); invoke(launch); invoke(launch);
-    expect(writes()).toHaveLength(1); expect(JSON.parse(writes()[0][1].body).orthoCaseId).toBe(21);
-    props = { patientId: 12, orthoCaseId: 22 }; read = url => response(url.endsWith("/documents") ? { documents: [] } : { analyses: [] }); await ready();
-    pending.resolve(response({ id: 71 }, 201)); await ready(); expect(location.href).toBe("");
+  it("never creates a legacy ceph study on repeated clicks and keeps foreign-owner navigation retired", async () => {
+    read = url => response(url.endsWith("/documents") ? { documents: [document()] } : { analyses: [] });
+    await ready();
+    const retired = button("القياسات والتحليلات");
+    expect(retired.props.disabled).toBe(true);
+    invoke(retired); invoke(retired);
+    expect(writes()).toHaveLength(0);
+    expect(location.href).toBe("");
   });
   it("does not accept a file picker retained from a previous case", async () => {
     await ready(); invoke(button("استبدال")); const oldInput = picker();

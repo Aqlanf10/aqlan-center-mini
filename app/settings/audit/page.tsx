@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { AUDIT_LABEL, isSensitive, type AuditAction, type AuditEntry } from "@/lib/audit";
+import { auditDisplayDetails, auditDisplaySummary } from "@/lib/audit-display";
 import { PageHeader } from "@/components/PageHeader";
 import { Icon } from "@/components/Icon";
 import { clinicDateString } from "@/lib/schedule";
@@ -151,7 +152,7 @@ export default function AuditPage() {
                   className="flex w-full flex-wrap items-center gap-2 px-3 py-2.5 text-right"
                 >
                   {sensitive ? <Icon name="alert" className="h-4 w-4 shrink-0 text-warning-700" /> : null}
-                  <span className="text-xs font-bold text-navy-900">{entry.summary}</span>
+                  <span className="text-xs font-bold text-navy-900">{auditDisplaySummary(entry)}</span>
                   <span className="text-[11px] font-semibold text-slate-500">{entry.actor}</span>
                   <span className="mr-auto text-[11px] font-semibold text-slate-400 ltr-nums">
                     {new Date(entry.createdAt).toLocaleString("ar", {
@@ -162,7 +163,7 @@ export default function AuditPage() {
                 </button>
                 {open && entry.details ? (
                   <dl className="border-t border-black/5 px-3 py-2 text-[11px]">
-                    {Object.entries(entry.details).map(([key, value]) => (
+                    {Object.entries(auditDisplayDetails(entry) ?? entry.details).map(([key, value]) => (
                       <div key={key} className="flex justify-between gap-3 py-0.5">
                         <dt className="font-bold text-slate-500">{key.replace(/_/g, " ")}</dt>
                         <dd className="font-semibold text-navy-900">

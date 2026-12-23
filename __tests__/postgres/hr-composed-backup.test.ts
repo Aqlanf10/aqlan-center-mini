@@ -34,13 +34,26 @@ beforeAll(async () => {
   process.env.DATABASE_URL = fixture.source.options.connectionString!;
   process.env.SKIP_SEED = 'true';
   db = await import('../../lib/db'); await db.resetPoolForTesting(); await db.ensureSchema();
-  expect((await fixture.source.query('SELECT version FROM schema_migrations ORDER BY version')).rows.map(row => row.version)).toEqual(['0051', '0052', '0056', '0057', '0058', '0063', '0064', '0065', '0066', '0067', '0068', '0069', '0078', '0087', '0089']);
+  expect((await fixture.source.query('SELECT version FROM schema_migrations ORDER BY version')).rows.map(row => row.version)).toEqual(['0051', '0052', '0056', '0057', '0058', '0063', '0064', '0065', '0066', '0067', '0068', '0069', '0078', '0087', '0089', '0140', '0145', '0146', '0147', '0148', '0149', '0150', '0151', '0152', '0153', '0154', '0155', '0156', '0157', '0158', '0159', '0160', '0161', '0162', '0163', '0164', '0165', '0166', '0167', '0168', '0169', '0170', '0171']);
   await fixture.source.query("INSERT INTO users(id,username,display_name,password_hash,role) VALUES(710,'composed-admin','Synthetic administrator','synthetic-hash','admin')");
+  // Synthetic reception permissions + both receipted and pending revocation evidence must survive SQL/archive restore.
+  await fixture.source.query("INSERT INTO users(id,username,display_name,password_hash,role,permissions) VALUES(711,'composed-desk','Synthetic desk','synthetic-hash','reception',$1)", [JSON.stringify({ canViewInventory: false, canCollectPayments: true })]);
+  await fixture.source.query("INSERT INTO staff_revocation_evidence(target_id,target_role,actor_id,actor_role,revoked,reason) VALUES(711,'reception',710,'admin',ARRAY['canViewInventory'],'Synthetic receipted revoke'),(711,'reception',710,'admin',ARRAY['canViewOperationalReports'],'Synthetic pending revoke')");
+  const deliveredAudit = await fixture.source.query<{ id: string }>("INSERT INTO audit_log(action,entity,entity_id,summary,details,actor,actor_role) VALUES('user.finance-permissions.update','user','711','Synthetic delivered revoke','{\"changes\":{\"canViewInventory\":false}}'::jsonb,'user:710','admin') RETURNING id::text");
+  await fixture.source.query("INSERT INTO staff_revocation_receipts(evidence_id,audit_id) SELECT min(id),$1::bigint FROM staff_revocation_evidence WHERE target_id=711", [deliveredAudit.rows[0].id]);
   await fixture.source.query("INSERT INTO hr_staff(id,full_name,created_by,contract_kind,salary_amount_minor,salary_currency,salary_period,salary_effective_on,hire_date) VALUES(810,'Synthetic receptionist','test','salary',90000,'YER','monthly','2020-01-01','2020-01-01')");
   // A real financial DATE must survive both supported restore entry points too.
   // Synthetic fixture rows only; no financial calculation or posting is changed.
   await fixture.source.query("INSERT INTO parties(id,name,kind) VALUES(820,'Synthetic backup supplier','supplier')");
   await fixture.source.query("INSERT INTO payables(id,party_id,description,amount_minor,currency,base_amount_minor,due_date,created_by) VALUES(830,820,'Synthetic backup due date',12345,'YER',12345,'2028-02-29','test')");
+  await fixture.source.query(`
+    INSERT INTO patients(id, patient_number, full_name) VALUES (840, 'P-00840', 'Synthetic archive patient');
+    INSERT INTO ortho_cases(id, patient_id, created_by) VALUES (841, 840, 'synthetic');
+    INSERT INTO ortho_clinical_workspaces(id, patient_id, ortho_case_id, scope_key, revision)
+      VALUES (842, 840, 841, 'case:841', 1);
+    INSERT INTO ortho_clinical_workspace_revisions(workspace_id, patient_id, ortho_case_id, revision, command_type, actor_username, actor_role, snapshot)
+      VALUES (842, 840, 841, 1, 'save', 'synthetic', 'doctor', '{"scope":"case:841"}');
+  `);
   await fixture.source.query("SELECT setval(pg_get_serial_sequence('hr_effective_streams','id'),91000,true)");
   actor = { userId:710,username:'composed-admin',role:'admin',expiresAt:Date.now()+3600000,credentialVersion:sessionCredentialVersion('synthetic-hash') };
   originalCommand = parseHrHistoryCommand({ requestId:'composed-durable-request-0001',expectedUsername:actor.username,expectedRevision:0,reason:'Synthetic approved employment dates',supersedeIds:[],append:[{id:'active-1',kind:'known',from:'2020-01-01',to:null,value:{status:'active'}}] },'employment',810);
@@ -72,8 +85,14 @@ it('SQL backup restores every application table, explicit identities, revision o
   // Exercise the supported SQL restore CLI against a runtime-owned target registry.
   const restored = await promisify(execFile)(process.execPath, ['scripts/restore.mjs', join(directory, 'synthetic-backup.sql')], { env: { ...process.env } });
   expect(restored.stdout).toContain('تمت الاستعادة');
-  expect((await fixture.sqlTarget.query('SELECT version FROM schema_migrations ORDER BY version')).rows.map(row => row.version)).toEqual(['0051', '0052', '0056', '0057', '0058', '0063', '0064', '0065', '0066', '0067', '0068', '0069', '0078', '0087', '0089']);
+  expect((await fixture.sqlTarget.query('SELECT version FROM schema_migrations ORDER BY version')).rows.map(row => row.version)).toEqual(['0051', '0052', '0056', '0057', '0058', '0063', '0064', '0065', '0066', '0067', '0068', '0069', '0078', '0087', '0089', '0140', '0145', '0146', '0147', '0148', '0149', '0150', '0151', '0152', '0153', '0154', '0155', '0156', '0157', '0158', '0159', '0160', '0161', '0162', '0163', '0164', '0165', '0166', '0167', '0168', '0169', '0170', '0171']);
   expect(await rows(fixture.sqlTarget)).toEqual(await rows(fixture.source));
+  // Permissions, revocation evidence, receipts and append-only triggers must survive SQL restore intact.
+  expect((await fixture.sqlTarget.query("SELECT permissions::jsonb AS p FROM users WHERE id=711")).rows[0].p).toEqual({ canViewInventory: false, canCollectPayments: true });
+  await expect(fixture.sqlTarget.query("UPDATE staff_revocation_evidence SET reason='tampered'")).rejects.toThrow('Staff revocation records are append only');
+  await expect(fixture.sqlTarget.query("DELETE FROM staff_revocation_receipts")).rejects.toThrow('Staff revocation records are append only');
+  expect((await fixture.sqlTarget.query("SELECT count(*)::int AS n FROM staff_revocation_evidence WHERE target_id=711")).rows[0].n).toBe(2);
+  expect((await fixture.sqlTarget.query("SELECT count(*)::int AS n FROM staff_revocation_receipts")).rows[0].n).toBe(1);
   expect(await recordHrHistory(db.getPool(),hrTemporalAuthority(actor),originalCommand)).toEqual(originalReceipt);
   expect((await fixture.sqlTarget.query('SELECT count(*)::int AS n FROM hr_effective_revisions')).rows[0].n).toBe(2);
   const next=await fixture.sqlTarget.query("INSERT INTO hr_effective_streams(kind,subject_key) VALUES('policy','proration') RETURNING id");
@@ -86,11 +105,18 @@ it('actual full archive restore owns its schema and preserves original immutable
   const result=await stagedRestore({archivePath:join(directory,'synthetic-full-backup.tar.gz'),targetUrl:fixture.archiveTarget.options.connectionString!,stagingDir:join(directory,'restored-documents')});
   expect(result.errors).toEqual([]);expect(result.validationErrors).toEqual([]);expect(result.ok).toBe(true);
   expect(await rows(fixture.archiveTarget)).toEqual(await rows(fixture.source));
+  expect((await fixture.archiveTarget.query("SELECT permissions::jsonb AS p FROM users WHERE id=711")).rows[0].p).toEqual({ canViewInventory: false, canCollectPayments: true });
+  await expect(fixture.archiveTarget.query("DELETE FROM staff_revocation_evidence")).rejects.toThrow('Staff revocation records are append only');
+  const { deliverStaffRevocations } = await import('../../lib/staff-revocation-delivery');
+  // Drain ONLY the single pending row — never replay the already-receipted row.
+  expect(await deliverStaffRevocations(fixture.archiveTarget, 711)).toBe(1);
+  expect(await deliverStaffRevocations(fixture.archiveTarget, 711)).toBe(0);
+  expect((await fixture.archiveTarget.query("SELECT count(*)::int AS n FROM staff_revocation_receipts")).rows[0].n).toBe(2);
   expect(await recordHrHistory(fixture.archiveTarget,hrTemporalAuthority(actor),originalCommand)).toEqual(originalReceipt);
 });
 
 it('reset explicitly classifies all immutable HR history and receipt tables as retained',()=>{
-  for(const table of ['hr_staff','hr_contracts','hr_effective_streams','hr_effective_revisions','hr_temporal_write_receipts']) expect(RESET_KEEP_TABLES).toContain(table);
+  for(const table of ['hr_staff','hr_contracts','hr_effective_streams','hr_effective_revisions','hr_temporal_write_receipts','staff_revocation_evidence','staff_revocation_receipts']) expect(RESET_KEEP_TABLES).toContain(table);
 });
 
 it('actual reset backs up history under the freeze, retains it byte for byte, and leaves original receipt replay valid', async () => {
@@ -104,7 +130,7 @@ it('actual reset backs up history under the freeze, retains it byte for byte, an
     for await (const line of db.backupSqlLines(client)) snapshot += line;
     return { ok: true, backupId: 'synthetic-local-reset-backup' };
   });
-  expect(result).toMatchObject({ ok: true, backupId: 'synthetic-local-reset-backup', counts: { patients: 1 } });
+  expect(result).toMatchObject({ ok: true, backupId: 'synthetic-local-reset-backup', counts: { patients: 2 } });
   expect(snapshot).toContain('HR-RESET-SYNTHETIC');
   expect(snapshot).toContain('composed-durable-request-0001');
   const after = await rows(fixture.sqlTarget);

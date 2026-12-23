@@ -12,6 +12,7 @@ import { dispatchOrder, DISPATCH_PRIVATE_CANARIES } from "./fixtures/lab-dispatc
 const state = vi.hoisted(() => ({ invoice: null as Invoice | null, payment: null as Payment | null }));
 vi.mock("@/lib/session", () => ({ requireSession: async () => ({ role: "admin", username: "synthetic", userId: 9001 }) }));
 vi.mock("@/lib/db", async importOriginal => ({ ...await importOriginal<typeof import("../lib/db")>(),
+  findUserByUsername: async () => ({ id: 9001, username: "synthetic", role: "admin", isActive: true, permissions: {} }),
   getInvoice: async () => state.invoice, getPayment: async () => state.payment,
   getPatient: async () => ({ id: 9001, fullName: "مريض عرض صناعي — اسم طويل للاختبار فقط", patientNumber: "SYNTHETIC-9001", phone: null }),
   getSettingsSafe: async () => settings, printCount: async () => 0,

@@ -270,11 +270,45 @@ async function orderPriorInspectedQuantities(client: DbClient, order: IssuedPurc
     disposedExcessBaseQuantity: row.disposed_excess,
   }));
 }
-async function lockedOrder(client:DbClient,id:string):Promise<IssuedPurchaseOrder>{
+export async function lockedOrder(client:DbClient,id:string):Promise<IssuedPurchaseOrder>{
   docId(id);const order=await client.query<{document:IssuedPurchaseOrder}>("SELECT document FROM purchase_orders WHERE id=$1 FOR UPDATE",[id]);
   invariant(order.rows[0],"not_found","Purchase order was not found");scope(order.rows[0].document.branchId);
   const amended=await client.query<{order_doc:IssuedPurchaseOrder}>("SELECT result->'order' AS order_doc FROM inventory_operations WHERE scope='order.amend' AND result->>'id'=$1 ORDER BY (result->>'version')::int DESC, created_at DESC LIMIT 1",[id]);
   return amended.rows[0]?.order_doc ?? order.rows[0].document;
+}
+
+/** Reads effective invoice-to-receipt allocations, using the 0164 revision-aware view when installed. */
+export async function readEffectiveInvoiceAllocations(
+  client: DbClient,
+  orderIds: readonly string[],
+  excludeInvoiceId?: string,
+): Promise<InvoiceReceiptAllocation[]> {
+  if (!orderIds.length) return [];
+  const viewCheck = await client.query<{ present: boolean }>(
+    "SELECT to_regclass('inventory_effective_invoice_allocations') IS NOT NULL AS present",
+  );
+  const rows = viewCheck.rows[0]?.present
+    ? (await client.query<{ id: string; invoice_line_id: string; receipt_line_id: string; base_qty: string }>(
+        `SELECT id, invoice_line_id, receipt_line_id, base_qty::text
+           FROM inventory_effective_invoice_allocations
+          WHERE order_id = ANY($1::uuid[])
+            AND ($2::uuid IS NULL OR invoice_id <> $2::uuid)`,
+        [orderIds, excludeInvoiceId ?? null],
+      )).rows
+    : (await client.query<{ id: string; invoice_line_id: string; receipt_line_id: string; base_qty: string }>(
+        `SELECT a.id, a.invoice_line_id, a.receipt_line_id, a.base_qty::text
+           FROM supplier_invoice_receipt_allocations a
+           JOIN supplier_invoices i ON i.id = a.invoice_id
+          WHERE i.order_id = ANY($1::uuid[])
+            AND ($2::uuid IS NULL OR i.id <> $2::uuid)`,
+        [orderIds, excludeInvoiceId ?? null],
+      )).rows;
+  return rows.map((row) => ({
+    id: row.id,
+    invoiceLineId: row.invoice_line_id,
+    receiptLineId: row.receipt_line_id,
+    baseQuantity: row.base_qty,
+  }));
 }
 export async function amendPurchaseOrder(
   actor: InventoryActor,
@@ -552,8 +586,7 @@ export async function recordSupplierInvoiceMatch(actor:InventoryActor,key:string
       }
       return row.document;
     });
-    const priorRows=await client.query<{id:string;invoice_line_id:string;receipt_line_id:string;base_qty:string}>("SELECT a.id,a.invoice_line_id,a.receipt_line_id,a.base_qty::text FROM supplier_invoice_receipt_allocations a JOIN supplier_invoices i ON i.id=a.invoice_id WHERE i.order_id=$1",[order.id]);
-    const prior:InvoiceReceiptAllocation[]=priorRows.rows.map(row=>({id:row.id,invoiceLineId:row.invoice_line_id,receiptLineId:row.receipt_line_id,baseQuantity:row.base_qty}));
+    const prior = await readEffectiveInvoiceAllocations(client, [order.id]);
     const match=matchSupplierInvoice(order,invoice,effectiveReceiptLines,prior);
     await client.query("INSERT INTO supplier_invoices(id,order_id,supplier_party_id,duplicate_key,document,match_plan,created_by) VALUES($1,$2,$3,$4,$5::jsonb,$6::jsonb,$7)",[invoice.id,order.id,invoice.supplierPartyId,match.duplicateKey,JSON.stringify(invoice),JSON.stringify(match),actor.userId]);
     if(match.status === "matched")for(const line of invoice.lines)for(const allocation of line.receiptAllocations){await client.query("INSERT INTO supplier_invoice_receipt_allocations(id,invoice_id,invoice_line_id,receipt_line_id,base_qty) VALUES($1,$2,$3,$4,$5::numeric)",[allocation.id,invoice.id,line.id,allocation.receiptLineId,allocation.baseQuantity]);}

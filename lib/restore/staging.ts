@@ -1,3 +1,4 @@
+import { NUMBERING_CUTOVER_BLOCKER } from "./numbering-hold";
 import { mkdir, writeFile, readFile, rm } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import path from "node:path";
@@ -9,6 +10,7 @@ import { readTarGzEntries } from "./archive";
 import { validateBackupArchive, type ValidationOk } from "./validate";
 import { prepareBackupSql } from "./sql.mjs";
 import { loginPhotoRestoreProblem } from "./login-photo";
+import { assertStageRecoveryTarget, loadStageRecoveryMigrations } from "./stage-recovery-profile";
 
 /**
  * الاستعادة بإعداد Staging/Cutover (P1.15) — لا حالة نصف مستعادة أبدًا.
@@ -20,7 +22,7 @@ import { loginPhotoRestoreProblem } from "./login-photo";
  *   → استعد القاعدة إلى هدف معزول (ليس إنتاجًا)
  *   → استعد المستندات إلى دليل staging (ليس دليل الإنتاج)
  *   → تحقق من الاثنين تحققًا مستقلًا
- *   → أنتج حالة READY FOR CUTOVER مع خطوات التبديل موثَّقة.
+ *   → أنتج حالة نتيجة التحقق من الاستعادة المعزولة.
  *
  * التبديل الفعلي (إيقاف التطبيق → تبديل القاعدة → نقل دليل staging إلى
  * DOCUMENTS_DIR → إقلاع → تحقق) **لا يُنفَّذ في P1** — موثَّق فقط في
@@ -34,6 +36,7 @@ export interface StagedRestoreOptions {
   stagingDir: string;
   /** يرفض الهدف غير الفارغ افتراضًا — لا استعادة فوق بيانات بلا علم صريح. */
   allowNonEmptyTarget?: boolean;
+  stageLegacyProfile?: boolean;
 }
 
 export interface StagedRestoreResult {
@@ -45,7 +48,8 @@ export interface StagedRestoreResult {
   migrationsApplied: string[];
   sqlRowsStatementLines: number;
   skippedMigrationRecordLines: number;
-  readyForCutover: boolean;
+  readyForCutover: false;
+  cutoverBlocker: typeof NUMBERING_CUTOVER_BLOCKER | null;
   verification: {
     criticalProbeOk: boolean;
     migrationConsistent: boolean;
@@ -135,6 +139,7 @@ export async function stagedRestore(options: StagedRestoreOptions): Promise<Stag
     sqlRowsStatementLines: 0,
     skippedMigrationRecordLines: 0,
     readyForCutover: false,
+    cutoverBlocker: null,
     verification: { criticalProbeOk: false, migrationConsistent: false, tablesCount: 0 },
     cutoverSteps: [],
     errors: [],
@@ -155,9 +160,40 @@ export async function stagedRestore(options: StagedRestoreOptions): Promise<Stag
     return result; // لا استعادة قاعدة أصلًا (P1.12)
   }
 
+  // The historical corpus is a separate, explicit local rehearsal path. Verify
+  // the archive and pinned migration files before connecting or creating files.
+  let profile: Awaited<ReturnType<typeof loadStageRecoveryMigrations>> | undefined;
+  if (options.stageLegacyProfile) {
+    try {
+      assertStageRecoveryTarget(options.targetUrl, !!options.allowNonEmptyTarget);
+      const prepared = prepareBackupSql(Buffer.from(validated.sql).toString("utf8"));
+      profile = await loadStageRecoveryMigrations(prepared.registryStatements);
+    } catch (error) {
+      result.errors.push(error instanceof Error ? error.message : "STAGE_RECOVERY_PROFILE_REJECTED");
+      return result;
+    }
+  }
   const client = new Client(restoreClientConfigFor(options.targetUrl));
   try {
     await client.connect();
+
+    if (profile) {
+      const { rows: [metadata] } = await client.query(
+        `SELECT current_database() AS database,
+                pg_catalog.host(inet_server_addr()) AS server_ip,
+                EXISTS (SELECT FROM pg_catalog.pg_namespace n
+                  WHERE n.nspname NOT IN ('public', 'information_schema') AND n.nspname !~ '^pg_') OR
+                EXISTS (SELECT FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n
+                  ON n.oid=c.relnamespace WHERE n.nspname='public') OR
+                EXISTS (SELECT FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n
+                  ON n.oid=p.pronamespace WHERE n.nspname='public') AS occupied`,
+      );
+      if (!metadata || metadata.database !== new URL(options.targetUrl).pathname.slice(1) ||
+          metadata.server_ip !== "127.0.0.1" || metadata.occupied) {
+        result.errors.push("STAGE_RECOVERY_TARGET_NOT_EMPTY_OR_NOT_LOCAL");
+        return result;
+      }
+    }
 
     // ── الخطوة ٢: الهدف فارغ؟ (رفض غير الفارغ افتراضًا)
     const tables = await targetTableCount(client);
@@ -172,9 +208,10 @@ export async function stagedRestore(options: StagedRestoreOptions): Promise<Stag
     // ── الخطوة ٣: المخطط من نظام الهجرات (بلا بذور أبدًا) — قاعدة فارغة.
     // كل فشل من هنا فصاعدًا يُبلَّغ نتيجةً (ok=false + errors) لا استثناءً يُرمى —
     // فالسطر الذي يُفشله يهمّ من يشغّل الاستعادة، والهدف المعزول يُتخلّص منه بأمان.
-    const migrationFiles = await loadMigrationFiles();
+    const migrationFiles = profile ?? await loadMigrationFiles();
     const migrationPool = clientAsPool(client);
     try {
+      if (profile) await mkdir(options.stagingDir, { mode: 0o700 });
       const migrationRun = await migrate(migrationPool, { apply: true, files: migrationFiles });
       result.migrationsApplied = migrationRun.appliedVersions;
 
@@ -231,7 +268,7 @@ export async function stagedRestore(options: StagedRestoreOptions): Promise<Stag
     for (const document of validated.documents) {
       const target = path.join(options.stagingDir, document.relativePath);
       await mkdir(path.dirname(target), { recursive: true });
-      await writeFile(target, document.bytes);
+      await writeFile(target, document.bytes, profile ? { mode: 0o600, flag: "wx" } : undefined);
       result.documentsRestored += 1;
       // تحقق مستقل بعد الكتابة: قراءة من القرص وبصمة جديدة.
       const written = await readFile(target);
@@ -259,24 +296,9 @@ export async function stagedRestore(options: StagedRestoreOptions): Promise<Stag
     }
 
     result.ok = true;
-    result.readyForCutover = true;
-    result.cutoverSteps = cutoverStepsFor(options, result);
+    result.cutoverBlocker = NUMBERING_CUTOVER_BLOCKER;
     return result;
   } finally {
     await client.end().catch(() => {});
   }
-}
-
-/** خطوات التبديل موثَّقة لا منفَّذة (P1.15: لا Production Cutover في هذه المرحلة). */
-function cutoverStepsFor(options: StagedRestoreOptions, result: StagedRestoreResult): string[] {
-  return [
-    "⚠️ هذه الخطوات توثيقٌ للتبديل فقط — لا تُنفَّذ آليًا، والقرار تشغيلي بعد مراجعة مستقلة.",
-    `١) أوقف تطبيق الإنتاج (Railway: إيقاف الخدمة) حتى لا تُكتب بيانات جديدة أثناء التبديل.`,
-    `٢) خذ نسخة احتياطية من قاعدة الإنتاج الحالية قبل أي تبديل (خطة رجوع).`,
-    `٣) استبدل قاعدة الإنتاج بالهدف المعزول المُستعاد: ${result.targetIdentity ? `${result.targetIdentity.database} على ${result.targetIdentity.host}:${result.targetIdentity.port}` : "(هدف غير معروف)"}.`,
-    `٤) انقل محتوى دليل staging ${options.stagingDir} إلى DOCUMENTS_DIR النهائي (rsync/ mv مع إبقاء التصاريح).`,
-    `٥) أعد تشغيل التطبيق وشغّل npm run db:status — يجب أن يظهر consistent.`,
-    `٦) تحقق بصريًا: عدد المرضى، آخر الدفعات، عينة أشعة تُفتح من ملفاتها.`,
-    `٧) وثّق التبديل في سجل الحوادث مع SHA الأرشيف وطابع الزمن ومن أذن به.`,
-  ];
 }

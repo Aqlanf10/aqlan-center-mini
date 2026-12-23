@@ -102,8 +102,8 @@ describe("actual lab document render privacy", () => {
     assertPrivateAbsent(html);
   });
 
-  it("renders modal preview without private fields and offers only the dedicated print page", () => {
-    const html = renderToStaticMarkup(<LabPrescriptionModal order={dispatchOrder()} onClose={() => {}} />);
+  it.each(["admin", "doctor"])("offers %s the dedicated A4 print page without adding private fields to the preview", (viewerRole) => {
+    const html = renderToStaticMarkup(<LabPrescriptionModal order={dispatchOrder()} viewerRole={viewerRole} onClose={() => {}} />);
     assertPrivateAbsent(html);
     expect(html).toContain('href="/print/lab/381"');
     expect(html).toContain("صفحة طباعة الإرسالية");
@@ -112,10 +112,24 @@ describe("actual lab document render privacy", () => {
     expect(html).not.toContain("امسح للاستعلام");
   });
 
+  it.each(["reception", "assistant", "cashier", "accountant", "unrecognized", null])(
+    "does not offer %s a print link, but retains preview and copy",
+    (viewerRole) => {
+      const html = renderToStaticMarkup(<LabPrescriptionModal order={dispatchOrder()} viewerRole={viewerRole} onClose={() => {}} />);
+      assertPrivateAbsent(html);
+      expect(html).not.toContain("/print/lab/");
+      expect(html).not.toContain("صفحة طباعة الإرسالية");
+      expect(html).toContain("الطباعة متاحة للطبيب والإدارة.");
+      expect(html).toContain("نسخ لواتساب");
+      expect(html).toContain("RX-381");
+      expect(html).toContain("body { display: none !important; }");
+    },
+  );
+
   it("shows unknown clinical facts as unknown in both actual renderers", async () => {
     const source = dispatchOrder({ labServiceId: null, serviceName: null, workType: "SYNTHETIC_PRIVATE_WORK", toothNumbers: null, toothCode: 36, shade: null, stumpShade: null, doctorName: null });
     mocks.getLabOrderById.mockResolvedValue(source);
-    for (const html of [await renderPage(), renderToStaticMarkup(<LabPrescriptionModal order={source} onClose={() => {}} />)]) {
+    for (const html of [await renderPage(), renderToStaticMarkup(<LabPrescriptionModal order={source} viewerRole="admin" onClose={() => {}} />)]) {
       assertPrivateAbsent(html);
       expect(html).not.toContain("SYNTHETIC_PRIVATE_WORK");
       expect(html).toContain("غير محدد في دليل المعمل");

@@ -1,14 +1,17 @@
 import { NextResponse } from "next/server";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
-import { getPrescription, recordAudit, recordPrint } from "@/lib/db";
+import { recordReceptionReceiptPrint } from "@/lib/reception-receipt-print";
+import { CollectionScopeDenied } from "@/lib/reception-collection-scope";
+import { getPayment, getPrescription, recordAudit, recordPrint } from "@/lib/db";
+import { getRadiologyRequest, registerRadiologyPrint } from "@/lib/radiology-requests";
 import { canAccessPatient } from "@/lib/patient-access";
-import { canHandleMoney, isAdmin } from "@/lib/roles";
+import { canHandleMoney, canViewMoney, isAdmin } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
 
-const DOC_TYPES = ["receipt", "invoice", "voucher", "statement", "prescription"] as const;
+const DOC_TYPES = ["receipt", "invoice", "voucher", "statement", "prescription", "radiology"] as const;
 
 /**
  * يسجّل طبعة مستند ويقول إن كانت إعادة.
@@ -35,6 +38,39 @@ export async function POST(request: Request) {
 
   /* الوصفات وثائق سريرية: طباعتها وإعادة طباعتها للطبيب والمدير — والسندات
      المالية للإدارة والاستقبال. فحص النوع قبل فحص الدور. */
+  // Reception may print patient receipts, not clinic disbursements.
+  // Deny before touching the print counter or append-only audit.
+  if (docType === "voucher" && session.role === "reception") {
+    return NextResponse.json({ message: "المصروفات غير متاحة للاستقبال." }, { status: 403 });
+  }
+  if (docType === "receipt" && session.role === "reception") {
+    const id = Number(docId);
+    if (!/^[1-9]\d*$/.test(docId) || !Number.isSafeInteger(id)) {
+      return NextResponse.json({ message: "رقم السند غير صالح." }, { status: 400 });
+    }
+    try {
+      const previous = await recordReceptionReceiptPrint(id, session.username);
+      if (previous === null) return NextResponse.json({ message: "السند غير موجود." }, { status: 404 });
+      return NextResponse.json({ reprint: previous > 0, previous });
+    } catch (error) {
+      if (error instanceof CollectionScopeDenied) return NextResponse.json({ message: error.message }, { status: error.status });
+      return NextResponse.json({ message: "تعذّر تسجيل طباعة السند. أعد المحاولة." }, { status: 503 });
+    }
+  }
+  if (docType === "radiology") {
+    if (!["doctor", "admin"].includes(session.role) || !/^[1-9]\d*$/.test(docId) || !Number.isSafeInteger(Number(docId))) {
+      return NextResponse.json({ message: "الطلب غير متاح." }, { status: 403, headers: { "Cache-Control": "private, no-store" } });
+    }
+    const order = await getRadiologyRequest(Number(docId)).catch(() => null);
+    if (!order || !await canAccessPatient(session, order.patientId).catch(() => false)) {
+      return NextResponse.json({ message: "الطلب غير متاح." }, { status: 404, headers: { "Cache-Control": "private, no-store" } });
+    }
+    try {
+      return NextResponse.json(await registerRadiologyPrint(order.id, session.username, session.role), { headers: { "Cache-Control": "private, no-store" } });
+    } catch {
+      return NextResponse.json({ message: "تعذّر تسجيل الطباعة." }, { status: 500, headers: { "Cache-Control": "private, no-store" } });
+    }
+  }
   if (docType === "prescription") {
     if (!isAdmin(session.role) && session.role !== "doctor") {
       return NextResponse.json({ message: "طباعة الوصفات للطبيب والمدير." }, { status: 403 });
@@ -50,11 +86,20 @@ export async function POST(request: Request) {
       return NextResponse.json({ message: "الوصفة غير موجودة." }, { status: 404 });
     }
     docId = String(saved.id);
-  } else if (!canHandleMoney(session.role)) {
+  } else if (!(docType === "receipt" ? canViewMoney(session.role) : canHandleMoney(session.role))) {
     return NextResponse.json({ message: "المستندات المالية للإدارة والاستقبال." }, { status: 403 });
   }
 
   try {
+    if (docType === "receipt") {
+      const receiptId = Number(docId);
+      if (!/^[1-9]\d*$/.test(docId) || !Number.isSafeInteger(receiptId)) {
+        return NextResponse.json({ message: "رقم السند غير صالح." }, { status: 400 });
+      }
+      if (!await getPayment(receiptId)) {
+        return NextResponse.json({ message: "السند غير موجود." }, { status: 404 });
+      }
+    }
     const previous = await recordPrint({ docType, docId, printedBy: session.username });
     if (previous > 0) {
       await recordAudit({
@@ -65,7 +110,10 @@ export async function POST(request: Request) {
     }
     return NextResponse.json({ reprint: previous > 0, previous });
   } catch {
-    // الطباعة لا تُمنع لتعذّر التسجيل: ورقةٌ بلا علامة أهون من مريض بلا سند.
+    if (docType === "receipt") {
+      return NextResponse.json({ message: "تعذّر تسجيل طباعة السند. أعد المحاولة." }, { status: 503 });
+    }
+    // لا نغيّر سلوك المستندات الأخرى في هذا النقل.
     return NextResponse.json({ reprint: false, previous: 0 });
   }
 }

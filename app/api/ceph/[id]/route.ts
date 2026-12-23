@@ -45,7 +45,7 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
   try {
     const study = await getCephStudy(id);
     if (!study) return NextResponse.json({ message: "التحليل غير موجود." }, { status: 404 });
-    if (!(await canAccessPatient(session, study.analysis.patientId, "canViewXrays"))) {
+    if (!(await canAccessPatient(session, study.analysis.patientId, "canViewXrays", undefined, undefined, "read"))) {
       return forbidden();
     }
     return NextResponse.json(study);
@@ -62,7 +62,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
 
   const study = await getCephStudy(id);
   if (!study) return NextResponse.json({ message: "التحليل غير موجود." }, { status: 404 });
-  if (!(await canAccessPatient(session, study.analysis.patientId, "canUploadXrays"))) {
+  if (!(await canAccessPatient(session, study.analysis.patientId, "canUploadXrays", undefined, undefined, "write"))) {
     return forbidden();
   }
 
@@ -134,7 +134,7 @@ export async function DELETE(request: Request, context: { params: Promise<{ id: 
 
   const study = await getCephStudy(id);
   if (!study) return NextResponse.json({ message: "التحليل غير موجود." }, { status: 404 });
-  if (!(await canAccessPatient(session, study.analysis.patientId, "canUploadXrays"))) {
+  if (!(await canAccessPatient(session, study.analysis.patientId, "canUploadXrays", undefined, undefined, "write"))) {
     return forbidden();
   }
 

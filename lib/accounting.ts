@@ -1,5 +1,13 @@
 import { isCashMethod } from "./shift-close";
 import type { Currency } from "./money";
+export {
+  INSURANCE_AR_ACCOUNT,
+  INSURANCE_RECEIVABLE_ACCOUNT_CODES,
+  INSURANCE_ASSET_ACCOUNT_CODES,
+  insuranceApprovalEntry,
+  insuranceApprovalVoidEntry,
+  insurancePaymentEntry,
+} from "./insurance-accounting";
 
 /**
  * المحاسبة بالقيد المزدوج — المنطق الخالص.
@@ -53,6 +61,10 @@ export const ACCOUNTS: Account[] = [
   { code: "1113", name: "البنك والحوالات — دولار", kind: "asset", parent: "11" },
   { code: "12", name: "الذمم المدينة", kind: "asset", parent: "1" },
   { code: "1201", name: "ذمم المرضى", kind: "asset", parent: "12" },
+  { code: "1202", name: "ذمم شركات التأمين — عام", kind: "asset", parent: "12" },
+  { code: "1203", name: "ذمم التأمين الحكومي والشركات الكبرى", kind: "asset", parent: "12" },
+  { code: "1204", name: "ذمم التأمين الطبي الخاص والتجاري", kind: "asset", parent: "12" },
+  { code: "1205", name: "ذمم المنظمات والهيئات المتعاقدة", kind: "asset", parent: "12" },
   /* (TD-REG-028) حساب وسيط: التسوية العابرة للعملات (ريالٌ سعودي يسدّد فاتورة يمنية، أو ريالٌ يمني
      يسدّد التزامًا دولاريًا) تُقيَّد رجلُ كل عملة مقابله — فيتوازن كل دفترٍ بعملته وحده بمبلغين
      مسجَّلين، بلا سعرٍ مخمَّن. رصيده لكل عملة هو «مركز التحويل» — لا يُجمع عبر العملات أبدًا. */

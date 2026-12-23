@@ -1,3 +1,4 @@
+import { findUserByUsername } from "@/lib/db";
 import { NextResponse } from "next/server";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
@@ -15,6 +16,7 @@ import { isCurrency, parseAmount, type Currency } from "@/lib/money";
 import { isAdmin } from "@/lib/roles";
 import { clinicDateString } from "@/lib/schedule";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -27,6 +29,10 @@ export async function GET(request: Request) {
   const session = await requireSession();
   if (!session) return denied();
 
+  if (session.role !== "admin" && (session.role !== "doctor" ||
+      !(await findUserByUsername(session.username).catch(() => null))?.permissions?.canViewCostPrices)) {
+    return NextResponse.json({ message: "عرض أسعار تكلفة المختبر يتطلب صلاحية الأسعار." }, { status: 403 });
+  }
   const { searchParams } = new URL(request.url);
   const partyIdRaw = searchParams.get("partyId");
   const labServiceIdRaw = searchParams.get("labServiceId");
@@ -57,6 +63,9 @@ export async function POST(request: Request) {
   if (!session) return denied();
   if (!isAdmin(session.role)) {
     return NextResponse.json({ message: "إدارة تسعير خدمات المختبرات للمدير وحده." }, { status: 403 });
+  }
+  if (!(await hasLiveStaffRolePermission(session, "canManageLabPricing"))) {
+    return staffRolePermissionDenied(session.role, "canManageLabPricing");
   }
 
   let body: unknown;

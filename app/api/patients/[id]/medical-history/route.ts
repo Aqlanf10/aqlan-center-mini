@@ -11,6 +11,11 @@ export const dynamic = "force-dynamic";
 
 const denied = () => NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
 
+const clinicalDenied = () => NextResponse.json(
+  { message: "السجل السريري للطبيب المخوّل والإدارة فقط." },
+  { status: 403, headers: { "Cache-Control": "private, no-store" } },
+);
+
 const patientIdFrom = async (context: { params: Promise<{ id: string }> }) => {
   const value = Number((await context.params).id);
   return Number.isInteger(value) && value > 0 ? value : null;
@@ -18,11 +23,12 @@ const patientIdFrom = async (context: { params: Promise<{ id: string }> }) => {
 
 /**
  * (PAT-2) التاريخ الطبي المنظَّم: آخر نسخة وتنبيهاتها، ونسخٌ سابقة، وهل حان وقت المراجعة،
- * وآخر العلامات الحيوية. للطبيب (مرضاه) والاستقبال والمدير — لا للأدوار المالية.
+ * وآخر العلامات الحيوية. للطبيب المخوّل (مرضاه) والمدير فقط.
  */
 export async function GET(_request: Request, context: { params: Promise<{ id: string }> }) {
   const session = await requireSession();
   if (!session) return denied();
+  if (session.role !== "admin" && session.role !== "doctor") return clinicalDenied();
   const patientId = await patientIdFrom(context);
   if (!patientId) return NextResponse.json({ message: "رقم الملف غير صالح." }, { status: 400 });
   if (!(await canAccessPatient(session, patientId))) {
@@ -40,7 +46,7 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
       alerts: latest ? deriveAlerts(latest) : [],
       review: reviewDue(latest?.recordedAt ?? null, months, clinicDateString(new Date(), CLINIC_TIME_ZONE)),
       vitals,
-    });
+    }, { headers: { "Cache-Control": "private, no-store" } });
   } catch {
     return NextResponse.json({ message: "تعذّر تحميل التاريخ الطبي." }, { status: 500 });
   }
@@ -50,6 +56,7 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
 export async function POST(request: Request, context: { params: Promise<{ id: string }> }) {
   const session = await requireSession();
   if (!session) return denied();
+  if (session.role !== "admin" && session.role !== "doctor") return clinicalDenied();
   const patientId = await patientIdFrom(context);
   if (!patientId) return NextResponse.json({ message: "رقم الملف غير صالح." }, { status: 400 });
   if (!(await canAccessPatient(session, patientId, "canEditPatient"))) {
@@ -75,7 +82,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
       },
       actor: session.username, actorRole: session.role,
     });
-    return NextResponse.json(saved, { status: 201 });
+    return NextResponse.json(saved, { status: 201, headers: { "Cache-Control": "private, no-store" } });
   } catch {
     return NextResponse.json({ message: "تعذّر حفظ التاريخ الطبي." }, { status: 500 });
   }

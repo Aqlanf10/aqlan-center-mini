@@ -5,9 +5,12 @@ import { CLINIC_TIME_ZONE, browsePatients, createPatientWithDuplicateReview, fin
 import { parseListFilter, parseListSort } from "@/lib/patient-browse";
 import { openingBalanceAccess, parseOpeningInput, type OpeningInput } from "@/lib/opening-access";
 import { PATIENT_AUDIT_FIELDS, auditSnapshot } from "@/lib/audit-diff";
+import { IDEMPOTENCY_KEY_PATTERN } from "@/lib/idempotency-key";
 import { validatePatient } from "@/lib/patient";
 import { clinicDateString } from "@/lib/schedule";
 import { requireSession } from "@/lib/session";
+import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import { duplicateWarning } from "@/lib/duplicates";
 import { isRestrictedRole } from "@/lib/role-routes";
 
@@ -18,9 +21,20 @@ const denied = () =>
 
 const PAGE_SIZE = 25;
 
+function identity(patient: { id: number; patientNumber: string; fullName: string; phone: string | null }) {
+  const { id, patientNumber, fullName, phone } = patient;
+  return { id, patientNumber, fullName, phone };
+}
+
 export async function GET(request: Request) {
   const session = await requireSession();
   if (!session) return denied();
+  if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canViewPatients"))) {
+    return receptionPermissionDenied("canViewPatients");
+  }
+  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canViewPatients"))) {
+    return staffRolePermissionDenied(session.role, "canViewPatients");
+  }
   const params = new URL(request.url).searchParams;
   const term = params.get("q") ?? "";
 
@@ -44,13 +58,11 @@ export async function GET(request: Request) {
   try {
     // Explicit server projection: finance staff never receive clinical fields,
     // even when requesting this API directly rather than through the UI.
-    const financeOnly = isRestrictedRole(session.role);
-    const financeSummary = (patient: { id: number; patientNumber: string; fullName: string; phone: string | null }) => ({
-      id: patient.id, patientNumber: patient.patientNumber, fullName: patient.fullName, phone: patient.phone,
-    });
+    const identityOnly = session.role === "reception" || isRestrictedRole(session.role);
+
     if (term.trim()) {
       const rows = await searchPatients(term, 20, doctorPartyId);
-      return NextResponse.json(financeOnly ? rows.map(financeSummary) : rows);
+      return NextResponse.json(identityOnly ? rows.map(identity) : rows);
     }
 
     // بلا كلمة بحث: صفحة من كل المرضى. الحدّ مغلق هنا لا مأخوذ من الطلب — رقم ضخم
@@ -67,7 +79,7 @@ export async function GET(request: Request) {
     });
     return NextResponse.json({
       // الأدوار المالية: هوية المريض فقط (عقد الأمن القائم) — لا أعمدة القائمة الإضافية.
-      rows: financeOnly ? rows.map(financeSummary) : rows,
+      rows: identityOnly ? rows.map(identity) : rows,
       total, page, pageSize: PAGE_SIZE, filter, sort, flag,
     });
   } catch {
@@ -78,6 +90,12 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   const session = await requireSession();
   if (!session) return denied();
+  if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canAddPatient"))) {
+    return receptionPermissionDenied("canAddPatient");
+  }
+  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canAddPatient"))) {
+    return staffRolePermissionDenied(session.role, "canAddPatient");
+  }
   /* صلاحيات الوكيل المساعد: الطبيب الذي أغلق المدير عليه «إضافة مريض» لا ينشئ
      ملفات — الاستقبال والإدارة يبقى لهم الحق دائمًا. */
   if (session.role === "doctor") {
@@ -101,18 +119,42 @@ export async function POST(request: Request) {
     return NextResponse.json({ message: validation.message, field: validation.field }, { status: 400 });
   }
 
+  const headerKeyRaw = request.headers.get("Idempotency-Key");
+  const headerKey = headerKeyRaw !== null ? headerKeyRaw.trim() : null;
+  if (headerKey !== null && !IDEMPOTENCY_KEY_PATTERN.test(headerKey)) {
+    return NextResponse.json({ message: "مفتاح إعادة التسجيل غير صالح." }, { status: 400 });
+  }
+  const rawBodyRequestId = (body as Record<string, unknown> | null)?.requestId;
+  let bodyKey: string | null = null;
+  if (rawBodyRequestId !== undefined && rawBodyRequestId !== null) {
+    if (typeof rawBodyRequestId !== "string" || !IDEMPOTENCY_KEY_PATTERN.test(rawBodyRequestId.trim())) {
+      return NextResponse.json({ message: "مفتاح إعادة التسجيل غير صالح.", field: "requestId" }, { status: 400 });
+    }
+    bodyKey = rawBodyRequestId.trim();
+  }
+  if (headerKey !== null && bodyKey !== null && headerKey !== bodyKey) {
+    return NextResponse.json(
+      { message: "مفتاح إعادة التسجيل في الترويسة لا يطابق معرّف الطلب في الجسم.", field: "requestId" },
+      { status: 400 },
+    );
+  }
+  const replayKey = bodyKey ?? headerKey;
+
   /* (DAY1 — قرار المالك) مريضٌ سابق عليه مبلغٌ من قبل النظام: يُسجَّل رصيده السابق مع
      ملفه في الطلب نفسه — يُتحقق من الصلاحية والمبلغ **قبل** إنشاء الملف فلا يولد ملفٌ
      ناقص؛ والاستقبال يضيف (إن فعّله الإعداد) والمدير يضيف ويعدّل. */
   const rawOpening = (body as Record<string, unknown> | null)?.openingBalance;
   let opening: OpeningInput | null = null;
+  let openingDateSpecified = false;
   if (rawOpening && typeof rawOpening === "object" && String((rawOpening as Record<string, unknown>).amount ?? "").trim()) {
     const settings = await getSettings().catch(() => null);
     const access = openingBalanceAccess(session.role, settings?.["finance.reception_adds_opening_balance"] === "true");
     if (!access.add) {
       return NextResponse.json({ message: "تسجيل الرصيد السابق ليس من صلاحيتك — اتركه للمدير." }, { status: 403 });
     }
-    const parsed = parseOpeningInput(rawOpening as Record<string, unknown>, today);
+    const fields = rawOpening as Record<string, unknown>;
+    openingDateSpecified = typeof fields.asOfDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(fields.asOfDate);
+    const parsed = parseOpeningInput(fields, today);
     if (!parsed.ok) return NextResponse.json({ message: parsed.message, field: "openingBalance" }, { status: 400 });
     if (await isPeriodLocked(parsed.value.asOfDate)) {
       return NextResponse.json({ message: "تاريخ الرصيد السابق في فترة مقفلة. اختر تاريخًا بعد تاريخ الإقفال." }, { status: 409 });
@@ -133,14 +175,47 @@ export async function POST(request: Request) {
      * ولذلك يُرسل `confirmDuplicate` من الواجهة بعد أن يراها الموظف بعينه.
      */
     const confirmed = (body as Record<string, unknown>)?.confirmDuplicate === true;
-    const registration = await createPatientWithDuplicateReview(validation.value, confirmed);
+    const registration =
+      replayKey === null
+        ? await createPatientWithDuplicateReview(validation.value, confirmed)
+        : await createPatientWithDuplicateReview(validation.value, confirmed, {
+            actor: session.username,
+            actorId: session.userId,
+            actorRole: session.role,
+            key: replayKey,
+            opening: opening
+              ? {
+                  amountMinor: opening.amountMinor,
+                  currency: opening.currency,
+                  asOfDate: opening.asOfDate,
+                  note: opening.note,
+                  dateSpecified: openingDateSpecified,
+                }
+              : null,
+          });
     if (!registration.ok) {
+      if ("status" in registration) {
+        return NextResponse.json(
+          { message: registration.message, code: registration.code },
+          { status: registration.status },
+        );
+      }
       return NextResponse.json(
-        { message: duplicateWarning(registration.duplicates), duplicates: registration.duplicates },
+        { message: duplicateWarning(registration.duplicates), duplicates: session.role === "reception"
+          ? registration.duplicates.map(({ reason, patient }) => ({ reason, patient: identity(patient) })) : registration.duplicates },
         { status: 409 },
       );
     }
     const created = registration.patient;
+    const result = session.role === "reception" ? identity(created) : created;
+
+    if (replayKey !== null) {
+      if ("warning" in registration && typeof registration.warning === "string") {
+        return NextResponse.json({ ...result, warning: registration.warning }, { status: 201 });
+      }
+      return NextResponse.json(result, { status: 201 });
+    }
+
     // (P1-4) الإنشاء يُدقَّق بلقطته — ومع علامة إن أُكِّد رغم تحذير التكرار.
     await recordAudit({
       action: "patient.create",
@@ -162,12 +237,12 @@ export async function POST(request: Request) {
       } catch {
         // الملف وُلد — والرصيد يُعاد من ملفه؛ يُقال ذلك صراحةً لا يُبلَع.
         return NextResponse.json({
-          ...created,
+          ...result,
           warning: "حُفظ المريض لكن تعذّر حفظ الرصيد السابق — أضفه من ملفه ← الحساب ← «رصيد سابق».",
         }, { status: 201 });
       }
     }
-    return NextResponse.json(created, { status: 201 });
+    return NextResponse.json(result, { status: 201 });
   } catch {
     return NextResponse.json({ message: "تعذّر حفظ المريض. أعد المحاولة." }, { status: 500 });
   }

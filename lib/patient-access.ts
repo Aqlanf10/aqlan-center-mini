@@ -1,6 +1,7 @@
 import { doctorOwnsPatient, findUserByUsername, patientHasVisitToday, type DbClient } from "./db";
 import type { SessionPayload } from "./auth";
 import type { DoctorPermissions } from "./doctor-permissions";
+import { hasLiveReceptionPermission } from "./reception-permissions-server";
 import { canViewMoney } from "./roles";
 
 /** حارس مشترك للبيانات الطبية والطباعة؛ فشل القراءة أو غياب الربط لا يفتح ملفًا. */
@@ -10,9 +11,20 @@ export async function canAccessPatient(
   permission?: keyof DoctorPermissions,
   client?: DbClient,
   ownershipLockMode?: "nowait",
+  cephAction?: "read" | "write" | "print",
 ): Promise<boolean> {
   if (client && session.expiresAt < Date.now()) return false;
-  if (session.role === "admin" || session.role === "reception") return true;
+  if (session.role === "admin") return true;
+  // Reception may upload external documents when permitted, but never read clinical media.
+  // Keep administrative and per-patient collection access unchanged.
+  if (session.role === "reception") {
+    if (permission === "canViewXrays") return false;
+    if (permission === "canUploadXrays") {
+      const allowed = await hasLiveReceptionPermission(session, "canUploadXrays", client);
+      return allowed && (!client || session.expiresAt >= Date.now());
+    }
+    return true;
+  }
   /* (P0-F) المساعد السريري: مرضى زيارات اليوم وحدهم — وبلا صلاحيات طبيبٍ إضافية (مدفوعات، أشعة…). */
   if (session.role === "assistant") {
     if (permission) return false;
@@ -24,8 +36,14 @@ export async function canAccessPatient(
     const user = client ? await findUserByUsername(session.username, client) : await findUserByUsername(session.username);
     if (!user || !user.isActive || (client && session.expiresAt < Date.now())) return false;
     if (permission && user.permissions?.[permission] !== true) return false;
-    if (user.permissions?.canViewAllPatients) return true;
+    if (cephAction && (
+      user.permissions?.blockOrthoWorkspaceRead === true ||
+      (cephAction === "write" && (user.permissions?.blockOrthoWorkspaceEdit === true || user.permissions?.blockOrthoMeasurements === true)) ||
+      (cephAction === "print" && user.permissions?.blockOrthoPrint === true)
+    )) return false;
+    // An all-patient grant never substitutes for a current clinician linkage.
     if (!user.partyId) return false;
+    if (user.permissions?.canViewAllPatients === true) return true;
     const allowed = await (client ? (ownershipLockMode ? doctorOwnsPatient(user.partyId, patientId, client, ownershipLockMode) : doctorOwnsPatient(user.partyId, patientId, client)) : doctorOwnsPatient(user.partyId, patientId));
     return allowed && (!client || session.expiresAt >= Date.now());
   } catch (error) {
@@ -43,5 +61,6 @@ export async function canAccessPatient(
  */
 export async function canViewPatientMoney(session: SessionPayload, patientId: number): Promise<boolean> {
   if (session.role === "doctor") return canAccessPatient(session, patientId, "canViewPatientPayments");
+  if (session.role === "reception") return hasLiveReceptionPermission(session, "canViewPatientPayments");
   return canViewMoney(session.role);
 }

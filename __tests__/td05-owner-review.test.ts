@@ -44,6 +44,13 @@ const adminSession = { userId: 1, username: "ownrev", role: "admin" };
 
 beforeAll(async () => {
   await ensureSchema();
+  const { rows: [adminRow] } = await getPool().query<{ id: number }>(
+    `INSERT INTO users (username, display_name, password_hash, role, is_active, permissions)
+     VALUES ('ownrev', 'مشرف مراجعة اصطناعي', 'synthetic-no-login', 'admin', true, '{}')
+     ON CONFLICT (username) DO UPDATE SET is_active = true, role = 'admin', permissions = '{}'
+     RETURNING id`,
+  );
+  adminSession.userId = Number(adminRow.id);
   // (DOCATTR-1) التوقيع يتطلب طبيبًا معالجًا — الزيارات هنا لطبيبٍ واحد.
   await getPool().query(`INSERT INTO parties (kind, name) VALUES ('doctor', 'د. اختبار التوقيع')`);
   await openShift({ openedBy: "ownrev", opening: { YER: 0, SAR: 0, USD: 0 } });

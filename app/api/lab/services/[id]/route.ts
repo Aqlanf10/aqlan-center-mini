@@ -9,6 +9,7 @@ import {
 } from "@/lib/db";
 import { isAdmin } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import type { LabServiceCategory, LabToothScope } from "@/lib/lab";
 
 export const dynamic = "force-dynamic";
@@ -49,6 +50,9 @@ export async function PATCH(
   if (!session) return denied();
   if (!isAdmin(session.role)) {
     return NextResponse.json({ message: "تعديل دليل خدمات المختبر للمدير وحده." }, { status: 403 });
+  }
+  if (!(await hasLiveStaffRolePermission(session, "canManageLabServices"))) {
+    return staffRolePermissionDenied(session.role, "canManageLabServices");
   }
 
   const { id: rawId } = await params;
@@ -168,6 +172,9 @@ export async function DELETE(
   if (!session) return denied();
   if (!isAdmin(session.role)) {
     return NextResponse.json({ message: "حذف أو تعطيل خدمات المختبر للمدير وحده." }, { status: 403 });
+  }
+  if (!(await hasLiveStaffRolePermission(session, "canManageLabServices"))) {
+    return staffRolePermissionDenied(session.role, "canManageLabServices");
   }
 
   const { id: rawId } = await params;

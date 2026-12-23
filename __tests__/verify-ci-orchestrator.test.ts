@@ -38,6 +38,14 @@ describe("مُنسِّق رحلات التحقق", () => {
     expect(summarize(results)).toBe(1);
   });
 
+  it("يشغّل رحلة TypeScript بمحمّل المشروع المحلي", async () => {
+    const results = await runJourneys([
+      { phase: 1, name: "TypeScript", script: "__tests__/fixtures/passing-journey.mts", needsPostgres: false },
+    ], { postgresAvailable: false });
+
+    expect(results[0]).toMatchObject({ status: "PASS", code: 0 });
+  }, 60_000);
+
   it("كل سكربت verify:* في package.json مسجَّلٌ في المُنسِّق", () => {
     const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
     const declared = Object.entries(pkg.scripts as Record<string, string>)

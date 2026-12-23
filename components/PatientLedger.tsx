@@ -3,18 +3,26 @@
 import { invoiceOfferedPrice, INVOICE_ZERO_CONVERSION_MESSAGE } from "@/lib/invoice-price-quote";
 
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import {Calculator, FileText, Link2, Plus, Save, Trash2} from "lucide-react";
+import {AlertTriangle, Calculator, FileText, Link2, Plus, Save, ShieldCheck, Trash2} from "lucide-react";
 import { CURRENCIES, CURRENCY_LABEL, CLINIC_BASE_CURRENCY, balanceText, formatAmount, formatMoney, invoiceNet, isCurrency, parseAmount, type Balance, type Currency } from "@/lib/money";
+import type { PatientInsuranceSummary } from "@/lib/insurance";
+import { InsuranceApprovalDialog } from "./InsuranceApprovalDialog";
 import { useSession } from "./SessionProvider";
+import { OwnerRecordActionMenu } from "./owner/OwnerRecordActionMenu";
 import { OpeningCorrectionPreview } from "./OpeningCorrectionPreview";
-import { canHandleMoney, isAdmin } from "@/lib/roles";
+import { PatientStatementDialog } from "./PatientStatementDialog";
+import { canHandleMoney, canViewMoney, isAdmin } from "@/lib/roles";
 import { formatClinicDate } from "@/lib/clinic-clock";
 import { friendlyDateLong } from "@/lib/reminders";
 import { PLAN_STATUS_LABEL } from "@/lib/plans";
 import { ServiceSelect } from "./ServiceSelect";
 import { CollectPaymentModal } from "./CollectPaymentModal";
+import { InvoiceCancellation } from "./InvoiceCancellation";
 import { InvoiceCorrection } from "./InvoiceCorrection";
 import { restoreInvoiceRevision, type InvoiceRevisionCommand } from "@/lib/invoice-revision-view";
+import { InvoiceArchive, InvoiceArchiveList } from "./InvoiceArchive";
+import { InvoiceAddService } from "./InvoiceAddService";
+import { restoreInvoiceMaintenance, type InvoiceMaintenanceCommand } from "@/lib/invoice-maintenance-view";
 import { ReceiptCorrection, ReceiptCorrectionTrigger } from "./ReceiptCorrection";
 import { ReceiptProvenance } from "./ReceiptProvenance";
 import { receiptProvenanceFor } from "@/lib/receipt-provenance";
@@ -82,9 +90,10 @@ interface Invoice {
   patientId?: number;
   totalMinor: number; discountMinor: number; note: string | null; createdAt: string; items: InvoiceItem[];
   baseCurrency: Currency;
+  insuranceApprovedMinor?: number;
 }
 interface Payment {
-  id: number; receiptNumber: string; invoiceId: number | null; kind: "payment" | "refund";
+  id: number; canPrint?: boolean; receiptNumber: string; invoiceId: number | null; kind: "payment" | "refund";
   amountMinor: number; currency: Currency; exchangeRate: number; baseAmountMinor: number;
   method: string; note: string | null; createdAt: string;
   planId?: number | null; openingCurrency?: Currency | null;
@@ -116,6 +125,9 @@ interface Ledger {
   openings?: OpeningBalance[];
   /** (DAY1) من يضيف/يعدّل الرصيد السابق — من الخادم. */
   openingAccess?: { add: boolean; edit: boolean };
+  canCollect?: boolean;
+  canPrintOwnReceipts?: boolean;
+  canCancelMistakenInvoices?: boolean;
   balance: Balance; baseCurrency: Currency; plans: PlanSummary[];
   /* (TD-05) أرصدة مستقلة لكل عملة — الرصيد المفرد القديم هو دلو العملة الأساسية. */
   balances?: Record<Currency, Balance>;
@@ -129,6 +141,13 @@ interface Ledger {
   legacyArrangementAccess?: { manage: boolean };
   /** Server-owned, canonical evidence. Absence says nothing about settlement. */
   installmentRecovery?: unknown;
+  /** Documented insurer approvals, per-invoice splits, and patient credit balance alerts. */
+  insurance?: PatientInsuranceSummary;
+  /** Read-only summary of unallocated advance balances for matching invoice repayment schedules. */
+  availableAdvances?: {
+    generalYerMinor: number;
+    byPlanId: Record<string, { currency: Currency; availableMinor: number }>;
+  };
 }
 
 const STATUS_LABEL: Record<Invoice["status"], string> = {
@@ -232,6 +251,13 @@ function isLedgerRead(value: unknown): value is Ledger {
     || !value.legacyBalanceArrangements.every(isLegacyArrangement))) return false;
   if (value.legacyOpeningPositions !== undefined && (!Array.isArray(value.legacyOpeningPositions)
     || !value.legacyOpeningPositions.every(isLegacyOpening))) return false;
+  if (value.canCancelMistakenInvoices !== undefined && typeof value.canCancelMistakenInvoices !== "boolean") return false;
+  if (value.availableAdvances !== undefined) {
+    if (!record(value.availableAdvances) || !signedMinor(value.availableAdvances.generalYerMinor)
+      || !record(value.availableAdvances.byPlanId)
+      || !Object.values(value.availableAdvances.byPlanId).every((entry) =>
+        record(entry) && isCurrency(entry.currency) && signedMinor(entry.availableMinor))) return false;
+  }
   return value.legacyArrangementAccess === undefined || (record(value.legacyArrangementAccess)
     && typeof value.legacyArrangementAccess.manage === "boolean");
 }
@@ -342,7 +368,13 @@ function restoreInvoiceCommand(command: FinancialCommand, patientId: number): In
   return { ...(value as unknown as InvoiceCommandState), outcome: "uncertain", editing: false };
 }
 
+const ignoreDebtHold = () => {};
+
 interface PatientLedgerProps {
+  receptionSchedules?: boolean;
+  receptionCanCollect?: boolean;
+  receptionCanPrintOwnReceipts?: boolean;
+  bookingVersion?: number;
   patientId: number;
   /** Trusted calling visit context; independent entry leaves this undefined. */
   visitId?:number;
@@ -354,7 +386,7 @@ interface PatientLedgerProps {
   accountDetails?: ReactNode;
 }
 
-export function PatientLedger({ patientId, visitId, selectionContextKey = "", onClinicalChange, entryRequestKey = 0, onEntryRequestConsumed, onNavigationGuardChange, accountDetails }: PatientLedgerProps) {
+export function PatientLedger({ receptionSchedules, receptionCanCollect, receptionCanPrintOwnReceipts, bookingVersion, patientId, visitId, selectionContextKey = "", onClinicalChange, entryRequestKey = 0, onEntryRequestConsumed, onNavigationGuardChange, accountDetails }: PatientLedgerProps) {
   const session = useSession();
   // A fresh patient/principal/permission owner cannot reuse another owner's read.
   const scope = JSON.stringify([patientId, session, visitId??null]);
@@ -364,6 +396,7 @@ export function PatientLedger({ patientId, visitId, selectionContextKey = "", on
   const [revisionRecoveries,setRevisionRecoveries]=useState<ReadonlyMap<string,InvoiceRevisionCommand>>(()=>new Map());
   const [historicalRecoveries,setHistoricalRecoveries]=useState<ReadonlyMap<string,HistoricalCorrectionCommand>>(()=>new Map());
   const [moneyRecoveries,setMoneyRecoveries]=useState<ReadonlyMap<string,DurableMoneyCommand>>(()=>new Map());
+  const [maintenanceRecoveries,setMaintenanceRecoveries]=useState<ReadonlyMap<string,InvoiceMaintenanceCommand>>(()=>new Map());
   const [reconciliationRecoveries, setReconciliationRecoveries] = useState<ReadonlyMap<string, ReconciliationDraft>>(() => new Map());
   const recoveryKey = JSON.stringify([patientId, principal]);
   const recoveryOwner = useMemo(() => ({ scope }), [scope]);
@@ -382,15 +415,17 @@ export function PatientLedger({ patientId, visitId, selectionContextKey = "", on
     const historical=command?.kind==="historical-correction"?restoreHistoricalCorrection(command,patientId,session?.username??""):null;
     const money=command&&(command.kind==="collection"||command.kind==="receipt-correction")?restoreMoneyCommand(command,patientId,session?.username??""):null;
     const reconciliation = command?.kind === "agreement-reconciliation" ? restoreReconciliationCommand(command, patientId, session?.username ?? "") : null;
-    if (command && !invoice && !debt && !revision && !historical && !money && !reconciliation) throw new FinancialRecoveryError("invalid");
+    const maintenance = command?.kind === "invoice-maintenance" ? restoreInvoiceMaintenance(command, patientId, session?.username ?? "") : null;
+    if (command && !invoice && !debt && !revision && !historical && !money && !reconciliation && !maintenance) throw new FinancialRecoveryError("invalid");
     setRecoveries(current => { const next = new Map(current); if (invoice) next.set(recoveryKey, { patientId, principal, command: invoice }); else next.delete(recoveryKey); return next; });
     setDebtRecoveries(current => { const next = new Map(current); if (debt) next.set(recoveryKey, debt); else next.delete(recoveryKey); return next; });
     setRevisionRecoveries(current=>{const next=new Map(current);if(revision)next.set(recoveryKey,revision);else next.delete(recoveryKey);return next;});
     setHistoricalRecoveries(current=>{const next=new Map(current);if(historical)next.set(recoveryKey,historical);else next.delete(recoveryKey);return next;});
     setMoneyRecoveries(current=>{const next=new Map(current);if(money)next.set(recoveryKey,money);else next.delete(recoveryKey);return next;});
     setReconciliationRecoveries(current => { const next = new Map(current); if (reconciliation) next.set(recoveryKey, reconciliation); else next.delete(recoveryKey); return next; });
+    setMaintenanceRecoveries(current => { const next = new Map(current); if (maintenance) next.set(recoveryKey, maintenance); else next.delete(recoveryKey); return next; });
     setRestoredCommandKey(invoice ? command!.key : "");
-  }, [patientId, principal, recoveryKey, recoveryOwner, session?.username, setRecoveries, setDebtRecoveries,setRevisionRecoveries,setHistoricalRecoveries,setMoneyRecoveries]);
+  }, [patientId, principal, recoveryKey, recoveryOwner, session?.username, setRecoveries, setDebtRecoveries,setRevisionRecoveries,setHistoricalRecoveries,setMoneyRecoveries,setReconciliationRecoveries,setMaintenanceRecoveries]);
   useEffect(() => {
     if (!session?.username) return;
     let active = true,generation=0;
@@ -428,7 +463,18 @@ export function PatientLedger({ patientId, visitId, selectionContextKey = "", on
   const recovery = recoveries.get(recoveryKey) ?? null;
   const reconciliationRecovery = reconciliationRecoveries.get(recoveryKey) ?? null;
   if (!session) return <p role="status" className="p-4 text-sm text-slate-500">غير مصرّح لك بعرض حساب المريض.</p>;
-  return <PatientLedgerContent key={scope} reconciliationRecovery={reconciliationRecovery} patientId={patientId} visitId={visitId} selectionContextKey={selectionContextKey} onClinicalChange={onClinicalChange} entryRequestKey={entryRequestKey} onEntryRequestConsumed={onEntryRequestConsumed} onNavigationGuardChange={onNavigationGuardChange}
+  const changeDebtRecovery = (command: DebtRepaymentCommand | null) =>{
+      if(recoveryLifetime.current.owner!==recoveryOwner||!recoveryLifetime.current.active)return;
+      setDebtRecoveries(current=>{const next=new Map(current);if(command)next.set(recoveryKey,command);else next.delete(recoveryKey);return next;});
+  };
+  if (receptionSchedules) {
+    const held = !!(recovery || moneyRecoveries.get(recoveryKey) || historicalRecoveries.get(recoveryKey)
+      || revisionRecoveries.get(recoveryKey) || reconciliationRecovery || maintenanceRecoveries.get(recoveryKey));
+    return <DebtRepaymentPanel key={scope} patientId={patientId} refreshKey={patientId} receptionCanCollect={receptionCanCollect} receptionCanPrintOwnReceipts={receptionCanPrintOwnReceipts} financialRecovery={financialRecovery}
+      recovery={debtRecoveries.get(recoveryKey) ?? null} onRecoveryChange={changeDebtRecovery} onHold={ignoreDebtHold}
+      enabled={session.role === "reception" && financialRecovery.ready && !held} onChanged={onClinicalChange ?? ignoreDebtHold} />;
+  }
+  return <PatientLedgerContent key={scope} bookingVersion={bookingVersion} reconciliationRecovery={reconciliationRecovery} patientId={patientId} visitId={visitId} selectionContextKey={selectionContextKey} onClinicalChange={onClinicalChange} entryRequestKey={entryRequestKey} onEntryRequestConsumed={onEntryRequestConsumed} onNavigationGuardChange={onNavigationGuardChange}
     accountDetails={accountDetails} financialRecovery={financialRecovery} restoredCommandKey={restoredCommandKey}
     debtRecovery={debtRecoveries.get(recoveryKey)??null}
     moneyRecovery={moneyRecoveries.get(recoveryKey)??null} onMoneyRecoveryChange={command=>{
@@ -440,15 +486,17 @@ export function PatientLedger({ patientId, visitId, selectionContextKey = "", on
       if(recoveryLifetime.current.owner!==recoveryOwner||!recoveryLifetime.current.active)return;
       setHistoricalRecoveries(current=>{const next=new Map(current);if(command)next.set(recoveryKey,command);else next.delete(recoveryKey);return next;});
     }}
+    maintenanceRecovery={maintenanceRecoveries.get(recoveryKey)??null}
+    onMaintenanceRecoveryChange={command=>{
+      if(recoveryLifetime.current.owner!==recoveryOwner||!recoveryLifetime.current.active)return;
+      setMaintenanceRecoveries(current=>{const next=new Map(current);if(command)next.set(recoveryKey,command);else next.delete(recoveryKey);return next;});
+    }}
     revisionRecovery={revisionRecoveries.get(recoveryKey)??null}
     onRevisionRecoveryChange={command=>{
       if(recoveryLifetime.current.owner!==recoveryOwner||!recoveryLifetime.current.active)return;
       setRevisionRecoveries(current=>{const next=new Map(current);if(command)next.set(recoveryKey,command);else next.delete(recoveryKey);return next;});
     }}
-    onDebtRecoveryChange={command=>{
-      if(recoveryLifetime.current.owner!==recoveryOwner||!recoveryLifetime.current.active)return;
-      setDebtRecoveries(current=>{const next=new Map(current);if(command)next.set(recoveryKey,command);else next.delete(recoveryKey);return next;});
-    }}
+    onDebtRecoveryChange={changeDebtRecovery}
     recovery={recovery?.patientId === patientId && recovery.principal === principal ? recovery.command : null}
     onRecoveryChange={command => {
       if (recoveryLifetime.current.owner !== recoveryOwner || !recoveryLifetime.current.active) return;
@@ -456,7 +504,7 @@ export function PatientLedger({ patientId, visitId, selectionContextKey = "", on
     }} />;
 }
 
-function PatientLedgerContent({ reconciliationRecovery, patientId, visitId, selectionContextKey = "", onClinicalChange, entryRequestKey = 0, onEntryRequestConsumed, onNavigationGuardChange, recovery, onRecoveryChange, debtRecovery,onDebtRecoveryChange,revisionRecovery,onRevisionRecoveryChange,historicalRecovery,onHistoricalRecoveryChange,moneyRecovery,onMoneyRecoveryChange,accountDetails,financialRecovery,restoredCommandKey }: PatientLedgerProps & { reconciliationRecovery: ReconciliationDraft | null; recovery: InvoiceCommandState | null; onRecoveryChange: (command: InvoiceCommandState | null) => void;debtRecovery:DebtRepaymentCommand|null;onDebtRecoveryChange:(command:DebtRepaymentCommand|null)=>void;financialRecovery:FinancialRecoveryControl;restoredCommandKey:string;moneyRecovery:DurableMoneyCommand|null;onMoneyRecoveryChange:(command:DurableMoneyCommand|null)=>void;historicalRecovery:HistoricalCorrectionCommand|null;onHistoricalRecoveryChange:(command:HistoricalCorrectionCommand|null)=>void;revisionRecovery:InvoiceRevisionCommand|null;onRevisionRecoveryChange:(command:InvoiceRevisionCommand|null)=>void }) {
+function PatientLedgerContent({ reconciliationRecovery, bookingVersion, patientId, visitId, selectionContextKey = "", onClinicalChange, entryRequestKey = 0, onEntryRequestConsumed, onNavigationGuardChange, recovery, onRecoveryChange, debtRecovery,onDebtRecoveryChange,maintenanceRecovery,onMaintenanceRecoveryChange,revisionRecovery,onRevisionRecoveryChange,historicalRecovery,onHistoricalRecoveryChange,moneyRecovery,onMoneyRecoveryChange,accountDetails,financialRecovery,restoredCommandKey }: PatientLedgerProps & { reconciliationRecovery: ReconciliationDraft | null; recovery: InvoiceCommandState | null; onRecoveryChange: (command: InvoiceCommandState | null) => void;debtRecovery:DebtRepaymentCommand|null;onDebtRecoveryChange:(command:DebtRepaymentCommand|null)=>void;financialRecovery:FinancialRecoveryControl;restoredCommandKey:string;moneyRecovery:DurableMoneyCommand|null;onMoneyRecoveryChange:(command:DurableMoneyCommand|null)=>void;historicalRecovery:HistoricalCorrectionCommand|null;onHistoricalRecoveryChange:(command:HistoricalCorrectionCommand|null)=>void;maintenanceRecovery:InvoiceMaintenanceCommand|null;onMaintenanceRecoveryChange:(command:InvoiceMaintenanceCommand|null)=>void;revisionRecovery:InvoiceRevisionCommand|null;onRevisionRecoveryChange:(command:InvoiceRevisionCommand|null)=>void }) {
   // (TD-05) الأساس دستوري من الكود.
   const fallbackBase: Currency = CLINIC_BASE_CURRENCY;
 
@@ -478,16 +526,21 @@ function PatientLedgerContent({ reconciliationRecovery, patientId, visitId, sele
   /* (FIN-2) الفاتورة المفتوحة للتصحيح الآن، ورسالة نجاح التصحيح. */
   const [historicalCorrecting,setHistoricalCorrecting]=useState<HistoricalDocumentView|null>(null);
   const [correcting, setCorrecting] = useState<number | null>(null);
+  const [cancelledOnly, setCancelledOnly] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   /* (RC-1) سند القبض المفتوح للتصحيح الآن. */
   const [correctingReceipt, setCorrectingReceipt] = useState<number | null>(null);
+  const [approvalInvoice, setApprovalInvoice] = useState<Invoice | null>(null);
+  const [maintenanceOpen, setMaintenanceOpen] = useState<{ operation: "archive" | "add-service"; invoiceId: number } | null>(null);
+  const [archiveListOpen, setArchiveListOpen] = useState(false);
+  const maintenanceActive = !!maintenanceRecovery || !!maintenanceOpen;
 
   const base = ledger?.baseCurrency ?? fallbackBase;
   /* (DAY1 — قرار المالك) الاستقبال يضيف الرصيد السابق، والتعديل والحذف للمدير. */
   const canAddOpening = ledger?.openingAccess?.add ?? admin;
   const canEditOpening = ledger?.openingAccess?.edit ?? admin;
   const canAddLegacy = !loading && !error && ledger?.openingAccess?.add === true;
-  const canStartTreatment = financialRecovery.ready && !moneyRecovery && !historicalRecovery && !historicalCorrecting && !revisionRecovery && correcting===null && !loading && !error && !!session && canHandleMoney(session.role);
+  const canStartTreatment = !maintenanceActive && financialRecovery.ready && !moneyRecovery && !historicalRecovery && !historicalCorrecting && !revisionRecovery && correcting===null && !loading && !error && !!session && canHandleMoney(session.role);
   const readRef = useRef({ active: false, authorized: false, generation: 0, controller: null as AbortController | null });
   const writePending = useRef(false);
   const invoiceUnresolved = useRef(false);
@@ -495,7 +548,7 @@ function PatientLedgerContent({ reconciliationRecovery, patientId, visitId, sele
   const holdDebt=useCallback((held:boolean)=>{debtHeld.current=held;},[]);
   const consumedEntryRequest = useRef(0);
   const hasEntryDraft = mode === "invoice" || mode === "legacy" || mode === "opening";
-  const financialBlocked = !financialRecovery.ready || !!recovery || !!debtRecovery || !!revisionRecovery || correcting!==null || !!historicalRecovery || !!historicalCorrecting || !!moneyRecovery;
+  const financialBlocked = maintenanceActive || !financialRecovery.ready || !!recovery || !!debtRecovery || !!revisionRecovery || correcting!==null || !!historicalRecovery || !!historicalCorrecting || !!moneyRecovery;
   const shownRestoredKey=useRef("");
   useEffect(() => {
     if (recovery && restoredCommandKey && shownRestoredKey.current !== restoredCommandKey) {
@@ -503,27 +556,27 @@ function PatientLedgerContent({ reconciliationRecovery, patientId, visitId, sele
     }
   }, [recovery, restoredCommandKey]);
   const canLeave = useCallback(() => {
-    return canLeaveTreatmentEntry({ active: readRef.current.active, pending: !!moneyRecovery || !!historicalRecovery || !!revisionRecovery || debtHeld.current || !!debtRecovery&&debtRecovery.outcome!=="refused" || writePending.current || invoiceUnresolved.current || !!recovery && !recovery.editing || busy, hasDraft: hasEntryDraft || correcting!==null || !!historicalCorrecting },
+    return canLeaveTreatmentEntry({ active: readRef.current.active, pending: !!maintenanceRecovery || !!moneyRecovery || !!historicalRecovery || !!revisionRecovery || debtHeld.current || !!debtRecovery&&debtRecovery.outcome!=="refused" || writePending.current || invoiceUnresolved.current || !!recovery && !recovery.editing || busy, hasDraft: maintenanceOpen !== null || hasEntryDraft || correcting!==null || !!historicalCorrecting },
       () => window.confirm("هناك مسودة فاتورة أو اتفاق غير محفوظة. مغادرة الشاشة لا تلغي طلبًا سبق إرساله. هل تريد المغادرة؟"));
-  }, [busy, hasEntryDraft, recovery,debtRecovery,revisionRecovery,correcting,historicalRecovery,historicalCorrecting,moneyRecovery]);
+  }, [busy, hasEntryDraft, recovery,debtRecovery,revisionRecovery,correcting,historicalRecovery,historicalCorrecting,moneyRecovery,maintenanceRecovery,maintenanceOpen]);
   useLayoutEffect(() => onNavigationGuardChange?.(canLeave), [canLeave, onNavigationGuardChange]);
   useEffect(() => {
-    if (entryRequestKey <= consumedEntryRequest.current || revisionRecovery || correcting!==null || historicalRecovery || historicalCorrecting || moneyRecovery) return;
+    if (maintenanceActive || entryRequestKey <= consumedEntryRequest.current || revisionRecovery || correcting!==null || historicalRecovery || historicalCorrecting || moneyRecovery) return;
     consumedEntryRequest.current = entryRequestKey;
     setLinkNotice(null); setNotice(null);
     setMode(recovery ? isHistoricalRecovery(recovery) ? "legacy" : "invoice" : "entry");
     onEntryRequestConsumed?.(entryRequestKey);
-  }, [entryRequestKey, onEntryRequestConsumed, recovery,revisionRecovery,correcting,historicalRecovery,historicalCorrecting,moneyRecovery]);
+  }, [entryRequestKey, onEntryRequestConsumed, recovery,revisionRecovery,correcting,historicalRecovery,historicalCorrecting,moneyRecovery,maintenanceActive]);
   useEffect(() => {
     const beforeUnload = (event: BeforeUnloadEvent) => {
-      if (!moneyRecovery&&!historicalRecovery&&!historicalCorrecting&&!revisionRecovery&&correcting===null&&!debtHeld.current&&!debtRecovery&&!writePending.current && !invoiceUnresolved.current && !recovery && !hasEntryDraft) return;
+      if (!maintenanceActive&&!moneyRecovery&&!historicalRecovery&&!historicalCorrecting&&!revisionRecovery&&correcting===null&&!debtHeld.current&&!debtRecovery&&!writePending.current && !invoiceUnresolved.current && !recovery && !hasEntryDraft) return;
       event.preventDefault(); event.returnValue = "";
     };
     window.addEventListener("beforeunload", beforeUnload);
     return () => window.removeEventListener("beforeunload", beforeUnload);
-  }, [hasEntryDraft, recovery,debtRecovery,revisionRecovery,correcting,historicalRecovery,historicalCorrecting,moneyRecovery]);
+  }, [hasEntryDraft, recovery,debtRecovery,revisionRecovery,correcting,historicalRecovery,historicalCorrecting,moneyRecovery,maintenanceActive]);
   const changeMode = (next: typeof mode) => {
-    if (!readRef.current.active || moneyRecovery || historicalRecovery || historicalCorrecting || revisionRecovery || correcting!==null || debtHeld.current || writePending.current || invoiceUnresolved.current || busy || (next !== "none" && (loading || error))) return;
+    if (maintenanceActive || !readRef.current.active || moneyRecovery || historicalRecovery || historicalCorrecting || revisionRecovery || correcting!==null || debtHeld.current || writePending.current || invoiceUnresolved.current || busy || (next !== "none" && (loading || error))) return;
     if (next === mode) return;
     if (hasEntryDraft && !canLeave()) return;
     // A newly admitted draft may stop at preview refusal without ever sending a write.
@@ -547,7 +600,7 @@ function PatientLedgerContent({ reconciliationRecovery, patientId, visitId, sele
         const nextServices: unknown = await response.json();
         if (current() && Array.isArray(nextServices)) setServices(nextServices);
       }).catch(() => {});
-      const ledgerResponse = await fetch(`/api/patients/${patientId}/ledger`, { cache: "no-store", signal: controller.signal });
+      const ledgerResponse = await fetch(`/api/patients/${patientId}/ledger${session?.role === "reception" ? "?view=account" : ""}`, { cache: "no-store", signal: controller.signal });
       if (!current()) return;
       // Retire denied data before awaiting an error body that may never arrive.
       if (!ledgerResponse.ok) {
@@ -566,7 +619,25 @@ function PatientLedgerContent({ reconciliationRecovery, patientId, visitId, sele
     } finally {
       if (current()) setLoading(false);
     }
-  }, [patientId]);
+  }, [patientId, session?.role]);
+
+  const maintenanceSelection = maintenanceRecovery ?? maintenanceOpen;
+  const handleMaintenanceSuccess = () => {
+    if (!maintenanceSelection) return;
+    setMaintenanceOpen({ operation: maintenanceSelection.operation, invoiceId: maintenanceSelection.invoiceId });
+    void load();
+    onClinicalChange?.();
+  };
+  const maintenanceProps = {
+    patientId,
+    invoiceId: maintenanceSelection?.invoiceId ?? 0,
+    actor: session?.username ?? "",
+    allowed: admin && financialRecovery.ready && !loading && !error,
+    recovery: maintenanceRecovery,
+    onRecoveryChange: onMaintenanceRecoveryChange,
+    onCancel: () => setMaintenanceOpen(null),
+    onSuccess: handleMaintenanceSuccess,
+  };
 
   const notifyFinancialChange = useCallback(() => {
     if (readRef.current.active) onClinicalChange?.();
@@ -576,7 +647,7 @@ function PatientLedgerContent({ reconciliationRecovery, patientId, visitId, sele
     const lifetime = readRef.current; lifetime.active = true;
     void load();
     return () => { lifetime.active = false; lifetime.generation++; lifetime.controller?.abort(); };
-  }, [load]);
+  }, [load, bookingVersion]);
 
   const send = useCallback(async (run: (signal?: AbortSignal) => Promise<Response>, inspect?: (response: Response, payload: unknown) => boolean, boundedInvoice = false) => {
     if (writePending.current || busy || !financialRecovery.ready || !readRef.current.active || !readRef.current.authorized) return null;
@@ -587,7 +658,7 @@ function PatientLedgerContent({ reconciliationRecovery, patientId, visitId, sele
     const retireDenied = (response: Response) => {
       if (!readRef.current.active || response.status !== 401 && response.status !== 403) return;
       readRef.current.authorized = false; readRef.current.generation++; readRef.current.controller?.abort();
-      setLedger(null); setServices([]); setCollectOpen(false); setCorrecting(null); setCorrectingReceipt(null);
+      setLedger(null); setServices([]); setCollectOpen(false); setCorrecting(null); setCorrectingReceipt(null); setApprovalInvoice(null); setMaintenanceOpen(null);
       setError("انتهت صلاحية قراءة الحساب. أعد تسجيل الدخول ثم تحقّق من الحساب؛ الطلب غير المؤكد محفوظ في هذه الصفحة.");
     };
     try {
@@ -635,28 +706,72 @@ function PatientLedgerContent({ reconciliationRecovery, patientId, visitId, sele
       {ledger && !loading && !error ? (
         /* (TD-05) رصيدٌ لكل عملة ذات نشاط: عملةٌ واحدة تُعرض كما كان دائمًا،
            وعملات اتفاقٍ متعددة تُعرض كلٌّ ببطاقتها الموسومة — لا رقمٌ واحد يمزجها. */
-        activeBalances(ledger).map(({ currency, bucket }) => (
-          <div key={currency} data-testid="account-canonical-balance" data-currency={currency} className={`mb-3 rounded-2xl border-2 p-4 text-center ${
-            bucket.dueMinor > 0 ? "border-amber-300 bg-amber-50"
-              : bucket.dueMinor < 0 ? "border-brand-blue bg-white"
-              : "border-emerald-300 bg-emerald-50"
-          }`}>
-            <p className="text-xl font-extrabold">
-              {bucket.dueMinor === 0 ? "المستحق الحالي مسدّد" : balanceText(bucket, currency)}
-              {activeBalances(ledger).length > 1 ? (
-                <span className="mr-2 rounded-full bg-white/70 px-2 py-0.5 text-[11px] font-bold text-slate-600">
-                  {CURRENCY_LABEL[currency]}
-                </span>
-              ) : null}
-            </p>
-            <p className="mt-1 text-[11px] font-bold text-slate-500">
-              مفوتر {formatMoney(bucket.billedMinor, currency)} · محصّل {formatMoney(bucket.collectedMinor, currency)}
-              {bucket.openingMinor > 0
-                ? ` · رصيد افتتاحي ${formatMoney(bucket.openingMinor, currency)}`
-                : ""}
-            </p>
-          </div>
-        ))
+        <>
+          {ledger.insurance && ledger.insurance.creditBalanceAlerts.length > 0 ? (
+            <div
+              role="alert"
+              data-testid="insurance-credit-balance-alert"
+              className="mb-3 rounded-2xl border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-950"
+            >
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" aria-hidden="true" />
+                <div className="space-y-1">
+                  <p className="font-extrabold">تنبيه رصيد دائن للمريض بعد اعتماد موافقة التأمين</p>
+                  {ledger.insurance.creditBalanceAlerts.map((alert) => (
+                    <p key={alert.invoiceId} className="leading-5">
+                      الفاتورة <span className="font-bold">{alert.invoiceNumber}</span>: دفع المريض{" "}
+                      <span className="font-bold tabular-nums">{formatMoney(alert.patientPaidMinor, alert.currency)}</span>{" "}
+                      بينما حصته بعد موافقة التأمين{" "}
+                      <span className="font-bold tabular-nums">{formatMoney(alert.patientShareMinor, alert.currency)}</span>{" "}
+                      — يوجد رصيد دائن للمريض بمبلغ{" "}
+                      <span className="font-extrabold tabular-nums">{formatMoney(alert.creditMinor, alert.currency)}</span>{" "}
+                      يستدعي التسوية أو إصدار سند مرتجع موثّق دون تعديل السندات السابقة.
+                    </p>
+                  ))}
+                </div>
+              </div>
+            </div>
+          ) : null}
+          {activeBalances(ledger).map(({ currency, bucket }) => {
+            const approvedInsuranceMinor = ledger.insurance?.byCurrency?.[currency]?.approvedMinor ?? 0;
+            const insurerRemainingMinor = ledger.insurance?.byCurrency?.[currency]?.insurerRemainingMinor ?? 0;
+            return (
+              <div key={currency} data-testid="account-canonical-balance" data-currency={currency} className={`mb-3 rounded-2xl border-2 p-4 text-center ${
+                bucket.dueMinor > 0 ? "border-amber-300 bg-amber-50"
+                  : bucket.dueMinor < 0 ? "border-brand-blue bg-white"
+                  : "border-emerald-300 bg-emerald-50"
+              }`}>
+                <p className="text-xl font-extrabold tabular-nums">
+                  {bucket.dueMinor === 0 ? "المستحق الحالي مسدّد" : balanceText(bucket, currency)}
+                  {activeBalances(ledger).length > 1 ? (
+                    <span className="mr-2 rounded-full bg-white/70 px-2 py-0.5 text-[11px] font-bold text-slate-600">
+                      {CURRENCY_LABEL[currency]}
+                    </span>
+                  ) : null}
+                </p>
+                <p className="mt-1 text-[11px] font-bold text-slate-500 tabular-nums">
+                  مفوتر {formatMoney(bucket.billedMinor, currency)}
+                  {approvedInsuranceMinor > 0 ? ` · موافقة تأمين ${formatMoney(approvedInsuranceMinor, currency)}` : ""}
+                  {" · "}{approvedInsuranceMinor > 0 ? "محصّل من المريض" : "محصّل"} {formatMoney(bucket.collectedMinor, currency)}
+                  {bucket.openingMinor > 0
+                    ? ` · رصيد افتتاحي ${formatMoney(bucket.openingMinor, currency)}`
+                    : ""}
+                </p>
+                {approvedInsuranceMinor > 0 ? (
+                  <p className="mt-1 text-[11px] font-bold text-sky-900 tabular-nums">
+                    المطلوب من المريض الآن:{" "}
+                    {bucket.dueMinor > 0
+                      ? formatMoney(bucket.dueMinor, currency)
+                      : bucket.dueMinor < 0
+                        ? `رصيد دائن للمريض ${formatMoney(-bucket.dueMinor, currency)}`
+                        : "لا يوجد متبقٍ على المريض"}
+                    {" · "}المتبقي في ذمة التأمين: {formatMoney(insurerRemainingMinor, currency)}
+                  </p>
+                ) : null}
+              </div>
+            );
+          })}
+        </>
       ) : null}
 
       {ledger && (loading || error) ? <p role="status" data-testid="account-balance-unavailable" className="mb-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm">
@@ -670,14 +785,15 @@ function PatientLedgerContent({ reconciliationRecovery, patientId, visitId, sele
           className="min-h-11 rounded-xl bg-navy-800 px-4 py-2 text-xs font-bold text-white disabled:opacity-50">
           {mode === "entry" || mode === "invoice" || mode === "legacy" ? "إغلاق الفاتورة / الاتفاق" : "فاتورة / اتفاق علاج"}
         </button>
-        <button disabled={financialBlocked} onClick={() => {if(!financialBlocked&&!debtHeld.current&&!invoiceUnresolved.current)setCollectOpen(true);}}
+        {session?.role !== "reception" && <button disabled={financialBlocked} onClick={() => {if(!financialBlocked&&!debtHeld.current&&!invoiceUnresolved.current)setCollectOpen(true);}}
           className="rounded-xl bg-brand-orange px-4 py-2 text-xs font-bold text-white">
           قبض دفعة
-        </button>
+        </button>}
         <a href={`/print/statement/${patientId}`} target="_blank" rel="noopener"
           className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-bold text-navy-800">
           كشف حساب
         </a>
+        <PatientStatementDialog patientId={patientId} buttonLabel="كشف حساب تفاعلي" />
         {canAddOpening ? <AccountSecondaryActions>
           <p className="my-2 max-w-sm text-slate-500">الرصيد السابق دون علاج محدد فقط؛ العلاج السابق للنظام يُسجّل من الفاتورة / الاتفاق.</p>
 
@@ -705,6 +821,7 @@ function PatientLedgerContent({ reconciliationRecovery, patientId, visitId, sele
         <InvoiceForm key={patientId}
           originControl={<TreatmentEntryChoice canAddLegacy={canAddLegacy} activeMode="invoice" disabled={!canStartTreatment || busy || !!recovery} onSelect={changeMode}/>}
           patientId={patientId} visitId={visitId} base={base} services={services} onReloadCatalogue={()=>void load()} busy={busy} selectionContextKey={selectionContextKey}
+          availableAdvances={ledger?.availableAdvances}
           financialRecovery={financialRecovery}
           canChangeDraft={() => financialRecovery.ready && !debtRecovery && readRef.current.active && readRef.current.authorized && !writePending.current}
           onRecoveryHold={value => { invoiceUnresolved.current = value; }}
@@ -755,13 +872,13 @@ function PatientLedgerContent({ reconciliationRecovery, patientId, visitId, sele
           positions={ledger.legacyOpeningPositions} payments={ledger.payments} />
       ) : null}
 
-      {mode==="none"&&session&&canHandleMoney(session.role)?<DebtRepaymentPanel patientId={patientId} refreshKey={ledger}
+      {mode==="none"&&session&&canHandleMoney(session.role)?<DebtRepaymentPanel patientId={patientId} refreshKey={ledger} receptionCanCollect={ledger?.canCollect} receptionCanPrintOwnReceipts={ledger?.canPrintOwnReceipts}
         financialRecovery={financialRecovery}
         recovery={debtRecovery} onRecoveryChange={onDebtRecoveryChange} onHold={holdDebt}
-        enabled={financialRecovery.ready&&!moneyRecovery&&!historicalRecovery&&!historicalCorrecting&&!recovery&&!revisionRecovery&&correcting===null&&!!ledger&&!loading&&!error&&!busy&&mode==="none"} onChanged={()=>{void load();onClinicalChange?.();}}/>:null}
+        enabled={!maintenanceActive&&financialRecovery.ready&&!moneyRecovery&&!historicalRecovery&&!historicalCorrecting&&!recovery&&!revisionRecovery&&correcting===null&&!!ledger&&!loading&&!error&&!busy&&mode==="none"} onChanged={()=>{void load();onClinicalChange?.();}}/>:null}
 
       {mode==="none"&&ledger&&!loading&&!error?<HistoricalDocuments patientId={patientId} refreshKey={ledger} enabled={!financialBlocked&&!busy&&!collectOpen&&correctingReceipt===null} onCorrect={document=>{if(!financialBlocked){setHistoricalCorrecting(document);setNotice(null);}}} />:null}
-      {moneyRecovery?<MoneyCommandRecovery command={moneyRecovery} onDone={(message,paymentId)=>{onMoneyRecoveryChange(null);setNotice(message);if(paymentId!==null)setLastReceiptId(paymentId);void load();notifyFinancialChange();}}/>:null}
+      {moneyRecovery && (session?.role !== "reception" || ledger?.canCollect === true)?<MoneyCommandRecovery command={moneyRecovery} onDone={(message,paymentId)=>{onMoneyRecoveryChange(null);setNotice(message);if(paymentId!==null)setLastReceiptId(paymentId);void load();notifyFinancialChange();}}/>:null}
       {admin&&(historicalRecovery||historicalCorrecting)?<HistoricalCorrection key={historicalRecovery?.documentId??historicalCorrecting!.id}
         original={historicalRecovery?.original??historicalCorrecting!} recovery={historicalRecovery} onRecoveryChange={onHistoricalRecoveryChange} financialRecovery={financialRecovery}
         onCancel={()=>setHistoricalCorrecting(null)} onDone={message=>{setHistoricalCorrecting(null);setNotice(message);void load();onClinicalChange?.();}}/>:null}
@@ -776,7 +893,7 @@ function PatientLedgerContent({ reconciliationRecovery, patientId, visitId, sele
         />
       ) : null}
 
-      {lastReceiptId ? (
+      {lastReceiptId && (session?.role !== "reception" || ledger?.payments.some(p => p.id === lastReceiptId && p.canPrint === true)) ? (
         <div className="mb-3 rounded-2xl border border-emerald-300 bg-emerald-50 p-3 text-center">
           <p className="mb-2 text-sm font-bold text-emerald-800">سُجّلت الدفعة.</p>
           <a href={`/print/receipt/${lastReceiptId}`} target="_blank" rel="noopener"
@@ -840,6 +957,24 @@ function PatientLedgerContent({ reconciliationRecovery, patientId, visitId, sele
             dueMinor: Math.min(opening.amountMinor, ledger?.balances?.[opening.currency as Currency]?.dueMinor ?? 0),
           }))}
       />
+
+      {approvalInvoice ? (
+        <InsuranceApprovalDialog
+          invoiceId={approvalInvoice.id}
+          invoiceNumber={approvalInvoice.invoiceNumber}
+          invoiceNetMinor={invoiceNet(approvalInvoice)}
+          alreadyApprovedMinor={ledger?.insurance?.byInvoice?.[approvalInvoice.id]?.insuranceApprovedMinor ?? approvalInvoice.insuranceApprovedMinor ?? 0}
+          currency={approvalInvoice.baseCurrency ?? base}
+          todayIso={clinicDateString(new Date(), ledger?.clinicTimeZone ?? CLINIC_ZONE_FALLBACK)}
+          onClose={() => setApprovalInvoice(null)}
+          onSuccess={(msg) => {
+            setApprovalInvoice(null);
+            setNotice(msg);
+            void load();
+            notifyFinancialChange();
+          }}
+        />
+      ) : null}
 
       {mode === "opening" && canAddOpening ? (
         <OpeningForm
@@ -952,69 +1087,317 @@ function PatientLedgerContent({ reconciliationRecovery, patientId, visitId, sele
       ) : null}
 
       <section id="saved-invoices" className="mb-4" aria-label="الفواتير">
-        <h3 className="mb-2 text-sm font-bold">الفواتير ({ledger?.invoices.length ?? 0})</h3>
-        {!ledger?.invoices.length ? (
-          <p className="rounded-2xl border border-slate-200 bg-white p-4 text-center text-sm text-slate-400">لا فواتير.</p>
-        ) : (
-          <ul className="space-y-2">
-            {ledger.invoices.map((invoice) => (
-              <li key={invoice.id} className={`rounded-2xl border p-3 ${
-                invoice.status === "cancelled" ? "border-slate-200 bg-slate-50 opacity-60" : "border-slate-200 bg-white"
-              }`}>
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-sm font-extrabold">{invoice.invoiceNumber}</span>
-                  <span className="flex max-w-full flex-wrap items-start gap-x-1 text-[11px] leading-5 text-slate-500">
-                    <span>{formatClinicDate(invoice.createdAt, ledger.clinicTimeZone ?? CLINIC_ZONE_FALLBACK)} ·</span>
-                    <span className="max-w-full">
-                      <InvoiceSettlementStatus invoice={invoice}
-                        patientId={patientId} evidence={ledger.installmentRecovery}
-                        ready={!loading && !error && ledger.invoices.filter((row) => row.id === invoice.id).length === 1} />
-                    </span>
-                  </span>
-                </div>
-                <ul className="mt-2 space-y-0.5">
-                  {invoice.items.map((item) => (
-                    <li key={item.id} className="flex justify-between gap-2 text-xs text-slate-600">
-                      <span className="truncate">{item.description}{item.quantity > 1 ? ` × ${item.quantity}` : ""}</span>
-                      <span className="shrink-0">{formatMoney(item.totalMinor, invoice.baseCurrency ?? base)}</span>
+        {(() => {
+          const allInvoices = ledger?.invoices ?? [];
+          const visibleInvoices = cancelledOnly
+            ? allInvoices.filter((row) => row.status === "cancelled")
+            : allInvoices;
+          const canCancelMistaken =
+            ledger?.canCancelMistakenInvoices !== undefined
+              ? ledger.canCancelMistakenInvoices === true
+              : session?.permissions?.canCancelMistakenInvoices === true;
+          return (
+            <>
+              <div className="mb-2 flex flex-wrap items-center gap-3">
+                <h3 className="text-sm font-bold">الفواتير ({visibleInvoices.length})</h3>
+                {allInvoices.length > 0 ? (
+                  <label className="flex items-center gap-2 text-xs text-slate-600">
+                    <input
+                      type="checkbox"
+                      checked={cancelledOnly}
+                      onChange={(event) => setCancelledOnly(event.target.checked)}
+                    />
+                    عرض الفواتير الملغاة فقط
+                  </label>
+                ) : null}
+              </div>
+              {!ledger || visibleInvoices.length === 0 ? (
+                <p className="rounded-2xl border border-slate-200 bg-white p-4 text-center text-sm text-slate-400">
+                  {cancelledOnly ? "لا توجد فواتير ملغاة." : "لا فواتير."}
+                </p>
+              ) : (
+                <ul className="space-y-2">
+                  {visibleInvoices.map((invoice) => (
+                    <li
+                      key={invoice.id}
+                      className={`rounded-2xl border p-3 ${
+                        invoice.status === "cancelled"
+                          ? "border-slate-200 bg-slate-50 opacity-60"
+                          : "border-slate-200 bg-white"
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-sm font-extrabold">{invoice.invoiceNumber}</span>
+                        <span className="flex max-w-full flex-wrap items-start gap-x-1 text-[11px] leading-5 text-slate-500">
+                          <span>{formatClinicDate(invoice.createdAt, ledger.clinicTimeZone ?? CLINIC_ZONE_FALLBACK)} ·</span>
+                          <span className="max-w-full">
+                            <InvoiceSettlementStatus
+                              invoice={invoice}
+                              patientId={patientId}
+                              evidence={ledger.installmentRecovery}
+                              ready={!loading && !error && allInvoices.filter((row) => row.id === invoice.id).length === 1}
+                            />
+                          </span>
+                        </span>
+                      </div>
+                      <ul className="mt-2 space-y-0.5">
+                        {invoice.items.map((item) => (
+                          <li key={item.id} className="flex justify-between gap-2 text-xs text-slate-600">
+                            <span className="truncate">
+                              {item.description}
+                              {item.quantity > 1 ? ` × ${item.quantity}` : ""}
+                            </span>
+                            <span className="shrink-0">{formatMoney(item.totalMinor, invoice.baseCurrency ?? base)}</span>
+                          </li>
+                        ))}
+                      </ul>
+                      <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2">
+                        <span className="text-sm font-extrabold">
+                          {formatMoney(Math.max(0, invoice.totalMinor - invoice.discountMinor), invoice.baseCurrency ?? base)}
+                          {invoice.baseCurrency && invoice.baseCurrency !== base ? (
+                            <span className="mr-2 rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-600">
+                              {CURRENCY_LABEL[invoice.baseCurrency]}
+                            </span>
+                          ) : null}
+                          {invoice.discountMinor > 0 ? (
+                            <span className="mr-2 text-[11px] font-bold text-emerald-700">
+                              خصم {formatMoney(invoice.discountMinor, invoice.baseCurrency ?? base)}
+                            </span>
+                          ) : null}
+                        </span>
+                        <div className="flex flex-wrap gap-2">
+                          {session && canHandleMoney(session.role) && invoice.status !== "cancelled"
+                            && (ledger.insurance?.byInvoice?.[invoice.id]?.insuranceApprovedMinor ?? invoice.insuranceApprovedMinor ?? 0) < invoiceNet(invoice) ? (
+                            <button
+                              type="button"
+                              data-testid={`invoice-insurance-approval-${invoice.id}`}
+                              disabled={financialBlocked || mode !== "none" || busy || loading || !!error || collectOpen || correctingReceipt !== null}
+                              onClick={() => {
+                                setNotice(null);
+                                setApprovalInvoice(invoice);
+                              }}
+                              className="inline-flex items-center gap-1 rounded-xl border border-sky-300 bg-sky-50 px-3 py-1.5 text-xs font-bold text-sky-900 disabled:opacity-50"
+                            >
+                              <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                              موافقة تأمين
+                            </button>
+                          ) : null}
+                          {canCancelMistaken && invoice.status !== "cancelled" ? (
+                            <InvoiceCancellation
+                              invoiceId={invoice.id}
+                              invoiceNumber={invoice.invoiceNumber}
+                              disabled={
+                                financialBlocked ||
+                                mode !== "none" ||
+                                busy ||
+                                loading ||
+                                !!error ||
+                                collectOpen ||
+                                correcting !== null ||
+                                correctingReceipt !== null
+                              }
+                              onDone={(message) => {
+                                setNotice(message);
+                                void load();
+                                onClinicalChange?.();
+                              }}
+                              onPermissionDenied={() => {
+                                void load();
+                              }}
+                            />
+                          ) : null}
+                          {admin && invoice.status !== "cancelled" && correcting !== invoice.id ? (
+                            <button
+                              type="button"
+                              disabled={
+                                financialBlocked ||
+                                mode !== "none" ||
+                                busy ||
+                                loading ||
+                                !!error ||
+                                collectOpen ||
+                                correctingReceipt !== null
+                              }
+                              onClick={() => {
+                                if (!financialBlocked) {
+                                  setCorrecting(invoice.id);
+                                  setNotice(null);
+                                }
+                              }}
+                              className="rounded-xl border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-bold text-amber-800"
+                            >
+                              تصحيح الفاتورة
+                            </button>
+                          ) : null}
+                          {admin ? (
+                            <>
+                              {invoice.status !== "cancelled" ? (
+                                <button
+                                  type="button"
+                                  data-testid={`invoice-add-service-btn-${invoice.id}`}
+                                  disabled={
+                                    financialBlocked ||
+                                    mode !== "none" ||
+                                    busy ||
+                                    loading ||
+                                    !!error ||
+                                    collectOpen ||
+                                    correctingReceipt !== null
+                                  }
+                                  onClick={() => {
+                                    if (!financialBlocked) {
+                                      setMaintenanceOpen({ operation: "add-service", invoiceId: invoice.id });
+                                      setNotice(null);
+                                    }
+                                  }}
+                                  className="min-h-11 rounded-xl border border-sky-300 bg-sky-50 px-3 py-1.5 text-xs font-bold text-sky-900"
+                                >
+                                  إضافة خدمة
+                                </button>
+                              ) : null}
+                              <button
+                                type="button"
+                                data-testid={`invoice-archive-btn-${invoice.id}`}
+                                disabled={
+                                  financialBlocked ||
+                                  mode !== "none" ||
+                                  busy ||
+                                  loading ||
+                                  !!error ||
+                                  collectOpen ||
+                                  correctingReceipt !== null
+                                }
+                                onClick={() => {
+                                  if (!financialBlocked) {
+                                    setMaintenanceOpen({ operation: "archive", invoiceId: invoice.id });
+                                    setNotice(null);
+                                  }
+                                }}
+                                className="min-h-11 rounded-xl border border-slate-300 px-3 py-1.5 text-xs font-bold"
+                              >
+                                الأرشفة والاسترجاع
+                              </button>
+                            </>
+                          ) : null}
+                          <a
+                            href={`/print/invoice/${invoice.id}`}
+                            target="_blank"
+                            rel="noopener"
+                            className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-bold text-navy-800"
+                          >
+                            طباعة
+                          </a>
+                          <OwnerRecordActionMenu
+                            entityKind="invoice"
+                            entityId={invoice.id}
+                            entityLabel={invoice.invoiceNumber ?? `#${invoice.id}`}
+                            onCompleted={() => void load()}
+                            onTriggerAlternative={(action) => {
+                              if (financialBlocked) return;
+                              if (action === "archive_deactivate" || action === "archive_or_terminate") {
+                                setMaintenanceOpen({ operation: "archive", invoiceId: invoice.id });
+                              } else if (invoice.status !== "cancelled") {
+                                setCorrecting(invoice.id);
+                              }
+                              setNotice(null);
+                            }}
+                          />
+                        </div>
+                      </div>
+                      {(() => {
+                        const invIns = ledger.insurance?.byInvoice?.[invoice.id];
+                        if (!invIns || invIns.insuranceApprovedMinor <= 0) return null;
+                        return (
+                          <div
+                            data-testid={`invoice-insurance-split-${invoice.id}`}
+                            className="mt-2 rounded-xl border border-sky-200 bg-sky-50/70 p-2.5 text-[11px] text-slate-800"
+                          >
+                            <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+                              <span className="inline-flex items-center gap-1 font-extrabold text-sky-950">
+                                <ShieldCheck className="h-3.5 w-3.5 text-sky-700" aria-hidden="true" />
+                                توزيع الفاتورة بعد موافقة التأمين الموثّقة
+                              </span>
+                              <span className="text-[10px] font-bold text-sky-900">
+                                {invIns.approvals.map((a) => `${a.insurerName} · رقم ${a.approvalNumber} (${a.approvalDate})`).join(" | ")}
+                              </span>
+                            </div>
+                            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 tabular-nums">
+                              <div className="rounded-lg border border-slate-200/80 bg-white px-2 py-1.5">
+                                <span className="block text-[10px] text-slate-500">حصة التأمين المعتمدة</span>
+                                <strong className="text-xs text-sky-900">{formatMoney(invIns.insuranceApprovedMinor, invIns.currency)}</strong>
+                              </div>
+                              <div className="rounded-lg border border-slate-200/80 bg-white px-2 py-1.5">
+                                <span className="block text-[10px] text-slate-500">حصة المريض</span>
+                                <strong className="text-xs text-slate-900">{formatMoney(invIns.patientShareMinor, invIns.currency)}</strong>
+                              </div>
+                              <div className="rounded-lg border border-amber-200 bg-white px-2 py-1.5">
+                                <span className="block text-[10px] text-amber-800">المطلوب من المريض الآن</span>
+                                <strong className="text-xs text-amber-950">{formatMoney(invIns.patientRemainingMinor, invIns.currency)}</strong>
+                              </div>
+                              <div className="rounded-lg border border-slate-200/80 bg-white px-2 py-1.5">
+                                <span className="block text-[10px] text-slate-500">المتبقي على الشركة</span>
+                                <strong className="text-xs text-navy-900">{formatMoney(invIns.insurerRemainingMinor, invIns.currency)}</strong>
+                              </div>
+                            </div>
+                            {invIns.hasCreditBalanceAlert ? (
+                              <p className="mt-1.5 font-bold text-amber-900 tabular-nums">
+                                تنبيه: دفع المريض أكثر من حصته — يوجد رصيد دائن قدره {formatMoney(invIns.patientCreditMinor, invIns.currency)}.
+                              </p>
+                            ) : null}
+                          </div>
+                        );
+                      })()}
+                      {invoice.note && (invoice.note.startsWith("تصحيح للفاتورة") || invoice.note.startsWith("خدمة إضافية مرتبطة بالفاتورة")) ? (
+                        <p className="mt-1 text-[11px] font-bold text-amber-800">{invoice.note}</p>
+                      ) : null}
                     </li>
                   ))}
                 </ul>
-                <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2">
-                  <span className="text-sm font-extrabold">
-                    {formatMoney(Math.max(0, invoice.totalMinor - invoice.discountMinor), invoice.baseCurrency ?? base)}
-                    {invoice.baseCurrency && invoice.baseCurrency !== base ? (
-                      <span className="mr-2 rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-600">
-                        {CURRENCY_LABEL[invoice.baseCurrency]}
-                      </span>
-                    ) : null}
-                    {invoice.discountMinor > 0 ? (
-                      <span className="mr-2 text-[11px] font-bold text-emerald-700">
-                        خصم {formatMoney(invoice.discountMinor, invoice.baseCurrency ?? base)}
-                      </span>
-                    ) : null}
-                  </span>
-                  <span className="flex gap-2">
-                    {admin && invoice.status !== "cancelled" && correcting !== invoice.id ? (
-                      <button type="button" disabled={financialBlocked||mode!=="none"||busy||loading||!!error||collectOpen||correctingReceipt!==null} onClick={() => { if (!financialBlocked) { setCorrecting(invoice.id); setNotice(null); } }}
-                        className="rounded-xl border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-bold text-amber-800">
-                        تصحيح الفاتورة
-                      </button>
-                    ) : null}
-                    <a href={`/print/invoice/${invoice.id}`} target="_blank" rel="noopener"
-                      className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-bold text-navy-800">
-                      طباعة
-                    </a>
-                  </span>
-                </div>
-                {invoice.note && invoice.note.startsWith("تصحيح للفاتورة") ? (
-                  <p className="mt-1 text-[11px] font-bold text-amber-800">{invoice.note}</p>
-                ) : null}
-              </li>
-            ))}
-          </ul>
-        )}
+              )}
+            </>
+          );
+        })()}
       </section>
+
+      {session && canViewMoney(session.role) ? (
+        archiveListOpen ? (
+          <InvoiceArchiveList
+            patientId={patientId}
+            refreshKey={ledger}
+            canManage={admin && !financialBlocked && mode === "none" && !busy && !loading && !error && !collectOpen && correctingReceipt === null}
+            onOpen={(invoiceId) => {
+              if (!financialBlocked) setMaintenanceOpen({ operation: "archive", invoiceId });
+            }}
+          />
+        ) : (
+          <section
+            className="my-4 rounded-2xl border border-slate-200 bg-white p-4"
+            aria-label="أرشيف الفواتير"
+            data-testid="invoice-archive-section"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-bold">أرشيف الفواتير</span>
+              <button
+                type="button"
+                data-testid="invoice-archive-load-btn"
+                onClick={() => setArchiveListOpen(true)}
+                className="min-h-10 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-bold text-slate-800 hover:bg-slate-50"
+              >
+                عرض أرشيف الفواتير
+              </button>
+            </div>
+            <p className="mt-2 text-xs text-slate-500">
+              الفواتير المؤرشفة تبقى ضمن إجمالي الحساب وكشف المريض وقائمة الفواتير الكاملة أعلاه.
+            </p>
+          </section>
+        )
+      ) : null}
+
+      {admin && maintenanceActive && maintenanceSelection ? (
+        maintenanceSelection.operation === "archive"
+          ? <InvoiceArchive key={`archive:${maintenanceSelection.invoiceId}`} {...maintenanceProps} />
+          : <InvoiceAddService key={`add-service:${maintenanceSelection.invoiceId}`} {...maintenanceProps} />
+      ) : null}
 
       {admin&&(revisionRecovery||correcting!==null)?<InvoiceCorrection key={revisionRecovery?.invoiceId??correcting!}
         patientId={patientId} invoiceId={revisionRecovery?.invoiceId??correcting!} recovery={revisionRecovery}
@@ -1051,10 +1434,22 @@ function PatientLedgerContent({ reconciliationRecovery, patientId, visitId, sele
                       onClick={() => { if (!financialBlocked) { setCorrectingReceipt(payment.id); setNotice(null); } }}
                       className="rounded-xl border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-bold text-amber-800" />
                   ) : null}
-                  <a href={`/print/receipt/${payment.id}`} target="_blank" rel="noopener"
+                  {(session?.role !== "reception" || payment.canPrint === true) && <a href={`/print/receipt/${payment.id}`} target="_blank" rel="noopener"
                     className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-bold text-navy-800">
                     السند
-                  </a>
+                  </a>}
+                  <OwnerRecordActionMenu
+                    entityKind="payment"
+                    entityId={payment.id}
+                    entityLabel={payment.receiptNumber}
+                    onCompleted={() => void load()}
+                    onTriggerAlternative={() => {
+                      if (!financialBlocked && payment.kind === "payment") {
+                        setCorrectingReceipt(payment.id);
+                        setNotice(null);
+                      }
+                    }}
+                  />
                 </span>
                 <ReceiptProvenance paymentId={payment.id} currency={payment.currency}
                   provenance={receiptProvenanceFor(ledger.receiptProvenance, payment.id, payment.amountMinor, payment.kind, payment.receiptNumber)} />
@@ -1089,7 +1484,7 @@ const blankInvoiceRow = (key: string): InvoiceRow => ({
   key, doctorId: "", serviceId: "", description: "", price: "", quantity: "1", priceReason: "", caseId: "", ...emptyToothFields("none"),
 });
 
-function InvoiceForm({ patientId, visitId, base, services, onReloadCatalogue, busy, historical = false, selectionContextKey = "", canChangeDraft, onRecoveryHold, recovery, onRecoveryChange, onSubmit, financialRecovery, originControl }: {
+function InvoiceForm({ patientId, visitId, base, services, onReloadCatalogue, busy, historical = false, selectionContextKey = "", availableAdvances, canChangeDraft, onRecoveryHold, recovery, onRecoveryChange, onSubmit, financialRecovery, originControl }: {
   patientId: number;visitId?:number;
   base: Currency;
   services: Service[];
@@ -1098,6 +1493,7 @@ function InvoiceForm({ patientId, visitId, base, services, onReloadCatalogue, bu
   historical?: boolean;
   originControl?: ReactNode;
   selectionContextKey?: string;
+  availableAdvances?: Ledger["availableAdvances"];
   canChangeDraft: () => boolean;
   onRecoveryHold: (hold: boolean) => void;
   recovery: InvoiceCommandState | null;
@@ -1372,7 +1768,27 @@ function InvoiceForm({ patientId, visitId, base, services, onReloadCatalogue, bu
   // eslint-disable-next-line react-hooks/exhaustive-deps
   },[historical,historicalKey,previewOwner,canSubmit,commandLocked,previewRetry,doctorCatalog]);
   const historicalEvidence=currentHistorical?.status==="ready"?currentHistorical.preview:null;
-  const debtRemaining = historical ? historicalEvidence?.remainingMinor??historicalRemaining??0 : net;
+  const applicableAdvanceMinor = (() => {
+    if (historical || !availableAdvances) return 0;
+    let totalAdvance = currency === "YER" ? Math.max(0, availableAdvances.generalYerMinor) : 0;
+    const planIds = new Set<number>();
+    if (selected.existingPlanId !== null) planIds.add(selected.existingPlanId);
+    if (currentPreview?.selections?.itemChoices) {
+      for (const [rowKey, chosenItemId] of selected.itemIds) {
+        const match = currentPreview.selections.itemChoices.get(rowKey)?.find((choice) => choice.id === chosenItemId);
+        if (match) planIds.add(match.planId);
+      }
+    }
+    for (const pid of planIds) {
+      const entry = availableAdvances.byPlanId[String(pid)];
+      if (entry && entry.currency === currency && entry.availableMinor > 0) {
+        totalAdvance += entry.availableMinor;
+      }
+    }
+    return totalAdvance;
+  })();
+  const appliedAdvanceMinor = historical ? 0 : Math.min(net, applicableAdvanceMinor);
+  const debtRemaining = historical ? historicalEvidence?.remainingMinor??historicalRemaining??0 : Math.max(0, net - appliedAdvanceMinor);
   const repayment = readDebtRepaymentDraft(repaymentDraft,currency,debtRemaining);
   const clinicalPreviewBlocked = historical ? !historicalEvidence || historicalEvidence.requiresAllocationReview || historicalEvidence.lines.some(line=>line.case.mode==="choose") : (rows.some(row=>row.serviceId||row.description.trim()) && currentPreview?.status!=="ready") || rows.some((row) => isClinical(row.serviceId)
     && previewForRow(currentPreview, previewKey, row.key).status !== "ready");
@@ -1911,6 +2327,12 @@ function InvoiceForm({ patientId, visitId, base, services, onReloadCatalogue, bu
         <p>المستحق الفعلي للحساب: <strong>{formatMoney(historicalEvidence.accountDueMinor,currency)}</strong></p>
         <p>جدول السداد يغطي كامل الرصيد السابق بهذه العملة.</p>
       </section>:null}
+      {!historical && appliedAdvanceMinor > 0 ? (
+        <p role="status" data-testid="invoice-advance-summary"
+          className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-900">
+          سيُخصَّص من المقدم المتاح تلقائيًا: {formatMoney(appliedAdvanceMinor, currency)} — المتبقي للسداد/الأقساط: {formatMoney(debtRemaining, currency)}
+        </p>
+      ) : null}
       <DebtRepaymentEditor compact value={repaymentDraft} onChange={value=>{if(editorEnabled())setRepaymentDraft(value);}}
         currency={currency} remainingMinor={debtRemaining} today={clinicDateString(new Date(),CLINIC_ZONE_FALLBACK)} disabled={busy||commandLocked||!canSubmit} />
 

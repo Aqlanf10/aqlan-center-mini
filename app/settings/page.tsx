@@ -5,11 +5,17 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { LoginPhotoEditor } from "@/components/settings/LoginPhotoEditor";
 import { LOGIN_PHOTO_KEYS } from "@/lib/login-photo";
+import { DisplayVoicePreview } from "@/components/settings/DisplayVoicePreview";
 import { ClinicHoursEditor } from "@/components/settings/ClinicHoursEditor";
+import { OwnerIdentityCard } from "@/components/settings/OwnerIdentityCard";
+import { PatientNumberingEditor } from "@/components/settings/PatientNumberingEditor";
+import type { PatientNumberingSnapshot } from "@/lib/patient-numbering";
 import { AnnouncementsManager } from "@/components/AnnouncementsManager";
+import { OwnerTrashModal } from "@/components/hr/OwnerTrashModal";
 import { InstallApp } from "@/components/InstallApp";
 import { PageHeader } from "@/components/PageHeader";
 import { Modal } from "@/components/Modal";
+import { useSession } from "@/components/SessionProvider";
 import {
   CATEGORY_LABEL,
   definitionsInCategory,
@@ -31,6 +37,7 @@ interface SettingsSnapshot {
   values: Record<string, string>;
   versions: Record<string, string | null>;
   secrets: Record<string, boolean>;
+  patientNumbering?: PatientNumberingSnapshot;
 }
 
 interface MePayload { role?: string | null; displayName?: string | null; }
@@ -73,7 +80,6 @@ const CATEGORY_HELP: Partial<Record<SettingCategory, string>> = {
 };
 
 const SPECIALIZED_LINKS = [
-  ["/settings/users", "المستخدمون والصلاحيات"],
   ["/settings/appointment-services", "خدمات المواعيد وأنواع الزيارات"],
   ["/settings/service-materials", "ربط الخدمات بالمواد"],
   ["/settings/finance-expenses", "بنود وميزانيات المصروفات"],
@@ -81,6 +87,7 @@ const SPECIALIZED_LINKS = [
   ["/settings/laboratories", "المختبرات"],
   ["/settings/lab-services", "دليل خدمات المختبر"],
   ["/settings/lab-pricing", "تسعير المختبر"],
+  ["/settings/ortho-privacy", "خصوصية وصلاحيات التقويم"],
   ["/settings/export", "النسخ والتصدير"],
   ["/settings/reset", "إعادة الضبط (مسح البيانات التجريبية)"],
   ["/settings/import", "استيراد مرضى المركز القديم"],
@@ -100,7 +107,16 @@ function parseSettingsPayload(payload: Record<string, unknown>): SettingsSnapsho
   const secrets = payload.__secrets && typeof payload.__secrets === "object"
     ? payload.__secrets as Record<string, boolean>
     : {};
-  return { values, versions, secrets };
+  const numbering = payload.__patientNumbering as Partial<PatientNumberingSnapshot> | undefined;
+  const patientNumbering =
+    typeof numbering?.prefix === "string" && typeof numbering.nextNumber === "string"
+      ? {
+          prefix: numbering.prefix,
+          nextNumber: numbering.nextNumber,
+          ...(numbering.perPrefix === true && { perPrefix: true as const }),
+        }
+      : undefined;
+  return { values, versions, secrets, patientNumbering };
 }
 
 async function readJson(response: Response): Promise<Record<string, unknown>> {
@@ -161,6 +177,7 @@ function SettingInput({ definition, value, onChange }: {
 
 export default function SettingsPage() {
   const router = useRouter();
+  const session = useSession();
   const categories = useMemo(() => visibleCategories(), []);
   const [selectedCategory, setSelectedCategory] = useState<SettingCategory>(categories[0] ?? "general");
   const [snapshot, setSnapshot] = useState<SettingsSnapshot>({ values: {}, versions: {}, secrets: {} });
@@ -174,6 +191,8 @@ export default function SettingsPage() {
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
   const [editor, setEditor] = useState<EditorState | null>(null);
+  const [numberingLockMessage, setNumberingLockMessage] = useState<string | null>(null);
+  const [ownerTrashOpen, setOwnerTrashOpen] = useState(false);
 
   const fetchSnapshot = useCallback(async (): Promise<SettingsSnapshot> => {
     const response = await fetch("/api/settings", { cache: "no-store" });
@@ -324,6 +343,7 @@ export default function SettingsPage() {
     { href: "/settings", label: "الإعدادات المركزية", current: true },
     ...(canViewHistory ? [{ href: "/settings/history", label: "سجل تغييرات الإعدادات" }] : []),
     { href: "/settings/users", label: "المستخدمون والصلاحيات" },
+    ...((role === "admin" || role === "doctor") ? [{ href: "/settings/owner-setup", label: "إعداد حساب المالك" }] : []),
     { href: "/settings/audit", label: "سجل التدقيق العام" },
   ];
 
@@ -336,7 +356,17 @@ export default function SettingsPage() {
           <p className="text-sm font-black text-navy-950">{displayName ? `مرحبًا ${displayName}` : "إدارة إعدادات المركز"}</p>
           <p className="mt-1 text-xs text-slate-500">{role && canManageCategory(role, "general") ? "يمكنك تعديل الفئات المصرح بها. التغييرات الحساسة تُسجّل مع سببها." : "عرض للقراءة فقط حسب صلاحيات حسابك."}</p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {session?.isOwner === true ? (
+            <button
+              type="button"
+              onClick={() => setOwnerTrashOpen(true)}
+              data-testid="settings-open-owner-trash"
+              className="rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-extrabold text-amber-900 hover:bg-amber-100"
+            >
+              🗑️ سلة محذوفات المالك (30 يومًا)
+            </button>
+          ) : null}
           <Link href="/settings/plan-templates" className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50">قوالب الخطط</Link>
           {canViewHistory ? <Link href="/settings/history" className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50">سجل التغييرات</Link> : null}
           <button type="button" onClick={() => void load()} className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50">تحديث</button>
@@ -345,6 +375,19 @@ export default function SettingsPage() {
 
       {error ? <div role="alert" className="mb-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">{error}</div> : null}
       {success ? <div role="status" className="mb-4 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">{success}</div> : null}
+
+      {!loading && (role === "admin" || role === "doctor") ? (
+        <OwnerIdentityCard
+          onBindingChanged={() => void load()}
+          onStatusLoaded={(ownerStatus) =>
+            setNumberingLockMessage(
+              ownerStatus.numberingActivationLocked
+                ? ownerStatus.numberingLockMessage ?? "تعديل ترقيم الملفات مقفل افتراضيًا دون المساس ببيانات العيادة."
+                : null,
+            )
+          }
+        />
+      ) : null}
 
       {loading ? (
         <section aria-busy="true" className="rounded-2xl border border-slate-200 bg-white p-10 text-center text-sm text-slate-500">جارٍ تحميل الإعدادات…</section>
@@ -441,6 +484,40 @@ export default function SettingsPage() {
               </div>
             )}
 
+            {!query && selectedCategory === "patient_workflow" &&
+              (role === "admin" || role === "doctor") ? (
+                <Link href="/settings/patient-numbering" className="mt-4 inline-block rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-bold text-brand-blue">
+                  فتح صفحة ترقيم الملفات
+                </Link>
+              ) : null}
+
+            {!query && selectedCategory === "patient_workflow" && snapshot.patientNumbering ? (
+              <PatientNumberingEditor
+                initial={snapshot.patientNumbering}
+                onSaved={(patientNumbering) =>
+                  setSnapshot((current) => ({ ...current, patientNumbering }))
+                }
+              />
+            ) : !query &&
+              selectedCategory === "patient_workflow" &&
+              (role === "admin" || role === "doctor") ? (
+              <div
+                data-testid="patient-numbering-locked-card"
+                className="mt-4 rounded-2xl border border-slate-200 bg-slate-50/80 p-4 text-xs text-slate-700"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="text-sm font-black text-navy-950">ترقيم ملفات المرضى الجديدة</h2>
+                  <span className="rounded-full border border-slate-300 bg-white px-2.5 py-0.5 text-[11px] font-bold text-slate-700">
+                    التفعيل مقفل
+                  </span>
+                </div>
+                <p className="mt-1.5 leading-relaxed text-slate-600">
+                  {numberingLockMessage ??
+                    "تعديل ترقيم الملفات مقفل افتراضيًا حتى استيفاء ربط هوية المالك والسجل الدائم المستقل لأعلى رقم صادر، مع بقاء جميع أرقام العيادة الحالية دون تغيير."}
+                </p>
+              </div>
+            ) : null}
+
             {!query && selectedCategory === "backup" && canManageCategory(role, "backup") ? (
               <div className="mt-4 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
                 <div className="flex flex-wrap items-center justify-between gap-3">
@@ -528,7 +605,13 @@ export default function SettingsPage() {
             ) : (
               <div className="mt-4">
                 <label className="text-xs font-bold text-slate-700">القيمة الجديدة</label>
-                <SettingInput definition={editor.definition} value={editor.draft} onChange={(draft) => setEditor((current) => current ? { ...current, draft, conflict: null } : current)} />
+                {editor.definition.key !== "display.voice_uri" ? <SettingInput definition={editor.definition} value={editor.draft} onChange={(draft) => setEditor((current) => current ? { ...current, draft, conflict: null } : current)} /> : null}
+                {["display.voice_uri", "display.voice_rate", "display.voice_pause_ms"].includes(editor.definition.key) ? (
+                  <DisplayVoicePreview values={{ ...snapshot.values, [editor.definition.key]: editor.draft }}
+                    onVoiceChange={editor.definition.key === "display.voice_uri"
+                      ? (draft) => setEditor((current) => current ? { ...current, draft, conflict: null } : current)
+                      : undefined} />
+                ) : null}
                 {editor.definition.unit ? <p className="mt-1 text-[11px] text-slate-400">الوحدة: {editor.definition.unit}</p> : null}
                 {editorProblem ? <p role="alert" className="mt-2 text-xs font-bold text-red-700">{editorProblem}</p> : null}
               </div>
@@ -559,6 +642,7 @@ export default function SettingsPage() {
           </section>
         </Modal>
       ) : null}
+      <OwnerTrashModal open={ownerTrashOpen} onClose={() => setOwnerTrashOpen(false)} />
     </main>
   );
 }

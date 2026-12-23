@@ -1,9 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { CollectionScopeDenied } from "../lib/reception-collection-scope";
 
 const mock = vi.hoisted(() => ({
   session: vi.fn(), recovery: vi.fn(), ordinary: vi.fn(), direct: vi.fn(), installment: vi.fn(),
   settings: vi.fn(), audit: vi.fn(), plan: vi.fn(), funded: vi.fn(), payment: vi.fn(),
   readRecovery: vi.fn(), ledger: vi.fn(), plans: vi.fn(), access: vi.fn(),
+}));
+vi.mock("@/lib/reception-patient-account", () => ({
+  readReceptionPatientAccount: vi.fn().mockResolvedValue({ targets: { invoices: [], plans: [] }, openings: [], invoices: [] }),
 }));
 vi.mock("@/lib/session", () => ({ requireSession: mock.session }));
 vi.mock("@/lib/db", () => ({
@@ -33,7 +37,7 @@ const request = (body: unknown = intent, key: string | null = "recover-route-001
 const context = { params: Promise.resolve({ id: "7" }) };
 beforeEach(() => {
   vi.clearAllMocks();
-  mock.session.mockResolvedValue({ username: "cashier-a", role: "reception", userId: 1 });
+  mock.session.mockResolvedValue({ username: "cashier-a", role: "reception", canCollectPayments: true, userId: 1 });
   mock.recovery.mockResolvedValue({ payment: { id: 50 }, reason: null });
   mock.settings.mockResolvedValue({});
   mock.ordinary.mockResolvedValue({ payment: { id: 51, kind: "payment", receiptNumber: "P51", amountMinor: 20, currency: "YER", exchangeRate: 1, baseAmountMinor: 20, method: "cash" }, reason: null });
@@ -46,6 +50,15 @@ beforeEach(() => {
 });
 
 describe("explicit recovery payment route", () => {
+  it("returns the writer's refusal before loading a receipt for an employee whose grant was revoked", async () => {
+    const denied = new CollectionScopeDenied();
+    mock.recovery.mockRejectedValueOnce(denied);
+    const response = await postPayment(request());
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ message: denied.message });
+    expect(mock.payment).not.toHaveBeenCalled();
+    expect(mock.ordinary).not.toHaveBeenCalled();
+  });
   it.each([null, { username: "doctor", role: "doctor" }, { username: "cashier", role: "cashier", financeAccess: { collectPayments: false } }])("checks session/permission before reading recovery or FX: %j", async (session) => {
     mock.session.mockResolvedValue(session);
     const response = await postPayment(request());

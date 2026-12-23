@@ -2,6 +2,7 @@ import { readOperationalEmployment } from "./hr-operational-employment";
 import { hasDocumentedEmploymentHistory } from "./hr-temporal-legacy-guard";
 import { lockPersonIdentityForOperation } from "./hr-person-identity-schema-state";
 import { IdentityPreviewError } from "./hr-identity-preview";
+import { sqlExcludeTrashedHrStaff } from "./owner-hr-trash-sql";
 /**
  * (HR-1/HR-2) الموارد البشرية والمهام — **طبقة القاعدة والخادم**.
  *
@@ -96,7 +97,7 @@ export async function listStaff(options: {
   search?: string | null;
   includePayTerms: boolean;
 }): Promise<HrStaffView[]> {
-  const conditions: string[] = [];
+  const conditions: string[] = [sqlExcludeTrashedHrStaff("hr_staff.id")];
   const params: unknown[] = [];
   if (options.department) {
     params.push(options.department);
@@ -125,7 +126,7 @@ export async function listStaffDirectory(): Promise<
   { id: number; fullName: string; jobTitle: string; department: HrDepartment; hasAccount: boolean }[]
 > {
   return withIsolation(getPool(), 'REPEATABLE READ', async client => {
-    const result = await client.query(`SELECT id, full_name, job_title, department, work_status, (user_id IS NOT NULL) AS has_account FROM hr_staff ORDER BY full_name`);
+    const result = await client.query(`SELECT id, full_name, job_title, department, work_status, (user_id IS NOT NULL) AS has_account FROM hr_staff WHERE ${sqlExcludeTrashedHrStaff("hr_staff.id")} ORDER BY full_name`);
     const effective = await readOperationalEmployment(client, result.rows.map(row => Number(row.id)));
     return result.rows.filter(row => effective.forStaff(staffRowMapper(row)).status === 'active').map(row => ({
       id: Number(row.id), fullName: String(row.full_name), jobTitle: String(row.job_title ?? ''),

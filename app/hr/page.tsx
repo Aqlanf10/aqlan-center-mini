@@ -11,6 +11,7 @@ import { PageHeader } from "@/components/PageHeader";
 import { HrTasksPanel } from "@/components/hr/TasksPanel";
 import { HrStaffPanel } from "@/components/hr/StaffPanel";
 import { HrIdentityPreviewPanel } from "@/components/hr/IdentityPreviewPanel";
+import { OwnerContractTrashPanel } from "@/components/hr/OwnerContractTrashPanel";
 import { HrContractsPanel } from "@/components/hr/ContractsPanel";
 import { HrAttendancePanel } from "@/components/hr/AttendancePanel";
 import { HrLeavesPanel } from "@/components/hr/LeavesPanel";
@@ -20,6 +21,17 @@ import { HrHistoryDraftProvider } from "@/components/hr/HistoryDraftProvider";
 import { HrSettingsPanel } from "@/components/hr/SettingsPanel";
 import { HrPayrollHistoryPanel } from "@/components/hr/PayrollHistoryPanel";
 import { isAdmin } from "@/lib/roles";
+import {
+  BarChart3,
+  CalendarOff,
+  CheckSquare,
+  Clock,
+  FileText,
+  ScanFace,
+  Settings,
+  Users,
+  Wallet,
+} from "lucide-react";
 
 // Server markup and the first hydration render stay non-interactive. React
 // publishes the client snapshot only after it owns the mounted tab handlers.
@@ -55,6 +67,7 @@ function HrPageView() {
   const owner = session ? `${session.username}\u0000${session.role}` : "";
   // Private contract intent belongs to this HR page and signed owner, above
   // tab mounting. It is never written to browser storage or automatically retried.
+  const [contractTrashRevision, bumpContractTrashRevision] = useState(0);
   const [contractSaves, setContractSaves] = useState<Record<string, PendingContractSave | undefined>>({});
   const contractSavesRef = useRef(contractSaves);
   const [saveAdmissionGate] = useState(createContractSaveAdmissionGate);
@@ -86,16 +99,16 @@ function HrPageView() {
     return () => window.removeEventListener("beforeunload", beforeUnload);
   }, [contractSaves]);
 
-  const TABS = [
-    { id: "tasks" as HrTab, label: "المهام", icon: "✓", visible: true },
-    { id: "staff" as HrTab, label: "الطاقم", icon: "👥", visible: admin },
-    { id: "identity" as HrTab, label: "معاينة الهوية", icon: "≡", visible: admin },
-    { id: "contracts" as HrTab, label: "العقود", icon: "📄", visible: admin },
-    { id: "attendance" as HrTab, label: "الدوام والحضور", icon: "⏱️", visible: admin || session?.role === "reception" },
-    { id: "leaves" as HrTab, label: "الإجازات", icon: "🌴", visible: true },
-    { id: "payroll" as HrTab, label: "المسير والصرف", icon: "💰", visible: admin },
-    { id: "reports" as HrTab, label: "التقارير", icon: "📊", visible: admin },
-    { id: "settings" as HrTab, label: "الإعدادات", icon: "⚙", visible: admin },
+  const TABS: Array<{ id: HrTab; label: string; ariaLabel?: string; Icon: typeof CheckSquare; visible: boolean }> = [
+    { id: "tasks", label: "المهام", ariaLabel: "✓ المهام", Icon: CheckSquare, visible: true },
+    { id: "staff", label: "الطاقم", Icon: Users, visible: admin },
+    { id: "identity", label: "معاينة الهوية", Icon: ScanFace, visible: admin },
+    { id: "contracts", label: "العقود", ariaLabel: "📄 العقود", Icon: FileText, visible: admin },
+    { id: "attendance", label: "الدوام والحضور", Icon: Clock, visible: admin || session?.role === "reception" },
+    { id: "leaves", label: "الإجازات", Icon: CalendarOff, visible: true },
+    { id: "payroll", label: "المسير والصرف", Icon: Wallet, visible: admin },
+    { id: "reports", label: "التقارير", Icon: BarChart3, visible: admin },
+    { id: "settings", label: "الإعدادات", Icon: Settings, visible: admin },
   ];
 
   return (
@@ -109,26 +122,28 @@ function HrPageView() {
         subtitle="وحدة تشغيلية مترابطة لإدارة الطاقم الطبي والإداري، العقود، الدوام، الإجازات، مسير الرواتب ونسب الأطباء."
       />
 
-      {/* World-Class Modern Tabs Navigation */}
-      <div className="mb-6 overflow-hidden rounded-2xl border border-navy-100 bg-white p-1.5 shadow-sm">
+      {/* Tabs Navigation */}
+      <div className="mb-6 overflow-hidden rounded-xl border border-navy-100 bg-slate-100/80 p-1.5">
         <div
           role="tablist"
           aria-label="أقسام الموارد البشرية"
           aria-busy={!hydrated}
-          className="flex gap-1.5 overflow-x-auto no-scrollbar scroll-smooth"
+          className="flex gap-1 overflow-x-auto no-scrollbar scroll-smooth"
         >
           {TABS.filter((t) => t.visible).map((t) => {
             const isActive = tab === t.id;
-            const className = `flex shrink-0 items-center gap-2 rounded-xl px-4 py-2.5 text-xs font-bold transition-all duration-200 ${
-              isActive ? "bg-navy-900 text-white shadow-md shadow-navy-950/20" : "text-navy-600 hover:bg-navy-50 hover:text-navy-900"
+            const TabIcon = t.Icon;
+            const className = `flex shrink-0 items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-bold whitespace-nowrap transition-colors duration-150 ${
+              isActive ? "bg-white text-navy-900 shadow-xs" : "text-navy-600 hover:text-navy-900"
             }`;
-            const content = <><span>{t.icon}</span><span>{t.label}</span></>;
+            const content = <><TabIcon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" /><span>{t.label}</span></>;
             // An aria-disabled anchor still navigates before React attaches.
             // Native disabled buttons make the initial server affordance honest.
             return hydrated ? (
               <Link
                 key={t.id}
                 role="tab"
+                aria-label={t.ariaLabel}
                 aria-selected={isActive}
                 href={href({ tab: t.id })}
                 prefetch={false}
@@ -138,7 +153,7 @@ function HrPageView() {
                 {content}
               </Link>
             ) : (
-              <button key={t.id} type="button" role="tab" aria-selected={isActive} disabled className={className}>
+              <button key={t.id} type="button" role="tab" aria-label={t.ariaLabel} aria-selected={isActive} disabled className={className}>
                 {content}
               </button>
             );
@@ -152,7 +167,9 @@ function HrPageView() {
         {tab === "tasks" && <HrTasksPanel session={session} />}
         {tab === "staff" && admin && <HrStaffPanel key={`${owner}:${staffId}`} />}
         {tab === "identity" && admin && <HrIdentityPreviewPanel key={owner} />}
-        {tab === "contracts" && admin && <HrContractsPanel key={`${owner}:${staffId}:${contractId}`} session={session} pendingSave={contractSaves[owner]} saveAdmission={saveAdmission} mountSaveAdmission={saveAdmissionGate.mount} onReserveSave={reserveContractSave} onSettleSave={settleContractSave} />}
+        {tab === "contracts" && admin && !contractId && !contractSaves[owner] && session?.isOwner === true &&
+          <OwnerContractTrashPanel key={owner} onChange={() => bumpContractTrashRevision(v => v + 1)} />}
+        {tab === "contracts" && admin && <HrContractsPanel key={`${owner}:${staffId}:${contractId}:${contractTrashRevision}`} session={session} pendingSave={contractSaves[owner]} saveAdmission={saveAdmission} mountSaveAdmission={saveAdmissionGate.mount} onReserveSave={reserveContractSave} onSettleSave={settleContractSave} />}
         {tab === "attendance" && <HrAttendancePanel key={`${owner}:${staffId}`} isAdmin={admin} />}
         {tab === "leaves" && <HrLeavesPanel key={`${owner}:${staffId}`} isAdmin={admin} />}
         {tab === "payroll" && admin && <div key={owner} className="space-y-4"><HrPayrollHistoryPanel /><HrPayrollPanel /></div>}

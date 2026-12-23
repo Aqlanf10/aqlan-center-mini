@@ -620,3 +620,125 @@ Application shade edits commit their audit record in the same transaction and
 use the previously observed specification to reject stale writes. Rollback of
 application code must not delete the new column or migration registry history.
 Exact-head CI and Staging verification remain required before Production rollout.
+
+### 0140 — Orthodontic clinical workspaces
+
+`0140_ortho_clinical_workspaces.sql` adds case-scoped orthodontic workspaces, their immutable revision history, and the optional parent-document reference. The numbered runner and runtime register the same SQL bytes. The previous staging application can run against the additive schema while the new tables and revision records remain available for recovery.
+
+### 0145 — Preserve the category of invoiced services
+
+`0145_invoiced_service_category_guard.sql` prevents changing a service's category after an invoice item references it. The database enforces the restriction for both the candidate and the previous staging application. Services without invoice items can still change category. To use a different category for future work, create a separate catalog service. The numbered runner and runtime register the same SQL bytes.
+
+### 0146 — Reversible presentation on the original photo record
+
+`0146_document_photo_appearance.sql` adds nullable `patient_documents.presentation_state` JSONB. The numbered and runtime runners use the same SQL bytes. It makes no changes to existing rows, file contents, storage keys, dimensions, diagnostic input, or numbering. Older application versions can still read original files; an application rollback must preserve the column and migration registry. Resetting the display keeps the original bytes and records the change separately in audit.
+
+### 0147 — Durable doctor permission revocation evidence
+
+`0147_doctor_revocation_evidence.sql` adds the append-only tables
+`doctor_revocation_evidence` and `doctor_revocation_receipts`. The numbered
+runner and runtime register identical SQL. Existing accounts and grants are
+unchanged. Clinic reset preserves both tables along with the audit log.
+
+Stop admission and drain old readers, writers and workers before cutover.
+Review unlinked doctor accounts before startup. Freeze permission changes
+during migration and verify the registered checksum, both immutable triggers
+and outstanding receipts before reopening. Recovery delivers audit events in
+account order without repeating the permission changes. During rollback keep
+0147, its registry entry, grants, evidence and receipts intact. Keep incompatible
+writers offline. After an orthodontic restriction has been used, only a release
+that enforces those restrictions may serve reads, even after recovery.
+
+### 0148 — Durable staff permission revocation evidence
+
+`0148_staff_revocation_evidence.sql` adds the append-only tables
+`staff_revocation_evidence` and `staff_revocation_receipts` covering every
+delegable permission across all six roles (`reception`, `doctor`, `assistant`,
+`cashier`, `accountant`, `admin`). The numbered runner and runtime register
+identical SQL. Existing accounts and grants are unchanged. Clinic reset
+preserves both tables along with `audit_log`.
+
+During an audit-sink outage (`55P03` / `42P01` / `PDA01`), pure revocations
+from the verified owner panel persist durable append-only evidence and deliver
+audit entries on recovery without re-applying permission writes, while any grant
+or mixed grant/revocation fails closed with HTTP 503.
+
+#### Restore, Upgrade & Rollback Path
+
+- **Restore contract:** Both `scripts/restore.mjs` (SQL) and `stagedRestore`
+  (full archive) strip historical `schema_migrations` lines via
+  `prepareBackupSql()` so schema ownership stays on the target database's
+  runtime-owned registry (`0148`). Application data — including
+  `users.permissions`, `staff_revocation_evidence`, `staff_revocation_receipts`,
+  and the append-only triggers — is restored intact. Pending evidence rows
+  drain idempotently once on recovery without replaying already-receipted rows.
+- **Upgrade from `0147` → `0148`:** Purely additive. Never alters existing
+  `users.permissions` rows, never re-grants previously revoked flags, and never
+  auto-grants opt-in flags to legacy `NULL` accounts.
+- **Rollback:** Rolling application code back to `2d130fefe` leaves
+  `users.permissions`, `0148`'s registry entry, evidence, and receipts intact;
+  dropping `staff_revocation_evidence` or `staff_revocation_receipts` is
+  **forbidden** whenever any rows exist. Pre-use teardown is permitted only on
+  an unused isolated database with zero rows after verifying no undelivered
+  revocations remain.
+
+### `0149_prescription_doctor_snapshot.sql` — Prescription prescribing doctor snapshot (`prescribing_doctor_name`)
+
+Purely additive column on `prescriptions` (`ALTER TABLE prescriptions ADD COLUMN IF NOT EXISTS prescribing_doctor_name TEXT;`). Captures the immutable active doctor name snapshot at issuance time without altering existing rows.
+
+### `0150_radiology_requests.sql` — Radiology requests (`radiology_requests`)
+
+Purely additive table storing patient radiology orders (`patient_id`, `doctor_party_id`, `doctor_name`, `center_name`, `requested_study`, `created_by`, `created_at`, `request_key` with idempotent uniqueness per `(patient_id, created_by, request_key)`).
+
+### Coordinated Review Pack (`0151`–`0161`)
+
+All migrations below are additive, idempotent (safe after `stage-recovery` `0074`/`0079`/`0081`/`0082`), and registered byte-for-byte in `ensureSchema()`. `0148`, `0149`, and `0150` remain unmodified. Inventory supplier-finance/returns/advances DDL proposals remain isolated under `docs/proposals/parity-migrations/` until base procurement (`0083`/`0084`) numbering is approved.
+
+| Version | File | Feature | Dependency | SHA-256 |
+| --- | --- | --- | --- | --- |
+| `0151` | `0151_invoice_advance_allocations.sql` | Transactional advance allocation (non-cash append-only link) | `0005`, `0061` | `38ab1e8a2b01b38ce2bad375aa833932f287fd060bfb3aa5d28f93389b1b8966` |
+| `0152` | `0152_invoice_archive.sql` | Invoice archive/restore immutable events & rejections (F2) | `0001` (idempotent over `stage-recovery/0081`) | `3b21ba95cbf250c5ad4e98b43f26f8db2b743332eb0a63cf73a85716f64de369` |
+| `0153` | `0153_invoice_service_additions.sql` | Separate-document invoice add-service evidence & rejections (F3) | `0001` (idempotent over `stage-recovery/0082`) | `27b35fe9d6780e181e55429e8510d97e5d4109de14a60cf035fb9aa0e265b352` |
+| `0154` | `0154_insurance_billing.sql` | Insurance companies, approvals, append-only payments (F4a) | `0001` | `c79563bbe026cd54284f368445d5dacb7bee8908af8bb8a180bf9df33c779bf9` |
+| `0155` | `0155_insurance_company_settings.sql` | Insurance coverage rules & GL mapping (F4b) | `0154` | `dccfc3a80ad19e4545f4795157067073c1075a91006cb5436d011a2cd2a1126d` |
+| `0156` | `0156_lab_work_intents.sql` | Explicit lab work identities & deferred graph (L1a) | `0061` (idempotent over `stage-recovery/0074`) | `84c3f438a9099927129f10fd110e450059f28ba555ea6195da0039d022cf909d` |
+| `0157` | `0157_lab_dispatch_and_units.sql` | `multi_crown` & revocable dispatch task grants (L1b) | `0156`, `0046` | `b15da758cbaa5fd0a98f47a3b54c94f31ba8d653b50d3680e86c3518fd408980` |
+| `0158` | `0158_lab_operations_custody_and_agreements.sql` | 8-step custody + 9th doctor close, exceptions, drawer audits, agreements (L2–L6) | `0001` | `39d6b2a8d61ac7701504322f86310800bb60d9b8566009de243191bc02076227` |
+| `0159` | `0159_ortho_followup_coverage.sql` | Routine ortho follow-up coverage revisions & signed proof (O1) | `0051` (idempotent over `stage-recovery/0079`) | `a394b876938d272b2410c608f4169a9b156affeaa735c6928d0a8652f161622a` |
+| `0160` | `0160_ortho_adjustment_photos.sql` | Adjustment multi-photo album & lock/reopen governance (O2–O3) | `0051` | `c2998ee23867f9dc174f602a92cb1ec9123e43eb320abd9fb07f6b1a78d56be9` |
+| `0161` | `0161_hr_staff_lifecycle_and_suspension.sql` | Security login suspensions & HR service terminations tables (H2) | `0045` | `50c2e72a6056336db538015cc8d110bb81fad57ca0b48f0dd28bdc8e60a9e4d3` |
+
+- **Rollback plan:** Before upgrading Staging/Production, take a full verified backup. Rolling back application code leaves additive tables and `schema_migrations` entries intact; **never** drop history tables or delete rows from append-only tables (`invoice_advance_allocations`, `invoice_archive_events`, `invoice_service_additions`, `lab_custody_handoffs`, `ortho_followup_coverage_revisions`). Full schema rollback is performed only by restoring the pre-upgrade backup onto an isolated database.
+
+### Inventory & Suppliers Parity Pack (`0162`–`0166`)
+
+All migrations below are additive, idempotent, pure LF, and registered byte-for-byte in `ensureSchema()` via `lib/inventory-parity-schemas.ts`. Migrations `0148`–`0161` remain unmodified. Classic's `0086_inventory_command_lifecycle.sql` (`Canonical*` command lifecycle tables) is intentionally **not** ported because Mini keeps its own session and `inventory_operations` idempotency boundary. Runtime access remains gated behind `INVENTORY_INTEGRATION_ENABLED=true`.
+
+| Version | File | Feature | Dependency | SHA-256 |
+| --- | --- | --- | --- | --- |
+| `0162` | `0162_inventory_procurement.sql` | Inventory locations, unit versions, approval policies, purchase requests/orders, receipts, lots, quarantine, allocations, supplier invoices, operations (19 tables, I0–I1) | `0001`, `0017` | `a9b419bdec9f3d70c3967c205cebb3bb8cd2d3d3f4c372708794a2898561d2b2` |
+| `0163` | `0163_inventory_custody.sql` | Custody transfers, acknowledgements, waste approvals, usage events, stocktakes, package closures, annual settlements & objections (10 tables, I1) | `0162` | `967ee4ae1e6d1cdaaa7227336c34f3a4e21c98c06326461a762b7f4fb698fce9` |
+| `0164` | `0164_inventory_supplier_finance.sql` | Supplier invoice finance roots, revisions, postings, cancellations, number claims, views & source guards (5 tables, I2) | `0162` | `ead98592f19e90f55a542419958722a26815fce24e8a4627d5ca4dd029553471` |
+| `0165` | `0165_supplier_partial_returns.sql` | Append-only supplier partial returns / credit notes & updated adjustment source guard (1 table, I2) | `0162`, `0164` | `22d096fc426c0ed98af9333fd7ed2e1df27a41cda06f62a272863d910df03298` |
+| `0166` | `0166_supplier_advances_and_opening_import.sql` | Supplier PO advances/settlements & historical opening balance import batches/rows (4 tables, I3) | `0162`, `0164` | `3c84d587cf01fdbe87980f728668d4e9a985f92db0c534cc2c4ac7de074bbec7` |
+
+- **Rollback plan:** Take a full verified backup before upgrading. Rolling back application code leaves additive inventory tables and `schema_migrations` intact; **never** drop or truncate non-empty append-only history tables (`ProtectedInventoryHistoryError` enforces this during reset). Full schema rollback is performed only by restoring the pre-upgrade backup onto an isolated database.
+
+### Final Classic Parity Pack (`0167`–`0170`)
+
+All migrations below are additive, idempotent, pure LF, and registered byte-for-byte in `ensureSchema()`. Migrations `0148`–`0166` remain untouched. Classic's `0107` full staff-cutover login replacement and `0086`/`0103`/`0104` Classic-specific tables are intentionally **not** ported; Mini uses its own verified owner-proof authority (`lib/owner-proof-runtime.ts`), native numbering authority (`patient_number_writer` + `0065`/`0066`), and `inventory_operations` idempotency table.
+
+| Version | File | Feature | Dependency | SHA-256 |
+| --- | --- | --- | --- | --- |
+| `0167` | `0167_ortho_privacy_permissions.sql` | Narrowing-only ortho privacy rules, bounded owner delegations, and append-only audit log (3 tables, Classic `0095`) | `0001` | `5ca85419ecc469aabaecf2eb2f29865ff76d9c85c6db4bf106e7665c50bb03da` |
+| `0168` | `0168_ortho_advanced_workspace.sql` | Optimistic-concurrency ortho workspace versions, diagnosis/plan approvals, dual-clinician ceph review, `educational_photo_consent` (default `false`), and strictly local deterministic AI usage log (2 tables, Classic `0097`) | `0001`, `0051` | `aab6be9ba6beb15acb4346ee20fa4bb676efc57a0ac828a7fa6b8644319cee42` |
+| `0169` | `0169_owner_clinician_binding.sql` | Append-only verified owner-as-clinician binding & unbind audit ledger (`owner_clinician_binding_runs`, 1 table) | `0001`, `0045` | `4b862c5ed48ad47a15e5f0ce94fc3e8c0f8db1277769158ad30d660622deb902` |
+| `0170` | `0170_staff_revocation_evidence_keys.sql` | Expands `staff_revocation_evidence_revoked_check` from 67 to 79 delegable staff permission keys without modifying `0148` | `0148` | `499cc13315bb914a5282621f30dc734ad412bef66b1cbe8f8e576379d5884561` |
+
+- **Rollback plan:** Take a full verified backup before upgrading. Rolling back application code leaves `0167`–`0170` additive tables/constraints and `schema_migrations` intact without breaking prior Mini routes or historical names/records (`0149` `prescribing_doctor_name` snapshots remain untouched). **Never** drop or truncate non-empty append-only audit tables (`ortho_permission_audit_logs`, `ortho_ai_usage_logs`, `owner_clinician_binding_runs`, `staff_revocation_evidence`, `staff_revocation_receipts`). Full schema rollback is performed only by restoring the pre-upgrade backup onto an isolated database.
+
+
+
+### 0171 — Single responsible clinician cephalometric approval
+
+`0171_ortho_ceph_single_clinician.sql` adds the first-clinician final approval check and removes only the obsolete mandatory-second-review constraint from 0168. The independent second reviewer constraints remain in force. Existing records are not rewritten, and the older application must not be rolled back after writes using the new rule. Use a forward fix or isolated pre-upgrade backup recovery. Runtime SQL matches numbered SQL. SHA256: `a85dc0090d5730ab6bd2eee492389cb598fb2e29733aea24911b3e58eaec910a`.

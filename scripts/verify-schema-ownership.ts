@@ -203,14 +203,15 @@ export function migrationProvenance(files: Awaited<ReturnType<typeof loadMigrati
 
 function assertExpectedMigrationChain(files: Awaited<ReturnType<typeof loadMigrationFiles>>): void {
   const expected = [...Array.from({ length: 43 }, (_, index) => String(index + 1).padStart(4, "0")),
-    '0045', '0046', '0048', '0049', '0050', '0051', '0052', '0056', '0057', '0058', '0059', '0060', '0061', '0063', '0064', '0065', '0066', '0067', '0068', '0069', '0078', '0087', '0089'];
+    '0045', '0046', '0048', '0049', '0050', '0051', '0052', '0056', '0057', '0058', '0059', '0060', '0061', '0063', '0064', '0065', '0066', '0067', '0068', '0069', '0078', '0087', '0089', '0140', '0145', '0146', '0147', '0148', '0149', '0150', '0151', '0152', '0153', '0154', '0155', '0156', '0157', '0158', '0159', '0160', '0161', '0162', '0163', '0164', '0165', '0166', '0167', '0168', '0169', '0170', '0171'];
   const actual = files.map((file) => file.version);
   const reviewedSuffixes = ["0041_invoice_clinical_linkage.sql", "0042_legacy_treatment_agreements.sql", "0043_legacy_treatment_coverage.sql",
     '0045_hr_staff.sql', '0046_hr_tasks.sql', '0048_hr_contracts_attendance_leaves.sql',
     '0049_hr_payroll_disbursements.sql', '0050_hr_payroll_integrity.sql',
     '0051_ortho_treatment_strategy.sql', '0052_ortho_assessment.sql', '0056_hr_employment_history.sql',
     '0057_hr_schedule_policy_versions.sql', '0058_hr_temporal_write_receipts.sql',
-    '0059_invoice_debt_installments.sql', '0060_historical_treatment_documents.sql', '0061_invoice_correction_lineage.sql', '0063_invoice_currency_reclassification.sql', '0064_approved_agreement_principal.sql', '0065_inventory_purchase_receipts.sql', '0066_agreement_delta_amendments.sql', '0067_patient_appointment_history_index.sql', '0068_collection_attempt_retirements.sql', '0069_unpaid_currency_transitions.sql', '0078_agreement_reconciliation.sql', '0087_agreement_reminder_metadata.sql', '0089_lab_shade_specification.sql'];
+    '0059_invoice_debt_installments.sql', '0060_historical_treatment_documents.sql', '0061_invoice_correction_lineage.sql', '0063_invoice_currency_reclassification.sql', '0064_approved_agreement_principal.sql', '0065_inventory_purchase_receipts.sql', '0066_agreement_delta_amendments.sql', '0067_patient_appointment_history_index.sql', '0068_collection_attempt_retirements.sql', '0069_unpaid_currency_transitions.sql', '0078_agreement_reconciliation.sql', '0087_agreement_reminder_metadata.sql', '0089_lab_shade_specification.sql', '0140_ortho_clinical_workspaces.sql', '0145_invoiced_service_category_guard.sql', '0146_document_photo_appearance.sql', '0147_doctor_revocation_evidence.sql', '0148_staff_revocation_evidence.sql', '0149_prescription_doctor_snapshot.sql', '0150_radiology_requests.sql',
+    '0151_invoice_advance_allocations.sql', '0152_invoice_archive.sql', '0153_invoice_service_additions.sql', '0154_insurance_billing.sql', '0155_insurance_company_settings.sql', '0156_lab_work_intents.sql', '0157_lab_dispatch_and_units.sql', '0158_lab_operations_custody_and_agreements.sql', '0159_ortho_followup_coverage.sql', '0160_ortho_adjustment_photos.sql', '0161_hr_staff_lifecycle_and_suspension.sql', '0162_inventory_procurement.sql', '0163_inventory_custody.sql', '0164_inventory_supplier_finance.sql', '0165_supplier_partial_returns.sql', '0166_supplier_advances_and_opening_import.sql', '0167_ortho_privacy_permissions.sql', '0168_ortho_advanced_workspace.sql', '0169_owner_clinician_binding.sql', '0170_staff_revocation_evidence_keys.sql', '0171_ortho_ceph_single_clinician.sql'];
   if (actual.join(",") !== expected.join(",") || files.slice(40).some((file, index) => file.filename !== reviewedSuffixes[index])) {
     throw new Error(`SCHEMA_OWNERSHIP_MIGRATION_CHAIN: expected ${expected.join(",")}; got ${actual.join(",")}.`);
   }
@@ -437,11 +438,11 @@ export async function runSchemaOwnershipCharacterization(
     if (migrationCatalog.registry.rows.length !== provenance.length) {
       throw new Error("SCHEMA_OWNERSHIP_REGISTRY_MISMATCH: unexpected registry row count.");
     }
-    const runtimeExtensions = provenance.filter(item => ['0051', '0052', '0056', '0057', '0058', '0063', '0064', '0065', '0066', '0067', '0068', '0069', '0078', '0087', '0089'].includes(item.version));
+    const runtimeExtensions = provenance.filter(item => ['0051', '0052', '0056', '0057', '0058', '0063', '0064', '0065', '0066', '0067', '0068', '0069', '0078', '0087', '0089', '0140', '0145', '0146', '0147', '0148', '0149', '0150', '0151', '0152', '0153', '0154', '0155', '0156', '0157', '0158', '0159', '0160', '0161', '0162', '0163', '0164', '0165', '0166', '0167', '0168', '0169', '0170', '0171'].includes(item.version));
     if (runtimeCatalog.registry.rows.length !== runtimeExtensions.length || runtimeExtensions.some(item =>
       !runtimeCatalog.registry.rows.some(row => row.version === item.version && row.name === item.name
         && row.checksum === item.checksum && row.adopted === false))) {
-      throw new Error('SCHEMA_OWNERSHIP_RUNTIME_REGISTRY_MISMATCH: expected exact 0051–0052, 0056–0058, 0063–0069 and 0078/0087/0089 extension contracts.');
+      throw new Error('SCHEMA_OWNERSHIP_RUNTIME_REGISTRY_MISMATCH: expected exact 0051–0052, 0056–0058, 0063–0069, 0078/0087/0089/0140/0145–0171 extension contracts.');
     }
 
     const rawComparison = compareDetailedSchemaCatalogs(migrationCatalog, runtimeCatalog);

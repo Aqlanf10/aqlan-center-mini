@@ -2,9 +2,10 @@ name: CI
 
 on:
   pull_request:
-    branches: [main]
+    # Run the same mandatory gates for the current Staging integration PRs.
+    branches: [main, "feat/dot-staging-integrated-20261128", "feat/dot-staging-632-numbering-639-20261201", "feat/numbering-activation-closure-20261201", "fix/stage-legacy-full-restore-profile-20261202", "fix/staging-owner-clinician-cancel-on-656-20261202"]
   push:
-    branches: [main, "feat/**", "hardening/**"]
+    branches: [main, "feat/**", "hardening/**", "fix/**", "test/dot-ai-probe-rate-limit-20261206", "integration/aqlan-center-to-mini-20261209", "integration/dot-p0-reception-boundaries-20261211"]
   workflow_dispatch:
 
 concurrency:
@@ -208,7 +209,21 @@ jobs:
           MANUAL_CASH_CI_DISPOSABLE_FIXTURE: "1"
         # P1.22: إلزامي لا اختياري — إثبات التزامن المالي (الإقرارات، الدفعات،
         # الردود، WAC) وتدريب الاستعادة على قاعدة حقيقية معزولة.
-        run: npm run test:postgres
+        run: |
+          # The production recovery guard deliberately checks PostgreSQL's
+          # observed server IP. Run its isolated fixture without Docker NAT.
+          stage_recovery_container="stage-recovery-pg-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          trap 'docker rm -f "$stage_recovery_container" >/dev/null 2>&1 || true' EXIT
+          docker run --detach --name "$stage_recovery_container" --network host \
+            -e POSTGRES_USER=ci -e POSTGRES_PASSWORD=ci -e POSTGRES_DB=aqlan_p1_test \
+            postgres:18-alpine -c listen_addresses=127.0.0.1 -c port=15432
+          for attempt in $(seq 1 30); do
+            if docker exec "$stage_recovery_container" pg_isready -h 127.0.0.1 -p 15432 -U ci -d aqlan_p1_test; then break; fi
+            sleep 1
+          done
+          docker exec "$stage_recovery_container" pg_isready -h 127.0.0.1 -p 15432 -U ci -d aqlan_p1_test
+          export STAGE_RECOVERY_TEST_DATABASE_URL='postgresql://ci:ci@127.0.0.1:15432/aqlan_p1_test?sslmode=disable'
+          npm run test:postgres
 
       # (P0) رحلات التحقق التشغيلية — إلزامية لا اختيارية.
       #
@@ -296,7 +311,9 @@ jobs:
   security_http:
     name: Built-app HTTP security and hosted browser
     needs: [quality]
-    runs-on: ubuntu-latest
+    # Keep Playwright on the supported runner baseline; ubuntu-latest can roll
+    # forward before the locked browser dependency packages are available.
+    runs-on: ubuntu-24.04
     timeout-minutes: 75
     services:
       postgres:
@@ -354,6 +371,9 @@ jobs:
         env:
           INVENTORY_SCHEMA_TEST: "1"
         run: npm run test:security-http
+
+      - name: Verify owner clinician link and mistaken-invoice permission in the built browser
+        run: node scripts/rehearse-batch2-permissions-cancel-e2e.mjs
 
       # Four pristine unauthenticated login views only, before any credentials.
       # Never upload cookies, browser storage, traces, videos, or broad directories.
@@ -1328,7 +1348,8 @@ jobs:
     permissions:
       contents: read
     name: Synthetic contract print and watermark
-    runs-on: ubuntu-latest
+    # Match the HTTP/browser runner for reproducible Chromium and font dependencies.
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - name: Check out repository

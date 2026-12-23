@@ -101,13 +101,17 @@ describe("TD-04: المصفوفة تغطي كل مسار API وكل فعل — �
     expect(unsupported).toEqual([]);
   });
 
-  it("قوائم الأدوار صالحة وغير فارغة، والمدير فيها دائمًا", () => {
+  it("قوائم الأدوار صالحة؛ أمر اتصال الاستقبال مخصص لدوره فقط", () => {
     const problems: string[] = [];
     for (const [pattern, entry] of Object.entries(HTTP_PERMISSIONS)) {
       for (const [method, access] of Object.entries(entry)) {
         if (access === undefined || isAccessClass(access)) continue;
         if (access.length === 0) problems.push(`${method} ${pattern}: empty`);
-        if (!access.includes("admin")) problems.push(`${method} ${pattern}: no admin`);
+        // This additive command belongs to the explicitly granted reception workflow.
+        // Admin retains its existing patient writer; this must not widen that workflow.
+        if (pattern === "/api/patients/[id]/administrative-name") {
+          if (access.length !== 1 || access[0] !== "reception") problems.push(`${method} ${pattern}: reception-only command`);
+        } else if (!access.includes("admin")) problems.push(`${method} ${pattern}: no admin`);
         for (const role of access) if (!ROLES.includes(role)) problems.push(`${method} ${pattern}: ${role}`);
       }
     }
@@ -219,5 +223,27 @@ describe("reception handoff registration matches its existing authority boundary
     }
     expect(apiRouteVerdict(path, "OPTIONS")).toEqual({ kind: "registered", pattern, access: null });
     expect(matchApiRoute(`${path}/extra`)).toBeNull();
+  });
+});
+
+describe("patient numbering route registration and immediate role guard", () => {
+  it("registers GET/POST/PUT/PATCH for admin/doctor only and enforces role check in route.ts", () => {
+    const pattern = "/api/settings/patient-numbering";
+    const expected = ["admin", "doctor"] as const;
+    expect(HTTP_PERMISSIONS[pattern]).toEqual({
+      GET: expected,
+      POST: expected,
+      PUT: expected,
+      PATCH: expected,
+    });
+    expect(rolesAlwaysDenied(expected, ROLES)).toEqual([
+      "reception",
+      "cashier",
+      "accountant",
+      "assistant",
+    ]);
+    const route = ROUTES.find((entry) => entry.pattern === pattern);
+    expect(route).toBeDefined();
+    expect(route!.source).toContain('session.role !== "admin" && session.role !== "doctor"');
   });
 });

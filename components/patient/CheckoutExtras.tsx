@@ -13,9 +13,47 @@ import { friendlyDateLong, friendlyTime } from "@/lib/reminders";
 import { addDays, clinicDateString } from "@/lib/schedule";
 import { CLINIC_ZONE_FALLBACK } from "@/lib/clinicZone";
 import type { VisitWalkout, WalkoutLine } from "@/lib/db";
+import type { Currency } from "@/lib/money";
+
+interface WalkoutInsuranceApprovalItem {
+  id: number;
+  insurerName: string;
+  approvalNumber: string;
+  approvalDate: string;
+  approvedMinor: number;
+  currency: Currency;
+}
+interface WalkoutInsuranceSummary {
+  visitInvoice: {
+    invoiceId: number;
+    invoiceNumber: string;
+    currency: Currency;
+    invoiceNetMinor: number;
+    insuranceApprovedMinor: number;
+    patientShareMinor: number;
+    patientSettledMinor: number;
+    patientRemainingMinor: number;
+    patientCreditMinor: number;
+    hasCreditBalanceAlert: boolean;
+    approvals: WalkoutInsuranceApprovalItem[];
+  } | null;
+  creditBalanceAlerts: {
+    invoiceId: number;
+    invoiceNumber: string;
+    currency: Currency;
+    patientShareMinor: number;
+    patientPaidMinor: number;
+    creditMinor: number;
+  }[];
+}
 
 /** (P0-G) ملخّص المغادرة كما يعيده الخادم مع ملخّصه المالي بكل عملة. */
-type CheckoutWalkout = Pick<VisitWalkout, "visitId" | "patientId" | "patientName" | "lines" | "orthoAdjustment" | "deferred" | "nextAppointment"> & { summary?: CheckoutCurrencyLine[]; signedAt?: string | null; receptionHandoff?: { status: ReceptionHandoffStatus; handledReason: string | null } };
+type CheckoutWalkout = Pick<VisitWalkout, "visitId" | "patientId" | "patientName" | "lines" | "orthoAdjustment" | "deferred" | "nextAppointment"> & {
+  summary?: CheckoutCurrencyLine[];
+  signedAt?: string | null;
+  receptionHandoff?: { status: ReceptionHandoffStatus; handledReason: string | null };
+  insurance?: WalkoutInsuranceSummary;
+};
 
 /** تسميات التصنيف القانوني — المصدر في الخادم، والواجهة تعرضه فقط. */
 const record = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -40,6 +78,14 @@ export function isCheckoutWalkout(value: unknown, visitId: number): value is Che
     || !["pending", "collected", "deferred", "handled"].includes(value.receptionHandoff.status)
     || !(value.receptionHandoff.handledReason === null || typeof value.receptionHandoff.handledReason === "string")
     || typeof value.signedAt !== "string" || !Number.isFinite(Date.parse(value.signedAt)))) return false;
+  if (value.insurance !== undefined) {
+    if (!record(value.insurance) || !Array.isArray(value.insurance.creditBalanceAlerts)) return false;
+    const visitInvoice = value.insurance.visitInvoice;
+    if (visitInvoice !== null && (!record(visitInvoice) || !positiveId(visitInvoice.invoiceId)
+      || typeof visitInvoice.invoiceNumber !== "string" || !isCurrency(visitInvoice.currency)
+      || !integer(visitInvoice.insuranceApprovedMinor) || !integer(visitInvoice.patientShareMinor)
+      || !integer(visitInvoice.patientRemainingMinor) || !Array.isArray(visitInvoice.approvals))) return false;
+  }
   const fields = ["previousBalanceMinor", "newBillableMinor", "paymentsTodayMinor", "currentBalanceMinor", "todayRemainingMinor",
     "legacySuggestedMinor", "legacyRemainingMinor", "dueNowMinor"];
   return value.summary === undefined || (Array.isArray(value.summary)
@@ -122,7 +168,7 @@ function OwnedCheckoutExtras({ visitId, expectedPatientId, financialVerified = t
     const request = new AbortController();
     readRequest.current = request;
     try {
-      const response = await fetch(`/api/visits/${visitId}/walkout`, { cache: "no-store", signal: request.signal });
+      const response = await fetch(`/api/visits/${visitId}/walkout${expectedPatientId !== undefined ? `?patientId=${expectedPatientId}` : ""}`, { cache: "no-store", signal: request.signal });
       const payload: unknown = await response.json().catch(() => null);
       if (!mounted.current || request.signal.aborted || readRequest.current !== request) return;
       const verified = response.ok && isCheckoutWalkout(payload, visitId)
@@ -261,6 +307,57 @@ function OwnedCheckoutExtras({ visitId, expectedPatientId, financialVerified = t
       </p> : null}
       {financialVerified && dueRecommendation && dueRecommendation.patientId === expectedPatientId
         ? <CheckoutDueSummary recommendation={dueRecommendation} /> : null}
+      {walkout?.insurance?.visitInvoice && walkout.insurance.visitInvoice.insuranceApprovedMinor > 0 ? (
+        <section
+          data-testid="walkout-insurance-summary"
+          aria-label="المطلوب من المريض بعد موافقة التأمين"
+          className="rounded-xl border border-sky-200 bg-sky-50/70 p-3 text-xs text-slate-800"
+        >
+          <p className="font-extrabold text-sky-950">
+            تغطية التأمين الموثّقة للفاتورة {walkout.insurance.visitInvoice.invoiceNumber}
+          </p>
+          <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3 tabular-nums">
+            <div className="rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5">
+              <span className="block text-[10px] font-bold text-amber-800">المطلوب من المريض الآن</span>
+              <strong className="text-sm font-black text-amber-950">
+                {formatMoney(walkout.insurance.visitInvoice.patientRemainingMinor, walkout.insurance.visitInvoice.currency)}
+              </strong>
+            </div>
+            <div className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5">
+              <span className="block text-[10px] text-slate-500">حصة التأمين المعتمدة</span>
+              <strong className="text-xs font-extrabold text-sky-900">
+                {formatMoney(walkout.insurance.visitInvoice.insuranceApprovedMinor, walkout.insurance.visitInvoice.currency)}
+              </strong>
+            </div>
+            <div className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5">
+              <span className="block text-[10px] text-slate-500">حصة المريض الكاملة</span>
+              <strong className="text-xs font-extrabold text-slate-900">
+                {formatMoney(walkout.insurance.visitInvoice.patientShareMinor, walkout.insurance.visitInvoice.currency)}
+              </strong>
+            </div>
+          </div>
+          {walkout.insurance.visitInvoice.approvals.length > 0 ? (
+            <p className="mt-1.5 text-[11px] font-semibold text-sky-900">
+              {walkout.insurance.visitInvoice.approvals
+                .map((a) => `${a.insurerName} · رقم الموافقة ${a.approvalNumber} (${a.approvalDate})`)
+                .join(" | ")}
+            </p>
+          ) : null}
+        </section>
+      ) : null}
+      {walkout?.insurance && walkout.insurance.creditBalanceAlerts.length > 0 ? (
+        <div
+          role="alert"
+          data-testid="walkout-credit-balance-alert"
+          className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs font-bold text-amber-950 tabular-nums"
+        >
+          تنبيه رصيد دائن للمريض بعد موافقة التأمين:{" "}
+          {walkout.insurance.creditBalanceAlerts
+            .map((a) => `فاتورة ${a.invoiceNumber} (${formatMoney(a.creditMinor, a.currency)})`)
+            .join("، ")}{" "}
+          — يُراجع مع الإدارة دون تعديل السندات السابقة.
+        </div>
+      ) : null}
       {summary.filter(line => line.paymentsTodayMinor > 0).map(line => (
         <p key={line.currency} className="text-xs text-slate-600">مدفوع يوم الزيارة · {CURRENCY_LABEL[line.currency]}: {formatMoney(line.paymentsTodayMinor, line.currency)}</p>
       ))}

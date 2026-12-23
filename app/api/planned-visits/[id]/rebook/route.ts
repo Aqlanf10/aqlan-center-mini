@@ -2,14 +2,22 @@ import { NextResponse } from "next/server";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import { rebookPlannedVisit } from "@/lib/planned-visit-rebooking";
 import { parsePlannedRebookIntent } from "@/lib/planned-visit-rebooking-contract";
+import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
 
 export const dynamic = "force-dynamic";
 export async function POST(request: Request, context: { params: Promise<{ id: string }> }) {
   const session = await requireSession();
   if (!session) return NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
   if (!["admin", "reception", "doctor"].includes(session.role)) return NextResponse.json({ message: "غير مصرّح لك بإعادة الحجز." }, { status: 403 });
+  if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canEditAppointments"))) {
+    return receptionPermissionDenied("canEditAppointments");
+  }
+  if ((session.role === "admin" || session.role === "doctor") && !(await hasLiveStaffRolePermission(session, "canEditAppointments"))) {
+    return staffRolePermissionDenied(session.role, "canEditAppointments");
+  }
   const { id } = await context.params;
   if (!/^[1-9]\d*$/.test(id) || Number(id) > 2147483647) return NextResponse.json({ message: "رقم الجلسة غير صالح." }, { status: 400 });
   let body: unknown;

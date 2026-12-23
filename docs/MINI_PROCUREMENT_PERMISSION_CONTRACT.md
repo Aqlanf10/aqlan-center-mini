@@ -1,0 +1,28 @@
+# Mini procurement: action-level permission contract (design; not enabled)
+
+Baseline: Mini Staging `2d7b65122f5048793e42b1d5bc84d9e5d9fa8892`.
+All proposed gates are conjunctive with existing roles, active-user validation, clinic scope, inventory feature availability, existing approval policy and ledger/audit integrity. No grant to a role or staff member who lacks the action today.
+
+| Candidate control | Current supported action | Admission and data boundary |
+|---|---|---|
+| Submit own request | `request.submit` + own request-list/catalog | Existing active admin/doctor/reception only; Reception additionally checks stock-movements key today. Creator is set from authenticated actor; request belongs to creator. Read own nonfinancial list is not approval, valuation or cost visibility. Do not add edit rights to a previous revision. |
+| Review and approve an exact request revision | `request.approve` | Retain admin-only, exact version, configured currency/ceiling, separate actor unless existing self-approval policy explicitly permits a reasoned exception. Approval does not issue an order or post inventory. Current workbench combines operational and monetary data; separate projections before providing an amount-blind review option. |
+| Record financial proposal / issue priced order | `request.revise`, `order.issue`, `order.amend` | Admin-only. Preserve explicit proposal value/reason, immutable revisions, allowed source allocations, ceiling and currency. A read permission does not permit writing; a purchase request approval does not permit editing costs. Amend separately from issue if operator policy needs it. |
+| Receive and inspect goods | `receipt.post`; separate `quarantine.resolve` | Keep admin boundary, remaining authorized quantity, typed lot and destination, exact order identity, idempotent command and audit. Permit a receiver-only view only after extracting a quantity/lot projection with no supplier prices, ceilings, invoice or payment data. Receipt posting is stock-only and does not authorize waiver, debt, payment or invoice matching. |
+| View procurement financial details | Order/pricing/workbench and supplier invoice monetary arrays | Separate from basic inventory quantity or receipt view. `canViewInventoryValue` governs the inventory valuation report, not this mixed procurement response; its Arabic catalog wording does not cover supplier invoices, proposal prices and approval budgets. Do not repurpose it as purchasing authority. |
+| Match supplier invoice | `invoice.match` | Separate admin action, matching invoice amounts/currency against inspected quantities. Current response explicitly says shared financial posting is pending; matching does not post supplier debt or payment. |
+| Custody (not procurement approval) | doctor acknowledgement/consumption/return/stocktake/package closure/objection | Keep own doctor party/location restrictions and distinct admin dispatch, adjustments, reconciliation and settlement; do not gate them under a general purchase switch. |
+
+The broad Reception movements gate is already enforced at the procurement route; adding it to newly covered roles would give the existing stock-movement switch a different meaning without an explicit contract. The existing item CRUD and valuation keys are not exact matches for any state-changing procurement transition. This review does not change them.
+
+## Acceptance before implementing or enabling new controls
+
+- Synthetic Reception and doctor: own request can be submitted/read without returning monetary fields or another user's request. Revoking submission blocks the same open session without removing currently valid read unless explicitly controlled separately.
+- Synthetic delegated admins: set each candidate alone and execute the adjacent action through the real UI and API. Only the selected action succeeds; negative controls also include operational feature disabled, no role admission, wrong clinic ownership where applicable, inactive actor and current-session revocation.
+- Read projections: receiver response contains order reference, approved/remaining quantity, unit, lot/location/expiry and inspection state only. Audit/printing and alternate response paths cannot return catalogue prices, supplier invoices, money ceilings or totals to that receiver.
+- Atomicity: lookup new action permission on the fresh actor in the same transaction and before returning a stored idempotent result; otherwise a revoked actor might still get a previous priced result. Recheck receipt/approval state and verified ownership/role via existing code. Audit failure must not permit a write.
+- Approval and price: demonstrate request v1 cannot be approved after v2; self-approval policy, amount ceiling and currency remain operative; denied approval cannot issue by adjacent permission.
+- Receipt: test partial/remaining quantities, disputed quarantine, concurrent posting and idempotency; verify no supplier payable or payment from receipt alone. Price and invoice matching stay denied to the receiver.
+- Verify unchanged states on upgrade and keep append-only emergency revocation key registration coordinated with the final numbered migration chain. Include revocation/audit outage and owner authority tests. No 0149/0150 repurposing, no database work for this draft.
+
+Code reviewed: `app/api/inventory/procurement/route.ts`, `lib/inventory-domain/procurement-store.ts`, `lib/inventory-domain/custody-store.ts`, `components/inventory/Procurement{Requests,Administration,Operations}.tsx`. Existing test suites provide domain, PostgreSQL and built-browser fixtures to extend.

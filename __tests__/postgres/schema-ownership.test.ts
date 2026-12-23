@@ -296,14 +296,19 @@ describe("PG18 schema ownership characterization", () => {
         reviewedDefinitionSha256: "273166a6d2034278cad975e5bde554dd4e2bb2075f544ab8df1a11fc03f328d0",
         source: "migrations/0063_invoice_currency_reclassification.sql",
       });
+      const claim = catalog.functions.find(entry => entry.key === "inventory_supplier_number_claim()");
+      expect(JSON.parse(claim!.value)).toEqual({
+        reviewedDefinitionSha256: "9ff213bcdd20d77a0d81da7d729f1ae60df615da2c24828788f4efc5f3559b87",
+        source: "migrations/0164_inventory_supplier_finance.sql",
+      });
     }
     expect(report.migrationProvenance.map((item) => item.version)).toEqual([
       "0001", "0002", "0003", "0004", "0005", "0006",
       "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017", "0018", "0019", "0020", "0021", "0022", "0023", "0024", "0025", "0026", "0027", "0028", "0029", "0030", "0031", "0032", "0033", "0034", "0035", "0036", "0037", "0038", "0039", "0040", "0041", "0042", "0043",
-      '0045', '0046', '0048', '0049', '0050', '0051', '0052', '0056', '0057', '0058', '0059', '0060', '0061', '0063', '0064', '0065', '0066', '0067', '0068', '0069', '0078', '0087', '0089',
+      '0045', '0046', '0048', '0049', '0050', '0051', '0052', '0056', '0057', '0058', '0059', '0060', '0061', '0063', '0064', '0065', '0066', '0067', '0068', '0069', '0078', '0087', '0089', '0140', '0145', '0146', '0147', '0148', '0149', '0150', '0151', '0152', '0153', '0154', '0155', '0156', '0157', '0158', '0159', '0160', '0161', '0162', '0163', '0164', '0165', '0166', '0167', '0168', '0169', '0170', '0171',
     ]);
     expect(report.migrationRegistry.present).toBe(true);
-    expect(report.migrationRegistry.rows).toHaveLength(66);
+    expect(report.migrationRegistry.rows).toHaveLength(94);
     expect(report.migrationRegistry.rows.every((row) => row.adopted === false)).toBe(true);
 
     const migrationApplicationTables = report.migrationCatalog.tables
@@ -311,12 +316,16 @@ describe("PG18 schema ownership characterization", () => {
     const runtimeApplicationTables = report.runtimeCatalog.tables
       .filter((entry) => entry.table !== "schema_migrations");
 
-    expect(migrationApplicationTables).toHaveLength(132);
-    expect(runtimeApplicationTables).toHaveLength(132);
+    expect(migrationApplicationTables).toHaveLength(211);
+    expect(runtimeApplicationTables).toHaveLength(211);
     for (const catalog of [migrationApplicationTables, runtimeApplicationTables]) {
+      expect(catalog.some(entry => entry.table === "doctor_revocation_evidence")).toBe(true);
+      expect(catalog.some(entry => entry.table === "doctor_revocation_receipts")).toBe(true);
+      expect(catalog.some(entry => entry.table === "staff_revocation_evidence")).toBe(true);
+      expect(catalog.some(entry => entry.table === "staff_revocation_receipts")).toBe(true);
       expect(catalog.some(entry => entry.table === "inventory_purchase_receipts")).toBe(true);
     }
-    for (const table of ["ortho_strategy_revisions", "ortho_assessment_revisions"]) {
+    for (const table of ["ortho_strategy_revisions", "ortho_assessment_revisions", "ortho_clinical_workspaces", "ortho_clinical_workspace_revisions"]) {
       expect(migrationApplicationTables.some(entry => entry.table === table)).toBe(true);
       expect(runtimeApplicationTables.some(entry => entry.table === table)).toBe(true);
     }
@@ -325,7 +334,7 @@ describe("PG18 schema ownership characterization", () => {
       expect(runtimeApplicationTables.some(entry=>entry.table===table)).toBe(true);
     }
     expect(report.runtimeCatalog.registry.present).toBe(true);
-    expect(report.runtimeCatalog.registry.rows).toEqual(report.migrationRegistry.rows.filter(row => ['0051', '0052', '0056', '0057', '0058', '0063', '0064', '0065', '0066', '0067', '0068', '0069', '0078', '0087', '0089'].includes(row.version)));
+    expect(report.runtimeCatalog.registry.rows).toEqual(report.migrationRegistry.rows.filter(row => ['0051', '0052', '0056', '0057', '0058', '0063', '0064', '0065', '0066', '0067', '0068', '0069', '0078', '0087', '0089', '0140', '0145', '0146', '0147', '0148', '0149', '0150', '0151', '0152', '0153', '0154', '0155', '0156', '0157', '0158', '0159', '0160', '0161', '0162', '0163', '0164', '0165', '0166', '0167', '0168', '0169', '0170', '0171'].includes(row.version)));
 
     expect(report.comparison.characterizationOk).toBe(true);
     expect(report.comparison.applicationSchemaEqual).toBe(false);

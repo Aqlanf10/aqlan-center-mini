@@ -8,7 +8,7 @@ import { friendlyDateLong } from "@/lib/reminders";
 import { ClinicalVisit } from "../ClinicalVisit";
 import { CollectPaymentModal } from "../CollectPaymentModal";
 import { CheckoutExtras, isCheckoutWalkout } from "./CheckoutExtras";
-import { hasWalkoutFinancials, workflowBalanceRows, type FinancialReadState } from "@/lib/walkout-financial-read";
+import { hasWalkoutFinancials, isHistoricalWalkoutReference, workflowBalanceRows, type FinancialReadState } from "@/lib/walkout-financial-read";
 import { walkoutNeedsReview, PREVIOUS_BALANCE_LABEL, PREVIOUS_BALANCE_NOTE } from "@/lib/walkout-presentation";
 import type { CheckoutCurrencyLine } from "@/lib/checkout-summary";
 import { readCheckoutDueRecommendation, type CheckoutDueRecommendation } from "@/lib/checkout-due-recommendation";
@@ -31,7 +31,9 @@ function OwnedTodayVisitTab({
   base,
   visits,
   canCollect,
+  canPrintOwnReceipts = true,
   requestedCheckoutVisitId = null,
+  currentVisitId = null,
   onVisitStarted,
   onChanged,
   onOpenTabletMode,
@@ -45,7 +47,9 @@ function OwnedTodayVisitTab({
   base: Currency;
   visits: { id: number; arrivedAt: string; status: string; chair: number | null }[];
   canCollect: boolean;
+  canPrintOwnReceipts?: boolean;
   requestedCheckoutVisitId?: number | null;
+  currentVisitId?: number | null;
   onVisitStarted: () => void;
   onChanged: () => void;
   onOpenTabletMode?: () => void;
@@ -97,6 +101,7 @@ function OwnedTodayVisitTab({
 
   const [financialRead, setFinancialRead] = useState<FinancialReadState>("loading");
   const [financialRevision, setFinancialRevision] = useState(0);
+  const [failedOptionalCheckoutId, setFailedOptionalCheckoutId] = useState<number | null>(null);
   const requestRef = useRef<AbortController | null>(null);
   const mounted = useRef(true);
   const checkoutVisitRef = useRef<number | null>(requestedCheckoutVisitId);
@@ -113,11 +118,25 @@ function OwnedTodayVisitTab({
     setCurrentBalances(null);
     setPreviousBalances(null);
     setFinancialRead("loading");
+    setFailedOptionalCheckoutId(null);
     setFinancialRevision((revision) => revision + 1);
     if (!canCollect) return;
+    const optionalCheckout = restore && visitId !== null && requestedCheckoutVisitId === null
+      && checkoutVisitRef.current === null;
+    let triedPatientBalance = false;
+    const refreshPatientBalance = async (activeVisitId?: number) => {
+      triedPatientBalance = true;
+      const workflow = await fetch(`/api/patients/${patientId}/workflow`, { cache: "no-store", signal: request.signal });
+      if (!workflow.ok) throw new Error("Financial read failed");
+      const latest: unknown = await workflow.json();
+      if (!current()) return false;
+      setCurrentBalances(workflowBalanceRows(latest, patientId, activeVisitId));
+      setFinancialRead("verified");
+      return true;
+    };
     try {
       const response = await fetch(visitId === null
-        ? `/api/patients/${patientId}/workflow` : `/api/visits/${visitId}/walkout`,
+        ? `/api/patients/${patientId}/workflow` : `/api/visits/${visitId}/walkout${requestedCheckoutVisitId !== null ? `?patientId=${patientId}` : ""}`,
         { cache: "no-store", signal: request.signal });
       if (!response.ok) throw new Error("Financial read failed");
       const payload: unknown = await response.json();
@@ -125,6 +144,10 @@ function OwnedTodayVisitTab({
       if (visitId === null) {
         setCurrentBalances(workflowBalanceRows(payload, patientId));
       } else {
+        if (restore && requestedCheckoutVisitId === null && isHistoricalWalkoutReference(payload, patientId, visitId)) {
+          await refreshPatientBalance();
+          return;
+        }
         if (!isCheckoutWalkout(payload, visitId) || !hasWalkoutFinancials(payload, patientId, visitId)) {
           throw new Error("Unverified walkout");
         }
@@ -132,12 +155,7 @@ function OwnedTodayVisitTab({
           const restored = payload as typeof payload & { signedToday?: boolean };
           if (restored.signedToday !== true || (activeVisitRef.current !== null
             && activeVisitRef.current.arrivedAt >= payload.arrivedAt)) {
-            const workflow = await fetch(`/api/patients/${patientId}/workflow`, { cache: "no-store", signal: request.signal });
-            if (!workflow.ok) throw new Error("Financial read failed");
-            const latest: unknown = await workflow.json();
-            if (!current()) return;
-            setCurrentBalances(workflowBalanceRows(latest, patientId));
-            setFinancialRead("verified");
+            await refreshPatientBalance();
             return;
           }
           restoredVisitRef.current = visitId;
@@ -170,6 +188,18 @@ function OwnedTodayVisitTab({
       }
       setFinancialRead("verified");
     } catch {
+      // Restoring a previous visit on ordinary entry is optional. A failed
+      // restore must never borrow another visit or authorize checkout actions.
+      const activeVisit = activeVisitRef.current;
+      if (optionalCheckout && !triedPatientBalance && visitId !== null && current()
+        && checkoutVisitRef.current === null && activeVisit !== null && activeVisit.id !== visitId) {
+        try {
+          if (await refreshPatientBalance(activeVisit.id)) {
+            if (current()) setFailedOptionalCheckoutId(visitId);
+            return;
+          }
+        } catch { /* The current patient balance remains unverified. */ }
+      }
       if (current()) {
         setCurrentBalances(null);
         setPreviousBalances(null);
@@ -190,6 +220,7 @@ function OwnedTodayVisitTab({
    * ظهورٍ بعد التحميل ليس تبديلًا (الحالة الابتدائية نظيفة سلفًا). */
   // Retain only the editor identity during an unavailable workflow, never its action authority.
   const openVisit = summary ? summary.openVisit : retainedOpenVisit ?? null;
+  const otherVisitId = openVisit?.id ?? currentVisitId;
   // This only deduplicates a reference actually rendered by the loaded editor.
   // A new token retires late A→B→A callbacks without touching checkout ownership.
   const previousReferenceOwner = useMemo(() => ({
@@ -306,7 +337,7 @@ function OwnedTodayVisitTab({
         className="rounded-xl border border-emerald-300 bg-emerald-50 p-4">
         <h2 className="text-sm font-extrabold">تحصيل الزيارة #{requestedCheckoutVisitId} · {patientName}</h2>
         <p className="mt-1 text-xs text-slate-600">هذه الزيارة محددة من الاستقبال؛ الأرصدة الحالية من الدفتر، ولا يغيّر التوقيع اتفاق المريض أو رصيده السابق.</p>
-        {openVisit && openVisit.id !== requestedCheckoutVisitId ? <p className="mt-1 text-xs font-bold text-amber-800">توجد زيارة قائمة أخرى #{openVisit.id} لهذا المريض. التحصيل هنا يخص الزيارة المحددة أعلاه.</p> : null}
+        {otherVisitId && otherVisitId !== requestedCheckoutVisitId ? <p className="mt-1 text-xs font-bold text-amber-800">توجد زيارة قائمة أخرى #{otherVisitId} لهذا المريض. التحصيل هنا يخص الزيارة المحددة أعلاه.</p> : null}
         <div className="mt-2 flex flex-wrap gap-3 text-xs font-bold">
           <a href="/" className="underline">العودة إلى الاستقبال</a>
           <a href={`/patients/${patientId}?tab=today`} className="underline">فتح مساحة الزيارة الحالية</a>
@@ -320,6 +351,12 @@ function OwnedTodayVisitTab({
         </p>
       ) : null}
 
+      {canCollect && failedOptionalCheckoutId !== null && requestedCheckoutVisitId === null ? (
+        <div role="status" className="rounded-xl border border-amber-200 p-3 text-sm">
+          تعذّر فتح ملخّص الزيارة السابقة.
+          {" "}<button type="button" className="underline" onClick={() => void loadCurrentBalances(failedOptionalCheckoutId, true)}>إعادة المحاولة</button>
+        </div>
+      ) : null}
       {canCollect && financialRead !== "verified" ? (
         <div data-testid="checkout-financial-read" role={financialRead === "error" ? "alert" : "status"} className="rounded-xl border border-amber-200 p-3 text-sm">
           {financialRead === "loading" ? "جارٍ التحقق من الأرصدة…" : "تعذّر التحقق من الأرصدة؛ لا يُعد المبلغ صفرًا"}
@@ -544,7 +581,7 @@ function OwnedTodayVisitTab({
                 onClick={() => setCollectOpen(true)}
                 className="flex-[2] rounded-xl bg-brand-orange px-4 py-2.5 text-sm font-extrabold text-white"
               >
-                تحصيل وطباعة السند
+                {canPrintOwnReceipts ? "تحصيل وطباعة السند" : "تحصيل الدفعة"}
               </button>
             ) : dueRecommendation.collectionAction === "account"
               ? <span className="font-bold text-amber-900">استحقاق الاتفاق أو الجدول مستقل عن كامل المتبقي؛ اختر المصدر من الحساب</span>
@@ -653,6 +690,7 @@ function OwnedTodayVisitTab({
       <CollectPaymentModal
         patientId={patientId}
         patientName={patientName}
+        canPrintOwnReceipts={canPrintOwnReceipts}
         isOpen={canCollect && collectOpen && financialRead === "verified" && presetInvoice !== null}
         onClose={() => setCollectOpen(false)}
         onSuccess={() => {
