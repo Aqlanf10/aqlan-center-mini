@@ -228,7 +228,7 @@ describe("Dot review #2: live automatic session permission sync via /api/message
     expect(body.sessionAccess.moduleVisibility.patients).toBe(true);
   });
 
-  it("returns 401 when the staff account was deactivated mid-session", async () => {
+  it("omits sessionAccess when the staff account was deactivated mid-session", async () => {
     mocks.requireSession.mockResolvedValue(recSession);
     mocks.unreadMessageCount.mockResolvedValue(0);
     mocks.urgentUnreadMessageCount.mockResolvedValue(0);
@@ -243,7 +243,9 @@ describe("Dot review #2: live automatic session permission sync via /api/message
     });
 
     const res = await getMessages(new Request("http://t.invalid/api/messages?unread=1"));
-    expect(res.status).toBe(401);
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.sessionAccess).toBeUndefined();
   });
 });
 

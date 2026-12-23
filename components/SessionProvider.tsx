@@ -61,7 +61,7 @@ export interface SessionAccessPatch {
 interface SessionContextType {
   session: SessionInfo | null;
   setSession: (s: SessionInfo | null) => void;
-  applySessionAccess: (patch: SessionAccessPatch) => void;
+  applySessionAccess: (patch: SessionAccessPatch, options?: { allowPrincipalChange?: boolean }) => void;
   refreshSession: () => Promise<void>;
   /** (P2-FIX-1) تبديل الأدوار للمعاينة/التطوير فقط — محذوف من بناء الإنتاج. */
   switchRole: ((role: "admin" | "doctor" | "reception") => void) | null;
@@ -92,35 +92,46 @@ export function SessionProvider({ value, children }: {
     setSessionState(newSession);
   }, []);
 
-  const applySessionAccess = useCallback((patch: SessionAccessPatch) => {
-    if (!patch || typeof patch !== "object") return;
-    setSessionState((current) => {
-      const username = patch.username ?? current?.username;
-      const role = patch.role ?? current?.role;
-      if (!username || !role) return current;
-      const next: SessionInfo = {
-        username,
-        displayName: patch.displayName ?? current?.displayName,
-        role,
-        isOwner: patch.isOwner !== undefined ? patch.isOwner === true : current?.isOwner,
-        doctorPartyId:
-          patch.doctorPartyId !== undefined ? patch.doctorPartyId : current?.doctorPartyId,
-        permissions: patch.permissions !== undefined ? patch.permissions : current?.permissions,
-        effectivePermissions:
-          patch.effectivePermissions !== undefined
-            ? patch.effectivePermissions
-            : current?.effectivePermissions,
-        moduleVisibility:
-          patch.moduleVisibility !== undefined
-            ? patch.moduleVisibility
-            : current?.moduleVisibility,
-      };
-      if (current && JSON.stringify(current) === JSON.stringify(next)) {
-        return current;
-      }
-      return next;
-    });
-  }, []);
+  const applySessionAccess = useCallback(
+    (patch: SessionAccessPatch, options?: { allowPrincipalChange?: boolean }) => {
+      if (!patch || typeof patch !== "object") return;
+      setSessionState((current) => {
+        if (
+          !options?.allowPrincipalChange &&
+          current?.username &&
+          patch.username &&
+          patch.username !== current.username
+        ) {
+          return current;
+        }
+        const username = patch.username ?? current?.username;
+        const role = patch.role ?? current?.role;
+        if (!username || !role) return current;
+        const next: SessionInfo = {
+          username,
+          displayName: patch.displayName ?? current?.displayName,
+          role,
+          isOwner: patch.isOwner !== undefined ? patch.isOwner === true : current?.isOwner,
+          doctorPartyId:
+            patch.doctorPartyId !== undefined ? patch.doctorPartyId : current?.doctorPartyId,
+          permissions: patch.permissions !== undefined ? patch.permissions : current?.permissions,
+          effectivePermissions:
+            patch.effectivePermissions !== undefined
+              ? patch.effectivePermissions
+              : current?.effectivePermissions,
+          moduleVisibility:
+            patch.moduleVisibility !== undefined
+              ? patch.moduleVisibility
+              : current?.moduleVisibility,
+        };
+        if (current && JSON.stringify(current) === JSON.stringify(next)) {
+          return current;
+        }
+        return next;
+      });
+    },
+    [],
+  );
 
   const refreshSession = useCallback(async () => {
     try {
@@ -134,7 +145,7 @@ export function SessionProvider({ value, children }: {
       }
       const me = (await response.json()) as SessionAccessPatch;
       if (me?.username && me?.role) {
-        applySessionAccess(me);
+        applySessionAccess(me, { allowPrincipalChange: true });
       }
     } catch {
       // Ignore transient network errors during explicit session refresh.

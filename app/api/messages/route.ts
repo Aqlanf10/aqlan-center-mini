@@ -61,28 +61,23 @@ export async function GET(request: Request) {
         findUserByUsername(session.username).catch(() => null),
         evaluateOwnerAuthorityForSession(session).catch(() => null),
       ]);
-      if (user && !user.isActive) {
-        return NextResponse.json(
-          { message: "انتهت الجلسة. سجّل الدخول من جديد." },
-          { status: 401, headers: { "Cache-Control": "private, no-store" } },
-        );
-      }
-      const sessionAccess = user
-        ? (() => {
-            const isOwner = ownerAuth?.isVerifiedOwner === true;
-            const liveAccess = resolveEffectiveStaffAccess(user, user.role, isOwner);
-            return {
-              username: user.username,
-              displayName: user.displayName,
-              role: user.role,
-              isOwner,
-              doctorPartyId: user.partyId ?? null,
-              permissions: user.permissions ?? null,
-              effectivePermissions: liveAccess.effectivePermissions,
-              moduleVisibility: liveAccess.moduleVisibility,
-            };
-          })()
-        : undefined;
+      const sessionAccess =
+        user && user.isActive
+          ? (() => {
+              const isOwner = ownerAuth?.isVerifiedOwner === true;
+              const liveAccess = resolveEffectiveStaffAccess(user, user.role, isOwner);
+              return {
+                username: user.username,
+                displayName: user.displayName,
+                role: user.role,
+                isOwner,
+                doctorPartyId: user.partyId ?? null,
+                permissions: user.permissions ?? null,
+                effectivePermissions: liveAccess.effectivePermissions,
+                moduleVisibility: liveAccess.moduleVisibility,
+              };
+            })()
+          : undefined;
       return NextResponse.json(
         { unread, urgent, ...(sessionAccess ? { sessionAccess } : {}) },
         { headers: { "Cache-Control": "private, no-store" } },

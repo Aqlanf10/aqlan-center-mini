@@ -70,7 +70,7 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
   const pathname = usePathname() ?? "/";
   const router = useRouter();
   const clinicName = useClinicName();
-  const { session, setSession, applySessionAccess, refreshSession, logout } = useSessionActions();
+  const { session, applySessionAccess, refreshSession, logout } = useSessionActions();
 
   const restricted = isGatedRole(session?.role);
   const navCtx: NavAccessContext = useMemo(
@@ -156,10 +156,6 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
       const next = { requests: 0, lab: 0, messages: 0, urgentMessages: 0 };
       if (requests?.ok) next.requests = ((await requests.json()) as unknown[]).length;
       if (lab?.ok) next.lab = Number(((await lab.json()) as { late?: number }).late ?? 0);
-      if (messages.status === 401) {
-        setSession(null);
-        return;
-      }
       if (messages.ok) {
         const payload = (await messages.json()) as {
           unread?: number;
@@ -189,7 +185,7 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
     } catch {
       // العدّادات تبقى على آخر قيمة
     }
-  }, [canBadgeRequests, canBadgeLab, applySessionAccess, setSession]);
+  }, [canBadgeRequests, canBadgeLab, applySessionAccess]);
 
   const syncLiveAccess = useCallback(
     async (force = false) => {
@@ -198,15 +194,21 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
       if (!force && now - lastAccessSyncRef.current < 1_200) return;
       lastAccessSyncRef.current = now;
       if (restricted) {
-        await refreshSession();
+        try {
+          const response = await fetch("/api/auth/me", {
+            cache: "no-store",
+            headers: { Accept: "application/json" },
+          });
+          if (!response.ok) return;
+          const me = (await response.json()) as SessionAccessPatch;
+          if (me?.username && me?.role) applySessionAccess(me);
+        } catch {
+          // Ignore transient polling failures
+        }
         return;
       }
       try {
         const response = await fetch("/api/messages?unread=1", { cache: "no-store" });
-        if (response.status === 401) {
-          setSession(null);
-          return;
-        }
         if (!response.ok) return;
         const payload = (await response.json()) as {
           unread?: number;
@@ -229,7 +231,7 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
         // Ignore transient polling failures
       }
     },
-    [bare, session, restricted, refreshSession, applySessionAccess, setSession],
+    [bare, session, restricted, applySessionAccess],
   );
 
   // تاريخ المركز وساعته من توقيت الخادم المحسوم، لا من توقيت جهاز المشاهد.
