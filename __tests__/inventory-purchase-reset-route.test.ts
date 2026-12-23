@@ -15,6 +15,9 @@ vi.mock("@/lib/db", () => ({
 vi.mock("@/lib/auth", () => ({ verifyPassword: async () => state.passwordValid }));
 vi.mock("@/lib/manual-backup", () => ({ runVerifiedManualBackup: state.backup }));
 vi.mock("@/lib/files", () => ({ removeFileByKey: state.remove }));
+vi.mock("@/lib/security-rate-limit", () => ({
+  consumeSecurityLimit: async () => ({ allowed: true, retryAfterSeconds: 0 }),
+}));
 const { GET, POST } = await import("../app/api/settings/reset/route");
 const request = (body: unknown = { phrase: RESET_CONFIRM_PHRASE, password: "synthetic-password" }) => new Request("http://test.invalid/api/settings/reset", {
   method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),

@@ -11,7 +11,8 @@ import {
   resolveOwnerProofConfig,
 } from "@/lib/owner-proof-runtime";
 import type { DoctorPermissions, DoctorCommissionConfig } from "@/lib/doctor-permissions";
-import { validateDoctorCommissionConfigInput } from "@/lib/doctor-permissions";
+import { DEFAULT_DOCTOR_PERMISSIONS, validateDoctorCommissionConfigInput } from "@/lib/doctor-permissions";
+import { RECEPTION_CENTRAL_ONLY_KEYS } from "@/lib/reception-permissions-catalog";
 import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 
 export const dynamic = "force-dynamic";
@@ -68,8 +69,8 @@ export async function POST(request: Request) {
   const source = (body ?? {}) as Record<string, unknown>;
 
   const rawPermissions =
-    source.permissions && typeof source.permissions === "object"
-      ? (source.permissions as Record<string, unknown>)
+    source.permissions && typeof source.permissions === "object" && !Array.isArray(source.permissions)
+      ? ({ ...(source.permissions as Record<string, unknown>) })
       : null;
   if (hasWorkspaceLimits(rawPermissions)) {
     return NextResponse.json({ message: "تُضبط قيود التقويم بعد إنشاء حساب الطبيب من لوحة المالك." }, { status: 409 });
@@ -152,8 +153,39 @@ export async function POST(request: Request) {
   // A new account never receives this grant during account creation.
   if (rawPermissions?.canEditPatientName === true) return NextResponse.json(
     { message: "أنشئ الحساب أولًا ثم امنح إذن اسم المريض من لوحة المالك." }, { status: 400 });
-  if (rawPermissions) delete rawPermissions.canEditPatientName;
-  const permissions = rawPermissions ? (rawPermissions as unknown as DoctorPermissions) : undefined;
+  if (rawPermissions) {
+    delete rawPermissions.canEditPatientName;
+    if (source.role === "admin" && Object.keys(rawPermissions).length > 0) {
+      return NextResponse.json(
+        { message: "تُدار صلاحيات حسابات الإدارة من لوحة صلاحيات الموظفين بعد إنشاء الحساب." },
+        { status: 403 },
+      );
+    }
+    for (const centralKey of RECEPTION_CENTRAL_ONLY_KEYS) {
+      if (rawPermissions[centralKey] === true) {
+        return NextResponse.json(
+          { message: "تُدار صلاحيات الاستقبال التفصيلية من لوحة صلاحيات الموظفين للمالك فقط." },
+          { status: 403 },
+        );
+      }
+      delete rawPermissions[centralKey];
+    }
+    if (source.role === "doctor" && !ownerAuth.isVerifiedOwner) {
+      const defaultDocPerms = DEFAULT_DOCTOR_PERMISSIONS as unknown as Record<string, unknown>;
+      for (const [key, val] of Object.entries(rawPermissions)) {
+        if (val === true && defaultDocPerms[key] === false) {
+          return NextResponse.json(
+            { message: "منح الصلاحيات الإضافية الحساسة للطبيب محصور بالمالك المعتمد." },
+            { status: 403 },
+          );
+        }
+      }
+    }
+  }
+  const permissions =
+    rawPermissions && Object.keys(rawPermissions).length > 0
+      ? (rawPermissions as unknown as DoctorPermissions)
+      : undefined;
 
   let commissionConfig: DoctorCommissionConfig | undefined;
   if (source.commissionConfig !== undefined && source.commissionConfig !== null) {

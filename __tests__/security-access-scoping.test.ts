@@ -48,6 +48,14 @@ vi.mock("@/lib/db", () => ({
   markConversationRead: vi.fn(async () => {}),
   getPatient: vi.fn(async (id: number) => ({ id, fullName: "Test Patient" })),
   insertMessage: vi.fn(async () => ({ id: 1 })),
+  getMessageAttachmentMeta: vi.fn(async () => ({
+    senderType: "patient",
+    senderId: 99,
+    recipientType: "staff",
+    recipientId: 1,
+    recipientPatientId: 99,
+    deletedAt: null,
+  })),
   fileMessagePayload: vi.fn(async () => ({
     senderType: "patient",
     recipientPatientId: 99,

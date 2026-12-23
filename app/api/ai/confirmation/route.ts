@@ -10,6 +10,7 @@ import { resolveToolPolicy } from "@/lib/ai-tools/policy";
 import type { AiToolContext } from "@/lib/ai-tools/types";
 import { loadPrivateAiConfig } from "@/lib/ai-private-config";
 import { dbTodayISO } from "@/lib/reports";
+import { hasLiveStaffRolePermission } from "@/lib/staff-role-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -69,7 +70,10 @@ export async function POST(request: Request) {
       { status: 403 },
     );
   }
-  if (!canUseAiChat(session.role, user.permissions)) {
+  const hasAiPermission =
+    canUseAiChat(session.role, user.permissions) &&
+    (await hasLiveStaffRolePermission(session, "canUseAiChat"));
+  if (!hasAiPermission) {
     return NextResponse.json(
       { message: "ليس لديك صلاحية تنفيذ إجراءات المساعد الذكي." },
       { status: 403 },
@@ -101,6 +105,14 @@ export async function POST(request: Request) {
 
   const doctorPartyId = user.partyId ?? (typeof session.partyId === "number" ? session.partyId : null);
 
+  const [liveCanViewPatients, liveCanViewAllPatients, liveCanViewClinicFinance, liveCanManageInventory] =
+    await Promise.all([
+      hasLiveStaffRolePermission(session, "canViewPatients"),
+      hasLiveStaffRolePermission(session, "canViewAllPatients"),
+      hasLiveStaffRolePermission(session, "canViewClinicFinance"),
+      hasLiveStaffRolePermission(session, "canManageInventory"),
+    ]);
+
   /* دفاع في العمق (مراجعة P0): الرمز الخام الموقّع يُمرّر كما هو إلى المنفّذ
      المركزي الذي يتحقق بنفسه من التوقيع والعمر والأداة والمستخدم — لا حمولة
      محلولة يثق بها المنفّق لمجرد أن هذا المسار وصلها. */
@@ -110,10 +122,16 @@ export async function POST(request: Request) {
     role: session.role as Role,
     doctorPartyId,
     permissions: user.permissions ?? null,
-    canViewAllPatients: user.permissions?.canViewAllPatients ?? (session.role !== "doctor"),
-    canViewClinicFinance: user.permissions?.canViewClinicFinance ?? (session.role === "admin" || session.role === "accountant"),
+    canViewAllPatients:
+      session.role === "doctor"
+        ? Boolean(user.permissions?.canViewAllPatients) && liveCanViewAllPatients
+        : (user.permissions?.canViewAllPatients ?? true) && liveCanViewPatients,
+    canViewClinicFinance:
+      (user.permissions?.canViewClinicFinance ?? (session.role === "admin" || session.role === "accountant")) &&
+      liveCanViewClinicFinance,
     canViewOwnCommissions: user.permissions?.canViewOwnCommissions ?? true,
-    canManageInventory: session.role === "admin" || session.role === "reception",
+    canManageInventory:
+      (session.role === "admin" || session.role === "reception") && liveCanManageInventory,
     todayISO,
     isDbConnected,
     confirmationToken: token,

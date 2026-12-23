@@ -158,7 +158,7 @@ export function validateOutgoingMessage(
   const kind: "text" | "voice" | "file" =
     input.kind === "voice" ? "voice" : input.kind === "file" ? "file" : "text";
   const urgent = parseUrgentFlag(input.urgent);
-  const replyToId = parseReplyToId(input.replyTo);
+  const replyToId = parseReplyToId(input.replyTo ?? input.replyToId);
 
   if (kind === "text") {
     const body = typeof input.body === "string" ? input.body.trim() : "";
@@ -204,6 +204,9 @@ export function validateOutgoingMessage(
   }
   const voiceMs = Math.min(Math.round(voiceMsRaw), MAX_VOICE_MS);
   const body = typeof input.body === "string" && input.body.trim() ? input.body.trim() : null;
+  if (body && body.length > MAX_TEXT_LENGTH) {
+    return { ok: false, message: "الرسالة أطول من الحد المسموح (4000 حرف)." };
+  }
 
   return {
     ok: true,
@@ -211,7 +214,7 @@ export function validateOutgoingMessage(
       target, kind: "voice", body,
       voiceMime: normalizeVoiceMime(voiceMime), voiceData, voiceMs,
       fileName: null, fileMime: null, fileSize: null, fileData: null,
-      urgent: false, replyToId: null,
+      urgent, replyToId,
     },
   };
 }
@@ -258,6 +261,9 @@ function validateOutgoingFile(
   }
 
   const body = typeof input.body === "string" && input.body.trim() ? input.body.trim() : null;
+  if (body && body.length > MAX_TEXT_LENGTH) {
+    return { ok: false, message: "الرسالة أطول من الحد المسموح (4000 حرف)." };
+  }
 
   return {
     ok: true,
@@ -317,6 +323,43 @@ export function fileMatchesMagicBytes(mime: string, base64: string): boolean {
 }
 
 /** مدة صوتية مقروءة: 1:05 — أرقام موحّدة فتتسق في فقاعة الرسالة. */
+/**
+ * البصمة السحرية للتسجيلات الصوتية المرفوعة عبر الشبكة — تمنع تخزين HTML/SVG/تنفيذي
+ * متنكّر بنوع صوتي (`audio/webm`، `audio/ogg`، `audio/wav`، `audio/mp4`، `audio/mpeg`).
+ */
+export function voiceMatchesMagicBytes(mime: string, base64: string): boolean {
+  let prefix: Buffer;
+  try {
+    prefix = Buffer.from(base64.slice(0, 32), "base64");
+  } catch {
+    return false;
+  }
+  if (prefix.length < 4) return false;
+  const startsWith = (bytes: number[]) =>
+    bytes.length <= prefix.length && bytes.every((byte, index) => prefix[index] === byte);
+  const ascii = (text: string, at: number) =>
+    prefix.length >= at + text.length && prefix.subarray(at, at + text.length).toString("latin1") === text;
+
+  const normalized = normalizeVoiceMime(mime);
+  switch (normalized) {
+    case "audio/webm":
+      return startsWith([0x1a, 0x45, 0xdf, 0xa3]); // EBML (WebM/Matroska)
+    case "audio/ogg":
+      return ascii("OggS", 0);
+    case "audio/wav":
+      return ascii("RIFF", 0) && ascii("WAVE", 8);
+    case "audio/mp4":
+    case "audio/x-m4a":
+      return ascii("ftyp", 4);
+    case "audio/mpeg":
+    case "audio/mp3":
+    case "audio/aac":
+      return ascii("ID3", 0) || (prefix[0] === 0xff && (prefix[1]! & 0xe0) === 0xe0);
+    default:
+      return false;
+  }
+}
+
 export function formatVoiceDuration(ms: number): string {
   const totalSeconds = Math.max(0, Math.round(ms / 1000));
   const minutes = Math.floor(totalSeconds / 60);

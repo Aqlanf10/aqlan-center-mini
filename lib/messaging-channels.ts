@@ -148,6 +148,83 @@ export function primarySecret(channel: Channel, secrets: ChannelSecrets): string
 const text = (value: unknown, max = 300) => (typeof value === "string" ? value.trim().slice(0, max) : "");
 const PARAM = /^[A-Za-z0-9_.\-[\]]{1,60}$/;
 
+const BLOCKED_MESSAGING_HOSTNAMES = new Set([
+  "localhost",
+  "localhost.localdomain",
+  "ip6-localhost",
+  "ip6-loopback",
+  "metadata",
+  "metadata.google.internal",
+  "instance-data",
+]);
+const BLOCKED_MESSAGING_SUFFIXES = [".local", ".internal", ".localhost"];
+const ALLOWED_SMTP_PORTS = new Set([25, 465, 587, 2525]);
+const FORBIDDEN_HTTP_PORTS = new Set([22, 23, 25, 110, 143]);
+
+function isPrivateOrSpecialHostLiteral(rawHost: string): boolean {
+  const host = rawHost.trim().toLowerCase().replace(/^\[|\]$/g, "");
+  if (BLOCKED_MESSAGING_HOSTNAMES.has(host.replace(/\.$/, ""))) return true;
+  if (BLOCKED_MESSAGING_SUFFIXES.some((s) => host.replace(/\.$/, "").endsWith(s))) return true;
+  // IPv4 literal check
+  const ipv4Match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (ipv4Match) {
+    const parts = ipv4Match.slice(1).map(Number);
+    if (parts.some((n) => n > 255)) return true;
+    const [a, b] = parts;
+    return (
+      a === 0 ||
+      a === 10 ||
+      a === 127 ||
+      (a === 100 && b >= 64 && b <= 127) ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) ||
+      a >= 224
+    );
+  }
+  // IPv6 literal check
+  if (host.includes(":")) {
+    const dotted = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(host);
+    if (dotted) return isPrivateOrSpecialHostLiteral(dotted[1]);
+    const hexMapped = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(host);
+    if (hexMapped) {
+      const hi = parseInt(hexMapped[1], 16);
+      const lo = parseInt(hexMapped[2], 16);
+      return isPrivateOrSpecialHostLiteral(`${hi >> 8}.${hi & 0xff}.${lo >> 8}.${lo & 0xff}`);
+    }
+    return (
+      host === "::" ||
+      host === "::1" ||
+      /^fe[89ab]/.test(host) ||
+      host.startsWith("fc") ||
+      host.startsWith("fd") ||
+      host.startsWith("ff")
+    );
+  }
+  return false;
+}
+
+function validateSafeHttpsGatewayUrl(raw: string, label: string): string | null {
+  let parsed: URL;
+  try { parsed = new URL(raw); } catch { return `${label} غير صالح.`; }
+  if (parsed.protocol !== "https:") return `${label} يجب أن يبدأ بـ https:// — لا يُرسل المفتاح بلا تشفير.`;
+  if (parsed.username || parsed.password) return `لا يُسمح بمعلومات مستخدم داخل ${label}.`;
+  if (parsed.hash) return `لا يُسمح بجزء مجزّأ (#) داخل ${label}.`;
+  if (parsed.port) {
+    const portNum = Number(parsed.port);
+    if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535 || FORBIDDEN_HTTP_PORTS.has(portNum)) {
+      return `منفذ ${label} غير مسموح.`;
+    }
+  }
+  const hostname = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (!hostname || hostname.includes("..") || /[^\x20-\x7e]/.test(hostname)) return `${label} غير صالح.`;
+  if (isPrivateOrSpecialHostLiteral(hostname)) return `العناوين الداخلية والمحلية محجوبة في ${label}.`;
+  if (!hostname.includes(":") && !/^\d+\.\d+\.\d+\.\d+$/.test(hostname) && !hostname.replace(/\.$/, "").includes(".")) {
+    return `${label} يجب أن يكون نطاقًا مؤهلًا كاملاً (FQDN).`;
+  }
+  return null;
+}
+
 /**
  * يطبّع إعدادات القناة القادمة من الشاشة ويتحقق منها. يُعيد رسالة عربية بأول خطأ، أو
  * الإعدادات المطبَّعة. القناة المعطَّلة تُحفظ ولو ناقصة (مسودة)؛ والمفعَّلة يجب أن تكتمل.
@@ -175,9 +252,8 @@ export function normalizeChannelConfig<C extends Channel>(
       return { ok: false, message: "اسم ترويسة المفتاح غير صالح: حروف لاتينية وأرقام و- فقط." };
     }
     if (config.apiBaseUrl) {
-      let parsed: URL;
-      try { parsed = new URL(config.apiBaseUrl); } catch { return { ok: false, message: "عنوان واجهة المزوّد غير صالح." }; }
-      if (parsed.protocol !== "https:") return { ok: false, message: "عنوان واجهة المزوّد يجب أن يبدأ بـ https:// — لا يُرسل المفتاح بلا تشفير." };
+      const urlErr = validateSafeHttpsGatewayUrl(config.apiBaseUrl, "عنوان واجهة المزوّد");
+      if (urlErr) return { ok: false, message: urlErr };
     }
     if (enabled && config.provider === "meta" && !config.phoneNumberId) return { ok: false, message: "أدخل معرّف رقم الهاتف لدى Meta قبل التفعيل." };
     if (enabled && config.provider === "bsp" && !config.apiBaseUrl) return { ok: false, message: "أدخل عنوان واجهة المزوّد الشريك قبل التفعيل." };
@@ -203,23 +279,36 @@ export function normalizeChannelConfig<C extends Channel>(
       if (value && !PARAM.test(value)) return { ok: false, message: `اسم حقل ${name} غير صالح: حروف لاتينية وأرقام و_ . - فقط.` };
     }
     if (config.url) {
-      let parsed: URL;
-      try { parsed = new URL(config.url); } catch { return { ok: false, message: "عنوان البوابة غير صالح." }; }
-      if (parsed.protocol !== "https:") return { ok: false, message: "عنوان البوابة يجب أن يبدأ بـ https:// — لا يُرسل المفتاح بلا تشفير." };
+      const urlErr = validateSafeHttpsGatewayUrl(config.url, "عنوان البوابة");
+      if (urlErr) return { ok: false, message: urlErr };
     }
     if (enabled && !config.url) return { ok: false, message: "أدخل عنوان بوابة الرسائل قبل التفعيل." };
     return { ok: true, config: config as ChannelConfigMap[C] };
   }
-  const port = Number(input.port);
+  const hasExplicitPort = input.port !== undefined && input.port !== null && String(input.port).trim() !== "";
+  const port = hasExplicitPort ? Number(input.port) : DEFAULT_CONFIG.email.port;
+  if (!Number.isInteger(port) || !ALLOWED_SMTP_PORTS.has(port)) {
+    return { ok: false, message: "منفذ البريد غير مسموح (المنافذ المعتمدة: 465، 587، 2525، 25)." };
+  }
   const config: EmailChannelConfig = {
     host: text(input.host, 200),
-    port: Number.isInteger(port) && port > 0 && port < 65536 ? port : DEFAULT_CONFIG.email.port,
+    port,
     security: input.security === "tls" ? "tls" : "starttls",
     username: text(input.username, 200),
     fromAddress: text(input.fromAddress, 200),
     fromName: text(input.fromName, 120),
   };
-  if (config.host && !/^[A-Za-z0-9.-]{1,200}$/.test(config.host)) return { ok: false, message: "اسم خادم البريد غير صالح." };
+  if (config.host) {
+    if (!/^[A-Za-z0-9.-]{1,200}$/.test(config.host) || config.host.includes("..")) {
+      return { ok: false, message: "اسم خادم البريد غير صالح." };
+    }
+    if (isPrivateOrSpecialHostLiteral(config.host)) {
+      return { ok: false, message: "خوادم البريد الداخلية والمحلية محجوبة." };
+    }
+    if (!/^\d+\.\d+\.\d+\.\d+$/.test(config.host) && !config.host.replace(/\.$/, "").includes(".")) {
+      return { ok: false, message: "اسم خادم البريد يجب أن يكون نطاقًا مؤهلًا كاملاً (FQDN)." };
+    }
+  }
   if (config.fromAddress && !isEmail(config.fromAddress)) return { ok: false, message: "عنوان المرسل ليس بريدًا صالحًا." };
   if (enabled && (!config.host || !config.fromAddress)) return { ok: false, message: "أدخل خادم البريد وعنوان المرسل قبل التفعيل." };
   return { ok: true, config: config as ChannelConfigMap[C] };

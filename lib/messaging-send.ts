@@ -15,6 +15,11 @@ import { consentAllows, consentBlockedMessage, type ConsentMode, type ConsentSta
 import { toWhatsAppNumber } from "./reminders";
 import { sendMail, type SmtpTransport } from "./smtp-client";
 import { sendWhatsAppText, type WhatsAppCloudConfig } from "./whatsapp-cloud";
+import {
+  assertSafeMessagingOutboundUrl,
+  SAFE_FETCH_INIT,
+  validateMessagingOutboundUrl,
+} from "./safe-outbound-url";
 
 /** إعدادات قناة واتساب المحفوظة + الرمز → إعدادات الإرسال (Meta أو المزوّد الشريك). */
 export function whatsAppSendConfig(config: WhatsAppChannelConfig, token: string): WhatsAppCloudConfig {
@@ -144,9 +149,17 @@ async function sendSms(
   fetchImpl: typeof fetch,
 ): Promise<{ ok: true; providerId: string | null } | { ok: false; error: string }> {
   const request = buildSmsRequest(config, apiKey, to, body);
+  const safety =
+    fetchImpl === fetch
+      ? await assertSafeMessagingOutboundUrl(request.url)
+      : validateMessagingOutboundUrl(request.url);
+  if (!safety.ok) {
+    return { ok: false, error: safety.reason ?? "عنوان بوابة الرسائل النصية محجوب أمنيًا." };
+  }
   let response: Response;
   try {
     response = await fetchImpl(request.url, {
+      ...SAFE_FETCH_INIT,
       method: request.method,
       headers: request.headers,
       body: request.body ?? undefined,

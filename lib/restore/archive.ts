@@ -3,6 +3,7 @@ import { createReadStream, createWriteStream } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 
 /**
@@ -25,13 +26,30 @@ export interface ParsedArchive {
   truncated: boolean;
 }
 
-export async function readTarGzEntries(gzipPath: string): Promise<ParsedArchive> {
+const DEFAULT_MAX_UNCOMPRESSED_BYTES = 512 * 1024 * 1024; // 512 MiB cap against gzip bombs
+
+export async function readTarGzEntries(
+  gzipPath: string,
+  maxUncompressedBytes: number = DEFAULT_MAX_UNCOMPRESSED_BYTES,
+): Promise<ParsedArchive> {
   const stage = await mkdtemp(path.join(tmpdir(), "aqlan-restore-"));
   try {
     const tarPath = path.join(stage, "archive.tar");
+    let totalBytes = 0;
+    const sizeGuard = new Transform({
+      transform(chunk: Buffer, _encoding, callback) {
+        totalBytes += chunk.length;
+        if (totalBytes > maxUncompressedBytes) {
+          callback(new Error(`تجاوز حجم الأرشيف بعد فك الضغط الحد الأقصى المسموح (${maxUncompressedBytes} بايت).`));
+          return;
+        }
+        callback(null, chunk);
+      },
+    });
     await pipeline(
       createReadStream(gzipPath),
       createGunzip(),
+      sizeGuard,
       createWriteStream(tarPath),
     );
     const bytes = await readFile(tarPath);

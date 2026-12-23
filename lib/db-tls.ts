@@ -139,3 +139,26 @@ export function sslForConnection(connectionString: string): false | { rejectUnau
   if (decision.warning) console.warn(`[db-tls] ${decision.warning}`);
   return decision.ssl;
 }
+
+const PG_SSL_QUERY_KEYS = new Set(["sslmode", "ssl", "sslrootcert", "sslcert", "sslkey"]);
+
+/**
+ * يزيل معاملات SSL من رابط PostgreSQL بعد أن يكون `sslForConnection` أو `decideTls`
+ * قد قرّر إعداد TLS الفعلي، حتى لا يقوم `pg-connection-string` باستبدال كائن `ssl`
+ * الموثّق (بما فيه شهادة CA) بصمت بقيمة `sslmode` الموجودة في الرابط.
+ */
+export function stripPgSslQueryParams(connectionString: string): string {
+  try {
+    const parsed = new URL(connectionString);
+    let removed = false;
+    for (const key of [...parsed.searchParams.keys()]) {
+      if (PG_SSL_QUERY_KEYS.has(key.toLowerCase())) {
+        parsed.searchParams.delete(key);
+        removed = true;
+      }
+    }
+    return removed ? parsed.toString() : connectionString;
+  } catch {
+    return connectionString;
+  }
+}

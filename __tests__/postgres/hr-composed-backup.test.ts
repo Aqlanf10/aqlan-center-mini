@@ -34,7 +34,7 @@ beforeAll(async () => {
   process.env.DATABASE_URL = fixture.source.options.connectionString!;
   process.env.SKIP_SEED = 'true';
   db = await import('../../lib/db'); await db.resetPoolForTesting(); await db.ensureSchema();
-  expect((await fixture.source.query('SELECT version FROM schema_migrations ORDER BY version')).rows.map(row => row.version)).toEqual(['0051', '0052', '0056', '0057', '0058', '0063', '0064', '0065', '0066', '0067', '0068', '0069', '0078', '0087', '0089', '0140', '0145', '0146', '0147', '0148', '0149', '0150', '0151', '0152', '0153', '0154', '0155', '0156', '0157', '0158', '0159', '0160', '0161', '0162', '0163', '0164', '0165', '0166', '0167', '0168', '0169', '0170', '0171']);
+  expect((await fixture.source.query('SELECT version FROM schema_migrations ORDER BY version')).rows.map(row => row.version)).toEqual(['0051', '0052', '0056', '0057', '0058', '0063', '0064', '0065', '0066', '0067', '0068', '0069', '0078', '0087', '0089', '0140', '0145', '0146', '0147', '0148', '0149', '0150', '0151', '0152', '0153', '0154', '0155', '0156', '0157', '0158', '0159', '0160', '0161', '0162', '0163', '0164', '0165', '0166', '0167', '0168', '0169', '0170', '0171', '0172', '0173']);
   await fixture.source.query("INSERT INTO users(id,username,display_name,password_hash,role) VALUES(710,'composed-admin','Synthetic administrator','synthetic-hash','admin')");
   // Synthetic reception permissions + both receipted and pending revocation evidence must survive SQL/archive restore.
   await fixture.source.query("INSERT INTO users(id,username,display_name,password_hash,role,permissions) VALUES(711,'composed-desk','Synthetic desk','synthetic-hash','reception',$1)", [JSON.stringify({ canViewInventory: false, canCollectPayments: true })]);
@@ -85,7 +85,7 @@ it('SQL backup restores every application table, explicit identities, revision o
   // Exercise the supported SQL restore CLI against a runtime-owned target registry.
   const restored = await promisify(execFile)(process.execPath, ['scripts/restore.mjs', join(directory, 'synthetic-backup.sql')], { env: { ...process.env } });
   expect(restored.stdout).toContain('تمت الاستعادة');
-  expect((await fixture.sqlTarget.query('SELECT version FROM schema_migrations ORDER BY version')).rows.map(row => row.version)).toEqual(['0051', '0052', '0056', '0057', '0058', '0063', '0064', '0065', '0066', '0067', '0068', '0069', '0078', '0087', '0089', '0140', '0145', '0146', '0147', '0148', '0149', '0150', '0151', '0152', '0153', '0154', '0155', '0156', '0157', '0158', '0159', '0160', '0161', '0162', '0163', '0164', '0165', '0166', '0167', '0168', '0169', '0170', '0171']);
+  expect((await fixture.sqlTarget.query('SELECT version FROM schema_migrations ORDER BY version')).rows.map(row => row.version)).toEqual(['0051', '0052', '0056', '0057', '0058', '0063', '0064', '0065', '0066', '0067', '0068', '0069', '0078', '0087', '0089', '0140', '0145', '0146', '0147', '0148', '0149', '0150', '0151', '0152', '0153', '0154', '0155', '0156', '0157', '0158', '0159', '0160', '0161', '0162', '0163', '0164', '0165', '0166', '0167', '0168', '0169', '0170', '0171', '0172', '0173']);
   expect(await rows(fixture.sqlTarget)).toEqual(await rows(fixture.source));
   // Permissions, revocation evidence, receipts and append-only triggers must survive SQL restore intact.
   expect((await fixture.sqlTarget.query("SELECT permissions::jsonb AS p FROM users WHERE id=711")).rows[0].p).toEqual({ canViewInventory: false, canCollectPayments: true });

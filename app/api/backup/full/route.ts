@@ -5,6 +5,8 @@ import { recordAudit } from "@/lib/db";
 import { fullBackupBlocks } from "@/lib/fullBackup";
 import { isAdmin } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
+import { evaluateOwnerAuthorityForSession, resolveOwnerProofConfig } from "@/lib/owner-proof-runtime";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -20,6 +22,16 @@ export async function GET(request: Request) {
   const session = await requireSession();
   if (!session) return NextResponse.json({ message: "سجّل الدخول من جديد." }, { status: 401 });
   if (!isAdmin(session.role)) return NextResponse.json({ message: "النسخة الكاملة للمدير وحده." }, { status: 403 });
+  const ownerAuth = await evaluateOwnerAuthorityForSession(session);
+  if (resolveOwnerProofConfig().kind !== "unconfigured" && ownerAuth.proofState === "unreachable") {
+    return NextResponse.json(
+      { message: "خدمة إثبات هوية المالك غير متاحة حاليًا — يُحجب تنزيل النسخ الاحتياطية لحين عودة الخدمة." },
+      { status: 503 },
+    );
+  }
+  if (!ownerAuth.isVerifiedOwner && !(await hasLiveStaffRolePermission(session, "canExportData"))) {
+    return staffRolePermissionDenied(session.role, "canExportData");
+  }
 
   /*
    * يُسجَّل **قبل** البثّ لا بعده: الملف يحمل كل مريض وكل شععة في المركز، وهو

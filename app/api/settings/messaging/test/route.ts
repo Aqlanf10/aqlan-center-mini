@@ -5,6 +5,7 @@ import { messagingChannelWithSecret, recordChannelTest, recordMessageDelivery } 
 import { isChannel } from "@/lib/messaging-channels";
 import { sendOutbound } from "@/lib/messaging-send";
 import { isAdmin } from "@/lib/roles";
+import { consumeSecurityLimit } from "@/lib/security-rate-limit";
 import { requireSession } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
@@ -14,6 +15,20 @@ export async function POST(request: Request) {
   const session = await requireSession();
   if (!session) return NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
   if (!isAdmin(session.role)) return NextResponse.json({ message: "اختبار القنوات للمدير وحده." }, { status: 403 });
+  const rate = await consumeSecurityLimit({
+    scope: "messaging-test",
+    identifier: String(session.userId),
+    headers: request.headers,
+    maximum: 10,
+    windowMinutes: 5,
+    failClosed: true,
+  });
+  if (!rate.allowed) {
+    return NextResponse.json(
+      { message: `محاولات اختبار كثيرة. أعد المحاولة بعد ${Math.max(1, Math.ceil(rate.retryAfterSeconds / 60))} دقيقة.` },
+      { status: 429, headers: { "Retry-After": String(rate.retryAfterSeconds) } },
+    );
+  }
   let body: Record<string, unknown>;
   try {
     const raw = await readJsonBody(request, SETTINGS_BODY_LIMIT_BYTES);

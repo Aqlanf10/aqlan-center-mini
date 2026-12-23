@@ -10,6 +10,12 @@
  * عربية معقّمة: لا رمزٌ ولا جسمُ استجابةٍ خام يخرج منها.
  */
 
+import {
+  assertSafeMessagingOutboundUrl,
+  SAFE_FETCH_INIT,
+  validateMessagingOutboundUrl,
+} from "./safe-outbound-url";
+
 export interface WhatsAppCloudConfig {
   token: string;
   phoneNumberId: string;
@@ -117,9 +123,22 @@ async function postToGraph(
   timeoutMs: number,
 ): Promise<SendResult> {
   const { url, headers } = whatsAppEndpoint(config);
+  const safety =
+    fetchImpl === fetch
+      ? await assertSafeMessagingOutboundUrl(url)
+      : validateMessagingOutboundUrl(url);
+  if (!safety.ok) {
+    return {
+      ok: false,
+      message: safety.reason ?? "عنوان خدمة واتساب محجوب أمنيًا.",
+      retriable: false,
+      recipientOnly: false,
+    };
+  }
   let response: Response;
   try {
     response = await fetchImpl(url, {
+      ...SAFE_FETCH_INIT,
       method: "POST",
       headers,
       body: JSON.stringify(requestBody),

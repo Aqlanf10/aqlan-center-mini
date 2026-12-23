@@ -7,6 +7,8 @@ import { readFileByKey, storageStatus } from "@/lib/files";
 import { isAdmin } from "@/lib/roles";
 import { safeEntryName, tarEnd, tarHeader, tarPadding } from "@/lib/tar";
 import { requireSession } from "@/lib/session";
+import { evaluateOwnerAuthorityForSession, resolveOwnerProofConfig } from "@/lib/owner-proof-runtime";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -28,6 +30,16 @@ export async function GET() {
   }
   if (!isAdmin(session.role)) {
     return NextResponse.json({ message: "النسخ الاحتياطي للمدير وحده." }, { status: 403 });
+  }
+  const ownerAuth = await evaluateOwnerAuthorityForSession(session);
+  if (resolveOwnerProofConfig().kind !== "unconfigured" && ownerAuth.proofState === "unreachable") {
+    return NextResponse.json(
+      { message: "خدمة إثبات هوية المالك غير متاحة حاليًا — يُحجب تنزيل أرشيف المستندات لحين عودة الخدمة." },
+      { status: 503 },
+    );
+  }
+  if (!ownerAuth.isVerifiedOwner && !(await hasLiveStaffRolePermission(session, "canExportData"))) {
+    return staffRolePermissionDenied(session.role, "canExportData");
   }
 
   const storage = await storageStatus();

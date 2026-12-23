@@ -4,6 +4,8 @@ import { backupFileName } from "@/lib/backup";
 import { clinicDateString } from "@/lib/schedule";
 import { isAdmin } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
+import { evaluateOwnerAuthorityForSession, resolveOwnerProofConfig } from "@/lib/owner-proof-runtime";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -24,6 +26,16 @@ export async function GET() {
   }
   if (!isAdmin(session.role)) {
     return NextResponse.json({ message: "النسخة الاحتياطية للمدير وحده." }, { status: 403 });
+  }
+  const ownerAuth = await evaluateOwnerAuthorityForSession(session);
+  if (resolveOwnerProofConfig().kind !== "unconfigured" && ownerAuth.proofState === "unreachable") {
+    return NextResponse.json(
+      { message: "خدمة إثبات هوية المالك غير متاحة حاليًا — يُحجب تنزيل النسخ الاحتياطية لحين عودة الخدمة." },
+      { status: 503 },
+    );
+  }
+  if (!ownerAuth.isVerifiedOwner && !(await hasLiveStaffRolePermission(session, "canExportData"))) {
+    return staffRolePermissionDenied(session.role, "canExportData");
   }
 
   const now = new Date();

@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { requireSession } from "@/lib/session";
 import { findUserByUsername, recordAudit } from "@/lib/db";
 import { canUseAiChat } from "@/lib/roles";
+import { hasLiveStaffRolePermission } from "@/lib/staff-role-permissions-server";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
 import { AI_CHAT_BODY_LIMIT_BYTES, AI_CHAT_RATE_LIMIT } from "@/lib/security-limits";
 import { consumeSecurityLimit } from "@/lib/security-rate-limit";
@@ -50,15 +51,18 @@ async function authorizeStaffChat() {
   if (!user || !user.isActive) {
     return { error: privateJson({ message: "حساب المستخدم غير نشط أو غير موجود." }, 403) };
   }
-  if (!canUseAiChat(session.role, user.permissions)) {
+  const hasPermission =
+    canUseAiChat(session.role, user.permissions) &&
+    (await hasLiveStaffRolePermission(session, "canUseAiChat"));
+  if (!hasPermission) {
     return { error: privateJson({ message: "ليس لديك صلاحية استخدام المساعد الذكي." }, 403) };
   }
-  return { session, user };
+  return { error: null, session, user } as const;
 }
 
 export async function GET(request: Request) {
   const auth = await authorizeStaffChat();
-  if ("error" in auth) return auth.error;
+  if (auth.error) return auth.error;
   const isDbConnected = isDbOnline();
   const sessionId =
     new URL(request.url).searchParams.get("sessionId")?.trim() || `s_${auth.session.expiresAt}`;
@@ -71,7 +75,7 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   const auth = await authorizeStaffChat();
-  if ("error" in auth) return auth.error;
+  if (auth.error) return auth.error;
 
   const limit = await consumeSecurityLimit({
     scope: "ai-memory",
@@ -152,7 +156,7 @@ export async function POST(request: Request) {
 
 export async function DELETE(request: Request) {
   const auth = await authorizeStaffChat();
-  if ("error" in auth) return auth.error;
+  if (auth.error) return auth.error;
 
   const id = new URL(request.url).searchParams.get("id")?.trim() || "";
   if (!id || id.length > 80) {

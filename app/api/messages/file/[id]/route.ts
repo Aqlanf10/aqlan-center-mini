@@ -1,7 +1,9 @@
 import { NextResponse } from "next/server";
-import { fileMessagePayload } from "@/lib/db";
+import { fileMessagePayload, getMessageAttachmentMeta } from "@/lib/db";
+import { isPortalAdminPreview } from "@/lib/portal";
 import { requireSessionStrict } from "@/lib/session";
 import { requirePortalSession } from "@/lib/portal-server";
+import { readPortalSettings } from "@/lib/portal-settings";
 import { canAccessPatient } from "@/lib/patient-access";
 
 export const dynamic = "force-dynamic";
@@ -9,10 +11,9 @@ export const dynamic = "force-dynamic";
 /**
  * جسم مرفق رسالة — لطاقم العيادة ومرضاها معًا، كلٌّ بتحقّق وصوله.
  *
- * نفس أسوار جسم الصوت: التحقق قبل فكّ البايت الأول، والمرفق الخاص بين زميلين
- * لا يصل لثالث، ومرفق خيط المريض للطاقم جميعًا وصاحبه وحده من البوابة. الصور
- * تُعرض داخل المحادثة (inline) وPDF يُنزَّل ملفًّا — فالمرفق الطبي وثيقةٌ
- * تُحفظ لا صورةٌ تُتصفح.
+ * نفس أسوار جسم الصوت: التحقق عبر البيانات الوصفية قبل قراءة بايتات المرفق من
+ * القاعدة، والمرفق الخاص بين زميلين لا يصل لثالث، ومرفق خيط المريض للطاقم جميعًا
+ * وصاحبه وحده من البوابة، والمحذوف يُخفى بـ 404 (في العهدة الآمنة للإدارة فقط).
  */
 export async function GET(
   _request: Request,
@@ -25,23 +26,41 @@ export async function GET(
   }
 
   // (TD-04) الهوية قبل قراءة السجل: بلا جلسة بوابة ولا جلسة طاقم ⇒ 401 دون أن
-  // يُقرأ الجسم من القاعدة — فلا يكشف المجهول وجود رسالةٍ برقمها ولا يُحمِّل الخادم جسمها.
+  // يُقرأ السجل من القاعدة — فلا يكشف المجهول وجود رسالةٍ برقمها ولا يُحمِّل الخادم جسمها.
   const portal = await requirePortalSession();
-  const session = portal ? null : await requireSessionStrict();
+  const session =
+    !portal || isPortalAdminPreview(portal) ? await requireSessionStrict() : null;
   if (!portal && !session) {
     return NextResponse.json({ message: "سجّل الدخول للوصول إلى الملف." }, { status: 401 });
   }
 
-  const payload = await fileMessagePayload(messageId);
-  if (!payload) {
+  const meta = await getMessageAttachmentMeta(messageId, "file");
+  if (!meta) {
     return NextResponse.json({ message: "المرفق غير موجود." }, { status: 404 });
   }
 
-  if (portal) {
-    const mine = payload.senderPatientId === portal.patientId
-      || payload.recipientPatientId === portal.patientId;
-    if (!mine) {
+  const belongsToPortalPatient =
+    portal !== null &&
+    (meta.senderPatientId === portal.patientId ||
+      meta.recipientPatientId === portal.patientId);
+
+  if (portal && (belongsToPortalPatient || !session)) {
+    if (!belongsToPortalPatient) {
       return NextResponse.json({ message: "لا يمكنك الوصول إلى هذا الملف." }, { status: 403 });
+    }
+    const settings = await readPortalSettings();
+    if (!settings.showMessages) {
+      return NextResponse.json(
+        { message: "قسم المراسلة غير متاح حاليًا في إعدادات بوابة المريض." },
+        { status: 403 },
+      );
+    }
+    if (meta.isDeleted) {
+      return NextResponse.json({ message: "المرفق غير موجود." }, { status: 404 });
+    }
+    const payload = await fileMessagePayload(messageId);
+    if (!payload) {
+      return NextResponse.json({ message: "المرفق غير موجود." }, { status: 404 });
     }
     return fileResponse(payload.mime, payload.data, payload.name);
   }
@@ -50,9 +69,9 @@ export async function GET(
     return NextResponse.json({ message: "سجّل الدخول للوصول إلى الملف." }, { status: 401 });
   }
 
-  if (payload.senderType === "user" && payload.recipientType === "user") {
-    const participant = payload.senderUserId === session.userId
-      || payload.recipientUserId === session.userId;
+  if (meta.senderType === "user" && meta.recipientType === "user") {
+    const participant = meta.senderUserId === session.userId
+      || meta.recipientUserId === session.userId;
     if (!participant) {
       return NextResponse.json(
         { message: "هذا مرفق رسالة خاصة بين زميلين." },
@@ -61,12 +80,21 @@ export async function GET(
     }
   }
 
-  const patientId = payload.recipientPatientId ?? payload.senderPatientId;
+  const patientId = meta.recipientPatientId ?? meta.senderPatientId;
   if (patientId && !(await canAccessPatient(session, patientId))) {
     return NextResponse.json(
       { message: "غير مصرّح لك بالوصول إلى مرفقات هذا المريض." },
       { status: 403 },
     );
+  }
+
+  if (meta.isDeleted) {
+    return NextResponse.json({ message: "المرفق غير موجود." }, { status: 404 });
+  }
+
+  const payload = await fileMessagePayload(messageId);
+  if (!payload) {
+    return NextResponse.json({ message: "المرفق غير موجود." }, { status: 404 });
   }
 
   return fileResponse(payload.mime, payload.data, payload.name);
@@ -84,7 +112,7 @@ function fileResponse(mime: string, base64: string, name: string | null): NextRe
       "Content-Type": mime,
       "Content-Length": String(buffer.byteLength),
       "Content-Disposition": `${isImage ? "inline" : "attachment"}; filename*=UTF-8''${encodedName}`,
-      "Cache-Control": "private, max-age=86400",
+      "Cache-Control": "private, no-store",
       "X-Content-Type-Options": "nosniff",
       "Accept-Ranges": "none",
     },

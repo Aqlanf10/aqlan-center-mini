@@ -16,6 +16,7 @@ import { parseDoctorPermissions, validateDoctorCommissionConfigInput } from "@/l
 import { RECEPTION_CENTRAL_ONLY_KEYS } from "@/lib/reception-permissions-catalog";
 import { isIsolatedDoctorPermissionChange } from "@/lib/doctor-permission-audit";
 import { doctorPermissionDraftDelta } from "@/lib/doctor-permissions-draft";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -27,6 +28,13 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
   const ownerAuth = await evaluateOwnerAuthorityForSession(session);
   if (!isAdmin(session.role) && !ownerAuth.isVerifiedOwner) {
     return NextResponse.json({ message: "إدارة المستخدمين للمدير وحده." }, { status: 403 });
+  }
+  if (
+    session.role === "admin" &&
+    !ownerAuth.isVerifiedOwner &&
+    !(await hasLiveStaffRolePermission(session, "canManageUsers"))
+  ) {
+    return staffRolePermissionDenied(session.role, "canManageUsers");
   }
 
   const { id: rawId } = await context.params;
@@ -227,6 +235,18 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
       if (target.id === session.userId && patch.isActive === false) {
         return NextResponse.json({ message: "لا يمكنك تعطيل حسابك الحالي." }, { status: 403 });
       }
+      if (patch.permissions) {
+        return NextResponse.json(
+          { message: "تُدار صلاحيات حسابات الإدارة من لوحة صلاحيات الموظفين للمالك المعتمد فقط." },
+          { status: 403, headers: { "Cache-Control": "private, no-store" } },
+        );
+      }
+    }
+    if (patch.permissions && patch.role === "admin") {
+      return NextResponse.json(
+        { message: "تُدار صلاحيات حسابات الإدارة من لوحة صلاحيات الموظفين للمالك المعتمد فقط." },
+        { status: 403, headers: { "Cache-Control": "private, no-store" } },
+      );
     }
 
     if (patch.passwordHash !== undefined && !ownerAuth.isVerifiedOwner) {
