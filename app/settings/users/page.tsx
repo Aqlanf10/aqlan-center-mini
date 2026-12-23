@@ -7,6 +7,7 @@ import StaffPermissionsSection from "@/components/settings/StaffPermissionsSecti
 import { OwnerTrashModal } from "@/components/hr/OwnerTrashModal";
 import { OwnerRecordActionMenu } from "@/components/owner/OwnerRecordActionMenu";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { notifyStaffAccessUpdated } from "@/lib/staff-access-sync";
 import { ROLES, ROLE_HINT, ROLE_LABEL, type Role } from "@/lib/roles";
 import { friendlyDateLong } from "@/lib/reminders";
 import {
@@ -510,7 +511,9 @@ export default function UsersAndDoctorsPage() {
         }
         patchBody.doctorPermissionsRevision = editForm.doctorPermissionsRevision;
       }
-      patchBody.permissions = editForm.permissions;
+      const legacyPermissions = { ...(editForm.permissions as unknown as Record<string, unknown>) };
+      delete legacyPermissions.moduleVisibility;
+      patchBody.permissions = legacyPermissions;
       if (editingUser.role === "reception") patchBody.receptionPermissionRevision = editForm.receptionPermissionRevision;
     }
 
@@ -527,6 +530,7 @@ export default function UsersAndDoctorsPage() {
     );
 
     if (ok && editorOwner.current === owner) {
+      notifyStaffAccessUpdated(editingUser.id);
       setSuccess(patchBody.permissions
         ? `تم تحديث بيانات وصلاحيات ${editForm.displayName} بنجاح.`
         : `تم تحديث بيانات حساب ${editForm.displayName} بنجاح.`);

@@ -2,6 +2,7 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { FinanceAccess } from "@/lib/finance-permissions";
+import { notifyStaffAccessUpdated } from "@/lib/staff-access-sync";
 import { PERMISSION_ORIGIN_LABEL_AR, type PermissionOriginState } from "@/lib/permission-origin-state";
 
 type Key = keyof FinanceAccess;
@@ -118,6 +119,7 @@ function FinanceAccountEditor({ staffId, role, displayName, onNavigationBlockedC
         setState({ kind: "blocked", message: "لم يؤكّد الخادم التغييرات المطلوبة لهذا الحساب. أعد تحميل الأذونات للتحقّق." });
         return;
       }
+      notifyStaffAccessUpdated(staffId);
       setState({ kind: "ready", view: next, draft: next.grants, reason: "", saved: true, auditPending: record(result) && result.auditPending === true });
     } catch {
       if (!controller.signal.aborted) setState({ kind: "blocked", message: "انقطع الاتصال أثناء الحفظ. أعد تحميل الأذونات لمعرفة ما حُفظ." });

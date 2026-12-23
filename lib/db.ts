@@ -16058,10 +16058,24 @@ export async function updateUser(id: number, input: {
        password_hash    = COALESCE($5::text, password_hash),
        specialty        = COALESCE($6::text, specialty),
        branch           = COALESCE($7::text, branch),
-       permissions      = CASE WHEN $19::jsonb IS NOT NULL THEN (
-         CASE WHEN jsonb_typeof(NULLIF(permissions, '')::jsonb) = 'object'
-           THEN NULLIF(permissions, '')::jsonb ELSE '{}'::jsonb END || $19::jsonb
-       )::text ELSE COALESCE($8::text, permissions) END,
+       permissions      = CASE
+         WHEN $19::jsonb IS NOT NULL THEN (
+           CASE WHEN jsonb_typeof(NULLIF(permissions, '')::jsonb) = 'object'
+             THEN NULLIF(permissions, '')::jsonb ELSE '{}'::jsonb END
+           || ($19::jsonb - 'moduleVisibility')
+         )::text
+         WHEN $8::text IS NOT NULL THEN (
+           CASE WHEN jsonb_typeof(NULLIF($8::text, '')::jsonb) = 'object'
+             THEN (NULLIF($8::text, '')::jsonb - 'moduleVisibility')
+             ELSE '{}'::jsonb END
+           || CASE
+             WHEN jsonb_typeof(NULLIF(permissions, '')::jsonb) = 'object'
+               AND (NULLIF(permissions, '')::jsonb ? 'moduleVisibility')
+             THEN jsonb_build_object('moduleVisibility', NULLIF(permissions, '')::jsonb -> 'moduleVisibility')
+             ELSE '{}'::jsonb END
+         )::text
+         ELSE permissions
+       END,
        commission_config = CASE WHEN $10::boolean THEN NULL ELSE COALESCE($9::text, commission_config) END
      WHERE id = $1 AND (NOT $11::boolean OR (
        role = 'reception' AND permissions IS NOT DISTINCT FROM $12::text AND is_active = $13::boolean

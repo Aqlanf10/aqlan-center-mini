@@ -4,6 +4,7 @@ import {
   deleteStaffMessage,
   directMessages,
   editStaffMessage,
+  findUserByUsername,
   getPatient,
   getStaffUserById,
   insertMessage,
@@ -23,6 +24,8 @@ import { requireSession } from "@/lib/session";
 import { canAccessPatient } from "@/lib/patient-access";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
 import { JSON_BODY_LIMIT_BYTES, MESSAGES_BODY_LIMIT_BYTES } from "@/lib/security-limits";
+import { evaluateOwnerAuthorityForSession } from "@/lib/owner-proof-runtime";
+import { resolveEffectiveStaffAccess } from "@/lib/effective-staff-access";
 
 export const dynamic = "force-dynamic";
 
@@ -52,11 +55,38 @@ export async function GET(request: Request) {
     }
 
     if (url.searchParams.get("unread") === "1") {
-      const [unread, urgent] = await Promise.all([
+      const [unread, urgent, user, ownerAuth] = await Promise.all([
         unreadMessageCount(session.userId),
         urgentUnreadMessageCount(session.userId),
+        findUserByUsername(session.username).catch(() => null),
+        evaluateOwnerAuthorityForSession(session).catch(() => null),
       ]);
-      return NextResponse.json({ unread, urgent });
+      if (user && !user.isActive) {
+        return NextResponse.json(
+          { message: "انتهت الجلسة. سجّل الدخول من جديد." },
+          { status: 401, headers: { "Cache-Control": "private, no-store" } },
+        );
+      }
+      const sessionAccess = user
+        ? (() => {
+            const isOwner = ownerAuth?.isVerifiedOwner === true;
+            const liveAccess = resolveEffectiveStaffAccess(user, user.role, isOwner);
+            return {
+              username: user.username,
+              displayName: user.displayName,
+              role: user.role,
+              isOwner,
+              doctorPartyId: user.partyId ?? null,
+              permissions: user.permissions ?? null,
+              effectivePermissions: liveAccess.effectivePermissions,
+              moduleVisibility: liveAccess.moduleVisibility,
+            };
+          })()
+        : undefined;
+      return NextResponse.json(
+        { unread, urgent, ...(sessionAccess ? { sessionAccess } : {}) },
+        { headers: { "Cache-Control": "private, no-store" } },
+      );
     }
 
     const withUser = Number(url.searchParams.get("withUser"));

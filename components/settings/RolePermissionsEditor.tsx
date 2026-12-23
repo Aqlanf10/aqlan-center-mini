@@ -3,6 +3,7 @@
 import { useEffect, useLayoutEffect, useState, type ReactNode } from "react";
 import { classicPermissionSections, type ClassicPermissionSectionId } from "@/lib/staff-permissions-workspace";
 import { CLINIC_ZONE_FALLBACK } from "@/lib/clinicZone";
+import { notifyStaffAccessUpdated } from "@/lib/staff-access-sync";
 import { ROLE_LABEL } from "@/lib/roles";
 import {
   ACTION_KIND_LABEL_AR,
@@ -175,6 +176,7 @@ export default function RolePermissionsEditor({
       setView(js.staff);
       setDraft({ ...js.staff.grants });
       setReason("");
+      notifyStaffAccessUpdated(staffId);
       onSaved?.();
       if (js.auditPending === true) {
         setAuditPendingNotice(true);

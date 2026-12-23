@@ -5,6 +5,8 @@ import { CLINIC_TIME_ZONE } from "@/lib/db";
 import { clinicDateString } from "@/lib/schedule";
 import { readPatientAppointments } from "@/lib/patient-appointments-reader";
 import { canRemindPatientRole, patientAppointmentId, readPatientAppointmentsPage, readPatientAppointmentsQuery } from "@/lib/patient-appointments-contract";
+import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 
 const json = (body: unknown, status = 200) => NextResponse.json(body, { status, headers: { "Cache-Control": "private, no-store" } });
 
@@ -18,11 +20,20 @@ export async function patientAppointmentsResponse(request: Request, session: Ses
   const query = readPatientAppointmentsQuery(params, patientId);
   if (!query) return json({ message: "طلب قائمة المواعيد غير صالح." }, 400);
   try {
+    if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canViewAppointments"))) {
+      return receptionPermissionDenied("canViewAppointments");
+    }
+    if ((session.role === "admin" || session.role === "assistant") && !(await hasLiveStaffRolePermission(session, "canViewAppointments"))) {
+      return staffRolePermissionDenied(session.role, "canViewAppointments");
+    }
     // Same patient-file guard; an assistant can read today's patients, never mutate here.
     if (!(await canAccessPatient(session, patientId))) return json({ message: "الملف غير موجود أو لا تملك صلاحية عرضه." }, 404);
     const now = new Date();
     const result = await readPatientAppointments(patientId, query, clinicDateString(now, CLINIC_TIME_ZONE));
     if (!result) return json({ message: "الملف غير موجود أو لا تملك صلاحية عرضه." }, 404);
+    const canRemind =
+      canRemindPatientRole(session.role) &&
+      (session.role !== "reception" || (await hasLiveReceptionPermission(session, "canEditAppointments")));
     const payload = { patientId, view: query.view, requestCursor: query.requestCursor, today: result.today, nextCursor: result.nextCursor,
       appointments: session.role === "reception" ? result.appointments.map(a => ({
         id: a.id, patientId: a.patientId, patientName: a.patientName, patientPhone: a.patientPhone,
@@ -30,7 +41,7 @@ export async function patientAppointmentsResponse(request: Request, session: Ses
         status: a.status, doctorId: a.doctorId, doctorName: a.doctorName, reminderSentAt: a.reminderSentAt,
         cancelReason: null, note: null,
       })) : result.appointments,
-      timeZone: CLINIC_TIME_ZONE, generatedAt: now.toISOString(), canRemind: canRemindPatientRole(session.role) };
+      timeZone: CLINIC_TIME_ZONE, generatedAt: now.toISOString(), canRemind };
     if (!readPatientAppointmentsPage(payload, patientId, query.view, query.requestCursor)) throw new Error("Invalid appointment data");
     return json(payload);
   } catch {

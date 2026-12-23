@@ -3,7 +3,8 @@
 import { usePathname, useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useClinicName } from "./SettingsProvider";
-import { useSessionActions } from "./SessionProvider";
+import { useSessionActions, type SessionAccessPatch } from "./SessionProvider";
+import { STAFF_ACCESS_SYNC_CHANNEL } from "@/lib/staff-access-sync";
 import { canHandleMoney, canUseAiChat, ROLE_LABEL, type Role } from "@/lib/roles";
 import { Icon, Logo, type IconName } from "./Icon";
 import LoginPage from "@/app/login/page";
@@ -69,7 +70,7 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
   const pathname = usePathname() ?? "/";
   const router = useRouter();
   const clinicName = useClinicName();
-  const { session, refreshSession, logout } = useSessionActions();
+  const { session, setSession, applySessionAccess, refreshSession, logout } = useSessionActions();
 
   const restricted = isGatedRole(session?.role);
   const navCtx: NavAccessContext = useMemo(
@@ -143,6 +144,8 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
 
   const bare = BARE_PATHS.some((path) => pathname === path || pathname.startsWith(`${path}/`));
 
+  const lastAccessSyncRef = useRef<number>(0);
+
   const loadBadges = useCallback(async () => {
     try {
       const [requests, lab, messages] = await Promise.all([
@@ -153,10 +156,21 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
       const next = { requests: 0, lab: 0, messages: 0, urgentMessages: 0 };
       if (requests?.ok) next.requests = ((await requests.json()) as unknown[]).length;
       if (lab?.ok) next.lab = Number(((await lab.json()) as { late?: number }).late ?? 0);
+      if (messages.status === 401) {
+        setSession(null);
+        return;
+      }
       if (messages.ok) {
-        const payload = (await messages.json()) as { unread?: number; urgent?: number };
+        const payload = (await messages.json()) as {
+          unread?: number;
+          urgent?: number;
+          sessionAccess?: SessionAccessPatch;
+        };
         next.messages = Number(payload.unread ?? 0);
         next.urgentMessages = Number(payload.urgent ?? 0);
+        if (payload.sessionAccess) {
+          applySessionAccess(payload.sessionAccess);
+        }
       }
       // نغمة الرسالة الجديدة: عند ارتفاع غير المقروء فقط لا عند أول تحميل — فمن
       // يفتح البرنامج على رسائل قديمة لا يُفاجأ بنغمة، ومن تصله رسالة وهو في
@@ -175,7 +189,48 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
     } catch {
       // العدّادات تبقى على آخر قيمة
     }
-  }, [canBadgeRequests, canBadgeLab]);
+  }, [canBadgeRequests, canBadgeLab, applySessionAccess, setSession]);
+
+  const syncLiveAccess = useCallback(
+    async (force = false) => {
+      if (bare || !session) return;
+      const now = Date.now();
+      if (!force && now - lastAccessSyncRef.current < 1_200) return;
+      lastAccessSyncRef.current = now;
+      if (restricted) {
+        await refreshSession();
+        return;
+      }
+      try {
+        const response = await fetch("/api/messages?unread=1", { cache: "no-store" });
+        if (response.status === 401) {
+          setSession(null);
+          return;
+        }
+        if (!response.ok) return;
+        const payload = (await response.json()) as {
+          unread?: number;
+          urgent?: number;
+          sessionAccess?: SessionAccessPatch;
+        };
+        if (payload.sessionAccess) {
+          applySessionAccess(payload.sessionAccess);
+        }
+        if (typeof payload.unread === "number" || typeof payload.urgent === "number") {
+          const nextMessages = Number(payload.unread ?? 0);
+          const nextUrgent = Number(payload.urgent ?? 0);
+          setBadges((prev) =>
+            prev.messages === nextMessages && prev.urgentMessages === nextUrgent
+              ? prev
+              : { ...prev, messages: nextMessages, urgentMessages: nextUrgent },
+          );
+        }
+      } catch {
+        // Ignore transient polling failures
+      }
+    },
+    [bare, session, restricted, refreshSession, applySessionAccess, setSession],
+  );
 
   // تاريخ المركز وساعته من توقيت الخادم المحسوم، لا من توقيت جهاز المشاهد.
   useEffect(() => {
@@ -207,6 +262,55 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
       if (!bare && session) void refreshSession();
     }
   }, [pathname, bare, session, refreshSession]);
+
+  // مزامنة تلقائية حيّة للصلاحيات وإظهار الوحدات في الجلسة المفتوحة دون إعادة تحميل أو تنقل
+  useEffect(() => {
+    if (bare || !session) return;
+    const onFocus = () => {
+      void syncLiveAccess(false);
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") {
+        void syncLiveAccess(false);
+      }
+    };
+    const poll = setInterval(() => {
+      if (typeof document === "undefined" || document.visibilityState === "visible") {
+        void syncLiveAccess(true);
+      }
+    }, 4_000);
+
+    let channel: BroadcastChannel | null = null;
+    try {
+      if (typeof BroadcastChannel !== "undefined") {
+        channel = new BroadcastChannel(STAFF_ACCESS_SYNC_CHANNEL);
+        channel.onmessage = () => {
+          void syncLiveAccess(true);
+        };
+      }
+    } catch {
+      channel = null;
+    }
+
+    const onSyncEvent = () => {
+      void syncLiveAccess(true);
+    };
+
+    window.addEventListener("focus", onFocus);
+    window.addEventListener(STAFF_ACCESS_SYNC_CHANNEL, onSyncEvent);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      clearInterval(poll);
+      window.removeEventListener("focus", onFocus);
+      window.removeEventListener(STAFF_ACCESS_SYNC_CHANNEL, onSyncEvent);
+      document.removeEventListener("visibilitychange", onVisibility);
+      try {
+        channel?.close();
+      } catch {
+        // Ignore close errors
+      }
+    };
+  }, [bare, session, syncLiveAccess]);
 
   // مستمع اختصارات لوحة المفاتيح السريعة العالمية
   useEffect(() => {

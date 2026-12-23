@@ -43,11 +43,18 @@ export async function receptionRead(request: Request, session: SessionPayload, r
     }
     if (mode === "reception-booking") {
       if (!(await hasLiveReceptionPermission(session, "canViewPatients"))) return receptionPermissionDenied("canViewPatients");
-      if (!(await hasLiveReceptionPermission(session, "canViewAppointments"))) return receptionPermissionDenied("canViewAppointments");
+      const [canViewAppointments, canViewVisits, canCreateVisits] = await Promise.all([
+        hasLiveReceptionPermission(session, "canViewAppointments"),
+        hasLiveReceptionPermission(session, "canViewVisits"),
+        hasLiveReceptionPermission(session, "canCreateVisits"),
+      ]);
+      if (!canViewAppointments && !canViewVisits && !canCreateVisits) {
+        return receptionPermissionDenied("canViewAppointments");
+      }
       const today = clinicDateString(new Date(), CLINIC_TIME_ZONE);
       const patient = await activeVisit(id, today);
       if (!patient) return missing();
-      const visits = patient.openVisitId !== null ? [] : await listPatientPlannedVisits(id);
+      const visits = !canViewAppointments || patient.openVisitId !== null ? [] : await listPatientPlannedVisits(id);
       const plannedVisits = visits.map(visit => {
         const { id, sequence, title, doctorName, durationMinutes, status, appointmentId, appointmentStatus,
           canRebook, rebookBlockedReason, rebookGeneration, appointmentDate, appointmentTime } = projectPlannedVisitRebooking(visit, session);

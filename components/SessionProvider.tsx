@@ -47,9 +47,21 @@ export const PRESET_USERS: Record<string, SessionInfo> = {
   },
 };
 
+export interface SessionAccessPatch {
+  username?: string;
+  displayName?: string;
+  role?: string;
+  isOwner?: boolean;
+  doctorPartyId?: number | null;
+  permissions?: DoctorPermissions | null;
+  effectivePermissions?: Record<string, boolean> | null;
+  moduleVisibility?: Partial<Record<ModuleVisibilityKey, boolean>> | null;
+}
+
 interface SessionContextType {
   session: SessionInfo | null;
   setSession: (s: SessionInfo | null) => void;
+  applySessionAccess: (patch: SessionAccessPatch) => void;
   refreshSession: () => Promise<void>;
   /** (P2-FIX-1) تبديل الأدوار للمعاينة/التطوير فقط — محذوف من بناء الإنتاج. */
   switchRole: ((role: "admin" | "doctor" | "reception") => void) | null;
@@ -60,6 +72,7 @@ interface SessionContextType {
 const SessionContext = createContext<SessionContextType>({
   session: null,
   setSession: () => {},
+  applySessionAccess: () => {},
   refreshSession: async () => {},
   switchRole: null,
   logout: async () => {},
@@ -79,6 +92,36 @@ export function SessionProvider({ value, children }: {
     setSessionState(newSession);
   }, []);
 
+  const applySessionAccess = useCallback((patch: SessionAccessPatch) => {
+    if (!patch || typeof patch !== "object") return;
+    setSessionState((current) => {
+      const username = patch.username ?? current?.username;
+      const role = patch.role ?? current?.role;
+      if (!username || !role) return current;
+      const next: SessionInfo = {
+        username,
+        displayName: patch.displayName ?? current?.displayName,
+        role,
+        isOwner: patch.isOwner !== undefined ? patch.isOwner === true : current?.isOwner,
+        doctorPartyId:
+          patch.doctorPartyId !== undefined ? patch.doctorPartyId : current?.doctorPartyId,
+        permissions: patch.permissions !== undefined ? patch.permissions : current?.permissions,
+        effectivePermissions:
+          patch.effectivePermissions !== undefined
+            ? patch.effectivePermissions
+            : current?.effectivePermissions,
+        moduleVisibility:
+          patch.moduleVisibility !== undefined
+            ? patch.moduleVisibility
+            : current?.moduleVisibility,
+      };
+      if (current && JSON.stringify(current) === JSON.stringify(next)) {
+        return current;
+      }
+      return next;
+    });
+  }, []);
+
   const refreshSession = useCallback(async () => {
     try {
       const response = await fetch("/api/auth/me", {
@@ -89,41 +132,14 @@ export function SessionProvider({ value, children }: {
         if (response.status === 401) setSessionState(null);
         return;
       }
-      const me = (await response.json()) as {
-        username?: string;
-        displayName?: string;
-        role?: string;
-        isOwner?: boolean;
-        doctorPartyId?: number | null;
-        permissions?: DoctorPermissions | null;
-        effectivePermissions?: Record<string, boolean> | null;
-        moduleVisibility?: Partial<Record<ModuleVisibilityKey, boolean>> | null;
-      };
+      const me = (await response.json()) as SessionAccessPatch;
       if (me?.username && me?.role) {
-        setSessionState((current) => {
-          const next: SessionInfo = {
-            username: me.username!,
-            displayName: me.displayName ?? current?.displayName,
-            role: me.role!,
-            isOwner: me.isOwner !== undefined ? me.isOwner === true : current?.isOwner,
-            doctorPartyId:
-              me.doctorPartyId !== undefined ? me.doctorPartyId : current?.doctorPartyId,
-            permissions: me.permissions !== undefined ? me.permissions : current?.permissions,
-            effectivePermissions:
-              me.effectivePermissions !== undefined ? me.effectivePermissions : current?.effectivePermissions,
-            moduleVisibility:
-              me.moduleVisibility !== undefined ? me.moduleVisibility : current?.moduleVisibility,
-          };
-          if (current && JSON.stringify(current) === JSON.stringify(next)) {
-            return current;
-          }
-          return next;
-        });
+        applySessionAccess(me);
       }
     } catch {
       // Ignore transient network errors during explicit session refresh.
     }
-  }, []);
+  }, [applySessionAccess]);
 
   /* (P2-FIX-1) تبديل الأدوار بلا جلسة خادم أصلًا — بقاؤه في الإنتاج يعني
      قشرةً تعرض شاشات دورٍ لم يوثّق الخادم جلسته. محصور بالتطوير/المعاينة.
@@ -211,7 +227,7 @@ export function SessionProvider({ value, children }: {
   }, [value]);
 
   return (
-    <SessionContext.Provider value={{ session, setSession, refreshSession, switchRole, logout, ready }}>
+    <SessionContext.Provider value={{ session, setSession, applySessionAccess, refreshSession, switchRole, logout, ready }}>
       {children}
     </SessionContext.Provider>
   );
@@ -227,6 +243,7 @@ export function useSessionActions() {
   return {
     session: context.session,
     setSession: context.setSession,
+    applySessionAccess: context.applySessionAccess,
     refreshSession: context.refreshSession,
     switchRole: context.switchRole,
     logout: context.logout,

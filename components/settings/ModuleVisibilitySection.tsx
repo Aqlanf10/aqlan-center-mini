@@ -2,6 +2,7 @@
 
 import { useEffect, useLayoutEffect, useState } from "react";
 import { CLINIC_ZONE_FALLBACK } from "@/lib/clinicZone";
+import { notifyStaffAccessUpdated } from "@/lib/staff-access-sync";
 import type { Role } from "@/lib/roles";
 import {
   DEFAULT_MODULE_VISIBILITY,
@@ -169,6 +170,7 @@ export default function ModuleVisibilitySection({
       setReason("");
       setAudit(null);
       setStatus("حُفظت اختيارات إظهار وإخفاء الوحدات وتنعكس فورًا في قائمة الكمبيوتر والجوال.");
+      notifyStaffAccessUpdated(staffId);
       onSaved?.();
     } catch (e) {
       setError(e instanceof Error ? e.message : "تعذّر حفظ إعدادات إظهار وإخفاء الوحدات.");

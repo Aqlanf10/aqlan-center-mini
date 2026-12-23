@@ -5,6 +5,7 @@ import { ArrowRight, Clock, Search, Shield, Users } from "lucide-react";
 import { classicPermissionSections } from "@/lib/staff-permissions-workspace";
 import { ROLE_LABEL, type Role } from "@/lib/roles";
 import { CLINIC_ZONE_FALLBACK } from "@/lib/clinicZone";
+import { notifyStaffAccessUpdated } from "@/lib/staff-access-sync";
 import DoctorPatientCreationPermission from "@/components/settings/DoctorPatientCreationPermission";
 import DoctorOrthoPermissions from "./DoctorOrthoPermissions";
 import DoctorDocumentPermissions from "@/components/settings/DoctorDocumentPermissions";
@@ -182,6 +183,7 @@ export default function StaffPermissionsSection({ onClose, onEditReception, onNa
       setDraft(js.staff.grants);
       setReason("");
       setAudit(null);
+      notifyStaffAccessUpdated(view.id);
       if (js.auditPending === true) {
         setAuditPendingNotice(true);
         setStatus("حُفظ السحب العاجل للأذونات؛ سيكتمل إثبات السجل تلقائيًا عند توفر التدقيق.");

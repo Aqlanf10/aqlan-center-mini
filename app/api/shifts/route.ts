@@ -48,6 +48,15 @@ export async function GET() {
   if (session.role === "accountant" && !(await hasLiveStaffRolePermission(session, "canViewClinicFinance"))) {
     return staffRolePermissionDenied(session.role, "canViewClinicFinance");
   }
+  if (session.role === "reception") {
+    const [canOperateShift, canCollectPayments] = await Promise.all([
+      hasLiveReceptionPermission(session, "canOperateShift"),
+      hasLiveReceptionPermission(session, "canCollectPayments"),
+    ]);
+    if (!canOperateShift && !canCollectPayments) {
+      return receptionPermissionDenied("canOperateShift");
+    }
+  }
   try {
     const open = await getOpenShift();
     if (session.role === "reception") {

@@ -138,8 +138,8 @@ export default function PatientFilePage({ params, searchParams }: {
   if (session.role === "reception") {
     const patientId = patientAppointmentId(id);
     if (patientId === null) return <main role="alert">رقم الملف غير صالح.</main>;
-    return <ReceptionWorkspace key={JSON.stringify([id, session.username, session.permissions])}
-      namePermission={session.permissions?.canEditPatientName === true}
+    return <ReceptionWorkspace key={JSON.stringify([id, session.username])}
+      namePermission={session.effectivePermissions?.canEditPatientName ?? (session.permissions?.canEditPatientName === true)}
       id={patientId} checkout={checkoutVisitRequest} accountTab={query?.tab === "account"} todayTab={query?.tab === "today"} />;
   }
   return <PatientFileWorkspace key={id} id={id} checkoutVisitRequest={checkoutVisitRequest} />;
