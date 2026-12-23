@@ -8,6 +8,9 @@ import { removeFileByKey } from "@/lib/files";
 import { runVerifiedManualBackup } from "@/lib/manual-backup";
 import { isAdmin } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
+import { evaluateOwnerAuthorityForSession, resolveOwnerProofConfig } from "@/lib/owner-proof-runtime";
+import { hasLiveStaffRolePermission } from "@/lib/staff-role-permissions-server";
+import { consumeSecurityLimit } from "@/lib/security-rate-limit";
 
 export const dynamic = "force-dynamic";
 
@@ -27,12 +30,33 @@ async function adminSession() {
   const session = await requireSession();
   if (!session) return { error: noStore({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, 401) } as const;
   if (!isAdmin(session.role)) return { error: noStore({ message: "إعادة الضبط للمدير وحده." }, 403) } as const;
-  return { session } as const;
+  const ownerAuth = await evaluateOwnerAuthorityForSession(session);
+  if (resolveOwnerProofConfig().kind !== "unconfigured" && ownerAuth.proofState === "unreachable") {
+    return {
+      error: noStore(
+        { message: "خدمة إثبات هوية المالك غير متاحة حاليًا — تُحجب إعادة الضبط لحين عودة الخدمة." },
+        503,
+      ),
+    } as const;
+  }
+  if (ownerAuth.boundOwnerUserId !== null && !ownerAuth.isVerifiedOwner) {
+    return { error: noStore({ message: "إعادة ضبط بيانات المركز صلاحية حصرية للمالك المعتمد." }, 403) } as const;
+  }
+  if (!ownerAuth.isVerifiedOwner) {
+    const [canEditSettings, canManageUsers] = await Promise.all([
+      hasLiveStaffRolePermission(session, "canEditOperationalSettings"),
+      hasLiveStaffRolePermission(session, "canManageUsers"),
+    ]);
+    if (!canEditSettings || !canManageUsers) {
+      return { error: noStore({ message: "ليس لديك الصلاحية اللازمة لإعادة ضبط بيانات المركز." }, 403) } as const;
+    }
+  }
+  return { error: null, session } as const;
 }
 
 export async function GET() {
   const auth = await adminSession();
-  if ("error" in auth) return auth.error;
+  if (auth.error) return auth.error;
   try {
     const counts = await clinicResetPreview();
     return noStore({
@@ -46,7 +70,21 @@ export async function GET() {
 
 export async function POST(request: Request) {
   const auth = await adminSession();
-  if ("error" in auth) return auth.error;
+  if (auth.error) return auth.error;
+  const limit = await consumeSecurityLimit({
+    scope: "clinic-reset",
+    identifier: String(auth.session.userId),
+    headers: request.headers,
+    maximum: 5,
+    windowMinutes: 15,
+    failClosed: true,
+  });
+  if (!limit.allowed) {
+    return NextResponse.json(
+      { message: `محاولات كثيرة. أعد المحاولة بعد ${Math.max(1, Math.ceil(limit.retryAfterSeconds / 60))} دقيقة.` },
+      { status: 429, headers: { "Cache-Control": "no-store", "Retry-After": String(limit.retryAfterSeconds) } },
+    );
+  }
   let body: Record<string, unknown>;
   try {
     const raw = await readJsonBody(request, SETTINGS_BODY_LIMIT_BYTES);

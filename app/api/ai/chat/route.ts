@@ -16,6 +16,7 @@ import { dbTodayISO } from "@/lib/reports";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
 import { AI_CHAT_BODY_LIMIT_BYTES, AI_CHAT_RATE_LIMIT } from "@/lib/security-limits";
 import { consumeSecurityLimit } from "@/lib/security-rate-limit";
+import { hasLiveStaffRolePermission } from "@/lib/staff-role-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -75,7 +76,9 @@ export async function POST(request: Request) {
     return privateChatJson({ message: "حساب المستخدم غير نشط أو غير موجود." }, { status: 403 });
   }
 
-  const hasPermission = canUseAiChat(session.role, user.permissions);
+  const hasPermission =
+    canUseAiChat(session.role, user.permissions) &&
+    (await hasLiveStaffRolePermission(session, "canUseAiChat"));
   if (!hasPermission) {
     return privateChatJson(
       { message: "ليس لديك صلاحية استخدام المساعد الذكي. تواصل مع إدارة المركز لمنحك الصلاحية." },
@@ -234,16 +237,30 @@ export async function POST(request: Request) {
         ? source.sessionId.trim()
         : `s_${session.expiresAt}`;
 
+  const [liveCanViewPatients, liveCanViewAllPatients, liveCanViewClinicFinance, liveCanManageInventory] =
+    await Promise.all([
+      hasLiveStaffRolePermission(session, "canViewPatients"),
+      hasLiveStaffRolePermission(session, "canViewAllPatients"),
+      hasLiveStaffRolePermission(session, "canViewClinicFinance"),
+      hasLiveStaffRolePermission(session, "canManageInventory"),
+    ]);
+
   const assistantContext: AiToolContext = {
     userId: user.id,
     username: session.username,
     role: session.role as Role,
     doctorPartyId,
     permissions: user.permissions ?? null,
-    canViewAllPatients: user.permissions?.canViewAllPatients ?? (session.role !== "doctor"),
-    canViewClinicFinance: user.permissions?.canViewClinicFinance ?? session.role === "admin",
+    canViewAllPatients:
+      session.role === "doctor"
+        ? Boolean(user.permissions?.canViewAllPatients) && liveCanViewAllPatients
+        : (user.permissions?.canViewAllPatients ?? true) && liveCanViewPatients,
+    canViewClinicFinance:
+      (user.permissions?.canViewClinicFinance ?? session.role === "admin") &&
+      liveCanViewClinicFinance,
     canViewOwnCommissions: user.permissions?.canViewOwnCommissions ?? true,
-    canManageInventory: session.role === "admin" || session.role === "reception",
+    canManageInventory:
+      (session.role === "admin" || session.role === "reception") && liveCanManageInventory,
     todayISO,
     isDbConnected,
     sessionId: rawSessionId,

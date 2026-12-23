@@ -1,7 +1,7 @@
 import { Pool } from "pg";
 import type { DbPool } from "./db";
 import { assertCorrectDatabaseProject, databaseUrlForProject } from "./database-scope";
-import { sslForConnection } from "./db-tls";
+import { sslForConnection, stripPgSslQueryParams } from "./db-tls";
 import { RUNTIME_DATABASE_URL_ENV_NAMES } from "./env-contract";
 
 // Instrumentation needs the same guarded connection without loading the
@@ -60,9 +60,10 @@ export function getRuntimePool(createLocalPool?: () => DbPool): DbPool {
      محاولة تلقائية للكتابات المالية عمدًا (idempotency مسؤولية الطبقة الأعلى
      بمفاتيح صريحة — انظر recordPayment). */
   const poolMax = clampPoolMax(process.env.DB_POOL_MAX);
+  const ssl = sslForConnection(connectionString);
   pool = new Pool({
-    connectionString,
-    ssl: sslForConnection(connectionString),
+    connectionString: stripPgSslQueryParams(connectionString),
+    ssl,
     max: poolMax,
     idleTimeoutMillis: 30_000,
     connectionTimeoutMillis: 10_000,

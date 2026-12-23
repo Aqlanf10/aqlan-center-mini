@@ -106,13 +106,31 @@ export async function GET() {
 }
 
 export async function POST(request: Request) {
-  const limit = await consumeSecurityLimit({
-    scope: "owner-setup",
-    identifier: "owner-setup",
-    maximum: 10,
-    windowMinutes: 15,
-    headers: request.headers,
-  });
+  const session = await requireSession();
+  if (!session) return unauthorized();
+  if (session.role !== "admin" && session.role !== "doctor") {
+    return forbiddenRole();
+  }
+
+  let limit: Awaited<ReturnType<typeof consumeSecurityLimit>>;
+  try {
+    limit = await consumeSecurityLimit({
+      scope: "owner-setup",
+      identifier: String(session.userId),
+      maximum: 10,
+      windowMinutes: 15,
+      headers: request.headers,
+      failClosed: true,
+    });
+  } catch {
+    return NextResponse.json(
+      {
+        code: "rate_limit_unavailable",
+        message: "تعذّر التحقق من حدّ المحاولات مؤقتًا. أعد المحاولة لاحقًا.",
+      },
+      { status: 503, headers: NO_STORE_HEADERS },
+    );
+  }
   if (!limit.allowed) {
     return NextResponse.json(
       {
@@ -127,12 +145,6 @@ export async function POST(request: Request) {
         },
       },
     );
-  }
-
-  const session = await requireSession();
-  if (!session) return unauthorized();
-  if (session.role !== "admin" && session.role !== "doctor") {
-    return forbiddenRole();
   }
 
   const contentType = request.headers.get("content-type");

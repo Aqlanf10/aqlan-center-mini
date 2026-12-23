@@ -3,7 +3,7 @@ import { requireSession } from "@/lib/session";
 import { canUseAiChat, isAdmin } from "@/lib/roles";
 import { getAiSettings } from "@/lib/ai";
 import { listAudit, listUsers, recordAudit } from "@/lib/db";
-import { evaluateOwnerAuthorityForSession } from "@/lib/owner-proof-runtime";
+import { evaluateOwnerAuthorityForSession, resolveOwnerProofConfig } from "@/lib/owner-proof-runtime";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
 import { SETTINGS_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { probeLocalLlm } from "@/lib/local-llm/client";
@@ -32,16 +32,25 @@ function privateJson(body: unknown, status = 200) {
 
 async function authorizeOwnerOrAdmin(session: NonNullable<Awaited<ReturnType<typeof requireSession>>>) {
   if (!isAdmin(session.role)) {
-    return { ok: false as const, message: "إدارة إعدادات AQLAN PRIVATE AI محصورة بالمالك/المدير فقط." };
+    return { ok: false as const, status: 403 as const, message: "إدارة إعدادات AQLAN PRIVATE AI محصورة بالمالك/المدير فقط." };
   }
-  const ownerAuth = await evaluateOwnerAuthorityForSession(session).catch(() => ({
-    boundOwnerUserId: null,
-    isVerifiedOwner: true,
-    proofState: "unconfigured" as const,
-  }));
+  const proofConfigured = resolveOwnerProofConfig().kind !== "unconfigured";
+  let ownerAuth: Awaited<ReturnType<typeof evaluateOwnerAuthorityForSession>> | null = null;
+  try {
+    ownerAuth = await evaluateOwnerAuthorityForSession(session);
+  } catch {
+    ownerAuth = null;
+  }
+  if (!ownerAuth || (proofConfigured && ownerAuth.proofState === "unreachable")) {
+    return {
+      ok: false as const,
+      status: 503 as const,
+      message: "خدمة إثبات هوية المالك غير متاحة حاليًا — تُحجب تعديلات إعدادات الذكاء الاصطناعي لحين عودة الخدمة.",
+    };
+  }
   // إذا كان حساب المالك مربوطًا فعليًا، تُحصر التعديلات الحساسة بالمالك الموثّق
   if (ownerAuth.boundOwnerUserId !== null && !ownerAuth.isVerifiedOwner) {
-    return { ok: false as const, message: "تعديل مفاتيح AQLAN PRIVATE AI محصور بحساب المالك الموثّق فقط." };
+    return { ok: false as const, status: 403 as const, message: "تعديل مفاتيح AQLAN PRIVATE AI محصور بحساب المالك الموثّق فقط." };
   }
   return { ok: true as const };
 }
@@ -150,7 +159,7 @@ export async function PUT(request: Request) {
   const session = await requireSession();
   if (!session) return privateJson({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, 401);
   const authz = await authorizeOwnerOrAdmin(session);
-  if (!authz.ok) return privateJson({ message: authz.message }, 403);
+  if (!authz.ok) return privateJson({ message: authz.message }, authz.status);
 
   let body: unknown;
   try {
@@ -245,7 +254,7 @@ export async function POST() {
   const session = await requireSession();
   if (!session) return privateJson({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, 401);
   const authz = await authorizeOwnerOrAdmin(session);
-  if (!authz.ok) return privateJson({ message: authz.message }, 403);
+  if (!authz.ok) return privateJson({ message: authz.message }, authz.status);
 
   const [privateConfig, probe] = await Promise.all([loadPrivateAiConfig(), probeLocalLlm()]);
   await recordAudit({

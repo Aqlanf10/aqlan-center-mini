@@ -1217,7 +1217,7 @@ export async function issuePortalActivation(
   let tokenId = 0;
   try {
     await client.query("BEGIN");
-    await client.query(
+    const { rows: upsertedAccount } = await client.query<{ patient_id: number }>(
       `INSERT INTO patient_portal_accounts (
          patient_id, login_name, status, phone_fingerprint, activated_by_user_id, updated_at
        ) VALUES ($1, $2, 'pending_activation', $3, $4, NOW())
@@ -1225,9 +1225,20 @@ export async function issuePortalActivation(
          login_name = EXCLUDED.login_name,
          phone_fingerprint = EXCLUDED.phone_fingerprint,
          activated_by_user_id = EXCLUDED.activated_by_user_id,
-         updated_at = NOW()`,
+         updated_at = NOW()
+       WHERE patient_portal_accounts.status = 'pending_activation'
+       RETURNING patient_id`,
       [input.patientId, normalizedLogin, phoneFingerprint, access.userId],
     );
+    if (upsertedAccount.length === 0) {
+      await client.query("ROLLBACK");
+      return {
+        ok: false,
+        status: 409,
+        code: "account_state_changed",
+        message: "تغيّرت حالة حساب البوابة أثناء التفعيل. حدّث الصفحة وراجع حالة الحساب.",
+      };
+    }
     await client.query(
       `UPDATE patient_portal_tokens
           SET invalidated_at = NOW(),
@@ -2115,6 +2126,15 @@ export async function redeemPortalActionToken(input: {
         message: "حساب البوابة غير متاح حاليًا. راجع الاستقبال.",
       };
     }
+    if (input.expectedMode === "activate" && accountRow.status !== "pending_activation") {
+      await client.query("ROLLBACK");
+      return {
+        ok: false,
+        status: 409,
+        code: "already_active",
+        message: "تم تفعيل حساب البوابة مسبقًا. استخدم تسجيل الدخول أو اطلب رابط استعادة كلمة مرور.",
+      };
+    }
 
     const withLoginCheck = validatePortalPasswordChoice(input.newPassword, accountRow.login_name);
     if (!withLoginCheck.ok) {
@@ -2307,25 +2327,53 @@ export async function authenticatePortalAccountWithPolicy(
   const valid = await verifyPassword(rawPassword, row.password_hash);
   if (!valid) {
     const windowMs = settings.loginFailureWindowMinutes * 60 * 1000;
-    const withinWindow =
-      row.first_failed_login_at && nowMs - row.first_failed_login_at.getTime() <= windowMs;
-    const nextFailures = withinWindow ? (row.failed_login_attempts ?? 0) + 1 : 1;
-    const firstFailIso = withinWindow && row.first_failed_login_at
-      ? row.first_failed_login_at.toISOString()
-      : new Date(nowMs).toISOString();
+    const lockoutMs = settings.accountLockoutMinutes * 60 * 1000;
+    const windowCutoffIso = new Date(nowMs - windowMs).toISOString();
+    const nowIso = new Date(nowMs).toISOString();
+    const lockUntilIso = new Date(nowMs + lockoutMs).toISOString();
 
-    if (nextFailures >= settings.maxFailedLoginAttempts) {
-      const lockedUntil = new Date(nowMs + settings.accountLockoutMinutes * 60 * 1000);
-      await pool.query(
-        `UPDATE patient_portal_accounts
-            SET failed_login_attempts = $2,
-                first_failed_login_at = $3,
-                locked_until = $4,
-                lock_reason = 'too_many_failed_logins',
-                updated_at = NOW()
-          WHERE patient_id = $1`,
-        [row.patient_id, nextFailures, firstFailIso, lockedUntil.toISOString()],
-      );
+    const { rows: [updatedFailure] } = await pool.query<{
+      failed_login_attempts: number;
+      locked_until: Date | null;
+    }>(
+      `UPDATE patient_portal_accounts
+          SET failed_login_attempts = CASE
+                WHEN first_failed_login_at IS NOT NULL AND first_failed_login_at >= $2::timestamptz
+                THEN COALESCE(failed_login_attempts, 0) + 1
+                ELSE 1
+              END,
+              first_failed_login_at = CASE
+                WHEN first_failed_login_at IS NOT NULL AND first_failed_login_at >= $2::timestamptz
+                THEN first_failed_login_at
+                ELSE $3::timestamptz
+              END,
+              locked_until = CASE
+                WHEN (CASE
+                        WHEN first_failed_login_at IS NOT NULL AND first_failed_login_at >= $2::timestamptz
+                        THEN COALESCE(failed_login_attempts, 0) + 1
+                        ELSE 1
+                      END) >= $4
+                THEN $5::timestamptz
+                ELSE NULL
+              END,
+              lock_reason = CASE
+                WHEN (CASE
+                        WHEN first_failed_login_at IS NOT NULL AND first_failed_login_at >= $2::timestamptz
+                        THEN COALESCE(failed_login_attempts, 0) + 1
+                        ELSE 1
+                      END) >= $4
+                THEN 'too_many_failed_logins'
+                ELSE NULL
+              END,
+              updated_at = NOW()
+        WHERE patient_id = $1
+        RETURNING failed_login_attempts, locked_until`,
+      [row.patient_id, windowCutoffIso, nowIso, settings.maxFailedLoginAttempts, lockUntilIso],
+    );
+
+    const nextFailures = updatedFailure?.failed_login_attempts ?? 1;
+    const appliedLockUntil = updatedFailure?.locked_until ?? null;
+    if (appliedLockUntil && appliedLockUntil.getTime() > nowMs) {
       await recordAudit({
         action: "portal.account.locked",
         entity: "patient",
@@ -2335,28 +2383,18 @@ export async function authenticatePortalAccountWithPolicy(
           loginName: row.login_name,
           failedAttempts: nextFailures,
           lockoutMinutes: settings.accountLockoutMinutes,
-          lockedUntil: lockedUntil.toISOString(),
+          lockedUntil: appliedLockUntil.toISOString(),
         },
         actor: `مريض: ${row.full_name}`,
       });
       return {
         ok: false,
         reason: "account_locked",
-        lockedUntil: lockedUntil.toISOString(),
-        retryAfterSeconds: settings.accountLockoutMinutes * 60,
+        lockedUntil: appliedLockUntil.toISOString(),
+        retryAfterSeconds: Math.max(1, Math.ceil((appliedLockUntil.getTime() - nowMs) / 1000)),
       };
     }
 
-    await pool.query(
-      `UPDATE patient_portal_accounts
-          SET failed_login_attempts = $2,
-              first_failed_login_at = $3,
-              locked_until = NULL,
-              lock_reason = NULL,
-              updated_at = NOW()
-        WHERE patient_id = $1`,
-      [row.patient_id, nextFailures, firstFailIso],
-    );
     return { ok: false, reason: "invalid_credentials" };
   }
 

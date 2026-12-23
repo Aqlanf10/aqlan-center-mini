@@ -214,9 +214,10 @@ import {
  * من سلسلة الشهادة وsslmode=verify-full، ويُبقي هذا الاسم للتوافق مع مستدعيه.
  * القرار الموسَّع موثَّق في docs/PRODUCTION_HARDENING_REPORT.md.
  */
-export function sslFor(connectionString: string): { rejectUnauthorized: boolean } | false {
-  const decision = sslForConnection(connectionString);
-  return decision === false ? false : { rejectUnauthorized: decision.rejectUnauthorized };
+export function sslFor(
+  connectionString: string,
+): { rejectUnauthorized: boolean; ca?: string[] } | false {
+  return sslForConnection(connectionString);
 }
 
 export interface QueryResult<T = any> {

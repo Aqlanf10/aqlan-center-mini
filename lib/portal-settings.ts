@@ -201,22 +201,26 @@ interface PortalSettingsRow {
   updated_at: Date | null;
 }
 
-export async function readPortalSettings(): Promise<PortalSettingsConfig> {
+export async function readPortalSettings(options?: {
+  client?: import("./db").DbClient;
+  forUpdate?: boolean;
+}): Promise<PortalSettingsConfig> {
   const hasDbBackend = Boolean(
-    process.env.DATABASE_URL?.trim() || process.env.USE_LOCAL_DB === "true",
+    options?.client || process.env.DATABASE_URL?.trim() || process.env.USE_LOCAL_DB === "true",
   );
   let row: PortalSettingsRow | undefined;
   if (hasDbBackend) {
-    try {
+    if (options?.client) {
+      const res = await options.client.query<PortalSettingsRow>(
+        `SELECT * FROM patient_portal_settings WHERE singleton = TRUE LIMIT 1${options.forUpdate ? " FOR UPDATE" : ""}`,
+      );
+      row = res.rows[0];
+    } else {
       await ensureSchema();
       const res = await getPool().query<PortalSettingsRow>(
         `SELECT * FROM patient_portal_settings WHERE singleton = TRUE LIMIT 1`,
       );
       row = res.rows[0];
-    } catch {
-      // في اختبارات الوحدات المعزولة التي تحقن مخرجات وهمية دون خادم PostgreSQL حيّ،
-      // نعود إلى الإعدادات الافتراضية المحافظة (operatingMode = 'disabled').
-      row = undefined;
     }
   }
 
@@ -432,289 +436,316 @@ export async function updatePortalSettings(
     };
   }
 
-  const current = await readPortalSettings();
+  await ensureSchema();
+  const client = await getPool().connect();
+  let current: PortalSettingsConfig;
+  let updated: PortalSettingsConfig;
+  try {
+    await client.query("BEGIN");
+    current = await readPortalSettings({ client, forUpdate: true });
 
-  let nextMode: PortalOperatingMode = current.operatingMode;
-  if (patch.operatingMode !== undefined) {
-    if (
-      patch.operatingMode !== "disabled" &&
-      patch.operatingMode !== "sandbox_test" &&
-      patch.operatingMode !== "live_enabled"
-    ) {
-      return { ok: false, status: 400, message: "وضع تشغيل البوابة غير صالح." };
+    let nextMode: PortalOperatingMode = current.operatingMode;
+    if (patch.operatingMode !== undefined) {
+      if (
+        patch.operatingMode !== "disabled" &&
+        patch.operatingMode !== "sandbox_test" &&
+        patch.operatingMode !== "live_enabled"
+      ) {
+        await client.query("ROLLBACK");
+        return { ok: false, status: 400, message: "وضع تشغيل البوابة غير صالح." };
+      }
+      nextMode = patch.operatingMode;
     }
-    nextMode = patch.operatingMode;
-  }
 
-  if (nextMode === "live_enabled" && !actor.isOwner) {
-    return {
-      ok: false,
-      status: 403,
-      code: "owner_required_for_live_launch",
-      message: "إطلاق البوابة الفعلية للمرضى (`live_enabled`) قرار حصري لمالك العيادة المعتمد وحده.",
-    };
-  }
-
-  if (nextMode === "live_enabled" && isProductionLiveLaunchLocked()) {
-    return {
-      ok: false,
-      status: 403,
-      code: "production_launch_locked",
-      message:
-        "فتح البوابة للمرضى الفعليين في الإنتاج مقفل حاليًا بقرار المالك؛ استعمل وضع الاختبار المعزول (`sandbox_test`) في بيئة الفحص فقط.",
-    };
-  }
-
-  let nextPhonePolicy: PortalRecoveryPhonePolicy = current.recoveryPhonePolicy;
-  if (patch.recoveryPhonePolicy !== undefined) {
-    if (
-      patch.recoveryPhonePolicy !== "disallow_inline" &&
-      patch.recoveryPhonePolicy !== "owner_only" &&
-      patch.recoveryPhonePolicy !== "admin_or_owner_only" &&
-      patch.recoveryPhonePolicy !== "portal_manager_in_person"
-    ) {
-      return { ok: false, status: 400, message: "سياسة تغيير الهاتف غير صالحة." };
+    if (nextMode === "live_enabled" && !actor.isOwner) {
+      await client.query("ROLLBACK");
+      return {
+        ok: false,
+        status: 403,
+        code: "owner_required_for_live_launch",
+        message: "إطلاق البوابة الفعلية للمرضى (`live_enabled`) قرار حصري لمالك العيادة المعتمد وحده.",
+      };
     }
-    nextPhonePolicy = patch.recoveryPhonePolicy;
-  }
 
-  let nextMergePolicy: PortalPostMergeTargetPolicy = current.postMergeTargetPolicy;
-  if (patch.postMergeTargetPolicy !== undefined) {
-    if (
-      patch.postMergeTargetPolicy !== "suspend_target" &&
-      patch.postMergeTargetPolicy !== "suspend_on_conflict_or_dual" &&
-      patch.postMergeTargetPolicy !== "keep_target_revoke_sessions"
-    ) {
-      return { ok: false, status: 400, message: "سياسة الحساب بعد دمج الملفات غير صالحة." };
+    if (nextMode === "live_enabled" && isProductionLiveLaunchLocked()) {
+      await client.query("ROLLBACK");
+      return {
+        ok: false,
+        status: 403,
+        code: "production_launch_locked",
+        message:
+          "فتح البوابة للمرضى الفعليين في الإنتاج مقفل حاليًا بقرار المالك؛ استعمل وضع الاختبار المعزول (`sandbox_test`) في بيئة الفحص فقط.",
+      };
     }
-    nextMergePolicy = patch.postMergeTargetPolicy;
-  }
 
-  if (
-    patch.deletedMessageRetentionMode !== undefined &&
-    patch.deletedMessageRetentionMode !== "retain_indefinitely_pending_owner_policy"
-  ) {
-    return {
-      ok: false,
-      status: 400,
-      code: "destructive_retention_not_approved",
-      message:
-        "الإتلاف التلقائي أو النهائي للرسائل المحذوفة غير معتمد؛ يجب الإبقاء على وضع العهدة المحفوظة إلى أن يعتمد المالك سياسة إتلاف رسمية.",
+    let nextPhonePolicy: PortalRecoveryPhonePolicy = current.recoveryPhonePolicy;
+    if (patch.recoveryPhonePolicy !== undefined) {
+      if (
+        patch.recoveryPhonePolicy !== "disallow_inline" &&
+        patch.recoveryPhonePolicy !== "owner_only" &&
+        patch.recoveryPhonePolicy !== "admin_or_owner_only" &&
+        patch.recoveryPhonePolicy !== "portal_manager_in_person"
+      ) {
+        await client.query("ROLLBACK");
+        return { ok: false, status: 400, message: "سياسة تغيير الهاتف غير صالحة." };
+      }
+      nextPhonePolicy = patch.recoveryPhonePolicy;
+    }
+
+    let nextMergePolicy: PortalPostMergeTargetPolicy = current.postMergeTargetPolicy;
+    if (patch.postMergeTargetPolicy !== undefined) {
+      if (
+        patch.postMergeTargetPolicy !== "suspend_target" &&
+        patch.postMergeTargetPolicy !== "suspend_on_conflict_or_dual" &&
+        patch.postMergeTargetPolicy !== "keep_target_revoke_sessions"
+      ) {
+        await client.query("ROLLBACK");
+        return { ok: false, status: 400, message: "سياسة الحساب بعد دمج الملفات غير صالحة." };
+      }
+      nextMergePolicy = patch.postMergeTargetPolicy;
+    }
+
+    if (
+      patch.deletedMessageRetentionMode !== undefined &&
+      patch.deletedMessageRetentionMode !== "retain_indefinitely_pending_owner_policy"
+    ) {
+      await client.query("ROLLBACK");
+      return {
+        ok: false,
+        status: 400,
+        code: "destructive_retention_not_approved",
+        message:
+          "الإتلاف التلقائي أو النهائي للرسائل المحذوفة غير معتمد؛ يجب الإبقاء على وضع العهدة المحفوظة إلى أن يعتمد المالك سياسة إتلاف رسمية.",
+      };
+    }
+
+    const intChecks = {
+      activationTtlMinutes: validateBoundedInt(
+        patch.activationTtlMinutes,
+        current.activationTtlMinutes,
+        PORTAL_SETTINGS_BOUNDS.activationTtlMinutes,
+        "مدة رابط التفعيل (بالدقائق)",
+      ),
+      resetTtlMinutes: validateBoundedInt(
+        patch.resetTtlMinutes,
+        current.resetTtlMinutes,
+        PORTAL_SETTINGS_BOUNDS.resetTtlMinutes,
+        "مدة رابط الاستعادة الهاتفي (بالدقائق)",
+      ),
+      inPersonResetTtlMinutes: validateBoundedInt(
+        patch.inPersonResetTtlMinutes,
+        current.inPersonResetTtlMinutes,
+        PORTAL_SETTINGS_BOUNDS.inPersonResetTtlMinutes,
+        "مدة رابط الاستعادة الحضوري (بالدقائق)",
+      ),
+      sessionTtlHours: validateBoundedInt(
+        patch.sessionTtlHours,
+        current.sessionTtlHours,
+        PORTAL_SETTINGS_BOUNDS.sessionTtlHours,
+        "مدة جلسة المريض (بالساعات)",
+      ),
+      adminPreviewTtlMinutes: validateBoundedInt(
+        patch.adminPreviewTtlMinutes,
+        current.adminPreviewTtlMinutes,
+        PORTAL_SETTINGS_BOUNDS.adminPreviewTtlMinutes,
+        "مدة المعاينة الإدارية (بالدقائق)",
+      ),
+      maxTokenAttempts: validateBoundedInt(
+        patch.maxTokenAttempts,
+        current.maxTokenAttempts,
+        PORTAL_SETTINGS_BOUNDS.maxTokenAttempts,
+        "حد محاولات الرابط المؤقت",
+      ),
+      maxFailedLoginAttempts: validateBoundedInt(
+        patch.maxFailedLoginAttempts,
+        current.maxFailedLoginAttempts,
+        PORTAL_SETTINGS_BOUNDS.maxFailedLoginAttempts,
+        "حد محاولات الدخول الخاطئة",
+      ),
+      loginFailureWindowMinutes: validateBoundedInt(
+        patch.loginFailureWindowMinutes,
+        current.loginFailureWindowMinutes,
+        PORTAL_SETTINGS_BOUNDS.loginFailureWindowMinutes,
+        "نافذة احتساب محاولات الدخول (بالدقائق)",
+      ),
+      accountLockoutMinutes: validateBoundedInt(
+        patch.accountLockoutMinutes,
+        current.accountLockoutMinutes,
+        PORTAL_SETTINGS_BOUNDS.accountLockoutMinutes,
+        "مدة قفل الحساب المؤقت (بالدقائق)",
+      ),
     };
-  }
 
-  const intChecks = {
-    activationTtlMinutes: validateBoundedInt(
-      patch.activationTtlMinutes,
-      current.activationTtlMinutes,
-      PORTAL_SETTINGS_BOUNDS.activationTtlMinutes,
-      "مدة رابط التفعيل (بالدقائق)",
-    ),
-    resetTtlMinutes: validateBoundedInt(
-      patch.resetTtlMinutes,
-      current.resetTtlMinutes,
-      PORTAL_SETTINGS_BOUNDS.resetTtlMinutes,
-      "مدة رابط الاستعادة الهاتفي (بالدقائق)",
-    ),
-    inPersonResetTtlMinutes: validateBoundedInt(
-      patch.inPersonResetTtlMinutes,
-      current.inPersonResetTtlMinutes,
-      PORTAL_SETTINGS_BOUNDS.inPersonResetTtlMinutes,
-      "مدة رابط الاستعادة الحضوري (بالدقائق)",
-    ),
-    sessionTtlHours: validateBoundedInt(
-      patch.sessionTtlHours,
-      current.sessionTtlHours,
-      PORTAL_SETTINGS_BOUNDS.sessionTtlHours,
-      "مدة جلسة المريض (بالساعات)",
-    ),
-    adminPreviewTtlMinutes: validateBoundedInt(
-      patch.adminPreviewTtlMinutes,
-      current.adminPreviewTtlMinutes,
-      PORTAL_SETTINGS_BOUNDS.adminPreviewTtlMinutes,
-      "مدة العرض الإداري (بالدقائق)",
-    ),
-    maxTokenAttempts: validateBoundedInt(
-      patch.maxTokenAttempts,
-      current.maxTokenAttempts,
-      PORTAL_SETTINGS_BOUNDS.maxTokenAttempts,
-      "حد محاولات الرابط المؤقت",
-    ),
-    maxFailedLoginAttempts: validateBoundedInt(
-      patch.maxFailedLoginAttempts,
-      current.maxFailedLoginAttempts,
-      PORTAL_SETTINGS_BOUNDS.maxFailedLoginAttempts,
-      "حد محاولات الدخول الفاشلة",
-    ),
-    loginFailureWindowMinutes: validateBoundedInt(
-      patch.loginFailureWindowMinutes,
-      current.loginFailureWindowMinutes,
-      PORTAL_SETTINGS_BOUNDS.loginFailureWindowMinutes,
-      "نافذة احتساب محاولات الدخول (بالدقائق)",
-    ),
-    accountLockoutMinutes: validateBoundedInt(
-      patch.accountLockoutMinutes,
-      current.accountLockoutMinutes,
-      PORTAL_SETTINGS_BOUNDS.accountLockoutMinutes,
-      "مدة قفل الحساب المؤقت (بالدقائق)",
-    ),
-  };
+    for (const verdict of Object.values(intChecks)) {
+      if (!verdict.ok) {
+        await client.query("ROLLBACK");
+        return { ok: false, status: 400, message: verdict.message };
+      }
+    }
 
-  for (const verdict of Object.values(intChecks)) {
-    if (!verdict.ok) return { ok: false, status: 400, message: verdict.message };
-  }
-
-  const boolChecks = {
-    allowWhatsappChannel: validateBool(patch.allowWhatsappChannel, current.allowWhatsappChannel, "قناة واتساب"),
-    allowSmsChannel: validateBool(patch.allowSmsChannel, current.allowSmsChannel, "قناة SMS"),
-    allowInPersonChannel: validateBool(patch.allowInPersonChannel, current.allowInPersonChannel, "التسليم الحضوري"),
-    showProfile: validateBool(patch.showProfile, current.showProfile, "ملخص الملف الشخصي"),
-    showAppointments: validateBool(patch.showAppointments, current.showAppointments, "قسم المواعيد"),
-    allowAppointmentConfirm: validateBool(patch.allowAppointmentConfirm, current.allowAppointmentConfirm, "تأكيد حضور المواعيد"),
-    showBookingLink: validateBool(patch.showBookingLink, current.showBookingLink, "رابط حجز موعد جديد"),
-    showVisits: validateBool(patch.showVisits, current.showVisits, "قسم الزيارات الموقعة"),
-    showTreatmentPlans: validateBool(patch.showTreatmentPlans, current.showTreatmentPlans, "قسم خطط العلاج"),
-    showStatement: validateBool(patch.showStatement, current.showStatement, "قسم كشف الحساب والفواتير"),
-    showPrescriptions: validateBool(patch.showPrescriptions, current.showPrescriptions, "قسم الروشتات الطبية"),
-    showDocuments: validateBool(patch.showDocuments, current.showDocuments, "قسم المستندات والتقارير"),
-    showXrayDocuments: validateBool(patch.showXrayDocuments, current.showXrayDocuments, "إتاحة صور الأشعة والصور السريرية"),
-    showIntake: validateBool(patch.showIntake, current.showIntake, "الاستمارة الصحية"),
-    showMessages: validateBool(patch.showMessages, current.showMessages, "المحادثة مع العيادة"),
-    allowMessageAttachments: validateBool(patch.allowMessageAttachments, current.allowMessageAttachments, "مرفقات الرسائل"),
-    allowVoiceMessages: validateBool(patch.allowVoiceMessages, current.allowVoiceMessages, "الرسائل الصوتية"),
-    showAnnouncements: validateBool(patch.showAnnouncements, current.showAnnouncements, "إعلانات وأخبار المركز"),
-  };
-
-  for (const verdict of Object.values(boolChecks)) {
-    if (!verdict.ok) return { ok: false, status: 400, message: verdict.message };
-  }
-
-  const getInt = (k: keyof typeof intChecks) => (intChecks[k] as { ok: true; value: number }).value;
-  const getBool = (k: keyof typeof boolChecks) => (boolChecks[k] as { ok: true; value: boolean }).value;
-
-  if (
-    !getBool("allowWhatsappChannel") &&
-    !getBool("allowSmsChannel") &&
-    !getBool("allowInPersonChannel")
-  ) {
-    return {
-      ok: false,
-      status: 400,
-      message: "يجب إبقاء وسيلة تحقق/تسليم واحدة على الأقل مفعّلة (مثل التحقق الحضوري).",
+    const boolChecks = {
+      allowWhatsappChannel: validateBool(patch.allowWhatsappChannel, current.allowWhatsappChannel, "قناة واتساب"),
+      allowSmsChannel: validateBool(patch.allowSmsChannel, current.allowSmsChannel, "قناة SMS"),
+      allowInPersonChannel: validateBool(patch.allowInPersonChannel, current.allowInPersonChannel, "التسليم الحضوري"),
+      showProfile: validateBool(patch.showProfile, current.showProfile, "ملخص الملف الشخصي"),
+      showAppointments: validateBool(patch.showAppointments, current.showAppointments, "قسم المواعيد"),
+      allowAppointmentConfirm: validateBool(patch.allowAppointmentConfirm, current.allowAppointmentConfirm, "تأكيد حضور المواعيد"),
+      showBookingLink: validateBool(patch.showBookingLink, current.showBookingLink, "رابط حجز موعد جديد"),
+      showVisits: validateBool(patch.showVisits, current.showVisits, "قسم الزيارات الموقعة"),
+      showTreatmentPlans: validateBool(patch.showTreatmentPlans, current.showTreatmentPlans, "قسم خطط العلاج"),
+      showStatement: validateBool(patch.showStatement, current.showStatement, "قسم كشف الحساب والفواتير"),
+      showPrescriptions: validateBool(patch.showPrescriptions, current.showPrescriptions, "قسم الروشتات الطبية"),
+      showDocuments: validateBool(patch.showDocuments, current.showDocuments, "قسم المستندات والتقارير"),
+      showXrayDocuments: validateBool(patch.showXrayDocuments, current.showXrayDocuments, "إتاحة صور الأشعة والصور السريرية"),
+      showIntake: validateBool(patch.showIntake, current.showIntake, "الاستمارة الصحية"),
+      showMessages: validateBool(patch.showMessages, current.showMessages, "المحادثة مع العيادة"),
+      allowMessageAttachments: validateBool(patch.allowMessageAttachments, current.allowMessageAttachments, "مرفقات الرسائل"),
+      allowVoiceMessages: validateBool(patch.allowVoiceMessages, current.allowVoiceMessages, "الرسائل الصوتية"),
+      showAnnouncements: validateBool(patch.showAnnouncements, current.showAnnouncements, "إعلانات وأخبار المركز"),
     };
+
+    for (const verdict of Object.values(boolChecks)) {
+      if (!verdict.ok) {
+        await client.query("ROLLBACK");
+        return { ok: false, status: 400, message: verdict.message };
+      }
+    }
+
+    const getInt = (k: keyof typeof intChecks) => (intChecks[k] as { ok: true; value: number }).value;
+    const getBool = (k: keyof typeof boolChecks) => (boolChecks[k] as { ok: true; value: boolean }).value;
+
+    if (
+      !getBool("allowWhatsappChannel") &&
+      !getBool("allowSmsChannel") &&
+      !getBool("allowInPersonChannel")
+    ) {
+      await client.query("ROLLBACK");
+      return {
+        ok: false,
+        status: 400,
+        message: "يجب إبقاء وسيلة تحقق/تسليم واحدة على الأقل مفعّلة (مثل التحقق الحضوري).",
+      };
+    }
+
+    await client.query(
+      `INSERT INTO patient_portal_settings (
+         singleton,
+         operating_mode,
+         allow_whatsapp_channel,
+         allow_sms_channel,
+         allow_in_person_channel,
+         recovery_phone_policy,
+         post_merge_target_policy,
+         activation_ttl_minutes,
+         reset_ttl_minutes,
+         in_person_reset_ttl_minutes,
+         session_ttl_hours,
+         admin_preview_ttl_minutes,
+         max_token_attempts,
+         max_failed_login_attempts,
+         login_failure_window_minutes,
+         account_lockout_minutes,
+         show_profile,
+         show_appointments,
+         allow_appointment_confirm,
+         show_booking_link,
+         show_visits,
+         show_treatment_plans,
+         show_statement,
+         show_prescriptions,
+         show_documents,
+         show_xray_documents,
+         show_intake,
+         show_messages,
+         allow_message_attachments,
+         allow_voice_messages,
+         show_announcements,
+         deleted_message_retention_mode,
+         updated_by_user_id,
+         updated_at
+       ) VALUES (
+         TRUE, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
+         $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30,
+         'retain_indefinitely_pending_owner_policy', $31, NOW()
+       )
+       ON CONFLICT (singleton) DO UPDATE SET
+         operating_mode = EXCLUDED.operating_mode,
+         allow_whatsapp_channel = EXCLUDED.allow_whatsapp_channel,
+         allow_sms_channel = EXCLUDED.allow_sms_channel,
+         allow_in_person_channel = EXCLUDED.allow_in_person_channel,
+         recovery_phone_policy = EXCLUDED.recovery_phone_policy,
+         post_merge_target_policy = EXCLUDED.post_merge_target_policy,
+         activation_ttl_minutes = EXCLUDED.activation_ttl_minutes,
+         reset_ttl_minutes = EXCLUDED.reset_ttl_minutes,
+         in_person_reset_ttl_minutes = EXCLUDED.in_person_reset_ttl_minutes,
+         session_ttl_hours = EXCLUDED.session_ttl_hours,
+         admin_preview_ttl_minutes = EXCLUDED.admin_preview_ttl_minutes,
+         max_token_attempts = EXCLUDED.max_token_attempts,
+         max_failed_login_attempts = EXCLUDED.max_failed_login_attempts,
+         login_failure_window_minutes = EXCLUDED.login_failure_window_minutes,
+         account_lockout_minutes = EXCLUDED.account_lockout_minutes,
+         show_profile = EXCLUDED.show_profile,
+         show_appointments = EXCLUDED.show_appointments,
+         allow_appointment_confirm = EXCLUDED.allow_appointment_confirm,
+         show_booking_link = EXCLUDED.show_booking_link,
+         show_visits = EXCLUDED.show_visits,
+         show_treatment_plans = EXCLUDED.show_treatment_plans,
+         show_statement = EXCLUDED.show_statement,
+         show_prescriptions = EXCLUDED.show_prescriptions,
+         show_documents = EXCLUDED.show_documents,
+         show_xray_documents = EXCLUDED.show_xray_documents,
+         show_intake = EXCLUDED.show_intake,
+         show_messages = EXCLUDED.show_messages,
+         allow_message_attachments = EXCLUDED.allow_message_attachments,
+         allow_voice_messages = EXCLUDED.allow_voice_messages,
+         show_announcements = EXCLUDED.show_announcements,
+         deleted_message_retention_mode = EXCLUDED.deleted_message_retention_mode,
+         updated_by_user_id = EXCLUDED.updated_by_user_id,
+         updated_at = NOW()`,
+      [
+        nextMode,
+        getBool("allowWhatsappChannel"),
+        getBool("allowSmsChannel"),
+        getBool("allowInPersonChannel"),
+        nextPhonePolicy,
+        nextMergePolicy,
+        getInt("activationTtlMinutes"),
+        getInt("resetTtlMinutes"),
+        getInt("inPersonResetTtlMinutes"),
+        getInt("sessionTtlHours"),
+        getInt("adminPreviewTtlMinutes"),
+        getInt("maxTokenAttempts"),
+        getInt("maxFailedLoginAttempts"),
+        getInt("loginFailureWindowMinutes"),
+        getInt("accountLockoutMinutes"),
+        getBool("showProfile"),
+        getBool("showAppointments"),
+        getBool("allowAppointmentConfirm"),
+        getBool("showBookingLink"),
+        getBool("showVisits"),
+        getBool("showTreatmentPlans"),
+        getBool("showStatement"),
+        getBool("showPrescriptions"),
+        getBool("showDocuments"),
+        getBool("showXrayDocuments"),
+        getBool("showIntake"),
+        getBool("showMessages"),
+        getBool("allowMessageAttachments"),
+        getBool("allowVoiceMessages"),
+        getBool("showAnnouncements"),
+        actor.userId,
+      ],
+    );
+
+    updated = await readPortalSettings({ client });
+    await client.query("COMMIT");
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw error;
+  } finally {
+    client.release();
   }
 
-  await getPool().query(
-    `INSERT INTO patient_portal_settings (
-       singleton,
-       operating_mode,
-       allow_whatsapp_channel,
-       allow_sms_channel,
-       allow_in_person_channel,
-       recovery_phone_policy,
-       post_merge_target_policy,
-       activation_ttl_minutes,
-       reset_ttl_minutes,
-       in_person_reset_ttl_minutes,
-       session_ttl_hours,
-       admin_preview_ttl_minutes,
-       max_token_attempts,
-       max_failed_login_attempts,
-       login_failure_window_minutes,
-       account_lockout_minutes,
-       show_profile,
-       show_appointments,
-       allow_appointment_confirm,
-       show_booking_link,
-       show_visits,
-       show_treatment_plans,
-       show_statement,
-       show_prescriptions,
-       show_documents,
-       show_xray_documents,
-       show_intake,
-       show_messages,
-       allow_message_attachments,
-       allow_voice_messages,
-       show_announcements,
-       deleted_message_retention_mode,
-       updated_by_user_id,
-       updated_at
-     ) VALUES (
-       TRUE, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
-       $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30,
-       'retain_indefinitely_pending_owner_policy', $31, NOW()
-     )
-     ON CONFLICT (singleton) DO UPDATE SET
-       operating_mode = EXCLUDED.operating_mode,
-       allow_whatsapp_channel = EXCLUDED.allow_whatsapp_channel,
-       allow_sms_channel = EXCLUDED.allow_sms_channel,
-       allow_in_person_channel = EXCLUDED.allow_in_person_channel,
-       recovery_phone_policy = EXCLUDED.recovery_phone_policy,
-       post_merge_target_policy = EXCLUDED.post_merge_target_policy,
-       activation_ttl_minutes = EXCLUDED.activation_ttl_minutes,
-       reset_ttl_minutes = EXCLUDED.reset_ttl_minutes,
-       in_person_reset_ttl_minutes = EXCLUDED.in_person_reset_ttl_minutes,
-       session_ttl_hours = EXCLUDED.session_ttl_hours,
-       admin_preview_ttl_minutes = EXCLUDED.admin_preview_ttl_minutes,
-       max_token_attempts = EXCLUDED.max_token_attempts,
-       max_failed_login_attempts = EXCLUDED.max_failed_login_attempts,
-       login_failure_window_minutes = EXCLUDED.login_failure_window_minutes,
-       account_lockout_minutes = EXCLUDED.account_lockout_minutes,
-       show_profile = EXCLUDED.show_profile,
-       show_appointments = EXCLUDED.show_appointments,
-       allow_appointment_confirm = EXCLUDED.allow_appointment_confirm,
-       show_booking_link = EXCLUDED.show_booking_link,
-       show_visits = EXCLUDED.show_visits,
-       show_treatment_plans = EXCLUDED.show_treatment_plans,
-       show_statement = EXCLUDED.show_statement,
-       show_prescriptions = EXCLUDED.show_prescriptions,
-       show_documents = EXCLUDED.show_documents,
-       show_xray_documents = EXCLUDED.show_xray_documents,
-       show_intake = EXCLUDED.show_intake,
-       show_messages = EXCLUDED.show_messages,
-       allow_message_attachments = EXCLUDED.allow_message_attachments,
-       allow_voice_messages = EXCLUDED.allow_voice_messages,
-       show_announcements = EXCLUDED.show_announcements,
-       deleted_message_retention_mode = EXCLUDED.deleted_message_retention_mode,
-       updated_by_user_id = EXCLUDED.updated_by_user_id,
-       updated_at = NOW()`,
-    [
-      nextMode,
-      getBool("allowWhatsappChannel"),
-      getBool("allowSmsChannel"),
-      getBool("allowInPersonChannel"),
-      nextPhonePolicy,
-      nextMergePolicy,
-      getInt("activationTtlMinutes"),
-      getInt("resetTtlMinutes"),
-      getInt("inPersonResetTtlMinutes"),
-      getInt("sessionTtlHours"),
-      getInt("adminPreviewTtlMinutes"),
-      getInt("maxTokenAttempts"),
-      getInt("maxFailedLoginAttempts"),
-      getInt("loginFailureWindowMinutes"),
-      getInt("accountLockoutMinutes"),
-      getBool("showProfile"),
-      getBool("showAppointments"),
-      getBool("allowAppointmentConfirm"),
-      getBool("showBookingLink"),
-      getBool("showVisits"),
-      getBool("showTreatmentPlans"),
-      getBool("showStatement"),
-      getBool("showPrescriptions"),
-      getBool("showDocuments"),
-      getBool("showXrayDocuments"),
-      getBool("showIntake"),
-      getBool("showMessages"),
-      getBool("allowMessageAttachments"),
-      getBool("allowVoiceMessages"),
-      getBool("showAnnouncements"),
-      actor.userId,
-    ],
-  );
-
-  const updated = await readPortalSettings();
   const prevSnap = auditSafeSettingsSnapshot(current);
   const nextSnap = auditSafeSettingsSnapshot(updated);
   const changes: Record<string, { from: unknown; to: unknown }> = {};

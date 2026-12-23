@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { Pool } from "pg";
 import { sessionCredentialVersion, type SessionPayload } from "./auth";
 import { getPool, recordAudit, type DbClient } from "./db";
-import { decideTls } from "./db-tls";
+import { decideTls, stripPgSslQueryParams } from "./db-tls";
 import {
   OWNER_EXCLUSIVE_OPERATIONS_LIST,
   formatOwnerEnrollmentTarget,
@@ -126,9 +126,10 @@ function getRedeemerPool(redeemerUrl: string): Pool {
     cachedPoolUrl = null;
     void stale.end().catch(() => {});
   }
+  const ssl = sslForProofUrl(redeemerUrl);
   const pool = new Pool({
-    connectionString: redeemerUrl,
-    ssl: sslForProofUrl(redeemerUrl),
+    connectionString: stripPgSslQueryParams(redeemerUrl),
+    ssl,
     max: 4,
     connectionTimeoutMillis: 3000,
     idleTimeoutMillis: 10000,

@@ -7,33 +7,48 @@ import {
   readPortalAdminPreviewToken,
   readPortalToken,
 } from "@/lib/portal";
-import { revokePortalSessionByPatient } from "@/lib/portal-security";
+import {
+  revokePortalSessionByPatient,
+  verifyLivePortalPatientSession,
+} from "@/lib/portal-security";
+import { requireSessionStrict } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
 
-/** خروج البوابة — يبطل الجلسة على الخادم فورًا ويمسح كوكي الجلسة وأي كوكي معاينة إدارية. */
+/** خروج البوابة — يبطل الجلسة الحية على الخادم فورًا ويمسح كوكي الجلسة وأي كوكي معاينة إدارية. */
 export async function POST() {
   try {
     const store = await cookies();
     const patientToken = readPortalToken(store.get(PORTAL_COOKIE)?.value);
     if (patientToken) {
-      await revokePortalSessionByPatient(patientToken.patientId);
+      const live = await verifyLivePortalPatientSession(patientToken);
+      if (live) {
+        await revokePortalSessionByPatient(live.patientId);
+      }
     }
     const preview = readPortalAdminPreviewToken(store.get(PORTAL_ADMIN_PREVIEW_COOKIE)?.value);
     if (preview) {
-      await recordAudit({
-        action: "portal.admin_preview.exit",
-        entity: "patient",
-        entityId: preview.patientId,
-        details: {
-          staffUserId: preview.staffUserId,
-          staffUsername: preview.staffUsername,
-          reason: preview.reason,
-          via: "portal_logout",
-        },
-        actor: preview.staffUsername,
-        actorRole: preview.staffRole,
-      });
+      const staffSession = await requireSessionStrict();
+      if (
+        staffSession &&
+        staffSession.userId === preview.staffUserId &&
+        Boolean(preview.staffCredentialVersion) &&
+        preview.staffCredentialVersion === staffSession.credentialVersion
+      ) {
+        await recordAudit({
+          action: "portal.admin_preview.exit",
+          entity: "patient",
+          entityId: preview.patientId,
+          details: {
+            staffUserId: preview.staffUserId,
+            staffUsername: preview.staffUsername,
+            reason: preview.reason,
+            via: "portal_logout",
+          },
+          actor: staffSession.username,
+          actorRole: staffSession.role,
+        });
+      }
     }
   } catch {
     // لا نحجب مسح الكوكي عند أي تعذّر عابر في القاعدة.

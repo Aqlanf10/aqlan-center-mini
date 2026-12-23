@@ -31,10 +31,9 @@ export async function GET() {
       ...(session.adminPreview ? { adminPreview: session.adminPreview } : {}),
     });
   } catch {
-    return NextResponse.json({
-      patientNumber: session.patientNumber,
-      fullName: session.fullName,
-      ...(session.adminPreview ? { adminPreview: session.adminPreview } : {}),
-    });
+    return NextResponse.json(
+      { message: "تعذّر تحميل إعدادات بوابة المريض حاليًا. حاول بعد قليل." },
+      { status: 503, headers: { "Cache-Control": "private, no-store" } },
+    );
   }
 }

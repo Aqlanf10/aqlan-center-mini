@@ -12,25 +12,48 @@ import {
   type PortalDeliveryChannel,
 } from "@/lib/portal-security";
 import { readPortalSettings } from "@/lib/portal-settings";
+import { isPlausibleHost, normalizeOrigin, trustedOriginsFromEnv } from "@/lib/origin-policy";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { consumeSecurityLimit } from "@/lib/security-rate-limit";
 import { requireSession } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
 
-function resolvePublicBaseOrigin(request: Request): string {
-  const configured = process.env.PUBLIC_APP_URL?.trim() || process.env.NEXT_PUBLIC_APP_URL?.trim();
-  if (configured) {
-    try {
-      const parsed = new URL(configured);
-      if (parsed.protocol === "https:" || parsed.protocol === "http:") {
-        return parsed.origin;
-      }
-    } catch {
-      // fallback to request URL origin
+function resolvePublicBaseOrigin(request: Request): string | null {
+  for (const candidate of [
+    process.env.APP_ORIGIN,
+    process.env.PUBLIC_APP_URL,
+    process.env.NEXT_PUBLIC_APP_URL,
+  ]) {
+    const normalized = normalizeOrigin(candidate);
+    if (normalized) return normalized;
+  }
+
+  const trustedOrigins = trustedOriginsFromEnv(process.env);
+  if (trustedOrigins.length > 0) {
+    const first = trustedOrigins[0];
+    if (first) return first;
+  }
+
+  const trustProxy = (process.env.TRUST_PROXY ?? "").trim().toLowerCase() === "true";
+  if (trustProxy) {
+    const proto = request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim().toLowerCase();
+    const host = request.headers.get("x-forwarded-host")?.split(",")[0]?.trim().toLowerCase();
+    if ((proto === "https" || proto === "http") && host && isPlausibleHost(host)) {
+      const normalized = normalizeOrigin(`${proto}://${host}`);
+      if (normalized) return normalized;
     }
   }
-  return new URL(request.url).origin;
+
+  if (process.env.NODE_ENV === "production") {
+    return null;
+  }
+
+  try {
+    return new URL(request.url).origin;
+  } catch {
+    return null;
+  }
 }
 
 export async function GET(
@@ -123,6 +146,7 @@ export async function POST(
     maximum: 15,
     windowMinutes: 15,
     headers: request.headers,
+    failClosed: true,
   });
   if (!staffLimit.allowed) {
     return NextResponse.json(
@@ -143,6 +167,17 @@ export async function POST(
   const payload = (body ?? {}) as Record<string, unknown>;
   const action = typeof payload.action === "string" ? payload.action : "";
   const baseOrigin = resolvePublicBaseOrigin(request);
+  const needsPublicOrigin =
+    action === "activate" || action === "send_reset" || action === "in_person_reset";
+  if (needsPublicOrigin && !baseOrigin) {
+    return NextResponse.json(
+      {
+        code: "public_origin_unconfigured",
+        message: "لم يُضبط الأصل العام الموثوق (`APP_ORIGIN`) في بيئة الإنتاج — تعذّر إنشاء رابط بوابة آمن.",
+      },
+      { status: 503 },
+    );
+  }
 
   try {
     if (action === "activate") {
@@ -154,7 +189,7 @@ export async function POST(
         deliveryChannel: channel,
         verificationNote:
           typeof payload.verificationNote === "string" ? payload.verificationNote : null,
-        baseOrigin,
+        baseOrigin: baseOrigin!,
       });
       const account = result.ok ? await getPatientPortalAccountSummary(patientId) : undefined;
       return NextResponse.json(
@@ -172,7 +207,7 @@ export async function POST(
         verifiedPhone: typeof payload.verifiedPhone === "string" ? payload.verifiedPhone : null,
         verificationNote:
           typeof payload.verificationNote === "string" ? payload.verificationNote : null,
-        baseOrigin,
+        baseOrigin: baseOrigin!,
       });
       const account = result.ok ? await getPatientPortalAccountSummary(patientId) : undefined;
       return NextResponse.json(
@@ -194,7 +229,7 @@ export async function POST(
         updatedPhone: typeof payload.updatedPhone === "string" ? payload.updatedPhone : null,
         verificationNote:
           typeof payload.verificationNote === "string" ? payload.verificationNote : null,
-        baseOrigin,
+        baseOrigin: baseOrigin!,
       });
       const account = result.ok ? await getPatientPortalAccountSummary(patientId) : undefined;
       return NextResponse.json(

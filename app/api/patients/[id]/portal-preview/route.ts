@@ -9,6 +9,7 @@ import {
 import { getPortalStaffAccess } from "@/lib/portal-security";
 import { readPortalSettings } from "@/lib/portal-settings";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
+import { consumeSecurityLimit } from "@/lib/security-rate-limit";
 import { requireSessionStrict } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
@@ -33,6 +34,21 @@ export async function POST(
     return NextResponse.json(
       { message: "«عرض بوابة المريض» متاح فقط للمالك أو للإدارة المخوّلة بصلاحية مستقلة." },
       { status: 403 },
+    );
+  }
+
+  const rate = await consumeSecurityLimit({
+    scope: "portal-preview",
+    identifier: String(staffSession.userId),
+    headers: request.headers,
+    maximum: 20,
+    windowMinutes: 15,
+    failClosed: true,
+  });
+  if (!rate.allowed) {
+    return NextResponse.json(
+      { message: `محاولات معاينة كثيرة. أعد المحاولة بعد ${Math.max(1, Math.ceil(rate.retryAfterSeconds / 60))} دقيقة.` },
+      { status: 429, headers: { "Retry-After": String(rate.retryAfterSeconds) } },
     );
   }
 

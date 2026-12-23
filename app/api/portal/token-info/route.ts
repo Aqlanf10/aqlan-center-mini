@@ -26,6 +26,7 @@ export async function POST(request: Request) {
     maximum: 15,
     windowMinutes: 15,
     headers: request.headers,
+    failClosed: true,
   });
   if (!limit.allowed) {
     return NextResponse.json(

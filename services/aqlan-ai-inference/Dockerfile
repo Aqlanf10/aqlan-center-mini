@@ -10,10 +10,13 @@ USER root
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl \
     && rm -rf /var/lib/apt/lists/* \
-    && mkdir -p /models /opt/aqlan-ai
+    && groupadd -r aqlanai \
+    && useradd -r -g aqlanai -d /opt/aqlan-ai -s /usr/sbin/nologin aqlanai \
+    && mkdir -p /models /opt/aqlan-ai \
+    && chown -R aqlanai:aqlanai /models /opt/aqlan-ai
 
-COPY entrypoint.sh /opt/aqlan-ai/entrypoint.sh
-RUN chmod +x /opt/aqlan-ai/entrypoint.sh
+COPY --chown=aqlanai:aqlanai entrypoint.sh /opt/aqlan-ai/entrypoint.sh
+RUN chmod 755 /opt/aqlan-ai/entrypoint.sh
 
 ENV PORT=8080 \
     MODEL_DIR=/models \
@@ -22,6 +25,8 @@ ENV PORT=8080 \
     LLM_THREADS=2
 
 EXPOSE 8080
+
+USER aqlanai
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=120s --retries=3 \
   CMD curl -fsS http://127.0.0.1:${PORT}/health || exit 1

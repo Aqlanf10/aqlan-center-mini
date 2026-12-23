@@ -17,20 +17,85 @@ import readline from "node:readline";
 import { executeAiTool, AI_TOOL_DEFINITIONS } from "../lib/ai-tools/registry";
 import type { AiToolContext } from "../lib/ai-tools/types";
 import { deIdentifyClinicalContext } from "../lib/ai-tools/privacy";
+import type { Role } from "../lib/roles";
 
-// إنشاء سياق افتراضي آمن أو مستمد من البيئة
-const defaultContext: AiToolContext = {
-  userId: Number(process.env.AQLAN_MCP_USER_ID || 1),
-  username: process.env.AQLAN_MCP_USERNAME || "admin",
-  role: (process.env.AQLAN_MCP_ROLE || "admin") as any,
-  doctorPartyId: process.env.AQLAN_MCP_DOCTOR_ID ? Number(process.env.AQLAN_MCP_DOCTOR_ID) : null,
-  canViewAllPatients: true,
-  canViewClinicFinance: true,
-  canViewOwnCommissions: true,
-  canManageInventory: true,
-  todayISO: new Date().toISOString().slice(0, 10),
-  isDbConnected: Boolean(process.env.DATABASE_URL || process.env.USE_LOCAL_DB === "true"),
-};
+const ALLOWED_MCP_ROLES: ReadonlySet<Role> = new Set([
+  "admin",
+  "doctor",
+  "reception",
+  "assistant",
+  "cashier",
+  "accountant",
+]);
+
+/**
+ * يستنتج سياق الصلاحيات لخادم MCP بشكل مغلق آمن (fail-closed):
+ * لا يقع أبدًا تلقائيًا إلى دور `admin` أو صلاحيات مالية كاملة عند غياب `AQLAN_MCP_ROLE`.
+ */
+export function resolveMcpToolContext(env: NodeJS.ProcessEnv = process.env): AiToolContext {
+  const rawRole = (env.AQLAN_MCP_ROLE ?? "").trim().toLowerCase();
+  if (!ALLOWED_MCP_ROLES.has(rawRole as Role)) {
+    throw new Error(
+      "AQLAN_MCP_ROLE غير مضبوط أو غير صالح — يجب تحديد الدور صراحةً (admin|doctor|reception|assistant|cashier|accountant) لمنع التشغيل بامتيازات إدارية افتراضية.",
+    );
+  }
+  const role = rawRole as Role;
+
+  const rawUserId = (env.AQLAN_MCP_USER_ID ?? "").trim();
+  const userId = Number(rawUserId);
+  if (!rawUserId || !Number.isSafeInteger(userId) || userId <= 0) {
+    throw new Error("AQLAN_MCP_USER_ID يجب أن يكون رقمًا صحيحًا موجبًا.");
+  }
+
+  const username = (env.AQLAN_MCP_USERNAME ?? "").trim();
+  if (!username) {
+    throw new Error("AQLAN_MCP_USERNAME مطلوب لتحديد هوية منفّذ أدوات MCP.");
+  }
+
+  let doctorPartyId: number | null = null;
+  if (env.AQLAN_MCP_DOCTOR_ID?.trim()) {
+    const parsedDoctor = Number(env.AQLAN_MCP_DOCTOR_ID.trim());
+    if (!Number.isSafeInteger(parsedDoctor) || parsedDoctor <= 0) {
+      throw new Error("AQLAN_MCP_DOCTOR_ID غير صالح.");
+    }
+    doctorPartyId = parsedDoctor;
+  }
+
+  return {
+    userId,
+    username,
+    role,
+    doctorPartyId,
+    canViewAllPatients:
+      role === "doctor" ? env.AQLAN_MCP_ALLOW_ALL_PATIENTS === "true" : true,
+    canViewClinicFinance: role === "admin" || role === "accountant",
+    canViewOwnCommissions: true,
+    canManageInventory: role === "admin" || role === "reception",
+    todayISO: new Date().toISOString().slice(0, 10),
+    isDbConnected: Boolean(env.DATABASE_URL || env.USE_LOCAL_DB === "true"),
+  };
+}
+
+/**
+ * يعقّم كل السلاسل النصية المتداخلة داخل مخرجات MCP المنظمة (`cards`, `table`, `actions`, `warnings`)
+ * بحيث لا يتسرب أي نص شخصي (PHI) خارج `textSummary`.
+ */
+export function deIdentifyMcpPayload<T>(value: T): T {
+  if (typeof value === "string") {
+    return deIdentifyClinicalContext(value) as T;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => deIdentifyMcpPayload(item)) as T;
+  }
+  if (value && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+      out[key] = deIdentifyMcpPayload(entry);
+    }
+    return out as T;
+  }
+  return value;
+}
 
 // تعريف الأدوات بصيغة JSON Schema متوافقة مع مواصفات MCP
 const MCP_TOOLS = Object.values(AI_TOOL_DEFINITIONS).map((tool) => {
@@ -175,10 +240,17 @@ async function handleMessage(msg: any) {
       const args = params?.arguments || {};
 
       try {
-        const result = await executeAiTool(toolName, args, defaultContext);
+        const context = resolveMcpToolContext();
+        const result = await executeAiTool(toolName, args, context);
 
-        // تعقيم الرد بحارس الخصوصية الصارم
+        // تعقيم الرد بالكامل (النص والبيانات المهيكلة) بحارس الخصوصية الصارم
         const sanitizedSummary = deIdentifyClinicalContext(result.textSummary);
+        const sanitizedMetadata = deIdentifyMcpPayload({
+          cards: result.cards,
+          table: result.table,
+          actions: result.actions,
+          warnings: result.warnings,
+        });
 
         sendResponse(id, {
           content: [
@@ -188,12 +260,7 @@ async function handleMessage(msg: any) {
             },
           ],
           isError: !result.success,
-          _aqlanMetadata: {
-            cards: result.cards,
-            table: result.table,
-            actions: result.actions,
-            warnings: result.warnings,
-          },
+          _aqlanMetadata: sanitizedMetadata,
         });
       } catch (err) {
         sendError(id, -32603, `فشل تنفيذ أداة المركز: ${(err as Error).message}`);
@@ -211,6 +278,9 @@ async function handleMessage(msg: any) {
 }
 
 export function startMcpServer() {
+  // التحقق المبكر من سياق الصلاحيات عند التشغيل لمنع تشغيل خادم MCP بلا تفويض صريح
+  resolveMcpToolContext();
+
   const rl = readline.createInterface({
     input: process.stdin,
     output: process.stdout,

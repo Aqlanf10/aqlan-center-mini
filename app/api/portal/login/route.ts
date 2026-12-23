@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 import { NextResponse } from "next/server";
-import { recordAudit } from "@/lib/db";
+import { clearAccountLoginAttempts, recordAudit } from "@/lib/db";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
-import { consumeLoginAttemptFor } from "@/lib/loginLimit";
+import { accountLimitKey, consumeLoginAttemptFor } from "@/lib/loginLimit";
 import {
   PORTAL_ADMIN_PREVIEW_COOKIE,
   PORTAL_COOKIE,
@@ -148,6 +148,15 @@ export async function POST(request: Request) {
         { message: "اسم المستخدم أو كلمة المرور غير صحيحة، أو لم يُفعَّل الحساب بعد." },
         { status: 401 },
       );
+    }
+
+    try {
+      const sharedAccountKey = accountLimitKey("portal", username);
+      if (sharedAccountKey) {
+        await clearAccountLoginAttempts(sharedAccountKey, [sharedAccountKey]);
+      }
+    } catch {
+      // تصفير عداد المحاولات تحسين؛ تعذّره لا يمنع دخولًا صحيحًا.
     }
 
     await recordAudit({

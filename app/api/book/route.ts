@@ -29,6 +29,7 @@ const MAX_PER_SOURCE_PER_DAY = 60;
  * الجدول عديم الفائدة لمن يقرأه: لا يمكن استخراج عنوان منه ولا مطابقته بجدول آخر.
  */
 function sourceHash(request: Request): string | null {
+  if (process.env.TRUST_PROXY !== "true") return null;
   /* (P0.15) العنوان الأخير في السلسلة — الذي أضافه الوسيط الموثوق — لا الأول
    * الذي يستطيع العميل كتابته فيتحدّى بصمة المصدر الخاصة به. */
   const address = clientIpFromForwardedFor(request.headers.get("x-forwarded-for"));
@@ -44,20 +45,23 @@ function sourceHash(request: Request): string | null {
  * يستطيعه من يعبث به هو ملء قائمة طلبات — لا إفساد يوم عمل ولا حجز كرسي.
  */
 export async function POST(request: Request) {
-  /* (P2/S10) حدّ نافذة قصيرة موزّع فوق الحدّين اليوميّين القائمين (اللذين
-     لم يُمسّا): سيلٌ متزامن في دقائق لا ينتظر عدّاد اليوم ليوقفه. */
-  const burst = await consumeSecurityLimit({
-    scope: "book",
-    identifier: "public",
-    maximum: BOOK_RATE_LIMIT.maximum,
-    windowMinutes: BOOK_RATE_LIMIT.windowMinutes,
-    headers: request.headers,
-  });
-  if (!burst.allowed) {
-    return NextResponse.json(
-      { message: "طلبات كثيرة. أعد المحاولة بعد قليل." },
-      { status: 429, headers: { "Retry-After": String(Math.max(1, burst.retryAfterSeconds)) } },
-    );
+  const hash = sourceHash(request);
+  /* (P2/S10 + M-11) حدّ نافذة قصيرة موزّع لكل مصدر موثوق بدل مفتاح "public" مشترك
+     يُمكّن مهاجمًا واحدًا من حجب الحجز عن جميع المرضى عالميًا. */
+  if (hash) {
+    const sourceBurst = await consumeSecurityLimit({
+      scope: "book",
+      identifier: `source:${hash}`,
+      maximum: BOOK_RATE_LIMIT.maximum,
+      windowMinutes: BOOK_RATE_LIMIT.windowMinutes,
+      headers: request.headers,
+    });
+    if (!sourceBurst.allowed) {
+      return NextResponse.json(
+        { message: "طلبات كثيرة. أعد المحاولة بعد قليل." },
+        { status: 429, headers: { "Retry-After": String(Math.max(1, sourceBurst.retryAfterSeconds)) } },
+      );
+    }
   }
   let body: unknown;
   try {
@@ -87,8 +91,21 @@ export async function POST(request: Request) {
     return NextResponse.json({ message: validation.message }, { status: 400 });
   }
 
+  const phoneBurst = await consumeSecurityLimit({
+    scope: "book",
+    identifier: `phone:${validation.value.phone}`,
+    maximum: BOOK_RATE_LIMIT.maximum,
+    windowMinutes: BOOK_RATE_LIMIT.windowMinutes,
+    headers: request.headers,
+  });
+  if (!phoneBurst.allowed) {
+    return NextResponse.json(
+      { message: "طلبات كثيرة. أعد المحاولة بعد قليل." },
+      { status: 429, headers: { "Retry-After": String(Math.max(1, phoneBurst.retryAfterSeconds)) } },
+    );
+  }
+
   try {
-    const hash = sourceHash(request);
     const recent = await countRecentRequests(validation.value.phone, hash);
     // رسالتان مختلفتان: من أرسل ثلاثة طلبات اليوم يُقال له إنها وصلت، ومن مُنع بسبب
     // مصدرٍ مزدحم لم يرسل شيئًا — فإخباره «وصلتنا طلباتكم» كذبٌ يجعله ينتظر ردًّا
