@@ -15,6 +15,10 @@ vi.mock("@/lib/session", () => ({ requireSession: mocks.requireSession }));
 vi.mock("@/lib/patient-access", () => ({ canAccessPatient: mocks.canAccessPatient }));
 vi.mock("@/lib/db", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../lib/db")>()),
+  findUserByUsername: async () => {
+    const s = await mocks.requireSession();
+    return s ? { id: s.userId ?? 1, username: s.username, role: s.role, isActive: true, permissions: {} } : null;
+  },
   getLabOrderById: mocks.getLabOrderById,
   getSettingsSafe: mocks.getSettingsSafe,
 }));

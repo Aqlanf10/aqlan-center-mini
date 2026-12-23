@@ -23,7 +23,10 @@ vi.mock("@/lib/db", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../lib/db")>();
   return {
     ...actual,
-    findUserByUsername: vi.fn(async () => ({ id: 3, username: "reception1", role: "reception", isActive: true, permissions: {} })),
+    findUserByUsername: vi.fn(async () => {
+      const s = await mocks.requireSession();
+      return s ? { id: s.userId ?? 1, username: s.username, role: s.role, isActive: true, permissions: {} } : null;
+    }),
     getPatient: mocks.getPatient,
     getSettingsSafe: mocks.getSettingsSafe,
     getAppointment: mocks.getAppointment,

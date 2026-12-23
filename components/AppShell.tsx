@@ -14,6 +14,7 @@ import { ShortcutsHelpModal } from "./ShortcutsHelpModal";
 import { AiStaffChatModal } from "./AiStaffChatModal";
 import { playNewMessageChime, playUrgentChime } from "./Chat";
 import { isGatedRole } from "@/lib/role-routes";
+import { roleCan } from "@/lib/settings-permissions";
 import {
   isNavHrefVisible,
   type ModuleVisibilityKey,
@@ -30,6 +31,7 @@ interface NavItem {
   mobileLabel?: string;
   icon: IconName;
   moduleKey: ModuleVisibilityKey;
+  needs?: "settings";
   badge?: "requests" | "lab" | "messages";
 }
 
@@ -55,7 +57,7 @@ const NAV: NavItem[] = [
   { href: "/requests", label: "الطلبات", icon: "inbox", moduleKey: "requests", badge: "requests" },
   { href: "/reports", label: "التقارير", icon: "chart", moduleKey: "reports" },
   { href: "/executive", label: "القيادة", icon: "crown", moduleKey: "reports" },
-  { href: "/settings", label: "الإعدادات", icon: "settings", moduleKey: "settings" },
+  { href: "/settings", label: "الإعدادات", icon: "settings", moduleKey: "settings", needs: "settings" },
 ];
 
 /**
@@ -83,8 +85,12 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
     [session],
   );
   const nav = useMemo(
-    () => NAV.filter((item) => isNavHrefVisible(item.href, item.moduleKey, navCtx)),
-    [navCtx],
+    () =>
+      NAV.filter((item) => {
+        if (item.needs === "settings" && !roleCan(session?.role, "settings.view")) return false;
+        return isNavHrefVisible(item.href, item.moduleKey, navCtx);
+      }),
+    [navCtx, session?.role],
   );
 
   const canPerm = useCallback(
