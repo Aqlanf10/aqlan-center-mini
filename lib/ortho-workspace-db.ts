@@ -1445,7 +1445,7 @@ export async function saveOrthoWorkspace(
         continue;
       }
       const prevA = prevAnalysesById.get(a.id);
-      const prevFullyApproved = Boolean(prevA?.approvedBy && prevA?.secondaryApprovedBy);
+      const prevFullyApproved = Boolean(prevA?.approvedBy);
 
       const stripApprovalFields = (item: MeasurementAnalysis | undefined) =>
         item
@@ -1455,6 +1455,7 @@ export async function saveOrthoWorkspace(
               landmarkCount: undefined,
               approvalStatus: undefined,
               approvedBy: undefined,
+              approvedVersion: undefined,
               approvedByUserId: undefined,
               approvedAt: undefined,
               secondaryApprovedBy: undefined,
@@ -1473,7 +1474,7 @@ export async function saveOrthoWorkspace(
           ok: false,
           status: 409,
           code: "locked_ceph_analysis",
-          message: "التحليل السيفالومتري معتمد نهائيًا بتوقيع طبيبين؛ لا يمكن تعديله إلا بعد إعادة فتحه بصلاحية رسمية.",
+          message: "التحليل السيفالومتري معتمد نهائيًا؛ لا يمكن تعديله إلا بعد إعادة فتحه بصلاحية رسمية.",
         };
       }
 
@@ -1503,13 +1504,13 @@ export async function saveOrthoWorkspace(
         let secondaryApprovedByUserId = prevA?.secondaryApprovedByUserId;
         let secondaryApprovedAt = prevA?.secondaryApprovedAt;
 
-        if (approvalRemoved && canReopenApproved) {
-          approvedBy = a.approvedBy;
-          approvedByUserId = a.approvedByUserId;
-          approvedAt = a.approvedAt;
-          secondaryApprovedBy = a.secondaryApprovedBy;
-          secondaryApprovedByUserId = a.secondaryApprovedByUserId;
-          secondaryApprovedAt = a.secondaryApprovedAt;
+        if (prevA?.approvedBy && (approvalRemoved || contentEdited) && canReopenApproved) {
+          approvedBy = undefined;
+          approvedByUserId = undefined;
+          approvedAt = undefined;
+          secondaryApprovedBy = undefined;
+          secondaryApprovedByUserId = undefined;
+          secondaryApprovedAt = undefined;
         }
 
         const isCommandTarget = input.command === "approve_ceph" && idx === latestIncomingCephIdx;
@@ -1528,7 +1529,7 @@ export async function saveOrthoWorkspace(
               message: "اعتماد التحليل السيفالومتري يتطلب صلاحية اعتماد القياسات (ortho.measurement.approve).",
             };
           }
-          if (!recomputed.validForApproval) {
+          if (!recomputed.validForApproval || a.isManualEntry || a.isExamplePreview || a.analysisSystem === "manual" || (prevA?.approvedBy && (contentEdited || approvalRemoved))) {
             return {
               ok: false,
               status: 400,
@@ -1558,7 +1559,7 @@ export async function saveOrthoWorkspace(
                 status: 400,
                 code: "dual_approval_same_clinician",
                 message:
-                  "يتطلب الاعتماد النهائي للتحليل السيفالومتري توقيع طبيبين مستقلين مختلفين؛ لا يجوز لنفس الطبيب توقيع الاعتماد الأول والثاني.",
+                  "المراجعة الثانية اختيارية ويجب أن يسجلها طبيب مستقل مختلف عن الطبيب الأول.",
               };
             }
             secondaryApprovedBy = input.actor;
@@ -1569,17 +1570,16 @@ export async function saveOrthoWorkspace(
         }
 
         const approvalStatus =
-          approvedBy && secondaryApprovedBy
+          approvedBy && (secondaryApprovedBy || clientRequestsFirstApproval || prevA?.approvalStatus === "approved")
             ? ("approved" as const)
-            : approvedBy
-              ? ("pending_second_approval" as const)
-              : ("draft" as const);
+            : approvedBy ? ("pending_second_approval" as const) : ("draft" as const);
 
         verifiedAnalyses.push({
           ...a,
           landmarkCount: recomputed.validLandmarkCount,
           metrics: recomputed.recomputedMetrics.length > 0 ? recomputed.recomputedMetrics : a.metrics,
           approvalStatus,
+          approvedVersion: approvedBy ? (clientRequestsFirstApproval || clientRequestsSecondApproval ? a.version : prevA?.approvedVersion) : undefined,
           approvedBy,
           approvedByUserId,
           approvedAt,
@@ -1626,13 +1626,13 @@ export async function saveOrthoWorkspace(
     parseOptionalInt(latestCeph?.secondaryApprovedByUserId) ??
     (latestCeph?.secondaryApprovedBy ? (existingRow?.ceph_second_approved_by_user_id ?? null) : null);
 
-  const isCephDualApproved = Boolean(
+  const isCephReviewed = Boolean(
     isCalibrated &&
       landmarkCount >= 24 &&
       latestCeph?.approvedBy &&
-      latestCeph?.secondaryApprovedBy &&
-      latestCeph.approvedBy.trim().toLowerCase() !== latestCeph.secondaryApprovedBy.trim().toLowerCase() &&
-      (firstApproverUid === null || secondApproverUid === null || firstApproverUid !== secondApproverUid),
+      (latestCeph.approvalStatus === "approved" || latestCeph.secondaryApprovedBy) &&
+      (!latestCeph.secondaryApprovedBy || (latestCeph.approvedBy.trim().toLowerCase() !== latestCeph.secondaryApprovedBy.trim().toLowerCase() &&
+      (firstApproverUid === null || secondApproverUid === null || firstApproverUid !== secondApproverUid))),
   );
 
   // 6. Sessions / Adjustments Sync + Locked Record Protection
@@ -1986,7 +1986,7 @@ export async function saveOrthoWorkspace(
         JSON.stringify(nextWorkspace),
         isCalibrated,
         landmarkCount,
-        isCephDualApproved,
+        isCephReviewed,
         latestCeph?.approvedBy ?? null,
         firstApproverUid,
         latestCeph?.approvedAt ?? null,
@@ -2036,7 +2036,7 @@ export async function saveOrthoWorkspace(
         JSON.stringify(nextWorkspace),
         isCalibrated,
         landmarkCount,
-        isCephDualApproved,
+        isCephReviewed,
         latestCeph?.approvedBy ?? null,
         firstApproverUid,
         latestCeph?.approvedAt ?? null,

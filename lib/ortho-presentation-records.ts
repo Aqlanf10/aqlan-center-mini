@@ -5,6 +5,7 @@ import type { SavedMiniFacialDraft } from "./mini-ortho-facial-draft";
 import type { SavedMiniFrontalDraft } from "./mini-ortho-frontal-draft";
 import { describeMiniCastDraftTitle, extractUnifiedMiniCastMetrics } from "./mini-ortho-cast-results";
 import { facialViewToPhotoMode } from "./mini-ortho-facial-trace";
+import { isAnalysisOfficiallyApproved } from "./orthocore/approvalGovernance";
 import { isScannerDraft } from "./mini-ortho-scanner";
 
 // The route supplies the permission-filtered snapshot and the exact selected
@@ -24,7 +25,7 @@ export function presentationRecord(record: OrthoWorkspaceRecord, assets: Present
     // A saved trace never needs pending geometry. Do not export a partial
     // set of measurements with a different set of points.
     if (row.suggestedKeys?.length || row.unreviewedKeys?.length) continue;
-    const signed = row.status !== "draft" && row.approvedBy && row.approvedAt && (!row.approvalStatus || row.approvalStatus === "approved");
+    const signed = row.status !== "draft" && row.approvedBy && row.approvedAt && (row.analysisType === "cephalometric" && typeof row.id === "string" && row.id.startsWith("mini-ceph-") ? isAnalysisOfficiallyApproved(row) : (!row.approvalStatus || row.approvalStatus === "approved"));
     if (!signed && !(review && row.approvalStatus === "draft")) continue;
     if (row.analysisType === "cephalometric" || row.analysisType === "photo_analysis") {
       const asset = sources.get(row.linkedMediaId);

@@ -16,7 +16,7 @@ import type {
  * 2. Cephalometric analyses require:
  *    - Valid calibration (`calibrationValid === true`)
  *    - >= 24 valid anatomical landmarks
- *    - Dual independent doctor sign-off (`approvedBy` + `secondaryApprovedBy`, distinct
+ *    - Responsible doctor sign-off; optional independent second doctor (`approvedBy` + `secondaryApprovedBy`, distinct
  *      user IDs when recorded and distinct usernames) pinned to the current `version`
  *      (`approvedVersion === undefined || approvedVersion === version`).
  *    - When only the first doctor has signed on the current version, status is strictly
@@ -49,7 +49,7 @@ export function getAnalysisApprovalStatus(a: MeasurementAnalysis): AnalysisAppro
     }
     const secondApprover = a.secondaryApprovedBy?.trim() || "";
     if (!secondApprover) {
-      return "pending_second_approval";
+      return a.approvalStatus === "approved" && a.approvedVersion === a.version && a.approvedByUserId && a.approvedAt ? "approved" : "pending_second_approval";
     }
     if (
       a.approvedByUserId !== undefined &&
@@ -104,6 +104,7 @@ export function getAnalysisApprovalBadgeLabel(a: MeasurementAnalysis, lang: Lang
   }
   if (st === "approved") {
     if (a.analysisType === "cephalometric") {
+      if (!a.secondaryApprovedBy) return lang === "ar" ? `معتمد بواسطة ${a.approvedBy}` : `Approved by ${a.approvedBy}`;
       return lang === "ar"
         ? `معتمد رسميًا (1: ${a.approvedBy} · 2: ${a.secondaryApprovedBy})`
         : `Officially Approved (1: ${a.approvedBy} · 2: ${a.secondaryApprovedBy})`;

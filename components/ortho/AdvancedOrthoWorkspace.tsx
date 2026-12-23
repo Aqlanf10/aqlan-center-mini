@@ -299,7 +299,7 @@ function PatientWorkspace({
     if (!Array.isArray(entries) || !workspaceMatchesCase) return [];
     return entries.flatMap((entry: Partial<MiniCephDraft> | null): MiniCephSavedTrace[] => {
       if (!entry || typeof entry.id !== "string" || !entry.id.startsWith("mini-ceph-") ||
-        entry.approvalStatus !== "draft" || entry.approvedAt || entry.approvedBy || entry.approvedByUserId ||
+        !["draft", "approved"].includes(entry.approvalStatus ?? "") ||
         entry.analysisType !== "cephalometric" || typeof entry.version !== "number") return [];
       const doc = cephDocuments.find(candidate => entry.linkedMediaId === `doc-${candidate.documentId}` &&
         entry.stage === candidate.stage && entry.rasterWidth === candidate.width && entry.rasterHeight === candidate.height);
@@ -309,7 +309,7 @@ function PatientWorkspace({
         landmarks: entry.landmarks, calibration: entry.calibrationPoints,
       });
       return parsed.ok ? [{ id: entry.id, version: entry.version, documentId: doc.documentId, stage: doc.stage,
-        system: parsed.system, landmarks: parsed.landmarks, calibration: parsed.calibration }] : [];
+        system: parsed.system, landmarks: parsed.landmarks, calibration: parsed.calibration, approvedBy: entry.approvedBy, secondaryApprovedBy: entry.secondaryApprovedBy }] : [];
     });
   }, [record.orthoCoreCase?.analyses, cephDocuments, patientId, workspaceMatchesCase]);
 
@@ -361,6 +361,44 @@ function PatientWorkspace({
       saveInFlight.current = false;
     }
   }, [cephDocuments, patientId, perms, loadedTicket]);
+
+  const reviewCephTrace = useCallback(async (trace: MiniCephSavedTrace, review: "first" | "second") => {
+    const current = latestRecordRef.current;
+    if (unresolvedMeasurementSave.current || loadTicket.current !== loadedTicket || current.patientId !== patientId ||
+      current.orthoCaseId === null || !perms.can("ceph.approve") || saveInFlight.current || autosaveTimer.current ||
+      !cephDrafts.some(row => row.id === trace.id && row.version === trace.version)) {
+      throw new Error("حدّث الحالة قبل اعتماد الرسم المحفوظ.");
+    }
+    saveInFlight.current = true;
+    unresolvedMeasurementSave.current = true;
+    const endpoint = `/api/ortho/workspace/${patientId}?orthoCaseId=${current.orthoCaseId}`;
+    try {
+      const response = await fetch(endpoint, { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ operation: "review-ceph-trace", expectedRevision: current.revision,
+          review: { id: trace.id, version: trace.version, review } }) });
+      const payload = await response.json().catch(() => null);
+      if (!response.ok) {
+        if (response.status < 500 && response.status !== 409) unresolvedMeasurementSave.current = false;
+        throw new Error(payload?.message ?? "تعذّر اعتماد الرسم.");
+      }
+      if (response.status !== 201 || payload?.draftId !== trace.id || payload.revision !== current.revision + 1) {
+        throw new Error("تعذّر التحقق من وصل الاعتماد؛ حدّث الحالة.");
+      }
+      const read = await fetch(endpoint, { cache: "no-store" });
+      const data = await read.json().catch(() => null) as { workspace?: OrthoWorkspaceRecord } | null;
+      const persisted = data?.workspace;
+      const rows = persisted?.orthoCoreCase?.analyses;
+      if (!read.ok || loadTicket.current !== loadedTicket || !persisted || persisted.patientId !== patientId ||
+        persisted.orthoCaseId !== current.orthoCaseId || persisted.revision < payload.revision ||
+        !Array.isArray(rows) || !rows.some(row => row?.id === trace.id && row.version === trace.version &&
+        row.approvalStatus === "approved" && (review === "first" ? row.approvedBy : row.secondaryApprovedBy))) {
+        throw new Error("لم يتم التحقق من الاعتماد؛ حدّث الحالة قبل المحاولة.");
+      }
+      latestRecordRef.current = persisted;
+      setRecord(persisted);
+      unresolvedMeasurementSave.current = false;
+    } finally { saveInFlight.current = false; }
+  }, [cephDrafts, patientId, perms, loadedTicket]);
 
   const registerCastPaneGuard = useCallback((guard: () => boolean) => {
     castPaneGuard.current = guard;
@@ -969,6 +1007,7 @@ function PatientWorkspace({
           <Ortho0097GovernanceBar
             key={`ortho-0097-${governanceCaseId}`}
             caseId={governanceCaseId}
+            hideCephReview={cephDrafts.length > 0}
           />
         ) : null}
 
@@ -1074,7 +1113,7 @@ function PatientWorkspace({
               <div className="mb-4 space-y-4">
                 <MiniCephAnalysis key={`ceph-editor:${patientId}:${liveCase?.id ?? "intake"}`} documents={cephDocuments} traces={cephDrafts}
                   canDraw={perms.can("measurements.perform") && perms.can("records.edit")}
-                  onSave={saveCephDraft} registerGuard={registerAnalysisPaneGuard} />
+                  onSave={saveCephDraft} onReview={perms.can("ceph.approve") ? reviewCephTrace : undefined} registerGuard={registerAnalysisPaneGuard} />
               </div>
             )}
 

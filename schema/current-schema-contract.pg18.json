@@ -16111,7 +16111,7 @@
       ],
       "unique": [],
       "checks": [
-        "ortho_case_workspaces_ceph_approved_requires_dual",
+        "ortho_case_workspaces_ceph_approved_requires_first",
         "ortho_case_workspaces_ceph_dual_distinct_user_id",
         "ortho_case_workspaces_ceph_dual_distinct_username",
         "ortho_case_workspaces_ceph_landmark_count_check",

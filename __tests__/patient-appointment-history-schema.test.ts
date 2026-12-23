@@ -47,6 +47,7 @@ describe("patient appointment history index provenance", () => {
       "0168_ortho_advanced_workspace.sql",
       "0169_owner_clinician_binding.sql",
       "0170_staff_revocation_evidence_keys.sql",
+      "0171_ortho_ceph_single_clinician.sql",
     ]);
   });
 

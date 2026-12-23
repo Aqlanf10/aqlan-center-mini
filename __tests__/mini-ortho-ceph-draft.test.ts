@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { DbClient } from "@/lib/db";
-import { prepareMiniCephDraft } from "@/lib/mini-ortho-ceph-draft";
+import { prepareMiniCephDraft, prepareMiniCephReview } from "@/lib/mini-ortho-ceph-draft";
 
 const scope = { patientId: 7, caseId: 5 };
 const raster = { id: 3, patientId: 7, orthoCaseId: 5, kind: "xray", photoView: "lateral_ceph", photoStage: "initial",
@@ -60,5 +60,54 @@ describe("Mini ceph append operation", () => {
     await expect(prepareMiniCephDraft(client, scope, undefined, { ...trace, documentId: "3" }, "Synthetic clinician"))
       .resolves.toMatchObject({ ok: false, code: "CEPH_DOCUMENT_REQUIRED" });
     expect(query).not.toHaveBeenCalled();
+  });
+});
+
+
+describe("responsible clinician review of exact saved trace", () => {
+  it("signs once, rejects self-second review and accepts genuinely independent second", async () => {
+    const client = { query: vi.fn().mockResolvedValue({ rows: [raster] }) } as unknown as Pick<DbClient, "query">;
+    const draft = await prepareMiniCephDraft(client, scope, {}, {
+      ...trace, landmarks: {
+  S: { x: 0.43, y: 0.36 },
+  N: { x: 0.72, y: 0.35 },
+  Ba: { x: 0.29, y: 0.51 },
+  Po: { x: 0.31, y: 0.43 },
+  Or: { x: 0.69, y: 0.45 },
+  Ar: { x: 0.35, y: 0.49 },
+  Co: { x: 0.34, y: 0.46 },
+  ANS: { x: 0.75, y: 0.52 },
+  PNS: { x: 0.5, y: 0.52 },
+  A: { x: 0.73, y: 0.56 },
+  B: { x: 0.69, y: 0.72 },
+  Pog: { x: 0.7, y: 0.77 },
+  D: { x: 0.68, y: 0.75 },
+  Gn: { x: 0.68, y: 0.8 },
+  Me: { x: 0.64, y: 0.81 },
+  Go: { x: 0.37, y: 0.68 },
+  U1Tip: { x: 0.76, y: 0.63 },
+  U1Apex: { x: 0.71, y: 0.54 },
+  L1Tip: { x: 0.73, y: 0.61 },
+  L1Apex: { x: 0.69, y: 0.71 },
+  U6: { x: 0.57, y: 0.59 },
+  L6: { x: 0.57, y: 0.61 },
+  Pn: { x: 0.85, y: 0.52 },
+  Sn: { x: 0.78, y: 0.55 },
+  Ls: { x: 0.79, y: 0.59 },
+  Li: { x: 0.78, y: 0.66 },
+  PogS: { x: 0.76, y: 0.78 },
+}, calibration: { first: { x: 0.09, y: 0.1 }, second: { x: 0.24, y: 0.1 }, mm: 30 },
+    }, "Doctor A");
+    if (!draft.ok) throw Error(draft.code);
+    const input = { id: draft.draftId, version: 1, review: "first", approvedBy: "forged" };
+    await expect(prepareMiniCephReview(client, scope, draft.orthoCoreCase, { ...input, version: 2 }, "Doctor A", 12)).resolves.toMatchObject({ ok: false });
+    const first = await prepareMiniCephReview(client, scope, draft.orthoCoreCase, input, "Doctor A", 12);
+    if (!first.ok) throw Error(first.code);
+    expect(first.orthoCoreCase.analyses).toMatchObject([{ approvalStatus: "approved", approvedBy: "Doctor A", approvedByUserId: "12", approvedVersion: 1 }]);
+    const second = { ...input, review: "second" };
+    await expect(prepareMiniCephReview(client, scope, first.orthoCoreCase, second, "Doctor A", 12)).resolves.toMatchObject({ ok: false });
+    const done = await prepareMiniCephReview(client, scope, first.orthoCoreCase, second, "Doctor B", 13);
+    if (!done.ok) throw Error(done.code);
+    expect(done.orthoCoreCase.analyses).toMatchObject([{ approvalStatus: "approved", approvedBy: "Doctor A", secondaryApprovedBy: "Doctor B", secondaryApprovedByUserId: "13" }]);
   });
 });

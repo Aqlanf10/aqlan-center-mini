@@ -77,13 +77,14 @@ export type MiniCephInput = {
   calibration: Calibration | null;
 };
 export type MiniCephDocument = VerifiedMiniCephRaster & { title: string };
-export type MiniCephSavedTrace = MiniCephInput & { id: string; version: number };
+export type MiniCephSavedTrace = MiniCephInput & { id: string; version: number; approvedBy?: string; secondaryApprovedBy?: string };
 
 type Props = {
   documents: MiniCephDocument[];
   traces: MiniCephSavedTrace[];
   canDraw: boolean;
   onSave: (input: MiniCephInput) => Promise<void>;
+  onReview?: (trace: MiniCephSavedTrace, review: "first" | "second") => Promise<void>;
   registerGuard: (guard: () => boolean) => () => void;
 };
 
@@ -172,7 +173,7 @@ function alignLandmarksOnSN(
 
 const leaveWarning = "عندك تعديلات رسم غير محفوظة. تخرج بدون حفظ؟";
 
-export function MiniCephAnalysis({ documents, traces, canDraw, onSave, registerGuard }: Props) {
+export function MiniCephAnalysis({ documents, traces, canDraw, onSave, onReview, registerGuard }: Props) {
   const [choice, setChoice] = useState<number | null>(null);
   // A verified archive link must never fall through to the first radiograph in the case.
   const [archiveTarget] = useState(() => {
@@ -248,6 +249,7 @@ export function MiniCephAnalysis({ documents, traces, canDraw, onSave, registerG
         allTraces={traces}
         canDraw={canDraw}
         onSave={onSave}
+        onReview={onReview}
         guard={guard}
       />
 
@@ -349,6 +351,7 @@ function TracePanel({
   allTraces,
   canDraw,
   onSave,
+  onReview,
   guard,
 }: {
   doc: MiniCephDocument;
@@ -357,6 +360,7 @@ function TracePanel({
   allTraces: MiniCephSavedTrace[];
   canDraw: boolean;
   onSave: (input: MiniCephInput) => Promise<void>;
+  onReview?: (trace: MiniCephSavedTrace, review: "first" | "second") => Promise<void>;
   guard: React.MutableRefObject<() => boolean>;
 }) {
   const latest = saved[0];
@@ -766,6 +770,7 @@ function TracePanel({
     setNotice("");
     try {
       await onSave({ documentId: doc.documentId, stage: doc.stage, system, landmarks: reviewedLandmarks, calibration });
+      setOpenedId(null);
       setDirty(false);
       setNotice("حُفظت مسودة الرسم والقياسات في هذه الحالة.");
     } catch (e) {
@@ -1783,10 +1788,27 @@ function TracePanel({
                   : "border-slate-300 bg-slate-50 text-slate-800 hover:bg-slate-100"
               }`}
             >
-              فتح مسودة {trace.version}
+              فتح {trace.approvedBy ? "رسم معتمد" : "مسودة"} {trace.version}
             </button>
         ))}
       </div>
+
+      {onReview && !dirty && !saving && computed.ok && computed.readyForApproval && suggestedKeys.size === 0 &&
+        saved.some(trace => trace.id === openedId) && (() => {
+          const trace = saved.find(row => row.id === openedId)!;
+          return <div className="rounded-lg border border-teal-200 p-3 text-xs space-y-2">
+            <p>{trace.approvedBy ? `معتمد بواسطة ${trace.approvedBy}` : "الرسم المحفوظ جاهز لمراجعة الطبيب المسؤول."}</p>
+            {trace.secondaryApprovedBy ? <p>مراجعة ثانية: {trace.secondaryApprovedBy}</p> :
+              <button type="button" disabled={!canAct} className="rounded-md border px-3 py-1.5"
+                onClick={async () => {
+                  if (inFlight.current || !window.confirm(trace.approvedBy ? "تسجيل مراجعة ثانية اختيارية لهذا الرسم؟" : "أقر بأنني راجعت معايرة ومعالم هذه النسخة وأعتمدها سريريًا؟")) return;
+                  inFlight.current = true; setSaving(true); setError("");
+                  try { await onReview(trace, trace.approvedBy ? "second" : "first"); setNotice("تم تسجيل الاعتماد."); }
+                  catch (failure) { setError(failure instanceof Error ? failure.message : "تعذّر الاعتماد."); }
+                  finally { inFlight.current = false; setSaving(false); }
+                }}>{trace.approvedBy ? "مراجعة ثانية اختيارية" : "اعتماد الطبيب المسؤول"}</button>}
+          </div>;
+        })()}
 
       {/* Print Cephalometric Sheet Portal */}
       {showPrintModal &&

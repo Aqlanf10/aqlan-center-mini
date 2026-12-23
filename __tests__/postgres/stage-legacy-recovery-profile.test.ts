@@ -51,7 +51,7 @@ it('runs canonical staged restore on a fresh target with the pinned historical s
     // 93 current migrations plus the same 33 pinned historical migrations.
     expect(result.migrationsApplied).toHaveLength(126);
     expect(result.migrationsApplied).toEqual(files.map(file => file.version));
-    expect(result.migrationsApplied.at(-1)).toBe('0170');
+    expect(result.migrationsApplied.at(-1)).toBe('0171');
     expect(result.skippedMigrationRecordLines).toBe(126);
     expect((await fixture.archiveTarget.query("SELECT checksum, adopted FROM schema_migrations WHERE version='0147'")).rows)
       .toEqual([{checksum:'6dabb357f2944c83626f717f4c4a8c601add730914be38a022285672315b3bfb', adopted:false}]);
