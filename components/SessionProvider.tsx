@@ -3,6 +3,7 @@
 import { createContext, useContext, useEffect, useState, useCallback } from "react";
 import type { Role } from "@/lib/roles";
 import type { DoctorPermissions } from "@/lib/doctor-permissions";
+import type { ModuleVisibilityKey } from "@/lib/module-visibility";
 
 /**
  * هوية من يستخدم البرنامج الآن.
@@ -24,6 +25,8 @@ export interface SessionInfo {
   isOwner?: boolean;
   doctorPartyId?: number | null;
   permissions?: DoctorPermissions | null;
+  effectivePermissions?: Record<string, boolean> | null;
+  moduleVisibility?: Partial<Record<ModuleVisibilityKey, boolean>> | null;
 }
 
 export const PRESET_USERS: Record<string, SessionInfo> = {
@@ -93,6 +96,8 @@ export function SessionProvider({ value, children }: {
         isOwner?: boolean;
         doctorPartyId?: number | null;
         permissions?: DoctorPermissions | null;
+        effectivePermissions?: Record<string, boolean> | null;
+        moduleVisibility?: Partial<Record<ModuleVisibilityKey, boolean>> | null;
       };
       if (me?.username && me?.role) {
         setSessionState((current) => {
@@ -104,6 +109,10 @@ export function SessionProvider({ value, children }: {
             doctorPartyId:
               me.doctorPartyId !== undefined ? me.doctorPartyId : current?.doctorPartyId,
             permissions: me.permissions !== undefined ? me.permissions : current?.permissions,
+            effectivePermissions:
+              me.effectivePermissions !== undefined ? me.effectivePermissions : current?.effectivePermissions,
+            moduleVisibility:
+              me.moduleVisibility !== undefined ? me.moduleVisibility : current?.moduleVisibility,
           };
           if (current && JSON.stringify(current) === JSON.stringify(next)) {
             return current;
@@ -169,6 +178,8 @@ export function SessionProvider({ value, children }: {
             isOwner?: boolean;
             doctorPartyId?: number | null;
             permissions?: DoctorPermissions | null;
+            effectivePermissions?: Record<string, boolean> | null;
+            moduleVisibility?: Partial<Record<ModuleVisibilityKey, boolean>> | null;
           };
           if (me?.username && me?.role) {
             setSessionState({
@@ -178,6 +189,8 @@ export function SessionProvider({ value, children }: {
               ...(me.isOwner !== undefined ? { isOwner: me.isOwner === true } : {}),
               ...(me.doctorPartyId !== undefined ? { doctorPartyId: me.doctorPartyId } : {}),
               permissions: me.permissions ?? null,
+              ...(me.effectivePermissions !== undefined ? { effectivePermissions: me.effectivePermissions } : {}),
+              ...(me.moduleVisibility !== undefined ? { moduleVisibility: me.moduleVisibility } : {}),
             });
           } else {
             setSessionState(null);
@@ -196,6 +209,27 @@ export function SessionProvider({ value, children }: {
       cancelled = true;
     };
   }, [value]);
+
+  // مزامنة حيّة لتغييرات الصلاحيات أو إظهار الوحدات عند عودة التركيز أو إظهار التبويب
+  useEffect(() => {
+    if (!session) return;
+    let lastSync = 0;
+    const sync = () => {
+      const now = Date.now();
+      if (now - lastSync < 1500) return;
+      lastSync = now;
+      void refreshSession();
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") sync();
+    };
+    window.addEventListener("focus", sync);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("focus", sync);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [session, refreshSession]);
 
   return (
     <SessionContext.Provider value={{ session, setSession, refreshSession, switchRole, logout, ready }}>

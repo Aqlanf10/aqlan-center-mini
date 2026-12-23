@@ -14,6 +14,7 @@ import { CLINIC_TIME_ZONE, openingMinorsOf } from "@/lib/db";
 import { clinicDateString } from "@/lib/schedule";
 import { requireSession } from "@/lib/session";
 import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import { canAccessPatient } from "@/lib/patient-access";
 import { listLegacyBalanceArrangements, listLegacyOpeningPositions } from "@/lib/legacy-balance-arrangements-db";
 import { readReceiptProvenance } from "@/lib/receipt-provenance-db";
@@ -49,6 +50,9 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
   }
   if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canViewPatientPayments"))) {
     return receptionPermissionDenied("canViewPatientPayments");
+  }
+  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canViewPatientPayments"))) {
+    return staffRolePermissionDenied(session.role, "canViewPatientPayments");
   }
 
   try {

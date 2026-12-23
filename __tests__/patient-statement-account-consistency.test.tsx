@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({ ledger: vi.fn() }));
 vi.mock("@/lib/session", () => ({ requireSession: async () => ({ role: "admin", username: "synthetic" }) }));
 vi.mock("@/lib/db", async (original) => ({ ...await original<typeof import("../lib/db")>(),
+  findUserByUsername: async () => ({ id: 1, username: "synthetic", role: "admin", isActive: true, permissions: {} }),
   getPatient: async () => ({ id: 10, fullName: "Synthetic matrix patient", patientNumber: "SYN-MATRIX" }),
   patientLedger: mocks.ledger, getSettingsSafe: async () => ({}),
   patientPlanCurrencies: async () => new Map(), listPatientPlans: async () => [],

@@ -34,7 +34,8 @@ export default async function ReceiptPage({ params, searchParams }: { params: Pr
   const id = Number(rawId);
   if (!Number.isInteger(id) || id <= 0) notFound();
 
-  const payment = session.role === "reception" ? await getPayment(id, { username: session.username }) : await getPayment(id);
+  const ownReceiptOnly = session.role === "reception" || session.role === "cashier";
+  const payment = ownReceiptOnly ? await getPayment(id, { username: session.username }) : await getPayment(id);
   const expected = (await searchParams)?.patientId;
   if (!payment || (expected !== undefined && expected !== String(payment.patientId))) notFound();
   if (session.role === "reception" && !(await readReceptionMoneyPermissions(getPool(), session.username)).canPrintOwnReceipts) notFound();

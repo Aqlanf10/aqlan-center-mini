@@ -10,6 +10,7 @@ import { PrintButton } from "@/components/PrintButton";
 import { requireSession } from "@/lib/session";
 import { canAccessPatient } from "@/lib/patient-access";
 import { isLabDispatchPrintRole } from "@/lib/lab-dispatch-print-role";
+import { hasLiveStaffRolePermission } from "@/lib/staff-role-permissions-server";
 import {
   LAB_IMPRESSION_LABEL,
   LAB_PRIORITY_LABEL,
@@ -39,6 +40,7 @@ export default async function LabOrderPrintPage({
   // laboratory work details. General reception patient access is administrative
   // and must never authorize this clinical print. Deny before any order query.
   if (!isLabDispatchPrintRole(session.role)) notFound();
+  if (!(await hasLiveStaffRolePermission(session, "canViewLabOrders"))) notFound();
 
   const { id: rawId } = await params;
   const orderId = Number(rawId);

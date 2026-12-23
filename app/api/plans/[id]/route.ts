@@ -13,6 +13,7 @@ import { IDEMPOTENCY_KEY_PATTERN } from "@/lib/idempotency-key";
 import { canHandleMoney } from "@/lib/roles";
 import { rateFromSettings } from "@/lib/settings";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -26,8 +27,11 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   if (session.role === "reception" && session.canCollectPayments !== true) {
     return NextResponse.json({ message: COLLECTION_SCOPE_MESSAGE }, { status: 403 });
   }
-  if (!canHandleMoney(session.role)) {
+  if (!canHandleMoney(session.role) || (session.role === "cashier" && !session.financeAccess?.collectPayments)) {
     return NextResponse.json({ message: "التحصيل للإدارة والاستقبال." }, { status: 403 });
+  }
+  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canCollectPayments"))) {
+    return staffRolePermissionDenied(session.role, "canCollectPayments");
   }
 
   const { id: rawId } = await context.params;
@@ -151,8 +155,11 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
 export async function PATCH(request: Request, context: { params: Promise<{ id: string }> }) {
   const session = await requireSession();
   if (!session) return denied();
-  if (!canHandleMoney(session.role)) {
-    return NextResponse.json({ message: "خطط العلاج للإدارة والاستقبال." }, { status: 403 });
+  if (session.role !== "admin") {
+    return NextResponse.json({ message: "تعديل حالة خطة العلاج للإدارة المخوّلة فقط." }, { status: 403 });
+  }
+  if (!(await hasLiveStaffRolePermission(session, "canEditPlans"))) {
+    return staffRolePermissionDenied(session.role, "canEditPlans");
   }
 
   const { id: rawId } = await context.params;

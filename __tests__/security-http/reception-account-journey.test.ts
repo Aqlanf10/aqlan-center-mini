@@ -123,9 +123,12 @@ it("uploads an external report and denies reception all tested image and clinic-
     const reply = await context.request.get(baseUrl + path, {timeout:10000});
     expect(reply.status(), path).toBe(403);
   }
-  for (const path of ["/print/shift/1", "/reports"]) {
+  for (const path of ["/print/shift/1", "/reports/daily-clinic"]) {
     expect((await context.request.get(baseUrl + path, { maxRedirects:0 })).status(), path).toBe(307);
   }
+  expect((await context.request.get(baseUrl + "/reports", { maxRedirects:0 })).status(), "/reports").toBe(200);
+  expect((await context.request.get(baseUrl + "/api/reports?report=monthly")).status(), "/api/reports?report=monthly").toBe(403);
+  expect((await context.request.get(baseUrl + "/api/reports?report=visits")).status(), "/api/reports?report=visits").toBe(200);
   const ownAccount = await context.request.get(`${baseUrl}/api/patients/${patient}/ledger?view=account`);
   expect(ownAccount.status()).toBe(200);
   const ledger = await ownAccount.json();

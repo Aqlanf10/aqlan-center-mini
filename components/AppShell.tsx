@@ -1,10 +1,10 @@
 "use client";
 
 import { usePathname, useRouter } from "next/navigation";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useClinicName } from "./SettingsProvider";
 import { useSessionActions } from "./SessionProvider";
-import { canHandleMoney, canUseAiChat, isAdmin, ROLE_LABEL, type Role } from "@/lib/roles";
+import { canHandleMoney, canUseAiChat, ROLE_LABEL, type Role } from "@/lib/roles";
 import { Icon, Logo, type IconName } from "./Icon";
 import LoginPage from "@/app/login/page";
 import { GlobalSearchModal } from "./GlobalSearchModal";
@@ -13,8 +13,12 @@ import { QuickPatientModal } from "./QuickPatientModal";
 import { ShortcutsHelpModal } from "./ShortcutsHelpModal";
 import { AiStaffChatModal } from "./AiStaffChatModal";
 import { playNewMessageChime, playUrgentChime } from "./Chat";
-import { roleCan } from "@/lib/settings-permissions";
-import { isGatedRole, pageVisibleToRole } from "@/lib/role-routes";
+import { isGatedRole } from "@/lib/role-routes";
+import {
+  isNavHrefVisible,
+  type ModuleVisibilityKey,
+  type NavAccessContext,
+} from "@/lib/module-visibility";
 
 /**
  * قشرة البرنامج — تنقّل واحد لكل الشاشات مع شريط علوي ذكي وإجراءات سريعة عالمية.
@@ -25,34 +29,33 @@ interface NavItem {
   label: string;
   mobileLabel?: string;
   icon: IconName;
+  moduleKey: ModuleVisibilityKey;
   badge?: "requests" | "lab" | "messages";
-  /** من يرى هذا الرابط. الغياب يعني الجميع. */
-  needs?: "money" | "admin" | "doctor" | "clinician" | "settings";
 }
 
 const NAV: NavItem[] = [
-  { href: "/", label: "اليوم", icon: "tooth" },
-  { href: "/appointments", label: "المواعيد", icon: "calendar" },
-  { href: "/patients", label: "المرضى", icon: "user" },
+  { href: "/", label: "اليوم", icon: "tooth", moduleKey: "today" },
+  { href: "/appointments", label: "المواعيد", icon: "calendar", moduleKey: "appointments" },
+  { href: "/patients", label: "المرضى", icon: "user", moduleKey: "patients" },
   /* (REF-2) عملي السريري: للأطباء، وللمدير/المالك متى ارتبط بحساب طبيب نشط. */
-  { href: "/my-work", label: "عملي السريري", icon: "inbox", needs: "clinician" },
+  { href: "/my-work", label: "عملي السريري", icon: "inbox", moduleKey: "today" },
   /* (HR-1/HR-2) الموارد البشرية والمهام: ملفات الطاقم (المدير) والمهام (المدير والاستقبال
      والطبيب — مهامي ومهام الفريق). الأدوار المقيّدة عند الباب لا يرونها ولا يصلون إليها. */
-  { href: "/hr", label: "الموارد البشرية والمهام", mobileLabel: "الموظفون", icon: "briefcase" },
-  { href: "/ortho", label: "متابعة التقويم", icon: "tooth" },
-  { href: "/messages", label: "الرسائل", icon: "chat", badge: "messages" },
-  { href: "/finance", label: "المالية", icon: "wallet", needs: "money" },
+  { href: "/hr", label: "الموارد البشرية والمهام", mobileLabel: "الموظفون", icon: "briefcase", moduleKey: "hr" },
+  { href: "/ortho", label: "متابعة التقويم", icon: "tooth", moduleKey: "ortho" },
+  { href: "/messages", label: "الرسائل", icon: "chat", moduleKey: "messages", badge: "messages" },
+  { href: "/finance", label: "المالية", icon: "wallet", moduleKey: "finance" },
   /* مستحقاتي (صلاحيات الوكيل المساعد): بوابة الطبيب إلى عمولاته الشخصية —
      يراها الأطباء وحدهم، والشاشة نفسها تحجب مالية المركز ما لم يصرّح المدير. */
-  { href: "/finance/commissions", label: "مستحقاتي", icon: "wallet", needs: "doctor" },
-  { href: "/lab", label: "المختبر", icon: "flask", badge: "lab" },
-  { href: "/inventory", label: "المخزون", icon: "box" },
-  { href: "/waiting-list", label: "قائمة الانتظار", icon: "inbox" },
-  { href: "/recall", label: "المتابعة", icon: "phone" },
-  { href: "/requests", label: "الطلبات", icon: "inbox", badge: "requests" },
-  { href: "/reports", label: "التقارير", icon: "chart", needs: "money" },
-  { href: "/executive", label: "القيادة", icon: "crown", needs: "admin" },
-  { href: "/settings", label: "الإعدادات", icon: "settings", needs: "settings" },
+  { href: "/finance/commissions", label: "مستحقاتي", icon: "wallet", moduleKey: "finance" },
+  { href: "/lab", label: "المختبر", icon: "flask", moduleKey: "lab", badge: "lab" },
+  { href: "/inventory", label: "المخزون", icon: "box", moduleKey: "inventory" },
+  { href: "/waiting-list", label: "قائمة الانتظار", icon: "inbox", moduleKey: "waiting_list" },
+  { href: "/recall", label: "المتابعة", icon: "phone", moduleKey: "recall" },
+  { href: "/requests", label: "الطلبات", icon: "inbox", moduleKey: "requests", badge: "requests" },
+  { href: "/reports", label: "التقارير", icon: "chart", moduleKey: "reports" },
+  { href: "/executive", label: "القيادة", icon: "crown", moduleKey: "reports" },
+  { href: "/settings", label: "الإعدادات", icon: "settings", moduleKey: "settings" },
 ];
 
 /**
@@ -64,24 +67,47 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
   const pathname = usePathname() ?? "/";
   const router = useRouter();
   const clinicName = useClinicName();
-  const { session, logout } = useSessionActions();
+  const { session, refreshSession, logout } = useSessionActions();
 
   const restricted = isGatedRole(session?.role);
-  const nav = NAV.filter((item) => {
-    // (P2-1) الكاشير والمحاسب: القائمة هي قائمة السماح نفسها التي يحرسها الباب.
-    if (restricted && !pageVisibleToRole(session?.role, item.href)) return false;
-    if (item.needs === "settings") return roleCan(session?.role, "settings.view");
-    if (item.needs === "admin") return isAdmin(session?.role);
-    if (item.needs === "money") return canHandleMoney(session?.role);
-    if (item.needs === "doctor") return session?.role === "doctor";
-    if (item.needs === "clinician") {
-      return (
-        session?.role === "doctor" ||
-        (session?.role === "admin" && typeof session?.doctorPartyId === "number" && session.doctorPartyId > 0)
-      );
-    }
-    return true;
-  });
+  const navCtx: NavAccessContext = useMemo(
+    () => ({
+      role: session?.role,
+      isOwner: session?.isOwner,
+      doctorPartyId: session?.doctorPartyId,
+      effectivePermissions: session?.effectivePermissions,
+      financeAccess: session?.permissions?.financeAccess,
+      moduleVisibility: session?.moduleVisibility,
+      legacyPermissions: (session?.permissions ?? null) as Record<string, unknown> | null,
+    }),
+    [session],
+  );
+  const nav = useMemo(
+    () => NAV.filter((item) => isNavHrefVisible(item.href, item.moduleKey, navCtx)),
+    [navCtx],
+  );
+
+  const canPerm = useCallback(
+    (key: string, fallback = true) => {
+      if (session?.isOwner === true && session.role === "admin") return true;
+      if (session?.effectivePermissions && typeof session.effectivePermissions[key] === "boolean") {
+        return session.effectivePermissions[key];
+      }
+      const legacy = session?.permissions as Record<string, unknown> | null | undefined;
+      if (legacy && typeof legacy[key] === "boolean") return legacy[key] as boolean;
+      return fallback;
+    },
+    [session],
+  );
+
+  const canQuickSearch = !restricted && canPerm("canViewPatients", true);
+  const canQuickAppointment = !restricted && canPerm("canCreateAppointments", true);
+  const canQuickPatient = !restricted && canPerm("canAddPatient", true);
+  const canQuickFinance = !restricted && canHandleMoney(session?.role) && isNavHrefVisible("/finance", "finance", navCtx);
+  const canQuickLab = !restricted && isNavHrefVisible("/lab", "lab", navCtx) && canPerm("canCreateLabOrders", true);
+  const canBadgeRequests = !restricted && canPerm("canViewAppointments", true);
+  const canBadgeLab = !restricted && canPerm("canViewLabOrders", true);
+
   const [badges, setBadges] = useState<{ requests: number; lab: number; messages: number; urgentMessages: number }>({
     requests: 0, lab: 0, messages: 0, urgentMessages: 0,
   });
@@ -101,7 +127,10 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
   const [patientModalOpen, setPatientModalOpen] = useState(false);
   const [aiChatOpen, setAiChatOpen] = useState(false);
 
-  const hasAiChat = canUseAiChat(session?.role, session?.permissions);
+  const hasAiChat =
+    session?.role === "admin"
+      ? session.isOwner === true || session.effectivePermissions?.canUseAiChat !== false
+      : canUseAiChat(session?.role, session?.effectivePermissions ?? session?.permissions);
 
   // ساعة وتاريخ لحظي
   const [clock, setClock] = useState({ date: "", time: "" });
@@ -111,13 +140,13 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
   const loadBadges = useCallback(async () => {
     try {
       const [requests, lab, messages] = await Promise.all([
-        fetch("/api/booking-requests?status=new", { cache: "no-store" }),
-        fetch("/api/lab?summary=1", { cache: "no-store"}),
+        canBadgeRequests ? fetch("/api/booking-requests?status=new", { cache: "no-store" }) : Promise.resolve(null),
+        canBadgeLab ? fetch("/api/lab?summary=1", { cache: "no-store" }) : Promise.resolve(null),
         fetch("/api/messages?unread=1", { cache: "no-store" }),
       ]);
       const next = { requests: 0, lab: 0, messages: 0, urgentMessages: 0 };
-      if (requests.ok) next.requests = ((await requests.json()) as unknown[]).length;
-      if (lab.ok) next.lab = Number(((await lab.json()) as { late?: number }).late ?? 0);
+      if (requests?.ok) next.requests = ((await requests.json()) as unknown[]).length;
+      if (lab?.ok) next.lab = Number(((await lab.json()) as { late?: number }).late ?? 0);
       if (messages.ok) {
         const payload = (await messages.json()) as { unread?: number; urgent?: number };
         next.messages = Number(payload.unread ?? 0);
@@ -140,7 +169,7 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
     } catch {
       // العدّادات تبقى على آخر قيمة
     }
-  }, []);
+  }, [canBadgeRequests, canBadgeLab]);
 
   // تاريخ المركز وساعته من توقيت الخادم المحسوم، لا من توقيت جهاز المشاهد.
   useEffect(() => {
@@ -162,11 +191,16 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
     return () => clearInterval(interval);
   }, [clinicTimeZone]);
 
-  // إغلاق القوائم عند الانتقال
+  // إغلاق القوائم ومزامنة الجلسة الحية عند الانتقال بين الصفحات
+  const mountedPathRef = useRef(pathname);
   useEffect(() => {
     setMoreOpen(false);
     setQuickMenuOpen(false);
-  }, [pathname]);
+    if (mountedPathRef.current !== pathname) {
+      mountedPathRef.current = pathname;
+      if (!bare && session) void refreshSession();
+    }
+  }, [pathname, bare, session, refreshSession]);
 
   // مستمع اختصارات لوحة المفاتيح السريعة العالمية
   useEffect(() => {
@@ -176,17 +210,17 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
     const handleKeyDown = (e: KeyboardEvent) => {
       if (document.querySelector("dialog[open]")) return;
       // ⌘K أو Ctrl+K للبحث السريع
-      if ((e.metaKey || e.ctrlKey) && (e.key === "k" || e.key === "K")) {
+      if (canQuickSearch && (e.metaKey || e.ctrlKey) && (e.key === "k" || e.key === "K")) {
         e.preventDefault();
         setSearchModalOpen((prev) => !prev);
       }
       // Alt+N لموعد جديد
-      if (e.altKey && (e.key === "n" || e.key === "N" || e.key === "ى")) {
+      if (canQuickAppointment && e.altKey && (e.key === "n" || e.key === "N" || e.key === "ى")) {
         e.preventDefault();
         setAppointmentModalOpen(true);
       }
       // Alt+P لمريض جديد
-      if (e.altKey && (e.key === "p" || e.key === "P" || e.key === "ح")) {
+      if (canQuickPatient && e.altKey && (e.key === "p" || e.key === "P" || e.key === "ح")) {
         e.preventDefault();
         setPatientModalOpen(true);
       }
@@ -204,7 +238,7 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [bare, session, restricted]);
+  }, [bare, session, restricted, canQuickSearch, canQuickAppointment, canQuickPatient]);
 
   useEffect(() => {
     // (P2-1) عدّادات الطلبات والمختبر والرسائل خارج حدود الكاشير والمحاسب.
@@ -335,7 +369,7 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
         {/* شريط علوي موحد للشاشات الكبيرة (Desktop & Tablet Header Bar) */}
         <header className="hidden print:hidden lg:flex items-center justify-between gap-4 border-b border-slate-200 bg-white/80 px-6 py-2.5 backdrop-blur-md sticky top-0 z-30">
           {/* زر البحث الفوري الشامل */}
-          {restricted ? <span /> : (
+          {!canQuickSearch ? <span /> : (
           <button
             type="button"
             onClick={() => setSearchModalOpen(true)}
@@ -384,7 +418,7 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
             )}
 
             {/* قائمة الإجراءات السريعة المنسدلة */}
-            {!restricted && (
+            {!restricted && (hasAiChat || canQuickAppointment || canQuickPatient || canQuickFinance || canQuickLab) && (
             <div className="relative">
               <button
                 type="button"
@@ -415,6 +449,7 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
                         <span>استشارة المساعد الذكي</span>
                       </button>
                     )}
+                    {canQuickAppointment && (
                     <button
                       type="button"
                       onClick={() => {
@@ -429,6 +464,8 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
                       </div>
                       <kbd className="text-[10px] text-slate-600 font-mono">Alt+N</kbd>
                     </button>
+                    )}
+                    {canQuickPatient && (
                     <button
                       type="button"
                       onClick={() => {
@@ -443,7 +480,8 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
                       </div>
                       <kbd className="text-[10px] text-slate-600 font-mono">Alt+P</kbd>
                     </button>
-                    {canHandleMoney(session?.role) && (
+                    )}
+                    {canQuickFinance && (
                       <button
                         type="button"
                         onClick={() => {
@@ -456,6 +494,7 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
                         <span>تسجيل سند مالي / قبض</span>
                       </button>
                     )}
+                    {canQuickLab && (
                     <button
                       type="button"
                       onClick={() => {
@@ -467,6 +506,7 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
                       <span>🧪</span>
                       <span>طلب معمل وتركيبات</span>
                     </button>
+                    )}
                   </div>
                 </>
               )}
@@ -491,7 +531,7 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
               <span className="text-base">🤖</span>
             </button>
           )}
-          {!restricted && (
+          {canQuickSearch && (
           <button
             onClick={() => setSearchModalOpen(true)}
             aria-label="بحث سريع"
@@ -618,7 +658,7 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
           >
             <Icon name="menu" className="h-5 w-5" />
             المزيد
-            {!moreOpen && badges.requests > 0 ? (
+            {!moreOpen && badges.requests > 0 && nav.slice(4).some((i) => i.badge === "requests") ? (
               <span className="absolute -top-0.5 left-1/4 rounded-full bg-accent-500 px-1.5 py-0.5 text-[10px] font-extrabold text-navy-950">
                 {badges.requests}
               </span>

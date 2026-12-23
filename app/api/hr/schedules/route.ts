@@ -5,6 +5,7 @@ import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
 import { requireSession } from "@/lib/session";
 import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import { canManageStaff } from "@/lib/hr";
 import { CLINIC_ZONE_FALLBACK } from "@/lib/clinicZone";
 import { clinicDateString } from "@/lib/schedule";
@@ -28,6 +29,9 @@ export async function GET(request: Request) {
   if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canViewHrDirectory"))) {
     return receptionPermissionDenied("canViewHrDirectory");
   }
+  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canViewHrDirectory"))) {
+    return staffRolePermissionDenied(session.role, "canViewHrDirectory");
+  }
 
   const url = new URL(request.url);
   const staffId = url.searchParams.get("staffId") || undefined;
@@ -48,6 +52,9 @@ export async function POST(request: Request) {
   if (!session) return denied();
   if (!canManageStaff(session.role)) {
     return NextResponse.json({ message: "إدارة جداول العمل للمدير وحده." }, { status: 403 });
+  }
+  if (!(await hasLiveStaffRolePermission(session, "canManageHrStaff"))) {
+    return staffRolePermissionDenied(session.role, "canManageHrStaff");
   }
 
   let body: unknown;

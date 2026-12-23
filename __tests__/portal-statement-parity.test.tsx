@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => ({ portal: vi.fn(), staff: vi.fn(), getPatient: v
 vi.mock("@/lib/portal-server", () => ({ requirePortalSession: mocks.portal }));
 vi.mock("@/lib/session", () => ({ requireSession: mocks.staff }));
 vi.mock("@/lib/db", async (importOriginal) => ({ ...await importOriginal<typeof import("../lib/db")>(),
+  findUserByUsername: async () => ({ id: 1, username: "synthetic", role: "admin", isActive: true, permissions: {} }),
   getPatient: mocks.getPatient, patientLedger: mocks.patientLedger, getSettingsSafe: mocks.getSettingsSafe,
   patientPlanCurrencies: mocks.patientPlanCurrencies, listPatientPlans: mocks.listPatientPlans,
   // The portal reads the same three sources in one snapshot; here it composes the same mocks.

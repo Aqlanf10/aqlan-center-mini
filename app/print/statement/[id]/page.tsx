@@ -17,6 +17,7 @@ import { buildReport, parseFilters, ReportInputError } from "@/lib/reports";
 import { canViewMoney } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
 import { hasLiveReceptionPermission } from "@/lib/reception-permissions-server";
+import { hasLiveStaffRolePermission } from "@/lib/staff-role-permissions-server";
 import { historicalOpeningBuckets } from "@/lib/statement-historical-details";
 
 export const dynamic = "force-dynamic";
@@ -45,6 +46,7 @@ export default async function StatementPage({ params, searchParams }: {
   const session = await requireSession();
   if (!session || !canViewMoney(session.role)) notFound();
   if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canViewPatientPayments"))) notFound();
+  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canViewPatientPayments"))) notFound();
 
   const { id: rawId } = await params;
   const id = Number(rawId);

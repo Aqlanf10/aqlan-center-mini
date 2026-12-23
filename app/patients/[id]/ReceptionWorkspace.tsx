@@ -5,30 +5,44 @@ import type { readReceptionPatientAccount } from "@/lib/reception-patient-accoun
 import { PlannedVisitBooking } from "@/components/patient/PlannedVisitBooking";
 import type { WorkflowSummary } from "@/components/patient/SummaryTab";
 import { PatientLedger } from "@/components/PatientLedger";
+import { PatientLabOrders } from "@/components/PatientLabOrders";
 import { InvoiceCancellation } from "@/components/InvoiceCancellation";
 import { ApprovedAgreementPanel } from "@/components/ApprovedAgreementPanel";
 import { CollectPaymentModal } from "@/components/CollectPaymentModal";
 import { QuickAppointmentModal } from "@/components/QuickAppointmentModal";
 import { PatientAppointmentsPanel } from "@/components/patient/PatientAppointmentsPanel";
 import { TodayVisitTab } from "@/components/patient/TodayVisitTab";
-import type { CheckoutVisitRequest } from "@/lib/checkout-visit-request";
-import { CLINIC_BASE_CURRENCY, CURRENCY_LABEL, formatMoney, type Currency } from "@/lib/money";
-
 import { ReceptionNameEditor } from "@/components/patient/ReceptionNameEditor";
+import { useSession } from "@/components/SessionProvider";
+import type { CheckoutVisitRequest } from "@/lib/checkout-visit-request";
+import { CLINIC_BASE_CURRENCY, CURRENCY_LABEL, formatMoney } from "@/lib/money";
+import { toWhatsAppNumber } from "@/lib/reminders";
 
 type Card = { id: number; fullName: string; phone: string | null; patientNumber: string };
 type Money = Awaited<ReturnType<typeof readReceptionPatientAccount>> & { openVisitId: number | null };
-const action = "rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-bold";
-const panel = "space-y-3 rounded-2xl border border-slate-200 bg-white p-4";
 
-function useReceptionRead<T extends { id: number }>(id: number, projection: string, version: number, keepMounted = false) {
+const btnSecondary =
+  "inline-flex min-h-10 items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold text-navy-900 shadow-2xs transition-colors hover:bg-slate-50 disabled:opacity-50";
+const btnPrimary =
+  "inline-flex min-h-10 items-center justify-center gap-1.5 rounded-xl bg-brand-orange px-4 py-2 text-xs font-black text-navy-950 shadow-xs transition-colors hover:bg-orange-500 disabled:opacity-50";
+const btnNavy =
+  "inline-flex min-h-10 items-center justify-center gap-1.5 rounded-xl bg-navy-800 px-4 py-2 text-xs font-bold text-white shadow-xs transition-colors hover:bg-navy-900 disabled:opacity-50";
+const panel = "space-y-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs";
+
+function useReceptionRead<T extends { id: number }>(
+  id: number,
+  projection: string,
+  version: number,
+  keepMounted = false,
+) {
   const [result, setResult] = useState<{ version: number; data?: T; error?: string }>();
   useEffect(() => {
     const controller = new AbortController();
     async function load() {
       try {
         const response = await fetch(`/api/patients/${id}?projection=${projection}`, {
-          cache: "no-store", signal: controller.signal,
+          cache: "no-store",
+          signal: controller.signal,
         });
         if (!response.ok) throw new Error();
         const data: T = await response.json();
@@ -41,127 +55,475 @@ function useReceptionRead<T extends { id: number }>(id: number, projection: stri
     void load();
     return () => controller.abort();
   }, [id, projection, version]);
-  return result?.version === version || keepMounted && result?.data?.id === id ? result : undefined;
+  return result?.version === version || (keepMounted && result?.data?.id === id) ? result : undefined;
 }
 
 function ExternalUpload({ id }: { id: number }) {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
+  const [isError, setIsError] = useState(false);
+
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (busy) return;
     const form = event.currentTarget;
-    setBusy(true); setNotice("");
+    setBusy(true);
+    setNotice("");
+    setIsError(false);
     try {
       const response = await fetch(`/api/patients/${id}/documents`, { method: "POST", body: new FormData(form) });
       if (!response.ok) {
         const body = await response.json().catch(() => null);
+        setIsError(true);
         setNotice(body?.message ?? "تعذّر رفع المستند.");
         return;
       }
       form.reset();
+      setIsError(false);
       setNotice("رُفع المستند إلى ملف المريض.");
     } catch {
+      setIsError(true);
       setNotice("تعذّر تأكيد الرفع. تحقق قبل تكرار المحاولة.");
-    } finally { setBusy(false); }
+    } finally {
+      setBusy(false);
+    }
   }
-  return <form className={panel} onSubmit={submit}>
-    <h2 className="font-bold">رفع مستند خارجي</h2>
-    <label className="block">النوع <select name="kind" className={action}>
-      <option value="xray">أشعة خارجية</option><option value="report">تقرير خارجي</option><option value="other">مستند آخر</option>
-    </select></label>
-    <label className="block">الملف <input required type="file" name="file" accept="image/jpeg,image/png,image/webp,application/pdf" /></label>
-    <button className={action} disabled={busy}>{busy ? "جارٍ الرفع…" : "رفع المستند"}</button>
-    {notice && <p role="status">{notice}</p>}
-  </form>;
+
+  return (
+    <form id="reception-external-upload" className={panel} onSubmit={submit}>
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
+        <div>
+          <h2 className="text-sm font-black text-navy-900">🗂️ رفع مستند خارجي</h2>
+          <p className="text-xs text-slate-500">
+            يُحفظ المستند مباشرةً في ملف المريض ليطلع عليه الطبيب المعالج (لا تُعرض الأشعة السريرية في شاشة الاستقبال).
+          </p>
+        </div>
+      </div>
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <label className="block space-y-1 text-xs font-bold text-slate-700">
+          <span>نوع المستند</span>
+          <select
+            name="kind"
+            className="min-h-10 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-bold text-navy-900 focus:border-brand-blue focus:bg-white focus:outline-none"
+          >
+            <option value="xray">أشعة خارجية</option>
+            <option value="report">تقرير خارجي</option>
+            <option value="other">مستند آخر</option>
+          </select>
+        </label>
+        <label className="block space-y-1 text-xs font-bold text-slate-700">
+          <span>اختيار الملف</span>
+          <input
+            required
+            type="file"
+            name="file"
+            accept="image/jpeg,image/png,image/webp,application/pdf"
+            className="block min-h-10 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs text-slate-700 file:me-2 file:rounded-lg file:border-0 file:bg-navy-800 file:px-3 file:py-1 file:text-xs file:font-bold file:text-white"
+          />
+        </label>
+      </div>
+      <div className="flex flex-wrap items-center gap-3">
+        <button className={btnNavy} disabled={busy}>
+          {busy ? "جارٍ الرفع…" : "رفع المستند"}
+        </button>
+        {notice && (
+          <p
+            role="status"
+            className={`rounded-lg px-3 py-1.5 text-xs font-bold ${
+              isError ? "bg-rose-50 text-rose-800" : "bg-emerald-50 text-emerald-800"
+            }`}
+          >
+            {notice}
+          </p>
+        )}
+      </div>
+    </form>
+  );
 }
 
-function PatientMoney({ patient, checkout, ledgerVersion, accountTab }: { accountTab: boolean; patient: Card; checkout: CheckoutVisitRequest; ledgerVersion: number }) {
+function PatientMoney({
+  patient,
+  checkout,
+  ledgerVersion,
+  accountTab,
+  onOpenVisitId,
+}: {
+  accountTab: boolean;
+  patient: Card;
+  checkout: CheckoutVisitRequest;
+  ledgerVersion: number;
+  onOpenVisitId?: (visitId: number | null) => void;
+}) {
   const [version, setVersion] = useState(0);
   const [choice, setChoice] = useState("");
   const [receipt, setReceipt] = useState<number | null>(null);
   const [open, setOpen] = useState(false);
   const response = useReceptionRead<Money>(patient.id, "reception-money", version + ledgerVersion);
   const money = response?.data;
-  function refresh() { setOpen(false); setChoice(""); setVersion(value => value + 1); }
-  if (!money) return <section className={panel} aria-label="الرصيد الفردي">
-    {response?.error ? <><p role="alert">تعذّر التحقق من الرصيد.</p><button className={action} onClick={refresh}>إعادة تحميل الرصيد</button></> : "جارٍ تحميل الرصيد…"}
-  </section>;
-  const invoice = money.targets.invoices.find(item => choice === `invoice-${item.id}`);
-  const plan = money.targets.plans.find(item => choice === `plan-${item.id}`);
-  const opening = money.targets.openings.find(currency => choice === `opening-${currency}`);
-  return <section className={panel} aria-label="الرصيد الفردي">
-    <h2 className="font-bold">حساب المريض</h2>
-    <div className="grid gap-3 sm:grid-cols-3">{money.balances.map(row => <div key={row.currency} className="rounded-lg bg-slate-50 p-3">
-      <strong>{CURRENCY_LABEL[row.currency]}</strong>
-      <p>{row.dueMinor < 0 ? "رصيد دائن" : "المتبقي على الحساب"}: {formatMoney(Math.abs(row.dueMinor),row.currency)}</p>
-      <p>صافي المدفوع بعملة الحساب: {formatMoney(row.paidMinor,row.currency)}</p>
-      <p>المطلوب الآن من ترتيبات السداد: {row.scheduledDueMinor === null ? "يحتاج مراجعة" : formatMoney(row.scheduledDueMinor,row.currency)}</p>
-      {row.otherMinor > 0 && <p>رصيد خارج جدول السداد: {formatMoney(row.otherMinor,row.currency)}</p>}
-    </div>)}</div>
-    {money.agreements.length > 0 && <section><h3 className="font-bold">الاتفاقات والأقساط</h3>{money.agreements.map(a =>
-      <div key={a.id}><p>اتفاق #{a.id} · المتفق عليه {formatMoney(a.totalMinor,a.currency)} · المدفوع {a.paidMinor===null?"غير متحقق":formatMoney(a.paidMinor,a.currency)}
-      {" · "}المتبقي {a.remainingMinor===null?"غير متحقق":formatMoney(a.remainingMinor,a.currency)}
-      {" · "}قسط الاتفاق المستحق اليوم {a.dueNowMinor===null?"يحتاج مراجعة":formatMoney(a.dueNowMinor,a.currency)}</p>
-        <ApprovedAgreementPanel planId={a.id} totalMinor={a.principalMinor} currency={a.currency} position={a.approval}
-          canApprove={a.mayApprove} isAdmin={false} onChanged={async () => refresh()} />
-      </div>)}</section>}
-    {money.history.length > 0 && <section><h3 className="font-bold">الاتفاقات السابقة عند الترحيل</h3>{money.history.map(a =>
-      <p key={a.kind+a.id}>{a.historicalAsOf} · المتفق عليه {formatMoney(a.agreedMinor,a.currency)} · المدفوع سابقًا {formatMoney(a.previouslyPaidMinor,a.currency)} · المتبقي وقت الترحيل {formatMoney(a.remainingMinor,a.currency)}</p>)}</section>}
-    <details><summary className="cursor-pointer font-bold">الفواتير ({money.invoices.length})</summary>
-      <div className="mt-2 space-y-2">
-        {money.invoices.map(i => (
-          <div key={i.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-100 p-2">
-            <p><bdi>{i.number}</bdi> · {i.createdAt.slice(0,10)} · {formatMoney(i.netMinor,i.currency)} · {i.status==="cancelled"?"ملغاة":i.status==="paid"?"مسددة":"مفتوحة"}</p>
-            {!accountTab && money.canCancelMistakenInvoices && i.status !== "cancelled" ? (
-              <InvoiceCancellation invoiceId={i.id} invoiceNumber={i.number} onDone={() => refresh()} onPermissionDenied={() => refresh()} />
-            ) : null}
+
+  useEffect(() => {
+    if (money && onOpenVisitId) {
+      onOpenVisitId(money.openVisitId);
+    }
+  }, [money, onOpenVisitId]);
+
+  function refresh() {
+    setOpen(false);
+    setChoice("");
+    setVersion((value) => value + 1);
+  }
+
+  if (!money) {
+    return (
+      <section className={panel} aria-label="الرصيد الفردي">
+        {response?.error ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 p-3">
+            <p role="alert" className="text-xs font-bold text-rose-900">
+              تعذّر التحقق من الرصيد.
+            </p>
+            <button className={btnSecondary} onClick={refresh}>
+              إعادة تحميل الرصيد
+            </button>
           </div>
-        ))}
+        ) : (
+          <p className="text-xs font-semibold text-slate-500">جارٍ تحميل الرصيد…</p>
+        )}
+      </section>
+    );
+  }
+
+  const invoice = money.targets.invoices.find((item) => choice === `invoice-${item.id}`);
+  const plan = money.targets.plans.find((item) => choice === `plan-${item.id}`);
+  const opening = money.targets.openings.find((currency) => choice === `opening-${currency}`);
+
+  return (
+    <section className={panel} aria-label="الرصيد الفردي">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
+        <div>
+          <h2 className="text-base font-black text-navy-900">حساب المريض</h2>
+          <p className="text-xs text-slate-500">الأرصدة الفردية بعملاتها الأصلية، الفواتير، الدفعات، والأقساط المستحقة.</p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <a
+            href={`/print/statement/${patient.id}`}
+            target="_blank"
+            rel="noopener"
+            className={btnSecondary}
+          >
+            🖨️ طباعة كشف حساب
+          </a>
+          {!accountTab && (
+            <a href={`/patients/${patient.id}?tab=account`} className={btnNavy}>
+              فتح فواتير المريض واتفاقاته
+            </a>
+          )}
+        </div>
       </div>
-    </details>
-    <details><summary className="cursor-pointer font-bold">الدفعات والسندات ({money.receipts.length})</summary>
-      {money.receipts.map(r=><p key={r.id}>{r.kind==="refund"?"رد مبلغ":"قبض"} · <bdi>{r.number}</bdi> · {r.createdAt.slice(0,10)} · {formatMoney(r.amountMinor,r.currency)}
-        {r.canPrint && <> · <a className="underline" href={`/print/receipt/${r.id}?patientId=${patient.id}`} target="_blank" rel="noopener">طباعة السند</a></>}</p>)}</details>
-    {!money.canCollect && <p className="text-sm">صلاحية التحصيل غير مفعّلة لهذا الموظف.</p>}
-    {receipt && money.receipts.some(r=>r.id===receipt && r.canPrint) && <a role="status" className="block underline" target="_blank" rel="noopener"
-      href={`/print/receipt/${receipt}?patientId=${patient.id}`}>تم التحصيل · طباعة سند القبض</a>}
-    {!accountTab && checkout === null && money.schedules.length > 0 && <PatientLedger patientId={patient.id} receptionSchedules receptionCanCollect={money.canCollect} receptionCanPrintOwnReceipts={money.canPrintOwnReceipts} onClinicalChange={refresh} />}
-    {checkout === "invalid" ? <p role="alert">رقم زيارة التحصيل غير صالح.</p> : typeof checkout === "number" ?
-      <TodayVisitTab key={checkout} patientId={patient.id} patientName={patient.fullName} summary={null} visits={[]}
-        base={CLINIC_BASE_CURRENCY} canCollect={money.canCollect} canPrintOwnReceipts={money.canPrintOwnReceipts} requestedCheckoutVisitId={checkout} currentVisitId={money.openVisitId}
-        onVisitStarted={refresh} onChanged={refresh} /> :
-      money.canCollect && <>
-        <label className="block">تقييد الدفعة <select className={action} value={choice} onChange={e => setChoice(e.target.value)}>
-          <option value="">اختر وجهة الدفعة</option>
-          <option value="account">على الحساب ({CURRENCY_LABEL[CLINIC_BASE_CURRENCY]})</option>
-          {money.targets.invoices.map(item => <option key={item.id} value={`invoice-${item.id}`}>فاتورة #{item.id} · {CURRENCY_LABEL[item.currency]}</option>)}
-          {money.targets.plans.map(item => <option key={item.id} value={`plan-${item.id}`}>اتفاق #{item.id} · {CURRENCY_LABEL[item.currency]}</option>)}
-          {money.targets.openings.map(currency => <option key={currency} value={`opening-${currency}`}>رصيد سابق · {CURRENCY_LABEL[currency]}</option>)}
-        </select></label>
-        <button className={action} disabled={!choice} onClick={() => setOpen(true)}>تحصيل دفعة</button>
-        <CollectPaymentModal patientId={patient.id} patientName={patient.fullName} isOpen={open} canPrintOwnReceipts={money.canPrintOwnReceipts}
-          onClose={() => setOpen(false)} onSuccess={id => { setReceipt(id); refresh(); }}
-          presetInvoice={invoice && { id: invoice.id, baseCurrency: invoice.currency }} presetPlanId={plan?.id}
-          presetOpeningCurrency={opening} suggestedCurrency={plan?.currency} suggestedMinor={plan?.dueNowMinor} />
-      </>}
-  </section>;
+
+      {/* بطاقات الرصيد بالعملات الثلاث */}
+      <div className="grid gap-3 sm:grid-cols-3">
+        {money.balances.map((row) => {
+          const hasDue = row.dueMinor > 0;
+          const isCredit = row.dueMinor < 0;
+          return (
+            <div
+              key={row.currency}
+              className={`rounded-xl border p-3.5 ${
+                hasDue
+                  ? "border-amber-200 bg-amber-50/50"
+                  : isCredit
+                    ? "border-emerald-200 bg-emerald-50/50"
+                    : "border-slate-200 bg-slate-50/70"
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <strong className="text-xs font-black text-navy-900">{CURRENCY_LABEL[row.currency]}</strong>
+                <span className="rounded-md bg-white px-2 py-0.5 text-[10px] font-bold text-slate-600 border border-slate-200">
+                  {row.currency}
+                </span>
+              </div>
+              <p className="mt-2 text-xs text-slate-600">
+                {isCredit ? "رصيد دائن" : "المتبقي على الحساب"}:{" "}
+                <strong className={`text-sm font-black ${hasDue ? "text-amber-900" : isCredit ? "text-emerald-800" : "text-navy-900"}`}>
+                  {formatMoney(Math.abs(row.dueMinor), row.currency)}
+                </strong>
+              </p>
+              <div className="mt-1.5 space-y-0.5 border-t border-slate-200/70 pt-1.5 text-[11px] text-slate-600">
+                <p>صافي المدفوع بعملة الحساب: {formatMoney(row.paidMinor, row.currency)}</p>
+                <p>
+                  المطلوب الآن من ترتيبات السداد:{" "}
+                  <strong className="text-navy-900">
+                    {row.scheduledDueMinor === null ? "يحتاج مراجعة" : formatMoney(row.scheduledDueMinor, row.currency)}
+                  </strong>
+                </p>
+                {row.otherMinor > 0 && <p>رصيد خارج جدول السداد: {formatMoney(row.otherMinor, row.currency)}</p>}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* الاتفاقات والأقساط */}
+      {money.agreements.length > 0 && (
+        <section className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/60 p-3">
+          <h3 className="text-xs font-black text-navy-900">الاتفاقات والأقساط</h3>
+          {money.agreements.map((a) => (
+            <div key={a.id} className="space-y-2 rounded-xl border border-slate-200 bg-white p-3 text-xs">
+              <p className="font-semibold text-navy-900">
+                اتفاق #{a.id} · المتفق عليه {formatMoney(a.totalMinor, a.currency)} · المدفوع{" "}
+                {a.paidMinor === null ? "غير متحقق" : formatMoney(a.paidMinor, a.currency)}
+                {" · "}المتبقي {a.remainingMinor === null ? "غير متحقق" : formatMoney(a.remainingMinor, a.currency)}
+                {" · "}قسط الاتفاق المستحق اليوم{" "}
+                <strong className="text-amber-900">
+                  {a.dueNowMinor === null ? "يحتاج مراجعة" : formatMoney(a.dueNowMinor, a.currency)}
+                </strong>
+              </p>
+              <ApprovedAgreementPanel
+                planId={a.id}
+                totalMinor={a.principalMinor}
+                currency={a.currency}
+                position={a.approval}
+                canApprove={a.mayApprove}
+                isAdmin={false}
+                onChanged={async () => refresh()}
+              />
+            </div>
+          ))}
+        </section>
+      )}
+
+      {money.history.length > 0 && (
+        <section className="space-y-1.5 rounded-xl border border-slate-200 bg-slate-50/60 p-3 text-xs">
+          <h3 className="font-black text-navy-900">الاتفاقات السابقة عند الترحيل</h3>
+          {money.history.map((a) => (
+            <p key={a.kind + a.id} className="text-slate-700">
+              {a.historicalAsOf} · المتفق عليه {formatMoney(a.agreedMinor, a.currency)} · المدفوع سابقًا{" "}
+              {formatMoney(a.previouslyPaidMinor, a.currency)} · المتبقي وقت الترحيل{" "}
+              {formatMoney(a.remainingMinor, a.currency)}
+            </p>
+          ))}
+        </section>
+      )}
+
+      {/* الفواتير والسندات */}
+      <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+        <details className="rounded-xl border border-slate-200 bg-slate-50/50 p-3">
+          <summary className="cursor-pointer text-xs font-black text-navy-900">
+            الفواتير ({money.invoices.length})
+          </summary>
+          <div className="mt-2.5 space-y-2">
+            {money.invoices.length === 0 && <p className="text-xs text-slate-500">لا توجد فواتير مسجّلة.</p>}
+            {money.invoices.map((i) => (
+              <div
+                key={i.id}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white p-2.5 text-xs"
+              >
+                <p className="font-semibold text-navy-900">
+                  <bdi>{i.number}</bdi> · {i.createdAt.slice(0, 10)} · {formatMoney(i.netMinor, i.currency)} ·{" "}
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                      i.status === "cancelled"
+                        ? "bg-rose-100 text-rose-800"
+                        : i.status === "paid"
+                          ? "bg-emerald-100 text-emerald-800"
+                          : "bg-amber-100 text-amber-900"
+                    }`}
+                  >
+                    {i.status === "cancelled" ? "ملغاة" : i.status === "paid" ? "مسددة" : "مفتوحة"}
+                  </span>
+                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <a
+                    href={`/print/invoice/${i.id}`}
+                    target="_blank"
+                    rel="noopener"
+                    className="rounded-lg border border-slate-200 px-2 py-1 text-[11px] font-bold text-navy-800 hover:bg-slate-50"
+                  >
+                    طباعة الفاتورة
+                  </a>
+                  {!accountTab && money.canCancelMistakenInvoices && i.status !== "cancelled" ? (
+                    <InvoiceCancellation
+                      invoiceId={i.id}
+                      invoiceNumber={i.number}
+                      onDone={() => refresh()}
+                      onPermissionDenied={() => refresh()}
+                    />
+                  ) : null}
+                </div>
+              </div>
+            ))}
+          </div>
+        </details>
+
+        <details className="rounded-xl border border-slate-200 bg-slate-50/50 p-3">
+          <summary className="cursor-pointer text-xs font-black text-navy-900">
+            الدفعات والسندات ({money.receipts.length})
+          </summary>
+          <div className="mt-2.5 space-y-2">
+            {money.receipts.length === 0 && <p className="text-xs text-slate-500">لا توجد دفعات مسجّلة.</p>}
+            {money.receipts.map((r) => (
+              <p
+                key={r.id}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white p-2.5 text-xs text-navy-900"
+              >
+                <span>
+                  {r.kind === "refund" ? "رد مبلغ" : "قبض"} · <bdi className="font-bold">{r.number}</bdi> ·{" "}
+                  {r.createdAt.slice(0, 10)} · {formatMoney(r.amountMinor, r.currency)}
+                </span>
+                {r.canPrint && (
+                  <a
+                    className="font-bold text-brand-blue underline hover:text-navy-900"
+                    href={`/print/receipt/${r.id}?patientId=${patient.id}`}
+                    target="_blank"
+                    rel="noopener"
+                  >
+                    طباعة السند
+                  </a>
+                )}
+              </p>
+            ))}
+          </div>
+        </details>
+      </div>
+
+      {/* حالة صلاحية التحصيل ورابط السند المحصّل حديثًا */}
+      {!money.canCollect && (
+        <p className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-600">
+          صلاحية التحصيل غير مفعّلة لهذا الموظف.
+        </p>
+      )}
+      {receipt && money.receipts.some((r) => r.id === receipt && r.canPrint) && (
+        <a
+          role="status"
+          className="inline-flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-bold text-emerald-900 underline"
+          target="_blank"
+          rel="noopener"
+          href={`/print/receipt/${receipt}?patientId=${patient.id}`}
+        >
+          تم التحصيل · طباعة سند القبض
+        </a>
+      )}
+
+      {/* تحصيل القسط المستحق من جدول السداد */}
+      {!accountTab && checkout === null && money.schedules.length > 0 && (
+        <PatientLedger
+          patientId={patient.id}
+          receptionSchedules
+          receptionCanCollect={money.canCollect}
+          receptionCanPrintOwnReceipts={money.canPrintOwnReceipts}
+          onClinicalChange={refresh}
+        />
+      )}
+
+      {/* شبّاك التحصيل المباشر أو شبّاك ما بعد الزيارة المحددة */}
+      {checkout === "invalid" ? (
+        <p role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs font-bold text-rose-900">
+          رقم زيارة التحصيل غير صالح.
+        </p>
+      ) : typeof checkout === "number" ? (
+        <TodayVisitTab
+          key={checkout}
+          patientId={patient.id}
+          patientName={patient.fullName}
+          summary={null}
+          visits={[]}
+          base={CLINIC_BASE_CURRENCY}
+          canCollect={money.canCollect}
+          canPrintOwnReceipts={money.canPrintOwnReceipts}
+          requestedCheckoutVisitId={checkout}
+          currentVisitId={money.openVisitId}
+          onVisitStarted={refresh}
+          onChanged={refresh}
+        />
+      ) : (
+        money.canCollect && (
+          <div className="flex flex-wrap items-end gap-3 rounded-xl border border-emerald-200 bg-emerald-50/50 p-3.5">
+            <label className="min-w-0 flex-[1_1_15rem] space-y-1 text-xs font-bold text-navy-900">
+              <span>تقييد الدفعة</span>
+              <select
+                className="min-h-10 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-navy-900 focus:border-brand-blue focus:outline-none"
+                value={choice}
+                onChange={(e) => setChoice(e.target.value)}
+              >
+                <option value="">اختر وجهة الدفعة</option>
+                <option value="account">على الحساب ({CURRENCY_LABEL[CLINIC_BASE_CURRENCY]})</option>
+                {money.targets.invoices.map((item) => (
+                  <option key={item.id} value={`invoice-${item.id}`}>
+                    فاتورة #{item.id} · {CURRENCY_LABEL[item.currency]}
+                  </option>
+                ))}
+                {money.targets.plans.map((item) => (
+                  <option key={item.id} value={`plan-${item.id}`}>
+                    اتفاق #{item.id} · {CURRENCY_LABEL[item.currency]}
+                  </option>
+                ))}
+                {money.targets.openings.map((currency) => (
+                  <option key={currency} value={`opening-${currency}`}>
+                    رصيد سابق · {CURRENCY_LABEL[currency]}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button
+              className="inline-flex min-h-10 items-center justify-center rounded-xl bg-emerald-700 px-4 py-2 text-xs font-black text-white shadow-xs transition-colors hover:bg-emerald-800 disabled:opacity-50"
+              disabled={!choice}
+              onClick={() => setOpen(true)}
+            >
+              تحصيل دفعة
+            </button>
+            <CollectPaymentModal
+              patientId={patient.id}
+              patientName={patient.fullName}
+              isOpen={open}
+              canPrintOwnReceipts={money.canPrintOwnReceipts}
+              onClose={() => setOpen(false)}
+              onSuccess={(id) => {
+                setReceipt(id);
+                refresh();
+              }}
+              presetInvoice={invoice && { id: invoice.id, baseCurrency: invoice.currency }}
+              presetPlanId={plan?.id}
+              presetOpeningCurrency={opening}
+              suggestedCurrency={plan?.currency}
+              suggestedMinor={plan?.dueNowMinor}
+            />
+          </div>
+        )
+      )}
+    </section>
+  );
 }
 
-function ReceptionPlannedVisits({ patient, todayTab, version, refresh }: { patient: Card; todayTab: boolean; version: number; refresh: () => void }) {
+function ReceptionPlannedVisits({
+  patient,
+  todayTab,
+  version,
+  refresh,
+}: {
+  patient: Card;
+  todayTab: boolean;
+  version: number;
+  refresh: () => void;
+}) {
   const id = patient.id;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const sending = useRef(false);
-  const bookings = useReceptionRead<{ id: number; openVisitId: number | null } & Pick<WorkflowSummary, "today" | "timeZone" | "plannedVisits">>(id, "reception-booking", version, true);
+  const bookings = useReceptionRead<
+    { id: number; openVisitId: number | null } & Pick<WorkflowSummary, "today" | "timeZone" | "plannedVisits">
+  >(id, "reception-booking", version, true);
+
   async function startVisit() {
     if (sending.current || bookings?.version !== version || bookings.data?.openVisitId !== null) return;
     sending.current = true;
     setBusy(true);
     setError("");
     try {
-      const response = await fetch("/api/visits", { method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ patientId: id, patientName: patient.fullName, note: "دخول مباشر من ملف المريض" }) });
+      const response = await fetch("/api/visits", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ patientId: id, patientName: patient.fullName, note: "دخول مباشر من ملف المريض" }),
+      });
       if (!response.ok) {
         const result = await response.json().catch(() => null);
         setError(result?.message ?? "تعذّر تسجيل الزيارة.");
@@ -174,64 +536,373 @@ function ReceptionPlannedVisits({ patient, todayTab, version, refresh }: { patie
       setBusy(false);
     }
   }
-  return <>
-    {todayTab && <section className={panel} aria-label="زيارة اليوم">
-      <h2 className="font-bold">زيارة اليوم</h2>
-      {bookings?.data && (bookings.data.openVisitId !== null
-        ? <p>تم تسجيل المريض في زيارة اليوم رقم {bookings.data.openVisitId}.</p>
-        : <button className={action} disabled={busy || bookings.version !== version} onClick={startVisit}>بدء زيارة اليوم</button>)}
-      {error && <p role="alert">{error}</p>}
-    </section>}
-    {bookings?.data && <PlannedVisitBooking patientId={id} summary={bookings.data} workflowIsCurrent={() => bookings.version === version}
-      onChanged={refresh} />}
-    {bookings?.error && <button className={action} onClick={refresh}>إعادة تحميل الجلسات المخططة</button>}
-  </>;
+
+  return (
+    <>
+      {todayTab && (
+        <section className={panel} aria-label="زيارة اليوم">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-black text-navy-900">🪑 زيارة اليوم</h2>
+              <p className="text-xs text-slate-500">تسجيل حضور المريض وإدخاله إلى قائمة انتظار اليوم.</p>
+            </div>
+            {bookings?.data &&
+              (bookings.data.openVisitId !== null ? (
+                <p className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-900">
+                  تم تسجيل المريض في زيارة اليوم رقم {bookings.data.openVisitId}.
+                </p>
+              ) : (
+                <button
+                  className={btnPrimary}
+                  disabled={busy || bookings.version !== version}
+                  onClick={startVisit}
+                >
+                  {busy ? "جارٍ التسجيل…" : "بدء زيارة اليوم"}
+                </button>
+              ))}
+          </div>
+          {error && (
+            <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-2 text-xs font-bold text-rose-900">
+              {error}
+            </p>
+          )}
+        </section>
+      )}
+      {bookings?.data && (
+        <PlannedVisitBooking
+          patientId={id}
+          summary={bookings.data}
+          workflowIsCurrent={() => bookings.version === version}
+          onChanged={refresh}
+        />
+      )}
+      {bookings?.error && (
+        <button className={btnSecondary} onClick={refresh}>
+          إعادة تحميل الجلسات المخططة
+        </button>
+      )}
+    </>
+  );
 }
 
-export function ReceptionWorkspace({ id, checkout, accountTab, todayTab, namePermission }: { namePermission: boolean; todayTab: boolean; id: number; checkout: CheckoutVisitRequest; accountTab: boolean }) {
+export function ReceptionWorkspace({
+  id,
+  checkout,
+  accountTab,
+  todayTab,
+  namePermission,
+}: {
+  namePermission: boolean;
+  todayTab: boolean;
+  id: number;
+  checkout: CheckoutVisitRequest;
+  accountTab: boolean;
+}) {
+  const session = useSession();
   const [version, setVersion] = useState(0);
   const [booking, setBooking] = useState(false);
+  const [copiedNumber, setCopiedNumber] = useState(false);
+  const [openVisitId, setOpenVisitId] = useState<number | null>(null);
+  const [labOpen, setLabOpen] = useState(false);
   const accountGuard = useRef<(() => boolean) | null>(null);
   const registerGuard = useCallback((guard: () => boolean) => {
     accountGuard.current = guard;
-    return () => { if (accountGuard.current === guard) accountGuard.current = null; };
+    return () => {
+      if (accountGuard.current === guard) accountGuard.current = null;
+    };
   }, []);
   const [ledgerVersion, setLedgerVersion] = useState(0);
   const [appointmentsVersion, setAppointmentsVersion] = useState(0);
+
   function bookingChanged() {
-    setAppointmentsVersion(value => value + 1);
-    setLedgerVersion(value => value + 1);
+    setAppointmentsVersion((value) => value + 1);
+    setLedgerVersion((value) => value + 1);
   }
+
   const response = useReceptionRead<Card>(id, "reception", version);
   const patient = response?.data;
-  if (!patient) return <main className={panel}>{response?.error ? <>
-    <p role="alert">تعذّر فتح ملف الاستقبال.</p>
-    <button className={action} onClick={() => setVersion(value => value + 1)}>إعادة المحاولة</button>
-    <a href="/patients">دليل المرضى</a>
-  </> : "جارٍ تحميل ملف الاستقبال…"}</main>;
-  return <main data-testid="patient-workspace" dir="rtl" className="mx-auto max-w-4xl space-y-4 p-4">
-    <header className={panel}>
-      <a className="text-sm underline" href="/patients">دليل المرضى والتسجيل</a>
-      <h1 className="text-xl font-bold">{patient.fullName}</h1>
-      <p>رقم الملف <bdi>{patient.patientNumber}</bdi></p>
-      {patient.phone && <p>الهاتف <bdi>{patient.phone}</bdi></p>}
-      {/* The editor checks the live patient-specific permission again before display. */}
-      {namePermission && <ReceptionNameEditor patient={patient} onSaved={()=>setVersion(value=>value+1)} />}
-      <button className={action} onClick={() => setBooking(true)}>حجز موعد</button>
-    </header>
-    {checkout === null && <a className={action} data-testid="patient-tab-today" href={`/patients/${id}?tab=today`}
-      onClick={event => { if (accountGuard.current?.() === false) event.preventDefault(); }}>زيارة اليوم</a>}
-    {accountTab && <a className={action} href={`/patients/${id}?tab=summary`} data-testid="patient-tab-summary"
-      onClick={event => { if (accountGuard.current?.() === false) event.preventDefault(); }}>ملخص المريض</a>}
-    <PatientMoney accountTab={accountTab} patient={patient} checkout={checkout} ledgerVersion={ledgerVersion} />
-    {accountTab && checkout === null
-      ? <PatientLedger patientId={id} bookingVersion={appointmentsVersion} onNavigationGuardChange={registerGuard} onClinicalChange={() => setLedgerVersion(value => value + 1)} />
-      : <a className={action} href={`/patients/${id}?tab=account`}>فتح فواتير المريض واتفاقاته</a>}
-    <PatientAppointmentsPanel key={appointmentsVersion} patientId={id} />
-    {checkout === null && !accountTab && <ReceptionPlannedVisits patient={patient} todayTab={todayTab} version={appointmentsVersion}
-      refresh={bookingChanged} />}
-    <ExternalUpload id={id} />
-    {booking && <QuickAppointmentModal patientId={id} patientName={patient.fullName} isOpen onClose={() => setBooking(false)}
-      onSuccess={() => { setBooking(false); bookingChanged(); }} />}
-  </main>;
+
+  const canViewLab =
+    session?.effectivePermissions?.canViewLabOrders !== false &&
+    session?.permissions?.canViewLabOrders !== false;
+
+  if (!patient) {
+    return (
+      <main className="mx-auto max-w-5xl p-4" dir="rtl">
+        <div className={panel}>
+          {response?.error ? (
+            <div className="space-y-3">
+              <p role="alert" className="text-sm font-bold text-rose-900">
+                تعذّر فتح ملف الاستقبال.
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <button className={btnNavy} onClick={() => setVersion((value) => value + 1)}>
+                  إعادة المحاولة
+                </button>
+                <a href="/patients" className={btnSecondary}>
+                  دليل المرضى
+                </a>
+              </div>
+            </div>
+          ) : (
+            <p className="text-sm font-semibold text-slate-600">جارٍ تحميل ملف الاستقبال…</p>
+          )}
+        </div>
+      </main>
+    );
+  }
+
+  const initials = patient.fullName
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((part) => part[0])
+    .join("");
+  const waNumber = patient.phone ? toWhatsAppNumber(patient.phone) : null;
+  const activeTab = accountTab ? "account" : todayTab ? "today" : "summary";
+
+  const copyPatientNumber = () => {
+    if (typeof navigator !== "undefined" && navigator.clipboard) {
+      void navigator.clipboard.writeText(patient.patientNumber);
+      setCopiedNumber(true);
+      setTimeout(() => setCopiedNumber(false), 2000);
+    }
+  };
+
+  return (
+    <main data-testid="patient-workspace" dir="rtl" className="mx-auto max-w-5xl space-y-4 p-4 pb-24 lg:pb-8">
+      {/* رأس ملف المريض المألوف (ببيانات الاستقبال المصرّح بها فقط) */}
+      <header className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5 text-xs">
+          <a className="font-bold text-slate-600 hover:text-navy-900 hover:underline" href="/patients">
+            → دليل المرضى والتسجيل
+          </a>
+          <div className="flex flex-wrap items-center gap-2">
+            <a
+              href={`/print/patient-card/${id}`}
+              target="_blank"
+              rel="noopener"
+              className="rounded-lg border border-slate-200 px-2.5 py-1 font-bold text-slate-700 hover:bg-slate-50"
+            >
+              🪪 بطاقة المريض
+            </a>
+            <a
+              href="/ortho"
+              className="rounded-lg border border-slate-200 px-2.5 py-1 font-bold text-slate-700 hover:bg-slate-50"
+            >
+              📐 متابعة التقويم
+            </a>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="flex min-w-0 items-start gap-3.5">
+            <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-navy-800 to-brand-blue text-lg font-black text-white shadow-sm">
+              {initials || "م"}
+            </div>
+            <div className="min-w-0 space-y-1.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <h1 className="break-words text-xl font-black leading-tight text-navy-900">
+                  {patient.fullName}
+                </h1>
+                <button
+                  type="button"
+                  onClick={copyPatientNumber}
+                  title="نسخ رقم الملف"
+                  className="inline-flex items-center gap-1 rounded-lg bg-navy-50 px-2.5 py-0.5 text-xs font-extrabold text-navy-800 hover:bg-navy-100"
+                >
+                  <span>رقم الملف</span>
+                  <bdi>#{patient.patientNumber}</bdi>
+                </button>
+                {copiedNumber && <span className="text-[11px] font-bold text-emerald-700">تم النسخ ✓</span>}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600">
+                {patient.phone && (
+                  <span className="inline-flex items-center gap-1 font-semibold text-slate-700">
+                    الهاتف <bdi dir="ltr">{patient.phone}</bdi>
+                  </span>
+                )}
+                {waNumber && (
+                  <a
+                    href={`https://wa.me/${waNumber}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="rounded-lg border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-bold text-emerald-800 hover:bg-emerald-100"
+                  >
+                    واتساب
+                  </a>
+                )}
+              </div>
+
+              {/* The editor checks the live patient-specific permission again before display. */}
+              {namePermission && (
+                <div className="pt-1">
+                  <ReceptionNameEditor patient={patient} onSaved={() => setVersion((value) => value + 1)} />
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button type="button" className={btnPrimary} onClick={() => setBooking(true)}>
+              حجز موعد
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {/* شريط تبويبات ملف المريض المألوف */}
+      <nav
+        aria-label="أقسام ملف المريض"
+        className="flex min-w-0 flex-wrap items-center gap-1.5 border-b border-slate-200 pb-2.5"
+      >
+        <a
+          href={`/patients/${id}?tab=summary`}
+          data-testid="patient-tab-summary"
+          aria-current={activeTab === "summary" && !labOpen ? "page" : undefined}
+          onClick={(event) => {
+            if (accountGuard.current?.() === false) {
+              event.preventDefault();
+              return;
+            }
+            setLabOpen(false);
+          }}
+          className={`rounded-xl px-3.5 py-2 text-xs font-bold transition-all ${
+            activeTab === "summary" && !labOpen
+              ? "bg-navy-800 text-white shadow-xs"
+              : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-100"
+          }`}
+        >
+          📊 ملخص المريض
+        </a>
+
+        {checkout === null && (
+          <a
+            data-testid="patient-tab-today"
+            href={`/patients/${id}?tab=today`}
+            aria-current={activeTab === "today" && !labOpen ? "page" : undefined}
+            onClick={(event) => {
+              if (accountGuard.current?.() === false) {
+                event.preventDefault();
+                return;
+              }
+              setLabOpen(false);
+            }}
+            className={`rounded-xl px-3.5 py-2 text-xs font-bold transition-all ${
+              activeTab === "today" && !labOpen
+                ? "bg-navy-800 text-white shadow-xs"
+                : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-100"
+            }`}
+          >
+            🪑 زيارة اليوم{openVisitId !== null ? " ●" : ""}
+          </a>
+        )}
+
+        <a
+          data-testid="patient-tab-account"
+          href={`/patients/${id}?tab=account`}
+          aria-current={activeTab === "account" && !labOpen ? "page" : undefined}
+          onClick={(event) => {
+            if (accountGuard.current?.() === false) {
+              event.preventDefault();
+              return;
+            }
+            setLabOpen(false);
+          }}
+          className={`rounded-xl px-3.5 py-2 text-xs font-bold transition-all ${
+            activeTab === "account" && !labOpen
+              ? "bg-navy-800 text-white shadow-xs"
+              : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-100"
+          }`}
+        >
+          💳 الحساب والفواتير
+        </a>
+
+        {canViewLab && (
+          <button
+            type="button"
+            data-testid="patient-tab-lab"
+            aria-pressed={labOpen}
+            onClick={() => setLabOpen((prev) => !prev)}
+            className={`rounded-xl px-3.5 py-2 text-xs font-bold transition-all ${
+              labOpen
+                ? "bg-navy-800 text-white shadow-xs"
+                : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-100"
+            }`}
+          >
+            🧪 المعمل
+          </button>
+        )}
+
+        <a
+          href="#reception-external-upload"
+          className="rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 transition-all hover:bg-slate-100"
+        >
+          🗂️ المستندات الخارجية
+        </a>
+      </nav>
+
+      {/* قسم المعمل (يُحمّل عند النقر فقط؛ الخادم يحجب التكاليف تلقائيًا عن الاستقبال) */}
+      {labOpen && canViewLab && (
+        <section className={panel} aria-label="طلبات المعمل للمريض">
+          <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-2">
+            <h2 className="text-sm font-black text-navy-900">🧪 طلبات المعمل والتركيبات</h2>
+            <button type="button" onClick={() => setLabOpen(false)} className="text-xs font-bold text-slate-500 hover:text-navy-900">
+              إغلاق القسم
+            </button>
+          </div>
+          <PatientLabOrders patientId={id} patientName={patient.fullName} />
+        </section>
+      )}
+
+      {/* حساب المريض والتحصيل والأقساط وشبّاك الخروج */}
+      <PatientMoney
+        accountTab={accountTab}
+        patient={patient}
+        checkout={checkout}
+        ledgerVersion={ledgerVersion}
+        onOpenVisitId={setOpenVisitId}
+      />
+
+      {/* سجل الفواتير والاتفاقات الكامل عند فتح تبويب الحساب */}
+      {accountTab && checkout === null && (
+        <PatientLedger
+          patientId={id}
+          bookingVersion={appointmentsVersion}
+          onNavigationGuardChange={registerGuard}
+          onClinicalChange={() => setLedgerVersion((value) => value + 1)}
+        />
+      )}
+
+      {/* مواعيد المريض وإعادة الجدولة والتأكيد */}
+      <PatientAppointmentsPanel key={appointmentsVersion} patientId={id} />
+
+      {/* زيارة اليوم والانتظار والجلسات المخططة */}
+      {checkout === null && !accountTab && (
+        <ReceptionPlannedVisits
+          patient={patient}
+          todayTab={todayTab}
+          version={appointmentsVersion}
+          refresh={bookingChanged}
+        />
+      )}
+
+      {/* رفع المستندات الخارجية (كتابة فقط بلا معرض سريري) */}
+      <ExternalUpload id={id} />
+
+      {booking && (
+        <QuickAppointmentModal
+          patientId={id}
+          patientName={patient.fullName}
+          isOpen
+          onClose={() => setBooking(false)}
+          onSuccess={() => {
+            setBooking(false);
+            bookingChanged();
+          }}
+        />
+      )}
+    </main>
+  );
 }

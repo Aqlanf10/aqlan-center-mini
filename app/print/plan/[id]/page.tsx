@@ -8,6 +8,9 @@ import { hasLegacyHistory } from "@/components/legacy-treatment-view";
 import { PrintButton } from "@/components/PrintButton";
 import { canHandleMoney } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
+import { canAccessPatient } from "@/lib/patient-access";
+import { hasLiveReceptionPermission } from "@/lib/reception-permissions-server";
+import { hasLiveStaffRolePermission } from "@/lib/staff-role-permissions-server";
 import { clinicDateString } from "@/lib/schedule";
 import { buildInstallmentPlanAgreement } from "@/lib/plans";
 import { AgreementFinancialSummary, AgreementInstallmentTable, AgreementTermsAndSignatures } from "@/components/InstallmentAgreementPresentation";
@@ -23,7 +26,9 @@ export const dynamic = "force-dynamic";
  */
 export default async function PlanAgreementPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams?: Promise<{ source?: string; version?: string }> }) {
   const session = await requireSession();
-  if (!session || !canHandleMoney(session.role)) notFound();
+  if (!session || (!canHandleMoney(session.role) && session.role !== "doctor")) notFound();
+  if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canViewPlans"))) notFound();
+  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canViewPlans"))) notFound();
 
   const { id: rawId } = await params;
   const id = Number(rawId);
@@ -31,10 +36,16 @@ export default async function PlanAgreementPage({ params, searchParams }: { para
 
   const today = clinicDateString(new Date(), CLINIC_TIME_ZONE);
   const query = await searchParams;
-  if (query?.source === "debt-repayment") return <DebtRepaymentAgreementPrint id={id} version={Number(query.version)} today={today} />;
+  if (query?.source === "debt-repayment") {
+    if (!canHandleMoney(session.role)) notFound();
+    return <DebtRepaymentAgreementPrint id={id} version={Number(query.version)} today={today} />;
+  }
   if (query?.source !== undefined || query?.version !== undefined) notFound();
   const [plan, settings] = await Promise.all([getPlan(id, today), getSettingsSafe()]);
   if (!plan) notFound();
+  if (session.role === "doctor" && !(await canAccessPatient(session, plan.patientId, "canViewPlans").catch(() => false))) {
+    notFound();
+  }
 
   const base = isCurrency(plan.baseCurrency) ? plan.baseCurrency : "YER";
   const currentFinancial = plan.approvedAgreement?.available && plan.approvedAgreement.currency === base ? plan.approvedAgreement : null;

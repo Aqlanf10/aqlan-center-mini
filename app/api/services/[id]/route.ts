@@ -6,6 +6,7 @@ import { SERVICE_AUDIT_FIELDS, auditChanges } from "@/lib/audit-diff";
 import { parseAmount, CLINIC_BASE_CURRENCY } from "@/lib/money";
 import { canHandleMoney, isAdmin } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import { readForeignPrices } from "@/lib/service-foreign-prices";
 
 export const dynamic = "force-dynamic";
@@ -20,6 +21,9 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
   }
   if (!isAdmin(session.role)) {
     return NextResponse.json({ message: "تعديل الأسعار للمدير وحده." }, { status: 403 });
+  }
+  if (!(await hasLiveStaffRolePermission(session, "canEditFinanceSettings"))) {
+    return staffRolePermissionDenied(session.role, "canEditFinanceSettings");
   }
 
   const { id: rawId } = await context.params;

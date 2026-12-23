@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { getExpenseAttachment } from "@/lib/db";
 import { readFileByKey } from "@/lib/files";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -17,6 +18,12 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
   }
   if (!canReadExpenseVoucher(session)) {
     return NextResponse.json({ message: "لا تملك صلاحية الوصول إلى سندات الصرف." }, { status: 403 });
+  }
+  if (
+    (session.role === "admin" || session.role === "cashier" || session.role === "accountant") &&
+    !(await hasLiveStaffRolePermission(session, "canViewExpenses"))
+  ) {
+    return staffRolePermissionDenied(session.role, "canViewExpenses");
   }
   const { id: rawId } = await context.params;
   const id = Number(rawId);

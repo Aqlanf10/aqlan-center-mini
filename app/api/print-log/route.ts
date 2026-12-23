@@ -8,6 +8,7 @@ import { getRadiologyRequest, registerRadiologyPrint } from "@/lib/radiology-req
 import { canAccessPatient } from "@/lib/patient-access";
 import { canHandleMoney, canViewMoney, isAdmin } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -75,6 +76,9 @@ export async function POST(request: Request) {
     if (!isAdmin(session.role) && session.role !== "doctor") {
       return NextResponse.json({ message: "طباعة الوصفات للطبيب والمدير." }, { status: 403 });
     }
+    if (!(await hasLiveStaffRolePermission(session, "canViewPrescriptions"))) {
+      return staffRolePermissionDenied(session.role, "canViewPrescriptions");
+    }
     // The log must be scoped to the same saved patient document as the print
     // page. Logging is neither issuance nor a record of dispensing medication.
     const rxId = Number(docId);
@@ -96,7 +100,16 @@ export async function POST(request: Request) {
       if (!/^[1-9]\d*$/.test(docId) || !Number.isSafeInteger(receiptId)) {
         return NextResponse.json({ message: "رقم السند غير صالح." }, { status: 400 });
       }
-      if (!await getPayment(receiptId)) {
+      if (session.role === "cashier" && !(await hasLiveStaffRolePermission(session, "canPrintOwnReceipts"))) {
+        return staffRolePermissionDenied(session.role, "canPrintOwnReceipts");
+      }
+      if (session.role === "accountant" && !(await hasLiveStaffRolePermission(session, "canPrintAllReceipts"))) {
+        return staffRolePermissionDenied(session.role, "canPrintAllReceipts");
+      }
+      const ownedPayment = session.role === "cashier"
+        ? await getPayment(receiptId, { username: session.username })
+        : await getPayment(receiptId);
+      if (!ownedPayment) {
         return NextResponse.json({ message: "السند غير موجود." }, { status: 404 });
       }
     }

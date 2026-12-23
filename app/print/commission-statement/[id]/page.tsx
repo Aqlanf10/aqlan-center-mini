@@ -11,6 +11,7 @@ import { clinicDateString } from "@/lib/schedule";
 import { PrintFooter, PrintHeader } from "@/components/PrintHeader";
 import { PrintButton } from "@/components/PrintButton";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission } from "@/lib/staff-role-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -97,6 +98,7 @@ export default async function CommissionStatementPrintPage({
 }) {
   const session = await requireSession();
   if (!session) notFound();
+  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canViewCommissions"))) notFound();
   const viewer = await resolveCommissionViewer(session);
   if (viewer.kind === "denied") notFound();
 

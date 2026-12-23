@@ -7,6 +7,7 @@ import {
   validatePayTermsInput, type UpdateStaffPatch,
 } from "@/lib/hr";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import { recordAudit } from "@/lib/db";
 import { evaluateOwnerAuthorityForSession, resolveOwnerProofConfig } from "@/lib/owner-proof-runtime";
 
@@ -22,6 +23,9 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
   const session = await requireSession();
   if (!session) return denied();
   if (!canManageStaff(session.role)) return forbidden();
+  if (!(await hasLiveStaffRolePermission(session, "canManageHrStaff"))) {
+    return staffRolePermissionDenied(session.role, "canManageHrStaff");
+  }
   const { id: rawId } = await context.params;
   const id = Number(rawId);
   if (!Number.isInteger(id) || id <= 0) {
@@ -41,6 +45,9 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
   const session = await requireSession();
   if (!session) return denied();
   if (!canManageStaff(session.role)) return forbidden();
+  if (!(await hasLiveStaffRolePermission(session, "canManageHrStaff"))) {
+    return staffRolePermissionDenied(session.role, "canManageHrStaff");
+  }
   const { id: rawId } = await context.params;
   const id = Number(rawId);
   if (!Number.isInteger(id) || id <= 0) {

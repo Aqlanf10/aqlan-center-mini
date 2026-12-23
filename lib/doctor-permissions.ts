@@ -2,6 +2,7 @@ import { isWorkspaceLimit, type WorkspaceLimits } from "./ortho-workspace-limits
 import { clinicDateString } from "@/lib/schedule";
 import { CLINIC_ZONE_FALLBACK } from "@/lib/clinicZone";
 import { financeAccessFor, type FinanceAccess } from "@/lib/finance-permissions";
+import type { ModuleVisibilityKey } from "./module-visibility";
 /**
  * الصلاحيات ونسب الأطباء — القواعد والتعريفات.
  *
@@ -15,6 +16,8 @@ import { financeAccessFor, type FinanceAccess } from "@/lib/finance-permissions"
 
 export interface DoctorPermissions extends WorkspaceLimits {
   financeAccess?: FinanceAccess;
+  /** تفضيلات إظهار وإخفاء الوحدات في قائمة الكمبيوتر والجوال (منفصلة تمامًا عن صلاحيات العمليات). */
+  moduleVisibility?: Partial<Record<ModuleVisibilityKey, boolean>>;
   /** Explicit per-employee grants within the reception role. */
   canCollectPayments?: boolean;
   /** Explicit owner grant for the separate reception name-only command only. */

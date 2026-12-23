@@ -361,6 +361,7 @@ export const HTTP_PERMISSIONS: Readonly<Record<string, Readonly<Partial<Record<H
   "/api/staff-access": { GET: ADMIN },
   "/api/staff-access/[id]": { GET: ADMIN, PATCH: ADMIN },
   "/api/staff-access/[id]/finance": { GET: ADMIN, PATCH: ADMIN },
+  "/api/staff-access/[id]/module-visibility": { GET: ADMIN, PATCH: ADMIN },
   "/api/staff-access/[id]/role-grants": { GET: ADMIN, PATCH: ADMIN },
   "/api/users": { GET: ADMIN, POST: ADMIN },
   "/api/users/[id]": { PATCH: ADMIN },

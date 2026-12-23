@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { clinicalCapabilityOf } from "@/lib/clinical-identity";
 import { findUserByUsername } from "@/lib/db";
+import { resolveEffectiveStaffAccess } from "@/lib/effective-staff-access";
 import { evaluateOwnerAuthorityForSession } from "@/lib/owner-proof-runtime";
 import { requireSession } from "@/lib/session";
 
@@ -30,6 +31,7 @@ export async function GET() {
     role,
     doctorPartyId,
   });
+  const access = resolveEffectiveStaffAccess(user, role, ownerAuth.isVerifiedOwner);
 
   return NextResponse.json(
     {
@@ -44,6 +46,8 @@ export async function GET() {
       doctorPartyId,
       clinicalCapability: capability.ok,
       permissions: user?.permissions,
+      effectivePermissions: access.effectivePermissions,
+      moduleVisibility: access.moduleVisibility,
       commissionConfig: user?.commissionConfig,
     },
     { headers: NO_STORE_HEADERS },

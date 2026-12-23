@@ -242,14 +242,30 @@ export default function ReportsPage() {
   const loadRequestRef = useRef(0);
   const drillSourceRef = useRef<LoadedReport | null>(null);
 
+  const canReceptionOpsReports =
+    sessionRole !== "reception" ||
+    (session?.effectivePermissions?.canViewOperationalReports !== false &&
+      session?.permissions?.canViewOperationalReports !== false);
+  const canAccountantReports =
+    sessionRole !== "accountant" || session?.permissions?.financeAccess?.viewReports !== false;
+  const canAdminFinancialReports =
+    sessionRole !== "admin" ||
+    session?.isOwner === true ||
+    session?.effectivePermissions?.canViewFinancialReports !== false;
+
   const visibleSections = useMemo(
-    () => SECTIONS
-      .map((item) => ({
-        ...item,
-        reports: item.reports.filter((report) => reportVisibleToRole(sessionRole, report.id, { viewCommissions })),
-      }))
-      .filter((item) => item.reports.length > 0),
-    [sessionRole, viewCommissions],
+    () => {
+      if (!canReceptionOpsReports || !canAccountantReports || !canAdminFinancialReports) {
+        return [];
+      }
+      return SECTIONS
+        .map((item) => ({
+          ...item,
+          reports: item.reports.filter((report) => reportVisibleToRole(sessionRole, report.id, { viewCommissions })),
+        }))
+        .filter((item) => item.reports.length > 0);
+    },
+    [sessionRole, viewCommissions, canReceptionOpsReports, canAccountantReports, canAdminFinancialReports],
   );
 
   const currentReport = useMemo(
@@ -460,8 +476,12 @@ export default function ReportsPage() {
     <main className="mx-auto max-w-6xl p-4 pb-24">
       <PageHeader
         title="مركز التقارير"
-        subtitle="فلاتر موحدة، أرقام قابلة للنقر، وطباعة واحدة لكل التقارير"
-        links={financeLinks("/reports")}
+        subtitle={
+          sessionRole === "reception"
+            ? "تقارير تشغيلية لمتابعة المواعيد والحضور والزيارات، مع طباعة وتصدير موحد."
+            : "فلاتر موحدة، أرقام قابلة للنقر، وطباعة واحدة لكل التقارير"
+        }
+        links={sessionRole === "reception" ? [] : financeLinks("/reports")}
       >
         <div className="flex flex-wrap gap-1.5">
           {([
@@ -488,18 +508,22 @@ export default function ReportsPage() {
           >
             التقرير التشغيلي اليومي ←
           </a>
-          <a
-            href="/finance/parties"
-            className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-navy-800 hover:bg-slate-50"
-          >
-            كشوف الموردين والمعامل
-          </a>
-          <a
-            href="/finance/reconciliation"
-            className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-navy-800 hover:bg-slate-50"
-          >
-            ورديات وتقارير Z
-          </a>
+          {sessionRole !== "reception" ? (
+            <>
+              <a
+                href="/finance/parties"
+                className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-navy-800 hover:bg-slate-50"
+              >
+                كشوف الموردين والمعامل
+              </a>
+              <a
+                href="/finance/reconciliation"
+                className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-navy-800 hover:bg-slate-50"
+              >
+                ورديات وتقارير Z
+              </a>
+            </>
+          ) : null}
         </div>
       </PageHeader>
 

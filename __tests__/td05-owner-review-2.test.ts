@@ -39,8 +39,15 @@ const adminSession = { userId: 1, username: "ownrev2", role: "admin" };
 
 beforeAll(async () => {
   await ensureSchema();
-  await openShift({ openedBy: "ownrev2", opening: { YER: 0, SAR: 0, USD: 0 } });
   const pool = getPool();
+  const { rows: [u] } = await pool.query<{ id: number }>(
+    `INSERT INTO users (username, display_name, password_hash, role, is_active)
+     VALUES ('ownrev2', 'مراجع المالك', 'test-hash', 'admin', true)
+     ON CONFLICT (username) DO UPDATE SET role = 'admin', is_active = true
+     RETURNING id`,
+  );
+  adminSession.userId = u.id;
+  await openShift({ openedBy: "ownrev2", opening: { YER: 0, SAR: 0, USD: 0 } });
   const { rows: [patient] } = await pool.query(
     `INSERT INTO patients (patient_number, full_name) VALUES ('OWNREV2-1', 'مريض المراجعة الثانية') RETURNING id`,
   );

@@ -3,6 +3,8 @@ import localFont from "next/font/local";
 import "./globals.css";
 import "@/components/print-document.css";
 import { CLINIC_TIME_ZONE, findUserByUsername, getSettingsSafe, readStoredSettings } from "@/lib/db";
+import { resolveEffectiveStaffAccess } from "@/lib/effective-staff-access";
+import { evaluateOwnerAuthorityForSession } from "@/lib/owner-proof-runtime";
 import { publicSubset } from "@/lib/settings";
 import { SettingsProvider } from "@/components/SettingsProvider";
 import { SessionProvider } from "@/components/SessionProvider";
@@ -80,9 +82,18 @@ export default async function RootLayout({ children }: { children: React.ReactNo
   }
 
   let user = null;
+  let isOwner = false;
   if (session) {
-    user = await findUserByUsername(session.username).catch(() => null);
+    const [foundUser, ownerAuth] = await Promise.all([
+      findUserByUsername(session.username).catch(() => null),
+      evaluateOwnerAuthorityForSession(session).catch(() => null),
+    ]);
+    user = foundUser;
+    isOwner = ownerAuth?.isVerifiedOwner === true;
   }
+  const effectiveAccess = session
+    ? resolveEffectiveStaffAccess(user, user?.role ?? session.role, isOwner)
+    : null;
 
   return (
     <html lang="ar" dir="rtl" className={arabic.variable}>
@@ -96,8 +107,11 @@ export default async function RootLayout({ children }: { children: React.ReactNo
                     username: session.username,
                     role: session.role,
                     displayName: user?.displayName || session.username,
+                    isOwner,
                     doctorPartyId: user?.partyId ?? session.partyId ?? null,
                     permissions: user?.permissions || null,
+                    effectivePermissions: effectiveAccess?.effectivePermissions,
+                    moduleVisibility: effectiveAccess?.moduleVisibility,
                   }
                 : null
             }

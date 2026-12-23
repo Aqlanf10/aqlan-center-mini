@@ -21,6 +21,7 @@ import { isAdmin } from "@/lib/roles";
 import { clinicDateString } from "@/lib/schedule";
 import { requireSession } from "@/lib/session";
 import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
+import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -138,6 +139,9 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
   if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canEditPatient"))) {
     return staffRolePermissionDenied(session.role, "canEditPatient");
   }
+  if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canViewPatients"))) {
+    return receptionPermissionDenied("canViewPatients");
+  }
   const blocked = await doctorBlocked(id, true);
   if (blocked) {
     return NextResponse.json({ message: blocked }, { status: blocked.includes("جلسة") ? 401 : 403 });
@@ -154,6 +158,23 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
   const today = clinicDateString(new Date(), CLINIC_TIME_ZONE);
   const current = await getPatientFile(id).catch(() => null);
   if (!current) return NextResponse.json({ message: "لا يوجد مريض بهذا الرقم." }, { status: 404 });
+
+  if (session.role === "reception") {
+    if (
+      (source.medicalAlert !== undefined && String(source.medicalAlert ?? "") !== String(current.patient.medicalAlert ?? "")) ||
+      (source.note !== undefined && String(source.note ?? "") !== String(current.patient.note ?? ""))
+    ) {
+      return NextResponse.json(
+        { message: "التنبيه الطبي والملاحظات السريرية خارج صلاحيات الاستقبال." },
+        { status: 403 },
+      );
+    }
+    if (source.fullName !== undefined && String(source.fullName).trim() !== current.patient.fullName.trim()) {
+      if (!(await hasLiveReceptionPermission(session, "canEditPatientName"))) {
+        return receptionPermissionDenied("canEditPatientName");
+      }
+    }
+  }
 
   const merged = {
     fullName: source.fullName ?? current.patient.fullName,

@@ -14,6 +14,7 @@ import { useDoctorEditors } from "./DoctorPermissionEditor";
 import DoctorSchedulingPermissions from "@/components/settings/DoctorSchedulingPermissions";
 import { StaffFinanceEditor } from "@/components/settings/staff-finance-editor";
 import RolePermissionsEditor from "@/components/settings/RolePermissionsEditor";
+import ModuleVisibilitySection from "@/components/settings/ModuleVisibilitySection";
 import {
   RECEPTION_DEFERRED_OR_BLOCKED_NOTES,
   RECEPTION_EDITOR_KEYS,
@@ -67,6 +68,8 @@ export default function StaffPermissionsSection({ onClose, onEditReception, onNa
   const [labNavigationBlocked, setLabNavigationBlocked] = useState(false);
   const [financeNavigationBlocked, setFinanceNavigationBlocked] = useState(false);
   const [roleGrantsBlocked, setRoleGrantsBlocked] = useState(false);
+  const [moduleVisibilityBlocked, setModuleVisibilityBlocked] = useState(false);
+  const [moduleVisibilityRevision, setModuleVisibilityRevision] = useState(0);
   const [roleAuditRevision, setRoleAuditRevision] = useState(0);
   const [reload, setReload] = useState(0);
   const [openingProfile, setOpeningProfile] = useState(false);
@@ -108,7 +111,7 @@ export default function StaffPermissionsSection({ onClose, onEditReception, onNa
   const hasDefaultDiff = draft && view?.id === activeReceptionId ? keys.some((key) => draft[key] !== RECEPTION_PERMISSION_DEFAULTS[key]) : false;
   const normalizedCapQuery = capabilityQuery.trim().toLowerCase();
   const navigationBlocked = openingProfile || busy || auditLoading || changes.length > 0 ||
-    roleGrantsBlocked || financeNavigationBlocked || labNavigationBlocked || doctorFinanceBlocked ||
+    roleGrantsBlocked || moduleVisibilityBlocked || financeNavigationBlocked || labNavigationBlocked || doctorFinanceBlocked ||
     orthoBlocked || documentNavigationBlocked || patientNavigationBlocked;
   useLayoutEffect(() => {
     onNavigationBlockedChange?.(navigationBlocked);
@@ -121,6 +124,7 @@ export default function StaffPermissionsSection({ onClose, onEditReception, onNa
     if (id === selectedId || navigationBlocked) return;
     setSelectedId(id);
     setRoleAuditRevision(0);
+    setModuleVisibilityRevision(0);
     setView(null);
     setAudit(null);
     setDraft(null);
@@ -305,6 +309,22 @@ export default function StaffPermissionsSection({ onClose, onEditReception, onNa
               ))}
             </div>}
             {selected && (
+              <ModuleVisibilitySection
+                key={`module-visibility-${selected.id}`}
+                staffId={selected.id}
+                role={selected.role}
+                displayName={selected.displayName}
+                tab="permissions"
+                refreshRevision={roleAuditRevision + reload}
+                onNavigationBlockedChange={setModuleVisibilityBlocked}
+                onSaved={() => {
+                  setModuleVisibilityRevision((n) => n + 1);
+                  if (activeReceptionId !== null) setReload((n) => n + 1);
+                  else setRoleAuditRevision((n) => n + 1);
+                }}
+              />
+            )}
+            {selected && (
               <details open id="staff-ortho-permissions" className="scroll-mt-4 rounded-xl border border-blue-200 bg-white p-4">
                 <summary className="cursor-pointer font-bold text-navy-900">صلاحيات وحدة تقويم الأسنان</summary>
                 <div className="mt-3">
@@ -318,7 +338,7 @@ export default function StaffPermissionsSection({ onClose, onEditReception, onNa
             )}
             {selected && activeReceptionId === null && (
               <RolePermissionsEditor
-                key={`role-grants-${selected.id}`}
+                key={`role-grants-${selected.id}-${moduleVisibilityRevision}`}
                 staffId={selected.id}
                 role={selected.role as ManagedStaffRole}
                 tab="permissions"
@@ -517,6 +537,17 @@ export default function StaffPermissionsSection({ onClose, onEditReception, onNa
             </details>
             </div>
             <div id="staff-history-panel" role="tabpanel" aria-labelledby="staff-history-tab" hidden={tab !== "history"} className="space-y-3">
+              {selected && (
+                <ModuleVisibilitySection
+                  key={`module-visibility-history-${selected.id}-${moduleVisibilityRevision}`}
+                  staffId={selected.id}
+                  role={selected.role}
+                  displayName={selected.displayName}
+                  tab="history"
+                  historyActive={tab === "history"}
+                  refreshRevision={moduleVisibilityRevision}
+                />
+              )}
               {selected && activeReceptionId === null && (
                 <RolePermissionsEditor
                   key={`role-history-${selected.id}-${roleAuditRevision}`}

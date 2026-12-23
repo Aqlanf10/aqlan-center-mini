@@ -5,6 +5,7 @@ import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
 import { requireSession } from "@/lib/session";
 import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import {
   listAttendanceRecords,
   recordAttendancePunch,
@@ -25,6 +26,9 @@ export async function GET(request: Request) {
   }
   if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canManageHrAttendance"))) {
     return receptionPermissionDenied("canManageHrAttendance");
+  }
+  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canManageHrAttendance"))) {
+    return staffRolePermissionDenied(session.role, "canManageHrAttendance");
   }
 
   const url = new URL(request.url);
@@ -51,6 +55,9 @@ export async function POST(request: Request) {
   }
   if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canManageHrAttendance"))) {
     return receptionPermissionDenied("canManageHrAttendance");
+  }
+  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canManageHrAttendance"))) {
+    return staffRolePermissionDenied(session.role, "canManageHrAttendance");
   }
 
   let body: unknown;

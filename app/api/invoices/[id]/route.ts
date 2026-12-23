@@ -11,6 +11,7 @@ import {
 import { canHandleMoney, canViewMoney, isAdmin } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
 import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -42,6 +43,12 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
   }
   if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canViewInvoices"))) {
     return receptionPermissionDenied("canViewInvoices");
+  }
+  if (
+    (session.role === "admin" || session.role === "cashier" || session.role === "accountant") &&
+    !(await hasLiveStaffRolePermission(session, "canViewInvoices"))
+  ) {
+    return staffRolePermissionDenied(session.role, "canViewInvoices");
   }
   try {
     const invoice = await getInvoice(id);
@@ -105,11 +112,22 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
   if (status === "open" && !["admin", "reception"].includes(session.role)) {
     return NextResponse.json({ message: "لا تملك صلاحية تغيير حالة الفاتورة." }, { status: 403 });
   }
+  if (status === "open") {
+    if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canCreateInvoices"))) {
+      return receptionPermissionDenied("canCreateInvoices");
+    }
+    if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canCreateInvoices"))) {
+      return staffRolePermissionDenied(session.role, "canCreateInvoices");
+    }
+  }
   if (status === "paid" && !isAdmin(session.role)) {
     return NextResponse.json(
       { message: "سداد الفاتورة يتم تلقائياً عبر تسجيل سند قبض بالصندوق." },
       { status: 403 },
     );
+  }
+  if (status === "paid" && !(await hasLiveStaffRolePermission(session, "canCollectPayments"))) {
+    return staffRolePermissionDenied(session.role, "canCollectPayments");
   }
 
   try {

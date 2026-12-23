@@ -5,6 +5,7 @@ import { putFile, storageStatus } from "@/lib/files";
 import { canHandleMoney } from "@/lib/roles";
 import { DEFAULT_MAX_BYTES, validateUpload } from "@/lib/storage";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import { bodyErrorResponse, readBoundedFormData } from "@/lib/http-body";
 import { UPLOAD_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { contentMatchesMimeType, SIGNATURE_MISMATCH_MESSAGE } from "@/lib/magic-bytes";
@@ -34,6 +35,12 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
   const session = await requireSession();
   if (!session) return denied();
   if (!canReadExpenseVoucher(session)) return forbidden();
+  if (
+    (session.role === "admin" || session.role === "cashier" || session.role === "accountant") &&
+    !(await hasLiveStaffRolePermission(session, "canViewExpenses"))
+  ) {
+    return staffRolePermissionDenied(session.role, "canViewExpenses");
+  }
   const expenseId = await expenseIdFrom(context);
   if (!expenseId) return NextResponse.json({ message: "رقم السند غير صالح." }, { status: 400 });
   try {

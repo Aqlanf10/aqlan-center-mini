@@ -3,6 +3,7 @@ import { isRetiredCollectionKey, retiredCollectionRefusal } from "@/lib/collecti
 import { parseSimilarCollectionReviewHeader, similarCollectionRefusal, SimilarCollectionReviewRequired, SIMILAR_COLLECTION_REVIEW_HEADER } from "@/lib/similar-collection";
 import { NextResponse } from "next/server";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { isCurrency, parseAmount } from "@/lib/money";
@@ -15,6 +16,9 @@ export async function POST(request:Request,context:{params:Promise<{id:string;ar
     return NextResponse.json({ message: COLLECTION_SCOPE_MESSAGE }, { status: 403 });
   }
   if(!["admin","reception"].includes(session.role))return NextResponse.json({message:"التحصيل للإدارة والاستقبال."},{status:403});
+  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canCollectPayments"))) {
+    return staffRolePermissionDenied(session.role, "canCollectPayments");
+  }
   try{
     const body=await readJsonBody(request,JSON_BODY_LIMIT_BYTES);const params=await context.params;
     if(!body||typeof body!=="object"||Array.isArray(body))throw new DebtRepaymentError("invalid","طلب غير صالح.");

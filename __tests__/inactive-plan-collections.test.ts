@@ -13,6 +13,11 @@ const dedicated = await import("../app/api/plans/[id]/route");
 
 beforeAll(async () => {
   await db.ensureSchema();
+  await db.getPool().query(
+    `INSERT INTO users (username, display_name, password_hash, role, is_active)
+     VALUES ('inactive-plan-test', 'اختبار الخطط المغلقة', 'test-hash', 'admin', true)
+     ON CONFLICT (username) DO UPDATE SET role = 'admin', is_active = true`,
+  );
   await db.openShift({ openedBy: "inactive-plan-test", opening: { YER: 0, SAR: 0, USD: 0 } });
 }, 60_000);
 afterAll(async () => { await db.resetPoolForTesting(); });

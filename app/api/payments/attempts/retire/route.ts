@@ -1,6 +1,7 @@
 import { CollectionScopeDenied, COLLECTION_SCOPE_MESSAGE } from "@/lib/reception-collection-scope";
 import { NextResponse } from "next/server";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { canHandleMoney } from "@/lib/roles";
@@ -15,7 +16,12 @@ export async function POST(request: Request) {
   if (session.role === "reception" && session.canCollectPayments !== true) {
     return NextResponse.json({ message: COLLECTION_SCOPE_MESSAGE }, { status: 403 });
   }
-  if (!canHandleMoney(session.role)) return NextResponse.json({ message: "التحقق من محاولة التحصيل للإدارة والاستقبال والصندوق." }, { status: 403 });
+  if (!canHandleMoney(session.role) || (session.role === "cashier" && !session.financeAccess?.collectPayments)) {
+    return NextResponse.json({ message: "التحقق من محاولة التحصيل للإدارة والاستقبال والصندوق." }, { status: 403 });
+  }
+  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canCollectPayments"))) {
+    return staffRolePermissionDenied(session.role, "canCollectPayments");
+  }
   try {
     const body = await readJsonBody(request, JSON_BODY_LIMIT_BYTES);
     const fields = body && typeof body === "object" && !Array.isArray(body) ? body as Record<string, unknown> : {};
