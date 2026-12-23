@@ -71,6 +71,14 @@ try {
      ON CONFLICT (singleton) DO UPDATE
        SET operating_mode = 'sandbox_test', allow_in_person_channel = TRUE`,
   );
+  await db.getPool().query(
+    `INSERT INTO patient_portal_staff_grants (
+       user_id, can_manage_portal, can_issue_activation, can_issue_reset, can_preview_portal
+     ) VALUES ($1, TRUE, TRUE, TRUE, TRUE)
+     ON CONFLICT (user_id) DO UPDATE
+       SET can_manage_portal = TRUE, can_issue_activation = TRUE, can_issue_reset = TRUE, can_preview_portal = TRUE`,
+    [adminRow.id],
+  );
   const adminSession = {
     userId: adminRow.id,
     username: adminRow.username,
@@ -120,7 +128,11 @@ try {
   });
   const activationUrl = activation.inPersonUrl ?? activation.sandboxUrl ?? "";
   const activationToken = activationUrl ? new URL(activationUrl).searchParams.get("token") : null;
-  check("إصدار رابط التفعيل الحضوري أحادي الاستخدام نجح", activation.ok === true && Boolean(activationToken));
+  check(
+    "إصدار رابط التفعيل الحضوري أحادي الاستخدام نجح",
+    activation.ok === true && Boolean(activationToken),
+    activation.ok ? "" : `${activation.status}: ${activation.message}`,
+  );
 
   const redeemed = activationToken
     ? await portalSecurity.redeemPortalActionToken({
