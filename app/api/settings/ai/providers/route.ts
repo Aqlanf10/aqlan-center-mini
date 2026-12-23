@@ -28,14 +28,17 @@ export async function GET() {
     const configs = await listAiProviders();
     const providers = configs.map(toAiProviderView);
 
-    return NextResponse.json({
-      providers,
-      presets: AI_PROVIDER_PRESETS,
-    });
-  } catch (err) {
     return NextResponse.json(
-      { message: `تعذّر تحميل مزودي الذكاء الاصطناعي: ${(err as Error).message}` },
-      { status: 500 },
+      {
+        providers,
+        presets: AI_PROVIDER_PRESETS,
+      },
+      { headers: { "Cache-Control": "private, no-store" } },
+    );
+  } catch {
+    return NextResponse.json(
+      { message: "تعذّر تحميل مزودي الذكاء الاصطناعي. أعد المحاولة لاحقًا." },
+      { status: 500, headers: { "Cache-Control": "private, no-store" } },
     );
   }
 }
@@ -65,14 +68,17 @@ export async function POST(request: Request) {
 
   try {
     const saved = await saveAiProvider(input, session.username, session.role);
-    return NextResponse.json({
-      ok: true,
-      provider: toAiProviderView(saved),
-    });
-  } catch (err) {
     return NextResponse.json(
-      { message: `تعذّر حفظ المزود: ${(err as Error).message}` },
-      { status: 500 },
+      {
+        ok: true,
+        provider: toAiProviderView(saved),
+      },
+      { headers: { "Cache-Control": "private, no-store" } },
+    );
+  } catch {
+    return NextResponse.json(
+      { message: "تعذّر حفظ مزود الذكاء الاصطناعي. أعد المحاولة لاحقًا." },
+      { status: 500, headers: { "Cache-Control": "private, no-store" } },
     );
   }
 }

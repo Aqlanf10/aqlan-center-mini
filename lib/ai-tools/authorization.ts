@@ -76,7 +76,7 @@ export async function resolvePatientForTool(
   const rawNumber = typeof params.patientNumber === "string" ? params.patientNumber.trim() : "";
   if (rawNumber) {
     const normNum = rawNumber.toUpperCase();
-    const matches = await searchPatients(rawNumber, 8, scopeId).catch(() => []);
+    const matches = await searchPatients(rawNumber, 25, scopeId).catch(() => []);
     const exact = matches.filter((m) => {
       const pn = (m.patientNumber || "").toUpperCase();
       if (pn === normNum) return true;

@@ -30,8 +30,16 @@ function secret(): string {
   return value;
 }
 
+let cachedDerivedKey: { rawSecret: string; key: Buffer } | null = null;
+
 function derivedKey(): Buffer {
-  return scryptSync(secret(), KEY_SALT, KEY_LENGTH);
+  const current = secret();
+  if (cachedDerivedKey && cachedDerivedKey.rawSecret === current) {
+    return cachedDerivedKey.key;
+  }
+  const key = scryptSync(current, KEY_SALT, KEY_LENGTH);
+  cachedDerivedKey = { rawSecret: current, key };
+  return key;
 }
 
 /** شكل النص المخزَّن: iv.tag.ciphertext — كلها base64url. */

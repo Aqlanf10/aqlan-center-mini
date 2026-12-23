@@ -43,23 +43,22 @@ async function currentSession(payload: SessionPayload | null, client?: DbClient)
  */
 export async function readSessionPayload(): Promise<SessionPayload | null> {
   try {
+    const headerList = await headers();
+    const authHeader = headerList.get("authorization")?.trim() ?? "";
+    if (/^bearer\s+/i.test(authHeader)) {
+      const token = authHeader.replace(/^bearer\s+/i, "").trim();
+      return token ? readSessionToken(token) : null;
+    }
+  } catch {
+    // تجاهل الأخطاء عند استدعاء headers خارج سياق الطلب
+  }
+
+  try {
     const store = await cookies();
     const cookieSession = readSessionToken(store.get(SESSION_COOKIE)?.value);
     if (cookieSession) return cookieSession;
   } catch {
     // تجاهل أخطاء قراءة الكوكيز
-  }
-
-  try {
-    const headerList = await headers();
-    const authHeader = headerList.get("authorization");
-    if (authHeader && authHeader.startsWith("Bearer ")) {
-      const token = authHeader.slice(7).trim();
-      const session = readSessionToken(token);
-      if (session) return session;
-    }
-  } catch {
-    // تجاهل الأخطاء عند استدعاء headers خارج سياق الطلب
   }
 
   return null;

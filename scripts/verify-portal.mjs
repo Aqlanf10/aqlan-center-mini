@@ -52,10 +52,33 @@ try {
   await admin.query(`CREATE DATABASE ${temporary}`);
   const db = await import("../lib/db.ts");
   const portal = await import("../lib/portal.ts");
+  const portalSecurity = await import("../lib/portal-security.ts");
   const auth = await import("../lib/auth.ts");
   await db.ensureSchema();
 
-  // ── التمهيد: مريضان، فاتورة ل الأول، مواعيد الأول (قادم، ملغى، ماضٍ) ──
+  // تهيئة مدير وحالة الاختبار المعزول للبوابة على القاعدة المؤقتة
+  const adminHash = await auth.hashPassword("PortalVerifyAdmin#2026");
+  const { rows: [adminRow] } = await db.getPool().query(
+    `INSERT INTO users (username, password_hash, role, display_name, is_active)
+     VALUES ('portal_verifier_admin', $1, 'admin', 'فاحص البوابة', TRUE)
+     ON CONFLICT (username) DO UPDATE SET is_active = TRUE
+     RETURNING id, username, role`,
+    [adminHash],
+  );
+  await db.getPool().query(
+    `INSERT INTO patient_portal_settings (singleton, operating_mode, allow_in_person_channel)
+     VALUES (TRUE, 'sandbox_test', TRUE)
+     ON CONFLICT (singleton) DO UPDATE
+       SET operating_mode = 'sandbox_test', allow_in_person_channel = TRUE`,
+  );
+  const adminSession = {
+    userId: adminRow.id,
+    username: adminRow.username,
+    role: "admin",
+    expiresAt: Date.now() + 3_600_000,
+  };
+
+  // ── التمهيد: مريضان، فاتورة للأول، مواعيد الأول (قادم، ملغى، ماضٍ) ──
   const patient1 = await db.createPatient({
     fullName: "صاحب البوابة", phone: "+967777000001", altPhone: null,
     gender: "male", birthYear: 1990, address: null, medicalAlert: null, note: null,
@@ -79,13 +102,39 @@ try {
   });
   const past = await db.createAppointment({ patientId: patient1.id, date: addDays(-5), time: "09:00", durationMinutes: 30, note: null });
 
-  // ── ١) الدخول ──
+  // ── ١) الدخول (إيقاف المسار القديم وتفعيل المسار المعتمد باسم المستخدم وكلمة المرور) ──
   const wrongNumber = await db.portalLogin("+967777000001", "P-XXXX");
   check("رقم ملف خاطئ لا يدخل", wrongNumber === null);
   const wrongPhone = await db.portalLogin("+967777099999", patient1.patientNumber);
   check("هاتف لا يملكه لا يدخل حتى لو عرف رقم الملف", wrongPhone === null);
-  const ok = await db.portalLogin("+967777000001", patient1.patientNumber);
-  check("العاملان الصحيحان يدخلان", ok != null && ok.patient.id === patient1.id, ok?.patient.patientNumber);
+  const legacyDisabled = await db.portalLogin("+967777000001", patient1.patientNumber);
+  check("الدخول القديم بالهاتف ورقم الملف موقوف نهائيًا", legacyDisabled === null);
+
+  const activation = await portalSecurity.issuePortalActivation({
+    actorSession: adminSession,
+    patientId: patient1.id,
+    loginName: "portal.verify1",
+    deliveryChannel: "in_person",
+    verificationNote: "تحقق حضوري من هوية المريض في فحص البوابة",
+    baseOrigin: "https://portal-verify.example",
+  });
+  const activationUrl = activation.inPersonUrl ?? activation.sandboxUrl ?? "";
+  const activationToken = activationUrl ? new URL(activationUrl).searchParams.get("token") : null;
+  check("إصدار رابط التفعيل الحضوري أحادي الاستخدام نجح", activation.ok === true && Boolean(activationToken));
+
+  const redeemed = activationToken
+    ? await portalSecurity.redeemPortalActionToken({
+        rawToken: activationToken,
+        expectedMode: "activate",
+        newPassword: "PortalVerify#2026",
+      })
+    : { ok: false };
+  check("استرداد رمز التفعيل وتعيين كلمة المرور نجح", redeemed.ok === true && redeemed.patientId === patient1.id);
+
+  const wrongPass = await portalSecurity.authenticatePortalAccountWithPolicy("portal.verify1", "WrongPass#9999");
+  check("كلمة المرور الخاطئة مرفوضة", wrongPass.ok === false);
+  const ok = await portalSecurity.authenticatePortalAccountWithPolicy("portal.verify1", "PortalVerify#2026");
+  check("اسم المستخدم وكلمة المرور الصحيحان يدخلان", ok.ok === true && ok.patientId === patient1.id, ok.ok ? ok.patientNumber : ok.reason);
 
   // ── ٢) العزل التوقيعي ──
   check("كوكي البوابة غير كوكي الطاقم", portal.PORTAL_COOKIE !== auth.SESSION_COOKIE);

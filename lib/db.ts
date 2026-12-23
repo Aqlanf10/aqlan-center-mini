@@ -3362,6 +3362,7 @@ export async function searchPatients(
       AND ${sqlExcludeTrashedPatient("patients.id")}
       ${doctorFilter}
       ORDER BY CASE WHEN lower(patient_number) = lower($2) THEN 0
+                    WHEN lower(patient_number) LIKE ('%-' || lower($2)) THEN 0
                     WHEN ${normalizedSql("full_name")} LIKE $3 ESCAPE '!' THEN 1
                     ELSE 2 END,
                full_name

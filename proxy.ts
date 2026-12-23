@@ -191,8 +191,8 @@ function mutationGuardVerdict(request: NextRequest): string | null {
   if (!pathname.startsWith("/api/")) return null;
   if (!MUTATION_METHODS.has(request.method)) return null;
 
-  const authorization = request.headers.get("authorization") ?? "";
-  if (authorization.toLowerCase().startsWith("bearer ")) return null;
+  const authorization = (request.headers.get("authorization") ?? "").trim();
+  if (/^bearer\s+/i.test(authorization)) return null;
 
   // أي جلسة مبنية على كوكي — طاقم أو بوابة أو عرض بوابة إداري — ترفع سقف التشدد:
   // صاحب الجلسة يمكن استدراجه من موقع آخر، وذاكرته تحمل الكوكي معه.

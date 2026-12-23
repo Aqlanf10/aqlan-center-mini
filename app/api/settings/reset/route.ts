@@ -71,14 +71,19 @@ export async function GET() {
 export async function POST(request: Request) {
   const auth = await adminSession();
   if (auth.error) return auth.error;
-  const limit = await consumeSecurityLimit({
-    scope: "clinic-reset",
-    identifier: String(auth.session.userId),
-    headers: request.headers,
-    maximum: 5,
-    windowMinutes: 15,
-    failClosed: true,
-  });
+  let limit: Awaited<ReturnType<typeof consumeSecurityLimit>>;
+  try {
+    limit = await consumeSecurityLimit({
+      scope: "clinic-reset",
+      identifier: String(auth.session.userId),
+      headers: request.headers,
+      maximum: 5,
+      windowMinutes: 15,
+      failClosed: true,
+    });
+  } catch {
+    return noStore({ message: "تعذّر التحقق من حدّ المحاولات مؤقتًا. أعد المحاولة لاحقًا." }, 503);
+  }
   if (!limit.allowed) {
     return NextResponse.json(
       { message: `محاولات كثيرة. أعد المحاولة بعد ${Math.max(1, Math.ceil(limit.retryAfterSeconds / 60))} دقيقة.` },

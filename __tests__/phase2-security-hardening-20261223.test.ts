@@ -119,3 +119,39 @@ describe("Private AI Inference container hardening", () => {
     expect(entrypoint).toContain("ALLOW_UNAUTHENTICATED_LOCAL_LLM");
   });
 });
+
+describe("Phase 3 low-severity hardening (L-4 secretbox cache, L-5 archive cap)", () => {
+  it("encrypts/decrypts consistently across cached key and re-derives on SESSION_SECRET rotation", async () => {
+    const { encryptSecret, decryptSecret } = await import("../lib/secretbox");
+    const prev = process.env.SESSION_SECRET;
+    try {
+      process.env.SESSION_SECRET = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+      const cipherA = encryptSecret("clinic-api-key-1");
+      expect(decryptSecret(cipherA)).toBe("clinic-api-key-1");
+      // Second call uses cached key
+      expect(decryptSecret(cipherA)).toBe("clinic-api-key-1");
+
+      // Rotating SESSION_SECRET must invalidate old key and fail decryption
+      process.env.SESSION_SECRET = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+      expect(() => decryptSecret(cipherA)).toThrow();
+      const cipherB = encryptSecret("clinic-api-key-2");
+      expect(decryptSecret(cipherB)).toBe("clinic-api-key-2");
+    } finally {
+      if (prev === undefined) delete process.env.SESSION_SECRET;
+      else process.env.SESSION_SECRET = prev;
+    }
+  });
+
+  it("rejects gzip archives that exceed maxUncompressedBytes in readTarGzEntries", async () => {
+    const { gzipSync } = await import("node:zlib");
+    const os = await import("node:os");
+    const { readTarGzEntries } = await import("../lib/restore/archive");
+    const tmpFile = path.join(os.tmpdir(), `aqlan-bomb-test-${Date.now()}.tar.gz`);
+    try {
+      fs.writeFileSync(tmpFile, gzipSync(Buffer.alloc(4096, 0x41)));
+      await expect(readTarGzEntries(tmpFile, 1024)).rejects.toThrow(/الحد الأقصى/);
+    } finally {
+      if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
+    }
+  });
+});

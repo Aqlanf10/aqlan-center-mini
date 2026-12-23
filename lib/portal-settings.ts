@@ -205,8 +205,22 @@ export async function readPortalSettings(options?: {
   client?: import("./db").DbClient;
   forUpdate?: boolean;
 }): Promise<PortalSettingsConfig> {
+  const rawDbUrl = (
+    process.env.DATABASE_URL ||
+    process.env.POSTGRES_URL ||
+    process.env.POSTGRES_PRISMA_URL ||
+    process.env.POSTGRES_URL_NON_POOLING ||
+    ""
+  ).trim().toLowerCase();
+  const isCiPlaceholderUrl =
+    rawDbUrl.includes("127.0.0.1:5432/aqlan_center_ci") ||
+    rawDbUrl.includes("ci:ci@") ||
+    rawDbUrl.includes("ci-placeholder") ||
+    rawDbUrl.includes("ep-ci-placeholder");
   const hasDbBackend = Boolean(
-    options?.client || process.env.DATABASE_URL?.trim() || process.env.USE_LOCAL_DB === "true",
+    options?.client ||
+      process.env.USE_LOCAL_DB === "true" ||
+      (rawDbUrl && !isCiPlaceholderUrl),
   );
   let row: PortalSettingsRow | undefined;
   if (hasDbBackend) {
