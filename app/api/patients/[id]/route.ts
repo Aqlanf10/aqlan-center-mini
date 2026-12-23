@@ -166,13 +166,41 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
     ) {
       return NextResponse.json(
         { message: "التنبيه الطبي السريري خارج صلاحيات الاستقبال." },
-        { status: 403 },
+        { status: 403, headers: { "Cache-Control": "private, no-store" } },
       );
     }
-    if (source.fullName !== undefined && String(source.fullName).trim() !== current.patient.fullName.trim()) {
-      if (!(await hasLiveReceptionPermission(session, "canEditPatientName"))) {
-        return receptionPermissionDenied("canEditPatientName");
-      }
+    if (
+      source.note !== undefined &&
+      String(source.note ?? "") !== String(current.patient.note ?? "")
+    ) {
+      return NextResponse.json(
+        { message: "الملاحظة السريرية في ملف المريض خارج صلاحيات الاستقبال." },
+        { status: 403, headers: { "Cache-Control": "private, no-store" } },
+      );
+    }
+    const nameChanged =
+      source.fullName !== undefined &&
+      String(source.fullName).trim() !== current.patient.fullName.trim();
+    if (nameChanged && !(await hasLiveReceptionPermission(session, "canEditPatientName"))) {
+      return receptionPermissionDenied("canEditPatientName");
+    }
+    const adminFieldsChanged =
+      (source.phone !== undefined && String(source.phone ?? "") !== String(current.patient.phone ?? "")) ||
+      (source.altPhone !== undefined && String(source.altPhone ?? "") !== String(current.patient.altPhone ?? "")) ||
+      (source.gender !== undefined && String(source.gender ?? "") !== String(current.patient.gender ?? "")) ||
+      (source.birthYear !== undefined && String(source.birthYear ?? "") !== String(current.patient.birthYear ?? "")) ||
+      (source.birthDate !== undefined && String(source.birthDate ?? "") !== String(current.patient.birthDate ?? "")) ||
+      (source.address !== undefined && String(source.address ?? "") !== String(current.patient.address ?? "")) ||
+      (source.guardianName !== undefined && String(source.guardianName ?? "") !== String(current.patient.guardianName ?? "")) ||
+      (source.guardianPhone !== undefined && String(source.guardianPhone ?? "") !== String(current.patient.guardianPhone ?? "")) ||
+      (source.nationalId !== undefined && String(source.nationalId ?? "") !== String(current.patient.nationalId ?? "")) ||
+      (source.referralSource !== undefined && String(source.referralSource ?? "") !== String(current.patient.referralSource ?? "")) ||
+      (source.referredBy !== undefined && String(source.referredBy ?? "") !== String(current.patient.referredBy ?? "")) ||
+      source.email !== undefined ||
+      source.preferredChannel !== undefined ||
+      source.flags !== undefined;
+    if ((adminFieldsChanged || !nameChanged) && !(await hasLiveReceptionPermission(session, "canAddPatient"))) {
+      return receptionPermissionDenied("canAddPatient");
     }
   }
 

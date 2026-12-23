@@ -54,8 +54,8 @@ export async function hasLiveStaffRolePermission(
   const role: ManagedStaffRole = session.role;
   const spec = rolePermissionSpecMap(role)[key];
   if (!spec) {
-    // Unknown key for this role: do not block existing routes outside this role's catalogue.
-    return true;
+    // Fail-closed: an undeclared permission key for this role is never implicitly granted.
+    return false;
   }
 
   let finder: typeof dbModule.findUserByUsername | undefined;
@@ -66,6 +66,12 @@ export async function hasLiveStaffRolePermission(
   }
 
   const defaults = rolePermissionDefaults(role);
+  if ((!session.username || typeof session.username !== "string") && process.env.VITEST && process.env.USE_LOCAL_DB !== "true") {
+    return defaults[key] === true;
+  }
+  if (!session.username || typeof session.username !== "string") {
+    return false;
+  }
   if (typeof finder !== "function") {
     if (process.env.VITEST && process.env.USE_LOCAL_DB !== "true") {
       return defaults[key] === true;

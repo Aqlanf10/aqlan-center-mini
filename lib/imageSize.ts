@@ -76,6 +76,45 @@ function webpSize(bytes: Buffer): ImageSize | null {
   return null;
 }
 
+/** BMP: BITMAPCOREHEADER (12) أو BITMAPINFOHEADER (>=40). */
+function bmpSize(bytes: Buffer): ImageSize | null {
+  if (bytes.length < 26 || bytes[0] !== 0x42 || bytes[1] !== 0x4d) return null;
+  const dibSize = bytes.readUInt32LE(14);
+  if (dibSize === 12) {
+    return { width: bytes.readUInt16LE(18), height: bytes.readUInt16LE(20) };
+  }
+  if (dibSize >= 40) {
+    return { width: bytes.readInt32LE(18), height: Math.abs(bytes.readInt32LE(22)) };
+  }
+  return null;
+}
+
+/** TIFF: قراءة وسمي ImageWidth (256) وImageLength (257) من أول IFD. */
+function tiffSize(bytes: Buffer): ImageSize | null {
+  if (bytes.length < 12) return null;
+  const le = bytes[0] === 0x49 && bytes[1] === 0x49 && bytes[2] === 0x2a && bytes[3] === 0x00;
+  const be = bytes[0] === 0x4d && bytes[1] === 0x4d && bytes[2] === 0x00 && bytes[3] === 0x2a;
+  if (!le && !be) return null;
+  const read16 = (at: number) => (le ? bytes.readUInt16LE(at) : bytes.readUInt16BE(at));
+  const read32 = (at: number) => (le ? bytes.readUInt32LE(at) : bytes.readUInt32BE(at));
+  const ifd = read32(4);
+  if (ifd < 8 || ifd + 2 > bytes.length) return null;
+  const count = read16(ifd);
+  let width = 0;
+  let height = 0;
+  for (let i = 0; i < count; i++) {
+    const entry = ifd + 2 + i * 12;
+    if (entry + 12 > bytes.length) break;
+    const tag = read16(entry);
+    const type = read16(entry + 2);
+    const val = type === 3 ? read16(entry + 8) : read32(entry + 8);
+    if (tag === 256) width = val;
+    else if (tag === 257) height = val;
+    if (width > 0 && height > 0) return { width, height };
+  }
+  return null;
+}
+
 /**
  * أبعاد الصورة، أو `null` لما لا يُقرأ.
  *
@@ -83,7 +122,7 @@ function webpSize(bytes: Buffer): ImageSize | null {
  * تبقى بلا أبعاد فيُحسب عليها كما كان. والرفضُ هنا كان سيمنع رفع مستندٍ سليم.
  */
 export function imageSize(bytes: Buffer): ImageSize | null {
-  const size = pngSize(bytes) ?? jpegSize(bytes) ?? webpSize(bytes);
+  const size = pngSize(bytes) ?? jpegSize(bytes) ?? webpSize(bytes) ?? bmpSize(bytes) ?? tiffSize(bytes);
   if (!size) return null;
   if (!Number.isInteger(size.width) || !Number.isInteger(size.height)) return null;
   if (size.width <= 0 || size.height <= 0) return null;

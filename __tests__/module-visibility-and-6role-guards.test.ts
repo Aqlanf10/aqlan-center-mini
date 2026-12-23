@@ -14,6 +14,7 @@ import {
   parseModuleVisibilityPatch,
 } from "../lib/module-visibility-revision";
 import { resolveEffectiveStaffAccess } from "../lib/effective-staff-access";
+import { hasLiveStaffRolePermission } from "../lib/staff-role-permissions-server";
 import { canUseAiChat } from "../lib/roles";
 
 describe("14-module visibility catalog and strict separation from operation permissions", () => {
@@ -229,5 +230,26 @@ describe("resolveEffectiveStaffAccess across all 6 roles", () => {
     );
     expect(acc.effectivePermissions.canViewClinicFinance).toBe(false);
     expect(acc.financeAccess?.viewReports).toBe(false);
+  });
+
+  it("hasLiveStaffRolePermission fails closed for unknown or undeclared keys on any managed role", async () => {
+    expect(
+      await hasLiveStaffRolePermission(
+        { userId: 2, username: "syn_asst", role: "assistant" },
+        "canViewAppointments",
+      ),
+    ).toBe(false);
+    expect(
+      await hasLiveStaffRolePermission(
+        { userId: 3, username: "syn_cash", role: "cashier" },
+        "canCompletelyMadeUpKey",
+      ),
+    ).toBe(false);
+    expect(
+      await hasLiveStaffRolePermission(
+        { userId: 4, username: "syn_admin", role: "admin" },
+        "canNonExistentAdminKey",
+      ),
+    ).toBe(false);
   });
 });

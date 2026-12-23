@@ -25,8 +25,10 @@ const denied = () =>
 export async function POST(request: Request, context: { params: Promise<{ id: string }> }) {
   const session = await requireSession();
   if (!session) return denied();
-  if (session.role === "reception" && session.canCollectPayments !== true) {
-    return NextResponse.json({ message: COLLECTION_SCOPE_MESSAGE }, { status: 403 });
+  if (session.role === "reception") {
+    if (session.canCollectPayments !== true || !(await hasLiveReceptionPermission(session, "canCollectPayments"))) {
+      return receptionPermissionDenied("canCollectPayments");
+    }
   }
   if (!canHandleMoney(session.role) || (session.role === "cashier" && !session.financeAccess?.collectPayments)) {
     return NextResponse.json({ message: "التحصيل للإدارة والاستقبال." }, { status: 403 });
@@ -156,13 +158,13 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
 export async function PATCH(request: Request, context: { params: Promise<{ id: string }> }) {
   const session = await requireSession();
   if (!session) return denied();
-  if (session.role !== "admin" && session.role !== "reception") {
-    return NextResponse.json({ message: "تعديل حالة خطة العلاج للإدارة أو الاستقبال المخوّل فقط." }, { status: 403 });
+  if (session.role !== "admin") {
+    return NextResponse.json(
+      { message: "تعديل حالة خطة العلاج للإدارة المخوّلة فقط." },
+      { status: 403, headers: { "Cache-Control": "private, no-store" } },
+    );
   }
-  if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canViewPlans"))) {
-    return receptionPermissionDenied("canViewPlans");
-  }
-  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canEditPlans"))) {
+  if (!(await hasLiveStaffRolePermission(session, "canEditPlans"))) {
     return staffRolePermissionDenied(session.role, "canEditPlans");
   }
 

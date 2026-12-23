@@ -40,9 +40,14 @@ import {
   applyOrthoCoreCaseToWorkspace,
   buildOrthoCorePatientCase,
   buildPreviousCasesMedia,
+  buildUnlinkedPatientMedia,
   type LiveOrthoCaseSummary,
   type LivePatientDocument,
 } from "./orthocore/utils/caseAdapter";
+import {
+  PATIENT_DOCUMENTS_CHANGED_EVENT,
+  notifyPatientDocumentsChanged,
+} from "@/lib/patient-documents-events";
 import { OverviewTab } from "./orthocore/components/tabs/OverviewTab";
 import { QuestionnaireTab } from "./orthocore/components/tabs/QuestionnaireTab";
 import { ExamTab } from "./orthocore/components/tabs/ExamTab";
@@ -217,6 +222,18 @@ function PatientWorkspace({
     }
     return () => controller.abort();
   }, [patientId, canReadWorkspace, canViewPhotos, loadedTicket, needsExtendedWorkspace, documentsVersion]);
+
+  useEffect(() => {
+    if (!canViewPhotos || typeof window === "undefined") return;
+    const onDocsChanged = (event: Event) => {
+      const detail = (event as CustomEvent<{ patientId?: number }>).detail;
+      if (!detail?.patientId || detail.patientId === patientId) {
+        setDocumentsVersion((v) => v + 1);
+      }
+    };
+    window.addEventListener(PATIENT_DOCUMENTS_CHANGED_EVENT, onDocsChanged);
+    return () => window.removeEventListener(PATIENT_DOCUMENTS_CHANGED_EVENT, onDocsChanged);
+  }, [patientId, canViewPhotos]);
 
   const persistWorkspace = useCallback(async (next: OrthoWorkspaceRecord): Promise<{ ok: true } | { ok: false; message: string }> => {
     if (saveInFlight.current || next.patientId !== patientId) {
@@ -685,6 +702,15 @@ function PatientWorkspace({
     [liveDocs, liveCases, liveCase?.id, canViewPhotos],
   );
 
+  const unlinkedPatientDocs = useMemo(
+    () =>
+      buildUnlinkedPatientMedia({
+        liveDocs,
+        canViewPhotos,
+      }),
+    [liveDocs, canViewPhotos],
+  );
+
   const handleOrthoCoreUpdate = useCallback(
     (nextCase: PatientCase, timelineMsg?: { ar: string; en: string }) => {
       if (loadingWorkspace || workspaceReadError || !workspaceMatchesCase || loadedTicket !== loadTicket.current || saveInFlight.current) return;
@@ -1072,9 +1098,14 @@ function PatientWorkspace({
                 role={orthoRole}
                 activeCaseId={liveCase?.id ?? null}
                 previousCasesMedia={previousCasesMedia}
+                unlinkedPatientDocs={unlinkedPatientDocs}
                 scannerFor={scannerFor}
                 onChange={handleOrthoCoreUpdate}
                 onAppearanceSaved={() => setDocumentsVersion(version => version + 1)}
+                onDocumentLinked={() => {
+                  setDocumentsVersion(version => version + 1);
+                  notifyPatientDocumentsChanged({ patientId, reason: "classify" });
+                }}
               />
             )}
 

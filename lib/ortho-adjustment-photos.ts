@@ -36,9 +36,15 @@ export function normalizeCapturePhase(raw: string | null | undefined): CapturePh
   return "general";
 }
 
+import { detectUploadContentType } from "./magic-bytes";
+
 export function sniffAdjustmentImageType(
   bytes: Buffer,
 ): { ext: "jpg" | "png" | "webp"; mimeType: "image/jpeg" | "image/png" | "image/webp" } | null {
+  const detected = detectUploadContentType(bytes);
+  if (detected?.mimeType === "image/jpeg") return { ext: "jpg", mimeType: "image/jpeg" };
+  if (detected?.mimeType === "image/png") return { ext: "png", mimeType: "image/png" };
+  if (detected?.mimeType === "image/webp") return { ext: "webp", mimeType: "image/webp" };
   if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
     return { ext: "jpg", mimeType: "image/jpeg" };
   }

@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useContext, useEffect, useState, useCallback } from "react";
+import { createContext, useContext, useEffect, useState, useCallback, useRef } from "react";
 import type { Role } from "@/lib/roles";
 import type { DoctorPermissions } from "@/lib/doctor-permissions";
 import type { ModuleVisibilityKey } from "@/lib/module-visibility";
@@ -111,10 +111,12 @@ export function SessionProvider({ value, children }: {
 }) {
   const [session, setSessionState] = useState<SessionInfo | null>(() => value ?? null);
   const [ready, setReady] = useState(Boolean(value));
+  const sessionEpochRef = useRef(0);
 
   const setSession = useCallback((newSession: SessionInfo | null) => {
     /* الحالة في الذاكرة فقط — لا كتابة توكن ولا جلسة في localStorage.
        (وفيها يُنظَّف أي أثر قديم من نسخ سابقة — انظر التطبيع في التركيب.) */
+    sessionEpochRef.current += 1;
     setSessionState(newSession);
   }, []);
 
@@ -122,13 +124,14 @@ export function SessionProvider({ value, children }: {
     (patch: SessionAccessPatch, options?: { allowPrincipalChange?: boolean }) => {
       if (!patch || typeof patch !== "object") return;
       setSessionState((current) => {
-        if (
-          !options?.allowPrincipalChange &&
-          current?.username &&
-          patch.username &&
-          patch.username !== current.username
-        ) {
-          return current;
+        if (!options?.allowPrincipalChange) {
+          if (!current) return current;
+          if (patch.username && patch.username !== current.username) {
+            return current;
+          }
+          if (patch.role && patch.role !== current.role) {
+            return current;
+          }
         }
         const username = patch.username ?? current?.username;
         const role = patch.role ?? current?.role;
@@ -160,16 +163,22 @@ export function SessionProvider({ value, children }: {
   );
 
   const refreshSession = useCallback(async () => {
+    const epoch = ++sessionEpochRef.current;
     try {
       const response = await fetch("/api/auth/me", {
         cache: "no-store",
         headers: { Accept: "application/json" },
       });
+      if (epoch !== sessionEpochRef.current) return;
       if (!response.ok) {
-        if (response.status === 401) setSessionState(null);
+        if (response.status === 401) {
+          sessionEpochRef.current += 1;
+          setSessionState(null);
+        }
         return;
       }
       const me = (await response.json()) as SessionAccessPatch;
+      if (epoch !== sessionEpochRef.current) return;
       if (me?.username && me?.role) {
         applySessionAccess(me, { allowPrincipalChange: true });
       }
@@ -187,17 +196,21 @@ export function SessionProvider({ value, children }: {
      **القيمة** لا النداء: الدالّة تُبنى دائمًا، ولا تُسلَّم في الإنتاج. */
   const switchRoleCallback = useCallback((roleKey: "admin" | "doctor" | "reception") => {
     const user = PRESET_USERS[roleKey];
-    if (user) setSessionState(user);
+    if (user) {
+      sessionEpochRef.current += 1;
+      setSessionState(user);
+    }
   }, []);
   const switchRole = process.env.NODE_ENV === "production" ? null : switchRoleCallback;
 
   const logout = useCallback(async () => {
+    sessionEpochRef.current += 1;
+    setSessionState(null);
     try {
       await fetch("/api/auth/logout", { method: "POST" });
     } catch {
       // ignore
     }
-    setSessionState(null);
   }, []);
 
   useEffect(() => {

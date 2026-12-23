@@ -193,7 +193,7 @@ function ExternalUpload({ id, onForbidden }: { id: number; onForbidden?: () => v
             required
             type="file"
             name="file"
-            accept="image/jpeg,image/png,image/webp,application/pdf"
+            accept=".jpg,.jpeg,.png,.webp,.bmp,.tif,.tiff,.avif,.heic,.heif,.pdf,image/*,application/pdf"
             className="block min-h-10 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs text-slate-700 file:me-2 file:rounded-lg file:border-0 file:bg-navy-800 file:px-3 file:py-1 file:text-xs file:font-bold file:text-white"
           />
         </label>

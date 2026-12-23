@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getPool, recordAudit } from "@/lib/db";
 import { putFile, removeFileByKey } from "@/lib/files";
+import { imageSize } from "@/lib/imageSize";
 import { bodyErrorResponse, readBoundedFormData, readJsonBody } from "@/lib/http-body";
 import { normalizeCapturePhase, sniffAdjustmentImageType } from "@/lib/ortho-adjustment-photos";
 import {
@@ -290,11 +291,12 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
       ? "نسخة معدّلة من صورة شدّة (الأصل محفوظ)"
       : `صورة شدّة تقويم #${adjustmentId} (${capturePhase})`;
 
+    const dimensions = imageSize(bytes);
     const docRes = await client.query<{ id: number }>(
       `INSERT INTO patient_documents
          (patient_id, visit_id, kind, title, mime_type, size_bytes, sha256, storage_key,
-          note, taken_on, uploaded_by, ortho_case_id, adjustment_id, photo_stage, photo_view)
-       VALUES ($1,$2,'photo',$3,$4,$5,$6,$7,$8,$9::date,$10,$11,$12,$13,$14)
+          note, taken_on, uploaded_by, ortho_case_id, adjustment_id, photo_stage, photo_view, width, height)
+       VALUES ($1,$2,'photo',$3,$4,$5,$6,$7,$8,$9::date,$10,$11,$12,$13,$14,$15,$16)
        RETURNING id`,
       [
         adj.patient_id,
@@ -311,6 +313,8 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
         adjustmentId,
         photoStage,
         photoView,
+        dimensions?.width ?? null,
+        dimensions?.height ?? null,
       ],
     );
     const documentId = Number(docRes.rows[0].id);

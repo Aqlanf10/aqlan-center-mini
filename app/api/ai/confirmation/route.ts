@@ -107,10 +107,18 @@ export async function POST(request: Request) {
 
   const [liveCanViewPatients, liveCanViewAllPatients, liveCanViewClinicFinance, liveCanManageInventory] =
     await Promise.all([
-      hasLiveStaffRolePermission(session, "canViewPatients"),
-      hasLiveStaffRolePermission(session, "canViewAllPatients"),
-      hasLiveStaffRolePermission(session, "canViewClinicFinance"),
-      hasLiveStaffRolePermission(session, "canManageInventory"),
+      session.role === "doctor"
+        ? Promise.resolve(true)
+        : hasLiveStaffRolePermission(session, "canViewPatients"),
+      session.role === "doctor"
+        ? hasLiveStaffRolePermission(session, "canViewAllPatients")
+        : Promise.resolve(true),
+      session.role === "admin" || session.role === "accountant"
+        ? hasLiveStaffRolePermission(session, "canViewClinicFinance")
+        : Promise.resolve(false),
+      session.role === "admin" || session.role === "reception"
+        ? hasLiveStaffRolePermission(session, "canManageInventory")
+        : Promise.resolve(false),
     ]);
 
   /* دفاع في العمق (مراجعة P0): الرمز الخام الموقّع يُمرّر كما هو إلى المنفّذ

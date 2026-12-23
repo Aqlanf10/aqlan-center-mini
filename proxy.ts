@@ -263,7 +263,11 @@ function declaredBodyLimitFor(request: NextRequest): number {
   if (contentType.includes("multipart/form-data")) {
     return UPLOAD_BODY_LIMIT_BYTES;
   }
-  if (pathname === "/api/messages" || pathname === "/api/portal/messages") {
+  if (
+    pathname === "/api/messages" ||
+    pathname === "/api/portal/messages" ||
+    /^\/api\/ortho\/\d+\/media\/derived$/.test(pathname)
+  ) {
     return MESSAGES_BODY_LIMIT_BYTES;
   }
   return PROXY_JSON_DECLARED_LIMIT_BYTES;

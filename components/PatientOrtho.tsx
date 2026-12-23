@@ -1822,7 +1822,13 @@ export function AdjustmentForm({ caseRow, today, wires, patientId, onSaved, onEr
     pendingPhotoViewRef.current = "";
     const added: QueuedPhoto[] = [];
     for (const file of Array.from(files)) {
-      if (!file.type.startsWith("image/")) continue;
+      const mime = (file.type || "").toLowerCase();
+      const name = (file.name || "").toLowerCase();
+      const likelyImage =
+        mime.startsWith("image/") ||
+        ((mime === "" || mime === "application/octet-stream") &&
+          /\.(?:jpe?g|png|webp|bmp|tiff?|avif|heic|heif)$/i.test(name));
+      if (!likelyImage) continue;
       const preview = URL.createObjectURL(file); form.draft.urls.add(preview);
       added.push({ file, preview, view: preselectedView });
     }

@@ -1,6 +1,6 @@
-import { contentMatchesMimeType } from "./magic-bytes";
+import { contentMatchesMimeType, detectUploadContentType } from "./magic-bytes";
 
-export type VerifiedOrthoMediaExt = "jpg" | "png" | "webp" | "pdf" | "dcm" | "stl" | "obj" | "ply";
+export type VerifiedOrthoMediaExt = "jpg" | "png" | "webp" | "bmp" | "tif" | "avif" | "heic" | "pdf" | "dcm" | "stl" | "obj" | "ply";
 
 function isValidBinaryStl(bytes: Buffer): boolean {
   if (bytes.length < 84) return false;
@@ -41,7 +41,7 @@ export function isValidDicomSignature(bytes: Buffer): boolean {
 
 /**
  * Verifies actual file binary magic bytes / headers for orthodontic media uploads:
- * jpg, png, webp, pdf, dcm (DICOM), stl (binary or ASCII), obj (Wavefront), ply.
+ * jpg, png, webp, bmp, tif, avif, heic, pdf, dcm (DICOM), stl (binary or ASCII), obj (Wavefront), ply.
  * Client-supplied MIME headers are NEVER trusted on their own.
  */
 export function detectVerifiedOrthoMediaExtension(
@@ -50,10 +50,8 @@ export function detectVerifiedOrthoMediaExtension(
   bytes: Buffer,
 ): VerifiedOrthoMediaExt | null {
   if (!bytes || bytes.length === 0) return null;
-  if (contentMatchesMimeType(bytes, "image/jpeg")) return "jpg";
-  if (contentMatchesMimeType(bytes, "image/png")) return "png";
-  if (contentMatchesMimeType(bytes, "image/webp")) return "webp";
-  if (contentMatchesMimeType(bytes, "application/pdf")) return "pdf";
+  const detected = detectUploadContentType(bytes);
+  if (detected) return detected.extension as VerifiedOrthoMediaExt;
   if (isValidDicomSignature(bytes)) return "dcm";
 
   const ext = (filename.split(".").pop() || "").trim().toLowerCase();
@@ -71,6 +69,14 @@ export function canonicalMimeForOrthoMediaExt(ext: VerifiedOrthoMediaExt): strin
       return "image/png";
     case "webp":
       return "image/webp";
+    case "bmp":
+      return "image/bmp";
+    case "tif":
+      return "image/tiff";
+    case "avif":
+      return "image/avif";
+    case "heic":
+      return "image/heic";
     case "pdf":
       return "application/pdf";
     case "dcm":

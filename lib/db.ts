@@ -23430,6 +23430,191 @@ export async function recordDocument(input: {
 }
 
 /**
+ * فحص ما إذا كان المستند مرجعًا لتحليل سيفالو أو تحليل وجه سابق (أصلي أو في مساحة التقويم).
+ * يُستخدم لمنع استبدال أو إخفاء أو تغيير تصنيف أصل مرتبط بتحليل سابق حفاظًا على الإحداثيات والمعايرة.
+ */
+export async function documentHasAnalysisReference(
+  documentId: number,
+  client?: DbClient,
+): Promise<boolean> {
+  const runner = client ?? getPool();
+  const cephRef = await runner.query(
+    `SELECT 1 FROM ceph_analyses WHERE document_id = $1 AND status <> 'discarded' LIMIT 1`,
+    [documentId],
+  );
+  if (cephRef.rows.length > 0) return true;
+
+  const docTokenPattern = `%"doc-${documentId}"%`;
+  const docIdJsonPattern = `%"documentId":${documentId}%`;
+
+  const clinicalWsRef = await runner.query(
+    `SELECT 1
+       FROM ortho_clinical_workspaces
+      WHERE (
+        orthocore_case IS NOT NULL AND (
+          (jsonb_typeof(orthocore_case->'analyses') = 'array' AND (orthocore_case->'analyses')::text LIKE $1)
+          OR (jsonb_typeof(orthocore_case->'frontalDrafts') = 'array' AND (orthocore_case->'frontalDrafts')::text LIKE $1)
+          OR (jsonb_typeof(orthocore_case->'facialDrafts') = 'array' AND (orthocore_case->'facialDrafts')::text LIKE $1)
+        )
+      )
+      OR (facial_photo IS NOT NULL AND (facial_photo::text LIKE $1 OR facial_photo::text LIKE $2))
+      OR (approved_analyses IS NOT NULL AND (approved_analyses::text LIKE $1 OR approved_analyses::text LIKE $2))
+      LIMIT 1`,
+    [docTokenPattern, docIdJsonPattern],
+  );
+  if (clinicalWsRef.rows.length > 0) return true;
+
+  const caseWsRef = await runner.query(
+    `SELECT 1
+       FROM ortho_case_workspaces
+      WHERE workspace_json IS NOT NULL
+        AND (workspace_json::text LIKE $1 OR workspace_json::text LIKE $2)
+      LIMIT 1`,
+    [docTokenPattern, docIdJsonPattern],
+  );
+  return caseWsRef.rows.length > 0;
+}
+
+export async function updateDocumentClassification(input: {
+  id: number;
+  orthoCaseId?: number | null;
+  kind?: DocumentKind;
+  photoStage?: string | null;
+  photoView?: string | null;
+  title?: string;
+  takenOn?: string | null;
+  note?: string | null;
+  backfillWidth?: number | null;
+  backfillHeight?: number | null;
+}): Promise<
+  | { ok: true; document: PatientDocument; before: Record<string, unknown>; after: Record<string, unknown> }
+  | { ok: false; status: 400 | 404 | 409; message: string }
+> {
+  await ensureSchema();
+  try {
+    return await withTransaction(getPool(), async (client) => {
+      const { rows } = await client.query<DocumentRow>(
+        `SELECT ${DOCUMENT_COLUMNS} FROM patient_documents WHERE id = $1 FOR UPDATE`,
+        [input.id],
+      );
+      const current = rows[0];
+      if (!current) {
+        return { ok: false as const, status: 404 as const, message: "المستند غير موجود." };
+      }
+      if (current.removed_at) {
+        return { ok: false as const, status: 409 as const, message: "المستند مخفيّ ولا يمكن تعديل تصنيفه." };
+      }
+
+      const nextOrthoCaseId = input.orthoCaseId !== undefined ? input.orthoCaseId : current.ortho_case_id;
+      const nextKind = input.kind !== undefined ? input.kind : current.kind;
+      const nextPhotoStage = input.photoStage !== undefined ? input.photoStage : current.photo_stage;
+      const nextPhotoView = input.photoView !== undefined ? input.photoView : current.photo_view;
+      const nextTitle = input.title !== undefined && input.title.trim() ? input.title.trim().slice(0, 120) : current.title;
+      const nextTakenOn = input.takenOn !== undefined ? input.takenOn : (current.taken_on ? dateText(current.taken_on) : null);
+      const nextNote = input.note !== undefined ? (input.note?.trim() || null) : current.note;
+
+      // Never mix previous cases' images into another case silently.
+      if (
+        current.ortho_case_id !== null &&
+        nextOrthoCaseId !== current.ortho_case_id
+      ) {
+        return {
+          ok: false as const,
+          status: 409 as const,
+          message: "هذا المرفق مرتبط بحالة تقويم سابقة ولا يُنقل تلقائيًا إلى حالة أخرى منعًا لخلط صور الحالات.",
+        };
+      }
+
+      const structuralChange =
+        nextOrthoCaseId !== current.ortho_case_id ||
+        nextKind !== current.kind ||
+        nextPhotoStage !== current.photo_stage ||
+        nextPhotoView !== current.photo_view;
+
+      if (structuralChange && (await documentHasAnalysisReference(input.id, client))) {
+        return {
+          ok: false as const,
+          status: 409 as const,
+          message: "هذا المرفق مرتبط بتحليل سيفالو أو تحليل وجه سابق ولا يمكن تغيير ارتباطه أو تصنيفه حفاظًا على الإحداثيات والمعايرة.",
+        };
+      }
+
+      await validateDocumentAssociations(
+        {
+          patientId: current.patient_id,
+          visitId: current.visit_id,
+          orthoCaseId: nextOrthoCaseId,
+          adjustmentId: current.adjustment_id,
+          parentDocumentId: current.parent_document_id,
+        },
+        client,
+      );
+
+      // Non-destructive dimension backfill only when width/height were previously NULL.
+      const nextWidth =
+        current.width === null && typeof input.backfillWidth === "number" && input.backfillWidth > 0
+          ? input.backfillWidth
+          : current.width;
+      const nextHeight =
+        current.height === null && typeof input.backfillHeight === "number" && input.backfillHeight > 0
+          ? input.backfillHeight
+          : current.height;
+
+      const updated = await client.query<DocumentRow>(
+        `UPDATE patient_documents
+            SET ortho_case_id = $2,
+                kind = $3,
+                photo_stage = $4,
+                photo_view = $5,
+                title = $6,
+                taken_on = $7,
+                note = $8,
+                width = $9,
+                height = $10
+          WHERE id = $1
+          RETURNING ${DOCUMENT_COLUMNS}`,
+        [
+          input.id,
+          nextOrthoCaseId,
+          nextKind,
+          nextPhotoStage,
+          nextPhotoView,
+          nextTitle,
+          nextTakenOn,
+          nextNote,
+          nextWidth,
+          nextHeight,
+        ],
+      );
+
+      return {
+        ok: true as const,
+        document: toDocument(updated.rows[0]),
+        before: {
+          orthoCaseId: current.ortho_case_id,
+          kind: current.kind,
+          photoStage: current.photo_stage,
+          photoView: current.photo_view,
+          title: current.title,
+        },
+        after: {
+          orthoCaseId: nextOrthoCaseId,
+          kind: nextKind,
+          photoStage: nextPhotoStage,
+          photoView: nextPhotoView,
+          title: nextTitle,
+        },
+      };
+    });
+  } catch (error) {
+    if (error instanceof DocumentAssociationError) {
+      return { ok: false, status: 400, message: error.message };
+    }
+    throw error;
+  }
+}
+
+/**
  * إخفاء مستند — لا محوه.
  *
  * السجل الطبي شهادة، ومن يمحو بصمت يمكن أن يمحو بعد شكوى. فيبقى الصف ويبقى
@@ -23442,6 +23627,12 @@ export async function removeDocument(input: {
   await ensureSchema();
   const reason = input.note.trim();
   if (reason.length < 3) return { ok: false, message: "اكتب سبب الإخفاء." };
+  if (await documentHasAnalysisReference(input.id)) {
+    return {
+      ok: false,
+      message: "هذا المرفق مرتبط بتحليل سيفالو أو تحليل وجه سابق ولا يمكن إخفاؤه أو استبداله حفاظًا على الإحداثيات والمعايرة.",
+    };
+  }
   const { rowCount } = await getPool().query(
     `UPDATE patient_documents SET removed_at = NOW(), removed_by = $2, removed_note = $3
       WHERE id = $1 AND removed_at IS NULL`,

@@ -184,11 +184,13 @@ export interface MediaRecord {
   source: string;
   notes: string;
   originalUrl: string;
+  previewUrl?: string;
   derivedUrl?: string;
   mimeType?: string;
   calibration: CalibrationData;
   editorState: MediaEditorState;
   isDerivedCopy?: boolean;
+  isUnclassified?: boolean;
   parentMediaId?: string;
   appearanceRevision?: number;
   isHiddenDocument?: boolean;

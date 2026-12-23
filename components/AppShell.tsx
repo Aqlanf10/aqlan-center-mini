@@ -107,9 +107,11 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
     [session],
   );
 
-  const canQuickSearch = !restricted && canPerm("canViewPatients", true);
-  const canQuickAppointment = !restricted && canPerm("canCreateAppointments", true);
-  const canQuickPatient = !restricted && canPerm("canAddPatient", true);
+  const patientsModuleVisible = isNavHrefVisible("/patients", "patients", navCtx);
+  const appointmentsModuleVisible = isNavHrefVisible("/appointments", "appointments", navCtx);
+  const canQuickSearch = !restricted && patientsModuleVisible && canPerm("canViewPatients", true);
+  const canQuickAppointment = !restricted && appointmentsModuleVisible && canPerm("canCreateAppointments", true);
+  const canQuickPatient = !restricted && patientsModuleVisible && canPerm("canAddPatient", true);
   const canQuickFinance = !restricted && canHandleMoney(session?.role) && isNavHrefVisible("/finance", "finance", navCtx);
   const canQuickLab = !restricted && isNavHrefVisible("/lab", "lab", navCtx) && canPerm("canCreateLabOrders", true);
   const canBadgeRequests = !restricted && canPerm("canViewAppointments", true);
@@ -145,14 +147,32 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
   const bare = BARE_PATHS.some((path) => pathname === path || pathname.startsWith(`${path}/`));
 
   const lastAccessSyncRef = useRef<number>(0);
+  const syncEpochRef = useRef<number>(0);
+  const activeSyncControllerRef = useRef<AbortController | null>(null);
+  const activePrincipalRef = useRef<string | null>(
+    session ? `${session.username}::${session.role}` : null,
+  );
+
+  useEffect(() => {
+    const nextPrincipal = session ? `${session.username}::${session.role}` : null;
+    if (activePrincipalRef.current !== nextPrincipal) {
+      activePrincipalRef.current = nextPrincipal;
+      syncEpochRef.current += 1;
+      activeSyncControllerRef.current?.abort();
+      activeSyncControllerRef.current = null;
+    }
+  }, [session]);
 
   const loadBadges = useCallback(async () => {
+    const expectedPrincipal = activePrincipalRef.current;
+    const startEpoch = syncEpochRef.current;
     try {
       const [requests, lab, messages] = await Promise.all([
         canBadgeRequests ? fetch("/api/booking-requests?status=new", { cache: "no-store" }) : Promise.resolve(null),
         canBadgeLab ? fetch("/api/lab?summary=1", { cache: "no-store" }) : Promise.resolve(null),
         fetch("/api/messages?unread=1", { cache: "no-store" }),
       ]);
+      if (!expectedPrincipal || activePrincipalRef.current !== expectedPrincipal) return;
       const next = { requests: 0, lab: 0, messages: 0, urgentMessages: 0 };
       if (requests?.ok) next.requests = ((await requests.json()) as unknown[]).length;
       if (lab?.ok) next.lab = Number(((await lab.json()) as { late?: number }).late ?? 0);
@@ -162,9 +182,10 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
           urgent?: number;
           sessionAccess?: SessionAccessPatch;
         };
+        if (activePrincipalRef.current !== expectedPrincipal) return;
         next.messages = Number(payload.unread ?? 0);
         next.urgentMessages = Number(payload.urgent ?? 0);
-        if (payload.sessionAccess) {
+        if (payload.sessionAccess && startEpoch === syncEpochRef.current) {
           applySessionAccess(payload.sessionAccess);
         }
       }
@@ -193,28 +214,41 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
       const now = Date.now();
       if (!force && now - lastAccessSyncRef.current < 1_200) return;
       lastAccessSyncRef.current = now;
+      const expectedPrincipal = `${session.username}::${session.role}`;
+      const epoch = ++syncEpochRef.current;
+      activeSyncControllerRef.current?.abort();
+      const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+      activeSyncControllerRef.current = controller;
       if (restricted) {
         try {
           const response = await fetch("/api/auth/me", {
             cache: "no-store",
             headers: { Accept: "application/json" },
+            ...(controller ? { signal: controller.signal } : {}),
           });
+          if (epoch !== syncEpochRef.current || activePrincipalRef.current !== expectedPrincipal) return;
           if (!response.ok) return;
           const me = (await response.json()) as SessionAccessPatch;
+          if (epoch !== syncEpochRef.current || activePrincipalRef.current !== expectedPrincipal) return;
           if (me?.username && me?.role) applySessionAccess(me);
         } catch {
-          // Ignore transient polling failures
+          // Ignore transient or aborted polling failures
         }
         return;
       }
       try {
-        const response = await fetch("/api/messages?unread=1", { cache: "no-store" });
+        const response = await fetch("/api/messages?unread=1", {
+          cache: "no-store",
+          ...(controller ? { signal: controller.signal } : {}),
+        });
+        if (epoch !== syncEpochRef.current || activePrincipalRef.current !== expectedPrincipal) return;
         if (!response.ok) return;
         const payload = (await response.json()) as {
           unread?: number;
           urgent?: number;
           sessionAccess?: SessionAccessPatch;
         };
+        if (epoch !== syncEpochRef.current || activePrincipalRef.current !== expectedPrincipal) return;
         if (payload.sessionAccess) {
           applySessionAccess(payload.sessionAccess);
         }
@@ -228,7 +262,7 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
           );
         }
       } catch {
-        // Ignore transient polling failures
+        // Ignore transient or aborted polling failures
       }
     },
     [bare, session, restricted, applySessionAccess],

@@ -23,8 +23,11 @@ export async function patientAppointmentsResponse(request: Request, session: Ses
     if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canViewAppointments"))) {
       return receptionPermissionDenied("canViewAppointments");
     }
-    if ((session.role === "admin" || session.role === "assistant") && !(await hasLiveStaffRolePermission(session, "canViewAppointments"))) {
+    if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canViewAppointments"))) {
       return staffRolePermissionDenied(session.role, "canViewAppointments");
+    }
+    if (session.role === "assistant" && !(await hasLiveStaffRolePermission(session, "canViewVisits"))) {
+      return staffRolePermissionDenied(session.role, "canViewVisits");
     }
     // Same patient-file guard; an assistant can read today's patients, never mutate here.
     if (!(await canAccessPatient(session, patientId))) return json({ message: "الملف غير موجود أو لا تملك صلاحية عرضه." }, 404);

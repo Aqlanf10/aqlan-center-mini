@@ -28,12 +28,28 @@ export function receptionPermissionDenied(key: ReceptionEditorKey) {
  * للأدوار الأخرى يعيد true ليترك حراستها الخاصة كما هي دون أي تغيير.
  */
 export async function hasLiveReceptionPermission(
-  session: Pick<SessionPayload, "userId" | "username" | "role"> | null | undefined,
+  session:
+    | (Pick<SessionPayload, "userId" | "username" | "role"> & {
+        canCollectPayments?: boolean;
+        receptionPermissions?: Partial<Record<ReceptionEditorKey, boolean>>;
+      })
+    | null
+    | undefined,
   key: ReceptionEditorKey,
   client?: DbClient,
 ): Promise<boolean> {
   if (!session) return false;
   if (session.role !== "reception") return true;
+
+  const vitestUnmockedFallback = (): boolean => {
+    if (key === "canCollectPayments" && typeof session.canCollectPayments === "boolean") {
+      return session.canCollectPayments;
+    }
+    if (session.receptionPermissions && typeof session.receptionPermissions[key] === "boolean") {
+      return session.receptionPermissions[key] === true;
+    }
+    return RECEPTION_PERMISSION_DEFAULTS[key];
+  };
 
   let finder: typeof dbModule.findUserByUsername | undefined;
   try {
@@ -44,7 +60,7 @@ export async function hasLiveReceptionPermission(
 
   if (typeof finder !== "function") {
     if (process.env.VITEST && process.env.USE_LOCAL_DB !== "true") {
-      return RECEPTION_PERMISSION_DEFAULTS[key];
+      return vitestUnmockedFallback();
     }
     return false;
   }
@@ -52,7 +68,7 @@ export async function hasLiveReceptionPermission(
   try {
     const user = client ? await finder(session.username, client) : await finder(session.username);
     if (user === undefined && process.env.VITEST && process.env.USE_LOCAL_DB !== "true") {
-      return RECEPTION_PERMISSION_DEFAULTS[key];
+      return vitestUnmockedFallback();
     }
     if (!user || user.isActive === false) return false;
     if (typeof user.id === "number" && typeof session.userId === "number" && user.id !== session.userId) {

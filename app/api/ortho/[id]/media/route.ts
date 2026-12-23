@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { CLINIC_TIME_ZONE, getOrthoCase, getPool, recordAudit, recordDocument } from "@/lib/db";
 import { putFile } from "@/lib/files";
+import { imageSize } from "@/lib/imageSize";
 import { bodyErrorResponse, readBoundedFormData } from "@/lib/http-body";
 import { getAdjustmentLock, resolveActiveVisitIdForPatient } from "@/lib/ortho-adjustment-photos-db";
 import { canonicalMimeForOrthoMediaExt, detectVerifiedOrthoMediaExtension } from "@/lib/ortho-media-verify";
@@ -166,6 +167,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     adjustmentVisitId = adjCheck.rows[0].visit_id !== null ? Number(adjCheck.rows[0].visit_id) : null;
   }
 
+  const dimensions = imageSize(bytes);
   const stored = await putFile(bytes, ext);
   const title = String(form.get("title") || file.name || `ortho-${Date.now()}`).slice(0, 140);
   const photoStage = String(form.get("photoStage") || "progress").slice(0, 40);
@@ -198,6 +200,8 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     adjustmentId,
     photoStage,
     photoView,
+    width: dimensions?.width ?? null,
+    height: dimensions?.height ?? null,
   });
 
   await recordAudit({

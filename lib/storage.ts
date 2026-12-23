@@ -25,7 +25,22 @@ export const ALLOWED_TYPES: Record<string, { extension: string; label: string; i
   "image/jpeg": { extension: "jpg", label: "صورة JPEG", image: true },
   "image/png": { extension: "png", label: "صورة PNG", image: true },
   "image/webp": { extension: "webp", label: "صورة WebP", image: true },
+  "image/bmp": { extension: "bmp", label: "صورة BMP", image: true },
+  "image/tiff": { extension: "tif", label: "صورة TIFF", image: true },
+  "image/avif": { extension: "avif", label: "صورة AVIF", image: true },
+  "image/heic": { extension: "heic", label: "صورة HEIC", image: true },
+  "image/heif": { extension: "heic", label: "صورة HEIF", image: true },
   "application/pdf": { extension: "pdf", label: "مستند PDF", image: false },
+};
+
+const STORAGE_MIME_ALIASES: Record<string, string> = {
+  "image/jpg": "image/jpeg",
+  "image/pjpeg": "image/jpeg",
+  "image/x-png": "image/png",
+  "image/x-webp": "image/webp",
+  "image/x-ms-bmp": "image/bmp",
+  "image/x-bmp": "image/bmp",
+  "application/x-pdf": "application/pdf",
 };
 
 export type DocumentKind = "xray" | "photo" | "report" | "consent" | "other";
@@ -68,7 +83,9 @@ export function validateUpload(input: {
   sizeBytes: number;
   maxBytes?: number;
 }): AcceptedUpload | RejectedUpload {
-  const allowed = ALLOWED_TYPES[input.mimeType];
+  const normalized = String(input.mimeType ?? "").split(";")[0].trim().toLowerCase();
+  const canonical = STORAGE_MIME_ALIASES[normalized] ?? normalized;
+  const allowed = ALLOWED_TYPES[canonical];
   if (!allowed) {
     const names = [...new Set(Object.values(ALLOWED_TYPES).map((type) => type.extension.toUpperCase()))];
     return { ok: false, message: `نوع الملف غير مقبول. المقبول: ${names.join("، ")}.` };

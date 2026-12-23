@@ -194,9 +194,21 @@ function mapDocToMediaRecord(doc: LivePatientDocument): MediaRecord {
         ? "model3d"
         : mime === "application/pdf" || lower.endsWith(".pdf")
           ? "document"
-          : doc.kind === "xray" || doc.kind === "ceph" || lower.includes("ceph") || lower.includes("opg")
+          : doc.kind === "xray" || doc.kind === "ceph"
             ? "radiograph"
             : "photo";
+
+  const hasExplicitStage =
+    doc.photoStage === "start" ||
+    doc.photoStage === "initial" ||
+    doc.photoStage === "T0" ||
+    doc.photoStage === "progress" ||
+    doc.photoStage === "T1" ||
+    doc.photoStage === "final" ||
+    doc.photoStage === "debond" ||
+    doc.photoStage === "T2" ||
+    doc.photoStage === "retention" ||
+    doc.photoStage === "T3";
 
   const stage: MediaRecord["stage"] =
     doc.photoStage === "start" || doc.photoStage === "initial" || doc.photoStage === "T0"
@@ -229,14 +241,8 @@ function mapDocToMediaRecord(doc: LivePatientDocument): MediaRecord {
     panoramic: "panoramic_opg",
     panoramic_opg: "panoramic_opg",
   };
-  const viewType =
-    (doc.photoView && viewMap[doc.photoView]) ||
-    doc.photoView ||
-    (doc.kind === "ceph" || lower.includes("ceph") || lower.includes("سيفالو")
-      ? "lateral_ceph"
-      : lower.includes("opg") || lower.includes("بانوراما")
-        ? "panoramic_opg"
-        : "intraoral_frontal");
+  // Never guess X-ray type or view from free-text titles when photoView is unset.
+  const viewType = (doc.photoView && viewMap[doc.photoView]) || doc.photoView || "unclassified";
   const today = doc.takenOn || doc.uploadedAt?.slice(0, 10) || clinicDateString(new Date(), CLINIC_ZONE_FALLBACK);
 
   return {
@@ -251,6 +257,7 @@ function mapDocToMediaRecord(doc: LivePatientDocument): MediaRecord {
     source: doc.uploadedBy || "الطاقم",
     notes: doc.note || (doc.adjustmentId ? `مرتبط بشدّة #${doc.adjustmentId}` : ""),
     originalUrl: `/api/documents/${doc.id}`,
+    ...(mime === "image/bmp" ? { previewUrl: `/api/documents/${doc.id}?variant=preview` } : {}),
     mimeType: doc.mimeType || "image/png",
     calibration: {
       isCalibrated: false,
@@ -267,6 +274,7 @@ function mapDocToMediaRecord(doc: LivePatientDocument): MediaRecord {
       annotations: [],
     },
     isDerivedCopy: Boolean(doc.parentDocumentId || doc.note?.includes("[نسخة مشتقة]")),
+    isUnclassified: !hasExplicitStage || !doc.photoView,
     parentMediaId: doc.parentDocumentId ? `doc-${doc.parentDocumentId}` : undefined,
     appearanceRevision: doc.appearanceRevision,
     isHiddenDocument: Boolean(doc.removedAt),
@@ -661,6 +669,24 @@ export function buildPreviousCasesMedia(input: {
     }
   }
   return groups;
+}
+
+/**
+ * مرفقات المريض العامة غير المرتبطة بحالة تقويم بعد (orthoCaseId === null)،
+ * سواء كانت قديمة أم جديدة، مصنفة أم غير مصنفة — دون خلط صور الحالات التقويمية السابقة.
+ */
+export function buildUnlinkedPatientMedia(input: {
+  liveDocs?: LivePatientDocument[];
+  canViewPhotos?: boolean;
+}): LivePatientDocument[] {
+  const { liveDocs = [], canViewPhotos = false } = input;
+  if (!canViewPhotos) return [];
+  return liveDocs.filter(
+    (doc) =>
+      !doc.removedAt &&
+      !doc.parentDocumentId &&
+      doc.orthoCaseId === null,
+  );
 }
 
 export function applyOrthoCoreCaseToWorkspace(

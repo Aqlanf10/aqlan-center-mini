@@ -229,12 +229,27 @@ export function validateOutgoingMessage(
  *  ٣) **البصمة السحرية**: بايتات الملف الأولى يجب أن تطابق نوعه المعلن، فما
  *     يُدّعى صورةً وهو تنفيذٌ يُرفض مهما غيّر ملحقه.
  */
+function sniffMessageFileMime(base64: string): string | null {
+  for (const candidate of ["image/jpeg", "image/png", "image/webp", "image/gif", "application/pdf"]) {
+    if (fileMatchesMagicBytes(candidate, base64)) return candidate;
+  }
+  return null;
+}
+
 function validateOutgoingFile(
   target: MessageTarget,
   input: Record<string, unknown>,
 ): OutgoingMessageResult {
-  const fileMime = typeof input.fileMime === "string" ? input.fileMime.trim().toLowerCase() : "";
-  if (!isAllowedFileMime(fileMime)) {
+  const rawMime = typeof input.fileMime === "string" ? input.fileMime.split(";")[0].trim().toLowerCase() : "";
+  const declaredMime =
+    rawMime === "image/jpg" || rawMime === "image/pjpeg"
+      ? "image/jpeg"
+      : rawMime === "image/x-png"
+        ? "image/png"
+        : rawMime;
+  const isGenericDeclared = declaredMime === "" || declaredMime === "application/octet-stream" || declaredMime === "binary/octet-stream";
+
+  if (!isGenericDeclared && !isAllowedFileMime(declaredMime)) {
     return { ok: false, message: "نوع الملف غير مدعوم — الصور وPDF فقط." };
   }
 
@@ -256,9 +271,20 @@ function validateOutgoingFile(
   const fileSize = Number.isInteger(declaredSize) && declaredSize > 0
     ? Math.min(declaredSize, MAX_FILE_BYTES) : decodedBytes;
 
-  if (!fileMatchesMagicBytes(fileMime, fileData)) {
+  const sniffedMime = sniffMessageFileMime(fileData);
+  if (!sniffedMime) {
     return { ok: false, message: "محتوى الملف لا يطابق نوعه المعلن." };
   }
+  // Reject cross-category spoofing (e.g. claiming image/* on a PDF or PDF on an image),
+  // while allowing generic/empty MIME or image-to-image correction (e.g. real WebP declared as JPEG).
+  if (!isGenericDeclared) {
+    const declaredIsImage = declaredMime.startsWith("image/");
+    const sniffedIsImage = sniffedMime.startsWith("image/");
+    if (declaredIsImage !== sniffedIsImage) {
+      return { ok: false, message: "محتوى الملف لا يطابق نوعه المعلن." };
+    }
+  }
+  const fileMime = sniffedMime;
 
   const body = typeof input.body === "string" && input.body.trim() ? input.body.trim() : null;
   if (body && body.length > MAX_TEXT_LENGTH) {

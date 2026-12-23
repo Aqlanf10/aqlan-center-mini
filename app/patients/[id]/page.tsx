@@ -449,13 +449,19 @@ function PatientFileWorkspace({ id, checkoutVisitRequest }: { id: string; checko
   useEffect(() => {
     void load();
     const visible = () => { if (document.visibilityState === "visible") refreshWorkflow(); };
+    const onDocsChanged = (event: Event) => {
+      const detail = (event as CustomEvent<{ patientId?: number }>).detail;
+      if (!detail?.patientId || detail.patientId === Number(id)) refreshWorkflow();
+    };
     window.addEventListener("focus", refreshWorkflow);
+    window.addEventListener("aqlan:patient-documents-changed", onDocsChanged);
     document.addEventListener("visibilitychange", visible);
     return () => {
       window.removeEventListener("focus", refreshWorkflow);
+      window.removeEventListener("aqlan:patient-documents-changed", onDocsChanged);
       document.removeEventListener("visibilitychange", visible);
     };
-  }, [load, refreshWorkflow]);
+  }, [id, load, refreshWorkflow]);
 
   const confirmDeleteFile = async () => {
     if (!file || deleting) return;
