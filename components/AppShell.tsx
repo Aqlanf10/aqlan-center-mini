@@ -153,16 +153,6 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
     session ? `${session.username}::${session.role}` : null,
   );
 
-  useEffect(() => {
-    const nextPrincipal = session ? `${session.username}::${session.role}` : null;
-    if (activePrincipalRef.current !== nextPrincipal) {
-      activePrincipalRef.current = nextPrincipal;
-      syncEpochRef.current += 1;
-      activeSyncControllerRef.current?.abort();
-      activeSyncControllerRef.current = null;
-    }
-  }, [session]);
-
   const loadBadges = useCallback(async () => {
     const expectedPrincipal = activePrincipalRef.current;
     const startEpoch = syncEpochRef.current;
@@ -287,6 +277,16 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
     const interval = setInterval(updateTime, 30_000);
     return () => clearInterval(interval);
   }, [clinicTimeZone]);
+
+  useEffect(() => {
+    const nextPrincipal = session ? `${session.username}::${session.role}` : null;
+    if (activePrincipalRef.current !== nextPrincipal) {
+      activePrincipalRef.current = nextPrincipal;
+      syncEpochRef.current += 1;
+      activeSyncControllerRef.current?.abort();
+      activeSyncControllerRef.current = null;
+    }
+  }, [session]);
 
   // إغلاق القوائم ومزامنة الجلسة الحية عند الانتقال بين الصفحات
   const mountedPathRef = useRef(pathname);
