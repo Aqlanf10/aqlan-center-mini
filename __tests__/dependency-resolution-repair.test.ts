@@ -41,6 +41,12 @@ describe.each(["", "scripts/dependency-review/consumer-fixture/"])("official dep
       });
     }
   });
+  it("does not retain the removed parser's orphan cssesc package in the exact lock graph", () => {
+    expect(Object.keys(lock.packages).filter(path => path.endsWith("/cssesc"))).toEqual([]);
+    for (const entry of Object.values(lock.packages) as Array<{dependencies?: Record<string,string>}>) {
+      expect(entry.dependencies ?? {}).not.toHaveProperty("cssesc");
+    }
+  });
   it("patches the original source-map package without adding a new direct dependency", () => {
     const copies = Object.keys(lock.packages).filter(path => path.endsWith("/source-map-js"));
     expect(copies).toEqual(["node_modules/source-map-js"]);

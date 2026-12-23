@@ -114,3 +114,5 @@ The 7.1.8 package metadata removes the cssesc dependency. Both lockfiles use
 the official tarball and integrity. Maintain the exact-version fail-closed
 review contract. Independent security review and all CI gates are required
 before release.
+
+The clean CI install omits the now-unused cssesc package. Remove its orphan entry from both lockfiles rather than relax the exact installed-graph guard; the regression test checks that neither graph still names cssesc.
