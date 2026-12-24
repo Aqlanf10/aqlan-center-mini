@@ -31,6 +31,7 @@ import { useSession, type SessionInfo } from "@/components/SessionProvider";
 import { notifyStaffAccessUpdated } from "@/lib/staff-access-sync";
 import type { CheckoutVisitRequest } from "@/lib/checkout-visit-request";
 import { CLINIC_BASE_CURRENCY, CURRENCY_LABEL, formatMoney, type Currency } from "@/lib/money";
+import { CLINIC_ZONE_FALLBACK } from "@/lib/clinicZone";
 import { toWhatsAppNumber } from "@/lib/reminders";
 import { ageFromBirthYear, ageText, GENDER_LABEL, type Gender } from "@/lib/patient";
 import { isPreferredChannel, PREFERRED_CHANNEL_LABEL } from "@/lib/patient-identity";
@@ -1696,7 +1697,7 @@ export function ReceptionWorkspace({
       return {
         id: card.id,
         today: "",
-        timeZone: "Asia/Aden",
+        timeZone: CLINIC_ZONE_FALLBACK,
         patient: {
           id: card.id,
           patientNumber: card.patientNumber,
