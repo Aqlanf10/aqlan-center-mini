@@ -1,9 +1,8 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { useClinicName } from "./SettingsProvider";
 import { useSessionActions, type SessionAccessPatch } from "./SessionProvider";
 import { STAFF_ACCESS_SYNC_CHANNEL } from "@/lib/staff-access-sync";
@@ -151,8 +150,14 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
   // نوافذ الإجراءات السريعة العالمية
   const [searchModalOpen, setSearchModalOpen] = useState(false);
   const [appointmentModalOpen, setAppointmentModalOpen] = useState(false);
+  const [appointmentModalMounted, setAppointmentModalMounted] = useState(false);
   const [patientModalOpen, setPatientModalOpen] = useState(false);
   const [aiChatOpen, setAiChatOpen] = useState(false);
+
+  const openAppointmentModal = useCallback(() => {
+    setAppointmentModalMounted(true);
+    setAppointmentModalOpen(true);
+  }, []);
 
   const hasAiChat =
     session?.role === "admin"
@@ -202,7 +207,10 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
     try {
       const [requests, lab] = await Promise.all([
         canBadgeRequests
-          ? fetch("/api/booking-requests?status=new&countOnly=1", { cache: "no-store" })
+          ? fetch("/api/booking-requests?status=new", {
+              cache: "no-store",
+              headers: { "X-Booking-Count-Only": "1" },
+            })
           : Promise.resolve(null),
         canBadgeLab ? fetch("/api/lab?summary=1", { cache: "no-store" }) : Promise.resolve(null),
       ]);
@@ -400,7 +408,7 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
       // Alt+N لموعد جديد
       if (canQuickAppointment && e.altKey && (e.key === "n" || e.key === "N" || e.key === "ى")) {
         e.preventDefault();
-        setAppointmentModalOpen(true);
+        openAppointmentModal();
       }
       // Alt+P لمريض جديد
       if (canQuickPatient && e.altKey && (e.key === "p" || e.key === "P" || e.key === "ح")) {
@@ -421,7 +429,7 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [bare, session, restricted, canQuickSearch, canQuickAppointment, canQuickPatient]);
+  }, [bare, session, restricted, canQuickSearch, canQuickAppointment, canQuickPatient, openAppointmentModal]);
 
   useEffect(() => {
     // (P2-1) عدّادات الطلبات والمختبر والرسائل خارج حدود الكاشير والمحاسب.
@@ -462,6 +470,14 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
     await logout();
   };
 
+  const onSpaClick = (event: MouseEvent<HTMLAnchorElement>, href: string) => {
+    if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+      return;
+    }
+    event.preventDefault();
+    router.push(href);
+  };
+
   const isActive = (href: string) =>
     href === "/" ? pathname === "/" : pathname === href || pathname.startsWith(`${href}/`);
 
@@ -481,10 +497,10 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
         </div>
         <nav className="flex-1 space-y-0.5 p-3">
           {nav.map((item) => (
-            <Link
+            <a
               key={item.href}
               href={item.href}
-              prefetch={false}
+              onClick={(e) => onSpaClick(e, item.href)}
               aria-current={isActive(item.href) ? "page" : undefined}
               className={`flex items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm font-semibold transition-colors ${
                 isActive(item.href)
@@ -495,7 +511,7 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
               <Icon name={item.icon} className="h-[18px] w-[18px] shrink-0" />
               <span className="flex-1">{item.label}</span>
               <Badge item={item} badges={badges} />
-            </Link>
+            </a>
           ))}
         </nav>
         <div className="space-y-0.5 border-t border-slate-100 p-3">
@@ -521,14 +537,14 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
                   {ROLE_LABEL[session.role as Role] ?? session.role}
                 </p>
               </div>
-              <Link href="/account" prefetch={false} aria-label="حسابي — تغيير كلمة المرور"
+              <a href="/account" onClick={(e) => onSpaClick(e, "/account")} aria-label="حسابي — تغيير كلمة المرور"
                 className="shrink-0 rounded-lg p-1.5 text-slate-600 hover:bg-slate-100 hover:text-slate-700" title="حسابي — تغيير كلمة المرور">
                 <Icon name="user" className="h-4 w-4" />
-              </Link>
-              <Link href="/login" prefetch={false} aria-label="شاشة الدخول"
+              </a>
+              <a href="/login" onClick={(e) => onSpaClick(e, "/login")} aria-label="شاشة الدخول"
                 className="shrink-0 rounded-lg p-1.5 text-slate-600 hover:bg-slate-100 hover:text-slate-700" title="تبديل الحساب / تسجيل الدخول">
                 <Icon name="logout" className="h-4 w-4" />
-              </Link>
+              </a>
             </div>
           </div>
         ) : null}
@@ -548,13 +564,13 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
             <p className="min-w-0 flex-1 text-xs font-black sm:text-sm">
               رسالة عاجلة من مريض تنتظر الرد — عدد الرسائل العاجلة غير المقروءة: {badges.urgentMessages}
             </p>
-            <Link
+            <a
               href="/messages"
-              prefetch={false}
+              onClick={(e) => onSpaClick(e, "/messages")}
               className="shrink-0 rounded-xl bg-white px-3.5 py-1.5 text-xs font-black text-danger-700 transition-colors hover:bg-danger-50"
             >
               فتح الرسائل
-            </Link>
+            </a>
             <button
               type="button"
               onClick={() => setUrgentDismissed(true)}
@@ -653,7 +669,7 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
                       type="button"
                       onClick={() => {
                         setQuickMenuOpen(false);
-                        setAppointmentModalOpen(true);
+                        openAppointmentModal();
                       }}
                       className="flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-right text-xs font-bold text-slate-700 hover:bg-navy-50 hover:text-navy-900"
                     >
@@ -756,12 +772,12 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
         <GlobalSearchModal
           isOpen={searchModalOpen}
           onClose={() => setSearchModalOpen(false)}
-          onOpenNewAppointment={() => setAppointmentModalOpen(true)}
+          onOpenNewAppointment={openAppointmentModal}
           onOpenNewPatient={() => setPatientModalOpen(true)}
         />
       ) : null}
 
-      {appointmentModalOpen ? (
+      {appointmentModalMounted ? (
         <QuickAppointmentModal
           isOpen={appointmentModalOpen}
           onClose={() => setAppointmentModalOpen(false)}
@@ -817,16 +833,16 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
         {moreOpen ? (
           <div className="max-h-[calc(100dvh-5rem-env(safe-area-inset-bottom))] overflow-y-auto overscroll-contain border-b border-slate-100 p-2">
             {nav.slice(4).map((item) => (
-              <Link
+              <a
                 key={item.href}
                 href={item.href}
-                prefetch={false}
+                onClick={(e) => onSpaClick(e, item.href)}
                 className="flex items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm font-semibold text-slate-700"
               >
                 <Icon name={item.icon} className="h-[18px] w-[18px] shrink-0" />
                 <span className="flex-1">{item.label}</span>
                 <Badge item={item} badges={badges} />
-              </Link>
+              </a>
             ))}
             <a href="/display" target="_blank" rel="noopener"
               className="flex items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm font-semibold text-slate-500">
@@ -836,19 +852,19 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
               className="flex items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm font-semibold text-slate-500">
               <Icon name="link" className="h-[18px] w-[18px] shrink-0" /> صفحة حجز المرضى
             </a>
-            <Link href="/account" prefetch={false}
+            <a href="/account" onClick={(e) => onSpaClick(e, "/account")}
               className="flex items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm font-semibold text-slate-500">
               <Icon name="user" className="h-[18px] w-[18px] shrink-0" /> حسابي وكلمة المرور
-            </Link>
+            </a>
           </div>
         ) : null}
 
         <div className="flex justify-around">
           {nav.slice(0, 4).map((item) => (
-            <Link
+            <a
               key={item.href}
               href={item.href}
-              prefetch={false}
+              onClick={(e) => onSpaClick(e, item.href)}
               aria-label={item.mobileLabel ? `${item.mobileLabel}: ${item.label}` : undefined}
               aria-current={isActive(item.href) ? "page" : undefined}
               className={`relative flex flex-1 flex-col items-center gap-0.5 py-2 text-[10px] font-bold ${
@@ -858,7 +874,7 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
               <Icon name={item.icon} className="h-5 w-5" />
               <span>{item.mobileLabel ?? item.label}</span>
               <Badge item={item} badges={badges} floating />
-            </Link>
+            </a>
           ))}
           <button
             onClick={() => setMoreOpen((open) => !open)}

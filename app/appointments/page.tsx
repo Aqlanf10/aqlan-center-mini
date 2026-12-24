@@ -183,6 +183,7 @@ export default function AppointmentsPage() {
 
   // Modal State
   const [showAddModal, setShowAddModal] = useState(false);
+  const [addModalMounted, setAddModalMounted] = useState(false);
   const [showProviderBlocks, setShowProviderBlocks] = useState(false);
 
   /* مكانٌ شغر للتوّ ومن يصلح له.
@@ -551,7 +552,10 @@ export default function AppointmentsPage() {
 
           <button
             type="button"
-            onClick={() => setShowAddModal(true)}
+            onClick={() => {
+              setAddModalMounted(true);
+              setShowAddModal(true);
+            }}
             className="rounded-xl bg-brand-orange px-4 py-2 text-xs font-extrabold text-white shadow-xs transition-opacity hover:opacity-90"
           >
             + حجز موعد جديد
@@ -1307,7 +1311,7 @@ export default function AppointmentsPage() {
       </section>
 
       {/* نافذة حجز موعد منبثقة */}
-      {showAddModal ? (
+      {addModalMounted ? (
         <QuickAppointmentModal
           isOpen={showAddModal}
           onClose={() => setShowAddModal(false)}

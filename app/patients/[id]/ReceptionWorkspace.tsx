@@ -1,7 +1,6 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import Link from "next/link";
 import {
   useCallback,
   useEffect,
@@ -114,6 +113,7 @@ function parseReceptionTab(
   checkout: CheckoutVisitRequest,
 ): ReceptionTab {
   if (checkout !== null) return "today";
+  if (initialTab === "plans") return "account";
   if (
     initialTab === "summary" ||
     initialTab === "today" ||
@@ -638,7 +638,7 @@ function ReceptionAccountTab({
     patient.id,
     "reception-money",
     version + ledgerVersion,
-    false,
+    true,
     perms.canViewPatientPayments,
     onForbidden,
     permSignature,
@@ -699,9 +699,9 @@ function ReceptionAccountTab({
         <section className={panel} aria-label="الرصيد الفردي">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
             <div>
-              <h2 className="text-base font-black text-navy-900">الحساب والتحصيل (كل عملة مستقلة)</h2>
+              <h2 className="text-base font-black text-navy-900">حساب المريض</h2>
               <p className="text-xs text-slate-500">
-                الأرصدة الفردية بعملاتها الأصلية YER / SAR / USD، الفواتير، الدفعات، والأقساط المستحقة.
+                الحساب والتحصيل — الأرصدة الفردية بعملاتها الأصلية YER / SAR / USD، الفواتير، الدفعات، والأقساط المستحقة.
               </p>
             </div>
             <a
@@ -966,7 +966,7 @@ function ReceptionAccountTab({
             );
           })()}
 
-          {money.schedules.length > 0 && (
+          {!canSeeLedger && money.schedules.length > 0 && (
             <PatientLedger
               patientId={patient.id}
               receptionSchedules
@@ -1411,7 +1411,9 @@ function AccountSummaryCard({
     <section className={panel} aria-label="ملخص حساب المريض">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
         <div>
-          <h2 className="text-sm font-black text-navy-900">💳 ملخص حساب المريض</h2>
+          <h2 className="text-sm font-black text-navy-900">
+            <span aria-hidden="true">💳 </span>حساب المريض
+          </h2>
           <p className="text-[11px] text-slate-500">كل عملة مستقلة (YER / SAR / USD) — لا تُجمع العملات أبدًا.</p>
         </div>
         {account.openInvoicesCount > 0 && (
@@ -1617,6 +1619,9 @@ export function ReceptionWorkspace({
   const [activeTab, setActiveTab] = useState<ReceptionTab>(() =>
     parseReceptionTab(initialTab, accountTab, todayTab, checkout),
   );
+  const [summaryRequested, setSummaryRequested] = useState<boolean>(
+    () => checkout === null && parseReceptionTab(initialTab, accountTab, todayTab, checkout) !== "account",
+  );
   const [editDrawerOpen, setEditDrawerOpen] = useState(false);
   const [bookingModalOpen, setBookingModalOpen] = useState(false);
   const [collectModal, setCollectModal] = useState<{
@@ -1645,19 +1650,98 @@ export function ReceptionWorkspace({
   // Pre-summary permission check (for initial gate)
   const initialCanViewPatients = readPerm(session, undefined, "canViewPatients", true);
   const sessionPermSignature = JSON.stringify(session?.effectivePermissions ?? null);
+  const isCheckoutMode = checkout !== null;
 
-  // Single lightweight initial fetch: ONLY ?projection=reception-summary!
+  // Single lightweight initial fetch: ONLY ?projection=reception-summary when on Summary/general tabs,
+  // or minimal ?projection=reception when booting directly into exact checkout or ?tab=account.
   const summaryResponse = useReceptionRead<ReceptionSummaryPayload>(
     id,
     "reception-summary",
     summaryVersion,
     true,
-    initialCanViewPatients,
+    initialCanViewPatients && summaryRequested,
     handleForbidden,
     sessionPermSignature,
   );
-  const summary = summaryResponse?.data;
-  const perms = resolveReceptionPerms(session, summary?.permissions, namePermission, canEditPatient);
+  const checkoutCardResponse = useReceptionRead<{
+    id: number;
+    fullName: string;
+    phone: string | null;
+    patientNumber: string;
+  }>(
+    id,
+    "reception",
+    summaryVersion,
+    true,
+    initialCanViewPatients && !summaryRequested,
+    handleForbidden,
+    sessionPermSignature,
+  );
+  const checkoutMoneyResponse = useReceptionRead<Money>(
+    id,
+    "reception-money",
+    ledgerVersion,
+    true,
+    initialCanViewPatients && isCheckoutMode,
+    handleForbidden,
+    sessionPermSignature,
+  );
+
+  const summary: (Omit<ReceptionSummaryPayload, "permissions"> & { permissions?: ReceptionSummaryPayload["permissions"] }) | undefined =
+    useMemo(() => {
+      if (summaryRequested) return summaryResponse?.data;
+      const card = checkoutCardResponse?.data;
+      if (!card) return undefined;
+      const moneyData = isCheckoutMode ? checkoutMoneyResponse?.data : undefined;
+      return {
+        id: card.id,
+        today: "",
+        timeZone: "Asia/Aden",
+        patient: {
+          id: card.id,
+          patientNumber: card.patientNumber,
+          fullName: card.fullName,
+          phone: card.phone,
+          altPhone: null,
+          gender: "unknown",
+          birthYear: null,
+          preferredChannel: null,
+          referralSource: null,
+          referredBy: null,
+          flags: [],
+          portalActive: false,
+        },
+        openVisit: moneyData?.openVisitId
+          ? {
+              id: moneyData.openVisitId,
+              status: "in_chair",
+              arrivedAt: "",
+              doctorName: null,
+              chair: null,
+              appointmentTime: null,
+              appointmentType: null,
+            }
+          : null,
+        accountSummary: moneyData
+          ? {
+              balances: [],
+              openInvoicesCount: 0,
+              canCollect: Boolean(moneyData.canCollect),
+              canPrintOwnReceipts: Boolean(moneyData.canPrintOwnReceipts),
+              canCancelMistakenInvoices: Boolean(moneyData.canCancelMistakenInvoices),
+            }
+          : undefined,
+        documentsAccess: { canUpload: true, canView: false },
+      };
+    }, [summaryRequested, isCheckoutMode, summaryResponse?.data, checkoutCardResponse?.data, checkoutMoneyResponse?.data]);
+
+  const activeErrorResponse = summaryRequested ? summaryResponse : checkoutCardResponse;
+  const perms = resolveReceptionPerms(
+    session,
+    summaryRequested ? summary?.permissions : undefined,
+    namePermission,
+    canEditPatient,
+  );
 
   // Honor session.moduleVisibility strictly for navigation/tab visibility (never grants permissions)
   const navCtx = useMemo<NavAccessContext>(
@@ -1691,7 +1775,9 @@ export function ReceptionWorkspace({
     const onPopState = () => {
       const sp = new URLSearchParams(window.location.search);
       const t = sp.get("tab") ?? undefined;
-      setActiveTab(parseReceptionTab(t, t === "account", t === "today", checkout));
+      const resolved = parseReceptionTab(t, t === "account", t === "today", checkout);
+      if (resolved !== "account" && checkout === null) setSummaryRequested(true);
+      setActiveTab(resolved);
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
@@ -1703,6 +1789,9 @@ export function ReceptionWorkspace({
       if (activeTab === "account" && accountGuard.current?.() === false) {
         return;
       }
+      if (next !== "account" && checkout === null) {
+        setSummaryRequested(true);
+      }
       setActiveTab(next);
       if (typeof window !== "undefined") {
         const url = new URL(window.location.href);
@@ -1713,7 +1802,7 @@ export function ReceptionWorkspace({
         window.history.replaceState(null, "", url.toString());
       }
     },
-    [activeTab],
+    [activeTab, checkout],
   );
 
   const refreshAll = useCallback(() => {
@@ -1773,20 +1862,20 @@ export function ReceptionWorkspace({
   if (!summary) {
     return (
       <main data-testid="patient-workspace" className="mx-auto max-w-5xl space-y-4 p-4" dir="rtl">
-        {summaryResponse?.error ? (
+        {activeErrorResponse?.error ? (
           <div className={panel}>
             <p role="alert" className="text-sm font-bold text-danger-900">
-              {summaryResponse.forbidden ? summaryResponse.error : "تعذّر تحميل ملف المريض."}
+              {activeErrorResponse.forbidden ? activeErrorResponse.error : "تعذّر تحميل ملف المريض."}
             </p>
             <div className="flex flex-wrap gap-2">
-              {!summaryResponse.forbidden && (
+              {!activeErrorResponse.forbidden && (
                 <button type="button" className={btnNavy} onClick={() => setSummaryVersion((v) => v + 1)}>
                   تعذّر الاتصال — إعادة المحاولة
                 </button>
               )}
-              <Link href="/patients" className={btnSecondary}>
+              <a href="/patients" className={btnSecondary}>
                 دليل المرضى
-              </Link>
+              </a>
             </div>
           </div>
         ) : (
@@ -1907,25 +1996,35 @@ export function ReceptionWorkspace({
     },
   ];
 
-  const liveCanCollectFromSummary = Boolean(
-    perms.canCollectPayments && (summary.accountSummary ? summary.accountSummary.canCollect : true),
-  );
-  const liveCanPrintOwnFromSummary = Boolean(
-    perms.canPrintOwnReceipts && (summary.accountSummary ? summary.accountSummary.canPrintOwnReceipts : true),
-  );
+  const liveCanCollectFromSummary = isCheckoutMode
+    ? Boolean(
+        checkoutMoneyResponse?.data &&
+          (perms.hasLiveEffective
+            ? perms.canCollectPayments && checkoutMoneyResponse.data.canCollect
+            : checkoutMoneyResponse.data.canCollect),
+      )
+    : Boolean(perms.canCollectPayments && (summary.accountSummary ? summary.accountSummary.canCollect : true));
+  const liveCanPrintOwnFromSummary = isCheckoutMode
+    ? Boolean(
+        checkoutMoneyResponse?.data &&
+          (perms.hasLiveEffective
+            ? perms.canPrintOwnReceipts && checkoutMoneyResponse.data.canPrintOwnReceipts
+            : checkoutMoneyResponse.data.canPrintOwnReceipts),
+      )
+    : Boolean(perms.canPrintOwnReceipts && (summary.accountSummary ? summary.accountSummary.canPrintOwnReceipts : true));
 
   return (
     <main
       data-testid="patient-workspace"
       dir="rtl"
-      className="mx-auto max-w-5xl space-y-4 p-3 pb-24 sm:p-4 lg:pb-10"
+      className="mx-auto max-w-5xl space-y-4 p-3 pb-24 sm:p-4 lg:pb-24"
     >
       {/* شريط المسار وحالة الوردية والبوابة */}
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
         <nav aria-label="مسار التنقل" className="flex flex-wrap items-center gap-1.5 text-slate-600">
-          <Link href="/patients" className="font-bold text-navy-800 hover:text-navy-900 hover:underline">
+          <a href="/patients" className="font-bold text-navy-800 hover:text-navy-900 hover:underline">
             دليل المرضى
-          </Link>
+          </a>
           <span aria-hidden="true" className="text-slate-400">
             /
           </span>
@@ -1968,13 +2067,13 @@ export function ReceptionWorkspace({
           </a>
 
           {perms.canViewAppointments && showOrthoModule && (
-            <Link
+            <a
               href="/ortho"
               data-testid="reception-ortho-link"
               className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-bold text-navy-800 hover:bg-navy-50"
             >
               📐 متابعة التقويم
-            </Link>
+            </a>
           )}
         </div>
       </div>
@@ -2099,13 +2198,13 @@ export function ReceptionWorkspace({
               </button>
             )}
 
-            {liveCanCollectFromSummary && (
+            {liveCanCollectFromSummary && !isCheckoutMode && (
               <button
                 type="button"
                 className={btnSuccess}
                 onClick={() => setCollectModal({ open: true })}
               >
-                💵 تحصيل دفعة
+                <span aria-hidden="true">💵</span> تحصيل سريع
               </button>
             )}
           </div>
@@ -2258,6 +2357,23 @@ export function ReceptionWorkspace({
                       onBookNew={() => setBookingModalOpen(true)}
                     />
                   )}
+
+                  {(summary.plannedVisitsCount ?? 0) > 0 &&
+                    (perms.canViewVisits || perms.canCreateVisits || perms.canViewAppointments) && (
+                      <>
+                        <ReceptionPlannedVisits
+                          patient={{ id: patient.id, fullName: patient.fullName }}
+                          showCheckInCard={false}
+                          version={appointmentsVersion}
+                          perms={perms}
+                          refresh={refreshAll}
+                          onForbidden={handleForbidden}
+                        />
+                        {perms.canViewAppointments && (
+                          <PatientAppointmentsPanel key={appointmentsVersion} patientId={id} />
+                        )}
+                      </>
+                    )}
                 </div>
 
                 {/* العمود الأيسر للملخص المالي واللوجستي */}
@@ -2312,10 +2428,10 @@ export function ReceptionWorkspace({
                 />
               ) : null}
 
-              {(perms.canViewVisits || perms.canCreateVisits || perms.canViewAppointments) && (
+              {checkout === null && (perms.canViewVisits || perms.canCreateVisits || perms.canViewAppointments) && (
                 <ReceptionPlannedVisits
                   patient={{ id: patient.id, fullName: patient.fullName }}
-                  showCheckInCard={checkout === null}
+                  showCheckInCard
                   version={appointmentsVersion}
                   perms={perms}
                   refresh={refreshAll}

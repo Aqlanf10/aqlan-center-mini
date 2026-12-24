@@ -267,17 +267,18 @@ describe("GET /api/documents/[id]?variant=thumb — RBAC, headers & original imm
 });
 
 describe("AppShell & thumbnail wiring performance guardrails", () => {
-  it("keeps AppShell decoupled from Chat.tsx, dynamically splits modals, uses prefetch={false} Links, and avoids overlapping polls", () => {
+  it("keeps AppShell decoupled from Chat.tsx, dynamically splits modals, uses zero-prefetch SPA nav, and avoids overlapping polls", () => {
     const appShell = readFileSync(resolve(process.cwd(), "components/AppShell.tsx"), "utf8");
     expect(appShell).toContain('from "@/lib/chime"');
     expect(appShell).not.toContain('from "./Chat"');
     expect(appShell).toContain('import dynamic from "next/dynamic"');
-    expect(appShell).toContain('import Link from "next/link"');
-    expect(appShell).toContain("prefetch={false}");
+    expect(appShell).not.toContain('import Link from "next/link"');
+    expect(appShell).toContain("onSpaClick");
     expect(appShell).toContain("syncInFlightRef");
     expect(appShell).toContain("20_000");
     expect(appShell).toContain("90_000");
-    expect(appShell).toContain("/api/booking-requests?status=new&countOnly=1");
+    expect(appShell).toContain("/api/booking-requests?status=new");
+    expect(appShell).toContain("X-Booking-Count-Only");
   });
 
   it("uses ?variant=thumb&w=360 for document & ortho gallery thumbnails while preserving originals for viewers", () => {

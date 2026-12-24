@@ -27,7 +27,10 @@ export async function GET(request: Request) {
   if (status !== "new" && status !== "confirmed" && status !== "rejected") {
     return NextResponse.json({ message: "حالة غير معروفة." }, { status: 400, headers: NO_STORE });
   }
-  const countOnly = params.get("countOnly") === "1" || params.get("summary") === "1";
+  const countOnly =
+    params.get("countOnly") === "1" ||
+    params.get("summary") === "1" ||
+    request.headers.get("x-booking-count-only") === "1";
   try {
     if (countOnly) {
       let counter: typeof dbModule.countBookingRequests | undefined;
