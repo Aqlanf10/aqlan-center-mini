@@ -6,6 +6,7 @@ import {
   type PreferredShift, type Weekday,
 } from "@/lib/waiting-list";
 import { createRegistrationKey } from "@/lib/patient-create-warning";
+import { newIdempotencyKey } from "@/lib/idempotency-key";
 import { Modal } from "./Modal";
 import { APPOINTMENT_TYPES } from "@/lib/schedule";
 import type { AppointmentService } from "@/lib/appointment-services";
@@ -72,6 +73,8 @@ export function QuickAppointmentModal({
   const [busy, setBusy] = useState(false);
   const bookingInFlight = useRef(false);
   const registrationKey = useRef(createRegistrationKey());
+  const bookingIdempotency = useRef<{ signature: string; key: string } | null>(null);
+  const [networkRetryAvailable, setNetworkRetryAvailable] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [doctors, setDoctors] = useState<{ id: number; name: string }[]>([]);
   const [selectedDoctorId, setSelectedDoctorId] = useState<number | undefined>();
@@ -119,7 +122,11 @@ export function QuickAppointmentModal({
   const [waitingSameDay, setWaitingSameDay] = useState<boolean | null>(null);
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      bookingIdempotency.current = null;
+      setNetworkRetryAvailable(false);
+      return;
+    }
     void (async () => {
       try {
         const res = await fetch("/api/parties?kind=doctor");
@@ -333,6 +340,7 @@ export function QuickAppointmentModal({
     bookingInFlight.current = true;
     setBusy(true);
     setError(null);
+    setNetworkRetryAvailable(false);
 
     try {
       let targetId = selectedPatientId;
@@ -375,29 +383,44 @@ export function QuickAppointmentModal({
         }
       }
 
+      const bookingPayload = {
+        patientId: targetId,
+        date,
+        time,
+        durationMinutes: Number(duration) || 30,
+        serviceId: selectedServiceId || undefined,
+        appointmentType: appointmentType || undefined,
+        bookingIntent: guardedFollowup ? "ortho_follow_up" : undefined,
+        note: note.trim() || undefined,
+        doctorId: selectedDoctorId || undefined,
+        chairNo: chairApplies && chairNo ? Number(chairNo) : undefined,
+        isNewPatient,
+        overrideReason: overrideReason.trim() || undefined,
+      };
+      const bookingBody = JSON.stringify(bookingPayload);
+      if (!bookingIdempotency.current || bookingIdempotency.current.signature !== bookingBody) {
+        bookingIdempotency.current = { signature: bookingBody, key: newIdempotencyKey("appt") };
+      }
+
       const res = await fetch("/api/appointments", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          patientId: targetId,
-          date,
-          time,
-          durationMinutes: Number(duration) || 30,
-          serviceId: selectedServiceId || undefined,
-          appointmentType: appointmentType || undefined,
-          bookingIntent: guardedFollowup ? "ortho_follow_up" : undefined,
-          note: note.trim() || undefined,
-          doctorId: selectedDoctorId || undefined,
-          chairNo: chairApplies && chairNo ? Number(chairNo) : undefined,
-          isNewPatient,
-          overrideReason: overrideReason.trim() || undefined,
-        }),
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": bookingIdempotency.current.key,
+        },
+        body: bookingBody,
       });
 
       const data = await res.json().catch(() => null);
       if (res.status === 409 && data) {
+        if (data.code === "idempotency_conflict") {
+          bookingIdempotency.current = null;
+          setError(String(data.message ?? "مفتاح منع التكرار مستخدم لطلب حجز مختلف."));
+          return;
+        }
         /* ليس خطأ إدخال: اليوم ممتلئ. تُعرض الأسباب والبديل، ويُفتح حقل السبب
            لمن يملك الصلاحية — ولا يُغلق النموذج فيفقد ما كُتب فيه. */
+        bookingIdempotency.current = null;
         setWaitingNote(null);
         setConflict({
           message: String(data.message ?? "لا يمكن الحجز في هذا الوقت."),
@@ -416,6 +439,8 @@ export function QuickAppointmentModal({
         setError(data?.message ?? "تعذّر حجز الموعد.");
         return;
       }
+      bookingIdempotency.current = null;
+      setNetworkRetryAvailable(false);
       setConflict(null);
       setOverrideReason("");
       setSelectedServiceId(undefined);
@@ -440,7 +465,8 @@ export function QuickAppointmentModal({
       onSuccess();
       onClose();
     } catch {
-      setError("تعذّر الاتصال بالخادم.");
+      setNetworkRetryAvailable(true);
+      setError("انقطع الاتصال بالخادم أثناء الحجز. اضغط «إعادة المحاولة» بأمان دون تكرار الموعد.");
     } finally {
       bookingInFlight.current = false;
       setBusy(false);
@@ -944,7 +970,7 @@ export function QuickAppointmentModal({
               disabled={busy || needsFollowupService}
               className="flex-1 rounded-xl bg-navy-800 py-2 text-xs font-bold text-white shadow-xs hover:opacity-90 disabled:opacity-50"
             >
-              {busy ? "جارٍ الحجز…" : "تأكيد الحجز"}
+              {busy ? "جارٍ الحجز…" : networkRetryAvailable ? "إعادة المحاولة" : "تأكيد الحجز"}
             </button>
           </div>
         </form>

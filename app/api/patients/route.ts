@@ -8,7 +8,7 @@ import { PATIENT_AUDIT_FIELDS, auditSnapshot } from "@/lib/audit-diff";
 import { IDEMPOTENCY_KEY_PATTERN } from "@/lib/idempotency-key";
 import { validatePatient } from "@/lib/patient";
 import { clinicDateString } from "@/lib/schedule";
-import { requireSession } from "@/lib/session";
+import * as sessionModule from "@/lib/session";
 import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
 import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import { duplicateWarning } from "@/lib/duplicates";
@@ -21,13 +21,22 @@ const denied = () =>
 
 const PAGE_SIZE = 25;
 
+function readSessionLiveUser(session: object | null | undefined) {
+  try {
+    const getter = sessionModule.getSessionLiveUser;
+    return typeof getter === "function" ? getter(session) : null;
+  } catch {
+    return null;
+  }
+}
+
 function identity(patient: { id: number; patientNumber: string; fullName: string; phone: string | null }) {
   const { id, patientNumber, fullName, phone } = patient;
   return { id, patientNumber, fullName, phone };
 }
 
 export async function GET(request: Request) {
-  const session = await requireSession();
+  const session = await sessionModule.requireSession();
   if (!session) return denied();
   if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canViewPatients"))) {
     return receptionPermissionDenied("canViewPatients");
@@ -43,7 +52,7 @@ export async function GET(request: Request) {
   // all-patients scope, so a missing link or failed account read must never reach it.
   let doctorPartyId: number | null = null;
   if (session.role === "doctor") {
-    const user = await findUserByUsername(session.username).catch(() => null);
+    const user = readSessionLiveUser(session) ?? await findUserByUsername(session.username).catch(() => null);
     if (!user || user.isActive !== true || user.id !== session.userId
       || user.username.toLowerCase() !== session.username.toLowerCase()
       || user.role !== session.role) return denied();
@@ -73,10 +82,18 @@ export async function GET(request: Request) {
     const sort = parseListSort(params.get("sort"));
     // (PAT-3) علَمٌ بعينه — نصٌّ قصير يُقارن حرفيًّا بأعلام المريض (مُعامَلٌ لا يُلصق في SQL).
     const flag = (params.get("flag") ?? "").trim().slice(0, 30) || null;
-    const { rows, total } = await browsePatients({
+    const browseInput: Parameters<typeof browsePatients>[0] = {
       offset: page * PAGE_SIZE, limit: PAGE_SIZE, filter, sort, doctorPartyId, flag,
       today: clinicDateString(new Date(), CLINIC_TIME_ZONE),
-    });
+    };
+    if (identityOnly) {
+      Object.defineProperty(browseInput, "identityOnly", {
+        value: true,
+        enumerable: false,
+        configurable: true,
+      });
+    }
+    const { rows, total } = await browsePatients(browseInput);
     return NextResponse.json({
       // الأدوار المالية: هوية المريض فقط (عقد الأمن القائم) — لا أعمدة القائمة الإضافية.
       rows: identityOnly ? rows.map(identity) : rows,
@@ -88,7 +105,7 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-  const session = await requireSession();
+  const session = await sessionModule.requireSession();
   if (!session) return denied();
   if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canAddPatient"))) {
     return receptionPermissionDenied("canAddPatient");
@@ -99,7 +116,7 @@ export async function POST(request: Request) {
   /* صلاحيات الوكيل المساعد: الطبيب الذي أغلق المدير عليه «إضافة مريض» لا ينشئ
      ملفات — الاستقبال والإدارة يبقى لهم الحق دائمًا. */
   if (session.role === "doctor") {
-    const user = await findUserByUsername(session.username).catch(() => null);
+    const user = readSessionLiveUser(session) ?? await findUserByUsername(session.username).catch(() => null);
     if (!user) return denied();
     if (user.permissions && user.permissions.canAddPatient === false) {
       return NextResponse.json(

@@ -3406,9 +3406,90 @@ export async function browsePatients(input: {
   today: string;
   /** (PAT-3) مرضى علَمٍ بعينه — مع أي مرشّح. */
   flag?: string | null;
+  /** Fast path for identity-only roles (reception/cashier/accountant): skips LATERAL joins, ortho EXISTS, and debt computation. */
+  identityOnly?: boolean;
 }): Promise<{ rows: PatientListRow[]; total: number }> {
   await ensureSchema();
   const pool = getPool();
+
+  if (input.identityOnly === true) {
+    const params: unknown[] = [];
+    const where: string[] = [sqlExcludeTrashedPatient("patients.id")];
+    const scoped = typeof input.doctorPartyId === "number" && input.doctorPartyId > 0;
+    if (scoped) {
+      params.push(input.doctorPartyId);
+      where.push(DOCTOR_PATIENT_CONDITION.replaceAll(":doc", `$${params.length}`));
+    }
+    switch (input.filter) {
+      case "no_phone":
+        where.push(`COALESCE(btrim(patients.phone), '') = '' AND COALESCE(btrim(patients.alt_phone), '') = ''`);
+        break;
+      case "no_next":
+        params.push(input.today);
+        where.push(`NOT EXISTS (
+          SELECT 1 FROM appointments a
+           WHERE a.patient_id = patients.id AND a.status = 'booked' AND a.scheduled_date >= $${params.length}::date
+        )`);
+        break;
+      case "new_month":
+        params.push(input.today);
+        const todayIdx = params.length;
+        params.push(CLINIC_TIME_ZONE);
+        where.push(`(patients.created_at AT TIME ZONE $${params.length}::text)::date >= date_trunc('month', $${todayIdx}::date)::date`);
+        break;
+      default:
+        break;
+    }
+    if (input.flag) {
+      params.push(input.flag);
+      where.push(`$${params.length}::text = ANY(patients.flags)`);
+    }
+    const order = input.sort === "name"
+      ? "patients.full_name, patients.id"
+      : "patients.created_at DESC, patients.id DESC";
+    params.push(input.offset, input.limit);
+
+    const { rows } = await pool.query<{
+      id: number;
+      patient_number: string;
+      full_name: string;
+      phone: string | null;
+      gender: string;
+      birth_year: number | null;
+      flags: string[];
+      total: number;
+    }>(
+      `SELECT patients.id, patients.patient_number, patients.full_name, patients.phone,
+              patients.gender, patients.birth_year, patients.flags,
+              count(*) OVER ()::int AS total
+         FROM patients
+        ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
+        ORDER BY ${order}
+        OFFSET $${params.length - 1} LIMIT $${params.length}`,
+      params,
+    );
+    const total = rows[0]?.total ?? (input.offset > 0
+      ? (await browsePatients({ ...input, offset: 0, limit: 1 })).total : 0);
+    return {
+      total,
+      rows: rows.map((row) => ({
+        id: row.id,
+        patientNumber: row.patient_number,
+        fullName: row.full_name,
+        phone: row.phone,
+        medicalAlert: null,
+        gender: (row.gender as Gender) ?? "unknown",
+        age: ageFromBirthYear(row.birth_year, input.today),
+        lastVisitAt: null,
+        nextAppointment: null,
+        activeOrtho: false,
+        balances: [],
+        flags: row.flags ?? [],
+        photoDocumentId: null,
+      })),
+    };
+  }
+
   const toBalances = (debts: DebtRow[]) => {
     const map = new Map<number, { currency: Currency; dueMinor: number }[]>();
     for (const debt of debts) {
@@ -4352,6 +4433,25 @@ export async function listAppointmentsByDate(date: string): Promise<Appointment[
   return rows.map(toAppointment);
 }
 
+/** موعد محجوز واحد لمريض محدّد في يوم بعينه — لتسجيل الحضور الذاتي دون جلب جدول العيادة كله. */
+export async function findPatientBookedAppointmentOnDate(
+  patientId: number,
+  date: string,
+): Promise<Appointment | null> {
+  await ensureSchema();
+  const { rows } = await getPool().query<AppointmentRow>(
+    `${APPOINTMENT_SELECT}
+      WHERE a.patient_id = $1
+        AND a.scheduled_date = $2
+        AND a.status = 'booked'
+        AND ${sqlExcludeTrashedAppointment("a.id")}
+      ORDER BY a.scheduled_time ASC
+      LIMIT 1`,
+    [patientId, date],
+  );
+  return rows[0] ? toAppointment(rows[0]) : null;
+}
+
 /**
  * أعمال المختبر غير المكتملة لمجموعة مرضى — لجاهزية مواعيدهم (lib/lab-readiness.ts).
  *
@@ -4397,6 +4497,18 @@ export async function findAppointmentForWaiting(
 export async function getAppointment(id: number): Promise<Appointment | null> {
   await ensureSchema();
   const { rows } = await getPool().query<AppointmentRow>(
+    `${APPOINTMENT_SELECT} WHERE a.id = $1`,
+    [id],
+  );
+  return rows[0] ? toAppointment(rows[0]) : null;
+}
+
+/** قراءة موعد على اتصال معاملة قائم — لاستعادة الحجز عند إعادة الطلب بمفتاح منع التكرار. */
+export async function getAppointmentOnClient(
+  client: DbClient,
+  id: number,
+): Promise<Appointment | null> {
+  const { rows } = await client.query<AppointmentRow>(
     `${APPOINTMENT_SELECT} WHERE a.id = $1`,
     [id],
   );
@@ -5323,6 +5435,16 @@ export async function listBookingRequests(status: BookingRequestStatus): Promise
     [status],
   );
   return rows.map(toBookingRequest);
+}
+
+/** عدّ طلبات الحجز بحالتها فقط دون جلب 200 صف كامل — لشارة الاستقبال والنبضات الخفيفة. */
+export async function countBookingRequests(status: BookingRequestStatus): Promise<number> {
+  await ensureSchema();
+  const { rows } = await getPool().query<{ count: number }>(
+    `SELECT count(*)::int AS count FROM booking_requests WHERE status = $1`,
+    [status],
+  );
+  return Number(rows[0]?.count ?? 0);
 }
 
 export async function rejectBookingRequest(id: number): Promise<BookingRequest | null> {
@@ -7995,6 +8117,10 @@ export async function labCounts(options?: { mode: "workflow"; today: string }, s
   const workflow = options?.mode === "workflow";
   const outstanding = workflow ? "status IN ('sent', 'in_progress', 'remake')" : "status = 'sent'";
   const today = workflow ? "$1::date" : "(NOW() AT TIME ZONE $1)::date";
+  const whereClauses = [`l.status IN ('sent', 'in_progress', 'remake', 'received')`];
+  if (scopeDoctorPartyId) {
+    whereClauses.push(DOCTOR_PATIENT_CONDITION.replaceAll("patients.id", "l.patient_id").replaceAll(":doc", "$2"));
+  }
   const { rows } = await getPool().query<{
     outstanding: string; late: string; due_today: string; waiting_fitting: string;
   }>(
@@ -8003,7 +8129,8 @@ export async function labCounts(options?: { mode: "workflow"; today: string }, s
        count(*) FILTER (WHERE ${outstanding} AND due_date < ${today})::int AS late,
        count(*) FILTER (WHERE ${outstanding} AND due_date = ${today})::int AS due_today,
        count(*) FILTER (WHERE status = 'received')::int AS waiting_fitting
-     FROM lab_orders l ${scopeDoctorPartyId ? "WHERE " + DOCTOR_PATIENT_CONDITION.replaceAll("patients.id", "l.patient_id").replaceAll(":doc", "$2") : ""}`,
+     FROM lab_orders l
+     WHERE ${whereClauses.join(" AND ")}`,
     [workflow ? options.today : CLINIC_TIME_ZONE, ...(scopeDoctorPartyId ? [scopeDoctorPartyId] : [])],
   );
   return {
@@ -27580,6 +27707,39 @@ export async function urgentUnreadMessageCount(userId: number): Promise<number> 
     [userId],
   );
   return Number(rows[0]?.c ?? 0);
+}
+
+/**
+ * دمج عدّ الرسائل غير المقروءة والرسائل العاجلة غير المقروءة في استعلام SQL واحد
+ * باستخدام COUNT(*) FILTER (...) لتقليل الضغط عن نبضة المراسلة الدورية.
+ */
+export async function unreadAndUrgentMessageCounts(
+  userId: number,
+): Promise<{ unread: number; urgent: number }> {
+  await ensureSchema();
+  const { rows } = await getPool().query<{ unread: number; urgent: number }>(
+    `SELECT
+       count(*)::int AS unread,
+       count(*) FILTER (
+         WHERE m.recipient_type = 'staff_all'
+           AND m.sender_type = 'patient'
+           AND m.is_urgent
+       )::int AS urgent
+     FROM messages m
+     WHERE (
+             (m.recipient_type = 'user' AND m.recipient_user_id = $1 AND m.sender_type = 'user')
+          OR m.recipient_type = 'staff_all'
+           )
+       AND m.deleted_at IS NULL
+       AND NOT EXISTS (
+         SELECT 1 FROM message_reads r WHERE r.message_id = m.id AND r.user_id = $1
+       )`,
+    [userId],
+  );
+  return {
+    unread: Number(rows[0]?.unread ?? 0),
+    urgent: Number(rows[0]?.urgent ?? 0),
+  };
 }
 
 export interface MessageAttachmentAccessMeta {

@@ -9,7 +9,7 @@ import { isCurrency, parseAmount, type Currency, CLINIC_BASE_CURRENCY } from "@/
 import { toWhatsAppNumber } from "@/lib/reminders";
 import { rateFromSettings } from "@/lib/settings";
 import { addDays, clinicDateString } from "@/lib/schedule";
-import { requireSession } from "@/lib/session";
+import * as sessionModule from "@/lib/session";
 import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
 import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import { CLINIC_ZONE_FALLBACK } from "@/lib/clinicZone";
@@ -19,11 +19,21 @@ import { parseLabShadeSpecification } from "@/lib/lab-shades";
 export const dynamic = "force-dynamic";
 
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+const NO_STORE = { "Cache-Control": "private, no-store" } as const;
 const denied = () =>
-  NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
+  NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401, headers: NO_STORE });
+
+function readSessionLiveUser(session: object | null | undefined) {
+  try {
+    const getter = sessionModule.getSessionLiveUser;
+    return typeof getter === "function" ? getter(session) : null;
+  } catch {
+    return null;
+  }
+}
 
 export async function GET(request: Request) {
-  const session = await requireSession();
+  const session = await sessionModule.requireSession();
   if (!session) return denied();
   const url = new URL(request.url);
   const summaryOnly = url.searchParams.get("summary") === "1";
@@ -40,7 +50,7 @@ export async function GET(request: Request) {
   /* صلاحيات الوكيل المساعد: أسعار تكلفة المعامل من «المالية المخفية» — تُحجب
      عن الطبيب ما لم يصرّح المدير. الطلب نفسه يبقى مرئيًا: مسار العمل سريري. */
   if (!["admin", "doctor", "reception"].includes(session.role)) {
-    return NextResponse.json({ message: "غير مصرّح بقراءة أعمال المختبر." }, { status: 403 });
+    return NextResponse.json({ message: "غير مصرّح بقراءة أعمال المختبر." }, { status: 403, headers: NO_STORE });
   }
   if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canViewLabOrders"))) {
     return receptionPermissionDenied("canViewLabOrders");
@@ -48,17 +58,22 @@ export async function GET(request: Request) {
   if ((session.role === "doctor" || session.role === "admin") && !(await hasLiveStaffRolePermission(session, "canViewLabOrders"))) {
     return staffRolePermissionDenied(session.role, "canViewLabOrders");
   }
-  const doctor = session.role === "doctor" ? await findUserByUsername(session.username).catch(() => null) : null;
+  const doctor = session.role === "doctor"
+    ? (readSessionLiveUser(session) ?? await findUserByUsername(session.username).catch(() => null))
+    : null;
   const ownScope = session.role === "doctor" && doctor?.permissions?.canViewAllPatients !== true;
   if (session.role === "doctor" && (!doctor || (ownScope && !doctor.partyId))) {
-    return NextResponse.json({ message: "تعذّر التحقق من نطاق الطبيب." }, { status: 403 });
+    return NextResponse.json({ message: "تعذّر التحقق من نطاق الطبيب." }, { status: 403, headers: NO_STORE });
   }
   const scopeDoctorPartyId = ownScope ? doctor?.partyId ?? undefined : undefined;
   const filters = { ...(scopeDoctorPartyId ? { scopeDoctorPartyId } : {}), ...(patientFilter === null ? {} : { patientId: patientFilter }) };
   const showCosts = session.role === "admin" || (session.role === "doctor" && canDoctorViewCostPrices(doctor?.permissions));
   try {
     if (summaryOnly) {
-      return NextResponse.json(scopeDoctorPartyId ? await labCounts(undefined, scopeDoctorPartyId) : await labCounts());
+      return NextResponse.json(
+        scopeDoctorPartyId ? await labCounts(undefined, scopeDoctorPartyId) : await labCounts(),
+        { headers: NO_STORE },
+      );
     }
     const [rawOrders, labs, labServices] = await Promise.all([
       patientOutOfRange
@@ -68,14 +83,14 @@ export async function GET(request: Request) {
       withServices ? listLabServices() : Promise.resolve([]),
     ]);
     const orders = showCosts ? rawOrders : rawOrders.map(clinicalLabOrder);
-    return NextResponse.json({ orders, labs, ...(withServices ? { labServices } : {}) });
+    return NextResponse.json({ orders, labs, ...(withServices ? { labServices } : {}) }, { headers: NO_STORE });
   } catch {
-    return NextResponse.json({ message: "تعذّر تحميل أعمال المختبر." }, { status: 500 });
+    return NextResponse.json({ message: "تعذّر تحميل أعمال المختبر." }, { status: 500, headers: NO_STORE });
   }
 }
 
 export async function POST(request: Request) {
-  const session = await requireSession();
+  const session = await sessionModule.requireSession();
   if (!session) return denied();
   if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canCreateLabOrders"))) {
     return receptionPermissionDenied("canCreateLabOrders");
@@ -272,7 +287,10 @@ export async function POST(request: Request) {
       },
       actor: session.username, actorRole: session.role,
     });
-    const costs = session.role === "admin" || (session.role === "doctor" && canDoctorViewCostPrices((await findUserByUsername(session.username))?.permissions));
+    const doctorUser = session.role === "doctor"
+      ? (readSessionLiveUser(session) ?? await findUserByUsername(session.username))
+      : null;
+    const costs = session.role === "admin" || (session.role === "doctor" && canDoctorViewCostPrices(doctorUser?.permissions));
     return NextResponse.json(costs ? created : clinicalLabOrder(created), { status: 201 });
 
   } catch (error) {
