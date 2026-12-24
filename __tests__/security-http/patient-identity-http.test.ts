@@ -24,15 +24,19 @@ beforeAll(async () => {
 afterAll(async () => { await db?.end(); });
 
 describe("(PAT-3) patient flags and email via PATCH /api/patients/[id]", () => {
-  it("saves listed flags and a valid email; refuses an unlisted flag and a bad email in Arabic", async () => {
-    const ok = await authedMutation(`/api/patients/${patientId}`, h.sessions.reception, "PATCH",
+  it("denies default reception without explicit canEditPatient; saves listed flags and valid email for admin; refuses unlisted flag and bad email in Arabic", async () => {
+    const deniedReception = await authedMutation(`/api/patients/${patientId}`, h.sessions.reception, "PATCH",
+      JSON.stringify({ flags: ["VIP"], email: "Patient@Example.com", preferredChannel: "whatsapp" }));
+    expect(deniedReception.status).toBe(403);
+
+    const ok = await authedMutation(`/api/patients/${patientId}`, h.sessions.admin, "PATCH",
       JSON.stringify({ flags: ["VIP"], email: "Patient@Example.com", preferredChannel: "whatsapp" }));
     expect(ok.status).toBe(200);
-    expect(Object.keys(await ok.json()).sort()).toEqual(["fullName", "id", "patientNumber", "phone"]);
+    expect(await ok.json()).toMatchObject({ id: patientId, flags: ["VIP"], email: "patient@example.com", preferredChannel: "whatsapp" });
     const file = await (await authedGet(`/api/patients/${patientId}`, h.sessions.admin)).json();
     expect(file.patient).toMatchObject({ flags: ["VIP"], email: "patient@example.com", preferredChannel: "whatsapp" });
     for (const body of [{ flags: ["علم مخترع"] }, { email: "x@" }, { preferredChannel: "fax" }]) {
-      const bad = await authedMutation(`/api/patients/${patientId}`, h.sessions.reception, "PATCH", JSON.stringify(body));
+      const bad = await authedMutation(`/api/patients/${patientId}`, h.sessions.admin, "PATCH", JSON.stringify(body));
       expect(bad.status).toBe(400);
       expect((await bad.json() as { message: string }).message).toMatch(arabic);
     }
