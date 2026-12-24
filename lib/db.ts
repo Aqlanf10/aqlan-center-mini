@@ -3431,12 +3431,13 @@ export async function browsePatients(input: {
            WHERE a.patient_id = patients.id AND a.status = 'booked' AND a.scheduled_date >= $${params.length}::date
         )`);
         break;
-      case "new_month":
+      case "new_month": {
         params.push(input.today);
         const todayIdx = params.length;
         params.push(CLINIC_TIME_ZONE);
         where.push(`(patients.created_at AT TIME ZONE $${params.length}::text)::date >= date_trunc('month', $${todayIdx}::date)::date`);
         break;
+      }
       default:
         break;
     }
