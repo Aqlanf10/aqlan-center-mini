@@ -23444,35 +23444,238 @@ export async function documentHasAnalysisReference(
   );
   if (cephRef.rows.length > 0) return true;
 
-  const docTokenPattern = `%"doc-${documentId}"%`;
-  const docIdJsonPattern = `%"documentId":${documentId}%`;
+  const docToken = `doc-${documentId}`;
+  const docIdText = String(documentId);
 
   const clinicalWsRef = await runner.query(
     `SELECT 1
        FROM ortho_clinical_workspaces
       WHERE (
-        orthocore_case IS NOT NULL AND (
-          (jsonb_typeof(orthocore_case->'analyses') = 'array' AND (orthocore_case->'analyses')::text LIKE $1)
-          OR (jsonb_typeof(orthocore_case->'frontalDrafts') = 'array' AND (orthocore_case->'frontalDrafts')::text LIKE $1)
-          OR (jsonb_typeof(orthocore_case->'facialDrafts') = 'array' AND (orthocore_case->'facialDrafts')::text LIKE $1)
+        orthocore_case IS NOT NULL
+        AND jsonb_typeof(orthocore_case) = 'object'
+        AND (
+          EXISTS (
+            SELECT 1
+              FROM jsonb_array_elements(
+                CASE WHEN jsonb_typeof(orthocore_case->'analyses') = 'array'
+                     THEN orthocore_case->'analyses'
+                     ELSE '[]'::jsonb END
+              ) AS elem
+             WHERE jsonb_typeof(elem) = 'object'
+               AND (elem->>'linkedMediaId' = $1 OR elem->>'mediaId' = $1 OR elem->>'documentId' = $2)
+          )
+          OR EXISTS (
+            SELECT 1
+              FROM jsonb_array_elements(
+                CASE WHEN jsonb_typeof(orthocore_case->'frontalDrafts') = 'array'
+                     THEN orthocore_case->'frontalDrafts'
+                     ELSE '[]'::jsonb END
+              ) AS elem
+             WHERE jsonb_typeof(elem) = 'object'
+               AND (elem->>'linkedMediaId' = $1 OR elem->>'documentId' = $2)
+          )
+          OR EXISTS (
+            SELECT 1
+              FROM jsonb_array_elements(
+                CASE WHEN jsonb_typeof(orthocore_case->'facialDrafts') = 'array'
+                     THEN orthocore_case->'facialDrafts'
+                     ELSE '[]'::jsonb END
+              ) AS elem
+             WHERE jsonb_typeof(elem) = 'object'
+               AND (elem->>'linkedMediaId' = $1 OR elem->>'documentId' = $2)
+          )
+          OR EXISTS (
+            SELECT 1
+              FROM jsonb_array_elements(
+                CASE WHEN jsonb_typeof(orthocore_case->'miniFrontalDrafts') = 'array'
+                     THEN orthocore_case->'miniFrontalDrafts'
+                     ELSE '[]'::jsonb END
+              ) AS elem
+             WHERE jsonb_typeof(elem) = 'object'
+               AND (elem->>'documentId' = $2 OR elem->>'linkedMediaId' = $1)
+          )
+          OR EXISTS (
+            SELECT 1
+              FROM jsonb_array_elements(
+                CASE WHEN jsonb_typeof(orthocore_case->'miniFacialDrafts') = 'array'
+                     THEN orthocore_case->'miniFacialDrafts'
+                     ELSE '[]'::jsonb END
+              ) AS elem
+             WHERE jsonb_typeof(elem) = 'object'
+               AND (elem->>'documentId' = $2 OR elem->>'linkedMediaId' = $1)
+          )
         )
       )
-      OR (facial_photo IS NOT NULL AND (facial_photo::text LIKE $1 OR facial_photo::text LIKE $2))
-      OR (approved_analyses IS NOT NULL AND (approved_analyses::text LIKE $1 OR approved_analyses::text LIKE $2))
+      OR (
+        approved_analyses IS NOT NULL
+        AND jsonb_typeof(approved_analyses) = 'array'
+        AND EXISTS (
+          SELECT 1
+            FROM jsonb_array_elements(
+              CASE WHEN jsonb_typeof(approved_analyses) = 'array'
+                   THEN approved_analyses
+                   ELSE '[]'::jsonb END
+            ) AS elem
+           WHERE jsonb_typeof(elem) = 'object'
+             AND (elem->>'documentId' = $2 OR elem->>'linkedMediaId' = $1 OR elem->>'mediaId' = $1)
+        )
+      )
+      OR (
+        facial_photo IS NOT NULL
+        AND jsonb_typeof(facial_photo) = 'object'
+        AND (
+          facial_photo->>'documentId' = $2
+          OR (jsonb_typeof(facial_photo->'frontal') = 'object' AND facial_photo->'frontal'->>'documentId' = $2)
+          OR (jsonb_typeof(facial_photo->'profile') = 'object' AND facial_photo->'profile'->>'documentId' = $2)
+          OR (jsonb_typeof(facial_photo->'smile') = 'object' AND facial_photo->'smile'->>'documentId' = $2)
+        )
+      )
       LIMIT 1`,
-    [docTokenPattern, docIdJsonPattern],
+    [docToken, docIdText],
   );
   if (clinicalWsRef.rows.length > 0) return true;
 
   const caseWsRef = await runner.query(
     `SELECT 1
-       FROM ortho_case_workspaces
-      WHERE workspace_json IS NOT NULL
-        AND (workspace_json::text LIKE $1 OR workspace_json::text LIKE $2)
+       FROM ortho_case_workspaces w
+      WHERE (
+        w.workspace_json IS NOT NULL
+        AND jsonb_typeof(w.workspace_json) = 'object'
+        AND (
+          (jsonb_typeof(w.workspace_json->'ceph') = 'object'
+            AND (w.workspace_json->'ceph'->>'documentId' = $3 OR w.workspace_json->'ceph'->>'linkedMediaId' = $2))
+          OR EXISTS (
+            SELECT 1
+              FROM jsonb_array_elements(
+                CASE WHEN jsonb_typeof(w.workspace_json->'analyses') = 'array'
+                     THEN w.workspace_json->'analyses'
+                     ELSE '[]'::jsonb END
+              ) AS elem
+             WHERE jsonb_typeof(elem) = 'object'
+               AND (elem->>'linkedMediaId' = $2 OR elem->>'mediaId' = $2 OR elem->>'documentId' = $3)
+          )
+          OR EXISTS (
+            SELECT 1
+              FROM jsonb_array_elements(
+                CASE WHEN jsonb_typeof(w.workspace_json->'miniFrontalDrafts') = 'array'
+                     THEN w.workspace_json->'miniFrontalDrafts'
+                     ELSE '[]'::jsonb END
+              ) AS elem
+             WHERE jsonb_typeof(elem) = 'object'
+               AND (elem->>'documentId' = $3 OR elem->>'linkedMediaId' = $2)
+          )
+          OR EXISTS (
+            SELECT 1
+              FROM jsonb_array_elements(
+                CASE WHEN jsonb_typeof(w.workspace_json->'miniFacialDrafts') = 'array'
+                     THEN w.workspace_json->'miniFacialDrafts'
+                     ELSE '[]'::jsonb END
+              ) AS elem
+             WHERE jsonb_typeof(elem) = 'object'
+               AND (elem->>'documentId' = $3 OR elem->>'linkedMediaId' = $2)
+          )
+          OR EXISTS (
+            SELECT 1
+              FROM jsonb_array_elements(
+                CASE WHEN jsonb_typeof(w.workspace_json->'frontalDrafts') = 'array'
+                     THEN w.workspace_json->'frontalDrafts'
+                     ELSE '[]'::jsonb END
+              ) AS elem
+             WHERE jsonb_typeof(elem) = 'object'
+               AND (elem->>'documentId' = $3 OR elem->>'linkedMediaId' = $2)
+          )
+          OR EXISTS (
+            SELECT 1
+              FROM jsonb_array_elements(
+                CASE WHEN jsonb_typeof(w.workspace_json->'facialDrafts') = 'array'
+                     THEN w.workspace_json->'facialDrafts'
+                     ELSE '[]'::jsonb END
+              ) AS elem
+             WHERE jsonb_typeof(elem) = 'object'
+               AND (elem->>'documentId' = $3 OR elem->>'linkedMediaId' = $2)
+          )
+        )
+      )
+      OR (
+        (w.ceph_clinician_approved = TRUE OR w.diagnosis_approved = TRUE)
+        AND (
+          EXISTS (
+            SELECT 1
+              FROM ceph_analyses ca
+             WHERE ca.document_id = $1
+               AND (ca.id = w.ceph_study_id OR ca.patient_id = w.patient_id)
+          )
+          OR (
+            w.workspace_json IS NOT NULL
+            AND jsonb_typeof(w.workspace_json) = 'object'
+            AND EXISTS (
+              SELECT 1
+                FROM jsonb_array_elements(
+                  CASE WHEN jsonb_typeof(w.workspace_json->'media') = 'array'
+                       THEN w.workspace_json->'media'
+                       ELSE '[]'::jsonb END
+                ) AS elem
+               WHERE jsonb_typeof(elem) = 'object'
+                 AND (elem->>'id' = $2 OR elem->>'documentId' = $3)
+            )
+          )
+        )
+      )
       LIMIT 1`,
-    [docTokenPattern, docIdJsonPattern],
+    [documentId, docToken, docIdText],
   );
   return caseWsRef.rows.length > 0;
+}
+
+/**
+ * فحص ما إذا كان المستند مرتبطًا بجلسة شدّ تقويم مقفلة/معتمدة في ortho_adjustment_locks
+ * سواء عبر patient_documents.adjustment_id أو عبر ألبوم صور الجلسة ortho_adjustment_photos.
+ */
+export async function documentHasLockedAdjustment(
+  documentId: number,
+  adjustmentId?: number | null,
+  client?: DbClient,
+): Promise<boolean> {
+  const runner = client ?? getPool();
+
+  if (typeof adjustmentId === "number" && Number.isSafeInteger(adjustmentId) && adjustmentId > 0) {
+    const directLock = await runner.query(
+      `SELECT 1
+         FROM ortho_adjustment_locks
+        WHERE adjustment_id = $1
+          AND locked = TRUE
+        LIMIT 1`,
+      [adjustmentId],
+    );
+    if (directLock.rows.length > 0) return true;
+  }
+
+  const photoLock = await runner.query(
+    `SELECT 1
+       FROM ortho_adjustment_photos p
+       JOIN ortho_adjustment_locks l ON l.adjustment_id = p.adjustment_id
+      WHERE p.document_id = $1
+        AND l.locked = TRUE
+      LIMIT 1`,
+    [documentId],
+  );
+  if (photoLock.rows.length > 0) return true;
+
+  if (adjustmentId === undefined) {
+    const docAdjLock = await runner.query(
+      `SELECT 1
+         FROM patient_documents d
+         JOIN ortho_adjustment_locks l ON l.adjustment_id = d.adjustment_id
+        WHERE d.id = $1
+          AND d.adjustment_id IS NOT NULL
+          AND l.locked = TRUE
+        LIMIT 1`,
+      [documentId],
+    );
+    if (docAdjLock.rows.length > 0) return true;
+  }
+
+  return false;
 }
 
 export async function updateDocumentClassification(input: {
@@ -23486,6 +23689,12 @@ export async function updateDocumentClassification(input: {
   note?: string | null;
   backfillWidth?: number | null;
   backfillHeight?: number | null;
+  audit?: {
+    actor: string;
+    actorRole: string;
+    sourceIp?: string | null;
+    userAgent?: string | null;
+  };
 }): Promise<
   | { ok: true; document: PatientDocument; before: Record<string, unknown>; after: Record<string, unknown> }
   | { ok: false; status: 400 | 404 | 409; message: string }
@@ -23503,6 +23712,14 @@ export async function updateDocumentClassification(input: {
       }
       if (current.removed_at) {
         return { ok: false as const, status: 409 as const, message: "المستند مخفيّ ولا يمكن تعديل تصنيفه." };
+      }
+
+      if (await documentHasLockedAdjustment(input.id, current.adjustment_id, client)) {
+        return {
+          ok: false as const,
+          status: 409 as const,
+          message: "هذا المرفق مرتبط بجلسة تقويم مقفلة/معتمدة ولا يمكن تعديل تصنيفه أو ربطه.",
+        };
       }
 
       const nextOrthoCaseId = input.orthoCaseId !== undefined ? input.orthoCaseId : current.ortho_case_id;
@@ -23587,23 +23804,43 @@ export async function updateDocumentClassification(input: {
         ],
       );
 
+      const updatedDoc = toDocument(updated.rows[0]);
+      const before = {
+        orthoCaseId: current.ortho_case_id,
+        kind: current.kind,
+        photoStage: current.photo_stage,
+        photoView: current.photo_view,
+        title: current.title,
+      };
+      const after = {
+        orthoCaseId: nextOrthoCaseId,
+        kind: nextKind,
+        photoStage: nextPhotoStage,
+        photoView: nextPhotoView,
+        title: nextTitle,
+      };
+
+      if (input.audit) {
+        await insertAuditRow(client, {
+          action: "document.classify",
+          entity: "patient_documents",
+          entityId: input.id,
+          entityLabel: updatedDoc.title,
+          details: {
+            المريض: current.patient_id,
+            قبل: before,
+            بعد: after,
+          },
+          actor: input.audit.actor,
+          actorRole: input.audit.actorRole,
+        });
+      }
+
       return {
         ok: true as const,
-        document: toDocument(updated.rows[0]),
-        before: {
-          orthoCaseId: current.ortho_case_id,
-          kind: current.kind,
-          photoStage: current.photo_stage,
-          photoView: current.photo_view,
-          title: current.title,
-        },
-        after: {
-          orthoCaseId: nextOrthoCaseId,
-          kind: nextKind,
-          photoStage: nextPhotoStage,
-          photoView: nextPhotoView,
-          title: nextTitle,
-        },
+        document: updatedDoc,
+        before,
+        after,
       };
     });
   } catch (error) {
@@ -23631,6 +23868,12 @@ export async function removeDocument(input: {
     return {
       ok: false,
       message: "هذا المرفق مرتبط بتحليل سيفالو أو تحليل وجه سابق ولا يمكن إخفاؤه أو استبداله حفاظًا على الإحداثيات والمعايرة.",
+    };
+  }
+  if (await documentHasLockedAdjustment(input.id)) {
+    return {
+      ok: false,
+      message: "هذا المرفق مرتبط بجلسة تقويم مقفلة/معتمدة ولا يمكن إخفاؤه أو استبداله.",
     };
   }
   const { rowCount } = await getPool().query(

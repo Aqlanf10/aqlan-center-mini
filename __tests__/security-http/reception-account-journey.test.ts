@@ -109,7 +109,7 @@ it("collects only the due installment, updates the patient balance and prints on
 it("uploads an external report and denies reception all tested image and clinic-total reads", async () => {
   await page.goto(baseUrl + "/patients/" + patient);
   await page.locator('select[name=kind]').selectOption("report");
-  await page.locator('input[type=file]').setInputFiles({ name:"acceptance.pdf", mimeType:"application/pdf", buffer:Buffer.from("%PDF-1.4\nsynthetic\n%%EOF") });
+  await page.locator('input[type=file]').setInputFiles({ name:"acceptance.pdf", mimeType:"application/pdf", buffer:Buffer.from("%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n") });
   const uploaded = page.waitForResponse(r => r.url().endsWith("/documents") && r.request().method() === "POST");
   await page.getByRole("button", { name: "رفع المستند", exact:true }).click();
   const response = await uploaded;

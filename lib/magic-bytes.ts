@@ -53,6 +53,7 @@ export type VerifiedUploadMime =
   | "image/jpeg"
   | "image/png"
   | "image/webp"
+  | "image/gif"
   | "image/bmp"
   | "image/tiff"
   | "image/avif"
@@ -94,6 +95,15 @@ function isValidWebpBytes(bytes: Buffer): boolean {
   const declaredSize = bytes.readUInt32LE(4);
   // Allow odd-length encoders that omit the trailing RIFF pad byte (declaredSize === bytes.length - 7).
   return declaredSize >= 8 && declaredSize <= bytes.length - 7;
+}
+
+function isValidGifBytes(bytes: Buffer): boolean {
+  if (bytes.length < 14) return false;
+  const sig = bytes.toString("ascii", 0, 6);
+  if (sig !== "GIF87a" && sig !== "GIF89a") return false;
+  const w = bytes.readUInt16LE(6);
+  const h = bytes.readUInt16LE(8);
+  return w > 0 && h > 0 && w <= 32768 && h <= 32768;
 }
 
 function isValidBmpBytes(bytes: Buffer): boolean {
@@ -155,6 +165,7 @@ export function detectUploadContentType(bytes: Buffer): DetectedUploadType | nul
   if (isValidJpegBytes(bytes)) return { mimeType: "image/jpeg", extension: "jpg", isImage: true, category: "image" };
   if (isValidPngBytes(bytes)) return { mimeType: "image/png", extension: "png", isImage: true, category: "image" };
   if (isValidWebpBytes(bytes)) return { mimeType: "image/webp", extension: "webp", isImage: true, category: "image" };
+  if (isValidGifBytes(bytes)) return { mimeType: "image/gif", extension: "gif", isImage: true, category: "image" };
   if (isValidBmpBytes(bytes)) return { mimeType: "image/bmp", extension: "bmp", isImage: true, category: "image" };
   if (isValidTiffBytes(bytes)) return { mimeType: "image/tiff", extension: "tif", isImage: true, category: "image" };
   const isoBmff = detectIsoBmffImage(bytes);
@@ -181,6 +192,9 @@ export function contentMatchesMimeType(bytes: Buffer, mimeType: string): boolean
 
     case "image/webp":
       return isValidWebpBytes(bytes);
+
+    case "image/gif":
+      return isValidGifBytes(bytes);
 
     case "image/bmp":
       return isValidBmpBytes(bytes);
@@ -221,6 +235,7 @@ export const DEFAULT_VERIFIED_DOCUMENT_MIMES: readonly VerifiedUploadMime[] = [
   "image/jpeg",
   "image/png",
   "image/webp",
+  "image/gif",
   "image/bmp",
   "image/tiff",
   "image/avif",

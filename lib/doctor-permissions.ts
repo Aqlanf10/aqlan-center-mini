@@ -221,7 +221,7 @@ export const RECEPTION_PERMISSIONS: DoctorPermissions = {
   canViewSettings: true,
   canViewAllPatients: true,
   canAddPatient: true,
-  canEditPatient: true,
+  canEditPatient: false,
   canDeletePatient: false,
   canViewPlans: true,
   canEditPlans: false,

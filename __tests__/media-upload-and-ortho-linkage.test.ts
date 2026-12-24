@@ -1,4 +1,4 @@
-import { describe, expect, it, vi, beforeEach } from "vitest";
+import { describe, expect, it, vi, beforeAll, beforeEach } from "vitest";
 import {
   contentMatchesMimeType,
   detectUploadContentType,
@@ -221,32 +221,96 @@ describe("Unified Patient File <-> Ortho Studio media adapter (no guessing, stri
     height: 600,
   };
 
-  it("exposes unlinked patient attachments automatically without mixing previous cases", () => {
+  it("exposes ONLY unlinked photo/xray image attachments (excluding consent, report, other, and PDFs) without mixing previous cases", () => {
+    const unlinkedWebpPhoto: LivePatientDocument = {
+      id: 105, kind: "photo", title: "صورة أمامية WebP", mimeType: "image/webp",
+      takenOn: "2026-10-01", orthoCaseId: null, adjustmentId: null, photoStage: null, photoView: null,
+    };
+    const unlinkedJpegPhoto: LivePatientDocument = {
+      id: 106, kind: "photo", title: "صورة ابتسامة JPEG", mimeType: "image/jpeg",
+      takenOn: "2026-10-02", orthoCaseId: null, adjustmentId: null, photoStage: null, photoView: null,
+    };
+    const unlinkedTiffXray: LivePatientDocument = {
+      id: 107, kind: "xray", title: "بانوراما TIFF", mimeType: "image/tiff",
+      takenOn: "2026-10-03", orthoCaseId: null, adjustmentId: null, photoStage: null, photoView: null,
+    };
+    const unlinkedHeicPhoto: LivePatientDocument = {
+      id: 108, kind: "photo", title: "صورة جوال HEIC", mimeType: "image/heic",
+      takenOn: "2026-10-04", orthoCaseId: null, adjustmentId: null, photoStage: null, photoView: null,
+    };
+    const unlinkedAvifPhoto: LivePatientDocument = {
+      id: 109, kind: "photo", title: "صورة AVIF", mimeType: "image/avif",
+      takenOn: "2026-10-05", orthoCaseId: null, adjustmentId: null, photoStage: null, photoView: null,
+    };
+    const unlinkedConsentImg: LivePatientDocument = {
+      id: 110, kind: "consent", title: "إقرار موافقة", mimeType: "image/png",
+      takenOn: "2026-10-06", orthoCaseId: null, adjustmentId: null, photoStage: null, photoView: null,
+    };
+    const unlinkedReportPdf: LivePatientDocument = {
+      id: 111, kind: "report", title: "تقرير مخبري", mimeType: "application/pdf",
+      takenOn: "2026-10-07", orthoCaseId: null, adjustmentId: null, photoStage: null, photoView: null,
+    };
+    const unlinkedOtherImg: LivePatientDocument = {
+      id: 112, kind: "other", title: "مرفق عام", mimeType: "image/jpeg",
+      takenOn: "2026-10-08", orthoCaseId: null, adjustmentId: null, photoStage: null, photoView: null,
+    };
+    const unlinkedXrayPdf: LivePatientDocument = {
+      id: 113, kind: "xray", title: "تقرير أشعة PDF", mimeType: "application/pdf",
+      takenOn: "2026-10-09", orthoCaseId: null, adjustmentId: null, photoStage: null, photoView: null,
+    };
+
     const unlinked = buildUnlinkedPatientMedia({
-      liveDocs: [unlinkedOldXray, currentCaseCeph, previousCasePhoto],
+      liveDocs: [
+        unlinkedOldXray, // image/bmp, xray -> INCLUDED
+        unlinkedWebpPhoto, // image/webp, photo -> INCLUDED
+        unlinkedJpegPhoto, // image/jpeg, photo -> INCLUDED
+        unlinkedTiffXray, // image/tiff, xray -> INCLUDED
+        unlinkedHeicPhoto, // image/heic, photo -> INCLUDED
+        unlinkedAvifPhoto, // image/avif, photo -> INCLUDED
+        unlinkedConsentImg, // consent -> EXCLUDED
+        unlinkedReportPdf, // report + pdf -> EXCLUDED
+        unlinkedOtherImg, // other -> EXCLUDED
+        unlinkedXrayPdf, // xray + pdf -> EXCLUDED
+        currentCaseCeph, // already linked -> EXCLUDED
+        previousCasePhoto, // previous case -> EXCLUDED
+      ],
       canViewPhotos: true,
     });
-    expect(unlinked.map((d) => d.id)).toEqual([101]);
+    expect(unlinked.map((d) => d.id)).toEqual([101, 105, 106, 107, 108, 109]);
     // Respects canViewPhotos permission
     expect(buildUnlinkedPatientMedia({ liveDocs: [unlinkedOldXray], canViewPhotos: false })).toEqual([]);
   });
 
-  it("never guesses photoView from free-text titles and keeps previous cases strictly separated", () => {
+  it("sets previewUrl for BMP/TIFF/HEIC/HEIF while keeping originalUrl immutable, and never guesses photoView", () => {
+    const tiffDoc: LivePatientDocument = {
+      id: 120, kind: "xray", title: "OPG TIFF", mimeType: "image/tiff",
+      takenOn: "2026-12-22", uploadedAt: "2026-12-22T10:00:00Z", uploadedBy: "dr_ortho",
+      orthoCaseId: 50, adjustmentId: null, photoStage: "initial", photoView: "panoramic_opg", width: 2000, height: 1000,
+    };
+    const heicDoc: LivePatientDocument = {
+      id: 121, kind: "photo", title: "Smile HEIC", mimeType: "image/heic",
+      takenOn: "2026-12-22", uploadedAt: "2026-12-22T10:00:00Z", uploadedBy: "dr_ortho",
+      orthoCaseId: 50, adjustmentId: null, photoStage: "initial", photoView: "extraoral_smile", width: 1200, height: 900,
+    };
+
     const merged = buildOrthoCorePatientCase({
       patientId: 7,
       patientName: "Synthetic Ortho Patient",
       patientCode: "SYN-7",
       record: createDefaultOrthoWorkspace(7),
-      liveDocs: [unlinkedOldXray, currentCaseCeph, currentCaseUnclassified, previousCasePhoto],
+      liveDocs: [unlinkedOldXray, currentCaseCeph, currentCaseUnclassified, previousCasePhoto, tiffDoc, heicDoc],
       liveCase: { id: 50, status: "active", startDate: "2026-12-01" },
       canViewPhotos: true,
     });
 
     // Only case #50 docs appear in current case media — NEVER case #49 or unlinked #101
-    expect(merged.media.map((m) => m.id)).toEqual(["doc-102", "doc-103"]);
-    expect(merged.media[0]).toMatchObject({ viewType: "lateral_ceph", stage: "T0", isUnclassified: false });
+    expect(merged.media.map((m) => m.id)).toEqual(["doc-102", "doc-103", "doc-120", "doc-121"]);
+    expect(merged.media[0]).toMatchObject({ viewType: "lateral_ceph", stage: "T0", isUnclassified: false, originalUrl: "/api/documents/102", previewUrl: undefined });
     // Doc #103 has title mentioning "سيفالو" but photoView=null -> MUST NOT guess "lateral_ceph"!
     expect(merged.media[1]).toMatchObject({ viewType: "unclassified", isUnclassified: true });
+    // TIFF and HEIC get previewUrl while originalUrl remains the immutable original endpoint
+    expect(merged.media[2]).toMatchObject({ originalUrl: "/api/documents/120", previewUrl: "/api/documents/120?variant=preview" });
+    expect(merged.media[3]).toMatchObject({ originalUrl: "/api/documents/121", previewUrl: "/api/documents/121?variant=preview" });
 
     const prevGroups = buildPreviousCasesMedia({
       liveDocs: [unlinkedOldXray, currentCaseCeph, previousCasePhoto],
@@ -274,6 +338,8 @@ const docRouteMocks = vi.hoisted(() => ({
   canAccessPatient: vi.fn(),
   evaluateOrthoPermission: vi.fn(),
   hasLiveStaffRolePermission: vi.fn(),
+  needsBrowserPreviewMime: vi.fn(),
+  renderSafeImagePreview: vi.fn(),
 }));
 
 vi.mock("@/lib/session", () => ({ requireSession: docRouteMocks.requireSession }));
@@ -291,6 +357,10 @@ vi.mock("@/lib/staff-role-permissions-server", () => ({
   staffRolePermissionDenied: (_role: string, key: string) =>
     new Response(JSON.stringify({ message: `denied:${key}` }), { status: 403 }),
 }));
+vi.mock("@/lib/image-decode", () => ({
+  needsBrowserPreviewMime: docRouteMocks.needsBrowserPreviewMime,
+  renderSafeImagePreview: docRouteMocks.renderSafeImagePreview,
+}));
 
 import { GET as getDocumentRoute, PATCH as patchDocumentRoute } from "../app/api/documents/[id]/route";
 
@@ -304,10 +374,21 @@ describe("/api/documents/[id] preview separation and PATCH link/classify authori
     docRouteMocks.evaluateOrthoPermission.mockResolvedValue({ allowed: true });
     docRouteMocks.hasLiveStaffRolePermission.mockResolvedValue(true);
     docRouteMocks.readFileByKey.mockResolvedValue(sampleBmp);
+    docRouteMocks.needsBrowserPreviewMime.mockImplementation((mime: string | null | undefined) =>
+      ["image/bmp", "image/x-ms-bmp", "image/tiff", "image/heic", "image/heif"].includes((mime || "").toLowerCase()),
+    );
+    docRouteMocks.renderSafeImagePreview.mockImplementation(async (bytes: Buffer, mimeType: string) => {
+      if (mimeType === "image/bmp") {
+        const png = convertBmpToLosslessPngPreview(bytes);
+        return png ? { ok: true, bytes: png, mimeType: "image/png" } : { ok: false, message: "bad bmp" };
+      }
+      return { ok: true, bytes: VALID_PNG, mimeType: "image/png" };
+    });
     docRouteMocks.getDocumentForDownload.mockResolvedValue({
       document: {
         id: 77,
         patientId: 7,
+        orthoCaseId: null,
         title: "Ceph Original BMP",
         mimeType: "image/bmp",
         removedAt: null,
@@ -318,7 +399,7 @@ describe("/api/documents/[id] preview separation and PATCH link/classify authori
     });
   });
 
-  it("serves original immutable bytes by default and pixel-exact lossless PNG on ?variant=preview", async () => {
+  it("serves original immutable bytes by default and pixel-exact lossless PNG on ?variant=preview for BMP/TIFF/HEIC", async () => {
     const origRes = await getDocumentRoute(new Request("http://t.invalid/api/documents/77"), { params: Promise.resolve({ id: "77" }) });
     expect(origRes.status).toBe(200);
     expect(origRes.headers.get("content-type")).toBe("image/bmp");
@@ -332,6 +413,21 @@ describe("/api/documents/[id] preview separation and PATCH link/classify authori
     const pngBuf = Buffer.from(await prevRes.arrayBuffer());
     expect(contentMatchesMimeType(pngBuf, "image/png")).toBe(true);
     expect(imageSize(pngBuf)).toEqual({ width: 8, height: 6 });
+
+    // Also verifies TIFF/HEIC route through renderSafeImagePreview
+    docRouteMocks.getDocumentForDownload.mockResolvedValueOnce({
+      document: {
+        id: 78, patientId: 7, orthoCaseId: 50, title: "OPG TIFF", mimeType: "image/tiff",
+        removedAt: null, width: 320, height: 240,
+      },
+      storageKey: "aa/bb/" + "b".repeat(64) + ".tif",
+    });
+    docRouteMocks.readFileByKey.mockResolvedValueOnce(makeValidTiff(320, 240));
+    const tiffPrevRes = await getDocumentRoute(new Request("http://t.invalid/api/documents/78?variant=preview"), { params: Promise.resolve({ id: "78" }) });
+    expect(tiffPrevRes.status).toBe(200);
+    expect(tiffPrevRes.headers.get("content-type")).toBe("image/png");
+    expect(tiffPrevRes.headers.get("x-document-variant")).toBe("preview");
+    expect(docRouteMocks.renderSafeImagePreview).toHaveBeenCalledWith(expect.any(Buffer), "image/tiff");
   });
 
   it("denies PATCH classification for non-clinical roles and doctors lacking patient/ortho access without invoking writer", async () => {
@@ -364,7 +460,83 @@ describe("/api/documents/[id] preview separation and PATCH link/classify authori
     expect(docRouteMocks.updateDocumentClassification).not.toHaveBeenCalled();
   });
 
-  it("links & classifies an existing document reusing the exact document ID and backfilling dimensions", async () => {
+  it("checks ortho permission on found.document.orthoCaseId EVEN WHEN orthoCaseId is omitted from PATCH body", async () => {
+    docRouteMocks.getDocumentForDownload.mockResolvedValue({
+      document: {
+        id: 77,
+        patientId: 7,
+        orthoCaseId: 88,
+        title: "Existing Case Ceph",
+        mimeType: "image/png",
+        removedAt: null,
+        width: 800,
+        height: 600,
+      },
+      storageKey: "aa/bb/" + "c".repeat(64) + ".png",
+    });
+    docRouteMocks.evaluateOrthoPermission.mockResolvedValue({ allowed: false });
+
+    const res = await patchDocumentRoute(
+      new Request("http://t.invalid/api/documents/77", {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        // Deliberately omits orthoCaseId!
+        body: JSON.stringify({ photoStage: "progress", photoView: "lateral_ceph" }),
+      }),
+      { params: Promise.resolve({ id: "77" }) },
+    );
+
+    expect(res.status).toBe(403);
+    expect(docRouteMocks.evaluateOrthoPermission).toHaveBeenCalledWith(
+      expect.objectContaining({ username: "dr_ortho" }),
+      { anyOfPermissions: ["photos.upload", "photos.edit", "records.edit"] },
+      { patientId: 7, orthoCaseId: 88 },
+    );
+    expect(docRouteMocks.updateDocumentClassification).not.toHaveBeenCalled();
+  });
+
+  it("checks ortho permission on BOTH source case and target case when PATCH supplies a different orthoCaseId", async () => {
+    docRouteMocks.getDocumentForDownload.mockResolvedValue({
+      document: {
+        id: 77,
+        patientId: 7,
+        orthoCaseId: 49,
+        title: "Old Case Photo",
+        mimeType: "image/png",
+        removedAt: null,
+        width: 800,
+        height: 600,
+      },
+      storageKey: "aa/bb/" + "d".repeat(64) + ".png",
+    });
+    docRouteMocks.evaluateOrthoPermission.mockImplementation(
+      async (_s: unknown, _p: unknown, ctx: { orthoCaseId?: number }) => ({ allowed: ctx.orthoCaseId === 49 }),
+    );
+
+    const res = await patchDocumentRoute(
+      new Request("http://t.invalid/api/documents/77", {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ orthoCaseId: 50, kind: "photo" }),
+      }),
+      { params: Promise.resolve({ id: "77" }) },
+    );
+
+    expect(res.status).toBe(403);
+    expect(docRouteMocks.evaluateOrthoPermission).toHaveBeenCalledWith(
+      expect.anything(),
+      { anyOfPermissions: ["photos.upload", "photos.edit", "records.edit"] },
+      { patientId: 7, orthoCaseId: 49 },
+    );
+    expect(docRouteMocks.evaluateOrthoPermission).toHaveBeenCalledWith(
+      expect.anything(),
+      { anyOfPermissions: ["photos.upload", "photos.edit", "records.edit"] },
+      { patientId: 7, orthoCaseId: 50 },
+    );
+    expect(docRouteMocks.updateDocumentClassification).not.toHaveBeenCalled();
+  });
+
+  it("links & classifies an existing document atomically (passes audit into transaction, NEVER calls standalone recordAudit)", async () => {
     docRouteMocks.updateDocumentClassification.mockResolvedValue({
       ok: true,
       document: { id: 77, orthoCaseId: 50, kind: "xray", photoStage: "initial", photoView: "lateral_ceph", width: 8, height: 6 },
@@ -390,8 +562,130 @@ describe("/api/documents/[id] preview separation and PATCH link/classify authori
         photoView: "lateral_ceph",
         backfillWidth: 8,
         backfillHeight: 6,
+        audit: {
+          actor: "dr_ortho",
+          actorRole: "doctor",
+        },
       }),
     );
-    expect(docRouteMocks.recordAudit).toHaveBeenCalledWith(expect.objectContaining({ action: "document.classify", entityId: 77 }));
+    // Standalone post-transaction recordAudit MUST NOT be invoked on PATCH
+    expect(docRouteMocks.recordAudit).not.toHaveBeenCalled();
+  });
+});
+
+describe("Exact JSONB documentHasAnalysisReference and documentHasLockedAdjustment SQL invariants", () => {
+  let actualDb: typeof import("../lib/db");
+
+  beforeAll(async () => {
+    actualDb = await vi.importActual<typeof import("../lib/db")>("../lib/db");
+  }, 30_000);
+
+  it("uses exact JSONB element queries with ZERO LIKE across ceph_analyses, ortho_clinical_workspaces, and ortho_case_workspaces", async () => {
+    const calls: Array<{ sql: string; params: unknown[] }> = [];
+    const fakeClient = {
+      query: vi.fn(async (sql: string, params: unknown[] = []) => {
+        calls.push({ sql, params });
+        return { rows: [] };
+      }),
+    };
+
+    const result = await actualDb.documentHasAnalysisReference(42, fakeClient as never);
+    expect(result).toBe(false);
+    expect(calls).toHaveLength(3);
+
+    // Zero approximate LIKE / ILIKE text matching in ANY query
+    for (const call of calls) {
+      expect(call.sql).not.toMatch(/\bI?LIKE\b/i);
+    }
+
+    // 1) ceph_analyses exact check
+    expect(calls[0].sql).toContain("FROM ceph_analyses");
+    expect(calls[0].sql).toContain("document_id = $1");
+    expect(calls[0].sql).toContain("status <> 'discarded'");
+    expect(calls[0].params).toEqual([42]);
+
+    // 2) ortho_clinical_workspaces exact JSONB checks across all draft/analysis/photo structures
+    const clinicalSql = calls[1].sql;
+    expect(clinicalSql).toContain("FROM ortho_clinical_workspaces");
+    expect(clinicalSql).toContain("jsonb_array_elements");
+    expect(clinicalSql).toContain("jsonb_typeof");
+    expect(clinicalSql).toContain("orthocore_case->'analyses'");
+    expect(clinicalSql).toContain("orthocore_case->'frontalDrafts'");
+    expect(clinicalSql).toContain("orthocore_case->'facialDrafts'");
+    expect(clinicalSql).toContain("orthocore_case->'miniFrontalDrafts'");
+    expect(clinicalSql).toContain("orthocore_case->'miniFacialDrafts'");
+    expect(clinicalSql).toContain("approved_analyses");
+    expect(clinicalSql).toContain("facial_photo");
+    expect(clinicalSql).toContain("facial_photo->'frontal'->>'documentId'");
+    expect(clinicalSql).toContain("facial_photo->'profile'->>'documentId'");
+    expect(clinicalSql).toContain("facial_photo->'smile'->>'documentId'");
+    expect(calls[1].params).toEqual(["doc-42", "42"]);
+
+    // 3) ortho_case_workspaces exact JSONB + approved case checks
+    const caseWsSql = calls[2].sql;
+    expect(caseWsSql).toContain("FROM ortho_case_workspaces");
+    expect(caseWsSql).toContain("jsonb_array_elements");
+    expect(caseWsSql).toContain("workspace_json->'ceph'");
+    expect(caseWsSql).toContain("workspace_json->'analyses'");
+    expect(caseWsSql).toContain("workspace_json->'miniFrontalDrafts'");
+    expect(caseWsSql).toContain("workspace_json->'miniFacialDrafts'");
+    expect(caseWsSql).toContain("ceph_clinician_approved = TRUE");
+    expect(caseWsSql).toContain("diagnosis_approved = TRUE");
+    expect(caseWsSql).toContain("FROM ceph_analyses");
+    expect(calls[2].params).toEqual([42, "doc-42", "42"]);
+
+    // Returns true immediately when any table reports a match
+    const matchClient = {
+      query: vi.fn(async (_sql: string) => ({ rows: [{ exists: 1 }] })),
+    };
+    expect(await actualDb.documentHasAnalysisReference(42, matchClient as never)).toBe(true);
+    expect(matchClient.query).toHaveBeenCalledTimes(1);
+  });
+
+  it("checks ortho_adjustment_locks directly via adjustmentId and via ortho_adjustment_photos join", async () => {
+    // Direct adjustmentId lock check
+    const directCalls: Array<{ sql: string; params: unknown[] }> = [];
+    const directLockedClient = {
+      query: vi.fn(async (sql: string, params: unknown[] = []) => {
+        directCalls.push({ sql, params });
+        return { rows: [{ exists: 1 }] };
+      }),
+    };
+    expect(await actualDb.documentHasLockedAdjustment(42, 99, directLockedClient as never)).toBe(true);
+    expect(directCalls).toHaveLength(1);
+    expect(directCalls[0].sql).toContain("FROM ortho_adjustment_locks");
+    expect(directCalls[0].sql).toContain("adjustment_id = $1");
+    expect(directCalls[0].sql).toContain("locked = TRUE");
+    expect(directCalls[0].params).toEqual([99]);
+
+    // Join check via ortho_adjustment_photos when adjustmentId is null
+    const photoCalls: Array<{ sql: string; params: unknown[] }> = [];
+    const photoLockedClient = {
+      query: vi.fn(async (sql: string, params: unknown[] = []) => {
+        photoCalls.push({ sql, params });
+        return { rows: [{ exists: 1 }] };
+      }),
+    };
+    expect(await actualDb.documentHasLockedAdjustment(42, null, photoLockedClient as never)).toBe(true);
+    expect(photoCalls).toHaveLength(1);
+    expect(photoCalls[0].sql).toContain("FROM ortho_adjustment_photos");
+    expect(photoCalls[0].sql).toContain("JOIN ortho_adjustment_locks");
+    expect(photoCalls[0].sql).toContain("p.document_id = $1");
+    expect(photoCalls[0].sql).toContain("l.locked = TRUE");
+    expect(photoCalls[0].params).toEqual([42]);
+
+    // When adjustmentId is omitted (e.g. removeDocument), checks both ortho_adjustment_photos and patient_documents.adjustment_id
+    const omitCalls: Array<{ sql: string; params: unknown[] }> = [];
+    const unlockedClient = {
+      query: vi.fn(async (sql: string, params: unknown[] = []) => {
+        omitCalls.push({ sql, params });
+        return { rows: [] };
+      }),
+    };
+    expect(await actualDb.documentHasLockedAdjustment(42, undefined, unlockedClient as never)).toBe(false);
+    expect(omitCalls).toHaveLength(2);
+    expect(omitCalls[0].sql).toContain("FROM ortho_adjustment_photos");
+    expect(omitCalls[1].sql).toContain("FROM patient_documents");
+    expect(omitCalls[1].sql).toContain("JOIN ortho_adjustment_locks");
   });
 });

@@ -15,6 +15,8 @@
  * (منقول من مستودع الوكيل الآخر aqlan-center-main — نفس الملف بلا تعديل.)
  */
 
+import { parseHeifStructure } from "./image-decode";
+
 export interface ImageSize {
   width: number;
   height: number;
@@ -115,6 +117,23 @@ function tiffSize(bytes: Buffer): ImageSize | null {
   return null;
 }
 
+/** GIF: العرض والارتفاع في الترويسة المنطقية (GIF87a / GIF89a). */
+function gifSize(bytes: Buffer): ImageSize | null {
+  if (bytes.length < 10) return null;
+  const sig = bytes.subarray(0, 6).toString("ascii");
+  if (sig !== "GIF87a" && sig !== "GIF89a") return null;
+  return { width: bytes.readUInt16LE(6), height: bytes.readUInt16LE(8) };
+}
+
+/** HEIC / HEIF / AVIF: استخراج الأبعاد المتزامنة من صندوق `ispe` مع مراعاة `irot`. */
+function heifSize(bytes: Buffer): ImageSize | null {
+  if (bytes.length < 32) return null;
+  if (bytes.subarray(4, 8).toString("ascii") !== "ftyp") return null;
+  const parsed = parseHeifStructure(bytes);
+  if (!parsed.valid) return null;
+  return { width: parsed.width, height: parsed.height };
+}
+
 /**
  * أبعاد الصورة، أو `null` لما لا يُقرأ.
  *
@@ -122,7 +141,14 @@ function tiffSize(bytes: Buffer): ImageSize | null {
  * تبقى بلا أبعاد فيُحسب عليها كما كان. والرفضُ هنا كان سيمنع رفع مستندٍ سليم.
  */
 export function imageSize(bytes: Buffer): ImageSize | null {
-  const size = pngSize(bytes) ?? jpegSize(bytes) ?? webpSize(bytes) ?? bmpSize(bytes) ?? tiffSize(bytes);
+  const size =
+    pngSize(bytes) ??
+    jpegSize(bytes) ??
+    webpSize(bytes) ??
+    gifSize(bytes) ??
+    bmpSize(bytes) ??
+    tiffSize(bytes) ??
+    heifSize(bytes);
   if (!size) return null;
   if (!Number.isInteger(size.width) || !Number.isInteger(size.height)) return null;
   if (size.width <= 0 || size.height <= 0) return null;

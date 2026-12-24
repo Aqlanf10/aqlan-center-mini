@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { CLINIC_TIME_ZONE, getOrthoCase, getPool, recordAudit, recordDocument } from "@/lib/db";
 import { putFile } from "@/lib/files";
+import { verifyAndDecodeUploadedMedia } from "@/lib/image-decode";
 import { imageSize } from "@/lib/imageSize";
 import { bodyErrorResponse, readBoundedFormData } from "@/lib/http-body";
 import { getAdjustmentLock, resolveActiveVisitIdForPatient } from "@/lib/ortho-adjustment-photos-db";
@@ -130,15 +131,39 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     );
   }
 
-  if (
-    (ext === "dcm" || ext === "stl" || ext === "obj" || ext === "ply") &&
-    !perms.isOwner &&
-    !perms.permissions["ortho.tab.models3d"]
-  ) {
+  const isClinicalBinary = ext === "dcm" || ext === "stl" || ext === "obj" || ext === "ply";
+  if (isClinicalBinary && !perms.isOwner && !perms.permissions["ortho.tab.models3d"]) {
     return NextResponse.json(
       { message: "لا تملك صلاحية رفع ملفات النماذج ثلاثية الأبعاد أو CBCT." },
       { status: 403, headers: NO_STORE_HEADERS },
     );
+  }
+
+  const canonicalMime = canonicalMimeForOrthoMediaExt(ext);
+  let dimensions: { width: number; height: number } | null = null;
+  if (!isClinicalBinary) {
+    const decoded = await verifyAndDecodeUploadedMedia(bytes, canonicalMime);
+    if (!decoded.ok) {
+      await recordAudit({
+        action: "document.upload.rejected_signature",
+        entity: "ortho_case",
+        entityId: caseId,
+        details: {
+          patientId: orthoCase.patientId,
+          filename: file.name.slice(0, 120),
+          declaredMime: file.type,
+          detectedMime: canonicalMime,
+          reason: "decode_failed",
+        },
+        actor: session.username,
+        actorRole: session.role,
+      });
+      return NextResponse.json({ message: decoded.message }, { status: 400, headers: NO_STORE_HEADERS });
+    }
+    dimensions =
+      decoded.width !== null && decoded.height !== null
+        ? { width: decoded.width, height: decoded.height }
+        : imageSize(bytes);
   }
 
   // Optional adjustment binding + lock check (409 if adjustment is locked)
@@ -167,14 +192,12 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     adjustmentVisitId = adjCheck.rows[0].visit_id !== null ? Number(adjCheck.rows[0].visit_id) : null;
   }
 
-  const dimensions = imageSize(bytes);
   const stored = await putFile(bytes, ext);
   const title = String(form.get("title") || file.name || `ortho-${Date.now()}`).slice(0, 140);
   const photoStage = String(form.get("photoStage") || "progress").slice(0, 40);
   const photoView = String(form.get("photoView") || "other").slice(0, 40);
   const kindRaw = String(form.get("kind") || "");
   const kind = mapToMiniDocumentKind(kindRaw, ext);
-  const canonicalMime = canonicalMimeForOrthoMediaExt(ext);
 
   const explicitVisitIdRaw = Number(form.get("visitId") || 0);
   const resolvedVisitId =

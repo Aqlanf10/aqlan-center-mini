@@ -12,6 +12,7 @@ import { canAccessPatient } from "@/lib/patient-access";
 import { bodyErrorResponse, readBoundedFormData } from "@/lib/http-body";
 import { UPLOAD_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { resolveVerifiedUpload } from "@/lib/magic-bytes";
+import { verifyAndDecodeUploadedMedia } from "@/lib/image-decode";
 import { isClinicalOrthoBinaryExtension, validateClinicalOrthoBinaryUpload } from "@/lib/ortho-clinical-media-upload";
 import { CONSENT_RECORD_NOTE_LIMIT, DOCUMENT_NOTE_LIMIT, parseStoredConsent } from "@/lib/consent-record";
 
@@ -209,7 +210,28 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
         });
         return NextResponse.json({ message: verified.message }, { status: 400 });
       }
-      dimensions = imageSize(bytes);
+      const decoded = await verifyAndDecodeUploadedMedia(bytes, verified.mimeType);
+      if (!decoded.ok) {
+        await recordAudit({
+          action: "document.upload.rejected_signature",
+          entity: "patient_documents",
+          entityId: String(patientId),
+          details: {
+            declared_mime: file.type,
+            detected_mime: verified.mimeType,
+            file_name: file.name.slice(0, 80),
+            size: bytes.length,
+            reason: "decode_failed",
+          },
+          actor: session.username,
+          actorRole: session.role,
+        });
+        return NextResponse.json({ message: decoded.message }, { status: 400 });
+      }
+      dimensions =
+        decoded.width !== null && decoded.height !== null
+          ? { width: decoded.width, height: decoded.height }
+          : imageSize(bytes);
       effectiveExtension = verified.extension;
       effectiveMimeType = verified.mimeType;
     }

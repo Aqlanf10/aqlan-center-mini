@@ -15,6 +15,8 @@ import {
 } from "../lib/module-visibility-revision";
 import { resolveEffectiveStaffAccess } from "../lib/effective-staff-access";
 import { hasLiveStaffRolePermission } from "../lib/staff-role-permissions-server";
+import { parseDoctorPermissions, RECEPTION_PERMISSIONS } from "../lib/doctor-permissions";
+import { RECEPTION_PERMISSION_DEFAULTS, RECEPTION_SPEC_MAP } from "../lib/reception-permissions-catalog";
 import { canUseAiChat } from "../lib/roles";
 
 describe("14-module visibility catalog and strict separation from operation permissions", () => {
@@ -150,10 +152,61 @@ describe("14-module visibility catalog and strict separation from operation perm
   });
 });
 
+describe("reception canAddPatient vs canEditPatient vs canEditPatientName separation", () => {
+  it("defaults reception canEditPatient and canEditPatientName to false while keeping doctor/admin defaults true", () => {
+    expect(RECEPTION_SPEC_MAP.canEditPatient.defaultGranted).toBe(false);
+    expect(RECEPTION_SPEC_MAP.canEditPatient.prerequisites).toEqual(["canViewPatients"]);
+    expect(RECEPTION_PERMISSION_DEFAULTS.canEditPatient).toBe(false);
+    expect(RECEPTION_PERMISSIONS.canEditPatient).toBe(false);
+
+    // Reception defaults: canAddPatient=true NEVER implies canEditPatient or canEditPatientName
+    const recDefault = parseDoctorPermissions(null, "reception");
+    expect(recDefault.canAddPatient).toBe(true);
+    expect(recDefault.canEditPatient).toBe(false);
+    expect(recDefault.canEditPatientName).toBe(false);
+
+    const recAddOnly = parseDoctorPermissions({ canAddPatient: true }, "reception");
+    expect(recAddOnly.canEditPatient).toBe(false);
+    expect(recAddOnly.canEditPatientName).toBe(false);
+
+    // Explicit owner grants are preserved independently
+    const recEditOnly = parseDoctorPermissions({ canEditPatient: true }, "reception");
+    expect(recEditOnly.canEditPatient).toBe(true);
+    expect(recEditOnly.canEditPatientName).toBe(false);
+
+    const recNameOnly = parseDoctorPermissions({ canEditPatientName: true }, "reception");
+    expect(recNameOnly.canEditPatient).toBe(false);
+    expect(recNameOnly.canEditPatientName).toBe(true);
+
+    // Doctor and admin defaults remain untouched (true)
+    expect(parseDoctorPermissions(null, "doctor").canEditPatient).toBe(true);
+    expect(parseDoctorPermissions({ canEditPatient: false }, "doctor").canEditPatient).toBe(false);
+    expect(parseDoctorPermissions(null, "admin").canEditPatient).toBe(true);
+  });
+
+  it("resolveEffectiveStaffAccess resolves reception canEditPatient=false by default and isolates explicit grants", () => {
+    const recAddOnly = resolveEffectiveStaffAccess({ canAddPatient: true }, "reception");
+    expect(recAddOnly.effectivePermissions.canAddPatient).toBe(true);
+    expect(recAddOnly.effectivePermissions.canEditPatient).toBe(false);
+    expect(recAddOnly.effectivePermissions.canEditPatientName).toBe(false);
+
+    const recEditContact = resolveEffectiveStaffAccess({ canEditPatient: true }, "reception");
+    expect(recEditContact.effectivePermissions.canEditPatient).toBe(true);
+    expect(recEditContact.effectivePermissions.canEditPatientName).toBe(false);
+
+    const recEditName = resolveEffectiveStaffAccess({ canEditPatientName: true }, "reception");
+    expect(recEditName.effectivePermissions.canEditPatient).toBe(false);
+    expect(recEditName.effectivePermissions.canEditPatientName).toBe(true);
+  });
+});
+
 describe("resolveEffectiveStaffAccess across all 6 roles", () => {
   it("preserves explicit revocations on non-owner admin without stripping, while Verified Owner is always all-true", () => {
     const rawJson = JSON.stringify({
       canViewFinancialReports: false,
+      canViewPatientPayments: false,
+      canManageHrStaff: false,
+      canManageUsers: false,
       canUseAiChat: false,
       canManageHrPayroll: false,
       moduleVisibility: { inventory: false },
@@ -166,6 +219,9 @@ describe("resolveEffectiveStaffAccess across all 6 roles", () => {
 
     const nonOwner = resolveEffectiveStaffAccess(fakeUser, "admin", false);
     expect(nonOwner.effectivePermissions.canViewFinancialReports).toBe(false);
+    expect(nonOwner.effectivePermissions.canViewPatientPayments).toBe(false);
+    expect(nonOwner.effectivePermissions.canManageHrStaff).toBe(false);
+    expect(nonOwner.effectivePermissions.canManageUsers).toBe(false);
     expect(nonOwner.effectivePermissions.canUseAiChat).toBe(false);
     expect(nonOwner.effectivePermissions.canManageHrPayroll).toBe(false);
     expect(nonOwner.effectivePermissions.canViewPatients).toBe(true);
@@ -174,6 +230,9 @@ describe("resolveEffectiveStaffAccess across all 6 roles", () => {
 
     const verifiedOwner = resolveEffectiveStaffAccess(fakeUser, "admin", true);
     expect(verifiedOwner.effectivePermissions.canViewFinancialReports).toBe(true);
+    expect(verifiedOwner.effectivePermissions.canViewPatientPayments).toBe(true);
+    expect(verifiedOwner.effectivePermissions.canManageHrStaff).toBe(true);
+    expect(verifiedOwner.effectivePermissions.canManageUsers).toBe(true);
     expect(verifiedOwner.effectivePermissions.canUseAiChat).toBe(true);
     expect(verifiedOwner.moduleVisibility.inventory).toBe(true);
     expect(canUseAiChat("admin", verifiedOwner.effectivePermissions)).toBe(true);
@@ -182,6 +241,8 @@ describe("resolveEffectiveStaffAccess across all 6 roles", () => {
   it("isolates two reception accounts with different permissions and moduleVisibility independently", () => {
     const recA = resolveEffectiveStaffAccess(
       {
+        canEditPatient: true,
+        canEditPatientName: false,
         canCollectPayments: true,
         canPrintOwnReceipts: true,
         canViewOperationalReports: true,
@@ -191,6 +252,8 @@ describe("resolveEffectiveStaffAccess across all 6 roles", () => {
     );
     const recB = resolveEffectiveStaffAccess(
       {
+        canEditPatient: false,
+        canEditPatientName: true,
         canCollectPayments: false,
         canPrintOwnReceipts: false,
         canViewOperationalReports: false,
@@ -199,37 +262,82 @@ describe("resolveEffectiveStaffAccess across all 6 roles", () => {
       "reception",
     );
 
+    expect(recA.effectivePermissions.canEditPatient).toBe(true);
+    expect(recA.effectivePermissions.canEditPatientName).toBe(false);
     expect(recA.effectivePermissions.canCollectPayments).toBe(true);
     expect(recA.effectivePermissions.canViewOperationalReports).toBe(true);
     expect(recA.moduleVisibility.inventory).toBe(false);
     expect(recA.moduleVisibility.lab).toBe(true);
 
+    expect(recB.effectivePermissions.canEditPatient).toBe(false);
+    expect(recB.effectivePermissions.canEditPatientName).toBe(true);
     expect(recB.effectivePermissions.canCollectPayments).toBe(false);
     expect(recB.effectivePermissions.canViewOperationalReports).toBe(false);
     expect(recB.moduleVisibility.inventory).toBe(true);
     expect(recB.moduleVisibility.lab).toBe(false);
   });
 
-  it("preserves granular permissions for doctor, assistant, cashier, and accountant", () => {
-    const doc = resolveEffectiveStaffAccess({ canViewLabOrders: false, canViewOwnCommissions: false }, "doctor");
-    expect(doc.effectivePermissions.canViewLabOrders).toBe(false);
-    expect(doc.effectivePermissions.canViewOwnCommissions).toBe(false);
-    expect(doc.effectivePermissions.canViewVisits).toBe(true);
+  it("isolates paired accounts within doctor, assistant, cashier, and accountant roles without cross-user leakage", () => {
+    const docA = resolveEffectiveStaffAccess(
+      { canViewPatientPayments: false, canViewPlans: false, canEditPlans: false, canViewLabOrders: false },
+      "doctor",
+    );
+    const docB = resolveEffectiveStaffAccess(
+      { canViewPatientPayments: true, canViewPlans: true, canEditPlans: true, canViewLabOrders: true },
+      "doctor",
+    );
+    expect(docA.effectivePermissions.canViewPatientPayments).toBe(false);
+    expect(docA.effectivePermissions.canViewPlans).toBe(false);
+    expect(docA.effectivePermissions.canEditPlans).toBe(false);
+    expect(docA.effectivePermissions.canViewLabOrders).toBe(false);
+    expect(docB.effectivePermissions.canViewPatientPayments).toBe(true);
+    expect(docB.effectivePermissions.canViewPlans).toBe(true);
+    expect(docB.effectivePermissions.canEditPlans).toBe(true);
+    expect(docB.effectivePermissions.canViewLabOrders).toBe(true);
 
-    const asst = resolveEffectiveStaffAccess({ canDocumentClinicalVisit: false }, "assistant");
-    expect(asst.effectivePermissions.canDocumentClinicalVisit).toBe(false);
-    expect(asst.effectivePermissions.canViewVisits).toBe(true);
+    const asstA = resolveEffectiveStaffAccess(
+      { canDocumentClinicalVisit: false, canViewVisitFinancialContext: false },
+      "assistant",
+    );
+    const asstB = resolveEffectiveStaffAccess(
+      { canDocumentClinicalVisit: true, canViewVisitFinancialContext: true },
+      "assistant",
+    );
+    expect(asstA.effectivePermissions.canDocumentClinicalVisit).toBe(false);
+    expect(asstA.effectivePermissions.canViewVisitFinancialContext).toBe(false);
+    expect(asstA.effectivePermissions.canViewVisits).toBe(true);
+    expect(asstB.effectivePermissions.canDocumentClinicalVisit).toBe(true);
+    expect(asstB.effectivePermissions.canViewVisitFinancialContext).toBe(true);
 
-    const cash = resolveEffectiveStaffAccess({ canPrintOwnReceipts: false, canViewInvoices: false }, "cashier");
-    expect(cash.effectivePermissions.canPrintOwnReceipts).toBe(false);
-    expect(cash.effectivePermissions.canViewInvoices).toBe(false);
+    const cashA = resolveEffectiveStaffAccess(
+      { canPrintOwnReceipts: false, canViewInvoices: false, financeAccess: { viewPatientLedger: false } },
+      "cashier",
+    );
+    const cashB = resolveEffectiveStaffAccess(
+      { canPrintOwnReceipts: true, canViewInvoices: true, financeAccess: { viewPatientLedger: true } },
+      "cashier",
+    );
+    expect(cashA.effectivePermissions.canPrintOwnReceipts).toBe(false);
+    expect(cashA.effectivePermissions.canViewInvoices).toBe(false);
+    expect(cashA.financeAccess?.viewPatientLedger).toBe(false);
+    expect(cashB.effectivePermissions.canPrintOwnReceipts).toBe(true);
+    expect(cashB.effectivePermissions.canViewInvoices).toBe(true);
+    expect(cashB.financeAccess?.viewPatientLedger).toBe(true);
 
-    const acc = resolveEffectiveStaffAccess(
-      { canViewClinicFinance: false, financeAccess: { viewReports: false } },
+    const accA = resolveEffectiveStaffAccess(
+      { canViewClinicFinance: false, canViewInvoices: false, financeAccess: { viewReports: false } },
       "accountant",
     );
-    expect(acc.effectivePermissions.canViewClinicFinance).toBe(false);
-    expect(acc.financeAccess?.viewReports).toBe(false);
+    const accB = resolveEffectiveStaffAccess(
+      { canViewClinicFinance: true, canViewInvoices: true, financeAccess: { viewReports: true } },
+      "accountant",
+    );
+    expect(accA.effectivePermissions.canViewClinicFinance).toBe(false);
+    expect(accA.effectivePermissions.canViewInvoices).toBe(false);
+    expect(accA.financeAccess?.viewReports).toBe(false);
+    expect(accB.effectivePermissions.canViewClinicFinance).toBe(true);
+    expect(accB.effectivePermissions.canViewInvoices).toBe(true);
+    expect(accB.financeAccess?.viewReports).toBe(true);
   });
 
   it("hasLiveStaffRolePermission fails closed for unknown or undeclared keys on any managed role", async () => {

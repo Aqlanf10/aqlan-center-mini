@@ -10,6 +10,7 @@ export const RECEPTION_EDITOR_KEYS = [
   // 1. المرضى والملفات
   "canViewPatients",
   "canAddPatient",
+  "canEditPatient",
   "canEditPatientName",
   "canUploadXrays",
 
@@ -108,7 +109,7 @@ export const RECEPTION_MODULES: readonly ReceptionModuleMeta[] = Object.freeze([
   {
     id: "patients",
     titleAr: "المرضى والملفات",
-    subtitleAr: "عرض بطاقة المريض، فتح ملف جديد، تعديل الاسم فقط، ورفع المستندات الخارجية",
+    subtitleAr: "عرض بطاقة المريض، فتح ملف جديد، تعديل بيانات التواصل أو الاسم بتصريح مستقل، ورفع المستندات الخارجية",
   },
   {
     id: "appointments",
@@ -174,20 +175,31 @@ export const RECEPTION_PERMISSION_SPECS: readonly ReceptionPermissionSpec[] = Ob
     classicCapability: "patients.create",
     moduleId: "patients",
     labelAr: "إضافة مريض جديد",
-    descriptionAr: "فتح ملف مريض جديد بالبيانات الإدارية المعتمدة.",
+    descriptionAr: "فتح ملف مريض جديد بالبيانات الإدارية المعتمدة (لا يمنح تعديل ملف مريض قائم).",
     defaultGranted: true,
     serverRoutes: ["POST /api/patients"],
+  },
+  {
+    key: "canEditPatient",
+    classicCapability: "patients.edit",
+    moduleId: "patients",
+    labelAr: "تعديل بيانات التواصل والبيانات الإدارية للمريض",
+    descriptionAr: "تعديل الهاتف والعنوان وبيانات التواصل والبيانات الإدارية لملف مريض قائم بتصريح صريح من المالك.",
+    scopeNoteAr: "الهاتف والعنوان والبيانات الإدارية فقط — الاسم له صلاحية مستقلة، والسجل الطبي والتنبيه السريري محجوبان دائمًا",
+    defaultGranted: false,
+    prerequisites: ["canViewPatients"],
+    serverRoutes: ["PATCH /api/patients/[id]"],
   },
   {
     key: "canEditPatientName",
     classicCapability: "patients.edit",
     moduleId: "patients",
     labelAr: "تعديل اسم المريض فقط (دون السجل الطبي)",
-    descriptionAr: "تعديل الاسم الكامل للمريض من مسار الاستقبال الإداري فقط. تعديل الهاتف مؤجّل بقرار المالك.",
-    scopeNoteAr: "الاسم فقط — الهاتف والسجل الطبي محجوبان",
+    descriptionAr: "تعديل الاسم الكامل للمريض فقط دون تعديل الهاتف أو البيانات الإدارية أو السجل الطبي.",
+    scopeNoteAr: "الاسم فقط — الهاتف والبيانات الإدارية لهما صلاحية مستقلة، والسجل الطبي محجوب دائمًا",
     defaultGranted: false,
     prerequisites: ["canViewPatients"],
-    serverRoutes: ["GET/PATCH /api/patients/[id]/administrative-name"],
+    serverRoutes: ["GET/PATCH /api/patients/[id]/administrative-name", "PATCH /api/patients/[id] (fullName only)"],
   },
   {
     key: "canUploadXrays",
@@ -534,9 +546,9 @@ export const RECEPTION_DEFERRED_OR_BLOCKED_NOTES: readonly {
 }[] = Object.freeze([
   {
     classicKey: "patients.edit (phone)",
-    titleAr: "تعديل رقم هاتف المريض من الاستقبال",
-    statusAr: "مؤجّل بقرار المالك",
-    reasonAr: "القرار المعتمد يحصر تعديل الاستقبال في اسم المريض فقط (`canEditPatientName`)؛ تعديل الهاتف مؤجّل.",
+    titleAr: "تعديل رقم هاتف المريض والبيانات الإدارية من الاستقبال",
+    statusAr: "موقوف افتراضيًا — يتطلب منحًا صريحًا",
+    reasonAr: "لا يُمنح تلقائيًا مع إنشاء المريض (`canAddPatient`) ولا مع تعديل الاسم (`canEditPatientName`)؛ يتطلب منح صلاحية `canEditPatient` صراحةً من المالك، بينما يبقى السجل الطبي والتنبيه السريري محجوبين دائمًا.",
   },
   {
     classicKey: "clinical.xrays.view",

@@ -300,9 +300,19 @@ export async function POST(
       selectedPhotos.push({ documentId: id, displayDocumentId });
       const buf = await readFileByKey(dl.storageKey);
       if (!buf || (format === "pptx" && buf.byteLength > MAX_PHOTO_BYTES)) return unavailable();
-      const ext = detectPngOrJpeg(buf);
-      const size = imageSize(buf);
-      if (!ext || !size) {
+      let embedBuf = buf;
+      let ext = detectPngOrJpeg(embedBuf);
+      let size = imageSize(embedBuf);
+      if (!ext) {
+        const { renderSafeImagePreview } = await import("@/lib/image-decode");
+        const converted = await renderSafeImagePreview(buf, dl.document.mimeType);
+        if (converted.ok) {
+          embedBuf = converted.bytes;
+          ext = detectPngOrJpeg(embedBuf);
+          size = imageSize(embedBuf);
+        }
+      }
+      if (!ext || !size || (format === "pptx" && embedBuf.byteLength > MAX_PHOTO_BYTES)) {
         if (format === "pdf") continue; // Other printable photos remain in the dossier.
         return unavailable();
       }
@@ -313,7 +323,7 @@ export async function POST(
       const source = ceph ?? frontal ?? facial;
       const original = displayDocumentId === id && source?.width === size.width && source.height === size.height;
       mediaAssets.push({
-        docId: id, title: doc.title, bytes: buf, ext, width: size.width, height: size.height,
+        docId: id, title: doc.title, bytes: embedBuf, ext, width: size.width, height: size.height,
         stage: source?.stage ?? scannerStage(doc.photoStage), adjustmentId: doc.adjustmentId,
         takenOn: doc.takenOn ?? undefined, derived: displayDocumentId !== id || !!doc.parentDocumentId,
         panoramic: doc.kind === "xray" && ["opg", "panoramic", "panoramic_opg"].includes(doc.photoView ?? ""),

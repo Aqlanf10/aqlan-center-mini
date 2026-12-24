@@ -32,7 +32,16 @@ type CephDocumentRow = {
 const nativeStage = new Map<string, RecordStage>([
   ["initial", "T0"], ["progress", "T1"], ["debond", "T2"], ["retention", "T3"],
 ]);
-const rasterMimeTypes = new Set(["image/jpeg", "image/png", "image/webp"]);
+const rasterMimeTypes = new Set([
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+  "image/bmp",
+  "image/tiff",
+  "image/avif",
+  "image/heic",
+  "image/heif",
+]);
 
 /** Accept a row read by Mini from its clinical document store, not a browser DTO. */
 export function verifyMiniCephRaster(

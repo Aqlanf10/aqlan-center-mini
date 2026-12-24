@@ -4,7 +4,7 @@ import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
 import { getDocumentForDownload, recordAudit, removeDocument, updateDocumentClassification } from "@/lib/db";
 import { readFileByKey } from "@/lib/files";
 import { imageSize } from "@/lib/imageSize";
-import { convertBmpToLosslessPngPreview } from "@/lib/bmp-to-png";
+import { needsBrowserPreviewMime, renderSafeImagePreview } from "@/lib/image-decode";
 import { isAdmin } from "@/lib/roles";
 import { isDocumentKind } from "@/lib/storage";
 import { requireSession } from "@/lib/session";
@@ -75,12 +75,12 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
     let variantHeader: "original" | "preview" = "original";
 
     // فصل صورة المعاينة عن المصدر التشخيصي الأصلي: الأصل يبقى كما هو بلا تعديل،
-    // وتُولَّد معاينة PNG مطابقة البكسل فقط عند طلب ?variant=preview لملفات BMP.
-    if (wantPreview && found.document.mimeType === "image/bmp") {
-      const previewPng = convertBmpToLosslessPngPreview(bytes);
-      if (previewPng) {
-        responseBytes = previewPng;
-        responseMime = "image/png";
+    // وتُولَّد معاينة PNG آمنة فقط عند طلب ?variant=preview لصيغ BMP/TIFF/HEIC/HEIF.
+    if (wantPreview && needsBrowserPreviewMime(found.document.mimeType)) {
+      const preview = await renderSafeImagePreview(bytes, found.document.mimeType);
+      if (preview.ok) {
+        responseBytes = preview.bytes;
+        responseMime = preview.mimeType;
         variantHeader = "preview";
       }
     }
@@ -152,14 +152,32 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
       }
     }
 
-    if (orthoCaseId !== undefined && orthoCaseId !== null) {
+    const existingOrthoCaseId =
+      typeof found.document.orthoCaseId === "number" &&
+      Number.isSafeInteger(found.document.orthoCaseId) &&
+      found.document.orthoCaseId > 0
+        ? found.document.orthoCaseId
+        : null;
+
+    const casesToAuthorize: number[] = [];
+    if (existingOrthoCaseId !== null) {
+      casesToAuthorize.push(existingOrthoCaseId);
+    }
+    if (orthoCaseId !== undefined && orthoCaseId !== null && orthoCaseId !== existingOrthoCaseId) {
+      casesToAuthorize.push(orthoCaseId);
+    }
+
+    for (const caseIdToCheck of casesToAuthorize) {
       const orthoPerm = await evaluateOrthoPermission(
         session,
         { anyOfPermissions: ["photos.upload", "photos.edit", "records.edit"] },
-        { patientId: found.document.patientId, orthoCaseId },
+        { patientId: found.document.patientId, orthoCaseId: caseIdToCheck },
       );
       if (!orthoPerm.allowed) {
-        return NextResponse.json({ message: "لا تملك صلاحية ربط الصور بهذه الحالة في وحدة التقويم." }, { status: 403, headers: NO_STORE });
+        return NextResponse.json(
+          { message: "لا تملك صلاحية تعديل أو ربط الصور بهذه الحالة في وحدة التقويم." },
+          { status: 403, headers: NO_STORE },
+        );
       }
     }
 
@@ -232,24 +250,14 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
       note,
       backfillWidth,
       backfillHeight,
+      audit: {
+        actor: session.username,
+        actorRole: session.role,
+      },
     });
     if (!updated.ok) {
       return NextResponse.json({ message: updated.message }, { status: updated.status, headers: NO_STORE });
     }
-
-    await recordAudit({
-      action: "document.classify",
-      entity: "patient_documents",
-      entityId: id,
-      entityLabel: updated.document.title,
-      details: {
-        المريض: found.document.patientId,
-        قبل: updated.before,
-        بعد: updated.after,
-      },
-      actor: session.username,
-      actorRole: session.role,
-    });
 
     return NextResponse.json(updated.document, { headers: NO_STORE });
   } catch {

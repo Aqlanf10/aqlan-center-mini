@@ -77,6 +77,7 @@ export const STAFF_ROLE_MODULES: readonly StaffRoleModuleMeta[] = Object.freeze(
 export const RECEPTION_ACTION_KINDS: Readonly<Record<ReceptionEditorKey, PermissionActionKind>> = Object.freeze({
   canViewPatients: "view",
   canAddPatient: "create",
+  canEditPatient: "edit",
   canEditPatientName: "edit",
   canUploadXrays: "create",
   canViewAppointments: "view",
@@ -632,9 +633,9 @@ export const CLASSIC_TO_MINI_GAP_NOTES: readonly {
   {
     classicKey: "patients.edit (phone)",
     roleScopeAr: "الاستقبال",
-    titleAr: "تعديل رقم هاتف المريض من الاستقبال",
-    statusAr: "مؤجّل بقرار المالك",
-    reasonAr: "القرار المعتمد يحصر تعديل الاستقبال في الاسم فقط (`canEditPatientName`).",
+    titleAr: "تعديل رقم هاتف المريض والبيانات الإدارية من الاستقبال",
+    statusAr: "موقوف افتراضيًا — يتطلب منحًا صريحًا",
+    reasonAr: "مفصول تمامًا عن إنشاء مريض (`canAddPatient`) وتعديل الاسم (`canEditPatientName`)؛ يُمنح فقط بصلاحية `canEditPatient` الموقوفة افتراضيًا، بينما يبقى السجل الطبي محجوبًا دائمًا.",
   },
   {
     classicKey: "clinical.xrays.view",

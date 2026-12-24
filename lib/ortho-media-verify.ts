@@ -1,6 +1,6 @@
 import { contentMatchesMimeType, detectUploadContentType } from "./magic-bytes";
 
-export type VerifiedOrthoMediaExt = "jpg" | "png" | "webp" | "bmp" | "tif" | "avif" | "heic" | "pdf" | "dcm" | "stl" | "obj" | "ply";
+export type VerifiedOrthoMediaExt = "jpg" | "png" | "webp" | "gif" | "bmp" | "tif" | "avif" | "heic" | "pdf" | "dcm" | "stl" | "obj" | "ply";
 
 function isValidBinaryStl(bytes: Buffer): boolean {
   if (bytes.length < 84) return false;
@@ -41,7 +41,7 @@ export function isValidDicomSignature(bytes: Buffer): boolean {
 
 /**
  * Verifies actual file binary magic bytes / headers for orthodontic media uploads:
- * jpg, png, webp, bmp, tif, avif, heic, pdf, dcm (DICOM), stl (binary or ASCII), obj (Wavefront), ply.
+ * jpg, png, webp, gif, bmp, tif, avif, heic, pdf, dcm (DICOM), stl (binary or ASCII), obj (Wavefront), ply.
  * Client-supplied MIME headers are NEVER trusted on their own.
  */
 export function detectVerifiedOrthoMediaExtension(
@@ -69,6 +69,8 @@ export function canonicalMimeForOrthoMediaExt(ext: VerifiedOrthoMediaExt): strin
       return "image/png";
     case "webp":
       return "image/webp";
+    case "gif":
+      return "image/gif";
     case "bmp":
       return "image/bmp";
     case "tif":

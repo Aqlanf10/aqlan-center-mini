@@ -184,6 +184,19 @@ export interface LiveOrthoCaseSummary {
   }>;
 }
 
+const BROWSER_PREVIEW_MIMES = new Set([
+  "image/bmp",
+  "image/x-ms-bmp",
+  "image/tiff",
+  "image/heic",
+  "image/heif",
+]);
+
+export function needsDocumentBrowserPreview(mimeType?: string | null): boolean {
+  if (!mimeType) return false;
+  return BROWSER_PREVIEW_MIMES.has(mimeType.toLowerCase().split(";")[0].trim());
+}
+
 function mapDocToMediaRecord(doc: LivePatientDocument): MediaRecord {
   const lower = (doc.title || "").toLowerCase();
   const mime = (doc.mimeType || "").toLowerCase();
@@ -244,6 +257,7 @@ function mapDocToMediaRecord(doc: LivePatientDocument): MediaRecord {
   // Never guess X-ray type or view from free-text titles when photoView is unset.
   const viewType = (doc.photoView && viewMap[doc.photoView]) || doc.photoView || "unclassified";
   const today = doc.takenOn || doc.uploadedAt?.slice(0, 10) || clinicDateString(new Date(), CLINIC_ZONE_FALLBACK);
+  const needsPreview = needsDocumentBrowserPreview(mime);
 
   return {
     id: `doc-${doc.id}`,
@@ -257,7 +271,7 @@ function mapDocToMediaRecord(doc: LivePatientDocument): MediaRecord {
     source: doc.uploadedBy || "الطاقم",
     notes: doc.note || (doc.adjustmentId ? `مرتبط بشدّة #${doc.adjustmentId}` : ""),
     originalUrl: `/api/documents/${doc.id}`,
-    ...(mime === "image/bmp" ? { previewUrl: `/api/documents/${doc.id}?variant=preview` } : {}),
+    previewUrl: needsPreview ? `/api/documents/${doc.id}?variant=preview` : undefined,
     mimeType: doc.mimeType || "image/png",
     calibration: {
       isCalibrated: false,
@@ -619,6 +633,7 @@ export function buildOrthoCorePatientCase(input: {
         caseMedia.push({
           ...mapped,
           ...prev,
+          previewUrl: mapped.previewUrl,
           appearanceRevision: mapped.appearanceRevision,
           isHiddenDocument: mapped.isHiddenDocument,
           editorState: {
@@ -673,7 +688,8 @@ export function buildPreviousCasesMedia(input: {
 
 /**
  * مرفقات المريض العامة غير المرتبطة بحالة تقويم بعد (orthoCaseId === null)،
- * سواء كانت قديمة أم جديدة، مصنفة أم غير مصنفة — دون خلط صور الحالات التقويمية السابقة.
+ * مقتصرة حصريًا على الصور والأشعة (photo / xray) ذات نوع MIME صوري (image/*) —
+ * مع استبعاد الإقرارات والتقارير والملفات النصية/PDF وغيرها دون خلط صور الحالات التقويمية السابقة.
  */
 export function buildUnlinkedPatientMedia(input: {
   liveDocs?: LivePatientDocument[];
@@ -685,7 +701,9 @@ export function buildUnlinkedPatientMedia(input: {
     (doc) =>
       !doc.removedAt &&
       !doc.parentDocumentId &&
-      doc.orthoCaseId === null,
+      doc.orthoCaseId === null &&
+      (doc.kind === "photo" || doc.kind === "xray") &&
+      (doc.mimeType || "").toLowerCase().startsWith("image/"),
   );
 }
 

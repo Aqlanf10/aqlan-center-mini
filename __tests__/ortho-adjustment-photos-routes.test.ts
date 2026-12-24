@@ -78,8 +78,14 @@ vi.mock("@/lib/ortho-adjustment-photos-db", () => ({
 import { GET, PATCH, POST as POST_PHOTO } from "@/app/api/ortho/adjustments/[id]/photos/route";
 import { POST as POST_APPROVAL } from "@/app/api/ortho/adjustments/[id]/approval/route";
 
-const JPEG_BYTES = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
-const PNG_BYTES = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const JPEG_BYTES = Buffer.from(
+  "/9j/2wBDAAYEBQYFBAYGBQYHBwYIChAKCgkJChQODwwQFxQYGBcUFhYaHSUfGhsjHBYWICwgIyYnKSopGR8tMC0oMCUoKSj/2wBDAQcHBwoIChMKChMoGhYaKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCj/wAARCAABAAEDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAX/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFAEBAAAAAAAAAAAAAAAAAAAABv/EABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAMAwEAAhEDEQA/AKIBMPP/2Q==",
+  "base64",
+);
+const PNG_BYTES = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAADElEQVQImWNImXYCAAMkAcN1SEkVAAAAAElFTkSuQmCC",
+  "base64",
+);
 const ctx = (id = "12") => ({ params: Promise.resolve({ id }) });
 
 describe("ortho-adjustment-photos pure helpers", () => {

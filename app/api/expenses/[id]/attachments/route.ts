@@ -9,6 +9,7 @@ import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/sta
 import { bodyErrorResponse, readBoundedFormData } from "@/lib/http-body";
 import { UPLOAD_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { resolveVerifiedUpload } from "@/lib/magic-bytes";
+import { verifyAndDecodeUploadedMedia } from "@/lib/image-decode";
 
 export const dynamic = "force-dynamic";
 
@@ -98,10 +99,24 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
       bytes,
       declaredMime: file.type,
       maxBytes,
-      allowedMimes: ["image/jpeg", "image/png", "image/webp", "application/pdf"],
+      allowedMimes: [
+        "image/jpeg",
+        "image/png",
+        "image/webp",
+        "image/gif",
+        "image/bmp",
+        "image/tiff",
+        "image/avif",
+        "image/heic",
+        "application/pdf",
+      ],
     });
     if (!verified.ok) {
       return NextResponse.json({ message: verified.message }, { status: 400 });
+    }
+    const decoded = await verifyAndDecodeUploadedMedia(bytes, verified.mimeType);
+    if (!decoded.ok) {
+      return NextResponse.json({ message: decoded.message }, { status: 400 });
     }
     const stored = await putFile(bytes, verified.extension);
     const attachment = await recordExpenseAttachment({

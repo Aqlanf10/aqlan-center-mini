@@ -18,7 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import { Language, MediaKind, MediaRecord, PatientCase, RecordStage, UserRole } from '../../types/ortho';
-import type { LivePatientDocument, PreviousCaseMediaGroup } from '../../utils/caseAdapter';
+import { needsDocumentBrowserPreview, type LivePatientDocument, type PreviousCaseMediaGroup } from '../../utils/caseAdapter';
 import { REQUIRED_T0_VIEWS, VIEW_TYPE_LABELS, tr } from '../../i18n/translations';
 import { api } from '../../services/api';
 import { PhotoEditorModal } from '../PhotoEditorModal';
@@ -314,6 +314,7 @@ export const MediaTab: React.FC<MediaTabProps> = ({
         source: oldMedia.source,
         notes: oldMedia.notes,
         originalUrl: uploaded.url,
+        previewUrl: needsDocumentBrowserPreview(uploaded.mimeType) ? `${uploaded.url}?variant=preview` : undefined,
         mimeType: uploaded.mimeType,
         calibration: { isCalibrated: false, pixelsPerMm: null, source: tr(lang, 'غير معاير', 'Uncalibrated'), unit: 'mm' },
         editorState: {
@@ -432,6 +433,7 @@ export const MediaTab: React.FC<MediaTabProps> = ({
             source: sourceNote,
             notes: '',
             originalUrl: uploaded.url,
+            previewUrl: needsDocumentBrowserPreview(uploaded.mimeType) ? `${uploaded.url}?variant=preview` : undefined,
             mimeType: uploaded.mimeType,
             calibration: { isCalibrated: false, pixelsPerMm: null, source: tr(lang, 'غير معاير', 'Uncalibrated'), unit: 'mm' },
             editorState: {
@@ -594,7 +596,7 @@ export const MediaTab: React.FC<MediaTabProps> = ({
                       onClick={() => setLightboxMedia(found)}
                       className="relative aspect-[4/3] w-full bg-black overflow-hidden group"
                     >
-                      <img src={found.derivedUrl || found.originalUrl} alt={found.title} className="size-full object-cover group-hover:scale-105 transition-transform" />
+                      <img src={found.derivedUrl || found.previewUrl || found.originalUrl} alt={found.title} className="size-full object-cover group-hover:scale-105 transition-transform" />
                     </button>
                   ) : (
                     <div className="aspect-[4/3] flex items-center justify-center text-[11px] text-slate-500 px-2 text-center">
@@ -621,6 +623,14 @@ export const MediaTab: React.FC<MediaTabProps> = ({
             <div className="flex items-center justify-between gap-2 text-white text-sm">
               <span className="font-bold truncate">{lightboxMedia.title} ({lightboxMedia.stage})</span>
               <div className="flex items-center gap-2 shrink-0">
+                <a
+                  href={lightboxMedia.originalUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 rounded-lg bg-white/15 hover:bg-white/25 px-2.5 py-1.5 text-xs font-semibold text-white"
+                >
+                  {tr(lang, 'عرض الأصل', 'View Original')}
+                </a>
                 {isAdminRole && !lightboxMedia.isHiddenDocument && extractDocumentId(lightboxMedia.originalUrl) !== null && (
                   <>
                     <button
@@ -654,7 +664,7 @@ export const MediaTab: React.FC<MediaTabProps> = ({
               </div>
             </div>
             <img
-              src={lightboxMedia.derivedUrl || lightboxMedia.originalUrl}
+              src={lightboxMedia.derivedUrl || lightboxMedia.previewUrl || lightboxMedia.originalUrl}
               alt={lightboxMedia.title}
               className="max-h-[82vh] w-full rounded-xl object-contain bg-slate-950"
             />
@@ -691,7 +701,7 @@ export const MediaTab: React.FC<MediaTabProps> = ({
                     {match && <span className="font-mono text-[11px] text-slate-500">{match.captureDate}</span>}
                   </div>
                   {match ? (
-                    <img src={match.originalUrl} alt={match.title} className="w-full h-44 object-contain bg-slate-900 rounded" />
+                    <img src={match.previewUrl || match.originalUrl} alt={match.title} className="w-full h-44 object-contain bg-slate-900 rounded" />
                   ) : (
                     <div className="w-full h-44 flex items-center justify-center border border-dashed border-slate-300 rounded text-xs text-slate-400">
                       {tr(lang, 'لا يوجد سجل لهذه المرحلة', 'No record')}
@@ -861,7 +871,7 @@ export const MediaTab: React.FC<MediaTabProps> = ({
                 <div className="h-52 bg-slate-900 flex items-center justify-center relative">
                   {m.mediaKind === 'photo' || m.mediaKind === 'radiograph' ? (
                     m.appearanceRevision ? <SavedPhotoAppearance key={`appearance:${m.id}:${m.appearanceRevision}`} originalUrl={m.originalUrl} title={m.title} language={lang} /> : <img
-                      src={m.originalUrl}
+                      src={m.previewUrl || m.originalUrl}
                       alt={m.title}
                       referrerPolicy="no-referrer"
                       className="w-full h-full object-contain"
@@ -993,10 +1003,9 @@ export const MediaTab: React.FC<MediaTabProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
             {unlinkedPatientDocs.map((doc) => {
               const isImg = (doc.mimeType || '').startsWith('image/');
-              const previewSrc =
-                doc.mimeType === 'image/bmp'
-                  ? `/api/documents/${doc.id}?variant=preview`
-                  : `/api/documents/${doc.id}`;
+              const previewSrc = needsDocumentBrowserPreview(doc.mimeType)
+                ? `/api/documents/${doc.id}?variant=preview`
+                : `/api/documents/${doc.id}`;
               return (
                 <div
                   key={doc.id}
@@ -1214,7 +1223,7 @@ export const MediaTab: React.FC<MediaTabProps> = ({
                       className="group block rounded-lg border border-slate-200 overflow-hidden bg-slate-100"
                     >
                       <img
-                        src={m.originalUrl}
+                        src={m.previewUrl || m.originalUrl}
                         alt={m.title}
                         className="h-20 w-full object-cover"
                         loading="lazy"

@@ -24,6 +24,7 @@ type Money = Awaited<ReturnType<typeof readReceptionPatientAccount>> & { openVis
 
 interface ReceptionPerms {
   canViewPatients: boolean;
+  canEditPatient: boolean;
   canEditPatientName: boolean;
   canViewAppointments: boolean;
   canCreateAppointments: boolean;
@@ -50,10 +51,19 @@ function readPerm(session: SessionInfo | null, key: string, fallback: boolean): 
   return fallback;
 }
 
-function resolveReceptionPerms(session: SessionInfo | null, namePermission: boolean): ReceptionPerms {
+function resolveReceptionPerms(
+  session: SessionInfo | null,
+  namePermission: boolean,
+  editPatientPermission: boolean,
+): ReceptionPerms {
   const hasLiveEffective = Boolean(session?.effectivePermissions);
+  const canEditPatient =
+    typeof session?.effectivePermissions?.canEditPatient === "boolean"
+      ? session.effectivePermissions.canEditPatient
+      : editPatientPermission;
   return {
     canViewPatients: readPerm(session, "canViewPatients", true),
+    canEditPatient,
     canEditPatientName: readPerm(session, "canEditPatientName", namePermission),
     canViewAppointments: readPerm(session, "canViewAppointments", true),
     canCreateAppointments: readPerm(session, "canCreateAppointments", true),
@@ -746,21 +756,170 @@ function ReceptionPlannedVisits({
   );
 }
 
+function ReceptionContactEditor({
+  patient,
+  onSaved,
+  onForbidden,
+}: {
+  patient: Card;
+  onSaved: () => void;
+  onForbidden?: () => void;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [phone, setPhone] = useState(patient.phone ?? "");
+  const [address, setAddress] = useState("");
+  const [notice, setNotice] = useState("");
+  const [isError, setIsError] = useState(false);
+
+  useEffect(() => {
+    if (!editing) {
+      setPhone(patient.phone ?? "");
+      setAddress("");
+    }
+  }, [patient.id, patient.phone, editing]);
+
+  function open() {
+    setPhone(patient.phone ?? "");
+    setAddress("");
+    setNotice("");
+    setIsError(false);
+    setEditing(true);
+  }
+
+  async function save(event: FormEvent) {
+    event.preventDefault();
+    if (busy) return;
+    const nextPhone = phone.trim();
+    const nextAddress = address.trim();
+    const payload: Record<string, string> = {};
+    if (nextPhone !== (patient.phone ?? "").trim()) payload.phone = nextPhone;
+    if (nextAddress) payload.address = nextAddress;
+    if (!Object.keys(payload).length) {
+      setEditing(false);
+      return;
+    }
+    setBusy(true);
+    setNotice("");
+    setIsError(false);
+    try {
+      const response = await fetch(`/api/patients/${patient.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await response.json().catch(() => null);
+      if (!response.ok) {
+        if (response.status === 403) onForbidden?.();
+        setIsError(true);
+        setNotice(typeof data?.message === "string" ? data.message : "تعذّر حفظ بيانات التواصل.");
+        return;
+      }
+      setEditing(false);
+      setIsError(false);
+      setNotice("حُفظت بيانات التواصل الإدارية.");
+      onSaved();
+    } catch {
+      setIsError(true);
+      setNotice("تعذّر تأكيد الحفظ. أعد تحميل الملف قبل تكرار المحاولة.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section aria-label="تعديل بيانات التواصل الإدارية" className="space-y-2">
+      {!editing && (
+        <button
+          type="button"
+          data-testid="reception-edit-contact-btn"
+          className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-bold text-navy-800 hover:bg-slate-50"
+          onClick={open}
+        >
+          تعديل بيانات التواصل الإدارية
+        </button>
+      )}
+      {editing && (
+        <form className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3" onSubmit={save}>
+          <p className="text-[11px] font-semibold text-slate-600">
+            الهاتف والعنوان والبيانات الإدارية فقط — الاسم له صلاحية مستقلة، والسجل الطبي والتنبيه السريري محجوبان دائمًا.
+          </p>
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <label className="block space-y-1 text-xs font-bold text-slate-700">
+              <span>رقم الهاتف</span>
+              <input
+                type="text"
+                dir="ltr"
+                value={phone}
+                onChange={(e) => setPhone(e.target.value)}
+                disabled={busy}
+                maxLength={32}
+                className="block w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-navy-900"
+              />
+            </label>
+            <label className="block space-y-1 text-xs font-bold text-slate-700">
+              <span>العنوان (اختياري)</span>
+              <input
+                type="text"
+                value={address}
+                onChange={(e) => setAddress(e.target.value)}
+                disabled={busy}
+                maxLength={200}
+                placeholder="اتركه فارغًا للإبقاء على العنوان الحالي"
+                className="block w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-navy-900"
+              />
+            </label>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button type="submit" className={btnNavy} disabled={busy}>
+              {busy ? "جارٍ الحفظ…" : "حفظ بيانات التواصل"}
+            </button>
+            <button
+              type="button"
+              className={btnSecondary}
+              disabled={busy}
+              onClick={() => {
+                setEditing(false);
+                setNotice("");
+                setIsError(false);
+              }}
+            >
+              إلغاء
+            </button>
+          </div>
+        </form>
+      )}
+      {notice && (
+        <p
+          role="status"
+          className={`rounded-lg px-2.5 py-1 text-xs font-bold ${
+            isError ? "bg-rose-50 text-rose-800" : "bg-emerald-50 text-emerald-800"
+          }`}
+        >
+          {notice}
+        </p>
+      )}
+    </section>
+  );
+}
+
 export function ReceptionWorkspace({
   id,
   checkout,
   accountTab,
   todayTab,
   namePermission,
+  canEditPatient = false,
 }: {
   namePermission: boolean;
+  canEditPatient?: boolean;
   todayTab: boolean;
   id: number;
   checkout: CheckoutVisitRequest;
   accountTab: boolean;
 }) {
   const session = useSession();
-  const perms = resolveReceptionPerms(session, namePermission);
+  const perms = resolveReceptionPerms(session, namePermission, canEditPatient);
   const [version, setVersion] = useState(0);
   const [booking, setBooking] = useState(false);
   const [copiedNumber, setCopiedNumber] = useState(false);
@@ -931,10 +1090,19 @@ export function ReceptionWorkspace({
                 )}
               </div>
 
-              {/* The editor checks the live patient-specific permission again before display. */}
+              {/* The editors check independent live permissions: canEditPatientName (name only) vs canEditPatient (contact/admin only). */}
               {perms.canEditPatientName && (
                 <div className="pt-1">
                   <ReceptionNameEditor patient={patient} onSaved={() => setVersion((value) => value + 1)} />
+                </div>
+              )}
+              {perms.canEditPatient && (
+                <div className="pt-1">
+                  <ReceptionContactEditor
+                    patient={patient}
+                    onSaved={() => setVersion((value) => value + 1)}
+                    onForbidden={handleForbidden}
+                  />
                 </div>
               )}
             </div>

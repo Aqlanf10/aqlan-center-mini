@@ -27,12 +27,13 @@ describe("reception grant revision contract", () => {
     expect(receptionPermissionsView({ ...row, permissions: "{broken" })).toBeNull();
   });
 
-  it("exposes all 30 server-backed keys with zero-drift defaults and refuses missing prerequisites without auto-granting", () => {
+  it("exposes all 31 server-backed keys with zero-drift defaults and refuses missing prerequisites without auto-granting", () => {
     const viewNull = receptionPermissionsView({ id: 5, role: "reception", is_active: true, permissions: null })!;
-    expect(Object.keys(viewNull.grants)).toHaveLength(30);
+    expect(Object.keys(viewNull.grants)).toHaveLength(31);
     // Opt-out defaults stay true, opt-in sensitive/legacy keys stay false
     expect(viewNull.grants.canViewPatients).toBe(true);
     expect(viewNull.grants.canViewInventory).toBe(true);
+    expect(viewNull.grants.canEditPatient).toBe(false);
     expect(viewNull.grants.canEditPatientName).toBe(false);
     expect(viewNull.grants.canCollectPayments).toBe(false);
     expect(viewNull.grants.canPrintOwnReceipts).toBe(false);

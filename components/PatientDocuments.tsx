@@ -53,6 +53,20 @@ interface PatientDocument {
 }
 
 const KINDS = Object.keys(KIND_LABEL) as DocumentKind[];
+const BROWSER_PREVIEW_MIMES = new Set([
+  "image/bmp",
+  "image/x-ms-bmp",
+  "image/tiff",
+  "image/heic",
+  "image/heif",
+]);
+
+function previewSrcFor(doc: Pick<PatientDocument, "id" | "mimeType">): string {
+  const mime = (doc.mimeType || "").toLowerCase().split(";")[0].trim();
+  return BROWSER_PREVIEW_MIMES.has(mime)
+    ? `/api/documents/${doc.id}?variant=preview`
+    : `/api/documents/${doc.id}`;
+}
 
 interface PatientDocumentsProps {
   patientId: number;
@@ -553,8 +567,8 @@ function PatientDocumentsForPatient({
 
   const openComparisonSlider = (beforeDoc?: PatientDocument, afterDoc?: PatientDocument) => {
     if (beforeDoc && afterDoc) {
-      setSliderBeforeUrl(`/api/documents/${beforeDoc.id}`);
-      setSliderAfterUrl(`/api/documents/${afterDoc.id}`);
+      setSliderBeforeUrl(previewSrcFor(beforeDoc));
+      setSliderAfterUrl(previewSrcFor(afterDoc));
       setSliderTitle(`مقارنة: ${beforeDoc.title} ⟷ ${afterDoc.title}`);
       setShowSliderModal(true);
       return;
@@ -566,12 +580,12 @@ function PatientDocumentsForPatient({
     const after = imageDocs.find((d) => d.photoStage === "debond" || d.photoStage === "retention" || d.photoStage === "progress") || imageDocs[0];
 
     if (initial && after && initial.id !== after.id) {
-      setSliderBeforeUrl(`/api/documents/${initial.id}`);
-      setSliderAfterUrl(`/api/documents/${after.id}`);
+      setSliderBeforeUrl(previewSrcFor(initial));
+      setSliderAfterUrl(previewSrcFor(after));
       setSliderTitle("مقارنة مراحل العلاج (قبل وبعد)");
     } else {
-      setSliderBeforeUrl(`/api/documents/${imageDocs[imageDocs.length - 1].id}`);
-      setSliderAfterUrl(`/api/documents/${imageDocs[0].id}`);
+      setSliderBeforeUrl(previewSrcFor(imageDocs[imageDocs.length - 1]));
+      setSliderAfterUrl(previewSrcFor(imageDocs[0]));
       setSliderTitle("مقارنة الصور السريرية");
     }
     setShowSliderModal(true);
@@ -789,7 +803,7 @@ function PatientDocumentsForPatient({
                 {document.isImage ? (document.appearanceRevision ?
                   <div className="h-36 w-full bg-slate-900"><SavedPhotoAppearance key={document.appearanceRevision} originalUrl={`/api/documents/${document.id}`} title={document.title} language="ar" /></div> :
                   <img
-                    src={document.mimeType === "image/bmp" ? `/api/documents/${document.id}?variant=preview` : `/api/documents/${document.id}`}
+                    src={previewSrcFor(document)}
                     alt={document.title}
                     loading="lazy"
                     className="h-36 w-full bg-slate-900 object-contain" />
@@ -975,6 +989,14 @@ function PatientDocumentsForPatient({
                 </p>
               </div>
               <div className="flex shrink-0 flex-wrap items-center gap-2">
+                <a
+                  href={`/api/documents/${viewing.id}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-100"
+                >
+                  عرض الأصل
+                </a>
                 {admin && !viewing.removedAt ? (
                   <>
                     <button type="button" onClick={() => openReplaceModal(viewing)} disabled={busy || !ready}
@@ -1007,7 +1029,7 @@ function PatientDocumentsForPatient({
                 <SavedPhotoAppearance key={viewing.appearanceRevision} originalUrl={`/api/documents/${viewing.id}`}
                   title={viewing.title} language="ar" maxDimension={1100} />
               </div> :
-              <img src={`/api/documents/${viewing.id}`} alt={viewing.title}
+              <img src={previewSrcFor(viewing)} alt={viewing.title}
                 className="max-h-[70vh] w-full bg-slate-900 object-contain" />
             ) : (
               <iframe src={`/api/documents/${viewing.id}`} title={viewing.title}
@@ -1155,7 +1177,7 @@ function PatientDocumentsForPatient({
                   id="replace-document-file"
                   data-testid="doc-replace-file-input"
                   aria-label="اختيار الملف البديل"
-                  accept="image/jpeg,image/png,image/webp,application/pdf"
+                  accept=".jpg,.jpeg,.png,.webp,.bmp,.tif,.tiff,.avif,.heic,.heif,.pdf,.dcm,.stl,.obj,image/*,application/pdf"
                   disabled={busy}
                   onChange={(event) => {
                     setReplaceFile(event.target.files?.[0] ?? null);

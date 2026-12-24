@@ -199,8 +199,8 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
       source.email !== undefined ||
       source.preferredChannel !== undefined ||
       source.flags !== undefined;
-    if ((adminFieldsChanged || !nameChanged) && !(await hasLiveReceptionPermission(session, "canAddPatient"))) {
-      return receptionPermissionDenied("canAddPatient");
+    if ((adminFieldsChanged || !nameChanged) && !(await hasLiveReceptionPermission(session, "canEditPatient"))) {
+      return receptionPermissionDenied("canEditPatient");
     }
   }
 

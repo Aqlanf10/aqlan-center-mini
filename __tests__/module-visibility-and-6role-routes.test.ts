@@ -19,8 +19,13 @@ const mocks = vi.hoisted(() => ({
   getStaffDetail: vi.fn(),
   createSavedReport: vi.fn(),
   getClinicalVisit: vi.fn(),
+  saveClinicalNotes: vi.fn(),
   patientWorkflow: vi.fn(),
   getSettings: vi.fn(),
+  listUsers: vi.fn(),
+  patientLedger: vi.fn(),
+  listPatientPlans: vi.fn(),
+  recordSettingsOwnedPayment: vi.fn(),
 }));
 
 vi.mock("@/lib/session", () => ({ requireSession: mocks.requireSession }));
@@ -47,7 +52,10 @@ vi.mock("@/lib/db", () => ({
   CLINIC_TIME_ZONE: "Asia/Aden",
   ensureSchema: mocks.ensureSchema,
   usesSharedLocalDatabaseConnection: mocks.usesSharedLocalDatabaseConnection,
-  getPool: () => ({ query: mocks.query }),
+  getPool: () => ({
+    query: mocks.query,
+    connect: vi.fn().mockResolvedValue({ query: mocks.query, release: vi.fn() }),
+  }),
   insertAuditRow: mocks.insertAuditRow,
   getPatientFile: mocks.getPatientFile,
   updatePatient: mocks.updatePatient,
@@ -58,6 +66,7 @@ vi.mock("@/lib/db", () => ({
   findUserByUsername: vi.fn().mockResolvedValue({ id: 9, isActive: true, partyId: 2, permissions: {} }),
   getSettings: mocks.getSettings,
   getClinicalVisit: mocks.getClinicalVisit,
+  saveClinicalNotes: mocks.saveClinicalNotes,
   patientWorkflow: mocks.patientWorkflow,
   recordAudit: vi.fn(),
   isPeriodLocked: vi.fn().mockResolvedValue(false),
@@ -73,6 +82,37 @@ vi.mock("@/lib/db", () => ({
   getService: vi.fn(),
   listServices: vi.fn().mockResolvedValue([]),
   priceServiceBatch: vi.fn(),
+  listUsers: mocks.listUsers,
+  patientLedger: mocks.patientLedger,
+  listPatientPlans: mocks.listPatientPlans,
+  patientReceiptRemainders: vi.fn().mockResolvedValue({}),
+  patientReversedInstallmentRecoveries: vi.fn().mockResolvedValue([]),
+  openingMinorsOf: () => ({ YER: 0, SAR: 0, USD: 0 }),
+  getPaymentByIdempotencyKey: vi.fn().mockResolvedValue(null),
+  recordSettingsOwnedPayment: mocks.recordSettingsOwnedPayment,
+  recordPayment: vi.fn(),
+  getPayment: vi.fn(),
+  isPlanFundedByAgreement: vi.fn().mockResolvedValue(false),
+  recordReversedInstallmentRecovery: vi.fn(),
+  addVisitAddendum: vi.fn(),
+  setVisitProcedures: vi.fn(),
+  signClinicalVisit: vi.fn(),
+  ClinicalPlanConflict: class extends Error {},
+  ProcedurePriceRejected: class extends Error {},
+  InventoryShortage: class extends Error {},
+}));
+vi.mock("@/lib/invoice-advance-allocation", () => ({
+  readAvailableAdvancesForPatient: vi.fn().mockResolvedValue([]),
+}));
+vi.mock("@/lib/legacy-balance-arrangements-db", () => ({
+  listLegacyBalanceArrangements: vi.fn().mockResolvedValue([]),
+  listLegacyOpeningPositions: vi.fn().mockResolvedValue([]),
+}));
+vi.mock("@/lib/receipt-provenance-db", () => ({
+  readReceiptProvenance: vi.fn().mockResolvedValue({}),
+}));
+vi.mock("@/lib/insurance-db", () => ({
+  readPatientInsuranceSummary: vi.fn().mockResolvedValue({ byInvoice: {}, totalApprovedMinor: 0 }),
 }));
 vi.mock("@/lib/hr", () => ({
   canManageStaff: (role: string) => role === "admin",
@@ -123,6 +163,7 @@ vi.mock("@/lib/saved-reports", () => ({
 import { GET as getModVis, PATCH as patchModVis } from "../app/api/staff-access/[id]/module-visibility/route";
 import { PATCH as patchPatient } from "../app/api/patients/[id]/route";
 import { GET as getStatement } from "../app/api/patients/[id]/statement/route";
+import { GET as getLedger } from "../app/api/patients/[id]/ledger/route";
 import { GET as getInvoiceRoute } from "../app/api/invoices/[id]/route";
 import { GET as getPayments, POST as postPayments } from "../app/api/payments/route";
 import { POST as postPlanItem } from "../app/api/plans/[id]/items/route";
@@ -132,6 +173,7 @@ import { GET as getHrStaff } from "../app/api/hr/staff/[id]/route";
 import { PATCH as patchHrSchedule, GET as getHrSchedule } from "../app/api/hr/schedules/[id]/route";
 import { GET as getPayrollPeriods } from "../app/api/hr/payroll/periods/route";
 import { POST as postServicePrices } from "../app/api/services/prices/route";
+import { GET as getUsers } from "../app/api/users/route";
 import * as hrSchedulesMod from "@/lib/hr-contracts-attendance";
 
 const ownerSession = { userId: 1, username: "owner", role: "admin", expiresAt: Date.now() + 60_000 };
@@ -354,30 +396,73 @@ describe("independent PR795 authorization witnesses (converted to strict denial 
     expect(witnessDb.setPlanStatus).not.toHaveBeenCalled();
   });
 
-  it("witness #2 fixed: reception with view patients only cannot change phone or clinical note, and clinical note stays blocked even with canAddPatient", async () => {
+  it("witness #2 fixed: reception PATCH strictly separates canAddPatient, canEditPatient, and canEditPatientName and always blocks clinical fields", async () => {
     mocks.requireSession.mockResolvedValue({userId:5, username:"syn_rec_a", role:"reception", expiresAt:Date.now()+60000});
-    mocks.hasLiveReceptionPermission.mockImplementation(async (_s:unknown,key:string)=>key==="canViewPatients");
-    const patient={id:10,fullName:"Synthetic Patient",phone:"700000000",patientNumber:"SYN-10",medicalAlert:null,note:"original",gender:"male"};
+    const patient={id:10,fullName:"Synthetic Patient",phone:"700000000",address:"صنعاء",patientNumber:"SYN-10",medicalAlert:"حساسية بنسلين",note:"original",gender:"male"};
     mocks.getPatientFile.mockResolvedValue({patient});
-    mocks.updatePatient.mockResolvedValue({...patient,phone:"711111111",note:"altered"});
-    const res=await patchPatient(new Request("http://t.invalid/api/patients/10",{method:"PATCH",headers:{"content-type":"application/json"},body:JSON.stringify({phone:"711111111",note:"altered"})}),{params:Promise.resolve({id:"10"})});
-    expect(res.status).toBe(403);
-    expect(mocks.updatePatient).not.toHaveBeenCalled();
+    mocks.updatePatient.mockImplementation(async (_id: number, data: Record<string, unknown>) => ({ ...patient, ...data }));
 
-    // Phone-only change still denied without canAddPatient
-    const phoneOnly=await patchPatient(new Request("http://t.invalid/api/patients/10",{method:"PATCH",headers:{"content-type":"application/json"},body:JSON.stringify({phone:"711111111"})}),{params:Promise.resolve({id:"10"})});
-    expect(phoneOnly.status).toBe(403);
-    expect(mocks.updatePatient).not.toHaveBeenCalled();
+    const sendPatch = (body: object) =>
+      patchPatient(
+        new Request("http://t.invalid/api/patients/10", {
+          method: "PATCH",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(body),
+        }),
+        { params: Promise.resolve({ id: "10" }) },
+      );
 
-    // Even with canAddPatient granted, clinical note remains strictly forbidden for reception
+    // (a) canViewPatients + canAddPatient (NO canEditPatient, NO canEditPatientName) -> { phone } MUST return 403!
     mocks.hasLiveReceptionPermission.mockImplementation(async (_s:unknown,key:string)=>key==="canViewPatients"||key==="canAddPatient");
-    const noteRes=await patchPatient(new Request("http://t.invalid/api/patients/10",{method:"PATCH",headers:{"content-type":"application/json"},body:JSON.stringify({note:"altered"})}),{params:Promise.resolve({id:"10"})});
-    expect(noteRes.status).toBe(403);
+    const addOnlyPhone = await sendPatch({ phone: "711111111" });
+    expect(addOnlyPhone.status).toBe(403);
+    expect(await addOnlyPhone.json()).toEqual({ message: "denied:canEditPatient" });
+    expect(mocks.updatePatient).not.toHaveBeenCalled();
+
+    // (b) canViewPatients + canEditPatientName (NO canEditPatient) -> { fullName } returns 200, { phone } returns 403!
+    mocks.hasLiveReceptionPermission.mockImplementation(async (_s:unknown,key:string)=>key==="canViewPatients"||key==="canEditPatientName");
+    const nameOk = await sendPatch({ fullName: "اسم جديد معتمد" });
+    expect(nameOk.status).toBe(200);
+    expect(mocks.updatePatient).toHaveBeenCalledTimes(1);
+    mocks.updatePatient.mockClear();
+
+    const phoneDeniedWithNameGrant = await sendPatch({ phone: "711111111" });
+    expect(phoneDeniedWithNameGrant.status).toBe(403);
+    expect(await phoneDeniedWithNameGrant.json()).toEqual({ message: "denied:canEditPatient" });
+    expect(mocks.updatePatient).not.toHaveBeenCalled();
+
+    // (c) canViewPatients + canEditPatient (NO canEditPatientName) -> { phone, address } returns 200,
+    //     while { fullName } returns 403 AND { note } / { medicalAlert } STILL return 403!
+    mocks.hasLiveReceptionPermission.mockImplementation(async (_s:unknown,key:string)=>key==="canViewPatients"||key==="canEditPatient");
+    const contactOk = await sendPatch({ phone: "777123456", address: "حدة - صنعاء" });
+    expect(contactOk.status).toBe(200);
+    expect(mocks.updatePatient).toHaveBeenCalledTimes(1);
+    mocks.updatePatient.mockClear();
+
+    const nameDeniedWithEditGrant = await sendPatch({ fullName: "محاولة تغيير اسم" });
+    expect(nameDeniedWithEditGrant.status).toBe(403);
+    expect(await nameDeniedWithEditGrant.json()).toEqual({ message: "denied:canEditPatientName" });
+    expect(mocks.updatePatient).not.toHaveBeenCalled();
+
+    const noteDeniedWithEditGrant = await sendPatch({ note: "ملاحظة سريرية مخالفة" });
+    expect(noteDeniedWithEditGrant.status).toBe(403);
+    expect(mocks.updatePatient).not.toHaveBeenCalled();
+
+    const alertDeniedWithEditGrant = await sendPatch({ medicalAlert: "تغيير تنبيه طبي" });
+    expect(alertDeniedWithEditGrant.status).toBe(403);
+    expect(mocks.updatePatient).not.toHaveBeenCalled();
+
+    // (d) canViewPatients only (canEditPatient=false, canEditPatientName=false) -> PATCH returns 403!
+    mocks.hasLiveReceptionPermission.mockImplementation(async (_s:unknown,key:string)=>key==="canViewPatients");
+    const viewOnlyPhone = await sendPatch({ phone: "711111111" });
+    expect(viewOnlyPhone.status).toBe(403);
+    const viewOnlyName = await sendPatch({ fullName: "اسم محجوب" });
+    expect(viewOnlyName.status).toBe(403);
     expect(mocks.updatePatient).not.toHaveBeenCalled();
   });
 });
 
-import { GET as witnessClinical } from "../app/api/visits/[id]/clinical/route";
+import { GET as witnessClinical, POST as witnessClinicalPost } from "../app/api/visits/[id]/clinical/route";
 import { GET as witnessWorkflow } from "../app/api/patients/[id]/workflow/route";
 describe("independent clinical and financial read witnesses (converted to strict denial/redaction assertions)", () => {
   it("witness #3 fixed: reception is denied GET /api/visits/[id]/clinical regardless of permissions", async () => {
@@ -498,5 +583,418 @@ describe("independent clinical and financial read witnesses (converted to strict
       expect(titles).toContain("الدفعات والاستردادات");
       expect(titles.some((t) => t.startsWith("فاتورة ") || t.startsWith("قيمة الفاتورة ") || t === "الفواتير المرتبطة بالعلاج")).toBe(false);
     }
+  });
+});
+
+describe("per-role live revocation and concurrent/interleaved session isolation across ALL SIX ROLES", () => {
+  type SessionStub = {
+    userId: number;
+    username: string;
+    role: "admin" | "reception" | "doctor" | "assistant" | "cashier" | "accountant";
+    partyId?: number;
+    canCollectPayments?: boolean;
+    financeAccess?: Record<string, boolean>;
+    expiresAt: number;
+  };
+
+  async function asSession<T>(session: SessionStub, fn: () => Promise<T>): Promise<T> {
+    mocks.requireSession.mockResolvedValue(session);
+    return fn();
+  }
+
+  it("1. Owner vs Non-Owner Admin: revoking canManageUsers, canViewPatientPayments, canManageHrStaff blocks/redacts Non-Owner Admin immediately while Owner retains full access", async () => {
+    const owner: SessionStub = { userId: 1, username: "syn_owner", role: "admin", expiresAt: Date.now() + 60_000 };
+    const subAdmin: SessionStub = { userId: 2, username: "syn_subadmin", role: "admin", expiresAt: Date.now() + 60_000 };
+
+    const grants: Record<number, Record<string, boolean>> = {
+      1: { canManageUsers: true, canViewPatients: true, canViewPlans: true, canViewPatientPayments: true, canManageHrStaff: true, canViewInvoices: true },
+      2: { canManageUsers: true, canViewPatients: true, canViewPlans: true, canViewPatientPayments: true, canManageHrStaff: true, canViewInvoices: true },
+    };
+
+    mocks.evaluateOwnerAuthorityForSession.mockImplementation(async (s: SessionStub) => ({
+      isVerifiedOwner: s.userId === 1,
+      boundOwnerUserId: 1,
+    }));
+    mocks.hasLiveStaffRolePermission.mockImplementation(async (s: SessionStub, key: string) =>
+      s.userId === 1 ? true : grants[s.userId]?.[key] === true,
+    );
+    mocks.listUsers.mockResolvedValue([{ id: 1, username: "syn_owner" }, { id: 2, username: "syn_subadmin" }]);
+    mocks.getStaffDetail.mockResolvedValue({ id: 1, fullName: "موظف تجريبي" });
+    mocks.getSettings.mockResolvedValue({});
+    mocks.patientWorkflow.mockResolvedValue({
+      patient: { id: 1 },
+      plannedVisits: [],
+      activePlans: [{ id: 10, title: "Plan Admin", totalMinor: 5000, remainingMinor: 2500, overdueMinor: 500 }],
+      financial: { dueMinor: 2500 },
+      assessmentCases: [],
+      legacyCases: [],
+    });
+
+    // Baseline: both Owner and Non-Owner Admin succeed
+    expect((await asSession(owner, () => getUsers())).status).toBe(200);
+    expect((await asSession(subAdmin, () => getUsers())).status).toBe(200);
+    expect((await asSession(subAdmin, () => getHrStaff(new Request("http://t.invalid/api/hr/staff/1"), { params: Promise.resolve({ id: "1" }) }))).status).toBe(200);
+
+    // Live revocation on Non-Owner Admin ONLY
+    grants[2].canManageUsers = false;
+    grants[2].canManageHrStaff = false;
+    grants[2].canViewPatientPayments = false;
+
+    // Interleaved requests: Non-Owner Admin immediately blocked/redacted, Owner completely unaffected
+    expect((await asSession(subAdmin, () => getUsers())).status).toBe(403);
+    expect((await asSession(owner, () => getUsers())).status).toBe(200);
+
+    expect((await asSession(subAdmin, () => getHrStaff(new Request("http://t.invalid/api/hr/staff/1"), { params: Promise.resolve({ id: "1" }) }))).status).toBe(403);
+    expect((await asSession(owner, () => getHrStaff(new Request("http://t.invalid/api/hr/staff/1"), { params: Promise.resolve({ id: "1" }) }))).status).toBe(200);
+
+    const subWorkflowRes = await asSession(subAdmin, () =>
+      witnessWorkflow(new Request("http://t.invalid/api/patients/1/workflow"), { params: Promise.resolve({ id: "1" }) }),
+    );
+    expect(subWorkflowRes.status).toBe(200);
+    const subWorkflow = await subWorkflowRes.json();
+    expect(subWorkflow.financial).toBeNull();
+    expect(subWorkflow.canSeeFinancial).toBe(false);
+    expect(subWorkflow.activePlans[0]).toMatchObject({ id: 10, totalMinor: null, remainingMinor: null });
+
+    const ownerWorkflowRes = await asSession(owner, () =>
+      witnessWorkflow(new Request("http://t.invalid/api/patients/1/workflow"), { params: Promise.resolve({ id: "1" }) }),
+    );
+    expect(ownerWorkflowRes.status).toBe(200);
+    const ownerWorkflow = await ownerWorkflowRes.json();
+    expect(ownerWorkflow.financial).toEqual({ dueMinor: 2500 });
+    expect(ownerWorkflow.canSeeFinancial).toBe(true);
+    expect(ownerWorkflow.activePlans[0]).toMatchObject({ id: 10, totalMinor: 5000, remainingMinor: 2500 });
+
+    expect((await asSession(subAdmin, () => getStatement(new Request("http://t.invalid/api/patients/1/statement"), { params: Promise.resolve({ id: "1" }) }))).status).toBe(403);
+    expect((await asSession(owner, () => getStatement(new Request("http://t.invalid/api/patients/1/statement"), { params: Promise.resolve({ id: "1" }) }))).status).toBe(200);
+  });
+
+  it("2. Reception A vs Reception B: independent canEditPatient, canEditPatientName, canCollectPayments, and canViewOperationalReports with live revocation isolation", async () => {
+    const recA: SessionStub = { userId: 51, username: "syn_rec_a", role: "reception", canCollectPayments: true, expiresAt: Date.now() + 60_000 };
+    const recB: SessionStub = { userId: 52, username: "syn_rec_b", role: "reception", canCollectPayments: true, expiresAt: Date.now() + 60_000 };
+
+    const grants: Record<number, Record<string, boolean>> = {
+      51: {
+        canViewPatients: true,
+        canAddPatient: true,
+        canEditPatient: true,
+        canEditPatientName: false,
+        canCollectPayments: true,
+        canViewOperationalReports: true,
+      },
+      52: {
+        canViewPatients: true,
+        canAddPatient: true,
+        canEditPatient: false,
+        canEditPatientName: true,
+        canCollectPayments: true,
+        canViewOperationalReports: true,
+      },
+    };
+
+    mocks.hasLiveReceptionPermission.mockImplementation(async (s: SessionStub, key: string) => grants[s.userId]?.[key] === true);
+    const patient = { id: 10, fullName: "مريض تجريبي", phone: "700000000", address: "صنعاء", patientNumber: "SYN-10", medicalAlert: null, note: null, gender: "male" };
+    mocks.getPatientFile.mockResolvedValue({ patient });
+    mocks.updatePatient.mockImplementation(async (_id: number, data: Record<string, unknown>) => ({ ...patient, ...data }));
+    mocks.createSavedReport.mockResolvedValue({ id: 77, name: "تقرير تشغيل" });
+    mocks.getSettings.mockResolvedValue({});
+    mocks.recordSettingsOwnedPayment.mockResolvedValue({ payment: { id: 101, receiptNumber: "RC-101", amountMinor: 100, currency: "YER" }, replayed: false });
+
+    const patch = (body: object) =>
+      patchPatient(
+        new Request("http://t.invalid/api/patients/10", {
+          method: "PATCH",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(body),
+        }),
+        { params: Promise.resolve({ id: "10" }) },
+      );
+
+    // Interleaved: A edits phone (200) but denied name (403); B edits name (200) but denied phone (403) despite canAddPatient=true
+    expect((await asSession(recA, () => patch({ phone: "771111111" }))).status).toBe(200);
+    expect((await asSession(recB, () => patch({ phone: "772222222" }))).status).toBe(403);
+    expect((await asSession(recB, () => patch({ fullName: "اسم محدث" }))).status).toBe(200);
+    expect((await asSession(recA, () => patch({ fullName: "اسم غير مصرح" }))).status).toBe(403);
+
+    // Live revocation on Reception A (canEditPatient, canCollectPayments, canViewOperationalReports); grant canEditPatient to Reception B
+    grants[51].canEditPatient = false;
+    grants[51].canCollectPayments = false;
+    grants[51].canViewOperationalReports = false;
+    recA.canCollectPayments = false;
+    grants[52].canEditPatient = true;
+
+    // Interleaved post-revocation: A immediately gets 403 across all 3 endpoints while B continues getting 200/201
+    expect((await asSession(recA, () => patch({ phone: "773333333" }))).status).toBe(403);
+    expect((await asSession(recB, () => patch({ phone: "774444444" }))).status).toBe(200);
+
+    const saveReportReq = () =>
+      postSavedReport(
+        new Request("http://t.invalid/api/reports/saved", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ name: "تقرير", sectionId: "operational", reportId: "visits", queryString: "report=visits" }),
+        }),
+      );
+    expect((await asSession(recA, saveReportReq)).status).toBe(403);
+    expect((await asSession(recB, saveReportReq)).status).toBe(201);
+
+    const collectReq = () =>
+      postPayments(
+        new Request("http://t.invalid/api/payments", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "idempotency-key": "syn-rec-b-payment-0001",
+          },
+          body: JSON.stringify({ patientId: 1, amount: "100", currency: "YER" }),
+        }),
+      );
+    expect((await asSession(recA, collectReq)).status).toBe(403);
+    expect((await asSession(recB, collectReq)).status).toBe(201);
+  });
+
+  it("3. Doctor A vs Doctor B: revoking canViewPatientPayments / canEditPlans / canViewPlans blocks & redacts Doctor A while Doctor B stays unaffected", async () => {
+    const docA: SessionStub = { userId: 61, username: "syn_doc_a", role: "doctor", partyId: 2, expiresAt: Date.now() + 60_000 };
+    const docB: SessionStub = { userId: 62, username: "syn_doc_b", role: "doctor", partyId: 3, expiresAt: Date.now() + 60_000 };
+
+    const docPerms: Record<string, Record<string, boolean>> = {
+      syn_doc_a: { canViewPatientPayments: true, canViewPlans: true, canEditPlans: true },
+      syn_doc_b: { canViewPatientPayments: true, canViewPlans: true, canEditPlans: true },
+    };
+
+    vi.mocked(witnessDb.findUserByUsername).mockImplementation(async (username: string) => ({
+      id: username === "syn_doc_a" ? 61 : 62,
+      username,
+      isActive: true,
+      partyId: username === "syn_doc_a" ? 2 : 3,
+      permissions: docPerms[username] ?? {},
+    }) as any);
+    mocks.hasLiveStaffRolePermission.mockImplementation(async (s: SessionStub, key: string) => docPerms[s.username]?.[key] === true);
+    mocks.getSettings.mockResolvedValue({ "workflow.doctor_financial_view": "true" });
+    mocks.patientWorkflow.mockResolvedValue({
+      patient: { id: 1 },
+      plannedVisits: [],
+      activePlans: [{ id: 10, title: "خطة تقويم", totalMinor: 9000, remainingMinor: 4000, overdueMinor: 1000 }],
+      financial: { dueMinor: 4000 },
+      assessmentCases: [],
+      legacyCases: [],
+    });
+    vi.mocked(witnessDb.getService).mockResolvedValue({ id: 1, name: "حشوة", category: "restorative", priceMinor: 500 } as any);
+    vi.mocked(witnessDb.addPlanItem).mockResolvedValue({ ok: true, totalMinor: 9500 });
+
+    // Revoke financial view & plan edits on Doctor A ONLY
+    docPerms.syn_doc_a.canViewPatientPayments = false;
+    docPerms.syn_doc_a.canEditPlans = false;
+
+    const wfA = await (await asSession(docA, () => witnessWorkflow(new Request("http://t.invalid/api/patients/1/workflow"), { params: Promise.resolve({ id: "1" }) }))).json();
+    const wfB = await (await asSession(docB, () => witnessWorkflow(new Request("http://t.invalid/api/patients/1/workflow"), { params: Promise.resolve({ id: "1" }) }))).json();
+
+    expect(wfA.financial).toBeNull();
+    expect(wfA.canSeeFinancial).toBe(false);
+    expect(wfA.activePlans[0]).toMatchObject({ id: 10, totalMinor: null, remainingMinor: null });
+
+    expect(wfB.financial).toEqual({ dueMinor: 4000 });
+    expect(wfB.canSeeFinancial).toBe(true);
+    expect(wfB.activePlans[0]).toMatchObject({ id: 10, totalMinor: 9000, remainingMinor: 4000 });
+
+    // Interleaved plan write: Doctor A gets 403, Doctor B gets 201
+    vi.mocked(witnessDb.addPlanItem).mockClear();
+    const addPlanItemReq = () =>
+      postPlanItem(
+        new Request("http://t.invalid/api/plans/1/items", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ serviceId: 1, toothCode: 14 }),
+        }),
+        { params: Promise.resolve({ id: "1" }) },
+      );
+    expect((await asSession(docA, addPlanItemReq)).status).toBe(403);
+    expect(witnessDb.addPlanItem).not.toHaveBeenCalled();
+    expect((await asSession(docB, addPlanItemReq)).status).toBe(201);
+    expect(witnessDb.addPlanItem).toHaveBeenCalledTimes(1);
+
+    // Revoke canViewPlans on Doctor A -> activePlans becomes empty for A while B still sees full plan
+    docPerms.syn_doc_a.canViewPlans = false;
+    const wfA2 = await (await asSession(docA, () => witnessWorkflow(new Request("http://t.invalid/api/patients/1/workflow"), { params: Promise.resolve({ id: "1" }) }))).json();
+    const wfB2 = await (await asSession(docB, () => witnessWorkflow(new Request("http://t.invalid/api/patients/1/workflow"), { params: Promise.resolve({ id: "1" }) }))).json();
+    expect(wfA2.activePlans).toEqual([]);
+    expect(wfB2.activePlans).toHaveLength(1);
+    expect(wfB2.activePlans[0].totalMinor).toBe(9000);
+  });
+
+  it("4. Assistant A vs Assistant B: revoking canViewVisitFinancialContext strips totalMinor & unitPriceMinor on GET and POST clinical while Assistant B keeps financial context", async () => {
+    const asstA: SessionStub = { userId: 71, username: "syn_asst_a", role: "assistant", expiresAt: Date.now() + 60_000 };
+    const asstB: SessionStub = { userId: 72, username: "syn_asst_b", role: "assistant", expiresAt: Date.now() + 60_000 };
+
+    const grants: Record<number, Record<string, boolean>> = {
+      71: { canViewClinicalRecord: true, canDocumentClinicalVisit: true, canViewVisitFinancialContext: true },
+      72: { canViewClinicalRecord: true, canDocumentClinicalVisit: true, canViewVisitFinancialContext: true },
+    };
+
+    mocks.hasLiveStaffRolePermission.mockImplementation(async (s: SessionStub, key: string) => grants[s.userId]?.[key] === true);
+    const clinicalVisit = {
+      id: 1,
+      patientId: 1,
+      doctorId: 2,
+      arrivedAt: new Date().toISOString(),
+      diagnosis: "تسوس سطحي",
+      totalMinor: 4321,
+      procedures: [{ serviceId: 1, serviceName: "تنظيف", unitPriceMinor: 4321, totalMinor: 4321 }],
+    };
+    mocks.getClinicalVisit.mockResolvedValue(clinicalVisit);
+    mocks.saveClinicalNotes.mockResolvedValue(true);
+
+    // Revoke canViewVisitFinancialContext on Assistant A ONLY
+    grants[71].canViewVisitFinancialContext = false;
+
+    // Interleaved GET /api/visits/1/clinical
+    const getA = await asSession(asstA, () => witnessClinical(new Request("http://t.invalid/api/visits/1/clinical"), { params: Promise.resolve({ id: "1" }) }));
+    const getB = await asSession(asstB, () => witnessClinical(new Request("http://t.invalid/api/visits/1/clinical"), { params: Promise.resolve({ id: "1" }) }));
+    expect(getA.status).toBe(200);
+    expect(getB.status).toBe(200);
+    const bodyGetA = await getA.json();
+    const bodyGetB = await getB.json();
+    expect(bodyGetA.totalMinor).toBeNull();
+    expect(bodyGetA.procedures[0].unitPriceMinor).toBeNull();
+    expect(JSON.stringify(bodyGetA)).not.toContain("4321");
+    expect(bodyGetB.totalMinor).toBe(4321);
+    expect(bodyGetB.procedures[0].unitPriceMinor).toBe(4321);
+
+    // Interleaved POST /api/visits/1/clinical (saving notes without changing doctor/procedures)
+    const postReq = () =>
+      witnessClinicalPost(
+        new Request("http://t.invalid/api/visits/1/clinical", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ doctorId: 2, diagnosis: "تسوس سطحي محدث" }),
+        }),
+        { params: Promise.resolve({ id: "1" }) },
+      );
+    const postA = await asSession(asstA, postReq);
+    const postB = await asSession(asstB, postReq);
+    expect(postA.status).toBe(200);
+    expect(postB.status).toBe(200);
+    const bodyPostA = await postA.json();
+    const bodyPostB = await postB.json();
+    expect(bodyPostA.totalMinor).toBeNull();
+    expect(bodyPostA.procedures[0].unitPriceMinor).toBeNull();
+    expect(JSON.stringify(bodyPostA)).not.toContain("4321");
+    expect(bodyPostB.totalMinor).toBe(4321);
+    expect(bodyPostB.procedures[0].unitPriceMinor).toBe(4321);
+
+    // Revoking canDocumentClinicalVisit on Assistant A immediately blocks POST (403) while Assistant B still succeeds (200)
+    grants[71].canDocumentClinicalVisit = false;
+    expect((await asSession(asstA, postReq)).status).toBe(403);
+    expect((await asSession(asstB, postReq)).status).toBe(200);
+  });
+
+  it("5. Cashier A vs Cashier B: revoking canViewInvoices strips invoices while keeping balances, and revoking viewPatientLedger returns 403 while Cashier B stays unaffected", async () => {
+    const cashA: SessionStub = {
+      userId: 81,
+      username: "syn_cash_a",
+      role: "cashier",
+      financeAccess: { viewPatientLedger: true },
+      expiresAt: Date.now() + 60_000,
+    };
+    const cashB: SessionStub = {
+      userId: 82,
+      username: "syn_cash_b",
+      role: "cashier",
+      financeAccess: { viewPatientLedger: true },
+      expiresAt: Date.now() + 60_000,
+    };
+
+    const invoiceGrant: Record<number, boolean> = { 81: false, 82: true };
+    mocks.hasLiveStaffRolePermission.mockImplementation(async (s: SessionStub, key: string) =>
+      key === "canViewInvoices" ? invoiceGrant[s.userId] === true : true,
+    );
+    mocks.patientLedger.mockResolvedValue({
+      invoices: [{ id: 11, invoiceNumber: "INV-1", totalMinor: 500, discountMinor: 0, status: "open", baseCurrency: "YER" }],
+      payments: [{ id: 21, amountMinor: 200, currency: "YER", exchangeRate: 1, baseAmountMinor: 200, kind: "payment", invoiceId: 11, planId: null, openingCurrency: null, settlementAllocation: null }],
+      openings: [],
+    });
+    mocks.listPatientPlans.mockResolvedValue([]);
+    mocks.getSettings.mockResolvedValue({});
+
+    // Step 1: Cashier A has canViewInvoices=false -> invoices stripped on ledger & statement while balance stays visible; Cashier B sees full invoices
+    const ledgerA = await (await asSession(cashA, () => getLedger(new Request("http://t.invalid/api/patients/1/ledger"), { params: Promise.resolve({ id: "1" }) }))).json();
+    const ledgerB = await (await asSession(cashB, () => getLedger(new Request("http://t.invalid/api/patients/1/ledger"), { params: Promise.resolve({ id: "1" }) }))).json();
+    expect(ledgerA.invoices).toEqual([]);
+    expect(ledgerA.invoicesRedacted).toBe(true);
+    expect(ledgerA.balances.YER.dueMinor).toBe(300);
+    expect(ledgerB.invoices).toHaveLength(1);
+    expect(ledgerB.invoices[0].invoiceNumber).toBe("INV-1");
+    expect(ledgerB.invoicesRedacted).toBeUndefined();
+
+    const stmtA = await (await asSession(cashA, () => getStatement(new Request("http://t.invalid/api/patients/1/statement?type=full"), { params: Promise.resolve({ id: "1" }) }))).json();
+    const stmtB = await (await asSession(cashB, () => getStatement(new Request("http://t.invalid/api/patients/1/statement?type=full"), { params: Promise.resolve({ id: "1" }) }))).json();
+    expect(stmtA.invoicesRedacted).toBe(true);
+    expect((stmtA.sections as { title: string }[]).some((s) => s.title.startsWith("فاتورة "))).toBe(false);
+    expect(stmtB.invoicesRedacted).toBeUndefined();
+    expect((stmtB.sections as { title: string }[]).some((s) => s.title.startsWith("فاتورة "))).toBe(true);
+
+    // Step 2: Revoke viewPatientLedger on Cashier A -> immediate 403 on ledger & statement while Cashier B still gets 200
+    cashA.financeAccess = { viewPatientLedger: false };
+    expect((await asSession(cashA, () => getLedger(new Request("http://t.invalid/api/patients/1/ledger"), { params: Promise.resolve({ id: "1" }) }))).status).toBe(403);
+    expect((await asSession(cashA, () => getStatement(new Request("http://t.invalid/api/patients/1/statement"), { params: Promise.resolve({ id: "1" }) }))).status).toBe(403);
+    expect((await asSession(cashB, () => getLedger(new Request("http://t.invalid/api/patients/1/ledger"), { params: Promise.resolve({ id: "1" }) }))).status).toBe(200);
+    expect((await asSession(cashB, () => getStatement(new Request("http://t.invalid/api/patients/1/statement"), { params: Promise.resolve({ id: "1" }) }))).status).toBe(200);
+  });
+
+  it("6. Accountant A vs Accountant B: revoking canViewInvoices strips invoices on ledger/statement and revoking canViewClinicFinance blocks clinic finance reads while Accountant B stays unaffected", async () => {
+    const accA: SessionStub = {
+      userId: 91,
+      username: "syn_acc_a",
+      role: "accountant",
+      financeAccess: { viewPatientLedger: true },
+      expiresAt: Date.now() + 60_000,
+    };
+    const accB: SessionStub = {
+      userId: 92,
+      username: "syn_acc_b",
+      role: "accountant",
+      financeAccess: { viewPatientLedger: true },
+      expiresAt: Date.now() + 60_000,
+    };
+
+    const grants: Record<number, Record<string, boolean>> = {
+      91: { canViewInvoices: false, canViewClinicFinance: true },
+      92: { canViewInvoices: true, canViewClinicFinance: true },
+    };
+
+    mocks.hasLiveStaffRolePermission.mockImplementation(async (s: SessionStub, key: string) => grants[s.userId]?.[key] === true);
+    mocks.patientLedger.mockResolvedValue({
+      invoices: [{ id: 12, invoiceNumber: "INV-2", totalMinor: 1000, discountMinor: 0, status: "open", baseCurrency: "YER" }],
+      payments: [],
+      openings: [],
+    });
+    mocks.listPatientPlans.mockResolvedValue([]);
+    mocks.getSettings.mockResolvedValue({});
+    mocks.listPaymentsByDate.mockResolvedValue([{ id: 301, amountMinor: 1000, currency: "YER" }]);
+
+    // Step 1: canViewInvoices revoked on Accountant A -> ledger & statement redact invoices, Accountant B retains full invoices
+    const ledgerA = await (await asSession(accA, () => getLedger(new Request("http://t.invalid/api/patients/1/ledger"), { params: Promise.resolve({ id: "1" }) }))).json();
+    const ledgerB = await (await asSession(accB, () => getLedger(new Request("http://t.invalid/api/patients/1/ledger"), { params: Promise.resolve({ id: "1" }) }))).json();
+    expect(ledgerA.invoices).toEqual([]);
+    expect(ledgerA.invoicesRedacted).toBe(true);
+    expect(ledgerB.invoices).toHaveLength(1);
+    expect(ledgerB.invoices[0].invoiceNumber).toBe("INV-2");
+
+    const stmtA = await (await asSession(accA, () => getStatement(new Request("http://t.invalid/api/patients/1/statement?type=full"), { params: Promise.resolve({ id: "1" }) }))).json();
+    const stmtB = await (await asSession(accB, () => getStatement(new Request("http://t.invalid/api/patients/1/statement?type=full"), { params: Promise.resolve({ id: "1" }) }))).json();
+    expect(stmtA.invoicesRedacted).toBe(true);
+    expect((stmtA.sections as { title: string }[]).some((s) => s.title.startsWith("فاتورة "))).toBe(false);
+    expect(stmtB.invoicesRedacted).toBeUndefined();
+    expect((stmtB.sections as { title: string }[]).some((s) => s.title.startsWith("فاتورة "))).toBe(true);
+
+    // Step 2: Revoke canViewClinicFinance on Accountant A -> GET /api/payments returns 403 for A while B still gets 200
+    grants[91].canViewClinicFinance = false;
+    mocks.listPaymentsByDate.mockClear();
+    expect((await asSession(accA, () => getPayments(new Request("http://t.invalid/api/payments")))).status).toBe(403);
+    expect(mocks.listPaymentsByDate).not.toHaveBeenCalled();
+
+    const payB = await asSession(accB, () => getPayments(new Request("http://t.invalid/api/payments")));
+    expect(payB.status).toBe(200);
+    expect((await payB.json()).payments).toHaveLength(1);
   });
 });

@@ -13,12 +13,12 @@ import {
 import { RECEPTION_PERMISSIONS, parseDoctorPermissions } from "../lib/doctor-permissions";
 
 describe("reception permissions catalog & zero-drift contract", () => {
-  it("defines 30 unique server-backed Reception keys partitioned cleanly into legacy (4) and central-only (26)", () => {
-    expect(RECEPTION_EDITOR_KEYS).toHaveLength(30);
-    expect(new Set(RECEPTION_EDITOR_KEYS).size).toBe(30);
-    expect(RECEPTION_PERMISSION_SPECS).toHaveLength(30);
+  it("defines 31 unique server-backed Reception keys partitioned cleanly into legacy (4) and central-only (27)", () => {
+    expect(RECEPTION_EDITOR_KEYS).toHaveLength(31);
+    expect(new Set(RECEPTION_EDITOR_KEYS).size).toBe(31);
+    expect(RECEPTION_PERMISSION_SPECS).toHaveLength(31);
     expect(RECEPTION_LEGACY_MODAL_KEYS).toHaveLength(4);
-    expect(RECEPTION_CENTRAL_ONLY_KEYS).toHaveLength(26);
+    expect(RECEPTION_CENTRAL_ONLY_KEYS).toHaveLength(27);
 
     const legacySet = new Set(RECEPTION_LEGACY_MODAL_KEYS);
     const centralSet = new Set(RECEPTION_CENTRAL_ONLY_KEYS);
@@ -41,15 +41,16 @@ describe("reception permissions catalog & zero-drift contract", () => {
     }
   });
 
-  it("preserves exact existing Reception account defaults (24 opt-out true, 6 opt-in false)", () => {
+  it("preserves exact existing Reception account defaults (24 opt-out true, 7 opt-in false)", () => {
     const parsedFromNull = parseDoctorPermissions(null, "reception");
     const parsedFromEmpty = parseDoctorPermissions("{}", "reception");
     const defaultTrue = RECEPTION_EDITOR_KEYS.filter((k) => RECEPTION_PERMISSION_DEFAULTS[k] === true);
     const defaultFalse = RECEPTION_EDITOR_KEYS.filter((k) => RECEPTION_PERMISSION_DEFAULTS[k] === false);
     expect(defaultTrue).toHaveLength(24);
-    expect(defaultFalse).toHaveLength(6);
+    expect(defaultFalse).toHaveLength(7);
     expect(new Set(defaultFalse)).toEqual(
       new Set([
+        "canEditPatient",
         "canEditPatientName",
         "canOverrideCapacity",
         "canCancelMistakenInvoices",
@@ -70,9 +71,15 @@ describe("reception permissions catalog & zero-drift contract", () => {
     const missingPatientView = findMissingReceptionPrerequisites({
       ...RECEPTION_PERMISSION_DEFAULTS,
       canViewPatients: false,
+      canEditPatient: true,
       canEditPatientName: true,
     });
     expect(missingPatientView).toEqual([
+      {
+        key: "canEditPatient",
+        labelAr: RECEPTION_SPEC_MAP.canEditPatient.labelAr,
+        missing: [{ key: "canViewPatients", labelAr: RECEPTION_SPEC_MAP.canViewPatients.labelAr }],
+      },
       {
         key: "canEditPatientName",
         labelAr: RECEPTION_SPEC_MAP.canEditPatientName.labelAr,
