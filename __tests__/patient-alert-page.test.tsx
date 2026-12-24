@@ -70,16 +70,23 @@ vi.mock("../components/SessionProvider", () => {
   return { useSession, useSessionActions: () => ({ session: useSession(), ready: true }) };
 });
 vi.mock("../components/SettingsProvider", () => ({ useSetting: () => "" }));
-vi.mock("../components/PatientLedger", () => ({ PatientLedger: () => null }));
+const dynamicStubs = vi.hoisted(() => ({
+  PatientLedger: () => null,
+  PatientCases: () => null,
+  PatientEndo: () => null,
+  PatientOrtho: () => null,
+  VitalsModal: () => null,
+}));
+vi.mock("../components/PatientLedger", () => ({ PatientLedger: dynamicStubs.PatientLedger }));
 vi.mock("../components/LegacyHistory", () => ({ LegacyHistory: () => null }));
 vi.mock("../components/PatientPlans", () => ({ PatientPlans: () => null }));
 vi.mock("../components/DentalChart", () => ({ DentalChart: () => null }));
 vi.mock("../components/PatientDocuments", () => ({ PatientDocuments: () => null }));
-vi.mock("../components/PatientOrtho", () => ({ PatientOrtho: () => null }));
-vi.mock("../components/PatientEndo", () => ({ PatientEndo: () => null }));
+vi.mock("../components/PatientOrtho", () => ({ PatientOrtho: dynamicStubs.PatientOrtho }));
+vi.mock("../components/PatientEndo", () => ({ PatientEndo: dynamicStubs.PatientEndo }));
 vi.mock("../components/PatientLabOrders", () => ({ PatientLabOrders: () => null }));
 vi.mock("../components/PatientReferrals", () => ({ PatientReferrals: () => null }));
-vi.mock("../components/PatientCases", () => ({ PatientCases: () => null }));
+vi.mock("../components/PatientCases", () => ({ PatientCases: dynamicStubs.PatientCases }));
 vi.mock("../components/PatientMaterials", () => ({ PatientMaterials: () => null }));
 vi.mock("../components/QuickAppointmentModal", () => ({ QuickAppointmentModal: () => null }));
 vi.mock("../components/PrescriptionModal", () => ({ PrescriptionModal: () => null }));
@@ -88,13 +95,24 @@ vi.mock("../components/PostOpModal", () => ({ PostOpModal: () => null }));
 vi.mock("../components/CollectPaymentModal", () => ({ CollectPaymentModal: () => null }));
 vi.mock("../components/CaseProfitabilityModal", () => ({ CaseProfitabilityModal: () => null }));
 vi.mock("../components/ChairsideTabletView", () => ({ ChairsideTabletView: () => null }));
-vi.mock("../components/VitalsModal", () => ({ VitalsModal: () => null }));
+vi.mock("../components/VitalsModal", () => ({ VitalsModal: dynamicStubs.VitalsModal }));
 vi.mock("../components/MedicalHistoryPanel", () => ({ MedicalHistoryPanel: () => null }));
 vi.mock("../components/PatientContactPanel", () => ({ PatientContactPanel: () => null, PatientFlagChips: () => null }));
 vi.mock("../components/PatientFamilyPanel", () => ({ PatientFamilyPanel: () => null }));
 vi.mock("../components/patient/SummaryTab", () => ({ SummaryTab: () => null }));
 vi.mock("../components/patient/TodayVisitTab", () => ({ TodayVisitTab: () => null }));
 vi.mock("../components/patient/PatientCockpit", () => ({ PatientCockpit: () => null }));
+vi.mock("next/dynamic", () => ({
+  default: (loader: () => unknown) => {
+    const src = String(loader);
+    if (src.includes("PatientLedger")) return dynamicStubs.PatientLedger;
+    if (src.includes("PatientCases")) return dynamicStubs.PatientCases;
+    if (src.includes("PatientEndo")) return dynamicStubs.PatientEndo;
+    if (src.includes("VitalsModal")) return dynamicStubs.VitalsModal;
+    if (src.includes("AdvancedOrthoWorkspace") || src.includes("PatientOrtho")) return dynamicStubs.PatientOrtho;
+    return () => null;
+  },
+}));
 
 type Element = ReactElement<Record<string, unknown>>;
 function nodes(node: ReactNode): Element[] {
@@ -236,7 +254,13 @@ describe("patient disclosure lifecycle", () => {
 
 describe("patient page confirmed alert reconciliation", () => {
   const cockpit = () => render().find(node => node.type === PatientCockpit)!;
-  const vitals = () => render().find(node => node.type === VitalsModal)!;
+  const vitals = () => {
+    const existing = render().find(node => node.type === VitalsModal);
+    if (existing) return existing;
+    const trigger = render().find(node => node.type === "button" && node.props.title === "تسجيل وتحديث العلامات الحيوية وفصيلة الدم وضغط الدم")!;
+    (trigger.props.onClick as () => void)();
+    return render().find(node => node.type === VitalsModal)!;
+  };
   const confirmSave = (value: string | null, node = vitals()) => (node.props.onSaved as (value: string | null) => void)(value);
   const failPatientReload = () => {
     const original = vi.mocked(fetch).getMockImplementation()!;

@@ -66,10 +66,14 @@ vi.mock("../components/finance/FinanceKpis", () => ({ FinanceKpis: () => null })
 vi.mock("../components/finance/CashShiftTab", () => ({ CashShiftTab: () => null }));
 vi.mock("../components/finance/ReceivablesLabsTab", () => ({ ReceivablesLabsTab: () => null }));
 vi.mock("../components/finance/CommissionsProfitabilityTab", () => ({ CommissionsProfitabilityTab: () => null }));
-vi.mock("../components/finance/AccountingReportsTab", () => ({ AccountingReportsTab: () => null }));
+const dynamicStubs = vi.hoisted(() => ({ AccountingReportsTab: () => null }));
+vi.mock("../components/finance/AccountingReportsTab", () => ({ AccountingReportsTab: dynamicStubs.AccountingReportsTab }));
 vi.mock("../components/finance/ShiftCloseStatus", () => ({ ShiftCloseStatus: () => null }));
 vi.mock("../lib/reminders", () => ({ friendlyDateLong: (date: string) => date }));
 vi.mock("../lib/schedule", () => ({ clinicDateString: () => "2030-01-01" }));
+vi.mock("next/dynamic", () => ({
+  default: (loader: () => unknown) => (String(loader).includes("AccountingReportsTab") ? dynamicStubs.AccountingReportsTab : () => null),
+}));
 
 
 type Element = ReactElement<Record<string, unknown>>;

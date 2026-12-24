@@ -43,7 +43,11 @@ vi.mock("react", async (original) => {
 });
 vi.mock("../components/PageHeader", () => ({ PageHeader: () => null }));
 vi.mock("../components/OrthoPendingDecisions", () => ({ OrthoPendingDecisions: () => null }));
-vi.mock("../components/QuickAppointmentModal", () => ({ QuickAppointmentModal: () => null }));
+const dynamicStubs = vi.hoisted(() => ({ QuickAppointmentModal: () => null }));
+vi.mock("../components/QuickAppointmentModal", () => ({ QuickAppointmentModal: dynamicStubs.QuickAppointmentModal }));
+vi.mock("next/dynamic", () => ({
+  default: (loader: () => unknown) => (String(loader).includes("QuickAppointmentModal") ? dynamicStubs.QuickAppointmentModal : () => null),
+}));
 
 type Element = ReactElement<Record<string, unknown>>;
 const TODAY = "2026-10-05";

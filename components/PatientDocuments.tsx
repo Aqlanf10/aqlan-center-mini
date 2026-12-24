@@ -1,5 +1,6 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { KIND_LABEL, formatBytes, type DocumentKind } from "@/lib/storage";
 import type { Patient } from "@/lib/patient";
@@ -15,11 +16,15 @@ import { BeforeAfterSlider } from "./BeforeAfterSlider";
 import { CLINIC_ZONE_FALLBACK } from "@/lib/clinicZone";
 import { canEditDocumentRaster, DOCUMENT_PRESENTATION_COPY_VIEW, presentationCopyForm } from "@/lib/document-presentation-copy";
 import { SavedPhotoAppearance } from "./ortho/orthocore/components/SavedPhotoAppearance";
-import { PhotoEditorModal } from "./ortho/orthocore/components/PhotoEditorModal";
 import {
   PATIENT_DOCUMENTS_CHANGED_EVENT,
   notifyPatientDocumentsChanged,
 } from "@/lib/patient-documents-events";
+
+const PhotoEditorModal = dynamic(
+  () => import("./ortho/orthocore/components/PhotoEditorModal").then((mod) => mod.PhotoEditorModal),
+  { ssr: false },
+);
 
 /**
  * الأشعة والمستندات.
@@ -66,6 +71,10 @@ function previewSrcFor(doc: Pick<PatientDocument, "id" | "mimeType">): string {
   return BROWSER_PREVIEW_MIMES.has(mime)
     ? `/api/documents/${doc.id}?variant=preview`
     : `/api/documents/${doc.id}`;
+}
+
+function thumbSrcFor(doc: Pick<PatientDocument, "id">): string {
+  return `/api/documents/${doc.id}?variant=thumb&w=360`;
 }
 
 interface PatientDocumentsProps {
@@ -803,9 +812,10 @@ function PatientDocumentsForPatient({
                 {document.isImage ? (document.appearanceRevision ?
                   <div className="h-36 w-full bg-slate-900"><SavedPhotoAppearance key={document.appearanceRevision} originalUrl={`/api/documents/${document.id}`} title={document.title} language="ar" /></div> :
                   <img
-                    src={previewSrcFor(document)}
+                    src={thumbSrcFor(document)}
                     alt={document.title}
                     loading="lazy"
+                    decoding="async"
                     className="h-36 w-full bg-slate-900 object-contain" />
                 ) : (
                   <div className="flex h-36 w-full items-center justify-center bg-slate-100 text-3xl">📄</div>

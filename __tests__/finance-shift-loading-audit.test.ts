@@ -60,10 +60,14 @@ vi.mock("../components/SettingsProvider", () => ({ useClinicName: () => "Synthet
 vi.mock("../components/PageHeader", () => ({ PageHeader: () => null }));
 vi.mock("../components/financeLinks", () => ({ financeLinks: () => [] }));
 vi.mock("../components/FinanceNavigation", () => ({ FinanceNavigation: () => null }));
-vi.mock("../components/CollectPaymentModal", () => ({ CollectPaymentModal: () => null }));
+const dynamicStubs = vi.hoisted(() => ({
+  CollectPaymentModal: () => null,
+  QuickCollectModal: () => null,
+}));
+vi.mock("../components/CollectPaymentModal", () => ({ CollectPaymentModal: dynamicStubs.CollectPaymentModal }));
 vi.mock("../components/LabReconciliationModal", () => ({ LabReconciliationModal: () => null }));
 vi.mock("../components/CaseProfitabilityModal", () => ({ CaseProfitabilityModal: () => null }));
-vi.mock("../components/finance/QuickCollectModal", () => ({ QuickCollectModal: () => null }));
+vi.mock("../components/finance/QuickCollectModal", () => ({ QuickCollectModal: dynamicStubs.QuickCollectModal }));
 vi.mock("../components/finance/CashShiftTab", () => ({ CashShiftTab: () => null }));
 vi.mock("../components/finance/ReceivablesLabsTab", () => ({ ReceivablesLabsTab: () => null }));
 vi.mock("../components/finance/CommissionsProfitabilityTab", () => ({ CommissionsProfitabilityTab: () => null }));
@@ -73,6 +77,14 @@ vi.mock("../lib/reminders", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../lib/reminders")>();
   return { ...actual, friendlyDateLong: (date: string) => date };
 });
+vi.mock("next/dynamic", () => ({
+  default: (loader: () => unknown) => {
+    const src = String(loader);
+    if (src.includes("QuickCollectModal")) return dynamicStubs.QuickCollectModal;
+    if (src.includes("CollectPaymentModal")) return dynamicStubs.CollectPaymentModal;
+    return () => null;
+  },
+}));
 vi.mock("../lib/schedule", () => ({ clinicDateString: () => "2030-01-01" }));
 
 type Element = ReactElement<Record<string, unknown>>;
@@ -507,7 +519,10 @@ describe("same-shift draft lifetime and changed-context containment", () => {
     const spending = render(FinancePage);
     const original = cashChild(spending);
     expect(original?.props.spending).toBe(true);
-    const quickCollect = spending.nodes.find((node) => node.type === QuickCollectModal);
+    const spendingKpis = spending.nodes.find((node) => node.type === FinanceKpis);
+    (spendingKpis?.props.onOpenQuickCollect as () => void)();
+    const withQuickCollect = render(FinancePage);
+    const quickCollect = withQuickCollect.nodes.find((node) => node.type === QuickCollectModal);
     (quickCollect?.props.onSelectPatient as (patient: { id: number; name: string }) => void)({ id: 91, name: "Synthetic patient" });
     const collection = render(FinancePage).nodes.find((node) => node.type === CollectPaymentModal);
     expect(collection).toBeDefined();

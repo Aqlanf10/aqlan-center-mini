@@ -1,5 +1,7 @@
 "use client";
 
+import dynamic from "next/dynamic";
+import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useClinicName } from "./SettingsProvider";
@@ -7,13 +9,7 @@ import { useSessionActions, type SessionAccessPatch } from "./SessionProvider";
 import { STAFF_ACCESS_SYNC_CHANNEL } from "@/lib/staff-access-sync";
 import { canHandleMoney, canUseAiChat, ROLE_LABEL, type Role } from "@/lib/roles";
 import { Icon, Logo, type IconName } from "./Icon";
-import LoginPage from "@/app/login/page";
-import { GlobalSearchModal } from "./GlobalSearchModal";
-import { QuickAppointmentModal } from "./QuickAppointmentModal";
-import { QuickPatientModal } from "./QuickPatientModal";
-import { ShortcutsHelpModal } from "./ShortcutsHelpModal";
-import { AiStaffChatModal } from "./AiStaffChatModal";
-import { playNewMessageChime, playUrgentChime } from "./Chat";
+import { playNewMessageChime, playUrgentChime } from "@/lib/chime";
 import { isGatedRole } from "@/lib/role-routes";
 import { roleCan } from "@/lib/settings-permissions";
 import {
@@ -21,6 +17,28 @@ import {
   type ModuleVisibilityKey,
   type NavAccessContext,
 } from "@/lib/module-visibility";
+
+const LoginPage = dynamic(() => import("@/app/login/page"), { ssr: false });
+const GlobalSearchModal = dynamic(
+  () => import("./GlobalSearchModal").then((mod) => mod.GlobalSearchModal),
+  { ssr: false },
+);
+const QuickAppointmentModal = dynamic(
+  () => import("./QuickAppointmentModal").then((mod) => mod.QuickAppointmentModal),
+  { ssr: false },
+);
+const QuickPatientModal = dynamic(
+  () => import("./QuickPatientModal").then((mod) => mod.QuickPatientModal),
+  { ssr: false },
+);
+const ShortcutsHelpModal = dynamic(
+  () => import("./ShortcutsHelpModal").then((mod) => mod.ShortcutsHelpModal),
+  { ssr: false },
+);
+const AiStaffChatModal = dynamic(
+  () => import("./AiStaffChatModal").then((mod) => mod.AiStaffChatModal),
+  { ssr: false },
+);
 
 /**
  * قشرة البرنامج — تنقّل واحد لكل الشاشات مع شريط علوي ذكي وإجراءات سريعة عالمية.
@@ -147,70 +165,85 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
   const bare = BARE_PATHS.some((path) => pathname === path || pathname.startsWith(`${path}/`));
 
   const lastAccessSyncRef = useRef<number>(0);
+  const lastBadgeLoadRef = useRef<number>(0);
+  const syncInFlightRef = useRef<boolean>(false);
   const syncEpochRef = useRef<number>(0);
   const activeSyncControllerRef = useRef<AbortController | null>(null);
   const activePrincipalRef = useRef<string | null>(
     session ? `${session.username}::${session.role}` : null,
   );
 
+  const applyMessageCounts = useCallback((nextMessages: number, nextUrgent: number) => {
+    // نغمة الرسالة الجديدة: عند ارتفاع غير المقروء فقط لا عند أول تحميل — فمن
+    // يفتح البرنامج على رسائل قديمة لا يُفاجأ بنغمة، ومن تصله رسالة وهو في
+    // شاشةٍ أخرى يسمعها. والرسالة العاجلة لها نغمة الاستغاثة — ثلاث دقّات
+    // عالية لا نقرتين مهذبتين.
+    const prev = prevMessagesBadgeRef.current;
+    const prevUrgent = prevUrgentBadgeRef.current;
+    if (prevUrgent !== null && nextUrgent > prevUrgent) {
+      playUrgentChime();
+    } else if (prev !== null && nextMessages > prev) {
+      playNewMessageChime();
+    }
+    prevMessagesBadgeRef.current = nextMessages;
+    prevUrgentBadgeRef.current = nextUrgent;
+    setBadges((current) =>
+      current.messages === nextMessages && current.urgentMessages === nextUrgent
+        ? current
+        : { ...current, messages: nextMessages, urgentMessages: nextUrgent },
+    );
+  }, []);
+
   const loadBadges = useCallback(async () => {
+    if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
     const expectedPrincipal = activePrincipalRef.current;
-    const startEpoch = syncEpochRef.current;
+    if (!expectedPrincipal) return;
+    lastBadgeLoadRef.current = Date.now();
     try {
-      const [requests, lab, messages] = await Promise.all([
-        canBadgeRequests ? fetch("/api/booking-requests?status=new", { cache: "no-store" }) : Promise.resolve(null),
+      const [requests, lab] = await Promise.all([
+        canBadgeRequests
+          ? fetch("/api/booking-requests?status=new&countOnly=1", { cache: "no-store" })
+          : Promise.resolve(null),
         canBadgeLab ? fetch("/api/lab?summary=1", { cache: "no-store" }) : Promise.resolve(null),
-        fetch("/api/messages?unread=1", { cache: "no-store" }),
       ]);
       if (!expectedPrincipal || activePrincipalRef.current !== expectedPrincipal) return;
-      const next = { requests: 0, lab: 0, messages: 0, urgentMessages: 0 };
-      if (requests?.ok) next.requests = ((await requests.json()) as unknown[]).length;
-      if (lab?.ok) next.lab = Number(((await lab.json()) as { late?: number }).late ?? 0);
-      if (messages.ok) {
-        const payload = (await messages.json()) as {
-          unread?: number;
-          urgent?: number;
-          sessionAccess?: SessionAccessPatch;
-        };
-        if (activePrincipalRef.current !== expectedPrincipal) return;
-        next.messages = Number(payload.unread ?? 0);
-        next.urgentMessages = Number(payload.urgent ?? 0);
-        if (payload.sessionAccess && startEpoch === syncEpochRef.current) {
-          applySessionAccess(payload.sessionAccess);
+      let nextRequests = 0;
+      let nextLab = 0;
+      if (requests?.ok) {
+        const reqPayload = (await requests.json()) as { count?: unknown } | unknown[];
+        if (Array.isArray(reqPayload)) {
+          nextRequests = reqPayload.length;
+        } else if (reqPayload && typeof reqPayload === "object" && typeof reqPayload.count === "number") {
+          nextRequests = reqPayload.count;
         }
       }
-      // نغمة الرسالة الجديدة: عند ارتفاع غير المقروء فقط لا عند أول تحميل — فمن
-      // يفتح البرنامج على رسائل قديمة لا يُفاجأ بنغمة، ومن تصله رسالة وهو في
-      // شاشةٍ أخرى يسمعها. والرسالة العاجلة لها نغمة الاستغاثة — ثلاث دقّات
-      // عالية لا نقرتين مهذبتين.
-      const prev = prevMessagesBadgeRef.current;
-      const prevUrgent = prevUrgentBadgeRef.current;
-      if (prevUrgent !== null && next.urgentMessages > prevUrgent) {
-        playUrgentChime();
-      } else if (prev !== null && next.messages > prev) {
-        playNewMessageChime();
-      }
-      prevMessagesBadgeRef.current = next.messages;
-      prevUrgentBadgeRef.current = next.urgentMessages;
-      setBadges(next);
+      if (lab?.ok) nextLab = Number(((await lab.json()) as { late?: number }).late ?? 0);
+      if (activePrincipalRef.current !== expectedPrincipal) return;
+      setBadges((prev) =>
+        prev.requests === nextRequests && prev.lab === nextLab
+          ? prev
+          : { ...prev, requests: nextRequests, lab: nextLab },
+      );
     } catch {
       // العدّادات تبقى على آخر قيمة
     }
-  }, [canBadgeRequests, canBadgeLab, applySessionAccess]);
+  }, [canBadgeRequests, canBadgeLab]);
 
   const syncLiveAccess = useCallback(
-    async (force = false) => {
+    async (force = false, minIntervalMs = 1_200) => {
       if (bare || !session) return;
+      if (!force && syncInFlightRef.current) return;
       const now = Date.now();
-      if (!force && now - lastAccessSyncRef.current < 1_200) return;
+      if (!force && now - lastAccessSyncRef.current < minIntervalMs) return;
       lastAccessSyncRef.current = now;
+      syncInFlightRef.current = true;
       const expectedPrincipal = `${session.username}::${session.role}`;
       const epoch = ++syncEpochRef.current;
       activeSyncControllerRef.current?.abort();
       const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
       activeSyncControllerRef.current = controller;
-      if (restricted) {
-        try {
+      try {
+        if (restricted) {
           const response = await fetch("/api/auth/me", {
             cache: "no-store",
             headers: { Accept: "application/json" },
@@ -221,12 +254,8 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
           const me = (await response.json()) as SessionAccessPatch;
           if (epoch !== syncEpochRef.current || activePrincipalRef.current !== expectedPrincipal) return;
           if (me?.username && me?.role) applySessionAccess(me);
-        } catch {
-          // Ignore transient or aborted polling failures
+          return;
         }
-        return;
-      }
-      try {
         const response = await fetch("/api/messages?unread=1", {
           cache: "no-store",
           ...(controller ? { signal: controller.signal } : {}),
@@ -243,19 +272,18 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
           applySessionAccess(payload.sessionAccess);
         }
         if (typeof payload.unread === "number" || typeof payload.urgent === "number") {
-          const nextMessages = Number(payload.unread ?? 0);
-          const nextUrgent = Number(payload.urgent ?? 0);
-          setBadges((prev) =>
-            prev.messages === nextMessages && prev.urgentMessages === nextUrgent
-              ? prev
-              : { ...prev, messages: nextMessages, urgentMessages: nextUrgent },
-          );
+          applyMessageCounts(Number(payload.unread ?? 0), Number(payload.urgent ?? 0));
         }
       } catch {
         // Ignore transient or aborted polling failures
+      } finally {
+        if (epoch === syncEpochRef.current) {
+          syncInFlightRef.current = false;
+          activeSyncControllerRef.current = null;
+        }
       }
     },
-    [bare, session, restricted, applySessionAccess],
+    [bare, session, restricted, applySessionAccess, applyMessageCounts],
   );
 
   // تاريخ المركز وساعته من توقيت الخادم المحسوم، لا من توقيت جهاز المشاهد.
@@ -283,6 +311,11 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
     if (activePrincipalRef.current !== nextPrincipal) {
       activePrincipalRef.current = nextPrincipal;
       syncEpochRef.current += 1;
+      syncInFlightRef.current = false;
+      lastAccessSyncRef.current = 0;
+      lastBadgeLoadRef.current = 0;
+      prevMessagesBadgeRef.current = null;
+      prevUrgentBadgeRef.current = null;
       activeSyncControllerRef.current?.abort();
       activeSyncControllerRef.current = null;
     }
@@ -295,26 +328,30 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
     setQuickMenuOpen(false);
     if (mountedPathRef.current !== pathname) {
       mountedPathRef.current = pathname;
-      if (!bare && session) void refreshSession();
+      if (!bare && session && Date.now() - lastAccessSyncRef.current >= 10_000) {
+        void refreshSession();
+      }
     }
   }, [pathname, bare, session, refreshSession]);
 
   // مزامنة تلقائية حيّة للصلاحيات وإظهار الوحدات في الجلسة المفتوحة دون إعادة تحميل أو تنقل
   useEffect(() => {
     if (bare || !session) return;
+    if (!restricted && (typeof document === "undefined" || document.visibilityState === "visible")) {
+      void syncLiveAccess(false, 0);
+    }
     const onFocus = () => {
-      void syncLiveAccess(false);
+      void syncLiveAccess(false, 3_000);
     };
     const onVisibility = () => {
       if (document.visibilityState === "visible") {
-        void syncLiveAccess(false);
+        void syncLiveAccess(false, 1_200);
       }
     };
     const poll = setInterval(() => {
-      if (typeof document === "undefined" || document.visibilityState === "visible") {
-        void syncLiveAccess(true);
-      }
-    }, 4_000);
+      if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
+      void syncLiveAccess(false, 1_200);
+    }, 20_000);
 
     let channel: BroadcastChannel | null = null;
     try {
@@ -346,7 +383,7 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
         // Ignore close errors
       }
     };
-  }, [bare, session, syncLiveAccess]);
+  }, [bare, session, restricted, syncLiveAccess]);
 
   // مستمع اختصارات لوحة المفاتيح السريعة العالمية
   useEffect(() => {
@@ -389,9 +426,23 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
   useEffect(() => {
     // (P2-1) عدّادات الطلبات والمختبر والرسائل خارج حدود الكاشير والمحاسب.
     if (bare || !session || restricted) return;
-    void loadBadges();
-    const timer = setInterval(() => { void loadBadges(); }, 60_000);
-    return () => clearInterval(timer);
+    if (typeof document === "undefined" || document.visibilityState === "visible") {
+      void loadBadges();
+    }
+    const timer = setInterval(() => {
+      if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
+      void loadBadges();
+    }, 90_000);
+    const onVisibility = () => {
+      if (document.visibilityState === "visible" && Date.now() - lastBadgeLoadRef.current > 30_000) {
+        void loadBadges();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
   }, [bare, session, restricted, loadBadges]);
 
   // عودة سلاح البانر: نزول العاجلة إلى الصفر يعني أن أحدهم فتحها وقرأها.
@@ -430,9 +481,10 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
         </div>
         <nav className="flex-1 space-y-0.5 p-3">
           {nav.map((item) => (
-            <a
+            <Link
               key={item.href}
               href={item.href}
+              prefetch={false}
               aria-current={isActive(item.href) ? "page" : undefined}
               className={`flex items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm font-semibold transition-colors ${
                 isActive(item.href)
@@ -443,7 +495,7 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
               <Icon name={item.icon} className="h-[18px] w-[18px] shrink-0" />
               <span className="flex-1">{item.label}</span>
               <Badge item={item} badges={badges} />
-            </a>
+            </Link>
           ))}
         </nav>
         <div className="space-y-0.5 border-t border-slate-100 p-3">
@@ -469,14 +521,14 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
                   {ROLE_LABEL[session.role as Role] ?? session.role}
                 </p>
               </div>
-              <a href="/account" aria-label="حسابي — تغيير كلمة المرور"
+              <Link href="/account" prefetch={false} aria-label="حسابي — تغيير كلمة المرور"
                 className="shrink-0 rounded-lg p-1.5 text-slate-600 hover:bg-slate-100 hover:text-slate-700" title="حسابي — تغيير كلمة المرور">
                 <Icon name="user" className="h-4 w-4" />
-              </a>
-              <a href="/login" aria-label="شاشة الدخول"
+              </Link>
+              <Link href="/login" prefetch={false} aria-label="شاشة الدخول"
                 className="shrink-0 rounded-lg p-1.5 text-slate-600 hover:bg-slate-100 hover:text-slate-700" title="تبديل الحساب / تسجيل الدخول">
                 <Icon name="logout" className="h-4 w-4" />
-              </a>
+              </Link>
             </div>
           </div>
         ) : null}
@@ -496,12 +548,13 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
             <p className="min-w-0 flex-1 text-xs font-black sm:text-sm">
               رسالة عاجلة من مريض تنتظر الرد — عدد الرسائل العاجلة غير المقروءة: {badges.urgentMessages}
             </p>
-            <a
+            <Link
               href="/messages"
+              prefetch={false}
               className="shrink-0 rounded-xl bg-white px-3.5 py-1.5 text-xs font-black text-danger-700 transition-colors hover:bg-danger-50"
             >
               فتح الرسائل
-            </a>
+            </Link>
             <button
               type="button"
               onClick={() => setUrgentDismissed(true)}
@@ -698,48 +751,58 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
         <main className="flex-1">{children}</main>
       </div>
 
-      {/* النوافذ العائمة العالمية */}
-      <GlobalSearchModal
-        isOpen={searchModalOpen}
-        onClose={() => setSearchModalOpen(false)}
-        onOpenNewAppointment={() => setAppointmentModalOpen(true)}
-        onOpenNewPatient={() => setPatientModalOpen(true)}
-      />
+      {/* النوافذ العائمة العالمية — تُحمَّل وتُركَّب عند الفتح فقط */}
+      {searchModalOpen ? (
+        <GlobalSearchModal
+          isOpen={searchModalOpen}
+          onClose={() => setSearchModalOpen(false)}
+          onOpenNewAppointment={() => setAppointmentModalOpen(true)}
+          onOpenNewPatient={() => setPatientModalOpen(true)}
+        />
+      ) : null}
 
-      <QuickAppointmentModal
-        isOpen={appointmentModalOpen}
-        onClose={() => setAppointmentModalOpen(false)}
-        onSuccess={() => {
-          setAppointmentModalOpen(false);
-          if (pathname === "/appointments") {
-            window.location.reload();
-          }
-        }}
-      />
+      {appointmentModalOpen ? (
+        <QuickAppointmentModal
+          isOpen={appointmentModalOpen}
+          onClose={() => setAppointmentModalOpen(false)}
+          onSuccess={() => {
+            setAppointmentModalOpen(false);
+            if (pathname === "/appointments") {
+              window.location.reload();
+            }
+          }}
+        />
+      ) : null}
 
-      <QuickPatientModal
-        isOpen={patientModalOpen}
-        onClose={() => setPatientModalOpen(false)}
-        onSuccess={(patient) => {
-          setPatientModalOpen(false);
-          router.push(`/patients/${patient.id}`);
-        }}
-      />
+      {patientModalOpen ? (
+        <QuickPatientModal
+          isOpen={patientModalOpen}
+          onClose={() => setPatientModalOpen(false)}
+          onSuccess={(patient) => {
+            setPatientModalOpen(false);
+            router.push(`/patients/${patient.id}`);
+          }}
+        />
+      ) : null}
 
-      <ShortcutsHelpModal
-        isOpen={shortcutsOpen}
-        onClose={() => setShortcutsOpen(false)}
-      />
+      {shortcutsOpen ? (
+        <ShortcutsHelpModal
+          isOpen={shortcutsOpen}
+          onClose={() => setShortcutsOpen(false)}
+        />
+      ) : null}
 
-      <AiStaffChatModal
-        isOpen={aiChatOpen}
-        onClose={() => setAiChatOpen(false)}
-        onNavigate={(href, opts) => {
-          router.push(href);
-          if (!opts?.keepOpen) setAiChatOpen(false);
-        }}
-        onRefresh={() => router.refresh()}
-      />
+      {aiChatOpen ? (
+        <AiStaffChatModal
+          isOpen={aiChatOpen}
+          onClose={() => setAiChatOpen(false)}
+          onNavigate={(href, opts) => {
+            router.push(href);
+            if (!opts?.keepOpen) setAiChatOpen(false);
+          }}
+          onRefresh={() => router.refresh()}
+        />
+      ) : null}
 
       {/* شريط سفلي على الهاتف */}
       {moreOpen ? (
@@ -754,15 +817,16 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
         {moreOpen ? (
           <div className="max-h-[calc(100dvh-5rem-env(safe-area-inset-bottom))] overflow-y-auto overscroll-contain border-b border-slate-100 p-2">
             {nav.slice(4).map((item) => (
-              <a
+              <Link
                 key={item.href}
                 href={item.href}
+                prefetch={false}
                 className="flex items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm font-semibold text-slate-700"
               >
                 <Icon name={item.icon} className="h-[18px] w-[18px] shrink-0" />
                 <span className="flex-1">{item.label}</span>
                 <Badge item={item} badges={badges} />
-              </a>
+              </Link>
             ))}
             <a href="/display" target="_blank" rel="noopener"
               className="flex items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm font-semibold text-slate-500">
@@ -772,18 +836,19 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
               className="flex items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm font-semibold text-slate-500">
               <Icon name="link" className="h-[18px] w-[18px] shrink-0" /> صفحة حجز المرضى
             </a>
-            <a href="/account"
+            <Link href="/account" prefetch={false}
               className="flex items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm font-semibold text-slate-500">
               <Icon name="user" className="h-[18px] w-[18px] shrink-0" /> حسابي وكلمة المرور
-            </a>
+            </Link>
           </div>
         ) : null}
 
         <div className="flex justify-around">
           {nav.slice(0, 4).map((item) => (
-            <a
+            <Link
               key={item.href}
               href={item.href}
+              prefetch={false}
               aria-label={item.mobileLabel ? `${item.mobileLabel}: ${item.label}` : undefined}
               aria-current={isActive(item.href) ? "page" : undefined}
               className={`relative flex flex-1 flex-col items-center gap-0.5 py-2 text-[10px] font-bold ${
@@ -793,7 +858,7 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
               <Icon name={item.icon} className="h-5 w-5" />
               <span>{item.mobileLabel ?? item.label}</span>
               <Badge item={item} badges={badges} floating />
-            </a>
+            </Link>
           ))}
           <button
             onClick={() => setMoreOpen((open) => !open)}

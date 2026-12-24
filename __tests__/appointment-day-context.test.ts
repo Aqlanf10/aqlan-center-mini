@@ -58,6 +58,9 @@ vi.mock("react", async (original) => {
 
 vi.mock("@/components/ArrivalPanel", () => ({ ArrivalPanel: () => null }));
 vi.mock("@/components/QuickAppointmentModal", () => ({ QuickAppointmentModal: () => null }));
+vi.mock("next/dynamic", () => ({
+  default: (loader: () => unknown) => (String(loader).includes("QuickAppointmentModal") ? (() => null) : () => null),
+}));
 vi.mock("@/components/SettingsProvider", () => ({ useChairCount: () => 3, useSetting: () => "09:00" }));
 vi.mock("@/components/SessionProvider", () => ({ useSession: () => ({ role: "admin" }) }));
 vi.mock("@/components/PageHeader", () => ({ PageHeader: () => null }));
@@ -113,7 +116,16 @@ const appointmentB = { ...appointment, id: 8, scheduledDate: nextDay, patientNam
 const fetchMock = vi.fn();
 let reads: { date: string; pending: ReturnType<typeof deferred<ReturnType<typeof response>>> }[];
 const rows = (nodes = render()) => nodes.filter((node) => node.props["data-appointment"]).map((node) => node.props["data-appointment"]);
-function refresh() { (find((node) => typeof node.props.onSuccess === "function").props.onSuccess as () => void)(); }
+function refresh() {
+  const existing = render().find((node) => typeof node.props.onSuccess === "function");
+  if (existing) {
+    (existing.props.onSuccess as () => void)();
+    return;
+  }
+  const addBtn = find((node) => node.type === "button" && text(node.props.children as ReactNode).includes("حجز موعد جديد"));
+  (addBtn.props.onClick as () => void)();
+  (find((node) => typeof node.props.onSuccess === "function").props.onSuccess as () => void)();
+}
 function captureAction() { return find((node) => node.type === "button" && text(node.props.children as ReactNode).trim() === "لم يحضر").props.onClick as () => Promise<void>; }
 const writes = () => fetchMock.mock.calls.filter(([, init]) => init?.method === "PATCH");
 beforeEach(async () => {

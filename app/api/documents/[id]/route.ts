@@ -4,7 +4,7 @@ import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
 import { getDocumentForDownload, recordAudit, removeDocument, updateDocumentClassification } from "@/lib/db";
 import { readFileByKey } from "@/lib/files";
 import { imageSize } from "@/lib/imageSize";
-import { needsBrowserPreviewMime, renderSafeImagePreview } from "@/lib/image-decode";
+import { needsBrowserPreviewMime, renderImageThumbnail, renderSafeImagePreview } from "@/lib/image-decode";
 import { isAdmin } from "@/lib/roles";
 import { isDocumentKind } from "@/lib/storage";
 import { requireSession } from "@/lib/session";
@@ -69,14 +69,31 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
 
     const url = new URL(request.url);
     const download = url.searchParams.get("download") === "1";
-    const wantPreview = !download && url.searchParams.get("variant") === "preview";
+    const variant = url.searchParams.get("variant");
+    const wantPreview = !download && variant === "preview";
+    const wantThumb = !download && variant === "thumb";
     let responseBytes = bytes;
     let responseMime = found.document.mimeType;
-    let variantHeader: "original" | "preview" = "original";
+    let variantHeader: "original" | "preview" | "thumb" = "original";
 
-    // فصل صورة المعاينة عن المصدر التشخيصي الأصلي: الأصل يبقى كما هو بلا تعديل،
-    // وتُولَّد معاينة PNG آمنة فقط عند طلب ?variant=preview لصيغ BMP/TIFF/HEIC/HEIF.
-    if (wantPreview && needsBrowserPreviewMime(found.document.mimeType)) {
+    // مصغّرة WebP خفيفة لشبكات المعرض فقط (?variant=thumb) دون المساس بالملف
+    // التشخيصي الأصلي المخزّن أو أبعاده أو بصمته.
+    if (wantThumb && found.document.mimeType.toLowerCase().startsWith("image/")) {
+      const rawWidth = url.searchParams.get("w");
+      const requestedWidth = rawWidth !== null ? Number(rawWidth) : 360;
+      const thumb = await renderImageThumbnail(
+        bytes,
+        found.document.mimeType,
+        Number.isFinite(requestedWidth) ? requestedWidth : 360,
+      );
+      if (thumb) {
+        responseBytes = thumb.bytes;
+        responseMime = thumb.mimeType;
+        variantHeader = "thumb";
+      }
+    } else if (wantPreview && needsBrowserPreviewMime(found.document.mimeType)) {
+      // فصل صورة المعاينة عن المصدر التشخيصي الأصلي: الأصل يبقى كما هو بلا تعديل،
+      // وتُولَّد معاينة PNG آمنة فقط عند طلب ?variant=preview لصيغ BMP/TIFF/HEIC/HEIF.
       const preview = await renderSafeImagePreview(bytes, found.document.mimeType);
       if (preview.ok) {
         responseBytes = preview.bytes;

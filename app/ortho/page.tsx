@@ -1,5 +1,6 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   friendlyDateLong, friendlyTime, reminderText, toWhatsAppNumber, unbookedFollowupText,
@@ -12,8 +13,12 @@ import {
 } from "@/lib/ortho-followup";
 import { PageHeader } from "@/components/PageHeader";
 import { OrthoPendingDecisions } from "@/components/OrthoPendingDecisions";
-import { QuickAppointmentModal } from "@/components/QuickAppointmentModal";
 import { CLINIC_ZONE_FALLBACK } from "@/lib/clinicZone";
+
+const QuickAppointmentModal = dynamic(
+  () => import("@/components/QuickAppointmentModal").then((mod) => mod.QuickAppointmentModal),
+  { ssr: false },
+);
 
 /**
  * مركز متابعة التقويم — قائمة يومية للاستقبال.

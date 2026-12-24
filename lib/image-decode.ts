@@ -870,3 +870,115 @@ export async function renderSafeImagePreview(
 
   return { ok: false, message: "لا تتوفر معاينة صورة لهذا النوع من الملفات." };
 }
+
+export interface ImageThumbnailResult {
+  bytes: Buffer;
+  mimeType: "image/webp";
+  width: number;
+  height: number;
+}
+
+const THUMB_MIN_DIM = 120;
+const THUMB_MAX_DIM = 640;
+const THUMB_DEFAULT_DIM = 360;
+
+/**
+ * Generates a lightweight WebP thumbnail (`120..640px`, default `360px`) from immutable
+ * original image bytes without ever mutating the input buffer or stored diagnostic asset.
+ */
+export async function renderImageThumbnail(
+  bytes: Buffer,
+  mimeType: string,
+  maxDim = THUMB_DEFAULT_DIM,
+): Promise<ImageThumbnailResult | null> {
+  if (!bytes || bytes.length === 0) return null;
+
+  const parsedDim = Number.isFinite(maxDim) ? Math.round(maxDim) : THUMB_DEFAULT_DIM;
+  const clampedDim = Math.max(THUMB_MIN_DIM, Math.min(THUMB_MAX_DIM, parsedDim));
+  const mime = normalizeMime(mimeType);
+
+  const toThumb = async (
+    input: Buffer,
+    failOn: "error" | "truncated" = "error",
+  ): Promise<ImageThumbnailResult | null> => {
+    const sharp = await loadSharp();
+    const { data, info } = await sharp(input, { limitInputPixels: MAX_DECODE_PIXELS, failOn })
+      .rotate()
+      .resize({
+        width: clampedDim,
+        height: clampedDim,
+        fit: "inside",
+        withoutEnlargement: true,
+      })
+      .webp({ quality: 76 })
+      .toBuffer({ resolveWithObject: true });
+
+    if (!data || data.length === 0 || !info.width || !info.height) return null;
+    return {
+      bytes: data,
+      mimeType: "image/webp",
+      width: info.width,
+      height: info.height,
+    };
+  };
+
+  if (mime === "image/bmp") {
+    const png = convertBmpToLosslessPngPreview(bytes);
+    if (!png) return null;
+    try {
+      return await toThumb(png, "truncated");
+    } catch {
+      return null;
+    }
+  }
+
+  if (mime === "image/heic" || mime === "image/heif") {
+    const parsed = parseHeifStructure(bytes);
+    if (!parsed.valid) return null;
+
+    try {
+      return await toThumb(bytes, "error");
+    } catch (err) {
+      if (!isMissingHevcPluginError(err)) {
+        return null;
+      }
+    }
+
+    for (const tool of ["heif-convert", "ffmpeg"] as const) {
+      const decoded = await decodeHeifWithExternalTool(bytes, tool);
+      if (decoded.status === "unavailable") continue;
+      if (decoded.status === "ok") {
+        try {
+          return await toThumb(decoded.png, "truncated");
+        } catch {
+          return null;
+        }
+      }
+      return null;
+    }
+
+    return null;
+  }
+
+  if (
+    mime === "image/jpeg" ||
+    mime === "image/png" ||
+    mime === "image/webp" ||
+    mime === "image/gif" ||
+    mime === "image/tiff" ||
+    mime === "image/avif"
+  ) {
+    if (mime === "image/avif") {
+      const parsedAvif = parseHeifStructure(bytes);
+      if (!parsedAvif.valid) return null;
+    }
+    try {
+      return await toThumb(bytes, mime === "image/png" ? "truncated" : "error");
+    } catch {
+      return null;
+    }
+  }
+
+  return null;
+}
+
