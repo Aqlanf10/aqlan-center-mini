@@ -78,6 +78,7 @@ it("collects only the due installment, updates the patient balance and prints on
     expect((await opened).status()).toBe(201);
   }
   await page.goto(baseUrl + "/patients/" + patient);
+  await page.getByTestId("patient-tab-account").click();
   const before = await account();
   expect(before.balances.find((b: {currency:string}) => b.currency === "YER")).toMatchObject({ dueMinor: 100000, scheduledDueMinor: 10000 });
   expect(JSON.stringify(before)).not.toContain("9876543");
@@ -108,6 +109,7 @@ it("collects only the due installment, updates the patient balance and prints on
 
 it("uploads an external report and denies reception all tested image and clinic-total reads", async () => {
   await page.goto(baseUrl + "/patients/" + patient);
+  await page.getByTestId("patient-tab-documents").click();
   await page.locator('select[name=kind]').selectOption("report");
   await page.locator('input[type=file]').setInputFiles({ name:"acceptance.pdf", mimeType:"application/pdf", buffer:Buffer.from("%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n") });
   const uploaded = page.waitForResponse(r => r.url().endsWith("/documents") && r.request().method() === "POST");
@@ -171,6 +173,7 @@ it("shows another issuer's payment in this patient's balance without offering or
   const row = (await account()).receipts.find((receipt: { id: number }) => receipt.id === id);
   expect(row).toMatchObject({ number: receiptNumber, canPrint: false });
   await page.goto(baseUrl + "/patients/" + patient);
+  await page.getByTestId("patient-tab-account").click();
   await page.getByText("الدفعات والسندات (2)").click();
   await page.getByText(receiptNumber, { exact: true }).waitFor();
   expect(await page.locator(`a[href^="/print/receipt/${id}?"]`).count()).toBe(0);

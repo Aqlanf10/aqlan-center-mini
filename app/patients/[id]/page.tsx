@@ -3,7 +3,6 @@
 import { clinicDateString } from "@/lib/schedule";
 import { HistoricalClinicalNote } from "@/components/HistoricalClinicalNote";
 import { CLINIC_ZONE_FALLBACK } from "@/lib/clinicZone";
-import { ReceptionWorkspace } from "./ReceptionWorkspace";
 import { patientAppointmentId } from "@/lib/patient-appointments-contract";
 import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
@@ -24,31 +23,13 @@ import {
 } from "@/lib/patient";
 
 import { toWhatsAppNumber } from "@/lib/reminders";
-import { PatientLedger } from "@/components/PatientLedger";
 import { LegacyHistory } from "@/components/LegacyHistory";
-import { ClinicalVisit } from "@/components/ClinicalVisit";
-import { PatientPlans } from "@/components/PatientPlans";
-import { DentalChart } from "@/components/DentalChart";
-import { PatientDocuments } from "@/components/PatientDocuments";
 import { RadiologyRequests } from "@/components/RadiologyRequests";
 import { initialMiniOrthoWorkspaceTab } from "@/lib/mini-unified-ortho-navigation";
 import { SPECIALTY_LABEL } from "@/lib/appointment-services";
-import { PatientEndo } from "@/components/PatientEndo";
 import { AssessmentBanner } from "@/components/AssessmentBanner";
 import { readWorkflowCases } from "@/lib/patient-workflow-cases";
 import { LegacyCaseBanner } from "@/components/LegacyCaseBanner";
-import { PatientLabOrders } from "@/components/PatientLabOrders";
-import { PatientReferrals } from "@/components/PatientReferrals";
-import { PatientCases } from "@/components/PatientCases";
-import { PatientMaterials } from "@/components/PatientMaterials";
-import { QuickAppointmentModal } from "@/components/QuickAppointmentModal";
-import { PrescriptionModal } from "@/components/PrescriptionModal";
-import { ConsentModal } from "@/components/ConsentModal";
-import { PostOpModal } from "@/components/PostOpModal";
-import { CollectPaymentModal } from "@/components/CollectPaymentModal";
-import { CaseProfitabilityModal } from "@/components/CaseProfitabilityModal";
-import { ChairsideTabletView } from "@/components/ChairsideTabletView";
-import { VitalsModal } from "@/components/VitalsModal";
 import { MedicalHistoryPanel } from "@/components/MedicalHistoryPanel";
 import { PatientContactPanel, PatientFlagChips } from "@/components/PatientContactPanel";
 import { PatientPortalAccessCard } from "@/components/PatientPortalAccessCard";
@@ -58,7 +39,6 @@ import { hasPatientFinancialActivity, type PatientWorkflowFinancialBucket } from
 import { PatientAppointmentsPanel } from "@/components/patient/PatientAppointmentsPanel";
 import { canShowPrescriptionHistory, PatientPrescriptionHistory, usePatientPrescriptionHistory } from "@/components/patient/PatientPrescriptionHistory";
 import { SummaryTab, type WorkflowSummary } from "@/components/patient/SummaryTab";
-import { TodayVisitTab } from "@/components/patient/TodayVisitTab";
 import { readCheckoutVisitRequest, type CheckoutVisitRequest } from "@/lib/checkout-visit-request";
 import { PatientCockpit } from "@/components/patient/PatientCockpit";
 import { useDismissibleDetails } from "@/components/useDismissibleDetails";
@@ -77,7 +57,26 @@ import {
 
 import { useClinicalNavigationContext, readVerifiedClinicalContext, clinicalNavigationVerificationMode } from "@/components/useClinicalNavigationContext";
 
-
+const ReceptionWorkspace = dynamic(() => import("./ReceptionWorkspace").then((m) => m.ReceptionWorkspace), { ssr: false });
+const PatientLedger = dynamic(() => import("@/components/PatientLedger").then((m) => m.PatientLedger), { ssr: false });
+const ClinicalVisit = dynamic(() => import("@/components/ClinicalVisit").then((m) => m.ClinicalVisit), { ssr: false });
+const PatientDocuments = dynamic(() => import("@/components/PatientDocuments").then((m) => m.PatientDocuments), { ssr: false });
+const PatientPlans = dynamic(() => import("@/components/PatientPlans").then((m) => m.PatientPlans), { ssr: false });
+const PatientEndo = dynamic(() => import("@/components/PatientEndo").then((m) => m.PatientEndo), { ssr: false });
+const DentalChart = dynamic(() => import("@/components/DentalChart").then((m) => m.DentalChart), { ssr: false });
+const PatientLabOrders = dynamic(() => import("@/components/PatientLabOrders").then((m) => m.PatientLabOrders), { ssr: false });
+const TodayVisitTab = dynamic(() => import("@/components/patient/TodayVisitTab").then((m) => m.TodayVisitTab), { ssr: false });
+const PatientCases = dynamic(() => import("@/components/PatientCases").then((m) => m.PatientCases), { ssr: false });
+const PatientReferrals = dynamic(() => import("@/components/PatientReferrals").then((m) => m.PatientReferrals), { ssr: false });
+const PatientMaterials = dynamic(() => import("@/components/PatientMaterials").then((m) => m.PatientMaterials), { ssr: false });
+const QuickAppointmentModal = dynamic(() => import("@/components/QuickAppointmentModal").then((m) => m.QuickAppointmentModal), { ssr: false });
+const PrescriptionModal = dynamic(() => import("@/components/PrescriptionModal").then((m) => m.PrescriptionModal), { ssr: false });
+const CaseProfitabilityModal = dynamic(() => import("@/components/CaseProfitabilityModal").then((m) => m.CaseProfitabilityModal), { ssr: false });
+const ConsentModal = dynamic(() => import("@/components/ConsentModal").then((m) => m.ConsentModal), { ssr: false });
+const VitalsModal = dynamic(() => import("@/components/VitalsModal").then((m) => m.VitalsModal), { ssr: false });
+const CollectPaymentModal = dynamic(() => import("@/components/CollectPaymentModal").then((m) => m.CollectPaymentModal), { ssr: false });
+const ChairsideTabletView = dynamic(() => import("@/components/ChairsideTabletView").then((m) => m.ChairsideTabletView), { ssr: false });
+const PostOpModal = dynamic(() => import("@/components/PostOpModal").then((m) => m.PostOpModal), { ssr: false });
 const AdvancedOrthoWorkspace = dynamic(() => import("@/components/ortho/AdvancedOrthoWorkspace").then(module => module.AdvancedOrthoWorkspace));
 
 interface PatientFile {
@@ -134,14 +133,23 @@ export default function PatientFilePage({ params, searchParams }: {
   const query = searchParams ? use(searchParams) : undefined;
   const { session, ready } = useSessionActions();
   const checkoutVisitRequest = readCheckoutVisitRequest(query?.checkoutVisit);
+  const rawTab = Array.isArray(query?.tab) ? query?.tab[0] : query?.tab;
   if (!session) return <main role="status">{ready ? <a href="/login">سجّل الدخول لفتح الملف</a> : "جارٍ التحقق من الجلسة…"}</main>;
   if (session.role === "reception") {
     const patientId = patientAppointmentId(id);
     if (patientId === null) return <main role="alert">رقم الملف غير صالح.</main>;
-    return <ReceptionWorkspace key={JSON.stringify([id, session.username])}
-      namePermission={session.effectivePermissions?.canEditPatientName ?? (session.permissions?.canEditPatientName === true)}
-      canEditPatient={session.effectivePermissions?.canEditPatient ?? false}
-      id={patientId} checkout={checkoutVisitRequest} accountTab={query?.tab === "account"} todayTab={query?.tab === "today"} />;
+    return (
+      <ReceptionWorkspace
+        key={JSON.stringify([id, session.username])}
+        namePermission={session.effectivePermissions?.canEditPatientName ?? (session.permissions?.canEditPatientName === true)}
+        canEditPatient={session.effectivePermissions?.canEditPatient ?? false}
+        id={patientId}
+        checkout={checkoutVisitRequest}
+        initialTab={rawTab}
+        accountTab={rawTab === "account"}
+        todayTab={rawTab === "today"}
+      />
+    );
   }
   return <PatientFileWorkspace key={id} id={id} checkoutVisitRequest={checkoutVisitRequest} />;
 }
@@ -1117,31 +1125,37 @@ function PatientFileWorkspace({ id, checkoutVisitRequest }: { id: string; checko
         />
       ) : null}
 
-      <PrescriptionModal
-        isOpen={showRxModal}
-        onClose={() => setShowRxModal(false)}
-        onSaved={prescriptionHistory.refresh}
-        patientId={patient.id}
-        patientName={patient.fullName}
-        patientPhone={patient.phone}
-        medicalAlert={patient.medicalAlert}
-      />
+      {showRxModal ? (
+        <PrescriptionModal
+          isOpen={showRxModal}
+          onClose={() => setShowRxModal(false)}
+          onSaved={prescriptionHistory.refresh}
+          patientId={patient.id}
+          patientName={patient.fullName}
+          patientPhone={patient.phone}
+          medicalAlert={patient.medicalAlert}
+        />
+      ) : null}
 
-      <ConsentModal
-        isOpen={showConsentModal}
-        onClose={() => setShowConsentModal(false)}
-        patientId={patient.id}
-        patientName={patient.fullName}
-        onSigned={() => void load()}
-      />
+      {showConsentModal ? (
+        <ConsentModal
+          isOpen={showConsentModal}
+          onClose={() => setShowConsentModal(false)}
+          patientId={patient.id}
+          patientName={patient.fullName}
+          onSigned={() => void load()}
+        />
+      ) : null}
 
-      <PostOpModal
-        isOpen={showPostOpModal}
-        onClose={() => setShowPostOpModal(false)}
-        patientId={patient.id}
-        patientName={patient.fullName}
-        patientPhone={patient.phone}
-      />
+      {showPostOpModal ? (
+        <PostOpModal
+          isOpen={showPostOpModal}
+          onClose={() => setShowPostOpModal(false)}
+          patientId={patient.id}
+          patientName={patient.fullName}
+          patientPhone={patient.phone}
+        />
+      ) : null}
 
       {/* تبويبات داخل ملف المريض */}
       <div className={`${compactWorkspace ? "mb-2 gap-1" : "mb-4 gap-1.5"} flex min-w-0 flex-wrap items-center border-b border-slate-200 pb-2`} aria-label="أقسام ملف المريض">
@@ -1519,33 +1533,37 @@ function PatientFileWorkspace({ id, checkoutVisitRequest }: { id: string; checko
       )}
 
       {/* نوافذ الإجراءات */}
-      <QuickAppointmentModal
-        patientId={patient.id}
-        patientName={patient.fullName}
-        isOpen={showBookModal}
-        onClose={() => setShowBookModal(false)}
-        onSuccess={() => {
-          setSuccessMsg("تم حجز الموعد بنجاح!");
-          void load();
-        }}
-      />
+      {showBookModal ? (
+        <QuickAppointmentModal
+          patientId={patient.id}
+          patientName={patient.fullName}
+          isOpen={showBookModal}
+          onClose={() => setShowBookModal(false)}
+          onSuccess={() => {
+            setSuccessMsg("تم حجز الموعد بنجاح!");
+            void load();
+          }}
+        />
+      ) : null}
 
-      <CollectPaymentModal
-        patientId={patient.id}
-        patientName={patient.fullName}
-        isOpen={showCollect && !(tab === "today" && checkoutVisitRequest !== null)}
-        onClose={() => setShowCollect(false)}
-        onSuccess={() => {
-          setShowCollect(false);
-          setSuccessMsg("سُجّلت الدفعة.");
-          void load();
-        }}
-        suggestedMinor={
-          summary?.financial && summary.financial.balanceMinor > 0
-            ? summary.financial.balanceMinor
-            : null
-        }
-      />
+      {showCollect && !(tab === "today" && checkoutVisitRequest !== null) ? (
+        <CollectPaymentModal
+          patientId={patient.id}
+          patientName={patient.fullName}
+          isOpen
+          onClose={() => setShowCollect(false)}
+          onSuccess={() => {
+            setShowCollect(false);
+            setSuccessMsg("سُجّلت الدفعة.");
+            void load();
+          }}
+          suggestedMinor={
+            summary?.financial && summary.financial.balanceMinor > 0
+              ? summary.financial.balanceMinor
+              : null
+          }
+        />
+      ) : null}
 
       {/* واجهة وضع الكرسي والشاشات اللمسية للأطباء */}
       {showTabletMode && file?.patient ? (
@@ -1561,7 +1579,7 @@ function PatientFileWorkspace({ id, checkoutVisitRequest }: { id: string; checko
       ) : null}
 
       {/* محطة قياس وتسجيل العلامات الحيوية وفصيلة الدم */}
-      {file?.patient ? (
+      {showVitalsModal && file?.patient ? (
         <VitalsModal
           patientId={file.patient.id}
           patientName={file.patient.fullName}
