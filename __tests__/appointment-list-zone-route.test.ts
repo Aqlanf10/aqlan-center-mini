@@ -32,12 +32,18 @@ describe("canonical zone on the unchanged appointment-list response", () => {
   });
 
   it.each(["restricted", "unlinked", "all"])("keeps %s doctor filtering unchanged while providing its display zone", async (scope) => {
-    boundary.requireSession.mockResolvedValue({ username: "synthetic-doctor", role: "doctor" });
+    boundary.requireSession.mockResolvedValue({ username: "synthetic-doctor", role: "doctor", userId: 9 });
     boundary.findUserByUsername.mockResolvedValue(scope === "unlinked" ? null
-      : { partyId: 9, permissions: { canViewAllAppointments: scope === "all" } });
+      : { id: 9, username: "synthetic-doctor", role: "doctor", isActive: true, partyId: 9, permissions: { canViewAllAppointments: scope === "all" } });
     const response = await get();
+    if (scope === "unlinked") {
+      expect(response.status).toBe(403);
+      expect(boundary.listAppointmentsByDate).not.toHaveBeenCalled();
+      return;
+    }
+    expect(response.status).toBe(200);
     expect(response.headers.get("X-Clinic-Time-Zone")).toBe("America/Los_Angeles");
-    expect(await response.json()).toEqual(scope === "unlinked" ? [] : scope === "all" ? list : list.slice(0, 3));
+    expect(await response.json()).toEqual(scope === "all" ? list : list.slice(0, 3));
   });
 
   it("does not change failed-request status or expose an appointment payload", async () => {

@@ -93,7 +93,7 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
     );
   }
 
-  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canViewPatients"))) {
+  if ((session.role === "admin" || session.role === "doctor") && !(await hasLiveStaffRolePermission(session, "canViewPatients"))) {
     return staffRolePermissionDenied(session.role, "canViewPatients");
   }
   const blocked = await doctorBlocked(id);

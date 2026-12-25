@@ -55,7 +55,7 @@ export async function POST(request: Request) {
   if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canCreateVisits"))) {
     return receptionPermissionDenied("canCreateVisits");
   }
-  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canCreateVisits"))) {
+  if ((session.role === "admin" || session.role === "doctor") && !(await hasLiveStaffRolePermission(session, "canCreateVisits"))) {
     return staffRolePermissionDenied(session.role, "canCreateVisits");
   }
   let body: unknown;

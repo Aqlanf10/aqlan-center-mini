@@ -32,7 +32,7 @@ export async function GET(request: Request) {
   if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canViewPatients"))) {
     return receptionPermissionDenied("canViewPatients");
   }
-  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canViewPatients"))) {
+  if ((session.role === "admin" || session.role === "doctor") && !(await hasLiveStaffRolePermission(session, "canViewPatients"))) {
     return staffRolePermissionDenied(session.role, "canViewPatients");
   }
   const params = new URL(request.url).searchParams;

@@ -11,7 +11,7 @@ import {
 } from "@/lib/db";
 import { LAPSE_OPTIONS } from "@/lib/recall";
 import { requireSession } from "@/lib/session";
-import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
+import { canAccessPatient } from "@/lib/patient-access";
 import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 
 export const dynamic = "force-dynamic";
@@ -22,24 +22,15 @@ const denied = () =>
 export async function GET(request: Request) {
   const session = await requireSession();
   if (!session) return denied();
-  if (session.role === "reception") {
-    const [canViewPatients, canViewAppointments] = await Promise.all([
-      hasLiveReceptionPermission(session, "canViewPatients"),
-      hasLiveReceptionPermission(session, "canViewAppointments"),
-    ]);
-    if (!canViewPatients && !canViewAppointments) {
-      return receptionPermissionDenied("canViewPatients");
-    }
-  } else if (session.role === "admin") {
-    const [canViewPatients, canViewAppointments] = await Promise.all([
-      hasLiveStaffRolePermission(session, "canViewPatients"),
-      hasLiveStaffRolePermission(session, "canViewAppointments"),
-    ]);
-    if (!canViewPatients && !canViewAppointments) {
-      return staffRolePermissionDenied(session.role, "canViewPatients");
-    }
-  } else if (session.role !== "doctor") {
+  if (!["reception", "admin", "doctor"].includes(session.role)) {
     return NextResponse.json({ message: "قائمة المتابعة للاستقبال والأطباء والإدارة فقط." }, { status: 403 });
+  }
+  const [canViewPatients, canViewAppointments] = await Promise.all([
+    hasLiveStaffRolePermission(session, "canViewPatients"),
+    hasLiveStaffRolePermission(session, "canViewAppointments"),
+  ]);
+  if (!canViewPatients && !canViewAppointments) {
+    return staffRolePermissionDenied(session.role, "canViewPatients");
   }
   const requested = Number(new URL(request.url).searchParams.get("weeks") ?? 6);
   // المدة من قائمة مغلقة لا من الطلب مباشرة: رقمٌ ضخم يجعل الاستعلام يمسح الجدول كله.
@@ -50,11 +41,24 @@ export async function GET(request: Request) {
        متغيّبًا فيُتصل به. وتُحمَّل معهما في طلبٍ واحد — شاشةُ متابعةٍ تحتاج ثلاثة
        طلبات لتكتمل تُقرأ ناقصةً في أثناء التحميل. */
     const [openPast, missed, lapsed] = await Promise.all([
-      listOpenPastAppointments(),
-      listMissedAppointments(),
-      listLapsedPatients(weeks),
+      canViewAppointments ? listOpenPastAppointments() : [],
+      canViewAppointments ? listMissedAppointments() : [],
+      canViewPatients ? listLapsedPatients(weeks) : [],
     ]);
-    return NextResponse.json({ openPast, missed, lapsed, weeks });
+    if (session.role === "doctor") {
+      // The clinic-wide feed must not leak another clinician's patient list.
+      const ids = [...new Set([...openPast, ...missed, ...lapsed].map(row => row.patientId))];
+      const scoped = new Set((await Promise.all(ids.map(async id =>
+        (await canAccessPatient(session, id)) ? id : null))).filter(id => id !== null));
+      return NextResponse.json({
+        openPast: openPast.filter(row => scoped.has(row.patientId)),
+        missed: missed.filter(row => scoped.has(row.patientId)),
+        lapsed: lapsed.filter(row => scoped.has(row.patientId)),
+        weeks,
+      }, { headers: { "Cache-Control": "private, no-store" } });
+    }
+    return NextResponse.json({ openPast, missed, lapsed, weeks },
+      { headers: { "Cache-Control": "private, no-store" } });
   } catch {
     return NextResponse.json({ message: "تعذّر تحميل قائمة المتابعة." }, { status: 500 });
   }
@@ -67,22 +71,8 @@ export async function POST(request: Request) {
   if (session.role !== "admin" && session.role !== "reception") {
     return NextResponse.json({ message: "تسجيل المتابعة للاستقبال والإدارة." }, { status: 403 });
   }
-  if (session.role === "reception") {
-    const [canEditAppointments, canViewPatients] = await Promise.all([
-      hasLiveReceptionPermission(session, "canEditAppointments"),
-      hasLiveReceptionPermission(session, "canViewPatients"),
-    ]);
-    if (!canEditAppointments && !canViewPatients) {
-      return receptionPermissionDenied("canEditAppointments");
-    }
-  } else {
-    const [canEditAppointments, canViewPatients] = await Promise.all([
-      hasLiveStaffRolePermission(session, "canEditAppointments"),
-      hasLiveStaffRolePermission(session, "canViewPatients"),
-    ]);
-    if (!canEditAppointments && !canViewPatients) {
-      return staffRolePermissionDenied(session.role, "canEditAppointments");
-    }
+  if (!(await hasLiveStaffRolePermission(session, "canMarkRecall"))) {
+    return staffRolePermissionDenied(session.role, "canMarkRecall");
   }
   let body: unknown;
   try { body = await readJsonBody(request, JSON_BODY_LIMIT_BYTES); } catch (error) { const bounded = bodyErrorResponse(error); if (bounded) return bounded;
@@ -91,6 +81,9 @@ export async function POST(request: Request) {
   const source = (body ?? {}) as Record<string, unknown>;
   const kind = typeof source.kind === "string" ? source.kind : "";
   const id = Number(source.id);
+  const scope = kind === "missed" ? "canViewAppointments" : kind === "lapsed" ? "canViewPatients" : null;
+  if (!scope) return NextResponse.json({ message: "نوع غير معروف." }, { status: 400 });
+  if (!(await hasLiveStaffRolePermission(session, scope))) return staffRolePermissionDenied(session.role, scope);
   if (!Number.isInteger(id) || id <= 0) {
     return NextResponse.json({ message: "رقم غير صالح." }, { status: 400 });
   }
