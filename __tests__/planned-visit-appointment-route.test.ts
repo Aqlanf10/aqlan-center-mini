@@ -18,3 +18,11 @@ it.each([[null, 404], [{alreadyActive: true, visitId: 9}, 409], [{id: 9, patient
   state.start.mockResolvedValue(result);
   expect((await post()).status).toBe(status);
 });
+
+it("maps a busy transaction ownership witness to a retryable 409 and no audit", async () => {
+  state.start.mockRejectedValue(Object.assign(new Error("synthetic witness busy"),{code:"55P03"}));
+  const response=await post();
+  expect(response.status).toBe(409);
+  expect((await response.json()).message).toContain("أعد المحاولة");
+  expect(state.audit).not.toHaveBeenCalled();
+});

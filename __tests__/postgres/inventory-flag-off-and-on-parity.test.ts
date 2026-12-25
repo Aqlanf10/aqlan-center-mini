@@ -511,6 +511,16 @@ describe.sequential("INVENTORY_INTEGRATION_ENABLED OFF vs ON parity on real Post
       auth.session = doctorSession;
       const reqId = key();
       const reqLineId = key();
+      // Forged doctor monetary estimate must be denied before writing any request.
+      const forged = await procurementPost(jsonPost("http://test.invalid/api/inventory/procurement", {
+        command: "request.submit", operationKey: key(),
+        document: { id: reqId, version: 1, branchId: "clinic", requestedBy: doctorSession.userId,
+          reason: "Unauthorized monetary estimate", proposedSupplierPartyId: supplierPartyId,
+          value: {currency: "YER", amountMinor: 30000},
+          lines: [{ id: reqLineId, itemId, quantity: "3", conversion }] },
+      }));
+      expect(forged.status).toBe(403);
+      expect((await pool.query("SELECT id FROM purchase_requests WHERE id=$1",[reqId])).rows).toHaveLength(0);
       const reqRes = await procurementPost(
         jsonPost("http://test.invalid/api/inventory/procurement", {
           command: "request.submit",
@@ -522,7 +532,7 @@ describe.sequential("INVENTORY_INTEGRATION_ENABLED OFF vs ON parity on real Post
             requestedBy: doctorSession.userId,
             reason: "Request 3 composite boxes",
             proposedSupplierPartyId: supplierPartyId,
-            value: { currency: "YER", amountMinor: 30000 },
+            value: null,
             lines: [{ id: reqLineId, itemId, quantity: "3", conversion }],
           },
         }),
@@ -530,13 +540,19 @@ describe.sequential("INVENTORY_INTEGRATION_ENABLED OFF vs ON parity on real Post
       expect(reqRes.status).toBe(201);
 
       auth.session = adminSession;
+      const reviseRes = await procurementPost(jsonPost("http://test.invalid/api/inventory/procurement", {
+        command: "request.revise", operationKey: key(),
+        revision: { requestId: reqId, expectedVersion: 1, value: { currency: "YER", amountMinor: 30000 }, reason: "Authorized supplier estimate" },
+      }));
+      expect(reviseRes.status).toBe(201);
+      expect(await reviseRes.json()).toMatchObject({id:reqId,version:2});
       const approveRes = await procurementPost(
         jsonPost("http://test.invalid/api/inventory/procurement", {
           command: "request.approve",
           operationKey: key(),
           approval: {
             requestId: reqId,
-            version: 1,
+            version: 2,
             decisions: [{ lineId: reqLineId, quantity: "3", reason: "Approved 3 boxes" }],
             valuation: valuationSnapshot({
               purpose: "approval_estimate",

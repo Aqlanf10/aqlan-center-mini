@@ -26,6 +26,7 @@ let sequence = 0;
 let db: typeof import("../../lib/db") | undefined;
 let route: typeof import("../../app/api/ortho/[id]/route");
 let countsBefore: Record<string, number>;
+let adminUserId: number;
 
 // Test-only forwarding input: old product writers ignore the optional probe
 // flag; fixed writers consume it. No cast, flag deletion, SQL mock or branching.
@@ -69,13 +70,19 @@ beforeAll(async () => {
   db = await import("../../lib/db");
   await db.resetPoolForTesting();
   await db.ensureSchema();
+  // SKIP_SEED creates no account. The live owner-governance check now resolves
+  // this mock transport identity against a real active fixture account.
+  const { rows: [adminUser] } = await db.getPool().query<{ id: number }>(
+    "INSERT INTO users(username,display_name,password_hash,role,is_active,permissions) VALUES($1,$1,'synthetic-no-login','admin',true,'{}') RETURNING id",
+    [ACTOR]);
+  adminUserId = adminUser.id;
   route = await import("../../app/api/ortho/[id]/route");
   expect(db.CLINIC_TIME_ZONE).toBe("Asia/Aden");
 });
 
 beforeEach(async () => {
   vi.mocked(requireSession).mockResolvedValue({
-    userId: 7, username: ACTOR, role: "admin", expiresAt: 4_102_444_800_000,
+    userId: adminUserId, username: ACTOR, role: "admin", expiresAt: 4_102_444_800_000,
   });
   vi.mocked(canAccessPatient).mockResolvedValue(true);
   countsBefore = await unrelatedCounts();
@@ -390,6 +397,24 @@ describe("observed PostgreSQL lock-current decisions", () => {
 });
 
 describe("owner-controlled clinician lifecycle restriction", () => {
+  it("denies a delegated admin's withdrawn live case grant without changing state, then permits the same account after regrant", async () => {
+    const id = await fixture("essix", D1, "retention");
+    const before = await state(id);
+    try {
+      await db!.getPool().query("UPDATE users SET permissions=$2 WHERE id=$1",
+        [adminUserId, JSON.stringify({canManageOrthoCases:false})]);
+      for (const body of [{retainer:"hawley",retainerOn:D0},{phase:"working"},{status:"completed"}]) {
+        expect((await patch(id,body)).status).toBe(403);
+      }
+      expect(await state(id)).toEqual(before);
+      await db!.getPool().query("UPDATE users SET permissions=$2 WHERE id=$1",
+        [adminUserId, JSON.stringify({canManageOrthoCases:true})]);
+      expect((await patch(id,{retainer:"hawley",retainerOn:D0})).status).toBe(200);
+      expect(await state(id)).toMatchObject({retainer:"hawley",retainer_on:D0,status:"retention"});
+    } finally {
+      await db!.getPool().query("UPDATE users SET permissions='{}' WHERE id=$1",[adminUserId]);
+    }
+  });
   it("blocks only explicit case maintenance and leaves archived read, state, and closure guards intact", async () => {
     const id = await fixture();
     const [user] = (await db!.getPool().query<{ id: number }>(`
@@ -409,7 +434,11 @@ describe("owner-controlled clinician lifecycle restriction", () => {
     })).status).toBe(200);
 
     await db!.getPool().query("UPDATE users SET permissions = $2 WHERE id = $1",
-      [user.id, JSON.stringify({ blockOrthoCaseMaintenance: false })]);
+      [user.id, JSON.stringify({ blockOrthoCaseMaintenance: false, canManageOrthoCases: false })]);
+    expect((await patch(id, { retainer: "essix" })).status).toBe(403);
+    expect(await state(id)).toEqual(before);
+    await db!.getPool().query("UPDATE users SET permissions = $2 WHERE id = $1",
+      [user.id, JSON.stringify({ blockOrthoCaseMaintenance: false, canManageOrthoCases: true })]);
     expect((await patch(id, { status: "completed" })).status).toBe(409);
     expect((await patch(id, { phase: "aligning" })).status).toBe(200);
     expect((await patch(id, { retainer: "essix" })).status).toBe(200);

@@ -105,7 +105,10 @@ export async function POST(request: Request) {
         actor: session.username, actorRole: session.role,
       });
       return NextResponse.json(started, { status: 201 });
-    } catch {
+    } catch (error) {
+      if ((error as { code?: string }).code === "55P03") {
+        return failed("يجري تحديث العلاج المرتبط بهذه الجلسة. حدّث الملف وأعد المحاولة.", 409);
+      }
       return failed("تعذّر بدء الزيارة من الجلسة المخطَّطة. أعد المحاولة.");
     }
   }

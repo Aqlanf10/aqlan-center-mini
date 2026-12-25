@@ -212,6 +212,13 @@ describe("existing purchase, return and authorization contracts", () => {
       [JSON.stringify({ canRecordInventoryMovements: true }), grantedUsername],
     );
     auth.session = { role: "reception", username: grantedUsername };
+    // A movement grant does not override its separate inventory-view prerequisite.
+    expect((await request(f)).status).toBe(403);
+    expect(await state(f)).toEqual(before);
+    await db.getPool().query(
+      "UPDATE users SET permissions = $1 WHERE username = $2",
+      [JSON.stringify({ canViewInventory: true, canRecordInventoryMovements: true }), grantedUsername],
+    );
     expect((await request(f)).status).toBe(201);
     const saved = await state(f); expect(saved.movements).toHaveLength(1); expect(saved.payables).toHaveLength(1); expect(saved.audit).toHaveLength(1);
   });

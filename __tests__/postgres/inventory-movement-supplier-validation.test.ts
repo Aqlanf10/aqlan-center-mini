@@ -188,6 +188,13 @@ describe("supplier ID validation through the real purchase writer", () => {
       [JSON.stringify({ canRecordInventoryMovements: true }), grantedUsername],
     );
     auth.session = { username: grantedUsername, role: "reception" };
+    // A movement grant does not override its separate inventory-view prerequisite.
+    expect((await request(f, { supplierPartyId: String(f.supplierId) })).status).toBe(403);
+    expect(await state(f)).toEqual(before);
+    await db.getPool().query(
+      "UPDATE users SET permissions = $1 WHERE username = $2",
+      [JSON.stringify({ canViewInventory: true, canRecordInventoryMovements: true }), grantedUsername],
+    );
     expect((await request(f, { supplierPartyId: String(f.supplierId) })).status).toBe(201);
     const saved = await state(f);
     expect(saved.movements).toHaveLength(1);

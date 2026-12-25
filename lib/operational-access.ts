@@ -41,7 +41,10 @@ export async function canWriteOperationalPatient(
       ? await doctorOwnsPatient(user.partyId, patientId, client, "nowait")
       : await doctorOwnsPatient(user.partyId, patientId);
     return owned && (!client || session.expiresAt >= Date.now());
-  } catch {
+  } catch (error) {
+    // A transactional ownership witness may be locked by another writer.
+    // Keep the scope fail-closed, but preserve the recoverable NOWAIT conflict.
+    if (client && (error as { code?: string }).code === "55P03") throw error;
     return false;
   }
 }

@@ -458,10 +458,15 @@ describe.sequential("Restore numbering protection (0103/0104 equivalents) & post
         requestedBy: doctorSession.userId,
         reason: "Order brackets before backup",
         proposedSupplierPartyId: supplierPartyId,
-        value: { currency: "YER", amountMinor: 20000 },
+        value: null,
         lines: [{ id: reqLineId, itemId, quantity: "2", conversion }],
       };
       auth.session = doctorSession;
+      expect((await procurementPost(jsonPost("http://test.invalid/api/inventory/procurement", {
+        command: "request.submit", operationKey: key(),
+        document: {...reqDoc, value:{currency:"YER",amountMinor:20000}},
+      }))).status).toBe(403);
+      expect((await srcPool.query("SELECT id FROM purchase_requests WHERE id=$1",[reqId])).rows).toHaveLength(0);
       expect(
         (
           await procurementPost(
@@ -475,6 +480,12 @@ describe.sequential("Restore numbering protection (0103/0104 equivalents) & post
       ).toBe(201);
 
       auth.session = adminSession;
+      const reviseRes = await procurementPost(jsonPost("http://test.invalid/api/inventory/procurement", {
+        command: "request.revise", operationKey: key(),
+        revision: { requestId: reqId, expectedVersion: 1, value:{currency:"YER",amountMinor:20000}, reason:"Authorized supplier estimate before backup" },
+      }));
+      expect(reviseRes.status).toBe(201);
+      expect(await reviseRes.json()).toMatchObject({id:reqId,version:2});
       expect(
         (
           await procurementPost(
@@ -483,7 +494,7 @@ describe.sequential("Restore numbering protection (0103/0104 equivalents) & post
               operationKey: key(),
               approval: {
                 requestId: reqId,
-                version: 1,
+                version: 2,
                 decisions: [{ lineId: reqLineId, quantity: "2", reason: "Approved" }],
                 valuation: valuationSnapshot({
                   purpose: "approval_estimate",
