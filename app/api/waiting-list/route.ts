@@ -41,7 +41,7 @@ export async function GET(request: Request) {
   if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canViewVisits"))) {
     return receptionPermissionDenied("canViewVisits");
   }
-  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canViewVisits"))) {
+  if ((session.role === "admin" || session.role === "doctor") && !(await hasLiveStaffRolePermission(session, "canViewVisits"))) {
     return staffRolePermissionDenied(session.role, "canViewVisits");
   }
   const params = new URL(request.url).searchParams;
@@ -123,7 +123,7 @@ export async function POST(request: Request) {
   if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canCreateVisits"))) {
     return receptionPermissionDenied("canCreateVisits");
   }
-  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canCreateVisits"))) {
+  if ((session.role === "admin" || session.role === "doctor") && !(await hasLiveStaffRolePermission(session, "canCreateVisits"))) {
     return staffRolePermissionDenied(session.role, "canCreateVisits");
   }
 

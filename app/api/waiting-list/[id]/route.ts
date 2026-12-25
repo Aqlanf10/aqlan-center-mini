@@ -166,6 +166,9 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
     /* الحجز — بقرار إنسانٍ كلّم المريض. والقائمة لا تحجز من تلقاء نفسها أبدًا:
        هذا المسار يُستدعى بضغطة، ويمرّ بمحرّك السعة كأيّ حجزٍ آخر. */
     if (action === "book") {
+      if (!(await hasLiveStaffRolePermission(session, "canCreateAppointments"))) {
+        return staffRolePermissionDenied(session.role, "canCreateAppointments");
+      }
       const date = String(body.date ?? "");
       const time = String(body.time ?? "");
       if (!DATE_PATTERN.test(date) || !TIME_PATTERN.test(time)) {
@@ -295,7 +298,11 @@ async function authorize(
       if (!(await hasLiveStaffRolePermission(session, "canViewVisits"))) {
         return { response: staffRolePermissionDenied(session.role, "canViewVisits") };
       }
-    } else if (session.role !== "doctor") {
+    } else if (session.role === "doctor") {
+      if (!(await hasLiveStaffRolePermission(session, "canViewVisits"))) {
+        return { response: staffRolePermissionDenied(session.role, "canViewVisits") };
+      }
+    } else {
       return {
         response: NextResponse.json({ message: "عرض قائمة الانتظار لصلاحية الزيارات أو المواعيد." }, { status: 403 }),
       };

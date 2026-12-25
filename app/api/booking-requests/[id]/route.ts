@@ -56,6 +56,9 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
     }
 
     if (action === "confirm") {
+      if (!(await hasLiveStaffRolePermission(session, "canCreateAppointments"))) {
+        return staffRolePermissionDenied(session.role, "canCreateAppointments");
+      }
       const date = typeof source.date === "string" ? source.date : "";
       const time = typeof source.time === "string" ? source.time : "";
       const durationMinutes = Number(source.durationMinutes ?? 30);

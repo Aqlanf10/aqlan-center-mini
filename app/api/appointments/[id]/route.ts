@@ -85,6 +85,9 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
 
   try {
     if (action === "arrive") {
+      if (!(await hasLiveStaffRolePermission(session, "canCreateVisits"))) {
+        return staffRolePermissionDenied(session.role, "canCreateVisits");
+      }
       // الوصول يفتح صفًّا في اللوحة — هذا ما يجعل الحجز والانتظار نظامًا واحدًا.
       const ok = await arriveAppointment(id, { actor: session.username, actorRole: session.role });
       if (!ok) {
