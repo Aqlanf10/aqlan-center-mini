@@ -29,6 +29,7 @@ interface FinanceKpisProps {
   canViewCommissions?: boolean;
   canViewReports?: boolean;
   showShiftDetails?: boolean;
+  showPatientBalances?: boolean;
   activeTab: FinanceTab;
   onTabChange: (tab: FinanceTab) => void;
   baseCurrency: Currency;
@@ -59,6 +60,7 @@ export function FinanceKpis({
   canViewCommissions = true,
   canViewReports = true,
   showShiftDetails = true,
+  showPatientBalances = true,
   activeTab,
   onTabChange,
   baseCurrency,
@@ -97,7 +99,7 @@ export function FinanceKpis({
       id: "receivables",
       label: "الذمم والتحصيل والمعامل",
       icon: "👥",
-      badge: debtorsCount > 0 ? `${debtorsCount} مدين` : undefined,
+      badge: showPatientBalances && debtorsCount > 0 ? `${debtorsCount} مدين` : undefined,
     },
     {
       id: "commissions",
@@ -213,7 +215,7 @@ export function FinanceKpis({
         </div>
 
         {/* بطاقة ٤: مديونيات المرضى (AR) */}
-        <div
+        {showPatientBalances ? <div
           onClick={() => onTabChange("receivables")}
           className="group cursor-pointer rounded-2xl border border-blue-200/90 bg-gradient-to-br from-blue-50/90 via-white to-blue-50/50 p-3.5 shadow-xs transition-all hover:border-blue-400 hover:shadow-md"
         >
@@ -238,7 +240,7 @@ export function FinanceKpis({
           <span className="mt-2.5 block text-[11px] font-bold text-blue-700 group-hover:underline">
             تحصيل وأعمار الديون ↗
           </span>
-        </div>
+        </div> : null}
 
         {/* Signed net balances, not gross AP or clinical-order costs. */}
         {labBalanceState.phase !== "unavailable" ? <div

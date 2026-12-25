@@ -35,6 +35,7 @@ interface ReceivablesLabsTabProps {
   canMutate: boolean;
   canCollect?: boolean;
   canReconcile?: boolean;
+  showPatientBalances?: boolean;
   debtRows: DebtPatientRow[];
   baseCurrency: Currency;
   clinicName: string;
@@ -58,6 +59,7 @@ export function ReceivablesLabsTab({
   canMutate,
   canCollect = canMutate,
   canReconcile = canMutate,
+  showPatientBalances = true,
   debtRows,
   clinicName,
   clinicPhone,
@@ -224,7 +226,7 @@ export function ReceivablesLabsTab({
       ) : null}
 
       {/* القسم الأول: ذمم وديون المرضى (Accounts Receivable) */}
-      <section className="rounded-3xl border border-slate-200 bg-white p-5 shadow-xs">
+      {showPatientBalances ? <section className="rounded-3xl border border-slate-200 bg-white p-5 shadow-xs">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
           <div>
             <div className="flex items-center gap-2">
@@ -421,7 +423,7 @@ export function ReceivablesLabsTab({
             </table>
           </div>
         )}
-      </section>
+      </section> : null}
 
       {/* Canonical whole-party net balances are independent of loaded clinical counts. */}
       {labBalanceState.phase !== "unavailable" ? <section aria-label="أرصدة المختبرات" className="rounded-3xl border border-slate-200 bg-white p-5 shadow-xs">

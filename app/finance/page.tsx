@@ -137,12 +137,20 @@ function FinanceWorkspace() {
   const admin = isAdmin(session?.role);
   const live = (key: string) => session?.effectivePermissions?.[key] ??
     ((session?.permissions as Record<string, unknown> | null | undefined)?.[key] !== false);
-  const canViewShiftDetails = (!admin && session?.role !== "accountant") || live("canViewClinicFinance");
-  const principalKey = `${session?.username ?? ""}:${session?.role ?? ""}:${canViewShiftDetails}`;
+  const access = financeAccessFor(session?.role, session?.permissions?.financeAccess);
+  const canViewShiftDetails = session?.role === "cashier"
+    ? access.operateShift
+    : (!admin && session?.role !== "accountant") || live("canViewClinicFinance");
+  const canViewPaymentRows = admin
+    ? live("canViewPatientPayments")
+    : (session?.role === "cashier" || session?.role === "accountant") ? access.viewPatientLedger : true;
+  const canViewExpenseRows = (admin || session?.role === "cashier" || session?.role === "accountant")
+    ? live("canViewExpenses") : true;
+  const canPrintReceipt = admin ? canViewPaymentRows : session?.role === "cashier" ? live("canPrintOwnReceipts") : session?.role === "accountant" ? live("canPrintAllReceipts") : true;
+  const principalKey = `${session?.username ?? ""}:${session?.role ?? ""}:${canViewShiftDetails}:${canViewPaymentRows}:${canViewExpenseRows}`;
   /* (P2-1) المحاسب يقرأ الدفاتر والميزان كالمدير — ولا يقبض ولا يصرف. */
   const financeReader = canViewFinancialReports(session?.role);
   const readOnlyMoney = !canHandleMoney(session?.role);
-  const access = financeAccessFor(session?.role, session?.permissions?.financeAccess);
   const canCollect = !readOnlyMoney && (session?.role !== "cashier" || access.collectPayments) && (!admin || live("canCollectPayments"));
   const canExpense = !readOnlyMoney && (session?.role !== "cashier" || access.createExpenses) && (!admin || live("canCreateExpenses"));
   const canShift = !readOnlyMoney && (session?.role !== "cashier" || access.operateShift) && (!admin || live("canOperateShift"));
@@ -221,8 +229,8 @@ function FinanceWorkspace() {
       const promises: Promise<Response>[] = [
         fetch("/api/shifts", { cache: "no-store" }),
         fetch("/api/parties", { cache: "no-store" }),
-        fetch("/api/finance/debts", { cache: "no-store" }),
-        fetch("/api/plans", { cache: "no-store" }),
+        canViewPaymentRows ? fetch("/api/finance/debts", { cache: "no-store" }) : Promise.resolve(new Response(null, { status: 204 })),
+        canViewPaymentRows ? fetch("/api/plans", { cache: "no-store" }) : Promise.resolve(new Response(null, { status: 204 })),
         canReconcile ? fetch("/api/finance/lab-reconciliation", { cache: "no-store" }) : Promise.resolve(new Response(null, { status: 204 })),
         canSeeCommissions ? fetch("/api/finance/commissions", { cache: "no-store" }) : Promise.resolve(new Response(null, { status: 204 })),
       ];
@@ -313,13 +321,13 @@ function FinanceWorkspace() {
       }
 
       // ٣. ديون المرضى
-      if (debtsRes.status === "fulfilled" && debtsRes.value.ok) {
+      if (canViewPaymentRows && debtsRes.status === "fulfilled" && debtsRes.value.ok) {
         const debtPayload = await debtsRes.value.json();
         setDebtRows(debtPayload.rows || []);
       }
 
       // ٤. خطط الأقساط العلاجية
-      if (plansRes.status === "fulfilled" && plansRes.value.ok) {
+      if (canViewPaymentRows && plansRes.status === "fulfilled" && plansRes.value.ok) {
         const plansPayload = await plansRes.value.json();
         const plans: { status: string; approvedAgreement?: { available: boolean }; progress?: { overdueMinor: number } }[] =
           plansPayload.plans || [];
@@ -367,7 +375,7 @@ function FinanceWorkspace() {
     } finally {
       if (requestId === financeRequest.current.id) setLoading(false);
     }
-  }, [canReconcile, canSeeCommissions, canSeeReports, canViewShiftDetails, principalKey, reloadLabBalances]);
+  }, [canReconcile, canSeeCommissions, canSeeReports, canViewShiftDetails, canViewPaymentRows, principalKey, reloadLabBalances]);
 
   useEffect(() => {
     const request = financeRequest.current;
@@ -661,6 +669,7 @@ function FinanceWorkspace() {
         canViewCommissions={canSeeCommissions}
         canViewReports={canSeeReports}
         showShiftDetails={canViewShiftDetails}
+        showPatientBalances={canViewPaymentRows}
         activeTab={activeTab}
         onTabChange={setActiveTab}
         baseCurrency={base}
@@ -709,9 +718,15 @@ function FinanceWorkspace() {
               canShift={canShift}
               shift={feed?.open ?? null}
               showShiftDetails={canViewShiftDetails}
-              payments={canViewShiftDetails ? feed?.payments ?? [] : []}
-              receiptProvenance={feed?.receiptProvenance}
-              expenses={canViewShiftDetails ? feed?.expenses ?? [] : []}
+              showPaymentRows={canViewPaymentRows && canViewShiftDetails}
+              showExpenseRows={canViewExpenseRows && canViewShiftDetails}
+              canPrintReceipt={canPrintReceipt}
+              canPrintVoucher={canViewExpenseRows}
+              canCorrectPayment={admin && live("canRefundPayments")}
+              canVoidExpense={admin && canExpense && canViewExpenseRows}
+              payments={canViewShiftDetails && canViewPaymentRows ? feed?.payments ?? [] : []}
+              receiptProvenance={canViewPaymentRows ? feed?.receiptProvenance : undefined}
+              expenses={canViewShiftDetails && canViewExpenseRows ? feed?.expenses ?? [] : []}
               recentShifts={canViewShiftDetails ? feed?.recent ?? [] : []}
               expectedInBox={expected}
               baseCurrency={base}
@@ -749,7 +764,8 @@ function FinanceWorkspace() {
           canMutate={!readOnlyMoney}
           canCollect={canCollect && shiftReadState === "ready"}
           canReconcile={canReconcile && shiftReadState === "ready"}
-          debtRows={debtRows}
+          debtRows={canViewPaymentRows ? debtRows : []}
+          showPatientBalances={canViewPaymentRows}
           baseCurrency={base}
           clinicName={clinicName}
           clinicPhone={clinicPhone}
@@ -799,7 +815,7 @@ function FinanceWorkspace() {
         onSelectPatient={(p) => {
           void openCollectForPatient(p);
         }}
-        debtors={debtRows}
+        debtors={canViewPaymentRows ? debtRows : []}
         currency={base}
       /> : null}
 
@@ -809,6 +825,7 @@ function FinanceWorkspace() {
           patientId={selectedCollectPatient.id}
           patientName={selectedCollectPatient.name}
           isOpen={Boolean(selectedCollectPatient)}
+          canPrintOwnReceipts={canPrintReceipt}
           onClose={() => setSelectedCollectPatient(null)}
           onSuccess={(paymentId) => {
             setSelectedCollectPatient(null);

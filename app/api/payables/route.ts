@@ -21,7 +21,7 @@ export async function GET(request: Request) {
   if (!session) return denied();
   // P1: supplier and laboratory debts are clinic-wide financial accounts,
   // not the single-patient balance that reception may collect. Fail before DB reads.
-  if (session.role === "reception" || !canViewMoney(session.role)) {
+  if (session.role === "reception" || session.role === "cashier" || !canViewMoney(session.role)) {
     return NextResponse.json({ message: "حسابات الموردين والمختبرات للإدارة المالية فقط." }, { status: 403 });
   }
   if (
@@ -79,14 +79,11 @@ export async function POST(request: Request) {
   const session = await requireSession();
   if (!session) return denied();
   // A reception payment is patient-scoped; creating a supplier payable is not.
-  if (session.role === "reception" || !canHandleMoney(session.role)) {
+  if (session.role === "reception" || session.role === "cashier" || !canHandleMoney(session.role)) {
     return NextResponse.json({ message: "إنشاء التزامات الموردين للإدارة المالية فقط." }, { status: 403 });
   }
   if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canManageSupplierFinance"))) {
     return staffRolePermissionDenied(session.role, "canManageSupplierFinance");
-  }
-  if (session.role === "cashier" && !(await hasLiveStaffRolePermission(session, "canRecordExpenses"))) {
-    return staffRolePermissionDenied(session.role, "canRecordExpenses");
   }
 
   let body: unknown;

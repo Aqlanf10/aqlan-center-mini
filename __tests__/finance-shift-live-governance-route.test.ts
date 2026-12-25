@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const boundary = vi.hoisted(() => ({
   requireSession: vi.fn(), hasLiveStaffRolePermission: vi.fn(), getOpenShift: vi.fn(),
   listShiftPayments: vi.fn(), listShiftExpenses: vi.fn(), shiftDrawerBreakdown: vi.fn(),
-  openShift: vi.fn(), closeShift: vi.fn(), recordAudit: vi.fn(),
+  openShift: vi.fn(), closeShift: vi.fn(), recordAudit: vi.fn(), readReceiptProvenance: vi.fn(),
 }));
 vi.mock("@/lib/session", () => ({ requireSession: boundary.requireSession }));
 vi.mock("@/lib/staff-role-permissions-server", () => ({
@@ -18,7 +18,7 @@ vi.mock("@/lib/db", () => ({
   ...boundary, CLINIC_TIME_ZONE: "Asia/Aden", findUserByUsername: vi.fn(),
   listShifts: vi.fn().mockResolvedValue([]), asPaymentLikes: vi.fn().mockReturnValue([]),
 }));
-vi.mock("@/lib/receipt-provenance-db", () => ({ readReceiptProvenance: vi.fn().mockResolvedValue({}) }));
+vi.mock("@/lib/receipt-provenance-db", () => ({ readReceiptProvenance: boundary.readReceiptProvenance }));
 import { GET, PATCH } from "@/app/api/shifts/route";
 
 const shift = { id: 9001, status: "open", opening: { YER: 1234, SAR: 1, USD: 2 } };
@@ -33,6 +33,7 @@ beforeEach(() => {
   boundary.getOpenShift.mockResolvedValue(shift);
   boundary.listShiftPayments.mockResolvedValue([]);
   boundary.listShiftExpenses.mockResolvedValue([]);
+  boundary.readReceiptProvenance.mockResolvedValue({});
   boundary.shiftDrawerBreakdown.mockResolvedValue({ expected: shift.opening });
   boundary.closeShift.mockResolvedValue({ reason: "difference_reason_required", difference: { YER: 1233, SAR: 1, USD: 2 }, breakdown: { expected: shift.opening } });
 });
@@ -63,5 +64,44 @@ describe("live clinic-finance scope of shift reads and close previews", () => {
     expect(boundary.getOpenShift).not.toHaveBeenCalled();
     expect((await close()).status).toBe(403);
     expect(boundary.closeShift).not.toHaveBeenCalled();
+  });
+});
+
+describe("independent shift row authority", () => {
+  const payment = { id: 8, patientName: "Synthetic patient private", amountMinor: 100, currency: "YER", baseAmountMinor: 100, kind: "payment" };
+  const expense = { id: 9, note: "Synthetic private expense note", amountMinor: 5, currency: "YER", baseAmountMinor: 5, category: "lab" };
+  it.each(["admin", "cashier", "accountant"] as const)("omits withdrawn expense rows but preserves granted receipt and drawer reads for %s", async role => {
+    boundary.requireSession.mockResolvedValue({ userId: 901, username: "synthetic", role, financeAccess: { operateShift: true, viewPatientLedger: true } });
+    boundary.listShiftPayments.mockResolvedValue([payment]);
+    boundary.listShiftExpenses.mockResolvedValue([expense]);
+    expect((await (await GET()).json()).expenses).toEqual([expense]);
+    boundary.hasLiveStaffRolePermission.mockImplementation(async (_session, key) => key !== "canViewExpenses");
+    const payload = await (await GET()).json();
+    expect(payload).not.toHaveProperty("expenses");
+    expect(payload.payments).toEqual([payment]);
+    expect(payload.expenseTotals).toBeDefined(); // authorized shift reconciliation aggregate, unchanged
+    expect(payload.drawer).toEqual({ expected: shift.opening });
+    expect(JSON.stringify(payload)).not.toContain("Synthetic private expense note");
+  });
+  it.each(["admin", "cashier", "accountant"] as const)("omits identified receipts/provenance when patient-payment scope is withdrawn for %s", async role => {
+    boundary.requireSession.mockResolvedValue({ userId: 901, username: "synthetic", role, financeAccess: { operateShift: true, viewPatientLedger: false } });
+    boundary.hasLiveStaffRolePermission.mockImplementation(async (_session, key) => key !== "canViewPatientPayments");
+    boundary.listShiftPayments.mockResolvedValue([payment]);
+    boundary.listShiftExpenses.mockResolvedValue([expense]);
+    const payload = await (await GET()).json();
+    expect(payload).not.toHaveProperty("payments");
+    expect(payload).not.toHaveProperty("receiptProvenance");
+    expect(payload.expenses).toEqual([expense]);
+    expect(payload.totals).toBeDefined();
+    expect(boundary.readReceiptProvenance).not.toHaveBeenCalled();
+    expect(JSON.stringify(payload)).not.toContain("Synthetic patient private");
+  });
+  it("retains cashier collection-only status without drawer or financial records, and denies no operational access", async () => {
+    boundary.requireSession.mockResolvedValue({ userId: 901, username: "synthetic", role: "cashier", financeAccess: { operateShift: false, collectPayments: true, createExpenses: false } });
+    expect(await (await GET()).json()).toEqual({ open: { id: shift.id } });
+    expect(boundary.listShiftPayments).not.toHaveBeenCalled();
+    expect(boundary.listShiftExpenses).not.toHaveBeenCalled();
+    boundary.requireSession.mockResolvedValue({ userId: 901, username: "synthetic", role: "cashier", financeAccess: { operateShift: false, collectPayments: false, createExpenses: false } });
+    expect((await GET()).status).toBe(403);
   });
 });

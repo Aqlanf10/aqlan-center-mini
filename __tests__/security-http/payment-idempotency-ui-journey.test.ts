@@ -106,6 +106,7 @@ describe("نافذة التحصيل — سندٌ واحد مهما أُعيد ا
     let dropped = false;
     const committed: { receipt?: { id: number; receiptNumber: string } } = {};
     await page.route("**/api/payments", async (route) => {
+      if (route.request().method() !== "POST") { await route.continue(); return; }
       keys.push(route.request().headers()["idempotency-key"] ?? "");
       if (!dropped) {
         dropped = true;
@@ -161,7 +162,7 @@ describe("نافذة التحصيل — سندٌ واحد مهما أُعيد ا
     const requests: Request[] = [];
     let release!: () => void;
     const delayed = new Promise<void>(resolve => { release = resolve; });
-    await page.route("**/api/payments", async route => { await delayed; await route.continue(); });
+    await page.route("**/api/payments", async route => { if (route.request().method() === "POST") await delayed; await route.continue(); });
     page.on("request", (request) => {
       if (request.url().endsWith("/api/payments") && request.method() === "POST") requests.push(request);
     });
@@ -191,6 +192,7 @@ describe("نافذة التحصيل — سندٌ واحد مهما أُعيد ا
     const bodies: string[] = [];
     let failFirst = true;
     await page.route("**/api/payments", async (route) => {
+      if (route.request().method() !== "POST") { await route.continue(); return; }
       keys.push(route.request().headers()["idempotency-key"] ?? "");
       bodies.push(route.request().postData() ?? "");
       if (failFirst) {

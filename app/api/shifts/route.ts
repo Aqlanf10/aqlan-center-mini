@@ -58,6 +58,14 @@ export async function GET() {
     }
   }
   let statusOnly = session.role === "reception";
+  if (session.role === "cashier" && session.financeAccess?.operateShift !== true) {
+    // Collection and petty cash still need a shift identity, not a clinic-wide
+    // drawer/history. Read-only voucher/ledger scopes remain on their own routes.
+    if (!session.financeAccess?.collectPayments && !session.financeAccess?.createExpenses) {
+      return staffRolePermissionDenied(session.role, "operateShift");
+    }
+    statusOnly = true;
+  }
   if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canViewClinicFinance"))) {
     const [canOperate, canCollect, canExpense] = await Promise.all([
       hasLiveStaffRolePermission(session, "canOperateShift"),
@@ -72,10 +80,17 @@ export async function GET() {
     if (statusOnly) {
       return NextResponse.json({ open: open ? { id: open.id } : null }, { headers: { "Cache-Control": "private, no-store" } });
     }
+    const managed = session.role === "admin" || session.role === "accountant" || session.role === "cashier";
+    const canReadExpenses = !managed || await hasLiveStaffRolePermission(session, "canViewExpenses");
+    const canReadPayments = session.role === "admin"
+      ? await hasLiveStaffRolePermission(session, "canViewPatientPayments")
+      : (session.role === "cashier" || session.role === "accountant")
+        ? session.financeAccess?.viewPatientLedger !== false
+        : true;
     const [payments, expenses, drawer] = open
       ? await Promise.all([listShiftPayments(open.id), listShiftExpenses(open.id), shiftDrawerBreakdown(open)])
       : [[], [], null];
-    const receiptProvenance = await readReceiptProvenance(payments.map((payment) => payment.id));
+    const receiptProvenance = canReadPayments ? await readReceiptProvenance(payments.map((payment) => payment.id)) : undefined;
     return NextResponse.json({
       clinicTimeZone: CLINIC_TIME_ZONE,
       open,
@@ -86,11 +101,10 @@ export async function GET() {
       // المصروف يُطرح من المتوقَّع في الصندوق. إهماله أشيع خطأ في إغلاق الصناديق:
       // كل إغلاق يبدو ناقصًا بمقدار ما صُرف، فيُتجاهل الفرق ويصير الجرد بلا فائدة.
       expenseTotals: expenseTotals(expenses),
-      payments,
-      receiptProvenance,
-      expenses,
+      ...(canReadPayments ? { payments, receiptProvenance } : {}),
+      ...(canReadExpenses ? { expenses } : {}),
       recent: await listShifts(15),
-    });
+    }, { headers: { "Cache-Control": "private, no-store" } });
   } catch {
     return NextResponse.json({ message: "تعذّر تحميل الوردية." }, { status: 500 });
   }

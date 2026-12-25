@@ -53,6 +53,7 @@ export interface PaymentItem {
   baseAmountMinor: number;
   method: string;
   createdAt: string;
+  createdBy?: string | null;
 }
 
 export interface ExpenseItem {
@@ -84,6 +85,12 @@ interface CashShiftTabProps {
   canShift?: boolean;
   shift: (Pick<ShiftData, "id"> & Partial<ShiftData>) | null;
   showShiftDetails?: boolean;
+  showPaymentRows?: boolean;
+  showExpenseRows?: boolean;
+  canPrintReceipt?: boolean;
+  canPrintVoucher?: boolean;
+  canCorrectPayment?: boolean;
+  canVoidExpense?: boolean;
   payments: PaymentItem[];
   receiptProvenance?: unknown;
   expenses: ExpenseItem[];
@@ -133,6 +140,12 @@ export function CashShiftTab({
   canShift = canMutate,
   shift,
   showShiftDetails = true,
+  showPaymentRows = true,
+  showExpenseRows = true,
+  canPrintReceipt = true,
+  canPrintVoucher = true,
+  canCorrectPayment = true,
+  canVoidExpense = true,
   payments,
   receiptProvenance,
   expenses,
@@ -175,7 +188,7 @@ export function CashShiftTab({
 
   // تصفية المعاملات حسب البحث والنوع
   const filteredPayments = useMemo(() => {
-    if (txFilter === "expenses") return [];
+    if (!showPaymentRows || txFilter === "expenses") return [];
     if (!searchQuery.trim()) return payments;
     const q = searchQuery.toLowerCase();
     return payments.filter(
@@ -183,10 +196,10 @@ export function CashShiftTab({
         p.patientName.toLowerCase().includes(q) ||
         p.receiptNumber.toLowerCase().includes(q)
     );
-  }, [payments, txFilter, searchQuery]);
+  }, [payments, txFilter, searchQuery, showPaymentRows]);
 
   const filteredExpenses = useMemo(() => {
-    if (txFilter === "payments") return [];
+    if (!showExpenseRows || txFilter === "payments") return [];
     if (!searchQuery.trim()) return expenses;
     const q = searchQuery.toLowerCase();
     return expenses.filter(
@@ -196,7 +209,7 @@ export function CashShiftTab({
         e.voucherNumber.toLowerCase().includes(q) ||
         (e.note && e.note.toLowerCase().includes(q))
     );
-  }, [expenses, txFilter, searchQuery]);
+  }, [expenses, txFilter, searchQuery, showExpenseRows]);
 
   const totalTxCount = filteredPayments.length + filteredExpenses.length;
 
@@ -212,14 +225,14 @@ export function CashShiftTab({
             </p>
           </div>
           <div className="flex items-center gap-2">
-            <a
+            {canPrintReceipt ? <a
               href={`/print/receipt/${lastReceiptId}`}
               target="_blank"
               rel="noopener"
               className="rounded-xl bg-emerald-700 px-3 py-1.5 text-xs font-black text-white hover:bg-emerald-800"
             >
               طباعة السند 🖨️
-            </a>
+            </a> : null}
             <button
               type="button"
               onClick={onClearLastReceipt}
@@ -240,14 +253,14 @@ export function CashShiftTab({
             </p>
           </div>
           <div className="flex items-center gap-2">
-            <a
+            {canPrintVoucher ? <a
               href={`/print/voucher/${lastVoucherId}`}
               target="_blank"
               rel="noopener"
               className="rounded-xl bg-rose-700 px-3 py-1.5 text-xs font-black text-white hover:bg-rose-800"
             >
               طباعة سند الصرف 🖨️
-            </a>
+            </a> : null}
             <button
               type="button"
               onClick={onClearLastVoucher}
@@ -493,7 +506,7 @@ export function CashShiftTab({
       )}
 
       {/* حركات وسجلات الوردية الحالية، ولو امتدت عبر أكثر من يوم */}
-      {shift && showShiftDetails ? <section aria-label="حركات الوردية الحالية" className="space-y-3">
+      {shift && showShiftDetails && (showPaymentRows || showExpenseRows) ? <section aria-label="حركات الوردية الحالية" className="space-y-3">
         <h3 className="text-sm font-black text-navy-900">حركات الوردية الحالية</h3>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-100 p-1">
@@ -504,9 +517,9 @@ export function CashShiftTab({
                 txFilter === "all" ? "bg-white text-navy-900 shadow-2xs" : "text-slate-600 hover:text-navy-900"
               }`}
             >
-              الكل ({payments.length + expenses.length})
+              {showPaymentRows && showExpenseRows ? "الكل" : "الحركات المسموحة"} ({(showPaymentRows ? payments.length : 0) + (showExpenseRows ? expenses.length : 0)})
             </button>
-            <button
+            {showPaymentRows ? <button
               type="button"
               onClick={() => setTxFilter("payments")}
               className={`rounded-lg px-3 py-1 text-xs font-bold transition-all ${
@@ -516,8 +529,8 @@ export function CashShiftTab({
               }`}
             >
               سندات القبض ({payments.length})
-            </button>
-            <button
+            </button> : null}
+            {showExpenseRows ? <button
               type="button"
               onClick={() => setTxFilter("expenses")}
               className={`rounded-lg px-3 py-1 text-xs font-bold transition-all ${
@@ -527,7 +540,7 @@ export function CashShiftTab({
               }`}
             >
               سندات الصرف ({expenses.length})
-            </button>
+            </button> : null}
           </div>
 
           <div className="w-full sm:w-64">
@@ -544,7 +557,7 @@ export function CashShiftTab({
           <div className="rounded-3xl border border-slate-200 bg-white p-8 text-center text-xs text-slate-400">
             {searchQuery
               ? "لا توجد نتائج مطابقة لبحثك في حركات هذه الوردية."
-              : "لم تُسجل أي حركة مالية في هذه الوردية بعد."}
+              : showPaymentRows && showExpenseRows ? "لم تُسجل أي حركة مالية في هذه الوردية بعد." : "لا توجد حركات ضمن صلاحيات العرض الممنوحة."}
           </div>
         ) : (
           <div className="space-y-2">
@@ -603,14 +616,14 @@ export function CashShiftTab({
                 </div>
 
                 <div className="flex items-center gap-1.5">
-                  <a
+                  {canPrintReceipt && (session?.role !== "cashier" || payment.createdBy === session.username) ? <a
                     href={`/print/receipt/${payment.id}`}
                     target="_blank"
                     rel="noopener"
                     className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-navy-800 hover:bg-slate-50 transition-colors"
                   >
                     طباعة
-                  </a>
+                  </a> : null}
                   <OwnerRecordActionMenu
                     entityKind="payment"
                     entityId={payment.id}
@@ -621,7 +634,7 @@ export function CashShiftTab({
                 {/* (RC-2) سندٌ بمبلغٍ خطأ يُصحَّح من الصندوق نفسه — والنموذج يأخذ سطرًا كاملًا في البطاقة. */}
                 <ReceiptProvenance paymentId={payment.id} currency={payment.currency}
                   provenance={receiptProvenanceFor(receiptProvenance, payment.id, payment.amountMinor, payment.kind, payment.receiptNumber)} />
-                {isAdmin && payment.kind === "payment" ? (
+                {isAdmin && canCorrectPayment && payment.kind === "payment" ? (
                   <ReceiptCorrectionLauncher paymentId={payment.id} patientId={payment.patientId}
                     onDone={(_message, replacementId) => onReceiptCorrected?.(payment.id, replacementId)} />
                 ) : null}
@@ -669,7 +682,7 @@ export function CashShiftTab({
                   >
                     طباعة
                   </a>
-                  {isAdmin ? (
+                  {isAdmin && canVoidExpense ? (
                     <button
                       type="button"
                       onClick={() => void onRemoveExpense(expense.id, expense.voucherNumber)}
