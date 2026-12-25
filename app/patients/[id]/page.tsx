@@ -233,17 +233,20 @@ function PatientFileWorkspace({ id, checkoutVisitRequest }: { id: string; checko
 
   const [location, setLocation] = useState<PatientLocation>(() =>
     readPatientLocation(typeof window === "undefined" ? "" : window.location.search));
-  const contextAuthority = JSON.stringify([session?.username, session?.role, session?.permissions ?? null]);
+  const contextAuthority = JSON.stringify([session?.username, session?.role, session?.permissions ?? null, session?.effectivePermissions ?? null]);
   const clinicalContext = useClinicalNavigationContext(Number(id), location.context, !!location.contextError, contextAuthority, clinicalNavigationVerificationMode(session, location.tab));
   const [contextNavigationError, setContextNavigationError] = useState<string | null>(null);
   const contextRequest = useRef(0);
   const tab = location.tab;
   const treatmentSubTab = location.sub;
   const orthoQuery = typeof window === "undefined" ? null : new URLSearchParams(window.location.search);
-  const canViewPrescriptionHistory = canShowPrescriptionHistory(session?.role);
+  const clinicalRole = canShowPrescriptionHistory(session?.role);
+  const canViewPrescriptionHistory = clinicalRole && session?.effectivePermissions?.canViewPrescriptions !== false;
+  const canWritePrescriptions = clinicalRole && session?.effectivePermissions?.canWritePrescriptions !== false;
+  const canDocumentClinical = clinicalRole && session?.effectivePermissions?.canDocumentClinicalVisit !== false;
   const prescriptionHistory = usePatientPrescriptionHistory(
     canViewPrescriptionHistory && (tab === "summary" || tab === "prescriptions") ? file?.patient.id ?? null : null,
-    alertScope,
+    contextAuthority,
   );
   const compactWorkspace = tab === "today" || tab === "treatment" || tab === "account";
   const endoDraft = useRef(false);
@@ -948,7 +951,7 @@ function PatientFileWorkspace({ id, checkoutVisitRequest }: { id: string; checko
                   className="block rounded-lg px-3 py-2 text-xs font-bold text-navy-800 hover:bg-slate-50">
                   ✉️ مراسلة المريض
                 </a>
-                <button type="button" onClick={() => setShowRxModal(true)}
+                <button type="button" disabled={!canWritePrescriptions} onClick={() => setShowRxModal(true)}
                   className="block w-full rounded-lg px-3 py-2 text-right text-xs font-bold text-orange-800 hover:bg-orange-50">
                   ℞ وصفة طبية
                 </button>
@@ -1119,7 +1122,7 @@ function PatientFileWorkspace({ id, checkoutVisitRequest }: { id: string; checko
       ) : null}
 
       <PrescriptionModal
-        isOpen={showRxModal}
+        isOpen={showRxModal && canWritePrescriptions}
         onClose={() => setShowRxModal(false)}
         onSaved={prescriptionHistory.refresh}
         patientId={patient.id}
@@ -1349,16 +1352,16 @@ function PatientFileWorkspace({ id, checkoutVisitRequest }: { id: string; checko
               <AssessmentBanner cases={summary?.assessmentCases ?? []} specialty="endodontics"
                 hint="افتح السنّ في علاج الجذور واختر هذه الحالة — التشخيص والقنوات يسجّلها الطبيب." />
               <LegacyCaseBanner cases={summary?.legacyCases ?? []} specialty="endodontics" />
-              <PatientEndo {...endoNavigation} patientId={patient.id} pendingAssessments={summary?.assessmentCases} onClinicalChange={refreshWorkflow} canWrite={session?.role === "doctor" || admin}
-                authorityKey={`${session?.username ?? ""}:${JSON.stringify(session?.permissions ?? {})}`}
-                canEditPlans={admin || session?.permissions?.canEditPlans === true} onDraftChange={trackEndoDraft}
+              <PatientEndo {...endoNavigation} patientId={patient.id} pendingAssessments={summary?.assessmentCases} onClinicalChange={refreshWorkflow} canWrite={canDocumentClinical}
+                authorityKey={contextAuthority}
+                canEditPlans={session?.effectivePermissions?.canEditPlans ?? (admin || session?.permissions?.canEditPlans === true)} onDraftChange={trackEndoDraft}
                 openVisitId={draftVisit?.id ?? null} workflowReady={summary !== null} workflowIsCurrent={workflowIsCurrent} />
             </section>
           )}
 
           {treatmentSubTab === "cases" && (
             <section aria-label="الحالات التخصصية وقائمة المشاكل">
-              <PatientCases onOpenTreatmentEntry={canStartTreatmentEntry ? openTreatmentEntry : undefined} patientId={patient.id} context={clinicalContext.context} onOpenClinicalContext={openClinicalContext} canWrite={session?.role === "doctor" || admin}
+              <PatientCases onOpenTreatmentEntry={canStartTreatmentEntry ? openTreatmentEntry : undefined} patientId={patient.id} context={clinicalContext.context} onOpenClinicalContext={openClinicalContext} canWrite={canDocumentClinical}
                 onNavigationGuardChange={trackCasesGuard}
                 onOpenOrtho={(context) => {
                   if (!alertOwner.active || fileOwner !== alertOwner || file?.patient.id !== Number(id)) return false;
@@ -1477,7 +1480,7 @@ function PatientFileWorkspace({ id, checkoutVisitRequest }: { id: string; checko
                 </span>
               ) : null}
             </div>
-            {canViewPrescriptionHistory ? <RadiologyRequests key={patient.id} patientId={patient.id} /> : null}
+            {clinicalRole ? <RadiologyRequests key={JSON.stringify([patient.id, contextAuthority])} patientId={patient.id} /> : null}
             <PatientDocuments
               patientId={patient.id}
               patientName={patient.fullName}

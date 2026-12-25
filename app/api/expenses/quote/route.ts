@@ -6,6 +6,7 @@ import { parseExpenseRequest, refusalStatus } from "@/lib/expense-request";
 import { CLINIC_BASE_CURRENCY } from "@/lib/money";
 import { canHandleMoney, isAdmin } from "@/lib/roles";
 import { refusalMessage } from "@/lib/supplier-payments";
+import { canReadExpenseSettlementBalances, projectExpenseSettlementQuote } from "@/lib/expense-settlement-visibility";
 import { requireSession } from "@/lib/session";
 import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 
@@ -40,6 +41,7 @@ export async function POST(request: Request) {
   if (!parsed.ok) return NextResponse.json({ message: parsed.message }, { status: parsed.status });
   const value = parsed.value;
   try {
+    const fullSettlement = await canReadExpenseSettlementBalances(session);
     const { reason, quote } = await recordExpense({
       category: value.category, partyId: value.partyId, payeeText: value.payeeText,
       amountMinor: value.amountMinor, currency: value.currency, baseCurrency: CLINIC_BASE_CURRENCY,
@@ -53,9 +55,9 @@ export async function POST(request: Request) {
     return NextResponse.json({
       ok: reason === null,
       code: reason,
-      message: reason ? refusalMessage(reason, quote) : null,
+      message: reason ? refusalMessage(reason, fullSettlement ? quote : undefined) : null,
       status: reason ? refusalStatus(reason) : 200,
-      quote,
+      quote: projectExpenseSettlementQuote(quote, fullSettlement),
       settingsRates,
     });
   } catch {

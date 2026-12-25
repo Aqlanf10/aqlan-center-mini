@@ -11,7 +11,7 @@ it("maps appointment conflict to 409 with rebooking guidance and no creation aud
   const response = await post();
   expect(response.status).toBe(409);
   expect((await response.json()).message).toContain("أعد الحجز");
-  expect(state.start).toHaveBeenCalledWith({plannedVisitId: 123, actor: "synthetic-reception", actorRole: "reception"});
+  expect(state.start).toHaveBeenCalledWith({plannedVisitId: 123, actor: "synthetic-reception", actorRole: "reception", authorizePatient: expect.any(Function)});
   expect(state.audit).not.toHaveBeenCalled();
 });
 it.each([[null, 404], [{alreadyActive: true, visitId: 9}, 409], [{id: 9, patientName: "synthetic"}, 201]])("preserves existing result %j mapping", async (result, status) => {

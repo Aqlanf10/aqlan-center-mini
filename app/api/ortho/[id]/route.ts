@@ -9,6 +9,7 @@ import { isElasticClass, PHASE_LABEL, RETAINER_LABEL } from "@/lib/ortho";
 import { clinicDateString } from "@/lib/schedule";
 import { requireSession, revalidateSessionInTransaction } from "@/lib/session";
 import { canAccessPatient } from "@/lib/patient-access";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import type { SessionPayload } from "@/lib/auth";
 
 export const dynamic = "force-dynamic";
@@ -38,7 +39,8 @@ async function maintainOrthoCase<T>(session: SessionPayload, patientId: number,
     const current = await revalidateSessionInTransaction(session, client);
     const actor = current?.role === "doctor" ? await findUserByUsername(current.username, client) : null;
     if (!current || !actor?.permissions || actor.id !== current.userId ||
-        actor.permissions.blockOrthoCaseMaintenance === true) {
+        actor.permissions.blockOrthoCaseMaintenance === true ||
+        !(await hasLiveStaffRolePermission(current, "canManageOrthoCases", client))) {
       await client.query("ROLLBACK");
       return { allowed: false };
     }
@@ -47,7 +49,7 @@ async function maintainOrthoCase<T>(session: SessionPayload, patientId: number,
     if (lockPatientForClosure) {
       await client.query("SELECT id FROM patients WHERE id = $1 FOR NO KEY UPDATE NOWAIT", [patientId]);
     }
-    if (!await canAccessPatient(current, patientId, undefined, client, "nowait")) {
+    if (!await canAccessPatient(current, patientId, undefined, client, "nowait", undefined, "write")) {
       await client.query("ROLLBACK");
       return { allowed: false };
     }
@@ -69,13 +71,15 @@ const maintenanceDenied = () => forbidden("غير مصرّح لك بتعديل �
 export async function POST(request: Request, context: { params: Promise<{ id: string }> }) {
   const session = await requireSession();
   if (!session) return denied();
+  if (session.role !== "admin" && session.role !== "doctor") return forbidden("تسجيل الشدّة للطبيب والإدارة فقط.");
+  if (!(await hasLiveStaffRolePermission(session, "canRecordOrthoAdjustment"))) return staffRolePermissionDenied(session.role, "canRecordOrthoAdjustment");
   const caseId = await idFrom(context);
   if (!caseId) return NextResponse.json({ message: "رقم الحالة غير صالح." }, { status: 400 });
 
   const today = clinicDateString(new Date(), CLINIC_TIME_ZONE);
   const found = await getOrthoCase(caseId, today);
   if (!found) return NextResponse.json({ message: "الحالة غير موجودة." }, { status: 404 });
-  if (!(await canAccessPatient(session, found.patientId))) {
+  if (!(await canAccessPatient(session, found.patientId, undefined, undefined, undefined, undefined, "write"))) {
     return forbidden("غير مصرّح لك بتسجيل شدّة لهذه الحالة.");
   }
 
@@ -153,6 +157,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
   try {
     if ("responsibleDoctorId" in source) {
       if (session.role !== "admin") return forbidden("تعيين طبيب الحالة من صلاحيات الإدارة.");
+      if (!(await hasLiveStaffRolePermission(session, "canAssignOrthoDoctor"))) return staffRolePermissionDenied(session.role, "canAssignOrthoDoctor");
       const doctorId = source.responsibleDoctorId;
       const expected = source.expectedResponsibleDoctorId;
       const id = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v > 0;
@@ -163,7 +168,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
       try {
         await db.query("BEGIN");
         const authorized = await revalidateSessionInTransaction(session, db);
-        if (authorized?.role !== "admin") return forbidden("تعيين طبيب الحالة من صلاحيات الإدارة.");
+        if (authorized?.role !== "admin" || !(await hasLiveStaffRolePermission(authorized, "canAssignOrthoDoctor", db))) return forbidden("تعيين طبيب الحالة من صلاحيات الإدارة.");
         const { rows: [current] } = await db.query<{ responsible_doctor_id: number | null }>(
           "SELECT responsible_doctor_id FROM ortho_cases WHERE id = $1 AND patient_id = $2 AND status IN ('active','retention') FOR UPDATE",
           [caseId, found.patientId],
@@ -194,11 +199,13 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
       if (!["admin", "doctor", "reception"].includes(session.role)) {
         return forbidden("ربط حالة التقويم بالاتفاق للإدارة والطبيب والاستقبال.");
       }
-      if (session.role === "doctor") {
-        const user = await findUserByUsername(session.username).catch(() => null);
-        if (user?.permissions && user.permissions.canEditPlans === false) {
-          return forbidden("غير مصرّح لك بتعديل خطط العلاج.");
+      if (session.role === "reception") {
+        for (const key of ["canViewPlans", "canViewPatientPayments", "canLinkOrthoAgreement"]) {
+          if (!(await hasLiveStaffRolePermission(session, key))) return staffRolePermissionDenied(session.role,key);
         }
+      } else if (!(await hasLiveStaffRolePermission(session,"canEditPlans")) ||
+          !(await canAccessPatient(session, found.patientId, "canEditPlans", undefined, undefined, undefined, "write"))) {
+        return forbidden("غير مصرّح لك بتعديل خطط العلاج لهذا المريض.");
       }
       const raw = source.planId;
       const planId = raw === null ? null : Number(raw);
@@ -209,6 +216,11 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
       if (!linked.ok) return NextResponse.json({ message: linked.message }, { status: linked.status });
       return NextResponse.json(linked);
     }
+
+    if (session.role !== "admin" && session.role !== "doctor") return maintenanceDenied();
+    // The doctor branch repeats current grant AND own-patient scope under its existing
+    // mutation transaction; do not retire the lock-protected admission early.
+    if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canManageOrthoCases"))) return staffRolePermissionDenied(session.role, "canManageOrthoCases");
 
     if (typeof source.phase === "string") {
       if (!Object.prototype.hasOwnProperty.call(PHASE_LABEL, source.phase)) {

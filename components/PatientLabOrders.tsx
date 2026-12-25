@@ -92,9 +92,11 @@ export function PatientLabOrders({
   const clinicPhone = useSetting("clinic.phone");
   const session = useSession();
   const admin = isAdmin(session?.role);
+  const canSetCost = session?.role === "doctor" ? session.effectivePermissions?.canSetLabOrderCost !== false
+    : (admin || session?.role === "reception") && (session?.isOwner === true || session?.effectivePermissions?.canManageLabAccounting !== false);
 
   // Match the patient workspace's principal scope without using object identity.
-  const scope = JSON.stringify([patientId, session?.username, session?.role, session?.permissions ?? null]);
+  const scope = JSON.stringify([patientId, session?.username, session?.role, session?.permissions ?? null, session?.effectivePermissions ?? null, session?.isOwner]);
   const hasPrincipal = !!session?.username && !!session?.role;
   const hasContext = hasPrincipal && Number.isSafeInteger(patientId) && patientId > 0;
   const owner = useMemo<LabReadOwner>(() => ({ active: false, sequence: 0, controller: null }), [scope]);
@@ -262,7 +264,7 @@ export function PatientLabOrders({
 
     /* التكلفة التزام على جهة مسجلة: نطابق اسم المختبر المكتوب مع المختبرات
        المسجلة؛ فإن لم يوجد فالتكلفة تُترك للمالية من لوحة أعمال المختبر. */
-    const wantsCost = cost.trim() !== "";
+    const wantsCost = canSetCost && cost.trim() !== "";
     const matchedParty = wantsCost
       ? registeredLabs.find((l) => l.name.trim() === labName.trim())
       : undefined;
@@ -577,7 +579,8 @@ export function PatientLabOrders({
             <label className="text-xs sm:col-span-2">
               <span className="mb-1 block font-bold text-slate-600">تكلفة المعمل (اختياري)</span>
               <input
-                value={cost}
+                value={canSetCost ? cost : ""}
+                disabled={!canSetCost}
                 onChange={(e) => setCost(e.target.value)}
                 placeholder="المبلغ المحتسب من المعمل"
                 inputMode="decimal"

@@ -5,6 +5,7 @@ import { CLINIC_TIME_ZONE, findUserByUsername, getSettings, listExpensesBetween,
 import { parseExpenseRequest, refusalStatus } from "@/lib/expense-request";
 import { CLINIC_BASE_CURRENCY } from "@/lib/money";
 import { refusalMessage } from "@/lib/supplier-payments";
+import { canReadExpenseSettlementBalances, projectExpenseSettlementQuote, projectIssuedExpense } from "@/lib/expense-settlement-visibility";
 import { clinicDateString } from "@/lib/schedule";
 import { canHandleMoney, canViewMoney, isAdmin } from "@/lib/roles";
 import { canDoctorViewExpenses } from "@/lib/doctor-permissions";
@@ -60,6 +61,9 @@ export async function POST(request: Request) {
     return NextResponse.json({ message: "الصندوق والفواتير للإدارة والاستقبال." }, { status: 403 });
   }
 
+  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canCreateExpenses"))) {
+    return staffRolePermissionDenied(session.role, "canCreateExpenses");
+  }
   let body: unknown;
   try { body = await readJsonBody(request, JSON_BODY_LIMIT_BYTES); } catch (error) { const bounded = bodyErrorResponse(error); if (bounded) return bounded;
     return NextResponse.json({ message: "طلب غير صالح." }, { status: 400 });
@@ -72,11 +76,9 @@ export async function POST(request: Request) {
   const parsed = parseExpenseRequest(source, settingsRates, isAdmin(session.role));
   if (!parsed.ok) return NextResponse.json({ message: parsed.message }, { status: parsed.status });
   const request_ = parsed.value;
-  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canCreateExpenses"))) {
-    return staffRolePermissionDenied(session.role, "canCreateExpenses");
-  }
 
   try {
+    const fullSettlement = await canReadExpenseSettlementBalances(session);
     const { expense, reason, quote } = await recordExpense({
       category: request_.category, partyId: request_.partyId, payeeText: request_.payeeText,
       amountMinor: request_.amountMinor, currency: request_.currency, baseCurrency: base,
@@ -89,11 +91,11 @@ export async function POST(request: Request) {
     });
     if (reason) {
       return NextResponse.json(
-        { message: refusalMessage(reason, quote), code: reason, quote },
+        { message: refusalMessage(reason, fullSettlement ? quote : undefined), code: reason, quote: projectExpenseSettlementQuote(quote, fullSettlement) },
         { status: refusalStatus(reason) },
       );
     }
-    return NextResponse.json(expense, { status: 201 });
+    return NextResponse.json(projectIssuedExpense(expense, fullSettlement), { status: 201, headers: { "Cache-Control": "private, no-store" } });
   } catch {
     return NextResponse.json({ message: "تعذّر تسجيل الصرف. أعد المحاولة." }, { status: 500 });
   }
@@ -108,6 +110,10 @@ export async function DELETE(request: Request) {
   }
   if (!(await hasLiveStaffRolePermission(session, "canCreateExpenses"))) {
     return staffRolePermissionDenied(session.role, "canCreateExpenses");
+  }
+
+  if (!(await hasLiveStaffRolePermission(session, "canViewExpenses"))) {
+    return staffRolePermissionDenied(session.role, "canViewExpenses");
   }
 
   /* الجسم يُقرأ مرة واحدة (قيد الاستهلاك): الرقم من الاستعلام أو من الجسم،

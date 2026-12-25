@@ -5,6 +5,7 @@ import { clinicDateString } from "@/lib/schedule";
 import { canAccessPatient } from "@/lib/patient-access";
 import { idOf, json, readBody } from "@/lib/case-route";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -20,11 +21,12 @@ export async function POST(request: Request) {
   if (session.role !== "doctor" && session.role !== "admin") {
     return json("تسجيل الحالة السابقة للطبيب والمدير — الاستقبال يطّلع عليها فقط.", 403);
   }
+  if (!(await hasLiveStaffRolePermission(session, "canManageOrthoCases"))) return staffRolePermissionDenied(session.role, "canManageOrthoCases");
   const read = await readBody(request);
   if (!read.ok) return read.response;
   const patientId = idOf(String(read.body.patientId ?? ""));
   if (!patientId) return json("اختر المريض أولًا.", 400);
-  if (!(await canAccessPatient(session, patientId).catch(() => false))) {
+  if (!(await canAccessPatient(session, patientId, undefined, undefined, undefined, undefined, "write").catch(() => false))) {
     return json("غير مصرّح لك بملف هذا المريض.", 403);
   }
 

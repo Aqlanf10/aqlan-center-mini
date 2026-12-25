@@ -65,6 +65,12 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   const expense = await getExpense(expenseId).catch(() => null);
   if (!expense || !canReadExpenseVoucher(session, expense)) return NextResponse.json({ message: "سند الصرف غير موجود." }, { status: 404 });
 
+  // Write-only issuer may attach evidence to their own newly issued voucher;
+  // that grant must never be used to edit another worker's existing voucher.
+  if (!(await hasLiveStaffRolePermission(session, "canViewExpenses")) && expense.createdBy !== session.username) {
+    return NextResponse.json({ message: "سند الصرف غير موجود." }, { status: 404 });
+  }
+
   const storage = await storageStatus();
   if (!storage.ready) return NextResponse.json({ message: storage.message }, { status: 503 });
 

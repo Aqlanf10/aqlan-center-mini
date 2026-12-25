@@ -1,3 +1,4 @@
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import { NextResponse } from "next/server";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
@@ -18,6 +19,9 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   if (!session) return denied();
   if (!canUseTasks(session.role)) {
     return NextResponse.json({ message: "المهام خارج صلاحيات دورك." }, { status: 403 });
+  }
+  if (!(await hasLiveStaffRolePermission(session, "canUseTasks"))) {
+    return staffRolePermissionDenied(session.role, "canUseTasks");
   }
   const { id: rawId } = await context.params;
   const id = Number(rawId);
@@ -53,6 +57,9 @@ export async function DELETE(request: Request, context: { params: Promise<{ id: 
   if (!session) return denied();
   if (!canUseTasks(session.role)) {
     return NextResponse.json({ message: "المهام خارج صلاحيات دورك." }, { status: 403 });
+  }
+  if (!(await hasLiveStaffRolePermission(session, "canUseTasks"))) {
+    return staffRolePermissionDenied(session.role, "canUseTasks");
   }
   const { id: rawId } = await context.params;
   const id = Number(rawId);

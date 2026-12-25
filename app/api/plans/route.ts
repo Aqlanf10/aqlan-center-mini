@@ -68,7 +68,9 @@ export async function GET(request: Request) {
       : await listActivePlans(today);
     const canSeeFinancial = session.role === "doctor"
       ? await canViewPatientMoney(session, patientId)
-      : canViewMoney(session.role);
+      : session.role === "admin"
+        ? await hasLiveStaffRolePermission(session, "canViewPatientPayments")
+        : canViewMoney(session.role);
     // Finance roles need receivables and installments, not treatment items,
     // tooth codes, clinical notes or patient consent details.
     const result = (isRestrictedRole(session.role) || session.role === "reception") ? plans.map((plan) => ({

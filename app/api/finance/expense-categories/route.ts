@@ -31,7 +31,16 @@ export async function GET(request: NextRequest) {
   const user = session.role === "doctor"
     ? await findUserByUsername(session.username).catch(() => null)
     : null;
-  const access = expenseCatalogueAccess(session.role, user?.permissions, session.financeAccess);
+  let access = expenseCatalogueAccess(session.role, user?.permissions, session.financeAccess);
+  // Operational category labels do not require exposing clinic budgets, spending
+  // or counts. Keep the existing category-only projection on the server.
+  if (session.role === "reception") access = "catalogue";
+  if (access === "full" && (session.role === "admin" || session.role === "accountant" || session.role === "cashier")) {
+    const canViewExpenses = await hasLiveStaffRolePermission(session, "canViewExpenses");
+    const canViewTotals = session.role === "cashier" ||
+      await hasLiveStaffRolePermission(session, "canViewClinicFinance");
+    if (!canViewExpenses || !canViewTotals) access = "catalogue";
+  }
   if (access === "denied") {
     return NextResponse.json({ message: "لا تملك صلاحية عرض دليل بنود المصروفات." }, { status: 403 });
   }
@@ -51,7 +60,7 @@ export async function GET(request: NextRequest) {
       summary,
       standardExpenseAccounts: STANDARD_EXPENSE_ACCOUNTS,
       baseCurrency: CLINIC_BASE_CURRENCY,
-    }, access));
+    }, access), { headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {
     console.error("Failed to load expense categories:", error);
     return NextResponse.json(

@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
-import { CLINIC_TIME_ZONE, browsePatients, createPatientWithDuplicateReview, findUserByUsername, getSettings, isPeriodLocked, recordAudit, searchPatients, setPatientOpeningBalance } from "@/lib/db";
+import { CLINIC_TIME_ZONE, browsePatients, createPatientWithDuplicateReview, doctorOwnedPatientIds, findUserByUsername, getSettings, isPeriodLocked, recordAudit, searchPatients, setPatientOpeningBalance } from "@/lib/db";
 import { parseListFilter, parseListSort } from "@/lib/patient-browse";
 import { openingBalanceAccess, parseOpeningInput, type OpeningInput } from "@/lib/opening-access";
 import { PATIENT_AUDIT_FIELDS, auditSnapshot } from "@/lib/audit-diff";
@@ -13,6 +13,7 @@ import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/rec
 import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import { duplicateWarning } from "@/lib/duplicates";
 import { isRestrictedRole } from "@/lib/role-routes";
+import { financeAccessFor } from "@/lib/finance-permissions";
 
 export const dynamic = "force-dynamic";
 
@@ -42,11 +43,18 @@ export async function GET(request: Request) {
   // all-patient grant before requiring its current party link. Null is the SQL
   // all-patients scope, so a missing link or failed account read must never reach it.
   let doctorPartyId: number | null = null;
+  let linkedDoctor: number | null = null;
+  let doctorCanViewMoney = false;
+  let doctorCanViewAppointments = true;
   if (session.role === "doctor") {
     const user = await findUserByUsername(session.username).catch(() => null);
     if (!user || user.isActive !== true || user.id !== session.userId
       || user.username.toLowerCase() !== session.username.toLowerCase()
       || user.role !== session.role) return denied();
+    if (user.permissions?.canViewPatients === false) return staffRolePermissionDenied(session.role, "canViewPatients");
+    linkedDoctor = typeof user.partyId === "number" && Number.isSafeInteger(user.partyId) && user.partyId > 0 ? user.partyId : null;
+    doctorCanViewMoney = user.permissions?.canViewPatientPayments === true && linkedDoctor !== null;
+    doctorCanViewAppointments = user.permissions?.canViewAppointments !== false;
     if (user.permissions?.canViewAllPatients !== true) {
       if (typeof user.partyId !== "number" || !Number.isSafeInteger(user.partyId) || user.partyId <= 0) {
         return NextResponse.json({ message: "لا يمكنك عرض المرضى دون ربط حسابك بطبيب." }, { status: 403 });
@@ -71,15 +79,34 @@ export async function GET(request: Request) {
     const page = Math.max(0, Math.floor(Number(params.get("page") ?? 0)) || 0);
     const filter = parseListFilter(params.get("filter"));
     const sort = parseListSort(params.get("sort"));
+    const canViewMoney = session.role === "doctor" ? doctorCanViewMoney
+      : session.role === "reception" ? await hasLiveReceptionPermission(session, "canViewPatientPayments")
+      : session.role === "admin" ? await hasLiveStaffRolePermission(session, "canViewPatientPayments")
+      : isRestrictedRole(session.role) ? financeAccessFor(session.role, session.financeAccess).viewPatientLedger : false;
+    const canViewAppointments = session.role === "doctor" ? doctorCanViewAppointments
+      : session.role === "reception" ? await hasLiveReceptionPermission(session, "canViewAppointments")
+      : session.role === "admin" ? await hasLiveStaffRolePermission(session, "canViewAppointments") : false;
+    if (filter === "debt" && !canViewMoney) return staffRolePermissionDenied(session.role, "canViewPatientPayments");
+    if (filter === "no_next" && !canViewAppointments) return staffRolePermissionDenied(session.role, "canViewAppointments");
     // (PAT-3) علَمٌ بعينه — نصٌّ قصير يُقارن حرفيًّا بأعلام المريض (مُعامَلٌ لا يُلصق في SQL).
     const flag = (params.get("flag") ?? "").trim().slice(0, 30) || null;
     const { rows, total } = await browsePatients({
-      offset: page * PAGE_SIZE, limit: PAGE_SIZE, filter, sort, doctorPartyId, flag,
+      offset: page * PAGE_SIZE, limit: PAGE_SIZE, filter, sort,
+      doctorPartyId: filter === "debt" && session.role === "doctor" ? linkedDoctor : doctorPartyId, flag,
       today: clinicDateString(new Date(), CLINIC_TIME_ZONE),
+    });
+    const owned = session.role === "doctor" && canViewMoney && !doctorPartyId && linkedDoctor
+      ? await doctorOwnedPatientIds(linkedDoctor, rows.map(row => row.id)).catch(() => new Set<number>()) : null;
+    const visibleRows = rows.map(row => {
+      if (identityOnly) return identity(row);
+      const projected: Partial<typeof row> = { ...row };
+      if (!canViewMoney || (owned !== null && !owned.has(row.id))) delete projected.balances;
+      if (!canViewAppointments) delete projected.nextAppointment;
+      return projected;
     });
     return NextResponse.json({
       // الأدوار المالية: هوية المريض فقط (عقد الأمن القائم) — لا أعمدة القائمة الإضافية.
-      rows: identityOnly ? rows.map(identity) : rows,
+      rows: visibleRows,
       total, page, pageSize: PAGE_SIZE, filter, sort, flag,
     });
   } catch {

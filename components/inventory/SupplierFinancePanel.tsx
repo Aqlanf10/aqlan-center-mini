@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useEffect, useState, type FormEvent } from "react";
 import { useSession } from "@/components/SessionProvider";
+import { financeAccessFor } from "@/lib/finance-permissions";
 import { formatMoney, parseAmount } from "@/lib/money";
 import type { SupplierFinanceInvoiceView, SupplierFinanceView } from "@/lib/inventory-domain/supplier-finance";
 import styles from "./inventory.module.css";
@@ -25,7 +26,17 @@ export function SupplierFinancePanel({
   initialView?: SupplierFinanceView | null;
 }) {
   const session = useSession();
-  const allowed = Boolean(session && READ_ROLES.has(session.role));
+  const access = session?.role === "admin" ? (session.isOwner === true || session.effectivePermissions?.canManageSupplierFinance !== false)
+    : session?.role === "accountant" && session.effectivePermissions?.canViewClinicFinance !== false &&
+      financeAccessFor(session.role, session.permissions?.financeAccess).viewSuppliers;
+  return <SupplierFinancePanelContent key={`${session?.username}:${session?.role}:${access}`}
+    orderId={initialOrderId} initialView={access ? initialView : null} />;
+}
+function SupplierFinancePanelContent({orderId: initialOrderId, initialView}: {orderId: string; initialView: SupplierFinanceView | null}) {
+  const session = useSession();
+  const allowed = Boolean(session && READ_ROLES.has(session.role) &&
+    (session.role === "admin" ? session.isOwner === true || session.effectivePermissions?.canManageSupplierFinance !== false
+      : session.effectivePermissions?.canViewClinicFinance !== false && financeAccessFor(session.role, session.permissions?.financeAccess).viewSuppliers));
   const isAdmin = session?.role === "admin";
   const [locale, setLocale] = useState<"ar" | "en">("ar");
   const en = locale === "en";

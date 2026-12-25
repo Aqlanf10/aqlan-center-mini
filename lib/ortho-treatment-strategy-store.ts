@@ -3,6 +3,7 @@ import { permitsOrthoDocumentation, orthoDocumentationContext } from "./ortho-do
 import type { SessionPayload } from "./auth";
 import { ensureSchema, findUserByUsername, getPool, insertAuditRow, type DbClient } from "./db";
 import { canAccessPatient } from "./patient-access";
+import { hasLiveStaffRolePermission } from "./staff-role-permissions-server";
 import { requireSession } from "./session";
 import {
   bindStrategyRows, checkStrategyCommand, decodeStrategyRevision, projectStrategyRevision,
@@ -88,16 +89,17 @@ async function authorize(client: DbClient, input: OwnerInput, write: boolean): P
     || user.username.toLowerCase() !== session.username.toLowerCase()) {
     fail(401, "session_expired", "تعذّر التحقق من الحساب الحالي.");
   }
-  const clinicalWritable = session.role === "doctor" || session.role === "admin";
+  const clinicalRole = session.role === "doctor" || session.role === "admin";
+  const clinicalWritable = clinicalRole && await hasLiveStaffRolePermission(session, "canDocumentClinicalVisit", client);
   if (write && !clinicalWritable) fail(403, "clinical_edit_denied", "تعديل الخطة السريرية متاح للطبيب والمدير فقط.");
   // Match the canonical cases route's CLINIC allowlist at this internal entry
   // point too; access through another caller must not expand role visibility.
-  if (!clinicalWritable && session.role !== "reception") fail(403, "clinical_read_denied", "عرض الخطة السريرية غير متاح لهذا الدور.");
+  if (!clinicalRole && session.role !== "reception") fail(403, "clinical_read_denied", "عرض الخطة السريرية غير متاح لهذا الدور.");
   // Establish patient lock order before canonical access takes witness locks.
   // doctorOwnsPatient(client) may hold a treatment-plan FOR SHARE witness: all
   // authority calls must finish BEFORE Ortho/bridge/problem/item acquisition.
   if (!patients[0]) fail(404, "patient_not_found", "لم يُعثر على ملف المريض.");
-  if (!(await canAccessPatient(session, input.patientId, undefined, client))) {
+  if (!(await canAccessPatient(session, input.patientId, undefined, client, undefined, undefined, write ? "write" : undefined))) {
     fail(403, "patient_access_denied", "غير مصرّح لك بملف هذا المريض.");
   }
   const planVisible = await canAccessPatient(session, input.patientId, "canViewPlans", client);

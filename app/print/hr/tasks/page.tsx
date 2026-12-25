@@ -1,6 +1,7 @@
 import { PrintMetadata, PrintTableFrame } from "@/components/PrintDocument";
 import { canUseTasks, listTasks } from "@/lib/hr";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission } from "@/lib/staff-role-permissions-server";
 import { getSettingsSafe } from "@/lib/db";
 import { friendlyDateLong } from "@/lib/reminders";
 import { PrintFooter, PrintHeader } from "@/components/PrintHeader";
@@ -22,7 +23,7 @@ export default async function HrTasksPrintPage({
   searchParams: Promise<{ status?: string | string[]; overdue?: string | string[]; scope?: string | string[] }>;
 }) {
   const session = await requireSession();
-  if (!session || !canUseTasks(session.role)) {
+  if (!session || !canUseTasks(session.role) || !(await hasLiveStaffRolePermission(session, "canUseTasks"))) {
     return <p className="p-6 text-sm">كشف المهام للمخوّلين به فقط.</p>;
   }
   const params = await searchParams;

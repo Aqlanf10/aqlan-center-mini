@@ -1,3 +1,4 @@
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import { NextResponse } from "next/server";
 import { getMessageAttachmentMeta, voiceMessagePayload } from "@/lib/db";
 import { isPortalAdminPreview } from "@/lib/portal";
@@ -34,6 +35,10 @@ export async function GET(
     return NextResponse.json({ message: "سجّل الدخول لسماع الرسالة." }, { status: 401 });
   }
 
+  if (!portal && session && !(await hasLiveStaffRolePermission(session, "canUseMessages"))) {
+    return staffRolePermissionDenied(session.role, "canUseMessages");
+  }
+
   const meta = await getMessageAttachmentMeta(messageId, "voice");
   if (!meta) {
     return NextResponse.json({ message: "الرسالة الصوتية غير موجودة." }, { status: 404 });
@@ -68,6 +73,10 @@ export async function GET(
   if (!session) {
     return NextResponse.json({ message: "سجّل الدخول لسماع الرسالة." }, { status: 401 });
   }
+  if (!(await hasLiveStaffRolePermission(session, "canUseMessages"))) {
+    return staffRolePermissionDenied(session.role, "canUseMessages");
+  }
+
 
   if (meta.senderType === "user" && meta.recipientType === "user") {
     const participant = meta.senderUserId === session.userId

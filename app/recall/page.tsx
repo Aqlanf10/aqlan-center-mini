@@ -43,7 +43,13 @@ const TEMPLATE_NAMES: Record<MessageTemplate, string> = {
 
 export default function RecallPage() {
   const session = useSession();
-  const canSeeProposals = session?.role === "admin" || session?.role === "reception";
+  const canViewPatients = session?.effectivePermissions?.canViewPatients !== false;
+  const canViewAppointments = session?.effectivePermissions?.canViewAppointments !== false;
+  const canEditAppointments = canViewAppointments && session?.effectivePermissions?.canEditAppointments !== false;
+  const canCreateAppointments = canViewAppointments && session?.effectivePermissions?.canCreateAppointments !== false;
+  const canMarkRecall = (session?.role === "admin" || session?.role === "reception") &&
+    session?.effectivePermissions?.canMarkRecall !== false;
+  const canSeeProposals = canViewPatients && (session?.role === "admin" || session?.role === "reception");
   const clinicName = useClinicName();
   const clinicPhone = useSetting("clinic.phone");
   const [feed, setFeed] = useState<RecallFeed>({ openPast: [], missed: [], lapsed: [], weeks: 6 });
@@ -68,7 +74,10 @@ export default function RecallPage() {
     try {
       const response = await fetch(`/api/recall?weeks=${targetWeeks}`, { cache: "no-store" });
       const payload = await response.json();
-      if (!response.ok) throw new Error(payload?.message ?? "تعذّر التحميل.");
+      if (!response.ok) {
+        if (response.status === 401 || response.status === 403) setFeed({ openPast: [], missed: [], lapsed: [], weeks: targetWeeks });
+        throw new Error(payload?.message ?? "تعذّر التحميل.");
+      }
       setFeed(payload as RecallFeed);
       setError(null);
     } catch (loadError) {
@@ -80,7 +89,7 @@ export default function RecallPage() {
 
   useEffect(() => {
     void load(weeks, true);
-  }, [weeks, load]);
+  }, [weeks, load, canViewPatients, canViewAppointments, session?.effectivePermissions?.canViewAllPatients, session?.username]);
 
   /* إغلاق موعدٍ معلّق: «تمّت» أو «لم يحضر». والثاني يدفعه إلى قائمة المتغيّبين
      أسفله ليُتصل به — فالإغلاق هنا خطوةٌ في المتابعة لا إخفاءٌ لها. */
@@ -154,15 +163,16 @@ export default function RecallPage() {
   };
 
   const filteredOpenPast = useMemo(() => {
+    if (!canViewAppointments) return [];
     const term = search.trim();
     if (!term) return feed.openPast;
     return feed.openPast.filter((row) => row.patientName.includes(term)
       || (row.patientPhone ?? "").includes(term));
-  }, [feed.openPast, search]);
-  const filteredMissed = useMemo(() => filterRows(feed.missed), [feed.missed, search]);
-  const filteredLapsed = useMemo(() => filterRows(feed.lapsed), [feed.lapsed, search]);
+  }, [feed.openPast, search, canViewAppointments]);
+  const filteredMissed = useMemo(() => canViewAppointments ? filterRows(feed.missed) : [], [feed.missed, search, canViewAppointments]);
+  const filteredLapsed = useMemo(() => canViewPatients ? filterRows(feed.lapsed) : [], [feed.lapsed, search, canViewPatients]);
 
-  const total = feed.openPast.length + feed.missed.length + feed.lapsed.length;
+  const total = (canViewAppointments ? feed.openPast.length + feed.missed.length : 0) + (canViewPatients ? feed.lapsed.length : 0);
   const displayedError = mutationError ?? error;
 
   return (
@@ -183,16 +193,16 @@ export default function RecallPage() {
 
       {/* بطاقات الإحصاءات السريعة */}
       <div className="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-3">
-        <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-3.5 shadow-2xs">
+        {canViewAppointments ? <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-3.5 shadow-2xs">
           <span className="text-[11px] font-bold text-amber-800">تغيّبوا عن مواعيدهم</span>
           <p className="mt-1 text-xl font-black text-amber-900">{feed.missed.length}</p>
           <span className="text-[10px] text-amber-700">يحتاجون إعادة جدولة</span>
-        </div>
-        <div className="rounded-2xl border border-blue-200 bg-blue-50/70 p-3.5 shadow-2xs">
+        </div> : null}
+        {canViewPatients ? <div className="rounded-2xl border border-blue-200 bg-blue-50/70 p-3.5 shadow-2xs">
           <span className="text-[11px] font-bold text-blue-800">انقطعوا عن العلاج ({LAPSE_LABEL[weeks]})</span>
           <p className="mt-1 text-xl font-black text-blue-900">{feed.lapsed.length}</p>
           <span className="text-[10px] text-blue-700">يحتاجون تذكير بالمتابعة</span>
-        </div>
+        </div> : null}
         <div className="col-span-2 sm:col-span-1 rounded-2xl border border-slate-200 bg-white p-3.5 shadow-2xs">
           <span className="text-[11px] font-bold text-slate-500">إجمالي قائمة الاستدعاء</span>
           <p className="mt-1 text-xl font-black text-navy-900">{total}</p>
@@ -215,7 +225,7 @@ export default function RecallPage() {
             >
               الكل ({total})
             </button>
-            <button
+            {canViewAppointments ? <button
               onClick={() => setActiveCategory("missed")}
               className={`rounded-xl px-3 py-1.5 text-xs font-bold transition-all ${
                 activeCategory === "missed"
@@ -224,8 +234,8 @@ export default function RecallPage() {
               }`}
             >
               غياب مواعيد ({feed.missed.length})
-            </button>
-            <button
+            </button> : null}
+            {canViewPatients ? <button
               onClick={() => setActiveCategory("lapsed")}
               className={`rounded-xl px-3 py-1.5 text-xs font-bold transition-all ${
                 activeCategory === "lapsed"
@@ -234,7 +244,7 @@ export default function RecallPage() {
               }`}
             >
               انقطاع جلسات ({feed.lapsed.length})
-            </button>
+            </button> : null}
           </div>
 
           <input
@@ -247,7 +257,7 @@ export default function RecallPage() {
         </div>
 
         {/* فترات الانقطاع */}
-        <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-slate-100">
+        {canViewPatients ? <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-slate-100">
           <span className="text-[11px] font-bold text-slate-500">مدة الانقطاع:</span>
           {LAPSE_OPTIONS.map((option) => (
             <button
@@ -277,7 +287,7 @@ export default function RecallPage() {
             <span>🦷</span>
             <span>استدعاء تنظيف وفحص دوري (٦ أشهر)</span>
           </button>
-        </div>
+        </div> : null}
       </div>
 
       {loading ? (
@@ -292,7 +302,7 @@ export default function RecallPage() {
             * تُعرض دائمًا ولو فرغت: اختفاؤها عند الفراغ يجعل «لا متأخّرات» و«تعذّر
             * التحميل» شيئًا واحدًا، وهما نقيضان في عمل الاستقبال.
             */}
-          <section aria-label="مواعيد معلّقة">
+          {canViewAppointments ? <section aria-label="مواعيد معلّقة">
             <div className="mb-2 flex items-center justify-between">
               <h2 className="text-xs font-extrabold text-navy-900">
                 🕗 مواعيد مضت ولم تُغلَق ({filteredOpenPast.length})
@@ -317,7 +327,7 @@ export default function RecallPage() {
                         {row.patientPhone ? ` · ${row.patientPhone}` : ""}
                       </p>
                     </div>
-                    <div className="flex items-center gap-1.5">
+                    {canEditAppointments ? <div className="flex items-center gap-1.5">
                       <button
                         type="button"
                         onClick={() => { void closeOpenPast(row.id, "close_done"); }}
@@ -335,15 +345,15 @@ export default function RecallPage() {
                       >
                         لم يحضر
                       </button>
-                    </div>
+                    </div> : null}
                   </li>
                 ))}
               </ul>
             )}
-          </section>
+          </section> : null}
 
           {/* قسم المتغيبين عن مواعيدهم */}
-          {(activeCategory === "all" || activeCategory === "missed") && (
+          {canViewAppointments && (activeCategory === "all" || activeCategory === "missed") && (
             <section aria-label="متغيّبون">
               <div className="mb-2 flex items-center justify-between">
                 <h2 className="text-xs font-extrabold text-navy-900">
@@ -362,6 +372,9 @@ export default function RecallPage() {
                       row={row}
                       today={today}
                       busy={busy}
+                      canMarkRecall={canMarkRecall}
+                      canCreateAppointments={canCreateAppointments}
+                      canViewPatients={canViewPatients}
                       onDone={markDone}
                       onRebook={() => setRebookPatient({ id: row.patientId, name: row.patientName })}
                       clinicName={clinicName}
@@ -374,7 +387,7 @@ export default function RecallPage() {
           )}
 
           {/* قسم المنقطعين عن المتابعة الدورية */}
-          {(activeCategory === "all" || activeCategory === "lapsed") && (
+          {canViewPatients && (activeCategory === "all" || activeCategory === "lapsed") && (
             <section aria-label="منقطعون">
               <div className="mb-2 flex items-center justify-between">
                 <h2 className="text-xs font-extrabold text-navy-900">
@@ -393,6 +406,9 @@ export default function RecallPage() {
                       row={row}
                       today={today}
                       busy={busy}
+                      canMarkRecall={canMarkRecall}
+                      canCreateAppointments={canCreateAppointments}
+                      canViewPatients={canViewPatients}
                       onDone={markDone}
                       onRebook={() => setRebookPatient({ id: row.patientId, name: row.patientName })}
                       clinicName={clinicName}
@@ -404,7 +420,7 @@ export default function RecallPage() {
             </section>
           )}
 
-          {total === 0 ? (
+          {(canViewPatients || canViewAppointments) && total === 0 && !error ? (
             <div className="rounded-2xl border border-emerald-200 bg-emerald-50/60 p-6 text-center text-xs font-bold text-emerald-800">
               ✓ تم التواصل مع جميع المرضى ومتابعة كافة المواعيد بنجاح!
             </div>
@@ -413,7 +429,7 @@ export default function RecallPage() {
       )}
 
       {/* نافذة إعادة حجز موعد مباشر */}
-      {rebookPatient ? (
+      {rebookPatient && canCreateAppointments ? (
         <QuickAppointmentModal
           patientId={rebookPatient.id}
           patientName={rebookPatient.name}
@@ -433,6 +449,9 @@ function RecallCard({
   row,
   today,
   busy,
+  canMarkRecall,
+  canCreateAppointments,
+  canViewPatients,
   onDone,
   onRebook,
   clinicName,
@@ -441,6 +460,9 @@ function RecallCard({
   row: RecallRow;
   today: string;
   busy: boolean;
+  canMarkRecall: boolean;
+  canCreateAppointments: boolean;
+  canViewPatients: boolean;
   onDone: (row: RecallRow) => void;
   onRebook: () => void;
   clinicName: string;
@@ -510,12 +532,12 @@ function RecallCard({
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-[10rem] flex-1">
           <div className="flex items-center gap-2">
-            <a
+            {canViewPatients ? <a
               href={`/patients/${row.patientId}`}
               className="text-sm font-black text-navy-900 hover:underline underline-offset-4"
             >
               {row.patientName}
-            </a>
+            </a> : <span className="text-sm font-black text-navy-900">{row.patientName}</span>}
             <span
               className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold ${
                 row.kind === "missed"
@@ -561,13 +583,13 @@ function RecallCard({
 
         {/* أزرار الإجراءات السريعة */}
         <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-          <button
+          {canCreateAppointments ? <button
             type="button"
             onClick={onRebook}
             className="rounded-xl bg-navy-800 px-3 py-1.5 text-xs font-bold text-white shadow-2xs hover:opacity-90"
           >
             📅 حجز موعد
-          </button>
+          </button> : null}
 
           {number ? (
             <a
@@ -584,19 +606,19 @@ function RecallCard({
             </span>
           )}
 
-          <button
+          {canMarkRecall ? <button
             type="button"
             onClick={() => onDone(row)}
             disabled={busy}
             className="rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-600 hover:bg-slate-50 disabled:opacity-40"
           >
             تمت المتابعة ✓
-          </button>
+          </button> : null}
         </div>
       </div>
-      <p className="mt-2 text-[11px] text-slate-500">
+      {canMarkRecall ? <p className="mt-2 text-[11px] text-slate-500">
         فتح مسودة واتساب لا يعني إرسال الرسالة. بعد إتمام التواصل، اضغط «تمت المتابعة» لتسجيلها.
-      </p>
+      </p> : null}
     </li>
   );
 }

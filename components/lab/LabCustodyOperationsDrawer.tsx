@@ -32,11 +32,15 @@ export function LabCustodyOperationsDrawer({
   staffDirectory = [],
   onClose,
   onMutated,
+  mayResolve = false,
+  mayResolveEscalated = false,
 }: {
   orderId: number | null;
   staffDirectory?: StaffMember[];
   onClose: () => void;
   onMutated?: () => void;
+  mayResolve?: boolean;
+  mayResolveEscalated?: boolean;
 }) {
   const [detail, setDetail] = useState<LabOrderCustodyDetail | null>(null);
   const [staff, setStaff] = useState<StaffMember[]>(staffDirectory);
@@ -235,13 +239,14 @@ export function LabCustodyOperationsDrawer({
                       <input
                         type="text"
                         placeholder="ملاحظة الحل..."
+                    disabled={!mayResolve || ((ex.escalatedToOwner || ex.severity === "critical") && !mayResolveEscalated)}
                         value={resolutionNotes[ex.id] ?? ""}
                         onChange={(e) => setResolutionNotes((prev) => ({ ...prev, [ex.id]: e.target.value }))}
                         className="min-w-0 rounded-lg border border-slate-300 px-2 py-1 text-[11px]"
                       />
                       <button
                         type="button"
-                        disabled={busy}
+                        disabled={busy || !mayResolve || ((ex.escalatedToOwner || ex.severity === "critical") && !mayResolveEscalated)}
                         onClick={() => void postOp({ action: "resolve_exception", exceptionId: ex.id, resolutionNote: resolutionNotes[ex.id] ?? "" }, "تم إغلاق الاستثناء.")}
                         className="rounded-lg bg-emerald-700 px-2.5 py-1 font-bold text-white hover:bg-emerald-800 disabled:opacity-50"
                       >

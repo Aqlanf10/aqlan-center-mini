@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
-import { createProviderBlock, listProviderBlocks } from "@/lib/db";
+import { createProviderBlock, findUserByUsername, listParties, listProviderBlocks } from "@/lib/db";
 import { isAdmin } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
 import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
@@ -27,24 +27,43 @@ export async function GET(request: Request) {
     if (!(await hasLiveReceptionPermission(session, "canViewAppointments"))) {
       return receptionPermissionDenied("canViewAppointments");
     }
-  } else if (session.role === "admin") {
+  } else if (session.role === "admin" || session.role === "doctor") {
     if (!(await hasLiveStaffRolePermission(session, "canViewAppointments"))) {
       return staffRolePermissionDenied(session.role, "canViewAppointments");
     }
-  } else if (session.role !== "doctor") {
+  } else {
     return NextResponse.json({ message: "جدول حجب الأطباء لحجز المواعيد فقط." }, { status: 403 });
   }
   const params = new URL(request.url).searchParams;
-  const providerId = Number(params.get("providerId"));
+  const providerParam = params.get("providerId");
+  const providerId = providerParam === null ? null : Number(providerParam);
   const date = params.get("date") ?? "";
-  if (!Number.isInteger(providerId) || providerId <= 0) {
+  if (providerId !== null && (!Number.isInteger(providerId) || providerId <= 0)) {
     return NextResponse.json({ message: "حدّد الطبيب." }, { status: 400 });
   }
   if (!DATE_PATTERN.test(date)) {
     return NextResponse.json({ message: "تاريخ غير صالح." }, { status: 400 });
   }
   try {
-    return NextResponse.json({ blocks: await listProviderBlocks(providerId, date) });
+    const canManage = session.role === "admin" && await hasLiveStaffRolePermission(session, "canManageProviderBlocks");
+    let scope: number | null = null;
+    if (session.role === "doctor") {
+      const user = await findUserByUsername(session.username);
+      if (!user || !user.isActive || user.id !== session.userId || user.role !== session.role || !user.partyId) {
+        return NextResponse.json({ message: "الحساب غير مرتبط بطبيب نشط." }, { status: 403 });
+      }
+      if (!await hasLiveStaffRolePermission(session, "canViewAllAppointments")) scope = user.partyId;
+    }
+    if (providerId !== null) {
+      if (scope !== null && scope !== providerId) return NextResponse.json({ message: "عرض حجب طبيب آخر غير مسموح." }, { status: 403 });
+      return NextResponse.json({ blocks: await listProviderBlocks(providerId, date), canManage },
+        { headers: { "Cache-Control": "private, no-store" } });
+    }
+    // The established panel requests date only. Project identity, never finance/HR fields.
+    const doctors = (await listParties("doctor")).filter(p => p.isActive && (scope === null || p.id === scope))
+      .map(({id,name}) => ({id,name}));
+    const blocks = (await Promise.all(doctors.map(doctor => listProviderBlocks(doctor.id, date)))).flat();
+    return NextResponse.json({ doctors, blocks, canManage }, { headers: { "Cache-Control": "private, no-store" } });
   } catch {
     return NextResponse.json({ message: "تعذّر تحميل الحجب." }, { status: 500 });
   }
@@ -59,12 +78,8 @@ export async function POST(request: Request) {
   if (!isAdmin(session.role)) {
     return NextResponse.json({ message: "حجب أوقات الأطباء للمدير وحده." }, { status: 403 });
   }
-  const [canEditAppointments, canEditOperationalSettings] = await Promise.all([
-    hasLiveStaffRolePermission(session, "canEditAppointments"),
-    hasLiveStaffRolePermission(session, "canEditOperationalSettings"),
-  ]);
-  if (!canEditAppointments && !canEditOperationalSettings) {
-    return staffRolePermissionDenied(session.role, "canEditAppointments");
+  if (!(await hasLiveStaffRolePermission(session, "canManageProviderBlocks"))) {
+    return staffRolePermissionDenied(session.role, "canManageProviderBlocks");
   }
 
   let body: Record<string, unknown>;

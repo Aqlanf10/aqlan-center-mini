@@ -10,6 +10,7 @@ export const CLASSIC_PERMISSION_SECTIONS = [
   ["reports", "التقارير"],
   ["inventory", "المخزون والمشتريات"],
   ["hr", "الموارد البشرية"],
+  ["messages", "الرسائل"],
   ["settings", "الإعدادات والطاقم والتدقيق"],
 ] as const;
 

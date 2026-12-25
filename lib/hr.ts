@@ -27,6 +27,7 @@ import { readCurrentStaffPay } from "./hr-current-pay";
 import { canAccessPatient } from "./patient-access";
 import type { SessionPayload } from "./auth";
 import { revalidateSessionInTransaction } from "./session";
+import { hasLiveStaffRolePermission } from "./staff-role-permissions-server";
 import type { AuditAction } from "./audit";
 import {
   canAssignTasks, canManageTask, canSeeTask, canUseTasks, canWorkOnTask,
@@ -830,6 +831,7 @@ async function withTaskMutationTransaction<T>(
     return await withTransaction(getPool(), async client => {
       const current = await client.query('SELECT * FROM hr_tasks WHERE id=$1 FOR UPDATE', [taskId]);
       if (!(await revalidateSessionInTransaction(session, client))) throw new HrTaskAuthorityError(401);
+      if (!(await hasLiveStaffRolePermission(session, "canUseTasks", client))) throw new HrTaskAuthorityError(403);
       const result = await work(client, current.rows[0] ? taskRowMapper(current.rows[0]) : undefined);
       if (session.expiresAt < Date.now()) throw new HrTaskAuthorityError(401);
       return result;

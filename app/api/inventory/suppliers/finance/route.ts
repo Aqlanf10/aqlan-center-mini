@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { requireSession } from "@/lib/session";
+import { financeAccessFor } from "@/lib/finance-permissions";
 import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import { readJsonBody, bodyErrorResponse } from "@/lib/http-body";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
@@ -107,6 +108,12 @@ export async function GET(request: Request) {
   }
   if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canManageSupplierFinance"))) {
     return staffRolePermissionDenied(session.role, "canManageSupplierFinance");
+  }
+  if (session.role === "accountant" && !financeAccessFor(session.role, session.financeAccess).viewSuppliers) {
+    return staffRolePermissionDenied(session.role, "viewSuppliers");
+  }
+  if (session.role === "accountant" && !(await hasLiveStaffRolePermission(session, "canViewClinicFinance"))) {
+    return staffRolePermissionDenied(session.role, "canViewClinicFinance");
   }
   try {
     const url = new URL(request.url);

@@ -165,13 +165,14 @@ export function PatientCeph({
   const session = useSession();
   // Same canonical principal/role/permission scope as the orthodontic parent.
   // Display-name-only changes must not dismiss an ordinary same-owner draft.
-  const authority = JSON.stringify(session ? [session.username, session.role, session.permissions ?? null] : null);
+  const authority = JSON.stringify(session ? [session.username, session.role, session.permissions ?? null, session.effectivePermissions ?? null] : null);
   const owner = useMemo(createWriteOwner, [patientId, propOrthoCaseId, authority]);
   // These endpoints and image options are patient-wide; case changes only
   // retire writes and change the summary projection, without another read.
   const readOwner = useMemo(createReadOwner, [patientId, authority]);
-  const mayCreate = !!session?.username?.trim() && (session.role === "admin" || session.role === "reception"
-    || (session.role === "doctor" && session.permissions?.canUploadXrays === true));
+  const mayCreate = !!session?.username?.trim() && (session.role === "admin"
+    ? session.effectivePermissions?.canViewPatients !== false && session.effectivePermissions?.canUploadXrays !== false
+    : session.role === "doctor" && session.effectivePermissions?.canViewPatients !== false && (session.effectivePermissions?.canUploadXrays ?? session.permissions?.canUploadXrays) === true);
   useLayoutEffect(() => {
     owner.activate();
     return owner.retire;

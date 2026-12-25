@@ -37,6 +37,9 @@ export async function GET(request: Request) {
     if (!canManageLabPricing && !canViewLabOrders) {
       return staffRolePermissionDenied(session.role, "canManageLabPricing");
     }
+    if (!(await hasLiveStaffRolePermission(session, "canViewCostPrices"))) {
+      return staffRolePermissionDenied(session.role, "canViewCostPrices");
+    }
   } else if (
     session.role !== "doctor" ||
     !(await findUserByUsername(session.username).catch(() => null))?.permissions?.canViewCostPrices
@@ -76,6 +79,9 @@ export async function POST(request: Request) {
   }
   if (!(await hasLiveStaffRolePermission(session, "canManageLabPricing"))) {
     return staffRolePermissionDenied(session.role, "canManageLabPricing");
+  }
+  if (!(await hasLiveStaffRolePermission(session, "canViewCostPrices"))) {
+    return staffRolePermissionDenied(session.role, "canViewCostPrices");
   }
 
   let body: unknown;

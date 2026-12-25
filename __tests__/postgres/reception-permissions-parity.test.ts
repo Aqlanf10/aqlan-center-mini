@@ -158,14 +158,14 @@ it("registers migration 0148, protects append-only evidence triggers, and preser
   expect(await deliverStaffRevocations(getPool(), desk.id)).toBe(1);
 });
 
-it("maintains zero-drift defaults across 31 keys, isolates peer receptionists, and enforces prerequisites", async () => {
+it("maintains zero-drift defaults across 37 keys, isolates peer receptionists, and enforces prerequisites", async () => {
   const owner = await createSyntheticUser("admin");
   const deskA = await createSyntheticUser("reception", null);
   const deskB = await createSyntheticUser("reception", "{}");
 
   const viewA0 = receptionPermissionsView(deskA)!;
   const viewB0 = receptionPermissionsView(deskB)!;
-  expect(Object.keys(viewA0.grants)).toHaveLength(31);
+  expect(Object.keys(viewA0.grants)).toHaveLength(37);
   expect(viewA0.grants).toEqual(RECEPTION_PERMISSION_DEFAULTS);
   expect(viewB0.grants).toEqual(RECEPTION_PERMISSION_DEFAULTS);
 

@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { LoginPhotoEditor } from "@/components/settings/LoginPhotoEditor";
 import { LOGIN_PHOTO_KEYS } from "@/lib/login-photo";
 import { DisplayVoicePreview } from "@/components/settings/DisplayVoicePreview";
@@ -24,7 +24,7 @@ import {
   type SettingCategory,
   type SettingDefinition,
 } from "@/lib/settings-definitions";
-import { canManageCategory, roleCan } from "@/lib/settings-permissions";
+import { canManageCategory, canReadSettingDefinition, roleCan, SETTINGS_READER_GRANT_KEYS } from "@/lib/settings-permissions";
 import {
   formatSettingValue,
   isDefaultSettingValue,
@@ -193,13 +193,35 @@ function SettingInput({ definition, value, onChange }: {
 export default function SettingsPage() {
   const router = useRouter();
   const session = useSession();
-  const categories = useMemo(() => visibleCategories(), []);
-  const [selectedCategory, setSelectedCategory] = useState<SettingCategory>(categories[0] ?? "general");
+  const [selectedCategory, setSelectedCategory] = useState<SettingCategory>("general");
   const [snapshot, setSnapshot] = useState<SettingsSnapshot>({ values: {}, versions: {}, secrets: {} });
   const [role, setRole] = useState<string | null>(null);
   const [displayName, setDisplayName] = useState<string | null>(null);
   const [meIsOwner, setMeIsOwner] = useState<boolean>(false);
   const [meEffectivePermissions, setMeEffectivePermissions] = useState<Record<string, boolean> | null>(null);
+  // Use the live access snapshot for the render; an old response cannot show
+  // sensitive settings after permission withdrawal.
+  const effectiveRole = session?.role ?? role;
+  const isAdminRole = effectiveRole === "admin";
+  const isVerifiedOwner = (session?.isOwner === true || (session?.isOwner === undefined && meIsOwner)) && isAdminRole;
+  const effectivePerms = session?.effectivePermissions ?? meEffectivePermissions;
+  const readerGrants = useMemo(
+    () => Object.fromEntries(SETTINGS_READER_GRANT_KEYS.map((key) => [key, isVerifiedOwner || effectivePerms?.[key] !== false])),
+    [isVerifiedOwner, effectivePerms],
+  );
+  const readerPolicy = JSON.stringify([effectiveRole, readerGrants]);
+  const allowedDefinitionKeys = useMemo(
+    () => new Set(searchDefinitions("").filter((definition) =>
+      (Object.hasOwn(snapshot.values, definition.key) || Object.hasOwn(snapshot.secrets, definition.key)) &&
+      canReadSettingDefinition(effectiveRole, definition, readerGrants)
+    ).map((definition) => definition.key)),
+    [snapshot.values, snapshot.secrets, effectiveRole, readerGrants],
+  );
+  const categories = useMemo(
+    () => visibleCategories().filter((category) =>
+      definitionsInCategory(category).some((definition) => allowedDefinitionKeys.has(definition.key))),
+    [allowedDefinitionKeys],
+  );
   const [accessDenied, setAccessDenied] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [categoriesOpen, setCategoriesOpen] = useState(false);
@@ -225,7 +247,9 @@ export default function SettingsPage() {
     return parseSettingsPayload(payload);
   }, []);
 
+  const loadEpoch = useRef(0);
   const load = useCallback(async () => {
+    const epoch = ++loadEpoch.current;
     setLoading(true);
     setAccessDenied(null);
     try {
@@ -237,6 +261,7 @@ export default function SettingsPage() {
         readJson(settingsResponse),
         readJson(meResponse) as Promise<MePayload>,
       ]);
+      if (epoch !== loadEpoch.current) return;
       if (meResponse.ok) {
         setRole(typeof me.role === "string" ? me.role : null);
         setDisplayName(typeof me.displayName === "string" ? me.displayName : null);
@@ -265,19 +290,26 @@ export default function SettingsPage() {
       setSnapshot(parseSettingsPayload(settingsPayload));
       setError(null);
     } catch (loadError) {
-      setError(loadError instanceof Error ? loadError.message : "تعذّر تحميل الإعدادات.");
+      if (epoch === loadEpoch.current) setError(loadError instanceof Error ? loadError.message : "تعذّر تحميل الإعدادات.");
     } finally {
-      setLoading(false);
+      if (epoch === loadEpoch.current) setLoading(false);
     }
   }, []);
 
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => { void load(); }, [load, readerPolicy]);
+
+  useEffect(() => {
+    if (categories.length && !categories.includes(selectedCategory)) setSelectedCategory(categories[0]!);
+  }, [categories, selectedCategory]);
 
   const searchResults = useMemo(() => {
-    if (!query.trim()) return definitionsInCategory(selectedCategory);
+    if (!query.trim()) {
+      return definitionsInCategory(selectedCategory).filter((definition) => allowedDefinitionKeys.has(definition.key));
+    }
     const visible = new Set(categories);
-    return searchDefinitions(query).filter((definition) => visible.has(definition.category));
-  }, [categories, query, selectedCategory]);
+    return searchDefinitions(query).filter((definition) =>
+      visible.has(definition.category) && allowedDefinitionKeys.has(definition.key));
+  }, [categories, query, selectedCategory, allowedDefinitionKeys]);
 
   const openEditor = (definition: SettingDefinition, mode: EditMode) => {
     const current = snapshot.values[definition.key] ?? definition.defaultValue;
@@ -387,11 +419,6 @@ export default function SettingsPage() {
     }
   }, [backupRunning]);
 
-  const effectiveRole = session?.role ?? role;
-  const isAdminRole = effectiveRole === "admin";
-  const isVerifiedOwner = (session?.isOwner === true || (session?.isOwner === undefined && meIsOwner)) && isAdminRole;
-  const effectivePerms = session?.effectivePermissions ?? meEffectivePermissions;
-
   const hasPerm = useCallback(
     (key: string, fallback = false) => {
       if (isVerifiedOwner) return true;
@@ -429,8 +456,14 @@ export default function SettingsPage() {
     [effectiveRole, canEditFinance, canEditOperational],
   );
 
+  useEffect(() => {
+    if (editor && (!allowedDefinitionKeys.has(editor.definition.key) || !canEditCategory(editor.definition.category))) {
+      setEditor(null);
+    }
+  }, [editor, allowedDefinitionKeys, canEditCategory]);
+
   const canViewHistory =
-    isAdminRole && roleCan(effectiveRole, "settings.view_history") && canViewSettings;
+    isAdminRole && roleCan(effectiveRole, "settings.view_history") && canViewSettings && canViewAudit;
 
   const headerLinks = [
     { href: "/settings", label: "الإعدادات المركزية", current: true },
@@ -561,7 +594,7 @@ export default function SettingsPage() {
                     aria-current={active ? "page" : undefined}
                     className={`flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-right text-xs font-bold transition ${active ? "bg-navy-950 text-white" : "bg-slate-50 text-slate-700 hover:bg-slate-100"}`}>
                     <span>{CATEGORY_LABEL[category]}</span>
-                    <span className={active ? "text-white/70" : "text-slate-400"}>{definitionsInCategory(category).length}</span>
+                    <span className={active ? "text-white/70" : "text-slate-400"}>{definitionsInCategory(category).filter((definition) => allowedDefinitionKeys.has(definition.key)).length}</span>
                   </button>
                 );
               })}

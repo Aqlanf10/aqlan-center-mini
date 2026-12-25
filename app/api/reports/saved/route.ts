@@ -58,6 +58,9 @@ export async function POST(request: Request) {
   if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canViewOperationalReports"))) {
     return receptionPermissionDenied("canViewOperationalReports");
   }
+  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canViewOperationalReports"))) {
+    return staffRolePermissionDenied(session.role, "canViewOperationalReports");
+  }
 
   let body: Record<string, unknown>;
   try {
@@ -125,6 +128,9 @@ export async function PATCH(request: Request) {
   if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canViewOperationalReports"))) {
     return receptionPermissionDenied("canViewOperationalReports");
   }
+  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canViewOperationalReports"))) {
+    return staffRolePermissionDenied(session.role, "canViewOperationalReports");
+  }
 
   let body: Record<string, unknown>;
   try {
@@ -179,6 +185,9 @@ export async function DELETE(request: Request) {
   if (!session) return bad("انتهت الجلسة. سجّل الدخول من جديد.", 401);
   if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canViewOperationalReports"))) {
     return receptionPermissionDenied("canViewOperationalReports");
+  }
+  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canViewOperationalReports"))) {
+    return staffRolePermissionDenied(session.role, "canViewOperationalReports");
   }
   const id = positiveId(new URL(request.url).searchParams.get("id"));
   if (!id) return bad("معرّف التقرير غير صالح.");

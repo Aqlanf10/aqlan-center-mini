@@ -8,7 +8,7 @@ import { labReadinessFor, type LabReadinessItem } from "@/lib/lab-readiness";
 import { clinicDateString, type Appointment } from "@/lib/schedule";
 import { bookAppointment } from "@/lib/book-appointment";
 import { requireSession } from "@/lib/session";
-import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
+import { canWriteOperationalPatient } from "@/lib/operational-access";
 import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import { ORTHO_RETURN_REVIEW_CODE, ORTHO_RETURN_REVIEW_MESSAGE, readOrthoReturnBooking } from "@/lib/ortho-adjustment-booking-contract";
 import { canBookOrthoAdjustmentReturn } from "@/lib/ortho-adjustment-booking-authority";
@@ -45,10 +45,8 @@ async function withLabReadiness(list: Appointment[], date: string): Promise<(App
 export async function GET(request: Request) {
   const session = await requireSession();
   if (!session) return denied();
-  if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canViewAppointments"))) {
-    return receptionPermissionDenied("canViewAppointments");
-  }
-  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canViewAppointments"))) {
+  if (!["reception", "doctor", "admin"].includes(session.role) ||
+      !(await hasLiveStaffRolePermission(session, "canViewAppointments"))) {
     return staffRolePermissionDenied(session.role, "canViewAppointments");
   }
   const date = new URL(request.url).searchParams.get("date") ?? "";
@@ -57,25 +55,26 @@ export async function GET(request: Request) {
   }
   try {
     const list = await listAppointmentsByDate(date);
+    const canViewLab = await hasLiveStaffRolePermission(session, "canViewLabOrders");
+    const projected = (rows: Appointment[]) => canViewLab ? withLabReadiness(rows, date) : Promise.resolve(rows);
     /* صلاحيات الوكيل المساعد: الطبيب بلا منحٍ صريح يرى مواعيده ومواعيد مرضاه
        والمواعيد غير المسندة — لا جدول زملائه. الفلترة في الخادم بعد الجلب
        (قائمة يوم كامل بضع عشرات صفوف) لا في الشاشة. */
     if (session.role === "doctor") {
       const user = await findUserByUsername(session.username).catch(() => null);
-      if (!user?.permissions?.canViewAllAppointments) {
-        const doctorPartyId = user?.partyId ?? (typeof session.partyId === "number" ? session.partyId : null);
+      if (!user || user.isActive !== true || user.id !== session.userId || user.role !== session.role ||
+        user.username.toLowerCase() !== session.username.toLowerCase() || !user.partyId) return denied();
+      if (user.permissions?.canViewAllAppointments !== true) {
+        const doctorPartyId = user.partyId;
         if (doctorPartyId) {
           const candidateIds = Array.from(new Set(list.map((a) => a.patientId)));
           const owned = await doctorOwnedPatientIds(doctorPartyId, candidateIds).catch(() => new Set<number>());
-          return appointmentListResponse(await withLabReadiness(
-            list.filter((a) => !a.doctorId || a.doctorId === doctorPartyId || owned.has(a.patientId)),
-            date,
-          ));
+          return appointmentListResponse(await projected(list.filter((a) => !a.doctorId || a.doctorId === doctorPartyId || owned.has(a.patientId))));
         }
         return appointmentListResponse([]);
       }
     }
-    return appointmentListResponse(await withLabReadiness(list, date));
+    return appointmentListResponse(await projected(list));
   } catch {
     return NextResponse.json({ message: "تعذّر تحميل مواعيد اليوم." }, { status: 500 });
   }
@@ -84,10 +83,8 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   const session = await requireSession();
   if (!session) return denied();
-  if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canCreateAppointments"))) {
-    return receptionPermissionDenied("canCreateAppointments");
-  }
-  if ((session.role === "doctor" || session.role === "admin") && !(await hasLiveStaffRolePermission(session, "canCreateAppointments"))) {
+  if (!["reception", "doctor", "admin"].includes(session.role) ||
+      !(await hasLiveStaffRolePermission(session, "canCreateAppointments"))) {
     return staffRolePermissionDenied(session.role, "canCreateAppointments");
   }
   let body: unknown;
@@ -111,6 +108,11 @@ export async function POST(request: Request) {
     /* التجاوز يُقرأ من المستخدم في القاعدة لا من الجلسة: الجلسة كوكي، والصلاحية
        قرارٌ يُغيَّر من شاشة المستخدمين فيسري فورًا لا بعد خروجٍ ودخول. */
     const actor = await findUserByUsername(session.username).catch(() => null);
+    const patientId = Number(source.patientId);
+    if (session.role === "doctor" && Number.isSafeInteger(patientId) && patientId > 0 &&
+        !await canWriteOperationalPatient(session, patientId)) {
+      return NextResponse.json({ message: "ملف المريض غير موجود." }, { status: 404 });
+    }
     /* بابٌ واحد للحجز — هو نفسه الذي يمرّ منه الوكيل الذكي. */
     const result = await bookAppointment({
       patientId: Number(source.patientId),

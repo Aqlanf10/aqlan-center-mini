@@ -91,6 +91,13 @@ describe("procurement HTTP/UI fixture, migration registration and finance postin
   const mergedReceptionPerms={...(origReceptionPerms?JSON.parse(String(origReceptionPerms)):{}),canViewInventory:true,canManageInventory:true,canRecordInventoryMovements:true};
   await db.query("UPDATE users SET permissions = $1 WHERE username='secreception'",[JSON.stringify(mergedReceptionPerms)]);
   try{
+    // Positive ordinary operation after a live grant (not a clinician-custody grant).
+    const ordinaryBefore=await counts();
+    const ordinaryRequest:RequestRevision={id:randomUUID(),version:1,branchId:"clinic",requestedBy:9999,reason:"SYN ordinary reception replenishment",proposedSupplierPartyId:null,value:null,lines:[{id:randomUUID(),itemId,quantity:"1",conversion:conversion()}]};
+    expect((await authedMutation("/api/inventory/procurement",h.sessions.reception,"POST",operation("request.submit",{document:ordinaryRequest}))).status).toBe(201);
+    const receptionRequests=await (await authedGet("/api/inventory/procurement",h.sessions.reception)).json();
+    expect(receptionRequests.items).toEqual(expect.arrayContaining([expect.objectContaining({id:ordinaryRequest.id,document:expect.objectContaining({value:null})})]));
+    expect(await counts()).toEqual(ordinaryBefore);
     const receptionAckRes=await authedMutation("/api/inventory/procurement",h.sessions.reception,"POST",operation("custody.acknowledge",{acknowledgement}));
     expect(receptionAckRes.status).toBe(403);
     expect(await receptionAckRes.json()).toEqual({code:"custody_owner_forbidden",message:"لا تملك صلاحية التصرف في عهدة طبيب آخر."});
@@ -102,6 +109,7 @@ describe("procurement HTTP/UI fixture, migration registration and finance postin
     await db.query("UPDATE users SET permissions = $1 WHERE username='secreception'",[origReceptionPerms]);
   }
 
+  expect((await authedGet("/api/inventory/procurement?view=catalog",h.sessions.reception)).status).toBe(403);
   const custodyCountsAfter=(await db.query("SELECT (SELECT COUNT(*) FROM inventory_transfer_acknowledgements WHERE transfer_id=$1)::int AS acks,(SELECT COUNT(*) FROM custody_usage_events WHERE location_id=$2)::int AS usages,(SELECT COUNT(*) FROM custody_stocktakes WHERE location_id=$2)::int AS stocktakes,(SELECT COUNT(*) FROM custody_package_closures WHERE location_id=$2)::int AS closures",[transfer.id,custodyLocation])).rows[0];
   expect(custodyCountsAfter).toEqual(custodyCountsBefore);
 

@@ -46,6 +46,12 @@ export interface DoctorPermissions extends WorkspaceLimits {
   canViewHrDirectory?: boolean;
   canManageHrAttendance?: boolean;
   canViewSettings?: boolean;
+  canUseMessages?: boolean;
+  canUseTasks?: boolean;
+  canMarkRecall?: boolean;
+  canManageLabAccounting?: boolean;
+  canRecordPlanConsent?: boolean;
+  canLinkOrthoAgreement?: boolean;
   /** صلاحيات إضافية قابلة للتفويض عبر جميع الأدوار الستة (تحفظ الافتراضي القائم). */
   canExportData?: boolean;
   canCancelAppointments?: boolean;
@@ -219,6 +225,12 @@ export const RECEPTION_PERMISSIONS: DoctorPermissions = {
   canViewHrDirectory: false,
   canManageHrAttendance: false,
   canViewSettings: false,
+  canUseMessages: true,
+  canUseTasks: true,
+  canMarkRecall: true,
+  canManageLabAccounting: true,
+  canRecordPlanConsent: true,
+  canLinkOrthoAgreement: true,
   canViewAllPatients: true,
   canAddPatient: true,
   canEditPatient: false,

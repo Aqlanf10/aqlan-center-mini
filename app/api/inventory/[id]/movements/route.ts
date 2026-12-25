@@ -37,6 +37,9 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   if ((session.role === "doctor" || session.role === "admin") && !(await hasLiveStaffRolePermission(session, "canRecordInventoryMovements"))) {
     return staffRolePermissionDenied(session.role, "canRecordInventoryMovements");
   }
+  if (!(await hasLiveStaffRolePermission(session, "canViewInventory"))) {
+    return staffRolePermissionDenied(session.role, "canViewInventory");
+  }
   const { id: rawId } = await context.params;
   const itemId = Number(rawId);
   if (!Number.isInteger(itemId) || itemId <= 0 || itemId > 2_147_483_647) {
@@ -208,7 +211,8 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     if (!result.ok) {
       return NextResponse.json({ message: result.message }, { status: 409 });
     }
-    return NextResponse.json({ ...result, movement: inventoryMovementForRead(result.movement, isAdmin(session.role)) }, { status: 201 });
+    const pricesAllowed = isAdmin(session.role) && await hasLiveStaffRolePermission(session, "canViewInventoryValue");
+    return NextResponse.json({ ...result, movement: inventoryMovementForRead(result.movement, pricesAllowed) }, { status: 201 });
   } catch {
     return NextResponse.json({ message: "تعذّر تسجيل الحركة. أعد المحاولة." }, { status: 500 });
   }

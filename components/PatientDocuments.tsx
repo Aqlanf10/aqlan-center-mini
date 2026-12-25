@@ -78,8 +78,15 @@ interface PatientDocumentsProps {
 }
 
 export function PatientDocuments(props: PatientDocumentsProps) {
-  // Patient navigation must discard selected files, previews and pending UI state.
-  return <PatientDocumentsForPatient key={props.patientId} {...props} />;
+  const session = useSession();
+  const role = session?.role;
+  const mayRead = session?.effectivePermissions?.canViewPatients !== false && (role === "admin"
+    ? session?.effectivePermissions?.canViewXrays !== false
+    : role === "doctor" && (session?.effectivePermissions?.canViewXrays ?? session?.permissions?.canViewXrays) === true);
+  if (!mayRead) return <p role="status" className="rounded-xl border border-slate-200 p-4 text-sm">عرض المستندات غير مفعّل لحسابك.</p>;
+  // Retire previous principal/grants and all displayed document data, not only patient navigation.
+  const authority = JSON.stringify([props.patientId, session?.username, role, session?.permissions, session?.effectivePermissions]);
+  return <PatientDocumentsForPatient key={authority} {...props} />;
 }
 
 function PatientDocumentsForPatient({
@@ -90,9 +97,10 @@ function PatientDocumentsForPatient({
   onPhotoChange,
 }: PatientDocumentsProps) {
   const session = useSession();
-  const admin = isAdmin(session?.role);
-  const mayEditImage = admin || (session?.role === "doctor" &&
-    session.permissions?.canViewXrays === true && session.permissions?.canUploadXrays === true);
+  const admin = isAdmin(session?.role) && session?.effectivePermissions?.canEditPatient !== false;
+  const mayUpload = session?.role === "admin" ? session.effectivePermissions?.canUploadXrays !== false
+    : session?.role === "doctor" && (session.effectivePermissions?.canUploadXrays ?? session.permissions?.canUploadXrays) === true;
+  const mayEditImage = mayUpload && (admin || session?.role === "doctor");
   const today = clinicDateString(new Date(), CLINIC_ZONE_FALLBACK);
 
   const [documents, setDocuments] = useState<PatientDocument[]>([]);
@@ -219,7 +227,7 @@ function PatientDocumentsForPatient({
     event.preventDefault();
     // The displayed selection owns the bytes; never prefer a stale alternate picker.
     const queue = pickedQueue.length > 0 ? pickedQueue : picked ? [picked] : [];
-    if (queue.length === 0 || busy) return;
+    if (!mayUpload || queue.length === 0 || busy) return;
     setBusy(true);
     setError(null);
     setStatusMessage(null);
@@ -639,6 +647,7 @@ function PatientDocumentsForPatient({
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
+            disabled={!mayUpload}
             onClick={() => setShowConsentModal(true)}
             className="flex items-center gap-1.5 rounded-xl bg-navy-900 px-3.5 py-1.5 text-xs font-bold text-white shadow-xs hover:bg-navy-800 active:scale-95 transition-all"
           >
@@ -663,7 +672,7 @@ function PatientDocumentsForPatient({
         </div>
       </div>
 
-      <form onSubmit={upload} className="mb-3 rounded-2xl border border-slate-200 bg-white p-3">
+      {mayUpload && <form onSubmit={upload} className="mb-3 rounded-2xl border border-slate-200 bg-white p-3">
         <div className="mb-2 flex flex-wrap items-end gap-2">
           <label className="min-w-[7rem]">
             <span className="mb-1 block text-[10px] font-bold text-slate-500">النوع</span>
@@ -783,7 +792,7 @@ function PatientDocumentsForPatient({
             {busy ? "جارٍ الرفع…" : "ارفع"}
           </button>
         </div>
-      </form>
+      </form>}
 
       {loading && documents.length === 0 ? (
         <p className="rounded-2xl border border-slate-200 bg-white p-6 text-center text-sm text-slate-400">جارٍ التحميل…</p>
@@ -882,7 +891,7 @@ function PatientDocumentsForPatient({
                   </span>
                 ) : admin ? (
                   <div className="mr-auto flex items-center gap-2">
-                    <button type="button" onClick={() => openReplaceModal(document)} disabled={busy || !ready}
+                    <button type="button" onClick={() => openReplaceModal(document)} disabled={busy || !ready || !mayUpload}
                       data-testid={`doc-replace-btn-${document.id}`}
                       className="text-[11px] font-bold text-indigo-700 hover:text-indigo-900 hover:underline disabled:opacity-40">
                       استبدال
@@ -999,7 +1008,7 @@ function PatientDocumentsForPatient({
                 </a>
                 {admin && !viewing.removedAt ? (
                   <>
-                    <button type="button" onClick={() => openReplaceModal(viewing)} disabled={busy || !ready}
+                    <button type="button" onClick={() => openReplaceModal(viewing)} disabled={busy || !ready || !mayUpload}
                       data-testid={`doc-viewer-replace-btn-${viewing.id}`}
                       className="rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-bold text-indigo-800 hover:bg-indigo-100 disabled:opacity-40">
                       استبدال

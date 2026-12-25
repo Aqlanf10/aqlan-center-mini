@@ -287,6 +287,9 @@ export async function DELETE(request: Request, context: { params: Promise<{ id: 
 
   try {
     const found = await getDocumentForDownload(id);
+    if (!found || !(await canAccessPatient(session, found.document.patientId, "canViewXrays"))) {
+      return NextResponse.json({ message: "المستند غير متاح." }, { status: 403, headers: NO_STORE });
+    }
     const result = await removeDocument({ id, actor: session.username, note });
     if (!result.ok) return NextResponse.json({ message: result.message }, { status: 409 });
     void recordAudit({

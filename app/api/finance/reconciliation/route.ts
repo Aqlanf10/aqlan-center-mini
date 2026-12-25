@@ -13,7 +13,7 @@ export async function GET(req: NextRequest) {
   if (!canViewFinancialReports(session.role)) {
     return NextResponse.json({ message: "المطابقة المالية للإدارة والمحاسب المخوّل فقط." }, { status: 403 });
   }
-  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canViewClinicFinance"))) {
+  if ((session.role === "admin" || session.role === "accountant") && !(await hasLiveStaffRolePermission(session, "canViewClinicFinance"))) {
     return staffRolePermissionDenied(session.role, "canViewClinicFinance");
   }
 

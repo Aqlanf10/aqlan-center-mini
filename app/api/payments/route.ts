@@ -36,11 +36,22 @@ export async function GET(request: Request) {
   ) {
     return staffRolePermissionDenied(session.role, "canViewClinicFinance");
   }
+  if (session.role === "cashier" && session.financeAccess?.viewPatientLedger === false) {
+    return staffRolePermissionDenied(session.role, "viewPatientLedger");
+  }
   const requested = new URL(request.url).searchParams.get("date") ?? "";
   const date = DATE_PATTERN.test(requested)
     ? requested : clinicDateString(new Date(), CLINIC_TIME_ZONE);
   try {
-    return NextResponse.json({ date, payments: await listPaymentsByDate(date) });
+    const canReadDetails = session.role === "admin"
+      ? await hasLiveStaffRolePermission(session, "canViewPatientPayments")
+      : session.role !== "accountant" || session.financeAccess?.viewPatientLedger !== false;
+    if (!canReadDetails) {
+      // Daily receipt enumeration is a patient-level disclosure; aggregate
+      // financial reports remain available under their independent grant.
+      return staffRolePermissionDenied(session.role, session.role === "admin" ? "canViewPatientPayments" : "viewPatientLedger");
+    }
+    return NextResponse.json({ date, payments: await listPaymentsByDate(date) }, { headers: { "Cache-Control": "private, no-store" } });
   } catch {
     return NextResponse.json({ message: "تعذّر تحميل المقبوضات." }, { status: 500 });
   }

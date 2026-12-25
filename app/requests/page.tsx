@@ -1,4 +1,5 @@
 "use client";
+import { useSession } from "@/components/SessionProvider";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useClinicName, useSetting } from "@/components/SettingsProvider";
@@ -35,6 +36,10 @@ function todayLocal(): string {
 }
 
 export default function RequestsPage() {
+  const session = useSession();
+  const canView = session?.effectivePermissions?.canViewAppointments !== false;
+  const canEdit = session?.effectivePermissions?.canEditAppointments !== false;
+  const canConfirm = canEdit && session?.effectivePermissions?.canCreateAppointments !== false;
   const CLINIC_NAME = useClinicName();
   const clinicPhone = useSetting("clinic.phone");
   const [requests, setRequests] = useState<BookingRequest[]>([]);
@@ -64,7 +69,7 @@ export default function RequestsPage() {
     }
   }, []);
 
-  useEffect(() => { void load(true); }, [load]);
+  useEffect(() => { void load(true); }, [load, canView]);
   useEffect(() => {
     const tick = setInterval(() => setNow(new Date()), 30_000);
     const poll = setInterval(() => { void load(false); }, REFRESH_MS);
@@ -143,6 +148,7 @@ export default function RequestsPage() {
 
   const oldest = useMemo(() => (requests[0] ? minutesSince(requests[0].createdAt, now) : 0), [requests, now]);
 
+  if (!canView) return <main className="mx-auto max-w-3xl p-4" role="status">ليست لديك صلاحية عرض طلبات المرضى.</main>;
   return (
     <main className="mx-auto max-w-3xl p-4 pb-24">
       <PageHeader
@@ -205,24 +211,24 @@ export default function RequestsPage() {
                   ) : null}
                 </div>
                 <div className="flex shrink-0 gap-1.5">
-                  <button
+                  {canConfirm ? <button
                     onClick={() => openConfirm(request)}
                     disabled={busy}
                     className="rounded-xl bg-navy-800 px-4 py-2 text-xs font-bold text-white disabled:opacity-30"
                   >
                     حدّد موعدًا
-                  </button>
-                  <button
+                  </button> : null}
+                  {canEdit ? <button
                     onClick={() => reject(request.id)}
                     disabled={busy}
                     className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-slate-600 disabled:opacity-30"
                   >
                     إغلاق
-                  </button>
+                  </button> : null}
                 </div>
               </div>
 
-              {openId === request.id ? (
+              {canConfirm && openId === request.id ? (
                 <div className="mt-3 rounded-xl border border-slate-200 bg-slate-50 p-3">
                   <div className="flex flex-wrap gap-2">
                     <label className="flex-1">

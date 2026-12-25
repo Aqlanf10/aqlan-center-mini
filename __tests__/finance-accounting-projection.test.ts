@@ -2,6 +2,7 @@ import type { ReactElement, ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import FinancePage from "./helpers/render-finance-workspace";
 import { FinanceKpis } from "../components/finance/FinanceKpis";
+import { CashShiftTab } from "../components/finance/CashShiftTab";
 import { AccountingReportsTab } from "../components/finance/AccountingReportsTab";
 import type { Role } from "../lib/roles";
 
@@ -412,5 +413,29 @@ describe("optional finance feeds omitted by existing permissions", () => {
       return typeof child === "string" ? child : child?.props.children;
     });
     expect(messages).toEqual([]);
+  });
+});
+
+describe("live shift UI detail and operation separation", () => {
+  it("hides withdrawn cashier receipt rows and retains the permitted expense view", async () => {
+    hooks.session = { username: "synthetic-cashier", role: "cashier", permissions: { financeAccess: { operateShift: true, collectPayments: true, viewPatientLedger: true } } };
+    const payment = { id: 9, patientName: "Synthetic private patient" };
+    const expense = { id: 8, payeeText: "Synthetic expense" };
+    shiftReply = async () => response({ ...cashPayload(), payments: [payment], expenses: [expense] });
+    render(); await settle();
+    expect(render().find(element => element.type === CashShiftTab)?.props).toMatchObject({ showPaymentRows: true, payments: [payment] });
+    hooks.session.permissions.financeAccess.viewPatientLedger = false;
+    // Even if a late server response includes an old receipt, the current UI
+    // scope must never redisplay it after revocation.
+    render(); await settle();
+    expect(render().find(element => element.type === CashShiftTab)?.props).toMatchObject({ showPaymentRows: false, payments: [], showExpenseRows: true, expenses: [expense] });
+    expect(cashProps()).toMatchObject({ showPatientBalances: false, canCollect: true, showShiftDetails: true });
+  });
+  it("keeps status-only cashier collection operational without fabricated financial totals", async () => {
+    hooks.session = { username: "synthetic-cashier", role: "cashier", permissions: { financeAccess: { operateShift: false, collectPayments: true } } };
+    shiftReply = async () => response({ open: { id: 91001 } });
+    render(); await settle();
+    expect(cashProps()).toMatchObject({ canCollect: true, canShift: false, showShiftDetails: false, shiftReadState: "ready", shiftTotals: null, expenseTotals: null, expectedInBox: null });
+    expect(render().find(element => element.type === CashShiftTab)?.props).toMatchObject({ showShiftDetails: false, showPaymentRows: false, showExpenseRows: false, payments: [], expenses: [] });
   });
 });

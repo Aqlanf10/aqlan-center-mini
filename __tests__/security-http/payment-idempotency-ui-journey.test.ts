@@ -104,11 +104,15 @@ describe("نافذة التحصيل — سندٌ واحد مهما أُعيد ا
     const { context, page } = await openCollect();
     const keys: string[] = [];
     let dropped = false;
+    const committed: { receipt?: { id: number; receiptNumber: string } } = {};
     await page.route("**/api/payments", async (route) => {
+      if (route.request().method() !== "POST") { await route.continue(); return; }
       keys.push(route.request().headers()["idempotency-key"] ?? "");
       if (!dropped) {
         dropped = true;
-        await route.fetch(); // الخادم يسجّل الدفعة فعلًا…
+        const response = await route.fetch(); // الخادم يسجّل الدفعة فعلًا…
+        expect(response.status()).toBe(201);
+        committed.receipt = await response.json();
         await route.abort("failed"); // …والمتصفح لا يصله الرد.
         return;
       }
@@ -123,15 +127,31 @@ describe("نافذة التحصيل — سندٌ واحد مهما أُعيد ا
       await dialog.getByRole("button", { name: "إعادة التحقق من العملية السابقة" }).waitFor();
       expect(await paymentsCount()).toBe(before + 1); // سُجّل رغم انقطاع الرد
 
-      const replay = page.waitForResponse((response) => response.url().endsWith("/api/payments"));
+      const ledgerBeforeReplay = await (await context.request.get(`${baseUrl}/api/patients/${patientId}/ledger`)).json();
+      const paymentRows = () => db.query("SELECT id, receipt_number, amount_minor, currency FROM payments WHERE patient_id=$1 ORDER BY id", [patientId]).then(result => result.rows);
+      const rowsBeforeReplay = await paymentRows();
+      const replay = page.waitForResponse((response) => response.url().endsWith("/api/payments") && response.request().method() === "POST");
       await dialog.getByRole("button", { name: "إعادة التحقق من العملية السابقة" }).click();
-      expect((await replay).status()).toBe(200); // إعادة (replay) لا سند جديد (201)
+      const replayResponse = await replay;
+      expect(replayResponse.status()).toBe(200); // إعادة (replay) لا سند جديد (201)
+      expect(committed.receipt).toBeDefined();
+      expect(await replayResponse.json()).toMatchObject({ id: committed.receipt!.id, receiptNumber: committed.receipt!.receiptNumber });
       await dialog.waitFor({ state: "hidden" });
 
       expect(await paymentsCount()).toBe(before + 1);
       expect(keys).toHaveLength(2);
       expect(keys[0]).toMatch(/^[A-Za-z0-9._:-]{8,128}$/);
       expect(keys[1]).toBe(keys[0]);
+      expect(await paymentRows()).toEqual(rowsBeforeReplay);
+      expect(await (await context.request.get(`${baseUrl}/api/patients/${patientId}/ledger`)).json()).toEqual(ledgerBeforeReplay);
+      // A separate, deliberate payment must remain a separate operation.
+      await page.getByRole("button", { name: "قبض دفعة", exact: true }).click();
+      await dialog.getByLabel("المبلغ").fill("4321");
+      await dialog.getByRole("button", { name: "سجّل الدفعة واطبع السند" }).click();
+      await dialog.waitFor({ state: "hidden" });
+      expect(await paymentsCount()).toBe(before + 2);
+      expect(keys).toHaveLength(3);
+      expect(keys[2]).not.toBe(keys[0]);
     } finally {
       await context.close();
     }
@@ -140,6 +160,9 @@ describe("نافذة التحصيل — سندٌ واحد مهما أُعيد ا
   it("نقرٌ مزدوج سريع ⇒ طلبٌ واحد وسندٌ واحد", async () => {
     const { context, page } = await openCollect();
     const requests: Request[] = [];
+    let release!: () => void;
+    const delayed = new Promise<void>(resolve => { release = resolve; });
+    await page.route("**/api/payments", async route => { if (route.request().method() === "POST") await delayed; await route.continue(); });
     page.on("request", (request) => {
       if (request.url().endsWith("/api/payments") && request.method() === "POST") requests.push(request);
     });
@@ -147,12 +170,18 @@ describe("نافذة التحصيل — سندٌ واحد مهما أُعيد ا
       const before = await paymentsCount();
       const dialog = page.getByRole("dialog", { name: "تحصيل دفعة" });
       await dialog.getByLabel("المبلغ").fill("777");
-      await dialog.getByRole("button", { name: "سجّل الدفعة واطبع السند" }).dblclick();
+      const submit = dialog.getByRole("button", { name: "سجّل الدفعة واطبع السند" });
+      await submit.dblclick();
+      await expect.poll(() => requests.length).toBe(1);
+      expect(await paymentsCount()).toBe(before);
+      release();
       await dialog.waitFor({ state: "hidden" });
       expect(await paymentsCount()).toBe(before + 1);
+      expect(requests).toHaveLength(1);
       const distinctKeys = new Set(requests.map((request) => request.headers()["idempotency-key"]));
       expect(distinctKeys.size).toBe(1);
     } finally {
+      release();
       await context.close();
     }
   }, 120_000);
@@ -163,6 +192,7 @@ describe("نافذة التحصيل — سندٌ واحد مهما أُعيد ا
     const bodies: string[] = [];
     let failFirst = true;
     await page.route("**/api/payments", async (route) => {
+      if (route.request().method() !== "POST") { await route.continue(); return; }
       keys.push(route.request().headers()["idempotency-key"] ?? "");
       bodies.push(route.request().postData() ?? "");
       if (failFirst) {

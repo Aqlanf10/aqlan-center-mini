@@ -163,3 +163,25 @@ it("attaches an already-arrived referral case without a duplicate arrival audit"
   expect(await db.listAppointmentStatusLog(f.appointment)).toEqual([]);
   expect((await db.getPool().query("SELECT id FROM audit_log WHERE action = 'referral.arrive' AND entity_id = (SELECT patient_id FROM appointments WHERE id = $1)::text", [f.appointment])).rows).toEqual([]);
 });
+
+it("checks the locked planned-patient authorization before writing attendance or visits", async () => {
+  const f = await fixture();
+  const { rows: [before] } = await observer.query(
+    "SELECT patient_id, status FROM appointments WHERE id=$1", [f.appointment]);
+  const denied = await db.startVisitFromPlannedVisit({
+    plannedVisitId: f.planned, actor: "synthetic-scoped-doctor",
+    authorizePatient: async (patientId, client) => {
+      expect(patientId).toBe(before.patient_id);
+      const { rows } = await client.query("SELECT id FROM planned_visits WHERE id=$1", [f.planned]);
+      expect(rows).toHaveLength(1);
+      return false;
+    },
+  });
+  expect(denied).toBeNull();
+  const { rows: [after] } = await observer.query("SELECT patient_id,status FROM appointments WHERE id=$1", [f.appointment]);
+  expect(after).toEqual(before);
+  expect((await observer.query("SELECT id FROM visits WHERE planned_visit_id=$1", [f.planned])).rows).toEqual([]);
+  expect(await db.startVisitFromPlannedVisit({
+    plannedVisitId: f.planned, actor:"synthetic-authorized", authorizePatient: async id => id === before.patient_id,
+  })).toHaveProperty("id");
+});

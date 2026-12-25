@@ -15,12 +15,8 @@ export async function DELETE(_request: Request, context: { params: Promise<{ id:
   if (!isAdmin(session.role)) {
     return NextResponse.json({ message: "إلغاء الحجب للمدير وحده." }, { status: 403 });
   }
-  const [canEditAppointments, canEditOperationalSettings] = await Promise.all([
-    hasLiveStaffRolePermission(session, "canEditAppointments"),
-    hasLiveStaffRolePermission(session, "canEditOperationalSettings"),
-  ]);
-  if (!canEditAppointments && !canEditOperationalSettings) {
-    return staffRolePermissionDenied(session.role, "canEditAppointments");
+  if (!(await hasLiveStaffRolePermission(session, "canManageProviderBlocks"))) {
+    return staffRolePermissionDenied(session.role, "canManageProviderBlocks");
   }
   const { id } = await context.params;
   if (!/^\d+$/.test(id)) {

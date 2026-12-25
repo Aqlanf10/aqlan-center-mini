@@ -4,8 +4,8 @@ import { RECEPTION_PERMISSION_SPECS } from "../lib/reception-permissions-catalog
 import { ROLE_PERMISSION_SPECS } from "../lib/staff-role-permissions-catalog";
 
 describe("Classic staff permissions workspace presentation", () => {
-  it("presents the same ten sections, in order, with every existing Mini grant shown once", () => {
-    const expected = ["patients", "appointments", "visits", "clinical", "lab", "finance", "reports", "inventory", "hr", "settings"];
+  it("presents the eleven sections, in order, with every existing Mini grant shown once", () => {
+    const expected = ["patients", "appointments", "visits", "clinical", "lab", "finance", "reports", "inventory", "hr", "messages", "settings"];
     expect(CLASSIC_PERMISSION_SECTIONS.map(([id]) => id)).toEqual(expected);
     for (const list of [RECEPTION_PERMISSION_SPECS, ...Object.values(ROLE_PERMISSION_SPECS)]) {
       const sections = classicPermissionSections<{ moduleId: string; key: string }>(list);

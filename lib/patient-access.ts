@@ -5,6 +5,7 @@ import { financeAccessFor } from "./finance-permissions";
 import { hasLiveReceptionPermission } from "./reception-permissions-server";
 import { hasLiveStaffRolePermission } from "./staff-role-permissions-server";
 import { canViewMoney } from "./roles";
+import { extractRawUserPermissions } from "./effective-staff-access";
 
 /** حارس مشترك للبيانات الطبية والطباعة؛ فشل القراءة أو غياب الربط لا يفتح ملفًا. */
 export async function canAccessPatient(
@@ -14,6 +15,7 @@ export async function canAccessPatient(
   client?: DbClient,
   ownershipLockMode?: "nowait",
   cephAction?: "read" | "write" | "print",
+  accessIntent?: "write",
 ): Promise<boolean> {
   if (client && session.expiresAt < Date.now()) return false;
   if (session.role === "admin") {
@@ -26,8 +28,12 @@ export async function canAccessPatient(
             ? "canEditPlans"
             : permission === "canViewPatientPayments"
               ? "canViewPatientPayments"
-              : "canViewPatients";
-    const allowed = await hasLiveStaffRolePermission(session, adminPerm, client);
+              : permission === "canViewXrays" || permission === "canUploadXrays"
+                ? permission
+                : "canViewPatients";
+    const allowed = await hasLiveStaffRolePermission(session, adminPerm, client) &&
+      (!(permission === "canViewXrays" || permission === "canUploadXrays") ||
+        await hasLiveStaffRolePermission(session, "canViewPatients", client));
     return allowed && (!client || session.expiresAt >= Date.now());
   }
   // Reception may upload external documents when permitted, but never read clinical media.
@@ -61,6 +67,8 @@ export async function canAccessPatient(
   try {
     const user = client ? await findUserByUsername(session.username, client) : await findUserByUsername(session.username);
     if (!user || !user.isActive || (client && session.expiresAt < Date.now())) return false;
+    // The all-patient switch enlarges scope; it cannot override the master read deny.
+    if (extractRawUserPermissions(user)?.canViewPatients === false) return false;
     if (permission && user.permissions?.[permission] !== true) return false;
     if (cephAction && (
       user.permissions?.blockOrthoWorkspaceRead === true ||
@@ -69,7 +77,10 @@ export async function canAccessPatient(
     )) return false;
     // An all-patient grant never substitutes for a current clinician linkage.
     if (!user.partyId) return false;
-    if (user.permissions?.canViewAllPatients === true) return true;
+    // Explicit write grants never inherit the broader all-patient READ scope.
+    const explicitWrite = permission === "canEditPatient" || permission === "canEditPlans" ||
+      permission === "canUploadXrays" || cephAction === "write" || accessIntent === "write";
+    if (!explicitWrite && user.permissions?.canViewAllPatients === true) return true;
     const allowed = await (client ? (ownershipLockMode ? doctorOwnsPatient(user.partyId, patientId, client, ownershipLockMode) : doctorOwnsPatient(user.partyId, patientId, client)) : doctorOwnsPatient(user.partyId, patientId));
     return allowed && (!client || session.expiresAt >= Date.now());
   } catch (error) {

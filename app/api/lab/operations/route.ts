@@ -111,6 +111,10 @@ export async function POST(request: Request) {
       await client.query("ROLLBACK");
       return NextResponse.json({ message: "انتهت الجلسة أو لا تملك الصلاحية." }, { status: 403, headers: NO_STORE });
     }
+    if (!(await hasLiveStaffRolePermission(active, "canEditLabOrders", client))) {
+      await client.query("ROLLBACK");
+      return staffRolePermissionDenied(active.role, "canEditLabOrders");
+    }
     const { rows: userRows } = await client.query<{ id: number; display_name: string | null }>(
       `SELECT id, display_name FROM users WHERE username = $1 AND is_active = TRUE`,
       [active.username],
@@ -125,19 +129,16 @@ export async function POST(request: Request) {
         ? await hasLiveStaffRolePermission(active, "canCancelLabOrders", client)
         : false;
     const mayBookAppointment =
-      active.role === "reception"
-        ? await hasLiveReceptionPermission(active, "canCreateAppointments", client)
-        : true;
+      await hasLiveStaffRolePermission(active, "canCreateAppointments", client);
     const actor: LabCustodyActor = {
       userId: userRow.id,
       username: active.username,
       displayName: userRow.display_name ?? active.username,
       role: active.role,
-      isOwner: active.role === "admin",
       mayCloseClinical: active.role === "admin" || active.role === "doctor",
       mayCancelOrder,
       mayBookAppointment,
-      mayResolveOwnerExceptions: active.role === "admin",
+      mayResolveOwnerExceptions: active.role === "admin" && await hasLiveStaffRolePermission(active, "canResolveLabExceptions", client),
       canAccessPatient: async (patientId) => canAccessPatient(active, patientId, undefined, client, "nowait"),
     };
     const result = await dispatchLabOperationOn(client, source, actor);

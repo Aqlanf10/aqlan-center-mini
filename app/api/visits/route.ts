@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
 import { requireSession } from "@/lib/session";
+import { canWriteOperationalPatient } from "@/lib/operational-access";
 import { ActiveVisitExists, addVisit, listTodayVisits, recordAudit, startVisitFromPlannedVisit } from "@/lib/db";
 import { listReceptionHandoffs } from "@/lib/reception-handoff-db";
 import { canReadReceptionHandoff, isHandoffDate } from "@/lib/reception-handoff";
@@ -55,9 +56,10 @@ export async function POST(request: Request) {
   if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canCreateVisits"))) {
     return receptionPermissionDenied("canCreateVisits");
   }
-  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canCreateVisits"))) {
+  if ((session.role === "admin" || session.role === "doctor") && !(await hasLiveStaffRolePermission(session, "canCreateVisits"))) {
     return staffRolePermissionDenied(session.role, "canCreateVisits");
   }
+  if (!["admin", "reception", "doctor"].includes(session.role)) return failed("فتح الزيارة غير متاح لهذا الدور.", 403);
   let body: unknown;
   try {
     body = await readJsonBody(request, JSON_BODY_LIMIT_BYTES);
@@ -81,6 +83,9 @@ export async function POST(request: Request) {
         plannedVisitId: rawPlannedVisitId,
         actor: session.username,
         actorRole: session.role,
+        authorizePatient: async (patientId, client) =>
+          await hasLiveStaffRolePermission(session, "canCreateVisits", client) &&
+          await canWriteOperationalPatient(session, patientId, client),
       });
       if (started && "appointmentConflict" in started) {
         return failed("تغيّر الموعد المرتبط أو أُغلق. أعد الحجز قبل بدء الجلسة.", 409);
@@ -117,12 +122,15 @@ export async function POST(request: Request) {
   const patientId = Number.isInteger(rawPatientId) && rawPatientId > 0 ? rawPatientId : null;
 
   // الطبيب المعالج للزيارة إن تم تحديده
+  if (patientId !== null && !await canWriteOperationalPatient(session, patientId)) {
+    return failed("ملف المريض غير موجود.", 404);
+  }
+  if (session.role === "doctor" && (!session.partyId || session.partyId <= 0)) {
+    return failed("الحساب غير مرتبط بطبيب.", 403);
+  }
   const rawDoctorId = Number(source.doctorId);
-  const doctorId = Number.isInteger(rawDoctorId) && rawDoctorId > 0
-    ? rawDoctorId
-    : (session.role === "doctor" && typeof session.partyId === "number" && session.partyId > 0
-      ? session.partyId
-      : null);
+  const doctorId = session.role === "doctor" ? session.partyId! :
+    Number.isInteger(rawDoctorId) && rawDoctorId > 0 ? rawDoctorId : null;
 
   try {
     const visit = await addVisit({

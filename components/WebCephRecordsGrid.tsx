@@ -38,10 +38,12 @@ export function WebCephRecordsGrid({
 }: WebCephRecordsGridProps) {
   const session = useSession();
   const hasSession = Boolean(session?.username?.trim());
-  const canRead = hasSession && (session?.role === "admin" || session?.role === "reception"
-    || (session?.role === "doctor" && session.permissions?.canViewXrays === true));
-  const canUpload = canRead && (session?.role !== "doctor" || session.permissions?.canUploadXrays === true);
-  const permissionScope = JSON.stringify(session?.permissions ?? null);
+  const canRead = hasSession && session?.effectivePermissions?.canViewPatients !== false && (session?.role === "admin"
+    ? session.effectivePermissions?.canViewXrays !== false
+    : session?.role === "doctor" && (session.effectivePermissions?.canViewXrays ?? session.permissions?.canViewXrays) === true);
+  const canUpload = canRead && (session?.role === "admin" ? session.effectivePermissions?.canUploadXrays !== false
+    : (session?.effectivePermissions?.canUploadXrays ?? session?.permissions?.canUploadXrays) === true);
+  const permissionScope = JSON.stringify([session?.permissions ?? null, session?.effectivePermissions ?? null]);
   const owner = useMemo<Owner>(() => ({ scope: [patientId, orthoCaseId, session?.username, session?.role, permissionScope],
     active: false, ready: false, busy: false, sequence: 0,
     controller: null, timer: null, picker: null }),

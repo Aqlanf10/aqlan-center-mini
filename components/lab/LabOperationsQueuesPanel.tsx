@@ -8,10 +8,14 @@ export function LabOperationsQueuesPanel({
   onOpenCustodyDrawer,
   onBookAppointmentOrderId,
   refreshSignal = 0,
+  mayResolve = false,
+  mayResolveEscalated = false,
 }: {
   onOpenCustodyDrawer: (orderId: number, staffDirectory: LabOperationsDashboardSnapshot["staffDirectory"]) => void;
   onBookAppointmentOrderId?: (orderId: number) => void;
   refreshSignal?: number;
+  mayResolve?: boolean;
+  mayResolveEscalated?: boolean;
 }) {
   const [data, setData] = useState<LabOperationsDashboardSnapshot | null>(null);
   const [activeTab, setActiveTab] = useState<"overdue" | "arrived_unbooked" | "urgent_today">("arrived_unbooked");
@@ -305,13 +309,14 @@ export function LabOperationsQueuesPanel({
                   <input
                     type="text"
                     placeholder="ملاحظة الحل..."
+                    disabled={!mayResolve || ((ex.escalatedToOwner || ex.severity === "critical") && !mayResolveEscalated)}
                     value={resolveNoteById[ex.id] ?? ""}
                     onChange={(e) => setResolveNoteById((p) => ({ ...p, [ex.id]: e.target.value }))}
                     className="min-w-0 rounded-lg border border-slate-300 px-2 py-1 text-[11px]"
                   />
                   <button
                     type="button"
-                    disabled={busy}
+                    disabled={busy || !mayResolve || ((ex.escalatedToOwner || ex.severity === "critical") && !mayResolveEscalated)}
                     onClick={() => void handleResolveException(ex.id)}
                     className="rounded-lg bg-emerald-700 px-2.5 py-1 font-bold text-white hover:bg-emerald-800 disabled:opacity-50"
                   >

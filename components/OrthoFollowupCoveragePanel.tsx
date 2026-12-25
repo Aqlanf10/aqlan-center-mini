@@ -27,8 +27,8 @@ type Props = { patientId: number; orthoCaseId: number; onSaved: () => void };
 
 export function OrthoFollowupCoveragePanel(props: Props) {
   const session = useSession();
-  if (!session || session.role !== "admin") return null;
-  const owner = JSON.stringify([props.patientId, props.orthoCaseId, session.username, session.role]);
+  if (!session || session.role !== "admin" || session.effectivePermissions?.canViewPlans === false || session.effectivePermissions?.canViewPatientPayments === false) return null;
+  const owner = JSON.stringify([props.patientId, props.orthoCaseId, session.username, session.role, session.effectivePermissions ?? null]);
   return <CoverageEditor key={owner} {...props} actor={session.username} />;
 }
 

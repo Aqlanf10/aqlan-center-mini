@@ -1,4 +1,5 @@
 import { beforeAll, describe, expect, it } from "vitest";
+import { Client } from "pg";
 import { authedGet, authedMutation, baseUrl, harness } from "./_server";
 
 /**
@@ -137,5 +138,61 @@ describe("تفويض الإعدادات في الخادم", () => {
       __versions: { "clinic.phone": latest.__versions["clinic.phone"] },
     });
     expect(restored.status).toBe(200);
+  });
+});
+
+
+describe("إعدادات المدير المفوّض حسب الصلاحيات الفردية الحية", () => {
+  it("لا يكشف الإعدادات المالية الحساسة أو النسخ أو الطاقم، ويحفظ مرجع الصرف للمعمل وحده", async () => {
+    const client = new Client({ connectionString: h.seeded.dbUrl, ssl: false });
+    expect(["localhost", "127.0.0.1", "[::1]"]).toContain(new URL(h.seeded.dbUrl).hostname);
+    await client.connect();
+    const username = "secadmin";
+    const original = (await client.query<{ permissions: string | null }>(
+      "SELECT permissions::text FROM users WHERE username = $1", [username],
+    )).rows[0]?.permissions ?? null;
+    const restricted = {
+      ...(original ? JSON.parse(original) : {}),
+      canViewSettings: true, canViewClinicFinance: false, canEditFinanceSettings: false,
+      canViewCostPrices: true, canManageLabAccounting: true, canEditOperationalSettings: false,
+      canExportData: false, canManageUsers: false, canViewAudit: false,
+    };
+    const set = (permissions: unknown) => client.query(
+      "UPDATE users SET permissions = $1 WHERE username = $2", [JSON.stringify(permissions), username]);
+    try {
+      await set(restricted);
+      const response = await authedGet("/api/settings", h.sessions.admin);
+      expect(response.status).toBe(200);
+      expect(response.headers.get("cache-control")).toBe("private, no-store");
+      const snapshot = await response.json();
+      expect(snapshot["clinic.name"]).toBeTruthy();
+      expect(snapshot["finance.rate.SAR"]).toBeUndefined();
+      const reference = await authedGet("/api/settings?projection=lab-fx", h.sessions.admin);
+      expect(reference.status).toBe(200);
+      expect(Object.keys(await reference.json()).sort()).toEqual(["finance.base_currency", "finance.rate.SAR", "finance.rate.USD"]);
+      for (const key of ["finance.locked_before", "finance.commission_material_rate",
+        "backup.schedule_time", "backup.enabled", "workflow.doctor_financial_view", "clinic.login_photo_asset"]) {
+        expect(snapshot[key]).toBeUndefined();
+        expect(snapshot.__versions[key]).toBeUndefined();
+        expect(snapshot.__secrets[key]).toBeUndefined();
+      }
+      expect((await authedGet("/api/settings/history", h.sessions.admin)).status).toBe(403);
+      expect((await authedGet("/api/settings/material-rates", h.sessions.admin)).status).toBe(403);
+      await set({ ...restricted, canManageLabAccounting: false });
+      const revoked = await (await authedGet("/api/settings", h.sessions.admin)).json();
+      expect(revoked["finance.rate.SAR"]).toBeUndefined();
+      expect(revoked.__versions["finance.rate.SAR"]).toBeUndefined();
+      expect((await authedGet("/api/settings?projection=lab-fx", h.sessions.admin)).status).toBe(403);
+      await set({ ...restricted, canViewSettings: false, canEditOperationalSettings: true });
+      expect((await authedGet("/api/settings", h.sessions.admin)).status).toBe(403);
+      expect((await authedGet("/api/settings?projection=lab-fx", h.sessions.admin)).status).toBe(200);
+      expect((await authedGet("/api/settings?projection=lab-fx", h.sessions.doctorA)).status).toBe(403);
+      expect((await patch(h.sessions.admin, {
+        "clinic.name": "لا يجب الحفظ", __versions: { "clinic.name": null },
+      })).status).toBe(403);
+    } finally {
+      await client.query("UPDATE users SET permissions = $1 WHERE username = $2", [original, username]);
+      await client.end();
+    }
   });
 });

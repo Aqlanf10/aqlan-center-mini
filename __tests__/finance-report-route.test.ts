@@ -17,7 +17,7 @@ const findUser = vi.mocked(findUserByUsername);
 const request = () => new Request("https://synthetic.invalid/api/finance/report?from=2026-09-30&to=2026-09-01");
 function role(value: "admin" | "accountant" | "doctor" | "cashier" | "reception" | "assistant", raw: unknown = {}) {
   session.mockResolvedValue({ username: "synthetic", userId: 1, role: value, expiresAt: Date.now() + 60_000 });
-  findUser.mockResolvedValue({ permissions: parseDoctorPermissions(raw, value) } as NonNullable<Awaited<ReturnType<typeof findUserByUsername>>>);
+  findUser.mockResolvedValue({ id: 1, username: "synthetic", role: value, isActive: true, permissions: parseDoctorPermissions(raw, value), [Symbol.for("aqlan.rawUserPermissions")]: raw } as NonNullable<Awaited<ReturnType<typeof findUserByUsername>>>);
 }
 beforeEach(() => { vi.resetAllMocks(); query.mockResolvedValue(summary); });
 

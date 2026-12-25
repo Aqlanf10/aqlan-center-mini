@@ -72,6 +72,9 @@ describe("existing laboratory pricing management permission", () => {
     expect(h.has).toHaveBeenCalledWith(admin, "canViewLabOrders");
 
     h.has.mockImplementation(async (_session, perm) => perm === "canViewLabOrders");
+    expect((await GET(req("GET"))).status).toBe(403);
+    expect(h.list).not.toHaveBeenCalled();
+    h.has.mockImplementation(async (_session, perm) => perm === "canViewLabOrders" || perm === "canViewCostPrices");
     expect((await GET(req("GET"))).status).toBe(200);
     expect(h.list).toHaveBeenCalledOnce();
   });

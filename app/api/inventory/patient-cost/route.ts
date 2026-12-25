@@ -3,7 +3,7 @@ import { findUserByUsername, issuedCostForPatient } from "@/lib/db";
 import { canAccessPatient } from "@/lib/patient-access";
 import { canDoctorViewCostPrices } from "@/lib/doctor-permissions";
 import { requireSession } from "@/lib/session";
-import { hasLiveStaffRolePermission } from "@/lib/staff-role-permissions-server";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -35,6 +35,9 @@ export async function GET(request: Request) {
   // Mirror the existing CLINIC route allowlist even when called without proxy.
   if (session.role !== "admin" && session.role !== "doctor" && session.role !== "reception") {
     return privateJson({ message: "غير مصرّح لك بالوصول لهذا الملف." }, 403);
+  }
+  if (!(await hasLiveStaffRolePermission(session, "canViewInventory"))) {
+    return staffRolePermissionDenied(session.role, "canViewInventory");
   }
   const rawPatientId = new URL(request.url).searchParams.get("patientId");
   const patientId = Number(rawPatientId);

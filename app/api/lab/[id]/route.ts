@@ -18,7 +18,7 @@ import {
   updateLabOrderClinical,
 } from "@/lib/db";
 import { canHandleMoney, isAdmin } from "@/lib/roles";
-import { requireSession } from "@/lib/session";
+import { requireSession, revalidateSessionInTransaction } from "@/lib/session";
 import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
 import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import { isCurrency, parseAmount, type Currency, CLINIC_BASE_CURRENCY } from "@/lib/money";
@@ -60,7 +60,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
 
   try {
     const orderResponse = async (order: LabOrder) => {
-      const costs = session.role === "admin" || (session.role === "doctor" && (await findUserByUsername(session.username))?.permissions?.canViewCostPrices === true);
+      const costs = (session.role === "admin" && await hasLiveStaffRolePermission(session, "canViewCostPrices")) || (session.role === "doctor" && (await findUserByUsername(session.username))?.permissions?.canViewCostPrices === true);
       return NextResponse.json(costs ? order : clinicalLabOrder(order));
     };
     if (source.action === "update_clinical") {
@@ -124,8 +124,8 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
       const admin = session.role === "admin";
       const permissions = admin ? null : (await findUserByUsername(session.username))?.permissions;
       const events = visibleLabOrderEvents(await labOrderEvents(id), {
-        costs: admin || permissions?.canViewCostPrices === true,
-        expenses: admin || permissions?.canViewExpenses === true,
+        costs: admin ? await hasLiveStaffRolePermission(session, "canViewCostPrices") : permissions?.canViewCostPrices === true,
+        expenses: admin ? await hasLiveStaffRolePermission(session, "canViewExpenses") : permissions?.canViewExpenses === true,
         allPatients: admin || permissions?.canViewAllPatients === true,
       });
       return NextResponse.json({ events }, { headers: { "Cache-Control": "private, no-store" } });
@@ -136,6 +136,10 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
     if (source.action === "update_accounting" || source.action === "post" || source.action === "unpost") {
       if (!canHandleMoney(session.role)) {
         return NextResponse.json({ message: "الربط والترحيل المحاسبي للإدارة والاستقبال." }, { status: 403 });
+      }
+      if ((session.role === "admin" || session.role === "reception") &&
+        !(await hasLiveStaffRolePermission(session, "canManageLabAccounting"))) {
+        return staffRolePermissionDenied(session.role, "canManageLabAccounting");
       }
       const isPosted =
         source.action === "post"
@@ -195,6 +199,15 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
       }
 
       const updated = await updateLabOrderAccounting(id, {
+        authorize: async client => {
+          const active = await revalidateSessionInTransaction(session, client);
+          if (!active || !canHandleMoney(active.role)) return false;
+          if (active.role === "admin" || active.role === "reception") {
+            return await hasLiveStaffRolePermission(active, "canEditLabOrders", client) &&
+              await hasLiveStaffRolePermission(active, "canManageLabAccounting", client);
+          }
+          return false;
+        },
         expenseCategoryId,
         expenseAccountCode,
         payableAccountCode,
@@ -232,6 +245,9 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
     }
     // Sent work still requires an administrator to cancel; cancellation does not waive debt.
     if (status === "cancelled") {
+      if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canCancelLabOrders"))) {
+        return staffRolePermissionDenied(session.role, "canCancelLabOrders");
+      }
       const existing = await getLabOrderById(id);
       if (existing && existing.status !== "needed" && !isAdmin(session.role)) {
         return NextResponse.json(
@@ -273,6 +289,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
     return await orderResponse(updated);
   } catch (error) {
     const code = error instanceof Error ? error.message : "";
+    if (code === "lab_order_accounting_forbidden") return staffRolePermissionDenied(session.role, "canManageLabAccounting");
     if (code === "LAB_PATIENT_SCOPE_DENIED") return NextResponse.json({ message: "الإرسالية غير متاحة." }, { status: 403 });
     if (code === "lab_order_accounting_price_invalid") return NextResponse.json({ code, message: "التكلفة المعدّلة يجب أن تكون مبلغًا موجبًا؛ لا يمكن مسح الالتزام المالي من هذا الإجراء." }, { status: 400 });
     const accountingConflicts: Record<string, string> = {

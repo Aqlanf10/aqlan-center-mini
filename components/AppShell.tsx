@@ -74,10 +74,10 @@ function matchesPrefix(path: string, prefix: string): boolean {
 
 /**
  * ربط مسارات التطبيق بمفتاح الوحدة في `moduleVisibility` لفرض الإخفاء المركزي الفوري.
- * يُستثنى ملف المريض الفردي `/patients/[id]` (يدير تبويباته ReceptionWorkspace)،
- * وكذلك مسارات الدخول/الحساب/البوابة/الطباعة و`/settings/owner-setup`.
+ * مسارات الدخول/الحساب/البوابة/الطباعة و`/settings/owner-setup` مستقلة.
+ * إخفاء واجهة الوحدة لا يغيّر حراسة عمليات الخادم المفردة.
  */
-function routeModuleKeyForPath(pathname: string): ModuleVisibilityKey | null {
+function routeModuleKeyForPath(pathname: string, role?: string): ModuleVisibilityKey | null {
   const path = pathname === "/" ? "/" : pathname.replace(/\/+$/, "");
   if (
     matchesPrefix(path, "/login") ||
@@ -93,6 +93,9 @@ function routeModuleKeyForPath(pathname: string): ModuleVisibilityKey | null {
     return null;
   }
   if (matchesPrefix(path, "/settings")) return "settings";
+  // Supplier finance is an accountant finance reference; the stock module
+  // itself remains outside that role.
+  if (role === "accountant" && matchesPrefix(path, "/inventory/suppliers")) return "finance";
   if (matchesPrefix(path, "/inventory")) return "inventory";
   if (matchesPrefix(path, "/hr")) return "hr";
   if (matchesPrefix(path, "/lab")) return "lab";
@@ -106,7 +109,8 @@ function routeModuleKeyForPath(pathname: string): ModuleVisibilityKey | null {
   if (matchesPrefix(path, "/reports") || matchesPrefix(path, "/report") || matchesPrefix(path, "/executive")) {
     return "reports";
   }
-  if (path === "/patients") return "patients";
+  if (path === "/" || matchesPrefix(path, "/my-work")) return "today";
+  if (matchesPrefix(path, "/patients")) return "patients";
   return null;
 }
 
@@ -114,7 +118,7 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
   const pathname = usePathname() ?? "/";
   const router = useRouter();
   const clinicName = useClinicName();
-  const { session, applySessionAccess, refreshSession, logout } = useSessionActions();
+  const { session, applySessionAccess, setSession, logout } = useSessionActions();
 
   const restricted = isGatedRole(session?.role);
   const navCtx: NavAccessContext = useMemo(
@@ -211,7 +215,6 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
 
   const loadBadges = useCallback(async () => {
     const expectedPrincipal = activePrincipalRef.current;
-    const startEpoch = syncEpochRef.current;
     if (!canBadgeRequests && !canBadgeLab && !canBadgeMessages) {
       prevMessagesBadgeRef.current = null;
       prevUrgentBadgeRef.current = null;
@@ -232,14 +235,10 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
         const payload = (await messages.json()) as {
           unread?: number;
           urgent?: number;
-          sessionAccess?: SessionAccessPatch;
         };
         if (activePrincipalRef.current !== expectedPrincipal) return;
         next.messages = Number(payload.unread ?? 0);
         next.urgentMessages = Number(payload.urgent ?? 0);
-        if (payload.sessionAccess && startEpoch === syncEpochRef.current) {
-          applySessionAccess(payload.sessionAccess);
-        }
       }
       // نغمة الرسالة الجديدة: عند ارتفاع غير المقروء فقط لا عند أول تحميل — فمن
       // يفتح البرنامج على رسائل قديمة لا يُفاجأ بنغمة، ومن تصله رسالة وهو في
@@ -263,49 +262,51 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
     } catch {
       // العدّادات تبقى على آخر قيمة
     }
-  }, [canBadgeRequests, canBadgeLab, canBadgeMessages, applySessionAccess]);
+  }, [canBadgeRequests, canBadgeLab, canBadgeMessages]);
 
   const syncLiveAccess = useCallback(
     async (force = false) => {
       if (bare || !session) return;
+      const expectedPrincipal = `${session.username}::${session.role}`;
+      if (activePrincipalRef.current !== expectedPrincipal) return;
+      // One current request per principal. A 5s response on a slow connection
+      // must be allowed to complete even if the 4s poll fires in between.
+      // Explicit changes still appear via the next poll; server gates are live.
+      if (activeSyncControllerRef.current) return;
       const now = Date.now();
       if (!force && now - lastAccessSyncRef.current < 1_200) return;
       lastAccessSyncRef.current = now;
-      const expectedPrincipal = `${session.username}::${session.role}`;
       const epoch = ++syncEpochRef.current;
-      activeSyncControllerRef.current?.abort();
-      const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+      const controller = new AbortController();
       activeSyncControllerRef.current = controller;
-      if (restricted || !messagesModuleVisible) {
-        try {
-          const response = await fetch("/api/auth/me", {
-            cache: "no-store",
-            headers: { Accept: "application/json" },
-            ...(controller ? { signal: controller.signal } : {}),
-          });
-          if (epoch !== syncEpochRef.current || activePrincipalRef.current !== expectedPrincipal) return;
-          if (!response.ok) return;
-          const me = (await response.json()) as SessionAccessPatch;
-          if (epoch !== syncEpochRef.current || activePrincipalRef.current !== expectedPrincipal) return;
-          if (me?.username && me?.role) applySessionAccess(me);
-        } catch {
-          // Ignore transient or aborted polling failures
-        }
-        return;
-      }
+      const isCurrent = () =>
+        epoch === syncEpochRef.current && activePrincipalRef.current === expectedPrincipal;
       try {
-        const response = await fetch("/api/messages?unread=1", {
+        const useMessages = !restricted && messagesModuleVisible;
+        const response = await fetch(useMessages ? "/api/messages?unread=1" : "/api/auth/me", {
           cache: "no-store",
-          ...(controller ? { signal: controller.signal } : {}),
+          headers: { Accept: "application/json" },
+          signal: controller.signal,
         });
-        if (epoch !== syncEpochRef.current || activePrincipalRef.current !== expectedPrincipal) return;
+        if (!isCurrent()) return;
+        if (response.status === 401) {
+          // Never send logout for a stale request (that could invalidate a
+          // newer principal). The server has already rejected this session.
+          setSession(null);
+          return;
+        }
         if (!response.ok) return;
+        if (!useMessages) {
+          const me = (await response.json()) as SessionAccessPatch;
+          if (isCurrent() && me?.username && me?.role) applySessionAccess(me);
+          return;
+        }
         const payload = (await response.json()) as {
           unread?: number;
           urgent?: number;
           sessionAccess?: SessionAccessPatch;
         };
-        if (epoch !== syncEpochRef.current || activePrincipalRef.current !== expectedPrincipal) return;
+        if (!isCurrent()) return;
         if (payload.sessionAccess) {
           applySessionAccess(payload.sessionAccess);
         }
@@ -319,10 +320,12 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
           );
         }
       } catch {
-        // Ignore transient or aborted polling failures
+        // Ignore transient or aborted polling failures.
+      } finally {
+        if (activeSyncControllerRef.current === controller) activeSyncControllerRef.current = null;
       }
     },
-    [bare, session, restricted, messagesModuleVisible, applySessionAccess],
+    [bare, session, restricted, messagesModuleVisible, applySessionAccess, setSession],
   );
 
   // تاريخ المركز وساعته من توقيت الخادم المحسوم، لا من توقيت جهاز المشاهد.
@@ -367,9 +370,15 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
     setQuickMenuOpen(false);
     if (mountedPathRef.current !== pathname) {
       mountedPathRef.current = pathname;
-      if (!bare && session) void refreshSession();
+      if (!bare && session) void syncLiveAccess(true);
     }
-  }, [pathname, bare, session, refreshSession]);
+  }, [pathname, bare, session, syncLiveAccess]);
+
+  useEffect(() => () => {
+    syncEpochRef.current += 1;
+    activeSyncControllerRef.current?.abort();
+    activeSyncControllerRef.current = null;
+  }, []);
 
   // مزامنة تلقائية حيّة للصلاحيات وإظهار الوحدات في الجلسة المفتوحة دون إعادة تحميل أو تنقل
   useEffect(() => {
@@ -497,14 +506,37 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
     return <LoginPage />;
   }
 
-  const routeModuleKey = routeModuleKeyForPath(pathname);
+  const routeModuleKey = routeModuleKeyForPath(pathname, session.role);
+  const specializedSettingsGrant: Record<string, string> = {
+    "/settings/users": "canManageUsers",
+    "/settings/audit": "canViewAudit",
+    "/settings/history": "canViewAudit",
+    "/settings/finance-expenses": "canEditFinanceSettings",
+    "/settings/material-rates": "canEditFinanceSettings",
+    "/settings/laboratories": "canManageLabDirectory",
+    "/settings/lab-services": "canManageLabServices",
+    "/settings/lab-pricing": "canManageLabPricing",
+    "/settings/export": "canExportData",
+    "/settings/import": "canEditOperationalSettings",
+    "/settings/service-materials": "canEditOperationalSettings",
+    "/settings/ai": "canEditOperationalSettings",
+    "/settings/messaging": "canEditOperationalSettings",
+    "/settings/ortho-privacy": "canEditOperationalSettings",
+    "/settings/patient-portal": "canEditOperationalSettings",
+  };
+  const settingsRoute = pathname.replace(/\/+$/, "");
+  const settingsGrant = specializedSettingsGrant[settingsRoute];
+  const specializedSettingsBlocked =
+    (settingsRoute === "/settings/reset" && !isVerifiedOwner) ||
+    (Boolean(settingsGrant) && (session.role !== "admin" || !canPerm(settingsGrant, true)));
   const routeBlocked =
     !isVerifiedOwner &&
     routeModuleKey !== null &&
-    (session.moduleVisibility?.[routeModuleKey] === false ||
-      (routeModuleKey === "settings" && !isModuleVisibleInNav("settings", navCtx)));
+    (specializedSettingsBlocked || session.moduleVisibility?.[routeModuleKey] === false ||
+      ((routeModuleKey === "settings" || routeModuleKey === "messages" || routeModuleKey === "today") &&
+        !isModuleVisibleInNav(routeModuleKey, navCtx)));
   const blockedModuleLabel = routeModuleKey ? MODULE_VISIBILITY_SPEC_MAP[routeModuleKey].labelAr : "هذه الوحدة";
-  const fallbackHomeHref = nav[0]?.href ?? "/";
+  const fallbackHomeHref = nav.find((item) => routeModuleKeyForPath(item.href, session.role) !== routeModuleKey)?.href ?? "/account";
 
   const signOut = async () => {
     await logout();
@@ -877,7 +909,7 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
         onClose={() => setAiChatOpen(false)}
         onNavigate={(href, opts) => {
           const targetPath = href.split("?")[0]?.split("#")[0] ?? href;
-          const targetModule = routeModuleKeyForPath(targetPath);
+          const targetModule = routeModuleKeyForPath(targetPath, session.role);
           if (
             targetModule &&
             !isVerifiedOwner &&

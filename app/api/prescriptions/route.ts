@@ -90,7 +90,7 @@ export async function POST(request: Request) {
     return NextResponse.json({ message: draft.message }, { status: 400 });
   }
 
-  if (!(await canAccessPatient(session, draft.value.patientId))) {
+  if (!(await canAccessPatient(session, draft.value.patientId, undefined, undefined, undefined, undefined, "write"))) {
     return NextResponse.json({ message: "غير مصرّح لك بإصدار وصفة لهذا المريض." }, { status: 403 });
   }
 

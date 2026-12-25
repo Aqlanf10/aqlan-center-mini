@@ -41,7 +41,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
 
   /* حارسُ المورد قبل قراءة الجسد: الجلسةُ وحدها ليست تفويضًا على زيارةِ مريضٍ
      بعينه. وزيارةُ الطابور غير المربوطة تمرّ — الصالة مشتركة. */
-  const allowed = await authorizeVisit(session, id);
+  const allowed = await authorizeVisit(session, id, "write");
   if (!allowed.ok) {
     return NextResponse.json({ message: allowed.message }, { status: allowed.status });
   }
@@ -56,7 +56,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
   const source = (body ?? {}) as Record<string, unknown>;
   const action = typeof source.action === "string" ? source.action : "";
   if ((session.role === "admin" || session.role === "doctor")
-    && ["call", "call_again", "seat", "return", "finish"].includes(action)
+    && ["call", "call_again", "seat", "return", "finish", "clear", "link", "open_file"].includes(action)
     && !(await hasLiveStaffRolePermission(session, "canEditVisits"))) {
     return staffRolePermissionDenied(session.role, "canEditVisits");
   }
@@ -217,7 +217,7 @@ export async function DELETE(request: Request, context: { params: Promise<{ id: 
   if (!Number.isInteger(id) || id <= 0) {
     return NextResponse.json({ message: "رقم الزيارة غير صالح." }, { status: 400 });
   }
-  const deletable = await authorizeVisit(session, id);
+  const deletable = await authorizeVisit(session, id, "write");
   if (!deletable.ok) {
     return NextResponse.json({ message: deletable.message }, { status: deletable.status });
   }

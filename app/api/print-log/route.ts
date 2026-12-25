@@ -107,6 +107,16 @@ export async function POST(request: Request) {
     }
   }
 
+  if (session.role === "cashier") {
+    const viewKey = docType === "invoice" ? "canViewInvoices" : docType === "voucher" ? "canViewExpenses" : null;
+    if (viewKey && !(await hasLiveStaffRolePermission(session, viewKey))) {
+      return staffRolePermissionDenied(session.role, viewKey);
+    }
+    if (docType === "statement" && session.financeAccess?.viewPatientLedger === false) {
+      return staffRolePermissionDenied(session.role, "viewPatientLedger");
+    }
+  }
+
   try {
     if (docType === "receipt") {
       const receiptId = Number(docId);

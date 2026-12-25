@@ -8,6 +8,7 @@ import { canAccessPatient } from "@/lib/patient-access";
 import { clinicDateString } from "@/lib/schedule";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -30,6 +31,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     );
   }
 
+  if (!(await hasLiveStaffRolePermission(session, "canRecordOrthoAdjustment"))) return staffRolePermissionDenied(session.role, "canRecordOrthoAdjustment");
   const caseId = Number(id);
   if (!Number.isInteger(caseId) || caseId <= 0) {
     return NextResponse.json({ message: "رقم حالة التقويم غير صالح." }, { status: 400, headers: NO_STORE_HEADERS });
@@ -40,7 +42,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   if (!orthoCase) {
     return NextResponse.json({ message: "حالة التقويم غير موجودة." }, { status: 404, headers: NO_STORE_HEADERS });
   }
-  if (!(await canAccessPatient(session, orthoCase.patientId))) {
+  if (!(await canAccessPatient(session, orthoCase.patientId, undefined, undefined, undefined, undefined, "write"))) {
     return NextResponse.json(
       { message: "غير مصرّح لك بالوصول إلى ملف هذا المريض." },
       { status: 403, headers: NO_STORE_HEADERS },

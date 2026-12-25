@@ -441,7 +441,7 @@ export function CollectPaymentModal({
         <button
           type="button"
           onClick={() => void submit()}
-          disabled={!money.ready || !formReady || busy || money.attempt !== null || !isPositiveAmount || missingForeignTarget}
+          disabled={accessBlocked || !money.ready || !formReady || busy || money.attempt !== null || !isPositiveAmount || missingForeignTarget}
           className="w-full rounded-xl bg-brand-orange py-2.5 text-sm font-extrabold text-white disabled:opacity-50"
         >
           {busy ? "جارٍ التسجيل…" : canPrintOwnReceipts ? "سجّل الدفعة واطبع السند" : "سجّل الدفعة"}

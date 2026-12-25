@@ -196,7 +196,8 @@ describe.each(["PATCH", "POST"] as const)("%s guard precedence", (method) => {
   it("keeps canonical patient denial ahead of enum admission", async () => {
     vi.mocked(canAccessPatient).mockResolvedValue(false);
     expect((await call(method, invalidEnum)).status).toBe(403);
-    expect(canAccessPatient).toHaveBeenCalledWith(expect.objectContaining({ username: "synthetic-admin" }), 101);
+    if (method === "POST") expect(canAccessPatient).toHaveBeenCalledWith(expect.objectContaining({ username: "synthetic-admin" }), 101, undefined, undefined, undefined, undefined, "write");
+    else expect(canAccessPatient).toHaveBeenCalledWith(expect.objectContaining({ username: "synthetic-admin" }), 101);
     noWriters();
   });
   it("retains malformed JSON rejection", async () => {
@@ -259,9 +260,11 @@ describe("doctor lifecycle transaction wiring", () => {
     const { session, client } = doctorFixture(false);
     expect((await call("PATCH", { phase: "working" })).status).toBe(200);
     expect(revalidateSessionInTransaction).toHaveBeenCalledExactlyOnceWith(session, client);
-    expect(findUserByUsername).toHaveBeenCalledExactlyOnceWith(session.username, client);
+    expect(findUserByUsername).toHaveBeenCalledTimes(2);
+    expect(findUserByUsername).toHaveBeenNthCalledWith(1,session.username,client);
+    expect(findUserByUsername).toHaveBeenNthCalledWith(2,session.username,client);
     expect(canAccessPatient).toHaveBeenNthCalledWith(1, session, 101);
-    expect(canAccessPatient).toHaveBeenNthCalledWith(2, session, 101, undefined, client, "nowait");
+    expect(canAccessPatient).toHaveBeenNthCalledWith(2, session, 101, undefined, client, "nowait", undefined, "write");
     expect(setOrthoPhase).toHaveBeenCalledExactlyOnceWith(41, "working", client);
     expect(client.query.mock.calls).toEqual([["BEGIN"], ["COMMIT"]]);
     expect(client.release).toHaveBeenCalledTimes(1);

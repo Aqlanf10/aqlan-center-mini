@@ -260,6 +260,21 @@ describe("Missing-permission 403 refusals across parity API routes", () => {
     expect(mocks.returnInvoice).not.toHaveBeenCalled();
   });
 
+  it("withdraws supplier-only accountant read independently from clinic totals and returns on regrant", async () => {
+    const uri = "http://localhost/api/inventory/suppliers/finance?orderId=11111111-1111-4111-8111-111111111111";
+    const session = { userId: 9, username: "acc1", role: "accountant" };
+    mocks.session.mockResolvedValue({ ...session, financeAccess: { viewSuppliers: false } });
+    expect((await getSupplierFinance(new Request(uri))).status).toBe(403);
+    expect(mocks.readSupplierFinance).not.toHaveBeenCalled();
+    mocks.session.mockResolvedValue({ ...session, financeAccess: { viewSuppliers: true } });
+    mocks.livePerm.mockResolvedValueOnce(false);
+    expect((await getSupplierFinance(new Request(uri))).status).toBe(403);
+    expect(mocks.readSupplierFinance).not.toHaveBeenCalled();
+    mocks.readSupplierFinance.mockResolvedValueOnce({ orderId: "11111111-1111-4111-8111-111111111111", invoices: [], advances: [] });
+    expect((await getSupplierFinance(new Request(uri))).status).toBe(200);
+    expect(mocks.readSupplierFinance).toHaveBeenCalledOnce();
+  });
+
   it("returns 503 when INVENTORY_INTEGRATION_ENABLED is disabled", async () => {
     mocks.flagEnabled.mockReturnValue(false);
     mocks.session.mockResolvedValue({ userId: 1, username: "admin1", role: "admin" });
@@ -664,8 +679,14 @@ describe("Employee UI rendering & strict pricing/approval isolation", () => {
     expect(enabledAccountantHtml).toContain("/inventory/suppliers");
     expect(enabledAccountantHtml).not.toContain("/inventory/procurement/setup");
     expect(enabledAccountantHtml).not.toContain("/inventory/procurement/receiving");
+    mocks.useSession.mockReturnValue({ username: "acc1", role: "accountant", permissions: { financeAccess: { viewSuppliers: false } } });
+    expect(renderToStaticMarkup(React.createElement(InventoryOverview, { integrationEnabled: true }))).not.toContain("/inventory/suppliers");
+    expect(renderToStaticMarkup(React.createElement(SupplierFinancePanel))).toContain("supplier-finance-forbidden");
 
     mocks.useSession.mockReturnValue({ username: "rec1", role: "reception" });
+    expect(renderToStaticMarkup(React.createElement(InventoryOverview, { integrationEnabled: true }))).not.toContain("/inventory/procurement/receiving");
+
+    mocks.useSession.mockReturnValue({ username: "rec1", role: "reception", effectivePermissions: { canViewInventory: true, canRecordInventoryMovements: true } });
     const enabledReceptionHtml = renderToStaticMarkup(
       React.createElement(InventoryOverview, { integrationEnabled: true }),
     );

@@ -16,7 +16,7 @@ export async function GET(request: Request) {
   const session = await requireSession();
   if (!session) return json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, 401);
   if (session.role !== "doctor" && session.role !== "admin") return json({ message: "هذا الجدول لحساب الطبيب فقط." }, 403);
-  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canViewAppointments"))) {
+  if ((session.role === "admin" || session.role === "doctor") && !(await hasLiveStaffRolePermission(session, "canViewAppointments"))) {
     return staffRolePermissionDenied(session.role, "canViewAppointments");
   }
   const params = new URL(request.url).searchParams;

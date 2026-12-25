@@ -23,6 +23,9 @@ export async function GET(request: Request) {
   const session = await requireSession();
   if (!session) return NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
   if (!STAFF.has(session.role)) return NextResponse.json({ message: "سجل الرسائل للإدارة والاستقبال." }, { status: 403 });
+  if (!(await hasLiveStaffRolePermission(session, "canUseMessages"))) {
+    return staffRolePermissionDenied(session.role, "canUseMessages");
+  }
   if (session.role === "reception") {
     if (!(await hasLiveReceptionPermission(session, "canViewPatients"))) {
       return receptionPermissionDenied("canViewPatients");
@@ -49,6 +52,9 @@ export async function POST(request: Request) {
   const session = await requireSession();
   if (!session) return NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
   if (!STAFF.has(session.role)) return NextResponse.json({ message: "إرسال الرسائل للمرضى للإدارة والاستقبال." }, { status: 403 });
+  if (!(await hasLiveStaffRolePermission(session, "canUseMessages"))) {
+    return staffRolePermissionDenied(session.role, "canUseMessages");
+  }
   if (session.role === "reception") {
     const [canViewPatients, canEditAppointments] = await Promise.all([
       hasLiveReceptionPermission(session, "canViewPatients"),

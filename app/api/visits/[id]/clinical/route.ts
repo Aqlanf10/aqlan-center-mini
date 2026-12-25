@@ -107,7 +107,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   const session = await requireSession();
   if (!session) return denied();
   if (session.role !== "doctor" && session.role !== "admin" && session.role !== "assistant") return clinicalOnly();
-  if ((session.role === "doctor" || session.role === "assistant") && !(await hasLiveStaffRolePermission(session, "canDocumentClinicalVisit"))) {
+  if (!(await hasLiveStaffRolePermission(session, "canDocumentClinicalVisit"))) {
     return staffRolePermissionDenied(session.role, "canDocumentClinicalVisit");
   }
   const assistant = session.role === "assistant";
@@ -180,6 +180,9 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
       // (CASE-1) شدّة التقويم تُوقَّع مع الزيارة — ناقصةً تُرفض قبل أي أثر.
       const orthoSession = checkOrthoSessionDraft(source.orthoSession);
       if (!orthoSession.ok) return NextResponse.json({ message: orthoSession.message }, { status: 400 });
+      if (orthoSession.value && !(await hasLiveStaffRolePermission(session, "canRecordOrthoAdjustment"))) {
+        return staffRolePermissionDenied(session.role, "canRecordOrthoAdjustment");
+      }
       // (TD-05) الأساس دستوري من الكود — وعملة فاتورة الزيارة ترث عملة خطة بنودها.
       const result = await signClinicalVisit({
         visitId, baseCurrency: CLINIC_BASE_CURRENCY, signedBy: session.username,

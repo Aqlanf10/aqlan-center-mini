@@ -6976,6 +6976,7 @@ export async function addLabOrderTracking(
 export async function createLabOrder(input: {
   patientId: number;
   session?: import("./auth").SessionPayload;
+  authorize?: (client: DbClient, operation: "create" | "create_directory") => Promise<boolean>;
   labName: string;
   labPhone: string | null;
   workType: string;
@@ -7018,6 +7019,7 @@ export async function createLabOrder(input: {
   const client = await getPool().connect();
   try {
     await client.query("BEGIN");
+    if (input.authorize && !(await input.authorize(client, "create"))) throw new Error("LAB_ORDER_CREATE_FORBIDDEN");
     if (input.session && !await (await import("./patient-access")).canAccessPatient(input.session, input.patientId, undefined, client, "nowait")) {
       throw new Error("LAB_PATIENT_SCOPE_DENIED");
     }
@@ -7033,6 +7035,7 @@ export async function createLabOrder(input: {
       if (pRes.rows[0]) {
         resolvedPartyId = pRes.rows[0].id;
       } else {
+        if (input.authorize && !(await input.authorize(client, "create_directory"))) throw new Error("LAB_DIRECTORY_CREATE_FORBIDDEN");
         const newPartyRes = await client.query<{ id: number }>(
           `INSERT INTO parties (name, kind, phone, currency, expense_account_code, payable_account_code, auto_post_journal)
            VALUES ($1, 'lab', $2, $3, '5101', '2101', true)
@@ -7308,12 +7311,16 @@ export async function updateLabOrderAccounting(
     exchangeRate?: number;
     actor?: string;
     actorRole?: string;
+    authorize?: (client: DbClient) => Promise<boolean>;
   },
 ): Promise<LabOrder | null> {
   await ensureSchema();
   const client = await getPool().connect();
   try {
     await client.query("BEGIN");
+    if (input.authorize && !(await input.authorize(client))) {
+      throw new Error("lab_order_accounting_forbidden");
+    }
     const { rows: orderRows } = await client.query<{
       id: number;
       party_id: number | null;
@@ -22453,6 +22460,7 @@ export async function startVisitFromPlannedVisit(input: {
   plannedVisitId: number;
   actor: string;
   actorRole?: string;
+  authorizePatient?: (patientId: number, client: DbClient) => Promise<boolean>;
 }): Promise<Visit | null | { alreadyActive: true; visitId: number } | { appointmentConflict: true }> {
   await ensureSchema();
   const client = await getPool().connect();
@@ -22476,6 +22484,10 @@ export async function startVisitFromPlannedVisit(input: {
     );
     const planned = plannedRows[0];
     if (!planned) { await client.query("ROLLBACK"); return null; }
+    if (input.authorizePatient && !await input.authorizePatient(planned.patient_id, client)) {
+      await client.query("ROLLBACK");
+      return null;
+    }
 
     // Recheck without taking new appointment locks: a concurrent scheduling/retarget
     // operation may have committed while we waited for the plan. Retry via the API.
@@ -30587,13 +30599,15 @@ async function writeOrthoSessionInTx(
   // Both authenticated entry points supply the session user ID. Check the
   // current account under the same transaction as the insert; a revoked right
   // is not cached in the signed session. Retries of existing rows do not write.
-  if (input.actorRole === "doctor") {
+  if (input.actorRole === "doctor" || (input.actorRole === "admin" && input.actorUserId !== undefined)) {
     if (!Number.isSafeInteger(input.actorUserId) || input.actorUserId! <= 0) {
       return { ok: false, reason: "adjustment_forbidden" };
     }
     const actor = await findUserByUsername(input.recordedBy, client);
-    if (!actor?.isActive || actor.id !== input.actorUserId || actor.role !== "doctor" ||
-        !actor.permissions || actor.permissions.blockOrthoDailyAdjustment === true) {
+    if (!actor?.isActive || actor.id !== input.actorUserId || actor.role !== input.actorRole ||
+        !actor.permissions || (input.actorRole === "doctor" && actor.permissions.blockOrthoDailyAdjustment === true) ||
+        !(await (await import("./staff-role-permissions-server")).hasLiveStaffRolePermission(
+          {userId: input.actorUserId!, username: input.recordedBy, role: input.actorRole}, "canRecordOrthoAdjustment", client))) {
       return { ok: false, reason: "adjustment_forbidden" };
     }
   }

@@ -198,7 +198,7 @@ beforeEach(() => {
   props = { order: originalOrder(), expenseCategories: categories, baseCurrency: "YER",
     onClose: vi.fn(), onSaved: vi.fn() };
   fetchMock.mockImplementation((url: string, options?: RequestInit) => {
-    if (url === "/api/settings" && !options?.method) {
+    if (url === "/api/settings?projection=lab-fx" && !options?.method) {
       expect(options?.cache).toBe("no-store");
       const request = deferred<MockResponse>();
       settingsRequests.push(request);

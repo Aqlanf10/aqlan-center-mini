@@ -7,6 +7,11 @@ import { expenseCategoriesFixture as input } from "@/__tests__/fixtures/expense-
 import { SESSION_COOKIE } from "@/lib/sessionCookie";
 import type { Role } from "@/lib/roles";
 
+const liveGrant = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/staff-role-permissions-server", () => ({
+  hasLiveStaffRolePermission: liveGrant,
+  staffRolePermissionDenied: () => new Response(null, { status: 403 }),
+}));
 vi.mock("@/lib/session", () => ({ requireSession: vi.fn() }));
 vi.mock("@/lib/db", () => ({ listExpenseCategories: vi.fn(), findUserByUsername: vi.fn() }));
 import { GET } from "../app/api/finance/expense-categories/route";
@@ -31,6 +36,7 @@ function request(role?: Role, raw: unknown = {}, rawFinance?: unknown) {
 }
 beforeEach(() => {
   vi.resetAllMocks();
+  liveGrant.mockResolvedValue(true);
   vi.stubEnv("NODE_ENV", "production"); vi.stubEnv("SESSION_SECRET", secret);
   query.mockResolvedValue({ categories: input.categories, summary: input.summary });
 });
@@ -90,7 +96,7 @@ describe("expense catalogue GET authorization and serialization", () => {
     expect(findUser).not.toHaveBeenCalled();
   });
 
-  it.each(["admin", "reception", "cashier", "accountant"] as const)("preserves the existing authorized %s read contract", async (role) => {
+  it.each(["admin", "cashier", "accountant"] as const)("preserves the existing authorized %s read contract", async (role) => {
     const req = request(role, {}, { createExpenses: false });
     expect((await proxy(req)).headers.get("x-middleware-next")).toBe("1");
     const body = await (await GET(req)).json();
@@ -98,6 +104,25 @@ describe("expense catalogue GET authorization and serialization", () => {
     expect(body.categories).toEqual(input.categories); expect(body.summary).toEqual(input.summary);
     expect(body.standardExpenseAccounts.length).toBeGreaterThan(0);
     expect(findUser).not.toHaveBeenCalled();
+  });
+
+  it("keeps operational expense labels for reception without clinic-wide budgets or spend", async () => {
+    catalogueOnly(await (await GET(request("reception"))).json());
+  });
+
+  it.each(["admin", "accountant", "cashier"] as const)("honors live expense grant withdrawal on same %s session", async role => {
+    const req = request(role);
+    expect((await (await GET(req)).json()).visibility).toBe("full");
+    liveGrant.mockImplementation(async (_session, key) => key !== "canViewExpenses");
+    catalogueOnly(await (await GET(req)).json());
+    liveGrant.mockResolvedValue(true);
+    expect((await (await GET(req)).json()).visibility).toBe("full");
+  });
+
+  it.each(["admin", "accountant"] as const)("withdraws clinic total fields for %s even when expense read remains granted", async role => {
+    const req = request(role);
+    liveGrant.mockImplementation(async (_session, key) => key !== "canViewClinicFinance");
+    catalogueOnly(await (await GET(req)).json());
   });
 
   it("does not serialize diagnostics on catalogue failure", async () => {

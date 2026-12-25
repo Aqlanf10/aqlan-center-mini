@@ -35,7 +35,6 @@ export default async function ShiftCloseReportPage({ params }: { params: Promise
   if (!session || !canPrintShiftReport(session.role)) notFound();
   if (
     session.role === "admin" &&
-    !(await hasLiveStaffRolePermission(session, "canOperateShift")) &&
     !(await hasLiveStaffRolePermission(session, "canViewClinicFinance"))
   ) {
     notFound();
@@ -43,7 +42,10 @@ export default async function ShiftCloseReportPage({ params }: { params: Promise
   if (session.role === "cashier" && !financeAccessFor(session.role, session.financeAccess).operateShift) {
     notFound();
   }
-  if (session.role === "accountant" && !(await hasLiveStaffRolePermission(session, "canPrintAllReceipts"))) notFound();
+  if (session.role === "accountant" && (
+    !(await hasLiveStaffRolePermission(session, "canPrintAllReceipts")) ||
+    !(await hasLiveStaffRolePermission(session, "canViewClinicFinance"))
+  )) notFound();
 
   const { id: rawId } = await params;
   const id = Number(rawId);

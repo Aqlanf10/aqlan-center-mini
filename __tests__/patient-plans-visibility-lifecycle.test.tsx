@@ -245,6 +245,7 @@ describe("actual PatientPlans financial-read lifetime", () => {
     expect(writes()).toEqual([]);
   });
   it("unknown refresh preserves an existing consent draft but cannot claim empty or open financial entry", async () => {
+    hooks.session = {...hooks.session!, role:"admin"};
     await mount(); await click(button("سجّل موافقة المريض — ويُقفل الاتفاق"));
     const consent = () => find((node) => !!node.props.plan && typeof node.props.onDone === "function");
     const original = consent();
@@ -268,6 +269,7 @@ describe("actual PatientPlans financial-read lifetime", () => {
     expect(writes()).toEqual([]);
   });
   it("a parent masked false flag becomes unknown throughout pending and unavailable refresh", async () => {
+    hooks.session = {...hooks.session!, role:"admin"};
     const body = payload(false); (body.plans[0] as Record<string, unknown>).hasInstallments = false;
     read = async () => response(body); await mount();
     await click(button("سجّل موافقة المريض — ويُقفل الاتفاق"));
@@ -383,11 +385,23 @@ describe("actual PatientPlans financial-read lifetime", () => {
 
 
 describe("actual consent schedule visibility", () => {
+  it("only exposes financial consent to a current authorized front-desk account", async () => {
+    await mount(); // existing doctor fixture: no financial consent authority
+    expect(button("سجّل موافقة المريض — ويُقفل الاتفاق")).toBeUndefined();
+    hooks.session = {...hooks.session!, role:"admin", effectivePermissions:{canRecordPlanConsent:true,canViewPlans:true,canViewPatientPayments:true}};
+    render(); await flush();
+    expect(button("سجّل موافقة المريض — ويُقفل الاتفاق")).toBeDefined();
+    hooks.session = {...hooks.session!, effectivePermissions:{...hooks.session!.effectivePermissions,canRecordPlanConsent:false}};
+    render(); await flush();
+    expect(button("سجّل موافقة المريض — ويُقفل الاتفاق")).toBeUndefined();
+    expect(writes()).toEqual([]);
+  });
   it.each([
     [false, true, false, true], [false, false, false, false],
     [false, undefined, false, null], [false, null, false, null], [false, "false", false, null],
     [true, undefined, false, true], [true, undefined, true, false],
   ])("financial=%s flag=%s empty=%s gives schedule=%s", async (financial, flag, empty, expected) => {
+    hooks.session = {...hooks.session!, role:"admin"};
     const body = payload(financial as boolean);
     const row = body.plans[0] as Record<string, unknown>;
     row.hasInstallments = flag;
@@ -407,6 +421,7 @@ describe("actual consent schedule visibility", () => {
     expect(writes()).toEqual([]);
   });
   it("a retained split draft cannot submit schedule creation after its existence becomes unknown", async () => {
+    hooks.session = {...hooks.session!, role:"admin"};
     const body = payload(false); (body.plans[0] as Record<string, unknown>).hasInstallments = false;
     read = async () => response(body); await mount();
     await click(button("سجّل موافقة المريض — ويُقفل الاتفاق"));

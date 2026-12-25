@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useState } from "react";
 import { CLINIC_ZONE_FALLBACK } from "@/lib/clinicZone";
+import { useSession } from "@/components/SessionProvider";
 
 /**
  * حجب أوقات الأطباء لليوم المعروض (M2 slice 25).
@@ -32,6 +33,8 @@ const dayOf = (iso: string) => new Intl.DateTimeFormat("en-CA", { timeZone: ZONE
 
 export function ProviderBlocksPanel({ date, onChanged }: { date: string; onChanged?: () => void }) {
   const uid = useId();
+  const session = useSession();
+  const canManage = session?.role === "admin" && session?.effectivePermissions?.canManageProviderBlocks !== false;
   const [panel, setPanel] = useState<Panel | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
@@ -56,10 +59,10 @@ export function ProviderBlocksPanel({ date, onChanged }: { date: string; onChang
       } catch { if (!cancelled) setError("تعذّر الاتصال بالخادم."); }
     })();
     return () => { cancelled = true; };
-  }, [date, version]);
+  }, [date, version, session?.effectivePermissions?.canViewAllAppointments, session?.effectivePermissions?.canManageProviderBlocks]);
 
   async function create() {
-    if (busy || !doctor || !reason.trim()) return;
+    if (!canManage || busy || !doctor || !reason.trim()) return;
     setBusy(true); setMessage(null);
     try {
       const response = await fetch("/api/provider-blocks", {
@@ -75,7 +78,7 @@ export function ProviderBlocksPanel({ date, onChanged }: { date: string; onChang
     finally { setBusy(false); }
   }
   async function cancel(id: string) {
-    if (busy) return;
+    if (!canManage || busy) return;
     setBusy(true); setMessage(null);
     try {
       const response = await fetch(`/api/provider-blocks/${encodeURIComponent(id)}`, { method: "DELETE" });
@@ -102,7 +105,7 @@ export function ProviderBlocksPanel({ date, onChanged }: { date: string; onChang
                   <span dir="ltr" className="mx-2 text-xs text-slate-700">{dayOf(block.startsAt) === dayOf(block.endsAt) ? `${clock(block.startsAt)}–${clock(block.endsAt)}` : `${dayOf(block.startsAt)} ${clock(block.startsAt)} → ${dayOf(block.endsAt)} ${clock(block.endsAt)}`}</span>
                   <span className="text-xs text-slate-700">{block.reason}</span>
                 </span>
-                {panel.canManage ? (
+                {canManage && panel.canManage ? (
                   <button type="button" onClick={() => void cancel(block.id)} disabled={busy}
                     className="min-h-9 rounded-lg border border-slate-300 px-2 text-xs font-bold text-navy-900 disabled:opacity-50">إلغاء الحجب</button>
                 ) : null}
@@ -110,7 +113,7 @@ export function ProviderBlocksPanel({ date, onChanged }: { date: string; onChang
             ))}
           </ul>
         ) : null}
-        {panel?.canManage && panel.doctors.length ? (
+        {canManage && panel?.canManage && panel.doctors.length ? (
           <div className="grid gap-2 rounded-xl border border-slate-200 p-2 sm:grid-cols-2" data-testid="provider-block-form">
             <label className="text-xs font-bold text-navy-900">الطبيب
               <select value={doctor} onChange={event => setDoctor(event.target.value)} disabled={busy} className="mt-1 min-h-11 w-full rounded-xl border border-slate-300 bg-white px-2 text-sm">

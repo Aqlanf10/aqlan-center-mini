@@ -25,8 +25,7 @@ export async function GET(request: Request) {
   if (!session) return denied();
   if (!canManageStaff(session.role)) return forbidden();
   if (
-    !(await hasLiveStaffRolePermission(session, "canManageHrAttendance")) &&
-    !(await hasLiveStaffRolePermission(session, "canManageHrStaff"))
+    !(await hasLiveStaffRolePermission(session, "canManageHrAttendance"))
   ) {
     return staffRolePermissionDenied(session.role, "canManageHrAttendance");
   }
@@ -49,8 +48,7 @@ export async function POST(request: Request) {
   if (!session) return denied();
   if (!canManageStaff(session.role)) return forbidden();
   if (
-    !(await hasLiveStaffRolePermission(session, "canManageHrAttendance")) &&
-    !(await hasLiveStaffRolePermission(session, "canManageHrStaff"))
+    !(await hasLiveStaffRolePermission(session, "canManageHrAttendance"))
   ) {
     return staffRolePermissionDenied(session.role, "canManageHrAttendance");
   }

@@ -173,7 +173,7 @@ export function isModulePermittedForStaff(moduleKey: ModuleVisibilityKey, ctx: N
       }
       return effectiveFlag(ctx, "canViewPatients", true);
     case "messages":
-      return true;
+      return effectiveFlag(ctx, "canUseMessages", true);
     case "finance":
       if (role === "doctor") {
         return effectiveFlag(ctx, "canViewOwnCommissions", true);
@@ -226,7 +226,8 @@ export function isModulePermittedForStaff(moduleKey: ModuleVisibilityKey, ctx: N
           effectiveFlag(ctx, "canViewHrDirectory", true) ||
           effectiveFlag(ctx, "canManageHrStaff", true) ||
           effectiveFlag(ctx, "canManageHrAttendance", true) ||
-          effectiveFlag(ctx, "canManageHrPayroll", true)
+          effectiveFlag(ctx, "canManageHrPayroll", true) ||
+          effectiveFlag(ctx, "canUseTasks", true)
         );
       }
       if (role === "reception") {
@@ -235,7 +236,7 @@ export function isModulePermittedForStaff(moduleKey: ModuleVisibilityKey, ctx: N
           effectiveFlag(ctx, "canManageHrAttendance", role !== "reception")
         );
       }
-      return true;
+      return effectiveFlag(ctx, "canUseTasks", true);
     case "settings":
       if (!roleCan(role, "settings.view")) return false;
       return effectiveFlag(ctx, "canViewSettings", role !== "reception");

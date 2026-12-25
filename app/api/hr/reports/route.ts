@@ -17,16 +17,32 @@ export async function GET() {
   const session = await requireSession();
   if (!session) return denied();
   if (!canManageStaff(session.role)) return forbidden();
-  if (
-    !(await hasLiveStaffRolePermission(session, "canManageHrStaff")) &&
-    !(await hasLiveStaffRolePermission(session, "canViewOperationalReports"))
-  ) {
+  if (!(await hasLiveStaffRolePermission(session, "canViewOperationalReports"))) {
+    return staffRolePermissionDenied(session.role, "canViewOperationalReports");
+  }
+  const [staff, contracts, attendance, payroll] = await Promise.all([
+    hasLiveStaffRolePermission(session, "canManageHrStaff"),
+    hasLiveStaffRolePermission(session, "canManageHrContracts"),
+    hasLiveStaffRolePermission(session, "canManageHrAttendance"),
+    hasLiveStaffRolePermission(session, "canManageHrPayroll"),
+  ]);
+  if (!staff && !contracts && !attendance && !payroll) {
     return staffRolePermissionDenied(session.role, "canManageHrStaff");
   }
 
   try {
     const report = await getHrReportSummary();
-    return NextResponse.json(report, { headers: NO_STORE });
+    // Keep the original all-authorized contract. For restricted accounts, omit
+    // unauthorized metrics instead of fabricating zero payroll or contract figures.
+    if (staff && contracts && attendance && payroll) return NextResponse.json(report, { headers: NO_STORE });
+    return NextResponse.json({
+      visibleSections: { staff, contracts, attendance, payroll },
+      ...(staff ? { staffSummary: report.staffSummary } : {}),
+      ...(contracts ? { expiringContracts: report.expiringContracts } : {}),
+      ...(attendance ? { attendanceExceptions: report.attendanceExceptions, leaveSummary: report.leaveSummary }
+        : { attendanceExceptions: { date: report.attendanceExceptions.date } }),
+      ...(payroll ? { payrollSummaryByCurrency: report.payrollSummaryByCurrency } : {}),
+    }, { headers: NO_STORE });
   } catch (error) {
     console.error("Failed to generate HR reports:", error);
     return NextResponse.json({ message: "تعذّر استخراج تقارير الموارد البشرية." }, { status: 500, headers: NO_STORE });
