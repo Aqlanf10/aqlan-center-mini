@@ -31,6 +31,9 @@ export async function PUT(
   if (!(await hasLiveStaffRolePermission(session, "canManageLabPricing"))) {
     return staffRolePermissionDenied(session.role, "canManageLabPricing");
   }
+  if (!(await hasLiveStaffRolePermission(session, "canViewCostPrices"))) {
+    return staffRolePermissionDenied(session.role, "canViewCostPrices");
+  }
 
   const { id: rawId } = await params;
   const id = Number(rawId);

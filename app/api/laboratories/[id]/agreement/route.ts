@@ -40,7 +40,7 @@ export async function GET(_req: Request, ctx: { params: Promise<{ id: string }> 
     return staffRolePermissionDenied(session.role, "canViewLabOrders");
   }
 
-  let includeCurrency = isAdmin(session.role);
+  let includeCurrency = isAdmin(session.role) && await hasLiveStaffRolePermission(session, "canViewCostPrices");
   if (session.role === "doctor") {
     const doctor = await findUserByUsername(session.username).catch(() => null);
     includeCurrency = canDoctorViewCostPrices(doctor?.permissions);
@@ -108,6 +108,15 @@ export async function PUT(request: Request, ctx: { params: Promise<{ id: string 
       await client.query("ROLLBACK");
       return NextResponse.json({ message: "انتهت الجلسة أو لا تملك الصلاحية." }, { status: 403, headers: NO_STORE });
     }
+    if (!(await hasLiveStaffRolePermission(active, "canEditLabOrders", client))) {
+      await client.query("ROLLBACK");
+      return staffRolePermissionDenied(active.role, "canEditLabOrders");
+    }
+    const includeCurrency = await hasLiveStaffRolePermission(active, "canViewCostPrices", client);
+    if (!includeCurrency && input.currency !== undefined) {
+      await client.query("ROLLBACK");
+      return staffRolePermissionDenied(active.role, "canViewCostPrices");
+    }
     const { rows: userRows } = await client.query<{ id: number; display_name: string | null }>(
       `SELECT id, display_name FROM users WHERE username = $1 AND is_active = TRUE`,
       [active.username],
@@ -122,7 +131,7 @@ export async function PUT(request: Request, ctx: { params: Promise<{ id: string 
       partyId,
       input,
       { userId: userRow.id, username: active.username, displayName: userRow.display_name, role: active.role, isOwner: true },
-      { includeCurrency: true },
+      { includeCurrency },
     );
     await client.query("COMMIT");
     return NextResponse.json({ agreement }, { headers: NO_STORE });

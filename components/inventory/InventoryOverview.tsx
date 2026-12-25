@@ -82,8 +82,11 @@ const fmt = (n: number): string =>
 
 export default function InventoryOverview({ integrationEnabled = false }: { integrationEnabled?: boolean }) {
   const session = useSession();
-  // Drop draft values and private recovery views on a principal/role switch.
-  return <InventoryOverviewContent key={`${session?.username ?? "none"}:${session?.role ?? "none"}`} integrationEnabled={integrationEnabled} />;
+  // Drop displayed stock/financial data and unsubmitted drafts when live grants change.
+  // The durable purchase attempt has its own recovery storage and is not deleted by this remount.
+  const access = ["canViewInventory", "canManageInventory", "canRecordInventoryMovements", "canViewInventoryValue", "canApproveProcurement", "canManageSupplierFinance", "canViewClinicFinance"]
+    .map(key => session?.effectivePermissions?.[key] ?? "-").join(":");
+  return <InventoryOverviewContent key={`${session?.username ?? "none"}:${session?.role ?? "none"}:${session?.isOwner === true}:${access}`} integrationEnabled={integrationEnabled} />;
 }
 
 function InventoryOverviewContent({ integrationEnabled }: { integrationEnabled: boolean }) {
@@ -91,7 +94,17 @@ function InventoryOverviewContent({ integrationEnabled }: { integrationEnabled: 
   // (TD-05) الأساس دستوري من الكود.
   const base: Currency = CLINIC_BASE_CURRENCY;
   const isAdmin = session?.role === "admin";
-  const canBill = session?.role === "admin" || session?.role === "reception";
+  const isReception = session?.role === "reception";
+  const isDoctor = session?.role === "doctor";
+  const allowed = (key: string, fallback = false) =>
+    (isAdmin && session?.isOwner === true) || (session?.effectivePermissions?.[key] ?? fallback);
+  const canView = (isAdmin || isReception || isDoctor) && allowed("canViewInventory", !isReception);
+  const canManage = canView && (isAdmin || isReception) && allowed("canManageInventory", !isReception);
+  const canRecord = canView && allowed("canRecordInventoryMovements", !isReception);
+  const canViewValue = canView && isAdmin && allowed("canViewInventoryValue", true);
+  const canApprove = canView && isAdmin && allowed("canApproveProcurement", true);
+  const canViewSupplierFinance = (isAdmin && allowed("canManageSupplierFinance", true)) || (session?.role === "accountant" && allowed("canViewClinicFinance", true));
+  const canBill = canRecord && (isAdmin || isReception);
 
   const [suppliersError, setSuppliersError] = useState(false);
   useEffect(() => {
@@ -211,8 +224,8 @@ function InventoryOverviewContent({ integrationEnabled }: { integrationEnabled: 
   }, []);
 
   useEffect(() => {
-    void load();
-  }, [load]);
+    if (canView) void load();
+  }, [load, canView]);
 
   const openDetail = useCallback(async (id: number) => {
     setDetail(null);
@@ -400,6 +413,8 @@ function InventoryOverviewContent({ integrationEnabled }: { integrationEnabled: 
     [items, alerts],
   );
 
+  if (!canView) return <div className="p-5 text-sm"><p role="alert">ليس لديك صلاحية عرض المخزون.</p>{integrationEnabled && canViewSupplierFinance ? <a href="/inventory/suppliers">مالية الموردين</a> : null}</div>;
+
   return (
     <div className="mx-auto max-w-6xl px-4 py-6 pb-24">
       <PageHeader
@@ -409,30 +424,30 @@ function InventoryOverviewContent({ integrationEnabled }: { integrationEnabled: 
           { href: "/inventory", label: "المخزون", current: true },
           ...(integrationEnabled
             ? [
-                { href: "/inventory/procurement", label: "طلبات شراء المواد" },
+                ...((!isReception || canRecord) ? [{ href: "/inventory/procurement", label: "طلبات شراء المواد" }] : []),
                 ...(["admin", "reception", "doctor"].includes(session?.role ?? "")
                   ? [{ href: "/inventory/procurement/receiving", label: "الاستلام التشغيلي" }]
                   : []),
                 ...(["admin", "doctor"].includes(session?.role ?? "")
                   ? [{ href: "/inventory/custody", label: "عهد المواد للأطباء" }]
                   : []),
-                ...(isAdmin
+                ...(canApprove
                   ? [{ href: "/inventory/procurement/setup", label: "تهيئة المشتريات" }]
                   : []),
-                ...(["admin", "accountant"].includes(session?.role ?? "")
+                ...(canViewSupplierFinance
                   ? [{ href: "/inventory/suppliers", label: "مالية الموردين" }]
                   : []),
               ]
             : []),
-          ...(isAdmin ? [{ href: "/inventory/review", label: "التقييم والطباعة · English" }] : []),
+          ...(canViewValue ? [{ href: "/inventory/review", label: "التقييم والطباعة · English" }] : []),
         ]}
       >
-        <button
+        {canManage ? <button
           onClick={() => setShowAdd((v) => !v)}
           className="rounded-xl bg-navy-800 px-4 py-2 text-xs font-bold text-white shadow-xs transition-opacity hover:opacity-90"
         >
           {showAdd ? "✕ إغلاق النموذج" : "+ إضافة مادة جديدة للمخزن"}
-        </button>
+        </button> : null}
       </PageHeader>
 
       {message ? (
@@ -451,7 +466,7 @@ function InventoryOverviewContent({ integrationEnabled }: { integrationEnabled: 
         * مشتقّة بالمتوسّط المرجّح من أثمان الشراء. وتُفتح بزرٍّ لا تُحمَّل دائمًا:
         * رقمٌ ماليّ لا يحتاجه من يفتح الشاشة ليرى رصيدًا وتكفيه الأرصدة.
         */}
-      {isAdmin ? (
+      {canViewValue ? (
         <div className="mb-5 rounded-2xl border-2 border-emerald-600/30 bg-emerald-50/50 p-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
@@ -557,7 +572,7 @@ function InventoryOverviewContent({ integrationEnabled }: { integrationEnabled: 
       </div>
 
       {/* نموذج إضافة بند جديد */}
-      {showAdd ? (
+      {canManage && showAdd ? (
         <form onSubmit={addItem} className="mb-5 rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-sm font-extrabold text-navy-900">+ إضافة مادة / مستهلك جديد للمخزن</h3>
@@ -633,6 +648,7 @@ function InventoryOverviewContent({ integrationEnabled }: { integrationEnabled: 
             <label className="text-xs">
               <span className="mb-1 block font-bold text-slate-700">الكمية الافتتاحية الحالية</span>
               <input
+                disabled={!canRecord}
                 value={initialQty}
                 onChange={(e) => setInitialQty(e.target.value)}
                 inputMode="decimal"
@@ -644,6 +660,7 @@ function InventoryOverviewContent({ integrationEnabled }: { integrationEnabled: 
               <span className="mb-1 block font-bold text-slate-700">تاريخ الصلاحية الافتتاحي</span>
               <input
                 type="date"
+                disabled={!canRecord}
                 value={initialExpiry}
                 onChange={(e) => setInitialExpiry(e.target.value)}
                 className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs outline-none focus:border-navy-800"
@@ -889,7 +906,7 @@ function InventoryOverviewContent({ integrationEnabled }: { integrationEnabled: 
                 entityId={detail.item.id}
                 entityLabel={detail.item.name}
                 triggerLabel="إجراء المالك"
-                onTriggerAlternative={detail.item.isActive ? () => void toggleItemActive() : undefined}
+                onTriggerAlternative={canManage && detail.item.isActive ? () => void toggleItemActive() : undefined}
               />
               <button
                 onClick={() => setDetail(null)}
@@ -902,7 +919,7 @@ function InventoryOverviewContent({ integrationEnabled }: { integrationEnabled: 
 
           <div className="mt-4 grid gap-6 md:grid-cols-2">
             {/* نموذج تسجيل حركة جديدة */}
-            <form onSubmit={addMovement} className="space-y-3 rounded-xl bg-slate-50 p-4 border border-slate-200">
+            {canRecord ? <form onSubmit={addMovement} className="space-y-3 rounded-xl bg-slate-50 p-4 border border-slate-200">
               <h4 className="text-xs font-extrabold text-navy-900">تسجيل حركة جديدة على البند</h4>
               {purchase.attempt ? (
                 <div role="status" data-testid="purchase-recovery" className="space-y-2 rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs">
@@ -917,7 +934,7 @@ function InventoryOverviewContent({ integrationEnabled }: { integrationEnabled: 
               </div> : null}
               <fieldset disabled={movementLocked} className="space-y-3">
               <div className="grid grid-cols-3 gap-1">
-                {(["out", "in", "adjust"] as const).map((k) => (
+                {(["out", "in", "adjust"] as const).filter(k => isAdmin || isReception || k === "out").map((k) => (
                   <button
                     key={k}
                     type="button"
@@ -1047,7 +1064,7 @@ function InventoryOverviewContent({ integrationEnabled }: { integrationEnabled: 
                 تأكيد وقيد الحركة
               </button>
               </fieldset>
-            </form>
+            </form> : null}
 
             {/* سجل الحركات والدفعات */}
             <div className="space-y-3">

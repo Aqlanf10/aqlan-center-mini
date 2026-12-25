@@ -55,7 +55,7 @@ export async function GET(request: Request) {
   }
   const scopeDoctorPartyId = ownScope ? doctor?.partyId ?? undefined : undefined;
   const filters = { ...(scopeDoctorPartyId ? { scopeDoctorPartyId } : {}), ...(patientFilter === null ? {} : { patientId: patientFilter }) };
-  const showCosts = session.role === "admin" || (session.role === "doctor" && canDoctorViewCostPrices(doctor?.permissions));
+  const showCosts = (session.role === "admin" && await hasLiveStaffRolePermission(session, "canViewCostPrices")) || (session.role === "doctor" && canDoctorViewCostPrices(doctor?.permissions));
   try {
     if (summaryOnly) {
       return NextResponse.json(scopeDoctorPartyId ? await labCounts(undefined, scopeDoctorPartyId) : await labCounts());
@@ -272,7 +272,7 @@ export async function POST(request: Request) {
       },
       actor: session.username, actorRole: session.role,
     });
-    const costs = session.role === "admin" || (session.role === "doctor" && canDoctorViewCostPrices((await findUserByUsername(session.username))?.permissions));
+    const costs = (session.role === "admin" && await hasLiveStaffRolePermission(session, "canViewCostPrices")) || (session.role === "doctor" && canDoctorViewCostPrices((await findUserByUsername(session.username))?.permissions));
     return NextResponse.json(costs ? created : clinicalLabOrder(created), { status: 201 });
 
   } catch (error) {

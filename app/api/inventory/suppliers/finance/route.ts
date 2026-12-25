@@ -108,6 +108,9 @@ export async function GET(request: Request) {
   if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canManageSupplierFinance"))) {
     return staffRolePermissionDenied(session.role, "canManageSupplierFinance");
   }
+  if (session.role === "accountant" && !(await hasLiveStaffRolePermission(session, "canViewClinicFinance"))) {
+    return staffRolePermissionDenied(session.role, "canViewClinicFinance");
+  }
   try {
     const url = new URL(request.url);
     const orderId = url.searchParams.get("orderId") ?? "";

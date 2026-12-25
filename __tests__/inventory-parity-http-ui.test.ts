@@ -666,6 +666,9 @@ describe("Employee UI rendering & strict pricing/approval isolation", () => {
     expect(enabledAccountantHtml).not.toContain("/inventory/procurement/receiving");
 
     mocks.useSession.mockReturnValue({ username: "rec1", role: "reception" });
+    expect(renderToStaticMarkup(React.createElement(InventoryOverview, { integrationEnabled: true }))).not.toContain("/inventory/procurement/receiving");
+
+    mocks.useSession.mockReturnValue({ username: "rec1", role: "reception", effectivePermissions: { canViewInventory: true, canRecordInventoryMovements: true } });
     const enabledReceptionHtml = renderToStaticMarkup(
       React.createElement(InventoryOverview, { integrationEnabled: true }),
     );

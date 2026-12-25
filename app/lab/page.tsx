@@ -82,9 +82,20 @@ interface LabPricingState {
 const FILTERS: LabFilter[] = ["pending", "late", "outstanding", "unposted", "received", "all"];
 
 export default function LabPage() {
+  const session = useSession();
+  const keys = ["canViewLabOrders", "canCreateLabOrders", "canEditLabOrders", "canCancelLabOrders", "canViewCostPrices", "canCreateAppointments", "canViewSettings", "canManageLabDirectory", "canManageLabServices", "canManageLabPricing"];
+  return <LabPageContent key={`${session?.username}:${session?.role}:${session?.isOwner}:${keys.map(key => session?.effectivePermissions?.[key] ?? "-").join(":")}:${session?.permissions?.canViewCostPrices ?? "-"}`} />;
+}
+function LabPageContent() {
   const clinicName = useClinicName();
   const session = useSession();
   const admin = isAdmin(session?.role);
+  const allowed = (key: string, fallback = true) => (admin && session?.isOwner === true) || (session?.effectivePermissions?.[key] ?? fallback);
+  const canView = !!session && ["admin", "doctor", "reception"].includes(session.role) && allowed("canViewLabOrders");
+  const canCreate = canView && allowed("canCreateLabOrders");
+  const canEdit = canView && allowed("canEditLabOrders");
+  const canCancel = admin && canEdit && allowed("canCancelLabOrders");
+  const canAccounting = canEdit && (admin || session?.role === "reception");
   // (TD-05) الأساس دستوري من الكود.
   const baseSettingValue: string = CLINIC_BASE_CURRENCY;
   const clinicPhone = useSetting("clinic.phone");
@@ -503,6 +514,8 @@ export default function LabPage() {
     return sortByUrgency(list, today);
   }, [feed.orders, filter, today, search]);
 
+  if (!canView) return <p role="alert" className="p-5">ليس لديك صلاحية عرض المعمل.</p>;
+
   return (
     <main className="mx-auto max-w-4xl p-4 pb-24">
       <PageHeader
@@ -528,7 +541,7 @@ export default function LabPage() {
           >
             🏷️ جدول التسعير ‹
           </a>
-          {!adding ? (
+          {canCreate && !adding ? (
             <button
               onClick={() => setAdding(true)}
               className="rounded-xl bg-brand-orange px-4 py-2 text-xs font-extrabold text-white shadow-xs hover:opacity-90"
@@ -553,7 +566,7 @@ export default function LabPage() {
       ) : null}
 
       {/* نموذج إضافة عمل مخبري جديد */}
-      {adding && (
+      {canCreate && adding && (
         <form onSubmit={submit} className="mb-5 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
           <div className="mb-3 flex items-center justify-between border-b border-slate-100 pb-3">
             <h2 className="text-xs font-extrabold text-navy-900">+ تسجيل عمل مخبري جديد مع التسعير الآلي</h2>
@@ -1207,7 +1220,7 @@ export default function LabPage() {
                   {/* الإجراءات وتحديث الحالة وتنبيهات واتساب واستمارة المختبر */}
                   <div className="flex flex-wrap items-center gap-1.5">
                     {/* زر الربط المحاسبي ببنود المصروفات والترحيل المالي */}
-                    <button
+                    {canAccounting ? <button
                       type="button"
                       id={`lab-accounting-btn-${order.id}`}
                       onClick={() => setAccountingOrder(order)}
@@ -1228,10 +1241,10 @@ export default function LabPage() {
                           ? "معاينة وترحيل القيد"
                           : "ربط بالمصروفات"}
                       </span>
-                    </button>
+                    </button> : null}
 
-                    {session && ["admin", "doctor", "reception"].includes(session.role) && <button type="button" onClick={() => setClinicalOrder(order)} className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-bold">تصحيح الإرسالية</button>}
-                    {session && ["admin", "doctor", "reception"].includes(session.role) && <button type="button"
+                    {canEdit && <button type="button" onClick={() => setClinicalOrder(order)} className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-bold">تصحيح الإرسالية</button>}
+                    {canEdit && <button type="button"
                       onClick={() => setShadeOrder(order)} className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-bold">تعديل ألوان الأسنان</button>}
                     <button
                       type="button"
@@ -1254,7 +1267,7 @@ export default function LabPage() {
                     </button>
 
                     {/* رحلة المريض V2 (§١٩): الطلب غير المُرسل يُرسل أو يُلغى من هنا. */}
-                    {order.status === "needed" && (
+                    {canEdit && order.status === "needed" && (
                       <>
                         <button
                           type="button"
@@ -1275,7 +1288,7 @@ export default function LabPage() {
                       </>
                     )}
 
-                    {order.status === "sent" && (
+                    {canEdit && order.status === "sent" && (
                       <>
                         {/* المختبرات السنية V2: مراحل التصنيع تُرى كما يراها المعمل. */}
                         <button
@@ -1296,7 +1309,7 @@ export default function LabPage() {
                         </button>
                         {/* إلغاء الإرسالية المُرسَلة — سلطة المدير وحده (بوابة الخادم
                             تحرسها أيضًا، والزر لا يظهر لغيره أصلًا). */}
-                        {admin ? (
+                        {canCancel ? (
                           <button
                             type="button"
                             onClick={() => void cancelSubmission(order)}
@@ -1310,7 +1323,7 @@ export default function LabPage() {
                       </>
                     )}
 
-                    {order.status === "in_progress" && (
+                    {canEdit && order.status === "in_progress" && (
                       <>
                         <button
                           type="button"
@@ -1320,7 +1333,7 @@ export default function LabPage() {
                         >
                           ✓ تم الاستلام من المعمل
                         </button>
-                        {admin ? (
+                        {canCancel ? (
                           <button
                             type="button"
                             onClick={() => void cancelSubmission(order)}
@@ -1334,7 +1347,7 @@ export default function LabPage() {
                       </>
                     )}
 
-                    {order.status === "received" && (
+                    {canEdit && order.status === "received" && (
                       <>
                         <button
                           type="button"
@@ -1388,7 +1401,7 @@ export default function LabPage() {
                     )}
 
                     {/* The server additionally verifies accounting and dispatch history. */}
-                    {admin && order.status === "needed" && order.payableId == null ? (
+                    {canCancel && order.status === "needed" && order.payableId == null ? (
                       <button
                         type="button"
                         onClick={() => void removeOrder(order)}
@@ -1404,7 +1417,7 @@ export default function LabPage() {
                       entityId={order.id}
                       entityLabel={`${order.workType} (${order.labName}) — ${order.patientName}`}
                       onCompleted={() => void load(false)}
-                      onTriggerAlternative={() => void removeOrder(order)}
+                      onTriggerAlternative={canCancel ? () => void removeOrder(order) : undefined}
                     />
                   </div>
                 </div>
@@ -1466,7 +1479,7 @@ export default function LabPage() {
       )}
 
       {/* نافذة الربط المحاسبي لتكلفة أمر المعمل ببنود المصروفات والترحيل النهائي */}
-      {accountingOrder && (
+      {canAccounting && accountingOrder && (
         <LabOrderAccountingModal
           order={accountingOrder}
           onClose={() => setAccountingOrder(null)}
