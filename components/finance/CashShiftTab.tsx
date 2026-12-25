@@ -82,7 +82,8 @@ interface CashShiftTabProps {
   canCollect?: boolean;
   canExpense?: boolean;
   canShift?: boolean;
-  shift: ShiftData | null;
+  shift: (Pick<ShiftData, "id"> & Partial<ShiftData>) | null;
+  showShiftDetails?: boolean;
   payments: PaymentItem[];
   receiptProvenance?: unknown;
   expenses: ExpenseItem[];
@@ -131,6 +132,7 @@ export function CashShiftTab({
   canExpense = canMutate,
   canShift = canMutate,
   shift,
+  showShiftDetails = true,
   payments,
   receiptProvenance,
   expenses,
@@ -260,7 +262,7 @@ export function CashShiftTab({
       {/* إذا كان الصندوق مغلقاً: نموذج فتح الوردية */}
       {!shift && !canShift ? (
         <section className="rounded-3xl border border-slate-200 bg-white p-6 text-sm font-bold text-slate-600">
-          الصندوق مغلق — يمكنك الاطلاع على سجل الورديات السابقة.
+          الصندوق مغلق{showShiftDetails ? " — يمكنك الاطلاع على سجل الورديات السابقة." : "."}
         </section>
       ) : !shift ? (
         <section
@@ -330,7 +332,7 @@ export function CashShiftTab({
               <span className="flex h-3 w-3 rounded-full bg-emerald-500 animate-pulse" />
               <div>
                 <h3 className="text-sm font-black text-navy-900">وردية الصندوق المفتوحة</h3>
-                <p className="text-xs text-slate-500">
+                {showShiftDetails && shift.openedAt ? <p className="text-xs text-slate-500">
                   المسؤول: <span className="font-bold text-navy-900">{shift.openedBy}</span> · فُتحت:{" "}
                   {new Date(shift.openedAt).toLocaleString("ar-YE-u-nu-latn", {
                     timeZone: clinicTimeZone,
@@ -340,7 +342,7 @@ export function CashShiftTab({
                     hour: "2-digit",
                     minute: "2-digit",
                   })}
-                </p>
+                </p> : null}
               </div>
             </div>
 
@@ -382,7 +384,7 @@ export function CashShiftTab({
           </div>
 
           {/* أرصدة العملات المتوقعة بالدرج */}
-          <div className="grid gap-2.5 sm:grid-cols-3">
+          {showShiftDetails && shift.opening && expectedInBox ? <div className="grid gap-2.5 sm:grid-cols-3">
             {CURRENCIES.map((currency) => (
               <div
                 key={currency}
@@ -395,11 +397,11 @@ export function CashShiftTab({
                   {formatMoney(expectedInBox?.[currency] ?? 0, currency)}
                 </p>
                 <div className="mt-1 flex items-center justify-center gap-2 text-[10px] text-slate-400 font-mono">
-                  <span>عهد: {formatMoney(shift.opening[currency] || 0, currency)}</span>
+                  <span>عهد: {formatMoney(shift.opening![currency], currency)}</span>
                 </div>
               </div>
             ))}
-          </div>
+          </div> : null}
 
           {/* نموذج تسجيل سند صرف نثري جديد */}
           {canExpense && spending ? (
@@ -491,7 +493,7 @@ export function CashShiftTab({
       )}
 
       {/* حركات وسجلات الوردية الحالية، ولو امتدت عبر أكثر من يوم */}
-      {shift ? <section aria-label="حركات الوردية الحالية" className="space-y-3">
+      {shift && showShiftDetails ? <section aria-label="حركات الوردية الحالية" className="space-y-3">
         <h3 className="text-sm font-black text-navy-900">حركات الوردية الحالية</h3>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-100 p-1">
@@ -693,7 +695,7 @@ export function CashShiftTab({
       </section> : null}
 
       {/* سجل الورديات المغلقة السابقة */}
-      {recentShifts.length > 0 ? (
+      {showShiftDetails && recentShifts.length > 0 ? (
         <section aria-label="الورديات السابقة" className="border-t border-slate-200 pt-5">
           <div className="mb-3 flex items-center justify-between">
             <h3 className="text-xs font-black text-navy-900">

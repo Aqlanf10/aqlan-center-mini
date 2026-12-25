@@ -28,6 +28,7 @@ interface FinanceKpisProps {
   canReconcile?: boolean;
   canViewCommissions?: boolean;
   canViewReports?: boolean;
+  showShiftDetails?: boolean;
   activeTab: FinanceTab;
   onTabChange: (tab: FinanceTab) => void;
   baseCurrency: Currency;
@@ -57,6 +58,7 @@ export function FinanceKpis({
   canReconcile = canMutate,
   canViewCommissions = true,
   canViewReports = true,
+  showShiftDetails = true,
   activeTab,
   onTabChange,
   baseCurrency,
@@ -115,7 +117,7 @@ export function FinanceKpis({
   return (
     <div className="mb-6 space-y-4">
       {/* ١. بطاقات النبض المالي الحي الخمس */}
-      <section aria-label="مؤشرات النبض المالي الحي" className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+      {showShiftDetails ? <section aria-label="مؤشرات النبض المالي الحي" className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
         {/* بطاقة ١: النقد المتوقع بكل عملة، شاملًا العهدة الافتتاحية دون التحويلات */}
         <div
           onClick={() => onTabChange("cash")}
@@ -255,7 +257,7 @@ export function FinanceKpis({
             مراجعة أرصدة كل مختبر ↗
           </span>
         </div> : null}
-      </section>
+      </section> : null}
 
       {/* ٢. شريط الإجراءات السريعة البارزة */}
       {canCollect || canExpense || canShift || canReconcile ? <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-slate-200/80 bg-slate-900 p-2.5 text-white shadow-xs">

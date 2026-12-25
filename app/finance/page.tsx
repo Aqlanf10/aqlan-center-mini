@@ -43,19 +43,19 @@ import { useLabBalanceOverview } from "@/components/finance/useLabBalanceOvervie
 interface Feed {
   /** Resolved server zone; optional for compatibility with an older shift feed. */
   clinicTimeZone?: string;
-  open: ShiftData | null;
-  totals: { byCurrency: Record<Currency, number>; baseTotalMinor: number; paymentCount: number };
-  expenseTotals: {
+  open: (Pick<ShiftData, "id"> & Partial<ShiftData>) | null;
+  totals?: { byCurrency: Record<Currency, number>; baseTotalMinor: number; paymentCount: number };
+  expenseTotals?: {
     byCategory: Record<ExpenseCategory, number>;
     byCurrency: Record<Currency, number>;
     baseTotalMinor: number;
     count: number;
   };
-  payments: PaymentItem[];
+  payments?: PaymentItem[];
   /** Separate display-only metadata; canonical payments/totals remain unchanged. */
   receiptProvenance?: unknown;
-  expenses: ExpenseItem[];
-  recent: ShiftData[];
+  expenses?: ExpenseItem[];
+  recent?: ShiftData[];
   /** (P1-3) الدرج بالقاعدة الواحدة — نقدٌ فقط؛ التحويل لا يدخل المتوقَّع. */
   drawer?: { expected: Record<Currency, number> } | null;
 }
@@ -134,21 +134,24 @@ export default function FinancePage() {
 
 function FinanceWorkspace() {
   const session = useSession();
-  const principalKey = `${session?.username ?? ""}:${session?.role ?? ""}`;
   const admin = isAdmin(session?.role);
+  const live = (key: string) => session?.effectivePermissions?.[key] ??
+    ((session?.permissions as Record<string, unknown> | null | undefined)?.[key] !== false);
+  const canViewShiftDetails = (!admin && session?.role !== "accountant") || live("canViewClinicFinance");
+  const principalKey = `${session?.username ?? ""}:${session?.role ?? ""}:${canViewShiftDetails}`;
   /* (P2-1) المحاسب يقرأ الدفاتر والميزان كالمدير — ولا يقبض ولا يصرف. */
   const financeReader = canViewFinancialReports(session?.role);
   const readOnlyMoney = !canHandleMoney(session?.role);
   const access = financeAccessFor(session?.role, session?.permissions?.financeAccess);
-  const canCollect = !readOnlyMoney && (session?.role !== "cashier" || access.collectPayments);
-  const canExpense = !readOnlyMoney && (session?.role !== "cashier" || access.createExpenses);
-  const canShift = !readOnlyMoney && (session?.role !== "cashier" || access.operateShift);
-  const canReconcile = admin;
-  const labAuthorityKey = admin && session?.username.trim()
+  const canCollect = !readOnlyMoney && (session?.role !== "cashier" || access.collectPayments) && (!admin || live("canCollectPayments"));
+  const canExpense = !readOnlyMoney && (session?.role !== "cashier" || access.createExpenses) && (!admin || live("canCreateExpenses"));
+  const canShift = !readOnlyMoney && (session?.role !== "cashier" || access.operateShift) && (!admin || live("canOperateShift"));
+  const canReconcile = admin && canViewShiftDetails && (live("canManageSupplierFinance") || live("canEditFinanceSettings"));
+  const labAuthorityKey = admin && canViewShiftDetails && session?.username.trim()
     ? JSON.stringify([session.username, session.role, session.permissions ?? null]) : null;
   const { state: labBalanceState, reload: reloadLabBalances } = useLabBalanceOverview(labAuthorityKey);
-  const canSeeCommissions = session?.role !== "cashier" && (session?.role !== "accountant" || access.viewCommissions);
-  const canSeeReports = financeReader && (session?.role !== "accountant" || access.viewReports);
+  const canSeeCommissions = session?.role !== "cashier" && (session?.role !== "accountant" || access.viewCommissions) && (!admin || live("canViewCommissions"));
+  const canSeeReports = financeReader && (session?.role !== "accountant" || access.viewReports) && canViewShiftDetails;
   const clinicName = useClinicName();
   const clinicPhone = useSetting("clinic.phone");
   // (TD-05) الأساس دستوري من الكود.
@@ -246,7 +249,7 @@ function FinanceWorkspace() {
             const shiftPayload = await shiftsRes.value.json();
             if (!shiftsRes.value.ok) throw new Error(shiftPayload?.message ?? "تعذّر تحميل بيانات الصندوق.");
             if (!shiftPayload || !(shiftPayload.open === null || (
-              typeof shiftPayload.open?.id === "number" && shiftPayload.open.status === "open"
+              typeof shiftPayload.open?.id === "number" && (!canViewShiftDetails || shiftPayload.open.status === "open")
             ))) throw new Error("تعذّر التحقق من حالة الوردية.");
             if (requestId !== financeRequest.current.id) return;
             const context = `${principalKey}:${shiftPayload.open?.id ?? "closed"}`;
@@ -258,7 +261,7 @@ function FinanceWorkspace() {
               setIsLabReconcileOpen(false);
             }
             financeRequest.current.shiftContext = context;
-            setFeed(shiftPayload as Feed);
+            setFeed(canViewShiftDetails ? shiftPayload as Feed : { open: shiftPayload.open ? { id: shiftPayload.open.id } : null });
             setFeedPrincipal(principalKey);
             financeRequest.current.shiftReady = true;
             setShiftReadState("ready");
@@ -364,7 +367,7 @@ function FinanceWorkspace() {
     } finally {
       if (requestId === financeRequest.current.id) setLoading(false);
     }
-  }, [canReconcile, canSeeCommissions, canSeeReports, principalKey, reloadLabBalances]);
+  }, [canReconcile, canSeeCommissions, canSeeReports, canViewShiftDetails, principalKey, reloadLabBalances]);
 
   useEffect(() => {
     const request = financeRequest.current;
@@ -374,10 +377,11 @@ function FinanceWorkspace() {
 
   // احتساب النقدية المتوقعة بالدرج
   const expected = useMemo(() => {
-    if (!feed?.open) return null;
+    if (!canViewShiftDetails || feedPrincipal !== principalKey || !feed?.open) return null;
     if (feed.drawer) return feed.drawer.expected;
+    if (!feed.open.opening || !feed.totals || !feed.expenseTotals) return null;
     return expectedInBox(feed.open.opening, feed.totals.byCurrency, feed.expenseTotals.byCurrency);
-  }, [feed]);
+  }, [feed, canViewShiftDetails, feedPrincipal, principalKey]);
 
   // إجمالي ديون المرضى — (P-01/D-1) داخل كل عملة على حدة، لا رقمٌ واحد يمزجها.
   const totalDebtsByCurrency = useMemo(() => {
@@ -656,15 +660,16 @@ function FinanceWorkspace() {
         canReconcile={canReconcile}
         canViewCommissions={canSeeCommissions}
         canViewReports={canSeeReports}
+        showShiftDetails={canViewShiftDetails}
         activeTab={activeTab}
         onTabChange={setActiveTab}
         baseCurrency={base}
         shiftReadState={shiftReadState}
         isShiftOpen={Boolean(feed?.open)}
-        openedBy={feed?.open?.openedBy}
+        openedBy={canViewShiftDetails && feedPrincipal === principalKey ? feed?.open?.openedBy : undefined}
         expectedInBox={expected}
-        shiftTotals={feed?.totals ?? null}
-        expenseTotals={feed?.expenseTotals ?? null}
+        shiftTotals={canViewShiftDetails && feedPrincipal === principalKey ? feed?.totals ?? null : null}
+        expenseTotals={canViewShiftDetails && feedPrincipal === principalKey ? feed?.expenseTotals ?? null : null}
         totalDebtsByCurrency={totalDebtsByCurrency}
         debtorsCount={debtorsCount}
         overduePlansCount={plansStats.overdueCount}
@@ -703,10 +708,11 @@ function FinanceWorkspace() {
               canExpense={canExpense}
               canShift={canShift}
               shift={feed?.open ?? null}
-              payments={feed?.payments ?? []}
+              showShiftDetails={canViewShiftDetails}
+              payments={canViewShiftDetails ? feed?.payments ?? [] : []}
               receiptProvenance={feed?.receiptProvenance}
-              expenses={feed?.expenses ?? []}
-              recentShifts={feed?.recent ?? []}
+              expenses={canViewShiftDetails ? feed?.expenses ?? [] : []}
+              recentShifts={canViewShiftDetails ? feed?.recent ?? [] : []}
               expectedInBox={expected}
               baseCurrency={base}
               clinicTimeZone={feed?.clinicTimeZone ?? CLINIC_ZONE_FALLBACK}

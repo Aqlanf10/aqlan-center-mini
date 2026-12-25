@@ -43,7 +43,7 @@ export async function GET(request: Request) {
   if (session.role === "accountant" && session.financeAccess?.viewReconciliation !== true) {
     return privateJson({ message: "مطابقة المختبرات خارج الصلاحيات المالية الممنوحة." }, 403);
   }
-  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canViewClinicFinance"))) {
+  if ((session.role === "admin" || session.role === "accountant") && !(await hasLiveStaffRolePermission(session, "canViewClinicFinance"))) {
     return staffRolePermissionDenied(session.role, "canViewClinicFinance");
   }
   if (searchParams.has("view")) {

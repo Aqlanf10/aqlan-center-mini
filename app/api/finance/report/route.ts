@@ -14,7 +14,7 @@ export async function GET(request: Request) {
   if (!session) {
     return NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
   }
-  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canViewClinicFinance"))) {
+  if ((session.role === "admin" || session.role === "accountant") && !(await hasLiveStaffRolePermission(session, "canViewClinicFinance"))) {
     return staffRolePermissionDenied(session.role, "canViewClinicFinance");
   }
   const user = session.role === "doctor"

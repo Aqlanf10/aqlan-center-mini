@@ -57,9 +57,19 @@ export async function GET() {
       return receptionPermissionDenied("canOperateShift");
     }
   }
+  let statusOnly = session.role === "reception";
+  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canViewClinicFinance"))) {
+    const [canOperate, canCollect, canExpense] = await Promise.all([
+      hasLiveStaffRolePermission(session, "canOperateShift"),
+      hasLiveStaffRolePermission(session, "canCollectPayments"),
+      hasLiveStaffRolePermission(session, "canCreateExpenses"),
+    ]);
+    if (!canOperate && !canCollect && !canExpense) return staffRolePermissionDenied(session.role, "canViewClinicFinance");
+    statusOnly = true;
+  }
   try {
     const open = await getOpenShift();
-    if (session.role === "reception") {
+    if (statusOnly) {
       return NextResponse.json({ open: open ? { id: open.id } : null }, { headers: { "Cache-Control": "private, no-store" } });
     }
     const [payments, expenses, drawer] = open
@@ -120,7 +130,9 @@ export async function POST(request: Request) {
       details: { الافتتاحي: shift.opening },
       actor: session.username, actorRole: session.role,
     });
-    return NextResponse.json(session.role === "reception" ? { id: shift.id } : shift, { status: 201 });
+    const statusOnly = session.role === "reception" ||
+      (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canViewClinicFinance")));
+    return NextResponse.json(statusOnly ? { id: shift.id } : shift, { status: 201, headers: { "Cache-Control": "private, no-store" } });
   } catch {
     return NextResponse.json({ message: "تعذّر فتح الوردية." }, { status: 500 });
   }
@@ -161,9 +173,11 @@ export async function PATCH(request: Request) {
     if (result.reason === "not_open") {
       return NextResponse.json({ message: "الوردية مغلقة بالفعل أو غير موجودة." }, { status: 409 });
     }
+    const statusOnly = session.role === "reception" ||
+      (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canViewClinicFinance")));
     if (result.reason === "difference_reason_required" && result.difference) {
       /* (P1-3) الجرد أعمى: الفرق يُكشف بعد إدخال المعدود لا قبله، ولا يُقفَل بلا سبب. */
-      if (session.role === "reception") return NextResponse.json({
+      if (statusOnly) return NextResponse.json({
         code: "difference_reason_required", message: "راجع العدّ وأدخل سبب الفرق لإقفال الوردية.",
       }, { status: 409 });
       const parts = CURRENCIES
@@ -193,7 +207,7 @@ export async function PATCH(request: Request) {
       },
       actor: session.username, actorRole: session.role,
     });
-    return NextResponse.json(session.role === "reception" ? { id } : result.shift);
+    return NextResponse.json(statusOnly ? { id } : result.shift, { headers: { "Cache-Control": "private, no-store" } });
   } catch {
     return NextResponse.json({ message: "تعذّر إغلاق الوردية." }, { status: 500 });
   }

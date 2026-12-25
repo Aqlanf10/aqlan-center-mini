@@ -70,6 +70,9 @@ export async function POST(request: Request) {
       return NextResponse.json({ message: "عملة الدفعة غير صالحة." }, { status: 400 });
     }
     const kind = raw.kind === "refund" ? "refund" : "payment";
+    if (kind === "refund" && !(await hasLiveStaffRolePermission(session, "canRefundPayments"))) {
+      return staffRolePermissionDenied(session.role, "canRefundPayments");
+    }
     const method = raw.method === "cash" ? "cash" : "transfer";
     const headerKey = request.headers.get("idempotency-key")?.trim() || null;
     const bodyKey =

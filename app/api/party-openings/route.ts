@@ -50,7 +50,8 @@ export async function GET() {
     ]);
     const parties = [...labs, ...suppliers]
       .map((party) => ({ id: party.id, name: party.name, kind: party.kind }));
-    return NextResponse.json({ ...openings, parties, canEdit: session.role === "admin" });
+    const canEdit = session.role === "admin" && await hasLiveStaffRolePermission(session, "canManageSupplierFinance");
+    return NextResponse.json({ ...openings, parties, canEdit }, { headers: { "Cache-Control": "private, no-store" } });
   } catch {
     return NextResponse.json({ message: "تعذّر تحميل الأرصدة السابقة للجهات." }, { status: 500 });
   }
