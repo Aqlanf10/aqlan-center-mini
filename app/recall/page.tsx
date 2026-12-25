@@ -74,11 +74,13 @@ export default function RecallPage() {
     try {
       const response = await fetch(`/api/recall?weeks=${targetWeeks}`, { cache: "no-store" });
       const payload = await response.json();
-      if (!response.ok) throw new Error(payload?.message ?? "تعذّر التحميل.");
+      if (!response.ok) {
+        if (response.status === 401 || response.status === 403) setFeed({ openPast: [], missed: [], lapsed: [], weeks: targetWeeks });
+        throw new Error(payload?.message ?? "تعذّر التحميل.");
+      }
       setFeed(payload as RecallFeed);
       setError(null);
     } catch (loadError) {
-      setFeed({ openPast: [], missed: [], lapsed: [], weeks: targetWeeks });
       setError(loadError instanceof Error ? loadError.message : "تعذّر التحميل.");
     } finally {
       setLoading(false);
