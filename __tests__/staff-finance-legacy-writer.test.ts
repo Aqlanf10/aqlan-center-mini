@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const mocks = vi.hoisted(() => ({ list: vi.fn(), update: vi.fn(), audit: vi.fn(), create: vi.fn(), find: vi.fn(), doctorPrecondition: vi.fn() }));
+const mocks = vi.hoisted(() => ({ list: vi.fn(), update: vi.fn(), audit: vi.fn(), create: vi.fn(), find: vi.fn(), doctorPrecondition: vi.fn(), owner: vi.fn(), hasRoleGrant: vi.fn() }));
 vi.mock("@/lib/db", () => ({
   listUsers: mocks.list, updateUser: mocks.update, recordAudit: mocks.audit,
   createStaffUser: mocks.create, findUserByUsername: mocks.find,
@@ -11,11 +11,17 @@ vi.mock("@/lib/session", () => ({
 }));
 vi.mock("@/lib/owner-proof-runtime", () => ({
   resolveOwnerProofConfig: () => ({ kind: "configured" }),
-  evaluateOwnerAuthorityForSession: async () => ({ boundOwnerUserId: 1, isVerifiedOwner: true }),
+  evaluateOwnerAuthorityForSession: mocks.owner,
+}));
+
+vi.mock("@/lib/staff-role-permissions-server", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/lib/staff-role-permissions-server")>(),
+  hasLiveStaffRolePermission: mocks.hasRoleGrant,
 }));
 
 import { PATCH } from "@/app/api/users/[id]/route";
 import { POST } from "@/app/api/users/route";
+import { DEFAULT_DOCTOR_PERMISSIONS } from "@/lib/doctor-permissions";
 
 function edit(body: object) {
   return PATCH(new Request("http://localhost/api/users/2", {
@@ -34,6 +40,8 @@ function create(role: string, permissions?: object) {
 describe("Staff finance permissions have one editor", () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    mocks.owner.mockResolvedValue({ boundOwnerUserId: 1, isVerifiedOwner: true });
+    mocks.hasRoleGrant.mockResolvedValue(true);
     mocks.list.mockResolvedValue([{ id: 2, username: "synthetic-staff", role: "cashier", isActive: true }]);
     mocks.update.mockResolvedValue({ id: 2, username: "synthetic-staff", role: "cashier", isActive: true });
   });
@@ -59,6 +67,35 @@ describe("Staff finance permissions have one editor", () => {
     mocks.create.mockResolvedValue({ id: 2, role: "cashier", username: "synthetic_staff" });
     expect((await create("cashier")).status).toBe(201);
     expect(mocks.create.mock.calls[0][0]).toMatchObject({ role: "cashier", permissions: undefined });
+  });
+
+  it("accepts the exact default doctor permission payload emitted by the account form", async () => {
+    mocks.find.mockResolvedValue(null);
+    mocks.create.mockResolvedValue({ id: 2, role: "doctor", username: "synthetic_staff" });
+    expect((await create("doctor", DEFAULT_DOCTOR_PERMISSIONS)).status).toBe(201);
+    expect(mocks.create.mock.calls[0][0]).toMatchObject({
+      role: "doctor",
+      permissions: DEFAULT_DOCTOR_PERMISSIONS,
+    });
+  });
+
+  it("still rejects reception-only grants sent during doctor or reception creation", async () => {
+    expect((await create("doctor", { ...DEFAULT_DOCTOR_PERMISSIONS, canCreateAppointments: true })).status).toBe(403);
+    expect((await create("reception", { canAddPatient: true })).status).toBe(403);
+    expect(mocks.create).not.toHaveBeenCalled();
+  });
+
+  it("does not let a delegated admin expand a doctor's shared sensitive grants", async () => {
+    mocks.owner.mockResolvedValue({ boundOwnerUserId: 99, isVerifiedOwner: false, proofState: "bound" });
+    expect((await create("doctor", { ...DEFAULT_DOCTOR_PERMISSIONS, canOverrideCapacity: true })).status).toBe(403);
+    expect(mocks.create).not.toHaveBeenCalled();
+    mocks.find.mockResolvedValue(null);
+    mocks.create.mockResolvedValue({ id: 2, role: "doctor", username: "synthetic_staff" });
+    expect((await create("doctor", DEFAULT_DOCTOR_PERMISSIONS)).status).toBe(201);
+    mocks.create.mockClear();
+    mocks.hasRoleGrant.mockResolvedValue(false);
+    expect((await create("doctor", DEFAULT_DOCTOR_PERMISSIONS)).status).toBe(403);
+    expect(mocks.create).not.toHaveBeenCalled();
   });
 
   it("keeps an explicit role transition separate from grant edits", async () => {
