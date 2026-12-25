@@ -533,6 +533,18 @@ async function main() {
     );
 
     await aqlanPage.goto(`${baseUrl}/settings/users`);
+    // Regression for the hosted Staging witness: the actual doctor creation form
+    // sends the full doctor-default permissions, including shared reception keys.
+    await aqlanPage.getByRole("button", { name: "+ إضافة طبيب / مستخدم جديد", exact: true }).click();
+    await aqlanPage.getByPlaceholder("د. أحمد علي").fill("طبيب اختبار إنشاء الحساب");
+    await aqlanPage.getByPlaceholder("dr.ahmed").fill("qa.doctor.creation");
+    await aqlanPage.getByPlaceholder("••••••••").fill("Synthetic.Doctor.Creation.251225!");
+    const [doctorCreate] = await Promise.all([
+      aqlanPage.waitForResponse(r => new URL(r.url()).pathname === "/api/users" && r.request().method() === "POST"),
+      aqlanPage.getByRole("button", { name: "حفظ وإنشاء الحساب", exact: true }).click(),
+    ]);
+    assert(doctorCreate.status() === 201, "Verified owner can create a doctor using the actual default form");
+    await aqlanPage.getByText("@qa.doctor.creation", { exact: true }).waitFor();
     if (process.env.MINI_CLASSIC_PERMISSIONS_WORKSPACE_ONLY === "1") {
       const modules = ["patients", "appointments", "visits", "clinical", "lab", "finance", "reports", "inventory", "hr", "settings"];
       const panel = aqlanPage.locator("#staff-permissions");
@@ -1380,6 +1392,24 @@ async function main() {
           const targetVisibility = await api(aqlanCookie, visibilityPath);
           const peerVisibility = await api(aqlanCookie, `${peerPath}/module-visibility`);
           assert(targetVisibility.status === 200 && peerVisibility.status === 200, "Owner may inspect both visibility records");
+          // Prevent the shared revision refresh from silently dropping the
+          // other unsaved draft. Prove both edit orders without writing either.
+          const moduleBox = aqlanPage.getByLabel("إظهار وحدة الإعدادات", { exact: true });
+          const operationBox = aqlanPage.locator("#reception-perm-canViewSettings");
+          await moduleBox.waitFor({ state: "visible" });
+          const initialVisibility = await moduleBox.isChecked();
+          const initialGrant = await operationBox.isChecked();
+          await moduleBox.setChecked(!initialVisibility);
+          assert(!(await operationBox.isEnabled()), "Unsaved visibility draft locks the operation editor");
+          assert(await moduleBox.isChecked() === !initialVisibility, "Visibility draft is retained");
+          await aqlanPage.getByRole("region", { name: "مراجعة تغييرات إظهار الوحدات قبل الحفظ" }).getByRole("button", { name: "تجاهل التعديلات", exact: true }).click();
+          assert(await moduleBox.isChecked() === initialVisibility && await operationBox.isEnabled(), "Discard restores visibility and unlocks operations");
+          await operationBox.setChecked(!initialGrant);
+          assert(!(await moduleBox.isEnabled()), "Unsaved operation draft locks the visibility editor");
+          assert(await operationBox.isChecked() === !initialGrant, "Operation draft is retained");
+          await aqlanPage.getByRole("button", { name: "تجاهل التعديلات", exact: true }).click();
+          assert(await operationBox.isChecked() === initialGrant && await moduleBox.isEnabled(), "Discard restores grant and unlocks visibility");
+          console.log("✓ Shared permission revision: both draft edit orders are protected from silent discard");
           const toggleVisibility = async (enabled) => {
             const checkbox = aqlanPage.getByLabel("إظهار وحدة الإعدادات", { exact: true });
             await checkbox.waitFor({ state: "visible" });
