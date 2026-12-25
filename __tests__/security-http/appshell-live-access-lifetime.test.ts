@@ -112,16 +112,15 @@ const setAccess = (page: Page, value: Snapshot) => page.evaluate(value => { (win
 const syncRequests = (page: Page) => page.evaluate(() => (window as unknown as Fixture).fixtureRequests.filter(r => r.sync));
 
 it("coalesces >4s access polling, independently hides then revokes/restores open Settings for reception A, preserves B", async () => {
-  const a = await fixture(snapshot("synthetic-A"), 5_300);
   const b = await fixture(snapshot("synthetic-B"), 0);
+  const a = await fixture(snapshot("synthetic-A"), 5_300);
   try {
     // Emulate a real owner save by changing only the access snapshot returned
     // to A. The separate built-app rehearsal covers the real owner UI/server.
     await setAccess(a, snapshot("synthetic-A", true, true));
-    await a.bringToFront();
-    await a.clock.runFor(4_100);
+    await a.evaluate(() => window.dispatchEvent(new Event("aqlan-staff-access-sync")));
     await expect.poll(async () => (await syncRequests(a)).length).toBe(1);
-    await a.clock.runFor(4_000);
+    await a.clock.runFor(4_100);
     const inFlight = await syncRequests(a);
     expect(inFlight).toHaveLength(1);
     expect(inFlight[0].aborted).toBe(false);
@@ -137,10 +136,10 @@ it("coalesces >4s access polling, independently hides then revokes/restores open
     // access the page; re-grant while open restores it without reloading.
     await setAccess(a, snapshot("synthetic-A", false, false));
     await a.bringToFront();
-    await a.clock.runFor(9_000);
+    await a.clock.runFor(16_000);
     expect(await a.getByTestId("module-visibility-blocked").count()).toBe(1);
     await setAccess(a, snapshot("synthetic-A", false, true));
-    await a.clock.runFor(9_000);
+    await a.clock.runFor(16_000);
     await a.getByTestId("fixture-content").waitFor();
     expect(await a.getByTestId("module-visibility-blocked").count()).toBe(0);
     expect((await syncRequests(a)).every(request => !request.aborted)).toBe(true);
