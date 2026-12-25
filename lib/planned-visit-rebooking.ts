@@ -5,7 +5,7 @@ import {
 } from "./db";
 import type { SessionPayload } from "./auth";
 import { revalidateSessionInTransaction } from "./session";
-import { canAccessPatient } from "./patient-access";
+import { canWriteOperationalPatient } from "./operational-access";
 import { canActOnReferral } from "./referrals";
 import { lockBookableAppointmentDoctor } from "./appointment-doctor";
 import { loadCapacityContext } from "./capacity-context";
