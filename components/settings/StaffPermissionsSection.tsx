@@ -112,9 +112,13 @@ export default function StaffPermissionsSection({ onClose, onEditReception, onNa
   const missingPrerequisites = draft && view?.id === activeReceptionId ? findMissingReceptionPrerequisites(draft) : [];
   const hasDefaultDiff = draft && view?.id === activeReceptionId ? keys.some((key) => draft[key] !== RECEPTION_PERMISSION_DEFAULTS[key]) : false;
   const normalizedCapQuery = capabilityQuery.trim().toLowerCase();
-  const navigationBlocked = openingProfile || busy || auditLoading || changes.length > 0 ||
-    roleGrantsBlocked || moduleVisibilityBlocked || financeNavigationBlocked || labNavigationBlocked || doctorFinanceBlocked ||
+  // Visibility and operational grants share one raw permission document/revision.
+  // Keep only one editor dirty at a time so refreshing the other revision cannot
+  // silently discard an unsaved draft (including reception and role-specific grants).
+  const operationalDraftPending = openingProfile || busy || auditLoading || changes.length > 0 ||
+    roleGrantsBlocked || financeNavigationBlocked || labNavigationBlocked || doctorFinanceBlocked ||
     orthoBlocked || documentNavigationBlocked || patientNavigationBlocked;
+  const navigationBlocked = operationalDraftPending || moduleVisibilityBlocked;
   useLayoutEffect(() => {
     onNavigationBlockedChange?.(navigationBlocked);
     return () => onNavigationBlockedChange?.(false);
@@ -313,7 +317,10 @@ export default function StaffPermissionsSection({ onClose, onEditReception, onNa
                 }} className="min-h-11 rounded-lg border border-slate-200 px-3 text-xs font-bold text-slate-700">{label}</button>
               ))}
             </div>}
+            {operationalDraftPending && <p role="status" className="text-xs text-amber-800">احفظ أو تجاهل مسودة الأذونات قبل تعديل إظهار الوحدات.</p>}
             {selected && (
+              <fieldset disabled={operationalDraftPending} className="m-0 min-w-0 border-0 p-0">
+                <legend className="sr-only">إعدادات إظهار الوحدات</legend>
               <ModuleVisibilitySection
                 key={`module-visibility-${selected.id}`}
                 staffId={selected.id}
@@ -328,7 +335,11 @@ export default function StaffPermissionsSection({ onClose, onEditReception, onNa
                   if (activeReceptionId !== null) setReload((n) => n + 1);
                 }}
               />
+              </fieldset>
             )}
+            {moduleVisibilityBlocked && <p role="status" className="text-xs text-amber-800">احفظ أو تجاهل مسودة إظهار الوحدات قبل تعديل الأذونات.</p>}
+            <fieldset disabled={moduleVisibilityBlocked} className="m-0 min-w-0 space-y-4 border-0 p-0">
+              <legend className="sr-only">أذونات التشغيل</legend>
             {selected && (
               <details open id="staff-ortho-permissions" className="scroll-mt-4 rounded-xl border border-blue-200 bg-white p-4">
                 <summary className="cursor-pointer font-bold text-navy-900">صلاحيات وحدة تقويم الأسنان</summary>
@@ -517,6 +528,7 @@ export default function StaffPermissionsSection({ onClose, onEditReception, onNa
                 </details>
               </>
             )}
+            </fieldset>
             <details className="rounded-xl border border-amber-200 bg-amber-50/70 p-3 text-sm">
               <summary className="cursor-pointer font-bold text-amber-950">عمليات محجوزة للمالك الموثّق — خاص بالمالك ({OWNER_RESERVED_OPERATIONS.length})</summary>
               <p className="mt-1 text-xs text-amber-900">هذه العمليات لا تُفوّض عبر اللوحة لأي موظف أو مدير، ولا تُعرض كمفاتيح تعديل.</p>
