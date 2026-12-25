@@ -22,6 +22,9 @@ const patientIdFrom = async (context: { params: Promise<{ id: string }> }) => {
 export async function GET(_request: Request, context: { params: Promise<{ id: string }> }) {
   const session = await requireSession();
   if (!session) return denied();
+  if (session.role !== "admin" && session.role !== "doctor") {
+    return NextResponse.json({ message: "السجل السريري للطبيب والإدارة المخوّلة فقط." }, { status: 403, headers: { "Cache-Control": "private, no-store" } });
+  }
   const patientId = await patientIdFrom(context);
   if (!patientId) return NextResponse.json({ message: "رقم المريض غير صالح." }, { status: 400 });
   if (!(await canAccessPatient(session, patientId))) {
@@ -47,12 +50,12 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   if (session.role !== "doctor" && session.role !== "admin") {
     return NextResponse.json({ message: "المخطط السني للطبيب والمدير." }, { status: 403 });
   }
-  if (session.role === "doctor" && !(await hasLiveStaffRolePermission(session, "canDocumentClinicalVisit"))) {
+  if (!(await hasLiveStaffRolePermission(session, "canDocumentClinicalVisit"))) {
     return staffRolePermissionDenied(session.role, "canDocumentClinicalVisit");
   }
   const patientId = await patientIdFrom(context);
   if (!patientId) return NextResponse.json({ message: "رقم المريض غير صالح." }, { status: 400 });
-  if (!(await canAccessPatient(session, patientId))) {
+  if (!(await canAccessPatient(session, patientId, undefined, undefined, undefined, undefined, "write"))) {
     return NextResponse.json({ message: "غير مصرّح لك بتعديل مخطط هذا المريض." }, { status: 403 });
   }
 

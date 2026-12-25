@@ -32,13 +32,16 @@ export async function GET(_: Request, params: Params) {
   const scope = await access(params);
   if (!scope) return reply({ message: "الطلبات غير متاحة." }, 403);
   try {
-    return reply({ canIssue: !!scope.doctorId, requestScope: scope.doctorId ? scope.session.userId : null, orders: (await listRadiologyRequests(scope.patientId)).map(present) });
+    const canIssue = !!scope.doctorId && await hasLiveStaffRolePermission(scope.session, "canManageRadiologyRequests") &&
+      await canAccessPatient(scope.session, scope.patientId, undefined, undefined, undefined, undefined, "write").catch(() => false);
+    return reply({ canIssue, requestScope: canIssue ? scope.session.userId : null, orders: (await listRadiologyRequests(scope.patientId)).map(present) });
   } catch { return reply({ message: "تعذّر تحميل طلبات الأشعة." }, 500); }
 }
 
 export async function POST(request: Request, params: Params) {
   const scope = await access(params);
   if (!scope?.doctorId) return reply({ message: "يلزم حساب مرتبط بطبيب لإصدار الطلب." }, 403);
+  if (!(await canAccessPatient(scope.session, scope.patientId, undefined, undefined, undefined, undefined, "write").catch(() => false))) return reply({ message: "لا يحق لك إصدار طلب لهذا المريض." }, 403);
   if (!(await hasLiveStaffRolePermission(scope.session, "canManageRadiologyRequests"))) {
     return staffRolePermissionDenied(scope.session.role, "canManageRadiologyRequests");
   }

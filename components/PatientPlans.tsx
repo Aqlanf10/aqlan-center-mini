@@ -91,8 +91,8 @@ export function PatientPlans({ patientId, ...props }: PatientPlansProps) {
   const session = useSession();
   // A new patient, principal or permission snapshot owns fresh state. In
   // particular A → B → A cannot resurrect A's previously visible collections.
-  const scope = JSON.stringify([patientId, session?.username, session?.role, session?.permissions ?? null]);
-  if (!session || (session.role === "doctor" && session.permissions?.canViewPlans === false)) {
+  const scope = JSON.stringify([patientId, session?.username, session?.role, session?.permissions ?? null, session?.effectivePermissions ?? null]);
+  if (!session || ((session.role === "doctor" || session.role === "admin") && (session.effectivePermissions?.canViewPlans ?? session.permissions?.canViewPlans) === false)) {
     return <p role="status" className="rounded-xl border border-slate-200 p-4 text-sm text-slate-500">غير مصرّح لك بعرض خطط العلاج.</p>;
   }
   return <PatientPlansContent key={scope} patientId={patientId} {...props} />;
@@ -100,7 +100,7 @@ export function PatientPlans({ patientId, ...props }: PatientPlansProps) {
 
 function PatientPlansContent({ patientId, context, onOpenClinicalContext, onNavigationGuardChange, onOpenTreatmentEntry }: PatientPlansProps) {
   const session = useSession();
-  const financialAuthority = JSON.stringify([session?.username, session?.role, session?.permissions ?? null]);
+  const financialAuthority = JSON.stringify([session?.username, session?.role, session?.permissions ?? null, session?.effectivePermissions ?? null]);
   // (TD-05) الأساس دستوري من الكود — وعملة كل خطةٍ تُعرض بعملتها هي.
   const fallback: Currency = CLINIC_BASE_CURRENCY;
   const [plans, setPlans] = useState<Plan[]>([]);

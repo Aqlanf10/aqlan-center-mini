@@ -1,4 +1,3 @@
-import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import { visibleEndoTreatment } from "@/lib/endodontics-response";
 import { NextResponse } from "next/server";
 import { checkEndoTreatmentDraft } from "@/lib/endodontics";
@@ -13,6 +12,9 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
   if (!patientId) return json("رقم مريض غير صالح.", 400);
   const guard = await guardPatient(patientId, false);
   if (!guard.ok) return guard.response;
+  if (guard.session.role !== "admin" && guard.session.role !== "doctor") {
+    return json("السجل السريري للطبيب والإدارة المخوّلة فقط.", 403);
+  }
   try {
     const planVisible = await canViewPlanItems(guard.session, patientId);
     return NextResponse.json({ treatments: (await listPatientEndo(patientId)).map((view) => visibleEndoTreatment(view, planVisible)) });
@@ -27,9 +29,6 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
   if (!patientId) return json("رقم مريض غير صالح.", 400);
   const guard = await guardPatient(patientId, true);
   if (!guard.ok) return guard.response;
-  if (guard.session.role === "doctor" && !(await hasLiveStaffRolePermission(guard.session, "canDocumentClinicalVisit"))) {
-    return staffRolePermissionDenied(guard.session.role, "canDocumentClinicalVisit");
-  }
   const read = await readBody(request);
   if (!read.ok) return read.response;
   const draft = checkEndoTreatmentDraft(read.body);

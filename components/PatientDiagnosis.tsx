@@ -50,9 +50,9 @@ type DiagnosisProps = { patientId: number; orthoCaseId: number } & (
 
 export function PatientDiagnosis({ patientId, orthoCaseId, onError, readOnly = false, referenceVisitId }: DiagnosisProps) {
   const session = useSession();
-  const canRead = !!session?.username?.trim() && ["admin", "doctor", "reception", "assistant"].includes(session.role);
-  const canWrite = !readOnly && canRead && (session?.role === "doctor" || session?.role === "admin");
-  const permissionScope = JSON.stringify(session?.permissions ?? null);
+  const canRead = !!session?.username?.trim() && ["admin", "doctor"].includes(session.role) && session.effectivePermissions?.canViewPatients !== false;
+  const canWrite = !readOnly && canRead && (session?.effectivePermissions?.canDocumentClinicalVisit ?? session?.permissions?.canDocumentClinicalVisit) !== false;
+  const permissionScope = JSON.stringify([session?.permissions ?? null, session?.effectivePermissions ?? null]);
   const owner = useMemo<Owner>(() => ({ scope: [patientId, orthoCaseId, session?.username, session?.role, permissionScope, readOnly, referenceVisitId],
     active: false, ready: false, readSequence: 0, controller: null, saving: false, timer: null }),
     [patientId, orthoCaseId, session?.username, session?.role, permissionScope, readOnly, referenceVisitId]);

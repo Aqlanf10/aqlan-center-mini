@@ -3,6 +3,7 @@ import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
 import { canAccessPatient } from "@/lib/patient-access";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 
 /**
  * (CASE-MODEL-1) حارس مسارات الحالات التخصصية وقائمة المشاكل وترتيب بنود الخطة.
@@ -34,7 +35,12 @@ export async function guardPatient(patientId: number, write: boolean, plan?: "vi
   if (write && session.role !== "doctor" && session.role !== "admin") {
     return { ok: false, response: json("الحالات التخصصية وقائمة المشاكل يكتبها الطبيب — الاستقبال يطّلع عليها فقط.", 403) };
   }
-  if (!(await canAccessPatient(session, patientId).catch(() => false))) {
+  if (write && !plan && !(await hasLiveStaffRolePermission(session, "canDocumentClinicalVisit"))) {
+    return { ok: false, response: staffRolePermissionDenied(session.role, "canDocumentClinicalVisit") };
+  }
+  if (!(await (write
+    ? canAccessPatient(session, patientId, undefined, undefined, undefined, undefined, "write")
+    : canAccessPatient(session, patientId)).catch(() => false))) {
     return { ok: false, response: json("غير مصرّح لك بملف هذا المريض.", 403) };
   }
   if (plan && !(await canAccessPatient(session, patientId, plan === "edit" ? "canEditPlans" : "canViewPlans").catch(() => false))) {

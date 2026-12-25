@@ -284,7 +284,7 @@ function retireOwner(owner: OrthoOwner) {
   owner.assessments.clear();
 }
 function sessionScope(session: SessionInfo | null) {
-  return JSON.stringify(session ? [session.username, session.role, session.permissions ?? null] : null);
+  return JSON.stringify(session ? [session.username, session.role, session.permissions ?? null, session.effectivePermissions ?? null] : null);
 }
 function currentMutation(owner: OrthoOwner, operation: Mutation | null): operation is Mutation {
   return !!operation && owner.active && !owner.denied && operation.active && operation.draft.active
@@ -308,8 +308,9 @@ function beginRetryMutation(owner: OrthoOwner, draft: Draft, allowed: boolean): 
   return operation;
 }
 function mayUpload(session: SessionInfo | null) {
-  return !!session?.username?.trim() && (session.role === "admin" || session.role === "reception"
-    || (session.role === "doctor" && session.permissions?.canUploadXrays === true));
+  return !!session?.username?.trim() && session.effectivePermissions?.canViewPatients !== false && (session.role === "admin"
+    ? session.effectivePermissions?.canUploadXrays !== false
+    : session.role === "doctor" && (session.effectivePermissions?.canUploadXrays ?? session.permissions?.canUploadXrays) === true);
 }
 
 /** A draft belongs to the workspace, not to a temporary rendered view. */
@@ -2780,7 +2781,8 @@ function OrthoStrategyPanel({ patientId, caseRow }: { patientId: number; caseRow
 function OrthoAssessmentPanelV2({ patientId, caseRow, sectionView }: { patientId: number; caseRow: OrthoCase; sectionView?: "interview" | "extraoral" | "intraoral" | "measurements" }) {
   const parent = useContext(OrthoOwnerContext)!;
   const session = useSession();
-  const canWrite = session?.role === "admin" || session?.role === "doctor";
+  const canWrite = (session?.role === "admin" || session?.role === "doctor") &&
+    (session?.effectivePermissions?.canDocumentClinicalVisit ?? session?.permissions?.canDocumentClinicalVisit) !== false;
   const [opened, setOpened] = useState(() => parent.assessments.has(caseRow.id));
   if (!opened) return <button type="button" className="mb-4 min-h-11 rounded-lg border px-3 py-2 text-sm"
     onClick={() => { if (parent.active && !parent.denied && parent.clinical) setOpened(true); }}>فتح التقييم السريري والقياسات</button>;

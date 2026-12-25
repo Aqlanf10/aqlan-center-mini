@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import type { SessionPayload } from "./auth";
 import { findUserByUsername, getPool, type DbClient } from "./db";
 import { canAccessPatient } from "./patient-access";
+import { resolveEffectiveStaffAccess } from "./effective-staff-access";
 import {
   clinicalWorkspaceAccess,
   type OrthoFieldKey,
@@ -240,8 +241,6 @@ export async function evaluateOrthoPermission(
       return denied("patient_scope_denied");
     }
 
-    const baseAccess = clinicalWorkspaceAccess(session.role, staff.permissions);
-
     // Integrate narrowing-only 0095 DB rules on top of Mini's clinical baseline.
     const [rules, ownerAuth, caseMeta] = await Promise.all([
       listActiveOrthoRules(client as OrthoPrivacyQueryable | undefined),
@@ -250,6 +249,12 @@ export async function evaluateOrthoPermission(
         ? resolveCaseContextMetadata(context.orthoCaseId, client)
         : Promise.resolve({} as { caseNumber?: string; doctorName?: string }),
     ]);
+
+    const { effectivePermissions } = resolveEffectiveStaffAccess(staff, session.role, ownerAuth.isOwner);
+    if (effectivePermissions.canViewPatients === false) return denied("patient_scope_denied");
+    // Overlay current delegable grants on the legacy clinical limits; never turn a
+    // role default into an unrevocable admin grant, or bypass the 0095 narrowing.
+    const baseAccess = clinicalWorkspaceAccess(session.role, { ...staff.permissions, ...effectivePermissions });
 
     const evalCtx: OrthoEvalContext = {
       userId: String(session.userId),

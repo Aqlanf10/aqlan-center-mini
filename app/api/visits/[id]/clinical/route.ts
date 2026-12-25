@@ -107,7 +107,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   const session = await requireSession();
   if (!session) return denied();
   if (session.role !== "doctor" && session.role !== "admin" && session.role !== "assistant") return clinicalOnly();
-  if ((session.role === "doctor" || session.role === "assistant") && !(await hasLiveStaffRolePermission(session, "canDocumentClinicalVisit"))) {
+  if (!(await hasLiveStaffRolePermission(session, "canDocumentClinicalVisit"))) {
     return staffRolePermissionDenied(session.role, "canDocumentClinicalVisit");
   }
   const assistant = session.role === "assistant";
