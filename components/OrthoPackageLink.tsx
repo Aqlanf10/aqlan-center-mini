@@ -49,11 +49,16 @@ function readPlans(payload: unknown, patientId: number): PlanOption[] {
 export function OrthoPackageLink(props: Props) {
   const session = useSession();
   if (!session) return null;
+  const grant = session.role === "reception"
+    ? session.effectivePermissions?.canLinkOrthoAgreement !== false && session.effectivePermissions?.canViewPatientPayments !== false
+    : (session.role === "admin" || session.role === "doctor") && (session.effectivePermissions?.canEditPlans ?? session.permissions?.canEditPlans) !== false;
+  const canView = (session.effectivePermissions?.canViewPlans ?? session.permissions?.canViewPlans) !== false;
+  const canLink = props.canLink && grant && canView;
   const scope = JSON.stringify([
-    props.patientId, props.caseId, props.planId, props.canLink,
-    session.username, session.role, session.permissions ?? null,
+    props.patientId, props.caseId, props.planId, canLink,
+    session.username, session.role, session.permissions ?? null, session.effectivePermissions ?? null,
   ]);
-  return <ScopedOrthoPackageLink key={scope} {...props} />;
+  return <ScopedOrthoPackageLink key={scope} {...props} canLink={canLink} />;
 }
 
 function ScopedOrthoPackageLink({ caseId, patientId, planId, canLink, onChanged }: Props) {

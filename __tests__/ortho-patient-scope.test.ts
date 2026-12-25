@@ -50,14 +50,14 @@ function fixture(id: number, patientId: number): OrthoCase {
 }
 const cases = [fixture(11, 101), fixture(22, 202), fixture(33, 101)];
 const context = (id: number) => ({ params: Promise.resolve({ id: String(id) }) });
-function user(raw: unknown = {}) {
-  return { id: 7, username: "synthetic", role: "doctor", isActive: true, partyId: 7,
-    permissions: parseDoctorPermissions(raw, "doctor") } as NonNullable<Awaited<ReturnType<typeof findUserByUsername>>>;
+function user(raw: unknown = {}, role: Role = "doctor") {
+  return { id: 7, username: "synthetic", role, isActive: true, partyId: 7,
+    permissions: role === "doctor" ? parseDoctorPermissions(raw, "doctor") : (raw as Record<string, unknown>) } as NonNullable<Awaited<ReturnType<typeof findUserByUsername>>>;
 }
 function request(role: Role | null = "doctor", suffix = "", raw: unknown = {}) {
   const payload = { username: "synthetic", userId: 7, role: role!, expiresAt: Date.now() + 60_000, partyId: 7 };
   session.mockResolvedValue(role ? payload : null);
-  userByName.mockResolvedValue(user(raw));
+  userByName.mockResolvedValue(user(raw, role ?? "doctor"));
   const body = Buffer.from(JSON.stringify(payload)).toString("base64url");
   const token = `${body}.${createHmac("sha256", secret).update(body).digest("base64url")}`;
   return new NextRequest(`https://synthetic.invalid/api/ortho${suffix}`, {
@@ -136,7 +136,7 @@ describe("actual ortho route, proxy and canonical patient guard", () => {
     expect((await proxy(req)).headers.get("x-middleware-next")).toBe("1");
     expect((await (await list(req)).json()).cases).toEqual(cases.map((row) => ({ ...row, photosVisible: true })));
     expect(await (await detail(req, context(22))).json()).toEqual({ ...cases[1], photosVisible: true });
-    expect(userByName).not.toHaveBeenCalled(); expect(owns).not.toHaveBeenCalled();
+    expect(owns).not.toHaveBeenCalled();
   });
 
   it.each([true, false])("honors canViewAllPatients independently of image access %s", async (canViewXrays) => {

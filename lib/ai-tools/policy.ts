@@ -538,7 +538,10 @@ function roleOf(context: AiToolContext): Role | undefined {
 
 function permissionGranted(context: AiToolContext, permission: keyof DoctorPermissions): boolean {
   const role = roleOf(context);
-  if (role === "admin") return true;
+  if (role === "admin") {
+    if (context.permissions && context.permissions[permission] === false) return false;
+    return true;
+  }
   /* القيمة الصريحة أولًا؛ وغيابُ كائن الصلاحيات كله لا يعني المنع الكلي بل
      يعود إلى افتراضات الدور نفسها كما يفعل باقي النظام عند قراءة المستخدم. */
   const value = context.permissions?.[permission];
@@ -588,9 +591,15 @@ export function authorizeToolPolicy(policy: AiToolPolicy, context: AiToolContext
       if (role !== "admin" && role !== "reception") {
         return { allowed: false, reason: "مسك المال وسندات القبض للمدير والاستقبال حصرًا." };
       }
+      if (role === "admin" && context.permissions?.canCollectPayments === false) {
+        return { allowed: false, reason: "صلاحية تحصيل مدفوعات المرضى غير مفعّلة لحسابك (canCollectPayments) — غير مصرح." };
+      }
       break;
     case "view_clinic_finance":
-      if (role !== "admin" && context.permissions?.canViewClinicFinance !== true) {
+      if (context.canViewClinicFinance === false || context.permissions?.canViewClinicFinance === false) {
+        return { allowed: false, reason: "الاطلاع على مالية المركز يتطلب صلاحية رؤية مالية صريحة." };
+      }
+      if (role !== "admin" && context.permissions?.canViewClinicFinance !== true && context.canViewClinicFinance !== true) {
         return { allowed: false, reason: "الاطلاع على مالية المركز يتطلب صلاحية رؤية مالية صريحة." };
       }
       break;
@@ -611,6 +620,9 @@ export function authorizeToolPolicy(policy: AiToolPolicy, context: AiToolContext
     case "manage":
       if (role !== "admin" && role !== "reception") {
         return { allowed: false, reason: "إدارة المخزون والتسويات للمدير والاستقبال." };
+      }
+      if (context.canManageInventory === false || context.permissions?.canManageInventory === false) {
+        return { allowed: false, reason: "صلاحية إدارة المخزون غير مفعّلة لحسابك (canManageInventory) — غير مصرح." };
       }
       break;
     default:

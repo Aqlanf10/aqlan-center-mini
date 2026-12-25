@@ -52,8 +52,12 @@ describe("P-01 final blockers: foreign quick collection wiring", () => {
   it("payment modal refuses foreign collection without an invoice, plan or (P1-5b) opening-balance target", () => {
     const source = readFileSync("components/CollectPaymentModal.tsx", "utf8");
     expect(source).toContain("const missingForeignTarget = currency !== base && !invoiceId && !planId && !openingCurrency;");
-    expect(source).toContain("disabled={!money.ready || !formReady || busy || money.attempt !== null || !isPositiveAmount || missingForeignTarget}");
+    expect(source).toContain("disabled={accessBlocked || !money.ready || !formReady || busy || money.attempt !== null || !isPositiveAmount || missingForeignTarget}");
     expect(source).toContain("if (busy || !money.ready || (!retry && (!formReady || !isPositiveAmount))) return;");
+    // A withdrawn grant additionally blocks new commands even if a stale
+    // caller invokes the handler. Existing exact-attempt reconciliation stays separate.
+    expect(source).toContain("if (accessBlocked && !retry)");
+    expect(source).toContain("if (!retry && missingForeignTarget)");
     expect(source).toContain("const isPositiveAmount = enteredAmount !== null && enteredAmount > 0;");
     expect(source).toContain("يتطلب اختيار فاتورة أو خطة أو رصيد سابق بنفس العملة");
   });

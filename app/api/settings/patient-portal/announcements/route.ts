@@ -10,6 +10,7 @@ import {
 } from "@/lib/portal-settings";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { requireSessionStrict } from "@/lib/session";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -29,7 +30,7 @@ async function resolveAnnouncementStaff() {
   if (!access || !access.isActive) {
     return { ok: false as const, status: 401, message: "انتهت الجلسة." };
   }
-  return { ok: true as const, access };
+  return { ok: true as const, session, access };
 }
 
 export async function GET() {
@@ -37,7 +38,7 @@ export async function GET() {
   if (!auth.ok) {
     return NextResponse.json({ message: auth.message }, { status: auth.status });
   }
-  const { access } = auth;
+  const { session, access } = auth;
   if (
     access.role !== "admin" &&
     !access.isOwner &&
@@ -47,6 +48,14 @@ export async function GET() {
       { message: "غير مصرّح لك بعرض أو إدارة إعلانات بوابة المريض." },
       { status: 403 },
     );
+  }
+  if (
+    access.role === "admin" &&
+    !access.isOwner &&
+    !access.canManagePortalAnnouncements &&
+    !(await hasLiveStaffRolePermission(session, "canViewSettings"))
+  ) {
+    return staffRolePermissionDenied(session.role, "canViewSettings");
   }
 
   try {

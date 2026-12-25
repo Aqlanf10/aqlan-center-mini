@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { useSession } from "@/components/SessionProvider";
 
 /**
  * ربط الخدمات بالمستهلكات (المواصفة §٢٠) — «ماذا يستهلك كل إجراء؟».
@@ -19,6 +20,12 @@ interface Mapping {
 }
 
 export default function ServiceMaterialsPage() {
+  const session = useSession();
+  const isVerifiedOwner = session?.isOwner === true && session?.role === "admin";
+  const canAccess =
+    session?.role === "admin" &&
+    (isVerifiedOwner || session.effectivePermissions?.canEditOperationalSettings !== false);
+
   const [mappings, setMappings] = useState<Mapping[]>([]);
   const [services, setServices] = useState<ServiceRow[]>([]);
   const [items, setItems] = useState<ItemRow[]>([]);
@@ -52,7 +59,13 @@ export default function ServiceMaterialsPage() {
     }
   }, []);
 
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    if (!canAccess) {
+      setLoading(false);
+      return;
+    }
+    void load();
+  }, [canAccess, load]);
 
   const add = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -102,6 +115,31 @@ export default function ServiceMaterialsPage() {
       setBusy(false);
     }
   };
+
+  if (!canAccess) {
+    return (
+      <main className="mx-auto max-w-3xl p-4 pb-16" dir="rtl">
+        <section
+          data-testid="settings-subpage-denied"
+          role="alert"
+          className="mt-8 rounded-2xl border border-amber-200 bg-white p-6 text-right shadow-sm"
+        >
+          <h1 className="text-base font-black text-navy-950">غير مصرح بالوصول إلى ربط الخدمات بالمواد</h1>
+          <p className="mt-2 text-sm leading-relaxed text-slate-600">
+            هذه الشاشة محصورة بحساب الإدارة المصرح له بتعديل الإعدادات التشغيلية فقط.
+          </p>
+          <div className="mt-4">
+            <a
+              href="/settings"
+              className="inline-flex items-center rounded-xl bg-navy-950 px-4 py-2 text-xs font-bold text-white hover:bg-navy-800"
+            >
+              العودة إلى الإعدادات
+            </a>
+          </div>
+        </section>
+      </main>
+    );
+  }
 
   return (
     <main className="mx-auto max-w-3xl p-4 pb-24">

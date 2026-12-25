@@ -103,7 +103,12 @@ function isAppointmentDeleteSuccess(payload: unknown): boolean {
 
 export default function AppointmentsPage() {
   const session = useSession();
-  const admin = isAdmin(session?.role);
+  const admin = isAdmin(session?.role) && session?.effectivePermissions?.canCancelAppointments !== false;
+  const canViewAppointments = session?.effectivePermissions?.canViewAppointments !== false;
+  const canViewLabOrders = session?.effectivePermissions?.canViewLabOrders !== false;
+  const canEditAppointments = session?.effectivePermissions?.canEditAppointments !== false;
+  const canCreateAppointments = session?.effectivePermissions?.canCreateAppointments !== false;
+  const canArrive = canEditAppointments && session?.effectivePermissions?.canCreateVisits !== false;
   const CHAIRS = useChairCount();
   /* ساعات الدوام من الإعدادات لا من افتراضٍ في دالّة الحساب: مركزٌ مسائيّ كان يرى
      حمله نصف حقيقته لأنّ الحساب يفترض يومًا من ١٢ ساعة لم يُهيِّئه أحد. */
@@ -497,6 +502,7 @@ export default function AppointmentsPage() {
     [filteredItems, date, CHAIRS],
   );
 
+  if (!canViewAppointments) return <main className="mx-auto max-w-4xl p-4" role="status">ليست لديك صلاحية عرض المواعيد.</main>;
   return (
     <main className="mx-auto max-w-5xl p-4 pb-24">
       <PageHeader
@@ -534,13 +540,13 @@ export default function AppointmentsPage() {
             {showProviderBlocks ? "إخفاء حجب الأوقات" : "حجب أوقات الأطباء"}
           </button>
 
-          <button
+          {canCreateAppointments ? <button
             type="button"
             onClick={() => setShowAddModal(true)}
             className="rounded-xl bg-brand-orange px-4 py-2 text-xs font-extrabold text-white shadow-xs transition-opacity hover:opacity-90"
           >
             + حجز موعد جديد
-          </button>
+          </button> : null}
         </div>
       </PageHeader>
 
@@ -729,7 +735,7 @@ export default function AppointmentsPage() {
                 )}
 
                 <div className="mt-1.5 flex flex-wrap gap-1.5">
-                  <button
+                  {canEditAppointments && canCreateAppointments ? <button
                     type="button"
                     data-action="book-candidate"
                     disabled={candidateBusy !== null}
@@ -747,8 +753,8 @@ export default function AppointmentsPage() {
                     className="rounded-lg bg-emerald-700 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-emerald-800 disabled:opacity-50"
                   >
                     احجز له
-                  </button>
-                  <button
+                  </button> : null}
+                  {canEditAppointments ? <button
                     type="button"
                     data-action="candidate-no-answer"
                     disabled={candidateBusy !== null}
@@ -759,8 +765,8 @@ export default function AppointmentsPage() {
                     className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
                   >
                     لم يردّ
-                  </button>
-                  <button
+                  </button> : null}
+                  {canEditAppointments ? <button
                     type="button"
                     data-action="candidate-declined"
                     disabled={candidateBusy !== null}
@@ -771,7 +777,7 @@ export default function AppointmentsPage() {
                     className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
                   >
                     اعتذر عن هذا الوقت
-                  </button>
+                  </button> : null}
                 </div>
               </li>
             ))}
@@ -951,19 +957,19 @@ export default function AppointmentsPage() {
                         >
                           {STATUS_LABEL[item.status] ?? item.status}
                         </span>
-                        <LabReadinessChip item={item} />
+                        {canViewLabOrders ? <LabReadinessChip item={item} /> : null}
                       </div>
                       <p className="mt-0.5 text-xs text-slate-500">
                         {item.durationMinutes} دقيقة
                         {item.patientPhone ? ` · 📞 ${item.patientPhone}` : ""}
                         {item.note ? ` · 📝 ${item.note}` : ""}
                       </p>
-                      <LabReadinessReasons item={item} />
+                      {canViewLabOrders ? <LabReadinessReasons item={item} /> : null}
                     </div>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1.5">
-                    {item.status === "booked" || item.status === "no_show" ? (
+                    {canEditAppointments && (item.status === "booked" || item.status === "no_show") ? (
                       <>
                         <AppointmentReminder
                           item={item}
@@ -984,16 +990,16 @@ export default function AppointmentsPage() {
                       </>
                     ) : null}
 
-                    {item.status === "booked" ? (
+                    {canEditAppointments && item.status === "booked" ? (
                       <>
-                        <button
+                        {canArrive ? <button
                           onClick={() => handleDirectArrival(item)}
                           disabled={busy}
                           className="rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-extrabold text-white hover:bg-emerald-700 disabled:opacity-40"
                           title="تسجيل وصول المريض وإرساله لقائمة الانتظار مباشرة"
                         >
                           🪑 وصل للعيادة
-                        </button>
+                        </button> : null}
                         <button
                           data-action="reschedule"
                           onClick={() => setMoving({
@@ -1092,7 +1098,7 @@ export default function AppointmentsPage() {
                 {/* لوحةُ النقل — على الصفّ نفسه لا في نافذةٍ منفصلة: الموظّفة ترى
                     الموعد الذي تنقله وهي تكتب وقته الجديد. والسببُ إلزاميّ لأنّ
                     الخادم يرفض بدونه، فلا يُرسَل طلبٌ يُعرف رفضُه سلفًا. */}
-                {moving?.id === item.id ? (
+                {canEditAppointments && moving?.id === item.id ? (
                   <div className="mt-3 rounded-2xl border border-sky-200 bg-sky-50/70 p-3">
                     <p className="text-xs font-black text-sky-900">
                       نقل موعد {item.patientName}
@@ -1223,8 +1229,8 @@ export default function AppointmentsPage() {
                         >
                           {item.patientName}
                         </a>
-                        <div className="mt-1 flex flex-wrap gap-1"><LabReadinessChip item={item} /></div>
-                        <LabReadinessReasons item={item} />
+                        <div className="mt-1 flex flex-wrap gap-1">{canViewLabOrders ? <LabReadinessChip item={item} /> : null}</div>
+                        {canViewLabOrders ? <LabReadinessReasons item={item} /> : null}
 
                         {item.appointmentType ? (
                           <div className="mt-1 flex flex-wrap items-center gap-1">
@@ -1257,7 +1263,7 @@ export default function AppointmentsPage() {
                         </p>
 
                         <div className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-slate-100 pt-2">
-                          {item.status === "booked" && (
+                          {canArrive && item.status === "booked" && (
                             <button
                               type="button"
                               onClick={() => void handleDirectArrival(item)}
@@ -1268,6 +1274,7 @@ export default function AppointmentsPage() {
                               🪑 إدخال
                             </button>
                           )}
+                          {canEditAppointments ? <>
                           <AppointmentReminder
                             item={item}
                             clinicTimeZone={clinicTimeZone}
@@ -1280,6 +1287,7 @@ export default function AppointmentsPage() {
                             }))}
                           />
                           <ConfirmationButton item={item} />
+                          </> : null}
                         </div>
                       </div>
                     ))}
@@ -1293,14 +1301,14 @@ export default function AppointmentsPage() {
 
       {/* نافذة حجز موعد منبثقة */}
       <QuickAppointmentModal
-        isOpen={showAddModal}
+        isOpen={canCreateAppointments && showAddModal}
         onClose={() => setShowAddModal(false)}
         onSuccess={() => {
           setShowAddModal(false);
           void load(date);
         }}
       />
-      {arrivalPatient !== null ? (
+      {canArrive && arrivalPatient !== null ? (
         <ArrivalPanel patientId={arrivalPatient} onClose={() => setArrivalPatient(null)} />
       ) : null}
     </main>

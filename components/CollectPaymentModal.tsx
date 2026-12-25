@@ -67,6 +67,8 @@ export function CollectPaymentModal({
   presetPlanId = null,
   plans = [],
   openings = [],
+  accessBlocked = false,
+  onPendingChange,
 }: {
   patientId: number;
   patientName: string;
@@ -90,6 +92,10 @@ export function CollectPaymentModal({
   plans?: OpenPlan[];
   /** (P1-5ب) أرصدةٌ سابقة مستحقة بعملاتها — هدفٌ ثالث للتحصيل. */
   openings?: OpenOpening[];
+  /** إغلاق بدء عمليات جديدة عند سحب الصلاحية أو إخفاء وحدة المالية مع حفظ الدفعة قيد التنفيذ. */
+  accessBlocked?: boolean;
+  /** إعلام الحاوي بوجود دفعة قيد الإرسال حتى لا تُفقد قبل رد الخادم. */
+  onPendingChange?: (pending: boolean) => void;
 }) {
   // (TD-05) الأساس دستوري من الكود.
   const base: Currency = CLINIC_BASE_CURRENCY;
@@ -125,6 +131,32 @@ export function CollectPaymentModal({
   const initializedSessionRef = useRef<string | null>(null);
   const [initializedFor, setInitializedFor] = useState<string | null>(null);
   const formReady = initializedFor === initializationKey;
+  const submittingRef = useRef(false);
+  const confirmedKeyRef = useRef<string | null>(null);
+  const onSuccessRef = useRef(onSuccess);
+  useEffect(() => {
+    onSuccessRef.current = onSuccess;
+  }, [onSuccess]);
+  const hasPendingSubmission = busy || money.attempt?.phase === "sending";
+  useEffect(() => {
+    onPendingChange?.(hasPendingSubmission);
+  }, [hasPendingSubmission, onPendingChange]);
+  useEffect(() => () => {
+    onPendingChange?.(false);
+  }, [onPendingChange]);
+  useEffect(() => {
+    if (!isOpen || busy || submittingRef.current) return;
+    const confirmed = money.attempt;
+    if (
+      confirmed?.phase === "confirmed" &&
+      typeof confirmed.acknowledgment?.paymentId === "number" &&
+      confirmedKeyRef.current !== confirmed.key
+    ) {
+      confirmedKeyRef.current = confirmed.key;
+      onSuccessRef.current(confirmed.acknowledgment.paymentId);
+      money.consume(confirmed);
+    }
+  }, [isOpen, busy, money]);
   useEffect(() => {
     if (!isOpen) {
       initializedSessionRef.current = null;
@@ -151,7 +183,12 @@ export function CollectPaymentModal({
   const missingForeignTarget = currency !== base && !invoiceId && !planId && !openingCurrency;
 
   const submit = async (retry = false, review?: { observedReceiptIds: number[] }) => {
+    if (submittingRef.current) return;
     if (busy || !money.ready || (!retry && (!formReady || !isPositiveAmount))) return;
+    if (accessBlocked && !retry) {
+      setError("تم سحب صلاحية التحصيل أو إخفاء وحدة المالية؛ لا يمكن بدء دفعة جديدة.");
+      return;
+    }
     if (!retry && missingForeignTarget) {
       setError("التحصيل بالريال السعودي أو الدولار يتطلب اختيار فاتورة أو خطة أو رصيد سابق بنفس العملة.");
       return;
@@ -167,6 +204,7 @@ export function CollectPaymentModal({
       method,
       note: note.trim() || undefined,
     });
+    submittingRef.current = true;
     setBusy(true);
     setError(null);
     try {
@@ -174,25 +212,37 @@ export function CollectPaymentModal({
       // "similar": nothing was written; the saved attempt shows the advisory review below.
       if (!result || result.kind === "busy" || result.kind === "similar") return;
       if (result.kind !== "confirmed") { setError(result.message); return; }
-      onSuccess(result.acknowledgment.paymentId!);
+      if (confirmedKeyRef.current !== result.attempt.key) {
+        confirmedKeyRef.current = result.attempt.key;
+        onSuccess(result.acknowledgment.paymentId!);
+      }
       money.consume(result.attempt);
     } catch {
       setError("تعذّر الاتصال بالخادم. أعد المحاولة — لن يُسجَّل السند مرتين.");
     } finally {
+      submittingRef.current = false;
       setBusy(false);
     }
   };
 
   const reconcile = async () => {
+    if (submittingRef.current || busy) return;
+    submittingRef.current = true;
     setBusy(true); setError(null);
     try {
       const result = await money.reconcile();
       if (!result || result.kind === "busy" || result.kind === "similar") return;
       if (result.kind === "retired") { setError(MONEY_RETIRED); return; }
       if (result.kind !== "confirmed") { setError(result.message); return; }
-      onSuccess(result.acknowledgment.paymentId!);
+      if (confirmedKeyRef.current !== result.attempt.key) {
+        confirmedKeyRef.current = result.attempt.key;
+        onSuccess(result.acknowledgment.paymentId!);
+      }
       money.consume(result.attempt);
-    } finally { setBusy(false); }
+    } finally {
+      submittingRef.current = false;
+      setBusy(false);
+    }
   };
 
   return (
@@ -218,12 +268,18 @@ export function CollectPaymentModal({
           </button>
         </header>
 
+        {accessBlocked && hasPendingSubmission ? (
+          <p role="status" className="mb-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-bold text-amber-900">
+            جارٍ إتمام الدفعة قيد التنفيذ قبل إغلاق النافذة — لن يتكرر التحصيل.
+          </p>
+        ) : null}
+
         <CurrentCollectionGuidance />
         <MoneyAttemptNotice attempt={money.attempt} busy={busy} onRetry={() => void submit(true)} onReconcile={() => void reconcile()}
           onSimilar={{ confirm: (observedReceiptIds) => void submit(true, { observedReceiptIds }),
             cancel: () => void money.dismiss() }} />
         {money.error?<p role="alert" className="mb-3 text-sm text-rose-800">{money.error}</p>:null}
-        <fieldset disabled={!money.ready || !formReady || busy || money.attempt !== null} className="min-w-0">
+        <fieldset disabled={accessBlocked || !money.ready || !formReady || busy || money.attempt !== null} className="min-w-0">
 
         {contextLabel ? (
           <p className="mb-3 rounded-xl bg-slate-50 px-3 py-2 text-xs font-bold text-navy-900">
@@ -385,7 +441,7 @@ export function CollectPaymentModal({
         <button
           type="button"
           onClick={() => void submit()}
-          disabled={!money.ready || !formReady || busy || money.attempt !== null || !isPositiveAmount || missingForeignTarget}
+          disabled={accessBlocked || !money.ready || !formReady || busy || money.attempt !== null || !isPositiveAmount || missingForeignTarget}
           className="w-full rounded-xl bg-brand-orange py-2.5 text-sm font-extrabold text-white disabled:opacity-50"
         >
           {busy ? "جارٍ التسجيل…" : canPrintOwnReceipts ? "سجّل الدفعة واطبع السند" : "سجّل الدفعة"}

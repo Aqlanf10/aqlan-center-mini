@@ -9,6 +9,7 @@ import {
 import { NO_STORE_HEADERS } from "@/lib/ortho-privacy-server";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -32,6 +33,9 @@ async function admit(request: Request, context: Context) {
   }
   if (session.role !== "admin") {
     return { ok: false as const, response: jsonError("اعتماد نطاق المتابعات للإدارة فقط.", 403) };
+  }
+  for (const key of ["canViewPlans", "canViewPatientPayments"]) {
+    if (!(await hasLiveStaffRolePermission(session, key))) return {ok:false as const,response:staffRolePermissionDenied(session.role,key)};
   }
   const orthoCaseId = Number((await context.params).id);
   const patientId = Number(new URL(request.url).searchParams.get("patientId"));
@@ -57,6 +61,7 @@ export async function POST(request: Request, context: Context) {
   try {
     const a = await admit(request, context);
     if (!a.ok) return a.response;
+    if (!(await hasLiveStaffRolePermission(a.session, "canManageOrthoCoverage"))) return staffRolePermissionDenied(a.session.role,"canManageOrthoCoverage");
     let command: unknown;
     try {
       command = await readJsonBody(request, JSON_BODY_LIMIT_BYTES);

@@ -2,6 +2,7 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { FinanceAccess } from "@/lib/finance-permissions";
+import { notifyStaffAccessUpdated } from "@/lib/staff-access-sync";
 import { PERMISSION_ORIGIN_LABEL_AR, type PermissionOriginState } from "@/lib/permission-origin-state";
 
 type Key = keyof FinanceAccess;
@@ -118,6 +119,7 @@ function FinanceAccountEditor({ staffId, role, displayName, onNavigationBlockedC
         setState({ kind: "blocked", message: "لم يؤكّد الخادم التغييرات المطلوبة لهذا الحساب. أعد تحميل الأذونات للتحقّق." });
         return;
       }
+      notifyStaffAccessUpdated(staffId);
       setState({ kind: "ready", view: next, draft: next.grants, reason: "", saved: true, auditPending: record(result) && result.auditPending === true });
     } catch {
       if (!controller.signal.aborted) setState({ kind: "blocked", message: "انقطع الاتصال أثناء الحفظ. أعد تحميل الأذونات لمعرفة ما حُفظ." });
@@ -162,6 +164,16 @@ function FinanceAccountEditor({ staffId, role, displayName, onNavigationBlockedC
           </div>;
         })}
       </fieldset>
+      {changes > 0 && (
+        <section aria-label="مراجعة الأذونات المالية قبل الحفظ" className="space-y-1.5 rounded-xl border border-blue-200 bg-blue-50 p-3 text-sm">
+          <h4 className="font-bold text-navy-900">مراجعة قبل الحفظ</h4>
+          <ul className="space-y-0.5 text-xs text-slate-800">
+            {Object.entries(changedFinanceGrants(ready.view, ready.draft)).map(([k, val]) => (
+              <li key={k}>{val ? "منح" : "سحب"}: {label[k as Key]}</li>
+            ))}
+          </ul>
+        </section>
+      )}
       <label className="block text-sm font-bold">سبب التغيير
         <textarea rows={2} maxLength={240} value={ready.reason} disabled={ready.kind === "saving"} onChange={event =>
           setState({ ...ready, reason: event.target.value, saved: false })} className="mt-1 block w-full rounded-lg border border-slate-300 p-2"/>

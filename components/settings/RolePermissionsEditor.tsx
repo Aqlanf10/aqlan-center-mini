@@ -3,6 +3,7 @@
 import { useEffect, useLayoutEffect, useState, type ReactNode } from "react";
 import { classicPermissionSections, type ClassicPermissionSectionId } from "@/lib/staff-permissions-workspace";
 import { CLINIC_ZONE_FALLBACK } from "@/lib/clinicZone";
+import { notifyStaffAccessUpdated } from "@/lib/staff-access-sync";
 import { ROLE_LABEL } from "@/lib/roles";
 import {
   ACTION_KIND_LABEL_AR,
@@ -175,6 +176,7 @@ export default function RolePermissionsEditor({
       setView(js.staff);
       setDraft({ ...js.staff.grants });
       setReason("");
+      notifyStaffAccessUpdated(staffId);
       onSaved?.();
       if (js.auditPending === true) {
         setAuditPendingNotice(true);
@@ -224,11 +226,23 @@ export default function RolePermissionsEditor({
                 <ul className="mt-1 space-y-0.5 text-xs text-slate-700">
                   {Object.entries(entry.changes)
                     .filter(([, val]) => typeof val === "boolean")
-                    .map(([key, val]) => (
-                      <li key={key}>
-                        {val ? "منح" : "سحب"}: {specMap[key]?.labelAr ?? key}
-                      </li>
-                    ))}
+                    .map(([key, val]) => {
+                      const financeLabels: Record<string, string> = {
+                        operateShift: "تشغيل وردية الصندوق",
+                        collectPayments: "تحصيل المدفوعات",
+                        createExpenses: "إصدار سندات الصرف",
+                        viewPatientLedger: "عرض كشف حساب المريض",
+                        viewReports: "عرض التقارير المالية",
+                        viewSuppliers: "عرض حسابات الموردين",
+                        viewCommissions: "عرض العمولات",
+                        viewReconciliation: "عرض المطابقة المالية",
+                      };
+                      return (
+                        <li key={key}>
+                          {val ? "منح" : "سحب"}: {specMap[key]?.labelAr ?? financeLabels[key] ?? key}
+                        </li>
+                      );
+                    })}
                 </ul>
               </li>
             ))}

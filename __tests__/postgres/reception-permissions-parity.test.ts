@@ -158,14 +158,14 @@ it("registers migration 0148, protects append-only evidence triggers, and preser
   expect(await deliverStaffRevocations(getPool(), desk.id)).toBe(1);
 });
 
-it("maintains zero-drift defaults across 30 keys, isolates peer receptionists, and enforces prerequisites", async () => {
+it("maintains zero-drift defaults across 37 keys, isolates peer receptionists, and enforces prerequisites", async () => {
   const owner = await createSyntheticUser("admin");
   const deskA = await createSyntheticUser("reception", null);
   const deskB = await createSyntheticUser("reception", "{}");
 
   const viewA0 = receptionPermissionsView(deskA)!;
   const viewB0 = receptionPermissionsView(deskB)!;
-  expect(Object.keys(viewA0.grants)).toHaveLength(30);
+  expect(Object.keys(viewA0.grants)).toHaveLength(37);
   expect(viewA0.grants).toEqual(RECEPTION_PERMISSION_DEFAULTS);
   expect(viewB0.grants).toEqual(RECEPTION_PERMISSION_DEFAULTS);
 
@@ -175,7 +175,8 @@ it("maintains zero-drift defaults across 30 keys, isolates peer receptionists, a
     );
   }
 
-  // Prerequisite enforcement: cannot revoke canViewInvoices without also revoking canCreateInvoices
+  // Prerequisite enforcement: cannot revoke canViewInvoices without also revoking canCreateInvoices,
+  // and cannot grant canRecordInventoryMovements without also granting canViewInventory
   const missingDep = await applyVerifiedCentralPatch(
     owner,
     deskA.id,
@@ -185,18 +186,28 @@ it("maintains zero-drift defaults across 30 keys, isolates peer receptionists, a
   );
   expect(missingDep.kind).toBe("missing_prerequisites");
 
-  // Valid multi-module update for deskA (revoking opt-out inventory & granting opt-in payment collection)
+  const missingInvDep = await applyVerifiedCentralPatch(
+    owner,
+    deskA.id,
+    viewA0.revision,
+    { canRecordInventoryMovements: true },
+    "تجربة متطلب عرض المخزون",
+  );
+  expect(missingInvDep.kind).toBe("missing_prerequisites");
+
+  // Valid multi-module update for deskA (revoking operational report & granting administrative inventory/settings + opt-in payment collection)
   const applied = await applyVerifiedCentralPatch(
     owner,
     deskA.id,
     viewA0.revision,
     {
-      canViewInventory: false,
-      canManageInventory: false,
-      canRecordInventoryMovements: false,
+      canViewOperationalReports: false,
+      canViewInventory: true,
+      canRecordInventoryMovements: true,
+      canViewSettings: true,
       canCollectPayments: true,
     },
-    "تخصيص استقبال المختبر والمخزون والدفعات",
+    "تخصيص استقبال التقارير والمخزون والإعدادات والدفعات",
   );
   expect(applied.kind).toBe("changed");
   if (applied.kind !== "changed") return;
@@ -212,10 +223,16 @@ it("maintains zero-drift defaults across 30 keys, isolates peer receptionists, a
   );
   expect(stale.kind).toBe("conflict");
 
-  // Live evaluation reflects exact change for deskA and leaves deskB completely untouched
-  expect(await hasLiveReceptionPermission({ userId: deskA.id, username: deskA.username, role: "reception" }, "canViewInventory")).toBe(false);
+  // Live evaluation reflects exact change for deskA and leaves deskB completely isolated at defaults
+  expect(await hasLiveReceptionPermission({ userId: deskA.id, username: deskA.username, role: "reception" }, "canViewOperationalReports")).toBe(false);
+  expect(await hasLiveReceptionPermission({ userId: deskA.id, username: deskA.username, role: "reception" }, "canViewInventory")).toBe(true);
+  expect(await hasLiveReceptionPermission({ userId: deskA.id, username: deskA.username, role: "reception" }, "canRecordInventoryMovements")).toBe(true);
+  expect(await hasLiveReceptionPermission({ userId: deskA.id, username: deskA.username, role: "reception" }, "canViewSettings")).toBe(true);
   expect(await hasLiveReceptionPermission({ userId: deskA.id, username: deskA.username, role: "reception" }, "canCollectPayments")).toBe(true);
-  expect(await hasLiveReceptionPermission({ userId: deskB.id, username: deskB.username, role: "reception" }, "canViewInventory")).toBe(true);
+  expect(await hasLiveReceptionPermission({ userId: deskB.id, username: deskB.username, role: "reception" }, "canViewOperationalReports")).toBe(true);
+  expect(await hasLiveReceptionPermission({ userId: deskB.id, username: deskB.username, role: "reception" }, "canViewInventory")).toBe(false);
+  expect(await hasLiveReceptionPermission({ userId: deskB.id, username: deskB.username, role: "reception" }, "canRecordInventoryMovements")).toBe(false);
+  expect(await hasLiveReceptionPermission({ userId: deskB.id, username: deskB.username, role: "reception" }, "canViewSettings")).toBe(false);
   expect(await hasLiveReceptionPermission({ userId: deskB.id, username: deskB.username, role: "reception" }, "canCollectPayments")).toBe(false);
 });
 

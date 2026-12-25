@@ -184,6 +184,19 @@ export interface LiveOrthoCaseSummary {
   }>;
 }
 
+const BROWSER_PREVIEW_MIMES = new Set([
+  "image/bmp",
+  "image/x-ms-bmp",
+  "image/tiff",
+  "image/heic",
+  "image/heif",
+]);
+
+export function needsDocumentBrowserPreview(mimeType?: string | null): boolean {
+  if (!mimeType) return false;
+  return BROWSER_PREVIEW_MIMES.has(mimeType.toLowerCase().split(";")[0].trim());
+}
+
 function mapDocToMediaRecord(doc: LivePatientDocument): MediaRecord {
   const lower = (doc.title || "").toLowerCase();
   const mime = (doc.mimeType || "").toLowerCase();
@@ -194,9 +207,21 @@ function mapDocToMediaRecord(doc: LivePatientDocument): MediaRecord {
         ? "model3d"
         : mime === "application/pdf" || lower.endsWith(".pdf")
           ? "document"
-          : doc.kind === "xray" || doc.kind === "ceph" || lower.includes("ceph") || lower.includes("opg")
+          : doc.kind === "xray" || doc.kind === "ceph"
             ? "radiograph"
             : "photo";
+
+  const hasExplicitStage =
+    doc.photoStage === "start" ||
+    doc.photoStage === "initial" ||
+    doc.photoStage === "T0" ||
+    doc.photoStage === "progress" ||
+    doc.photoStage === "T1" ||
+    doc.photoStage === "final" ||
+    doc.photoStage === "debond" ||
+    doc.photoStage === "T2" ||
+    doc.photoStage === "retention" ||
+    doc.photoStage === "T3";
 
   const stage: MediaRecord["stage"] =
     doc.photoStage === "start" || doc.photoStage === "initial" || doc.photoStage === "T0"
@@ -229,15 +254,10 @@ function mapDocToMediaRecord(doc: LivePatientDocument): MediaRecord {
     panoramic: "panoramic_opg",
     panoramic_opg: "panoramic_opg",
   };
-  const viewType =
-    (doc.photoView && viewMap[doc.photoView]) ||
-    doc.photoView ||
-    (doc.kind === "ceph" || lower.includes("ceph") || lower.includes("سيفالو")
-      ? "lateral_ceph"
-      : lower.includes("opg") || lower.includes("بانوراما")
-        ? "panoramic_opg"
-        : "intraoral_frontal");
+  // Never guess X-ray type or view from free-text titles when photoView is unset.
+  const viewType = (doc.photoView && viewMap[doc.photoView]) || doc.photoView || "unclassified";
   const today = doc.takenOn || doc.uploadedAt?.slice(0, 10) || clinicDateString(new Date(), CLINIC_ZONE_FALLBACK);
+  const needsPreview = needsDocumentBrowserPreview(mime);
 
   return {
     id: `doc-${doc.id}`,
@@ -251,6 +271,7 @@ function mapDocToMediaRecord(doc: LivePatientDocument): MediaRecord {
     source: doc.uploadedBy || "الطاقم",
     notes: doc.note || (doc.adjustmentId ? `مرتبط بشدّة #${doc.adjustmentId}` : ""),
     originalUrl: `/api/documents/${doc.id}`,
+    previewUrl: needsPreview ? `/api/documents/${doc.id}?variant=preview` : undefined,
     mimeType: doc.mimeType || "image/png",
     calibration: {
       isCalibrated: false,
@@ -267,6 +288,7 @@ function mapDocToMediaRecord(doc: LivePatientDocument): MediaRecord {
       annotations: [],
     },
     isDerivedCopy: Boolean(doc.parentDocumentId || doc.note?.includes("[نسخة مشتقة]")),
+    isUnclassified: !hasExplicitStage || !doc.photoView,
     parentMediaId: doc.parentDocumentId ? `doc-${doc.parentDocumentId}` : undefined,
     appearanceRevision: doc.appearanceRevision,
     isHiddenDocument: Boolean(doc.removedAt),
@@ -611,6 +633,7 @@ export function buildOrthoCorePatientCase(input: {
         caseMedia.push({
           ...mapped,
           ...prev,
+          previewUrl: mapped.previewUrl,
           appearanceRevision: mapped.appearanceRevision,
           isHiddenDocument: mapped.isHiddenDocument,
           editorState: {
@@ -661,6 +684,27 @@ export function buildPreviousCasesMedia(input: {
     }
   }
   return groups;
+}
+
+/**
+ * مرفقات المريض العامة غير المرتبطة بحالة تقويم بعد (orthoCaseId === null)،
+ * مقتصرة حصريًا على الصور والأشعة (photo / xray) ذات نوع MIME صوري (image/*) —
+ * مع استبعاد الإقرارات والتقارير والملفات النصية/PDF وغيرها دون خلط صور الحالات التقويمية السابقة.
+ */
+export function buildUnlinkedPatientMedia(input: {
+  liveDocs?: LivePatientDocument[];
+  canViewPhotos?: boolean;
+}): LivePatientDocument[] {
+  const { liveDocs = [], canViewPhotos = false } = input;
+  if (!canViewPhotos) return [];
+  return liveDocs.filter(
+    (doc) =>
+      !doc.removedAt &&
+      !doc.parentDocumentId &&
+      doc.orthoCaseId === null &&
+      (doc.kind === "photo" || doc.kind === "xray") &&
+      (doc.mimeType || "").toLowerCase().startsWith("image/"),
+  );
 }
 
 export function applyOrthoCoreCaseToWorkspace(

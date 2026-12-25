@@ -188,6 +188,15 @@ export default function LoginPage() {
           username: payload.username,
           displayName: payload.displayName,
           role: payload.role,
+          ...(payload.isOwner !== undefined ? { isOwner: payload.isOwner === true } : {}),
+          ...(payload.doctorPartyId !== undefined ? { doctorPartyId: payload.doctorPartyId } : {}),
+          ...(payload.permissions !== undefined ? { permissions: payload.permissions } : {}),
+          ...(payload.effectivePermissions !== undefined
+            ? { effectivePermissions: payload.effectivePermissions }
+            : {}),
+          ...(payload.moduleVisibility !== undefined
+            ? { moduleVisibility: payload.moduleVisibility }
+            : {}),
         });
       }
 

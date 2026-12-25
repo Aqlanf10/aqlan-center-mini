@@ -15,8 +15,10 @@ import { PrintButton } from "@/components/PrintButton";
 import { PrintableReportDocument } from "@/components/reports/PrintableReportDocument";
 import { buildReport, parseFilters, ReportInputError } from "@/lib/reports";
 import { canViewMoney } from "@/lib/roles";
+import { financeAccessFor } from "@/lib/finance-permissions";
 import { requireSession } from "@/lib/session";
 import { hasLiveReceptionPermission } from "@/lib/reception-permissions-server";
+import { hasLiveStaffRolePermission } from "@/lib/staff-role-permissions-server";
 import { historicalOpeningBuckets } from "@/lib/statement-historical-details";
 
 export const dynamic = "force-dynamic";
@@ -44,7 +46,21 @@ export default async function StatementPage({ params, searchParams }: {
   // مفتوحة لكل من يملك جلسة.
   const session = await requireSession();
   if (!session || !canViewMoney(session.role)) notFound();
+  if (
+    (session.role === "cashier" || session.role === "accountant") &&
+    !financeAccessFor(session.role, session.financeAccess).viewPatientLedger
+  ) {
+    notFound();
+  }
   if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canViewPatientPayments"))) notFound();
+  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canViewPatientPayments"))) notFound();
+
+  const canViewInvoices =
+    session.role === "reception"
+      ? await hasLiveReceptionPermission(session, "canViewInvoices")
+      : session.role === "cashier" || session.role === "accountant" || session.role === "admin"
+        ? await hasLiveStaffRolePermission(session, "canViewInvoices")
+        : true;
 
   const { id: rawId } = await params;
   const id = Number(rawId);
@@ -93,7 +109,8 @@ export default async function StatementPage({ params, searchParams }: {
   // Patient handout: a currency whose previous balance is explained by its historical agreements shows those
   // agreements instead of a second opening line (the summary below still counts the opening once).
   const explainedOpenings = new Set(historicalBuckets.filter((bucket) => bucket.agreements.length > 0).map((bucket) => bucket.currency));
-  const showInvoiceDetails = currentStatementInvoices(ledger.invoices).length > 0 || historicalAgreements.length === 0;
+  const showInvoiceDetails =
+    canViewInvoices && (currentStatementInvoices(ledger.invoices).length > 0 || historicalAgreements.length === 0);
   const activeCurrencies = CURRENCIES.filter((currency: Currency) => {
     const bucket: Balance = balances[currency];
     return bucket.billedMinor !== 0 || bucket.collectedMinor !== 0

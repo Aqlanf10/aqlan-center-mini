@@ -1,8 +1,9 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CURRENCIES, CURRENCY_LABEL, formatMoney, formatAmount, type Currency } from "@/lib/money";
 import { friendlyDateLong } from "@/lib/reminders";
+import { useSession } from "@/components/SessionProvider";
 
 /**
  * (FIA-1) ديون المعامل والموردين السابقة لبدء النظام — وأرصدتنا المقدَّمة عندهم.
@@ -36,7 +37,13 @@ export function PartyOpeningBalances() {
   const [adjustments, setAdjustments] = useState<Adjustment[]>([]);
   const [advances, setAdvances] = useState<Advance[]>([]);
   const [parties, setParties] = useState<PartyOption[]>([]);
-  const [canEdit, setCanEdit] = useState(false);
+  const session = useSession();
+  const canRead = session?.effectivePermissions?.canViewClinicFinance !== false;
+  const liveMayEdit = session?.role === "admin" && session?.effectivePermissions?.canManageSupplierFinance !== false;
+  const authorityKey = `${session?.username ?? ""}:${session?.role ?? ""}:${canRead}:${liveMayEdit}`;
+  const [permissionSnapshot, setPermissionSnapshot] = useState<{ key: string; canEdit: boolean } | null>(null);
+  const canEdit = Boolean(liveMayEdit && permissionSnapshot?.key === authorityKey && permissionSnapshot.canEdit);
+  const readGeneration = useRef({ value: 0 });
   const [form, setForm] = useState(emptyForm);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -44,21 +51,26 @@ export function PartyOpeningBalances() {
   const [correcting, setCorrecting] = useState<{ id: number; amount: string; reason: string } | null>(null);
 
   const load = useCallback(async () => {
+    const generation = ++readGeneration.current.value;
     try {
       const response = await fetch("/api/party-openings", { cache: "no-store" });
       const payload = await response.json();
+      if (generation !== readGeneration.current.value) return;
       if (!response.ok) throw new Error(payload?.message ?? "تعذّر التحميل.");
       setPayables(payload.payables ?? []);
       setAdjustments(payload.adjustments ?? []);
       setAdvances(payload.advances ?? []);
       setParties(payload.parties ?? []);
-      setCanEdit(Boolean(payload.canEdit));
+      setPermissionSnapshot({ key: authorityKey, canEdit: payload.canEdit === true });
       setError(null);
     } catch (loadError) {
+      if (generation !== readGeneration.current.value) return;
+      setPermissionSnapshot(null);
+      setPayables([]); setAdjustments([]); setAdvances([]); setParties([]);
       setError(loadError instanceof Error ? loadError.message : "تعذّر التحميل.");
     }
-  }, []);
-  useEffect(() => { void load(); }, [load]);
+  }, [authorityKey]);
+  useEffect(() => { const counter = readGeneration.current; void load(); return () => { ++counter.value; }; }, [load]);
 
   /* لكل عملةٍ مجموعها: الدَّين السابق وما سُدّد منه وما بقي، والأرصدة المقدَّمة لنا — لا مزج. */
   const totals = useMemo(() => CURRENCIES.map((currency) => {
@@ -74,7 +86,7 @@ export function PartyOpeningBalances() {
   }).filter((row) => row.owed !== 0 || row.advance !== 0), [payables, advances]);
 
   const send = async (method: "POST" | "PATCH", body: Record<string, unknown>, done: string) => {
-    if (busy) return false;
+    if (busy || !canEdit) return false;
     setBusy(true);
     setError(null);
     setNotice(null);
@@ -103,6 +115,8 @@ export function PartyOpeningBalances() {
     }, form.kind === "payable" ? "حُفظ الدَّين السابق — رصيدٌ افتتاحي لا يدخل مصروفات الفترة." : "حُفظ الرصيد المقدَّم السابق.");
     if (ok) setForm({ ...emptyForm, kind: form.kind, asOfDate: form.asOfDate });
   };
+
+  if (!canRead || permissionSnapshot?.key !== authorityKey) return <p role="status">{error ?? "بيانات الأرصدة غير متاحة حتى التحقق من الصلاحيات الحالية."}</p>;
 
   return (
     <section aria-label="ديون المعامل والموردين السابقة">

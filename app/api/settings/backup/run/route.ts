@@ -1,5 +1,10 @@
 import { NextResponse } from "next/server";
+import { getPool } from "@/lib/db";
+import { withTransaction } from "@/lib/transactions";
 import { isAdmin } from "@/lib/roles";
+import { readSessionPayload } from "@/lib/session";
+import { evaluateOwnerAuthorityForSession, resolveOwnerProofConfig } from "@/lib/owner-proof-runtime";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import { requireBackupAdminReadOnly } from "@/lib/backupReadOnly";
 import { runVerifiedManualBackup } from "@/lib/manual-backup";
 
@@ -41,6 +46,29 @@ export async function POST() {
   }
   if (!isAdmin(auth.session.role)) {
     return noStore({ message: "نسخ «الآن» اليدوي للمدير وحده." }, 403);
+  }
+  const signedSession = await readSessionPayload();
+  const ownerAuth = await evaluateOwnerAuthorityForSession(signedSession);
+  if (resolveOwnerProofConfig().kind !== "unconfigured" && ownerAuth.proofState === "unreachable") {
+    return noStore(
+      { message: "خدمة إثبات هوية المالك غير متاحة حاليًا — يُحجب تشغيل النسخ الاحتياطي لحين عودة الخدمة." },
+      503,
+    );
+  }
+  if (ownerAuth.boundOwnerUserId !== null && !ownerAuth.isVerifiedOwner) {
+    return noStore({ message: "تشغيل النسخ الاحتياطي اليدوي صلاحية حصرية للمالك المعتمد." }, 403);
+  }
+  if (!ownerAuth.isVerifiedOwner) {
+    const [canExportData, canEditSettings] = await withTransaction(getPool(), async (client) => [
+      await hasLiveStaffRolePermission(auth.session, "canExportData", client),
+      await hasLiveStaffRolePermission(auth.session, "canEditOperationalSettings", client),
+    ]);
+    if (!canExportData || !canEditSettings) {
+      return staffRolePermissionDenied(
+        auth.session.role,
+        !canExportData ? "canExportData" : "canEditOperationalSettings",
+      );
+    }
   }
 
   const result = await runVerifiedManualBackup();

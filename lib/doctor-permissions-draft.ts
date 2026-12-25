@@ -17,6 +17,7 @@ export function doctorPermissionDraftDelta(persisted: string | null, draft: unkn
   const current = parseDoctorPermissions(persisted, "doctor");
   const entries: [string, unknown][] = [];
   for (const [key, value] of Object.entries(draft)) {
+    if (key === "moduleVisibility") continue;
     if (isWorkspaceLimit(key)) {
       if (typeof value !== "boolean") return null;
       if (value !== (current[key] === true)) entries.push([key, value]);

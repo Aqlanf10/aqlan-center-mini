@@ -54,18 +54,8 @@ export async function hasLiveStaffRolePermission(
   const role: ManagedStaffRole = session.role;
   const spec = rolePermissionSpecMap(role)[key];
   if (!spec) {
-    // Unknown key for this role: do not block existing routes outside this role's catalogue.
-    return true;
-  }
-
-  // Verified Owner is immutable and can never be locked out by a delegated admin override.
-  if (role === "admin") {
-    try {
-      const owner = await evaluateOwnerAuthorityForSession(session as SessionPayload, client);
-      if (owner.isVerifiedOwner && owner.boundOwnerUserId === session.userId) return true;
-    } catch {
-      // Fall through to checking explicit user.permissions only; fail closed if DB check fails.
-    }
+    // Fail-closed: an undeclared permission key for this role is never implicitly granted.
+    return false;
   }
 
   let finder: typeof dbModule.findUserByUsername | undefined;
@@ -76,6 +66,12 @@ export async function hasLiveStaffRolePermission(
   }
 
   const defaults = rolePermissionDefaults(role);
+  if ((!session.username || typeof session.username !== "string") && process.env.VITEST && process.env.USE_LOCAL_DB !== "true") {
+    return defaults[key] === true;
+  }
+  if (!session.username || typeof session.username !== "string") {
+    return false;
+  }
   if (typeof finder !== "function") {
     if (process.env.VITEST && process.env.USE_LOCAL_DB !== "true") {
       return defaults[key] === true;
@@ -113,10 +109,22 @@ export async function hasLiveStaffRolePermission(
           ? (sourcePermissions as unknown as Record<string, unknown>)
           : null;
 
-    if (raw && Object.hasOwn(raw, key) && typeof raw[key] === "boolean") {
-      return raw[key] === true;
+    const allowed =
+      raw && Object.hasOwn(raw, key) && typeof raw[key] === "boolean"
+        ? raw[key] === true
+        : defaults[key] === true;
+    if (allowed) return true;
+
+    // Verified Owner is immutable and can never be locked out by a delegated admin override.
+    if (role === "admin") {
+      try {
+        const owner = await evaluateOwnerAuthorityForSession(session as SessionPayload, client);
+        if (owner.isVerifiedOwner && owner.boundOwnerUserId === session.userId) return true;
+      } catch {
+        return false;
+      }
     }
-    return defaults[key] === true;
+    return false;
   } catch {
     return false;
   }

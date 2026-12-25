@@ -2,7 +2,8 @@ import type { WorkspaceLimits } from "./ortho-workspace-limits";
 import type { DoctorPermissions } from "./doctor-permissions";
 
 type ClinicalPermissions = WorkspaceLimits & Pick<DoctorPermissions,
-  "canViewXrays" | "canUploadXrays" | "canViewPlans" | "canEditPlans" | "canEditPatient">;
+  "canViewXrays" | "canUploadXrays" | "canViewPlans" | "canEditPlans" | "canEditPatient"> &
+  Partial<Pick<DoctorPermissions, "canDocumentClinicalVisit" | "canViewPatientPayments">> & {canRecordOrthoAdjustment?:boolean};
 
 /** The case editor uses the same patient, plan and image grants as the clinical chart. */
 export function clinicalWorkspaceAccess(role: "admin" | "doctor", central: ClinicalPermissions) {
@@ -12,9 +13,10 @@ export function clinicalWorkspaceAccess(role: "admin" | "doctor", central: Clini
   const print = read && !limits.blockOrthoPrint;
   const exportReport = read && !limits.blockOrthoExport;
   const viewImages = read && central.canViewXrays === true;
-  const editRecord = read && !limits.blockOrthoWorkspaceEdit && central.canEditPatient === true;
+  const editRecord = read && !limits.blockOrthoWorkspaceEdit && central.canEditPatient === true && central.canDocumentClinicalVisit !== false;
   const editImages = viewImages && central.canUploadXrays === true && editRecord;
   const viewPlan = read && central.canViewPlans === true;
+  const viewFinance = role === "admin" && central.canViewPatientPayments !== false;
   return {
     isOwner: false,
     moduleVisible: true,
@@ -26,11 +28,11 @@ export function clinicalWorkspaceAccess(role: "admin" | "doctor", central: Clini
       "reports.export": exportReport, "reports.print": print, "presentation.create": print || exportReport,
       "diagnosis.approve": editRecord && !limits.blockOrthoDiagnosisApproval,
       "plan.approve": editRecord && viewPlan && central.canEditPlans && !limits.blockOrthoPlan,
-      "sessions.record": editRecord && !limits.blockOrthoDailyAdjustment, "sessions.approve": editRecord,
+      "sessions.record": editRecord && !limits.blockOrthoDailyAdjustment && central.canRecordOrthoAdjustment !== false, "sessions.approve": editRecord,
       "cast_drafts.edit": editRecord && !limits.blockOrthoCastDrafts,
       "measurements.perform": viewImages && editRecord && !limits.blockOrthoMeasurements, "measurements.edit": false, "measurements.approve": false,
       "ceph.approve": viewImages && editRecord && !limits.blockOrthoMeasurements,
-      "finance.view": role === "admin",
+      "finance.view": viewFinance,
     },
     sections: {
       followup: true, overview: read, medical_history: read, exam: read, media: viewImages,
@@ -39,7 +41,7 @@ export function clinicalWorkspaceAccess(role: "admin" | "doctor", central: Clini
     },
     fields: {
       medicalHistory: read, clinicalNotes: read, previousPhotos: viewImages,
-      financialBalances: role === "admin", internalNotes: read, identityFields: read,
+      financialBalances: viewFinance, internalNotes: read, identityFields: read,
     },
   };
 }

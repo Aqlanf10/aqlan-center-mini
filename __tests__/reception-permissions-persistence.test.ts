@@ -70,9 +70,14 @@ describe("central reception grants on a disposable SQL database", () => {
     expect(audit[0].changes).toEqual({ canCollectPayments: false });
   });
 
-  it("persists newly added opt-out revocations and leaves peer accounts at zero-drift defaults", async () => {
+  it("persists operational revocations and explicit administrative grants while keeping peer accounts isolated at defaults", async () => {
     const before = await GET(new Request(`${endpoint}/2`), context(2));
     const { staff } = await before.json();
+    expect(staff.grants.canCreateAppointments).toBe(true);
+    expect(staff.grants.canViewInventory).toBe(false);
+    expect(staff.grants.canViewSettings).toBe(false);
+    expect(staff.grants.canViewHrDirectory).toBe(false);
+
     const res = await PATCH(
       new Request(`${endpoint}/2`, {
         method: "PATCH",
@@ -81,11 +86,11 @@ describe("central reception grants on a disposable SQL database", () => {
           revision: staff.revision,
           grants: {
             canCreateAppointments: false,
-            canViewInventory: false,
-            canManageInventory: false,
-            canRecordInventoryMovements: false,
+            canViewInventory: true,
+            canRecordInventoryMovements: true,
+            canViewSettings: true,
           },
-          reason: "تعطيل الحجز والمخزون مؤقتًا",
+          reason: "تخصيص صلاحيات الحجز والمخزون والإعدادات",
         }),
       }),
       context(2),
@@ -94,8 +99,12 @@ describe("central reception grants on a disposable SQL database", () => {
     const afterOne = await (await GET(new Request(`${endpoint}/2`), context(2))).json();
     const peerTwo = await (await GET(new Request(`${endpoint}/3`), context(3))).json();
     expect(afterOne.staff.grants.canCreateAppointments).toBe(false);
-    expect(afterOne.staff.grants.canViewInventory).toBe(false);
+    expect(afterOne.staff.grants.canViewInventory).toBe(true);
+    expect(afterOne.staff.grants.canRecordInventoryMovements).toBe(true);
+    expect(afterOne.staff.grants.canViewSettings).toBe(true);
     expect(peerTwo.staff.grants.canCreateAppointments).toBe(true);
-    expect(peerTwo.staff.grants.canViewInventory).toBe(true);
+    expect(peerTwo.staff.grants.canViewInventory).toBe(false);
+    expect(peerTwo.staff.grants.canRecordInventoryMovements).toBe(false);
+    expect(peerTwo.staff.grants.canViewSettings).toBe(false);
   });
 });

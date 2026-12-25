@@ -6,6 +6,11 @@ const mock = vi.hoisted(() => ({
   payment: vi.fn(),
   audit: vi.fn(),
   reception: vi.fn(),
+  liveGrant: vi.fn(),
+}));
+vi.mock("@/lib/staff-role-permissions-server", () => ({
+  hasLiveStaffRolePermission: mock.liveGrant,
+  staffRolePermissionDenied: () => new Response(null, { status: 403 }),
 }));
 vi.mock("@/lib/session", () => ({ requireSession: mock.session }));
 vi.mock("@/lib/db", () => ({ getPayment: mock.payment, recordPrint: mock.record, recordAudit: mock.audit, getPrescription: vi.fn() }));
@@ -22,6 +27,7 @@ const log = (docType: string) => POST(new Request("http://localhost/api/print-lo
 
 beforeEach(() => {
   vi.resetAllMocks();
+  mock.liveGrant.mockResolvedValue(true);
   mock.session.mockResolvedValue({ username: "qa-admin", role: "admin" });
   mock.payment.mockResolvedValue({ id: 81 });
 });
@@ -65,5 +71,22 @@ describe("Mini registered receipt printing", () => {
     const result = await log("invoice");
     expect(result.status).toBe(200);
     expect(await result.json()).toEqual({ previous: 0, reprint: false });
+  });
+});
+
+describe("cashier print counters follow current document rights", () => {
+  it.each([["invoice", "canViewInvoices"], ["voucher", "canViewExpenses"]])("does not mutate %s counter after same-session grant revocation", async (kind, key) => {
+    mock.session.mockResolvedValue({ username: "synthetic-cashier", role: "cashier" });
+    mock.record.mockResolvedValue(0);
+    expect((await log(kind)).status).toBe(200);
+    expect(mock.record).toHaveBeenCalledTimes(1);
+    mock.liveGrant.mockImplementation(async (_session, grant) => grant !== key);
+    expect((await log(kind)).status).toBe(403);
+    expect(mock.record).toHaveBeenCalledTimes(1);
+  });
+  it("keeps statement counters behind the cashier ledger grant", async () => {
+    mock.session.mockResolvedValue({ username: "synthetic-cashier", role: "cashier", financeAccess: { viewPatientLedger: false } });
+    expect((await log("statement")).status).toBe(403);
+    expect(mock.record).not.toHaveBeenCalled();
   });
 });

@@ -10,6 +10,7 @@ import { PrintButton } from "@/components/PrintButton";
 import { canViewMoney } from "@/lib/roles";
 import { restrictedRouteAllowed } from "@/lib/role-routes";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission } from "@/lib/staff-role-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -30,6 +31,13 @@ export default async function PartyStatementPrintPage({ params }: { params: Prom
   if (!Number.isInteger(id) || id <= 0) notFound();
   // Reuse the route gate with freshly revalidated permissions before any data reads.
   if (!restrictedRouteAllowed(session.role, `/print/party/${id}`, "GET", session.financeAccess)) notFound();
+  if (
+    session.role === "admin" &&
+    !(await hasLiveStaffRolePermission(session, "canViewClinicFinance")) &&
+    !(await hasLiveStaffRolePermission(session, "canManageSupplierFinance"))
+  ) {
+    notFound();
+  }
 
   const [party, statement, settings] = await Promise.all([
     getParty(id), partyStatement(id), getSettingsSafe(),

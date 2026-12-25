@@ -14,10 +14,14 @@ const mocks = vi.hoisted(() => ({
   canAccessPatient: vi.fn(),
   findUserByUsername: vi.fn(),
   issuedCostForPatient: vi.fn(),
+  hasStaffPermission: vi.fn(),
 }));
 
 vi.mock("@/lib/session", () => ({ requireSession: mocks.requireSession }));
 vi.mock("@/lib/patient-access", () => ({ canAccessPatient: mocks.canAccessPatient }));
+vi.mock("@/lib/staff-role-permissions-server", () => ({
+  hasLiveStaffRolePermission: mocks.hasStaffPermission,
+}));
 vi.mock("@/lib/db", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../lib/db")>();
   return {
@@ -32,6 +36,7 @@ import { GET as patientCost } from "../app/api/inventory/patient-cost/route";
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.canAccessPatient.mockResolvedValue(true);
+  mocks.hasStaffPermission.mockResolvedValue(true);
   mocks.issuedCostForPatient.mockResolvedValue({
     materialCostMinor: 3_500_000,
     issuedCount: 7,
@@ -76,6 +81,33 @@ describe("Doctor A يرى تكلفة مريض B — الحجب", () => {
     const data = await response.json();
     expect(data.materialCostMinor).toBe(3_500_000);
     expect(data.costHidden).toBeUndefined();
+  });
+
+  it("المدير المقيّد بلا canViewInventoryValue تُحجب عنه التكلفة وتبقى الكمية", async () => {
+    mocks.requireSession.mockResolvedValue({ userId: 9, username: "delegated-admin", role: "admin" });
+    // Grant operational quantity visibility independently; revoke valuation only.
+    mocks.hasStaffPermission.mockImplementation(async (_session, key) => key === "canViewInventory");
+    const response = await patientCost(
+      new Request("http://localhost/api/inventory/patient-cost?patientId=42"),
+    );
+    expect(response.status).toBe(200);
+    const data = await response.json();
+    expect(data.issuedCount).toBe(7);
+    expect(data.materialCostMinor).toBeNull();
+    expect(data.costHidden).toBe(true);
+    expect(mocks.hasStaffPermission).toHaveBeenCalledWith(expect.objectContaining({role:"admin"}), "canViewInventory");
+    expect(mocks.hasStaffPermission).toHaveBeenCalledWith(expect.objectContaining({role:"admin"}), "canViewInventoryValue");
+  });
+
+  it.each(["admin", "doctor", "reception"])("denies %s when operational stock read is withdrawn even if costing is granted", async role => {
+    mocks.requireSession.mockResolvedValue({userId:9,username:"synthetic-staff",role});
+    mocks.hasStaffPermission.mockImplementation(async (_session,key) => key !== "canViewInventory");
+    const response=await patientCost(new Request("http://localhost/api/inventory/patient-cost?patientId=42"));
+    expect(response.status).toBe(403);
+    expect(response.headers.get("cache-control")).toBe("private, no-store");
+    expect(mocks.canAccessPatient).not.toHaveBeenCalled();
+    expect(mocks.issuedCostForPatient).not.toHaveBeenCalled();
+    expect(mocks.findUserByUsername).not.toHaveBeenCalled();
   });
 
   it("طبيب بمنحة صريحة (canViewCostPrices) يرى القيمة", async () => {

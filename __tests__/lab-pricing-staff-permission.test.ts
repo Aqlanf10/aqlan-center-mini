@@ -56,17 +56,26 @@ describe("existing laboratory pricing management permission", () => {
     expect(h.remove).toHaveBeenCalledWith(41);
     expect(h.audit).toHaveBeenCalledTimes(3);
   });
-  it("never expands management to doctors or reception and does not restrict existing admin read", async () => {
+  it("never expands management to doctors or reception and enforces admin read permissions", async () => {
     h.has.mockResolvedValue(true);
     for (const role of ["doctor", "reception"]) {
       h.session.mockResolvedValue({ ...admin, role });
       expect(await Promise.all(writes.map(async run => (await run()).status))).toEqual([403, 403, 403]);
     }
     expect(h.has).not.toHaveBeenCalled();
+
     h.session.mockResolvedValue(admin);
     h.has.mockResolvedValue(false);
+    expect((await GET(req("GET"))).status).toBe(403);
+    expect(h.list).not.toHaveBeenCalled();
+    expect(h.has).toHaveBeenCalledWith(admin, "canManageLabPricing");
+    expect(h.has).toHaveBeenCalledWith(admin, "canViewLabOrders");
+
+    h.has.mockImplementation(async (_session, perm) => perm === "canViewLabOrders");
+    expect((await GET(req("GET"))).status).toBe(403);
+    expect(h.list).not.toHaveBeenCalled();
+    h.has.mockImplementation(async (_session, perm) => perm === "canViewLabOrders" || perm === "canViewCostPrices");
     expect((await GET(req("GET"))).status).toBe(200);
     expect(h.list).toHaveBeenCalledOnce();
-    expect(h.has).not.toHaveBeenCalled();
   });
 });

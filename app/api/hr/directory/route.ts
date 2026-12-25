@@ -3,6 +3,7 @@ import { listStaffDirectory } from "@/lib/hr";
 import { canAssignTasks } from "@/lib/hr";
 import { requireSession } from "@/lib/session";
 import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -22,6 +23,9 @@ export async function GET() {
   if (!canAssignTasks(session.role)) return forbidden();
   if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canViewHrDirectory"))) {
     return receptionPermissionDenied("canViewHrDirectory");
+  }
+  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canViewHrDirectory"))) {
+    return staffRolePermissionDenied(session.role, "canViewHrDirectory");
   }
   try {
     return NextResponse.json(await listStaffDirectory());

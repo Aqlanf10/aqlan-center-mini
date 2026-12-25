@@ -3,6 +3,7 @@ import { caseOverrideTargets, createCaseOverride, listCaseOverrides } from "@/li
 import { parseCaseOverrideRequest } from "@/lib/commission-override-input";
 import { isAdmin } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
 
@@ -19,6 +20,9 @@ export async function GET(request: Request) {
   const session = await requireSession();
   if (!session) return NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
   if (!isAdmin(session.role)) return NextResponse.json({ message: FORBIDDEN }, { status: 403 });
+  if (!(await hasLiveStaffRolePermission(session, "canViewCommissions"))) {
+    return staffRolePermissionDenied(session.role, "canViewCommissions");
+  }
   const raw = new URL(request.url).searchParams.get("patientId");
   const patientId = raw && /^\d{1,9}$/.test(raw) ? Number(raw) : null;
   try {
@@ -36,6 +40,9 @@ export async function POST(request: Request) {
   const session = await requireSession();
   if (!session) return NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
   if (!isAdmin(session.role)) return NextResponse.json({ message: FORBIDDEN }, { status: 403 });
+  if (!(await hasLiveStaffRolePermission(session, "canEditFinanceSettings"))) {
+    return staffRolePermissionDenied(session.role, "canEditFinanceSettings");
+  }
   /* الجسم بحدّه المركزي (ماسح القارئات)؛ JSON غير صالح يُعامَل كطلبٍ فارغ فتردّه رسالة التحقق العربية. */
   let body: unknown = null;
   try { body = await readJsonBody(request, JSON_BODY_LIMIT_BYTES); } catch (error) {

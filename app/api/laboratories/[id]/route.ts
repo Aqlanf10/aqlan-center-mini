@@ -5,6 +5,7 @@ import { deleteLaboratory, getLaboratory, recordAudit, updateLaboratory } from "
 import { isCurrency, type Currency } from "@/lib/money";
 import { isAdmin } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
+import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
 import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import { toWhatsAppNumber } from "@/lib/reminders";
 
@@ -19,6 +20,22 @@ export async function GET(
 ) {
   const session = await requireSession();
   if (!session) return denied();
+  if (session.role === "reception") {
+    if (!(await hasLiveReceptionPermission(session, "canViewLabOrders"))) {
+      return receptionPermissionDenied("canViewLabOrders");
+    }
+  } else if (session.role === "admin") {
+    const [canViewLabOrders, canViewSettings, canManageLabDirectory] = await Promise.all([
+      hasLiveStaffRolePermission(session, "canViewLabOrders"),
+      hasLiveStaffRolePermission(session, "canViewSettings"),
+      hasLiveStaffRolePermission(session, "canManageLabDirectory"),
+    ]);
+    if (!canViewLabOrders && !canViewSettings && !canManageLabDirectory) {
+      return staffRolePermissionDenied(session.role, "canViewLabOrders");
+    }
+  } else if (!(await hasLiveStaffRolePermission(session, "canViewLabOrders"))) {
+    return staffRolePermissionDenied(session.role, "canViewLabOrders");
+  }
   const params = await props.params;
   const id = Number(params.id);
   if (!Number.isInteger(id) || id <= 0) {

@@ -35,6 +35,9 @@ export async function GET() {
   if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canViewOperationalReports"))) {
     return receptionPermissionDenied("canViewOperationalReports");
   }
+  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canViewOperationalReports"))) {
+    return staffRolePermissionDenied(session.role, "canViewOperationalReports");
+  }
   try {
     const saved = await listSavedReports(session.username);
     const canShare = session.role === "admin" && (await hasLiveStaffRolePermission(session, "canManageSharedReportTemplates"));
@@ -52,6 +55,12 @@ export async function GET() {
 export async function POST(request: Request) {
   const session = await requireSession();
   if (!session) return bad("انتهت الجلسة. سجّل الدخول من جديد.", 401);
+  if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canViewOperationalReports"))) {
+    return receptionPermissionDenied("canViewOperationalReports");
+  }
+  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canViewOperationalReports"))) {
+    return staffRolePermissionDenied(session.role, "canViewOperationalReports");
+  }
 
   let body: Record<string, unknown>;
   try {
@@ -116,6 +125,12 @@ export async function POST(request: Request) {
 export async function PATCH(request: Request) {
   const session = await requireSession();
   if (!session) return bad("انتهت الجلسة. سجّل الدخول من جديد.", 401);
+  if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canViewOperationalReports"))) {
+    return receptionPermissionDenied("canViewOperationalReports");
+  }
+  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canViewOperationalReports"))) {
+    return staffRolePermissionDenied(session.role, "canViewOperationalReports");
+  }
 
   let body: Record<string, unknown>;
   try {
@@ -168,6 +183,12 @@ export async function PATCH(request: Request) {
 export async function DELETE(request: Request) {
   const session = await requireSession();
   if (!session) return bad("انتهت الجلسة. سجّل الدخول من جديد.", 401);
+  if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canViewOperationalReports"))) {
+    return receptionPermissionDenied("canViewOperationalReports");
+  }
+  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canViewOperationalReports"))) {
+    return staffRolePermissionDenied(session.role, "canViewOperationalReports");
+  }
   const id = positiveId(new URL(request.url).searchParams.get("id"));
   if (!id) return bad("معرّف التقرير غير صالح.");
   try {

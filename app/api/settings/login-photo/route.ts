@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { readStoredSettings, saveSettingsAudited } from "@/lib/db";
 import { requireSession } from "@/lib/session";
 import { canManageCategory } from "@/lib/settings-permissions";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import { bodyErrorResponse, readBoundedFormData, readJsonBody } from "@/lib/http-body";
 import { LOGIN_PHOTO_ASSET, LOGIN_PHOTO_BODY_BYTES, LOGIN_PHOTO_KEYS, LOGIN_PHOTO_MAX_BYTES,
   LOGIN_PHOTO_VISIBLE, loginPhotoVersions, parseLoginPhotoAsset } from "@/lib/login-photo";
@@ -10,10 +11,13 @@ import { readVerifiedLoginPhoto, storeLoginPhoto, validateLoginPhotoBytes } from
 export const dynamic = "force-dynamic";
 const headers = { "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff" };
 const fail = (message: string, status: number) => NextResponse.json({ message }, { status, headers });
-async function actor() {
+async function actor(permission: "canViewSettings" | "canEditOperationalSettings") {
   const session = await requireSession();
   if (!session) return { error: fail("انتهت الجلسة. سجّل الدخول من جديد.", 401) } as const;
   if (!canManageCategory(session.role, "branding")) return { error: fail("تعديل صورة الدخول يحتاج صلاحية إدارة الهوية.", 403) } as const;
+  if (!(await hasLiveStaffRolePermission(session, permission))) {
+    return { error: staffRolePermissionDenied(session.role, permission) } as const;
+  }
   return { session } as const;
 }
 async function snapshot() {
@@ -34,7 +38,7 @@ async function save(values: Record<string, string>, expected: Record<string, str
   return snapshot();
 }
 export async function GET() {
-  const access = await actor(); if ("error" in access) return access.error;
+  const access = await actor("canViewSettings"); if ("error" in access) return access.error;
   try {
     const stored = await readStoredSettings();
     const asset = parseLoginPhotoAsset(stored.get(LOGIN_PHOTO_ASSET)?.value ?? "");
@@ -45,7 +49,7 @@ export async function GET() {
   } catch { return fail("تعذّر تحميل معاينة الصورة.", 500); }
 }
 export async function POST(request: Request) {
-  const access = await actor(); if ("error" in access) return access.error;
+  const access = await actor("canEditOperationalSettings"); if ("error" in access) return access.error;
   try {
     const form = await readBoundedFormData(request, LOGIN_PHOTO_BODY_BYTES);
     let rawVersions: unknown;
@@ -66,7 +70,7 @@ export async function POST(request: Request) {
   }
 }
 export async function PATCH(request: Request) {
-  const access = await actor(); if ("error" in access) return access.error;
+  const access = await actor("canEditOperationalSettings"); if ("error" in access) return access.error;
   try {
     const body = await readJsonBody(request, 4096) as Record<string, unknown>;
     const expected = loginPhotoVersions(body?.__versions);

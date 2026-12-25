@@ -9,7 +9,14 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
  */
 const mocks = vi.hoisted(() => ({ requireSession: vi.fn(), correctPayment: vi.fn() }));
 vi.mock("@/lib/session", () => ({ requireSession: mocks.requireSession }));
-vi.mock("@/lib/db", async (importOriginal) => ({ ...await importOriginal<typeof import("../lib/db")>(), correctPayment: mocks.correctPayment }));
+vi.mock("@/lib/db", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../lib/db")>(),
+  findUserByUsername: async () => {
+    const s = await mocks.requireSession();
+    return s ? { id: s.userId ?? 1, username: s.username, role: s.role, isActive: true, permissions: {} } : null;
+  },
+  correctPayment: mocks.correctPayment,
+}));
 
 const { POST } = await import("../app/api/payments/[id]/correct/route");
 const { DebtRepaymentError } = await import("../lib/debt-installments-db");

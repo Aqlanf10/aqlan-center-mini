@@ -16,6 +16,7 @@ import {
 import { STANDARD_EXPENSE_ACCOUNTS } from "@/lib/accounting";
 import { isAdmin } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import { CLINIC_BASE_CURRENCY } from "@/lib/money";
 import { expenseCatalogueAccess, projectExpenseCategories } from "@/lib/expense-catalogue-visibility";
 
@@ -30,7 +31,16 @@ export async function GET(request: NextRequest) {
   const user = session.role === "doctor"
     ? await findUserByUsername(session.username).catch(() => null)
     : null;
-  const access = expenseCatalogueAccess(session.role, user?.permissions, session.financeAccess);
+  let access = expenseCatalogueAccess(session.role, user?.permissions, session.financeAccess);
+  // Operational category labels do not require exposing clinic budgets, spending
+  // or counts. Keep the existing category-only projection on the server.
+  if (session.role === "reception") access = "catalogue";
+  if (access === "full" && (session.role === "admin" || session.role === "accountant" || session.role === "cashier")) {
+    const canViewExpenses = await hasLiveStaffRolePermission(session, "canViewExpenses");
+    const canViewTotals = session.role === "cashier" ||
+      await hasLiveStaffRolePermission(session, "canViewClinicFinance");
+    if (!canViewExpenses || !canViewTotals) access = "catalogue";
+  }
   if (access === "denied") {
     return NextResponse.json({ message: "لا تملك صلاحية عرض دليل بنود المصروفات." }, { status: 403 });
   }
@@ -50,7 +60,7 @@ export async function GET(request: NextRequest) {
       summary,
       standardExpenseAccounts: STANDARD_EXPENSE_ACCOUNTS,
       baseCurrency: CLINIC_BASE_CURRENCY,
-    }, access));
+    }, access), { headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {
     console.error("Failed to load expense categories:", error);
     return NextResponse.json(
@@ -63,11 +73,14 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
   const session = await requireSession();
   if (!session) return denied();
-  if (!isAdmin(session.role) && session.role !== "accountant") {
+  if (!isAdmin(session.role)) {
     return NextResponse.json(
-      { message: "هذا الإجراء يتطلب صلاحية المدير العام أو المحاسب." },
+      { message: "هذا الإجراء يتطلب صلاحية المدير العام." },
       { status: 403 },
     );
+  }
+  if (!(await hasLiveStaffRolePermission(session, "canEditFinanceSettings"))) {
+    return staffRolePermissionDenied(session.role, "canEditFinanceSettings");
   }
 
   try {
@@ -159,11 +172,14 @@ export async function POST(request: NextRequest) {
 export async function PATCH(request: NextRequest) {
   const session = await requireSession();
   if (!session) return denied();
-  if (!isAdmin(session.role) && session.role !== "accountant") {
+  if (!isAdmin(session.role)) {
     return NextResponse.json(
-      { message: "هذا الإجراء يتطلب صلاحية المدير العام أو المحاسب." },
+      { message: "هذا الإجراء يتطلب صلاحية المدير العام." },
       { status: 403 },
     );
+  }
+  if (!(await hasLiveStaffRolePermission(session, "canEditFinanceSettings"))) {
+    return staffRolePermissionDenied(session.role, "canEditFinanceSettings");
   }
 
   try {
@@ -242,11 +258,14 @@ export async function PATCH(request: NextRequest) {
 export async function DELETE(request: NextRequest) {
   const session = await requireSession();
   if (!session) return denied();
-  if (!isAdmin(session.role) && session.role !== "accountant") {
+  if (!isAdmin(session.role)) {
     return NextResponse.json(
-      { message: "هذا الإجراء يتطلب صلاحية المدير العام أو المحاسب." },
+      { message: "هذا الإجراء يتطلب صلاحية المدير العام." },
       { status: 403 },
     );
+  }
+  if (!(await hasLiveStaffRolePermission(session, "canEditFinanceSettings"))) {
+    return staffRolePermissionDenied(session.role, "canEditFinanceSettings");
   }
 
   try {

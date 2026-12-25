@@ -12,8 +12,9 @@ import { prepareExpenseCategoryHistoryFixture } from "./_expense-category-fixtur
 const originalEnvironment = { ...process.env };
 const target = validatePostgresTestTarget(originalEnvironment);
 stubPostgresEnv();
+const authState = vi.hoisted(() => ({ userId: 1 }));
 vi.mock("@/lib/session", () => ({
-  requireSession: async () => ({ username: "category-history-test", role: "admin" }),
+  requireSession: async () => ({ userId: authState.userId, username: "category-history-test", role: "admin" }),
 }));
 const db = await import("../../lib/db");
 const route = await import("../../app/api/finance/expense-categories/route");
@@ -28,6 +29,13 @@ const unique = () => `history_${++sequence}`;
 beforeAll(async () => {
   await prepareExpenseCategoryHistoryFixture(originalEnvironment);
   await db.ensureSchema();
+  const { rows: [userRow] } = await db.getPool().query<{ id: number }>(
+    `INSERT INTO users(username, password_hash, display_name, role, is_active, permissions)
+     VALUES ('category-history-test', 'synthetic-hash', 'Category History Admin', 'admin', true, '{}')
+     ON CONFLICT (username) DO UPDATE SET role = 'admin', is_active = true
+     RETURNING id`,
+  );
+  authState.userId = userRow.id;
 }, 180_000);
 afterAll(async () => { await db.resetPoolForTesting(); });
 
@@ -465,11 +473,20 @@ describe("configuration-first and namespace serialization", () => {
     await blocker.connect();
     const originalConnect = db.getPool().connect.bind(db.getPool());
     const auditBefore = (await db.getPool().query("SELECT count(*)::int AS n FROM audit_log WHERE actor=$1", [ACTOR])).rows[0].n;
-    const spy = vi.spyOn(db.getPool(), "connect").mockImplementationOnce(async () => {
-      const client = await originalConnect();
-      const query = client.query.bind(client);
-      return { query: <T>(sql: string, values?: unknown[]) => query<T>(sql === "SET LOCAL lock_timeout = '10s'" ? "SET LOCAL lock_timeout = '50ms'" : sql, values), release: () => client.release() };
-    });
+    const spy = vi.spyOn(db.getPool(), "connect").mockImplementation(((...args: unknown[]) => {
+      if (typeof args[0] === "function") {
+        return (originalConnect as (...a: unknown[]) => unknown)(...args);
+      }
+      return (async () => {
+        const client = await originalConnect();
+        const query = client.query.bind(client);
+        return {
+          query: <T>(sql: string, values?: unknown[]) =>
+            query<T>(sql === "SET LOCAL lock_timeout = '10s'" ? "SET LOCAL lock_timeout = '50ms'" : sql, values),
+          release: () => client.release(),
+        };
+      })();
+    }) as typeof originalConnect);
     try {
       await blocker.query("BEGIN");
       await blocker.query("LOCK TABLE expenses IN ROW EXCLUSIVE MODE");

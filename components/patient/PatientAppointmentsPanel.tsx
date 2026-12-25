@@ -26,9 +26,19 @@ type State = { owner: Owner; phase: "loading" | "ready" | "error"; page?: Patien
 /** Independent of financial summary loading. All records come from the canonical patient endpoint. */
 export function PatientAppointmentsPanel({ patientId }: { patientId: number }) {
   const session = useSession();
+  const canViewAppointments =
+    session?.effectivePermissions?.canViewAppointments !== false &&
+    session?.permissions?.canViewAppointments !== false;
   const permitted = !!session && ["admin", "reception", "doctor", "assistant"].includes(session.role)
+    && canViewAppointments
     && patientAppointmentId(String(patientId)) === patientId;
-  const sessionKey = JSON.stringify([session?.username, session?.role, session?.permissions]);
+  const sessionKey = JSON.stringify([
+    session?.username,
+    session?.role,
+    session?.permissions,
+    session?.effectivePermissions?.canViewAppointments,
+    session?.effectivePermissions?.canEditAppointments,
+  ]);
   const scope = useMemo(() => ({ patientId, session, sessionKey,
     initial: { view: "upcoming", cursor: null, previous: [] } as Selection }), [patientId, session, sessionKey]);
   const [savedSelection, saveSelection] = useState<{ scope: typeof scope; value: Selection } | null>(null);

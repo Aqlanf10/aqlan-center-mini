@@ -27,8 +27,12 @@ afterAll(async () => {
 });
 
 describe("P3-8ب — مصدر المريض", () => {
-  it("الاستقبال يحفظ المصدر ومن أحاله، والتعديل يُدقَّق بتسميته العربية", async () => {
-    const response = await authedMutation(`/api/patients/${patientId}`, h.sessions.reception, "PATCH",
+  it("يُمنع الاستقبال دون صلاحية تعديل صريحة، ويحفظ المدير المصدر ومن أحاله بتدقيق عربي", async () => {
+    const deniedReception = await authedMutation(`/api/patients/${patientId}`, h.sessions.reception, "PATCH",
+      JSON.stringify({ referralSource: "توصية مريض", referredBy: "أم خالد" }));
+    expect(deniedReception.status).toBe(403);
+
+    const response = await authedMutation(`/api/patients/${patientId}`, h.sessions.admin, "PATCH",
       JSON.stringify({ referralSource: "توصية مريض", referredBy: "أم خالد" }));
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ id: patientId });
@@ -41,9 +45,14 @@ describe("P3-8ب — مصدر المريض", () => {
     expect(JSON.stringify(rows[0]?.details)).toContain("مصدر_المريض");
   });
 
-  it("تعديل حقلٍ آخر لا يمحو المصدر", async () => {
-    const response = await authedMutation(`/api/patients/${patientId}`, h.sessions.reception, "PATCH",
+  it("تعديل حقلٍ آخر لا يمحو المصدر، والملاحظة السريرية محجوبة عن الاستقبال", async () => {
+    const deniedNote = await authedMutation(`/api/patients/${patientId}`, h.sessions.reception, "PATCH",
       JSON.stringify({ note: "ملاحظة" }));
+    expect(deniedNote.status).toBe(403);
+
+    const response = await authedMutation(`/api/patients/${patientId}`, h.sessions.admin, "PATCH",
+      JSON.stringify({ note: "ملاحظة" }));
+    expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ id: patientId });
     const file = await (await authedGet(`/api/patients/${patientId}`, h.sessions.admin)).json();
     expect(file.patient).toMatchObject({ referralSource: "توصية مريض" });

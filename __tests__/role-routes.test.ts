@@ -93,6 +93,11 @@ describe("restricted role allowlist", () => {
     expect(restrictedRouteAllowed("cashier", "/api/reports", "GET", { viewReports: true })).toBe(false);
     expect(restrictedRouteAllowed("accountant", "/api/finance/commissions", "GET", { viewCommissions: false })).toBe(false);
     expect(restrictedRouteAllowed("accountant", "/api/parties", "GET", { viewSuppliers: false })).toBe(false);
+    for (const path of ["/inventory/suppliers", "/inventory/suppliers/", "/api/inventory/suppliers/finance", "/api/inventory/suppliers/finance/"]) {
+      expect(restrictedRouteAllowed("accountant", path, "GET", { viewSuppliers: false })).toBe(false);
+      expect(restrictedRouteAllowed("accountant", path, "GET", { viewSuppliers: true })).toBe(true);
+      expect(restrictedRouteAllowed("accountant", path, "POST", { viewSuppliers: true })).toBe(false);
+    }
     expect(restrictedRouteAllowed("accountant", "/api/payments", "POST", { collectPayments: true })).toBe(false);
   });
 });

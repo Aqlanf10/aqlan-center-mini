@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { getPool, recordAudit } from "@/lib/db";
 import { putFile, removeFileByKey } from "@/lib/files";
+import { verifyAndDecodeUploadedMedia } from "@/lib/image-decode";
+import { imageSize } from "@/lib/imageSize";
 import { bodyErrorResponse, readBoundedFormData, readJsonBody } from "@/lib/http-body";
 import { normalizeCapturePhase, sniffAdjustmentImageType } from "@/lib/ortho-adjustment-photos";
 import {
@@ -197,11 +199,22 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   const detected = sniffAdjustmentImageType(bytes);
   if (!detected) {
     return NextResponse.json(
-      { message: "الصورة يجب أن تكون JPEG أو PNG أو WebP صالحة." },
+      { message: "الصورة يجب أن تكون صالحة (JPEG أو PNG أو WebP أو GIF أو BMP أو TIFF أو AVIF أو HEIC)." },
       { status: 415, headers: NO_STORE_HEADERS },
     );
   }
+  const decoded = await verifyAndDecodeUploadedMedia(bytes, detected.mimeType);
+  if (!decoded.ok) {
+    return NextResponse.json(
+      { message: decoded.message },
+      { status: 400, headers: NO_STORE_HEADERS },
+    );
+  }
   const { ext, mimeType } = detected;
+  const decodedDimensions =
+    decoded.width !== null && decoded.height !== null
+      ? { width: decoded.width, height: decoded.height }
+      : null;
 
   const photoView = String(form.get("photoView") || "other").trim().slice(0, 40) || "other";
   const photoStage = String(form.get("photoStage") || "progress").trim().slice(0, 40) || "progress";
@@ -290,11 +303,12 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
       ? "نسخة معدّلة من صورة شدّة (الأصل محفوظ)"
       : `صورة شدّة تقويم #${adjustmentId} (${capturePhase})`;
 
+    const dimensions = decodedDimensions ?? imageSize(bytes);
     const docRes = await client.query<{ id: number }>(
       `INSERT INTO patient_documents
          (patient_id, visit_id, kind, title, mime_type, size_bytes, sha256, storage_key,
-          note, taken_on, uploaded_by, ortho_case_id, adjustment_id, photo_stage, photo_view)
-       VALUES ($1,$2,'photo',$3,$4,$5,$6,$7,$8,$9::date,$10,$11,$12,$13,$14)
+          note, taken_on, uploaded_by, ortho_case_id, adjustment_id, photo_stage, photo_view, width, height)
+       VALUES ($1,$2,'photo',$3,$4,$5,$6,$7,$8,$9::date,$10,$11,$12,$13,$14,$15,$16)
        RETURNING id`,
       [
         adj.patient_id,
@@ -311,6 +325,8 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
         adjustmentId,
         photoStage,
         photoView,
+        dimensions?.width ?? null,
+        dimensions?.height ?? null,
       ],
     );
     const documentId = Number(docRes.rows[0].id);

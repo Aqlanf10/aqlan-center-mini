@@ -1,10 +1,11 @@
 "use client";
 
 import { usePathname, useRouter } from "next/navigation";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useClinicName } from "./SettingsProvider";
-import { useSessionActions } from "./SessionProvider";
-import { canHandleMoney, canUseAiChat, isAdmin, ROLE_LABEL, type Role } from "@/lib/roles";
+import { useSessionActions, type SessionAccessPatch } from "./SessionProvider";
+import { STAFF_ACCESS_SYNC_CHANNEL } from "@/lib/staff-access-sync";
+import { canHandleMoney, canUseAiChat, ROLE_LABEL, type Role } from "@/lib/roles";
 import { Icon, Logo, type IconName } from "./Icon";
 import LoginPage from "@/app/login/page";
 import { GlobalSearchModal } from "./GlobalSearchModal";
@@ -13,8 +14,15 @@ import { QuickPatientModal } from "./QuickPatientModal";
 import { ShortcutsHelpModal } from "./ShortcutsHelpModal";
 import { AiStaffChatModal } from "./AiStaffChatModal";
 import { playNewMessageChime, playUrgentChime } from "./Chat";
+import { isGatedRole } from "@/lib/role-routes";
 import { roleCan } from "@/lib/settings-permissions";
-import { isGatedRole, pageVisibleToRole } from "@/lib/role-routes";
+import {
+  isModuleVisibleInNav,
+  isNavHrefVisible,
+  MODULE_VISIBILITY_SPEC_MAP,
+  type ModuleVisibilityKey,
+  type NavAccessContext,
+} from "@/lib/module-visibility";
 
 /**
  * قشرة البرنامج — تنقّل واحد لكل الشاشات مع شريط علوي ذكي وإجراءات سريعة عالمية.
@@ -25,34 +33,34 @@ interface NavItem {
   label: string;
   mobileLabel?: string;
   icon: IconName;
+  moduleKey: ModuleVisibilityKey;
+  needs?: "settings";
   badge?: "requests" | "lab" | "messages";
-  /** من يرى هذا الرابط. الغياب يعني الجميع. */
-  needs?: "money" | "admin" | "doctor" | "clinician" | "settings";
 }
 
 const NAV: NavItem[] = [
-  { href: "/", label: "اليوم", icon: "tooth" },
-  { href: "/appointments", label: "المواعيد", icon: "calendar" },
-  { href: "/patients", label: "المرضى", icon: "user" },
+  { href: "/", label: "اليوم", icon: "tooth", moduleKey: "today" },
+  { href: "/appointments", label: "المواعيد", icon: "calendar", moduleKey: "appointments" },
+  { href: "/patients", label: "المرضى", icon: "user", moduleKey: "patients" },
   /* (REF-2) عملي السريري: للأطباء، وللمدير/المالك متى ارتبط بحساب طبيب نشط. */
-  { href: "/my-work", label: "عملي السريري", icon: "inbox", needs: "clinician" },
+  { href: "/my-work", label: "عملي السريري", icon: "inbox", moduleKey: "today" },
   /* (HR-1/HR-2) الموارد البشرية والمهام: ملفات الطاقم (المدير) والمهام (المدير والاستقبال
      والطبيب — مهامي ومهام الفريق). الأدوار المقيّدة عند الباب لا يرونها ولا يصلون إليها. */
-  { href: "/hr", label: "الموارد البشرية والمهام", mobileLabel: "الموظفون", icon: "briefcase" },
-  { href: "/ortho", label: "متابعة التقويم", icon: "tooth" },
-  { href: "/messages", label: "الرسائل", icon: "chat", badge: "messages" },
-  { href: "/finance", label: "المالية", icon: "wallet", needs: "money" },
+  { href: "/hr", label: "الموارد البشرية والمهام", mobileLabel: "الموظفون", icon: "briefcase", moduleKey: "hr" },
+  { href: "/ortho", label: "متابعة التقويم", icon: "tooth", moduleKey: "ortho" },
+  { href: "/messages", label: "الرسائل", icon: "chat", moduleKey: "messages", badge: "messages" },
+  { href: "/finance", label: "المالية", icon: "wallet", moduleKey: "finance" },
   /* مستحقاتي (صلاحيات الوكيل المساعد): بوابة الطبيب إلى عمولاته الشخصية —
      يراها الأطباء وحدهم، والشاشة نفسها تحجب مالية المركز ما لم يصرّح المدير. */
-  { href: "/finance/commissions", label: "مستحقاتي", icon: "wallet", needs: "doctor" },
-  { href: "/lab", label: "المختبر", icon: "flask", badge: "lab" },
-  { href: "/inventory", label: "المخزون", icon: "box" },
-  { href: "/waiting-list", label: "قائمة الانتظار", icon: "inbox" },
-  { href: "/recall", label: "المتابعة", icon: "phone" },
-  { href: "/requests", label: "الطلبات", icon: "inbox", badge: "requests" },
-  { href: "/reports", label: "التقارير", icon: "chart", needs: "money" },
-  { href: "/executive", label: "القيادة", icon: "crown", needs: "admin" },
-  { href: "/settings", label: "الإعدادات", icon: "settings", needs: "settings" },
+  { href: "/finance/commissions", label: "مستحقاتي", icon: "wallet", moduleKey: "finance" },
+  { href: "/lab", label: "المختبر", icon: "flask", moduleKey: "lab", badge: "lab" },
+  { href: "/inventory", label: "المخزون", icon: "box", moduleKey: "inventory" },
+  { href: "/waiting-list", label: "قائمة الانتظار", icon: "inbox", moduleKey: "waiting_list" },
+  { href: "/recall", label: "المتابعة", icon: "phone", moduleKey: "recall" },
+  { href: "/requests", label: "الطلبات", icon: "inbox", moduleKey: "requests", badge: "requests" },
+  { href: "/reports", label: "التقارير", icon: "chart", moduleKey: "reports" },
+  { href: "/executive", label: "القيادة", icon: "crown", moduleKey: "reports" },
+  { href: "/settings", label: "الإعدادات", icon: "settings", moduleKey: "settings", needs: "settings" },
 ];
 
 /**
@@ -60,28 +68,114 @@ const NAV: NavItem[] = [
  */
 const BARE_PATHS = ["/login", "/setup", "/display", "/book", "/print", "/portal", "/checkin"];
 
+function matchesPrefix(path: string, prefix: string): boolean {
+  return path === prefix || path.startsWith(`${prefix}/`);
+}
+
+/**
+ * ربط مسارات التطبيق بمفتاح الوحدة في `moduleVisibility` لفرض الإخفاء المركزي الفوري.
+ * مسارات الدخول/الحساب/البوابة/الطباعة و`/settings/owner-setup` مستقلة.
+ * إخفاء واجهة الوحدة لا يغيّر حراسة عمليات الخادم المفردة.
+ */
+function routeModuleKeyForPath(pathname: string, role?: string): ModuleVisibilityKey | null {
+  const path = pathname === "/" ? "/" : pathname.replace(/\/+$/, "");
+  if (
+    matchesPrefix(path, "/login") ||
+    matchesPrefix(path, "/setup") ||
+    matchesPrefix(path, "/account") ||
+    matchesPrefix(path, "/portal") ||
+    matchesPrefix(path, "/book") ||
+    matchesPrefix(path, "/checkin") ||
+    matchesPrefix(path, "/display") ||
+    matchesPrefix(path, "/print") ||
+    matchesPrefix(path, "/settings/owner-setup")
+  ) {
+    return null;
+  }
+  if (matchesPrefix(path, "/settings")) return "settings";
+  // Supplier finance is an accountant finance reference; the stock module
+  // itself remains outside that role.
+  if (role === "accountant" && matchesPrefix(path, "/inventory/suppliers")) return "finance";
+  if (matchesPrefix(path, "/inventory")) return "inventory";
+  if (matchesPrefix(path, "/hr")) return "hr";
+  if (matchesPrefix(path, "/lab")) return "lab";
+  if (matchesPrefix(path, "/appointments")) return "appointments";
+  if (matchesPrefix(path, "/ortho") || matchesPrefix(path, "/ceph")) return "ortho";
+  if (matchesPrefix(path, "/messages")) return "messages";
+  if (matchesPrefix(path, "/finance")) return "finance";
+  if (matchesPrefix(path, "/waiting-list")) return "waiting_list";
+  if (matchesPrefix(path, "/recall")) return "recall";
+  if (matchesPrefix(path, "/requests")) return "requests";
+  if (matchesPrefix(path, "/reports") || matchesPrefix(path, "/report") || matchesPrefix(path, "/executive")) {
+    return "reports";
+  }
+  if (path === "/" || matchesPrefix(path, "/my-work")) return "today";
+  if (matchesPrefix(path, "/patients")) return "patients";
+  return null;
+}
+
 export function AppShell({ children, clinicTimeZone }: { children: React.ReactNode; clinicTimeZone: string }) {
   const pathname = usePathname() ?? "/";
   const router = useRouter();
   const clinicName = useClinicName();
-  const { session, logout } = useSessionActions();
+  const { session, applySessionAccess, setSession, logout } = useSessionActions();
 
   const restricted = isGatedRole(session?.role);
-  const nav = NAV.filter((item) => {
-    // (P2-1) الكاشير والمحاسب: القائمة هي قائمة السماح نفسها التي يحرسها الباب.
-    if (restricted && !pageVisibleToRole(session?.role, item.href)) return false;
-    if (item.needs === "settings") return roleCan(session?.role, "settings.view");
-    if (item.needs === "admin") return isAdmin(session?.role);
-    if (item.needs === "money") return canHandleMoney(session?.role);
-    if (item.needs === "doctor") return session?.role === "doctor";
-    if (item.needs === "clinician") {
-      return (
-        session?.role === "doctor" ||
-        (session?.role === "admin" && typeof session?.doctorPartyId === "number" && session.doctorPartyId > 0)
-      );
-    }
-    return true;
-  });
+  const navCtx: NavAccessContext = useMemo(
+    () => ({
+      role: session?.role,
+      isOwner: session?.isOwner,
+      doctorPartyId: session?.doctorPartyId,
+      effectivePermissions: session?.effectivePermissions,
+      financeAccess: session?.permissions?.financeAccess,
+      moduleVisibility: session?.moduleVisibility,
+      legacyPermissions: (session?.permissions ?? null) as Record<string, unknown> | null,
+    }),
+    [session],
+  );
+  const nav = useMemo(
+    () =>
+      NAV.filter((item) => {
+        if (item.needs === "settings" && !roleCan(session?.role, "settings.view")) return false;
+        return isNavHrefVisible(item.href, item.moduleKey, navCtx);
+      }),
+    [navCtx, session?.role],
+  );
+
+  const canPerm = useCallback(
+    (key: string, fallback = true) => {
+      if (session?.isOwner === true && session.role === "admin") return true;
+      if (session?.effectivePermissions && typeof session.effectivePermissions[key] === "boolean") {
+        return session.effectivePermissions[key];
+      }
+      const legacy = session?.permissions as Record<string, unknown> | null | undefined;
+      if (legacy && typeof legacy[key] === "boolean") return legacy[key] as boolean;
+      return fallback;
+    },
+    [session],
+  );
+
+  const isVerifiedOwner = session?.isOwner === true && session?.role === "admin";
+  const patientsModuleVisible = isNavHrefVisible("/patients", "patients", navCtx);
+  const appointmentsModuleVisible = isNavHrefVisible("/appointments", "appointments", navCtx);
+  const messagesModuleVisible = !restricted && isModuleVisibleInNav("messages", navCtx);
+  const requestsModuleVisible = !restricted && isModuleVisibleInNav("requests", navCtx);
+  const labModuleVisible = !restricted && isModuleVisibleInNav("lab", navCtx);
+  const canShowDisplayLink =
+    !restricted &&
+    (isModuleVisibleInNav("today", navCtx) || isModuleVisibleInNav("waiting_list", navCtx));
+  const canShowBookLink =
+    !restricted &&
+    (isModuleVisibleInNav("appointments", navCtx) || isModuleVisibleInNav("requests", navCtx));
+  const canQuickSearch = !restricted && patientsModuleVisible && canPerm("canViewPatients", true);
+  const canQuickAppointment = !restricted && appointmentsModuleVisible && canPerm("canCreateAppointments", true);
+  const canQuickPatient = !restricted && patientsModuleVisible && canPerm("canAddPatient", true);
+  const canQuickFinance = !restricted && canHandleMoney(session?.role) && isNavHrefVisible("/finance", "finance", navCtx);
+  const canQuickLab = !restricted && isNavHrefVisible("/lab", "lab", navCtx) && canPerm("canCreateLabOrders", true);
+  const canBadgeRequests = requestsModuleVisible && canPerm("canViewAppointments", true);
+  const canBadgeLab = labModuleVisible && canPerm("canViewLabOrders", true);
+  const canBadgeMessages = messagesModuleVisible;
+
   const [badges, setBadges] = useState<{ requests: number; lab: number; messages: number; urgentMessages: number }>({
     requests: 0, lab: 0, messages: 0, urgentMessages: 0,
   });
@@ -98,28 +192,51 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
   // نوافذ الإجراءات السريعة العالمية
   const [searchModalOpen, setSearchModalOpen] = useState(false);
   const [appointmentModalOpen, setAppointmentModalOpen] = useState(false);
+  const [appointmentModalPending, setAppointmentModalPending] = useState(false);
   const [patientModalOpen, setPatientModalOpen] = useState(false);
   const [aiChatOpen, setAiChatOpen] = useState(false);
 
-  const hasAiChat = canUseAiChat(session?.role, session?.permissions);
+  const hasAiChat =
+    session?.role === "admin"
+      ? session.isOwner === true || session.effectivePermissions?.canUseAiChat !== false
+      : canUseAiChat(session?.role, session?.effectivePermissions ?? session?.permissions);
 
   // ساعة وتاريخ لحظي
   const [clock, setClock] = useState({ date: "", time: "" });
 
   const bare = BARE_PATHS.some((path) => pathname === path || pathname.startsWith(`${path}/`));
 
+  const lastAccessSyncRef = useRef<number>(0);
+  const syncEpochRef = useRef<number>(0);
+  const activeSyncControllerRef = useRef<AbortController | null>(null);
+  const activePrincipalRef = useRef<string | null>(
+    session ? `${session.username}::${session.role}` : null,
+  );
+
   const loadBadges = useCallback(async () => {
+    const expectedPrincipal = activePrincipalRef.current;
+    if (!canBadgeRequests && !canBadgeLab && !canBadgeMessages) {
+      prevMessagesBadgeRef.current = null;
+      prevUrgentBadgeRef.current = null;
+      setBadges({ requests: 0, lab: 0, messages: 0, urgentMessages: 0 });
+      return;
+    }
     try {
       const [requests, lab, messages] = await Promise.all([
-        fetch("/api/booking-requests?status=new", { cache: "no-store" }),
-        fetch("/api/lab?summary=1", { cache: "no-store"}),
-        fetch("/api/messages?unread=1", { cache: "no-store" }),
+        canBadgeRequests ? fetch("/api/booking-requests?status=new", { cache: "no-store" }) : Promise.resolve(null),
+        canBadgeLab ? fetch("/api/lab?summary=1", { cache: "no-store" }) : Promise.resolve(null),
+        canBadgeMessages ? fetch("/api/messages?unread=1", { cache: "no-store" }) : Promise.resolve(null),
       ]);
+      if (!expectedPrincipal || activePrincipalRef.current !== expectedPrincipal) return;
       const next = { requests: 0, lab: 0, messages: 0, urgentMessages: 0 };
-      if (requests.ok) next.requests = ((await requests.json()) as unknown[]).length;
-      if (lab.ok) next.lab = Number(((await lab.json()) as { late?: number }).late ?? 0);
-      if (messages.ok) {
-        const payload = (await messages.json()) as { unread?: number; urgent?: number };
+      if (requests?.ok) next.requests = ((await requests.json()) as unknown[]).length;
+      if (lab?.ok) next.lab = Number(((await lab.json()) as { late?: number }).late ?? 0);
+      if (canBadgeMessages && messages?.ok) {
+        const payload = (await messages.json()) as {
+          unread?: number;
+          urgent?: number;
+        };
+        if (activePrincipalRef.current !== expectedPrincipal) return;
         next.messages = Number(payload.unread ?? 0);
         next.urgentMessages = Number(payload.urgent ?? 0);
       }
@@ -127,20 +244,89 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
       // يفتح البرنامج على رسائل قديمة لا يُفاجأ بنغمة، ومن تصله رسالة وهو في
       // شاشةٍ أخرى يسمعها. والرسالة العاجلة لها نغمة الاستغاثة — ثلاث دقّات
       // عالية لا نقرتين مهذبتين.
-      const prev = prevMessagesBadgeRef.current;
-      const prevUrgent = prevUrgentBadgeRef.current;
-      if (prevUrgent !== null && next.urgentMessages > prevUrgent) {
-        playUrgentChime();
-      } else if (prev !== null && next.messages > prev) {
-        playNewMessageChime();
+      if (canBadgeMessages) {
+        const prev = prevMessagesBadgeRef.current;
+        const prevUrgent = prevUrgentBadgeRef.current;
+        if (prevUrgent !== null && next.urgentMessages > prevUrgent) {
+          playUrgentChime();
+        } else if (prev !== null && next.messages > prev) {
+          playNewMessageChime();
+        }
+        prevMessagesBadgeRef.current = next.messages;
+        prevUrgentBadgeRef.current = next.urgentMessages;
+      } else {
+        prevMessagesBadgeRef.current = null;
+        prevUrgentBadgeRef.current = null;
       }
-      prevMessagesBadgeRef.current = next.messages;
-      prevUrgentBadgeRef.current = next.urgentMessages;
       setBadges(next);
     } catch {
       // العدّادات تبقى على آخر قيمة
     }
-  }, []);
+  }, [canBadgeRequests, canBadgeLab, canBadgeMessages]);
+
+  const syncLiveAccess = useCallback(
+    async (force = false) => {
+      if (bare || !session) return;
+      const expectedPrincipal = `${session.username}::${session.role}`;
+      if (activePrincipalRef.current !== expectedPrincipal) return;
+      // One current request per principal. A 5s response on a slow connection
+      // must be allowed to complete even if the 4s poll fires in between.
+      // Explicit changes still appear via the next poll; server gates are live.
+      if (activeSyncControllerRef.current) return;
+      const now = Date.now();
+      if (!force && now - lastAccessSyncRef.current < 1_200) return;
+      lastAccessSyncRef.current = now;
+      const epoch = ++syncEpochRef.current;
+      const controller = new AbortController();
+      activeSyncControllerRef.current = controller;
+      const isCurrent = () =>
+        epoch === syncEpochRef.current && activePrincipalRef.current === expectedPrincipal;
+      try {
+        const useMessages = !restricted && messagesModuleVisible;
+        const response = await fetch(useMessages ? "/api/messages?unread=1" : "/api/auth/me", {
+          cache: "no-store",
+          headers: { Accept: "application/json" },
+          signal: controller.signal,
+        });
+        if (!isCurrent()) return;
+        if (response.status === 401) {
+          // Never send logout for a stale request (that could invalidate a
+          // newer principal). The server has already rejected this session.
+          setSession(null);
+          return;
+        }
+        if (!response.ok) return;
+        if (!useMessages) {
+          const me = (await response.json()) as SessionAccessPatch;
+          if (isCurrent() && me?.username && me?.role) applySessionAccess(me);
+          return;
+        }
+        const payload = (await response.json()) as {
+          unread?: number;
+          urgent?: number;
+          sessionAccess?: SessionAccessPatch;
+        };
+        if (!isCurrent()) return;
+        if (payload.sessionAccess) {
+          applySessionAccess(payload.sessionAccess);
+        }
+        if (typeof payload.unread === "number" || typeof payload.urgent === "number") {
+          const nextMessages = Number(payload.unread ?? 0);
+          const nextUrgent = Number(payload.urgent ?? 0);
+          setBadges((prev) =>
+            prev.messages === nextMessages && prev.urgentMessages === nextUrgent
+              ? prev
+              : { ...prev, messages: nextMessages, urgentMessages: nextUrgent },
+          );
+        }
+      } catch {
+        // Ignore transient or aborted polling failures.
+      } finally {
+        if (activeSyncControllerRef.current === controller) activeSyncControllerRef.current = null;
+      }
+    },
+    [bare, session, restricted, messagesModuleVisible, applySessionAccess, setSession],
+  );
 
   // تاريخ المركز وساعته من توقيت الخادم المحسوم، لا من توقيت جهاز المشاهد.
   useEffect(() => {
@@ -162,11 +348,86 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
     return () => clearInterval(interval);
   }, [clinicTimeZone]);
 
-  // إغلاق القوائم عند الانتقال
+  useEffect(() => {
+    const nextPrincipal = session ? `${session.username}::${session.role}` : null;
+    if (activePrincipalRef.current !== nextPrincipal) {
+      activePrincipalRef.current = nextPrincipal;
+      syncEpochRef.current += 1;
+      activeSyncControllerRef.current?.abort();
+      activeSyncControllerRef.current = null;
+      prevMessagesBadgeRef.current = null;
+      prevUrgentBadgeRef.current = null;
+      if (!bare && session) {
+        void syncLiveAccess(true);
+      }
+    }
+  }, [bare, session, syncLiveAccess]);
+
+  // إغلاق القوائم ومزامنة الجلسة الحية عند الانتقال بين الصفحات
+  const mountedPathRef = useRef(pathname);
   useEffect(() => {
     setMoreOpen(false);
     setQuickMenuOpen(false);
-  }, [pathname]);
+    if (mountedPathRef.current !== pathname) {
+      mountedPathRef.current = pathname;
+      if (!bare && session) void syncLiveAccess(true);
+    }
+  }, [pathname, bare, session, syncLiveAccess]);
+
+  useEffect(() => () => {
+    syncEpochRef.current += 1;
+    activeSyncControllerRef.current?.abort();
+    activeSyncControllerRef.current = null;
+  }, []);
+
+  // مزامنة تلقائية حيّة للصلاحيات وإظهار الوحدات في الجلسة المفتوحة دون إعادة تحميل أو تنقل
+  useEffect(() => {
+    if (bare || !session) return;
+    const onFocus = () => {
+      void syncLiveAccess(false);
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") {
+        void syncLiveAccess(false);
+      }
+    };
+    const poll = setInterval(() => {
+      if (typeof document === "undefined" || document.visibilityState === "visible") {
+        void syncLiveAccess(true);
+      }
+    }, 4_000);
+
+    let channel: BroadcastChannel | null = null;
+    try {
+      if (typeof BroadcastChannel !== "undefined") {
+        channel = new BroadcastChannel(STAFF_ACCESS_SYNC_CHANNEL);
+        channel.onmessage = () => {
+          void syncLiveAccess(true);
+        };
+      }
+    } catch {
+      channel = null;
+    }
+
+    const onSyncEvent = () => {
+      void syncLiveAccess(true);
+    };
+
+    window.addEventListener("focus", onFocus);
+    window.addEventListener(STAFF_ACCESS_SYNC_CHANNEL, onSyncEvent);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      clearInterval(poll);
+      window.removeEventListener("focus", onFocus);
+      window.removeEventListener(STAFF_ACCESS_SYNC_CHANNEL, onSyncEvent);
+      document.removeEventListener("visibilitychange", onVisibility);
+      try {
+        channel?.close();
+      } catch {
+        // Ignore close errors
+      }
+    };
+  }, [bare, session, syncLiveAccess]);
 
   // مستمع اختصارات لوحة المفاتيح السريعة العالمية
   useEffect(() => {
@@ -176,17 +437,17 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
     const handleKeyDown = (e: KeyboardEvent) => {
       if (document.querySelector("dialog[open]")) return;
       // ⌘K أو Ctrl+K للبحث السريع
-      if ((e.metaKey || e.ctrlKey) && (e.key === "k" || e.key === "K")) {
+      if (canQuickSearch && (e.metaKey || e.ctrlKey) && (e.key === "k" || e.key === "K")) {
         e.preventDefault();
         setSearchModalOpen((prev) => !prev);
       }
       // Alt+N لموعد جديد
-      if (e.altKey && (e.key === "n" || e.key === "N" || e.key === "ى")) {
+      if (canQuickAppointment && e.altKey && (e.key === "n" || e.key === "N" || e.key === "ى")) {
         e.preventDefault();
         setAppointmentModalOpen(true);
       }
       // Alt+P لمريض جديد
-      if (e.altKey && (e.key === "p" || e.key === "P" || e.key === "ح")) {
+      if (canQuickPatient && e.altKey && (e.key === "p" || e.key === "P" || e.key === "ح")) {
         e.preventDefault();
         setPatientModalOpen(true);
       }
@@ -204,7 +465,7 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [bare, session, restricted]);
+  }, [bare, session, restricted, canQuickSearch, canQuickAppointment, canQuickPatient]);
 
   useEffect(() => {
     // (P2-1) عدّادات الطلبات والمختبر والرسائل خارج حدود الكاشير والمحاسب.
@@ -219,13 +480,63 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
     if (badges.urgentMessages === 0 && urgentDismissed) setUrgentDismissed(false);
   }, [badges.urgentMessages, urgentDismissed]);
 
-  const showUrgentBanner = badges.urgentMessages > 0 && !urgentDismissed;
+  useEffect(() => {
+    if (!canQuickAppointment && appointmentModalOpen && !appointmentModalPending) {
+      setAppointmentModalOpen(false);
+    }
+  }, [canQuickAppointment, appointmentModalOpen, appointmentModalPending]);
+
+  useEffect(() => {
+    if (!canQuickPatient && patientModalOpen) {
+      setPatientModalOpen(false);
+    }
+  }, [canQuickPatient, patientModalOpen]);
+
+  useEffect(() => {
+    if (!canQuickSearch && searchModalOpen) {
+      setSearchModalOpen(false);
+    }
+  }, [canQuickSearch, searchModalOpen]);
+
+  const showUrgentBanner = messagesModuleVisible && badges.urgentMessages > 0 && !urgentDismissed;
 
   if (bare) return <>{children}</>;
 
   if (!session) {
     return <LoginPage />;
   }
+
+  const routeModuleKey = routeModuleKeyForPath(pathname, session.role);
+  const specializedSettingsGrant: Record<string, string> = {
+    "/settings/users": "canManageUsers",
+    "/settings/audit": "canViewAudit",
+    "/settings/history": "canViewAudit",
+    "/settings/finance-expenses": "canEditFinanceSettings",
+    "/settings/material-rates": "canEditFinanceSettings",
+    "/settings/laboratories": "canManageLabDirectory",
+    "/settings/lab-services": "canManageLabServices",
+    "/settings/lab-pricing": "canManageLabPricing",
+    "/settings/export": "canExportData",
+    "/settings/import": "canEditOperationalSettings",
+    "/settings/service-materials": "canEditOperationalSettings",
+    "/settings/ai": "canEditOperationalSettings",
+    "/settings/messaging": "canEditOperationalSettings",
+    "/settings/ortho-privacy": "canEditOperationalSettings",
+    "/settings/patient-portal": "canEditOperationalSettings",
+  };
+  const settingsRoute = pathname.replace(/\/+$/, "");
+  const settingsGrant = specializedSettingsGrant[settingsRoute];
+  const specializedSettingsBlocked =
+    (settingsRoute === "/settings/reset" && !isVerifiedOwner) ||
+    (Boolean(settingsGrant) && (session.role !== "admin" || !canPerm(settingsGrant, true)));
+  const routeBlocked =
+    !isVerifiedOwner &&
+    routeModuleKey !== null &&
+    (specializedSettingsBlocked || session.moduleVisibility?.[routeModuleKey] === false ||
+      ((routeModuleKey === "settings" || routeModuleKey === "messages" || routeModuleKey === "today") &&
+        !isModuleVisibleInNav(routeModuleKey, navCtx)));
+  const blockedModuleLabel = routeModuleKey ? MODULE_VISIBILITY_SPEC_MAP[routeModuleKey].labelAr : "هذه الوحدة";
+  const fallbackHomeHref = nav.find((item) => routeModuleKeyForPath(item.href, session.role) !== routeModuleKey)?.href ?? "/account";
 
   const signOut = async () => {
     await logout();
@@ -266,16 +577,22 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
             </a>
           ))}
         </nav>
-        <div className="space-y-0.5 border-t border-slate-100 p-3">
-          <a href="/display" target="_blank" rel="noopener"
-            className="flex items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-semibold text-slate-500 hover:bg-slate-50">
-            <Icon name="screen" className="h-4 w-4 shrink-0" /> شاشة الصالة
-          </a>
-          <a href="/book" target="_blank" rel="noopener"
-            className="flex items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-semibold text-slate-500 hover:bg-slate-50">
-            <Icon name="link" className="h-4 w-4 shrink-0" /> صفحة حجز المرضى
-          </a>
-        </div>
+        {(canShowDisplayLink || canShowBookLink) && (
+          <div className="space-y-0.5 border-t border-slate-100 p-3">
+            {canShowDisplayLink && (
+              <a href="/display" target="_blank" rel="noopener"
+                className="flex items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-semibold text-slate-500 hover:bg-slate-50">
+                <Icon name="screen" className="h-4 w-4 shrink-0" /> شاشة الصالة
+              </a>
+            )}
+            {canShowBookLink && (
+              <a href="/book" target="_blank" rel="noopener"
+                className="flex items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-semibold text-slate-500 hover:bg-slate-50">
+                <Icon name="link" className="h-4 w-4 shrink-0" /> صفحة حجز المرضى
+              </a>
+            )}
+          </div>
+        )}
 
         {session ? (
           <div className="border-t border-slate-100 p-3 space-y-2">
@@ -335,7 +652,7 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
         {/* شريط علوي موحد للشاشات الكبيرة (Desktop & Tablet Header Bar) */}
         <header className="hidden print:hidden lg:flex items-center justify-between gap-4 border-b border-slate-200 bg-white/80 px-6 py-2.5 backdrop-blur-md sticky top-0 z-30">
           {/* زر البحث الفوري الشامل */}
-          {restricted ? <span /> : (
+          {!canQuickSearch ? <span /> : (
           <button
             type="button"
             onClick={() => setSearchModalOpen(true)}
@@ -384,7 +701,7 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
             )}
 
             {/* قائمة الإجراءات السريعة المنسدلة */}
-            {!restricted && (
+            {!restricted && (hasAiChat || canQuickAppointment || canQuickPatient || canQuickFinance || canQuickLab) && (
             <div className="relative">
               <button
                 type="button"
@@ -415,6 +732,7 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
                         <span>استشارة المساعد الذكي</span>
                       </button>
                     )}
+                    {canQuickAppointment && (
                     <button
                       type="button"
                       onClick={() => {
@@ -429,6 +747,8 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
                       </div>
                       <kbd className="text-[10px] text-slate-600 font-mono">Alt+N</kbd>
                     </button>
+                    )}
+                    {canQuickPatient && (
                     <button
                       type="button"
                       onClick={() => {
@@ -443,7 +763,8 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
                       </div>
                       <kbd className="text-[10px] text-slate-600 font-mono">Alt+P</kbd>
                     </button>
-                    {canHandleMoney(session?.role) && (
+                    )}
+                    {canQuickFinance && (
                       <button
                         type="button"
                         onClick={() => {
@@ -456,6 +777,7 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
                         <span>تسجيل سند مالي / قبض</span>
                       </button>
                     )}
+                    {canQuickLab && (
                     <button
                       type="button"
                       onClick={() => {
@@ -467,6 +789,7 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
                       <span>🧪</span>
                       <span>طلب معمل وتركيبات</span>
                     </button>
+                    )}
                   </div>
                 </>
               )}
@@ -491,7 +814,7 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
               <span className="text-base">🤖</span>
             </button>
           )}
-          {!restricted && (
+          {canQuickSearch && (
           <button
             onClick={() => setSearchModalOpen(true)}
             aria-label="بحث سريع"
@@ -509,19 +832,55 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
           </button>
         </div>
 
-        <main className="flex-1">{children}</main>
+        <main className="flex-1">
+          {routeBlocked ? (
+            <div
+              dir="rtl"
+              data-testid="module-visibility-blocked"
+              className="mx-auto max-w-xl p-6 pt-12"
+            >
+              <section className="rounded-2xl border border-amber-200 bg-white p-6 text-right shadow-sm">
+                <div className="flex items-start gap-3">
+                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-amber-50 text-amber-700">
+                    <Icon name="alert" className="h-5 w-5" />
+                  </span>
+                  <div className="min-w-0 flex-1 space-y-2">
+                    <h1 className="text-base font-black text-navy-900">
+                      وحدة «{blockedModuleLabel}» غير متاحة لهذا الحساب
+                    </h1>
+                    <p className="text-xs leading-relaxed text-slate-600">
+                      تم إخفاء هذه الوحدة أو تقييد الوصول إليها من إدارة المركز. عند الحاجة لإعادة تفعيلها يرجى مراجعة مالك النظام.
+                    </p>
+                    <div className="pt-2">
+                      <a
+                        href={fallbackHomeHref}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-navy-900 px-4 py-2 text-xs font-bold text-white hover:bg-navy-800"
+                      >
+                        العودة إلى الشاشة الرئيسية
+                      </a>
+                    </div>
+                  </div>
+                </div>
+              </section>
+            </div>
+          ) : (
+            children
+          )}
+        </main>
       </div>
 
       {/* النوافذ العائمة العالمية */}
       <GlobalSearchModal
-        isOpen={searchModalOpen}
+        isOpen={searchModalOpen && canQuickSearch}
         onClose={() => setSearchModalOpen(false)}
-        onOpenNewAppointment={() => setAppointmentModalOpen(true)}
-        onOpenNewPatient={() => setPatientModalOpen(true)}
+        onOpenNewAppointment={canQuickAppointment ? () => setAppointmentModalOpen(true) : undefined}
+        onOpenNewPatient={canQuickPatient ? () => setPatientModalOpen(true) : undefined}
       />
 
       <QuickAppointmentModal
-        isOpen={appointmentModalOpen}
+        isOpen={appointmentModalOpen && (canQuickAppointment || appointmentModalPending)}
+        accessBlocked={!canQuickAppointment}
+        onPendingChange={setAppointmentModalPending}
         onClose={() => setAppointmentModalOpen(false)}
         onSuccess={() => {
           setAppointmentModalOpen(false);
@@ -532,7 +891,7 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
       />
 
       <QuickPatientModal
-        isOpen={patientModalOpen}
+        isOpen={patientModalOpen && canQuickPatient}
         onClose={() => setPatientModalOpen(false)}
         onSuccess={(patient) => {
           setPatientModalOpen(false);
@@ -549,6 +908,16 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
         isOpen={aiChatOpen}
         onClose={() => setAiChatOpen(false)}
         onNavigate={(href, opts) => {
+          const targetPath = href.split("?")[0]?.split("#")[0] ?? href;
+          const targetModule = routeModuleKeyForPath(targetPath, session.role);
+          if (
+            targetModule &&
+            !isVerifiedOwner &&
+            (session.moduleVisibility?.[targetModule] === false ||
+              !isNavHrefVisible(targetPath, targetModule, navCtx))
+          ) {
+            return;
+          }
           router.push(href);
           if (!opts?.keepOpen) setAiChatOpen(false);
         }}
@@ -578,14 +947,18 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
                 <Badge item={item} badges={badges} />
               </a>
             ))}
-            <a href="/display" target="_blank" rel="noopener"
-              className="flex items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm font-semibold text-slate-500">
-              <Icon name="screen" className="h-[18px] w-[18px] shrink-0" /> شاشة الصالة
-            </a>
-            <a href="/book" target="_blank" rel="noopener"
-              className="flex items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm font-semibold text-slate-500">
-              <Icon name="link" className="h-[18px] w-[18px] shrink-0" /> صفحة حجز المرضى
-            </a>
+            {canShowDisplayLink && (
+              <a href="/display" target="_blank" rel="noopener"
+                className="flex items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm font-semibold text-slate-500">
+                <Icon name="screen" className="h-[18px] w-[18px] shrink-0" /> شاشة الصالة
+              </a>
+            )}
+            {canShowBookLink && (
+              <a href="/book" target="_blank" rel="noopener"
+                className="flex items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm font-semibold text-slate-500">
+                <Icon name="link" className="h-[18px] w-[18px] shrink-0" /> صفحة حجز المرضى
+              </a>
+            )}
             <a href="/account"
               className="flex items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm font-semibold text-slate-500">
               <Icon name="user" className="h-[18px] w-[18px] shrink-0" /> حسابي وكلمة المرور
@@ -618,7 +991,7 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
           >
             <Icon name="menu" className="h-5 w-5" />
             المزيد
-            {!moreOpen && badges.requests > 0 ? (
+            {!moreOpen && badges.requests > 0 && nav.slice(4).some((i) => i.badge === "requests") ? (
               <span className="absolute -top-0.5 left-1/4 rounded-full bg-accent-500 px-1.5 py-0.5 text-[10px] font-extrabold text-navy-950">
                 {badges.requests}
               </span>

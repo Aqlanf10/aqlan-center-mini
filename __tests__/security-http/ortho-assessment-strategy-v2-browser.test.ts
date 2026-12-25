@@ -64,8 +64,10 @@ describe("existing linked episodes: real built assessment/strategy editors", () 
       await page.getByRole("checkbox", { name: "Bolton أمامي", exact: true }).uncheck();
       await page.getByRole("checkbox", { name: "Bolton أمامي", exact: true }).check();
       const path = `${baseUrl}/api/ortho/${scope.ortho}/assessment`;
+      let assessmentPayload: string | null = null;
       await page.route(path, async route => {
         if (route.request().method() !== "POST") return route.continue();
+        assessmentPayload = route.request().postData();
         const response = await route.fetch(); expect(response.status()).toBe(201);
         await route.abort("failed"); // The real transaction committed; only its response is lost.
       });
@@ -112,8 +114,10 @@ describe("existing linked episodes: real built assessment/strategy editors", () 
         await editor.getByLabel("سبب توثيق هذه النسخة (مطلوب)").fill("توثيق اصطناعي للاستراتيجية");
       }
       const strategyPath = `${baseUrl}/api/ortho/${scope.ortho}/strategy`;
+      let strategyPayload: string | null = null;
       await page.route(strategyPath, async route => {
         if (route.request().method() !== "POST") return route.continue();
+        strategyPayload = route.request().postData();
         const response = await route.fetch(); expect(response.status()).toBe(201);
         await route.abort("failed");
       });
@@ -137,12 +141,27 @@ describe("existing linked episodes: real built assessment/strategy editors", () 
       await page.screenshot({ path: `.settings-ui-artifacts/ortho-v2-assessment-${width}.png`, fullPage: true });
       await page.getByRole("button", { name: "فتح مراجعة تصحيحية من النسخة الحالية", exact: true }).click();
       await page.getByLabel("سبب إنشاء هذه المراجعة").fill("رفض بعد سحب صلاحية الجلسة");
+      const assessmentSave = page.getByRole("button", { name: "حفظ مراجعة تقييم جديدة", exact: true });
+      const strategySave = staleStrategy.getByRole("button", { name: "حفظ نسخة خطة الحالة", exact: true });
+      expect(await assessmentSave.isEnabled()).toBe(true);
+      expect(await strategySave.count()).toBe(1); // existing stale draft before account retirement
+      expect(assessmentPayload).not.toBeNull();
+      expect(strategyPayload).not.toBeNull();
       await db.query("UPDATE users SET is_active=false WHERE id=$1", [scope.user]);
-      await page.getByRole("button", { name: "حفظ مراجعة تقييم جديدة", exact: true }).click();
-      await expect.poll(() => page.getByRole("button", { name: "حفظ مراجعة تقييم جديدة", exact: true }).isEnabled().catch(() => false)).toBe(false);
+      // Session retirement can remove either editor before another click.
+      // Assert an actual authenticated replay of both previously committed
+      // commands is rejected, independently of the polling/DOM timing.
+      const deniedAssessment = await authedMutation(new URL(path).pathname, scope.session, "POST", assessmentPayload!);
+      const deniedStrategy = await authedMutation(new URL(strategyPath).pathname, scope.session, "POST", strategyPayload!);
+      expect([401, 403]).toContain(deniedAssessment.status);
+      expect([401, 403]).toContain(deniedStrategy.status);
+      // Existing visible controls must be retired in both open tabs.
+      // Explicit focus revalidation mirrors returning to an already-open tab.
+      for (const p of [page, stale]) await p.evaluate(() => window.dispatchEvent(new Event("focus")));
+      for (const button of [assessmentSave, strategySave]) {
+        await expect.poll(async () => (await button.count()) === 0 || await button.isDisabled()).toBe(true);
+      }
       expect(await records(scope.ortho)).toEqual(committed);
-      await staleStrategy.getByRole("button", { name: "حفظ نسخة خطة الحالة", exact: true }).click();
-      await expect.poll(() => staleStrategy.getByRole("button", { name: "حفظ نسخة خطة الحالة", exact: true }).isEnabled().catch(() => false)).toBe(false);
       expect(await strategyRows()).toEqual(strategyCommitted);
       expect((await db.query("SELECT (SELECT COUNT(*)::int FROM invoices WHERE patient_id=$1) invoices,(SELECT COUNT(*)::int FROM payments WHERE patient_id=$1) payments", [scope.patient])).rows).toEqual(financeBefore);
       expect(errors).toEqual([]);

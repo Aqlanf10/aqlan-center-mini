@@ -14,7 +14,7 @@
  * اختلاف الردّين على أنّ لهذا الرقم موعدًا أو زيارة.
  */
 import { canAccessPatient } from "./patient-access";
-import { getAppointment, getVisitOwner } from "./db";
+import { doctorOwnsPatient, findUserByUsername, getAppointment, getVisitOwner, type DbClient } from "./db";
 import type { SessionPayload } from "./auth";
 
 export type ResourceVerdict =
@@ -24,13 +24,38 @@ export type ResourceVerdict =
 const MISSING_APPOINTMENT = "الموعد غير موجود.";
 const MISSING_VISIT = "الزيارة غير موجودة.";
 
+/** A broad doctor read grant is not authority to mutate another doctor's patient. */
+export async function canWriteOperationalPatient(
+  session: SessionPayload, patientId: number, client?: DbClient,
+): Promise<boolean> {
+  if (session.role !== "doctor") return client
+    ? canAccessPatient(session, patientId, undefined, client)
+    : canAccessPatient(session, patientId);
+  try {
+    if (client && session.expiresAt < Date.now()) return false;
+    const user = client ? await findUserByUsername(session.username, client) : await findUserByUsername(session.username);
+    if (!user || !user.isActive || user.id !== session.userId || user.role !== session.role ||
+      user.username.toLowerCase() !== session.username.toLowerCase() || !user.partyId ||
+      user.permissions?.canViewPatients === false) return false;
+    const owned = client
+      ? await doctorOwnsPatient(user.partyId, patientId, client, "nowait")
+      : await doctorOwnsPatient(user.partyId, patientId);
+    return owned && (!client || session.expiresAt >= Date.now());
+  } catch (error) {
+    // A transactional ownership witness may be locked by another writer.
+    // Keep the scope fail-closed, but preserve the recoverable NOWAIT conflict.
+    if (client && (error as { code?: string }).code === "55P03") throw error;
+    return false;
+  }
+}
+
 /** فعلٌ على موعد: يُحسم مريضُه من الجدول ثمّ يُسأل حارسُ الملفّ. */
 export async function authorizeAppointment(
-  session: SessionPayload, appointmentId: number,
+  session: SessionPayload, appointmentId: number, mode: "read" | "write" = "read",
 ): Promise<ResourceVerdict> {
   const appointment = await getAppointment(appointmentId).catch(() => null);
   if (!appointment) return { ok: false, status: 404, message: MISSING_APPOINTMENT };
-  if (!(await canAccessPatient(session, appointment.patientId))) {
+  if (!(await (mode === "write" ? canWriteOperationalPatient : canAccessPatient)(session, appointment.patientId))) {
     return { ok: false, status: 404, message: MISSING_APPOINTMENT };
   }
   return { ok: true, patientId: appointment.patientId };
@@ -43,12 +68,12 @@ export async function authorizeAppointment(
  * المركز ليس ملكًا لطبيبٍ بعد. أمّا المربوطة بملفّ فيحرسها حارسُ الملفّ نفسه.
  */
 export async function authorizeVisit(
-  session: SessionPayload, visitId: number,
+  session: SessionPayload, visitId: number, mode: "read" | "write" = "read",
 ): Promise<ResourceVerdict> {
   const owner = await getVisitOwner(visitId).catch(() => ({ found: false, patientId: null }));
   if (!owner.found) return { ok: false, status: 404, message: MISSING_VISIT };
   if (owner.patientId === null) return { ok: true, patientId: null };
-  if (!(await canAccessPatient(session, owner.patientId))) {
+  if (!(await (mode === "write" ? canWriteOperationalPatient : canAccessPatient)(session, owner.patientId))) {
     return { ok: false, status: 404, message: MISSING_VISIT };
   }
   return { ok: true, patientId: owner.patientId };
@@ -64,9 +89,9 @@ export async function authorizeVisit(
 export async function authorizeVisitLink(
   session: SessionPayload, visitId: number, targetPatientId: number,
 ): Promise<ResourceVerdict> {
-  const visit = await authorizeVisit(session, visitId);
+  const visit = await authorizeVisit(session, visitId, "write");
   if (!visit.ok) return visit;
-  if (!(await canAccessPatient(session, targetPatientId))) {
+  if (!(await canWriteOperationalPatient(session, targetPatientId))) {
     return { ok: false, status: 404, message: "الملفّ غير موجود." };
   }
   return { ok: true, patientId: targetPatientId };

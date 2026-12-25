@@ -249,6 +249,13 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
       );
     }
 
+    if (rawPermissions && Object.hasOwn(rawPermissions, "moduleVisibility")) {
+      return NextResponse.json(
+        { message: "تُدار إعدادات إظهار وإخفاء الوحدات من قسم «إظهار وإخفاء الوحدات» للمالك الموثّق فقط." },
+        { status: 403, headers: { "Cache-Control": "private, no-store" } },
+      );
+    }
+
     if (patch.passwordHash !== undefined && !ownerAuth.isVerifiedOwner) {
       await recordAudit({
         action: "user.protected_owner.denied",
@@ -371,6 +378,9 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
         if (previous && Object.hasOwn(previous, centralKey)) {
           (patch.permissions as unknown as Record<string, unknown>)[centralKey] = previous[centralKey];
         }
+      }
+      if (previous && Object.hasOwn(previous, "moduleVisibility")) {
+        (patch.permissions as unknown as Record<string, unknown>).moduleVisibility = previous.moduleVisibility;
       }
     }
 

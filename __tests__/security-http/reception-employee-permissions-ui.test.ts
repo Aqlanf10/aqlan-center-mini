@@ -44,12 +44,15 @@ async function createReceptionist() {
 
 async function showAccount(page: Page, expected: boolean) {
   const path = "/api/patients/" + patientId;
+  await page.goto(baseUrl + "/patients/" + patientId);
+  const accountTab = page.getByTestId("patient-tab-account");
+  await accountTab.waitFor();
   const [response] = await Promise.all([
     page.waitForResponse(r => {
       const url = new URL(r.url());
       return url.pathname === path && url.searchParams.get("projection") === "reception-money";
     }),
-    page.goto(baseUrl + "/patients/" + patientId),
+    accountTab.click(),
   ]);
   expect(response.status()).toBe(200);
   const account = await response.json();

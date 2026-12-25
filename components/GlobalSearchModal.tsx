@@ -1,12 +1,17 @@
 "use client";
 
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Modal } from "./Modal";
 import { useClinicName } from "./SettingsProvider";
 import { Icon, type IconName } from "./Icon";
 import { useSession } from "./SessionProvider";
-import { canHandleMoney, isAdmin } from "@/lib/roles";
+import { canHandleMoney } from "@/lib/roles";
+import {
+  isNavHrefVisible,
+  type ModuleVisibilityKey,
+  type NavAccessContext,
+} from "@/lib/module-visibility";
 
 interface PatientSummary {
   id: number;
@@ -27,6 +32,15 @@ interface CommandItem {
   onSelect: () => void;
 }
 
+interface NavCommandSpec {
+  id: string;
+  href: string;
+  moduleKey: ModuleVisibilityKey;
+  title: string;
+  subtitle: string;
+  icon: IconName;
+}
+
 export function GlobalSearchModal({
   isOpen,
   onClose,
@@ -35,8 +49,8 @@ export function GlobalSearchModal({
 }: {
   isOpen: boolean;
   onClose: () => void;
-  onOpenNewAppointment: () => void;
-  onOpenNewPatient: () => void;
+  onOpenNewAppointment?: () => void;
+  onOpenNewPatient?: () => void;
 }) {
   const router = useRouter();
   const session = useSession();
@@ -93,137 +107,159 @@ export function GlobalSearchModal({
     router.push(path);
   };
 
-  const navItems: CommandItem[] = [
+  const navCtx: NavAccessContext = useMemo(
+    () => ({
+      role: session?.role,
+      isOwner: session?.isOwner,
+      doctorPartyId: session?.doctorPartyId,
+      effectivePermissions: session?.effectivePermissions,
+      financeAccess: session?.permissions?.financeAccess,
+      moduleVisibility: session?.moduleVisibility,
+      legacyPermissions: (session?.permissions ?? null) as Record<string, unknown> | null,
+    }),
+    [session],
+  );
+
+  const reportHref = canHandleMoney(session?.role) ? "/reports" : "/report";
+  const navCandidates: NavCommandSpec[] = [
     {
       id: "nav-today",
-      category: "navigation",
+      href: "/",
+      moduleKey: "today",
       title: "شاشة اليوم والانتظار السريري",
       subtitle: "متابعة تدفق العيادة وقائمة الانتظار والكراسي",
       icon: "tooth",
-      onSelect: () => handleNavigate("/"),
     },
     {
       id: "nav-appointments",
-      category: "navigation",
+      href: "/appointments",
+      moduleKey: "appointments",
       title: "جدول المواعيد والحجوزات",
       subtitle: "إدارة المواعيد اليومية والتذكيرات",
       icon: "calendar",
-      onSelect: () => handleNavigate("/appointments"),
     },
     {
       id: "nav-patients",
-      category: "navigation",
+      href: "/patients",
+      moduleKey: "patients",
       title: "سجل وملفات المرضى",
       subtitle: "بحث في قاعدة بيانات المرضى والملفات السريرية",
       icon: "user",
-      onSelect: () => handleNavigate("/patients"),
     },
-  ];
-
-  if (canHandleMoney(session?.role)) {
-    navItems.push({
+    {
       id: "nav-finance",
-      category: "navigation",
+      href: "/finance",
+      moduleKey: "finance",
       title: "الصندوق والمالية",
       subtitle: "سندات القبض والصرف وحركات الخزينة",
       icon: "wallet",
-      onSelect: () => handleNavigate("/finance"),
-    });
-  }
-
-  navItems.push(
+    },
     {
       id: "nav-lab",
-      category: "navigation",
+      href: "/lab",
+      moduleKey: "lab",
       title: "طلبات المختبر والتركيبات",
       subtitle: "متابعة أعمال المعمل ومواعيد التسليم",
       icon: "flask",
-      onSelect: () => handleNavigate("/lab"),
     },
     {
       id: "nav-inventory",
-      category: "navigation",
+      href: "/inventory",
+      moduleKey: "inventory",
       title: "مخزون المواد والمستلزمات",
       subtitle: "تتبع الأرصدة وتنبيهات النواقص",
       icon: "box",
-      onSelect: () => handleNavigate("/inventory"),
     },
     {
       id: "nav-recall",
-      category: "navigation",
+      href: "/recall",
+      moduleKey: "recall",
       title: "المتابعة والمراجعات الدورية",
       subtitle: "تنبيهات مرضى المتابعة والتقويم",
       icon: "phone",
-      onSelect: () => handleNavigate("/recall"),
     },
     {
       id: "nav-requests",
-      category: "navigation",
+      href: "/requests",
+      moduleKey: "requests",
       title: "طلبات الحجز الإلكتروني",
       subtitle: "حجوزات المرضى الواردة عبر البوابة",
       icon: "inbox",
-      onSelect: () => handleNavigate("/requests"),
     },
     {
       id: "nav-report",
-      category: "navigation",
+      href: reportHref,
+      moduleKey: "reports",
       title: canHandleMoney(session?.role) ? "مركز التقارير" : "التقرير التشغيلي",
       subtitle: canHandleMoney(session?.role)
         ? "التقارير التشغيلية والمالية والمديونية والتخصصات والأطباء"
         : "مؤشرات الأداء اليومي والتشغيلي",
       icon: "chart",
-      onSelect: () => handleNavigate(canHandleMoney(session?.role) ? "/reports" : "/report"),
     },
-  );
+    {
+      id: "nav-executive",
+      href: "/executive",
+      moduleKey: "reports",
+      title: "لوحة القيادة الإدارية",
+      subtitle: "التحليلات والمؤشرات الإستراتيجية للمركز",
+      icon: "crown",
+    },
+    {
+      id: "nav-settings",
+      href: "/settings",
+      moduleKey: "settings",
+      title: "إعدادات المركز والعيادة",
+      subtitle: "تخصيص البيانات، الأطباء، والخدمات",
+      icon: "settings",
+    },
+  ];
 
-  if (isAdmin(session?.role)) {
-    navItems.push(
-      {
-        id: "nav-executive",
-        category: "navigation",
-        title: "لوحة القيادة الإدارية",
-        subtitle: "التحليلات والمؤشرات الإستراتيجية للمركز",
-        icon: "crown",
-        onSelect: () => handleNavigate("/executive"),
-      },
-      {
-        id: "nav-settings",
-        category: "navigation",
-        title: "إعدادات المركز والعيادة",
-        subtitle: "تخصيص البيانات، الأطباء، والخدمات",
-        icon: "settings",
-        onSelect: () => handleNavigate("/settings"),
-      },
-    );
-  }
+  const navItems: CommandItem[] = navCandidates
+    .filter((item) => isNavHrefVisible(item.href, item.moduleKey, navCtx))
+    .map((item) => ({
+      id: item.id,
+      category: "navigation",
+      title: item.title,
+      subtitle: item.subtitle,
+      icon: item.icon,
+      onSelect: () => handleNavigate(item.href),
+    }));
 
   const actionItems: CommandItem[] = [
-    {
-      id: "action-new-appointment",
-      category: "actions",
-      title: "حجز موعد جديد سريع",
-      subtitle: "تحديد المريض، نوع الإجراء، والوقت",
-      icon: "calendar",
-      badge: "Alt + N",
-      badgeClass: "border-navy-200 bg-navy-50 text-navy-800 font-mono text-[10px]",
-      onSelect: () => {
-        onClose();
-        onOpenNewAppointment();
-      },
-    },
-    {
-      id: "action-new-patient",
-      category: "actions",
-      title: "تسجيل ملف مريض جديد",
-      subtitle: "إضافة مريض جديد بكافة التفاصيل والتنبيهات الطبية",
-      icon: "user",
-      badge: "Alt + P",
-      badgeClass: "border-brand-orange/30 bg-orange-50 text-orange-800 font-mono text-[10px]",
-      onSelect: () => {
-        onClose();
-        onOpenNewPatient();
-      },
-    },
+    ...(onOpenNewAppointment
+      ? [
+          {
+            id: "action-new-appointment",
+            category: "actions" as const,
+            title: "حجز موعد جديد سريع",
+            subtitle: "تحديد المريض، نوع الإجراء، والوقت",
+            icon: "calendar" as const,
+            badge: "Alt + N",
+            badgeClass: "border-navy-200 bg-navy-50 text-navy-800 font-mono text-[10px]",
+            onSelect: () => {
+              onClose();
+              onOpenNewAppointment();
+            },
+          },
+        ]
+      : []),
+    ...(onOpenNewPatient
+      ? [
+          {
+            id: "action-new-patient",
+            category: "actions" as const,
+            title: "تسجيل ملف مريض جديد",
+            subtitle: "إضافة مريض جديد بكافة التفاصيل والتنبيهات الطبية",
+            icon: "user" as const,
+            badge: "Alt + P",
+            badgeClass: "border-brand-orange/30 bg-orange-50 text-orange-800 font-mono text-[10px]",
+            onSelect: () => {
+              onClose();
+              onOpenNewPatient();
+            },
+          },
+        ]
+      : []),
   ];
 
   const patientItems: CommandItem[] = patientResults.map((patient) => ({
@@ -379,7 +415,7 @@ export function GlobalSearchModal({
           )}
 
           {/* قسم الإجراءات السريعة */}
-          {query.trim().length === 0 && (
+          {query.trim().length === 0 && actionItems.length > 0 && (
             <div className="pt-2">
               <div className="px-3 py-1 text-[11px] font-extrabold text-slate-500 tracking-wider">
                 ⚡ إجراءات سريعة

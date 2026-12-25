@@ -6,6 +6,7 @@ import { buildReport, dbTodayISO, parseFilters, ReportInputError, validateCustom
 import { CLINIC_TIME_ZONE, getSettingsSafe } from "@/lib/db";
 import { requireSession } from "@/lib/session";
 import { hasLiveReceptionPermission } from "@/lib/reception-permissions-server";
+import { hasLiveStaffRolePermission } from "@/lib/staff-role-permissions-server";
 import { parseReportView } from "@/lib/report-view";
 
 export const dynamic = "force-dynamic";
@@ -33,6 +34,8 @@ export default async function OfficialReportPrintPage({
   const params = toParams(search);
   const report = params.get("report") ?? "daily";
   if (!canAccessUnifiedReport(session.role, report, session.financeAccess) || report === "options") notFound();
+  if (session.role === "accountant" && session.financeAccess?.viewReports === false) notFound();
+  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canViewFinancialReports"))) notFound();
   if (session.role === "reception") {
     const key = report === "patient-statement" ? "canViewPatientPayments" : "canViewOperationalReports";
     if (!(await hasLiveReceptionPermission(session, key))) notFound();

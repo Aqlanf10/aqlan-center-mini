@@ -16,11 +16,13 @@ const { getPool, ensureSchema, resetPoolForTesting, recordPayment, correctPaymen
 const { POST } = await import('../../app/api/payments/route');
 const { POST: correctPOST } = await import('../../app/api/payments/[id]/correct/route');
 const actor = 'ci-refund-budget';
-let patientId: number, otherPatientId: number, shiftId: number, sequence = 0;
+let patientId: number, otherPatientId: number, shiftId: number, actorUserId = 1, sequence = 0;
 const rawRate = 140.1234567;
 beforeAll(async () => {
     await dropPublicSchema(process.env.DATABASE_URL!);
     await ensureSchema();
+    ({ rows: [{ id: actorUserId }] } = await getPool().query("INSERT INTO users(username,display_name,password_hash,role,is_active) VALUES($1,'Synthetic refund budget admin','unused','admin',TRUE) ON CONFLICT(username) DO UPDATE SET role='admin',is_active=TRUE RETURNING id", [actor]));
+    auth.session = { username: actor, role: 'admin', userId: actorUserId };
     ({ rows: [{ id: patientId }] } = await getPool().query("INSERT INTO patients(patient_number,full_name) VALUES('CI-REFUND','Synthetic refund budget patient') RETURNING id"));
     ({ rows: [{ id: otherPatientId }] } = await getPool().query("INSERT INTO patients(patient_number,full_name) VALUES('CI-REFUND-OTHER','Synthetic other patient') RETURNING id"));
     ({ rows: [{ id: shiftId }] } = await getPool().query("INSERT INTO cashier_shifts(opened_by,opening_yer,opening_sar,opening_usd) VALUES($1,0,0,0) RETURNING id", [actor]));
@@ -172,11 +174,11 @@ describe('unchanged exact-key replay and concurrency', () => {
         }
         for (const [extra, reason] of [[{ patientId: otherPatientId }, 'invalid_reversal'], [{ currency: 'USD' }, 'reversal_currency_mismatch'], [{ invoiceId: other.payment.invoiceId }, 'reversal_target_conflict'], [{ planId: 999999 }, 'reversal_target_conflict'], [{ openingCurrency: 'SAR' }, 'reversal_target_conflict']] as const)
             expect((await refund(f, 1, 'a', extra)).reason).toBe(reason);
-        auth.session = { username: actor, role: 'cashier', userId: 1, financeAccess: { collectPayments: true } };
+        auth.session = { username: actor, role: 'cashier', userId: actorUserId, financeAccess: { collectPayments: true } };
         expect((await POST(request(f, f.input.idempotencyKey + '-a', 1))).status).toBe(403);
         auth.session = null;
         expect((await POST(request(f, f.input.idempotencyKey + '-a', 1))).status).toBe(401);
-        auth.session = { username: actor, role: 'admin', userId: 1 };
+        auth.session = { username: actor, role: 'admin', userId: actorUserId };
     });
     it('serializes distinct concurrent refunds and conserves both totals', async () => {
         const f = await fixture(3, 140);

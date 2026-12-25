@@ -2,6 +2,7 @@ import { isWorkspaceLimit, type WorkspaceLimits } from "./ortho-workspace-limits
 import { clinicDateString } from "@/lib/schedule";
 import { CLINIC_ZONE_FALLBACK } from "@/lib/clinicZone";
 import { financeAccessFor, type FinanceAccess } from "@/lib/finance-permissions";
+import type { ModuleVisibilityKey } from "./module-visibility";
 /**
  * الصلاحيات ونسب الأطباء — القواعد والتعريفات.
  *
@@ -15,6 +16,8 @@ import { financeAccessFor, type FinanceAccess } from "@/lib/finance-permissions"
 
 export interface DoctorPermissions extends WorkspaceLimits {
   financeAccess?: FinanceAccess;
+  /** تفضيلات إظهار وإخفاء الوحدات في قائمة الكمبيوتر والجوال (منفصلة تمامًا عن صلاحيات العمليات). */
+  moduleVisibility?: Partial<Record<ModuleVisibilityKey, boolean>>;
   /** Explicit per-employee grants within the reception role. */
   canCollectPayments?: boolean;
   /** Explicit owner grant for the separate reception name-only command only. */
@@ -43,6 +46,12 @@ export interface DoctorPermissions extends WorkspaceLimits {
   canViewHrDirectory?: boolean;
   canManageHrAttendance?: boolean;
   canViewSettings?: boolean;
+  canUseMessages?: boolean;
+  canUseTasks?: boolean;
+  canMarkRecall?: boolean;
+  canManageLabAccounting?: boolean;
+  canRecordPlanConsent?: boolean;
+  canLinkOrthoAgreement?: boolean;
   /** صلاحيات إضافية قابلة للتفويض عبر جميع الأدوار الستة (تحفظ الافتراضي القائم). */
   canExportData?: boolean;
   canCancelAppointments?: boolean;
@@ -210,19 +219,25 @@ export const RECEPTION_PERMISSIONS: DoctorPermissions = {
   canCreateInvoices: true,
   canOperateShift: true,
   canViewOperationalReports: true,
-  canViewInventory: true,
-  canManageInventory: true,
-  canRecordInventoryMovements: true,
-  canViewHrDirectory: true,
-  canManageHrAttendance: true,
-  canViewSettings: true,
+  canViewInventory: false,
+  canManageInventory: false,
+  canRecordInventoryMovements: false,
+  canViewHrDirectory: false,
+  canManageHrAttendance: false,
+  canViewSettings: false,
+  canUseMessages: true,
+  canUseTasks: true,
+  canMarkRecall: true,
+  canManageLabAccounting: true,
+  canRecordPlanConsent: true,
+  canLinkOrthoAgreement: true,
   canViewAllPatients: true,
   canAddPatient: true,
-  canEditPatient: true,
+  canEditPatient: false,
   canDeletePatient: false,
   canViewPlans: true,
   canEditPlans: false,
-  canViewXrays: true,
+  canViewXrays: false,
   canUploadXrays: true,
   canViewAllAppointments: true,
   canOverrideCapacity: false,

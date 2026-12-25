@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { requireSession } from "@/lib/session";
 import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import { financeAccessFor } from "@/lib/finance-permissions";
 import { canViewMoney } from "@/lib/roles";
 import { listTreatmentFinancialReferences } from "@/lib/treatment-financial-context-db";
@@ -14,6 +15,9 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
   if (!canViewMoney(session.role)) return NextResponse.json({ message: "الصندوق والفواتير للإدارة والاستقبال." }, { status: 403 });
   if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canViewPatientPayments"))) {
     return receptionPermissionDenied("canViewPatientPayments");
+  }
+  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canViewPatientPayments"))) {
+    return staffRolePermissionDenied(session.role, "canViewPatientPayments");
   }
   if ((session.role === "cashier" || session.role === "accountant")
     && !financeAccessFor(session.role, session.financeAccess).viewPatientLedger) {

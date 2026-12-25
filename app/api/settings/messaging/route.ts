@@ -5,6 +5,7 @@ import { listMessagingChannels, saveMessagingChannel } from "@/lib/db";
 import { SECRET_FIELDS, isChannel, missingSecretForEnable, normalizeChannelConfig } from "@/lib/messaging-channels";
 import { isAdmin } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -19,15 +20,18 @@ export const dynamic = "force-dynamic";
 const noStore = (body: unknown, status: number) =>
   NextResponse.json(body, { status, headers: { "Cache-Control": "no-store" } });
 
-async function admin() {
+async function admin(permission: "canViewSettings" | "canEditOperationalSettings") {
   const session = await requireSession();
   if (!session) return { error: noStore({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, 401) } as const;
   if (!isAdmin(session.role)) return { error: noStore({ message: "إعدادات قنوات المراسلة للمدير وحده." }, 403) } as const;
+  if (!(await hasLiveStaffRolePermission(session, permission))) {
+    return { error: staffRolePermissionDenied(session.role, permission) } as const;
+  }
   return { session } as const;
 }
 
 export async function GET() {
-  const auth = await admin();
+  const auth = await admin("canViewSettings");
   if ("error" in auth) return auth.error;
   try {
     return noStore({ channels: await listMessagingChannels() }, 200);
@@ -37,7 +41,7 @@ export async function GET() {
 }
 
 export async function PUT(request: Request) {
-  const auth = await admin();
+  const auth = await admin("canEditOperationalSettings");
   if ("error" in auth) return auth.error;
   let body: Record<string, unknown>;
   try {

@@ -103,7 +103,16 @@ const STAGES = new Map<string, RecordStage>([
   ["retention", "T3"],
 ]);
 
-const MIME_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
+const MIME_TYPES = new Set([
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+  "image/bmp",
+  "image/tiff",
+  "image/avif",
+  "image/heic",
+  "image/heif",
+]);
 
 const VIEW_ALIASES: Record<string, MiniFacialView> = {
   extraoral_profile: "extraoral_profile",

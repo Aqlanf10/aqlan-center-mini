@@ -194,8 +194,31 @@ describe("existing purchase, return and authorization contracts", () => {
     expect((await request(f, { kind: "out", supplierPartyId: null, patientId: 123 })).status).toBe(403);
     expect(await state(f)).toEqual(before);
   });
-  it.each(["admin", "reception"])("retains successful %s purchase and audit", async role => {
-    const f = await fixture(); auth.session = { role, username: f.createdBy };
+  it("retains successful admin purchase and audit", async () => {
+    const f = await fixture(); auth.session = { role: "admin", username: f.createdBy };
+    expect((await request(f)).status).toBe(201);
+    const saved = await state(f); expect(saved.movements).toHaveLength(1); expect(saved.payables).toHaveLength(1); expect(saved.audit).toHaveLength(1);
+  });
+  it("denies default reception purchase and retains explicitly Owner-granted reception purchase", async () => {
+    const f = await fixture(); const before = await state(f);
+    auth.session = { role: "reception", username: `${f.createdBy}-default` };
+    expect((await request(f)).status).toBe(403);
+    expect(await state(f)).toEqual(before);
+
+    const grantedUsername = f.createdBy;
+    await purchaseTestSession(grantedUsername, "reception");
+    await db.getPool().query(
+      "UPDATE users SET permissions = $1 WHERE username = $2",
+      [JSON.stringify({ canRecordInventoryMovements: true }), grantedUsername],
+    );
+    auth.session = { role: "reception", username: grantedUsername };
+    // A movement grant does not override its separate inventory-view prerequisite.
+    expect((await request(f)).status).toBe(403);
+    expect(await state(f)).toEqual(before);
+    await db.getPool().query(
+      "UPDATE users SET permissions = $1 WHERE username = $2",
+      [JSON.stringify({ canViewInventory: true, canRecordInventoryMovements: true }), grantedUsername],
+    );
     expect((await request(f)).status).toBe(201);
     const saved = await state(f); expect(saved.movements).toHaveLength(1); expect(saved.payables).toHaveLength(1); expect(saved.audit).toHaveLength(1);
   });

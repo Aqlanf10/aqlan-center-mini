@@ -84,8 +84,9 @@ describe("patient document selection integrity", () => {
   it("keys all document state by patient so navigation discards picked files and previews", () => {
     const first = PatientDocuments({ patientId: 7 });
     const second = PatientDocuments({ patientId: 8 });
-    expect(first.key).toBe("7");
-    expect(second.key).toBe("8");
+    expect(JSON.parse(String(first.key))[0]).toBe(7);
+    expect(JSON.parse(String(second.key))[0]).toBe(8);
+    expect(first.key).not.toBe(second.key);
     expect(first.type).toBe(second.type);
   });
 

@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { isAdmin } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import { testAiConnection } from "@/lib/ai";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
 import { AI_PROVIDER_TEST_RATE_LIMIT, SETTINGS_BODY_LIMIT_BYTES } from "@/lib/security-limits";
@@ -23,6 +24,9 @@ export async function POST(request: Request) {
   if (!session) return denied();
   if (!isAdmin(session.role)) {
     return privateJson({ message: "اختبار الاتصال للمدير وحده." }, { status: 403 });
+  }
+  if (!(await hasLiveStaffRolePermission(session, "canEditOperationalSettings"))) {
+    return staffRolePermissionDenied(session.role, "canEditOperationalSettings");
   }
 
   /* (P2/S10) اختبار الاتصال نداء صادر فعلي إلى مزود — حدّ موزّع لكل مدير

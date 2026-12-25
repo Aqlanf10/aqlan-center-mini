@@ -57,11 +57,15 @@ describe("canonical session and patient access with optional transaction ownersh
     mocks.owns.mockImplementation(delayedGrant); mocks.today.mockImplementation(delayedGrant);
     expect(await canAccessPatient(session, 8, undefined, client)).toBe(false);
   });
-  it.each(["admin", "reception"])("preserves ordinary %s access policy", async (role) => {
+  it.each(["admin", "reception"])("enforces live %s access policy without doctor ownership check", async (role) => {
+    mocks.user.mockResolvedValue({ id: 7, username: "synthetic", isActive: true, role, partyId: null, permissions: {} });
     expect(await canAccessPatient({ ...payload(), role }, 8)).toBe(true);
-    expect(mocks.user).not.toHaveBeenCalled(); expect(mocks.owns).not.toHaveBeenCalled();
+    expect(mocks.owns).not.toHaveBeenCalled();
+    mocks.user.mockResolvedValue({ id: 7, username: "synthetic", isActive: true, role, partyId: null, permissions: { canViewPatients: false } });
+    expect(await canAccessPatient({ ...payload(), role }, 8)).toBe(false);
   });
   it("preserves assistant ordinary policy and forwards its protected visit check", async () => {
+    mocks.user.mockResolvedValue({ id: 7, username: "synthetic", isActive: true, role: "assistant", partyId: null, permissions: {} });
     const session = { ...payload(), role: "assistant" };
     expect(await canAccessPatient(session, 8)).toBe(true); expect(mocks.today).toHaveBeenLastCalledWith(8);
     expect(await canAccessPatient(session, 8, undefined, client)).toBe(true);

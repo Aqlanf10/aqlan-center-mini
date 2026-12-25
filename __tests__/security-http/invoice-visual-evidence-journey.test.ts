@@ -71,10 +71,22 @@ afterAll(async () => { await browser?.close(); await db?.end(); });
 async function selectInvoiceLine(page: Page) {
   await page.getByTestId("invoice-row-0").getByLabel("الخدمة", { exact: true }).selectOption(String(serviceId));
   await page.getByTestId("invoice-provider-0").selectOption(String(doctorId));
+  // This scene intentionally uses reception: display real selectable anatomy,
+  // not medical chart records the reception account is forbidden to read.
+  const chartPath = `/api${new URL(page.url()).pathname}/chart`;
+  const chartRead = page.waitForResponse(response => new URL(response.url()).pathname === chartPath && response.request().method() === "GET");
   await page.getByTestId("invoice-tooth-button-0").click();
-  const dialog = page.getByTestId("tooth-dialog");
-  await page.locator('[data-testid="tooth-dialog"][data-chart-state="ready"]').waitFor();
-  await dialog.getByTestId("odontogram-tooth-26").click();
+  const deniedChart = await chartRead;
+  expect(deniedChart.status()).toBe(403);
+  expect(await deniedChart.json()).toEqual({ message: expect.any(String) });
+  const dialog = page.locator('[data-testid="tooth-dialog"][data-chart-state="unavailable"]');
+  await dialog.waitFor();
+  expect(await dialog.getByText("تعذّر تحميل حالة الأسنان", { exact: false }).isVisible()).toBe(true);
+  expect(await dialog.locator('[data-chart-known="true"]').count()).toBe(0);
+  const tooth = dialog.getByTestId("odontogram-tooth-26");
+  expect(await tooth.getAttribute("data-chart-known")).toBe("false");
+  expect(await tooth.isEnabled()).toBe(true);
+  await tooth.click();
   await dialog.getByTestId("surface-M").click();
   await dialog.getByTestId("surface-O").click();
 }

@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { CLINIC_TIME_ZONE, getPool } from "@/lib/db";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import { canReadLeadershipPulse, parsePulseQuery } from "@/lib/leadership-pulse";
 import { readLeadershipPulse } from "@/lib/leadership-pulse-db";
 export const dynamic = "force-dynamic";
@@ -9,12 +10,15 @@ export async function GET(request:Request) {
  const session=await requireSession();
  if (!session) return json({message:"انتهت الجلسة. سجّل الدخول من جديد."},401);
  if (!canReadLeadershipPulse(session.role)) return json({message:"مراجعة القيادة للإدارة فقط."},403);
+ if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canViewOperationalReports"))) {
+  return staffRolePermissionDenied(session.role, "canViewOperationalReports");
+ }
  const input=parsePulseQuery(new URL(request.url).searchParams,new Date(),CLINIC_TIME_ZONE);
  if (!input) return json({message:"اختر مصدرًا ويومًا وصفحة صحيحة."},400);
  try {
   const data=await readLeadershipPulse(getPool(),input,CLINIC_TIME_ZONE,session);
   const current=await requireSession();
-  if (!current || current.userId!==session.userId || current.username!==session.username || !canReadLeadershipPulse(current.role))
+  if (!current || current.userId!==session.userId || current.username!==session.username || !canReadLeadershipPulse(current.role) || (current.role === "admin" && !(await hasLiveStaffRolePermission(current, "canViewOperationalReports"))))
    return json({message:"تغيّرت الجلسة أو الصلاحية. أعد تسجيل الدخول."},401);
   return json(data);
  } catch { return json({message:"تعذّر التحقق من المصدر. العدد غير معروف؛ أعد المحاولة."},503); }

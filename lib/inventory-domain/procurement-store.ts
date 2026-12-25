@@ -594,7 +594,7 @@ export async function recordSupplierInvoiceMatch(actor:InventoryActor,key:string
     return {id:invoice.id,status:match.status,match,financialPosting:"pending_shared_finance_review" as const};
   });
 }
-export async function readProcurementRequests(actor:InventoryActor,offset=0){
+export async function readProcurementRequests(actor:InventoryActor,offset=0,includeFinancials=actor.role==="admin"){
   await ready();return withTransaction(getPool(),async client=>{
     await requireInventoryActor(client,actor,false);
     const rows=await client.query<{id:string;current_version:number;status:string;document:RequestRevision;decision:RequestApproval|null}>(`SELECT p.id,p.current_version,p.status,r.document,a.decision FROM purchase_requests p
@@ -603,7 +603,7 @@ export async function readProcurementRequests(actor:InventoryActor,offset=0){
       WHERE p.branch_key=$1 AND ($2 OR p.requested_by=$3) ORDER BY p.created_at DESC,p.id LIMIT 21 OFFSET $4`,[INVENTORY_CLINIC_SCOPE,actor.role === "admin",actor.userId,offset]);
     const shown=rows.rows.slice(0,20),ids=[...new Set(shown.flatMap(row=>row.document.lines.map(line=>line.itemId)))];
     const names=await client.query<{id:number;name:string}>("SELECT id,name FROM inventory_items WHERE id=ANY($1::int[])",[ids]);
-    return {items:shown.map(row=>({id:row.id,version:row.current_version,status:row.status,document:actor.role === "admin"?row.document:{...row.document,value:null},decision:actor.role === "admin"?row.decision:row.decision?{...row.decision,valueCeiling:null}:null})),itemNames:Object.fromEntries(names.rows.map(row=>[row.id,row.name])),hasMore:rows.rows.length>20};
+    return {items:shown.map(row=>({id:row.id,version:row.current_version,status:row.status,document:actor.role === "admin"&&includeFinancials?row.document:{...row.document,value:null},decision:actor.role === "admin"&&includeFinancials?row.decision:row.decision?{...row.decision,valueCeiling:null}:null})),itemNames:Object.fromEntries(names.rows.map(row=>[row.id,row.name])),hasMore:rows.rows.length>20};
   });
 }
 export async function readProcurementCatalog(actor:InventoryActor){

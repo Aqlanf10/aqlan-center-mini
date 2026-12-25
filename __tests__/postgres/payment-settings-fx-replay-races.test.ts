@@ -28,6 +28,11 @@ let closedShiftId: number;
 beforeAll(async () => {
   await dropPublicSchema(target.testUrl.toString());
   await db.ensureSchema();
+  const { rows: [adminUser] } = await db.getPool().query<{ id: number }>(
+    "INSERT INTO users(username,display_name,password_hash,role,is_active) VALUES($1,'Synthetic FX race admin','unused','admin',TRUE) ON CONFLICT(username) DO UPDATE SET role='admin',is_active=TRUE RETURNING id",
+    [ACTOR],
+  );
+  auth.session.userId = adminUser.id;
   await db.getPool().query("INSERT INTO cashier_shifts(opened_by) VALUES($1)", [ACTOR]);
   const { rows: [closed] } = await db.getPool().query<{ id: number }>(
     `INSERT INTO cashier_shifts(opened_by,status,closed_by,closed_at,counted_yer,counted_sar,counted_usd)

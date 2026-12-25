@@ -64,11 +64,23 @@ export async function GET(request: Request, context: Params) {
           ORDER BY id DESC LIMIT 20`,
         [String(id)],
       );
+      const FINANCE_AUDIT_KEYS = new Set([
+        "operateShift", "collectPayments", "createExpenses", "viewPatientLedger",
+        "viewReports", "viewSuppliers", "viewCommissions", "viewReconciliation",
+      ]);
       return reply({
         staffId: id,
         role: row.role,
         audit: history.flatMap((entry) => {
-          const changes = parseStaffRoleGrantPatch(row.role as Parameters<typeof parseStaffRoleGrantPatch>[0], entry.changes);
+          let changes = parseStaffRoleGrantPatch(row.role as Parameters<typeof parseStaffRoleGrantPatch>[0], entry.changes);
+          if (!changes && (row.role === "cashier" || row.role === "accountant") && isPlainCapabilityRecord(entry.changes)) {
+            const finEntries = Object.entries(entry.changes).filter(
+              ([k, v]) => FINANCE_AUDIT_KEYS.has(k) && typeof v === "boolean",
+            );
+            if (finEntries.length > 0) {
+              changes = Object.fromEntries(finEntries) as Record<string, boolean>;
+            }
+          }
           const reason = typeof entry.reason === "string" && entry.reason.trim().length <= 240
             ? entry.reason.trim() || null : null;
           return changes ? [{ id: entry.id, actor: entry.actor, createdAt: entry.created_at, changes, reason }] : [];

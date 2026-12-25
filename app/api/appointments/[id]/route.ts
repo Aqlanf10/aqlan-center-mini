@@ -68,7 +68,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
 
   /* حارسُ المورد قبل الجسد: «هل معك جلسة؟» لا تكفي — والسؤال «هل هذا المريض لك؟».
      ورقمُ المريض يُحسم من الموعد في الجدول لا ممّا يرسله الطلب. */
-  const allowed = await authorizeAppointment(session, id);
+  const allowed = await authorizeAppointment(session, id, "write");
   if (!allowed.ok) {
     return NextResponse.json({ message: allowed.message }, { status: allowed.status });
   }
@@ -85,6 +85,9 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
 
   try {
     if (action === "arrive") {
+      if (!(await hasLiveStaffRolePermission(session, "canCreateVisits"))) {
+        return staffRolePermissionDenied(session.role, "canCreateVisits");
+      }
       // الوصول يفتح صفًّا في اللوحة — هذا ما يجعل الحجز والانتظار نظامًا واحدًا.
       const ok = await arriveAppointment(id, { actor: session.username, actorRole: session.role });
       if (!ok) {
@@ -198,7 +201,7 @@ export async function DELETE(request: Request, context: { params: Promise<{ id: 
   if (!Number.isInteger(id) || id <= 0) {
     return NextResponse.json({ message: "رقم الموعد غير صالح." }, { status: 400 });
   }
-  const deletable = await authorizeAppointment(session, id);
+  const deletable = await authorizeAppointment(session, id, "write");
   if (!deletable.ok) {
     return NextResponse.json({ message: deletable.message }, { status: deletable.status });
   }

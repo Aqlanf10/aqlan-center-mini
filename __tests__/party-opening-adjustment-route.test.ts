@@ -2,15 +2,20 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const boundary = vi.hoisted(() => ({
   requireSession: vi.fn(), adjustPartyOpeningPayable: vi.fn(), voidPartyOpeningAdvance: vi.fn(),
+  hasLiveStaffRolePermission: vi.fn(), listParties: vi.fn(), listPartyOpenings: vi.fn(),
+}));
+vi.mock("@/lib/staff-role-permissions-server", async () => ({
+  hasLiveStaffRolePermission: boundary.hasLiveStaffRolePermission,
+  staffRolePermissionDenied: () => new Response(null, { status: 403 }),
 }));
 vi.mock("@/lib/session", () => ({ requireSession: boundary.requireSession }));
 vi.mock("@/lib/db", () => ({
   CLINIC_TIME_ZONE: "Asia/Aden", ...boundary,
   createPartyOpeningAdvance: vi.fn(), createPartyOpeningPayable: vi.fn(),
-  getSettings: vi.fn(), isPeriodLocked: vi.fn(), listParties: vi.fn(), listPartyOpenings: vi.fn(),
+  getSettings: vi.fn(), isPeriodLocked: vi.fn(),
 }));
 
-import { PATCH } from "@/app/api/party-openings/route";
+import { GET, POST, PATCH } from "@/app/api/party-openings/route";
 
 const request = (body: Record<string, unknown> = {}) => PATCH(new Request("https://synthetic.invalid/api/party-openings", {
   method: "PATCH", headers: { "Content-Type": "application/json" },
@@ -23,6 +28,9 @@ const noWrites = () => {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  boundary.hasLiveStaffRolePermission.mockResolvedValue(true);
+  boundary.listParties.mockResolvedValue([]);
+  boundary.listPartyOpenings.mockResolvedValue({ payables: [], adjustments: [], advances: [] });
   boundary.requireSession.mockResolvedValue({ username: "synthetic-admin", role: "admin" });
   boundary.adjustPartyOpeningPayable.mockResolvedValue({ ok: true, value: { id: 41, currency: "SAR", amountMinor: 10025 } });
   boundary.voidPartyOpeningAdvance.mockResolvedValue({ ok: true, value: { id: 12, voidedBy: "synthetic-admin" } });
@@ -94,5 +102,28 @@ describe("party opening PATCH delegates currency authority to the transaction", 
       id: 12, reason: "Synthetic correction", actor: "synthetic-admin", actorRole: "admin",
     });
     expect(boundary.adjustPartyOpeningPayable).not.toHaveBeenCalled();
+  });
+});
+
+describe("party opening edit authority in read payload matches mutation guard", () => {
+  it("grants and revokes on the same admin session without writing balances", async () => {
+    expect((await (await GET()).json()).canEdit).toBe(true);
+    boundary.hasLiveStaffRolePermission.mockImplementation(async (_session, key) => key === "canViewClinicFinance");
+    const result = await GET();
+    expect(result.status).toBe(200);
+    expect(result.headers.get("cache-control")).toBe("private, no-store");
+    expect((await result.json()).canEdit).toBe(false);
+    expect((await request()).status).toBe(403);
+    expect((await POST(new Request("https://synthetic.invalid/api/party-openings", { method: "POST" }))).status).toBe(403);
+    noWrites();
+    boundary.hasLiveStaffRolePermission.mockResolvedValue(true);
+    expect((await (await GET()).json()).canEdit).toBe(true);
+    noWrites();
+  });
+  it("keeps accountant read-only even with unrestricted mocked grants", async () => {
+    boundary.requireSession.mockResolvedValue({ username: "synthetic-accountant", role: "accountant" });
+    expect((await (await GET()).json()).canEdit).toBe(false);
+    expect((await request()).status).toBe(403);
+    noWrites();
   });
 });

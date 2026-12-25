@@ -23,23 +23,33 @@ beforeAll(async () => {
 }, 120_000);
 afterAll(async () => { await db?.end(); });
 
-const patch = (body: Record<string, unknown>) =>
-  authedMutation(`/api/plans/${planId}`, h.sessions.reception, "PATCH", JSON.stringify(body));
+const patchAsAdmin = (body: Record<string, unknown>) =>
+  authedMutation(`/api/plans/${planId}`, h.sessions.admin, "PATCH", JSON.stringify(body));
 
 describe("(FIN-3) plan status over HTTP", () => {
+  it("denies reception from mutating clinical plan status", async () => {
+    const denied = await authedMutation(
+      `/api/plans/${planId}`,
+      h.sessions.reception,
+      "PATCH",
+      JSON.stringify({ status: "cancelled", reason: "محاولة غير مخولة" }),
+    );
+    expect(denied.status).toBe(403);
+  });
+
   it("cancel and reactivate need a reason; completing does not; every change is audited with its actor", async () => {
-    const noReason = await patch({ status: "cancelled" });
+    const noReason = await patchAsAdmin({ status: "cancelled" });
     expect(noReason.status).toBe(400);
     expect((await noReason.json() as { message: string }).message).toBe("اكتب سبب إلغاء الخطة.");
 
-    expect((await patch({ status: "cancelled", reason: "انسحب المريض" })).status).toBe(200);
+    expect((await patchAsAdmin({ status: "cancelled", reason: "انسحب المريض" })).status).toBe(200);
 
-    const revive = await patch({ status: "active" });
+    const revive = await patchAsAdmin({ status: "active" });
     expect(revive.status).toBe(400);
     expect((await revive.json() as { message: string }).message).toBe("اكتب سبب إعادة تفعيل الخطة الملغاة.");
-    expect((await patch({ status: "active", reason: "عاد المريض" })).status).toBe(200);
+    expect((await patchAsAdmin({ status: "active", reason: "عاد المريض" })).status).toBe(200);
 
-    expect((await patch({ status: "completed" })).status).toBe(200);
+    expect((await patchAsAdmin({ status: "completed" })).status).toBe(200);
 
     const { rows } = await db.query<{ actor: string; details: Record<string, unknown> }>(
       `SELECT actor, details FROM audit_log WHERE action = 'plan.status' AND entity_id = $1 ORDER BY id`, [String(planId)]);
@@ -48,6 +58,6 @@ describe("(FIN-3) plan status over HTTP", () => {
       ["cancelled", "active", "عاد المريض"],
       ["active", "completed", null],
     ]);
-    expect(new Set(rows.map((row) => row.actor))).toEqual(new Set([TEST_USERS.reception.username]));
+    expect(new Set(rows.map((row) => row.actor))).toEqual(new Set([TEST_USERS.admin.username]));
   });
 });

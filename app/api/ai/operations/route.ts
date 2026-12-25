@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import { canUseAiChat, isAdmin } from "@/lib/roles";
 import { getAiSettings } from "@/lib/ai";
 import { listAudit, listUsers, recordAudit } from "@/lib/db";
@@ -52,6 +53,9 @@ async function authorizeOwnerOrAdmin(session: NonNullable<Awaited<ReturnType<typ
   if (ownerAuth.boundOwnerUserId !== null && !ownerAuth.isVerifiedOwner) {
     return { ok: false as const, status: 403 as const, message: "تعديل مفاتيح AQLAN PRIVATE AI محصور بحساب المالك الموثّق فقط." };
   }
+  if (!ownerAuth.isVerifiedOwner && !(await hasLiveStaffRolePermission(session, "canEditOperationalSettings"))) {
+    return { ok: false as const, status: 403 as const, message: "لم تمنح الإدارة هذا الموظف صلاحية «تعديل الإعدادات التشغيلية»." };
+  }
   return { ok: true as const };
 }
 
@@ -60,6 +64,9 @@ export async function GET() {
   if (!session) return privateJson({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, 401);
   if (!isAdmin(session.role)) {
     return privateJson({ message: "إدارة المساعد الذكي المدمج متاحة للمدير فقط." }, 403);
+  }
+  if (!(await hasLiveStaffRolePermission(session, "canViewSettings"))) {
+    return staffRolePermissionDenied(session.role, "canViewSettings");
   }
 
   const [aiSettings, privateConfig, ownerProfile, probe, auditAll, users, ragDocs, externalProviders] =

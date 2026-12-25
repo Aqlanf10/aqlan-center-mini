@@ -212,12 +212,10 @@ describe("حدود المعدل — 429 مع Retry-After (S10)", () => {
 });
 
 describe("رفع المستندات — البصمة والحجم (S9 + S8)", () => {
-  const VALID_PNG = Buffer.concat([
-    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-    Buffer.from([0, 0, 0, 13]),
-    Buffer.from("IHDR"),
-    Buffer.alloc(25, 0),
-  ]);
+  const VALID_PNG = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAADElEQVQImWNImXYCAAMkAcN1SEkVAAAAAElFTkSuQmCC",
+    "base64",
+  );
   const FAKE_PNG_TEXT = Buffer.from("#!/bin/sh\nthis is not a png at all");
 
   function multipartUpload(file: Blob, filename: string, mime: string): Promise<Response> {

@@ -10,10 +10,12 @@ import {
   CLINIC_BASE_CURRENCY, patientBalancesByCurrency, toCurrencyPaymentLikes,
 } from "@/lib/money";
 import { canViewMoney } from "@/lib/roles";
+import { financeAccessFor } from "@/lib/finance-permissions";
 import { CLINIC_TIME_ZONE, openingMinorsOf } from "@/lib/db";
 import { clinicDateString } from "@/lib/schedule";
 import { requireSession } from "@/lib/session";
 import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import { canAccessPatient } from "@/lib/patient-access";
 import { listLegacyBalanceArrangements, listLegacyOpeningPositions } from "@/lib/legacy-balance-arrangements-db";
 import { readReceiptProvenance } from "@/lib/receipt-provenance-db";
@@ -47,8 +49,20 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
   } else if (!canViewMoney(session.role)) {
     return NextResponse.json({ message: "الصندوق والفواتير للإدارة والاستقبال." }, { status: 403 });
   }
+  if (
+    (session.role === "cashier" || session.role === "accountant") &&
+    !financeAccessFor(session.role, session.financeAccess).viewPatientLedger
+  ) {
+    return NextResponse.json(
+      { message: "غير مصرّح لك بالاطلاع على كشف حساب المريض." },
+      { status: 403, headers: { "Cache-Control": "private, no-store" } },
+    );
+  }
   if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canViewPatientPayments"))) {
     return receptionPermissionDenied("canViewPatientPayments");
+  }
+  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canViewPatientPayments"))) {
+    return staffRolePermissionDenied(session.role, "canViewPatientPayments");
   }
 
   try {
@@ -160,14 +174,22 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
         finally { client.release(); }
       })(),
     ]);
-    const enrichedInvoices = invoices.map((invoice) => {
-      const approved = insurance.byInvoice[invoice.id]?.insuranceApprovedMinor ?? 0;
-      return approved > 0 ? { ...invoice, insuranceApprovedMinor: approved } : invoice;
-    });
+    const canViewInvoices =
+      session.role === "cashier" || session.role === "accountant" || session.role === "admin"
+        ? await hasLiveStaffRolePermission(session, "canViewInvoices")
+        : true;
+    const enrichedInvoices = canViewInvoices
+      ? invoices.map((invoice) => {
+          const approved = insurance.byInvoice[invoice.id]?.insuranceApprovedMinor ?? 0;
+          return approved > 0 ? { ...invoice, insuranceApprovedMinor: approved } : invoice;
+        })
+      : [];
     return NextResponse.json({
       clinicTimeZone: CLINIC_TIME_ZONE,
       // (P1-5ب) opening: الرصيد اليمني للتوافق مع القرّاء القدامى؛ openings: كل العملات.
-      invoices: enrichedInvoices, payments, opening: openings.find((row) => row.currency === CLINIC_BASE_CURRENCY) ?? null, openings, balance, balances, baseCurrency: CLINIC_BASE_CURRENCY,
+      invoices: enrichedInvoices,
+      ...(canViewInvoices ? {} : { invoicesRedacted: true }),
+      payments, opening: openings.find((row) => row.currency === CLINIC_BASE_CURRENCY) ?? null, openings, balance, balances, baseCurrency: CLINIC_BASE_CURRENCY,
       availableAdvances,
       // قصص الخطط: الخطة اتفاق لا دَين، لكن الحساب الذي يصمت عن اتفاقٍ قائم
       // يبدو ملفًّا مفكّكًا — وهذا هو الجسر.

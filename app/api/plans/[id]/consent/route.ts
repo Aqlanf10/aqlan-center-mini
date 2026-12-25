@@ -2,9 +2,9 @@ import { NextResponse } from "next/server";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
 import { CLINIC_TIME_ZONE, recordPlanConsent, schedulePlanInstallments } from "@/lib/db";
-import { canHandleMoney } from "@/lib/roles";
 import { clinicDateString } from "@/lib/schedule";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -23,8 +23,15 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   if (!session) {
     return NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
   }
-  if (!canHandleMoney(session.role)) {
+  if (session.role !== "admin" && session.role !== "reception") {
     return NextResponse.json({ message: "خطط العلاج للإدارة والاستقبال." }, { status: 403 });
+  }
+
+  // Documenting the patient's plan agreement can create planned chart entries
+  // and optional installments. It is not a completed clinical procedure or
+  // clinical signature. Preserve the existing front-desk ceiling.
+  for (const permission of ["canViewPlans", "canViewPatientPayments", "canRecordPlanConsent"]) {
+    if (!(await hasLiveStaffRolePermission(session, permission))) return staffRolePermissionDenied(session.role, permission);
   }
 
   const { id } = await context.params;

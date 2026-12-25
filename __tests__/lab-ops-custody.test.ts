@@ -446,6 +446,21 @@ describe("Lab prescription & work-intent contracts", () => {
 });
 
 describe("Missing-permission 403 refusals across all new Lab API routes", () => {
+  it("requires a separate live admin grant to resolve a critical exception", async () => {
+    mocks.session={userId:55,username:"synthetic-admin",role:"admin"};
+    mocks.roleAllowed.add("canEditLabOrders");
+    mocks.queryHandler.mockImplementation(async (sql: string) => {
+      if(sql.includes("SELECT id, display_name FROM users")) return {rows:[{id:55,display_name:"Synthetic admin"}]};
+      if(sql.includes("FROM lab_exceptions e")) return {rows:[{id:7,lab_order_id:42,exception_code:"piece_missing",severity:"critical",escalated_to_owner:true,status:"open",patient_id:5}]};
+      return {rows:[]};
+    });
+    const request=()=>new Request("http://localhost/api/lab/operations",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action:"resolve_exception",exceptionId:7,resolutionNote:"Synthetic matched resolution"})});
+    expect((await opsPOST(request())).status).toBe(403);
+    expect(mocks.queryHandler.mock.calls.some(([sql])=>String(sql).includes("UPDATE lab_exceptions"))).toBe(false);
+    mocks.roleAllowed.add("canResolveLabExceptions");
+    expect((await opsPOST(request())).status).toBe(200);
+    expect(mocks.queryHandler.mock.calls.some(([sql])=>String(sql).includes("UPDATE lab_exceptions"))).toBe(true);
+  });
   it("refuses reception without canViewLabOrders / canEditLabOrders with 403", async () => {
     mocks.session = { userId: 20, username: "rec", role: "reception" };
     const rGet = await opsGET(new Request("http://localhost/api/lab/operations"));

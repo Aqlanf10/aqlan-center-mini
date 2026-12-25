@@ -5,6 +5,7 @@ import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
 import { requireSession } from "@/lib/session";
 import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import { canManageStaff } from "@/lib/hr";
 import {
   getWorkScheduleById,
@@ -29,6 +30,9 @@ export async function GET(
   if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canViewHrDirectory"))) {
     return receptionPermissionDenied("canViewHrDirectory");
   }
+  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canViewHrDirectory"))) {
+    return staffRolePermissionDenied(session.role, "canViewHrDirectory");
+  }
 
   const { id } = await params;
   try {
@@ -51,6 +55,9 @@ export async function PATCH(
   if (!session) return denied();
   if (!canManageStaff(session.role)) {
     return NextResponse.json({ message: "إدارة جداول العمل للمدير وحده." }, { status: 403 });
+  }
+  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canManageHrStaff"))) {
+    return staffRolePermissionDenied(session.role, "canManageHrStaff");
   }
 
   const { id } = await params;

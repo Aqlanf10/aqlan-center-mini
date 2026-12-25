@@ -8,6 +8,7 @@ import type { SessionPayload } from "./auth";
 import { revalidateSessionInTransaction } from "./session";
 import { canHandleMoney, canManageInventory, isAdmin } from "./roles";
 import { withTransaction } from "./transactions";
+import { hasLiveStaffRolePermission } from "./staff-role-permissions-server";
 import { inventoryMovementForRead } from "./inventory-domain/presentation";
 import {
   canonicalPurchaseRequest, INVENTORY_PURCHASE_PROTOCOL, isPurchaseKey, isPurchaseRecord,
@@ -81,6 +82,11 @@ export async function createInventoryPurchase(command: Command) {
     const session = await revalidateSessionInTransaction(command.session, client);
     if (!session || !canManageInventory(session.role)) return denied;
     if (command.input?.supplierPartyId != null && !canHandleMoney(session.role)) return denied;
+    if (!(await hasLiveStaffRolePermission(session, "canViewInventory", client)) ||
+        !(await hasLiveStaffRolePermission(session, "canRecordInventoryMovements", client))) {
+      return { httpStatus: 403, body: { message: "لم تمنح الإدارة هذا الموظف صلاحية تسجيل حركات المخزون." } };
+    }
+    const pricesAllowed = isAdmin(session.role) && await hasLiveStaffRolePermission(session, "canViewInventoryValue", client);
     // Lock namespace is distinct from inventory item and other financial keys.
     await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`inventory-purchase:${requestKey}`]);
     const { rows: [receipt] } = await client.query<ReceiptRow>(
@@ -100,7 +106,7 @@ export async function createInventoryPurchase(command: Command) {
         httpStatus: 201,
         body: { ...identity, status: "committed" as const, replayed, movementId,
           payableCreated: original.movement.payableId !== null,
-          result: { ok: true as const, balance: original.balance, movement: inventoryMovementForRead(original.movement, isAdmin(session.role)) } },
+          result: { ok: true as const, balance: original.balance, movement: inventoryMovementForRead(original.movement, pricesAllowed) } },
       };
     };
     if (receipt) {

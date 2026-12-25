@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import { isAdmin } from "@/lib/roles";
 import { recordAudit } from "@/lib/db";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
@@ -61,6 +62,9 @@ export async function POST(request: Request) {
   if (!isAdmin(session.role)) {
     return privateJson({ message: "إضافة المراجع العلمية للمكتبة المحلية محصورة بالمدير/المالك فقط." }, 403);
   }
+  if (!(await hasLiveStaffRolePermission(session, "canEditOperationalSettings"))) {
+    return staffRolePermissionDenied(session.role, "canEditOperationalSettings");
+  }
 
   let body: unknown;
   try {
@@ -111,6 +115,9 @@ export async function DELETE(request: Request) {
   if (!session) return privateJson({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, 401);
   if (!isAdmin(session.role)) {
     return privateJson({ message: "حذف المراجع العلمية محصور بالمدير/المالك فقط." }, 403);
+  }
+  if (!(await hasLiveStaffRolePermission(session, "canEditOperationalSettings"))) {
+    return staffRolePermissionDenied(session.role, "canEditOperationalSettings");
   }
 
   const url = new URL(request.url);

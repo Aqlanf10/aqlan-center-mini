@@ -246,13 +246,14 @@ export function ClinicalVisit({ visitId, onSigned, autoReview = false, expectedP
   const session = useSession();
   /* (P0-F) المساعد السريري يُكمل الملاحظات ويُنهي الزيارة باسمه؛ الإجراءات وأسعارها والطبيب المعالج
      للطبيب والمدير وحدهما — والخادم يرفض غير ذلك صراحةً. */
-  const canWrite = isAdmin(session?.role) || session?.role === "doctor" || session?.role === "assistant";
-  const canEditWork = isAdmin(session?.role) || session?.role === "doctor";
+  const canWrite = (isAdmin(session?.role) || session?.role === "doctor" || session?.role === "assistant") && session?.effectivePermissions?.canDocumentClinicalVisit !== false;
+  const canEditWork = canWrite && (isAdmin(session?.role) || session?.role === "doctor");
+  const canEditAdjustment = canEditWork && session?.effectivePermissions?.canRecordOrthoAdjustment !== false && (session?.role !== "doctor" || session.permissions?.blockOrthoDailyAdjustment !== true);
 
   // A retained component may receive another visit or principal. A fresh token
   // also distinguishes A→B→A, so identity equality cannot revive old requests.
   const ownerKey = JSON.stringify([visitId, expectedPatientId ?? null, session?.username ?? null,
-    session?.role ?? null, session?.permissions ?? null]);
+    session?.role ?? null, session?.permissions ?? null, session?.effectivePermissions ?? null]);
   const [owner, setOwner] = useState({ key: ownerKey, generation: 0 });
   if (owner.key !== ownerKey) setOwner({ key: ownerKey, generation: owner.generation + 1 });
   const liveOwner = useRef<typeof owner | null>(owner);
@@ -629,7 +630,7 @@ export function ClinicalVisit({ visitId, onSigned, autoReview = false, expectedP
     setAutoFilled((current) => { if (!current.has(key)) return current; const next = new Set(current); next.delete(key); return next; });
   };
   const send = useCallback(async (body: Record<string, unknown>) => {
-    if (busy || !ownsVisit || acceptedReadOwner.current !== owner || !currentOwner() || command.current?.owner === owner
+    if (!canWrite || busy || !ownsVisit || acceptedReadOwner.current !== owner || !currentOwner() || command.current?.owner === owner
       || (confirmedSignOwner.current === owner && body.action !== "addendum")) return false;
     const attempt = { owner }; command.current = attempt;
     const submitted = body.action ? undefined : { body, snapshot: draftSnapshot.current };
@@ -651,14 +652,15 @@ export function ClinicalVisit({ visitId, onSigned, autoReview = false, expectedP
     } finally {
       if (currentOwner() && command.current === attempt) { command.current = null; setBusy(false); }
     }
-  }, [busy, ownsVisit, currentOwner, owner, visitId, load, orthoSession]);
+  }, [canWrite, busy, ownsVisit, currentOwner, owner, visitId, load, orthoSession]);
 
   /** التوقيع — يستجاب بنتيجة الرحلة كاملة فيمرّرها للشبّاك. */
   const signReadSequence = loadSequence.current;
   const sign = useCallback(async () => {
-    if (busy || !ownsVisit || acceptedReadOwner.current !== owner || confirmedSignOwner.current === owner
+    if (!canWrite || busy || !ownsVisit || acceptedReadOwner.current !== owner || confirmedSignOwner.current === owner
       || signReadSequence !== loadSequence.current || visit?.status === "signed"
       || !currentOwner() || command.current?.owner === owner) return;
+    if (orthoSession && visit?.ortho?.visitAdjustmentId === null && !canEditAdjustment) { setError("صلاحية تسجيل شدّة التقويم غير مفعّلة لحسابك."); return; }
     const blocked = visitSignatureBlock(visit);
     if (blocked) { setError(blocked); return; }
     if (orthoSession?.elastics === "" && visit?.ortho?.visitAdjustmentId === null) {
@@ -737,7 +739,7 @@ export function ClinicalVisit({ visitId, onSigned, autoReview = false, expectedP
     } finally {
       if (currentOwner() && command.current === attempt) { command.current = null; setBusy(false); }
     }
-  }, [busy, ownsVisit, currentOwner, owner, visitId, expectedPatientId, load, onSigned, overrideReason, orthoSession, visit, noChargeAdjustment, noChargeReason, signReadSequence]);
+  }, [canWrite, canEditAdjustment, busy, ownsVisit, currentOwner, owner, visitId, expectedPatientId, load, onSigned, overrideReason, orthoSession, visit, noChargeAdjustment, noChargeReason, signReadSequence]);
 
   /** (VISIT-2) فتح ملف المريض الجديد من زيارته — يعيد رقم الملف أو null مع رسالة الخطأ. */
   const openPatientFile = useCallback(async (id: number): Promise<number | null> => {
@@ -963,7 +965,7 @@ export function ClinicalVisit({ visitId, onSigned, autoReview = false, expectedP
 
   const canChangeAdjustment = () => !busy && currentOwner() && command.current?.owner !== owner;
   const changeAdjustment = (next: typeof orthoSession) => {
-    if (!canChangeAdjustment()) return;
+    if (!canEditAdjustment || !canChangeAdjustment()) return;
     // Keep the existing leave guard effective even before React commits the new session.
     if (next) draftForLeave.current = { owner, dirty: true };
     setOrthoSession(next);
@@ -982,7 +984,7 @@ export function ClinicalVisit({ visitId, onSigned, autoReview = false, expectedP
               <fieldset disabled={busy} className="m-0 min-w-0 border-0 p-0">
               {visit.ortho.visitAdjustmentId !== null ? (
                 <p className="mt-1 text-[11px] font-bold text-emerald-800">✓ سُجّلت شدّة هذه الزيارة</p>
-              ) : visit.status === "open" && orthoSession && canEditWork ? (
+              ) : visit.status === "open" && orthoSession && canEditAdjustment ? (
                 <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3">
                   <label className="col-span-2 sm:col-span-3 text-[11px] font-bold text-slate-600">
                     ما نُفّذ أو تغيّر اليوم
@@ -1066,7 +1068,7 @@ export function ClinicalVisit({ visitId, onSigned, autoReview = false, expectedP
                       className="ms-2 font-bold text-slate-600 underline">إلغاء</button>
                   </p>
                 </div>
-              ) : visit.status === "open" && canEditWork ? (
+              ) : visit.status === "open" && canEditAdjustment ? (
                 <button type="button"
                   onClick={() => {
                     if (!canChangeAdjustment()) return;

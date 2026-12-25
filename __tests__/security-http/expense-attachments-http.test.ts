@@ -12,12 +12,10 @@ let h: Awaited<ReturnType<typeof harness>>;
 let db: Client;
 let expenseId = 0;
 
-const VALID_PNG = Buffer.concat([
-  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-  Buffer.from([0, 0, 0, 13]),
-  Buffer.from("IHDR"),
-  Buffer.alloc(25, 0),
-]);
+const VALID_PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAADElEQVQImWNImXYCAAMkAcN1SEkVAAAAAElFTkSuQmCC",
+  "base64",
+);
 
 function upload(cookie: string, id: number, bytes: Buffer, type = "image/png") {
   const form = new FormData();

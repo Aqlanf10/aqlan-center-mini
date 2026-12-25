@@ -2,17 +2,23 @@
 
 import { useDoctorPermissionEditor, type DoctorEditorProps } from "./DoctorPermissionEditor";
 
-const labels = {
+const visibleLabels = {
   canViewPatientPayments: "عرض حساب ومدفوعات مرضى الطبيب",
   canViewOwnCommissions: "عرض عمولات ومستحقات الطبيب",
   canViewExpenses: "عرض مصروفات المركز للطبيب",
   canViewClinicProfits: "عرض صافي ربح المركز للطبيب",
   canViewOtherDoctorsAccounts: "عرض عمولات الأطباء الآخرين",
 };
+const labels = {
+  ...visibleLabels,
+  canViewAdminReports: "العلامة القديمة: التقارير الإدارية (مرتبطة بالربح)",
+};
+type VisibleKey = keyof typeof visibleLabels;
 type Key = keyof typeof labels;
+const visibleKeys = Object.keys(visibleLabels) as VisibleKey[];
 const keys = Object.keys(labels) as Key[];
-type ContextKey = "canViewClinicRevenue" | "canViewClinicFinance" | "canViewAdminReports";
-const contextKeys: ContextKey[] = ["canViewClinicRevenue", "canViewClinicFinance", "canViewAdminReports"];
+type ContextKey = "canViewClinicRevenue" | "canViewClinicFinance";
+const contextKeys: ContextKey[] = ["canViewClinicRevenue", "canViewClinicFinance"];
 type View = { revision: string; grants: Record<Key, boolean>; context: Record<ContextKey, boolean> };
 function readView(row: unknown, id: number): View | null {
   if (!row || typeof row !== "object") return null;
@@ -33,8 +39,10 @@ export default function DoctorFinancePermissions(props: DoctorEditorProps) {
     if (!snapshot || !values) return "جارٍ التحقق من الأذونات.";
     const hasRevenue = snapshot.context.canViewClinicRevenue || snapshot.context.canViewClinicFinance;
     if (key === "canViewClinicProfits") {
-      if (snapshot.context.canViewAdminReports) return "حق التقارير الإدارية القائم يتيح الربح عند تحقق بقية الشروط؛ تغيير هذا المفتاح وحده لا يسحبه.";
-      if (!hasRevenue || !values.canViewExpenses) return "يحتاج الصافي حق الإيرادات والمصروفات القائمين. لا تُمنح هذه التبعيات تلقائيًا.";
+      const currentlyEnabled = values.canViewClinicProfits || values.canViewAdminReports || snapshot.grants.canViewClinicProfits || snapshot.grants.canViewAdminReports;
+      if (!currentlyEnabled && (!hasRevenue || !values.canViewExpenses)) {
+        return "يحتاج الصافي حق الإيرادات والمصروفات القائمين. لا تُمنح هذه التبعيات تلقائيًا.";
+      }
     }
     if (key === "canViewOtherDoctorsAccounts") {
       if (hasRevenue) return "منحة إيرادات أو مالية المركز القائمة تتيح عمولات الجميع عند فتح بوابة العمولات؛ هذا المفتاح وحده لا يسحبها.";
@@ -53,14 +61,42 @@ export default function DoctorFinancePermissions(props: DoctorEditorProps) {
     {status && <p role="status" className="text-sm text-emerald-700">{status}</p>}
     {view && <div className="rounded-lg border bg-slate-50 p-3 text-sm" aria-label="نطاق الرؤية المالية المحفوظ">
       <p>إجماليات الإيراد المحفوظة: {revenue ? "متاحة" : "غير متاحة"}.</p>
-      <p>صافي الربح المحفوظ: {revenue && view.grants.canViewExpenses && (view.grants.canViewClinicProfits || view.context.canViewAdminReports) ? "متاح" : "غير متاح"}.</p>
+      <p>صافي الربح المحفوظ: {revenue && view.grants.canViewExpenses && (view.grants.canViewClinicProfits || view.grants.canViewAdminReports) ? "متاح" : "غير متاح"}.</p>
       <p>نطاق العمولات المحفوظ: {!view.grants.canViewOwnCommissions ? "غير متاح" : revenue || view.grants.canViewOtherDoctorsAccounts ? "جميع الأطباء" : "الطبيب نفسه وفق ربط الجهة"}.</p>
       <p className="mt-2 text-xs text-slate-600">إيرادات المركز أو مالية المركز توسعان أيضًا نطاق العمولات. تُعرض حالتهما هنا للقراءة فقط؛ لا يُستخدم مفتاح أوسع لمنح تقرير ضيق. الحالة أعلاه محفوظة، ولا تتغير قبل الحفظ.</p>
     </div>}
     {view && draft && <fieldset disabled={saving || loading || stale} className="space-y-2">
-      {keys.map(key => <label key={key} className="flex items-center justify-between gap-3 rounded-lg border p-3 text-sm">
-        <span>{labels[key]}{unavailable(key) && <span className="mt-1 block text-xs text-slate-500">{unavailable(key)}</span>}</span><input type="checkbox" aria-label={labels[key]} disabled={Boolean(unavailable(key))} checked={draft[key]} onChange={e => { setDraft({ ...draft, [key]: e.currentTarget.checked }); setStatus(""); }} />
-      </label>)}
+      {visibleKeys.map(key => {
+        const checked = key === "canViewClinicProfits"
+          ? (draft.canViewClinicProfits || draft.canViewAdminReports)
+          : draft[key];
+        const legacyNote = key === "canViewClinicProfits" && view.grants.canViewAdminReports
+          ? "إلغاء التفعيل سيسحب أيضًا العلامة القديمة «التقارير الإدارية» لإيقاف عرض صافي الربح بالكامل."
+          : null;
+        const hint = unavailable(key) ?? legacyNote;
+        return <label key={key} className="flex items-center justify-between gap-3 rounded-lg border p-3 text-sm">
+          <span>{visibleLabels[key]}{hint && <span className="mt-1 block text-xs text-slate-500">{hint}</span>}</span>
+          <input
+            type="checkbox"
+            aria-label={visibleLabels[key]}
+            disabled={Boolean(unavailable(key))}
+            checked={checked}
+            onChange={e => {
+              const nextChecked = e.currentTarget.checked;
+              if (key === "canViewClinicProfits") {
+                setDraft({
+                  ...draft,
+                  canViewClinicProfits: nextChecked,
+                  canViewAdminReports: nextChecked ? draft.canViewAdminReports : false,
+                });
+              } else {
+                setDraft({ ...draft, [key]: nextChecked });
+              }
+              setStatus("");
+            }}
+          />
+        </label>;
+      })}
     </fieldset>}
     {changed.length > 0 && <div className="space-y-2 rounded-lg bg-blue-50 p-3">
       <p className="text-sm font-bold">مراجعة تغييرات أذونات القراءة المالية</p>

@@ -123,13 +123,19 @@ describe.each(cases)("$method patient write authority", ({ method, permission, s
 
   it.each(["admin", "reception", "assistant"] as const)("preserves the existing %s role path", async (role) => {
     mocks.session.mockResolvedValue({ ...session, role });
-    if (role === "admin" || (role === "reception" && method === "POST")) {
-      mocks.user.mockResolvedValue({ id: session.userId, username: session.username, role, isActive: true, permissions: {} });
+    if (role === "admin" || role === "reception") {
+      mocks.user.mockResolvedValue({
+        id: session.userId,
+        username: session.username,
+        role,
+        isActive: true,
+        permissions: role === "reception" ? { canViewPatients: true, canAddPatient: true, canEditPatientName: true } : {},
+      });
     } else {
       mocks.user.mockRejectedValue(new Error("Doctor-only lookup must not run"));
     }
     expect((await invoke(request(method))).status).toBe(status);
-    if (role !== "admin" && !(role === "reception" && method === "POST")) expect(mocks.user).not.toHaveBeenCalled();
+    if (role !== "admin" && role !== "reception") expect(mocks.user).not.toHaveBeenCalled();
     expect(writer).toHaveBeenCalledTimes(1);
   });
 

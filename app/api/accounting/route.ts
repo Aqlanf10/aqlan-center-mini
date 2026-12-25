@@ -93,6 +93,9 @@ export async function POST(request: Request) {
   const session = await requireSession();
   if (!session) return denied();
   if (!isAdmin(session.role)) return forbidden();
+  if (!(await hasLiveStaffRolePermission(session, "canEditFinanceSettings"))) {
+    return staffRolePermissionDenied(session.role, "canEditFinanceSettings");
+  }
 
   let body: unknown;
   try { body = await readJsonBody(request, JSON_BODY_LIMIT_BYTES); } catch (error) { const bounded = bodyErrorResponse(error); if (bounded) return bounded;

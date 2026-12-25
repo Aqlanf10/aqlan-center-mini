@@ -131,6 +131,9 @@ export async function POST(request: Request) {
   if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canRecordInventoryMovements"))) {
     return staffRolePermissionDenied(session.role, "canRecordInventoryMovements");
   }
+  if (!(await hasLiveStaffRolePermission(session, "canViewInventory"))) {
+    return staffRolePermissionDenied(session.role, "canViewInventory");
+  }
   try {
     const source = (await readJsonBody(request, JSON_BODY_LIMIT_BYTES)) as Record<string, unknown>;
     invariant(

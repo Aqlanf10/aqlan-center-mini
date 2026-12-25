@@ -3,6 +3,8 @@ import localFont from "next/font/local";
 import "./globals.css";
 import "@/components/print-document.css";
 import { CLINIC_TIME_ZONE, findUserByUsername, getSettingsSafe, readStoredSettings } from "@/lib/db";
+import { resolveEffectiveStaffAccess } from "@/lib/effective-staff-access";
+import { evaluateOwnerAuthorityForSession } from "@/lib/owner-proof-runtime";
 import { publicSubset } from "@/lib/settings";
 import { SettingsProvider } from "@/components/SettingsProvider";
 import { SessionProvider } from "@/components/SessionProvider";
@@ -80,9 +82,22 @@ export default async function RootLayout({ children }: { children: React.ReactNo
   }
 
   let user = null;
+  let isOwner = false;
   if (session) {
-    user = await findUserByUsername(session.username).catch(() => null);
+    const [foundUser, ownerAuth] = await Promise.all([
+      findUserByUsername(session.username).catch(() => null),
+      evaluateOwnerAuthorityForSession(session).catch(() => null),
+    ]);
+    user = foundUser;
+    isOwner = ownerAuth?.isVerifiedOwner === true;
   }
+  // Do not bootstrap a role-wide default access snapshot if the second
+  // live row lookup fails or races an account change. The client can recover
+  // via the authenticated /api/auth/me endpoint when the row is available.
+  const liveUser = session && user?.isActive && user.id === session.userId && user.role === session.role ? user : null;
+  const effectiveAccess = liveUser
+    ? resolveEffectiveStaffAccess(liveUser, liveUser.role, isOwner)
+    : null;
 
   return (
     <html lang="ar" dir="rtl" className={arabic.variable}>
@@ -91,13 +106,16 @@ export default async function RootLayout({ children }: { children: React.ReactNo
         <SettingsProvider value={publicSettings}>
           <SessionProvider
             value={
-              session
+              session && liveUser
                 ? {
                     username: session.username,
                     role: session.role,
-                    displayName: user?.displayName || session.username,
-                    doctorPartyId: user?.partyId ?? session.partyId ?? null,
-                    permissions: user?.permissions || null,
+                    displayName: liveUser.displayName || session.username,
+                    isOwner,
+                    doctorPartyId: liveUser.partyId ?? null,
+                    permissions: liveUser.permissions || null,
+                    effectivePermissions: effectiveAccess?.effectivePermissions,
+                    moduleVisibility: effectiveAccess?.moduleVisibility,
                   }
                 : null
             }

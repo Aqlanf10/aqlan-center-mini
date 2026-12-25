@@ -6,6 +6,7 @@ import { CLINIC_BASE_CURRENCY, isCurrency, parseAmount } from "@/lib/money";
 import { rateFromSettings } from "@/lib/settings";
 import { DebtRepaymentError } from "@/lib/debt-installments-db";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -43,6 +44,9 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   if (!session) return NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
   if (session.role !== "admin") {
     return NextResponse.json({ message: "تصحيح سند القبض أو ردّه يتطلب صلاحية المدير." }, { status: 403 });
+  }
+  if (!(await hasLiveStaffRolePermission(session, "canRefundPayments"))) {
+    return staffRolePermissionDenied(session.role, "canRefundPayments");
   }
   const { id: rawId } = await context.params;
   const paymentId = Number(rawId);

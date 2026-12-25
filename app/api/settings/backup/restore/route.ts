@@ -1,11 +1,16 @@
 import path from "node:path";
 import { NextResponse } from "next/server";
+import { getPool } from "@/lib/db";
+import { withTransaction } from "@/lib/transactions";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
 import { requireBackupAdminReadOnly } from "@/lib/backupReadOnly";
 import { isValidBackupArchiveId, resolveBackupDirectory } from "@/lib/backupVolume";
 import { runAdminRestoreDrill } from "@/lib/restore/admin";
 import { isAdmin } from "@/lib/roles";
+import { readSessionPayload } from "@/lib/session";
+import { evaluateOwnerAuthorityForSession, resolveOwnerProofConfig } from "@/lib/owner-proof-runtime";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -22,6 +27,29 @@ export async function POST(request: Request) {
   }
   if (!isAdmin(auth.session.role)) {
     return noStore({ message: "استعادة النسخ الاحتياطية للمدير وحده." }, 403);
+  }
+  const signedSession = await readSessionPayload();
+  const ownerAuth = await evaluateOwnerAuthorityForSession(signedSession);
+  if (resolveOwnerProofConfig().kind !== "unconfigured" && ownerAuth.proofState === "unreachable") {
+    return noStore(
+      { message: "خدمة إثبات هوية المالك غير متاحة حاليًا — تُحجب استعادة النسخ الاحتياطية لحين عودة الخدمة." },
+      503,
+    );
+  }
+  if (ownerAuth.boundOwnerUserId !== null && !ownerAuth.isVerifiedOwner) {
+    return noStore({ message: "استعادة النسخ الاحتياطية صلاحية حصرية للمالك المعتمد." }, 403);
+  }
+  if (!ownerAuth.isVerifiedOwner) {
+    const [canExportData, canEditSettings] = await withTransaction(getPool(), async (client) => [
+      await hasLiveStaffRolePermission(auth.session, "canExportData", client),
+      await hasLiveStaffRolePermission(auth.session, "canEditOperationalSettings", client),
+    ]);
+    if (!canExportData || !canEditSettings) {
+      return staffRolePermissionDenied(
+        auth.session.role,
+        !canExportData ? "canExportData" : "canEditOperationalSettings",
+      );
+    }
   }
 
   let body: unknown;

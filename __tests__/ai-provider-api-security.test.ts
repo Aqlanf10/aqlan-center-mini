@@ -4,6 +4,7 @@ process.env.SESSION_SECRET = "test-session-secret-0123456789-0123456789-abcdef";
 
 const mocks = vi.hoisted(() => ({
   session: vi.fn(),
+  hasPermission: vi.fn(),
   listProviders: vi.fn(),
   saveProvider: vi.fn(),
   deleteProvider: vi.fn(),
@@ -21,6 +22,15 @@ vi.mock("@/lib/security-rate-limit", () => ({
 
 vi.mock("@/lib/session", () => ({
   requireSession: mocks.session,
+}));
+
+vi.mock("@/lib/staff-role-permissions-server", () => ({
+  hasLiveStaffRolePermission: mocks.hasPermission,
+  staffRolePermissionDenied: () =>
+    new Response(JSON.stringify({ message: "صلاحية غير ممنوحة." }), {
+      status: 403,
+      headers: { "content-type": "application/json", "cache-control": "no-store" },
+    }),
 }));
 
 vi.mock("@/lib/ai-providers/registry", async (importOriginal) => {
@@ -44,6 +54,7 @@ import { POST as testProvider } from "../app/api/settings/ai/providers/[id]/test
 beforeEach(() => {
   vi.resetAllMocks();
   mocks.quota.mockResolvedValue({ allowed: true, retryAfterSeconds: 0 });
+  mocks.hasPermission.mockResolvedValue(true);
   // الوضع الافتراضي: جلسة مستخدم غير مدير (استقبال/طبيب)
   mocks.session.mockResolvedValue({
     userId: 10,
@@ -108,6 +119,38 @@ describe("حماية أمن المسارات (RBAC & Route Security)", () => {
     const res = await testProvider(req, { params: Promise.resolve({ id: "openai" }) });
     expect(res.status).toBe(403);
     expect(res.headers.get("cache-control")).toBe("no-store");
+    expect(mocks.testProviderConnection).not.toHaveBeenCalled();
+  });
+
+  it("يرفض المدير المقيّد عند سحب صلاحية الإعدادات أو تعديل الإعدادات التشغيلية", async () => {
+    mocks.session.mockResolvedValue({ userId: 9, username: "delegated_admin", role: "admin" });
+    mocks.hasPermission.mockResolvedValue(false);
+
+    expect((await getProviders()).status).toBe(403);
+    expect((await createProvider(new Request("http://localhost/api/settings/ai/providers", {
+      method: "POST",
+      body: JSON.stringify({ name: "Restricted" }),
+    }))).status).toBe(403);
+    expect((await updateProvider(new Request("http://localhost/api/settings/ai/providers/openai", {
+      method: "PUT",
+      body: JSON.stringify({ name: "Restricted" }),
+    }), { params: Promise.resolve({ id: "openai" }) })).status).toBe(403);
+    expect((await removeProvider(new Request("http://localhost/api/settings/ai/providers/openai", {
+      method: "DELETE",
+    }), { params: Promise.resolve({ id: "openai" }) })).status).toBe(403);
+    expect((await reorderProviders(new Request("http://localhost/api/settings/ai/providers/reorder", {
+      method: "POST",
+      body: JSON.stringify({ orderedIds: ["openai"] }),
+    }))).status).toBe(403);
+    expect((await testProvider(new Request("http://localhost/api/settings/ai/providers/openai/test", {
+      method: "POST",
+      body: JSON.stringify({}),
+    }), { params: Promise.resolve({ id: "openai" }) })).status).toBe(403);
+
+    expect(mocks.listProviders).not.toHaveBeenCalled();
+    expect(mocks.saveProvider).not.toHaveBeenCalled();
+    expect(mocks.deleteProvider).not.toHaveBeenCalled();
+    expect(mocks.reorderProviders).not.toHaveBeenCalled();
     expect(mocks.testProviderConnection).not.toHaveBeenCalled();
   });
 });

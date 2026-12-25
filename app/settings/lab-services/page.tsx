@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { PageHeader } from "@/components/PageHeader";
 import { Icon } from "@/components/Icon";
+import { useSession } from "@/components/SessionProvider";
 import {
   type LabService,
   type LabServiceCategory,
@@ -31,6 +32,12 @@ const TOOTH_SCOPES: LabToothScope[] = [
 const DELIVERY_PRESETS = [2, 3, 5, 6, 7, 8, 10, 14];
 
 export default function LabServicesSettingsPage() {
+  const session = useSession();
+  const isVerifiedOwner = session?.isOwner === true && session?.role === "admin";
+  const canAccess =
+    session?.role === "admin" &&
+    (isVerifiedOwner || session.effectivePermissions?.canManageLabServices !== false);
+
   const [services, setServices] = useState<LabService[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -96,8 +103,12 @@ export default function LabServicesSettingsPage() {
   }, []);
 
   useEffect(() => {
+    if (!canAccess) {
+      setLoading(false);
+      return;
+    }
     void loadServices();
-  }, [loadServices]);
+  }, [canAccess, loadServices]);
 
   const openCreateModal = () => {
     setEditingService(null);
@@ -304,6 +315,31 @@ export default function LabServicesSettingsPage() {
         : 0;
     return { total, active, inactive, toothLinked, avgDelivery };
   }, [services]);
+
+  if (!canAccess) {
+    return (
+      <main className="mx-auto max-w-3xl p-4 pb-16" dir="rtl">
+        <section
+          data-testid="settings-subpage-denied"
+          role="alert"
+          className="mt-8 rounded-2xl border border-amber-200 bg-white p-6 text-right shadow-sm"
+        >
+          <h1 className="text-base font-black text-navy-950">غير مصرح بالوصول إلى دليل خدمات المختبر</h1>
+          <p className="mt-2 text-sm leading-relaxed text-slate-600">
+            هذه الشاشة محصورة بحساب الإدارة المصرح له بإدارة دليل خدمات المختبر فقط.
+          </p>
+          <div className="mt-4">
+            <Link
+              href="/settings"
+              className="inline-flex items-center rounded-xl bg-navy-950 px-4 py-2 text-xs font-bold text-white hover:bg-navy-800"
+            >
+              العودة إلى الإعدادات
+            </Link>
+          </div>
+        </section>
+      </main>
+    );
+  }
 
   return (
     <main className="mx-auto max-w-6xl p-4 pb-24 text-slate-800" dir="rtl">

@@ -5,6 +5,7 @@ import { listServices, priceServiceBatch, recordAudit } from "@/lib/db";
 import { parseAmount, type Currency, CLINIC_BASE_CURRENCY } from "@/lib/money";
 import { isAdmin } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import { readPriceBatch } from "@/lib/servicePricing";
 
 export const dynamic = "force-dynamic";
@@ -24,6 +25,9 @@ export async function POST(request: Request) {
   }
   if (!isAdmin(session.role)) {
     return NextResponse.json({ message: "تسعير الدليل للمدير وحده." }, { status: 403 });
+  }
+  if (!(await hasLiveStaffRolePermission(session, "canEditFinanceSettings"))) {
+    return staffRolePermissionDenied(session.role, "canEditFinanceSettings");
   }
   let body: unknown;
   try { body = await readJsonBody(request, JSON_BODY_LIMIT_BYTES); } catch (error) { const bounded = bodyErrorResponse(error); if (bounded) return bounded;

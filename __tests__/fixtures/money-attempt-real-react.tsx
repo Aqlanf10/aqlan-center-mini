@@ -36,6 +36,7 @@ function Controls() {
   const [patientId, setPatientId] = useState(101), [open, setOpen] = useState(true), [mounted, setMounted] = useState(true);
   const [invoice, setInvoice] = useState(false), [correction, setCorrection] = useState(false);
   const [foreign, setForeign] = useState(false);
+  const [accessBlocked, setAccessBlocked] = useState(false);
   const { setSession } = useSessionActions();
   // Observe and try the first committed DOM before the modal's passive opening
   // effect. This deterministically exercises the stale-field submission window.
@@ -58,9 +59,10 @@ function Controls() {
     <button id="mount" onClick={() => setMounted((value) => !value)}>Mount</button>
     <button id="target" onClick={() => setInvoice((value) => !value)}>Change target</button>
     <button id="reopen-foreign" onClick={() => { setForeign(true); setOpen(true); }}>Reopen SAR invoice</button>
+    <button id="collection-access" onClick={() => setAccessBlocked((value) => !value)}>Toggle collection access</button>
     <button id="correction" onClick={() => setCorrection((value) => !value)}>Correction</button>
     <button id="principal" onClick={() => setSession({ username: "synthetic-other", role: "admin" })}>Principal B</button>
-    {mounted && !correction ? <CollectPaymentModal patientId={patientId} patientName={`Synthetic ${patientId}`} isOpen={open}
+    {mounted && !correction ? <CollectPaymentModal patientId={patientId} patientName={`Synthetic ${patientId}`} isOpen={open} accessBlocked={accessBlocked}
       presetInvoice={foreign ? { id: 202, baseCurrency: "SAR" } : invoice ? { id: 201, baseCurrency: "YER" } : null}
       invoices={foreign ? [{ id: 202, invoiceNumber: "SYN-SAR", totalMinor: 5000, discountMinor: 0, baseCurrency: "SAR" }] : []}
       suggestedMinor={foreign ? 5000 : null}

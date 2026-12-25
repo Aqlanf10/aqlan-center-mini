@@ -21,6 +21,7 @@ import { isAdmin } from "@/lib/roles";
 import { clinicDateString } from "@/lib/schedule";
 import { requireSession } from "@/lib/session";
 import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
+import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -46,6 +47,9 @@ async function doctorBlocked(patientId: number, skipAllGrant = false): Promise<s
     // A second lookup must fail closed; never fall back to a stale signed party
     // association if the current account is missing, inactive or no longer linked.
     if (!user || !user.isActive) return "انتهت الجلسة. سجّل الدخول من جديد.";
+    if (!skipAllGrant && user.permissions?.canViewPatients === false) {
+      return "عرض ملفات المرضى مخفي عنك بحسب صلاحيتك.";
+    }
     const doctorPartyId = user.partyId;
     if (!doctorPartyId) {
       return "حساب الطبيب غير مرتبط بجهة سريرية معتمدة. تواصل مع إدارة المركز.";
@@ -65,7 +69,7 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
   const { id: rawId } = await context.params;
   const query = new URL(_request.url).searchParams;
   const mode = query.get("projection");
-  if (mode === "reception" || mode === "reception-money" || mode === "reception-booking") return receptionRead(_request, session, rawId);
+  if (mode === "reception" || mode === "reception-money" || mode === "reception-booking" || mode === "reception-summary") return receptionRead(_request, session, rawId);
   const id = readId(rawId);
   if (id === null) return NextResponse.json({ message: "رقم المريض غير صالح." }, { status: 400, headers: privateHeaders });
 
@@ -138,6 +142,9 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
   if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canEditPatient"))) {
     return staffRolePermissionDenied(session.role, "canEditPatient");
   }
+  if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canViewPatients"))) {
+    return receptionPermissionDenied("canViewPatients");
+  }
   const blocked = await doctorBlocked(id, true);
   if (blocked) {
     return NextResponse.json({ message: blocked }, { status: blocked.includes("جلسة") ? 401 : 403 });
@@ -154,6 +161,51 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
   const today = clinicDateString(new Date(), CLINIC_TIME_ZONE);
   const current = await getPatientFile(id).catch(() => null);
   if (!current) return NextResponse.json({ message: "لا يوجد مريض بهذا الرقم." }, { status: 404 });
+
+  if (session.role === "reception") {
+    if (
+      source.medicalAlert !== undefined &&
+      String(source.medicalAlert ?? "") !== String(current.patient.medicalAlert ?? "")
+    ) {
+      return NextResponse.json(
+        { message: "التنبيه الطبي السريري خارج صلاحيات الاستقبال." },
+        { status: 403, headers: { "Cache-Control": "private, no-store" } },
+      );
+    }
+    if (
+      source.note !== undefined &&
+      String(source.note ?? "") !== String(current.patient.note ?? "")
+    ) {
+      return NextResponse.json(
+        { message: "الملاحظة السريرية في ملف المريض خارج صلاحيات الاستقبال." },
+        { status: 403, headers: { "Cache-Control": "private, no-store" } },
+      );
+    }
+    const nameChanged =
+      source.fullName !== undefined &&
+      String(source.fullName).trim() !== current.patient.fullName.trim();
+    if (nameChanged && !(await hasLiveReceptionPermission(session, "canEditPatientName"))) {
+      return receptionPermissionDenied("canEditPatientName");
+    }
+    const adminFieldsChanged =
+      (source.phone !== undefined && String(source.phone ?? "") !== String(current.patient.phone ?? "")) ||
+      (source.altPhone !== undefined && String(source.altPhone ?? "") !== String(current.patient.altPhone ?? "")) ||
+      (source.gender !== undefined && String(source.gender ?? "") !== String(current.patient.gender ?? "")) ||
+      (source.birthYear !== undefined && String(source.birthYear ?? "") !== String(current.patient.birthYear ?? "")) ||
+      (source.birthDate !== undefined && String(source.birthDate ?? "") !== String(current.patient.birthDate ?? "")) ||
+      (source.address !== undefined && String(source.address ?? "") !== String(current.patient.address ?? "")) ||
+      (source.guardianName !== undefined && String(source.guardianName ?? "") !== String(current.patient.guardianName ?? "")) ||
+      (source.guardianPhone !== undefined && String(source.guardianPhone ?? "") !== String(current.patient.guardianPhone ?? "")) ||
+      (source.nationalId !== undefined && String(source.nationalId ?? "") !== String(current.patient.nationalId ?? "")) ||
+      (source.referralSource !== undefined && String(source.referralSource ?? "") !== String(current.patient.referralSource ?? "")) ||
+      (source.referredBy !== undefined && String(source.referredBy ?? "") !== String(current.patient.referredBy ?? "")) ||
+      source.email !== undefined ||
+      source.preferredChannel !== undefined ||
+      source.flags !== undefined;
+    if ((adminFieldsChanged || !nameChanged) && !(await hasLiveReceptionPermission(session, "canEditPatient"))) {
+      return receptionPermissionDenied("canEditPatient");
+    }
+  }
 
   const merged = {
     fullName: source.fullName ?? current.patient.fullName,

@@ -64,6 +64,12 @@ afterEach(async () => { await resetPoolForTesting(); vi.unstubAllEnvs(); });
 
 
 describe("lab accounting financial safety", () => {
+  it("rolls back before reading or mutating any lab record when a live grant was withdrawn", async () => {
+    const authorize = vi.fn().mockResolvedValue(false);
+    await expect(updateLabOrderAccounting(11, {costMinor: 3000, authorize})).rejects.toThrow("lab_order_accounting_forbidden");
+    expect(authorize).toHaveBeenCalledOnce();
+    expect(boundary.query.mock.calls.map(([sql]) => sql)).toEqual(["BEGIN", "ROLLBACK"]);
+  });
   it("blocks legacy batch history after reversal reset the paid marker", async () => {
     trackingHistory = true;
     await expect(updateLabOrderAccounting(11, { costMinor: 3000 })).rejects.toThrow("lab_order_accounting_settled");

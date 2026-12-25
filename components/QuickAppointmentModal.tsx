@@ -40,6 +40,8 @@ export function QuickAppointmentModal({
   isOpen,
   onClose,
   onSuccess,
+  accessBlocked = false,
+  onPendingChange,
 }: {
   patientId?: number;
   patientName?: string;
@@ -48,6 +50,8 @@ export function QuickAppointmentModal({
   isOpen: boolean;
   onClose: () => void;
   onSuccess: () => void;
+  accessBlocked?: boolean;
+  onPendingChange?: (pending: boolean) => void;
 }) {
   const formId = useId();
   const initialType = bookingIntent === "ortho_follow_up" ? "follow_up" : "consultation";
@@ -71,6 +75,12 @@ export function QuickAppointmentModal({
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const bookingInFlight = useRef(false);
+  useEffect(() => {
+    onPendingChange?.(busy);
+  }, [busy, onPendingChange]);
+  useEffect(() => () => {
+    onPendingChange?.(false);
+  }, [onPendingChange]);
   const registrationKey = useRef(createRegistrationKey());
   const [error, setError] = useState<string | null>(null);
   const [doctors, setDoctors] = useState<{ id: number; name: string }[]>([]);
@@ -316,6 +326,10 @@ export function QuickAppointmentModal({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (bookingInFlight.current || busy || !date || !time) return;
+    if (accessBlocked) {
+      setError("تم سحب صلاحية حجز المواعيد أو إخفاء وحدة المواعيد.");
+      return;
+    }
     const guardedFollowup = bookingIntent === "ortho_follow_up" && !bookingChoiceEdited.current;
     if (guardedFollowup && !selectedServiceId) {
       setError(FOLLOWUP_SERVICE_REVIEW_MESSAGE);

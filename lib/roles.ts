@@ -102,7 +102,7 @@ export function canUseAiChat(
   if (permissions && typeof permissions.canUseAiChat === "boolean") {
     return permissions.canUseAiChat;
   }
-  // الافتراضي حسب الدور: الطبيب مفعّل، الاستقبال معطّل
+  // الافتراضي حسب الدور: الطبيب مفعّل، والاستقبال معطّل
   if (role === "doctor") return true;
   return false;
 }

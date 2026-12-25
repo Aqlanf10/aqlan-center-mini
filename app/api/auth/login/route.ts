@@ -18,7 +18,10 @@ import {
   verifyPassword,
   sessionCredentialVersion,
   sessionPermissionVersion,
+  type SessionPayload,
 } from "@/lib/auth";
+import { resolveEffectiveStaffAccess } from "@/lib/effective-staff-access";
+import { evaluateOwnerAuthorityForSession } from "@/lib/owner-proof-runtime";
 
 export const dynamic = "force-dynamic";
 
@@ -136,7 +139,7 @@ export async function POST(request: Request) {
     }
 
     const expiresAt = Date.now() + SESSION_DURATION_MS;
-    const token = createSessionToken({
+    const sessionPayload: SessionPayload = {
       userId: user.id,
       username: user.username,
       role: user.role,
@@ -148,7 +151,8 @@ export async function POST(request: Request) {
         financeAccess: user.permissions?.financeAccess,
         permissionVersion: sessionPermissionVersion(user.role, user.permissions?.financeAccess),
       } : {}),
-    });
+    };
+    const token = createSessionToken(sessionPayload);
 
     /* (P2-FIX-1) دخول المتصفح كوكي HttpOnly حصراً: جسم JSON لا يحمل التوكن
        إطلاقاً — بيانات عرضٍ غير حساسة فقط (username/displayName/role/permissions).
@@ -157,15 +161,24 @@ export async function POST(request: Request) {
        تُستعاد بعد التحديث من /api/auth/me المعتمد بالكوكي.
        التطبيقات الخارجية (native) لها تدفق صريح منفصل غير المتصفح عند
        الحاجة — لا يُفتح من هنا. */
-    const response = isHtmlRequest
-      ? NextResponse.redirect(getRedirectUrl("/", request), 303)
-      : NextResponse.json({
-          username: user.username,
-          displayName: user.displayName,
-          role: user.role,
-          doctorPartyId: user.partyId ?? null,
-          permissions: user.permissions ?? null,
-        });
+    let response: NextResponse;
+    if (isHtmlRequest) {
+      response = NextResponse.redirect(getRedirectUrl("/", request), 303);
+    } else {
+      const ownerAuth = await evaluateOwnerAuthorityForSession(sessionPayload).catch(() => null);
+      const isOwner = ownerAuth?.isVerifiedOwner === true;
+      const access = resolveEffectiveStaffAccess(user, user.role, isOwner);
+      response = NextResponse.json({
+        username: user.username,
+        displayName: user.displayName,
+        role: user.role,
+        isOwner,
+        doctorPartyId: user.partyId ?? null,
+        permissions: user.permissions ?? null,
+        effectivePermissions: access.effectivePermissions,
+        moduleVisibility: access.moduleVisibility,
+      });
+    }
 
     /* (P2/S4) قرار SameSite=Lax في الإنتاج: الكوكي ترسل مع التنقل من نفس
      * الموقع فقط لا مع الطلبات الفرعية العابرة للمواقع — فيغلق باب CSRF من

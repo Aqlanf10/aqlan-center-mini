@@ -1,3 +1,4 @@
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import { CLINIC_TIME_ZONE } from "@/lib/db";
 import { parseTaskDeadline } from "@/lib/hr-task-time";
 import { NextResponse } from "next/server";
@@ -17,6 +18,9 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
   if (!session) return denied();
   if (!canUseTasks(session.role)) {
     return NextResponse.json({ message: "المهام خارج صلاحيات دورك." }, { status: 403 });
+  }
+  if (!(await hasLiveStaffRolePermission(session, "canUseTasks"))) {
+    return staffRolePermissionDenied(session.role, "canUseTasks");
   }
   const { id: rawId } = await context.params;
   const id = Number(rawId);
@@ -38,6 +42,9 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
   if (!session) return denied();
   if (!canUseTasks(session.role)) {
     return NextResponse.json({ message: "المهام خارج صلاحيات دورك." }, { status: 403 });
+  }
+  if (!(await hasLiveStaffRolePermission(session, "canUseTasks"))) {
+    return staffRolePermissionDenied(session.role, "canUseTasks");
   }
   const { id: rawId } = await context.params;
   const id = Number(rawId);

@@ -5,6 +5,8 @@ import { createAppointmentService, getSettings, listAppointmentServices } from "
 import { chairCount } from "@/lib/settings";
 import { isAdmin } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
+import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import { readServiceInput } from "@/lib/appointment-service-input";
 
 export const dynamic = "force-dynamic";
@@ -12,7 +14,8 @@ export const dynamic = "force-dynamic";
 /**
  * كتالوج خدمات المواعيد — سجلّاتٌ يملكها المالك، لا مصفوفةٌ في الشيفرة.
  *
- * القراءة لكل جلسة: الاستقبال تحتاج القائمة لتحجز، والطبيب يراها في جدوله.
+ * القراءة لمن يملك عرض المواعيد أو الإعدادات (الاستقبال للحجز، والطبيب لجدوله)،
+ * وعرض المعطَّلة للمدير ذي صلاحية الإعدادات فقط.
  * والكتابة للمدير وحده: مدّةُ الخدمة وفواصلها مدخلاتُ محرّك السعة، فمن يغيّرها
  * يغيّر كم مريضًا يستقبل المركز في اليوم.
  */
@@ -24,6 +27,32 @@ export async function GET(request: Request) {
   /* المعطَّلة تُطلب صراحةً: شاشة الحجز لا تريدها، وشاشة الإعدادات تريدها —
      فالمعطَّلة لا تُحذف بل تبقى ليقرأ التاريخُ ما حُجز بها. */
   const includeInactive = new URL(request.url).searchParams.get("includeInactive") === "1";
+  if (includeInactive) {
+    if (!isAdmin(session.role)) {
+      return NextResponse.json({ message: "عرض خدمات المواعيد المعطَّلة للمدير وحده." }, { status: 403 });
+    }
+    if (!(await hasLiveStaffRolePermission(session, "canViewSettings"))) {
+      return staffRolePermissionDenied(session.role, "canViewSettings");
+    }
+  } else if (session.role === "reception") {
+    const [canViewAppointments, canViewSettings] = await Promise.all([
+      hasLiveReceptionPermission(session, "canViewAppointments"),
+      hasLiveReceptionPermission(session, "canViewSettings"),
+    ]);
+    if (!canViewAppointments && !canViewSettings) {
+      return receptionPermissionDenied("canViewAppointments");
+    }
+  } else if (session.role === "admin") {
+    const [canViewAppointments, canViewSettings] = await Promise.all([
+      hasLiveStaffRolePermission(session, "canViewAppointments"),
+      hasLiveStaffRolePermission(session, "canViewSettings"),
+    ]);
+    if (!canViewAppointments && !canViewSettings) {
+      return staffRolePermissionDenied(session.role, "canViewAppointments");
+    }
+  } else if (session.role !== "doctor") {
+    return NextResponse.json({ message: "قائمة خدمات المواعيد للحجز والإدارة فقط." }, { status: 403 });
+  }
   try {
     /* عدد الكراسي يُعاد مع الخدمات: نموذج الحجز يحتاج الاثنين معًا، وقراءة
        الإعدادات كاملةً تتطلّب صلاحيةً لا يملكها الاستقبال — ولا داعي أن يملكها
@@ -44,6 +73,9 @@ export async function POST(request: Request) {
   }
   if (!isAdmin(session.role)) {
     return NextResponse.json({ message: "إدارة خدمات المواعيد للمدير وحده." }, { status: 403 });
+  }
+  if (!(await hasLiveStaffRolePermission(session, "canEditOperationalSettings"))) {
+    return staffRolePermissionDenied(session.role, "canEditOperationalSettings");
   }
 
   let body: Record<string, unknown>;

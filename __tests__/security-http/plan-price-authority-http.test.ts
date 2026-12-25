@@ -175,11 +175,16 @@ describe("(FIN-5) invoice-created plan item prices follow the catalog and the di
       (SELECT COUNT(*)::int FROM invoices) AS invoices,
       (SELECT COUNT(*)::int FROM payments) AS payments,
       (SELECT COUNT(*)::int FROM clinical_cases) AS cases`)).rows;
+    // Reception can no longer mutate clinical treatment plan items (Dot PR #795 witness).
+    const receptionBlocked = await authedMutation(`/api/plans/${planId}/items`, h.sessions.reception, "POST",
+      JSON.stringify({ serviceId: crownId, quantity: 1, price: "95", priceReason: "خصم متفق" }));
+    expect(receptionBlocked.status).toBe(403);
+
     for (const [serviceId, status, message] of [
       [99999999, 404, "الخدمة غير موجودة في الدليل."],
       [undefined, 400, "اختر الخدمة من الدليل."],
     ] as const) {
-      const rejected = await authedMutation(`/api/plans/${planId}/items`, h.sessions.reception, "POST",
+      const rejected = await authedMutation(`/api/plans/${planId}/items`, h.sessions.doctorA, "POST",
         JSON.stringify({ serviceId, description: "بند علاجي مصطنع", quantity: 1, toothCode: 36, price: "1" }));
       expect(rejected.status).toBe(status);
       expect(await rejected.json()).toMatchObject({ message });
@@ -190,22 +195,22 @@ describe("(FIN-5) invoice-created plan item prices follow the catalog and the di
       (SELECT COUNT(*)::int FROM payments) AS payments,
       (SELECT COUNT(*)::int FROM clinical_cases) AS cases`)).rows).toEqual(beforeGuard);
 
-    const noReason = await authedMutation(`/api/plans/${planId}/items`, h.sessions.reception, "POST",
+    const noReason = await authedMutation(`/api/plans/${planId}/items`, h.sessions.doctorA, "POST",
       JSON.stringify({ serviceId: crownId, quantity: 1, price: "1" }));
     expect(noReason.status).toBe(400);
     expect((await noReason.json() as { message: string }).message).toContain("اكتب سبب الخصم");
-    const tooLow = await authedMutation(`/api/plans/${planId}/items`, h.sessions.reception, "POST",
+    const tooLow = await authedMutation(`/api/plans/${planId}/items`, h.sessions.doctorA, "POST",
       JSON.stringify({ serviceId: crownId, quantity: 1, price: "1", priceReason: "مريض قديم" }));
     expect(tooLow.status).toBe(400);
     expect((await tooLow.json() as { message: string }).message).toContain("يحتاج موافقة المدير");
 
     /* قرار المالك (TD-05): خدمةٌ بلا سعرٍ مقرَّر بالدولار — سعر الاتفاق يُكتب ولا يُقاس
        على سعرٍ محوَّل من اليمني؛ يُقبل ويُعلَّم في التدقيق. */
-    const agreed = await authedMutation(`/api/plans/${planId}/items`, h.sessions.reception, "POST",
+    const agreed = await authedMutation(`/api/plans/${planId}/items`, h.sessions.doctorA, "POST",
       JSON.stringify({ serviceId: unpricedInUsd, quantity: 1, price: "1" }));
     expect(agreed.status).toBe(201);
 
-    const ok = await authedMutation(`/api/plans/${planId}/items`, h.sessions.reception, "POST",
+    const ok = await authedMutation(`/api/plans/${planId}/items`, h.sessions.doctorA, "POST",
       JSON.stringify({ serviceId: crownId, quantity: 1, price: "95", priceReason: "خصم متفق" }));
     expect(ok.status).toBe(201);
     const { rows: [audit] } = await db.query<{ details: Record<string, unknown> }>(

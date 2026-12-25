@@ -7,6 +7,7 @@ import { foreignRatesFromSettings } from "@/lib/service-pricing";
 import { canHandleMoney } from "@/lib/roles";
 import { CLINIC_BASE_CURRENCY, parseAmount } from "@/lib/money";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import type { BillingRule } from "@/lib/plans";
 
 export const dynamic = "force-dynamic";
@@ -28,7 +29,10 @@ const denied = () =>
   NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
 
 const forbidden = () =>
-  NextResponse.json({ message: "خطط العلاج للإدارة والاستقبال." }, { status: 403 });
+  NextResponse.json(
+    { message: "تعديل بنود خطة العلاج السريرية للطبيب المخوّل أو الإدارة فقط." },
+    { status: 403, headers: { "Cache-Control": "private, no-store" } },
+  );
 
 const planIdFrom = async (context: { params: Promise<{ id: string }> }) => {
   const { id } = await context.params;
@@ -65,7 +69,7 @@ async function doctorBlockedForPlan(session: { username: string; role: string; p
     return "غير مصرّح لك بإضافة أو تعديل بنود خطة العلاج.";
   }
   const doctorPartyId = user?.partyId ?? (typeof session.partyId === "number" ? session.partyId : null);
-  if (!doctorPartyId) return "خطط العلاج للإدارة والاستقبال.";
+  if (!doctorPartyId) return "خطط العلاج للإدارة والطبيب المخوّل.";
   const patientId = await getPlanPatientId(planId).catch(() => null);
   if (patientId === null) return "رقم الخطة غير صالح.";
   const owns = await doctorOwnsPatient(doctorPartyId, patientId).catch(() => false);
@@ -76,13 +80,16 @@ async function doctorBlockedForPlan(session: { username: string; role: string; p
 export async function POST(request: Request, context: { params: Promise<{ id: string }> }) {
   const session = await requireSession();
   if (!session) return denied();
+  if (session.role !== "doctor" && session.role !== "admin") return forbidden();
 
   const planId = await planIdFrom(context);
   if (!planId) return NextResponse.json({ message: "رقم الخطة غير صالح." }, { status: 400 });
 
   const doctorBlocked = await doctorBlockedForPlan(session, planId);
   if (doctorBlocked) return NextResponse.json({ message: doctorBlocked }, { status: 403 });
-  if (session.role !== "doctor" && !canHandleMoney(session.role)) return forbidden();
+  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canEditPlans"))) {
+    return staffRolePermissionDenied(session.role, "canEditPlans");
+  }
 
   let body: unknown;
   try { body = await readJsonBody(request, JSON_BODY_LIMIT_BYTES); } catch (error) { const bounded = bodyErrorResponse(error); if (bounded) return bounded;
@@ -200,13 +207,16 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
 export async function PATCH(request: Request, context: { params: Promise<{ id: string }> }) {
   const session = await requireSession();
   if (!session) return denied();
+  if (session.role !== "doctor" && session.role !== "admin") return forbidden();
 
   const planId = await planIdFrom(context);
   if (!planId) return NextResponse.json({ message: "رقم الخطة غير صالح." }, { status: 400 });
 
   const doctorBlocked = await doctorBlockedForPlan(session, planId);
   if (doctorBlocked) return NextResponse.json({ message: doctorBlocked }, { status: 403 });
-  if (session.role !== "doctor" && !canHandleMoney(session.role)) return forbidden();
+  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canEditPlans"))) {
+    return staffRolePermissionDenied(session.role, "canEditPlans");
+  }
 
   let body: unknown;
   try { body = await readJsonBody(request, JSON_BODY_LIMIT_BYTES); } catch (error) { const bounded = bodyErrorResponse(error); if (bounded) return bounded;
@@ -244,13 +254,16 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
 export async function DELETE(request: Request, context: { params: Promise<{ id: string }> }) {
   const session = await requireSession();
   if (!session) return denied();
+  if (session.role !== "doctor" && session.role !== "admin") return forbidden();
 
   const planId = await planIdFrom(context);
   if (!planId) return NextResponse.json({ message: "رقم الخطة غير صالح." }, { status: 400 });
 
   const doctorBlocked = await doctorBlockedForPlan(session, planId);
   if (doctorBlocked) return NextResponse.json({ message: doctorBlocked }, { status: 403 });
-  if (session.role !== "doctor" && !canHandleMoney(session.role)) return forbidden();
+  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canEditPlans"))) {
+    return staffRolePermissionDenied(session.role, "canEditPlans");
+  }
 
   const itemId = Number(new URL(request.url).searchParams.get("itemId"));
   if (!Number.isInteger(itemId) || itemId <= 0) {

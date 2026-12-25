@@ -13,10 +13,29 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
   if (!guard.ok) return guard.response;
   try {
     const planVisible = await canViewPlanItems(guard.session, patientId);
+    const reception = guard.session.role === "reception";
     const [cases, problems, plan] = await Promise.all([
-      listPatientCases(patientId), listPatientProblems(patientId),
+      listPatientCases(patientId), reception ? Promise.resolve([]) : listPatientProblems(patientId),
       planVisible ? listCasePlanItems(patientId) : Promise.resolve({ items: [], dependencies: [] }),
     ]);
+    if (reception) {
+      // Scheduling needs the case label, current status, responsible clinician
+      // and dependency result, not clinical findings, dental sites or notes.
+      return NextResponse.json({
+        cases: cases.map(row => ({
+          id:row.id,kind:row.kind,patientId:row.patientId,orthoCaseId:row.orthoCaseId,
+          specialty:row.specialty,title:row.title,responsiblePartyId:row.responsiblePartyId,
+          responsibleName:row.responsibleName,status:row.status,startedOn:row.startedOn,
+          completedAt:row.completedAt,itemsTotal:row.itemsTotal,itemsDone:row.itemsDone,
+        })),
+        problems: [],
+        items: plan.items.map(row=>({id:row.id,planId:row.planId,caseId:row.caseId,status:row.status,
+          doctorName:row.doctorName,priority:row.priority,sortOrder:row.sortOrder})),
+        dependencies: plan.dependencies.map(row=>({itemId:row.itemId,requiresItemId:row.requiresItemId,
+          requirement:row.requirement,met:row.met})),
+        planVisible,
+      }, {headers:{"Cache-Control":"private, no-store"}});
+    }
     return NextResponse.json({ cases, problems, items: plan.items, dependencies: plan.dependencies, planVisible });
   } catch {
     return json("تعذّر تحميل الحالات التخصصية.", 500);

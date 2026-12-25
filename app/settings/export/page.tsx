@@ -3,6 +3,7 @@
 import { useMemo, useState } from "react";
 import { clinicDateString } from "@/lib/schedule";
 import { CLINIC_ZONE_FALLBACK } from "@/lib/clinicZone";
+import { useSession } from "@/components/SessionProvider";
 
 /**
  * تصدير البيانات.
@@ -27,9 +28,40 @@ const TABLES: { key: string; label: string; dated: boolean; hint?: string }[] = 
 ];
 
 export default function ExportPage() {
+  const session = useSession();
+  const isVerifiedOwner = session?.isOwner === true && session?.role === "admin";
+  const canAccess =
+    session?.role === "admin" &&
+    (isVerifiedOwner || session.effectivePermissions?.canExportData !== false);
+
   const today = useMemo(() => clinicDateString(new Date(), CLINIC_ZONE_FALLBACK), []);
   const [from, setFrom] = useState(`${today.slice(0, 4)}-01-01`);
   const [to, setTo] = useState(today);
+
+  if (!canAccess) {
+    return (
+      <main className="mx-auto max-w-3xl p-4 pb-16" dir="rtl">
+        <section
+          data-testid="settings-subpage-denied"
+          role="alert"
+          className="mt-8 rounded-2xl border border-amber-200 bg-white p-6 text-right shadow-sm"
+        >
+          <h1 className="text-base font-black text-navy-950">غير مصرح بالوصول إلى النسخ والتصدير</h1>
+          <p className="mt-2 text-sm leading-relaxed text-slate-600">
+            هذه الشاشة محصورة بحساب الإدارة الذي يملك صلاحية التصدير فقط. عند الحاجة يرجى مراجعة مالك النظام.
+          </p>
+          <div className="mt-4">
+            <a
+              href="/settings"
+              className="inline-flex items-center rounded-xl bg-navy-950 px-4 py-2 text-xs font-bold text-white hover:bg-navy-800"
+            >
+              العودة إلى الإعدادات
+            </a>
+          </div>
+        </section>
+      </main>
+    );
+  }
 
   return (
     <main className="mx-auto max-w-3xl p-4 pb-24">

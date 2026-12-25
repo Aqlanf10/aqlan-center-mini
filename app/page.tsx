@@ -91,7 +91,13 @@ const LEVEL_BADGE: Record<WaitLevel, string> = {
 
 export default function FlowBoard() {
   const session = useSession();
-  const admin = isAdmin(session?.role);
+  const admin = isAdmin(session?.role) && session?.effectivePermissions?.canDeleteVisits !== false;
+  const canViewVisits = session?.effectivePermissions?.canViewVisits !== false;
+  const canCreateVisits = session?.role !== "assistant" && session?.effectivePermissions?.canCreateVisits !== false;
+  const canEditVisits = session?.role !== "assistant" && session?.effectivePermissions?.canEditVisits !== false;
+  const canViewAppointments = session?.role !== "assistant" && session?.effectivePermissions?.canViewAppointments !== false;
+  const canEditAppointments = session?.effectivePermissions?.canEditAppointments !== false && session?.effectivePermissions?.canViewAppointments !== false;
+  const canCreateAppointments = session?.effectivePermissions?.canCreateAppointments !== false && session?.effectivePermissions?.canViewAppointments !== false;
   const CHAIR_COUNT = useChairCount();
   const CLINIC_NAME = useClinicName();
   const clinicPhone = useSetting("clinic.phone");
@@ -256,7 +262,7 @@ export default function FlowBoard() {
   /* (LIVE-2) المرشّح يضيّق القوائم والعدّادات؛ أما إشغال الكراسي وتنبيه «كرسي فارغ ومريض
      ينتظر» فيبقيان على اليوم كله — حقيقة الصالة لا تتغيّر بما تختاره الشاشة. */
   const shown = useMemo(() => filterVisits(visits, filter), [visits, filter]);
-  const shownExpected = useMemo(() => filterAppointments(expected, filter), [expected, filter]);
+  const shownExpected = useMemo(() => canViewAppointments ? filterAppointments(expected, filter) : [], [expected, filter, canViewAppointments]);
   const showSection = (status: StatusFilter) => filter.status === "all" || filter.status === status;
   const waiting = useMemo(
     () => waitingRows(shown, now, {
@@ -275,7 +281,7 @@ export default function FlowBoard() {
       .sort((a, b) => (b.finishedAt ?? "").localeCompare(a.finishedAt ?? "")),
     [shown],
   );
-  const dayDoctors = useMemo(() => doctorsOfDay(visits, expected, doctorList), [visits, expected, doctorList]);
+  const dayDoctors = useMemo(() => doctorsOfDay(visits, canViewAppointments ? expected : [], doctorList), [visits, expected, doctorList, canViewAppointments]);
   const freeChair = useMemo(() => firstFreeChair(CHAIR_COUNT, visits), [visits]);
   /* الساعة الآن HH:MM من نفس `now` الذي تتقدّم به بقية الأرقام — فلا ساعتان على شاشة. */
   const arrivals = useMemo(
@@ -517,6 +523,7 @@ export default function FlowBoard() {
     }
   }, [justFinished, nextDate, nextTime, nextDuration, nextPhone, CLINIC_NAME, clinicPhone]);
 
+  if (!canViewVisits) return <main className="mx-auto max-w-4xl p-4" role="status">ليست لديك صلاحية عرض الزيارات.</main>;
   return (
     <main className="mx-auto max-w-5xl p-4 pb-24">
       {/*
@@ -644,7 +651,7 @@ export default function FlowBoard() {
             ["متأخرون", counters.late, "appointment"],
             ["لم يحضر", counters.noShow, "appointment"],
             ["ملغاة", counters.cancelled, "appointment"],
-          ] as const).map(([label, value, source]) => (
+          ] as const).filter(([, , source]) => source === "visit" || canViewAppointments).map(([label, value, source]) => (
             <div key={label} className={`rounded-xl px-1 py-1.5 ${source === "visit" ? "bg-slate-50" : "bg-sky-50"}`}
               title={source === "visit" ? "من زيارات اليوم" : "من مواعيد اليوم"}>
               <dt className="text-[10px] font-bold text-slate-500">{label}</dt>
@@ -666,9 +673,9 @@ export default function FlowBoard() {
         * تُعرض الفقرة حتى وهي فارغة: اختفاؤها عند الفراغ يجعل «لا مواعيد اليوم»
         * و«تعذّر التحميل» شيئًا واحدًا على الشاشة، وهما نقيضان في العمل.
         */}
-      <TomorrowCard />
+      {canViewAppointments ? <TomorrowCard /> : null}
 
-      <section className="mb-5 rounded-2xl border border-slate-200 bg-white p-4" aria-label="مُنتظَرو اليوم" hidden={filter.status !== "all"}>
+      {canViewAppointments ? <section className="mb-5 rounded-2xl border border-slate-200 bg-white p-4" aria-label="مُنتظَرو اليوم" hidden={filter.status !== "all"}>
         <div className="mb-3 flex items-center justify-between gap-2">
           <h2 className="text-sm font-bold">
             مُنتظَرون ({arrivals.length})
@@ -715,30 +722,30 @@ export default function FlowBoard() {
                       اتصال
                     </a>
                   ) : null}
-                  <button
+                  {canEditAppointments && canCreateVisits ? <button
                     type="button"
                     onClick={() => { void markArrived(row.id, row.patientId ?? null); }}
                     disabled={busy}
                     className="rounded-lg bg-brand-blue px-4 py-2 text-xs font-bold text-white disabled:opacity-50"
                   >
                     وصل
-                  </button>
-                  <button
+                  </button> : null}
+                  {canEditAppointments ? <button
                     type="button"
                     onClick={() => { void closeAppointment(row.id, row.patientName, "no_show"); }}
                     disabled={busy}
                     className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-bold text-slate-600 disabled:opacity-50"
                   >
                     لم يحضر
-                  </button>
-                  <button
+                  </button> : null}
+                  {canEditAppointments ? <button
                     type="button"
                     onClick={() => { void closeAppointment(row.id, row.patientName, "cancel"); }}
                     disabled={busy}
                     className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-bold text-slate-600 disabled:opacity-50"
                   >
                     إلغاء
-                  </button>
+                  </button> : null}
                   <a
                     href={`/appointments?date=${localToday()}`}
                     className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-bold text-slate-600"
@@ -751,9 +758,9 @@ export default function FlowBoard() {
             ))}
           </ul>
         )}
-      </section>
+      </section> : null}
 
-      <form onSubmit={addPatient} className="mb-5 rounded-2xl border border-slate-200 bg-white p-4">
+      {canCreateVisits ? <form onSubmit={addPatient} className="mb-5 rounded-2xl border border-slate-200 bg-white p-4">
         <h2 className="mb-3 text-sm font-bold">وصل مريض</h2>
         <div className="flex flex-wrap gap-2">
           <input
@@ -820,7 +827,7 @@ export default function FlowBoard() {
             </ul>
           </div>
         ) : null}
-      </form>
+      </form> : null}
 
       {notice ? (
         <p role="status" className="mb-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-2 text-xs font-bold text-amber-900">{notice}</p>
@@ -835,7 +842,7 @@ export default function FlowBoard() {
         يعني اختفاءه شهرين ثم شكواه أن العيادة لا تتابع. النافذة الوحيدة التي يُحجز
         فيها فعلًا هي وهو واقف أمام الاستقبال.
       */}
-      {justFinished ? (
+      {canCreateAppointments && justFinished ? (
         <section className="mb-5 rounded-2xl border-2 border-brand-blue bg-white p-4" aria-label="الجلسة القادمة">
           <h2 className="text-sm font-bold">الجلسة القادمة لـ {justFinished.patientName}</h2>
           <div className="mt-3 flex flex-wrap gap-1.5">
@@ -981,14 +988,14 @@ export default function FlowBoard() {
                     >
                       وثّق وأغلق
                     </a>
-                    <button
+                    {canEditVisits ? <button
                       onClick={() => finish(chair.occupant!)}
                       disabled={busy}
                       title="يُنهي الجلوس ويحرّر الكرسي فقط — التوثيق والتوقيع والفاتورة من «وثّق وأغلق»"
                       className="rounded-xl border border-slate-200 px-4 py-2 text-sm font-bold disabled:opacity-50"
                     >
                       أنهِ الجلوس
-                    </button>
+                    </button> : null}
                   </div>
                 </>
               ) : chair.calledFor ? (
@@ -1026,10 +1033,10 @@ export default function FlowBoard() {
                         {sinceCall === 0 ? "نُودي الآن" : `مضى على النداء ${minutesText(sinceCall)}`}
                       </p>
                       <ReadinessChip item={readiness.byVisit.get(visit.id)} visit={visit}
-                        state={readiness.state} canClear={readiness.canClear} busy={busy}
+                        state={readiness.state} canClear={canEditVisits && readiness.canClear} busy={busy}
                         onClear={clearReadiness} onRetry={reloadReadiness} />
                     </div>
-                    <div className="flex shrink-0 gap-1.5">
+                    {canEditVisits ? <div className="flex shrink-0 gap-1.5">
                       <button
                         onClick={() => seat(visit.id, visit.chair ?? 0)}
                         disabled={busy || !visit.chair}
@@ -1051,7 +1058,7 @@ export default function FlowBoard() {
                       >
                         لم يستجب
                       </button>
-                    </div>
+                    </div> : null}
                   </div>
                 </li>
               );
@@ -1092,11 +1099,11 @@ export default function FlowBoard() {
                       <p className="text-xs text-slate-500" dir="ltr">{row.visit.patientPhone}</p>
                     ) : null}
                     <ReadinessChip item={readiness.byVisit.get(row.visit.id)} visit={row.visit}
-                      state={readiness.state} canClear={readiness.canClear} busy={busy}
+                      state={readiness.state} canClear={canEditVisits && readiness.canClear} busy={busy}
                       onClear={clearReadiness} onRetry={reloadReadiness} />
                   </div>
                   <div className="flex shrink-0 items-center gap-1.5">
-                    {chairs.map((chair) => (
+                    {canEditVisits && chairs.map((chair) => (
                       <button
                         key={chair.chair}
                         onClick={() => call(row.visit.id, chair.chair)}
@@ -1153,7 +1160,7 @@ export default function FlowBoard() {
         {freeChair ? `الكرسي ${freeChair} جاهز` : "الكرسيان مشغولان"} · أُنجز اليوم: {summary.done}
       </p>
       </ReceptionHandoffs>
-      {arrivalPatient !== null ? (
+      {canEditAppointments && canCreateVisits && arrivalPatient !== null ? (
         <ArrivalPanel patientId={arrivalPatient} onClose={() => { setArrivalPatient(null); void load(false); }} />
       ) : null}
     </main>

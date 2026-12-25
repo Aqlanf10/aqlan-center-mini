@@ -10,6 +10,7 @@ export const RECEPTION_EDITOR_KEYS = [
   // 1. المرضى والملفات
   "canViewPatients",
   "canAddPatient",
+  "canEditPatient",
   "canEditPatientName",
   "canUploadXrays",
 
@@ -56,6 +57,14 @@ export const RECEPTION_EDITOR_KEYS = [
   // 10. الإعدادات والمساعد الذكي
   "canViewSettings",
   "canUseAiChat",
+
+  // التواصل والمهام والمتابعة
+  "canUseMessages",
+  "canUseTasks",
+  "canMarkRecall",
+  "canManageLabAccounting",
+  "canRecordPlanConsent",
+  "canLinkOrthoAgreement",
 ] as const;
 
 export type ReceptionEditorKey = (typeof RECEPTION_EDITOR_KEYS)[number];
@@ -83,7 +92,8 @@ export type ReceptionModuleId =
   | "reports"
   | "inventory"
   | "hr"
-  | "settings";
+  | "settings"
+  | "messages";
 
 export interface ReceptionModuleMeta {
   readonly id: ReceptionModuleId;
@@ -108,7 +118,7 @@ export const RECEPTION_MODULES: readonly ReceptionModuleMeta[] = Object.freeze([
   {
     id: "patients",
     titleAr: "المرضى والملفات",
-    subtitleAr: "عرض بطاقة المريض، فتح ملف جديد، تعديل الاسم فقط، ورفع المستندات الخارجية",
+    subtitleAr: "عرض بطاقة المريض، فتح ملف جديد، تعديل بيانات التواصل أو الاسم بتصريح مستقل، ورفع المستندات الخارجية",
   },
   {
     id: "appointments",
@@ -150,6 +160,7 @@ export const RECEPTION_MODULES: readonly ReceptionModuleMeta[] = Object.freeze([
     titleAr: "الموارد البشرية (تشغيلي)",
     subtitleAr: "دليل الإسناد وجداول الدوام وتسجيل الحضور والانصراف والإجازات",
   },
+  { id: "messages", titleAr: "الرسائل", subtitleAr: "المراسلات الداخلية للطاقم ضمن النطاق المسموح" },
   {
     id: "settings",
     titleAr: "الإعدادات والمساعد الذكي",
@@ -174,20 +185,31 @@ export const RECEPTION_PERMISSION_SPECS: readonly ReceptionPermissionSpec[] = Ob
     classicCapability: "patients.create",
     moduleId: "patients",
     labelAr: "إضافة مريض جديد",
-    descriptionAr: "فتح ملف مريض جديد بالبيانات الإدارية المعتمدة.",
+    descriptionAr: "فتح ملف مريض جديد بالبيانات الإدارية المعتمدة (لا يمنح تعديل ملف مريض قائم).",
     defaultGranted: true,
     serverRoutes: ["POST /api/patients"],
+  },
+  {
+    key: "canEditPatient",
+    classicCapability: "patients.edit",
+    moduleId: "patients",
+    labelAr: "تعديل بيانات التواصل والبيانات الإدارية للمريض",
+    descriptionAr: "تعديل الهاتف والعنوان وبيانات التواصل والبيانات الإدارية لملف مريض قائم بتصريح صريح من المالك.",
+    scopeNoteAr: "الهاتف والعنوان والبيانات الإدارية فقط — الاسم له صلاحية مستقلة، والسجل الطبي والتنبيه السريري محجوبان دائمًا",
+    defaultGranted: false,
+    prerequisites: ["canViewPatients"],
+    serverRoutes: ["PATCH /api/patients/[id]"],
   },
   {
     key: "canEditPatientName",
     classicCapability: "patients.edit",
     moduleId: "patients",
     labelAr: "تعديل اسم المريض فقط (دون السجل الطبي)",
-    descriptionAr: "تعديل الاسم الكامل للمريض من مسار الاستقبال الإداري فقط. تعديل الهاتف مؤجّل بقرار المالك.",
-    scopeNoteAr: "الاسم فقط — الهاتف والسجل الطبي محجوبان",
+    descriptionAr: "تعديل الاسم الكامل للمريض فقط دون تعديل الهاتف أو البيانات الإدارية أو السجل الطبي.",
+    scopeNoteAr: "الاسم فقط — الهاتف والبيانات الإدارية لهما صلاحية مستقلة، والسجل الطبي محجوب دائمًا",
     defaultGranted: false,
     prerequisites: ["canViewPatients"],
-    serverRoutes: ["GET/PATCH /api/patients/[id]/administrative-name"],
+    serverRoutes: ["GET/PATCH /api/patients/[id]/administrative-name", "PATCH /api/patients/[id] (fullName only)"],
   },
   {
     key: "canUploadXrays",
@@ -414,7 +436,7 @@ export const RECEPTION_PERMISSION_SPECS: readonly ReceptionPermissionSpec[] = Ob
     moduleId: "inventory",
     labelAr: "عرض أصناف المخزون والتنبيهات",
     descriptionAr: "الاطلاع على رصيد المواد السنية وتنبيهات الحد الأدنى (بلا قيمة مالية للمخزون).",
-    defaultGranted: true,
+    defaultGranted: false,
     serverRoutes: ["GET /api/inventory", "GET /api/inventory/[id]"],
   },
   {
@@ -423,7 +445,7 @@ export const RECEPTION_PERMISSION_SPECS: readonly ReceptionPermissionSpec[] = Ob
     moduleId: "inventory",
     labelAr: "إضافة وتعديل أصناف المخزون",
     descriptionAr: "تعريف بنود مخزون جديدة وتعديل الاسم والوحدة وحد الطلب.",
-    defaultGranted: true,
+    defaultGranted: false,
     prerequisites: ["canViewInventory"],
     serverRoutes: ["POST /api/inventory", "PATCH /api/inventory/[id]"],
   },
@@ -433,7 +455,7 @@ export const RECEPTION_PERMISSION_SPECS: readonly ReceptionPermissionSpec[] = Ob
     moduleId: "inventory",
     labelAr: "تسجيل حركات المخزون واستهلاك المواد",
     descriptionAr: "تسجيل إدخال وصرف المواد وطلبات الشراء المسموحة للاستقبال.",
-    defaultGranted: true,
+    defaultGranted: false,
     prerequisites: ["canViewInventory"],
     serverRoutes: ["POST /api/inventory/[id]/movements", "GET/POST /api/inventory/procurement"],
   },
@@ -445,7 +467,7 @@ export const RECEPTION_PERMISSION_SPECS: readonly ReceptionPermissionSpec[] = Ob
     moduleId: "hr",
     labelAr: "عرض دليل الطاقم وجداول الدوام",
     descriptionAr: "عرض قائمة الموظفين للإسناد وجداول الدوام دون رواتب أو عقود.",
-    defaultGranted: true,
+    defaultGranted: false,
     serverRoutes: ["GET /api/hr/directory", "GET /api/hr/schedules", "GET /api/hr/schedules/[id]"],
   },
   {
@@ -454,7 +476,7 @@ export const RECEPTION_PERMISSION_SPECS: readonly ReceptionPermissionSpec[] = Ob
     moduleId: "hr",
     labelAr: "تسجيل الحضور والانصراف والإجازات",
     descriptionAr: "تسجيل بصمة الحضور والانصراف وإدخال طلبات الإجازات وعرضها.",
-    defaultGranted: true,
+    defaultGranted: false,
     serverRoutes: ["GET/POST /api/hr/attendance", "GET/POST /api/hr/leaves", "GET /api/hr/leaves/[id]", "GET /api/hr/leaves/balances"],
   },
 
@@ -465,7 +487,7 @@ export const RECEPTION_PERMISSION_SPECS: readonly ReceptionPermissionSpec[] = Ob
     moduleId: "settings",
     labelAr: "عرض إعدادات العيادة الأساسية",
     descriptionAr: "قراءة إعدادات المركز وساعات العمل (دون صلاحية تعديل الإعدادات).",
-    defaultGranted: true,
+    defaultGranted: false,
     serverRoutes: ["GET /api/settings"],
   },
   {
@@ -476,6 +498,60 @@ export const RECEPTION_PERMISSION_SPECS: readonly ReceptionPermissionSpec[] = Ob
     descriptionAr: "السماح لموظف الاستقبال باستخدام المساعد الذكي وتأكيد الإجراءات المسموحة لدوره.",
     defaultGranted: false,
     serverRoutes: ["POST /api/ai/chat", "POST /api/ai/confirmation"],
+  },
+  {
+    key: "canUseMessages",
+    classicCapability: "messages.use",
+    moduleId: "messages",
+    labelAr: "استخدام رسائل الطاقم",
+    descriptionAr: "المحادثات والرسائل والمرفقات ضمن الوصول المسموح للمريض؛ لا يوسّع نطاق المرضى.",
+    defaultGranted: true,
+    serverRoutes: ["GET/POST/PATCH/DELETE /api/messages", "GET /api/messages/file/[id]", "GET /api/messages/voice/[id]"],
+  },
+  {
+    key: "canUseTasks",
+    classicCapability: "tasks.use",
+    moduleId: "hr",
+    labelAr: "استخدام المهام",
+    descriptionAr: "المهام المسموحة للدور مع حفظ حدود الإسناد والمشاركة القائمة.",
+    defaultGranted: true,
+    serverRoutes: ["GET/POST /api/tasks", "GET/PATCH /api/tasks/[id]", "POST /api/tasks/[id]/checklist", "POST /api/tasks/[id]/comments", "POST/DELETE /api/tasks/[id]/links", "GET/PATCH /api/tasks/[id]/lab-dispatch", "/print/hr/tasks"],
+  },
+  {
+    key: "canMarkRecall",
+    classicCapability: "recall.mark",
+    moduleId: "appointments",
+    labelAr: "تسجيل نتيجة المتابعة والاستدعاء",
+    descriptionAr: "تسجيل التواصل ونتيجة متابعة المريض ضمن صلاحيات العرض المسموحة.",
+    defaultGranted: true,
+    serverRoutes: ["POST /api/recall"],
+  },
+  {
+    key: "canManageLabAccounting",
+    classicCapability: "lab.accounting.manage",
+    moduleId: "lab",
+    labelAr: "عمليات تسوية أمر المعمل المسموحة للاستقبال",
+    descriptionAr: "تسوية أمر المعمل فقط ضمن حدود الدور وإذن تعديل أمر المعمل، دون كشف التكلفة أو صلاحيات مالية إضافية.",
+    defaultGranted: true,
+    serverRoutes: ["PATCH /api/lab/[id] (update_accounting/post/unpost)", "GET /api/settings?projection=lab-fx"],
+  },
+  {
+    key: "canRecordPlanConsent",
+    classicCapability: "plans.consent.record",
+    moduleId: "plans",
+    labelAr: "تسجيل موافقة المريض على خطة العلاج",
+    descriptionAr: "توثيق موافقة المريض على بنود خطة العلاج وقفل الاتفاق، وإضافة البنود المؤهلة إلى المخطط السني بحالة مخططة فقط وجدولة الأقساط الاختيارية؛ يتطلب إذن عرض الخطة وحساب المريض، ولا يمنح صلاحية تغيير التشخيص أو هوية الطبيب أو اعتماد إنجاز علاجي أو توقيع سريري أو اعتماد السيفالومتري.",
+    defaultGranted: true,
+    serverRoutes: ["POST /api/plans/[id]/consent"],
+  },
+  {
+    key: "canLinkOrthoAgreement",
+    classicCapability: "clinical.ortho.agreement.link",
+    moduleId: "plans",
+    labelAr: "ربط الاتفاق المالي بحالة التقويم",
+    descriptionAr: "ربط خطة مالية للمريض نفسه بحالة التقويم فقط، بإذن عرض الخطة وحساب المريض، دون أي تعديل سريري أو مالي آخر.",
+    defaultGranted: true,
+    serverRoutes: ["PATCH /api/ortho/[id] (planId only)"],
   },
 ]);
 
@@ -534,9 +610,9 @@ export const RECEPTION_DEFERRED_OR_BLOCKED_NOTES: readonly {
 }[] = Object.freeze([
   {
     classicKey: "patients.edit (phone)",
-    titleAr: "تعديل رقم هاتف المريض من الاستقبال",
-    statusAr: "مؤجّل بقرار المالك",
-    reasonAr: "القرار المعتمد يحصر تعديل الاستقبال في اسم المريض فقط (`canEditPatientName`)؛ تعديل الهاتف مؤجّل.",
+    titleAr: "تعديل رقم هاتف المريض والبيانات الإدارية من الاستقبال",
+    statusAr: "موقوف افتراضيًا — يتطلب منحًا صريحًا",
+    reasonAr: "لا يُمنح تلقائيًا مع إنشاء المريض (`canAddPatient`) ولا مع تعديل الاسم (`canEditPatientName`)؛ يتطلب منح صلاحية `canEditPatient` صراحةً من المالك، بينما يبقى السجل الطبي والتنبيه السريري محجوبين دائمًا.",
   },
   {
     classicKey: "clinical.xrays.view",

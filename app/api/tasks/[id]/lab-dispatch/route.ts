@@ -28,6 +28,9 @@ export async function GET(_request: Request, { params }: Context) {
   if (!ALLOWED_ROLES.has(session.role)) {
     return NextResponse.json({ message: "غير مصرّح بعرض إرساليات المهمة." }, { status: 403, headers: NO_STORE });
   }
+  if (!(await hasLiveStaffRolePermission(session, "canUseTasks"))) {
+    return staffRolePermissionDenied(session.role, "canUseTasks");
+  }
   if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canViewLabOrders"))) {
     return receptionPermissionDenied("canViewLabOrders");
   }
@@ -56,6 +59,9 @@ export async function PATCH(request: Request, { params }: Context) {
   }
   if (!isAdmin(session.role)) {
     return NextResponse.json({ message: "إدارة تفويض طباعة الإرسالية للمدير وحده." }, { status: 403, headers: NO_STORE });
+  }
+  if (!(await hasLiveStaffRolePermission(session, "canUseTasks"))) {
+    return staffRolePermissionDenied(session.role, "canUseTasks");
   }
   if (!(await hasLiveStaffRolePermission(session, "canEditLabOrders"))) {
     return staffRolePermissionDenied(session.role, "canEditLabOrders");

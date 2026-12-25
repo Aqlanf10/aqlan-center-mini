@@ -6,6 +6,7 @@ import { PARTY_AUDIT_FIELDS, auditChanges } from "@/lib/audit-diff";
 import { isAdmin } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
 import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
+import { adminPartyDirectoryProjection } from "@/lib/party-directory-access";
 
 export const dynamic = "force-dynamic";
 
@@ -63,8 +64,10 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
     const reason = typeof source.reason === "string" && source.reason.trim()
       ? source.reason.trim().slice(0, 300) : null;
     const before = await getParty(id);
-    if (before?.kind === "lab" && !(await hasLiveStaffRolePermission(session, "canManageLabDirectory"))) {
-      return staffRolePermissionDenied(session.role, "canManageLabDirectory");
+    if (!before) return NextResponse.json({ message: "الجهة غير موجودة." }, { status: 404 });
+    const grant = before.kind === "lab" ? "canManageLabDirectory" : "canEditFinanceSettings";
+    if (!(await hasLiveStaffRolePermission(session, grant))) {
+      return staffRolePermissionDenied(session.role, grant);
     }
     const updated = await updateParty(id, patch, {
       actor: session.username, actorRole: session.role, reason,
@@ -84,7 +87,8 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
         actor: session.username, actorRole: session.role,
       });
     }
-    return NextResponse.json(updated);
+    const project = await adminPartyDirectoryProjection(session);
+    return NextResponse.json(project(updated), { headers: { "Cache-Control": "private, no-store" } });
   } catch {
     return NextResponse.json({ message: "تعذّر حفظ التعديل." }, { status: 500 });
   }

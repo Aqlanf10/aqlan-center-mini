@@ -14,6 +14,7 @@ import { OWNER_CLINICIAN_BINDING_MIGRATION } from "./owner-clinician-binding-sch
 import { ORTHO_CEPH_SINGLE_CLINICIAN_MIGRATION } from "./ortho-ceph-single-clinician-schema";
 import { PATIENT_PORTAL_POLICIES_SQL, PATIENT_PORTAL_SECURITY_SQL } from "./patient-portal-security-schema";
 import { STAFF_REVOCATION_KEYS_EXTENSION_MIGRATION } from "./staff-revocation-keys-extension-schema";
+import { STAFF_REVOCATION_GOVERNANCE_KEYS_MIGRATION } from "./staff-revocation-governance-keys-schema";
 import { protectInventoryHistoryForReset } from "./inventory-domain/reset-protection";
 import { readInsuranceJournalEntries } from "./insurance-db";
 import { auditDoctorWrite, DoctorAuditUnavailable } from "./doctor-revocation-delivery";
@@ -2131,6 +2132,7 @@ export function ensureSchema(): Promise<void> {
         sql: PATIENT_PORTAL_POLICIES_SQL,
         checksum: checksumOf(PATIENT_PORTAL_POLICIES_SQL),
       },
+      STAFF_REVOCATION_GOVERNANCE_KEYS_MIGRATION,
     ]);
     await applyRuntimeMigrationFiles(getPool(), [{ version: "0067", name: "patient_appointment_history_index", filename: "0067_patient_appointment_history_index.sql", sql: PATIENT_APPOINTMENT_HISTORY_SQL, checksum: checksumOf(PATIENT_APPOINTMENT_HISTORY_SQL) }]);
 
@@ -6976,6 +6978,7 @@ export async function addLabOrderTracking(
 export async function createLabOrder(input: {
   patientId: number;
   session?: import("./auth").SessionPayload;
+  authorize?: (client: DbClient, operation: "create" | "create_directory") => Promise<boolean>;
   labName: string;
   labPhone: string | null;
   workType: string;
@@ -7018,6 +7021,7 @@ export async function createLabOrder(input: {
   const client = await getPool().connect();
   try {
     await client.query("BEGIN");
+    if (input.authorize && !(await input.authorize(client, "create"))) throw new Error("LAB_ORDER_CREATE_FORBIDDEN");
     if (input.session && !await (await import("./patient-access")).canAccessPatient(input.session, input.patientId, undefined, client, "nowait")) {
       throw new Error("LAB_PATIENT_SCOPE_DENIED");
     }
@@ -7033,6 +7037,7 @@ export async function createLabOrder(input: {
       if (pRes.rows[0]) {
         resolvedPartyId = pRes.rows[0].id;
       } else {
+        if (input.authorize && !(await input.authorize(client, "create_directory"))) throw new Error("LAB_DIRECTORY_CREATE_FORBIDDEN");
         const newPartyRes = await client.query<{ id: number }>(
           `INSERT INTO parties (name, kind, phone, currency, expense_account_code, payable_account_code, auto_post_journal)
            VALUES ($1, 'lab', $2, $3, '5101', '2101', true)
@@ -7308,12 +7313,16 @@ export async function updateLabOrderAccounting(
     exchangeRate?: number;
     actor?: string;
     actorRole?: string;
+    authorize?: (client: DbClient) => Promise<boolean>;
   },
 ): Promise<LabOrder | null> {
   await ensureSchema();
   const client = await getPool().connect();
   try {
     await client.query("BEGIN");
+    if (input.authorize && !(await input.authorize(client))) {
+      throw new Error("lab_order_accounting_forbidden");
+    }
     const { rows: orderRows } = await client.query<{
       id: number;
       party_id: number | null;
@@ -16058,10 +16067,24 @@ export async function updateUser(id: number, input: {
        password_hash    = COALESCE($5::text, password_hash),
        specialty        = COALESCE($6::text, specialty),
        branch           = COALESCE($7::text, branch),
-       permissions      = CASE WHEN $19::jsonb IS NOT NULL THEN (
-         CASE WHEN jsonb_typeof(NULLIF(permissions, '')::jsonb) = 'object'
-           THEN NULLIF(permissions, '')::jsonb ELSE '{}'::jsonb END || $19::jsonb
-       )::text ELSE COALESCE($8::text, permissions) END,
+       permissions      = CASE
+         WHEN $19::jsonb IS NOT NULL THEN (
+           CASE WHEN jsonb_typeof(NULLIF(permissions, '')::jsonb) = 'object'
+             THEN NULLIF(permissions, '')::jsonb ELSE '{}'::jsonb END
+           || ($19::jsonb - 'moduleVisibility')
+         )::text
+         WHEN $8::text IS NOT NULL THEN (
+           CASE WHEN jsonb_typeof(NULLIF($8::text, '')::jsonb) = 'object'
+             THEN (NULLIF($8::text, '')::jsonb - 'moduleVisibility')
+             ELSE '{}'::jsonb END
+           || CASE
+             WHEN jsonb_typeof(NULLIF(permissions, '')::jsonb) = 'object'
+               AND (NULLIF(permissions, '')::jsonb ? 'moduleVisibility')
+             THEN jsonb_build_object('moduleVisibility', NULLIF(permissions, '')::jsonb -> 'moduleVisibility')
+             ELSE '{}'::jsonb END
+         )::text
+         ELSE permissions
+       END,
        commission_config = CASE WHEN $10::boolean THEN NULL ELSE COALESCE($9::text, commission_config) END
      WHERE id = $1 AND (NOT $11::boolean OR (
        role = 'reception' AND permissions IS NOT DISTINCT FROM $12::text AND is_active = $13::boolean
@@ -22439,6 +22462,7 @@ export async function startVisitFromPlannedVisit(input: {
   plannedVisitId: number;
   actor: string;
   actorRole?: string;
+  authorizePatient?: (patientId: number, client: DbClient) => Promise<boolean>;
 }): Promise<Visit | null | { alreadyActive: true; visitId: number } | { appointmentConflict: true }> {
   await ensureSchema();
   const client = await getPool().connect();
@@ -22462,6 +22486,10 @@ export async function startVisitFromPlannedVisit(input: {
     );
     const planned = plannedRows[0];
     if (!planned) { await client.query("ROLLBACK"); return null; }
+    if (input.authorizePatient && !await input.authorizePatient(planned.patient_id, client)) {
+      await client.query("ROLLBACK");
+      return null;
+    }
 
     // Recheck without taking new appointment locks: a concurrent scheduling/retarget
     // operation may have committed while we waited for the plan. Retry via the API.
@@ -23416,6 +23444,428 @@ export async function recordDocument(input: {
 }
 
 /**
+ * فحص ما إذا كان المستند مرجعًا لتحليل سيفالو أو تحليل وجه سابق (أصلي أو في مساحة التقويم).
+ * يُستخدم لمنع استبدال أو إخفاء أو تغيير تصنيف أصل مرتبط بتحليل سابق حفاظًا على الإحداثيات والمعايرة.
+ */
+export async function documentHasAnalysisReference(
+  documentId: number,
+  client?: DbClient,
+): Promise<boolean> {
+  const runner = client ?? getPool();
+  const cephRef = await runner.query(
+    `SELECT 1 FROM ceph_analyses WHERE document_id = $1 AND status <> 'discarded' LIMIT 1`,
+    [documentId],
+  );
+  if (cephRef.rows.length > 0) return true;
+
+  const docToken = `doc-${documentId}`;
+  const docIdText = String(documentId);
+
+  const clinicalWsRef = await runner.query(
+    `SELECT 1
+       FROM ortho_clinical_workspaces
+      WHERE (
+        orthocore_case IS NOT NULL
+        AND jsonb_typeof(orthocore_case) = 'object'
+        AND (
+          EXISTS (
+            SELECT 1
+              FROM jsonb_array_elements(
+                CASE WHEN jsonb_typeof(orthocore_case->'analyses') = 'array'
+                     THEN orthocore_case->'analyses'
+                     ELSE '[]'::jsonb END
+              ) AS elem
+             WHERE jsonb_typeof(elem) = 'object'
+               AND (elem->>'linkedMediaId' = $1 OR elem->>'mediaId' = $1 OR elem->>'documentId' = $2)
+          )
+          OR EXISTS (
+            SELECT 1
+              FROM jsonb_array_elements(
+                CASE WHEN jsonb_typeof(orthocore_case->'frontalDrafts') = 'array'
+                     THEN orthocore_case->'frontalDrafts'
+                     ELSE '[]'::jsonb END
+              ) AS elem
+             WHERE jsonb_typeof(elem) = 'object'
+               AND (elem->>'linkedMediaId' = $1 OR elem->>'documentId' = $2)
+          )
+          OR EXISTS (
+            SELECT 1
+              FROM jsonb_array_elements(
+                CASE WHEN jsonb_typeof(orthocore_case->'facialDrafts') = 'array'
+                     THEN orthocore_case->'facialDrafts'
+                     ELSE '[]'::jsonb END
+              ) AS elem
+             WHERE jsonb_typeof(elem) = 'object'
+               AND (elem->>'linkedMediaId' = $1 OR elem->>'documentId' = $2)
+          )
+          OR EXISTS (
+            SELECT 1
+              FROM jsonb_array_elements(
+                CASE WHEN jsonb_typeof(orthocore_case->'miniFrontalDrafts') = 'array'
+                     THEN orthocore_case->'miniFrontalDrafts'
+                     ELSE '[]'::jsonb END
+              ) AS elem
+             WHERE jsonb_typeof(elem) = 'object'
+               AND (elem->>'documentId' = $2 OR elem->>'linkedMediaId' = $1)
+          )
+          OR EXISTS (
+            SELECT 1
+              FROM jsonb_array_elements(
+                CASE WHEN jsonb_typeof(orthocore_case->'miniFacialDrafts') = 'array'
+                     THEN orthocore_case->'miniFacialDrafts'
+                     ELSE '[]'::jsonb END
+              ) AS elem
+             WHERE jsonb_typeof(elem) = 'object'
+               AND (elem->>'documentId' = $2 OR elem->>'linkedMediaId' = $1)
+          )
+        )
+      )
+      OR (
+        approved_analyses IS NOT NULL
+        AND jsonb_typeof(approved_analyses) = 'array'
+        AND EXISTS (
+          SELECT 1
+            FROM jsonb_array_elements(
+              CASE WHEN jsonb_typeof(approved_analyses) = 'array'
+                   THEN approved_analyses
+                   ELSE '[]'::jsonb END
+            ) AS elem
+           WHERE jsonb_typeof(elem) = 'object'
+             AND (elem->>'documentId' = $2 OR elem->>'linkedMediaId' = $1 OR elem->>'mediaId' = $1)
+        )
+      )
+      OR (
+        facial_photo IS NOT NULL
+        AND jsonb_typeof(facial_photo) = 'object'
+        AND (
+          facial_photo->>'documentId' = $2
+          OR (jsonb_typeof(facial_photo->'frontal') = 'object' AND facial_photo->'frontal'->>'documentId' = $2)
+          OR (jsonb_typeof(facial_photo->'profile') = 'object' AND facial_photo->'profile'->>'documentId' = $2)
+          OR (jsonb_typeof(facial_photo->'smile') = 'object' AND facial_photo->'smile'->>'documentId' = $2)
+        )
+      )
+      LIMIT 1`,
+    [docToken, docIdText],
+  );
+  if (clinicalWsRef.rows.length > 0) return true;
+
+  const caseWsRef = await runner.query(
+    `SELECT 1
+       FROM ortho_case_workspaces w
+      WHERE (
+        w.workspace_json IS NOT NULL
+        AND jsonb_typeof(w.workspace_json) = 'object'
+        AND (
+          (jsonb_typeof(w.workspace_json->'ceph') = 'object'
+            AND (w.workspace_json->'ceph'->>'documentId' = $3 OR w.workspace_json->'ceph'->>'linkedMediaId' = $2))
+          OR EXISTS (
+            SELECT 1
+              FROM jsonb_array_elements(
+                CASE WHEN jsonb_typeof(w.workspace_json->'analyses') = 'array'
+                     THEN w.workspace_json->'analyses'
+                     ELSE '[]'::jsonb END
+              ) AS elem
+             WHERE jsonb_typeof(elem) = 'object'
+               AND (elem->>'linkedMediaId' = $2 OR elem->>'mediaId' = $2 OR elem->>'documentId' = $3)
+          )
+          OR EXISTS (
+            SELECT 1
+              FROM jsonb_array_elements(
+                CASE WHEN jsonb_typeof(w.workspace_json->'miniFrontalDrafts') = 'array'
+                     THEN w.workspace_json->'miniFrontalDrafts'
+                     ELSE '[]'::jsonb END
+              ) AS elem
+             WHERE jsonb_typeof(elem) = 'object'
+               AND (elem->>'documentId' = $3 OR elem->>'linkedMediaId' = $2)
+          )
+          OR EXISTS (
+            SELECT 1
+              FROM jsonb_array_elements(
+                CASE WHEN jsonb_typeof(w.workspace_json->'miniFacialDrafts') = 'array'
+                     THEN w.workspace_json->'miniFacialDrafts'
+                     ELSE '[]'::jsonb END
+              ) AS elem
+             WHERE jsonb_typeof(elem) = 'object'
+               AND (elem->>'documentId' = $3 OR elem->>'linkedMediaId' = $2)
+          )
+          OR EXISTS (
+            SELECT 1
+              FROM jsonb_array_elements(
+                CASE WHEN jsonb_typeof(w.workspace_json->'frontalDrafts') = 'array'
+                     THEN w.workspace_json->'frontalDrafts'
+                     ELSE '[]'::jsonb END
+              ) AS elem
+             WHERE jsonb_typeof(elem) = 'object'
+               AND (elem->>'documentId' = $3 OR elem->>'linkedMediaId' = $2)
+          )
+          OR EXISTS (
+            SELECT 1
+              FROM jsonb_array_elements(
+                CASE WHEN jsonb_typeof(w.workspace_json->'facialDrafts') = 'array'
+                     THEN w.workspace_json->'facialDrafts'
+                     ELSE '[]'::jsonb END
+              ) AS elem
+             WHERE jsonb_typeof(elem) = 'object'
+               AND (elem->>'documentId' = $3 OR elem->>'linkedMediaId' = $2)
+          )
+        )
+      )
+      OR (
+        (w.ceph_clinician_approved = TRUE OR w.diagnosis_approved = TRUE)
+        AND (
+          EXISTS (
+            SELECT 1
+              FROM ceph_analyses ca
+             WHERE ca.document_id = $1
+               AND (ca.id = w.ceph_study_id OR ca.patient_id = w.patient_id)
+          )
+          OR (
+            w.workspace_json IS NOT NULL
+            AND jsonb_typeof(w.workspace_json) = 'object'
+            AND EXISTS (
+              SELECT 1
+                FROM jsonb_array_elements(
+                  CASE WHEN jsonb_typeof(w.workspace_json->'media') = 'array'
+                       THEN w.workspace_json->'media'
+                       ELSE '[]'::jsonb END
+                ) AS elem
+               WHERE jsonb_typeof(elem) = 'object'
+                 AND (elem->>'id' = $2 OR elem->>'documentId' = $3)
+            )
+          )
+        )
+      )
+      LIMIT 1`,
+    [documentId, docToken, docIdText],
+  );
+  return caseWsRef.rows.length > 0;
+}
+
+/**
+ * فحص ما إذا كان المستند مرتبطًا بجلسة شدّ تقويم مقفلة/معتمدة في ortho_adjustment_locks
+ * سواء عبر patient_documents.adjustment_id أو عبر ألبوم صور الجلسة ortho_adjustment_photos.
+ */
+export async function documentHasLockedAdjustment(
+  documentId: number,
+  adjustmentId?: number | null,
+  client?: DbClient,
+): Promise<boolean> {
+  const runner = client ?? getPool();
+
+  if (typeof adjustmentId === "number" && Number.isSafeInteger(adjustmentId) && adjustmentId > 0) {
+    const directLock = await runner.query(
+      `SELECT 1
+         FROM ortho_adjustment_locks
+        WHERE adjustment_id = $1
+          AND locked = TRUE
+        LIMIT 1`,
+      [adjustmentId],
+    );
+    if (directLock.rows.length > 0) return true;
+  }
+
+  const photoLock = await runner.query(
+    `SELECT 1
+       FROM ortho_adjustment_photos p
+       JOIN ortho_adjustment_locks l ON l.adjustment_id = p.adjustment_id
+      WHERE p.document_id = $1
+        AND l.locked = TRUE
+      LIMIT 1`,
+    [documentId],
+  );
+  if (photoLock.rows.length > 0) return true;
+
+  if (adjustmentId === undefined) {
+    const docAdjLock = await runner.query(
+      `SELECT 1
+         FROM patient_documents d
+         JOIN ortho_adjustment_locks l ON l.adjustment_id = d.adjustment_id
+        WHERE d.id = $1
+          AND d.adjustment_id IS NOT NULL
+          AND l.locked = TRUE
+        LIMIT 1`,
+      [documentId],
+    );
+    if (docAdjLock.rows.length > 0) return true;
+  }
+
+  return false;
+}
+
+export async function updateDocumentClassification(input: {
+  id: number;
+  orthoCaseId?: number | null;
+  kind?: DocumentKind;
+  photoStage?: string | null;
+  photoView?: string | null;
+  title?: string;
+  takenOn?: string | null;
+  note?: string | null;
+  backfillWidth?: number | null;
+  backfillHeight?: number | null;
+  audit?: {
+    actor: string;
+    actorRole: string;
+    sourceIp?: string | null;
+    userAgent?: string | null;
+  };
+}): Promise<
+  | { ok: true; document: PatientDocument; before: Record<string, unknown>; after: Record<string, unknown> }
+  | { ok: false; status: 400 | 404 | 409; message: string }
+> {
+  await ensureSchema();
+  try {
+    return await withTransaction(getPool(), async (client) => {
+      const { rows } = await client.query<DocumentRow>(
+        `SELECT ${DOCUMENT_COLUMNS} FROM patient_documents WHERE id = $1 FOR UPDATE`,
+        [input.id],
+      );
+      const current = rows[0];
+      if (!current) {
+        return { ok: false as const, status: 404 as const, message: "المستند غير موجود." };
+      }
+      if (current.removed_at) {
+        return { ok: false as const, status: 409 as const, message: "المستند مخفيّ ولا يمكن تعديل تصنيفه." };
+      }
+
+      if (await documentHasLockedAdjustment(input.id, current.adjustment_id, client)) {
+        return {
+          ok: false as const,
+          status: 409 as const,
+          message: "هذا المرفق مرتبط بجلسة تقويم مقفلة/معتمدة ولا يمكن تعديل تصنيفه أو ربطه.",
+        };
+      }
+
+      const nextOrthoCaseId = input.orthoCaseId !== undefined ? input.orthoCaseId : current.ortho_case_id;
+      const nextKind = input.kind !== undefined ? input.kind : current.kind;
+      const nextPhotoStage = input.photoStage !== undefined ? input.photoStage : current.photo_stage;
+      const nextPhotoView = input.photoView !== undefined ? input.photoView : current.photo_view;
+      const nextTitle = input.title !== undefined && input.title.trim() ? input.title.trim().slice(0, 120) : current.title;
+      const nextTakenOn = input.takenOn !== undefined ? input.takenOn : (current.taken_on ? dateText(current.taken_on) : null);
+      const nextNote = input.note !== undefined ? (input.note?.trim() || null) : current.note;
+
+      // Never mix previous cases' images into another case silently.
+      if (
+        current.ortho_case_id !== null &&
+        nextOrthoCaseId !== current.ortho_case_id
+      ) {
+        return {
+          ok: false as const,
+          status: 409 as const,
+          message: "هذا المرفق مرتبط بحالة تقويم سابقة ولا يُنقل تلقائيًا إلى حالة أخرى منعًا لخلط صور الحالات.",
+        };
+      }
+
+      const structuralChange =
+        nextOrthoCaseId !== current.ortho_case_id ||
+        nextKind !== current.kind ||
+        nextPhotoStage !== current.photo_stage ||
+        nextPhotoView !== current.photo_view;
+
+      if (structuralChange && (await documentHasAnalysisReference(input.id, client))) {
+        return {
+          ok: false as const,
+          status: 409 as const,
+          message: "هذا المرفق مرتبط بتحليل سيفالو أو تحليل وجه سابق ولا يمكن تغيير ارتباطه أو تصنيفه حفاظًا على الإحداثيات والمعايرة.",
+        };
+      }
+
+      await validateDocumentAssociations(
+        {
+          patientId: current.patient_id,
+          visitId: current.visit_id,
+          orthoCaseId: nextOrthoCaseId,
+          adjustmentId: current.adjustment_id,
+          parentDocumentId: current.parent_document_id,
+        },
+        client,
+      );
+
+      // Non-destructive dimension backfill only when width/height were previously NULL.
+      const nextWidth =
+        current.width === null && typeof input.backfillWidth === "number" && input.backfillWidth > 0
+          ? input.backfillWidth
+          : current.width;
+      const nextHeight =
+        current.height === null && typeof input.backfillHeight === "number" && input.backfillHeight > 0
+          ? input.backfillHeight
+          : current.height;
+
+      const updated = await client.query<DocumentRow>(
+        `UPDATE patient_documents
+            SET ortho_case_id = $2,
+                kind = $3,
+                photo_stage = $4,
+                photo_view = $5,
+                title = $6,
+                taken_on = $7,
+                note = $8,
+                width = $9,
+                height = $10
+          WHERE id = $1
+          RETURNING ${DOCUMENT_COLUMNS}`,
+        [
+          input.id,
+          nextOrthoCaseId,
+          nextKind,
+          nextPhotoStage,
+          nextPhotoView,
+          nextTitle,
+          nextTakenOn,
+          nextNote,
+          nextWidth,
+          nextHeight,
+        ],
+      );
+
+      const updatedDoc = toDocument(updated.rows[0]);
+      const before = {
+        orthoCaseId: current.ortho_case_id,
+        kind: current.kind,
+        photoStage: current.photo_stage,
+        photoView: current.photo_view,
+        title: current.title,
+      };
+      const after = {
+        orthoCaseId: nextOrthoCaseId,
+        kind: nextKind,
+        photoStage: nextPhotoStage,
+        photoView: nextPhotoView,
+        title: nextTitle,
+      };
+
+      if (input.audit) {
+        await insertAuditRow(client, {
+          action: "document.classify",
+          entity: "patient_documents",
+          entityId: input.id,
+          entityLabel: updatedDoc.title,
+          details: {
+            المريض: current.patient_id,
+            قبل: before,
+            بعد: after,
+          },
+          actor: input.audit.actor,
+          actorRole: input.audit.actorRole,
+        });
+      }
+
+      return {
+        ok: true as const,
+        document: updatedDoc,
+        before,
+        after,
+      };
+    });
+  } catch (error) {
+    if (error instanceof DocumentAssociationError) {
+      return { ok: false, status: 400, message: error.message };
+    }
+    throw error;
+  }
+}
+
+/**
  * إخفاء مستند — لا محوه.
  *
  * السجل الطبي شهادة، ومن يمحو بصمت يمكن أن يمحو بعد شكوى. فيبقى الصف ويبقى
@@ -23428,6 +23878,18 @@ export async function removeDocument(input: {
   await ensureSchema();
   const reason = input.note.trim();
   if (reason.length < 3) return { ok: false, message: "اكتب سبب الإخفاء." };
+  if (await documentHasAnalysisReference(input.id)) {
+    return {
+      ok: false,
+      message: "هذا المرفق مرتبط بتحليل سيفالو أو تحليل وجه سابق ولا يمكن إخفاؤه أو استبداله حفاظًا على الإحداثيات والمعايرة.",
+    };
+  }
+  if (await documentHasLockedAdjustment(input.id)) {
+    return {
+      ok: false,
+      message: "هذا المرفق مرتبط بجلسة تقويم مقفلة/معتمدة ولا يمكن إخفاؤه أو استبداله.",
+    };
+  }
   const { rowCount } = await getPool().query(
     `UPDATE patient_documents SET removed_at = NOW(), removed_by = $2, removed_note = $3
       WHERE id = $1 AND removed_at IS NULL`,
@@ -30139,13 +30601,15 @@ async function writeOrthoSessionInTx(
   // Both authenticated entry points supply the session user ID. Check the
   // current account under the same transaction as the insert; a revoked right
   // is not cached in the signed session. Retries of existing rows do not write.
-  if (input.actorRole === "doctor") {
+  if (input.actorRole === "doctor" || (input.actorRole === "admin" && input.actorUserId !== undefined)) {
     if (!Number.isSafeInteger(input.actorUserId) || input.actorUserId! <= 0) {
       return { ok: false, reason: "adjustment_forbidden" };
     }
     const actor = await findUserByUsername(input.recordedBy, client);
-    if (!actor?.isActive || actor.id !== input.actorUserId || actor.role !== "doctor" ||
-        !actor.permissions || actor.permissions.blockOrthoDailyAdjustment === true) {
+    if (!actor?.isActive || actor.id !== input.actorUserId || actor.role !== input.actorRole ||
+        !actor.permissions || (input.actorRole === "doctor" && actor.permissions.blockOrthoDailyAdjustment === true) ||
+        !(await (await import("./staff-role-permissions-server")).hasLiveStaffRolePermission(
+          {userId: input.actorUserId!, username: input.recordedBy, role: input.actorRole}, "canRecordOrthoAdjustment", client))) {
       return { ok: false, reason: "adjustment_forbidden" };
     }
   }

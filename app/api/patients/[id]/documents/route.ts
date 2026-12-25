@@ -6,12 +6,13 @@ import {
 import { putFile, storageStatus } from "@/lib/files";
 import { imageSize } from "@/lib/imageSize";
 import { isAdmin } from "@/lib/roles";
-import { DEFAULT_MAX_BYTES, isDocumentKind, validateUpload } from "@/lib/storage";
+import { DEFAULT_MAX_BYTES, isDocumentKind } from "@/lib/storage";
 import { requireSession } from "@/lib/session";
 import { canAccessPatient } from "@/lib/patient-access";
 import { bodyErrorResponse, readBoundedFormData } from "@/lib/http-body";
 import { UPLOAD_BODY_LIMIT_BYTES } from "@/lib/security-limits";
-import { contentMatchesMimeType, SIGNATURE_MISMATCH_MESSAGE } from "@/lib/magic-bytes";
+import { resolveVerifiedUpload } from "@/lib/magic-bytes";
+import { verifyAndDecodeUploadedMedia } from "@/lib/image-decode";
 import { isClinicalOrthoBinaryExtension, validateClinicalOrthoBinaryUpload } from "@/lib/ortho-clinical-media-upload";
 import { CONSENT_RECORD_NOTE_LIMIT, DOCUMENT_NOTE_LIMIT, parseStoredConsent } from "@/lib/consent-record";
 
@@ -117,9 +118,16 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   const maxBytes = Number.isFinite(configured) && configured > 0
     ? Math.round(configured * 1024 * 1024) : DEFAULT_MAX_BYTES;
 
-  const check = validateUpload({ mimeType: file.type, sizeBytes: file.size, maxBytes });
-  const isClinicalBinaryCandidate = !check.ok && session.role !== "reception" && isClinicalOrthoBinaryExtension(file.name);
-  if (!check.ok && !isClinicalBinaryCandidate) return NextResponse.json({ message: check.message }, { status: 400 });
+  if (!Number.isFinite(file.size) || file.size <= 0) {
+    return NextResponse.json({ message: "الملف فارغ." }, { status: 400 });
+  }
+  if (file.size > maxBytes) {
+    return NextResponse.json(
+      { message: `الملف أكبر من الحدّ المسموح (${Math.max(1, Math.round(maxBytes / (1024 * 1024)))} ميغابايت).` },
+      { status: 400 },
+    );
+  }
+  const isClinicalBinaryCandidate = session.role !== "reception" && isClinicalOrthoBinaryExtension(file.name);
 
   const rawKind = form.get("kind");
   let kind = isDocumentKind(rawKind) ? rawKind : "other";
@@ -187,26 +195,45 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
       effectiveMimeType = binaryCheck.canonicalMime;
       kind = binaryCheck.kind;
     } else {
-      /* (P2/S9) بصمة المحتوى الفعلية (magic bytes): المُمَوّه يكتبه العميل —
-         البايتات لا تكذب. ملف يقول image/png ومحتواه تنفيذي/نص ⇒ رفض قبل
-         أي كتابة على القرص، والتخزين يبقى content-addressed كما هو. */
-      if (!contentMatchesMimeType(bytes, file.type)) {
+      /* (P2/S9 + unified content sniffing) التحقق من بصمة المحتوى الفعلية (magic bytes) قبل أي حفظ:
+         يقبل WebP/JPEG/PNG/BMP/TIFF/AVIF/HEIC/PDF الحقيقية حتى مع الامتداد المزدوج (.jpg.webp) أو
+         MIME عام/فارغ أو صورة مُعلنة كـ JPEG، ويخزنها بنوعها الموثّق الحقيقي، ويرفض الملفات المزيفة فورًا. */
+      const verified = resolveVerifiedUpload({ bytes, declaredMime: file.type, maxBytes });
+      if (!verified.ok) {
         await recordAudit({
           action: "document.upload.rejected_signature",
           entity: "patient_documents",
           entityId: String(patientId),
-          details: { declared_mime: file.type, size: bytes.length },
+          details: { declared_mime: file.type, file_name: file.name.slice(0, 80), size: bytes.length, reason: verified.reason },
           actor: session.username,
           actorRole: session.role,
         });
-        return NextResponse.json({ message: SIGNATURE_MISMATCH_MESSAGE }, { status: 400 });
+        return NextResponse.json({ message: verified.message }, { status: 400 });
       }
-      /* أبعاد الصورة من ترويسة الملف (من مستودع الوكيل الآخر) — بلا مكتبة:
-         التراكب والمقارنة يرسمان فوق الشععة فيحتاجان مقاسها، و`null` ليست عطلًا
-         فالمستندُ PDF لا أبعاد صورة له. */
-      dimensions = imageSize(bytes);
-      effectiveExtension = check.ok ? check.extension : "bin";
-      effectiveMimeType = file.type;
+      const decoded = await verifyAndDecodeUploadedMedia(bytes, verified.mimeType);
+      if (!decoded.ok) {
+        await recordAudit({
+          action: "document.upload.rejected_signature",
+          entity: "patient_documents",
+          entityId: String(patientId),
+          details: {
+            declared_mime: file.type,
+            detected_mime: verified.mimeType,
+            file_name: file.name.slice(0, 80),
+            size: bytes.length,
+            reason: "decode_failed",
+          },
+          actor: session.username,
+          actorRole: session.role,
+        });
+        return NextResponse.json({ message: decoded.message }, { status: 400 });
+      }
+      dimensions =
+        decoded.width !== null && decoded.height !== null
+          ? { width: decoded.width, height: decoded.height }
+          : imageSize(bytes);
+      effectiveExtension = verified.extension;
+      effectiveMimeType = verified.mimeType;
     }
     const stored = await putFile(bytes, effectiveExtension);
     const document = await recordDocument({

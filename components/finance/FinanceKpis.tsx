@@ -28,6 +28,8 @@ interface FinanceKpisProps {
   canReconcile?: boolean;
   canViewCommissions?: boolean;
   canViewReports?: boolean;
+  showShiftDetails?: boolean;
+  showPatientBalances?: boolean;
   activeTab: FinanceTab;
   onTabChange: (tab: FinanceTab) => void;
   baseCurrency: Currency;
@@ -57,6 +59,8 @@ export function FinanceKpis({
   canReconcile = canMutate,
   canViewCommissions = true,
   canViewReports = true,
+  showShiftDetails = true,
+  showPatientBalances = true,
   activeTab,
   onTabChange,
   baseCurrency,
@@ -95,7 +99,7 @@ export function FinanceKpis({
       id: "receivables",
       label: "الذمم والتحصيل والمعامل",
       icon: "👥",
-      badge: debtorsCount > 0 ? `${debtorsCount} مدين` : undefined,
+      badge: showPatientBalances && debtorsCount > 0 ? `${debtorsCount} مدين` : undefined,
     },
     {
       id: "commissions",
@@ -115,7 +119,7 @@ export function FinanceKpis({
   return (
     <div className="mb-6 space-y-4">
       {/* ١. بطاقات النبض المالي الحي الخمس */}
-      <section aria-label="مؤشرات النبض المالي الحي" className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+      {showShiftDetails ? <section aria-label="مؤشرات النبض المالي الحي" className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
         {/* بطاقة ١: النقد المتوقع بكل عملة، شاملًا العهدة الافتتاحية دون التحويلات */}
         <div
           onClick={() => onTabChange("cash")}
@@ -211,7 +215,7 @@ export function FinanceKpis({
         </div>
 
         {/* بطاقة ٤: مديونيات المرضى (AR) */}
-        <div
+        {showPatientBalances ? <div
           onClick={() => onTabChange("receivables")}
           className="group cursor-pointer rounded-2xl border border-blue-200/90 bg-gradient-to-br from-blue-50/90 via-white to-blue-50/50 p-3.5 shadow-xs transition-all hover:border-blue-400 hover:shadow-md"
         >
@@ -236,7 +240,7 @@ export function FinanceKpis({
           <span className="mt-2.5 block text-[11px] font-bold text-blue-700 group-hover:underline">
             تحصيل وأعمار الديون ↗
           </span>
-        </div>
+        </div> : null}
 
         {/* Signed net balances, not gross AP or clinical-order costs. */}
         {labBalanceState.phase !== "unavailable" ? <div
@@ -255,7 +259,7 @@ export function FinanceKpis({
             مراجعة أرصدة كل مختبر ↗
           </span>
         </div> : null}
-      </section>
+      </section> : null}
 
       {/* ٢. شريط الإجراءات السريعة البارزة */}
       {canCollect || canExpense || canShift || canReconcile ? <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-slate-200/80 bg-slate-900 p-2.5 text-white shadow-xs">

@@ -61,7 +61,7 @@ it("denies non-owner admins on /api/staff-access and central-only keys on legacy
           `/api/staff-access/${desk.id}`,
           h.sessions.admin,
           "PATCH",
-          JSON.stringify({ revision: rev, grants: { canViewInventory: false }, reason: "غير مخول" }),
+          JSON.stringify({ revision: rev, grants: { canViewInventory: true }, reason: "غير مخول" }),
         )
       ).status,
     ).toBe(403);
@@ -78,7 +78,7 @@ it("denies non-owner admins on /api/staff-access and central-only keys on legacy
           canPrintOwnReceipts: false,
           canUseAiChat: false,
           canCancelMistakenInvoices: false,
-          canViewInventory: false,
+          canViewInventory: true,
         },
       }),
     );
@@ -94,7 +94,7 @@ it("enforces all newly toggled Reception module permissions live on active HTTP 
   const pageErrors: string[] = [];
 
   try {
-    // Baseline: both synthetic reception accounts can access default opt-out routes
+    // Baseline: both synthetic reception accounts can access daily operational front-desk routes (200)
     for (const path of [
       "/api/patients",
       "/api/appointments?date=2026-12-18",
@@ -103,13 +103,32 @@ it("enforces all newly toggled Reception module permissions live on active HTTP 
       "/api/lab",
       `/api/invoices?patientId=${h.seeded.patientAId}`,
       "/api/report",
-      "/api/inventory",
-      "/api/hr/directory",
-      "/api/hr/attendance",
-      "/api/settings",
     ]) {
       expect((await authedGet(path, deskA.session)).status, `Baseline GET ${path} for deskA`).toBe(200);
       expect((await authedGet(path, deskB.session)).status, `Baseline GET ${path} for deskB`).toBe(200);
+    }
+
+    // Baseline: administrative modules (settings, inventory, HR directory & attendance) are denied by default (403)
+    for (const path of ["/api/inventory", "/api/hr/directory", "/api/hr/attendance", "/api/settings"]) {
+      expect((await authedGet(path, deskA.session)).status, `Default-denied GET ${path} for deskA`).toBe(403);
+      expect((await authedGet(path, deskB.session)).status, `Default-denied GET ${path} for deskB`).toBe(403);
+    }
+
+    // Explicit Owner grant on deskA enables administrative routes live (200) while peer deskB remains denied (403)
+    await db.query("UPDATE users SET permissions = $2 WHERE id = $1", [
+      deskA.id,
+      JSON.stringify({
+        canViewInventory: true,
+        canManageInventory: true,
+        canRecordInventoryMovements: true,
+        canViewHrDirectory: true,
+        canManageHrAttendance: true,
+        canViewSettings: true,
+      }),
+    ]);
+    for (const path of ["/api/inventory", "/api/hr/directory", "/api/hr/attendance", "/api/settings"]) {
+      expect((await authedGet(path, deskA.session)).status, `Granted GET ${path} for deskA`).toBe(200);
+      expect((await authedGet(path, deskB.session)).status, `Peer isolation GET ${path} for deskB`).toBe(403);
     }
 
     // Revoke selected multi-module permissions for deskA (keeping deskB untouched & keeping visits/lab untouched)
@@ -147,12 +166,13 @@ it("enforces all newly toggled Reception module permissions live on active HTTP 
     expect((await authedMutation("/api/shifts", deskA.session, "POST", "{}")).status).toBe(403);
     expect((await authedGet(`/api/patients/${h.seeded.patientAId}/documents`, deskA.session)).status).toBe(403);
 
-    // Unaffected capabilities for deskA remain 200, and peer deskB remains 200 everywhere
+    // Unaffected capabilities for deskA remain 200, and peer deskB keeps operational defaults (200) & admin defaults (403)
     expect((await authedGet("/api/visits", deskA.session)).status).toBe(200);
     expect((await authedGet("/api/lab", deskA.session)).status).toBe(200);
     expect((await authedGet("/api/patients", deskB.session)).status).toBe(200);
-    expect((await authedGet("/api/inventory", deskB.session)).status).toBe(200);
-    expect((await authedGet("/api/hr/directory", deskB.session)).status).toBe(200);
+    expect((await authedGet("/api/inventory", deskB.session)).status).toBe(403);
+    expect((await authedGet("/api/hr/directory", deskB.session)).status).toBe(403);
+    expect((await authedGet("/api/settings", deskB.session)).status).toBe(403);
 
     // Render /settings/users and /settings/staff-access in Playwright Chromium with zero uncaught page errors
     const context = await browser.newContext({ locale: "ar-YE", serviceWorkers: "block" });

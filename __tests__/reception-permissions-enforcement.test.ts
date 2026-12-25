@@ -150,7 +150,7 @@ describe("reception permissions server enforcement", () => {
     expect((await inventoryPost(jsonReq("http://localhost/api/inventory", "POST"))).status).toBe(403);
     expect((await hrDirectoryGet()).status).toBe(403);
     expect((await hrAttendanceGet(jsonReq("http://localhost/api/hr/attendance"))).status).toBe(403);
-    expect((await settingsGet()).status).toBe(403);
+    expect((await settingsGet(new Request("http://synthetic.invalid/api/settings"))).status).toBe(403);
   });
 
   it("refuses legacy /api/users/[id] mutations for central-only Reception permissions with 403", async () => {
@@ -189,7 +189,7 @@ describe("reception permissions server enforcement", () => {
           canPrintOwnReceipts: false,
           canUseAiChat: false,
           canCancelMistakenInvoices: false,
-          canViewInventory: false,
+          canViewInventory: true,
         },
       }),
     });

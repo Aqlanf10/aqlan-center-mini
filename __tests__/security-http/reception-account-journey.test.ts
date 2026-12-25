@@ -78,6 +78,7 @@ it("collects only the due installment, updates the patient balance and prints on
     expect((await opened).status()).toBe(201);
   }
   await page.goto(baseUrl + "/patients/" + patient);
+  await page.getByTestId("patient-tab-account").click();
   const before = await account();
   expect(before.balances.find((b: {currency:string}) => b.currency === "YER")).toMatchObject({ dueMinor: 100000, scheduledDueMinor: 10000 });
   expect(JSON.stringify(before)).not.toContain("9876543");
@@ -108,8 +109,9 @@ it("collects only the due installment, updates the patient balance and prints on
 
 it("uploads an external report and denies reception all tested image and clinic-total reads", async () => {
   await page.goto(baseUrl + "/patients/" + patient);
+  await page.getByTestId("patient-tab-documents").click();
   await page.locator('select[name=kind]').selectOption("report");
-  await page.locator('input[type=file]').setInputFiles({ name:"acceptance.pdf", mimeType:"application/pdf", buffer:Buffer.from("%PDF-1.4\nsynthetic\n%%EOF") });
+  await page.locator('input[type=file]').setInputFiles({ name:"acceptance.pdf", mimeType:"application/pdf", buffer:Buffer.from("%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n") });
   const uploaded = page.waitForResponse(r => r.url().endsWith("/documents") && r.request().method() === "POST");
   await page.getByRole("button", { name: "رفع المستند", exact:true }).click();
   const response = await uploaded;
@@ -123,9 +125,12 @@ it("uploads an external report and denies reception all tested image and clinic-
     const reply = await context.request.get(baseUrl + path, {timeout:10000});
     expect(reply.status(), path).toBe(403);
   }
-  for (const path of ["/print/shift/1", "/reports"]) {
+  for (const path of ["/print/shift/1", "/reports/daily-clinic"]) {
     expect((await context.request.get(baseUrl + path, { maxRedirects:0 })).status(), path).toBe(307);
   }
+  expect((await context.request.get(baseUrl + "/reports", { maxRedirects:0 })).status(), "/reports").toBe(200);
+  expect((await context.request.get(baseUrl + "/api/reports?report=monthly")).status(), "/api/reports?report=monthly").toBe(403);
+  expect((await context.request.get(baseUrl + "/api/reports?report=visits")).status(), "/api/reports?report=visits").toBe(200);
   const ownAccount = await context.request.get(`${baseUrl}/api/patients/${patient}/ledger?view=account`);
   expect(ownAccount.status()).toBe(200);
   const ledger = await ownAccount.json();
@@ -168,6 +173,7 @@ it("shows another issuer's payment in this patient's balance without offering or
   const row = (await account()).receipts.find((receipt: { id: number }) => receipt.id === id);
   expect(row).toMatchObject({ number: receiptNumber, canPrint: false });
   await page.goto(baseUrl + "/patients/" + patient);
+  await page.getByTestId("patient-tab-account").click();
   await page.getByText("الدفعات والسندات (2)").click();
   await page.getByText(receiptNumber, { exact: true }).waitFor();
   expect(await page.locator(`a[href^="/print/receipt/${id}?"]`).count()).toBe(0);

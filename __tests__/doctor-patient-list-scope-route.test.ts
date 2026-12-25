@@ -3,7 +3,7 @@ import type { SessionPayload } from "../lib/auth";
 
 // Mocked route calls only: no real accounts, database, app server, network or visits.
 const mocks = vi.hoisted(() => ({
-  session: vi.fn(), user: vi.fn(), search: vi.fn(), browse: vi.fn(),
+  session: vi.fn(), user: vi.fn(), search: vi.fn(), browse: vi.fn(), doctorOwnedPatientIds: vi.fn(),
   create: vi.fn(), settings: vi.fn(), locked: vi.fn(),
   audit: vi.fn(), opening: vi.fn(),
 }));
@@ -13,6 +13,7 @@ vi.mock("@/lib/db", () => ({
   findUserByUsername: mocks.user,
   searchPatients: mocks.search,
   browsePatients: mocks.browse,
+  doctorOwnedPatientIds: mocks.doctorOwnedPatientIds,
   createPatientWithDuplicateReview: mocks.create,
   getSettings: mocks.settings,
   isPeriodLocked: mocks.locked,
@@ -244,5 +245,35 @@ describe("GET patient listing parameter contracts", () => {
       today: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
     });
     expect(await response.json()).toMatchObject({ page: 0, pageSize: 25, filter: "all", sort: "recent", flag: "x".repeat(30) });
+  });
+});
+
+describe("patient browse redacts independent read permissions and prevents debt filter inference", () => {
+  it("keeps clinical rows but hides financial balances and next appointments when withdrawn", async () => {
+    const user={id:session.userId,username:session.username,role:"admin",isActive:true,permissions:{canViewPatients:true,canViewPatientPayments:false,canViewAppointments:false}};
+    mocks.session.mockResolvedValue({...session,role:"admin"});
+    mocks.user.mockResolvedValue(user);
+    const row={...rows[0],balances:[{currency:"YER",dueMinor:123}],nextAppointment:{date:"2026-12-25",time:"10:00"}};
+    mocks.browse.mockResolvedValue({rows:[row],total:1});
+    const response=await GET(request("browse"));expect(response.status).toBe(200);
+    const payload=await response.json();expect(payload.rows).toEqual(rows);
+    expect((await GET(new Request("http://test.invalid/api/patients?filter=debt"))).status).toBe(403);
+    expect((await GET(new Request("http://test.invalid/api/patients?filter=no_next"))).status).toBe(403);
+    expect(mocks.browse).toHaveBeenCalledTimes(1);
+    user.permissions.canViewPatientPayments=true;
+    const allowed=await(await GET(request("browse"))).json();
+    expect(allowed.rows[0].balances).toEqual(row.balances);
+  });
+  it("does not turn doctor all-patients read into all-patient finance scope",async()=>{
+    mocks.user.mockResolvedValue(currentDoctor({permissions:{canViewAllPatients:true,canViewPatientPayments:true}}));
+    const own={...rows[0],balances:[{currency:"YER",dueMinor:123}]};
+    const other={...own,id:92,fullName:"Synthetic other patient"};
+    mocks.browse.mockResolvedValue({rows:[own,other],total:2});
+    mocks.doctorOwnedPatientIds.mockResolvedValue(new Set([own.id]));
+    const output=await(await GET(request("browse"))).json();
+    expect(output.rows[0].balances).toEqual(own.balances);
+    expect(output.rows[1]).not.toHaveProperty("balances");
+    await GET(new Request("http://test.invalid/api/patients?filter=debt"));
+    expect(mocks.browse).toHaveBeenLastCalledWith(expect.objectContaining({doctorPartyId:7,filter:"debt"}));
   });
 });

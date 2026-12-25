@@ -2,6 +2,7 @@ import type { SessionPayload } from "./auth";
 import { findUserByUsername, type DbClient } from "./db";
 import { canAccessPatient } from "./patient-access";
 import { requireSession } from "./session";
+import { hasLiveStaffRolePermission } from "./staff-role-permissions-server";
 /** Newly authored after filesystem discontinuity. Requires fresh independent review. */
 export class AssessmentStoreFault extends Error {
   constructor(readonly status: number, readonly code: string, message: string) { super(message); }
@@ -31,11 +32,12 @@ export async function authorizeAssessment(client: DbClient, input: AssessmentOwn
   const actor = await findUserByUsername(session.username,client);
   if (!actor || !actor.isActive || actor.id !== session.userId || actor.role !== session.role
     || actor.username.toLowerCase() !== session.username.toLowerCase()) assessmentFail(401,"session_expired","تعذّر التحقق من الحساب الحالي.");
-  const clinicalWritable = session.role === "doctor" || session.role === "admin";
-  if (!clinicalWritable && session.role !== "reception") assessmentFail(403,"clinical_read_denied","عرض التقييم غير متاح لهذا الدور.");
+  const clinicalRole = session.role === "doctor" || session.role === "admin";
+  const clinicalWritable = clinicalRole && await hasLiveStaffRolePermission(session, "canDocumentClinicalVisit", client);
+  if (!clinicalRole && session.role !== "reception") assessmentFail(403,"clinical_read_denied","عرض التقييم غير متاح لهذا الدور.");
   if (write && !clinicalWritable) assessmentFail(403,"clinical_edit_denied","تدوين التقييم متاح للطبيب والمدير فقط.");
   if (!patient.rows[0]) assessmentFail(404,"patient_not_found","لم يُعثر على ملف المريض.");
-  if (!await canAccessPatient(session,input.patientId,undefined,client)) assessmentFail(403,"patient_access_denied","غير مصرّح لك بملف هذا المريض.");
+  if (!await canAccessPatient(session,input.patientId,undefined,client,undefined,undefined,write ? "write" : undefined)) assessmentFail(403,"patient_access_denied","غير مصرّح لك بملف هذا المريض.");
   const imagingVisible = await canAccessPatient(session,input.patientId,"canViewXrays",client);
   return { session,actorId:actor.id,actorName:actor.displayName,clinicalWritable,imagingVisible };
 }

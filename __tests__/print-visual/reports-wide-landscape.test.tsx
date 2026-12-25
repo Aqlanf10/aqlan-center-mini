@@ -44,6 +44,11 @@ beforeAll(async () => {
   mkdirSync(ROOT, { recursive: true });
   await ensureSchema();
   await q("SET TIME ZONE 'Asia/Aden'");
+  await q(
+    `INSERT INTO users (username, display_name, password_hash, role, is_active)
+     VALUES ('SYN-PRINT-OPERATOR', 'مشغل طباعة اختباري', 'test-hash', 'admin', true)
+     ON CONFLICT (username) DO UPDATE SET role = 'admin', is_active = true`,
+  );
   const shift = (await q("INSERT INTO cashier_shifts(opened_by) VALUES ('SYN-PRINT') RETURNING id")).rows[0].id;
   for (let index = 1; index <= count; index++) {
     const code = String(index).padStart(3, "0");

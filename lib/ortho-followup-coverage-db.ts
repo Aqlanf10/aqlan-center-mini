@@ -22,6 +22,7 @@ import {
 } from "./ortho-followup-coverage";
 import { canAccessPatient } from "./patient-access";
 import { revalidateSessionInTransaction } from "./session";
+import { hasLiveStaffRolePermission } from "./staff-role-permissions-server";
 
 type Runner = Pick<DbClient, "query">;
 type SourceRow = FollowupSourceIdentity & {
@@ -217,10 +218,15 @@ async function currentHead(db: Runner, caseId: number): Promise<Stored | null> {
   );
 }
 
-async function authorizeCurrentCase(client: DbClient, session: SessionPayload, caseId: number) {
+async function authorizeCurrentCase(client: DbClient, session: SessionPayload, caseId: number, write = false) {
   const active = await revalidateSessionInTransaction(session, client);
   if (!active || active.role !== "admin" || !positive(active.userId ?? 0)) {
     fail(403, "coverage_forbidden", "تغيّرت الجلسة أو لا تملك صلاحية اعتماد نطاق تغطية الاتفاق.");
+  }
+  if (!(await hasLiveStaffRolePermission(active, "canViewPlans", client)) ||
+      !(await hasLiveStaffRolePermission(active, "canViewPatientPayments", client)) ||
+      (write && !(await hasLiveStaffRolePermission(active, "canManageOrthoCoverage", client)))) {
+    fail(403, "coverage_forbidden", "لا تملك صلاحيات نطاق المتابعات الحالية.");
   }
   const current = (await client.query<{ patient_id: number }>("SELECT patient_id FROM ortho_cases WHERE id=$1", [caseId])).rows[0];
   if (!current) fail(404, "case_missing", "حالة التقويم غير موجودة.");
@@ -283,7 +289,9 @@ export async function readFollowupCoverage(input: {
   return withFinancialReadSnapshot(
     getPool(),
     async (db) => {
-      if (input.session.role !== "admin" || !(await canAccessPatient(input.session, input.patientId))) {
+      if (input.session.role !== "admin" || !(await canAccessPatient(input.session, input.patientId)) ||
+          !(await hasLiveStaffRolePermission(input.session, "canViewPlans")) ||
+          !(await hasLiveStaffRolePermission(input.session, "canViewPatientPayments"))) {
         fail(403, "coverage_forbidden", "اعتماد نطاق الاتفاق للإدارة فقط.");
       }
       const found = (
@@ -300,7 +308,7 @@ export async function readFollowupCoverage(input: {
         patientId: input.patientId,
         orthoCaseId: input.orthoCaseId,
         enabled,
-        canEdit: enabled && ["active", "retention"].includes(found[0].status),
+        canEdit: enabled && ["active", "retention"].includes(found[0].status) && await hasLiveStaffRolePermission(input.session, "canManageOrthoCoverage"),
         current: head ? project(head) : null,
         applicable:
           !!head && sources.some((r) => r.valid && matches(r, sourceOf(head)) && hash(r.snapshot) === head.source_fingerprint),
@@ -392,7 +400,7 @@ export async function appendFollowupCoverage(input: CoverageCommandInput) {
   let destroy = false;
   try {
     await client.query("BEGIN");
-    const { actor, currentPatientId } = await authorizeCurrentCase(client, input.session, input.orthoCaseId);
+    const { actor, currentPatientId } = await authorizeCurrentCase(client, input.session, input.orthoCaseId, true);
     if (!(await followupCoverageAvailable(client))) {
       fail(
         503,

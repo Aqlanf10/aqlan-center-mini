@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { LoginPhotoEditor } from "@/components/settings/LoginPhotoEditor";
 import { LOGIN_PHOTO_KEYS } from "@/lib/login-photo";
 import { DisplayVoicePreview } from "@/components/settings/DisplayVoicePreview";
@@ -24,7 +24,7 @@ import {
   type SettingCategory,
   type SettingDefinition,
 } from "@/lib/settings-definitions";
-import { canManageCategory, roleCan } from "@/lib/settings-permissions";
+import { canManageCategory, canReadSettingDefinition, roleCan, SETTINGS_READER_GRANT_KEYS } from "@/lib/settings-permissions";
 import {
   formatSettingValue,
   isDefaultSettingValue,
@@ -40,7 +40,12 @@ interface SettingsSnapshot {
   patientNumbering?: PatientNumberingSnapshot;
 }
 
-interface MePayload { role?: string | null; displayName?: string | null; }
+interface MePayload {
+  role?: string | null;
+  displayName?: string | null;
+  isOwner?: boolean;
+  effectivePermissions?: Record<string, boolean> | null;
+}
 
 interface ManualBackupPayload {
   ok?: boolean;
@@ -79,21 +84,30 @@ const CATEGORY_HELP: Partial<Record<SettingCategory, string>> = {
   backup: "سياسة النسخ الاحتياطي؛ لا تُكشف أسرار أو مفاتيح تشفير هنا.",
 };
 
-const SPECIALIZED_LINKS = [
-  ["/settings/appointment-services", "خدمات المواعيد وأنواع الزيارات"],
-  ["/settings/service-materials", "ربط الخدمات بالمواد"],
-  ["/settings/finance-expenses", "بنود وميزانيات المصروفات"],
-  ["/settings/material-rates", "نسب إهلاك المواد"],
-  ["/settings/laboratories", "المختبرات"],
-  ["/settings/lab-services", "دليل خدمات المختبر"],
-  ["/settings/lab-pricing", "تسعير المختبر"],
-  ["/settings/ortho-privacy", "خصوصية وصلاحيات التقويم"],
-  ["/settings/export", "النسخ والتصدير"],
-  ["/settings/reset", "إعادة الضبط (مسح البيانات التجريبية)"],
-  ["/settings/import", "استيراد مرضى المركز القديم"],
-  ["/settings/ai", "الذكاء الاصطناعي"],
-  ["/settings/messaging", "قنوات الرسائل: واتساب، الرسائل النصية، البريد"],
-  ["/settings/patient-portal", "إعدادات بوابة المرضى"],
+type SpecializedLinkRequirement =
+  | "operational"
+  | "finance"
+  | "labDirectory"
+  | "labServices"
+  | "labPricing"
+  | "export"
+  | "owner";
+
+const SPECIALIZED_LINKS: readonly (readonly [string, string, SpecializedLinkRequirement])[] = [
+  ["/settings/appointment-services", "خدمات المواعيد وأنواع الزيارات", "operational"],
+  ["/settings/service-materials", "ربط الخدمات بالمواد", "operational"],
+  ["/settings/finance-expenses", "بنود وميزانيات المصروفات", "finance"],
+  ["/settings/material-rates", "نسب إهلاك المواد", "finance"],
+  ["/settings/laboratories", "المختبرات", "labDirectory"],
+  ["/settings/lab-services", "دليل خدمات المختبر", "labServices"],
+  ["/settings/lab-pricing", "تسعير المختبر", "labPricing"],
+  ["/settings/ortho-privacy", "خصوصية وصلاحيات التقويم", "operational"],
+  ["/settings/export", "النسخ والتصدير", "export"],
+  ["/settings/reset", "إعادة الضبط (مسح البيانات التجريبية)", "owner"],
+  ["/settings/import", "استيراد مرضى المركز القديم", "operational"],
+  ["/settings/ai", "الذكاء الاصطناعي", "operational"],
+  ["/settings/messaging", "قنوات الرسائل: واتساب، الرسائل النصية، البريد", "operational"],
+  ["/settings/patient-portal", "إعدادات بوابة المرضى", "operational"],
 ] as const;
 
 function parseSettingsPayload(payload: Record<string, unknown>): SettingsSnapshot {
@@ -179,11 +193,36 @@ function SettingInput({ definition, value, onChange }: {
 export default function SettingsPage() {
   const router = useRouter();
   const session = useSession();
-  const categories = useMemo(() => visibleCategories(), []);
-  const [selectedCategory, setSelectedCategory] = useState<SettingCategory>(categories[0] ?? "general");
+  const [selectedCategory, setSelectedCategory] = useState<SettingCategory>("general");
   const [snapshot, setSnapshot] = useState<SettingsSnapshot>({ values: {}, versions: {}, secrets: {} });
   const [role, setRole] = useState<string | null>(null);
   const [displayName, setDisplayName] = useState<string | null>(null);
+  const [meIsOwner, setMeIsOwner] = useState<boolean>(false);
+  const [meEffectivePermissions, setMeEffectivePermissions] = useState<Record<string, boolean> | null>(null);
+  // Use the live access snapshot for the render; an old response cannot show
+  // sensitive settings after permission withdrawal.
+  const effectiveRole = session?.role ?? role;
+  const isAdminRole = effectiveRole === "admin";
+  const isVerifiedOwner = (session?.isOwner === true || (session?.isOwner === undefined && meIsOwner)) && isAdminRole;
+  const effectivePerms = session?.effectivePermissions ?? meEffectivePermissions;
+  const readerGrants = useMemo(
+    () => Object.fromEntries(SETTINGS_READER_GRANT_KEYS.map((key) => [key, isVerifiedOwner || effectivePerms?.[key] !== false])),
+    [isVerifiedOwner, effectivePerms],
+  );
+  const readerPolicy = JSON.stringify([effectiveRole, readerGrants]);
+  const allowedDefinitionKeys = useMemo(
+    () => new Set(searchDefinitions("").filter((definition) =>
+      (Object.hasOwn(snapshot.values, definition.key) || Object.hasOwn(snapshot.secrets, definition.key)) &&
+      canReadSettingDefinition(effectiveRole, definition, readerGrants)
+    ).map((definition) => definition.key)),
+    [snapshot.values, snapshot.secrets, effectiveRole, readerGrants],
+  );
+  const categories = useMemo(
+    () => visibleCategories().filter((category) =>
+      definitionsInCategory(category).some((definition) => allowedDefinitionKeys.has(definition.key))),
+    [allowedDefinitionKeys],
+  );
+  const [accessDenied, setAccessDenied] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [categoriesOpen, setCategoriesOpen] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -198,37 +237,79 @@ export default function SettingsPage() {
   const fetchSnapshot = useCallback(async (): Promise<SettingsSnapshot> => {
     const response = await fetch("/api/settings", { cache: "no-store" });
     const payload = await readJson(response);
+    if (response.status === 403) {
+      const deniedMsg = typeof payload.message === "string" ? payload.message : "ليس لديك صلاحية عرض الإعدادات.";
+      setAccessDenied(deniedMsg);
+      throw new Error(deniedMsg);
+    }
     if (!response.ok) throw new Error(typeof payload.message === "string" ? payload.message : "تعذّر تحميل الإعدادات.");
+    setAccessDenied(null);
     return parseSettingsPayload(payload);
   }, []);
 
+  const loadEpoch = useRef(0);
   const load = useCallback(async () => {
+    const epoch = ++loadEpoch.current;
     setLoading(true);
+    setAccessDenied(null);
     try {
-      const [nextSnapshot, meResponse] = await Promise.all([
-        fetchSnapshot(),
+      const [settingsResponse, meResponse] = await Promise.all([
+        fetch("/api/settings", { cache: "no-store" }),
         fetch("/api/auth/me", { cache: "no-store" }),
       ]);
-      const me = await readJson(meResponse) as MePayload;
+      const [settingsPayload, me] = await Promise.all([
+        readJson(settingsResponse),
+        readJson(meResponse) as Promise<MePayload>,
+      ]);
+      if (epoch !== loadEpoch.current) return;
+      if (meResponse.ok) {
+        setRole(typeof me.role === "string" ? me.role : null);
+        setDisplayName(typeof me.displayName === "string" ? me.displayName : null);
+        setMeIsOwner(me.isOwner === true);
+        setMeEffectivePermissions(
+          me.effectivePermissions && typeof me.effectivePermissions === "object"
+            ? me.effectivePermissions
+            : null,
+        );
+      }
+      if (settingsResponse.status === 403) {
+        setAccessDenied(
+          typeof settingsPayload.message === "string"
+            ? settingsPayload.message
+            : "ليس لديك صلاحية عرض الإعدادات.",
+        );
+        setError(null);
+        return;
+      }
       if (!meResponse.ok) throw new Error("تعذّر التحقق من صلاحيات المستخدم.");
-      setSnapshot(nextSnapshot);
-      setRole(typeof me.role === "string" ? me.role : null);
-      setDisplayName(typeof me.displayName === "string" ? me.displayName : null);
+      if (!settingsResponse.ok) {
+        throw new Error(
+          typeof settingsPayload.message === "string" ? settingsPayload.message : "تعذّر تحميل الإعدادات.",
+        );
+      }
+      setSnapshot(parseSettingsPayload(settingsPayload));
       setError(null);
     } catch (loadError) {
-      setError(loadError instanceof Error ? loadError.message : "تعذّر تحميل الإعدادات.");
+      if (epoch === loadEpoch.current) setError(loadError instanceof Error ? loadError.message : "تعذّر تحميل الإعدادات.");
     } finally {
-      setLoading(false);
+      if (epoch === loadEpoch.current) setLoading(false);
     }
-  }, [fetchSnapshot]);
+  }, []);
 
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => { void load(); }, [load, readerPolicy]);
+
+  useEffect(() => {
+    if (categories.length && !categories.includes(selectedCategory)) setSelectedCategory(categories[0]!);
+  }, [categories, selectedCategory]);
 
   const searchResults = useMemo(() => {
-    if (!query.trim()) return definitionsInCategory(selectedCategory);
+    if (!query.trim()) {
+      return definitionsInCategory(selectedCategory).filter((definition) => allowedDefinitionKeys.has(definition.key));
+    }
     const visible = new Set(categories);
-    return searchDefinitions(query).filter((definition) => visible.has(definition.category));
-  }, [categories, query, selectedCategory]);
+    return searchDefinitions(query).filter((definition) =>
+      visible.has(definition.category) && allowedDefinitionKeys.has(definition.key));
+  }, [categories, query, selectedCategory, allowedDefinitionKeys]);
 
   const openEditor = (definition: SettingDefinition, mode: EditMode) => {
     const current = snapshot.values[definition.key] ?? definition.defaultValue;
@@ -338,15 +419,117 @@ export default function SettingsPage() {
     }
   }, [backupRunning]);
 
-  const canViewHistory = roleCan(role, "settings.view_history");
+  const hasPerm = useCallback(
+    (key: string, fallback = false) => {
+      if (isVerifiedOwner) return true;
+      if (effectivePerms && typeof effectivePerms[key] === "boolean") {
+        return effectivePerms[key];
+      }
+      return fallback;
+    },
+    [isVerifiedOwner, effectivePerms],
+  );
+
+  const canViewSettings =
+    Boolean(effectiveRole) &&
+    roleCan(effectiveRole, "settings.view") &&
+    hasPerm("canViewSettings", true);
+  const canEditOperational = isAdminRole && hasPerm("canEditOperationalSettings", true);
+  const canEditFinance = isAdminRole && hasPerm("canEditFinanceSettings", true);
+  const canManageUsers = isAdminRole && hasPerm("canManageUsers", true);
+  const canViewAudit = isAdminRole && hasPerm("canViewAudit", true);
+  const canExportData = isAdminRole && hasPerm("canExportData", true);
+  const canManageLabDirectory = isAdminRole && hasPerm("canManageLabDirectory", true);
+  const canManageLabServices = isAdminRole && hasPerm("canManageLabServices", true);
+  const canManageLabPricing = isAdminRole && hasPerm("canManageLabPricing", true);
+  const canViewPlans = hasPerm("canViewPlans", effectiveRole === "doctor");
+  const canViewPlanTemplates = (isAdminRole && canViewSettings) || (effectiveRole === "doctor" && canViewPlans);
+
+  const canEditCategory = useCallback(
+    (category: SettingCategory) => {
+      if (!effectiveRole || !canManageCategory(effectiveRole, category)) return false;
+      if (effectiveRole === "admin") {
+        return category === "finance" ? canEditFinance : canEditOperational;
+      }
+      return false;
+    },
+    [effectiveRole, canEditFinance, canEditOperational],
+  );
+
+  useEffect(() => {
+    if (editor && (!allowedDefinitionKeys.has(editor.definition.key) || !canEditCategory(editor.definition.category))) {
+      setEditor(null);
+    }
+  }, [editor, allowedDefinitionKeys, canEditCategory]);
+
+  const canViewHistory =
+    isAdminRole && roleCan(effectiveRole, "settings.view_history") && canViewSettings && canViewAudit;
 
   const headerLinks = [
     { href: "/settings", label: "الإعدادات المركزية", current: true },
     ...(canViewHistory ? [{ href: "/settings/history", label: "سجل تغييرات الإعدادات" }] : []),
-    { href: "/settings/users", label: "المستخدمون والصلاحيات" },
-    ...((role === "admin" || role === "doctor") ? [{ href: "/settings/owner-setup", label: "إعداد حساب المالك" }] : []),
-    { href: "/settings/audit", label: "سجل التدقيق العام" },
+    ...(isAdminRole && canManageUsers ? [{ href: "/settings/users", label: "المستخدمون والصلاحيات" }] : []),
+    ...((effectiveRole === "admin" || effectiveRole === "doctor") ? [{ href: "/settings/owner-setup", label: "إعداد حساب المالك" }] : []),
+    ...(isAdminRole && canViewAudit ? [{ href: "/settings/audit", label: "سجل التدقيق العام" }] : []),
   ];
+
+  const visibleSpecializedLinks = useMemo(() => {
+    if (!isAdminRole) return [];
+    return SPECIALIZED_LINKS.filter(([, , req]) => {
+      switch (req) {
+        case "operational":
+          return canEditOperational;
+        case "finance":
+          return canEditFinance;
+        case "labDirectory":
+          return canManageLabDirectory;
+        case "labServices":
+          return canManageLabServices;
+        case "labPricing":
+          return canManageLabPricing;
+        case "export":
+          return canExportData;
+        case "owner":
+          return isVerifiedOwner;
+        default:
+          return false;
+      }
+    });
+  }, [
+    isAdminRole,
+    canEditOperational,
+    canEditFinance,
+    canManageLabDirectory,
+    canManageLabServices,
+    canManageLabPricing,
+    canExportData,
+    isVerifiedOwner,
+  ]);
+
+  if (!loading && (accessDenied || (effectiveRole && !canViewSettings))) {
+    return (
+      <main className="mx-auto max-w-3xl p-4 pb-16" dir="rtl">
+        <section
+          data-testid="settings-access-denied"
+          role="alert"
+          className="mt-8 rounded-2xl border border-amber-200 bg-white p-6 text-right shadow-sm"
+        >
+          <h1 className="text-base font-black text-navy-950">غير مصرح بعرض الإعدادات</h1>
+          <p className="mt-2 text-sm leading-relaxed text-slate-600">
+            {accessDenied ?? "ليس لديك صلاحية عرض إعدادات المركز حاليًا. عند الحاجة يرجى مراجعة مالك النظام."}
+          </p>
+          <div className="mt-4">
+            <Link
+              href="/"
+              className="inline-flex items-center rounded-xl bg-navy-950 px-4 py-2 text-xs font-bold text-white hover:bg-navy-800"
+            >
+              العودة إلى الشاشة الرئيسية
+            </Link>
+          </div>
+        </section>
+      </main>
+    );
+  }
 
   return (
     <main className="mx-auto max-w-7xl p-4 pb-16" dir="rtl">
@@ -355,10 +538,10 @@ export default function SettingsPage() {
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4">
         <div>
           <p className="text-sm font-black text-navy-950">{displayName ? `مرحبًا ${displayName}` : "إدارة إعدادات المركز"}</p>
-          <p className="mt-1 text-xs text-slate-500">{role && canManageCategory(role, "general") ? "يمكنك تعديل الفئات المصرح بها. التغييرات الحساسة تُسجّل مع سببها." : "عرض للقراءة فقط حسب صلاحيات حسابك."}</p>
+          <p className="mt-1 text-xs text-slate-500">{canEditOperational || canEditFinance ? "يمكنك تعديل الفئات المصرح بها. التغييرات الحساسة تُسجّل مع سببها." : "عرض للقراءة فقط حسب صلاحيات حسابك."}</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {session?.isOwner === true ? (
+          {isVerifiedOwner ? (
             <button
               type="button"
               onClick={() => setOwnerTrashOpen(true)}
@@ -368,7 +551,7 @@ export default function SettingsPage() {
               🗑️ سلة محذوفات المالك (30 يومًا)
             </button>
           ) : null}
-          <Link href="/settings/plan-templates" className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50">قوالب الخطط</Link>
+          {canViewPlanTemplates ? <Link href="/settings/plan-templates" className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50">قوالب الخطط</Link> : null}
           {canViewHistory ? <Link href="/settings/history" className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50">سجل التغييرات</Link> : null}
           <button type="button" onClick={() => void load()} className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50">تحديث</button>
         </div>
@@ -377,7 +560,7 @@ export default function SettingsPage() {
       {error ? <div role="alert" className="mb-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">{error}</div> : null}
       {success ? <div role="status" className="mb-4 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">{success}</div> : null}
 
-      {!loading && (role === "admin" || role === "doctor") ? (
+      {!loading && (effectiveRole === "admin" || effectiveRole === "doctor") ? (
         <OwnerIdentityCard
           onBindingChanged={() => void load()}
           onStatusLoaded={(ownerStatus) =>
@@ -411,7 +594,7 @@ export default function SettingsPage() {
                     aria-current={active ? "page" : undefined}
                     className={`flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-right text-xs font-bold transition ${active ? "bg-navy-950 text-white" : "bg-slate-50 text-slate-700 hover:bg-slate-100"}`}>
                     <span>{CATEGORY_LABEL[category]}</span>
-                    <span className={active ? "text-white/70" : "text-slate-400"}>{definitionsInCategory(category).length}</span>
+                    <span className={active ? "text-white/70" : "text-slate-400"}>{definitionsInCategory(category).filter((definition) => allowedDefinitionKeys.has(definition.key)).length}</span>
                   </button>
                 );
               })}
@@ -430,7 +613,7 @@ export default function SettingsPage() {
               <div className="grid gap-3 xl:grid-cols-2">
                 {searchResults.some((definition) => LOGIN_PHOTO_KEYS.some(key => key === definition.key)) ? (
                   <LoginPhotoEditor values={snapshot.values} versions={snapshot.versions}
-                    editable={Boolean(role && canManageCategory(role, "branding"))}
+                    editable={canEditCategory("branding")}
                     onSaved={(payload) => {
                       setSnapshot(current => current ? {
                         ...current,
@@ -442,12 +625,12 @@ export default function SettingsPage() {
                 ) : null}
                 {searchResults.some((definition) => CLINIC_HOURS_KEYS.some((key) => key === definition.key)) ? (
                   <ClinicHoursEditor values={snapshot.values} versions={snapshot.versions}
-                    editable={Boolean(role && canManageCategory(role, "hours"))}
+                    editable={canEditCategory("hours")}
                     onSaved={(payload) => { setSnapshot(parseSettingsPayload(payload)); router.refresh(); }} />
                 ) : null}
                 {searchResults.filter((definition) => !LOGIN_PHOTO_KEYS.some(key => key === definition.key) && !CLINIC_HOURS_KEYS.some((key) => key === definition.key)).map((definition) => {
                   const value = snapshot.values[definition.key] ?? definition.defaultValue;
-                  const editable = Boolean(role && canManageCategory(role, definition.category) && !definition.systemLocked);
+                  const editable = Boolean(canEditCategory(definition.category) && !definition.systemLocked);
                   const isDefault = definition.sensitivity === "secret" ? false : isDefaultSettingValue(definition, value);
                   return (
                     <article key={definition.key} aria-label={definition.label} className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
@@ -486,7 +669,7 @@ export default function SettingsPage() {
             )}
 
             {!query && selectedCategory === "patient_workflow" &&
-              (role === "admin" || role === "doctor") ? (
+              (effectiveRole === "admin" || effectiveRole === "doctor") ? (
                 <Link href="/settings/patient-numbering" className="mt-4 inline-block rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-bold text-brand-blue">
                   فتح صفحة ترقيم الملفات
                 </Link>
@@ -501,7 +684,7 @@ export default function SettingsPage() {
               />
             ) : !query &&
               selectedCategory === "patient_workflow" &&
-              (role === "admin" || role === "doctor") ? (
+              (effectiveRole === "admin" || effectiveRole === "doctor") ? (
               <div
                 data-testid="patient-numbering-locked-card"
                 className="mt-4 rounded-2xl border border-slate-200 bg-slate-50/80 p-4 text-xs text-slate-700"
@@ -519,7 +702,7 @@ export default function SettingsPage() {
               </div>
             ) : null}
 
-            {!query && selectedCategory === "backup" && canManageCategory(role, "backup") ? (
+            {!query && selectedCategory === "backup" && canManageCategory(role, "backup") && canEditOperational ? (
               <div className="mt-4 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="min-w-0">
@@ -557,7 +740,7 @@ export default function SettingsPage() {
               </div>
             ) : null}
 
-            {!query && selectedCategory === "reception" && canManageCategory(role, "reception") ? (
+            {!query && selectedCategory === "reception" && canEditCategory("reception") ? (
               <div className="mt-4 rounded-2xl border border-slate-200 bg-white p-4">
                 <h2 className="mb-2 text-sm font-black text-navy-950">إعلانات شاشة الصالة</h2>
                 <p className="mb-3 text-xs text-slate-500">الإعلانات سجلات مستقلة؛ الحقل النصّي القديم مقفل للقراءة حفاظًا على التوافق.</p>
@@ -577,13 +760,15 @@ export default function SettingsPage() {
         </div>
       )}
 
-      <section className="mt-6 rounded-2xl border border-slate-200 bg-white p-4">
-        <h2 className="text-sm font-black text-navy-950">إدارات متخصصة</h2>
-        <p className="mt-1 text-xs text-slate-500">هذه وحدات مستقلة وليست مفاتيح عامة؛ بقيت في شاشاتها المتخصصة بدل تحويل الإعدادات إلى محرر قاعدة بيانات.</p>
-        <div className="mt-3 flex flex-wrap gap-2">
-          {SPECIALIZED_LINKS.map(([href, label]) => <Link key={href} href={href} className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-100">{label}</Link>)}
-        </div>
-      </section>
+      {!loading && visibleSpecializedLinks.length > 0 ? (
+        <section className="mt-6 rounded-2xl border border-slate-200 bg-white p-4">
+          <h2 className="text-sm font-black text-navy-950">إدارات متخصصة</h2>
+          <p className="mt-1 text-xs text-slate-500">هذه وحدات مستقلة وليست مفاتيح عامة؛ بقيت في شاشاتها المتخصصة بدل تحويل الإعدادات إلى محرر قاعدة بيانات.</p>
+          <div className="mt-3 flex flex-wrap gap-2">
+            {visibleSpecializedLinks.map(([href, label]) => <Link key={href} href={href} className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-100">{label}</Link>)}
+          </div>
+        </section>
+      ) : null}
 
       {editor ? (
         <Modal labelledBy="setting-dialog-title" busy={saving} onClose={() => setEditor(null)}>

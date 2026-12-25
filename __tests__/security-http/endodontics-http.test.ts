@@ -42,8 +42,15 @@ beforeAll(async () => {
 afterAll(async () => { await db?.end(); });
 
 describe("ENDO-2 — permissions", () => {
-  it("reception reads but cannot open a treatment (Arabic 403); cashier/accountant are outside entirely", async () => {
-    expect((await authedGet(base(), h.sessions.reception)).status).toBe(200);
+  it("reception cannot read the clinical Endo record or open a treatment (Arabic 403); cashier/accountant are outside entirely", async () => {
+    const authorized = await authedGet(base(), h.sessions.doctorA);
+    expect(authorized.status).toBe(200);
+    expect(await authorized.json()).toMatchObject({ treatments: [] });
+    const reception = await authedGet(base(), h.sessions.reception);
+    expect(reception.status).toBe(403);
+    const receptionBody = await reception.json();
+    expect(receptionBody.message).toMatch(/[؀-ۿ]/);
+    expect(receptionBody).not.toHaveProperty("treatments");
     const denied = await send("reception", "POST", base(), { toothCode: 36, caseId });
     expect(denied.status).toBe(403);
     expect(await messageOf(denied)).toContain("يكتبها الطبيب");
@@ -121,7 +128,15 @@ describe("ENDO-2 — workflow over HTTP", () => {
     expect(frozen.status).toBe(409);
     expect(await messageOf(frozen)).toContain("بملحق");
 
-    const list = await (await authedGet(base(), h.sessions.reception)).json() as { treatments: { visits: { id: number; note: string }[] }[] };
+    const reception = await authedGet(base(), h.sessions.reception);
+    expect(reception.status).toBe(403);
+    const receptionBody = await reception.text();
+    expect(receptionBody).not.toContain("محدَّث");
+    expect(JSON.parse(receptionBody)).not.toHaveProperty("treatments");
+
+    const authorized = await authedGet(base(), h.sessions.doctorA);
+    expect(authorized.status).toBe(200);
+    const list = await authorized.json() as { treatments: { visits: { id: number; note: string }[] }[] };
     const endoVisitId = list.treatments[0].visits[0].id;
     expect(list.treatments[0].visits[0].note).toBe("محدَّث");
 

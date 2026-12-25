@@ -82,9 +82,25 @@ interface LabPricingState {
 const FILTERS: LabFilter[] = ["pending", "late", "outstanding", "unposted", "received", "all"];
 
 export default function LabPage() {
+  const session = useSession();
+  const keys = ["canViewLabOrders", "canCreateLabOrders", "canEditLabOrders", "canCancelLabOrders", "canViewCostPrices", "canCreateAppointments", "canViewSettings", "canManageLabDirectory", "canManageLabServices", "canManageLabPricing", "canManageLabAccounting", "canSetLabOrderCost", "canResolveLabExceptions"];
+  return <LabPageContent key={`${session?.username}:${session?.role}:${session?.isOwner}:${keys.map(key => session?.effectivePermissions?.[key] ?? "-").join(":")}:${session?.permissions?.canViewCostPrices ?? "-"}`} />;
+}
+function LabPageContent() {
   const clinicName = useClinicName();
   const session = useSession();
   const admin = isAdmin(session?.role);
+  const allowed = (key: string, fallback = true) => (admin && session?.isOwner === true) || (session?.effectivePermissions?.[key] ?? fallback);
+  const canView = !!session && ["admin", "doctor", "reception"].includes(session.role) && allowed("canViewLabOrders");
+  const canCreate = canView && allowed("canCreateLabOrders");
+  const canEdit = canView && allowed("canEditLabOrders");
+  const canCancel = admin && canEdit && allowed("canCancelLabOrders");
+  const canAccounting = canEdit && (admin || session?.role === "reception") && allowed("canManageLabAccounting");
+  // Existing doctor creation controls remain unchanged, but price lookup never
+  // fetches a protected price without the matching live read grant.
+  const canSpecifyAccounting = (admin || session?.role === "reception") && allowed("canManageLabAccounting");
+  const canSetOrderCost = session?.role === "doctor" ? allowed("canSetLabOrderCost") : canSpecifyAccounting;
+  const canReadPricing = admin ? allowed("canViewCostPrices") : session?.role === "doctor" && session?.permissions?.canViewCostPrices === true;
   // (TD-05) الأساس دستوري من الكود.
   const baseSettingValue: string = CLINIC_BASE_CURRENCY;
   const clinicPhone = useSetting("clinic.phone");
@@ -146,7 +162,7 @@ export default function LabPage() {
   const pricingSelectionKey = `${partyId}:${labServiceId}:${sentDate}`;
   const currentPricingState = pricingState?.selectionKey === pricingSelectionKey ? pricingState : null;
   const resolvedPricingInfo = currentPricingState?.resolved ?? null;
-  const pricingPending = Boolean(partyId && labServiceId && !currentPricingState);
+  const pricingPending = Boolean(canReadPricing && partyId && labServiceId && !currentPricingState);
   const hasManualCost = costEdited && cost.trim() !== "";
 
   // Dental Chart & Prescription Sheet Modals
@@ -224,7 +240,7 @@ export default function LabPage() {
 
   // Auto-resolve pricing when lab, service, and sentDate are selected
   useEffect(() => {
-    if (!partyId || !labServiceId) {
+    if (!canReadPricing || !partyId || !labServiceId) {
       setPricingState(null);
       return;
     }
@@ -268,7 +284,7 @@ export default function LabPage() {
     return () => {
       active = false;
     };
-  }, [partyId, labServiceId, sentDate, pricingSelectionKey]);
+  }, [canReadPricing, partyId, labServiceId, sentDate, pricingSelectionKey]);
 
   /* الكمية من نوع الخدمة: خدمة السن المفرد والجسر تُسعّران بالسنّ (سعر الوحدة ×
      عدد الأسنان المحددة)، والقوس الكامل والعمل العام وحدةٌ واحدة — «٣ أسنان
@@ -376,11 +392,11 @@ export default function LabPage() {
             dueDate,
             partyId: partyId ? Number(partyId) : undefined,
             labServiceId: labServiceId ? Number(labServiceId) : undefined,
-            cost: orderCost || undefined,
-            costCurrency: orderCost ? costCurrency : undefined,
+            cost: canSetOrderCost ? orderCost || undefined : undefined,
+            costCurrency: canSetOrderCost && orderCost ? costCurrency : undefined,
             /* الترحيل المحاسبي: بند المصروف وحالة الترحيل من النموذج. */
-            expenseCategoryId: formExpenseCategoryId ? Number(formExpenseCategoryId) : undefined,
-            isPosted: autoPostExpense,
+            expenseCategoryId: canSpecifyAccounting && formExpenseCategoryId ? Number(formExpenseCategoryId) : undefined,
+            isPosted: canSpecifyAccounting ? autoPostExpense : undefined,
           }),
         }),
       );
@@ -406,6 +422,8 @@ export default function LabPage() {
     [
       act,
       pricingPending,
+      canSpecifyAccounting,
+      canSetOrderCost,
       hasManualCost,
       patient,
       toothNumbers,
@@ -503,6 +521,8 @@ export default function LabPage() {
     return sortByUrgency(list, today);
   }, [feed.orders, filter, today, search]);
 
+  if (!canView) return <p role="alert" className="p-5">ليس لديك صلاحية عرض المعمل.</p>;
+
   return (
     <main className="mx-auto max-w-4xl p-4 pb-24">
       <PageHeader
@@ -528,7 +548,7 @@ export default function LabPage() {
           >
             🏷️ جدول التسعير ‹
           </a>
-          {!adding ? (
+          {canCreate && !adding ? (
             <button
               onClick={() => setAdding(true)}
               className="rounded-xl bg-brand-orange px-4 py-2 text-xs font-extrabold text-white shadow-xs hover:opacity-90"
@@ -553,7 +573,7 @@ export default function LabPage() {
       ) : null}
 
       {/* نموذج إضافة عمل مخبري جديد */}
-      {adding && (
+      {canCreate && adding && (
         <form onSubmit={submit} className="mb-5 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
           <div className="mb-3 flex items-center justify-between border-b border-slate-100 pb-3">
             <h2 className="text-xs font-extrabold text-navy-900">+ تسجيل عمل مخبري جديد مع التسعير الآلي</h2>
@@ -835,7 +855,7 @@ export default function LabPage() {
           </div>
 
           {/* التسعير والتكلفة مع إشعار السعر التلقائي */}
-          <div className="mt-3 rounded-xl border border-slate-100 bg-slate-50/70 p-3">
+          {(canSetOrderCost || canReadPricing || canSpecifyAccounting) ? <div className="mt-3 rounded-xl border border-slate-100 bg-slate-50/70 p-3">
             {selectedService ? (
               <p data-lab-pricing-scope className="mb-2 text-[11px] font-bold text-navy-900" dir="rtl">
                 نطاق الخدمة المسجّل: {selectedScopeMeta?.shortLabel ?? "غير محدد"}
@@ -864,7 +884,7 @@ export default function LabPage() {
                   </span>
                 </div>
               </div>
-            ) : partyId && labServiceId ? (
+            ) : canReadPricing && partyId && labServiceId ? (
               <div className="mb-2 flex items-center gap-1.5 rounded-lg bg-amber-50 border border-amber-200 p-2 text-[11px] text-amber-800 font-medium">
                 <span>ℹ️</span>
                 <span data-lab-pricing-status>
@@ -888,6 +908,7 @@ export default function LabPage() {
                 <input
                   type="number"
                   value={orderCost}
+                  disabled={!canSetOrderCost}
                   onChange={(e) => {
                     setCost(e.target.value);
                     manualCostRevision.current++;
@@ -905,6 +926,7 @@ export default function LabPage() {
                 <label className="mb-1 block text-[11px] font-bold text-slate-600">العملة</label>
                 <select
                   value={costCurrency}
+                  disabled={!canSetOrderCost}
                   onChange={(e) => {
                     setCost(orderCost);
                     setCostCurrency(e.target.value as Currency);
@@ -923,12 +945,13 @@ export default function LabPage() {
             </div>
 
             {/* ربط بند المصروفات المحاسبي */}
-            <div className="mt-3">
+            {canSpecifyAccounting ? <><div className="mt-3">
               <label className="mb-1 block text-[11px] font-bold text-slate-600">
                 بند المصروفات المرتبط (دليل الحسابات المالي)
               </label>
               <select
                 value={formExpenseCategoryId}
+                disabled={!canSpecifyAccounting}
                 onChange={(e) => setFormExpenseCategoryId(e.target.value)}
                 className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs outline-none focus:border-navy-800"
               >
@@ -946,6 +969,7 @@ export default function LabPage() {
                 <input
                   type="checkbox"
                   checked={autoPostExpense}
+                  disabled={!canSpecifyAccounting}
                   onChange={(e) => setAutoPostExpense(e.target.checked)}
                   className="w-4 h-4 rounded text-navy-800 focus:ring-navy-700"
                 />
@@ -958,6 +982,7 @@ export default function LabPage() {
               </span>
             </div>
 
+            </> : null}
             {hasManualCost ? (
               <p data-lab-manual-cost className="mt-2 text-[11px] font-bold text-slate-600">
                 التكلفة معدّلة يدوياً؛ لا تتغير مع عدد الأسنان.
@@ -971,7 +996,7 @@ export default function LabPage() {
                 </span>
               </div>
             )}
-          </div>
+          </div> : null}
 
           <div className="mt-4 flex justify-end gap-2">
             <button
@@ -1023,6 +1048,8 @@ export default function LabPage() {
       {/* لوحة قوائم المتابعة اليومية للحيازة والمطابقة */}
       <div className="mb-4">
         <LabOperationsQueuesPanel
+          mayResolve={canEdit}
+          mayResolveEscalated={canEdit && admin && allowed("canResolveLabExceptions")}
           onOpenCustodyDrawer={(id, staff) => {
             setCustodyStaff(staff);
             setCustodyOrderId(id);
@@ -1207,7 +1234,7 @@ export default function LabPage() {
                   {/* الإجراءات وتحديث الحالة وتنبيهات واتساب واستمارة المختبر */}
                   <div className="flex flex-wrap items-center gap-1.5">
                     {/* زر الربط المحاسبي ببنود المصروفات والترحيل المالي */}
-                    <button
+                    {canAccounting ? <button
                       type="button"
                       id={`lab-accounting-btn-${order.id}`}
                       onClick={() => setAccountingOrder(order)}
@@ -1228,10 +1255,10 @@ export default function LabPage() {
                           ? "معاينة وترحيل القيد"
                           : "ربط بالمصروفات"}
                       </span>
-                    </button>
+                    </button> : null}
 
-                    {session && ["admin", "doctor", "reception"].includes(session.role) && <button type="button" onClick={() => setClinicalOrder(order)} className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-bold">تصحيح الإرسالية</button>}
-                    {session && ["admin", "doctor", "reception"].includes(session.role) && <button type="button"
+                    {canEdit && <button type="button" onClick={() => setClinicalOrder(order)} className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-bold">تصحيح الإرسالية</button>}
+                    {canEdit && <button type="button"
                       onClick={() => setShadeOrder(order)} className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-bold">تعديل ألوان الأسنان</button>}
                     <button
                       type="button"
@@ -1254,7 +1281,7 @@ export default function LabPage() {
                     </button>
 
                     {/* رحلة المريض V2 (§١٩): الطلب غير المُرسل يُرسل أو يُلغى من هنا. */}
-                    {order.status === "needed" && (
+                    {canEdit && order.status === "needed" && (
                       <>
                         <button
                           type="button"
@@ -1275,7 +1302,7 @@ export default function LabPage() {
                       </>
                     )}
 
-                    {order.status === "sent" && (
+                    {canEdit && order.status === "sent" && (
                       <>
                         {/* المختبرات السنية V2: مراحل التصنيع تُرى كما يراها المعمل. */}
                         <button
@@ -1296,7 +1323,7 @@ export default function LabPage() {
                         </button>
                         {/* إلغاء الإرسالية المُرسَلة — سلطة المدير وحده (بوابة الخادم
                             تحرسها أيضًا، والزر لا يظهر لغيره أصلًا). */}
-                        {admin ? (
+                        {canCancel ? (
                           <button
                             type="button"
                             onClick={() => void cancelSubmission(order)}
@@ -1310,7 +1337,7 @@ export default function LabPage() {
                       </>
                     )}
 
-                    {order.status === "in_progress" && (
+                    {canEdit && order.status === "in_progress" && (
                       <>
                         <button
                           type="button"
@@ -1320,7 +1347,7 @@ export default function LabPage() {
                         >
                           ✓ تم الاستلام من المعمل
                         </button>
-                        {admin ? (
+                        {canCancel ? (
                           <button
                             type="button"
                             onClick={() => void cancelSubmission(order)}
@@ -1334,7 +1361,7 @@ export default function LabPage() {
                       </>
                     )}
 
-                    {order.status === "received" && (
+                    {canEdit && order.status === "received" && (
                       <>
                         <button
                           type="button"
@@ -1388,7 +1415,7 @@ export default function LabPage() {
                     )}
 
                     {/* The server additionally verifies accounting and dispatch history. */}
-                    {admin && order.status === "needed" && order.payableId == null ? (
+                    {canCancel && order.status === "needed" && order.payableId == null ? (
                       <button
                         type="button"
                         onClick={() => void removeOrder(order)}
@@ -1404,7 +1431,7 @@ export default function LabPage() {
                       entityId={order.id}
                       entityLabel={`${order.workType} (${order.labName}) — ${order.patientName}`}
                       onCompleted={() => void load(false)}
-                      onTriggerAlternative={() => void removeOrder(order)}
+                      onTriggerAlternative={canCancel ? () => void removeOrder(order) : undefined}
                     />
                   </div>
                 </div>
@@ -1434,6 +1461,8 @@ export default function LabPage() {
       )}
 
       <LabCustodyOperationsDrawer
+        mayResolve={canEdit}
+        mayResolveEscalated={canEdit && admin && allowed("canResolveLabExceptions")}
         orderId={custodyOrderId}
         staffDirectory={custodyStaff}
         onClose={() => setCustodyOrderId(null)}
@@ -1466,7 +1495,7 @@ export default function LabPage() {
       )}
 
       {/* نافذة الربط المحاسبي لتكلفة أمر المعمل ببنود المصروفات والترحيل النهائي */}
-      {accountingOrder && (
+      {canAccounting && accountingOrder && (
         <LabOrderAccountingModal
           order={accountingOrder}
           onClose={() => setAccountingOrder(null)}

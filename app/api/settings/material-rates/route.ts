@@ -1,25 +1,44 @@
 import { NextResponse } from "next/server";
 import { SETTINGS_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
-import { getSettings, listMaterialRates, setMaterialRate } from "@/lib/db";
+import { findUserByUsername, getSettings, listMaterialRates, setMaterialRate } from "@/lib/db";
 import { isAdmin } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import { parseRateBp } from "@/lib/materialRate";
 
 export const dynamic = "force-dynamic";
 
 /**
- * نسب إهلاك المواد لكل تخصص — قراءة للجميع، كتابةٌ للمدير وحده.
+ * نسب إهلاك المواد لكل تخصص — قراءة للمخوّلين، كتابةٌ للمدير وحده.
  * (من مستودع الوكيل الآخر.)
  *
- * والقراءة عامة للجلسات لأن النسبة يقرؤها الطبيب في تقرير عمولته — فلا تُدار
- * شاشة العمولات من مديرٍ وحده. أمّا الكتابة فهي قرارُ مالٍ يخصم من عمولات
- * الأطباء، فلا تُكتب إلا بيد المالك.
+ * والقراءة للطبيب والإدارة، لا تكفي صلاحية عرض الإعدادات الأساسية للاستقبال. أمّا الكتابة فهي
+ * قرارُ مالٍ يخصم من عمولات الأطباء، فلا تُكتب إلا بيد مدير يملك صلاحية الإعدادات المالية.
  */
 export async function GET() {
   const session = await requireSession();
   if (!session) {
     return NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
+  }
+  if (session.role === "admin") {
+    const [canEditFinanceSettings, canViewClinicFinance] = await Promise.all([
+      hasLiveStaffRolePermission(session, "canEditFinanceSettings"),
+      hasLiveStaffRolePermission(session, "canViewClinicFinance"),
+    ]);
+    if (!canEditFinanceSettings && !canViewClinicFinance) {
+      return staffRolePermissionDenied(session.role, "canViewClinicFinance");
+    }
+  } else if (session.role === "doctor") {
+    const [canViewSettings, user] = await Promise.all([
+      hasLiveStaffRolePermission(session, "canViewSettings"),
+      findUserByUsername(session.username).catch(() => null),
+    ]);
+    if (!canViewSettings && user?.permissions?.canViewCostPrices !== true) {
+      return staffRolePermissionDenied(session.role, "canViewSettings");
+    }
+  } else {
+    return NextResponse.json({ message: "نسب إهلاك المواد للإدارة والأطباء فقط." }, { status: 403 });
   }
   try {
     const settings = await getSettings();
@@ -39,6 +58,9 @@ export async function POST(request: Request) {
   }
   if (!isAdmin(session.role)) {
     return NextResponse.json({ message: "نسب إهلاك المواد للمدير وحده." }, { status: 403 });
+  }
+  if (!(await hasLiveStaffRolePermission(session, "canEditFinanceSettings"))) {
+    return staffRolePermissionDenied(session.role, "canEditFinanceSettings");
   }
 
   let body: Record<string, unknown>;

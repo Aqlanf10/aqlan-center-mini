@@ -8,6 +8,10 @@ import {PreviousBalanceFields} from "../components/PreviousBalanceFields";
 import {PATIENT_CREATE_RECHECK, PATIENT_CREATE_UNCERTAIN} from "../lib/patient-create-warning";
 
 const hooks = vi.hoisted(()=>({slots:[] as unknown[],cursor:0}));
+const access = vi.hoisted(()=>({canViewPatients:true,canAddPatient:true,canViewPatientPayments:true,canViewAppointments:true}));
+vi.mock("../components/SessionProvider",()=>({
+  useSession:()=>({username:"synthetic-reception",role:"reception",effectivePermissions:access}),
+}));
 vi.mock("react",async original=>{
   const react=await original<typeof import("react")>();
   const slot=(x:unknown)=>{const i=hooks.cursor++;if(!(i in hooks.slots))hooks.slots[i]=x;return i;};
@@ -56,6 +60,7 @@ const nameA="SYNTHETIC ONE",nameB="SYNTHETIC TWO",phone="967731234567";
 let props:Parameters<typeof QuickPatientModal>[0];
 beforeEach(()=>{
   hooks.cursor=0;hooks.slots=[];fetchMock.mockReset();
+  access.canViewPatients=true;access.canAddPatient=true;access.canViewPatientPayments=true;access.canViewAppointments=true;
   vi.stubGlobal("fetch",fetchMock);
   vi.stubGlobal("window",{alert:vi.fn()});
   props={isOpen:true,onClose:vi.fn(),onSuccess:vi.fn()};
@@ -230,4 +235,15 @@ it("invalidates the Quick Patient warning across modal close and reopen", async(
   expect(u.confirm()).toBeUndefined();
   await tap(old);
   expect(fetchMock).toHaveBeenCalledTimes(1);
+});
+
+it("hides the inline creation control and an already-open form after live grant withdrawal",()=>{
+  const page=()=>{hooks.cursor=0;return nodes(PatientsPage());};
+  const add=()=>page().find(e=>e.type==="button"&&words(e.props.children as ReactNode)==="+ مريض جديد");
+  tap(required(add()));
+  expect(page().some(e=>typeof e.type==="function"&&e.type.name==="NewPatientForm")).toBe(true);
+  access.canAddPatient=false;
+  expect(page().some(e=>typeof e.type==="function"&&e.type.name==="NewPatientForm")).toBe(false);
+  expect(add()).toBeUndefined();
+  expect(fetchMock).not.toHaveBeenCalled();
 });

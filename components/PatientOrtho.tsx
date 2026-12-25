@@ -284,7 +284,7 @@ function retireOwner(owner: OrthoOwner) {
   owner.assessments.clear();
 }
 function sessionScope(session: SessionInfo | null) {
-  return JSON.stringify(session ? [session.username, session.role, session.permissions ?? null] : null);
+  return JSON.stringify(session ? [session.username, session.role, session.permissions ?? null, session.effectivePermissions ?? null] : null);
 }
 function currentMutation(owner: OrthoOwner, operation: Mutation | null): operation is Mutation {
   return !!operation && owner.active && !owner.denied && operation.active && operation.draft.active
@@ -308,8 +308,9 @@ function beginRetryMutation(owner: OrthoOwner, draft: Draft, allowed: boolean): 
   return operation;
 }
 function mayUpload(session: SessionInfo | null) {
-  return !!session?.username?.trim() && (session.role === "admin" || session.role === "reception"
-    || (session.role === "doctor" && session.permissions?.canUploadXrays === true));
+  return !!session?.username?.trim() && session.effectivePermissions?.canViewPatients !== false && (session.role === "admin"
+    ? session.effectivePermissions?.canUploadXrays !== false
+    : session.role === "doctor" && (session.effectivePermissions?.canUploadXrays ?? session.permissions?.canUploadXrays) === true);
 }
 
 /** A draft belongs to the workspace, not to a temporary rendered view. */
@@ -445,8 +446,12 @@ function PatientOrthoWorkspace({ patientId, pendingAssessments, context, onConte
   const [openingAssessment, setOpeningAssessment] = useState<number | null>(null);
   const [recordingLegacy, setRecordingLegacy] = useState(false);
   const session = useSession();
-  const canRecordBaseline = session?.role === "doctor" || session?.role === "admin";
-  const pendingOrtho = canRecordBaseline ? (pendingAssessments ?? []).filter((row) =>
+  const clinicalRole = session?.role === "doctor" || session?.role === "admin";
+  const canManageCases = clinicalRole && session?.effectivePermissions?.canManageOrthoCases !== false;
+  const canMaintain = canManageCases && (session?.role !== "doctor" || session.permissions?.blockOrthoCaseMaintenance !== true);
+  const canRecordAdjustment = clinicalRole && session?.effectivePermissions?.canRecordOrthoAdjustment !== false && (session?.role !== "doctor" || session.permissions?.blockOrthoDailyAdjustment !== true);
+  const canRecordBaseline = canManageCases;
+  const pendingOrtho = clinicalRole ? (pendingAssessments ?? []).filter((row) =>
     row.patientId === patientId && row.specialty === "orthodontics") : [];
   const assessmentId = pendingOrtho.length === 1 ? pendingOrtho[0].id : null;
   const [adjusting, setAdjusting] = useState<number | null>(null);
@@ -546,8 +551,11 @@ function PatientOrthoWorkspace({ patientId, pendingAssessments, context, onConte
   const signVisitId = (savedCaseAvailable ? saved?.visitId : null) ?? unsignedTodayVisitId;
 
   const patch = async (id: number, body: Record<string, unknown>) => {
+    const allowed = Object.hasOwn(body, "responsibleDoctorId")
+      ? session?.role === "admin" && session.effectivePermissions?.canAssignOrthoDoctor !== false
+      : Object.hasOwn(body, "planId") || canMaintain;
     const draft = draftFor(owner, "case-patch");
-    const operation = beginMutation(owner, draft, currentCase(id));
+    const operation = beginMutation(owner, draft, currentCase(id) && allowed);
     if (!operation) return false;
     redrawMutation((value) => value + 1);
     try {
@@ -639,7 +647,7 @@ function PatientOrthoWorkspace({ patientId, pendingAssessments, context, onConte
       ) : null}
 
       {/* زر فتح حالة تقويم جديدة إن لم تكن هناك حالة قائمة */}
-      {!open ? (
+      {!open && canManageCases ? (
         <div className="rounded-2xl border border-dashed border-navy-300 bg-navy-50/50 p-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
@@ -857,7 +865,7 @@ function PatientOrthoWorkspace({ patientId, pendingAssessments, context, onConte
                         <CaseResponsibleDoctor
                           key={`${row.id}:${row.responsibleDoctorId ?? "none"}:${row.responsibleDoctorName ?? ""}`}
                           name={row.responsibleDoctorName}
-                          canAssign={live && session?.role === "admin" && Object.hasOwn(row, "responsibleDoctorId")}
+                          canAssign={live && session?.role === "admin" && session.effectivePermissions?.canAssignOrthoDoctor !== false && Object.hasOwn(row, "responsibleDoctorId")}
                           disabled={Boolean(owner.drafts.get("case-patch")?.busy || owner.drafts.get("case-patch")?.uncertain)}
                           onAssign={(doctorId) => patch(row.id, {
                             responsibleDoctorId: doctorId, expectedResponsibleDoctorId: row.responsibleDoctorId ?? null,
@@ -955,7 +963,7 @@ function PatientOrthoWorkspace({ patientId, pendingAssessments, context, onConte
                       })() : null}
 
                       {/* محدد المرحلة السريرية */}
-                      {live ? (
+                      {live && canMaintain ? (
                         <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3">
                           <p className="mb-2 text-[11px] font-extrabold text-slate-600">
                             المرحلة السريرية الحالية (انقر للتغيير):
@@ -983,7 +991,7 @@ function PatientOrthoWorkspace({ patientId, pendingAssessments, context, onConte
                       ) : null}
 
                       {/* زر ونموذج تسجيل الشدّة */}
-                      {live && (
+                      {live && canRecordAdjustment && (
                         <div>
                           {adjusting === row.id ? (
                             <AdjustmentForm
@@ -1263,7 +1271,7 @@ function PatientOrthoWorkspace({ patientId, pendingAssessments, context, onConte
                           </span>
                         </div>
 
-                        {live && (
+                        {live && canMaintain && (
                           <div className="rounded-xl bg-slate-50 p-3 border border-slate-200">
                             <p className="mb-2 text-xs font-bold text-slate-700">
                               اختر نوع المثبّت المسلّم للمريض:
@@ -1822,7 +1830,13 @@ export function AdjustmentForm({ caseRow, today, wires, patientId, onSaved, onEr
     pendingPhotoViewRef.current = "";
     const added: QueuedPhoto[] = [];
     for (const file of Array.from(files)) {
-      if (!file.type.startsWith("image/")) continue;
+      const mime = (file.type || "").toLowerCase();
+      const name = (file.name || "").toLowerCase();
+      const likelyImage =
+        mime.startsWith("image/") ||
+        ((mime === "" || mime === "application/octet-stream") &&
+          /\.(?:jpe?g|png|webp|bmp|tiff?|avif|heic|heif)$/i.test(name));
+      if (!likelyImage) continue;
       const preview = URL.createObjectURL(file); form.draft.urls.add(preview);
       added.push({ file, preview, view: preselectedView });
     }
@@ -1856,7 +1870,9 @@ export function AdjustmentForm({ caseRow, today, wires, patientId, onSaved, onEr
       if (form.editable()) onError("اختصر تفاصيل الجلسة إلى 300 حرف وما نُفّذ إلى 400 حرف لحفظ النص كاملاً.");
       return;
     }
-    const operation = form.begin(caseRow.status === "active" || caseRow.status === "retention");
+    const operation = form.begin((caseRow.status === "active" || caseRow.status === "retention") &&
+      form.session?.effectivePermissions?.canRecordOrthoAdjustment !== false &&
+      (form.session?.role !== "doctor" || form.session.permissions?.blockOrthoDailyAdjustment !== true));
     if (!operation) return;
     const submittedPhotos = [...queue];
     onError(null);
@@ -2774,7 +2790,8 @@ function OrthoStrategyPanel({ patientId, caseRow }: { patientId: number; caseRow
 function OrthoAssessmentPanelV2({ patientId, caseRow, sectionView }: { patientId: number; caseRow: OrthoCase; sectionView?: "interview" | "extraoral" | "intraoral" | "measurements" }) {
   const parent = useContext(OrthoOwnerContext)!;
   const session = useSession();
-  const canWrite = session?.role === "admin" || session?.role === "doctor";
+  const canWrite = (session?.role === "admin" || session?.role === "doctor") &&
+    (session?.effectivePermissions?.canDocumentClinicalVisit ?? session?.permissions?.canDocumentClinicalVisit) !== false;
   const [opened, setOpened] = useState(() => parent.assessments.has(caseRow.id));
   if (!opened) return <button type="button" className="mb-4 min-h-11 rounded-lg border px-3 py-2 text-sm"
     onClick={() => { if (parent.active && !parent.denied && parent.clinical) setOpened(true); }}>فتح التقييم السريري والقياسات</button>;

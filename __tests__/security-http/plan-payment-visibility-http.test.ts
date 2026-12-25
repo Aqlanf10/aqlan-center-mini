@@ -4,7 +4,7 @@ import { chromium, type Browser, type Locator, type Route } from "playwright";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { hashPassword } from "../../lib/auth";
 import { DEFAULT_DOCTOR_PERMISSIONS } from "../../lib/doctor-permissions";
-import { authedGet, baseUrl, harness, loginStaff } from "./_server";
+import { authedGet, authedMutation, baseUrl, harness, loginStaff } from "./_server";
 
 // Remote CI only: real built routes, session, proxy and synthetic PostgreSQL
 // receipt/refund fixtures. Browser writes and external requests are blocked.
@@ -201,11 +201,24 @@ describe("plan receipt visibility over actual authenticated HTTP", () => {
       expect(writes).toEqual([]); expect(external).toEqual([]); expect(errors).toEqual([]);
     } finally { await context.close(); }
   }, 90_000);
-  it.each([1280, 390])("retires collections on refresh/denial and rejects a late old read at %ipx", async (width) => {
+  it("financial payment visibility does not authorize a doctor to lock the agreement", async () => {
+    const before = await db.query("SELECT * FROM treatment_plans WHERE id=$1", [planId]);
+    const refusal = await authedMutation(`/api/plans/${planId}/consent`, granted, "POST", JSON.stringify({ note: "Synthetic unauthorized consent", count: 0 }));
+    expect(refusal.status).toBe(403);
+    expect((await db.query("SELECT * FROM treatment_plans WHERE id=$1", [planId])).rows).toEqual(before.rows);
+  });
+
+  it.each([
+    { width: 1280, role: "doctor" }, { width: 390, role: "doctor" },
+    { width: 1280, role: "admin" }, { width: 390, role: "admin" },
+  ] as const)("retires collections on refresh/denial and rejects a late old read at $width px as $role", async ({ width, role }) => {
     await globalView("true");
-    const authorized = await response(patientPath(), granted);
+    // Only administration/reception can record financial agreement consent;
+    // this doctor retains the original payment-read and clinical-draft journey.
+    const actor = role === "admin" ? h.sessions.admin : granted;
+    const authorized = await response(patientPath(), actor);
     const context = await browser.newContext({ viewport: { width, height: width === 390 ? 844 : 1000 }, locale: "ar-YE", serviceWorkers: "block" });
-    const [name, ...value] = granted.cookie.split("=");
+    const [name, ...value] = actor.cookie.split("=");
     await context.addCookies([{ name, value: value.join("="), url: baseUrl }]);
     let mode: "live" | "held" | "denied" = "live";
     const held: Route[] = []; const writes: string[] = []; const external: string[] = []; const errors: string[] = [];
@@ -245,8 +258,14 @@ describe("plan receipt visibility over actual authenticated HTTP", () => {
       // These actual nested component inputs must survive ordinary same-owner
       // focus revalidation. No submission is made.
       await content.getByLabel("أسطح البند", { exact: true }).fill("MO");
-      await content.getByRole("button", { name: "سجّل موافقة المريض — ويُقفل الاتفاق", exact: true }).click();
-      await content.getByLabel("كيف وُثّقت الموافقة").fill("Synthetic unsaved consent draft");
+      const consentButton = content.getByRole("button", { name: "سجّل موافقة المريض — ويُقفل الاتفاق", exact: true });
+      if (role === "admin") {
+        await consentButton.click();
+        await content.getByLabel("كيف وُثّقت الموافقة").fill("Synthetic unsaved consent draft");
+      } else {
+        expect(await consentButton.count()).toBe(0);
+        expect(await content.getByLabel("كيف وُثّقت الموافقة").count()).toBe(0);
+      }
       mode = "held";
       await page.evaluate(() => window.dispatchEvent(new Event("focus")));
       await expect.poll(() => held.length).toBeGreaterThan(0);
@@ -254,9 +273,13 @@ describe("plan receipt visibility over actual authenticated HTTP", () => {
       expect(await content.getByText("المدفوع لهذه الخطة", { exact: true }).count()).toBe(0);
       expect(await content.getByRole("button", { name: "تحصيل قسط", exact: true }).count()).toBe(0);
       expect(await content.getByLabel("أسطح البند", { exact: true }).inputValue()).toBe("MO");
-      expect(await content.getByLabel("كيف وُثّقت الموافقة").inputValue()).toBe("Synthetic unsaved consent draft");
-      // This owning doctor can view payments but cannot issue financial entries.
-      expect(await content.getByTestId("plans-open-treatment-entry").count()).toBe(0);
+      if (role === "admin") {
+        expect(await content.getByLabel("كيف وُثّقت الموافقة").inputValue()).toBe("Synthetic unsaved consent draft");
+      } else {
+        expect(await content.getByLabel("كيف وُثّقت الموافقة").count()).toBe(0);
+        // This owning doctor can view payments but cannot issue financial entries.
+        expect(await content.getByTestId("plans-open-treatment-entry").count()).toBe(0);
+      }
       expect(await content.innerText()).not.toContain("لا توجد خطط علاج");
       mode = "denied";
       await page.evaluate(() => window.dispatchEvent(new Event("focus")));
@@ -272,9 +295,11 @@ describe("plan receipt visibility over actual authenticated HTTP", () => {
       expect(await content.getByText("المدفوع لهذه الخطة", { exact: true }).count()).toBe(0);
       expect(await content.innerText()).not.toContain(title);
       expect(await content.innerText()).not.toContain("لا توجد خطط علاج");
-      expect(await content.getByTestId("plans-open-treatment-entry").count()).toBe(0);
+      const entry = content.getByTestId("plans-open-treatment-entry");
+      if (role === "doctor") expect(await entry.count()).toBe(0);
+      else if (await entry.count()) expect(await entry.isDisabled()).toBe(true);
       await readableCard(content);
-      await content.screenshot({ path: `.settings-ui-artifacts/plan-payment-denied-${width}.png` });
+      await content.screenshot({ path: `.settings-ui-artifacts/plan-payment-denied-${role}-${width}.png` });
       expect(writes).toEqual([]); expect(external).toEqual([]); expect(errors).toEqual([]);
     } finally { await context.close(); }
   }, 90_000);

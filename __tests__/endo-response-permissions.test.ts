@@ -20,6 +20,8 @@ import { PATCH as crown } from "../app/api/patients/[id]/endo/[treatmentId]/crow
 import { PUT } from "../app/api/patients/[id]/endo/[treatmentId]/visits/route";
 import { POST as addendum } from "../app/api/patients/[id]/endo/[treatmentId]/visits/[endoVisitId]/addenda/route";
 import { summarizeEndo } from "../lib/endodontics";
+import { restrictedRouteAllowed } from "../lib/role-routes";
+import { HTTP_PERMISSIONS } from "../lib/http-permissions";
 const view = { id: 1, status: "completed", crownRequired: true, restorativeStatus: "temporary",
   crownPlanItem: { id: 999, name: "PRIVATE PLAN TITLE", status: "done" }, crown: "planned_done",
   summary: summarizeEndo([], new Map()), nextAction: "PRIVATE PLAN TITLE", visits: [] } as unknown as db.EndoTreatmentView;
@@ -37,12 +39,21 @@ beforeEach(() => {
   vi.mocked(db.setEndoCrown).mockResolvedValue({ ok: true, treatment: view });
 });
 describe("Endodontics response permissions across actual handlers", () => {
-  it.each(["doctor", "assistant"] as const)("redacts plan fields and derived progress for %s on GET", async (role) => {
+  it.each(["doctor", "admin"] as const)("redacts plan fields and derived progress for %s on GET", async (role) => {
     vi.mocked(requireSession).mockResolvedValue({ username: "synthetic", role, userId: 1, expiresAt: Date.now() + 10000 });
     const response = await GET(req(), params);
     const text = await response.text();
     expect(response.status).toBe(200); expect(text).not.toContain("PRIVATE"); expect(text).not.toContain("999");
     expect(JSON.parse(text).treatments[0]).toMatchObject({ crownPlanItem: null, crown: "ready" });
+  });
+  it.each(["assistant", "reception", "cashier", "accountant"] as const)("denies clinical Endo GET for %s even with a permissive mock patient grant", async role => {
+    vi.mocked(requireSession).mockResolvedValue({ username: "synthetic", role, userId: 1, expiresAt: Date.now() + 10000 });
+    expect((await GET(req(), params)).status).toBe(403);
+    expect(db.listPatientEndo).not.toHaveBeenCalled();
+  });
+  it("does not widen the established assistant HTTP/route ceiling", () => {
+    expect(HTTP_PERMISSIONS["/api/patients/[id]/endo"].GET).not.toContain("assistant");
+    expect(restrictedRouteAllowed("assistant", "/api/patients/1/endo", "GET")).toBe(false);
   });
   it.each([
     ["open", () => POST(req({ caseId: 1, toothCode: 36 }), params)],

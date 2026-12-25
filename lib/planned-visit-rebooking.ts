@@ -5,7 +5,7 @@ import {
 } from "./db";
 import type { SessionPayload } from "./auth";
 import { revalidateSessionInTransaction } from "./session";
-import { canAccessPatient } from "./patient-access";
+import { canWriteOperationalPatient } from "./operational-access";
 import { canActOnReferral } from "./referrals";
 import { lockBookableAppointmentDoctor } from "./appointment-doctor";
 import { loadCapacityContext } from "./capacity-context";
@@ -97,7 +97,7 @@ export async function rebookPlannedVisit(input: PlannedRebookIntent, admitted: S
         if (!plan) reject(404, "الزيارة المخطَّطة غير موجودة.");
         session = await revalidateSessionInTransaction(admitted, client);
         if (!session) reject(401, "انتهت الجلسة أو تغيّرت صلاحيات الحساب. سجّل الدخول من جديد.");
-        if (!await canAccessPatient(session, plan.patient_id, undefined, client, "nowait")) reject(403, "غير مصرّح لك بملف هذا المريض.");
+        if (!await canWriteOperationalPatient(session, plan.patient_id, client)) reject(403, "غير مصرّح لك بملف هذا المريض.");
         // Reset keeps users/audit but reuses clinical IDs. The held planned and
         // appointment table locks conflict with its EXCLUSIVE/TRUNCATE locks.
         // Check the generation here, not in the unlocked preview, and reject old

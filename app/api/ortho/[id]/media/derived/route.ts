@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { CLINIC_TIME_ZONE, getOrthoCase, getPool, recordAudit } from "@/lib/db";
 import { putFile, removeFileByKey } from "@/lib/files";
+import { verifyAndDecodeUploadedMedia } from "@/lib/image-decode";
+import { imageSize } from "@/lib/imageSize";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
 import {
   getAdjustmentLock,
@@ -133,6 +135,19 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     return NextResponse.json({ message: verified.message }, { status: verified.status, headers: NO_STORE_HEADERS });
   }
 
+  const decoded = await verifyAndDecodeUploadedMedia(verified.bytes, verified.mimeType);
+  if (!decoded.ok) {
+    await recordAudit({
+      action: "document.upload.rejected_signature",
+      entity: "ortho_case",
+      entityId: caseId,
+      details: { patientId: orthoCase.patientId, derived: true, reason: "decode_failed" },
+      actor: session.username,
+      actorRole: session.role,
+    });
+    return NextResponse.json({ message: decoded.message }, { status: 400, headers: NO_STORE_HEADERS });
+  }
+
   const parentDocId = extractDocId(body.parentDocumentId ?? body.parentMediaId ?? null);
   const requestedAdjId = extractAdjId(body.adjustmentId ?? null);
   const pool = getPool();
@@ -224,6 +239,10 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     inheritedVisitId = await resolveActiveVisitIdForPatient(orthoCase.patientId, today);
   }
 
+  const dimensions =
+    decoded.width !== null && decoded.height !== null
+      ? { width: decoded.width, height: decoded.height }
+      : imageSize(verified.bytes);
   const stored = await putFile(verified.bytes, verified.ext);
   const title = `${(body.baseName || "ortho-photo").slice(0, 90)} (نسخة معدّلة)`;
   const client = await pool.connect();
@@ -235,8 +254,8 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     const docRes = await client.query<{ id: number }>(
       `INSERT INTO patient_documents
          (patient_id, visit_id, kind, title, mime_type, size_bytes, sha256, storage_key,
-          note, taken_on, uploaded_by, ortho_case_id, adjustment_id, photo_stage, photo_view, parent_document_id)
-       VALUES ($1,$2,'photo',$3,$4,$5,$6,$7,$8,$9::date,$10,$11,$12,$13,$14,$15)
+          note, taken_on, uploaded_by, ortho_case_id, adjustment_id, photo_stage, photo_view, parent_document_id, width, height)
+       VALUES ($1,$2,'photo',$3,$4,$5,$6,$7,$8,$9::date,$10,$11,$12,$13,$14,$15,$16,$17)
        RETURNING id`,
       [
         orthoCase.patientId,
@@ -254,6 +273,8 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
         inheritedPhotoStage,
         inheritedPhotoView,
         parentDocId,
+        dimensions?.width ?? null,
+        dimensions?.height ?? null,
       ],
     );
     const documentId = Number(docRes.rows[0].id);

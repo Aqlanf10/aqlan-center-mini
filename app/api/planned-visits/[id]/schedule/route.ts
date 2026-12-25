@@ -7,7 +7,7 @@ import type { CapacityVerdict } from "@/lib/capacity";
 import { actorCanOverride, judgeBookingInDay, recordCapacityOverride } from "@/lib/book-appointment";
 import { requireSession } from "@/lib/session";
 import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
-import { canAccessPatient } from "@/lib/patient-access";
+import { canWriteOperationalPatient } from "@/lib/operational-access";
 import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
 
 export const dynamic = "force-dynamic";
@@ -48,7 +48,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   if (rows.length === 0) {
     return NextResponse.json({ message: "الزيارة المخطَّطة غير موجودة." }, { status: 404 });
   }
-  if (!(await canAccessPatient(session, rows[0].patient_id))) {
+  if (!(await canWriteOperationalPatient(session, rows[0].patient_id))) {
     return NextResponse.json({ message: "غير مصرّح لك بجدولة جلسة لهذا المريض." }, { status: 403 });
   }
 

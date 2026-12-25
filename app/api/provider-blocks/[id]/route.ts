@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { cancelProviderBlock } from "@/lib/db";
 import { isAdmin } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -13,6 +14,9 @@ export async function DELETE(_request: Request, context: { params: Promise<{ id:
   }
   if (!isAdmin(session.role)) {
     return NextResponse.json({ message: "إلغاء الحجب للمدير وحده." }, { status: 403 });
+  }
+  if (!(await hasLiveStaffRolePermission(session, "canManageProviderBlocks"))) {
+    return staffRolePermissionDenied(session.role, "canManageProviderBlocks");
   }
   const { id } = await context.params;
   if (!/^\d+$/.test(id)) {

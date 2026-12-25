@@ -5,6 +5,8 @@ import { getPatient, isVerifiedInboundReply, listMessageDeliveries, messagingCha
 import { isChannel } from "@/lib/messaging-channels";
 import { sendOutbound } from "@/lib/messaging-send";
 import { requireSession } from "@/lib/session";
+import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -21,6 +23,16 @@ export async function GET(request: Request) {
   const session = await requireSession();
   if (!session) return NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
   if (!STAFF.has(session.role)) return NextResponse.json({ message: "سجل الرسائل للإدارة والاستقبال." }, { status: 403 });
+  if (!(await hasLiveStaffRolePermission(session, "canUseMessages"))) {
+    return staffRolePermissionDenied(session.role, "canUseMessages");
+  }
+  if (session.role === "reception") {
+    if (!(await hasLiveReceptionPermission(session, "canViewPatients"))) {
+      return receptionPermissionDenied("canViewPatients");
+    }
+  } else if (!(await hasLiveStaffRolePermission(session, "canViewPatients"))) {
+    return staffRolePermissionDenied(session.role, "canViewPatients");
+  }
   const params = new URL(request.url).searchParams;
   const patientId = Number(params.get("patientId"));
   const channel = params.get("channel");
@@ -40,6 +52,26 @@ export async function POST(request: Request) {
   const session = await requireSession();
   if (!session) return NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
   if (!STAFF.has(session.role)) return NextResponse.json({ message: "إرسال الرسائل للمرضى للإدارة والاستقبال." }, { status: 403 });
+  if (!(await hasLiveStaffRolePermission(session, "canUseMessages"))) {
+    return staffRolePermissionDenied(session.role, "canUseMessages");
+  }
+  if (session.role === "reception") {
+    const [canViewPatients, canEditAppointments] = await Promise.all([
+      hasLiveReceptionPermission(session, "canViewPatients"),
+      hasLiveReceptionPermission(session, "canEditAppointments"),
+    ]);
+    if (!canViewPatients && !canEditAppointments) {
+      return receptionPermissionDenied("canViewPatients");
+    }
+  } else {
+    const [canViewPatients, canEditAppointments] = await Promise.all([
+      hasLiveStaffRolePermission(session, "canViewPatients"),
+      hasLiveStaffRolePermission(session, "canEditAppointments"),
+    ]);
+    if (!canViewPatients && !canEditAppointments) {
+      return staffRolePermissionDenied(session.role, "canViewPatients");
+    }
+  }
   let body: Record<string, unknown>;
   try {
     const raw = await readJsonBody(request, JSON_BODY_LIMIT_BYTES);

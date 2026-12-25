@@ -1,5 +1,10 @@
 import { NextResponse } from "next/server";
+import { getPool } from "@/lib/db";
+import { withTransaction } from "@/lib/transactions";
 import { isAdmin } from "@/lib/roles";
+import { readSessionPayload } from "@/lib/session";
+import { evaluateOwnerAuthorityForSession, resolveOwnerProofConfig } from "@/lib/owner-proof-runtime";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import { getBackupSettingsReadOnly, requireBackupAdminReadOnly } from "@/lib/backupReadOnly";
 import { storageStatus } from "@/lib/files";
 import { resolveBackupRunConfig, mergeBackupRunConfig, type BackupRunConfig } from "@/lib/backupConfig";
@@ -42,6 +47,26 @@ export async function GET() {
   }
   if (!isAdmin(auth.session.role)) {
     return noStore({ message: "حالة النسخ الاحتياطي للمدير وحده." }, 403);
+  }
+  const signedSession = await readSessionPayload();
+  const ownerAuth = await evaluateOwnerAuthorityForSession(signedSession);
+  if (resolveOwnerProofConfig().kind !== "unconfigured" && ownerAuth.proofState === "unreachable") {
+    return noStore(
+      { message: "خدمة إثبات هوية المالك غير متاحة حاليًا — تُحجب حالة النسخ الاحتياطي لحين عودة الخدمة." },
+      503,
+    );
+  }
+  if (ownerAuth.boundOwnerUserId !== null && !ownerAuth.isVerifiedOwner) {
+    return noStore({ message: "حالة النسخ الاحتياطي صلاحية حصرية للمالك المعتمد." }, 403);
+  }
+  if (!ownerAuth.isVerifiedOwner) {
+    const [canExportData, canViewSettings] = await withTransaction(getPool(), async (client) => [
+      await hasLiveStaffRolePermission(auth.session, "canExportData", client),
+      await hasLiveStaffRolePermission(auth.session, "canViewSettings", client),
+    ]);
+    if (!canExportData || !canViewSettings) {
+      return staffRolePermissionDenied(auth.session.role, !canExportData ? "canExportData" : "canViewSettings");
+    }
   }
 
   // الإعدادات قراءة مباشرة بلا ensureSchema: إن فشلت تبقى الشاشة صادقة —

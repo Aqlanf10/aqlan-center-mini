@@ -67,7 +67,7 @@ export type AuditAction =
   | "clinic_settings.update" | "clinic_settings.reset"
   | "clinic_settings.secret.replace" | "clinic_settings.secret.remove"
   | "user.create" | "user.update" | "user.disable"
-  | "doctor.permissions.update" | "user.finance-permissions.update" | "user.role-permissions.update" | "doctor.commission.update"
+  | "doctor.permissions.update" | "user.finance-permissions.update" | "user.role-permissions.update" | "user.module-visibility.update" | "doctor.commission.update"
   /* (COMM-DETAIL-1) نسبة خاصة بحالة/خطة لطبيب — تعيين أو إلغاء بصفٍّ جديد مسبَّب. */
   | "commission.case_override.set" | "commission.case_override.void"
   | "backup.download" | "export.download"
@@ -78,7 +78,7 @@ export type AuditAction =
   /* (CHAIR-1) إقرار الجاهزية للكرسي، وتجاوز الطوارئ بسببٍ مكتوب، وتأجيل الدفع عند الشبّاك. */
   | "visit.clear" | "visit.clearance_bypass" | "visit.payment_deferred"
   | "visit.reception_handoff_completed"
-  | "document.upload" | "document.remove" | "document.appearance.save"
+  | "document.upload" | "document.remove" | "document.appearance.save" | "document.classify"
   /* (P3-6) مرفق سند صرف — صورة إيصال أو فاتورة مورّد. */
   | "expense.attachment"
   | "document.upload.rejected_signature"
@@ -300,6 +300,7 @@ export const AUDIT_LABEL: Record<AuditAction, string> = {
   "doctor.permissions.update": "تعديل صلاحيات الطبيب",
   "user.finance-permissions.update": "تعديل صلاحيات مالية لمستخدم",
   "user.role-permissions.update": "تعديل صلاحيات دور لمستخدم",
+  "user.module-visibility.update": "تعديل إظهار وإخفاء الوحدات لمستخدم",
   "doctor.commission.update": "تعديل نسبة/طريقة احتساب الطبيب",
   "commission.case_override.set": "تعيين نسبة عمولة خاصة بحالة",
   "commission.case_override.void": "إلغاء نسبة عمولة خاصة بحالة",
@@ -321,6 +322,7 @@ export const AUDIT_LABEL: Record<AuditAction, string> = {
   "visit.reception_handoff_completed": "إنهاء متابعة الاستقبال للزيارة — دون إثبات سداد",
   "document.upload": "رفع مستند",
   "document.appearance.save": "حفظ مظهر صورة على المستند نفسه",
+  "document.classify": "ربط وتصنيف مستند للتقويم",
   "expense.attachment": "إرفاق إيصال بسند صرف",
   "document.upload.rejected_signature": "رفع مرفوض — بصمة المحتوى لا تطابق النوع",
   "document.remove": "إخفاء مستند",
@@ -509,7 +511,7 @@ export const SENSITIVE_ACTIONS: AuditAction[] = [
   "journal.manual", "fx.revalue", "settings.update", "user.create", "user.update",
   "clinic_settings.update", "clinic_settings.reset",
   "clinic_settings.secret.replace", "clinic_settings.secret.remove",
-  "user.disable", "doctor.permissions.update", "user.finance-permissions.update", "user.role-permissions.update", "doctor.commission.update",
+  "user.disable", "doctor.permissions.update", "user.finance-permissions.update", "user.role-permissions.update", "user.module-visibility.update", "doctor.commission.update",
   "commission.case_override.set", "commission.case_override.void",
   "backup.download", "export.download", "document.reprint",
   "visit.addendum", "visit.clearance_bypass", "ai.settings.update", "ai.provider.save", "ai.provider.delete",

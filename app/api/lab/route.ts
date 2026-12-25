@@ -9,7 +9,7 @@ import { isCurrency, parseAmount, type Currency, CLINIC_BASE_CURRENCY } from "@/
 import { toWhatsAppNumber } from "@/lib/reminders";
 import { rateFromSettings } from "@/lib/settings";
 import { addDays, clinicDateString } from "@/lib/schedule";
-import { requireSession } from "@/lib/session";
+import { requireSession, revalidateSessionInTransaction } from "@/lib/session";
 import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
 import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import { CLINIC_ZONE_FALLBACK } from "@/lib/clinicZone";
@@ -55,7 +55,7 @@ export async function GET(request: Request) {
   }
   const scopeDoctorPartyId = ownScope ? doctor?.partyId ?? undefined : undefined;
   const filters = { ...(scopeDoctorPartyId ? { scopeDoctorPartyId } : {}), ...(patientFilter === null ? {} : { patientId: patientFilter }) };
-  const showCosts = session.role === "admin" || (session.role === "doctor" && canDoctorViewCostPrices(doctor?.permissions));
+  const showCosts = (session.role === "admin" && await hasLiveStaffRolePermission(session, "canViewCostPrices")) || (session.role === "doctor" && canDoctorViewCostPrices(doctor?.permissions));
   try {
     if (summaryOnly) {
       return NextResponse.json(scopeDoctorPartyId ? await labCounts(undefined, scopeDoctorPartyId) : await labCounts());
@@ -88,6 +88,25 @@ export async function POST(request: Request) {
     return NextResponse.json({ message: "طلب غير صالح." }, { status: 400 });
   }
   const source = (body ?? {}) as Record<string, unknown>;
+  const explicitAccounting = ["cost", "costCurrency", "expenseCategoryId", "expenseAccountCode", "payableAccountCode", "isPosted"]
+    .some(key => Object.hasOwn(source, key));
+  const explicitCost = Object.hasOwn(source, "cost") || Object.hasOwn(source, "costCurrency");
+  const explicitPosting = ["expenseCategoryId", "expenseAccountCode", "payableAccountCode", "isPosted"]
+    .some(key => Object.hasOwn(source, key));
+  // Clinical creation may retain a cost estimate, but financial posting/account
+  // selection is not conveyed by the clinician's cost-entry grant.
+  if (session.role === "doctor" && explicitPosting) {
+    return NextResponse.json({ message: "الترحيل واختيار الحسابات للمالية، ويسجّل طلب الطبيب كمسودة محاسبية." }, { status: 403 });
+  }
+  if (session.role === "doctor" && explicitCost &&
+      !(await hasLiveStaffRolePermission(session, "canSetLabOrderCost"))) {
+    return staffRolePermissionDenied(session.role, "canSetLabOrderCost");
+  }
+  const controlledAccountingRole = session.role === "admin" || session.role === "reception";
+  if (controlledAccountingRole && explicitAccounting &&
+      !(await hasLiveStaffRolePermission(session, "canManageLabAccounting"))) {
+    return staffRolePermissionDenied(session.role, "canManageLabAccounting");
+  }
 
   const patientId = Number(source.patientId);
   if (!Number.isInteger(patientId) || patientId <= 0) {
@@ -186,7 +205,7 @@ export async function POST(request: Request) {
     ? source.expenseAccountCode.trim().slice(0, 10) : null;
   const payableAccountCode = typeof source.payableAccountCode === "string" && source.payableAccountCode.trim()
     ? source.payableAccountCode.trim().slice(0, 10) : null;
-  const isPosted = source.isPosted !== undefined ? Boolean(source.isPosted) : true;
+  const isPosted = session.role === "doctor" ? false : source.isPosted !== undefined ? Boolean(source.isPosted) : true;
 
   const toothNumbers = typeof source.toothNumbers === "string" ? source.toothNumbers.trim() : null;
   const toothProblem = labToothInputProblem(toothNumbers, workType);
@@ -223,6 +242,18 @@ export async function POST(request: Request) {
     }
     const created = await createLabOrder({
       session,
+      authorize: async (client, operation) => {
+        const active = await revalidateSessionInTransaction(session, client);
+        if (!active || !(await hasLiveStaffRolePermission(active, "canCreateLabOrders", client))) return false;
+        if (active.role === "doctor" && explicitCost &&
+            !(await hasLiveStaffRolePermission(active, "canSetLabOrderCost", client))) return false;
+        if ((active.role === "admin" || active.role === "reception") && explicitAccounting &&
+            !(await hasLiveStaffRolePermission(active, "canManageLabAccounting", client))) return false;
+        if (operation === "create_directory" && active.role === "admin") {
+          return hasLiveStaffRolePermission(active, "canManageLabDirectory", client);
+        }
+        return true;
+      },
       patientId, labName, labPhone, workType, details, sentDate, dueDate, note,
       partyId, costMinor, costCurrency, baseCurrency: base, exchangeRate,
       createdBy: session.username,
@@ -272,10 +303,16 @@ export async function POST(request: Request) {
       },
       actor: session.username, actorRole: session.role,
     });
-    const costs = session.role === "admin" || (session.role === "doctor" && canDoctorViewCostPrices((await findUserByUsername(session.username))?.permissions));
+    const costs = (session.role === "admin" && await hasLiveStaffRolePermission(session, "canViewCostPrices")) || (session.role === "doctor" && canDoctorViewCostPrices((await findUserByUsername(session.username))?.permissions));
     return NextResponse.json(costs ? created : clinicalLabOrder(created), { status: 201 });
 
   } catch (error) {
+    if ((error as Error).message === "LAB_DIRECTORY_CREATE_FORBIDDEN") {
+      return staffRolePermissionDenied(session.role, "canManageLabDirectory");
+    }
+    if ((error as Error).message === "LAB_ORDER_CREATE_FORBIDDEN") {
+      return staffRolePermissionDenied(session.role, session.role === "doctor" && explicitCost ? "canSetLabOrderCost" : controlledAccountingRole && explicitAccounting ? "canManageLabAccounting" : "canCreateLabOrders");
+    }
     if ((error as Error).message === "LAB_PATIENT_SCOPE_DENIED") return NextResponse.json({ message: "الملف غير متاح." }, { status: 403 });
     if (error instanceof LabOrderPricingConflict) {
       return NextResponse.json({ code: error.code, message: error.message }, { status: 409 });

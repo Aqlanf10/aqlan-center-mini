@@ -3,11 +3,13 @@ import { NextResponse } from "next/server";
 import { getExpense, getSettings, listExpenseAttachments, recordAudit, recordExpenseAttachment } from "@/lib/db";
 import { putFile, storageStatus } from "@/lib/files";
 import { canHandleMoney } from "@/lib/roles";
-import { DEFAULT_MAX_BYTES, validateUpload } from "@/lib/storage";
+import { DEFAULT_MAX_BYTES } from "@/lib/storage";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import { bodyErrorResponse, readBoundedFormData } from "@/lib/http-body";
 import { UPLOAD_BODY_LIMIT_BYTES } from "@/lib/security-limits";
-import { contentMatchesMimeType, SIGNATURE_MISMATCH_MESSAGE } from "@/lib/magic-bytes";
+import { resolveVerifiedUpload } from "@/lib/magic-bytes";
+import { verifyAndDecodeUploadedMedia } from "@/lib/image-decode";
 
 export const dynamic = "force-dynamic";
 
@@ -15,7 +17,7 @@ export const dynamic = "force-dynamic";
  * (P3-6) مرفقات سند الصرف — صورة الإيصال أو فاتورة المورّد.
  *
  * يتبع المرفق صلاحية سند الصرف الأب. والملفّ يمرّ من الفحوص نفسها التي
- * تمرّ منها الأشعة: نوعٌ مسموح وحجمٌ من الإعدادات وبصمة محتوى تطابق النوع المعلن.
+ * تمرّ منها الأشعة: نوعٌ مسموح وحجمٌ من الإعدادات وبصمة محتوى فعلية موحّدة.
  * والسجل append-only: المرفق شاهدٌ لا يُبدَّل.
  */
 
@@ -34,6 +36,12 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
   const session = await requireSession();
   if (!session) return denied();
   if (!canReadExpenseVoucher(session)) return forbidden();
+  if (
+    (session.role === "admin" || session.role === "cashier" || session.role === "accountant") &&
+    !(await hasLiveStaffRolePermission(session, "canViewExpenses"))
+  ) {
+    return staffRolePermissionDenied(session.role, "canViewExpenses");
+  }
   const expenseId = await expenseIdFrom(context);
   if (!expenseId) return NextResponse.json({ message: "رقم السند غير صالح." }, { status: 400 });
   try {
@@ -48,11 +56,20 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   const session = await requireSession();
   if (!session) return denied();
   if (!canReadExpenseVoucher(session) || !canHandleMoney(session.role) || (session.role === "cashier" && !session.financeAccess?.createExpenses)) return forbidden();
+  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canCreateExpenses"))) {
+    return staffRolePermissionDenied(session.role, "canCreateExpenses");
+  }
   const expenseId = await expenseIdFrom(context);
   if (!expenseId) return NextResponse.json({ message: "رقم السند غير صالح." }, { status: 400 });
 
   const expense = await getExpense(expenseId).catch(() => null);
   if (!expense || !canReadExpenseVoucher(session, expense)) return NextResponse.json({ message: "سند الصرف غير موجود." }, { status: 404 });
+
+  // Write-only issuer may attach evidence to their own newly issued voucher;
+  // that grant must never be used to edit another worker's existing voucher.
+  if (!(await hasLiveStaffRolePermission(session, "canViewExpenses")) && expense.createdBy !== session.username) {
+    return NextResponse.json({ message: "سند الصرف غير موجود." }, { status: 404 });
+  }
 
   const storage = await storageStatus();
   if (!storage.ready) return NextResponse.json({ message: storage.message }, { status: 503 });
@@ -72,20 +89,47 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   const configured = Number(settings["documents.max_megabytes"]);
   const maxBytes = Number.isFinite(configured) && configured > 0
     ? Math.round(configured * 1024 * 1024) : DEFAULT_MAX_BYTES;
-  const check = validateUpload({ mimeType: file.type, sizeBytes: file.size, maxBytes });
-  if (!check.ok) return NextResponse.json({ message: check.message }, { status: 400 });
+  if (!Number.isFinite(file.size) || file.size <= 0) {
+    return NextResponse.json({ message: "الملف فارغ." }, { status: 400 });
+  }
+  if (file.size > maxBytes) {
+    return NextResponse.json(
+      { message: `الملف أكبر من الحدّ المسموح (${Math.max(1, Math.round(maxBytes / (1024 * 1024)))} ميغابايت).` },
+      { status: 400 },
+    );
+  }
 
   const rawTitle = typeof form.get("title") === "string" ? String(form.get("title")).trim() : "";
   const title = (rawTitle || file.name || "إيصال").slice(0, 120);
 
   try {
     const bytes = Buffer.from(await file.arrayBuffer());
-    if (!contentMatchesMimeType(bytes, file.type)) {
-      return NextResponse.json({ message: SIGNATURE_MISMATCH_MESSAGE }, { status: 400 });
+    const verified = resolveVerifiedUpload({
+      bytes,
+      declaredMime: file.type,
+      maxBytes,
+      allowedMimes: [
+        "image/jpeg",
+        "image/png",
+        "image/webp",
+        "image/gif",
+        "image/bmp",
+        "image/tiff",
+        "image/avif",
+        "image/heic",
+        "application/pdf",
+      ],
+    });
+    if (!verified.ok) {
+      return NextResponse.json({ message: verified.message }, { status: 400 });
     }
-    const stored = await putFile(bytes, check.extension);
+    const decoded = await verifyAndDecodeUploadedMedia(bytes, verified.mimeType);
+    if (!decoded.ok) {
+      return NextResponse.json({ message: decoded.message }, { status: 400 });
+    }
+    const stored = await putFile(bytes, verified.extension);
     const attachment = await recordExpenseAttachment({
-      expenseId, title, mimeType: file.type, sizeBytes: stored.sizeBytes,
+      expenseId, title, mimeType: verified.mimeType, sizeBytes: stored.sizeBytes,
       sha256: stored.sha256, storageKey: stored.key, uploadedBy: session.username,
     });
     if (!attachment) return NextResponse.json({ message: "سند الصرف غير موجود." }, { status: 404 });

@@ -18,13 +18,14 @@ import {
   X,
 } from 'lucide-react';
 import { Language, MediaKind, MediaRecord, PatientCase, RecordStage, UserRole } from '../../types/ortho';
-import type { PreviousCaseMediaGroup } from '../../utils/caseAdapter';
+import { needsDocumentBrowserPreview, type LivePatientDocument, type PreviousCaseMediaGroup } from '../../utils/caseAdapter';
 import { REQUIRED_T0_VIEWS, VIEW_TYPE_LABELS, tr } from '../../i18n/translations';
 import { api } from '../../services/api';
 import { PhotoEditorModal } from '../PhotoEditorModal';
 import { SavedPhotoAppearance } from '../SavedPhotoAppearance';
 import { DicomViewerModal } from '../DicomViewerModal';
 import { Model3DViewer, type ScannerBinding } from '../Model3DViewer';
+import { notifyPatientDocumentsChanged } from '@/lib/patient-documents-events';
 
 interface MediaTabProps {
   patient: PatientCase;
@@ -35,9 +36,11 @@ interface MediaTabProps {
   canEditPhotos: boolean;
   canUploadPhotos: boolean;
   previousCasesMedia?: PreviousCaseMediaGroup[];
+  unlinkedPatientDocs?: LivePatientDocument[];
   onChange: (next: PatientCase, timelineMsg?: { ar: string; en: string }) => void;
   scannerFor?: (url?: string) => ScannerBinding | undefined;
   onAppearanceSaved: () => void;
+  onDocumentLinked?: () => void;
 }
 
 function extractDocumentId(url?: string): number | null {
@@ -57,9 +60,11 @@ export const MediaTab: React.FC<MediaTabProps> = ({
   canEditPhotos,
   canUploadPhotos,
   previousCasesMedia = [],
+  unlinkedPatientDocs = [],
   onChange,
   scannerFor,
   onAppearanceSaved,
+  onDocumentLinked,
 }) => {
   const [stageFilter, setStageFilter] = useState<'ALL' | RecordStage>('ALL');
   const [uploadStage, setUploadStage] = useState<RecordStage>('T0');
@@ -95,6 +100,76 @@ export const MediaTab: React.FC<MediaTabProps> = ({
   const [replaceTitle, setReplaceTitle] = useState('');
   const [replaceReason, setReplaceReason] = useState('');
   const [replaceError, setReplaceError] = useState<string | null>(null);
+
+  // Explicit linking & classification for existing patient attachments (reuses same document.id without re-upload)
+  const [linkingDoc, setLinkingDoc] = useState<LivePatientDocument | null>(null);
+  const [linkKind, setLinkKind] = useState<'photo' | 'xray'>('photo');
+  const [linkStage, setLinkStage] = useState<string>('');
+  const [linkView, setLinkView] = useState<string>('');
+  const [linkBusy, setLinkBusy] = useState(false);
+  const [linkError, setLinkError] = useState<string | null>(null);
+
+  const openLinkModal = (doc: LivePatientDocument) => {
+    setLinkingDoc(doc);
+    setLinkKind(doc.kind === 'xray' || doc.kind === 'ceph' ? 'xray' : 'photo');
+    // Never guess stage or view automatically — preserve only explicitly recorded values.
+    setLinkStage(doc.photoStage && ['initial', 'progress', 'debond', 'retention'].includes(doc.photoStage) ? doc.photoStage : '');
+    setLinkView(doc.photoView || '');
+    setLinkError(null);
+  };
+
+  const closeLinkModal = () => {
+    if (linkBusy) return;
+    setLinkingDoc(null);
+    setLinkError(null);
+  };
+
+  const confirmLinkDocument = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!linkingDoc || !activeCaseId || linkBusy) return;
+    if (!linkStage) {
+      setLinkError(tr(lang, 'اختر مرحلة العلاج صراحةً قبل الربط (لا يُخمّن تلقائيًا).', 'Select treatment stage explicitly before linking.'));
+      return;
+    }
+    if (!linkView) {
+      setLinkError(tr(lang, 'اختر نوع اللقطة أو الأشعة صراحةً قبل الربط (لا يُخمّن تلقائيًا).', 'Select photo/radiograph view explicitly before linking.'));
+      return;
+    }
+    setLinkBusy(true);
+    setLinkError(null);
+    try {
+      const response = await fetch(`/api/documents/${linkingDoc.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          orthoCaseId: activeCaseId,
+          kind: linkKind,
+          photoStage: linkStage,
+          photoView: linkView,
+        }),
+      });
+      const payload = await response.json().catch(() => null);
+      if (!response.ok) {
+        setLinkError(payload?.message || tr(lang, 'تعذّر ربط وتصنيف المرفق.', 'Failed to link and classify attachment.'));
+        return;
+      }
+      setActionStatus(
+        tr(
+          lang,
+          `تم ربط «${linkingDoc.title}» (#${linkingDoc.id}) بالحالة الحالية وتصنيفه دون إعادة رفع.`,
+          `Linked "${linkingDoc.title}" (#${linkingDoc.id}) to active case without re-uploading.`,
+        ),
+      );
+      setLinkingDoc(null);
+      notifyPatientDocumentsChanged({ patientId, documentId: linkingDoc.id, reason: 'classify' });
+      onDocumentLinked?.();
+      onAppearanceSaved();
+    } catch {
+      setLinkError(tr(lang, 'تعذّر الاتصال بالخادم.', 'Network error.'));
+    } finally {
+      setLinkBusy(false);
+    }
+  };
 
   const openDeleteModal = (media: MediaRecord) => {
     setDeletingMedia(media);
@@ -239,6 +314,7 @@ export const MediaTab: React.FC<MediaTabProps> = ({
         source: oldMedia.source,
         notes: oldMedia.notes,
         originalUrl: uploaded.url,
+        previewUrl: needsDocumentBrowserPreview(uploaded.mimeType) ? `${uploaded.url}?variant=preview` : undefined,
         mimeType: uploaded.mimeType,
         calibration: { isCalibrated: false, pixelsPerMm: null, source: tr(lang, 'غير معاير', 'Uncalibrated'), unit: 'mm' },
         editorState: {
@@ -357,6 +433,7 @@ export const MediaTab: React.FC<MediaTabProps> = ({
             source: sourceNote,
             notes: '',
             originalUrl: uploaded.url,
+            previewUrl: needsDocumentBrowserPreview(uploaded.mimeType) ? `${uploaded.url}?variant=preview` : undefined,
             mimeType: uploaded.mimeType,
             calibration: { isCalibrated: false, pixelsPerMm: null, source: tr(lang, 'غير معاير', 'Uncalibrated'), unit: 'mm' },
             editorState: {
@@ -519,7 +596,7 @@ export const MediaTab: React.FC<MediaTabProps> = ({
                       onClick={() => setLightboxMedia(found)}
                       className="relative aspect-[4/3] w-full bg-black overflow-hidden group"
                     >
-                      <img src={found.derivedUrl || found.originalUrl} alt={found.title} className="size-full object-cover group-hover:scale-105 transition-transform" />
+                      <img src={found.derivedUrl || found.previewUrl || found.originalUrl} alt={found.title} className="size-full object-cover group-hover:scale-105 transition-transform" />
                     </button>
                   ) : (
                     <div className="aspect-[4/3] flex items-center justify-center text-[11px] text-slate-500 px-2 text-center">
@@ -546,6 +623,14 @@ export const MediaTab: React.FC<MediaTabProps> = ({
             <div className="flex items-center justify-between gap-2 text-white text-sm">
               <span className="font-bold truncate">{lightboxMedia.title} ({lightboxMedia.stage})</span>
               <div className="flex items-center gap-2 shrink-0">
+                <a
+                  href={lightboxMedia.originalUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 rounded-lg bg-white/15 hover:bg-white/25 px-2.5 py-1.5 text-xs font-semibold text-white"
+                >
+                  {tr(lang, 'عرض الأصل', 'View Original')}
+                </a>
                 {isAdminRole && !lightboxMedia.isHiddenDocument && extractDocumentId(lightboxMedia.originalUrl) !== null && (
                   <>
                     <button
@@ -579,7 +664,7 @@ export const MediaTab: React.FC<MediaTabProps> = ({
               </div>
             </div>
             <img
-              src={lightboxMedia.derivedUrl || lightboxMedia.originalUrl}
+              src={lightboxMedia.derivedUrl || lightboxMedia.previewUrl || lightboxMedia.originalUrl}
               alt={lightboxMedia.title}
               className="max-h-[82vh] w-full rounded-xl object-contain bg-slate-950"
             />
@@ -616,7 +701,7 @@ export const MediaTab: React.FC<MediaTabProps> = ({
                     {match && <span className="font-mono text-[11px] text-slate-500">{match.captureDate}</span>}
                   </div>
                   {match ? (
-                    <img src={match.originalUrl} alt={match.title} className="w-full h-44 object-contain bg-slate-900 rounded" />
+                    <img src={match.previewUrl || match.originalUrl} alt={match.title} className="w-full h-44 object-contain bg-slate-900 rounded" />
                   ) : (
                     <div className="w-full h-44 flex items-center justify-center border border-dashed border-slate-300 rounded text-xs text-slate-400">
                       {tr(lang, 'لا يوجد سجل لهذه المرحلة', 'No record')}
@@ -786,7 +871,7 @@ export const MediaTab: React.FC<MediaTabProps> = ({
                 <div className="h-52 bg-slate-900 flex items-center justify-center relative">
                   {m.mediaKind === 'photo' || m.mediaKind === 'radiograph' ? (
                     m.appearanceRevision ? <SavedPhotoAppearance key={`appearance:${m.id}:${m.appearanceRevision}`} originalUrl={m.originalUrl} title={m.title} language={lang} /> : <img
-                      src={m.originalUrl}
+                      src={m.previewUrl || m.originalUrl}
                       alt={m.title}
                       referrerPolicy="no-referrer"
                       className="w-full h-full object-contain"
@@ -891,6 +976,214 @@ export const MediaTab: React.FC<MediaTabProps> = ({
         )}
       </div>
 
+      {/* Unified Patient File Library: Unlinked / Unclassified Patient Attachments (Old & New) */}
+      {role !== 'reception' && unlinkedPatientDocs.length > 0 && (
+        <section
+          data-testid="ortho-unlinked-patient-library"
+          className="bg-amber-50/60 border border-amber-200 rounded-xl p-4 space-y-3"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h4 className="text-xs font-extrabold text-amber-950">
+                {tr(
+                  lang,
+                  `مكتبة ملف المريض الموحّدة — مرفقات غير مرتبطة بحالة بعد (${unlinkedPatientDocs.length})`,
+                  `Unified Patient File Library — Unlinked Attachments (${unlinkedPatientDocs.length})`,
+                )}
+              </h4>
+              <p className="text-[11px] text-amber-900/80 mt-0.5">
+                {tr(
+                  lang,
+                  'تظهر هنا الصور والأشعة القديمة والجديدة المرفوعة في ملف المريض دون إعادة رفع. اربطها وصنّفها يدويًا لتظهر في السيفالو وتحليل الوجه والمقارنات وعرض الحالة.',
+                  'Old and new patient file attachments appear here automatically. Link and classify explicitly to enable Ceph, Facial Analysis, Comparisons, and Case Presentation without re-uploading.',
+                )}
+              </p>
+            </div>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+            {unlinkedPatientDocs.map((doc) => {
+              const isImg = (doc.mimeType || '').startsWith('image/');
+              const previewSrc = needsDocumentBrowserPreview(doc.mimeType)
+                ? `/api/documents/${doc.id}?variant=preview`
+                : `/api/documents/${doc.id}`;
+              return (
+                <div
+                  key={doc.id}
+                  data-testid={`unlinked-doc-card-${doc.id}`}
+                  className="bg-white border border-amber-200 rounded-lg overflow-hidden flex flex-col"
+                >
+                  <div className="h-36 bg-slate-900 flex items-center justify-center relative">
+                    {isImg ? (
+                      <img
+                        src={previewSrc}
+                        alt={doc.title}
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-contain"
+                        loading="lazy"
+                      />
+                    ) : (
+                      <div className="text-center text-slate-300 text-xs">
+                        <FileBox className="w-6 h-6 mx-auto mb-1 text-amber-300" />
+                        <span>{doc.mimeType}</span>
+                      </div>
+                    )}
+                    <span className="absolute top-2 right-2 rounded bg-amber-100/95 px-2 py-0.5 text-[10px] font-bold text-amber-900">
+                      {doc.photoView || doc.photoStage
+                        ? tr(lang, 'غير مرتبط بحالة', 'Unlinked')
+                        : tr(lang, 'غير مصنّف', 'Unclassified')}
+                    </span>
+                  </div>
+                  <div className="p-3 space-y-2 flex-1 flex flex-col justify-between">
+                    <div>
+                      <p className="text-xs font-bold text-slate-900 truncate">{doc.title}</p>
+                      <p className="text-[11px] text-slate-500 mt-0.5 font-mono">
+                        #{doc.id} · {doc.takenOn || doc.uploadedAt?.slice(0, 10) || '—'}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-slate-100">
+                      <a
+                        href={`/api/documents/${doc.id}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-[11px] font-bold text-slate-700 hover:underline"
+                      >
+                        {tr(lang, 'عرض الأصل', 'View Original')}
+                      </a>
+                      {activeCaseId && (canUploadPhotos || canEditPhotos) && (
+                        <button
+                          type="button"
+                          data-testid={`link-unlinked-doc-${doc.id}`}
+                          onClick={() => openLinkModal(doc)}
+                          className="mr-auto rounded-lg bg-teal-700 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-teal-800"
+                        >
+                          {tr(lang, 'ربط وتصنيف للحالة الحالية', 'Link & Classify to Case')}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {/* Link & Classify Existing Document Modal (reuses document.id, zero re-upload) */}
+      {linkingDoc && activeCaseId && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          dir={lang === 'ar' ? 'rtl' : 'ltr'}
+          data-testid="ortho-link-classify-modal"
+          onClick={closeLinkModal}
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/70 p-4"
+        >
+          <form
+            onSubmit={confirmLinkDocument}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md space-y-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-xl"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-extrabold text-slate-900">
+                  {tr(lang, 'ربط وتصنيف مرفق موجود للحالة الحالية', 'Link & Classify Existing Attachment')}
+                </h3>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  {linkingDoc.title} (#{linkingDoc.id}) → {tr(lang, `حالة #${activeCaseId}`, `Case #${activeCaseId}`)}
+                </p>
+              </div>
+              <button type="button" onClick={closeLinkModal} className="text-slate-400 hover:text-slate-700">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-[11px] rounded-lg bg-slate-50 border border-slate-200 p-2 text-slate-700">
+              {tr(
+                lang,
+                'يُعاد استخدام الملف الأصلي ورقم المستند نفسهما دون إعادة رفع أو تكرار تخزين. اختر التصنيف والمرحلة واللقطة بدقة.',
+                'Reuses the exact original file and document ID without re-uploading. Select type, stage, and view explicitly.',
+              )}
+            </p>
+            <label className="block">
+              <span className="mb-1 block text-xs font-bold text-slate-700">
+                {tr(lang, 'التصنيف السريري', 'Clinical Kind')}
+              </span>
+              <select
+                value={linkKind}
+                onChange={(e) => setLinkKind(e.target.value as 'photo' | 'xray')}
+                data-testid="link-classify-kind"
+                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs"
+              >
+                <option value="xray">{tr(lang, 'أشعة (سيفالو / بانوراما)', 'Radiograph (Ceph / OPG)')}</option>
+                <option value="photo">{tr(lang, 'صورة سريرية (وجه / داخل الفم)', 'Clinical Photo (Facial / Intraoral)')}</option>
+              </select>
+            </label>
+            <label className="block">
+              <span className="mb-1 block text-xs font-bold text-slate-700">
+                {tr(lang, 'مرحلة العلاج (إلزامي)', 'Treatment Stage (Required)')}
+              </span>
+              <select
+                value={linkStage}
+                onChange={(e) => setLinkStage(e.target.value)}
+                data-testid="link-classify-stage"
+                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs"
+              >
+                <option value="">{tr(lang, '— اختر المرحلة —', '— Select Stage —')}</option>
+                <option value="initial">{tr(lang, 'T0 — قبل العلاج (ابتدائي)', 'T0 — Initial / Pre-treatment')}</option>
+                <option value="progress">{tr(lang, 'T1 — أثناء العلاج (متابعة)', 'T1 — Progress')}</option>
+                <option value="debond">{tr(lang, 'T2 — بعد الفك (نهائي)', 'T2 — Debond / Final')}</option>
+                <option value="retention">{tr(lang, 'T3 — مرحلة التثبيت', 'T3 — Retention')}</option>
+              </select>
+            </label>
+            <label className="block">
+              <span className="mb-1 block text-xs font-bold text-slate-700">
+                {tr(lang, 'نوع الأشعة / اللقطة (إلزامي)', 'Radiograph / Photo View (Required)')}
+              </span>
+              <select
+                value={linkView}
+                onChange={(e) => setLinkView(e.target.value)}
+                data-testid="link-classify-view"
+                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs"
+              >
+                <option value="">{tr(lang, '— اختر نوع الأشعة أو اللقطة —', '— Select View —')}</option>
+                <option value="lateral_ceph">{tr(lang, 'أشعة سيفالومتري جانبي (Lateral Ceph)', 'Lateral Cephalogram')}</option>
+                <option value="panoramic_opg">{tr(lang, 'أشعة بانورامية (OPG)', 'Panoramic OPG')}</option>
+                <option value="extraoral_frontal">{tr(lang, 'وجه أمامي (Frontal)', 'Extraoral Frontal')}</option>
+                <option value="extraoral_smile">{tr(lang, 'ابتسامة أمامية (Smile)', 'Extraoral Smile')}</option>
+                <option value="extraoral_profile">{tr(lang, 'جانبي وجه (Profile)', 'Extraoral Profile')}</option>
+                <option value="intraoral_frontal">{tr(lang, 'داخل الفم — أمامي', 'Intraoral Frontal')}</option>
+                <option value="intraoral_right">{tr(lang, 'داخل الفم — يمين', 'Intraoral Right Buccal')}</option>
+                <option value="intraoral_left">{tr(lang, 'داخل الفم — يسار', 'Intraoral Left Buccal')}</option>
+                <option value="intraoral_upper">{tr(lang, 'داخل الفم — قوس علوي', 'Intraoral Upper Occlusal')}</option>
+                <option value="intraoral_lower">{tr(lang, 'داخل الفم — قوس سفلي', 'Intraoral Lower Occlusal')}</option>
+              </select>
+            </label>
+            {linkError && (
+              <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">
+                {linkError}
+              </p>
+            )}
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={closeLinkModal}
+                disabled={linkBusy}
+                className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-bold text-slate-700"
+              >
+                {tr(lang, 'إلغاء', 'Cancel')}
+              </button>
+              <button
+                type="submit"
+                disabled={linkBusy}
+                data-testid="link-classify-submit"
+                className="rounded-lg bg-teal-700 px-4 py-1.5 text-xs font-extrabold text-white hover:bg-teal-800 disabled:opacity-50"
+              >
+                {linkBusy ? tr(lang, 'جارٍ الحفظ…', 'Saving…') : tr(lang, 'حفظ الربط والتصنيف', 'Save Link & Classification')}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
       {/* Read-only Archived Previous Cases Media (Strictly Separated from Current Case) */}
       {role !== 'reception' && previousCasesMedia.length > 0 && (
         <details
@@ -930,7 +1223,7 @@ export const MediaTab: React.FC<MediaTabProps> = ({
                       className="group block rounded-lg border border-slate-200 overflow-hidden bg-slate-100"
                     >
                       <img
-                        src={m.originalUrl}
+                        src={m.previewUrl || m.originalUrl}
                         alt={m.title}
                         className="h-20 w-full object-cover"
                         loading="lazy"

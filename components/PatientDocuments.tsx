@@ -16,6 +16,10 @@ import { CLINIC_ZONE_FALLBACK } from "@/lib/clinicZone";
 import { canEditDocumentRaster, DOCUMENT_PRESENTATION_COPY_VIEW, presentationCopyForm } from "@/lib/document-presentation-copy";
 import { SavedPhotoAppearance } from "./ortho/orthocore/components/SavedPhotoAppearance";
 import { PhotoEditorModal } from "./ortho/orthocore/components/PhotoEditorModal";
+import {
+  PATIENT_DOCUMENTS_CHANGED_EVENT,
+  notifyPatientDocumentsChanged,
+} from "@/lib/patient-documents-events";
 
 /**
  * الأشعة والمستندات.
@@ -49,6 +53,20 @@ interface PatientDocument {
 }
 
 const KINDS = Object.keys(KIND_LABEL) as DocumentKind[];
+const BROWSER_PREVIEW_MIMES = new Set([
+  "image/bmp",
+  "image/x-ms-bmp",
+  "image/tiff",
+  "image/heic",
+  "image/heif",
+]);
+
+function previewSrcFor(doc: Pick<PatientDocument, "id" | "mimeType">): string {
+  const mime = (doc.mimeType || "").toLowerCase().split(";")[0].trim();
+  return BROWSER_PREVIEW_MIMES.has(mime)
+    ? `/api/documents/${doc.id}?variant=preview`
+    : `/api/documents/${doc.id}`;
+}
 
 interface PatientDocumentsProps {
   patientId: number;
@@ -60,8 +78,15 @@ interface PatientDocumentsProps {
 }
 
 export function PatientDocuments(props: PatientDocumentsProps) {
-  // Patient navigation must discard selected files, previews and pending UI state.
-  return <PatientDocumentsForPatient key={props.patientId} {...props} />;
+  const session = useSession();
+  const role = session?.role;
+  const mayRead = session?.effectivePermissions?.canViewPatients !== false && (role === "admin"
+    ? session?.effectivePermissions?.canViewXrays !== false
+    : role === "doctor" && (session?.effectivePermissions?.canViewXrays ?? session?.permissions?.canViewXrays) === true);
+  if (!mayRead) return <p role="status" className="rounded-xl border border-slate-200 p-4 text-sm">عرض المستندات غير مفعّل لحسابك.</p>;
+  // Retire previous principal/grants and all displayed document data, not only patient navigation.
+  const authority = JSON.stringify([props.patientId, session?.username, role, session?.permissions, session?.effectivePermissions]);
+  return <PatientDocumentsForPatient key={authority} {...props} />;
 }
 
 function PatientDocumentsForPatient({
@@ -72,9 +97,10 @@ function PatientDocumentsForPatient({
   onPhotoChange,
 }: PatientDocumentsProps) {
   const session = useSession();
-  const admin = isAdmin(session?.role);
-  const mayEditImage = admin || (session?.role === "doctor" &&
-    session.permissions?.canViewXrays === true && session.permissions?.canUploadXrays === true);
+  const admin = isAdmin(session?.role) && session?.effectivePermissions?.canEditPatient !== false;
+  const mayUpload = session?.role === "admin" ? session.effectivePermissions?.canUploadXrays !== false
+    : session?.role === "doctor" && (session.effectivePermissions?.canUploadXrays ?? session.permissions?.canUploadXrays) === true;
+  const mayEditImage = mayUpload && (admin || session?.role === "doctor");
   const today = clinicDateString(new Date(), CLINIC_ZONE_FALLBACK);
 
   const [documents, setDocuments] = useState<PatientDocument[]>([]);
@@ -126,10 +152,21 @@ function PatientDocumentsForPatient({
   const [title, setTitle] = useState("");
   const [takenOn, setTakenOn] = useState(today);
   const [picked, setPicked] = useState<File | null>(null);
+  const [pickedQueue, setPickedQueue] = useState<File[]>([]);
   const fileInput = useRef<HTMLInputElement>(null);
   const cameraInput = useRef<HTMLInputElement>(null);
-  const [photoStage, setPhotoStage] = useState<PhotoStage>("progress");
+  const [photoStage, setPhotoStage] = useState<PhotoStage | "">("progress");
   const [photoView, setPhotoView] = useState<PhotoView | "">("");
+  const [orthoCases, setOrthoCases] = useState<Array<{ id: number; status?: string; startDate?: string | null }>>([]);
+  const [selectedOrthoCaseId, setSelectedOrthoCaseId] = useState<string>("");
+
+  // نافذة ربط وتصنيف مرفق موجود مسبقًا (نفس document ID دون إعادة رفع)
+  const [classifyingDoc, setClassifyingDoc] = useState<PatientDocument | null>(null);
+  const [classifyCaseId, setClassifyCaseId] = useState<string>("");
+  const [classifyKind, setClassifyKind] = useState<DocumentKind>("xray");
+  const [classifyStage, setClassifyStage] = useState<PhotoStage | "">("");
+  const [classifyView, setClassifyView] = useState<PhotoView | "">("");
+  const [classifyError, setClassifyError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -150,34 +187,155 @@ function PatientDocumentsForPatient({
 
   useEffect(() => { void load(); }, [load]);
 
+  const [orthoCasesLoaded, setOrthoCasesLoaded] = useState(false);
+
+  const loadOrthoCases = useCallback(async () => {
+    if (orthoCasesLoaded || !session || session.role === "reception") return;
+    setOrthoCasesLoaded(true);
+    try {
+      const res = await fetch(`/api/ortho?patientId=${patientId}`, { cache: "no-store" });
+      if (!res.ok) return;
+      const payload = await res.json().catch(() => null);
+      if (!payload) return;
+      const rows = Array.isArray(payload.cases) ? payload.cases : Array.isArray(payload) ? payload : [];
+      const mapped = rows
+        .filter((c: { id?: unknown }) => Number.isInteger(Number(c?.id)) && Number(c.id) > 0)
+        .map((c: { id: number; status?: string; startDate?: string | null }) => ({
+          id: Number(c.id),
+          status: c.status,
+          startDate: c.startDate ?? null,
+        }));
+      setOrthoCases(mapped);
+    } catch {
+      // Optional selector — ignore transient failures
+    }
+  }, [orthoCasesLoaded, patientId, session]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onDocsChanged = (event: Event) => {
+      const detail = (event as CustomEvent<{ patientId?: number }>).detail;
+      if (!detail?.patientId || detail.patientId === patientId) {
+        void load();
+      }
+    };
+    window.addEventListener(PATIENT_DOCUMENTS_CHANGED_EVENT, onDocsChanged);
+    return () => window.removeEventListener(PATIENT_DOCUMENTS_CHANGED_EVENT, onDocsChanged);
+  }, [patientId, load]);
+
   const upload = async (event: React.FormEvent) => {
     event.preventDefault();
     // The displayed selection owns the bytes; never prefer a stale alternate picker.
-    const file = picked;
-    if (!file || busy) return;
+    const queue = pickedQueue.length > 0 ? pickedQueue : picked ? [picked] : [];
+    if (!mayUpload || queue.length === 0 || busy) return;
     setBusy(true);
     setError(null);
+    setStatusMessage(null);
+    const failedFiles: File[] = [];
+    let lastErrorMessage: string | null = null;
+    let uploadedCount = 0;
     try {
-      const form = new FormData();
-      form.set("file", file);
-      form.set("kind", kind);
-      form.set("title", title.trim() || file.name);
-      form.set("takenOn", takenOn);
-      if (kind === "photo") {
-        form.set("photoStage", photoStage);
-        if (photoView) form.set("photoView", photoView);
+      for (const file of queue) {
+        const form = new FormData();
+        form.set("file", file);
+        form.set("kind", kind);
+        form.set("title", queue.length === 1 && title.trim() ? title.trim() : file.name);
+        form.set("takenOn", takenOn);
+        if (selectedOrthoCaseId) form.set("orthoCaseId", selectedOrthoCaseId);
+        if (kind === "photo" || kind === "xray") {
+          if (photoStage) form.set("photoStage", photoStage);
+          if (photoView) form.set("photoView", photoView);
+        }
+        try {
+          const response = await fetch(`/api/patients/${patientId}/documents`, { method: "POST", body: form });
+          const payload = await response.json().catch(() => null);
+          if (!response.ok) {
+            failedFiles.push(file);
+            lastErrorMessage = payload?.message ?? "تعذّر الرفع.";
+          } else {
+            uploadedCount += 1;
+          }
+        } catch {
+          failedFiles.push(file);
+          lastErrorMessage = "تعذّر الاتصال بالخادم.";
+        }
       }
-      const response = await fetch(`/api/patients/${patientId}/documents`, { method: "POST", body: form });
+      if (failedFiles.length > 0) {
+        setPicked(failedFiles[0]);
+        setPickedQueue(failedFiles);
+        setError(
+          uploadedCount > 0
+            ? `تم رفع ${uploadedCount} ملف(ات) وتعذّر رفع ${failedFiles.length}: ${lastErrorMessage ?? ""} — اضغط «ارفع» لإعادة محاولة الملفات المتبقية.`
+            : (lastErrorMessage ?? "تعذّر الرفع."),
+        );
+      } else {
+        setTitle("");
+        setPicked(null);
+        setPickedQueue([]);
+        setPhotoView("");
+        if (fileInput.current) fileInput.current.value = "";
+        if (cameraInput.current) cameraInput.current.value = "";
+        if (uploadedCount > 1) {
+          setStatusMessage(`تم رفع ${uploadedCount} ملفات بنجاح.`);
+        }
+      }
+      if (uploadedCount > 0) {
+        notifyPatientDocumentsChanged({ patientId, reason: "upload" });
+        await load();
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const openClassifyModal = (doc: PatientDocument) => {
+    void loadOrthoCases();
+    setClassifyingDoc(doc);
+    setClassifyCaseId(doc.orthoCaseId ? String(doc.orthoCaseId) : (orthoCases[0]?.id ? String(orthoCases[0].id) : ""));
+    setClassifyKind(doc.kind);
+    // Never guess stage or view automatically — keep only explicitly saved values.
+    setClassifyStage(
+      doc.photoStage && ["initial", "progress", "debond", "retention"].includes(doc.photoStage)
+        ? (doc.photoStage as PhotoStage)
+        : "",
+    );
+    setClassifyView((doc.photoView as PhotoView | null) ?? "");
+    setClassifyError(null);
+  };
+
+  const closeClassifyModal = () => {
+    if (busy) return;
+    setClassifyingDoc(null);
+    setClassifyError(null);
+  };
+
+  const confirmClassify = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!classifyingDoc || busy) return;
+    setBusy(true);
+    setClassifyError(null);
+    try {
+      const response = await fetch(`/api/documents/${classifyingDoc.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          orthoCaseId: classifyCaseId ? Number(classifyCaseId) : null,
+          kind: classifyKind,
+          photoStage: classifyStage || null,
+          photoView: classifyView || null,
+        }),
+      });
       const payload = await response.json().catch(() => null);
-      if (!response.ok) { setError(payload?.message ?? "تعذّر الرفع."); return; }
-      setTitle("");
-      setPicked(null);
-      setPhotoView("");
-      if (fileInput.current) fileInput.current.value = "";
-      if (cameraInput.current) cameraInput.current.value = "";
+      if (!response.ok) {
+        setClassifyError(payload?.message ?? "تعذّر حفظ الربط والتصنيف.");
+        return;
+      }
+      setStatusMessage(`تم تحديث ربط وتصنيف «${classifyingDoc.title}» (#${classifyingDoc.id}) دون إعادة رفع.`);
+      setClassifyingDoc(null);
+      notifyPatientDocumentsChanged({ patientId, documentId: classifyingDoc.id, reason: "classify" });
       await load();
     } catch {
-      setError("تعذّر الاتصال بالخادم.");
+      setClassifyError("تعذّر الاتصال بالخادم.");
     } finally {
       setBusy(false);
     }
@@ -417,8 +575,8 @@ function PatientDocumentsForPatient({
 
   const openComparisonSlider = (beforeDoc?: PatientDocument, afterDoc?: PatientDocument) => {
     if (beforeDoc && afterDoc) {
-      setSliderBeforeUrl(`/api/documents/${beforeDoc.id}`);
-      setSliderAfterUrl(`/api/documents/${afterDoc.id}`);
+      setSliderBeforeUrl(previewSrcFor(beforeDoc));
+      setSliderAfterUrl(previewSrcFor(afterDoc));
       setSliderTitle(`مقارنة: ${beforeDoc.title} ⟷ ${afterDoc.title}`);
       setShowSliderModal(true);
       return;
@@ -430,12 +588,12 @@ function PatientDocumentsForPatient({
     const after = imageDocs.find((d) => d.photoStage === "debond" || d.photoStage === "retention" || d.photoStage === "progress") || imageDocs[0];
 
     if (initial && after && initial.id !== after.id) {
-      setSliderBeforeUrl(`/api/documents/${initial.id}`);
-      setSliderAfterUrl(`/api/documents/${after.id}`);
+      setSliderBeforeUrl(previewSrcFor(initial));
+      setSliderAfterUrl(previewSrcFor(after));
       setSliderTitle("مقارنة مراحل العلاج (قبل وبعد)");
     } else {
-      setSliderBeforeUrl(`/api/documents/${imageDocs[imageDocs.length - 1].id}`);
-      setSliderAfterUrl(`/api/documents/${imageDocs[0].id}`);
+      setSliderBeforeUrl(previewSrcFor(imageDocs[imageDocs.length - 1]));
+      setSliderAfterUrl(previewSrcFor(imageDocs[0]));
       setSliderTitle("مقارنة الصور السريرية");
     }
     setShowSliderModal(true);
@@ -489,6 +647,7 @@ function PatientDocumentsForPatient({
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
+            disabled={!mayUpload}
             onClick={() => setShowConsentModal(true)}
             className="flex items-center gap-1.5 rounded-xl bg-navy-900 px-3.5 py-1.5 text-xs font-bold text-white shadow-xs hover:bg-navy-800 active:scale-95 transition-all"
           >
@@ -513,7 +672,7 @@ function PatientDocumentsForPatient({
         </div>
       </div>
 
-      <form onSubmit={upload} className="mb-3 rounded-2xl border border-slate-200 bg-white p-3">
+      {mayUpload && <form onSubmit={upload} className="mb-3 rounded-2xl border border-slate-200 bg-white p-3">
         <div className="mb-2 flex flex-wrap items-end gap-2">
           <label className="min-w-[7rem]">
             <span className="mb-1 block text-[10px] font-bold text-slate-500">النوع</span>
@@ -546,24 +705,43 @@ function PatientDocumentsForPatient({
           * تراه عين الاستقبال في هذه الشاشة. فيُخفى الحقل ويبقى عاملًا، ويُرسم
           * فوقه زرٌّ عربي يقول اسم الملف المختار.
           */}
-        {kind === "photo" ? (
-          <div className="mb-2 grid grid-cols-2 gap-2">
+        {kind === "photo" || kind === "xray" ? (
+          <div className="mb-2 grid grid-cols-1 gap-2 sm:grid-cols-3">
+            {session && session.role !== "reception" ? (
+              <label>
+                <span className="mb-1 block text-[10px] font-bold text-slate-500">ربط بحالة تقويم (اختياري)</span>
+                <select value={selectedOrthoCaseId}
+                  onFocus={() => void loadOrthoCases()}
+                  onClick={() => void loadOrthoCases()}
+                  onChange={(event) => setSelectedOrthoCaseId(event.target.value)}
+                  aria-label="حالة التقويم"
+                  className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs">
+                  <option value="">— مكتبة المريض العامة —</option>
+                  {orthoCases.map((c) => (
+                    <option key={c.id} value={String(c.id)}>
+                      حالة تقويم #{c.id}{c.startDate ? ` (${c.startDate})` : ""}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : null}
             <label>
-              <span className="mb-1 block text-[10px] font-bold text-slate-500">دور الصورة</span>
-              <select value={photoStage} onChange={(event) => setPhotoStage(event.target.value as PhotoStage)}
+              <span className="mb-1 block text-[10px] font-bold text-slate-500">مرحلة العلاج</span>
+              <select value={photoStage} onChange={(event) => setPhotoStage(event.target.value as PhotoStage | "")}
                 aria-label="دور الصورة"
                 className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs">
+                <option value="">— غير محددة —</option>
                 {(Object.keys(PHOTO_STAGE_LABEL) as PhotoStage[]).map((value) => (
                   <option key={value} value={value}>{PHOTO_STAGE_LABEL[value]}</option>
                 ))}
               </select>
             </label>
             <label>
-              <span className="mb-1 block text-[10px] font-bold text-slate-500">وجه الصورة</span>
+              <span className="mb-1 block text-[10px] font-bold text-slate-500">نوع اللقطة / الأشعة</span>
               <select value={photoView} onChange={(event) => setPhotoView(event.target.value as PhotoView | "")}
                 aria-label="وجه الصورة"
                 className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs">
-                <option value="">— بلا وجه محدد —</option>
+                <option value="">— بلا تصنيف محدد —</option>
                 {(Object.keys(PHOTO_VIEW_LABEL) as PhotoView[]).map((value) => (
                   <option key={value} value={value}>{PHOTO_VIEW_LABEL[value]}</option>
                 ))}
@@ -574,24 +752,28 @@ function PatientDocumentsForPatient({
 
         <div className="flex flex-wrap items-center gap-2">
           <input ref={fileInput} type="file" id="document-file" aria-label="ملف الأشعة"
-            accept="image/jpeg,image/png,image/webp,application/pdf"
+            multiple
+            accept=".jpg,.jpeg,.png,.webp,.bmp,.tif,.tiff,.avif,.heic,.heif,.pdf,.dcm,.stl,.obj,image/*,application/pdf"
             disabled={busy}
             onChange={(event) => {
-              setPicked(event.target.files?.[0] ?? null);
+              const list = event.target.files ? Array.from(event.target.files) : [];
+              setPicked(list[0] ?? null);
+              setPickedQueue(list);
               if (cameraInput.current) cameraInput.current.value = "";
             }}
             className="sr-only" />
           <label htmlFor="document-file"
             className="cursor-pointer rounded-lg border border-slate-300 bg-slate-50 px-3 py-1.5 text-xs font-bold text-navy-800">
-            اختر ملفًّا
+            اختر ملفًا أو عدة ملفات
           </label>
           {/* كاميرا الجوال من داخل الملف: العنصر المخفي بـ`capture` يفتح الكاميرا
               مباشرة، والصورة تدخل مسار الرفع نفسه — لا مجلّد جوالٍ يضيع. */}
           <input ref={cameraInput} type="file" id="document-camera" aria-label="كاميرا التصوير"
             accept="image/*" capture="environment" disabled={busy}
             onChange={(event) => {
-              const cameraFile = event.target.files?.[0];
-              setPicked(cameraFile ?? null);
+              const cameraFile = event.target.files?.[0] ?? null;
+              setPicked(cameraFile);
+              setPickedQueue(cameraFile ? [cameraFile] : []);
               if (fileInput.current) fileInput.current.value = "";
               if (cameraFile) setKind("photo");
             }}
@@ -601,14 +783,16 @@ function PatientDocumentsForPatient({
             📷 التقاط صورة الآن
           </button>
           <span className="min-w-0 flex-1 truncate text-[11px] text-slate-500">
-            {picked?.name ?? "لم يُختَر ملف بعد — صورة أو PDF"}
+            {pickedQueue.length > 1
+              ? `${pickedQueue.length} ملفات مختارة (${picked?.name ?? ""})`
+              : (picked?.name ?? "لم يُختَر ملف بعد — صورة أو أشعة أو PDF")}
           </span>
           <button type="submit" disabled={busy || !ready || !picked}
             className="rounded-lg bg-navy-800 px-4 py-1.5 text-xs font-extrabold text-white disabled:opacity-40">
             {busy ? "جارٍ الرفع…" : "ارفع"}
           </button>
         </div>
-      </form>
+      </form>}
 
       {loading && documents.length === 0 ? (
         <p className="rounded-2xl border border-slate-200 bg-white p-6 text-center text-sm text-slate-400">جارٍ التحميل…</p>
@@ -627,7 +811,9 @@ function PatientDocumentsForPatient({
                 className="block w-full text-right">
                 {document.isImage ? (document.appearanceRevision ?
                   <div className="h-36 w-full bg-slate-900"><SavedPhotoAppearance key={document.appearanceRevision} originalUrl={`/api/documents/${document.id}`} title={document.title} language="ar" /></div> :
-                  <img src={`/api/documents/${document.id}`} alt={document.title}
+                  <img
+                    src={previewSrcFor(document)}
+                    alt={document.title}
                     loading="lazy"
                     className="h-36 w-full bg-slate-900 object-contain" />
                 ) : (
@@ -638,6 +824,7 @@ function PatientDocumentsForPatient({
                   <p className="mt-0.5 text-[11px] text-slate-500">
                     {KIND_LABEL[document.kind]} · {formatBytes(document.sizeBytes)}
                     {document.takenOn ? ` · ${friendlyDateLong(document.takenOn)}` : ""}
+                    {document.orthoCaseId ? ` · تقويم #${document.orthoCaseId}` : ""}
                   </p>
                 </div>
               </button>
@@ -648,6 +835,13 @@ function PatientDocumentsForPatient({
                 </a>
                 {document.photoView === DOCUMENT_PRESENTATION_COPY_VIEW && (
                   <span className="text-[11px] text-slate-600">نسخة عرض، ليست للقياس</span>
+                )}
+                {mayEditImage && !document.removedAt && !document.parentDocumentId && document.photoView !== DOCUMENT_PRESENTATION_COPY_VIEW && (
+                  <button type="button" onClick={() => openClassifyModal(document)}
+                    data-testid={`doc-classify-btn-${document.id}`}
+                    className="text-[11px] font-bold text-teal-800 hover:underline">
+                    {document.orthoCaseId ? "تصنيف التقويم" : "ربط وتصنيف للتقويم"}
+                  </button>
                 )}
                 {mayEditImage && ready && canEditDocumentRaster(document) && (
                   <button type="button" onClick={() => setEditingImage(document)}
@@ -697,7 +891,7 @@ function PatientDocumentsForPatient({
                   </span>
                 ) : admin ? (
                   <div className="mr-auto flex items-center gap-2">
-                    <button type="button" onClick={() => openReplaceModal(document)} disabled={busy || !ready}
+                    <button type="button" onClick={() => openReplaceModal(document)} disabled={busy || !ready || !mayUpload}
                       data-testid={`doc-replace-btn-${document.id}`}
                       className="text-[11px] font-bold text-indigo-700 hover:text-indigo-900 hover:underline disabled:opacity-40">
                       استبدال
@@ -715,6 +909,80 @@ function PatientDocumentsForPatient({
         </ul>
       )}
 
+      {classifyingDoc ? (
+        <div role="dialog" aria-modal="true" aria-label={`ربط وتصنيف ${classifyingDoc.title}`}
+          data-testid="patient-doc-classify-modal"
+          onClick={closeClassifyModal}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+          <form onSubmit={confirmClassify} onClick={(event) => event.stopPropagation()}
+            className="w-full max-w-md space-y-3 rounded-2xl bg-white p-5 shadow-xl">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-extrabold text-slate-900">ربط وتصنيف مرفق للتقويم</h3>
+                <p className="text-[11px] text-slate-500">{classifyingDoc.title} (#{classifyingDoc.id})</p>
+              </div>
+              <button type="button" onClick={closeClassifyModal} className="text-slate-400 hover:text-slate-700">✕</button>
+            </div>
+            <p className="rounded-lg border border-slate-200 bg-slate-50 p-2 text-[11px] text-slate-700">
+              يُعاد استخدام نفس رقم المستند والملف الأصلي دون إعادة رفع. لا يتم خلط صور الحالات السابقة ولا تخمين النوع أو المرحلة.
+            </p>
+            <label className="block">
+              <span className="mb-1 block text-xs font-bold text-slate-700">حالة التقويم</span>
+              <select value={classifyCaseId} onChange={(e) => setClassifyCaseId(e.target.value)}
+                disabled={classifyingDoc.orthoCaseId !== null}
+                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs disabled:bg-slate-100">
+                <option value="">— غير مرتبط بحالة —</option>
+                {orthoCases.map((c) => (
+                  <option key={c.id} value={String(c.id)}>
+                    حالة تقويم #{c.id}{c.startDate ? ` (${c.startDate})` : ""}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="block">
+              <span className="mb-1 block text-xs font-bold text-slate-700">النوع</span>
+              <select value={classifyKind} onChange={(e) => setClassifyKind(e.target.value as DocumentKind)}
+                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs">
+                {KINDS.map((value) => (
+                  <option key={value} value={value}>{KIND_LABEL[value]}</option>
+                ))}
+              </select>
+            </label>
+            <label className="block">
+              <span className="mb-1 block text-xs font-bold text-slate-700">مرحلة العلاج</span>
+              <select value={classifyStage} onChange={(e) => setClassifyStage(e.target.value as PhotoStage | "")}
+                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs">
+                <option value="">— غير محددة —</option>
+                {(Object.keys(PHOTO_STAGE_LABEL) as PhotoStage[]).map((value) => (
+                  <option key={value} value={value}>{PHOTO_STAGE_LABEL[value]}</option>
+                ))}
+              </select>
+            </label>
+            <label className="block">
+              <span className="mb-1 block text-xs font-bold text-slate-700">نوع الأشعة / اللقطة</span>
+              <select value={classifyView} onChange={(e) => setClassifyView(e.target.value as PhotoView | "")}
+                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs">
+                <option value="">— غير محدد —</option>
+                {(Object.keys(PHOTO_VIEW_LABEL) as PhotoView[]).map((value) => (
+                  <option key={value} value={value}>{PHOTO_VIEW_LABEL[value]}</option>
+                ))}
+              </select>
+            </label>
+            {classifyError ? (
+              <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">{classifyError}</p>
+            ) : null}
+            <div className="flex justify-end gap-2 pt-2">
+              <button type="button" onClick={closeClassifyModal} disabled={busy}
+                className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-bold text-slate-700">إلغاء</button>
+              <button type="submit" disabled={busy}
+                className="rounded-lg bg-teal-700 px-4 py-1.5 text-xs font-extrabold text-white hover:bg-teal-800 disabled:opacity-50">
+                {busy ? "جارٍ الحفظ…" : "حفظ الربط والتصنيف"}
+              </button>
+            </div>
+          </form>
+        </div>
+      ) : null}
+
       {viewing ? (
         <div role="dialog" aria-label={viewing.title}
           onClick={() => setViewing(null)}
@@ -730,9 +998,17 @@ function PatientDocumentsForPatient({
                 </p>
               </div>
               <div className="flex shrink-0 flex-wrap items-center gap-2">
+                <a
+                  href={`/api/documents/${viewing.id}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-100"
+                >
+                  عرض الأصل
+                </a>
                 {admin && !viewing.removedAt ? (
                   <>
-                    <button type="button" onClick={() => openReplaceModal(viewing)} disabled={busy || !ready}
+                    <button type="button" onClick={() => openReplaceModal(viewing)} disabled={busy || !ready || !mayUpload}
                       data-testid={`doc-viewer-replace-btn-${viewing.id}`}
                       className="rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-bold text-indigo-800 hover:bg-indigo-100 disabled:opacity-40">
                       استبدال
@@ -762,7 +1038,7 @@ function PatientDocumentsForPatient({
                 <SavedPhotoAppearance key={viewing.appearanceRevision} originalUrl={`/api/documents/${viewing.id}`}
                   title={viewing.title} language="ar" maxDimension={1100} />
               </div> :
-              <img src={`/api/documents/${viewing.id}`} alt={viewing.title}
+              <img src={previewSrcFor(viewing)} alt={viewing.title}
                 className="max-h-[70vh] w-full bg-slate-900 object-contain" />
             ) : (
               <iframe src={`/api/documents/${viewing.id}`} title={viewing.title}
@@ -910,7 +1186,7 @@ function PatientDocumentsForPatient({
                   id="replace-document-file"
                   data-testid="doc-replace-file-input"
                   aria-label="اختيار الملف البديل"
-                  accept="image/jpeg,image/png,image/webp,application/pdf"
+                  accept=".jpg,.jpeg,.png,.webp,.bmp,.tif,.tiff,.avif,.heic,.heif,.pdf,.dcm,.stl,.obj,image/*,application/pdf"
                   disabled={busy}
                   onChange={(event) => {
                     setReplaceFile(event.target.files?.[0] ?? null);

@@ -7,6 +7,7 @@ import { formatMoney, type Currency } from "@/lib/money";
 import { MATCH_LABEL, type DuplicateMatch } from "@/lib/duplicates";
 import { EMPTY_PREVIOUS_BALANCE, PreviousBalanceFields, previousBalancePayload } from "@/components/PreviousBalanceFields";
 import { PatientFlagChips } from "@/components/PatientContactPanel";
+import { useSession } from "@/components/SessionProvider";
 import { useSetting } from "@/components/SettingsProvider";
 import { parseFlagList } from "@/lib/patient-identity";
 import { FamilyLinkSuggestion, linkNewPatientToFamily, type FamilyLinkChoice } from "@/components/FamilyLinkSuggestion";
@@ -41,6 +42,11 @@ interface PatientSummary {
 interface PageResult { rows: PatientSummary[]; total: number; page: number; pageSize: number }
 
 export default function PatientsPage() {
+  const session = useSession();
+  const canViewPatients = session?.effectivePermissions?.canViewPatients !== false;
+  const canAddPatient = session?.effectivePermissions?.canAddPatient !== false && (session?.role !== "doctor" || session?.permissions?.canAddPatient !== false);
+  const canViewMoney = session?.effectivePermissions?.canViewPatientPayments !== false && (session?.role !== "doctor" || session?.permissions?.canViewPatientPayments === true);
+  const canViewAppointments = session?.effectivePermissions?.canViewAppointments !== false;
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<PatientSummary[]>([]);
   /* (PAT-1) المرشّح والترتيب على الخادم — يعملان على كل المرضى لا على الصفحة المعروضة. */
@@ -57,7 +63,10 @@ export default function PatientsPage() {
   const [error, setError] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
 
-  const filteredResults = results;
+  const accessScope = JSON.stringify([session?.username, session?.role, canViewPatients, canViewMoney, canViewAppointments, session?.effectivePermissions?.canViewAllPatients]);
+  const [resultsScope, setResultsScope] = useState(accessScope);
+  const authorizedFilter = (filter !== "debt" || canViewMoney) && (filter !== "no_next" || canViewAppointments);
+  const filteredResults = resultsScope === accessScope && authorizedFilter ? results : [];
 
   // رقم الطلب الأحدث: ردٌّ متأخر لمرشّح سابق لا يكتب فوق نتيجة المرشّح الحالي.
   const latestRequest = useRef(0);
@@ -84,6 +93,7 @@ export default function PatientsPage() {
         setPageSize(result.pageSize);
         setBrowsing(true);
       }
+      setResultsScope(accessScope);
       setError(null);
     } catch (loadError) {
       if (isStale()) return;
@@ -91,35 +101,39 @@ export default function PatientsPage() {
     } finally {
       if (!isStale()) setLoading(false);
     }
-  }, [filter, sort, flag]);
+  }, [filter, sort, flag, accessScope]);
 
   // بحث بعد توقف الكتابة لا مع كل حرف: طلبٌ لكل حرف يُثقل الاتصال ويعيد نتيجة «مح»
   // بعد أن كتبت الاستقبال «محمد».
   useEffect(() => {
+    if (!authorizedFilter || !canViewPatients) return;
     const timer = setTimeout(() => { void load(query, page); }, 300);
     return () => clearTimeout(timer);
-  }, [query, page, load]);
+  }, [query, page, load, canViewPatients, authorizedFilter]);
 
-  const lastPage = Math.max(0, Math.ceil(total / pageSize) - 1);
+  const visibleTotal = resultsScope === accessScope && authorizedFilter ? total : 0;
+  const lastPage = Math.max(0, Math.ceil(visibleTotal / pageSize) - 1);
 
+  if (!canViewPatients) return <main className="mx-auto max-w-3xl p-4" role="status">ليست لديك صلاحية عرض ملفات المرضى.</main>;
   return (
     <main className="mx-auto max-w-3xl p-4 pb-24">
       <header className="mb-4 flex items-start justify-between gap-3">
         <div>
           <h1 className="text-xl font-extrabold leading-tight">المرضى</h1>
           <p className="text-xs text-slate-500">
-            {browsing && total > 0 ? `${total} مريضًا مسجّلًا` : "ابحث بالاسم أو رقم الجوال أو رقم الملف"}
+            {browsing && visibleTotal > 0 ? `${visibleTotal} مريضًا مسجّلًا` : "ابحث بالاسم أو رقم الجوال أو رقم الملف"}
           </p>
         </div>
-        <button
+        {canAddPatient ? <button
           onClick={() => setAdding((open) => !open)}
           className="shrink-0 rounded-xl bg-brand-orange px-4 py-2 text-sm font-extrabold text-white"
         >
           {adding ? "إغلاق" : "+ مريض جديد"}
-        </button>
+        </button> : null}
       </header>
+      {!authorizedFilter ? <button type="button" onClick={() => { setFilter("all"); setPage(0); }} className="mb-3 rounded-xl border border-slate-200 px-3 py-2 text-sm font-bold">عرض جميع المرضى المسموح بهم</button> : null}
 
-      {adding ? (
+      {adding && canAddPatient ? (
         <NewPatientForm
           onCreated={(patient) => { window.location.href = `/patients/${patient.id}`; }}
           onCancel={() => setAdding(false)}
@@ -137,7 +151,7 @@ export default function PatientsPage() {
       {/* (PAT-1) مرشّحات القائمة — على كل المرضى — والترتيب. تظهر في التصفّح؛ البحث يتجاوزها. */}
       {!query.trim() ? (
         <div className="mb-4 flex flex-wrap items-center gap-1.5">
-          {(Object.entries(PATIENT_LIST_FILTERS) as [PatientListFilter, string][]).map(([key, label]) => (
+          {(Object.entries(PATIENT_LIST_FILTERS) as [PatientListFilter, string][]).filter(([key]) => (key !== "debt" || canViewMoney) && (key !== "no_next" || canViewAppointments)).map(([key, label]) => (
             <button
               key={key}
               type="button"
@@ -221,12 +235,12 @@ export default function PatientsPage() {
                     {patient.lastVisitAt ? (
                       <span className="text-slate-500">آخر زيارة {new Date(patient.lastVisitAt).toLocaleDateString("ar-YE-u-nu-latn")}</span>
                     ) : null}
-                    {patient.nextAppointment ? (
+                    {canViewAppointments && patient.nextAppointment ? (
                       <span className="rounded-lg border border-emerald-200 bg-emerald-50 px-1.5 text-emerald-700">
                         موعد {patient.nextAppointment.date} {patient.nextAppointment.time}
                       </span>
                     ) : null}
-                    {(patient.balances ?? []).map((balance) => (
+                    {canViewMoney && (patient.balances ?? []).map((balance) => (
                       <span key={balance.currency} className="rounded-lg border border-amber-200 bg-amber-50 px-1.5 text-amber-800">
                         عليه {formatMoney(balance.dueMinor, balance.currency)}
                       </span>

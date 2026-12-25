@@ -33,6 +33,7 @@ import { canAccessPatient } from "@/lib/patient-access";
 import { clinicDateString } from "@/lib/schedule";
 import { AI_CHAT_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -121,6 +122,9 @@ export async function GET() {
       { status: 403, headers: NO_STORE_HEADERS },
     );
   }
+  if (!(await hasLiveStaffRolePermission(session, "canUseAiChat"))) {
+    return staffRolePermissionDenied(session.role, "canUseAiChat");
+  }
 
   const perms = await resolveSessionOrthoPermissions(session);
   if (!perms.isOwner && !perms.permissions["ortho.settings.manage"]) {
@@ -157,6 +161,9 @@ export async function POST(request: Request) {
       { message: "استخدام مساعد التقويم المحلي محصور بالكادر السريري المصرّح له." },
       { status: 403, headers: NO_STORE_HEADERS },
     );
+  }
+  if (!(await hasLiveStaffRolePermission(session, "canUseAiChat"))) {
+    return staffRolePermissionDenied(session.role, "canUseAiChat");
   }
 
   const perms = await resolveSessionOrthoPermissions(session);

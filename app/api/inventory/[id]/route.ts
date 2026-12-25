@@ -35,7 +35,8 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
   try {
     const detail = await inventoryDetailWithLinks(id);
     if (!detail) return NextResponse.json({ message: "البند غير موجود." }, { status: 404 });
-    return NextResponse.json({ ...detail, movements: detail.movements.map(movement => inventoryMovementForRead(movement, isAdmin(session.role))) });
+    const pricesAllowed = isAdmin(session.role) && await hasLiveStaffRolePermission(session, "canViewInventoryValue");
+    return NextResponse.json({ ...detail, movements: detail.movements.map(movement => inventoryMovementForRead(movement, pricesAllowed)) }, { headers: { "Cache-Control": "private, no-store" } });
   } catch {
     return NextResponse.json({ message: "تعذّر تحميل تفاصيل البند." }, { status: 500 });
   }
@@ -60,6 +61,10 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
   const { id: rawId } = await context.params;
   const id = readId(rawId);
   if (!id) return NextResponse.json({ message: "رقم البند غير صالح." }, { status: 400 });
+
+  if (!(await hasLiveStaffRolePermission(session, "canViewInventory"))) {
+    return staffRolePermissionDenied(session.role, "canViewInventory");
+  }
 
   let body: unknown;
   try { body = await readJsonBody(request, JSON_BODY_LIMIT_BYTES); } catch (error) { const bounded = bodyErrorResponse(error); if (bounded) return bounded;

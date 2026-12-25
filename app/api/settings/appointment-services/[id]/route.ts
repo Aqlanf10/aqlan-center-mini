@@ -4,6 +4,7 @@ import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
 import { getAppointmentService, updateAppointmentService } from "@/lib/db";
 import { isAdmin } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import { readServiceInput } from "@/lib/appointment-service-input";
 
 export const dynamic = "force-dynamic";
@@ -24,6 +25,9 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
   }
   if (!isAdmin(session.role)) {
     return NextResponse.json({ message: "إدارة خدمات المواعيد للمدير وحده." }, { status: 403 });
+  }
+  if (!(await hasLiveStaffRolePermission(session, "canEditOperationalSettings"))) {
+    return staffRolePermissionDenied(session.role, "canEditOperationalSettings");
   }
   const { id: rawId } = await context.params;
   const id = Number(rawId);

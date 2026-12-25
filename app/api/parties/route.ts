@@ -7,6 +7,7 @@ import { isPartyKind } from "@/lib/expenses";
 import { isAdmin } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
 import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
+import { adminPartyDirectoryProjection, partyDirectoryIdentity } from "@/lib/party-directory-access";
 
 export const dynamic = "force-dynamic";
 
@@ -16,23 +17,33 @@ const denied = () =>
 export async function GET(request: Request) {
   const session = await requireSession();
   if (!session) return denied();
+  if (session.role === "accountant" && session.financeAccess?.viewSuppliers === false) {
+    return staffRolePermissionDenied(session.role, "viewSuppliers");
+  }
   const kind = new URL(request.url).searchParams.get("kind");
   try {
     const parties = await listParties(isPartyKind(kind) ? kind : undefined);
-    if (session.role === "reception") {
-      return NextResponse.json(parties.map(({id, name, kind, isActive}) => ({ id, name, kind, isActive })));
+    if (session.role === "reception" || session.role === "cashier") {
+      // Operational payee/doctor selectors need labels only. Never expose
+      // private directory notes, contacts, or commission values to the desk.
+      return NextResponse.json(parties.map(partyDirectoryIdentity), { headers: { "Cache-Control": "private, no-store" } });
     }
     if (!isAdmin(session.role)) {
       return NextResponse.json(
         parties.map((p) => {
           if (p.kind === "doctor" && p.id !== session.partyId) {
+            if (session.role === "accountant") {
+              const { commissionPercent: _hiddenRate, ...other } = p;
+              return other;
+            }
             return { ...p, commissionPercent: 0 };
           }
           return p;
         }),
       );
     }
-    return NextResponse.json(parties);
+    const project = await adminPartyDirectoryProjection(session);
+    return NextResponse.json(parties.map(project), { headers: { "Cache-Control": "private, no-store" } });
   } catch {
     return NextResponse.json({ message: "تعذّر تحميل الجهات." }, { status: 500 });
   }
@@ -59,8 +70,9 @@ export async function POST(request: Request) {
   if (!isPartyKind(source.kind)) {
     return NextResponse.json({ message: "اختر نوع الجهة." }, { status: 400 });
   }
-  if (source.kind === "lab" && !(await hasLiveStaffRolePermission(session, "canManageLabDirectory"))) {
-    return staffRolePermissionDenied(session.role, "canManageLabDirectory");
+  const grant = source.kind === "lab" ? "canManageLabDirectory" : "canEditFinanceSettings";
+  if (!(await hasLiveStaffRolePermission(session, grant))) {
+    return staffRolePermissionDenied(session.role, grant);
   }
 
   const percentRaw = Number(String(source.commissionPercent ?? 0).replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660)));
@@ -86,7 +98,8 @@ export async function POST(request: Request) {
       details: auditSnapshot(party as unknown as Record<string, unknown>, PARTY_AUDIT_FIELDS),
       actor: session.username, actorRole: session.role,
     });
-    return NextResponse.json(party, { status: 201 });
+    const project = await adminPartyDirectoryProjection(session);
+    return NextResponse.json(project(party), { status: 201, headers: { "Cache-Control": "private, no-store" } });
   } catch {
     return NextResponse.json({ message: "تعذّر حفظ الجهة." }, { status: 500 });
   }

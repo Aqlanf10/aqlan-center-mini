@@ -8,6 +8,11 @@ import {
   staffRolePermissionsView,
   type StaffRoleAuthorityRow,
 } from "../../lib/staff-role-permissions-revision";
+import { applyReceptionGrantPatch, receptionPermissionsView } from "../../lib/reception-permissions-revision";
+import { RECEPTION_EDITOR_KEYS } from "../../lib/reception-permissions-catalog";
+import { ROLE_PERMISSION_SPECS } from "../../lib/staff-role-permissions-catalog";
+import { STAFF_REVOCATION_KEYS_EXTENSION_SQL } from "../../lib/staff-revocation-keys-extension-schema";
+import { STAFF_REVOCATION_GOVERNANCE_KEYS_SQL, STAFF_REVOCATION_GOVERNANCE_KEYS_MIGRATION } from "../../lib/staff-revocation-governance-keys-schema";
 import { hasLiveStaffRolePermission } from "../../lib/staff-role-permissions-server";
 import {
   StaffAuditUnavailable,
@@ -70,7 +75,7 @@ afterAll(async () => {
   }
 });
 
-async function createUser(role: "admin" | "doctor", permissions: string | null = null) {
+async function createUser(role: "admin" | "doctor" | "reception", permissions: string | null = null) {
   const username = `syn_${role}_${randomUUID().slice(0, 8)}`;
   const { rows: [row] } = await getPool().query<StaffRoleAuthorityRow & { username: string }>(
     `INSERT INTO users(username, display_name, password_hash, role, is_active, permissions)
@@ -127,6 +132,33 @@ async function applyRoleGrantWrite(
           })
         : undefined,
     );
+    return { kind: "changed" as const, outcome, result };
+  });
+}
+
+async function applyReceptionGrantWrite(
+  actor: { id: number; username: string; role: string },
+  targetId: number,
+  expectedRevision: string,
+  changes: Record<string, boolean>,
+  reason: string,
+) {
+  return withTransaction(getPool(), async tx => {
+    const { rows: [row] } = await tx.query<StaffRoleAuthorityRow>(
+      "SELECT id,role,is_active,permissions FROM users WHERE id=$1 FOR UPDATE", [targetId]);
+    const result = applyReceptionGrantPatch(row, expectedRevision, changes);
+    if (result.kind !== "changed") return { kind: result.kind, result };
+    await tx.query("UPDATE users SET permissions=$2 WHERE id=$1 AND role='reception' AND is_active", [targetId, result.saved]);
+    const pureRevocation = !result.granted.length && result.revoked.length > 0;
+    const outcome = await auditStaffPermissionWrite(tx, targetId, async () => {
+      await insertAuditRow(tx, {
+        action: "user.finance-permissions.update", entity: "user", entityId: targetId,
+        actor: actor.username, actorRole: actor.role,
+        details: { targetRole: "reception", reason, changes: Object.fromEntries(result.modified.map(key => [key, result.view.grants[key]])) },
+      });
+    }, pureRevocation ? async () => ({
+      targetRole: "reception", actorId: actor.id, role: actor.role, keys: result.revoked, reason,
+    }) : undefined);
     return { kind: "changed" as const, outcome, result };
   });
 }
@@ -292,4 +324,78 @@ describe("Staff permissions 0170 keys, per-account isolation, and audit-outage a
       await locker.end();
     }
   });
+  it("0174 permits every new role-eligible key in emergency evidence, denies outage grants, then re-grants with immutable receipts", async () => {
+    const migration = await getPool().query("SELECT version,name,checksum,adopted FROM schema_migrations WHERE version='0174'");
+    expect(migration.rows).toEqual([{
+      version: "0174", name: STAFF_REVOCATION_GOVERNANCE_KEYS_MIGRATION.name,
+      checksum: STAFF_REVOCATION_GOVERNANCE_KEYS_MIGRATION.checksum, adopted: false,
+    }]);
+    const extract = (sql: string) => [...sql.matchAll(/'([A-Za-z]+)'/g)].map(match => match[1]);
+    const previous = new Set(extract(STAFF_REVOCATION_KEYS_EXTENSION_SQL));
+    const newlyAllowed = extract(STAFF_REVOCATION_GOVERNANCE_KEYS_SQL).filter(key => !previous.has(key));
+    expect(newlyAllowed).toHaveLength(16);
+    const owner = await createUser("admin");
+    const targets = await Promise.all((["admin", "doctor", "reception"] as const).map(async role => {
+      const roleKeys = role === "reception" ? RECEPTION_EDITOR_KEYS : ROLE_PERMISSION_SPECS[role].map(spec => spec.key);
+      const keys = newlyAllowed.filter(key => (roleKeys as readonly string[]).includes(key));
+      const grants = Object.fromEntries(keys.map(key => [key, true]));
+      return { role, keys, target: await createUser(role, JSON.stringify(grants)), grants,
+        revoked: Object.fromEntries(keys.map(key => [key, false])) };
+    }));
+    expect(new Set(targets.flatMap(target => target.keys))).toEqual(new Set(newlyAllowed));
+    const write = (role: string) => role === "reception" ? applyReceptionGrantWrite : applyRoleGrantWrite;
+    const read = async (id: number) => (await getPool().query<StaffRoleAuthorityRow>(
+      "SELECT id, role, is_active, permissions FROM users WHERE id=$1", [id])).rows[0];
+    const view = (row: StaffRoleAuthorityRow) => row.role === "reception"
+      ? receptionPermissionsView(row)! : staffRolePermissionsView(row)!;
+    const locker = new Client({ connectionString: process.env.DATABASE_URL, ssl: false });
+    await locker.connect();
+    try {
+      await locker.query("BEGIN");
+      await locker.query("LOCK TABLE audit_log IN ACCESS EXCLUSIVE MODE");
+      for (const target of targets) {
+        const result = await write(target.role)(owner, target.target.id, view(target.target).revision, target.revoked, "synthetic 0174 emergency");
+        expect(result).toMatchObject({ kind: "changed", outcome: "pending" });
+        const current = await read(target.target.id);
+        for (const key of target.keys) expect((view(current).grants as Record<string, boolean>)[key]).toBe(false);
+        await expect(write(target.role)(owner, target.target.id, view(current).revision, target.grants, "synthetic refused grant")).rejects.toThrow(StaffAuditUnavailable);
+        expect((await read(target.target.id)).permissions).toBe(current.permissions);
+      }
+      await locker.query("ROLLBACK");
+      for (const target of targets) {
+        expect(await deliverStaffRevocations(getPool(), target.target.id)).toBe(1);
+        const before = await getPool().query(
+          "SELECT e.*, r.audit_id::text,r.delivered_at FROM staff_revocation_evidence e JOIN staff_revocation_receipts r ON r.evidence_id=e.id WHERE e.target_id=$1", [target.target.id]);
+        expect(before.rows).toHaveLength(1);
+        expect(new Set(before.rows[0].revoked)).toEqual(new Set(target.keys));
+        const current = await read(target.target.id);
+        const restored = await write(target.role)(owner, target.target.id, view(current).revision, target.grants, "synthetic 0174 restored");
+        expect(restored).toMatchObject({ kind: "changed", outcome: "recorded" });
+        const restoredRow = await read(target.target.id);
+        for (const key of target.keys) {
+          expect((view(restoredRow).grants as Record<string, boolean>)[key]).toBe(true);
+        }
+        const after = await getPool().query(
+          "SELECT e.*, r.audit_id::text,r.delivered_at FROM staff_revocation_evidence e JOIN staff_revocation_receipts r ON r.evidence_id=e.id WHERE e.target_id=$1", [target.target.id]);
+        expect(after.rows).toEqual(before.rows);
+      }
+      const invalid = async (keys: (string | null)[]) => getPool().query(
+        "INSERT INTO staff_revocation_evidence(target_id,target_role,actor_id,actor_role,revoked,reason) VALUES ($1,'admin',$2,'admin',$3::text[],'synthetic invalid')",
+        [targets[0].target.id, owner.id, keys]);
+      for (const keys of [[], ["notADelegableGrant"], ["canUseMessages", null], Array(121).fill("canUseMessages")]) {
+        await expect(invalid(keys)).rejects.toMatchObject({ code: "23514" });
+      }
+      for (const table of ["staff_revocation_evidence", "staff_revocation_receipts"]) {
+        await expect(getPool().query(`UPDATE ${table} SET ${table.endsWith("evidence") ? "reason=reason" : "audit_id=audit_id"}`)).rejects.toThrow("append only");
+        await expect(getPool().query(`DELETE FROM ${table}`)).rejects.toThrow("append only");
+        // TRUNCATE ... CASCADE is still confined to the synthetic fixture; both
+        // original statement-level immutable triggers must refuse it.
+        await expect(getPool().query(`TRUNCATE ${table} CASCADE`)).rejects.toThrow("append only");
+      }
+    } finally {
+      await locker.query("ROLLBACK").catch(() => {});
+      await locker.end();
+    }
+  });
+
 });

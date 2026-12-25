@@ -14,6 +14,7 @@ import { clinicDateString } from "@/lib/schedule";
 import { canHandleMoney, canViewMoney } from "@/lib/roles";
 import { rateFromSettings } from "@/lib/settings";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import { IDEMPOTENCY_KEY_PATTERN } from "@/lib/idempotency-key";
 
 export const dynamic = "force-dynamic";
@@ -29,11 +30,28 @@ export async function GET(request: Request) {
   if (session.role === "reception" || !canViewMoney(session.role)) {
     return NextResponse.json({ message: "قائمة المقبوضات اليومية غير متاحة لهذا الحساب." }, { status: 403 });
   }
+  if (
+    (session.role === "admin" || session.role === "accountant") &&
+    !(await hasLiveStaffRolePermission(session, "canViewClinicFinance"))
+  ) {
+    return staffRolePermissionDenied(session.role, "canViewClinicFinance");
+  }
+  if (session.role === "cashier" && session.financeAccess?.viewPatientLedger === false) {
+    return staffRolePermissionDenied(session.role, "viewPatientLedger");
+  }
   const requested = new URL(request.url).searchParams.get("date") ?? "";
   const date = DATE_PATTERN.test(requested)
     ? requested : clinicDateString(new Date(), CLINIC_TIME_ZONE);
   try {
-    return NextResponse.json({ date, payments: await listPaymentsByDate(date) });
+    const canReadDetails = session.role === "admin"
+      ? await hasLiveStaffRolePermission(session, "canViewPatientPayments")
+      : session.role !== "accountant" || session.financeAccess?.viewPatientLedger !== false;
+    if (!canReadDetails) {
+      // Daily receipt enumeration is a patient-level disclosure; aggregate
+      // financial reports remain available under their independent grant.
+      return staffRolePermissionDenied(session.role, session.role === "admin" ? "canViewPatientPayments" : "viewPatientLedger");
+    }
+    return NextResponse.json({ date, payments: await listPaymentsByDate(date) }, { headers: { "Cache-Control": "private, no-store" } });
   } catch {
     return NextResponse.json({ message: "تعذّر تحميل المقبوضات." }, { status: 500 });
   }
@@ -48,6 +66,9 @@ export async function POST(request: Request) {
   if (!canHandleMoney(session.role) || (session.role === "cashier" && !session.financeAccess?.collectPayments)) {
     return NextResponse.json({ message: "الصندوق والفواتير للإدارة والاستقبال." }, { status: 403 });
   }
+  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canCollectPayments"))) {
+    return staffRolePermissionDenied(session.role, "canCollectPayments");
+  }
 
   let body: unknown;
   try { body = await readJsonBody(request, JSON_BODY_LIMIT_BYTES); } catch (error) { const bounded = bodyErrorResponse(error); if (bounded) return bounded;
@@ -58,6 +79,9 @@ export async function POST(request: Request) {
   // A refund reverses a receipt. Only the manager may correct an issued receipt.
   if (source.kind === "refund" && session.role !== "admin") {
     return NextResponse.json({ message: "تصحيح سند القبض أو ردّه يتطلب صلاحية المدير." }, { status: 403 });
+  }
+  if (source.kind === "refund" && !(await hasLiveStaffRolePermission(session, "canRefundPayments"))) {
+    return staffRolePermissionDenied(session.role, "canRefundPayments");
   }
 
   // Advisory similar-receipt review for every NEW collection (never refunds); checked inside

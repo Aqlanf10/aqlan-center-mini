@@ -3,13 +3,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const boundary = vi.hoisted(() => ({
   requireSession: vi.fn(), getSettings: vi.fn(), updateLabOrderAccounting: vi.fn(),
   deleteLabOrder: vi.fn(), getLabOrderById: vi.fn(), labOrderEvents: vi.fn(),
-  recordAudit: vi.fn(), setLabOrderDueDate: vi.fn(), setLabOrderStatus: vi.fn(),
+  findUserByUsername: vi.fn(), recordAudit: vi.fn(), setLabOrderDueDate: vi.fn(), setLabOrderStatus: vi.fn(),
 }));
 // Run the actual route, body reader, role checks, amount parser, and settings
 // resolver. Mock the complete database/session boundaries before module import.
 // There is no db.ts import, SQL engine, server, or real network in this suite.
 vi.mock("@/lib/db", () => ({
-  getSettings: boundary.getSettings, updateLabOrderAccounting: boundary.updateLabOrderAccounting,
+  findUserByUsername: boundary.findUserByUsername, getSettings: boundary.getSettings, updateLabOrderAccounting: boundary.updateLabOrderAccounting,
   deleteLabOrder: boundary.deleteLabOrder, getLabOrderById: boundary.getLabOrderById,
   labOrderEvents: boundary.labOrderEvents, recordAudit: boundary.recordAudit,
   setLabOrderDueDate: boundary.setLabOrderDueDate, setLabOrderStatus: boundary.setLabOrderStatus,
@@ -63,7 +63,7 @@ describe("actual accounting PATCH boundary preserves omitted monetary intent", (
     expect(boundary.getSettings).not.toHaveBeenCalled();
     expect(writerInput()).toEqual({ ...mapping, isPosted,
       costMinor: undefined, costCurrency: undefined, exchangeRate: undefined,
-      actor: "synthetic-finance", actorRole: "admin" });
+      actor: "synthetic-finance", actorRole: "admin", authorize: expect.any(Function) });
   });
 
   it("retains the returned legacy base value exactly rather than deriving a replacement", async () => {
@@ -83,6 +83,19 @@ describe("actual accounting PATCH boundary preserves omitted monetary intent", (
     expect(result.status).toBe(200);
     expect(writerInput()).toMatchObject({ actorRole: role });
     expect(boundary.getSettings).not.toHaveBeenCalled();
+  });
+
+  it.each(["admin", "reception"])("revokes accounting independent from clinical editing for %s", async role => {
+    boundary.requireSession.mockResolvedValue({ username: "synthetic-finance", role, userId: 7 });
+    const grants = (value: boolean) => ({ id: 7, username: "synthetic-finance", role, isActive: true,
+      permissions: { canViewLabOrders: true, canEditLabOrders: true, canManageLabAccounting: value },
+    });
+    boundary.findUserByUsername.mockResolvedValue(grants(false));
+    expect((await patch({action: "post"})).status).toBe(403);
+    expect(boundary.updateLabOrderAccounting).not.toHaveBeenCalled();
+    boundary.findUserByUsername.mockResolvedValue(grants(true));
+    expect((await patch({action: "post"})).status).toBe(200);
+    expect(boundary.updateLabOrderAccounting).toHaveBeenCalledOnce();
   });
 
   it.each([null, "doctor", "accountant", "assistant"])("rejects absent or non-writing role %s before settings/writer", async (role) => {
@@ -113,7 +126,7 @@ describe("actual accounting PATCH keeps existing current-settings ownership for 
     expect(result.status).toBe(200);
     expect(boundary.getSettings).toHaveBeenCalledTimes(1);
     expect(writerInput()).toEqual({ ...mapping, isPosted: undefined, costMinor,
-      costCurrency, exchangeRate, actor: "synthetic-finance", actorRole: "admin" });
+      costCurrency, exchangeRate, actor: "synthetic-finance", actorRole: "admin", authorize: expect.any(Function) });
   });
 
   it.each([null, "bad", "-1", "900719925474099200"])("invalid explicit cost %s is rejected before settings and writer", async (cost) => {

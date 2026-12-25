@@ -121,6 +121,25 @@ describe("owned PostgreSQL automatic rule FX snapshots", () => {
     await rate(keys[0], "540");
     await assertFinancialPair(f.input, { cost: 7500, currency: "USD", rate: 540, base: 40500 });
   });
+  it("rejects transactional grant withdrawal and prevents creating an unregistered lab while preserving registered-lab use", async () => {
+    const f = await fixture();
+    const before = await snapshot();
+    await expect(db.createLabOrder({...f.input, authorize:async()=>false})).rejects.toThrow("LAB_ORDER_CREATE_FORBIDDEN");
+    expect(await snapshot()).toEqual(before);
+    const authorized = async (_client: unknown, action: "create"|"create_directory") => action === "create";
+    await expect(db.createLabOrder({...f.input,partyId:null,labName:`${run}-unauthorized-new-lab`,authorize:authorized})).rejects.toThrow("LAB_DIRECTORY_CREATE_FORBIDDEN");
+    expect(await snapshot()).toEqual(before);
+    await assertFinancialPair({...f.input,authorize:authorized},{cost:7500,currency:"USD",rate:531.125,base:39834});
+  });
+  it("posts an existing pending payable later without duplicating or changing its cost", async () => {
+    const f=await fixture();
+    const order=await assertFinancialPair({...f.input,isPosted:false},{cost:7500,currency:"USD",rate:531.125,base:39834});
+    const before=(await q("SELECT id,amount_minor,currency,base_amount_minor,is_posted FROM payables WHERE lab_order_id=$1",[order.id]))[0];
+    expect(before.is_posted).toBe(false);
+    await db.updateLabOrderAccounting(order.id,{isPosted:true,authorize:async()=>true});
+    const after=await q("SELECT id,amount_minor,currency,base_amount_minor,is_posted FROM payables WHERE lab_order_id=$1",[order.id]);
+    expect(after).toEqual([{...before,is_posted:true}]);
+  });
   it("preserves explicit manual caller rate and cost even without configured FX or a usable rule", async () => {
     const f = await fixture("EUR", "-100");
     await rate(keys[0], null);

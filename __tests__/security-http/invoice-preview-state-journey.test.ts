@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { chromium, type Browser, type Locator, type Page, type Request, type Response, type Route } from "playwright";
 import { Client } from "pg";
-import { authedMutation, baseUrl, harness } from "./_server";
+import { authedGet, authedMutation, baseUrl, harness } from "./_server";
 import { invoiceViewportProof, revealInvoiceControlByWheel, settleBrowser } from "./_invoice-browser-geometry";
 
 /** Real form and shared chart; transport failures/delays are controlled at the browser boundary.
@@ -123,11 +123,26 @@ async function chooseNativeTemplate(page: Page) {
   await nativeSelect(page, template, "endo");
   await nativeSelect(page, page.getByLabel("خدمة علاج الجذور", { exact: true }), String(rootCanal));
   await nativeSelect(page, page.getByLabel("طبيب بنود القالب", { exact: true }), String(doctorPartyId));
+  // Reception can specify invoice anatomy, not read the patient's clinical chart.
+  // Watch the actual denied GET; do not mock chart records or claim an unknown chart is ready.
+  const chartPath = `/api${new URL(page.url()).pathname}/chart`;
+  const chartRead = page.waitForResponse(response => new URL(response.url()).pathname === chartPath && response.request().method() === "GET");
   await nativeClick(page, page.getByTestId("invoice-template-teeth"));
-  await page.locator('[data-testid="tooth-dialog"][data-chart-state="ready"]').waitFor();
+  const deniedChart = await chartRead;
+  expect(deniedChart.status()).toBe(403);
+  expect(await deniedChart.json()).toEqual({ message: expect.any(String) });
+  const dialog = page.locator('[data-testid="tooth-dialog"][data-chart-state="unavailable"]');
+  await dialog.waitFor();
+  expect(await dialog.getByText("تعذّر تحميل حالة الأسنان", { exact: false }).isVisible()).toBe(true);
+  expect(await dialog.locator('[data-chart-known="true"]').count()).toBe(0);
   const navigation = page.getByTestId("tooth-chart-navigation");
   expect(await navigation.innerText()).toContain("اسحب المخطط أفقيًا");
-  await visibleModalClick(page, page.getByTestId("odontogram-tooth-18"));
+  const tooth = dialog.getByTestId("odontogram-tooth-18");
+  expect(await tooth.getAttribute("data-chart-known")).toBe("false");
+  expect(await tooth.getAttribute("aria-label")).toContain("الحالة غير متاحة");
+  expect(await tooth.isEnabled()).toBe(true);
+  await visibleModalClick(page, tooth);
+  expect(await tooth.getAttribute("aria-pressed")).toBe("true");
   await visibleModalClick(page, page.getByTestId("tooth-dialog-confirm"));
   await page.getByTestId("tooth-dialog").waitFor({ state: "detached" });
   const review = page.getByLabel("راجعت بنود القالب ومبلغه وجدول جلساته", { exact: true });
@@ -216,6 +231,28 @@ async function captureSettledAccount(page: Page, proof: AccountReadProof, path: 
   writeFileSync(path.replace(/\.png$/, ".json"), `${JSON.stringify({ phase: "authoritative-reads-rendered", ...proof }, null, 2)}\n`);
   await page.screenshot({ path, fullPage: false });
 }
+
+// Independent real server witness: a genuine synthetic clinical record is
+// still available to an authorized manager but never to the reception account.
+it("protects the clinical chart independently of the reception invoice tooth selector", async () => {
+  const { rows: [{ id: patientId }] } = await db.query<{ id: number }>(
+    `INSERT INTO patients (patient_number, full_name, primary_doctor_id) VALUES ($1, $2, $3) RETURNING id`,
+    [`IPS-${stamp}-chart-privacy-${++serial}`, "مريض مخطط الخصوصية الاصطناعي", doctorPartyId]);
+  const chartPath = `/api/patients/${patientId}/chart`;
+  const note = "Synthetic restricted clinical chart note";
+  const recorded = await authedMutation(chartPath, h.sessions.admin, "POST", JSON.stringify({
+    toothCode: 18, condition: "caries", stage: "existing", surfaces: "MO", note,
+  }));
+  expect(recorded.status).toBe(201);
+  const authorizedChart = await authedGet(chartPath, h.sessions.admin);
+  expect(authorizedChart.status).toBe(200);
+  expect((await authorizedChart.json()).records).toEqual([expect.objectContaining({ toothCode: 18, condition: "caries", surfaces: "MO", note })]);
+  const receptionChart = await authedGet(chartPath, h.sessions.reception);
+  expect(receptionChart.status).toBe(403);
+  const denied = await receptionChart.json();
+  expect(denied).toEqual({ message: expect.any(String) });
+  expect(JSON.stringify(denied)).not.toContain(note);
+});
 
 describe("final native template command recovery", () => {
   it.each([390, 1280])("a new refused command retires prior success while preserving the authoritative balance at %i×844", async width => {

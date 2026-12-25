@@ -263,7 +263,11 @@ function declaredBodyLimitFor(request: NextRequest): number {
   if (contentType.includes("multipart/form-data")) {
     return UPLOAD_BODY_LIMIT_BYTES;
   }
-  if (pathname === "/api/messages" || pathname === "/api/portal/messages") {
+  if (
+    pathname === "/api/messages" ||
+    pathname === "/api/portal/messages" ||
+    /^\/api\/ortho\/\d+\/media\/derived$/.test(pathname)
+  ) {
     return MESSAGES_BODY_LIMIT_BYTES;
   }
   return PROXY_JSON_DECLARED_LIMIT_BYTES;
@@ -322,7 +326,7 @@ async function restrictedRoleVerdict(request: NextRequest, bearer: string | null
     if ((clinicFinance && !operationalReport) || dailyTransactions || (clinicalMedia && !bookingRead && !agreementLink)) {
       return NextResponse.json({ message: RESTRICTED_ROUTE_DENIED }, { status: 403, headers: { "Cache-Control": "private, no-store" } });
     }
-    if (pathname !== "/ortho" && pathname !== "/print/report" && /^\/(?:finance\/(?:plans|debts|lab-accounting|reports|reconciliation|accounting|commissions|fx)|reports|executive|ortho|ceph|print\/(?:shift|report|party|commission-statement|dossier|ceph|ceph-compare))(?:\/|$)/.test(pathname)) {
+    if (pathname !== "/ortho" && pathname !== "/reports" && pathname !== "/print/report" && /^\/(?:finance\/(?:plans|debts|lab-accounting|reports|reconciliation|accounting|commissions|fx)|reports|executive|ortho|ceph|print\/(?:shift|report|party|commission-statement|dossier|ceph|ceph-compare))(?:\/|$)/.test(pathname)) {
       return NextResponse.redirect(new URL("/patients", request.url));
     }
   }

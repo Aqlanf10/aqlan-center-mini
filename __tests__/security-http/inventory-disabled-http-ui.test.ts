@@ -31,6 +31,21 @@ it("built application with registered 0162–0166 schema hides dormant links and
     "/api/inventory/procurement/receiving",
     "/api/inventory/suppliers/finance",
   ]);
+  // Default reception has opt-in inventory disabled (403 before dormant feature flag).
+  expect((await authedGet("/api/inventory", h.sessions.reception)).status).toBe(403);
+  expect((await authedGet("/api/inventory/procurement", h.sessions.reception)).status).toBe(403);
+  const prevRecPerms = (
+    await db.query<{ permissions: string | null }>("SELECT permissions FROM users WHERE username = 'secreception'")
+  ).rows[0]?.permissions ?? null;
+  await db.query("UPDATE users SET permissions = $1 WHERE username = 'secreception'", [
+    JSON.stringify({
+      ...(prevRecPerms ? JSON.parse(prevRecPerms) : {}),
+      canViewInventory: true,
+      canManageInventory: true,
+      canRecordInventoryMovements: true,
+    }),
+  ]);
+  try {
   for (const actor of [h.sessions.admin, h.sessions.doctorA, h.sessions.reception]) {
     for (const view of ["", "?view=catalog", "?view=workbench", "?view=custody"]) {
       const response = await authedGet(`/api/inventory/procurement${view}`, actor);
@@ -107,6 +122,9 @@ it("built application with registered 0162–0166 schema hides dormant links and
       expect(response.status).toBe(403);
       expect((await response.json()).code).not.toBe("inventory_integration_disabled");
     }
+  }
+  } finally {
+    await db.query("UPDATE users SET permissions = $1 WHERE username = 'secreception'", [prevRecPerms]).catch(() => {});
   }
   expect((await authedGet("/api/inventory", h.sessions.admin)).status).toBe(200);
   expect(await schema()).toEqual(before);

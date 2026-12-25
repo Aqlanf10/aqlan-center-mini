@@ -6,7 +6,7 @@ import FinancePage from "./helpers/render-finance-workspace";
 import { FinanceKpis } from "../components/finance/FinanceKpis";
 import { ReceivablesLabsTab } from "../components/finance/ReceivablesLabsTab";
 import type { SessionInfo } from "../components/SessionProvider";
-import { DEFAULT_DOCTOR_PERMISSIONS } from "../lib/doctor-permissions";
+import { ADMIN_PERMISSIONS, DEFAULT_DOCTOR_PERMISSIONS } from "../lib/doctor-permissions";
 import { projectLabBalanceOverview, type LabBalanceReadState } from "../lib/lab-balance-overview";
 
 type Hooks = { values: unknown[]; cursor: number; changed: boolean; mounted: boolean; lateUpdates: number;
@@ -160,12 +160,37 @@ describe("actual finance page canonical lab read lifecycle", () => {
   });
   it("invalidates ready money on a same-user permission change before new passive effects", async () => {
     await ready(); const pending = deferred<ReturnType<typeof response>>(); getBalances = () => pending.promise;
-    runtime.session = { username: "admin-A", role: "admin", permissions: { ...DEFAULT_DOCTOR_PERMISSIONS, canViewCostPrices: false } };
+    // Keep the manager's clinic-finance grant: withdrawing clinical cost prices
+    // does not withdraw the separately authorized whole-party financial read.
+    runtime.session = { username: "admin-A", role: "admin", permissions: { ...ADMIN_PERMISSIONS, canViewCostPrices: false },
+      effectivePermissions: { canViewClinicFinance: true, canViewCostPrices: false } };
     const immediate = nodes(render(false)).find((node) => node.type === FinanceKpis)!.props.labBalanceState;
     expect(immediate).toEqual({ phase: "loading", data: null });
     // Commit the already queued passive effects before another synthetic render.
     hooks.pending.splice(0).forEach((effect) => effect());
     await ready(); expect(balances()).toHaveLength(2); pending.resolve(response(overview(35))); await ready(); expect(state()).toEqual({ phase: "ready", data: overview(35) });
+  });
+  it("withholds ready lab balances immediately when the same manager loses the actual clinic-finance grant", async () => {
+    runtime.session = { username: "admin-A", role: "admin", permissions: { ...ADMIN_PERMISSIONS },
+      effectivePermissions: { canViewClinicFinance: true } };
+    await ready(); expect(state()).toEqual({ phase: "ready", data: overview() });
+    const pending = deferred<ReturnType<typeof response>>(); getBalances = () => pending.promise;
+    refresh(); await settle(); const oldSignal = balances().at(-1)![1].signal as AbortSignal;
+    const readsBeforeRevoke = balances().length;
+    // Live grants must take precedence over the older, permissive permission row.
+    runtime.session = { ...runtime.session, effectivePermissions: { canViewClinicFinance: false } };
+    const immediate = nodes(render(false)).find((node) => node.type === FinanceKpis)!.props.labBalanceState;
+    expect(immediate).toEqual({ phase: "unavailable", data: null });
+    hooks.pending.splice(0).forEach((effect) => effect());
+    await ready(); expect(oldSignal.aborted).toBe(true); expect(balances()).toHaveLength(readsBeforeRevoke);
+    pending.resolve(response(overview(999))); await ready();
+    expect(state()).toEqual({ phase: "unavailable", data: null });
+    expect(labs().labBalanceState).toEqual({ phase: "unavailable", data: null });
+    refresh(); await ready(); expect(balances()).toHaveLength(readsBeforeRevoke);
+    runtime.session = { ...runtime.session, effectivePermissions: { canViewClinicFinance: true } };
+    getBalances = () => response(overview(42)); await ready();
+    expect(balances()).toHaveLength(readsBeforeRevoke + 1);
+    expect(state()).toEqual({ phase: "ready", data: overview(42) });
   });
   it.each(["doctor", "reception", "accountant", "cashier", "assistant", "logout"])("does not fetch privileged lab balances for %s, or retain them after downgrade", async (role) => {
     await ready(); runtime.session = role === "logout" ? null : { username: "restricted", role, permissions: { ...DEFAULT_DOCTOR_PERMISSIONS, canViewCostPrices: true } };

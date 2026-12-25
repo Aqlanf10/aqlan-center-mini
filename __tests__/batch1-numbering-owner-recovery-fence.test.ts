@@ -753,7 +753,7 @@ describe("Batch 1 (#636) End-to-End Guarantees: Verified Owner, Unified Issuance
     ] as const) {
       cookieJar.token = signSession(staff, role, partyId);
       expect((await getNumberingRoute()).status).toBe(403);
-      expect(Object.hasOwn(await (await getSettingsRoute()).json(), "__patientNumbering")).toBe(false);
+      expect(Object.hasOwn(await (await getSettingsRoute(new Request("http://synthetic.invalid/api/settings"))).json(), "__patientNumbering")).toBe(false);
       const deniedWrite = await postNumberingRoute(
         new Request("http://localhost/api/settings/patient-numbering", {
           method: "POST",

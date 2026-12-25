@@ -11,6 +11,7 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
   if (!patientId) return json("رقم مريض غير صالح.", 400);
   const guard = await guardPatient(patientId, false);
   if (!guard.ok) return guard.response;
+  if (guard.session.role !== "admin" && guard.session.role !== "doctor") return json("قائمة المشاكل السريرية للطبيب والإدارة المخوّلة فقط.",403);
   try {
     return NextResponse.json(await listPatientProblems(patientId));
   } catch {

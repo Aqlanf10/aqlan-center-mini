@@ -21,6 +21,7 @@ const mocks = vi.hoisted(() => ({
   appendFollowupCoverage: vi.fn(),
   readFollowupCoverageCommandStatus: vi.fn(),
   canAccessPatient: vi.fn(),
+  liveGrant:vi.fn(),
   revalidateSessionInTransaction: vi.fn(),
 }));
 
@@ -32,6 +33,9 @@ vi.mock("@/lib/session", () => ({
 vi.mock("@/lib/patient-access", () => ({
   canAccessPatient: mocks.canAccessPatient,
 }));
+
+vi.mock("@/lib/staff-role-permissions-server", () => ({ hasLiveStaffRolePermission:mocks.liveGrant,
+  staffRolePermissionDenied:()=>new Response(null,{status:403}) }));
 
 vi.mock("@/components/SessionProvider", () => ({
   useSession: () => mocks.useSessionValue,
@@ -151,6 +155,7 @@ describe("/api/ortho/[id]/followup-coverage route permissions & responses", () =
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.session = null;
+    mocks.liveGrant.mockResolvedValue(true);
   });
 
   const ctx = (id = "20") => ({ params: Promise.resolve({ id }) });

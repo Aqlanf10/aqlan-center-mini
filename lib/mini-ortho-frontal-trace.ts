@@ -25,7 +25,16 @@ export type MiniFrontalDocumentRow = Readonly<{
   width: number | null; height: number | null; removedAt: string | null;
 }>;
 const stages = new Map<string, RecordStage>([["initial", "T0"], ["progress", "T1"], ["debond", "T2"], ["retention", "T3"]]);
-const mimeTypes = new Set(["image/jpeg", "image/png", "image/webp"]);
+const mimeTypes = new Set([
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+  "image/bmp",
+  "image/tiff",
+  "image/avif",
+  "image/heic",
+  "image/heif",
+]);
 
 export function verifyMiniFrontalRaster(scope: { patientId: number; caseId: number }, row: MiniFrontalDocumentRow): VerifiedMiniFrontalRaster | null {
   const stage = row.photoStage === null ? undefined : stages.get(row.photoStage);

@@ -28,11 +28,20 @@ let patientId: number;
 let otherPatientId: number;
 let otherInvoiceId: number;
 let planId: number;
+let actorUserId = 1;
+let otherActorUserId = 2;
 let sequence = 0;
 
 beforeAll(async () => {
   await dropPublicSchema(process.env.DATABASE_URL!);
   await db.ensureSchema();
+  ({ rows: [{ id: actorUserId }] } = await db.getPool().query(
+    "INSERT INTO users(username,display_name,password_hash,role,is_active) VALUES($1,'Synthetic FX admin','unused','admin',TRUE) ON CONFLICT(username) DO UPDATE SET role='admin',is_active=TRUE RETURNING id",
+    [actor],
+  ));
+  ({ rows: [{ id: otherActorUserId }] } = await db.getPool().query(
+    "INSERT INTO users(username,display_name,password_hash,role,is_active) VALUES('ci-other-actor','Synthetic other FX admin','unused','admin',TRUE) ON CONFLICT(username) DO UPDATE SET role='admin',is_active=TRUE RETURNING id",
+  ));
   ({ rows: [{ id: patientId }] } = await db.getPool().query(
     "INSERT INTO patients(patient_number,full_name) VALUES('CI-SETTINGS-FX','Synthetic FX patient') RETURNING id",
   ));
@@ -55,12 +64,12 @@ beforeAll(async () => {
 }, 180000);
 
 beforeEach(async () => {
-  auth.session = { username: actor, role: "admin", userId: 1 };
+  auth.session = { username: actor, role: "admin", userId: actorUserId };
   await setRate(String(rawRate));
 });
 afterEach(() => {
   vi.restoreAllMocks();
-  auth.session = { username: actor, role: "admin", userId: 1 };
+  auth.session = { username: actor, role: "admin", userId: actorUserId };
 });
 afterAll(async () => { await db.resetPoolForTesting(); });
 
@@ -287,7 +296,7 @@ describe("A07–A08: every original identity/authorization gate stays in force",
     const original = await createHttp(f);
     const overrides: Record<string, unknown> = {};
     let status = 409;
-    if (field === "actor") auth.session = { username: "ci-other-actor", role: "admin", userId: 2 };
+    if (field === "actor") auth.session = { username: "ci-other-actor", role: "admin", userId: otherActorUserId };
     if (field === "patient") overrides.patientId = otherPatientId;
     if (field === "amount") overrides.amount = "0.82";
     if (field === "currency") overrides.currency = "USD";

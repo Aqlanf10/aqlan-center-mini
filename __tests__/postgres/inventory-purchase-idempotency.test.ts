@@ -222,7 +222,14 @@ describe("exactly-once keyed purchase effects", () => {
   });
   it("projects reception acknowledgments and replays without admin-only money/supplier fields", async () => {
     auth.session = await purchaseTestSession(`synthetic-reception-${serial}`, "reception");
-    const f = await fixture(); const first = await acknowledged(f); const second = await acknowledged(f);
+    const f = await fixture();
+    expect((await request(f)).status).toBe(403);
+    expect(await state(f)).toMatchObject({ movements: [], payables: [], receipts: [], balance: 0 });
+    await db.getPool().query("UPDATE users SET permissions=$2 WHERE id=$1", [
+      auth.session.userId,
+      JSON.stringify({ canViewInventory: true, canRecordInventoryMovements: true }),
+    ]);
+    const first = await acknowledged(f); const second = await acknowledged(f);
     expect(second).toEqual({ ...first, replayed: true });
     for (const result of [first, second]) {
       expect(result.payableCreated).toBe(true);

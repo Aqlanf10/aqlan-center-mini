@@ -103,7 +103,7 @@ export function LabOrderAccountingModal({
     setRateState({ key: rateKey, status: "loading" });
     void (async () => {
       try {
-        const res = await fetch("/api/settings", { cache: "no-store" });
+        const res = await fetch("/api/settings?projection=lab-fx", { cache: "no-store" });
         if (!res.ok) throw new Error("settings_unavailable");
         const settings = (await res.json()) as SettingsMap;
         const rate = rateFromSettings(settings, currencyValue, baseCurrency);

@@ -7,6 +7,7 @@ import { clinicDateString } from "@/lib/schedule";
 import { PrintHeader, PrintFooter } from "@/components/PrintHeader";
 import { PrintButton } from "@/components/PrintButton";
 import { canPrintShiftReport } from "@/lib/shift-print-permissions";
+import { financeAccessFor } from "@/lib/finance-permissions";
 import { requireSession } from "@/lib/session";
 import { hasLiveStaffRolePermission } from "@/lib/staff-role-permissions-server";
 
@@ -31,8 +32,20 @@ function clockOf(iso: string): { date: string; time: string } {
 
 export default async function ShiftCloseReportPage({ params }: { params: Promise<{ id: string }> }) {
   const session = await requireSession();
-  if (!canPrintShiftReport(session?.role)) notFound();
-  if (session?.role === "accountant" && !(await hasLiveStaffRolePermission(session, "canPrintAllReceipts"))) notFound();
+  if (!session || !canPrintShiftReport(session.role)) notFound();
+  if (
+    session.role === "admin" &&
+    !(await hasLiveStaffRolePermission(session, "canViewClinicFinance"))
+  ) {
+    notFound();
+  }
+  if (session.role === "cashier" && !financeAccessFor(session.role, session.financeAccess).operateShift) {
+    notFound();
+  }
+  if (session.role === "accountant" && (
+    !(await hasLiveStaffRolePermission(session, "canPrintAllReceipts")) ||
+    !(await hasLiveStaffRolePermission(session, "canViewClinicFinance"))
+  )) notFound();
 
   const { id: rawId } = await params;
   const id = Number(rawId);

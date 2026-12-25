@@ -5,6 +5,7 @@ import { ArrowRight, Clock, Search, Shield, Users } from "lucide-react";
 import { classicPermissionSections } from "@/lib/staff-permissions-workspace";
 import { ROLE_LABEL, type Role } from "@/lib/roles";
 import { CLINIC_ZONE_FALLBACK } from "@/lib/clinicZone";
+import { notifyStaffAccessUpdated } from "@/lib/staff-access-sync";
 import DoctorPatientCreationPermission from "@/components/settings/DoctorPatientCreationPermission";
 import DoctorOrthoPermissions from "./DoctorOrthoPermissions";
 import DoctorDocumentPermissions from "@/components/settings/DoctorDocumentPermissions";
@@ -14,6 +15,7 @@ import { useDoctorEditors } from "./DoctorPermissionEditor";
 import DoctorSchedulingPermissions from "@/components/settings/DoctorSchedulingPermissions";
 import { StaffFinanceEditor } from "@/components/settings/staff-finance-editor";
 import RolePermissionsEditor from "@/components/settings/RolePermissionsEditor";
+import ModuleVisibilitySection from "@/components/settings/ModuleVisibilitySection";
 import {
   RECEPTION_DEFERRED_OR_BLOCKED_NOTES,
   RECEPTION_EDITOR_KEYS,
@@ -67,6 +69,9 @@ export default function StaffPermissionsSection({ onClose, onEditReception, onNa
   const [labNavigationBlocked, setLabNavigationBlocked] = useState(false);
   const [financeNavigationBlocked, setFinanceNavigationBlocked] = useState(false);
   const [roleGrantsBlocked, setRoleGrantsBlocked] = useState(false);
+  const [moduleVisibilityBlocked, setModuleVisibilityBlocked] = useState(false);
+  const [moduleVisibilityRevision, setModuleVisibilityRevision] = useState(0);
+  const [visibilityExternalRefresh, setVisibilityExternalRefresh] = useState(0);
   const [roleAuditRevision, setRoleAuditRevision] = useState(0);
   const [reload, setReload] = useState(0);
   const [openingProfile, setOpeningProfile] = useState(false);
@@ -108,7 +113,7 @@ export default function StaffPermissionsSection({ onClose, onEditReception, onNa
   const hasDefaultDiff = draft && view?.id === activeReceptionId ? keys.some((key) => draft[key] !== RECEPTION_PERMISSION_DEFAULTS[key]) : false;
   const normalizedCapQuery = capabilityQuery.trim().toLowerCase();
   const navigationBlocked = openingProfile || busy || auditLoading || changes.length > 0 ||
-    roleGrantsBlocked || financeNavigationBlocked || labNavigationBlocked || doctorFinanceBlocked ||
+    roleGrantsBlocked || moduleVisibilityBlocked || financeNavigationBlocked || labNavigationBlocked || doctorFinanceBlocked ||
     orthoBlocked || documentNavigationBlocked || patientNavigationBlocked;
   useLayoutEffect(() => {
     onNavigationBlockedChange?.(navigationBlocked);
@@ -121,6 +126,8 @@ export default function StaffPermissionsSection({ onClose, onEditReception, onNa
     if (id === selectedId || navigationBlocked) return;
     setSelectedId(id);
     setRoleAuditRevision(0);
+    setModuleVisibilityRevision(0);
+    setVisibilityExternalRefresh(0);
     setView(null);
     setAudit(null);
     setDraft(null);
@@ -178,6 +185,8 @@ export default function StaffPermissionsSection({ onClose, onEditReception, onNa
       setDraft(js.staff.grants);
       setReason("");
       setAudit(null);
+      setVisibilityExternalRefresh((n) => n + 1);
+      notifyStaffAccessUpdated(view.id);
       if (js.auditPending === true) {
         setAuditPendingNotice(true);
         setStatus("حُفظ السحب العاجل للأذونات؛ سيكتمل إثبات السجل تلقائيًا عند توفر التدقيق.");
@@ -273,7 +282,7 @@ export default function StaffPermissionsSection({ onClose, onEditReception, onNa
                 {selected && <p className="text-xs text-slate-600">الدور الحالي: {ROLE_LABEL[selected.role]} · <span dir="ltr">@{selected.username}</span></p>}
               </div>
               {activeReceptionId !== null && <button type="button" disabled={navigationBlocked} onClick={() => {
-                setView(null); setDraft(null); setAudit(null); setStatus(""); setError(""); setReload(n => n + 1);
+                setView(null); setDraft(null); setAudit(null); setStatus(""); setError(""); setReload(n => n + 1); setVisibilityExternalRefresh(n => n + 1);
               }} className="min-h-11 rounded-lg border border-slate-200 px-3 text-xs font-bold disabled:opacity-50">تحديث الأذونات</button>}
             </div>
             {activeReceptionId !== null && <div className="space-y-1">
@@ -305,6 +314,22 @@ export default function StaffPermissionsSection({ onClose, onEditReception, onNa
               ))}
             </div>}
             {selected && (
+              <ModuleVisibilitySection
+                key={`module-visibility-${selected.id}`}
+                staffId={selected.id}
+                role={selected.role}
+                displayName={selected.displayName}
+                tab="permissions"
+                effectivePermissions={activeReceptionId !== null ? (view?.id === selected.id ? view.grants : null) : undefined}
+                refreshRevision={visibilityExternalRefresh}
+                onNavigationBlockedChange={setModuleVisibilityBlocked}
+                onSaved={() => {
+                  setModuleVisibilityRevision((n) => n + 1);
+                  if (activeReceptionId !== null) setReload((n) => n + 1);
+                }}
+              />
+            )}
+            {selected && (
               <details open id="staff-ortho-permissions" className="scroll-mt-4 rounded-xl border border-blue-200 bg-white p-4">
                 <summary className="cursor-pointer font-bold text-navy-900">صلاحيات وحدة تقويم الأسنان</summary>
                 <div className="mt-3">
@@ -318,12 +343,15 @@ export default function StaffPermissionsSection({ onClose, onEditReception, onNa
             )}
             {selected && activeReceptionId === null && (
               <RolePermissionsEditor
-                key={`role-grants-${selected.id}`}
+                key={`role-grants-${selected.id}-${moduleVisibilityRevision}`}
                 staffId={selected.id}
                 role={selected.role as ManagedStaffRole}
                 tab="permissions"
                 onNavigationBlockedChange={setRoleGrantsBlocked}
-                onSaved={() => setRoleAuditRevision((n) => n + 1)}
+                onSaved={() => {
+                  setRoleAuditRevision((n) => n + 1);
+                  setVisibilityExternalRefresh((n) => n + 1);
+                }}
                 moduleExtras={selected.role === "doctor" ? {
                   patients: <>
                     <DoctorPatientCreationPermission staffId={selected.id} editors={doctorEditors} onNavigationBlockedChange={setPatientNavigationBlocked} />
@@ -517,6 +545,17 @@ export default function StaffPermissionsSection({ onClose, onEditReception, onNa
             </details>
             </div>
             <div id="staff-history-panel" role="tabpanel" aria-labelledby="staff-history-tab" hidden={tab !== "history"} className="space-y-3">
+              {selected && (
+                <ModuleVisibilitySection
+                  key={`module-visibility-history-${selected.id}-${moduleVisibilityRevision}`}
+                  staffId={selected.id}
+                  role={selected.role}
+                  displayName={selected.displayName}
+                  tab="history"
+                  historyActive={tab === "history"}
+                  refreshRevision={moduleVisibilityRevision}
+                />
+              )}
               {selected && activeReceptionId === null && (
                 <RolePermissionsEditor
                   key={`role-history-${selected.id}-${roleAuditRevision}`}

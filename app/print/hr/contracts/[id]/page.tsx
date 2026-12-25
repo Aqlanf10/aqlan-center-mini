@@ -2,6 +2,7 @@ import { PrintMetadata } from "@/components/PrintDocument";
 import { notFound } from "next/navigation";
 import { canManageStaff } from "@/lib/hr";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission } from "@/lib/staff-role-permissions-server";
 import { getSettingsSafe } from "@/lib/db";
 import { PrintFooter, PrintHeader } from "@/components/PrintHeader";
 import { PrintButton } from "@/components/PrintButton";
@@ -21,7 +22,7 @@ export default async function ContractPrintPage({
   params: Promise<{ id: string }>;
 }) {
   const session = await requireSession();
-  if (!session || !canManageStaff(session.role)) {
+  if (!session || !canManageStaff(session.role) || !(await hasLiveStaffRolePermission(session, "canManageHrContracts"))) {
     return <p className="p-6 text-sm">طباعة العقود للمدير وحده.</p>;
   }
 

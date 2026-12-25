@@ -8,7 +8,7 @@
  * تدرّجُ الصلاحية بالفئة لا بالشاشة، لأن الشاشة تُتجاوز والمسار لا يُتجاوز.
  */
 import type { Role } from "./roles";
-import { CATEGORY_LABEL, type SettingCategory, type SettingPermission } from "./settings-definitions";
+import { CATEGORY_LABEL, type SettingCategory, type SettingDefinition, type SettingPermission } from "./settings-definitions";
 
 export type SettingsAction = SettingPermission | "settings.view" | "settings.view_history";
 
@@ -74,4 +74,54 @@ export function canManageCategory(role: string | null | undefined, category: Set
 /** رسالة الرفض تسمّي الفئة — «ممنوع» وحدها لا تقول للمستخدم ما يطلبه من مديره. */
 export function denialMessage(category: SettingCategory): string {
   return `تعديل إعدادات «${CATEGORY_LABEL[category]}» يحتاج صلاحيةً أعلى.`;
+}
+
+/**
+ * The staff settings grant is a basic read-only administrative view, not
+ * permission to inspect financial policy, backups, integration state or
+ * private login-photo metadata. Runtime/reference APIs keep their own guards
+ * and continue supplying operational settings independently of this screen.
+ * Explicit category allowlists default-deny new sensitive categories.
+ */
+const BASIC_SETTING_CATEGORIES: ReadonlySet<SettingCategory> = new Set([
+  "general", "hours", "scheduling", "visit_types", "capacity",
+  "patient_workflow", "reception", "branding",
+]);
+
+export const SETTINGS_READER_GRANT_KEYS = [
+  "canViewClinicFinance", "canEditFinanceSettings",
+  "canEditOperationalSettings", "canExportData", "canManageUsers",
+] as const;
+export type SettingsReaderGrantKey = typeof SETTINGS_READER_GRANT_KEYS[number];
+export type SettingsReaderGrants = Readonly<Partial<Record<SettingsReaderGrantKey, boolean>>>;
+
+/** The live server supplies all flags; omitted flags only preserve the
+ * pre-existing admin UI baseline for legacy snapshots. */
+export function canReadSettingDefinition(
+  role: string | null | undefined,
+  definition: SettingDefinition,
+  grants: SettingsReaderGrants = {},
+): boolean {
+  if (role === "admin") {
+    const can = (key: SettingsReaderGrantKey) => grants[key] !== false;
+    if (definition.category === "finance") {
+      if (definition.sensitivity === "secret") return can("canEditFinanceSettings");
+      return can("canEditFinanceSettings") || can("canViewClinicFinance");
+    }
+    if (definition.category === "backup") {
+      return can("canExportData") && (definition.sensitivity !== "secret" || can("canEditOperationalSettings"));
+    }
+    if (definition.category === "staff") return can("canManageUsers") || can("canEditOperationalSettings");
+    if (definition.category === "integrations" || definition.category === "feature_flags" ||
+        definition.category === "system" || definition.sensitivity === "secret" ||
+        definition.key === "clinic.login_photo_asset" || definition.key === "clinic.login_photo_visible") {
+      return can("canEditOperationalSettings");
+    }
+    return true;
+  }
+  if (role !== "reception" && role !== "doctor") return false;
+  if (definition.sensitivity === "secret") return false;
+  if (definition.key === "clinic.login_photo_asset" || definition.key === "clinic.login_photo_visible") return false;
+  if (BASIC_SETTING_CATEGORIES.has(definition.category)) return true;
+  return role === "doctor" && (definition.category === "clinical" || definition.category === "ortho");
 }

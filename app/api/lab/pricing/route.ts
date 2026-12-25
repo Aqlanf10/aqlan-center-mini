@@ -29,8 +29,21 @@ export async function GET(request: Request) {
   const session = await requireSession();
   if (!session) return denied();
 
-  if (session.role !== "admin" && (session.role !== "doctor" ||
-      !(await findUserByUsername(session.username).catch(() => null))?.permissions?.canViewCostPrices)) {
+  if (session.role === "admin") {
+    const [canManageLabPricing, canViewLabOrders] = await Promise.all([
+      hasLiveStaffRolePermission(session, "canManageLabPricing"),
+      hasLiveStaffRolePermission(session, "canViewLabOrders"),
+    ]);
+    if (!canManageLabPricing && !canViewLabOrders) {
+      return staffRolePermissionDenied(session.role, "canManageLabPricing");
+    }
+    if (!(await hasLiveStaffRolePermission(session, "canViewCostPrices"))) {
+      return staffRolePermissionDenied(session.role, "canViewCostPrices");
+    }
+  } else if (
+    session.role !== "doctor" ||
+    !(await findUserByUsername(session.username).catch(() => null))?.permissions?.canViewCostPrices
+  ) {
     return NextResponse.json({ message: "عرض أسعار تكلفة المختبر يتطلب صلاحية الأسعار." }, { status: 403 });
   }
   const { searchParams } = new URL(request.url);
@@ -66,6 +79,9 @@ export async function POST(request: Request) {
   }
   if (!(await hasLiveStaffRolePermission(session, "canManageLabPricing"))) {
     return staffRolePermissionDenied(session.role, "canManageLabPricing");
+  }
+  if (!(await hasLiveStaffRolePermission(session, "canViewCostPrices"))) {
+    return staffRolePermissionDenied(session.role, "canViewCostPrices");
   }
 
   let body: unknown;

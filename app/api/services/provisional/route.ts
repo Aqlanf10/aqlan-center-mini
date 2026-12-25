@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { fillProvisionalServicePrices, listServices, recordAudit } from "@/lib/db";
 import { isAdmin } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import { provisionalFills } from "@/lib/provisionalPrices";
 
 export const dynamic = "force-dynamic";
@@ -20,6 +21,9 @@ export async function POST() {
   }
   if (!isAdmin(session.role)) {
     return NextResponse.json({ message: "التسعير التخميني للمدير وحده." }, { status: 403 });
+  }
+  if (!(await hasLiveStaffRolePermission(session, "canEditFinanceSettings"))) {
+    return staffRolePermissionDenied(session.role, "canEditFinanceSettings");
   }
   try {
     const services = await listServices(true);

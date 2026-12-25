@@ -1,9 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 const boundary = vi.hoisted(() => ({
-  createLabOrder: vi.fn(), getSettings: vi.fn(), listParties: vi.fn(), recordAudit: vi.fn(), requireSession: vi.fn(), listLabServices: vi.fn(),
+  findUserByUsername: vi.fn(), createLabOrder: vi.fn(), getSettings: vi.fn(), listParties: vi.fn(), recordAudit: vi.fn(), requireSession: vi.fn(), listLabServices: vi.fn(),
 }));
 vi.mock("@/lib/session", () => ({ requireSession: boundary.requireSession }));
-vi.mock("@/lib/db", () => ({ ...boundary, findUserByUsername: vi.fn(), labCounts: vi.fn(),
+vi.mock("@/lib/db", () => ({ ...boundary, labCounts: vi.fn(),
   listLabNames: vi.fn(), listLabOrders: vi.fn() }));
 import { POST } from "../app/api/lab/route";
 import { LabOrderPricingConflict } from "../lib/lab-order-pricing";
@@ -36,6 +36,22 @@ describe("actual lab POST automatic pricing error boundary (synthetic writer stu
       expect(await response.json()).toEqual({ code, message: error.message });
       expect(boundary.recordAudit).not.toHaveBeenCalled();
     });
+  it.each(["admin", "reception"])("denies explicit accounting overrides for %s while preserving automatic price creation", async role => {
+    boundary.requireSession.mockResolvedValue({ username: "synthetic-fx-user", role, userId: 7 });
+    const grants = (value: boolean) => ({ username: "synthetic-fx-user", id: 7, role, isActive: true,
+      permissions: { canViewLabOrders: true, canCreateLabOrders: true, canManageLabAccounting: value },
+    });
+    boundary.findUserByUsername.mockResolvedValue(grants(false));
+    for (const extra of [{cost:"25",costCurrency:"YER"},{isPosted:false},{expenseCategoryId:42},{payableAccountCode:"2102"}]) {
+      expect((await POST(request(extra))).status).toBe(403);
+    }
+    expect(boundary.createLabOrder).not.toHaveBeenCalled();
+    expect(boundary.getSettings).not.toHaveBeenCalled();
+    expect((await POST(request())).status).toBe(201);
+    expect(boundary.createLabOrder).toHaveBeenCalledWith(expect.objectContaining({costMinor:null,costCurrency:null,authorize:expect.any(Function)}));
+    boundary.findUserByUsername.mockResolvedValue(grants(true));
+    expect((await POST(request({cost:"25",costCurrency:"YER"}))).status).toBe(201);
+  });
   it("retains omitted cost and currency for the canonical transactional resolver", async () => {
     const response = await POST(request());
     expect(response.status).toBe(201);
@@ -77,6 +93,28 @@ describe("actual lab POST automatic pricing error boundary (synthetic writer stu
 
 
 describe("lab prescription creation admission", () => {
+  it("allows doctor clinical lab creation and server-derived cost but independently revokes and regrants explicit cost entry", async () => {
+    const session={username:"synthetic-doctor",role:"doctor",userId:8,partyId:601};
+    boundary.requireSession.mockResolvedValue(session);
+    const grant=(value:boolean)=>({username:session.username,id:session.userId,role:session.role,isActive:true,partyId:601,
+      permissions:{canViewLabOrders:true,canCreateLabOrders:true,canSetLabOrderCost:value}});
+    boundary.findUserByUsername.mockResolvedValue(grant(false));
+    expect((await POST(request({doctorId:null,cost:"25",costCurrency:"YER"}))).status).toBe(403);
+    expect(boundary.createLabOrder).not.toHaveBeenCalled();
+    expect((await POST(request({doctorId:null}))).status).toBe(201);
+    expect(boundary.createLabOrder).toHaveBeenCalledWith(expect.objectContaining({costMinor:null,costCurrency:null,doctorId:601,isPosted:false}));
+    boundary.findUserByUsername.mockResolvedValue(grant(true));
+    expect((await POST(request({doctorId:null,cost:"25",costCurrency:"YER"}))).status).toBe(201);
+    expect(boundary.createLabOrder).toHaveBeenCalledWith(expect.objectContaining({costMinor:25,costCurrency:"YER",doctorId:601,isPosted:false}));
+  });
+  it("never authorizes doctor posting or explicit account mappings from a cost-entry grant", async () => {
+    boundary.requireSession.mockResolvedValue({username:"synthetic-doctor",role:"doctor",partyId:601});
+    for(const extra of [{isPosted:true},{isPosted:false},{expenseCategoryId:8},{expenseAccountCode:"5102"},{payableAccountCode:"2102"}]){
+      expect((await POST(request({doctorId:null,cost:"25",costCurrency:"YER",...extra}))).status).toBe(403);
+    }
+    expect(boundary.createLabOrder).not.toHaveBeenCalled();
+    expect(boundary.getSettings).not.toHaveBeenCalled();
+  });
   it("requires explicit doctor attribution for a sent prescription", async () => {
     expect((await POST(request({ doctorId: null }))).status).toBe(400);
     expect(boundary.createLabOrder).not.toHaveBeenCalled();

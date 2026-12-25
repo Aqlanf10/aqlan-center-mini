@@ -100,7 +100,7 @@ it("upgrades a Staging 0148 schema to 0150 idempotently, preserves legacy prescr
 
     // 3. Upgrade 0148 -> 0170
     const upgraded = await migrate(pool, { apply: true, files: allFiles });
-    expect(upgraded.appliedVersions).toEqual(["0149", "0150", "0151", "0152", "0153", "0154", "0155", "0156", "0157", "0158", "0159", "0160", "0161", "0162", "0163", "0164", "0165", "0166", "0167", "0168", "0169", "0170", "0171", "0172", "0173"]);
+    expect(upgraded.appliedVersions).toEqual(["0149", "0150", "0151", "0152", "0153", "0154", "0155", "0156", "0157", "0158", "0159", "0160", "0161", "0162", "0163", "0164", "0165", "0166", "0167", "0168", "0169", "0170", "0171", "0172", "0173", "0174"]);
 
     // 4. Re-run migrate -> idempotent no-op
     const rerun = await migrate(pool, { apply: true, files: allFiles });

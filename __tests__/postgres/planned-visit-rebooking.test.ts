@@ -295,6 +295,27 @@ it("rejects completed linked session parent even when the grouping has no parent
   expect((await db.listPatientPlannedVisits(f.patient))[0].canRebook).toBe(false);
   expect(await rebookPlannedVisit(f.input,reception)).toMatchObject({ok:false,status:409});await assertNoReplacement(f);
 });
+it("all-patient read scope alone cannot rebook a foreign patient, but the owning doctor can",async()=>{
+  const f=await fixture();
+  const [owner]=await q("INSERT INTO parties(kind,name) VALUES ('doctor','Synthetic owning doctor') RETURNING id");
+  const [other]=await q("INSERT INTO parties(kind,name) VALUES ('doctor','Synthetic read-all doctor') RETURNING id");
+  const ownerSession=await actor("doctor",owner.id);
+  const otherSession=await actor("doctor",other.id);
+  await q("UPDATE planned_visits SET doctor_id=$2 WHERE id=$1",[f.planned,owner.id]);
+  await q("UPDATE appointments SET doctor_id=$2 WHERE id=$1",[f.old,owner.id]);
+  const grants=JSON.stringify({canViewAllPatients:true,canViewPatients:true,canEditAppointments:true});
+  await q("UPDATE users SET permissions=$2::jsonb WHERE id=$1",[otherSession.userId,grants]);
+  const fingerprint=await untouchedFingerprint();
+  expect(await rebookPlannedVisit(f.input,otherSession)).toMatchObject({ok:false,status:403});
+  await assertNoReplacement(f);
+  expect(await q("SELECT id FROM audit_log WHERE action='planned_visit.rebook' AND entity_id=$1",[String(f.planned)])).toEqual([]);
+  expect(await untouchedFingerprint()).toEqual(fingerprint);
+  const result=await rebookPlannedVisit(f.input,ownerSession);
+  expect(result).toMatchObject({ok:true,replayed:false});
+  if(!result.ok)throw new Error(result.message);
+  expect(await q("SELECT id FROM appointments WHERE planned_visit_id=$1",[f.planned])).toEqual([{id:result.appointmentId}]);
+  expect(await rebookPlannedVisit(f.input,ownerSession)).toEqual({...result,replayed:true});
+});
 it("two doctors with cross-owned planned witnesses do not deadlock during rebooking authorization",async()=>{
   const a=await fixture();const b=await fixture();
   const [d1]=await q("INSERT INTO parties(name,kind) VALUES ('Synthetic cross doctor one','doctor') RETURNING id");

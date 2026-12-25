@@ -15,12 +15,16 @@ import { readCheckoutDueRecommendation, type CheckoutDueRecommendation } from "@
 import type { WorkflowSummary } from "./SummaryTab";
 
 /** Uses canonical workflow / walkout reads. Unknown money is never zero. */
-export function TodayVisitTab(props: Parameters<typeof OwnedTodayVisitTab>[0]) {
+export function TodayVisitTab(
+  props: Parameters<typeof OwnedTodayVisitTab>[0] & { preserveCheckoutOwner?: boolean },
+) {
+  const { preserveCheckoutOwner, ...rest } = props;
   // Preserve ordinary clinical drafts when workflow/financial authority refreshes.
-  // Only the explicit checkout-only view retires wholesale with money permission.
-  const ownerKey = props.requestedCheckoutVisitId == null ? props.patientId
-    : `${props.patientId}:${props.requestedCheckoutVisitId}:${props.canCollect}`;
-  return <OwnedTodayVisitTab key={ownerKey} {...props} />;
+  // Only the explicit checkout-only view retires wholesale with money permission
+  // (after any in-flight payment submission finishes cleanly).
+  const ownerKey = rest.requestedCheckoutVisitId == null ? rest.patientId
+    : `${rest.patientId}:${rest.requestedCheckoutVisitId}:${rest.canCollect || Boolean(preserveCheckoutOwner)}`;
+  return <OwnedTodayVisitTab key={ownerKey} {...rest} />;
 }
 function OwnedTodayVisitTab({
   patientId,
@@ -38,6 +42,7 @@ function OwnedTodayVisitTab({
   onChanged,
   onOpenTabletMode,
   onNavigationGuardChange,
+  onCollectPendingChange,
 }: {
   patientId: number;
   patientName: string;
@@ -54,10 +59,27 @@ function OwnedTodayVisitTab({
   onChanged: () => void;
   onOpenTabletMode?: () => void;
   onNavigationGuardChange?: (guard: (() => boolean) | null) => void;
+  onCollectPendingChange?: (pending: boolean) => void;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [collectOpen, setCollectOpen] = useState(false);
+  const [collectPending, setCollectPending] = useState(false);
+  const reportCollectPending = useCallback(
+    (pending: boolean) => {
+      setCollectPending(pending);
+      onCollectPendingChange?.(pending);
+    },
+    [onCollectPendingChange],
+  );
+  useEffect(() => {
+    if (!canCollect && collectOpen && !collectPending) {
+      setCollectOpen(false);
+    }
+  }, [canCollect, collectOpen, collectPending]);
+  useEffect(() => () => {
+    onCollectPendingChange?.(false);
+  }, [onCollectPendingChange]);
   /* (VISIT-2) وصولٌ من «مراجعة وإنهاء» لمريضٍ جديد فُتح ملفّه للتوّ (?review=1): تُفتح المراجعة
      مباشرةً فيكمل الطبيب الإنهاء هنا، ثم الشبّاك — التحصيل وحجز الجلسة القادمة. */
   const [autoReview, setAutoReview] = useState(false);
@@ -691,7 +713,9 @@ function OwnedTodayVisitTab({
         patientId={patientId}
         patientName={patientName}
         canPrintOwnReceipts={canPrintOwnReceipts}
-        isOpen={canCollect && collectOpen && financialRead === "verified" && presetInvoice !== null}
+        isOpen={(canCollect || collectPending) && collectOpen && financialRead === "verified" && presetInvoice !== null}
+        accessBlocked={!canCollect}
+        onPendingChange={reportCollectPending}
         onClose={() => setCollectOpen(false)}
         onSuccess={() => {
           setCollectOpen(false);

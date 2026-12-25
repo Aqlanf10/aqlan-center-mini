@@ -40,8 +40,8 @@ ENV NODE_ENV=production \
 # يُشغَّل بصلاحية الجذر ما يستقبل طلبات من الإنترنت.
 RUN addgroup -g 1001 -S nodejs && adduser -S nextjs -u 1001
 
-# `su-exec` يسقط صلاحية الجذر بعد تهيئة القرص — انظر docker-entrypoint.sh.
-RUN apk add --no-cache su-exec
+# `su-exec` يسقط صلاحية الجذر بعد تهيئة القرص — انظر docker-entrypoint.sh؛ و`libheif-tools` يوفّر `heif-convert` لمعاينة وفحص صور HEIC/HEIF.
+RUN apk add --no-cache su-exec libheif-tools
 
 COPY --from=builder --chown=nextjs:nodejs /app/.next/standalone ./
 COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static

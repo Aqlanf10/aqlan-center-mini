@@ -2,6 +2,7 @@ import { PrintMetadata, PrintTableFrame } from "@/components/PrintDocument";
 import { operationalStatus, operationalStatusLabel } from "@/lib/hr-operational-employment-shared";
 import { canManageStaff, listStaff } from "@/lib/hr";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission } from "@/lib/staff-role-permissions-server";
 import { getSettingsSafe } from "@/lib/db";
 import { dbTodayISO } from "@/lib/reports";
 import { friendlyDateLong } from "@/lib/reminders";
@@ -26,7 +27,7 @@ export default async function HrStaffPrintPage({
   searchParams: Promise<{ department?: string | string[]; status?: string | string[] }>;
 }) {
   const session = await requireSession();
-  if (!session || !canManageStaff(session.role)) {
+  if (!session || !canManageStaff(session.role) || !(await hasLiveStaffRolePermission(session, "canManageHrStaff"))) {
     return <p className="p-6 text-sm">كشف الطاقم بشروط الأجر للمدير وحده.</p>;
   }
   const params = await searchParams;

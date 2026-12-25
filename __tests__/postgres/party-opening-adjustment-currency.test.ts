@@ -5,7 +5,10 @@ import { dropPublicSchema, stubPostgresEnv } from "./_setup";
 // Synthetic, isolated PostgreSQL only. Validate before normalizing environment.
 const target = validatePostgresTestTarget(process.env);
 stubPostgresEnv();
-vi.mock("@/lib/session", () => ({ requireSession: vi.fn(async () => ({ username: "synthetic-admin", role: "admin" })) }));
+const authState = vi.hoisted(() => ({ userId: 1 }));
+vi.mock("@/lib/session", () => ({
+  requireSession: vi.fn(async () => ({ userId: authState.userId, username: "synthetic-admin", role: "admin" })),
+}));
 const db = await import("../../lib/db");
 const { PATCH } = await import("../../app/api/party-openings/route");
 const AS_OF = "2026-08-31";
@@ -13,6 +16,13 @@ let serial = 0;
 beforeAll(async () => {
   await dropPublicSchema(target.testUrl.toString());
   await db.ensureSchema();
+  const { rows: [userRow] } = await db.getPool().query<{ id: number }>(
+    `INSERT INTO users(username, password_hash, display_name, role, is_active, permissions)
+     VALUES ('synthetic-admin', 'synthetic-hash', 'Synthetic Admin', 'admin', true, '{}')
+     ON CONFLICT (username) DO UPDATE SET role = 'admin', is_active = true
+     RETURNING id`,
+  );
+  authState.userId = userRow.id;
   await db.openShift({ openedBy: "synthetic-admin", opening: { YER: 1000000, SAR: 1000000, USD: 1000000 } });
 });
 afterAll(async () => { await db.resetPoolForTesting(); });

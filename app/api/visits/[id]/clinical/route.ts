@@ -20,7 +20,30 @@ const denied = () =>
   NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
 
 const clinicalOnly = () =>
-  NextResponse.json({ message: "التوثيق السريري للطبيب والمدير والمساعد السريري." }, { status: 403 });
+  NextResponse.json(
+    { message: "التوثيق السريري للطبيب والمدير والمساعد السريري." },
+    { status: 403, headers: { "Cache-Control": "private, no-store" } },
+  );
+
+const PRIVATE_NO_STORE = { "Cache-Control": "private, no-store" } as const;
+
+function redactClinicalVisitFinancials<T extends Record<string, unknown>>(visit: T): T {
+  const clone: Record<string, unknown> = { ...visit };
+  if ("totalMinor" in clone) clone.totalMinor = null;
+  if ("duesMinor" in clone) clone.duesMinor = null;
+  if (Array.isArray(clone.procedures)) {
+    clone.procedures = clone.procedures.map((item) => {
+      if (!item || typeof item !== "object") return item;
+      const row = { ...(item as Record<string, unknown>) };
+      if ("unitPriceMinor" in row) row.unitPriceMinor = null;
+      if ("totalMinor" in row) row.totalMinor = null;
+      if ("priceMinor" in row) row.priceMinor = null;
+      if ("discountMinor" in row) row.discountMinor = null;
+      return row;
+    });
+  }
+  return clone as T;
+}
 
 /** (P0-F) المساعد السريري يعمل على زيارات اليوم وحدها — زيارةٌ قديمة مفتوحة ليست له. */
 const assistantOutsideToday = (visit: { arrivedAt: string }) =>
@@ -35,8 +58,14 @@ const idFrom = async (context: { params: Promise<{ id: string }> }) => {
 export async function GET(_request: Request, context: { params: Promise<{ id: string }> }) {
   const session = await requireSession();
   if (!session) return denied();
+  if (session.role !== "doctor" && session.role !== "admin" && session.role !== "assistant") {
+    return clinicalOnly();
+  }
   if (session.role === "assistant" && !(await hasLiveStaffRolePermission(session, "canViewClinicalRecord"))) {
     return staffRolePermissionDenied(session.role, "canViewClinicalRecord");
+  }
+  if ((session.role === "admin" || session.role === "doctor") && !(await hasLiveStaffRolePermission(session, "canViewVisits"))) {
+    return staffRolePermissionDenied(session.role, "canViewVisits");
   }
   const visitId = await idFrom(context);
   if (!visitId) return NextResponse.json({ message: "رقم الزيارة غير صالح." }, { status: 400 });
@@ -48,13 +77,20 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
     // عزل الطبيب (§٣٩): زيارة مريضٍ ليس من مرضاه لا تُفتح — الفحص في الخادم.
     // والزيارة الحرّة غير المربوطة بمريضٍ تبقى مفتوحة: من يعالجها هو من يربطها.
     if (visit.patientId !== null && !(await canAccessPatient(session, visit.patientId))) {
-      return NextResponse.json({ message: "هذه زيارة مريضٍ ليس من مرضاك." }, { status: 403 });
+      return NextResponse.json({ message: "هذه زيارة مريضٍ ليس من مرضاك." }, { status: 403, headers: PRIVATE_NO_STORE });
     }
     if (session.role === "assistant" && assistantOutsideToday(visit)) {
-      return NextResponse.json({ message: "المساعد السريري يعمل على زيارات اليوم وحدها." }, { status: 403 });
+      return NextResponse.json({ message: "المساعد السريري يعمل على زيارات اليوم وحدها." }, { status: 403, headers: PRIVATE_NO_STORE });
     }
 
-    return NextResponse.json(visit);
+    if (session.role === "assistant" && !(await hasLiveStaffRolePermission(session, "canViewVisitFinancialContext"))) {
+      return NextResponse.json(
+        redactClinicalVisitFinancials(visit as unknown as Record<string, unknown>),
+        { headers: PRIVATE_NO_STORE },
+      );
+    }
+
+    return NextResponse.json(visit, { headers: PRIVATE_NO_STORE });
   } catch {
     return NextResponse.json({ message: "تعذّر تحميل الزيارة." }, { status: 500 });
   }
@@ -71,7 +107,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   const session = await requireSession();
   if (!session) return denied();
   if (session.role !== "doctor" && session.role !== "admin" && session.role !== "assistant") return clinicalOnly();
-  if ((session.role === "doctor" || session.role === "assistant") && !(await hasLiveStaffRolePermission(session, "canDocumentClinicalVisit"))) {
+  if (!(await hasLiveStaffRolePermission(session, "canDocumentClinicalVisit"))) {
     return staffRolePermissionDenied(session.role, "canDocumentClinicalVisit");
   }
   const assistant = session.role === "assistant";
@@ -97,6 +133,12 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     if (assistant && assistantOutsideToday(visit)) {
       return NextResponse.json({ message: "المساعد السريري يعمل على زيارات اليوم وحدها." }, { status: 403 });
     }
+    const assistantSeesFinance = assistant
+      ? await hasLiveStaffRolePermission(session, "canViewVisitFinancialContext")
+      : true;
+    const presentClinicalPayload = <T extends Record<string, unknown>>(payload: T): T =>
+      assistant && !assistantSeesFinance ? redactClinicalVisitFinancials(payload) : payload;
+
     if (action === "addendum") {
       const note = text(source.text, 1000);
       if (!note) return NextResponse.json({ message: "اكتب نصّ الملحق." }, { status: 400 });
@@ -110,7 +152,11 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
         action: "visit.addendum", entity: "visit", entityId: visitId,
         details: { النص: note }, actor: session.username, actorRole: session.role,
       });
-      return NextResponse.json(await getClinicalVisit(visitId, { actorPartyId: session.partyId ?? null }));
+      const refreshed = await getClinicalVisit(visitId, { actorPartyId: session.partyId ?? null });
+      return NextResponse.json(
+        refreshed ? presentClinicalPayload(refreshed as unknown as Record<string, unknown>) : refreshed,
+        { headers: PRIVATE_NO_STORE },
+      );
     }
 
     if (action === "sign") {
@@ -134,6 +180,9 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
       // (CASE-1) شدّة التقويم تُوقَّع مع الزيارة — ناقصةً تُرفض قبل أي أثر.
       const orthoSession = checkOrthoSessionDraft(source.orthoSession);
       if (!orthoSession.ok) return NextResponse.json({ message: orthoSession.message }, { status: 400 });
+      if (orthoSession.value && !(await hasLiveStaffRolePermission(session, "canRecordOrthoAdjustment"))) {
+        return staffRolePermissionDenied(session.role, "canRecordOrthoAdjustment");
+      }
       // (TD-05) الأساس دستوري من الكود — وعملة فاتورة الزيارة ترث عملة خطة بنودها.
       const result = await signClinicalVisit({
         visitId, baseCurrency: CLINIC_BASE_CURRENCY, signedBy: session.username,
@@ -202,7 +251,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
        * المخطَّطة المقترحة التالية — فتفتح الشبّاك (Checkout) والاستقبال يعرفان
        * ماذا يحصّلان وماذا يُحجَز من غير بحث.
        */
-      return NextResponse.json({
+      return NextResponse.json(presentClinicalPayload({
         ...result.visit,
         invoiceId: result.visit?.invoiceId ?? result.invoiceId,
         createdInvoiceId: result.invoiceId,
@@ -214,7 +263,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
         materialsDeducted: result.materialsDeducted,
         orthoAdjustmentId: result.orthoAdjustmentId,
         orthoBillingClass: result.orthoBillingClass,
-      });
+      }), { headers: PRIVATE_NO_STORE });
     }
 
     /* (P0-F) المساعد يكمل الملاحظات فقط: لا يغيّر الطبيب المعالج ولا الإجراءات ولا أسعارها ولا أطباءها. */
@@ -298,7 +347,11 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
       );
     }
 
-    return NextResponse.json(await getClinicalVisit(visitId, { actorPartyId: session.partyId ?? null }));
+    const saved = await getClinicalVisit(visitId, { actorPartyId: session.partyId ?? null });
+    return NextResponse.json(
+      saved ? presentClinicalPayload(saved as unknown as Record<string, unknown>) : saved,
+      { headers: PRIVATE_NO_STORE },
+    );
   } catch (error) {
     if (error instanceof ClinicalDoctorIdentityConflict) {
       return NextResponse.json({ message: error.message, code: error.code }, { status: 409 });

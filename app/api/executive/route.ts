@@ -6,6 +6,7 @@ import { exportFileName } from "@/lib/csv";
 import { isAdmin } from "@/lib/roles";
 import { canDoctorViewClinicProfits } from "@/lib/doctor-permissions";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import { clinicDateString } from "@/lib/schedule";
 
 export const dynamic = "force-dynamic";
@@ -35,6 +36,8 @@ export async function GET(request: Request) {
     }
   } else if (!isAdmin(session.role)) {
     return NextResponse.json({ message: "غرفة القيادة للمدير وحده." }, { status: 403 });
+  } else if (!(await hasLiveStaffRolePermission(session, "canViewFinancialReports"))) {
+    return staffRolePermissionDenied(session.role, "canViewFinancialReports");
   }
 
   const today = clinicDateString(new Date(), CLINIC_TIME_ZONE);

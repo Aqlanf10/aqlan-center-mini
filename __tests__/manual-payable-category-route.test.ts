@@ -1,17 +1,21 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const boundary = vi.hoisted(() => ({
-  requireSession: vi.fn(), createPayable: vi.fn(), getParty: vi.fn(), getSettings: vi.fn(),
+  requireSession: vi.fn(), hasStaffPermission: vi.fn(), createPayable: vi.fn(), getParty: vi.fn(), getSettings: vi.fn(),
   partyBalances: vi.fn(), partyNativeBalanceSnapshot: vi.fn(), partyStatement: vi.fn(), recordAudit: vi.fn(),
 }));
 vi.mock("../lib/session", () => ({ requireSession: boundary.requireSession }));
+vi.mock("../lib/staff-role-permissions-server", () => ({
+  hasLiveStaffRolePermission: boundary.hasStaffPermission,
+  staffRolePermissionDenied: () => new Response(JSON.stringify({ message: "صلاحية غير ممنوحة." }), { status: 403 }),
+}));
 // Complete route DB surface: no actual pool, schema initialization or financial write.
 vi.mock("../lib/db", () => ({
   createPayable: boundary.createPayable, getParty: boundary.getParty, getSettings: boundary.getSettings,
   partyBalances: boundary.partyBalances, partyNativeBalanceSnapshot: boundary.partyNativeBalanceSnapshot,
   partyStatement: boundary.partyStatement, recordAudit: boundary.recordAudit,
 }));
-import { POST } from "../app/api/payables/route";
+import { GET, POST } from "../app/api/payables/route";
 
 const input = { partyId: 17, description: "Synthetic manual lab bill", amount: "100", currency: "USD", dueDate: "2026-11-15" };
 const party = { id: 17, name: "Synthetic laboratory", kind: "lab", isActive: true };
@@ -25,6 +29,7 @@ const noWrite = () => {
 beforeEach(() => {
   vi.resetAllMocks();
   boundary.requireSession.mockResolvedValue({ userId: 3, username: "synthetic-admin", role: "admin" });
+  boundary.hasStaffPermission.mockResolvedValue(true);
   boundary.getParty.mockResolvedValue(party);
   boundary.getSettings.mockResolvedValue({ "finance.rate.USD": "530", "finance.rate.SAR": "140" });
   boundary.createPayable.mockImplementation(async (value) => ({
@@ -35,6 +40,16 @@ beforeEach(() => {
 });
 
 describe("manual payable category default follows the stored party", () => {
+  it("keeps cashier outside creditor read and write authority despite forged finance flags", async () => {
+    boundary.requireSession.mockResolvedValue({userId:9,username:"synthetic-cashier",role:"cashier",financeAccess:{viewSuppliers:true}});
+    for(const query of ["","?view=party-balances-v1","?partyId=17"]) expect((await GET(new Request("https://synthetic.invalid/api/payables"+query))).status).toBe(403);
+    expect((await send()).status).toBe(403);
+    expect(boundary.partyBalances).not.toHaveBeenCalled();
+    expect(boundary.partyNativeBalanceSnapshot).not.toHaveBeenCalled();
+    expect(boundary.partyStatement).not.toHaveBeenCalled();
+    expect(boundary.getParty).not.toHaveBeenCalled();
+    noWrite();
+  });
   it("classifies the current category-less manual lab form as lab and audits the saved result", async () => {
     const response = await send({ partyKind: "supplier", kind: "supplier", baseCurrency: "USD", exchangeRate: 9999 });
     expect(response.status).toBe(201);
@@ -124,9 +139,8 @@ describe("manual payable existing admission and monetary contract", () => {
     noWrite();
   });
 
-  // Keep unrelated direct-handler semantics: the proxy independently limits
-  // cashier HTTP entry. Do not widen or alter patient-specific collections.
-  it.each(["admin", "cashier"])("retains the non-reception direct-handler money gate for %s", async (role) => {
+  // Match the existing proxy role ceiling at the direct handler too.
+  it.each(["admin"])("preserves permitted manual creditor creation for %s", async (role) => {
     boundary.requireSession.mockResolvedValue({ userId: 3, username: "synthetic", role });
     expect((await send()).status).toBe(201);
     expect(boundary.createPayable).toHaveBeenCalledTimes(1);

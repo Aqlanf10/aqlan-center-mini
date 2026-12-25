@@ -10,6 +10,7 @@ import { PrintButton } from "@/components/PrintButton";
 import { requireSession } from "@/lib/session";
 import { canAccessPatient } from "@/lib/patient-access";
 import { hasLiveReceptionPermission } from "@/lib/reception-permissions-server";
+import { hasLiveStaffRolePermission } from "@/lib/staff-role-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -47,6 +48,7 @@ export default async function PatientCardPage({ params }: { params: Promise<{ id
    * تعتمد على الوكيل العام الذي يمرر /print/*. */
   if (!(await canAccessPatient(session, id).catch(() => false))) notFound();
   if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canViewPatients"))) notFound();
+  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canViewPatients"))) notFound();
 
 
   const next = upcomingAppointments(await patientAppointmentsFrom(id, today), today);

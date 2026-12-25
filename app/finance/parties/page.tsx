@@ -7,7 +7,8 @@ import { PARTY_BALANCE_VIEW, partyBalanceIdentities, readPartyNativeBalances, ty
 import { PageHeader } from "@/components/PageHeader";
 import { financeLinks } from "@/components/financeLinks";
 import { useSession } from "@/components/SessionProvider";
-import { canHandleMoney, canViewMoney } from "@/lib/roles";
+import { isAdmin } from "@/lib/roles";
+import { financeAccessFor } from "@/lib/finance-permissions";
 
 /**
  * الجهات: مختبرات وموردون وأطباء.
@@ -19,7 +20,7 @@ import { canHandleMoney, canViewMoney } from "@/lib/roles";
 
 interface Party {
   id: number; name: string; kind: PartyKind; phone: string | null;
-  note: string | null; commissionPercent: number; isActive: boolean;
+  note?: string | null; commissionPercent?: number; isActive: boolean;
 }
 
 const KINDS: PartyKind[] = ["lab", "supplier", "doctor"];
@@ -28,18 +29,26 @@ export default function PartiesPage() {
   const session = useSession();
   // Remount in the identity-changing render, before any effect can expose the
   // previous principal's financial snapshot. Cleanup also rejects late reads.
-  return <PartyList key={JSON.stringify([session?.username, session?.role, session?.permissions ?? null])}
-    canMutate={canHandleMoney(session?.role)} canRead={canViewMoney(session?.role)} />;
+  const admin = isAdmin(session?.role);
+  const live = (key: string) => session?.effectivePermissions?.[key] ?? ((session?.permissions as Record<string, unknown> | null | undefined)?.[key] !== false);
+  const accountant = session?.role === "accountant";
+  const access = financeAccessFor(session?.role, session?.permissions?.financeAccess);
+  return <PartyList key={JSON.stringify([session?.username, session?.role, session?.permissions ?? null, session?.effectivePermissions ?? null])}
+    canManageLab={admin && live("canManageLabDirectory")} canEditFinance={admin && live("canEditFinanceSettings")}
+    canSeeCommission={admin && live("canViewCommissions")}
+    canRead={(admin && (live("canViewClinicFinance") || live("canManageSupplierFinance"))) || (accountant && access.viewSuppliers && live("canViewClinicFinance"))} />;
 }
 
-function PartyList({ canMutate, canRead }: { canMutate: boolean; canRead: boolean }) {
+function PartyList({ canManageLab, canEditFinance, canSeeCommission, canRead }: { canManageLab: boolean; canEditFinance: boolean; canSeeCommission: boolean; canRead: boolean }) {
+  const canMutate = canManageLab || canEditFinance;
+  const allowedKind = (kind: PartyKind) => kind === "lab" ? canManageLab : canEditFinance;
   const [parties, setParties] = useState<Party[]>([]);
   const [balances, setBalances] = useState<Map<number, PartyNativeBalance[]> | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [form, setForm] = useState({ name: "", kind: "lab" as PartyKind, phone: "", commissionPercent: "" });
+  const [form, setForm] = useState({ name: "", kind: (canManageLab ? "lab" : "supplier") as PartyKind, phone: "", commissionPercent: "" });
   const mounted = useRef(false);
   const requestId = useRef(0);
   const controller = useRef<AbortController | null>(null);
@@ -114,6 +123,7 @@ function PartyList({ canMutate, canRead }: { canMutate: boolean; canRead: boolea
 
   const add = async (event: React.FormEvent) => {
     event.preventDefault();
+    if (!allowedKind(form.kind)) return;
     const ok = await send(() => fetch("/api/parties", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -147,7 +157,7 @@ function PartyList({ canMutate, canRead }: { canMutate: boolean; canRead: boolea
       {canMutate ? <form onSubmit={add} className="mb-5 rounded-2xl border border-slate-200 bg-white p-4">
         <h2 className="mb-3 text-sm font-bold">جهة جديدة</h2>
         <div className="mb-2 flex gap-1.5">
-          {KINDS.map((kind) => (
+          {KINDS.filter(allowedKind).map((kind) => (
             <button key={kind} type="button" onClick={() => setForm((current) => ({ ...current, kind }))}
               className={`flex-1 rounded-xl border px-3 py-2 text-sm font-bold ${
                 form.kind === kind ? "border-brand-blue bg-brand-blue text-white" : "border-slate-200 bg-white text-slate-600"
@@ -199,7 +209,7 @@ function PartyList({ canMutate, canRead }: { canMutate: boolean; canRead: boolea
                       </a>
                       {party.phone ? <p className="text-[11px] text-slate-500" dir="ltr">{party.phone}</p> : null}
                     </div>
-                    {kind === "doctor" ? (
+                    {kind === "doctor" && canSeeCommission && typeof party.commissionPercent === "number" ? (
                       <span className="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-bold text-slate-600">
                         عمولة {party.commissionPercent}%
                       </span>
@@ -219,12 +229,12 @@ function PartyList({ canMutate, canRead }: { canMutate: boolean; canRead: boolea
                         </span>
                       ))
                     ) : null}
-                    {kind === "doctor" ? (
+                    {kind === "doctor" && canSeeCommission ? (
                       <a href="/finance/commissions" className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-bold text-navy-800">
                         عمولاته
                       </a>
                     ) : null}
-                    {canMutate ? <button
+                    {allowedKind(kind) ? <button
                       onClick={() => send(() => fetch(`/api/parties/${party.id}`, {
                         method: "PATCH",
                         headers: { "Content-Type": "application/json" },
