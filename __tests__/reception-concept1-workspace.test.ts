@@ -499,4 +499,57 @@ describe("Concept 1 ReceptionWorkspace UI & owner moduleVisibility guardrails", 
     expect(src).toContain("activeTabHiddenByOwner");
     expect(src).toContain('data-testid="reception-tab-module-hidden"');
   });
+
+  it("never lets ?checkoutVisit= bypass owner moduleVisibility for today or finance", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { resolve } = await import("node:path");
+    const src = readFileSync(resolve(process.cwd(), "app/patients/[id]/ReceptionWorkspace.tsx"), "utf8");
+    // Removed all checkout === null / checkout !== null bypasses on today visibility & hidden/revoked gates
+    expect(src).not.toContain('activeTab === "today" && !showTodayModule && checkout === null');
+    expect(src).not.toContain('activeTab === "today" && !canViewTodayTab && checkout === null');
+    expect(src).not.toContain("(canViewTodayTab && showTodayModule) || checkout !== null");
+    expect(src).toContain("visible: canViewTodayTab && showTodayModule");
+    expect(src).toContain("!todayHiddenByOwner");
+    expect(src).toContain("!financeHiddenByOwner");
+    expect(src).toContain("canCollect={liveCanCollectFromSummary && showFinanceModule}");
+  });
+
+  it("gates QuickAppointmentModal on appointments moduleVisibility and live permissions across ReceptionWorkspace, AppShell, and GlobalSearchModal", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { resolve } = await import("node:path");
+    const ws = readFileSync(resolve(process.cwd(), "app/patients/[id]/ReceptionWorkspace.tsx"), "utf8");
+    const shell = readFileSync(resolve(process.cwd(), "components/AppShell.tsx"), "utf8");
+    const search = readFileSync(resolve(process.cwd(), "components/GlobalSearchModal.tsx"), "utf8");
+    const modal = readFileSync(resolve(process.cwd(), "components/QuickAppointmentModal.tsx"), "utf8");
+
+    expect(ws).toContain("const canUseBookingModal = perms.canCreateAppointments && showAppointmentsModule;");
+    expect(ws).toContain('data-testid={\n            modalAccessNotice.kind === "booking"\n              ? "reception-booking-access-closed"');
+    expect(ws).toContain("bookingModalOpen && (canUseBookingModal || bookingModalPending)");
+    expect(ws).toContain("accessBlocked={!canUseBookingModal}");
+    expect(shell).toContain("if (!canQuickAppointment && appointmentModalOpen && !appointmentModalPending)");
+    expect(shell).toContain("onOpenNewAppointment={canQuickAppointment ? () => setAppointmentModalOpen(true) : undefined}");
+    expect(shell).toContain("isOpen={appointmentModalOpen && (canQuickAppointment || appointmentModalPending)}");
+    expect(search).toContain("...(onOpenNewAppointment");
+    expect(modal).toContain("if (accessBlocked)");
+  });
+
+  it("gates CollectPaymentModal on finance moduleVisibility and live permissions while preserving in-flight payment safety", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { resolve } = await import("node:path");
+    const ws = readFileSync(resolve(process.cwd(), "app/patients/[id]/ReceptionWorkspace.tsx"), "utf8");
+    const modal = readFileSync(resolve(process.cwd(), "components/CollectPaymentModal.tsx"), "utf8");
+    const todayTab = readFileSync(resolve(process.cwd(), "components/patient/TodayVisitTab.tsx"), "utf8");
+
+    expect(ws).toContain("const canUseCollectModal = liveCanCollectFromSummary && showFinanceModule && !isCheckoutMode;");
+    expect(ws).toContain("collectModal.open && (canUseCollectModal || collectModalPending)");
+    expect(ws).toContain("holdTabForInFlightPayment");
+    expect(ws).toContain("reception-collection-access-closed");
+    expect(ws).toContain("reception-inflight-payment-confirmed");
+    expect(ws).toContain("canCollect={canUseCollectModal}");
+    expect(modal).toContain("hasPendingSubmission = busy || money.attempt?.phase === \"sending\"");
+    expect(modal).toContain("if (accessBlocked && !retry)");
+    expect(modal).toContain("confirmedKeyRef");
+    expect(todayTab).toContain("preserveCheckoutOwner");
+    expect(todayTab).toContain("isOpen={(canCollect || collectPending) && collectOpen");
+  });
 });

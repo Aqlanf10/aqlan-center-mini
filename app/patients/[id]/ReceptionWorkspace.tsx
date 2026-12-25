@@ -594,21 +594,42 @@ function ReceptionAccountTab({
   patient,
   ledgerVersion,
   perms,
+  showFinanceModule,
   onRegisterGuard,
   onMoneyChanged,
   onForbidden,
+  onCollectPendingChange,
+  onCollectionAccessClosed,
+  onPaymentConfirmedDuringRevoke,
 }: {
   patient: Pick<ReceptionSummaryPatient, "id" | "fullName">;
   ledgerVersion: number;
   perms: ReceptionPerms;
+  showFinanceModule: boolean;
   onRegisterGuard: (guard: () => boolean) => () => void;
   onMoneyChanged: () => void;
   onForbidden?: () => void;
+  onCollectPendingChange?: (pending: boolean) => void;
+  onCollectionAccessClosed?: (message: string) => void;
+  onPaymentConfirmedDuringRevoke?: (paymentId: number) => void;
 }) {
   const [version, setVersion] = useState(0);
   const [choice, setChoice] = useState("");
   const [receipt, setReceipt] = useState<number | null>(null);
   const [open, setOpen] = useState(false);
+  const [collectPending, setCollectPending] = useState(false);
+
+  const reportCollectPending = useCallback(
+    (pending: boolean) => {
+      setCollectPending(pending);
+      onCollectPendingChange?.(pending);
+    },
+    [onCollectPendingChange],
+  );
+
+  useEffect(() => () => {
+    onCollectPendingChange?.(false);
+  }, [onCollectPendingChange]);
 
   const permSignature = JSON.stringify([
     perms.canViewPatientPayments,
@@ -616,6 +637,7 @@ function ReceptionAccountTab({
     perms.canCollectPayments,
     perms.canPrintOwnReceipts,
     perms.canCancelMistakenInvoices,
+    showFinanceModule,
   ]);
 
   const response = useReceptionRead<Money>(
@@ -623,25 +645,36 @@ function ReceptionAccountTab({
     "reception-money",
     version + ledgerVersion,
     true,
-    perms.canViewPatientPayments,
+    perms.canViewPatientPayments && showFinanceModule,
     onForbidden,
     permSignature,
   );
   const money = response?.data;
 
   const liveCanCollect = Boolean(
-    money && (perms.hasLiveEffective ? perms.canCollectPayments && money.canCollect : money.canCollect),
+    money &&
+      showFinanceModule &&
+      (perms.hasLiveEffective ? perms.canCollectPayments && money.canCollect : money.canCollect),
   );
   const liveCanPrintOwn = Boolean(
     money &&
+      showFinanceModule &&
       (perms.hasLiveEffective ? perms.canPrintOwnReceipts && money.canPrintOwnReceipts : money.canPrintOwnReceipts),
   );
   const liveCanCancelMistaken = Boolean(
     money &&
+      showFinanceModule &&
       (perms.hasLiveEffective
         ? perms.canCancelMistakenInvoices && money.canCancelMistakenInvoices
         : money.canCancelMistakenInvoices),
   );
+
+  useEffect(() => {
+    if (open && !liveCanCollect && !collectPending) {
+      setOpen(false);
+      onCollectionAccessClosed?.("تم إغلاق نافذة التحصيل بأمان لأن صلاحية التحصيل أو ظهور وحدة المالية تغيّرت.");
+    }
+  }, [open, liveCanCollect, collectPending, onCollectionAccessClosed]);
 
   const refresh = useCallback(() => {
     setOpen(false);
@@ -888,65 +921,74 @@ function ReceptionAccountTab({
             </a>
           )}
 
-          {liveCanCollect && (() => {
+          {liveCanCollect && (
+            <div className="flex flex-wrap items-end gap-3 rounded-xl border border-success-300 bg-success-50/50 p-3.5">
+              <label className="min-w-0 flex-[1_1_15rem] space-y-1 text-xs font-bold text-navy-900">
+                <span>تقييد الدفعة</span>
+                <select
+                  className="min-h-10 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-navy-900 focus:border-brand-blue focus:outline-none"
+                  value={choice}
+                  onChange={(e) => setChoice(e.target.value)}
+                >
+                  <option value="">اختر وجهة الدفعة</option>
+                  <option value="account">على الحساب ({CURRENCY_LABEL[CLINIC_BASE_CURRENCY]})</option>
+                  {money.targets.invoices.map((item) => (
+                    <option key={item.id} value={`invoice-${item.id}`}>
+                      فاتورة #{item.id} · {CURRENCY_LABEL[item.currency]}
+                    </option>
+                  ))}
+                  {money.targets.plans.map((item) => (
+                    <option key={item.id} value={`plan-${item.id}`}>
+                      اتفاق #{item.id} · {CURRENCY_LABEL[item.currency]}
+                    </option>
+                  ))}
+                  {money.targets.openings.map((currency) => (
+                    <option key={currency} value={`opening-${currency}`}>
+                      رصيد سابق · {CURRENCY_LABEL[currency]}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <button
+                type="button"
+                className={btnSuccess}
+                disabled={!choice || !liveCanCollect}
+                onClick={() => {
+                  if (!liveCanCollect) return;
+                  setOpen(true);
+                }}
+              >
+                تحصيل دفعة
+              </button>
+            </div>
+          )}
+
+          {open && (liveCanCollect || collectPending) && (() => {
             const invoice = money.targets.invoices.find((item) => choice === `invoice-${item.id}`);
             const plan = money.targets.plans.find((item) => choice === `plan-${item.id}`);
             const opening = money.targets.openings.find((currency) => choice === `opening-${currency}`);
             return (
-              <div className="flex flex-wrap items-end gap-3 rounded-xl border border-success-300 bg-success-50/50 p-3.5">
-                <label className="min-w-0 flex-[1_1_15rem] space-y-1 text-xs font-bold text-navy-900">
-                  <span>تقييد الدفعة</span>
-                  <select
-                    className="min-h-10 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-navy-900 focus:border-brand-blue focus:outline-none"
-                    value={choice}
-                    onChange={(e) => setChoice(e.target.value)}
-                  >
-                    <option value="">اختر وجهة الدفعة</option>
-                    <option value="account">على الحساب ({CURRENCY_LABEL[CLINIC_BASE_CURRENCY]})</option>
-                    {money.targets.invoices.map((item) => (
-                      <option key={item.id} value={`invoice-${item.id}`}>
-                        فاتورة #{item.id} · {CURRENCY_LABEL[item.currency]}
-                      </option>
-                    ))}
-                    {money.targets.plans.map((item) => (
-                      <option key={item.id} value={`plan-${item.id}`}>
-                        اتفاق #{item.id} · {CURRENCY_LABEL[item.currency]}
-                      </option>
-                    ))}
-                    {money.targets.openings.map((currency) => (
-                      <option key={currency} value={`opening-${currency}`}>
-                        رصيد سابق · {CURRENCY_LABEL[currency]}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <button
-                  type="button"
-                  className={btnSuccess}
-                  disabled={!choice}
-                  onClick={() => setOpen(true)}
-                >
-                  تحصيل دفعة
-                </button>
-                {open && (
-                  <CollectPaymentModal
-                    patientId={patient.id}
-                    patientName={patient.fullName}
-                    isOpen={open}
-                    canPrintOwnReceipts={liveCanPrintOwn}
-                    onClose={() => setOpen(false)}
-                    onSuccess={(receiptId) => {
-                      setReceipt(receiptId);
-                      refresh();
-                    }}
-                    presetInvoice={invoice && { id: invoice.id, baseCurrency: invoice.currency }}
-                    presetPlanId={plan?.id}
-                    presetOpeningCurrency={opening}
-                    suggestedCurrency={plan?.currency}
-                    suggestedMinor={plan?.dueNowMinor}
-                  />
-                )}
-              </div>
+              <CollectPaymentModal
+                patientId={patient.id}
+                patientName={patient.fullName}
+                isOpen={open}
+                accessBlocked={!liveCanCollect}
+                onPendingChange={reportCollectPending}
+                canPrintOwnReceipts={liveCanPrintOwn}
+                onClose={() => setOpen(false)}
+                onSuccess={(receiptId) => {
+                  setReceipt(receiptId);
+                  if (!liveCanCollect) {
+                    onPaymentConfirmedDuringRevoke?.(receiptId);
+                  }
+                  refresh();
+                }}
+                presetInvoice={invoice && { id: invoice.id, baseCurrency: invoice.currency }}
+                presetPlanId={plan?.id}
+                presetOpeningCurrency={opening}
+                suggestedCurrency={plan?.currency}
+                suggestedMinor={plan?.dueNowMinor}
+              />
             );
           })()}
 
@@ -1366,11 +1408,13 @@ function UpcomingAppointmentsCard({
 function AccountSummaryCard({
   patientId,
   account,
+  canCollect,
   onCollect,
   onOpenAccountTab,
 }: {
   patientId: number;
   account: ReceptionSummaryAccount;
+  canCollect: boolean;
   onCollect: (currency?: Currency, suggestedMinor?: number | null) => void;
   onOpenAccountTab: () => void;
 }) {
@@ -1467,7 +1511,7 @@ function AccountSummaryCard({
       )}
 
       <div className="flex flex-wrap items-center gap-2 pt-1">
-        {account.canCollect && (
+        {canCollect && (
           <button type="button" className={btnSuccess} onClick={() => onCollect()}>
             تحصيل دفعة
           </button>
@@ -1615,12 +1659,24 @@ export function ReceptionWorkspace({
     () => checkout === null && parseReceptionTab(initialTab, accountTab, todayTab, checkout) !== "account",
   );
   const [editDrawerOpen, setEditDrawerOpen] = useState(false);
+  const [checkoutActive, setCheckoutActive] = useState<boolean>(() => checkout !== null);
+  useEffect(() => {
+    setCheckoutActive(checkout !== null);
+  }, [checkout]);
   const [bookingModalOpen, setBookingModalOpen] = useState(false);
+  const [bookingModalPending, setBookingModalPending] = useState(false);
   const [collectModal, setCollectModal] = useState<{
     open: boolean;
     currency?: Currency;
     suggestedMinor?: number | null;
   }>({ open: false });
+  const [collectModalPending, setCollectModalPending] = useState(false);
+  const [accountCollectPending, setAccountCollectPending] = useState(false);
+  const [todayCollectPending, setTodayCollectPending] = useState(false);
+  const [modalAccessNotice, setModalAccessNotice] = useState<{
+    kind: "booking" | "collection" | "payment-confirmed";
+    message: string;
+  } | null>(null);
   const [copiedField, setCopiedField] = useState<"number" | "phone" | null>(null);
   const [startingVisit, setStartingVisit] = useState(false);
   const [startVisitError, setStartVisitError] = useState("");
@@ -1639,10 +1695,23 @@ export function ReceptionWorkspace({
     notifyStaffAccessUpdated();
   }, []);
 
-  // Pre-summary permission check (for initial gate)
+  // Pre-summary permission and moduleVisibility check (for initial gate)
   const initialCanViewPatients = readPerm(session, undefined, "canViewPatients", true);
-  const sessionPermSignature = JSON.stringify(session?.effectivePermissions ?? null);
-  const isCheckoutMode = checkout !== null;
+  const initialCanViewToday =
+    readPerm(session, undefined, "canViewVisits", true) || readPerm(session, undefined, "canCreateVisits", true);
+  const initialCanViewFinance =
+    readPerm(session, undefined, "canViewPatientPayments", true) ||
+    readPerm(session, undefined, "canViewInvoices", true) ||
+    readPerm(session, undefined, "canCollectPayments", false) ||
+    readPerm(session, undefined, "canViewPlans", true);
+  const todayHiddenByOwner = session?.moduleVisibility?.today === false;
+  const financeHiddenByOwner = session?.moduleVisibility?.finance === false;
+  const sessionPermSignature = JSON.stringify([
+    session?.effectivePermissions ?? null,
+    session?.moduleVisibility ?? null,
+  ]);
+  const effectiveCheckout: CheckoutVisitRequest = checkoutActive ? checkout : null;
+  const isCheckoutMode = effectiveCheckout !== null;
 
   // Single lightweight initial fetch: ONLY ?projection=reception-summary when on Summary/general tabs,
   // or minimal ?projection=reception when booting directly into exact checkout or ?tab=account.
@@ -1674,7 +1743,12 @@ export function ReceptionWorkspace({
     "reception-money",
     ledgerVersion,
     true,
-    initialCanViewPatients && isCheckoutMode,
+    initialCanViewPatients &&
+      isCheckoutMode &&
+      !todayHiddenByOwner &&
+      !financeHiddenByOwner &&
+      initialCanViewToday &&
+      initialCanViewFinance,
     handleForbidden,
     sessionPermSignature,
   );
@@ -1762,14 +1836,110 @@ export function ReceptionWorkspace({
   const canViewLabTab = perms.canViewLabOrders;
   const canViewDocumentsTab = perms.canUploadXrays;
 
+  const liveCanCollectFromSummary = isCheckoutMode
+    ? Boolean(
+        checkoutMoneyResponse?.data &&
+          (perms.hasLiveEffective
+            ? perms.canCollectPayments && checkoutMoneyResponse.data.canCollect
+            : checkoutMoneyResponse.data.canCollect),
+      )
+    : Boolean(perms.canCollectPayments && (summary?.accountSummary ? summary.accountSummary.canCollect : true));
+  const liveCanPrintOwnFromSummary = isCheckoutMode
+    ? Boolean(
+        checkoutMoneyResponse?.data &&
+          (perms.hasLiveEffective
+            ? perms.canPrintOwnReceipts && checkoutMoneyResponse.data.canPrintOwnReceipts
+            : checkoutMoneyResponse.data.canPrintOwnReceipts),
+      )
+    : Boolean(perms.canPrintOwnReceipts && (summary?.accountSummary ? summary.accountSummary.canPrintOwnReceipts : true));
+
+  const canUseBookingModal = perms.canCreateAppointments && showAppointmentsModule;
+  const canUseCollectModal = liveCanCollectFromSummary && showFinanceModule && !isCheckoutMode;
+
+  const openBookingModal = useCallback(() => {
+    if (!canUseBookingModal) {
+      setBookingModalOpen(false);
+      setModalAccessNotice({
+        kind: "booking",
+        message: "لا يمكن فتح نافذة الحجز لأن صلاحية الحجز غير مفعّلة أو وحدة المواعيد مخفية.",
+      });
+      return;
+    }
+    setModalAccessNotice(null);
+    setBookingModalOpen(true);
+  }, [canUseBookingModal]);
+
+  const openCollectModal = useCallback(
+    (opts?: { currency?: Currency; suggestedMinor?: number | null }) => {
+      if (!canUseCollectModal) {
+        setCollectModal({ open: false });
+        setModalAccessNotice({
+          kind: "collection",
+          message: "لا يمكن فتح نافذة التحصيل لأن صلاحية التحصيل غير مفعّلة أو وحدة المالية مخفية.",
+        });
+        return;
+      }
+      setModalAccessNotice(null);
+      setCollectModal({
+        open: true,
+        currency: opts?.currency,
+        suggestedMinor: opts?.suggestedMinor,
+      });
+    },
+    [canUseCollectModal],
+  );
+
+  // Close booking modal safely if appointments module is hidden or permission is revoked live
+  useEffect(() => {
+    if (bookingModalOpen && !canUseBookingModal && !bookingModalPending) {
+      setBookingModalOpen(false);
+      setModalAccessNotice({
+        kind: "booking",
+        message: "تم إغلاق نافذة الحجز بأمان لأن صلاحية الحجز أو ظهور وحدة المواعيد تغيّرت.",
+      });
+    }
+  }, [bookingModalOpen, canUseBookingModal, bookingModalPending]);
+
+  // Close collection modal safely if finance module is hidden or collection permission is revoked live
+  // (after any in-flight payment submission finishes so no payment is lost or duplicated).
+  useEffect(() => {
+    if (collectModal.open && !canUseCollectModal && !collectModalPending) {
+      setCollectModal({ open: false });
+      setModalAccessNotice((current) =>
+        current?.kind === "payment-confirmed"
+          ? current
+          : {
+              kind: "collection",
+              message: "تم إغلاق نافذة التحصيل بأمان لأن صلاحية التحصيل أو ظهور وحدة المالية تغيّرت.",
+            },
+      );
+    }
+  }, [collectModal.open, canUseCollectModal, collectModalPending]);
+
+  const handleAccountAccessClosed = useCallback((message: string) => {
+    setModalAccessNotice((current) =>
+      current?.kind === "payment-confirmed" ? current : { kind: "collection", message },
+    );
+  }, []);
+
+  const handleInFlightPaymentConfirmed = useCallback((paymentId: number) => {
+    setModalAccessNotice({
+      kind: "payment-confirmed",
+      message: `تم تأكيد الدفعة قيد التنفيذ (#${paymentId}) بنجاح قبل إغلاق نافذة التحصيل — لن يتكرر التحصيل.`,
+    });
+  }, []);
+
   // Sync browser back/forward navigation if needed
   useEffect(() => {
     if (typeof window === "undefined") return;
     const onPopState = () => {
       const sp = new URLSearchParams(window.location.search);
       const t = sp.get("tab") ?? undefined;
-      const resolved = parseReceptionTab(t, t === "account", t === "today", checkout);
-      if (resolved !== "account" && checkout === null) setSummaryRequested(true);
+      const hasCheckoutParam = sp.has("checkoutVisit");
+      const nextCheckout: CheckoutVisitRequest = hasCheckoutParam ? checkout : null;
+      setCheckoutActive(nextCheckout !== null);
+      const resolved = parseReceptionTab(t, t === "account", t === "today", nextCheckout);
+      if (resolved !== "account" && nextCheckout === null) setSummaryRequested(true);
       setActiveTab(resolved);
     };
     window.addEventListener("popstate", onPopState);
@@ -1782,7 +1952,10 @@ export function ReceptionWorkspace({
       if (activeTab === "account" && accountGuard.current?.() === false) {
         return;
       }
-      if (next !== "account" && checkout === null) {
+      if (next !== "today") {
+        setCheckoutActive(false);
+      }
+      if (next !== "account" && (next !== "today" || !checkoutActive)) {
         setSummaryRequested(true);
       }
       setActiveTab(next);
@@ -1795,7 +1968,7 @@ export function ReceptionWorkspace({
         window.history.replaceState(null, "", url.toString());
       }
     },
-    [activeTab, checkout],
+    [activeTab, checkoutActive],
   );
 
   const refreshAll = useCallback(() => {
@@ -1913,18 +2086,24 @@ export function ReceptionWorkspace({
     summary.upcomingAppointments?.some((a) => a.date === summary.today),
   );
 
+  const holdTabForInFlightPayment =
+    (activeTab === "account" && accountCollectPending) ||
+    (activeTab === "today" && todayCollectPending);
+
   // Check if active tab's permission was revoked live
   const activeTabRevoked =
-    (activeTab === "today" && !canViewTodayTab && checkout === null) ||
-    (activeTab === "account" && !canViewAccountTab) ||
-    (activeTab === "appointments" && !canViewAppointmentsTab) ||
-    (activeTab === "lab" && !canViewLabTab) ||
-    (activeTab === "documents" && !canViewDocumentsTab);
+    !holdTabForInFlightPayment &&
+    ((activeTab === "today" && !canViewTodayTab) ||
+      (activeTab === "account" && !canViewAccountTab) ||
+      (activeTab === "appointments" && !canViewAppointmentsTab) ||
+      (activeTab === "lab" && !canViewLabTab) ||
+      (activeTab === "documents" && !canViewDocumentsTab));
 
   // Check if active tab's module was explicitly hidden by the Owner's moduleVisibility controls
   const activeTabHiddenByOwner =
+    !holdTabForInFlightPayment &&
     !activeTabRevoked &&
-    ((activeTab === "today" && !showTodayModule && checkout === null) ||
+    ((activeTab === "today" && !showTodayModule) ||
       (activeTab === "account" && !showFinanceModule) ||
       (activeTab === "appointments" && !showAppointmentsModule) ||
       (activeTab === "lab" && !showLabModule));
@@ -1949,7 +2128,7 @@ export function ReceptionWorkspace({
       label: "زيارة اليوم",
       icon: "🪑",
       testId: "patient-tab-today",
-      visible: (canViewTodayTab && showTodayModule) || checkout !== null,
+      visible: canViewTodayTab && showTodayModule,
       badge: summary.openVisit ? (
         <span className="ms-1 inline-flex items-center gap-1 rounded-full bg-success-100 px-1.5 py-0.5 text-[10px] font-black text-success-900">
           <span className="h-1.5 w-1.5 rounded-full bg-success-500" />
@@ -1998,23 +2177,6 @@ export function ReceptionWorkspace({
       visible: canViewDocumentsTab,
     },
   ];
-
-  const liveCanCollectFromSummary = isCheckoutMode
-    ? Boolean(
-        checkoutMoneyResponse?.data &&
-          (perms.hasLiveEffective
-            ? perms.canCollectPayments && checkoutMoneyResponse.data.canCollect
-            : checkoutMoneyResponse.data.canCollect),
-      )
-    : Boolean(perms.canCollectPayments && (summary.accountSummary ? summary.accountSummary.canCollect : true));
-  const liveCanPrintOwnFromSummary = isCheckoutMode
-    ? Boolean(
-        checkoutMoneyResponse?.data &&
-          (perms.hasLiveEffective
-            ? perms.canPrintOwnReceipts && checkoutMoneyResponse.data.canPrintOwnReceipts
-            : checkoutMoneyResponse.data.canPrintOwnReceipts),
-      )
-    : Boolean(perms.canPrintOwnReceipts && (summary.accountSummary ? summary.accountSummary.canPrintOwnReceipts : true));
 
   return (
     <main
@@ -2199,17 +2361,17 @@ export function ReceptionWorkspace({
               </a>
             )}
 
-            {perms.canCreateAppointments && showAppointmentsModule && (
-              <button type="button" className={btnPrimary} onClick={() => setBookingModalOpen(true)}>
+            {canUseBookingModal && (
+              <button type="button" className={btnPrimary} onClick={openBookingModal}>
                 <span aria-hidden="true">📅</span> حجز موعد
               </button>
             )}
 
-            {liveCanCollectFromSummary && showFinanceModule && !isCheckoutMode && (
+            {canUseCollectModal && (
               <button
                 type="button"
                 className={btnSuccess}
-                onClick={() => setCollectModal({ open: true })}
+                onClick={() => openCollectModal()}
               >
                 <span aria-hidden="true">💵</span> تحصيل سريع
               </button>
@@ -2236,6 +2398,33 @@ export function ReceptionWorkspace({
           </div>
         )}
       </header>
+
+      {modalAccessNotice && (
+        <div
+          role="status"
+          data-testid={
+            modalAccessNotice.kind === "booking"
+              ? "reception-booking-access-closed"
+              : modalAccessNotice.kind === "payment-confirmed"
+                ? "reception-inflight-payment-confirmed"
+                : "reception-collection-access-closed"
+          }
+          className={`flex flex-wrap items-center justify-between gap-2 rounded-2xl border px-4 py-2.5 text-xs font-bold ${
+            modalAccessNotice.kind === "payment-confirmed"
+              ? "border-success-300 bg-success-50 text-success-900"
+              : "border-warning-300 bg-warning-50 text-warning-900"
+          }`}
+        >
+          <p>{modalAccessNotice.message}</p>
+          <button
+            type="button"
+            className="rounded-lg border border-current/20 bg-white/80 px-2.5 py-1 text-[11px] font-bold hover:bg-white"
+            onClick={() => setModalAccessNotice(null)}
+          >
+            إغلاق التنبيه
+          </button>
+        </div>
+      )}
 
       {/* شريط التبويبات الأفقي الكلاسيكي — مطابق لترتيب ملف المدير */}
       <nav
@@ -2314,13 +2503,12 @@ export function ReceptionWorkspace({
                           {formatMoney(b.scheduledDueMinor ?? 0, b.currency)}
                         </strong>
                       </p>
-                      {summary.accountSummary?.canCollect ? (
+                      {canUseCollectModal ? (
                         <button
                           type="button"
                           className={btnSuccess}
                           onClick={() =>
-                            setCollectModal({
-                              open: true,
+                            openCollectModal({
                               currency: b.currency,
                               suggestedMinor: b.scheduledDueMinor,
                             })
@@ -2328,11 +2516,11 @@ export function ReceptionWorkspace({
                         >
                           تحصيل الآن
                         </button>
-                      ) : (
+                      ) : showFinanceModule ? (
                         <button type="button" className={btnSecondary} onClick={() => switchTab("account")}>
                           عرض الحساب
                         </button>
-                      )}
+                      ) : null}
                     </div>
                   ))}
 
@@ -2371,9 +2559,9 @@ export function ReceptionWorkspace({
                     <UpcomingAppointmentsCard
                       appointments={summary.upcomingAppointments ?? []}
                       totalCount={summary.upcomingAppointmentsCount ?? 0}
-                      canCreateAppointments={perms.canCreateAppointments}
+                      canCreateAppointments={canUseBookingModal}
                       onOpenTab={() => switchTab("appointments")}
-                      onBookNew={() => setBookingModalOpen(true)}
+                      onBookNew={openBookingModal}
                     />
                   )}
 
@@ -2402,8 +2590,9 @@ export function ReceptionWorkspace({
                     <AccountSummaryCard
                       patientId={id}
                       account={summary.accountSummary}
+                      canCollect={canUseCollectModal}
                       onCollect={(currency, suggestedMinor) =>
-                        setCollectModal({ open: true, currency, suggestedMinor })
+                        openCollectModal({ currency, suggestedMinor })
                       }
                       onOpenAccountTab={() => switchTab("account")}
                     />
@@ -2422,59 +2611,68 @@ export function ReceptionWorkspace({
           )}
 
           {/* 2. تبويب زيارة اليوم */}
-          {activeTab === "today" && (
+          {activeTab === "today" && ((canViewTodayTab && showTodayModule) || todayCollectPending) && (
             <div className="space-y-4">
-              {checkout === "invalid" ? (
+              {effectiveCheckout === "invalid" ? (
                 <p
                   role="alert"
                   className="rounded-xl border border-danger-300 bg-danger-50 p-3 text-xs font-bold text-danger-900"
                 >
                   رقم زيارة التحصيل غير صالح.
                 </p>
-              ) : typeof checkout === "number" ? (
+              ) : typeof effectiveCheckout === "number" ? (
                 <TodayVisitTab
-                  key={checkout}
+                  key={effectiveCheckout}
                   patientId={id}
                   patientName={patient.fullName}
                   summary={null}
                   visits={[]}
                   base={CLINIC_BASE_CURRENCY}
-                  canCollect={liveCanCollectFromSummary}
-                  canPrintOwnReceipts={liveCanPrintOwnFromSummary}
-                  requestedCheckoutVisitId={checkout}
+                  canCollect={liveCanCollectFromSummary && showFinanceModule}
+                  canPrintOwnReceipts={liveCanPrintOwnFromSummary && showFinanceModule}
+                  requestedCheckoutVisitId={effectiveCheckout}
                   currentVisitId={summary.openVisit?.id ?? null}
                   onVisitStarted={refreshAll}
                   onChanged={refreshAll}
+                  preserveCheckoutOwner={todayCollectPending}
+                  onCollectPendingChange={setTodayCollectPending}
                 />
               ) : null}
 
-              {checkout === null && (perms.canViewVisits || perms.canCreateVisits || perms.canViewAppointments) && (
-                <ReceptionPlannedVisits
-                  patient={{ id: patient.id, fullName: patient.fullName }}
-                  showCheckInCard
-                  version={appointmentsVersion}
-                  perms={perms}
-                  refresh={refreshAll}
-                  onForbidden={handleForbidden}
-                />
-              )}
+              {effectiveCheckout === null &&
+                canViewTodayTab &&
+                showTodayModule &&
+                (perms.canViewVisits || perms.canCreateVisits || perms.canViewAppointments) && (
+                  <ReceptionPlannedVisits
+                    patient={{ id: patient.id, fullName: patient.fullName }}
+                    showCheckInCard
+                    version={appointmentsVersion}
+                    perms={perms}
+                    refresh={refreshAll}
+                    onForbidden={handleForbidden}
+                  />
+                )}
             </div>
           )}
 
           {/* 3. تبويب الحساب والتحصيل */}
-          {activeTab === "account" && (
+          {activeTab === "account" && ((canViewAccountTab && showFinanceModule) || accountCollectPending) && (
             <ReceptionAccountTab
               patient={{ id: patient.id, fullName: patient.fullName }}
               ledgerVersion={ledgerVersion}
               perms={perms}
+              showFinanceModule={showFinanceModule}
               onRegisterGuard={registerGuard}
               onMoneyChanged={() => setSummaryVersion((v) => v + 1)}
               onForbidden={handleForbidden}
+              onCollectPendingChange={setAccountCollectPending}
+              onCollectionAccessClosed={handleAccountAccessClosed}
+              onPaymentConfirmedDuringRevoke={handleInFlightPaymentConfirmed}
             />
           )}
 
           {/* 4. تبويب المواعيد (كسلان) */}
-          {activeTab === "appointments" && perms.canViewAppointments && (
+          {activeTab === "appointments" && perms.canViewAppointments && showAppointmentsModule && (
             <div className="space-y-4">
               <PatientAppointmentsPanel key={appointmentsVersion} patientId={id} />
               <ReceptionPlannedVisits
@@ -2489,7 +2687,7 @@ export function ReceptionWorkspace({
           )}
 
           {/* 5. تبويب المعمل (كسلان) */}
-          {activeTab === "lab" && perms.canViewLabOrders && (
+          {activeTab === "lab" && perms.canViewLabOrders && showLabModule && (
             <section className={panel} aria-label="طلبات المعمل للمريض">
               <div className="border-b border-slate-100 pb-2">
                 <h2 className="text-sm font-black text-navy-900">🧪 طلبات المعمل والتركيبات</h2>
@@ -2506,12 +2704,14 @@ export function ReceptionWorkspace({
         </>
       )}
 
-      {/* نافذة حجز موعد (كسلانة) */}
-      {bookingModalOpen && perms.canCreateAppointments && (
+      {/* نافذة حجز موعد (مربوطة بوحدة المواعيد والصلاحيات الحية) */}
+      {bookingModalOpen && (canUseBookingModal || bookingModalPending) && (
         <QuickAppointmentModal
           patientId={id}
           patientName={patient.fullName}
           isOpen
+          accessBlocked={!canUseBookingModal}
+          onPendingChange={setBookingModalPending}
           onClose={() => setBookingModalOpen(false)}
           onSuccess={() => {
             setBookingModalOpen(false);
@@ -2520,17 +2720,22 @@ export function ReceptionWorkspace({
         />
       )}
 
-      {/* نافذة تحصيل دفعة سريعة (كسلانة) */}
-      {collectModal.open && liveCanCollectFromSummary && (
+      {/* نافذة تحصيل دفعة سريعة (مربوطة بوحدة المالية والصلاحيات الحية مع حفظ المعاملة قيد التنفيذ) */}
+      {collectModal.open && (canUseCollectModal || collectModalPending) && (
         <CollectPaymentModal
           patientId={id}
           patientName={patient.fullName}
           isOpen
-          canPrintOwnReceipts={liveCanPrintOwnFromSummary}
+          accessBlocked={!canUseCollectModal}
+          onPendingChange={setCollectModalPending}
+          canPrintOwnReceipts={liveCanPrintOwnFromSummary && showFinanceModule}
           suggestedCurrency={collectModal.currency ?? null}
           suggestedMinor={collectModal.suggestedMinor ?? null}
           onClose={() => setCollectModal({ open: false })}
-          onSuccess={() => {
+          onSuccess={(paymentId) => {
+            if (!canUseCollectModal) {
+              handleInFlightPaymentConfirmed(paymentId);
+            }
             setCollectModal({ open: false });
             refreshAll();
           }}

@@ -133,6 +133,7 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
   // نوافذ الإجراءات السريعة العالمية
   const [searchModalOpen, setSearchModalOpen] = useState(false);
   const [appointmentModalOpen, setAppointmentModalOpen] = useState(false);
+  const [appointmentModalPending, setAppointmentModalPending] = useState(false);
   const [patientModalOpen, setPatientModalOpen] = useState(false);
   const [aiChatOpen, setAiChatOpen] = useState(false);
 
@@ -398,6 +399,24 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
   useEffect(() => {
     if (badges.urgentMessages === 0 && urgentDismissed) setUrgentDismissed(false);
   }, [badges.urgentMessages, urgentDismissed]);
+
+  useEffect(() => {
+    if (!canQuickAppointment && appointmentModalOpen && !appointmentModalPending) {
+      setAppointmentModalOpen(false);
+    }
+  }, [canQuickAppointment, appointmentModalOpen, appointmentModalPending]);
+
+  useEffect(() => {
+    if (!canQuickPatient && patientModalOpen) {
+      setPatientModalOpen(false);
+    }
+  }, [canQuickPatient, patientModalOpen]);
+
+  useEffect(() => {
+    if (!canQuickSearch && searchModalOpen) {
+      setSearchModalOpen(false);
+    }
+  }, [canQuickSearch, searchModalOpen]);
 
   const showUrgentBanner = badges.urgentMessages > 0 && !urgentDismissed;
 
@@ -700,14 +719,16 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
 
       {/* النوافذ العائمة العالمية */}
       <GlobalSearchModal
-        isOpen={searchModalOpen}
+        isOpen={searchModalOpen && canQuickSearch}
         onClose={() => setSearchModalOpen(false)}
-        onOpenNewAppointment={() => setAppointmentModalOpen(true)}
-        onOpenNewPatient={() => setPatientModalOpen(true)}
+        onOpenNewAppointment={canQuickAppointment ? () => setAppointmentModalOpen(true) : undefined}
+        onOpenNewPatient={canQuickPatient ? () => setPatientModalOpen(true) : undefined}
       />
 
       <QuickAppointmentModal
-        isOpen={appointmentModalOpen}
+        isOpen={appointmentModalOpen && (canQuickAppointment || appointmentModalPending)}
+        accessBlocked={!canQuickAppointment}
+        onPendingChange={setAppointmentModalPending}
         onClose={() => setAppointmentModalOpen(false)}
         onSuccess={() => {
           setAppointmentModalOpen(false);
@@ -718,7 +739,7 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
       />
 
       <QuickPatientModal
-        isOpen={patientModalOpen}
+        isOpen={patientModalOpen && canQuickPatient}
         onClose={() => setPatientModalOpen(false)}
         onSuccess={(patient) => {
           setPatientModalOpen(false);

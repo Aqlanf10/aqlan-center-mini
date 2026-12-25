@@ -35,8 +35,8 @@ export function GlobalSearchModal({
 }: {
   isOpen: boolean;
   onClose: () => void;
-  onOpenNewAppointment: () => void;
-  onOpenNewPatient: () => void;
+  onOpenNewAppointment?: () => void;
+  onOpenNewPatient?: () => void;
 }) {
   const router = useRouter();
   const session = useSession();
@@ -198,32 +198,40 @@ export function GlobalSearchModal({
   }
 
   const actionItems: CommandItem[] = [
-    {
-      id: "action-new-appointment",
-      category: "actions",
-      title: "حجز موعد جديد سريع",
-      subtitle: "تحديد المريض، نوع الإجراء، والوقت",
-      icon: "calendar",
-      badge: "Alt + N",
-      badgeClass: "border-navy-200 bg-navy-50 text-navy-800 font-mono text-[10px]",
-      onSelect: () => {
-        onClose();
-        onOpenNewAppointment();
-      },
-    },
-    {
-      id: "action-new-patient",
-      category: "actions",
-      title: "تسجيل ملف مريض جديد",
-      subtitle: "إضافة مريض جديد بكافة التفاصيل والتنبيهات الطبية",
-      icon: "user",
-      badge: "Alt + P",
-      badgeClass: "border-brand-orange/30 bg-orange-50 text-orange-800 font-mono text-[10px]",
-      onSelect: () => {
-        onClose();
-        onOpenNewPatient();
-      },
-    },
+    ...(onOpenNewAppointment
+      ? [
+          {
+            id: "action-new-appointment",
+            category: "actions" as const,
+            title: "حجز موعد جديد سريع",
+            subtitle: "تحديد المريض، نوع الإجراء، والوقت",
+            icon: "calendar" as const,
+            badge: "Alt + N",
+            badgeClass: "border-navy-200 bg-navy-50 text-navy-800 font-mono text-[10px]",
+            onSelect: () => {
+              onClose();
+              onOpenNewAppointment();
+            },
+          },
+        ]
+      : []),
+    ...(onOpenNewPatient
+      ? [
+          {
+            id: "action-new-patient",
+            category: "actions" as const,
+            title: "تسجيل ملف مريض جديد",
+            subtitle: "إضافة مريض جديد بكافة التفاصيل والتنبيهات الطبية",
+            icon: "user" as const,
+            badge: "Alt + P",
+            badgeClass: "border-brand-orange/30 bg-orange-50 text-orange-800 font-mono text-[10px]",
+            onSelect: () => {
+              onClose();
+              onOpenNewPatient();
+            },
+          },
+        ]
+      : []),
   ];
 
   const patientItems: CommandItem[] = patientResults.map((patient) => ({
