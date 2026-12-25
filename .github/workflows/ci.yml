@@ -2,15 +2,17 @@ name: CI
 
 on:
   pull_request:
-    # Run the same mandatory gates for the current Staging integration PRs.
-    branches: [main, "feat/dot-staging-integrated-20261128", "feat/dot-staging-632-numbering-639-20261201", "feat/numbering-activation-closure-20261201", "fix/stage-legacy-full-restore-profile-20261202", "fix/staging-owner-clinician-cancel-on-656-20261202"]
+    # Run all mandatory gates once per PR (targeting main or stacked review branches).
+    branches: [main, "feat/**", "hardening/**", "fix/**"]
   push:
-    branches: [main, "feat/**", "hardening/**", "fix/**", "test/dot-ai-probe-rate-limit-20261206", "integration/aqlan-center-to-mini-20261209", "integration/dot-p0-reception-boundaries-20261211"]
+    # Run post-merge CI on main only; PR branches are already verified by pull_request
+    # above (eliminates duplicate 2x CI runs without removing or weakening any test).
+    branches: [main]
   workflow_dispatch:
 
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   quality:
