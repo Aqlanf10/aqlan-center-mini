@@ -1,10 +1,10 @@
 import { NextResponse } from "next/server";
-import * as dbModule from "@/lib/db";
 import {
   CLINIC_TIME_ZONE,
   createIntakeForm,
   getPatient,
   getSettings,
+  listAppointmentsByDate,
   listTodayVisits,
   recordAudit,
   updatePatient,
@@ -29,8 +29,6 @@ import { consumeSecurityLimit } from "@/lib/security-rate-limit";
 
 export const dynamic = "force-dynamic";
 
-const NO_STORE = { "Cache-Control": "private, no-store" } as const;
-
 /**
  * API تسجيل الحضور وتأكيد الوصول الذاتي للمريض.
  *
@@ -48,10 +46,7 @@ export async function GET(request: Request) {
     const phoneParam = searchParams.get("phone");
     const session = (visitIdParam || phoneParam) ? await requirePortalSession() : null;
     if ((visitIdParam || phoneParam) && !session) {
-      return NextResponse.json(
-        { message: "سجّل الدخول إلى بوابة المريض أولًا." },
-        { status: 401, headers: NO_STORE },
-      );
+      return NextResponse.json({ message: "سجّل الدخول إلى بوابة المريض أولًا." }, { status: 401 });
     }
 
     const now = new Date();
@@ -72,7 +67,7 @@ export async function GET(request: Request) {
       const visitId = Number(visitIdParam);
       const visit = visits.find((v) => v.id === visitId && v.patientId === session?.patientId);
       if (!visit) {
-        return NextResponse.json({ message: "لم يتم العثور على التذكرة." }, { status: 404, headers: NO_STORE });
+        return NextResponse.json({ message: "لم يتم العثور على التذكرة." }, { status: 404 });
       }
 
       const waitingIndex = waitingList.findIndex((v) => v.visit.id === visit.id);
@@ -89,7 +84,7 @@ export async function GET(request: Request) {
         waitingAhead,
         positionText: estimate.positionText,
         estimatedWaitMinutes: estimate.estimatedWaitMinutes,
-      }, { headers: NO_STORE });
+      });
     }
 
     // استعلام برقم الجوال للترحيب بالمريض المسجل
@@ -112,7 +107,7 @@ export async function GET(request: Request) {
           waitingCount: waitingList.length,
           avgWaitMinutes: avgWait,
         },
-      }, { headers: NO_STORE });
+      });
     }
 
     // معلومات عامة عن قائمة الانتظار
@@ -122,25 +117,22 @@ export async function GET(request: Request) {
         waitingCount: waitingList.length,
         avgWaitMinutes: avgWait,
       },
-    }, { headers: NO_STORE });
+    });
   } catch (error) {
     console.error("Checkin GET error:", error);
-    return NextResponse.json({ message: "تعذّر جلب بيانات الانتظار." }, { status: 500, headers: NO_STORE });
+    return NextResponse.json({ message: "تعذّر جلب بيانات الانتظار." }, { status: 500 });
   }
 }
 
 export async function POST(request: Request) {
   const session = await requirePortalSession();
   if (!session) {
-    return NextResponse.json(
-      { message: "سجّل الدخول إلى بوابة المريض أولًا. للمريض الجديد يرجى مراجعة الاستقبال أو طلب موعد." },
-      { status: 401, headers: NO_STORE },
-    );
+    return NextResponse.json({ message: "سجّل الدخول إلى بوابة المريض أولًا. للمريض الجديد يرجى مراجعة الاستقبال أو طلب موعد." }, { status: 401 });
   }
   if (isPortalAdminPreview(session)) {
     return NextResponse.json(
       { message: "هذا عرضٌ إداري للقراءة فقط باسم الموظف — لا يُسجَّل حضور ذاتي باسم المريض." },
-      { status: 403, headers: NO_STORE },
+      { status: 403 },
     );
   }
   /* (P2/S10) حدّ معدل موزّع لكل مريض بوابة — تسجيل وصول متكرر آليًا هو
@@ -155,7 +147,7 @@ export async function POST(request: Request) {
   if (!limit.allowed) {
     return NextResponse.json(
       { message: "طلبات كثيرة. أعد المحاولة بعد قليل." },
-      { status: 429, headers: { ...NO_STORE, "Retry-After": String(Math.max(1, limit.retryAfterSeconds)) } },
+      { status: 429, headers: { "Retry-After": String(Math.max(1, limit.retryAfterSeconds)) } },
     );
   }
   let body: unknown;
@@ -164,40 +156,39 @@ export async function POST(request: Request) {
     body = await readJsonBody(request, JSON_BODY_LIMIT_BYTES);
   } catch (error) {
     const bounded = bodyErrorResponse(error);
-    if (bounded) {
-      bounded.headers.set("Cache-Control", "private, no-store");
-      return bounded;
-    }
-    return NextResponse.json({ message: "طلب غير صالح." }, { status: 400, headers: NO_STORE });
+    if (bounded) return bounded;
+    return NextResponse.json({ message: "طلب غير صالح." }, { status: 400 });
   }
 
   const validation = validateCheckinInput(body);
   if (!validation.ok) {
-    return NextResponse.json({ message: validation.message }, { status: 400, headers: NO_STORE });
+    return NextResponse.json({ message: validation.message }, { status: 400 });
   }
   const input = validation.value;
 
   try {
     const now = new Date();
-    const [settings, todayVisits, patient] = await Promise.all([
+    const [settings, todayVisits] = await Promise.all([
       getSettings(),
       listTodayVisits(),
-      getPatient(session.patientId),
     ]);
 
     const privacy = (settings["display.privacy_mode"] === "first_only"
       ? "first_only"
       : "first_initial") as PrivacyMode;
 
-    // 1. التحقق من وجود ملف المريض وتحديث التنبيه الطبي إن لزم
-    if (!patient) {
-      return NextResponse.json({ message: "ملف المريض غير موجود." }, { status: 404, headers: NO_STORE });
-    }
+    // 1. البحث عن المريض بالهاتف أو إنشاؤه
+    const patient = await getPatient(session.patientId);
+    if (!patient) return NextResponse.json({ message: "ملف المريض غير موجود." }, { status: 404 });
 
-    const newAlert = serializeCheckinAlerts(input, patient.medicalAlert);
-    if (newAlert && newAlert !== patient.medicalAlert) {
-      await updatePatient(patient.id, { medicalAlert: newAlert });
-      patient.medicalAlert = newAlert;
+    const newAlert = serializeCheckinAlerts(input, patient?.medicalAlert);
+
+    if (patient) {
+      // تحديث التنبيه الطبي إن وجد أي تحديث
+      if (newAlert && newAlert !== patient.medicalAlert) {
+        await updatePatient(patient.id, { medicalAlert: newAlert });
+        patient.medicalAlert = newAlert;
+      }
     }
 
     // 2. حفظ الاستمارة الصحية في جدول الاستمارات الرقمية
@@ -216,9 +207,8 @@ export async function POST(request: Request) {
       note: intakeNoteParts.join(" | ") || null,
     });
 
-    // 3. التحقق هل المريض لديه زيارة قائمة اليوم وإعادة استخدام القائمة دون استعلامات مكررة
-    let currentVisits = todayVisits;
-    const activeVisit = currentVisits.find(
+    // 3. التحقق هل المريض لديه زيارة قائمة اليوم
+    const activeVisit = todayVisits.find(
       (v) =>
         v.patientId === patient.id &&
         (v.status === "waiting" || v.status === "called" || v.status === "in_chair"),
@@ -227,24 +217,17 @@ export async function POST(request: Request) {
     let finalVisit = activeVisit;
 
     if (!finalVisit) {
-      // استعلام مركّز لموعد هذا المريض اليوم فقط بدلاً من جلب جدول العيادة كله
+      // هل للمريض موعد محجوز اليوم؟
       const todayStr = clinicDateString(now, CLINIC_TIME_ZONE);
-      let focusedLookup: typeof dbModule.findPatientBookedAppointmentOnDate | undefined;
-      try {
-        focusedLookup = dbModule.findPatientBookedAppointmentOnDate;
-      } catch {
-        focusedLookup = undefined;
-      }
-      const bookedAppt = typeof focusedLookup === "function"
-        ? await focusedLookup(patient.id, todayStr)
-        : (await dbModule.listAppointmentsByDate(todayStr)).find(
-            (a) => a.patientId === patient.id && a.status === "booked",
-          ) ?? null;
+      const appointments = await listAppointmentsByDate(todayStr);
+      const bookedAppt = appointments.find(
+        (a) => a.patientId === patient.id && a.status === "booked",
+      );
 
       if (bookedAppt) {
         await arriveAppointment(bookedAppt.id, { actor: "تسجيل الوصول الذاتي", actorRole: "patient" });
-        currentVisits = await listTodayVisits();
-        finalVisit = currentVisits.find((v) => v.appointmentId === bookedAppt.id);
+        const refreshedVisits = await listTodayVisits();
+        finalVisit = refreshedVisits.find((v) => v.appointmentId === bookedAppt.id);
       }
 
       // إذا لم يكن له موعد أو لم تُنشأ الزيارة عبر arriveAppointment:
@@ -257,14 +240,10 @@ export async function POST(request: Request) {
             note: visitNote,
             patientId: patient.id,
           });
-          if (finalVisit) {
-            currentVisits = [...currentVisits, finalVisit];
-          }
         } catch (error) {
           /* (LIVE-4) سُجّل وصوله من جهازٍ آخر في اللحظة نفسها — تُعرض زيارته القائمة لا خطأ. */
           if (!(error instanceof ActiveVisitExists)) throw error;
-          currentVisits = await listTodayVisits();
-          finalVisit = currentVisits.find((visit) => visit.id === error.visitId);
+          finalVisit = (await listTodayVisits()).find((visit) => visit.id === error.visitId);
         }
       }
     }
@@ -282,7 +261,8 @@ export async function POST(request: Request) {
       actor: `تسجيل الحضور الذاتي: ${patient.fullName}`,
     });
 
-    // 5. حساب إحصائيات الدور من القائمة المحمّلة/المحدّثة دون إعادة استعلام
+    // 5. حساب إحصائيات الدور
+    const currentVisits = await listTodayVisits();
     const waitingList = waitingRows(currentVisits, now);
     const waitingIndex = finalVisit ? waitingList.findIndex((v) => v.visit.id === finalVisit.id) : -1;
     const waitingAhead = waitingIndex >= 0 ? waitingIndex : 0;
@@ -304,10 +284,10 @@ export async function POST(request: Request) {
         status: finalVisit?.status ?? "waiting",
         chair: finalVisit?.chair ?? null,
       },
-      { status: 201, headers: NO_STORE },
+      { status: 201 },
     );
   } catch (error) {
     console.error("Checkin POST error:", error);
-    return NextResponse.json({ message: "تعذّر إتمام التسجيل الذاتي." }, { status: 500, headers: NO_STORE });
+    return NextResponse.json({ message: "تعذّر إتمام التسجيل الذاتي." }, { status: 500 });
   }
 }

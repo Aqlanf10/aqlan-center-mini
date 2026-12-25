@@ -1,9 +1,9 @@
 "use client";
 
-import dynamic from "next/dynamic";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CLINIC_BASE_CURRENCY, isCurrency, type Currency } from "@/lib/money";
 import { useClinicName, useSetting } from "@/components/SettingsProvider";
+import { ReceptionShift } from "./ReceptionShift";
 import { useSession } from "@/components/SessionProvider";
 import { canHandleMoney, canViewFinancialReports, isAdmin } from "@/lib/roles";
 import { expectedInBox, type ExpenseCategory } from "@/lib/expenses";
@@ -12,8 +12,12 @@ import { clinicDateString } from "@/lib/schedule";
 import { PageHeader } from "@/components/PageHeader";
 import { financeLinks } from "@/components/financeLinks";
 import { FinanceNavigation } from "@/components/FinanceNavigation";
+import { CollectPaymentModal } from "@/components/CollectPaymentModal";
+import { LabReconciliationModal } from "@/components/LabReconciliationModal";
+import { CaseProfitabilityModal } from "@/components/CaseProfitabilityModal";
 
 import { FinanceKpis, type FinanceTab, type ShiftReadState } from "@/components/finance/FinanceKpis";
+import { QuickCollectModal } from "@/components/finance/QuickCollectModal";
 import {
   CashShiftTab,
   type ShiftData,
@@ -21,58 +25,20 @@ import {
   type ExpenseItem,
   type PartyItem,
 } from "@/components/finance/CashShiftTab";
-import type {
-  DebtPatientRow,
-  LabSummaryRow,
+import {
+  ReceivablesLabsTab,
+  type DebtPatientRow,
+  type LabSummaryRow,
 } from "@/components/finance/ReceivablesLabsTab";
-import type {
-  CommissionRowItem,
+import {
+  CommissionsProfitabilityTab,
+  type CommissionRowItem,
 } from "@/components/finance/CommissionsProfitabilityTab";
+import { AccountingReportsTab } from "@/components/finance/AccountingReportsTab";
 import type { LabDeliveryRisk } from "@/lib/lab-reconciliation";
 import { CLINIC_ZONE_FALLBACK } from "@/lib/clinicZone";
 import { financeAccessFor } from "@/lib/finance-permissions";
 import { useLabBalanceOverview } from "@/components/finance/useLabBalanceOverview";
-
-function FinanceTabLoading() {
-  return (
-    <div className="rounded-3xl border border-slate-200 bg-white p-12 text-center text-xs text-slate-400">
-      جارٍ تحميل القسم المالي…
-    </div>
-  );
-}
-
-const ReceptionShift = dynamic(
-  () => import("./ReceptionShift").then((mod) => mod.ReceptionShift),
-  { ssr: false, loading: () => <FinanceTabLoading /> },
-);
-const ReceivablesLabsTab = dynamic(
-  () => import("@/components/finance/ReceivablesLabsTab").then((mod) => mod.ReceivablesLabsTab),
-  { ssr: false, loading: () => <FinanceTabLoading /> },
-);
-const CommissionsProfitabilityTab = dynamic(
-  () => import("@/components/finance/CommissionsProfitabilityTab").then((mod) => mod.CommissionsProfitabilityTab),
-  { ssr: false, loading: () => <FinanceTabLoading /> },
-);
-const AccountingReportsTab = dynamic(
-  () => import("@/components/finance/AccountingReportsTab").then((mod) => mod.AccountingReportsTab),
-  { ssr: false, loading: () => <FinanceTabLoading /> },
-);
-const CollectPaymentModal = dynamic(
-  () => import("@/components/CollectPaymentModal").then((mod) => mod.CollectPaymentModal),
-  { ssr: false },
-);
-const QuickCollectModal = dynamic(
-  () => import("@/components/finance/QuickCollectModal").then((mod) => mod.QuickCollectModal),
-  { ssr: false },
-);
-const LabReconciliationModal = dynamic(
-  () => import("@/components/LabReconciliationModal").then((mod) => mod.LabReconciliationModal),
-  { ssr: false },
-);
-const CaseProfitabilityModal = dynamic(
-  () => import("@/components/CaseProfitabilityModal").then((mod) => mod.CaseProfitabilityModal),
-  { ssr: false },
-);
 
 interface Feed {
   /** Resolved server zone; optional for compatibility with an older shift feed. */
@@ -821,17 +787,15 @@ function FinanceWorkspace() {
       )}
 
       {/* نافذة اختيار المريض لإصدار سند قبض سريع */}
-      {canCollect && shiftReadState === "ready" && isQuickCollectOpen ? (
-        <QuickCollectModal
-          isOpen={isQuickCollectOpen}
-          onClose={() => setIsQuickCollectOpen(false)}
-          onSelectPatient={(p) => {
-            void openCollectForPatient(p);
-          }}
-          debtors={debtRows}
-          currency={base}
-        />
-      ) : null}
+      {canCollect && shiftReadState === "ready" ? <QuickCollectModal
+        isOpen={isQuickCollectOpen}
+        onClose={() => setIsQuickCollectOpen(false)}
+        onSelectPatient={(p) => {
+          void openCollectForPatient(p);
+        }}
+        debtors={debtRows}
+        currency={base}
+      /> : null}
 
       {/* نافذة تحصيل الدفعة وإصدار سند القبض والطباعة */}
       {canCollect && shiftReadState === "ready" && selectedCollectPatient ? (

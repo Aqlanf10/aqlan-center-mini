@@ -2,27 +2,9 @@ import { cookies, headers } from "next/headers";
 import { SESSION_COOKIE, readSessionToken, sessionCredentialVersion, type SessionPayload } from "./auth";
 import { sessionPermissionVersion } from "./auth";
 import { financeAccessFor } from "./finance-permissions";
-import { findUserByUsername, type DbClient, type StaffUser } from "./db";
+import { findUserByUsername, type DbClient } from "./db";
 
 type CurrentSession = SessionPayload & { canCollectPayments?: boolean; canPrintOwnReceipts?: boolean };
-
-/**
- * Request-scoped live user memoization keyed strictly by the per-request
- * SessionPayload object identity created in `currentSession()`.
- * Never leaks across HTTP requests (GC'd with the session object) and never
- * caches stale revocations.
- */
-const sessionLiveUsers = new WeakMap<object, StaffUser>();
-
-export function attachSessionLiveUser<T extends object>(session: T, user: StaffUser): T {
-  sessionLiveUsers.set(session, user);
-  return session;
-}
-
-export function getSessionLiveUser(session: object | null | undefined): StaffUser | null {
-  if (!session || typeof session !== "object") return null;
-  return sessionLiveUsers.get(session) ?? null;
-}
 
 async function currentSession(payload: SessionPayload | null, client?: DbClient): Promise<CurrentSession | null> {
   if (!payload?.credentialVersion) return null;
@@ -36,16 +18,11 @@ async function currentSession(payload: SessionPayload | null, client?: DbClient)
   if (payload.role !== user.role) return null;
   if ((user.role === "cashier" || user.role === "accountant")
     && payload.permissionVersion !== sessionPermissionVersion(user.role, user.permissions?.financeAccess)) return null;
-  const sessionObj: CurrentSession = {
-    ...payload,
-    role: user.role,
-    partyId: user.partyId,
+  return { ...payload, role: user.role, partyId: user.partyId,
     canCollectPayments: user.role === "reception" && user.permissions?.canCollectPayments === true,
     canPrintOwnReceipts: user.role === "reception" && user.permissions?.canPrintOwnReceipts === true,
     financeAccess: user.role === "cashier" || user.role === "accountant"
-      ? financeAccessFor(user.role, user.permissions?.financeAccess) : undefined,
-  };
-  return attachSessionLiveUser(sessionObj, user);
+      ? financeAccessFor(user.role, user.permissions?.financeAccess) : undefined };
 }
 
 /**

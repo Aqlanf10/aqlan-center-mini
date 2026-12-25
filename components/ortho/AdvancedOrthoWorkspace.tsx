@@ -1,10 +1,10 @@
 "use client";
 
-import dynamic from "next/dynamic";
 import { syncAutoProblems } from "@/lib/orthocore/problemExtractor";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, FileBox, Printer, Save, Scan, ShieldAlert, Table } from "lucide-react";
 import type { AssessmentCase } from "@/lib/patient-workflow-cases";
+import { PatientOrtho } from "@/components/PatientOrtho";
 import type { ClinicalNavigationContext } from "@/lib/patient-navigation";
 import {
   createDefaultOrthoWorkspace,
@@ -13,13 +13,14 @@ import {
 } from "@/lib/ortho-workspace-types";
 import { useOrthoPermissions } from "./useOrthoPermissions";
 import { useSession } from "@/components/SessionProvider";
-import type { MiniCephInput, MiniCephSavedTrace } from "./MiniCephAnalysis";
+import { MiniCephAnalysis, type MiniCephInput, type MiniCephSavedTrace } from "./MiniCephAnalysis";
 import { MiniCephArchive } from "./MiniCephArchive";
 import { verifyMiniCephRaster, compileMiniCephTrace } from "@/lib/mini-ortho-ceph-trace";
-import type { FrontalInput } from "./MiniFrontalAnalysis";
+import { MiniCastAnalysis } from "./MiniCastAnalysis";
+import { MiniFrontalAnalysis, type FrontalInput } from "./MiniFrontalAnalysis";
 import { verifyMiniFrontalRaster } from "@/lib/mini-ortho-frontal-trace";
 import type { SavedMiniFrontalDraft } from "@/lib/mini-ortho-frontal-draft";
-import type { FacialInput } from "./MiniFacialPhotoAnalysis";
+import { MiniFacialPhotoAnalysis, type FacialInput } from "./MiniFacialPhotoAnalysis";
 import { isMiniFacialView, verifyMiniFacialRaster } from "@/lib/mini-ortho-facial-trace";
 import { MINI_FACIAL_DRAFTS_KEY, type SavedMiniFacialDraft } from "@/lib/mini-ortho-facial-draft";
 import { MiniManualCephPanel } from "./MiniManualCephPanel";
@@ -27,7 +28,8 @@ import { recordedMiniCastStage } from "@/lib/mini-ortho-cast-input";
 import type { SavedMiniCastDraft } from "@/lib/mini-ortho-cast-draft";
 import type { MiniCephDraft } from "@/lib/mini-ortho-ceph-draft";
 import { isScannerDraft, scannerStage, scannerWidths, type ScannerDraft } from "@/lib/mini-ortho-scanner";
-import type { ScannerBinding } from "./orthocore/components/Model3DViewer";
+import { Model3DViewer, type ScannerBinding } from "./orthocore/components/Model3DViewer";
+import { CbctStudio } from "./orthocore/components/CbctStudio";
 
 // Exact OrthoCore UI & Clinical Studios (ported cleanly over AQLAN PostgreSQL & Auth)
 import type { Language, PatientCase, UserRole } from "./orthocore/types/ortho";
@@ -47,71 +49,16 @@ import {
   notifyPatientDocumentsChanged,
 } from "@/lib/patient-documents-events";
 import { OverviewTab } from "./orthocore/components/tabs/OverviewTab";
+import { QuestionnaireTab } from "./orthocore/components/tabs/QuestionnaireTab";
+import { ExamTab } from "./orthocore/components/tabs/ExamTab";
+import { MediaTab } from "./orthocore/components/tabs/MediaTab";
+import { DiagnosisTab } from "./orthocore/components/tabs/DiagnosisTab";
+import { PlanTab } from "./orthocore/components/tabs/PlanTab";
 import { RetentionTab } from "./orthocore/components/tabs/RetentionTab";
+import { ReportsTab } from "./orthocore/components/tabs/ReportsTab";
 
 import { canLeaveMiniOrthoPane, MINI_ORTHO_TABS } from "@/lib/mini-unified-ortho-navigation";
 import { Ortho0097GovernanceBar } from "./Ortho0097GovernanceBar";
-
-function OrthoStudioLoading({ label }: { label: string }) {
-  return (
-    <div className="rounded-xl border border-slate-200 bg-white p-6 text-center text-xs text-slate-500">
-      جارٍ تحميل {label}…
-    </div>
-  );
-}
-
-const PatientOrtho = dynamic(
-  () => import("@/components/PatientOrtho").then((mod) => mod.PatientOrtho),
-  { ssr: false, loading: () => <OrthoStudioLoading label="جلسات شد التقويم" /> },
-);
-const MiniCephAnalysis = dynamic(
-  () => import("./MiniCephAnalysis").then((mod) => mod.MiniCephAnalysis),
-  { ssr: false, loading: () => <OrthoStudioLoading label="استوديو رسم السيفالومتري" /> },
-);
-const MiniCastAnalysis = dynamic(
-  () => import("./MiniCastAnalysis").then((mod) => mod.MiniCastAnalysis),
-  { ssr: false, loading: () => <OrthoStudioLoading label="قياسات القوالب وبولتون" /> },
-);
-const CbctStudio = dynamic(
-  () => import("./orthocore/components/CbctStudio").then((mod) => mod.CbctStudio),
-  { ssr: false, loading: () => <OrthoStudioLoading label="استوديو الأشعة المقطعية CBCT" /> },
-);
-const MiniFacialPhotoAnalysis = dynamic(
-  () => import("./MiniFacialPhotoAnalysis").then((mod) => mod.MiniFacialPhotoAnalysis),
-  { ssr: false, loading: () => <OrthoStudioLoading label="تحليل صور الوجه والابتسامة" /> },
-);
-const MiniFrontalAnalysis = dynamic(
-  () => import("./MiniFrontalAnalysis").then((mod) => mod.MiniFrontalAnalysis),
-  { ssr: false, loading: () => <OrthoStudioLoading label="تحليل الوجه الأمامي" /> },
-);
-const Model3DViewer = dynamic(
-  () => import("./orthocore/components/Model3DViewer").then((mod) => mod.Model3DViewer),
-  { ssr: false, loading: () => <OrthoStudioLoading label="عارض النماذج ثلاثية الأبعاد" /> },
-);
-const MediaTab = dynamic(
-  () => import("./orthocore/components/tabs/MediaTab").then((mod) => mod.MediaTab),
-  { ssr: false, loading: () => <OrthoStudioLoading label="معرض الصور والأشعة" /> },
-);
-const ReportsTab = dynamic(
-  () => import("./orthocore/components/tabs/ReportsTab").then((mod) => mod.ReportsTab),
-  { ssr: false, loading: () => <OrthoStudioLoading label="التقارير والطباعة" /> },
-);
-const PlanTab = dynamic(
-  () => import("./orthocore/components/tabs/PlanTab").then((mod) => mod.PlanTab),
-  { ssr: false, loading: () => <OrthoStudioLoading label="خطة العلاج التقويمي" /> },
-);
-const DiagnosisTab = dynamic(
-  () => import("./orthocore/components/tabs/DiagnosisTab").then((mod) => mod.DiagnosisTab),
-  { ssr: false, loading: () => <OrthoStudioLoading label="التشخيص وقائمة المشكلات" /> },
-);
-const ExamTab = dynamic(
-  () => import("./orthocore/components/tabs/ExamTab").then((mod) => mod.ExamTab),
-  { ssr: false, loading: () => <OrthoStudioLoading label="الفحص السريري" /> },
-);
-const QuestionnaireTab = dynamic(
-  () => import("./orthocore/components/tabs/QuestionnaireTab").then((mod) => mod.QuestionnaireTab),
-  { ssr: false, loading: () => <OrthoStudioLoading label="التاريخ المرضي والاستبيان" /> },
-);
 
 const clinicalTabs = MINI_ORTHO_TABS;
 

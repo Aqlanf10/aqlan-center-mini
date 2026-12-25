@@ -23,30 +23,7 @@ vi.mock("@/components/LegacyHistory", () => ({ LegacyHistory: "mock-history" }))
 vi.mock("@/components/PatientPlans", () => ({ PatientPlans: "mock-plans" }));
 vi.mock("@/components/DentalChart", () => ({ DentalChart: "mock-chart" }));
 vi.mock("@/components/PatientDocuments", () => ({ PatientDocuments: "mock-documents" }));
-vi.mock("next/dynamic", () => ({
-  default: (loader: () => unknown) => {
-    const src = String(loader);
-    if (src.includes("PatientLedger")) return "mock-ledger";
-    if (src.includes("PatientEndo")) return "mock-endo";
-    if (src.includes("TodayVisitTab")) return "mock-today";
-    if (src.includes("PatientCases")) return "mock-cases";
-    if (src.includes("PatientPlans")) return "mock-plans";
-    if (src.includes("DentalChart")) return "mock-chart";
-    if (src.includes("PatientDocuments")) return "mock-documents";
-    if (src.includes("PatientLabOrders")) return "mock-lab";
-    if (src.includes("PatientReferrals")) return "mock-referrals";
-    if (src.includes("PatientMaterials")) return "mock-materials";
-    if (src.includes("QuickAppointmentModal")) return "mock-booking";
-    if (src.includes("PrescriptionModal")) return "mock-prescription";
-    if (src.includes("ConsentModal")) return "mock-consent";
-    if (src.includes("PostOpModal")) return "mock-postop";
-    if (src.includes("CollectPaymentModal")) return "mock-collect";
-    if (src.includes("CaseProfitabilityModal")) return "mock-profitability";
-    if (src.includes("ChairsideTabletView")) return "mock-tablet";
-    if (src.includes("VitalsModal")) return "mock-vitals";
-    return "mock-ortho";
-  },
-}));
+vi.mock("next/dynamic", () => ({ default: () => "mock-ortho" }));
 vi.mock("@/components/PatientEndo", () => ({ PatientEndo: "mock-endo" }));
 vi.mock("@/components/PatientLabOrders", () => ({ PatientLabOrders: "mock-lab" }));
 vi.mock("@/components/PatientReferrals", () => ({ PatientReferrals: "mock-referrals" }));

@@ -1,11 +1,9 @@
 import { getAssistantPatientFile } from "@/lib/assistant-patient-file";
 import { receptionRead } from "./reception-read";
 import { NextResponse } from "next/server";
-import type { SessionPayload } from "@/lib/auth";
 import { patientAppointmentsResponse } from "@/lib/patient-appointments-response";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
-import * as dbModule from "@/lib/db";
 import {
   CLINIC_TIME_ZONE,
   deletePatientCascade,
@@ -17,7 +15,7 @@ import {
   updatePatient,
 } from "@/lib/db";
 import { PATIENT_AUDIT_FIELDS, auditChanges } from "@/lib/audit-diff";
-import { validatePatient, type Patient } from "@/lib/patient";
+import { validatePatient } from "@/lib/patient";
 import { isPreferredChannel, normalizePatientEmail, normalizePatientFlags, parseFlagList } from "@/lib/patient-identity";
 import { isAdmin } from "@/lib/roles";
 import { clinicDateString } from "@/lib/schedule";
@@ -35,39 +33,17 @@ function readId(raw: string): number | null {
   return Number.isInteger(id) && id > 0 ? id : null;
 }
 
-async function loadPatientForPatch(id: number): Promise<Patient | null> {
-  let reader: typeof dbModule.getPatient | undefined;
-  try {
-    reader = dbModule.getPatient;
-  } catch {
-    reader = undefined;
-  }
-  if (typeof reader === "function") {
-    return reader(id);
-  }
-  const file = await getPatientFile(id);
-  return file?.patient ?? null;
-}
-
-type LookedUpUser = Awaited<ReturnType<typeof findUserByUsername>>;
-
 /** عزل الطبيب (§٣٩): طبيبٌ مربوطٌ لا يفتح ملفًا ليس من مرضاه — والفحص في الخادم.
  * صلاحيات الوكيل المساعد: منحه المدير «عرض جميع المرضى» يرفع الحجب عنه. */
-async function doctorBlocked(
-  patientId: number,
-  session: SessionPayload,
-  skipAllGrant = false,
-  prefetchedDoctorUser?: LookedUpUser,
-): Promise<string | null> {
+async function doctorBlocked(patientId: number, skipAllGrant = false): Promise<string | null> {
+  const session = await requireSession();
+  if (!session) return "انتهت الجلسة. سجّل الدخول من جديد.";
   /* (P0-F) المساعد السريري: ملفات مرضى زيارات اليوم وحدها. */
   if (session.role === "assistant") {
     return (await patientHasVisitToday(patientId).catch(() => false)) ? null : "المساعد السريري يرى مرضى زيارات اليوم وحدهم.";
   }
   if (session.role === "doctor") {
-    const user =
-      prefetchedDoctorUser !== undefined
-        ? prefetchedDoctorUser
-        : await findUserByUsername(session.username).catch(() => null);
+    const user = await findUserByUsername(session.username).catch(() => null);
     // A second lookup must fail closed; never fall back to a stale signed party
     // association if the current account is missing, inactive or no longer linked.
     if (!user || !user.isActive) return "انتهت الجلسة. سجّل الدخول من جديد.";
@@ -90,14 +66,7 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
   const { id: rawId } = await context.params;
   const query = new URL(_request.url).searchParams;
   const mode = query.get("projection");
-  if (
-    mode === "reception" ||
-    mode === "reception-money" ||
-    mode === "reception-booking" ||
-    mode === "reception-summary"
-  ) {
-    return receptionRead(_request, session, rawId);
-  }
+  if (mode === "reception" || mode === "reception-money" || mode === "reception-booking" || mode === "reception-summary") return receptionRead(_request, session, rawId);
   const id = readId(rawId);
   if (id === null) return NextResponse.json({ message: "رقم المريض غير صالح." }, { status: 400, headers: privateHeaders });
 
@@ -127,7 +96,7 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
   if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canViewPatients"))) {
     return staffRolePermissionDenied(session.role, "canViewPatients");
   }
-  const blocked = await doctorBlocked(id, session);
+  const blocked = await doctorBlocked(id);
   if (blocked) {
     return NextResponse.json({ message: blocked }, { status: blocked.includes("جلسة") ? 401 : 403, headers: privateHeaders });
   }
@@ -156,11 +125,10 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
 
   /* صلاحيات الوكيل المساعد: تعديل بيانات المريض بابٌ يغلقه المدير على من يشاء،
      والعزل يبقى قائمًا حتى على من أُذن له بالعرض — الرؤية شيء والكتابة شيء. */
-  let prefetchedDoctorUser: LookedUpUser | undefined;
   if (session.role === "doctor") {
-    prefetchedDoctorUser = await findUserByUsername(session.username).catch(() => null);
-    if (!prefetchedDoctorUser) return denied();
-    if (prefetchedDoctorUser.permissions && prefetchedDoctorUser.permissions.canEditPatient === false) {
+    const user = await findUserByUsername(session.username).catch(() => null);
+    if (!user) return denied();
+    if (user.permissions && user.permissions.canEditPatient === false) {
       return NextResponse.json(
         { message: "تعديل بيانات المرضى مخفي عنك بحسب صلاحياتك." },
         { status: 403 },
@@ -174,7 +142,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
   if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canViewPatients"))) {
     return receptionPermissionDenied("canViewPatients");
   }
-  const blocked = await doctorBlocked(id, session, true, prefetchedDoctorUser);
+  const blocked = await doctorBlocked(id, true);
   if (blocked) {
     return NextResponse.json({ message: blocked }, { status: blocked.includes("جلسة") ? 401 : 403 });
   }
@@ -188,13 +156,13 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
   // التعديل يمرّ من نفس تحقّق الإنشاء: قاعدتان مختلفتان للاسم أو سنة الميلاد تعنيان
   // أن ما يُرفض عند الإنشاء يدخل من باب التعديل.
   const today = clinicDateString(new Date(), CLINIC_TIME_ZONE);
-  const currentPatient = await loadPatientForPatch(id).catch(() => null);
-  if (!currentPatient) return NextResponse.json({ message: "لا يوجد مريض بهذا الرقم." }, { status: 404 });
+  const current = await getPatientFile(id).catch(() => null);
+  if (!current) return NextResponse.json({ message: "لا يوجد مريض بهذا الرقم." }, { status: 404 });
 
   if (session.role === "reception") {
     if (
       source.medicalAlert !== undefined &&
-      String(source.medicalAlert ?? "") !== String(currentPatient.medicalAlert ?? "")
+      String(source.medicalAlert ?? "") !== String(current.patient.medicalAlert ?? "")
     ) {
       return NextResponse.json(
         { message: "التنبيه الطبي السريري خارج صلاحيات الاستقبال." },
@@ -203,7 +171,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
     }
     if (
       source.note !== undefined &&
-      String(source.note ?? "") !== String(currentPatient.note ?? "")
+      String(source.note ?? "") !== String(current.patient.note ?? "")
     ) {
       return NextResponse.json(
         { message: "الملاحظة السريرية في ملف المريض خارج صلاحيات الاستقبال." },
@@ -212,22 +180,22 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
     }
     const nameChanged =
       source.fullName !== undefined &&
-      String(source.fullName).trim() !== currentPatient.fullName.trim();
+      String(source.fullName).trim() !== current.patient.fullName.trim();
     if (nameChanged && !(await hasLiveReceptionPermission(session, "canEditPatientName"))) {
       return receptionPermissionDenied("canEditPatientName");
     }
     const adminFieldsChanged =
-      (source.phone !== undefined && String(source.phone ?? "") !== String(currentPatient.phone ?? "")) ||
-      (source.altPhone !== undefined && String(source.altPhone ?? "") !== String(currentPatient.altPhone ?? "")) ||
-      (source.gender !== undefined && String(source.gender ?? "") !== String(currentPatient.gender ?? "")) ||
-      (source.birthYear !== undefined && String(source.birthYear ?? "") !== String(currentPatient.birthYear ?? "")) ||
-      (source.birthDate !== undefined && String(source.birthDate ?? "") !== String(currentPatient.birthDate ?? "")) ||
-      (source.address !== undefined && String(source.address ?? "") !== String(currentPatient.address ?? "")) ||
-      (source.guardianName !== undefined && String(source.guardianName ?? "") !== String(currentPatient.guardianName ?? "")) ||
-      (source.guardianPhone !== undefined && String(source.guardianPhone ?? "") !== String(currentPatient.guardianPhone ?? "")) ||
-      (source.nationalId !== undefined && String(source.nationalId ?? "") !== String(currentPatient.nationalId ?? "")) ||
-      (source.referralSource !== undefined && String(source.referralSource ?? "") !== String(currentPatient.referralSource ?? "")) ||
-      (source.referredBy !== undefined && String(source.referredBy ?? "") !== String(currentPatient.referredBy ?? "")) ||
+      (source.phone !== undefined && String(source.phone ?? "") !== String(current.patient.phone ?? "")) ||
+      (source.altPhone !== undefined && String(source.altPhone ?? "") !== String(current.patient.altPhone ?? "")) ||
+      (source.gender !== undefined && String(source.gender ?? "") !== String(current.patient.gender ?? "")) ||
+      (source.birthYear !== undefined && String(source.birthYear ?? "") !== String(current.patient.birthYear ?? "")) ||
+      (source.birthDate !== undefined && String(source.birthDate ?? "") !== String(current.patient.birthDate ?? "")) ||
+      (source.address !== undefined && String(source.address ?? "") !== String(current.patient.address ?? "")) ||
+      (source.guardianName !== undefined && String(source.guardianName ?? "") !== String(current.patient.guardianName ?? "")) ||
+      (source.guardianPhone !== undefined && String(source.guardianPhone ?? "") !== String(current.patient.guardianPhone ?? "")) ||
+      (source.nationalId !== undefined && String(source.nationalId ?? "") !== String(current.patient.nationalId ?? "")) ||
+      (source.referralSource !== undefined && String(source.referralSource ?? "") !== String(current.patient.referralSource ?? "")) ||
+      (source.referredBy !== undefined && String(source.referredBy ?? "") !== String(current.patient.referredBy ?? "")) ||
       source.email !== undefined ||
       source.preferredChannel !== undefined ||
       source.flags !== undefined;
@@ -237,26 +205,26 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
   }
 
   const merged = {
-    fullName: source.fullName ?? currentPatient.fullName,
-    phone: source.phone ?? currentPatient.phone ?? "",
-    altPhone: source.altPhone ?? currentPatient.altPhone ?? "",
-    gender: source.gender ?? currentPatient.gender,
-    birthYear: source.birthYear ?? currentPatient.birthYear ?? "",
-    address: source.address ?? currentPatient.address ?? "",
-    medicalAlert: source.medicalAlert ?? currentPatient.medicalAlert ?? "",
-    note: source.note ?? currentPatient.note ?? "",
+    fullName: source.fullName ?? current.patient.fullName,
+    phone: source.phone ?? current.patient.phone ?? "",
+    altPhone: source.altPhone ?? current.patient.altPhone ?? "",
+    gender: source.gender ?? current.patient.gender,
+    birthYear: source.birthYear ?? current.patient.birthYear ?? "",
+    address: source.address ?? current.patient.address ?? "",
+    medicalAlert: source.medicalAlert ?? current.patient.medicalAlert ?? "",
+    note: source.note ?? current.patient.note ?? "",
     /* (P2-8) تعديل سنة الميلاد وحدها يُسقط تاريخًا كاملًا لم يعد يوافقها — لا يُترك
        الملف بتاريخين متناقضين ولا يُرفض تعديلٌ صحيح. */
     birthDate: source.birthDate !== undefined
       ? source.birthDate
-      : source.birthYear !== undefined && currentPatient.birthDate
-        && Number(currentPatient.birthDate.slice(0, 4)) !== Number(source.birthYear)
-        ? "" : currentPatient.birthDate ?? "",
-    guardianName: source.guardianName ?? currentPatient.guardianName ?? "",
-    guardianPhone: source.guardianPhone ?? currentPatient.guardianPhone ?? "",
-    nationalId: source.nationalId ?? currentPatient.nationalId ?? "",
-    referralSource: source.referralSource ?? currentPatient.referralSource ?? "",
-    referredBy: source.referredBy ?? currentPatient.referredBy ?? "",
+      : source.birthYear !== undefined && current.patient.birthDate
+        && Number(current.patient.birthDate.slice(0, 4)) !== Number(source.birthYear)
+        ? "" : current.patient.birthDate ?? "",
+    guardianName: source.guardianName ?? current.patient.guardianName ?? "",
+    guardianPhone: source.guardianPhone ?? current.patient.guardianPhone ?? "",
+    nationalId: source.nationalId ?? current.patient.nationalId ?? "",
+    referralSource: source.referralSource ?? current.patient.referralSource ?? "",
+    referredBy: source.referredBy ?? current.patient.referredBy ?? "",
   };
 
   const validation = validatePatient(merged, today);
@@ -280,7 +248,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
   if (source.flags !== undefined) {
     const settings = await getSettings().catch(() => null);
     if (!settings) return NextResponse.json({ message: "تعذّر قراءة قائمة الأعلام. أعد المحاولة." }, { status: 500 });
-    const flags = normalizePatientFlags(source.flags, parseFlagList(settings["patients.flags"]), currentPatient.flags ?? []);
+    const flags = normalizePatientFlags(source.flags, parseFlagList(settings["patients.flags"]), current.patient.flags ?? []);
     if (!flags.ok) return NextResponse.json({ message: flags.message, field: "flags" }, { status: 400 });
     identity.flags = flags.flags;
   }
@@ -290,7 +258,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
     if (!updated) return NextResponse.json({ message: "لا يوجد مريض بهذا الرقم." }, { status: 404 });
     // (P1-4) ما تغيّر فقط، بقيمته قبل وبعد — «من غيّر هاتف هذا المريض؟» له جواب.
     const changes = auditChanges(
-      currentPatient as unknown as Record<string, unknown>,
+      current.patient as unknown as Record<string, unknown>,
       updated as unknown as Record<string, unknown>,
       PATIENT_AUDIT_FIELDS,
     );
@@ -333,7 +301,7 @@ export async function DELETE(request: Request, context: { params: Promise<{ id: 
 
   /* عزلة الطبيب تسري حتى على العرض، فتسري على الحذف من باب أولى — لكن الحذف
    * مديريّ أصلًا، والفحص صمّام إضافي. */
-  const blocked = await doctorBlocked(id, session, true);
+  const blocked = await doctorBlocked(id, true);
   if (blocked) {
     return NextResponse.json({ message: blocked }, { status: blocked.includes("جلسة") ? 401 : 403 });
   }

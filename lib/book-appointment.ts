@@ -10,7 +10,6 @@
  * الذي يحادثه، ويخضع لمحرّك السعة نفسه، وقفل اليوم نفسه، وسجلّ التدقيق نفسه.
  * وقناة الطلب (`channel`) تُسجَّل للتدقيق فقط — لا تغيّر قاعدةً واحدة.
  */
-import { createHash } from "node:crypto";
 import { isAdmin } from "./roles";
 import { FOLLOWUP_SERVICE_REVIEW_MESSAGE, isPeriodicFollowupService } from "./ortho-booking-intent";
 import { APPOINTMENT_DOCTOR_UNAVAILABLE_MESSAGE, lockBookableAppointmentDoctor } from "./appointment-doctor";
@@ -18,8 +17,7 @@ import type { Role } from "./roles";
 import { readOrthoAdjustmentBookingContext } from "./ortho-adjustment-booking-context";
 import { ORTHO_RETURN_REVIEW_CODE, ORTHO_RETURN_REVIEW_MESSAGE, type OrthoReturnBooking } from "./ortho-adjustment-booking-contract";
 import {
-  getAppointment, getAppointmentOnClient, insertAppointmentOnClient, insertAuditRow,
-  lockAppointmentServiceForBooking, moveAppointmentOnClient, recordAudit,
+  getAppointment, insertAppointmentOnClient, lockAppointmentServiceForBooking, moveAppointmentOnClient, recordAudit,
   writeAppointmentAcrossDays, writeAppointmentInDay, type DbClient,
 } from "./db";
 import {
@@ -33,8 +31,6 @@ import {
 
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 const TIME_PATTERN = /^\d{1,2}:\d{2}$/;
-export const APPOINTMENT_IDEMPOTENCY_KEY_PATTERN = /^[A-Za-z0-9:_-]{8,128}$/;
-export const IDEMPOTENCY_CONFLICT_MESSAGE = "مفتاح منع التكرار مستخدم لطلب حجز مختلف";
 
 /** من يحجز — إنسانٌ موثَّق دائمًا، ولو كانت يدُه وكيلًا ذكيًّا. */
 export interface BookingActor {
@@ -72,9 +68,6 @@ export interface BookAppointmentInput {
    * سقوطٍ في منتصف التحويل تجده فتربطه، ولا تكتب للمريض موعدًا ثانيًا.
    */
   waitingListId?: number | null;
-  plannedVisitId?: number | null;
-  /** مفتاح منع التكرار المرسل عبر ترويسة Idempotency-Key لتحمّل انقطاع الشبكة وإعادة المحاولة. */
-  idempotencyKey?: string | null;
 }
 
 export interface BookingConflict {
@@ -103,11 +96,9 @@ export type BookingResult =
       overridden: boolean;
       /** تنبيهٌ لا خطأ — الحجز تمّ والمستخدم يُخبَر ليتأكّد قبل أن يَعِد المريض. */
       warning: string | null;
-      /** true حين يكون الردّ استعادةً نظيفة لحجزٍ سابق بنفس Idempotency-Key. */
-      idempotentReplay?: boolean;
     }
   | { ok: false; status: 400; message: string; code?: string }
-  | { ok: false; status: 409; conflict: BookingConflict; idempotencyConflict?: boolean; code?: string };
+  | { ok: false; status: 409; conflict: BookingConflict };
 
 /** صلاحية التجاوز تُشتقّ من المستخدم لا من القناة — والوكيل الذكي قناة. */
 export function actorCanOverride(actor: BookingActor): boolean {
@@ -323,12 +314,6 @@ export async function bookAppointment(
 ): Promise<BookingResult> {
   const refuseReturn = () => ({ ok: false, status: 400, message: ORTHO_RETURN_REVIEW_MESSAGE, code: ORTHO_RETURN_REVIEW_CODE } as const);
   if (input.orthoReturn && (!authorizeOrthoReturn || input.appointmentType !== "follow_up")) return refuseReturn();
-  const rawKey = input.idempotencyKey == null ? null : input.idempotencyKey.trim();
-  if (rawKey !== null && rawKey !== "" && !APPOINTMENT_IDEMPOTENCY_KEY_PATTERN.test(rawKey)) {
-    return { ok: false, status: 400, message: "مفتاح منع التكرار غير صالح." };
-  }
-  const idempotencyKey = rawKey && rawKey.length > 0 ? rawKey : null;
-
   const patientId = Number(input.patientId);
   if (!Number.isInteger(patientId) || patientId <= 0) {
     return { ok: false, status: 400, message: "اختر المريض أولًا." };
@@ -384,83 +369,16 @@ export async function bookAppointment(
     : (Number.isInteger(Number(input.doctorId)) && Number(input.doctorId) > 0
       ? Number(input.doctorId) : null);
 
-  const requestHash = idempotencyKey
-    ? createHash("sha256")
-        .update(JSON.stringify([
-          "appointment.create.v1",
-          patientId,
-          input.date,
-          input.time,
-          doctorId,
-          durationMinutes,
-          input.appointmentType ?? service?.legacyType ?? null,
-          service?.id ?? input.serviceId ?? null,
-          input.waitingListId ?? null,
-          input.plannedVisitId ?? null,
-        ]))
-        .digest("hex")
-    : null;
-
   const canOverride = actorCanOverride(actor);
   const overrideReason = (input.overrideReason ?? "").trim().slice(0, 300);
   const state: {
     verdict: CapacityVerdict | null; overridden: boolean;
     followupServiceRejected: boolean; doctorRejected: boolean; orthoReturnRejected: boolean;
-    replayedAppointment: Appointment | null; idempotencyConflict: boolean;
-  } = {
-    verdict: null,
-    overridden: false,
-    followupServiceRejected: false,
-    doctorRejected: false,
-    orthoReturnRejected: false,
-    replayedAppointment: null,
-    idempotencyConflict: false,
-  };
+  } = { verdict: null, overridden: false, followupServiceRejected: false, doctorRejected: false, orthoReturnRejected: false };
 
   const result = await writeAppointmentInDay({
     date: input.date,
-    beforeLocks: idempotencyKey
-      ? async (client) => {
-          await client.query(
-            `SELECT pg_advisory_xact_lock(hashtext('appt-idem:' || $1))`,
-            [idempotencyKey],
-          );
-        }
-      : undefined,
     judge: async (sameDay, client) => {
-      if (idempotencyKey && requestHash) {
-        const priorRes = await client.query<{
-          entity_id: string | null;
-          request_digest: string | null;
-        }>(
-          `SELECT entity_id, details->>'requestDigest' AS request_digest
-             FROM audit_log
-            WHERE entity = 'appointment'
-              AND action = 'appointment.create'
-              AND details->>'idempotencyKey' = $1
-            ORDER BY id ASC
-            LIMIT 1`,
-          [idempotencyKey],
-        );
-        const prior = priorRes.rows[0];
-        if (prior) {
-          if (prior.request_digest !== requestHash) {
-            state.idempotencyConflict = true;
-            return { ok: false as const, conflict: null };
-          }
-          const existingId = Number(prior.entity_id);
-          if (Number.isInteger(existingId) && existingId > 0) {
-            const existing = await getAppointmentOnClient(client, existingId);
-            if (existing) {
-              state.replayedAppointment = existing;
-              return { ok: false as const, conflict: null };
-            }
-          }
-          state.idempotencyConflict = true;
-          return { ok: false as const, conflict: null };
-        }
-      }
-
       if (input.bookingIntent === "ortho_follow_up") {
         // Existing order: day advisory lock, then this service row. The row lock
         // lasts through capacity, insertion and owner commit/rollback, so a
@@ -509,85 +427,28 @@ export async function bookAppointment(
       state.overridden = judged.overridden;
       return { ok: true as const };
     },
-    commit: async (client) => {
-      const created = await insertAppointmentOnClient(client, {
-        patientId,
-        date: input.date,
-        time: input.time,
-        durationMinutes,
-        appointmentType: input.appointmentType ?? service?.legacyType ?? null,
-        note: input.note ? input.note.slice(0, 300) : null,
-        doctorId,
-        serviceId: service?.id ?? null,
-        /* لقطةُ الفواصل تُكتب مع الموعد: تغييرُ الخدمة غدًا لا يعيد حساب ما حُجز. */
-        bufferBeforeMinutes: service?.bufferBeforeMinutes ?? 0,
-        bufferAfterMinutes: service?.bufferAfterMinutes ?? 0,
-        chairNo,
-        /* لقطتان يسألُ عنهما المحرّك لاحقًا: هل شغل هذا الموعد كرسيًّا، وهل كان
-           صاحبه مريضًا جديدًا. وقراءتهما من الخدمة الحاضرة تُعيد رسم ما مضى. */
-        occupiesChair: service ? service.requiresChair : true,
-        isNewPatient: input.isNewPatient ?? false,
-        waitingListId: input.waitingListId ?? null,
-      });
-      if (created && idempotencyKey && requestHash) {
-        await insertAuditRow(
-          client,
-          {
-            action: "appointment.create",
-            entity: "appointment",
-            entityId: created.id,
-            entityLabel: created.patientName,
-            actor: actor.username,
-            actorRole: (actor.role ?? null) as string | null,
-            details: {
-              idempotencyKey,
-              requestDigest: requestHash,
-              التاريخ: input.date,
-              الوقت: input.time,
-              المدة: durationMinutes,
-              القناة: actor.channel,
-            },
-          },
-          { requestMetadata: false },
-        );
-      }
-      return created;
-    },
+    commit: (client) => insertAppointmentOnClient(client, {
+      patientId,
+      date: input.date,
+      time: input.time,
+      durationMinutes,
+      appointmentType: input.appointmentType ?? service?.legacyType ?? null,
+      note: input.note ? input.note.slice(0, 300) : null,
+      doctorId,
+      serviceId: service?.id ?? null,
+      /* لقطةُ الفواصل تُكتب مع الموعد: تغييرُ الخدمة غدًا لا يعيد حساب ما حُجز. */
+      bufferBeforeMinutes: service?.bufferBeforeMinutes ?? 0,
+      bufferAfterMinutes: service?.bufferAfterMinutes ?? 0,
+      chairNo,
+      /* لقطتان يسألُ عنهما المحرّك لاحقًا: هل شغل هذا الموعد كرسيًّا، وهل كان
+         صاحبه مريضًا جديدًا. وقراءتهما من الخدمة الحاضرة تُعيد رسم ما مضى. */
+      occupiesChair: service ? service.requiresChair : true,
+      isNewPatient: input.isNewPatient ?? false,
+      waitingListId: input.waitingListId ?? null,
+    }),
   });
 
-  if (state.replayedAppointment) {
-    return {
-      ok: true,
-      appointment: state.replayedAppointment,
-      idempotentReplay: true,
-      verdict: {
-        state: "AVAILABLE", occupiedChairs: 0, chairs: context.chairs, dayPercent: 0,
-        outsideHours: false, message: "متاح", reasons: [],
-      },
-      overridden: false,
-      warning: null,
-    };
-  }
-
   if (!result.ok) {
-    if (state.idempotencyConflict) {
-      return {
-        ok: false,
-        status: 409,
-        idempotencyConflict: true,
-        code: "idempotency_conflict",
-        conflict: {
-          message: IDEMPOTENCY_CONFLICT_MESSAGE,
-          state: "OVER_CAPACITY",
-          reasons: [IDEMPOTENCY_CONFLICT_MESSAGE],
-          dayPercent: 0,
-          canOverride: false,
-          overrideHint: IDEMPOTENCY_CONFLICT_MESSAGE,
-          suggestion: null,
-          suggestionMessage: "",
-        },
-      };
-    }
     if (state.orthoReturnRejected) return refuseReturn();
     if (state.followupServiceRejected) return { ok: false, status: 400, message: FOLLOWUP_SERVICE_REVIEW_MESSAGE };
     if (state.doctorRejected) return { ok: false, status: 400, message: APPOINTMENT_DOCTOR_UNAVAILABLE_MESSAGE };

@@ -1,6 +1,5 @@
 "use client";
 
-import dynamic from "next/dynamic";
 import {
   useCallback,
   useEffect,
@@ -22,9 +21,14 @@ import type {
 import type { readReceptionPatientAccount } from "@/lib/reception-patient-account";
 import { PlannedVisitBooking } from "@/components/patient/PlannedVisitBooking";
 import type { WorkflowSummary } from "@/components/patient/SummaryTab";
+import { PatientLedger } from "@/components/PatientLedger";
+import { PatientLabOrders } from "@/components/PatientLabOrders";
 import { InvoiceCancellation } from "@/components/InvoiceCancellation";
 import { ApprovedAgreementPanel } from "@/components/ApprovedAgreementPanel";
+import { CollectPaymentModal } from "@/components/CollectPaymentModal";
+import { QuickAppointmentModal } from "@/components/QuickAppointmentModal";
 import { PatientAppointmentsPanel } from "@/components/patient/PatientAppointmentsPanel";
+import { TodayVisitTab } from "@/components/patient/TodayVisitTab";
 import { ReceptionNameEditor } from "@/components/patient/ReceptionNameEditor";
 import { PatientFlagChips } from "@/components/PatientContactPanel";
 import { useSession, type SessionInfo } from "@/components/SessionProvider";
@@ -75,27 +79,6 @@ function TabLoadingSkeleton({ rows = 3 }: { rows?: number }) {
     </div>
   );
 }
-
-const PatientLedger = dynamic(
-  () => import("@/components/PatientLedger").then((m) => m.PatientLedger),
-  { ssr: false, loading: () => <TabLoadingSkeleton rows={2} /> },
-);
-const PatientLabOrders = dynamic(
-  () => import("@/components/PatientLabOrders").then((m) => m.PatientLabOrders),
-  { ssr: false, loading: () => <TabLoadingSkeleton rows={2} /> },
-);
-const TodayVisitTab = dynamic(
-  () => import("@/components/patient/TodayVisitTab").then((m) => m.TodayVisitTab),
-  { ssr: false, loading: () => <TabLoadingSkeleton rows={2} /> },
-);
-const QuickAppointmentModal = dynamic(
-  () => import("@/components/QuickAppointmentModal").then((m) => m.QuickAppointmentModal),
-  { ssr: false },
-);
-const CollectPaymentModal = dynamic(
-  () => import("@/components/CollectPaymentModal").then((m) => m.CollectPaymentModal),
-  { ssr: false },
-);
 
 const btnSecondary =
   "inline-flex min-h-10 items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold text-navy-900 shadow-2xs transition-colors hover:bg-navy-50 disabled:opacity-50";
@@ -1519,9 +1502,17 @@ function LabAndDocumentsCard({
   onOpenDocumentsTab: () => void;
 }) {
   if (!canViewLabOrders && !canUploadXrays) return null;
+  const sectionTitle =
+    canViewLabOrders && canUploadXrays
+      ? "المعمل والمستندات"
+      : canViewLabOrders
+        ? "المعمل"
+        : "المستندات";
   return (
-    <section className={panel} aria-label="المعمل والمستندات">
-      <h2 className="border-b border-slate-100 pb-2 text-sm font-black text-navy-900">🧪 المعمل والمستندات</h2>
+    <section className={panel} aria-label={sectionTitle}>
+      <h2 className="border-b border-slate-100 pb-2 text-sm font-black text-navy-900">
+        {canViewLabOrders ? `🧪 ${sectionTitle}` : `📁 ${sectionTitle}`}
+      </h2>
 
       {canViewLabOrders && labSummary && (
         <div className="space-y-2">
@@ -1757,6 +1748,7 @@ export function ReceptionWorkspace({
     [session, summary?.permissions],
   );
 
+  const showPatientsModule = isModuleVisibleInNav("patients", navCtx);
   const showTodayModule = isModuleVisibleInNav("today", navCtx);
   const showFinanceModule = isModuleVisibleInNav("finance", navCtx);
   const showAppointmentsModule = isModuleVisibleInNav("appointments", navCtx);
@@ -1874,9 +1866,11 @@ export function ReceptionWorkspace({
                   تعذّر الاتصال — إعادة المحاولة
                 </button>
               )}
-              <a href="/patients" className={btnSecondary}>
-                دليل المرضى
-              </a>
+              {showPatientsModule && (
+                <a href="/patients" className={btnSecondary}>
+                  دليل المرضى
+                </a>
+              )}
             </div>
           </div>
         ) : (
@@ -1909,12 +1903,12 @@ export function ReceptionWorkspace({
       : null;
 
   const dueTodayAlerts =
-    perms.canViewPatientPayments && summary.accountSummary
+    perms.canViewPatientPayments && showFinanceModule && summary.accountSummary
       ? summary.accountSummary.balances.filter(
           (b) => typeof b.scheduledDueMinor === "number" && b.scheduledDueMinor > 0,
         )
       : [];
-  const hasReadyLabAlert = perms.canViewLabOrders && (summary.labSummary?.readyCount ?? 0) > 0;
+  const hasReadyLabAlert = perms.canViewLabOrders && showLabModule && (summary.labSummary?.readyCount ?? 0) > 0;
   const hasTodayAppointment = Boolean(
     summary.upcomingAppointments?.some((a) => a.date === summary.today),
   );
@@ -1926,6 +1920,14 @@ export function ReceptionWorkspace({
     (activeTab === "appointments" && !canViewAppointmentsTab) ||
     (activeTab === "lab" && !canViewLabTab) ||
     (activeTab === "documents" && !canViewDocumentsTab);
+
+  // Check if active tab's module was explicitly hidden by the Owner's moduleVisibility controls
+  const activeTabHiddenByOwner =
+    !activeTabRevoked &&
+    ((activeTab === "today" && !showTodayModule && checkout === null) ||
+      (activeTab === "account" && !showFinanceModule) ||
+      (activeTab === "appointments" && !showAppointmentsModule) ||
+      (activeTab === "lab" && !showLabModule));
 
   const tabs: Array<{
     id: ReceptionTab;
@@ -2023,17 +2025,21 @@ export function ReceptionWorkspace({
       {/* شريط المسار وحالة الوردية والبوابة */}
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
         <nav aria-label="مسار التنقل" className="flex flex-wrap items-center gap-1.5 text-slate-600">
-          <a href="/patients" className="font-bold text-navy-800 hover:text-navy-900 hover:underline">
-            دليل المرضى
-          </a>
-          <span aria-hidden="true" className="text-slate-400">
-            /
-          </span>
+          {showPatientsModule && (
+            <>
+              <a href="/patients" className="font-bold text-navy-800 hover:text-navy-900 hover:underline">
+                دليل المرضى
+              </a>
+              <span aria-hidden="true" className="text-slate-400">
+                /
+              </span>
+            </>
+          )}
           <span className="font-bold text-navy-900">ملف المريض — {patient.fullName}</span>
         </nav>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          {summary.shift && (
+          {summary.shift && showFinanceModule && (
             <span
               data-testid="reception-shift-badge"
               className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-bold ${
@@ -2182,7 +2188,7 @@ export function ReceptionWorkspace({
               </button>
             )}
 
-            {perms.canViewPatientPayments && (
+            {perms.canViewPatientPayments && showFinanceModule && (
               <a
                 href={`/print/statement/${id}`}
                 target="_blank"
@@ -2193,13 +2199,13 @@ export function ReceptionWorkspace({
               </a>
             )}
 
-            {perms.canCreateAppointments && (
+            {perms.canCreateAppointments && showAppointmentsModule && (
               <button type="button" className={btnPrimary} onClick={() => setBookingModalOpen(true)}>
                 <span aria-hidden="true">📅</span> حجز موعد
               </button>
             )}
 
-            {liveCanCollectFromSummary && !isCheckoutMode && (
+            {liveCanCollectFromSummary && showFinanceModule && !isCheckoutMode && (
               <button
                 type="button"
                 className={btnSuccess}
@@ -2211,7 +2217,7 @@ export function ReceptionWorkspace({
           </div>
         </div>
 
-        {/* لوحة تعديل البيانات المسموحة — تُحمّل عند النقر فقط (لا استدعاء لـ /administrative-name عند التحميل الأولي!) */}
+        {/* لوحة تعديل البيانات المسموحة — تُفتح عند النقر */}
         {editDrawerOpen && (perms.canEditPatient || perms.canEditPatientName) && (
           <div className="mt-4 space-y-3 border-t border-slate-100 pt-3.5">
             {perms.canEditPatientName && (
@@ -2231,7 +2237,7 @@ export function ReceptionWorkspace({
         )}
       </header>
 
-      {/* شريط التبويبات الأفقي الكلاسيكي — حالة عميل فورية مع history.replaceState دون إعادة تحميل الصفحة */}
+      {/* شريط التبويبات الأفقي الكلاسيكي — مطابق لترتيب ملف المدير */}
       <nav
         aria-label="أقسام ملف المريض"
         role="tablist"
@@ -2264,12 +2270,24 @@ export function ReceptionWorkspace({
           })}
       </nav>
 
-      {/* حراسة السحب الحي لصلاحية التبويب النشط */}
+      {/* حراسة السحب الحي لصلاحية التبويب النشط أو إخفاء الوحدة من إعدادات المالك */}
       {activeTabRevoked ? (
         <section className={panel} role="alert" data-testid="reception-tab-revoked">
           <p className="text-sm font-black text-danger-900">تم سحب صلاحية هذا القسم</p>
           <p className="text-xs text-slate-600">
             لم يعد هذا القسم متاحًا ضمن صلاحيات حسابك الحالية. تم إخفاء بياناته فورًا.
+          </p>
+          <div>
+            <button type="button" className={btnNavy} onClick={() => switchTab("summary")}>
+              العودة إلى الملخص
+            </button>
+          </div>
+        </section>
+      ) : activeTabHiddenByOwner ? (
+        <section className={panel} role="status" data-testid="reception-tab-module-hidden">
+          <p className="text-sm font-black text-navy-900">تم إخفاء هذه الوحدة من واجهة حسابك</p>
+          <p className="text-xs text-slate-600">
+            أخفى المالك هذه الوحدة من واجهة حسابك عبر إعدادات «إظهار وإخفاء الوحدات».
           </p>
           <div>
             <button type="button" className={btnNavy} onClick={() => switchTab("summary")}>
@@ -2335,11 +2353,11 @@ export function ReceptionWorkspace({
               <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
                 {/* العمود الأيمن الرئيسي */}
                 <div className="space-y-4 lg:col-span-7">
-                  {(perms.canViewVisits || perms.canCreateVisits) && (
+                  {(perms.canViewVisits || perms.canCreateVisits) && showTodayModule && (
                     <VisitJourneyTracker
                       openVisit={summary.openVisit ?? null}
                       hasTodayAppointment={hasTodayAppointment}
-                      plannedVisitsCount={summary.plannedVisitsCount}
+                      plannedVisitsCount={showAppointmentsModule ? summary.plannedVisitsCount : undefined}
                       canCreateVisits={perms.canCreateVisits}
                       startingVisit={startingVisit}
                       startVisitError={startVisitError}
@@ -2349,7 +2367,7 @@ export function ReceptionWorkspace({
                     />
                   )}
 
-                  {perms.canViewAppointments && (
+                  {perms.canViewAppointments && showAppointmentsModule && (
                     <UpcomingAppointmentsCard
                       appointments={summary.upcomingAppointments ?? []}
                       totalCount={summary.upcomingAppointmentsCount ?? 0}
@@ -2360,7 +2378,8 @@ export function ReceptionWorkspace({
                   )}
 
                   {(summary.plannedVisitsCount ?? 0) > 0 &&
-                    (perms.canViewVisits || perms.canCreateVisits || perms.canViewAppointments) && (
+                    (perms.canViewVisits || perms.canCreateVisits || perms.canViewAppointments) &&
+                    (showTodayModule || showAppointmentsModule) && (
                       <>
                         <ReceptionPlannedVisits
                           patient={{ id: patient.id, fullName: patient.fullName }}
@@ -2370,7 +2389,7 @@ export function ReceptionWorkspace({
                           refresh={refreshAll}
                           onForbidden={handleForbidden}
                         />
-                        {perms.canViewAppointments && (
+                        {perms.canViewAppointments && showAppointmentsModule && (
                           <PatientAppointmentsPanel key={appointmentsVersion} patientId={id} />
                         )}
                       </>
@@ -2379,7 +2398,7 @@ export function ReceptionWorkspace({
 
                 {/* العمود الأيسر للملخص المالي واللوجستي */}
                 <div className="space-y-4 lg:col-span-5">
-                  {perms.canViewPatientPayments && summary.accountSummary && (
+                  {perms.canViewPatientPayments && showFinanceModule && summary.accountSummary && (
                     <AccountSummaryCard
                       patientId={id}
                       account={summary.accountSummary}
@@ -2392,7 +2411,7 @@ export function ReceptionWorkspace({
 
                   <LabAndDocumentsCard
                     labSummary={summary.labSummary}
-                    canViewLabOrders={perms.canViewLabOrders}
+                    canViewLabOrders={perms.canViewLabOrders && showLabModule}
                     canUploadXrays={perms.canUploadXrays}
                     onOpenLabTab={() => switchTab("lab")}
                     onOpenDocumentsTab={() => switchTab("documents")}
@@ -2402,7 +2421,7 @@ export function ReceptionWorkspace({
             </div>
           )}
 
-          {/* 2. تبويب زيارة اليوم (كسلان) */}
+          {/* 2. تبويب زيارة اليوم */}
           {activeTab === "today" && (
             <div className="space-y-4">
               {checkout === "invalid" ? (
@@ -2442,7 +2461,7 @@ export function ReceptionWorkspace({
             </div>
           )}
 
-          {/* 3. تبويب الحساب والتحصيل (كسلان) */}
+          {/* 3. تبويب الحساب والتحصيل */}
           {activeTab === "account" && (
             <ReceptionAccountTab
               patient={{ id: patient.id, fullName: patient.fullName }}

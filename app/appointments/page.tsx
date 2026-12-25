@@ -1,6 +1,5 @@
 "use client";
 
-import dynamic from "next/dynamic";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ArrivalPanel } from "@/components/ArrivalPanel";
 import { AppointmentReminder } from "@/components/AppointmentReminder";
@@ -23,23 +22,9 @@ import { useSession } from "@/components/SessionProvider";
 import { isAdmin } from "@/lib/roles";
 import { PageHeader } from "@/components/PageHeader";
 import { hasPendingLabWork } from "@/lib/lab-readiness";
+import { QuickAppointmentModal } from "@/components/QuickAppointmentModal";
+import { ProviderBlocksPanel } from "@/components/appointments/ProviderBlocksPanel";
 import { OwnerRecordActionMenu } from "@/components/owner/OwnerRecordActionMenu";
-
-const QuickAppointmentModal = dynamic(
-  () => import("@/components/QuickAppointmentModal").then((mod) => mod.QuickAppointmentModal),
-  { ssr: false },
-);
-const ProviderBlocksPanel = dynamic(
-  () => import("@/components/appointments/ProviderBlocksPanel").then((mod) => mod.ProviderBlocksPanel),
-  {
-    ssr: false,
-    loading: () => (
-      <div className="rounded-2xl border border-slate-200 bg-white p-4 text-center text-xs text-slate-500">
-        جارٍ تحميل لوحة حجب الأوقات…
-      </div>
-    ),
-  },
-);
 
 /**
  * المواعيد — إدارة الجدولة، تدفق الحجوزات، والتكامل الفوري مع كراسي العيادة.
@@ -183,7 +168,6 @@ export default function AppointmentsPage() {
 
   // Modal State
   const [showAddModal, setShowAddModal] = useState(false);
-  const [addModalMounted, setAddModalMounted] = useState(false);
   const [showProviderBlocks, setShowProviderBlocks] = useState(false);
 
   /* مكانٌ شغر للتوّ ومن يصلح له.
@@ -552,10 +536,7 @@ export default function AppointmentsPage() {
 
           <button
             type="button"
-            onClick={() => {
-              setAddModalMounted(true);
-              setShowAddModal(true);
-            }}
+            onClick={() => setShowAddModal(true)}
             className="rounded-xl bg-brand-orange px-4 py-2 text-xs font-extrabold text-white shadow-xs transition-opacity hover:opacity-90"
           >
             + حجز موعد جديد
@@ -1311,16 +1292,14 @@ export default function AppointmentsPage() {
       </section>
 
       {/* نافذة حجز موعد منبثقة */}
-      {addModalMounted ? (
-        <QuickAppointmentModal
-          isOpen={showAddModal}
-          onClose={() => setShowAddModal(false)}
-          onSuccess={() => {
-            setShowAddModal(false);
-            void load(date);
-          }}
-        />
-      ) : null}
+      <QuickAppointmentModal
+        isOpen={showAddModal}
+        onClose={() => setShowAddModal(false)}
+        onSuccess={() => {
+          setShowAddModal(false);
+          void load(date);
+        }}
+      />
       {arrivalPatient !== null ? (
         <ArrivalPanel patientId={arrivalPatient} onClose={() => setArrivalPatient(null)} />
       ) : null}

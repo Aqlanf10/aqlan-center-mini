@@ -19,9 +19,6 @@ import {
 
 export const dynamic = "force-dynamic";
 const NO_STORE = { "Cache-Control": "private, no-store" } as const;
-const DISPLAY_CACHE_TTL_MS = 2_000;
-
-let displayCache: { expiresAt: number; payload: Record<string, unknown> } | null = null;
 
 /**
  * ما تعرضه شاشة الصالة — وليس أكثر.
@@ -36,16 +33,9 @@ let displayCache: { expiresAt: number; payload: Record<string, unknown> } | null
  * القناع يُقرأ من الإعدادات (display.privacy_mode) فيُطبَّق قبل أن يغادر الاسم
  * الخادم: «أحمد م.» افتراضيًا، أو الاسم الأول وحده لمن يختار الاختصار الأقصى.
  */
-export async function GET(request?: Request) {
+export async function GET() {
   try {
-    const noCache = process.env.VITEST === "true"
-      || (request?.url ? new URL(request.url).searchParams.get("noCache") === "1" : false);
-    const nowMs = Date.now();
-    if (!noCache && displayCache && displayCache.expiresAt > nowMs) {
-      return NextResponse.json(displayCache.payload, { headers: NO_STORE });
-    }
-
-    const now = new Date(nowMs);
+    const now = new Date();
     const [visits, appointments, settings, announcements] = await Promise.all([
       listTodayVisits(),
       listAppointmentsByDate(clinicDateString(now, CLINIC_TIME_ZONE)),
@@ -60,7 +50,7 @@ export async function GET(request?: Request) {
       : "first_initial") as PrivacyMode;
     const chairs = chairCount(settings);
 
-    const payload = {
+    return NextResponse.json({
       now: now.toISOString(),
       called: calledVisits(visits).slice(0, 3).map((visit) => ({
         // `at` ليس بيانًا شخصيًا، ووجوده ضروري: الشاشة تميّز النداء الجديد من
@@ -100,13 +90,7 @@ export async function GET(request?: Request) {
       announcements,
       welcomeText: `مرحبًا بكم في ${settings["clinic.name"]}`,
       tagline: settings["display.tagline"] || DEFAULT_TAGLINE,
-    };
-
-    if (!noCache) {
-      displayCache = { expiresAt: Date.now() + DISPLAY_CACHE_TTL_MS, payload };
-    }
-
-    return NextResponse.json(payload, { headers: NO_STORE });
+    }, { headers: NO_STORE });
   } catch {
     return NextResponse.json({ message: "تعذّر التحميل." }, { status: 503, headers: NO_STORE });
   }

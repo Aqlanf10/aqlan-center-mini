@@ -1,5 +1,4 @@
 import { NextResponse } from "next/server";
-import * as dbModule from "@/lib/db";
 import {
   broadcastMessages,
   deleteStaffMessage,
@@ -12,6 +11,8 @@ import {
   markConversationRead,
   patientThreadMessages,
   staffConversationList,
+  unreadMessageCount,
+  urgentUnreadMessageCount,
 } from "@/lib/db";
 import {
   parseMessageId,
@@ -19,7 +20,7 @@ import {
   validateMessageEdit,
   validateOutgoingMessage,
 } from "@/lib/messages";
-import * as sessionModule from "@/lib/session";
+import { requireSession } from "@/lib/session";
 import { canAccessPatient } from "@/lib/patient-access";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
 import { JSON_BODY_LIMIT_BYTES, MESSAGES_BODY_LIMIT_BYTES } from "@/lib/security-limits";
@@ -28,36 +29,8 @@ import { resolveEffectiveStaffAccess } from "@/lib/effective-staff-access";
 
 export const dynamic = "force-dynamic";
 
-const NO_STORE = { "Cache-Control": "private, no-store" } as const;
-
 const denied = () =>
-  NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401, headers: NO_STORE });
-
-async function readUnreadCounts(userId: number): Promise<{ unread: number; urgent: number }> {
-  let combined: typeof dbModule.unreadAndUrgentMessageCounts | undefined;
-  try {
-    combined = dbModule.unreadAndUrgentMessageCounts;
-  } catch {
-    combined = undefined;
-  }
-  if (typeof combined === "function") {
-    return combined(userId);
-  }
-  const [unread, urgent] = await Promise.all([
-    dbModule.unreadMessageCount(userId),
-    dbModule.urgentUnreadMessageCount(userId),
-  ]);
-  return { unread, urgent };
-}
-
-function readSessionLiveUser(session: object | null | undefined) {
-  try {
-    const getter = sessionModule.getSessionLiveUser;
-    return typeof getter === "function" ? getter(session) : null;
-  } catch {
-    return null;
-  }
-}
+  NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
 
 /**
  * المراسلة الداخلية للطاقم — قراءة المحادثات وإرسال الرسائل النصية والصوتية.
@@ -67,27 +40,25 @@ function readSessionLiveUser(session: object | null | undefined) {
  * يُجلب عند التشغيل من مساره الخاص بعد تحقق الوصول.
  */
 export async function GET(request: Request) {
-  const session = await sessionModule.requireSession();
+  const session = await requireSession();
   if (!session) return denied();
   const url = new URL(request.url);
 
   try {
     if (url.searchParams.get("conversations") === "1") {
-      const [list, { unread, urgent }] = await Promise.all([
+      const [list, unread, urgent] = await Promise.all([
         staffConversationList(session.userId),
-        readUnreadCounts(session.userId),
+        unreadMessageCount(session.userId),
+        urgentUnreadMessageCount(session.userId),
       ]);
-      return NextResponse.json(
-        { ...list, unread, urgent, meUserId: session.userId },
-        { headers: NO_STORE },
-      );
+      return NextResponse.json({ ...list, unread, urgent, meUserId: session.userId });
     }
 
     if (url.searchParams.get("unread") === "1") {
-      const memoizedUser = readSessionLiveUser(session);
-      const [{ unread, urgent }, user, ownerAuth] = await Promise.all([
-        readUnreadCounts(session.userId),
-        memoizedUser ? Promise.resolve(memoizedUser) : findUserByUsername(session.username).catch(() => null),
+      const [unread, urgent, user, ownerAuth] = await Promise.all([
+        unreadMessageCount(session.userId),
+        urgentUnreadMessageCount(session.userId),
+        findUserByUsername(session.username).catch(() => null),
         evaluateOwnerAuthorityForSession(session).catch(() => null),
       ]);
       const sessionAccess =
@@ -109,7 +80,7 @@ export async function GET(request: Request) {
           : undefined;
       return NextResponse.json(
         { unread, urgent, ...(sessionAccess ? { sessionAccess } : {}) },
-        { headers: NO_STORE },
+        { headers: { "Cache-Control": "private, no-store" } },
       );
     }
 
@@ -119,30 +90,27 @@ export async function GET(request: Request) {
     if (url.searchParams.get("broadcast") === "1") {
       const messages = await broadcastMessages();
       await markConversationRead(session.userId, { broadcast: true });
-      return NextResponse.json({ messages }, { headers: NO_STORE });
+      return NextResponse.json({ messages });
     }
 
     if (Number.isInteger(withUser) && withUser > 0) {
       const messages = await directMessages(session.userId, withUser);
       await markConversationRead(session.userId, { withUserId: withUser });
-      return NextResponse.json({ messages }, { headers: NO_STORE });
+      return NextResponse.json({ messages });
     }
 
     if (Number.isInteger(withPatient) && withPatient > 0) {
       if (!(await canAccessPatient(session, withPatient))) {
-        return NextResponse.json(
-          { message: "غير مصرّح لك بالاطلاع على محادثات هذا المريض." },
-          { status: 403, headers: NO_STORE },
-        );
+        return NextResponse.json({ message: "غير مصرّح لك بالاطلاع على محادثات هذا المريض." }, { status: 403 });
       }
       const messages = await patientThreadMessages(withPatient);
       await markConversationRead(session.userId, { withPatientId: withPatient });
-      return NextResponse.json({ messages }, { headers: NO_STORE });
+      return NextResponse.json({ messages });
     }
 
-    return NextResponse.json({ message: "حدّد المحادثة المطلوبة." }, { status: 400, headers: NO_STORE });
+    return NextResponse.json({ message: "حدّد المحادثة المطلوبة." }, { status: 400 });
   } catch {
-    return NextResponse.json({ message: "تعذّر تحميل المحادثة." }, { status: 500, headers: NO_STORE });
+    return NextResponse.json({ message: "تعذّر تحميل المحادثة." }, { status: 500 });
   }
 }
 
@@ -155,7 +123,7 @@ export async function GET(request: Request) {
  * والردّ يقتبس رسالةً من الخيط نفسه — الاقتباس من محادثة أخرى مرفوض هنا.
  */
 export async function POST(request: Request) {
-  const session = await sessionModule.requireSession();
+  const session = await requireSession();
   if (!session) return denied();
 
   let body: unknown;
@@ -235,7 +203,7 @@ export async function POST(request: Request) {
  * زميل أو رسالة صوتية تفشل بnot-allowed لا برسالة غامضة.
  */
 export async function PATCH(request: Request) {
-  const session = await sessionModule.requireSession();
+  const session = await requireSession();
   if (!session) return denied();
 
   let body: unknown;
@@ -268,7 +236,7 @@ export async function PATCH(request: Request) {
  * الخيط أن كلامًا قيل فيه، ويبقى اقتباس الردود عليها شاهدًا على مكانها.
  */
 export async function DELETE(request: Request) {
-  const session = await sessionModule.requireSession();
+  const session = await requireSession();
   if (!session) return denied();
 
   const url = new URL(request.url);

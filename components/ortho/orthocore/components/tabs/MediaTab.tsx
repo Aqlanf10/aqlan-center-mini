@@ -51,14 +51,6 @@ function extractDocumentId(url?: string): number | null {
   return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
 }
 
-function gridThumbSrc(originalUrl?: string, fallbackUrl?: string): string {
-  const docId = extractDocumentId(originalUrl);
-  if (docId !== null) {
-    return `/api/documents/${docId}?variant=thumb&w=360`;
-  }
-  return fallbackUrl || originalUrl || '';
-}
-
 export const MediaTab: React.FC<MediaTabProps> = ({
   patient,
   lang,
@@ -604,13 +596,7 @@ export const MediaTab: React.FC<MediaTabProps> = ({
                       onClick={() => setLightboxMedia(found)}
                       className="relative aspect-[4/3] w-full bg-black overflow-hidden group"
                     >
-                      <img
-                        src={gridThumbSrc(found.derivedUrl || found.originalUrl, found.previewUrl)}
-                        alt={found.title}
-                        loading="lazy"
-                        decoding="async"
-                        className="size-full object-cover group-hover:scale-105 transition-transform"
-                      />
+                      <img src={found.derivedUrl || found.previewUrl || found.originalUrl} alt={found.title} className="size-full object-cover group-hover:scale-105 transition-transform" />
                     </button>
                   ) : (
                     <div className="aspect-[4/3] flex items-center justify-center text-[11px] text-slate-500 px-2 text-center">
@@ -885,10 +871,8 @@ export const MediaTab: React.FC<MediaTabProps> = ({
                 <div className="h-52 bg-slate-900 flex items-center justify-center relative">
                   {m.mediaKind === 'photo' || m.mediaKind === 'radiograph' ? (
                     m.appearanceRevision ? <SavedPhotoAppearance key={`appearance:${m.id}:${m.appearanceRevision}`} originalUrl={m.originalUrl} title={m.title} language={lang} /> : <img
-                      src={gridThumbSrc(m.originalUrl, m.previewUrl)}
+                      src={m.previewUrl || m.originalUrl}
                       alt={m.title}
-                      loading="lazy"
-                      decoding="async"
                       referrerPolicy="no-referrer"
                       className="w-full h-full object-contain"
                     />
@@ -1019,6 +1003,9 @@ export const MediaTab: React.FC<MediaTabProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
             {unlinkedPatientDocs.map((doc) => {
               const isImg = (doc.mimeType || '').startsWith('image/');
+              const previewSrc = needsDocumentBrowserPreview(doc.mimeType)
+                ? `/api/documents/${doc.id}?variant=preview`
+                : `/api/documents/${doc.id}`;
               return (
                 <div
                   key={doc.id}
@@ -1028,12 +1015,11 @@ export const MediaTab: React.FC<MediaTabProps> = ({
                   <div className="h-36 bg-slate-900 flex items-center justify-center relative">
                     {isImg ? (
                       <img
-                        src={`/api/documents/${doc.id}?variant=thumb&w=360`}
+                        src={previewSrc}
                         alt={doc.title}
                         referrerPolicy="no-referrer"
                         className="w-full h-full object-contain"
                         loading="lazy"
-                        decoding="async"
                       />
                     ) : (
                       <div className="text-center text-slate-300 text-xs">
@@ -1237,11 +1223,10 @@ export const MediaTab: React.FC<MediaTabProps> = ({
                       className="group block rounded-lg border border-slate-200 overflow-hidden bg-slate-100"
                     >
                       <img
-                        src={gridThumbSrc(m.originalUrl, m.previewUrl)}
+                        src={m.previewUrl || m.originalUrl}
                         alt={m.title}
                         className="h-20 w-full object-cover"
                         loading="lazy"
-                        decoding="async"
                       />
                       <div className="p-1.5 text-[10px] text-slate-700 truncate font-medium">
                         {m.stage} · {m.captureDate}

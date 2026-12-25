@@ -62,7 +62,7 @@ vi.mock("@/lib/db", () => ({
   deletePatientCascade: vi.fn(),
 }));
 
-import { GET as getPatientRoute, PATCH as patchPatientRoute } from "../app/api/patients/[id]/route";
+import { GET as getPatientRoute } from "../app/api/patients/[id]/route";
 import { GET as getPatientDocuments } from "../app/api/patients/[id]/documents/route";
 
 const receptionSession: SessionPayload = {
@@ -469,41 +469,8 @@ describe("Concept 1 reception-summary projection", () => {
   });
 });
 
-describe("PATCH /api/patients/[id] query optimization and session deduplication", () => {
-  it("calls lightweight getPatient instead of getPatientFile and calls requireSession once", async () => {
-    const existing = {
-      id: PATIENT_ID,
-      patientNumber: "P-0042",
-      fullName: "أحمد علي سالم",
-      phone: "777123456",
-      altPhone: null,
-      gender: "male",
-      birthYear: 1992,
-      address: "تعز",
-      medicalAlert: null,
-      note: null,
-      createdAt: "2026-01-01T00:00:00.000Z",
-      flags: [],
-    };
-    mocks.getPatient.mockResolvedValue(existing);
-    mocks.updatePatient.mockResolvedValue({ ...existing, phone: "777999888" });
-
-    const res = await patchPatientRoute(
-      new Request(`http://localhost/api/patients/${PATIENT_ID}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ phone: "777999888" }),
-      }),
-      { params: Promise.resolve({ id: String(PATIENT_ID) }) },
-    );
-
-    expect(res.status).toBe(200);
-    expect(mocks.requireSession).toHaveBeenCalledTimes(1);
-    expect(mocks.getPatient).toHaveBeenCalledWith(PATIENT_ID);
-    expect(mocks.getPatientFile).not.toHaveBeenCalled();
-  });
-
-  it("preserves backward-compatible reception-booking projection with sargable activeVisit SQL", async () => {
+describe("Concept 1 ReceptionWorkspace UI & owner moduleVisibility guardrails", () => {
+  it("preserves backward-compatible reception-booking projection", async () => {
     mocks.poolQuery.mockResolvedValueOnce({ rows: [{ openVisitId: null }] });
     mocks.listPatientPlannedVisits.mockResolvedValueOnce([]);
 
@@ -512,8 +479,24 @@ describe("PATCH /api/patients/[id] query optimization and session deduplication"
       { params: Promise.resolve({ id: String(PATIENT_ID) }) },
     );
     expect(res.status).toBe(200);
-    const bookingSql = mocks.poolQuery.mock.calls[0]?.[0] as string;
-    expect(bookingSql).toContain("v.arrived_at >=");
-    expect(bookingSql).toContain("v.arrived_at <");
+    const body = await res.json();
+    expect(body).toMatchObject({ id: PATIENT_ID, openVisitId: null, plannedVisits: [] });
+  });
+
+  it("uses direct static imports (no next/dynamic perf splits) and reflects owner moduleVisibility across tabs, buttons, and direct links", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { resolve } = await import("node:path");
+    const src = readFileSync(resolve(process.cwd(), "app/patients/[id]/ReceptionWorkspace.tsx"), "utf8");
+    expect(src).not.toContain('from "next/dynamic"');
+    expect(src).toContain('import { PatientLedger } from "@/components/PatientLedger"');
+    expect(src).toContain('import { TodayVisitTab } from "@/components/patient/TodayVisitTab"');
+    expect(src).toContain('isModuleVisibleInNav("patients", navCtx)');
+    expect(src).toContain('isModuleVisibleInNav("today", navCtx)');
+    expect(src).toContain('isModuleVisibleInNav("finance", navCtx)');
+    expect(src).toContain('isModuleVisibleInNav("appointments", navCtx)');
+    expect(src).toContain('isModuleVisibleInNav("lab", navCtx)');
+    expect(src).toContain('isModuleVisibleInNav("ortho", navCtx)');
+    expect(src).toContain("activeTabHiddenByOwner");
+    expect(src).toContain('data-testid="reception-tab-module-hidden"');
   });
 });

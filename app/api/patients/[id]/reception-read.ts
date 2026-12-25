@@ -132,8 +132,7 @@ function toIsoStringOrNull(value: Date | string | null | undefined): string | nu
 async function activeVisit(id: number, today: string) {
   const { rows } = await getPool().query<{ openVisitId: number | null }>(
     `SELECT (SELECT v.id FROM visits v WHERE v.patient_id = p.id AND v.signed_at IS NULL
-      AND v.status NOT IN ('done', 'cancelled') AND ${onClinicDaySql("v.arrived_at", "$2", "$3::date")}
-      AND ${sqlExcludeTrashedVisit("v.id")}
+      AND v.status NOT IN ('done', 'cancelled') AND (v.arrived_at AT TIME ZONE $2)::date = $3::date
       ORDER BY v.id DESC LIMIT 1) AS "openVisitId" FROM patients p WHERE p.id = $1`,
     [id, CLINIC_TIME_ZONE, today],
   );
