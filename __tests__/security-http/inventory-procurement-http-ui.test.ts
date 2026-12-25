@@ -82,13 +82,25 @@ describe("procurement HTTP/UI fixture, migration registration and finance postin
   expect(doctorBCloseRes.status).toBe(403);
   expect(await doctorBCloseRes.json()).toEqual({code:"custody_owner_forbidden",message:"لا تملك صلاحية التصرف في عهدة طبيب آخر."});
 
-  const receptionAckRes=await authedMutation("/api/inventory/procurement",h.sessions.reception,"POST",operation("custody.acknowledge",{acknowledgement}));
-  expect(receptionAckRes.status).toBe(403);
-  expect(await receptionAckRes.json()).toEqual({code:"custody_owner_forbidden",message:"لا تملك صلاحية التصرف في عهدة طبيب آخر."});
+  const receptionDefaultAckRes=await authedMutation("/api/inventory/procurement",h.sessions.reception,"POST",operation("custody.acknowledge",{acknowledgement}));
+  expect(receptionDefaultAckRes.status).toBe(403);
+  const receptionDefaultViewRes=await authedGet("/api/inventory/procurement?view=custody",h.sessions.reception);
+  expect(receptionDefaultViewRes.status).toBe(403);
 
-  const receptionViewRes=await authedGet("/api/inventory/procurement?view=custody",h.sessions.reception);
-  expect(receptionViewRes.status).toBe(403);
-  expect(await receptionViewRes.json()).toEqual({code:"custody_read_forbidden",message:"لا تملك صلاحية الاطلاع على كشوف عهد المواد للأطباء."});
+  const origReceptionPerms=(await db.query("SELECT permissions FROM users WHERE username='secreception'")).rows[0]?.permissions ?? null;
+  const mergedReceptionPerms={...(origReceptionPerms?JSON.parse(String(origReceptionPerms)):{}),canViewInventory:true,canManageInventory:true,canRecordInventoryMovements:true};
+  await db.query("UPDATE users SET permissions = $1 WHERE username='secreception'",[JSON.stringify(mergedReceptionPerms)]);
+  try{
+    const receptionAckRes=await authedMutation("/api/inventory/procurement",h.sessions.reception,"POST",operation("custody.acknowledge",{acknowledgement}));
+    expect(receptionAckRes.status).toBe(403);
+    expect(await receptionAckRes.json()).toEqual({code:"custody_owner_forbidden",message:"لا تملك صلاحية التصرف في عهدة طبيب آخر."});
+
+    const receptionViewRes=await authedGet("/api/inventory/procurement?view=custody",h.sessions.reception);
+    expect(receptionViewRes.status).toBe(403);
+    expect(await receptionViewRes.json()).toEqual({code:"custody_read_forbidden",message:"لا تملك صلاحية الاطلاع على كشوف عهد المواد للأطباء."});
+  }finally{
+    await db.query("UPDATE users SET permissions = $1 WHERE username='secreception'",[origReceptionPerms]);
+  }
 
   const custodyCountsAfter=(await db.query("SELECT (SELECT COUNT(*) FROM inventory_transfer_acknowledgements WHERE transfer_id=$1)::int AS acks,(SELECT COUNT(*) FROM custody_usage_events WHERE location_id=$2)::int AS usages,(SELECT COUNT(*) FROM custody_stocktakes WHERE location_id=$2)::int AS stocktakes,(SELECT COUNT(*) FROM custody_package_closures WHERE location_id=$2)::int AS closures",[transfer.id,custodyLocation])).rows[0];
   expect(custodyCountsAfter).toEqual(custodyCountsBefore);
