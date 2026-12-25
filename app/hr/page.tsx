@@ -64,21 +64,22 @@ function HrPageView() {
     isReception && session?.effectivePermissions?.canViewHrDirectory === true;
   // Match every HR tab to its actual API grant. Missing keys retain inherited
   // grants while an explicit live false immediately unmounts the restricted panel.
-  const adminGrant = (key: string) => admin && session?.effectivePermissions?.[key] !== false;
   const canSeeTasks = (admin || isReception || session?.role === "doctor") && session?.effectivePermissions?.canUseTasks !== false;
-  const canSeeStaff = adminGrant("canManageHrStaff");
-  const canSeeContracts = adminGrant("canManageHrContracts");
-  const canSeePayroll = adminGrant("canManageHrPayroll");
-  const canSeeAttendance = adminGrant("canManageHrAttendance") || receptionCanManageHrAttendance;
-  const canSeeLeaves = admin ? adminGrant("canManageHrAttendance") : !isReception || receptionCanManageHrAttendance;
-  const canApproveLeaves = adminGrant("canApproveHrLeaves");
-  const canSeeReports = adminGrant("canViewOperationalReports") && (canSeeStaff || canSeeContracts || canSeeAttendance || canSeePayroll);
-  const allowed = (id: HrTab) => ({
+  const canSeeStaff = (admin && session?.effectivePermissions?.canManageHrStaff !== false);
+  const canSeeContracts = (admin && session?.effectivePermissions?.canManageHrContracts !== false);
+  const canSeePayroll = (admin && session?.effectivePermissions?.canManageHrPayroll !== false);
+  const canSeeAttendance = (admin && session?.effectivePermissions?.canManageHrAttendance !== false) || receptionCanManageHrAttendance;
+  const canSeeLeaves = admin ? (admin && session?.effectivePermissions?.canManageHrAttendance !== false) : !isReception || receptionCanManageHrAttendance;
+  const canApproveLeaves = (admin && session?.effectivePermissions?.canApproveHrLeaves !== false);
+  const canSeeReports = (admin && session?.effectivePermissions?.canViewOperationalReports !== false) && (canSeeStaff || canSeeContracts || canSeeAttendance || canSeePayroll);
+  const tabVisibility: Readonly<Record<HrTab, boolean>> = {
     tasks: canSeeTasks, staff: canSeeStaff, identity: canSeeStaff, contracts: canSeeContracts,
     attendance: canSeeAttendance, leaves: canSeeLeaves, payroll: canSeePayroll,
     reports: canSeeReports, settings: canSeeStaff,
-  }[id]);
-  const tab = HR_TABS.includes(requestedTab) && allowed(requestedTab) ? requestedTab : (HR_TABS.find(allowed) ?? 'tasks');
+  };
+  const tab = HR_TABS.includes(requestedTab) && tabVisibility[requestedTab]
+    ? requestedTab
+    : (HR_TABS.find(id => tabVisibility[id]) ?? 'tasks');
   const staffId =
     canSeeStaff || canSeeContracts || canSeePayroll || canSeeAttendance || receptionCanViewHrDirectory || receptionCanManageHrAttendance
       ? hrId(searchParams.get('staffId'))
