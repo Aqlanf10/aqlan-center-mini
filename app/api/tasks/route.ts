@@ -1,3 +1,4 @@
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import { CLINIC_TIME_ZONE } from "@/lib/db";
 import { parseTaskDeadline } from "@/lib/hr-task-time";
 import { NextResponse } from "next/server";
@@ -19,6 +20,9 @@ export async function GET(request: Request) {
   if (!session) return denied();
   if (!canUseTasks(session.role)) {
     return NextResponse.json({ message: "المهام خارج صلاحيات دورك." }, { status: 403 });
+  }
+  if (!(await hasLiveStaffRolePermission(session, "canUseTasks"))) {
+    return staffRolePermissionDenied(session.role, "canUseTasks");
   }
   const url = new URL(request.url);
   const status = url.searchParams.get("status");
@@ -50,6 +54,9 @@ export async function POST(request: Request) {
   if (!session) return denied();
   if (!canUseTasks(session.role)) {
     return NextResponse.json({ message: "المهام خارج صلاحيات دورك." }, { status: 403 });
+  }
+  if (!(await hasLiveStaffRolePermission(session, "canUseTasks"))) {
+    return staffRolePermissionDenied(session.role, "canUseTasks");
   }
 
   let body: unknown;
@@ -107,7 +114,8 @@ export async function POST(request: Request) {
     const authorize: HrTaskWriteAuthorizer = Object.assign(async (client: Parameters<HrTaskWriteAuthorizer>[0]) => {
       const live = await requireSession(client);
       return !!live && live.userId === session.userId && live.username === session.username
-        && live.role === session.role && canUseTasks(live.role);
+        && live.role === session.role && canUseTasks(live.role)
+        && await hasLiveStaffRolePermission(live, "canUseTasks", client);
     }, { isCurrent: () => session.expiresAt >= Date.now() });
     const result = await createTask({ title, description, isPrivate, priority: priorityInput, dueAt, plannedFor, assigneeStaffId, clientRequestId }, session, authorize);
     if (!result.ok) return NextResponse.json({ message: result.error,

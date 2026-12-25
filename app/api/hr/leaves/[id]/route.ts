@@ -26,6 +26,10 @@ export async function GET(
     return receptionPermissionDenied("canManageHrAttendance");
   }
 
+  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canManageHrAttendance"))) {
+    return staffRolePermissionDenied(session.role, "canManageHrAttendance");
+  }
+
   const { id } = await params;
   try {
     const list = await listLeaveRequests({}, session);

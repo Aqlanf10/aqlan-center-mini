@@ -9,7 +9,8 @@ import { formatAmount, CURRENCY_SHORT, type Currency } from "@/lib/money";
 import { HR_DEPARTMENT_LABEL, type HrDepartment } from "@/lib/hr-shared";
 
 interface HrReportData {
-  staffSummary: {
+  visibleSections?: { staff: boolean; contracts: boolean; attendance: boolean; payroll: boolean };
+  staffSummary?: {
     totalStaff: number;
     activeStaff: number;
     suspendedStaff?: number;
@@ -23,7 +24,7 @@ interface HrReportData {
     draftContractsCount: number;
     endedContractsCount?: number;
   };
-  expiringContracts: {
+  expiringContracts?: {
     id: string;
     staffId: string;
     staffName: string;
@@ -39,7 +40,7 @@ interface HrReportData {
     pendingCorrectionsCount?: number;
     totalOvertimeHours: number;
   };
-  leaveSummary: {
+  leaveSummary?: {
     totalApprovedLeaves: number;
     pendingRequestsCount: number;
     onLeaveTodayCount?: number;
@@ -115,25 +116,30 @@ export function HrReportsPanel() {
 
     const rows: string[][] = [
       ["القسم / البند", "المؤشر", "القيمة", "العملة"],
-      ["الطاقم", "إجمالي الطاقم", formatHrReportMetric(report.staffSummary.totalStaff), "—"],
-      ["الطاقم", "نشط على رأس العمل", formatHrReportMetric(report.staffSummary.activeStaff), "—"],
-      ["الطاقم", "موقوف مؤقتًا", formatHrReportMetric(report.staffSummary.suspendedStaff), "—"],
-      ["الطاقم", "منتهي الخدمة", formatHrReportMetric(report.staffSummary.endedStaff), "—"],
+      ["الطاقم", "إجمالي الطاقم", formatHrReportMetric(report.staffSummary?.totalStaff), "—"],
+      ["الطاقم", "نشط على رأس العمل", formatHrReportMetric(report.staffSummary?.activeStaff), "—"],
+      ["الطاقم", "موقوف مؤقتًا", formatHrReportMetric(report.staffSummary?.suspendedStaff), "—"],
+      ["الطاقم", "منتهي الخدمة", formatHrReportMetric(report.staffSummary?.endedStaff), "—"],
       ["العقود", "العقود السارية الآن", formatHrReportMetric(report.contractsSummary?.activeContractsCount), "—"],
       ["العقود", "عقود معتمدة مستقبلية", formatHrReportMetric(report.contractsSummary?.futureApprovedContractsCount), "—"],
       ["العقود", "مسودات العقود", formatHrReportMetric(report.contractsSummary?.draftContractsCount), "—"],
       ["العقود", "عقود منتهية أو مُنهاة", formatHrReportMetric(report.contractsSummary?.endedContractsCount), "—"],
-      ["العقود", "عقود تنتهي خلال 30 يومًا", formatHrReportMetric(report.expiringContracts.length), "—"],
+      ["العقود", "عقود تنتهي خلال 30 يومًا", formatHrReportMetric(report.expiringContracts?.length), "—"],
       ["الحضور", `حضور اليوم (${report.attendanceExceptions.date})`, formatHrReportMetric(report.attendanceExceptions.presentTodayCount), "—"],
       ["الحضور", "بصمات ناقصة اليوم", formatHrReportMetric(report.attendanceExceptions.incompletePunchesCount), "—"],
       ["الحضور", "حالات تأخير اليوم", formatHrReportMetric(report.attendanceExceptions.latePunchesCount), "—"],
       ["الحضور", "طلبات تصحيح معلقة", formatHrReportMetric(report.attendanceExceptions.pendingCorrectionsCount), "—"],
-      ["الإجازات", "طلبات إجازة قيد المراجعة", formatHrReportMetric(report.leaveSummary.pendingRequestsCount), "—"],
-      ["الإجازات", "مجازون اليوم", formatHrReportMetric(report.leaveSummary.onLeaveTodayCount), "—"],
-      ["الإجازات", "الأيام المستهلكة هذا العام", formatHrReportMetric(report.leaveSummary.consumedDaysThisYear), "—"],
+      ["الإجازات", "طلبات إجازة قيد المراجعة", formatHrReportMetric(report.leaveSummary?.pendingRequestsCount), "—"],
+      ["الإجازات", "مجازون اليوم", formatHrReportMetric(report.leaveSummary?.onLeaveTodayCount), "—"],
+      ["الإجازات", "الأيام المستهلكة هذا العام", formatHrReportMetric(report.leaveSummary?.consumedDaysThisYear), "—"],
       ...payrollRows,
     ];
-    const csv = hrCsvFile(rows[0], rows.slice(1));
+    const sections = report.visibleSections;
+    const allowedRows = rows.slice(1).filter(([label]) => !sections ||
+      (label === "الطاقم" ? sections.staff : label === "العقود" ? sections.contracts :
+       label === "الحضور" || label === "الإجازات" ? sections.attendance :
+       label === "مسير الرواتب" ? sections.payroll : false));
+    const csv = hrCsvFile(rows[0], allowedRows);
     const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
@@ -155,10 +161,10 @@ export function HrReportsPanel() {
     );
   }
 
-  const departmentEntries = Object.entries(report.staffSummary.departmentBreakdown || {}).sort(
+  const departmentEntries = Object.entries(report.staffSummary?.departmentBreakdown || {}).sort(
     (a, b) => b[1] - a[1],
   );
-  const totalStaffSafe = Math.max(report.staffSummary.totalStaff, 1);
+  const totalStaffSafe = Math.max(report.staffSummary?.totalStaff ?? 1, 1);
 
   return (
     <section aria-label="تقارير الموارد البشرية الشاملة" className="space-y-6">
@@ -200,25 +206,32 @@ export function HrReportsPanel() {
 
       {/* 1. Executive Summary Cards */}
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+{report.visibleSections?.staff !== false && (
         <div className="rounded-2xl border border-navy-100 bg-white p-4 shadow-sm">
           <div className="text-xs font-semibold text-navy-500">إجمالي الطاقم</div>
-          <div className="mt-1 text-2xl font-bold tabular-nums text-navy-900">{report.staffSummary.totalStaff}</div>
+          <div className="mt-1 text-2xl font-bold tabular-nums text-navy-900">{report.staffSummary?.totalStaff}</div>
           <div className="mt-1 text-xs tabular-nums text-emerald-700">
-            {report.staffSummary.activeStaff} نشط على رأس العمل
-            {(report.staffSummary.suspendedStaff ?? 0) > 0 && ` · ${report.staffSummary.suspendedStaff} موقوف`}
+            {report.staffSummary?.activeStaff} نشط على رأس العمل
+            {(report.staffSummary?.suspendedStaff ?? 0) > 0 && ` · ${report.staffSummary?.suspendedStaff} موقوف`}
           </div>
         </div>
+)}
 
+
+{report.visibleSections?.contracts !== false && (
         <div className="rounded-2xl border border-amber-100 bg-amber-50/50 p-4 shadow-sm">
           <div className="text-xs font-semibold text-amber-800">عقود تنتهي قريباً (30 يوماً)</div>
-          <div className="mt-1 text-2xl font-bold tabular-nums text-amber-900">{report.expiringContracts.length}</div>
+          <div className="mt-1 text-2xl font-bold tabular-nums text-amber-900">{report.expiringContracts?.length}</div>
           <div className="mt-1 text-xs tabular-nums text-amber-700">
             {report.contractsSummary
               ? `${report.contractsSummary.activeContractsCount} سارٍ الآن · ${formatHrReportMetric(report.contractsSummary.futureApprovedContractsCount)} مستقبلي · ${report.contractsSummary.draftContractsCount} مسودة`
               : METRIC_UNAVAILABLE_LABEL}
           </div>
         </div>
+)}
 
+
+{report.visibleSections?.attendance !== false && (
         <div className="rounded-2xl border border-navy-100 bg-white p-4 shadow-sm">
           <div className="text-xs font-semibold text-navy-500">استثناءات الدوام اليوم</div>
           <div className="text-xs font-mono tabular-nums text-navy-500" dir="ltr">
@@ -231,21 +244,27 @@ export function HrReportsPanel() {
             بصمة ناقصة ({report.attendanceExceptions.latePunchesCount} تأخير)
           </div>
         </div>
+)}
 
+
+{report.visibleSections?.attendance !== false && (
         <div className="rounded-2xl border border-navy-100 bg-white p-4 shadow-sm">
           <div className="text-xs font-semibold text-navy-500">طلبات إجازة قيد الانتظار</div>
           <div className="mt-1 text-2xl font-bold tabular-nums text-navy-900">
-            {report.leaveSummary.pendingRequestsCount}
+            {report.leaveSummary?.pendingRequestsCount}
           </div>
           <div className="mt-1 text-xs tabular-nums text-navy-500">
-            إجمالي الأيام المستهلكة: {report.leaveSummary.consumedDaysThisYear}
+            إجمالي الأيام المستهلكة: {report.leaveSummary?.consumedDaysThisYear}
           </div>
         </div>
+)}
+
       </div>
 
       {/* 2. Workforce Distribution & Operational Pulse */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         {/* Department Breakdown */}
+{report.visibleSections?.staff !== false && (
         <div className="rounded-2xl border border-navy-100 bg-white p-4 shadow-sm">
           <h3 className="mb-3 font-bold text-navy-900">توزيع القوى العاملة حسب القسم</h3>
           {departmentEntries.length === 0 ? (
@@ -253,7 +272,7 @@ export function HrReportsPanel() {
           ) : (
             <div className="space-y-3">
               {departmentEntries.map(([dept, total]) => {
-                const activeInDept = report.staffSummary.departmentActiveBreakdown?.[dept];
+                const activeInDept = report.staffSummary?.departmentActiveBreakdown?.[dept];
                 const pct = Math.min(100, Math.round((total / totalStaffSafe) * 100));
                 return (
                   <div key={dept} className="space-y-1">
@@ -283,8 +302,11 @@ export function HrReportsPanel() {
             </div>
           )}
         </div>
+)}
+
 
         {/* Daily Operational Attendance & Leave Pulse */}
+{report.visibleSections?.attendance !== false && (
         <div className="rounded-2xl border border-navy-100 bg-white p-4 shadow-sm">
           <h3 className="mb-3 font-bold text-navy-900">النبض التشغيلي للدوام والإجازات</h3>
           <dl className="divide-y divide-navy-100 text-xs">
@@ -297,7 +319,7 @@ export function HrReportsPanel() {
             <div className="flex items-center justify-between py-2.5">
               <dt className="text-navy-600">المجازون في تاريخ اليوم</dt>
               <dd className="font-mono font-bold tabular-nums text-blue-700">
-                {formatHrReportMetric(report.leaveSummary.onLeaveTodayCount, "موظف")}
+                {formatHrReportMetric(report.leaveSummary?.onLeaveTodayCount, "موظف")}
               </dd>
             </div>
             <div className="flex items-center justify-between py-2.5">
@@ -315,23 +337,26 @@ export function HrReportsPanel() {
             <div className="flex items-center justify-between py-2.5">
               <dt className="text-navy-600">إجمالي طلبات الإجازات المعتمدة</dt>
               <dd className="font-mono font-bold tabular-nums text-navy-900">
-                {report.leaveSummary.totalApprovedLeaves} إجازة
+                {report.leaveSummary?.totalApprovedLeaves} إجازة
               </dd>
             </div>
           </dl>
         </div>
+)}
+
       </div>
 
       {/* 3. Expiring Contracts Table */}
+{report.visibleSections?.contracts !== false && (
       <div className="rounded-2xl border border-navy-100 bg-white p-4 shadow-sm">
         <div className="mb-3 flex items-center justify-between">
           <h3 className="font-bold text-navy-900">العقود التي تنتهي خلال 30 يوماً</h3>
           <span className="text-xs font-bold tabular-nums text-amber-800">
-            {report.expiringContracts.length} عقد
+            {report.expiringContracts?.length} عقد
           </span>
         </div>
 
-        {report.expiringContracts.length === 0 ? (
+        {report.expiringContracts?.length === 0 ? (
           <div className="p-4 text-center text-xs text-navy-400">لا توجد عقود تقترب من الانتهاء حالياً.</div>
         ) : (
           <div className="overflow-x-auto">
@@ -346,7 +371,7 @@ export function HrReportsPanel() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-navy-100 tabular-nums">
-                {report.expiringContracts.map((c) => (
+                {report.expiringContracts?.map((c) => (
                   <tr key={c.id}>
                     <td className="px-3 py-2 font-medium text-navy-900">{c.staffName}</td>
                     <td className="px-3 py-2 font-mono text-navy-700">{c.contractNumber}</td>
@@ -367,8 +392,11 @@ export function HrReportsPanel() {
           </div>
         )}
       </div>
+)}
+
 
       {/* 4. Multi-Currency Payroll Liabilities Report */}
+{report.visibleSections?.payroll !== false && (
       <div className="rounded-2xl border border-navy-100 bg-white p-4 shadow-sm">
         <h3 className="mb-3 font-bold text-navy-900">ملخص الرواتب والذمم الدائنة (مفصول حسب العملة)</h3>
         {!Array.isArray(report.payrollSummaryByCurrency) ? (
@@ -407,6 +435,8 @@ export function HrReportsPanel() {
         </div>
         )}
       </div>
+)}
+
     </section>
   );
 }

@@ -1,3 +1,4 @@
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import { NextResponse } from "next/server";
 import {
   broadcastMessages,
@@ -44,6 +45,10 @@ export async function GET(request: Request) {
   if (!session) return denied();
   const url = new URL(request.url);
 
+  const mayUseMessages = await hasLiveStaffRolePermission(session, "canUseMessages");
+  const syncOnly = url.searchParams.get("unread") === "1" && url.searchParams.get("conversations") !== "1";
+  if (!mayUseMessages && !syncOnly) return staffRolePermissionDenied(session.role, "canUseMessages");
+
   try {
     if (url.searchParams.get("conversations") === "1") {
       const [list, unread, urgent] = await Promise.all([
@@ -51,13 +56,29 @@ export async function GET(request: Request) {
         unreadMessageCount(session.userId),
         urgentUnreadMessageCount(session.userId),
       ]);
-      return NextResponse.json({ ...list, unread, urgent, meUserId: session.userId });
+      // Patient previews include names, phones and the last message body.
+      // Apply the SAME live patient scope as opening an individual thread.
+      // Bound concurrent reads instead of firing every patient check at once.
+      const permittedPatients: typeof list.patients = [];
+      for (let i = 0; i < list.patients.length; i += 8) {
+        const batch = list.patients.slice(i, i + 8);
+        const readable = await Promise.all(batch.map((patient) => canAccessPatient(session, patient.patientId)));
+        permittedPatients.push(...batch.filter((_patient, index) => readable[index]));
+      }
+      const permittedIds = new Set(permittedPatients.map((patient) => patient.patientId));
+      const withheld = list.patients.filter((patient) => !permittedIds.has(patient.patientId));
+      return NextResponse.json({
+        ...list, patients: permittedPatients,
+        unread: Math.max(0, unread - withheld.reduce((sum, patient) => sum + patient.unread, 0)),
+        urgent: Math.max(0, urgent - withheld.reduce((sum, patient) => sum + patient.urgentUnread, 0)),
+        meUserId: session.userId,
+      }, { headers: { "Cache-Control": "private, no-store" } });
     }
 
     if (url.searchParams.get("unread") === "1") {
       const [unread, urgent, user, ownerAuth] = await Promise.all([
-        unreadMessageCount(session.userId),
-        urgentUnreadMessageCount(session.userId),
+        mayUseMessages ? unreadMessageCount(session.userId) : Promise.resolve(0),
+        mayUseMessages ? urgentUnreadMessageCount(session.userId) : Promise.resolve(0),
         findUserByUsername(session.username).catch(() => null),
         evaluateOwnerAuthorityForSession(session).catch(() => null),
       ]);
@@ -125,6 +146,9 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   const session = await requireSession();
   if (!session) return denied();
+  if (!(await hasLiveStaffRolePermission(session, "canUseMessages"))) {
+    return staffRolePermissionDenied(session.role, "canUseMessages");
+  }
 
   let body: unknown;
   try { body = await readJsonBody(request, MESSAGES_BODY_LIMIT_BYTES); } catch (error) {
@@ -205,6 +229,9 @@ export async function POST(request: Request) {
 export async function PATCH(request: Request) {
   const session = await requireSession();
   if (!session) return denied();
+  if (!(await hasLiveStaffRolePermission(session, "canUseMessages"))) {
+    return staffRolePermissionDenied(session.role, "canUseMessages");
+  }
 
   let body: unknown;
   try { body = await readJsonBody(request, MESSAGES_BODY_LIMIT_BYTES); } catch (error) {
@@ -238,6 +265,9 @@ export async function PATCH(request: Request) {
 export async function DELETE(request: Request) {
   const session = await requireSession();
   if (!session) return denied();
+  if (!(await hasLiveStaffRolePermission(session, "canUseMessages"))) {
+    return staffRolePermissionDenied(session.role, "canUseMessages");
+  }
 
   const url = new URL(request.url);
   let id = parseMessageId(url.searchParams.get("id"));

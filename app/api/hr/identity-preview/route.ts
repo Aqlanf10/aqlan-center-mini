@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { getPool } from '@/lib/db';
-import { readSessionPayload } from '@/lib/session';
+import { requireSession } from '@/lib/session';
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import { readHrIdentityPreview } from '@/lib/hr-identity-read';
 import { IdentityPreviewError } from '@/lib/hr-identity-preview';
 import { readJsonBody, bodyErrorResponse } from '@/lib/http-body';
@@ -10,9 +11,10 @@ export const dynamic = 'force-dynamic';
 const headers = { 'Cache-Control': 'private, no-store' };
 async function preview(request?: Request) {
   try {
-    const session = await readSessionPayload();
+    const session = await requireSession();
     if (!session) return NextResponse.json({ message: 'انتهت الجلسة. سجّل الدخول من جديد.' }, { status: 401, headers });
     if (session.role !== 'admin') return NextResponse.json({ message: 'معاينة هوية الطاقم للمدير وحده.' }, { status: 403, headers });
+    if (!(await hasLiveStaffRolePermission(session, "canManageHrStaff"))) return staffRolePermissionDenied(session.role, "canManageHrStaff");
     // POST analyzes a bounded, temporary selection. There is deliberately no apply endpoint.
     const input = request ? await readJsonBody(request, Math.min(JSON_BODY_LIMIT_BYTES, 16_384)) : undefined;
     return NextResponse.json(await readHrIdentityPreview(getPool(), session, input), { headers });

@@ -62,19 +62,28 @@ function HrPageView() {
     isReception && session?.effectivePermissions?.canManageHrAttendance === true;
   const receptionCanViewHrDirectory =
     isReception && session?.effectivePermissions?.canViewHrDirectory === true;
-  const canSeeAttendance = admin || receptionCanManageHrAttendance;
-  const canSeeLeaves = !isReception || receptionCanManageHrAttendance;
-  const allowed = (id: HrTab) =>
-    id === "tasks" ||
-    (id === "leaves" && canSeeLeaves) ||
-    admin ||
-    (id === "attendance" && receptionCanManageHrAttendance);
-  const tab = HR_TABS.includes(requestedTab) && allowed(requestedTab) ? requestedTab : 'tasks';
+  // Match every HR tab to its actual API grant. Missing keys retain inherited
+  // grants while an explicit live false immediately unmounts the restricted panel.
+  const adminGrant = (key: string) => admin && session?.effectivePermissions?.[key] !== false;
+  const canSeeTasks = (admin || isReception || session?.role === "doctor") && session?.effectivePermissions?.canUseTasks !== false;
+  const canSeeStaff = adminGrant("canManageHrStaff");
+  const canSeeContracts = adminGrant("canManageHrContracts");
+  const canSeePayroll = adminGrant("canManageHrPayroll");
+  const canSeeAttendance = adminGrant("canManageHrAttendance") || receptionCanManageHrAttendance;
+  const canSeeLeaves = admin ? adminGrant("canManageHrAttendance") : !isReception || receptionCanManageHrAttendance;
+  const canApproveLeaves = adminGrant("canApproveHrLeaves");
+  const canSeeReports = adminGrant("canViewOperationalReports") && (canSeeStaff || canSeeContracts || canSeeAttendance || canSeePayroll);
+  const allowed = (id: HrTab) => ({
+    tasks: canSeeTasks, staff: canSeeStaff, identity: canSeeStaff, contracts: canSeeContracts,
+    attendance: canSeeAttendance, leaves: canSeeLeaves, payroll: canSeePayroll,
+    reports: canSeeReports, settings: canSeeStaff,
+  }[id]);
+  const tab = HR_TABS.includes(requestedTab) && allowed(requestedTab) ? requestedTab : (HR_TABS.find(allowed) ?? 'tasks');
   const staffId =
-    admin || receptionCanViewHrDirectory || receptionCanManageHrAttendance
+    canSeeStaff || canSeeContracts || canSeePayroll || canSeeAttendance || receptionCanViewHrDirectory || receptionCanManageHrAttendance
       ? hrId(searchParams.get('staffId'))
       : '';
-  const contractId = admin ? hrId(searchParams.get('contractId')) : '';
+  const contractId = canSeeContracts ? hrId(searchParams.get('contractId')) : '';
   const requestedProfileTab = searchParams.get('profileTab') as HrProfileTab;
   const profileTab = PROFILE_TABS.includes(requestedProfileTab) ? requestedProfileTab : 'overview';
   const href = (patch: Record<string, string | null>) => hrHref(query, patch);
@@ -114,15 +123,15 @@ function HrPageView() {
   }, [contractSaves]);
 
   const TABS: Array<{ id: HrTab; label: string; ariaLabel?: string; Icon: typeof CheckSquare; visible: boolean }> = [
-    { id: "tasks", label: "المهام", ariaLabel: "✓ المهام", Icon: CheckSquare, visible: true },
-    { id: "staff", label: "الطاقم", Icon: Users, visible: admin },
-    { id: "identity", label: "معاينة الهوية", Icon: ScanFace, visible: admin },
-    { id: "contracts", label: "العقود", ariaLabel: "📄 العقود", Icon: FileText, visible: admin },
+    { id: "tasks", label: "المهام", ariaLabel: "✓ المهام", Icon: CheckSquare, visible: canSeeTasks },
+    { id: "staff", label: "الطاقم", Icon: Users, visible: canSeeStaff },
+    { id: "identity", label: "معاينة الهوية", Icon: ScanFace, visible: canSeeStaff },
+    { id: "contracts", label: "العقود", ariaLabel: "📄 العقود", Icon: FileText, visible: canSeeContracts },
     { id: "attendance", label: "الدوام والحضور", Icon: Clock, visible: canSeeAttendance },
     { id: "leaves", label: "الإجازات", Icon: CalendarOff, visible: canSeeLeaves },
-    { id: "payroll", label: "المسير والصرف", Icon: Wallet, visible: admin },
-    { id: "reports", label: "التقارير", Icon: BarChart3, visible: admin },
-    { id: "settings", label: "الإعدادات", Icon: Settings, visible: admin },
+    { id: "payroll", label: "المسير والصرف", Icon: Wallet, visible: canSeePayroll },
+    { id: "reports", label: "التقارير", Icon: BarChart3, visible: canSeeReports },
+    { id: "settings", label: "الإعدادات", Icon: Settings, visible: canSeeStaff },
   ];
 
   return (
@@ -178,17 +187,17 @@ function HrPageView() {
       {/* Main Tab Panels with smooth mounting */}
       <main className="min-h-[500px]">
         <HrHistoryDraftProvider view={tab}>
-        {tab === "tasks" && <HrTasksPanel session={session} />}
-        {tab === "staff" && admin && <HrStaffPanel key={`${owner}:${staffId}`} />}
-        {tab === "identity" && admin && <HrIdentityPreviewPanel key={owner} />}
-        {tab === "contracts" && admin && !contractId && !contractSaves[owner] && session?.isOwner === true &&
+        {tab === "tasks" && canSeeTasks && <HrTasksPanel session={session} />}
+        {tab === "staff" && canSeeStaff && <HrStaffPanel key={`${owner}:${staffId}`} />}
+        {tab === "identity" && canSeeStaff && <HrIdentityPreviewPanel key={owner} />}
+        {tab === "contracts" && canSeeContracts && !contractId && !contractSaves[owner] && session?.isOwner === true &&
           <OwnerContractTrashPanel key={owner} onChange={() => bumpContractTrashRevision(v => v + 1)} />}
-        {tab === "contracts" && admin && <HrContractsPanel key={`${owner}:${staffId}:${contractId}:${contractTrashRevision}`} session={session} pendingSave={contractSaves[owner]} saveAdmission={saveAdmission} mountSaveAdmission={saveAdmissionGate.mount} onReserveSave={reserveContractSave} onSettleSave={settleContractSave} />}
+        {tab === "contracts" && canSeeContracts && <HrContractsPanel key={`${owner}:${staffId}:${contractId}:${contractTrashRevision}`} session={session} pendingSave={contractSaves[owner]} saveAdmission={saveAdmission} mountSaveAdmission={saveAdmissionGate.mount} onReserveSave={reserveContractSave} onSettleSave={settleContractSave} />}
         {tab === "attendance" && canSeeAttendance && <HrAttendancePanel key={`${owner}:${staffId}`} isAdmin={admin} />}
-        {tab === "leaves" && canSeeLeaves && <HrLeavesPanel key={`${owner}:${staffId}`} isAdmin={admin} />}
-        {tab === "payroll" && admin && <div key={owner} className="space-y-4"><HrPayrollHistoryPanel /><HrPayrollPanel /></div>}
-        {tab === "reports" && admin && <HrReportsPanel key={owner} />}
-        {tab === "settings" && admin && <HrSettingsPanel key={owner} />}
+        {tab === "leaves" && canSeeLeaves && <HrLeavesPanel key={`${owner}:${staffId}`} isAdmin={canApproveLeaves} />}
+        {tab === "payroll" && canSeePayroll && <div key={owner} className="space-y-4"><HrPayrollHistoryPanel /><HrPayrollPanel /></div>}
+        {tab === "reports" && canSeeReports && <HrReportsPanel key={`${owner}:${canSeeStaff}:${canSeeContracts}:${canSeeAttendance}:${canSeePayroll}`} />}
+        {tab === "settings" && canSeeStaff && <HrSettingsPanel key={owner} />}
         </HrHistoryDraftProvider>
       </main>
     </div>

@@ -28,8 +28,7 @@ export async function GET(request: Request) {
   }
   if (
     session.role === "admin" &&
-    !(await hasLiveStaffRolePermission(session, "canManageHrAttendance")) &&
-    !(await hasLiveStaffRolePermission(session, "canViewHrDirectory"))
+    !(await hasLiveStaffRolePermission(session, "canManageHrAttendance"))
   ) {
     return staffRolePermissionDenied(session.role, "canManageHrAttendance");
   }
@@ -59,8 +58,7 @@ export async function POST(request: Request) {
     return NextResponse.json({ message: "تعديل أرصدة الإجازات للمدير وحده." }, { status: 403 });
   }
   if (
-    !(await hasLiveStaffRolePermission(session, "canApproveHrLeaves")) &&
-    !(await hasLiveStaffRolePermission(session, "canManageHrStaff"))
+    !(await hasLiveStaffRolePermission(session, "canApproveHrLeaves"))
   ) {
     return staffRolePermissionDenied(session.role, "canApproveHrLeaves");
   }
