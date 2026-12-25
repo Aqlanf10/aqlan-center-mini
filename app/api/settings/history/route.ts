@@ -24,6 +24,9 @@ export async function GET(request: Request) {
   if (!(await hasLiveStaffRolePermission(session, "canViewSettings"))) {
     return staffRolePermissionDenied(session.role, "canViewSettings");
   }
+  if (!(await hasLiveStaffRolePermission(session, "canViewAudit"))) {
+    return staffRolePermissionDenied(session.role, "canViewAudit");
+  }
   const url = new URL(request.url);
   const text = (name: string): string | null => {
     const value = url.searchParams.get(name);

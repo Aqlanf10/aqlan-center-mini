@@ -106,6 +106,9 @@ export const RECEPTION_ACTION_KINDS: Readonly<Record<ReceptionEditorKey, Permiss
   canManageHrAttendance: "edit",
   canViewSettings: "view",
   canUseAiChat: "manage",
+  canUseMessages: "manage",
+  canUseTasks: "manage",
+  canMarkRecall: "edit",
 });
 
 export interface RolePermissionSpec {
@@ -328,6 +331,14 @@ export const DOCTOR_EXTRA_PERMISSION_SPECS: readonly RolePermissionSpec[] = Obje
     defaultGranted: true,
     serverRoutes: ["POST /api/ai/chat", "POST /api/ai/confirmation"],
   },
+  { key: "canViewPatients", classicCapability: "patients.view", moduleId: "patients", actionKind: "view", labelAr: "عرض ملفات المرضى المسموحين للطبيب", descriptionAr: "القراءة ضمن نطاق الطبيب، ومنح عرض جميع المرضى مستقل.", defaultGranted: true, serverRoutes: ["GET /api/patients", "GET /api/patients/[id]"] },
+  { key: "canViewAppointments", classicCapability: "appointments.view", moduleId: "appointments", actionKind: "view", labelAr: "عرض مواعيد الطبيب", descriptionAr: "عرض المواعيد ضمن نطاق الطبيب دون توسيعه.", defaultGranted: true, serverRoutes: ["GET /api/appointments"] },
+  { key: "canViewAllAppointments", classicCapability: "appointments.view (scope=all)", moduleId: "appointments", actionKind: "view", labelAr: "عرض مواعيد جميع الأطباء", descriptionAr: "توسيع نطاق القراءة فقط دون منح تعديل مواعيد الآخرين.", sensitive: true, defaultGranted: false, serverRoutes: ["GET /api/appointments"] },
+  { key: "canCreateVisits", classicCapability: "visits.create", moduleId: "visits", actionKind: "create", labelAr: "فتح زيارة ضمن نطاق الطبيب", descriptionAr: "فتح زيارة لمريض مسموح للطبيب دون تجاوز حدود النطاق السريري.", defaultGranted: true, serverRoutes: ["POST /api/visits"] },
+  { key: "canViewXrays", classicCapability: "patients.documents.view", moduleId: "clinical", actionKind: "view", labelAr: "عرض الصور والأشعة السريرية", descriptionAr: "عرض مستندات المرضى والأشعة وملفات السيفالومتري ضمن نطاق الحساب السريري.", sensitive: true, defaultGranted: true, serverRoutes: ["GET /api/documents/[id]", "GET /api/ceph/[id]", "/print/ceph/[id]"] },
+  { key: "canUploadXrays", classicCapability: "patients.documents.upload", moduleId: "clinical", actionKind: "edit", labelAr: "رفع وتعديل الصور والأشعة السريرية", descriptionAr: "إدارة المستندات والسيفالومتري ضمن نطاق الحساب دون تجاوز الاعتماد أو الحذف المحجوز.", sensitive: true, defaultGranted: true, serverRoutes: ["POST /api/patients/[id]/documents", "POST /api/ceph", "PATCH/DELETE /api/ceph/[id]"] },
+  { key: "canUseMessages", classicCapability: "messages.use", moduleId: "messages", actionKind: "manage", labelAr: "استخدام رسائل الطاقم", descriptionAr: "المحادثات والرسائل والمرفقات ضمن النطاق المسموح.", defaultGranted: true, serverRoutes: ["GET/POST/PATCH/DELETE /api/messages", "GET /api/messages/file/[id]", "GET /api/messages/voice/[id]"] },
+  { key: "canUseTasks", classicCapability: "tasks.use", moduleId: "hr", actionKind: "manage", labelAr: "استخدام المهام", descriptionAr: "المهام ضمن حدود الإسناد والمشاركة القائمة.", defaultGranted: true, serverRoutes: ["GET/POST /api/tasks", "GET/PATCH /api/tasks/[id]", "POST /api/tasks/[id]/checklist", "POST /api/tasks/[id]/comments", "POST/DELETE /api/tasks/[id]/links", "GET/PATCH /api/tasks/[id]/lab-dispatch"] },
 ]);
 
 export const ASSISTANT_PERMISSION_SPECS: readonly RolePermissionSpec[] = Object.freeze([
@@ -545,6 +556,13 @@ export const ADMIN_DELEGABLE_PERMISSION_SPECS: readonly RolePermissionSpec[] = O
   { key: "canManageUsers", classicCapability: "staff.accounts.create", moduleId: "settings", actionKind: "manage", labelAr: "إدارة حسابات الموظفين", descriptionAr: "عرض وإنشاء وتعديل حسابات الموظفين غير المالك.", sensitive: true, defaultGranted: true, serverRoutes: ["GET/POST /api/users", "PATCH /api/users/[id]"] },
   { key: "canViewAudit", classicCapability: "audit.view", moduleId: "audit", actionKind: "view", labelAr: "عرض سجل التدقيق والرقابة", descriptionAr: "الاطلاع على سجل العمليات الحساسة.", sensitive: true, defaultGranted: true, serverRoutes: ["GET /api/audit"] },
   { key: "canUseAiChat", classicCapability: "ai.chat.use", moduleId: "settings", actionKind: "manage", labelAr: "استخدام المساعد الذكي", descriptionAr: "الوصول إلى المساعد الذكي وبوت العيادة.", defaultGranted: true, serverRoutes: ["POST /api/ai/chat", "POST /api/ai/confirmation"] },
+  { key: "canViewXrays", classicCapability: "patients.documents.view", moduleId: "clinical", actionKind: "view", labelAr: "عرض الصور والأشعة السريرية", descriptionAr: "عرض مستندات المرضى والأشعة وملفات السيفالومتري ضمن نطاق الحساب السريري.", sensitive: true, defaultGranted: true, serverRoutes: ["GET /api/documents/[id]", "GET /api/ceph/[id]", "/print/ceph/[id]"] },
+  { key: "canUploadXrays", classicCapability: "patients.documents.upload", moduleId: "clinical", actionKind: "edit", labelAr: "رفع وتعديل الصور والأشعة السريرية", descriptionAr: "إدارة المستندات والسيفالومتري ضمن نطاق الحساب دون تجاوز الاعتماد أو الحذف المحجوز.", sensitive: true, defaultGranted: true, serverRoutes: ["POST /api/patients/[id]/documents", "POST /api/ceph", "PATCH/DELETE /api/ceph/[id]"] },
+  { key: "canDocumentClinicalVisit", classicCapability: "clinical.record.edit", moduleId: "clinical", actionKind: "edit", labelAr: "توثيق الزيارة السريرية والمخطط والتشخيص", descriptionAr: "التوثيق السريري وفق الهوية السريرية وصلاحيات المريض؛ لا يمنح هوية طبيب أو حق اعتماد محجوز.", sensitive: true, defaultGranted: true, serverRoutes: ["POST /api/visits/[id]/clinical", "POST /api/patients/[id]/chart", "POST /api/patients/[id]/diagnoses", "POST /api/patients/[id]/endo"] },
+  { key: "canMarkRecall", classicCapability: "recall.mark", moduleId: "appointments", actionKind: "edit", labelAr: "تسجيل نتيجة المتابعة والاستدعاء", descriptionAr: "تسجيل التواصل ونتيجة متابعة المريض ضمن صلاحيات العرض.", defaultGranted: true, serverRoutes: ["POST /api/recall"] },
+  { key: "canViewCostPrices", classicCapability: "finance.costs.view", moduleId: "lab", actionKind: "view", labelAr: "عرض أسعار التكلفة للمعمل", descriptionAr: "عرض أسعار وتكاليف المعمل واتفاقياته، منفصل عن إجماليات المالية وإذن تعديل الأسعار وقيمة المخزون.", sensitive: true, defaultGranted: true, serverRoutes: ["GET/POST /api/lab", "PATCH /api/lab/[id]", "GET/PUT /api/laboratories/[id]/agreement", "GET/POST /api/lab/pricing", "PUT /api/lab/pricing/[id]"] },
+  { key: "canUseMessages", classicCapability: "messages.use", moduleId: "messages", actionKind: "manage", labelAr: "استخدام رسائل الطاقم", descriptionAr: "المحادثات والرسائل والمرفقات ضمن النطاق المسموح.", defaultGranted: true, serverRoutes: ["GET/POST/PATCH/DELETE /api/messages", "GET /api/messages/file/[id]", "GET /api/messages/voice/[id]"] },
+  { key: "canUseTasks", classicCapability: "tasks.use", moduleId: "hr", actionKind: "manage", labelAr: "استخدام المهام", descriptionAr: "المهام ضمن حدود الإسناد والمشاركة القائمة.", defaultGranted: true, serverRoutes: ["GET/POST /api/tasks", "GET/PATCH /api/tasks/[id]", "POST /api/tasks/[id]/checklist", "POST /api/tasks/[id]/comments", "POST/DELETE /api/tasks/[id]/links", "GET/PATCH /api/tasks/[id]/lab-dispatch"] },
 ]);
 
 export const ROLE_PERMISSION_SPECS: Readonly<Record<ManagedStaffRole, readonly RolePermissionSpec[]>> = Object.freeze({

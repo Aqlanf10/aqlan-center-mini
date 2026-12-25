@@ -193,9 +193,19 @@ function SettingInput({ definition, value, onChange }: {
 export default function SettingsPage() {
   const router = useRouter();
   const session = useSession();
-  const categories = useMemo(() => visibleCategories(), []);
-  const [selectedCategory, setSelectedCategory] = useState<SettingCategory>(categories[0] ?? "general");
+  const [selectedCategory, setSelectedCategory] = useState<SettingCategory>("general");
   const [snapshot, setSnapshot] = useState<SettingsSnapshot>({ values: {}, versions: {}, secrets: {} });
+  // Only render fields the server actually returned; never reconstruct
+  // hidden administrative settings from public default definitions.
+  const allowedDefinitionKeys = useMemo(
+    () => new Set([...Object.keys(snapshot.values), ...Object.keys(snapshot.secrets)]),
+    [snapshot.values, snapshot.secrets],
+  );
+  const categories = useMemo(
+    () => visibleCategories().filter((category) =>
+      definitionsInCategory(category).some((definition) => allowedDefinitionKeys.has(definition.key))),
+    [allowedDefinitionKeys],
+  );
   const [role, setRole] = useState<string | null>(null);
   const [displayName, setDisplayName] = useState<string | null>(null);
   const [meIsOwner, setMeIsOwner] = useState<boolean>(false);
@@ -274,10 +284,13 @@ export default function SettingsPage() {
   useEffect(() => { void load(); }, [load]);
 
   const searchResults = useMemo(() => {
-    if (!query.trim()) return definitionsInCategory(selectedCategory);
+    if (!query.trim()) {
+      return definitionsInCategory(selectedCategory).filter((definition) => allowedDefinitionKeys.has(definition.key));
+    }
     const visible = new Set(categories);
-    return searchDefinitions(query).filter((definition) => visible.has(definition.category));
-  }, [categories, query, selectedCategory]);
+    return searchDefinitions(query).filter((definition) =>
+      visible.has(definition.category) && allowedDefinitionKeys.has(definition.key));
+  }, [categories, query, selectedCategory, allowedDefinitionKeys]);
 
   const openEditor = (definition: SettingDefinition, mode: EditMode) => {
     const current = snapshot.values[definition.key] ?? definition.defaultValue;
@@ -430,7 +443,7 @@ export default function SettingsPage() {
   );
 
   const canViewHistory =
-    isAdminRole && roleCan(effectiveRole, "settings.view_history") && canViewSettings;
+    isAdminRole && roleCan(effectiveRole, "settings.view_history") && canViewSettings && canViewAudit;
 
   const headerLinks = [
     { href: "/settings", label: "الإعدادات المركزية", current: true },
@@ -561,7 +574,7 @@ export default function SettingsPage() {
                     aria-current={active ? "page" : undefined}
                     className={`flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-right text-xs font-bold transition ${active ? "bg-navy-950 text-white" : "bg-slate-50 text-slate-700 hover:bg-slate-100"}`}>
                     <span>{CATEGORY_LABEL[category]}</span>
-                    <span className={active ? "text-white/70" : "text-slate-400"}>{definitionsInCategory(category).length}</span>
+                    <span className={active ? "text-white/70" : "text-slate-400"}>{definitionsInCategory(category).filter((definition) => allowedDefinitionKeys.has(definition.key)).length}</span>
                   </button>
                 );
               })}

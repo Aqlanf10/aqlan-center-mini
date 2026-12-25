@@ -27,9 +27,9 @@ describe("reception grant revision contract", () => {
     expect(receptionPermissionsView({ ...row, permissions: "{broken" })).toBeNull();
   });
 
-  it("exposes all 31 server-backed keys with operational vs administrative defaults and refuses missing prerequisites without auto-granting", () => {
+  it("exposes all 34 server-backed keys with operational vs administrative defaults and refuses missing prerequisites without auto-granting", () => {
     const viewNull = receptionPermissionsView({ id: 5, role: "reception", is_active: true, permissions: null })!;
-    expect(Object.keys(viewNull.grants)).toHaveLength(31);
+    expect(Object.keys(viewNull.grants)).toHaveLength(34);
     // Operational front-desk defaults stay true; opt-in & administrative keys default to false
     expect(viewNull.grants.canViewPatients).toBe(true);
     expect(viewNull.grants.canCreateAppointments).toBe(true);

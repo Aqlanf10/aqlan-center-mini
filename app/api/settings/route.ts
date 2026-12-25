@@ -4,7 +4,7 @@ import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
 import { getPool, getSettings, readStoredSettings, saveSettingsAudited } from "@/lib/db";
 import { ALL_SETTING_KEYS, SETTING_DEFAULTS, withDefaults, type SettingKey } from "@/lib/settings";
 import { settingDefinition } from "@/lib/settings-definitions";
-import { canManageCategory, denialMessage, roleCan } from "@/lib/settings-permissions";
+import { canManageCategory, canReadSettingDefinition, denialMessage, roleCan } from "@/lib/settings-permissions";
 import { validateSettingSet, validateTypedSetting } from "@/lib/settings-validate";
 import { requireSession } from "@/lib/session";
 import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
@@ -26,21 +26,23 @@ const denied = () =>
  * حفظه هو، فارتدّ حفظُه التالي بـ409 على تغييرٍ أحدثه بنفسه. وهذا ما كسر شاشة
  * «نسب إهلاك المواد» فعلًا.
  */
-async function settingsSnapshot(extra: Record<string, unknown> = {}) {
+async function settingsSnapshot(role: string, extra: Record<string, unknown> = {}) {
   const stored = await readStoredSettings();
   const values = withDefaults(Object.fromEntries([...stored].map(([key, row]) => [key, row.value])));
   const safe: Record<string, string> = {};
   const versions: Record<string, string | null> = {};
   const secrets: Record<string, boolean> = {};
   for (const key of ALL_SETTING_KEYS) {
-    versions[key] = stored.get(key)?.updatedAt ?? null;
-    if (settingDefinition(key)?.sensitivity === "secret") {
+    const definition = settingDefinition(key);
+    if (!definition || !canReadSettingDefinition(role, definition)) continue;
+    if (role === "admin") versions[key] = stored.get(key)?.updatedAt ?? null;
+    if (definition.sensitivity === "secret") {
       secrets[key] = (stored.get(key)?.value ?? "").trim() !== "";
       continue;
     }
     safe[key] = values[key];
   }
-  return NextResponse.json({ ...safe, __versions: versions, __secrets: secrets, ...extra });
+  return NextResponse.json({ ...safe, __versions: versions, __secrets: secrets, ...extra }, { headers: { "Cache-Control": "private, no-store" } });
 }
 
 /**
@@ -68,7 +70,7 @@ export async function GET() {
         ? await inspectPatientNumberingReadiness(getPool())
         : null;
     const extra = readiness?.ready ? { __patientNumbering: readiness.snapshot } : {};
-    return await settingsSnapshot(extra);
+    return await settingsSnapshot(session.role, extra);
   } catch {
     return NextResponse.json({ message: "تعذّر تحميل الإعدادات." }, { status: 500 });
   }
@@ -83,6 +85,10 @@ export async function GET() {
 export async function PATCH(request: Request) {
   const session = await requireSession();
   if (!session) return denied();
+  // Editing is an independent grant; viewing the configuration is a prerequisite.
+  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canViewSettings"))) {
+    return staffRolePermissionDenied(session.role, "canViewSettings");
+  }
 
   let body: unknown;
   try { body = await readJsonBody(request, SETTINGS_BODY_LIMIT_BYTES); } catch (error) {
@@ -155,7 +161,7 @@ export async function PATCH(request: Request) {
         currentUpdatedAt: result.conflict.currentUpdatedAt,
       }, { status: 409 });
     }
-    return await settingsSnapshot({ __changed: result.changed });
+    return await settingsSnapshot(session.role, { __changed: result.changed });
   } catch {
     return NextResponse.json({ message: "تعذّر حفظ الإعدادات. أعد المحاولة." }, { status: 500 });
   }
@@ -173,6 +179,10 @@ export async function PATCH(request: Request) {
 export async function POST(request: Request) {
   const session = await requireSession();
   if (!session) return denied();
+  // Editing is an independent grant; viewing the configuration is a prerequisite.
+  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canViewSettings"))) {
+    return staffRolePermissionDenied(session.role, "canViewSettings");
+  }
 
   let body: unknown;
   try { body = await readJsonBody(request, SETTINGS_BODY_LIMIT_BYTES); } catch (error) {
@@ -238,7 +248,7 @@ export async function POST(request: Request) {
         currentUpdatedAt: result.conflict.currentUpdatedAt,
       }, { status: 409 });
     }
-    return await settingsSnapshot({ __changed: result.changed });
+    return await settingsSnapshot(session.role, { __changed: result.changed });
   } catch {
     return NextResponse.json({ message: "تعذّرت الإعادة إلى الافتراضي." }, { status: 500 });
   }

@@ -8,7 +8,7 @@
  * تدرّجُ الصلاحية بالفئة لا بالشاشة، لأن الشاشة تُتجاوز والمسار لا يُتجاوز.
  */
 import type { Role } from "./roles";
-import { CATEGORY_LABEL, type SettingCategory, type SettingPermission } from "./settings-definitions";
+import { CATEGORY_LABEL, type SettingCategory, type SettingDefinition, type SettingPermission } from "./settings-definitions";
 
 export type SettingsAction = SettingPermission | "settings.view" | "settings.view_history";
 
@@ -74,4 +74,28 @@ export function canManageCategory(role: string | null | undefined, category: Set
 /** رسالة الرفض تسمّي الفئة — «ممنوع» وحدها لا تقول للمستخدم ما يطلبه من مديره. */
 export function denialMessage(category: SettingCategory): string {
   return `تعديل إعدادات «${CATEGORY_LABEL[category]}» يحتاج صلاحيةً أعلى.`;
+}
+
+/**
+ * The staff settings grant is a basic read-only administrative view, not
+ * permission to inspect financial policy, backups, integration state or
+ * private login-photo metadata. Runtime/reference APIs keep their own guards
+ * and continue supplying operational settings independently of this screen.
+ * Explicit category allowlists default-deny new sensitive categories.
+ */
+const BASIC_SETTING_CATEGORIES: ReadonlySet<SettingCategory> = new Set([
+  "general", "hours", "scheduling", "visit_types", "capacity",
+  "patient_workflow", "reception", "branding",
+]);
+
+export function canReadSettingDefinition(
+  role: string | null | undefined,
+  definition: SettingDefinition,
+): boolean {
+  if (role === "admin") return true;
+  if (role !== "reception" && role !== "doctor") return false;
+  if (definition.sensitivity === "secret") return false;
+  if (definition.key === "clinic.login_photo_asset" || definition.key === "clinic.login_photo_visible") return false;
+  if (BASIC_SETTING_CATEGORIES.has(definition.category)) return true;
+  return role === "doctor" && (definition.category === "clinical" || definition.category === "ortho");
 }

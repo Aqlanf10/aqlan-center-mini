@@ -57,6 +57,11 @@ export const RECEPTION_EDITOR_KEYS = [
   // 10. الإعدادات والمساعد الذكي
   "canViewSettings",
   "canUseAiChat",
+
+  // التواصل والمهام والمتابعة
+  "canUseMessages",
+  "canUseTasks",
+  "canMarkRecall",
 ] as const;
 
 export type ReceptionEditorKey = (typeof RECEPTION_EDITOR_KEYS)[number];
@@ -84,7 +89,8 @@ export type ReceptionModuleId =
   | "reports"
   | "inventory"
   | "hr"
-  | "settings";
+  | "settings"
+  | "messages";
 
 export interface ReceptionModuleMeta {
   readonly id: ReceptionModuleId;
@@ -151,6 +157,7 @@ export const RECEPTION_MODULES: readonly ReceptionModuleMeta[] = Object.freeze([
     titleAr: "الموارد البشرية (تشغيلي)",
     subtitleAr: "دليل الإسناد وجداول الدوام وتسجيل الحضور والانصراف والإجازات",
   },
+  { id: "messages", titleAr: "الرسائل", subtitleAr: "المراسلات الداخلية للطاقم ضمن النطاق المسموح" },
   {
     id: "settings",
     titleAr: "الإعدادات والمساعد الذكي",
@@ -488,6 +495,33 @@ export const RECEPTION_PERMISSION_SPECS: readonly ReceptionPermissionSpec[] = Ob
     descriptionAr: "السماح لموظف الاستقبال باستخدام المساعد الذكي وتأكيد الإجراءات المسموحة لدوره.",
     defaultGranted: false,
     serverRoutes: ["POST /api/ai/chat", "POST /api/ai/confirmation"],
+  },
+  {
+    key: "canUseMessages",
+    classicCapability: "messages.use",
+    moduleId: "messages",
+    labelAr: "استخدام رسائل الطاقم",
+    descriptionAr: "المحادثات والرسائل والمرفقات ضمن الوصول المسموح للمريض؛ لا يوسّع نطاق المرضى.",
+    defaultGranted: true,
+    serverRoutes: ["GET/POST/PATCH/DELETE /api/messages", "GET /api/messages/file/[id]", "GET /api/messages/voice/[id]"],
+  },
+  {
+    key: "canUseTasks",
+    classicCapability: "tasks.use",
+    moduleId: "hr",
+    labelAr: "استخدام المهام",
+    descriptionAr: "المهام المسموحة للدور مع حفظ حدود الإسناد والمشاركة القائمة.",
+    defaultGranted: true,
+    serverRoutes: ["GET/POST /api/tasks", "GET/PATCH /api/tasks/[id]", "POST /api/tasks/[id]/checklist", "POST /api/tasks/[id]/comments", "POST/DELETE /api/tasks/[id]/links", "GET/PATCH /api/tasks/[id]/lab-dispatch"],
+  },
+  {
+    key: "canMarkRecall",
+    classicCapability: "recall.mark",
+    moduleId: "appointments",
+    labelAr: "تسجيل نتيجة المتابعة والاستدعاء",
+    descriptionAr: "تسجيل التواصل ونتيجة متابعة المريض ضمن صلاحيات العرض المسموحة.",
+    defaultGranted: true,
+    serverRoutes: ["POST /api/recall"],
   },
 ]);
 

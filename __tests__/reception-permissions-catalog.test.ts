@@ -13,12 +13,12 @@ import {
 import { RECEPTION_PERMISSIONS, parseDoctorPermissions } from "../lib/doctor-permissions";
 
 describe("reception permissions catalog & zero-drift contract", () => {
-  it("defines 31 unique server-backed Reception keys partitioned cleanly into legacy (4) and central-only (27)", () => {
-    expect(RECEPTION_EDITOR_KEYS).toHaveLength(31);
-    expect(new Set(RECEPTION_EDITOR_KEYS).size).toBe(31);
-    expect(RECEPTION_PERMISSION_SPECS).toHaveLength(31);
+  it("defines 34 unique server-backed Reception keys partitioned cleanly into legacy (4) and central-only (30)", () => {
+    expect(RECEPTION_EDITOR_KEYS).toHaveLength(34);
+    expect(new Set(RECEPTION_EDITOR_KEYS).size).toBe(34);
+    expect(RECEPTION_PERMISSION_SPECS).toHaveLength(34);
     expect(RECEPTION_LEGACY_MODAL_KEYS).toHaveLength(4);
-    expect(RECEPTION_CENTRAL_ONLY_KEYS).toHaveLength(27);
+    expect(RECEPTION_CENTRAL_ONLY_KEYS).toHaveLength(30);
 
     const legacySet = new Set(RECEPTION_LEGACY_MODAL_KEYS);
     const centralSet = new Set(RECEPTION_CENTRAL_ONLY_KEYS);
@@ -41,12 +41,12 @@ describe("reception permissions catalog & zero-drift contract", () => {
     }
   });
 
-  it("separates operational defaults (18 true) from opt-in/administrative defaults (13 false) and keeps clinical x-rays blocked", () => {
+  it("separates operational defaults (21 true) from opt-in/administrative defaults (13 false) and keeps clinical x-rays blocked", () => {
     const parsedFromNull = parseDoctorPermissions(null, "reception");
     const parsedFromEmpty = parseDoctorPermissions("{}", "reception");
     const defaultTrue = RECEPTION_EDITOR_KEYS.filter((k) => RECEPTION_PERMISSION_DEFAULTS[k] === true);
     const defaultFalse = RECEPTION_EDITOR_KEYS.filter((k) => RECEPTION_PERMISSION_DEFAULTS[k] === false);
-    expect(defaultTrue).toHaveLength(18);
+    expect(defaultTrue).toHaveLength(21);
     expect(defaultFalse).toHaveLength(13);
     expect(new Set(defaultFalse)).toEqual(
       new Set([
