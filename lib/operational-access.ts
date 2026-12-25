@@ -28,7 +28,9 @@ const MISSING_VISIT = "الزيارة غير موجودة.";
 export async function canWriteOperationalPatient(
   session: SessionPayload, patientId: number, client?: DbClient,
 ): Promise<boolean> {
-  if (session.role !== "doctor") return canAccessPatient(session, patientId, undefined, client);
+  if (session.role !== "doctor") return client
+    ? canAccessPatient(session, patientId, undefined, client)
+    : canAccessPatient(session, patientId);
   try {
     if (client && session.expiresAt < Date.now()) return false;
     const user = client ? await findUserByUsername(session.username, client) : await findUserByUsername(session.username);

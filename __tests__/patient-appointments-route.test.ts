@@ -43,6 +43,15 @@ describe("patient appointments projection GET", () => {
     expect(deps.owns).not.toHaveBeenCalled();
     expect(deps.full).not.toHaveBeenCalled();
   });
+  it("returns permission denial, not an expired session, for a live doctor whose patient read grant was withdrawn", async () => {
+    deps.user.mockResolvedValue({ isActive: true, partyId: 5, permissions: { canViewPatients: false, canViewAllPatients: true } });
+    const response = await get();
+    expect(response.status).toBe(403);
+    expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+    expect(deps.owns).not.toHaveBeenCalled();
+    expect(deps.read).not.toHaveBeenCalled();
+    expect(deps.full).not.toHaveBeenCalled();
+  });
   it("preserves a linked active doctor's explicit all-patients grant", async () => {
     deps.user.mockResolvedValue({ isActive: true, partyId: 5, permissions: { canViewAllPatients: true } });
     deps.owns.mockResolvedValue(false);

@@ -13,12 +13,15 @@ import {
   type ManagedStaffRole,
 } from "../lib/staff-role-permissions-catalog";
 import { STAFF_REVOCATION_KEYS_EXTENSION_SQL } from "../lib/staff-revocation-keys-extension-schema";
+import { STAFF_REVOCATION_GOVERNANCE_KEYS_SQL, STAFF_REVOCATION_GOVERNANCE_KEYS_MIGRATION } from "../lib/staff-revocation-governance-keys-schema";
+import { readFileSync } from "node:fs";
+import { checksumOf } from "../lib/migration-files";
 import { CASHIER_FINANCE_ACCESS, ACCOUNTANT_FINANCE_ACCESS } from "../lib/finance-permissions";
 
 const MANAGED_ROLES: ManagedStaffRole[] = ["doctor", "assistant", "cashier", "accountant", "admin"];
 
 describe("unified 6-role Classic↔Mini permissions catalog", () => {
-  it("maps every permission across all 6 roles to a valid module, actionKind, non-empty serverRoutes, and 0148 allowlist", () => {
+  it("maps every permission across all 6 roles to a valid module, actionKind, non-empty serverRoutes, and current revocation evidence allowlist", () => {
     const moduleIds = new Set(STAFF_ROLE_MODULES.map((m) => m.id));
     const allKeys = new Set<string>([
       ...RECEPTION_EDITOR_KEYS,
@@ -44,10 +47,29 @@ describe("unified 6-role Classic↔Mini permissions catalog", () => {
       }
     }
 
-    // Every single delegable key across all 6 roles MUST be present in migration 0170's CHECK allowlist.
+    // Every delegable key across all six roles MUST be present in the current 0174 CHECK.
     for (const key of allKeys) {
-      expect(STAFF_REVOCATION_KEYS_EXTENSION_SQL, `Key ${key} missing from 0170 STAFF_REVOCATION_KEYS_EXTENSION_SQL`).toContain(`'${key}'`);
+      expect(STAFF_REVOCATION_GOVERNANCE_KEYS_SQL, `Key ${key} missing from current 0174 revocation evidence CHECK`).toContain(`'${key}'`);
     }
+  });
+
+  it("keeps 0170 frozen and adds exactly the reviewed governance allowlist keys with identical SQL/runtime checksum", () => {
+    const migration = readFileSync(new URL("../migrations/0174_staff_revocation_evidence_governance_keys.sql", import.meta.url), "utf8");
+    expect(migration).toBe(STAFF_REVOCATION_GOVERNANCE_KEYS_SQL);
+    expect(STAFF_REVOCATION_GOVERNANCE_KEYS_MIGRATION.checksum).toBe(checksumOf(migration));
+    const keys = (sql: string) => [...sql.matchAll(/'([A-Za-z]+)'/g)].map(match => match[1]);
+    const previous = keys(STAFF_REVOCATION_KEYS_EXTENSION_SQL);
+    const current = keys(migration);
+    const expected = new Set<string>([
+      ...previous, ...RECEPTION_EDITOR_KEYS,
+      ...Object.keys(CASHIER_FINANCE_ACCESS), ...Object.keys(ACCOUNTANT_FINANCE_ACCESS),
+      ...MANAGED_ROLES.flatMap(role => ROLE_PERMISSION_SPECS[role].map(spec => spec.key)),
+    ]);
+    expect(previous).toHaveLength(79);
+    expect(current).toHaveLength(95);
+    expect(new Set(current)).toEqual(expected);
+    expect(migration).toContain("cardinality(revoked) BETWEEN 1 AND 120 AND array_position(revoked, NULL) IS NULL");
+    expect(readFileSync(new URL("../migrations/0170_staff_revocation_evidence_keys.sql", import.meta.url), "utf8")).toBe(STAFF_REVOCATION_KEYS_EXTENSION_SQL);
   });
 
   it("computes explicit origin state badges (inherited / explicit_grant / explicit_deny) accurately", () => {

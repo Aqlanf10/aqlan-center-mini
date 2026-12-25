@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const boundary = vi.hoisted(() => ({
   requireSession: vi.fn(), getAppointment: vi.fn(), canAccessPatient: vi.fn(),
   query: vi.fn(), ensureSchema: vi.fn(), markReminderSent: vi.fn(),
+  findUserByUsername: vi.fn(), doctorOwnsPatient: vi.fn(),
 }));
 vi.mock("@/lib/session", () => ({ requireSession: boundary.requireSession }));
 vi.mock("@/lib/patient-access", () => ({ canAccessPatient: boundary.canAccessPatient }));
@@ -19,9 +20,19 @@ const request = (body: unknown) => new Request("http://test.invalid/api/appointm
   method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
 });
 const patch = (...values: unknown[]) => PATCH(request({ action: "reminded", snapshot: values.length ? values[0] : snapshot }), { params: Promise.resolve({ id: "7" }) });
+function selectStaff(role: string) {
+  const session = { username: "synthetic-staff", role, userId: 3, partyId: role === "doctor" ? 5 : null };
+  boundary.requireSession.mockResolvedValue(session);
+  boundary.findUserByUsername.mockResolvedValue({
+    id: session.userId, username: session.username, role, isActive: true, partyId: session.partyId,
+    permissions: { canEditAppointments: true, canViewPatients: true, canViewAllPatients: role === "doctor" },
+  });
+  return session;
+}
 beforeEach(() => {
   vi.resetAllMocks();
-  boundary.requireSession.mockResolvedValue({ username: "synthetic-staff", role: "reception" });
+  selectStaff("reception");
+  boundary.doctorOwnsPatient.mockResolvedValue(true);
   boundary.getAppointment.mockResolvedValue({ id: 7, ...snapshot });
   boundary.canAccessPatient.mockResolvedValue(true);
   boundary.query.mockResolvedValue({ rowCount: 1 });
@@ -58,17 +69,27 @@ describe("bounded displayed reminder snapshot", () => {
 
 describe("manual reminder authorized conditional write", () => {
   it.each(["admin", "reception", "doctor"])("preserves the resource authorization chain for %s", async (role) => {
-    const session = { username: "synthetic-staff", role };
-    boundary.requireSession.mockResolvedValue(session);
+    const session = selectStaff(role);
     expect((await patch()).status).toBe(200);
     expect(boundary.getAppointment).toHaveBeenCalledExactlyOnceWith(7);
-    expect(boundary.canAccessPatient).toHaveBeenCalledExactlyOnceWith(session, 31);
+    if (role === "doctor") {
+      expect(boundary.doctorOwnsPatient).toHaveBeenCalledExactlyOnceWith(5, 31);
+      expect(boundary.canAccessPatient).not.toHaveBeenCalled();
+    } else expect(boundary.canAccessPatient).toHaveBeenCalledExactlyOnceWith(session, 31);
     expect(boundary.query.mock.calls[0][1][1]).toBe(31);
   });
 
   it("rejects a foreign patient before parsing any snapshot", async () => {
     boundary.canAccessPatient.mockResolvedValue(false);
     expect((await patch(null)).status).toBe(404);
+    expect(boundary.query).not.toHaveBeenCalled();
+  });
+
+  it("denies a doctor with all-patient read permission if the displayed patient is not theirs", async () => {
+    selectStaff("doctor");
+    boundary.doctorOwnsPatient.mockResolvedValue(false);
+    expect((await patch(null)).status).toBe(404);
+    expect(boundary.doctorOwnsPatient).toHaveBeenCalledExactlyOnceWith(5, 31);
     expect(boundary.query).not.toHaveBeenCalled();
   });
 

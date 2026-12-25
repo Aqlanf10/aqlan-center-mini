@@ -14,6 +14,7 @@ import { OWNER_CLINICIAN_BINDING_MIGRATION } from "./owner-clinician-binding-sch
 import { ORTHO_CEPH_SINGLE_CLINICIAN_MIGRATION } from "./ortho-ceph-single-clinician-schema";
 import { PATIENT_PORTAL_POLICIES_SQL, PATIENT_PORTAL_SECURITY_SQL } from "./patient-portal-security-schema";
 import { STAFF_REVOCATION_KEYS_EXTENSION_MIGRATION } from "./staff-revocation-keys-extension-schema";
+import { STAFF_REVOCATION_GOVERNANCE_KEYS_MIGRATION } from "./staff-revocation-governance-keys-schema";
 import { protectInventoryHistoryForReset } from "./inventory-domain/reset-protection";
 import { readInsuranceJournalEntries } from "./insurance-db";
 import { auditDoctorWrite, DoctorAuditUnavailable } from "./doctor-revocation-delivery";
@@ -2131,6 +2132,7 @@ export function ensureSchema(): Promise<void> {
         sql: PATIENT_PORTAL_POLICIES_SQL,
         checksum: checksumOf(PATIENT_PORTAL_POLICIES_SQL),
       },
+      STAFF_REVOCATION_GOVERNANCE_KEYS_MIGRATION,
     ]);
     await applyRuntimeMigrationFiles(getPool(), [{ version: "0067", name: "patient_appointment_history_index", filename: "0067_patient_appointment_history_index.sql", sql: PATIENT_APPOINTMENT_HISTORY_SQL, checksum: checksumOf(PATIENT_APPOINTMENT_HISTORY_SQL) }]);
 

@@ -12,6 +12,7 @@ import { DEFAULT_DOCTOR_PERMISSIONS } from "../lib/doctor-permissions";
 const hooks = vi.hoisted(() => ({
   values: [] as unknown[], cursor: 0, changed: false, username: "synthetic-doctor", role: "doctor",
   permissions: null as import("../lib/doctor-permissions").DoctorPermissions | null,
+  effectivePermissions: {} as Record<string,boolean>,
   effects: new Map<number, { deps?: readonly unknown[]; cleanup?: () => void; phase: "layout" | "passive" }>(),
   memos: new Map<number, { deps?: readonly unknown[]; value: unknown }>(),
   pending: [] as Array<() => void>,
@@ -65,7 +66,7 @@ vi.mock("react", async (original) => {
     },
   };
 });
-vi.mock("../components/SessionProvider", () => ({ useSession: () => ({ role: hooks.role, username: hooks.username, permissions: hooks.permissions }) }));
+vi.mock("../components/SessionProvider", () => ({ useSession: () => ({ role: hooks.role, username: hooks.username, permissions: hooks.permissions, effectivePermissions: hooks.effectivePermissions }) }));
 vi.mock("../components/SettingsProvider", () => ({ useSetting: () => "Synthetic quick phrase" }));
 vi.mock("../components/ToothPicker", () => ({ ToothField: () => null }));
 vi.mock("../components/PrescriptionModal", () => ({ PrescriptionModal: () => null }));
@@ -144,7 +145,7 @@ async function mount() { render(); await flush(); }
 function unmount() { hooks.effects.forEach((effect) => effect.cleanup?.()); hooks.effects.clear(); }
 beforeEach(() => {
   hooks.values = []; hooks.cursor = 0; hooks.changed = false; hooks.effects.clear(); hooks.memos.clear(); hooks.pending = [];
-  hooks.role = "doctor"; hooks.username = "synthetic-doctor"; hooks.permissions = null; vi.clearAllMocks(); currentVisitId = 91001; onSigned = vi.fn<() => void>();
+  hooks.role = "doctor"; hooks.username = "synthetic-doctor"; hooks.permissions = null; hooks.effectivePermissions = {}; vi.clearAllMocks(); currentVisitId = 91001; onSigned = vi.fn<() => void>();
   stored = new Map([[91001, visit(91001, "Visit A diagnosis")], [91002, visit(91002, "Visit B diagnosis")]]);
   reads = new Map(); extraReads = new Map(); pendingWrite = null; expectedPatientId = undefined; navigationGuard = null;
   fetchMock.mockImplementation(async (url: string, options?: RequestInit) => {
@@ -532,6 +533,19 @@ it("retires accepted snapshots and commands when permissions change under the sa
   expect(field("② التشخيص").props.value).toBe("Permission-scoped fresh read");
 });
 
+it("live clinical documentation revoke retires captured save and sign commands; regrant never revives them", async () => {
+  hooks.effectivePermissions = {canDocumentClinicalVisit:true};
+  await mount(); const oldSave = button("احفظ بلا توقيع");
+  await invoke(button("مراجعة وإنهاء الزيارة")); await flush();
+  const oldSign = find(node=>node.type==="button" && /وقّع|تأكيد إنهاء/.test(contents(node)));
+  const before = writes().length;
+  hooks.effectivePermissions={canDocumentClinicalVisit:false}; await flush();
+  await invoke(oldSave); await invoke(oldSign); expect(writes()).toHaveLength(before);
+  expect(nodes().some(node=>node.type==="button" && contents(node).includes("احفظ بلا توقيع"))).toBe(false);
+  hooks.effectivePermissions={canDocumentClinicalVisit:true}; await flush();
+  expect(button("احفظ بلا توقيع")).toBeDefined();
+  await invoke(oldSave); await invoke(oldSign); expect(writes()).toHaveLength(before);
+});
 it("does not apply A's delayed patient context after B's current context", async () => {
   const oldContext = deferred<Response>(); let contexts = 0;
   extraReads.set("/api/patients/92001", () => ++contexts === 1 ? oldContext.promise

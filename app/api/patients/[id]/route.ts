@@ -47,6 +47,9 @@ async function doctorBlocked(patientId: number, skipAllGrant = false): Promise<s
     // A second lookup must fail closed; never fall back to a stale signed party
     // association if the current account is missing, inactive or no longer linked.
     if (!user || !user.isActive) return "انتهت الجلسة. سجّل الدخول من جديد.";
+    if (!skipAllGrant && user.permissions?.canViewPatients === false) {
+      return "عرض ملفات المرضى مخفي عنك بحسب صلاحيتك.";
+    }
     const doctorPartyId = user.partyId;
     if (!doctorPartyId) {
       return "حساب الطبيب غير مرتبط بجهة سريرية معتمدة. تواصل مع إدارة المركز.";
@@ -93,7 +96,7 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
     );
   }
 
-  if ((session.role === "admin" || session.role === "doctor") && !(await hasLiveStaffRolePermission(session, "canViewPatients"))) {
+  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canViewPatients"))) {
     return staffRolePermissionDenied(session.role, "canViewPatients");
   }
   const blocked = await doctorBlocked(id);

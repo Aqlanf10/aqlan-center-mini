@@ -45,11 +45,40 @@ const baseline = [
   }
 ];
 const source = readFileSync("components/ClinicalVisit.tsx", "utf8");
+// Narrow, reviewed owner governance changes: require the existing live-grant
+// booleans before command admission, and reject an unsaved adjustment without
+// its separate grant. Normalize only these precise lines, not any guard,
+// request, writer, response handling, lock, or other callback dependency.
+function priorAuthority(label: string, slice: string) {
+  if (label !== "send" && label !== "sign") return slice;
+  expect(slice.indexOf("if (!canWrite || busy || !ownsVisit")).toBeGreaterThanOrEqual(0);
+  expect(slice.indexOf("if (!canWrite || busy || !ownsVisit")).toBeLessThan(slice.indexOf("const attempt = { owner }"));
+  if (label === "sign") {
+    const adjustment = slice.indexOf("if (orthoSession && visit?.ortho?.visitAdjustmentId === null && !canEditAdjustment)");
+    expect(adjustment).toBeGreaterThan(slice.indexOf("if (!canWrite || busy || !ownsVisit"));
+    expect(adjustment).toBeLessThan(slice.indexOf("const attempt = { owner }"));
+  }
+  const replacements = [
+    ["    if (!canWrite || busy || !ownsVisit", "    if (busy || !ownsVisit"],
+    [label === "send"
+      ? "  }, [canWrite, busy, ownsVisit, currentOwner, owner, visitId, load, orthoSession]);"
+      : "  }, [canWrite, canEditAdjustment, busy, ownsVisit, currentOwner, owner, visitId, expectedPatientId, load, onSigned, overrideReason, orthoSession, visit, noChargeAdjustment, noChargeReason, signReadSequence]);",
+     label === "send"
+      ? "  }, [busy, ownsVisit, currentOwner, owner, visitId, load, orthoSession]);"
+      : "  }, [busy, ownsVisit, currentOwner, owner, visitId, expectedPatientId, load, onSigned, overrideReason, orthoSession, visit, noChargeAdjustment, noChargeReason, signReadSequence]);"],
+    ...(label === "sign" ? [["    if (orthoSession && visit?.ortho?.visitAdjustmentId === null && !canEditAdjustment) { setError(\"صلاحية تسجيل شدّة التقويم غير مفعّلة لحسابك.\"); return; }\n", ""]] : []),
+  ];
+  for (const [current, prior] of replacements) {
+    expect(slice.split(current)).toHaveLength(2);
+    slice = slice.replace(current, prior);
+  }
+  return slice;
+}
 describe("actual visit workspace retains its authoritative contracts", () => {
-  it.each(baseline)("keeps $label byte-identical to its reviewed authority boundary", ({ start, end, sha }) => {
+  it.each(baseline)("keeps $label byte-identical except precisely reviewed live admission", ({ label, start, end, sha }) => {
     const from = source.indexOf(start); expect(from).toBeGreaterThan(-1);
     const to = source.indexOf(end, from); expect(to).toBeGreaterThan(from);
-    expect(createHash("sha256").update(source.slice(from, to)).digest("hex")).toBe(sha);
+    expect(createHash("sha256").update(priorAuthority(label, source.slice(from, to))).digest("hex")).toBe(sha);
   });
   it("preserves the previous load authority apart from two catalogue status notifications", () => {
     const from = source.indexOf("  const load = useCallback(");
@@ -68,7 +97,7 @@ describe("actual visit workspace retains its authoritative contracts", () => {
   it("changes only optimistic documentary verification within the original sign authority", () => {
     const from = source.indexOf("  const sign = useCallback(");
     const to = source.indexOf("  /** (VISIT-2) فتح ملف", from);
-    const sign = source.slice(from, to);
+    const sign = priorAuthority("sign", source.slice(from, to));
     const reviewedInsertion = ", invoiceReferenceState: undefined";
     expect(sign.split(reviewedInsertion)).toHaveLength(2);
     expect(createHash("sha256").update(sign.replace(reviewedInsertion, "")).digest("hex"))

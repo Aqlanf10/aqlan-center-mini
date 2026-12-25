@@ -140,6 +140,39 @@ describe("DOT-PF-01 real forms", () => {
     } finally { await f.context.close(); }
   });
 
+  it("live collection revocation prevents a new valid foreign-target command and regrant preserves the selected target", async () => {
+    const f = await open();
+    try {
+      await f.page.locator("#close").click();
+      await f.page.getByRole("dialog").waitFor({ state: "hidden" });
+      await f.page.locator("#reopen-foreign").click();
+      const amount = f.page.getByLabel("المبلغ", { exact: true });
+      const submitButton = f.page.getByRole("button", { name: "سجّل الدفعة واطبع السند", exact: true });
+      await expect.poll(async () => ({
+        invoice: await f.page.getByLabel("فاتورة الهدف", { exact: true }).inputValue(),
+        currency: await f.page.getByLabel("العملة", { exact: true }).inputValue(),
+        enabled: await amount.isEnabled(),
+      })).toEqual({ invoice: "202", currency: "SAR", enabled: true });
+      await amount.fill("50");
+      expect(await submitButton.isEnabled()).toBe(true);
+      await f.page.locator("#collection-access").click();
+      await expect.poll(() => submitButton.isDisabled()).toBe(true);
+      expect(await amount.isDisabled()).toBe(true);
+      await submitButton.evaluate(button => {
+        (button as HTMLButtonElement).click();
+        button.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+      });
+      expect((await snapshot(f.page)).requests).toEqual([]);
+      await f.page.locator("#collection-access").click();
+      await expect.poll(() => submitButton.isEnabled()).toBe(true);
+      await submitButton.click();
+      await expect.poll(async () => (await snapshot(f.page)).requests.length).toBe(1);
+      const request = (await snapshot(f.page)).requests[0];
+      expect(JSON.parse(request.body)).toMatchObject({ patientId: 101, invoiceId: "202", currency: "SAR", amount: "50" });
+      expect(request.key).toBeTruthy();
+    } finally { await f.context.close(); }
+  });
+
   it("correction cannot become a void after an invalid reply, including cancellation/remount", async () => {
     const f = await open();
     try {

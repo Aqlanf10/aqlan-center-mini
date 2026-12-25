@@ -5,7 +5,7 @@ import { PatientDiagnosis } from "../components/PatientDiagnosis";
 // Real component handlers/effects, synthetic hooks and transport. This is not a
 // browser/DOM test or an authorization substitute for the API/PG regressions.
 const hooks = vi.hoisted(() => ({
-  permissions: { canViewAllPatients: true } as Record<string, boolean>, loggedOut: false,
+  permissions: { canViewAllPatients: true } as Record<string, boolean>, effectivePermissions: {} as Record<string,boolean>, loggedOut: false,
   values: [] as unknown[], cursor: 0, changed: false, username: "synthetic-doctor", role: "doctor",
   effects: new Map<number, { deps?: readonly unknown[]; cleanup?: () => void; phase: "layout" | "passive" }>(),
   memos: new Map<number, { deps?: readonly unknown[]; value: unknown }>(),
@@ -67,7 +67,7 @@ vi.mock("react", async (original) => {
   };
 });
 
-vi.mock("../components/SessionProvider", () => ({ useSession: () => hooks.loggedOut ? null : ({ role: hooks.role, username: hooks.username, permissions: hooks.permissions }) }));
+vi.mock("../components/SessionProvider", () => ({ useSession: () => hooks.loggedOut ? null : ({ role: hooks.role, username: hooks.username, permissions: hooks.permissions, effectivePermissions:hooks.effectivePermissions }) }));
 type Element = ReactElement<Record<string, unknown>>;
 const nodes = (node: ReactNode): Element[] => Array.isArray(node) ? node.flatMap(nodes)
   : node && typeof node === "object" && "props" in node ? [node as Element, ...nodes((node as Element).props.children as ReactNode)] : [];
@@ -105,7 +105,7 @@ const canOpen = () => nodes(render()).some(n => n.type === "button" && text(n).s
 function unmount() { hooks.effects.forEach(effect => effect.cleanup?.()); hooks.effects.clear(); }
 beforeEach(() => {
   hooks.values = []; hooks.cursor = 0; hooks.changed = false; hooks.effects.clear(); hooks.memos.clear(); hooks.pending = [];
-  hooks.role = "doctor"; hooks.username = "synthetic-doctor"; hooks.permissions = { canViewAllPatients: true }; hooks.loggedOut = false; fetchMock.mockReset(); onError.mockReset();
+  hooks.role = "doctor"; hooks.username = "synthetic-doctor"; hooks.permissions = { canViewAllPatients: true }; hooks.effectivePermissions = {}; hooks.loggedOut = false; fetchMock.mockReset(); onError.mockReset();
   props = { patientId: 11, orthoCaseId: 21, onError };
   read = () => response({ diagnoses: [version()] }); write = () => response({ id: 52, version: 8 }, 201);
   fetchMock.mockImplementation((url: string, init?: RequestInit) => Promise.resolve(init?.method === "POST" ? write() : read(url)));
@@ -151,6 +151,18 @@ describe("case diagnosis read integrity", () => {
     expect(text(render())).toContain("هذا لا يعني عدم وجود تشخيص");
     hooks.permissions = { canViewAllPatients: true }; read = () => response({ diagnoses: [version({ content: { note: "Revalidated A" } })] });
     await ready(); expect(text(render())).toContain("Revalidated A"); await save(oldForm); expect(writes()).toHaveLength(0);
+  });
+  it("retires the draft on live documentation revoke, then hides history on patient-view revoke", async () => {
+    await ready(); invoke(button("+ تحديث")); const stale = form();
+    hooks.effectivePermissions = {canDocumentClinicalVisit:false, canViewPatients:true};
+    await ready(); expect(text(render())).toContain("Synthetic case A diagnosis"); expect(canOpen()).toBe(false);
+    await save(stale); expect(writes()).toHaveLength(0);
+    hooks.effectivePermissions = {canDocumentClinicalVisit:true, canViewPatients:false};
+    await ready(); expect(text(render())).not.toContain("Synthetic case A diagnosis");
+    expect(canOpen()).toBe(false);
+    hooks.effectivePermissions = {canDocumentClinicalVisit:true,canViewPatients:true};
+    await ready(); expect(canOpen()).toBe(true);
+    await save(stale); expect(writes()).toHaveLength(0);
   });
   it("masks ready records and disables retained writes on logout without another fetch", async () => {
     await ready(); invoke(button("+ تحديث")); const oldForm = form(), calls = fetchMock.mock.calls.length;
