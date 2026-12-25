@@ -27,8 +27,9 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     return NextResponse.json({ message: "خطط العلاج للإدارة والاستقبال." }, { status: 403 });
   }
 
-  // Financial consent is a distinct delegated action, not the ability to view an
-  // agreement or a clinical signature. Preserve the existing front-desk ceiling.
+  // Documenting the patient's plan agreement can create planned chart entries
+  // and optional installments. It is not a completed clinical procedure or
+  // clinical signature. Preserve the existing front-desk ceiling.
   for (const permission of ["canViewPlans", "canViewPatientPayments", "canRecordPlanConsent"]) {
     if (!(await hasLiveStaffRolePermission(session, permission))) return staffRolePermissionDenied(session.role, permission);
   }
