@@ -57,10 +57,12 @@ describe("actual clinical POST identity errors and combined-save boundary (DB-fr
     expect(boundary.recordAudit).not.toHaveBeenCalled();
   });
   it("keeps explicit doctor B when the visit doctor is A and saves notes in that same domain call", async () => {
-    expect((await post({ doctorId: 11, diagnosis: "Reviewed", procedures: [line] })).status).toBe(200);
+    expect((await post({ doctorId: 11, diagnosis: "Reviewed", procedures: [line],
+      auditActor: { actor: "forged", actorRole: "admin" } })).status).toBe(200);
     expect(boundary.saveClinicalNotes).not.toHaveBeenCalled();
     expect(boundary.setVisitProcedures).toHaveBeenCalledWith(expect.objectContaining({
-      visitId: 201, clinicalNotes: expect.objectContaining({ doctorId: 11, diagnosis: "Reviewed" }),
+      visitId: 201, clinicalNotes: expect.objectContaining({ doctorId: 11, diagnosis: "Reviewed",
+        auditActor: { actor: "synthetic-doctor", actorRole: "doctor" } }),
       procedures: [expect.objectContaining({ doctorId: 12 })],
     }));
   });
@@ -71,8 +73,12 @@ describe("actual clinical POST identity errors and combined-save boundary (DB-fr
     }));
   });
   it("retains standalone notes-only saves", async () => {
-    expect((await post({ doctorId: 11, diagnosis: "Notes only" })).status).toBe(200);
-    expect(boundary.saveClinicalNotes).toHaveBeenCalledWith(expect.objectContaining({ visitId: 201, diagnosis: "Notes only" }));
+    expect((await post({ doctorId: 11, diagnosis: "Notes only",
+      auditActor: { actor: "forged", actorRole: "admin" } })).status).toBe(200);
+    expect(boundary.saveClinicalNotes).toHaveBeenCalledWith(expect.objectContaining({ visitId: 201, diagnosis: "Notes only",
+      auditActor: { actor: "synthetic-doctor", actorRole: "doctor" } }));
+    // The route does not emit a separate best-effort audit. The domain owns the transaction.
+    expect(boundary.recordAudit).not.toHaveBeenCalled();
     expect(boundary.setVisitProcedures).not.toHaveBeenCalled();
   });
   it("keeps the signed-visit 409 for combined and note-only save races", async () => {
@@ -90,6 +96,9 @@ describe("actual clinical POST identity errors and combined-save boundary (DB-fr
   it("preserves assistant notes-only behavior and procedure-edit denial", async () => {
     boundary.requireSession.mockResolvedValue({ username: "synthetic-assistant", role: "assistant", partyId: 91 });
     expect((await post({ doctorId: 11, diagnosis: "Assistant note" })).status).toBe(200);
+    expect(boundary.saveClinicalNotes).toHaveBeenCalledWith(expect.objectContaining({
+      auditActor: { actor: "synthetic-assistant", actorRole: "assistant" },
+    }));
     boundary.saveClinicalNotes.mockClear();
     expect((await post({ doctorId: 11, procedures: [{ ...line, doctorId: 91 }] })).status).toBe(403);
     expect(boundary.saveClinicalNotes).not.toHaveBeenCalled();
@@ -102,6 +111,7 @@ describe("actual clinical POST identity errors and combined-save boundary (DB-fr
     expect((await post({ doctorId: 11, procedures: [line] })).status).toBe(401);
     expect(boundary.saveClinicalNotes).not.toHaveBeenCalled();
     expect(boundary.setVisitProcedures).not.toHaveBeenCalled();
+    expect(boundary.recordAudit).not.toHaveBeenCalled();
   });
   it("does not turn unrelated writer failures into identity conflicts", async () => {
     boundary.setVisitProcedures.mockRejectedValue(new Error("Synthetic unrelated storage failure"));

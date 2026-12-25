@@ -287,6 +287,8 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
       treatmentDone: text(source.treatmentDone),
       nextPlan: text(source.nextPlan, 500),
       doctorId: Number(source.doctorId) || null,
+      // Actor comes only from the authenticated session, never the posted draft.
+      auditActor: { actor: session.username, actorRole: session.role },
     };
 
     if (Array.isArray(source.procedures) && !assistant) {

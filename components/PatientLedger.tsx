@@ -470,7 +470,7 @@ export function PatientLedger({ receptionSchedules, receptionCanCollect, recepti
   if (receptionSchedules) {
     const held = !!(recovery || moneyRecoveries.get(recoveryKey) || historicalRecoveries.get(recoveryKey)
       || revisionRecoveries.get(recoveryKey) || reconciliationRecovery || maintenanceRecoveries.get(recoveryKey));
-    return <DebtRepaymentPanel key={scope} patientId={patientId} refreshKey={patientId} receptionCanCollect={receptionCanCollect} receptionCanPrintOwnReceipts={receptionCanPrintOwnReceipts} financialRecovery={financialRecovery}
+    return <DebtRepaymentPanel key={scope} patientId={patientId} refreshKey={bookingVersion ?? patientId} receptionCanCollect={receptionCanCollect} receptionCanPrintOwnReceipts={receptionCanPrintOwnReceipts} financialRecovery={financialRecovery}
       recovery={debtRecoveries.get(recoveryKey) ?? null} onRecoveryChange={changeDebtRecovery} onHold={ignoreDebtHold}
       enabled={session.role === "reception" && financialRecovery.ready && !held} onChanged={onClinicalChange ?? ignoreDebtHold} />;
   }

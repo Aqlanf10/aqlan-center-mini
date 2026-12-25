@@ -16,8 +16,15 @@ const output = resolve(".settings-ui-artifacts/unified-print");
 // Real Chromium/PDF witness for the shared renderer. Actual route data/privacy
 // tests remain separate; synthetic fixtures never read a clinic database.
 describe("unified document shared renderer: hosted browser/PDF", () => {
-  it.each([{ name: "short", rows: 4, logo: true }, { name: "long", rows: 100, logo: true }, { name: "missing-logo", rows: 4, logo: false }])("$name preserves RTL, readable money and all pages", async ({ name, rows, logo }) => {
-    const body = renderToStaticMarkup(<><PrintDocumentWatermark src={logo ? "/logo.png" : ""} /><div className="print-root"><div className="sheet sheet-a4" dir="rtl">
+  it.each([
+    { name: "short", rows: 4, logo: true, sheetClass: "sheet-a4", report: undefined, logoMm: 11 },
+    { name: "long", rows: 100, logo: true, sheetClass: "sheet-a4", report: undefined, logoMm: 11 },
+    { name: "missing-logo", rows: 4, logo: false, sheetClass: "sheet-a4", report: undefined, logoMm: 11 },
+    { name: "statement-current", rows: 4, logo: true, sheetClass: "sheet-a4 statement-sheet", report: undefined, logoMm: 22 },
+    { name: "statement-cutoff", rows: 100, logo: true, sheetClass: "sheet-report", report: "patient-statement", logoMm: 22 },
+    { name: "other-report", rows: 4, logo: true, sheetClass: "sheet-report", report: "daily", logoMm: 11 },
+  ])("$name preserves RTL, readable money and all pages", async ({ name, rows, logo, sheetClass, report, logoMm }) => {
+    const body = renderToStaticMarkup(<><PrintDocumentWatermark src={logo ? "/logo.png" : ""} /><div className="print-root"><div className={`sheet ${sheetClass}`} data-report={report} dir="rtl">
       <PrintHeader settings={settings} title="كشف صناعي متعدد العملات" />
       <PrintMetadata><div className="line"><span>المريض</span><strong>اسم صناعي طويل لاختبار التفاف الهوية</strong></div><div className="line"><span>رقم الملف</span><bdi>SYN-9001</bdi></div><div className="line"><span>الفترة</span><bdi>2031-01-01</bdi></div></PrintMetadata>
       <PrintTableFrame><table className="items"><thead><tr><th>ROW-ID</th><th>البيان</th><th className="num">AMOUNT</th></tr></thead><tbody>
@@ -26,12 +33,24 @@ describe("unified document shared renderer: hosted browser/PDF", () => {
     </div></div></>);
     const image = logo ? `data:image/png;base64,${readFileSync(resolve("public/logo.png")).toString("base64")}` : "data:image/png;base64,";
     const html = `<!doctype html><html lang="ar" dir="rtl"><style>${reset}${readFileSync(resolve("components/print-document.css"), "utf8")}${readFileSync(resolve("app/print/print.css"), "utf8")}</style><body>${body.replaceAll('src="/logo.png"', `src="${image}"`)}</body></html>`;
-    mkdirSync(output, { recursive: true }); const browser = await chromium.launch();
+    mkdirSync(output, { recursive: true }); const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE || undefined });
     try {
       const context = await browser.newContext({ viewport: { width: 794, height: 1123 }, locale: "ar-YE", serviceWorkers: "block" });
       await context.route("**/*", route => route.abort()); const page = await context.newPage(); await page.setContent(html);
       await page.evaluate(async () => { await document.fonts.ready; await Promise.all([...document.images].map(img => img.decode().catch(() => undefined))); });
+      const assertBrandLogo = async () => {
+        const size = await page.locator(".print-brand-header .print-logo").evaluate(image => {
+          const rect = image.getBoundingClientRect();
+          const paper = image.closest(".sheet")!.getBoundingClientRect();
+          return { width: rect.width, height: rect.height, center: (rect.left + rect.right - paper.left - paper.right) / 2 };
+        });
+        expect(size.width).toBeCloseTo(logoMm * 96 / 25.4, 1);
+        expect(size.height).toBeCloseTo(logoMm * 96 / 25.4, 1);
+        expect(Math.abs(size.center)).toBeLessThan(1);
+      };
+      await assertBrandLogo();
       await page.emulateMedia({ media: "print" });
+      await assertBrandLogo();
       const geometry = await page.evaluate(() => {
         const fields = [...document.querySelectorAll<HTMLElement>(".print-metadata > div")];
         const table = document.querySelector<HTMLElement>(".print-table-frame table")!;

@@ -17559,6 +17559,9 @@ export async function insertAuditRow(
       source.userAgent,
     ],
   );
+  if (input.action === "visit.draft_notes_update" && (result as QueryResult)?.rowCount !== 1) {
+    throw new Error("Visit draft-notes audit unavailable");
+  }
   if (input.action === "doctor.permissions.update" && (result as QueryResult)?.rowCount !== 1) {
     throw new DoctorAuditUnavailable();
   }
@@ -18509,17 +18512,62 @@ export async function saveClinicalNotes(input: {
   treatmentDone: string | null;
   nextPlan: string | null;
   doctorId: number | null;
+  /** Authenticated HTTP actor. Audit field names only, never clinical text. */
+  auditActor?: { actor: string; actorRole: string };
 }, client?: DbClient): Promise<boolean> {
-  if (!client) await ensureSchema();
+  if (!client) {
+    await ensureSchema();
+    if (input.auditActor) {
+      const tx = await getPool().connect();
+      try {
+        await tx.query("BEGIN");
+        const saved = await saveClinicalNotes(input, tx);
+        await tx.query(saved ? "COMMIT" : "ROLLBACK");
+        return saved;
+      } catch (error) {
+        await tx.query("ROLLBACK").catch(() => {});
+        throw error;
+      } finally {
+        tx.release();
+      }
+    }
+  }
+  const values = [input.visitId, input.chiefComplaint, input.examination, input.diagnosis,
+    input.treatmentDone, input.nextPlan, input.doctorId];
+  let changedFields: string[] = [];
+  // Combined notes/procedures uses its existing transaction. The locked read identifies
+  // the fields truly changed by this write, even when another draft writer was queued.
+  if (input.auditActor && client) {
+    const { rows: [before] } = await client.query<{ changed_fields: string[] }>(
+      `SELECT array_remove(ARRAY[
+         CASE WHEN chief_complaint IS DISTINCT FROM $2::text THEN 'chiefComplaint' END,
+         CASE WHEN examination IS DISTINCT FROM $3::text THEN 'examination' END,
+         CASE WHEN diagnosis IS DISTINCT FROM $4::text THEN 'diagnosis' END,
+         CASE WHEN treatment_done IS DISTINCT FROM $5::text THEN 'treatmentDone' END,
+         CASE WHEN next_plan IS DISTINCT FROM $6::text THEN 'nextPlan' END,
+         CASE WHEN doctor_id IS DISTINCT FROM COALESCE($7::int, doctor_id) THEN 'doctorId' END
+       ]::text[], NULL::text) AS changed_fields
+       FROM visits WHERE id = $1 AND signed_at IS NULL FOR UPDATE`,
+      values,
+    );
+    if (!before) return false;
+    changedFields = before.changed_fields;
+  }
   const { rowCount } = await (client ?? getPool()).query(
     `UPDATE visits SET chief_complaint = $2::text, examination = $3::text,
             diagnosis = $4::text, treatment_done = $5::text, next_plan = $6::text,
             doctor_id = COALESCE($7::int, doctor_id)
       WHERE id = $1 AND signed_at IS NULL`,
-    [input.visitId, input.chiefComplaint, input.examination, input.diagnosis,
-     input.treatmentDone, input.nextPlan, input.doctorId],
+    values,
   );
-  return (rowCount ?? 0) > 0;
+  if (!(rowCount ?? 0)) return false;
+  if (input.auditActor && client && changedFields.length) {
+    await insertAuditRow(client, {
+      ...input.auditActor, action: "visit.draft_notes_update", entity: "visit", entityId: input.visitId,
+      details: { الحقول_المعدلة: changedFields },
+    });
+  }
+  return true;
 }
 
 /** (P1-6) رفض سعر إجراءٍ لا يملك صاحبه سلطته — رسالةٌ عربية جاهزة للمستخدم. */
