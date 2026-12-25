@@ -183,7 +183,8 @@ export function CollectPaymentModal({
   const missingForeignTarget = currency !== base && !invoiceId && !planId && !openingCurrency;
 
   const submit = async (retry = false, review?: { observedReceiptIds: number[] }) => {
-    if (submittingRef.current || busy || !money.ready || (!retry && (!formReady || !isPositiveAmount))) return;
+    if (submittingRef.current) return;
+    if (busy || !money.ready || (!retry && (!formReady || !isPositiveAmount))) return;
     if (accessBlocked && !retry) {
       setError("تم سحب صلاحية التحصيل أو إخفاء وحدة المالية؛ لا يمكن بدء دفعة جديدة.");
       return;
