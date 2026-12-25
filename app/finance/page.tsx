@@ -625,7 +625,12 @@ function FinanceWorkspace() {
       <PageHeader
         title="الإدارة والرقابة المالية الطبية"
         subtitle={`${clinicName} — العمليات المالية — ${friendlyDateLong(today)}`}
-        links={financeLinks("/finance")}
+        links={financeLinks("/finance", session ? {
+          role: session.role,
+          isOwner: session.isOwner,
+          effectivePermissions: session.effectivePermissions,
+          financeAccess: session.permissions?.financeAccess,
+        } : null)}
       />
 
       {/* شريط التنقل بالركائز الأربع المعيارية للمركز */}

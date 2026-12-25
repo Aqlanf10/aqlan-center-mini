@@ -30,9 +30,31 @@ const TABLES: { key: string; label: string; dated: boolean; hint?: string }[] = 
 export default function ExportPage() {
   const session = useSession();
   const isVerifiedOwner = session?.isOwner === true && session?.role === "admin";
-  const canAccess =
+  const canExportPatients =
     session?.role === "admin" &&
     (isVerifiedOwner || session.effectivePermissions?.canExportData !== false);
+  const canExportAppointments =
+    session?.role === "admin" &&
+    (isVerifiedOwner || session.effectivePermissions?.canExportAppointments !== false);
+  const canExportVisits =
+    session?.role === "admin" &&
+    (isVerifiedOwner || session.effectivePermissions?.canExportVisits !== false);
+  const canExportReports =
+    session?.role === "admin" &&
+    (isVerifiedOwner || session.effectivePermissions?.canExportReports !== false);
+  const visibleTables = useMemo(
+    () =>
+      TABLES.filter((table) => {
+        if (table.key === "patients") return canExportPatients;
+        if (table.key === "appointments") return canExportAppointments;
+        if (table.key === "visits") return canExportVisits;
+        return canExportReports;
+      }),
+    [canExportPatients, canExportAppointments, canExportVisits, canExportReports],
+  );
+  const canAccess =
+    session?.role === "admin" &&
+    (isVerifiedOwner || canExportPatients || canExportAppointments || canExportVisits || canExportReports);
 
   const today = useMemo(() => clinicDateString(new Date(), CLINIC_ZONE_FALLBACK), []);
   const [from, setFrom] = useState(`${today.slice(0, 4)}-01-01`);
@@ -75,101 +97,109 @@ export default function ExportPage() {
 
       {/* النسخة الكاملة فوق كل شيء: هي وحدها التي تُعيد العيادة إن ضاع كل شيء.
           وملفات CSV تحتها للمراجعة — تُقرأ ولا تُستعاد. */}
-      <section className="mb-5 rounded-2xl border-2 border-navy-800 bg-white p-4" aria-label="نسخة كاملة">
-        <h2 className="text-sm font-extrabold">نسخة احتياطية كاملة</h2>
-        <p className="mt-1 mb-3 text-[11px] font-bold leading-5 text-slate-500">
-          المرضى والمواعيد والفواتير والسندات والدفاتر في ملف واحد. هذا هو الملف الذي
-          تُستعاد به العيادة لو ضاع كل شيء —
-          <span className="text-navy-800"> وملفات CSV تحته للقراءة لا للاستعادة.</span>
-        </p>
-        <a href="/api/backup"
-          className="block rounded-xl bg-navy-800 py-2.5 text-center text-sm font-extrabold text-white">
-          نزّل النسخة الكاملة الآن
-        </a>
-        <p className="mt-2 text-[11px] font-bold leading-5 text-slate-400">
-          خذها في نهاية كل يوم عمل. والملف يحمل بيانات كل مرضاك — احفظه في مكان تثق به.
-        </p>
-
-        {/*
-          * النسخة الموحّدة بملفٍّ واحد (من مستودع الوكيل الآخر): القاعدة والأشعة
-          * معًا في tar.gz واحد، والمفتاح (manifest.json) يُكتب أخيرًا — فالتنزيل
-          * المقطوع لا يستطيع أن يتنكّر كنسخةٍ كاملة. ومن نسي الأرشيف الثاني
-          * ظلّ أصلًا ينقصه — هنا لا ينقصه شيء.
-          */}
-        <div className="mt-3 rounded-xl border-2 border-emerald-600/40 bg-emerald-50/60 p-3">
-          <p className="text-xs font-extrabold text-emerald-900">
-            نسخة واحدة تُعِيد كل شيء — البيانات والأشعة معًا
+      {canExportPatients ? (
+        <section className="mb-5 rounded-2xl border-2 border-navy-800 bg-white p-4" aria-label="نسخة كاملة">
+          <h2 className="text-sm font-extrabold">نسخة احتياطية كاملة</h2>
+          <p className="mt-1 mb-3 text-[11px] font-bold leading-5 text-slate-500">
+            المرضى والمواعيد والفواتير والسندات والدفاتر في ملف واحد. هذا هو الملف الذي
+            تُستعاد به العيادة لو ضاع كل شيء —
+            <span className="text-navy-800"> وملفات CSV تحته للقراءة لا للاستعادة.</span>
           </p>
-          <p className="mt-1 mb-2 text-[11px] leading-5 text-slate-600">
-            ملف مضغوط واحد (tar.gz) يحمل قاعدة البيانات وكل أشعة المرضى ومستنداتهم،
-            وكل ملف يُتحقَّق منه بالبصمة قبل إدراجه. و«مفتاح» الملف يُكتب آخرًا — فلو
-            انقطع التنزيل في المنتصف عرفتَ أنّه ناقص قبل أن تبني عليه سلامةً. هذا
-            هو الملف الذي تُستعاد به العيادة كاملةً من ورقةٍ واحدة.
-          </p>
-          <a href="/api/backup/full"
-            className="block rounded-xl bg-emerald-600 py-2 text-center text-xs font-extrabold text-white hover:bg-emerald-700">
-            نزّل النسخة الموحّدة (بيانات + أشعّة) بملف واحد
+          <a href="/api/backup"
+            className="block rounded-xl bg-navy-800 py-2.5 text-center text-sm font-extrabold text-white">
+            نزّل النسخة الكاملة الآن
           </a>
-        </div>
-
-        {/*
-          * الصور خارج هذا الملف — ويُقال صراحةً.
-          *
-          * الأشعة على القرص لا في القاعدة (الدستور، المحظور ٨)، فنسخةُ القاعدة
-          * وحدها ليست نسخةً كاملة. وأسوأ من نقصها أن يظنّها صاحب العيادة كاملة،
-          * فيكتشف يوم الكارثة أن سنواتٍ من الأشعة ليست فيها.
-          */}
-        <div className="mt-3 rounded-xl border border-slate-200 bg-slate-50 p-3">
-          <p className="text-xs font-extrabold text-navy-800">
-            والأشعة ليست في الملف أعلاه — نزّلها معه
+          <p className="mt-2 text-[11px] font-bold leading-5 text-slate-400">
+            خذها في نهاية كل يوم عمل. والملف يحمل بيانات كل مرضاك — احفظه في مكان تثق به.
           </p>
-          <p className="mt-1 mb-2 text-[11px] leading-5 text-slate-500">
-            صور الأشعة والمستندات محفوظة على القرص لا داخل قاعدة البيانات، فلا تحملها
-            نسخة SQL. هذا أرشيفها — مجلّدٌ لكل مريض برقم ملفّه، يُفتح بـ 7-Zip أو
-            WinRAR بلا حاجة إلى البرنامج.
-          </p>
-          <a href="/api/backup/documents"
-            className="block rounded-xl border border-navy-800 bg-white py-2 text-center text-xs font-extrabold text-navy-800">
-            نزّل أرشيف الأشعة والمستندات
-          </a>
-        </div>
-      </section>
 
-      <h2 className="mb-2 text-sm font-extrabold">جداول CSV — للمراجعة في Excel</h2>
-
-      <div className="mb-4 flex flex-wrap gap-2">
-        <label className="min-w-[8rem] flex-1">
-          <span className="mb-1 block text-[11px] font-bold text-slate-500">من</span>
-          <input type="date" value={from} onChange={(event) => setFrom(event.target.value)}
-            className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm" />
-        </label>
-        <label className="min-w-[8rem] flex-1">
-          <span className="mb-1 block text-[11px] font-bold text-slate-500">إلى</span>
-          <input type="date" value={to} onChange={(event) => setTo(event.target.value)}
-            className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm" />
-        </label>
-      </div>
-
-      <ul className="space-y-2">
-        {TABLES.map((table) => (
-          <li key={table.key} className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-white p-3">
-            <div className="min-w-[9rem] flex-1">
-              <p className="text-sm font-extrabold">{table.label}</p>
-              <p className="text-[11px] text-slate-400">
-                {table.hint ?? (table.dated ? "ضمن المدى المحدد" : "")}
+          {/*
+            * النسخة الموحّدة بملفٍّ واحد (من مستودع الوكيل الآخر): القاعدة والأشعة
+            * معًا في tar.gz واحد، والمفتاح (manifest.json) يُكتب أخيرًا — فالتنزيل
+            * المقطوع لا يستطيع أن يتنكّر كنسخةٍ كاملة. ومن نسي الأرشيف الثاني
+            * ظلّ أصلًا ينقصه — هنا لا ينقصه شيء.
+            */}
+          {isVerifiedOwner ? (
+            <div className="mt-3 rounded-xl border-2 border-emerald-600/40 bg-emerald-50/60 p-3">
+              <p className="text-xs font-extrabold text-emerald-900">
+                نسخة واحدة تُعِيد كل شيء — البيانات والأشعة معًا
               </p>
+              <p className="mt-1 mb-2 text-[11px] leading-5 text-slate-600">
+                ملف مضغوط واحد (tar.gz) يحمل قاعدة البيانات وكل أشعة المرضى ومستنداتهم،
+                وكل ملف يُتحقَّق منه بالبصمة قبل إدراجه. و«مفتاح» الملف يُكتب آخرًا — فلو
+                انقطع التنزيل في المنتصف عرفتَ أنّه ناقص قبل أن تبني عليه سلامةً. هذا
+                هو الملف الذي تُستعاد به العيادة كاملةً من ورقةٍ واحدة.
+              </p>
+              <a href="/api/backup/full"
+                className="block rounded-xl bg-emerald-600 py-2 text-center text-xs font-extrabold text-white hover:bg-emerald-700">
+                نزّل النسخة الموحّدة (بيانات + أشعّة) بملف واحد
+              </a>
             </div>
-            {/* رابط لا زر: التنزيل يبدأ من المتصفّح مباشرة بلا جافاسكربت يجمع الملف
-                في الذاكرة، فلا ينهار على ملف كبير في هاتف. */}
-            <a
-              href={`/api/export?table=${table.key}&from=${from}&to=${to}`}
-              className="shrink-0 rounded-xl bg-navy-800 px-4 py-2 text-xs font-bold text-white"
-            >
-              نزّل CSV
+          ) : null}
+
+          {/*
+            * الصور خارج هذا الملف — ويُقال صراحةً.
+            *
+            * الأشعة على القرص لا في القاعدة (الدستور، المحظور ٨)، فنسخةُ القاعدة
+            * وحدها ليست نسخةً كاملة. وأسوأ من نقصها أن يظنّها صاحب العيادة كاملة،
+            * فيكتشف يوم الكارثة أن سنواتٍ من الأشعة ليست فيها.
+            */}
+          <div className="mt-3 rounded-xl border border-slate-200 bg-slate-50 p-3">
+            <p className="text-xs font-extrabold text-navy-800">
+              والأشعة ليست في الملف أعلاه — نزّلها معه
+            </p>
+            <p className="mt-1 mb-2 text-[11px] leading-5 text-slate-500">
+              صور الأشعة والمستندات محفوظة على القرص لا داخل قاعدة البيانات، فلا تحملها
+              نسخة SQL. هذا أرشيفها — مجلّدٌ لكل مريض برقم ملفّه، يُفتح بـ 7-Zip أو
+              WinRAR بلا حاجة إلى البرنامج.
+            </p>
+            <a href="/api/backup/documents"
+              className="block rounded-xl border border-navy-800 bg-white py-2 text-center text-xs font-extrabold text-navy-800">
+              نزّل أرشيف الأشعة والمستندات
             </a>
-          </li>
-        ))}
-      </ul>
+          </div>
+        </section>
+      ) : null}
+
+      {visibleTables.length > 0 ? (
+        <>
+          <h2 className="mb-2 text-sm font-extrabold">جداول CSV — للمراجعة في Excel</h2>
+
+          <div className="mb-4 flex flex-wrap gap-2">
+            <label className="min-w-[8rem] flex-1">
+              <span className="mb-1 block text-[11px] font-bold text-slate-500">من</span>
+              <input type="date" value={from} onChange={(event) => setFrom(event.target.value)}
+                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm" />
+            </label>
+            <label className="min-w-[8rem] flex-1">
+              <span className="mb-1 block text-[11px] font-bold text-slate-500">إلى</span>
+              <input type="date" value={to} onChange={(event) => setTo(event.target.value)}
+                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm" />
+            </label>
+          </div>
+
+          <ul className="space-y-2">
+            {visibleTables.map((table) => (
+              <li key={table.key} className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-white p-3">
+                <div className="min-w-[9rem] flex-1">
+                  <p className="text-sm font-extrabold">{table.label}</p>
+                  <p className="text-[11px] text-slate-400">
+                    {table.hint ?? (table.dated ? "ضمن المدى المحدد" : "")}
+                  </p>
+                </div>
+                {/* رابط لا زر: التنزيل يبدأ من المتصفّح مباشرة بلا جافاسكربت يجمع الملف
+                    في الذاكرة، فلا ينهار على ملف كبير في هاتف. */}
+                <a
+                  href={`/api/export?table=${table.key}&from=${from}&to=${to}`}
+                  className="shrink-0 rounded-xl bg-navy-800 px-4 py-2 text-xs font-bold text-white"
+                >
+                  نزّل CSV
+                </a>
+              </li>
+            ))}
+          </ul>
+        </>
+      ) : null}
 
       <div className="mt-5 rounded-2xl border border-amber-200 bg-amber-50 p-4">
         <p className="text-sm font-bold text-amber-900">احفظ النسخة خارج الجهاز</p>

@@ -34,7 +34,9 @@ const dayOf = (iso: string) => new Intl.DateTimeFormat("en-CA", { timeZone: ZONE
 export function ProviderBlocksPanel({ date, onChanged }: { date: string; onChanged?: () => void }) {
   const uid = useId();
   const session = useSession();
-  const canManage = session?.role === "admin" && session?.effectivePermissions?.canManageProviderBlocks !== false;
+  const canManage =
+    session?.role === "admin" &&
+    (session?.isOwner === true || session?.effectivePermissions?.canManageProviderBlocks !== false);
   const [panel, setPanel] = useState<Panel | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
@@ -59,7 +61,7 @@ export function ProviderBlocksPanel({ date, onChanged }: { date: string; onChang
       } catch { if (!cancelled) setError("تعذّر الاتصال بالخادم."); }
     })();
     return () => { cancelled = true; };
-  }, [date, version, session?.effectivePermissions?.canViewAllAppointments, session?.effectivePermissions?.canManageProviderBlocks]);
+  }, [date, version, session?.isOwner, session?.effectivePermissions?.canViewAllAppointments, session?.effectivePermissions?.canManageProviderBlocks]);
 
   async function create() {
     if (!canManage || busy || !doctor || !reason.trim()) return;
