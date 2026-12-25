@@ -22,12 +22,12 @@ export async function GET() {
     return NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
   }
   if (session.role === "admin") {
-    const [canViewSettings, canViewClinicFinance] = await Promise.all([
-      hasLiveStaffRolePermission(session, "canViewSettings"),
+    const [canEditFinanceSettings, canViewClinicFinance] = await Promise.all([
+      hasLiveStaffRolePermission(session, "canEditFinanceSettings"),
       hasLiveStaffRolePermission(session, "canViewClinicFinance"),
     ]);
-    if (!canViewSettings && !canViewClinicFinance) {
-      return staffRolePermissionDenied(session.role, "canViewSettings");
+    if (!canEditFinanceSettings && !canViewClinicFinance) {
+      return staffRolePermissionDenied(session.role, "canViewClinicFinance");
     }
   } else if (session.role === "doctor") {
     const [canViewSettings, user] = await Promise.all([

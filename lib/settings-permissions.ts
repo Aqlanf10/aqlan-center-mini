@@ -88,11 +88,37 @@ const BASIC_SETTING_CATEGORIES: ReadonlySet<SettingCategory> = new Set([
   "patient_workflow", "reception", "branding",
 ]);
 
+export const SETTINGS_READER_GRANT_KEYS = [
+  "canViewClinicFinance", "canEditFinanceSettings",
+  "canEditOperationalSettings", "canExportData", "canManageUsers",
+] as const;
+export type SettingsReaderGrantKey = typeof SETTINGS_READER_GRANT_KEYS[number];
+export type SettingsReaderGrants = Readonly<Partial<Record<SettingsReaderGrantKey, boolean>>>;
+
+/** The live server supplies all flags; omitted flags only preserve the
+ * pre-existing admin UI baseline for legacy snapshots. */
 export function canReadSettingDefinition(
   role: string | null | undefined,
   definition: SettingDefinition,
+  grants: SettingsReaderGrants = {},
 ): boolean {
-  if (role === "admin") return true;
+  if (role === "admin") {
+    const can = (key: SettingsReaderGrantKey) => grants[key] !== false;
+    if (definition.category === "finance") {
+      if (definition.sensitivity === "secret") return can("canEditFinanceSettings");
+      return can("canEditFinanceSettings") || can("canViewClinicFinance");
+    }
+    if (definition.category === "backup") {
+      return can("canExportData") && (definition.sensitivity !== "secret" || can("canEditOperationalSettings"));
+    }
+    if (definition.category === "staff") return can("canManageUsers") || can("canEditOperationalSettings");
+    if (definition.category === "integrations" || definition.category === "feature_flags" ||
+        definition.category === "system" || definition.sensitivity === "secret" ||
+        definition.key === "clinic.login_photo_asset" || definition.key === "clinic.login_photo_visible") {
+      return can("canEditOperationalSettings");
+    }
+    return true;
+  }
   if (role !== "reception" && role !== "doctor") return false;
   if (definition.sensitivity === "secret") return false;
   if (definition.key === "clinic.login_photo_asset" || definition.key === "clinic.login_photo_visible") return false;

@@ -91,8 +91,12 @@ export default async function RootLayout({ children }: { children: React.ReactNo
     user = foundUser;
     isOwner = ownerAuth?.isVerifiedOwner === true;
   }
-  const effectiveAccess = session
-    ? resolveEffectiveStaffAccess(user, user?.role ?? session.role, isOwner)
+  // Do not bootstrap a role-wide default access snapshot if the second
+  // live row lookup fails or races an account change. The client can recover
+  // via the authenticated /api/auth/me endpoint when the row is available.
+  const liveUser = session && user?.isActive && user.id === session.userId && user.role === session.role ? user : null;
+  const effectiveAccess = liveUser
+    ? resolveEffectiveStaffAccess(liveUser, liveUser.role, isOwner)
     : null;
 
   return (
@@ -102,14 +106,14 @@ export default async function RootLayout({ children }: { children: React.ReactNo
         <SettingsProvider value={publicSettings}>
           <SessionProvider
             value={
-              session
+              session && liveUser
                 ? {
                     username: session.username,
                     role: session.role,
-                    displayName: user?.displayName || session.username,
+                    displayName: liveUser.displayName || session.username,
                     isOwner,
-                    doctorPartyId: user?.partyId ?? session.partyId ?? null,
-                    permissions: user?.permissions || null,
+                    doctorPartyId: liveUser.partyId ?? null,
+                    permissions: liveUser.permissions || null,
                     effectivePermissions: effectiveAccess?.effectivePermissions,
                     moduleVisibility: effectiveAccess?.moduleVisibility,
                   }

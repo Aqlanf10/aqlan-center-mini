@@ -1226,7 +1226,7 @@ async function main() {
           (await api(deskCookie, "/api/inventory")).status === 403 &&
           (await api(peerCookie, "/api/patients")).status === 200,
         "Granted peer immediately allowed /api/inventory while peer receptionist stays denied (403) and patients route keeps working");
-        console.log("✓ Central reception 31-key parity: opt-in admin defaults, search, prerequisite guard, explicit grant, reload persistence, live peer isolation");
+        console.log("✓ Central reception 37-key parity: opt-in admin defaults, search, prerequisite guard, explicit grant, reload persistence, live peer isolation");
 
         // Verified-Owner UI parity proof for non-owner admin via RolePermissionsEditor
         const scopedAdminUser = `b2.admin.${suffix}`;
@@ -1333,6 +1333,101 @@ async function main() {
           await verification.end();
         }
         console.log("✓ Central reception: two distinct audit histories, peer isolation, real collection and issuer-only print");
+        // The actual verified-owner panel and two real signed reception sessions.
+        // Slow access polling must finish instead of being aborted every 4s.
+        await aqlanPage.getByRole("tab", { name: "الصلاحيات", exact: true }).click();
+        const selectReception = async (username, name) => {
+          await aqlanPage.getByLabel("اختر الموظف").fill(username);
+          await aqlanPage.getByRole("button", { name }).click();
+        };
+        const settingsGrant = async (id, enabled) => {
+          const checkbox = aqlanPage.locator("#reception-perm-canViewSettings");
+          await checkbox.waitFor({ state: "visible" });
+          if ((await checkbox.isChecked()) === enabled) return;
+          await checkbox.setChecked(enabled);
+          await aqlanPage.locator("#permission-change-reason").fill("تحقق حي لصلاحية قراءة الإعدادات الأساسية");
+          const [response] = await Promise.all([
+            aqlanPage.waitForResponse(r => new URL(r.url()).pathname === `/api/staff-access/${id}` && r.request().method() === "PATCH"),
+            aqlanPage.getByRole("button", { name: "حفظ الأذونات", exact: true }).click(),
+          ]);
+          assert(response.status() === 200, "Real owner saves settings grant");
+          await aqlanPage.getByText("حُفظت الأذونات وسُجّل التغيير.", { exact: true }).waitFor();
+        };
+        await selectReception(peerUsername, new RegExp(peerName));
+        await settingsGrant(peerId, true);
+        await selectReception("desk.staff", /^موظف الاستقبال/);
+        await settingsGrant(3, true);
+        const livePeerPage = await peerCtx.newPage();
+        await livePeerPage.setViewportSize({ width: 390, height: 844 });
+        const delayedAccess = async (route) => {
+          // Delay the actual request (not a fabricated snapshot); this keeps
+          // the same server/session and exercises the 4s polling race.
+          await new Promise(resolve => setTimeout(resolve, 5_300));
+          await route.continue().catch(() => {});
+        };
+        const slowUnread = "**/api/messages?unread=1";
+        const slowMe = "**/api/auth/me";
+        try {
+          await livePeerPage.goto(`${baseUrl}/settings`);
+          await livePeerPage.getByText("عرض للقراءة فقط حسب صلاحيات حسابك.").waitFor();
+          await deskPage.goto(`${baseUrl}/settings`);
+          await deskPage.getByText("عرض للقراءة فقط حسب صلاحيات حسابك.").waitFor();
+          await deskPage.route(slowUnread, delayedAccess);
+          await deskPage.route(slowMe, delayedAccess);
+          const settingsNavigation = 'a[href="/settings"]';
+          const blocked = deskPage.getByTestId("module-visibility-blocked");
+          const visibilityPath = "/api/staff-access/3/module-visibility";
+          const targetVisibility = await api(aqlanCookie, visibilityPath);
+          const peerVisibility = await api(aqlanCookie, `${peerPath}/module-visibility`);
+          assert(targetVisibility.status === 200 && peerVisibility.status === 200, "Owner may inspect both visibility records");
+          const toggleVisibility = async (enabled) => {
+            const checkbox = aqlanPage.getByLabel("إظهار وحدة الإعدادات", { exact: true });
+            await checkbox.waitFor({ state: "visible" });
+            await checkbox.setChecked(enabled);
+            await aqlanPage.locator("#module-visibility-reason-3").fill("تحقق حي لإظهار أو إخفاء الإعدادات دون تعديل منح العمليات");
+            const [response] = await Promise.all([
+              aqlanPage.waitForResponse(r => new URL(r.url()).pathname === visibilityPath && r.request().method() === "PATCH"),
+              aqlanPage.getByRole("button", { name: "حفظ إظهار الوحدات", exact: true }).click(),
+            ]);
+            assert(response.status() === 200, "Verified owner saves one visibility key");
+            await aqlanPage.getByText("حُفظت اختيارات إظهار وإخفاء الوحدات وتنعكس فورًا في قائمة الكمبيوتر والجوال.", { exact: true }).waitFor();
+          };
+          await toggleVisibility(false);
+          await deskPage.bringToFront();
+          await blocked.waitFor({ state: "visible", timeout: 35_000 });
+          assert(new URL(deskPage.url()).pathname === "/settings", "No reload or redirect required to hide an already-open settings page");
+          assert(await deskPage.locator(settingsNavigation).count() === 0, "Hidden settings removed from staff navigation");
+          assert((await api(deskCookie, "/api/settings")).status === 200, "Visibility alone does not revoke server authority");
+          assert((await api(peerCookie, "/api/settings")).status === 200 &&
+            await livePeerPage.getByText("عرض للقراءة فقط حسب صلاحيات حسابك.").isVisible(), "Fast peer remains visible and authorized");
+          // Only after proving live hiding, verify the persisted state in
+          // the same signed session on the narrow RTL layout and direct URL.
+          await deskPage.setViewportSize({ width: 390, height: 844 });
+          await deskPage.reload();
+          await blocked.waitFor({ state: "visible", timeout: 35_000 });
+          assert(await deskPage.locator(settingsNavigation).count() === 0, "Persisted mobile direct page remains hidden without affecting server read");
+          await settingsGrant(3, false);
+          assert((await api(deskCookie, "/api/settings")).status === 403, "Actual view grant revocation is immediate on server");
+          await toggleVisibility(true);
+          await deskPage.bringToFront();
+          await blocked.waitFor({ state: "visible", timeout: 35_000 });
+          assert((await api(deskCookie, "/api/settings")).status === 403, "Showing navigation never grants a denied operation");
+          await settingsGrant(3, true);
+          await deskPage.bringToFront();
+          await deskPage.getByText("عرض للقراءة فقط حسب صلاحيات حسابك.").waitFor({ timeout: 35_000 });
+          const peerVisibilityAfter = await api(aqlanCookie, `${peerPath}/module-visibility`);
+          assert(peerVisibilityAfter.json.staff.revision === peerVisibility.json.staff.revision && (await api(peerCookie, "/api/settings")).status === 200,
+            "Peer visibility and access unchanged throughout target hide/revoke/show/restore");
+          const visibilityAudit = await api(aqlanCookie, `${visibilityPath}?view=audit`);
+          assert(visibilityAudit.status === 200 && visibilityAudit.json.audit.some(e => e.actor === "dr.aqlan" && e.changes.settings === false) &&
+            visibilityAudit.json.audit.some(e => e.actor === "dr.aqlan" && e.changes.settings === true), "Visibility hide/show independently audited by owner");
+          console.log("✓ Actual owner control: slow >4s open Reception page hides live, user grant separate, independent fast peer, restore and audit");
+        } finally {
+          await deskPage.setViewportSize({ width: 1280, height: 900 });
+          await deskPage.unroute(slowUnread, delayedAccess);
+          await deskPage.unroute(slowMe, delayedAccess);
+          await livePeerPage.close();
+        }
       } finally {
         await peerCtx.close();
       }

@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { LoginPhotoEditor } from "@/components/settings/LoginPhotoEditor";
 import { LOGIN_PHOTO_KEYS } from "@/lib/login-photo";
 import { DisplayVoicePreview } from "@/components/settings/DisplayVoicePreview";
@@ -24,7 +24,7 @@ import {
   type SettingCategory,
   type SettingDefinition,
 } from "@/lib/settings-definitions";
-import { canManageCategory, roleCan } from "@/lib/settings-permissions";
+import { canManageCategory, canReadSettingDefinition, roleCan, SETTINGS_READER_GRANT_KEYS } from "@/lib/settings-permissions";
 import {
   formatSettingValue,
   isDefaultSettingValue,
@@ -195,21 +195,33 @@ export default function SettingsPage() {
   const session = useSession();
   const [selectedCategory, setSelectedCategory] = useState<SettingCategory>("general");
   const [snapshot, setSnapshot] = useState<SettingsSnapshot>({ values: {}, versions: {}, secrets: {} });
-  // Only render fields the server actually returned; never reconstruct
-  // hidden administrative settings from public default definitions.
+  const [role, setRole] = useState<string | null>(null);
+  const [displayName, setDisplayName] = useState<string | null>(null);
+  const [meIsOwner, setMeIsOwner] = useState<boolean>(false);
+  const [meEffectivePermissions, setMeEffectivePermissions] = useState<Record<string, boolean> | null>(null);
+  // Use the live access snapshot for the render; an old response cannot show
+  // sensitive settings after permission withdrawal.
+  const effectiveRole = session?.role ?? role;
+  const isAdminRole = effectiveRole === "admin";
+  const isVerifiedOwner = (session?.isOwner === true || (session?.isOwner === undefined && meIsOwner)) && isAdminRole;
+  const effectivePerms = session?.effectivePermissions ?? meEffectivePermissions;
+  const readerGrants = useMemo(
+    () => Object.fromEntries(SETTINGS_READER_GRANT_KEYS.map((key) => [key, isVerifiedOwner || effectivePerms?.[key] !== false])),
+    [isVerifiedOwner, effectivePerms],
+  );
+  const readerPolicy = JSON.stringify([effectiveRole, readerGrants]);
   const allowedDefinitionKeys = useMemo(
-    () => new Set([...Object.keys(snapshot.values), ...Object.keys(snapshot.secrets)]),
-    [snapshot.values, snapshot.secrets],
+    () => new Set(searchDefinitions("").filter((definition) =>
+      (Object.hasOwn(snapshot.values, definition.key) || Object.hasOwn(snapshot.secrets, definition.key)) &&
+      canReadSettingDefinition(effectiveRole, definition, readerGrants)
+    ).map((definition) => definition.key)),
+    [snapshot.values, snapshot.secrets, effectiveRole, readerGrants],
   );
   const categories = useMemo(
     () => visibleCategories().filter((category) =>
       definitionsInCategory(category).some((definition) => allowedDefinitionKeys.has(definition.key))),
     [allowedDefinitionKeys],
   );
-  const [role, setRole] = useState<string | null>(null);
-  const [displayName, setDisplayName] = useState<string | null>(null);
-  const [meIsOwner, setMeIsOwner] = useState<boolean>(false);
-  const [meEffectivePermissions, setMeEffectivePermissions] = useState<Record<string, boolean> | null>(null);
   const [accessDenied, setAccessDenied] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [categoriesOpen, setCategoriesOpen] = useState(false);
@@ -235,7 +247,9 @@ export default function SettingsPage() {
     return parseSettingsPayload(payload);
   }, []);
 
+  const loadEpoch = useRef(0);
   const load = useCallback(async () => {
+    const epoch = ++loadEpoch.current;
     setLoading(true);
     setAccessDenied(null);
     try {
@@ -247,6 +261,7 @@ export default function SettingsPage() {
         readJson(settingsResponse),
         readJson(meResponse) as Promise<MePayload>,
       ]);
+      if (epoch !== loadEpoch.current) return;
       if (meResponse.ok) {
         setRole(typeof me.role === "string" ? me.role : null);
         setDisplayName(typeof me.displayName === "string" ? me.displayName : null);
@@ -275,13 +290,17 @@ export default function SettingsPage() {
       setSnapshot(parseSettingsPayload(settingsPayload));
       setError(null);
     } catch (loadError) {
-      setError(loadError instanceof Error ? loadError.message : "تعذّر تحميل الإعدادات.");
+      if (epoch === loadEpoch.current) setError(loadError instanceof Error ? loadError.message : "تعذّر تحميل الإعدادات.");
     } finally {
-      setLoading(false);
+      if (epoch === loadEpoch.current) setLoading(false);
     }
   }, []);
 
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => { void load(); }, [load, readerPolicy]);
+
+  useEffect(() => {
+    if (categories.length && !categories.includes(selectedCategory)) setSelectedCategory(categories[0]!);
+  }, [categories, selectedCategory]);
 
   const searchResults = useMemo(() => {
     if (!query.trim()) {
@@ -400,11 +419,6 @@ export default function SettingsPage() {
     }
   }, [backupRunning]);
 
-  const effectiveRole = session?.role ?? role;
-  const isAdminRole = effectiveRole === "admin";
-  const isVerifiedOwner = (session?.isOwner === true || (session?.isOwner === undefined && meIsOwner)) && isAdminRole;
-  const effectivePerms = session?.effectivePermissions ?? meEffectivePermissions;
-
   const hasPerm = useCallback(
     (key: string, fallback = false) => {
       if (isVerifiedOwner) return true;
@@ -441,6 +455,12 @@ export default function SettingsPage() {
     },
     [effectiveRole, canEditFinance, canEditOperational],
   );
+
+  useEffect(() => {
+    if (editor && (!allowedDefinitionKeys.has(editor.definition.key) || !canEditCategory(editor.definition.category))) {
+      setEditor(null);
+    }
+  }, [editor, allowedDefinitionKeys, canEditCategory]);
 
   const canViewHistory =
     isAdminRole && roleCan(effectiveRole, "settings.view_history") && canViewSettings && canViewAudit;

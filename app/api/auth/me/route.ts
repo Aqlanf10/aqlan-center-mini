@@ -20,13 +20,28 @@ export async function GET() {
     );
   }
 
-  const [user, ownerAuth] = await Promise.all([
-    findUserByUsername(session.username).catch(() => null),
-    evaluateOwnerAuthorityForSession(session),
-  ]);
+  // The first authenticated lookup can succeed while a later access-row read
+  // fails. Never substitute role defaults for an unavailable live grant row.
+  let live;
+  try {
+    live = await Promise.all([
+      findUserByUsername(session.username),
+      evaluateOwnerAuthorityForSession(session),
+    ] as const);
+  } catch {
+    return NextResponse.json({ message: "تعذّر التحقق من صلاحيات الجلسة الآن." }, { status: 503, headers: NO_STORE_HEADERS });
+  }
+  const [user, ownerAuth] = live;
+  if (!user) {
+    return NextResponse.json({ message: "تعذّر التحقق من صلاحيات الجلسة الآن." }, { status: 503, headers: NO_STORE_HEADERS });
+  }
+  if (!user.isActive || user.id !== session.userId || user.role !== session.role) {
+    return NextResponse.json({ message: "غير مسجل الدخول." }, { status: 401, headers: NO_STORE_HEADERS });
+  }
 
-  const role = user?.role ?? session.role;
-  const doctorPartyId = user?.partyId ?? session.partyId ?? null;
+  const role = user.role;
+  // A deliberately unlinked identity remains null, never the old token claim.
+  const doctorPartyId = user.partyId ?? null;
   const capability = clinicalCapabilityOf({
     role,
     doctorPartyId,
@@ -35,20 +50,20 @@ export async function GET() {
 
   return NextResponse.json(
     {
-      username: user?.username ?? session.username,
-      displayName: user?.displayName ?? session.username,
+      username: user.username,
+      displayName: user.displayName ?? session.username,
       role,
       isOwner: ownerAuth.isVerifiedOwner,
       ownerBindingState: ownerAuth.state,
-      id: user?.id,
-      specialty: user?.specialty,
-      branch: user?.branch,
+      id: user.id,
+      specialty: user.specialty,
+      branch: user.branch,
       doctorPartyId,
       clinicalCapability: capability.ok,
-      permissions: user?.permissions,
+      permissions: user.permissions,
       effectivePermissions: access.effectivePermissions,
       moduleVisibility: access.moduleVisibility,
-      commissionConfig: user?.commissionConfig,
+      commissionConfig: user.commissionConfig,
     },
     { headers: NO_STORE_HEADERS },
   );

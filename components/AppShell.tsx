@@ -77,7 +77,7 @@ function matchesPrefix(path: string, prefix: string): boolean {
  * مسارات الدخول/الحساب/البوابة/الطباعة و`/settings/owner-setup` مستقلة.
  * إخفاء واجهة الوحدة لا يغيّر حراسة عمليات الخادم المفردة.
  */
-function routeModuleKeyForPath(pathname: string): ModuleVisibilityKey | null {
+function routeModuleKeyForPath(pathname: string, role?: string): ModuleVisibilityKey | null {
   const path = pathname === "/" ? "/" : pathname.replace(/\/+$/, "");
   if (
     matchesPrefix(path, "/login") ||
@@ -93,6 +93,9 @@ function routeModuleKeyForPath(pathname: string): ModuleVisibilityKey | null {
     return null;
   }
   if (matchesPrefix(path, "/settings")) return "settings";
+  // Supplier finance is an accountant finance reference; the stock module
+  // itself remains outside that role.
+  if (role === "accountant" && matchesPrefix(path, "/inventory/suppliers")) return "finance";
   if (matchesPrefix(path, "/inventory")) return "inventory";
   if (matchesPrefix(path, "/hr")) return "hr";
   if (matchesPrefix(path, "/lab")) return "lab";
@@ -503,7 +506,7 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
     return <LoginPage />;
   }
 
-  const routeModuleKey = routeModuleKeyForPath(pathname);
+  const routeModuleKey = routeModuleKeyForPath(pathname, session.role);
   const specializedSettingsGrant: Record<string, string> = {
     "/settings/users": "canManageUsers",
     "/settings/audit": "canViewAudit",
@@ -533,7 +536,7 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
       ((routeModuleKey === "settings" || routeModuleKey === "messages" || routeModuleKey === "today") &&
         !isModuleVisibleInNav(routeModuleKey, navCtx)));
   const blockedModuleLabel = routeModuleKey ? MODULE_VISIBILITY_SPEC_MAP[routeModuleKey].labelAr : "هذه الوحدة";
-  const fallbackHomeHref = nav.find((item) => routeModuleKeyForPath(item.href) !== routeModuleKey)?.href ?? "/account";
+  const fallbackHomeHref = nav.find((item) => routeModuleKeyForPath(item.href, session.role) !== routeModuleKey)?.href ?? "/account";
 
   const signOut = async () => {
     await logout();
@@ -906,7 +909,7 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
         onClose={() => setAiChatOpen(false)}
         onNavigate={(href, opts) => {
           const targetPath = href.split("?")[0]?.split("#")[0] ?? href;
-          const targetModule = routeModuleKeyForPath(targetPath);
+          const targetModule = routeModuleKeyForPath(targetPath, session.role);
           if (
             targetModule &&
             !isVerifiedOwner &&

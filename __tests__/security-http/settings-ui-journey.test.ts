@@ -288,6 +288,19 @@ describe("رحلة واجهة الإعداد إلى المستهلك الحقي�
       await readOnlyPage.getByText("عرض للقراءة فقط حسب صلاحيات حسابك.").waitFor();
       expect(await readOnlyPage.getByRole("button", { name: "تعديل", exact: true }).count()).toBe(0);
       expect(await readOnlyPage.locator('a[href="/settings/users"], a[href="/settings/audit"], a[href="/settings/reset"]').count()).toBe(0);
+      const receptionSnapshot = await readOnlyPage.evaluate(async () =>
+        (await fetch("/api/settings", { cache: "no-store" })).json());
+      expect(receptionSnapshot["clinic.name"]).toBeTruthy();
+      expect(receptionSnapshot["finance.rate.SAR"]).toBeUndefined();
+      expect(receptionSnapshot["backup.schedule_time"]).toBeUndefined();
+      expect(receptionSnapshot["workflow.doctor_financial_view"]).toBeUndefined();
+      expect(receptionSnapshot["clinic.login_photo_asset"]).toBeUndefined();
+      expect(receptionSnapshot.__versions).toEqual({});
+      expect(receptionSnapshot.__secrets).toEqual({});
+      expect(await readOnlyPage.getByRole("button", { name: /^المالية/ }).count()).toBe(0);
+      expect(await readOnlyPage.getByRole("button", { name: /^النسخ الاحتياطي/ }).count()).toBe(0);
+      expect((await authedGet("/api/settings/material-rates", securityHarness.sessions.reception)).status).toBe(403);
+
       expect(await readOnlyPage.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
     } finally {
       await db.query(

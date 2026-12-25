@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { PageHeader } from "@/components/PageHeader";
 import { Modal } from "@/components/Modal";
+import { useSession } from "@/components/SessionProvider";
 import {
   CATEGORY_LABEL,
   searchDefinitions,
@@ -61,6 +62,7 @@ function friendlyValue(entry: HistoryEntry, side: "before" | "after"): string {
 }
 
 export default function SettingsHistoryPage() {
+  const session = useSession();
   const categories = useMemo(() => visibleCategories(), []);
   const [role, setRole] = useState<string | null>(null);
   const [entries, setEntries] = useState<HistoryEntry[]>([]);
@@ -160,8 +162,17 @@ export default function SettingsHistoryPage() {
     setKeyFilter(""); setCategoryFilter(""); setActorFilter(""); setFromFilter(""); setToFilter(""); setActionFilter("");
   };
 
+  const canRestoreEntry = useCallback((entry: HistoryEntry) => {
+    const definition = settingDefinition(entry.key);
+    if (session?.role !== "admin" || !definition || !Object.hasOwn(snapshot.versions, entry.key)) return false;
+    if (session.isOwner === true) return true;
+    return session.effectivePermissions?.canViewSettings !== false &&
+      session.effectivePermissions?.canViewAudit !== false &&
+      session.effectivePermissions?.[definition.category === "finance" ? "canEditFinanceSettings" : "canEditOperationalSettings"] !== false;
+  }, [session, snapshot.versions]);
+
   const submitRestore = useCallback(async () => {
-    if (!restore || saving || restore.conflict) return;
+    if (!restore || saving || restore.conflict || !canRestoreEntry(restore.entry)) return;
     const definition = settingDefinition(restore.entry.key);
     if (!canRestoreHistoryValue(definition, restore.value)) {
       setError("هذه القيمة غير مؤهلة للاستعادة.");
@@ -203,9 +214,10 @@ export default function SettingsHistoryPage() {
     } finally {
       setSaving(false);
     }
-  }, [loadHistory, readSnapshot, restore, saving]);
+  }, [loadHistory, readSnapshot, restore, saving, canRestoreEntry]);
 
-  const canView = roleCan(role, "settings.view_history");
+  const canView = roleCan(session?.role ?? role, "settings.view_history") &&
+    (session?.isOwner === true || (session?.effectivePermissions?.canViewSettings !== false && session?.effectivePermissions?.canViewAudit !== false));
 
   return (
     <main className="mx-auto max-w-7xl p-4 pb-16" dir="rtl">
@@ -270,7 +282,7 @@ export default function SettingsHistoryPage() {
           <section className="space-y-3">
             {entries.map((entry) => {
               const definition = settingDefinition(entry.key);
-              const canRestore = canRestoreHistoryValue(definition, entry.before);
+              const canRestore = canRestoreEntry(entry) && canRestoreHistoryValue(definition, entry.before);
               return (
                 <article key={entry.id} aria-label={definition?.label ?? entry.key} className="[overflow-wrap:anywhere] rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
                   <div className="flex flex-wrap items-start justify-between gap-3">
@@ -298,7 +310,7 @@ export default function SettingsHistoryPage() {
           </section>
         ) : null}
 
-      {restore ? (
+      {restore && canRestoreEntry(restore.entry) ? (
         <Modal labelledBy="restore-title" busy={saving} onClose={() => setRestore(null)}>
           <section className="my-auto max-h-[calc(100dvh-2rem)] w-full max-w-lg overflow-y-auto rounded-2xl bg-white p-5 shadow-2xl">
             <h2 id="restore-title" className="text-lg font-black text-navy-950">استعادة قيمة سابقة</h2>
