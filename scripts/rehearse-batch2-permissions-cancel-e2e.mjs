@@ -839,6 +839,7 @@ async function main() {
     // Step 7: SAME open Receptionist session (no re-login!) — verify protected invoices are refused with ZERO balance change
     await deskPage.reload();
     await deskPage.getByTestId("patient-workspace").waitFor({ state: "visible" });
+    await deskPage.getByTestId("patient-tab-account").click();
     const invoicesSummary = deskPage.locator("summary", { hasText: "الفواتير" });
     await invoicesSummary.waitFor({ state: "visible" });
     await invoicesSummary.click();
@@ -897,7 +898,7 @@ async function main() {
     );
     const closeBtnAfterCancel = deskPage.getByRole("button", { name: "إغلاق" });
     if ((await closeBtnAfterCancel.count()) > 0) {
-      await closeBtnAfterCancel.click();
+      await closeBtnAfterCancel.click({ timeout: 2000 }).catch(() => {});
     }
 
     const ledgerAfterCancel = (await api(deskCookie, `/api/patients/${seeded.patientId}/ledger?view=account`)).json;

@@ -838,7 +838,7 @@ function ReceptionAccountTab({
                         >
                           طباعة الفاتورة
                         </a>
-                        {liveCanCancelMistaken && inv.status !== "cancelled" && (
+                        {!canSeeLedger && liveCanCancelMistaken && inv.status !== "cancelled" && (
                           <InvoiceCancellation
                             invoiceId={inv.id}
                             invoiceNumber={inv.number}
