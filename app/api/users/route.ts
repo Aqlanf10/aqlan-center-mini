@@ -162,6 +162,11 @@ export async function POST(request: Request) {
       );
     }
     for (const centralKey of RECEPTION_CENTRAL_ONLY_KEYS) {
+      // The reception catalog contains shared patient, plan and upload keys.
+      // For doctors, keep only the overlapping keys actually defined by the
+      // doctor's existing contract; the doctor-specific owner gate below
+      // still controls additional sensitive grants.
+      if (source.role === "doctor" && Object.hasOwn(DEFAULT_DOCTOR_PERMISSIONS, centralKey)) continue;
       if (rawPermissions[centralKey] === true) {
         return NextResponse.json(
           { message: "تُدار صلاحيات الاستقبال التفصيلية من لوحة صلاحيات الموظفين للمالك فقط." },
